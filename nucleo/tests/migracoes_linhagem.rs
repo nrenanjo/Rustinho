@@ -88,16 +88,29 @@ fn sha256(p: &Path) -> String {
 
 /// Uma cópia da amostra numa pasta temporária (a amostra nunca é aberta).
 fn copia(nome: &str) -> (Pasta, PathBuf) {
-    let pasta = raiz_do_nucleo().join("tests/amostras_dev3");
-    let registro = std::fs::read_to_string(pasta.join("SHA256SUMS")).unwrap();
-    let esperado = registro
-        .lines()
-        .find_map(|l| l.split_once("  ").filter(|(_, n)| *n == nome).map(|(h, _)| h.to_string()))
-        .unwrap_or_else(|| panic!("{nome} não está em amostras_dev3/SHA256SUMS"));
-    assert_eq!(sha256(&pasta.join(nome)), esperado, "a amostra {nome} mudou (veja amostras_dev3/LEIA-ME.md)");
+    copia_de("amostras_dev3", nome)
+}
+
+/// Uma cópia de uma amostra de `tests/<pasta>/`, conferida pelo `SHA256SUMS` de lá. O `-wal` e o `-shm` da amostra,
+/// quando existem, vão junto (com o mesmo nome do banco, como o SQLite espera).
+fn copia_de(pasta: &str, nome: &str) -> (Pasta, PathBuf) {
+    let origem = raiz_do_nucleo().join("tests").join(pasta);
+    let registro = std::fs::read_to_string(origem.join("SHA256SUMS")).unwrap();
+    let esperado = |n: &str| {
+        registro
+            .lines()
+            .find_map(|l| l.split_once("  ").filter(|(_, x)| *x == n).map(|(h, _)| h.to_string()))
+            .unwrap_or_else(|| panic!("{n} não está em {pasta}/SHA256SUMS"))
+    };
     let p = Pasta::nova(nome.trim_end_matches(".db"));
     let db = p.0.join("rustinho.db");
-    std::fs::copy(pasta.join(nome), &db).unwrap();
+    for sufixo in ["", "-wal", "-shm"] {
+        let n = format!("{nome}{sufixo}");
+        if sufixo.is_empty() || origem.join(&n).exists() {
+            assert_eq!(sha256(&origem.join(&n)), esperado(&n), "a amostra {n} mudou (veja {pasta}/LEIA-ME.md)");
+            std::fs::copy(origem.join(&n), p.0.join(format!("rustinho.db{sufixo}"))).unwrap();
+        }
+    }
     (p, db)
 }
 
@@ -318,6 +331,9 @@ fn amostras_dev3_nao_sao_a_estrutura_desta_linha() {
 /// esta linha tiver migrações depois da 24), sem perder os dados.
 #[test]
 fn banco_dev32_estrutura24_abre_normalmente() {
+    // 010 (T002): a maquinaria da migração continua testada sob a guarda; a Beta recusa este banco (o teste
+    // `beta_recusa_o_banco_real_da_dev32_sem_mexer_nele`, abaixo).
+    let _antigas = rustinho_nucleo::banco::estruturas_antigas_neste_teste();
     let (_p, db) = copia("dev32_estrutura24.db");
     let b = Banco::abrir(&db).expect("o banco da dev.3.2 na estrutura 24 tem de abrir");
     assert!(!b.em_modo_seguro(), "abriu em modo seguro: {:?}", b.defeito);
@@ -331,6 +347,78 @@ fn banco_dev32_estrutura24_abre_normalmente() {
     let peca: i64 =
         c.query_row("SELECT COUNT(*) FROM produto WHERE nome = 'Peça feita no caixa B'", [], |l| l.get(0)).unwrap();
     assert_eq!((ana, peca), (1, 1), "os dados da amostra sumiram");
+}
+
+/// 010 (T002, M-30): um banco de verdade de antes da Beta, com dados (a amostra da dev.3.2, com a usuária Ana), é
+/// recusado pelo caminho de produção, com o marcador "antes da Beta", antes de qualquer gravação: o arquivo fica igual,
+/// byte a byte, e nenhum `-wal` nasce ao lado dele.
+#[test]
+fn beta_recusa_o_banco_real_da_dev32_sem_mexer_nele() {
+    let (_p, db) = copia("dev32_estrutura24.db");
+    let antes = std::fs::read(&db).unwrap();
+    let erro = Banco::abrir(&db).err().expect("a Beta recusa um banco de antes dela");
+    match erro {
+        rustinho_nucleo::erro::Erro::Validacao { campo: Some(c), mensagem } => {
+            assert_eq!(c, rustinho_nucleo::banco::CAMPO_ANTES_DA_BETA);
+            assert_eq!(mensagem, rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA);
+        }
+        outro => panic!("esperava a recusa antes da Beta: {outro:?}"),
+    }
+    assert_eq!(std::fs::read(&db).unwrap(), antes, "o arquivo mudou");
+    // A conferência abre o arquivo só para ler; num banco em modo WAL o SQLite cria o `-wal` (vazio) ao lado. Nada é
+    // gravado nele.
+    let wal = db.with_extension("db-wal");
+    let tamanho = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+    assert_eq!(tamanho, 0, "algo foi gravado no -wal");
+}
+
+/// A recusa da Beta, conferida: o erro é o "antes da Beta".
+fn recusa_antes_da_beta(db: &Path) {
+    match Banco::abrir(db).err().expect("a Beta recusa um banco de antes dela") {
+        rustinho_nucleo::erro::Erro::Validacao { campo: Some(c), mensagem } => {
+            assert_eq!(c, rustinho_nucleo::banco::CAMPO_ANTES_DA_BETA);
+            assert_eq!(mensagem, rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA);
+        }
+        outro => panic!("esperava a recusa antes da Beta: {outro:?}"),
+    }
+}
+
+/// 010 (T002, I11): os bancos de verdade das duas versões publicadas antes da Beta, gerados pelos próprios programas
+/// (a 0.9.18-dev.3.3.4, estrutura 27, e a 0.9.19-dev.1, estrutura 28; `amostras_beta/LEIA-ME.md`), com a gerente Ana,
+/// são recusados pelo caminho de produção, e o arquivo fica igual, byte a byte.
+#[test]
+fn beta_recusa_os_bancos_reais_da_0918_e_da_dev1_sem_mexer_neles() {
+    for (nome, estrutura) in [("v0918_estrutura27.db", 27), ("dev1_estrutura28.db", 28)] {
+        let (_p, db) = copia_de("amostras_beta", nome);
+        assert_eq!(versao(&db), estrutura, "{nome}");
+        let antes = std::fs::read(&db).unwrap();
+        recusa_antes_da_beta(&db);
+        assert_eq!(std::fs::read(&db).unwrap(), antes, "{nome}: o arquivo mudou");
+        let wal = db.with_extension("db-wal");
+        assert_eq!(std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0), 0, "{nome}: algo foi gravado no -wal");
+    }
+}
+
+/// 010 (T002, I11): um banco da dev.1 com o `-wal` pendente (a operadora Bia foi gravada e ainda está só no `-wal`,
+/// como uma venda que o SQLite não passou para o `.db`). A recusa não mexe em nada: o `.db` e o `-wal` ficam iguais,
+/// byte a byte, e a Bia continua lá (a versão em que a loja foi criada a lê de volta).
+#[test]
+fn beta_recusa_o_banco_com_wal_pendente_sem_perder_o_que_esta_no_wal() {
+    let (p, db) = copia_de("amostras_beta", "dev1_wal_pendente.db");
+    let wal = p.0.join("rustinho.db-wal");
+    let antes = (std::fs::read(&db).unwrap(), std::fs::read(&wal).unwrap());
+    assert!(!antes.1.is_empty(), "a amostra tem o -wal pendente");
+    recusa_antes_da_beta(&db);
+    assert_eq!(std::fs::read(&db).unwrap(), antes.0, "o .db mudou");
+    assert_eq!(std::fs::read(&wal).unwrap(), antes.1, "o -wal mudou");
+    // A Bia está no -wal e não no .db: só com ele ela aparece.
+    let so_o_db = Pasta::nova("so_o_db");
+    std::fs::copy(&db, so_o_db.0.join("x.db")).unwrap();
+    let conta = |c: &Connection| -> i64 {
+        c.query_row("SELECT COUNT(*) FROM usuario WHERE nome = 'Bia'", [], |l| l.get(0)).unwrap()
+    };
+    assert_eq!(conta(&Connection::open(so_o_db.0.join("x.db")).unwrap()), 0);
+    assert_eq!(conta(&Connection::open(&db).unwrap()), 1, "o que estava no -wal se perdeu");
 }
 
 /// Um banco na estrutura 23 (0.9.15 a 0.9.17) atualiza para a atual.

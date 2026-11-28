@@ -2175,6 +2175,8 @@ mod testes {
     /// não renumera nada e a primeira faixa cobre o maior código que existe.
     #[test]
     fn migracao_com_codigos_repetidos_e_acima_de_99999_sem_renumerar() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let caminho = temp("migracao");
         {
             let mut conn = rusqlite::Connection::open(&caminho).unwrap();
@@ -3328,6 +3330,8 @@ mod testes_pessoas {
     /// maior deles.
     #[test]
     fn j_migracao_nao_renumera_pessoas_e_faixa_cobre_o_maior_codigo() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let caminho = temp("migracao");
         {
             let mut conn = rusqlite::Connection::open(&caminho).unwrap();

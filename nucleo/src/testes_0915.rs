@@ -1400,7 +1400,7 @@ fn r3_cod8_loja_com_dados_sobe_da_33_para_a_34() {
     };
     let antes = (contar(&c, "produto"), contar(&c, "produto_juncao"));
     crate::banco::migrar(&mut c).unwrap();
-    assert_eq!(c.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(), 34);
+    assert_eq!(c.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(), 35);
     assert_eq!((contar(&c, "produto"), contar(&c, "produto_juncao")), antes);
     let existe = |nome: &str| -> bool {
         c.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'view' AND name = ?1", [nome], |l| l.get(0))

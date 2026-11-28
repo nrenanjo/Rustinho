@@ -145,6 +145,8 @@ fn nada_mexido(db: &Path, sha_antes: &str, copias: &[(PathBuf, String)], lista_a
 /// modo seguro, na estrutura antiga, sem mexer em nada.
 #[test]
 fn rvi03_banco_antigo_com_defeito_abre_em_modo_seguro_sem_migrar() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     let pasta = pasta_nova("lista-livre");
     let db = loja_v22(&pasta);
     estragar_lista_livre(&db);
@@ -169,6 +171,8 @@ fn rvi03_banco_antigo_com_defeito_abre_em_modo_seguro_sem_migrar() {
 /// atualização preso (antes: erro a cada abertura).
 #[test]
 fn rvi03_banco_antigo_que_nem_copia_abre_em_modo_seguro() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     let pasta = pasta_nova("tabela");
     let db = loja_v22(&pasta);
     estragar_tabela(&db, "ordem_servico_item");
@@ -225,6 +229,8 @@ fn ok(s: &mut crate::Servico, cmd: &str, d: Value) -> Value {
 /// suporte e restaura um backup bom; ao abrir de novo, a loja volta inteira.
 #[test]
 fn rvi03_recuperacao_pelo_modo_seguro_com_banco_antigo() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     // A vez do backup é uma só no processo: a cópia para o suporte (em
     // segundo plano) e a restauração daqui não podem cruzar com as dos outros
     // testes quando rodam em paralelo (como na CI).
@@ -325,6 +331,8 @@ fn montar_loja_v22_com_defeito() {
 /// não apaga os backups); mudar é decisão de fluxo (ver PENDENCIAS).
 #[test]
 fn p0915_banco_zerado_abre_como_primeira_vez_e_nao_apaga_backups() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     let pasta = pasta_nova("zerado");
     let db = loja_v22(&pasta);
     backup::fazer(&db, false).expect("backup");

@@ -1363,18 +1363,34 @@ fn abrir(arquivo: &Path, como: &Como, tmp: &Temporaria) -> Resultado<(PathBuf, I
     // T071 (AUD-A-1): a mesma conferência da abertura (N01), pelo conteúdo, antes de qualquer troca. Um backup
     // de outra linha de versões (como a 0.9.18-dev.3) passava, trocava o banco e na abertura seguinte o Rustinho
     // não abria mais. O de uma versão mais nova continua com a recusa própria, em quem restaura.
-    if usize::try_from(estrutura).is_ok_and(|v| v <= banco::versao_da_estrutura())
-        && banco::conferir_linhagem(&db).is_err()
-    {
-        crate::registro::anotar(&format!("backup recusado, sem nada mudado: a estrutura {estrutura} é de outra linha"));
-        return Err(Erro::validacao(
-            "Esse backup é de outra linha de versões do Rustinho (como a 0.9.18-dev.3) e este programa não \
-             consegue usá-lo. Nada foi mudado. Use o Rustinho que fez o backup, ou chame o suporte.",
-        ));
+    if usize::try_from(estrutura).is_ok_and(|v| v <= banco::versao_da_estrutura()) {
+        match banco::conferir_linhagem(&db) {
+            Ok(()) => {}
+            // 010 (T002, D8): uma cópia de antes da Beta (com dados) tem o texto próprio, e não o de "outra linha".
+            Err(Erro::Validacao { campo: Some(c), .. }) if c == banco::CAMPO_ANTES_DA_BETA => {
+                crate::registro::anotar(&format!(
+                    "backup recusado, sem nada mudado: a estrutura {estrutura} é de antes da Beta"
+                ));
+                return Err(Erro::campo(banco::CAMPO_ANTES_DA_BETA, TEXTO_COPIA_ANTES_DA_BETA));
+            }
+            Err(_) => {
+                crate::registro::anotar(&format!(
+                    "backup recusado, sem nada mudado: a estrutura {estrutura} é de outra linha"
+                ));
+                return Err(Erro::validacao(
+                    "Esse backup é de outra linha de versões do Rustinho (como a 0.9.18-dev.3) e este programa não \
+                     consegue usá-lo. Nada foi mudado. Use o Rustinho que fez o backup, ou chame o suporte.",
+                ));
+            }
+        }
     }
     info.estrutura = estrutura;
     Ok((db, info))
 }
+
+/// 010 (T002): o que a tela mostra quando a cópia é de uma loja de antes da Beta.
+pub const TEXTO_COPIA_ANTES_DA_BETA: &str = "Esta cópia é de uma versão anterior do Rustinho. A Beta é só para lojas \
+     novas e não usa cópias antigas: nada foi mudado. Use a versão em que esta loja foi criada.";
 
 /// Maior banco dentro de um backup.
 #[cfg(target_os = "android")]
@@ -4283,7 +4299,8 @@ pub(crate) mod testes {
 
     /// T071 (AUD-A-1 = OPUS-A-1 da auditoria da 0.9.18-dev.3.3.3): um backup feito por outra linha de versões
     /// (a 0.9.18-dev.3, com a estrutura 24 ou 25 dela) é recusado ao conferir e ao restaurar, antes de trocar o
-    /// banco; antes, a restauração trocava o banco e na abertura seguinte o Rustinho não abria mais (N01).
+    /// banco; antes, a restauração trocava o banco e na abertura seguinte o Rustinho não abria mais (N01). 010 (T002):
+    /// essas amostras têm dados e são de antes da Beta, então a recusa agora tem o texto das cópias de antes da Beta.
     #[test]
     fn backup_de_outra_linha_e_recusado_antes_de_trocar_o_banco() {
         use std::io::Write as _;
@@ -4313,12 +4330,12 @@ pub(crate) mod testes {
 
             let conferido = conferir(&b.conn, &rbk, "").map(|i| i.loja);
             assert!(
-                conferido.as_ref().is_err_and(|e| e.to_string().contains("outra linha")),
+                conferido.as_ref().is_err_and(|e| e.to_string().contains("versão anterior")),
                 "{amostra}: a conferência aceitou o backup de outra linha ({conferido:?})"
             );
             let r = restaurar(&mut b.conn, Some(&caminho), rbk.to_str().unwrap(), false, "").map(|i| i.loja);
             assert!(
-                r.as_ref().is_err_and(|e| e.to_string().contains("outra linha")),
+                r.as_ref().is_err_and(|e| e.to_string().contains("versão anterior")),
                 "{amostra}: a restauração não recusou o backup de outra linha ({r:?})"
             );
             assert_eq!(config::nome_loja(&b.conn).unwrap(), "Loja de Agora", "{amostra}: o banco foi trocado");
