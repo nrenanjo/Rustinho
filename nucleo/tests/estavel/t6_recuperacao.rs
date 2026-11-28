@@ -251,12 +251,12 @@ fn t6_3_queda_durante_a_restauracao() {
         return;
     }
     let _vez = vez_do_backup();
-    let mut a = Loja::nova("t6-3a");
-    povoar(&mut a);
-    let feito = rustinho_nucleo::backup::fazer(&a.db, false).unwrap();
-    let foto_a = foto_do_negocio(&a.conexao());
-
+    // 010 (T005): na Beta, a cópia de outra loja é recusada antes de restaurar; a queda é na restauração de uma cópia
+    // da própria loja (o nome do caixa muda depois da cópia e tem de voltar como o deste computador).
     let mut b = Loja::nova("t6-3b");
+    povoar(&mut b);
+    let feito = rustinho_nucleo::backup::fazer(&b.db, false).unwrap();
+    let foto_a = foto_do_negocio(&b.conexao());
     b.executar("UPDATE config SET valor = 'Caixa do Fundo' WHERE chave = 'caixa_nome'");
     let id_b: String =
         b.conexao().query_row("SELECT valor FROM config WHERE chave = 'dispositivo_id'", [], |x| x.get(0)).unwrap();

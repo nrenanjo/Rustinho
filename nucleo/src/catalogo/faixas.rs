@@ -1779,6 +1779,20 @@ pub(crate) mod para_testes {
         u
     }
 
+    /// 010 (T005 P7): uma loja da Beta (a chave da loja, a linha-raiz e a conta da gerente "Ana", com a `senha`), sem
+    /// a aprovação deste computador (como num banco sem a identidade do processo). Devolve o id da Ana e o código de
+    /// recuperação dela.
+    pub fn configurar_da_beta(b: &Banco, nome: &str, senha: &str) -> (String, String) {
+        config::gravar(&b.conn, "codigos_espera_teste", "0").unwrap();
+        config::gravar(&b.conn, "loja_nome", "Loja Teste").unwrap();
+        config::gravar(&b.conn, "caixa_nome", nome).unwrap();
+        let u = usuarios::criar(&b.conn, &b.dispositivo, "Ana", senha, true).unwrap().id;
+        usuarios::definir_gerente(&b.conn, &u, true).unwrap();
+        comecar_loja(&b.conn).unwrap();
+        let criada = crate::loja::criar_da_beta(&b.conn, &u, senha, None).unwrap();
+        (u, criada.codigo)
+    }
+
     /// Caixa novo que vai entrar na loja (sem usuários: recebe tudo).
     pub fn caixa_novo(nome: &str) -> Banco {
         let b = Banco::em_memoria().unwrap();

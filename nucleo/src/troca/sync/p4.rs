@@ -55,6 +55,13 @@ pub(super) fn modo() -> cofre::Modo {
     }
 }
 
+/// 010 (T005 P2, E2): a identidade deste computador (a do processo, aberta uma vez), para a criação da loja assinar a
+/// aprovação (a) dele. Pode levar segundos (o cofre do sistema e o Argon2): não chamar na linha da tela.
+pub(crate) fn identidade_deste_caixa(caminho_db: &Path) -> Resultado<Arc<cofre::IdentidadeLocal>> {
+    let pasta = caminho_db.parent().ok_or_else(|| Erro::Interno("banco sem pasta".into()))?;
+    cofre::identidade_do_processo(pasta, &modo())
+}
+
 /// O que este caixa precisa para falar o protocolo 4 numa conexão.
 pub(super) struct ContextoP4 {
     pub(super) identidade: Arc<cofre::IdentidadeLocal>,
@@ -181,6 +188,10 @@ pub(super) fn contexto(conn: &Connection, caminho: &Path) -> Option<ContextoP4> 
 /// `config` (local). Sem loja, sem usuários ou com a raiz já fixada e a chave já
 /// anotada, não faz nada (nem abre a identidade).
 pub(super) fn garantir_raiz(conn: &Connection, caminho: &Path) -> Resultado<()> {
+    // 010 (T005 P3, H7): uma loja da Beta (com a linha-raiz) nunca ganha a raiz-caixa; este caminho sai na T006b.
+    if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
+        return Ok(());
+    }
     let loja = crate::loja::id(conn)?;
     if loja.is_empty() || crate::usuarios::quantidade(conn)? == 0 {
         return Ok(());

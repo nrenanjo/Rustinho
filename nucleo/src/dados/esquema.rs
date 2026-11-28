@@ -119,11 +119,11 @@ pub const TABELAS: &[Tabela] = &[
     // 0.9.19 Beta (010, a 0035): a linha-raiz, os eventos das contas de gerente e o registro plano de caixas; viajam
     // pelo canal do protocolo 4, e não pela troca comum. Ainda sem escritor: o `protocolo4` entra como escritor nas
     // tarefas que gravam nelas (T003 a T006 da 010).
-    t("loja_raiz", Local, &[]),
-    t("conta_evento", Local, &[]),
-    t("caixa_aprovacao", Local, &[]),
-    t("caixa_retirada", Local, &[]),
-    t("caixa_retirada_chave", Local, &[]),
+    t("loja_raiz", Local, &["protocolo4"]),
+    t("conta_evento", Local, &["protocolo4"]),
+    t("caixa_aprovacao", Local, &["protocolo4"]),
+    t("caixa_retirada", Local, &["protocolo4"]),
+    t("caixa_retirada_chave", Local, &["protocolo4"]),
     t("entrada_falha", Local, &["usuarios"]),
     t("menu_uso", Local, &["menu"]),
     // 0.9.19, etapa 3 (pacote E): as notas fiscais emitidas por este computador (a estação fiscal, DF-4) e o
@@ -427,8 +427,7 @@ mod testes {
     /// lá elas são as únicas tabelas sem escritor além das visões. Cada uma sai daqui quando ganhar o escritor (o teste
     /// abaixo reprova se uma daqui ganhar escritor e continuar na lista); a lista tem de estar vazia no fim da fase B
     /// (T010).
-    const AINDA_SEM_ESCRITOR: &[&str] =
-        &["caixa_aprovacao", "caixa_retirada", "caixa_retirada_chave", "conta_evento", "loja_raiz"];
+    const AINDA_SEM_ESCRITOR: &[&str] = &[];
 
     #[test]
     fn cada_tabela_uma_vez_escritores_em_ordem_e_visao_sem_escritor() {

@@ -60,8 +60,13 @@ pub const TEXTO_RECUSA_AQUI: &str =
 pub const TEXTO_RECUSA_LA: &str = "Este computador é de outra loja para o caixa procurado. Para não misturar as duas \
      lojas, a troca de dados foi recusada.";
 
-/// Identidade da loja ("" = este banco ainda não tem).
+/// Identidade da loja ("" = este banco ainda não tem). 010 (T005 P3, H7): com a linha-raiz, o `loja_id` vem só dela
+/// (a assinada pela chave da loja); sem ela (uma loja de teste ainda pelo ingresso de antes), da `config`, até a
+/// T006b tirar esse caminho.
 pub fn id(conn: &Connection) -> Resultado<String> {
+    if let Some(raiz) = crate::troca::protocolo4::guardado::raiz(conn)? {
+        return Ok(raiz.loja_id);
+    }
     Ok(config::ler(conn, CHAVE)?.unwrap_or_default().trim().to_string())
 }
 
@@ -76,16 +81,103 @@ pub fn criar(conn: &Connection) -> Resultado<String> {
     Ok(novo)
 }
 
-/// Ao abrir: banco de antes da identidade, já com usuários, no caixa que
-/// distribui as faixas (um só por loja, replicado): cria a identidade, que
-/// chega aos outros caixas pela troca.
-pub fn garantir_ao_abrir(conn: &Connection) -> Resultado<()> {
-    if !id(conn)?.is_empty() || sem_usuarios(conn)? || !crate::faixas::sou_distribuidor(conn)? {
-        return Ok(());
+/// 010 (T005 P2): o que a criação da loja da Beta devolve. O código de recuperação aparece uma vez, só para o primeiro
+/// gerente (doc 23 §4.5).
+pub struct LojaCriada {
+    pub loja_id: String,
+    pub conta: [u8; 32],
+    pub codigo: String,
+}
+
+/// O texto quando a identidade deste computador não abre na criação da loja (E2: nada é gravado).
+pub const TEXTO_IDENTIDADE_NAO_ABRIU: &str = "Não deu para abrir a identidade deste computador (o cofre de senhas do \
+     sistema). A loja não foi criada; nada foi gravado. Tente de novo.";
+
+/// 010 (T005 P2; desenho da fase B v6 §5, E2, G6, F9): a criação da loja da Beta, **dentro da transação de quem chama**
+/// (o `configurar_inicio`). Nascem:
+/// - a chave da loja, a chave das cópias e a chave própria do primeiro gerente (o pacote), e o código de recuperação;
+/// - os cadeados da senha e do código, a primeira criação (a conta do primeiro gerente), a linha-raiz e o primeiro
+///   evento da conta;
+/// - **a aprovação (a) deste computador** (E2), com a identidade do processo, o dispositivo e o nome do caixa, assinada
+///   pela loja e pela conta; e o `p4_chave_publica` e o `p4_cofre_sistema`. Sem `caixa` (um banco em memória, só nos
+///   testes; G6), sem a aprovação.
+///
+/// Tudo é conferido antes de gravar, pelas mesmas regras da chegada (a conta vale, o computador fica autorizado). O
+/// `loja_id` também vai para a `config` (o caminho antigo o lê até a T006b; H7).
+pub fn criar_da_beta(
+    conn: &Connection,
+    usuario_id: &str,
+    senha: &str,
+    caixa: Option<(&crate::troca::protocolo4::cofre::IdentidadeLocal, &str, &str)>,
+) -> Resultado<LojaCriada> {
+    use crate::troca::protocolo4::contas::{CorpoEvento, Criacao, EstadoDasContas, Evento};
+    use crate::troca::protocolo4::formato::NENHUM;
+    use crate::troca::protocolo4::loja::{self as p4, Cadeados, Finalidade, LinhaRaiz, Pacote};
+    use crate::troca::protocolo4::registro_plano::{Aprovacao, AprovacaoLoja, Computador, RegistroPlano};
+    use crate::troca::protocolo4::{guardado, hex};
+    if guardado::raiz(conn)?.is_some() {
+        return Err(Erro::validacao("A loja já foi criada neste computador."));
     }
-    criar(conn)?;
-    crate::registro::anotar("loja: identidade criada (banco de antes da 0.9.15, caixa que distribui as faixas)");
-    Ok(())
+    let loja_id = tempo::novo_id();
+    let agora = tempo::agora();
+    let pacote = Pacote::novo()?;
+    let par_loja = pacote.par_loja()?;
+    let par_conta = pacote.par_conta()?;
+    let chave_nova = p4::publica_de(&par_conta);
+    let codigo = p4::gerar_codigo()?;
+    let cadeados = Cadeados::novo(vec![
+        (Finalidade::Senha, p4::fechar(&pacote, senha, Finalidade::Senha, &loja_id, &chave_nova)?),
+        (Finalidade::Codigo, p4::fechar(&pacote, &codigo, Finalidade::Codigo, &loja_id, &chave_nova)?),
+    ])
+    .ok_or_else(|| Erro::Interno("o conjunto de cadeados da criação não confere".into()))?;
+    let criacao = Criacao::assinar(
+        &par_loja,
+        &par_conta,
+        None,
+        &loja_id,
+        usuario_id,
+        0,
+        false,
+        NENHUM,
+        cadeados.resumo(),
+        &agora,
+    );
+    let conta = criacao.id();
+    let raiz = LinhaRaiz::assinar(&par_loja, &loja_id, conta, pacote.publica_copias(), &agora);
+    let evento = Evento::assinar(&par_conta, conta, (0, conta), CorpoEvento::Cadeados(cadeados), &agora);
+    let estado = EstadoDasContas::calcular(&raiz, std::slice::from_ref(&criacao), std::slice::from_ref(&evento));
+    if estado.conta(&conta).and_then(|c| c.cadeados.as_ref()).is_none() {
+        return Err(Erro::Interno("a conta do primeiro gerente não confere".into()));
+    }
+    let aprovacao = match caixa {
+        Some((id, dispositivo, nome)) => {
+            let computador = Computador {
+                chave: id.identidade.publica(),
+                chave_troca: id.identidade.publica_troca(),
+                dispositivo,
+                nome,
+            };
+            let a =
+                Aprovacao::Loja(AprovacaoLoja::assinar(&par_loja, &par_conta, conta, &loja_id, &computador, &agora));
+            if !RegistroPlano::calcular(&raiz, &estado, std::slice::from_ref(&a), &[]).autorizada(&computador.chave) {
+                return Err(Erro::Interno("a aprovação deste computador não confere".into()));
+            }
+            Some((a, id))
+        }
+        None => None,
+    };
+    if guardado::fixar_raiz(conn, &raiz)? != guardado::Fixacao::Fixada {
+        return Err(Erro::Interno("a linha-raiz da loja nova não ficou guardada".into()));
+    }
+    guardado::guardar_criacao(conn, &criacao)?;
+    guardado::guardar_evento(conn, &evento)?;
+    config::gravar(conn, CHAVE, &loja_id)?;
+    if let Some((a, id)) = aprovacao {
+        guardado::guardar_aprovacao(conn, &a)?;
+        config::gravar(conn, "p4_chave_publica", &hex(&id.identidade.publica()))?;
+        config::gravar(conn, "p4_cofre_sistema", if id.cofre_sistema { "1" } else { "0" })?;
+    }
+    Ok(LojaCriada { loja_id, conta, codigo })
 }
 
 fn sem_usuarios(conn: &Connection) -> Resultado<bool> {

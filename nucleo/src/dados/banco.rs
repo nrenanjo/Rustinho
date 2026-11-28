@@ -193,7 +193,7 @@ pub fn estruturas_antigas_neste_teste() -> impl Drop {
     Guarda
 }
 
-fn estruturas_antigas_no_teste() -> bool {
+pub(crate) fn estruturas_antigas_no_teste() -> bool {
     #[cfg(any(test, feature = "ancoras-de-teste"))]
     {
         ESTRUTURAS_ANTIGAS.with(|e| e.get())
@@ -378,11 +378,8 @@ impl Banco {
         // Códigos das peças: arquivo ao lado do banco, distribuidor e
         // peças com código a definir (veja `faixas`).
         crate::faixas::preparar(&mut conn, computador.as_deref())?;
-        // FALHA-01: banco de antes da identidade da loja (veja `loja`). Não
-        // impede o banco de abrir: a troca de dados é que confere.
-        if let Err(e) = crate::loja::garantir_ao_abrir(&conn) {
-            crate::registro::anotar(&format!("loja: identidade: {e}"));
-        }
+        // 010 (T005 P3, E7): o `loja::garantir_ao_abrir` saiu: não se cria loja sem senha. A loja nasce só na criação
+        // (`loja::criar_da_beta`), com a chave dela.
         Ok(Banco { conn, dispositivo, caminho, defeito: None })
     }
 }
@@ -470,6 +467,30 @@ pub fn conferir_integridade(conn: &Connection) -> Resultado<()> {
     }
 }
 
+thread_local!(static EXCECAO_DO_REGISTRO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// 010 (T005, F11): a marca da exceção do registro da loja está ligada nesta linha de execução? É o que a função SQL
+/// `rustinho_excecao_do_registro()` devolve aos gatilhos das 5 tabelas da 0035.
+pub(crate) fn excecao_ligada() -> bool {
+    EXCECAO_DO_REGISTRO.with(std::cell::Cell::get)
+}
+
+/// 010 (T005, F11): roda `f` com a marca da exceção ligada: só dentro dele um `UPDATE` ou `DELETE` nas 5 tabelas da
+/// 0035 passa (a saída da retirada que deixou de ser canônica, a da aprovação com a mesma identidade e resumo maior,
+/// a limpeza da desistência e da restauração). A marca volta ao valor de antes ao sair, mesmo num erro ou num pânico.
+// O primeiro uso fora dos testes chega com a desistência (T006a); a permissão sai com ele.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn com_excecao<T>(f: impl FnOnce() -> Resultado<T>) -> Resultado<T> {
+    struct Volta(bool);
+    impl Drop for Volta {
+        fn drop(&mut self) {
+            EXCECAO_DO_REGISTRO.with(|c| c.set(self.0));
+        }
+    }
+    let _volta = Volta(EXCECAO_DO_REGISTRO.with(|c| c.replace(true)));
+    f()
+}
+
 /// Funções do Rustinho dentro do SQLite: `normalizar(texto)` (sem acento,
 /// minúsculas), `rustinho_id()` (UUID v7), `rustinho_agora()` (UTC) e
 /// `rustinho_conexao()` (o número desta conexão).
@@ -478,6 +499,11 @@ pub fn conferir_integridade(conn: &Connection) -> Resultado<()> {
 pub fn registrar_funcoes(conn: &Connection) -> Resultado<()> {
     use rusqlite::functions::FunctionFlags;
     let deterministica = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
+    // 010 (T005, F11): a marca das exceções do registro da loja (as 5 tabelas da 0035 só aceitam acréscimos; os
+    // gatilhos estão em `protocolo4::guardado`). Não é determinística: o valor muda durante a conexão.
+    conn.create_scalar_function("rustinho_excecao_do_registro", 0, FunctionFlags::SQLITE_UTF8, |_| {
+        Ok(i64::from(excecao_ligada()))
+    })?;
     conn.create_scalar_function("normalizar", 1, deterministica, |ctx| {
         let t: Option<String> = ctx.get(0)?;
         Ok(t.map(|t| crate::texto::normalizar(&t)).unwrap_or_default())
@@ -1356,6 +1382,8 @@ mod testes {
     #[test]
     fn p4_backup_de_estrutura_anterior_restaura_e_atualiza_para_a_26() {
         let _vez = crate::backup::testes::um_por_vez();
+        // 010 (T002 e T005): a maquinaria das estruturas antigas, sob a guarda (a Beta recusa a cópia de antes dela).
+        let _antigas = estruturas_antigas_neste_teste();
         for estrutura in [25, 24] {
             let pasta = std::env::temp_dir().join(format!("rustinho-p4-backup{estrutura}-{}", tempo::novo_id()));
             let antigo = pasta.join("antigo").join("rustinho.db");

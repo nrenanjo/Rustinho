@@ -688,7 +688,8 @@ mod testes {
         assert_eq!(conta.criador, Some(ana.conta));
         assert_eq!(e.conta(&ana.conta).unwrap().nos.get(&bia.conta), Some(&2), "a criação é o nó 2 da corrente da Ana");
         let boa = l.criacoes[1].clone();
-        let cenarios: [(&str, fn(&mut Criacao, &Criacao)); 5] = [
+        type Mudanca = fn(&mut Criacao, &Criacao);
+        let cenarios: [(&str, Mudanca); 5] = [
             ("sem a do criador", |c, _| c.assinatura_criador = None),
             ("a do criador de outro corpo", |c, outra| c.assinatura_criador = outra.assinatura_criador),
             ("a da loja de outro corpo", |c, outra| c.assinatura_loja = outra.assinatura_loja),

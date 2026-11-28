@@ -89,6 +89,10 @@ pub(super) fn motor(caminho: &Path) -> (Motor, u16) {
 pub(super) fn loja_em_arquivo(caminho: &Path, caixa: &str) -> (Banco, String) {
     let b = Banco::abrir(caminho).unwrap();
     let u = crate::faixas::para_testes::configurar(&b, caixa, 0);
+    // 010 (T005 P3, E7): a identidade da loja de antes da Beta, que o `loja::garantir_ao_abrir` criava ao reabrir o
+    // banco (ele saiu: não se cria loja sem senha). Esta montagem é a do caminho antigo (a raiz-caixa e o protocolo 3),
+    // que estes testes exercitam até a T006a e a T006b o tirarem.
+    crate::loja::criar(&b.conn).unwrap();
     config::gravar(&b.conn, "loja_nome", "Auto Peças Teste").unwrap();
     salvar_ajustes(&b.conn, true, SENHA_FRACA, "").unwrap();
     drop(b);

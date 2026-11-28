@@ -68,6 +68,7 @@ mod conflitos;
 mod fio;
 mod motor;
 mod p4;
+pub(crate) use p4::identidade_deste_caixa;
 mod referencias;
 mod registro;
 mod servidor;

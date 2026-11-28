@@ -175,6 +175,9 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
         }
         conn.execute_batch(&sql)?;
     }
+    // 010 (T005, F11): as 5 tabelas da 0035 só aceitam acréscimos (recriados aqui, como os outros: no `Banco::preparar`
+    // e depois de toda restauração).
+    crate::troca::protocolo4::guardado::criar_gatilhos(conn)?;
     Ok(())
 }
 

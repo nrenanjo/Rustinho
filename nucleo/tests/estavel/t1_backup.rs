@@ -78,15 +78,22 @@ fn t1_1_restaurar_em_outra_pasta_confere_tudo() {
     let arquivo = std::path::PathBuf::from(&feito.arquivo);
     let marca_backup = marca_do_arquivo(&arquivo);
 
-    // Computador novo: instala, configura com outro gerente e restaura.
-    let mut b = Loja::nova("t1-destino");
-    b.ok("caixa_abrir", json!({ "valor": "0" }));
+    // Computador novo. 010 (T005): na Beta, a reinstalação restaura pelas boas-vindas, num computador vazio (restaurar
+    // a cópia de uma loja por cima de outra loja é recusado: "esta cópia é de outra loja").
+    let mut b = Loja::abrir_em(&pasta_nova("t1-destino"), true);
+    let pasta_das_copias = arquivo.parent().unwrap().display().to_string();
     // Senha errada: recusa e não muda nada.
     let antes_b = foto_do_negocio(&b.conexao());
-    b.erro("backup_restaurar", json!({ "arquivo": feito.arquivo, "nuvem": false, "senha": "errada" }));
+    b.erro(
+        "inicio_restaurar",
+        json!({ "arquivo": feito.arquivo, "pasta": pasta_das_copias, "nuvem": false, "senha": "errada" }),
+    );
     assert!(diferencas(&antes_b, &foto_do_negocio(&b.conexao())).is_empty(), "a senha errada mudou o banco");
 
-    let info = b.ok("backup_restaurar", json!({ "arquivo": feito.arquivo, "nuvem": false, "senha": SENHA_ANA }));
+    let info = b.ok(
+        "inicio_restaurar",
+        json!({ "arquivo": feito.arquivo, "pasta": pasta_das_copias, "nuvem": false, "senha": SENHA_ANA }),
+    );
     assert_eq!(info["loja"], "Loja Teste Auto Peças");
     // Depois de restaurar, entra de novo (os usuários agora são os do backup).
     assert!(b.chamar("produtos_buscar", json!({}))["erro"].as_str().unwrap().contains("Entre"));
@@ -125,17 +132,17 @@ fn t1_1_restaurar_em_outra_pasta_confere_tudo() {
 #[test]
 fn t1_2_copia_de_antes_desfaz_a_restauracao() {
     let _vez = vez_do_backup();
-    let mut a = Loja::nova("t1-2a");
-    povoar(&mut a);
-    let feito_a = rustinho_nucleo::backup::fazer(&a.db, false).unwrap();
-
+    // 010 (T005): na Beta, a cópia de outra loja nem chega a ser restaurada (é recusada antes). A restauração errada
+    // aqui é a de uma cópia velha da mesma loja (que perde a venda feita depois dela).
     let mut b = Loja::nova("t1-2b");
+    povoar(&mut b);
+    let feito_velho = rustinho_nucleo::backup::fazer(&b.db, false).unwrap();
     let x = b.peca("Só em B", "5", "10", "3");
     b.abrir_caixa();
     b.vender(&[(&x, "1")], &[("dinheiro", "10")]);
     let foto_b = foto_do_negocio(&b.conexao());
 
-    b.ok("backup_restaurar", json!({ "arquivo": feito_a.arquivo, "nuvem": false, "senha": SENHA_ANA }));
+    b.ok("backup_restaurar", json!({ "arquivo": feito_velho.arquivo, "nuvem": false, "senha": SENHA_ANA }));
     b.entrar("Ana", SENHA_ANA);
     let copias =
         rustinho_nucleo::backup::listar(&rustinho_nucleo::backup::ajustes(&b.conexao(), Some(&b.db)).unwrap().pasta);

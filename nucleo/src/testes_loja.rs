@@ -77,6 +77,10 @@ fn chamar(s: &mut crate::Servico, cmd: &str, d: Value) -> Value {
 fn loja_em_arquivo(caminho: &Path, caixa: &str, loja: &str) -> (Banco, String) {
     let b = Banco::abrir(caminho).unwrap();
     let u = para_testes::configurar(&b, caixa, 0);
+    // 010 (T005 P3, E7): a identidade da loja de antes da Beta, que o `loja::garantir_ao_abrir` criava ao reabrir o
+    // banco (ele saiu: não se cria loja sem senha). Esta montagem é a do caminho antigo (a raiz-caixa e o protocolo 3),
+    // que estes testes exercitam até a T006a e a T006b o tirarem.
+    crate::loja::criar(&b.conn).unwrap();
     config::gravar(&b.conn, "loja_nome", loja).unwrap();
     sync::salvar_ajustes(&b.conn, true, SENHA_DA_REDE, "").unwrap();
     sync::definir_convivencia_p3(&b.conn, Some(sync::CONVIVENCIA_MAXIMA_DIAS), &u).unwrap();

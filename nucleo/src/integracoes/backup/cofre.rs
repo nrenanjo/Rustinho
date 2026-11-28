@@ -86,7 +86,8 @@ pub(super) fn montar_lote(conn: &Connection, desde: i64) -> Resultado<Option<(Va
     let proprias: Vec<&crate::sync::Alteracao> = lista.iter().filter(|a| a.dispositivo == este).collect();
     let lote = json!({
         "tipo": MAGICA_LOTE,
-        "loja": config::ler(conn, "loja_id")?.unwrap_or_default(),
+        // 010 (T005 P6, F5): o `loja_id` vem da linha-raiz (sem ela, da `config`, até a T006b).
+        "loja": crate::loja::id(conn)?,
         "dispositivo": este,
         "de": desde + 1,
         "ate": ate,
@@ -97,7 +98,14 @@ pub(super) fn montar_lote(conn: &Connection, desde: i64) -> Resultado<Option<(Va
 
 /// Gera os lotes que faltam (cifrados) na pasta local. Devolve quantos arquivos novos.
 pub(super) fn gerar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<usize> {
-    let publica = publica_da_loja(conn)?.ok_or_else(|| {
+    // 010 (T005 P6): numa loja da Beta, os lotes levam o cabeçalho tipo 4 e são cifrados para a pública das cópias
+    // da linha-raiz.
+    let cabecalho = super::tipo4::montar(conn)?;
+    let publica = match &cabecalho {
+        Some(c) => Some(c.raiz.publica_copias),
+        None => publica_da_loja(conn)?,
+    };
+    let publica = publica.ok_or_else(|| {
         Erro::validacao(
             "Um gerente precisa entrar no Rustinho antes: sem a chave da loja nada vai para o Google Drive.",
         )
@@ -132,7 +140,7 @@ pub(super) fn gerar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<usi
             }
             let r = (|| -> Resultado<()> {
                 let mut saida = std::fs::File::create(&parcial).map_err(|e| erro_pasta(&pasta, e))?;
-                embrulhar(&claro, &mut saida, Some(&publica), &acessos)?;
+                embrulhar(&claro, &mut saida, Some(&publica), &acessos, cabecalho.as_ref())?;
                 saida.sync_all().map_err(|e| erro_pasta(&pasta, e))?;
                 // O lote só aparece com o nome final depois de inteiro no disco.
                 std::fs::rename(&parcial, pasta.join(&nome)).map_err(|e| erro_pasta(&pasta, e))?;

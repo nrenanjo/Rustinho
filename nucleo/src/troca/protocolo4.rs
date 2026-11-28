@@ -36,12 +36,14 @@ use sha2::{Digest, Sha256};
 
 use crate::erro::{Erro, Resultado};
 
+pub mod acao;
 pub mod anuncio;
 pub mod aprovados;
 pub mod canal;
 pub mod cofre;
 pub mod contas;
 pub mod formato;
+pub mod guardado;
 pub mod loja;
 pub mod registro_plano;
 

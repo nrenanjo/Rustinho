@@ -804,7 +804,7 @@ mod testes {
         let l = loja();
         let (_p, k, _) = computador();
         let boa = l.aprovar(&l.ana, k, "Caixa 2");
-        let r = l.calcular(&[boa.clone()], &[]);
+        let r = l.calcular(std::slice::from_ref(&boa), &[]);
         assert!(r.autorizada(&k));
         assert_eq!((r.descartados, r.de_conta_desconhecida), (0, 0));
         let Aprovacao::Loja(a) = boa.clone() else { unreachable!() };
@@ -927,7 +927,7 @@ mod testes {
         let mut em_nome = x.clone();
         em_nome.assinatura_conta = formato::assinar(&l.bia.0.par_conta().unwrap(), DominioBeta::RetiradaLoja, &corpo);
         for (nome, f) in [("de outra loja", outra_loja), ("em nome de outra conta", em_nome)] {
-            let r = l.calcular(&[a.clone()], &[f]);
+            let r = l.calcular(std::slice::from_ref(&a), &[f]);
             assert_eq!((r.autorizada(&k), r.descartados), (true, 1), "{nome}");
         }
     }

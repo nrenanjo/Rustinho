@@ -1222,7 +1222,11 @@ impl Servico {
                 } else {
                     std::path::PathBuf::from(crate::arquivos::caminho_local(d.pasta.trim()))
                 };
-                Ok(json!(backup::listar(&pasta).into_iter().filter(|c| !c.antes).collect::<Vec<_>>()))
+                // 010 (T005 P6, F3): só as cópias da Beta (as de antes dela não abrem aqui).
+                Ok(json!(backup::listar(&pasta)
+                    .into_iter()
+                    .filter(|c| !c.antes && backup::da_beta(std::path::Path::new(&c.caminho)))
+                    .collect::<Vec<_>>()))
             }
             "inicio_restaurar" => {
                 if usuarios::quantidade(&self.banco.conn)? > 0 {
@@ -2177,7 +2181,22 @@ impl Servico {
                         detalhes.push(format!("{nome}: {}", if so_gerente { "só o gerente" } else { "todos" }));
                     }
                 }
+                // 010 (T005 P5, G8): numa loja da Beta, virar gerente cria a conta da pessoa, e isso é pelo cadastro
+                // dela (com as duas senhas); pelo mapa, só se ela já tem a conta.
+                let raiz_beta = crate::troca::protocolo4::guardado::raiz(&tx)?;
+                let contas_beta = match &raiz_beta {
+                    Some(r) => Some(crate::troca::protocolo4::guardado::contas(&tx, r)?),
+                    None => None,
+                };
                 for (id, gerente) in d.gerentes.iter().filter_map(|(k, v)| v.as_bool().map(|b| (k, b))) {
+                    let virando = gerente && !usuarios::buscar(&tx, id)?.gerente;
+                    if virando && contas_beta.as_ref().is_some_and(|c| c.contas_do_usuario(id).next().is_none()) {
+                        return Err(Erro::campo(
+                            "gerentes",
+                            "Para tornar alguém gerente, abra o cadastro da pessoa em Usuários: lá ela cria a senha de \
+                             gerente dela, e você confirma com a sua.",
+                        ));
+                    }
                     if usuarios::definir_gerente(&tx, id, gerente)? {
                         if !gerente {
                             backup::deixou_de_ser_gerente(&tx, id)?;
@@ -2226,9 +2245,24 @@ impl Servico {
                 }
                 let u = usuarios::buscar(&self.banco.conn, &sessao.usuario_id)?;
                 usuarios::exigir_politica(&self.banco.conn, &d.nova, &u.nome, u.gerente, "nova")?;
+                // 010 (T005 P5, E8): numa loja da Beta, a senha de um gerente também tranca a chave da loja. A senha
+                // antiga abre o cadeado, e o conjunto novo vai na mesma transação que a senha de entrada (as duas
+                // ficam iguais).
+                let acao = if u.gerente && crate::troca::protocolo4::guardado::raiz(&self.banco.conn)?.is_some() {
+                    Some(self.abrir_acao_de_gerente(
+                        &d.atual,
+                        crate::troca::protocolo4::acao::Quem::SoDoUsuario(&u.id),
+                        "atual",
+                    )?)
+                } else {
+                    None
+                };
                 let tx = self.banco.conn.transaction()?;
                 usuarios::alterar(&tx, &u.id, &u.nome, u.ativo, Some(&d.nova))
                     .map_err(renomear_campo("senha", "nova"))?;
+                if let Some(a) = &acao {
+                    crate::troca::protocolo4::acao::trocar_senha(&tx, a, &d.nova)?;
+                }
                 backup::senha_trocada(&tx, &u.id, &d.nova, self.segredo_backup)?;
                 // M-04: o histórico vai na mesma transação (sem ele, nada muda).
                 auditoria::registrar(
@@ -2882,6 +2916,16 @@ impl Servico {
             return Err(Erro::campo("senha2", "As duas senhas não são iguais."));
         }
         let disp = self.banco.dispositivo.clone();
+        // 010 (T005 P2, E2): a identidade deste computador, aberta antes da transação (pode levar segundos: o cofre do
+        // sistema e o Argon2). Se ela não abrir, a loja não é criada e nada é gravado. Sem pasta de dados (banco em
+        // memória, só nos testes; G6), a loja nasce sem a aprovação deste computador.
+        let identidade = match self.banco.caminho.as_deref() {
+            Some(c) => Some(
+                crate::sync::identidade_deste_caixa(c)
+                    .map_err(|_| Erro::validacao(crate::loja::TEXTO_IDENTIDADE_NAO_ABRIU))?,
+            ),
+            None => None,
+        };
         let tx = self.banco.conn.transaction()?;
         config::gravar(&tx, "loja_nome", &loja)?;
         config::gravar(&tx, "caixa_nome", &caixa)?;
@@ -2893,15 +2937,24 @@ impl Servico {
         // Loja nova: este caixa distribui as faixas de códigos das peças e
         // fica com a primeira (1 a 99.999).
         faixas::comecar_loja(&tx)?;
-        // Identidade da loja (FALHA-01): vai para os caixas que entrarem nela.
-        crate::loja::criar(&tx)?;
+        // 010 (T005 P2): a loja da Beta (a chave da loja, a linha-raiz, a conta do primeiro gerente com os cadeados da
+        // senha e do código, e a aprovação deste computador), na mesma transação.
+        let criada = crate::loja::criar_da_beta(
+            &tx,
+            &u.id,
+            &d.senha,
+            identidade.as_deref().map(|i| (i, disp.as_str(), caixa.as_str())),
+        )?;
         self.segredo_backup = backup::gerente_conferido(&tx, &u.id, &d.senha, self.segredo_backup)?;
         auditoria::registrar(&tx, &disp, Some(&u.id), "usuario.criar", "usuario", &u.id, &[])?;
         usuarios::registrar_acesso(&tx, &u.id)?;
         tx.commit()?;
         self.liberacoes.clear();
         self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente: true });
-        self.estado()
+        // O código de recuperação aparece uma vez, só para o primeiro gerente (doc 23 §4.5).
+        let mut estado = self.estado()?;
+        estado["codigoDeRecuperacao"] = json!(crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo));
+        Ok(estado)
     }
 
     /// Depois de muitas senhas erradas seguidas, espera um pouco (fica
@@ -3010,6 +3063,71 @@ impl Servico {
         }))
     }
 
+    /// 010 (T005 P4; G10, H8, I9): abre a ação de gerente com a senha digitada. As tentativas erradas contam no
+    /// mesmo contador do aperto de gerente ("gerente"), com a mesma espera.
+    fn abrir_acao_de_gerente(
+        &self,
+        senha: &str,
+        quem: crate::troca::protocolo4::acao::Quem,
+        campo: &str,
+    ) -> Resultado<crate::troca::protocolo4::acao::AcaoDeGerente> {
+        self.esperar_se_errou("gerente")?;
+        match crate::troca::protocolo4::acao::abrir(&self.banco.conn, senha, quem) {
+            Ok(a) => {
+                self.gravar_se_der(usuarios::limpar_falhas(&self.banco.conn, "gerente"))?;
+                Ok(a)
+            }
+            Err(e) if e.nome_do_campo() == Some("senha") => {
+                self.gravar_se_der(usuarios::anotar_falha(&self.banco.conn, "gerente", ESPERA_APOS_ERROS))?;
+                Err(Erro::campo(campo, e.to_string()))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// 010 (T005 P5; §5, G8, V7-B7): as regras da Beta para o `usuario_salvar`. Numa loja sem a chave da Beta (uma
+    /// loja de teste pelo caminho de antes, até a T006b), nada muda.
+    fn acao_para_usuario_salvar(
+        &self,
+        d: &UsuarioEntrada,
+        sessao: &Sessao,
+        tem_senha: bool,
+    ) -> Resultado<Option<crate::troca::protocolo4::acao::AcaoDeGerente>> {
+        use crate::troca::protocolo4::{acao, guardado};
+        let conn = &self.banco.conn;
+        let Some(raiz) = guardado::raiz(conn)? else { return Ok(None) };
+        let antes = if d.id.is_empty() { None } else { Some(usuarios::buscar(conn, &d.id)?) };
+        if let Some(antes) = &antes {
+            if antes.gerente && tem_senha {
+                return Err(Erro::campo(
+                    "senha",
+                    if d.id == sessao.usuario_id {
+                        "Para trocar a sua senha de gerente, use \"Trocar a minha senha\" (ela pede a senha de agora)."
+                    } else {
+                        "A senha de um gerente só ele mesmo troca. Se ele esqueceu, ele usa o código de recuperação."
+                    },
+                ));
+            }
+        }
+        let vira_gerente = d.gerente == Some(true) && antes.as_ref().is_none_or(|a| !a.gerente);
+        if !vira_gerente {
+            return Ok(None);
+        }
+        // Quem já tem conta (a re-promoção de quem deixou de ser gerente) não ganha outra.
+        if let Some(antes) = &antes {
+            if guardado::contas(conn, &raiz)?.contas_do_usuario(&antes.id).next().is_some() {
+                return Ok(None);
+            }
+        }
+        if !tem_senha {
+            return Err(Erro::campo("senha", "Para virar gerente, a pessoa cria a senha de gerente dela aqui."));
+        }
+        if d.senha_gerente.is_empty() {
+            return Err(Erro::campo("senha_gerente", "Digite também a sua senha de gerente."));
+        }
+        self.abrir_acao_de_gerente(&d.senha_gerente, acao::Quem::DaTela(&sessao.usuario_id), "senha_gerente").map(Some)
+    }
+
     fn usuario_salvar(&mut self, d: UsuarioEntrada, sessao: &Sessao) -> Resultado<Value> {
         let disp = self.banco.dispositivo.clone();
         // Mexer na conta de um gerente (ou criar um) é sempre do gerente,
@@ -3023,6 +3141,10 @@ impl Servico {
         if tem_senha && d.senha != d.senha2 {
             return Err(Erro::campo("senha2", "As duas senhas não são iguais."));
         }
+        // 010 (T005 P5; §5, G8, V7-B7): numa loja da Beta, criar ou promover um gerente cria a conta dele (com a senha
+        // de quem cria e a da pessoa); a senha de um gerente só ele mesmo troca. A ação de gerente abre antes da
+        // transação (a derivação leva um tempo).
+        let acao = self.acao_para_usuario_salvar(&d, sessao, tem_senha)?;
         let tx = self.banco.conn.transaction()?;
         let u = if d.id.is_empty() {
             if !tem_senha {
@@ -3033,6 +3155,9 @@ impl Servico {
             usuarios::definir_comissao(&tx, &u.id, &d.comissao)?;
             if d.gerente == Some(true) {
                 usuarios::definir_gerente(&tx, &u.id, true)?;
+                if let Some(a) = &acao {
+                    crate::troca::protocolo4::acao::criar_conta(&tx, a, &u.id, &d.senha)?;
+                }
                 backup::senha_trocada(&tx, &u.id, &d.senha, self.segredo_backup)?;
             }
             auditoria::registrar(&tx, &disp, Some(&sessao.usuario_id), "usuario.criar", "usuario", &u.id, &[])?;
@@ -3062,6 +3187,9 @@ impl Servico {
             if let Some(g) = d.gerente {
                 if usuarios::definir_gerente(&tx, &u.id, g)? {
                     detalhes.push(if g { "Agora é gerente".into() } else { "Agora é caixa".into() });
+                    if let (true, Some(a)) = (g, &acao) {
+                        crate::troca::protocolo4::acao::criar_conta(&tx, a, &u.id, &d.senha)?;
+                    }
                 }
             }
             let u = usuarios::buscar(&tx, &u.id)?;
@@ -3633,6 +3761,8 @@ struct UsuarioEntrada {
     comissao: String,
     /// None = não mexe no papel.
     gerente: Option<bool>,
+    /// 010 (T005 P5): a senha do gerente que cria ou promove um gerente (a pessoa nova digita a dela em `senha`).
+    senha_gerente: String,
 }
 
 impl Default for UsuarioEntrada {
@@ -3645,6 +3775,7 @@ impl Default for UsuarioEntrada {
             senha2: String::new(),
             comissao: String::new(),
             gerente: None,
+            senha_gerente: String::new(),
         }
     }
 }
@@ -3811,6 +3942,318 @@ mod testes {
         .unwrap();
         assert_eq!(r["ok"], true, "{r}");
         s
+    }
+
+    /// 010 (T005 P2; desenho da fase B v6 §5, E2, G6): a criação da loja da Beta pelo assistente, com a pasta de
+    /// dados. Numa transação nascem a linha-raiz, a conta do primeiro gerente (com os cadeados da senha e do código) e
+    /// a aprovação deste computador. O código vem na resposta, uma vez. Ao abrir de novo, tudo confere outra vez
+    /// (E12). Em memória (G6), a loja nasce sem a aprovação deste computador.
+    #[test]
+    fn beta_a_criacao_da_loja() {
+        use crate::troca::protocolo4::loja::{self as p4, Finalidade};
+        use crate::troca::protocolo4::{de_hex, guardado, registro_plano::RegistroPlano};
+        let pasta = std::env::temp_dir().join(format!("rustinho-beta-criacao-{}", crate::tempo::novo_id()));
+        let caminho = pasta.join("rustinho.db");
+        let senha = "balcao-azul-2026";
+        let codigo = {
+            let mut s = Servico::abrir(&caminho).unwrap();
+            let r: Value = serde_json::from_str(&s.chamar(
+                "configurar_inicio",
+                r#"{"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}"#,
+            ))
+            .unwrap();
+            assert_eq!(r["ok"], true, "{r}");
+            let codigo = r["dados"]["codigoDeRecuperacao"].as_str().expect("o código vem na resposta").to_string();
+            assert!(p4::parece_codigo(&codigo), "{codigo}");
+            // Só na resposta da criação: o estado de depois não o leva.
+            let e: Value = serde_json::from_str(&s.chamar("estado", "")).unwrap();
+            assert!(e["dados"]["codigoDeRecuperacao"].is_null());
+            codigo
+        };
+        let b = crate::banco::Banco::abrir(&caminho).unwrap();
+        let raiz = guardado::raiz(&b.conn).unwrap().expect("a linha-raiz");
+        assert_eq!(crate::loja::id(&b.conn).unwrap(), raiz.loja_id);
+        assert_eq!(config::ler(&b.conn, "loja_id").unwrap().as_deref(), Some(raiz.loja_id.as_str()));
+        let contas = guardado::contas(&b.conn, &raiz).unwrap();
+        assert_eq!((contas.contas.len(), contas.descartados), (1, 0));
+        let conta = contas.conta(&raiz.conta_primeira).expect("a conta do primeiro gerente");
+        let ana: String = b.conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
+        assert_eq!(conta.usuario_id, ana);
+        let (_, _, cadeados) = conta.cadeados.clone().expect("o primeiro conjunto de cadeados");
+        assert!(
+            p4::abrir(cadeados.de(Finalidade::Senha).unwrap(), senha, Finalidade::Senha, &raiz, &conta.chave).is_ok()
+        );
+        assert!(p4::abrir(cadeados.de(Finalidade::Codigo).unwrap(), &codigo, Finalidade::Codigo, &raiz, &conta.chave)
+            .is_ok());
+        assert!(p4::abrir(cadeados.de(Finalidade::Senha).unwrap(), "outra", Finalidade::Senha, &raiz, &conta.chave)
+            .is_err());
+        // A aprovação (a) deste computador.
+        let minha = de_hex::<32>(&config::ler(&b.conn, "p4_chave_publica").unwrap().unwrap()).unwrap();
+        let reg = RegistroPlano::calcular(&raiz, &contas, &guardado::aprovacoes(&b.conn).unwrap(), &[]);
+        assert!(reg.autorizada(&minha), "este computador nasce aprovado");
+        assert_eq!(reg.aprovacoes.len(), 1);
+        assert!(config::ler(&b.conn, "p4_raiz").unwrap().is_none(), "uma loja da Beta não ganha a raiz-caixa (H7)");
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+        // Em memória (G6): a loja, sem a aprovação deste computador.
+        let s = conectado();
+        assert!(guardado::raiz(&s.banco.conn).unwrap().is_some());
+        assert!(guardado::aprovacoes(&s.banco.conn).unwrap().is_empty());
+    }
+
+    /// Uma loja da Beta em memória com a gerente Ana; devolve o serviço e o código de recuperação dela.
+    fn beta_com_codigo() -> (Servico, String) {
+        let mut s = Servico::em_memoria().unwrap();
+        let r: Value = serde_json::from_str(&s.chamar(
+            "configurar_inicio",
+            r#"{"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let codigo = r["dados"]["codigoDeRecuperacao"].as_str().unwrap().to_string();
+        (s, codigo)
+    }
+
+    fn beta_chamar(s: &mut Servico, comando: &str, dados: Value) -> Value {
+        serde_json::from_str(&crate::apoio_chave::chamar(NAO_REPETIR, comando, &dados.to_string(), |x| {
+            s.chamar(comando, x)
+        }))
+        .unwrap()
+    }
+
+    /// O cadeado da senha da conta de `usuario` abre com `senha`?
+    fn beta_abre(s: &Servico, usuario: &str, senha: &str) -> bool {
+        use crate::troca::protocolo4::{guardado, loja as p4};
+        let raiz = guardado::raiz(&s.banco.conn).unwrap().unwrap();
+        let contas = guardado::contas(&s.banco.conn, &raiz).unwrap();
+        let abre = contas.contas_do_usuario(usuario).any(|c| {
+            let (_, _, cad) = c.cadeados.clone().unwrap();
+            p4::abrir(cad.de(p4::Finalidade::Senha).unwrap(), senha, p4::Finalidade::Senha, &raiz, &c.chave).is_ok()
+        });
+        abre
+    }
+
+    fn beta_contas(s: &Servico) -> crate::troca::protocolo4::contas::EstadoDasContas {
+        use crate::troca::protocolo4::guardado;
+        let raiz = guardado::raiz(&s.banco.conn).unwrap().unwrap();
+        guardado::contas(&s.banco.conn, &raiz).unwrap()
+    }
+
+    /// 010 (T005 P5; §5, G8): criar um gerente pede a senha de quem cria e a da pessoa; nasce a conta dela, criada pela
+    /// conta de quem cria, e o cadeado abre com a senha dela.
+    #[test]
+    fn beta_criar_gerente_com_as_duas_senhas() {
+        let (mut s, _) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let mut novo = json!({ "nome": "Bia", "senha": "bia-senha-2026", "senha2": "bia-senha-2026", "gerente": true,
+                               "ativo": true });
+        let r = beta_chamar(&mut s, "usuario_salvar", novo.clone());
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha_gerente")), "{r}");
+        assert_eq!(r["erro"], "Digite também a sua senha de gerente.", "pede a senha, e não diz que ela está errada");
+        novo["senha_gerente"] = json!("errada");
+        let r = beta_chamar(&mut s, "usuario_salvar", novo.clone());
+        assert_eq!(r["campo"], "senha_gerente", "{r}");
+        assert_eq!(beta_contas(&s).contas.len(), 1, "nada foi criado");
+        novo["senha_gerente"] = json!("balcao-azul-2026");
+        let r = beta_chamar(&mut s, "usuario_salvar", novo);
+        assert_eq!(r["ok"], true, "{r}");
+        let bia = r["dados"]["id"].as_str().unwrap().to_string();
+        let contas = beta_contas(&s);
+        assert_eq!(contas.contas.len(), 2);
+        let conta_ana = contas.contas_do_usuario(&ana).next().unwrap().id;
+        assert_eq!(contas.contas_do_usuario(&bia).next().unwrap().criador, Some(conta_ana));
+        assert!(beta_abre(&s, &bia, "bia-senha-2026"));
+        assert!(!beta_abre(&s, &bia, "balcao-azul-2026"));
+    }
+
+    /// G8: promover um operador pelo cadastro dele cria a conta (com as duas senhas); pelo mapa de gerentes, é
+    /// recusado (o mapa não tem a senha da pessoa).
+    #[test]
+    fn beta_promover_operador() {
+        let (mut s, _) = beta_com_codigo();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Caio", "senha": "caio-1234", "senha2": "caio-1234", "ativo": true }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let caio = r["dados"]["id"].as_str().unwrap().to_string();
+        let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": {}, "gerentes": { caio.clone(): true } }));
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("gerentes")), "{r}");
+        assert!(!usuarios::buscar(&s.banco.conn, &caio).unwrap().gerente, "nada mudou");
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "id": caio, "nome": "Caio", "ativo": true, "gerente": true, "senha": "caio-gerente-26",
+                    "senha2": "caio-gerente-26", "senha_gerente": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(usuarios::buscar(&s.banco.conn, &caio).unwrap().gerente);
+        assert!(beta_abre(&s, &caio, "caio-gerente-26"));
+        // Já com a conta, o mapa pode tirar e devolver o papel (a conta é a mesma; não nasce outra).
+        let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": {}, "gerentes": { caio.clone(): false } }));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": {}, "gerentes": { caio.clone(): true } }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(beta_contas(&s).contas_do_usuario(&caio).count(), 1);
+    }
+
+    /// V7-B7: a senha de um gerente só ele mesmo troca: pelo cadastro, nem outro gerente nem ele mesmo a redefinem.
+    #[test]
+    fn beta_redefinir_a_senha_de_um_gerente_e_recusado() {
+        let (mut s, _) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Bia", "senha": "bia-senha-2026", "senha2": "bia-senha-2026", "gerente": true,
+                    "ativo": true, "senha_gerente": "balcao-azul-2026" }),
+        );
+        let bia = r["dados"]["id"].as_str().unwrap().to_string();
+        for (id, nome) in [(&bia, "Bia"), (&ana, "Ana")] {
+            let r = beta_chamar(
+                &mut s,
+                "usuario_salvar",
+                json!({ "id": id, "nome": nome, "ativo": true, "senha": "outra-senha-26", "senha2": "outra-senha-26" }),
+            );
+            assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "{nome}: {r}");
+        }
+        assert!(beta_abre(&s, &bia, "bia-senha-2026") && beta_abre(&s, &ana, "balcao-azul-2026"), "nada mudou");
+    }
+
+    /// E8: a troca de senha do gerente deixa o cadeado e a senha de entrada iguais (a nova abre, a antiga não), e o
+    /// código de recuperação continua abrindo.
+    #[test]
+    fn beta_troca_de_senha_do_gerente() {
+        use crate::troca::protocolo4::{guardado, loja as p4};
+        let (mut s, codigo) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let r = beta_chamar(
+            &mut s,
+            "senha_trocar",
+            json!({ "atual": "errada", "nova": "nova-1234", "nova2": "nova-1234" }),
+        );
+        assert_eq!(r["campo"], "atual", "{r}");
+        let r = beta_chamar(
+            &mut s,
+            "senha_trocar",
+            json!({ "atual": "balcao-azul-2026", "nova": "verde-claro-2027", "nova2": "verde-claro-2027" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(beta_abre(&s, &ana, "verde-claro-2027"));
+        assert!(!beta_abre(&s, &ana, "balcao-azul-2026"));
+        assert!(usuarios::conferir_senha(&s.banco.conn, &ana, "verde-claro-2027").is_ok(), "a entrada é a mesma");
+        let raiz = guardado::raiz(&s.banco.conn).unwrap().unwrap();
+        let contas = guardado::contas(&s.banco.conn, &raiz).unwrap();
+        let c = contas.contas_do_usuario(&ana).next().unwrap();
+        let (posicao, _, cad) = c.cadeados.clone().unwrap();
+        assert_eq!(posicao, 2, "o conjunto novo é o seguinte da corrente");
+        assert!(p4::abrir(cad.de(p4::Finalidade::Codigo).unwrap(), &codigo, p4::Finalidade::Codigo, &raiz, &c.chave)
+            .is_ok());
+    }
+
+    /// G10: um gerente que chegou pela troca sem a chave da loja (`gerente = 1` sem conta) não assina nada: criar um
+    /// gerente falha com o texto, e nada é gravado.
+    #[test]
+    fn beta_gerente_sem_conta_nao_assina() {
+        let (mut s, _) = beta_com_codigo();
+        let disp = s.banco.dispositivo.clone();
+        let forjado = usuarios::criar(&s.banco.conn, &disp, "Zé", "ze-senha-1234", true).unwrap();
+        usuarios::definir_gerente(&s.banco.conn, &forjado.id, true).unwrap();
+        s.sessao = Some(Sessao { usuario_id: forjado.id.clone(), nome: "Zé".into(), gerente: true });
+        let antes = beta_contas(&s).contas.len();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Bia", "senha": "bia-senha-2026", "senha2": "bia-senha-2026", "gerente": true,
+                    "ativo": true, "senha_gerente": "ze-senha-1234" }),
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["erro"], crate::troca::protocolo4::acao::TEXTO_SEM_CONTA);
+        assert_eq!(beta_contas(&s).contas.len(), antes);
+        assert!(usuarios::listar(&s.banco.conn, false).unwrap().iter().all(|u| u.nome != "Bia"), "nada foi gravado");
+    }
+
+    /// H8: com um operador na tela, a senha de um gerente abre a conta dele (a conta que abre é a que age); acima de 8
+    /// gerentes ativos, a tela pede o nome. I9: as senhas erradas contam no contador do aperto, com a espera.
+    #[test]
+    fn beta_operador_na_tela_e_o_contador() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        let (mut s, _) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Caio", "senha": "caio-1234", "senha2": "caio-1234",
+                                                               "ativo": true }),
+        );
+        let caio = r["dados"]["id"].as_str().unwrap().to_string();
+        let a = acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::DaTela(&caio)).unwrap();
+        assert_eq!(a.usuario_id, ana, "a conta que abre é a da Ana");
+        assert!(acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::SoDoUsuario(&caio)).is_err());
+        // O contador: 5 erradas, e a 6ª espera (mesmo com a senha certa).
+        for _ in 0..TENTATIVAS_MAXIMAS {
+            let e = s.abrir_acao_de_gerente("errada", Quem::DaTela(&ana), "senha").unwrap_err();
+            assert_eq!(e.nome_do_campo(), Some("senha"));
+        }
+        let e = s.abrir_acao_de_gerente("balcao-azul-2026", Quem::DaTela(&ana), "senha").unwrap_err();
+        assert!(e.to_string().contains("Espere"), "{e}");
+        usuarios::limpar_falhas(&s.banco.conn, "gerente").unwrap();
+        // Mais de 8 gerentes ativos: a tela pede o nome.
+        for i in 0..8 {
+            let r = beta_chamar(
+                &mut s,
+                "usuario_salvar",
+                json!({ "nome": format!("Gerente {i}"), "senha": format!("senha-g-{i}-26"),
+                        "senha2": format!("senha-g-{i}-26"), "gerente": true, "ativo": true,
+                        "senha_gerente": "balcao-azul-2026" }),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+        }
+        let e = acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::DaTela(&caio)).unwrap_err();
+        assert_eq!(e.nome_do_campo(), Some("gerente"));
+        assert!(acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::Gerente(&ana)).is_ok(), "escolhido pelo nome");
+    }
+
+    /// 010 (T005 P6, F3): as boas-vindas de um computador vazio listam só as cópias da Beta (tipo 4); a de antes da
+    /// Beta (tipo 3), na mesma pasta, não aparece.
+    #[test]
+    fn beta_boas_vindas_so_com_as_copias_da_beta() {
+        let raiz = std::env::temp_dir().join(format!("rustinho-beta-boas-vindas-{}", crate::tempo::novo_id()));
+        let pasta = raiz.join("pendrive");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let fazer_em = |nome: &str, beta: bool| -> String {
+            let c = raiz.join(nome).join("rustinho.db");
+            std::fs::create_dir_all(c.parent().unwrap()).unwrap();
+            let b = crate::banco::Banco::abrir(&c).unwrap();
+            if beta {
+                crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1111");
+            } else {
+                let u = crate::faixas::para_testes::configurar(&b, "Caixa 9", 0);
+                backup::gerente_conferido(&b.conn, &u, "1234", None).unwrap();
+            }
+            drop(b);
+            let feito = backup::fazer(&c, false).unwrap();
+            let origem = std::path::PathBuf::from(&feito.arquivo);
+            let destino = pasta.join(origem.file_name().unwrap());
+            std::fs::copy(&origem, &destino).unwrap();
+            destino.display().to_string()
+        };
+        let da_beta = fazer_em("beta", true);
+        let de_antes = fazer_em("antes", false);
+        let (cv, mut s) = {
+            let c = raiz.join("vazio").join("rustinho.db");
+            (c.clone(), Servico::abrir(&c).unwrap())
+        };
+        let _ = cv;
+        let r: Value =
+            serde_json::from_str(&s.chamar("inicio_copias", &json!({ "pasta": pasta }).to_string())).unwrap();
+        let caminhos: Vec<String> =
+            r["dados"].as_array().unwrap().iter().map(|c| c["caminho"].as_str().unwrap().to_string()).collect();
+        assert_eq!(caminhos, vec![da_beta], "{r}");
+        assert!(!caminhos.contains(&de_antes));
+        drop(s);
+        let _ = std::fs::remove_dir_all(&raiz);
     }
 
     /// f) Pela api, do jeito que a tela usa: com duas peças com o mesmo
@@ -4747,8 +5190,10 @@ mod testes {
             chamar(
                 s,
                 "usuario_salvar",
-                &json!({ "nome": nome, "senha": senha, "senha2": senha, "ativo": true, "gerente": gerente })
-                    .to_string(),
+                // 010 (T005 P5): criar um gerente pede a senha de quem cria (para operador, ela é ignorada).
+                &json!({ "nome": nome, "senha": senha, "senha2": senha, "ativo": true, "gerente": gerente,
+                         "senha_gerente": "balcao-azul-2026" })
+                .to_string(),
             )
         };
         for (senha, ok) in [("cur", false), ("café", true)] {
@@ -4773,17 +5218,21 @@ mod testes {
         let r = chamar(
             &mut s,
             "usuario_salvar",
-            &json!({ "id": bia.id, "nome": "Bia", "ativo": true, "senha": "1234567", "senha2": "1234567", "gerente": true })
-                .to_string(),
+            &json!({ "id": bia.id, "nome": "Bia", "ativo": true, "senha": "1234567", "senha2": "1234567", "gerente": true,
+                     "senha_gerente": "balcao-azul-2026" })
+            .to_string(),
         );
         assert_eq!(r["ok"], false, "{r}");
+        // 010 (T005 P5, G8): numa loja da Beta, promover sem a senha da pessoa é recusado: é a senha dela que tranca
+        // a conta de gerente nova (antes, a promoção sem trocar a senha passava).
         let r = chamar(
             &mut s,
             "usuario_salvar",
-            &json!({ "id": bia.id, "nome": "Bia", "ativo": true, "senha": "", "senha2": "", "gerente": true })
-                .to_string(),
+            &json!({ "id": bia.id, "nome": "Bia", "ativo": true, "senha": "", "senha2": "", "gerente": true,
+                     "senha_gerente": "balcao-azul-2026" })
+            .to_string(),
         );
-        assert_eq!(r["ok"], true, "sem trocar a senha nada é forçado: {r}");
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "{r}");
         // Operador comum: 4 basta na troca.
         let r = chamar(
             &mut s,

@@ -343,15 +343,16 @@ fn d09_5_senha_presa_a_acao_e_aos_dados() {
     assert_eq!(l.estoque(&p.filtro), "8", "o ajuste corrigido não podia passar com a senha do errado");
 
     // Usuários: mexer na conta de um gerente com Usuários livre ainda pede
-    // a senha para aquela gravação.
+    // a senha para aquela gravação. 010 (T005 P5): numa loja da Beta, criar um
+    // gerente também leva a senha do gerente que cria (`senha_gerente`).
     l.entrar("Ana", SENHA_ANA);
     l.ok("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
     l.entrar("Bia", SENHA_BIA);
-    let nova_gerente =
-        json!({ "nome": "Gil", "senha": "gil-12345", "senha2": "gil-12345", "ativo": true, "gerente": true });
+    let nova_gerente = json!({ "nome": "Gil", "senha": "gil-12345", "senha2": "gil-12345", "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA });
     so_o_gerente(&mut l, "usuario_salvar", nova_gerente.clone());
-    let outra =
-        json!({ "nome": "Gil", "senha": "outra-senha", "senha2": "outra-senha", "ativo": true, "gerente": true });
+    let outra = json!({ "nome": "Gil", "senha": "outra-senha", "senha2": "outra-senha", "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA });
     liberar(&mut l, "usuario_salvar", &outra);
     so_o_gerente(&mut l, "usuario_salvar", nova_gerente);
     l.ok("usuario_salvar", outra);
@@ -549,7 +550,8 @@ fn d09_9_senha_do_gerente_nao_e_gravada() {
     const SENHA_GIL: &str = "Zebra-Listrada-Azul-4729";
     l.ok(
         "usuario_salvar",
-        json!({ "nome": "Gil", "senha": SENHA_GIL, "senha2": SENHA_GIL, "ativo": true, "gerente": true }),
+        json!({ "nome": "Gil", "senha": SENHA_GIL, "senha2": SENHA_GIL, "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA }),
     );
     l.entrar("Bia", SENHA_BIA);
     let errada = "Girafa-Pintada-Verde-8113";
