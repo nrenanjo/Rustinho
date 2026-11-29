@@ -33,6 +33,18 @@ pub const TETO_POR_CONTA: usize = 32;
 pub const LIMITE_DA_ENTRADA: usize = 32 * 1024 * 1024;
 /// O máximo de itens assinados que a entrada confere (E7): criações, eventos, aprovações e retiradas.
 pub const ITENS_MAXIMOS: usize = 20_000;
+#[cfg(test)]
+thread_local!(static ITENS_MAXIMOS_DE_TESTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+
+/// O limite de itens; só os testes o baixam (para provar que a resposta grande demais não grava nada).
+fn itens_maximos() -> usize {
+    #[cfg(test)]
+    if let Some(n) = ITENS_MAXIMOS_DE_TESTE.with(|c| c.get()) {
+        return n;
+    }
+    ITENS_MAXIMOS
+}
+
 /// O tamanho máximo do JSON da linha-raiz na entrada.
 const LINHA_RAIZ_MAXIMA: usize = 4096;
 
@@ -46,6 +58,9 @@ pub const TEXTO_TETO_AO_ATENDER: &str = "O gerente que fez este convite já apro
 /// Texto para a tela (F-05, I1): o mesmo computador ainda está aprovado com a identidade antiga (o fantasma).
 pub const TEXTO_FANTASMA: &str = "Este computador ainda aparece na loja com a identidade antiga. Antes de aprovar de \
      novo, retire o computador antigo na lista de caixas (ele aparece com o mesmo nome).";
+/// Texto para a tela (B-3 da revisão 18): a identidade do computador novo já foi retirada desta loja.
+pub const TEXTO_CHAVE_RETIRADA: &str = "Este computador foi retirado da loja com a identidade que ele tem agora. Gere \
+     uma identidade nova nele (Configurações › Caixas da loja) e peça um convite novo.";
 /// Texto para a tela: quem atende não está autorizado.
 pub const TEXTO_ATENDENTE_NAO_AUTORIZADO: &str = "Este caixa não está autorizado a aprovar outros caixas nesta loja.";
 /// Texto para a tela: o convite não tem a autorização da loja, ou ela não confere.
@@ -142,6 +157,9 @@ fn na_transacao_imediata<T>(conn: &Connection, f: impl FnOnce() -> Resultado<T>)
 /// Atende o pedido de entrada do convite `convite_id` (já casado com a prova do canal): numa transação `IMMEDIATE`,
 /// confere o convite e a autorização, o teto e o F-05, assina a (b) com a chave deste computador (`atendente`) e grava.
 /// Repetir depois de uma queda (o mesmo computador, o convite já usado por ele) não grava nada de novo.
+///
+/// B-3 da revisão 18: devolve o registro da entrada, montado e conferido (o tamanho, os 20 mil itens) **dentro** da
+/// mesma transação: se ele não puder ir, nada fica gravado, e o convite não é gasto.
 pub fn atender(
     conn: &Connection,
     raiz: &LinhaRaiz,
@@ -149,11 +167,16 @@ pub fn atender(
     convite_id: &str,
     pedido: &Pedido,
     agora: &str,
-) -> Resultado<()> {
+) -> Resultado<RegistroDaEntrada> {
     if !pedido.confere() || !dispositivo_valido(&pedido.dispositivo) {
         return Err(Erro::validacao("O pedido do caixa novo não confere."));
     }
-    na_transacao_imediata(conn, || atender_na_trava(conn, raiz, atendente, convite_id, pedido, agora))
+    na_transacao_imediata(conn, || {
+        atender_na_trava(conn, raiz, atendente, convite_id, pedido, agora)?;
+        let r = registro_da_entrada(conn, raiz)?;
+        r.para_json()?;
+        Ok(r)
+    })
 }
 
 struct LinhaDoConvite {
@@ -237,6 +260,11 @@ fn atender_na_trava(
         }
         return Err(Erro::validacao("Este convite já foi usado ou cancelado. Peça um novo convite ao gerente."));
     }
+    // B-3 da revisão 18: a chave que esta loja já retirou não volta (a retirada vale para sempre para ela): recusa cedo,
+    // sem gastar o convite nem a vaga.
+    if reg.conhecidas.contains(&pedido.chave) && !reg.autorizada(&pedido.chave) {
+        return Err(Erro::validacao(TEXTO_CHAVE_RETIRADA));
+    }
     // F-05 (I1): um dispositivo, uma chave autorizada.
     let fantasma = reg
         .aprovacoes
@@ -319,7 +347,7 @@ impl RegistroDaEntrada {
     }
 
     pub fn para_json(&self) -> Resultado<RegistroDaEntradaJson> {
-        if self.itens() > ITENS_MAXIMOS {
+        if self.itens() > itens_maximos() {
             return Err(Erro::validacao(TEXTO_ENTRADA_GRANDE));
         }
         Ok(RegistroDaEntradaJson {
@@ -332,17 +360,19 @@ impl RegistroDaEntrada {
         })
     }
 
-    /// Lê o registro que chegou: acima de 20 mil itens, recusado inteiro (E7); a linha-raiz tem de se ler e conferir;
+    /// Lê o registro que chegou: acima de 20 mil itens, recusado inteiro (E7); a linha-raiz tem de se ler (a assinatura
+    /// é conferida depois da prova);
     /// um item que não se lê (o formato, o tamanho) fica de fora, e a conferência das assinaturas é na aplicação.
     pub fn de_json(j: RegistroDaEntradaJson) -> Resultado<RegistroDaEntrada> {
         let itens = j.criacoes.len() + j.eventos.len() + j.aprovacoes.len() + j.retiradas.len();
-        if itens > ITENS_MAXIMOS {
+        if itens > itens_maximos() {
             return Err(Erro::validacao(TEXTO_ENTRADA_GRANDE));
         }
+        // B-5 da revisão 18: aqui só a forma; a assinatura da linha-raiz é conferida depois da prova do servidor
+        // (`canal::receber_entrada`), e de novo ao fixá-la.
         let linha_raiz: LinhaRaiz = (j.linha_raiz.len() <= LINHA_RAIZ_MAXIMA)
             .then(|| serde_json::from_str(&j.linha_raiz).ok())
             .flatten()
-            .filter(LinhaRaiz::valida)
             .ok_or_else(|| Erro::validacao(TEXTO_LINHA_RAIZ_ILEGIVEL))?;
         Ok(RegistroDaEntrada {
             linha_raiz,
@@ -393,6 +423,7 @@ mod testes {
     use super::super::registro_plano::{AprovacaoLoja, Computador};
     use super::*;
     use crate::banco::Banco;
+    use rusqlite::params;
 
     const SENHA: &str = "1234";
 
@@ -561,6 +592,165 @@ mod testes {
         assert!(r.unwrap_err().to_string().contains("não está mais autorizado"));
     }
 
+    /// B-3 da revisão 18: se a resposta não puder ir (aqui, o limite de itens baixado), quem atende não grava nada: nem
+    /// a (b), nem o convite usado.
+    #[test]
+    fn a_resposta_grande_demais_nao_grava_nada() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        let n = linhas(&m.b.conn, "caixa_aprovacao");
+        ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(Some(2)));
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_ENTRADA_GRANDE);
+        assert_eq!(linhas(&m.b.conn, "caixa_aprovacao"), n, "a (b) não ficou");
+        let usado: Option<String> =
+            m.b.conn.query_row("SELECT usado_em FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        assert!(usado.is_none(), "o convite não foi gasto");
+        let (_, reg) = guardado::registro(&m.b.conn, &m.lr).unwrap();
+        assert!(!reg.conhecidas.contains(&id_novo.publica()));
+        // Com o limite normal, o mesmo convite atende.
+        atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora()).unwrap();
+    }
+
+    /// B-3 da revisão 18: a identidade que esta loja já retirou é recusada cedo, sem gastar o convite.
+    #[test]
+    fn a_chave_retirada_e_recusada_sem_gastar_o_convite() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        aprovar_a(&m.b.conn, &m.ana, &id_novo.publica(), &id_novo.publica_troca(), "disp-novo");
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        super::super::retirada::retirar_computador(&m.b.conn, &ac, "disp-novo", None, "x", &m.atendente.publica())
+            .unwrap();
+        let c = convite(&m, &pedido).unwrap();
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_CHAVE_RETIRADA);
+        let usado: Option<String> =
+            m.b.conn.query_row("SELECT usado_em FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        assert!(usado.is_none(), "o convite não foi gasto");
+    }
+
+    /// B-6 da revisão 18: quem atende confere o convite e a autorização inteiros: outra loja, vencido, o código de outro
+    /// computador, sem a autorização, com outro nome ou com a assinatura estragada.
+    #[test]
+    fn atender_confere_o_convite_e_a_autorizacao() {
+        let m = montar();
+        let agora = crate::tempo::agora();
+        let caso = |mexer: &str, pedido: &Pedido, quando: &str| -> String {
+            let c = convite(&m, pedido).unwrap();
+            if !mexer.is_empty() {
+                m.b.conn.execute(mexer, [&c.id]).unwrap();
+            }
+            atender(&m.b.conn, &m.lr, &m.atendente, &c.id, pedido, quando).unwrap_err().to_string()
+        };
+        let (_, p) = novo("disp-novo");
+        assert_eq!(
+            caso("UPDATE p4_convite SET loja_id = 'outra' WHERE id = ?1", &p, &agora),
+            "Este convite é de outra loja."
+        );
+        let depois = crate::tempo::somar_segundos(&agora, 3600).unwrap();
+        assert!(caso("", &p, &depois).contains("venceu"));
+        // O convite de um computador, usado pelo pedido de outro (o código não confere).
+        let c = convite(&m, &p).unwrap();
+        let (_, outro) = novo("disp-outro");
+        let e = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &outro, &agora).unwrap_err().to_string();
+        assert!(e.contains("O código deste caixa não confere"), "{e}");
+        assert_eq!(
+            caso("UPDATE p4_convite SET autorizacao = NULL WHERE id = ?1", &p, &agora),
+            TEXTO_AUTORIZACAO_NAO_CONFERE
+        );
+        assert_eq!(
+            caso("UPDATE p4_convite SET nome_caixa = 'Outro' WHERE id = ?1", &p, &agora),
+            TEXTO_AUTORIZACAO_NAO_CONFERE
+        );
+        let c = convite(&m, &p).unwrap();
+        let json: String =
+            m.b.conn.query_row("SELECT autorizacao FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        let mut aut: Autorizacao = serde_json::from_str(&json).unwrap();
+        aut.assinatura_loja[0] ^= 1;
+        m.b.conn
+            .execute(
+                "UPDATE p4_convite SET autorizacao = ?2 WHERE id = ?1",
+                params![c.id, serde_json::to_string(&aut).unwrap()],
+            )
+            .unwrap();
+        let e = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &p, &agora).unwrap_err().to_string();
+        assert_eq!(e, TEXTO_AUTORIZACAO_NAO_CONFERE, "a assinatura estragada");
+    }
+
+    /// B-6 da revisão 18: o teto não barra a mesma chave já aprovada pela conta (não é um computador a mais).
+    #[test]
+    fn o_teto_deixa_aprovar_de_novo_a_mesma_chave() {
+        let m = montar();
+        aprovar_mais(&m.b.conn, &m.ana, 30);
+        let (id_novo, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        // Depois do convite (com 31), a Ana aprova a mesma chave por outro caminho: são 32, e uma delas é esta.
+        aprovar_a(&m.b.conn, &m.ana, &id_novo.publica(), &id_novo.publica_troca(), "disp-novo");
+        atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora())
+            .expect("a mesma chave não conta de novo no teto");
+    }
+
+    /// B-6 da revisão 18: dentro de uma transação de quem chama, o atendimento usa um ponto de retorno: o erro desfaz só
+    /// o que ele fez, e a transação de fora continua.
+    #[test]
+    fn atender_dentro_de_uma_transacao_usa_o_ponto_de_retorno() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        m.b.conn.execute_batch("BEGIN").unwrap();
+        m.b.conn.execute("INSERT INTO config (chave, valor) VALUES ('teste_de_fora', '1')", []).unwrap();
+        // O erro vem depois de a (b) ser gravada (a resposta grande demais): o ponto de retorno a desfaz.
+        ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(Some(2)));
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_ENTRADA_GRANDE);
+        m.b.conn.execute_batch("COMMIT").unwrap();
+        let fora: Option<String> = crate::config::ler(&m.b.conn, "teste_de_fora").unwrap();
+        assert_eq!(fora.as_deref(), Some("1"), "o que a transação de fora fez continua");
+        let (_, reg) = guardado::registro(&m.b.conn, &m.lr).unwrap();
+        assert!(!reg.conhecidas.contains(&id_novo.publica()), "a (b) foi desfeita");
+    }
+
+    /// B-6 da revisão 18 (D7): a linha-raiz com a mesma chave da loja e outro conteúdo é recusada sem gravar.
+    #[test]
+    fn a_linha_raiz_da_mesma_chave_com_outro_conteudo_e_recusada() {
+        let m = montar();
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let mut r = registro_da_entrada(&m.b.conn, &m.lr).unwrap();
+        let b = Banco::em_memoria().unwrap();
+        guardado::fixar_raiz(&b.conn, &m.lr).unwrap();
+        r.linha_raiz =
+            LinhaRaiz::assinar(&ac.par_loja().unwrap(), &m.lr.loja_id, m.lr.conta_primeira, [3; 32], &m.lr.criada_em);
+        assert!(r.linha_raiz.valida());
+        assert_eq!(aplicar_entrada(&b.conn, &r).unwrap_err().to_string(), TEXTO_LINHA_RAIZ_DIFERENTE);
+        assert_eq!(guardado::raiz(&b.conn).unwrap(), Some(m.lr.clone()));
+        assert_eq!(linhas(&b.conn, "conta_evento"), 0, "nada do registro ficou");
+    }
+
+    /// B-6 da revisão 18: a criação de uma conta que não é a primeira (assinada pelo criador) também é guardada só na
+    /// cópia que confere: a com a assinatura do criador estragada, chegando antes, não ocupa o lugar da boa.
+    #[test]
+    fn a_criacao_de_outra_conta_estragada_nao_ocupa_o_lugar() {
+        let m = montar();
+        let bia = crate::usuarios::criar(&m.b.conn, &m.b.dispositivo, "Bia", "2222", true).unwrap().id;
+        crate::usuarios::definir_gerente(&m.b.conn, &bia, true).unwrap();
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let conta_bia = acao::criar_conta(&m.b.conn, &ac, &bia, "2222").unwrap();
+        let mut r = registro_da_entrada(&m.b.conn, &m.lr).unwrap();
+        let boa = r.criacoes.iter().find(|c| c.id() == conta_bia).unwrap().clone();
+        let mut ruim = boa.clone();
+        if let Some(a) = ruim.assinatura_criador.as_mut() {
+            a[0] ^= 1;
+        }
+        r.criacoes.insert(0, ruim);
+        let b = Banco::em_memoria().unwrap();
+        aplicar_entrada(&b.conn, &r).unwrap();
+        let (cs, _, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+        assert_eq!(cs.iter().find(|c| c.id() == conta_bia), Some(&boa), "a criação da Bia guardada é a boa");
+    }
+
     /// I1 (F-05): um dispositivo, uma chave autorizada. O mesmo computador com a identidade antiga ainda autorizada (o
     /// fantasma) é recusado, e nada é gravado (o convite continua valendo para depois da retirada).
     #[test]
@@ -627,7 +817,9 @@ mod testes {
                 std::thread::spawn(move || {
                     let b = Banco::abrir(&caminho).unwrap();
                     barreira.wait();
-                    atender(&b.conn, &lr, &atendente, &id, &p, &crate::tempo::agora()).map_err(|e| e.to_string())
+                    atender(&b.conn, &lr, &atendente, &id, &p, &crate::tempo::agora())
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
                 })
             })
             .collect();
@@ -720,9 +912,17 @@ mod testes {
         assert_eq!(RegistroDaEntrada::de_json(j.clone()).unwrap_err().to_string(), TEXTO_ENTRADA_GRANDE);
         j.eventos.pop();
         assert!(RegistroDaEntrada::de_json(j).is_ok(), "com 20 mil, entra (os ilegíveis ficam de fora)");
-        // A linha-raiz mexida não se lê.
+        // B-5 da revisão 18: a linha-raiz mexida se lê (a forma), mas não confere; a recusa é depois da prova e ao fixar.
         let mut j: RegistroDaEntradaJson = serde_json::from_str(&ida).unwrap();
         j.linha_raiz = j.linha_raiz.replacen(&m.lr.loja_id, "outra-loja", 1);
+        let mexida = RegistroDaEntrada::de_json(j).unwrap();
+        assert!(!mexida.linha_raiz.valida());
+        let b = Banco::em_memoria().unwrap();
+        assert!(aplicar_entrada(&b.conn, &mexida).is_err(), "a linha-raiz que não confere não é fixada");
+        assert_eq!(guardado::raiz(&b.conn).unwrap(), None);
+        // A que nem se lê é recusada já na leitura.
+        let mut j: RegistroDaEntradaJson = serde_json::from_str(&ida).unwrap();
+        j.linha_raiz = "isso não é uma linha-raiz".into();
         assert_eq!(RegistroDaEntrada::de_json(j).unwrap_err().to_string(), TEXTO_LINHA_RAIZ_ILEGIVEL);
     }
 

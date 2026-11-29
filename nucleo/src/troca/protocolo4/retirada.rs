@@ -166,6 +166,12 @@ pub fn aprovar_este_mesmo(conn: &Connection, acao: &AcaoDeGerente, computador: &
     if !outros_autorizados(&reg, &computador.chave).is_empty() {
         return Err(Erro::validacao(TEXTO_HA_OUTRO_AUTORIZADO));
     }
+    // M-1 da revisão 18: o teto de 32 computadores da conta que age (as aprovações contam na vida, §3.4), como no
+    // convite.
+    let ja = reg.aprovadas_por(&acao.conta);
+    if !ja.contains(&computador.chave) && ja.len() >= super::ingresso::TETO_POR_CONTA {
+        return Err(Erro::validacao(super::ingresso::TEXTO_TETO_AO_GERAR));
+    }
     let a = Aprovacao::Loja(AprovacaoLoja::assinar(
         &acao.par_loja()?,
         &acao.par_conta()?,
@@ -344,6 +350,30 @@ mod testes {
         assert_eq!(linhas(&m, "caixa_retirada"), 2, "a com a chave desconhecida fica");
         aprovar(&m, &[8; 32], "disp-u");
         assert!(!registro(&m).autorizada(&[8; 32]), "a U chega retirada");
+    }
+
+    /// M-1 da revisão 18: "aprovar este mesmo computador" respeita o teto de 32 computadores da conta que age (as
+    /// aprovações contam na vida, mesmo as retiradas). Com 32, é recusado como no convite.
+    #[test]
+    fn aprovar_este_mesmo_respeita_o_teto_de_32() {
+        let m = montar();
+        // A Ana já aprovou a chave própria (o fantasma, depois da identidade nova) e mais 31, que ela retira.
+        for i in 0..31u8 {
+            aprovar(&m, &[i + 100; 32], &format!("disp-t{i}"));
+        }
+        let ac = acao_da_ana(&m);
+        let nova = Identidade::gerar().unwrap();
+        retirar_aprovados_por(&m.b.conn, &ac, &ac.conta, "loja nova", &nova.publica()).unwrap();
+        assert!(registro(&m).autorizadas().is_empty(), "ninguém autorizado: todos retirados");
+        let computador = Computador {
+            chave: nova.publica(),
+            chave_troca: nova.publica_troca(),
+            dispositivo: "disp-proprio",
+            nome: "Caixa 1",
+        };
+        let e = aprovar_este_mesmo(&m.b.conn, &ac, &computador).unwrap_err();
+        assert_eq!(e.to_string(), super::super::ingresso::TEXTO_TETO_AO_GERAR, "a 33ª aprovação da conta é recusada");
+        assert!(!registro(&m).autorizada(&nova.publica()));
     }
 
     /// P6 (G1, H1, I3): "aprovar este mesmo computador" só quando, retirados os fantasmas, não sobra outro autorizado.

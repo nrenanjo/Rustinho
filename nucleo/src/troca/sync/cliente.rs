@@ -426,9 +426,7 @@ pub(crate) fn puxar_por(
         let voltou = agora_ms();
         // 010 (T006a, P7; H5): o outro computador é de outra loja (ele recusou, ou a linha-raiz dele é outra).
         if let Some(minha) = crate::loja::resumo_da_raiz(&conn)? {
-            let outra = resposta["recusado"].as_str() == Some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA)
-                || resposta["raiz"].as_str().is_some_and(|dele| dele != minha);
-            if outra {
+            if resposta_de_outra_loja(&minha, &resposta) {
                 crate::loja::anotar_outra_loja(&conn, resposta["nome"].as_str().unwrap_or(""), &alvo.ip().to_string())?;
                 return Err(Erro::validacao(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA));
             }
@@ -629,6 +627,13 @@ pub(super) fn completo_antes(conn: &Connection, dispositivo: &str) -> Resultado<
         .query_row("SELECT completo_em IS NOT NULL FROM sync_par WHERE dispositivo = ?1", [dispositivo], |l| l.get(0))
         .optional()?
         .unwrap_or(false))
+}
+
+/// 010 (T006a, P7; H5): a resposta diz que o outro computador é de outra loja: ele recusou por isso, ou a linha-raiz
+/// dele (o resumo em `raiz`) é outra que `minha`.
+pub(super) fn resposta_de_outra_loja(minha: &str, resposta: &Value) -> bool {
+    resposta["recusado"].as_str() == Some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA)
+        || resposta["raiz"].as_str().is_some_and(|dele| dele != minha)
 }
 
 /// Pede ao distribuidor uma faixa de códigos das peças. A faixa chega como

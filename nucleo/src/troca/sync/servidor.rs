@@ -40,6 +40,12 @@ pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> R
     if a.senha.is_empty() {
         return Ok(());
     }
+    // B-1 da revisão 18: numa loja da Beta não há o protocolo 3, nem com a convivência (falha fechada também quando a
+    // linha-raiz não se lê).
+    if !matches!(crate::troca::protocolo4::guardado::tem_linha_raiz(&conn), Ok(false)) {
+        crate::registro::anotar("troca de dados: protocolo 3 recusado (loja da Beta)");
+        return Ok(());
+    }
     let k = Chaves::de(&conn, &a.senha)?;
     let mut fio = FioP3 { fluxo, chaves: &k };
     let pedido = fio.receber(TAMANHO_PEDIDO, PRAZO_DO_PEDIDO, Some(parar))?;

@@ -87,6 +87,11 @@ pub(super) fn abrir_fio<'a>(
             }
         }
     }
+    // B-1 da revisão 18: numa loja da Beta (ou com a linha-raiz ilegível), nunca o P3. Com o contexto (o par sem chave
+    // autorizada aqui: retirado ou desconhecido), a recusa da conexão segura.
+    if ctx.is_some() && !matches!(crate::troca::protocolo4::guardado::tem_linha_raiz(conn), Ok(false)) {
+        return Err(Erro::validacao(crate::troca::protocolo4::canal::TEXTO_RECUSA));
+    }
     // 010 (T006a, P7): numa loja da Beta, sem o contexto do P4 não há troca (nunca o P3): a identidade não abriu agora,
     // ou este computador não está autorizado.
     if ctx.is_none() {

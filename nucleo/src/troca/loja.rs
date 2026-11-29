@@ -354,9 +354,14 @@ pub fn resumo_da_raiz(conn: &Connection) -> Resultado<Option<String>> {
 }
 
 /// 010 (T006a, P7; I5): o anúncio de um computador com a mesma loja e outra linha-raiz. Vira aviso no máximo uma vez
-/// por dia (categoria ATENÇÃO, `origem` = "anuncio"), e nunca por cima de uma recusa de verdade mais nova.
+/// por dia (categoria ATENÇÃO, `origem` = "anuncio"), e nunca por cima de uma recusa de verdade (B-4 da revisão 18).
 pub fn anotar_outra_loja_pelo_anuncio(conn: &Connection, endereco: &str) -> Resultado<()> {
     let antes: Option<Value> = config::ler(conn, OUTRA_LOJA)?.and_then(|t| serde_json::from_str(&t).ok());
+    // B-4 da revisão 18: o anúncio (que qualquer computador da rede pode mandar) nunca sobrescreve a recusa de uma
+    // tentativa de troca de verdade.
+    if antes.as_ref().is_some_and(|a| a["origem"].as_str() != Some("anuncio")) {
+        return Ok(());
+    }
     if let Some(a) = &antes {
         let dias: f64 = conn
             .query_row("SELECT julianday('now') - julianday(?1)", [a["quando"].as_str()], |l| {

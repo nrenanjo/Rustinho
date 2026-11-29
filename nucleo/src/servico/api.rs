@@ -2349,10 +2349,12 @@ impl Servico {
                     )?;
                 }
                 if acao.is_some() || d.chave.trim().is_empty() {
+                    // B-8 da revisão 18: na Beta, quem age é o gerente cuja senha abriu a ação (H8).
+                    let quem = acao.as_ref().map_or(sessao.usuario_id.as_str(), |a| a.usuario_id.as_str());
                     auditoria::registrar(
                         &tx,
                         &disp,
-                        Some(&sessao.usuario_id),
+                        Some(quem),
                         "caixa.retirar",
                         "sync_par",
                         &d.dispositivo,
@@ -2405,7 +2407,7 @@ impl Servico {
                         &acao,
                         &d.codigo_pedido,
                         &d.nome,
-                        &sessao.usuario_id,
+                        &acao.usuario_id,
                         &endereco,
                     )?
                 } else {
@@ -2468,7 +2470,7 @@ impl Servico {
                 auditoria::registrar(
                     &tx,
                     &disp,
-                    Some(&sessao.usuario_id),
+                    Some(&acao.usuario_id),
                     "p4_aprovar_este_computador",
                     "caixa",
                     &disp,
@@ -2494,7 +2496,7 @@ impl Servico {
                     auditoria::registrar(
                         &tx,
                         &disp,
-                        Some(&sessao.usuario_id),
+                        Some(&acao.usuario_id),
                         "caixa.retirar",
                         "caixa",
                         &d.conta,

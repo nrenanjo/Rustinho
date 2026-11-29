@@ -585,6 +585,10 @@ impl CanalIngresso<ClientConnection> {
                 ) {
                     return Err(Erro::validacao(TEXTO_PROVA_DO_SERVIDOR));
                 }
+                // B-5 da revisão 18: a linha-raiz só é conferida depois da prova.
+                if !registro.linha_raiz.valida() {
+                    return Err(Erro::validacao(super::ingresso::TEXTO_LINHA_RAIZ_ILEGIVEL));
+                }
                 Ok(Entrada::Beta(registro))
             }
             MensagemIngresso::Aprovado { prova_servidor, raiz, loja_id, linhas } => {

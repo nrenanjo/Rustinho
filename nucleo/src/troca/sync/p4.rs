@@ -568,6 +568,10 @@ pub fn registro_de_caixas_cheio(conn: &Connection) -> Resultado<bool> {
 /// T010: o protocolo 3 vale com este caixa? O caixa que ainda não é do P4 (sem raiz
 /// fixada) continua como antes; o caixa do P4, só durante a convivência (A4).
 pub(super) fn p3_permitido(conn: &Connection) -> bool {
+    // B-1 da revisão 18: numa loja da Beta (ou sem conseguir ler a linha-raiz), nunca o protocolo 3.
+    if !matches!(guardado::tem_linha_raiz(conn), Ok(false)) {
+        return false;
+    }
     !tem_raiz_fixada(conn) || convivencia_p3_ate(conn).ok().flatten().is_some()
 }
 
@@ -577,6 +581,10 @@ pub(super) fn p3_permitido(conn: &Connection) -> bool {
 pub fn definir_convivencia_p3(conn: &Connection, dias: Option<i64>, gerente: &str) -> Resultado<Option<String>> {
     if gerente.trim().is_empty() {
         return Err(Erro::validacao("Só o gerente libera os caixas antigos."));
+    }
+    // B-1 da revisão 18: numa loja da Beta não há caixas antigos (todos trocam pela conexão segura).
+    if dias.is_some() && guardado::tem_linha_raiz(conn)? {
+        return Err(Erro::validacao(TEXTO_SEM_CAIXAS_ANTIGOS_NA_BETA));
     }
     let ate = match dias {
         None => None,
@@ -613,8 +621,21 @@ pub fn definir_convivencia_p3(conn: &Connection, dias: Option<i64>, gerente: &st
 pub fn tem_raiz_fixada(conn: &Connection) -> bool {
     // 010 (T006a, §6): numa loja da Beta, "tem raiz" é ter a linha-raiz (o caixa que entrou pelo convite da Beta não
     // tem a `p4_raiz` de antes, nem a senha da rede).
+    // B-1 da revisão 18: um erro ao ler a linha-raiz conta como "tem" (falha fechada para o protocolo 3).
     config::ler(conn, "p4_raiz").ok().flatten().is_some_and(|r| !r.trim().is_empty())
-        || guardado::raiz(conn).ok().flatten().is_some()
+        || !matches!(guardado::tem_linha_raiz(conn), Ok(false))
+}
+
+/// B-2 da revisão 18 (BUG-20261129-PFEC): a troca está ligada, com o erro da leitura para o motor decidir (um erro
+/// passageiro não fecha a porta). Sem a senha da rede, conta a raiz de antes ou a linha-raiz.
+pub(super) fn troca_ativa_lida(conn: &Connection, a: &Ajustes) -> Resultado<bool> {
+    if !a.ligado {
+        return Ok(false);
+    }
+    if !a.senha.is_empty() {
+        return Ok(true);
+    }
+    Ok(config::ler(conn, "p4_raiz")?.is_some_and(|r| !r.trim().is_empty()) || guardado::tem_linha_raiz(conn)?)
 }
 
 /// T009: a troca está ligada e tem como falar — com a senha da rede (protocolo 3)
@@ -691,9 +712,10 @@ pub(super) fn responder_ingresso(
         else {
             return recusa(TEXTO_CONVITE_NAO_CONFERE.into());
         };
-        if let Err(e) = ingresso::atender(conn, lr, &ctx.identidade.identidade, &c.id, pedido, &agora) {
-            return recusa(e.to_string());
-        }
+        let registro = match ingresso::atender(conn, lr, &ctx.identidade.identidade, &c.id, pedido, &agora) {
+            Ok(r) => r,
+            Err(e) => return recusa(e.to_string()),
+        };
         let prova_servidor = match canal::gerar_prova_servidor(
             &c.segredo_hash,
             exportador,
@@ -705,10 +727,7 @@ pub(super) fn responder_ingresso(
             Ok(p) => p,
             Err(e) => return recusa(e.to_string()),
         };
-        return match ingresso::registro_da_entrada(conn, lr) {
-            Ok(r) => canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(r) },
-            Err(e) => recusa(e.to_string()),
-        };
+        return canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(registro) };
     }
     let Some(c) = canal::casar_convite_da_prova(&candidatos, exportador, chave_cliente, &eu, pedido, prova) else {
         return recusa(TEXTO_CONVITE_NAO_CONFERE.into());
@@ -1280,6 +1299,10 @@ pub fn aprovar_este_computador(
     config::gravar(conn, "p4_cofre_sistema", if id.cofre_sistema { "1" } else { "0" })?;
     Ok(())
 }
+
+/// Texto para a tela (B-1 da revisão 18): na Beta não há a convivência com os caixas antigos.
+pub const TEXTO_SEM_CAIXAS_ANTIGOS_NA_BETA: &str = "Nesta loja todos os caixas trocam dados pela conexão segura: não \
+     há caixas antigos para liberar.";
 
 /// Texto para a tela: na Beta, o computador retirado volta por um convite novo.
 pub const TEXTO_READMITIR_NA_BETA: &str =

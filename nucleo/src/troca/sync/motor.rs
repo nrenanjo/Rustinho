@@ -170,7 +170,7 @@ impl Motor {
                     atendendo.retain(|a| !a.tarefa.is_finished());
                     if ouvinte.is_none() || ultima_checagem.elapsed() >= Duration::from_millis(200) {
                         ultima_checagem = Instant::now();
-                        let estado = abrir_conexao(&caminho).and_then(|c| Ok(p4::troca_ativa(&c, &ajustes(&c)?)));
+                        let estado = abrir_conexao(&caminho).and_then(|c| p4::troca_ativa_lida(&c, &ajustes(&c)?));
                         // BUG-20261129-PFEC: um erro passageiro da leitura não fecha a porta; os outros erros, sim,
                         // com o motivo no registro técnico.
                         if let Err(e) = &estado {

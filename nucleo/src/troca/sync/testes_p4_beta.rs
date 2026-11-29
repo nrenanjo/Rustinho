@@ -120,8 +120,13 @@ fn beta_entrada_que_nao_autoriza_nao_grava_nada() {
             p4::gravar_entrada_da_beta(&mut b.conn, &r, &qr2, "", &ib, p4::QuemEntra::CaixaNovo, &alvo).unwrap_err();
         assert_eq!(e.to_string(), p4::TEXTO_CONVITE_NAO_CONFERE, "a linha-raiz de outra chave que a do QR");
         assert_eq!(guardado::raiz(&b.conn).unwrap(), None);
-        // Com a chave certa no QR, a mesma entrada passa.
+        // B-6 da revisão 18: com a chave certa no QR mas outra loja esperada, também recusado sem gravar.
         qr2.chave_loja = Some(lr.chave_loja);
+        let e = p4::gravar_entrada_da_beta(&mut b.conn, &r, &qr2, "outra-loja", &ib, p4::QuemEntra::CaixaNovo, &alvo)
+            .unwrap_err();
+        assert_eq!(e.to_string(), p4::TEXTO_CONVITE_NAO_CONFERE, "a loja esperada é outra");
+        assert_eq!(guardado::raiz(&b.conn).unwrap(), None);
+        // Com a chave certa no QR, a mesma entrada passa.
         p4::gravar_entrada_da_beta(&mut b.conn, &r, &qr2, "", &ib, p4::QuemEntra::CaixaNovo, &alvo).unwrap();
         assert_eq!(guardado::raiz(&b.conn).unwrap(), Some(lr.clone()));
     })
@@ -442,6 +447,14 @@ fn beta_dois_computadores_trocam_dados() {
         let b = Banco::abrir(&cb).unwrap();
         assert!(super::testes_seguranca_caixas::tem_cliente(&b, "Cliente do Caixa 1"), "o caixa 2 recebeu");
         assert!(super::testes_seguranca_caixas::tem_usuarios(&b) > 0, "e os usuários");
+        // B-6 da revisão 18: o pedido de faixa também leva a linha-raiz (sem ela, o servidor da Beta recusaria).
+        let mut b2 = Banco::abrir(&cb).unwrap();
+        let ctx_b = p4::contexto(&b2.conn, &cb);
+        assert!(ctx_b.is_some());
+        let alvo_a: std::net::SocketAddr = format!("127.0.0.1:{pt_a}").parse().unwrap();
+        super::cliente::pedir_faixa(&mut b2.conn, None, &alvo_a, None, ctx_b.as_ref(), &a.dispositivo)
+            .expect("o pedido de faixa pela Beta");
+        drop(b2);
         super::testes_seguranca_caixas::cliente(&b, &ua, "Cliente do Caixa 2");
         puxar(&ca, &format!("127.0.0.1:{pt_b}"), pt_a).expect("o caixa 1 puxa do caixa 2");
         assert!(super::testes_seguranca_caixas::tem_cliente(&a, "Cliente do Caixa 2"), "o caixa 1 recebeu");
@@ -512,4 +525,227 @@ fn beta_identidade_perdida_volta_pelo_convite() {
 #[test]
 fn beta_identidade_perdida_do_caixa_retirado_volta_pelo_convite() {
     thread::spawn(|| identidade_perdida_volta_pelo_convite("beta-perdida-ret", true)).join().unwrap();
+}
+
+/// B-1 da revisão 18: numa loja da Beta não há caixas antigos: a convivência é recusada pela tela, e o servidor não
+/// atende o protocolo 3 nem com a convivência gravada (de antes) e a senha da rede. Um caixa novo só com a senha não
+/// recebe nada.
+#[test]
+fn beta_sem_protocolo_3_nem_com_a_convivencia() {
+    thread::spawn(|| {
+        let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("beta-sem-p3-a");
+        let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut sa, &ua);
+        let r = chamar(&mut sa, "p4_convivencia_p3", json!({ "dias": 3 }));
+        assert_eq!(r["erro"], p4::TEXTO_SEM_CAIXAS_ANTIGOS_NA_BETA, "{r}");
+        // Um prazo válido (o programa ignora o que passa de 30 dias).
+        let ate = crate::tempo::somar_segundos(&crate::tempo::agora(), 3 * 24 * 60 * 60).unwrap();
+        config::gravar(&a.conn, "p4_convivencia_p3_ate", &ate).unwrap();
+        assert!(p4::convivencia_p3_ate(&a.conn).unwrap().is_some(), "a convivência gravada vale");
+        let cc = temp("beta-sem-p3-c");
+        let c = super::testes_seguranca_caixas::caixa_vazio_em_arquivo(&cc, "Caixa 3");
+        drop(c);
+        let _ = puxar(&cc, &format!("127.0.0.1:{pt_a}"), 0);
+        let c = Banco::abrir(&cc).unwrap();
+        assert_eq!(
+            super::testes_seguranca_caixas::tem_usuarios(&c),
+            0,
+            "o caixa só com a senha da rede não recebeu nada"
+        );
+        assert!(ma.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// B-1 da revisão 18: o computador da Beta, diante de um caixa conhecido sem chave autorizada aqui (retirado ou
+/// desconhecido), recusa pela conexão segura e nunca tenta o protocolo 3. Sem o contexto do P4, diz se a identidade
+/// não abriu ou se este computador não está autorizado (B-6).
+#[test]
+fn beta_o_cliente_nunca_cai_para_o_protocolo_3() {
+    let ca = temp("beta-cliente-p3");
+    let (a, _) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    a.conn
+        .execute("INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('caixa-x', 'Caixa X', '127.0.0.1:9')", [])
+        .unwrap();
+    let e = puxar(&ca, "127.0.0.1:9", 0).unwrap_err();
+    assert_eq!(e.to_string(), canal::TEXTO_RECUSA, "a recusa da conexão segura, sem o P3");
+    // A identidade trocada: a anotada ainda é a autorizada (a identidade não abriu), e depois não é mais.
+    let nova = cofre::regerar_identidade_retirada(ca.parent().unwrap(), &p4::modo()).unwrap();
+    let e = puxar(&ca, "127.0.0.1:9", 0).unwrap_err();
+    assert_eq!(e.to_string(), p4::TEXTO_P4_INDISPONIVEL);
+    config::gravar(&a.conn, "p4_chave_publica", &crate::troca::protocolo4::hex(&nova.identidade.publica())).unwrap();
+    let e = puxar(&ca, "127.0.0.1:9", 0).unwrap_err();
+    assert_eq!(e.to_string(), p4::TEXTO_CAIXA_SEM_APROVACAO);
+}
+
+/// B-2 da revisão 18 (BUG-20261129-PFEC): numa loja da Beta sem a senha da rede (a troca ligada pela linha-raiz),
+/// outra conexão abrindo o banco muitas vezes (o esquema mudando) não fecha a porta do motor: nenhuma conexão é
+/// recusada nesse meio-tempo.
+#[test]
+fn beta_a_porta_nao_fecha_com_o_esquema_mudando() {
+    thread::spawn(|| {
+        let ca = temp("beta-porta-esquema");
+        let (a, _) = loja_beta_em_arquivo(&ca, "Caixa 1");
+        salvar_ajustes(&a.conn, true, "", "").unwrap();
+        drop(a);
+        let (mut ma, pt) = motor(&ca);
+        let alvo: std::net::SocketAddr = format!("127.0.0.1:{pt}").parse().unwrap();
+        let fim = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mexe = {
+            let (ca, fim) = (ca.clone(), fim.clone());
+            thread::spawn(move || {
+                for _ in 0..150 {
+                    drop(Banco::abrir(&ca).unwrap());
+                }
+                fim.store(true, std::sync::atomic::Ordering::SeqCst);
+            })
+        };
+        let mut recusadas = 0;
+        let mut tentativas = 0;
+        while !fim.load(std::sync::atomic::Ordering::SeqCst) {
+            tentativas += 1;
+            if let Err(e) = std::net::TcpStream::connect_timeout(&alvo, Duration::from_millis(500)) {
+                if e.kind() == std::io::ErrorKind::ConnectionRefused {
+                    recusadas += 1;
+                }
+            }
+            thread::sleep(Duration::from_millis(3));
+        }
+        mexe.join().unwrap();
+        assert!(tentativas > 10, "houve tentativas enquanto o esquema mudava ({tentativas})");
+        assert_eq!(recusadas, 0, "{recusadas} de {tentativas} conexões recusadas com a porta que devia estar aberta");
+        assert!(ma.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// B-4 da revisão 18: o aviso de "outra loja" pelo anúncio fica em no máximo um por dia e nunca sobrescreve a recusa
+/// de uma tentativa de troca de verdade.
+#[test]
+fn beta_o_aviso_pelo_anuncio_nao_sobrescreve_a_recusa() {
+    let b = Banco::em_memoria().unwrap();
+    let origem = |b: &Banco| -> (String, String) {
+        let v: Value = serde_json::from_str(&config::ler(&b.conn, crate::loja::OUTRA_LOJA).unwrap().unwrap()).unwrap();
+        (v["origem"].as_str().unwrap_or_default().to_string(), v["endereco"].as_str().unwrap_or_default().to_string())
+    };
+    crate::loja::anotar_outra_loja_pelo_anuncio(&b.conn, "10.0.0.1").unwrap();
+    crate::loja::anotar_outra_loja_pelo_anuncio(&b.conn, "10.0.0.2").unwrap();
+    assert_eq!(origem(&b), ("anuncio".into(), "10.0.0.1".into()), "no máximo um por dia");
+    crate::loja::anotar_outra_loja(&b.conn, "Caixa X", "10.0.0.9").unwrap();
+    // Dois dias depois, um anúncio não rebaixa a recusa de verdade.
+    let mut v: Value = serde_json::from_str(&config::ler(&b.conn, crate::loja::OUTRA_LOJA).unwrap().unwrap()).unwrap();
+    v["quando"] = json!(crate::tempo::dias_atras(2));
+    config::gravar(&b.conn, crate::loja::OUTRA_LOJA, &v.to_string()).unwrap();
+    crate::loja::anotar_outra_loja_pelo_anuncio(&b.conn, "10.0.0.3").unwrap();
+    assert_eq!(origem(&b), ("troca".into(), "10.0.0.9".into()));
+}
+
+/// B-8 da revisão 18 (H8): quando um operador está na tela e o gerente digita a senha, a auditoria registra o gerente
+/// cuja senha abriu a ação, e não o operador.
+#[test]
+fn beta_a_auditoria_registra_o_gerente_que_digitou_a_senha() {
+    let ca = temp("beta-auditoria-gerente");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let bia = crate::usuarios::criar(&a.conn, &a.dispositivo, "Bia", "2222", true).unwrap().id;
+    aprovar_de_mentira(&a, &ua, [7; 32], "disp-k", "Caixa K");
+    let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+    ok(&mut sa, "entrar", json!({ "id": bia, "senha": "2222" }));
+    // A gerente libera esta chamada para a operadora (a senha dela) e digita a senha de novo na retirada.
+    let dados = json!({ "dispositivo": "disp-k", "motivo": "perdido", "senha": "1234",
+                        "chaveOperacao": crate::tempo::novo_id() });
+    ok(&mut sa, "gerente_liberar", json!({ "senha": "1234", "comando": "caixa_retirar", "dados": dados }));
+    let r: Value = serde_json::from_str(&sa.chamar("caixa_retirar", &dados.to_string())).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    entrar(&mut sa, &ua);
+    let aud = ok(&mut sa, "auditoria_listar", json!({}));
+    let x = aud.as_array().unwrap().iter().find(|x| x["acao"] == "caixa.retirar").expect("auditado");
+    assert_eq!(x["usuario"], "Ana", "o gerente que digitou a senha: {x}");
+}
+
+/// B-6 da revisão 18: a senha errada nos comandos novos é recusada no campo `senha`.
+#[test]
+fn beta_a_senha_errada_nos_comandos_novos() {
+    let ca = temp("beta-senha-errada");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    let conta = guardado::contas(&a.conn, &lr).unwrap().contas_do_usuario(&ua).next().unwrap().id;
+    let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut sa, &ua);
+    let r = chamar(
+        &mut sa,
+        "p4_retirar_aprovados_por",
+        json!({ "conta": crate::troca::protocolo4::hex(&conta), "motivo": "x", "senha": "9999" }),
+    );
+    assert_eq!(r["campo"], "senha", "{r}");
+    let r = chamar(&mut sa, "p4_aprovar_este_computador", json!({ "senha": "9999" }));
+    assert_eq!(r["campo"], "senha", "{r}");
+}
+
+/// B-6 da revisão 18: o apagar da `config.loja_id` que chega também é descartado na Beta, e as regras do descarte
+/// (que a aplicação e o lote suspenso usam) conferidas uma a uma; e a resposta com outra linha-raiz é de outra loja.
+#[test]
+fn beta_o_descarte_e_a_resposta_de_outra_loja() {
+    use crate::faixas::para_testes::receber;
+    let a = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&a, "Caixa 1", "1234");
+    let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    let mut b = Banco::em_memoria().unwrap();
+    guardado::fixar_raiz(&b.conn, &lr).unwrap();
+    receber(&mut b, &a);
+    config::gravar(&b.conn, "loja_id", "minha-loja").unwrap();
+    a.conn.execute("DELETE FROM config WHERE chave = 'loja_id'", []).unwrap();
+    receber(&mut b, &a);
+    assert_eq!(config::ler(&b.conn, "loja_id").unwrap().as_deref(), Some("minha-loja"), "o apagar não chegou");
+    for (chave, descarta) in
+        [("loja_id", true), ("backup_publica", true), ("caixa_retirado:x", true), ("loja_nome", false)]
+    {
+        assert_eq!(super::aplicacao::config_descartada_na_beta(&json!([chave]).to_string()), descarta, "{chave}");
+    }
+    assert!(super::aplicacao::coluna_descartada_na_beta("usuario", "backup_acesso"));
+    assert!(!super::aplicacao::coluna_descartada_na_beta("usuario", "nome"));
+    let minha = crate::troca::protocolo4::hex(&lr.resumo());
+    assert!(super::cliente::resposta_de_outra_loja(&minha, &json!({ "raiz": "00" })));
+    assert!(!super::cliente::resposta_de_outra_loja(&minha, &json!({ "raiz": minha })));
+    assert!(super::cliente::resposta_de_outra_loja(
+        &minha,
+        &json!({ "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA })
+    ));
+}
+
+/// B-1 da revisão 18: o `p3_permitido` diz não numa loja da Beta, mesmo com a convivência gravada (de antes).
+#[test]
+fn beta_o_p3_nao_e_permitido_nem_com_a_convivencia() {
+    let a = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&a, "Caixa 1", "1234");
+    // Um prazo válido (o programa ignora o que passa de 30 dias).
+    let ate = crate::tempo::somar_segundos(&crate::tempo::agora(), 3 * 24 * 60 * 60).unwrap();
+    config::gravar(&a.conn, "p4_convivencia_p3_ate", &ate).unwrap();
+    assert!(p4::convivencia_p3_ate(&a.conn).unwrap().is_some(), "a convivência gravada vale");
+    assert!(!p4::p3_permitido(&a.conn));
+    let antes = Banco::em_memoria().unwrap();
+    assert!(p4::p3_permitido(&antes.conn), "sem a linha-raiz (a loja de antes), como era");
+}
+
+/// B-2 da revisão 18: a troca ligada "lida" devolve o erro da leitura (para o motor decidir pela regra do PFEC), em
+/// vez de dizer "desligada". Aqui, o banco ocupado por outra conexão (no modo de diário de antes, em que a trava
+/// exclusiva barra a leitura).
+#[test]
+fn beta_a_troca_ligada_lida_devolve_o_erro() {
+    let pasta = temp("beta-troca-lida");
+    let ler = rusqlite::Connection::open(&pasta).unwrap();
+    ler.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         CREATE TABLE config (chave TEXT PRIMARY KEY, valor TEXT);
+         CREATE TABLE loja_raiz (id INTEGER PRIMARY KEY, json TEXT, recebido_em TEXT);",
+    )
+    .unwrap();
+    ler.busy_timeout(Duration::from_millis(0)).unwrap();
+    let a = Ajustes { ligado: true, ..Ajustes::default() };
+    assert!(!p4::troca_ativa_lida(&ler, &a).unwrap(), "sem linha-raiz nem senha: desligada");
+    let trava = rusqlite::Connection::open(&pasta).unwrap();
+    trava.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(p4::troca_ativa_lida(&ler, &a).is_err(), "o banco ocupado é erro, e não \"desligada\"");
+    trava.execute_batch("ROLLBACK").unwrap();
 }
