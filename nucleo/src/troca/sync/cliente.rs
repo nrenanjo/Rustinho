@@ -388,6 +388,10 @@ pub(crate) fn puxar_por(
                                  "dispositivo": a.dispositivo, "nome": a.nome, "porta": porta_local,
                                  "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                  "loja": minha_loja, "novo": sou_novo });
+        // 010 (T006a, P7; H5, I5): numa loja da Beta, o resumo da linha-raiz vai na 1ª mensagem.
+        if let Some(r) = crate::loja::resumo_da_raiz(&conn)? {
+            pedido["raiz"] = json!(r);
+        }
         // Passo 5.4 (PEND-35): a troca anterior com este caixa terminou
         // completa — de tempos em tempos, o primeiro pedido leva o resumo das
         // tabelas daqui. Se ele também estiver em dia, devolve o dele e os dois
@@ -420,6 +424,15 @@ pub(crate) fn puxar_por(
             return Err(Erro::validacao(PROTOCOLO_DIFERENTE));
         }
         let voltou = agora_ms();
+        // 010 (T006a, P7; H5): o outro computador é de outra loja (ele recusou, ou a linha-raiz dele é outra).
+        if let Some(minha) = crate::loja::resumo_da_raiz(&conn)? {
+            let outra = resposta["recusado"].as_str() == Some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA)
+                || resposta["raiz"].as_str().is_some_and(|dele| dele != minha);
+            if outra {
+                crate::loja::anotar_outra_loja(&conn, resposta["nome"].as_str().unwrap_or(""), &alvo.ip().to_string())?;
+                return Err(Erro::validacao(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA));
+            }
+        }
         dispositivo = resposta["dispositivo"].as_str().unwrap_or_default().to_string();
         if dispositivo.is_empty() || dispositivo == a.dispositivo {
             return Err(Erro::validacao(caminhos::ESTE_MESMO_CAIXA));
@@ -636,6 +649,9 @@ pub(super) fn pedir_faixa(
     let (loja, novo) = crate::loja::campos(conn)?;
     pedido["loja"] = json!(loja);
     pedido["novo"] = json!(novo);
+    if let Some(r) = crate::loja::resumo_da_raiz(conn)? {
+        pedido["raiz"] = json!(r);
+    }
     let (mut fio, _) = abrir_fio(conn, k, alvo, saida, ctx, dono, None)?;
     fio.enviar(&pedido)?;
     // C2-3 (R1 da 2C): a resposta do P4 leva o registro de caixas (que só cresce): o

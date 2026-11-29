@@ -467,34 +467,6 @@ pub fn conferir_integridade(conn: &Connection) -> Resultado<()> {
     }
 }
 
-thread_local!(static EXCECAO_DO_REGISTRO: std::cell::Cell<Option<i64>> = const { std::cell::Cell::new(None) });
-
-/// 010 (T005, F11): há uma marca da exceção do registro ligada nesta linha de execução (de alguma conexão)? Só para os
-/// testes.
-#[cfg(test)]
-pub(crate) fn excecao_ligada() -> bool {
-    EXCECAO_DO_REGISTRO.with(|c| c.get().is_some())
-}
-
-/// 010 (T005, F11; B6 da revisão intermediária): roda `f` com a marca da exceção ligada **para a conexão `conn`** (pelo
-/// número dela, `rustinho_conexao()`): só nela, e só dentro de `f`, um `UPDATE` ou `DELETE` nas 5 tabelas da 0035 passa
-/// (a saída da retirada que deixou de ser canônica, a da aprovação com a mesma identidade e resumo maior, a limpeza da
-/// desistência e da restauração). Outra conexão, mesmo na mesma linha de execução, continua barrada. A marca volta ao
-/// valor de antes ao sair, mesmo num erro ou num pânico. Uma conexão sem as funções do programa falha aqui.
-// O primeiro uso fora dos testes chega com a desistência (T006a); a permissão sai com ele.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn com_excecao<T>(conn: &Connection, f: impl FnOnce() -> Resultado<T>) -> Resultado<T> {
-    struct Volta(Option<i64>);
-    impl Drop for Volta {
-        fn drop(&mut self) {
-            EXCECAO_DO_REGISTRO.with(|c| c.set(self.0));
-        }
-    }
-    let numero: i64 = conn.query_row("SELECT rustinho_conexao()", [], |l| l.get(0))?;
-    let _volta = Volta(EXCECAO_DO_REGISTRO.with(|c| c.replace(Some(numero))));
-    f()
-}
-
 /// Funções do Rustinho dentro do SQLite: `normalizar(texto)` (sem acento,
 /// minúsculas), `rustinho_id()` (UUID v7), `rustinho_agora()` (UTC) e
 /// `rustinho_conexao()` (o número desta conexão).
@@ -518,7 +490,7 @@ pub fn registrar_funcoes(conn: &Connection) -> Resultado<()> {
     // tabelas da 0035 só aceitam acréscimos; os gatilhos estão em `protocolo4::guardado`). Não é determinística: o
     // valor muda durante a conexão.
     conn.create_scalar_function("rustinho_excecao_do_registro", 0, FunctionFlags::SQLITE_UTF8, move |_| {
-        Ok(i64::from(EXCECAO_DO_REGISTRO.with(|c| c.get() == Some(conexao))))
+        Ok(i64::from(super::excecao::ligada_para(conexao)))
     })?;
     conn.create_scalar_function("rustinho_agora", 0, FunctionFlags::SQLITE_UTF8, |_| Ok(tempo::agora()))?;
     // Operação comercial (0.9.15): todas as alterações gravadas na mesma

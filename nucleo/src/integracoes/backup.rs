@@ -3930,7 +3930,8 @@ pub(crate) mod testes {
         let mut mexida = raiz.clone();
         mexida.criada_em = "2099-01-01T00:00:00Z".into();
         let json = serde_json::to_string(&mexida).unwrap();
-        crate::banco::com_excecao(&a.conn, || Ok(a.conn.execute("UPDATE loja_raiz SET json = ?1", [json])?)).unwrap();
+        crate::dados::excecao::com_excecao(&a.conn, || Ok(a.conn.execute("UPDATE loja_raiz SET json = ?1", [json])?))
+            .unwrap();
         assert!(crate::troca::protocolo4::guardado::raiz(&a.conn).is_err(), "a linha-raiz ficou ilegível");
         conferir(&a.conn, Path::new(&copia), "1111").expect("a conferência da cópia funciona");
         // B-8 da revisão curta: com a linha-raiz ilegível, nenhuma pública (nem a da `config`).
@@ -4012,7 +4013,7 @@ pub(crate) mod testes {
         {
             let c = Connection::open(&db_tmp).unwrap();
             banco::registrar_funcoes(&c).unwrap();
-            banco::com_excecao(&c, || Ok(c.execute("DELETE FROM loja_raiz", [])?)).unwrap();
+            crate::dados::excecao::com_excecao(&c, || Ok(c.execute("DELETE FROM loja_raiz", [])?)).unwrap();
             c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;").unwrap();
         }
         let novo_db = std::fs::read(&db_tmp).unwrap();

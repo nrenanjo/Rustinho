@@ -491,6 +491,58 @@ impl EstadoDasContas {
         Despertar::Valeu(resumo, candidatos.len() - 1)
     }
 
+    /// 010 (T006a; aviso da revisão 14): das criações e dos eventos de `criacoes` e `eventos`, as cópias que valem
+    /// neste estado (o nó está na corrente, e a assinatura desta cópia confere). Quem guarda o que chegou guarda só
+    /// estas: uma cópia com a assinatura estragada, com o mesmo resumo, nunca ocupa o lugar da boa. Cada nó sai uma vez.
+    pub fn copias_que_valem<'a>(
+        &self,
+        raiz: &LinhaRaiz,
+        criacoes: &'a [Criacao],
+        eventos: &'a [Evento],
+    ) -> (Vec<&'a Criacao>, Vec<&'a Evento>) {
+        let mut vistos: std::collections::BTreeSet<Resumo> = std::collections::BTreeSet::new();
+        let mut cs = Vec::new();
+        for c in criacoes {
+            let id = c.id();
+            if vistos.contains(&id) || !self.contas.contains_key(&id) || !c.confere_sem_o_criador(raiz) {
+                continue;
+            }
+            let vale = if c.primeira() {
+                id == raiz.conta_primeira
+            } else {
+                self.contas.get(&c.criador).is_some_and(|criador| {
+                    criador.nos.get(&id) == Some(&c.criador_posicao)
+                        && formato::conferir(
+                            DominioBeta::ContaCriacao,
+                            &criador.chave,
+                            &c.corpo(),
+                            &c.assinatura_criador.unwrap_or([0; 64]),
+                        )
+                })
+            };
+            if vale {
+                vistos.insert(id);
+                cs.push(c);
+            }
+        }
+        let mut es = Vec::new();
+        for e in eventos {
+            let resumo = e.resumo();
+            if vistos.contains(&resumo) || !e.forma_valida() {
+                continue;
+            }
+            let vale = self.contas.get(&e.conta).is_some_and(|conta| {
+                conta.nos.get(&resumo) == Some(&e.posicao)
+                    && formato::conferir(DominioBeta::ContaEvento, &conta.chave, &e.corpo_assinado(), &e.assinatura)
+            });
+            if vale {
+                vistos.insert(resumo);
+                es.push(e);
+            }
+        }
+        (cs, es)
+    }
+
     /// A conta de um id, se ela vale.
     pub fn conta(&self, id: &Resumo) -> Option<&Conta> {
         self.contas.get(id)

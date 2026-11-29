@@ -4,11 +4,11 @@
 //! - **Só acréscimos:** os gatilhos ([`criar_gatilhos`], chamados pelo `sync::criar_gatilhos` no `Banco::preparar` e
 //!   depois de toda restauração) barram `UPDATE` e `DELETE` nas 5 tabelas, a não ser durante uma **exceção** do núcleo:
 //!   a saída da retirada que deixou de ser canônica, a da aprovação com a mesma identidade e resumo
-//!   maior, e a limpeza da desistência e da restauração (`banco::com_excecao`).
+//!   maior, e a limpeza da desistência e da restauração (`dados::excecao::com_excecao`).
 //! - **A marca da exceção** é a função SQL `rustinho_excecao_do_registro()`, registrada pelo programa em toda conexão
 //!   (`banco::registrar_funcoes`), sem `SQLITE_DETERMINISTIC` (F11). Ela é **da conexão** (B6 da revisão
-//!   intermediária): só a conexão passada ao `banco::com_excecao` vê a marca ligada, e só dentro dele; ela volta a
-//!   desligar ao sair (mesmo num pânico). A marca mora no `banco`, e não aqui, para o banco não depender da troca. O
+//!   intermediária): só a conexão passada ao `dados::excecao::com_excecao` vê a marca ligada, e só dentro dele; ela volta a
+//!   desligar ao sair (mesmo num pânico). A marca mora no `dados::excecao`, e não aqui, para o banco não depender da troca (nem a troca do banco). O
 //!   `INSERT OR REPLACE` também não troca nada fora da exceção (B7). Uma conexão sem a função (um programa de
 //!   fora) falha de forma visível ao tentar mudar ou apagar uma linha.
 //! - **Nada vale só por estar no banco (E12):** a leitura confere de novo as assinaturas ([`raiz`], [`contas`]).
@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::contas::{Criacao, EstadoDasContas, Evento};
 use super::hex;
 use super::loja::{comparar_raiz, ComparacaoRaiz, LinhaRaiz};
-use super::registro_plano::Aprovacao;
+use super::registro_plano::{Aprovacao, RegistroPlano, RetiradaLoja};
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
 
@@ -107,6 +107,20 @@ pub fn fixar_raiz(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<Fixacao> {
         ComparacaoRaiz::MesmaChaveOutroConteudo => Fixacao::Descartada,
         ComparacaoRaiz::OutraLoja => Fixacao::OutraLoja,
     })
+}
+
+/// 010 (T006a, P4; H4): este computador já guarda alguma linha-raiz (mesmo uma que não confere, mexida por fora)?
+/// É para a marca de entrada e a desistência, que limpam o que a tentativa deixou, e não para confiar nela.
+pub fn tem_linha_raiz(conn: &Connection) -> Resultado<bool> {
+    let tem_a_tabela: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = 'loja_raiz'",
+        [],
+        |l| l.get(0),
+    )?;
+    if !tem_a_tabela {
+        return Ok(false);
+    }
+    Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM loja_raiz)", [], |l| l.get(0))?)
 }
 
 /// A linha-raiz fixada neste computador, conferida de novo (E12). Uma linha guardada que não confere (mexida por fora)
@@ -226,6 +240,125 @@ pub fn contas(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<EstadoDasContas>
 }
 
 // ---------------------------------------------------------------------------
+// As retiradas e o registro inteiro.
+// ---------------------------------------------------------------------------
+
+/// Guarda uma retirada em `caixa_retirada` e as chaves dela em `caixa_retirada_chave`. Quem chama guarda só o que
+/// conferiu. Devolve se era nova.
+pub fn guardar_retirada(conn: &Connection, x: &RetiradaLoja) -> Resultado<bool> {
+    let json = x.para_json()?;
+    let resumo = hex(&x.resumo());
+    let n = conn.execute(
+        "INSERT OR IGNORE INTO caixa_retirada (resumo, conta, json) VALUES (?1, ?2, ?3)",
+        params![resumo, hex(&x.conta), json],
+    )?;
+    for k in &x.chaves {
+        conn.execute(
+            "INSERT OR IGNORE INTO caixa_retirada_chave (resumo, chave) VALUES (?1, ?2)",
+            params![resumo, hex(k)],
+        )?;
+    }
+    Ok(n == 1)
+}
+
+/// As retiradas guardadas (as que não se leem são descartadas; o registro confere as assinaturas de novo).
+pub fn retiradas(conn: &Connection) -> Resultado<Vec<RetiradaLoja>> {
+    let mut st = conn.prepare("SELECT json FROM caixa_retirada")?;
+    let linhas: Vec<String> = st.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
+    Ok(linhas.iter().filter_map(|j| RetiradaLoja::de_json(j)).collect())
+}
+
+/// O registro plano calculado do que está guardado (as contas, as aprovações e as retiradas), conferido de novo (E12).
+pub fn registro(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<(EstadoDasContas, RegistroPlano)> {
+    let contas = contas(conn, raiz)?;
+    let reg = RegistroPlano::calcular(raiz, &contas, &aprovacoes(conn)?, &retiradas(conn)?);
+    Ok((contas, reg))
+}
+
+/// 010 (T006a; aviso da revisão 14): guarda a aprovação escolhida da identidade dela (`chave`, `conta`). Se já há
+/// outra guardada com a mesma identidade e resumo maior, a de menor resumo entra pela exceção, no lugar da outra (o
+/// `UNIQUE (chave, conta)` ficaria com a primeira que chegou). Devolve se mudou algo.
+pub fn guardar_aprovacao_escolhida(conn: &Connection, a: &Aprovacao) -> Resultado<bool> {
+    if guardar_aprovacao(conn, a)? {
+        return Ok(true);
+    }
+    let resumo = hex(&a.resumo());
+    let guardada: Option<String> = conn
+        .query_row(
+            "SELECT resumo FROM caixa_aprovacao WHERE chave = ?1 AND conta = ?2",
+            params![hex(&a.chave()), hex(&a.conta())],
+            |l| l.get(0),
+        )
+        .optional()?;
+    match guardada {
+        // O hexadecimal em minúsculas, do mesmo tamanho, tem a mesma ordem dos bytes.
+        Some(outra) if outra.len() == resumo.len() && outra > resumo => {
+            crate::dados::excecao::com_excecao(conn, || {
+                conn.execute("DELETE FROM caixa_aprovacao WHERE resumo = ?1", [&outra])?;
+                guardar_aprovacao(conn, a)
+            })
+        }
+        _ => Ok(false),
+    }
+}
+
+/// 010 (T006a; E7, D7): aplica o registro que chegou (no ingresso; na troca, a T008). Junta o que chegou ao que já está
+/// guardado, calcula o estado (o ponto fixo: contas, aprovações, retiradas) e guarda **só o que vale**: as cópias de
+/// criações e eventos que conferem, as aprovações escolhidas e as retiradas do conjunto canônico. O que não vale não
+/// fica. Devolve o estado e o registro de depois. Quem chama dá a transação (no ingresso, se a própria chave não ficar
+/// autorizada, tudo é desfeito).
+pub fn aplicar(
+    conn: &Connection,
+    raiz: &LinhaRaiz,
+    criacoes: &[Criacao],
+    eventos: &[Evento],
+    aprovacoes_novas: &[Aprovacao],
+    retiradas_novas: &[RetiradaLoja],
+) -> Resultado<(EstadoDasContas, RegistroPlano)> {
+    let (mut cs, mut es, _) = criacoes_e_eventos(conn)?;
+    cs.extend(criacoes.iter().cloned());
+    es.extend(eventos.iter().cloned());
+    let estado = EstadoDasContas::calcular(raiz, &cs, &es);
+    let (boas_c, boas_e) = estado.copias_que_valem(raiz, &cs, &es);
+    for c in boas_c {
+        guardar_criacao(conn, c)?;
+    }
+    for e in boas_e {
+        guardar_evento(conn, e)?;
+    }
+    let mut todas_a = aprovacoes(conn)?;
+    todas_a.extend(aprovacoes_novas.iter().cloned());
+    let mut todas_x = retiradas(conn)?;
+    todas_x.extend(retiradas_novas.iter().cloned());
+    let reg = RegistroPlano::calcular(raiz, &estado, &todas_a, &todas_x);
+    for a in reg.aprovacoes.values() {
+        guardar_aprovacao_escolhida(conn, a)?;
+    }
+    for x in reg.retiradas.values() {
+        guardar_retirada(conn, x)?;
+    }
+    // 010 (T006a, P5): o conjunto canônico guardado. A retirada guardada que confere, mas deixou de ser a escolhida de
+    // toda chave dela (todas conhecidas aqui), sai pela exceção. Uma que lista uma chave ainda desconhecida fica: ela
+    // pode ser a escolhida quando a aprovação dessa chave chegar.
+    for x in retiradas(conn)? {
+        let resumo = x.resumo();
+        if reg.retiradas.contains_key(&resumo)
+            || x.confere(raiz, &estado) != super::registro_plano::Confere::Sim
+            || !x.chaves.iter().all(|k| reg.conhecidas.contains(k))
+        {
+            continue;
+        }
+        let r = hex(&resumo);
+        crate::dados::excecao::com_excecao(conn, || {
+            conn.execute("DELETE FROM caixa_retirada_chave WHERE resumo = ?1", [&r])?;
+            conn.execute("DELETE FROM caixa_retirada WHERE resumo = ?1", [&r])?;
+            Ok(())
+        })?;
+    }
+    registro(conn, raiz)
+}
+
+// ---------------------------------------------------------------------------
 // A restauração.
 // ---------------------------------------------------------------------------
 
@@ -299,7 +432,8 @@ mod testes {
     use super::super::formato::NENHUM;
     use super::super::loja::{self, publica_de, Cadeados, Finalidade, Pacote};
     use super::*;
-    use crate::banco::{com_excecao, excecao_ligada, Banco};
+    use crate::banco::Banco;
+    use crate::dados::excecao::{com_excecao, excecao_ligada};
     use crate::erro::Resultado;
 
     const LOJA: &str = loja::testes::LOJA;

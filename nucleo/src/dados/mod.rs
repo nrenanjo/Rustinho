@@ -5,6 +5,7 @@ pub mod banco;
 pub mod computador;
 pub mod config;
 pub mod esquema;
+pub mod excecao;
 pub mod migracao;
 pub mod operacoes;
 pub mod portatil;

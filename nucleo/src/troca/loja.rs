@@ -343,6 +343,38 @@ pub fn confirmar(conn: &Connection, outro: &str) -> Resultado<()> {
     Ok(())
 }
 
+/// 010 (T006a, P7; H5): texto da recusa da troca com um computador de outra loja (a linha-raiz é outra).
+pub const TEXTO_COMPUTADOR_DE_OUTRA_LOJA: &str =
+    "Este computador é de outra loja: a troca de dados com ele foi recusada, e nada foi misturado.";
+
+/// 010 (T006a, P7; H5): o resumo da linha-raiz deste computador, em hexadecimal, para a 1ª mensagem da troca (`None`
+/// sem linha-raiz).
+pub fn resumo_da_raiz(conn: &Connection) -> Resultado<Option<String>> {
+    Ok(crate::troca::protocolo4::guardado::raiz(conn)?.map(|lr| crate::troca::protocolo4::hex(&lr.resumo())))
+}
+
+/// 010 (T006a, P7; I5): o anúncio de um computador com a mesma loja e outra linha-raiz. Vira aviso no máximo uma vez
+/// por dia (categoria ATENÇÃO, `origem` = "anuncio"), e nunca por cima de uma recusa de verdade mais nova.
+pub fn anotar_outra_loja_pelo_anuncio(conn: &Connection, endereco: &str) -> Resultado<()> {
+    let antes: Option<Value> = config::ler(conn, OUTRA_LOJA)?.and_then(|t| serde_json::from_str(&t).ok());
+    if let Some(a) = &antes {
+        let dias: f64 = conn
+            .query_row("SELECT julianday('now') - julianday(?1)", [a["quando"].as_str()], |l| {
+                l.get::<_, Option<f64>>(0)
+            })?
+            .unwrap_or(f64::MAX);
+        if dias < 1.0 {
+            return Ok(());
+        }
+    }
+    crate::registro::anotar(&format!("troca de dados: anúncio de um computador de outra loja ({endereco})"));
+    config::gravar(
+        conn,
+        OUTRA_LOJA,
+        &json!({ "nome": "", "endereco": endereco, "quando": tempo::agora(), "origem": "anuncio" }).to_string(),
+    )
+}
+
 /// Anota a recusa (para o aviso do Início e o registro).
 pub fn anotar_outra_loja(conn: &Connection, nome: &str, endereco: &str) -> Resultado<()> {
     let antes: Option<Value> = config::ler(conn, OUTRA_LOJA)?.and_then(|t| serde_json::from_str(&t).ok());
@@ -369,8 +401,19 @@ pub fn anotar_outra_loja(conn: &Connection, nome: &str, endereco: &str) -> Resul
         crate::registro::anotar(&format!("troca de dados recusada: caixa de outra loja ({endereco})"));
     }
     let nome: String = nome.chars().take(60).collect();
-    config::gravar(conn, OUTRA_LOJA, &json!({ "nome": nome, "endereco": endereco, "quando": agora }).to_string())?;
+    config::gravar(
+        conn,
+        OUTRA_LOJA,
+        &json!({ "nome": nome, "endereco": endereco, "quando": agora, "origem": "troca" }).to_string(),
+    )?;
     Ok(())
+}
+
+/// 010 (T006a, P7; I5): a recusa recente veio só de um anúncio (e não de uma tentativa de troca)?
+pub fn ultima_recusa_pelo_anuncio(conn: &Connection) -> Resultado<bool> {
+    Ok(config::ler(conn, OUTRA_LOJA)?
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .is_some_and(|v| v["origem"].as_str() == Some("anuncio")))
 }
 
 /// Recusa recente por ser de outra loja: (nome do outro caixa, endereço, quando).
@@ -420,9 +463,13 @@ pub fn recebeu_de_outro(conn: &Connection) -> Resultado<bool> {
 /// Está no meio de uma entrada numa loja (sem usuários ainda): marca da
 /// junção, ou dados que vieram de outro caixa.
 pub fn juntando(conn: &Connection) -> Resultado<bool> {
+    // 010 (T006a, P4; G3, H4): a linha-raiz fixada também diz que este computador está entrando numa loja (a entrada
+    // pelo convite da Beta, mesmo antes de chegar qualquer dado), ao lado das marcas de antes (um banco 0.9.18
+    // meio-entrado) e do que veio de outro caixa.
     Ok(sem_usuarios(conn)?
         && (config::ler(conn, MARCA_JUNCAO)?.is_some()
             || config::ler(conn, MARCA_ALVO)?.is_some()
+            || crate::troca::protocolo4::guardado::tem_linha_raiz(conn)?
             || recebeu_de_outro(conn)?))
 }
 
@@ -447,7 +494,9 @@ pub fn desistir_da_juncao(conn: &mut Connection) -> Resultado<usize> {
              dados, use Configurações.",
         ));
     }
-    let marcado = config::ler(conn, MARCA_JUNCAO)?.is_some() || config::ler(conn, MARCA_ALVO)?.is_some();
+    let marcado = config::ler(conn, MARCA_JUNCAO)?.is_some()
+        || config::ler(conn, MARCA_ALVO)?.is_some()
+        || crate::troca::protocolo4::guardado::tem_linha_raiz(conn)?;
     if !marcado && !recebeu_de_outro(conn)? {
         return Ok(0);
     }
@@ -537,6 +586,14 @@ pub fn desistir_da_juncao(conn: &mut Connection) -> Resultado<usize> {
         tx.execute(&format!("DELETE FROM {t}"), [])?;
     }
     tx.execute("DELETE FROM config WHERE chave IN ('p4_raiz', 'p4_convivencia_p3_ate')", [])?;
+    // 010 (T006a, P4; §6, E7): a entrada pelo convite da Beta deixou a linha-raiz e o registro da loja (as contas, as
+    // aprovações e as retiradas). Saem pela exceção: os gatilhos barram o `DELETE` nessas tabelas fora dela.
+    crate::dados::excecao::com_excecao(&tx, || {
+        for t in ["caixa_retirada_chave", "caixa_retirada", "caixa_aprovacao", "conta_evento", "loja_raiz"] {
+            tx.execute(&format!("DELETE FROM {t}"), [])?;
+        }
+        Ok(())
+    })?;
     tx.execute("UPDATE sync_estado SET aplicando = 0 WHERE id = 1", [])?;
     // Faixas de códigos: o que este caixa possa ter recebido não vale mais.
     crate::faixas::nova_geracao(&tx, "desistiu de entrar na loja")?;

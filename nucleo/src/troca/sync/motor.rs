@@ -41,6 +41,29 @@ pub(super) fn cochilar(parar: &AtomicBool, tempo: Duration) {
     }
 }
 
+/// BUG-20261129-PFEC: a decisão do servidor a cada conferência. Os ajustes lidos decidem (a troca desligada fecha a porta
+/// na hora, DP-31). Um erro passageiro do SQLite na leitura (o esquema mudou porque outra conexão recriou os gatilhos, o
+/// banco ocupado) mantém a decisão de antes; antes, a porta aberta fechava por um instante, e quem conectava nessa hora
+/// recebia "conexão recusada". Os outros erros (a restauração pela metade, em que a troca espera de propósito) fecham.
+pub(super) fn troca_continua_ligada(estado: &Resultado<bool>, antes: bool) -> bool {
+    match estado {
+        Ok(ligada) => *ligada,
+        Err(e) if erro_passageiro(e) => antes,
+        Err(_) => false,
+    }
+}
+
+fn erro_passageiro(e: &Erro) -> bool {
+    matches!(
+        e,
+        Erro::Banco(rusqlite::Error::SqliteFailure(f, _))
+            if matches!(
+                f.code,
+                rusqlite::ErrorCode::SchemaChanged | rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 impl Motor {
     /// Pede para parar e espera as tarefas até o prazo. true = todas
     /// terminaram (ninguém mais usa o banco). Pode ser chamado de novo.
@@ -147,9 +170,17 @@ impl Motor {
                     atendendo.retain(|a| !a.tarefa.is_finished());
                     if ouvinte.is_none() || ultima_checagem.elapsed() >= Duration::from_millis(200) {
                         ultima_checagem = Instant::now();
-                        troca_ligada = abrir_conexao(&caminho)
-                            .ok()
-                            .is_some_and(|c| ajustes(&c).ok().is_some_and(|a| p4::troca_ativa(&c, &a)));
+                        let estado = abrir_conexao(&caminho).and_then(|c| Ok(p4::troca_ativa(&c, &ajustes(&c)?)));
+                        // BUG-20261129-PFEC: um erro passageiro da leitura não fecha a porta; os outros erros, sim,
+                        // com o motivo no registro técnico.
+                        if let Err(e) = &estado {
+                            if ouvinte.is_some() {
+                                p4::anotar_sem_repetir(&format!(
+                                    "troca de dados: a conferência da porta {porta_aberta} não leu o banco: {e}"
+                                ));
+                            }
+                        }
+                        troca_ligada = troca_continua_ligada(&estado, troca_ligada);
                     }
                     if !troca_ligada {
                         if let Some(o) = ouvinte.take() {
@@ -399,6 +430,7 @@ impl Motor {
                     if let Ok((n, origem)) = s_udp.recv_from(&mut buf) {
                         // DT-P4-17: anúncio assinado do protocolo 4.
                         if buf[..n].starts_with(crate::troca::protocolo4::anuncio::MAGICA_ANUNCIO) {
+                            p4::anotar_origem_do_anuncio(Some(origem.ip()));
                             let lido =
                                 ctx_p4.as_ref().and_then(|ctx| p4::ler_anuncio(&conn, ctx, &buf[..n], &mut repeticoes));
                             if ctx_p4.is_none() {
@@ -523,5 +555,29 @@ impl Motor {
         }
 
         Motor { parar, tarefas, portas, problemas, encerrado: false }
+    }
+}
+
+#[cfg(test)]
+mod testes_da_porta {
+    use super::*;
+
+    /// BUG-20261129-PFEC: o erro "o esquema mudou" não fecha a porta aberta (nem abre a fechada); a restauração pela
+    /// metade e a troca desligada fecham.
+    #[test]
+    fn a_porta_nao_fecha_por_um_erro_passageiro() {
+        let mudou: Resultado<bool> = Err(Erro::Banco(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(17),
+            Some("database schema has changed".into()),
+        )));
+        assert!(troca_continua_ligada(&mudou, true), "a porta aberta continua aberta");
+        assert!(!troca_continua_ligada(&mudou, false), "e a fechada, fechada");
+        let ocupado: Resultado<bool> =
+            Err(Erro::Banco(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None)));
+        assert!(troca_continua_ligada(&ocupado, true));
+        let metade: Resultado<bool> = Err(Erro::validacao(banco::RESTAURACAO_PELA_METADE));
+        assert!(!troca_continua_ligada(&metade, true), "a restauração pela metade fecha");
+        assert!(!troca_continua_ligada(&Ok(false), true), "a troca desligada fecha na hora");
+        assert!(troca_continua_ligada(&Ok(true), false));
     }
 }

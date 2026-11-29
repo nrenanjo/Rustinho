@@ -28,6 +28,7 @@ use rustinho_nucleo::api;
 use rustinho_nucleo::despacho::Classe;
 
 /// (comando, classe, marcas) — tirado do `api.rs` em `5b580c9`.
+/// 010 (T006a): entram `p4_aprovar_este_computador` e `p4_retirar_aprovados_por` (a Beta).
 #[rustfmt::skip]
 const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("aparencia_salvar", "caixa", &["sem_sessao"]),
@@ -196,6 +197,7 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("os_salvar", "caixa", &["do_caixa", "nao_repetir"]),
     ("os_situacao", "caixa", &["do_caixa", "nao_repetir"]),
     ("p4_aprovar_este_caixa", "configuracoes", &[]),
+    ("p4_aprovar_este_computador", "configuracoes", &[]),
     ("p4_cancelar_convite", "gerente", &[]),
     ("p4_convites", "gerente", &["leitura"]),
     ("p4_convivencia_p3", "configuracoes", &[]),
@@ -203,6 +205,7 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("p4_gerar_identidade_nova", "configuracoes", &[]),
     ("p4_identidade", "leitura", &["leitura", "sem_sessao"]),
     ("p4_juntar_com_convite", "caixa", &["sem_sessao"]),
+    ("p4_retirar_aprovados_por", "gerente", &[]),
     ("pagamento_estornar", "estornar", &["nao_repetir"]),
     ("pagar_alterar", "financeiro", &[]),
     ("pagar_cancelar", "financeiro", &["nao_repetir"]),

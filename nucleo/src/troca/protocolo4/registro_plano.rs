@@ -396,6 +396,22 @@ impl Aprovacao {
         }
     }
 
+    /// A chave de troca (X25519) aprovada.
+    pub fn chave_troca(&self) -> Chave {
+        match self {
+            Aprovacao::Loja(a) => a.chave_troca,
+            Aprovacao::Atendente(b) => b.chave_troca,
+        }
+    }
+
+    /// O nome que o gerente deu ao computador.
+    pub fn nome(&self) -> &str {
+        match self {
+            Aprovacao::Loja(a) => &a.nome,
+            Aprovacao::Atendente(b) => &b.nome,
+        }
+    }
+
     pub fn confere(&self, raiz: &LinhaRaiz, contas: &EstadoDasContas) -> Confere {
         match self {
             Aprovacao::Loja(a) => a.confere(raiz, contas),
@@ -670,6 +686,27 @@ impl RegistroPlano {
     /// As chaves autorizadas.
     pub fn autorizadas(&self) -> BTreeSet<Chave> {
         self.conhecidas.difference(&self.retiradas_chaves).copied().collect()
+    }
+
+    /// 010 (T006a, P5): as chaves conhecidas do dispositivo `d`: (as autorizadas, as retiradas).
+    pub fn chaves_do_dispositivo(&self, d: &str) -> (BTreeSet<Chave>, BTreeSet<Chave>) {
+        let mut autorizadas = BTreeSet::new();
+        let mut retiradas = BTreeSet::new();
+        for a in self.aprovacoes.values().filter(|a| a.dispositivo() == d) {
+            let k = a.chave();
+            if self.autorizada(&k) {
+                autorizadas.insert(k);
+            } else {
+                retiradas.insert(k);
+            }
+        }
+        (autorizadas, retiradas)
+    }
+
+    /// 010 (T006a, P5; I2): o dispositivo vale como retirado se tem chave retirada e nenhuma autorizada.
+    pub fn dispositivo_retirado(&self, d: &str) -> bool {
+        let (autorizadas, retiradas) = self.chaves_do_dispositivo(d);
+        autorizadas.is_empty() && !retiradas.is_empty()
     }
 
     /// As chaves que a conta `conta` aprovou (a (a) dela, ou a (b) com a autorização dela), como este computador

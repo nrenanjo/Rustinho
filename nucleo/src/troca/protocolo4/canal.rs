@@ -50,6 +50,7 @@ use serde_json::Value;
 
 use super::aprovados::{self, Pedido};
 use super::cofre;
+use super::ingresso::{RegistroDaEntrada, RegistroDaEntradaJson};
 use super::{apagar, de_hex, hex, Chave, Identidade, Segredo};
 use crate::erro::{Erro, Resultado};
 
@@ -495,6 +496,13 @@ pub struct EntradaAprovada {
     pub linhas: aprovados::Linhas,
 }
 
+/// 010 (T006a): a entrada aprovada, da loja de antes (até a T006b) ou da Beta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Entrada {
+    Antiga(EntradaAprovada),
+    Beta(Box<RegistroDaEntrada>),
+}
+
 /// Texto para a tela: quem respondeu não provou conhecer o convite.
 pub const TEXTO_PROVA_DO_SERVIDOR: &str =
     "O computador que respondeu não provou conhecer o convite. Confira com o gerente e tente de novo.";
@@ -546,7 +554,39 @@ impl CanalIngresso<ClientConnection> {
         prazo: Duration,
         parar: Option<&AtomicBool>,
     ) -> Resultado<EntradaAprovada> {
+        match self.receber_entrada(segredo_convite, minha_chave, limite, prazo, parar)? {
+            Entrada::Antiga(e) => Ok(e),
+            Entrada::Beta(_) => Err(Erro::validacao(TEXTO_MENSAGEM_INVALIDA)),
+        }
+    }
+
+    /// 010 (T006a): o mesmo, para a loja de antes ou para a da Beta. Na da Beta, a prova do servidor cobre o resumo da
+    /// linha-raiz e o `loja_id` dela: a linha-raiz só é devolvida depois de a prova conferir (E7: no convite digitado,
+    /// sem a `chave_loja`, é a prova que a autentica).
+    pub fn receber_entrada(
+        &mut self,
+        segredo_convite: &str,
+        minha_chave: &Chave,
+        limite: usize,
+        prazo: Duration,
+        parar: Option<&AtomicBool>,
+    ) -> Resultado<Entrada> {
         match self.receber(limite, prazo, parar)? {
+            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => {
+                let chave_servidor = self.chave_do_par();
+                if !verificar_prova_servidor(
+                    segredo_convite,
+                    self.exportador_convite(),
+                    minha_chave,
+                    &chave_servidor,
+                    &registro.linha_raiz.resumo(),
+                    &registro.linha_raiz.loja_id,
+                    &prova_servidor,
+                ) {
+                    return Err(Erro::validacao(TEXTO_PROVA_DO_SERVIDOR));
+                }
+                Ok(Entrada::Beta(registro))
+            }
             MensagemIngresso::Aprovado { prova_servidor, raiz, loja_id, linhas } => {
                 let chave_servidor = self.chave_do_par();
                 if !verificar_prova_servidor(
@@ -560,7 +600,7 @@ impl CanalIngresso<ClientConnection> {
                 ) {
                     return Err(Erro::validacao(TEXTO_PROVA_DO_SERVIDOR));
                 }
-                Ok(EntradaAprovada { raiz, loja_id, linhas })
+                Ok(Entrada::Antiga(EntradaAprovada { raiz, loja_id, linhas }))
             }
             MensagemIngresso::Recusado { motivo } => Err(Erro::validacao(motivo)),
             MensagemIngresso::Ingressar { .. } => Err(Erro::validacao(TEXTO_MENSAGEM_INVALIDA)),
@@ -576,6 +616,9 @@ pub enum MensagemIngresso {
     /// Loja → caixa novo: aprovado. A prova de que a loja conhece o convite desta
     /// sessão, a raiz e a loja (conferidas pela prova) e o registro de caixas.
     Aprovado { prova_servidor: String, raiz: Chave, loja_id: String, linhas: aprovados::Linhas },
+    /// 010 (T006a): loja da Beta → caixa novo: aprovado. A prova cobre o resumo da linha-raiz e o `loja_id`; o registro
+    /// leva a linha-raiz e o que vale das contas, das aprovações e das retiradas.
+    AprovadoBeta { prova_servidor: String, registro: Box<RegistroDaEntrada> },
     /// Loja → caixa novo: recusado (texto para a tela).
     Recusado { motivo: String },
 }
@@ -598,6 +641,13 @@ struct CorpoAprovado {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CorpoAprovadoBeta {
+    prova_servidor: String,
+    registro: RegistroDaEntradaJson,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct CorpoRecusado {
     motivo: String,
 }
@@ -616,6 +666,13 @@ impl MensagemIngresso {
                     raiz: hex(raiz),
                     loja_id: loja_id.clone(),
                     linhas: linhas.clone(),
+                })?,
+            ),
+            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => (
+                "aprovadoBeta",
+                serde_json::to_value(CorpoAprovadoBeta {
+                    prova_servidor: prova_servidor.clone(),
+                    registro: registro.para_json()?,
                 })?,
             ),
             MensagemIngresso::Recusado { motivo } => {
@@ -654,6 +711,13 @@ impl MensagemIngresso {
                     raiz,
                     loja_id: c.loja_id,
                     linhas: c.linhas,
+                })
+            }
+            "aprovadoBeta" => {
+                let c: CorpoAprovadoBeta = serde_json::from_value(corpo).map_err(|_| recusa())?;
+                Ok(MensagemIngresso::AprovadoBeta {
+                    prova_servidor: c.prova_servidor,
+                    registro: Box::new(RegistroDaEntrada::de_json(c.registro)?),
                 })
             }
             "recusado" => {
@@ -1062,11 +1126,39 @@ pub fn casar_convite_da_prova<'a>(
     pedido: &Pedido,
     prova: &ProvaIngressoCliente,
 ) -> Option<&'a cofre::ConviteCandidato> {
+    // 010 (T006a): o caixa novo mostra o código da Beta (que cobre o dispositivo); no caminho de antes vale também o
+    // código de antes, até a T006b. Um convite da Beta (com a autorização) nunca casa aqui.
+    let codigos = [pedido.codigo(), pedido.codigo_beta()];
+    let sem_autorizacao: Vec<&cofre::ConviteCandidato> =
+        candidatos.iter().filter(|c| c.autorizacao.is_none() && codigos.contains(&c.codigo_pedido)).collect();
+    casar_entre(&sem_autorizacao, exporter, chave_cliente, chave_servidor, pedido, prova)
+}
+
+/// 010 (T006a): o mesmo numa loja da Beta: só os convites com a autorização, e só o código da Beta (G11).
+pub fn casar_convite_da_prova_beta<'a>(
+    candidatos: &'a [cofre::ConviteCandidato],
+    exporter: &[u8; 32],
+    chave_cliente: &Chave,
+    chave_servidor: &Chave,
+    pedido: &Pedido,
+    prova: &ProvaIngressoCliente,
+) -> Option<&'a cofre::ConviteCandidato> {
+    let codigo = pedido.codigo_beta();
+    let com_autorizacao: Vec<&cofre::ConviteCandidato> =
+        candidatos.iter().filter(|c| c.autorizacao.is_some() && c.codigo_pedido == codigo).collect();
+    casar_entre(&com_autorizacao, exporter, chave_cliente, chave_servidor, pedido, prova)
+}
+
+fn casar_entre<'a>(
+    candidatos: &[&'a cofre::ConviteCandidato],
+    exporter: &[u8; 32],
+    chave_cliente: &Chave,
+    chave_servidor: &Chave,
+    pedido: &Pedido,
+    prova: &ProvaIngressoCliente,
+) -> Option<&'a cofre::ConviteCandidato> {
     let chave_hex = hex(chave_cliente);
-    for c in candidatos {
-        if c.codigo_pedido != pedido.codigo() {
-            continue;
-        }
+    for &c in candidatos {
         if c.usado_em.is_none() {
             if let Some(seg) = &c.segredo_normalizado {
                 if verificar_prova_primeiro_consumo(seg, exporter, chave_cliente, chave_servidor, pedido, prova) {
@@ -1095,6 +1187,8 @@ pub struct ConviteQr {
     pub loja_id: String,
     pub aprovador_chave: Option<Chave>,
     pub endereco: String,
+    /// 010 (T006a): no QR da Beta, a chave da loja (a linha-raiz que chega tem de ter esta chave).
+    pub chave_loja: Option<Chave>,
 }
 
 impl std::fmt::Debug for ConviteQr {
@@ -1104,6 +1198,7 @@ impl std::fmt::Debug for ConviteQr {
             .field("loja_id", &self.loja_id)
             .field("aprovador_chave", &self.aprovador_chave.as_ref().map(|c| hex(c)))
             .field("endereco", &self.endereco)
+            .field("chave_loja", &self.chave_loja.as_ref().map(|c| hex(c)))
             .finish()
     }
 }
@@ -1120,8 +1215,31 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
     }
     if let Some(resto) = limpo.strip_prefix("RUST4|") {
         let partes: Vec<&str> = resto.split('|').collect();
-        if partes.len() < 3 || partes.len() > 4 {
+        if partes.len() < 3 || partes.len() > 5 {
             return Err(Erro::campo("convite", "QR de convite inválido."));
+        }
+        // 010 (T006a): o QR da Beta, `RUST4|segredo|loja_id|chave_loja|chave_atendente|endereco`.
+        if partes.len() == 5 {
+            let norm = cofre::normalizar_segredo(partes[0]);
+            if !segredo_convite_valido(&norm) {
+                return Err(Erro::campo("convite", "Convite dentro do QR tem formato inválido."));
+            }
+            let loja_id = partes[1].trim();
+            let chave_loja = de_hex::<32>(partes[2].trim());
+            let atendente = de_hex::<32>(partes[3].trim());
+            let (Some(chave_loja), Some(atendente)) = (chave_loja, atendente) else {
+                return Err(Erro::campo("convite", "QR de convite inválido."));
+            };
+            if loja_id.is_empty() {
+                return Err(Erro::campo("convite", "QR de convite sem identidade da loja."));
+            }
+            return Ok(ConviteQr {
+                segredo: partes[0].trim().to_string(),
+                loja_id: loja_id.to_string(),
+                aprovador_chave: Some(atendente),
+                endereco: partes[4].trim().to_string(),
+                chave_loja: Some(chave_loja),
+            });
         }
         let norm = cofre::normalizar_segredo(partes[0]);
         if !segredo_convite_valido(&norm) {
@@ -1144,6 +1262,7 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
             loja_id: loja_id.to_string(),
             aprovador_chave,
             endereco: partes.get(3).map(|s| s.trim().to_string()).unwrap_or_default(),
+            chave_loja: None,
         });
     }
     let norm = cofre::normalizar_segredo(limpo);
@@ -1153,7 +1272,13 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
             "O convite precisa ter 26 caracteres válidos (ou leia o QR gerado pelo gerente no outro caixa).",
         ));
     }
-    Ok(ConviteQr { segredo: limpo.to_string(), loja_id: String::new(), aprovador_chave: None, endereco: String::new() })
+    Ok(ConviteQr {
+        segredo: limpo.to_string(),
+        loja_id: String::new(),
+        aprovador_chave: None,
+        endereco: String::new(),
+        chave_loja: None,
+    })
 }
 
 /// Gera uma data URI SVG (`data:image/svg+xml;base64,...`) com o QR code de `texto`

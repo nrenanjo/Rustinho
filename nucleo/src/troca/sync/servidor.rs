@@ -118,7 +118,18 @@ fn atender_p4(
         let resposta = p4::responder_ingresso(conn, &ctx, &par, &exportador, &pedido, &prova);
         return canal.enviar_json(&resposta.para_json()?, Duration::from_secs(30), Some(parar));
     }
+    let origem = canal.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
     let mut fio = p4::FioP4::do_servidor(canal, p4::registro_em_json(conn, &ctx.loja)?);
+    // 010 (T006a, P7; H5, I5): numa loja da Beta, a 1ª mensagem leva o resumo da linha-raiz de quem pede; outro (ou
+    // nenhum) é outra loja: recusa, e o aviso do Início anota a tentativa.
+    if let Some(lr) = &ctx.beta {
+        if pedido["raiz"].as_str() != Some(crate::troca::protocolo4::hex(&lr.resumo()).as_str()) {
+            crate::loja::anotar_outra_loja(conn, pedido["nome"].as_str().unwrap_or(""), &origem)?;
+            return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
+                                       "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                                       "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA }));
+        }
+    }
     // C2R2-3: o pedido não traz mais o registro (ele vai só nas respostas): nada a juntar.
     let disp = pedido["dispositivo"].as_str().unwrap_or_default().to_string();
     if ctx.chave_de(conn, &disp)? != Some(par) {
@@ -220,6 +231,10 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
                                "temMais": tem_mais, "agoraMs": agora_ms(), "geracao": geracao, "seqMaxima": seq_maxima,
                                "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                "loja": minha_loja, "novo": sou_novo });
+    // 010 (T006a, P7; H5): numa loja da Beta, a resposta leva o resumo da linha-raiz (quem pediu confere).
+    if let Some(r) = crate::loja::resumo_da_raiz(conn)? {
+        resposta["raiz"] = json!(r);
+    }
     // Passo 5.4: quem pediu mandou o resumo das tabelas e está em dia com
     // este caixa (já tem tudo daqui) — este também compara e devolve o seu.
     if let Some(r) = resumo_do_servidor(conn, &quem, &pedido, seq_maxima, sou_novo) {
@@ -284,6 +299,11 @@ pub(crate) fn registrar_versao(conn: &Connection, dispositivo: &str, mensagem: &
 
 /// O caixa foi retirado da loja (configuração da loja, vale em todos)?
 pub fn retirado(conn: &Connection, dispositivo: &str) -> Resultado<bool> {
+    // 010 (T006a, P5; I2): numa loja da Beta, só a retirada assinada vale (o bloqueio de antes não).
+    if let Some(lr) = crate::troca::protocolo4::guardado::raiz(conn)? {
+        let (_, reg) = crate::troca::protocolo4::guardado::registro(conn, &lr)?;
+        return Ok(reg.dispositivo_retirado(dispositivo));
+    }
     Ok(config::ler(conn, &format!("{PREFIXO_RETIRADO}{dispositivo}"))?.is_some_and(|v| !v.trim().is_empty()))
 }
 

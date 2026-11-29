@@ -191,6 +191,7 @@ fn descrever(acao: &str) -> &'static str {
         "p4_convite_cancelado" => "cancelou um convite de caixa novo",
         "p4_convivencia_p3" => "mudou a liberação dos caixas antigos",
         "p4_identidade_nova" => "gerou uma identidade nova para este caixa",
+        "p4_aprovar_este_computador" => "aprovou este computador na loja (sem outro computador autorizado)",
         "caixa.readmitir" => "readmitiu um caixa na loja",
         "caixa.sangria" => "fez uma sangria",
         "caixa.suprimento" => "fez um suprimento",

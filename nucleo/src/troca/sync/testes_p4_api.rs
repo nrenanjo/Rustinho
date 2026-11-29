@@ -11,7 +11,7 @@ use crate::troca::protocolo4::{aprovados, cofre};
 use crate::Servico;
 
 /// Chama um comando como a tela chama (com a chave da operação quando o comando exige).
-fn chamar(s: &mut Servico, comando: &str, dados: Value) -> Value {
+pub(super) fn chamar(s: &mut Servico, comando: &str, dados: Value) -> Value {
     let mut dados = dados;
     if crate::api::NAO_REPETIR.contains(&comando) {
         dados["chaveOperacao"] = json!(crate::tempo::novo_id());
@@ -19,14 +19,14 @@ fn chamar(s: &mut Servico, comando: &str, dados: Value) -> Value {
     serde_json::from_str(&s.chamar(comando, &dados.to_string())).expect("a resposta é JSON")
 }
 
-fn ok(s: &mut Servico, comando: &str, dados: Value) -> Value {
+pub(super) fn ok(s: &mut Servico, comando: &str, dados: Value) -> Value {
     let r = chamar(s, comando, dados.clone());
     assert_eq!(r["ok"], true, "{comando} {dados}: {r}");
     r["dados"].clone()
 }
 
 /// Entra com o usuário `id` (senha de teste dos apoios: "1234").
-fn entrar(s: &mut Servico, id: &str) {
+pub(super) fn entrar(s: &mut Servico, id: &str) {
     ok(s, "entrar", json!({ "id": id, "senha": "1234" }));
 }
 
@@ -40,7 +40,7 @@ fn loja_raiz(nome: &str) -> (PathBuf, Banco, String, Motor, u16) {
 }
 
 /// O caixa novo, sem usuários e com a troca desligada (como sai da instalação).
-fn caixa_novo(caminho: &Path) -> Servico {
+pub(super) fn caixa_novo(caminho: &Path) -> Servico {
     let b = Banco::abrir(caminho).unwrap();
     config::gravar(&b.conn, "codigos_espera_teste", "0").unwrap();
     drop(b);

@@ -14,6 +14,22 @@ pub(super) fn config_da_loja(chave: &str) -> bool {
     }
 }
 
+/// 010 (T006a, P8; §4.1, §7, F5): numa loja da Beta, o que vem pela troca e é descartado na chegada (sem virar
+/// pendência): a `config.loja_id` (a loja é a da linha-raiz), a `config.backup_publica` (as cópias são cifradas para a
+/// chave da linha-raiz) e os bloqueios `caixa_retirado:<dispositivo>` (a retirada é a assinada). A
+/// `usuario.backup_acesso` sai coluna a coluna ([`coluna_descartada_na_beta`]).
+pub(super) fn config_descartada_na_beta(chave: &str) -> bool {
+    match serde_json::from_str::<Vec<Value>>(chave).ok().as_deref() {
+        Some([Value::String(c)]) => c == "loja_id" || c == "backup_publica" || c.starts_with(PREFIXO_RETIRADO),
+        _ => false,
+    }
+}
+
+/// 010 (T006a, P8): a coluna que, numa loja da Beta, não é gravada quando chega (fica a daqui).
+pub(super) fn coluna_descartada_na_beta(tabela: &str, coluna: &str) -> bool {
+    tabela == "usuario" && coluna == "backup_acesso"
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Modo {
     /// Lote que acabou de chegar de outro caixa.
@@ -305,6 +321,8 @@ pub(super) fn aplicar_dentro(
 ) -> Result<Aplicacao, Falha> {
     let tx = conn.transaction()?;
     tx.execute("UPDATE sync_estado SET aplicando = 1 WHERE id = 1", [])?;
+    // 010 (T006a, P8): numa loja da Beta, o que chega e é descartado.
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(&tx)?;
     let mut novas = 0;
     let mut pendentes_agora = 0;
     let mut colunas_cache: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
@@ -348,6 +366,9 @@ pub(super) fn aplicar_dentro(
         // que os gatilhos mandam); as deste computador nunca vêm da rede.
         // Descarte de propósito: não vira pendência.
         if a.tabela == "config" && !config_da_loja(&a.chave) {
+            continue;
+        }
+        if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
             continue;
         }
         // Já vista (reenvio, a própria alteração voltando, backup restaurado
@@ -483,6 +504,7 @@ pub(super) fn aplicar_dentro(
         let cols: Vec<&String> = todas
             .iter()
             .filter(|c| dados.contains_key(c.as_str()) && crate::dados::esquema::coluna_viaja(&a.tabela, c))
+            .filter(|c| !(beta && coluna_descartada_na_beta(&a.tabela, c)))
             .collect();
         let nomes = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
         let marcas = (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
@@ -636,9 +658,13 @@ pub(super) fn suspender_lote(
 ) -> Resultado<Aplicacao> {
     crate::registro::anotar(&format!("troca de dados: lote de {} alterações suspenso: {erro}", lista.len()));
     let tx = conn.transaction()?;
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(&tx)?;
     let mut pendentes = 0;
     for (i, a) in lista.iter().enumerate() {
         if a.tabela == "config" && !config_da_loja(&a.chave) {
+            continue;
+        }
+        if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
             continue;
         }
         let ja: bool =

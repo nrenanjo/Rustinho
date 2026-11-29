@@ -272,11 +272,13 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "menu_usar",
     "pagar_alterar",
     "p4_aprovar_este_caixa",
+    "p4_aprovar_este_computador",
     "p4_cancelar_convite",
     "p4_convivencia_p3",
     "p4_gerar_convite",
     "p4_gerar_identidade_nova",
     "p4_juntar_com_convite",
+    "p4_retirar_aprovados_por",
     "pendencias_reaplicar",
     "referencia_aceitar",
     "senha_trocar",
@@ -469,6 +471,8 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("p4_cancelar_convite", Classe::Gerente("gerente")),
     ("p4_convites", Classe::ConsultaDoGerente("gerente")),
     ("p4_aprovar_este_caixa", Classe::Gerente("configuracoes")),
+    ("p4_aprovar_este_computador", Classe::Gerente("configuracoes")),
+    ("p4_retirar_aprovados_por", Classe::Gerente("gerente")),
     ("p4_gerar_identidade_nova", Classe::Gerente("configuracoes")),
     ("p4_convivencia_p3", Classe::Gerente("configuracoes")),
     ("pendencias_listar", Classe::ConsultaDoGerente("simultaneidade")),
@@ -2309,9 +2313,22 @@ impl Servico {
                 // T012 (DT-P4-35): com chave no registro, a retirada é assinada (pela
                 // identidade deste caixa: caminho demorado) ou recusada inteira.
                 let caminho = self.banco.caminho.clone().unwrap_or_default();
+                // 010 (T006a, P5; §6): numa loja da Beta, a retirada pede a senha de um gerente; a loja e a conta
+                // dele a assinam. Não barra por pendência (a tela avisa antes).
+                let acao = if crate::troca::protocolo4::guardado::raiz(&self.banco.conn)?.is_some() {
+                    Some(self.abrir_acao_de_gerente(
+                        &d.senha,
+                        crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                        "senha",
+                    )?)
+                } else {
+                    None
+                };
                 // C2R3-1 (R3 da 2C): uma transação só (a marca da operação é atômica com um commit).
                 let tx = self.banco.conn.transaction()?;
-                if !d.chave.trim().is_empty() {
+                if let Some(acao) = &acao {
+                    sync::retirar_caixa_beta(&tx, &caminho, acao, &d.dispositivo, &d.chave, &d.motivo)?;
+                } else if !d.chave.trim().is_empty() {
                     // C2R2-5: só uma identidade (registro ambíguo): o caixa continua, com a outra.
                     sync::retirar_identidade_do_caixa(
                         &tx,
@@ -2330,6 +2347,8 @@ impl Servico {
                         &sessao.usuario_id,
                         &sessao.nome,
                     )?;
+                }
+                if acao.is_some() || d.chave.trim().is_empty() {
                     auditoria::registrar(
                         &tx,
                         &disp,
@@ -2373,7 +2392,25 @@ impl Servico {
                 let endereco =
                     if ip.is_empty() { String::new() } else { format!("{ip}:{}", crate::portatil::portas().0) };
                 let conn = &self.banco.conn;
-                let c = sync::gerar_convite(conn, &caminho, &d.codigo_pedido, &d.nome, &sessao.usuario_id, &endereco)?;
+                // 010 (T006a, §6): numa loja da Beta, o convite pede a senha do gerente.
+                let c = if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
+                    let acao = self.abrir_acao_de_gerente(
+                        &d.senha,
+                        crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                        "senha",
+                    )?;
+                    sync::gerar_convite_beta(
+                        conn,
+                        &caminho,
+                        &acao,
+                        &d.codigo_pedido,
+                        &d.nome,
+                        &sessao.usuario_id,
+                        &endereco,
+                    )?
+                } else {
+                    sync::gerar_convite(conn, &caminho, &d.codigo_pedido, &d.nome, &sessao.usuario_id, &endereco)?
+                };
                 let qr = crate::troca::protocolo4::canal::qr_svg_data_uri(&c.payload_qr)?;
                 Ok(json!({
                     "id": c.id,
@@ -2414,6 +2451,69 @@ impl Servico {
                 sync::aprovar_este_caixa_com_convite(&caminho, &d.convite, &enderecos)?;
                 self.reiniciar_motor_sync();
                 self.sync_ler()
+            }
+            // 010 (T006a, P6; G1, H1, I3): "aprovar este mesmo computador" numa loja da Beta, com a senha do gerente:
+            // só quando não sobra outro computador autorizado (os fantasmas já retirados). Abre a identidade: caminho
+            // demorado.
+            "p4_aprovar_este_computador" => {
+                let d: SenhaDoGerente = ler(dados)?;
+                let caminho = self.caminho_p4()?;
+                let acao = self.abrir_acao_de_gerente(
+                    &d.senha,
+                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                    "senha",
+                )?;
+                let tx = self.banco.conn.transaction()?;
+                sync::aprovar_este_computador(&tx, &caminho, &acao)?;
+                auditoria::registrar(
+                    &tx,
+                    &disp,
+                    Some(&sessao.usuario_id),
+                    "p4_aprovar_este_computador",
+                    "caixa",
+                    &disp,
+                    &[],
+                )?;
+                tx.commit()?;
+                self.reiniciar_motor_sync();
+                self.sync_ler()
+            }
+            // 010 (T006a, P5; H6, I12): "retirar tudo o que a conta aprovou", com a senha de um gerente. A chave
+            // deste computador fica de fora (e a resposta avisa); com a lista vazia, nada é gravado.
+            "p4_retirar_aprovados_por" => {
+                let d: RetirarDaConta = ler(dados)?;
+                let caminho = self.caminho_p4()?;
+                let acao = self.abrir_acao_de_gerente(
+                    &d.senha,
+                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                    "senha",
+                )?;
+                let tx = self.banco.conn.transaction()?;
+                let r = sync::retirar_aprovados_por_beta(&tx, &caminho, &acao, &d.conta, &d.motivo)?;
+                if r.chaves > 0 {
+                    auditoria::registrar(
+                        &tx,
+                        &disp,
+                        Some(&sessao.usuario_id),
+                        "caixa.retirar",
+                        "caixa",
+                        &d.conta,
+                        &[format!(
+                            "{} computador(es) aprovado(s) por este gerente · {}",
+                            r.chaves,
+                            texto::limpar(&d.motivo)
+                        )],
+                    )?;
+                }
+                tx.commit()?;
+                let aviso = match (r.chaves, r.ficou_a_propria) {
+                    (0, _) => crate::troca::protocolo4::retirada::TEXTO_NADA_DA_CONTA,
+                    (_, true) => crate::troca::protocolo4::retirada::TEXTO_SEM_A_PROPRIA,
+                    _ => "",
+                };
+                Ok(
+                    json!({ "retirados": r.chaves, "aviso": aviso, "caixas": sync::caixas_conhecidos(&self.banco.conn)? }),
+                )
             }
             // T012 (DT-P4-34, A4): liga a convivência com os caixas antigos por `dias`
             // (1 a 30) ou desliga (`dias` nulo).
@@ -3862,6 +3962,8 @@ struct EntrarComConvite {
 struct ConviteNovo {
     codigo_pedido: String,
     nome: String,
+    /// 010 (T006a): numa loja da Beta, a senha do gerente (a loja e a conta dele assinam a autorização).
+    senha: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -3902,9 +4004,27 @@ fn hora_local(conn: &rusqlite::Connection, iso: &str) -> Resultado<String> {
 struct CaixaDaLoja {
     dispositivo: String,
     motivo: String,
+    /// 010 (T006a, P5): numa loja da Beta, a senha do gerente (a loja e a conta dele assinam a retirada).
+    senha: String,
     /// C2R2-5: retirar só esta identidade (chave em hexadecimal) do caixa que tem mais
     /// de uma aprovada; vazia = o caixa inteiro.
     chave: String,
+}
+
+/// 010 (T006a): só a senha do gerente.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct SenhaDoGerente {
+    senha: String,
+}
+
+/// 010 (T006a, P5): "retirar tudo o que a conta aprovou" (a conta em hexadecimal).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RetirarDaConta {
+    conta: String,
+    motivo: String,
+    senha: String,
 }
 
 /// C2R2-2: a identidade nova na raiz precisa da confirmação reforçada.

@@ -413,27 +413,40 @@ fn p4_anuncio_assinado_nao_tem_nada_da_senha_da_rede() {
 /// depois dele sumia (risco registrado pela frente-p4; B.5 da análise unificada
 /// de 05/11). Desde a T009 (0.9.19-dev.2) a restauração (`backup::restaurar`, o
 /// `Pendente` que guarda "o que é deste computador") guarda as linhas do registro
-/// antes e as devolve com `protocolo4::aprovados::juntar` depois.
+/// antes e as devolve com `protocolo4::aprovados::juntar` depois. Na Beta (010, T006a), o registro plano: o `Pendente`
+/// guarda as linhas das tabelas que só crescem e o `guardado::juntar_linhas` as devolve.
 #[test]
 fn seguro_restaurar_backup_nao_desfaz_retirada() {
-    use crate::troca::protocolo4::{aprovados, Identidade};
+    // 010 (T006a; aviso da revisão 14): reescrito para o registro da Beta. A restauração junta o registro deste
+    // computador ao da cópia (§7): a retirada assinada depois da cópia continua valendo.
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::registro_plano::{Aprovacao, AprovacaoLoja, Computador};
+    use crate::troca::protocolo4::{guardado, retirada, Identidade};
     let _vez = crate::backup::testes::um_por_vez();
     let caminho = temp("restaurar");
     let b = Banco::abrir(&caminho).unwrap();
-    let u = crate::faixas::para_testes::configurar(&b, "Caixa 1", 0);
-    let loja = crate::loja::criar(&b.conn).unwrap();
-    let (raiz, c2) = (Identidade::gerar().unwrap(), Identidade::gerar().unwrap());
-    let r = raiz.publica();
-    aprovados::registrar_raiz(&b.conn, &raiz, &loja, "Caixa 1", &u).unwrap();
-    aprovados::aprovar(&b.conn, &raiz, &r, &loja, &aprovados::Pedido::de(&c2), "Caixa 2", &u).unwrap();
+    let (u, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let c2 = Identidade::gerar().unwrap();
+    let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&u)).unwrap();
+    let a = Aprovacao::Loja(AprovacaoLoja::assinar(
+        &ac.par_loja().unwrap(),
+        &ac.par_conta().unwrap(),
+        ac.conta,
+        &ac.raiz.loja_id,
+        &Computador { chave: c2.publica(), chave_troca: c2.publica_troca(), dispositivo: "caixa-2", nome: "Caixa 2" },
+        &crate::tempo::agora(),
+    ));
+    assert!(guardado::guardar_aprovacao(&b.conn, &a).unwrap());
+    let raiz = ac.raiz.clone();
+    let autorizado = |b: &Banco| guardado::registro(&b.conn, &raiz).unwrap().1.autorizada(&c2.publica());
+    assert!(autorizado(&b));
     drop(b);
     let feito = crate::backup::fazer(&caminho, false).unwrap();
     let mut b = Banco::abrir(&caminho).unwrap();
-    aprovados::retirar(&b.conn, &raiz, &r, &loja, &c2.publica(), "computador roubado", &u).unwrap();
-    assert!(!aprovados::autorizada(&b.conn, &r, &loja, &c2.publica()).unwrap(), "retirado antes de restaurar");
+    retirada::retirar_computador(&b.conn, &ac, "caixa-2", None, "computador roubado", &[0; 32]).unwrap();
+    assert!(!autorizado(&b), "retirado antes de restaurar");
     crate::backup::restaurar(&mut b.conn, Some(&caminho), &feito.arquivo, false, "1234").unwrap();
-    assert!(
-        !aprovados::autorizada(&b.conn, &r, &loja, &c2.publica()).unwrap(),
-        "restaurar o backup de antes trouxe de volta o caixa retirado"
-    );
+    assert!(!autorizado(&b), "restaurar o backup de antes trouxe de volta o caixa retirado");
+    drop(b);
+    assert!(!autorizado(&Banco::abrir(&caminho).unwrap()), "nem depois de reabrir");
 }

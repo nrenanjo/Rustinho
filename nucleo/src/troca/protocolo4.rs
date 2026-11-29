@@ -44,8 +44,10 @@ pub mod cofre;
 pub mod contas;
 pub mod formato;
 pub mod guardado;
+pub mod ingresso;
 pub mod loja;
 pub mod registro_plano;
+pub mod retirada;
 
 /// Uma chave pública (Ed25519 ou X25519): 32 bytes.
 pub type Chave = [u8; 32];
@@ -163,6 +165,17 @@ impl Identidade {
     /// O código que o gerente confere na tela (veja [`codigo_de_pedido`]).
     pub fn codigo_de_pedido(&self) -> String {
         codigo_de_pedido(&self.publica, &self.publica_troca)
+    }
+
+    /// 010 (T006a, G11): o código do pedido numa loja da Beta, que cobre também o `dispositivo`
+    /// ([`registro_plano::codigo_do_pedido`]).
+    pub fn codigo_de_pedido_beta(&self, dispositivo: &str) -> String {
+        registro_plano::codigo_do_pedido(&self.publica, &self.publica_troca, dispositivo)
+    }
+
+    /// 010 (T006a): o par Ed25519, para este computador assinar a aprovação (b) de quem ele atende.
+    pub(crate) fn par(&self) -> &Ed25519KeyPair {
+        &self.par
     }
 
     /// Assina `mensagem` no contexto `dominio`.

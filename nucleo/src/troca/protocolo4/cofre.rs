@@ -1223,24 +1223,8 @@ pub fn purgar_convites_expirados(conn: &Connection) -> Resultado<usize> {
     Ok(removidos)
 }
 
-/// Gera um convite de uso único (128 bits, validade 10 min) para aprovar um caixa novo.
-#[allow(clippy::too_many_arguments)]
-pub fn gerar_convite(
-    conn: &Connection,
-    aprovador: &Identidade,
-    raiz: &Chave,
-    loja_id: &str,
-    codigo_pedido: &str,
-    nome_caixa: &str,
-    gerente: &str,
-    endereco_dica: &str,
-) -> Resultado<ConviteGerado> {
-    if gerente.trim().is_empty() {
-        return Err(Erro::validacao("Só o gerente pode gerar convite para caixa novo."));
-    }
-    if loja_id.trim().is_empty() {
-        return Err(Erro::validacao("A loja ainda não tem identidade."));
-    }
+/// O nome e o código do pedido de um convite, conferidos: devolve (o código normalizado, o nome limpo).
+pub fn conferir_pedido_do_convite(codigo_pedido: &str, nome_caixa: &str) -> Resultado<(String, String)> {
     let nome = crate::texto::limpar(nome_caixa);
     if nome.is_empty() {
         return Err(Erro::campo("nome", "Dê um nome ao caixa novo."));
@@ -1255,13 +1239,30 @@ pub fn gerar_convite(
             "Informe o código de 12 caracteres que aparece na tela do caixa novo (ex.: 4F2K-9QXA-7MPC).",
         ));
     }
-    if !aprovados::autorizada(conn, raiz, loja_id, &aprovador.publica())? {
-        return Err(Erro::validacao("Este caixa não está autorizado a aprovar outros caixas nesta loja."));
-    }
+    Ok((cod, nome))
+}
+
+/// O agora e o vencimento de um convite novo (10 minutos), com os vencidos já limpos.
+pub fn prazo_de_convite_novo(conn: &Connection) -> Resultado<(String, String)> {
     let agora_iso = crate::tempo::agora();
     limpar_convites_expirados(conn, &agora_iso)?;
     let expira_iso = crate::tempo::somar_segundos(&agora_iso, VALIDADE_CONVITE_SEG).unwrap_or_else(crate::tempo::agora);
+    Ok((agora_iso, expira_iso))
+}
 
+/// 010 (T006a): grava um convite novo (o segredo sorteado, o hash, a auditoria) e devolve (o id, o segredo). Na Beta,
+/// leva a autorização da loja para este caixa atender (`autorizacao`, a coluna da 0035).
+#[allow(clippy::too_many_arguments)]
+pub fn gravar_convite(
+    conn: &Connection,
+    loja_id: &str,
+    cod: &str,
+    nome: &str,
+    gerente: &str,
+    agora_iso: &str,
+    expira_iso: &str,
+    autorizacao: Option<&str>,
+) -> Resultado<(String, String)> {
     let mut bruto: [u8; 16] = aleatorio()?;
     let segredo = formatar_segredo_convite(&bruto);
     apagar(&mut bruto);
@@ -1273,9 +1274,9 @@ pub fn gerar_convite(
     conn.execute_batch("SAVEPOINT p4_convite_gerar")?;
     let res = (|| -> Resultado<()> {
         conn.execute(
-            "INSERT INTO p4_convite (id, loja_id, segredo_hash, segredo_ativo, codigo_pedido, nome_caixa, gerente, criado_em, expira_em)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![id, loja_id, shash, norm, cod, nome, gerente, agora_iso, expira_iso],
+            "INSERT INTO p4_convite (id, loja_id, segredo_hash, segredo_ativo, codigo_pedido, nome_caixa, gerente, criado_em, expira_em, autorizacao)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![id, loja_id, shash, norm, cod, nome, gerente, agora_iso, expira_iso, autorizacao],
         )?;
         crate::auditoria::registrar(
             conn,
@@ -1295,7 +1296,34 @@ pub fn gerar_convite(
             return Err(e);
         }
     }
+    Ok((id, segredo))
+}
 
+/// Gera um convite de uso único (128 bits, validade 10 min) para aprovar um caixa novo (o caminho de antes, até a
+/// T006b; na Beta, `ingresso::gerar_convite`).
+#[allow(clippy::too_many_arguments)]
+pub fn gerar_convite(
+    conn: &Connection,
+    aprovador: &Identidade,
+    raiz: &Chave,
+    loja_id: &str,
+    codigo_pedido: &str,
+    nome_caixa: &str,
+    gerente: &str,
+    endereco_dica: &str,
+) -> Resultado<ConviteGerado> {
+    if gerente.trim().is_empty() {
+        return Err(Erro::validacao("Só o gerente pode gerar convite para caixa novo."));
+    }
+    if loja_id.trim().is_empty() {
+        return Err(Erro::validacao("A loja ainda não tem identidade."));
+    }
+    let (cod, nome) = conferir_pedido_do_convite(codigo_pedido, nome_caixa)?;
+    if !aprovados::autorizada(conn, raiz, loja_id, &aprovador.publica())? {
+        return Err(Erro::validacao("Este caixa não está autorizado a aprovar outros caixas nesta loja."));
+    }
+    let (agora_iso, expira_iso) = prazo_de_convite_novo(conn)?;
+    let (id, segredo) = gravar_convite(conn, loja_id, &cod, &nome, gerente, &agora_iso, &expira_iso, None)?;
     let payload_qr = format!("RUST4|{}|{}|{}|{}", segredo, loja_id, hex(&aprovador.publica()), endereco_dica.trim());
     Ok(ConviteGerado { id, segredo, codigo_pedido: cod, nome_caixa: nome, expira_em: expira_iso, payload_qr })
 }
@@ -1367,6 +1395,8 @@ pub struct ConviteCandidato {
     pub expira_em: String,
     pub usado_em: Option<String>,
     pub chave_aprovada: Option<String>,
+    /// 010 (T006a): na Beta, a autorização da loja para este caixa atender (o JSON da `Autorizacao`).
+    pub autorizacao: Option<String>,
 }
 
 impl std::fmt::Debug for ConviteCandidato {
@@ -1382,6 +1412,7 @@ impl std::fmt::Debug for ConviteCandidato {
             .field("expira_em", &self.expira_em)
             .field("usado_em", &self.usado_em)
             .field("chave_aprovada", &self.chave_aprovada)
+            .field("autorizacao", &self.autorizacao.is_some())
             .finish()
     }
 }
@@ -1402,7 +1433,8 @@ impl Drop for ConviteCandidato {
 /// vencidos fica com [`limpar_convites_expirados`] e [`purgar_convites_expirados`].
 pub fn convites_validos_agora(conn: &Connection, loja_id: &str, agora_iso: &str) -> Resultado<Vec<ConviteCandidato>> {
     let mut c = conn.prepare(
-        "SELECT id, loja_id, segredo_ativo, segredo_hash, codigo_pedido, nome_caixa, gerente, expira_em, usado_em, chave_aprovada
+        "SELECT id, loja_id, segredo_ativo, segredo_hash, codigo_pedido, nome_caixa, gerente, expira_em, usado_em, chave_aprovada,
+                autorizacao
            FROM p4_convite
           WHERE loja_id = ?1 AND expira_em > ?2",
     )?;
@@ -1419,6 +1451,7 @@ pub fn convites_validos_agora(conn: &Connection, loja_id: &str, agora_iso: &str)
                 expira_em: l.get(7)?,
                 usado_em: l.get(8)?,
                 chave_aprovada: l.get(9)?,
+                autorizacao: l.get(10)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1488,7 +1521,8 @@ pub fn consumir_convite_e_aprovar(
         let _ = conn.execute("UPDATE p4_convite SET segredo_ativo = NULL WHERE id = ?1", [convite_id]);
         return Err(Erro::validacao("Este convite venceu. Peça ao gerente para gerar um novo convite."));
     }
-    if pedido.codigo() != codigo_esperado {
+    // 010 (T006a, G11): o caixa novo mostra o código da Beta; no caminho de antes, os dois valem (até a T006b).
+    if pedido.codigo() != codigo_esperado && pedido.codigo_beta() != codigo_esperado {
         return Err(Erro::validacao("O código deste caixa não confere com o código que o gerente aprovou no convite."));
     }
     let chave_hex = hex(&pedido.chave);

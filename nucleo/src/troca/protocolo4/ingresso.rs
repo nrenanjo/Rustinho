@@ -1,0 +1,742 @@
+//! 0.9.19 Beta, fase B (010, T006a; desenho v6 §6, E7, F10, G11, H11, I1, I13): o convite e o ingresso numa loja da
+//! Beta.
+//!
+//! - **O convite** ([`gerar_convite`]): o gerente digita a senha (a [`AcaoDeGerente`]). A loja e a conta dele assinam a
+//!   [`Autorizacao`] para **este** computador atender o pedido do código conferido, por 10 minutos. A autorização fica
+//!   só no `p4_convite`; ela não entra na corrente, e o convite cancelado não deixa buraco (V9-A2). O teto de 32
+//!   computadores por conta é conferido já aqui (G11).
+//! - **Quem atende** ([`atender`]): numa transação `IMMEDIATE` (H11, I13), confere o convite e a autorização, o teto de
+//!   32 da conta da autorização (F10) e a regra "um dispositivo, uma chave autorizada" (F-05, I1). Depois assina a (b)
+//!   com a chave deste computador e grava. A resposta leva o registro inteiro ([`registro_da_entrada`]).
+//! - **Quem entra** ([`aplicar_entrada`]): a linha-raiz é fixada e o registro é aplicado (só o que vale fica). Quem
+//!   chama confere `autorizada(eu)` na mesma transação, e desfaz tudo se não ficar.
+//! - **Os limites da entrada (E7):** 32 MiB ([`LIMITE_DA_ENTRADA`]) e 20 mil itens assinados ([`ITENS_MAXIMOS`]).
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use super::acao::AcaoDeGerente;
+use super::aprovados::Pedido;
+use super::cofre::{self, ConviteGerado};
+use super::contas::{Criacao, EstadoDasContas, Evento};
+use super::guardado::{self, Fixacao};
+use super::loja::LinhaRaiz;
+use super::registro_plano::{
+    dispositivo_valido, nome_valido, Aprovacao, AprovacaoAtendente, Autorizacao, Confere, RegistroPlano, RetiradaLoja,
+};
+use super::{hex, Chave, Identidade};
+use crate::erro::{Erro, Resultado};
+
+/// O teto de computadores aprovados por uma conta (chaves distintas; §3.4).
+pub const TETO_POR_CONTA: usize = 32;
+/// O tamanho máximo da resposta do ingresso (E7).
+pub const LIMITE_DA_ENTRADA: usize = 32 * 1024 * 1024;
+/// O máximo de itens assinados que a entrada confere (E7): criações, eventos, aprovações e retiradas.
+pub const ITENS_MAXIMOS: usize = 20_000;
+/// O tamanho máximo do JSON da linha-raiz na entrada.
+const LINHA_RAIZ_MAXIMA: usize = 4096;
+
+/// Texto para a tela: o teto de 32, ao gerar o convite (G11).
+pub const TEXTO_TETO_AO_GERAR: &str =
+    "Você já aprovou 32 computadores. Para aprovar mais um, peça a outro gerente que \
+     gere o convite.";
+/// Texto para a tela: o teto de 32, ao atender (F10).
+pub const TEXTO_TETO_AO_ATENDER: &str = "O gerente que fez este convite já aprovou 32 computadores. Peça a outro \
+     gerente um convite novo.";
+/// Texto para a tela (F-05, I1): o mesmo computador ainda está aprovado com a identidade antiga (o fantasma).
+pub const TEXTO_FANTASMA: &str = "Este computador ainda aparece na loja com a identidade antiga. Antes de aprovar de \
+     novo, retire o computador antigo na lista de caixas (ele aparece com o mesmo nome).";
+/// Texto para a tela: quem atende não está autorizado.
+pub const TEXTO_ATENDENTE_NAO_AUTORIZADO: &str = "Este caixa não está autorizado a aprovar outros caixas nesta loja.";
+/// Texto para a tela: o convite não tem a autorização da loja, ou ela não confere.
+pub const TEXTO_AUTORIZACAO_NAO_CONFERE: &str =
+    "A autorização deste convite não confere. Peça ao gerente um convite novo.";
+/// Texto para a tela: a resposta do ingresso é grande demais (E7).
+pub const TEXTO_ENTRADA_GRANDE: &str = "O registro da loja que chegou é maior do que o permitido. Nada foi gravado. \
+     Chame o suporte.";
+/// Texto para a tela: a linha-raiz que chegou não se lê.
+pub const TEXTO_LINHA_RAIZ_ILEGIVEL: &str = "A identidade da loja que chegou não confere. Nada foi gravado.";
+/// Texto para a tela: este computador já guarda outra loja.
+pub const TEXTO_OUTRA_LOJA: &str = "Este computador já guarda a identidade de outra loja. Para entrar nesta, volte \
+     na tela de boas-vindas e escolha \"voltar\" antes de usar o convite.";
+/// Texto para a tela: a linha-raiz que chegou tem a chave desta loja e outro conteúdo.
+pub const TEXTO_LINHA_RAIZ_DIFERENTE: &str = "A identidade da loja que chegou é diferente da que este computador \
+     guarda. Nada foi gravado. Chame o suporte.";
+
+// ---------------------------------------------------------------------------
+// O convite.
+// ---------------------------------------------------------------------------
+
+/// Gera o convite numa loja da Beta. `atendente` é a chave deste computador (a identidade dele), que vai atender o
+/// pedido; a ação de gerente assina a autorização. Recusa com este computador não autorizado e com o teto de 32 da
+/// conta que age.
+#[allow(clippy::too_many_arguments)]
+pub fn gerar_convite(
+    conn: &Connection,
+    acao: &AcaoDeGerente,
+    atendente: &Chave,
+    codigo_pedido: &str,
+    nome_caixa: &str,
+    gerente: &str,
+    endereco: &str,
+) -> Resultado<ConviteGerado> {
+    if gerente.trim().is_empty() {
+        return Err(Erro::validacao("Só o gerente pode gerar convite para caixa novo."));
+    }
+    let raiz = &acao.raiz;
+    let (cod, nome) = cofre::conferir_pedido_do_convite(codigo_pedido, nome_caixa)?;
+    if !nome_valido(&nome) {
+        return Err(Erro::campo("nome", "Use um nome mais curto para o caixa."));
+    }
+    let (_, reg) = guardado::registro(conn, raiz)?;
+    if !reg.autorizada(atendente) {
+        return Err(Erro::validacao(TEXTO_ATENDENTE_NAO_AUTORIZADO));
+    }
+    if reg.aprovadas_por(&acao.conta).len() >= TETO_POR_CONTA {
+        return Err(Erro::validacao(TEXTO_TETO_AO_GERAR));
+    }
+    let (agora, expira) = cofre::prazo_de_convite_novo(conn)?;
+    let autorizacao = Autorizacao::assinar(
+        &acao.par_loja()?,
+        &acao.par_conta()?,
+        acao.conta,
+        &raiz.loja_id,
+        &cod,
+        &nome,
+        &expira,
+        *atendente,
+    );
+    let json = serde_json::to_string(&autorizacao).map_err(|e| Erro::Interno(format!("autorização: {e}")))?;
+    let (id, segredo) = cofre::gravar_convite(conn, &raiz.loja_id, &cod, &nome, gerente, &agora, &expira, Some(&json))?;
+    let payload_qr =
+        format!("RUST4|{segredo}|{}|{}|{}|{}", raiz.loja_id, hex(&raiz.chave_loja), hex(atendente), endereco.trim());
+    Ok(ConviteGerado { id, segredo, codigo_pedido: cod, nome_caixa: nome, expira_em: expira, payload_qr })
+}
+
+// ---------------------------------------------------------------------------
+// Quem atende.
+// ---------------------------------------------------------------------------
+
+/// Roda `f` numa transação `IMMEDIATE` (a trava de escrita do banco desde o começo: dois ingressos ao mesmo tempo
+/// conferem o teto um depois do outro, H11). Dentro de uma transação de quem chama, num ponto de retorno.
+fn na_transacao_imediata<T>(conn: &Connection, f: impl FnOnce() -> Resultado<T>) -> Resultado<T> {
+    if conn.is_autocommit() {
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let v = f()?;
+        tx.commit()?;
+        return Ok(v);
+    }
+    conn.execute_batch("SAVEPOINT beta_atender")?;
+    match f() {
+        Ok(v) => {
+            conn.execute_batch("RELEASE beta_atender")?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO beta_atender; RELEASE beta_atender");
+            Err(e)
+        }
+    }
+}
+
+/// Atende o pedido de entrada do convite `convite_id` (já casado com a prova do canal): numa transação `IMMEDIATE`,
+/// confere o convite e a autorização, o teto e o F-05, assina a (b) com a chave deste computador (`atendente`) e grava.
+/// Repetir depois de uma queda (o mesmo computador, o convite já usado por ele) não grava nada de novo.
+pub fn atender(
+    conn: &Connection,
+    raiz: &LinhaRaiz,
+    atendente: &Identidade,
+    convite_id: &str,
+    pedido: &Pedido,
+    agora: &str,
+) -> Resultado<()> {
+    if !pedido.confere() || !dispositivo_valido(&pedido.dispositivo) {
+        return Err(Erro::validacao("O pedido do caixa novo não confere."));
+    }
+    na_transacao_imediata(conn, || atender_na_trava(conn, raiz, atendente, convite_id, pedido, agora))
+}
+
+struct LinhaDoConvite {
+    loja_id: String,
+    codigo_pedido: String,
+    nome_caixa: String,
+    gerente: String,
+    expira_em: String,
+    usado_em: Option<String>,
+    chave_aprovada: Option<String>,
+    autorizacao: Option<String>,
+}
+
+fn atender_na_trava(
+    conn: &Connection,
+    raiz: &LinhaRaiz,
+    atendente: &Identidade,
+    convite_id: &str,
+    pedido: &Pedido,
+    agora: &str,
+) -> Resultado<()> {
+    let linha = conn
+        .query_row(
+            "SELECT loja_id, codigo_pedido, nome_caixa, gerente, expira_em, usado_em, chave_aprovada, autorizacao
+               FROM p4_convite WHERE id = ?1",
+            [convite_id],
+            |l| {
+                Ok(LinhaDoConvite {
+                    loja_id: l.get(0)?,
+                    codigo_pedido: l.get(1)?,
+                    nome_caixa: l.get(2)?,
+                    gerente: l.get(3)?,
+                    expira_em: l.get(4)?,
+                    usado_em: l.get(5)?,
+                    chave_aprovada: l.get(6)?,
+                    autorizacao: l.get(7)?,
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| Erro::validacao("Convite inválido ou não encontrado."))?;
+    if linha.loja_id != raiz.loja_id {
+        return Err(Erro::validacao("Este convite é de outra loja."));
+    }
+    if linha.expira_em.as_str() <= agora {
+        return Err(Erro::validacao("Este convite venceu. Peça ao gerente para gerar um novo convite."));
+    }
+    if pedido.codigo_beta() != linha.codigo_pedido {
+        return Err(Erro::validacao("O código deste caixa não confere com o código que o gerente aprovou no convite."));
+    }
+    let autorizacao: Autorizacao = linha
+        .autorizacao
+        .as_deref()
+        .filter(|j| j.len() <= super::formato::tamanho::APROVACAO)
+        .and_then(|j| serde_json::from_str(j).ok())
+        .ok_or_else(|| Erro::validacao(TEXTO_AUTORIZACAO_NAO_CONFERE))?;
+    let (contas, reg) = guardado::registro(conn, raiz)?;
+    let eu = atendente.publica();
+    // Só quem atende confere a hora da autorização (§3.4).
+    if autorizacao.confere(raiz, &contas) != Confere::Sim
+        || autorizacao.chave_atendente != eu
+        || autorizacao.codigo_pedido != linha.codigo_pedido
+        || autorizacao.nome != linha.nome_caixa
+        || autorizacao.valida_ate.as_str() <= agora
+    {
+        return Err(Erro::validacao(TEXTO_AUTORIZACAO_NAO_CONFERE));
+    }
+    if !reg.autorizada(&eu) {
+        return Err(Erro::validacao(TEXTO_ATENDENTE_NAO_AUTORIZADO));
+    }
+    let chave_hex = hex(&pedido.chave);
+    if linha.usado_em.is_some() {
+        // A retomada (a queda logo depois da aprovação): o mesmo computador, ainda autorizado.
+        if linha.chave_aprovada.as_deref() == Some(chave_hex.as_str()) {
+            if !reg.autorizada(&pedido.chave) {
+                return Err(Erro::validacao(
+                    "Este caixa não está mais autorizado nesta loja. Peça ao gerente para aprovar novamente.",
+                ));
+            }
+            return Ok(());
+        }
+        return Err(Erro::validacao("Este convite já foi usado ou cancelado. Peça um novo convite ao gerente."));
+    }
+    // F-05 (I1): um dispositivo, uma chave autorizada.
+    let fantasma = reg
+        .aprovacoes
+        .values()
+        .any(|a| a.dispositivo() == pedido.dispositivo && a.chave() != pedido.chave && reg.autorizada(&a.chave()));
+    if fantasma {
+        return Err(Erro::validacao(TEXTO_FANTASMA));
+    }
+    // O teto (F10), sob a mesma trava da assinatura (H11).
+    let ja = reg.aprovadas_por(&autorizacao.conta);
+    if !ja.contains(&pedido.chave) && ja.len() >= TETO_POR_CONTA {
+        return Err(Erro::validacao(TEXTO_TETO_AO_ATENDER));
+    }
+    let b = Aprovacao::Atendente(AprovacaoAtendente::assinar(
+        atendente.par(),
+        autorizacao,
+        pedido.chave,
+        pedido.chave_troca,
+        &pedido.dispositivo,
+    ));
+    if b.confere(raiz, &contas) != Confere::Sim {
+        return Err(Erro::Interno("a aprovação assinada por este caixa não confere".into()));
+    }
+    guardado::guardar_aprovacao_escolhida(conn, &b)?;
+    let n = conn.execute(
+        "UPDATE p4_convite SET usado_em = ?2, chave_aprovada = ?3, segredo_ativo = NULL
+          WHERE id = ?1 AND usado_em IS NULL",
+        params![convite_id, agora, chave_hex],
+    )?;
+    if n != 1 {
+        return Err(Erro::validacao("Este convite já foi usado."));
+    }
+    let disp = crate::config::ler(conn, "dispositivo_id")?.unwrap_or_default();
+    crate::auditoria::registrar(
+        conn,
+        &disp,
+        Some(&linha.gerente),
+        "aprovar_caixa",
+        "caixa",
+        &chave_hex,
+        &[
+            format!("Caixa: {}", linha.nome_caixa),
+            format!("Código: {}", linha.codigo_pedido),
+            format!("Aprovado pelo caixa: {}", atendente.codigo_de_pedido_beta(&disp)),
+        ],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// O registro que viaja na entrada.
+// ---------------------------------------------------------------------------
+
+/// O registro que quem atende manda a quem entra: a linha-raiz e o que vale das contas, das aprovações e das
+/// retiradas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegistroDaEntrada {
+    pub linha_raiz: LinhaRaiz,
+    pub criacoes: Vec<Criacao>,
+    pub eventos: Vec<Evento>,
+    pub aprovacoes: Vec<Aprovacao>,
+    pub retiradas: Vec<RetiradaLoja>,
+}
+
+/// O registro da entrada como viaja: cada item no JSON dele (com o limite de tamanho de cada um).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RegistroDaEntradaJson {
+    linha_raiz: String,
+    criacoes: Vec<String>,
+    eventos: Vec<String>,
+    aprovacoes: Vec<String>,
+    retiradas: Vec<String>,
+}
+
+impl RegistroDaEntrada {
+    /// Quantos itens assinados há para conferir.
+    pub fn itens(&self) -> usize {
+        self.criacoes.len() + self.eventos.len() + self.aprovacoes.len() + self.retiradas.len()
+    }
+
+    pub fn para_json(&self) -> Resultado<RegistroDaEntradaJson> {
+        if self.itens() > ITENS_MAXIMOS {
+            return Err(Erro::validacao(TEXTO_ENTRADA_GRANDE));
+        }
+        Ok(RegistroDaEntradaJson {
+            linha_raiz: serde_json::to_string(&self.linha_raiz)
+                .map_err(|e| Erro::Interno(format!("linha-raiz: {e}")))?,
+            criacoes: self.criacoes.iter().map(Criacao::para_json).collect::<Resultado<_>>()?,
+            eventos: self.eventos.iter().map(Evento::para_json).collect::<Resultado<_>>()?,
+            aprovacoes: self.aprovacoes.iter().map(Aprovacao::para_json).collect::<Resultado<_>>()?,
+            retiradas: self.retiradas.iter().map(RetiradaLoja::para_json).collect::<Resultado<_>>()?,
+        })
+    }
+
+    /// Lê o registro que chegou: acima de 20 mil itens, recusado inteiro (E7); a linha-raiz tem de se ler e conferir;
+    /// um item que não se lê (o formato, o tamanho) fica de fora, e a conferência das assinaturas é na aplicação.
+    pub fn de_json(j: RegistroDaEntradaJson) -> Resultado<RegistroDaEntrada> {
+        let itens = j.criacoes.len() + j.eventos.len() + j.aprovacoes.len() + j.retiradas.len();
+        if itens > ITENS_MAXIMOS {
+            return Err(Erro::validacao(TEXTO_ENTRADA_GRANDE));
+        }
+        let linha_raiz: LinhaRaiz = (j.linha_raiz.len() <= LINHA_RAIZ_MAXIMA)
+            .then(|| serde_json::from_str(&j.linha_raiz).ok())
+            .flatten()
+            .filter(LinhaRaiz::valida)
+            .ok_or_else(|| Erro::validacao(TEXTO_LINHA_RAIZ_ILEGIVEL))?;
+        Ok(RegistroDaEntrada {
+            linha_raiz,
+            criacoes: j.criacoes.iter().filter_map(|t| Criacao::de_json(t)).collect(),
+            eventos: j.eventos.iter().filter_map(|t| Evento::de_json(t)).collect(),
+            aprovacoes: j.aprovacoes.iter().filter_map(|t| Aprovacao::de_json(t)).collect(),
+            retiradas: j.retiradas.iter().filter_map(|t| RetiradaLoja::de_json(t)).collect(),
+        })
+    }
+}
+
+/// O registro deste computador, para mandar a quem entra: as cópias de criações e eventos que valem, as aprovações
+/// escolhidas e as retiradas do conjunto canônico.
+pub fn registro_da_entrada(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<RegistroDaEntrada> {
+    let (cs, es, _) = guardado::criacoes_e_eventos(conn)?;
+    let estado = EstadoDasContas::calcular(raiz, &cs, &es);
+    let (boas_c, boas_e) = estado.copias_que_valem(raiz, &cs, &es);
+    let reg = RegistroPlano::calcular(raiz, &estado, &guardado::aprovacoes(conn)?, &guardado::retiradas(conn)?);
+    Ok(RegistroDaEntrada {
+        linha_raiz: raiz.clone(),
+        criacoes: boas_c.into_iter().cloned().collect(),
+        eventos: boas_e.into_iter().cloned().collect(),
+        aprovacoes: reg.aprovacoes.into_values().collect(),
+        retiradas: reg.retiradas.into_values().collect(),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Quem entra.
+// ---------------------------------------------------------------------------
+
+/// Fixa a linha-raiz que chegou e aplica o registro (D7: a linha-raiz, depois o ponto fixo). Quem chama dá a transação
+/// e confere `autorizada(eu)` no registro devolvido. Outra loja, ou a mesma chave com outra linha-raiz, é recusada sem
+/// gravar.
+pub fn aplicar_entrada(conn: &Connection, r: &RegistroDaEntrada) -> Resultado<(EstadoDasContas, RegistroPlano)> {
+    match guardado::fixar_raiz(conn, &r.linha_raiz)? {
+        Fixacao::Fixada | Fixacao::JaEra => {}
+        Fixacao::OutraLoja => return Err(Erro::validacao(TEXTO_OUTRA_LOJA)),
+        Fixacao::Descartada => return Err(Erro::validacao(TEXTO_LINHA_RAIZ_DIFERENTE)),
+    }
+    guardado::aplicar(conn, &r.linha_raiz, &r.criacoes, &r.eventos, &r.aprovacoes, &r.retiradas)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::super::acao::{self, Quem};
+    use super::super::canal;
+    use super::super::registro_plano::{AprovacaoLoja, Computador};
+    use super::*;
+    use crate::banco::Banco;
+
+    const SENHA: &str = "1234";
+
+    /// Uma loja da Beta (a gerente Ana) e o computador que atende (`atendente`), aprovado pela Ana (aprovação (a)).
+    struct Montagem {
+        b: Banco,
+        ana: String,
+        lr: LinhaRaiz,
+        atendente: Identidade,
+    }
+
+    fn montar_em(b: Banco) -> Montagem {
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", SENHA);
+        let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+        let atendente = Identidade::gerar().unwrap();
+        aprovar_a(&b.conn, &ana, &atendente.publica(), &atendente.publica_troca(), "disp-atendente");
+        Montagem { b, ana, lr, atendente }
+    }
+
+    fn montar() -> Montagem {
+        montar_em(Banco::em_memoria().unwrap())
+    }
+
+    /// A Ana aprova `chave` (aprovação (a)).
+    fn aprovar_a(conn: &Connection, ana: &str, chave: &Chave, chave_troca: &Chave, dispositivo: &str) {
+        let ac = acao::abrir(conn, SENHA, Quem::SoDoUsuario(ana)).unwrap();
+        let a = Aprovacao::Loja(AprovacaoLoja::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &ac.raiz.loja_id,
+            &Computador { chave: *chave, chave_troca: *chave_troca, dispositivo, nome: "Caixa" },
+            &crate::tempo::agora(),
+        ));
+        assert!(guardado::guardar_aprovacao(conn, &a).unwrap());
+    }
+
+    /// A Ana aprova mais `n` computadores de mentira (chaves distintas).
+    fn aprovar_mais(conn: &Connection, ana: &str, n: u8) {
+        for i in 0..n {
+            aprovar_a(conn, ana, &[i + 1; 32], &[i + 1; 32], &format!("disp-{i}"));
+        }
+    }
+
+    fn convite(m: &Montagem, pedido: &Pedido) -> Resultado<ConviteGerado> {
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        gerar_convite(&m.b.conn, &ac, &m.atendente.publica(), &pedido.codigo_beta(), "Caixa Novo", &m.ana, "")
+    }
+
+    fn novo(dispositivo: &str) -> (Identidade, Pedido) {
+        let id = Identidade::gerar().unwrap();
+        let p = Pedido::com_dispositivo(&id, dispositivo);
+        (id, p)
+    }
+
+    fn linhas(conn: &Connection, tabela: &str) -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {tabela}"), [], |l| l.get(0)).unwrap()
+    }
+
+    /// P1 (§6): o convite pede a ação de gerente; a loja e a conta assinam a autorização para **este** caixa atender,
+    /// guardada no `p4_convite`; o QR leva a chave da loja e a deste caixa.
+    #[test]
+    fn o_convite_assina_a_autorizacao_para_este_caixa() {
+        let m = montar();
+        let (_, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        let json: String =
+            m.b.conn.query_row("SELECT autorizacao FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        let aut: Autorizacao = serde_json::from_str(&json).unwrap();
+        let (contas, _) = guardado::registro(&m.b.conn, &m.lr).unwrap();
+        assert_eq!(aut.confere(&m.lr, &contas), Confere::Sim, "assinada pela loja e pela conta da Ana");
+        assert_eq!(aut.chave_atendente, m.atendente.publica(), "para este caixa atender");
+        assert_eq!(aut.codigo_pedido, pedido.codigo_beta());
+        assert_eq!(aut.valida_ate, c.expira_em, "vale o tempo do convite");
+        let qr = canal::interpretar_convite_entrada(&c.payload_qr).unwrap();
+        assert_eq!(qr.chave_loja, Some(m.lr.chave_loja), "o QR da Beta leva a chave da loja");
+        assert_eq!(qr.aprovador_chave, Some(m.atendente.publica()), "e a chave de quem atende");
+        assert_eq!(qr.loja_id, m.lr.loja_id);
+        // Um computador que não está autorizado não atende.
+        let outro = Identidade::gerar().unwrap();
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let r = gerar_convite(&m.b.conn, &ac, &outro.publica(), &pedido.codigo_beta(), "X", &m.ana, "");
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_ATENDENTE_NAO_AUTORIZADO);
+    }
+
+    /// V9-A2: o convite cancelado não deixa buraco (a autorização não entra na corrente nem no registro).
+    #[test]
+    fn o_convite_cancelado_nao_deixa_buraco() {
+        let m = montar();
+        let antes = (linhas(&m.b.conn, "conta_evento"), linhas(&m.b.conn, "caixa_aprovacao"));
+        let (_, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        cofre::cancelar_convite(&m.b.conn, &c.id, &m.ana).unwrap();
+        assert_eq!((linhas(&m.b.conn, "conta_evento"), linhas(&m.b.conn, "caixa_aprovacao")), antes);
+    }
+
+    /// G11: o teto de 32 computadores por conta é conferido ao gerar o convite.
+    #[test]
+    fn o_teto_de_32_ao_gerar_o_convite() {
+        let m = montar();
+        // A Ana já aprovou o atendente: com mais 30, são 31, e o convite sai.
+        aprovar_mais(&m.b.conn, &m.ana, 30);
+        let (_, pedido) = novo("disp-novo");
+        convite(&m, &pedido).expect("com 31, o convite sai");
+        aprovar_mais_de(&m.b.conn, &m.ana, 100, 1);
+        let r = convite(&m, &pedido);
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_TETO_AO_GERAR, "com 32, recusado");
+    }
+
+    fn aprovar_mais_de(conn: &Connection, ana: &str, base: u8, n: u8) {
+        for i in 0..n {
+            aprovar_a(conn, ana, &[base + i; 32], &[base + i; 32], &format!("disp-b{base}-{i}"));
+        }
+    }
+
+    /// P2 (§6): quem atende assina a (b) com a chave dele e grava; repetir (a retomada) não grava de novo; outro
+    /// computador com o mesmo convite é recusado.
+    #[test]
+    fn atender_assina_a_aprovacao_do_atendente_uma_vez_so() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        let agora = crate::tempo::agora();
+        atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &agora).unwrap();
+        let (_, reg) = guardado::registro(&m.b.conn, &m.lr).unwrap();
+        assert!(reg.autorizada(&id_novo.publica()), "o computador novo ficou autorizado");
+        let b = reg.aprovacoes.values().find(|a| a.chave() == id_novo.publica()).unwrap();
+        let Aprovacao::Atendente(b) = b else { panic!("é a (b)") };
+        assert_eq!(b.autorizacao.chave_atendente, m.atendente.publica());
+        assert_eq!(b.nome, "Caixa Novo", "o nome que o gerente deu");
+        let n = linhas(&m.b.conn, "caixa_aprovacao");
+        atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &agora).expect("a retomada vale");
+        assert_eq!(linhas(&m.b.conn, "caixa_aprovacao"), n, "a retomada não grava de novo");
+        let (_, outro) = novo("disp-outro");
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &outro, &agora);
+        assert!(r.is_err(), "outro computador não usa o mesmo convite");
+    }
+
+    /// Só quem atende confere a hora da autorização (§3.4): com o convite mexido para durar mais, a autorização vencida
+    /// não serve.
+    #[test]
+    fn a_autorizacao_vencida_nao_serve() {
+        let m = montar();
+        let (_, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        m.b.conn.execute("UPDATE p4_convite SET expira_em = '2999-01-01T00:00:00Z' WHERE id = ?1", [&c.id]).unwrap();
+        let depois = crate::tempo::somar_segundos(&c.expira_em, 60).unwrap();
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &depois);
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_AUTORIZACAO_NAO_CONFERE);
+    }
+
+    /// A retomada (a queda logo depois da aprovação) não vale para o computador que foi retirado nesse meio-tempo.
+    #[test]
+    fn a_retomada_de_quem_foi_retirado_e_recusada() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        let agora = crate::tempo::agora();
+        atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &agora).unwrap();
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        super::super::retirada::retirar_computador(&m.b.conn, &ac, "disp-novo", None, "x", &m.atendente.publica())
+            .unwrap();
+        let (_, reg) = guardado::registro(&m.b.conn, &m.lr).unwrap();
+        assert!(!reg.autorizada(&id_novo.publica()));
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &agora);
+        assert!(r.unwrap_err().to_string().contains("não está mais autorizado"));
+    }
+
+    /// I1 (F-05): um dispositivo, uma chave autorizada. O mesmo computador com a identidade antiga ainda autorizada (o
+    /// fantasma) é recusado, e nada é gravado (o convite continua valendo para depois da retirada).
+    #[test]
+    fn atender_recusa_o_fantasma() {
+        let m = montar();
+        let velha = Identidade::gerar().unwrap();
+        aprovar_a(&m.b.conn, &m.ana, &velha.publica(), &velha.publica_troca(), "disp-novo");
+        let (_, pedido) = novo("disp-novo");
+        let c = convite(&m, &pedido).unwrap();
+        let n = linhas(&m.b.conn, "caixa_aprovacao");
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_FANTASMA);
+        assert_eq!(linhas(&m.b.conn, "caixa_aprovacao"), n);
+        let usado: Option<String> =
+            m.b.conn.query_row("SELECT usado_em FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        assert!(usado.is_none(), "o convite não foi gasto");
+    }
+
+    /// A autorização é para um caixa só: outro caixa da loja não atende com ela.
+    #[test]
+    fn a_autorizacao_de_outro_atendente_nao_serve() {
+        let m = montar();
+        let outro = Identidade::gerar().unwrap();
+        aprovar_a(&m.b.conn, &m.ana, &outro.publica(), &outro.publica_troca(), "disp-outro-atendente");
+        let (_, pedido) = novo("disp-novo");
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let c =
+            gerar_convite(&m.b.conn, &ac, &outro.publica(), &pedido.codigo_beta(), "Caixa Novo", &m.ana, "").unwrap();
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_AUTORIZACAO_NAO_CONFERE);
+        // E o código de antes (sem o dispositivo) não casa com o convite da Beta.
+        let r = atender(
+            &m.b.conn,
+            &m.lr,
+            &outro,
+            &c.id,
+            &Pedido::com_dispositivo(&Identidade::gerar().unwrap(), ""),
+            &crate::tempo::agora(),
+        );
+        assert!(r.is_err());
+    }
+
+    /// H11: dois ingressos ao mesmo tempo do mesmo gerente com 31 aprovações: só um passa, e o outro recebe o texto do
+    /// teto (a conferência e a assinatura sob a mesma trava, a transação `IMMEDIATE`).
+    #[test]
+    fn o_teto_ao_atender_vale_sob_a_trava() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-ingresso-teto-{}", crate::tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("rustinho.db");
+        let m = montar_em(Banco::abrir(&caminho).unwrap());
+        aprovar_mais(&m.b.conn, &m.ana, 30);
+        let (_, p1) = novo("disp-novo-1");
+        let (_, p2) = novo("disp-novo-2");
+        let c1 = convite(&m, &p1).unwrap();
+        let c2 = convite(&m, &p2).unwrap();
+        let atendente = std::sync::Arc::new(m.atendente);
+        let lr = m.lr.clone();
+        let barreira = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let fios: Vec<_> = [(c1.id, p1), (c2.id, p2)]
+            .into_iter()
+            .map(|(id, p)| {
+                let (caminho, atendente, lr, barreira) =
+                    (caminho.clone(), atendente.clone(), lr.clone(), barreira.clone());
+                std::thread::spawn(move || {
+                    let b = Banco::abrir(&caminho).unwrap();
+                    barreira.wait();
+                    atender(&b.conn, &lr, &atendente, &id, &p, &crate::tempo::agora()).map_err(|e| e.to_string())
+                })
+            })
+            .collect();
+        let r: Vec<Result<(), String>> = fios.into_iter().map(|f| f.join().unwrap()).collect();
+        assert_eq!(r.iter().filter(|x| x.is_ok()).count(), 1, "só um passa: {r:?}");
+        assert!(r.iter().any(|x| x.as_ref().err().map(String::as_str) == Some(TEXTO_TETO_AO_ATENDER)), "{r:?}");
+        drop(m.b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// P3 (aviso da revisão 14): quem entra guarda só o que vale. Uma cópia com a assinatura estragada (o mesmo resumo)
+    /// que chega antes da boa não ocupa o lugar dela.
+    #[test]
+    fn a_entrada_guarda_so_o_que_vale() {
+        let m = montar();
+        let mut r = registro_da_entrada(&m.b.conn, &m.lr).unwrap();
+        assert_eq!(r.criacoes.len(), 1, "a conta da Ana");
+        assert_eq!(r.aprovacoes.len(), 1, "a (a) do atendente");
+        let mut criacao_ruim = r.criacoes[0].clone();
+        criacao_ruim.assinatura_nova[0] ^= 1;
+        r.criacoes.insert(0, criacao_ruim);
+        let mut evento_ruim = r.eventos[0].clone();
+        evento_ruim.assinatura[0] ^= 1;
+        r.eventos.insert(0, evento_ruim);
+        let Aprovacao::Loja(mut a_ruim) = r.aprovacoes[0].clone() else { panic!() };
+        a_ruim.assinatura_conta[0] ^= 1;
+        r.aprovacoes.insert(0, Aprovacao::Loja(a_ruim));
+        let boa_criacao = r.criacoes[1].clone();
+        let boa_aprovacao = r.aprovacoes[1].clone();
+
+        let b = Banco::em_memoria().unwrap();
+        let (_, reg) = aplicar_entrada(&b.conn, &r).unwrap();
+        assert!(reg.autorizada(&m.atendente.publica()));
+        let (cs, _, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+        assert_eq!(cs, vec![boa_criacao], "a criação guardada é a boa");
+        assert_eq!(guardado::aprovacoes(&b.conn).unwrap(), vec![boa_aprovacao], "a aprovação guardada é a boa");
+        assert_eq!(linhas(&b.conn, "conta_evento"), 2, "a criação e o evento dos cadeados, uma vez cada");
+        assert_eq!(guardado::raiz(&b.conn).unwrap(), Some(m.lr.clone()), "a linha-raiz ficou fixada");
+    }
+
+    /// O aviso da revisão 14: de duas aprovações válidas com a mesma identidade (`chave`, `conta`), fica a de menor
+    /// resumo, mesmo que a outra tenha chegado antes (ela sai pela exceção).
+    #[test]
+    fn a_aprovacao_de_menor_resumo_toma_o_lugar() {
+        let m = montar();
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let assinar = |quando: &str| {
+            Aprovacao::Loja(AprovacaoLoja::assinar(
+                &ac.par_loja().unwrap(),
+                &ac.par_conta().unwrap(),
+                ac.conta,
+                &ac.raiz.loja_id,
+                &Computador { chave: [5; 32], chave_troca: [5; 32], dispositivo: "disp-5", nome: "Caixa" },
+                quando,
+            ))
+        };
+        let mut duas = [assinar("2026-11-01T10:00:00Z"), assinar("2026-11-02T10:00:00Z")];
+        duas.sort_by_key(Aprovacao::resumo);
+        let [menor, maior] = duas;
+        guardado::aplicar(&m.b.conn, &m.lr, &[], &[], std::slice::from_ref(&maior), &[]).unwrap();
+        guardado::aplicar(&m.b.conn, &m.lr, &[], &[], std::slice::from_ref(&menor), &[]).unwrap();
+        let guardadas: Vec<Aprovacao> =
+            guardado::aprovacoes(&m.b.conn).unwrap().into_iter().filter(|a| a.chave() == [5; 32]).collect();
+        assert_eq!(guardadas, vec![menor], "fica a de menor resumo");
+    }
+
+    /// P3, P7 (H5): a entrada de outra loja num computador que já guarda uma linha-raiz é recusada sem gravar.
+    #[test]
+    fn a_entrada_de_outra_loja_e_recusada_sem_gravar() {
+        let m = montar();
+        let r = registro_da_entrada(&m.b.conn, &m.lr).unwrap();
+        let outra = montar();
+        let antes = (linhas(&outra.b.conn, "conta_evento"), linhas(&outra.b.conn, "caixa_aprovacao"));
+        let e = aplicar_entrada(&outra.b.conn, &r).unwrap_err();
+        assert_eq!(e.to_string(), TEXTO_OUTRA_LOJA);
+        assert_eq!((linhas(&outra.b.conn, "conta_evento"), linhas(&outra.b.conn, "caixa_aprovacao")), antes);
+        assert_eq!(guardado::raiz(&outra.b.conn).unwrap(), Some(outra.lr.clone()));
+    }
+
+    /// E7: o registro da entrada viaja sem perder nada, e acima de 20 mil itens é recusado inteiro.
+    #[test]
+    fn o_registro_da_entrada_viaja_e_tem_limite() {
+        let m = montar();
+        let r = registro_da_entrada(&m.b.conn, &m.lr).unwrap();
+        let ida = serde_json::to_string(&r.para_json().unwrap()).unwrap();
+        let volta = RegistroDaEntrada::de_json(serde_json::from_str(&ida).unwrap()).unwrap();
+        assert_eq!(volta, r);
+        let mut j: RegistroDaEntradaJson = serde_json::from_str(&ida).unwrap();
+        j.eventos = vec!["x".into(); ITENS_MAXIMOS + 1 - (j.criacoes.len() + j.aprovacoes.len() + j.retiradas.len())];
+        assert_eq!(RegistroDaEntrada::de_json(j.clone()).unwrap_err().to_string(), TEXTO_ENTRADA_GRANDE);
+        j.eventos.pop();
+        assert!(RegistroDaEntrada::de_json(j).is_ok(), "com 20 mil, entra (os ilegíveis ficam de fora)");
+        // A linha-raiz mexida não se lê.
+        let mut j: RegistroDaEntradaJson = serde_json::from_str(&ida).unwrap();
+        j.linha_raiz = j.linha_raiz.replacen(&m.lr.loja_id, "outra-loja", 1);
+        assert_eq!(RegistroDaEntrada::de_json(j).unwrap_err().to_string(), TEXTO_LINHA_RAIZ_ILEGIVEL);
+    }
+
+    /// P2, P7 (E7): a prova do servidor cobre o resumo da linha-raiz e o `loja_id`; com outra linha-raiz, não confere.
+    #[test]
+    fn a_prova_do_servidor_cobre_a_linha_raiz() {
+        let m = montar();
+        let outra = montar();
+        let segredo = "ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-3";
+        let hash = cofre::hash_segredo(&cofre::normalizar_segredo(segredo));
+        let (exp, cli, srv) = ([7u8; 32], [8u8; 32], [9u8; 32]);
+        let p = canal::gerar_prova_servidor(&hash, &exp, &cli, &srv, &m.lr.resumo(), &m.lr.loja_id).unwrap();
+        assert!(canal::verificar_prova_servidor(segredo, &exp, &cli, &srv, &m.lr.resumo(), &m.lr.loja_id, &p));
+        assert!(!canal::verificar_prova_servidor(segredo, &exp, &cli, &srv, &outra.lr.resumo(), &m.lr.loja_id, &p));
+        assert!(!canal::verificar_prova_servidor(segredo, &exp, &cli, &srv, &m.lr.resumo(), &outra.lr.loja_id, &p));
+    }
+}

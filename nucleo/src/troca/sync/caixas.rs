@@ -50,6 +50,7 @@ pub struct CaixaConhecido {
 /// repassou) e os retirados. Este computador não entra.
 pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
     let eu = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(conn)?;
     let ids: Vec<String> = conn
         .prepare(&format!(
             "SELECT dispositivo FROM sync_par
@@ -109,8 +110,9 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
                 id.chars().rev().take(6).collect::<String>().chars().rev().collect::<String>()
             );
         }
+        // 010 (T006a, P5): numa loja da Beta, o bloqueio de antes não conta (só a retirada assinada).
         let retirada: Option<Value> = config::ler(conn, &format!("{PREFIXO_RETIRADO}{id}"))?
-            .filter(|v| !v.trim().is_empty())
+            .filter(|v| !beta && !v.trim().is_empty())
             .map(|v| serde_json::from_str(&v).unwrap_or(json!({})));
         let (esquema, compativel_em, dias, compativel_em_texto) = match &par {
             Some((_, e, c, d, t)) => {

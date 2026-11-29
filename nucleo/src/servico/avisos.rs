@@ -963,7 +963,28 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
 
     // FALHA-01: um computador de outra loja (configurada separadamente) tentou
     // trocar dados com este, com a mesma senha da rede. Nada foi misturado.
-    if let Some((nome, endereco, _)) = crate::loja::ultima_recusa(conn)? {
+    // 010 (T006a, P7; H5, I5): numa loja da Beta, o texto sem a senha da rede; o que veio só de um anúncio é ATENÇÃO.
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(conn)?;
+    if let (true, Some((nome, endereco, _))) = (beta, crate::loja::ultima_recusa(conn)?) {
+        let quem = if nome.trim().is_empty() { format!("O computador {endereco}") } else { nome.clone() };
+        let mut a = Aviso::simples(
+            "outra_loja",
+            &hoje,
+            "Troca de dados recusada".into(),
+            format!("{quem} é de outra loja"),
+            "nada foi misturado".into(),
+            "configuracoes",
+        )
+        .categoria(if crate::loja::ultima_recusa_pelo_anuncio(conn)? { ATENCAO } else { CRITICA })
+        .secao("caixas");
+        a.descricao = format!(
+            "Um computador{} é de outra loja (a identidade da loja dele é diferente da desta). Para não misturar as \
+             duas lojas, a troca de dados com ele foi recusada. Se ele devia ser um caixa desta loja, gere um convite \
+             para ele em Configurações › Caixas da loja.",
+            if endereco.is_empty() { String::new() } else { format!(" ({endereco})") }
+        );
+        avisos.push(a);
+    } else if let Some((nome, endereco, _)) = crate::loja::ultima_recusa(conn)? {
         let mut a = Aviso::simples(
             "outra_loja",
             &hoje,

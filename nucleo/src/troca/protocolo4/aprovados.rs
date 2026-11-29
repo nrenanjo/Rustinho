@@ -152,6 +152,11 @@ impl Pedido {
     pub fn codigo(&self) -> String {
         super::codigo_de_pedido(&self.chave, &self.chave_troca)
     }
+
+    /// 010 (T006a, G11): o código numa loja da Beta, que cobre também o `dispositivo`.
+    pub fn codigo_beta(&self) -> String {
+        super::registro_plano::codigo_do_pedido(&self.chave, &self.chave_troca, &self.dispositivo)
+    }
 }
 
 /// Uma linha de `caixa_aprovado`: `aprovador` aprovou `chave` na loja

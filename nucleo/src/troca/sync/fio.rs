@@ -81,8 +81,24 @@ pub(super) fn abrir_fio<'a>(
                     return Ok((Box::new(fio), conf));
                 }
                 Err(e) if chave_dono.is_some() => return Err(e),
+                // 010 (T006a, P7): numa loja da Beta não há o protocolo 3: a recusa do aperto de mão é o resultado.
+                Err(e) if ctx.beta.is_some() => return Err(e),
                 Err(_) => {}
             }
+        }
+    }
+    // 010 (T006a, P7): numa loja da Beta, sem o contexto do P4 não há troca (nunca o P3): a identidade não abriu agora,
+    // ou este computador não está autorizado.
+    if ctx.is_none() {
+        if let Some(lr) = crate::troca::protocolo4::guardado::raiz(conn)? {
+            let minha =
+                config::ler(conn, "p4_chave_publica")?.and_then(|h| crate::troca::protocolo4::de_hex::<32>(h.trim()));
+            let (_, reg) = crate::troca::protocolo4::guardado::registro(conn, &lr)?;
+            return Err(Erro::validacao(if minha.is_some_and(|k| reg.autorizada(&k)) {
+                p4::TEXTO_P4_INDISPONIVEL
+            } else {
+                p4::TEXTO_CAIXA_SEM_APROVACAO
+            }));
         }
     }
     // C2-5 (R1 da 2C): o par com chave no registro nunca cai para o P3 — nem quando a
