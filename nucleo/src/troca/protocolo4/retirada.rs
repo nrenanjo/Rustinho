@@ -28,6 +28,9 @@ use crate::erro::{Erro, Resultado};
 
 /// Texto para a tela: o computador não tem chave autorizada (já está fora da loja).
 pub const TEXTO_NADA_A_RETIRAR: &str = "Este computador já está fora da loja: não há o que retirar.";
+/// Texto para a tela (T006b): a identidade escolhida não é de uma aprovação daquele computador.
+pub const TEXTO_CHAVE_DE_OUTRO_COMPUTADOR: &str =
+    "Esta identidade não é deste caixa. Nada foi retirado. Abra a lista de caixas de novo e escolha outra vez.";
 /// Texto para a tela: a chave escolhida não é conhecida neste computador.
 pub const TEXTO_CHAVE_DESCONHECIDA: &str = "Esta identidade não aparece no registro da loja neste computador.";
 /// Texto para a tela (H6): a própria chave saiu da lista de "retirar tudo o que a conta aprovou".
@@ -102,6 +105,10 @@ pub fn retirar_computador(
             }
             if !reg.conhecidas.contains(&k) {
                 return Err(Erro::validacao(TEXTO_CHAVE_DESCONHECIDA));
+            }
+            // T006b: a identidade escolhida tem de ser de uma aprovação daquele computador.
+            if !reg.aprovacoes.values().any(|a| a.chave() == k && a.dispositivo() == dispositivo.trim()) {
+                return Err(Erro::validacao(TEXTO_CHAVE_DE_OUTRO_COMPUTADOR));
             }
             if !reg.autorizada(&k) {
                 return Err(Erro::validacao(TEXTO_NADA_A_RETIRAR));
@@ -262,6 +269,22 @@ mod testes {
         assert_eq!(e.to_string(), TEXTO_NADA_A_RETIRAR);
         let e = retirar_computador(&m.b.conn, &ac, "disp-k", None, "  ", &m.propria).unwrap_err();
         assert_eq!(e.nome_do_campo(), Some("motivo"), "o motivo é obrigatório");
+    }
+
+    /// T006b (do `c2r3_5_retirar_identidade_de_outro_caixa_e_recusado`): retirar uma identidade escolhida confere que ela
+    /// é de uma aprovação daquele computador (proteção contra o engano da tela); nada muda.
+    #[test]
+    fn retirar_a_identidade_de_outro_computador_e_recusado() {
+        let m = montar();
+        aprovar(&m, &[7; 32], "disp-k");
+        aprovar(&m, &[8; 32], "disp-l");
+        let ac = acao_da_ana(&m);
+        let e = retirar_computador(&m.b.conn, &ac, "disp-k", Some([8; 32]), "engano", &m.propria).unwrap_err();
+        assert_eq!(e.to_string(), TEXTO_CHAVE_DE_OUTRO_COMPUTADOR);
+        let reg = registro(&m);
+        assert!(reg.autorizada(&[7; 32]) && reg.autorizada(&[8; 32]), "nada mudou");
+        retirar_computador(&m.b.conn, &ac, "disp-l", Some([8; 32]), "certo", &m.propria).unwrap();
+        assert!(!registro(&m).autorizada(&[8; 32]));
     }
 
     /// P5 (H6, I12): "retirar tudo o que a conta aprovou" tira a própria chave da lista e avisa; com a lista vazia, nada

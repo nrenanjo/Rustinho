@@ -99,6 +99,8 @@ pub use servidor::*;
 pub use versoes::*;
 
 #[cfg(test)]
+pub(crate) mod apoio_beta;
+#[cfg(test)]
 mod testes_p4_api;
 #[cfg(test)]
 mod testes_p4_beta;

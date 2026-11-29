@@ -22,7 +22,7 @@ pub(super) const SENHA_FRACA: &str = "2718"; // 4 algarismos: dentro da polític
 // Apoio
 // ---------------------------------------------------------------------------
 
-pub(super) fn temp(nome: &str) -> PathBuf {
+pub(crate) fn temp(nome: &str) -> PathBuf {
     let p = pasta_desta_execucao().join(format!("{nome}-{}", crate::tempo::novo_id()));
     std::fs::create_dir_all(&p).unwrap();
     p.join("rustinho.db")
@@ -78,7 +78,7 @@ fn c2r5_7_pastas_de_execucoes_terminadas_saem() {
 }
 
 /// Um motor com portas escolhidas pelo sistema (C8) e a porta TCP dele.
-pub(super) fn motor(caminho: &Path) -> (Motor, u16) {
+pub(crate) fn motor(caminho: &Path) -> (Motor, u16) {
     let m = Motor::iniciar(caminho.to_path_buf(), 0, 0);
     let (tcp, _) = m.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
     (m, tcp)
@@ -109,18 +109,18 @@ pub(super) fn caixa_vazio_em_arquivo(caminho: &Path, caixa: &str) -> Banco {
 }
 
 /// Cadastra um cliente (dado pessoal, LGPD) na loja.
-pub(super) fn cliente(b: &Banco, usuario: &str, nome: &str) -> String {
+pub(crate) fn cliente(b: &Banco, usuario: &str, nome: &str) -> String {
     let mut f = crate::pessoas::ficha_nova(&b.conn, "cliente").unwrap();
     f.nome = nome.into();
     f.cliente = true;
     crate::pessoas::salvar(&b.conn, &b.dispositivo, usuario, &f).unwrap()
 }
 
-pub(super) fn tem_usuarios(b: &Banco) -> i64 {
+pub(crate) fn tem_usuarios(b: &Banco) -> i64 {
     b.conn.query_row("SELECT COUNT(*) FROM usuario", [], |l| l.get(0)).unwrap()
 }
 
-pub(super) fn tem_cliente(b: &Banco, nome: &str) -> bool {
+pub(crate) fn tem_cliente(b: &Banco, nome: &str) -> bool {
     b.conn.query_row("SELECT COUNT(*) FROM pessoa WHERE nome = ?1", [nome], |l| l.get::<_, i64>(0)).unwrap() > 0
 }
 
