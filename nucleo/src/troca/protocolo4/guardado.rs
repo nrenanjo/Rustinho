@@ -48,6 +48,22 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
                  BEGIN SELECT RAISE(ABORT, '{TEXTO_SO_ACRESCIMO}'); END;"
             ))?;
         }
+        // B7 da revisão intermediária: o `INSERT OR REPLACE` apaga a linha que conflita sem disparar o gatilho de
+        // `DELETE` (o SQLite só o dispara com `recursive_triggers`). Aqui, uma linha nova que conflita com uma que já
+        // existe (a chave primária, ou o par `chave`, `conta` da aprovação) é ignorada, fora da exceção: nada é trocado.
+        let conflito = match tabela {
+            "loja_raiz" => "id = NEW.id",
+            "caixa_aprovacao" => "resumo = NEW.resumo OR (chave = NEW.chave AND conta = NEW.conta)",
+            "caixa_retirada_chave" => "resumo = NEW.resumo AND chave = NEW.chave",
+            _ => "resumo = NEW.resumo",
+        };
+        let nome = format!("beta_{tabela}_sem_troca");
+        conn.execute_batch(&format!(
+            "DROP TRIGGER IF EXISTS {nome};
+             CREATE TRIGGER {nome} BEFORE INSERT ON \"{tabela}\"
+             WHEN rustinho_excecao_do_registro() = 0 AND EXISTS (SELECT 1 FROM \"{tabela}\" WHERE {conflito})
+             BEGIN SELECT RAISE(IGNORE); END;"
+        ))?;
     }
     Ok(())
 }
@@ -283,6 +299,7 @@ mod testes {
     use super::super::loja::{self, publica_de, Cadeados, Finalidade, Pacote};
     use super::*;
     use crate::banco::{com_excecao, excecao_ligada, Banco};
+    use crate::erro::Resultado;
 
     const LOJA: &str = loja::testes::LOJA;
     const DATA: &str = loja::testes::DATA;
@@ -357,14 +374,14 @@ mod testes {
                 let e = c.execute(sql, []).unwrap_err().to_string();
                 assert!(e.contains(TEXTO_SO_ACRESCIMO), "{t}: {e}");
             }
-            com_excecao(|| Ok(c.execute(&mudar, [])?)).unwrap();
+            com_excecao(c, || Ok(c.execute(&mudar, [])?)).unwrap();
             assert!(!excecao_ligada(), "a marca desliga ao sair");
         }
         // Dentro da exceção, o DELETE passa; fora, de novo barrado.
-        com_excecao(|| Ok(c.execute("DELETE FROM caixa_retirada_chave", [])?)).unwrap();
+        com_excecao(c, || Ok(c.execute("DELETE FROM caixa_retirada_chave", [])?)).unwrap();
         assert!(c.execute("DELETE FROM caixa_retirada", []).is_err());
         // A marca volta ao desligado mesmo num erro dentro da exceção.
-        let r: Resultado<()> = com_excecao(|| Err(Erro::validacao("x")));
+        let r: Resultado<()> = com_excecao(c, || Err(Erro::validacao("x")));
         assert!(r.is_err() && !excecao_ligada());
         // Uma conexão de fora (sem a função do programa): a mudança falha, e não passa em silêncio.
         let caminho = std::env::temp_dir().join(format!("rustinho-guardado-{}.db", tempo::novo_id()));
@@ -380,6 +397,70 @@ mod testes {
         for suf in ["", "-wal", "-shm", ".codigos"] {
             let _ = std::fs::remove_file(format!("{}{suf}", caminho.display()));
         }
+    }
+
+    /// B6 da revisão intermediária: a marca é da conexão. Dentro da exceção de uma conexão, outra conexão na mesma linha
+    /// de execução continua barrada; e a marca volta a desligar mesmo num pânico dentro da exceção.
+    #[test]
+    fn a_marca_e_da_conexao_e_volta_no_panico() {
+        let caminho = std::env::temp_dir().join(format!("rustinho-marca-{}.db", tempo::novo_id()));
+        let a = Banco::abrir(&caminho).unwrap();
+        let b = Banco::abrir(&caminho).unwrap();
+        a.conn.execute("INSERT INTO caixa_retirada VALUES ('r', 'c', '{}')", []).unwrap();
+        let r = com_excecao(&a.conn, || Ok(b.conn.execute("DELETE FROM caixa_retirada", [])?));
+        assert!(r.unwrap_err().to_string().contains(TEXTO_SO_ACRESCIMO), "a outra conexão continua barrada");
+        let volta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Resultado<()> = com_excecao(&a.conn, || panic!("de propósito"));
+        }));
+        assert!(volta.is_err());
+        assert!(!excecao_ligada(), "a marca desligou no pânico");
+        assert!(a.conn.execute("DELETE FROM caixa_retirada", []).is_err(), "e a própria conexão volta a ser barrada");
+        com_excecao(&a.conn, || Ok(a.conn.execute("DELETE FROM caixa_retirada", [])?)).unwrap();
+        drop((a, b));
+        for suf in ["", "-wal", "-shm", ".codigos"] {
+            let _ = std::fs::remove_file(format!("{}{suf}", caminho.display()));
+        }
+    }
+
+    /// B7 da revisão intermediária: o `INSERT OR REPLACE` não troca nada fora da exceção (nem pela chave primária, nem
+    /// pelo par `chave`, `conta` da aprovação); dentro dela, troca.
+    #[test]
+    fn o_replace_nao_troca_nada() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        c.execute_batch(
+            "INSERT INTO conta_evento VALUES ('r', 'c', 0, 'a', 'criacao', 'original', 'x');
+             INSERT INTO caixa_aprovacao VALUES ('a1', 'k', 'c', 'loja', 'original');
+             INSERT INTO loja_raiz VALUES (1, 'original', 'x');",
+        )
+        .unwrap();
+        c.execute_batch(
+            "INSERT OR REPLACE INTO conta_evento VALUES ('r', 'c', 0, 'a', 'criacao', 'trocado', 'x');
+             INSERT OR REPLACE INTO caixa_aprovacao VALUES ('a2', 'k', 'c', 'loja', 'trocado');
+             INSERT OR REPLACE INTO loja_raiz VALUES (1, 'trocado', 'x');",
+        )
+        .unwrap();
+        let um = |sql: &str| c.query_row(sql, [], |l| l.get::<_, String>(0)).unwrap();
+        assert_eq!(um("SELECT json FROM conta_evento"), "original");
+        assert_eq!(um("SELECT group_concat(resumo || json) FROM caixa_aprovacao"), "a1original");
+        assert_eq!(um("SELECT json FROM loja_raiz"), "original");
+        com_excecao(c, || Ok(c.execute("INSERT OR REPLACE INTO loja_raiz VALUES (1, 'trocado', 'x')", [])?)).unwrap();
+        assert_eq!(um("SELECT json FROM loja_raiz"), "trocado", "dentro da exceção, troca");
+    }
+
+    /// B10 da revisão intermediária: uma linha-raiz válida, da mesma chave da loja e com outro conteúdo (outra conta
+    /// primeira), é descartada, e a fixada continua.
+    #[test]
+    fn a_linha_raiz_da_mesma_chave_com_outro_conteudo_e_descartada() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        let p = Pacote::novo().unwrap();
+        let primeira = LinhaRaiz::assinar(&p.par_loja().unwrap(), LOJA, [5; 32], p.publica_copias(), DATA);
+        let outra = LinhaRaiz::assinar(&p.par_loja().unwrap(), LOJA, [6; 32], p.publica_copias(), DATA);
+        assert!(primeira.valida() && outra.valida());
+        assert_eq!(fixar_raiz(c, &primeira).unwrap(), Fixacao::Fixada);
+        assert_eq!(fixar_raiz(c, &outra).unwrap(), Fixacao::Descartada);
+        assert_eq!(super::raiz(c).unwrap().as_ref(), Some(&primeira));
     }
 
     /// §3.1: a primeira linha-raiz fica; a mesma de novo não muda nada; a de mesma chave e outro conteúdo é
@@ -419,15 +500,17 @@ mod testes {
         let c = &b.conn;
         c.execute_batch(
             "INSERT INTO conta_evento VALUES ('r1', 'c', 0, 'a', 'criacao', '{}', 'x');
+             INSERT INTO caixa_aprovacao VALUES ('a1', 'k1', 'c', 'loja', '{}');
              INSERT INTO caixa_retirada VALUES ('x1', 'c', '{}');
              INSERT INTO caixa_retirada_chave VALUES ('x1', 'k1');",
         )
         .unwrap();
         let antes = linhas_do_registro(c).unwrap();
         // A cópia: só a r2 (sem a retirada de depois).
-        com_excecao(|| {
+        com_excecao(c, || {
             c.execute_batch(
-                "DELETE FROM conta_evento; DELETE FROM caixa_retirada; DELETE FROM caixa_retirada_chave;
+                "DELETE FROM conta_evento; DELETE FROM caixa_aprovacao; DELETE FROM caixa_retirada;
+                 DELETE FROM caixa_retirada_chave;
                  INSERT INTO conta_evento VALUES ('r2', 'c', 1, 'r1', 'cadeados', '{}', 'x');",
             )?;
             Ok(())
@@ -438,6 +521,7 @@ mod testes {
         let n = |sql: &str| c.query_row(sql, [], |l| l.get::<_, i64>(0)).unwrap();
         assert_eq!(n("SELECT COUNT(*) FROM conta_evento"), 2);
         assert_eq!(n("SELECT COUNT(*) FROM caixa_retirada_chave WHERE chave = 'k1'"), 1, "a retirada continua");
+        assert_eq!(n("SELECT COUNT(*) FROM caixa_aprovacao WHERE resumo = 'a1'"), 1, "a aprovação continua");
         let vazio = Connection::open_in_memory().unwrap();
         assert_eq!(linhas_do_registro(&vazio).unwrap(), LinhasDoRegistro::default());
     }
@@ -453,7 +537,7 @@ mod testes {
         let mut mexida = raiz.clone();
         mexida.publica_copias = [9; 32];
         let json = serde_json::to_string(&mexida).unwrap();
-        com_excecao(|| Ok(c.execute("UPDATE loja_raiz SET json = ?1", [json])?)).unwrap();
+        com_excecao(c, || Ok(c.execute("UPDATE loja_raiz SET json = ?1", [json])?)).unwrap();
         assert!(super::raiz(c).is_err());
     }
 
@@ -489,13 +573,15 @@ mod testes {
         let mut mexida = criacoes[1].clone();
         mexida.usuario_id = ANA.into();
         let json = serde_json::to_string(&mexida).unwrap();
-        com_excecao(|| Ok(c.execute("UPDATE conta_evento SET json = ?1 WHERE resumo = ?2", params![json, hex(&bia)])?))
-            .unwrap();
+        com_excecao(c, || {
+            Ok(c.execute("UPDATE conta_evento SET json = ?1 WHERE resumo = ?2", params![json, hex(&bia)])?)
+        })
+        .unwrap();
         let estado = contas(c, &raiz).unwrap();
         assert_eq!(estado.contas.len(), 1, "a Bia não vale mais");
         assert!(estado.descartados >= 1);
         // Um JSON estragado também.
-        com_excecao(|| Ok(c.execute("UPDATE conta_evento SET json = 'x' WHERE resumo = ?1", [hex(&bia)])?)).unwrap();
+        com_excecao(c, || Ok(c.execute("UPDATE conta_evento SET json = 'x' WHERE resumo = ?1", [hex(&bia)])?)).unwrap();
         assert!(contas(c, &raiz).unwrap().descartados >= 1);
     }
 }

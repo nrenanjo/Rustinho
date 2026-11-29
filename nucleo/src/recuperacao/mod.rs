@@ -1790,9 +1790,9 @@ mod testes {
         std::fs::create_dir_all(&pasta_b).unwrap();
         let db_b = pasta_b.join("rustinho.db");
         {
+            // 010 (B8 da revisão intermediária): na Beta, o segundo caixa recebe a cópia vazio (a reinstalação, pelas
+            // boas-vindas); um computador com loja pelo caminho de antes recusaria a cópia de uma loja da Beta.
             let mut b2 = Banco::abrir(&db_b).unwrap();
-            let u = usuarios::criar(&b2.conn, &b2.dispositivo, "Ana", "12345678", true).unwrap();
-            usuarios::definir_gerente(&b2.conn, &u.id, true).unwrap();
             let disp_b = b2.dispositivo.clone();
             assert_ne!(disp_a, disp_b);
             crate::backup::restaurar(&mut b2.conn, Some(&db_b), &feito.arquivo, false, "12345678").unwrap();

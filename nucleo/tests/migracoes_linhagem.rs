@@ -651,6 +651,25 @@ fn banco_dev3_estrutura25_e_recusado_como_outra_linha() {
     );
 }
 
+/// B11 da revisão intermediária: as amostras da dev.3 têm a usuária Ana, então hoje são recusadas pela regra "antes da
+/// Beta". Sem dados (a `usuario` vazia), elas passam por essa regra e têm de cair na conferência da forma: a recusa
+/// "outra linha", sem gravar nada (a lógica de N01 continua provada).
+#[test]
+fn banco_dev3_sem_dados_e_recusado_como_outra_linha() {
+    for nome in ["dev3_estrutura24.db", "dev3_estrutura25.db"] {
+        let (_p, db) = copia(nome);
+        {
+            let c = Connection::open(&db).unwrap();
+            rustinho_nucleo::banco::registrar_funcoes(&c).unwrap();
+            c.execute_batch("PRAGMA foreign_keys = OFF; DELETE FROM usuario;").unwrap();
+        }
+        let (erro, mudou) = abrir_pelo_programa(&db);
+        let erro = erro.unwrap_or_else(|| panic!("{nome} sem dados foi ACEITO (mudou: {mudou})"));
+        assert!(!mudou, "{nome}: recusou, mas gravou no arquivo: {erro}");
+        assert_eq!(erro, rustinho_nucleo::banco::TEXTO_OUTRA_LINHA, "{nome}");
+    }
+}
+
 /// N01 (DP-50): número desta linha com outra estrutura é recusado sem gravar.
 #[test]
 fn banco_de_estrutura_desconhecida_e_recusado_sem_gravar() {

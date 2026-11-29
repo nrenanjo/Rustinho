@@ -2181,16 +2181,12 @@ impl Servico {
                         detalhes.push(format!("{nome}: {}", if so_gerente { "só o gerente" } else { "todos" }));
                     }
                 }
-                // 010 (T005 P5, G8): numa loja da Beta, virar gerente cria a conta da pessoa, e isso é pelo cadastro
-                // dela (com as duas senhas); pelo mapa, só se ela já tem a conta.
-                let raiz_beta = crate::troca::protocolo4::guardado::raiz(&tx)?;
-                let contas_beta = match &raiz_beta {
-                    Some(r) => Some(crate::troca::protocolo4::guardado::contas(&tx, r)?),
-                    None => None,
-                };
+                // 010 (T005 P5, G8; M1 da revisão intermediária): numa loja da Beta, virar gerente cria a conta da
+                // pessoa (com as duas senhas), e isso é pelo cadastro dela; pelo mapa, toda promoção é recusada.
+                let beta = crate::troca::protocolo4::guardado::raiz(&tx)?.is_some();
                 for (id, gerente) in d.gerentes.iter().filter_map(|(k, v)| v.as_bool().map(|b| (k, b))) {
                     let virando = gerente && !usuarios::buscar(&tx, id)?.gerente;
-                    if virando && contas_beta.as_ref().is_some_and(|c| c.contas_do_usuario(id).next().is_none()) {
+                    if virando && beta {
                         return Err(Erro::campo(
                             "gerentes",
                             "Para tornar alguém gerente, abra o cadastro da pessoa em Usuários: lá ela cria a senha de \
@@ -3095,7 +3091,9 @@ impl Servico {
     ) -> Resultado<Option<crate::troca::protocolo4::acao::AcaoDeGerente>> {
         use crate::troca::protocolo4::{acao, guardado};
         let conn = &self.banco.conn;
-        let Some(raiz) = guardado::raiz(conn)? else { return Ok(None) };
+        if guardado::raiz(conn)?.is_none() {
+            return Ok(None);
+        }
         let antes = if d.id.is_empty() { None } else { Some(usuarios::buscar(conn, &d.id)?) };
         if let Some(antes) = &antes {
             if antes.gerente && tem_senha {
@@ -3113,12 +3111,8 @@ impl Servico {
         if !vira_gerente {
             return Ok(None);
         }
-        // Quem já tem conta (a re-promoção de quem deixou de ser gerente) não ganha outra.
-        if let Some(antes) = &antes {
-            if guardado::contas(conn, &raiz)?.contas_do_usuario(&antes.id).next().is_some() {
-                return Ok(None);
-            }
-        }
+        // M1 da revisão intermediária: a re-promoção (de quem deixou de ser gerente e já tem conta) também cria uma
+        // conta nova, com a senha da pessoa e a do gerente que promove (doc 23 §4.3); a conta antiga convive.
         if !tem_senha {
             return Err(Erro::campo("senha", "Para virar gerente, a pessoa cria a senha de gerente dela aqui."));
         }
@@ -4090,12 +4084,56 @@ mod testes {
         assert_eq!(r["ok"], true, "{r}");
         assert!(usuarios::buscar(&s.banco.conn, &caio).unwrap().gerente);
         assert!(beta_abre(&s, &caio, "caio-gerente-26"));
-        // Já com a conta, o mapa pode tirar e devolver o papel (a conta é a mesma; não nasce outra).
+        // O mapa tira o papel; devolver pelo mapa é recusado, mesmo com a conta (M1 da revisão intermediária).
         let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": {}, "gerentes": { caio.clone(): false } }));
         assert_eq!(r["ok"], true, "{r}");
         let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": {}, "gerentes": { caio.clone(): true } }));
-        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["campo"], "gerentes", "{r}");
         assert_eq!(beta_contas(&s).contas_do_usuario(&caio).count(), 1);
+    }
+
+    /// M1 da revisão intermediária (V7-B7, doc 23 §4.3): rebaixar, redefinir a senha como operadora e promover de novo
+    /// não passa sem as duas senhas: a re-promoção também cria uma conta nova (com a senha da pessoa e a do gerente que
+    /// promove), e pelo mapa toda promoção é recusada. Sem isso, a senha de entrada de um gerente mudava sem ele, e o
+    /// cadeado dele ficava com a antiga.
+    #[test]
+    fn beta_repromover_pede_as_duas_senhas() {
+        let (mut s, _) = beta_com_codigo();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Bia", "senha": "bia-senha-2026", "senha2": "bia-senha-2026", "gerente": true,
+                    "ativo": true, "senha_gerente": "balcao-azul-2026" }),
+        );
+        let bia = r["dados"]["id"].as_str().unwrap().to_string();
+        let r =
+            beta_chamar(&mut s, "usuario_salvar", json!({ "id": bia, "nome": "Bia", "ativo": true, "gerente": false }));
+        assert_eq!(r["ok"], true, "rebaixar: {r}");
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "id": bia, "nome": "Bia", "ativo": true, "senha": "da-ana-1234", "senha2": "da-ana-1234" }),
+        );
+        assert_eq!(r["ok"], true, "a senha de operador: {r}");
+        // Promover de novo sem a senha do gerente que promove: recusado.
+        let r =
+            beta_chamar(&mut s, "usuario_salvar", json!({ "id": bia, "nome": "Bia", "ativo": true, "gerente": true }));
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(!usuarios::buscar(&s.banco.conn, &bia).unwrap().gerente, "continua operadora");
+        // Pelo mapa: recusado, mesmo com a conta antiga.
+        let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": {}, "gerentes": { bia.clone(): true } }));
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("gerentes")), "{r}");
+        // Com as duas senhas: uma conta nova, com a senha nova.
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "id": bia, "nome": "Bia", "ativo": true, "gerente": true, "senha": "bia-nova-2027",
+                    "senha2": "bia-nova-2027", "senha_gerente": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(beta_contas(&s).contas_do_usuario(&bia).count(), 2, "a conta nova convive com a antiga");
+        assert!(beta_abre(&s, &bia, "bia-nova-2027"));
+        assert!(!beta_abre(&s, &bia, "da-ana-1234"), "a senha que a Ana deu não abre conta nenhuma");
     }
 
     /// V7-B7: a senha de um gerente só ele mesmo troca: pelo cadastro, nem outro gerente nem ele mesmo a redefinem.
@@ -4213,6 +4251,36 @@ mod testes {
         let e = acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::DaTela(&caio)).unwrap_err();
         assert_eq!(e.nome_do_campo(), Some("gerente"));
         assert!(acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::Gerente(&ana)).is_ok(), "escolhido pelo nome");
+    }
+
+    /// B3 da revisão intermediária (E2): se a identidade deste computador não abre, a criação da loja falha inteira, com
+    /// o texto, e nada é gravado (nem a loja, nem o usuário, nem a linha-raiz). Aqui o arquivo da identidade é uma
+    /// pasta, e o cofre não consegue lê-lo.
+    #[test]
+    fn beta_criacao_da_loja_tudo_ou_nada() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-beta-tudo-ou-nada-{}", crate::tempo::novo_id()));
+        let caminho = pasta.join("rustinho.db");
+        let mut s = Servico::abrir(&caminho).unwrap();
+        let identidade = crate::troca::protocolo4::cofre::caminho_identidade(
+            &pasta,
+            &crate::troca::protocolo4::cofre::Modo::Instalado,
+        )
+        .unwrap();
+        std::fs::create_dir_all(&identidade).unwrap();
+        std::fs::write(identidade.join("estorvo"), b"x").unwrap();
+        let r: Value = serde_json::from_str(&s.chamar(
+            "configurar_inicio",
+            r#"{"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["erro"], crate::loja::TEXTO_IDENTIDADE_NAO_ABRIU);
+        let c = &s.banco.conn;
+        assert_eq!(usuarios::quantidade(c).unwrap(), 0, "nenhum usuário");
+        assert!(crate::troca::protocolo4::guardado::raiz(c).unwrap().is_none(), "nenhuma linha-raiz");
+        assert!(config::ler(c, "loja_nome").unwrap().is_none(), "nem o nome da loja");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     /// 010 (T005 P6, F3): as boas-vindas de um computador vazio listam só as cópias da Beta (tipo 4); a de antes da

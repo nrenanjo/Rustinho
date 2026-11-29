@@ -591,6 +591,11 @@ pub(crate) mod testes {
         meio.0[40] ^= 1;
         let c = fechar(&meio, "s", Finalidade::Senha, LOJA, &chave_nova).unwrap();
         assert!(abrir(&c, "s", Finalidade::Senha, &raiz, &chave_nova).is_err());
+        // B10 da revisão intermediária: só a semente da loja trocada (a própria e as cópias certas): recusado.
+        let mut loja_trocada = Pacote(p.0);
+        loja_trocada.0[5] ^= 1;
+        let c = fechar(&loja_trocada, "s", Finalidade::Senha, LOJA, &chave_nova).unwrap();
+        assert!(abrir(&c, "s", Finalidade::Senha, &raiz, &chave_nova).is_err());
         // Só o segredo das cópias trocado: recusado.
         let mut copias = Pacote(p.0);
         copias.0[80] ^= 1;

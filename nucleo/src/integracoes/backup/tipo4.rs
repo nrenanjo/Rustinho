@@ -27,8 +27,9 @@ use crate::troca::protocolo4::{guardado, Chave};
 
 /// A versão do cabeçalho.
 pub const VERSAO: u32 = 1;
-/// O tamanho máximo do cabeçalho (G5).
-pub const CABECALHO_MAXIMO: usize = 64 * 1024;
+/// O tamanho máximo do cabeçalho (G5). B5 da revisão intermediária: 80 contas com os dois cadeados dão perto de 64 KB
+/// em hexadecimal; 256 KiB dá folga para a fase C sem deixar o cabeçalho crescer sem limite.
+pub const CABECALHO_MAXIMO: usize = 256 * 1024;
 /// O cabeçalho declara um tamanho acima do máximo (recusado antes de alocar; G5).
 pub const TEXTO_CABECALHO_GRANDE: &str =
     "A cópia de segurança está estragada (o cabeçalho diz um tamanho grande demais).";
@@ -180,4 +181,56 @@ pub fn do_arquivo(arquivo: &std::path::Path) -> Option<Cabecalho> {
         return None;
     }
     ler(&mut f).ok().map(|(c, _)| c)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+    use crate::troca::protocolo4::loja::{Cadeado, Pacote, TAMANHO_CADEADO};
+
+    fn cabecalho_com(n: usize) -> Cabecalho {
+        let p = Pacote::novo().unwrap();
+        let raiz = LinhaRaiz::assinar(
+            &p.par_loja().unwrap(),
+            "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+            [5; 32],
+            p.publica_copias(),
+            "2026-11-28T12:00:00-03:00",
+        );
+        let mut cad = [7u8; TAMANHO_CADEADO];
+        cad[0] = 1;
+        let contas = (0..n)
+            .map(|i| {
+                let mut id = [0u8; 32];
+                id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                ContaNoCabecalho {
+                    id,
+                    chave_nova: [i as u8; 32],
+                    cadeados: Cadeados::novo(vec![
+                        (Finalidade::Senha, Cadeado(cad)),
+                        (Finalidade::Codigo, Cadeado(cad)),
+                    ])
+                    .unwrap(),
+                }
+            })
+            .collect();
+        Cabecalho { versao: VERSAO, estrutura: 35, raiz, contas }
+    }
+
+    /// B5 da revisão intermediária: o pior caso (80 contas, cada uma com o cadeado da senha e o do código) cabe no teto
+    /// com folga; 81 contas, ou os ids fora de ordem, não conferem (B10).
+    #[test]
+    fn o_pior_caso_do_cabecalho_cabe() {
+        let c = cabecalho_com(CONTAS_MAXIMAS);
+        let b = c.bytes().unwrap();
+        assert!(b.len() * 3 < CABECALHO_MAXIMO, "80 contas: {} bytes", b.len());
+        assert!(!cabecalho_com(CONTAS_MAXIMAS + 1).confere(), "81 contas");
+        let mut fora = cabecalho_com(3);
+        fora.contas.swap(0, 2);
+        assert!(!fora.confere(), "fora de ordem");
+        let mut repetida = cabecalho_com(2);
+        repetida.contas[1].id = repetida.contas[0].id;
+        assert!(!repetida.confere(), "repetida");
+        eprintln!("cabeçalho com 80 contas e os dois cadeados: {} bytes", b.len());
+    }
 }

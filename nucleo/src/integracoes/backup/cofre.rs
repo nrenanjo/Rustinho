@@ -101,6 +101,12 @@ pub(super) fn gerar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<usi
     // 010 (T005 P6): numa loja da Beta, os lotes levam o cabeçalho tipo 4 e são cifrados para a pública das cópias
     // da linha-raiz.
     let cabecalho = super::tipo4::montar(conn)?;
+    // B9 da revisão intermediária: sem nenhuma conta de gerente no cabeçalho, o lote não abriria com ninguém.
+    if cabecalho.as_ref().is_some_and(|c| c.contas.is_empty()) {
+        return Err(Erro::validacao(
+            "Não deu para guardar as alterações no cofre: nenhum gerente consegue abrir os lotes novos agora.",
+        ));
+    }
     let publica = match &cabecalho {
         Some(c) => Some(c.raiz.publica_copias),
         None => publica_da_loja(conn)?,
@@ -436,6 +442,44 @@ mod testes {
             [id],
         )
         .unwrap();
+    }
+
+    /// B2 da revisão intermediária (F5): numa loja da Beta, o lote leva o cabeçalho tipo 4 e o `loja_id` da linha-raiz,
+    /// e abre com a senha de um gerente dela; sem nenhuma conta de gerente ativo, o lote não sai (B9).
+    #[test]
+    fn beta_lote_tipo4_com_a_loja_da_linha_raiz() {
+        let _trava = super::super::testes::um_por_vez();
+        let pasta = super::super::testes::pasta_teste("cofre-beta");
+        let caminho = pasta.join("rustinho.db");
+        let b = Banco::abrir(&caminho).unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1111");
+        // Um `loja_id` diferente na `config` (como se tivesse chegado pela troca) não vai para o lote.
+        config::gravar(&b.conn, "loja_id", "0193eeee-eeee-7eee-eeee-eeeeeeeeeeee").unwrap();
+        let raiz = crate::troca::protocolo4::guardado::raiz(&b.conn).unwrap().unwrap();
+        let inicio = partida(&b.conn).unwrap();
+        crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", false).unwrap();
+        let (lote, _, _) = montar_lote(&b.conn, inicio).unwrap().unwrap();
+        assert_eq!(lote["loja"], json!(raiz.loja_id));
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 1);
+        let dir = pasta_local_dos_lotes(&b.conn, &caminho).unwrap();
+        let arquivo = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(super::super::tipo_do_arquivo(&arquivo), Some(4));
+        let mut aberto = Vec::new();
+        super::super::desembrulhar(
+            &arquivo,
+            &mut aberto,
+            &super::super::Como::Senha { senha: "1111", acessos: &[], contas: &[] },
+        )
+        .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&aberto).unwrap();
+        assert_eq!(v["loja"], json!(raiz.loja_id), "abre com a senha da Ana");
+        // Sem gerente ativo com conta (só fica um gerente que chegou pela troca, sem a chave da loja): o lote não sai.
+        let ze = crate::usuarios::criar(&b.conn, &b.dispositivo, "Zé", "4444", true).unwrap().id;
+        crate::usuarios::definir_gerente(&b.conn, &ze, true).unwrap();
+        crate::usuarios::definir_gerente(&b.conn, &ana, false).unwrap();
+        crate::usuarios::criar(&b.conn, &b.dispositivo, "Caio", "3333", false).unwrap();
+        assert!(gerar_lotes(&b.conn, &caminho).is_err());
+        let _ = std::fs::remove_dir_all(&pasta);
     }
 
     /// E7-2: o lote leva só as alterações deste computador, começa no fim do registro da primeira volta e anda.

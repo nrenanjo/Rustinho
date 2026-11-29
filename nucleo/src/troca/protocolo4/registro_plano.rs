@@ -1081,6 +1081,13 @@ mod testes {
         .unwrap();
         let r = l.calcular(&[l.aprovar(&l.ana, k, "Caixa 2")], &[com_a_minha]);
         assert!(!r.autorizada(&k));
+        // B10 da revisão intermediária: 33 chaves na chegada (montada por fora, assinada) é descartada.
+        let mut grande = assinar(&[[1; 32]], "").unwrap();
+        grande.chaves = (0..33u8).map(|i| [i; 32]).collect();
+        let corpo = grande.corpo();
+        grande.assinatura_loja = formato::assinar(&l.ana.0.par_loja().unwrap(), DominioBeta::RetiradaLoja, &corpo);
+        grande.assinatura_conta = formato::assinar(&l.ana.0.par_conta().unwrap(), DominioBeta::RetiradaLoja, &corpo);
+        assert_eq!(l.calcular(&[], &[grande]).descartados, 1);
         // A lista fora de ordem (montada por fora) é descartada na chegada.
         let mut fora = assinar(&[[1; 32], [2; 32]], "").unwrap();
         fora.chaves.reverse();

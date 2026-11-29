@@ -228,8 +228,9 @@ pub fn chave_confirmada(conn: &Connection) -> Resultado<bool> {
 
 /// Parte pública da chave da loja (vai para os outros caixas).
 pub fn publica_da_loja(conn: &Connection) -> Resultado<Option<[u8; 32]>> {
-    // 010 (T005 P6): numa loja da Beta, a pública das cópias é a da linha-raiz assinada.
-    if let Some(r) = crate::troca::protocolo4::guardado::raiz(conn)? {
+    // 010 (T005 P6): numa loja da Beta, a pública das cópias é a da linha-raiz assinada (M2 da revisão intermediária:
+    // a ilegível não derruba quem só quer os ajustes).
+    if let Ok(Some(r)) = crate::troca::protocolo4::guardado::raiz(conn) {
         return Ok(Some(r.publica_copias));
     }
     Ok(config::ler(conn, "backup_publica")?.and_then(|t| de_hex(&t)).and_then(|v| v.try_into().ok()))
@@ -825,9 +826,10 @@ pub const TEXTO_COPIA_ESTRAGADA: &str =
 
 /// 010 (T005 P6, G4): as contas de agora dos gerentes deste computador (vazias sem a chave da Beta).
 fn contas_daqui(conn: &Connection) -> Resultado<Vec<tipo4::ContaNoCabecalho>> {
-    match crate::troca::protocolo4::guardado::raiz(conn)? {
-        Some(r) => tipo4::contas_dos_gerentes(conn, &r),
-        None => Ok(Vec::new()),
+    // M2 da revisão intermediária: com a linha-raiz ilegível, nenhuma conta daqui (a do cabeçalho da cópia abre).
+    match crate::troca::protocolo4::guardado::raiz(conn) {
+        Ok(Some(r)) => tipo4::contas_dos_gerentes(conn, &r),
+        _ => Ok(Vec::new()),
     }
 }
 
@@ -1173,9 +1175,29 @@ fn anotar(conn: &Connection, r: &Resultado<Feito>) -> Resultado<()> {
 }
 
 fn fazer_com(conn: &Connection, caminho_db: &Path, antes: bool) -> Resultado<Feito> {
+    fazer_com_reserva(conn, caminho_db, antes, None)
+}
+
+/// Como o `fazer_com`. `reserva` é o cabeçalho a usar quando a linha-raiz deste computador não se lê (M2 da revisão
+/// intermediária: a cópia de antes de uma restauração, que é o remédio, usa o cabeçalho da cópia que entra).
+fn fazer_com_reserva(
+    conn: &Connection,
+    caminho_db: &Path,
+    antes: bool,
+    reserva: Option<&tipo4::Cabecalho>,
+) -> Resultado<Feito> {
     let a = ajustes(conn, Some(caminho_db))?;
     // 010 (T005 P6): numa loja da Beta, o tipo 4, com os cadeados das contas dos gerentes no cabeçalho.
-    let cabecalho = tipo4::montar(conn)?;
+    let cabecalho = match (tipo4::montar(conn), reserva) {
+        (Ok(c), _) => c,
+        (Err(e), Some(r)) => {
+            crate::registro::anotar(&format!(
+                "a linha-raiz deste computador não se lê ({e}): a cópia de antes usa o cabeçalho da cópia que entra"
+            ));
+            Some(r.clone())
+        }
+        (Err(e), None) => return Err(e),
+    };
     if cabecalho.as_ref().is_some_and(|c| c.contas.is_empty()) && !antes {
         crate::registro::anotar("backup sem nenhuma conta de gerente: não foi feito; os antigos foram mantidos");
         return Err(Erro::validacao(
@@ -1750,7 +1772,8 @@ fn base_nuvem() -> String {
 /// Sem a identidade da loja (um caixa de loja de antes da 0.9.15 que ainda não a recebeu pela troca, `loja::garantir_ao_
 /// abrir`), devolve `None`, e o envio continua como antes (a raiz, com o nome de antes): o backup nunca para por isso.
 fn pasta_do_caixa(conn: &Connection) -> Resultado<Option<String>> {
-    let loja = config::ler(conn, "loja_id")?.unwrap_or_default();
+    // B1 da revisão intermediária (F5): o `loja_id` da linha-raiz (sem ela, da `config`, até a T006b).
+    let loja = crate::loja::id(conn)?;
     let disp = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
     if loja.trim().is_empty() || disp.trim().is_empty() {
         return Ok(None);
@@ -2132,7 +2155,8 @@ pub fn listar_nuvem(conn: &Connection) -> Resultado<Vec<Copia>> {
     }
     let mut achadas: Vec<(String, i64, String)> =
         nomes_na_nuvem(&base_nuvem())?.into_iter().map(|(n, t)| (n.clone(), t, String::new())).collect();
-    let loja = config::ler(conn, "loja_id")?.unwrap_or_default();
+    // B1 da revisão intermediária (F5): o `loja_id` da linha-raiz (sem ela, da `config`, até a T006b).
+    let loja = crate::loja::id(conn)?;
     let este = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
     if !loja.is_empty() {
         let pasta_loja = format!("{}/{loja}", base_nuvem());
@@ -2271,8 +2295,12 @@ pub fn restaurar_por(
     // 010 (T005 P6; §7, F3, G4): a cópia de antes da Beta (tipos 0 a 3) é recusada sem abrir o corpo, num computador
     // da Beta ou vazio; a de outra loja, antes de pedir a senha.
     let cabecalho = tipo4::do_arquivo(&local);
-    let raiz_daqui = crate::troca::protocolo4::guardado::raiz(conn)?;
-    let beta_ou_vazio = raiz_daqui.is_some() || crate::usuarios::quantidade(conn)? == 0;
+    // M2 da revisão intermediária: com a linha-raiz deste computador ilegível, a restauração (o remédio) continua: não
+    // compara a loja, e a cópia de antes usa o cabeçalho da cópia que entra.
+    let raiz_daqui = crate::troca::protocolo4::guardado::raiz(conn);
+    let raiz_ilegivel = raiz_daqui.is_err();
+    let raiz_daqui = raiz_daqui.unwrap_or(None);
+    let beta_ou_vazio = raiz_ilegivel || raiz_daqui.is_some() || crate::usuarios::quantidade(conn)? == 0;
     match (&cabecalho, &raiz_daqui) {
         (None, _)
             if beta_ou_vazio
@@ -2282,6 +2310,11 @@ pub fn restaurar_por(
             return Err(Erro::campo(banco::CAMPO_ANTES_DA_BETA, TEXTO_COPIA_ANTES_DA_BETA));
         }
         (Some(c), Some(r)) if c.raiz.chave_loja != r.chave_loja => {
+            return Err(Erro::validacao(TEXTO_COPIA_DE_OUTRA_LOJA));
+        }
+        // B8 da revisão intermediária: um computador com loja, mas sem a linha-raiz (uma loja pelo caminho de antes),
+        // não recebe a cópia de uma loja da Beta sem comparar a loja.
+        (Some(_), None) if !raiz_ilegivel && crate::usuarios::quantidade(conn)? > 0 => {
             return Err(Erro::validacao(TEXTO_COPIA_DE_OUTRA_LOJA));
         }
         _ => {}
@@ -2295,6 +2328,17 @@ pub fn restaurar_por(
         let raiz_de_dentro = crate::troca::protocolo4::guardado::raiz(&dentro).ok().flatten();
         drop(dentro);
         if raiz_de_dentro.as_ref() != Some(&c.raiz) {
+            return Err(Erro::validacao(TEXTO_COPIA_ESTRAGADA));
+        }
+        // B4 da revisão intermediária (G5 na leitura): cada conta do cabeçalho é uma conta do banco de dentro, com a
+        // mesma chave própria.
+        let dentro = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        banco::registrar_funcoes(&dentro)?;
+        let contas_de_dentro = crate::troca::protocolo4::guardado::contas(&dentro, &c.raiz)?;
+        drop(dentro);
+        let bate =
+            c.contas.iter().all(|k| contas_de_dentro.conta(&k.id).is_some_and(|conta| conta.chave == k.chave_nova));
+        if !bate {
             return Err(Erro::validacao(TEXTO_COPIA_ESTRAGADA));
         }
     }
@@ -2314,7 +2358,7 @@ pub fn restaurar_por(
     let mut copia_de_antes = String::new();
     if let Some(c) = caminho_db {
         dizer("Guardando uma cópia de agora…");
-        let r = fazer_com(conn, c, true);
+        let r = fazer_com_reserva(conn, c, true, if raiz_ilegivel { cabecalho.as_ref() } else { None });
         if banco::defeito(c).is_none() {
             anotar(conn, &r)?;
         }
@@ -2559,7 +2603,8 @@ impl Pendente {
             .query_row("SELECT seq FROM sqlite_sequence WHERE name = 'alteracao'", [], |l| l.get(0))
             .optional()?
             .unwrap_or(0);
-        let loja = crate::loja::id(conn)?;
+        // M2 da revisão intermediária: a linha-raiz ilegível não impede a restauração.
+        let loja = crate::loja::id(conn).unwrap_or_default();
         let registro =
             if loja.is_empty() { None } else { Some(crate::troca::protocolo4::aprovados::linhas(conn, &loja)?) };
         let registro_beta = crate::troca::protocolo4::guardado::linhas_do_registro(conn)?;
@@ -3853,6 +3898,178 @@ pub(crate) mod testes {
         // E quem deixou de ser gerente também não abre a ação de gerente (mesmo tendo a conta).
         assert!(acao::abrir(&a.conn, "2222", Quem::SoDoUsuario(&bia)).is_err());
         assert!(acao::abrir(&a.conn, "2222", Quem::Gerente(&bia)).is_err());
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// M2 da revisão intermediária: com a linha-raiz deste computador ilegível (mexida por fora, ou um bit estragado), a
+    /// restauração, que é o remédio que a mensagem manda usar, continua funcionando: ela não compara a loja, a cópia de
+    /// antes usa o cabeçalho da cópia que entra, e a conferência da cópia também funciona.
+    #[test]
+    fn beta_restaurar_com_a_linha_raiz_ilegivel() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-raiz-ilegivel");
+        let (ca, a, _, _) = beta_loja(&pasta, "a");
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        let raiz = crate::troca::protocolo4::guardado::raiz(&a.conn).unwrap().unwrap();
+        let mut mexida = raiz.clone();
+        mexida.criada_em = "2099-01-01T00:00:00Z".into();
+        let json = serde_json::to_string(&mexida).unwrap();
+        crate::banco::com_excecao(&a.conn, || Ok(a.conn.execute("UPDATE loja_raiz SET json = ?1", [json])?)).unwrap();
+        assert!(crate::troca::protocolo4::guardado::raiz(&a.conn).is_err(), "a linha-raiz ficou ilegível");
+        conferir(&a.conn, Path::new(&copia), "1111").expect("a conferência da cópia funciona");
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").expect("a restauração é o remédio");
+        let a = Banco::abrir(&ca).unwrap();
+        assert_eq!(crate::troca::protocolo4::guardado::raiz(&a.conn).unwrap().as_ref(), Some(&raiz));
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// B4 da revisão intermediária (G5 na leitura): um cabeçalho com uma conta que o banco de dentro não tem (a Bia,
+    /// criada depois da cópia do banco) é recusado, mesmo abrindo com a senha dela.
+    #[test]
+    fn beta_cabecalho_com_conta_que_o_banco_nao_tem() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-b4");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let copia_sem_bia = fazer(&ca, false).unwrap().arquivo;
+        let bia = crate::usuarios::criar(&a.conn, &a.dispositivo, "Bia", "2222", true).unwrap().id;
+        crate::usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+        let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        acao::criar_conta(&a.conn, &ac, &bia, "2222").unwrap();
+        drop(ac);
+        let cab_com_bia = tipo4::montar(&a.conn).unwrap().unwrap();
+        assert_eq!(cab_com_bia.contas.len(), 2);
+        let mut zip = Vec::new();
+        desembrulhar(Path::new(&copia_sem_bia), &mut zip, &Como::Senha { senha: "1111", acessos: &[], contas: &[] })
+            .unwrap();
+        let zip_p = pasta.join("zip_sem_bia");
+        std::fs::write(&zip_p, &zip).unwrap();
+        let falso = pasta.join("falso.rbk");
+        let mut saida = std::fs::File::create(&falso).unwrap();
+        embrulhar(&zip_p, &mut saida, None, &[], Some(&cab_com_bia)).unwrap();
+        drop(saida);
+        let (cv, mut v) = beta_vazio(&pasta, "vazio");
+        let e = restaurar(&mut v.conn, Some(&cv), &falso.display().to_string(), false, "2222").unwrap_err();
+        assert_eq!(e.to_string(), TEXTO_COPIA_ESTRAGADA);
+        drop(a);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// F4 sozinho (a T19 das mutações da revisão intermediária): o banco de dentro com as contas certas, mas sem a
+    /// linha-raiz (apagada por fora), é recusado. Aqui o B4 (as contas do cabeçalho no banco de dentro) passa, e só a
+    /// conferência da linha-raiz de dentro pega.
+    #[test]
+    fn beta_banco_de_dentro_sem_a_linha_raiz() {
+        use std::io::{Read as _, Write as _};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-f4-sozinho");
+        let (ca, a, _, _) = beta_loja(&pasta, "a");
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        let cab = tipo4::montar(&a.conn).unwrap().unwrap();
+        let mut zip = Vec::new();
+        desembrulhar(Path::new(&copia), &mut zip, &Como::Senha { senha: "1111", acessos: &[], contas: &[] }).unwrap();
+        // Tira o banco de dentro do zip, apaga a linha-raiz dele e monta o zip de novo.
+        let mut arquivo = zip::ZipArchive::new(std::io::Cursor::new(zip)).unwrap();
+        let mut partes: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 0..arquivo.len() {
+            let mut f = arquivo.by_index(i).unwrap();
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            partes.push((f.name().unwrap().to_string(), b));
+        }
+        let db_tmp = pasta.join("de_dentro.db");
+        std::fs::write(&db_tmp, &partes.iter().find(|(n, _)| n == "rustinho.db").unwrap().1).unwrap();
+        {
+            let c = Connection::open(&db_tmp).unwrap();
+            banco::registrar_funcoes(&c).unwrap();
+            banco::com_excecao(&c, || Ok(c.execute("DELETE FROM loja_raiz", [])?)).unwrap();
+            c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;").unwrap();
+        }
+        let novo_db = std::fs::read(&db_tmp).unwrap();
+        let mut novo = std::io::Cursor::new(Vec::new());
+        {
+            let mut z = zip::ZipWriter::new(&mut novo);
+            let opcoes = zip::write::SimpleFileOptions::default();
+            for (n, b) in &partes {
+                z.start_file(n.as_str(), opcoes).unwrap();
+                z.write_all(if n == "rustinho.db" { &novo_db } else { b }).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let zip_p = pasta.join("zip_sem_raiz");
+        std::fs::write(&zip_p, novo.into_inner()).unwrap();
+        let falso = pasta.join("falso.rbk");
+        let mut saida = std::fs::File::create(&falso).unwrap();
+        embrulhar(&zip_p, &mut saida, None, &[], Some(&cab)).unwrap();
+        drop(saida);
+        let (cv, mut v) = beta_vazio(&pasta, "vazio");
+        let e = restaurar(&mut v.conn, Some(&cv), &falso.display().to_string(), false, "1111").unwrap_err();
+        assert_eq!(e.to_string(), TEXTO_COPIA_ESTRAGADA);
+        assert!(crate::troca::protocolo4::guardado::raiz(&v.conn).unwrap().is_none(), "nada mudou");
+        drop(a);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// B1 da revisão intermediária (F5): a pasta do caixa no Drive usa o `loja_id` da linha-raiz, e não o da `config` (que
+    /// um caixa roubado poderia gravar pela troca).
+    #[test]
+    fn beta_pasta_do_caixa_pela_linha_raiz() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-b1");
+        let (_ca, a, _, _) = beta_loja(&pasta, "a");
+        config::gravar(&a.conn, "loja_id", "0193eeee-eeee-7eee-eeee-eeeeeeeeeeee").unwrap();
+        let raiz = crate::troca::protocolo4::guardado::raiz(&a.conn).unwrap().unwrap();
+        let p = pasta_do_caixa(&a.conn).unwrap().unwrap();
+        assert!(p.contains(&raiz.loja_id), "{p}");
+        assert!(!p.contains("0193eeee"), "{p}");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// B8 da revisão intermediária: um computador com loja pelo caminho de antes (com usuários e sem a linha-raiz) não
+    /// recebe a cópia de uma loja da Beta.
+    #[test]
+    fn beta_copia_tipo4_num_computador_de_antes_com_usuarios() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-b8");
+        let (cx, _x, _, _) = beta_loja(&pasta, "x");
+        let copia = fazer(&cx, false).unwrap().arquivo;
+        let co = pasta.join("o").join("rustinho.db");
+        std::fs::create_dir_all(co.parent().unwrap()).unwrap();
+        let mut o = Banco::abrir(&co).unwrap();
+        crate::faixas::para_testes::configurar(&o, "Caixa O", 0);
+        let e = restaurar(&mut o.conn, Some(&co), &copia, false, "1111").unwrap_err();
+        assert_eq!(e.to_string(), TEXTO_COPIA_DE_OUTRA_LOJA);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// B10 da revisão intermediária: as boas-vindas não listam uma cópia tipo 4 com o banco de estrutura de antes da Beta
+    /// (34); e, sem nenhuma conta de gerente ativo, a cópia não é feita (os antigos ficam).
+    #[test]
+    fn beta_da_beta_pela_estrutura_e_sem_conta_nao_faz() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-b10");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        assert!(da_beta(Path::new(&copia)));
+        let mut cab = tipo4::montar(&a.conn).unwrap().unwrap();
+        cab.estrutura = 34;
+        let mut zip = Vec::new();
+        desembrulhar(Path::new(&copia), &mut zip, &Como::Senha { senha: "1111", acessos: &[], contas: &[] }).unwrap();
+        let zip_p = pasta.join("zip");
+        std::fs::write(&zip_p, &zip).unwrap();
+        let velha = pasta.join("velha.rbk");
+        let mut saida = std::fs::File::create(&velha).unwrap();
+        embrulhar(&zip_p, &mut saida, None, &[], Some(&cab)).unwrap();
+        drop(saida);
+        assert!(!da_beta(&velha), "estrutura 34: não é da Beta");
+        // Sem gerente ativo com conta (só fica um gerente que chegou pela troca, sem a chave da loja).
+        let ze = crate::usuarios::criar(&a.conn, &a.dispositivo, "Zé", "4444", true).unwrap().id;
+        crate::usuarios::definir_gerente(&a.conn, &ze, true).unwrap();
+        crate::usuarios::definir_gerente(&a.conn, &ana, false).unwrap();
+        let e = fazer(&ca, false).unwrap_err();
+        assert!(e.to_string().contains("nenhum gerente"), "{e}");
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
