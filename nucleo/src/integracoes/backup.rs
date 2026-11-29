@@ -230,8 +230,12 @@ pub fn chave_confirmada(conn: &Connection) -> Resultado<bool> {
 pub fn publica_da_loja(conn: &Connection) -> Resultado<Option<[u8; 32]>> {
     // 010 (T005 P6): numa loja da Beta, a pública das cópias é a da linha-raiz assinada (M2 da revisão intermediária:
     // a ilegível não derruba quem só quer os ajustes).
-    if let Ok(Some(r)) = crate::troca::protocolo4::guardado::raiz(conn) {
-        return Ok(Some(r.publica_copias));
+    // B-8 da revisão curta: com a linha-raiz ilegível, nenhuma pública (e não a `backup_publica` da `config`, que um
+    // caixa roubado consegue gravar pela troca).
+    match crate::troca::protocolo4::guardado::raiz(conn) {
+        Ok(Some(r)) => return Ok(Some(r.publica_copias)),
+        Err(_) => return Ok(None),
+        Ok(None) => {}
     }
     Ok(config::ler(conn, "backup_publica")?.and_then(|t| de_hex(&t)).and_then(|v| v.try_into().ok()))
 }
@@ -2299,6 +2303,13 @@ pub fn restaurar_por(
     // compara a loja, e a cópia de antes usa o cabeçalho da cópia que entra.
     let raiz_daqui = crate::troca::protocolo4::guardado::raiz(conn);
     let raiz_ilegivel = raiz_daqui.is_err();
+    if raiz_ilegivel {
+        // B-3 da revisão curta: fica no registro do programa que a loja não foi comparada.
+        crate::registro::anotar(
+            "restauração com a linha-raiz deste computador ilegível: a loja da cópia não foi comparada; a cópia de \
+             antes usa o cabeçalho da cópia que entra",
+        );
+    }
     let raiz_daqui = raiz_daqui.unwrap_or(None);
     let beta_ou_vazio = raiz_ilegivel || raiz_daqui.is_some() || crate::usuarios::quantidade(conn)? == 0;
     match (&cabecalho, &raiz_daqui) {
@@ -3808,7 +3819,11 @@ pub(crate) mod testes {
         let cab = tipo4::do_arquivo(Path::new(&copia)).expect("o cabeçalho, sem a senha");
         assert_eq!(cab.contas.len(), 2);
         assert_eq!(Some(cab.raiz.clone()), crate::troca::protocolo4::guardado::raiz(&a.conn).unwrap());
-        for (nome, texto) in [("pela-bia", "2222"), ("pelo-codigo", codigo.as_str())] {
+        // B-4 da revisão curta: o código também como a pessoa o digita (minúsculas, com espaços e hífens).
+        let digitado = crate::troca::protocolo4::loja::formatar_codigo(&codigo).to_lowercase().replace('-', " - ");
+        for (nome, texto) in
+            [("pela-bia", "2222"), ("pelo-codigo", codigo.as_str()), ("pelo-codigo-digitado", digitado.as_str())]
+        {
             let (cb, mut b) = beta_vazio(&pasta, nome);
             restaurar(&mut b.conn, Some(&cb), &copia, false, texto).unwrap_or_else(|e| panic!("{nome}: {e}"));
             let b = Banco::abrir(&cb).unwrap();
@@ -3840,7 +3855,8 @@ pub(crate) mod testes {
         let (cv, mut v) = beta_vazio(&pasta, "vazio");
         let (ca, mut a, _, _) = beta_loja(&pasta, "a");
         for (nome, conn, caminho) in [("vazio", &mut v.conn, &cv), ("da Beta", &mut a.conn, &ca)] {
-            let e = restaurar(conn, Some(caminho), &copia.display().to_string(), false, "senha-da-ana-1").unwrap_err();
+            // Sem abrir o corpo: a senha nem é conferida (com a certa ou a errada, a recusa é a mesma).
+            let e = restaurar(conn, Some(caminho), &copia.display().to_string(), false, "senha errada").unwrap_err();
             assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{nome}: {e}");
             assert_eq!(e.to_string(), TEXTO_COPIA_ANTES_DA_BETA, "{nome}");
         }
@@ -3917,6 +3933,18 @@ pub(crate) mod testes {
         crate::banco::com_excecao(&a.conn, || Ok(a.conn.execute("UPDATE loja_raiz SET json = ?1", [json])?)).unwrap();
         assert!(crate::troca::protocolo4::guardado::raiz(&a.conn).is_err(), "a linha-raiz ficou ilegível");
         conferir(&a.conn, Path::new(&copia), "1111").expect("a conferência da cópia funciona");
+        // B-8 da revisão curta: com a linha-raiz ilegível, nenhuma pública (nem a da `config`).
+        config::gravar(&a.conn, "backup_publica", &hex(&[1; 32])).unwrap();
+        assert_eq!(publica_da_loja(&a.conn).unwrap(), None);
+        // B-6 da revisão curta: a cópia de antes da Beta continua recusada, mesmo com a linha-raiz ilegível, e sem
+        // abrir o corpo (com uma senha errada, a recusa é a "antes da Beta", e não a da senha).
+        let velha = pasta.join("rustinho-20261128-165538-caixa1.rbk");
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/amostras_beta/v0918_copia.rbk"), &velha)
+            .unwrap();
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        let e = restaurar(&mut a.conn, Some(&ca), &velha.display().to_string(), false, "senha errada").unwrap_err();
+        assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{e}");
         drop(a);
         let mut a = Banco::abrir(&ca).unwrap();
         restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").expect("a restauração é o remédio");
@@ -4127,7 +4155,7 @@ pub(crate) mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
-    /// G5: o cabeçalho truncado e o inflado (um tamanho acima de 64 KiB, recusado antes de alocar) não abrem; um
+    /// G5: o cabeçalho truncado e o inflado (um tamanho acima do teto do cabeçalho, recusado antes de alocar) não abrem; um
     /// cabeçalho mexido (um cadeado tirado) faz a cópia não abrir, porque a chave do arquivo leva o resumo dele.
     #[test]
     fn beta_cabecalho_truncado_inflado_e_mexido() {

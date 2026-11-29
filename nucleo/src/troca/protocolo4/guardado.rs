@@ -6,9 +6,10 @@
 //!   a saída da retirada que deixou de ser canônica, a da aprovação com a mesma identidade e resumo
 //!   maior, e a limpeza da desistência e da restauração (`banco::com_excecao`).
 //! - **A marca da exceção** é a função SQL `rustinho_excecao_do_registro()`, registrada pelo programa em toda conexão
-//!   (`banco::registrar_funcoes`), sem `SQLITE_DETERMINISTIC` (F11). Ela lê uma marca desta linha de execução, que só o
-//!   `banco::com_excecao` liga, e que volta a desligar ao sair (mesmo num pânico). A marca mora no `banco`, e não aqui,
-//!   para o banco não depender da troca. Uma conexão sem a função (um programa de
+//!   (`banco::registrar_funcoes`), sem `SQLITE_DETERMINISTIC` (F11). Ela é **da conexão** (B6 da revisão
+//!   intermediária): só a conexão passada ao `banco::com_excecao` vê a marca ligada, e só dentro dele; ela volta a
+//!   desligar ao sair (mesmo num pânico). A marca mora no `banco`, e não aqui, para o banco não depender da troca. O
+//!   `INSERT OR REPLACE` também não troca nada fora da exceção (B7). Uma conexão sem a função (um programa de
 //!   fora) falha de forma visível ao tentar mudar ou apagar uma linha.
 //! - **Nada vale só por estar no banco (E12):** a leitura confere de novo as assinaturas ([`raiz`], [`contas`]).
 
@@ -91,21 +92,21 @@ pub fn fixar_raiz(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<Fixacao> {
     if !raiz.valida() {
         return Err(Erro::validacao("A identidade da loja que chegou não confere."));
     }
-    match self::raiz(conn)? {
-        Some(fixada) => Ok(match comparar_raiz(&fixada, raiz) {
-            ComparacaoRaiz::Igual => Fixacao::JaEra,
-            ComparacaoRaiz::MesmaChaveOutroConteudo => Fixacao::Descartada,
-            ComparacaoRaiz::OutraLoja => Fixacao::OutraLoja,
-        }),
-        None => {
-            let json = serde_json::to_string(raiz).map_err(|e| Erro::Interno(format!("linha-raiz: {e}")))?;
-            conn.execute(
-                "INSERT INTO loja_raiz (id, json, recebido_em) VALUES (1, ?1, ?2)",
-                params![json, tempo::agora()],
-            )?;
-            Ok(Fixacao::Fixada)
-        }
-    }
+    // B-1 da revisão curta: primeiro grava (se não houver nenhuma) e depois relê, sem a janela entre ler e gravar em
+    // que outra conexão poderia fixar outra linha-raiz (com o gatilho do B7, o `INSERT` que conflita é ignorado sem
+    // erro). O que vale é o que ficou guardado.
+    let json = serde_json::to_string(raiz).map_err(|e| Erro::Interno(format!("linha-raiz: {e}")))?;
+    let gravou = conn.execute(
+        "INSERT OR IGNORE INTO loja_raiz (id, json, recebido_em) VALUES (1, ?1, ?2)",
+        params![json, tempo::agora()],
+    )? == 1;
+    let fixada = self::raiz(conn)?.ok_or_else(|| Erro::Interno("a linha-raiz não ficou guardada".into()))?;
+    Ok(match comparar_raiz(&fixada, raiz) {
+        ComparacaoRaiz::Igual if gravou => Fixacao::Fixada,
+        ComparacaoRaiz::Igual => Fixacao::JaEra,
+        ComparacaoRaiz::MesmaChaveOutroConteudo => Fixacao::Descartada,
+        ComparacaoRaiz::OutraLoja => Fixacao::OutraLoja,
+    })
 }
 
 /// A linha-raiz fixada neste computador, conferida de novo (E12). Uma linha guardada que não confere (mexida por fora)
@@ -463,6 +464,25 @@ mod testes {
         assert_eq!(super::raiz(c).unwrap().as_ref(), Some(&primeira));
     }
 
+    /// B-1 da revisão curta: duas conexões no mesmo banco. A primeira fixa; a segunda, com outra loja, recebe "outra
+    /// loja"; com a mesma, "já era" (e não "fixada"); o que vale é sempre o que ficou guardado.
+    #[test]
+    fn fixar_a_linha_raiz_por_duas_conexoes() {
+        let caminho = std::env::temp_dir().join(format!("rustinho-fixar-{}.db", tempo::novo_id()));
+        let a = Banco::abrir(&caminho).unwrap();
+        let b = Banco::abrir(&caminho).unwrap();
+        let (raiz, _, _) = loja_com_duas();
+        let (outra, _, _) = loja_com_duas();
+        assert_eq!(fixar_raiz(&a.conn, &raiz).unwrap(), Fixacao::Fixada);
+        assert_eq!(fixar_raiz(&b.conn, &outra).unwrap(), Fixacao::OutraLoja);
+        assert_eq!(fixar_raiz(&b.conn, &raiz).unwrap(), Fixacao::JaEra);
+        assert_eq!(super::raiz(&b.conn).unwrap().as_ref(), Some(&raiz));
+        drop((a, b));
+        for suf in ["", "-wal", "-shm", ".codigos"] {
+            let _ = std::fs::remove_file(format!("{}{suf}", caminho.display()));
+        }
+    }
+
     /// §3.1: a primeira linha-raiz fica; a mesma de novo não muda nada; a de mesma chave e outro conteúdo é
     /// descartada; outra chave é outra loja; a que não confere é recusada.
     #[test]
@@ -506,6 +526,9 @@ mod testes {
         )
         .unwrap();
         let antes = linhas_do_registro(c).unwrap();
+        // B-5 da revisão curta: uma retirada com duas chaves (o mesmo resumo) volta inteira.
+        let mut antes = antes;
+        antes.caixa_retirada_chave.push(("x1".into(), "k2".into()));
         // A cópia: só a r2 (sem a retirada de depois).
         com_excecao(c, || {
             c.execute_batch(
@@ -522,6 +545,7 @@ mod testes {
         assert_eq!(n("SELECT COUNT(*) FROM conta_evento"), 2);
         assert_eq!(n("SELECT COUNT(*) FROM caixa_retirada_chave WHERE chave = 'k1'"), 1, "a retirada continua");
         assert_eq!(n("SELECT COUNT(*) FROM caixa_aprovacao WHERE resumo = 'a1'"), 1, "a aprovação continua");
+        assert_eq!(n("SELECT COUNT(*) FROM caixa_retirada_chave WHERE resumo = 'x1'"), 2, "as duas chaves da retirada");
         let vazio = Connection::open_in_memory().unwrap();
         assert_eq!(linhas_do_registro(&vazio).unwrap(), LinhasDoRegistro::default());
     }

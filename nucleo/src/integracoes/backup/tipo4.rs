@@ -5,8 +5,8 @@
 //!   gerente ativo (no máximo 80, em ordem do id), o id, a `chave_nova` e os cadeados vigentes (o da senha e, quando
 //!   houver, o do código), cada um com a finalidade (F1, F3). Sem a `chave_nova`, o dado associado do cadeado não se
 //!   monta, e a cópia não abriria num computador vazio.
-//! - **Os limites** (G5): no máximo 64 KiB e 80 contas, conferidos **antes** de alocar; os ids em ordem e sem
-//!   repetição.
+//! - **Os limites** (G5): no máximo 256 KiB (B5 da revisão intermediária) e 80 contas, conferidos **antes** de alocar;
+//!   os ids em ordem e sem repetição.
 //! - **O corpo** é cifrado para a `publica_copias` da linha-raiz, como no tipo 3, mas a chave do arquivo leva também o
 //!   resumo do cabeçalho ([`chave_do_arquivo`]): um cabeçalho mexido (um cadeado tirado, a linha-raiz trocada) faz a
 //!   cópia não abrir, em vez de passar.
@@ -107,7 +107,7 @@ pub fn montar(conn: &Connection) -> Resultado<Option<Cabecalho>> {
     Ok(Some(Cabecalho { versao: VERSAO, estrutura, raiz, contas }))
 }
 
-/// Lê o cabeçalho de um arquivo já posicionado depois do byte do tipo: o tamanho (`u32`, até 64 KiB, conferido antes
+/// Lê o cabeçalho de um arquivo já posicionado depois do byte do tipo: o tamanho (`u32`, até o teto, conferido antes
 /// de alocar) e o JSON. Devolve o cabeçalho e os bytes dele (para a chave do arquivo).
 pub fn ler(r: &mut impl Read) -> Resultado<(Cabecalho, Vec<u8>)> {
     let estragada = || Erro::validacao("A cópia de segurança está estragada (o cabeçalho não confere).");
