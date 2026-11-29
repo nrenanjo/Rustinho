@@ -262,7 +262,12 @@ fn atender_na_trava(
     }
     // B-3 da revisão 18: a chave que esta loja já retirou não volta (a retirada vale para sempre para ela): recusa cedo,
     // sem gastar o convite nem a vaga.
-    if reg.conhecidas.contains(&pedido.chave) && !reg.autorizada(&pedido.chave) {
+    // N-8 da revisão 21: também a chave ainda desconhecida aqui, mas listada numa retirada guardada que confere (ela
+    // chegaria retirada).
+    let retirada_guardada = guardado::retiradas(conn)?
+        .iter()
+        .any(|x| x.chaves.contains(&pedido.chave) && x.confere(raiz, &contas) == Confere::Sim);
+    if (reg.conhecidas.contains(&pedido.chave) && !reg.autorizada(&pedido.chave)) || retirada_guardada {
         return Err(Erro::validacao(TEXTO_CHAVE_RETIRADA));
     }
     // F-05 (I1): um dispositivo, uma chave autorizada.
@@ -751,6 +756,35 @@ mod testes {
         assert_eq!(cs.iter().find(|c| c.id() == conta_bia), Some(&boa), "a criação da Bia guardada é a boa");
     }
 
+    /// N-8 da revisão 21: a chave ainda desconhecida aqui, mas listada numa retirada guardada (ela chegaria retirada), é
+    /// recusada cedo, sem gastar o convite.
+    #[test]
+    fn a_chave_listada_numa_retirada_guardada_e_recusada() {
+        let m = montar();
+        let (id_novo, pedido) = novo("disp-novo");
+        aprovar_a(&m.b.conn, &m.ana, &[7; 32], &[7; 32], "disp-k");
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let x = RetiradaLoja::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &m.lr.loja_id,
+            &[[7; 32], id_novo.publica()],
+            "as duas",
+            &crate::tempo::agora(),
+            &m.atendente.publica(),
+        )
+        .unwrap();
+        guardado::aplicar(&m.b.conn, &m.lr, &[], &[], &[], std::slice::from_ref(&x)).unwrap();
+        assert_eq!(guardado::retiradas(&m.b.conn).unwrap(), vec![x], "guardada (a escolhida da chave conhecida)");
+        let c = convite(&m, &pedido).unwrap();
+        let r = atender(&m.b.conn, &m.lr, &m.atendente, &c.id, &pedido, &crate::tempo::agora());
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_CHAVE_RETIRADA);
+        let usado: Option<String> =
+            m.b.conn.query_row("SELECT usado_em FROM p4_convite WHERE id = ?1", [&c.id], |l| l.get(0)).unwrap();
+        assert!(usado.is_none(), "o convite não foi gasto");
+    }
+
     /// I1 (F-05): um dispositivo, uma chave autorizada. O mesmo computador com a identidade antiga ainda autorizada (o
     /// fantasma) é recusado, e nada é gravado (o convite continua valendo para depois da retirada).
     #[test]
@@ -809,13 +843,20 @@ mod testes {
         let atendente = std::sync::Arc::new(m.atendente);
         let lr = m.lr.clone();
         let barreira = std::sync::Arc::new(std::sync::Barrier::new(2));
+        // N-9 da revisão 21: as duas conexões abrem uma depois da outra, antes da corrida. Abertas ao mesmo tempo, a
+        // conferência de integridade de uma (no `Banco::abrir`) pode falhar com "database schema has changed" enquanto
+        // a outra recria os gatilhos, e ela nasce em modo seguro (só leitura). O programa abre o banco uma vez só, sob a
+        // trava; a corrida que importa aqui é a dos dois atendimentos.
+        let conexoes: Vec<Banco> = (0..2).map(|_| Banco::abrir(&caminho).unwrap()).collect();
+        for b in &conexoes {
+            assert!(!b.em_modo_seguro(), "a conexão abriu em modo seguro: {:?}", b.defeito);
+        }
         let fios: Vec<_> = [(c1.id, p1), (c2.id, p2)]
             .into_iter()
-            .map(|(id, p)| {
-                let (caminho, atendente, lr, barreira) =
-                    (caminho.clone(), atendente.clone(), lr.clone(), barreira.clone());
+            .zip(conexoes)
+            .map(|((id, p), b)| {
+                let (atendente, lr, barreira) = (atendente.clone(), lr.clone(), barreira.clone());
                 std::thread::spawn(move || {
-                    let b = Banco::abrir(&caminho).unwrap();
                     barreira.wait();
                     atender(&b.conn, &lr, &atendente, &id, &p, &crate::tempo::agora())
                         .map(|_| ())

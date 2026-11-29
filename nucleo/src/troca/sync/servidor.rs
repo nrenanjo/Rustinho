@@ -43,7 +43,7 @@ pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> R
     // B-1 da revisão 18: numa loja da Beta não há o protocolo 3, nem com a convivência (falha fechada também quando a
     // linha-raiz não se lê).
     if !matches!(crate::troca::protocolo4::guardado::tem_linha_raiz(&conn), Ok(false)) {
-        crate::registro::anotar("troca de dados: protocolo 3 recusado (loja da Beta)");
+        p4::anotar_sem_repetir("troca de dados: protocolo 3 recusado (loja da Beta)");
         return Ok(());
     }
     let k = Chaves::de(&conn, &a.senha)?;

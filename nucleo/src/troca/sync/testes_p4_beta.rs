@@ -640,6 +640,11 @@ fn beta_o_aviso_pelo_anuncio_nao_sobrescreve_a_recusa() {
     config::gravar(&b.conn, crate::loja::OUTRA_LOJA, &v.to_string()).unwrap();
     crate::loja::anotar_outra_loja_pelo_anuncio(&b.conn, "10.0.0.3").unwrap();
     assert_eq!(origem(&b), ("troca".into(), "10.0.0.9".into()));
+    // N-1 da revisão 21: depois de 7 dias a recusa já saiu do Início, e o anúncio volta a avisar.
+    v["quando"] = json!(crate::tempo::dias_atras(8));
+    config::gravar(&b.conn, crate::loja::OUTRA_LOJA, &v.to_string()).unwrap();
+    crate::loja::anotar_outra_loja_pelo_anuncio(&b.conn, "10.0.0.4").unwrap();
+    assert_eq!(origem(&b), ("anuncio".into(), "10.0.0.4".into()));
 }
 
 /// B-8 da revisão 18 (H8): quando um operador está na tela e o gerente digita a senha, a auditoria registra o gerente
@@ -748,4 +753,87 @@ fn beta_a_troca_ligada_lida_devolve_o_erro() {
     trava.execute_batch("BEGIN EXCLUSIVE").unwrap();
     assert!(p4::troca_ativa_lida(&ler, &a).is_err(), "o banco ocupado é erro, e não \"desligada\"");
     trava.execute_batch("ROLLBACK").unwrap();
+}
+
+/// N-3 da revisão 21: sem conseguir ler a linha-raiz (o banco ocupado), o `tem_raiz_fixada` diz "tem" e o
+/// `p3_permitido` diz não (falha fechada); com o banco livre e sem linha-raiz, como era.
+#[test]
+fn beta_sem_ler_a_linha_raiz_o_p3_falha_fechado() {
+    let caminho = temp("beta-p3-fechado");
+    let ler = rusqlite::Connection::open(&caminho).unwrap();
+    ler.execute_batch(
+        "PRAGMA journal_mode = DELETE;
+         CREATE TABLE config (chave TEXT PRIMARY KEY, valor TEXT);
+         CREATE TABLE loja_raiz (id INTEGER PRIMARY KEY, json TEXT, recebido_em TEXT);",
+    )
+    .unwrap();
+    ler.busy_timeout(Duration::from_millis(0)).unwrap();
+    assert!(!p4::tem_raiz_fixada(&ler) && p4::p3_permitido(&ler), "livre e sem linha-raiz: como era");
+    let trava = rusqlite::Connection::open(&caminho).unwrap();
+    trava.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(p4::tem_raiz_fixada(&ler), "sem ler, conta como \"tem\"");
+    assert!(!p4::p3_permitido(&ler), "sem ler, o P3 não");
+    trava.execute_batch("ROLLBACK").unwrap();
+}
+
+/// N-4 da revisão 21 (B-8, H8): nos outros três comandos, com a operadora na tela e a gerente digitando a senha, o
+/// registro fica com a gerente: o convite (o gerente dele e a auditoria), "retirar tudo o que a conta aprovou" e
+/// "aprovar este mesmo computador".
+#[test]
+fn beta_a_auditoria_dos_outros_comandos_registra_a_gerente() {
+    let ca = temp("beta-auditoria-outros");
+    let (a, ua) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let bia = crate::usuarios::criar(&a.conn, &a.dispositivo, "Bia", "2222", true).unwrap().id;
+    aprovar_de_mentira(&a, &ua, [7; 32], "disp-k", "Caixa K");
+    let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    let conta = guardado::contas(&a.conn, &lr).unwrap().contas_do_usuario(&ua).next().unwrap().id;
+    let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+    let liberado = |sa: &mut Servico, comando: &str, dados: Value| -> Value {
+        ok(sa, "gerente_liberar", json!({ "senha": "1234", "comando": comando, "dados": dados }));
+        let r: Value = serde_json::from_str(&sa.chamar(comando, &dados.to_string())).unwrap();
+        assert_eq!(r["ok"], true, "{comando}: {r}");
+        r["dados"].clone()
+    };
+    ok(&mut sa, "entrar", json!({ "id": bia, "senha": "2222" }));
+    liberado(
+        &mut sa,
+        "p4_gerar_convite",
+        json!({ "codigoPedido": "ABCD-EFGH-JKLM", "nome": "Caixa Novo", "senha": "1234" }),
+    );
+    liberado(
+        &mut sa,
+        "p4_retirar_aprovados_por",
+        json!({ "conta": crate::troca::protocolo4::hex(&conta), "motivo": "loja fechou", "senha": "1234" }),
+    );
+    // "Aprovar este mesmo": a identidade nova, e a gerente retira o fantasma antes.
+    let velha = p4::identidade_deste_caixa(&ca).unwrap().identidade.publica();
+    cofre::regerar_identidade_retirada(ca.parent().unwrap(), &p4::modo()).unwrap();
+    entrar(&mut sa, &ua);
+    ok(
+        &mut sa,
+        "caixa_retirar",
+        json!({ "dispositivo": a.dispositivo, "chave": crate::troca::protocolo4::hex(&velha),
+                "motivo": "identidade perdida", "senha": "1234" }),
+    );
+    ok(&mut sa, "entrar", json!({ "id": bia, "senha": "2222" }));
+    liberado(&mut sa, "p4_aprovar_este_computador", json!({ "senha": "1234" }));
+    entrar(&mut sa, &ua);
+    let aud = ok(&mut sa, "auditoria_listar", json!({}));
+    let lista = aud.as_array().unwrap();
+    for acao in ["p4_convite_gerado", "p4_aprovar_este_computador"] {
+        let x = lista.iter().find(|x| x["acao"] == acao).unwrap_or_else(|| panic!("{acao} auditado"));
+        assert_eq!(x["usuario"], "Ana", "{acao}: {x}");
+    }
+    let x = lista
+        .iter()
+        .find(|x| {
+            x["acao"] == "caixa.retirar"
+                && (x["entidadeId"] == crate::troca::protocolo4::hex(&conta)
+                    || x["entidade_id"] == crate::troca::protocolo4::hex(&conta))
+        })
+        .expect("a retirada da conta auditada");
+    assert_eq!(x["usuario"], "Ana", "{x}");
+    let gerente: String =
+        a.conn.query_row("SELECT gerente FROM p4_convite ORDER BY criado_em DESC LIMIT 1", [], |l| l.get(0)).unwrap();
+    assert_eq!(gerente, ua, "o gerente do convite é a Ana");
 }

@@ -163,6 +163,10 @@ pub fn aprovar_este_mesmo(conn: &Connection, acao: &AcaoDeGerente, computador: &
     if reg.autorizada(&computador.chave) {
         return Err(Erro::validacao(TEXTO_JA_AUTORIZADO));
     }
+    // N-6 da revisão 21: a chave que esta loja já retirou não volta (a retirada vale para sempre para ela).
+    if reg.conhecidas.contains(&computador.chave) {
+        return Err(Erro::validacao(super::ingresso::TEXTO_CHAVE_RETIRADA));
+    }
     if !outros_autorizados(&reg, &computador.chave).is_empty() {
         return Err(Erro::validacao(TEXTO_HA_OUTRO_AUTORIZADO));
     }
@@ -374,6 +378,20 @@ mod testes {
         let e = aprovar_este_mesmo(&m.b.conn, &ac, &computador).unwrap_err();
         assert_eq!(e.to_string(), super::super::ingresso::TEXTO_TETO_AO_GERAR, "a 33ª aprovação da conta é recusada");
         assert!(!registro(&m).autorizada(&nova.publica()));
+    }
+
+    /// N-6 da revisão 21: "aprovar este mesmo computador" com uma chave que esta loja já retirou é recusado cedo, com o
+    /// texto (e não com um erro interno).
+    #[test]
+    fn aprovar_este_mesmo_com_a_chave_retirada() {
+        let m = montar();
+        let ac = acao_da_ana(&m);
+        let outra = Identidade::gerar().unwrap();
+        retirar_computador(&m.b.conn, &ac, "disp-proprio", Some(m.propria), "x", &outra.publica()).unwrap();
+        let computador =
+            Computador { chave: m.propria, chave_troca: m.propria, dispositivo: "disp-proprio", nome: "Caixa 1" };
+        let e = aprovar_este_mesmo(&m.b.conn, &ac, &computador).unwrap_err();
+        assert_eq!(e.to_string(), super::super::ingresso::TEXTO_CHAVE_RETIRADA);
     }
 
     /// P6 (G1, H1, I3): "aprovar este mesmo computador" só quando, retirados os fantasmas, não sobra outro autorizado.

@@ -357,18 +357,17 @@ pub fn resumo_da_raiz(conn: &Connection) -> Resultado<Option<String>> {
 /// por dia (categoria ATENÇÃO, `origem` = "anuncio"), e nunca por cima de uma recusa de verdade (B-4 da revisão 18).
 pub fn anotar_outra_loja_pelo_anuncio(conn: &Connection, endereco: &str) -> Resultado<()> {
     let antes: Option<Value> = config::ler(conn, OUTRA_LOJA)?.and_then(|t| serde_json::from_str(&t).ok());
-    // B-4 da revisão 18: o anúncio (que qualquer computador da rede pode mandar) nunca sobrescreve a recusa de uma
-    // tentativa de troca de verdade.
-    if antes.as_ref().is_some_and(|a| a["origem"].as_str() != Some("anuncio")) {
-        return Ok(());
-    }
     if let Some(a) = &antes {
         let dias: f64 = conn
             .query_row("SELECT julianday('now') - julianday(?1)", [a["quando"].as_str()], |l| {
                 l.get::<_, Option<f64>>(0)
             })?
             .unwrap_or(f64::MAX);
-        if dias < 1.0 {
+        let do_anuncio = a["origem"].as_str() == Some("anuncio");
+        // B-4 da revisão 18 e N-1 da revisão 21: o anúncio (que qualquer computador da rede pode mandar) não sobrescreve
+        // a recusa de uma tentativa de troca de verdade enquanto ela ainda vale para o aviso; depois, ela já saiu do
+        // Início e não bloqueia mais. Do anúncio, no máximo um por dia.
+        if (!do_anuncio && dias <= DIAS_DO_AVISO) || (do_anuncio && dias < 1.0) {
             return Ok(());
         }
     }
