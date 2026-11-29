@@ -33,7 +33,7 @@ fn montar_loja_de_teste() {
     let povo = comum::povoar(&mut l);
     // RVI-02 (app/testes/telas_rvi02.py): a mesma loja com a troca de dados ligada.
     if std::env::var_os("RUSTINHO_LOJA_TROCA").is_some() {
-        l.ok("sync_salvar", serde_json::json!({ "ligado": true, "senha": "rede-da-loja-teste", "enderecos": "" }));
+        l.ok("sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
     }
     // Notificações (app/testes/telas_notificacoes.py) no Início: informativas
     // (parcela vencida, conta a pagar vencida, encomenda em aberto), atenção

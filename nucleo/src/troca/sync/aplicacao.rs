@@ -20,9 +20,15 @@ pub(super) fn config_da_loja(chave: &str) -> bool {
 /// `usuario.backup_acesso` sai coluna a coluna ([`coluna_descartada_na_beta`]).
 pub(super) fn config_descartada_na_beta(chave: &str) -> bool {
     match serde_json::from_str::<Vec<Value>>(chave).ok().as_deref() {
-        Some([Value::String(c)]) => c == "loja_id" || c == "backup_publica" || c.starts_with(PREFIXO_RETIRADO),
+        Some([Value::String(c)]) => chave_descartada_na_beta(c),
         _ => false,
     }
+}
+
+/// A chave da `config` (a da tabela, sem o JSON) que, numa loja da Beta, é descartada na chegada: veja
+/// [`config_descartada_na_beta`].
+pub(super) fn chave_descartada_na_beta(c: &str) -> bool {
+    c == "loja_id" || c == "backup_publica" || c.starts_with(PREFIXO_RETIRADO)
 }
 
 /// 010 (T006a, P8): a coluna que, numa loja da Beta, não é gravada quando chega (fica a daqui).
@@ -987,12 +993,21 @@ pub(super) fn resumo_comparado(caminho: &Path, outro: &str) {
 /// linha daqui fica, veja `dados::esquema::CHAVES_NATURAIS`), e só a chave
 /// natural é igual nos caixas em dia.
 pub fn resumo_das_tabelas(conn: &Connection) -> Resultado<Value> {
+    // BUG-20261130-RESB: numa loja da Beta, o que a chegada descarta de propósito (P8: a `config.loja_id`, a
+    // `config.backup_publica`, os `caixa_retirado:` e a `usuario.backup_acesso`) é de cada computador e fica fora do
+    // resumo; senão, dois computadores em dia "diferem" a cada comparação. Um erro ao ler a linha-raiz conta como Beta
+    // (o mesmo do `tem_raiz_fixada`): no pior caso, o resumo deixa de comparar o que a Beta descarta.
+    let beta = !matches!(crate::troca::protocolo4::guardado::tem_linha_raiz(conn), Ok(false));
     let mut tabelas = serde_json::Map::new();
     for tabela in TABELAS {
         let (todas, chave) = colunas(conn, tabela)?;
         let cols: Vec<String> = match crate::dados::esquema::chave_natural(tabela) {
             Some(natural) => natural.iter().map(|c| format!("\"{c}\"")).collect(),
-            None => que_viajam(tabela, &todas).into_iter().map(|c| format!("\"{c}\"")).collect(),
+            None => que_viajam(tabela, &todas)
+                .into_iter()
+                .filter(|c| !(beta && coluna_descartada_na_beta(tabela, c)))
+                .map(|c| format!("\"{c}\""))
+                .collect(),
         };
         let chave_sql = chave.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
         let mut c = conn.prepare(&format!(
@@ -1003,8 +1018,11 @@ pub fn resumo_das_tabelas(conn: &Connection) -> Resultado<Value> {
         let mut linhas = c.query([])?;
         let (mut n, mut soma) = (0u64, 0u64);
         while let Some(l) = linhas.next()? {
-            if *tabela == "config" && !chave_da_loja(&l.get::<_, String>(2)?) {
-                continue;
+            if *tabela == "config" {
+                let c: String = l.get(2)?;
+                if !chave_da_loja(&c) || (beta && chave_descartada_na_beta(&c)) {
+                    continue;
+                }
             }
             let k: String = l.get(1)?;
             if NASCEM_EM_CADA_BANCO.iter().any(|(t, ch)| t == tabela && *ch == k) {

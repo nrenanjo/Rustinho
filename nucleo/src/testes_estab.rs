@@ -68,7 +68,7 @@ fn loja(nome: &str) -> Loja {
         json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
     );
     peca(&mut s, "Antes do backup");
-    ok(&mut s, "sync_salvar", json!({ "ligado": true, "senha": "rede-da-loja", "enderecos": "" }));
+    ok(&mut s, "sync_salvar", json!({ "ligado": true, "enderecos": "" }));
     s.banco_para_teste()
         .conn
         .execute(

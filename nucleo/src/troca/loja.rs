@@ -38,7 +38,7 @@ use crate::{config, sync, tempo};
 pub const CHAVE: &str = "loja_id";
 /// Recurso da troca de dados: este caixa confere a loja.
 pub const RECURSO: &str = "loja-v1";
-/// Marca deste computador: começou a entrar numa loja (`sync_juntar`).
+/// Marca deste computador: começou a entrar numa loja (a entrada pelo convite; T006b, D15: o `sync_juntar` saiu).
 const MARCA_JUNCAO: &str = "juntar_tentativa";
 /// Marca deste computador: a loja escolhida na entrada (a do primeiro caixa
 /// de quem este recebeu), em JSON `{loja, origem}`. Enquanto este caixa não
@@ -449,7 +449,7 @@ pub fn esquecer_recusa(conn: &Connection) -> Resultado<()> {
 // Entrar numa loja que já existe (e desistir).
 // ---------------------------------------------------------------------------
 
-/// `sync_juntar`: este computador começou a entrar numa loja.
+/// A entrada pelo convite (`fixar_entrada_aprovada`): este computador começou a entrar numa loja.
 pub fn comecar_juncao(conn: &Connection) -> Resultado<()> {
     config::gravar(conn, MARCA_JUNCAO, &tempo::agora())
 }

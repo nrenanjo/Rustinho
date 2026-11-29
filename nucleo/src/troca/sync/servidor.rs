@@ -36,40 +36,9 @@ pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> R
     if matches!(fluxo.peek(&mut primeiro), Ok(1)) && primeiro[0] == 0x16 {
         return atender_p4(caminho, &mut conn, &a, fluxo, parar);
     }
-    // O protocolo 3 precisa da senha da rede (o caixa que entrou por convite não tem).
-    if a.senha.is_empty() {
-        return Ok(());
-    }
-    // B-1 da revisão 18: numa loja da Beta não há o protocolo 3, nem com a convivência (falha fechada também quando a
-    // linha-raiz não se lê).
-    if !matches!(crate::troca::protocolo4::guardado::tem_linha_raiz(&conn), Ok(false)) {
-        p4::anotar_sem_repetir("troca de dados: protocolo 3 recusado (loja da Beta)");
-        return Ok(());
-    }
-    let k = Chaves::de(&conn, &a.senha)?;
-    let mut fio = FioP3 { fluxo, chaves: &k };
-    let pedido = fio.receber(TAMANHO_PEDIDO, PRAZO_DO_PEDIDO, Some(parar))?;
-    // T010 (A4): o caixa do protocolo 4 só atende o protocolo 3 durante a convivência;
-    // e nunca a quem já tem chave no registro (anti-rebaixamento, DT-P4-14).
-    // C2-5 (R1 da 2C): "tem chave" só pelo banco (a identidade deste caixa pode não
-    // abrir agora) e erro conta como "tem" (falha fechada).
-    let disp = pedido["dispositivo"].as_str().unwrap_or_default().to_string();
-    let com_chave = p4::tem_chave_no_registro(&conn, &disp);
-    if !p4::p3_permitido(&conn) || com_chave {
-        // C2-11: a recusa fica no registro técnico.
-        crate::registro::anotar(&format!(
-            "troca de dados: protocolo 3 recusado para o caixa {disp:?} ({})",
-            if com_chave {
-                "ele tem chave no registro: tentativa de rebaixamento"
-            } else {
-                "caixas antigos não liberados"
-            }
-        ));
-        return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                                   "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
-                                   "recusado": p4::TEXTO_P3_RECUSADO }));
-    }
-    atender_pedido(&mut conn, &a, &mut fio, pedido)
+    // T006b (D15): sem o protocolo 3, quem não fala o P4 (o aperto de mão TLS) não é atendido: a conexão fecha calada.
+    p4::anotar_sem_repetir("troca de dados: conexão sem o protocolo 4 recusada");
+    Ok(())
 }
 
 /// Atende pelo protocolo 4 (DT-P4-27): só se este caixa fala o P4; o aperto de mão

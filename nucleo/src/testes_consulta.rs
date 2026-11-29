@@ -430,17 +430,22 @@ fn t6_t7_restaurar_backup_para_a_leitura_e_reabre_a_conexao() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
-/// Entrar numa loja (`sync_juntar`) e desistir dela também param a leitura e
-/// trocam a conexão.
+/// Entrar numa loja (`p4_juntar_com_convite`) e desistir dela também param a
+/// leitura e trocam a conexão. T006b (D15): a entrada é a do convite (o
+/// `sync_juntar` saiu).
 #[test]
 fn juntar_e_desistir_trocam_a_conexao() {
     let (pasta, _db, mut s) = loja("juntar", 1);
     assert_eq!(consultar(&mut s, "j", "produtos_buscar", json!({}))["ok"], true);
     assert_eq!(s.leitor_para_teste().unwrap().aberturas(), 1);
-    // Com usuários, a junção é recusada; mesmo assim a leitura parou e a
-    // conexão foi trocada (a pausa vem antes do comando, como na junção de
+    // Com usuários, a entrada é recusada; mesmo assim a leitura parou e a
+    // conexão foi trocada (a pausa vem antes do comando, como na entrada de
     // verdade, num caixa novo).
-    let r = chamar(&mut s, "sync_juntar", json!({ "caixa": "Caixa 2", "senha": "segredo-da-loja", "enderecos": "" }));
+    let r = chamar(
+        &mut s,
+        "p4_juntar_com_convite",
+        json!({ "convite": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F", "enderecos": "127.0.0.1:9" }),
+    );
     assert_eq!(r["ok"], false, "{r}");
     let r = chamar(&mut s, "sync_desistir_juntar", json!({}));
     assert_eq!(r["ok"], false, "{r}");

@@ -274,7 +274,6 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "p4_aprovar_este_caixa",
     "p4_aprovar_este_computador",
     "p4_cancelar_convite",
-    "p4_convivencia_p3",
     "p4_gerar_convite",
     "p4_gerar_identidade_nova",
     "p4_juntar_com_convite",
@@ -283,7 +282,6 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "referencia_aceitar",
     "senha_trocar",
     "sync_desistir_juntar",
-    "sync_juntar",
     "sync_salvar",
     "sync_tentar_novamente",
     "trabalho_concluir",
@@ -407,7 +405,6 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("inicio_restaurar", Classe::SemSessao),
     ("usuarios_entrada", Classe::LeituraSemSessao),
     ("entrar", Classe::SemSessao),
-    ("sync_juntar", Classe::SemSessao),
     ("sync_desistir_juntar", Classe::SemSessao),
     ("sync_ler", Classe::LeituraSemSessao),
     // T012 (protocolo 4, DT-P4-31/33): o código deste caixa e a entrada do caixa
@@ -474,7 +471,6 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("p4_aprovar_este_computador", Classe::Gerente("configuracoes")),
     ("p4_retirar_aprovados_por", Classe::Gerente("gerente")),
     ("p4_gerar_identidade_nova", Classe::Gerente("configuracoes")),
-    ("p4_convivencia_p3", Classe::Gerente("configuracoes")),
     ("pendencias_listar", Classe::ConsultaDoGerente("simultaneidade")),
     ("troca_historico", Classe::ConsultaDoGerente("simultaneidade")),
     ("auditoria_listar", Classe::ConsultaDoGerente("simultaneidade")),
@@ -573,7 +569,7 @@ pub const CONSULTAS_FORA_DA_JANELA: &[&str] = &["produtos_buscar"];
 /// leitura para e fecha a conexão; depois, abre uma nova
 /// (`consulta::Leitor::pausar`).
 pub const TROCAM_O_BANCO: &[&str] =
-    &["backup_restaurar", "inicio_restaurar", "sync_juntar", "sync_desistir_juntar", "p4_juntar_com_convite"];
+    &["backup_restaurar", "inicio_restaurar", "sync_desistir_juntar", "p4_juntar_com_convite"];
 
 /// Comandos que funcionam sem ninguém conectado.
 pub fn sem_sessao(comando: &str) -> bool {
@@ -1300,27 +1296,6 @@ impl Servico {
                 Ok(json!(lista.into_iter().map(|u| json!({ "id": u.id, "nome": u.nome })).collect::<Vec<_>>()))
             }
             "entrar" => self.entrar(ler(dados)?),
-            "sync_juntar" => {
-                if usuarios::quantidade(&self.banco.conn)? > 0 {
-                    return Err(Erro::validacao(
-                        "Este caixa já tem usuários. Use Configurações para ligar a sincronização.",
-                    ));
-                }
-                let d: Juntar = ler(dados)?;
-                let caixa = texto::limpar(&d.caixa);
-                config::validar_nome_caixa(&caixa)?;
-                // T089 (OPUS-A-7): tudo numa transação (como o `sync_salvar`): a troca não fica ligada
-                // com a senha da outra loja sem a marca da junção.
-                let tx = self.banco.conn.transaction()?;
-                sync::salvar_ajustes(&tx, true, &d.senha, &d.enderecos)?;
-                config::gravar(&tx, "caixa_nome", &caixa)?;
-                // FALHA-01: a tentativa fica marcada até chegar um usuário
-                // da loja ou até desistir (veja `loja::desistir_da_juncao`).
-                crate::loja::comecar_juncao(&tx)?;
-                tx.commit()?;
-                self.reiniciar_motor_sync();
-                self.sync_ler()
-            }
             // FALHA-01 (V01a): desistir de entrar numa loja. Sai tudo o que a
             // tentativa deixou; a rede de uma loja configurada não é tocada.
             "sync_desistir_juntar" => {
@@ -2517,13 +2492,6 @@ impl Servico {
                     json!({ "retirados": r.chaves, "aviso": aviso, "caixas": sync::caixas_conhecidos(&self.banco.conn)? }),
                 )
             }
-            // T012 (DT-P4-34, A4): liga a convivência com os caixas antigos por `dias`
-            // (1 a 30) ou desliga (`dias` nulo).
-            "p4_convivencia_p3" => {
-                let d: Convivencia = ler(dados)?;
-                sync::definir_convivencia_p3(&self.banco.conn, d.dias, &sessao.usuario_id)?;
-                self.sync_ler()
-            }
             "pendencias_listar" => Ok(json!(sync::pendencias_da_troca(&self.banco.conn)?)),
             // Simultaneidade › Histórico (0.9.15): só leitura.
             "troca_historico" => Ok(json!(sync::historico_da_troca(&self.banco.conn, 200)?)),
@@ -2656,43 +2624,28 @@ impl Servico {
             // Sincronização
             "sync_salvar" => {
                 let d: AjustesSync = ler(dados)?;
-                // FALHA-01 / A2: ligar a troca de dados ou trocar a senha da
-                // rede é sempre do gerente, com a rede ligada ou desligada (o
-                // primeiro caixa liga sozinho, com o gerente dele). Só os
-                // endereços continuam em Configurações. Campo vazio (ou só
-                // espaços) = manter a senha gravada.
+                // FALHA-01: ligar a troca de dados é do gerente (o primeiro caixa liga sozinho, com o gerente dele);
+                // R9 / D-AUD-9 (decisão do proprietário, 25/11/2026): desligar também, mesmo com as Configurações
+                // liberadas para todos. Os endereços continuam em Configurações. T006b (D15): a senha da rede saiu.
                 let atual = sync::ajustes(&self.banco.conn)?;
-                let entrada = d.senha.trim();
-                let senha_nova = !entrada.is_empty() && entrada != atual.senha;
-                // R9 / D-AUD-9 (decisão do proprietário, 25/11/2026): desligar também é do
-                // gerente, mesmo com as Configurações liberadas para todos.
-                let muda_rede = (d.ligado != atual.ligado) || senha_nova;
+                let muda_rede = d.ligado != atual.ligado;
                 if muda_rede && !sessao.gerente && !self.liberada_esta_chamada(sessao) {
                     return Err(Erro::campo(
                         "gerente",
-                        "Só o gerente pode ligar ou desligar a troca de dados ou trocar a senha da rede. Peça para o \
-                         gerente digitar a senha.",
+                        "Só o gerente pode ligar ou desligar a troca de dados. Peça para o gerente digitar a senha.",
                     ));
                 }
-                let senha = if entrada.is_empty() { atual.senha.clone() } else { entrada.to_string() };
                 // 0915-K: tudo numa transação (endereço inválido não deixa as
                 // interfaces gravadas pela metade).
                 let tx = self.banco.conn.transaction()?;
-                if senha_nova {
-                    crate::loja::esquecer_recusa(&tx)?;
-                }
                 if let Some(nomes) = &d.interfaces {
                     sync::salvar_interfaces(&tx, nomes)?;
                 }
-                sync::salvar_ajustes(&tx, d.ligado, &senha, &d.enderecos)?;
-                // B-N4 da revisão R2 (R9): ligar, desligar e trocar a senha da rede ficam no histórico, também quando
-                // é o próprio gerente (a senha nunca é gravada).
+                sync::salvar_ajustes(&tx, d.ligado, &d.enderecos)?;
+                // B-N4 da revisão R2 (R9): ligar e desligar ficam no histórico, também quando é o próprio gerente.
                 let mut mudancas: Vec<&str> = Vec::new();
                 if d.ligado != atual.ligado {
                     mudancas.push(if d.ligado { "troca.ligar" } else { "troca.desligar" });
-                }
-                if senha_nova {
-                    mudancas.push("troca.senha");
                 }
                 for acao in mudancas {
                     auditoria::registrar(
@@ -2905,9 +2858,7 @@ impl Servico {
         let a = sync::ajustes(conn)?;
         let usuarios = usuarios::quantidade(conn)?;
         // O-3 / RVI-02 / DP-31 / RD-B: tarefas da troca de dados que não estão rodando.
-        // Servidor e anúncio só valem com a troca ligada e com senha; puxada vale sempre.
-        // T012 (DT-P4-36): a mesma regra do motor (com a senha da rede ou, sem ela, como
-        // caixa aprovado no protocolo 4).
+        // Servidor e anúncio só valem com a troca ligada e falando o protocolo 4; puxada vale sempre.
         let ativa = sync::troca_ativa(conn, &a);
         let vale = |(n, _): &&(&'static str, String)| ativa || *n == "puxada";
         let situacao = self.banco.caminho.as_deref().map(crate::supervisao::situacao).unwrap_or_default();
@@ -2929,10 +2880,8 @@ impl Servico {
             .collect();
         Ok(json!({
             "ligado": a.ligado,
-            "temSenha": !a.senha.is_empty(),
             "funcionando": ativa && falhas.is_empty(),
             "ocupantePorta": ocupante,
-            "senhaFraca": sync::senha_fora_da_politica(conn)?,
             "enderecos": a.enderecos.join(", "),
             // E6-1 (T002 da 009): o IP de cada nome digitado, resolvido no último ciclo (ou o erro).
             "nomesResolvidos": nomes_para_a_tela(&a.enderecos, sync::nomes_resolvidos(), ativa),
@@ -3878,17 +3827,8 @@ impl Default for UsuarioEntrada {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Juntar {
-    caixa: String,
-    senha: String,
-    enderecos: String,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
 struct AjustesSync {
     ligado: bool,
-    senha: String,
     enderecos: String,
     /// Interfaces extras (VPN, virtuais, dados móveis). `None` = a tela não
     /// mostrou o campo (modo simples): o que está gravado fica como está.
@@ -3972,13 +3912,6 @@ struct ConviteNovo {
 #[serde(default)]
 struct ConviteEscolhido {
     id: String,
-}
-
-/// T012: a convivência com os caixas antigos (`dias` nulo = desligar).
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Convivencia {
-    dias: Option<i64>,
 }
 
 /// T012: os endereços digitados (IP, ou IP:porta), conferidos como no `sync_salvar`.
@@ -4786,25 +4719,6 @@ mod testes {
                  BEGIN SELECT RAISE(ABORT, 'falha de teste'); END;"
             ))
             .unwrap();
-    }
-
-    /// T089 (OPUS-A-7 = AUD-A-7 da auditoria da 0.9.18-dev.3.3.3): "Entrar numa loja" grava a troca ligada, a
-    /// senha, os endereços, o nome do caixa e a marca da junção. Sem transação, uma falha no meio deixava a troca
-    /// ligada com a senha da outra loja e sem a marca (o "Voltar" não desfazia, e dava para criar uma loja nova
-    /// por cima: o furo da FALHA-01). Agora é tudo ou nada.
-    #[test]
-    fn t089_entrar_numa_loja_e_tudo_ou_nada() {
-        let mut s = Servico::em_memoria().unwrap();
-        falhar_ao_gravar(&s, "config", "NEW.chave = 'caixa_nome'");
-        let r = chamar(
-            &mut s,
-            "sync_juntar",
-            r#"{"caixa":"Caixa 2","senha":"rede-da-outra-loja","enderecos":"192.168.0.10"}"#,
-        );
-        assert_eq!(r["ok"], false, "{r}");
-        let c = &s.banco.conn;
-        assert_ne!(config::ler(c, "sync_ligado").unwrap().as_deref(), Some("1"), "a troca ficou ligada pela metade");
-        assert!(config::ler(c, "sync_senha").unwrap().unwrap_or_default().is_empty(), "a senha da outra loja ficou");
     }
 
     /// M-04 (auditoria da 0.9.14, O-8): trocar a senha e o histórico disso
@@ -5667,12 +5581,7 @@ mod testes {
         });
         let mut s = conectado();
         let ligar = |s: &mut Servico, ligado: bool| {
-            chamar(
-                s,
-                "sync_salvar",
-                &json!({ "ligado": ligado, "senha": "bola-de-gude-azul", "enderecos": "caixa9.loja.local" })
-                    .to_string(),
-            )
+            chamar(s, "sync_salvar", &json!({ "ligado": ligado, "enderecos": "caixa9.loja.local" }).to_string())
         };
         assert_eq!(ligar(&mut s, true)["ok"], true);
         crate::troca::sync::resolver_digitados_para_teste(&s.banco.conn);
@@ -5680,38 +5589,6 @@ mod testes {
         assert_eq!(ler(&mut s), json!([{ "nome": "caixa9.loja.local", "resultado": "10.4.0.4" }]));
         assert_eq!(ligar(&mut s, false)["ok"], true);
         assert_eq!(ler(&mut s), json!([]), "troca desligada: nada de resultado velho");
-    }
-
-    /// F17-A8: senha da rede da loja: nova segue a política; a que já estava gravada não é forçada
-    /// e aparece só como informação.
-    #[test]
-    fn f17_a8_senha_da_rede() {
-        let mut s = conectado();
-        let salvar = |s: &mut Servico, senha: &str| {
-            chamar(s, "sync_salvar", &json!({ "ligado": true, "senha": senha, "enderecos": "" }).to_string())
-        };
-        for curta in ["abc", "12", "   abc  "] {
-            let r = salvar(&mut s, curta);
-            assert_eq!(r["ok"], false, "{curta}: {r}");
-            assert_eq!(r["campo"], "senha");
-        }
-        // Só o tamanho conta (0.9.13): senhas simples valem.
-        for simples in ["1234", "12345678", "senha123", "caixa1234ab"] {
-            assert_eq!(salvar(&mut s, simples)["ok"], true, "{simples}");
-        }
-        // Senha antiga gravada (de antes da política): salvar só os endereços não força troca.
-        config::gravar(&s.banco.conn, "sync_senha", "ab1").unwrap();
-        let r = chamar(
-            &mut s,
-            "sync_salvar",
-            &json!({ "ligado": true, "senha": "", "enderecos": "192.168.0.12" }).to_string(),
-        );
-        assert_eq!(r["ok"], true, "não força a troca: {r}");
-        assert_eq!(r["dados"]["senhaFraca"], true);
-        let r = salvar(&mut s, "bola-de-gude-azul");
-        assert_eq!(r["ok"], true, "{r}");
-        assert_eq!(r["dados"]["senhaFraca"], false);
-        assert_eq!(chamar(&mut s, "sync_ler", "{}")["dados"]["senhaFraca"], false);
     }
 
     /// BUG-1J8B: trava transitória liberada durante o retry curto permite reabertura;

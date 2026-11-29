@@ -210,28 +210,16 @@ fn gerente_backup_e_caixas() {
     let y = ok(&mut s, "sync_ler", json!({}));
     tem(
         &y,
-        &[
-            ("ligado", "sim/nao"),
-            ("temSenha", "sim/nao"),
-            ("pares", "lista"),
-            ("pendencias", "numero"),
-            ("porta", "numero"),
-            ("p4", "objeto"),
-        ],
+        &[("ligado", "sim/nao"), ("pares", "lista"), ("pendencias", "numero"), ("porta", "numero"), ("p4", "objeto")],
     );
     // T013 (protocolo 4): o que Configurações › Caixas da loja e Juntar leem.
     tem(
         &y["p4"],
-        &[
-            ("temRaiz", "sim/nao"),
-            ("aprovado", "sim/nao"),
-            ("raiz", "sim/nao"),
-            ("convivenciaAteTexto", "texto"),
-            ("convivenciaMaximaDias", "numero"),
-            ("convitesAtivos", "numero"),
-        ],
+        &[("temRaiz", "sim/nao"), ("aprovado", "sim/nao"), ("raiz", "sim/nao"), ("convitesAtivos", "numero")],
     );
-    assert!(y["p4"]["convivenciaAte"].is_null() || y["p4"]["convivenciaAte"].is_string());
+    // T006b (D15): a senha da rede e a convivência com os caixas antigos saíram (a tela não as recebe mais).
+    assert!(y.get("temSenha").is_none() && y.get("senhaFraca").is_none(), "{y}");
+    assert!(y["p4"].get("convivenciaAte").is_none() && y["p4"].get("convivenciaMaximaDias").is_none(), "{y}");
     let a = ok(&mut s, "avisos_do_dia", json!({}));
     assert!(a.is_array());
     // Resolver conflito que não existe: erro, não sucesso.

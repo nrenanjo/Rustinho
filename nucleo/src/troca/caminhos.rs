@@ -510,7 +510,6 @@ mod testes {
     const T0: i64 = 1_800_000_000_000;
     const CABO: &str = "10.0.1.5:47810";
     const WIFI: &str = "10.0.2.5:47810";
-    const SENHA: &str = "balcao-azul-2026";
 
     fn interfaces(com_cabo: bool) -> Vec<Interface> {
         let mut v = vec![Interface::de_teste("wlan0", [10, 0, 2, 9], 24, Tipo::Wifi)];
@@ -1031,6 +1030,8 @@ mod testes {
     struct Caixa {
         caminho: PathBuf,
         banco: Banco,
+        /// A gerente da loja da Beta (T006b, D15).
+        ana: String,
         /// A porta que este caixa informa (e, depois de `servir`, a que ele
         /// abriu de verdade).
         pt: u16,
@@ -1039,14 +1040,32 @@ mod testes {
         motor: Option<Motor>,
     }
 
-    fn caixa(nome: &str) -> Caixa {
+    fn caminho_novo(nome: &str) -> PathBuf {
         let pasta = std::env::temp_dir().join(format!("rustinho-caminhos-{nome}-{}", crate::tempo::novo_id()));
         std::fs::create_dir_all(&pasta).unwrap();
-        let caminho = pasta.join("rustinho.db");
+        pasta.join("rustinho.db")
+    }
+
+    /// T006b (D15): o caixa A é a loja da Beta (a linha-raiz, um gerente e a troca ligada sem a senha da rede). Como
+    /// antes, ele não distribui as faixas de códigos (quem precisa, como o `t20`, configura); o gerente tem outro nome
+    /// que o da `faixas::para_testes::configurar` ("Ana").
+    fn loja_a() -> Caixa {
+        let caminho = caminho_novo("A");
         let banco = Banco::abrir(&caminho).unwrap();
-        config::gravar(&banco.conn, "caixa_nome", nome).unwrap();
-        sync::salvar_ajustes(&banco.conn, true, SENHA, "").unwrap();
-        Caixa { caminho, banco, pt: porta_livre(), pu: porta_livre(), servido: false, motor: None }
+        config::gravar(&banco.conn, "caixa_nome", "A").unwrap();
+        let ana = usuarios::criar(&banco.conn, &banco.dispositivo, "Gerente da loja", "1234", true).unwrap().id;
+        usuarios::definir_gerente(&banco.conn, &ana, true).unwrap();
+        crate::troca::sync::para_testes_beta::virar_loja_da_beta(&banco, &caminho, &ana, "1234").unwrap();
+        sync::salvar_ajustes(&banco.conn, true, "").unwrap();
+        Caixa { caminho, banco, ana, pt: porta_livre(), pu: porta_livre(), servido: false, motor: None }
+    }
+
+    /// T006b (D15): um caixa da loja de `a`, aprovado sem rede (os dados chegam pela troca, como antes).
+    fn caixa_da_loja(a: &Caixa, nome: &str) -> Caixa {
+        let caminho = caminho_novo(nome);
+        let banco = crate::troca::sync::apoio_beta::aprovar_sem_rede(&a.banco, &a.ana, &caminho, nome);
+        let ana = a.ana.clone();
+        Caixa { caminho, banco, ana, pt: porta_livre(), pu: porta_livre(), servido: false, motor: None }
     }
 
     impl Caixa {
@@ -1128,10 +1147,10 @@ mod testes {
     /// volta: reassume, a conexão sai do IP dele e a tela mostra "cabo".
     #[test]
     fn i01_cabo_cai_wifi_entrega_e_cabo_reassume() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 3);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let mut cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         {
@@ -1167,12 +1186,12 @@ mod testes {
     /// tentativa por outro caminho completa; os bancos ficam iguais.
     #[test]
     fn t10_resposta_cortada_em_qualquer_ponto() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 4);
         a.servir();
         // medida: quantos bytes tem a resposta inteira
         let medida = {
-            let b0 = caixa("B0");
+            let b0 = caixa_da_loja(&a, "B0");
             let e = Encaminhador::novo([127, 0, 0, 2], a.destino());
             let r = ciclo_real(&b0, T0, vec![eth_cabo(), eth_wifi()]);
             assert!(r.tentativas.is_empty(), "sem caminhos ainda");
@@ -1181,7 +1200,7 @@ mod testes {
             e.bytes_da_resposta.load(Ordering::SeqCst)
         };
         assert!(medida > 100, "medida = {medida}");
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let mut wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         wifi.fechar();
@@ -1217,10 +1236,10 @@ mod testes {
     /// de energia no meio): repetir não duplica nada e o contador avança.
     #[test]
     fn t11_lote_aplicado_sem_contador_gravado() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 3);
         a.servir();
-        let mut b = caixa("B");
+        let mut b = caixa_da_loja(&a, "B");
         let (lista, _) = sync::alteracoes_desde(&a.banco.conn, 0, 100_000).unwrap();
         let ultima = lista.iter().map(|x| x.seq).max().unwrap();
         sync::aplicar(&mut b.banco.conn, &lista).unwrap(); // aplicou; contador continua 0
@@ -1246,11 +1265,11 @@ mod testes {
     /// 2 em diante vem pelo Wi-Fi a partir do contador gravado: sem buracos, sem repetição.
     #[test]
     fn t12_troca_de_caminho_no_meio_da_puxada() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 10);
         config::gravar(&a.banco.conn, "sync_lote_teste", "4").unwrap();
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         cabo.modo(Modo::UmaSo); // atende a 1ª conexão (lote 1) e derruba as seguintes
@@ -1276,10 +1295,10 @@ mod testes {
     /// inicial; `sync_par` segue com uma linha só.
     #[test]
     fn t13_caminho_novo_de_caixa_conhecido_continua_do_contador() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 5);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let primeiro = Encaminhador::novo([127, 0, 0, 2], a.destino());
         aprender(&b.conexao(), &a.dispositivo(), "A", &primeiro.endereco(), T0).unwrap();
         ciclo_real(&b, T0, vec![eth_cabo(), eth_wifi()]);
@@ -1316,10 +1335,10 @@ mod testes {
     /// terminam iguais, sem duplicata.
     #[test]
     fn t19_duas_puxadas_ao_mesmo_tempo() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 6);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let alvo = a.destino().to_string();
         let tarefas: Vec<_> = (0..2)
             .map(|_| {
@@ -1338,10 +1357,10 @@ mod testes {
     /// refeito por outro caminho, vem a MESMA faixa — nunca duas.
     #[test]
     fn t20_pedido_de_faixa_refeito_por_outro_caminho() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         crate::faixas::para_testes::configurar(&a.banco, "A", 0);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let perde = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let bom = Encaminhador::novo([127, 0, 0, 3], a.destino());
         perde.modo(Modo::PerdeNaConexao(2)); // 1ª conexão: puxar; 2ª: o pedido de faixa (resposta perdida)
@@ -1387,10 +1406,10 @@ mod testes {
     /// quando um volta, a sincronização retoma sozinha. Nada usa a internet.
     #[test]
     fn t16_todos_os_caminhos_caidos_e_volta_sozinho() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 2);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let mut cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let mut wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         {

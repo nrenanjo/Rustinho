@@ -40,8 +40,7 @@ pub const CONFIG_DA_LOJA: &[&str] = &[
     "dre_classificacao_confirmada",
     // Identidade da loja (FALHA-01, veja `loja`).
     "loja_id",
-    // (Protocolo 4: o prazo da convivência com os caixas antigos, `p4_convivencia_p3_ate`,
-    // é deste caixa e não vai para os outros — C2-1 da R1 da 2C.)
+    // (T006b, D15: o prazo da convivência com os caixas antigos, `p4_convivencia_p3_ate`, saiu com o protocolo 3.)
 ];
 
 // ---------------------------------------------------------------------------

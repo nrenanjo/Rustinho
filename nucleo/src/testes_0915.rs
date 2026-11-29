@@ -812,25 +812,28 @@ fn caixa_retirado_nao_troca_dados() {
 }
 
 /// Regra dos cinco pontos do gerente local (verificação do que existe; nada
-/// mudou na 0.9.15): entrar numa loja que já existe ("sync_juntar") não cria
-/// usuário nem gerente neste computador e só é aceito sem usuários; a
-/// instalação independente ("configurar_inicio") faz do primeiro usuário o
-/// gerente; depois de configurado, não dá para "juntar" de novo por ali.
+/// mudou na 0.9.15): entrar numa loja que já existe não cria usuário nem
+/// gerente neste computador e só é aceito sem usuários; a instalação
+/// independente ("configurar_inicio") faz do primeiro usuário o gerente;
+/// depois de configurado, não dá para entrar numa loja por ali.
+///
+/// T006b (D15): a entrada é a do convite da Beta (gravada sem rede); a do `sync_juntar` saiu.
 #[test]
 fn juntar_a_loja_existente_nao_cria_gerente_local() {
     let mut s = crate::Servico::em_memoria().unwrap();
     let chamar = |s: &mut crate::Servico, cmd: &str, d: Value| -> Value {
         serde_json::from_str(&s.chamar(cmd, &d.to_string())).unwrap()
     };
-    let r = chamar(&mut s, "sync_juntar", json!({ "caixa": "Caixa 2", "senha": "rede-da-loja", "enderecos": "" }));
-    assert_eq!(r["ok"], true, "{r}");
+    crate::troca::sync::apoio_beta::entrada_beta_sem_rede(s.banco_para_teste(), "Caixa 2", "");
     let r = chamar(&mut s, "usuarios_entrada", json!({}));
     assert_eq!(r["dados"].as_array().map(|a| a.len()), Some(0), "nenhum usuário (nem gerente) local: {r}");
     // Sem ninguém conectado, nada do gerente responde.
     let r = chamar(&mut s, "gerente_ler", json!({}));
     assert_eq!(r["ok"], false, "{r}");
 
-    let mut s = crate::Servico::em_memoria().unwrap();
+    let db = std::env::temp_dir().join(format!("rustinho-0915-juntar-{}", crate::tempo::novo_id())).join("rustinho.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut s = crate::Servico::abrir_para_teste(&db, false).unwrap();
     let r = chamar(
         &mut s,
         "configurar_inicio",
@@ -839,8 +842,15 @@ fn juntar_a_loja_existente_nao_cria_gerente_local() {
     assert_eq!(r["ok"], true, "{r}");
     let e = chamar(&mut s, "estado", json!({}));
     assert_eq!(e["dados"]["usuario"]["gerente"], true, "instalação independente: o primeiro é gerente: {e}");
-    let r = chamar(&mut s, "sync_juntar", json!({ "caixa": "Caixa 1", "senha": "rede-da-loja", "enderecos": "" }));
-    assert_eq!(r["ok"], false, "já configurado não junta por ali: {r}");
+    let r = chamar(
+        &mut s,
+        "p4_juntar_com_convite",
+        json!({ "convite": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F", "enderecos": "127.0.0.1:9" }),
+    );
+    assert_eq!(r["ok"], false, "já configurado não entra numa loja por ali: {r}");
+    assert!(r["erro"].as_str().unwrap_or("").contains("já tem usuários"), "{r}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(db.parent().unwrap());
 }
 
 // ---------------------------------------------------------------------------

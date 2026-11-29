@@ -90,16 +90,6 @@ pub fn dentro_de(raiz: &Path, caminho: &Path) -> bool {
     limpo(caminho).starts_with(limpo(raiz))
 }
 
-/// A senha da rede como entra na chave: no portátil, misturada com um texto
-/// próprio, para nunca dar a mesma chave de um caixa instalado.
-pub fn senha_da_rede(senha: &str) -> std::borrow::Cow<'_, str> {
-    if ligado() {
-        std::borrow::Cow::Owned(format!("rustinho-portatil-teste\u{0}{senha}"))
-    } else {
-        std::borrow::Cow::Borrowed(senha)
-    }
-}
-
 /// Portas da troca de dados (TCP, UDP): as de sempre, ou as do portátil.
 pub fn portas() -> (u16, u16) {
     if ligado() {
@@ -137,7 +127,6 @@ mod testes {
         // O executável dos testes não tem a marca ao lado.
         assert!(!ligado());
         assert_eq!(portas(), (crate::sync::PORTA_TCP, crate::sync::PORTA_UDP));
-        assert_eq!(senha_da_rede("abcd"), "abcd");
         assert!(rclone_conf().is_none());
     }
 }

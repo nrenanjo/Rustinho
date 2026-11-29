@@ -83,7 +83,7 @@ fn loja_em_arquivo(pasta: &Path) -> Loja {
     );
     let parcela: String =
         s.banco_para_teste().conn.query_row("SELECT id FROM conta_receber", [], |l| l.get(0)).unwrap();
-    ok(&mut s, "sync_salvar", json!({ "ligado": true, "senha": "rede-da-loja", "enderecos": "" }));
+    ok(&mut s, "sync_salvar", json!({ "ligado": true, "enderecos": "" }));
     drop(s);
     backup::fazer(&db, false).expect("backup bom, antes do defeito");
     Loja { db, peca, cliente, parcela }
@@ -188,6 +188,25 @@ fn a3_sem_troca_de_dados_com_banco_com_defeito() {
             crate::faixas::conferir_computador(&g.conn, crate::computador::atual().as_deref()).unwrap();
             crate::faixas::registrar_caixa_novo(&g.conn, crate::computador::atual().as_deref(), Some("Caixa 2"))
                 .unwrap();
+            // T006b (D15): na Beta, a cópia troca só depois de aprovada (a identidade do computador novo). Sem isso, a
+            // parte "nem entrega" passava porque a cópia nem pedia (o pedido nem saía dela).
+            let a = Banco::abrir(&l.db).unwrap();
+            let ana: String =
+                a.conn.query_row("SELECT id FROM usuario WHERE gerente = 1 LIMIT 1", [], |x| x.get(0)).unwrap();
+            let chave = sync::identidade_deste_caixa(&gdb).unwrap().identidade.publica();
+            let disp_g = config::ler(&g.conn, "dispositivo_id").unwrap().unwrap();
+            let ap =
+                crate::troca::sync::apoio_beta::aprovacao_com_senha(&a, &ana, "12345678", chave, &disp_g, "Caixa 2");
+            for x in [&a, &g] {
+                assert!(crate::troca::protocolo4::guardado::guardar_aprovacao(&x.conn, &ap).unwrap());
+            }
+        }
+        // O controle: antes do defeito, o par troca de verdade (a cópia aprovada puxa da loja).
+        {
+            let mut ml = sync::Motor::iniciar(l.db.clone(), 0, 0);
+            let (pt_l, _) = ml.portas(Duration::from_secs(10)).expect("as portas da loja abriram");
+            sync::puxar(&gdb, &format!("127.0.0.1:{pt_l}"), 0).expect("antes do defeito, a cópia aprovada troca");
+            assert!(ml.encerrar(Duration::from_secs(20)));
         }
         estragar_lista_livre(&l.db);
         let antes = sha(&l.db);
@@ -219,8 +238,10 @@ fn a3_sem_troca_de_dados_com_banco_com_defeito() {
             // C8: a conexão chegou ao servidor (não é "Connection refused") e
             // ele encerrou sem entregar nada.
             Err(e) => assert!(
-                !e.to_string().contains("Connection refused") && !e.to_string().contains("os error 111"),
-                "o servidor do caixa com defeito tinha de estar no ar: {e}"
+                !e.to_string().contains("Connection refused")
+                    && !e.to_string().contains("os error 111")
+                    && e.to_string() != sync::TEXTO_CAIXA_SEM_APROVACAO,
+                "o servidor do caixa com defeito tinha de estar no ar (e a cópia, aprovada): {e}"
             ),
         }
         let depois_g: i64 = {

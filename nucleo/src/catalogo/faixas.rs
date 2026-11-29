@@ -2510,7 +2510,8 @@ mod testes {
         assert_eq!(sit["bloqueio"]["podeConfirmar"], false);
         // Não troca dados: a troca de dados recusa antes de abrir a rede.
         let r = crate::sync::puxar(&caminho, "127.0.0.1:9", 0);
-        assert!(matches!(r, Err(Erro::Validacao { .. })), "{r:?}");
+        // T006b: pela recusa da cópia (e não por outra, como a falta de aprovação na loja).
+        assert!(matches!(&r, Err(e) if e.to_string() == texto_do_bloqueio(BLOQUEIO_COPIA)), "{r:?}");
         // Fechou e abriu de novo: continua bloqueado (fica gravado).
         drop(b);
         let b = Banco::abrir_em(&caminho, Some("pc-b")).unwrap();

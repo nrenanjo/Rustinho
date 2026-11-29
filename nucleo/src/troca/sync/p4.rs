@@ -401,16 +401,8 @@ pub(super) fn pacote_de_anuncio(ctx: &ContextoP4, porta_tcp: u16) -> Resultado<V
     crate::troca::protocolo4::anuncio::montar(&ctx.identidade.identidade, &ctx.loja, porta_tcp, agora_ms())
 }
 
-/// T010 (A4) e C2-8 (R1 da 2C, M2): o anúncio cifrado com a senha da rede (`RST3`) só
-/// sai com a senha e com o P3 valendo neste caixa (fora da convivência, nada tirado
-/// da senha vai para a rede: R-01).
-pub(super) fn anuncio_p3_permitido(conn: &Connection, a: &Ajustes) -> bool {
-    !a.senha.is_empty() && p3_permitido(conn)
-}
-
-/// DT-P4-17 e C2-8 (M2, M7): os anúncios que este caixa manda agora — o `RST3`
-/// cifrado (só com `k`, que existe só quando [`anuncio_p3_permitido`]) e o `RSA4`
-/// assinado de quem fala o P4. (Nome para o registro técnico, pacote.)
+/// T006b (D15): os anúncios que este caixa manda agora: só o `RSA4` assinado (o `RST3`, cifrado com a senha da rede,
+/// saiu com o protocolo 3). (Nome para o registro técnico, pacote.)
 /// Só nos testes (C2R2-4): os anúncios que o motor de cada banco mandou de fato,
 /// gravados no ponto do envio (o laço do motor), na ordem.
 #[cfg(test)]
@@ -419,19 +411,8 @@ pub(super) fn anuncios_mandados() -> &'static Mutex<HashMap<PathBuf, Vec<&'stati
     M.get_or_init(Default::default)
 }
 
-pub(super) fn pacotes_de_anuncio(
-    k: Option<&Chaves>,
-    ctx: Option<&ContextoP4>,
-    a: &Ajustes,
-    porta_tcp: u16,
-) -> Vec<(&'static str, Vec<u8>)> {
+pub(super) fn pacotes_de_anuncio(ctx: Option<&ContextoP4>, porta_tcp: u16) -> Vec<(&'static str, Vec<u8>)> {
     let mut pacotes = Vec::new();
-    if let Some(k) = k {
-        let ola = anuncio(&a.dispositivo, &a.nome, porta_tcp);
-        if let Ok(p) = cifrar(k, ola.to_string().as_bytes()) {
-            pacotes.push(("RST3", p));
-        }
-    }
     if let Some(ctx) = ctx {
         if let Ok(p) = pacote_de_anuncio(ctx, porta_tcp) {
             pacotes.push(("RSA4", p));
@@ -510,45 +491,6 @@ pub(super) fn ler_anuncio(
     Some((aprovacao.dispositivo.clone(), aprovacao.nome.clone(), a.porta))
 }
 
-/// A4 (T010): a configuração com o prazo da convivência com os caixas do protocolo 3
-/// (data e hora ISO-8601 UTC; vazia = desligada, o padrão). C2-1 (R1 da 2C): é
-/// **deste caixa** (não vai para os outros): um caixa atualizado com a convivência
-/// ligada já serve de ponte para os antigos, e os dados chegam aos outros pelo P4.
-/// Assim nenhum outro caixa (nem um antigo com a senha da rede) muda o prazo daqui.
-pub const CHAVE_CONVIVENCIA: &str = "p4_convivencia_p3_ate";
-/// A4: o prazo máximo da convivência.
-pub const CONVIVENCIA_MAXIMA_DIAS: i64 = 30;
-/// Texto para a tela (dos dois lados): o caixa do protocolo 3 foi recusado.
-pub const TEXTO_P3_RECUSADO: &str = "Este caixa troca dados só com caixas atualizados (versão 0.9.19 ou mais nova). \
-     Atualize o outro caixa. Se precisar de um tempo, o gerente pode liberar os caixas antigos por alguns dias em \
-     Configurações › Caixas da loja.";
-
-/// Até quando os caixas do protocolo 3 ainda trocam dados (`None` = desligada ou
-/// vencida).
-///
-/// C2-1: lida com desconfiança — só vale um prazo no formato de `tempo::agora`
-/// (`AAAA-MM-DDTHH:MM:SS…Z`, só ASCII) que ainda não venceu e não passa de agora +
-/// [`CONVIVENCIA_MAXIMA_DIAS`] (um valor fora disso conta como desligada).
-pub fn convivencia_p3_ate(conn: &Connection) -> Resultado<Option<String>> {
-    let ate = config::ler(conn, CHAVE_CONVIVENCIA)?.unwrap_or_default();
-    let ate = ate.trim();
-    let agora = crate::tempo::agora();
-    let formato = ate.len() >= 20
-        && ate.is_ascii()
-        && ate.ends_with('Z')
-        && ate.as_bytes().iter().enumerate().take(19).all(|(i, b)| match i {
-            4 | 7 => *b == b'-',
-            10 => *b == b'T',
-            13 | 16 => *b == b':',
-            _ => b.is_ascii_digit(),
-        });
-    if !formato || ate <= agora.as_str() {
-        return Ok(None);
-    }
-    let teto = crate::tempo::somar_segundos(&agora, CONVIVENCIA_MAXIMA_DIAS * 24 * 60 * 60 + 60).unwrap_or_default();
-    Ok((ate <= teto.as_str()).then(|| ate.to_string()))
-}
-
 /// C2R4-1: o registro de caixas desta loja está no teto (um caixa aprovou caixas demais).
 /// O Início avisa enquanto for verdade.
 pub fn registro_de_caixas_cheio(conn: &Connection) -> Resultado<bool> {
@@ -563,58 +505,6 @@ pub fn registro_de_caixas_cheio(conn: &Connection) -> Resultado<bool> {
         anotar_sem_repetir(&format!("troca de dados (protocolo 4): aviso do registro cheio sem o registro: {e}"));
         false
     }))
-}
-
-/// T010: o protocolo 3 vale com este caixa? O caixa que ainda não é do P4 (sem raiz
-/// fixada) continua como antes; o caixa do P4, só durante a convivência (A4).
-pub(super) fn p3_permitido(conn: &Connection) -> bool {
-    // B-1 da revisão 18: numa loja da Beta (ou sem conseguir ler a linha-raiz), nunca o protocolo 3.
-    if !matches!(guardado::tem_linha_raiz(conn), Ok(false)) {
-        return false;
-    }
-    !tem_raiz_fixada(conn) || convivencia_p3_ate(conn).ok().flatten().is_some()
-}
-
-/// A4 (T010): o gerente liga (`dias` de 1 a 30) ou desliga (`None`) a convivência
-/// com os caixas do protocolo 3. Vale na loja inteira e vai para a auditoria.
-/// Devolve até quando ficou ligada.
-pub fn definir_convivencia_p3(conn: &Connection, dias: Option<i64>, gerente: &str) -> Resultado<Option<String>> {
-    if gerente.trim().is_empty() {
-        return Err(Erro::validacao("Só o gerente libera os caixas antigos."));
-    }
-    // B-1 da revisão 18: numa loja da Beta não há caixas antigos (todos trocam pela conexão segura).
-    if dias.is_some() && guardado::tem_linha_raiz(conn)? {
-        return Err(Erro::validacao(TEXTO_SEM_CAIXAS_ANTIGOS_NA_BETA));
-    }
-    let ate = match dias {
-        None => None,
-        Some(d) if (1..=CONVIVENCIA_MAXIMA_DIAS).contains(&d) => Some(
-            crate::tempo::somar_segundos(&crate::tempo::agora(), d * 24 * 60 * 60)
-                .ok_or_else(|| Erro::Interno("não foi possível calcular o prazo".into()))?,
-        ),
-        Some(_) => {
-            return Err(Erro::campo(
-                "dias",
-                format!("Os caixas antigos podem ser liberados por 1 a {CONVIVENCIA_MAXIMA_DIAS} dias."),
-            ))
-        }
-    };
-    config::gravar(conn, CHAVE_CONVIVENCIA, ate.as_deref().unwrap_or(""))?;
-    let disp = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
-    let detalhe = match &ate {
-        Some(a) => format!("Caixas antigos liberados até {a}"),
-        None => "Caixas antigos recusados".to_string(),
-    };
-    crate::auditoria::registrar(
-        conn,
-        &disp,
-        Some(gerente),
-        "p4_convivencia_p3",
-        "troca",
-        CHAVE_CONVIVENCIA,
-        &[detalhe],
-    )?;
-    Ok(ate)
 }
 
 /// A raiz do protocolo 4 está fixada neste caixa (pino `p4_raiz`)?
@@ -632,9 +522,6 @@ pub(super) fn troca_ativa_lida(conn: &Connection, a: &Ajustes) -> Resultado<bool
     if !a.ligado {
         return Ok(false);
     }
-    if !a.senha.is_empty() {
-        return Ok(true);
-    }
     Ok(config::ler(conn, "p4_raiz")?.is_some_and(|r| !r.trim().is_empty()) || guardado::tem_linha_raiz(conn)?)
 }
 
@@ -642,7 +529,8 @@ pub(super) fn troca_ativa_lida(conn: &Connection, a: &Ajustes) -> Resultado<bool
 /// ou, sem ela, como caixa do protocolo 4 (raiz fixada: o caixa que entrou por
 /// convite não sabe a senha da rede, e não precisa).
 pub fn troca_ativa(conn: &Connection, a: &Ajustes) -> bool {
-    a.ligado && (!a.senha.is_empty() || tem_raiz_fixada(conn))
+    // T006b (D15): sem a senha da rede, a troca só tem como falar pelo P4 (com a linha-raiz, ou a raiz de antes).
+    a.ligado && tem_raiz_fixada(conn)
 }
 
 /// Há convite ativo (não usado, com segredo, dentro da validade) nesta loja? Só
@@ -1300,10 +1188,6 @@ pub fn aprovar_este_computador(
     Ok(())
 }
 
-/// Texto para a tela (B-1 da revisão 18): na Beta não há a convivência com os caixas antigos.
-pub const TEXTO_SEM_CAIXAS_ANTIGOS_NA_BETA: &str = "Nesta loja todos os caixas trocam dados pela conexão segura: não \
-     há caixas antigos para liberar.";
-
 /// Texto para a tela: na Beta, o computador retirado volta por um convite novo.
 pub const TEXTO_READMITIR_NA_BETA: &str =
     "Este computador foi retirado da loja. Para ele voltar, gere um convite novo para ele.";
@@ -1533,12 +1417,6 @@ pub struct SituacaoP4 {
     /// C2R2-1: a chave deste caixa foi retirada da loja (para voltar: identidade nova
     /// e convite novo).
     pub retirado: bool,
-    /// Até quando os caixas antigos (protocolo 3) ainda trocam dados; `None` = recusados.
-    pub convivencia_ate: Option<String>,
-    /// A mesma data no horário daqui ("01/12/2026 15:42"); vazia quando recusados.
-    pub convivencia_ate_texto: String,
-    /// O prazo máximo da convivência (dias).
-    pub convivencia_maxima_dias: i64,
     /// Convites ativos (não usados, dentro da validade) nesta loja.
     pub convites_ativos: usize,
     /// O segredo da identidade fica no cofre do sistema; `None` = ainda não se sabe.
@@ -1553,21 +1431,7 @@ pub fn situacao(conn: &Connection) -> Resultado<SituacaoP4> {
         "0" => Some(false),
         _ => None,
     });
-    let convivencia_ate = convivencia_p3_ate(conn)?;
-    let convivencia_ate_texto = match &convivencia_ate {
-        Some(iso) => conn
-            .query_row("SELECT strftime('%d/%m/%Y %H:%M', ?1, 'localtime')", [iso], |l| l.get::<_, Option<String>>(0))?
-            .unwrap_or_else(|| iso.clone()),
-        None => String::new(),
-    };
-    let mut s = SituacaoP4 {
-        tem_raiz: tem_raiz_fixada(conn),
-        convivencia_ate,
-        convivencia_ate_texto,
-        convivencia_maxima_dias: CONVIVENCIA_MAXIMA_DIAS,
-        cofre_sistema,
-        ..SituacaoP4::default()
-    };
+    let mut s = SituacaoP4 { tem_raiz: tem_raiz_fixada(conn), cofre_sistema, ..SituacaoP4::default() };
     // C2R2-6 (R2 da 2C): um registro estranho (por exemplo, duas raízes sem pino)
     // não derruba a leitura: o estado do P4 fica sem o resto, e o motivo vai para o
     // registro técnico (o Início e Configurações continuam abrindo).

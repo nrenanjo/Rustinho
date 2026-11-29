@@ -376,23 +376,6 @@ impl Motor {
                         ctx_p4 = p4::contexto(&conn, &caminho);
                         ultimo_ctx = Instant::now();
                     }
-                    // Gravações deste laço (sal novo, par visto) respeitam a
-                    // pausa da restauração de backup, como as outras tarefas.
-                    // A chave da senha da rede só existe com a senha (protocolo 3); o caixa
-                    // que entrou por convite (T009) não a tem e só usa o anúncio assinado.
-                    let k: Option<Chaves> = if !p4::anuncio_p3_permitido(&conn, &a) {
-                        None
-                    } else {
-                        let chaves = {
-                            let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
-                            Chaves::de(&conn, &a.senha)
-                        };
-                        let Ok(k) = chaves else {
-                            cochilar(&parar, Duration::from_secs(1));
-                            continue;
-                        };
-                        Some(k)
-                    };
                     let mudou = if ultima_lista.elapsed() >= Duration::from_secs(1) {
                         ultima_lista = Instant::now();
                         interfaces = rede_local::lista_ou_nada(rede_local::listar());
@@ -407,10 +390,8 @@ impl Motor {
                         // Um anúncio por interface apropriada (um broadcast só sai por
                         // uma), mais o limitado de sempre. Se o sistema não soube
                         // listar, só o limitado. Quais anúncios: `p4::pacotes_de_anuncio`
-                        // (o `RSA4` de quem fala o P4; o `RST3` só quando o P3 vale).
-                        for (qual, pacote) in
-                            p4::pacotes_de_anuncio(k.as_ref(), ctx_p4.as_ref(), &a, porta_tcp_de(&escolhidas))
-                        {
+                        // (só o `RSA4` de quem fala o P4; T006b, D15: o `RST3` saiu com o P3).
+                        for (qual, pacote) in p4::pacotes_de_anuncio(ctx_p4.as_ref(), porta_tcp_de(&escolhidas)) {
                             #[cfg(test)]
                             p4::anuncios_mandados()
                                 .lock()
@@ -446,22 +427,6 @@ impl Motor {
                                 }
                             }
                             continue;
-                        }
-                        // R-09: sal desconhecido só passa pela conta cara
-                        // (Argon2) poucas vezes por minuto (veja `decifrar`).
-                        if let Some(Ok(claro)) = k.as_ref().map(|k| decifrar(k, &buf[..n], Some(origem.ip()))) {
-                            if let Ok(v) = serde_json::from_slice::<Value>(&claro) {
-                                if let Some((d, nome, porta)) = ler_anuncio(&v) {
-                                    let endereco = format!("{}:{porta}", origem.ip());
-                                    // Anúncio recebido vale de qualquer interface, mas o
-                                    // caminho que sai de VPN/virtual/celular só entra se
-                                    // o gerente liberou essa interface.
-                                    if aceitar_anuncio(&d, &a, interfaces.as_deref(), &endereco) {
-                                        let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
-                                        let _ = registrar_par(&conn, &d, &nome, &endereco);
-                                    }
-                                }
-                            }
                         }
                     }
                 }

@@ -24,20 +24,17 @@
 //!   alteração repetida (reenvio, backup restaurado) é reconhecida pelo id
 //!   e não vira aviso de novo.
 //! - O estoque é só soma de movimentos, então nunca há conflito nele.
-//! - Tudo que passa pela rede vai criptografado (ChaCha20-Poly1305) com uma
-//!   chave tirada da "senha da rede" da loja por Argon2id, com um "sal" de
-//!   cada caixa que vai junto na mensagem (protocolo versão 2, desde a
-//!   0.9.11). A senha precisa ser a mesma nos caixas: sem ela, nada é lido
-//!   nem aceito.
+//! - Tudo que passa pela rede vai pelo canal autenticado do protocolo 4 (TLS 1.3 com as chaves dos computadores
+//!   aprovados no registro da loja; `protocolo4::canal`). T006b (D15): a cifra pela "senha da rede" (o protocolo 3)
+//!   saiu; não há senha da rede na Beta.
 //! - Registros repetidos no log de alterações (versões velhas de um mesmo
 //!   registro) são apagados de tempos em tempos: só a mais nova importa.
 //! - A diferença de relógio entre caixas aparece como aviso na tela dos
 //!   caixas da loja (só para conferir; não decide nada).
-//! - Protocolo 3 (desde o fim da 0.9.11): mensagens começam com "RST3".
-//!   Caixa com outro protocolo é recusado antes de ler qualquer dado.
+//! - O campo `protocolo` das mensagens (`PROTOCOLO`) é a versão das regras da troca; caixa com outra versão é recusado
+//!   antes de ler qualquer dado.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
@@ -45,8 +42,6 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chacha20poly1305::aead::{Aead, KeyInit};
-use chacha20poly1305::ChaCha20Poly1305;
 use rusqlite::types::Value as SqlValor;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -84,14 +79,14 @@ pub use conflitos::*;
 use fio::*;
 pub use motor::*;
 pub use p4::{
-    aprovar_este_caixa_com_convite, aprovar_este_computador, convites_ativos, convivencia_p3_ate,
-    definir_convivencia_p3, dependentes_da_retirada, erro_da_identidade, gerar_convite, gerar_convite_beta,
-    gerar_identidade_nova, identidade_para_a_tela, juntar_com_convite, precisa_de_aprovacao, readmitir_caixa_por_chave,
-    registro_de_caixas_cheio, retirar_aprovados_por_beta, retirar_caixa_beta, retirar_caixa_por_chave,
-    retirar_identidade_do_caixa, situacao as situacao_p4, tem_raiz_fixada, troca_ativa, ChaveDoCaixa, ConviteNaTela,
-    EntradaPeloConvite, IdentidadeNaTela, SituacaoP4, CONVIVENCIA_MAXIMA_DIAS, TEXTO_CAIXA_SEM_APROVACAO,
-    TEXTO_CONVITE_DE_OUTRA_LOJA, TEXTO_CONVITE_SEM_TROCA, TEXTO_IDENTIDADE_NOVA_NA_RAIZ, TEXTO_JA_APROVADO,
-    TEXTO_RETIRADA_SEM_IDENTIDADE, TEXTO_RETIRADO_PELA_CHAVE, TEXTO_SEM_IDENTIDADE_DA_LOJA,
+    aprovar_este_caixa_com_convite, aprovar_este_computador, convites_ativos, dependentes_da_retirada,
+    erro_da_identidade, gerar_convite, gerar_convite_beta, gerar_identidade_nova, identidade_para_a_tela,
+    juntar_com_convite, precisa_de_aprovacao, readmitir_caixa_por_chave, registro_de_caixas_cheio,
+    retirar_aprovados_por_beta, retirar_caixa_beta, retirar_caixa_por_chave, retirar_identidade_do_caixa,
+    situacao as situacao_p4, tem_raiz_fixada, troca_ativa, ChaveDoCaixa, ConviteNaTela, EntradaPeloConvite,
+    IdentidadeNaTela, SituacaoP4, TEXTO_CAIXA_SEM_APROVACAO, TEXTO_CONVITE_DE_OUTRA_LOJA, TEXTO_CONVITE_SEM_TROCA,
+    TEXTO_IDENTIDADE_NOVA_NA_RAIZ, TEXTO_JA_APROVADO, TEXTO_RETIRADA_SEM_IDENTIDADE, TEXTO_RETIRADO_PELA_CHAVE,
+    TEXTO_SEM_IDENTIDADE_DA_LOJA,
 };
 pub use referencias::*;
 pub use registro::*;
@@ -100,34 +95,16 @@ pub use versoes::*;
 
 #[cfg(test)]
 pub(crate) mod apoio_beta;
+#[cfg(any(test, feature = "ancoras-de-teste"))]
+pub mod para_testes_beta;
 #[cfg(test)]
-mod testes_p4_api;
+mod testes_beta_troca;
 #[cfg(test)]
 mod testes_p4_beta;
 #[cfg(test)]
-mod testes_p4_r1;
-#[cfg(test)]
-mod testes_p4_r2;
-#[cfg(test)]
-mod testes_p4_r3;
-#[cfg(test)]
-mod testes_p4_r4;
-#[cfg(test)]
-mod testes_p4_r5;
-#[cfg(test)]
-mod testes_p4_r6;
-#[cfg(test)]
-mod testes_p4_troca;
-/// Testes da frente de segurança (R-01 e D1): o comportamento seguro desejado
-/// (`seguro_*`, ignorados até a etapa do protocolo 4 que os deixa verdes).
-/// Submódulo de `sync` para alcançar `cifrar`, `derivar`, `anuncio` e
-/// `Chaves` — o anúncio dos testes é produzido pelo próprio código.
-#[cfg(test)]
-mod testes_seguranca_caixas;
-
-#[cfg(test)]
 mod testes {
     use super::*;
+    use std::io::Read;
 
     /// RC2-1: o item "Conferência entre caixas" diz a tabela de verdade, para
     /// cada tabela que viaja (nenhuma cai no nome genérico).
@@ -191,6 +168,21 @@ mod testes {
         p.join("rustinho.db")
     }
 
+    /// T006b (D15): a loja da Beta no banco `b` (em `caminho`), com o usuário `u` (senha "1234") como a conta do
+    /// gerente e a aprovação deste computador; e a troca ligada (sem a senha da rede).
+    fn loja_beta(b: &Banco, caminho: &Path, u: &str) {
+        // Na Beta, a conta da loja é do gerente.
+        usuarios::definir_gerente(&b.conn, u, true).unwrap();
+        para_testes_beta::virar_loja_da_beta(b, caminho, u, "1234").unwrap();
+        salvar_ajustes(&b.conn, true, "").unwrap();
+    }
+
+    /// T006b (D15): o computador do banco em `caminho` aprovado, sem rede, na loja da Beta de `a` (os dados chegam pela
+    /// troca, como antes).
+    fn aprovado(a: &Banco, u: &str, caminho: &Path, nome: &str) {
+        para_testes_beta::aprovar_na_beta(a, u, "1234", caminho, nome).unwrap();
+    }
+
     /// Pedido de faixa de códigos das peças pela rede: os caixas novos puxam
     /// do distribuidor, pedem a faixa (dois ao mesmo tempo) e já dão códigos
     /// dela; as faixas são diferentes.
@@ -200,18 +192,18 @@ mod testes {
             let ca = temp("faixa-a");
             let a = Banco::abrir(&ca).unwrap();
             let u = crate::faixas::para_testes::configurar(&a, "Caixa A", 0);
-            salvar_ajustes(&a.conn, true, "senha-da-loja", "").unwrap();
+            loja_beta(&a, &ca, &u);
             let mut ma = Motor::iniciar(ca.clone(), 0, 0);
             let (pt_a, _) = ma.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
             let para_a = format!("127.0.0.1:{pt_a}");
             let mut tarefas = Vec::new();
             for (i, nome) in ["Caixa B", "Caixa C"].into_iter().enumerate() {
+                // T006b (D15): os caixas novos são aprovados na loja antes (sem rede); a faixa vem pela rede.
+                let c = temp(&format!("faixa-{i}"));
+                aprovado(&a, &u, &c, nome);
                 let (para_a, u) = (para_a.clone(), u.clone());
                 tarefas.push(thread::spawn(move || {
-                    let c = temp(&format!("faixa-{i}"));
                     let b = Banco::abrir(&c).unwrap();
-                    config::gravar(&b.conn, "caixa_nome", nome).unwrap();
-                    salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
                     puxar(&c, &para_a, 48220 + i as u16).unwrap();
                     let p = crate::faixas::para_testes::peca(&b, &u, "Peça nova");
                     (crate::faixas::para_testes::minhas(&b), crate::faixas::para_testes::codigo(&b, &p))
@@ -235,25 +227,33 @@ mod testes {
 
     /// Banco copiado de outro computador (identidade diferente da guardada):
     /// não responde a quem pede dados nem puxa de ninguém até ser registrado
-    /// como caixa novo; depois do registro, troca de novo com os outros.
+    /// como caixa novo.
+    ///
+    /// T006b (D15): na Beta, o par troca de verdade antes (o controle), e as duas recusas são pela cópia (o resto vale).
+    /// O registro troca o identificador do caixa: o computador da cópia passa a precisar da aprovação nova, pelo convite
+    /// (`testes_loja::copia_registrada_e_banco_restaurado_continuam_na_loja`).
     #[test]
     fn banco_copiado_nao_troca_dados_pela_rede_ate_ser_registrado() {
         thread::spawn(|| {
             let (ca, cb) = (temp("copia-rede-a"), temp("copia-rede-b"));
             let a = Banco::abrir(&ca).unwrap();
             let u = crate::faixas::para_testes::configurar(&a, "Caixa A", 0);
-            salvar_ajustes(&a.conn, true, "senha-da-loja", "").unwrap();
+            loja_beta(&a, &ca, &u);
             crate::faixas::para_testes::peca(&a, &u, "Filtro");
+            aprovado(&a, &u, &cb, "Caixa B");
             let b = Banco::abrir(&cb).unwrap();
-            config::gravar(&b.conn, "caixa_nome", "Caixa B").unwrap();
-            salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
+            let mut ma = Motor::iniciar(ca.clone(), 0, 0);
+            let (pt_a, _) = ma.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
+            let para_a = format!("127.0.0.1:{pt_a}");
+            // O controle: antes da cópia, o par troca.
+            puxar(&cb, &para_a, 48302).expect("antes da cópia, B puxa de A");
+            let produtos_b = |b: &Banco| -> i64 { b.conn.query_row("SELECT COUNT(*) FROM produto", [], |l| l.get(0)).unwrap() };
+            assert_eq!(produtos_b(&b), 1);
             // A vira "cópia": o banco diz que nasceu em outro computador.
             config::gravar(&a.conn, "computador_id", &crate::computador::impressao("outro-pc")).unwrap();
             crate::faixas::conferir_computador(&a.conn, crate::computador::atual().as_deref()).unwrap();
             assert!(crate::faixas::copia_detectada(&a.conn).unwrap());
-            let mut ma = Motor::iniciar(ca.clone(), 0, 0);
-            let (pt_a, _) = ma.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
-            let para_a = format!("127.0.0.1:{pt_a}");
+            crate::faixas::para_testes::peca(&a, &u, "Depois da cópia");
             // Quem pede a ela não recebe nada (C8: recusado por ela, com o
             // servidor no ar — não "Connection refused").
             let r = puxar(&cb, &para_a, 48302);
@@ -261,18 +261,17 @@ mod testes {
                 matches!(&r, Err(e) if !e.to_string().contains("Connection refused") && !e.to_string().contains("os error 111")),
                 "{r:?}"
             );
-            let produtos_b: i64 = b.conn.query_row("SELECT COUNT(*) FROM produto", [], |l| l.get(0)).unwrap();
-            assert_eq!(produtos_b, 0);
-            // Ela também não puxa de ninguém.
+            assert_eq!(produtos_b(&b), 1, "nada depois da cópia");
+            // Ela também não puxa de ninguém (a recusa da cópia, antes de tudo).
             let r = puxar(&ca, "127.0.0.1:48399", pt_a);
-            assert!(matches!(r, Err(Erro::Validacao { .. })), "{r:?}");
-            // Registrada como caixa nova, volta a trocar.
+            assert!(
+                matches!(&r, Err(e) if e.to_string() == crate::faixas::texto_do_bloqueio(crate::faixas::BLOQUEIO_COPIA)),
+                "{r:?}"
+            );
+            // Registrada como caixa nova, deixa de ser cópia.
             crate::faixas::registrar_caixa_novo(&a.conn, crate::computador::atual().as_deref(), Some("Caixa A2"))
                 .unwrap();
             assert!(!crate::faixas::copia_detectada(&a.conn).unwrap());
-            puxar(&cb, &para_a, 48302).unwrap();
-            let produtos_b: i64 = b.conn.query_row("SELECT COUNT(*) FROM produto", [], |l| l.get(0)).unwrap();
-            assert_eq!(produtos_b, 1);
             assert!(ma.encerrar(Duration::from_secs(20)));
         })
         .join()
@@ -302,10 +301,9 @@ mod testes {
             let u = usuarios::criar(&a.conn, &a.dispositivo, "Ana", "1234", true).unwrap().id;
             usuarios::definir_gerente(&a.conn, &u, true).unwrap();
             config::gravar(&a.conn, "caixa_nome", "Caixa A").unwrap();
-            salvar_ajustes(&a.conn, true, "senha-da-loja", "").unwrap();
+            loja_beta(&a, &ca, &u);
+            aprovado(&a, &u, &cb, "Caixa B");
             let b = Banco::abrir(&cb).unwrap();
-            config::gravar(&b.conn, "caixa_nome", "Caixa B").unwrap();
-            salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
             // Portas escolhidas pelo sistema (C8); depois A abre de novo na
             // mesma porta (os outros caixas a conhecem: "mesmo endereço").
             let mut ma = Motor::iniciar(ca.clone(), 0, 0);
@@ -388,10 +386,11 @@ mod testes {
                     std::fs::copy(&copia, &ca).unwrap();
                 }
                 _ => {
-                    // Computador novo no mesmo endereço: banco vazio, entra na rede.
-                    let a = Banco::abrir(&ca).unwrap();
-                    config::gravar(&a.conn, "caixa_nome", "Caixa A").unwrap();
-                    salvar_ajustes(&a.conn, true, "senha-da-loja", "").unwrap();
+                    // Computador novo no mesmo endereço: banco vazio, entra na loja. T006b (D15): com a identidade
+                    // dele (outra), aprovada na loja da Beta (aqui pelo B, sem rede).
+                    crate::troca::protocolo4::cofre::regerar_identidade_retirada(ca.parent().unwrap(), &p4::modo())
+                        .unwrap();
+                    aprovado(&b, &u, &ca, "Caixa A");
                 }
             }
             let mut a = Banco::abrir(&ca).unwrap();
@@ -524,11 +523,11 @@ mod testes {
             produtos::salvar(&b1.conn, &b1.dispositivo, &u.id, &f).unwrap();
         }
         config::gravar(&b1.conn, "sync_lote_teste", "5").unwrap();
-        salvar_ajustes(&b1.conn, true, "senha-da-loja", "").unwrap();
-        drop(b1);
+        loja_beta(&b1, &c1, &u.id);
         let c2 = temp("parar2");
+        aprovado(&b1, &u.id, &c2, "Caixa 2");
+        drop(b1);
         let b2 = Banco::abrir(&c2).unwrap();
-        salvar_ajustes(&b2.conn, true, "senha-da-loja", "").unwrap();
         let m1 = Motor::iniciar(c1.clone(), 0, 0);
         let (pt1, _) = m1.portas(Duration::from_secs(10)).expect("o motor do caixa 1 abriu as portas");
         let endereco = format!("127.0.0.1:{pt1}");
@@ -555,7 +554,7 @@ mod testes {
         let p = produtos::salvar(&b1.conn, &b1.dispositivo, &u.id, &f).unwrap();
         config::gravar(&b1.conn, "loja_nome", "Loja Modelo").unwrap();
         config::gravar(&b1.conn, "caixa_nome", "Caixa 1").unwrap();
-        salvar_ajustes(&b1.conn, true, "senha-da-loja", "").unwrap();
+        loja_beta(&b1, &c1, &u.id);
         drop(b1);
         let b1 = Banco::abrir(&c1).unwrap(); // reabrir não duplica o registro inicial
         let n1: i64 = b1.conn.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap();
@@ -564,11 +563,10 @@ mod testes {
         let n1b: i64 = b1.conn.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap();
         assert_eq!(n1, n1b);
 
-        // Caixa 2: novo, entra na rede da loja.
+        // Caixa 2: novo, entra na loja (T006b, D15: aprovado na Beta, sem rede).
         let c2 = temp("c2");
+        aprovado(&b1, &u.id, &c2, "Caixa 2");
         let b2 = Banco::abrir(&c2).unwrap();
-        config::gravar(&b2.conn, "caixa_nome", "Caixa 2").unwrap();
-        salvar_ajustes(&b2.conn, true, "senha-da-loja", "").unwrap();
 
         // Portas escolhidas pelo sistema na hora de abrir (C8): as fixas de
         // antes (47910/47920) ficam na faixa de portas de saída do sistema e
@@ -617,87 +615,17 @@ mod testes {
         assert_eq!(produtos::ficha(&b1.conn, &p).unwrap().nome, "Pastilha de freio dianteira");
         assert_eq!(produtos::ficha(&b2.conn, &p).unwrap().nome, "Pastilha de freio dianteira");
 
-        // senha errada: recusa
+        // O computador que a loja não aprovou: recusa (T006b, D15: a senha da rede saiu; a recusa pelo servidor, com uma
+        // chave estranha no canal, está em `beta_chave_nao_autorizada_e_recusada`).
         let c3 = temp("c3");
         let b3 = Banco::abrir(&c3).unwrap();
-        salvar_ajustes(&b3.conn, true, "outra-senha-qualquer", "").unwrap();
+        salvar_ajustes(&b3.conn, true, "").unwrap();
         let e = puxar(&c3, &format!("127.0.0.1:{pt1}"), 1).unwrap_err().to_string();
-        // C8: "Connection refused" quer dizer que o servidor nem estava no ar:
-        // aí o teste não provaria a recusa da senha.
-        assert!(
-            !e.contains("Connection refused") && !e.contains("os error 111"),
-            "o servidor do caixa 1 tem de estar no ar para este teste valer: {e}"
-        );
-        assert!(e.contains("Falha na rede") || e.contains("senha"), "{e}");
+        assert_eq!(e, TEXTO_CAIXA_SEM_APROVACAO);
         assert_eq!(usuarios::quantidade(&b3.conn).unwrap(), 0);
 
         // o caixa 1 conheceu o caixa 2 quando foi procurado por ele
         assert!(pares(&b1.conn).unwrap().iter().any(|x| x.nome == "Caixa 2"));
-    }
-
-    /// R-09: rajada de pacotes com sais inventados, de um endereço e de
-    /// muitos: um endereço só faz no máximo `SAIS_NOVOS_POR_ORIGEM` contas
-    /// caras por minuto e todos juntos no máximo `SAIS_NOVOS_POR_MINUTO`; o
-    /// controle não cresce sem fim; um caixa novo de verdade, de outro
-    /// endereço, ainda entra; os caixas conhecidos continuam sem gastar nada;
-    /// pacote repetido não gasta de novo depois de aceito.
-    #[test]
-    fn rajada_de_sais_inventados() {
-        use std::net::{IpAddr, Ipv4Addr};
-        let ip = |n: u32| Some(IpAddr::V4(Ipv4Addr::from(0x0A00_0000 + n)));
-        let b = Banco::em_memoria().unwrap();
-        let k1 = Chaves::de(&b.conn, "senha-da-loja").unwrap();
-        let falso = |i: u32| {
-            let mut p = MAGICA.to_vec();
-            let mut sal = [0u8; 16];
-            sal[..4].copy_from_slice(&i.to_be_bytes());
-            sal[4] = 0xAB;
-            p.extend(sal);
-            p.extend([0u8; 12]);
-            p.extend([1u8; 40]);
-            p
-        };
-        // Um caixa de verdade conversa antes da rajada (o sal dele fica guardado).
-        let sal_bom = [7u8; 16];
-        let k2 = Chaves {
-            senha: "senha-da-loja".into(),
-            sal: sal_bom,
-            propria: derivar("senha-da-loja", &sal_bom).unwrap(),
-        };
-        assert_eq!(decifrar(&k1, &cifrar(&k2, b"ola").unwrap(), ip(1)).unwrap(), b"ola");
-        // Rajada de um endereço só: só 3 contas caras.
-        let inicio = Instant::now();
-        let recusados =
-            (0..300).filter(|i| decifrar(&k1, &falso(*i), ip(66)).unwrap_err().contains("Muitos pedidos")).count();
-        assert_eq!(recusados, 300 - SAIS_NOVOS_POR_ORIGEM as usize);
-        // Um caixa novo de verdade, de outro endereço, ainda entra.
-        let sal_novo = [8u8; 16];
-        let k3 = Chaves {
-            senha: "senha-da-loja".into(),
-            sal: sal_novo,
-            propria: derivar("senha-da-loja", &sal_novo).unwrap(),
-        };
-        assert_eq!(decifrar(&k1, &cifrar(&k3, b"cheguei").unwrap(), ip(2)).unwrap(), b"cheguei");
-        // Rajada de muitos endereços inventados: o total de contas para no limite de todos.
-        let recusados = (0..2000u32)
-            .filter(|i| decifrar(&k1, &falso(10_000 + i), ip(1000 + i)).unwrap_err().contains("Muitos pedidos"))
-            .count();
-        let feitas = SAIS_NOVOS_POR_MINUTO as usize - 1 - SAIS_NOVOS_POR_ORIGEM as usize - 1;
-        assert_eq!(recusados, 2000 - feitas);
-        assert!(inicio.elapsed() < Duration::from_secs(20), "{:?}", inicio.elapsed());
-        // Os conhecidos e o próprio caixa continuam (sem gastar o limite).
-        assert_eq!(decifrar(&k1, &cifrar(&k2, b"de novo").unwrap(), ip(1)).unwrap(), b"de novo");
-        assert_eq!(decifrar(&k1, &cifrar(&k3, b"eu de novo").unwrap(), ip(2)).unwrap(), b"eu de novo");
-        assert_eq!(decifrar(&k1, &cifrar(&k1, b"eu").unwrap(), None).unwrap(), b"eu");
-        // O controle não cresce sem fim e volta depois de um minuto.
-        let mut p = Porteiro::novo();
-        for i in 0..10_000u32 {
-            p.permitir(Instant::now(), ip(i));
-        }
-        assert!(p.por_origem.len() <= ORIGENS_POR_MINUTO);
-        assert!(!p.permitir(Instant::now(), ip(99_999)));
-        assert!(p.permitir(Instant::now() + Duration::from_secs(61), ip(99_999)));
-        assert_eq!(p.por_origem.len(), 1);
     }
 
     /// Conexão TCP saindo de um endereço escolhido (127.0.0.x), para simular
@@ -761,11 +689,11 @@ mod testes {
         f.nome = "Peça do servidor".into();
         f.custo = "1".into();
         let p = produtos::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
-        salvar_ajustes(&a.conn, true, "senha-da-loja", "").unwrap();
-        drop(a);
+        loja_beta(&a, &ca, &u);
         let cb = temp("mudas-b");
+        aprovado(&a, &u, &cb, "Caixa B");
+        drop(a);
         let b = Banco::abrir(&cb).unwrap();
-        salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
         let _m = Motor::iniciar(ca.clone(), 0, 0);
         let (pt, _) = _m.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
         // Um endereço só abre 10 conexões mudas: só 2 ficam abertas.
@@ -847,9 +775,9 @@ mod testes {
         // Porta sem ninguém (erro de rede).
         let porta_fechada = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
         let c = temp("rede-lenta");
-        let b = Banco::abrir(&c).unwrap();
-        salvar_ajustes(&b.conn, true, "senha-da-loja", &format!("127.0.0.1:{porta_fechada}, 127.0.0.1:{porta_muda}"))
-            .unwrap();
+        // T006b (D15): a loja da Beta (sem o contexto do P4, a puxada nem chegaria a conectar).
+        let (b, _) = apoio_beta::loja_beta_em_arquivo(&c, "Caixa");
+        salvar_ajustes(&b.conn, true, &format!("127.0.0.1:{porta_fechada}, 127.0.0.1:{porta_muda}")).unwrap();
         drop(b);
         let mut m = Motor::iniciar(c.clone(), 0, 0);
         // A puxada roda a cada 4 s: espera ela ficar presa no caixa mudo (com prazo).
@@ -875,8 +803,8 @@ mod testes {
     #[test]
     fn encerrar_espera_as_tarefas() {
         let c = temp("encerrar");
-        let b = Banco::abrir(&c).unwrap();
-        salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
+        // T006b (D15): a loja da Beta (as portas só abrem com a linha-raiz).
+        let (b, _) = apoio_beta::loja_beta_em_arquivo(&c, "Caixa");
         drop(b);
         // Sem nenhuma conexão: encerra logo. (Portas escolhidas pelo sistema, C8.)
         let mut m = Motor::iniciar(c.clone(), 0, 0);
@@ -1318,10 +1246,10 @@ mod testes {
         f.nome = "Pastilha".into();
         f.custo = "40".into();
         produtos::salvar(&b1.conn, &b1.dispositivo, &u.id, &f).unwrap();
-        salvar_ajustes(&b1.conn, true, "senha-da-loja", "").unwrap();
+        loja_beta(&b1, &c1, &u.id);
         let c2 = temp("r5-c2");
+        aprovado(&b1, &u.id, &c2, "Caixa 2");
         let b2 = Banco::abrir(&c2).unwrap();
-        salvar_ajustes(&b2.conn, true, "senha-da-loja", "").unwrap();
         let _m1 = Motor::iniciar(c1.clone(), 0, 0);
         let (pt1, _) = _m1.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
         let completo = |b: &Banco| -> Option<String> {
@@ -1911,36 +1839,6 @@ mod testes {
     }
 
     #[test]
-    fn mensagens_do_protocolo_2() {
-        let b = Banco::em_memoria().unwrap();
-        let k1 = Chaves::de(&b.conn, "senha-da-loja").unwrap();
-        // Outro caixa: mesmo senha, outro sal.
-        let k2 = Chaves {
-            senha: "senha-da-loja".into(),
-            sal: [9u8; 16],
-            propria: derivar("senha-da-loja", &[9u8; 16]).unwrap(),
-        };
-        assert_ne!(k1.propria, k2.propria);
-        let m = cifrar(&k2, b"ola").unwrap();
-        assert_eq!(decifrar(&k1, &m, None).unwrap(), b"ola");
-        // Senha errada.
-        let k3 = Chaves {
-            senha: "outra-senha".into(),
-            sal: [9u8; 16],
-            propria: derivar("outra-senha", &[9u8; 16]).unwrap(),
-        };
-        assert!(decifrar(&k3, &m, None).unwrap_err().contains("senha"));
-        // Versão antiga (sem "RST3"), inclusive a do protocolo 2: recusada
-        // antes de ler qualquer dado.
-        assert!(decifrar(&k1, &[0u8; 80], None).unwrap_err().contains("versão"));
-        let mut antiga = cifrar(&k2, b"ola").unwrap();
-        antiga[..4].copy_from_slice(b"RST2");
-        assert!(decifrar(&k1, &antiga, None).unwrap_err().contains("versão"));
-        // O sal deste caixa fica guardado.
-        assert_eq!(Chaves::de(&b.conn, "senha-da-loja").unwrap().sal, k1.sal);
-    }
-
-    #[test]
     fn compactar_e_conflito() {
         let mut b = Banco::em_memoria().unwrap();
         let u = usuarios::criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap();
@@ -2028,38 +1926,20 @@ mod testes {
         assert_eq!(contador.load(Ordering::SeqCst), 0);
     }
 
+    /// T006b (D15): sem a senha da rede, salvar a troca só confere os endereços (antes, `senha_curta_recusada`).
     #[test]
-    fn senha_curta_recusada() {
+    fn endereco_invalido_recusado() {
         let b = Banco::em_memoria().unwrap();
-        assert!(salvar_ajustes(&b.conn, true, "123", "").is_err());
-        assert!(salvar_ajustes(&b.conn, true, "bola-de-gude", "192.168.0.300").is_err());
-        assert!(salvar_ajustes(&b.conn, true, "", "").is_err(), "vazia");
-        salvar_ajustes(&b.conn, true, "1234", "192.168.0.12").unwrap(); // só o tamanho conta (0.9.13)
-        salvar_ajustes(&b.conn, true, "bola-de-gude", "192.168.0.12, 192.168.0.13").unwrap();
+        assert!(salvar_ajustes(&b.conn, true, "192.168.0.300").is_err());
+        assert!(salvar_ajustes(&b.conn, true, "caixa_da_frente").is_err());
+        salvar_ajustes(&b.conn, true, "").unwrap();
+        salvar_ajustes(&b.conn, true, "192.168.0.12, 192.168.0.13").unwrap();
         assert_eq!(ajustes(&b.conn).unwrap().enderecos.len(), 2);
     }
 
     // ------------------------------------------------------------------
     // PEND-10: anúncio, portas e descoberta por várias origens.
     // ------------------------------------------------------------------
-
-    /// T-22 · CA-I6: o pacote de anúncio continua `{dispositivo, nome, porta}`
-    /// e o leitor aceita campos a mais (versões futuras); `PROTOCOLO` não muda.
-    #[test]
-    fn t22_pacote_de_anuncio_compativel() {
-        let novo = anuncio("d1", "Caixa 1", 47810);
-        let mut chaves: Vec<&str> = novo.as_object().unwrap().keys().map(|k| k.as_str()).collect();
-        chaves.sort();
-        assert_eq!(chaves, ["dispositivo", "nome", "porta"], "o pacote enviado é o de antes");
-        assert_eq!(ler_anuncio(&novo), Some(("d1".into(), "Caixa 1".into(), 47810)));
-        let antigo = json!({ "dispositivo": "d2", "nome": "Caixa 2", "porta": 47900 });
-        assert_eq!(ler_anuncio(&antigo), Some(("d2".into(), "Caixa 2".into(), 47900)));
-        let futuro = json!({ "dispositivo": "d3", "nome": "Caixa 3", "porta": 47810, "interfaces": ["cabo"], "x": 1 });
-        assert_eq!(ler_anuncio(&futuro), Some(("d3".into(), "Caixa 3".into(), 47810)));
-        assert_eq!(ler_anuncio(&json!({ "dispositivo": "d4" })), Some(("d4".into(), String::new(), PORTA_TCP)));
-        assert_eq!(ler_anuncio(&json!({ "nome": "sem id" })), None);
-        assert_eq!(PROTOCOLO, 3, "o protocolo não mudou");
-    }
 
     /// T-23 · CA-F2: porta ocupada deixa de ser silenciosa: o motor guarda o
     /// problema (e o registro recebe), sem pânico, e encerra normalmente.
@@ -2070,7 +1950,9 @@ mod testes {
         let (pt, pu) = (tcp.local_addr().unwrap().port(), udp.local_addr().unwrap().port());
         let c = temp("ocupada");
         let b = Banco::abrir(&c).unwrap();
-        salvar_ajustes(&b.conn, true, "balcao-azul-2026", "").unwrap();
+        // T006b (D15): com a linha-raiz (sem ela, a troca não tenta abrir as portas).
+        crate::faixas::para_testes::configurar_da_beta(&b, "Caixa", "1234");
+        salvar_ajustes(&b.conn, true, "").unwrap();
         let mut m = Motor::iniciar(c, pt, pu);
         thread::sleep(Duration::from_millis(600));
         let problemas = m.problemas();
@@ -2085,35 +1967,38 @@ mod testes {
         assert!(texto_da_porta("TCP", 47810, "x").contains("47810"));
     }
 
-    /// T-05 (rede) · CA-D2, CA-I1, CA-I5: o mesmo caixa anunciando de dois
-    /// endereços (cabo e Wi-Fi) vira um par com dois caminhos; anúncio com a
-    /// senha errada é ignorado em qualquer origem; o próprio caixa por outra
-    /// interface não vira par.
+    /// T-05 (rede) · CA-D2, CA-I1, CA-I5, na Beta (T006b): o mesmo caixa anunciando de dois endereços (cabo e Wi-Fi)
+    /// vira um par com dois caminhos (o nome e o `dispositivo` vêm da aprovação dele); o anúncio de outra loja, o de uma
+    /// chave não aprovada e o do próprio caixa (por outra interface) não viram par.
     #[test]
     fn t05_descoberta_por_varias_origens() {
+        use crate::troca::protocolo4::{anuncio, Identidade};
         let c = temp("descoberta");
-        let b = Banco::abrir(&c).unwrap();
-        salvar_ajustes(&b.conn, true, "balcao-azul-2026", "").unwrap();
+        let (b, ana) = apoio_beta::loja_beta_em_arquivo(&c, "Caixa 1");
+        let lr = crate::troca::protocolo4::guardado::raiz(&b.conn).unwrap().unwrap();
+        let outro = Identidade::gerar().unwrap();
+        apoio_beta::aprovar_de_mentira(&b, &ana, outro.publica(), "dx", "Caixa X");
+        let estranho = Identidade::gerar().unwrap();
+        let eu = p4::identidade_deste_caixa(&c).unwrap();
         let mut m = Motor::iniciar(c.clone(), 0, 0);
         let (_, pu) = m.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
-        let sal = [9u8; 16];
-        let boa = Chaves { senha: "balcao-azul-2026".into(), sal, propria: derivar("balcao-azul-2026", &sal).unwrap() };
-        let errada =
-            Chaves { senha: "outra-senha-2026".into(), sal, propria: derivar("outra-senha-2026", &sal).unwrap() };
-        let enviar_de = |ip: [u8; 4], k: &Chaves, d: &str| {
+        let enviar_de = |ip: [u8; 4], pacote: Vec<u8>| {
             let s = UdpSocket::bind((std::net::Ipv4Addr::from(ip), 0)).unwrap();
-            let pacote = cifrar(k, anuncio(d, "Caixa X", 47810).to_string().as_bytes()).unwrap();
             s.send_to(&pacote, ("127.0.0.1", pu)).unwrap();
         };
-        enviar_de([127, 0, 0, 2], &boa, "dx"); // cabo
-        enviar_de([127, 0, 0, 3], &boa, "dx"); // Wi-Fi
-        enviar_de([127, 0, 0, 4], &errada, "dy"); // outra loja
-        enviar_de([127, 0, 0, 5], &errada, "dx"); // outra loja dizendo ser o dx
-        enviar_de([127, 0, 0, 6], &boa, &b.dispositivo); // ele mesmo, por outra interface
+        let raiz = lr.resumo();
+        let de = |id: &Identidade, loja: &str| anuncio::montar_beta(id, loja, &raiz, 47810, agora_ms()).unwrap();
+        // O motor lê o contexto ao começar; espera um pouco para os anúncios encontrarem a porta pronta.
+        thread::sleep(Duration::from_millis(300));
+        enviar_de([127, 0, 0, 2], de(&outro, &lr.loja_id)); // cabo
+        enviar_de([127, 0, 0, 3], de(&outro, &lr.loja_id)); // Wi-Fi
+        enviar_de([127, 0, 0, 4], de(&outro, "outra-loja")); // outra loja
+        enviar_de([127, 0, 0, 5], de(&estranho, &lr.loja_id)); // uma chave não aprovada
+        enviar_de([127, 0, 0, 6], de(&eu.identidade, &lr.loja_id)); // ele mesmo, por outra interface
         thread::sleep(Duration::from_millis(3500));
         let pares = pares(&b.conn).unwrap();
         assert_eq!(pares.len(), 1, "{pares:?}");
-        assert_eq!(pares[0].dispositivo, "dx");
+        assert_eq!((pares[0].dispositivo.as_str(), pares[0].nome.as_str()), ("dx", "Caixa X"));
         let mut enderecos: Vec<&str> = pares[0].caminhos.iter().map(|x| x.endereco.as_str()).collect();
         enderecos.sort();
         assert_eq!(enderecos, ["127.0.0.2:47810", "127.0.0.3:47810"], "dois caminhos do mesmo caixa");
@@ -2137,55 +2022,42 @@ mod testes {
         assert!(aceitar_anuncio("outro", &liberada, None, "100.100.1.9:47810"), "sem lista: como antes");
     }
 
-    /// Passo 5.2 (regra de versão homogênea, `ARQUITETURA_ALVO_RUSTINHO.md`
-    /// §5.3.4): a 5.2 muda o que viaja (o `produto_gtin` passa a viajar; o
-    /// índice da peça e o último acesso, não). Um caixa de versão anterior não
-    /// refaz o índice nem conhece o `produto_gtin`: trocar com ele deixaria as
-    /// peças novas sem busca lá. Então os dois lados recusam, com o mesmo
-    /// aviso de versão, sem entregar nem aplicar nada; nada se perde (cada
-    /// log continua guardado e vai inteiro depois de atualizar). Em
-    /// `b3a171c` o caixa de versão anterior recebe tudo e o de agora aplica
-    /// o que vem dele.
+    /// Passo 5.2 (regra de versão homogênea), na Beta (T006b): os dois lados recusam um caixa de versão anterior (sem o
+    /// recurso das classes), com o mesmo aviso de versão, sem entregar nem aplicar nada. O caixa de versão anterior é um
+    /// computador aprovado na loja (a chave dele passa no aperto de mão), falando pelo canal autenticado.
     #[test]
     fn classes_caixa_de_versao_anterior_nao_troca_dados() {
         thread::spawn(|| {
-            let senha = "senha-da-loja";
+            use crate::troca::protocolo4::{canal, hex, Identidade};
             let ca = temp("classes-novo");
-            let a = Banco::abrir(&ca).unwrap();
-            let u = usuarios::criar(&a.conn, &a.dispositivo, "Ana", "1234", true).unwrap().id;
-            crate::loja::criar(&a.conn).unwrap();
+            let (a, u) = apoio_beta::loja_beta_em_arquivo(&ca, "Caixa 1");
             let mut f = produtos::ficha_nova(&a.conn).unwrap();
             f.nome = "Peça do caixa novo".into();
             f.precos[0].preco = "10,00".into();
             produtos::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
-            salvar_ajustes(&a.conn, true, senha, "").unwrap();
-            let mut ma = Motor::iniciar(ca.clone(), 0, 0);
-            let (pt_a, _) = ma.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
+            let velho_id = Identidade::gerar().unwrap();
+            apoio_beta::aprovar_de_mentira(&a, &u, velho_id.publica(), "dv", "Caixa antigo");
+            let lr = crate::troca::protocolo4::guardado::raiz(&a.conn).unwrap().unwrap();
+            let chave_a = p4::identidade_deste_caixa(&ca).unwrap().identidade.publica();
+            let (mut ma, pt_a) = apoio_beta::motor(&ca);
             // Os recursos que um caixa de antes da 5.2 manda (os de hoje, sem o das classes).
             let antigos: Vec<&str> = RECURSOS.iter().copied().filter(|r| *r != RECURSO_CLASSES).collect();
+            let so_a: std::collections::HashSet<_> = [chave_a].into_iter().collect();
 
-            // 1. Um caixa de versão anterior pede ao caixa novo.
-            let cb = temp("classes-antigo");
-            let b = Banco::abrir(&cb).unwrap();
-            config::gravar(&b.conn, "caixa_nome", "Caixa antigo").unwrap();
-            let kb = Chaves::de(&b.conn, senha).unwrap();
-            let (loja_b, novo_b) = crate::loja::campos(&b.conn).unwrap();
-            let mut fluxo = TcpStream::connect(("127.0.0.1", pt_a)).unwrap();
-            enviar(
-                &mut fluxo,
-                &kb,
-                &json!({ "tipo": "puxar", "protocolo": PROTOCOLO, "desde": 0, "marca": null,
-                         "dispositivo": b.dispositivo, "nome": "Caixa antigo", "porta": 1, "esquema": 24,
-                         "recursos": antigos, "loja": loja_b, "novo": novo_b }),
-            )
-            .unwrap();
-            let r = receber(&mut fluxo, &kb, TAMANHO_MAXIMO, Duration::from_secs(30), None).unwrap();
+            // 1. O caixa de versão anterior pede ao caixa novo.
+            let fluxo = TcpStream::connect(("127.0.0.1", pt_a)).unwrap();
+            let mut c = canal::conectar_autorizado(fluxo, &velho_id, &so_a, Duration::from_secs(10), None).unwrap();
+            let pedido = json!({ "tipo": "puxar", "protocolo": PROTOCOLO, "desde": 0, "marca": null,
+                                 "dispositivo": "dv", "nome": "Caixa antigo", "porta": 1, "esquema": 24,
+                                 "recursos": antigos, "loja": lr.loja_id, "novo": false, "raiz": hex(&lr.resumo()) });
+            c.enviar_json(&pedido, Duration::from_secs(10), None).unwrap();
+            let r = c.receber_json(TAMANHO_MAXIMO, Duration::from_secs(30), None).unwrap();
             let entregues = r["alteracoes"].as_array().map_or(0, |l| l.len());
             assert_eq!(entregues, 0, "o caixa novo entregou {entregues} alterações a um caixa de versão anterior");
             assert_eq!(r["recusado"].as_str(), Some(PROTOCOLO_DIFERENTE), "{r}");
 
-            // 2. O caixa novo puxa de um caixa de versão anterior (um servidor
-            // de mentira que responde como a versão anterior, com uma peça).
+            // 2. O caixa novo puxa de um caixa de versão anterior (um servidor de mentira, com a chave aprovada, que
+            // responde como a versão anterior, com uma peça).
             let velho = Banco::em_memoria().unwrap();
             let uv = usuarios::criar(&velho.conn, &velho.dispositivo, "Bia", "1234", true).unwrap().id;
             let mut f = produtos::ficha_nova(&velho.conn).unwrap();
@@ -2193,26 +2065,24 @@ mod testes {
             f.precos[0].preco = "10,00".into();
             let peca_velha = produtos::salvar(&velho.conn, &velho.dispositivo, &uv, &f).unwrap();
             let (lista, _) = alteracoes_desde(&velho.conn, 0, 10_000).unwrap();
-            let kv = Chaves::de(&velho.conn, senha).unwrap();
-            let (loja_a, _) = crate::loja::campos(&a.conn).unwrap();
-            let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
-            let pt_v = ouvinte.local_addr().unwrap().port();
-            let disp_velho = velho.dispositivo.clone();
-            let resposta = json!({ "protocolo": PROTOCOLO, "dispositivo": disp_velho, "nome": "Caixa antigo",
+            let resposta = json!({ "protocolo": PROTOCOLO, "dispositivo": "dv", "nome": "Caixa antigo",
                                    "alteracoes": lista, "temMais": false, "agoraMs": agora_ms(), "geracao": "g-velho",
                                    "seqMaxima": lista.iter().map(|x| x.seq).max().unwrap_or(0), "esquema": 24,
-                                   "recursos": ["pendencias-v1", crate::loja::RECURSO], "loja": loja_a, "novo": false });
+                                   "recursos": ["pendencias-v1", crate::loja::RECURSO], "loja": lr.loja_id,
+                                   "novo": false });
+            let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
+            let pt_v = ouvinte.local_addr().unwrap().port();
             let fim = Arc::new(AtomicBool::new(false));
             let fim_servidor = fim.clone();
-            // Responde a quantos pedidos vierem (a primeira volta pode ser a
-            // "sonda" de quem pergunta), até o teste dizer que acabou.
             let servidor = thread::spawn(move || loop {
-                let Ok((mut s, _)) = ouvinte.accept() else { return };
+                let Ok((s, _)) = ouvinte.accept() else { return };
                 if fim_servidor.load(Ordering::SeqCst) {
                     return;
                 }
-                if receber(&mut s, &kv, TAMANHO_PEDIDO, Duration::from_secs(30), None).is_ok() {
-                    let _ = enviar(&mut s, &kv, &resposta);
+                if let Ok(mut c) = canal::aceitar_autorizado(s, &velho_id, &so_a, Duration::from_secs(10), None) {
+                    if c.receber_json(TAMANHO_PEDIDO, Duration::from_secs(30), None).is_ok() {
+                        let _ = c.enviar_json(&resposta, Duration::from_secs(10), None);
+                    }
                 }
             });
             let r = puxar(&ca, &format!("127.0.0.1:{pt_v}"), 0);

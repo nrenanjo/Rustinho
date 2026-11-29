@@ -324,8 +324,6 @@ pub(crate) fn puxar_por(
         return Err(Erro::validacao(crate::faixas::texto_do_bloqueio(crate::faixas::BLOQUEIO_COPIA)));
     }
     let a = ajustes(&conn)?;
-    // A chave da senha da rede (protocolo 3) só existe com a senha (T009).
-    let k = if a.senha.is_empty() { None } else { Some(Chaves::de(&conn, &a.senha)?) };
     // DT-P4-26: o contexto do protocolo 4 deste caixa (None = ainda não fala o P4).
     let ctx = p4::contexto(&conn, caminho);
     let alvo = endereco_completo(endereco)?;
@@ -379,7 +377,7 @@ pub(crate) fn puxar_por(
             let existe: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_par)", [], |l| l.get(0))?;
             existe
         };
-        let (mut fio, conf) = abrir_fio(&conn, k.as_ref(), &alvo, saida, ctx.as_ref(), &dono, parar)?;
+        let (mut fio, conf) = abrir_fio(&conn, &alvo, saida, ctx.as_ref(), &dono, parar)?;
         confirmacao = Some(conf);
         let saiu = agora_ms();
         let (minha_loja, sou_novo) = crate::loja::campos(&conn)?;
@@ -600,7 +598,7 @@ pub(crate) fn puxar_por(
         && crate::faixas::distribuidor(&conn)?.as_deref() == Some(dispositivo.as_str())
         && crate::faixas::precisa(&conn)?
     {
-        match pedir_faixa(&mut conn, k.as_ref(), &alvo, saida, ctx.as_ref(), &dispositivo) {
+        match pedir_faixa(&mut conn, &alvo, saida, ctx.as_ref(), &dispositivo) {
             Ok(n) => total += n,
             Err(e) => crate::registro::anotar(&format!("troca de dados: pedido de faixa de códigos: {e}")),
         }
@@ -642,7 +640,6 @@ pub(super) fn resposta_de_outra_loja(minha: &str, resposta: &Value) -> bool {
 /// alterações eram novas.
 pub(super) fn pedir_faixa(
     conn: &mut Connection,
-    k: Option<&Chaves>,
     alvo: &SocketAddr,
     saida: Option<&Saida>,
     ctx: Option<&p4::ContextoP4>,
@@ -657,25 +654,12 @@ pub(super) fn pedir_faixa(
     if let Some(r) = crate::loja::resumo_da_raiz(conn)? {
         pedido["raiz"] = json!(r);
     }
-    let (mut fio, _) = abrir_fio(conn, k, alvo, saida, ctx, dono, None)?;
+    let (mut fio, _) = abrir_fio(conn, alvo, saida, ctx, dono, None)?;
     fio.enviar(&pedido)?;
     // C2-3 (R1 da 2C): a resposta do P4 leva o registro de caixas (que só cresce): o
     // limite é o das respostas, como na puxada.
     let resposta = fio.receber(TAMANHO_MAXIMO, Duration::from_secs(30), None)?;
     gravar_faixa_recebida(conn, &resposta)
-}
-
-/// O pacote de anúncio: continua `{dispositivo, nome, porta}` (o protocolo não
-/// muda); quem lê aceita campos a mais.
-pub(super) fn anuncio(dispositivo: &str, nome: &str, porta: u16) -> Value {
-    json!({ "dispositivo": dispositivo, "nome": nome, "porta": porta })
-}
-
-/// (dispositivo, nome, porta) de um anúncio; `None` se não diz quem é.
-pub(super) fn ler_anuncio(v: &Value) -> Option<(String, String, u16)> {
-    let d = v["dispositivo"].as_str().filter(|d| !d.is_empty())?;
-    let porta = v["porta"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(crate::portatil::portas().0);
-    Some((d.to_string(), v["nome"].as_str().unwrap_or("").to_string(), porta))
 }
 
 /// Um anúncio recebido vira caminho? Não o do próprio caixa (por outra de
@@ -938,8 +922,8 @@ mod testes_nomes {
     #[test]
     fn t002_salvar_aceita_nome() {
         let b = crate::banco::Banco::em_memoria().unwrap();
-        salvar_ajustes(&b.conn, false, "", "caixa2.loja.local, 192.168.0.5:47810").unwrap();
-        let e = salvar_ajustes(&b.conn, false, "", "caixa_2").unwrap_err();
+        salvar_ajustes(&b.conn, false, "caixa2.loja.local, 192.168.0.5:47810").unwrap();
+        let e = salvar_ajustes(&b.conn, false, "caixa_2").unwrap_err();
         assert_eq!(e.nome_do_campo(), Some("enderecos"));
         // R3 B7: a mensagem diz o motivo (o nome do Windows com sublinhado).
         assert!(e.to_string().contains("sublinhado"), "{e}");

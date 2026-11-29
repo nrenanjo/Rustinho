@@ -15,7 +15,6 @@ use rustinho_nucleo::{caixa, config, sync, usuarios, vendas};
 
 use crate::comum::*;
 
-const SENHA_REDE: &str = "rede-da-loja";
 const FILHO: &str = "RUSTINHO_T8_FILHO";
 const ISOLADO: &str = "RUSTINHO_T8_ISOLADO";
 
@@ -66,8 +65,24 @@ fn vez_da_troca() -> std::sync::MutexGuard<'static, ()> {
 fn caixa_novo(pasta: &Path, nome: &str) -> Banco {
     let b = Banco::abrir(&pasta.join("rustinho.db")).unwrap();
     config::gravar(&b.conn, "caixa_nome", nome).unwrap();
-    sync::salvar_ajustes(&b.conn, true, SENHA_REDE, "").unwrap();
+    sync::salvar_ajustes(&b.conn, true, "").unwrap();
     b
+}
+
+/// T006b (D15): o caixa A é a loja da Beta (a gerente Ana, a linha-raiz e a aprovação dele), com a troca ligada sem a
+/// senha da rede. Devolve o banco e a Ana.
+fn loja_a(pasta: &Path, nome: &str) -> (Banco, String) {
+    let a = caixa_novo(pasta, nome);
+    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    sync::para_testes_beta::virar_loja_da_beta(&a, &pasta.join("rustinho.db"), &ana, SENHA_ANA).unwrap();
+    (a, ana)
+}
+
+/// T006b (D15): um caixa da loja de `a`, aprovado sem rede pela Ana (os dados chegam pela troca).
+fn caixa_da_loja(a: &Banco, ana: &str, pasta: &Path, nome: &str) -> Banco {
+    sync::para_testes_beta::aprovar_na_beta(a, ana, SENHA_ANA, &pasta.join("rustinho.db"), nome).unwrap();
+    Banco::abrir(&pasta.join("rustinho.db")).unwrap()
 }
 
 fn vender(b: &mut Banco, usuario: &str, peca: &str, n: usize) {
@@ -89,16 +104,14 @@ fn vender(b: &mut Banco, usuario: &str, peca: &str, n: usize) {
 }
 
 /// Puxa como o Rustinho faz: se o outro caixa disser que está ocupado
-/// (ainda atendendo a conexão que caiu, ou esperando depois de senha errada),
-/// tenta de novo em instantes.
+/// (ainda atendendo a conexão que caiu), tenta de novo em instantes.
 fn puxar(caminho: &Path, endereco: &str, porta_local: u16) -> (String, usize) {
     let inicio = Instant::now();
     loop {
         match sync::puxar(caminho, endereco, porta_local) {
             Ok(r) => return r,
-            // Ocupado, ou conexão fechada sem resposta (o outro caixa não diz
-            // nada antes de conferir a senha): o Rustinho tenta de novo no
-            // próximo ciclo; aqui, em meio segundo.
+            // Ocupado, ou conexão fechada sem resposta: o Rustinho tenta de
+            // novo no próximo ciclo; aqui, em meio segundo.
             Err(e)
                 if (e.to_string().contains("tenta de novo") || e.to_string().contains("end of file"))
                     && inicio.elapsed() < Duration::from_secs(150) =>
@@ -150,9 +163,7 @@ fn t8_1_rede_com_queda_no_meio_e_retomada() {
     let _vez = vez_da_troca();
     let pa = pasta_nova("t8-a");
     let pb = pasta_nova("t8-b");
-    let mut a = caixa_novo(&pa, "Caixa A");
-    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
-    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    let (mut a, ana) = loja_a(&pa, "Caixa A");
     config::gravar(&a.conn, "loja_nome", "Loja Teste").unwrap();
     let peca = {
         let mut f = rustinho_nucleo::produtos::ficha_nova(&a.conn).unwrap();
@@ -175,7 +186,7 @@ fn t8_1_rede_com_queda_no_meio_e_retomada() {
     assert!(std::net::TcpStream::connect(("127.0.0.1", pt_a)).is_ok(), "A não está ouvindo");
     let endereco = format!("127.0.0.1:{pt_a}");
 
-    drop(caixa_novo(&pb, "Caixa B"));
+    drop(caixa_da_loja(&a, &ana, &pb, "Caixa B"));
     std::fs::write(pb.join("endereco.txt"), &endereco).unwrap();
     let mut filho = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "t8_sincronizacao::t8_filho_puxa", "--nocapture", "--test-threads=1"])
@@ -270,9 +281,7 @@ fn t8_3_uma_resposta_da_troca_cabe_na_espera_do_balcao() {
     let _vez = vez_da_troca();
     let pa = pasta_nova("t8-3-a");
     let pb = pasta_nova("t8-3-b");
-    let mut a = caixa_novo(&pa, "Caixa A");
-    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
-    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    let (mut a, ana) = loja_a(&pa, "Caixa A");
     config::gravar(&a.conn, "loja_nome", "Loja Teste").unwrap();
     let peca = {
         let mut f = rustinho_nucleo::produtos::ficha_nova(&a.conn).unwrap();
@@ -289,7 +298,7 @@ fn t8_3_uma_resposta_da_troca_cabe_na_espera_do_balcao() {
     assert!(em_a > 400, "a loja de teste tem de ter mais alterações que uma resposta ({em_a})");
     let mut motor_a = sync::Motor::iniciar(pa.join("rustinho.db"), 0, 0);
     let (pt_a, _) = motor_a.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
-    let b = caixa_novo(&pb, "Caixa B");
+    let b = caixa_da_loja(&a, &ana, &pb, "Caixa B");
     // B puxa uma resposta só (o que chega numa transação).
     config::gravar(&b.conn, "sync_lotes_teste", "1").unwrap();
     drop(b);
@@ -323,9 +332,7 @@ fn t8_4_uma_resposta_nao_corta_uma_venda() {
     let _vez = vez_da_troca();
     let pa = pasta_nova("t8-4-a");
     let pb = pasta_nova("t8-4-b");
-    let mut a = caixa_novo(&pa, "Caixa A");
-    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
-    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    let (mut a, ana) = loja_a(&pa, "Caixa A");
     config::gravar(&a.conn, "loja_nome", "Loja Teste").unwrap();
     let peca = {
         let mut f = rustinho_nucleo::produtos::ficha_nova(&a.conn).unwrap();
@@ -370,7 +377,7 @@ fn t8_4_uma_resposta_nao_corta_uma_venda() {
     config::gravar(&a.conn, "sync_lote_teste", &limite.to_string()).unwrap();
     let mut motor_a = sync::Motor::iniciar(pa.join("rustinho.db"), 0, 0);
     let (pt_a, _) = motor_a.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
-    let b = caixa_novo(&pb, "Caixa B");
+    let b = caixa_da_loja(&a, &ana, &pb, "Caixa B");
     // B puxa uma resposta só.
     config::gravar(&b.conn, "sync_lotes_teste", "1").unwrap();
     drop(b);
@@ -428,9 +435,7 @@ fn t8_5_resumo_por_tabela_acusa_linha_mexida_a_mao() {
     let _vez = vez_da_troca();
     let pa = pasta_nova("t8-5-a");
     let pb = pasta_nova("t8-5-b");
-    let mut a = caixa_novo(&pa, "Caixa A");
-    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
-    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    let (mut a, ana) = loja_a(&pa, "Caixa A");
     config::gravar(&a.conn, "loja_nome", "Loja Teste").unwrap();
     let peca = {
         let mut f = rustinho_nucleo::produtos::ficha_nova(&a.conn).unwrap();
@@ -446,7 +451,7 @@ fn t8_5_resumo_por_tabela_acusa_linha_mexida_a_mao() {
     // O banco de B nasce num segundo depois do de A (o Caixa geral de cada um
     // fica com a sua hora, como em dois computadores de verdade).
     std::thread::sleep(Duration::from_millis(1100));
-    drop(caixa_novo(&pb, "Caixa B"));
+    drop(caixa_da_loja(&a, &ana, &pb, "Caixa B"));
     // Só nos testes: comparar a cada troca (o programa compara de tempos em tempos).
     for c in [&pa, &pb] {
         let x = Banco::abrir(&c.join("rustinho.db")).unwrap();
@@ -524,9 +529,7 @@ fn resumo_com_o_mesmo_gtin_nos_dois(
     let _vez = vez_da_troca();
     let pa = pasta_nova("t8-6-a");
     let pb = pasta_nova("t8-6-b");
-    let a = caixa_novo(&pa, "Caixa A");
-    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
-    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    let (a, ana) = loja_a(&pa, "Caixa A");
     config::gravar(&a.conn, "loja_nome", "Loja Teste").unwrap();
     let peca = {
         let mut f = rustinho_nucleo::produtos::ficha_nova(&a.conn).unwrap();
@@ -537,7 +540,7 @@ fn resumo_com_o_mesmo_gtin_nos_dois(
         rustinho_nucleo::produtos::salvar(&a.conn, &a.dispositivo, &ana, &f).unwrap()
     };
     std::thread::sleep(Duration::from_millis(1100));
-    drop(caixa_novo(&pb, "Caixa B"));
+    drop(caixa_da_loja(&a, &ana, &pb, "Caixa B"));
     for c in [&pa, &pb] {
         let x = Banco::abrir(&c.join("rustinho.db")).unwrap();
         config::gravar(&x.conn, "sync_resumo_teste", "sempre").unwrap();
@@ -664,36 +667,30 @@ fn t8_6c_resumo_acusa_gtin_mexido_a_mao() {
     }
 }
 
-/// T8.2 — Senha da rede errada: nada passa; com a certa, passa.
+/// T8.2 — O computador que a loja não aprovou: nada passa; aprovado, passa. T006b (D15): a senha da rede saiu; na
+/// Beta, o que barra é a falta da aprovação (a chave fora do registro da loja). A recusa pelo servidor, com uma chave
+/// estranha no canal, está em `beta_chave_nao_autorizada_e_recusada` (nos testes da biblioteca).
 #[test]
-fn t8_2_senha_da_rede_errada_nao_troca() {
+fn t8_2_computador_nao_aprovado_nao_troca() {
     if std::env::var_os(FILHO).is_some() {
         return;
     }
-    if rodar_isolado("t8_sincronizacao::t8_2_senha_da_rede_errada_nao_troca") {
+    if rodar_isolado("t8_sincronizacao::t8_2_computador_nao_aprovado_nao_troca") {
         return;
     }
     let _vez = vez_da_troca();
     let pa = pasta_nova("t8-2a");
     let pb = pasta_nova("t8-2b");
-    let a = caixa_novo(&pa, "Caixa A");
-    let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", SENHA_ANA, true).unwrap().id;
-    usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+    let (a, ana) = loja_a(&pa, "Caixa A");
     let mut motor = sync::Motor::iniciar(pa.join("rustinho.db"), 0, 0);
     let (pt_a, _) = motor.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
-    let b = Banco::abrir(&pb.join("rustinho.db")).unwrap();
-    config::gravar(&b.conn, "caixa_nome", "Caixa B").unwrap();
-    sync::salvar_ajustes(&b.conn, true, "outra-senha", "").unwrap();
+    let b = caixa_novo(&pb, "Caixa B");
     let r = sync::puxar(&pb.join("rustinho.db"), &format!("127.0.0.1:{pt_a}"), 48686);
-    // C8: recusado pela senha, com A no ar (não "Connection refused").
-    assert!(
-        matches!(&r, Err(e) if !e.to_string().contains("Connection refused") && !e.to_string().contains("os error 111")),
-        "{r:?}"
-    );
-    assert_eq!(contar(&b, "SELECT COUNT(*) FROM usuario"), 0, "nada passou com a senha errada");
-    sync::salvar_ajustes(&b.conn, true, SENHA_REDE, "").unwrap();
+    assert_eq!(r.err().map(|e| e.to_string()).as_deref(), Some(sync::TEXTO_CAIXA_SEM_APROVACAO));
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM usuario"), 0, "nada passou sem a aprovação");
+    drop(caixa_da_loja(&a, &ana, &pb, "Caixa B"));
     puxar(&pb.join("rustinho.db"), &format!("127.0.0.1:{pt_a}"), 48686);
-    assert_eq!(contar(&b, "SELECT COUNT(*) FROM usuario"), 1);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM usuario"), 1, "aprovado, passa");
     assert!(motor.encerrar(Duration::from_secs(20)));
     drop((a, b));
     let _ = std::fs::remove_dir_all(&pa);

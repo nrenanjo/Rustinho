@@ -1355,25 +1355,6 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
             .into();
         avisos.push(a);
     }
-    // T010 (A4): enquanto os caixas antigos (protocolo 3) estiverem liberados, o
-    // Início lembra todo dia até quando, para atualizá-los antes do prazo.
-    if let Some(ate) = crate::sync::convivencia_p3_ate(conn)? {
-        let data = crate::fiscal::data_br(&ate);
-        let mut a = Aviso::simples(
-            "p4.convivencia",
-            &hoje,
-            "Caixas antigos liberados".to_string(),
-            format!("Até {data}"),
-            String::new(),
-            "configuracoes",
-        );
-        a.categoria = ATENCAO.into();
-        a.descricao = format!(
-            "Os caixas com versão antiga do Rustinho ainda trocam dados com este caixa até {data} (ele serve de \
-             ponte para os outros). Atualize esses caixas antes disso: depois, só os caixas atualizados trocam dados."
-        );
-        avisos.push(a);
-    }
     // T013 (DT-P4-41, DT-P4-10): este caixa da loja ainda não foi aprovado no
     // protocolo 4 e já há caixas atualizados na rede: sem a aprovação (uma vez,
     // pelo convite do gerente), ele não troca dados com eles.
