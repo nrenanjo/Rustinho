@@ -197,6 +197,10 @@ pub fn definir_gerente(conn: &Connection, id: &str, gerente: bool) -> Resultado<
 /// Senha de algum gerente ativo (o "aperto": o gerente digita a senha na
 /// hora, sem trocar de usuário). Devolve o gerente que confere.
 pub fn conferir_gerente(conn: &Connection, senha: &str) -> Resultado<Option<Usuario>> {
+    conferir_gerente_com_hash(conn, senha)?.map(|(id, _)| buscar(conn, &id)).transpose()
+}
+
+pub(crate) fn conferir_gerente_com_hash(conn: &Connection, senha: &str) -> Resultado<Option<(String, String)>> {
     if senha.chars().count() > crate::senhas::MAXIMO {
         return Ok(None);
     }
@@ -205,7 +209,7 @@ pub fn conferir_gerente(conn: &Connection, senha: &str) -> Resultado<Option<Usua
     for (id, hash) in gerentes {
         if let Ok(analisado) = PasswordHash::new(&hash) {
             if argon2().verify_password(senha.as_bytes(), &analisado).is_ok() {
-                return Ok(Some(buscar(conn, &id)?));
+                return Ok(Some((id, hash)));
             }
         }
     }

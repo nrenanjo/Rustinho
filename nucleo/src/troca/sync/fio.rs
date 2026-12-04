@@ -54,15 +54,16 @@ pub(super) fn abrir_fio<'a>(
             p4::anotar_recusa_de_identidade(dono, &canal.chave_do_par());
             return Err(Erro::validacao(p4::TEXTO_CAIXA_NAO_CONFERE));
         }
-        return Ok((Box::new(p4::FioP4::do_cliente(canal)), conf));
+        return Ok((Box::new(p4::FioP4::novo(canal)), conf));
     }
     let minha = config::ler(conn, "p4_chave_publica")?.and_then(|h| crate::troca::protocolo4::de_hex::<32>(h.trim()));
+    // T006b (P4): sem a linha-raiz, este computador ainda não é de loja nenhuma (não foi aprovado).
     let autorizado = match crate::troca::protocolo4::guardado::raiz(conn)? {
         Some(lr) => {
             let (_, reg) = crate::troca::protocolo4::guardado::registro(conn, &lr)?;
             minha.is_some_and(|k| reg.autorizada(&k))
         }
-        None => p4::tem_chave_no_registro(conn, dono),
+        None => false,
     };
     Err(Erro::validacao(if autorizado { p4::TEXTO_P4_INDISPONIVEL } else { p4::TEXTO_CAIXA_SEM_APROVACAO }))
 }

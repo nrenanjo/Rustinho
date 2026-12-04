@@ -206,6 +206,7 @@ fn descrever(acao: &str) -> &'static str {
         "conflito.manter_todos" => "deixou as diferenças entre caixas como estão",
         "dre.classificacao" => "classificou as categorias do resultado",
         "dre.meta" => "mudou uma meta do resultado",
+        "gerente.aperto" => "confirmou a senha do gerente",
         "gerente.liberar" => "digitou a senha do gerente",
         "gerente.senha_errada" => "errou a senha do gerente",
         "gerente.salvar" => "mudou quem é gerente ou o que só o gerente pode",

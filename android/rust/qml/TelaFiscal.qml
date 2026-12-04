@@ -52,16 +52,18 @@ FocusScope {
     }
 
     function ligarFiscal() {
-        const r = Api.chamar("fiscal_ligar", { senha: senhaLiga.texto })
+        const dados = { senha: senhaLiga.texto }
         senhaLiga.texto = ""
-        if (!r.ok) {
-            senhaLiga.erro = r.erro
-            senhaLiga.focar()
-            return
-        }
-        liga = r.dados.estado
-        painelLiga.close()
-        janela.avisar("Fiscal ligado neste computador por " + r.dados.nome + ".", "ok")
+        Api.chamarAperto(painelLiga, "fiscal_ligar", dados, r => {
+            if (!r.ok) {
+                senhaLiga.erro = r.erro
+                senhaLiga.focar()
+                return
+            }
+            liga = r.dados.estado
+            painelLiga.close()
+            janela.avisar("Fiscal ligado neste computador por " + r.dados.nome + ".", "ok")
+        })
     }
 
     function carregar() {
@@ -346,6 +348,7 @@ FocusScope {
                         } else {
                             senhaLiga.texto = ""
                             senhaLiga.erro = ""
+                            painelLiga.cancelarAperto()
                             painelLiga.open()
                             senhaLiga.focar()
                         }

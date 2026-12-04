@@ -27,6 +27,18 @@ pub fn virar_loja_da_beta(a: &Banco, caminho_a: &Path, gerente: &str, senha: &st
     Ok(())
 }
 
+/// 010 (T019): a loja que os testes montam para os roteiros de tela (o programa a abre): o cadeado da senha da conta
+/// do `usuario` que a `senha` abre é fechado de novo, com a mesma `senha`, pelos parâmetros do programa (um evento `cadeados` novo).
+/// Sem isso, a derivação leve dos testes deixa o cadeado sem abrir no programa, e o aperto e o login recusam a senha
+/// certa. **Depois disto, os testes já não abrem esse cadeado:** chamar no fim da montagem.
+pub fn cadeado_para_o_programa(conn: &rusqlite::Connection, usuario: &str, senha: &str) -> Resultado<()> {
+    let ac = acao::abrir(conn, senha, Quem::SoDoUsuario(usuario))?;
+    let tx = conn.unchecked_transaction()?;
+    acao::trocar_senha_para_o_programa(&tx, &ac, senha)?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// O computador do banco em `caminho_b` passa a ser da loja da Beta do banco `a`, sem rede: o gerente `gerente` (com a
 /// `senha` dele) aprova a identidade dele, e ele recebe o registro da entrada, o `nome` e a troca ligada. Os dados
 /// chegam depois pela troca, como sempre.

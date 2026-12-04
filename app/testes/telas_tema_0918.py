@@ -552,7 +552,9 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             amostra(res, "A3 Config.: faixa das subpílulas", foto, x, y + 13, cores["faixaSubpilulas"])
             x, y = onde(r, "Caixas da loja")
             amostra(res, "A3 Config.: painel", foto, x, y - 16, cores["pergaminho"])
-            x, y = onde(r, "Senha da rede da loja")
+            # A "Senha da rede da loja" saiu na Beta (010, T006b, fim do protocolo 3): o campo da amostra passa a ser o dos
+            # endereços, o primeiro campo de texto da mesma seção.
+            x, y = onde(r, "Endereço dos outros caixas")
             amostra(res, "A3 Config.: campo", foto, x + 200, y + 32, cores["papel"])
             x, y = onde(r, "Salvar sincronização")
             amostra(res, "A3 Config.: botão Salvar (secundário)", foto, x, y + 14, cores["botao"])

@@ -55,8 +55,10 @@ use Classe::{Derivada, Local, Viaja};
 /// primeiro, na ordem em que a troca as percorre.
 #[rustfmt::skip]
 pub const TABELAS: &[Tabela] = &[
-    t("config", Viaja, &["backup", "banco", "config", "faixas", "loja", "sync"]),
-    t("usuario", Viaja, &["backup", "sync", "usuarios"]),
+    // 010 (T009): o `protocolo4` apaga da `config` o número de desconhecidos de um caixa retirado.
+    t("config", Viaja, &["backup", "banco", "config", "faixas", "loja", "protocolo4", "sync"]),
+    // 010 (fase B): o `backup` não grava mais a `usuario` (o acesso das cópias saiu da linha do usuário).
+    t("usuario", Viaja, &["sync", "usuarios"]),
     t("tabela_preco", Viaja, &["config"]),
     t("regra_st", Viaja, &["fiscal"]),
     t("unidade", Viaja, &["unidades"]),
@@ -114,8 +116,10 @@ pub const TABELAS: &[Tabela] = &[
     t("alteracao", Local, &["loja", "sync"]),
     // Registro assinado de caixas do protocolo 4 (etapa 2). Fica fora da
     // troca do protocolo 3: a replicação é das etapas 4 e 7 (5.5, DP-44).
-    t("caixa_aprovado", Local, &["protocolo4"]),
-    t("caixa_retirado", Local, &["protocolo4"]),
+    // T006b (P4): o registro da cadeia de antes (a raiz-caixa) saiu; as tabelas ficam na estrutura, sem escritor
+    // (`SEM_USO_DESDE_A_BETA`, nos testes). A desistência de entrar numa loja ainda as limpa (um banco de antes).
+    t("caixa_aprovado", Local, &[]),
+    t("caixa_retirado", Local, &[]),
     // 0.9.19 Beta (010, a 0035): a linha-raiz, os eventos das contas de gerente e o registro plano de caixas; viajam
     // pelo canal do protocolo 4, e não pela troca comum. Ainda sem escritor: o `protocolo4` entra como escritor nas
     // tarefas que gravam nelas (T003 a T006 da 010).
@@ -124,6 +128,9 @@ pub const TABELAS: &[Tabela] = &[
     t("caixa_aprovacao", Local, &["protocolo4"]),
     t("caixa_retirada", Local, &["protocolo4"]),
     t("caixa_retirada_chave", Local, &["protocolo4"]),
+    // 0.9.19 Beta (010, fase A, T020, a 0036): o item `livres` escolhido (as ações livres do gerente), assinado pela
+    // loja e pela conta; viaja pelo canal do protocolo 4.
+    t("loja_livres", Local, &["protocolo4"]),
     t("entrada_falha", Local, &["usuarios"]),
     t("menu_uso", Local, &["menu"]),
     // 0.9.19, etapa 3 (pacote E): as notas fiscais emitidas por este computador (a estação fiscal, DF-4) e o
@@ -429,13 +436,17 @@ mod testes {
     /// (T010).
     const AINDA_SEM_ESCRITOR: &[&str] = &[];
 
+    /// T006b (P4): as tabelas do registro da cadeia de antes (a raiz-caixa), que ficaram na estrutura sem escritor
+    /// (nenhuma migração nova na Beta). Ninguém volta a gravar nelas (o teste das dependências segura).
+    const SEM_USO_DESDE_A_BETA: &[&str] = &["caixa_aprovado", "caixa_retirado"];
+
     #[test]
     fn cada_tabela_uma_vez_escritores_em_ordem_e_visao_sem_escritor() {
         let mut vistas = BTreeSet::new();
         for t in TABELAS.iter().chain(TEMPORARIAS) {
             assert!(vistas.insert(t.nome), "{} aparece duas vezes", t.nome);
             assert!(t.escritores.windows(2).all(|w| w[0] < w[1]), "{}: escritores fora de ordem", t.nome);
-            let sem_escritor_ainda = AINDA_SEM_ESCRITOR.contains(&t.nome);
+            let sem_escritor_ainda = AINDA_SEM_ESCRITOR.contains(&t.nome) || SEM_USO_DESDE_A_BETA.contains(&t.nome);
             assert!(!sem_escritor_ainda || t.classe == Local, "{}: só uma tabela local fica sem escritor", t.nome);
             assert_eq!(
                 t.classe == Derivada || sem_escritor_ainda,
@@ -444,7 +455,7 @@ mod testes {
                 t.nome
             );
         }
-        for nome in AINDA_SEM_ESCRITOR {
+        for nome in AINDA_SEM_ESCRITOR.iter().chain(SEM_USO_DESDE_A_BETA) {
             assert!(TABELAS.iter().any(|t| t.nome == *nome), "{nome} não é tabela do esquema: tire-a da lista");
         }
     }

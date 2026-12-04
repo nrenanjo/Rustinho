@@ -295,10 +295,46 @@ pub fn fechar(
     loja_id: &str,
     chave_nova: &Chave,
 ) -> Resultado<Cadeado> {
+    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_EM_USO)
+}
+
+/// 010 (T019): o [`fechar`] com os parâmetros do programa, mesmo nos testes. Só para a loja que os testes montam e o
+/// programa abre (os roteiros de tela): com a derivação leve dos testes, o cadeado não abriria no programa.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
+pub fn fechar_para_o_programa(
+    pacote: &Pacote,
+    texto: &str,
+    finalidade: Finalidade,
+    loja_id: &str,
+    chave_nova: &Chave,
+) -> Resultado<Cadeado> {
+    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_DO_CADEADO)
+}
+
+/// 010 (T019): o [`abrir`] com os parâmetros do programa, mesmo nos testes (o teste do [`fechar_para_o_programa`]).
+#[cfg(any(test, feature = "ancoras-de-teste"))]
+pub fn abrir_no_programa(
+    cadeado: &Cadeado,
+    texto: &str,
+    finalidade: Finalidade,
+    raiz: &LinhaRaiz,
+    chave_nova: &Chave,
+) -> Resultado<Pacote> {
+    abrir_com(cadeado, texto, finalidade, raiz, chave_nova, PARAMETROS_DO_CADEADO)
+}
+
+fn fechar_com(
+    pacote: &Pacote,
+    texto: &str,
+    finalidade: Finalidade,
+    loja_id: &str,
+    chave_nova: &Chave,
+    parametros: ParametrosArgon,
+) -> Resultado<Cadeado> {
     let sal = aleatorio::<TAMANHO_SAL>()?;
     let nonce = aleatorio::<TAMANHO_NONCE>()?;
     let mut segredo = segredo_de(texto, finalidade);
-    let chave = derivar_com(&segredo, &sal, PARAMETROS_EM_USO);
+    let chave = derivar_com(&segredo, &sal, parametros);
     apagar(&mut segredo);
     let mut chave = chave?;
     let aad = dado_associado(VERSAO_CADEADO, loja_id, chave_nova, finalidade);
@@ -332,6 +368,17 @@ pub fn abrir(
     raiz: &LinhaRaiz,
     chave_nova: &Chave,
 ) -> Resultado<Pacote> {
+    abrir_com(cadeado, texto, finalidade, raiz, chave_nova, PARAMETROS_EM_USO)
+}
+
+fn abrir_com(
+    cadeado: &Cadeado,
+    texto: &str,
+    finalidade: Finalidade,
+    raiz: &LinhaRaiz,
+    chave_nova: &Chave,
+    parametros: ParametrosArgon,
+) -> Resultado<Pacote> {
     let c = &cadeado.0;
     if c[0] != VERSAO_CADEADO {
         return Err(Erro::validacao(TEXTO_NAO_ABRE));
@@ -341,7 +388,7 @@ pub fn abrir(
     nonce.copy_from_slice(&c[1 + TAMANHO_SAL..1 + TAMANHO_SAL + TAMANHO_NONCE]);
     let cifrado = &c[1 + TAMANHO_SAL + TAMANHO_NONCE..];
     let mut segredo = segredo_de(texto, finalidade);
-    let chave = derivar_com(&segredo, sal, PARAMETROS_EM_USO);
+    let chave = derivar_com(&segredo, sal, parametros);
     apagar(&mut segredo);
     let mut chave = chave?;
     let aad = dado_associado(VERSAO_CADEADO, &raiz.loja_id, chave_nova, finalidade);

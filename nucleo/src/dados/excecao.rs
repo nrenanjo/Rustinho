@@ -1,6 +1,7 @@
 //! 0.9.19 Beta, fase B (010; T005 F11 e B6 da revisão intermediária, T006a): a marca da exceção do registro da loja.
 //!
-//! Os gatilhos das 5 tabelas da 0035 barram `UPDATE` e `DELETE` fora da exceção ([`com_excecao`]). A marca é **da
+//! Os gatilhos das 5 tabelas da 0035 e da `loja_livres` da 0036 (6 tabelas) barram `UPDATE` e `DELETE` fora da exceção
+//! ([`com_excecao`]). A marca é **da
 //! conexão**: o número dela (`rustinho_conexao()`) fica guardado nesta linha de execução enquanto `f` roda, e a função
 //! SQL `rustinho_excecao_do_registro()` (registrada pelo `banco`) só a vê ligada naquela conexão.
 //!
@@ -27,8 +28,9 @@ pub(crate) fn excecao_ligada() -> bool {
 }
 
 /// Roda `f` com a marca da exceção ligada **para a conexão `conn`** (pelo número dela, `rustinho_conexao()`): só nela,
-/// e só dentro de `f`, um `UPDATE` ou `DELETE` nas 5 tabelas da 0035 passa (a saída da retirada que deixou de ser
-/// canônica, a da aprovação com a mesma identidade e resumo maior, a limpeza da desistência e da restauração). Outra
+/// e só dentro de `f`, um `UPDATE` ou `DELETE` nas 6 tabelas passa: a saída da retirada que deixou de ser canônica, a
+/// da aprovação com a mesma identidade e resumo maior, a da saída de conta fora das 3 menores (T016), a do item
+/// `livres` que não é o escolhido (T020), e a limpeza da desistência e da restauração. Outra
 /// conexão, mesmo na mesma linha de execução, continua barrada. A marca volta ao valor de antes ao sair, mesmo num erro
 /// ou num pânico. Uma conexão sem as funções do programa falha aqui.
 pub(crate) fn com_excecao<T>(conn: &Connection, f: impl FnOnce() -> Resultado<T>) -> Resultado<T> {

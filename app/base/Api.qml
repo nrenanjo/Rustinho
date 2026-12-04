@@ -19,13 +19,26 @@ QtObject {
 
     // Pedidos demorados em andamento: número → { comando, depois }.
     property var _pendentes: ({})
+    property var _apertos: ({})
+    property var painelDoAperto: null
+    function atualizarEspera() {
+        const restantes = Object.keys(_pendentes)
+        if (restantes.length)
+            esperaComecou(_pendentes[restantes[restantes.length - 1]].texto)
+        else if (painelDoAperto)
+            esperaComecou("Conferindo a senha… pode levar alguns segundos.")
+        else
+            esperaTerminou()
+    }
     function temOperacaoEmCurso() {
-        return Object.keys(_pendentes).length > 0
+        return Object.keys(_pendentes).length > 0 || Object.keys(_apertos).length > 0
     }
     function comandoAtivo() {
         const chaves = Object.keys(_pendentes)
-        if (chaves.length === 0)
-            return ""
+        if (chaves.length === 0) {
+            const a = Object.keys(_apertos)
+            return a.length ? _apertos[a[a.length - 1]].comando : ""
+        }
         const u = _pendentes[chaves[chaves.length - 1]]
         return u && u.comando ? String(u.comando) : ""
     }
@@ -35,9 +48,25 @@ QtObject {
     property Connections _respostas: Connections {
         target: Sistema
         function onTerminou(pedido, resposta) {
+            const a = _apertos[pedido]
+            if (a) {
+                delete _apertos[pedido]
+                painelDoAperto = null
+                atualizarEspera()
+                if (!a.painel || a.painel.pedidoAperto !== pedido || !a.painel.opened)
+                    return
+                const respostaDoAperto = interpretar(a.comando, resposta)
+                if (a.painel && a.painel.pedidoAperto === pedido && a.painel.opened) {
+                    a.painel.pedidoAperto = 0
+                    a.depois(respostaDoAperto)
+                }
+                return
+            }
             const p = _pendentes[pedido]
+            if (!p)
+                return
             delete _pendentes[pedido]
-            esperaTerminou()
+            atualizarEspera()
             // Como antes: só interpreta quando há quem use a resposta (o gravarDemorado sempre usava).
             if (!p || (!p.depois && !p.comChave))
                 return
@@ -87,8 +116,35 @@ QtObject {
                 depois({ ok: false, erro: "Aguarde: o Rustinho ainda está terminando a operação anterior.", campo: "ocupado" })
             return
         }
-        _pendentes[n] = { comando: comando, depois: depois, comChave: !!(dados && dados.chaveOperacao) }
+        _pendentes[n] = { comando: comando, depois: depois, texto: texto || "Espere um pouco…", comChave: !!(dados && dados.chaveOperacao) }
         esperaComecou(texto || "Espere um pouco…")
+    }
+
+    // A comparação pertence à abertura deste painel. O resultado já cancelado não chega à tela.
+    function chamarAperto(painel, comando, dados, depois) {
+        if (!painel.opened || painel.pedidoAperto !== 0)
+            return
+        const n = Sistema.chamar_demorado(comando, JSON.stringify(dados))
+        if (!n) {
+            // Parecer 73 (B-2): quem apertou Voltar durante a conferência e tentou de novo sabe o que ainda está rodando.
+            depois({ ok: false, campo: "ocupado", erro: Sistema.ocupado()
+                     ? "Aguarde: o Rustinho ainda está terminando a operação anterior."
+                     : "Aguarde: a senha anterior ainda está sendo conferida. Tente de novo em alguns segundos." })
+            return
+        }
+        painelDoAperto = painel
+        painel.pedidoAperto = n
+        _apertos[n] = { painel: painel, comando: comando, depois: depois }
+        atualizarEspera()
+    }
+
+    function cancelarAperto(n) {
+        if (n && _apertos[n]) {
+            delete _apertos[n]
+            painelDoAperto = null
+            atualizarEspera()
+            Sistema.cancelar_aperto(n)
+        }
     }
 
     // Gravação com a chave da operação (FALHA-04). A chave identifica UMA

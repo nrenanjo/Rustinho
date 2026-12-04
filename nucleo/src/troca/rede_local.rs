@@ -1130,6 +1130,20 @@ mod testes {
     #[test]
     fn t003_lab_tun_de_verdade() {
         if std::env::var("RUSTINHO_LAB_VPN_DENTRO").is_ok() {
+            // A tun persistente acaba de perder seu último descritor. O kernel pode
+            // anunciar UNKNOWN/IFF_RUNNING até processar a perda do sinal.
+            let limite = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let link =
+                    std::process::Command::new("ip").args(["-j", "link", "show", "dev", "tun9"]).output().unwrap();
+                assert!(link.status.success(), "não deu para consultar a tun9");
+                let v: serde_json::Value = serde_json::from_slice(&link.stdout).unwrap();
+                if v[0]["operstate"] == "DOWN" {
+                    break;
+                }
+                assert!(std::time::Instant::now() < limite, "a tun9 não perdeu o sinal no prazo: {v}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
             let com = listar_para_vpns().expect("listar com as ponto a ponto");
             for nome in ["wg9", "tun9"] {
                 assert!(com.iter().any(|i| i.nome == nome), "a {nome} não veio: {com:?}");

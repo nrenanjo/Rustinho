@@ -33,18 +33,41 @@ pub const TEXTO_CHAVE_DE_OUTRO_COMPUTADOR: &str =
     "Esta identidade não é deste caixa. Nada foi retirado. Abra a lista de caixas de novo e escolha outra vez.";
 /// Texto para a tela: a chave escolhida não é conhecida neste computador.
 pub const TEXTO_CHAVE_DESCONHECIDA: &str = "Esta identidade não aparece no registro da loja neste computador.";
-/// Texto para a tela (H6): a própria chave saiu da lista de "retirar tudo o que a conta aprovou".
-pub const TEXTO_SEM_A_PROPRIA: &str =
-    "Este computador também foi aprovado por este gerente, mas ele não pode retirar a \
-     si mesmo: ele ficou de fora. Para retirá-lo, use outro computador da loja.";
 /// Texto para a tela (I12): a lista ficou vazia.
 pub const TEXTO_NADA_DA_CONTA: &str = "Nenhum computador aprovado por este gerente pode ser retirado daqui. Nada foi \
      gravado.";
 /// Texto para a tela (G1, I3): ainda há outro computador autorizado.
 pub const TEXTO_HA_OUTRO_AUTORIZADO: &str = "Ainda há outro computador autorizado na loja. Peça a ele um convite para \
      este computador. Se os outros computadores não existem mais, retire-os antes (eles aparecem na lista de caixas).";
+/// 010 (revisão 34, B-30): o aviso de "retirar tudo o que a conta aprovou", com quantos saíram e, se for o caso, por
+/// que este computador ficou.
+pub fn texto_da_retirada_da_conta(sairam: usize, ficou_a_propria: bool) -> String {
+    if sairam == 0 {
+        return TEXTO_NADA_DA_CONTA.to_string();
+    }
+    let quantos = if sairam == 1 {
+        "1 computador saiu da loja.".to_string()
+    } else {
+        format!("{sairam} computadores saíram da loja.")
+    };
+    if ficou_a_propria {
+        // Parecer 48, B-5: a orientação do texto antigo (H6) volta.
+        format!(
+            "{quantos} Este computador ficou: ele não retira a si mesmo. Para retirá-lo, use outro computador da loja."
+        )
+    } else {
+        quantos
+    }
+}
+
 /// Texto para a tela: este computador já está autorizado.
 pub const TEXTO_JA_AUTORIZADO: &str = "Este computador já está aprovado na loja.";
+/// 010 (T009, P4; N-7 da revisão 21): o teto de 32 em "aprovar este mesmo". Aqui não há outro computador autorizado
+/// para gerar um convite; o caminho é outro gerente da loja aprovar este computador com a senha dele.
+pub const TEXTO_TETO_APROVAR_ESTE: &str =
+    "Você já aprovou 32 computadores, o máximo de cada gerente. Outro gerente da \
+     loja pode aprovar este computador aqui mesmo, com a senha dele. Se a loja tem um gerente só, fale com o suporte \
+     do Rustinho.";
 
 /// Diga por que (o motivo vai assinado na retirada).
 fn motivo_limpo(motivo: &str) -> Resultado<String> {
@@ -181,7 +204,11 @@ pub fn aprovar_este_mesmo(conn: &Connection, acao: &AcaoDeGerente, computador: &
     // convite.
     let ja = reg.aprovadas_por(&acao.conta);
     if !ja.contains(&computador.chave) && ja.len() >= super::ingresso::TETO_POR_CONTA {
-        return Err(Erro::validacao(super::ingresso::TEXTO_TETO_AO_GERAR));
+        return Err(Erro::validacao(TEXTO_TETO_APROVAR_ESTE));
+    }
+    // Revisão 24, B10: e as 2.048 da loja.
+    if reg.loja_sem_lugar_para(Some(&computador.chave), &acao.conta) {
+        return Err(Erro::validacao(super::registro_plano::TEXTO_LIMITE_DE_APROVACOES));
     }
     let a = Aprovacao::Loja(AprovacaoLoja::assinar(
         &acao.par_loja()?,
@@ -399,7 +426,9 @@ mod testes {
             nome: "Caixa 1",
         };
         let e = aprovar_este_mesmo(&m.b.conn, &ac, &computador).unwrap_err();
-        assert_eq!(e.to_string(), super::super::ingresso::TEXTO_TETO_AO_GERAR, "a 33ª aprovação da conta é recusada");
+        // T009, P4 (N-7 da revisão 21): o texto não manda pedir um convite (aqui não há quem gere).
+        assert_eq!(e.to_string(), TEXTO_TETO_APROVAR_ESTE, "a 33ª aprovação da conta é recusada");
+        assert!(!e.to_string().contains("convite"));
         assert!(!registro(&m).autorizada(&nova.publica()));
     }
 
@@ -438,5 +467,18 @@ mod testes {
         assert!(registro(&m).autorizada(&nova.publica()));
         let e = aprovar_este_mesmo(&m.b.conn, &ac, &computador).unwrap_err();
         assert_eq!(e.to_string(), TEXTO_JA_AUTORIZADO);
+    }
+
+    /// 010 (T015, parecer 48, B-5; revisão 34, B-30): os ramos do aviso de "retirar tudo o que a conta aprovou".
+    #[test]
+    fn t015_o_aviso_da_retirada_da_conta() {
+        assert_eq!(texto_da_retirada_da_conta(0, false), TEXTO_NADA_DA_CONTA);
+        assert_eq!(texto_da_retirada_da_conta(1, false), "1 computador saiu da loja.");
+        assert_eq!(texto_da_retirada_da_conta(3, false), "3 computadores saíram da loja.");
+        assert_eq!(
+            texto_da_retirada_da_conta(1, true),
+            "1 computador saiu da loja. Este computador ficou: ele não retira a si mesmo. Para retirá-lo, use outro \
+             computador da loja."
+        );
     }
 }

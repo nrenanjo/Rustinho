@@ -213,7 +213,6 @@ pub(crate) fn entrada_beta_sem_rede(b: &mut Banco, caixa: &str, enderecos: &str)
     let r = ingresso::registro_da_entrada(&loja.conn, &lr).unwrap();
     let tx = b.conn.transaction().unwrap();
     ingresso::aplicar_entrada(&tx, &r).unwrap();
-    crate::loja::fixar_entrada_aprovada(&tx, &lr.loja_id).unwrap();
     config::gravar(&tx, "caixa_nome", caixa).unwrap();
     salvar_ajustes(&tx, true, enderecos).unwrap();
     tx.commit().unwrap();

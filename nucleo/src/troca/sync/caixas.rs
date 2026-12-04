@@ -31,18 +31,11 @@ pub struct CaixaConhecido {
     pub retirado_por: String,
     /// T012 (protocolo 4): tem chave autorizada no registro da loja (troca pelo canal autenticado).
     pub tem_chave: bool,
-    /// T012: é a raiz da loja (não pode ser retirado, P4-3).
-    pub raiz: bool,
     /// T012: foi retirado pela chave (não volta pelo "Readmitir", só por convite novo).
     pub retirado_pela_chave: bool,
-    /// T012 (P4-4): os caixas que ficariam sem aprovação se ele fosse retirado.
-    pub dependentes: Vec<String>,
     /// C2R2-5: as identidades autorizadas dele quando são mais de uma
     /// (`[{chave, codigo}]`; vazia no caso normal).
     pub identidades: Vec<Value>,
-    /// C2R5-1: só no primeiro caixa e com o registro de caixas cheio, as chaves dele já
-    /// retiradas por outro caixa (botão "Liberar o lugar"); vazia no caso normal.
-    pub liberar_lugar: Vec<String>,
 }
 
 /// Todos os caixas que esta loja conhece: os que já conversaram com este
@@ -164,15 +157,8 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
             retirado_motivo: txt("motivo"),
             retirado_por: txt("por"),
             tem_chave: chave.tem_chave,
-            raiz: chave.raiz,
             retirado_pela_chave: chave.retirado_pela_chave,
-            dependentes: chave.dependentes,
-            identidades: chave
-                .identidades
-                .iter()
-                .map(|(k, c, caem)| json!({ "chave": k, "codigo": c, "dependentes": caem }))
-                .collect(),
-            liberar_lugar: chave.liberar_lugar,
+            identidades: chave.identidades.iter().map(|(k, c)| json!({ "chave": k, "codigo": c })).collect(),
         });
     }
     lista.sort_by(|a, b| a.nome.cmp(&b.nome));

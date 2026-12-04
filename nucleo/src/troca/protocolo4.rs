@@ -5,9 +5,9 @@
 //!   chave pública é o identificador real do caixa (não um texto declarado,
 //!   como o `dispositivo` do protocolo 3).
 //! - **X25519** (`x25519-dalek`): fica reservada para a troca de chaves do
-//!   canal autenticado (etapa 4). O desenho (`PROJETO_PROTOCOLO_4.md` §4.2)
-//!   põe as duas chaves públicas no registro de caixas aprovados; ela só é
-//!   usada se a biblioteca do canal (decisão A5) pedir chave estática.
+//!   canal autenticado (etapa 4). As duas chaves públicas vão na aprovação do
+//!   computador (`registro_plano`); ela só é usada se a biblioteca do canal
+//!   (decisão A5) pedir chave estática.
 //!
 //! O [`codigo_de_pedido`] é o resumo curto das duas chaves públicas que o
 //! gerente confere na tela do caixa novo antes de aprovar.
@@ -20,10 +20,11 @@
 //! (junto com o serviço de senhas do sistema, D4) são de quem chama: aqui a
 //! senha e o caminho chegam como parâmetro.
 //!
-//! Submódulos: [`aprovados`] (etapa 2, registro assinado de caixas aprovados e
-//! retirados), [`anuncio`] (etapa 3, anúncio assinado sem nada da senha da
-//! rede), [`canal`] (o canal TLS 1.3 com as chaves cruas) e [`cofre`] (a chave
-//! deste caixa fora do banco). Desde a 0.9.19-dev.2 (004), tudo isto está ligado
+//! Submódulos: [`aprovados`] (o pedido de entrada de um computador novo; T006b,
+//! P4: o registro da cadeia de antes saiu), [`anuncio`] (etapa 3, anúncio
+//! assinado sem nada da senha da rede), [`canal`] (o canal TLS 1.3 com as chaves
+//! cruas), [`cofre`] (a chave deste caixa fora do banco) e os da Beta (a
+//! linha-raiz, as contas, o registro plano, o ingresso e a retirada). Desde a 0.9.19-dev.2 (004), tudo isto está ligado
 //! à troca de dados da loja: `troca/sync/p4.rs` e `troca/sync/fio.rs`.
 
 use std::io::Write;
@@ -46,6 +47,7 @@ pub mod formato;
 pub mod guardado;
 pub mod ingresso;
 pub mod loja;
+pub mod recusas;
 pub mod registro_plano;
 pub mod retirada;
 
@@ -575,8 +577,9 @@ mod testes {
         {
             let b = Banco::abrir(&caminho_db).unwrap();
             let u = crate::faixas::para_testes::configurar(&b, "Caixa 1", 0);
-            let loja = crate::loja::criar(&b.conn).unwrap();
-            aprovados::registrar_raiz(&b.conn, &id, &loja, "Caixa 1", &u).unwrap();
+            // T006b (P4): a loja da Beta, com a aprovação (pública) desta identidade.
+            crate::loja::criar_da_beta(&b.conn, &u, "1234", None).unwrap();
+            crate::troca::sync::apoio_beta::aprovar_de_mentira(&b, &u, id.publica(), "disp-caixa-1", "Caixa 1");
             b.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
         }
         // "Copiar o banco": a pasta dos dados inteira, para outro lugar.
@@ -596,14 +599,14 @@ mod testes {
             assert!(!contem(&bytes, &selo[CABECALHO..]), "o selo da chave foi junto com os dados");
         }
         assert!(copiados >= 1);
-        // O banco copiado abre, sabe quem é a raiz (dado público), mas não tem
+        // O banco copiado abre, sabe qual chave foi aprovada (dado público), mas não tem
         // como assinar por ela: a chave não está em lugar nenhum da cópia.
         let b = Banco::abrir(&copia.join("rustinho.db")).unwrap();
-        let raizes: i64 = b
+        let aprovadas: i64 = b
             .conn
-            .query_row("SELECT COUNT(*) FROM caixa_aprovado WHERE chave = ?1", [hex(&id.publica())], |l| l.get(0))
+            .query_row("SELECT COUNT(*) FROM caixa_aprovacao WHERE chave = ?1", [hex(&id.publica())], |l| l.get(0))
             .unwrap();
-        assert_eq!(raizes, 1, "o registro público foi junto");
+        assert_eq!(aprovadas, 1, "o registro público foi junto");
         let texto: i64 = b
             .conn
             .query_row(

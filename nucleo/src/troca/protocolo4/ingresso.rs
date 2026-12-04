@@ -22,7 +22,8 @@ use super::contas::{Criacao, EstadoDasContas, Evento};
 use super::guardado::{self, Fixacao};
 use super::loja::LinhaRaiz;
 use super::registro_plano::{
-    dispositivo_valido, nome_valido, Aprovacao, AprovacaoAtendente, Autorizacao, Confere, RegistroPlano, RetiradaLoja,
+    dispositivo_valido, nome_valido, Aprovacao, AprovacaoAtendente, Autorizacao, Confere, Livres, RegistroPlano,
+    RetiradaLoja,
 };
 use super::{hex, Chave, Identidade};
 use crate::erro::{Erro, Resultado};
@@ -34,10 +35,10 @@ pub const LIMITE_DA_ENTRADA: usize = 32 * 1024 * 1024;
 /// O máximo de itens assinados que a entrada confere (E7): criações, eventos, aprovações e retiradas.
 pub const ITENS_MAXIMOS: usize = 20_000;
 #[cfg(test)]
-thread_local!(static ITENS_MAXIMOS_DE_TESTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
+thread_local!(pub(crate) static ITENS_MAXIMOS_DE_TESTE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) });
 
 /// O limite de itens; só os testes o baixam (para provar que a resposta grande demais não grava nada).
-fn itens_maximos() -> usize {
+pub(crate) fn itens_maximos() -> usize {
     #[cfg(test)]
     if let Some(n) = ITENS_MAXIMOS_DE_TESTE.with(|c| c.get()) {
         return n;
@@ -109,6 +110,10 @@ pub fn gerar_convite(
     }
     if reg.aprovadas_por(&acao.conta).len() >= TETO_POR_CONTA {
         return Err(Erro::validacao(TEXTO_TETO_AO_GERAR));
+    }
+    // Revisão 24, B10: e as 2.048 da loja.
+    if reg.loja_sem_lugar_para(None, &acao.conta) {
+        return Err(Erro::validacao(super::registro_plano::TEXTO_LIMITE_DE_APROVACOES));
     }
     let (agora, expira) = cofre::prazo_de_convite_novo(conn)?;
     let autorizacao = Autorizacao::assinar(
@@ -283,6 +288,10 @@ fn atender_na_trava(
     if !ja.contains(&pedido.chave) && ja.len() >= TETO_POR_CONTA {
         return Err(Erro::validacao(TEXTO_TETO_AO_ATENDER));
     }
+    // Revisão 24, B10: e as 2.048 da loja.
+    if reg.loja_sem_lugar_para(Some(&pedido.chave), &autorizacao.conta) {
+        return Err(Erro::validacao(super::registro_plano::TEXTO_LIMITE_DE_APROVACOES));
+    }
     let b = Aprovacao::Atendente(AprovacaoAtendente::assinar(
         atendente.par(),
         autorizacao,
@@ -332,6 +341,8 @@ pub struct RegistroDaEntrada {
     pub eventos: Vec<Evento>,
     pub aprovacoes: Vec<Aprovacao>,
     pub retiradas: Vec<RetiradaLoja>,
+    /// 010 (T020, P3): o item `livres` escolhido (no máximo um).
+    pub livres: Vec<Livres>,
 }
 
 /// O registro da entrada como viaja: cada item no JSON dele (com o limite de tamanho de cada um).
@@ -343,12 +354,15 @@ pub struct RegistroDaEntradaJson {
     eventos: Vec<String>,
     aprovacoes: Vec<String>,
     retiradas: Vec<String>,
+    /// T020 (P3): o item `livres` (sem ele, de um computador de antes, nenhum).
+    #[serde(default)]
+    livres: Vec<String>,
 }
 
 impl RegistroDaEntrada {
     /// Quantos itens assinados há para conferir.
     pub fn itens(&self) -> usize {
-        self.criacoes.len() + self.eventos.len() + self.aprovacoes.len() + self.retiradas.len()
+        self.criacoes.len() + self.eventos.len() + self.aprovacoes.len() + self.retiradas.len() + self.livres.len()
     }
 
     pub fn para_json(&self) -> Resultado<RegistroDaEntradaJson> {
@@ -362,6 +376,7 @@ impl RegistroDaEntrada {
             eventos: self.eventos.iter().map(Evento::para_json).collect::<Resultado<_>>()?,
             aprovacoes: self.aprovacoes.iter().map(Aprovacao::para_json).collect::<Resultado<_>>()?,
             retiradas: self.retiradas.iter().map(RetiradaLoja::para_json).collect::<Resultado<_>>()?,
+            livres: self.livres.iter().map(Livres::para_json).collect::<Resultado<_>>()?,
         })
     }
 
@@ -369,7 +384,7 @@ impl RegistroDaEntrada {
     /// é conferida depois da prova);
     /// um item que não se lê (o formato, o tamanho) fica de fora, e a conferência das assinaturas é na aplicação.
     pub fn de_json(j: RegistroDaEntradaJson) -> Resultado<RegistroDaEntrada> {
-        let itens = j.criacoes.len() + j.eventos.len() + j.aprovacoes.len() + j.retiradas.len();
+        let itens = j.criacoes.len() + j.eventos.len() + j.aprovacoes.len() + j.retiradas.len() + j.livres.len();
         if itens > itens_maximos() {
             return Err(Erro::validacao(TEXTO_ENTRADA_GRANDE));
         }
@@ -385,6 +400,7 @@ impl RegistroDaEntrada {
             eventos: j.eventos.iter().filter_map(|t| Evento::de_json(t)).collect(),
             aprovacoes: j.aprovacoes.iter().filter_map(|t| Aprovacao::de_json(t)).collect(),
             retiradas: j.retiradas.iter().filter_map(|t| RetiradaLoja::de_json(t)).collect(),
+            livres: j.livres.iter().filter_map(|t| Livres::de_json(t)).collect(),
         })
     }
 }
@@ -402,6 +418,7 @@ pub fn registro_da_entrada(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<Reg
         eventos: boas_e.into_iter().cloned().collect(),
         aprovacoes: reg.aprovacoes.into_values().collect(),
         retiradas: reg.retiradas.into_values().collect(),
+        livres: guardado::livres(conn, raiz, &estado)?.into_iter().collect(),
     })
 }
 
@@ -418,7 +435,10 @@ pub fn aplicar_entrada(conn: &Connection, r: &RegistroDaEntrada) -> Resultado<(E
         Fixacao::OutraLoja => return Err(Erro::validacao(TEXTO_OUTRA_LOJA)),
         Fixacao::Descartada => return Err(Erro::validacao(TEXTO_LINHA_RAIZ_DIFERENTE)),
     }
-    guardado::aplicar(conn, &r.linha_raiz, &r.criacoes, &r.eventos, &r.aprovacoes, &r.retiradas)
+    let (estado, reg) = guardado::aplicar(conn, &r.linha_raiz, &r.criacoes, &r.eventos, &r.aprovacoes, &r.retiradas)?;
+    // T020 (P3): o item `livres`, pelo estado já gravado.
+    guardado::aplicar_livres(conn, &r.linha_raiz, &estado, &r.livres)?;
+    Ok((estado, reg))
 }
 
 #[cfg(test)]
@@ -734,6 +754,52 @@ mod testes {
         assert_eq!(linhas(&b.conn, "conta_evento"), 0, "nada do registro ficou");
     }
 
+    /// 010 (T007, P4): a origem recusa antes, com texto: a conta sem mudanças (troca de senha e criação) e a loja com 80
+    /// contas (criação); nada é guardado.
+    #[test]
+    fn t007_a_origem_recusa_antes_com_texto() {
+        let m = montar();
+        let bia = crate::usuarios::criar(&m.b.conn, &m.b.dispositivo, "Bia", "2222", true).unwrap().id;
+        crate::usuarios::definir_gerente(&m.b.conn, &bia, true).unwrap();
+        // A Ana com as 20 mudanças usadas. T015 (B-12): a gravação relê o estado do banco, então as mudanças são de
+        // verdade (passagens de 1 vaga, guardadas), e não nós artificiais no estado da ação.
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let mut i = 0u8;
+        loop {
+            let estado = guardado::contas(&m.b.conn, &m.lr).unwrap();
+            if estado.mudancas_restantes(&ac.conta) == Some(0) {
+                break;
+            }
+            i += 1;
+            let e = super::super::contas::Evento::assinar(
+                &ac.par_conta().unwrap(),
+                ac.conta,
+                estado.ponta(&ac.conta).unwrap(),
+                super::super::contas::CorpoEvento::PassarVagas(super::super::contas::PassarVagas {
+                    para: [i; 32],
+                    vagas: 1,
+                }),
+                &format!("2026-12-02T09:00:{i:02}Z"),
+            );
+            guardado::aplicar(&m.b.conn, &m.lr, &[], &[e], &[], &[]).unwrap();
+        }
+        let antes = linhas(&m.b.conn, "conta_evento");
+        let texto = super::super::contas::TEXTO_SEM_MUDANCAS;
+        assert_eq!(acao::trocar_senha(&m.b.conn, &ac, "nova").unwrap_err().to_string(), texto);
+        assert_eq!(acao::criar_conta(&m.b.conn, &ac, &bia, "2222").unwrap_err().to_string(), texto);
+        assert_eq!(linhas(&m.b.conn, "conta_evento"), antes, "nada foi guardado");
+        // A loja com 80 contas (as outras, artificiais, só contam), pela conferência pura dos tetos: a criação é
+        // recusada; a troca de senha não depende do teto da loja.
+        let mut ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let modelo = ac.estado.contas[&ac.conta].clone();
+        for i in ac.estado.contas.len()..super::super::contas::CONTAS_MAXIMAS {
+            ac.estado.contas.insert([i as u8; 32], modelo.clone());
+        }
+        let r = acao::conferir_tetos_em(&ac.estado, &[0; 32], true);
+        assert_eq!(r.unwrap_err().to_string(), super::super::contas::TEXTO_LIMITE_DE_CONTAS);
+        assert!(acao::conferir_tetos_em(&ac.estado, &[0; 32], false).is_ok(), "a troca de senha não depende dele");
+    }
+
     /// B-6 da revisão 18: a criação de uma conta que não é a primeira (assinada pelo criador) também é guardada só na
     /// cópia que confere: a com a assinatura do criador estragada, chegando antes, não ocupa o lugar da boa.
     #[test]
@@ -927,6 +993,31 @@ mod testes {
         assert_eq!(guardadas, vec![menor], "fica a de menor resumo");
     }
 
+    /// 010 (T020, P3; as mutações L19 e L20): o registro da entrada leva o item `livres` escolhido, e a entrada o guarda
+    /// no computador novo (com as ações que o gerente liberou).
+    #[test]
+    fn t020_a_entrada_leva_e_guarda_o_livres() {
+        use super::super::registro_plano::Livres;
+        let m = montar();
+        let ac = acao::abrir(&m.b.conn, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let item = Livres::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &m.lr.loja_id,
+            2,
+            vec!["backup".into()],
+            "2026-12-03T12:00:00Z",
+        );
+        let estado = guardado::contas(&m.b.conn, &m.lr).unwrap();
+        guardado::aplicar_livres(&m.b.conn, &m.lr, &estado, std::slice::from_ref(&item)).unwrap();
+        let r = registro_da_entrada(&m.b.conn, &m.lr).unwrap();
+        assert_eq!(r.livres, vec![item.clone()], "o registro da entrada leva o item");
+        let b = Banco::em_memoria().unwrap();
+        let (estado_b, _) = aplicar_entrada(&b.conn, &r).unwrap();
+        assert_eq!(guardado::livres(&b.conn, &m.lr, &estado_b).unwrap(), Some(item), "e a entrada o guarda");
+    }
+
     /// P3, P7 (H5): a entrada de outra loja num computador que já guarda uma linha-raiz é recusada sem gravar.
     #[test]
     fn a_entrada_de_outra_loja_e_recusada_sem_gravar() {
@@ -949,7 +1040,9 @@ mod testes {
         let volta = RegistroDaEntrada::de_json(serde_json::from_str(&ida).unwrap()).unwrap();
         assert_eq!(volta, r);
         let mut j: RegistroDaEntradaJson = serde_json::from_str(&ida).unwrap();
-        j.eventos = vec!["x".into(); ITENS_MAXIMOS + 1 - (j.criacoes.len() + j.aprovacoes.len() + j.retiradas.len())];
+        // T020: o item `livres` (a loja nasce com um) também conta.
+        let outros = j.criacoes.len() + j.aprovacoes.len() + j.retiradas.len() + j.livres.len();
+        j.eventos = vec!["x".into(); ITENS_MAXIMOS + 1 - outros];
         assert_eq!(RegistroDaEntrada::de_json(j.clone()).unwrap_err().to_string(), TEXTO_ENTRADA_GRANDE);
         j.eventos.pop();
         assert!(RegistroDaEntrada::de_json(j).is_ok(), "com 20 mil, entra (os ilegíveis ficam de fora)");

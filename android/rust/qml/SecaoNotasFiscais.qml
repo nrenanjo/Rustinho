@@ -74,6 +74,7 @@ ColumnLayout {
     }
 
     function abrirTroca() {
+        painelTroca.cancelarAperto()
         const r = Api.chamar("fiscal_ambiente_impedimentos")
         if (!r.ok) {
             janela.avisar(r.erro, "erro")
@@ -87,19 +88,21 @@ ColumnLayout {
 
     function trocar() {
         const para = troca.ambiente === 1 ? 2 : 1
-        const r = Api.chamar("fiscal_ambiente_trocar", { para: para, confirmacao: confirmaProducao.texto, senha: senhaTroca.texto })
+        const dados = { para: para, confirmacao: confirmaProducao.texto, senha: senhaTroca.texto }
         senhaTroca.texto = ""
-        if (!r.ok) {
-            if (r.campo === "confirmacao")
-                confirmaProducao.erro = r.erro
-            else if (r.campo === "senha")
-                senhaTroca.erro = r.erro
-            janela.avisar(r.erro, "erro")
-            return
-        }
-        painelTroca.close()
-        janela.avisar("Ambiente fiscal trocado.", "ok")
-        carregar()
+        Api.chamarAperto(painelTroca, "fiscal_ambiente_trocar", dados, r => {
+            if (!r.ok) {
+                if (r.campo === "confirmacao")
+                    confirmaProducao.erro = r.erro
+                else if (r.campo === "senha")
+                    senhaTroca.erro = r.erro
+                janela.avisar(r.erro, "erro")
+                return
+            }
+            painelTroca.close()
+            janela.avisar("Ambiente fiscal trocado.", "ok")
+            carregar()
+        })
     }
 
     function nomeDoEstado(e) {

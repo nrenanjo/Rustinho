@@ -70,6 +70,21 @@ fn montar_loja_de_teste() {
             recusa
         ));
     }
+    if std::env::var_os("RUSTINHO_LOJA_CAIXA_ANTIGO").is_some() {
+        let b = rustinho_nucleo::banco::Banco::abrir(&l.db).unwrap();
+        let ana: String = b.conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |r| r.get(0)).unwrap();
+        let outro = pasta.join("caixa-2").join("rustinho.db");
+        rustinho_nucleo::sync::para_testes_beta::aprovar_na_beta(&b, &ana, comum::SENHA_ANA, &outro, "Caixa 2")
+            .unwrap();
+        let dispositivo = rustinho_nucleo::banco::Banco::abrir(&outro).unwrap().dispositivo;
+        b.conn
+            .execute(
+                "INSERT INTO sync_par (dispositivo, nome, endereco) VALUES (?1, 'Caixa 2', '10.0.0.2:47810')",
+                [&dispositivo],
+            )
+            .unwrap();
+    }
+    l.para_o_programa();
 }
 
 /// Consultas da validação da busca na tela (app/testes/validacao_visual_0918.py)
@@ -211,6 +226,7 @@ fn montar_loja_de_validacao() {
         gravar.push(json!({ "tipo": tipo, "consulta": consulta, "esperado": esperado }));
     }
     std::fs::write(pasta.join("busca_esperada.json"), serde_json::to_string_pretty(&gravar).unwrap()).unwrap();
+    l.para_o_programa();
 }
 
 /// Só à mão: muda a loja de teste por fora, como num banco antigo ou

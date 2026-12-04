@@ -4,9 +4,10 @@
 //! com uma senha antiga continua funcionando, e nada aqui apaga, troca ou
 //! tranca nada.
 //!
-//! Decisão do dono da loja (0.9.13) + DP-33 (0.9.19-dev.2): a única exigência é o tamanho.
-//! - Operador e senha da rede (convivência P3): pelo menos 4 caracteres.
-//! - Gerente (DP-33): pelo menos 8 caracteres (também protege os backups; frase longa recomendada).
+//! Decisão do dono da loja (0.9.13) + M-28 (doc 21, definitiva; 010, T013): a única exigência é o tamanho.
+//! - Operador: pelo menos 4 caracteres (M-29).
+//! - Gerente (M-28, que substitui a DP-33): pelo menos 4 caracteres; a tela recomenda uma senha maior, sem exigir (doc
+//!   23 §3, R2).
 //! - Senha nova: no máximo 128 caracteres. O login e a conferência de senhas
 //!   antigas continuam aceitando até 256 (`MAXIMO`), para ninguém ficar de fora.
 //!   Conta caracteres, não bytes: acento não pesa dobrado.
@@ -23,7 +24,7 @@ pub const MAXIMO: usize = 256;
 /// Limite para senha nova.
 pub const MAXIMO_NOVA: usize = 128;
 pub const MINIMO_OPERADOR: usize = 4;
-pub const MINIMO_GERENTE: usize = 8;
+pub const MINIMO_GERENTE: usize = 4;
 
 /// Quem vai usar a senha e onde. Hoje só o papel (gerente) muda a mensagem;
 /// os nomes ficam para não mudar quem chama.
@@ -60,10 +61,9 @@ impl Problema {
     /// Mensagem para quem está criando a senha (diz o que mudar).
     pub fn mensagem(self, gerente: bool) -> String {
         match self {
-            Problema::Curta if gerente => format!(
-                "A senha de gerente precisa ter pelo menos {MINIMO_GERENTE} caracteres. Ela também protege os backups: \
-                 quanto mais longa, mais segura."
-            ),
+            Problema::Curta if gerente => {
+                format!("A senha de gerente precisa ter pelo menos {MINIMO_GERENTE} caracteres. {RECOMENDACAO_GERENTE}")
+            }
             Problema::Curta => {
                 format!("A senha precisa ter pelo menos {MINIMO_OPERADOR} caracteres. Quanto mais longa, mais segura.")
             }
@@ -88,7 +88,12 @@ pub fn minimo(gerente: bool) -> usize {
     }
 }
 
-/// Texto de apoio do campo "senha" nas telas.
+/// M-28 (doc 23 §3, R2; parecer 40, M-2): a recomendação de uma senha maior para o gerente, sem exigir. Ela não cabe
+/// na dica de dentro do campo, então a tela a mostra numa nota abaixo dele (e a mensagem de recusa a repete).
+pub const RECOMENDACAO_GERENTE: &str =
+    "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança.";
+
+/// Texto de apoio do campo "senha" nas telas (curto: ele fica dentro do campo).
 pub fn dica(gerente: bool) -> String {
     format!("Pelo menos {} caracteres", minimo(gerente))
 }
@@ -119,14 +124,14 @@ mod testes {
         avaliar(s, &Contexto { usuario, loja, caixa, gerente: false })
     }
 
-    /// S-01 / DP-33: limites de tamanho (operador 4, gerente 8, senha nova até 128; login aceita até 256).
+    /// S-01 / M-28 (010, T013): limites de tamanho (operador 4, gerente 4, senha nova até 128; login aceita até 256).
     #[test]
     fn s01_tamanhos() {
         assert_eq!(op("caf"), Some(Problema::Curta));
         assert_eq!(op("café"), None, "4 caracteres para operador");
-        assert_eq!(ger("caf"), Some(Problema::Curta), "3 caracteres");
-        assert_eq!(ger("café"), Some(Problema::Curta), "4 caracteres é curto para gerente (DP-33)");
-        assert_eq!(ger("1234567"), Some(Problema::Curta), "7 caracteres é curto para gerente (DP-33)");
+        assert_eq!(ger("caf"), Some(Problema::Curta), "3 caracteres é curto para gerente");
+        assert_eq!(ger("café"), None, "4 caracteres para gerente (M-28)");
+        assert_eq!(ger("1234567"), None, "7 caracteres para gerente (M-28)");
         assert_eq!(ger("café-ok!"), None, "8 caracteres para gerente");
         assert_eq!(op(""), Some(Problema::Curta));
         let max: String = (0..)
@@ -139,6 +144,9 @@ mod testes {
         assert_eq!(op(&format!("{max}z")), Some(Problema::Comprida));
         assert_eq!(ger(&format!("{max}z")), Some(Problema::Comprida));
         assert_eq!(MAXIMO, 256, "o login continua aceitando senhas antigas longas");
+        // Parecer 40, B-1: com os dois mínimos iguais (M-28 e M-29), avaliar o gerente como operador dá o mesmo
+        // resultado (a mutação Y6 é equivalente). Se um dia os dois mudarem, este teste obriga a rever a regra.
+        assert_eq!((MINIMO_OPERADOR, MINIMO_GERENTE), (4, 4));
     }
 
     /// S-02: acento conta como um caractere; espaços, emoji e outros alfabetos valem.
@@ -146,22 +154,23 @@ mod testes {
     fn s02_unicode_e_espacos() {
         assert_eq!(op("áéíó"), None, "4 caracteres, 8 bytes");
         assert_eq!(op("áéí"), Some(Problema::Curta));
-        assert_eq!(ger("áéíóúãõ"), Some(Problema::Curta), "7 caracteres unicode");
-        assert_eq!(ger("áéíóúãõç"), None, "8 caracteres unicode");
+        assert_eq!(ger("áéí"), Some(Problema::Curta), "3 caracteres unicode");
+        assert_eq!(ger("áéíó"), None, "4 caracteres unicode (M-28)");
         assert_eq!(op("pão de queijo 2026"), None);
         assert_eq!(op("    "), None, "4 espaços: só o tamanho conta");
-        assert_eq!(ger("        "), None, "8 espaços: só o tamanho conta");
+        assert_eq!(ger("    "), None, "4 espaços: só o tamanho conta");
         assert_eq!(op("日本語の"), None);
         assert_eq!(op("🙂🔑🙂🔒"), None);
     }
 
-    /// S-03: sem nenhuma outra restrição além do tamanho mínimo de cada papel (0.9.13 + DP-33).
+    /// S-03: sem nenhuma outra restrição além do tamanho mínimo de cada papel (0.9.13 + M-28).
     #[test]
     fn s03_sem_restricoes_alem_do_tamanho() {
         for s in ["1234", "0000", "1111", "abcd", "senha", "qwerty"] {
             assert_eq!(op(s), None, "operador {s}");
-            assert_eq!(ger(s), Some(Problema::Curta), "gerente exige 8: {s}");
+            assert_eq!(ger(s), None, "gerente com 4 ou mais (M-28): {s}");
         }
+        assert_eq!(ger("abc"), Some(Problema::Curta), "gerente com 3");
         for s in ["12345678", "password", "abababab", "rustinho", "CAFECOMPAO"] {
             assert_eq!(op(s), None, "{s}");
             assert_eq!(ger(s), None, "{s}");
@@ -178,14 +187,21 @@ mod testes {
             assert!(!p.mensagem(false).is_empty() && !p.mensagem(true).is_empty() && !p.resumo().is_empty());
             assert_eq!(Problema::do_codigo(p.codigo()), Some(p));
         }
-        assert!(Problema::Curta.mensagem(true).contains('8'));
-        assert!(Problema::Curta.mensagem(true).contains("backups"));
+        // M-28: o mínimo de gerente é 4, e a tela recomenda uma senha maior, sem exigir (doc 23 §3, R2).
+        assert!(Problema::Curta.mensagem(true).contains("pelo menos 4 caracteres"));
+        assert!(Problema::Curta.mensagem(true).contains("Recomendamos uma senha maior"));
+        assert!(Problema::Curta.mensagem(true).contains("cópias de segurança"));
         assert!(Problema::Curta.mensagem(false).contains('4'));
+        // Parecer 40, B-2: a recusa do operador não fala de gerente nem traz a recomendação.
+        assert!(!Problema::Curta.mensagem(false).contains("gerente"));
+        assert!(!Problema::Curta.mensagem(false).contains("Recomendamos"));
         assert!(Problema::Comprida.mensagem(false).contains("128"));
         for antigo in ["comum", "sequencia", "repetida", "teclado", "nome", "nada"] {
             assert_eq!(Problema::do_codigo(antigo), None, "{antigo}");
         }
         assert_eq!(dica(false), "Pelo menos 4 caracteres");
-        assert_eq!(dica(true), "Pelo menos 8 caracteres");
+        // Parecer 40, M-2: a dica é curta (cabe no campo); a recomendação fica na nota da tela.
+        assert_eq!(dica(true), "Pelo menos 4 caracteres");
+        assert!(dica(true).chars().count() <= 27, "a dica cabe no campo, como \"Rua, número, bairro, cidade\"");
     }
 }

@@ -61,8 +61,14 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 | 0033 | `0033_nota_fiscal.sql` | etapa 3 da 0.9.19 Beta (FIS-P1/P2): as tabelas `nota_fiscal` e `nota_fiscal_evento` (só deste computador), com o número único por ambiente, modelo e série | **não publicada** (linha `0.9.19`). Só aditiva |
 | 0034 | `0034_raiz_no_circulo.sql` | etapa 4 da 0.9.19 Beta (R8-N8): a visão `produto_raiz` sai e entra a `peca_raiz`, que segue `estoque::raiz` passo a passo (círculo e mais de 64 passos). Nome novo porque uma visão nunca é recriada com o mesmo nome (§6, itens 2 e 3). Um banco de teste na estrutura 34 feito por uma build entre `56f9613` e `7e6bbd0` (com a visão antiga) é recusado como "outra linha": recria-se; não há banco assim publicado | **não publicada** (linha `0.9.19`). Só troca uma visão: nenhuma tabela, nenhum registro |
 | 0035 | `0035_beta_chave_da_loja.sql` | **a primeira estrutura da 0.9.19 Beta** (010, doc 23 v15, segurança descentralizada): `loja_raiz`, `conta_evento`, `caixa_aprovacao`, `caixa_retirada`, `caixa_retirada_chave` e a coluna `p4_convite.autorizacao`. Só aditiva: `caixa_aprovado` e `caixa_retirado` (0026) ficam, vazias e sem uso numa loja da Beta. **Completada no lugar durante a fase B** (ramo de trabalho não publicado); fixada na integração da fase B | **não publicada** (linha `0.9.19`). Tabelas locais (viajam pelo canal do protocolo 4) |
+| 0036 | `0036_beta_livres.sql` | **a fase A da Beta** (010, T020; desenho A §10.3 e §10.4): a `loja_livres` (`resumo`, `conta`, `geracao`, `json`), com o item `livres` escolhido do registro plano (as ações que o operador faz sem a senha do gerente, assinadas pela loja e pela conta do gerente que salvou). Só aditiva. A `config.gerente_livres` deixa de ser lida na Beta e é descartada na chegada. Os gatilhos de só-acréscimo são criados pelo programa, como na 0035 | **não publicada** (linha `0.9.19`). Tabela local (viaja pelo canal do protocolo 4) |
 
 Um número publicado **nunca muda de conteúdo**.
+
+**As estruturas da Beta são a 35 (a fase B) e a 36 (a fase A).** Uma loja da 35 com dados sobe para a 36 sem mudar o que
+existia, e uma cópia feita na 35 restaura num computador da 36 (a `loja_livres` nasce vazia: nenhuma ação livre até um
+gerente salvar; `backup::testes::t020_a_0036_e_a_copia_da_estrutura_35`). A recusa "antes da Beta" continua olhando
+só as estruturas de 1 a 34.
 
 **A Beta não converte lojas antigas (M-30).** `banco::PRIMEIRA_ESTRUTURA_DA_BETA` = 35: ao abrir, **antes de qualquer
 migração**, um banco de estrutura 1 a 34 **com dados** (alguma linha em `usuario`; se a `usuario` não puder ser lida,

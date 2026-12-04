@@ -39,6 +39,8 @@ pub const NOME_MAXIMO_CARACTERES: usize = 80;
 pub const NOME_MAXIMO_BYTES: usize = 240;
 /// O identificador do dispositivo: até 64 caracteres ASCII seguros (I3, como hoje).
 pub const DISPOSITIVO_MAXIMO: usize = 64;
+/// 010 (T007; doc 23 §4.2 v15): as aprovações guardadas na vida da loja.
+pub const APROVACOES_MAXIMAS: usize = 2_048;
 
 /// O nome está na forma canônica (sem espaços sobrando, sem caracteres de controle) e dentro dos limites?
 pub fn nome_valido(nome: &str) -> bool {
@@ -575,6 +577,203 @@ mod lista_hex {
     }
 }
 
+// ---------------------------------------------------------------------------
+// O item `livres` (010, T014; desenho A §4.3, M-1, DA6). Só o formato: a tabela `loja_livres`, a escolha canônica, a
+// viagem e o uso são da T020.
+// ---------------------------------------------------------------------------
+
+/// A maior geração do item `livres` (desenho A §4.3).
+pub const GERACAO_MAXIMA: u32 = 1_000_000;
+
+/// A lista de ações liberadas para todos (o `gerente_livres` de hoje), assinada pela loja e pela conta que agiu (V4-B9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Livres {
+    pub loja_id: String,
+    /// De 1 a 1.000.000.
+    pub geracao: u32,
+    /// Só nomes de `ACOES_DO_GERENTE`, em ordem crescente e sem repetição (de nenhuma a todas).
+    pub acoes: Vec<String>,
+    #[serde(with = "hex_fixo")]
+    pub conta: Resumo,
+    pub assinado_em: String,
+    #[serde(with = "hex_fixo")]
+    pub assinatura_loja: Assinatura,
+    #[serde(with = "hex_fixo")]
+    pub assinatura_conta: Assinatura,
+}
+
+impl Livres {
+    /// Monta e assina o item. A forma (as ações conhecidas, em lista canônica; a geração) é conferida por quem chama, na
+    /// origem, com [`Livres::forma_valida`].
+    pub fn assinar(
+        par_loja: &Ed25519KeyPair,
+        par_conta: &Ed25519KeyPair,
+        conta: Resumo,
+        loja_id: &str,
+        geracao: u32,
+        acoes: Vec<String>,
+        assinado_em: &str,
+    ) -> Livres {
+        let mut l = Livres {
+            loja_id: loja_id.into(),
+            geracao,
+            acoes,
+            conta,
+            assinado_em: assinado_em.into(),
+            assinatura_loja: [0; 64],
+            assinatura_conta: [0; 64],
+        };
+        let corpo = l.corpo();
+        l.assinatura_loja = formato::assinar(par_loja, DominioBeta::LivresLoja, &corpo);
+        l.assinatura_conta = formato::assinar(par_conta, DominioBeta::LivresLoja, &corpo);
+        l
+    }
+
+    /// `texto(loja_id) || numero(geracao) || numero(quantas) || texto(acao)… || fixo(conta) || texto(assinado_em)`.
+    pub fn corpo(&self) -> Vec<u8> {
+        let mut c = Corpo::novo().texto(&self.loja_id).numero(self.geracao).numero(self.acoes.len() as u32);
+        for a in &self.acoes {
+            c = c.texto(a);
+        }
+        c.fixo(&self.conta).texto(&self.assinado_em).fim()
+    }
+
+    pub fn resumo(&self) -> Resumo {
+        formato::resumo(DominioBeta::LivresLoja, &self.corpo())
+    }
+
+    /// A forma (desenho A §4.3): a loja, a geração de 1 a 1.000.000, as ações conhecidas em lista canônica e a data.
+    pub fn forma_valida(&self, raiz: &LinhaRaiz) -> bool {
+        let conhecida = |a: &String| ACOES_DO_GERENTE.iter().any(|(id, _)| id == a);
+        self.loja_id == raiz.loja_id
+            && (1..=GERACAO_MAXIMA).contains(&self.geracao)
+            && formato::lista_canonica(&self.acoes)
+            && self.acoes.iter().all(conhecida)
+            && self.conta != formato::NENHUM
+            && formato::data_valida(&self.assinado_em)
+    }
+
+    /// 010 (T020, parecer 58, M-3): só a forma e a assinatura da loja, que não dependem do estado das contas. A viagem
+    /// confere isso na fase 1, fora da gravação reservada; o que não passa é recusado de vez.
+    pub fn confere_a_loja(&self, raiz: &LinhaRaiz) -> bool {
+        self.forma_valida(raiz)
+            && formato::conferir(DominioBeta::LivresLoja, &raiz.chave_loja, &self.corpo(), &self.assinatura_loja)
+    }
+
+    /// A forma, a assinatura da loja e a da conta que agiu (que tem de existir em `contas`).
+    pub fn confere(&self, raiz: &LinhaRaiz, contas: &EstadoDasContas) -> Confere {
+        if !self.confere_a_loja(raiz) {
+            return Confere::Nao;
+        }
+        self.confere_a_conta(contas)
+    }
+
+    fn confere_a_conta(&self, contas: &EstadoDasContas) -> Confere {
+        let Some(conta) = contas.conta(&self.conta) else { return Confere::ContaDesconhecida };
+        if self.assinatura_da_conta_confere(&conta.chave) {
+            Confere::Sim
+        } else {
+            Confere::Nao
+        }
+    }
+
+    pub(super) fn assinatura_da_conta_confere(&self, chave: &Chave) -> bool {
+        formato::conferir(DominioBeta::LivresLoja, chave, &self.corpo(), &self.assinatura_conta)
+    }
+
+    pub fn para_json(&self) -> Resultado<String> {
+        json_limitado(self, tamanho::LIVRES)
+    }
+
+    /// Lê um item que chegou: acima de 2 KB, ou com o formato errado, é descartado.
+    pub fn de_json(texto: &str) -> Option<Livres> {
+        if texto.len() > tamanho::LIVRES {
+            return None;
+        }
+        serde_json::from_str(texto).ok()
+    }
+}
+
+/// O que pode ficar só para o gerente (o serviço a reexporta como `api::ACOES_DO_GERENTE`): (o nome que o item `livres`
+/// guarda, o texto da tela). 010 (T020): mora aqui para o protocolo 4 não depender do serviço (o teste de dependências).
+pub const ACOES_DO_GERENTE: &[(&str, &str)] = &[
+    ("cancelar_venda", "Cancelar venda"),
+    ("estornar", "Estornar recebimentos, pagamentos, compras e trocas"),
+    ("ajustar_estoque", "Ajustar o estoque"),
+    ("backup", "Backup e restaurar"),
+    ("configuracoes", "Configurações da loja"),
+    ("usuarios", "Usuários"),
+    ("financeiro", "Financeiro: contas a pagar, contas da loja, cheques e comissões"),
+    ("resultados", "Resultados: lucro, custos, despesas, DRE gerencial e metas"),
+];
+
+/// 010 (T020, P2; desenho A §10.3, M-1, DA6): a escolha canônica do item `livres` entre os que este computador conhece.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EscolhaLivres {
+    /// O escolhido: entre os válidos, o de maior geração e, no empate, o de menor resumo.
+    pub escolhido: Option<Livres>,
+    /// As posições (na lista dada) dos recusados de vez: a forma, as assinaturas, outra loja, a geração acima do
+    /// máximo, e os válidos que perderam a escolha. Quem guarda os põe na memória de recusas.
+    pub recusados: BTreeSet<usize>,
+    /// As posições dos que esperam a criação da conta (de conta desconhecida): não são guardados nem lembrados, e
+    /// entram no número dos desconhecidos (B-19).
+    pub esperando: BTreeSet<usize>,
+}
+
+impl EscolhaLivres {
+    /// Escolhe entre `itens`, pela linha-raiz e pelas contas já calculadas. Não depende da ordem.
+    pub fn calcular(raiz: &LinhaRaiz, contas: &EstadoDasContas, itens: &[Livres]) -> EscolhaLivres {
+        Self::calcular_com(raiz, contas, itens, itens.len(), None)
+    }
+
+    // Os primeiros itens são guardados e exigem conferência completa. O restante veio
+    // do lote que já passou pelo teste de forma e assinatura desta loja.
+    pub(super) fn calcular_com(
+        raiz: &LinhaRaiz,
+        contas: &EstadoDasContas,
+        itens: &[Livres],
+        completos: usize,
+        conferidas: Option<&BTreeMap<Resumo, Chave>>,
+    ) -> EscolhaLivres {
+        let mut e = EscolhaLivres::default();
+        let mut melhor: Option<(u32, std::cmp::Reverse<Resumo>, usize)> = None;
+        let mut validos = Vec::new();
+        for (i, l) in itens.iter().enumerate() {
+            let validade = if i < completos {
+                l.confere(raiz, contas)
+            } else {
+                match contas.conta(&l.conta) {
+                    None => Confere::ContaDesconhecida,
+                    Some(c) if conferidas.and_then(|m| m.get(&l.conta)) == Some(&c.chave) => Confere::Sim,
+                    Some(_) => Confere::Nao,
+                }
+            };
+            match validade {
+                Confere::Nao => {
+                    e.recusados.insert(i);
+                }
+                Confere::ContaDesconhecida => {
+                    e.esperando.insert(i);
+                }
+                Confere::Sim => {
+                    validos.push(i);
+                    let chave = (l.geracao, std::cmp::Reverse(l.resumo()), i);
+                    if melhor.as_ref().is_none_or(|m| (chave.0, chave.1) > (m.0, m.1)) {
+                        melhor = Some(chave);
+                    }
+                }
+            }
+        }
+        if let Some((_, std::cmp::Reverse(r), i)) = melhor {
+            e.escolhido = Some(itens[i].clone());
+            // Os válidos que perderam (o mesmo resumo do escolhido é a mesma escolha, numa cópia repetida).
+            e.recusados.extend(validos.into_iter().filter(|&j| itens[j].resumo() != r));
+        }
+        e
+    }
+}
+
 fn json_limitado<T: Serialize>(item: &T, maximo: usize) -> Resultado<String> {
     let t = serde_json::to_string(item).map_err(|e| Erro::Interno(format!("não foi possível escrever o item: {e}")))?;
     if t.len() > maximo {
@@ -605,9 +804,17 @@ pub struct RegistroPlano {
     pub descartados: usize,
     /// De uma conta que este computador não conhece: não guardados (V11-M1).
     pub de_conta_desconhecida: usize,
+    /// 010 (T007, P2): as aprovações novas recusadas por teto (32 por conta, 2.048 na loja; recusa definitiva).
+    pub recusados_teto: Vec<Resumo>,
     /// Aprovações válidas que saíram para a de menor resumo com a mesma identidade, e retiradas válidas que não são
     /// a escolhida de nenhuma chave conhecida.
     pub fora_do_canonico: usize,
+    /// 010 (T008, revisão 24, A2): as posições das aprovações descartadas de vez (forma ou assinatura) na lista
+    /// `novas` de [`RegistroPlano::calcular_com_novas`] (na lista inteira, em [`RegistroPlano::calcular`]): quem guarda
+    /// as põe na memória de recusas sem conferir de novo.
+    pub aprovacoes_recusadas: BTreeSet<usize>,
+    /// As posições, na lista de retiradas recebida, das retiradas descartadas de vez.
+    pub retiradas_recusadas: BTreeSet<usize>,
 }
 
 impl RegistroPlano {
@@ -618,12 +825,44 @@ impl RegistroPlano {
         aprovacoes: &[Aprovacao],
         retiradas: &[RetiradaLoja],
     ) -> RegistroPlano {
+        Self::calcular_com_guardadas(raiz, contas, aprovacoes, retiradas, None)
+    }
+
+    /// 010 (T007, P2; doc 23 §4.2 v15): o registro do que está guardado mais o que chegou, com os tetos das
+    /// aprovações: uma identidade **nova** (que não estava entre as guardadas que conferem) só entra se quem aprovou
+    /// (a conta; na (b), o gerente da autorização) tiver menos de 32 chaves e a loja menos de 2.048 aprovações. As
+    /// novas são vistas em ordem de resumo; a recusa é definitiva (`recusados_teto`); o guardado nunca sai. A
+    /// retirada nunca é recusada por falta de lugar.
+    pub fn calcular_com_novas(
+        raiz: &LinhaRaiz,
+        contas: &EstadoDasContas,
+        guardadas: &[Aprovacao],
+        novas: &[Aprovacao],
+        retiradas: &[RetiradaLoja],
+    ) -> RegistroPlano {
+        let base: BTreeSet<(Chave, Resumo)> =
+            guardadas.iter().filter(|a| a.confere(raiz, contas) == Confere::Sim).map(Aprovacao::identidade).collect();
+        let mut todas = guardadas.to_vec();
+        todas.extend(novas.iter().cloned());
+        let mut r = Self::calcular_com_guardadas(raiz, contas, &todas, retiradas, Some(&base));
+        let g = guardadas.len();
+        r.aprovacoes_recusadas = r.aprovacoes_recusadas.iter().filter(|i| **i >= g).map(|i| i - g).collect();
+        r
+    }
+
+    fn calcular_com_guardadas(
+        raiz: &LinhaRaiz,
+        contas: &EstadoDasContas,
+        aprovacoes: &[Aprovacao],
+        retiradas: &[RetiradaLoja],
+        base: Option<&BTreeSet<(Chave, Resumo)>>,
+    ) -> RegistroPlano {
         let mut r = RegistroPlano::default();
         // As aprovações: uma por identidade, a de menor resumo.
         // Cada item é conferido antes de qualquer escolha: uma cópia com o mesmo corpo (o mesmo resumo) e a assinatura
         // estragada, chegando antes, nunca toma o lugar da boa.
         let mut por_identidade: BTreeMap<(Chave, Resumo), (Resumo, &Aprovacao)> = BTreeMap::new();
-        for a in aprovacoes {
+        for (i, a) in aprovacoes.iter().enumerate() {
             match a.confere(raiz, contas) {
                 Confere::Sim => {
                     let resumo = a.resumo();
@@ -640,8 +879,37 @@ impl RegistroPlano {
                         }
                     }
                 }
-                Confere::Nao => r.descartados += 1,
+                Confere::Nao => {
+                    r.descartados += 1;
+                    r.aprovacoes_recusadas.insert(i);
+                }
                 Confere::ContaDesconhecida => r.de_conta_desconhecida += 1,
+            }
+        }
+        // 010 (T007, P2): os tetos das aprovações novas.
+        if let Some(base) = base {
+            let mut por_conta: BTreeMap<Resumo, BTreeSet<Chave>> = BTreeMap::new();
+            let mut total = 0usize;
+            for (id, (_, a)) in &por_identidade {
+                if base.contains(id) {
+                    por_conta.entry(a.conta()).or_default().insert(a.chave());
+                    total += 1;
+                }
+            }
+            let mut novas: Vec<(Resumo, (Chave, Resumo))> =
+                por_identidade.iter().filter(|(id, _)| !base.contains(*id)).map(|(id, (res, _))| (*res, *id)).collect();
+            novas.sort();
+            for (resumo, id) in novas {
+                let a = por_identidade[&id].1;
+                let chaves = por_conta.entry(a.conta()).or_default();
+                let cabe_na_conta = chaves.contains(&a.chave()) || chaves.len() < super::ingresso::TETO_POR_CONTA;
+                if cabe_na_conta && total < APROVACOES_MAXIMAS {
+                    chaves.insert(a.chave());
+                    total += 1;
+                } else {
+                    por_identidade.remove(&id);
+                    r.recusados_teto.push(resumo);
+                }
             }
         }
         for (resumo, a) in por_identidade.into_values() {
@@ -650,12 +918,15 @@ impl RegistroPlano {
         }
         // As retiradas: para cada chave conhecida, a válida de menor resumo que a lista.
         let mut validas: BTreeMap<Resumo, &RetiradaLoja> = BTreeMap::new();
-        for x in retiradas {
+        for (i, x) in retiradas.iter().enumerate() {
             match x.confere(raiz, contas) {
                 Confere::Sim => {
                     validas.insert(x.resumo(), x);
                 }
-                Confere::Nao => r.descartados += 1,
+                Confere::Nao => {
+                    r.descartados += 1;
+                    r.retiradas_recusadas.insert(i);
+                }
                 Confere::ContaDesconhecida => r.de_conta_desconhecida += 1,
             }
         }
@@ -714,7 +985,18 @@ impl RegistroPlano {
     pub fn aprovadas_por(&self, conta: &Resumo) -> BTreeSet<Chave> {
         self.aprovacoes.values().filter(|a| a.conta() == *conta).map(Aprovacao::chave).collect()
     }
+
+    /// 010 (revisão 24, B10): a aprovação da `chave` pela `conta` não cabe mais na loja (as 2.048 da vida dela; a que só
+    /// repete uma identidade já guardada cabe). A origem recusa antes, com texto, o que a chegada recusaria.
+    pub fn loja_sem_lugar_para(&self, chave: Option<&Chave>, conta: &Resumo) -> bool {
+        self.aprovacoes.len() >= APROVACOES_MAXIMAS
+            && !chave.is_some_and(|k| self.aprovacoes.values().any(|a| a.chave() == *k && a.conta() == *conta))
+    }
 }
+
+/// 010 (revisão 24, B10): o texto na origem quando a loja já tem as 2.048 aprovações da vida dela.
+pub const TEXTO_LIMITE_DE_APROVACOES: &str =
+    "A loja chegou ao limite de computadores aprovados. Nenhum computador novo pode ser aprovado.";
 
 #[cfg(test)]
 mod testes {
@@ -1249,5 +1531,376 @@ mod testes {
             }
         }
         assert_eq!(esperado.autorizadas(), BTreeSet::from([ks[3]]));
+    }
+
+    // -----------------------------------------------------------------------
+    // 010 (T007, P2): os tetos das aprovações (doc 23 §4.2 v15).
+    // -----------------------------------------------------------------------
+
+    fn chave_sorteada() -> Chave {
+        publica_de(&Pacote::novo().unwrap().par_conta().unwrap())
+    }
+
+    /// A 33ª aprovação **nova** de uma conta é recusada; a retirada não devolve lugar (a aprovação retirada continua
+    /// contando); uma nova de outra conta entra; o guardado acima do teto (de antes) nunca sai; a retirada nunca é
+    /// recusada.
+    #[test]
+    fn t007_trinta_e_duas_por_conta() {
+        let l = loja();
+        let ks: Vec<Chave> = (0..34).map(|_| chave_sorteada()).collect();
+        let guardadas: Vec<Aprovacao> = ks[..32].iter().map(|k| l.aprovar(&l.ana, *k, "Caixa")).collect();
+        let retirada = l.retirar(&l.ana, &[ks[0]]);
+        let nova_ana = l.aprovar(&l.ana, ks[32], "Caixa");
+        let nova_bia = l.aprovar(&l.bia, ks[33], "Caixa");
+        let r = RegistroPlano::calcular_com_novas(
+            &l.raiz,
+            &l.contas,
+            &guardadas,
+            &[nova_ana.clone(), nova_bia.clone()],
+            std::slice::from_ref(&retirada),
+        );
+        assert_eq!(r.recusados_teto, vec![nova_ana.resumo()], "a 33ª da Ana é recusada, mesmo com uma retirada");
+        assert!(r.conhecidas.contains(&ks[33]) && !r.conhecidas.contains(&ks[32]));
+        assert_eq!(r.aprovadas_por(&l.ana.1).len(), 32);
+        assert!(r.retiradas.contains_key(&retirada.resumo()), "a retirada nunca é recusada");
+        // De antes (guardadas acima do teto): ficam todas.
+        let mut acima = guardadas.clone();
+        acima.push(nova_ana.clone());
+        let r = RegistroPlano::calcular_com_novas(&l.raiz, &l.contas, &acima, &[], &[]);
+        assert_eq!((r.aprovadas_por(&l.ana.1).len(), r.recusados_teto.len()), (33, 0), "o guardado nunca sai");
+        // A mesma aprovação já guardada chegando de novo não é nova.
+        let r = RegistroPlano::calcular_com_novas(&l.raiz, &l.contas, &guardadas, &guardadas[..1], &[]);
+        assert!(r.recusados_teto.is_empty());
+    }
+
+    /// A loja guarda no máximo 2.048 aprovações: com 64 gerentes de 32 aprovações cada, a nova de um 65º gerente
+    /// (que ainda tem lugar nos 32 dele) é recusada pelo teto da loja.
+    #[test]
+    fn t007_duas_mil_e_quarenta_e_oito_na_loja() {
+        let l = loja();
+        // 63 contas além da Ana e da Bia (a Bia cria 19; cada uma dessas, depois do 1º evento, até 19).
+        let (mut criacoes, mut eventos, mut gerentes) = (vec![], vec![], vec![]);
+        let contas = contas_com(&l, 63, &mut criacoes, &mut eventos, &mut gerentes);
+        assert_eq!(contas.contas.len(), 65);
+        let mut lista: Vec<&(Pacote, Resumo)> = vec![&l.ana, &l.bia];
+        lista.extend(gerentes.iter());
+        let mut guardadas = vec![];
+        for g in &lista[..64] {
+            for _ in 0..32 {
+                guardadas.push(aprovar_por(&l, g, chave_sorteada()));
+            }
+        }
+        assert_eq!(guardadas.len(), APROVACOES_MAXIMAS);
+        let nova = aprovar_por(&l, lista[64], chave_sorteada());
+        let r = RegistroPlano::calcular_com_novas(&l.raiz, &contas, &guardadas, std::slice::from_ref(&nova), &[]);
+        assert_eq!(r.aprovacoes.len(), APROVACOES_MAXIMAS);
+        assert_eq!(r.recusados_teto, vec![nova.resumo()], "a 2.049ª é recusada pelo teto da loja");
+        // Revisão 24, B10: a origem sabe disso antes (o convite, o atendimento e "aprovar este mesmo").
+        assert!(r.loja_sem_lugar_para(Some(&nova.chave()), &nova.conta()));
+        assert!(r.loja_sem_lugar_para(None, &nova.conta()), "o convite (a chave ainda não se sabe)");
+        let ja = &guardadas[0];
+        assert!(!r.loja_sem_lugar_para(Some(&ja.chave()), &ja.conta()), "a que repete uma identidade guardada cabe");
+        let um_a_menos = RegistroPlano::calcular(&l.raiz, &contas, &guardadas[1..], &[]);
+        assert!(!um_a_menos.loja_sem_lugar_para(Some(&nova.chave()), &nova.conta()));
+    }
+
+    /// 010 (T010, P1; doc 23 §4.2, "Testes do tamanho e da viagem"): a loja cheia nos tetos da Beta, medida. 80 contas
+    /// (as que a Bia e os gerentes novos criam, até 19 cada), 2.048 aprovações (32 por conta, em 64 contas) e 64
+    /// retiradas de 32 chaves (o maior tamanho de retirada). Mede o tamanho do registro em JSON e o tempo de conferir
+    /// as aprovações e as retiradas; confere que cabe nos limites de uma passada (20 mil itens e 32 MiB). Pesado: roda à
+    /// parte (`--ignored`), e os números vão para a evidência.
+    #[test]
+    #[ignore]
+    fn t010_o_pior_caso_medido() {
+        let l = loja();
+        let (mut criacoes, mut eventos, mut gerentes) = (vec![], vec![], vec![]);
+        let contas = contas_com(&l, 78, &mut criacoes, &mut eventos, &mut gerentes);
+        assert_eq!(contas.contas.len(), super::super::contas::CONTAS_MAXIMAS);
+        let mut lista: Vec<&(Pacote, Resumo)> = vec![&l.ana, &l.bia];
+        lista.extend(gerentes.iter());
+        let (mut aprovacoes, mut retiradas) = (vec![], vec![]);
+        for g in &lista[..64] {
+            let chaves: Vec<Chave> = (0..32).map(|_| chave_sorteada()).collect();
+            for k in &chaves {
+                aprovacoes.push(aprovar_por(&l, g, *k));
+            }
+            retiradas.push(
+                RetiradaLoja::assinar(
+                    &g.0.par_loja().unwrap(),
+                    &g.0.par_conta().unwrap(),
+                    g.1,
+                    LOJA,
+                    &chaves,
+                    &"m".repeat(tamanho::MOTIVO_BYTES),
+                    DATA,
+                    &[0xEE; 32],
+                )
+                .unwrap(),
+            );
+        }
+        let bytes: usize = criacoes.iter().map(|c| c.para_json().unwrap().len()).sum::<usize>()
+            + eventos.iter().map(|e| e.para_json().unwrap().len()).sum::<usize>()
+            + aprovacoes.iter().map(|a| a.para_json().unwrap().len()).sum::<usize>()
+            + retiradas.iter().map(|x| x.para_json().unwrap().len()).sum::<usize>();
+        let itens = criacoes.len() + eventos.len() + aprovacoes.len() + retiradas.len();
+        let t = std::time::Instant::now();
+        let r = RegistroPlano::calcular_com_novas(&l.raiz, &contas, &[], &aprovacoes, &retiradas);
+        let tempo = t.elapsed();
+        eprintln!(
+            "PIOR CASO: {itens} itens, {bytes} bytes ({:.1} MiB), {} aprovações, {} retiradas; conferir: {tempo:?}",
+            bytes as f64 / 1_048_576.0,
+            r.aprovacoes.len(),
+            r.retiradas.len()
+        );
+        assert_eq!(r.aprovacoes.len(), APROVACOES_MAXIMAS);
+        assert_eq!(r.retiradas.len(), 64);
+        assert!(itens <= super::super::ingresso::ITENS_MAXIMOS, "{itens} itens");
+        assert!(bytes <= 32 * 1024 * 1024, "{bytes} bytes");
+    }
+
+    /// 010 (T010, P2; B-14 da revisão 29): uma aprovação **guardada** que não confere (um banco restaurado, ou mexido
+    /// por fora) não entra nas posições das recusadas novas: sem o filtro, a posição dela menos as guardadas estouraria.
+    #[test]
+    fn t010_a_guardada_que_nao_confere_nao_vira_posicao_de_nova() {
+        let l = loja();
+        let mut guardada_ruim = l.aprovar(&l.ana, [81; 32], "Caixa G");
+        let Aprovacao::Loja(a) = &mut guardada_ruim else { unreachable!() };
+        a.assinatura_conta[0] ^= 1;
+        let guardada_boa = l.aprovar(&l.ana, [82; 32], "Caixa H");
+        let mut nova_ruim = l.aprovar(&l.ana, [83; 32], "Caixa N");
+        let Aprovacao::Loja(n) = &mut nova_ruim else { unreachable!() };
+        n.assinatura_conta[0] ^= 1;
+        let nova_boa = l.aprovar(&l.ana, [84; 32], "Caixa M");
+        let r = RegistroPlano::calcular_com_novas(
+            &l.raiz,
+            &l.contas,
+            &[guardada_ruim, guardada_boa],
+            &[nova_ruim, nova_boa],
+            &[],
+        );
+        assert_eq!(r.aprovacoes_recusadas, BTreeSet::from([0]), "só a nova ruim, na posição dela entre as novas");
+        assert!(r.autorizada(&[84; 32]) && r.autorizada(&[82; 32]));
+    }
+
+    fn aprovar_por(l: &Loja, quem: &(Pacote, Resumo), chave: Chave) -> Aprovacao {
+        l.aprovar(quem, chave, "Caixa")
+    }
+
+    /// As contas da `l` mais `n` gerentes novos (a Bia cria até 19; cada um desses, depois do 1º evento, até 19).
+    fn contas_com(
+        l: &Loja,
+        n: usize,
+        criacoes: &mut Vec<Criacao>,
+        eventos: &mut Vec<Evento>,
+        gerentes: &mut Vec<(Pacote, Resumo)>,
+    ) -> EstadoDasContas {
+        // O estado parte do da loja (Ana e Bia) e cresce a cada criação (só as pontas importam para criar a próxima).
+        let mut estado = l.contas.clone();
+        // O criador da vez: a Bia e, depois, os gerentes novos, em ordem (por índice: o `Pacote` não se copia).
+        let mut proximo: Option<usize> = None;
+        let mut feitos = 0;
+        while feitos < n {
+            let quem: &(Pacote, Resumo) = match proximo {
+                None => &l.bia,
+                Some(i) => &gerentes[i],
+            };
+            let mut novos: Vec<(Pacote, Resumo)> = vec![];
+            for _ in 0..19 {
+                if feitos == n {
+                    break;
+                }
+                let novo = quem.0.para_conta_nova().unwrap();
+                let cad = cadeados(&novo);
+                let par = quem.0.par_conta().unwrap();
+                let ponta = estado.ponta(&quem.1).unwrap();
+                let criador = Criador { par: &par, conta: quem.1, ponta };
+                let c = Criacao::assinar(
+                    &novo.par_loja().unwrap(),
+                    &novo.par_conta().unwrap(),
+                    Some(&criador),
+                    LOJA,
+                    &format!("0193a1b2-c3d4-7e5f-8a9b-3000000000{feitos:02}"),
+                    VAGAS_PADRAO,
+                    false,
+                    NENHUM,
+                    cad.resumo(),
+                    DATA,
+                );
+                let id = c.id();
+                let e = Evento::assinar(&novo.par_conta().unwrap(), id, (0, id), CorpoEvento::Cadeados(cad), DATA);
+                // O estado só cresce: aplica a criação e o 1º evento sobre o anterior (pela ponta do criador).
+                acrescentar(&mut estado, &c, &e, quem);
+                criacoes.push(c);
+                eventos.push(e);
+                novos.push((novo, id));
+                feitos += 1;
+            }
+            gerentes.extend(novos);
+            proximo = Some(proximo.map_or(0, |i| i + 1));
+        }
+        estado
+    }
+
+    /// Acrescenta ao estado a criação `c` (feita por `quem`) e o 1º evento `e` da conta nova, como o cálculo faria.
+    fn acrescentar(estado: &mut EstadoDasContas, c: &Criacao, e: &Evento, quem: &(Pacote, Resumo)) {
+        let id = c.id();
+        estado.contas.get_mut(&quem.1).unwrap().nos.insert(id, c.criador_posicao);
+        let mut conta = estado.contas[&quem.1].clone();
+        conta.id = id;
+        conta.chave = c.chave_nova;
+        conta.usuario_id = c.usuario_id.clone();
+        conta.criador = Some(quem.1);
+        conta.resumo_cadeados = c.resumo_cadeados;
+        conta.nos = BTreeMap::from([(id, 0), (e.resumo(), 1)]);
+        conta.cadeados = None;
+        estado.contas.insert(id, conta);
+    }
+
+    fn livres(l: &Loja, quem: &(Pacote, Resumo), geracao: u32, acoes: &[&str]) -> Livres {
+        Livres::assinar(
+            &quem.0.par_loja().unwrap(),
+            &quem.0.par_conta().unwrap(),
+            quem.1,
+            &l.raiz.loja_id,
+            geracao,
+            acoes.iter().map(|a| a.to_string()).collect(),
+            DATA,
+        )
+    }
+
+    /// 010 (T014; desenho A §4.3): o item `livres` assinado pela loja e pela conta confere; o forjado, o de outro
+    /// domínio e o da conta desconhecida não; o JSON volta igual e acima de 2 KB nem é lido.
+    #[test]
+    fn t014_o_item_livres_confere_pelas_duas_assinaturas() {
+        let l = loja();
+        let item = livres(&l, &l.bia, 1, &["estornar", "financeiro"]);
+        assert_eq!(item.confere(&l.raiz, &l.contas), Confere::Sim);
+        let json = item.para_json().unwrap();
+        assert_eq!(Livres::de_json(&json), Some(item.clone()));
+        // Assinado pela conta de outra pessoa (a da Ana no lugar da Bia): não confere.
+        let mut trocado = item.clone();
+        trocado.assinatura_conta =
+            formato::assinar(&l.ana.0.par_conta().unwrap(), DominioBeta::LivresLoja, &item.corpo());
+        assert_eq!(trocado.confere(&l.raiz, &l.contas), Confere::Nao);
+        // A mesma assinatura num domínio vizinho (a retirada) não vale aqui.
+        let mut outro = item.clone();
+        outro.assinatura_loja =
+            formato::assinar(&l.bia.0.par_loja().unwrap(), DominioBeta::RetiradaLoja, &item.corpo());
+        assert_eq!(outro.confere(&l.raiz, &l.contas), Confere::Nao);
+        // Uma conta que não existe aqui.
+        let mut desconhecida = item.clone();
+        desconhecida.conta = [9; 32];
+        desconhecida.assinatura_loja =
+            formato::assinar(&l.bia.0.par_loja().unwrap(), DominioBeta::LivresLoja, &desconhecida.corpo());
+        assert_eq!(desconhecida.confere(&l.raiz, &l.contas), Confere::ContaDesconhecida);
+        // O tamanho: 2.001 bytes nem é lido (espaços no fim mantêm o JSON válido); 2.000 é.
+        let mut grande = json.clone();
+        grande.push_str(&" ".repeat(tamanho::LIVRES - json.len()));
+        assert!(Livres::de_json(&grande).is_some(), "2.000 bytes");
+        grande.push(' ');
+        assert!(Livres::de_json(&grande).is_none(), "2.001 bytes");
+    }
+
+    /// Mutante M6a da campanha `opus_0412_mut3`: o item do lote (depois dos `completos`) só vale se a chave conferida na
+    /// viagem é a da conta. Pela viagem isso sempre bate (o id da conta é o resumo de um corpo que leva a chave), então
+    /// a guarda é uma segunda proteção, e o teste chama a escolha direto, com a chave errada ou sem nenhuma.
+    #[test]
+    fn t020_o_livres_do_lote_so_vale_com_a_chave_da_conta() {
+        let l = loja();
+        let item = livres(&l, &l.bia, 1, &["estornar"]);
+        let chave_bia = l.contas.conta(&l.bia.1).unwrap().chave;
+        let chave_ana = l.contas.conta(&l.ana.1).unwrap().chave;
+        let escolher = |m: &BTreeMap<Resumo, Chave>| {
+            EscolhaLivres::calcular_com(&l.raiz, &l.contas, std::slice::from_ref(&item), 0, Some(m))
+        };
+        let certa = escolher(&BTreeMap::from([(l.bia.1, chave_bia)]));
+        assert_eq!(certa.escolhido.as_ref(), Some(&item), "com a chave da conta, vale");
+        for (caso, m) in [("outra chave", BTreeMap::from([(l.bia.1, chave_ana)])), ("sem chave", BTreeMap::new())] {
+            let e = escolher(&m);
+            assert_eq!(e.escolhido, None, "{caso}: não vale");
+            assert_eq!(e.recusados, BTreeSet::from([0]), "{caso}: recusado");
+        }
+    }
+
+    /// 010 (T014; parecer 44, M-1): os bytes do `livres` montados à mão (desenho A §4.3, com a contagem das ações na
+    /// frente da lista, B-7(a)) e cada campo coberto pelas duas assinaturas.
+    #[test]
+    fn t014_os_bytes_do_item_livres() {
+        fn u32be(n: u32) -> Vec<u8> {
+            n.to_be_bytes().to_vec()
+        }
+        fn texto(t: &str) -> Vec<u8> {
+            [u32be(t.len() as u32), t.as_bytes().to_vec()].concat()
+        }
+        let l = loja();
+        let item = livres(&l, &l.bia, 7, &["estornar", "financeiro"]);
+        let esperado = [
+            texto(&l.raiz.loja_id),
+            u32be(7),
+            u32be(2),
+            texto("estornar"),
+            texto("financeiro"),
+            l.bia.1.to_vec(),
+            texto(DATA),
+        ]
+        .concat();
+        assert_eq!(item.corpo(), esperado);
+        assert_eq!(item.confere(&l.raiz, &l.contas), Confere::Sim);
+        let mudancas: [(&str, fn(&mut Livres)); 5] = [
+            ("loja_id", |x| x.loja_id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c".into()),
+            ("geracao", |x| x.geracao = 8),
+            ("acoes", |x| x.acoes = vec!["estornar".into()]),
+            ("conta", |x| x.conta = [9; 32]),
+            ("assinado_em", |x| x.assinado_em = "2026-11-28T12:00:01-03:00".into()),
+        ];
+        for (campo, mudar) in mudancas {
+            let mut f = item.clone();
+            mudar(&mut f);
+            assert_ne!(f.corpo(), item.corpo(), "{campo} está no corpo");
+            let corpo = f.corpo();
+            assert!(
+                !formato::conferir(DominioBeta::LivresLoja, &l.raiz.chave_loja, &corpo, &f.assinatura_loja),
+                "{campo}: a assinatura da loja reprova"
+            );
+            let chave_bia = l.contas.conta(&l.bia.1).unwrap().chave;
+            assert!(
+                !formato::conferir(DominioBeta::LivresLoja, &chave_bia, &corpo, &f.assinatura_conta),
+                "{campo}: a da conta também"
+            );
+        }
+    }
+
+    /// 010 (T014; desenho A §4.3): a forma. Geração de 1 a 1.000.000; ações só de `ACOES_DO_GERENTE`, em ordem e sem
+    /// repetição (nenhuma e todas valem).
+    #[test]
+    fn t014_a_forma_do_item_livres() {
+        let l = loja();
+        let todas: Vec<&str> = {
+            let mut v: Vec<&str> = crate::servico::api::ACOES_DO_GERENTE.iter().map(|(id, _)| *id).collect();
+            v.sort_unstable();
+            v
+        };
+        for (geracao, acoes, vale) in [
+            (1, vec![], true),
+            (GERACAO_MAXIMA, todas.clone(), true),
+            (0, vec![], false),
+            (GERACAO_MAXIMA + 1, vec![], false),
+            (2, vec!["financeiro", "estornar"], false),
+            (2, vec!["estornar", "estornar"], false),
+            (2, vec!["vender"], false),
+            (2, vec!["precos"], false),
+        ] {
+            let item = livres(&l, &l.bia, geracao, &acoes);
+            let esperado = if vale { Confere::Sim } else { Confere::Nao };
+            assert_eq!(item.confere(&l.raiz, &l.contas), esperado, "geração {geracao}, ações {acoes:?}");
+        }
+        // O pior caso (todas as ações) cabe nos 2 KB.
+        let pior = livres(&l, &l.bia, GERACAO_MAXIMA, &todas).para_json().unwrap();
+        println!("T014 pior caso: livres = {} bytes (máximo {})", pior.len(), tamanho::LIVRES);
+        assert!(pior.len() <= tamanho::LIVRES, "o pior caso tem {} bytes", pior.len());
+        // Outra loja.
+        let mut outra = livres(&l, &l.bia, 1, &[]);
+        outra.loja_id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5c".into();
+        assert_eq!(outra.confere(&l.raiz, &l.contas), Confere::Nao);
     }
 }

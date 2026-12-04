@@ -12,9 +12,10 @@
 //! ([`resumo`]). **A assinatura** é Ed25519 sobre `domínio || corpo` ([`assinar`], [`conferir`]); ela é determinística
 //! (o mesmo corpo da mesma chave dá a mesma assinatura).
 //!
-//! **Os 8 domínios** (G2): os 7 de assinatura ([`DominioBeta`]) e o `rustinho/conta/cadeados\0`, só de resumo, nunca
-//! assinado ([`DOMINIO_CADEADOS`]; H9: ele não leva o prefixo `rustinho/resumo\0` de propósito: o domínio próprio já
-//! começa diferente de todos os outros resumos). Todos terminam em `\0`, então nenhum é começo de outro.
+//! **Os 9 domínios** (G2; 010, T014: o `LivresLoja` da fase A, desenho A §4.3): os 8 de assinatura ([`DominioBeta`]) e
+//! o `rustinho/conta/cadeados\0`, só de resumo, nunca assinado ([`DOMINIO_CADEADOS`]; H9: ele não leva o prefixo
+//! `rustinho/resumo\0` de propósito: o domínio próprio já começa diferente de todos os outros resumos). Todos terminam
+//! em `\0`, então nenhum é começo de outro.
 
 use ring::signature::{self, Ed25519KeyPair};
 use sha2::{Digest, Sha256};
@@ -33,7 +34,8 @@ pub const PREFIXO_RESUMO: &[u8] = b"rustinho/resumo\0";
 /// O domínio só de resumo do conjunto de cadeados de uma criação (G2, H9). Nunca é assinado.
 pub const DOMINIO_CADEADOS: &[u8] = b"rustinho/conta/cadeados\0";
 
-/// Os 7 domínios de assinatura da Beta (E11). Os nomes são fixos: mudar um muda todos os resumos e assinaturas.
+/// Os 8 domínios de assinatura da Beta (E11; o `LivresLoja` entra na fase A). Os nomes são fixos: mudar um muda todos
+/// os resumos e assinaturas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum DominioBeta {
     /// A linha-raiz da loja (assinada pela chave da loja).
@@ -50,11 +52,14 @@ pub enum DominioBeta {
     AprovacaoAtendente,
     /// A retirada em lista, pela loja.
     RetiradaLoja,
+    /// 010 (T014; desenho A §4.3, M-1, DA6): a lista de ações liberadas para todos (o item `livres` do registro plano),
+    /// assinada pela loja e pela conta que agiu.
+    LivresLoja,
 }
 
 impl DominioBeta {
     /// Todos, na ordem da declaração.
-    pub const TODOS: [DominioBeta; 7] = [
+    pub const TODOS: [DominioBeta; 8] = [
         DominioBeta::LojaRaiz,
         DominioBeta::ContaCriacao,
         DominioBeta::ContaEvento,
@@ -62,6 +67,7 @@ impl DominioBeta {
         DominioBeta::AprovacaoLoja,
         DominioBeta::AprovacaoAtendente,
         DominioBeta::RetiradaLoja,
+        DominioBeta::LivresLoja,
     ];
 
     /// A marca do domínio (com o `\0` no fim).
@@ -74,6 +80,7 @@ impl DominioBeta {
             DominioBeta::AprovacaoLoja => b"rustinho/aprovacao/loja\0",
             DominioBeta::AprovacaoAtendente => b"rustinho/aprovacao/atendente\0",
             DominioBeta::RetiradaLoja => b"rustinho/retirada/loja\0",
+            DominioBeta::LivresLoja => b"rustinho/loja/livres\0",
         }
     }
 }
@@ -97,8 +104,20 @@ pub fn assinar(par: &Ed25519KeyPair, dominio: DominioBeta, corpo: &[u8]) -> Assi
     saida
 }
 
+#[cfg(test)]
+thread_local!(static CONFERENCIAS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) });
+
+/// Só nos testes: quantas assinaturas esta thread já conferiu (revisão 24, A2: medir o que se confere com a gravação
+/// reservada).
+#[cfg(test)]
+pub(crate) fn conferencias() -> u64 {
+    CONFERENCIAS.with(|c| c.get())
+}
+
 /// A assinatura de `domínio || corpo` pela chave pública `publica` confere?
 pub fn conferir(dominio: DominioBeta, publica: &Chave, corpo: &[u8], assinatura: &Assinatura) -> bool {
+    #[cfg(test)]
+    CONFERENCIAS.with(|c| c.set(c.get() + 1));
     let mut mensagem = Vec::with_capacity(dominio.marca().len() + corpo.len());
     mensagem.extend_from_slice(dominio.marca());
     mensagem.extend_from_slice(corpo);
@@ -113,9 +132,17 @@ pub mod tamanho {
     pub const CRIACAO: usize = 4_000;
     /// Um evento com o conjunto de cadeados: 2,5 KB.
     pub const CADEADOS: usize = 2_500;
-    /// O maior dos tipos de evento que este programa conhece (na B, só o de cadeados; a saída da A tem 8 KB). Acima
-    /// dele, um evento nem é lido.
-    pub const EVENTO_MAIOR: usize = CADEADOS;
+    /// 010 (T014; desenho A §4.1, doc 23 §4.2): "passar vagas", 1 KB.
+    pub const PASSAR_VAGAS: usize = 1_000;
+    /// "Aceitar vagas", 1,5 KB.
+    pub const ACEITAR_VAGAS: usize = 1_500;
+    /// Cada uma das saídas ("deixar de ser gerente" e "sair da loja"), 8 KB.
+    pub const SAIDA: usize = 8_000;
+    /// O maior dos tipos de evento que este programa conhece (a saída, desde a fase A). Acima dele, um evento nem é
+    /// lido; abaixo, vale o máximo do tipo.
+    pub const EVENTO_MAIOR: usize = SAIDA;
+    /// O item `livres` do registro plano (desenho A §4.3): 2 KB.
+    pub const LIVRES: usize = 2_000;
     /// Uma aprovação (com a autorização e o nome): 2 KB (I10: a T004 mede o pior caso com o nome em UTF-8).
     pub const APROVACAO: usize = 2_000;
     /// Uma retirada: 0,6 KB mais 0,1 KB por chave (no máximo 32 chaves, 3,8 KB).
@@ -170,9 +197,9 @@ impl Corpo {
         self
     }
 
-    /// Uma lista de itens de 32 bytes, com a contagem `u32` na frente. Quem chama confere antes que ela é canônica
-    /// ([`lista_canonica`]).
-    pub fn lista(mut self, itens: &[[u8; 32]]) -> Corpo {
+    /// Uma lista de itens de tamanho fixo (32 bytes; 16 nas `vistas` das saídas, T014), com a contagem `u32` na frente.
+    /// Quem chama confere antes que ela é canônica ([`lista_canonica`]).
+    pub fn lista<const N: usize>(mut self, itens: &[[u8; N]]) -> Corpo {
         self.0.extend_from_slice(&(itens.len() as u32).to_be_bytes());
         for i in itens {
             self.0.extend_from_slice(i);
@@ -217,6 +244,27 @@ pub mod hex_fixo {
     }
 }
 
+/// 010 (T014): uma lista de campos de tamanho fixo `N` em hexadecimal minúsculo no JSON (as passagens de um "aceitar
+/// vagas", as `vistas` das saídas). A ordem e a repetição são conferidas na forma do item, não aqui.
+pub mod hex_lista {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    #[allow(clippy::ptr_arg)]
+    pub fn serialize<S: Serializer, const N: usize>(v: &Vec<[u8; N]>, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(v.iter().map(|b| super::super::hex(b)))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<Vec<[u8; N]>, D::Error> {
+        Vec::<String>::deserialize(d)?
+            .iter()
+            .map(|t| {
+                super::super::de_hex::<N>(t)
+                    .ok_or_else(|| serde::de::Error::custom("item em hexadecimal com o tamanho errado"))
+            })
+            .collect()
+    }
+}
+
 /// Um campo opcional de 64 bytes (a assinatura do criador, que a primeira criação não tem).
 pub mod hex_64_opcional {
     use serde::{Deserialize, Deserializer, Serializer};
@@ -242,9 +290,9 @@ pub mod hex_64_opcional {
 mod testes {
     use super::*;
 
-    /// E11 e G2: os 8 nomes são fixos, distintos, terminam em `\0` e nenhum é começo de outro.
+    /// E11 e G2 (e T014, o `LivresLoja`): os 9 nomes são fixos, distintos, terminam em `\0` e nenhum é começo de outro.
     #[test]
-    fn os_oito_dominios_sao_fixos_e_separados() {
+    fn os_nove_dominios_sao_fixos_e_separados() {
         let nomes: Vec<&[u8]> = DominioBeta::TODOS.iter().map(|d| d.marca()).chain([DOMINIO_CADEADOS]).collect();
         assert_eq!(
             nomes,
@@ -256,6 +304,7 @@ mod testes {
                 b"rustinho/aprovacao/loja\0",
                 b"rustinho/aprovacao/atendente\0",
                 b"rustinho/retirada/loja\0",
+                b"rustinho/loja/livres\0",
                 b"rustinho/conta/cadeados\0",
             ]
         );
@@ -284,6 +333,10 @@ mod testes {
         let l = Corpo::novo().lista(&[[1; 32], [2; 32]]).fim();
         assert_eq!(&l[..4], &[0, 0, 0, 2]);
         assert_eq!(l.len(), 4 + 64);
+        // T014: a lista de 16 bytes (as `vistas`) tem a mesma forma.
+        let v = Corpo::novo().lista(&[[3u8; 16]]).fim();
+        assert_eq!(&v[..4], &[0, 0, 0, 1]);
+        assert_eq!(v.len(), 4 + 16);
         assert!(lista_canonica(&[[1u8; 32], [2; 32]]));
         assert!(!lista_canonica(&[[2u8; 32], [1; 32]]), "fora de ordem");
         assert!(!lista_canonica(&[[1u8; 32], [1; 32]]), "repetida");

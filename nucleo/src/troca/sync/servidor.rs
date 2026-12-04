@@ -42,9 +42,10 @@ pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> R
 }
 
 /// Atende pelo protocolo 4 (DT-P4-27): só se este caixa fala o P4; o aperto de mão
-/// só aceita as chaves autorizadas agora; o registro do outro caixa entra antes de
-/// tudo; o `dispositivo` declarado tem de ser o da aprovação da chave do canal; a
-/// resposta leva o registro deste caixa. Depois, as mesmas regras de sempre.
+/// só aceita as chaves autorizadas agora; o `dispositivo` declarado tem de ser o da
+/// aprovação da chave do canal. Depois, as mesmas regras de sempre. (010, T008: o
+/// registro de caixas não vai mais em toda resposta; viaja pela `viagem`, em páginas,
+/// quando o resumo é outro.)
 fn atender_p4(
     caminho: &Path,
     conn: &mut Connection,
@@ -94,18 +95,15 @@ fn atender_p4(
         return canal.enviar_json(&resposta.para_json()?, Duration::from_secs(30), Some(parar));
     }
     let origem = canal.peer_addr().map(|a| a.ip().to_string()).unwrap_or_default();
-    let mut fio = p4::FioP4::do_servidor(canal, p4::registro_em_json(conn, &ctx.loja)?);
-    // 010 (T006a, P7; H5, I5): numa loja da Beta, a 1ª mensagem leva o resumo da linha-raiz de quem pede; outro (ou
-    // nenhum) é outra loja: recusa, e o aviso do Início anota a tentativa.
-    if let Some(lr) = &ctx.beta {
-        if pedido["raiz"].as_str() != Some(crate::troca::protocolo4::hex(&lr.resumo()).as_str()) {
-            crate::loja::anotar_outra_loja(conn, pedido["nome"].as_str().unwrap_or(""), &origem)?;
-            return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                                       "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
-                                       "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA }));
-        }
+    let mut fio = p4::FioP4::novo(canal);
+    // 010 (T006a, P7; H5, I5): a 1ª mensagem leva o resumo da linha-raiz de quem pede; outro (ou nenhum) é outra loja:
+    // recusa, e o aviso do Início anota a tentativa.
+    if pedido["raiz"].as_str() != Some(crate::troca::protocolo4::hex(&ctx.linha.resumo()).as_str()) {
+        crate::loja::anotar_outra_loja(conn, pedido["nome"].as_str().unwrap_or(""), &origem)?;
+        return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
+                                   "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                                   "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA }));
     }
-    // C2R2-3: o pedido não traz mais o registro (ele vai só nas respostas): nada a juntar.
     let disp = pedido["dispositivo"].as_str().unwrap_or_default().to_string();
     if ctx.chave_de(conn, &disp)? != Some(par) {
         p4::anotar_recusa_de_identidade(&disp, &par);
@@ -113,39 +111,20 @@ fn atender_p4(
                                    "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                    "recusado": p4::TEXTO_CAIXA_NAO_CONFERE }));
     }
-    fio.trocar_registro(p4::registro_em_json(conn, &ctx.loja)?);
     atender_pedido(conn, a, &mut fio, pedido)
 }
 
 /// As regras da troca para um pedido já recebido pelo `fio` (DT-P4-12: o mesmo
 /// atendimento para qualquer fio; hoje, o do protocolo 3).
 pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn Fio, pedido: Value) -> Resultado<()> {
-    if pedido["tipo"] != "puxar" && pedido["tipo"] != "faixa" {
+    if pedido["tipo"] != "puxar" && pedido["tipo"] != "faixa" && pedido["tipo"] != "registro" {
         return Ok(());
     }
     if pedido["protocolo"].as_i64() != Some(PROTOCOLO) {
         return Err(Erro::validacao(PROTOCOLO_DIFERENTE));
     }
-    // FALHA-01: é da mesma loja? Antes de entregar qualquer coisa (e antes de
-    // conhecê-lo como caixa da loja).
-    let quem_pede = pedido["dispositivo"].as_str().unwrap_or_default().to_string();
-    if !quem_pede.is_empty() && quem_pede != a.dispositivo {
-        match crate::loja::decidir(conn, &quem_pede, &pedido, false)? {
-            crate::loja::Decisao::Recusa => {
-                let origem = fio.origem().map(|e| e.ip().to_string()).unwrap_or_default();
-                crate::loja::anotar_outra_loja(conn, pedido["nome"].as_str().unwrap_or(""), &origem)?;
-                let (loja, novo) = crate::loja::campos(conn)?;
-                return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                             "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
-                             "loja": loja, "novo": novo, "outraLoja": true,
-                             "recusado": crate::loja::TEXTO_RECUSA_LA }));
-            }
-            crate::loja::Decisao::Aceita => crate::loja::confirmar(conn, &quem_pede)?,
-            // Este caixa ainda não tem usuários (está entrando numa loja):
-            // não confirma ninguém e não entrega nada (logo abaixo).
-            crate::loja::Decisao::NadaAReceber => {}
-        }
-    }
+    // FALHA-01 (T006b, P5): a loja já foi conferida antes (o canal e a linha-raiz da 1ª mensagem); um caixa sem
+    // usuários (entrando numa loja) não entrega nada (`sou_novo`, logo abaixo).
     // Pedido de faixa de códigos das peças: só o distribuidor atende, numa
     // gravação só (veja `faixas::atender_pedido`).
     if pedido["tipo"] == "faixa" {
@@ -166,6 +145,10 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
                      "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
                      "recusado": TEXTO_RETIRADO_LA }));
+    }
+    // 010 (T008): uma página do registro de caixas (quem pediu já foi conferido: o canal, a loja e a identidade).
+    if pedido["tipo"] == "registro" {
+        return fio.enviar(&super::viagem::responder_pagina(conn, &pedido)?);
     }
     // Passo 5.2, regra de versão homogênea (veja `RECURSO_CLASSES`): um caixa
     // de versão anterior não recebe nada, e o gerente vê o motivo aqui também.
@@ -215,6 +198,8 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     if let Some(r) = resumo_do_servidor(conn, &quem, &pedido, seq_maxima, sou_novo) {
         resposta["resumo"] = r;
     }
+    // 010 (T008): o resumo do registro de caixas daqui, e se quem pediu precisa buscá-lo.
+    super::viagem::campos_da_resposta(conn, &pedido, &mut resposta)?;
     fio.enviar(&resposta)
 }
 

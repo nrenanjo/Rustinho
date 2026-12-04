@@ -178,13 +178,9 @@ fn completar(conn: &Connection, mut a: Aviso) -> Resultado<Aviso> {
             "encomendas" | "encomendas_numero_repetido" => "Ver encomendas",
             "oficina" => "Ver ordens de serviço",
             // Caso 8 (C8, 0.9.18): o modo seguro leva ao Backup (restaurar).
-            "backup"
-            | "backup_nuvem"
-            | "backup_protecao"
-            | "restauracao_interrompida"
-            | "backup_sem_tranca"
-            | "backup_chave_nao_confirmada"
-            | "banco_defeito" => "Ver backup",
+            "backup" | "backup_nuvem" | "backup_protecao" | "restauracao_interrompida" | "banco_defeito" => {
+                "Ver backup"
+            }
             // NOTIF-01 (0.9.18): o botão abre Simultaneidade › Duplicatas.
             "conflitos" | "codigos" | "codigos_bloqueio" => "Ver duplicatas",
             "referencias" | "referencias_atrasadas" | "outra_loja" => "Ver caixas",
@@ -418,7 +414,6 @@ pub const NOMES_DAS_OPERACOES: &[(&str, &str)] = &[
     ("caixa_abrir", "Abertura do caixa"),
     ("caixa_fechar", "Fechamento do caixa"),
     ("caixa_movimentar", "Movimento do caixa"),
-    ("caixa_readmitir", "Caixa readmitido na loja"),
     ("caixa_retirar", "Caixa retirado da loja"),
     ("categoria_salvar", "Categoria do financeiro"),
     ("cheque_depositar", "Depósito de cheque"),
@@ -1314,47 +1309,8 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
         );
         avisos.push(a);
     }
-    // F02 (passo 6.7, DP-32): já houve backup e a loja ainda não tem a chave
-    // (nenhum gerente entrou): as cópias saem sem tranca. O Drive recusa essas
-    // cópias, mas a do computador fica aberta; o aviso diz como resolver.
-    if !b.ultimo.is_empty() && backup::publica_da_loja(conn)?.is_none() {
-        let mut a = Aviso::simples(
-            "backup_sem_tranca",
-            &hoje,
-            "Backup".into(),
-            "Os backups ainda saem sem tranca".into(),
-            String::new(),
-            "configuracoes",
-        )
-        .categoria(ATENCAO)
-        .secao("backup");
-        a.descricao = "Enquanto nenhum gerente entrou no Rustinho, a loja não tem a chave que tranca os backups: \
-             quem tiver o arquivo abre os dados da loja. Entre uma vez como gerente para criar a chave; daí em \
-             diante os backups saem trancados."
-            .into();
-        avisos.push(a);
-    }
-    // T099 (N1 da 3ª conferência): a chave dos backups ainda não foi confirmada por um gerente neste computador
-    // (depois da atualização, de entrar numa loja, ou de a chave mudar): as cópias antigas não são apagadas, para
-    // não perder a única que abre. O disco cresce até um gerente digitar a senha aqui.
-    if !b.ultimo.is_empty() && !backup::chave_confirmada(conn)? {
-        let mut a = Aviso::simples(
-            "backup_chave_nao_confirmada",
-            &hoje,
-            "Backup".into(),
-            "As cópias antigas do backup não estão sendo apagadas".into(),
-            String::new(),
-            "configuracoes",
-        )
-        .categoria(ATENCAO)
-        .secao("backup");
-        a.descricao = "Nenhum gerente confirmou ainda, neste computador, a chave que tranca os backups. Para não \
-             perder a única cópia que abre, o Rustinho guarda todas as antigas. Basta um gerente digitar a senha \
-             dele aqui (para entrar ou para liberar uma tela). Se o aviso continuar, a chave foi trocada em outro \
-             caixa: entre aqui com um gerente que entrou lá depois da troca."
-            .into();
-        avisos.push(a);
-    }
+    // (T006b, P6; BUG-20261129-CHVB: os avisos da chave de antes, "os backups saem sem tranca" e "a chave não foi
+    // confirmada", saíram. Na Beta, a chave das cópias é a da linha-raiz assinada, desde a criação da loja.)
     // T013 (DT-P4-41, DT-P4-10): este caixa da loja ainda não foi aprovado no
     // protocolo 4 e já há caixas atualizados na rede: sem a aprovação (uma vez,
     // pelo convite do gerente), ele não troca dados com eles.
@@ -1376,22 +1332,44 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
         a.acao = "Ver caixas".into();
         avisos.push(a);
     }
-    // C2R4-1: o registro de caixas da loja deixou aprovações de fora por falta de lugar
-    // (um caixa aprovou caixas demais: pode ser um computador roubado). Retirar esse
-    // caixa no primeiro caixa da loja devolve o lugar, e o aviso sai sozinho.
-    if crate::sync::registro_de_caixas_cheio(conn)? {
+    // 010 (T007, P5; doc 23 §4.2 v15, V9-M1, V10-M2): a loja chegou a um teto (80 contas de gerente ou 2.048
+    // computadores aprovados): o que é novo passa a ser recusado. Conta direto no banco (o guardado só tem o que vale).
+    if let Some(texto) = limite_da_loja(conn)? {
         let mut a = Aviso::simples(
-            "p4.registro_cheio",
+            "p4.limite_da_loja",
             &hoje,
-            "Registro de caixas cheio".to_string(),
-            "Confira os caixas da loja".to_string(),
+            texto.to_string(),
+            "Contas e computadores novos não entram mais".to_string(),
             String::new(),
             "configuracoes",
         )
         .categoria(ATENCAO)
         .secao("caixas");
-        a.descricao = crate::troca::protocolo4::aprovados::TEXTO_REGISTRO_CHEIO.to_string();
-        a.acao = "Ver caixas".into();
+        a.descricao = "A loja chegou ao limite do que guarda na vida dela. O que já existe continua funcionando; \
+                       contas de gerente ou computadores novos não são mais aceitos."
+            .to_string();
+        avisos.push(a);
+    }
+    // 010 (T008, P3; doc 23 §4.2 v15, V9-M1, V10-M2): a última viagem do registro trouxe coisas assinadas por uma
+    // conta que este computador não conhece (não foram guardadas). Revisão 24, B2: o número é de cada outro caixa, e o
+    // aviso usa o maior (a viagem de um caixa que não tem o item não apaga o aviso que outro deu).
+    let desconhecidos = crate::sync::p4_desconhecidos(conn)?;
+    if desconhecidos > 0 {
+        let mut a = Aviso::simples(
+            "p4.assinado_por_desconhecida",
+            &hoje,
+            "Há coisas assinadas por uma conta que este computador não conhece".to_string(),
+            "Confira os gerentes da loja".to_string(),
+            String::new(),
+            "configuracoes",
+        )
+        .categoria(ATENCAO)
+        .secao("caixas");
+        a.descricao = format!(
+            "Na última troca de dados, {desconhecidos} {} de uma conta de gerente que este computador não conhece. \
+             Nada disso foi guardado. Se isso continuar, confira com os gerentes da loja quem criou essa conta.",
+            if desconhecidos == 1 { "item chegou assinado" } else { "itens chegaram assinados" }
+        );
         avisos.push(a);
     }
     // Crítica primeiro, depois atenção, depois informativa (ordem estável).
@@ -1414,6 +1392,27 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
 
 /// A notificação de um caixa sem compatibilidade confirmada (Atenção). Os
 /// números e nomes vêm do estado real registrado.
+/// 010 (T007, P5): o texto do aviso, se a loja chegou a um teto (80 contas ou 2.048 aprovações guardadas). Sem as
+/// tabelas da Beta (banco de antes), nada.
+pub fn limite_da_loja(conn: &Connection) -> Resultado<Option<&'static str>> {
+    let contar = |sql: &str| -> Resultado<i64> {
+        match conn.query_row(sql, [], |l| l.get(0)) {
+            Ok(n) => Ok(n),
+            Err(rusqlite::Error::SqliteFailure(_, Some(m))) if m.contains("no such table") => Ok(0),
+            Err(e) => Err(e.into()),
+        }
+    };
+    let contas = contar("SELECT COUNT(*) FROM conta_evento WHERE tipo = 'criacao'")?;
+    let aprovacoes = contar("SELECT COUNT(*) FROM caixa_aprovacao")?;
+    Ok(if contas >= crate::troca::protocolo4::contas::CONTAS_MAXIMAS as i64 {
+        Some("A loja chegou ao limite de contas de gerente")
+    } else if aprovacoes >= crate::troca::protocolo4::registro_plano::APROVACOES_MAXIMAS as i64 {
+        Some("A loja chegou ao limite de computadores aprovados")
+    } else {
+        None
+    })
+}
+
 fn aviso_de_compatibilidade(hoje: &str, c: &crate::sync::CaixaConhecido) -> Aviso {
     let dias = c.dias_sem_confirmar;
     let (curto, descricao, situacao) = match c.situacao.as_str() {
@@ -2019,22 +2018,17 @@ mod testes {
         }
     }
 
-    /// F02 (passo 6.7, DP-32): com backup feito e sem a chave da loja (nenhum
-    /// gerente entrou), o aviso do dia diz que os backups saem sem tranca e leva
-    /// ao Backup; sem backup ainda, ou com a chave, não avisa.
+    /// BUG-20261129-CHVB (T006b, P6): numa loja da Beta, a chave das cópias é a da linha-raiz, assinada pela chave da
+    /// loja (um caixa não a troca pela troca de dados). Depois do primeiro backup, o Início não pede para um gerente
+    /// "confirmar a chave" nem diz que os backups saem sem tranca. Antes, o aviso da chave não confirmada aparecia em
+    /// toda loja da Beta, e as cópias antigas nunca eram apagadas.
     #[test]
-    fn f02_backup_sem_tranca_avisa_ate_o_gerente_entrar() {
+    fn beta_backup_feito_nao_pede_a_chave_confirmada() {
         let b = Banco::em_memoria().unwrap();
-        let c = &b.conn;
-        let aviso = |c: &Connection| do_dia(c).unwrap().into_iter().find(|a| a.id == "backup_sem_tranca");
-        assert!(aviso(c).is_none(), "sem backup ainda: nada");
-        config::gravar(c, "backup_ultimo", "2026-11-12T10:00:00Z").unwrap();
-        let a = aviso(c).expect("backup feito sem a chave: avisa");
-        assert_eq!(a.categoria, ATENCAO);
-        assert_eq!((a.funcao.as_str(), a.secao.as_str(), a.acao.as_str()), ("configuracoes", "backup", "Ver backup"));
-        assert!(a.descricao.contains("Entre uma vez como gerente"), "{}", a.descricao);
-        config::gravar(c, "backup_publica", &"ab".repeat(32)).unwrap();
-        assert!(aviso(c).is_none(), "com a chave da loja: some");
+        crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        config::gravar(&b.conn, "backup_ultimo", "2026-11-29T10:00:00Z").unwrap();
+        let ids: Vec<String> = do_dia(&b.conn).unwrap().into_iter().map(|a| a.id).collect();
+        assert!(!ids.iter().any(|i| i == "backup_chave_nao_confirmada" || i == "backup_sem_tranca"), "{ids:?}");
     }
 
     /// T-07 (C8): caixa da loja sem trocar dados há um dia ou mais vira
@@ -2086,5 +2080,57 @@ mod testes {
         // Retirado da loja: não avisa mais.
         config::gravar(c, &format!("{}caixa-5", crate::sync::PREFIXO_RETIRADO), "2026-11-04T10:00:00Z").unwrap();
         assert!(sem_contato(c).is_empty());
+    }
+
+    /// 010 (T007, P5): a loja que chegou a um teto (80 contas ou 2.048 aprovações) ganha o aviso de Início; abaixo,
+    /// nada.
+    #[test]
+    fn t007_avisa_a_loja_no_limite() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        let criacao = |i: usize| {
+            c.execute(
+                "INSERT INTO conta_evento (resumo, conta, posicao, anterior, tipo, json, recebido_em)
+                 VALUES (?1, ?1, 0, '', 'criacao', '{}', '2026-12-01T00:00:00Z')",
+                [format!("{i:064x}")],
+            )
+            .unwrap();
+        };
+        for i in 0..crate::troca::protocolo4::contas::CONTAS_MAXIMAS - 1 {
+            criacao(i);
+        }
+        assert_eq!(limite_da_loja(c).unwrap(), None, "79 contas: sem aviso");
+        assert!(!do_dia(c).unwrap().iter().any(|a| a.id == "p4.limite_da_loja"));
+        criacao(999);
+        assert_eq!(limite_da_loja(c).unwrap(), Some("A loja chegou ao limite de contas de gerente"));
+        assert!(do_dia(c).unwrap().iter().any(|a| a.id == "p4.limite_da_loja"));
+        // As aprovações.
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        for i in 0..crate::troca::protocolo4::registro_plano::APROVACOES_MAXIMAS {
+            c.execute(
+                "INSERT INTO caixa_aprovacao (resumo, chave, conta, tipo, json) VALUES (?1, ?1, 'c', 'loja', '{}')",
+                [format!("{i:064x}")],
+            )
+            .unwrap();
+        }
+        assert_eq!(limite_da_loja(c).unwrap(), Some("A loja chegou ao limite de computadores aprovados"));
+    }
+
+    /// 010 (T008, P3): a última viagem trouxe itens de conta desconhecida: o aviso aparece; com 0, some.
+    #[test]
+    fn t008_avisa_o_assinado_por_conta_desconhecida() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        let tem = |c: &rusqlite::Connection| do_dia(c).unwrap().iter().any(|a| a.id == "p4.assinado_por_desconhecida");
+        assert!(!tem(c));
+        let de = |caixa: &str| format!("{}:{caixa}", crate::sync::CHAVE_P4_DESCONHECIDOS);
+        config::gravar(c, &de("caixa-a"), "3").unwrap();
+        assert!(tem(c));
+        // Revisão 24, B2: a viagem de outro caixa, que não tem o item, não apaga o aviso.
+        config::gravar(c, &de("caixa-b"), "0").unwrap();
+        assert!(tem(c));
+        config::gravar(c, &de("caixa-a"), "0").unwrap();
+        assert!(!tem(c));
     }
 }

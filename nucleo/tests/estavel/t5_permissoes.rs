@@ -294,7 +294,8 @@ fn r9_desligar_a_troca_de_dados_e_do_gerente() {
     let (mut l, _p) = loja_com_bia();
     l.entrar("Ana", SENHA_ANA);
     l.ok("sync_salvar", json!({ "ligado": true, "enderecos": "" }));
-    l.ok("gerente_salvar", json!({ "acoes": { "configuracoes": false } }));
+    // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
+    l.ok("gerente_salvar", json!({ "acoes": { "configuracoes": false }, "senha": SENHA_ANA }));
     l.entrar("Bia", SENHA_BIA);
     let desligar = json!({ "ligado": false, "enderecos": "" });
     let r = l.chamar("sync_salvar", desligar.clone());

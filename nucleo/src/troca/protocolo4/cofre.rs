@@ -59,12 +59,11 @@ use std::time::{Duration, Instant};
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::ChaCha20Poly1305;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::aprovados::{self, Aprovacao, Pedido};
-use super::{aleatorio, apagar, hex, Chave, Identidade, Segredo};
+use super::{aleatorio, apagar, hex, Identidade, Segredo};
 use crate::erro::{Erro, Resultado};
 
 /// Validade padrão de um convite de entrada de caixa novo: 10 minutos (A6).
@@ -993,84 +992,6 @@ fn gravar_restrito(caminho: &Path, bytes: &[u8]) -> Resultado<()> {
 }
 
 // ---------------------------------------------------------------------------
-// Inicialização de raiz e persistência da âncora fixada (`p4_raiz`, A1).
-// ---------------------------------------------------------------------------
-
-/// Lê a âncora de confiança fixada em `config` (`p4_raiz`).
-fn pino_raiz(conn: &Connection) -> Resultado<Option<Chave>> {
-    if let Some(txt) = crate::config::ler(conn, "p4_raiz")? {
-        if let Some(c) = super::de_hex::<32>(txt.trim()) {
-            return Ok(Some(c));
-        }
-    }
-    Ok(None)
-}
-
-/// Garante que a chave pública local esteja anotada em `config` (nunca a privada)
-/// e, se ainda não houver âncora fixada (`p4_raiz`), inicializa-a a partir do
-/// registro único da loja ou registrando este distribuidor de faixas como raiz.
-///
-/// **Regra de âncora fixa (A1):** se `p4_raiz` já está fixado em `config`, nunca
-/// é sobrescrito por linhas recebidas em `caixa_aprovado`.
-pub fn garantir_raiz_se_aplicavel(
-    conn: &Connection,
-    id: &Identidade,
-    cofre_sistema: bool,
-    loja_id: &str,
-    nome_caixa: &str,
-    gerente: &str,
-    eh_distribuidor: bool,
-) -> Resultado<Option<Chave>> {
-    crate::config::gravar(conn, "p4_chave_publica", &hex(&id.publica()))?;
-    crate::config::gravar(conn, "p4_cofre_sistema", if cofre_sistema { "1" } else { "0" })?;
-    if loja_id.trim().is_empty() {
-        return Ok(None);
-    }
-    // A1: âncora local já fixada vence sempre e nunca é sobrescrita.
-    if let Some(pino) = pino_raiz(conn)? {
-        return Ok(Some(pino));
-    }
-    // Sem pino ainda: só adota raiz existente se houver exatamente UMA raiz válida.
-    if let Some(raiz) = aprovados::raiz_registrada(conn, loja_id)? {
-        crate::config::gravar(conn, "p4_raiz", &hex(&raiz))?;
-        return Ok(Some(raiz));
-    }
-    if eh_distribuidor && !gerente.trim().is_empty() {
-        let nome = if nome_caixa.trim().is_empty() { "Caixa 1" } else { nome_caixa.trim() };
-        aprovados::registrar_raiz(conn, id, loja_id, nome, gerente)?;
-        crate::config::gravar(conn, "p4_raiz", &hex(&id.publica()))?;
-        return Ok(Some(id.publica()));
-    }
-    Ok(None)
-}
-
-/// T009: o caixa novo fixa a raiz que a loja provou (pela prova do convite) depois
-/// de juntar o registro dela. A1: um pino já fixado nunca é trocado (outra raiz é
-/// recusada); e a raiz tem de ser a única raiz do registro desta loja.
-pub fn fixar_raiz_recebida(conn: &Connection, raiz: &Chave, loja_id: &str) -> Resultado<()> {
-    if let Some(pino) = pino_raiz(conn)? {
-        if &pino == raiz {
-            return Ok(());
-        }
-        return Err(Erro::validacao("Este caixa já pertence a outra loja (outra raiz). A entrada foi recusada."));
-    }
-    if aprovados::raiz_registrada(conn, loja_id)?.as_ref() != Some(raiz) {
-        return Err(Erro::validacao("O registro de caixas que a loja mandou não confere com a raiz dela."));
-    }
-    crate::config::gravar(conn, "p4_raiz", &hex(raiz))
-}
-
-/// Lê a âncora de confiança atual da loja (A1): **sempre** prefere o pino
-/// `p4_raiz` em `config`. Só consulta `caixa_aprovado` quando o pino ainda não
-/// existe (e falha fechado se houver mais de uma raiz distinta).
-pub fn raiz_atual(conn: &Connection, loja_id: &str) -> Resultado<Option<Chave>> {
-    if let Some(pino) = pino_raiz(conn)? {
-        return Ok(Some(pino));
-    }
-    aprovados::raiz_registrada(conn, loja_id)
-}
-
-// ---------------------------------------------------------------------------
 // Convites de uso único (A6: 128 bits, 26 caracteres Base32, validade 10 min).
 // ---------------------------------------------------------------------------
 
@@ -1299,35 +1220,6 @@ pub fn gravar_convite(
     Ok((id, segredo))
 }
 
-/// Gera um convite de uso único (128 bits, validade 10 min) para aprovar um caixa novo (o caminho de antes, até a
-/// T006b; na Beta, `ingresso::gerar_convite`).
-#[allow(clippy::too_many_arguments)]
-pub fn gerar_convite(
-    conn: &Connection,
-    aprovador: &Identidade,
-    raiz: &Chave,
-    loja_id: &str,
-    codigo_pedido: &str,
-    nome_caixa: &str,
-    gerente: &str,
-    endereco_dica: &str,
-) -> Resultado<ConviteGerado> {
-    if gerente.trim().is_empty() {
-        return Err(Erro::validacao("Só o gerente pode gerar convite para caixa novo."));
-    }
-    if loja_id.trim().is_empty() {
-        return Err(Erro::validacao("A loja ainda não tem identidade."));
-    }
-    let (cod, nome) = conferir_pedido_do_convite(codigo_pedido, nome_caixa)?;
-    if !aprovados::autorizada(conn, raiz, loja_id, &aprovador.publica())? {
-        return Err(Erro::validacao("Este caixa não está autorizado a aprovar outros caixas nesta loja."));
-    }
-    let (agora_iso, expira_iso) = prazo_de_convite_novo(conn)?;
-    let (id, segredo) = gravar_convite(conn, loja_id, &cod, &nome, gerente, &agora_iso, &expira_iso, None)?;
-    let payload_qr = format!("RUST4|{}|{}|{}|{}", segredo, loja_id, hex(&aprovador.publica()), endereco_dica.trim());
-    Ok(ConviteGerado { id, segredo, codigo_pedido: cod, nome_caixa: nome, expira_em: expira_iso, payload_qr })
-}
-
 /// Lista convites ainda ativos da loja (não usados e dentro da validade de 10 min).
 pub fn listar_convites_ativos(conn: &Connection, loja_id: &str) -> Resultado<Vec<ConviteAtivo>> {
     let agora_iso = crate::tempo::agora();
@@ -1458,130 +1350,46 @@ pub fn convites_validos_agora(conn: &Connection, loja_id: &str, agora_iso: &str)
     Ok(linhas)
 }
 
-/// Consome atomicamente o convite `convite_id` e aprova o `pedido` do caixa novo.
-///
-/// Regras de segurança e idempotência (`docs/PROPOSTA-D1-R01-protocolo-4.md` §3.3):
-/// - Exige assinatura válida e `dispositivo` canônico não vazio (I3, M4).
-/// - Exige que o convite pertença à mesma `loja_id` e não tenha expirado (B5).
-/// - Recusa se o `codigo_pedido` do convite não bate com `pedido.codigo()`.
-/// - Se já foi consumido pela **mesma** chave pública (`pedido.chave`), ainda dentro
-///   da validade **e** a chave continua autorizada na cadeia (não retirada pós-consumo,
-///   B5), devolve a aprovação existente sem duplicar (idempotente em queda).
-/// - Se já foi consumido por **outra** chave (ou cancelado, ou retirado), recusa.
-/// - Apaga `segredo_ativo = NULL` na mesma transação em que grava `caixa_aprovado`.
-pub fn consumir_convite_e_aprovar(
-    conn: &Connection,
-    aprovador: &Identidade,
-    raiz: &Chave,
-    loja_id: &str,
-    convite_id: &str,
-    pedido: &Pedido,
-    agora_iso: &str,
-) -> Resultado<Aprovacao> {
-    aprovados::validar_dispositivo(&pedido.dispositivo)?;
-    if !pedido.confere() {
-        return Err(Erro::validacao("O pedido do caixa novo não confere."));
-    }
-    struct LinhaConvite {
-        loja_convite: String,
-        codigo_esperado: String,
-        nome_caixa: String,
-        gerente: String,
-        expira_em: String,
-        usado_em: Option<String>,
-        chave_aprovada: Option<String>,
-    }
-    let linha: Option<LinhaConvite> = conn
-        .query_row(
-            "SELECT loja_id, codigo_pedido, nome_caixa, gerente, expira_em, usado_em, chave_aprovada
-               FROM p4_convite WHERE id = ?1",
-            [convite_id],
-            |l| {
-                Ok(LinhaConvite {
-                    loja_convite: l.get(0)?,
-                    codigo_esperado: l.get(1)?,
-                    nome_caixa: l.get(2)?,
-                    gerente: l.get(3)?,
-                    expira_em: l.get(4)?,
-                    usado_em: l.get(5)?,
-                    chave_aprovada: l.get(6)?,
-                })
-            },
-        )
-        .optional()?;
-    let Some(LinhaConvite { loja_convite, codigo_esperado, nome_caixa, gerente, expira_em, usado_em, chave_aprovada }) =
-        linha
-    else {
-        return Err(Erro::validacao("Convite inválido ou não encontrado."));
-    };
-    if loja_convite != loja_id {
-        return Err(Erro::validacao("Este convite é de outra loja."));
-    }
-    if expira_em.as_str() <= agora_iso {
-        let _ = conn.execute("UPDATE p4_convite SET segredo_ativo = NULL WHERE id = ?1", [convite_id]);
-        return Err(Erro::validacao("Este convite venceu. Peça ao gerente para gerar um novo convite."));
-    }
-    // 010 (T006a, G11): o caixa novo mostra o código da Beta; no caminho de antes, os dois valem (até a T006b).
-    if pedido.codigo() != codigo_esperado && pedido.codigo_beta() != codigo_esperado {
-        return Err(Erro::validacao("O código deste caixa não confere com o código que o gerente aprovou no convite."));
-    }
-    let chave_hex = hex(&pedido.chave);
-    if usado_em.is_some() {
-        if chave_aprovada.as_deref() == Some(chave_hex.as_str()) {
-            // B5: reavalia autorização atual antes de devolver aprovação idempotente
-            // (se o caixa foi retirado após o consumo, a repetição é recusada!).
-            if !aprovados::autorizada(conn, raiz, loja_id, &pedido.chave)? {
-                return Err(Erro::validacao(
-                    "Este caixa não está mais autorizado nesta loja. Peça ao gerente para aprovar novamente.",
-                ));
-            }
-            let linhas = aprovados::linhas(conn, loja_id)?;
-            if let Some(a) =
-                linhas.aprovacoes.into_iter().find(|a| a.chave == pedido.chave && a.aprovador == aprovador.publica())
-            {
-                if a.dispositivo != pedido.dispositivo {
-                    return Err(Erro::validacao(
-                        "O identificador do dispositivo não confere com a aprovação já gravada para este convite.",
-                    ));
-                }
-                return Ok(a);
-            }
-        }
-        return Err(Erro::validacao("Este convite já foi usado ou cancelado. Peça um novo convite ao gerente."));
-    }
-
-    conn.execute_batch("SAVEPOINT p4_consumir_convite")?;
-    let res = (|| -> Resultado<Aprovacao> {
-        let aprovacao = aprovados::aprovar(conn, aprovador, raiz, loja_id, pedido, &nome_caixa, &gerente)?;
-        let atualizados = conn.execute(
-            "UPDATE p4_convite
-                SET usado_em = ?2, chave_aprovada = ?3, segredo_ativo = NULL
-              WHERE id = ?1 AND usado_em IS NULL",
-            params![convite_id, agora_iso, chave_hex],
-        )?;
-        if atualizados != 1 {
-            return Err(Erro::validacao("Este convite já foi usado."));
-        }
-        Ok(aprovacao)
-    })();
-    match res {
-        Ok(a) => {
-            conn.execute_batch("RELEASE p4_consumir_convite")?;
-            Ok(a)
-        }
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO p4_consumir_convite; RELEASE p4_consumir_convite");
-            Err(e)
-        }
-    }
-}
-
 #[cfg(test)]
 mod testes {
+    use super::super::Chave;
     use super::*;
     use crate::banco::Banco;
 
-    const LOJA: &str = "loja-teste-cofre";
+    /// T006b (P4): uma loja da Beta em memória (a gerente Ana, senha "1234") com um computador que atende aprovado, e
+    /// a ação de gerente aberta: (o banco, a Ana, a loja, quem atende, a ação).
+    fn loja_beta() -> (Banco, String, String, Identidade, super::super::acao::AcaoDeGerente) {
+        use super::super::acao::{self, Quem};
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let atendente = Identidade::gerar().unwrap();
+        crate::troca::sync::apoio_beta::aprovar_de_mentira(&b, &ana, atendente.publica(), "disp-atendente", "Caixa 1");
+        let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let loja = ac.raiz.loja_id.clone();
+        (b, ana, loja, atendente, ac)
+    }
+
+    /// O convite da Beta para o pedido de um computador novo com o `dispositivo`.
+    fn convite_da_beta(
+        b: &Banco,
+        ana: &str,
+        atendente: &Identidade,
+        ac: &super::super::acao::AcaoDeGerente,
+        dispositivo: &str,
+    ) -> (ConviteGerado, super::super::aprovados::Pedido) {
+        let pedido = super::super::aprovados::Pedido::com_dispositivo(&Identidade::gerar().unwrap(), dispositivo);
+        let c = super::super::ingresso::gerar_convite(
+            &b.conn,
+            ac,
+            &atendente.publica(),
+            &pedido.codigo_beta(),
+            "Caixa 2",
+            ana,
+            "192.168.0.10:47810",
+        )
+        .unwrap();
+        (c, pedido)
+    }
 
     struct PastaTemp(PathBuf);
     impl PastaTemp {
@@ -1714,256 +1522,43 @@ mod testes {
         }
     }
 
-    /// A1: âncora de confiança fixada (`p4_raiz`) vence linha autoassinada falsa recebida via `juntar`
-    /// e nunca é sobrescrita por `garantir_raiz_se_aplicavel`.
-    #[test]
-    fn a1_ancora_fixada_nao_e_sequestrada_por_raiz_falsa_juntada() {
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz_legitima = Identidade::gerar().unwrap();
-        let r = garantir_raiz_se_aplicavel(&b.conn, &raiz_legitima, false, LOJA, "Caixa 1", &gerente, true)
-            .unwrap()
-            .unwrap();
-        assert_eq!(r, raiz_legitima.publica());
-
-        // Atacante cria linha autoassinada válida para a mesma loja e entra via `juntar`.
-        let estranho = Identidade::gerar().unwrap();
-        let falsa_raiz = aprovados::Aprovacao {
-            chave: estranho.publica(),
-            chave_troca: estranho.publica_troca(),
-            loja_id: LOJA.into(),
-            nome: "Raiz Falsa".into(),
-            aprovador: estranho.publica(),
-            gerente: gerente.clone(),
-            aprovado_em: crate::tempo::agora(),
-            dispositivo: "disp-atacante".into(),
-            assinatura: [0u8; 64],
-        };
-        let mut falsa_raiz = falsa_raiz;
-        falsa_raiz.assinatura = estranho.assinar(super::super::Dominio::Aprovacao, &falsa_raiz.corpo());
-        aprovados::juntar(&b.conn, LOJA, &aprovados::Linhas { aprovacoes: vec![falsa_raiz], retiradas: Vec::new() })
-            .unwrap();
-
-        // A1: `raiz_atual` continua devolvendo o pino legítimo e `garantir_raiz_se_aplicavel` não o sobrescreve!
-        assert_eq!(raiz_atual(&b.conn, LOJA).unwrap(), Some(raiz_legitima.publica()));
-        assert_eq!(
-            garantir_raiz_se_aplicavel(&b.conn, &raiz_legitima, false, LOJA, "Caixa 1", &gerente, true).unwrap(),
-            Some(raiz_legitima.publica())
-        );
-        assert_eq!(
-            crate::config::ler(&b.conn, "p4_raiz").unwrap().as_deref(),
-            Some(hex(&raiz_legitima.publica()).as_str())
-        );
-    }
-
-    /// M1: entrada não-ASCII em `normalizar_codigo_pedido` e `gerar_convite` nunca dá panic
+    /// M1: entrada não-ASCII em `normalizar_codigo_pedido` e na geração do convite nunca dá panic
     /// e é recusada com erro de validação (inclusive caracteres cuja conversão `as u8` colidiria).
+    /// (T006b, P4: o convite da Beta.)
     #[test]
     fn m1_codigo_pedido_nao_ascii_nao_da_panic_nem_passa() {
         let _ = normalizar_codigo_pedido("AÁÁÁÁÁA");
         let _ = normalizar_codigo_pedido("ŁŁŁŁ-ŁŁŁŁ-ŁŁŁŁ");
         assert!(!eh_codigo_pedido_valido(&normalizar_codigo_pedido("AÁÁÁÁÁA")));
         assert!(!eh_codigo_pedido_valido(&normalizar_codigo_pedido("ŁŁŁŁ-ŁŁŁŁ-ŁŁŁŁ")));
-
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
-        garantir_raiz_se_aplicavel(&b.conn, &raiz, false, LOJA, "Caixa 1", &gerente, true).unwrap();
-        assert!(gerar_convite(&b.conn, &raiz, &raiz.publica(), LOJA, "AÁÁÁÁÁA", "Caixa 2", &gerente, "").is_err());
-        assert!(
-            gerar_convite(&b.conn, &raiz, &raiz.publica(), LOJA, "ŁŁŁŁ-ŁŁŁŁ-ŁŁŁŁ", "Caixa 2", &gerente, "").is_err()
-        );
+        let (b, ana, _loja, atendente, ac) = loja_beta();
+        for codigo in ["AÁÁÁÁÁA", "ŁŁŁŁ-ŁŁŁŁ-ŁŁŁŁ"] {
+            let r =
+                super::super::ingresso::gerar_convite(&b.conn, &ac, &atendente.publica(), codigo, "Caixa 2", &ana, "");
+            assert!(matches!(r, Err(Erro::Validacao { .. })), "{codigo}");
+        }
     }
 
+    /// O convite tem 128 bits (26 caracteres Base32) e o QR começa por `RUST4|`; a lista do gerente é por loja; o pedido
+    /// sem o `dispositivo` não é atendido; e o convite cancelado sai da lista. (T006b, P4: o convite da Beta. O uso
+    /// único, a validade, a outra loja, o código de outro caixa, a retomada idempotente e o retirado estão nos testes
+    /// do `ingresso`.)
     #[test]
     fn convite_128_bits_uso_unico_expiracao_e_idempotencia_em_queda() {
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
-        garantir_raiz_se_aplicavel(&b.conn, &raiz, false, LOJA, "Caixa 1", &gerente, true).unwrap();
-        assert_eq!(raiz_atual(&b.conn, LOJA).unwrap(), Some(raiz.publica()));
-
-        let novo = Identidade::gerar().unwrap();
-        let pedido_novo = Pedido::com_dispositivo(&novo, "disp-caixa-2");
-        let conv = gerar_convite(
-            &b.conn,
-            &raiz,
-            &raiz.publica(),
-            LOJA,
-            &pedido_novo.codigo(),
-            "Caixa 2",
-            &gerente,
-            "192.168.0.10:47810",
-        )
-        .unwrap();
+        let (b, ana, loja, atendente, ac) = loja_beta();
+        let (conv, pedido) = convite_da_beta(&b, &ana, &atendente, &ac, "disp-caixa-2");
         assert_eq!(normalizar_segredo(&conv.segredo).len(), 26, "128 bits em 26 chars Base32");
         assert!(conv.payload_qr.starts_with("RUST4|"));
-        assert_eq!(listar_convites_ativos(&b.conn, LOJA).unwrap().len(), 1);
+        assert_eq!(listar_convites_ativos(&b.conn, &loja).unwrap().len(), 1);
         assert!(listar_convites_ativos(&b.conn, "outra-loja").unwrap().is_empty());
-
+        let lr = super::super::guardado::raiz(&b.conn).unwrap().unwrap();
+        let mut sem_disp = pedido.clone();
+        sem_disp.dispositivo = String::new();
         let agora = crate::tempo::agora();
-
-        // M4: pedido sem `dispositivo` (vazio) é recusado no ingresso P4.
-        let pedido_sem_disp = Pedido::de(&novo);
-        assert!(
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &conv.id, &pedido_sem_disp, &agora)
-                .is_err(),
-            "M4: dispositivo vazio deve ser recusado"
-        );
-
-        // B5: loja errada é recusada.
-        assert!(
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), "outra-loja", &conv.id, &pedido_novo, &agora)
-                .is_err(),
-            "B5: convite de outra loja deve ser recusado"
-        );
-
-        // Outro caixa (código de pedido diferente) é recusado com o mesmo convite.
-        let intruso = Identidade::gerar().unwrap();
-        let pedido_intruso = Pedido::com_dispositivo(&intruso, "disp-intruso");
-        assert!(consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &conv.id, &pedido_intruso, &agora)
-            .is_err());
-
-        // O caixa certo consome o convite com sucesso e apaga segredo_ativo.
-        let a1 =
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &conv.id, &pedido_novo, &agora).unwrap();
-        assert_eq!(a1.chave, novo.publica());
-        assert_eq!(a1.dispositivo, "disp-caixa-2");
-        let seg_ativo: Option<String> =
-            b.conn.query_row("SELECT segredo_ativo FROM p4_convite WHERE id = ?1", [&conv.id], |l| l.get(0)).unwrap();
-        assert!(seg_ativo.is_none(), "segredo em claro limpo após consumo");
-        assert!(listar_convites_ativos(&b.conn, LOJA).unwrap().is_empty());
-
-        // Queda no meio da confirmação: mesmo caixa repetindo o mesmo convite antes de expirar é idempotente.
-        let a2 =
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &conv.id, &pedido_novo, &agora).unwrap();
-        assert_eq!(a1, a2);
-        // Replay com o mesmo par de chaves mas `dispositivo` divergente é recusado!
-        let pedido_disp_outro = Pedido::com_dispositivo(&novo, "disp-outro");
-        assert!(
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &conv.id, &pedido_disp_outro, &agora)
-                .is_err(),
-            "replay idempotente exige mesmo dispositivo"
-        );
-
-        // B5: após retirar o caixa recém-aprovado, replay do mesmo convite é RECUSADO!
-        aprovados::retirar(&b.conn, &raiz, &raiz.publica(), LOJA, &novo.publica(), "revogado logo após", &gerente)
-            .unwrap();
-        assert!(
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &conv.id, &pedido_novo, &agora).is_err(),
-            "B5: replay pós-retirada deve ser recusado"
-        );
-
-        // Convite expirado é recusado e purgado por `purgar_convites_expirados`.
-        let novo3 = Identidade::gerar().unwrap();
-        let p3 = Pedido::com_dispositivo(&novo3, "disp-3");
-        let c3 = gerar_convite(&b.conn, &raiz, &raiz.publica(), LOJA, &p3.codigo(), "Caixa 3", &gerente, "").unwrap();
-        let futuro = crate::tempo::somar_segundos(&agora, VALIDADE_CONVITE_SEG + 5).unwrap();
-        assert!(
-            consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &c3.id, &p3, &futuro).is_err(),
-            "convite vencido tem de ser recusado"
-        );
-        // Simula convite expirado há mais de 24 h e confere purga automática (B4).
-        let antigo = crate::tempo::somar_segundos(&agora, -(RETENCAO_CONVITE_EXPIRADO_SEG + 60)).unwrap();
-        b.conn.execute("UPDATE p4_convite SET expira_em = ?1 WHERE id = ?2", params![antigo, &c3.id]).unwrap();
-        assert!(purgar_convites_expirados(&b.conn).unwrap() >= 1);
-        let ainda: i64 =
-            b.conn.query_row("SELECT COUNT(*) FROM p4_convite WHERE id = ?1", [&c3.id], |l| l.get(0)).unwrap();
-        assert_eq!(ainda, 0, "convite expirado há >24 h removido na purga");
-
-        // Cancelamento limpa segredo_ativo e impede uso.
-        let c4 = gerar_convite(&b.conn, &raiz, &raiz.publica(), LOJA, &p3.codigo(), "Caixa 4", &gerente, "").unwrap();
-        cancelar_convite(&b.conn, &c4.id, &gerente).unwrap();
-        assert!(consumir_convite_e_aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &c4.id, &p3, &agora).is_err());
-
-        // Garante que nenhuma tabela de convite vai para `alteracao` (estritamente local).
-        let alt: i64 =
-            b.conn.query_row("SELECT COUNT(*) FROM alteracao WHERE tabela = 'p4_convite'", [], |l| l.get(0)).unwrap();
-        assert_eq!(alt, 0);
-    }
-
-    /// B7: banco migrado até a estrutura 28 com uma aprovação legada (sem coluna `dispositivo`)
-    /// atualiza para a estrutura 29 via `Banco::abrir` preservando a validade da assinatura legada!
-    #[test]
-    fn b7_migracao_28_para_29_preserva_assinatura_legada() {
-        let pasta = PastaTemp::nova("mig28-29");
-        let db = pasta.0.join("rustinho.db");
-        let raiz = Identidade::gerar().unwrap();
-        let c2 = Identidade::gerar().unwrap();
-        {
-            let conn = Connection::open(&db).unwrap();
-            crate::banco::registrar_funcoes(&conn).unwrap();
-            // Aplica 0001..0028 diretamente dos arquivos reais (sem 0029 ainda).
-            let mut arqs: Vec<PathBuf> = std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/migracoes"))
-                .unwrap()
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("sql"))
-                .collect();
-            arqs.sort();
-            assert!(arqs.len() >= 29);
-            for (idx, arq) in arqs.iter().take(28).enumerate() {
-                let sql = std::fs::read_to_string(arq).unwrap();
-                let sem = sql.starts_with("-- rustinho: sem_chaves_estrangeiras");
-                conn.pragma_update(None, "foreign_keys", !sem).unwrap();
-                conn.pragma_update(None, "legacy_alter_table", sem).unwrap();
-                conn.execute_batch(&sql).unwrap();
-                conn.pragma_update(None, "user_version", (idx + 1) as i64).unwrap();
-            }
-            conn.pragma_update(None, "foreign_keys", true).unwrap();
-            conn.pragma_update(None, "legacy_alter_table", false).unwrap();
-            // Insere linhas assinadas no formato legado da estrutura 26..28 (sem coluna `dispositivo`).
-            let mut a_raiz = aprovados::Aprovacao {
-                chave: raiz.publica(),
-                chave_troca: raiz.publica_troca(),
-                loja_id: LOJA.into(),
-                nome: "Caixa 1".into(),
-                aprovador: raiz.publica(),
-                gerente: "ana".into(),
-                aprovado_em: "2026-10-01T12:00:00Z".into(),
-                dispositivo: String::new(),
-                assinatura: [0u8; 64],
-            };
-            a_raiz.assinatura = raiz.assinar(super::super::Dominio::Aprovacao, &a_raiz.corpo());
-            let mut a_c2 = aprovados::Aprovacao {
-                chave: c2.publica(),
-                chave_troca: c2.publica_troca(),
-                loja_id: LOJA.into(),
-                nome: "Caixa 2".into(),
-                aprovador: raiz.publica(),
-                gerente: "ana".into(),
-                aprovado_em: "2026-10-02T12:00:00Z".into(),
-                dispositivo: String::new(),
-                assinatura: [0u8; 64],
-            };
-            a_c2.assinatura = raiz.assinar(super::super::Dominio::Aprovacao, &a_c2.corpo());
-            for a in [&a_raiz, &a_c2] {
-                conn.execute(
-                    "INSERT INTO caixa_aprovado (chave, aprovador, chave_troca, loja_id, nome, gerente, aprovado_em, assinatura)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![
-                        hex(&a.chave),
-                        hex(&a.aprovador),
-                        hex(&a.chave_troca),
-                        a.loja_id,
-                        a.nome,
-                        a.gerente,
-                        a.aprovado_em,
-                        hex(&a.assinatura),
-                    ],
-                )
-                .unwrap();
-            }
-        }
-        // Abre pelo programa: aplica migração 0029 (`dispositivo DEFAULT ''` + `p4_convite`).
-        let b = Banco::abrir(&db).unwrap();
-        assert!(!b.em_modo_seguro());
-        // A1 da revisão R6: o programa leva à estrutura atual (a 0029 e as que vieram depois).
-        assert_eq!(
-            b.conn.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(),
-            crate::banco::MIGRACOES.len() as i64
-        );
-        assert!(
-            aprovados::autorizada(&b.conn, &raiz.publica(), LOJA, &c2.publica()).unwrap(),
-            "B7: aprovação legada da 28 continua válida após migração 0029"
-        );
+        assert!(super::super::ingresso::atender(&b.conn, &lr, &atendente, &conv.id, &sem_disp, &agora).is_err());
+        cancelar_convite(&b.conn, &conv.id, &ana).unwrap();
+        assert!(listar_convites_ativos(&b.conn, &loja).unwrap().is_empty(), "o cancelado sai da lista");
+        assert!(super::super::ingresso::atender(&b.conn, &lr, &atendente, &conv.id, &pedido, &agora).is_err());
     }
 
     // -----------------------------------------------------------------------
@@ -2163,21 +1758,16 @@ mod testes {
         assert_eq!(antigas, 0, "nada foi arquivado");
     }
 
-    /// F-10: o `Debug` dos convites não mostra o segredo, o hash nem o QR.
+    /// F-10: o `Debug` dos convites não mostra o segredo, o hash nem o QR. (T006b, P4: o convite da Beta.)
     #[test]
     fn f10_debug_dos_convites_nao_mostra_o_segredo() {
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
-        aprovados::registrar_raiz(&b.conn, &raiz, LOJA, "Caixa 1", &gerente).unwrap();
-        let novo = Identidade::gerar().unwrap();
-        let pedido = Pedido::com_dispositivo(&novo, "disp-novo-0001");
-        let conv =
-            gerar_convite(&b.conn, &raiz, &raiz.publica(), LOJA, &pedido.codigo(), "Caixa 2", &gerente, "").unwrap();
+        let (b, ana, loja, atendente, ac) = loja_beta();
+        let (conv, _) = convite_da_beta(&b, &ana, &atendente, &ac, "disp-novo-0001");
         let norm = normalizar_segredo(&conv.segredo);
         let textos = [
             format!("{conv:?}"),
-            format!("{:?}", listar_convites_ativos(&b.conn, LOJA).unwrap()),
-            format!("{:?}", convites_validos_agora(&b.conn, LOJA, &crate::tempo::agora()).unwrap()),
+            format!("{:?}", listar_convites_ativos(&b.conn, &loja).unwrap()),
+            format!("{:?}", convites_validos_agora(&b.conn, &loja, &crate::tempo::agora()).unwrap()),
         ];
         for t in &textos {
             assert!(!t.contains(&conv.segredo) && !t.contains(&norm), "o segredo apareceu: {t}");
@@ -2187,17 +1777,14 @@ mod testes {
     }
 
     /// F-08: procurar os convites candidatos não grava nada (antes, a leitura com um
-    /// relógio no futuro apagava o segredo de um convite ainda válido).
+    /// relógio no futuro apagava o segredo de um convite ainda válido). (T006b, P4: o convite da Beta.)
     #[test]
     fn f08_procurar_candidatos_nao_apaga_o_segredo_de_convite_valido() {
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
-        aprovados::registrar_raiz(&b.conn, &raiz, LOJA, "Caixa 1", &gerente).unwrap();
-        let pedido = Pedido::com_dispositivo(&Identidade::gerar().unwrap(), "disp-novo-0002");
-        gerar_convite(&b.conn, &raiz, &raiz.publica(), LOJA, &pedido.codigo(), "Caixa 2", &gerente, "").unwrap();
+        let (b, ana, loja, atendente, ac) = loja_beta();
+        convite_da_beta(&b, &ana, &atendente, &ac, "disp-novo-0002");
         let futuro = crate::tempo::somar_segundos(&crate::tempo::agora(), VALIDADE_CONVITE_SEG + 60).unwrap();
-        assert!(convites_validos_agora(&b.conn, LOJA, &futuro).unwrap().is_empty());
-        let agora = convites_validos_agora(&b.conn, LOJA, &crate::tempo::agora()).unwrap();
+        assert!(convites_validos_agora(&b.conn, &loja, &futuro).unwrap().is_empty());
+        let agora = convites_validos_agora(&b.conn, &loja, &crate::tempo::agora()).unwrap();
         assert_eq!(agora.len(), 1);
         assert!(agora[0].segredo_normalizado.is_some(), "a leitura com outro relógio apagou o segredo");
     }
@@ -2330,7 +1917,8 @@ mod testes {
         let caminho_db = pasta_banco.join("rustinho.db");
         let b = Banco::abrir(&caminho_db).unwrap();
         let gerente = crate::faixas::para_testes::configurar(&b, "Caixa 1", 0);
-        garantir_raiz_se_aplicavel(&b.conn, &id.identidade, id.cofre_sistema, LOJA, "Caixa 1", &gerente, true).unwrap();
+        // T006b (P4): a loja da Beta, com a aprovação (pública) desta identidade e o `p4_chave_publica`.
+        crate::loja::criar_da_beta(&b.conn, &gerente, "1234", Some((&id, &b.dispositivo, "Caixa 1"))).unwrap();
         b.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
         drop(b);
         let (priv_ed, priv_x) = id.identidade.privadas_para_teste();

@@ -2,13 +2,13 @@
 //!
 //! - O "4" é o **fio** (DT-P4-25): a conexão TLS 1.3 com as chaves cruas de cada
 //!   caixa (`protocolo4::canal`). As mensagens da troca dentro dele seguem o
-//!   formato de hoje, mais o recurso [`RECURSO_CHAVES`] e o campo `registro` (as
-//!   linhas assinadas de caixas aprovados e retirados, que só viajam por aqui).
+//!   formato de hoje, mais o recurso [`RECURSO_CHAVES`].
 //! - O contexto ([`contexto`], DT-P4-26) é montado por conexão a partir do banco
-//!   (loja, raiz fixada, registro) e da identidade **deste processo** (aberta uma
-//!   vez, `cofre::identidade_do_processo`). Sem ele, o caixa ainda não fala o P4.
-//! - A raiz da loja ([`garantir_raiz`], DT-P4-10) é conferida na puxada, de minuto
-//!   em minuto, nunca a cada conexão (grava `config`).
+//!   (a linha-raiz da loja e o registro plano) e da identidade **deste processo**
+//!   (aberta uma vez, `cofre::identidade_do_processo`). Sem ele, o caixa ainda não
+//!   fala o P4.
+//! - T006b (P4): a raiz-caixa e o modelo de cadeia saíram. Toda loja é da Beta (a
+//!   linha-raiz); a viagem do registro plano é da T008.
 
 use super::*;
 use crate::troca::protocolo4::{aprovados, canal, cofre, guardado, hex, ingresso, retirada, Chave};
@@ -65,11 +65,9 @@ pub(crate) fn identidade_deste_caixa(caminho_db: &Path) -> Resultado<Arc<cofre::
 /// O que este caixa precisa para falar o protocolo 4 numa conexão.
 pub(super) struct ContextoP4 {
     pub(super) identidade: Arc<cofre::IdentidadeLocal>,
-    /// A raiz da loja: numa loja da Beta, a chave da loja (G); no caminho de antes, a raiz-caixa (até a T006b).
-    pub(super) raiz: Chave,
     pub(super) loja: String,
-    /// 010 (T006a): a linha-raiz, numa loja da Beta. Com ela, o registro é o plano (`guardado::registro`).
-    pub(super) beta: Option<crate::troca::protocolo4::loja::LinhaRaiz>,
+    /// A linha-raiz da loja: o registro é o plano (`guardado::registro`).
+    pub(super) linha: crate::troca::protocolo4::loja::LinhaRaiz,
 }
 
 impl ContextoP4 {
@@ -82,52 +80,26 @@ impl ContextoP4 {
     pub(super) fn outras_autorizadas(&self, conn: &Connection) -> Resultado<std::collections::HashSet<Chave>> {
         #[cfg(test)]
         AVALIACOES_DO_REGISTRO.with(|c| c.set(c.get() + 1));
-        // 010 (T006a, H3): numa loja da Beta, as chaves aceitas são as autorizadas do registro plano.
-        if let Some(lr) = &self.beta {
-            let (_, reg) = crate::troca::protocolo4::guardado::registro(conn, lr)?;
-            let mut outras: std::collections::HashSet<Chave> = reg.autorizadas().into_iter().collect();
-            outras.remove(&self.eu());
-            return Ok(outras);
-        }
-        let av = aprovados::avaliar(conn, &self.raiz, &self.loja)?;
-        let mut outras = av.autorizadas().clone();
+        // 010 (T006a, H3): as chaves aceitas são as autorizadas do registro plano.
+        let (_, reg) = guardado::registro(conn, &self.linha)?;
+        let mut outras: std::collections::HashSet<Chave> = reg.autorizadas().into_iter().collect();
         outras.remove(&self.eu());
         Ok(outras)
     }
 
-    /// A chave autorizada do caixa `dispositivo` (I3), se houver. Numa loja da Beta, pelo registro plano: a chave
-    /// autorizada de uma aprovação com esse dispositivo (o F-05 deixa uma só).
+    /// A chave autorizada do caixa `dispositivo` (I3), se houver, pelo registro plano: a chave autorizada de uma
+    /// aprovação com esse dispositivo (o F-05 deixa uma só; com duas, nenhuma).
     pub(super) fn chave_de(&self, conn: &Connection, dispositivo: &str) -> Resultado<Option<Chave>> {
-        if let Some(lr) = &self.beta {
-            let (_, reg) = crate::troca::protocolo4::guardado::registro(conn, lr)?;
-            let chaves: std::collections::BTreeSet<Chave> = reg
-                .aprovacoes
-                .values()
-                .filter(|a| a.dispositivo() == dispositivo && reg.autorizada(&a.chave()))
-                .map(|a| a.chave())
-                .collect();
-            return Ok((chaves.len() == 1).then(|| *chaves.iter().next().unwrap_or(&[0; 32])));
-        }
-        aprovados::chave_do_dispositivo(conn, &self.raiz, &self.loja, dispositivo)
+        let (_, reg) = guardado::registro(conn, &self.linha)?;
+        let (autorizadas, _) = reg.chaves_do_dispositivo(dispositivo);
+        Ok((autorizadas.len() == 1).then(|| *autorizadas.iter().next().unwrap_or(&[0; 32])))
     }
 
     /// Este caixa está autorizado na loja?
     pub(super) fn autorizado(&self, conn: &Connection) -> Resultado<bool> {
-        if let Some(lr) = &self.beta {
-            let (_, reg) = crate::troca::protocolo4::guardado::registro(conn, lr)?;
-            return Ok(reg.autorizada(&self.eu()));
-        }
-        aprovados::autorizada(conn, &self.raiz, &self.loja, &self.eu())
+        let (_, reg) = guardado::registro(conn, &self.linha)?;
+        Ok(reg.autorizada(&self.eu()))
     }
-}
-
-/// A loja deste caixa: a identidade dela ou, no caixa que acabou de entrar por
-/// convite e ainda não a recebeu pela troca, a loja escolhida na entrada (T009).
-fn loja_deste_caixa(conn: &Connection) -> Option<String> {
-    crate::loja::id(conn)
-        .ok()
-        .filter(|l| !l.is_empty())
-        .or_else(|| crate::loja::da_entrada(conn).ok().filter(|l| !l.is_empty()))
 }
 
 /// Texto para a tela: este caixa ainda não é aprovado na loja (o protocolo 4 não vale nele).
@@ -139,20 +111,11 @@ pub const TEXTO_CAIXA_SEM_APROVACAO: &str = "Este caixa ainda não foi aprovado 
 /// sozinho) ou a própria chave não autorizada. A raiz é conferida antes da
 /// identidade: um caixa sem raiz não paga o Argon2.
 pub(super) fn contexto_ou_motivo(conn: &Connection, caminho: &Path) -> Resultado<ContextoP4> {
-    // 010 (T006a): numa loja da Beta, a loja, a raiz (a chave da loja) e a autorização vêm da linha-raiz e do registro
-    // plano.
-    let beta = crate::troca::protocolo4::guardado::raiz(conn)?;
-    let (loja, raiz) = match &beta {
-        Some(lr) => (lr.loja_id.clone(), lr.chave_loja),
-        None => {
-            let loja = loja_deste_caixa(conn).ok_or_else(|| Erro::validacao(TEXTO_CAIXA_SEM_APROVACAO))?;
-            let raiz = cofre::raiz_atual(conn, &loja)?.ok_or_else(|| Erro::validacao(TEXTO_CAIXA_SEM_APROVACAO))?;
-            (loja, raiz)
-        }
-    };
+    // 010 (T006a): a loja, a raiz (a chave da loja) e a autorização vêm da linha-raiz e do registro plano.
+    let linha = guardado::raiz(conn)?.ok_or_else(|| Erro::validacao(TEXTO_CAIXA_SEM_APROVACAO))?;
     let pasta = caminho.parent().ok_or_else(|| Erro::Interno("banco sem pasta".into()))?;
     let identidade = cofre::identidade_do_processo(pasta, &modo())?;
-    let ctx = ContextoP4 { identidade, raiz, loja, beta };
+    let ctx = ContextoP4 { identidade, loja: linha.loja_id.clone(), linha };
     if !ctx.autorizado(conn)? {
         return Err(Erro::validacao(TEXTO_CAIXA_SEM_APROVACAO));
     }
@@ -192,27 +155,13 @@ pub(super) fn contexto(conn: &Connection, caminho: &Path) -> Option<ContextoP4> 
     }
     // C2R2-12 (R2 da 2C): a espera vale só para a falha da **identidade** (cofre,
     // selo); um erro do banco ou "ainda não aprovado" não deixa o P4 parado.
-    // 010 (T006a): numa loja da Beta, a linha-raiz.
-    let beta = match crate::troca::protocolo4::guardado::raiz(conn) {
-        Ok(b) => b,
+    // 010 (T006a): a linha-raiz da loja (sem ela, este computador ainda não é de loja nenhuma).
+    let linha = match guardado::raiz(conn) {
+        Ok(Some(lr)) => lr,
+        Ok(None) => return None,
         Err(e) => {
             anotar_sem_repetir(&format!("troca de dados (protocolo 4): linha-raiz da loja: {e}"));
             return None;
-        }
-    };
-    let (loja, raiz) = match &beta {
-        Some(lr) => (lr.loja_id.clone(), lr.chave_loja),
-        None => {
-            let loja = loja_deste_caixa(conn)?;
-            let raiz = match cofre::raiz_atual(conn, &loja) {
-                Ok(Some(r)) => r,
-                Ok(None) => return None,
-                Err(e) => {
-                    anotar_sem_repetir(&format!("troca de dados (protocolo 4): raiz da loja: {e}"));
-                    return None;
-                }
-            };
-            (loja, raiz)
         }
     };
     let pasta = caminho.parent()?;
@@ -224,7 +173,7 @@ pub(super) fn contexto(conn: &Connection, caminho: &Path) -> Option<ContextoP4> 
             return None;
         }
     };
-    let ctx = ContextoP4 { identidade, raiz, loja, beta };
+    let ctx = ContextoP4 { identidade, loja: linha.loja_id.clone(), linha };
     match ctx.autorizado(conn) {
         Ok(true) => Some(ctx),
         Ok(false) => None,
@@ -235,120 +184,16 @@ pub(super) fn contexto(conn: &Connection, caminho: &Path) -> Option<ContextoP4> 
     }
 }
 
-/// DT-P4-10 (A4): o caixa que distribui as faixas de uma loja com usuários vira a
-/// raiz do registro (uma vez; o pino `p4_raiz` nunca é trocado), com o gerente
-/// ativo mais antigo no campo informativo. Grava a chave pública deste caixa em
-/// `config` (local). Sem loja, sem usuários ou com a raiz já fixada e a chave já
-/// anotada, não faz nada (nem abre a identidade).
-pub(super) fn garantir_raiz(conn: &Connection, caminho: &Path) -> Resultado<()> {
-    // 010 (T005 P3, H7): uma loja da Beta (com a linha-raiz) nunca ganha a raiz-caixa; este caminho sai na T006b.
-    if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
-        return Ok(());
-    }
-    let loja = crate::loja::id(conn)?;
-    if loja.is_empty() || crate::usuarios::quantidade(conn)? == 0 {
-        return Ok(());
-    }
-    let anotada = config::ler(conn, "p4_chave_publica")?.is_some_and(|c| !c.trim().is_empty());
-    if anotada && cofre::raiz_atual(conn, &loja)?.is_some() {
-        return Ok(());
-    }
-    let Some(pasta) = caminho.parent() else { return Ok(()) };
-    let id = cofre::identidade_do_processo(pasta, &modo())?;
-    let gerente = crate::usuarios::listar(conn, true)?
-        .into_iter()
-        .filter(|u| u.gerente)
-        .min_by(|a, b| a.criado_em.cmp(&b.criado_em))
-        // O identificador do usuário (o "gerente" assinado e da auditoria; a tela
-        // mostra o nome pela tabela de usuários, que vai para todos os caixas).
-        .map(|u| u.id)
-        .unwrap_or_default();
-    // C2-14 (R1 da 2C): quem já ouve caixas atualizados desta loja (anúncio assinado)
-    // não cria raiz nova — a loja já tem uma; este caixa entra pelo convite.
-    let distribuidor = crate::faixas::sou_distribuidor(conn)? && ouvidos(caminho, &loja).is_empty();
-    cofre::garantir_raiz_se_aplicavel(
-        conn,
-        &id.identidade,
-        id.cofre_sistema,
-        &loja,
-        &config::nome_caixa(conn)?,
-        &gerente,
-        distribuidor,
-    )?;
-    Ok(())
-}
-
-/// O registro de caixas desta loja, em JSON, para ir junto numa mensagem P4.
-pub(super) fn registro_em_json(conn: &Connection, loja: &str) -> Resultado<Value> {
-    Ok(serde_json::to_value(aprovados::linhas(conn, loja)?)?)
-}
-
-/// T025 (007): a junção do registro lê as linhas gravadas e depois grava; fora de transação (a conexão do cliente da
-/// troca), o `SAVEPOINT` de `aprovados::juntar` era uma transação de leitura e outra conexão que gravasse no meio
-/// fazia o SQLite recusar na hora ("database is locked"). Aqui ela já começa reservando a gravação (a conexão da troca
-/// é `Immediate`); dentro de uma transação de quem chama, fica nela.
-pub(super) fn juntar_na_cadeia_na_vez(
-    conn: &Connection,
-    raiz: &Chave,
-    loja: &str,
-    linhas: &aprovados::Linhas,
-) -> Resultado<aprovados::Juntadas> {
-    if !conn.is_autocommit() {
-        return aprovados::juntar_na_cadeia(conn, raiz, loja, linhas);
-    }
-    let tx = conn.unchecked_transaction()?;
-    let j = aprovados::juntar_na_cadeia(&tx, raiz, loja, linhas)?;
-    tx.commit()?;
-    Ok(j)
-}
-
-/// Junta o registro que veio numa mensagem P4 (acrescenta, nunca tira; cada linha
-/// se confere sozinha). Mensagem sem registro não muda nada; registro estragado é
-/// recusado inteiro.
-pub(super) fn juntar_registro(conn: &Connection, ctx: &ContextoP4, mensagem: &Value) -> Resultado<()> {
-    let Some(r) = mensagem.get("registro") else { return Ok(()) };
-    let linhas: aprovados::Linhas = serde_json::from_value(r.clone())
-        .map_err(|_| Erro::validacao("O registro de caixas que veio do outro caixa está estragado."))?;
-    // C2R2-3: só o que entra na cadeia da raiz (lixo bem assinado fica de fora).
-    let j = juntar_na_cadeia_na_vez(conn, &ctx.raiz, &ctx.loja, &linhas)?;
-    if j.sem_lugar > 0 {
-        // C2R5-4: só no registro técnico (sem repetir); o aviso do Início vem do estado.
-        anotar_sem_repetir(
-            "registro de caixas: aprovações ficaram de fora por falta de lugar (teto do registro ou limite por \
-             aprovador)",
-        );
-    }
-    Ok(())
-}
-
-/// O fio do protocolo 4: o canal TLS autenticado. Toda mensagem que sai leva o
-/// registro deste caixa e o recurso [`RECURSO_CHAVES`].
-///
-/// C2-3 (R1 da 2C): o registro vai só nas mensagens do **servidor** (as respostas,
-/// com o limite grande da resposta); o pedido do cliente fica pequeno (o limite do
-/// pedido é de 64 KiB e o registro só cresce). Cada caixa recebe o registro dos
-/// outros quando puxa deles — a puxada acontece nos dois sentidos.
+/// O fio do protocolo 4: o canal TLS autenticado. Toda mensagem que sai leva o recurso [`RECURSO_CHAVES`]. (T006b,
+/// P4: o registro de caixas da cadeia, que ia nas respostas, saiu com ela; a viagem do registro plano é da T008.)
 pub(super) struct FioP4<C> {
     canal: canal::CanalAutenticado<C>,
-    registro: Option<Value>,
 }
 
 impl<C> FioP4<C> {
-    /// O fio do servidor (as respostas levam o registro deste caixa).
-    pub(super) fn do_servidor(canal: canal::CanalAutenticado<C>, registro: Value) -> FioP4<C> {
-        FioP4 { canal, registro: Some(registro) }
-    }
-
-    /// O fio do cliente (o pedido não leva o registro).
-    pub(super) fn do_cliente(canal: canal::CanalAutenticado<C>) -> FioP4<C> {
-        FioP4 { canal, registro: None }
-    }
-
-    /// Troca o registro que vai nas próximas mensagens (depois de juntar o do outro).
-    pub(super) fn trocar_registro(&mut self, registro: Value) {
-        if self.registro.is_some() {
-            self.registro = Some(registro);
-        }
+    /// O fio sobre o canal autenticado (o do servidor e o do cliente são iguais).
+    pub(super) fn novo(canal: canal::CanalAutenticado<C>) -> FioP4<C> {
+        FioP4 { canal }
     }
 }
 
@@ -364,9 +209,6 @@ where
     fn enviar(&mut self, v: &Value) -> Resultado<()> {
         let mut v = v.clone();
         if let Some(obj) = v.as_object_mut() {
-            if let Some(registro) = &self.registro {
-                obj.insert("registro".into(), registro.clone());
-            }
             if let Some(Value::Array(rec)) = obj.get_mut("recursos") {
                 if !rec.iter().any(|r| r.as_str() == Some(RECURSO_CHAVES)) {
                     rec.push(Value::String(RECURSO_CHAVES.into()));
@@ -388,17 +230,14 @@ where
 /// DT-P4-17: o anúncio assinado (`RSA4`) deste caixa: chave, loja, porta, momento
 /// e nonce, assinados; nada tirado da senha da rede.
 pub(super) fn pacote_de_anuncio(ctx: &ContextoP4, porta_tcp: u16) -> Resultado<Vec<u8>> {
-    // 010 (T006a, P7; H5, I5): numa loja da Beta, a versão 2, com o resumo da linha-raiz.
-    if let Some(lr) = &ctx.beta {
-        return crate::troca::protocolo4::anuncio::montar_beta(
-            &ctx.identidade.identidade,
-            &ctx.loja,
-            &lr.resumo(),
-            porta_tcp,
-            agora_ms(),
-        );
-    }
-    crate::troca::protocolo4::anuncio::montar(&ctx.identidade.identidade, &ctx.loja, porta_tcp, agora_ms())
+    // 010 (T006a, P7; H5, I5): a versão 2, com o resumo da linha-raiz.
+    crate::troca::protocolo4::anuncio::montar_beta(
+        &ctx.identidade.identidade,
+        &ctx.loja,
+        &ctx.linha.resumo(),
+        porta_tcp,
+        agora_ms(),
+    )
 }
 
 /// T006b (D15): os anúncios que este caixa manda agora: só o `RSA4` assinado (o `RST3`, cifrado com a senha da rede,
@@ -452,84 +291,45 @@ pub(super) fn ler_anuncio(
     if previo.loja_id != ctx.loja || previo.chave == ctx.eu() {
         return None;
     }
-    // 010 (T006a, P7; H5, I5): numa loja da Beta, a mesma `loja_id` com outra linha-raiz é outra loja (o aviso do
-    // Início, no máximo uma vez por dia); o `dispositivo` e o nome vêm do registro plano.
-    if let Some(lr) = &ctx.beta {
-        if previo.raiz != Some(lr.resumo()) {
-            if let Some(ip) = origem_do_anuncio() {
-                let _ = crate::loja::anotar_outra_loja_pelo_anuncio(conn, &ip);
-            }
-            return None;
+    // 010 (T006a, P7; H5, I5): a mesma `loja_id` com outra linha-raiz é outra loja (o aviso do Início, no máximo uma
+    // vez por dia); o `dispositivo` e o nome vêm do registro plano.
+    if previo.raiz != Some(ctx.linha.resumo()) {
+        if let Some(ip) = origem_do_anuncio() {
+            let _ = crate::loja::anotar_outra_loja_pelo_anuncio(conn, &ip);
         }
-        let outras = ctx.outras_autorizadas(conn).ok()?;
-        let a = crate::troca::protocolo4::anuncio::verificar_anuncio(bytes, &ctx.loja, agora_ms(), repeticoes, |k| {
-            outras.contains(k)
-        })
-        .ok()?;
-        let (_, reg) = guardado::registro(conn, lr).ok()?;
-        let aprovacao = reg.aprovacoes.values().find(|x| x.chave() == a.chave)?;
-        let dispositivo = aprovacao.dispositivo().to_string();
-        if ctx.chave_de(conn, &dispositivo).ok()? != Some(a.chave) {
-            return None;
-        }
-        return Some((dispositivo, aprovacao.nome().to_string(), a.porta));
+        return None;
     }
     let outras = ctx.outras_autorizadas(conn).ok()?;
     let a = crate::troca::protocolo4::anuncio::verificar_anuncio(bytes, &ctx.loja, agora_ms(), repeticoes, |k| {
         outras.contains(k)
     })
     .ok()?;
-    let linhas = aprovados::linhas(conn, &ctx.loja).ok()?;
-    let aprovacao = linhas
-        .aprovacoes
-        .iter()
-        .filter(|x| x.chave == a.chave && !x.dispositivo.is_empty() && x.assinatura_confere())
-        .max_by(|x, y| x.aprovado_em.cmp(&y.aprovado_em))?;
-    if ctx.chave_de(conn, &aprovacao.dispositivo).ok()? != Some(a.chave) {
+    let (_, reg) = guardado::registro(conn, &ctx.linha).ok()?;
+    let aprovacao = reg.aprovacoes.values().find(|x| x.chave() == a.chave)?;
+    let dispositivo = aprovacao.dispositivo().to_string();
+    if ctx.chave_de(conn, &dispositivo).ok()? != Some(a.chave) {
         return None;
     }
-    Some((aprovacao.dispositivo.clone(), aprovacao.nome.clone(), a.porta))
+    Some((dispositivo, aprovacao.nome().to_string(), a.porta))
 }
 
-/// C2R4-1: o registro de caixas desta loja está no teto (um caixa aprovou caixas demais).
-/// O Início avisa enquanto for verdade.
-pub fn registro_de_caixas_cheio(conn: &Connection) -> Resultado<bool> {
-    // C2R5-4 (R5 da 2C): pelo estado gravado, na hora (uma conferência do registro).
-    // C2R2-6: um registro estranho (duas raízes) não derruba o Início; o motivo vai para
-    // o registro técnico.
-    let cheio = (|| -> Resultado<bool> {
-        let Some((loja, raiz)) = loja_e_raiz(conn)? else { return Ok(false) };
-        aprovados::registro_cheio(conn, &raiz, &loja)
-    })();
-    Ok(cheio.unwrap_or_else(|e| {
-        anotar_sem_repetir(&format!("troca de dados (protocolo 4): aviso do registro cheio sem o registro: {e}"));
-        false
-    }))
-}
-
-/// A raiz do protocolo 4 está fixada neste caixa (pino `p4_raiz`)?
+/// Este computador é de uma loja (tem a linha-raiz)? (T006b, P4: a `p4_raiz` da raiz-caixa saiu e não conta mais.)
 pub fn tem_raiz_fixada(conn: &Connection) -> bool {
-    // 010 (T006a, §6): numa loja da Beta, "tem raiz" é ter a linha-raiz (o caixa que entrou pelo convite da Beta não
-    // tem a `p4_raiz` de antes, nem a senha da rede).
-    // B-1 da revisão 18: um erro ao ler a linha-raiz conta como "tem" (falha fechada para o protocolo 3).
-    config::ler(conn, "p4_raiz").ok().flatten().is_some_and(|r| !r.trim().is_empty())
-        || !matches!(guardado::tem_linha_raiz(conn), Ok(false))
+    // B-1 da revisão 18: um erro ao ler a linha-raiz conta como "tem" (falha fechada).
+    !matches!(guardado::tem_linha_raiz(conn), Ok(false))
 }
 
 /// B-2 da revisão 18 (BUG-20261129-PFEC): a troca está ligada, com o erro da leitura para o motor decidir (um erro
-/// passageiro não fecha a porta). Sem a senha da rede, conta a raiz de antes ou a linha-raiz.
+/// passageiro não fecha a porta): ligada e com a linha-raiz.
 pub(super) fn troca_ativa_lida(conn: &Connection, a: &Ajustes) -> Resultado<bool> {
     if !a.ligado {
         return Ok(false);
     }
-    Ok(config::ler(conn, "p4_raiz")?.is_some_and(|r| !r.trim().is_empty()) || guardado::tem_linha_raiz(conn)?)
+    guardado::tem_linha_raiz(conn)
 }
 
-/// T009: a troca está ligada e tem como falar — com a senha da rede (protocolo 3)
-/// ou, sem ela, como caixa do protocolo 4 (raiz fixada: o caixa que entrou por
-/// convite não sabe a senha da rede, e não precisa).
+/// A troca está ligada e tem como falar: pelo P4, com a linha-raiz (T006b, D15: sem a senha da rede).
 pub fn troca_ativa(conn: &Connection, a: &Ajustes) -> bool {
-    // T006b (D15): sem a senha da rede, a troca só tem como falar pelo P4 (com a linha-raiz, ou a raiz de antes).
     a.ligado && tem_raiz_fixada(conn)
 }
 
@@ -545,28 +345,6 @@ pub(super) fn tem_convite_ativo(conn: &Connection, loja: &str) -> Resultado<bool
 /// Texto para a tela do caixa novo: o convite não confere.
 pub const TEXTO_CONVITE_NAO_CONFERE: &str =
     "O convite não confere (vencido, já usado, de outra loja ou de outro caixa). Peça ao gerente um convite novo.";
-
-/// T025 (007): consome o convite numa transação que já começa reservando a gravação (a conexão da troca é
-/// `Immediate`). Sem ela, o `SAVEPOINT` do cofre abria uma transação de leitura que depois tentava gravar: se outra
-/// conexão deste caixa (o motor, o balcão) gravasse no meio, o SQLite recusava na hora com "database is locked", sem
-/// esperar a vez, e o caixa que entrava pelo convite recebia o erro (1 em 4 sob carga).
-pub(super) fn consumir_convite_na_vez(
-    conn: &Connection,
-    aprovador: &crate::troca::protocolo4::Identidade,
-    raiz: &Chave,
-    loja: &str,
-    convite_id: &str,
-    pedido: &aprovados::Pedido,
-    agora: &str,
-) -> Resultado<aprovados::Aprovacao> {
-    if !conn.is_autocommit() {
-        return cofre::consumir_convite_e_aprovar(conn, aprovador, raiz, loja, convite_id, pedido, agora);
-    }
-    let tx = conn.unchecked_transaction()?;
-    let a = cofre::consumir_convite_e_aprovar(&tx, aprovador, raiz, loja, convite_id, pedido, agora)?;
-    tx.commit()?;
-    Ok(a)
-}
 
 /// T009 (etapa 5, A6): a resposta da loja a um pedido de entrada pelo convite. O
 /// convite tem de casar com a prova amarrada a esta sessão; aí o caixa novo é
@@ -594,51 +372,26 @@ pub(super) fn responder_ingresso(
         Err(e) => return recusa(e.to_string()),
     };
     let eu = ctx.eu();
-    // 010 (T006a): numa loja da Beta, o convite com a autorização e a (b) assinada por este caixa.
-    if let Some(lr) = &ctx.beta {
-        let Some(c) = canal::casar_convite_da_prova_beta(&candidatos, exportador, chave_cliente, &eu, pedido, prova)
-        else {
-            return recusa(TEXTO_CONVITE_NAO_CONFERE.into());
-        };
-        let registro = match ingresso::atender(conn, lr, &ctx.identidade.identidade, &c.id, pedido, &agora) {
-            Ok(r) => r,
-            Err(e) => return recusa(e.to_string()),
-        };
-        let prova_servidor = match canal::gerar_prova_servidor(
-            &c.segredo_hash,
-            exportador,
-            chave_cliente,
-            &eu,
-            &lr.resumo(),
-            &lr.loja_id,
-        ) {
-            Ok(p) => p,
-            Err(e) => return recusa(e.to_string()),
-        };
-        return canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(registro) };
-    }
-    let Some(c) = canal::casar_convite_da_prova(&candidatos, exportador, chave_cliente, &eu, pedido, prova) else {
+    // 010 (T006a): o convite com a autorização e a (b) assinada por este caixa.
+    let Some(c) = canal::casar_convite_da_prova_beta(&candidatos, exportador, chave_cliente, &eu, pedido, prova) else {
         return recusa(TEXTO_CONVITE_NAO_CONFERE.into());
     };
-    if let Err(e) =
-        consumir_convite_na_vez(conn, &ctx.identidade.identidade, &ctx.raiz, &ctx.loja, &c.id, pedido, &agora)
-    {
-        return recusa(e.to_string());
-    }
-    // C2R3-4 (R3 da 2C): a aprovação nova NÃO tira o bloqueio antigo do `dispositivo`
-    // (ele é só declarado pelo caixa novo; o código que o gerente conferiu não o cobre).
-    // A lista de caixas mostra o caso e o gerente usa "Readmitir".
-    let prova_servidor =
-        match canal::gerar_prova_servidor(&c.segredo_hash, exportador, chave_cliente, &eu, &ctx.raiz, &ctx.loja) {
-            Ok(p) => p,
-            Err(e) => return recusa(e.to_string()),
-        };
-    match aprovados::linhas(conn, &ctx.loja) {
-        Ok(linhas) => {
-            canal::MensagemIngresso::Aprovado { prova_servidor, raiz: ctx.raiz, loja_id: ctx.loja.clone(), linhas }
-        }
-        Err(e) => recusa(e.to_string()),
-    }
+    let registro = match ingresso::atender(conn, &ctx.linha, &ctx.identidade.identidade, &c.id, pedido, &agora) {
+        Ok(r) => r,
+        Err(e) => return recusa(e.to_string()),
+    };
+    let prova_servidor = match canal::gerar_prova_servidor(
+        &c.segredo_hash,
+        exportador,
+        chave_cliente,
+        &eu,
+        &ctx.linha.resumo(),
+        &ctx.linha.loja_id,
+    ) {
+        Ok(p) => p,
+        Err(e) => return recusa(e.to_string()),
+    };
+    canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(registro) }
 }
 
 /// Um anúncio `RSA4` ouvido por um caixa que ainda não é da loja (assinatura
@@ -714,8 +467,8 @@ pub struct EntradaPeloConvite {
 pub const TEXTO_CONVITE_DE_OUTRA_LOJA: &str =
     "Este convite é de outra loja. Peça ao gerente um convite gerado num caixa desta loja.";
 /// Texto para a tela: o caixa ainda não recebeu a identidade da loja.
-pub const TEXTO_SEM_IDENTIDADE_DA_LOJA: &str = "Este caixa ainda não recebeu a identidade da loja. Ligue a troca \
-     de dados, espere a primeira troca com outro caixa e tente de novo.";
+pub const TEXTO_SEM_IDENTIDADE_DA_LOJA: &str = "Este computador não tem a loja gravada, então não dá para aprová-lo \
+     por aqui. Os dados dele não foram mexidos. Fale com o suporte do Rustinho.";
 /// Texto para a tela: este caixa já é aprovado.
 pub const TEXTO_JA_APROVADO: &str = "Este caixa já é aprovado na loja: não precisa de convite.";
 
@@ -836,59 +589,11 @@ fn entrar_com_convite(
     }
     let mut ultimo: Option<Erro> = None;
     for alvo in alvos {
-        let entrada = match tentar_entrar(&id.identidade, &eu, &qr, &pedido, &alvo) {
-            Ok(canal::Entrada::Antiga(e)) => e,
-            // 010 (T006a): a loja da Beta. Quem respondeu provou conhecer o convite: o resultado vale (não há outro
-            // caixa a tentar).
-            Ok(canal::Entrada::Beta(r)) => {
-                return gravar_entrada_da_beta(&mut conn, &r, &qr, &loja_esperada, &id, quem, &alvo);
-            }
-            Err(e) => {
-                ultimo = Some(e);
-                continue;
-            }
-        };
-        if !loja_esperada.is_empty() && entrada.loja_id != loja_esperada {
-            ultimo = Some(Erro::validacao(TEXTO_CONVITE_NAO_CONFERE));
-            continue;
+        match tentar_entrar(&id.identidade, &eu, &qr, &pedido, &alvo) {
+            // 010 (T006a): quem respondeu provou conhecer o convite: o resultado vale (não há outro caixa a tentar).
+            Ok(r) => return gravar_entrada_da_beta(&mut conn, &r, &qr, &loja_esperada, &id, quem, &alvo),
+            Err(e) => ultimo = Some(e),
         }
-        // Tudo o que a entrada grava, numa transação só: ou o caixa fica aprovado
-        // e ligado à loja, ou nada muda aqui.
-        let tx = conn.transaction()?;
-        aprovados::juntar_na_cadeia(&tx, &entrada.raiz, &entrada.loja_id, &entrada.linhas)?;
-        if !aprovados::autorizada(&tx, &entrada.raiz, &entrada.loja_id, &eu)? {
-            ultimo = Some(Erro::validacao(TEXTO_CONVITE_NAO_CONFERE));
-            continue;
-        }
-        cofre::fixar_raiz_recebida(&tx, &entrada.raiz, &entrada.loja_id)?;
-        config::gravar(&tx, "p4_chave_publica", &hex(&eu))?;
-        config::gravar(&tx, "p4_cofre_sistema", if id.cofre_sistema { "1" } else { "0" })?;
-        let nome = aprovados::linhas(&tx, &entrada.loja_id)?
-            .aprovacoes
-            .into_iter()
-            .filter(|a| a.chave == eu && a.assinatura_confere())
-            .max_by(|a, b| a.aprovado_em.cmp(&b.aprovado_em))
-            .map(|a| a.nome)
-            .unwrap_or_default();
-        if quem == QuemEntra::CaixaNovo {
-            crate::loja::fixar_entrada_aprovada(&tx, &entrada.loja_id)?;
-            if !nome.trim().is_empty() {
-                config::gravar(&tx, "caixa_nome", &nome)?;
-            }
-            let mut digitados: Vec<String> = config::ler(&tx, "sync_enderecos")?
-                .unwrap_or_default()
-                .split([',', ' ', ';', '\n'])
-                .filter(|e| !e.trim().is_empty())
-                .map(str::to_string)
-                .collect();
-            if !digitados.contains(&alvo.to_string()) {
-                digitados.push(alvo.to_string());
-            }
-            config::gravar(&tx, "sync_enderecos", &digitados.join(","))?;
-            config::gravar(&tx, "sync_ligado", "1")?;
-        }
-        tx.commit()?;
-        return Ok(EntradaPeloConvite { loja: entrada.loja_id, nome });
     }
     // R2 B2: houve tentativa de verdade? Vale o erro dela (o convite vencido, por exemplo). O do nome digitado só quando
     // nenhum caminho foi tentado.
@@ -922,7 +627,6 @@ pub(super) fn gravar_entrada_da_beta(
     config::gravar(&tx, "p4_cofre_sistema", if id.cofre_sistema { "1" } else { "0" })?;
     let nome = reg.aprovacoes.values().find(|a| a.chave() == eu).map(|a| a.nome().to_string()).unwrap_or_default();
     if quem == QuemEntra::CaixaNovo {
-        crate::loja::fixar_entrada_aprovada(&tx, &lr.loja_id)?;
         if !nome.trim().is_empty() {
             config::gravar(&tx, "caixa_nome", &nome)?;
         }
@@ -987,7 +691,7 @@ fn tentar_entrar(
     qr: &canal::ConviteQr,
     pedido: &aprovados::Pedido,
     alvo: &SocketAddr,
-) -> Resultado<canal::Entrada> {
+) -> Resultado<Box<ingresso::RegistroDaEntrada>> {
     let (fluxo, _) = rede_local::conectar(*alvo, None, Duration::from_secs(3)).map_err(rede)?;
     let mut c = canal::conectar_para_ingresso(fluxo, eu_id, qr.aprovador_chave, PRAZO_DO_APERTO, None)?;
     let prova = canal::gerar_prova_cliente(&qr.segredo, c.exportador_convite(), eu, &c.chave_do_par(), pedido)?;
@@ -998,108 +702,14 @@ fn tentar_entrar(
     r
 }
 
-/// A loja e a raiz deste caixa, só pelo banco (sem abrir a identidade): `None`
-/// quando ele ainda não fala o protocolo 4.
-fn loja_e_raiz(conn: &Connection) -> Resultado<Option<(String, Chave)>> {
-    let Some(loja) = loja_deste_caixa(conn) else { return Ok(None) };
-    Ok(cofre::raiz_atual(conn, &loja)?.map(|r| (loja, r)))
-}
-
-/// A chave autorizada do caixa `dispositivo` no registro, só pelo banco.
-fn chave_registrada_de(conn: &Connection, dispositivo: &str) -> Resultado<Option<(String, Chave, Chave)>> {
-    let Some((loja, raiz)) = loja_e_raiz(conn)? else { return Ok(None) };
-    Ok(aprovados::chave_do_dispositivo(conn, &raiz, &loja, dispositivo)?.map(|k| (loja, raiz, k)))
-}
-
-/// C2-5 (R1 da 2C): o caixa `dispositivo` tem chave no registro desta loja? Só pelo
-/// banco (sem a identidade deste caixa, que pode não abrir agora). Um erro (registro
-/// ambíguo, banco) conta como "tem": nunca rebaixa para o P3 por causa de um erro.
-pub(super) fn tem_chave_no_registro(conn: &Connection, dispositivo: &str) -> bool {
-    if dispositivo.trim().is_empty() {
-        return false;
-    }
-    // 010 (T006a): numa loja da Beta, pelo registro plano (uma aprovação guardada com esse dispositivo).
-    match guardado::raiz(conn) {
-        Ok(Some(lr)) => {
-            return match guardado::registro(conn, &lr) {
-                Ok((_, reg)) => reg.aprovacoes.values().any(|a| a.dispositivo() == dispositivo.trim()),
-                Err(_) => true,
-            };
-        }
-        Ok(None) => {}
-        Err(_) => return true,
-    }
-    match loja_e_raiz(conn) {
-        Ok(None) => false,
-        Ok(Some((loja, raiz))) => !matches!(aprovados::chave_do_dispositivo(conn, &raiz, &loja, dispositivo), Ok(None)),
-        Err(_) => true,
-    }
-}
-
 /// Texto para a tela: o outro caixa tem chave e este não consegue falar o P4 agora.
 pub const TEXTO_P4_INDISPONIVEL: &str = "Este caixa não conseguiu usar a identidade dele agora para falar com o \
      outro caixa (que só troca dados pela conexão segura). A troca com ele espera; o Rustinho tenta de novo sozinho.";
-
-/// T009 (etapa 6, P4-4): os caixas que ficariam sem cadeia se o caixa `dispositivo`
-/// fosse retirado (a tela lista antes de confirmar). Vazio quando ele não tem chave.
-/// Só lê o banco (T012: pode ser chamado na linha da tela).
-pub fn dependentes_da_retirada(conn: &Connection, dispositivo: &str) -> Resultado<Vec<String>> {
-    let Some((loja, raiz, chave)) = chave_registrada_de(conn, dispositivo)? else { return Ok(Vec::new()) };
-    Ok(aprovados::dependentes_de(conn, &raiz, &loja, &chave)?.into_iter().map(|a| a.nome).collect())
-}
 
 /// Texto para a tela: a retirada pela chave precisa da identidade deste caixa.
 pub const TEXTO_RETIRADA_SEM_IDENTIDADE: &str = "Este caixa tem a chave de segurança aprovada na loja, mas não \
      deu para usar a identidade deste computador agora. Nada foi retirado. Tente de novo em instantes; se \
      continuar, faça a retirada em outro caixa aprovado.";
-
-/// T009 (etapa 6; E5, P4-3, S-10): retira o caixa `dispositivo` da loja, com o
-/// gerente (o identificador do usuário vai assinado e na auditoria; o nome, no
-/// bloqueio de antes, que a tela mostra), numa transação só:
-/// - sempre o bloqueio de antes (`caixa_retirado:<dispositivo>`), que os caixas do
-///   protocolo 3 respeitam (S-10), com as conferências de sempre (motivo, a si
-///   mesmo, pendências recebidas dele);
-/// - e, quando ele tem chave no registro, a retirada **assinada por este caixa**,
-///   que vale por máquina (mesmo que ele troque o identificador declarado) e
-///   viaja pelo canal autenticado. A raiz não é retirada (P4-3): nada é gravado.
-///
-/// T012 (DT-P4-35): a chave do caixa é procurada só pelo banco; se ele tem chave e
-/// este caixa não consegue assinar agora (identidade indisponível, ou este caixa
-/// não aprovado), a retirada é **recusada** inteira: nunca fica só o bloqueio de
-/// antes, que o protocolo 4 não respeita.
-pub fn retirar_caixa_por_chave(
-    conn: &Connection,
-    caminho: &Path,
-    dispositivo: &str,
-    motivo: &str,
-    gerente_id: &str,
-    gerente_nome: &str,
-) -> Resultado<()> {
-    let chave = chave_registrada_de(conn, dispositivo)?.map(|(_, _, k)| k);
-    let ctx = match chave {
-        Some(_) => Some(contexto_ou_motivo(conn, caminho).map_err(|e| {
-            crate::registro::anotar(&format!("troca de dados (protocolo 4): retirada pela chave recusada: {e}"));
-            Erro::validacao(TEXTO_RETIRADA_SEM_IDENTIDADE)
-        })?),
-        None => None,
-    };
-    conn.execute_batch("SAVEPOINT p4_retirar_caixa")?;
-    let r = (|| -> Resultado<()> {
-        retirar_caixa(conn, dispositivo, motivo, gerente_nome)?;
-        if let (Some(ctx), Some(chave)) = (&ctx, chave) {
-            let motivo = crate::texto::limpar(motivo);
-            aprovados::retirar(conn, &ctx.identidade.identidade, &ctx.raiz, &ctx.loja, &chave, &motivo, gerente_id)?;
-        }
-        Ok(())
-    })();
-    match r {
-        Ok(()) => conn.execute_batch("RELEASE p4_retirar_caixa").map_err(Into::into),
-        Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO p4_retirar_caixa; RELEASE p4_retirar_caixa");
-            Err(e)
-        }
-    }
-}
 
 /// 010 (T006a, P5; D9): a chave deste computador, para ficar fora de toda retirada: a da identidade, se ela abre;
 /// senão, a anotada (`p4_chave_publica`).
@@ -1162,6 +772,38 @@ pub fn retirar_aprovados_por_beta(
     retirada::retirar_aprovados_por(conn, acao, &conta, motivo, &propria)
 }
 
+/// 010 (T009, P3): os gerentes que aprovaram computadores na loja, para a tela de "retirar tudo o que a conta aprovou":
+/// a conta (em hexadecimal), o nome da pessoa e quantos computadores aprovados por ela continuam autorizados. Numa loja
+/// sem linha-raiz, a lista é vazia.
+pub fn gerentes_que_aprovaram(conn: &Connection) -> Resultado<Vec<Value>> {
+    let Some(raiz) = guardado::raiz(conn)? else { return Ok(vec![]) };
+    let (estado, reg) = guardado::registro(conn, &raiz)?;
+    // Revisão 31, M1: a chave deste computador (a anotada) nunca sai por aqui; `retiraveis` não a conta.
+    let minha = config::ler(conn, "p4_chave_publica")?.and_then(|h| crate::troca::protocolo4::de_hex::<32>(h.trim()));
+    let mut por_conta: std::collections::BTreeMap<crate::troca::protocolo4::formato::Resumo, (usize, usize)> =
+        std::collections::BTreeMap::new();
+    for a in reg.aprovacoes.values() {
+        let n = por_conta.entry(a.conta()).or_default();
+        if reg.autorizada(&a.chave()) {
+            n.0 += 1;
+            if Some(a.chave()) != minha {
+                n.1 += 1;
+            }
+        }
+    }
+    let mut lista = Vec::new();
+    for (conta, (autorizados, retiraveis)) in por_conta {
+        let nome = estado
+            .contas
+            .get(&conta)
+            .and_then(|c| crate::usuarios::buscar(conn, &c.usuario_id).ok())
+            .map(|u| u.nome)
+            .unwrap_or_else(|| "Gerente que este computador não conhece".to_string());
+        lista.push(json!({ "conta": hex(&conta), "nome": nome, "autorizados": autorizados, "retiraveis": retiraveis }));
+    }
+    Ok(lista)
+}
+
 /// 010 (T006a, P6; G1, H1, I3): "aprovar este mesmo computador" numa loja da Beta: a aprovação (a) da identidade deste
 /// computador, só quando não sobra outro computador autorizado (os fantasmas já retirados).
 pub fn aprovar_este_computador(
@@ -1188,201 +830,47 @@ pub fn aprovar_este_computador(
     Ok(())
 }
 
-/// Texto para a tela: na Beta, o computador retirado volta por um convite novo.
-pub const TEXTO_READMITIR_NA_BETA: &str =
-    "Este computador foi retirado da loja. Para ele voltar, gere um convite novo para ele.";
-
-/// C2R2-5 (R2 da 2C): retira **uma** identidade escolhida do caixa `dispositivo`
-/// que tem mais de uma autorizada (o registro ambíguo não tem outra saída: a troca
-/// dele falha fechada). Não grava o bloqueio antigo (o caixa continua, com a outra).
-pub fn retirar_identidade_do_caixa(
-    conn: &Connection,
-    caminho: &Path,
-    dispositivo: &str,
-    chave_hex: &str,
-    motivo: &str,
-    gerente_id: &str,
-) -> Resultado<()> {
-    let motivo = crate::texto::limpar(motivo);
-    if motivo.is_empty() {
-        return Err(Erro::campo("motivo", "Diga por que esta identidade sai da loja."));
-    }
-    let chave = crate::troca::protocolo4::de_hex::<32>(chave_hex.trim())
-        .ok_or_else(|| Erro::validacao("Identidade inválida."))?;
-    let Some((loja, raiz)) = loja_e_raiz(conn)? else { return Err(Erro::validacao(TEXTO_CAIXA_SEM_APROVACAO)) };
-    let desta = aprovados::situacoes_por_dispositivo(conn, &raiz, &loja)?
-        .get(dispositivo.trim())
-        // C2R5-1: também a chave já retirada (só a raiz a retira de novo, para o lugar voltar:
-        // `aprovados::retirar` confere).
-        .is_some_and(|l| {
-            l.iter().any(|(k, s)| {
-                *k == chave && matches!(s, aprovados::Situacao::Autorizada | aprovados::Situacao::Retirada)
-            })
-        });
-    if !desta {
-        return Err(Erro::validacao("Esta identidade não é uma das aprovadas deste caixa."));
-    }
-    let ctx = contexto_ou_motivo(conn, caminho).map_err(|_| Erro::validacao(TEXTO_RETIRADA_SEM_IDENTIDADE))?;
-    aprovados::retirar(conn, &ctx.identidade.identidade, &ctx.raiz, &ctx.loja, &chave, &motivo, gerente_id)?;
-    Ok(())
-}
-
-/// Texto para a tela: o caixa foi retirado pela chave (não volta pelo "Readmitir").
-pub const TEXTO_RETIRADO_PELA_CHAVE: &str = "Este caixa foi retirado pela chave de segurança dele: a retirada vale \
-     para sempre para aquela chave. Para ele voltar, o gerente aprova de novo com um convite novo, depois que ele \
-     gerar uma identidade nova.";
-
-/// T012 (DT-P4-35): readmitir um caixa retirado. O bloqueio de antes sai como
-/// sempre; um caixa retirado **pela chave** não volta por aqui (a retirada
-/// assinada vence qualquer aprovação, P4: a volta é por convite novo).
-pub fn readmitir_caixa_por_chave(conn: &Connection, dispositivo: &str) -> Resultado<()> {
-    // 010 (T006a, P5): numa loja da Beta, a retirada assinada vale para sempre; a volta é por convite.
-    if guardado::raiz(conn)?.is_some() {
-        return Err(Erro::validacao(TEXTO_READMITIR_NA_BETA));
-    }
-    if let Some((loja, raiz)) = loja_e_raiz(conn)? {
-        let situacoes = aprovados::situacoes_por_dispositivo(conn, &raiz, &loja)?;
-        let retirado = situacoes.get(dispositivo.trim()).is_some_and(|l| {
-            l.iter().any(|(_, s)| *s == aprovados::Situacao::Retirada)
-                && !l.iter().any(|(_, s)| *s == aprovados::Situacao::Autorizada)
-        });
-        if retirado {
-            return Err(Erro::validacao(TEXTO_RETIRADO_PELA_CHAVE));
-        }
-    }
-    readmitir_caixa(conn, dispositivo)
-}
-
 /// T012 (DT-P4-35): o que o registro diz de um caixa conhecido, para a tela.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChaveDoCaixa {
     /// Tem chave autorizada agora (troca pelo protocolo 4).
     pub tem_chave: bool,
-    /// É a raiz da loja (não pode ser retirado, P4-3).
-    pub raiz: bool,
     /// Foi retirado pela chave (e não tem outra autorizada).
     pub retirado_pela_chave: bool,
-    /// Caixas que ficariam sem cadeia se ele fosse retirado (P4-4).
-    pub dependentes: Vec<String>,
-    /// O nome da aprovação assinada mais recente dele (C2-9: o caixa que só existe no
-    /// registro, aprovado e ainda sem troca, também aparece na lista).
+    /// O nome da aprovação dele (C2-9: o caixa que só existe no registro, aprovado e ainda sem troca, também aparece na
+    /// lista).
     pub nome: String,
-    /// C2R2-5 (R2 da 2C): quando ele tem **mais de uma** identidade autorizada
-    /// (aprovações ao mesmo tempo em caixas diferentes), cada uma, para o gerente
-    /// retirar a que não vale mais: (chave em hexadecimal, código de pedido, quem cai
-    /// junto se ela sair — C2R3-8).
-    pub identidades: Vec<(String, String, Vec<String>)>,
-    /// C2R5-1 (R5 da 2C): só no primeiro caixa e com o registro cheio, as chaves dele já
-    /// retiradas por outro caixa e ainda não pela raiz ("Liberar o lugar"), em hexadecimal.
-    pub liberar_lugar: Vec<String>,
+    /// C2R2-5 (R2 da 2C): quando ele tem **mais de uma** identidade autorizada, cada uma, para o gerente retirar a que
+    /// não vale mais: (chave em hexadecimal, código de pedido).
+    pub identidades: Vec<(String, String)>,
 }
 
-/// C2R5-2: quantos nomes a lista de caixas mostra em "quem cai junto" (o resto vira "e
-/// mais N caixas").
-pub const QUEM_CAI_JUNTO_NA_LISTA: usize = 30;
-
-/// T012: a situação no registro de cada `dispositivo` desta loja, só pelo banco.
+/// T012: a situação no registro de cada `dispositivo` desta loja, só pelo banco (010, T006a, P5: pelo registro plano;
+/// T006b, P4: a raiz-caixa e a cadeia saíram).
 pub(super) fn chaves_dos_caixas(conn: &Connection) -> Resultado<HashMap<String, ChaveDoCaixa>> {
     let mut m = HashMap::new();
-    // 010 (T006a, P5): numa loja da Beta, pelo registro plano (não há raiz-caixa nem cadeia).
-    if let Some(lr) = guardado::raiz(conn)? {
-        let (_, reg) = guardado::registro(conn, &lr)?;
-        let mut por_dispositivo: HashMap<String, Vec<&crate::troca::protocolo4::registro_plano::Aprovacao>> =
-            HashMap::new();
-        for a in reg.aprovacoes.values() {
-            por_dispositivo.entry(a.dispositivo().to_string()).or_default().push(a);
-        }
-        for (disp, lista) in por_dispositivo {
-            let (autorizadas, retiradas) = reg.chaves_do_dispositivo(&disp);
-            let nome = lista
-                .iter()
-                .find(|a| autorizadas.contains(&a.chave()))
-                .or(lista.first())
-                .map(|a| a.nome().to_string())
-                .unwrap_or_default();
-            let identidades = if autorizadas.len() > 1 {
-                autorizadas
-                    .iter()
-                    .map(|k| {
-                        let troca = lista.iter().find(|a| a.chave() == *k).map(|a| a.chave_troca()).unwrap_or([0; 32]);
-                        (
-                            hex(k),
-                            crate::troca::protocolo4::registro_plano::codigo_do_pedido(k, &troca, &disp),
-                            Vec::new(),
-                        )
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            m.insert(
-                disp,
-                ChaveDoCaixa {
-                    tem_chave: !autorizadas.is_empty(),
-                    raiz: false,
-                    retirado_pela_chave: autorizadas.is_empty() && !retiradas.is_empty(),
-                    dependentes: Vec::new(),
-                    nome,
-                    identidades,
-                    liberar_lugar: Vec::new(),
-                },
-            );
-        }
-        return Ok(m);
+    let Some(lr) = guardado::raiz(conn)? else { return Ok(m) };
+    let (_, reg) = guardado::registro(conn, &lr)?;
+    let mut por_dispositivo: HashMap<String, Vec<&crate::troca::protocolo4::registro_plano::Aprovacao>> =
+        HashMap::new();
+    for a in reg.aprovacoes.values() {
+        por_dispositivo.entry(a.dispositivo().to_string()).or_default().push(a);
     }
-    let Some((loja, raiz)) = loja_e_raiz(conn)? else { return Ok(m) };
-    // C2R5-2 (R5 da 2C): o registro conferido uma vez só; quem cai junto com cada caixa
-    // sai de uma conta só (antes: o registro inteiro conferido de novo para cada caixa).
-    let reg = aprovados::RegistroConferido::carregar(conn, &raiz, &loja)?;
-    let caem = reg.quem_cai_junto(QUEM_CAI_JUNTO_NA_LISTA);
-    let nomes_que_caem = |k: &Chave| -> Vec<String> {
-        let Some((lista, total)) = caem.get(k) else { return Vec::new() };
-        let mut v: Vec<String> = lista.iter().map(|a| a.nome.clone()).collect();
-        // C2R6-1: "e mais 1 caixa", no singular.
-        match total.saturating_sub(v.len()) {
-            0 => {}
-            1 => v.push("e mais 1 caixa".to_string()),
-            n => v.push(format!("e mais {n} caixas")),
-        }
-        v
-    };
-    let mut nomes: HashMap<String, (String, String)> = HashMap::new();
-    let mut trocas: HashMap<Chave, Chave> = HashMap::new();
-    for a in reg.aprovacoes() {
-        let atual = nomes.entry(a.dispositivo.trim().to_string()).or_default();
-        if a.aprovado_em > atual.0 {
-            *atual = (a.aprovado_em.clone(), a.nome.clone());
-        }
-        trocas.insert(a.chave, a.chave_troca);
-    }
-    // C2R5-1: no primeiro caixa, com o registro cheio, o caixa já retirado por outro caixa
-    // pode ser retirado também pela raiz, para o lugar voltar.
-    let sou_raiz = config::ler(conn, "p4_chave_publica")?.is_some_and(|h| h.trim() == hex(&raiz));
-    let pode_liberar = sou_raiz && reg.cheio();
-    for (disp, chaves) in reg.situacoes_por_dispositivo() {
-        let nome = nomes.get(&disp).map(|(_, n)| n.clone()).unwrap_or_default();
-        let autorizadas: Vec<Chave> =
-            chaves.iter().filter(|(_, s)| *s == aprovados::Situacao::Autorizada).map(|(k, _)| *k).collect();
+    for (disp, lista) in por_dispositivo {
+        let (autorizadas, retiradas) = reg.chaves_do_dispositivo(&disp);
+        let nome = lista
+            .iter()
+            .find(|a| autorizadas.contains(&a.chave()))
+            .or(lista.first())
+            .map(|a| a.nome().to_string())
+            .unwrap_or_default();
         let identidades = if autorizadas.len() > 1 {
             autorizadas
                 .iter()
                 .map(|k| {
-                    let codigo =
-                        trocas.get(k).map(|t| crate::troca::protocolo4::codigo_de_pedido(k, t)).unwrap_or_default();
-                    (hex(k), codigo, nomes_que_caem(k))
+                    let troca = lista.iter().find(|a| a.chave() == *k).map(|a| a.chave_troca()).unwrap_or([0; 32]);
+                    (hex(k), crate::troca::protocolo4::registro_plano::codigo_do_pedido(k, &troca, &disp))
                 })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let autorizada = autorizadas.first().copied();
-        let retirada = chaves.iter().any(|(_, s)| *s == aprovados::Situacao::Retirada);
-        let dependentes = autorizada.as_ref().map(nomes_que_caem).unwrap_or_default();
-        let liberar_lugar = if pode_liberar {
-            chaves
-                .iter()
-                .filter(|(k, s)| *s == aprovados::Situacao::Retirada && !reg.retirada_pela_raiz(k))
-                .map(|(k, _)| hex(k))
                 .collect()
         } else {
             Vec::new()
@@ -1390,13 +878,10 @@ pub(super) fn chaves_dos_caixas(conn: &Connection) -> Resultado<HashMap<String, 
         m.insert(
             disp,
             ChaveDoCaixa {
-                tem_chave: autorizada.is_some(),
-                raiz: autorizada == Some(raiz),
-                retirado_pela_chave: retirada && autorizada.is_none(),
-                dependentes,
+                tem_chave: !autorizadas.is_empty(),
+                retirado_pela_chave: autorizadas.is_empty() && !retiradas.is_empty(),
                 nome,
                 identidades,
-                liberar_lugar,
             },
         );
     }
@@ -1408,12 +893,10 @@ pub(super) fn chaves_dos_caixas(conn: &Connection) -> Resultado<HashMap<String, 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SituacaoP4 {
-    /// A raiz da loja está fixada aqui: este caixa fala o protocolo 4.
+    /// Este computador tem a linha-raiz de uma loja (fala o protocolo 4).
     pub tem_raiz: bool,
     /// Este caixa é aprovado na loja (a chave dele está autorizada no registro).
     pub aprovado: bool,
-    /// Este caixa é a raiz da loja.
-    pub raiz: bool,
     /// C2R2-1: a chave deste caixa foi retirada da loja (para voltar: identidade nova
     /// e convite novo).
     pub retirado: bool,
@@ -1436,7 +919,7 @@ pub fn situacao(conn: &Connection) -> Resultado<SituacaoP4> {
     // não derruba a leitura: o estado do P4 fica sem o resto, e o motivo vai para o
     // registro técnico (o Início e Configurações continuam abrindo).
     let p4 = (|| -> Resultado<()> {
-        // 010 (T006a): numa loja da Beta, pelo registro plano (não há raiz-caixa).
+        // 010 (T006a): pelo registro plano.
         if let Some(lr) = guardado::raiz(conn)? {
             if let Some(k) = minha {
                 let (_, reg) = guardado::registro(conn, &lr)?;
@@ -1444,19 +927,6 @@ pub fn situacao(conn: &Connection) -> Resultado<SituacaoP4> {
                 s.retirado = reg.conhecidas.contains(&k) && reg.retiradas_chaves.contains(&k);
             }
             s.convites_ativos = cofre::convites_validos_agora(conn, &lr.loja_id, &crate::tempo::agora())?
-                .iter()
-                .filter(|c| c.usado_em.is_none() && c.segredo_normalizado.is_some())
-                .count();
-            return Ok(());
-        }
-        if let Some((loja, raiz)) = loja_e_raiz(conn)? {
-            if let Some(k) = minha {
-                let av = aprovados::avaliar(conn, &raiz, &loja)?;
-                s.aprovado = av.situacao(&k) == aprovados::Situacao::Autorizada;
-                s.retirado = av.situacao(&k) == aprovados::Situacao::Retirada;
-                s.raiz = s.aprovado && k == raiz;
-            }
-            s.convites_ativos = cofre::convites_validos_agora(conn, &loja, &crate::tempo::agora())?
                 .iter()
                 .filter(|c| c.usado_em.is_none() && c.segredo_normalizado.is_some())
                 .count();
@@ -1502,14 +972,10 @@ pub struct IdentidadeNaTela {
 pub fn identidade_para_a_tela(conn: &Connection, caminho: &Path) -> Resultado<IdentidadeNaTela> {
     let pasta = caminho.parent().ok_or_else(|| Erro::Interno("banco sem pasta".into()))?;
     let id = cofre::identidade_do_processo(pasta, &modo())?;
-    // 010 (T006a): numa loja da Beta, a autorização vem do registro plano.
-    let aprovado = if let Some(lr) = guardado::raiz(conn)? {
-        guardado::registro(conn, &lr)?.1.autorizada(&id.identidade.publica())
-    } else {
-        match loja_e_raiz(conn)? {
-            Some((loja, raiz)) => aprovados::autorizada(conn, &raiz, &loja, &id.identidade.publica())?,
-            None => false,
-        }
+    // 010 (T006a): a autorização vem do registro plano.
+    let aprovado = match guardado::raiz(conn)? {
+        Some(lr) => guardado::registro(conn, &lr)?.1.autorizada(&id.identidade.publica()),
+        None => false,
     };
     // 010 (T006a, G11): o código que o gerente confere cobre também o dispositivo.
     let disp = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
@@ -1544,18 +1010,14 @@ pub fn gerar_identidade_nova(
     conn: &Connection,
     caminho: &Path,
     gerente_id: &str,
-    confirmar_raiz: bool,
     confirmar_retirado: bool,
 ) -> Resultado<IdentidadeNaTela> {
     if gerente_id.trim().is_empty() {
         return Err(Erro::validacao("Só o gerente gera uma identidade nova para o caixa."));
     }
+    // (T006b, P4: a confirmação reforçada da raiz-caixa saiu com ela; na Beta, o computador sozinho na loja volta pelo
+    // "aprovar este mesmo computador".)
     let s = situacao(conn)?;
-    // C2R2-2 (R2 da 2C): na raiz, a identidade nova tira da loja o caixa que aprovou
-    // todos: só com a confirmação reforçada (a tela diz como a loja segue).
-    if s.raiz && !confirmar_raiz {
-        return Err(Erro::campo("confirmarRaiz", TEXTO_IDENTIDADE_NOVA_NA_RAIZ));
-    }
     let pasta = caminho.parent().ok_or_else(|| Erro::Interno("banco sem pasta".into()))?;
     // C2R2-1: a chave retirada abre, mas não serve mais — a identidade nova vale
     // também para ela; nos outros casos, só quando a identidade não abre (N-04).
@@ -1586,38 +1048,15 @@ pub fn gerar_identidade_nova(
     Ok(nova)
 }
 
-/// Texto para a tela (C2R2-2): a identidade nova no primeiro caixa da loja.
-pub const TEXTO_IDENTIDADE_NOVA_NA_RAIZ: &str = "Este é o primeiro caixa da loja: foi ele que aprovou os outros. Com \
-     a identidade nova, ele precisa ser aprovado por outro caixa aprovado da loja (com um convite). Se a loja só tem \
-     este caixa, chame o suporte antes: a identidade antiga fica guardada nesta pasta e pode ser recuperada.";
-
 /// Texto para a tela: o convite precisa da troca ligada.
 pub const TEXTO_CONVITE_SEM_TROCA: &str = "Ligue a troca de dados deste caixa antes de aprovar um caixa novo: é \
      por ela que o caixa novo vai entrar.";
 
-/// T012 (DT-P4-32): o gerente gera, neste caixa aprovado, o convite de uso único
-/// para o caixa do `codigo_pedido` (10 minutos). O QR leva o endereço deste caixa
-/// (`endereco`, "IP:porta"). Recusa com a troca desligada e com este caixa ainda
-/// não aprovado. A autenticação do gerente é da camada de cima (classe do comando).
+/// T012 (DT-P4-32) e 010 (T006a, §6): o convite de uso único para o caixa do `codigo_pedido` (10 minutos). A ação de
+/// gerente (aberta com a senha) assina a autorização para **este** caixa atender; o QR leva a chave da loja, a deste
+/// caixa e o endereço dele (`endereco`, "IP:porta"). Recusa com a troca desligada, com este caixa não autorizado e com
+/// a ação de outra loja. (T006b, P4: o convite de antes, sem a autorização, saiu.)
 pub fn gerar_convite(
-    conn: &Connection,
-    caminho: &Path,
-    codigo_pedido: &str,
-    nome: &str,
-    gerente: &str,
-    endereco: &str,
-) -> Resultado<cofre::ConviteGerado> {
-    if !troca_ativa(conn, &ajustes(conn)?) {
-        return Err(Erro::validacao(TEXTO_CONVITE_SEM_TROCA));
-    }
-    let ctx = contexto_ou_motivo(conn, caminho)?;
-    cofre::gerar_convite(conn, &ctx.identidade.identidade, &ctx.raiz, &ctx.loja, codigo_pedido, nome, gerente, endereco)
-}
-
-/// 010 (T006a, §6): o convite numa loja da Beta. A ação de gerente (aberta com a senha) assina a autorização para
-/// **este** caixa atender; o QR leva a chave da loja e a deste caixa. Recusa com a troca desligada, com este caixa não
-/// autorizado e com a ação de outra loja.
-pub fn gerar_convite_beta(
     conn: &Connection,
     caminho: &Path,
     acao: &crate::troca::protocolo4::acao::AcaoDeGerente,
@@ -1630,7 +1069,7 @@ pub fn gerar_convite_beta(
         return Err(Erro::validacao(TEXTO_CONVITE_SEM_TROCA));
     }
     let ctx = contexto_ou_motivo(conn, caminho)?;
-    if ctx.beta.as_ref() != Some(&acao.raiz) {
+    if ctx.linha != acao.raiz {
         return Err(Erro::validacao(ingresso::TEXTO_ATENDENTE_NAO_AUTORIZADO));
     }
     ingresso::gerar_convite(conn, acao, &ctx.eu(), codigo_pedido, nome, gerente, endereco)
@@ -1649,10 +1088,10 @@ pub struct ConviteNaTela {
 }
 
 /// Os convites ativos desta loja (não usados, dentro da validade), do que vence
-/// primeiro ao último. Só lê o banco.
+/// primeiro ao último. Só lê o banco. (T006b, P4: a loja é a da linha-raiz.)
 pub fn convites_ativos(conn: &Connection) -> Resultado<Vec<ConviteNaTela>> {
-    let Some(loja) = loja_deste_caixa(conn) else { return Ok(Vec::new()) };
-    let mut lista: Vec<ConviteNaTela> = cofre::convites_validos_agora(conn, &loja, &crate::tempo::agora())?
+    let Some(lr) = guardado::raiz(conn)? else { return Ok(Vec::new()) };
+    let mut lista: Vec<ConviteNaTela> = cofre::convites_validos_agora(conn, &lr.loja_id, &crate::tempo::agora())?
         .into_iter()
         .filter(|c| c.usado_em.is_none() && c.segredo_normalizado.is_some())
         .map(|c| ConviteNaTela {
@@ -1666,12 +1105,6 @@ pub fn convites_ativos(conn: &Connection) -> Resultado<Vec<ConviteNaTela>> {
     lista.sort_by(|a, b| a.expira_em.cmp(&b.expira_em));
     Ok(lista)
 }
-
-// S-10 (C2-2, R1 da 2C): o bloqueio de antes (`caixa_retirado:<dispositivo>`)
-// continua valendo para o protocolo 3, mas **nunca** vira retirada assinada: ele
-// pode ter chegado de um caixa antigo, só com a senha da rede (não diz quem o
-// fez). O caixa com chave é retirado pela chave, num caixa atualizado
-// (`retirar_caixa_por_chave`).
 
 /// Texto para a tela: o caixa do outro lado não é o que diz ser (I3).
 pub(super) const TEXTO_CAIXA_NAO_CONFERE: &str =

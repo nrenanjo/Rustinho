@@ -190,7 +190,9 @@ FocusScope {
                         id: senha
                         rotulo: "Senha"
                         senha: true
-                        dica: "Pelo menos 8 caracteres"
+                        // M-28 (T013; parecer 40, M-2): quem começa a loja é gerente; mínimo 4, e a recomendação de uma
+                        // senha maior vai na nota abaixo (não cabe no campo).
+                        dica: "Pelo menos 4 caracteres"
                         maximo: 256
                         Layout.fillWidth: true
                         onConfirmado: senha2.focar()
@@ -203,6 +205,11 @@ FocusScope {
                         Layout.fillWidth: true
                         onConfirmado: tela.comecar()
                     }
+                }
+                Nota {
+                    objectName: "recomendacaoSenhaGerente"
+                    text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
+                    Layout.fillWidth: true
                 }
             }
 

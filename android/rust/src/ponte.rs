@@ -62,6 +62,10 @@ pub mod qobject {
         #[qinvokable]
         fn chamar_demorado(self: Pin<&mut Self>, comando: &QString, dados: &QString) -> i32;
 
+        /// Cancela o aperto daquela abertura antes de aplicar o resultado.
+        #[qinvokable]
+        fn cancelar_aperto(self: Pin<&mut Self>, pedido: i32);
+
         /// Um comando demorado terminou.
         #[qsignal]
         fn terminou(self: Pin<&mut Self>, pedido: i32, resposta: QString);
@@ -122,7 +126,19 @@ pub struct SistemaRust {
     servico: Guardado,
     /// Um comando demorado (ou a abertura) está rodando.
     ocupado: Arc<AtomicBool>,
+    aperto_em_curso: Arc<AtomicBool>,
+    pedido_aperto: Option<i32>,
+    aperto_pronto: Option<(i32, Result<rustinho_nucleo::api::ConclusaoDeAperto, String>, Liberacao)>,
     pedidos: i32,
+}
+
+impl SistemaRust {
+    fn aguardar_para(&self, comando: &str) -> bool {
+        self.ocupado.load(Ordering::SeqCst)
+            || (self.aperto_em_curso.load(Ordering::SeqCst)
+                && (rustinho_nucleo::api::TrabalhoDeAperto::trata(comando)
+                    || rustinho_nucleo::api::TROCAM_O_BANCO.contains(&comando)))
+    }
 }
 
 const AGUARDE: &str = "Aguarde: o Rustinho ainda está terminando a operação anterior.";
@@ -223,10 +239,10 @@ impl qobject::Sistema {
     }
 
     pub fn chamar(self: Pin<&mut Self>, comando: &QString, dados: &QString) -> QString {
-        if self.ocupado() {
+        let (comando, dados) = (comando.to_string(), dados.to_string());
+        if self.rust().aguardar_para(&comando) {
             return QString::from(&rustinho_nucleo::api::resposta_de_erro(AGUARDE));
         }
-        let (comando, dados) = (comando.to_string(), dados.to_string());
         definir_computador_se_preciso(&self.guardado());
         let resposta =
             com_servico(&self.guardado(), |s| s.chamar(&comando, &dados), rustinho_nucleo::api::resposta_de_erro);
@@ -262,8 +278,50 @@ impl qobject::Sistema {
         pedido
     }
 
+    pub fn cancelar_aperto(mut self: Pin<&mut Self>, pedido: i32) {
+        if self.rust().pedido_aperto == Some(pedido) {
+            self.as_mut().rust_mut().pedido_aperto = None;
+            // Se o resultado já chegou e está parado, ele é descartado agora (parecer 71, B-1).
+            self.concluir_aperto_pronto();
+        }
+    }
+
+    /// Sempre na fila do Qt. Fechar ou substituir o painel antes desta chamada invalida o pedido: o resultado
+    /// desistido não chega à tela, mas a senha errada conta como tentativa (parecer 71, B-1). Com uma operação
+    /// normal em curso (que segura o serviço), o resultado espera o fim dela; a linha do Qt nunca espera a trava.
+    fn concluir_aperto_pronto(mut self: Pin<&mut Self>) {
+        if self.ocupado() {
+            return;
+        }
+        let pronto = self.as_mut().rust_mut().aperto_pronto.take();
+        if let Some((pedido, resultado, liberacao)) = pronto {
+            if destino_do_aperto(self.rust().pedido_aperto, pedido) == DestinoDoAperto::Descartar {
+                if let Ok(prova) = resultado {
+                    com_servico(&self.guardado(), |s| s.descartar_aperto(prova), |_| ());
+                }
+                drop(liberacao);
+                return;
+            }
+            self.as_mut().rust_mut().pedido_aperto = None;
+            let resposta = match resultado {
+                Ok(prova) => {
+                    com_servico(&self.guardado(), |s| s.concluir_aperto(prova), rustinho_nucleo::api::resposta_de_erro)
+                }
+                Err(erro) => erro,
+            };
+            drop(liberacao);
+            self.terminou(pedido, QString::from(&resposta));
+        }
+    }
+
     pub fn chamar_demorado(mut self: Pin<&mut Self>, comando: &QString, dados: &QString) -> i32 {
-        let Some(liberacao) = comecar(&self.rust().ocupado) else {
+        let (comando, dados) = (comando.to_string(), dados.to_string());
+        let aperto = rustinho_nucleo::api::TrabalhoDeAperto::trata(&comando);
+        if self.rust().aguardar_para(&comando) {
+            return 0;
+        }
+        let trava = if aperto { &self.rust().aperto_em_curso } else { &self.rust().ocupado };
+        let Some(liberacao) = comecar(trava) else {
             return 0;
         };
         let pedido = {
@@ -271,9 +329,29 @@ impl qobject::Sistema {
             r.pedidos = r.pedidos.wrapping_add(1).max(1);
             r.pedidos
         };
-        let (comando, dados) = (comando.to_string(), dados.to_string());
         let guardado = self.guardado();
         let linha = self.qt_thread();
+        if aperto {
+            self.as_mut().rust_mut().pedido_aperto = Some(pedido);
+            let preparado = com_servico(
+                &guardado,
+                |s| s.preparar_aperto(&comando, &dados),
+                |e| Err(rustinho_nucleo::api::resposta_de_erro(e)),
+            );
+            std::thread::spawn(move || {
+                let resultado =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preparado.and_then(|p| p.conferir())))
+                        .unwrap_or_else(|_| {
+                            Err(rustinho_nucleo::api::resposta_de_erro("Erro interno inesperado na operação."))
+                        });
+                let _ = linha.queue(move |mut obj| {
+                    // Guarda sempre: o pedido desistido ainda precisa contar a senha errada (parecer 71, B-1).
+                    obj.as_mut().rust_mut().aperto_pronto = Some((pedido, resultado, liberacao));
+                    obj.concluir_aperto_pronto();
+                });
+            });
+            return pedido;
+        }
         std::thread::spawn(move || {
             let resposta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 com_servico(&guardado, |s| s.chamar(&comando, &dados), rustinho_nucleo::api::resposta_de_erro)
@@ -282,15 +360,19 @@ impl qobject::Sistema {
             // Libera `ocupado` na própria linha do Qt imediatamente antes de emitir `terminou`:
             // fecha tanto a janela entre o fim da thread e o enfileiramento quanto a corrida
             // em que `onTerminou` dispara um novo `chamar()` antes de `drop(liberacao)`.
-            let _ = linha.queue(move |obj| {
+            let _ = linha.queue(move |mut obj| {
                 drop(liberacao);
-                obj.terminou(pedido, QString::from(&resposta));
+                obj.as_mut().terminou(pedido, QString::from(&resposta));
+                obj.concluir_aperto_pronto();
             });
         });
         pedido
     }
 
     pub fn abrir_em_segundo_plano(self: Pin<&mut Self>) {
+        if self.rust().aperto_em_curso.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(liberacao) = comecar(&self.rust().ocupado) else {
             return;
         };
@@ -310,15 +392,17 @@ impl qobject::Sistema {
             }))
             .unwrap_or_else(|_| "Erro interno inesperado ao abrir o banco.".to_string());
             // Libera `ocupado` na própria linha do Qt imediatamente antes de emitir `aberto`.
-            let _ = linha.queue(move |obj| {
+            // Parecer 73, N-5: como no `terminou`, um aperto que ficou pronto durante a abertura sai agora.
+            let _ = linha.queue(move |mut obj| {
                 drop(liberacao);
-                obj.aberto(QString::from(&erro));
+                obj.as_mut().aberto(QString::from(&erro));
+                obj.concluir_aperto_pronto();
             });
         });
     }
 
     pub fn tentar_atualizacao_de_novo(self: Pin<&mut Self>) -> bool {
-        if self.ocupado() {
+        if self.ocupado() || self.rust().aperto_em_curso.load(Ordering::SeqCst) {
             return false;
         }
         let caminho = rustinho_nucleo::caminho_padrao();
@@ -380,10 +464,49 @@ impl qobject::Sistema {
     }
 }
 
+/// O que fazer com o resultado de um aperto que chegou: mostrar na tela (o painel ainda espera por ele) ou
+/// descartar (o painel foi fechado ou trocado), contando a senha errada no núcleo.
+#[derive(Debug, PartialEq, Eq)]
+enum DestinoDoAperto {
+    Mostrar,
+    Descartar,
+}
+
+fn destino_do_aperto(vigente: Option<i32>, chegou: i32) -> DestinoDoAperto {
+    if vigente == Some(chegou) {
+        DestinoDoAperto::Mostrar
+    } else {
+        DestinoDoAperto::Descartar
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn t019_m2_a_ponte_solta_as_vendas_e_protege_o_banco_da_leitura() {
+        let sistema = SistemaRust::default();
+        let aperto = comecar(&sistema.aperto_em_curso).unwrap();
+        assert!(!sistema.aguardar_para("venda_gravar"));
+        assert!(!sistema.aguardar_para("caixa_abrir"));
+        assert!(sistema.aguardar_para("gerente_liberar"));
+        for c in rustinho_nucleo::api::TROCAM_O_BANCO {
+            assert!(sistema.aguardar_para(c), "{c}");
+        }
+        drop(aperto);
+        assert!(!sistema.aguardar_para("gerente_liberar"));
+        let _normal = comecar(&sistema.ocupado).unwrap();
+        assert!(sistema.aguardar_para("venda_gravar"));
+    }
+
+    #[test]
+    fn t019_b1_aperto_desistido_vai_ao_descarte() {
+        assert_eq!(destino_do_aperto(Some(7), 7), DestinoDoAperto::Mostrar);
+        assert_eq!(destino_do_aperto(None, 7), DestinoDoAperto::Descartar, "Voltar ou Esc antes da resposta");
+        assert_eq!(destino_do_aperto(Some(8), 7), DestinoDoAperto::Descartar, "outro painel no lugar");
+    }
 
     #[test]
     fn t04_segunda_operacao_demorada_nao_comeca() {

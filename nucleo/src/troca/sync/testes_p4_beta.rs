@@ -205,13 +205,38 @@ fn beta_juntando_soma_a_linha_raiz_e_as_marcas_antigas() {
     let mut n = Banco::em_memoria().unwrap();
     assert_eq!(guardado::fixar_raiz(&n.conn, &lr).unwrap(), guardado::Fixacao::Fixada);
     assert!(crate::loja::juntando(&n.conn).unwrap(), "só com a linha-raiz, também está entrando");
+    // Revisão 24, B3: o que a viagem do registro anotou de um caixa da loja também sai.
+    let de = format!("{}:caixa-a", crate::sync::CHAVE_P4_DESCONHECIDOS);
+    config::gravar(&n.conn, "p4_registro_visto:caixa-a", &rotulo(3)).unwrap();
+    config::gravar(&n.conn, &de, "4").unwrap();
     crate::loja::desistir_da_juncao(&mut n.conn).unwrap();
     assert_eq!(guardado::raiz(&n.conn).unwrap(), None, "a desistência tirou a linha-raiz");
+    assert_eq!(config::ler(&n.conn, "p4_registro_visto:caixa-a").unwrap(), None);
+    assert_eq!(config::ler(&n.conn, &de).unwrap(), None);
+    assert_eq!(crate::sync::p4_desconhecidos(&n.conn).unwrap(), 0, "o aviso some");
+}
+
+/// 010 (T020, P3; a mutação L12): o computador que entrou pelo convite da Beta recebeu o item `livres` com o registro
+/// da entrada; a desistência o tira junto com a linha-raiz (a `loja_livres` fica vazia).
+#[test]
+fn t020_a_desistencia_tira_o_livres() {
+    let loja = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&loja, "Caixa 1", "1234");
+    let lr = guardado::raiz(&loja.conn).unwrap().unwrap();
+    let r = ingresso::registro_da_entrada(&loja.conn, &lr).unwrap();
+    assert_eq!(r.livres.len(), 1, "a loja nasce com o item");
+    let mut n = Banco::em_memoria().unwrap();
+    ingresso::aplicar_entrada(&n.conn, &r).unwrap();
+    let linhas = |b: &Banco| -> i64 { b.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap() };
+    assert_eq!(linhas(&n), 1, "a entrada guardou o item");
+    crate::loja::desistir_da_juncao(&mut n.conn).unwrap();
+    assert_eq!(guardado::raiz(&n.conn).unwrap(), None);
+    assert_eq!(linhas(&n), 0, "a desistência tirou o item");
 }
 
 /// P5 pela tela (§6, I2): numa loja da Beta, retirar um caixa pede a senha de um gerente; a retirada assinada o tira (a
-/// lista mostra "retirado" e a troca o recusa). O bloqueio de antes (`caixa_retirado:`) não conta; este computador não
-/// retira a si mesmo; e o retirado não é "readmitido" (a volta é por convite).
+/// lista mostra "retirado" e a troca o recusa). O bloqueio de antes (`caixa_retirado:`) não conta; e este computador não
+/// retira a si mesmo. (T006b, P4: o "Readmitir" saiu; a volta é por convite.)
 #[test]
 fn beta_retirar_caixa_pela_tela() {
     let ca = temp("beta-retirar-a");
@@ -237,8 +262,6 @@ fn beta_retirar_caixa_pela_tela() {
     assert_ne!(situacao(&a, "disp-z").as_deref(), Some("retirado"), "nem na lista de caixas");
     let r = chamar(&mut sa, "caixa_retirar", json!({ "dispositivo": a.dispositivo, "motivo": "x", "senha": "1234" }));
     assert_eq!(r["erro"], crate::troca::protocolo4::registro_plano::TEXTO_RETIRAR_A_SI_MESMO, "{r}");
-    let r = chamar(&mut sa, "caixa_readmitir", json!({ "dispositivo": "disp-k" }));
-    assert_eq!(r["erro"], p4::TEXTO_READMITIR_NA_BETA, "{r}");
 }
 
 /// P5 pela tela (H6, I12): "retirar tudo o que a conta aprovou" tira os computadores que a Ana aprovou, menos este
@@ -257,7 +280,13 @@ fn beta_retirar_o_que_a_conta_aprovou_pela_tela() {
     let r =
         ok(&mut sa, "p4_retirar_aprovados_por", json!({ "conta": conta, "motivo": "loja fechou", "senha": "1234" }));
     assert_eq!(r["retirados"], 2, "{r}");
-    assert_eq!(r["aviso"], crate::troca::protocolo4::retirada::TEXTO_SEM_A_PROPRIA, "este computador ficou: {r}");
+    // Revisão 34, B-30: o aviso diz quantos saíram e por que este computador ficou.
+    assert_eq!(
+        r["aviso"],
+        "2 computadores saíram da loja. Este computador ficou: ele não retira a si mesmo. Para retirá-lo, use outro \
+         computador da loja.",
+        "este computador ficou: {r}"
+    );
     let (_, reg) = guardado::registro(&a.conn, &lr).unwrap();
     assert_eq!(reg.autorizadas().len(), 1, "só este");
     let r = ok(&mut sa, "p4_retirar_aprovados_por", json!({ "conta": conta, "motivo": "de novo", "senha": "1234" }));
@@ -294,7 +323,7 @@ fn beta_aprovar_este_mesmo_computador_pela_tela() {
 
 /// P8 (§4.1, §7, F5; doc 23 §4.1): numa loja da Beta, um caixa autorizado que grava a `config.loja_id`, a
 /// `config.backup_publica`, um `caixa_retirado:` ou a `usuario.backup_acesso` não muda os outros: a chegada descarta.
-/// Sem a linha-raiz (a loja de antes), tudo chega como sempre.
+/// (T006b: a loja sem a linha-raiz não existe mais na Beta, P3/P5; a `backup_publica` nem sai da origem, P6.)
 #[test]
 fn beta_o_que_chega_pela_troca_e_e_descartado() {
     use crate::faixas::para_testes::receber;
@@ -328,10 +357,57 @@ fn beta_o_que_chega_pela_troca_e_e_descartado() {
     assert_eq!(config::ler(&b.conn, "caixa_retirado:disp-b").unwrap(), None);
     assert_eq!(config::ler(&b.conn, "loja_nome").unwrap().as_deref(), Some("Nome Novo"), "o resto chega como sempre");
 
-    // A loja de antes (sem a linha-raiz): chega como sempre.
-    let mut c = Banco::em_memoria().unwrap();
-    receber(&mut c, &a);
-    assert_eq!(config::ler(&c.conn, "backup_publica").unwrap().as_deref(), Some("chave-falsa"));
+    // T006b (P6): a `backup_publica` que chegar (de um caixa antigo, ou forjada) é descartada na chegada, sem virar
+    // pendência: ela não é mais configuração da loja, e a Beta ainda a descarta de propósito.
+    let injetada = crate::sync::Alteracao {
+        seq: 1,
+        id: crate::tempo::novo_id(),
+        tabela: "config".into(),
+        chave: json!(["backup_publica"]).to_string(),
+        operacao: "gravar".into(),
+        dados: Some(json!({ "chave": "backup_publica", "valor": "chave-injetada" }).to_string()),
+        dispositivo: a.dispositivo.clone(),
+        quando: crate::tempo::agora(),
+        base: None,
+        ordem: 1,
+        historia: None,
+        compactada: false,
+        operacao_id: None,
+        incompativel: None,
+    };
+    crate::sync::aplicar(&mut b.conn, std::slice::from_ref(&injetada)).unwrap();
+    assert_eq!(config::ler(&b.conn, "backup_publica").unwrap(), antes.1, "a injetada não entra");
+    let pendencias: i64 = b
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND alteracao_id = ?1",
+            [&injetada.id],
+            |linha| linha.get(0),
+        )
+        .unwrap();
+    assert_eq!(pendencias, 0, "a alteração descartada não vira pendência");
+    // 010 (T020, §10.6 item 12; M-1): a `gerente_livres` que chega pela troca comum (de um caixa autorizado) também é
+    // descartada: as ações livres são o item assinado do registro.
+    let antes_livres = config::ler(&b.conn, "gerente_livres").unwrap();
+    let livres_injetada = crate::sync::Alteracao {
+        id: crate::tempo::novo_id(),
+        chave: json!(["gerente_livres"]).to_string(),
+        dados: Some(json!({ "chave": "gerente_livres", "valor": "estornar,financeiro" }).to_string()),
+        ..injetada.clone()
+    };
+    crate::sync::aplicar(&mut b.conn, std::slice::from_ref(&livres_injetada)).unwrap();
+    assert_eq!(config::ler(&b.conn, "gerente_livres").unwrap(), antes_livres, "a injetada não entra");
+
+    // E a origem nem emite a `backup_publica` (o lote está completo: a ausência não é paginação).
+    let (lista_origem, tem_mais) = crate::sync::alteracoes_desde(&a.conn, 0, 10_000_000).unwrap();
+    assert!(!tem_mais, "o lote da origem está completo");
+    let tem_chave = |c: &str| {
+        let chave = json!([c]).to_string();
+        lista_origem.iter().any(|alt| alt.tabela == "config" && alt.chave == chave)
+    };
+    assert!(tem_chave("loja_nome"), "a alteração permitida de loja_nome aparece no lote");
+    assert!(!tem_chave("backup_publica"), "a Beta não emite backup_publica");
+    assert!(!tem_chave("loja_id"), "a Beta não emite loja_id (P5: a loja é a da linha-raiz)");
 }
 
 /// BUG-20261130-RESB: numa loja da Beta, o resumo das tabelas não compara o que a chegada descarta de propósito (a
@@ -674,6 +750,15 @@ fn beta_o_descarte_e_a_resposta_de_outra_loja() {
         &minha,
         &json!({ "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA })
     ));
+    // T009, P4 (B-11 da revisão 16): sem a linha-raiz aqui, a recusa quer dizer que este computador perdeu o registro
+    // da loja, e não que o outro é de outra loja.
+    let recusa = json!({ "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA });
+    assert_eq!(super::cliente::recusa_de_outra_loja(None, &recusa), Some(crate::loja::TEXTO_SEM_O_REGISTRO_DA_LOJA));
+    assert_eq!(
+        super::cliente::recusa_de_outra_loja(Some(&minha), &recusa),
+        Some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA)
+    );
+    assert_eq!(super::cliente::recusa_de_outra_loja(None, &json!({ "raiz": "00" })), None, "sem recusa, segue");
 }
 
 /// B-2 da revisão 18: a troca ligada "lida" devolve o erro da leitura (para o motor decidir pela regra do PFEC), em
@@ -778,4 +863,1703 @@ fn beta_a_auditoria_dos_outros_comandos_registra_a_gerente() {
     let gerente: String =
         a.conn.query_row("SELECT gerente FROM p4_convite ORDER BY criado_em DESC LIMIT 1", [], |l| l.get(0)).unwrap();
     assert_eq!(gerente, ua, "o gerente do convite é a Ana");
+}
+
+/// B-7 (revisões 18 e 21; T006b, P5): um computador com usuários e sem a linha-raiz não entra numa loja da Beta pelo
+/// convite como "computador que já é da loja", nem quando a `config.loja_id` dele é igual à da loja do convite: ele
+/// não adota a linha-raiz do convite (a loja dele é só a da linha-raiz, e ele não tem).
+#[test]
+fn beta_computador_sem_linha_raiz_nao_adota_a_do_convite() {
+    thread::spawn(|| {
+        let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("beta-b7-a");
+        let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+        let cb = temp("beta-b7-b");
+        let b = Banco::abrir(&cb).unwrap();
+        let ub = crate::faixas::para_testes::configurar(&b, "Caixa B", 0);
+        config::gravar(&b.conn, "loja_id", &lr.loja_id).unwrap();
+        drop(b);
+        let mut sb = Servico::abrir_para_teste(&cb, false).unwrap();
+        entrar(&mut sb, &ub);
+        let codigo = ok(&mut sb, "p4_identidade", json!({}))["codigoPedido"].as_str().unwrap().to_string();
+        let texto = convite_da_loja(&ca, &ua, &codigo);
+        let r = chamar(
+            &mut sb,
+            "p4_aprovar_este_caixa",
+            json!({ "convite": texto, "enderecos": format!("127.0.0.1:{pt_a}") }),
+        );
+        assert_eq!(r["ok"], false, "o computador sem a linha-raiz não entra como computador da loja: {r}");
+        assert_eq!(r["erro"], p4::TEXTO_SEM_IDENTIDADE_DA_LOJA, "{r}");
+        let b = Banco::abrir(&cb).unwrap();
+        assert!(!guardado::tem_linha_raiz(&b.conn).unwrap(), "não adotou a linha-raiz do convite");
+        assert!(ma.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// 010 (T020, §10.6 item 9; M-1): o item `livres` viaja pela troca real (como o portão do T008): depois de puxar, o
+/// computador B tem o mesmo item escolhido e o mesmo resumo do registro que o A.
+#[test]
+fn t020_o_livres_viaja_pela_troca() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::registro_plano::Livres;
+    thread::spawn(|| {
+        let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("t020-a");
+        let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+        let (cb, _sb, mut mb, _pt_b) = caixa_2_da_loja(&ca, &ua, pt_a, "t020-b");
+        let ana = acao::abrir(&a.conn, "1234", Quem::SoDoUsuario(&ua)).unwrap();
+        let item = Livres::assinar(
+            &ana.par_loja().unwrap(),
+            &ana.par_conta().unwrap(),
+            ana.conta,
+            &lr.loja_id,
+            7,
+            vec!["backup".into()],
+            "2026-12-03T12:00:00Z",
+        );
+        let estado = guardado::contas(&a.conn, &lr).unwrap();
+        guardado::aplicar_livres(&a.conn, &lr, &estado, std::slice::from_ref(&item)).unwrap();
+        let b = Banco::abrir(&cb).unwrap();
+        let em_b = |b: &Banco| guardado::livres(&b.conn, &lr, &guardado::contas(&b.conn, &lr).unwrap()).unwrap();
+        assert_ne!(em_b(&b), Some(item.clone()), "antes, B não tem");
+        puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("B puxa de A");
+        assert_eq!(em_b(&b), Some(item), "o item viajou de A para B");
+        assert_eq!(guardado::resumo_do_registro(&a.conn).unwrap(), guardado::resumo_do_registro(&b.conn).unwrap());
+        assert!(ma.encerrar(Duration::from_secs(20)));
+        assert!(mb.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// 010 (T008, P4; revisões 18 e 21: o portão da integração do ramo): a aprovação e a retirada **viajam pela troca**.
+/// A (servindo) aprova um computador; B (o caixa 2 da loja) puxa de A e passa a conhecê-lo; B o retira (com a senha da
+/// Ana); A puxa de B e passa a tê-lo como retirado. No fim, os dois registros têm o mesmo resumo, e uma troca a mais
+/// não traz nada pendente.
+#[test]
+fn t008_aprovacao_e_retirada_viajam_pela_troca() {
+    thread::spawn(|| {
+        let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("t008-a");
+        let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+        let (cb, mut sb, mut mb, pt_b) = caixa_2_da_loja(&ca, &ua, pt_a, "t008-b");
+        let chave = [77u8; 32];
+        aprovar_de_mentira(&a, &ua, chave, "disp-t008", "Caixa T008");
+        let b = Banco::abrir(&cb).unwrap();
+        assert!(!guardado::registro(&b.conn, &lr).unwrap().1.conhecidas.contains(&chave), "antes, B não conhece");
+        puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("B puxa de A");
+        assert!(guardado::registro(&b.conn, &lr).unwrap().1.autorizada(&chave), "a aprovação viajou de A para B");
+        // T010 (B-11 da revisão 27): o pedido do registro leva a porta de B (aqui, 0), como o `puxar`; sem ela, A
+        // aprenderia o caminho de B na porta padrão.
+        let padrao = format!("127.0.0.1:{}", crate::portatil::portas().0);
+        let na_padrao: i64 = a
+            .conn
+            .query_row("SELECT COUNT(*) FROM sync_endereco WHERE endereco = ?1", [&padrao], |l| l.get(0))
+            .unwrap();
+        assert_eq!(na_padrao, 0, "A não aprendeu B na porta padrão");
+        // B retira o computador (com a senha da Ana).
+        entrar(&mut sb, &ua);
+        ok(&mut sb, "caixa_retirar", json!({ "dispositivo": "disp-t008", "motivo": "perdido", "senha": "1234" }));
+        assert!(!guardado::registro(&b.conn, &lr).unwrap().1.autorizada(&chave));
+        assert!(guardado::registro(&a.conn, &lr).unwrap().1.autorizada(&chave), "A ainda não sabe");
+        puxar(&ca, &format!("127.0.0.1:{pt_b}"), 0).expect("A puxa de B");
+        assert!(!guardado::registro(&a.conn, &lr).unwrap().1.autorizada(&chave), "a retirada viajou de B para A");
+        assert_eq!(guardado::resumo_do_registro(&a.conn).unwrap(), guardado::resumo_do_registro(&b.conn).unwrap());
+        // Em dia: o que o servidor diz a quem já tem o mesmo registro.
+        let mut pedido = json!({});
+        super::viagem::campos_do_pedido(&b.conn, "", &mut pedido).unwrap();
+        let mut resposta = json!({});
+        super::viagem::campos_da_resposta(&a.conn, &pedido, &mut resposta).unwrap();
+        assert_eq!(resposta["registroPendente"], false, "{resposta}");
+        assert_eq!(crate::sync::p4_desconhecidos(&b.conn).unwrap(), 0);
+        assert!(ma.encerrar(Duration::from_secs(20)));
+        assert!(mb.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// 010 (T008, P2): o servidor responde a página da cópia pedida; a cópia que mudou responde `mudou` (com a de agora);
+/// a página que não existe é erro; o pedido de quem tem o mesmo resumo (ou já viu o dele) não fica pendente.
+#[test]
+fn t008_as_paginas_e_a_copia() {
+    let a = Banco::em_memoria().unwrap();
+    let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&a, "Caixa 1", "1234");
+    aprovar_de_mentira(&a, &ana, [5; 32], "disp-p", "Caixa P");
+    let meu = crate::troca::protocolo4::hex(&guardado::resumo_do_registro(&a.conn).unwrap());
+    let r = super::viagem::responder_pagina(&a.conn, &json!({ "copia": meu, "pagina": 0 })).unwrap();
+    assert_eq!((r["copia"].as_str(), r["paginas"].as_u64()), (Some(meu.as_str()), Some(1)));
+    let itens = r["itens"].as_array().unwrap();
+    assert!(itens.iter().any(|i| i[0] == "a"), "a aprovação está na página");
+    assert!(itens.iter().any(|i| i[0] == "c") && itens.iter().any(|i| i[0] == "e"), "e as contas");
+    let r = super::viagem::responder_pagina(&a.conn, &json!({ "copia": "velha", "pagina": 0 })).unwrap();
+    assert_eq!((r["mudou"].as_bool(), r["copia"].as_str()), (Some(true), Some(meu.as_str())));
+    assert!(super::viagem::responder_pagina(&a.conn, &json!({ "copia": meu, "pagina": 1 })).is_err());
+    let pend = |pedido: Value| {
+        let mut resposta = json!({});
+        super::viagem::campos_da_resposta(&a.conn, &pedido, &mut resposta).unwrap();
+        resposta["registroPendente"].clone()
+    };
+    assert_eq!(pend(json!({ "resumoRegistro": meu })), false, "o mesmo resumo");
+    assert_eq!(pend(json!({ "resumoRegistro": "outro", "registroVisto": meu })), false, "já viu o daqui");
+    assert_eq!(pend(json!({ "resumoRegistro": "outro" })), true);
+    assert_eq!(pend(json!({})), true, "quem não manda nada também recebe a marca (e a ignora)");
+}
+
+/// Uma alteração de `config` de mentira, vinda de outro caixa.
+fn alteracao_de_config(dispositivo: &str, chave: &str, valor: &str) -> crate::sync::Alteracao {
+    crate::sync::Alteracao {
+        seq: 1,
+        id: crate::tempo::novo_id(),
+        tabela: "config".into(),
+        chave: json!([chave]).to_string(),
+        operacao: "gravar".into(),
+        dados: Some(json!({ "chave": chave, "valor": valor }).to_string()),
+        dispositivo: dispositivo.into(),
+        quando: crate::tempo::agora(),
+        base: None,
+        ordem: 1,
+        historia: None,
+        compactada: false,
+        operacao_id: None,
+        incompativel: None,
+    }
+}
+
+fn pendencias_de(b: &Banco, id: &str) -> i64 {
+    b.conn
+        .query_row("SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND alteracao_id = ?1", [id], |l| {
+            l.get(0)
+        })
+        .unwrap()
+}
+
+/// 010 (T008, P5; revisões 18 e 21): numa loja da Beta, o lote suspenso não guarda como pendência o que a chegada
+/// descarta (`loja_id`, `backup_publica`, `caixa_retirado:`); o resto vira pendência.
+#[test]
+fn t008_o_lote_suspenso_na_beta() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lista = vec![
+        alteracao_de_config("caixa-x", "backup_publica", "chave-falsa"),
+        alteracao_de_config("caixa-x", "loja_nome", "Nome Novo"),
+        alteracao_de_config("caixa-x", "loja_id", "loja-falsa"),
+        alteracao_de_config("caixa-x", "caixa_retirado:disp-q", "{}"),
+    ];
+    super::aplicacao::suspender_lote(&mut b.conn, &lista, "caixa-x", 1, "erro de teste", None).unwrap();
+    assert_eq!(pendencias_de(&b, &lista[0].id), 0, "backup_publica: descartada, sem pendência");
+    assert_eq!(pendencias_de(&b, &lista[1].id), 1, "loja_nome: a que falhou vira pendência");
+    assert_eq!(pendencias_de(&b, &lista[2].id), 0, "loja_id: descartada");
+    assert_eq!(pendencias_de(&b, &lista[3].id), 0, "caixa_retirado: descartada");
+}
+
+/// 010 (T008, P5; revisões 18 e 21): no `Modo::Reaplicar`, uma pendência do que a Beta descarta (guardada antes, por
+/// exemplo) não é aplicada e **não fica pendente para sempre**: sai da fila de pendências.
+#[test]
+fn t008_reaplicar_o_que_a_beta_descarta() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    // As duas saídas do laço: `backup_publica` não é chave da loja; `caixa_retirado:` é da loja, mas a Beta a
+    // descarta (a mutação M13 da T008 mostrou que só a primeira estava coberta); `loja_id` também.
+    let chaves = ["backup_publica", "caixa_retirado:disp-q", "loja_id"];
+    let antes: Vec<_> = chaves.iter().map(|c| config::ler(&b.conn, c).unwrap()).collect();
+    let lista: Vec<_> = chaves.iter().map(|c| alteracao_de_config("caixa-x", c, "valor-falso")).collect();
+    for a in &lista {
+        super::aplicacao::guardar_pendencia(&b.conn, "caixa-x", a, "dependencia_suspensa", "teste").unwrap();
+        assert_eq!(pendencias_de(&b, &a.id), 1);
+    }
+    super::aplicacao::reaplicar_pendencias(&mut b.conn).unwrap();
+    for ((c, a), antes) in chaves.iter().zip(&lista).zip(&antes) {
+        assert_eq!(&config::ler(&b.conn, c).unwrap(), antes, "{c}: não foi aplicada");
+        let pendente: i64 = b
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND alteracao_id = ?1 \
+                 AND estado = 'pendente'",
+                [&a.id],
+                |l| l.get(0),
+            )
+            .unwrap();
+        assert_eq!(pendente, 0, "{c}: e não fica pendente para sempre");
+    }
+}
+
+/// 010 (T008, P5; revisões 18 e 21): a chave deste computador, para ficar fora da retirada, quando a identidade não
+/// abre: com a chave anotada, usa a anotada; sem ela, a retirada é recusada com o texto (nada é retirado).
+#[test]
+fn t008_a_chave_deste_computador_sem_identidade() {
+    let origem = temp("t008-id-a");
+    let (b, ana) = loja_beta_em_arquivo(&origem, "Caixa 1");
+    aprovar_de_mentira(&b, &ana, [9; 32], "disp-r", "Caixa R");
+    drop(b);
+    // O mesmo banco noutra pasta, com o arquivo da identidade estragado: ela não abre (numa pasta sem nada, ela seria
+    // criada).
+    let outra = temp("t008-id-b");
+    std::fs::copy(&origem, &outra).unwrap();
+    let arq = cofre::caminho_identidade(outra.parent().unwrap(), &p4::modo()).unwrap();
+    std::fs::create_dir_all(arq.parent().unwrap()).unwrap();
+    std::fs::write(&arq, b"identidade estragada").unwrap();
+    let b = Banco::abrir(&outra).unwrap();
+    let acao =
+        crate::troca::protocolo4::acao::abrir(&b.conn, "1234", crate::troca::protocolo4::acao::Quem::SoDoUsuario(&ana))
+            .unwrap();
+    let antes = guardado::retiradas(&b.conn).unwrap().len();
+    config::gravar(&b.conn, "p4_chave_publica", "").unwrap();
+    let r = p4::retirar_caixa_beta(&b.conn, &outra, &acao, "disp-r", "", "perdido");
+    assert_eq!(r.unwrap_err().to_string(), p4::TEXTO_RETIRADA_SEM_IDENTIDADE, "sem identidade e sem a anotada");
+    assert_eq!(guardado::retiradas(&b.conn).unwrap().len(), antes, "nada foi retirado");
+    config::gravar(&b.conn, "p4_chave_publica", &crate::troca::protocolo4::hex(&[1; 32])).unwrap();
+    let r = p4::retirar_caixa_beta(&b.conn, &outra, &acao, "disp-r", "", "perdido");
+    assert!(r.is_ok(), "com a anotada, a retirada segue: {r:?}");
+    assert!(guardado::retiradas(&b.conn).unwrap().len() > antes);
+}
+
+/// A cópia do registro de `b` (o resumo e os itens, de uma página só), lida como quem pede a lê.
+fn itens_da_copia(b: &Banco) -> (String, Vec<(String, String)>) {
+    let meu = crate::troca::protocolo4::hex(&guardado::resumo_do_registro(&b.conn).unwrap());
+    let r = super::viagem::responder_pagina(&b.conn, &json!({ "copia": meu, "pagina": 0 })).unwrap();
+    assert_eq!(r["paginas"], 1, "{r}");
+    let mut copia = meu.clone();
+    let (_, itens) = super::viagem::ler_pagina(&r, &mut copia, 0).unwrap().unwrap();
+    (meu, itens)
+}
+
+/// 010 (T008, P3; as mutações do plano "o tamanho acima do máximo aceito", "a conta desconhecida sem contar" e "o
+/// `registroVisto` gravado antes de aplicar"): quem pede aplica os itens da cópia. Acima do limite de itens, nada é
+/// gravado (nem o `registroVisto`). Dentro dele: o que vale é guardado; o item acima do tamanho máximo fica fora e vai
+/// para a memória de recusas; o de conta desconhecida é contado (o aviso de Início); o `registroVisto` passa a ir no
+/// pedido, e o servidor não manda de novo a mesma cópia.
+#[test]
+fn t008_quem_pede_aplica_os_itens() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::recusas;
+    let origem = temp("t008-ap-a");
+    let (a, ana) = loja_beta_em_arquivo(&origem, "Caixa 1");
+    drop(a);
+    let outra = temp("t008-ap-b");
+    std::fs::copy(&origem, &outra).unwrap();
+    let a = Banco::abrir(&origem).unwrap();
+    // Na origem, depois da cópia: a conta da Bia (cuja criação `outra` não vai receber) aprova um computador; a Ana
+    // aprova outro.
+    let bia = crate::usuarios::criar(&a.conn, &a.dispositivo, "Bia", "5678", true).unwrap().id;
+    crate::usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let ac = acao::abrir(&a.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    acao::criar_conta(&a.conn, &ac, &bia, "5678").unwrap();
+    let da_bia = aprovacao_com_senha(&a, &bia, "5678", [31; 32], "disp-bia", "Caixa Bia");
+    assert!(guardado::guardar_aprovacao(&a.conn, &da_bia).unwrap());
+    aprovar_de_mentira(&a, &ana, [32; 32], "disp-ana", "Caixa Ana");
+    let (copia, todos) = itens_da_copia(&a);
+    let mut b = Banco::abrir(&outra).unwrap();
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let (_, ja) = itens_da_copia(&b);
+    let criacao_da_bia: Vec<_> = todos.iter().filter(|i| i.0 == "c" && !ja.contains(i)).cloned().collect();
+    assert_eq!(criacao_da_bia.len(), 1);
+    let mut itens: Vec<_> = todos.iter().filter(|i| !criacao_da_bia.contains(i)).cloned().collect();
+    // Uma aprovação válida da Ana, com espaços a mais: só o tamanho a recusa.
+    let grande = aprovacao_de_mentira(&a, &ana, [33; 32], "disp-g", "Caixa G").para_json().unwrap() + &" ".repeat(4096);
+    assert!(!recusas::recusado(&lr.resumo(), &grande));
+    itens.push(("a".into(), grande.clone()));
+    let visto = |b: &Banco| config::ler(&b.conn, "p4_registro_visto:caixa-a").unwrap();
+    let autorizada = |b: &Banco, k: [u8; 32]| guardado::registro(&b.conn, &lr).unwrap().1.autorizada(&k);
+
+    // Acima do limite de itens: nada é gravado.
+    ingresso::ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(Some(itens.len() - 1)));
+    let r = super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-a", &copia);
+    ingresso::ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+    assert_eq!(r.unwrap_err().to_string(), ingresso::TEXTO_ENTRADA_GRANDE);
+    assert_eq!(visto(&b), None, "o registroVisto não é gravado");
+    assert!(!autorizada(&b, [32; 32]), "nada foi guardado");
+
+    let d = super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-a", &copia).unwrap();
+    assert!(autorizada(&b, [32; 32]), "a aprovação da Ana foi guardada");
+    assert!(!autorizada(&b, [31; 32]), "a da Bia (conta desconhecida aqui) não");
+    assert!(!autorizada(&b, [33; 32]), "nem a grande demais");
+    assert!(recusas::recusado(&lr.resumo(), &grande), "a grande demais foi para a memória de recusas");
+    assert!(d >= 1, "o que é da Bia foi contado: {d}");
+    let de_a = format!("{}:caixa-a", crate::sync::CHAVE_P4_DESCONHECIDOS);
+    assert_eq!(config::ler(&b.conn, &de_a).unwrap(), Some(d.to_string()));
+    assert_eq!(crate::sync::p4_desconhecidos(&b.conn).unwrap(), d as i64);
+    assert_eq!(visto(&b).as_deref(), Some(copia.as_str()));
+    // Os resumos continuam diferentes (falta a Bia), mas quem pede já viu esta cópia: não fica pendente.
+    let mut pedido = json!({});
+    super::viagem::campos_do_pedido(&b.conn, "caixa-a", &mut pedido).unwrap();
+    assert_eq!(pedido["registroVisto"], copia.as_str());
+    assert_ne!(pedido["resumoRegistro"], copia.as_str());
+    let mut resposta = json!({});
+    super::viagem::campos_da_resposta(&a.conn, &pedido, &mut resposta).unwrap();
+    assert_eq!(resposta["registroPendente"], false, "{resposta}");
+}
+
+/// 010 (T008, P2; a mutação do plano "a página de outra cópia aceita"): quem pede confere cada página: a de outra
+/// cópia, ou fora de ordem, é erro; `mudou` troca a cópia; o par que não é de dois textos fica de fora.
+#[test]
+fn t008_quem_pede_confere_cada_pagina() {
+    use super::viagem::ler_pagina;
+    let (c1, c2, c9) = (rotulo(1), rotulo(2), rotulo(9));
+    let mut copia = c1.clone();
+    let boa = json!({ "copia": c1, "pagina": 1, "paginas": 3,
+                      "itens": [["a", "{}"], ["e"], [1, "z"], ["x", "{\"k\":1}"]] });
+    let (total, itens) = ler_pagina(&boa, &mut copia, 1).unwrap().unwrap();
+    assert_eq!(total, 3);
+    assert_eq!(itens, vec![("a".to_string(), "{}".to_string()), ("x".to_string(), "{\"k\":1}".to_string())]);
+    let de_outra = json!({ "copia": c2, "pagina": 1, "paginas": 3, "itens": [["a", "{}"]] });
+    assert!(ler_pagina(&de_outra, &mut copia, 1).is_err(), "a página de outra cópia");
+    assert!(ler_pagina(&boa, &mut copia, 2).is_err(), "fora de ordem");
+    assert_eq!(copia, c1);
+    // Revisão 24, B5: o rótulo da cópia nova tem de ser um resumo (64 hexadecimais).
+    assert!(ler_pagina(&json!({ "mudou": true, "copia": "x".repeat(100_000) }), &mut copia, 1).is_err());
+    assert_eq!(copia, c1);
+    assert!(ler_pagina(&json!({ "mudou": true, "copia": c9 }), &mut copia, 1).unwrap().is_none());
+    assert_eq!(copia, c9, "recomeça pela cópia nova");
+}
+
+/// Um rótulo de cópia válido (o resumo, em 64 hexadecimais).
+fn rotulo(n: u8) -> String {
+    crate::troca::protocolo4::hex(&[n; 32])
+}
+
+/// 010 (revisão 24, A1; doc 23 §4.2, V13-B7): a passada tem limites: de 1 a 8 páginas, o mesmo total em todas, 32 MiB
+/// de itens e 20 mil itens; páginas vazias não prendem quem pede; o item acima do tamanho do tipo fica de fora.
+#[test]
+fn r24_a_passada_tem_limites() {
+    use super::viagem::{Passada, BYTES_MAXIMOS, PAGINAS_MAXIMAS, TEXTO_PASSADA_GRANDE};
+    let item = |t: &str, n: usize| (t.to_string(), "x".repeat(n));
+    assert!(Passada::default().juntar(0, 0, vec![]).is_err(), "nenhuma página");
+    let mais = Passada::default().juntar(0, PAGINAS_MAXIMAS + 1, vec![]);
+    assert_eq!(mais.unwrap_err().to_string(), TEXTO_PASSADA_GRANDE, "mais de 8 páginas");
+    let mut p = Passada::default();
+    assert!(!p.juntar(0, 3, vec![item("a", 10)]).unwrap());
+    assert!(p.juntar(1, 2, vec![]).is_err(), "o total mudou no meio");
+    // Páginas vazias: com o total de 8, a passada termina na 8ª.
+    let mut p = Passada::default();
+    for n in 0..PAGINAS_MAXIMAS {
+        assert_eq!(p.juntar(n, PAGINAS_MAXIMAS, vec![]).unwrap(), n + 1 == PAGINAS_MAXIMAS);
+    }
+    // O item acima do tamanho do tipo dele, e o de tipo desconhecido, ficam de fora.
+    let mut p = Passada::default();
+    let pagina = vec![
+        item("a", 2_000),
+        item("a", 2_001),
+        // 010 (T014; desenho A §4.1; parecer 44, B-1): o maior evento passou de 2.500 (o `cadeados` da B) para 8.000 (a
+        // saída da A): 8.000 entra, 8.001 fica de fora.
+        item("e", 8_000),
+        item("e", 8_001),
+        item("c", 4_001),
+        item("x", 3_801),
+        item("z", 1),
+        item("x", 3_800),
+    ];
+    assert!(p.juntar(0, 1, pagina).unwrap());
+    assert_eq!((p.itens.len(), p.fora), (3, 5));
+    // 32 MiB: itens de 4 mil bytes passam do limite antes dos 20 mil itens.
+    let grande: Vec<_> = (0..BYTES_MAXIMOS / 4_000 + 1).map(|_| item("c", 3_999)).collect();
+    assert_eq!(Passada::default().juntar(0, 1, grande).unwrap_err().to_string(), TEXTO_PASSADA_GRANDE);
+    // 20 mil itens (o limite baixado no teste).
+    ingresso::ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(Some(3)));
+    let r = Passada::default().juntar(0, 1, vec![item("a", 1); 4]);
+    ingresso::ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+    assert_eq!(r.unwrap_err().to_string(), ingresso::TEXTO_ENTRADA_GRANDE);
+}
+
+/// 010 (revisão 24, A1; doc 23 §4.2, V14-B4): a cópia recusada de um caixa não é pedida de novo por 10 minutos; outra
+/// cópia, ou outro caixa, pode.
+#[test]
+fn r24_a_copia_recusada_espera_10_minutos() {
+    use super::viagem::{anotar_recusada, pode_pedir, RECUO};
+    let agora = std::time::Instant::now();
+    let (dono, c1, c2) = ("caixa-recuo-r24", rotulo(1), rotulo(2));
+    assert!(pode_pedir(dono, &c1, agora));
+    anotar_recusada(dono, &c1, agora);
+    assert!(!pode_pedir(dono, &c1, agora + Duration::from_secs(60)));
+    assert!(pode_pedir(dono, &c2, agora), "outra cópia pode");
+    assert!(pode_pedir("outro-caixa-r24", &c1, agora), "outro caixa pode");
+    assert!(pode_pedir(dono, &c1, agora + RECUO), "depois de 10 minutos, pode");
+}
+
+/// 010 (revisão 24, B1 e B5; doc 23 §4.2): quando o resumo do outro caixa é igual ao daqui, o `registroVisto` é
+/// gravado sem baixar nada, e os desconhecidos daquele caixa zeram; um `registroVisto` inválido não vai no pedido.
+#[test]
+fn r24_em_dia_grava_o_visto_sem_baixar() {
+    let b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let mut pedido = json!({});
+    super::viagem::campos_do_pedido(&b.conn, "caixa-a", &mut pedido).unwrap();
+    let meu = pedido["resumoRegistro"].as_str().unwrap().to_string();
+    assert!(pedido.get("registroVisto").is_none());
+    let de = format!("{}:caixa-a", crate::sync::CHAVE_P4_DESCONHECIDOS);
+    config::gravar(&b.conn, &de, "2").unwrap();
+    let visto = |b: &Banco| config::ler(&b.conn, "p4_registro_visto:caixa-a").unwrap();
+    super::viagem::anotar_em_dia(&b.conn, "caixa-a", &pedido, &json!({ "resumoRegistro": rotulo(7) })).unwrap();
+    assert_eq!(visto(&b), None, "outro resumo: nada muda");
+    super::viagem::anotar_em_dia(&b.conn, "caixa-a", &pedido, &json!({ "resumoRegistro": meu })).unwrap();
+    assert_eq!(visto(&b).as_deref(), Some(meu.as_str()));
+    assert_eq!(config::ler(&b.conn, &de).unwrap().as_deref(), Some("0"));
+    let mut pedido = json!({});
+    super::viagem::campos_do_pedido(&b.conn, "caixa-a", &mut pedido).unwrap();
+    assert_eq!(pedido["registroVisto"], meu.as_str());
+    config::gravar(&b.conn, "p4_registro_visto:caixa-b", &"x".repeat(100_000)).unwrap();
+    let mut pedido = json!({});
+    super::viagem::campos_do_pedido(&b.conn, "caixa-b", &mut pedido).unwrap();
+    assert!(pedido.get("registroVisto").is_none(), "o visto inválido não vai");
+}
+
+/// 010 (revisão 24, A2): as cópias falsas de um evento guardado: a conferência sem gravar (`sem_os_recusados`) as
+/// tira todas; as conferidas vão para a memória de recusas, e as excedentes (nem conferidas) não.
+#[test]
+fn r24_sem_os_recusados_antes_de_gravar() {
+    use crate::troca::protocolo4::contas::CANDIDATOS_MAXIMOS;
+    use crate::troca::protocolo4::recusas;
+    let b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let (_, eventos, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+    let verdadeiro = eventos.last().unwrap().clone();
+    let falsas: Vec<_> = (0..10u32)
+        .map(|i| {
+            let mut e = verdadeiro.clone();
+            e.assinatura[..4].copy_from_slice(&(i + 0x5244).to_le_bytes());
+            e.assinatura[63] ^= 0x80;
+            e
+        })
+        .collect();
+    let (c, e, a, x) = guardado::sem_os_recusados(&b.conn, &lr, &[], &falsas, &[], &[]).unwrap();
+    assert!(c.is_empty() && e.is_empty() && a.is_empty() && x.is_empty(), "{e:?}");
+    // A guardada é a primeira candidata; as outras 3 vagas são de falsas conferidas.
+    let lembradas = falsas.iter().filter(|f| recusas::recusado(&lr.resumo(), &f.para_json().unwrap())).count();
+    assert_eq!(lembradas, CANDIDATOS_MAXIMOS - 1);
+    // Nada foi gravado, e a gravação com o que sobrou não muda o registro.
+    let antes = guardado::resumo_do_registro(&b.conn).unwrap();
+    guardado::aplicar_com_relato(&b.conn, &lr, &c, &e, &a, &x).unwrap();
+    assert_eq!(guardado::resumo_do_registro(&b.conn).unwrap(), antes);
+}
+
+/// 010 (revisão 24, A2; a mutação R21): os itens falsos são conferidos **antes** de reservar a gravação (o que se
+/// confere com ela reservada segura as vendas); com ela reservada, só se confere o que sobrou.
+#[test]
+fn r24_a_gravacao_nao_confere_as_falsas() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let (_, eventos, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+    let base = eventos.last().unwrap().clone();
+    // 300 eventos falsos na posição certa, cada um com um corpo diferente (outra data) e a assinatura do verdadeiro:
+    // todos são conferidos (e recusados).
+    let itens: Vec<(String, String)> = (0..300u32)
+        .map(|i| {
+            let mut e = base.clone();
+            e.assinado_em = format!("2026-12-01T10:{:02}:{:02}Z", i / 60, i % 60);
+            ("e".to_string(), e.para_json().unwrap())
+        })
+        .collect();
+    let antes = guardado::resumo_do_registro(&b.conn).unwrap();
+    super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-r24", &rotulo(0x24)).unwrap();
+    let na_gravacao = super::viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+    assert!(na_gravacao < 50, "{na_gravacao} conferências com a gravação reservada");
+    assert_eq!(guardado::resumo_do_registro(&b.conn).unwrap(), antes, "nenhum falso foi guardado");
+}
+
+/// 010 (revisão 27, M1): aprovações e retiradas recusadas de vez, **com guardadas presentes** (as posições das
+/// recusadas são deslocadas pelas guardadas): só as boas ficam; as ruins, e só elas, vão para a memória; pela viagem, as
+/// boas são guardadas. A ruim vem antes da boa nas duas listas: um erro de posição recusaria a boa.
+#[test]
+fn r27_aprovacoes_e_retiradas_recusadas_com_guardadas() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::recusas;
+    use crate::troca::protocolo4::registro_plano::{Aprovacao, RetiradaLoja};
+    let mut b = Banco::em_memoria().unwrap();
+    let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let da = lr.resumo();
+    // Guardadas: duas aprovações e uma retirada.
+    aprovar_de_mentira(&b, &ana, [51; 32], "disp-g1", "Caixa G1");
+    aprovar_de_mentira(&b, &ana, [52; 32], "disp-g2", "Caixa G2");
+    let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    let retirar = |chaves: &[[u8; 32]], motivo: &str| {
+        RetiradaLoja::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &lr.loja_id,
+            chaves,
+            motivo,
+            &crate::tempo::agora(),
+            &[0xEE; 32],
+        )
+        .unwrap()
+    };
+    let guardada = retirar(&[[51; 32]], "guardada");
+    guardado::aplicar(&b.conn, &lr, &[], &[], &[], std::slice::from_ref(&guardada)).unwrap();
+    assert_eq!(guardado::retiradas(&b.conn).unwrap().len(), 1);
+    // Chegam: uma aprovação com a assinatura da conta trocada e uma boa; uma retirada estragada e uma boa.
+    let boa_a = aprovacao_de_mentira(&b, &ana, [53; 32], "disp-n1", "Caixa N1");
+    let mut ruim_a = aprovacao_de_mentira(&b, &ana, [54; 32], "disp-n2", "Caixa N2");
+    let Aprovacao::Loja(a) = &mut ruim_a else { unreachable!() };
+    a.assinatura_conta[0] ^= 1;
+    let boa_x = retirar(&[[52; 32]], "boa");
+    let mut ruim_x = retirar(&[[51; 32], [52; 32]], "ruim");
+    ruim_x.assinatura_conta[0] ^= 1;
+    let aps = vec![ruim_a.clone(), boa_a.clone()];
+    let xs = vec![ruim_x.clone(), boa_x.clone()];
+    let (_, _, a, x) = guardado::sem_os_recusados(&b.conn, &lr, &[], &[], &aps, &xs).unwrap();
+    assert_eq!(a, vec![boa_a.clone()], "só a aprovação boa fica");
+    assert_eq!(x, vec![boa_x.clone()], "só a retirada boa fica");
+    let lembrada = |j: String| recusas::recusado(&da, &j);
+    assert!(lembrada(ruim_a.para_json().unwrap()) && lembrada(ruim_x.para_json().unwrap()), "as ruins na memória");
+    assert!(!lembrada(boa_a.para_json().unwrap()) && !lembrada(boa_x.para_json().unwrap()), "as boas não");
+    // Pela viagem: as boas são guardadas, as ruins não.
+    let itens: Vec<(String, String)> = aps
+        .iter()
+        .map(|a| ("a".to_string(), a.para_json().unwrap()))
+        .chain(xs.iter().map(|x| ("x".to_string(), x.para_json().unwrap())))
+        .collect();
+    super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-r27", &rotulo(0x27)).unwrap();
+    let reg = guardado::registro(&b.conn, &lr).unwrap().1;
+    assert!(reg.conhecidas.contains(&[53; 32]), "a aprovação boa foi guardada");
+    assert!(!reg.conhecidas.contains(&[54; 32]));
+    let guardadas = guardado::retiradas(&b.conn).unwrap();
+    assert!(guardadas.contains(&boa_x), "a retirada boa foi guardada");
+    assert!(!guardadas.contains(&ruim_x));
+}
+
+/// 010 (T010, P2; B-1 e B-2 da revisão 27): a passada inteira, sem rede, com as respostas de um outro caixa hostil e de
+/// um honesto: os limites, o recuo (a recusa conta, a falha de rede não), o prazo da passada, os 3 recomeços e as duas
+/// páginas aplicadas.
+#[test]
+fn t010_a_passada_inteira_sem_rede() {
+    use super::viagem::{
+        buscar_e_aplicar_com, pode_pedir, PAGINAS_MAXIMAS, PRAZO_DA_PASSADA, TEXTO_COPIA_INSTAVEL,
+        TEXTO_PASSADA_GRANDE, TEXTO_PASSADA_LENTA,
+    };
+    use std::time::Instant;
+    let origem = temp("t010-passada-a");
+    let (a, ana) = loja_beta_em_arquivo(&origem, "Caixa 1");
+    drop(a);
+    let outra = temp("t010-passada-b");
+    std::fs::copy(&origem, &outra).unwrap();
+    let a = Banco::abrir(&origem).unwrap();
+    aprovar_de_mentira(&a, &ana, [101; 32], "disp-v", "Caixa V");
+    let (copia, itens) = itens_da_copia(&a);
+    let mut b = Banco::abrir(&outra).unwrap();
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let pagina = |n: usize, total: usize, itens: &[(String, String)], c: &str| json!({ "copia": c, "pagina": n, "paginas": total, "itens": itens });
+    let agora = Instant::now;
+
+    // O total acima de 8: recusa, e a mesma cópia não é pedida de novo (o pedido nem acontece).
+    let dono = "caixa-hostil-t010";
+    let r =
+        buscar_e_aplicar_com(&mut b.conn, dono, &copia, |n, c, _| Ok(pagina(n, PAGINAS_MAXIMAS + 1, &[], c)), agora());
+    assert_eq!(r.unwrap_err().to_string(), TEXTO_PASSADA_GRANDE);
+    assert!(!pode_pedir(dono, &copia, agora()));
+    let mut pedidos = 0;
+    let r = buscar_e_aplicar_com(
+        &mut b.conn,
+        dono,
+        &copia,
+        |n, c, _| {
+            pedidos += 1;
+            Ok(pagina(n, 1, &[], c))
+        },
+        agora(),
+    );
+    assert_eq!((r.unwrap(), pedidos), (0, 0), "em recuo");
+
+    // O total que muda no meio: recusa.
+    let dono = "caixa-total-t010";
+    let r = buscar_e_aplicar_com(&mut b.conn, dono, &copia, |n, c, _| Ok(pagina(n, 3 - n, &[], c)), agora());
+    assert!(r.is_err() && !pode_pedir(dono, &copia, agora()));
+
+    // A falha de rede não entra no recuo; o que o outro caixa mandou de errado, sim.
+    let dono = "caixa-rede-t010";
+    let r = buscar_e_aplicar_com(&mut b.conn, dono, &copia, |_, _, _| Err((Erro::validacao("caiu"), false)), agora());
+    assert!(r.is_err() && pode_pedir(dono, &copia, agora()), "a rede não conta");
+    let estragada = |_: usize, _: &str, _: Duration| Err((Erro::validacao("Mensagem grande demais."), true));
+    let r = buscar_e_aplicar_com(&mut b.conn, dono, &copia, estragada, agora());
+    assert!(r.is_err() && !pode_pedir(dono, &copia, agora()), "a recusa conta");
+
+    // O prazo da passada.
+    let antes = agora().checked_sub(PRAZO_DA_PASSADA).unwrap();
+    let r = buscar_e_aplicar_com(&mut b.conn, "caixa-lento-t010", &copia, |n, c, _| Ok(pagina(n, 1, &[], c)), antes);
+    assert_eq!(r.unwrap_err().to_string(), TEXTO_PASSADA_LENTA);
+
+    // A cópia que muda sempre: 4 tentativas (3 recomeços), e então o texto.
+    let mut tentativas = 0u8;
+    let r = buscar_e_aplicar_com(
+        &mut b.conn,
+        "caixa-mudou-t010",
+        &copia,
+        |_, _, _| {
+            tentativas += 1;
+            Ok(json!({ "mudou": true, "copia": rotulo(tentativas) }))
+        },
+        agora(),
+    );
+    assert_eq!(r.unwrap_err().to_string(), TEXTO_COPIA_INSTAVEL);
+    assert_eq!(tentativas, 4);
+
+    // O honesto, em duas páginas: a aprovação chega.
+    let autorizada = |b: &Banco| guardado::registro(&b.conn, &lr).unwrap().1.autorizada(&[101; 32]);
+    assert!(!autorizada(&b));
+    let (p0, p1) = itens.split_at(itens.len() / 2);
+    let r = buscar_e_aplicar_com(
+        &mut b.conn,
+        "caixa-honesto-t010",
+        &copia,
+        |n, c, _| Ok(pagina(n, 2, if n == 0 { p0 } else { p1 }, c)),
+        agora(),
+    );
+    assert!(r.is_ok(), "{r:?}");
+    assert!(autorizada(&b), "a aprovação chegou pelas duas páginas");
+}
+
+/// 010 (revisão 31, B-22): a viagem do caixa X traz a retirada do próprio X e um item de conta desconhecida: o número
+/// de X não é regravado (X não viaja mais, e o aviso ficaria aceso sem saída).
+#[test]
+fn r31_a_viagem_que_retira_o_proprio_caixa() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::registro_plano::RetiradaLoja;
+    let mut b = Banco::em_memoria().unwrap();
+    let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    aprovar_de_mentira(&b, &ana, [111; 32], "caixa-x31", "Caixa X");
+    let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    let x = RetiradaLoja::assinar(
+        &ac.par_loja().unwrap(),
+        &ac.par_conta().unwrap(),
+        ac.conta,
+        &lr.loja_id,
+        &[[111; 32]],
+        "perdido",
+        &crate::tempo::agora(),
+        &[0xEE; 32],
+    )
+    .unwrap();
+    // Um evento de uma conta que este computador não conhece (fica à espera: conta como desconhecido).
+    let (_, eventos, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+    let mut estranho = eventos[0].clone();
+    estranho.conta = [9; 32];
+    estranho.anterior = [9; 32];
+    let itens = vec![("x".to_string(), x.para_json().unwrap()), ("e".to_string(), estranho.para_json().unwrap())];
+    let d = super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-x31", &rotulo(0x31)).unwrap();
+    assert!(d >= 1, "o item estranho foi contado: {d}");
+    let de = format!("{}:caixa-x31", crate::sync::CHAVE_P4_DESCONHECIDOS);
+    assert_eq!(config::ler(&b.conn, &de).unwrap(), None, "o número do caixa retirado não fica");
+    assert_eq!(crate::sync::p4_desconhecidos(&b.conn).unwrap(), 0, "o aviso não acende");
+}
+
+/// 010 (revisão 31, M3): o que é falha de rede (não entra no recuo) e o que é o outro caixa mandando errado (entra),
+/// pelos textos reais do canal.
+#[test]
+fn r31_a_falha_de_rede_e_a_recusa() {
+    use super::viagem::erro_de_rede;
+    use crate::troca::protocolo4::canal::{TEXTO_CONEXAO_NAO_TERMINOU, TEXTO_RECUSA, TEXTO_TROCA_PAROU};
+    assert!(erro_de_rede(&Erro::validacao(TEXTO_CONEXAO_NAO_TERMINOU)), "a conexão que não terminou (prazo, queda)");
+    assert!(erro_de_rede(&Erro::validacao(TEXTO_TROCA_PAROU)), "o Rustinho fechando");
+    assert!(!erro_de_rede(&Erro::validacao("Mensagem grande demais.")));
+    assert!(!erro_de_rede(&Erro::validacao("Mensagem vazia recebida pela troca de dados.")));
+    assert!(!erro_de_rede(&Erro::validacao(TEXTO_RECUSA)));
+    let json_ruim: Erro = serde_json::from_str::<Value>("{").unwrap_err().into();
+    assert!(!erro_de_rede(&json_ruim), "o JSON inválido");
+}
+
+/// 010 (T010, P2; B-9 da revisão 27): a linha-raiz lida antes da busca não é mais a deste computador (outra loja, ou a
+/// desistência no meio): nada é gravado.
+#[test]
+fn t010_a_loja_que_mudou_durante_a_busca() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let outra = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&outra, "Caixa 9", "1234");
+    let lr_outra = guardado::raiz(&outra.conn).unwrap().unwrap();
+    let (copia, itens) = itens_da_copia(&outra);
+    let r = super::viagem::aplicar_itens(&mut b.conn, &lr_outra, &itens, "caixa-t010-b9", &copia);
+    assert_eq!(r.unwrap_err().to_string(), super::viagem::TEXTO_LOJA_MUDOU);
+    assert_eq!(config::ler(&b.conn, "p4_registro_visto:caixa-t010-b9").unwrap(), None, "nada gravado");
+}
+
+/// 010 (T010, P2; B-13 da revisão 29): o mesmo cenário do `r27_…`, mas **só pela viagem** e com ruins que a memória de
+/// recusas ainda não viu: as posições das recusadas (com guardadas presentes) é que separam as ruins das boas.
+#[test]
+fn t010_aprovacoes_e_retiradas_ruins_so_pela_viagem() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::recusas;
+    use crate::troca::protocolo4::registro_plano::{Aprovacao, RetiradaLoja};
+    let mut b = Banco::em_memoria().unwrap();
+    let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    aprovar_de_mentira(&b, &ana, [91; 32], "disp-g1", "Caixa G1");
+    aprovar_de_mentira(&b, &ana, [92; 32], "disp-g2", "Caixa G2");
+    let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    let retirar = |chaves: &[[u8; 32]], motivo: &str| {
+        RetiradaLoja::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &lr.loja_id,
+            chaves,
+            motivo,
+            &crate::tempo::agora(),
+            &[0xEE; 32],
+        )
+        .unwrap()
+    };
+    guardado::aplicar(&b.conn, &lr, &[], &[], &[], std::slice::from_ref(&retirar(&[[91; 32]], "guardada"))).unwrap();
+    let boa_a = aprovacao_de_mentira(&b, &ana, [93; 32], "disp-n1", "Caixa N1");
+    let mut ruim_a = aprovacao_de_mentira(&b, &ana, [94; 32], "disp-n2", "Caixa N2");
+    let Aprovacao::Loja(a) = &mut ruim_a else { unreachable!() };
+    a.assinatura_conta[0] ^= 1;
+    let boa_x = retirar(&[[92; 32]], "boa");
+    let mut ruim_x = retirar(&[[91; 32], [92; 32]], "ruim");
+    ruim_x.assinatura_conta[0] ^= 1;
+    let da = lr.resumo();
+    assert!(!recusas::recusado(&da, &ruim_a.para_json().unwrap()), "a memória ainda não viu as ruins");
+    let itens: Vec<(String, String)> = [ruim_a.clone(), boa_a.clone()]
+        .iter()
+        .map(|a| ("a".to_string(), a.para_json().unwrap()))
+        .chain([ruim_x.clone(), boa_x.clone()].iter().map(|x| ("x".to_string(), x.para_json().unwrap())))
+        .collect();
+    super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-t010", &rotulo(0x10)).unwrap();
+    let reg = guardado::registro(&b.conn, &lr).unwrap().1;
+    assert!(reg.conhecidas.contains(&[93; 32]) && !reg.conhecidas.contains(&[94; 32]));
+    let guardadas = guardado::retiradas(&b.conn).unwrap();
+    assert!(guardadas.contains(&boa_x) && !guardadas.contains(&ruim_x));
+    assert!(
+        recusas::recusado(&da, &ruim_a.para_json().unwrap()) && recusas::recusado(&da, &ruim_x.para_json().unwrap())
+    );
+    assert!(
+        !recusas::recusado(&da, &boa_a.para_json().unwrap()) && !recusas::recusado(&da, &boa_x.para_json().unwrap())
+    );
+}
+
+/// 010 (T009, P(-1); B-6 das revisões 27 e 29): o aviso de itens de conta desconhecida que um caixa deu some quando
+/// esse caixa é retirado (antes, ficava aceso sem o usuário poder resolver); o de outro caixa, ainda autorizado, fica.
+#[test]
+fn t009_o_aviso_de_um_caixa_retirado_some() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::registro_plano::RetiradaLoja;
+    let b = Banco::em_memoria().unwrap();
+    let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    aprovar_de_mentira(&b, &ana, [61; 32], "disp-q", "Caixa Q");
+    aprovar_de_mentira(&b, &ana, [62; 32], "disp-r", "Caixa R");
+    let de = |d: &str| format!("{}:{d}", crate::sync::CHAVE_P4_DESCONHECIDOS);
+    config::gravar(&b.conn, &de("disp-q"), "3").unwrap();
+    config::gravar(&b.conn, &de("disp-r"), "2").unwrap();
+    assert_eq!(crate::sync::p4_desconhecidos(&b.conn).unwrap(), 3);
+    let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    let x = RetiradaLoja::assinar(
+        &ac.par_loja().unwrap(),
+        &ac.par_conta().unwrap(),
+        ac.conta,
+        &lr.loja_id,
+        &[[61; 32]],
+        "perdido",
+        &crate::tempo::agora(),
+        &[0xEE; 32],
+    )
+    .unwrap();
+    guardado::aplicar(&b.conn, &lr, &[], &[], &[], std::slice::from_ref(&x)).unwrap();
+    assert_eq!(config::ler(&b.conn, &de("disp-q")).unwrap(), None, "o do caixa retirado saiu");
+    assert_eq!(crate::sync::p4_desconhecidos(&b.conn).unwrap(), 2, "o do caixa autorizado fica");
+}
+
+/// 010 (T009, P3): os gerentes que aprovaram computadores, para "retirar tudo o que a conta aprovou": a conta, o nome
+/// e quantos continuam autorizados (a retirada desconta). Sem linha-raiz, a lista é vazia.
+#[test]
+fn t009_os_gerentes_que_aprovaram() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::registro_plano::RetiradaLoja;
+    assert!(crate::sync::gerentes_que_aprovaram(&Banco::em_memoria().unwrap().conn).unwrap().is_empty());
+    let b = Banco::em_memoria().unwrap();
+    let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    aprovar_de_mentira(&b, &ana, [71; 32], "disp-s", "Caixa S");
+    aprovar_de_mentira(&b, &ana, [72; 32], "disp-t", "Caixa T");
+    let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    let da_ana = |b: &Banco| {
+        let l = crate::sync::gerentes_que_aprovaram(&b.conn).unwrap();
+        let g = l.iter().find(|g| g["conta"] == crate::troca::protocolo4::hex(&ac.conta)).cloned().unwrap();
+        assert_eq!(g["nome"], "Ana");
+        g["autorizados"].as_u64().unwrap()
+    };
+    let antes = da_ana(&b);
+    assert!(antes >= 2, "{antes}");
+    let x = RetiradaLoja::assinar(
+        &ac.par_loja().unwrap(),
+        &ac.par_conta().unwrap(),
+        ac.conta,
+        &lr.loja_id,
+        &[[71; 32]],
+        "perdido",
+        &crate::tempo::agora(),
+        &[0xEE; 32],
+    )
+    .unwrap();
+    guardado::aplicar(&b.conn, &lr, &[], &[], &[], std::slice::from_ref(&x)).unwrap();
+    assert_eq!(da_ana(&b), antes - 1, "a retirada desconta");
+    // Revisão 31, M1: este computador (a chave anotada) não conta entre os que dá para retirar.
+    let retiraveis = |b: &Banco| {
+        let l = crate::sync::gerentes_que_aprovaram(&b.conn).unwrap();
+        l.iter().find(|g| g["conta"] == crate::troca::protocolo4::hex(&ac.conta)).unwrap()["retiraveis"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(retiraveis(&b), antes - 1, "sem a chave anotada, todas contam");
+    config::gravar(&b.conn, "p4_chave_publica", &crate::troca::protocolo4::hex(&[72; 32])).unwrap();
+    assert_eq!(retiraveis(&b), antes - 2, "a deste computador não conta");
+    assert_eq!(da_ana(&b), antes - 1, "mas continua entre os aprovados");
+}
+
+/// 010 (T008, P2): as páginas respeitam o tamanho **no fio** (com as aspas escapadas), na ordem, sem perder nada.
+#[test]
+fn t008_as_paginas_respeitam_o_tamanho_no_fio() {
+    use super::viagem::paginar;
+    // Cada item: o tipo escapado (3) + o texto escapado (4 aspas viram 10) + 3 = 16 no fio; cru, seriam 12. A página:
+    // os colchetes (2) e uma vírgula entre os itens: 2 itens são 35 bytes; 3, 52.
+    let itens = vec![("a".to_string(), "\"\"\"\"".to_string()); 5];
+    let p = paginar(itens.clone(), 40);
+    assert_eq!(p.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 2, 1], "2 de 16 cabem em 40; 3 não");
+    // Revisão 24, B4: o JSON de cada página nunca passa do máximo, nem no limite exato (com 34, 2 itens não cabem).
+    for maximo in [34, 35, 40, 51, 52] {
+        let p = paginar(itens.clone(), maximo);
+        for pg in &p {
+            let n = serde_json::to_string(pg).unwrap().len();
+            assert!(n <= maximo, "máximo {maximo}: uma página com {n} bytes");
+        }
+        assert_eq!(p.concat(), itens, "na ordem, nada some");
+    }
+    assert_eq!(paginar(itens.clone(), 35).len(), 3, "35: 2 por página");
+    assert_eq!(paginar(vec![], 40), vec![Vec::<(String, String)>::new()], "sem itens, uma página vazia");
+    let um_grande = vec![("a".to_string(), "x".repeat(100))];
+    assert_eq!(paginar(um_grande.clone(), 40), vec![um_grande], "o maior que o máximo fica sozinho");
+}
+
+// ---------------------------------------------------------------------------
+// 010 (T015, P4): as duas fases da viagem com as passagens (desenho A §5.2, M-6, M-8, M-9, B-38, B-39).
+// ---------------------------------------------------------------------------
+
+mod t015_p4 {
+    use super::*;
+    use crate::troca::protocolo4::acao::{self, AcaoDeGerente, Quem};
+    use crate::troca::protocolo4::contas::{AceitarVagas, CorpoEvento, Criacao, Criador, Evento, PassarVagas};
+    use crate::troca::protocolo4::formato::Resumo;
+    use crate::troca::protocolo4::loja::LinhaRaiz;
+    use crate::troca::protocolo4::recusas;
+
+    /// Uma loja com a Ana (a primeira) e a Bia (criada pela Ana com 2 vagas), as duas com a ação aberta.
+    pub(super) struct Loja {
+        pub b: Banco,
+        pub lr: LinhaRaiz,
+        pub ana: AcaoDeGerente,
+        pub bia: AcaoDeGerente,
+    }
+
+    pub(super) fn loja() -> Loja {
+        let b = Banco::em_memoria().unwrap();
+        let (ana_id, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let bia_id = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "balcao-bia-1", true).unwrap().id;
+        crate::usuarios::definir_gerente(&b.conn, &bia_id, true).unwrap();
+        let ana = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana_id)).unwrap();
+        acao::criar_conta(&b.conn, &ana, &bia_id, "senha-da-bia").unwrap();
+        let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+        let ana = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana_id)).unwrap();
+        let bia = acao::abrir(&b.conn, "senha-da-bia", Quem::SoDoUsuario(&bia_id)).unwrap();
+        Loja { b, lr, ana, bia }
+    }
+
+    impl Loja {
+        fn ponta(&self, ac: &AcaoDeGerente) -> (u32, Resumo) {
+            guardado::contas(&self.b.conn, &self.lr).unwrap().ponta(&ac.conta).unwrap()
+        }
+
+        fn saldo(&self, ac: &AcaoDeGerente) -> Option<u32> {
+            guardado::contas(&self.b.conn, &self.lr).unwrap().saldo_da_ponta(&ac.conta)
+        }
+
+        /// Um evento de `ac` sobre a `ponta`, com a data `quando` (para variar o corpo).
+        fn evento(&self, ac: &AcaoDeGerente, ponta: (u32, Resumo), corpo: CorpoEvento, quando: &str) -> Evento {
+            Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, quando)
+        }
+
+        fn passar(&self, ac: &AcaoDeGerente, para: Resumo, vagas: u32, quando: &str) -> Evento {
+            self.evento(ac, self.ponta(ac), CorpoEvento::PassarVagas(PassarVagas { para, vagas }), quando)
+        }
+
+        /// Guarda direto (como um evento da própria origem).
+        fn guardar(&self, e: &Evento) {
+            guardado::aplicar(&self.b.conn, &self.lr, &[], std::slice::from_ref(e), &[], &[]).unwrap();
+            assert!(self.guardado(e), "o evento de preparo vale");
+        }
+
+        fn guardado(&self, e: &Evento) -> bool {
+            guardado::criacoes_e_eventos(&self.b.conn).unwrap().1.iter().any(|g| g.resumo() == e.resumo())
+        }
+
+        /// Enche a corrente da Ana até as 20 mudanças (passagens de 1 vaga para contas que não existem).
+        fn encher_a_ana(&self) {
+            let mut i = 0u8;
+            while guardado::contas(&self.b.conn, &self.lr).unwrap().mudancas_restantes(&self.ana.conta) != Some(0) {
+                i += 1;
+                assert!(i <= 40, "as mudanças da Ana não se gastaram (o laço teria prendido a bateria)");
+                let e = self.passar(&self.ana, [i; 32], 1, &format!("2026-12-02T09:00:{i:02}Z"));
+                self.guardar(&e);
+            }
+        }
+
+        /// Uma passada pela `aplicar_itens` de verdade.
+        fn viagem(&mut self, itens: &[(&str, String)]) {
+            let itens: Vec<(String, String)> = itens.iter().map(|(t, j)| (t.to_string(), j.clone())).collect();
+            viagem::aplicar_itens(&mut self.b.conn, &self.lr, &itens, "caixa-t015", &rotulo(0x15)).unwrap();
+        }
+    }
+
+    fn e(ev: &Evento) -> (&'static str, String) {
+        ("e", ev.para_json().unwrap())
+    }
+
+    fn aceitar(passagens: Vec<Resumo>) -> CorpoEvento {
+        CorpoEvento::AceitarVagas(AceitarVagas { passagens })
+    }
+
+    /// 010 (T015, §5.6 item 13b; M-6): a passagem P é recusada por teto numa passada (e vai à memória); numa passada
+    /// seguinte chegam o aceitar A, que cita P, e P de novo: A vale, igual a um computador que viu P e A juntos. O mesmo
+    /// banco reaberto (sem memória) dá o mesmo estado. Com o filtro da memória valendo também para as passagens, P
+    /// sumiria da entrada e A ficaria esperando.
+    #[test]
+    fn t015_o_aceitar_depois_da_passagem_recusada() {
+        let mut l = loja();
+        l.encher_a_ana();
+        let p = l.passar(&l.ana, l.bia.conta, 5, "2026-12-02T10:00:00Z");
+        l.viagem(&[e(&p)]);
+        assert!(!l.guardado(&p), "P recusada por teto");
+        assert!(recusas::recusado(&l.lr.resumo(), &p.para_json().unwrap()), "P vai à memória");
+        let a = l.evento(&l.bia, l.ponta(&l.bia), aceitar(vec![p.resumo()]), "2026-12-02T10:01:00Z");
+        l.viagem(&[e(&p), e(&a)]);
+        assert!(l.guardado(&a), "A vale: P foi conferida e recusada de novo, e isso libera a citação");
+        assert_eq!(l.saldo(&l.bia), Some(2), "P não soma");
+        // O banco reaberto: o cálculo só do guardado dá o mesmo.
+        let estado = guardado::contas(&l.b.conn, &l.lr).unwrap();
+        assert_eq!(estado.ponta(&l.bia.conta), Some((a.posicao, a.resumo())));
+    }
+
+    /// 010 (T015, §5.6 item 13d, pela `aplicar_itens`; M-8, B-38(b)): A (que cita P) e C (uma criação da Bia que só
+    /// cabe com as vagas de P) chegam sem P, junto de uma cópia de P com a assinatura ruim. Nada é guardado e nada vai à
+    /// memória (a cópia falsa não libera a citação). Quando P chega, tudo vale.
+    #[test]
+    fn t015_a_citada_ausente_segura_o_aceitar_pela_viagem() {
+        let mut l = loja();
+        let p = l.passar(&l.ana, l.bia.conta, 20, "2026-12-02T10:00:00Z");
+        let mut falsa = p.clone();
+        falsa.assinatura[0] ^= 1;
+        let a = l.evento(&l.bia, l.ponta(&l.bia), aceitar(vec![p.resumo()]), "2026-12-02T10:01:00Z");
+        // C: a Bia cria uma conta com 10 vagas sobre A (custo 11, que só cabe com as 20 de P).
+        let par_bia = l.bia.par_conta().unwrap();
+        let novo = loja_pacote_novo();
+        let criador = Criador { par: &par_bia, conta: l.bia.conta, ponta: (a.posicao, a.resumo()) };
+        let c = Criacao::assinar(
+            &l.ana.par_loja().unwrap(),
+            &novo,
+            Some(&criador),
+            &l.lr.loja_id,
+            "0193a1b2-c3d4-7e5f-8a9b-00000000c0c0",
+            10,
+            false,
+            [0; 32],
+            [3; 32],
+            "2026-12-02T10:02:00Z",
+        );
+        let c_json = c.para_json().unwrap();
+        l.viagem(&[e(&a), ("c", c_json.clone()), e(&falsa)]);
+        assert!(!l.guardado(&a), "A espera");
+        let da = l.lr.resumo();
+        assert!(!recusas::recusado(&da, &a.para_json().unwrap()), "A não vai à memória");
+        assert!(!recusas::recusado(&da, &c_json), "C não vai à memória");
+        l.viagem(&[e(&p), e(&a), ("c", c_json)]);
+        assert!(l.guardado(&p) && l.guardado(&a), "P e A valem");
+        let (cs, _, _) = guardado::criacoes_e_eventos(&l.b.conn).unwrap();
+        assert!(cs.iter().any(|g| g.id() == c.id()), "C vale");
+    }
+
+    /// Uma assinatura Ed25519 de um `livres` (o `corpo`, no domínio dele) pela semente dada, válida mas diferente da do
+    /// ring: o nonce sai de `variante` em vez do da RFC 8032. Prova que é o resumo (sem as assinaturas) que deduplica.
+    fn outra_assinatura(semente: &[u8; 32], corpo: &[u8], variante: u8) -> [u8; 64] {
+        use crate::troca::protocolo4::formato::DominioBeta;
+        use curve25519_dalek::{constants::ED25519_BASEPOINT_POINT, scalar::Scalar};
+        use ring::digest::{digest, SHA512};
+        use ring::signature::KeyPair;
+        let sha512 = |partes: &[&[u8]]| {
+            let mut b = [0u8; 64];
+            b.copy_from_slice(digest(&SHA512, &partes.concat()).as_ref());
+            b
+        };
+        let mut a = [0u8; 32];
+        a.copy_from_slice(&sha512(&[semente])[..32]);
+        a[0] &= 248;
+        a[31] &= 127;
+        a[31] |= 64;
+        let a = Scalar::from_bytes_mod_order(a);
+        let par = ring::signature::Ed25519KeyPair::from_seed_unchecked(semente).unwrap();
+        let mensagem = [DominioBeta::LivresLoja.marca(), corpo].concat();
+        let r = Scalar::from_bytes_mod_order_wide(&sha512(&[b"outro nonce", &[variante], &mensagem]));
+        let r_ponto = (ED25519_BASEPOINT_POINT * r).compress().to_bytes();
+        let k = Scalar::from_bytes_mod_order_wide(&sha512(&[&r_ponto, par.public_key().as_ref(), &mensagem]));
+        let mut assinatura = [0u8; 64];
+        assinatura[..32].copy_from_slice(&r_ponto);
+        assinatura[32..].copy_from_slice((r + k * a).as_bytes());
+        assinatura
+    }
+
+    fn loja_pacote_novo() -> ring::signature::Ed25519KeyPair {
+        ring::signature::Ed25519KeyPair::from_seed_unchecked(&[0x5c; 32]).unwrap()
+    }
+
+    /// 010 (T015, §5.6 item 13e; B-29, B-34, M-9): P (recusada por saldo) e A chegam na mesma página. A fase 1 recusa P
+    /// pelo conteúdo (em `eventos_recusados`) e entrega isso à fase 2, que libera a citação sem conferir P de novo: A
+    /// vale, igual ao cálculo de uma fase só.
+    #[test]
+    fn t015_o_aceitar_pela_aplicar_itens() {
+        let mut l = loja();
+        let p = l.passar(&l.ana, l.bia.conta, 63, "2026-12-02T10:00:00Z");
+        let a = l.evento(&l.bia, l.ponta(&l.bia), aceitar(vec![p.resumo()]), "2026-12-02T10:01:00Z");
+        let ((_, eventos, _, _), herdadas) =
+            guardado::sem_os_recusados_e_herdadas(&l.b.conn, &l.lr, &[], &[p.clone(), a.clone()], &[], &[]).unwrap();
+        assert!(herdadas.contains(&p.resumo()), "P recusada pelo saldo (60 < 63), entregue à fase 2");
+        assert!(!eventos.iter().any(|x| x.resumo() == p.resumo()), "e fora da entrada da fase 2");
+        l.viagem(&[e(&p), e(&a)]);
+        assert!(l.guardado(&a), "A vale");
+        assert!(!l.guardado(&p));
+        assert_eq!(l.saldo(&l.bia), Some(2));
+    }
+
+    // ----- T015, P6: a origem (`acao.rs`) -----
+
+    fn erro(r: crate::erro::Resultado<impl std::fmt::Debug>) -> String {
+        r.unwrap_err().to_string()
+    }
+
+    /// 010 (T015, P6; desenho A §5.3): criar entrega `min(2, saldo − 1)`; com saldo 0, recusa com texto; o sucessor
+    /// entrega o saldo inteiro e a 4ª é recusada; a linha que já tem conta é recusada (B-8, §5.6 item 19), sem gravar.
+    #[test]
+    fn t015_a_origem_cria_pelo_orcamento() {
+        let l = loja();
+        let usuario = |n: u32| {
+            let id = crate::usuarios::criar(&l.b.conn, &l.b.dispositivo, &format!("Pessoa {n}"), "balcao-1234", true)
+                .unwrap()
+                .id;
+            crate::usuarios::definir_gerente(&l.b.conn, &id, true).unwrap();
+            id
+        };
+        let contas = || guardado::contas(&l.b.conn, &l.lr).unwrap();
+        // A Bia tem 2: cria com 1 (custo 2) e fica com 0.
+        let caio = acao::criar_conta(&l.b.conn, &l.bia, &usuario(1), "senha-do-caio").unwrap();
+        assert_eq!(contas().saldo(&caio, &caio), Some(1), "entrega min(2, 2 − 1)");
+        assert_eq!(l.saldo(&l.bia), Some(0));
+        let criacoes_antes = guardado::criacoes_e_eventos(&l.b.conn).unwrap().0.len();
+        assert_eq!(erro(acao::criar_conta(&l.b.conn, &l.bia, &usuario(2), "s-1234")), acao::TEXTO_SEM_VAGAS);
+        // B-8: a linha do Caio já tem conta.
+        let caio_id = contas().conta(&caio).unwrap().usuario_id.clone();
+        assert_eq!(erro(acao::criar_conta(&l.b.conn, &l.ana, &caio_id, "s-1234")), acao::TEXTO_JA_E_GERENTE);
+        assert_eq!(guardado::criacoes_e_eventos(&l.b.conn).unwrap().0.len(), criacoes_antes, "nada foi gravado");
+        // O sucessor da Bia, sem saldo: entrega 0 e vale; a 4ª é recusada.
+        for i in 0..3 {
+            let s = acao::criar_sucessor(&l.b.conn, &l.bia, &usuario(10 + i), "s-1234").unwrap();
+            assert_eq!(contas().saldo(&s, &s), Some(0));
+        }
+        assert_eq!(erro(acao::criar_sucessor(&l.b.conn, &l.bia, &usuario(20), "s-1234")), acao::TEXTO_SEM_SUCESSORES);
+        assert_eq!(
+            contas().mudancas_restantes(&l.bia.conta),
+            Some(20 - 2),
+            "o 1º cadeados e o Caio; não os sucessores"
+        );
+    }
+
+    /// 010 (T015, P6; desenho A §5.3, §5.6 item 14): passar recusa 0, mais do que o saldo, uma conta que não é da loja e
+    /// a própria conta; o que passa vale e tira do saldo.
+    #[test]
+    fn t015_a_origem_passa_vagas() {
+        let l = loja();
+        let campo = |r: crate::erro::Resultado<Resumo>| r.unwrap_err();
+        assert!(campo(acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 0)).to_string().contains("Escolha quantas"));
+        assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 61)), acao::TEXTO_PASSAR_DEMAIS);
+        assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.ana, [7; 32], 1)), acao::TEXTO_PASSAR_PARA_QUEM);
+        assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.ana, l.ana.conta, 1)), acao::TEXTO_PASSAR_PARA_QUEM);
+        acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 60).unwrap();
+        assert_eq!(l.saldo(&l.ana), Some(0));
+    }
+
+    /// 010 (T015, P6; §5.6 item 16, a origem; B-7, V13-B4): só a ação aberta pelo titular aceita; o aceitar cita até 8,
+    /// as maiores primeiro, e o resto fica para o próximo; sem ofertas, recusa com texto.
+    #[test]
+    fn t015_a_origem_aceita_so_pelo_titular() {
+        let l = loja();
+        for v in 1..=10 {
+            acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, v).unwrap();
+        }
+        // A Bia pela tela de outro usuário (um gerente digitando por um operador): não é o titular.
+        let bia_id = guardado::contas(&l.b.conn, &l.lr).unwrap().conta(&l.bia.conta).unwrap().usuario_id.clone();
+        let pela_tela = acao::abrir(&l.b.conn, "senha-da-bia", Quem::DaTela(&bia_id)).unwrap();
+        assert!(!pela_tela.titular());
+        assert_eq!(erro(acao::aceitar_vagas(&l.b.conn, &pela_tela)), acao::TEXTO_SO_O_TITULAR);
+        // O titular: as 8 maiores (10 a 3), depois as 2 que sobraram (2 e 1).
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), (3..=10).sum::<u32>());
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), 3);
+        assert_eq!(l.saldo(&l.bia), Some(2 + 55));
+        assert_eq!(erro(acao::aceitar_vagas(&l.b.conn, &l.bia)), acao::TEXTO_SEM_OFERTAS);
+    }
+
+    /// 010 (T015, P6; §5.6 item 18; B-12): abre a ação; chega pela troca um evento novo da mesma conta; a gravação cita a
+    /// ponta nova (com o estado de quando a ação abriu, citaria a velha e viraria bifurcação).
+    #[test]
+    fn t015_a_ponta_relida_na_gravacao() {
+        let l = loja();
+        let aberta = &l.ana;
+        // O evento que chega é da própria Ana (de outro computador): uma passagem para a Bia.
+        let da_ana = l.passar(&l.ana, l.bia.conta, 3, "2026-12-02T10:00:00Z");
+        l.guardar(&da_ana);
+        let r = acao::passar_vagas(&l.b.conn, aberta, l.bia.conta, 2).unwrap();
+        let (_, eventos, _) = guardado::criacoes_e_eventos(&l.b.conn).unwrap();
+        let gravado = eventos.iter().find(|e| e.resumo() == r).unwrap();
+        assert_eq!(gravado.anterior, da_ana.resumo(), "cita a ponta nova");
+        assert_eq!(l.saldo(&l.ana), Some(60 - 3 - 2));
+    }
+
+    /// 010 (T015, parecer 48, M-3; B-12): a ponta relida também no `criar_conta`, no `criar_sucessor`, no
+    /// `aceitar_vagas` e no `trocar_senha`. Antes de cada ação, chega pela troca um evento novo da mesma conta (de outro
+    /// computador); a gravação cita esse evento, e não a ponta de quando a ação abriu (que viraria bifurcação).
+    #[test]
+    fn t015_a_ponta_relida_em_todas_as_acoes() {
+        let l = loja();
+        let (ana, bia) = (&l.ana, &l.bia);
+        let chega = |de: &AcaoDeGerente, para: Resumo, quando: &str| -> Resumo {
+            let e = l.passar(de, para, 1, quando);
+            l.guardar(&e);
+            e.resumo()
+        };
+        let criacao = |id: Resumo| -> Criacao {
+            guardado::criacoes_e_eventos(&l.b.conn).unwrap().0.into_iter().find(|c| c.id() == id).unwrap()
+        };
+        // Criar.
+        let novo = chega(ana, bia.conta, "2026-12-02T13:00:00Z");
+        let id = acao::criar_conta(&l.b.conn, ana, "0193a1b2-c3d4-7e5f-8a9b-00000000f001", "senha-1").unwrap();
+        assert_eq!(criacao(id).criador_anterior, novo, "criar_conta cita a ponta nova");
+        // Criar o sucessor.
+        let novo = chega(ana, bia.conta, "2026-12-02T13:00:01Z");
+        let id = acao::criar_sucessor(&l.b.conn, ana, "0193a1b2-c3d4-7e5f-8a9b-00000000f002", "senha-2").unwrap();
+        assert_eq!(criacao(id).criador_anterior, novo, "criar_sucessor cita a ponta nova");
+        // Aceitar (a Bia tem as passagens da Ana; chega um evento da própria Bia).
+        let novo = chega(bia, ana.conta, "2026-12-02T13:00:02Z");
+        acao::aceitar_vagas(&l.b.conn, bia).unwrap();
+        assert_eq!(l.ponta(bia).0, 3, "um nó depois do que chegou");
+        let (_, eventos, _) = guardado::criacoes_e_eventos(&l.b.conn).unwrap();
+        let aceite = eventos.iter().find(|e| e.conta == bia.conta && matches!(e.corpo, CorpoEvento::AceitarVagas(_)));
+        assert_eq!(aceite.unwrap().anterior, novo, "aceitar_vagas cita a ponta nova");
+        // Trocar a senha (a Bia, que tem mudanças).
+        let novo = chega(bia, ana.conta, "2026-12-02T13:00:03Z");
+        acao::trocar_senha(&l.b.conn, bia, "senha-da-bia-2").unwrap();
+        let (_, eventos, _) = guardado::criacoes_e_eventos(&l.b.conn).unwrap();
+        let troca = eventos.iter().filter(|e| e.conta == bia.conta && matches!(e.corpo, CorpoEvento::Cadeados(_)));
+        assert_eq!(troca.max_by_key(|e| e.posicao).unwrap().anterior, novo, "trocar_senha cita a ponta nova");
+    }
+
+    /// 010 (T015, §5.6 item 21; doc 23 §4.2): G1 cria G2, G2 cria G3, G1 passa vagas, G2 aceita e cria G5, G3 retira o
+    /// computador roubado. Um computador novo recebe tudo numa passada de 4 páginas embaralhadas e fica com o mesmo
+    /// registro e os mesmos saldos.
+    #[test]
+    fn t015_o_registro_de_4_paginas_embaralhadas_com_vagas() {
+        let l = loja();
+        let pessoa = |nome: &str| {
+            let id = crate::usuarios::criar(&l.b.conn, &l.b.dispositivo, nome, "balcao-1234", true).unwrap().id;
+            crate::usuarios::definir_gerente(&l.b.conn, &id, true).unwrap();
+            id
+        };
+        let caio_id = pessoa("Caio");
+        acao::criar_conta(&l.b.conn, &l.bia, &caio_id, "senha-do-caio").unwrap();
+        acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 10).unwrap();
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), 10);
+        let davi_id = pessoa("Davi");
+        let davi = acao::criar_conta(&l.b.conn, &l.bia, &davi_id, "senha-do-davi").unwrap();
+        aprovar_de_mentira(&l.b, &l.ana.usuario_id, [61; 32], "disp-roubado", "Caixa Roubado");
+        let caio = acao::abrir(&l.b.conn, "senha-do-caio", Quem::SoDoUsuario(&caio_id)).unwrap();
+        let x = crate::troca::protocolo4::registro_plano::RetiradaLoja::assinar(
+            &caio.par_loja().unwrap(),
+            &caio.par_conta().unwrap(),
+            caio.conta,
+            &l.lr.loja_id,
+            &[[61; 32]],
+            "roubado",
+            &crate::tempo::agora(),
+            &[0xEE; 32],
+        )
+        .unwrap();
+        guardado::aplicar(&l.b.conn, &l.lr, &[], &[], &[], &[x]).unwrap();
+        // O computador novo: as 4 páginas embaralhadas (o registro invertido e repartido de 4 em 4).
+        let (_, mut itens) = itens_da_copia(&l.b);
+        itens.reverse();
+        let mut passada = viagem::Passada::default();
+        for k in 0..4 {
+            let pagina: Vec<(String, String)> = itens.iter().skip(k).step_by(4).cloned().collect();
+            assert!(!pagina.is_empty());
+            passada.juntar(k, 4, pagina).unwrap();
+        }
+        let mut novo = Banco::em_memoria().unwrap();
+        guardado::fixar_raiz(&novo.conn, &l.lr).unwrap();
+        viagem::aplicar_itens(&mut novo.conn, &l.lr, &passada.itens, "caixa-1", &rotulo(0x21)).unwrap();
+        assert_eq!(
+            guardado::resumo_do_registro(&novo.conn).unwrap(),
+            guardado::resumo_do_registro(&l.b.conn).unwrap(),
+            "o mesmo registro"
+        );
+        let la = guardado::contas(&l.b.conn, &l.lr).unwrap();
+        let aqui = guardado::contas(&novo.conn, &l.lr).unwrap();
+        for conta in [l.ana.conta, l.bia.conta, caio.conta, davi] {
+            assert_eq!(aqui.saldo_da_ponta(&conta), la.saldo_da_ponta(&conta), "o mesmo saldo");
+        }
+        // A Bia: tinha 2; criou o Caio (com 1, custo 2); aceitou 10; criou o Davi (com 2, custo 3).
+        assert_eq!(aqui.saldo_da_ponta(&l.bia.conta), Some(7), "2 − 2 + 10 − 3");
+    }
+
+    /// 010 (T015, §5.6 item 13g; B-35, B-40): o aceitar A, segurado por uma P ausente, o nó seguinte a ele e a criação C
+    /// que só cabe com as vagas dele não contam como "de conta desconhecida". Contam o item de uma conta de fato
+    /// desconhecida e o dependente de um nó recusado por teto.
+    #[test]
+    fn t015_o_aceitar_segurado_nao_e_de_conta_desconhecida() {
+        let l = loja();
+        l.encher_a_ana();
+        let ausente = [0x99; 32];
+        let a = l.evento(&l.bia, l.ponta(&l.bia), aceitar(vec![ausente]), "2026-12-02T10:01:00Z");
+        let seguinte = l.evento(
+            &l.bia,
+            (a.posicao, a.resumo()),
+            CorpoEvento::PassarVagas(PassarVagas { para: l.ana.conta, vagas: 1 }),
+            "2026-12-02T10:02:00Z",
+        );
+        let par_bia = l.bia.par_conta().unwrap();
+        let novo = loja_pacote_novo();
+        let criador = Criador { par: &par_bia, conta: l.bia.conta, ponta: (a.posicao, a.resumo()) };
+        let c = Criacao::assinar(
+            &l.ana.par_loja().unwrap(),
+            &novo,
+            Some(&criador),
+            &l.lr.loja_id,
+            "0193a1b2-c3d4-7e5f-8a9b-00000000c0c1",
+            10,
+            false,
+            [0; 32],
+            [3; 32],
+            "2026-12-02T10:03:00Z",
+        );
+        // De uma conta que este computador não conhece.
+        let estranho = Evento::assinar(
+            &novo,
+            [0x77; 32],
+            (1, [0x77; 32]),
+            CorpoEvento::PassarVagas(PassarVagas { para: [1; 32], vagas: 1 }),
+            "2026-12-02T10:04:00Z",
+        );
+        // A recusada por teto (a Ana não tem mudanças) e um dependente dela.
+        let teto = l.passar(&l.ana, l.bia.conta, 1, "2026-12-02T10:05:00Z");
+        let depois_do_teto = l.evento(
+            &l.ana,
+            (teto.posicao, teto.resumo()),
+            CorpoEvento::PassarVagas(PassarVagas { para: l.bia.conta, vagas: 1 }),
+            "2026-12-02T10:06:00Z",
+        );
+        let (_, _, desconhecidos) = guardado::aplicar_com_relato(
+            &l.b.conn,
+            &l.lr,
+            &[c],
+            &[a, seguinte, estranho, teto, depois_do_teto],
+            &[],
+            &[],
+        )
+        .unwrap();
+        // Sem a T015 (P5), seriam 5: A, o seguinte e C também contariam.
+        assert_eq!(desconhecidos, 2, "o de conta desconhecida e o dependente do recusado por teto");
+    }
+
+    /// 010 (T015, §5.6 item 13f; M-9, B-39): (1) milhares de passagens de assinatura ruim, com corpos diferentes, de uma
+    /// conta que vale; (2) centenas de passagens assinadas de verdade, acima do saldo, com corpos diferentes. Nos dois
+    /// casos, a gravação reservada confere poucas assinaturas: as ruins saem na fase 1, e as recusadas pelo saldo vêm
+    /// herdadas, sem conferir de novo.
+    #[test]
+    fn t015_r24_a_gravacao_nao_confere_as_passagens_falsas() {
+        let mut l = loja();
+        let ponta = l.ponta(&l.ana);
+        let falsas: Vec<(&str, String)> = (0..2_000u32)
+            .map(|i| {
+                let mut x = l.evento(
+                    &l.ana,
+                    ponta,
+                    CorpoEvento::PassarVagas(PassarVagas { para: l.bia.conta, vagas: 1 + i % 60 }),
+                    &format!("2026-12-02T1{}:{:02}:{:02}Z", i / 3600, (i / 60) % 60, i % 60),
+                );
+                x.assinatura[0] ^= 1;
+                e(&x)
+            })
+            .collect();
+        l.viagem(&falsas);
+        let na_gravacao = viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+        assert!(na_gravacao < 50, "(1) {na_gravacao} conferências com a gravação reservada");
+        assert_eq!(l.saldo(&l.ana), Some(60), "nada foi passado");
+        // (2) Passagens assinadas de verdade e recusadas pelo conteúdo. As recusadas pelo saldo já saem pela
+        // `eventos_recusados`; as recusadas por teto (a Ana sem mudanças) só saem pelo conjunto herdado (B-39).
+        let mut l = loja();
+        l.encher_a_ana();
+        let ponta = l.ponta(&l.ana);
+        let teto: Vec<(&str, String)> = (0..300u32)
+            .map(|i| {
+                let x = l.evento(
+                    &l.ana,
+                    ponta,
+                    CorpoEvento::PassarVagas(PassarVagas { para: l.bia.conta, vagas: 1 + i % 40 }),
+                    &format!("2026-12-02T11:{:02}:{:02}Z", i / 60, i % 60),
+                );
+                e(&x)
+            })
+            .collect();
+        let antes = l.saldo(&l.ana);
+        // A linha de base: o que a gravação confere numa passada vazia (o guardado desta loja é maior que o de uma loja
+        // nova, por causa das 18 passagens que encheram a Ana).
+        l.viagem(&[]);
+        let base = viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+        l.viagem(&teto);
+        let na_gravacao = viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+        assert!(na_gravacao <= base + 10, "(2) {na_gravacao} conferências com a gravação reservada (base {base})");
+        assert_eq!(l.saldo(&l.ana), antes, "nada foi passado");
+    }
+
+    /// 010 (T015, parecer 48, M-2; V11-B6 da B): com a loja de 80 contas guardadas de verdade, a origem recusa com o
+    /// texto, sem gravar nada, tanto a criação comum quanto a sucessora da Bia (que ainda tem saldo, cota e lugar de
+    /// sucessor). As 78 contas a mais são criações assinadas e gravadas pela gravação de sempre (sem Argon2).
+    #[test]
+    fn t015_a_origem_recusa_a_81a_conta() {
+        use crate::troca::protocolo4::contas::{CONTAS_MAXIMAS, TEXTO_LIMITE_DE_CONTAS};
+        use crate::troca::protocolo4::loja::{self, publica_de, Cadeados, Finalidade, Pacote};
+        let l = loja();
+        // Um só conjunto de cadeados para todas as contas novas (o primeiro evento de cada uma; F2).
+        let pac = Pacote::novo().unwrap();
+        let fechado =
+            loja::fechar(&pac, "x", Finalidade::Senha, &l.lr.loja_id, &publica_de(&pac.par_conta().unwrap())).unwrap();
+        let cad = Cadeados::novo(vec![(Finalidade::Senha, fechado)]).unwrap();
+        let mut eventos: Vec<Evento> = Vec::new();
+        let par_loja = l.ana.par_loja().unwrap();
+        let par_ana = l.ana.par_conta().unwrap();
+        let mut n = 0u32;
+        let mut criacoes: Vec<Criacao> = Vec::new();
+        let mut criar = |par: &ring::signature::Ed25519KeyPair,
+                         conta: Resumo,
+                         ponta: &mut (u32, Resumo),
+                         vagas: u32,
+                         sucessor: bool|
+         -> (ring::signature::Ed25519KeyPair, Resumo) {
+            n += 1;
+            let novo = loja_pacote_novo();
+            let criador = Criador { par, conta, ponta: *ponta };
+            let c = Criacao::assinar(
+                &par_loja,
+                &novo,
+                Some(&criador),
+                &l.lr.loja_id,
+                &format!("0193a1b2-c3d4-7e5f-8a9b-5{n:011}"),
+                vagas,
+                sucessor,
+                [0; 32],
+                cad.resumo(),
+                "2026-12-02T11:00:00Z",
+            );
+            *ponta = (ponta.0 + 1, c.id());
+            let id = c.id();
+            criacoes.push(c);
+            (novo, id)
+        };
+        // A Ana cria 18 contas com 2 vagas; cada uma cria 2 comuns (0 vagas), e as 8 primeiras, 3 sucessoras: 2 + 18 +
+        // 36 + 24 = 80.
+        let mut ponta_ana = l.ponta(&l.ana);
+        let mut filhas = Vec::new();
+        for _ in 0..18 {
+            filhas.push(criar(&par_ana, l.ana.conta, &mut ponta_ana, 2, false));
+        }
+        for (k, (par, conta)) in filhas.iter().enumerate() {
+            let c =
+                Evento::assinar(par, *conta, (0, *conta), CorpoEvento::Cadeados(cad.clone()), "2026-12-02T11:00:00Z");
+            let mut ponta = (1, c.resumo());
+            eventos.push(c);
+            for _ in 0..2 {
+                criar(par, *conta, &mut ponta, 0, false);
+            }
+            if k < 8 {
+                for _ in 0..3 {
+                    criar(par, *conta, &mut ponta, 0, true);
+                }
+            }
+        }
+        guardado::aplicar(&l.b.conn, &l.lr, &criacoes, &eventos, &[], &[]).unwrap();
+        let estado = guardado::contas(&l.b.conn, &l.lr).unwrap();
+        assert_eq!(estado.contas.len(), CONTAS_MAXIMAS, "a loja está cheia");
+        let linhas =
+            |b: &Banco| -> i64 { b.conn.query_row("SELECT COUNT(*) FROM conta_evento", [], |r| r.get(0)).unwrap() };
+        let antes = linhas(&l.b);
+        let bia = acao::abrir(&l.b.conn, "senha-da-bia", Quem::SoDoUsuario(&l.bia.usuario_id)).unwrap();
+        let comum = acao::criar_conta(&l.b.conn, &bia, "0193a1b2-c3d4-7e5f-8a9b-00000000d0d0", "senha-nova");
+        assert_eq!(erro(comum), TEXTO_LIMITE_DE_CONTAS, "a criação comum");
+        let sucessora = acao::criar_sucessor(&l.b.conn, &bia, "0193a1b2-c3d4-7e5f-8a9b-00000000d0d1", "senha-nova");
+        assert_eq!(erro(sucessora), TEXTO_LIMITE_DE_CONTAS, "a sucessora");
+        assert_eq!(linhas(&l.b), antes, "nada foi gravado");
+    }
+
+    /// 010 (T015, parecer 48, B-2): duas passagens da Ana em dois ramos (a mesma ponta) dão à Bia mais de 63. A origem
+    /// passa no máximo 63 (com texto, acima disso) e o sucessor nasce com 63; antes, os dois montavam um evento de forma
+    /// inválida e davam um erro interno.
+    #[test]
+    fn t015_o_saldo_acima_de_63_na_origem() {
+        let l = loja();
+        let ponta = l.ponta(&l.ana);
+        let ramo_a = l.evento(&l.ana, ponta, passar_para(l.bia.conta, 40), "2026-12-02T12:00:00Z");
+        let ramo_b = l.evento(&l.ana, ponta, passar_para(l.bia.conta, 40), "2026-12-02T12:00:01Z");
+        l.guardar(&ramo_a);
+        l.guardar(&ramo_b);
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), 80);
+        assert_eq!(l.saldo(&l.bia), Some(82));
+        assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.bia, l.ana.conta, 70)), acao::TEXTO_PASSAR_QUANTAS);
+        let id = acao::criar_sucessor(&l.b.conn, &l.bia, "0193a1b2-c3d4-7e5f-8a9b-00000000e0e0", "senha-nova").unwrap();
+        let estado = guardado::contas(&l.b.conn, &l.lr).unwrap();
+        assert_eq!(estado.saldo(&id, &id), Some(63), "o sucessor nasce com 63");
+    }
+
+    /// 010 (T020, §10.6 item 14d; B-19): o item `livres` de uma conta que este computador não conhece entra no número
+    /// dos desconhecidos da viagem (o aviso), como a aprovação e a retirada; ele não é guardado.
+    #[test]
+    fn t020_o_livres_desconhecido_entra_no_aviso() {
+        use crate::troca::protocolo4::registro_plano::Livres;
+        let mut l = loja();
+        let estranho = Livres::assinar(
+            &l.ana.par_loja().unwrap(),
+            &loja_pacote_novo(),
+            [0x77; 32],
+            &l.lr.loja_id,
+            9,
+            vec![],
+            "2026-12-03T12:00:00Z",
+        );
+        let itens = vec![("l".to_string(), estranho.para_json().unwrap()); 30];
+        let n = viagem::aplicar_itens(&mut l.b.conn, &l.lr, &itens, "caixa-t020", &rotulo(0x20)).unwrap();
+        assert_eq!(n, 1, "um desconhecido");
+        assert!(!guardado::livres_guardados(&l.b.conn).unwrap().contains(&estranho), "não é guardado");
+    }
+
+    /// 010 (T020; mutante N1b da campanha `opus_0412_mut3`): o `livres` de uma conta cuja criação veio na mesma viagem
+    /// tem a chave conhecida e a assinatura conferida no preparo, mas a criação não vale (acima do saldo de quem cria),
+    /// então a conta continua desconhecida e o item entra no número do aviso. Mandado 30 vezes na viagem, cada vez com
+    /// **outra** assinatura válida da conta (Ed25519 com outro nonce: o JSON muda, o resumo não), conta **uma** vez: as
+    /// cópias com o mesmo resumo saem no preparo. Cópias idênticas já saíam pelo JSON; sem a deduplicação pelo resumo, o
+    /// aviso contava 30.
+    #[test]
+    fn t020_o_livres_repetido_de_conta_recusada_conta_uma_vez_no_aviso() {
+        use crate::troca::protocolo4::registro_plano::Livres;
+        let aviso = |copias: usize| -> (usize, bool) {
+            let mut l = loja();
+            let par_bia = l.bia.par_conta().unwrap();
+            let novo = loja_pacote_novo();
+            let criador = Criador { par: &par_bia, conta: l.bia.conta, ponta: l.ponta(&l.bia) };
+            let c = Criacao::assinar(
+                &l.ana.par_loja().unwrap(),
+                &novo,
+                Some(&criador),
+                &l.lr.loja_id,
+                "0193a1b2-c3d4-7e5f-8a9b-00000000c1c1",
+                // 10 vagas custam 11, acima do saldo da Bia: a criação é lida (forma boa), mas a conta não vale.
+                10,
+                false,
+                [0; 32],
+                [3; 32],
+                "2026-12-04T09:00:00Z",
+            );
+            let livres = Livres::assinar(
+                &l.ana.par_loja().unwrap(),
+                &novo,
+                c.id(),
+                &l.lr.loja_id,
+                9,
+                vec![],
+                "2026-12-04T09:00:00Z",
+            );
+            let mut itens = vec![("c".to_string(), c.para_json().unwrap())];
+            itens.extend((0..copias).map(|i| {
+                let mut x = livres.clone();
+                if i > 0 {
+                    x.assinatura_conta = outra_assinatura(&[0x5c; 32], &x.corpo(), i as u8);
+                    // Cada variante vale de verdade (senão seria recusada antes e o teste passaria à toa).
+                    assert_ne!(x.assinatura_conta, livres.assinatura_conta);
+                    assert_eq!(x.resumo(), livres.resumo());
+                    assert!(crate::troca::protocolo4::formato::conferir(
+                        crate::troca::protocolo4::formato::DominioBeta::LivresLoja,
+                        &c.chave_nova,
+                        &x.corpo(),
+                        &x.assinatura_conta
+                    ));
+                }
+                ("l".to_string(), x.para_json().unwrap())
+            }));
+            let n = viagem::aplicar_itens(&mut l.b.conn, &l.lr, &itens, "caixa-t020", &rotulo(0x21)).unwrap();
+            let desconhecida = guardado::contas(&l.b.conn, &l.lr).unwrap().conta(&c.id()).is_none();
+            assert!(!guardado::livres_guardados(&l.b.conn).unwrap().contains(&livres), "não é guardado");
+            (n, desconhecida)
+        };
+        let (uma, recusada) = aviso(1);
+        assert!(recusada, "a criação de 10 vagas não cabe no saldo da Bia");
+        assert!(uma >= 1, "o livres da conta recusada entra no aviso: {uma}");
+        assert_eq!(aviso(30).0, uma, "30 cópias contam como uma");
+    }
+
+    /// 010 (T020, parecer 58, M-3): 300 itens `livres` de forma boa e assinatura da loja trocada, com corpos diferentes,
+    /// numa passada. A forma e a assinatura da loja são conferidas na fase 1 (fora da gravação reservada); a gravação
+    /// confere poucas assinaturas. Antes, as 300 eram conferidas com a gravação reservada.
+    #[test]
+    fn t020_a_gravacao_nao_confere_os_livres_falsos() {
+        use crate::troca::protocolo4::registro_plano::Livres;
+        let mut l = loja();
+        let falsos: Vec<(&str, String)> = (0..300u32)
+            .map(|i| {
+                let mut x = Livres::assinar(
+                    &l.ana.par_loja().unwrap(),
+                    &l.ana.par_conta().unwrap(),
+                    l.ana.conta,
+                    &l.lr.loja_id,
+                    2 + i,
+                    vec!["backup".into()],
+                    "2026-12-03T12:00:00Z",
+                );
+                x.assinatura_loja[0] ^= 1;
+                ("l", x.para_json().unwrap())
+            })
+            .collect();
+        let antes = guardado::livres(&l.b.conn, &l.lr, &guardado::contas(&l.b.conn, &l.lr).unwrap()).unwrap();
+        l.viagem(&falsos);
+        let na_gravacao = viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+        assert!(na_gravacao < 50, "{na_gravacao} conferências com a gravação reservada");
+        let depois = guardado::livres(&l.b.conn, &l.lr, &guardado::contas(&l.b.conn, &l.lr).unwrap()).unwrap();
+        assert_eq!(depois, antes, "nada mudou");
+    }
+
+    #[test]
+    fn t020_viagem_livres_legitimo_repetido_tem_custo_constante_na_reserva() {
+        let mut l = loja();
+        let item = guardado::livres_guardados(&l.b.conn).unwrap().pop().unwrap();
+        let json = item.para_json().unwrap();
+        l.viagem(&[("l", json.clone())]);
+        let base = viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+        let mut lote = vec![("l", json); 300];
+        let mut adulterado = item.clone();
+        adulterado.assinatura_conta[0] ^= 1;
+        lote.insert(0, ("l", adulterado.para_json().unwrap()));
+        l.viagem(&lote);
+        let repetida = viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get());
+        assert!(repetida <= base + 1, "uma ocorrência: {base}, repetidas: {repetida}");
+        assert_eq!(guardado::livres_guardados(&l.b.conn).unwrap(), vec![item]);
+    }
+
+    #[test]
+    fn t020_vencedor_novo_com_assinatura_incorreta_nas_duas_ordens() {
+        use crate::troca::protocolo4::registro_plano::Livres;
+        let mut custos = Vec::new();
+        for ordem in [0, 1, 2] {
+            let mut l = loja();
+            let item = Livres::assinar(
+                &l.ana.par_loja().unwrap(),
+                &l.ana.par_conta().unwrap(),
+                l.ana.conta,
+                &l.lr.loja_id,
+                3,
+                vec!["backup".into()],
+                "2026-12-03T12:00:00Z",
+            );
+            assert!(!guardado::livres_guardados(&l.b.conn).unwrap().contains(&item));
+            let mut incorreto = item.clone();
+            incorreto.assinatura_conta[0] ^= 1;
+            let bom = ("l", item.para_json().unwrap());
+            let ruim = ("l", incorreto.para_json().unwrap());
+            let lote = match ordem {
+                0 => vec![bom],
+                1 => vec![ruim, bom],
+                _ => vec![bom, ruim],
+            };
+            l.viagem(&lote);
+            custos.push(viagem::CONFERIDAS_NA_GRAVACAO.with(|c| c.get()));
+            assert_eq!(guardado::livres_guardados(&l.b.conn).unwrap(), vec![item]);
+        }
+        assert_eq!(custos, vec![custos[0]; 3]);
+    }
+
+    /// 010 (T020, parecer 58, B-3; §10.6 item 10, a segunda metade): o item de uma conta que ainda não chegou espera
+    /// (não é guardado nem lembrado como recusa); na passada seguinte, com a criação da conta, ele vale.
+    #[test]
+    fn t020_o_livres_da_conta_que_chega_depois_vale() {
+        let mut l = loja();
+        let (criacao, primeiro, item) = criar_caio_em_outro_caixa(&l);
+        let so_o_item = vec![("l", item.para_json().unwrap())];
+        l.viagem(&so_o_item);
+        assert!(!guardado::livres_guardados(&l.b.conn).unwrap().contains(&item), "espera");
+        // Na passada seguinte, com a criação (e o primeiro evento) da conta, o item vale.
+        let mut tudo: Vec<(&str, String)> = vec![("c", criacao.para_json().unwrap())];
+        tudo.extend(primeiro.iter().map(e));
+        tudo.extend(so_o_item);
+        l.viagem(&tudo);
+        let estado = guardado::contas(&l.b.conn, &l.lr).unwrap();
+        assert_eq!(guardado::livres(&l.b.conn, &l.lr, &estado).unwrap(), Some(item), "com a criação, vale");
+    }
+
+    fn criar_caio_em_outro_caixa(l: &Loja) -> (Criacao, Vec<Evento>, crate::troca::protocolo4::registro_plano::Livres) {
+        use crate::troca::protocolo4::registro_plano::Livres;
+        // A Ana cria a conta do Caio em outro computador; aqui, primeiro chega só o item assinado pelo Caio.
+        let outro = Banco::em_memoria().unwrap();
+        let r = crate::troca::protocolo4::ingresso::registro_da_entrada(&l.b.conn, &l.lr).unwrap();
+        crate::troca::protocolo4::ingresso::aplicar_entrada(&outro.conn, &r).unwrap();
+        let caio_id =
+            crate::usuarios::criar(&outro.conn, &outro.dispositivo, "Caio", "senha-do-caio", true).unwrap().id;
+        crate::usuarios::definir_gerente(&outro.conn, &caio_id, true).unwrap();
+        let caio_conta = acao::criar_conta(&outro.conn, &l.ana, &caio_id, "senha-do-caio").unwrap();
+        let (cs, es, _) = guardado::criacoes_e_eventos(&outro.conn).unwrap();
+        let criacao = cs.iter().find(|c| c.id() == caio_conta).unwrap().clone();
+        let primeiro: Vec<Evento> = es.iter().filter(|e| e.conta == caio_conta).cloned().collect();
+        let caio = acao::abrir(&outro.conn, "senha-do-caio", Quem::SoDoUsuario(&caio_id)).unwrap();
+        let item = Livres::assinar(
+            &caio.par_loja().unwrap(),
+            &caio.par_conta().unwrap(),
+            caio.conta,
+            &l.lr.loja_id,
+            7,
+            vec!["backup".into()],
+            "2026-12-03T12:00:00Z",
+        );
+        (criacao, primeiro, item)
+    }
+
+    #[test]
+    fn t020_criacao_entre_leitura_e_reserva_reverte_e_repete() {
+        let mut l = loja();
+        let (criacao, primeiro, item) = criar_caio_em_outro_caixa(&l);
+        let passagem = l.passar(&l.ana, l.bia.conta, 1, "2026-12-03T12:00:05Z");
+        let pacote = vec![("e".into(), passagem.para_json().unwrap()), ("l".into(), item.para_json().unwrap())];
+        let raiz = l.lr.clone();
+        viagem::ENTRE_FASES.set(Some(Box::new(move |conn| {
+            assert!(conn.is_autocommit());
+            let tx = conn.transaction().unwrap();
+            guardado::aplicar(&tx, &raiz, &[criacao], &primeiro, &[], &[]).unwrap();
+            tx.commit().unwrap();
+        })));
+        let dono = "caixa-t020-entre-fases";
+        let copia = rotulo(0x32);
+        let chave = format!("p4_registro_visto:{dono}");
+        let erro = viagem::aplicar_itens(&mut l.b.conn, &l.lr, &pacote, dono, &copia).unwrap_err();
+        assert_eq!(erro.to_string(), "O registro de gerentes mudou durante a troca. A próxima troca tenta de novo.");
+        assert_eq!(config::ler(&l.b.conn, &chave).unwrap(), None);
+        assert!(!l.guardado(&passagem), "a passagem do mesmo pacote também foi revertida");
+        assert!(!guardado::livres_guardados(&l.b.conn).unwrap().contains(&item));
+        assert_eq!(viagem::aplicar_itens(&mut l.b.conn, &l.lr, &pacote, dono, &copia).unwrap(), 0);
+        assert_eq!(config::ler(&l.b.conn, &chave).unwrap(), Some(copia));
+        assert!(l.guardado(&passagem));
+        assert_eq!(guardado::livres_guardados(&l.b.conn).unwrap(), vec![item]);
+    }
+
+    fn passar_para(para: Resumo, vagas: u32) -> CorpoEvento {
+        CorpoEvento::PassarVagas(PassarVagas { para, vagas })
+    }
 }

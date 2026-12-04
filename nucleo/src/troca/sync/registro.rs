@@ -31,15 +31,15 @@ pub const CONFIG_DA_LOJA: &[&str] = &[
     // ficam na lista para o apagar chegar aos outros caixas.
     "backup_senha",
     "backup_chave",
-    // Parte pública da chave do backup (a secreta só vai trancada, no usuário).
-    "backup_publica",
+    // (T006b, P6: a parte pública da chave do backup de antes, `backup_publica`, saiu: a chave das cópias é a da
+    // linha-raiz. A que chegar de um caixa é descartada na chegada.)
     "gerente_livres",
     // O caixa que dá as faixas de códigos das peças.
     "codigos_distribuidor",
     // O gerente confirmou a classificação das categorias na DRE.
     "dre_classificacao_confirmada",
-    // Identidade da loja (FALHA-01, veja `loja`).
-    "loja_id",
+    // (T006b, P5: a identidade da loja, `loja_id`, é a da linha-raiz e não viaja mais; a que chegar de um caixa é
+    // descartada na chegada, `aplicacao::config_descartada_na_beta`.)
     // (T006b, D15: o prazo da convivência com os caixas antigos, `p4_convivencia_p3_ate`, saiu com o protocolo 3.)
 ];
 

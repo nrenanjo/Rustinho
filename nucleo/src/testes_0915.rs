@@ -1410,7 +1410,9 @@ fn r3_cod8_loja_com_dados_sobe_da_33_para_a_34() {
     };
     let antes = (contar(&c, "produto"), contar(&c, "produto_juncao"));
     crate::banco::migrar(&mut c).unwrap();
-    assert_eq!(c.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(), 35);
+    // 010 (T020): a estrutura mais nova (a 36 desde a fase A), e não um número fixo.
+    let atual = crate::banco::versao_da_estrutura() as i64;
+    assert_eq!(c.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(), atual);
     assert_eq!((contar(&c, "produto"), contar(&c, "produto_juncao")), antes);
     let existe = |nome: &str| -> bool {
         c.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'view' AND name = ?1", [nome], |l| l.get(0))

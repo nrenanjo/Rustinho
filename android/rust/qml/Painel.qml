@@ -18,6 +18,13 @@ Popup {
     // o Qt do Android trata a tecla Voltar como o Esc (CloseOnEscape). O
     // conteúdo sobe para o lugar da seta. O computador continua com ela.
     readonly property bool mostraSeta: comSeta && !Tema.celular
+    property int pedidoAperto: 0
+    function cancelarAperto() {
+        if (pedidoAperto !== 0) {
+            Api.cancelarAperto(pedidoAperto)
+            pedidoAperto = 0
+        }
+    }
     modal: true
     focus: true
     anchors.centerIn: T.Overlay.overlay
@@ -66,6 +73,7 @@ Popup {
     property var _janelaDoRegistro: null
     Connections {
         target: painel
+        function onAboutToHide() { painel.cancelarAperto() }
         function onOpened() {
             const j = painel.ApplicationWindow.window
             if (j && typeof j.registrarJanelinha === "function") {
@@ -80,6 +88,7 @@ Popup {
         }
     }
     Component.onDestruction: {
+        painel.cancelarAperto()
         if (painel._janelaDoRegistro && typeof painel._janelaDoRegistro.registrarJanelinha === "function")
             painel._janelaDoRegistro.registrarJanelinha(painel, false)
     }

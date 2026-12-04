@@ -4,7 +4,9 @@
 //! Resposta de sucesso: `{"ok": true, "dados": ...}`
 //! Resposta de erro:    `{"ok": false, "erro": "mensagem", "campo": "nome"}`
 
+use crate::troca::protocolo4::acao::VerificacaoDoAperto;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -34,17 +36,9 @@ const LIBERACAO: Duration = Duration::from_secs(15 * 60);
 const LIBERACAO_CURTA: Duration = Duration::from_secs(3 * 60);
 
 /// O que pode ficar só para o gerente. Na pílula Gerente das Configurações,
-/// cada uma tem uma marca de sim/não (de fábrica, todas ligadas).
-pub const ACOES_DO_GERENTE: &[(&str, &str)] = &[
-    ("cancelar_venda", "Cancelar venda"),
-    ("estornar", "Estornar recebimentos, pagamentos, compras e trocas"),
-    ("ajustar_estoque", "Ajustar o estoque"),
-    ("backup", "Backup e restaurar"),
-    ("configuracoes", "Configurações da loja"),
-    ("usuarios", "Usuários"),
-    ("financeiro", "Financeiro: contas a pagar, contas da loja, cheques e comissões"),
-    ("resultados", "Resultados: lucro, custos, despesas, DRE gerencial e metas"),
-];
+/// cada uma tem uma marca de sim/não (de fábrica, todas ligadas). 010 (T020): a tabela mora no
+/// `protocolo4::registro_plano` (o item `livres` confere os nomes dela), sem o protocolo 4 depender do serviço.
+pub use crate::troca::protocolo4::registro_plano::ACOES_DO_GERENTE;
 
 /// Nunca ficam livres para todos (a pílula Gerente não tem marca para elas).
 /// "precos": mudar as regras de formação de preço (D-09).
@@ -376,7 +370,6 @@ pub const NAO_REPETIR: &[&str] = &[
     "backup_restaurar",
     "importar_cadastros",
     "caixa_retirar",
-    "caixa_readmitir",
     "pendencia_arquivar",
     "xml_pendencia_resolver",
 ];
@@ -459,14 +452,16 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("referencia_aceitar", Classe::Gerente("gerente")),
     ("conflitos_manter_todos", Classe::Gerente("gerente")),
     ("caixas_conhecidos", Classe::Leitura),
+    ("codigo_de_recuperacao_ver", Classe::Leitura),
+    ("p4_mudancas_restantes", Classe::Leitura),
     ("caixa_retirar", Classe::Gerente("gerente")),
-    ("caixa_readmitir", Classe::Gerente("gerente")),
     // T012 (protocolo 4): aprovar caixa novo por convite (DT-P4-32), o caixa que já
     // é da loja recebe a aprovação (DT-P4-33) e a convivência com os caixas antigos
     // (DT-P4-34). Sempre com a senha do gerente (a classe confere).
     ("p4_gerar_convite", Classe::Gerente("gerente")),
     ("p4_cancelar_convite", Classe::Gerente("gerente")),
     ("p4_convites", Classe::ConsultaDoGerente("gerente")),
+    ("p4_gerentes_que_aprovaram", Classe::ConsultaDoGerente("gerente")),
     ("p4_aprovar_este_caixa", Classe::Gerente("configuracoes")),
     ("p4_aprovar_este_computador", Classe::Gerente("configuracoes")),
     ("p4_retirar_aprovados_por", Classe::Gerente("gerente")),
@@ -607,6 +602,7 @@ struct Sessao {
 
 /// Senha do gerente digitada na hora, para um caixa fazer algo do gerente.
 /// Sempre presa a quem estava usando. A senha mesma não fica em lugar nenhum.
+#[derive(Clone)]
 enum Liberacao {
     /// Consulta de uma tela do gerente (Financeiro, Usuários, Resultados...):
     /// só as leituras daquela ação, até sair da tela. Não grava nada.
@@ -638,6 +634,48 @@ impl Liberacao {
     }
 }
 
+/// Uma comparação de senha com o banco só para leitura, vinculada a uma chamada e a uma sessão.
+struct ChamadaDeAperto {
+    sessao: Arc<()>,
+    comando: String,
+    // A senha digitada foi retirada. Conserva os dados da operação que a tela solicitou.
+    dados: String,
+}
+
+pub struct TrabalhoDeAperto {
+    chamada: ChamadaDeAperto,
+    senha: String,
+    caminho: std::path::PathBuf,
+    precisa: bool,
+}
+
+pub struct ConclusaoDeAperto {
+    pedido: ChamadaDeAperto,
+    verificacao: VerificacaoDoAperto,
+}
+
+impl TrabalhoDeAperto {
+    pub fn trata(comando: &str) -> bool {
+        matches!(comando, "gerente_liberar" | "compra_conferir_autorizacao" | "fiscal_ligar" | "fiscal_ambiente_trocar")
+    }
+
+    /// O executor chama sem deter o serviço. A conexão só de leitura termina antes da resposta.
+    pub fn conferir(self) -> Result<ConclusaoDeAperto, String> {
+        let conferir = || -> Resultado<VerificacaoDoAperto> {
+            if !self.precisa {
+                return Ok(VerificacaoDoAperto::Dispensada);
+            }
+            if self.chamada.comando.starts_with("fiscal_") && self.senha.is_empty() {
+                return Ok(VerificacaoDoAperto::NaoDigitada);
+            }
+            let conn = crate::banco::conexao_de_leitura(&self.caminho)?;
+            VerificacaoDoAperto::conferir(&conn, &self.senha)
+        };
+        let verificacao = conferir().map_err(|e| envelope(&self.chamada.comando, Err(e)).to_string())?;
+        Ok(ConclusaoDeAperto { pedido: self.chamada, verificacao })
+    }
+}
+
 /// O serviço que a interface usa. Guarda o banco e a sessão.
 pub struct Servico {
     /// 7.6: a tarefa de leitura das consultas fora da linha da janela, criada
@@ -646,9 +684,14 @@ pub struct Servico {
     leitor: Option<consulta::Leitor>,
     banco: Banco,
     sessao: Option<Sessao>,
+    identidade_sessao: Arc<()>,
+    aperto_verificado: Option<VerificacaoDoAperto>,
     /// Senhas do gerente digitadas no aperto (D-09: cada uma vale só para
     /// o que foi pedido; veja `Liberacao`).
     liberacoes: Vec<Liberacao>,
+    /// 010 (revisão 31, A1): o código de recuperação da loja recém-criada, só na memória, até a tela mostrá-lo uma vez
+    /// (`codigo_de_recuperacao_ver` o entrega e apaga). Nunca vai para o disco.
+    codigo_a_mostrar: Option<String>,
     /// O comando que está rodando e o resumo dos dados dele.
     chamada: Option<(String, [u8; 32], String)>,
     /// Sincronização com os outros caixas (só com banco em arquivo).
@@ -656,10 +699,6 @@ pub struct Servico {
     /// Houve um erro interno grave (pânico): não dá para provar que o que
     /// está na memória ficou certo, então nada mais é gravado até reabrir.
     comprometido: bool,
-    /// Parte secreta da chave do backup, aberta com a senha de um gerente
-    /// (só na memória, enquanto o programa está aberto). Serve para trancar
-    /// a chave para um gerente novo ou com senha nova.
-    segredo_backup: Option<[u8; 32]>,
     /// Trava do arquivo do banco (solta quando o serviço acaba).
     _trava: Option<std::fs::File>,
     /// Quanto esperar as tarefas da sincronização ao fechar.
@@ -949,10 +988,10 @@ impl Servico {
             banco,
             sessao: None,
             liberacoes: Vec::new(),
+            codigo_a_mostrar: None,
             chamada: None,
             _motor: None,
             comprometido: false,
-            segredo_backup: None,
             _trava: None,
             prazo_encerrar: PRAZO_PARA_ENCERRAR,
             feitas: std::collections::VecDeque::new(),
@@ -961,7 +1000,92 @@ impl Servico {
             abertura: 0,
             por_entregar: Vec::new(),
             erros_ao_restaurar: (0, None),
+            identidade_sessao: Arc::new(()),
+            aperto_verificado: None,
         }
+    }
+
+    pub fn preparar_aperto(&mut self, comando: &str, dados: &str) -> Result<TrabalhoDeAperto, String> {
+        let mut preparar = || -> Resultado<TrabalhoDeAperto> {
+            if !TrabalhoDeAperto::trata(comando) || self.comprometido {
+                return Err(Erro::validacao(TEXTO_COMPROMETIDO));
+            }
+            self.atualizar_sessao()?;
+            let sessao = self.sessao()?;
+            let mut d: Value = serde_json::from_str(dados)?;
+            let senha = match d.get_mut("senha") {
+                Some(Value::String(senha)) => std::mem::take(senha),
+                None => String::new(),
+                Some(_) => return Err(Erro::campo("senha", "A senha precisa ser um texto.")),
+            };
+            let precisa = match comando {
+                "fiscal_ambiente_trocar" => {
+                    let para = d["para"].as_i64().unwrap_or_default();
+                    nota_fiscal::conferir_antes_da_senha(
+                        &self.banco.conn,
+                        sessao.gerente,
+                        para,
+                        d["confirmacao"].as_str().unwrap_or(""),
+                    )?;
+                    para == 1 && nota_fiscal::ambiente(&self.banco.conn)? != 1
+                }
+                "fiscal_ligar" if !sessao.gerente => {
+                    return Err(Erro::validacao("Só um gerente liga o uso do certificado A3 e a integração fiscal."))
+                }
+                _ => true,
+            };
+            if precisa {
+                self.esperar_se_errou("gerente")?;
+            }
+            Ok(TrabalhoDeAperto {
+                chamada: ChamadaDeAperto {
+                    sessao: self.identidade_sessao.clone(),
+                    comando: comando.into(),
+                    dados: d.to_string(),
+                },
+                senha,
+                caminho: self.caminho_banco()?,
+                precisa,
+            })
+        };
+        preparar().map_err(|e| envelope(comando, Err(e)).to_string())
+    }
+
+    /// Parecer 71, B-1: o aperto desistido (Esc, Voltar, outra tela) com a senha errada conta como uma tentativa
+    /// errada, como se tivesse chegado ao fim; a tela não é avisada. Sem isso, desistir antes da resposta contornava o
+    /// contador de tentativas.
+    pub fn descartar_aperto(&mut self, conclusao: ConclusaoDeAperto) {
+        if !matches!(conclusao.verificacao, VerificacaoDoAperto::Errada) {
+            return;
+        }
+        let _ = self.gravar_se_der(usuarios::anotar_falha(&self.banco.conn, "gerente", ESPERA_APOS_ERROS));
+        // Parecer 73, N-3: se a sessão mudou durante a conferência (sair, entrar), a tentativa conta, mas a auditoria
+        // não é gravada em nome de quem entrou depois.
+        if !Arc::ptr_eq(&self.identidade_sessao, &conclusao.pedido.sessao) {
+            return;
+        }
+        if let Some(s) = self.sessao.as_ref() {
+            let (id, nome) = (s.usuario_id.clone(), s.nome.clone());
+            let para = format!("comando {} (desistiu antes da resposta)", conclusao.pedido.comando);
+            let _ = self.gravar_se_der(senha_errada_na_auditoria(
+                &self.banco.conn,
+                &self.banco.dispositivo,
+                &id,
+                &nome,
+                &para,
+            ));
+        }
+    }
+
+    pub fn concluir_aperto(&mut self, conclusao: ConclusaoDeAperto) -> String {
+        let pedido = conclusao.pedido;
+        if !Arc::ptr_eq(&self.identidade_sessao, &pedido.sessao) {
+            return resposta_de_erro("A sessão mudou. Digite a senha do gerente de novo.");
+        }
+        self.aperto_verificado = Some(conclusao.verificacao);
+        let resposta = self.chamar(&pedido.comando, &pedido.dados);
+        self.aperto_verificado = None;
+        resposta
     }
 
     /// Executa um comando. Um problema vira uma resposta de erro em JSON.
@@ -990,6 +1114,9 @@ impl Servico {
         // comando acabar; depois, a próxima consulta abre uma nova.
         let _pausa = if TROCAM_O_BANCO.contains(&comando) { self.leitor.as_ref().map(|l| l.pausar()) } else { None };
         let quem_antes = self.quem();
+        if TROCAM_O_BANCO.contains(&comando) || matches!(comando, "entrar" | "sair") {
+            self.identidade_sessao = Arc::new(());
+        }
         // RVI-01: depois de um pânico, uma consulta roda com o banco só para
         // leitura (`query_only`): se algum comando da lista de leituras
         // gravasse, o próprio SQLite recusaria. Nos testes vale sempre, para
@@ -1114,8 +1241,9 @@ impl Servico {
 
     /// 7.6: a sessão mudou (entrar, sair, usuário desativado, restauração):
     /// nenhuma consulta pedida antes chega depois.
-    fn se_a_sessao_mudou(&self, antes: Option<String>) {
+    fn se_a_sessao_mudou(&mut self, antes: Option<String>) {
         if self.quem() != antes {
+            self.identidade_sessao = Arc::new(());
             if let Some(l) = &self.leitor {
                 l.esquecer_tudo();
             }
@@ -1629,7 +1757,13 @@ impl Servico {
             .com_operacao(self.operacao_atual.clone());
             let tentar_troca =
                 comando == "aviso_resolver" && matches!(dados["id"].as_str(), Some("troca_parada" | "troca_tentando"));
-            let r = (c.funcao)(&mut pedido, dados);
+            let r = match (comando, self.aperto_verificado.take()) {
+                ("fiscal_ligar", Some(v)) => fiscal_porta::comandos::fiscal_ligar_com(&mut pedido, dados, Some(v)),
+                ("fiscal_ambiente_trocar", Some(v)) => {
+                    nota_fiscal::comandos::fiscal_ambiente_trocar_com(&mut pedido, dados, Some(v))
+                }
+                _ => (c.funcao)(&mut pedido, dados),
+            };
             if tentar_troca && r.is_ok() {
                 self.reiniciar_motor_sync();
             }
@@ -1685,19 +1819,38 @@ impl Servico {
                     Ok(vec![acao_de_consulta(&d.acao)?])
                 };
                 self.esperar_se_errou("gerente")?;
-                match usuarios::conferir_gerente(&self.banco.conn, &d.senha)? {
-                    Some(g) => {
+                // 010 (T019; §10.2): o aperto pelo cadeado (fora de transação), com o lembrado.
+                let prova = VerificacaoDoAperto::da_chamada(self.aperto_verificado.take(), &self.banco.conn, &d.senha)?;
+                match prova.atual(&self.banco.conn)? {
+                    Some(ap) => {
+                        let reserva = if !self.banco.em_modo_seguro() {
+                            Some(rusqlite::Transaction::new_unchecked(
+                                &self.banco.conn,
+                                rusqlite::TransactionBehavior::Immediate,
+                            )?)
+                        } else {
+                            None
+                        };
+                        prova.aplicar(&self.banco.conn)?;
+                        if !usuarios::buscar(&self.banco.conn, &sessao.usuario_id)?.ativo {
+                            return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
+                        }
+                        let g = ap.usuario;
+                        let mut liberacoes = self.liberacoes.clone();
+                        let pela_conta = ap
+                            .conta
+                            .map(|c| format!(" (conta {})", crate::troca::protocolo4::hex(&c)))
+                            .unwrap_or_default();
                         self.gravar_se_der(usuarios::limpar_falhas(&self.banco.conn, "gerente"))?;
-                        self.segredo_backup = self.segredo_conferido(&g.id, &d.senha)?;
                         let usuario_id = sessao.usuario_id.clone();
                         let o_que = match &pedido {
                             Ok(_) if tela.is_some() => {
                                 let (tela, chave) = tela.clone().unwrap_or_default();
-                                self.liberacoes.retain(|l| {
+                                liberacoes.retain(|l| {
                                     !matches!(l, Liberacao::Tela { tela: t, usuario_id: u, .. }
                                         if *t == tela && *u == usuario_id)
                                 });
-                                self.liberacoes.push(Liberacao::Tela {
+                                liberacoes.push(Liberacao::Tela {
                                     usuario_id: usuario_id.clone(),
                                     tela,
                                     chave,
@@ -1707,11 +1860,11 @@ impl Servico {
                             }
                             Ok(acoes) => {
                                 for &acao in acoes.iter() {
-                                    self.liberacoes.retain(|l| {
+                                    liberacoes.retain(|l| {
                                         !matches!(l, Liberacao::Consulta { acao: a, usuario_id: u, .. }
                                             if *a == acao && *u == usuario_id)
                                     });
-                                    self.liberacoes.push(Liberacao::Consulta {
+                                    liberacoes.push(Liberacao::Consulta {
                                         usuario_id: usuario_id.clone(),
                                         acao,
                                         ate: Instant::now() + LIBERACAO,
@@ -1721,11 +1874,11 @@ impl Servico {
                                 format!("consultar {} (só leitura, nesta tela)", nomes.join("; "))
                             }
                             Err((comando, resumo)) => {
-                                self.liberacoes.retain(|l| {
+                                liberacoes.retain(|l| {
                                     !matches!(l, Liberacao::Uma { comando: c, usuario_id: u, .. }
                                         if c == comando && *u == usuario_id)
                                 });
-                                self.liberacoes.push(Liberacao::Uma {
+                                liberacoes.push(Liberacao::Uma {
                                     usuario_id,
                                     comando: comando.clone(),
                                     resumo: *resumo,
@@ -1741,8 +1894,12 @@ impl Servico {
                             "gerente.liberar",
                             "usuario",
                             &g.id,
-                            &[format!("{} liberou para {}: {o_que}", g.nome, sessao.nome)],
+                            &[format!("{}{pela_conta} liberou para {}: {o_que}", g.nome, sessao.nome)],
                         ))?;
+                        if let Some(tx) = reserva {
+                            tx.commit()?;
+                        }
+                        self.liberacoes = liberacoes;
                         Ok(json!({ "nome": g.nome }))
                     }
                     None => {
@@ -2147,7 +2304,94 @@ impl Servico {
             }
             "gerente_salvar" => {
                 let d: GerenteEntrada = ler(dados)?;
-                let tx = self.banco.conn.transaction()?;
+                // 010 (T020, P5; desenho A §10.3, B-12, B-19): numa loja da Beta, as ações livres são um item assinado
+                // do registro. Mudar a lista pede a senha de um gerente (a ação abre fora da transação: a senha leva
+                // segundos); sem mudança, nada é assinado e a geração não sobe.
+                let raiz_beta = crate::troca::protocolo4::guardado::raiz(&self.banco.conn)?;
+                let mut pedidas: Vec<String> = ACOES_DO_GERENTE
+                    .iter()
+                    .filter(|(id, _)| !d.acoes.get(*id).and_then(|v| v.as_bool()).unwrap_or(true))
+                    .map(|(id, _)| id.to_string())
+                    .collect();
+                pedidas.sort();
+                let mut acao_livres = None;
+                let mut mudancas = 0;
+                let (tx, atuais) = loop {
+                    let observado = if raiz_beta.is_some() {
+                        let leitura =
+                            self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+                        let resumo = crate::troca::protocolo4::guardado::resumo_do_registro(&leitura)?;
+                        let acoes = acoes_livres(&leitura)?;
+                        leitura.commit()?;
+                        Some((resumo, acoes))
+                    } else {
+                        None
+                    };
+                    #[cfg(test)]
+                    ANTES_DA_RESERVA_LIVRES.with(|f| {
+                        if let Some(f) = f.take() {
+                            f();
+                        }
+                    });
+                    #[cfg(test)]
+                    let antes = crate::troca::protocolo4::formato::conferencias();
+                    let tx = self.banco.conn.transaction()?;
+                    if crate::troca::protocolo4::guardado::raiz(&tx)? != raiz_beta {
+                        return Err(Erro::validacao("A loja mudou durante o ajuste. Abra a configuração de novo."));
+                    }
+                    let mut atuais = match observado {
+                        Some((resumo, acoes)) => {
+                            if resumo != crate::troca::protocolo4::guardado::resumo_do_registro(&tx)? {
+                                mudancas += 1;
+                                if mudancas >= 4 {
+                                    return Err(Erro::validacao(
+                                        "As permissões da loja mudaram durante o ajuste. Tente salvar de novo.",
+                                    ));
+                                }
+                                continue;
+                            }
+                            acoes
+                        }
+                        None => acoes_livres(&tx)?,
+                    };
+                    atuais.sort();
+                    #[cfg(test)]
+                    ASSINATURAS_NA_LEITURA_RESERVADA
+                        .with(|n| n.set(crate::troca::protocolo4::formato::conferencias() - antes));
+                    if raiz_beta.is_none() || pedidas == atuais || acao_livres.is_some() {
+                        break (tx, atuais);
+                    }
+                    drop(tx);
+                    if d.senha.is_empty() {
+                        return Err(Erro::campo("senha", "Digite a senha do gerente para salvar."));
+                    }
+                    acao_livres = Some(self.abrir_acao_de_gerente(
+                        &d.senha,
+                        crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                        "senha",
+                    )?);
+                };
+                if let (Some(raiz), Some(ac)) = (&raiz_beta, acao_livres.as_ref().filter(|_| pedidas != atuais)) {
+                    use crate::troca::protocolo4::{guardado, registro_plano};
+                    let estado = guardado::contas(&tx, raiz)?;
+                    let geracao = guardado::livres(&tx, raiz, &estado)?.map_or(0, |l| l.geracao);
+                    if geracao >= registro_plano::GERACAO_MAXIMA {
+                        return Err(Erro::validacao(TEXTO_LIVRES_NO_TETO));
+                    }
+                    let item = registro_plano::Livres::assinar(
+                        &ac.par_loja()?,
+                        &ac.par_conta()?,
+                        ac.conta,
+                        &raiz.loja_id,
+                        geracao + 1,
+                        pedidas.clone(),
+                        &crate::tempo::agora(),
+                    );
+                    guardado::aplicar_livres(&tx, raiz, &estado, std::slice::from_ref(&item))?;
+                    if guardado::livres(&tx, raiz, &estado)?.as_ref() != Some(&item) {
+                        return Err(Erro::Interno("o ajuste das ações livres não confere".into()));
+                    }
+                }
                 let mut detalhes = Vec::new();
                 let mut livres = Vec::new();
                 for (id, nome) in ACOES_DO_GERENTE {
@@ -2155,7 +2399,7 @@ impl Servico {
                     if !so_gerente {
                         livres.push(*id);
                     }
-                    let antes = !acoes_livres(&tx)?.iter().any(|a| a == id);
+                    let antes = !atuais.iter().any(|a| a == id);
                     if antes != so_gerente {
                         detalhes.push(format!("{nome}: {}", if so_gerente { "só o gerente" } else { "todos" }));
                     }
@@ -2173,14 +2417,14 @@ impl Servico {
                         ));
                     }
                     if usuarios::definir_gerente(&tx, id, gerente)? {
-                        if !gerente {
-                            backup::deixou_de_ser_gerente(&tx, id)?;
-                        }
                         let u = usuarios::buscar(&tx, id)?;
                         detalhes.push(format!("{}: {}", u.nome, if gerente { "gerente" } else { "caixa" }));
                     }
                 }
-                config::gravar(&tx, "gerente_livres", &livres.join(","))?;
+                // Fora da Beta (só os testes de antes), a configuração de antes; na Beta, o item já foi gravado acima.
+                if raiz_beta.is_none() {
+                    config::gravar(&tx, "gerente_livres", &livres.join(","))?;
+                }
                 if !detalhes.is_empty() {
                     auditoria::registrar(
                         &tx,
@@ -2238,7 +2482,6 @@ impl Servico {
                 if let Some(a) = &acao {
                     crate::troca::protocolo4::acao::trocar_senha(&tx, a, &d.nova)?;
                 }
-                backup::senha_trocada(&tx, &u.id, &d.nova, self.segredo_backup)?;
                 // M-04: o histórico vai na mesma transação (sem ele, nada muda).
                 auditoria::registrar(
                     &tx,
@@ -2256,10 +2499,30 @@ impl Servico {
             "compra_conferir_autorizacao" => {
                 let d: ConferenciaDoGerente = ler(dados)?;
                 self.esperar_se_errou("gerente")?;
-                let g = match usuarios::conferir_gerente(&self.banco.conn, &d.senha)? {
-                    Some(g) => {
+                // 010 (T019; §10.2): o aperto pelo cadeado (fora de transação), com o lembrado.
+                let prova = VerificacaoDoAperto::da_chamada(self.aperto_verificado.take(), &self.banco.conn, &d.senha)?;
+                let g = match prova.aplicar(&self.banco.conn)? {
+                    Some(ap) => {
                         usuarios::limpar_falhas(&self.banco.conn, "gerente")?;
-                        g
+                        // 010 (T019; §10.2): a auditoria grava o gerente e a conta que abriu o aperto (logo ao abrir,
+                        // como no fiscal; a conferência da nota, se gravada, tem o registro dela).
+                        if let Some(conta) = ap.conta {
+                            auditoria::registrar(
+                                &self.banco.conn,
+                                &disp,
+                                Some(&sessao.usuario_id),
+                                "gerente.aperto",
+                                "usuario",
+                                &ap.usuario.id,
+                                &[format!(
+                                    "{} (conta {}) confirmou a senha de gerente para conferir a autorização de uma nota \
+                                     de compra",
+                                    ap.usuario.nome,
+                                    crate::troca::protocolo4::hex(&conta)
+                                )],
+                            )?;
+                        }
+                        ap.usuario
                     }
                     None => {
                         usuarios::anotar_falha(&self.banco.conn, "gerente", ESPERA_APOS_ERROS)?;
@@ -2274,85 +2537,65 @@ impl Servico {
                     }
                 };
                 let tx = self.banco.conn.transaction()?;
+                prova.atual(&tx)?;
+                if !usuarios::buscar(&tx, &sessao.usuario_id)?.ativo {
+                    return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
+                }
                 compras::registrar_conferencia(&tx, &disp, &g.id, &d.conferencia)?;
                 tx.commit()?;
                 Ok(json!(compras::ficha(&self.banco.conn, &d.conferencia.id)?))
             }
 
+            // 010 (revisão 31, M4; T007): quantas mudanças comuns a conta de gerente de quem está na tela ainda pode
+            // fazer (a tela da troca de senha mostra; em 0, a conta só pode sair). Sem a Beta, ou sem conta, nada.
+            "p4_mudancas_restantes" => {
+                let conn = &self.banco.conn;
+                let restantes = match crate::troca::protocolo4::guardado::raiz(conn)? {
+                    None => None,
+                    Some(raiz) => {
+                        let estado = crate::troca::protocolo4::guardado::contas(conn, &raiz)?;
+                        estado
+                            .contas
+                            .values()
+                            .filter(|c| c.usuario_id == sessao.usuario_id)
+                            .filter_map(|c| estado.mudancas_restantes(&c.id))
+                            .max()
+                    }
+                };
+                Ok(json!({ "restantes": restantes }))
+            }
+            // 010 (revisão 31, A1): o código de recuperação da loja recém-criada, uma vez só, ao gerente na tela.
+            "codigo_de_recuperacao_ver" => {
+                let codigo = if sessao.gerente { self.codigo_a_mostrar.take() } else { None };
+                Ok(json!({ "codigo": codigo }))
+            }
             "caixas_conhecidos" => Ok(json!({
                 "caixas": sync::caixas_conhecidos(&self.banco.conn)?,
                 "prazoDias": sync::PRAZO_COMPATIBILIDADE_DIAS,
             })),
             "caixa_retirar" => {
                 let d: CaixaDaLoja = ler(dados)?;
-                // T012 (DT-P4-35): com chave no registro, a retirada é assinada (pela
-                // identidade deste caixa: caminho demorado) ou recusada inteira.
                 let caminho = self.banco.caminho.clone().unwrap_or_default();
-                // 010 (T006a, P5; §6): numa loja da Beta, a retirada pede a senha de um gerente; a loja e a conta
-                // dele a assinam. Não barra por pendência (a tela avisa antes).
-                let acao = if crate::troca::protocolo4::guardado::raiz(&self.banco.conn)?.is_some() {
-                    Some(self.abrir_acao_de_gerente(
-                        &d.senha,
-                        crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
-                        "senha",
-                    )?)
-                } else {
-                    None
-                };
+                // 010 (T006a, P5; §6): a retirada pede a senha de um gerente; a loja e a conta dele a assinam. Não barra
+                // por pendência (a tela avisa antes). (T006b, P4: a retirada de antes, pela identidade deste caixa e o
+                // bloqueio por identificador, saiu.)
+                let acao = self.abrir_acao_de_gerente(
+                    &d.senha,
+                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                    "senha",
+                )?;
                 // C2R3-1 (R3 da 2C): uma transação só (a marca da operação é atômica com um commit).
                 let tx = self.banco.conn.transaction()?;
-                if let Some(acao) = &acao {
-                    sync::retirar_caixa_beta(&tx, &caminho, acao, &d.dispositivo, &d.chave, &d.motivo)?;
-                } else if !d.chave.trim().is_empty() {
-                    // C2R2-5: só uma identidade (registro ambíguo): o caixa continua, com a outra.
-                    sync::retirar_identidade_do_caixa(
-                        &tx,
-                        &caminho,
-                        &d.dispositivo,
-                        &d.chave,
-                        &d.motivo,
-                        &sessao.usuario_id,
-                    )?;
-                } else {
-                    sync::retirar_caixa_por_chave(
-                        &tx,
-                        &caminho,
-                        &d.dispositivo,
-                        &d.motivo,
-                        &sessao.usuario_id,
-                        &sessao.nome,
-                    )?;
-                }
-                if acao.is_some() || d.chave.trim().is_empty() {
-                    // B-8 da revisão 18: na Beta, quem age é o gerente cuja senha abriu a ação (H8).
-                    let quem = acao.as_ref().map_or(sessao.usuario_id.as_str(), |a| a.usuario_id.as_str());
-                    auditoria::registrar(
-                        &tx,
-                        &disp,
-                        Some(quem),
-                        "caixa.retirar",
-                        "sync_par",
-                        &d.dispositivo,
-                        &[format!("Caixa retirado da loja · {}", texto::limpar(&d.motivo))],
-                    )?;
-                }
-                let resposta = json!(sync::caixas_conhecidos(&tx)?);
-                crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
-                tx.commit()?;
-                Ok(resposta)
-            }
-            "caixa_readmitir" => {
-                let d: CaixaDaLoja = ler(dados)?;
-                let tx = self.banco.conn.transaction()?;
-                sync::readmitir_caixa_por_chave(&tx, &d.dispositivo)?;
+                sync::retirar_caixa_beta(&tx, &caminho, &acao, &d.dispositivo, &d.chave, &d.motivo)?;
+                // B-8 da revisão 18: quem age é o gerente cuja senha abriu a ação (H8).
                 auditoria::registrar(
                     &tx,
                     &disp,
-                    Some(&sessao.usuario_id),
-                    "caixa.readmitir",
+                    Some(&acao.usuario_id),
+                    "caixa.retirar",
                     "sync_par",
                     &d.dispositivo,
-                    &["Caixa readmitido na loja".into()],
+                    &[format!("Caixa retirado da loja · {}", texto::limpar(&d.motivo))],
                 )?;
                 let resposta = json!(sync::caixas_conhecidos(&tx)?);
                 crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
@@ -2369,25 +2612,14 @@ impl Servico {
                 let endereco =
                     if ip.is_empty() { String::new() } else { format!("{ip}:{}", crate::portatil::portas().0) };
                 let conn = &self.banco.conn;
-                // 010 (T006a, §6): numa loja da Beta, o convite pede a senha do gerente.
-                let c = if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
-                    let acao = self.abrir_acao_de_gerente(
-                        &d.senha,
-                        crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
-                        "senha",
-                    )?;
-                    sync::gerar_convite_beta(
-                        conn,
-                        &caminho,
-                        &acao,
-                        &d.codigo_pedido,
-                        &d.nome,
-                        &acao.usuario_id,
-                        &endereco,
-                    )?
-                } else {
-                    sync::gerar_convite(conn, &caminho, &d.codigo_pedido, &d.nome, &sessao.usuario_id, &endereco)?
-                };
+                // 010 (T006a, §6): o convite pede a senha do gerente.
+                let acao = self.abrir_acao_de_gerente(
+                    &d.senha,
+                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                    "senha",
+                )?;
+                let c =
+                    sync::gerar_convite(conn, &caminho, &acao, &d.codigo_pedido, &d.nome, &acao.usuario_id, &endereco)?;
                 let qr = crate::troca::protocolo4::canal::qr_svg_data_uri(&c.payload_qr)?;
                 Ok(json!({
                     "id": c.id,
@@ -2406,6 +2638,8 @@ impl Servico {
                 self.convites_na_tela()
             }
             "p4_convites" => self.convites_na_tela(),
+            // 010 (T009, P3): os gerentes que aprovaram computadores (para "retirar tudo o que a conta aprovou").
+            "p4_gerentes_que_aprovaram" => Ok(json!(sync::gerentes_que_aprovaram(&self.banco.conn)?)),
             // T013 (DT-P4-42, N-04): identidade nova, só quando a deste computador não
             // abre (o núcleo recusa a que abre). Abre o cofre: caminho demorado.
             "p4_gerar_identidade_nova" => {
@@ -2415,7 +2649,6 @@ impl Servico {
                     &self.banco.conn,
                     &caminho,
                     &sessao.usuario_id,
-                    d.confirmar_raiz,
                     d.confirmar_retirado,
                 )?))
             }
@@ -2483,11 +2716,8 @@ impl Servico {
                     )?;
                 }
                 tx.commit()?;
-                let aviso = match (r.chaves, r.ficou_a_propria) {
-                    (0, _) => crate::troca::protocolo4::retirada::TEXTO_NADA_DA_CONTA,
-                    (_, true) => crate::troca::protocolo4::retirada::TEXTO_SEM_A_PROPRIA,
-                    _ => "",
-                };
+                // Revisão 34, B-30: o aviso completo (quantos saíram e, se for o caso, por que este ficou).
+                let aviso = crate::troca::protocolo4::retirada::texto_da_retirada_da_conta(r.chaves, r.ficou_a_propria);
                 Ok(
                     json!({ "retirados": r.chaves, "aviso": aviso, "caixas": sync::caixas_conhecidos(&self.banco.conn)? }),
                 )
@@ -2992,7 +3222,6 @@ impl Servico {
             &d.senha,
             identidade.as_deref().map(|i| (i, disp.as_str(), caixa.as_str())),
         )?;
-        self.segredo_backup = backup::gerente_conferido(&tx, &u.id, &d.senha, self.segredo_backup)?;
         auditoria::registrar(&tx, &disp, Some(&u.id), "usuario.criar", "usuario", &u.id, &[])?;
         usuarios::registrar_acesso(&tx, &u.id)?;
         tx.commit()?;
@@ -3000,7 +3229,10 @@ impl Servico {
         self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente: true });
         // O código de recuperação aparece uma vez, só para o primeiro gerente (doc 23 §4.5).
         let mut estado = self.estado()?;
-        estado["codigoDeRecuperacao"] = json!(crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo));
+        let codigo = crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo);
+        estado["codigoDeRecuperacao"] = json!(codigo);
+        // Revisão 31, A1: a tela de boas-vindas não o lê; a janela principal o pede logo depois da entrada.
+        self.codigo_a_mostrar = Some(codigo);
         Ok(estado)
     }
 
@@ -3040,9 +3272,6 @@ impl Servico {
                         );
                     }
                 }
-                if u.gerente {
-                    self.segredo_backup = self.segredo_conferido(&u.id, &d.senha)?;
-                }
                 self.gravar_se_der(auditoria::registrar(
                     &self.banco.conn,
                     &self.banco.dispositivo,
@@ -3065,17 +3294,6 @@ impl Servico {
                 }
                 Err(e)
             }
-        }
-    }
-
-    /// O segredo dos backups com a senha de um gerente. No modo seguro, sem
-    /// gravar nada: se precisaria gravar (cadeado novo), fica o que já havia.
-    fn segredo_conferido(&self, usuario_id: &str, senha: &str) -> Resultado<Option<[u8; 32]>> {
-        match backup::gerente_conferido(&self.banco.conn, usuario_id, senha, self.segredo_backup) {
-            Err(e) if self.banco.em_modo_seguro() && crate::banco::erro_de_somente_leitura(&e) => {
-                Ok(self.segredo_backup)
-            }
-            outro => outro,
         }
     }
 
@@ -3199,11 +3417,11 @@ impl Servico {
             let u = usuarios::criar(&tx, &disp, &d.nome, &d.senha, d.ativo)?;
             usuarios::definir_comissao(&tx, &u.id, &d.comissao)?;
             if d.gerente == Some(true) {
-                usuarios::definir_gerente(&tx, &u.id, true)?;
+                // 010 (T015, P6; B-8): a conta antes da marca de gerente, como na edição.
                 if let Some(a) = &acao {
                     crate::troca::protocolo4::acao::criar_conta(&tx, a, &u.id, &d.senha)?;
                 }
-                backup::senha_trocada(&tx, &u.id, &d.senha, self.segredo_backup)?;
+                usuarios::definir_gerente(&tx, &u.id, true)?;
             }
             auditoria::registrar(&tx, &disp, Some(&sessao.usuario_id), "usuario.criar", "usuario", &u.id, &[])?;
             usuarios::buscar(&tx, &u.id)?
@@ -3230,21 +3448,18 @@ impl Servico {
                 detalhes.push(format!("Comissão: {a} → {b}"));
             }
             if let Some(g) = d.gerente {
+                // 010 (T015, P6; B-8): a conta é criada antes de a linha ser marcada como gerente, para a origem saber
+                // se a linha já era de um gerente ativo (aí, recusa; quem foi rebaixado ganha uma conta nova, V7-B7).
+                if let (true, false, Some(a)) = (g, antes.gerente, &acao) {
+                    crate::troca::protocolo4::acao::criar_conta(&tx, a, &u.id, &d.senha)?;
+                }
                 if usuarios::definir_gerente(&tx, &u.id, g)? {
                     detalhes.push(if g { "Agora é gerente".into() } else { "Agora é caixa".into() });
-                    if let (true, Some(a)) = (g, &acao) {
-                        crate::troca::protocolo4::acao::criar_conta(&tx, a, &u.id, &d.senha)?;
-                    }
                 }
             }
             let u = usuarios::buscar(&tx, &u.id)?;
-            // Chave do backup: senha nova de gerente passa a abrir; quem deixou
-            // de ser gerente (ou foi desativado) não abre mais.
-            if !u.gerente || !u.ativo {
-                backup::deixou_de_ser_gerente(&tx, &u.id)?;
-            } else if tem_senha {
-                backup::senha_trocada(&tx, &u.id, &d.senha, self.segredo_backup)?;
-            }
+            // (T006b, P6: o cadeado de antes da chave do backup saiu. Na Beta, a senha nova de gerente refaz o cadeado
+            // da conta dele, e quem deixa de ser gerente sai do cabeçalho das cópias novas.)
             if !detalhes.is_empty() {
                 auditoria::registrar(
                     &tx,
@@ -3464,7 +3679,13 @@ struct GerenteEntrada {
     acoes: serde_json::Map<String, Value>,
     /// {"<id do usuário>": true}: true = gerente.
     gerentes: serde_json::Map<String, Value>,
+    /// 010 (T020, P5): a senha de um gerente, quando a lista de ações livres muda numa loja da Beta.
+    #[serde(default)]
+    senha: String,
 }
+
+/// 010 (T020, P5; desenho A §10.3, B-19): a geração do item `livres` chegou a 1.000.000 (só com abuso).
+pub const TEXTO_LIVRES_NO_TETO: &str = "As permissões desta loja não podem mais ser mudadas nesta versão do Rustinho.";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3577,8 +3798,74 @@ fn erro_so_do_gerente(acao: &str) -> Erro {
     )
 }
 
-/// Ações que a loja liberou para todos (as outras são só do gerente).
+#[cfg(test)]
+thread_local! {
+    static ANTES_DA_RESERVA_LIVRES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    static ASSINATURAS_NA_LEITURA_RESERVADA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// 010 (T020, P4; desenho A §10.3, B-4): a memória das ações livres de uma loja da Beta, presa ao resumo do registro
+/// (que muda com qualquer item novo, inclusive o `livres`): sem mudança no registro, nenhuma conferência nova.
+/// A chave é (o resumo do registro, o texto da linha-raiz guardada): uma linha-raiz mexida por fora também a muda.
+type ChaveLivres = (crate::troca::protocolo4::formato::Resumo, String);
+#[cfg(not(test))]
+static LIVRES_EM_MEMORIA: std::sync::Mutex<Option<(ChaveLivres, Vec<String>)>> = std::sync::Mutex::new(None);
+
+/// O que está na memória para `chave`, se estiver.
+fn livres_da_memoria(chave: &ChaveLivres) -> Option<Vec<String>> {
+    let achar = |m: &Option<(ChaveLivres, Vec<String>)>| m.as_ref().filter(|(k, _)| k == chave).map(|(_, a)| a.clone());
+    #[cfg(not(test))]
+    return achar(&LIVRES_EM_MEMORIA.lock().unwrap_or_else(|e| e.into_inner()));
+    // Parecer 58, B-1: nos testes, uma memória por thread (os testes em paralelo não trocam a de outro).
+    #[cfg(test)]
+    LIVRES_EM_MEMORIA_TESTE.with(|m| achar(&m.borrow()))
+}
+
+fn livres_para_a_memoria(chave: ChaveLivres, acoes: Vec<String>) {
+    #[cfg(not(test))]
+    {
+        *LIVRES_EM_MEMORIA.lock().unwrap_or_else(|e| e.into_inner()) = Some((chave, acoes));
+    }
+    #[cfg(test)]
+    LIVRES_EM_MEMORIA_TESTE.with(|m| *m.borrow_mut() = Some((chave, acoes)));
+}
+
+#[cfg(test)]
+thread_local! {
+    static LIVRES_EM_MEMORIA_TESTE: std::cell::RefCell<Option<(ChaveLivres, Vec<String>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Ações que a loja liberou para todos (as outras são só do gerente). 010 (T020, P4; M-1, DA6): numa loja da Beta, pelo
+/// item `livres` escolhido do registro (assinado pela loja e pela conta de um gerente); sem item, nenhuma ação livre (o
+/// padrão seguro). A `config.gerente_livres` deixa de ser lida na Beta. Fora da Beta (um banco sem a linha-raiz, só nos
+/// testes de antes), continua a leitura antiga.
 fn acoes_livres(conn: &rusqlite::Connection) -> Resultado<Vec<String>> {
+    use crate::troca::protocolo4::guardado;
+    if guardado::tem_linha_raiz(conn)? {
+        // A memória (B-4): presa ao resumo do registro e ao texto da linha-raiz; com ela, nada é conferido de novo.
+        use rusqlite::OptionalExtension;
+        let Some(texto_raiz) =
+            conn.query_row("SELECT json FROM loja_raiz WHERE id = 1", [], |l| l.get::<_, String>(0)).optional()?
+        else {
+            return Ok(Vec::new());
+        };
+        let chave = (guardado::resumo_do_registro(conn)?, texto_raiz);
+        if let Some(acoes) = livres_da_memoria(&chave) {
+            return Ok(acoes);
+        }
+        // A linha-raiz ilegível (mexida por fora): nenhuma ação livre, o padrão seguro (a restauração é o remédio).
+        // Parecer 58, B-2: só ela é silenciosa; o erro do banco sobe.
+        let raiz = match guardado::raiz(conn) {
+            Ok(Some(r)) => r,
+            Ok(None) | Err(Erro::Interno(_)) => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        let estado = guardado::contas(conn, &raiz)?;
+        let acoes = guardado::livres(conn, &raiz, &estado)?.map(|l| l.acoes).unwrap_or_default();
+        livres_para_a_memoria(chave, acoes.clone());
+        return Ok(acoes);
+    }
     Ok(config::ler(conn, "gerente_livres")?
         .unwrap_or_default()
         .split(',')
@@ -3966,7 +4253,6 @@ struct RetirarDaConta {
 #[derive(Deserialize, Default)]
 #[serde(default, rename_all = "camelCase")]
 struct IdentidadeNova {
-    confirmar_raiz: bool,
     /// C2R2-1: o gerente diz que este caixa foi retirado da loja (a identidade abre,
     /// mas não serve mais).
     confirmar_retirado: bool,
@@ -3993,6 +4279,36 @@ mod testes {
         s
     }
 
+    /// 010 (revisão 31, M4): a tela da troca de senha mostra quantas mudanças a conta ainda pode fazer; a troca gasta
+    /// uma.
+    #[test]
+    fn r31_as_mudancas_que_restam() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-r31-mudancas-{}", crate::tempo::novo_id()));
+        let caminho = pasta.join("rustinho.db");
+        let mut s = Servico::abrir(&caminho).unwrap();
+        let r: Value = serde_json::from_str(&s.chamar(
+            "configurar_inicio",
+            r#"{"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        let restantes = |s: &mut Servico| {
+            let v: Value = serde_json::from_str(&s.chamar("p4_mudancas_restantes", "")).unwrap();
+            v["dados"]["restantes"].as_u64().unwrap_or_else(|| panic!("{v}"))
+        };
+        let antes = restantes(&mut s);
+        assert!(antes > 0 && antes < 20, "{antes}");
+        let r: Value = serde_json::from_str(&s.chamar(
+            "senha_trocar",
+            r#"{"atual":"balcao-azul-2026","nova":"balcao-verde-2026","nova2":"balcao-verde-2026"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(restantes(&mut s), antes - 1, "a troca de senha gasta uma mudança");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// 010 (T005 P2; desenho da fase B v6 §5, E2, G6): a criação da loja da Beta pelo assistente, com a pasta de
     /// dados. Numa transação nascem a linha-raiz, a conta do primeiro gerente (com os cadeados da senha e do código) e
     /// a aprovação deste computador. O código vem na resposta, uma vez. Ao abrir de novo, tudo confere outra vez
@@ -4017,12 +4333,18 @@ mod testes {
             // Só na resposta da criação: o estado de depois não o leva.
             let e: Value = serde_json::from_str(&s.chamar("estado", "")).unwrap();
             assert!(e["dados"]["codigoDeRecuperacao"].is_null());
+            // Revisão 31, A1: a janela principal pede o código uma vez, e ele é o mesmo; na segunda vez, não vem mais.
+            let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+            assert_eq!(v["dados"]["codigo"], codigo.as_str(), "{v}");
+            let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+            assert!(v["dados"]["codigo"].is_null(), "uma vez só: {v}");
             codigo
         };
         let b = crate::banco::Banco::abrir(&caminho).unwrap();
         let raiz = guardado::raiz(&b.conn).unwrap().expect("a linha-raiz");
         assert_eq!(crate::loja::id(&b.conn).unwrap(), raiz.loja_id);
-        assert_eq!(config::ler(&b.conn, "loja_id").unwrap().as_deref(), Some(raiz.loja_id.as_str()));
+        // T006b (P5, F5): a identidade da loja é só a da linha-raiz; a `config.loja_id` não é mais gravada.
+        assert_eq!(config::ler(&b.conn, "loja_id").unwrap(), None);
         let contas = guardado::contas(&b.conn, &raiz).unwrap();
         assert_eq!((contas.contas.len(), contas.descartados), (1, 0));
         let conta = contas.conta(&raiz.conta_primeira).expect("a conta do primeiro gerente");
@@ -4070,6 +4392,173 @@ mod testes {
         .unwrap()
     }
 
+    #[test]
+    fn t019_m2_grava_durante_a_derivacao_e_relê_a_autorizacao() {
+        use crate::troca::protocolo4::acao::derivacoes;
+        use std::sync::{Arc, Mutex};
+        let pasta = std::env::temp_dir().join(format!("t019-m2-{}", crate::tempo::novo_id()));
+        let mut s = Servico::abrir_para_teste(&pasta.join("rustinho.db"), false).unwrap();
+        let senha = "balcao-azul-2026";
+        let r = beta_chamar(
+            &mut s,
+            "configurar_inicio",
+            json!({
+                "loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":senha,"senha2":senha
+            }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let s = Arc::new(Mutex::new(s));
+        let pendente = {
+            let s = s.clone();
+            let pedido =
+                s.lock().unwrap().preparar_aperto("fiscal_ligar", &json!({"senha":senha}).to_string()).unwrap();
+            std::thread::spawn(move || {
+                let s = s.clone();
+                derivacoes::observar(move || {
+                    let mut caixa = s.try_lock().expect("a derivação não toma a trava do serviço");
+                    let r = beta_chamar(&mut caixa, "caixa_abrir", json!({"valor":"50"}));
+                    assert_eq!(r["ok"], true, "{r}");
+                });
+                let fim = pedido.conferir().unwrap();
+                assert_eq!(derivacoes::tirar(), vec![false], "fora da transação");
+                fim
+            })
+            .join()
+            .unwrap()
+        };
+        let mut caixa = s.lock().unwrap();
+        let r = beta_chamar(
+            &mut caixa,
+            "senha_trocar",
+            json!({"atual":senha,"nova":"balcao-verde-2026","nova2":"balcao-verde-2026"}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r: Value = serde_json::from_str(&caixa.concluir_aperto(pendente)).unwrap();
+        assert_eq!(r["campo"], "senha", "{r}");
+        assert!(!fiscal_porta::ligado(&caixa.banco.conn).unwrap());
+        let dados = json!({"senha":"balcao-verde-2026"}).to_string();
+        let p = caixa.preparar_aperto("fiscal_ligar", &dados).unwrap().conferir().unwrap();
+        let dados_da_conclusao: Value = serde_json::from_str(&p.pedido.dados).unwrap();
+        assert_eq!(dados_da_conclusao["senha"], "", "a comparação larga a senha antes de devolver o pedido");
+        let r: Value = serde_json::from_str(&caixa.concluir_aperto(p)).unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(fiscal_porta::ligado(&caixa.banco.conn).unwrap());
+        // A troca já feita dispensa a comparação. Se voltou à homologação nesse intervalo,
+        // o pedido ficou desatualizado: nenhuma senha foi testada nem deve contar como erro.
+        for (chave, valor) in [
+            ("fiscal_ambiente", "1"),
+            ("fiscal_certificado_testado", "1"),
+            ("fiscal_serie_nfce", "1"),
+            ("fiscal_serie_nfe", "1"),
+            ("fiscal_credenciado", "1"),
+        ] {
+            config::gravar(&caixa.banco.conn, chave, valor).unwrap();
+        }
+        let p = caixa
+            .preparar_aperto("fiscal_ambiente_trocar", r#"{"para":1,"confirmacao":"PRODUÇÃO","senha":"qualquer"}"#)
+            .unwrap()
+            .conferir()
+            .unwrap();
+        config::gravar(&caixa.banco.conn, "fiscal_ambiente", "2").unwrap();
+        let antes = usuarios::falhas(&caixa.banco.conn, "gerente").unwrap();
+        let r: Value = serde_json::from_str(&caixa.concluir_aperto(p)).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(r["erro"].as_str().unwrap().contains("ambiente fiscal mudou"), "{r}");
+        assert_eq!(usuarios::falhas(&caixa.banco.conn, "gerente").unwrap(), antes);
+        assert_eq!(nota_fiscal::ambiente(&caixa.banco.conn).unwrap(), 2);
+        // O pior caso percorre todos os cadeados permitidos. A cada derivação há uma gravação
+        // real no mesmo caixa, e a senha errada continua contando como uma única tentativa.
+        use crate::troca::protocolo4::acao::{abrir, criar_conta, Quem, GERENTES_SEM_ESCOLHER};
+        let ana = caixa.quem().unwrap();
+        let criadora = abrir(&caixa.banco.conn, "balcao-verde-2026", Quem::SoDoUsuario(&ana)).unwrap();
+        for n in 1..GERENTES_SEM_ESCOLHER {
+            let c = &caixa.banco.conn;
+            let nova =
+                usuarios::criar(c, &caixa.banco.dispositivo, &format!("Gerente {n}"), "senha-nova-2026", true).unwrap();
+            usuarios::definir_gerente(c, &nova.id, true).unwrap();
+            criar_conta(c, &criadora, &nova.id, "senha-nova-2026").unwrap();
+        }
+        let ruim = caixa.preparar_aperto("fiscal_ligar", r#"{"senha":"errada"}"#).unwrap();
+        drop(caixa);
+        let servico = s.clone();
+        let falhou = std::thread::spawn(move || {
+            derivacoes::observar(move || {
+                let mut s = servico.try_lock().expect("a gravação do caixa fica disponível");
+                let r =
+                    beta_chamar(&mut s, "caixa_movimentar", json!({"tipo":"suprimento","valor":"1","motivo":"troco"}));
+                assert_eq!(r["ok"], true, "{r}");
+            });
+            let fim = ruim.conferir().unwrap();
+            assert_eq!(derivacoes::tirar(), vec![false; GERENTES_SEM_ESCOLHER]);
+            fim
+        })
+        .join()
+        .unwrap();
+        let mut caixa = s.lock().unwrap();
+        let negada: Value = serde_json::from_str(&caixa.concluir_aperto(falhou)).unwrap();
+        assert_eq!(negada["campo"], "senha", "{negada}");
+        assert_eq!(usuarios::falhas(&caixa.banco.conn, "gerente").unwrap().unwrap().0, 1);
+        let p = caixa
+            .preparar_aperto("gerente_liberar", &json!({"senha":"balcao-verde-2026","acao":"financeiro"}).to_string())
+            .unwrap()
+            .conferir()
+            .unwrap();
+        let usuario = caixa.quem().unwrap();
+        assert_eq!(beta_chamar(&mut caixa, "sair", json!({}))["ok"], true);
+        assert_eq!(beta_chamar(&mut caixa, "entrar", json!({"id":usuario,"senha":"balcao-verde-2026"}))["ok"], true);
+        let r: Value = serde_json::from_str(&caixa.concluir_aperto(p)).unwrap();
+        assert_eq!(r["ok"], false, "{r}");
+        assert!(caixa.liberacoes.is_empty());
+        drop(caixa);
+        drop(s);
+        std::fs::remove_dir_all(pasta).unwrap();
+    }
+
+    /// Parecer 71, B-1: desistir do aperto com a senha errada conta como tentativa errada (e a certa desistida não conta
+    /// nem grava nada).
+    #[test]
+    fn t019_b1_aperto_desistido_com_senha_errada_conta() {
+        let pasta = std::env::temp_dir().join(format!("t019-b1-{}", crate::tempo::novo_id()));
+        let mut s = Servico::abrir_para_teste(&pasta.join("rustinho.db"), false).unwrap();
+        let senha = "balcao-azul-2026";
+        let r = beta_chamar(
+            &mut s,
+            "configurar_inicio",
+            json!({"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":senha,"senha2":senha}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let certa = s.preparar_aperto("fiscal_ligar", &json!({"senha":senha}).to_string()).unwrap().conferir().unwrap();
+        s.descartar_aperto(certa);
+        assert_eq!(usuarios::falhas(&s.banco.conn, "gerente").unwrap(), None, "a certa desistida não conta");
+        assert!(!fiscal_porta::ligado(&s.banco.conn).unwrap());
+        let errada = s.preparar_aperto("fiscal_ligar", r#"{"senha":"errada"}"#).unwrap().conferir().unwrap();
+        s.descartar_aperto(errada);
+        assert_eq!(usuarios::falhas(&s.banco.conn, "gerente").unwrap().unwrap().0, 1, "a errada desistida conta");
+        let desistencias = |s: &Servico| -> i64 {
+            s.banco
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM auditoria WHERE acao = 'gerente.senha_errada' AND detalhes LIKE \
+                     '%desistiu antes da resposta%'",
+                    [],
+                    |l| l.get(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(desistencias(&s), 1);
+        // Parecer 73, N-3: a sessão mudou durante a conferência: a tentativa conta, mas não vai à auditoria em nome
+        // de quem está na sessão agora.
+        let errada = s.preparar_aperto("fiscal_ligar", r#"{"senha":"errada"}"#).unwrap().conferir().unwrap();
+        let ana = usuarios::listar(&s.banco.conn, true).unwrap().into_iter().find(|u| u.nome == "Ana").unwrap().id;
+        let r = beta_chamar(&mut s, "entrar", json!({"id": ana, "senha": senha}));
+        assert_eq!(r["ok"], true, "{r}");
+        s.descartar_aperto(errada);
+        assert_eq!(usuarios::falhas(&s.banco.conn, "gerente").unwrap().unwrap().0, 2, "conta mesmo com a sessão nova");
+        assert_eq!(desistencias(&s), 1, "nada na auditoria em nome de outra sessão");
+        drop(s);
+        std::fs::remove_dir_all(pasta).unwrap();
+    }
+
     /// O cadeado da senha da conta de `usuario` abre com `senha`?
     fn beta_abre(s: &Servico, usuario: &str, senha: &str) -> bool {
         use crate::troca::protocolo4::{guardado, loja as p4};
@@ -4080,6 +4569,287 @@ mod testes {
             p4::abrir(cad.de(p4::Finalidade::Senha).unwrap(), senha, p4::Finalidade::Senha, &raiz, &c.chave).is_ok()
         });
         abre
+    }
+
+    /// 010 (T020): o item `livres` escolhido da loja.
+    fn beta_livres(s: &Servico) -> Option<crate::troca::protocolo4::registro_plano::Livres> {
+        use crate::troca::protocolo4::guardado;
+        let raiz = guardado::raiz(&s.banco.conn).unwrap().unwrap();
+        guardado::livres(&s.banco.conn, &raiz, &beta_contas(s)).unwrap()
+    }
+
+    #[test]
+    fn t020_troca_entre_a_leitura_e_a_reserva_de_gerente_salvar() {
+        use crate::troca::protocolo4::{acao, guardado, registro_plano};
+        for (pedido_backup, senha, apos_senha) in
+            [(true, true, false), (true, true, true), (false, false, false), (false, true, false)]
+        {
+            let pasta = std::env::temp_dir().join(format!("corrida-livres-{}", crate::tempo::novo_id()));
+            let db = pasta.join("rustinho.db");
+            let mut s = Servico::abrir_para_teste(&db, false).unwrap();
+            let r = beta_chamar(
+                &mut s,
+                "configurar_inicio",
+                json!({
+                    "loja": "Loja", "caixa":"Caixa 1", "nome":"Ana", "senha":"balcao-azul-2026", "senha2":"balcao-azul-2026"
+                }),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+            let b = crate::banco::Banco::abrir(&db).unwrap();
+            let ac = acao::abrir(&b.conn, "balcao-azul-2026", acao::Quem::SoDoUsuario(&ana)).unwrap();
+            let geracao = if pedido_backup { registro_plano::GERACAO_MAXIMA } else { 4 };
+            let item = registro_plano::Livres::assinar(
+                &ac.par_loja().unwrap(),
+                &ac.par_conta().unwrap(),
+                ac.conta,
+                &ac.raiz.loja_id,
+                geracao,
+                vec!["backup".into()],
+                "2026-12-03T12:00:00Z",
+            );
+            let instalar = Box::new(move || {
+                let tx = b.conn.unchecked_transaction().unwrap();
+                let estado = guardado::contas(&tx, &ac.raiz).unwrap();
+                guardado::aplicar_livres(&tx, &ac.raiz, &estado, &[item]).unwrap();
+                tx.commit().unwrap();
+            });
+            ANTES_DA_RESERVA_LIVRES.with(|f| {
+                if apos_senha {
+                    f.replace(Some(Box::new(move || {
+                        ANTES_DA_RESERVA_LIVRES.with(|f| f.replace(Some(instalar)));
+                    })));
+                } else {
+                    f.replace(Some(instalar));
+                }
+            });
+            let acoes = if pedido_backup { json!({"backup":false}) } else { json!({}) };
+            let resposta = beta_chamar(
+                &mut s,
+                "gerente_salvar",
+                json!({"acoes":acoes, "senha":if senha {"balcao-azul-2026"} else {""}}),
+            );
+            let vencedor = beta_livres(&s).unwrap();
+            if pedido_backup {
+                assert_eq!(resposta["ok"], true, "{resposta}");
+                assert_eq!(vencedor.geracao, geracao);
+            } else if senha {
+                assert_eq!(resposta["ok"], true, "{resposta}");
+                assert!(vencedor.acoes.is_empty());
+                assert_eq!(vencedor.geracao, geracao + 1);
+            } else {
+                assert_eq!(resposta["campo"], "senha", "{resposta}");
+                assert_eq!(vencedor.acoes, ["backup"]);
+                assert_eq!(vencedor.geracao, geracao);
+            }
+            drop(s);
+            std::fs::remove_dir_all(pasta).unwrap();
+        }
+    }
+
+    #[test]
+    fn t020_cache_frio_nao_reconfere_o_registro_durante_a_reserva() {
+        let (mut s, _) = beta_com_codigo();
+        for pedido in [json!({"acoes":{}}), json!({"acoes":{"backup":false}})] {
+            LIVRES_EM_MEMORIA_TESTE.with(|v| v.replace(None));
+            let r = beta_chamar(&mut s, "gerente_salvar", pedido);
+            assert!(r["ok"] == true || r["campo"] == "senha", "{r}");
+            let n = ASSINATURAS_NA_LEITURA_RESERVADA.with(|n| n.get());
+            assert!(n <= 1, "{n} assinaturas dentro da reserva antes de decidir se há escrita");
+        }
+    }
+
+    #[test]
+    fn t020_a_raiz_deslocada_fecha_acoes_com_cache_quente_e_frio() {
+        let (mut s, _) = beta_com_codigo();
+        let r = beta_chamar(&mut s, "gerente_salvar", json!({ "acoes":{"backup":false}, "senha":"balcao-azul-2026" }));
+        assert_eq!(r["ok"], true);
+        let c = &s.banco.conn;
+        assert_eq!(acoes_livres(c).unwrap(), ["backup"]);
+        c.pragma_update(None, "ignore_check_constraints", true).unwrap();
+        crate::dados::excecao::com_excecao(c, || Ok(c.execute("UPDATE loja_raiz SET id=2", [])?)).unwrap();
+        assert!(acoes_livres(c).unwrap().is_empty());
+        LIVRES_EM_MEMORIA_TESTE.with(|v| v.replace(None));
+        assert!(acoes_livres(c).unwrap().is_empty());
+    }
+
+    /// 010 (T020, §10.6 itens 13 e 14d; §10.4, B-19): a loja nasce com o item de geração 1, sem ações livres. Mudar a
+    /// lista pede a senha (a errada é recusada no campo `senha`), assina a geração seguinte e libera a ação; salvar
+    /// de novo sem mudar nada não sobe a geração.
+    #[test]
+    fn t020_o_livres_so_grava_quando_muda() {
+        let (mut s, _) = beta_com_codigo();
+        let l = beta_livres(&s).expect("a loja nasce com o item");
+        assert_eq!((l.geracao, l.acoes.len()), (1, 0), "geração 1, nada livre");
+        assert!(acoes_livres(&s.banco.conn).unwrap().is_empty(), "tudo é do gerente");
+        let liberar = json!({ "acoes": { "estornar": false } });
+        let r = beta_chamar(&mut s, "gerente_salvar", liberar.clone());
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "{r}");
+        let mut errada = liberar.clone();
+        errada["senha"] = json!("errada-2026");
+        let r = beta_chamar(&mut s, "gerente_salvar", errada);
+        assert_eq!(r["campo"], "senha", "{r}");
+        let mut certa = liberar.clone();
+        certa["senha"] = json!("balcao-azul-2026");
+        let r = beta_chamar(&mut s, "gerente_salvar", certa.clone());
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(beta_livres(&s).unwrap().geracao, 2);
+        assert_eq!(acoes_livres(&s.banco.conn).unwrap(), vec!["estornar".to_string()]);
+        // Sem mudança: nada é assinado, nem com a senha.
+        let r = beta_chamar(&mut s, "gerente_salvar", certa);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(beta_livres(&s).unwrap().geracao, 2, "a geração não sobe à toa");
+    }
+
+    /// 010 (T020, §10.6 item 14d; B-19): com a geração em 1.000.000, mudar a lista é recusado com o texto.
+    #[test]
+    fn t020_o_livres_no_teto_tem_texto() {
+        use crate::troca::protocolo4::{acao, guardado, registro_plano};
+        let (mut s, _) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let c = &s.banco.conn;
+        let raiz = guardado::raiz(c).unwrap().unwrap();
+        let ac = acao::abrir(c, "balcao-azul-2026", acao::Quem::SoDoUsuario(&ana)).unwrap();
+        let teto = registro_plano::Livres::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &raiz.loja_id,
+            registro_plano::GERACAO_MAXIMA,
+            vec![],
+            "2026-12-03T12:00:00Z",
+        );
+        guardado::aplicar_livres(c, &raiz, &beta_contas(&s), std::slice::from_ref(&teto)).unwrap();
+        let r = beta_chamar(
+            &mut s,
+            "gerente_salvar",
+            json!({ "acoes": { "estornar": false }, "senha": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["erro"], TEXTO_LIVRES_NO_TETO, "{r}");
+        assert!(acoes_livres(&s.banco.conn).unwrap().is_empty());
+    }
+
+    /// 010 (T019; §10.6, item 5): a liberação do gerente, a compra e o fiscal, numa loja da Beta, vão pelo cadeado. Um
+    /// gerente só da tabela `usuario` (sem a conta; o caminho antigo o aceitaria) é "senha errada" nos três; a senha da
+    /// Ana passa da conferência nos três.
+    #[test]
+    fn t019_o_fiscal_e_a_compra_pelo_cadeado() {
+        let (mut s, _) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let disp = s.banco.dispositivo.clone();
+        let forjado = usuarios::criar(&s.banco.conn, &disp, "Forjado", "9999-forjada", true).unwrap().id;
+        usuarios::definir_gerente(&s.banco.conn, &forjado, true).unwrap();
+        assert!(usuarios::conferir_gerente(&s.banco.conn, "9999-forjada").unwrap().is_some(), "o antigo aceitaria");
+        let errada = "Senha do gerente errada.";
+        // A liberação.
+        let r = beta_chamar(&mut s, "gerente_liberar", json!({ "senha": "9999-forjada", "acao": "financeiro" }));
+        assert_eq!(r["erro"], errada, "{r}");
+        let r = beta_chamar(&mut s, "gerente_liberar", json!({ "senha": "balcao-azul-2026", "acao": "financeiro" }));
+        assert_eq!(r["ok"], true, "{r}");
+        let auditada = |s: &Servico, acao: &str| -> String {
+            s.banco
+                .conn
+                .query_row(
+                    "SELECT detalhes FROM auditoria WHERE acao = ?1 ORDER BY quando DESC, rowid DESC LIMIT 1",
+                    [acao],
+                    |l| l.get(0),
+                )
+                .unwrap_or_default()
+        };
+        assert!(auditada(&s, "gerente.liberar").contains("(conta "), "a liberação grava a conta");
+        // A compra: a senha é conferida antes de procurar a nota (que aqui não existe).
+        let conf = |senha: &str| {
+            json!({ "id": "nao-existe", "situacao": "autorizada", "protocolo": "1", "conferidoEm": "03/12/2026 12:00",
+                    "senha": senha })
+        };
+        let r = beta_chamar(&mut s, "compra_conferir_autorizacao", conf("9999-forjada"));
+        assert_eq!(r["erro"], errada, "{r}");
+        let r = beta_chamar(&mut s, "compra_conferir_autorizacao", conf("balcao-azul-2026"));
+        assert_ne!(r["erro"], errada, "a senha da Ana passa da conferência: {r}");
+        let compra = auditada(&s, "gerente.aperto");
+        assert!(compra.contains("(conta ") && compra.contains("nota de compra"), "a compra grava a conta: {compra}");
+        // O fiscal.
+        let e = crate::fiscal_porta::conferir_senha_do_gerente(&s.banco.conn, &disp, &ana, "9999-forjada", "o teste")
+            .unwrap_err();
+        assert_eq!(e.to_string(), errada);
+        let nome =
+            crate::fiscal_porta::conferir_senha_do_gerente(&s.banco.conn, &disp, &ana, "balcao-azul-2026", "o teste")
+                .unwrap();
+        assert_eq!(nome, "Ana");
+        let fiscal = auditada(&s, "gerente.aperto");
+        assert!(fiscal.contains("(conta "), "o fiscal grava a conta: {fiscal}");
+        // Parecer 71, B-8: gravada antes da ação, diz só que a senha foi aberta (nunca "liberou").
+        // Parecer 73, N-11: "confirmou a senha de gerente" (a senha não se abre).
+        assert!(
+            fiscal.contains("confirmou a senha de gerente para o teste") && !fiscal.contains("liberou"),
+            "{fiscal}"
+        );
+        assert!(compra.contains("confirmou a senha de gerente para conferir"), "{compra}");
+    }
+
+    /// 010 (T020, §10.6 item 15; B-4): a leitura das ações livres fica na memória do processo, presa ao resumo do
+    /// registro. Sem mudança, nenhuma conferência de assinatura nova; com um item novo, lê de novo.
+    #[test]
+    fn t020_as_acoes_livres_em_memoria() {
+        use crate::troca::protocolo4::formato::conferencias;
+        let (mut s, _) = beta_com_codigo();
+        acoes_livres(&s.banco.conn).unwrap();
+        let antes = conferencias();
+        for _ in 0..5 {
+            acoes_livres(&s.banco.conn).unwrap();
+        }
+        assert_eq!(conferencias(), antes, "sem mudança, nada é conferido de novo");
+        let r =
+            beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": { "backup": false }, "senha": "balcao-azul-2026" }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(acoes_livres(&s.banco.conn).unwrap(), vec!["backup".to_string()], "o item novo vale na hora");
+    }
+
+    /// 010 (T020, §10.6 itens 12 e 13; M-1): sem item (uma loja de teste da B), tudo é do gerente; e a
+    /// `config.gerente_livres` (que viria pela troca comum de um caixa) não é lida na Beta, e a que chega é descartada.
+    #[test]
+    fn t020_sem_item_tudo_e_do_gerente_e_a_config_nao_vale() {
+        let (s, _) = beta_com_codigo();
+        let c = &s.banco.conn;
+        config::gravar(c, "gerente_livres", "estornar,financeiro").unwrap();
+        assert!(acoes_livres(c).unwrap().is_empty(), "a configuração não é lida");
+        crate::dados::excecao::com_excecao(c, || Ok(c.execute("DELETE FROM loja_livres", [])?)).unwrap();
+        assert!(acoes_livres(c).unwrap().is_empty(), "sem item: nada livre");
+    }
+
+    /// 010 (T020, parecer 58, B-2): com um item que libera o "backup" e a linha-raiz ilegível (mexida por fora), nenhuma
+    /// ação livre (o padrão seguro), mesmo com a memória de antes; e o erro do banco sobe (aqui, a `loja_raiz` sem a
+    /// coluna `json`), em vez de virar "nada livre" em silêncio.
+    #[test]
+    fn t020_a_linha_raiz_ilegivel_nao_libera_nada() {
+        let (mut s, _) = beta_com_codigo();
+        let r =
+            beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": { "backup": false }, "senha": "balcao-azul-2026" }));
+        assert_eq!(r["ok"], true, "{r}");
+        let c = &s.banco.conn;
+        assert_eq!(acoes_livres(c).unwrap(), vec!["backup".to_string()], "a memória tem o backup livre");
+        crate::dados::excecao::com_excecao(c, || Ok(c.execute("UPDATE loja_raiz SET json = 'x'", [])?)).unwrap();
+        assert!(acoes_livres(c).unwrap().is_empty(), "a linha-raiz ilegível: nada livre");
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        b.conn
+            .execute_batch(
+                "DROP TABLE loja_raiz; CREATE TABLE loja_raiz (id INTEGER PRIMARY KEY, outro TEXT); \
+                 INSERT INTO loja_raiz VALUES (1, 'x');",
+            )
+            .unwrap();
+        assert!(acoes_livres(&b.conn).is_err(), "o erro do banco sobe");
+        // A linha 1 com um número: o erro do banco sobe. Desde a candidata do parecer 60, o texto e a `raiz` são lidos
+        // pela mesma consulta (`WHERE id = 1`), e o erro vem já na leitura do texto; o ramo `Err(e)` do `match` só seria
+        // alcançado por uma falha passageira do disco entre as duas leituras (mutante P58-B2a equivalente na prática;
+        // registro 72, consertos do 73).
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        b.conn
+            .execute_batch(
+                "DROP TABLE loja_raiz; CREATE TABLE loja_raiz (id, json); \
+                 INSERT INTO loja_raiz VALUES ('a', 'texto'), (1, 5);",
+            )
+            .unwrap();
+        assert!(matches!(acoes_livres(&b.conn), Err(Erro::Banco(_))), "o erro do banco da raiz sobe");
     }
 
     fn beta_contas(s: &Servico) -> crate::troca::protocolo4::contas::EstadoDasContas {
@@ -4189,6 +4959,28 @@ mod testes {
         assert_eq!(beta_contas(&s).contas_do_usuario(&bia).count(), 2, "a conta nova convive com a antiga");
         assert!(beta_abre(&s, &bia, "bia-nova-2027"));
         assert!(!beta_abre(&s, &bia, "da-ana-1234"), "a senha que a Ana deu não abre conta nenhuma");
+    }
+
+    /// 010 (T015, parecer 48, B-4; B-8): pela API, salvar de novo quem já é gerente (com as duas senhas, como numa
+    /// promoção) não cria uma segunda conta para a linha: o caminho normal nunca põe duas contas num gerente ativo.
+    #[test]
+    fn t015_salvar_quem_ja_e_gerente_nao_cria_outra_conta() {
+        let (mut s, _) = beta_com_codigo();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Bia", "senha": "bia-senha-2026", "senha2": "bia-senha-2026", "gerente": true,
+                    "ativo": true, "senha_gerente": "balcao-azul-2026" }),
+        );
+        let bia = r["dados"]["id"].as_str().unwrap().to_string();
+        assert_eq!(beta_contas(&s).contas_do_usuario(&bia).count(), 1);
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "id": bia, "nome": "Bia", "ativo": true, "gerente": true, "senha_gerente": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(beta_contas(&s).contas_do_usuario(&bia).count(), 1, "continua uma conta só");
     }
 
     /// V7-B7: a senha de um gerente só ele mesmo troca: pelo cadastro, nem outro gerente nem ele mesmo a redefinem.
@@ -4339,7 +5131,8 @@ mod testes {
     }
 
     /// 010 (T005 P6, F3): as boas-vindas de um computador vazio listam só as cópias da Beta (tipo 4); a de antes da
-    /// Beta (tipo 3), na mesma pasta, não aparece.
+    /// Beta (aqui, a tipo 0 de uma loja sem a linha-raiz; T006b, P6: a tipo 3 não é mais gerada), na mesma pasta, não
+    /// aparece.
     #[test]
     fn beta_boas_vindas_so_com_as_copias_da_beta() {
         let raiz = std::env::temp_dir().join(format!("rustinho-beta-boas-vindas-{}", crate::tempo::novo_id()));
@@ -4352,8 +5145,7 @@ mod testes {
             if beta {
                 crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1111");
             } else {
-                let u = crate::faixas::para_testes::configurar(&b, "Caixa 9", 0);
-                backup::gerente_conferido(&b.conn, &u, "1234", None).unwrap();
+                crate::faixas::para_testes::configurar(&b, "Caixa 9", 0);
             }
             drop(b);
             let feito = backup::fazer(&c, false).unwrap();
@@ -5269,24 +6061,25 @@ mod testes {
             .unwrap()
     }
 
-    /// F17-A1 / DP-33: a primeira configuração aplica a regra do gerente (8 caracteres),
-    /// sem criar nada quando recusa.
+    /// F17-A1 / M-28 (010, T013): a primeira configuração aplica a regra do gerente (4 caracteres, com a recomendação de
+    /// uma senha maior), sem criar nada quando recusa.
     #[test]
     fn f17_a1_primeira_configuracao() {
         let mut s = f17_novo_servico();
-        for (senha, parte) in [("123", "pelo menos 8"), ("1234", "pelo menos 8"), ("1234567", "pelo menos 8")] {
+        for senha in ["", "1", "123"] {
             let r = f17_inicio(&mut s, senha);
             assert_eq!(r["ok"], false, "{senha}: {r}");
             assert_eq!(r["campo"], "senha", "{senha}: {r}");
-            assert!(r["erro"].as_str().unwrap().contains(parte), "{senha}: {r}");
+            let erro = r["erro"].as_str().unwrap();
+            assert!(erro.contains("pelo menos 4") && erro.contains("Recomendamos uma senha maior"), "{senha}: {r}");
             assert_eq!(usuarios::quantidade(&s.banco.conn).unwrap(), 0, "recusada: nada foi criado");
             assert!(config::ler(&s.banco.conn, "loja_nome").unwrap().is_none(), "nem a loja");
         }
-        let r = f17_inicio(&mut s, "12345678");
-        assert_eq!(r["ok"], true, "{r}");
+        let r = f17_inicio(&mut s, "1234");
+        assert_eq!(r["ok"], true, "4 caracteres bastam para o gerente (M-28): {r}");
     }
 
-    /// F17-A2 / DP-33: usuários — mínimo de 4 caracteres para operador e 8 para gerente, Unicode e espaços valem.
+    /// F17-A2 / M-28: usuários — mínimo de 4 caracteres para operador e para gerente, Unicode e espaços valem.
     #[test]
     fn f17_a2_usuario_salvar() {
         let mut s = conectado();
@@ -5305,28 +6098,34 @@ mod testes {
             assert_eq!(r["ok"], ok, "{senha}: {r}");
             if !ok {
                 assert_eq!(r["campo"], "senha");
+                // Parecer 40, B-2: a recusa do operador não traz o texto do gerente.
+                let erro = r["erro"].as_str().unwrap();
+                assert!(!erro.contains("gerente") && !erro.contains("Recomendamos"), "{r}");
             }
         }
-        // Já criada com a boa; as seguintes testam o gerente (DP-33: mínimo 8).
-        for curta_ger in ["abc", "1234", "1234567"] {
+        // Já criada com a boa; as seguintes testam o gerente (M-28: mínimo 4, com a recomendação de uma senha maior).
+        for curta_ger in ["a", "ab", "abc"] {
             let r = novo(&mut s, "Cida", curta_ger, Some(true));
-            assert_eq!(r["ok"], false, "gerente precisa de 8 ({curta_ger}): {r}");
-            assert!(r["erro"].as_str().unwrap().contains("backups"), "{r}");
-            assert!(r["erro"].as_str().unwrap().contains('8'), "{r}");
+            assert_eq!(r["ok"], false, "gerente precisa de 4 ({curta_ger}): {r}");
+            assert!(r["erro"].as_str().unwrap().contains("cópias de segurança"), "{r}");
+            assert!(r["erro"].as_str().unwrap().contains('4'), "{r}");
         }
-        let r = novo(&mut s, "Cida", "doze-caracteres-ok", Some(true));
-        assert_eq!(r["ok"], true, "{r}");
+        let r = novo(&mut s, "Cida", "mesa", Some(true));
+        assert_eq!(r["ok"], true, "4 caracteres bastam para o gerente (M-28): {r}");
         assert_eq!(r["dados"]["gerente"], true);
-        // Promover junto com uma senha curta demais (< 8) não vale; promover sem trocar a senha não é bloqueado.
+        // Promover junto com uma senha curta demais (< 4) não vale; promover sem trocar a senha não é bloqueado.
         let bia = usuarios::listar(&s.banco.conn, false).unwrap().into_iter().find(|u| u.nome == "Bia").unwrap();
         let r = chamar(
             &mut s,
             "usuario_salvar",
-            &json!({ "id": bia.id, "nome": "Bia", "ativo": true, "senha": "1234567", "senha2": "1234567", "gerente": true,
+            &json!({ "id": bia.id, "nome": "Bia", "ativo": true, "senha": "abc", "senha2": "abc", "gerente": true,
                      "senha_gerente": "balcao-azul-2026" })
             .to_string(),
         );
         assert_eq!(r["ok"], false, "{r}");
+        // Parecer 40, B-2: recusada pela regra do gerente (e não por outro motivo).
+        assert_eq!(r["campo"], "senha", "{r}");
+        assert!(r["erro"].as_str().unwrap().contains("Recomendamos uma senha maior"), "{r}");
         // 010 (T005 P5, G8): numa loja da Beta, promover sem a senha da pessoa é recusado: é a senha dela que tranca
         // a conta de gerente nova (antes, a promoção sem trocar a senha passava).
         let r = chamar(
@@ -5347,24 +6146,32 @@ mod testes {
         assert_eq!(r["ok"], true, "{r}");
     }
 
-    /// F17-A3 / DP-33: troca da própria senha: a regra é a do papel (8 para gerente, 4 para operador);
-    /// se recusar, a senha antiga continua valendo.
+    /// F17-A3 / M-28: troca da própria senha: a regra é a do papel (4 para gerente, com a recomendação de uma senha
+    /// maior; 4 para operador); se recusar, a senha antiga continua valendo.
     #[test]
     fn f17_a3_senha_trocar() {
         let mut s = conectado(); // Ana, gerente, senha "balcao-azul-2026"
         let trocar = |s: &mut Servico, nova: &str| {
             chamar(s, "senha_trocar", &json!({ "atual": "balcao-azul-2026", "nova": nova, "nova2": nova }).to_string())
         };
-        for curta in ["caf", "1234", "1234567"] {
+        for curta in ["c", "ca", "caf"] {
             let r = trocar(&mut s, curta);
             assert_eq!(r["ok"], false, "{curta}: {r}");
             assert_eq!(r["campo"], "nova");
-            assert!(r["erro"].as_str().unwrap().contains('8'), "{r}");
+            assert!(r["erro"].as_str().unwrap().contains("Recomendamos uma senha maior"), "{r}");
         }
         let id = s.sessao.as_ref().unwrap().usuario_id.clone();
         assert!(usuarios::conferir_senha(&s.banco.conn, &id, "balcao-azul-2026").is_ok(), "a antiga continua valendo");
         assert_eq!(trocar(&mut s, "x".repeat(129).as_str())["ok"], false, "129 caracteres");
-        assert_eq!(trocar(&mut s, "chuva de manhã na oficina")["ok"], true);
+        // Parecer 40, M-1: a senha de gerente de exatamente 4 caracteres vale na troca da própria senha (M-28).
+        assert_eq!(trocar(&mut s, "mesa")["ok"], true, "4 caracteres bastam para o gerente");
+        let r = chamar(
+            &mut s,
+            "senha_trocar",
+            &json!({ "atual": "mesa", "nova": "chuva de manhã na oficina", "nova2": "chuva de manhã na oficina" })
+                .to_string(),
+        );
+        assert_eq!(r["ok"], true, "a de 4 caracteres foi mesmo trocada: {r}");
         // Operador comum: 4 caracteres continuam válidos na troca.
         let bia = usuarios::criar(&s.banco.conn, &s.banco.dispositivo, "Bia", "balcao-bia-1", true).unwrap();
         assert_eq!(f17_entrar(&mut s, &bia.id, "balcao-bia-1")["ok"], true);
@@ -5376,17 +6183,23 @@ mod testes {
         assert_eq!(r["ok"], true, "{r}");
     }
 
-    /// F-15 (revisão de entrada da dev.2): o caso real da DP-33 — gerente de antes com
-    /// senha de 4 a 7 caracteres (válida na política antiga) entra normalmente e fica
-    /// marcado "senha curta", com o aviso firme (backups); com 8, não é marcado.
+    /// F-15 (revisão de entrada da dev.2), refeito pela M-28 (010, T013): o gerente com senha de 3 caracteres entra
+    /// normalmente e fica marcado "senha curta", com o aviso firme (backups); com 4 a 8, não é mais marcado.
     #[test]
-    fn f15_gerente_antigo_com_senha_de_4_a_7_entra_e_fica_marcado_curta() {
+    fn f15_gerente_antigo_com_senha_curta_entra_e_fica_marcado() {
         let mut s = conectado();
         for (nome, senha, curta) in
-            [("Dora", "1234", true), ("Edu", "12345", true), ("Fabi", "1234567", true), ("Gil", "12345678", false)]
+            [("Dora", F17_ANTIGA, true), ("Edu", "1234", false), ("Fabi", "1234567", false), ("Gil", "12345678", false)]
         {
-            let u = usuarios::criar(&s.banco.conn, &s.banco.dispositivo, nome, senha, true).unwrap();
-            usuarios::definir_gerente(&s.banco.conn, &u.id, true).unwrap();
+            // A de 3 caracteres só existe num banco de antes do piso de 4: o hash vai direto (`f17_legado`).
+            let id = if curta {
+                f17_legado(&s, nome, true)
+            } else {
+                let u = usuarios::criar(&s.banco.conn, &s.banco.dispositivo, nome, senha, true).unwrap();
+                usuarios::definir_gerente(&s.banco.conn, &u.id, true).unwrap();
+                u.id
+            };
+            let u = usuarios::buscar(&s.banco.conn, &id).unwrap();
             assert_eq!(f17_entrar(&mut s, &u.id, senha)["ok"], true, "{nome}: a senha antiga entra");
             let situacao = usuarios::situacao_senha(&s.banco.conn, &u.id).unwrap();
             let avisos = chamar(&mut s, "avisos_do_dia", "{}");
@@ -5397,7 +6210,7 @@ mod testes {
                 let a = aviso.expect("aviso da senha curta do gerente");
                 assert!(a["atraso"].as_str().unwrap().contains("backups"), "{nome}: {a}");
             } else {
-                assert_eq!(situacao, Some(None), "{nome}: 8 caracteres está dentro da política");
+                assert_eq!(situacao, Some(None), "{nome}: 4 ou mais caracteres está dentro da política (M-28)");
                 assert!(aviso.is_none(), "{nome}: sem aviso");
             }
         }

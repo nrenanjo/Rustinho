@@ -47,6 +47,7 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0033_nota_fiscal.sql"),
     include_str!("../migracoes/0034_raiz_no_circulo.sql"),
     include_str!("../migracoes/0035_beta_chave_da_loja.sql"),
+    include_str!("../migracoes/0036_beta_livres.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -761,6 +762,8 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (35, "table", "caixa_retirada"),
         (35, "table", "caixa_retirada_chave"),
         (35, "index", "caixa_retirada_chave_chave"),
+        // 0036 (010, fase A, T020): o item `livres` escolhido do registro plano.
+        (36, "table", "loja_livres"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -940,7 +943,8 @@ mod testes {
                 if caso == "sem dados" {
                     let b = r.unwrap_or_else(|e| panic!("estrutura {k} sem dados: devia migrar: {e}"));
                     let v: i64 = b.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
-                    assert_eq!(v as usize, PRIMEIRA_ESTRUTURA_DA_BETA, "estrutura {k} sem dados");
+                    // Migra até a mais nova (a 36 desde a fase A; T020).
+                    assert_eq!(v as usize, MIGRACOES.len(), "estrutura {k} sem dados");
                 } else {
                     match r {
                         Err(Erro::Validacao { campo: Some(c), mensagem }) => {
@@ -1232,7 +1236,8 @@ mod testes {
         // caixas do protocolo 4, etapa 2) e a 0027 (R0 e QT-1b: a operação já
         // feita e o aviso de fechamento inesperado). Números provisórios (MIG-1 (a)).
         // A 0.9.19 (etapa 3) acrescentou a 0032 (as regras de ST com a fonte) e a 0033 (a nota fiscal).
-        assert_eq!(MIGRACOES.len(), 35);
+        // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
+        assert_eq!(MIGRACOES.len(), 36);
     }
 
     /// Protocolo 4, etapa 2: a migração 25 → 26 só cria o registro de caixas
@@ -1338,7 +1343,8 @@ mod testes {
             let versao: i64 = b.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
             assert_eq!(versao as usize, MIGRACOES.len());
             assert_eq!(b.dispositivo, "caixa-dev32");
-            assert_eq!(crate::loja::id(&b.conn).unwrap(), "loja-dev32");
+            // T006b (P5): a `loja::id` é só a da linha-raiz; aqui a migração só preserva a `config` como estava.
+            assert_eq!(crate::config::ler(&b.conn, "loja_id").unwrap().as_deref(), Some("loja-dev32"));
             let cursor: i64 =
                 b.conn.query_row("SELECT cursor FROM sync_par WHERE dispositivo = 'd2'", [], |l| l.get(0)).unwrap();
             assert_eq!(cursor, 5);
@@ -1421,7 +1427,6 @@ mod testes {
         crate::config::gravar(&c, "sync_inicio", "2026-11-01T00:00:00Z").unwrap();
         let u = crate::usuarios::criar(&c, "caixa-v24", "Ana", "1234", true).unwrap();
         crate::usuarios::definir_gerente(&c, &u.id, true).unwrap();
-        crate::backup::gerente_conferido(&c, &u.id, "1234", None).unwrap();
         for (i, nome) in ["Óleo 5W30 sintético", "ÁGUA destilada", "pastilha FRAS-LE", "Correia 8PK 1515", "Ácido"]
             .iter()
             .enumerate()

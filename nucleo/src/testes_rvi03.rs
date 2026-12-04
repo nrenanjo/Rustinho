@@ -45,7 +45,6 @@ fn loja_v22(pasta: &Path) -> PathBuf {
     config::gravar(&c, "caixa_nome", "Caixa 1").unwrap();
     let u = usuarios::criar(&c, "disp-v22", "Ana", "1234", true).unwrap();
     usuarios::definir_gerente(&c, &u.id, true).unwrap();
-    backup::gerente_conferido(&c, &u.id, "1234", None).unwrap();
     for n in 1..=30 {
         c.execute(
             "INSERT INTO ordem_servico (id, numero, dispositivo, caixa_nome, situacao, cliente_nome, placa, criado_em, atualizado_em)

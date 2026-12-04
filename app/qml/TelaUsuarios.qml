@@ -49,6 +49,8 @@ FocusScope {
         ativo.checked = true
         senha.texto = ""
         senha2.texto = ""
+        virarGerente.checked = false
+        senhaGerente.texto = ""
         limparErros()
         nome.focar()
     }
@@ -62,6 +64,8 @@ FocusScope {
         ativo.checked = u.ativo
         senha.texto = ""
         senha2.texto = ""
+        virarGerente.checked = false
+        senhaGerente.texto = ""
         limparErros()
         nome.focar()
     }
@@ -71,6 +75,7 @@ FocusScope {
         senha.erro = ""
         senha2.erro = ""
         comissao.erro = ""
+        senhaGerente.erro = ""
     }
 
     function salvar() {
@@ -81,7 +86,10 @@ FocusScope {
             ativo: ativo.checked,
             senha: senha.texto,
             senha2: senha2.texto,
-            comissao: comissao.texto
+            comissao: comissao.texto,
+            // 010 (T009, P0): virar gerente (sem marcar, o papel não muda).
+            gerente: virarGerente.checked ? true : undefined,
+            senha_gerente: virarGerente.checked ? senhaGerente.texto : ""
         }, r => {
             if (r.ok) {
                 janela.avisar(editando ? "Usuário alterado." : "Usuário criado.", "ok")
@@ -93,7 +101,7 @@ FocusScope {
                 if (Tema.estreito)
                     mostrarFicha = false
             } else {
-                const campos = { nome: nome, senha: senha, senha2: senha2, comissao: comissao }
+                const campos = { nome: nome, senha: senha, senha2: senha2, comissao: comissao, senha_gerente: senhaGerente }
                 const alvo = campos[r.campo]
                 if (alvo) {
                     alvo.erro = r.erro
@@ -257,13 +265,21 @@ FocusScope {
             }
         }
 
-        Faixa {
+        // Revisão 31, M5: a ficha rola quando não cabe (com "Tornar gerente" marcado, o "Salvar" passava da borda).
+        ScrollView {
+            id: rolagemDaFicha
+            objectName: "rolagemDaFicha"
             visible: !tela.soSair && (!Tema.estreito || tela.mostrarFicha)
-            titulo: tela.editando ? "Alterar usuário" : "Novo usuário"
-            color: Tema.pergaminho
             Layout.preferredWidth: 400
+            Layout.fillHeight: true
             Layout.alignment: Qt.AlignTop
             Layout.topMargin: Tema.estreito ? 0 : 92
+            contentWidth: availableWidth
+            clip: true
+        Faixa {
+            width: rolagemDaFicha.availableWidth
+            titulo: tela.editando ? "Alterar usuário" : "Novo usuário"
+            color: Tema.pergaminho
             Campo {
                 id: nome
                 rotulo: "Nome"
@@ -287,8 +303,28 @@ FocusScope {
                 id: ativo
                 text: "Ativo (pode entrar no Rustinho)"
             }
+            // 010 (T009, P0; T005 P5, G8): tornar a pessoa gerente. Numa loja da Beta, isso cria a conta de gerente
+            // dela: a senha de gerente dela vai nos campos de senha abaixo, e um gerente confirma com a senha dele.
+            Marcar {
+                id: virarGerente
+                objectName: "virarGerente"
+                // Revisão 31, B-16 e B-17: só para o gerente na tela; ao desmarcar, a senha digitada sai.
+                // `janela` (ApplicationWindow.window) é nula enquanto a tela não está numa janela, ao ser criada ou
+                // ao sair (o TypeError do A12 do telas_seta_esc).
+                visible: !!(janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente)
+                         && !(tela.editando && tela.editando.gerente)
+                text: "Tornar gerente"
+                onCheckedChanged: if (!checked) senhaGerente.texto = ""
+            }
+            Nota {
+                visible: virarGerente.checked
+                text: "A pessoa cria aqui a senha de gerente dela. Para confirmar, você digita a sua senha de gerente "
+                      + "no último campo."
+                Layout.fillWidth: true
+            }
             Rotulo {
-                text: tela.editando ? "Trocar a senha (deixe em branco para manter)" : "Senha"
+                text: virarGerente.checked ? "Senha de gerente dela"
+                      : tela.editando ? "Trocar a senha (deixe em branco para manter)" : "Senha"
                 wrapMode: Text.WordWrap
                 elide: Text.ElideNone
                 Layout.fillWidth: true
@@ -297,8 +333,10 @@ FocusScope {
             Campo {
                 id: senha
                 senha: true
-                dica: tela.editando
-                      ? (tela.editando.gerente ? "Nova senha (pelo menos 8 caracteres)" : "Nova senha")
+                // M-28 (010, T013): o mínimo de gerente é 4, como o de operador.
+                dica: virarGerente.checked ? "Senha de gerente (pelo menos 4 caracteres)"
+                      : tela.editando
+                      ? (tela.editando.gerente ? "Nova senha (pelo menos 4 caracteres)" : "Nova senha")
                       : "Pelo menos 4 caracteres"
                 maximo: 256
                 Layout.fillWidth: true
@@ -308,6 +346,16 @@ FocusScope {
                 id: senha2
                 senha: true
                 dica: "Repita a senha"
+                maximo: 256
+                Layout.fillWidth: true
+                onConfirmado: virarGerente.checked ? senhaGerente.focar() : tela.salvar()
+            }
+            Campo {
+                id: senhaGerente
+                objectName: "senhaDoGerenteQuePromove"
+                visible: virarGerente.checked
+                senha: true
+                rotulo: "Senha de um gerente (para confirmar)"
                 maximo: 256
                 Layout.fillWidth: true
                 onConfirmado: tela.salvar()
@@ -331,6 +379,7 @@ FocusScope {
                     onClicked: tela.salvar()
                 }
             }
+        }
         }
     }
 

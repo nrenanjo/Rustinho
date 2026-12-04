@@ -247,7 +247,9 @@ FocusScope {
         })
     }
 
+    onCompraIdChanged: { if (conferencia) conferencia.cancelarAperto() }
     function abrirConferencia() {
+        conferencia.cancelarAperto()
         conferencia.situacao = "autorizada"
         protocoloConferido.texto = ""
         protocoloConferido.erro = ""
@@ -260,38 +262,45 @@ FocusScope {
     }
 
     function registrarConferencia() {
-        const r = Api.chamar("compra_conferir_autorizacao", {
+        const dados = {
             id: compra.id, situacao: conferencia.situacao, protocolo: protocoloConferido.texto,
             conferidoEm: quandoConferido.texto, senha: senhaConferencia.texto
-        })
-        if (r.ok) {
-            compra = r.dados
-            conferencia.close()
-            janela.avisar(conferencia.situacao === "autorizada" ? "Conferência registrada. A compra já pode ser lançada."
-                                                                : "Conferência registrada: esta nota não pode ser lançada.", "ok")
-            return
         }
-        if (r.campo === "protocolo") {
-            protocoloConferido.erro = r.erro
-            protocoloConferido.focar()
-        } else if (r.campo === "conferidoEm") {
-            quandoConferido.erro = r.erro
-            quandoConferido.focar()
-        } else if (r.campo === "senha") {
-            senhaConferencia.erro = r.erro
-            senhaConferencia.focar()
-            senhaConferencia.entrada.selectAll()
-        } else if (janela.ehReferenciaInconsistente(r)) {
-            // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
-            // M-7 da revisão: a senha do gerente não fica guardada na janelinha durante a guia (na volta, pede de
-            // novo).
-            senhaConferencia.texto = ""
-            // S-1 da 2ª re-revisão: a janelinha da conferência não tem onde mostrar o erro; o motivo vai na oferta.
-            if (!janela.oferecerReferencia(r, conferencia, undefined, true))
+        senhaConferencia.texto = ""
+        Api.chamarAperto(conferencia, "compra_conferir_autorizacao", dados, r => {
+            if (r.ok) {
+                compra = r.dados
+                conferencia.close()
+                janela.avisar(conferencia.situacao === "autorizada" ? "Conferência registrada. A compra já pode ser lançada."
+                                                                    : "Conferência registrada: esta nota não pode ser lançada.", "ok")
+                return
+            }
+            // Parecer 71, B-4: erro no protocolo ou na data não obriga a digitar a senha de novo (como antes do aperto
+            // em segundo plano); nos demais casos a senha sai do campo.
+            if (r.campo === "protocolo") {
+                senhaConferencia.texto = dados.senha
+                protocoloConferido.erro = r.erro
+                protocoloConferido.focar()
+            } else if (r.campo === "conferidoEm") {
+                senhaConferencia.texto = dados.senha
+                quandoConferido.erro = r.erro
+                quandoConferido.focar()
+            } else if (r.campo === "senha") {
+                senhaConferencia.erro = r.erro
+                senhaConferencia.focar()
+                senhaConferencia.entrada.selectAll()
+            } else if (janela.ehReferenciaInconsistente(r)) {
+                // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
+                // M-7 da revisão: a senha do gerente não fica guardada na janelinha durante a guia (na volta, pede de
+                // novo).
+                senhaConferencia.texto = ""
+                // S-1 da 2ª re-revisão: a janelinha da conferência não tem onde mostrar o erro; o motivo vai na oferta.
+                if (!janela.oferecerReferencia(r, conferencia, undefined, true))
+                    janela.avisar(r.erro, "erro")
+            } else {
                 janela.avisar(r.erro, "erro")
-        } else {
-            janela.avisar(r.erro, "erro")
-        }
+            }
+        })
     }
 
     function estornar() {
@@ -804,6 +813,9 @@ FocusScope {
         id: conferencia
         property string situacao: "autorizada"
         readonly property bool bloqueia: situacao !== "autorizada"
+        // Parecer 73, N-6: a senha devolvida ao campo depois de um erro de protocolo ou de data não fica guardada
+        // na janelinha fechada.
+        onClosed: senhaConferencia.texto = ""
         width: Math.min(520, Tema.largura - 24)
         contentItem: ColumnLayout {
             spacing: 14

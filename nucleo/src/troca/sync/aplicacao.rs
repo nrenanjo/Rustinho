@@ -28,7 +28,9 @@ pub(super) fn config_descartada_na_beta(chave: &str) -> bool {
 /// A chave da `config` (a da tabela, sem o JSON) que, numa loja da Beta, é descartada na chegada: veja
 /// [`config_descartada_na_beta`].
 pub(super) fn chave_descartada_na_beta(c: &str) -> bool {
-    c == "loja_id" || c == "backup_publica" || c.starts_with(PREFIXO_RETIRADO)
+    // 010 (T020, P4; M-1): as ações livres do gerente são um item assinado do registro; a configuração que chega de um
+    // caixa é descartada.
+    c == "loja_id" || c == "backup_publica" || c == "gerente_livres" || c.starts_with(PREFIXO_RETIRADO)
 }
 
 /// 010 (T006a, P8): a coluna que, numa loja da Beta, não é gravada quando chega (fica a daqui).
@@ -371,10 +373,18 @@ pub(super) fn aplicar_dentro(
         // D-16: da tabela de configurações só chegam as da loja (as mesmas
         // que os gatilhos mandam); as deste computador nunca vêm da rede.
         // Descarte de propósito: não vira pendência.
+        // 010 (T008, P5): na reaplicação, a pendência do que é descartado sai da fila (resolvida): senão ficaria
+        // pendente para sempre (achado pelo teste `t008_reaplicar_o_que_a_beta_descarta`).
         if a.tabela == "config" && !config_da_loja(&a.chave) {
+            if modo == Modo::Reaplicar {
+                marcar_resolvida(&tx, &a.id)?;
+            }
             continue;
         }
         if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
+            if modo == Modo::Reaplicar {
+                marcar_resolvida(&tx, &a.id)?;
+            }
             continue;
         }
         // Já vista (reenvio, a própria alteração voltando, backup restaurado

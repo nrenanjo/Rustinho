@@ -86,7 +86,7 @@ pub(super) fn montar_lote(conn: &Connection, desde: i64) -> Resultado<Option<(Va
     let proprias: Vec<&crate::sync::Alteracao> = lista.iter().filter(|a| a.dispositivo == este).collect();
     let lote = json!({
         "tipo": MAGICA_LOTE,
-        // 010 (T005 P6, F5): o `loja_id` vem da linha-raiz (sem ela, da `config`, até a T006b).
+        // 010 (T005 P6, F5): o `loja_id` vem da linha-raiz.
         "loja": crate::loja::id(conn)?,
         "dispositivo": este,
         "de": desde + 1,
@@ -227,13 +227,11 @@ pub(super) fn enviar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<us
 pub(crate) const DIAS_DOS_LOTES: i64 = 7;
 
 /// E7-5: apaga do Drive os lotes deste computador com mais de 7 dias E cobertos pela cópia do dia conferida (o `ate` do
-/// lote até o `seq` lido na foto dela: o que eles têm já está nela). Sem cópia do dia conferida, nenhum sai; sem a chave confirmada por um gerente neste caixa,
-/// nenhum sai (T097). A hora do lote é a que o Drive guarda (`lsf --format pt`, hora local), passada para UTC.
+/// lote até o `seq` lido na foto dela: o que eles têm já está nela). Sem cópia do dia conferida, nenhum sai. (T006b,
+/// P6; BUG-20261129-CHVB: a trava da chave confirmada, T097, saiu: a chave das cópias é a da linha-raiz assinada.) A
+/// hora do lote é a que o Drive guarda (`lsf --format pt`, hora local), passada para UTC.
 pub(super) fn limpar_lotes(conn: &Connection) -> Resultado<usize> {
     let Some(remota) = pasta_no_drive(conn)? else { return Ok(0) };
-    if !chave_confirmada(conn)? {
-        return Ok(0);
-    }
     // M1: coberto pela cópia do dia conferida = o `ate` do lote dentro do que a foto tem (pelo `seq`).
     let Some(copia) = seq_da_copia_conferida(conn)? else { return Ok(0) };
     let saida = match rclone(
@@ -420,17 +418,24 @@ mod testes {
     use super::*;
     use crate::dados::banco::Banco;
 
+    /// Uma loja da Beta (a gerente Ana, senha "1111") com o Drive ligado. (T006b, P6: antes, a `config.loja_id` e o
+    /// cadeado de antes da chave do backup.)
     fn loja_de_teste(nome: &str) -> (Banco, PathBuf, PathBuf) {
+        let (b, caminho, nuvem) = banco_de_teste(nome);
+        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
+        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
+        (b, caminho, nuvem)
+    }
+
+    /// O banco com o Drive ligado, ainda sem loja (sem a linha-raiz).
+    fn banco_de_teste(nome: &str) -> (Banco, PathBuf, PathBuf) {
         let pasta = super::super::testes::pasta_teste(nome);
         let nuvem = pasta.join("drive");
         std::fs::create_dir_all(&nuvem).unwrap();
         let caminho = pasta.join("rustinho.db");
         let b = Banco::abrir(&caminho).unwrap();
-        config::gravar(&b.conn, "loja_id", "0193cccc-cccc-7ccc-cccc-cccccccccccc").unwrap();
         config::gravar(&b.conn, "backup_nuvem", "1").unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
         (b, caminho, nuvem)
     }
 
@@ -838,7 +843,7 @@ mod testes {
         let _ambiente_9 = super::super::testes::ambiente("RUSTINHO_REMOTO", nuvem.display().to_string());
         assert_eq!(volta(&b1.conn, &c1).unwrap(), 1);
         std::env::remove_var("RUSTINHO_REMOTO");
-        let no_drive = nuvem.join("0193cccc-cccc-7ccc-cccc-cccccccccccc").join(&b1.dispositivo).join("lotes");
+        let no_drive = nuvem.join(crate::loja::id(&b1.conn).unwrap()).join(&b1.dispositivo).join("lotes");
         assert_eq!(std::fs::read_dir(&no_drive).unwrap().count(), 1, "só o lote do primeiro na pasta dele");
         assert_eq!(std::fs::read_dir(&do_segundo).unwrap().count(), 1, "o lote do segundo continua esperando por ele");
         let _ = std::fs::remove_dir_all(c1.parent().unwrap());
@@ -863,8 +868,10 @@ mod testes {
     #[test]
     fn e7_2_b1_sem_identidade_da_loja_nao_gera_lotes() {
         let _trava = super::super::testes::um_por_vez();
-        let (b, caminho, _nuvem) = loja_de_teste("cofre-sem-loja");
-        b.conn.execute("DELETE FROM config WHERE chave = 'loja_id'", []).unwrap();
+        // T006b (P5): sem a linha-raiz, não há a identidade da loja.
+        let (b, caminho, _nuvem) = banco_de_teste("cofre-sem-loja");
+        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
+        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
         partida(&b.conn).unwrap();
         crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", false).unwrap();
         assert_eq!(volta(&b.conn, &caminho).unwrap(), 0);
@@ -981,7 +988,7 @@ mod testes {
         assert_eq!(Some(ate), ler_seq(&b.conn, GERADO_ATE).unwrap(), "conferido até o gerado");
         let pasta = pasta_local_dos_lotes(&b.conn, &caminho).unwrap();
         assert_eq!(std::fs::read_dir(&pasta).unwrap().count(), 0, "conferido, sai da pasta local");
-        let no_drive = nuvem.join("0193cccc-cccc-7ccc-cccc-cccccccccccc").join(&b.dispositivo).join("lotes");
+        let no_drive = nuvem.join(crate::loja::id(&b.conn).unwrap()).join(&b.dispositivo).join("lotes");
         assert_eq!(std::fs::read_dir(&no_drive).unwrap().count(), 1, "no Drive, na pasta dos lotes deste caixa");
         // Um envio que chega cortado não conta: o cofre não anda e o lote fica na pasta local.
         crate::usuarios::criar(&b.conn, &b.dispositivo, "Caio", "3333", false).unwrap();
@@ -1151,13 +1158,8 @@ mod testes {
         // A cópia conferida tem só até o 5: o lote 1-10 tem coisa que ela não tem, e fica.
         copia_ate(5);
         assert_eq!(limpar_lotes(&b.conn).unwrap(), 0);
-        // M3 (T097): sem a chave confirmada por um gerente neste caixa, nenhum lote sai.
-        let publica = config::ler(&b.conn, "backup_publica").unwrap().unwrap();
-        let outra: [u8; 32] = aleatorio().unwrap();
-        config::gravar(&b.conn, "backup_publica", &hex(&publica_de(&outra))).unwrap();
+        // (T006b, P6; BUG-20261129-CHVB: a trava da chave confirmada, T097, saiu: a chave é a da linha-raiz.)
         copia_ate(30);
-        assert_eq!(limpar_lotes(&b.conn).unwrap(), 0, "chave não confirmada: nada sai");
-        config::gravar(&b.conn, "backup_publica", &publica).unwrap();
         // A cópia tem até o 30: o de 10 dias está nela e sai; o de 2 dias fica (7 dias).
         assert_eq!(limpar_lotes(&b.conn).unwrap(), 1);
         let ficaram: Vec<String> =

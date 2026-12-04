@@ -68,6 +68,8 @@ mod referencias;
 mod registro;
 mod servidor;
 mod versoes;
+mod viagem;
+pub use viagem::{desconhecidos as p4_desconhecidos, CHAVE_DESCONHECIDOS as CHAVE_P4_DESCONHECIDOS};
 
 pub use ajustes::*;
 pub use aplicacao::*;
@@ -79,13 +81,11 @@ pub use conflitos::*;
 use fio::*;
 pub use motor::*;
 pub use p4::{
-    aprovar_este_caixa_com_convite, aprovar_este_computador, convites_ativos, dependentes_da_retirada,
-    erro_da_identidade, gerar_convite, gerar_convite_beta, gerar_identidade_nova, identidade_para_a_tela,
-    juntar_com_convite, precisa_de_aprovacao, readmitir_caixa_por_chave, registro_de_caixas_cheio,
-    retirar_aprovados_por_beta, retirar_caixa_beta, retirar_caixa_por_chave, retirar_identidade_do_caixa,
-    situacao as situacao_p4, tem_raiz_fixada, troca_ativa, ChaveDoCaixa, ConviteNaTela, EntradaPeloConvite,
-    IdentidadeNaTela, SituacaoP4, TEXTO_CAIXA_SEM_APROVACAO, TEXTO_CONVITE_DE_OUTRA_LOJA, TEXTO_CONVITE_SEM_TROCA,
-    TEXTO_IDENTIDADE_NOVA_NA_RAIZ, TEXTO_JA_APROVADO, TEXTO_RETIRADA_SEM_IDENTIDADE, TEXTO_RETIRADO_PELA_CHAVE,
+    aprovar_este_caixa_com_convite, aprovar_este_computador, convites_ativos, erro_da_identidade, gerar_convite,
+    gerar_identidade_nova, gerentes_que_aprovaram, identidade_para_a_tela, juntar_com_convite, precisa_de_aprovacao,
+    retirar_aprovados_por_beta, retirar_caixa_beta, situacao as situacao_p4, tem_raiz_fixada, troca_ativa,
+    ChaveDoCaixa, ConviteNaTela, EntradaPeloConvite, IdentidadeNaTela, SituacaoP4, TEXTO_CAIXA_SEM_APROVACAO,
+    TEXTO_CONVITE_DE_OUTRA_LOJA, TEXTO_CONVITE_SEM_TROCA, TEXTO_JA_APROVADO, TEXTO_RETIRADA_SEM_IDENTIDADE,
     TEXTO_SEM_IDENTIDADE_DA_LOJA,
 };
 pub use referencias::*;

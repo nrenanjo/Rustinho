@@ -190,6 +190,7 @@ pub struct Ajustes {
     pub publica: Option<[u8; 32]>,
 }
 
+#[cfg(test)]
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -205,46 +206,19 @@ fn de_hex(t: &str) -> Option<Vec<u8>> {
 /// secreta da chave trancada (32 + 16 de conferência).
 const ACESSO: usize = 76;
 
-/// T092 (AUD-D-03): a parte pública que a senha de um gerente abriu NESTE caixa (chave local, não viaja). A
-/// `backup_publica` viaja pela rede; enquanto a de agora não for a confirmada, os backups antigos não são apagados.
-const PUBLICA_CONFIRMADA: &str = "backup_publica_confirmada";
-
-fn confirmar_publica(conn: &Connection, publica: &[u8; 32]) -> Resultado<()> {
-    // T098 (N7): só grava se mudou (entrar de novo não grava nada).
-    if config::ler(conn, PUBLICA_CONFIRMADA)?.as_deref() != Some(hex(publica).as_str()) {
-        config::gravar(conn, PUBLICA_CONFIRMADA, &hex(publica))?;
-    }
-    Ok(())
-}
-
-/// A chave de agora é a confirmada por um gerente neste caixa? Sem chave (antes do primeiro gerente), sim: não
-/// há o que confirmar (T092, T097, T099).
-pub fn chave_confirmada(conn: &Connection) -> Resultado<bool> {
-    Ok(match publica_da_loja(conn)? {
-        Some(p) => config::ler(conn, PUBLICA_CONFIRMADA)?.as_deref() == Some(hex(&p).as_str()),
-        None => true,
-    })
-}
-
-/// Parte pública da chave da loja (vai para os outros caixas).
+/// A parte pública da chave das cópias: a da linha-raiz assinada (010, T005 P6). Sem a linha-raiz (ainda não é de
+/// loja nenhuma), ou com ela ilegível (M2 e B-8 das revisões: a ilegível não derruba quem só quer os ajustes), nenhuma.
+/// (T006b, P6: a chave de antes, a `config.backup_publica`, que um caixa conseguia gravar pela troca, saiu.)
 pub fn publica_da_loja(conn: &Connection) -> Resultado<Option<[u8; 32]>> {
-    // 010 (T005 P6): numa loja da Beta, a pública das cópias é a da linha-raiz assinada (M2 da revisão intermediária:
-    // a ilegível não derruba quem só quer os ajustes).
-    // B-8 da revisão curta: com a linha-raiz ilegível, nenhuma pública (e não a `backup_publica` da `config`, que um
-    // caixa roubado consegue gravar pela troca).
-    match crate::troca::protocolo4::guardado::raiz(conn) {
-        Ok(Some(r)) => return Ok(Some(r.publica_copias)),
-        Err(_) => return Ok(None),
-        Ok(None) => {}
-    }
-    Ok(config::ler(conn, "backup_publica")?.and_then(|t| de_hex(&t)).and_then(|v| v.try_into().ok()))
+    Ok(crate::troca::protocolo4::guardado::raiz(conn).ok().flatten().map(|r| r.publica_copias))
 }
 
 fn publica_de(segredo: &[u8; 32]) -> [u8; 32] {
     x25519_dalek::PublicKey::from(&x25519_dalek::StaticSecret::from(*segredo)).to_bytes()
 }
 
-/// Tranca a parte secreta com a senha (Argon2 + ChaCha20-Poly1305).
+/// Só nos testes de formato antigo (tipos 1–3): tranca a parte secreta com a senha (Argon2 + ChaCha20-Poly1305).
+#[cfg(test)]
 fn trancar(segredo: &[u8; 32], senha: &str) -> Resultado<Vec<u8>> {
     let sal: [u8; 16] = aleatorio()?;
     let nonce: [u8; 12] = aleatorio()?;
@@ -273,139 +247,6 @@ fn acessos_da_loja(conn: &Connection) -> Resultado<Vec<Vec<u8>>> {
     )?;
     let lista: Vec<String> = c.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
     Ok(lista.iter().filter_map(|t| de_hex(t)).filter(|v| v.len() == ACESSO).collect())
-}
-
-fn gravar_acesso(conn: &Connection, usuario_id: &str, acesso: Option<&[u8]>) -> Resultado<()> {
-    conn.execute(
-        "UPDATE usuario SET backup_acesso = ?2, atualizado_em = ?3 WHERE id = ?1",
-        params![usuario_id, acesso.map(hex), tempo::agora()],
-    )?;
-    Ok(())
-}
-
-/// A senha de um gerente acabou de ser conferida (entrar, aperto, primeiro
-/// usuário). Abre a parte secreta com ela (ou cria a chave da loja, se ainda
-/// não tem; ou tranca para ele a que já está na memória). Devolve a parte
-/// secreta para ficar na memória do programa enquanto ele estiver aberto.
-/// T098 (N7): a chave, o cadeado e a confirmação vão juntos (tudo ou nada),
-/// dentro ou fora de uma transação de quem chama.
-pub fn gerente_conferido(
-    conn: &Connection,
-    usuario_id: &str,
-    senha: &str,
-    memoria: Option<[u8; 32]>,
-) -> Resultado<Option<[u8; 32]>> {
-    // 010 (T005 P6; §7, F6): numa loja da Beta, a chave das cópias vem da linha-raiz e o cadeado do gerente está na
-    // conta dele: a chave antiga (`backup_publica`, `backup_acesso`) não nasce nem é lida.
-    if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
-        return Ok(None);
-    }
-    // T103 (N10 da 4ª conferência): fora de uma transação de quem chama (o `entrar`, o aperto da senha), a vez
-    // de gravar é pega logo no começo (IMMEDIATE, como as outras transações, D-05): uma transação adiada falhava na
-    // hora (SQLITE_BUSY_SNAPSHOT) se a troca de dados gravasse entre a leitura e a gravação. Dentro de uma
-    // transação, ou no modo seguro (só leitura), um SAVEPOINT.
-    let somente_leitura = conn.query_row("PRAGMA query_only", [], |l| l.get::<_, i64>(0)).unwrap_or(0) == 1;
-    let propria = conn.is_autocommit() && !somente_leitura;
-    conn.execute_batch(if propria { "BEGIN IMMEDIATE" } else { "SAVEPOINT chave_dos_backups" })?;
-    let r = gerente_conferido_dentro(conn, usuario_id, senha, memoria);
-    match (r.is_ok(), propria) {
-        (true, true) => conn.execute_batch("COMMIT")?,
-        (true, false) => conn.execute_batch("RELEASE chave_dos_backups")?,
-        (false, true) => {
-            let _ = conn.execute_batch("ROLLBACK");
-        }
-        (false, false) => {
-            let _ = conn.execute_batch("ROLLBACK TO chave_dos_backups; RELEASE chave_dos_backups");
-        }
-    }
-    r
-}
-
-fn gerente_conferido_dentro(
-    conn: &Connection,
-    usuario_id: &str,
-    senha: &str,
-    memoria: Option<[u8; 32]>,
-) -> Resultado<Option<[u8; 32]>> {
-    let publica = publica_da_loja(conn)?;
-    #[cfg(test)]
-    gancho_de_teste::depois_de_ler();
-    let atual: Option<String> = conn
-        .query_row("SELECT backup_acesso FROM usuario WHERE id = ?1", [usuario_id], |l| l.get(0))
-        .optional()?
-        .flatten();
-    if let (Some(p), Some(a)) = (publica, atual.as_deref().and_then(de_hex)) {
-        if let Some(s) = destrancar(&a, senha).filter(|s| publica_de(s) == p) {
-            confirmar_publica(conn, &p)?;
-            return Ok(Some(s));
-        }
-    }
-    let segredo = match (publica, memoria) {
-        (None, _) => {
-            let s: [u8; 32] = aleatorio()?;
-            config::gravar(conn, "backup_publica", &hex(&publica_de(&s)))?;
-            s
-        }
-        (Some(p), Some(m)) if publica_de(&m) == p => m,
-        // T073 (OPUS-A-3): nenhum gerente tem cadeado, e a chave não está na memória: ninguém consegue mais
-        // abrir os backups trancados com ela. Este gerente ganha uma chave nova (os backups antigos continuam
-        // abrindo com os cadeados que levam dentro: as senhas de quando foram feitos).
-        _ if acessos_da_loja(conn)?.is_empty() => return chave_nova(conn, usuario_id, senha).map(Some),
-        // Sem como abrir agora: fica para quando outro gerente entrar.
-        _ => return Ok(memoria),
-    };
-    gravar_acesso(conn, usuario_id, Some(&trancar(&segredo, senha)?))?;
-    // T098 (N7): a confirmação depois do cadeado.
-    confirmar_publica(conn, &publica_de(&segredo))?;
-    Ok(Some(segredo))
-}
-
-/// T073: a chave dos backups é trocada por uma nova, trancada com a senha deste gerente.
-fn chave_nova(conn: &Connection, usuario_id: &str, senha: &str) -> Resultado<[u8; 32]> {
-    let s: [u8; 32] = aleatorio()?;
-    config::gravar(conn, "backup_publica", &hex(&publica_de(&s)))?;
-    gravar_acesso(conn, usuario_id, Some(&trancar(&s, senha)?))?;
-    confirmar_publica(conn, &publica_de(&s))?;
-    crate::registro::anotar("chave dos backups trocada por uma nova: nenhum gerente tinha cadeado da anterior");
-    Ok(s)
-}
-
-/// A senha de um usuário mudou. Se ele é gerente, o cadeado passa para a
-/// senha nova (a antiga deixa de abrir os backups novos).
-pub fn senha_trocada(conn: &Connection, usuario_id: &str, nova: &str, memoria: Option<[u8; 32]>) -> Resultado<()> {
-    // 010 (T005 P6): na Beta, a troca de senha refaz o cadeado da conta (`protocolo4::acao::trocar_senha`).
-    if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
-        return Ok(());
-    }
-    let gerente: bool = conn
-        .query_row("SELECT gerente FROM usuario WHERE id = ?1", [usuario_id], |l| l.get(0))
-        .optional()?
-        .unwrap_or(false);
-    if !gerente {
-        return Ok(());
-    }
-    match (publica_da_loja(conn)?, memoria) {
-        (Some(p), Some(m)) if publica_de(&m) == p => gravar_acesso(conn, usuario_id, Some(&trancar(&m, nova)?)),
-        (publica, _) => {
-            gravar_acesso(conn, usuario_id, None)?;
-            // T073 (OPUS-A-3): era o último cadeado; sem ele, ninguém abriria os backups novos. A senha nova
-            // tranca uma chave nova.
-            if publica.is_some() && acessos_da_loja(conn)?.is_empty() {
-                chave_nova(conn, usuario_id, nova)?;
-            }
-            Ok(())
-        }
-    }
-}
-
-/// Quem deixa de ser gerente (ou é desativado) não abre mais os backups novos.
-pub fn deixou_de_ser_gerente(conn: &Connection, usuario_id: &str) -> Resultado<()> {
-    // 010 (T005 P6): na Beta, quem deixa de ser gerente sai do cabeçalho das cópias novas (só as contas dos gerentes
-    // ativos entram nele).
-    if crate::troca::protocolo4::guardado::raiz(conn)?.is_some() {
-        return Ok(());
-    }
-    gravar_acesso(conn, usuario_id, None)
 }
 
 /// Até a 0.9.11 a loja guardava a senha do backup (até a 0.9.1) ou a chave
@@ -827,6 +668,10 @@ pub const TEXTO_COPIA_DE_OUTRA_LOJA: &str =
 /// 010 (T005 P6, F4): o banco de dentro da cópia não é da loja do cabeçalho.
 pub const TEXTO_COPIA_ESTRAGADA: &str =
     "Esta cópia está estragada (o banco de dentro não é da loja dela). Ela não foi restaurada; nada foi mudado.";
+/// 010 (T009, P4; B-2 da revisão 16): o registro da loja dentro da cópia não se lê.
+pub const TEXTO_COPIA_COM_O_REGISTRO_ILEGIVEL: &str = "Esta cópia foi feita quando o registro da loja já estava com \
+     defeito, e não serve para restaurar. Ela não foi restaurada; nada foi mudado. Use uma cópia mais antiga ou fale \
+     com o suporte do Rustinho.";
 
 /// 010 (T005 P6, G4): as contas de agora dos gerentes deste computador (vazias sem a chave da Beta).
 fn contas_daqui(conn: &Connection) -> Resultado<Vec<tipo4::ContaNoCabecalho>> {
@@ -1385,16 +1230,9 @@ fn fazer_com_reserva(
         )));
     }
 
-    // 5. Apagar as antigas. T092 (AUD-D-03): só com a chave de agora confirmada por um gerente neste caixa; senão
-    // os backups novos podem não abrir com ninguém, e os antigos ficam.
-    // 010 (T005 P6, F6, H2): numa loja da Beta, a chave das cópias vem da linha-raiz assinada (não há o que
-    // confirmar), e a retenção só apaga cópias tipo 4: as de antes da Beta (tipos 0 a 3) nunca são apagadas por ela.
-    if cabecalho.is_none() && !chave_confirmada(conn)? {
-        crate::registro::anotar(
-            "backup feito; a chave dos backups ainda não foi confirmada por um gerente neste caixa: os antigos ficam",
-        );
-        return Ok(Feito { arquivo: destino.display().to_string(), tamanho });
-    }
+    // 5. Apagar as antigas. 010 (T005 P6, F6, H2): a chave das cópias vem da linha-raiz assinada (não há o que
+    // confirmar; T006b, P6: a confirmação de antes, T092, saiu), e a retenção só apaga cópias tipo 4: as de antes da
+    // Beta (tipos 0 a 3) nunca são apagadas por ela.
     let hoje: String = conn.query_row("SELECT strftime('%Y%m%d', 'now', 'localtime')", [], |l| l.get(0))?;
     let nomes: Vec<String> = nomes_na_pasta(&a.pasta)
         .into_iter()
@@ -1776,7 +1614,7 @@ fn base_nuvem() -> String {
 /// Sem a identidade da loja (um caixa de loja de antes da 0.9.15 que ainda não a recebeu pela troca, `loja::garantir_ao_
 /// abrir`), devolve `None`, e o envio continua como antes (a raiz, com o nome de antes): o backup nunca para por isso.
 fn pasta_do_caixa(conn: &Connection) -> Resultado<Option<String>> {
-    // B1 da revisão intermediária (F5): o `loja_id` da linha-raiz (sem ela, da `config`, até a T006b).
+    // B1 da revisão intermediária (F5): o `loja_id` da linha-raiz.
     let loja = crate::loja::id(conn)?;
     let disp = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
     if loja.trim().is_empty() || disp.trim().is_empty() {
@@ -2106,11 +1944,10 @@ fn enviar_pendentes(conn: &Connection, caminho_db: &Path) -> Resultado<()> {
         if !nomes.contains(&nome) {
             nomes.push(nome.clone());
         }
-        // T097 (N2 da 3ª conferência): o Drive com a mesma trava da pasta (T092): sem a chave confirmada por um
-        // gerente neste caixa, nenhuma cópia antiga sai (podem ser as únicas que abrem).
-        let confirmada = chave_confirmada(conn)?;
+        // T097 (N2 da 3ª conferência) e T006b (P6; BUG-20261129-CHVB): a chave das cópias é a da linha-raiz assinada,
+        // e a retenção do Drive vale sem a confirmação de antes (que nunca acontecia na Beta).
         let dias_no_drive = a.dias.max(DIAS_NO_DRIVE);
-        let apagar = if confirmada { apagar_no_drive(&nomes, &minhas, &hoje, dias_no_drive) } else { Vec::new() };
+        let apagar = apagar_no_drive(&nomes, &minhas, &hoje, dias_no_drive);
         for velho in apagar {
             // Se não deu para apagar agora, continua na lista: tenta de novo
             // no próximo envio.
@@ -2124,7 +1961,7 @@ fn enviar_pendentes(conn: &Connection, caminho_db: &Path) -> Resultado<()> {
         // E7-1: as cópias de antes, na raiz, mandadas por este computador, seguem a mesma retenção até sumirem. Um erro
         // aqui não desfaz o envio de hoje (já conferido): fica para o próximo.
         let antigas = enviadas_ao_drive(conn)?;
-        if destino.is_some() && confirmada && !antigas.is_empty() {
+        if destino.is_some() && !antigas.is_empty() {
             if let Ok(la_raiz) = nomes_na_nuvem(&base_nuvem()) {
                 let raiz: Vec<String> = la_raiz.into_iter().map(|x| x.0).collect();
                 let mut ficam = antigas.clone();
@@ -2159,7 +1996,7 @@ pub fn listar_nuvem(conn: &Connection) -> Resultado<Vec<Copia>> {
     }
     let mut achadas: Vec<(String, i64, String)> =
         nomes_na_nuvem(&base_nuvem())?.into_iter().map(|(n, t)| (n.clone(), t, String::new())).collect();
-    // B1 da revisão intermediária (F5): o `loja_id` da linha-raiz (sem ela, da `config`, até a T006b).
+    // B1 da revisão intermediária (F5): o `loja_id` da linha-raiz.
     let loja = crate::loja::id(conn)?;
     let este = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
     if !loja.is_empty() {
@@ -2336,10 +2173,16 @@ pub fn restaurar_por(
     // F4: o banco de dentro tem de ser da loja do cabeçalho (a mesma linha-raiz), antes do `restore`.
     if let Some(c) = &cabecalho {
         let dentro = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let raiz_de_dentro = crate::troca::protocolo4::guardado::raiz(&dentro).ok().flatten();
+        let raiz_de_dentro = crate::troca::protocolo4::guardado::raiz(&dentro);
         drop(dentro);
-        if raiz_de_dentro.as_ref() != Some(&c.raiz) {
-            return Err(Erro::validacao(TEXTO_COPIA_ESTRAGADA));
+        match raiz_de_dentro {
+            // 010 (T009, P4; B-2 da revisão 16): a linha-raiz de dentro não se lê (a cópia foi feita com o registro da
+            // loja já com defeito): o texto diz isso, em vez de "estragada".
+            // Revisão 31, B-21: só o erro da linha-raiz que não confere; outro erro (do banco) segue como é.
+            Err(Erro::Interno(_)) => return Err(Erro::validacao(TEXTO_COPIA_COM_O_REGISTRO_ILEGIVEL)),
+            Err(e) => return Err(e),
+            Ok(r) if r.as_ref() != Some(&c.raiz) => return Err(Erro::validacao(TEXTO_COPIA_ESTRAGADA)),
+            Ok(_) => {}
         }
         // B4 da revisão intermediária (G5 na leitura): cada conta do cabeçalho é uma conta do banco de dentro, com a
         // mesma chave própria.
@@ -2484,23 +2327,6 @@ fn marcar_banco_que_entra(db: &Path, troca: &str) -> Resultado<()> {
 /// Só nos testes: a restauração "cai" na etapa pedida (sai na hora, sem
 /// arrumar nada, como numa falta de luz) ou falha ao terminar; e se a troca
 /// de dados estava parada na hora de trocar o banco.
-/// Só nos testes (T103): o que roda logo depois da primeira leitura de `gerente_conferido` (outra conexão
-/// gravando no meio, como a troca de dados).
-#[cfg(test)]
-pub(crate) mod gancho_de_teste {
-    use std::cell::RefCell;
-    thread_local! {
-        pub static DEPOIS_DE_LER: RefCell<Option<Box<dyn FnMut()>>> = RefCell::new(None);
-    }
-    pub fn depois_de_ler() {
-        DEPOIS_DE_LER.with(|g| {
-            if let Some(f) = g.borrow_mut().as_mut() {
-                f()
-            }
-        });
-    }
-}
-
 #[cfg(test)]
 pub(crate) mod queda_de_teste {
     use std::cell::Cell;
@@ -2566,14 +2392,9 @@ pub struct Pendente {
     nuvem: bool,
     #[serde(default)]
     antes: String,
-    /// Protocolo 4 (E5, etapa 6; 0.9.19-dev.2, T009): o registro assinado de caixas
-    /// aprovados e retirados de antes da restauração. Volta por `aprovados::juntar`
-    /// (acrescenta, nunca tira): restaurar um backup de antes de uma retirada não
-    /// traz o caixa retirado de volta.
-    #[serde(default)]
-    registro: Option<crate::troca::protocolo4::aprovados::Linhas>,
     /// 010 (T005 P6, §7): as linhas do registro da Beta de antes da restauração; voltam por cima das da cópia (só
-    /// acrescenta: o que estava retirado continua retirado).
+    /// acrescenta: o que estava retirado continua retirado). (T006b, P4: o registro da cadeia de antes, o campo
+    /// `registro`, saiu; numa marca gravada antes, ele é ignorado.)
     #[serde(default)]
     registro_beta: crate::troca::protocolo4::guardado::LinhasDoRegistro,
 }
@@ -2616,8 +2437,6 @@ impl Pendente {
             .unwrap_or(0);
         // M2 da revisão intermediária: a linha-raiz ilegível não impede a restauração.
         let loja = crate::loja::id(conn).unwrap_or_default();
-        let registro =
-            if loja.is_empty() { None } else { Some(crate::troca::protocolo4::aprovados::linhas(conn, &loja)?) };
         let registro_beta = crate::troca::protocolo4::guardado::linhas_do_registro(conn)?;
         Ok(Pendente {
             locais,
@@ -2632,7 +2451,6 @@ impl Pendente {
             arquivo: String::new(),
             nuvem: false,
             antes: String::new(),
-            registro,
             registro_beta,
         })
     }
@@ -2692,13 +2510,18 @@ impl Pendente {
                 params![d, n, e],
             )?;
         }
-        // T009 (E5): o registro de caixas de antes volta por cima do do backup (junta,
-        // nunca tira: a retirada feita depois do backup continua valendo), e os
-        // convites que vieram no backup perdem o segredo (não voltam a valer).
-        if let Some(registro) = &self.registro {
-            crate::troca::protocolo4::aprovados::juntar(&tx, &self.loja, registro)?;
-        }
+        // T009 (E5) e 010 (T005 P6): o registro de antes volta por cima do do backup (junta, nunca tira: a retirada
+        // feita depois do backup continua valendo), e os convites que vieram no backup perdem o segredo (não voltam a
+        // valer).
+        // 010 (T016, parecer 52, M-3): antes de juntar, as saídas forjadas da cópia saem, e a linha deste computador vence
+        // a da cópia com o mesmo resumo e outro conteúdo.
+        crate::troca::protocolo4::guardado::limpar_saidas(&tx)?;
+        crate::troca::protocolo4::guardado::preferir_as_saidas_deste(&tx, &self.registro_beta)?;
         crate::troca::protocolo4::guardado::juntar_linhas(&tx, &self.registro_beta)?;
+        // 010 (T016; desenho A §6.2, M-7): depois de juntar, só as 3 menores saídas de cada tipo que conferem ficam.
+        crate::troca::protocolo4::guardado::limpar_saidas(&tx)?;
+        // 010 (T020, P3; §10.3, M-7): e só o item `livres` escolhido entre os que conferem.
+        crate::troca::protocolo4::guardado::limpar_livres_apos_juncao(&tx, &self.registro_beta)?;
         crate::troca::protocolo4::cofre::apagar_segredos_de_convites(&tx)?;
         tx.execute("DELETE FROM sync_endereco", [])?;
         for (e, d, digitado, visto) in &self.caminhos {
@@ -2724,11 +2547,6 @@ impl Pendente {
             if !sync::tem_as_marcas_da_5_2(&tx)? {
                 config::gravar(&tx, sync::DERIVADOS_REFEITOS, &tempo::agora())?;
             }
-        }
-        // Backup de antes da identidade da loja: a loja continua com a dela.
-        // (Backup de outra loja traz a identidade dela: é outra loja.)
-        if !self.loja.is_empty() && crate::loja::id(&tx)?.is_empty() {
-            config::gravar(&tx, crate::loja::CHAVE, &self.loja)?;
         }
         // M-04: o registro de quem restaurou, junto (depois da numeração das
         // alterações ter voltado: o registro vai para os outros caixas).
@@ -3338,80 +3156,6 @@ pub(crate) mod testes {
         assert!(config::ler(&b.conn, "backup_chave").unwrap().is_none());
     }
 
-    /// C-03: cadeados dos gerentes: o primeiro cria a chave, a senha nova
-    /// passa a abrir, quem deixa de ser gerente não abre.
-    #[test]
-    fn cadeados_dos_gerentes() {
-        let b = Banco::em_memoria().unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        let bia = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &bia.id, true).unwrap();
-        assert!(publica_da_loja(&b.conn).unwrap().is_none());
-        let m = gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().unwrap();
-        let p = publica_da_loja(&b.conn).unwrap().unwrap();
-        assert_eq!(publica_de(&m), p);
-        // Ninguém mais guarda o segredo em claro.
-        let tudo: String = b.conn.query_row("SELECT group_concat(valor, '|') FROM config", [], |l| l.get(0)).unwrap();
-        assert!(!tudo.contains(&hex(&m)));
-        // Bia entra: com o segredo na memória, ganha o cadeado dela.
-        assert_eq!(gerente_conferido(&b.conn, &bia.id, "2222", Some(m)).unwrap(), Some(m));
-        assert_eq!(acessos_da_loja(&b.conn).unwrap().len(), 2);
-        // Sem a memória e com a senha certa: abre pelo próprio cadeado.
-        assert_eq!(gerente_conferido(&b.conn, &bia.id, "2222", None).unwrap(), Some(m));
-        // Senha nova: só a nova abre.
-        senha_trocada(&b.conn, &bia.id, "3333", Some(m)).unwrap();
-        assert_eq!(gerente_conferido(&b.conn, &bia.id, "3333", None).unwrap(), Some(m));
-        // Senha trocada sem o segredo na memória: o cadeado sai (volta quando outro gerente entrar).
-        senha_trocada(&b.conn, &bia.id, "4444", None).unwrap();
-        assert_eq!(gerente_conferido(&b.conn, &bia.id, "4444", None).unwrap(), None);
-        assert_eq!(gerente_conferido(&b.conn, &bia.id, "4444", Some(m)).unwrap(), Some(m));
-        deixou_de_ser_gerente(&b.conn, &bia.id).unwrap();
-        assert_eq!(acessos_da_loja(&b.conn).unwrap().len(), 1);
-    }
-
-    /// T073 (OPUS-A-3 = AUD-A-4 da auditoria da 0.9.18-dev.3.3.3): o último cadeado da chave dos backups pode
-    /// sair por ações comuns de gerente (desativar, trocar a senha de outro), num programa que não tem a chave
-    /// na memória. Antes, os backups novos saíam trancados sem ninguém que os abrisse, com a tela dizendo que
-    /// estava tudo certo, e os antigos (bons) iam sendo apagados. Agora: (1) a senha trocada vira o cadeado de
-    /// uma chave nova quando não sobra nenhum; (2) sem nenhum cadeado, o backup sai como erro e os antigos ficam;
-    /// (3) o próximo gerente que entra ganha uma chave nova, e os backups seguintes abrem com a senha dele.
-    #[test]
-    fn o_ultimo_cadeado_dos_backups_nao_some_em_silencio() {
-        let _trava = um_por_vez();
-        let pasta = pasta_teste("cadeado");
-        let caminho = pasta.join("rustinho.db");
-        let b = Banco::abrir(&caminho).unwrap();
-        config::gravar(&b.conn, "caixa_nome", "Caixa 1").unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        let bia = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &bia.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().expect("a chave da loja");
-        let antigo = PathBuf::from(fazer(&caminho, false).unwrap().arquivo);
-        // Programa aberto de novo (nada na memória): Bia, sem cadeado, troca a senha esquecida de Ana.
-        senha_trocada(&b.conn, &ana.id, "5555", None).unwrap();
-        let feito = fazer(&caminho, false).expect("com o cadeado novo de Ana, o backup sai");
-        let c = conferir(&b.conn, Path::new(&feito.arquivo), "5555").map(|_| ());
-        assert!(c.is_ok(), "a senha nova de Ana não abre o backup novo ({c:?})");
-        // Bia desativa Ana: não sobra nenhum cadeado.
-        deixou_de_ser_gerente(&b.conn, &ana.id).unwrap();
-        assert!(acessos_da_loja(&b.conn).unwrap().is_empty());
-        let r = fazer(&caminho, false).map(|f| f.arquivo);
-        assert!(
-            r.as_ref().is_err_and(|e| e.to_string().contains("nenhum gerente")),
-            "um backup sem nenhum cadeado saiu como se estivesse certo ({r:?})"
-        );
-        assert!(antigo.exists(), "os backups antigos foram mantidos");
-        // Bia entra: ganha uma chave nova, e os backups seguintes abrem com a senha dela.
-        let m = gerente_conferido(&b.conn, &bia.id, "2222", None).unwrap();
-        assert!(m.is_some(), "o gerente que entrou não ganhou a chave nova");
-        let feito = fazer(&caminho, false).expect("o backup com a chave nova");
-        assert!(conferir(&b.conn, Path::new(&feito.arquivo), "2222").is_ok(), "a senha de Bia não abre o backup");
-        drop(b);
-        let _ = std::fs::remove_dir_all(&pasta);
-    }
-
     /// Cópias falsas, de 60 dias atrás, na pasta dos backups (a retenção de 30 dias as apagaria).
     fn copias_velhas(pasta: &Path) -> Vec<PathBuf> {
         std::fs::create_dir_all(pasta).unwrap();
@@ -3432,67 +3176,6 @@ pub(crate) mod testes {
             .count()
     }
 
-    /// T091 (N3 da 2ª conferência do Sonnet, sobre a T073): o backup trancado sem nenhum cadeado sai como erro e
-    /// não pode ficar na pasta. Ficando, o backup automático (que vê o erro e tenta de novo a cada 5 minutos)
-    /// gravava mais um arquivo cheio a cada vez, ele ia ao Drive como o "mais novo" e, depois, a retenção podia
-    /// guardá-lo no lugar do bom do mesmo dia.
-    #[test]
-    fn backup_sem_nenhum_cadeado_nao_fica_na_pasta() {
-        let _trava = um_por_vez();
-        let pasta = pasta_teste("sem-cadeado");
-        let caminho = pasta.join("rustinho.db");
-        let b = Banco::abrir(&caminho).unwrap();
-        config::gravar(&b.conn, "caixa_nome", "Caixa 1").unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().expect("a chave da loja");
-        let backups = ajustes(&b.conn, Some(&caminho)).unwrap().pasta;
-        let velhas = copias_velhas(&backups);
-        deixou_de_ser_gerente(&b.conn, &ana.id).unwrap();
-        let antes = rbk_na_pasta(&backups);
-        for _ in 0..3 {
-            assert!(fazer(&caminho, false).is_err());
-        }
-        assert_eq!(rbk_na_pasta(&backups), antes, "o backup que ninguém abre ficou na pasta");
-        assert!(velhas.iter().all(|v| v.exists()), "os backups antigos foram apagados");
-        drop(b);
-        let _ = std::fs::remove_dir_all(&pasta);
-    }
-
-    /// T092 (AUD-D-03, recomendação da 2ª conferência do Sonnet): a chave dos backups viaja pela rede. Se ela
-    /// mudar sem que um gerente deste caixa a tenha confirmado (a senha dele abrindo essa mesma chave), os
-    /// backups novos podem não abrir com ninguém; então os antigos não são apagados. Com a chave confirmada, a
-    /// retenção segue como sempre.
-    #[test]
-    fn com_a_chave_dos_backups_nao_confirmada_nada_antigo_e_apagado() {
-        let _trava = um_por_vez();
-        let pasta = pasta_teste("chave-nao-confirmada");
-        let caminho = pasta.join("rustinho.db");
-        let b = Banco::abrir(&caminho).unwrap();
-        config::gravar(&b.conn, "caixa_nome", "Caixa 1").unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().expect("a chave da loja");
-        let backups = ajustes(&b.conn, Some(&caminho)).unwrap().pasta;
-        // Controle: com a chave confirmada pelo gerente, a retenção apaga as cópias velhas (fora as 3 mais novas,
-        // que ficam sempre: a de agora e as duas últimas falsas).
-        let velhas = copias_velhas(&backups);
-        fazer(&caminho, false).unwrap();
-        assert!(!velhas[0].exists() && !velhas[1].exists(), "a retenção não rodou com a chave confirmada");
-        // A chave muda pela rede (outra parte pública, que nenhum gerente deste caixa abre).
-        let outra: [u8; 32] = aleatorio().unwrap();
-        config::gravar(&b.conn, "backup_publica", &hex(&publica_de(&outra))).unwrap();
-        let velhas = copias_velhas(&backups);
-        fazer(&caminho, false).unwrap();
-        assert!(velhas.iter().all(|v| v.exists()), "com a chave não confirmada, a retenção apagou os antigos");
-        // Ana entra: o cadeado dela abre a chave de antes, não a nova; a nova continua sem confirmação.
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
-        fazer(&caminho, false).unwrap();
-        assert!(velhas.iter().all(|v| v.exists()), "a senha de Ana não abre a chave nova, e os antigos sumiram");
-        drop(b);
-        let _ = std::fs::remove_dir_all(&pasta);
-    }
-
     #[test]
     fn fazer_conferir_e_restaurar() {
         let _trava = um_por_vez();
@@ -3503,8 +3186,7 @@ pub(crate) mod testes {
         config::gravar(&b.conn, "caixa_nome", "Caixa 1").unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        let m = gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
-        assert!(m.is_some());
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         b.conn.execute("INSERT INTO sync_par (dispositivo, nome, endereco, cursor) VALUES ('outro', 'Caixa 2', '10.0.0.2:47810', 999)", []).unwrap();
         // Os caminhos até os outros caixas também são deste computador (PEND-10).
         b.conn.execute("INSERT INTO sync_endereco (endereco, dispositivo, digitado, visto_ms) VALUES ('10.0.0.2:47810', 'outro', 0, 5)", []).unwrap();
@@ -3515,7 +3197,7 @@ pub(crate) mod testes {
         b.conn.execute("INSERT INTO sync_endereco (endereco, dispositivo, digitado, visto_ms) VALUES ('172.16.0.7:47810', 'outro', 0, 5), ('192.168.9.9:47810', '', 1, 5)", []).unwrap();
         let arquivo = PathBuf::from(&feito.arquivo);
         assert!(arquivo.exists());
-        assert_eq!(tipo_do_arquivo(&arquivo), Some(3));
+        assert_eq!(tipo_do_arquivo(&arquivo), Some(4));
         assert_eq!(conferir(&b.conn, &arquivo, "1111").unwrap().loja, "Loja Teste");
         assert!(conferir(&b.conn, &arquivo, "").is_err(), "sem senha não abre");
         assert!(conferir(&b.conn, &arquivo, "outra").is_err());
@@ -3595,7 +3277,8 @@ pub(crate) mod testes {
         config::gravar(&b.conn, "codigos_espera_teste", "0").unwrap();
         pedir_faixa(&mut b, &mut a);
         assert_eq!(minhas(&b), vec![(100_000, 199_999)]);
-        assert!(gerente_conferido(&b.conn, &u, "1234", None).unwrap().is_some());
+        // T006b (P6): a chave das cópias é a da linha-raiz (aqui, uma loja da Beta com o gerente u).
+        crate::loja::criar_da_beta(&b.conn, &u, "1234", None).unwrap();
         let p1 = peca(&b, &u, "P1");
         trocar(&mut a, &mut b);
         let feito = fazer(&caminho, false).unwrap();
@@ -3696,7 +3379,7 @@ pub(crate) mod testes {
 
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         std::thread::sleep(Duration::from_millis(1100));
         fazer(&caminho, false).unwrap();
         enviar_pendentes(&b.conn, &caminho).unwrap();
@@ -3728,17 +3411,17 @@ pub(crate) mod testes {
         let nuvem = pasta.join("drive");
         std::fs::create_dir_all(&nuvem).unwrap();
         let _ambiente_2 = ambiente("RUSTINHO_REMOTO", nuvem.display().to_string());
-        let loja = |nome: &str, caixa: &str, id: &str| {
+        // T006b (P5 e P6): a loja da Beta (a identidade é a da linha-raiz).
+        let loja = |nome: &str, caixa: &str| {
             let caminho = pasta.join(nome).join("rustinho.db");
             std::fs::create_dir_all(caminho.parent().unwrap()).unwrap();
             let b = Banco::abrir(&caminho).unwrap();
-            config::gravar(&b.conn, "loja_id", id).unwrap();
             config::gravar(&b.conn, "loja_nome", nome).unwrap();
             config::gravar(&b.conn, "caixa_nome", caixa).unwrap();
             config::gravar(&b.conn, "backup_nuvem", "1").unwrap();
             let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
             crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-            gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+            crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
             fazer(&caminho, false).unwrap();
             enviar_pendentes(&b.conn, &caminho).unwrap();
             (b, caminho)
@@ -3746,16 +3429,17 @@ pub(crate) mod testes {
         // Uma cópia de antes, na raiz, mandada pela loja A (a lista antiga dela).
         let antiga = format!("rustinho-20260101-180000-caixa1.{EXTENSAO}");
         std::fs::write(nuvem.join(&antiga), b"x").unwrap();
-        let (mut a, caminho_a) = loja("Loja A", "Caixa 1", "0193aaaa-aaaa-7aaa-aaaa-aaaaaaaaaaaa");
+        let (mut a, caminho_a) = loja("Loja A", "Caixa 1");
         config::gravar(&a.conn, ENVIADAS_AO_DRIVE, &antiga).unwrap();
-        let (b, _) = loja("Loja B", "Caixa 1", "0193bbbb-bbbb-7bbb-bbbb-bbbbbbbbbbbb");
+        let (b, _) = loja("Loja B", "Caixa 1");
         let da_a = listar_nuvem(&a.conn).unwrap();
         let da_b = listar_nuvem(&b.conn).unwrap();
         let novas = |l: &[Copia]| l.iter().filter(|c| c.nome.contains("/diarias/")).count();
         assert_eq!(novas(&da_a), 1, "a loja A vê só a dela: {:?}", da_a.iter().map(|c| &c.nome).collect::<Vec<_>>());
         assert_eq!(novas(&da_b), 1, "a loja B vê só a dela: {:?}", da_b.iter().map(|c| &c.nome).collect::<Vec<_>>());
         let nome_a = &da_a.iter().find(|c| c.nome.contains("/diarias/")).unwrap().nome;
-        assert!(nome_a.starts_with("0193aaaa-aaaa-7aaa-aaaa-aaaaaaaaaaaa/"), "na pasta da loja: {nome_a}");
+        let loja_a = crate::loja::id(&a.conn).unwrap();
+        assert!(nome_a.starts_with(&format!("{loja_a}/")), "na pasta da loja: {nome_a}");
         assert!(!nome_a.to_lowercase().contains("caixa1"), "sem o nome do caixa no Drive: {nome_a}");
         assert_eq!(
             da_a.iter().find(|c| c.nome.contains("/diarias/")).unwrap().caixa,
@@ -3917,6 +3601,350 @@ pub(crate) mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    /// 010 (T016; desenho A §6.2, M-7): a restauração deixa só as saídas que conferem. Uma linha de saída forjada
+    /// (assinada por outra chave), que está na cópia e neste computador, sai depois do `juntar_linhas`; as outras
+    /// linhas ficam.
+    #[test]
+    fn t016_a_restauracao_tira_a_saida_forjada() {
+        use crate::troca::protocolo4::contas::{CorpoEvento, Evento, SairDaLoja};
+        use crate::troca::protocolo4::{guardado, hex, loja::Pacote};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t016-saida-forjada");
+        let (ca, a, _, _) = beta_loja(&pasta, "a");
+        let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+        let ana = *guardado::contas(&a.conn, &raiz).unwrap().contas.keys().next().unwrap();
+        let outra = Pacote::novo().unwrap().par_conta().unwrap();
+        let forjada = Evento::assinar(
+            &outra,
+            ana,
+            (1, [9; 32]),
+            CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }),
+            "2026-12-02T00:00:00Z",
+        );
+        assert!(guardado::guardar_evento(&a.conn, &forjada).unwrap(), "gravada por fora (sem conferir)");
+        let linhas =
+            |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM conta_evento", [], |l| l.get(0)).unwrap() };
+        let antes = linhas(&a.conn);
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let a = Banco::abrir(&ca).unwrap();
+        let tem = |r: &str| -> bool {
+            a.conn
+                .query_row("SELECT COUNT(*) FROM conta_evento WHERE resumo = ?1", [r], |l| l.get::<_, i64>(0))
+                .unwrap()
+                == 1
+        };
+        assert!(!tem(&hex(&forjada.resumo())), "a saída forjada saiu");
+        assert_eq!(linhas(&a.conn), antes - 1, "e só ela");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// 010 (T016, parecer 52, M-3): a cópia tem, no resumo de uma saída legítima que este computador guardou depois, uma
+    /// linha disfarçada (outra marca e o JSON ilegível). Pela restauração de verdade, a saída deste computador fica no
+    /// lugar; antes, o `INSERT OR IGNORE` ficava com a da cópia, e a saída se perdia.
+    #[test]
+    fn t016_a_restauracao_prefere_a_saida_deste() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::contas::{CorpoEvento, Evento, SairDaLoja};
+        use crate::troca::protocolo4::{guardado, hex};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t016-saida-disfarcada");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+        let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        let corpo = CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] });
+        let s = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, (1, [9; 32]), corpo, "2026-12-02T00:00:00Z");
+        let r = hex(&s.resumo());
+        let disfarce = "INSERT INTO conta_evento (resumo, conta, posicao, anterior, tipo, json, recebido_em) \
+                        VALUES (?1, ?2, 2, ?3, 'cadeados', 'x', '2026-12-02T00:00:00Z')";
+        a.conn.execute(disfarce, rusqlite::params![r, hex(&ac.conta), hex(&[9; 32])]).unwrap();
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        crate::dados::excecao::com_excecao(&a.conn, || {
+            Ok(a.conn.execute("DELETE FROM conta_evento WHERE resumo = ?1", [&r])?)
+        })
+        .unwrap();
+        guardado::aplicar(&a.conn, &raiz, &[], std::slice::from_ref(&s), &[], &[]).unwrap();
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let a = Banco::abrir(&ca).unwrap();
+        let json: String =
+            a.conn.query_row("SELECT json FROM conta_evento WHERE resumo = ?1", [&r], |l| l.get(0)).unwrap();
+        assert_eq!(json, s.para_json().unwrap(), "a saída deste computador");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// 010 (T020, §10.6 item 14c; B-18): uma loja da estrutura 35 (sem a `loja_livres`), com dados, sobe para a 36 sem
+    /// mudar nada do que existia (as tabelas de antes ficam iguais, linha a linha), e uma cópia feita na 35 restaura
+    /// num computador da 36: a cópia migra e abre, e a `loja_livres` nasce vazia (nenhuma ação livre até um gerente
+    /// salvar).
+    #[test]
+    fn t020_a_0036_e_a_copia_da_estrutura_35() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t020-estrutura-35");
+        let (ca, a, _, _) = beta_loja(&pasta, "a");
+        let tabelas = |c: &Connection| -> Vec<(String, Vec<String>)> {
+            let nomes: Vec<String> = c
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'loja_livres' ORDER BY name")
+                .unwrap()
+                .query_map([], |l| l.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            nomes
+                .into_iter()
+                .map(|t| {
+                    // Parecer 58, M-2: cada linha como a lista dos valores (`quote` de cada coluna, pelo
+                    // `pragma_table_info`); o erro aparece (antes, um SQL inválido virava lista vazia em silêncio).
+                    let colunas: Vec<String> = c
+                        .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
+                        .unwrap()
+                        .query_map([&t], |l| l.get(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    assert!(!colunas.is_empty(), "a tabela {t} tem colunas");
+                    let expr =
+                        colunas.iter().map(|k| format!("quote(\"{k}\")")).collect::<Vec<_>>().join(" || ',' || ");
+                    let mut linhas: Vec<String> = c
+                        .prepare(&format!("SELECT {expr} FROM \"{t}\""))
+                        .unwrap()
+                        .query_map([], |l| l.get(0))
+                        .unwrap()
+                        .collect::<Result<_, _>>()
+                        .unwrap();
+                    linhas.sort();
+                    (t, linhas)
+                })
+                .collect()
+        };
+        // A loja volta à estrutura 35: sem a tabela da 0036.
+        a.conn.execute_batch("DROP TABLE loja_livres; PRAGMA user_version = 35;").unwrap();
+        // A cópia antes da foto (ela pode gravar registros dela; a foto é do banco que a 0036 vai encontrar).
+        let copia_35 = fazer(&ca, false).unwrap().arquivo;
+        let antes = tabelas(&a.conn);
+        assert!(antes.iter().any(|(t, l)| t == "usuario" && !l.is_empty()), "a comparação tem linhas de verdade");
+        drop(a);
+        // Abrir migra para a 36: o que existia fica igual, e a `loja_livres` nasce vazia.
+        let a = Banco::abrir(&ca).unwrap();
+        let v: i64 = a.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
+        assert_eq!(v, 36);
+        assert_eq!(tabelas(&a.conn), antes, "a 0036 não muda o que existia");
+        let livres: i64 = a.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap();
+        assert_eq!(livres, 0);
+        drop(a);
+        // A cópia da 35 restaura na 36.
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia_35, false, "1111").expect("a cópia da 35 restaura");
+        let a = Banco::abrir(&ca).unwrap();
+        let livres: i64 = a.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap();
+        assert_eq!(livres, 0, "nenhuma ação livre até um gerente salvar");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// 010 (T020, §10.3, M-7; a mutação L7): a cópia tem o item `livres` de geração 1 (o da loja nova); depois dela, um
+    /// gerente salvou aqui o de geração 2. Pela restauração de verdade, o `juntar_linhas` traz os dois, e o
+    /// `limpar_livres` deixa só o escolhido (o de geração 2). Sem a limpeza, ficavam duas linhas.
+    #[test]
+    fn t020_a_restauracao_fica_com_um_livres_so() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::guardado;
+        use crate::troca::protocolo4::registro_plano::Livres;
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t020-restaura-livres");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+        let linhas =
+            |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap() };
+        assert_eq!(linhas(&a.conn), 1, "a loja nasce com o item de geração 1");
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        let novo = Livres::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &raiz.loja_id,
+            2,
+            vec!["backup".into()],
+            "2026-12-03T12:00:00Z",
+        );
+        let estado = guardado::contas(&a.conn, &raiz).unwrap();
+        guardado::aplicar_livres(&a.conn, &raiz, &estado, std::slice::from_ref(&novo)).unwrap();
+        assert_eq!(linhas(&a.conn), 1, "aqui, só o de geração 2");
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let a = Banco::abrir(&ca).unwrap();
+        assert_eq!(linhas(&a.conn), 1, "a restauração fica com um item só");
+        let estado = guardado::contas(&a.conn, &raiz).unwrap();
+        assert_eq!(guardado::livres(&a.conn, &raiz, &estado).unwrap(), Some(novo), "o de geração 2");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn t020_restauracao_reconhece_conta_local_que_assinou_item_da_copia() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::registro_plano::Livres;
+        use crate::troca::protocolo4::{guardado, hex, ingresso};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t020-conta-local-item-copia");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        let raiz = ac.raiz.clone();
+        let outro = Banco::em_memoria().unwrap();
+        let entrada = ingresso::registro_da_entrada(&a.conn, &raiz).unwrap();
+        ingresso::aplicar_entrada(&outro.conn, &entrada).unwrap();
+        let bia = crate::usuarios::criar(&outro.conn, &outro.dispositivo, "Bia", "2222", true).unwrap().id;
+        crate::usuarios::definir_gerente(&outro.conn, &bia, true).unwrap();
+        acao::criar_conta(&outro.conn, &ac, &bia, "2222").unwrap();
+        let ac_bia = acao::abrir(&outro.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap();
+        let item = Livres::assinar(
+            &ac_bia.par_loja().unwrap(),
+            &ac_bia.par_conta().unwrap(),
+            ac_bia.conta,
+            &raiz.loja_id,
+            7,
+            vec!["backup".into()],
+            "2026-12-03T12:00:00Z",
+        );
+        // A cópia guarda o candidato; a criação da Bia só chega depois da cópia.
+        a.conn
+            .execute(
+                "INSERT INTO loja_livres (resumo, conta, geracao, json) VALUES (?1, ?2, 7, ?3)",
+                params![hex(&item.resumo()), hex(&item.conta), item.para_json().unwrap()],
+            )
+            .unwrap();
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        crate::dados::excecao::com_excecao(&a.conn, || {
+            Ok(a.conn.execute("DELETE FROM loja_livres WHERE resumo = ?1", [hex(&item.resumo())])?)
+        })
+        .unwrap();
+        let (criacoes, eventos, _) = guardado::criacoes_e_eventos(&outro.conn).unwrap();
+        for c in criacoes {
+            guardado::guardar_criacao(&a.conn, &c).unwrap();
+        }
+        for e in eventos {
+            guardado::guardar_evento(&a.conn, &e).unwrap();
+        }
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let a = Banco::abrir(&ca).unwrap();
+        assert_eq!(guardado::livres_guardados(&a.conn).unwrap(), vec![item]);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// 010 (T020, parecer 58, M-1; §10.6 item 14b): a cópia traz o item legítimo Y (geração 2) e uma linha forjada no
+    /// resumo do X deste computador (geração 5; o mesmo corpo, com a assinatura da loja trocada). Pela restauração de
+    /// verdade, o X fica: a limpeza da cópia antes do `juntar_linhas` tira a forjada, e o X entra. Antes, o
+    /// `INSERT OR IGNORE` deixava o X de fora, e a loja voltava ao Y.
+    #[test]
+    fn t020_a_copia_com_livres_forjado_no_resumo_do_local_nao_tira_o_legitimo() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::guardado;
+        use crate::troca::protocolo4::registro_plano::Livres;
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t020-livres-forjado");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+        let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        let item = |geracao: u32| {
+            Livres::assinar(
+                &ac.par_loja().unwrap(),
+                &ac.par_conta().unwrap(),
+                ac.conta,
+                &raiz.loja_id,
+                geracao,
+                vec!["backup".into()],
+                "2026-12-03T12:00:00Z",
+            )
+        };
+        let (y, x) = (item(2), item(5));
+        let estado = guardado::contas(&a.conn, &raiz).unwrap();
+        guardado::aplicar_livres(&a.conn, &raiz, &estado, std::slice::from_ref(&y)).unwrap();
+        let mut forjado = x.clone();
+        forjado.assinatura_loja[0] ^= 1;
+        assert_eq!(forjado.resumo(), x.resumo(), "o mesmo resumo (as assinaturas não entram nele)");
+        a.conn
+            .execute(
+                "INSERT INTO loja_livres (resumo, conta, geracao, json) VALUES (?1, ?2, 5, ?3)",
+                rusqlite::params![
+                    crate::troca::protocolo4::hex(&x.resumo()),
+                    crate::troca::protocolo4::hex(&x.conta),
+                    forjado.para_json().unwrap()
+                ],
+            )
+            .unwrap();
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        // Aqui, depois da cópia: a forjada sai, e o X legítimo vence.
+        crate::dados::excecao::com_excecao(&a.conn, || Ok(a.conn.execute("DELETE FROM loja_livres", [])?)).unwrap();
+        guardado::aplicar_livres(&a.conn, &raiz, &estado, std::slice::from_ref(&x)).unwrap();
+        assert_eq!(guardado::livres(&a.conn, &raiz, &estado).unwrap(), Some(x.clone()));
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let a = Banco::abrir(&ca).unwrap();
+        let estado = guardado::contas(&a.conn, &raiz).unwrap();
+        assert_eq!(guardado::livres(&a.conn, &raiz, &estado).unwrap(), Some(x.clone()), "o X deste computador fica");
+        let linhas: Vec<String> = a
+            .conn
+            .prepare("SELECT json FROM loja_livres")
+            .unwrap()
+            .query_map([], |l| l.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(linhas, vec![x.para_json().unwrap()], "só o X, com o JSON legítimo");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// 010 (T016, parecer 54, M-1): a cópia tem, no resumo de um evento que **não é saída** (uma passagem) e que este
+    /// computador guardou depois, uma linha marcada como saída com o JSON ilegível. A limpeza antes do `juntar_linhas`
+    /// a tira, e o evento deste computador entra; sem ela, o PK ficava ocupado e a limpeza de depois deixava o evento
+    /// sumir.
+    #[test]
+    fn t016_a_restauracao_limpa_antes_de_juntar() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::contas::{CorpoEvento, Evento};
+        use crate::troca::protocolo4::loja::{self, publica_de, Cadeados, Finalidade, Pacote};
+        use crate::troca::protocolo4::{guardado, hex};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t016-limpa-antes");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+        let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        let ponta = guardado::contas(&a.conn, &raiz).unwrap().ponta(&ac.conta).unwrap();
+        // Um conjunto de cadeados novo da Ana (um evento comum, que não é saída).
+        let pac = Pacote::novo().unwrap();
+        let fechado =
+            loja::fechar(&pac, "outra", Finalidade::Senha, &raiz.loja_id, &publica_de(&pac.par_conta().unwrap()))
+                .unwrap();
+        let corpo = CorpoEvento::Cadeados(Cadeados::novo(vec![(Finalidade::Senha, fechado)]).unwrap());
+        let e = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, "2026-12-03T00:00:00Z");
+        let r = hex(&e.resumo());
+        let disfarce = "INSERT INTO conta_evento (resumo, conta, posicao, anterior, tipo, json, recebido_em) \
+                        VALUES (?1, ?2, 9, ?3, 'sair_da_loja', 'x', '2026-12-03T00:00:00Z')";
+        a.conn.execute(disfarce, rusqlite::params![r, hex(&ac.conta), hex(&[9; 32])]).unwrap();
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        crate::dados::excecao::com_excecao(&a.conn, || {
+            Ok(a.conn.execute("DELETE FROM conta_evento WHERE resumo = ?1", [&r])?)
+        })
+        .unwrap();
+        guardado::aplicar(&a.conn, &raiz, &[], std::slice::from_ref(&e), &[], &[]).unwrap();
+        let tem = |c: &Connection| -> Option<String> {
+            c.query_row("SELECT json FROM conta_evento WHERE resumo = ?1", [&r], |l| l.get(0)).optional().unwrap()
+        };
+        assert_eq!(tem(&a.conn), Some(e.para_json().unwrap()), "o evento vale aqui");
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let a = Banco::abrir(&ca).unwrap();
+        assert_eq!(tem(&a.conn), Some(e.para_json().unwrap()), "o evento deste computador continua");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// M2 da revisão intermediária: com a linha-raiz deste computador ilegível (mexida por fora, ou um bit estragado), a
     /// restauração, que é o remédio que a mensagem manda usar, continua funcionando: ela não compara a loja, a cópia de
     /// antes usa o cabeçalho da cópia que entra, e a conferência da cópia também funciona.
@@ -3991,9 +4019,27 @@ pub(crate) mod testes {
     /// conferência da linha-raiz de dentro pega.
     #[test]
     fn beta_banco_de_dentro_sem_a_linha_raiz() {
+        assert_eq!(
+            restaurar_com_o_banco_de_dentro_mexido("beta-f4-sozinho", "DELETE FROM loja_raiz"),
+            TEXTO_COPIA_ESTRAGADA
+        );
+    }
+
+    /// 010 (T009, P4; B-2 da revisão 16): a cópia com a linha-raiz de dentro ilegível é recusada com o texto que diz
+    /// isso (antes, "estragada").
+    #[test]
+    fn t009_a_copia_com_o_registro_ilegivel() {
+        let e =
+            restaurar_com_o_banco_de_dentro_mexido("t009-raiz-ilegivel", "UPDATE loja_raiz SET json = '{\"x\": 1}'");
+        assert_eq!(e, TEXTO_COPIA_COM_O_REGISTRO_ILEGIVEL);
+    }
+
+    /// Uma cópia verdadeira de uma loja da Beta cujo banco de dentro recebeu o `sql` (por fora, pela exceção); o texto da
+    /// recusa ao restaurá-la num computador vazio (que fica como estava).
+    fn restaurar_com_o_banco_de_dentro_mexido(nome: &str, sql: &str) -> String {
         use std::io::{Read as _, Write as _};
         let _trava = um_por_vez();
-        let pasta = pasta_teste("beta-f4-sozinho");
+        let pasta = pasta_teste(nome);
         let (ca, a, _, _) = beta_loja(&pasta, "a");
         let copia = fazer(&ca, false).unwrap().arquivo;
         let cab = tipo4::montar(&a.conn).unwrap().unwrap();
@@ -4013,7 +4059,7 @@ pub(crate) mod testes {
         {
             let c = Connection::open(&db_tmp).unwrap();
             banco::registrar_funcoes(&c).unwrap();
-            crate::dados::excecao::com_excecao(&c, || Ok(c.execute("DELETE FROM loja_raiz", [])?)).unwrap();
+            crate::dados::excecao::com_excecao(&c, || Ok(c.execute(sql, [])?)).unwrap();
             c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;").unwrap();
         }
         let novo_db = std::fs::read(&db_tmp).unwrap();
@@ -4035,10 +4081,10 @@ pub(crate) mod testes {
         drop(saida);
         let (cv, mut v) = beta_vazio(&pasta, "vazio");
         let e = restaurar(&mut v.conn, Some(&cv), &falso.display().to_string(), false, "1111").unwrap_err();
-        assert_eq!(e.to_string(), TEXTO_COPIA_ESTRAGADA);
         assert!(crate::troca::protocolo4::guardado::raiz(&v.conn).unwrap().is_none(), "nada mudou");
         drop(a);
         let _ = std::fs::remove_dir_all(&pasta);
+        e.to_string()
     }
 
     /// B1 da revisão intermediária (F5): a pasta do caixa no Drive usa o `loja_id` da linha-raiz, e não o da `config` (que
@@ -4113,14 +4159,15 @@ pub(crate) mod testes {
         let copia_x = fazer(&cx, false).unwrap().arquivo;
         let e = restaurar(&mut a.conn, Some(&ca), &copia_x, false, "senha que nem é conferida").unwrap_err();
         assert_eq!(e.to_string(), TEXTO_COPIA_DE_OUTRA_LOJA);
-        // Uma loja pelo caminho de antes (a cópia sai tipo 3).
-        let co = pasta.join("o").join("rustinho.db");
-        std::fs::create_dir_all(co.parent().unwrap()).unwrap();
-        let o = Banco::abrir(&co).unwrap();
-        let u = crate::faixas::para_testes::configurar(&o, "Caixa O", 0);
-        gerente_conferido(&o.conn, &u, "1234", None).unwrap();
-        let copia_o = fazer(&co, false).unwrap().arquivo;
-        assert_eq!(tipo_do_arquivo(Path::new(&copia_o)), Some(3));
+        // Uma cópia do formato de antes da Beta (o tipo 3: a recusa vem antes de abrir o corpo). T006b (P6): o
+        // caminho de antes não gera mais o tipo 3; o arquivo é montado à mão, só com o começo.
+        let copia_o = pasta.join("antes-da-beta.rbk");
+        let mut bytes = MAGICA.to_vec();
+        bytes.push(3);
+        bytes.extend([7u8; 200]);
+        std::fs::write(&copia_o, &bytes).unwrap();
+        assert_eq!(tipo_do_arquivo(&copia_o), Some(3));
+        let copia_o = copia_o.display().to_string();
         let e = restaurar(&mut a.conn, Some(&ca), &copia_o, false, "1234").unwrap_err();
         assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA));
         assert_eq!(e.to_string(), TEXTO_COPIA_ANTES_DA_BETA);
@@ -4353,7 +4400,7 @@ pub(crate) mod testes {
         let mut b = Banco::abrir(&caminho).unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         let abrir_gaveta = |b: &Banco, id: &str| {
             b.conn
                 .execute(
@@ -4420,12 +4467,11 @@ pub(crate) mod testes {
         let _ambiente_3 = ambiente("RUSTINHO_REMOTO", nuvem.display().to_string());
         let caminho = pasta.join("rustinho.db");
         let b = Banco::abrir(&caminho).unwrap();
-        config::gravar(&b.conn, "loja_id", "0193dddd-dddd-7ddd-dddd-dddddddddddd").unwrap();
         config::gravar(&b.conn, "backup_nuvem", "1").unwrap();
         config::gravar(&b.conn, "backup_dias", "7").unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         let destino = pasta_do_caixa(&b.conn).unwrap().unwrap();
         std::fs::create_dir_all(&destino).unwrap();
         let disp: String = b.dispositivo.chars().filter(char::is_ascii_alphanumeric).take(8).collect();
@@ -4479,148 +4525,17 @@ pub(crate) mod testes {
         let b = Banco::abrir(&caminho).unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().expect("a chave da loja");
-        deixou_de_ser_gerente(&b.conn, &ana.id).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
+        // Sem nenhum gerente ativo, nenhuma conta abre as cópias novas (T006b, P6: a loja da Beta).
+        b.conn.execute("UPDATE usuario SET gerente = 0 WHERE id = ?1", [&ana.id]).unwrap();
         // A queda de teste depois do zip: se a recusa vier depois da cópia, a queda acontece antes dela.
         queda_de_teste::ETAPA.with(|e| e.set("backup_depois_do_zip"));
         let r = fazer(&caminho, false).map(|f| f.arquivo);
         queda_de_teste::ETAPA.with(|e| e.set(""));
         assert!(
-            r.as_ref().is_err_and(|e| e.to_string().contains("nenhum gerente")),
+            r.as_ref().is_err_and(|e| e.to_string().contains("nenhum gerente consegue abrir os backups novos")),
             "a recusa veio depois de copiar e comprimir o banco ({r:?})"
         );
-        drop(b);
-        let _ = std::fs::remove_dir_all(&pasta);
-    }
-
-    /// T097 (N2 da 3ª conferência, sobre a T092): a retenção do Google Drive também não apaga as cópias antigas
-    /// enquanto a chave dos backups não for a confirmada por um gerente neste caixa (as antigas podem ser as únicas
-    /// que abrem).
-    #[test]
-    fn drive_nao_apaga_as_antigas_com_a_chave_nao_confirmada() {
-        let _trava = um_por_vez();
-        if !rclone_para_teste() {
-            eprintln!("rclone não instalado: teste da nuvem pulado");
-            return;
-        }
-        let pasta = pasta_teste("nuvem-chave");
-        let nuvem = pasta.join("drive");
-        std::fs::create_dir_all(&nuvem).unwrap();
-        let _ambiente_4 = ambiente("RUSTINHO_REMOTO", nuvem.display().to_string());
-        let caminho = pasta.join("rustinho.db");
-        let b = Banco::abrir(&caminho).unwrap();
-        config::gravar(&b.conn, "caixa_nome", "Caixa 1").unwrap();
-        config::gravar(&b.conn, "backup_nuvem", "1").unwrap();
-        config::gravar(&b.conn, "backup_dias", "7").unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
-        let antigo = |d: u32| format!("rustinho-202601{d:02}-180000-caixa1.{EXTENSAO}");
-        let minhas: Vec<String> = (1..=5).map(antigo).collect();
-        for n in &minhas {
-            std::fs::write(nuvem.join(n), b"x").unwrap();
-        }
-        config::gravar(&b.conn, ENVIADAS_AO_DRIVE, &minhas.join("\n")).unwrap();
-        // A chave muda pela rede: nenhum gerente deste caixa a confirmou.
-        let outra: [u8; 32] = aleatorio().unwrap();
-        config::gravar(&b.conn, "backup_publica", &hex(&publica_de(&outra))).unwrap();
-        fazer(&caminho, false).unwrap();
-        let _ = enviar_pendentes(&b.conn, &caminho);
-        let ficaram: Vec<String> = nomes_na_nuvem(&base_nuvem()).unwrap().into_iter().map(|x| x.0).collect();
-        for n in &minhas {
-            assert!(ficaram.contains(n), "com a chave não confirmada, o Drive apagou a cópia antiga {n}");
-        }
-        std::env::remove_var("RUSTINHO_REMOTO");
-        let _ = std::fs::remove_dir_all(&pasta);
-    }
-
-    /// T098 (N7 da 3ª conferência, sobre a T092): (1) a confirmação da chave não fica sem o cadeado, se gravar o
-    /// cadeado falhar (é tudo ou nada); (2) entrar de novo, sem nada a mudar, não grava nada.
-    #[test]
-    fn a_chave_e_o_cadeado_sao_gravados_juntos() {
-        let b = Banco::em_memoria().unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        b.conn
-            .execute_batch(
-                "CREATE TEMP TRIGGER falha_cadeado BEFORE UPDATE OF backup_acesso ON main.usuario
-                 BEGIN SELECT RAISE(ABORT, 'falha de teste'); END;",
-            )
-            .unwrap();
-        assert!(gerente_conferido(&b.conn, &ana.id, "1111", None).is_err());
-        assert!(publica_da_loja(&b.conn).unwrap().is_none(), "a chave ficou sem o cadeado");
-        assert!(config::ler(&b.conn, PUBLICA_CONFIRMADA).unwrap().is_none(), "a confirmação ficou sem o cadeado");
-        b.conn.execute_batch("DROP TRIGGER falha_cadeado;").unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().expect("a chave da loja");
-        let antes = b.conn.total_changes();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
-        assert_eq!(b.conn.total_changes(), antes, "entrar de novo, sem nada a mudar, gravou algo");
-    }
-
-    /// T099 (N1 da 3ª conferência, sobre a T092): quando as cópias antigas param de ser apagadas (a chave dos
-    /// backups não foi confirmada por um gerente neste caixa), o Início avisa e diz como resolver; com a chave
-    /// confirmada, não avisa.
-    #[test]
-    fn avisa_quando_as_copias_antigas_nao_estao_sendo_apagadas() {
-        let _trava = um_por_vez();
-        let pasta = pasta_teste("aviso-chave");
-        let caminho = pasta.join("rustinho.db");
-        let b = Banco::abrir(&caminho).unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
-        anotar(&b.conn, &fazer(&caminho, false)).unwrap();
-        let aviso =
-            |c: &Connection| crate::avisos::do_dia(c).unwrap().iter().any(|a| a.id == "backup_chave_nao_confirmada");
-        assert!(!aviso(&b.conn), "com a chave confirmada, avisou");
-        let outra: [u8; 32] = aleatorio().unwrap();
-        config::gravar(&b.conn, "backup_publica", &hex(&publica_de(&outra))).unwrap();
-        assert!(aviso(&b.conn), "as cópias antigas não estão sendo apagadas, e o Início não avisa");
-        // T105 (N12 da 4ª conferência): se a chave foi trocada em outro caixa, não basta qualquer gerente: o texto
-        // diz o que fazer se o aviso continuar.
-        let texto = crate::avisos::do_dia(&b.conn)
-            .unwrap()
-            .into_iter()
-            .find(|a| a.id == "backup_chave_nao_confirmada")
-            .map(|a| a.descricao)
-            .unwrap_or_default();
-        assert!(texto.contains("Se o aviso continuar"), "o aviso não diz o que fazer se continuar: {texto}");
-        drop(b);
-        let _ = std::fs::remove_dir_all(&pasta);
-    }
-
-    /// T103 (N10 da 4ª conferência, sobre a T098): no `entrar` e no aperto da senha (sem transação de quem
-    /// chama), outra conexão (a troca de dados) gravando entre a leitura e a primeira gravação fazia o
-    /// SAVEPOINT (transação adiada) falhar na hora (SQLITE_BUSY_SNAPSHOT), e o login do gerente dava erro de banco
-    /// com a senha certa. Agora, fora de uma transação, a chave dos backups pega a vez de gravar logo no começo.
-    #[test]
-    fn a_troca_de_dados_gravando_no_meio_nao_derruba_o_login_do_gerente() {
-        let _trava = um_por_vez();
-        let pasta = pasta_teste("login-no-meio");
-        let caminho = pasta.join("rustinho.db");
-        let b = Banco::abrir(&caminho).unwrap();
-        let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
-        crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap().expect("a chave da loja");
-        // Como depois da atualização: a chave ainda não confirmada neste computador (o login vai gravar).
-        b.conn.execute("DELETE FROM config WHERE chave = ?1", [PUBLICA_CONFIRMADA]).unwrap();
-        // A outra conexão, do próprio Rustinho (com as funções dos gatilhos), como a da troca de dados.
-        let outra = Banco::abrir(&caminho).unwrap();
-        outra.conn.busy_timeout(std::time::Duration::from_millis(200)).unwrap();
-        let gravou = std::rc::Rc::new(std::cell::Cell::new(false));
-        let g2 = gravou.clone();
-        gancho_de_teste::DEPOIS_DE_LER.with(|g| {
-            *g.borrow_mut() = Some(Box::new(move || {
-                g2.set(config::gravar(&outra.conn, "teste_t103", "1").is_ok());
-            }));
-        });
-        let r = gerente_conferido(&b.conn, &ana.id, "1111", None);
-        gancho_de_teste::DEPOIS_DE_LER.with(|g| *g.borrow_mut() = None);
-        assert!(r.as_ref().is_ok_and(|m| m.is_some()), "o login do gerente deu erro com a senha certa: {:?}", r.err());
-        // A outra conexão gravou no meio (sem isso o teste não provaria nada) ou esperou a vez (depois da correção,
-        // o login segura a vez de gravar; aí a outra espera e pode desistir no prazo curto do teste).
-        let _ = gravou.get();
-        assert!(chave_confirmada(&b.conn).unwrap(), "a chave não ficou confirmada");
         drop(b);
         let _ = std::fs::remove_dir_all(&pasta);
     }
@@ -4647,28 +4562,39 @@ pub(crate) mod testes {
         config::gravar(&b.conn, "backup_dias", "7").unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
-        // Lá já estão 5 cópias antigas de OUTRO computador chamado "Caixa 1"
-        // e 5 antigas deste (anotadas como enviadas por ele).
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
+        // As cópias antigas de outro computador seguem na raiz; as deste ficam
+        // na pasta identificada da loja, anotadas sob a chave da Beta.
         let antigo = |d: u32, h: &str| format!("rustinho-202601{d:02}-{h}-caixa1.{EXTENSAO}");
         let dele: Vec<String> = (1..=5).map(|d| antigo(d, "080000")).collect();
-        let minhas: Vec<String> = (1..=5).map(|d| antigo(d, "180000")).collect();
-        for n in dele.iter().chain(&minhas) {
+        let minhas_locais: Vec<String> = (1..=5).map(|d| antigo(d, "180000")).collect();
+        for n in &dele {
             std::fs::write(nuvem.join(n), b"x").unwrap();
         }
-        config::gravar(&b.conn, ENVIADAS_AO_DRIVE, &minhas.join("\n")).unwrap();
+        let destino = pasta_do_caixa(&b.conn).unwrap().unwrap();
+        std::fs::create_dir_all(&destino).unwrap();
+        let minhas: Vec<String> = minhas_locais.iter().map(|n| nome_no_drive(&b.conn, n).unwrap()).collect();
+        for n in &minhas {
+            std::fs::write(Path::new(&destino).join(n), b"x").unwrap();
+        }
+        config::gravar(&b.conn, ENVIADAS_NA_PASTA, &minhas.join("\n")).unwrap();
 
         fazer(&caminho, false).unwrap();
         enviar_pendentes(&b.conn, &caminho).unwrap();
-        let ficaram: Vec<String> = nomes_na_nuvem(&base_nuvem()).unwrap().into_iter().map(|x| x.0).collect();
+        let ficaram: Vec<String> = nomes_na_nuvem(&destino).unwrap().into_iter().map(|x| x.0).collect();
         for n in &dele {
-            assert!(ficaram.contains(n), "apagou a cópia do outro computador: {n}");
+            assert!(nuvem.join(n).exists(), "apagou a cópia do outro computador: {n}");
         }
         // Das minhas antigas (fora do prazo de 7 dias) ficam só as 2 mais
         // novas: com a de hoje, as 3 mais novas deste computador.
         let minhas_ficaram: Vec<&String> = minhas.iter().filter(|n| ficaram.contains(n)).collect();
         assert_eq!(minhas_ficaram, vec![&minhas[3], &minhas[4]]);
-        let lista = enviadas_ao_drive(&b.conn).unwrap();
+        let lista = config::ler(&b.conn, ENVIADAS_NA_PASTA)
+            .unwrap()
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>();
         assert_eq!(lista.len(), 3, "{lista:?}");
         assert!(lista.iter().all(|n| ficaram.contains(n)));
         std::env::remove_var("RUSTINHO_REMOTO");
@@ -4690,7 +4616,7 @@ pub(crate) mod testes {
         config::gravar(&b.conn, "backup_dias", &dias.to_string()).unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         (pasta, nuvem, caminho, b)
     }
 
@@ -4706,14 +4632,17 @@ pub(crate) mod testes {
             eprintln!("rclone não instalado: teste da nuvem pulado");
             return;
         }
-        let (pasta, nuvem, caminho, b) = loja_com_drive("d3-ruim", 30);
+        let (pasta, _nuvem, caminho, b) = loja_com_drive("d3-ruim", 30);
         let feito = fazer(&caminho, false).unwrap();
-        let nome = Path::new(&feito.arquivo).file_name().unwrap().to_string_lossy().to_string();
+        let nome_local = Path::new(&feito.arquivo).file_name().unwrap().to_string_lossy().to_string();
+        let nome = nome_no_drive(&b.conn, &nome_local).unwrap();
+        let remoto = PathBuf::from(pasta_do_caixa(&b.conn).unwrap().unwrap()).join(&nome);
+        std::fs::create_dir_all(remoto.parent().unwrap()).unwrap();
         let certo = std::fs::read(&feito.arquivo).unwrap();
         // 1. Metade do arquivo (envio que parou no meio).
-        std::fs::write(nuvem.join(&nome), &certo[..certo.len() / 2]).unwrap();
+        std::fs::write(&remoto, &certo[..certo.len() / 2]).unwrap();
         let r = enviar_pendentes(&b.conn, &caminho);
-        let la = std::fs::read(nuvem.join(&nome)).unwrap();
+        let la = std::fs::read(&remoto).unwrap();
         assert!(r.is_ok(), "{r:?}");
         assert!(la == certo, "a cópia pela metade no Drive contou como guardada");
         let confirmada = config::ler(&b.conn, "backup_nuvem_confirmada").unwrap().unwrap_or_default();
@@ -4722,9 +4651,9 @@ pub(crate) mod testes {
         let mut ruim = certo.clone();
         let fim = ruim.len() - 1;
         ruim[fim] ^= 1;
-        std::fs::write(nuvem.join(&nome), &ruim).unwrap();
+        std::fs::write(&remoto, &ruim).unwrap();
         enviar_pendentes(&b.conn, &caminho).unwrap();
-        assert!(std::fs::read(nuvem.join(&nome)).unwrap() == certo, "a cópia estragada no Drive contou como guardada");
+        assert!(std::fs::read(&remoto).unwrap() == certo, "a cópia estragada no Drive contou como guardada");
         assert!(situacao(&b.conn).unwrap().nuvem_erro.is_empty());
         std::env::remove_var("RUSTINHO_REMOTO");
         let _ = std::fs::remove_dir_all(&pasta);
@@ -4796,7 +4725,7 @@ pub(crate) mod testes {
         config::gravar(&b.conn, "loja_nome", "Antes").unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         let feito = fazer(&caminho, false).unwrap();
         config::gravar(&b.conn, "loja_nome", "Depois").unwrap();
         let backups = ajustes(&b.conn, Some(&caminho)).unwrap().pasta;
@@ -4838,7 +4767,7 @@ pub(crate) mod testes {
         config::gravar(&b.conn, "loja_nome", "Antes").unwrap();
         let ana = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1111", true).unwrap();
         crate::usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
-        gerente_conferido(&b.conn, &ana.id, "1111", None).unwrap();
+        crate::loja::criar_da_beta(&b.conn, &ana.id, "1111", None).unwrap();
         let feito = fazer(&caminho, false).unwrap();
         config::gravar(&b.conn, "loja_nome", "Depois").unwrap();
         let backups = ajustes(&b.conn, Some(&caminho)).unwrap().pasta;

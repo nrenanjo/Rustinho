@@ -274,7 +274,8 @@ fn d09_4_regras_de_preco_pedem_o_gerente() {
     // Loja que libera os resultados para todos: o caixa vê custo e %, mas
     // mudar preço continua pedindo o gerente (a pílula não tem marca para isso,
     // nem mandando a marca por chamada direta).
-    l.ok("gerente_salvar", json!({ "acoes": { "resultados": false, "precos": false } }));
+    // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
+    l.ok("gerente_salvar", json!({ "acoes": { "resultados": false, "precos": false }, "senha": SENHA_ANA }));
     let g = l.ok("gerente_ler", json!({}));
     assert!(g["acoes"].as_array().unwrap().iter().all(|a| a["id"] != "precos"), "{g}");
     l.entrar("Bia", SENHA_BIA);
@@ -346,7 +347,7 @@ fn d09_5_senha_presa_a_acao_e_aos_dados() {
     // a senha para aquela gravação. 010 (T005 P5): numa loja da Beta, criar um
     // gerente também leva a senha do gerente que cria (`senha_gerente`).
     l.entrar("Ana", SENHA_ANA);
-    l.ok("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
+    l.ok("gerente_salvar", json!({ "acoes": { "usuarios": false }, "senha": SENHA_ANA }));
     l.entrar("Bia", SENHA_BIA);
     let nova_gerente = json!({ "nome": "Gil", "senha": "gil-12345", "senha2": "gil-12345", "ativo": true, "gerente": true,
                 "senha_gerente": SENHA_ANA });
@@ -464,9 +465,14 @@ fn d09_8_consulta_so_le_a_propria_tela() {
     so_o_gerente(&mut l, "conflitos_listar", json!({}));
     consultar(&mut l, "simultaneidade");
     l.ok("conflitos_listar", json!({}));
+    let geracao = "SELECT COALESCE(MAX(geracao), 0) FROM loja_livres";
+    let antes = l.numero(geracao);
     so_o_gerente(&mut l, "gerente_salvar", json!({ "acoes": { "cancelar_venda": false } }));
     so_o_gerente(&mut l, "codigos_definir_pendentes", json!({}));
     assert_eq!(l.numero("SELECT COUNT(*) FROM config WHERE chave = 'gerente_livres' AND valor LIKE '%cancelar%'"), 0);
+    // 010 (T020, parecer 58, B-4): na Beta, as ações livres moram no item `livres`; a recusa não lhe deu geração nova.
+    assert!(antes >= 1, "a loja da Beta tem o item");
+    assert_eq!(l.numero(geracao), antes, "o item não mudou");
     l.ok("gerente_encerrar", json!({}));
     so_o_gerente(&mut l, "backup_ler", json!({}));
 

@@ -15,7 +15,8 @@
 //! anúncio só diz por onde achar o caixa: quem ele diz ser é provado de novo
 //! no canal autenticado (etapa 4).
 //!
-//! **Não está ligado à rede.** O `Motor` continua mandando o anúncio do
+//! (010, T006b: o protocolo 3 saiu, e o `Motor` usa este anúncio; o parágrafo abaixo é
+//! o histórico da etapa 3.) **Não estava ligado à rede.** O `Motor` continuava mandando o anúncio do
 //! protocolo 3: trocar exige o canal autenticado (decisão A5) e a convivência
 //! com os caixas da 0.9.17 (decisão A4). Enquanto o anúncio antigo sair, o
 //! R-01 continua aberto; estas funções ficam prontas para a etapa que ligar.
@@ -244,7 +245,6 @@ pub fn verificar_anuncio(
 
 #[cfg(test)]
 mod testes {
-    use super::super::aprovados::{self, Pedido, Situacao};
     use super::*;
 
     const AGORA: i64 = 1_793_000_000_000;
@@ -369,28 +369,29 @@ mod testes {
         assert_eq!(cheia.primeira_vez(&mais, AGORA), Err(Recusa::Excesso));
     }
 
-    /// A conferência completa com o registro da etapa 2: só caixa autorizado
-    /// da mesma loja; retirado e desconhecido ficam fora, e quem é recusado
-    /// não ocupa a lembrança de repetição.
+    /// A conferência completa com o registro da Beta (T006b, P4: era o da cadeia): só computador autorizado da mesma
+    /// loja; retirado e desconhecido ficam fora, e quem é recusado não ocupa a lembrança de repetição.
     #[test]
     fn anuncio_so_de_caixa_autorizado_da_loja() {
-        let (b, u) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
-        let r = raiz.publica();
-        aprovados::registrar_raiz(&b.conn, &raiz, LOJA, "Caixa 1", &u).unwrap();
+        use crate::troca::protocolo4::{acao, guardado, retirada};
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+        let loja = lr.loja_id.clone();
         let c2 = Identidade::gerar().unwrap();
-        aprovados::aprovar(&b.conn, &raiz, &r, LOJA, &Pedido::de(&c2), "Caixa 2", &u).unwrap();
+        crate::troca::sync::apoio_beta::aprovar_de_mentira(&b, &ana, c2.publica(), "disp-c2", "Caixa 2");
         let estranho = Identidade::gerar().unwrap();
         let mut rep = Repeticoes::nova();
         let conferir = |bytes: &[u8], rep: &mut Repeticoes| {
-            let av = aprovados::avaliar(&b.conn, &r, LOJA).unwrap();
-            verificar_anuncio(bytes, LOJA, AGORA, rep, |k| av.situacao(k) == Situacao::Autorizada)
+            let (_, reg) = guardado::registro(&b.conn, &lr).unwrap();
+            verificar_anuncio(bytes, &loja, AGORA, rep, |k| reg.autorizada(k))
         };
-        assert_eq!(conferir(&montar(&c2, LOJA, 47810, AGORA).unwrap(), &mut rep).unwrap().chave, c2.publica());
-        assert_eq!(conferir(&montar(&estranho, LOJA, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
+        assert_eq!(conferir(&montar(&c2, &loja, 47810, AGORA).unwrap(), &mut rep).unwrap().chave, c2.publica());
+        assert_eq!(conferir(&montar(&estranho, &loja, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
         assert_eq!(conferir(&montar(&c2, "outra-loja", 47810, AGORA).unwrap(), &mut rep), Err(Recusa::OutraLoja));
-        aprovados::retirar(&b.conn, &raiz, &r, LOJA, &c2.publica(), "saiu", &u).unwrap();
-        assert_eq!(conferir(&montar(&c2, LOJA, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
+        let ac = acao::abrir(&b.conn, "1234", acao::Quem::SoDoUsuario(&ana)).unwrap();
+        retirada::retirar_computador(&b.conn, &ac, "disp-c2", None, "saiu", &[0; 32]).unwrap();
+        assert_eq!(conferir(&montar(&c2, &loja, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
         assert_eq!(rep.vistos.len(), 1, "só o anúncio aceito ficou lembrado");
     }
 }

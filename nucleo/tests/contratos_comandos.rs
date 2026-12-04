@@ -56,7 +56,6 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     // R8 (D-AUD-8, 25/11/2026): a prévia do fechamento para a pergunta de confirmação (só lê).
     ("caixa_fechar_previa", "leitura", &["leitura"]),
     ("caixa_movimentar", "caixa", &["do_caixa", "nao_repetir"]),
-    ("caixa_readmitir", "gerente", &["nao_repetir"]),
     ("caixa_resumo", "leitura", &["leitura"]),
     ("caixa_retirar", "gerente", &["nao_repetir"]),
     ("caixas_conhecidos", "leitura", &["leitura"]),
@@ -70,6 +69,7 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("cheques_previa", "leitura", &["leitura"]),
     // dev.3.3, passo 2.3 (F03): o lugar do quadro da câmera é do núcleo; sem sessão, como o codigo_ler_foto.
     ("codigo_caminho_foto", "leitura", &["leitura", "sem_sessao"]),
+    ("codigo_de_recuperacao_ver", "leitura", &["leitura"]),
     ("codigo_ler_foto", "leitura", &["leitura", "sem_sessao"]),
     ("codigos_assumir", "gerente", &[]),
     ("codigos_confirmar_computador", "gerente", &[]),
@@ -202,8 +202,10 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("p4_convites", "gerente", &["leitura"]),
     ("p4_gerar_convite", "gerente", &[]),
     ("p4_gerar_identidade_nova", "configuracoes", &[]),
+    ("p4_gerentes_que_aprovaram", "gerente", &["leitura"]),
     ("p4_identidade", "leitura", &["leitura", "sem_sessao"]),
     ("p4_juntar_com_convite", "caixa", &["sem_sessao"]),
+    ("p4_mudancas_restantes", "leitura", &["leitura"]),
     ("p4_retirar_aprovados_por", "gerente", &[]),
     ("pagamento_estornar", "estornar", &["nao_repetir"]),
     ("pagar_alterar", "financeiro", &[]),

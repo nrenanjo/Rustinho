@@ -37,9 +37,9 @@ fn contar(c: &Connection, sql: &str) -> i64 {
     c.query_row(sql, [], |l| l.get(0)).unwrap()
 }
 
-/// Identidade da loja gravada no banco ("" = nenhuma).
+/// Identidade da loja ("" = nenhuma). T006b (P5): a da linha-raiz.
 fn loja_id(c: &Connection) -> String {
-    config::ler(c, "loja_id").unwrap().unwrap_or_default()
+    crate::loja::id(c).unwrap()
 }
 
 /// Um motor da troca de dados com portas escolhidas pelo sistema (C8: nenhuma
@@ -239,7 +239,8 @@ fn primeiro_caixa_liga_a_rede_com_o_gerente_local() {
         chamar(&mut s, "usuario_salvar", json!({ "nome": "Bia", "senha": "4321", "senha2": "4321", "ativo": true }));
     assert_eq!(r["ok"], true, "{r}");
     let bia = r["dados"]["id"].as_str().unwrap().to_string();
-    let r = chamar(&mut s, "gerente_salvar", json!({ "acoes": { "configuracoes": false } }));
+    // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
+    let r = chamar(&mut s, "gerente_salvar", json!({ "acoes": { "configuracoes": false }, "senha": "12345678" }));
     assert_eq!(r["ok"], true, "{r}");
     let r = chamar(&mut s, "sync_salvar", json!({ "ligado": false, "enderecos": "" }));
     assert_eq!(r["ok"], true, "{r}");
@@ -496,7 +497,8 @@ fn loja_com_caixa_bia() -> crate::Servico {
         chamar(&mut s, "usuario_salvar", json!({ "nome": "Bia", "senha": "4321", "senha2": "4321", "ativo": true }));
     assert_eq!(r["ok"], true, "{r}");
     let bia = r["dados"]["id"].as_str().unwrap().to_string();
-    let r = chamar(&mut s, "gerente_salvar", json!({ "acoes": { "configuracoes": false } }));
+    // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
+    let r = chamar(&mut s, "gerente_salvar", json!({ "acoes": { "configuracoes": false }, "senha": "12345678" }));
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(chamar(&mut s, "entrar", json!({ "id": bia, "senha": "4321" }))["ok"], true);
     assert!(!rede_ligada(&mut s));

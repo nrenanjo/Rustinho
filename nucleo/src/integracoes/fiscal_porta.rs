@@ -15,6 +15,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::erro::{Erro, Resultado};
+use crate::troca::protocolo4::acao::VerificacaoDoAperto;
 use crate::{auditoria, config, usuarios};
 
 /// A chave do seletor no `config` (só deste computador).
@@ -58,6 +59,17 @@ pub fn conferir_senha_do_gerente(
     senha: &str,
     para_que: &str,
 ) -> Resultado<String> {
+    conferir_com(conn, dispositivo, usuario_id, senha, para_que, None).map(|(nome, _)| nome)
+}
+
+pub(crate) fn conferir_com(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    senha: &str,
+    para_que: &str,
+    previa: Option<VerificacaoDoAperto>,
+) -> Resultado<(String, VerificacaoDoAperto)> {
     if let Some((quantidade, passou)) = usuarios::falhas(conn, BALDE_DO_GERENTE)? {
         if quantidade >= TENTATIVAS_MAXIMAS && passou < ESPERA_APOS_ERROS {
             let faltam = ESPERA_APOS_ERROS - passou;
@@ -67,10 +79,15 @@ pub fn conferir_senha_do_gerente(
             ));
         }
     }
-    if senha.is_empty() {
+    if matches!(previa, Some(VerificacaoDoAperto::Dispensada)) {
+        return Err(Erro::campo("senha", "O ambiente fiscal mudou. Confira e tente de novo."));
+    }
+    if matches!(previa, Some(VerificacaoDoAperto::NaoDigitada)) || (previa.is_none() && senha.is_empty()) {
         return Err(Erro::campo("senha", format!("Digite a senha do gerente para {para_que}.")));
     }
-    let Some(g) = usuarios::conferir_gerente(conn, senha)? else {
+    // 010 (T019; §10.2): o aperto pelo cadeado (fora de transação), com o lembrado.
+    let prova = VerificacaoDoAperto::da_chamada(previa, conn, senha)?;
+    let Some(crate::troca::protocolo4::acao::Aperto { usuario: g, conta }) = prova.aplicar(conn)? else {
         usuarios::anotar_falha(conn, BALDE_DO_GERENTE, ESPERA_APOS_ERROS)?;
         auditoria::registrar(
             conn,
@@ -84,7 +101,39 @@ pub fn conferir_senha_do_gerente(
         return Err(Erro::campo("senha", "Senha do gerente errada."));
     };
     usuarios::limpar_falhas(conn, BALDE_DO_GERENTE)?;
-    Ok(g.nome)
+    // 010 (T019; §10.2): a auditoria grava o gerente e a conta que abriu o aperto. É gravada ao abrir, antes da ação
+    // (como na compra): diz só que a senha foi aberta; a ação, se gravada, tem o registro dela (parecer 71, B-8).
+    if let Some(conta) = conta {
+        auditoria::registrar(
+            conn,
+            dispositivo,
+            Some(usuario_id),
+            "gerente.aperto",
+            "usuario",
+            &g.id,
+            &[format!(
+                "{} (conta {}) confirmou a senha de gerente para {para_que}",
+                g.nome,
+                crate::troca::protocolo4::hex(&conta)
+            )],
+        )?;
+    }
+    Ok((g.nome, prova))
+}
+
+pub(crate) fn revalidar_fiscal(
+    conn: &Connection,
+    usuario_id: &str,
+    previa: Option<&VerificacaoDoAperto>,
+) -> Resultado<()> {
+    let u = usuarios::buscar(conn, usuario_id)?;
+    if !u.ativo || !u.gerente {
+        return Err(Erro::validacao("Só um gerente ativo pode mudar o fiscal."));
+    }
+    if let Some(v) = previa {
+        v.atual(conn)?.ok_or_else(|| Erro::campo("senha", "Digite a senha de um gerente."))?;
+    }
+    Ok(())
 }
 
 /// Grava o "ligado" e o registro, juntos (C-M11 da R1: o atendente passa a transação; ou os dois, ou nenhum).
@@ -211,7 +260,7 @@ pub fn com_adaptador<T>(
 
 pub use comandos::COMANDOS;
 
-mod comandos {
+pub(crate) mod comandos {
     use serde::Deserialize;
     use serde_json::{json, Value};
 
@@ -231,14 +280,23 @@ mod comandos {
     /// C-M11 da R1: a senha é conferida antes (o erro fica registrado mesmo que o resto falhe); o "ligado" e o
     /// registro vão numa transação só.
     fn fiscal_ligar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        fiscal_ligar_com(p, dados, None)
+    }
+
+    pub(crate) fn fiscal_ligar_com(
+        p: &mut Pedido,
+        dados: Value,
+        previa: Option<super::VerificacaoDoAperto>,
+    ) -> Resultado<Value> {
         let d: Senha = ler(dados)?;
         if !p.gerente {
             return Err(crate::erro::Erro::validacao(
                 "Só um gerente liga o uso do certificado A3 e a integração fiscal.",
             ));
         }
-        let nome = super::conferir_senha_do_gerente(p.conn, p.disp, p.usuario_id, &d.senha, "ligar o fiscal")?;
+        let (nome, prova) = super::conferir_com(p.conn, p.disp, p.usuario_id, &d.senha, "ligar o fiscal", previa)?;
         let tx = p.conn.transaction()?;
+        super::revalidar_fiscal(&tx, p.usuario_id, Some(&prova))?;
         super::gravar_ligado(&tx, p.disp, p.usuario_id, p.gerente, &nome)?;
         tx.commit()?;
         Ok(json!({ "nome": nome, "estado": super::estado(p.conn, p.gerente)? }))

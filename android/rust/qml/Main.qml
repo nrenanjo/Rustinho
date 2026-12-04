@@ -180,6 +180,8 @@ ApplicationWindow {
         Tema.oculto = true
         atualizarEstado()
         trocarPara("TelaInicio")
+        // Revisão 31, A1: logo depois da criação da loja, o código de recuperação (só aparece uma vez).
+        Qt.callLater(mostrarCodigoDeRecuperacao)
         // Para testes: rustinho --textos-da-tela --abrir TelaPecas.
         // (No Android, os do teste vêm em "argumentosExtras", de main.cpp.)
         const extras = typeof argumentosExtras !== "undefined" ? argumentosExtras : []
@@ -483,6 +485,51 @@ ApplicationWindow {
         Api.chamar("gerente_encerrar")
     }
     PedirGerente { id: pedirGerente }
+
+    // 010 (revisão 31, A1; M-25): o código de recuperação da loja recém-criada aparece uma vez, logo depois da
+    // criação, e a janelinha só fecha pelo "Anotei" (sem a seta, sem o Esc, sem clicar fora).
+    function mostrarCodigoDeRecuperacao() {
+        const r = Api.chamar("codigo_de_recuperacao_ver")
+        if (r.ok && r.dados && r.dados.codigo) {
+            codigoDeRecuperacao.codigo = r.dados.codigo
+            codigoDeRecuperacao.open()
+        }
+    }
+    Painel {
+        id: codigoDeRecuperacao
+        objectName: "painelCodigoDeRecuperacao"
+        property string codigo: ""
+        comSeta: false
+        closePolicy: Popup.NoAutoClose
+        width: Math.min(520, Tema.largura - 24)
+        contentItem: ColumnLayout {
+            spacing: 14
+            Titulo { text: "Código de recuperação"; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Nota {
+                text: "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a senha de "
+                      + "gerente for esquecida, ele permite restaurar a cópia de segurança da loja. Ele não aparece "
+                      + "outra vez."
+                Layout.fillWidth: true
+            }
+            Campo {
+                objectName: "codigoDeRecuperacaoMostrado"
+                texto: codigoDeRecuperacao.codigo
+                somenteLeitura: true
+                tamanhoFonte: Tema.estreito ? 16 : 24
+                altura: 52
+                Layout.fillWidth: true
+            }
+            Botao {
+                text: "Anotei"
+                icone: "check"
+                Layout.alignment: Qt.AlignRight
+                onClicked: {
+                    codigoDeRecuperacao.codigo = ""
+                    codigoDeRecuperacao.close()
+                }
+            }
+        }
+    }
 
     function avisar(texto, tipo) {
         // I6: a repetição devolveu "ok" sem gravar de novo (a operação já estava feita).
@@ -947,12 +994,28 @@ ApplicationWindow {
         if (guiaAtiva)
             abandonarGuia(guiaAtiva)
     }
+    // 010 (T019): as janelinhas com a senha do gerente ainda em conferência
+    // (pedidoAperto) desistem do pedido e fecham: o resultado não chega a uma
+    // tela que saiu, e a senha errada conta do mesmo jeito (parecer 71, B-1).
+    function encerrarApertosDaTela() {
+        for (const p of janelinhasAbertas.slice()) {
+            if (!janelinhaViva(p) || p.pedidoAperto === 0)
+                continue
+            if (p === pedirGerente) {
+                p.desistiu = null
+                p.depois = null
+            }
+            p.cancelarAperto()
+            p.close()
+        }
+    }
     // A pilha inteira vai ser trocada (sessão encerrada, trocar de usuário,
     // backup restaurado): a pergunta e o pedido da senha do gerente que
     // estiverem abertos eram da tela (e da sessão) que sai. Fecham sem fazer
     // nada — sem confirmar e sem o "desistiu" de uma tela que já não existe.
     // Antes, ficavam abertos por cima da tela de entrada (0.9.18, frente estab).
     function fecharJanelinhas() {
+        encerrarApertosDaTela()
         dialogo.aoConfirmar = null
         dialogo.close()
         pedirGerente.desistiu = null
@@ -1515,6 +1578,19 @@ ApplicationWindow {
     }
 
     function tentarFecharJanela(fechar) {
+        // Revisão 34, B-28: o código de recuperação ainda na tela não se perde sem aviso (ele não aparece outra vez).
+        if (codigoDeRecuperacao.opened && !podeFechar) {
+            if (fechar)
+                fechar.accepted = false
+            confirmar("Você anotou o código de recuperação?",
+                      "Ele não aparece outra vez. Se fechar agora sem anotar, ele se perde.",
+                      "Fechar mesmo assim", () => {
+                          codigoDeRecuperacao.codigo = ""
+                          codigoDeRecuperacao.close()
+                          janela.close()
+                      }, "perigo")
+            return false
+        }
         if (podeFechar || estado.primeiraVez)
             return true
         if (fechar)
@@ -1763,6 +1839,10 @@ ApplicationWindow {
     }
     Rectangle {
         id: espera
+        // Durante o aperto, a espera fica dentro do painel modal (senão o Voltar e o Esc não chegam), mas no item do
+        // próprio painel, e não no contentItem, que é um ColumnLayout (parecer 71, M-1).
+        parent: Api.painelDoAperto && Api.painelDoAperto.contentItem && Api.painelDoAperto.contentItem.parent
+                ? Api.painelDoAperto.contentItem.parent : janela.contentItem
         property string texto: ""
         property string detalhe: ""
         visible: false
@@ -1787,7 +1867,11 @@ ApplicationWindow {
             }
         }
         focus: visible
-        Keys.onPressed: (evento) => evento.accepted = true
+        Keys.onPressed: evento => {
+            if ((evento.key === Qt.Key_Escape || evento.key === Qt.Key_Back) && Api.painelDoAperto)
+                Api.painelDoAperto.close()
+            evento.accepted = true
+        }
         MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (r) => r.accepted = true }
         Timer {
             interval: 300
@@ -1808,6 +1892,12 @@ ApplicationWindow {
                 y: 24
                 width: parent.width - 48
                 spacing: 12
+                // Na conferência da senha, a mesma seta da janelinha (decisão definitiva do dono: só a seta, sem
+                // texto); faz o mesmo que o Esc. No celular some, como no Painel: lá é o voltar do aparelho.
+                Seta {
+                    visible: Api.painelDoAperto !== null && !Tema.celular
+                    onClicked: { if (Api.painelDoAperto) Api.painelDoAperto.close() }
+                }
                 Titulo {
                     text: espera.texto
                     font.pixelSize: 26
@@ -1815,6 +1905,8 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Nota {
+                    // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso de "minutos" não cabe.
+                    visible: espera.detalhe !== "" || Api.painelDoAperto === null
                     text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho: isto pode levar alguns minutos."
                     font.pixelSize: 15
                     Layout.fillWidth: true
@@ -1919,6 +2011,7 @@ ApplicationWindow {
     Connections {
         target: pilha
         function onCurrentItemChanged() {
+            janela.encerrarApertosDaTela()
             // S2-R1: a conferência da lista é da tela que estava em cima; com
             // outra tela, ela termina (sem bloquear nada) e o toque guardado sai.
             if (conferirLinhaDoToque.running)

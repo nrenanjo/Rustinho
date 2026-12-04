@@ -28,8 +28,16 @@ const EXEMPLO: &str = include_str!("nfe_exemplo.xml");
 #[ignore = "só à mão: monta a loja do roteiro da lista de peças (K06)"]
 fn montar_lista_de_pecas() {
     let Some(pasta) = std::env::var_os("RUSTINHO_LOJA_TESTE").map(std::path::PathBuf::from) else { return };
-    std::fs::create_dir_all(&pasta).unwrap();
-    let mut l = Loja::abrir_em(&pasta, false);
+    let mut l = lista_de_pecas(&pasta);
+    l.para_o_programa();
+    l.fechar();
+}
+
+/// A loja do [`montar_lista_de_pecas`], ainda aberta e com a Ana na sessão (o `para_o_programa` fica para quem chama,
+/// no fim: depois dele, a Ana já não entra por aqui).
+fn lista_de_pecas(pasta: &std::path::Path) -> Loja {
+    std::fs::create_dir_all(pasta).unwrap();
+    let mut l = Loja::abrir_em(pasta, false);
     l.ok(
         "configurar_inicio",
         json!({ "loja": "Loja Teste Auto Peças", "caixa": "Caixa 1", "nome": "Ana",
@@ -82,7 +90,7 @@ fn montar_lista_de_pecas() {
     let lista = l.ok("xml_pendencias_listar", json!({}));
     let pend = lista.as_array().unwrap().iter().find(|p| p["codigoFornecedor"] == "FAG-32206").unwrap()["id"].clone();
     l.ok("xml_pendencia_resolver", json!({ "id": pend, "acao": "ligar", "produtoId": correia }));
-    l.fechar();
+    l
 }
 
 /// T058 (20/11/2026) — a loja do grupo P do roteiro `app/testes/telas_compras_trocas_t054.py`:
@@ -93,10 +101,9 @@ fn montar_lista_de_pecas() {
 #[ignore = "só à mão: monta a loja do grupo P do roteiro da T054 a T058"]
 fn montar_pendencias_com_caixa() {
     let Some(pasta) = std::env::var_os("RUSTINHO_LOJA_TESTE").map(std::path::PathBuf::from) else { return };
-    montar_lista_de_pecas();
-    let mut l = Loja::abrir_em(&pasta, false);
-    l.entrar("Ana", SENHA_ANA);
+    let mut l = lista_de_pecas(&pasta);
     l.usuario_caixa("Bia", SENHA_BIA);
+    l.para_o_programa();
     l.fechar();
 }
 
@@ -137,6 +144,7 @@ fn montar_lista_continua() {
         f["precos"][0]["lucro"] = json!("");
         l.ok("produto_salvar", f);
     }
+    l.para_o_programa();
     l.fechar();
 }
 
@@ -160,6 +168,7 @@ fn montar_geometria() {
     for i in 1..=12 {
         l.peca(&format!("PECA DE GEOMETRIA {i:02}"), "", "10,00", "5");
     }
+    l.para_o_programa();
     l.fechar();
 }
 
@@ -198,6 +207,7 @@ fn montar_chamadas_gerente() {
     let b = l.ok("backup_ler", json!({}));
     l.ok("backup_salvar", json!({ "pasta": backups.display().to_string(), "hora": b["hora"], "dias": b["dias"] }));
     std::fs::write(pasta.join("ids.json"), json!({ "cliente": cliente }).to_string()).unwrap();
+    l.para_o_programa();
     l.fechar();
 }
 
@@ -224,6 +234,7 @@ fn montar_numeros_das_telas() {
     f["precos"][0]["lucro"] = json!("");
     l.ok("produto_salvar", f);
     l.ok("caixa_abrir", json!({ "valor": "50" }));
+    l.para_o_programa();
     l.fechar();
 }
 
@@ -273,6 +284,7 @@ fn montar_campanha_l5() {
         // Nomes dos arquivos pela hora: um segundo entre os dois.
         std::thread::sleep(std::time::Duration::from_millis(1100));
     }
+    l.para_o_programa();
     l.fechar();
 }
 
@@ -449,5 +461,6 @@ fn montar_loja_p4() {
     );
     l.pessoa("cliente", "Cliente Sintetico da Loja do Gerente");
     l.ok("sync_salvar", json!({ "ligado": true, "senha": "rede-da-loja-p4", "enderecos": "" }));
+    l.para_o_programa();
     l.fechar();
 }

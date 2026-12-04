@@ -1243,9 +1243,6 @@ mod testes {
         let (lista, _) = sync::alteracoes_desde(&a.banco.conn, 0, 100_000).unwrap();
         let ultima = lista.iter().map(|x| x.seq).max().unwrap();
         sync::aplicar(&mut b.banco.conn, &lista).unwrap(); // aplicou; contador continua 0
-                                                           // Na vida real B recebeu esse lote puxando de A, e A aceitou B como
-                                                           // caixa da loja naquela hora (FALHA-01: `loja::confirmar`).
-        crate::loja::confirmar(&a.banco.conn, &b.dispositivo()).unwrap();
         let cursor0: i64 =
             b.banco.conn.query_row("SELECT COALESCE(MAX(cursor), 0) FROM sync_par", [], |x| x.get(0)).unwrap();
         assert_eq!(cursor0, 0);

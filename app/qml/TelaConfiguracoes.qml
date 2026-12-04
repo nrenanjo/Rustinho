@@ -79,6 +79,8 @@ FocusScope {
     property bool confirmarCaixaNovo: false
     // Caixas da loja (0.9.15): a versão de cada um e as pendências da troca.
     property var caixasConhecidos: []
+    // 010 (T009, P3): os gerentes que aprovaram computadores (só o gerente consulta; para os outros, fica vazia).
+    property var gerentesQueAprovaram: []
     property int prazoCompatibilidade: 7
     property var pendencias: []
     // Navegação guiada (0.9.16): aberta por janela.guiar para resolver um
@@ -606,7 +608,7 @@ FocusScope {
         const gerentes = {}
         for (const u of gerente.usuarios)
             gerentes[u.id] = u.gerente
-        janela.chamarGerente("gerente_salvar", { acoes: acoes, gerentes: gerentes }, r => {
+        const terminou = r => {
             if (r.ok) {
                 gerente = r.dados
                 alterado = false
@@ -616,6 +618,14 @@ FocusScope {
                 janela.avisar(r.erro, "erro")
                 carregarGerente()
             }
+        }
+        janela.chamarGerente("gerente_salvar", { acoes: acoes, gerentes: gerentes }, r => {
+            // 010 (T020): numa loja da Beta, mudar o que só o gerente pode fazer pede a senha de um gerente.
+            if (!r.ok && r.campo === "senha") {
+                senhaGerenteDaAcao.solicitar("gerente_salvar", { acoes: acoes, gerentes: gerentes }, "Salvando…", terminou)
+                return
+            }
+            terminou(r)
         })
     }
 
@@ -839,7 +849,8 @@ FocusScope {
     function gerarConvite() {
         codigoNovo.erro = ""
         nomeNovo.erro = ""
-        janela.chamarGerenteDemorado("p4_gerar_convite", { codigoPedido: codigoNovo.texto, nome: nomeNovo.texto },
+        senhaGerenteDaAcao.solicitar("p4_gerar_convite",
+                                     { codigoPedido: codigoNovo.texto, nome: nomeNovo.texto },
                                      "Gerando o convite…", r => {
             if (r.ok) {
                 tela.conviteGerado = r.dados
@@ -911,16 +922,12 @@ FocusScope {
                 + "ele pode ser aprovado de novo com um convite. Atenção: se ele ainda estiver aprovado, a identidade nova faz ele "
                 + "parar de trocar dados até a aprovação nova, e a identidade antiga precisa ser retirada num caixa aprovado. "
                 + "A identidade antiga fica guardada nesta pasta."
-            : p4.raiz
-              ? "Este é o primeiro caixa da loja: foi ele que aprovou os outros. Com a identidade nova, ele precisa ser "
-                + "aprovado por outro caixa aprovado da loja (com um convite). Se a loja só tem este caixa, chame o suporte "
-                + "antes: a identidade antiga fica guardada nesta pasta e pode ser recuperada."
               : "Use só se este computador não consegue mais abrir a identidade dele (por exemplo, depois de "
                 + "reinstalar o sistema). Se for só o cofre de senhas fora do ar agora, espere e tente de novo. "
                 + "A identidade antiga fica guardada nesta pasta, sem ser apagada. Depois, num caixa aprovado, o gerente "
                 + "retira este caixa da loja e o aprova de novo com um convite."
         janela.confirmar("Gerar uma identidade nova para este caixa?", texto, "Gerar identidade nova", () => {
-            janela.chamarGerenteDemorado("p4_gerar_identidade_nova", { confirmarRaiz: !!p4.raiz, confirmarRetirado: retirado }, "Gerando a identidade nova…", r => {
+            janela.chamarGerenteDemorado("p4_gerar_identidade_nova", { confirmarRetirado: retirado }, "Gerando a identidade nova…", r => {
                 if (r.ok) {
                     tela.codigoDesteCaixa = r.dados.codigoPedido
                     tela.identidadeIlegivel = ""
@@ -930,6 +937,20 @@ FocusScope {
                 }
             })
         }, "perigo")
+    }
+
+    // 010 (T009, P2): "aprovar este mesmo computador", com a senha do gerente (o núcleo recusa, com o texto, quando
+    // há outro computador autorizado na loja).
+    function aprovarEsteComputador() {
+        senhaGerenteDaAcao.solicitar("p4_aprovar_este_computador", {}, "Aprovando este computador…", r => {
+            if (r.ok) {
+                tela.sync = r.dados
+                janela.avisar("Pronto: este computador foi aprovado na loja.", "ok")
+            } else {
+                // Revisão 34, B-34: o texto do núcleo é longo (o que fazer): fica numa janelinha até a pessoa ler.
+                janela.confirmar("Este computador não foi aprovado", r.erro, "Entendi", () => {}, "principal")
+            }
+        })
     }
 
     function usarConvite() {
@@ -949,22 +970,6 @@ FocusScope {
         })
     }
 
-    function liberarCaixasAntigos(dias) {
-        janela.chamarGerente("p4_convivencia_p3", { dias: dias }, r => {
-            if (!r.ok) {
-                if (r.campo === "dias")
-                    diasAntigos.erro = r.erro
-                else
-                    janela.avisar(r.erro, "erro")
-                return
-            }
-            diasAntigos.erro = ""
-            tela.sync = r.dados
-            janela.avisar(dias === null ? "Caixas antigos recusados a partir de agora."
-                                        : "Caixas antigos liberados neste caixa até " + r.dados.p4.convivenciaAteTexto + ".", "ok")
-        })
-    }
-
     function carregarCaixas() {
         const acompanhar = !!janela && !!tela.guia && tela.guia.requisito.campos[0] === "caixa_bloqueando"
         if (acompanhar)
@@ -974,6 +979,10 @@ FocusScope {
             caixasConhecidos = c.dados.caixas
             prazoCompatibilidade = c.dados.prazoDias
         }
+        // Revisão 31, M1 e B-27: só o gerente na tela consulta, e só aparece quem tem computadores para retirar
+        // (este computador nunca sai por aqui).
+        const g = janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente ? Api.chamar("p4_gerentes_que_aprovaram") : null
+        gerentesQueAprovaram = g && g.ok ? g.dados.filter(x => x.retiraveis > 0) : []
         if (verSimultaneidade) {
             const p = Api.chamar("pendencias_listar")
             pendencias = p.ok ? p.dados : []
@@ -983,32 +992,19 @@ FocusScope {
     }
 
     function retirarCaixa(c) {
-        // T013 (DT-P4-40): o caixa com chave é retirado de verdade (pela chave, P4); a lista dos que
-        // caem junto (P4-4) aparece antes de confirmar. O caixa sem chave (versão antiga) segue como antes.
-        const comChave = !!c.temChave
-        const juntos = c.dependentes && c.dependentes.length > 0
-                       ? " Também deixam de ser aprovados, porque foram aprovados por ele: " + c.dependentes.join(", ")
-                         + ". Depois, aprove-os de novo com um convite."
-                       : ""
+        // T006b (D15, P4): a retirada é pela chave do computador (a assinada pela loja); a senha da rede e o
+        // "quem cai junto" da cadeia saíram.
         motivoReferencia.perguntar(
             "Retirar " + c.nome + " da loja?",
-            comChave
-            ? "Use só quando este computador deixou de ser da loja. Ele deixa de trocar dados com os caixas atualizados, "
-              + "mesmo com a senha da rede, e não conta mais para a versão dos caixas. Para voltar, só com uma aprovação nova do gerente."
-              + " (Se algum caixa estiver com os caixas antigos liberados, troque também a senha da rede: por ele, quem tem a senha ainda troca dados.)"
-              + juntos + " Fica no histórico com o seu nome e o motivo."
-            // T076 (OPUS-D-3): a retirada não tira a senha da rede do computador; a tela não promete o contrário.
-            : "Use só quando este computador deixou de ser da loja. Ele para de trocar dados e não conta mais para a versão dos caixas. "
-              + "Atenção: quem souber a senha da rede consegue entrar de novo, com outro computador ou com este mesmo. Se ele saiu da loja "
-              + "(vendido, roubado ou de alguém que saiu), troque a senha da rede em todos os caixas. "
-              + "Fica no histórico com o seu nome e o motivo.",
-            "Retirar da loja", (m, pronto) => janela.chamarGerenteDemorado("caixa_retirar", { dispositivo: c.dispositivo, motivo: m },
-                                                                         "Retirando o caixa…", r => {
+            "Use só quando este computador deixou de ser da loja. Ele deixa de trocar dados com os caixas da loja e não "
+            + "conta mais para a versão dos caixas. Para voltar, só com um convite novo do gerente. "
+            + "Fica no histórico com o nome do gerente e o motivo.",
+            "Retirar da loja", (m, pronto) => senhaGerenteDaAcao.solicitar("caixa_retirar",
+                { dispositivo: c.dispositivo, motivo: m }, "Retirando o caixa…", r => {
                 pronto(r)
                 if (r.ok) {
                     carregarCaixas()
-                    janela.avisar(comChave ? c.nome + " foi retirado da loja: não troca mais dados com nenhum caixa."
-                                           : c.nome + " foi retirado da loja. Se ele saiu da loja, troque a senha da rede em todos os caixas.", "ok")
+                    janela.avisar(c.nome + " foi retirado da loja: não troca mais dados com nenhum caixa.", "ok")
                     // Caso 6: a guia volta à OS só se o núcleo confirmar que
                     // nenhum caixa bloqueia mais; senão destaca o próximo.
                     if (tela.guia && !janela.concluirGuia(true))
@@ -1018,6 +1014,26 @@ FocusScope {
             "Motivo (por que sai da loja?)", "perigo")
     }
 
+    // 010 (T009, P3; H6, I12): "retirar tudo o que o gerente aprovou". Este computador fica de fora (o núcleo avisa);
+    // com a lista vazia, nada muda.
+    function retirarAprovadosPor(g) {
+        motivoReferencia.perguntar(
+            "Retirar os computadores aprovados por " + g.nome + "?",
+            "Use quando a senha deste gerente vazou. Todos os computadores que ele aprovou saem da loja e deixam de "
+            + "trocar dados; este computador fica. Para voltar, cada um precisa de um convite novo. "
+            + "Fica no histórico com o nome do gerente que retirou e o motivo.",
+            "Retirar todos", (m, pronto) => senhaGerenteDaAcao.solicitar("p4_retirar_aprovados_por",
+                { conta: g.conta, motivo: m }, "Retirando os computadores…", r => {
+                pronto(r)
+                if (r.ok) {
+                    carregarCaixas()
+                    // Revisões 31 (M1) e 34 (B-30): o núcleo monta o aviso (quantos saíram e por que este ficou).
+                    janela.avisar(r.dados.aviso, r.dados.retirados > 0 ? "ok" : "info")
+                }
+            }),
+            "Motivo (por que saem da loja?)", "perigo")
+    }
+
     // C2R2-5: o caixa com duas identidades aprovadas (aprovações ao mesmo tempo em
     // caixas diferentes): o gerente retira a que não vale mais; o caixa continua.
     function retirarIdentidade(c, ident) {
@@ -1025,13 +1041,8 @@ FocusScope {
             "Retirar a identidade " + ident.codigo + " de " + c.nome + "?",
             "Use para a identidade que não vale mais (a que não aparece no próprio caixa, em Configurações › Caixas da loja). "
             + "Ela sai da loja para sempre; o caixa continua com a outra."
-            // C2R3-8: quem cai junto com esta identidade.
-            + (ident.dependentes && ident.dependentes.length > 0
-               ? " Também deixam de ser aprovados, porque foram aprovados por ela: " + ident.dependentes.join(", ")
-                 + ". Depois, aprove-os de novo com um convite."
-               : "")
-            + " Fica no histórico com o seu nome e o motivo.",
-            "Retirar a identidade", (m, pronto) => janela.chamarGerenteDemorado("caixa_retirar",
+            + " Fica no histórico com o nome do gerente e o motivo.",
+            "Retirar a identidade", (m, pronto) => senhaGerenteDaAcao.solicitar("caixa_retirar",
                 { dispositivo: c.dispositivo, motivo: m, chave: ident.chave }, "Retirando a identidade…", r => {
                 pronto(r)
                 if (r.ok) {
@@ -1042,39 +1053,93 @@ FocusScope {
             "Motivo (por que esta identidade sai?)", "perigo")
     }
 
-    // C2R5-1: no primeiro caixa, com o registro de caixas cheio, o caixa já retirado por outro
-    // caixa é retirado também aqui: o lugar que ele ocupa no registro volta.
-    function liberarLugar(c) {
-        const chaves = c.liberarLugar || []
-        if (chaves.length === 0)
-            return
-        motivoReferencia.perguntar(
-            "Liberar o lugar de " + c.nome + "?",
-            "Este caixa já foi retirado da loja por outro caixa, mas o lugar que ele ocupa no registro de caixas só volta "
-            + "quando o primeiro caixa da loja (este) também o retira. Depois disso, os outros caixas voltam a aprovar "
-            + "caixas novos. Fica no histórico com o seu nome e o motivo.",
-            "Liberar o lugar", (m, pronto) => janela.chamarGerenteDemorado("caixa_retirar",
-                { dispositivo: c.dispositivo, motivo: m, chave: chaves[0] }, "Liberando o lugar…", r => {
-                pronto(r)
-                if (r.ok) {
-                    carregarCaixas()
-                    janela.avisar("O lugar de " + c.nome + " no registro de caixas voltou.", "ok")
-                }
-            }),
-            "Motivo (por que ele saiu da loja?)", "perigo")
-    }
+    // Estas duas ações da Beta pedem a senha do gerente na própria chamada.
+    // A senha fica apenas no campo e no pedido em memória, e o mesmo identificador
+    // da operação é preservado se uma senha incorreta precisar ser tentada de novo.
+    Painel {
+        id: senhaGerenteDaAcao
+        property string comando: ""
+        property var dados: null
+        property string textoEspera: ""
+        property var depois: null
+        width: Math.min(460, Tema.largura - 24)
 
-    function readmitirCaixa(c) {
-        janela.confirmar("Readmitir " + c.nome + "?", "Ele volta a trocar dados com os caixas da loja.", "Readmitir", () => {
-            janela.chamarGerente("caixa_readmitir", { dispositivo: c.dispositivo }, r => {
-                if (r.ok) {
-                    carregarCaixas()
-                    janela.avisar(c.nome + " foi readmitido.", "ok")
-                } else {
-                    janela.avisar(r.erro, "erro")
+        function solicitar(comando, dados, textoEspera, depois) {
+            senhaGerenteDaAcao.comando = comando
+            senhaGerenteDaAcao.dados = Api.comChave(dados)
+            senhaGerenteDaAcao.textoEspera = textoEspera
+            senhaGerenteDaAcao.depois = depois
+            campoSenhaGerente.texto = ""
+            campoSenhaGerente.erro = ""
+            open()
+            campoSenhaGerente.focar()
+        }
+
+        function confirmar() {
+            if (!campoSenhaGerente.texto) {
+                campoSenhaGerente.erro = "Digite a senha do gerente."
+                campoSenhaGerente.focar()
+                return
+            }
+            const comandoPedido = comando
+            const dadosBase = Object.assign({}, dados)
+            const dadosPedido = Object.assign({}, dadosBase, { senha: campoSenhaGerente.texto })
+            const textoPedido = textoEspera
+            const retorno = depois
+            campoSenhaGerente.texto = ""
+            close()
+            Api.chamarDemorado(comandoPedido, dadosPedido, textoPedido, r => {
+                if (!r.ok && r.campo === "senha") {
+                    senhaGerenteDaAcao.comando = comandoPedido
+                    senhaGerenteDaAcao.dados = dadosBase
+                    senhaGerenteDaAcao.textoEspera = textoPedido
+                    senhaGerenteDaAcao.depois = retorno
+                    campoSenhaGerente.erro = r.erro
+                    open()
+                    campoSenhaGerente.focar()
+                    return
                 }
+                if (retorno)
+                    retorno(r)
             })
-        })
+        }
+
+        onClosed: {
+            campoSenhaGerente.texto = ""
+            campoSenhaGerente.erro = ""
+            comando = ""
+            dados = null
+            textoEspera = ""
+            depois = null
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 14
+            Titulo {
+                text: "Senha do gerente"
+                font.pixelSize: 30
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            Nota {
+                text: "Confirme com a senha do gerente para concluir esta ação. A senha vale só para esta operação."
+                font.pixelSize: 15
+                Layout.fillWidth: true
+            }
+            Campo {
+                id: campoSenhaGerente
+                rotulo: "Senha do gerente"
+                senha: true
+                maximo: 256
+                Layout.fillWidth: true
+                onConfirmado: senhaGerenteDaAcao.confirmar()
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                Botao { text: "Confirmar"; icone: "check"; onClicked: senhaGerenteDaAcao.confirmar() }
+            }
+        }
     }
 
     function arquivarPendencia(p) {
@@ -1112,7 +1177,6 @@ FocusScope {
             syncLigado.checked = sync.ligado
             syncEnderecos.texto = sync.enderecos
             syncInterfaces.texto = sync.interfaces
-            syncSenha.texto = ""
         }
         if (acompanhar)
             _atualizarDestaqueDeLista()
@@ -1132,17 +1196,15 @@ FocusScope {
     }
 
     function salvarSync() {
-        syncSenha.erro = ""
         syncEnderecos.erro = ""
         syncInterfaces.erro = ""
         // O campo das interfaces só existe no modo completo; no simples não se manda nada.
-        const dados = { ligado: syncLigado.checked, senha: syncSenha.texto, enderecos: syncEnderecos.texto }
+        const dados = { ligado: syncLigado.checked, enderecos: syncEnderecos.texto }
         if (completo)
             dados.interfaces = syncInterfaces.texto
         janela.chamarGerente("sync_salvar", dados, r => {
             if (r.ok) {
                 sync = r.dados
-                syncSenha.texto = ""
                 if (syncLigado.checked && sync.tarefasComFalha && sync.tarefasComFalha.length > 0)
                     janela.avisar("A troca de dados não pôde começar: " + sync.tarefasComFalha[0].motivo, "erro")
                 else
@@ -1152,7 +1214,7 @@ FocusScope {
             } else if (r.campo === "interfaces") {
                 syncInterfaces.erro = r.erro
             } else {
-                syncSenha.erro = r.erro
+                janela.avisar(r.erro, "erro")
             }
         })
     }
@@ -1184,6 +1246,19 @@ FocusScope {
         return s < 60 ? "há " + Math.max(s, 1) + " s" : s < 3600 ? "há " + Math.round(s / 60) + " min" : Qt.formatDateTime(new Date(iso), "dd/MM HH:mm")
     }
 
+    // 010 (revisão 31, M4; T007): quantas mudanças a conta de gerente de quem está na tela ainda pode fazer (-1: não se
+    // aplica, fora da Beta ou sem conta).
+    property int mudancasRestantes: -1
+    function carregarMudancas() {
+        // Revisão 34, B-33: só o gerente na tela tem conta de gerente; para os outros, nem se calcula.
+        if (!(janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente)) {
+            mudancasRestantes = -1
+            return
+        }
+        const r = Api.chamar("p4_mudancas_restantes")
+        mudancasRestantes = r.ok && r.dados.restantes !== null && r.dados.restantes !== undefined ? r.dados.restantes : -1
+    }
+
     function trocarSenha() {
         atual.erro = ""
         nova.erro = ""
@@ -1194,6 +1269,7 @@ FocusScope {
             nova.texto = ""
             nova2.texto = ""
             janela.avisar("Senha trocada.", "ok")
+            carregarMudancas()
             return
         }
         const campos = { atual: atual, nova: nova, nova2: nova2 }
@@ -1480,6 +1556,18 @@ FocusScope {
                     titulo: "Minha senha"
                     color: Tema.azul
                     Layout.fillWidth: true
+                    // Revisão 31, M4 (T007): cada troca de senha gasta uma das mudanças da conta de gerente.
+                    Nota {
+                        objectName: "mudancasRestantes"
+                        visible: tela.mudancasRestantes >= 0
+                        text: tela.mudancasRestantes === 0
+                              ? "Esta conta de gerente não tem mais mudanças: a senha não pode mais ser trocada. Ela só "
+                                + "pode sair da loja."
+                              : "Esta conta de gerente ainda pode fazer " + tela.mudancasRestantes
+                                + (tela.mudancasRestantes === 1 ? " mudança" : " mudanças")
+                                + " (trocar a senha ou criar gerentes)."
+                        Layout.fillWidth: true
+                    }
                     Linha {
                         spacing: 12
                         Layout.fillWidth: true
@@ -1494,9 +1582,8 @@ FocusScope {
                         Campo {
                             id: nova
                             rotulo: "Nova senha"
-                            dica: (janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente)
-                                  ? "Pelo menos 8 caracteres"
-                                  : "Pelo menos 4 caracteres"
+                            // M-28 (T013; parecer 40, M-2): a dica cabe no campo; a recomendação vai na nota abaixo.
+                            dica: "Pelo menos 4 caracteres"
                             senha: true
                             maximo: 256
                             Layout.fillWidth: true
@@ -1510,6 +1597,12 @@ FocusScope {
                             Layout.fillWidth: true
                             onConfirmado: tela.trocarSenha()
                         }
+                    }
+                    Nota {
+                        objectName: "recomendacaoSenhaGerente"
+                        visible: !!(janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente)
+                        text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
+                        Layout.fillWidth: true
                     }
                     Botao {
                         text: "Trocar minha senha"
@@ -1770,17 +1863,6 @@ FocusScope {
                         spacing: 12
                         Layout.fillWidth: true
                         Campo {
-                            id: syncSenha
-                            rotulo: "Senha da rede da loja"
-                            dica: tela.sync && tela.sync.temSenha ? "•••••••• (deixe vazio para manter)"
-                                  : tela.sync && tela.sync.p4 && tela.sync.p4.aprovado ? "Não precisa neste caixa (só para os caixas antigos)"
-                                  : "A mesma em todos os caixas"
-                            senha: true
-                            podeColar: true
-                            maximo: 256
-                            Layout.fillWidth: true
-                        }
-                        Campo {
                             id: syncEnderecos
                             rotulo: "Endereço dos outros caixas"
                             dica: "Só se não se acharem sozinhos (ex.: 192.168.0.12 ou caixa2.loja.local)"
@@ -1837,12 +1919,6 @@ FocusScope {
                               + (falhas.some(f => f.situacao === "parada")
                                  ? ". Quando a porta liberar, toque em “Tentar de novo” (ou feche e abra o Rustinho; se continuar, chame o suporte)." : ".")
                         color: Tema.vermelho
-                        font.pixelSize: 13
-                        Layout.fillWidth: true
-                    }
-                    Nota {
-                        visible: !!tela.sync && tela.sync.senhaFraca
-                        text: "A senha da rede tem menos de 4 caracteres. Quando puder, troque-a em todos os caixas."
                         font.pixelSize: 13
                         Layout.fillWidth: true
                     }
@@ -2235,44 +2311,56 @@ FocusScope {
                         text: "Usar o convite"
                         onClicked: tela.usarConvite()
                     }
-
-                    // Os caixas antigos (antes da 0.9.19): recusados, ou liberados por alguns dias (A4).
+                    // 010 (T009, P2; G1, H1, I3): sem outro computador da loja autorizado para gerar um convite (por
+                    // exemplo, depois de restaurar a cópia de segurança num computador novo), o gerente aprova este
+                    // mesmo, com a senha dele.
                     Nota {
-                        visible: !!faixaSeguranca.p4 && faixaSeguranca.p4.temRaiz
-                        text: !faixaSeguranca.p4 ? ""
-                              : faixaSeguranca.p4.convivenciaAte
-                                ? "Caixas antigos (antes da versão 0.9.19) liberados neste caixa até " + faixaSeguranca.p4.convivenciaAteTexto
-                                  + ": eles trocam dados com este caixa, e os dados chegam aos outros caixas por ele. Depois, só os caixas atualizados."
-                                : "Caixas antigos (antes da versão 0.9.19) não trocam dados com este caixa. Se precisar de um tempo para "
-                                  + "atualizá-los, libere-os aqui por alguns dias (no máximo " + faixaSeguranca.p4.convivenciaMaximaDias
-                                  + "): este caixa serve de ponte entre eles e os caixas atualizados."
+                        visible: botaoAprovarEste.visible
+                        text: "Nenhum outro computador da loja funcionando para gerar o convite? O gerente pode aprovar "
+                              + "este mesmo computador com a senha dele. Só dá certo quando nenhum outro computador da "
+                              + "loja está aprovado."
                         Layout.fillWidth: true
                     }
-                    Row {
-                        visible: !!faixaSeguranca.p4 && faixaSeguranca.p4.temRaiz
-                        spacing: 12
-                        Campo {
-                            id: diasAntigos
-                            objectName: "diasCaixasAntigos"
-                            visible: !faixaSeguranca.p4 || !faixaSeguranca.p4.convivenciaAte
-                            rotulo: "Por quantos dias"
-                            texto: "7"
-                            numerico: true
-                            maximo: 2
-                            width: 160
-                        }
-                        Botao {
-                            visible: !faixaSeguranca.p4 || !faixaSeguranca.p4.convivenciaAte
-                            anchors.bottom: diasAntigos.bottom
-                            text: "Liberar os caixas antigos"
-                            tipo: "secundario"
-                            onClicked: tela.liberarCaixasAntigos(parseInt(diasAntigos.texto, 10) || 0)
-                        }
-                        Botao {
-                            visible: !!faixaSeguranca.p4 && !!faixaSeguranca.p4.convivenciaAte
-                            text: "Recusar os caixas antigos agora"
-                            tipo: "secundario"
-                            onClicked: tela.liberarCaixasAntigos(null)
+                    Botao {
+                        id: botaoAprovarEste
+                        objectName: "aprovarEsteComputador"
+                        visible: !!faixaSeguranca.p4 && faixaSeguranca.p4.temRaiz && !faixaSeguranca.p4.aprovado
+                                 && !faixaSeguranca.p4.retirado
+                        text: "Aprovar este mesmo computador"
+                        tipo: "secundario"
+                        onClicked: tela.aprovarEsteComputador()
+                    }
+
+                }
+
+                // ---- 010 (T009, P3; H6, I12): retirar de uma vez tudo o que um gerente aprovou (a senha dele vazou) ----
+                Faixa {
+                    objectName: "faixaRetirarDoGerente"
+                    visible: tela.secao === "caixas" && tela.gerentesQueAprovaram.length > 0
+                    titulo: "Computadores aprovados por gerente"
+                    subtitulo: "se a senha de um gerente vazou, retire de uma vez os computadores que ele aprovou"
+                    color: Tema.pergaminho
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: tela.gerentesQueAprovaram
+                        delegate: RowLayout {
+                            id: linhaGerente
+                            required property var modelData
+                            spacing: 12
+                            Layout.fillWidth: true
+                            Nota {
+                                text: linhaGerente.modelData.nome + ": " + linhaGerente.modelData.retiraveis
+                                      + (linhaGerente.modelData.retiraveis === 1 ? " computador aprovado"
+                                                                                : " computadores aprovados")
+                                      + " (fora este)"
+                                Layout.fillWidth: true
+                            }
+                            Botao {
+                                objectName: "retirarDoGerente"
+                                text: "Retirar todos"
+                                tipo: "secundario"
+                                onClicked: tela.retirarAprovadosPor(linhaGerente.modelData)
+                            }
                         }
                     }
                 }
@@ -2334,8 +2422,6 @@ FocusScope {
                                                  + (linhaCaixa.modelData.retiradoPor ? " (" + linhaCaixa.modelData.retiradoPor + ")" : "") + "." : "")
                                               + (linhaCaixa.modelData.retiradoPelaChave ? " Retirado pela chave: para voltar, só com uma aprovação nova do gerente." : "")
                                               // C2R3-4: aprovado de novo (chave nova), ainda com o bloqueio antigo.
-                                              + (linhaCaixa.modelData.situacao === "retirado" && linhaCaixa.modelData.temChave
-                                                 ? " Aprovado de novo pelo convite, mas ainda com o bloqueio antigo: toque em Readmitir para ele voltar a trocar dados." : "")
                                               + (linhaCaixa.modelData.raiz ? " É o primeiro caixa da loja: ele aprova os outros e não pode ser retirado." : "")
                                         textFormat: Text.PlainText
                                         color: linhaCaixa.modelData.bloqueia ? Tema.vermelhoDaFaixa(linhaCaixa.par) : Tema.tintaSuaveDaFaixa(linhaCaixa.par)
@@ -2377,19 +2463,6 @@ FocusScope {
                                     text: "Retirar da loja"
                                     tipo: "discreto"
                                     onClicked: tela.retirarCaixa(linhaCaixa.modelData)
-                                }
-                                Botao {
-                                    // C2R5-1: só no primeiro caixa, com o registro de caixas cheio.
-                                    visible: (linhaCaixa.modelData.liberarLugar || []).length > 0
-                                    text: "Liberar o lugar"
-                                    tipo: "secundario"
-                                    onClicked: tela.liberarLugar(linhaCaixa.modelData)
-                                }
-                                Botao {
-                                    visible: linhaCaixa.modelData.situacao === "retirado" && !linhaCaixa.modelData.retiradoPelaChave
-                                    text: "Readmitir"
-                                    tipo: "secundario"
-                                    onClicked: tela.readmitirCaixa(linhaCaixa.modelData)
                                 }
                             }
                         }
@@ -2531,7 +2604,7 @@ FocusScope {
                     corTitulo: Tema.verdeEscuro
                     Layout.fillWidth: true
                     Nota {
-                        text: "Cada gerente troca a própria senha em “Minha senha”. A senha de gerente precisa ter pelo menos 8 caracteres; como ela também protege os backups, quanto mais longa, melhor."
+                        text: "Cada gerente troca a própria senha em “Minha senha”. A senha de gerente precisa ter pelo menos 4 caracteres. Recomendamos uma frase curta: ela protege a loja e as cópias de segurança."
                         font.pixelSize: 14
                         Layout.fillWidth: true
                     }
@@ -3516,6 +3589,7 @@ FocusScope {
     PerguntaMotivo { id: motivoReferencia; onFeito: tela.recarregarReferencias() }
 
     Component.onCompleted: {
+        carregarMudancas()
         janelaAoSair = janela
         completo = janela.podeGerente("configuracoes", true)
         verBackup = janela.podeGerente("backup", true)

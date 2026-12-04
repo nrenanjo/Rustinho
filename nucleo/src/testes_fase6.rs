@@ -1259,8 +1259,25 @@ fn r19_so_o_gerente_desfaz_a_devolucao() {
         let b = s.banco_para_teste();
         let (c, disp) = (&b.conn, b.dispositivo.clone());
         let ana: String = c.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
-        // "cheque_devolucao" na lista dos livres (uma configuração adulterada ou vinda de fora): nem assim.
+        // "cheque_devolucao" na lista dos livres (uma configuração adulterada ou vinda de fora): nem assim. 010 (T020):
+        // na Beta a configuração nem é lida; "estornar" e "financeiro" ficam livres pelo item `livres` assinado.
         crate::config::gravar(c, "gerente_livres", "estornar,financeiro,cheque_devolucao").unwrap();
+        {
+            use crate::troca::protocolo4::{acao, guardado, registro_plano::Livres};
+            let raiz = guardado::raiz(c).unwrap().unwrap();
+            let ac = acao::abrir(c, "12345678", acao::Quem::SoDoUsuario(&ana)).unwrap();
+            let estado = guardado::contas(c, &raiz).unwrap();
+            let item = Livres::assinar(
+                &ac.par_loja().unwrap(),
+                &ac.par_conta().unwrap(),
+                ac.conta,
+                &raiz.loja_id,
+                2,
+                vec!["estornar".into(), "financeiro".into()],
+                "2026-12-03T12:00:00Z",
+            );
+            guardado::aplicar_livres(c, &raiz, &estado, std::slice::from_ref(&item)).unwrap();
+        }
         let conta = financeiro::salvar_conta(
             c,
             &disp,
@@ -1995,42 +2012,6 @@ fn e14_r26_recibo_reimpresso_com_o_cadastro_de_hoje_e_aviso_no_manual() {
         manual.contains("**Segunda via do recibo do crediário:** sai com o cadastro **de hoje** do cliente."),
         "o manual avisa a regra 26"
     );
-}
-
-/// F02 · revisão (observação): depois que um gerente entra e a loja ganha a
-/// chave, o aviso do dia some, mas os backups feitos antes (sem tranca)
-/// continuam na pasta até a retenção apagá-los; a lista do Backup mostra
-/// cada um como "sem trancar". Nenhum outro caminho grava backup sem tranca
-/// com a chave criada.
-#[test]
-fn f02_revisao_backups_de_antes_da_chave_continuam_sem_tranca() {
-    let pasta = pasta_nova("f02");
-    let db = pasta.join("rustinho.db");
-    let u = {
-        let b = Banco::abrir(&db).unwrap();
-        let u = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap().id;
-        // Ana é gerente: só o cadeado de um gerente ativo vai dentro do backup (T073: um backup trancado sem
-        // nenhum cadeado sai como erro, porque ninguém o abre).
-        usuarios::definir_gerente(&b.conn, &u, true).unwrap();
-        u
-    };
-    crate::backup::fazer(&db, false).unwrap();
-    let backups = pasta.join("backups");
-    let aviso = |c: &Connection| crate::avisos::do_dia(c).unwrap().iter().any(|a| a.id == "backup_sem_tranca");
-    {
-        let b = Banco::abrir(&db).unwrap();
-        assert!(aviso(&b.conn), "sem a chave: avisa");
-        crate::backup::gerente_conferido(&b.conn, &u, "12345678", None).unwrap();
-        assert!(!aviso(&b.conn), "com a chave: o aviso some");
-    }
-    // Garante um nome diferente para o backup novo (o nome tem a hora em segundos).
-    std::thread::sleep(std::time::Duration::from_millis(1100));
-    crate::backup::fazer(&db, false).unwrap();
-    let lista = crate::backup::listar(&backups);
-    assert_eq!(lista.len(), 2, "{:?}", lista.iter().map(|c| &c.nome).collect::<Vec<_>>());
-    assert_eq!(lista.iter().filter(|c| !c.tem_senha).count(), 1, "o de antes da chave continua sem tranca");
-    assert_eq!(lista.iter().filter(|c| c.tem_senha).count(), 1, "o novo sai trancado");
-    let _ = std::fs::remove_dir_all(&pasta);
 }
 
 // ---------------------------------------------------------------------------
