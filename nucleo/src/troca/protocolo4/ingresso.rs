@@ -438,6 +438,7 @@ pub fn aplicar_entrada(conn: &Connection, r: &RegistroDaEntrada) -> Resultado<(E
     let (estado, reg) = guardado::aplicar(conn, &r.linha_raiz, &r.criacoes, &r.eventos, &r.aprovacoes, &r.retiradas)?;
     // T020 (P3): o item `livres`, pelo estado já gravado.
     guardado::aplicar_livres(conn, &r.linha_raiz, &estado, &r.livres)?;
+    // 010 (T018; desenho A §8.2): o passo único do ingresso é o do fim do `guardado::aplicar` (a mesma junção da viagem).
     Ok((estado, reg))
 }
 

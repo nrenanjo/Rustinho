@@ -623,7 +623,61 @@ pub fn aplicar_com_relato_herdando(
     let desconhecidos = estado.esperando - estado.segurados + reg.de_conta_desconhecida;
     let (e, r) = registro(conn, raiz)?;
     apagar_desconhecidos_de_retirados(conn, &r)?;
+    // 010 (T018; desenho A §8.2): o passo único no fim de toda junção (a viagem e o ingresso).
+    refazer_usuarios(conn, &e)?;
     Ok((e, r, desconhecidos))
+}
+
+/// 010 (T018; desenho A §8.2, V7-B6): grava `uso` sem registrar nada no log da troca e devolve a marca `aplicando` ao
+/// valor que ela tinha (e não a 0, como o `sync::sem_registrar`): dentro de um lote da troca (a marca já ligada), o
+/// resto do lote continua sem virar alteração local. Fica aqui (e não no `sync`) porque o `protocolo4` não depende do
+/// `sync` (seria um ciclo novo entre os módulos).
+pub(crate) fn sem_registrar_mantendo<T>(
+    conn: &Connection,
+    uso: impl FnOnce(&Connection) -> Resultado<T>,
+) -> Resultado<T> {
+    let antes: i64 = conn.query_row("SELECT aplicando FROM sync_estado WHERE id = 1", [], |l| l.get(0))?;
+    conn.execute("UPDATE sync_estado SET aplicando = 1 WHERE id = 1", [])?;
+    // Parecer 77, B-11: a marca volta ao valor de antes também quando `uso` falha (quem chama pode seguir na mesma
+    // transação, e nada dela pode deixar de ir ao log por engano).
+    let r = uso(conn);
+    conn.execute("UPDATE sync_estado SET aplicando = ?1 WHERE id = 1", [antes])?;
+    r
+}
+
+/// 010 (T018; desenho A §8.2): o passo único "refazer as colunas derivadas" da `usuario` pelo `estado` das contas:
+/// a linha com conta fica gerente, ativa e com o marcador no `senha_hash`; a linha sem conta deixa de ser gerente.
+/// Idempotente: compara antes e só escreve o que mudou, sem gravar alteração no log (nada disto viaja: cada caixa
+/// refaz igual a partir do mesmo estado). Devolve quantas linhas mudou.
+pub fn refazer_usuarios(conn: &Connection, estado: &EstadoDasContas) -> Resultado<usize> {
+    let marcador = crate::usuarios::MARCADOR_DE_GERENTE;
+    let linhas: Vec<(String, bool, bool, String)> = conn
+        .prepare("SELECT id, gerente, ativo, senha_hash FROM usuario")?
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let mudar: Vec<(String, bool, bool, String)> = linhas
+        .into_iter()
+        .filter_map(|(id, gerente, ativo, hash)| match estado.derivadas_da_linha(&id) {
+            Some(d) if (gerente, ativo, hash.as_str()) != (d.gerente, d.ativo, marcador) => {
+                Some((id, d.gerente, d.ativo, marcador.to_string()))
+            }
+            None if gerente => Some((id, false, ativo, hash)),
+            _ => None,
+        })
+        .collect();
+    if mudar.is_empty() {
+        return Ok(0);
+    }
+    sem_registrar_mantendo(conn, |c| {
+        for (id, gerente, ativo, hash) in &mudar {
+            c.execute(
+                "UPDATE usuario SET gerente = ?2, ativo = ?3, senha_hash = ?4 WHERE id = ?1",
+                params![id, gerente, ativo, hash],
+            )?;
+        }
+        Ok(())
+    })?;
+    Ok(mudar.len())
 }
 
 /// 010 (T009, P(-1); B-6 das revisões 27 e 29): o número de itens de conta desconhecida que um caixa deu (o aviso de
@@ -1037,6 +1091,20 @@ mod testes {
     const DATA: &str = loja::testes::DATA;
     const ANA: &str = "0193a1b2-c3d4-7e5f-8a9b-000000000001";
     const BIA: &str = "0193a1b2-c3d4-7e5f-8a9b-000000000002";
+
+    /// 010 (T018, parecer 77, B-11): quando o uso falha, a marca `aplicando` volta ao valor de antes (aqui, 0), e o
+    /// erro chega a quem chamou.
+    #[test]
+    fn t018_a_marca_volta_tambem_no_erro() {
+        let b = Banco::em_memoria().unwrap();
+        let aplicando = |c: &Connection| -> i64 {
+            c.query_row("SELECT aplicando FROM sync_estado WHERE id = 1", [], |l| l.get(0)).unwrap()
+        };
+        assert_eq!(aplicando(&b.conn), 0);
+        let r: Resultado<()> = sem_registrar_mantendo(&b.conn, |_| Err(Erro::Interno("falhou de propósito".into())));
+        assert!(r.is_err(), "o erro chega a quem chamou");
+        assert_eq!(aplicando(&b.conn), 0, "a marca voltou");
+    }
 
     fn cadeados(p: &Pacote) -> Cadeados {
         let chave = publica_de(&p.par_conta().unwrap());

@@ -24,6 +24,11 @@ pub fn virar_loja_da_beta(a: &Banco, caminho_a: &Path, gerente: &str, senha: &st
     let id = super::identidade_deste_caixa(caminho_a)?;
     let nome = config::nome_caixa(&a.conn)?;
     crate::loja::criar_da_beta(&a.conn, gerente, senha, Some((&id, &a.dispositivo, &nome)))?;
+    // 010 (T018): a linha do gerente fica como a criação pela tela a deixa (o marcador; T017, DA7), pelo passo único;
+    // sem isso, este computador guardaria o resumo e os outros o marcador (a comparação entre caixas acusaria).
+    let raiz = guardado::raiz(&a.conn)?.ok_or_else(|| Erro::Interno("a loja da Beta não foi criada".into()))?;
+    let estado = guardado::contas(&a.conn, &raiz)?;
+    guardado::refazer_usuarios(&a.conn, &estado)?;
     Ok(())
 }
 

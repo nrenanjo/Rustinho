@@ -185,7 +185,11 @@ fn por_recencia(
     Ok(com_data.into_iter().map(|(_, _, id)| id).collect())
 }
 
-/// O usuário é gerente e está ativo (pela `usuario`, como o login da B).
+/// O usuário é gerente e está ativo pela `usuario`. 010 (T017): quem chama também exige uma conta que vale no estado (o
+/// `abrir` só tenta as contas que valem, e o aperto confere a conta e o conjunto de cadeados). Assim um `gerente = 1`
+/// forjado não abre nada sem conta. **Decisão técnica da T017, fora do desenho A** (o §7.2 previa ler só o estado;
+/// parecer 77, B-10): a leitura da `usuario` fica como exigência **a mais** (nunca dá mais do que o estado), até a C
+/// dar efeito à saída no estado (DA4): sem ela, quem deixou de ser gerente voltaria a agir (a guarda J1b da T019).
 fn gerente_ativo(conn: &Connection, usuario_id: &str) -> Resultado<bool> {
     Ok(conn
         .query_row("SELECT gerente = 1 AND ativo = 1 FROM usuario WHERE id = ?1", [usuario_id], |l| l.get(0))
@@ -265,7 +269,7 @@ pub fn abrir(conn: &Connection, senha: &str, quem: Quem) -> Resultado<AcaoDeGere
     if candidatos.is_empty() {
         return Err(Erro::validacao(TEXTO_SEM_CONTA));
     }
-    // A senha longa demais nem é derivada (como o `usuarios::conferir_gerente`).
+    // A senha longa demais nem é derivada (como no `usuarios::conferir_gerente_com_hash`).
     if senha.chars().count() > crate::senhas::MAXIMO {
         return Err(Erro::campo("senha", loja::TEXTO_NAO_ABRE));
     }
@@ -306,7 +310,7 @@ pub struct Aperto {
 /// 010 (T019; §10.2): o aperto dos chamadores (`gerente_liberar`, a compra e o fiscal). Numa loja da Beta, pelo
 /// [`conferir_gerente`] com [`Quem::QualquerGerente`] e o lembrado, que é gravado depois de abrir; a senha que não
 /// abre devolve `None` (o chamador conta a falha). Acima de 8 gerentes, o erro do campo `gerente` sobe. **Sem a
-/// linha-raiz**, o caminho antigo (`usuarios::conferir_gerente`). Com a linha-raiz ilegível, o erro sobe: nunca o
+/// linha-raiz**, o caminho antigo (`usuarios::conferir_gerente_com_hash`). Com a linha-raiz ilegível, o erro sobe: nunca o
 /// caminho antigo.
 pub fn aperto(conn: &Connection, senha: &str) -> Resultado<Option<Aperto>> {
     let verificado = VerificacaoDoAperto::conferir(conn, senha)?;
@@ -397,6 +401,227 @@ impl VerificacaoDoAperto {
         }
         Ok(aberto)
     }
+}
+
+/// 010 (T017; desenho A §7.2, B-13): no máximo 4 contas tentadas por login (cada uma, uma derivação).
+pub const CONTAS_NO_LOGIN: usize = 4;
+/// 010 (T017; §7.2): o prefixo da chave **local** da `config` com a última conta de cada pessoa que entrou neste
+/// computador (`login_ultima_conta:<usuario_id>` → o id da conta em hex).
+pub const CHAVE_LEMBRADA_NO_LOGIN: &str = "login_ultima_conta:";
+/// 010 (T017; §7.2, M-5 e B-22): a linha é de um gerente cuja conta (ou o primeiro conjunto de cadeados dela) ainda não
+/// chegou a este computador. Não conta como senha errada.
+pub const TEXTO_AINDA_NAO_CHEGOU: &str =
+    "Este gerente ainda não chegou a este computador. Espere a troca de dados ou entre pelo computador onde ele foi criado.";
+/// 010 (T017; §7.2, B-13, R10b): mais de 4 contas na mesma linha (só num ataque).
+pub const TEXTO_CONTAS_DEMAIS: &str =
+    "Há contas demais para esta pessoa. Peça a um gerente para conferir o cadastro em Usuários.";
+
+/// 010 (T017; desenho A §7.2): o resultado do login de uma pessoa pelo cadeado. Não leva a senha nem a chave aberta.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Login {
+    /// Sem conta que vale e sem o marcador na linha: o caminho de hoje (o `senha_hash`, operador).
+    PeloResumo,
+    /// M-5 e B-22: a conta (ou os cadeados dela) ainda não chegou. Nunca conta como senha errada.
+    AindaNaoChegou,
+    /// Nenhuma das contas tentadas abriu.
+    Errada {
+        /// Mais de [`CONTAS_NO_LOGIN`] contas na linha (B-13).
+        contas_demais: bool,
+    },
+    /// Uma conta abriu. O pacote já foi largado (o login não deixa a chave aberta, doc 23 §4.1).
+    Abriu {
+        conta: Resumo,
+        /// A linha-raiz e o evento `cadeados` que valiam ao abrir (para conferir de novo sob a trava, sem derivar).
+        raiz: Box<LinhaRaiz>,
+        evento: Resumo,
+        contas_demais: bool,
+    },
+}
+
+/// 010 (T017; desenho A §7.2): confere o login de `usuario_id` pelo cadeado. **Fora de qualquer transação** (as
+/// derivações levam segundos). Uma linha com conta que vale nunca cai no caminho do `senha_hash`: a regra é a conta,
+/// e não o marcador. Com a linha-raiz ilegível, o erro sobe (nunca o caminho antigo).
+pub fn conferir_login(conn: &Connection, usuario_id: &str, senha: &str) -> Resultado<Login> {
+    if !conn.is_autocommit() {
+        return Err(Erro::Interno("o login não confere dentro de uma transação".into()));
+    }
+    let marcador: bool = conn
+        .query_row(
+            "SELECT senha_hash = ?2 FROM usuario WHERE id = ?1",
+            rusqlite::params![usuario_id, crate::usuarios::MARCADOR_DE_GERENTE],
+            |l| l.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let sem_conta = if marcador { Login::AindaNaoChegou } else { Login::PeloResumo };
+    let Some(raiz) = guardado::raiz(conn)? else { return Ok(sem_conta) };
+    let estado = guardado::contas(conn, &raiz)?;
+    let contas: Vec<_> = estado.contas_do_usuario(usuario_id).collect();
+    if contas.is_empty() {
+        // B-22 (6b): a criação da conta chegou e ainda não vale (o primeiro conjunto de cadeados não chegou). A linha
+        // tem conta: nunca o `senha_hash`, mesmo sem o marcador (um banco da B). Só conta a criação assinada pela loja
+        // (uma linha forjada sem a chave da loja não tira a entrada de um operador).
+        let (criacoes, _, _) = guardado::criacoes_e_eventos(conn)?;
+        if criacoes.iter().any(|c| c.usuario_id == usuario_id && c.confere_sem_o_criador(&raiz)) {
+            return Ok(Login::AindaNaoChegou);
+        }
+        return Ok(sem_conta);
+    }
+    let contas_demais = contas.len() > CONTAS_NO_LOGIN;
+    // Pelo id da conta, do menor para o maior (B-22: não pela data de criação, que quem cria assina).
+    let mut com_cadeado: Vec<Resumo> = contas
+        .iter()
+        .filter(|c| c.cadeados.as_ref().is_some_and(|(_, _, cad)| cad.de(Finalidade::Senha).is_some()))
+        .map(|c| c.id)
+        .collect();
+    if com_cadeado.is_empty() {
+        return Ok(Login::AindaNaoChegou);
+    }
+    com_cadeado.sort();
+    // A lembrada (a última que entrou neste computador) primeiro.
+    let lembrada = crate::config::ler(conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{usuario_id}"))?
+        .and_then(|t| super::de_hex::<32>(&t))
+        .filter(|l| com_cadeado.contains(l));
+    if let Some(l) = lembrada {
+        com_cadeado.retain(|c| *c != l);
+        com_cadeado.insert(0, l);
+    }
+    com_cadeado.truncate(CONTAS_NO_LOGIN);
+    if senha.chars().count() > crate::senhas::MAXIMO {
+        return Ok(Login::Errada { contas_demais });
+    }
+    for id in com_cadeado {
+        let Some(conta) = estado.conta(&id) else { continue };
+        let Some((_, evento, cadeados)) = &conta.cadeados else { continue };
+        let Some(cadeado) = cadeados.de(Finalidade::Senha) else { continue };
+        #[cfg(test)]
+        derivacoes::anotar(!conn.is_autocommit());
+        if let Ok(pacote) = loja::abrir(cadeado, senha, Finalidade::Senha, &raiz, &conta.chave) {
+            drop(pacote);
+            return Ok(Login::Abriu { conta: id, raiz: Box::new(raiz), evento: *evento, contas_demais });
+        }
+    }
+    Ok(Login::Errada { contas_demais })
+}
+
+/// 010 (T017): sob a trava, sem derivar, a conta que abriu no login ainda vale com o mesmo conjunto de cadeados e a
+/// mesma linha-raiz. Grava a lembrada. Se algo mudou no meio, a tela pede a senha de novo.
+pub fn concluir_login(
+    conn: &Connection,
+    usuario_id: &str,
+    conta: &Resumo,
+    raiz: &LinhaRaiz,
+    evento: &Resumo,
+) -> Resultado<()> {
+    let mudou =
+        || Erro::campo("senha", "Os dados da loja mudaram enquanto a senha era conferida. Digite a senha de novo.");
+    if guardado::raiz(conn)?.as_ref() != Some(raiz) {
+        return Err(mudou());
+    }
+    let estado = guardado::contas(conn, raiz)?;
+    let vale = estado.conta(conta).filter(|c| c.usuario_id == usuario_id).and_then(|c| c.cadeados.as_ref());
+    if !vale.is_some_and(|(_, e, _)| e == evento) {
+        return Err(mudou());
+    }
+    let chave = format!("{CHAVE_LEMBRADA_NO_LOGIN}{usuario_id}");
+    let hex = super::hex(conta);
+    if crate::config::ler(conn, &chave)?.as_deref() != Some(hex.as_str()) {
+        crate::config::gravar(conn, &chave, &hex)?;
+    }
+    // B-5: entrou com a senha que vale; o aviso "sua senha nova não valeu" some (a anotação passa a ser a que vale).
+    let minha = chave_minha_troca(conta);
+    let que_vale = super::hex(evento);
+    if crate::config::ler(conn, &minha)?.is_some_and(|a| a != que_vale) {
+        crate::config::gravar(conn, &minha, &que_vale)?;
+    }
+    Ok(())
+}
+
+/// 010 (T017, B-4): a memória do estado das contas, presa ao resumo do registro e ao texto da linha-raiz guardados.
+type MemoriaDoEstado = (Resumo, String, std::sync::Arc<EstadoDasContas>);
+
+#[cfg(not(test))]
+static ESTADO_EM_MEMORIA: std::sync::Mutex<Option<MemoriaDoEstado>> = std::sync::Mutex::new(None);
+
+// Nos testes, uma memória por linha de execução: os testes rodam em paralelo, cada um com o banco dele, e a contagem
+// dos recálculos (o teste 9) não pode ver os dos outros.
+#[cfg(test)]
+thread_local! {
+    static ESTADO_EM_MEMORIA_TESTE: std::cell::RefCell<Option<MemoriaDoEstado>> = const { std::cell::RefCell::new(None) };
+    static RECALCULOS_DO_ESTADO: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn com_a_memoria<T>(f: impl FnOnce(&mut Option<MemoriaDoEstado>) -> T) -> T {
+    #[cfg(not(test))]
+    {
+        f(&mut ESTADO_EM_MEMORIA.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+    #[cfg(test)]
+    {
+        ESTADO_EM_MEMORIA_TESTE.with(|m| f(&mut m.borrow_mut()))
+    }
+}
+
+/// 010 (T017, B-4): quantas vezes o estado das contas foi recalculado para a memória nesta linha. Só nos testes.
+#[cfg(test)]
+pub fn recalculos_do_estado() -> u64 {
+    RECALCULOS_DO_ESTADO.with(|c| c.get())
+}
+
+/// 010 (T017, B-4; desenho A §7.2): o estado das contas para as leituras de aviso (a situação da senha do gerente e o
+/// "sua senha nova não valeu"), sem recalcular enquanto o registro e a linha-raiz guardados não mudam. Sem linha-raiz
+/// (ou com uma que não se lê): `None`. **Não é para autorizar nada:** a ação, o login e as gravações releem o estado.
+pub fn estado_em_memoria(conn: &Connection) -> Resultado<Option<std::sync::Arc<EstadoDasContas>>> {
+    Ok(estado_e_resumo(conn)?.map(|(e, _)| e))
+}
+
+/// 010 (T018; desenho A §8.2, B-20 e B-30): o mesmo que o [`estado_em_memoria`], com o resumo do registro de onde o
+/// estado veio (quem guarda o estado para usar depois confere se o registro mudou no meio).
+pub fn estado_e_resumo(conn: &Connection) -> Resultado<Option<(std::sync::Arc<EstadoDasContas>, Resumo)>> {
+    if !guardado::tem_linha_raiz(conn)? {
+        return Ok(None);
+    }
+    let Some(texto_raiz) =
+        conn.query_row("SELECT json FROM loja_raiz WHERE id = 1", [], |l| l.get::<_, String>(0)).optional()?
+    else {
+        return Ok(None);
+    };
+    let resumo = guardado::resumo_do_registro(conn)?;
+    let guardado_na_memoria =
+        com_a_memoria(|m| m.as_ref().filter(|(r, t, _)| *r == resumo && *t == texto_raiz).map(|(_, _, e)| e.clone()));
+    if let Some(e) = guardado_na_memoria {
+        return Ok(Some((e, resumo)));
+    }
+    let raiz = match guardado::raiz(conn) {
+        Ok(Some(r)) => r,
+        Ok(None) | Err(Erro::Interno(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let estado = std::sync::Arc::new(guardado::contas(conn, &raiz)?);
+    #[cfg(test)]
+    RECALCULOS_DO_ESTADO.with(|c| c.set(c.get() + 1));
+    com_a_memoria(|m| *m = Some((resumo, texto_raiz, estado.clone())));
+    Ok(Some((estado, resumo)))
+}
+
+/// 010 (T017, B-4; §7.2): a "versão" da senha de uma linha, para a avaliação do login (`senha_situacao.hash`): numa
+/// linha com conta que vale, os conjuntos de cadeados que valem nas contas dela (em hex); sem conta, `None` (a versão é
+/// o `senha_hash`, o caminho de operador).
+pub fn versoes_da_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Vec<String>>> {
+    let Some(estado) = estado_em_memoria(conn)? else { return Ok(None) };
+    let contas: Vec<_> = estado.contas_do_usuario(usuario_id).collect();
+    if contas.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(contas.iter().filter_map(|c| c.cadeados.as_ref().map(|(_, e, _)| super::hex(e))).collect()))
+}
+
+/// 010 (T017, §7.2 e B-4): a situação conhecida da senha (`usuarios::situacao_senha_com`) com as versões que valem
+/// agora: numa linha com conta, a avaliação só vale se foi feita com um conjunto de cadeados que ainda vale nas contas
+/// dela (uma troca de senha, aqui ou em outro computador, zera); sem conta, pelo `senha_hash`.
+pub fn situacao_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Option<crate::senhas::Problema>>> {
+    let versoes = versoes_da_senha(conn, usuario_id)?;
+    crate::usuarios::situacao_senha_com(conn, usuario_id, versoes.as_deref())
 }
 
 /// Cria a conta de gerente de `usuario_id` (P5): a conta da ação cria, e a pessoa nova digitou `senha_nova`. Devolve
@@ -493,15 +718,94 @@ fn criar(
 }
 
 /// Troca a senha da conta da ação (P5, E8): o cadeado da senha é refeito com `senha_nova`, e o do código é copiado.
+/// 010 (T017, B-5): anota, na chave local `minha_troca:<conta>`, o evento `cadeados` gravado (para o aviso "sua senha
+/// nova não valeu"), na mesma transação.
 pub fn trocar_senha(conn: &Connection, acao: &AcaoDeGerente, senha_nova: &str) -> Resultado<()> {
-    trocar_senha_com(conn, acao, senha_nova, loja::fechar)
+    let evento = trocar_senha_com(conn, acao, senha_nova, loja::fechar)?;
+    crate::config::gravar(conn, &chave_minha_troca(&acao.conta), &super::hex(&evento))
+}
+
+/// 010 (T017, B-5; desenho A §7.2): o prefixo da chave **local** da `config` com o evento `cadeados` da última troca de
+/// senha feita neste computador, por conta (`minha_troca:<conta em hex>` → o resumo do evento em hex). Não viaja: só as
+/// chaves da loja (`registro::CONFIG_DA_LOJA`) viajam.
+pub const CHAVE_MINHA_TROCA: &str = "minha_troca:";
+/// 010 (T017, B-5): o aviso ao titular cuja troca de senha perdeu no empate (ou ficou para trás numa bifurcação).
+pub const TEXTO_SENHA_NOVA_NAO_VALEU: &str = "A senha nova que você criou neste computador não valeu, porque outra \
+     troca chegou ao mesmo tempo. Use a outra senha, ou troque de novo em Minha senha.";
+
+fn chave_minha_troca(conta: &Resumo) -> String {
+    format!("{CHAVE_MINHA_TROCA}{}", super::hex(conta))
+}
+
+/// 010 (T017, B-5; §7.2): a troca de senha da `conta` feita neste computador não valeu? Sim quando o conjunto que vale
+/// não é o anotado, e o anotado está guardado com posição menor ou igual à do que vale. Calculado do estado (a memória
+/// do B-4) e da chave local: nada é guardado na troca comum.
+pub fn senha_nova_nao_valeu(conn: &Connection, conta: &Resumo) -> Resultado<bool> {
+    let Some(anotado) = crate::config::ler(conn, &chave_minha_troca(conta))?.and_then(|t| super::de_hex::<32>(&t))
+    else {
+        return Ok(false);
+    };
+    let Some(estado) = estado_em_memoria(conn)? else { return Ok(false) };
+    let Some((posicao_que_vale, que_vale, _)) = estado.conta(conta).and_then(|c| c.cadeados.as_ref()) else {
+        return Ok(false);
+    };
+    if *que_vale == anotado {
+        return Ok(false);
+    }
+    let posicao: Option<u32> = conn
+        .query_row("SELECT posicao FROM conta_evento WHERE resumo = ?1", [super::hex(&anotado)], |l| l.get(0))
+        .optional()?;
+    Ok(posicao.is_some_and(|p| p <= *posicao_que_vale))
+}
+
+/// 010 (T017, B-5): só nos testes, duas trocas de senha da conta da ação no mesmo lugar da corrente (como em dois
+/// computadores ao mesmo tempo), guardadas. Devolve `(a senha que vale, a que perdeu, o resumo da que perdeu)`: no
+/// empate, vale o de menor resumo.
+#[cfg(test)]
+pub(crate) fn trocas_empatadas(
+    conn: &Connection,
+    acao: &AcaoDeGerente,
+    senhas: [&'static str; 2],
+) -> (&'static str, &'static str, Resumo) {
+    let estado = guardado::contas(conn, &acao.raiz).unwrap();
+    let ponta = estado.ponta(&acao.conta).unwrap();
+    let chave = estado.conta(&acao.conta).unwrap().chave;
+    let [um, dois] = senhas.map(|senha| {
+        let cad = loja::fechar(&acao.pacote, senha, Finalidade::Senha, &acao.raiz.loja_id, &chave).unwrap();
+        let corpo = CorpoEvento::Cadeados(Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap());
+        let e = Evento::assinar(&acao.pacote.par_conta().unwrap(), acao.conta, ponta, corpo, &tempo::agora());
+        assert!(guardado::guardar_evento(conn, &e).unwrap());
+        (senha, e.resumo())
+    });
+    if um.1 < dois.1 {
+        (um.0, dois.0, dois.1)
+    } else {
+        (dois.0, um.0, um.1)
+    }
+}
+
+/// 010 (T017, B-5): só nos testes, anota como "minha troca" (deste computador) o evento `cadeados` dado.
+#[cfg(test)]
+pub(crate) fn anotar_minha_troca(conn: &Connection, conta: &Resumo, evento: &Resumo) {
+    crate::config::gravar(conn, &chave_minha_troca(conta), &super::hex(evento)).unwrap();
+}
+
+/// 010 (T017, B-5): as contas de `usuario_id` cuja troca de senha feita aqui não valeu (para o login e o Início).
+pub fn senha_nova_nao_valeu_de(conn: &Connection, usuario_id: &str) -> Resultado<bool> {
+    let Some(estado) = estado_em_memoria(conn)? else { return Ok(false) };
+    for c in estado.contas_do_usuario(usuario_id) {
+        if senha_nova_nao_valeu(conn, &c.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// 010 (T019): o [`trocar_senha`] com o cadeado da senha fechado pelos parâmetros do programa (a loja que os testes
 /// montam e o programa abre, nos roteiros de tela). Só nos testes.
 #[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn trocar_senha_para_o_programa(conn: &Connection, acao: &AcaoDeGerente, senha_nova: &str) -> Resultado<()> {
-    trocar_senha_com(conn, acao, senha_nova, loja::fechar_para_o_programa)
+    trocar_senha_com(conn, acao, senha_nova, loja::fechar_para_o_programa).map(|_| ())
 }
 
 fn trocar_senha_com(
@@ -509,7 +813,7 @@ fn trocar_senha_com(
     acao: &AcaoDeGerente,
     senha_nova: &str,
     fechar: fn(&Pacote, &str, Finalidade, &str, &super::Chave) -> Resultado<loja::Cadeado>,
-) -> Resultado<()> {
+) -> Resultado<Resumo> {
     // T015 (P6; B-12): o estado e a ponta relidos dentro da transação de quem chama.
     let estado = guardado::contas(conn, &acao.raiz)?;
     conferir_tetos_em(&estado, &acao.conta, false)?;
@@ -525,7 +829,8 @@ fn trocar_senha_com(
     let ponta = estado.ponta(&acao.conta).ok_or_else(|| Erro::Interno("a conta que age não vale".into()))?;
     let evento =
         Evento::assinar(&acao.pacote.par_conta()?, acao.conta, ponta, CorpoEvento::Cadeados(cadeados), &tempo::agora());
-    conferir_e_guardar(conn, acao, None, &evento, acao.conta)
+    conferir_e_guardar(conn, acao, None, &evento, acao.conta)?;
+    Ok(evento.resumo())
 }
 
 /// 010 (T015, P6; desenho A §5.3): a conta da ação deixa `vagas` permissões de criar gerentes com a conta `para`. Recusa
@@ -621,6 +926,8 @@ fn conferir_e_guardar(
         guardado::guardar_criacao(conn, c)?;
     }
     guardado::guardar_evento(conn, evento)?;
+    // 010 (T018; desenho A §8.2): o passo único depois de toda ação local de gerente.
+    guardado::refazer_usuarios(conn, &estado)?;
     Ok(())
 }
 
@@ -670,7 +977,11 @@ mod testes {
         let b = Banco::em_memoria().unwrap();
         let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
         gerente_sem_conta(&b, "Forjado", "9999");
-        assert!(crate::usuarios::conferir_gerente(&b.conn, "9999").unwrap().is_some(), "o caminho antigo aceitaria");
+        // T017: o `usuarios::conferir_gerente` saiu; a mesma conferência pelo `senha_hash` (a do caminho antigo).
+        assert!(
+            crate::usuarios::conferir_gerente_com_hash(&b.conn, "9999").unwrap().is_some(),
+            "o caminho antigo aceitaria"
+        );
         assert!(aperto(&b.conn, "9999").unwrap().is_none(), "sem conta, não libera");
         // A senha longa demais nem é derivada.
         derivacoes::tirar();
@@ -733,7 +1044,8 @@ mod testes {
         assert_eq!(derivacoes::tirar().len(), 1);
         // A mutação J1b: o lembrado que deixou de ser gerente (a conta e o cadeado continuam no registro) não abre,
         // nem sendo o lembrado.
-        crate::usuarios::definir_gerente(&b.conn, &bia, false).unwrap();
+        // Desde a T018 o cadastro recusa rebaixar quem tem o marcador: a linha perde o papel direto (como na saída).
+        b.conn.execute("UPDATE usuario SET gerente = 0 WHERE id = ?1", [&bia]).unwrap();
         crate::config::gravar(&b.conn, CHAVE_LEMBRADO, &bia).unwrap();
         assert!(aperto(&b.conn, "2222").unwrap().is_none(), "quem deixou de ser gerente não libera");
     }
@@ -833,6 +1145,283 @@ mod testes {
             [trocou, nao_trocou],
             "no empate, a posição"
         );
+    }
+
+    /// 010 (T017; desenho A §7.5, item 7; B-13, B-22): 6 contas na mesma linha. O login faz no máximo 4 derivações,
+    /// tenta a lembrada primeiro e depois pela ordem do id, e avisa das contas demais. A senha certa da 6ª pelo id (fora
+    /// das 4) não entra.
+    #[test]
+    fn t017_o_login_tenta_no_maximo_4_contas() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let bia = gerente_sem_conta(&b, "Bia", "2222");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let mut contas = Vec::new();
+        for n in 0..6 {
+            let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
+            let senha = format!("senha-da-bia-{n}");
+            contas.push((criar(&b.conn, &ac, &estado, &bia, &senha, 0, false).unwrap(), senha));
+        }
+        contas.sort();
+        derivacoes::tirar();
+        assert_eq!(conferir_login(&b.conn, &bia, "errada").unwrap(), Login::Errada { contas_demais: true });
+        assert_eq!(derivacoes::tirar().len(), CONTAS_NO_LOGIN, "no máximo 4 derivações");
+        // Pela ordem do id: a 2ª conta abre na 2ª derivação.
+        let Login::Abriu { conta, contas_demais, .. } = conferir_login(&b.conn, &bia, &contas[1].1).unwrap() else {
+            panic!("a 2ª conta abre")
+        };
+        assert_eq!((conta, contas_demais), (contas[1].0, true));
+        assert_eq!(derivacoes::tirar().len(), 2, "pela ordem do id");
+        // A 6ª pelo id fica fora das 4.
+        assert_eq!(conferir_login(&b.conn, &bia, &contas[5].1).unwrap(), Login::Errada { contas_demais: true });
+        derivacoes::tirar();
+        // A lembrada vem primeiro, mesmo sendo a 6ª pelo id.
+        crate::config::gravar(&b.conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{bia}"), &super::super::hex(&contas[5].0))
+            .unwrap();
+        assert!(
+            matches!(conferir_login(&b.conn, &bia, &contas[5].1).unwrap(), Login::Abriu { conta, .. } if conta == contas[5].0)
+        );
+        assert_eq!(derivacoes::tirar().len(), 1, "a lembrada primeiro");
+    }
+
+    /// 010 (T017; §7.2): a conta que abriu fica lembrada (só no `concluir_login`, sob a trava), e o login nunca deriva
+    /// dentro de uma transação.
+    #[test]
+    fn t017_o_login_lembra_a_conta_e_nao_deriva_em_transacao() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let Login::Abriu { conta, raiz, evento, contas_demais } = conferir_login(&b.conn, &ana, "1234").unwrap() else {
+            panic!("a Ana abre")
+        };
+        assert!(!contas_demais);
+        let chave = format!("{CHAVE_LEMBRADA_NO_LOGIN}{ana}");
+        assert_eq!(crate::config::ler(&b.conn, &chave).unwrap(), None, "conferir não grava nada");
+        concluir_login(&b.conn, &ana, &conta, &raiz, &evento).unwrap();
+        assert_eq!(crate::config::ler(&b.conn, &chave).unwrap(), Some(super::super::hex(&conta)));
+        assert!(concluir_login(&b.conn, &ana, &conta, &raiz, &[7; 32]).is_err(), "outro conjunto de cadeados: mudou");
+        b.conn.execute_batch("BEGIN").unwrap();
+        assert!(matches!(conferir_login(&b.conn, &ana, "1234"), Err(Erro::Interno(_))));
+        b.conn.execute_batch("ROLLBACK").unwrap();
+    }
+
+    /// 010 (T017; desenho A §7.5, item 12; B-7, DA1 d): um banco montado pelo caminho da B (o resumo do gerente na
+    /// `usuario`, sem o marcador) abre na A: o gerente entra pelo cadeado, e o login não usa o resumo da linha (a linha
+    /// tem conta). Desde a T018, a ação local (a troca) roda o passo único, que põe o marcador no lugar do resumo.
+    #[test]
+    fn t017_o_banco_da_b_abre_na_a() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let resumo: String =
+            b.conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [&ana], |l| l.get(0)).unwrap();
+        assert!(resumo.starts_with("$argon2"), "a linha da B tem o resumo");
+        assert!(matches!(conferir_login(&b.conn, &ana, "1234").unwrap(), Login::Abriu { .. }), "pelo cadeado");
+        // O cadeado muda (como numa troca feita em outro computador); o resumo da linha fica o da B.
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        trocar_senha(&b.conn, &ac, "nova-da-a").unwrap();
+        drop(ac);
+        let linha: String =
+            b.conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [&ana], |l| l.get(0)).unwrap();
+        assert_eq!(linha, crate::usuarios::MARCADOR_DE_GERENTE, "T018: o passo único da ação trocou o resumo");
+        assert!(matches!(conferir_login(&b.conn, &ana, "1234").unwrap(), Login::Errada { .. }), "o resumo não entra");
+        assert!(matches!(conferir_login(&b.conn, &ana, "nova-da-a").unwrap(), Login::Abriu { .. }));
+    }
+
+    /// 010 (T017; desenho A §7.5, item 3): os furos da B. Com duas trocas da mesma conta (dois computadores, o mesmo
+    /// lugar na corrente), o login e a ação de gerente (que o convite e o aperto usam) aceitam a mesma senha, a que vale,
+    /// e recusam a mesma, a que perdeu: o login e o cadeado são a mesma coisa.
+    #[test]
+    fn t017_os_furos_da_b() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
+        let ponta = estado.ponta(&ac.conta).unwrap();
+        let chave_da_conta = estado.conta(&ac.conta).unwrap().chave;
+        let troca = |senha: &'static str| {
+            let cad = loja::fechar(&ac.pacote, senha, Finalidade::Senha, &ac.raiz.loja_id, &chave_da_conta).unwrap();
+            let cadeados = Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap();
+            let corpo = CorpoEvento::Cadeados(cadeados);
+            (Evento::assinar(&ac.pacote.par_conta().unwrap(), ac.conta, ponta, corpo, &tempo::agora()), senha)
+        };
+        let (um, dois) = (troca("senha-do-caixa-1"), troca("senha-do-caixa-2"));
+        assert!(guardado::guardar_evento(&b.conn, &um.0).unwrap());
+        assert!(guardado::guardar_evento(&b.conn, &dois.0).unwrap());
+        drop(ac);
+        let (vale, perdeu) = if um.0.resumo() < dois.0.resumo() { (um.1, dois.1) } else { (dois.1, um.1) };
+        assert!(matches!(conferir_login(&b.conn, &ana, vale).unwrap(), Login::Abriu { .. }));
+        assert!(abrir(&b.conn, vale, Quem::SoDoUsuario(&ana)).is_ok());
+        assert!(matches!(conferir_login(&b.conn, &ana, perdeu).unwrap(), Login::Errada { .. }));
+        assert!(abrir(&b.conn, perdeu, Quem::SoDoUsuario(&ana)).is_err());
+        assert!(matches!(conferir_login(&b.conn, &ana, "1234").unwrap(), Login::Errada { .. }), "nem a de antes");
+    }
+
+    /// 010 (T018; desenho A §8.5, teste 10; doc 23 §5): um evento assinado pela chave da loja na corrente de uma conta
+    /// (aqui, cadeados novos com outra senha) não muda a conta: a viagem o recusa e, guardado por fora, o estado o
+    /// ignora. A senha da Ana continua a de antes.
+    #[test]
+    fn t018_a_chave_da_loja_nao_muda_conta_existente() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
+        let ponta = estado.ponta(&ac.conta).unwrap();
+        let chave_da_conta = estado.conta(&ac.conta).unwrap().chave;
+        let cad =
+            loja::fechar(&ac.pacote, "senha-da-loja", Finalidade::Senha, &ac.raiz.loja_id, &chave_da_conta).unwrap();
+        let corpo = CorpoEvento::Cadeados(Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap());
+        let pela_loja = Evento::assinar(&ac.par_loja().unwrap(), ac.conta, ponta, corpo, &tempo::agora());
+        let (_, sobrou, _, _) =
+            guardado::sem_os_recusados(&b.conn, &ac.raiz, &[], &[pela_loja.clone()], &[], &[]).unwrap();
+        assert!(sobrou.is_empty(), "a viagem recusa o evento");
+        drop(ac);
+        assert!(guardado::guardar_evento(&b.conn, &pela_loja).unwrap(), "gravado por fora (sem conferir)");
+        let depois = guardado::contas(&b.conn, &guardado::raiz(&b.conn).unwrap().unwrap()).unwrap();
+        assert_eq!(depois.ponta(&estado.contas.keys().next().copied().unwrap()), Some(ponta), "a corrente não andou");
+        assert!(matches!(conferir_login(&b.conn, &ana, "1234").unwrap(), Login::Abriu { .. }), "a senha de antes");
+        assert!(matches!(conferir_login(&b.conn, &ana, "senha-da-loja").unwrap(), Login::Errada { .. }));
+    }
+
+    /// 010 (T017; desenho A §7.5, item 6b; B-22): a criação da conta da Bia chegou e o primeiro conjunto de cadeados
+    /// não. O login responde "ainda não chegou" e não cai no `senha_hash`: nem com o marcador, nem com um resumo de
+    /// verdade na linha (um banco da B). Depois que os cadeados chegam, a senha entra.
+    #[test]
+    fn t017_a_conta_sem_cadeados_ainda() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let bia = crate::usuarios::criar_gerente_da_beta(&b.conn, &b.dispositivo, "Bia", "bia-1234", true).unwrap().id;
+        crate::usuarios::definir_gerente(&b.conn, &bia, true).unwrap();
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
+        // O mesmo que o `criar`, guardando só a criação.
+        let novo = ac.pacote.para_conta_nova().unwrap();
+        let par_novo = novo.par_conta().unwrap();
+        let chave_nova = publica_de(&par_novo);
+        let cad = loja::fechar(&novo, "bia-1234", Finalidade::Senha, &ac.raiz.loja_id, &chave_nova).unwrap();
+        let cadeados = Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap();
+        let par_criador = ac.pacote.par_conta().unwrap();
+        let criador = Criador { par: &par_criador, conta: ac.conta, ponta: estado.ponta(&ac.conta).unwrap() };
+        let agora = tempo::agora();
+        let criacao = Criacao::assinar(
+            &novo.par_loja().unwrap(),
+            &par_novo,
+            Some(&criador),
+            &ac.raiz.loja_id,
+            &bia,
+            0,
+            false,
+            NENHUM,
+            cadeados.resumo(),
+            &agora,
+        );
+        assert!(guardado::guardar_criacao(&b.conn, &criacao).unwrap());
+        assert_eq!(conferir_login(&b.conn, &bia, "bia-1234").unwrap(), Login::AindaNaoChegou, "com o marcador");
+        // Um banco da B: o resumo de verdade na linha, com a mesma senha. Mesmo assim, não entra pelo resumo.
+        let resumo = crate::usuarios::argon2_hash_para_teste("bia-1234");
+        b.conn.execute("UPDATE usuario SET senha_hash = ?2 WHERE id = ?1", rusqlite::params![bia, resumo]).unwrap();
+        assert_eq!(conferir_login(&b.conn, &bia, "bia-1234").unwrap(), Login::AindaNaoChegou, "com um resumo");
+        // Uma criação que não é da loja (sem a chave dela) não conta: a linha volta ao caminho de operador.
+        let c = Banco::em_memoria().unwrap();
+        crate::faixas::para_testes::configurar_da_beta(&c, "Caixa 1", "1234");
+        let caio = crate::usuarios::criar(&c.conn, &c.dispositivo, "Caio", "caio-1234", true).unwrap().id;
+        let mut de_outra = criacao.clone();
+        de_outra.usuario_id = caio.clone();
+        guardado::guardar_criacao(&c.conn, &de_outra).unwrap();
+        assert_eq!(conferir_login(&c.conn, &caio, "caio-1234").unwrap(), Login::PeloResumo);
+        // A criação chegou, mas a corrente de quem criou ainda não (ela cita uma ponta que este banco não tem): o estado
+        // ainda não tem a conta; a criação guardada basta para não entrar pelo resumo da linha.
+        let dani =
+            crate::usuarios::criar_gerente_da_beta(&b.conn, &b.dispositivo, "Dani", "dani-1234", true).unwrap().id;
+        let resumo_dani = crate::usuarios::argon2_hash_para_teste("dani-1234");
+        b.conn
+            .execute("UPDATE usuario SET senha_hash = ?2 WHERE id = ?1", rusqlite::params![dani, resumo_dani])
+            .unwrap();
+        let ponta_que_nao_chegou = (estado.ponta(&ac.conta).unwrap().0 + 5, criacao.id());
+        let criador_adiante = Criador { par: &par_criador, conta: ac.conta, ponta: ponta_que_nao_chegou };
+        let outra = ac.pacote.para_conta_nova().unwrap();
+        let par_outra = outra.par_conta().unwrap();
+        let cad_dani = loja::fechar(&outra, "dani-1234", Finalidade::Senha, &ac.raiz.loja_id, &publica_de(&par_outra));
+        let cad_dani = Cadeados::novo(vec![(Finalidade::Senha, cad_dani.unwrap())]).unwrap();
+        let criacao_dani = Criacao::assinar(
+            &outra.par_loja().unwrap(),
+            &par_outra,
+            Some(&criador_adiante),
+            &ac.raiz.loja_id,
+            &dani,
+            0,
+            false,
+            NENHUM,
+            cad_dani.resumo(),
+            &agora,
+        );
+        assert!(criacao_dani.confere_sem_o_criador(&ac.raiz));
+        assert!(guardado::guardar_criacao(&b.conn, &criacao_dani).unwrap());
+        let estado_b = guardado::contas(&b.conn, &ac.raiz).unwrap();
+        assert_eq!(estado_b.contas_do_usuario(&dani).count(), 0, "a conta ainda não vale");
+        assert_eq!(conferir_login(&b.conn, &dani, "dani-1234").unwrap(), Login::AindaNaoChegou, "criador adiante");
+        // Os cadeados chegam: a senha entra.
+        let id = criacao.id();
+        let evento = Evento::assinar(&par_novo, id, (0, id), CorpoEvento::Cadeados(cadeados), &agora);
+        assert!(guardado::guardar_evento(&b.conn, &evento).unwrap());
+        assert!(matches!(conferir_login(&b.conn, &bia, "bia-1234").unwrap(), Login::Abriu { .. }));
+    }
+
+    /// 010 (T017; desenho A §7.5, item 4; B-5): duas trocas da mesma conta na mesma posição (como em dois computadores
+    /// ao mesmo tempo). O computador cuja troca perdeu no empate (a de maior resumo) vê o aviso; o outro não. Entrar com
+    /// a senha que vale apaga o aviso, e uma troca nova também.
+    #[test]
+    fn t017_a_senha_nova_que_nao_valeu() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
+        let ponta = estado.ponta(&ac.conta).unwrap();
+        let chave_da_conta = estado.conta(&ac.conta).unwrap().chave;
+        let troca = |senha: &str| {
+            let cad = loja::fechar(&ac.pacote, senha, Finalidade::Senha, &ac.raiz.loja_id, &chave_da_conta).unwrap();
+            let cadeados = Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap();
+            let e = Evento::assinar(
+                &ac.pacote.par_conta().unwrap(),
+                ac.conta,
+                ponta,
+                CorpoEvento::Cadeados(cadeados),
+                &tempo::agora(),
+            );
+            (e, senha.to_string())
+        };
+        let (um, dois) = (troca("senha-um"), troca("senha-dois"));
+        // No empate, vale o de menor resumo.
+        let ((perde, senha_perdida), (ganha, senha_que_vale)) =
+            if um.0.resumo() < dois.0.resumo() { (dois, um) } else { (um, dois) };
+        let anotar = |e: &Evento| {
+            crate::config::gravar(&b.conn, &chave_minha_troca(&ac.conta), &super::super::hex(&e.resumo())).unwrap()
+        };
+        // Este computador gravou a troca que vai perder.
+        assert!(guardado::guardar_evento(&b.conn, &perde).unwrap());
+        anotar(&perde);
+        assert!(!senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap(), "sozinha, ela vale");
+        // A outra chega pela troca de dados.
+        assert!(guardado::guardar_evento(&b.conn, &ganha).unwrap());
+        assert!(senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap(), "perdeu no empate");
+        assert!(senha_nova_nao_valeu_de(&b.conn, &ana).unwrap());
+        assert!(matches!(conferir_login(&b.conn, &ana, &senha_perdida).unwrap(), Login::Errada { .. }));
+        // O outro computador (anotou a que ganhou) não vê o aviso.
+        anotar(&ganha);
+        assert!(!senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap(), "quem ganhou não vê");
+        // Entrar com a senha que vale apaga o aviso.
+        anotar(&perde);
+        let Login::Abriu { conta, raiz, evento, .. } = conferir_login(&b.conn, &ana, &senha_que_vale).unwrap() else {
+            panic!("a senha que vale abre")
+        };
+        assert_eq!(evento, ganha.resumo());
+        concluir_login(&b.conn, &ana, &conta, &raiz, &evento).unwrap();
+        assert!(!senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap(), "entrou com a que vale");
+        // Uma troca nova também apaga o aviso.
+        anotar(&perde);
+        assert!(senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap());
+        let ac2 = abrir(&b.conn, &senha_que_vale, Quem::SoDoUsuario(&ana)).unwrap();
+        trocar_senha(&b.conn, &ac2, "senha-tres").unwrap();
+        assert!(!senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap(), "a troca nova regrava a anotação");
+        assert!(matches!(conferir_login(&b.conn, &ana, "senha-tres").unwrap(), Login::Abriu { .. }));
     }
 
     /// Parecer 75, N-15: as datas lidas do banco (a via real, sem datas prontas). A conta X troca a senha (posição 1);

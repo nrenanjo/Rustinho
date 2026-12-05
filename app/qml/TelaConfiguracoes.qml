@@ -2565,11 +2565,22 @@ FocusScope {
                             required property int index
                             text: modelData.nome
                             checked: modelData.gerente
+                            // 010 (T018; B-8): um gerente da Beta (com conta) não sai do cargo por aqui.
+                            enabled: !modelData.travado
+                            // O Marcar não muda de cara quando travado: esmaecido, não parece clicável.
+                            opacity: enabled ? 1 : 0.5
                             onToggled: {
                                 tela.gerente.usuarios[index].gerente = checked
                                 tela.alterado = true
                             }
                         }
+                    }
+                    Nota {
+                        objectName: "notaGerentesTravados"
+                        visible: !!(tela.gerente && tela.gerente.usuarios.some(u => u.travado))
+                        text: "Quem tem conta de gerente não sai do cargo por aqui: cada gerente deixa de ser gerente pela própria conta."
+                        font.pixelSize: 14
+                        Layout.fillWidth: true
                     }
                     Nota {
                         text: "A loja precisa de pelo menos um gerente. Quando o caixa precisar de algo do gerente, o gerente digita a senha na hora, sem trocar de usuário."

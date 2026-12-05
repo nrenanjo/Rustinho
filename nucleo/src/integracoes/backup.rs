@@ -2125,14 +2125,9 @@ pub fn restaurar_por(
     };
 
     dizer("Conferindo o backup…");
-    // Backup sem criptografia (de antes de ter gerente): mesmo assim só com
-    // a senha de um gerente deste caixa.
-    if tipo_do_arquivo(&local) == Some(0)
-        && crate::usuarios::quantidade(conn)? > 0
-        && crate::usuarios::conferir_gerente(conn, senha)?.is_none()
-    {
-        return Err(Erro::campo("senha", "Digite a senha de um gerente para restaurar."));
-    }
+    // 010 (T017, B-16): o ramo da cópia sem criptografia (tipo 0), que conferia a senha de um gerente pela `usuario`,
+    // saiu: a tipo 0 é uma cópia de antes da Beta e é recusada abaixo, sem abrir o corpo (o teste
+    // `t017_a_copia_tipo_0_continua_recusada`).
     // 010 (T005 P6; §7, F3, G4): a cópia de antes da Beta (tipos 0 a 3) é recusada sem abrir o corpo, num computador
     // da Beta ou vazio; a de outra loja, antes de pedir a senha.
     let cabecalho = tipo4::do_arquivo(&local);
@@ -2522,6 +2517,11 @@ impl Pendente {
         crate::troca::protocolo4::guardado::limpar_saidas(&tx)?;
         // 010 (T020, P3; §10.3, M-7): e só o item `livres` escolhido entre os que conferem.
         crate::troca::protocolo4::guardado::limpar_livres_apos_juncao(&tx, &self.registro_beta)?;
+        // 010 (T018; desenho A §8.2): o passo único depois da junção (a `usuario` da cópia fica igual ao estado das
+        // contas: a linha mexida não fica gerente sem conta, e a de gerente fica com o marcador).
+        if let Some(estado) = crate::troca::protocolo4::acao::estado_em_memoria(&tx)? {
+            crate::troca::protocolo4::guardado::refazer_usuarios(&tx, &estado)?;
+        }
         crate::troca::protocolo4::cofre::apagar_segredos_de_convites(&tx)?;
         tx.execute("DELETE FROM sync_endereco", [])?;
         for (e, d, digitado, visto) in &self.caminhos {
@@ -3550,6 +3550,37 @@ pub(crate) mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    /// 010 (T017, desenho A §7.5 item 10; B-16): o ramo da cópia tipo 0 (sem criptografia) que conferia a senha de um
+    /// gerente pela `usuario` saiu. A cópia tipo 0 continua recusada sem abrir o corpo, num computador vazio e num da
+    /// Beta, com o texto das cópias de antes (e não com o pedido da senha de um gerente). **Guarda** (mutação: aceitar
+    /// o tipo 0).
+    #[test]
+    fn t017_a_copia_tipo_0_continua_recusada() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t017-tipo-0");
+        std::fs::create_dir_all(&pasta).unwrap();
+        let antiga = pasta.join("antiga").join("rustinho.db");
+        std::fs::create_dir_all(antiga.parent().unwrap()).unwrap();
+        {
+            let b = Banco::abrir(&antiga).unwrap();
+            crate::faixas::para_testes::configurar(&b, "Caixa 9", 0);
+        }
+        let copia = PathBuf::from(fazer(&antiga, false).unwrap().arquivo);
+        assert_eq!(tipo_do_arquivo(&copia), Some(0), "a cópia de uma loja de antes, sem gerente, é a tipo 0");
+        let (cv, mut v) = beta_vazio(&pasta, "vazio");
+        let (ca, mut a, _, _) = beta_loja(&pasta, "a");
+        for (nome, conn, caminho) in [("vazio", &mut v.conn, &cv), ("da Beta", &mut a.conn, &ca)] {
+            for senha in ["1234", "senha errada"] {
+                let e = restaurar(conn, Some(caminho), &copia.display().to_string(), false, senha).unwrap_err();
+                assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{nome}, {senha}: {e}");
+                assert_eq!(e.to_string(), TEXTO_COPIA_ANTES_DA_BETA, "{nome}, {senha}");
+            }
+        }
+        assert_eq!(crate::usuarios::quantidade(&v.conn).unwrap(), 0, "o vazio continua vazio");
+        assert_eq!(crate::usuarios::quantidade(&a.conn).unwrap(), 1, "a loja da Beta continua a mesma");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// §7 e F6: numa loja da Beta, a chave antiga das cópias não nasce (nem na criação, nem na entrada, nem na troca de
     /// senha), e os avisos dela (a chave não confirmada, a cópia sem tranca) não aparecem.
     #[test]
@@ -3588,7 +3619,14 @@ pub(crate) mod testes {
         let ac = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
         let conta_bia = acao::criar_conta(&a.conn, &ac, &bia, "2222").unwrap();
         drop(ac);
-        crate::usuarios::definir_gerente(&a.conn, &bia, false).unwrap();
+        // 010 (T018; desenho A §8.2): na A, ninguém deixa de ser gerente pelo cadastro (o núcleo recusa); a linha sem
+        // gerente com conta só existe mexida por fora (ou, na C, pela saída). A guarda do cabeçalho continua valendo.
+        assert!(crate::usuarios::definir_gerente(&a.conn, &bia, false).is_err());
+        crate::sync::sem_registrar(&a.conn, |c| {
+            c.execute("UPDATE usuario SET gerente = 0 WHERE id = ?1", [&bia])?;
+            Ok(())
+        })
+        .unwrap();
         let copia = fazer(&ca, false).unwrap().arquivo;
         let cab = tipo4::do_arquivo(Path::new(&copia)).unwrap();
         assert_eq!(cab.contas.len(), 1);
@@ -3641,6 +3679,61 @@ pub(crate) mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    /// 010 (T018; desenho A §8.5, teste 11; doc 23 §5): uma cópia com a `usuario` mexida (a gerente com um resumo de
+    /// senha no lugar do marcador; um operador sem conta marcado gerente) e um evento com a assinatura de outra chave. A
+    /// restauração descarta o evento, e o passo único do `Pendente::aplicar` deixa as linhas iguais ao estado (antes de
+    /// abrir o banco de novo).
+    #[test]
+    fn t018_a_copia_forjada_restaurada_e_descartada() {
+        use crate::troca::protocolo4::contas::{CorpoEvento, Evento, SairDaLoja};
+        use crate::troca::protocolo4::{guardado, hex, loja::Pacote};
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t018-copia-forjada");
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+        let conta = *guardado::contas(&a.conn, &raiz).unwrap().contas.keys().next().unwrap();
+        let forjada = Evento::assinar(
+            &Pacote::novo().unwrap().par_conta().unwrap(),
+            conta,
+            (1, [9; 32]),
+            CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }),
+            "2026-12-04T00:00:00Z",
+        );
+        assert!(guardado::guardar_evento(&a.conn, &forjada).unwrap(), "gravado por fora (sem conferir)");
+        // A linha da Ana com um resumo de senha (o marcador some) e um operador marcado como gerente, sem conta. (A Ana
+        // continua gerente na linha: sem gerente nenhum, a cópia nem é feita, com razão.)
+        let caio = crate::usuarios::criar(&a.conn, &a.dispositivo, "Caio", "caio-1234", true).unwrap().id;
+        let resumo = crate::usuarios::argon2_hash_para_teste("senha-da-copia");
+        crate::sync::sem_registrar(&a.conn, |c| {
+            c.execute("UPDATE usuario SET senha_hash = ?2 WHERE id = ?1", rusqlite::params![ana, resumo])?;
+            c.execute("UPDATE usuario SET gerente = 1 WHERE id = ?1", [&caio])?;
+            Ok(())
+        })
+        .unwrap();
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        drop(a);
+        let mut a = Banco::abrir(&ca).unwrap();
+        // Abrir já refaz a linha; a cópia é que traz a linha mexida de volta.
+        restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").unwrap();
+        let linha: (bool, bool, String) = a
+            .conn
+            .query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [&ana], |l| {
+                Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(linha, (true, true, crate::usuarios::MARCADOR_DE_GERENTE.to_string()), "o passo único acertou");
+        let caio_gerente: bool =
+            a.conn.query_row("SELECT gerente FROM usuario WHERE id = ?1", [&caio], |l| l.get(0)).unwrap();
+        assert!(!caio_gerente, "o operador sem conta deixou de ser gerente");
+        let tem: i64 = a
+            .conn
+            .query_row("SELECT COUNT(*) FROM conta_evento WHERE resumo = ?1", [hex(&forjada.resumo())], |l| l.get(0))
+            .unwrap();
+        assert_eq!(tem, 0, "o evento forjado saiu");
+        drop(a);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// 010 (T016, parecer 52, M-3): a cópia tem, no resumo de uma saída legítima que este computador guardou depois, uma
     /// linha disfarçada (outra marca e o JSON ilegível). Pela restauração de verdade, a saída deste computador fica no
     /// lugar; antes, o `INSERT OR IGNORE` ficava com a da cópia, e a saída se perdia.
@@ -3685,6 +3778,10 @@ pub(crate) mod testes {
         let _trava = um_por_vez();
         let pasta = pasta_teste("t020-estrutura-35");
         let (ca, a, _, _) = beta_loja(&pasta, "a");
+        // 010 (T018): a loja de teste nasce pelo caminho da B (o resumo da senha na linha da Ana); abrir uma vez a deixa
+        // como o programa deixa (o marcador, pelo passo único), e a foto compara só o que a 0036 faz.
+        drop(a);
+        let a = Banco::abrir(&ca).unwrap();
         let tabelas = |c: &Connection| -> Vec<(String, Vec<String>)> {
             let nomes: Vec<String> = c
                 .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'loja_livres' ORDER BY name")

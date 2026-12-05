@@ -9,3 +9,4 @@ pub mod menu;
 pub mod requisitos;
 pub mod senhas;
 pub mod supervisao;
+pub mod usuarios_telas;

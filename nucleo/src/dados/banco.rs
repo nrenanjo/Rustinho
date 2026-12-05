@@ -379,6 +379,15 @@ impl Banco {
         // Códigos das peças: arquivo ao lado do banco, distribuidor e
         // peças com código a definir (veja `faixas`).
         crate::faixas::preparar(&mut conn, computador.as_deref())?;
+        // 010 (T018; desenho A §8.2, B-17): o passo único ao abrir (a `usuario` fica igual ao estado das contas; o
+        // banco que veio da B ganha o marcador no lugar do resumo da senha do gerente).
+        // O estado vem da memória (presa ao resumo do registro, B-4); a gravação, numa transação só (regra C5: quem
+        // abre a transação é o banco, e o domínio a recebe).
+        if let Some(estado) = crate::troca::protocolo4::acao::estado_em_memoria(&conn)? {
+            let tx = conn.transaction()?;
+            crate::troca::protocolo4::guardado::refazer_usuarios(&tx, &estado)?;
+            tx.commit()?;
+        }
         // 010 (T005 P3, E7): o `loja::garantir_ao_abrir` saiu: não se cria loja sem senha. A loja nasce só na criação
         // (`loja::criar_da_beta`), com a chave dela.
         Ok(Banco { conn, dispositivo, caminho, defeito: None })

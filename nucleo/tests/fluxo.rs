@@ -449,9 +449,10 @@ fn gerente_e_caixa() {
     let ajustar = g["acoes"].as_array().unwrap().iter().find(|a| a["id"] == "ajustar_estoque").unwrap().clone();
     assert_eq!(ajustar["soGerente"], false);
     // Não pode ficar sem gerente.
-    // T020: sem as ações, a lista mudaria (todas só do gerente) e pediria a senha; com ela, a recusa é a do gerente.
+    // T020: sem as ações, a lista mudaria (todas só do gerente) e pediria a senha. T018 (M-16): quem tem conta de
+    // gerente não deixa de ser gerente pelo mapa; a recusa vem antes da regra do último gerente, no campo do mapa.
     let sem_gerente = json!({ "gerentes": { maria.as_str().unwrap(): false }, "senha": "balcao-azul-2026" });
-    assert_eq!(erro(&mut s, "gerente_salvar", sem_gerente).1, "gerente");
+    assert_eq!(erro(&mut s, "gerente_salvar", sem_gerente).1, "gerentes");
     ok(&mut s, "sair", json!({}));
     ok(&mut s, "entrar", json!({ "id": joao["id"], "senha": "oficina-verde-77" }));
     ok(&mut s, "estoque_ajustar", json!({ "produtoId": peca_id, "quantidade": "5", "motivo": "Contagem" }));

@@ -58,7 +58,9 @@ pub const TABELAS: &[Tabela] = &[
     // 010 (T009): o `protocolo4` apaga da `config` o número de desconhecidos de um caixa retirado.
     t("config", Viaja, &["backup", "banco", "config", "faixas", "loja", "protocolo4", "sync"]),
     // 010 (fase B): o `backup` não grava mais a `usuario` (o acesso das cópias saiu da linha do usuário).
-    t("usuario", Viaja, &["sync", "usuarios"]),
+    // 010 (T018; desenho A §8.2 e §9): o `sync` não grava mais a `usuario` por conta própria (o C-06 saiu; a troca
+    // grava pelo nome da tabela, sem escritor fixo); o `protocolo4` grava as colunas derivadas (o passo único).
+    t("usuario", Viaja, &["protocolo4", "usuarios"]),
     t("tabela_preco", Viaja, &["config"]),
     t("regra_st", Viaja, &["fiscal"]),
     t("unidade", Viaja, &["unidades"]),
@@ -151,7 +153,8 @@ pub const TABELAS: &[Tabela] = &[
     t("sqlite_sequence", Local, &["sync"]),
     t("sync_conflito", Local, &["sync"]),
     t("sync_endereco", Local, &["backup", "caminhos"]),
-    t("sync_estado", Local, &["backup", "loja", "sync"]),
+    // 010 (T018; V7-B6): o `protocolo4` liga e devolve a marca `aplicando` (o `sem_registrar_mantendo`).
+    t("sync_estado", Local, &["backup", "loja", "protocolo4", "sync"]),
     t("sync_par", Local, &["backup", "caminhos", "sync"]),
     t("sync_pendencia", Local, &["sync"]),
     t("sync_referencia", Local, &["sync"]),

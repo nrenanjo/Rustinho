@@ -12,6 +12,11 @@ FocusScope {
     readonly property var janela: ApplicationWindow.window
     property var usuarios: []
     property int escolhido: -1
+    // 010 (T017): a senha é conferida fora da linha da janela (a senha de um gerente abre o cadeado dele, o que leva
+    // alguns segundos). Enquanto confere, a janela mostra "Conferindo a senha…"; a resposta só chega a esta tela
+    // enquanto ela está à vista (o mesmo caminho das janelinhas da senha do gerente).
+    property int pedidoAperto: 0
+    readonly property bool opened: tela.visible
 
     function carregar() {
         const r = Api.chamar("usuarios_entrada")
@@ -43,15 +48,17 @@ FocusScope {
     }
 
     function entrar() {
-        if (escolhido < 0)
+        if (escolhido < 0 || pedidoAperto !== 0)
             return
-        const r = Api.chamar("entrar", { id: usuarios[escolhido].id, senha: senha.texto })
-        if (r.ok) {
-            janela.entrou()
-        } else {
-            senha.erro = r.erro
-            senha.focarSempre()
-        }
+        senha.erro = ""
+        Api.chamarAperto(tela, "entrar", { id: usuarios[escolhido].id, senha: senha.texto }, r => {
+            if (r.ok) {
+                janela.entrou()
+            } else {
+                senha.erro = r.erro
+                senha.focarSempre()
+            }
+        })
     }
 
     function agoraPorExtenso() {
@@ -185,6 +192,13 @@ FocusScope {
     StackView.onActivated: {
         if (escolhido >= 0)
             senha.focarSempre()
+    }
+    // A tela saiu com a senha ainda em conferência: desiste (a errada conta do mesmo jeito, no núcleo).
+    StackView.onDeactivating: {
+        if (pedidoAperto !== 0) {
+            Api.cancelarAperto(pedidoAperto)
+            pedidoAperto = 0
+        }
     }
 
 }

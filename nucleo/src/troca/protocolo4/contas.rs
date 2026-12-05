@@ -1330,6 +1330,27 @@ impl EstadoDasContas {
         self.contas.values().filter(move |c| c.usuario_id == usuario_id)
     }
 
+    /// 010 (T018; desenho A §8.2): as colunas derivadas de uma linha da `usuario`. Com alguma conta que vale (na A,
+    /// toda conta que vale está ativa: as saídas não têm efeito, DA4), a linha é gerente, ativa e com o marcador no
+    /// `senha_hash` (`Some`). Sem conta, `None`: a linha não é gerente, e o resto fica como a troca escolheu.
+    pub fn derivadas_da_linha(&self, usuario_id: &str) -> Option<Derivadas> {
+        self.contas_do_usuario(usuario_id).next().map(|_| Derivadas { gerente: true, ativo: true })
+    }
+
+    /// 010 (T018; §8.2, R10b): quantas contas ativas a linha tem (mais de uma só num ataque; a tela avisa).
+    pub fn contas_ativas_na_linha(&self, usuario_id: &str) -> usize {
+        self.contas_do_usuario(usuario_id).count()
+    }
+}
+
+/// 010 (T018; desenho A §8.2): as colunas `gerente` e `ativo` de uma linha com conta (o `senha_hash` é o marcador).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Derivadas {
+    pub gerente: bool,
+    pub ativo: bool,
+}
+
+impl EstadoDasContas {
     /// A ponta da corrente de uma conta: o nó de maior posição e, no empate, o de menor resumo. O próximo evento (ou a
     /// próxima criação) dessa conta cita esta ponta (§3.3).
     pub fn ponta(&self, conta: &Resumo) -> Option<(u32, Resumo)> {

@@ -420,8 +420,14 @@ fn beta_o_resumo_nao_compara_o_que_a_chegada_descarta() {
     let a = Banco::em_memoria().unwrap();
     let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&a, "Caixa 1", "1234");
     let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    // 010 (T018): os dois como o programa os deixa: A com o marcador na linha da Ana (o passo único, como ao abrir) e
+    // B com o registro de A (sem a conta da Ana, a linha dela chegaria sem gerente, pelo desenho A §8.2).
+    let (criacoes, eventos, _) = guardado::criacoes_e_eventos(&a.conn).unwrap();
+    let estado = guardado::contas(&a.conn, &lr).unwrap();
+    guardado::refazer_usuarios(&a.conn, &estado).unwrap();
     let mut b = Banco::em_memoria().unwrap();
     guardado::fixar_raiz(&b.conn, &lr).unwrap();
+    guardado::aplicar(&b.conn, &lr, &criacoes, &eventos, &[], &[]).unwrap();
     receber(&mut b, &a);
     config::gravar(&a.conn, "loja_id", "loja-falsa").unwrap();
     config::gravar(&a.conn, "backup_publica", "chave-falsa").unwrap();
@@ -2561,5 +2567,545 @@ mod t015_p4 {
 
     fn passar_para(para: Resumo, vagas: u32) -> CorpoEvento {
         CorpoEvento::PassarVagas(PassarVagas { para, vagas })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 010 (T018): o validador da `usuario`, o passo único e a saída do C-06 (desenho A §8.5 e §9.5).
+// ---------------------------------------------------------------------------
+
+mod t018 {
+    use super::*;
+    use crate::sync::Alteracao;
+    use crate::troca::protocolo4::contas::{Criacao, Evento};
+    use crate::troca::protocolo4::loja::LinhaRaiz;
+    use crate::usuarios::MARCADOR_DE_GERENTE;
+    use std::path::PathBuf;
+
+    /// O registro de A num momento (para fazer uma passada dele em B).
+    #[derive(Clone)]
+    struct Registro(LinhaRaiz, Vec<Criacao>, Vec<Evento>);
+
+    /// Uma passada do registro (a junção da viagem): o que A tinha no momento do retrato chega a B.
+    fn juntar(conn: &Connection, r: &Registro) {
+        guardado::aplicar_com_relato(conn, &r.0, &r.1, &r.2, &[], &[]).unwrap();
+    }
+
+    fn ligado(v: &Value) -> bool {
+        v.as_i64() == Some(1) || v.as_bool() == Some(true)
+    }
+
+    /// A loja A (em arquivo, pela tela, com a Ana dentro; senha "1234") e o computador B, aprovado sem rede (sem
+    /// nenhuma linha da `usuario` ainda: elas chegam pela troca, nos testes).
+    struct Duas {
+        s: Servico,
+        b: Banco,
+        cb: PathBuf,
+        disp_a: String,
+        ana: String,
+    }
+
+    fn duas(nome: &str) -> Duas {
+        let ca = temp(&format!("t018-{nome}-a"));
+        let (a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+        let cb = temp(&format!("t018-{nome}-b"));
+        let b = aprovar_sem_rede(&a, &ana, &cb, "Caixa 2");
+        let disp_a = a.dispositivo.clone();
+        drop(a);
+        let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut s, &ana);
+        Duas { s, b, cb, disp_a, ana }
+    }
+
+    impl Duas {
+        fn operador(&mut self, nome: &str) -> String {
+            let d = json!({ "nome": nome, "senha": "caixa-1111", "senha2": "caixa-1111", "ativo": true });
+            ok(&mut self.s, "usuario_salvar", d)["id"].as_str().unwrap().to_string()
+        }
+
+        fn promover(&mut self, id: &str, nome: &str, senha_gerente: &str) {
+            let d = json!({ "id": id, "nome": nome, "ativo": true, "gerente": true, "senha": "gerente-2222",
+                            "senha2": "gerente-2222", "senha_gerente": senha_gerente });
+            ok(&mut self.s, "usuario_salvar", d);
+        }
+
+        /// As alterações da `usuario` de `id` que A gravou, em ordem.
+        fn a(&mut self) -> &Connection {
+            &self.s.banco_para_teste().conn
+        }
+
+        fn de_a(&mut self, id: &str) -> Vec<Alteracao> {
+            let (todas, _) = super::super::registro::alteracoes_desde(self.a(), 0, 100_000).unwrap();
+            todas.into_iter().filter(|x| x.tabela == "usuario" && x.chave.contains(id)).collect()
+        }
+
+        fn registro_de_a(&mut self) -> Registro {
+            let c = self.a();
+            let (criacoes, eventos, _) = guardado::criacoes_e_eventos(c).unwrap();
+            Registro(guardado::raiz(c).unwrap().unwrap(), criacoes, eventos)
+        }
+
+        /// Um lote da troca chega de A a B.
+        fn levar(&mut self, lista: &[Alteracao]) {
+            super::super::registro::aplicar_de(&mut self.b.conn, lista, &self.disp_a, None).unwrap();
+        }
+
+        /// (gerente, ativo, senha_hash) da linha em B.
+        fn em_b(&self, id: &str) -> (bool, bool, String) {
+            self.b
+                .conn
+                .query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [id], |l| {
+                    Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+                })
+                .unwrap()
+        }
+
+        fn pendentes_em_b(&self) -> i64 {
+            self.b
+                .conn
+                .query_row("SELECT COUNT(*) FROM sync_pendencia WHERE estado = 'pendente'", [], |l| l.get(0))
+                .unwrap()
+        }
+    }
+
+    /// A versão `a` com `campo` trocado (no mesmo tipo do JSON que veio: número ou verdadeiro/falso).
+    fn com(a: &Alteracao, campo: &str, valor: bool) -> Alteracao {
+        let mut d: Value = serde_json::from_str(a.dados.as_deref().unwrap()).unwrap();
+        d[campo] = if d[campo].is_boolean() { json!(valor) } else { json!(valor as i64) };
+        Alteracao { dados: Some(d.to_string()), ..a.clone() }
+    }
+
+    fn marcador() -> String {
+        MARCADOR_DE_GERENTE.to_string()
+    }
+
+    /// §8.5, teste 1: um caixa manda `gerente = 1` para um operador sem conta. Chega `gerente = 0`; o log guarda
+    /// `gerente` e `ativo` corrigidos e o `senha_hash` como chegou (M-3, B-27); nada fica pendente.
+    #[test]
+    fn a_usuario_forjada_tem_as_colunas_forcadas_antes_do_log() {
+        let mut d = duas("forjada");
+        let caio = d.operador("Caio");
+        let lista: Vec<_> = d.de_a(&caio).iter().map(|a| com(a, "gerente", true)).collect();
+        let chegou: Value = serde_json::from_str(lista.last().unwrap().dados.as_deref().unwrap()).unwrap();
+        d.levar(&lista);
+        let hash = chegou["senha_hash"].as_str().unwrap().to_string();
+        assert_eq!(d.em_b(&caio), (false, true, hash.clone()), "a linha chega como operador");
+        for a in &lista {
+            let log: String =
+                d.b.conn.query_row("SELECT dados FROM alteracao WHERE id = ?1", [&a.id], |l| l.get(0)).unwrap();
+            let log: Value = serde_json::from_str(&log).unwrap();
+            assert!(!ligado(&log["gerente"]) && ligado(&log["ativo"]), "o log já leva o corrigido: {log}");
+            assert_eq!(log["senha_hash"], json!(hash), "o senha_hash vai ao log como chegou");
+        }
+        assert_eq!(d.pendentes_em_b(), 0, "nada pendente");
+    }
+
+    /// §8.5, teste 1b (B-20): o gancho não confere assinaturas dentro da transação do lote. O estado vem da memória,
+    /// obtido antes dela: o contador de conferências não sobe do começo da transação ao fim do lote.
+    #[test]
+    fn o_gancho_nao_confere_assinaturas_na_transacao() {
+        let mut d = duas("conferencias");
+        let caio = d.operador("Caio");
+        let lista: Vec<_> = d.de_a(&caio).iter().map(|a| com(a, "gerente", true)).collect();
+        let no_comeco = std::rc::Rc::new(std::cell::Cell::new(None));
+        let anotar = no_comeco.clone();
+        aplicacao::ganchos_de_teste::ANTES_DO_LOTE.with(|g| {
+            *g.borrow_mut() =
+                Some(Box::new(move |_| anotar.set(Some(crate::troca::protocolo4::formato::conferencias()))))
+        });
+        d.levar(&lista);
+        let no_comeco = no_comeco.get().expect("o gancho rodou");
+        assert!(no_comeco > 0, "o estado foi calculado (com conferências) antes da transação");
+        assert_eq!(crate::troca::protocolo4::formato::conferencias(), no_comeco, "nenhuma conferência no lote");
+        assert!(!d.em_b(&caio).0, "e o gancho corrigiu");
+    }
+
+    /// §8.5, teste 1c (B-30): uma passada do registro (que cria a conta do Caio) grava depois de o lote obter o estado
+    /// e antes de a transação dele começar; o lote traz a linha do Caio com `gerente = 1`. Depois do commit, a linha
+    /// está igual ao estado novo (o passo único depois do commit).
+    #[test]
+    fn a_passada_do_registro_no_meio_do_lote() {
+        let mut d = duas("meio-do-lote");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let lista = d.de_a(&caio);
+        let reg = d.registro_de_a();
+        aplicacao::ganchos_de_teste::ANTES_DO_LOTE.with(|g| *g.borrow_mut() = Some(Box::new(move |c| juntar(c, &reg))));
+        d.levar(&lista);
+        assert_eq!(d.em_b(&caio), (true, true, marcador()));
+    }
+
+    /// §8.5, teste 1d (B-37): outra passada do registro (que cria a conta do Caio) grava entre a obtenção do estado
+    /// e a transação curta do passo único depois do commit. A linha termina igual ao estado mais novo (a curta relê o
+    /// resumo e repete).
+    #[test]
+    fn o_passo_unico_depois_do_commit_rele_o_resumo() {
+        let mut d = duas("curta");
+        // Primeiro o registro muda sem o Caio (a Ana troca a senha); depois, a conta do Caio nasce.
+        ok(&mut d.s, "senha_trocar", json!({ "atual": "1234", "nova": "ana-nova-2027", "nova2": "ana-nova-2027" }));
+        let sem_o_caio = d.registro_de_a();
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "ana-nova-2027");
+        let com_o_caio = d.registro_de_a();
+        let lista = d.de_a(&caio);
+        aplicacao::ganchos_de_teste::ANTES_DO_LOTE
+            .with(|g| *g.borrow_mut() = Some(Box::new(move |c| juntar(c, &sem_o_caio))));
+        aplicacao::ganchos_de_teste::ANTES_DA_CURTA
+            .with(|g| *g.borrow_mut() = Some(Box::new(move |c| juntar(c, &com_o_caio))));
+        d.levar(&lista);
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "o estado mais novo, não o do meio");
+    }
+
+    /// §8.5, teste 2 (V7-M1): a linha forjada de um operador não é descartada nem pendurada (uma pendência prenderia
+    /// as versões seguintes): a desativação legítima que vem depois vale.
+    #[test]
+    fn a_linha_forjada_nao_segura_a_desativacao_seguinte() {
+        let mut d = duas("desativacao");
+        let caio = d.operador("Caio");
+        let forjada: Vec<_> = d.de_a(&caio).iter().map(|a| com(a, "gerente", true)).collect();
+        d.levar(&forjada);
+        let ja: Vec<String> = forjada.iter().map(|a| a.id.clone()).collect();
+        ok(&mut d.s, "usuario_salvar", json!({ "id": caio, "nome": "Caio", "ativo": false }));
+        let seguintes: Vec<_> = d.de_a(&caio).into_iter().filter(|a| !ja.contains(&a.id)).collect();
+        assert!(!seguintes.is_empty());
+        d.levar(&seguintes);
+        let (gerente, ativo, _) = d.em_b(&caio);
+        assert_eq!((gerente, ativo), (false, false), "a desativação vale, e a linha não virou gerente");
+        assert_eq!(d.pendentes_em_b(), 0);
+    }
+
+    /// §8.5, teste 3: a promoção cuja linha chega antes do evento fica com `gerente = 0` até a junção, e certa depois
+    /// dela (o passo único no fim da junção).
+    #[test]
+    fn a_promocao_cuja_linha_chega_antes_do_evento() {
+        let mut d = duas("antes-do-evento");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let lista = d.de_a(&caio);
+        d.levar(&lista);
+        assert!(!d.em_b(&caio).0, "sem a conta, a linha não é gerente");
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "a junção acerta");
+    }
+
+    /// §8.5, teste 4: outro computador muda o nome de um gerente, e a versão que chega traz também `gerente = 0` e
+    /// `ativo = 0`. O nome fica; as colunas protegidas, não.
+    #[test]
+    fn a_edicao_legitima_do_nome_nao_se_perde() {
+        let mut d = duas("nome");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        let lista = d.de_a(&caio);
+        d.levar(&lista);
+        let ja: Vec<String> = lista.iter().map(|a| a.id.clone()).collect();
+        ok(&mut d.s, "usuario_salvar", json!({ "id": caio, "nome": "Caio Souza", "ativo": true }));
+        let nome: Vec<_> = d
+            .de_a(&caio)
+            .into_iter()
+            .filter(|a| !ja.contains(&a.id))
+            .map(|a| com(&com(&a, "gerente", false), "ativo", false))
+            .collect();
+        assert!(!nome.is_empty());
+        d.levar(&nome);
+        assert_eq!(crate::usuarios::buscar(&d.b.conn, &caio).unwrap().nome, "Caio Souza", "o nome fica");
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "as colunas protegidas também");
+        assert_eq!(d.pendentes_em_b(), 0);
+    }
+
+    /// §8.5, teste 5: o `apagar` da linha de um gerente é descartado, também no `Modo::Reaplicar` (e a pendência sai
+    /// da fila: não fica pendente para sempre). O de um operador continua valendo.
+    #[test]
+    fn o_apagar_da_linha_de_um_gerente_e_descartado() {
+        let mut d = duas("apagar");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let davi = d.operador("Davi");
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        let mut lista = d.de_a(&caio);
+        lista.extend(d.de_a(&davi));
+        d.levar(&lista);
+        let apagar = |de: &Alteracao| Alteracao {
+            id: crate::tempo::novo_id(),
+            operacao: "apagar".into(),
+            dados: None,
+            base: Some(de.id.clone()),
+            ordem: de.ordem + 1,
+            ..de.clone()
+        };
+        let a_caio = apagar(d.de_a(&caio).last().unwrap());
+        d.levar(std::slice::from_ref(&a_caio));
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "pela troca: descartado");
+        let a_caio2 = apagar(&a_caio);
+        aplicacao::guardar_pendencia(&d.b.conn, &d.disp_a, &a_caio2, "dependencia_suspensa", "teste").unwrap();
+        aplicacao::reaplicar_pendencias(&mut d.b.conn).unwrap();
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "no Reaplicar: descartado");
+        assert_eq!(pendencias_de(&d.b, &a_caio2.id), 1, "a pendência fica registrada");
+        assert_eq!(d.pendentes_em_b(), 0, "mas resolvida, não pendente para sempre");
+        let a_davi = apagar(d.de_a(&davi).last().unwrap());
+        d.levar(std::slice::from_ref(&a_davi));
+        let tem_davi: i64 =
+            d.b.conn.query_row("SELECT COUNT(*) FROM usuario WHERE id = ?1", [&davi], |l| l.get(0)).unwrap();
+        assert_eq!(tem_davi, 0, "o apagar de um operador vale");
+    }
+
+    /// §8.5, teste 6 (V7-B6): o `sem_registrar_mantendo` devolve a marca `aplicando` ao valor de antes. Dentro de um
+    /// lote (a marca ligada), o resto continua sem virar alteração local; fora dele, a marca volta a 0.
+    #[test]
+    fn o_sem_registrar_devolve_a_marca() {
+        let d = duas("marca");
+        let c = &d.b.conn;
+        let marca =
+            || -> i64 { c.query_row("SELECT aplicando FROM sync_estado WHERE id = 1", [], |l| l.get(0)).unwrap() };
+        let locais = || -> i64 { c.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap() };
+        for antes in [1, 0] {
+            c.execute("UPDATE sync_estado SET aplicando = ?1 WHERE id = 1", [antes]).unwrap();
+            guardado::sem_registrar_mantendo(c, |c| {
+                c.execute("UPDATE config SET valor = valor WHERE chave = 'caixa_nome'", [])?;
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(marca(), antes, "a marca volta a {antes}");
+        }
+        // Com a marca ligada (um lote no meio), o que se grava depois do passo único também não vira alteração.
+        c.execute("UPDATE sync_estado SET aplicando = 1 WHERE id = 1", []).unwrap();
+        let n = locais();
+        guardado::sem_registrar_mantendo(c, |_| Ok(())).unwrap();
+        config::gravar(c, "loja_nome", "Outro nome no lote").unwrap();
+        assert_eq!(locais(), n, "o resto do lote não virou alteração local");
+        c.execute("UPDATE sync_estado SET aplicando = 0 WHERE id = 1", []).unwrap();
+    }
+
+    /// §8.5, teste 7: o passo único em cada ponto. Depois da viagem (a junção), de abrir o banco, da ação local de
+    /// gerente e do ingresso, a `usuario` é igual ao estado (a restauração tem o seu teste no `backup`).
+    #[test]
+    fn o_passo_unico_em_cada_ponto() {
+        let mut d = duas("pontos");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let lista = d.de_a(&caio);
+        d.levar(&lista);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "depois da junção");
+        let estragar = |c: &Connection| {
+            super::super::registro::sem_registrar(c, |c| {
+                c.execute("UPDATE usuario SET gerente = 0, ativo = 0, senha_hash = 'x' WHERE id = ?1", [&caio])?;
+                Ok(())
+            })
+            .unwrap()
+        };
+        // Abrir o banco.
+        estragar(&d.b.conn);
+        let Duas { s, b, cb, disp_a, ana } = d;
+        drop(b);
+        let mut d = Duas { s, b: Banco::abrir(&cb).unwrap(), cb, disp_a, ana };
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "depois de abrir");
+        // A ação local de gerente (em A, com a linha do Caio estragada: a Ana troca a senha dela, pelo cadeado).
+        estragar(d.a());
+        let ana = d.ana.clone();
+        let ac = crate::troca::protocolo4::acao::abrir(
+            d.a(),
+            "1234",
+            crate::troca::protocolo4::acao::Quem::SoDoUsuario(&ana),
+        )
+        .unwrap();
+        crate::troca::protocolo4::acao::trocar_senha(d.a(), &ac, "ana-3333").unwrap();
+        drop(ac);
+        let em_a: (bool, bool, String) = d
+            .a()
+            .query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [&caio], |l| {
+                Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(em_a, (true, true, marcador()), "depois da ação local");
+        // A junção de novo (a troca da senha chega), com a linha estragada em B.
+        estragar(&d.b.conn);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "depois da viagem");
+        // O ingresso: um computador que já tem a linha do Caio (chegada antes, sem a Beta, como operador) entra na loja.
+        let c = Banco::em_memoria().unwrap();
+        let mut ccon = c.conn;
+        let forjada: Vec<_> = d.de_a(&caio).iter().map(|a| com(a, "gerente", false)).collect();
+        super::super::registro::aplicar_de(&mut ccon, &forjada, &d.disp_a, None).unwrap();
+        let linha = |c: &Connection| -> (bool, bool, String) {
+            c.query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [&caio], |l| {
+                Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+            })
+            .unwrap()
+        };
+        assert!(!linha(&ccon).0);
+        let entrada = crate::troca::protocolo4::ingresso::registro_da_entrada(d.a(), &reg.0).unwrap();
+        let tx = ccon.transaction().unwrap();
+        crate::troca::protocolo4::ingresso::aplicar_entrada(&tx, &entrada).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(linha(&ccon), (true, true, marcador()), "depois do ingresso");
+    }
+
+    /// §8.5, teste 12 (B-8, R10b): duas contas de gerente na mesma pessoa (dois computadores promovem o Caio ao mesmo
+    /// tempo, cada um sem ver o outro; fora disso, só num ataque). A linha continua gerente, a lista de Usuários mostra
+    /// as duas contas (a tela avisa), e o login do Caio tenta as duas (§7.2).
+    #[test]
+    fn duas_contas_na_mesma_linha() {
+        use crate::troca::protocolo4::acao;
+        let mut d = duas("duas-contas");
+        let caio = d.operador("Caio");
+        // O outro computador: uma cópia de A de agora (o Caio ainda operador).
+        let cy = temp("t018-duas-contas-y");
+        d.a().execute("VACUUM INTO ?1", [cy.to_str().unwrap()]).unwrap();
+        let y = Banco::abrir(&cy).unwrap();
+        let ac = acao::abrir(&y.conn, "1234", acao::Quem::DaTela(&d.ana)).unwrap();
+        acao::criar_conta(&y.conn, &ac, &caio, "caio-do-outro-55").unwrap();
+        drop(ac);
+        let (criacoes, eventos, _) = guardado::criacoes_e_eventos(&y.conn).unwrap();
+        let do_outro = Registro(guardado::raiz(&y.conn).unwrap().unwrap(), criacoes, eventos);
+        d.promover(&caio, "Caio", "1234");
+        juntar(d.a(), &do_outro);
+        let estado = acao::estado_em_memoria(d.a()).unwrap().unwrap();
+        assert_eq!(estado.contas_ativas_na_linha(&caio), 2, "as duas contas valem");
+        let linha: (bool, bool, String) = d
+            .a()
+            .query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [&caio], |l| {
+                Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+            })
+            .unwrap();
+        assert_eq!(linha, (true, true, marcador()), "a linha continua gerente");
+        let lista = ok(&mut d.s, "usuarios_listar", json!({}));
+        let na_lista = lista.as_array().unwrap().iter().find(|u| u["id"] == json!(caio)).unwrap().clone();
+        assert_eq!(na_lista["contasDeGerente"], 2, "a tela avisa: {na_lista}");
+        for senha in ["gerente-2222", "caio-do-outro-55"] {
+            let r = acao::conferir_login(d.a(), &caio, senha).unwrap();
+            assert!(matches!(r, acao::Login::Abriu { .. }), "{senha}: {r:?}");
+        }
+    }
+
+    /// §8.5, teste 13 (B-17): um banco montado pelo caminho da B (o resumo do gerente na `usuario`) abre na A: o passo
+    /// único troca o resumo pelo marcador, sem gravar alteração no log; nenhum texto PHC da `usuario` confere com a
+    /// senha de gerente (B-27).
+    #[test]
+    fn o_banco_da_b_ganha_o_marcador() {
+        let c = temp("t018-banco-da-b");
+        let b = Banco::abrir(&c).unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let hash: String =
+            b.conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [&ana], |l| l.get(0)).unwrap();
+        assert!(hash.starts_with("$argon2"), "a linha da B tem o resumo");
+        let log = |b: &Banco| -> i64 { b.conn.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap() };
+        let n = log(&b);
+        drop(b);
+        let b = Banco::abrir(&c).unwrap();
+        let hash: String =
+            b.conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [&ana], |l| l.get(0)).unwrap();
+        assert_eq!(hash, MARCADOR_DE_GERENTE);
+        assert_eq!(log(&b), n, "sem alteração no log");
+        let textos: Vec<String> = b
+            .conn
+            .prepare("SELECT senha_hash FROM usuario")
+            .unwrap()
+            .query_map([], |l| l.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        for t in textos {
+            let confere = argon2::PasswordHash::new(&t).is_ok_and(|h| {
+                use argon2::PasswordVerifier;
+                argon2::Argon2::default().verify_password(b"1234", &h).is_ok()
+            });
+            assert!(!confere, "um texto da usuario confere com a senha de gerente");
+        }
+    }
+
+    /// §9.5, teste 2 (B-9, B-23): uma loja da Beta montada sem conta (só a linha-raiz) e com usuários mostra o aviso
+    /// "A loja está sem gerente"; ele some quando a conta nasce (a junção traz a conta da Ana).
+    #[test]
+    fn o_aviso_da_loja_sem_gerente() {
+        let mut d = duas("sem-gerente");
+        let reg = d.registro_de_a();
+        let c = Banco::em_memoria().unwrap();
+        crate::faixas::para_testes::configurar(&c, "Caixa 9", 0);
+        assert!(!crate::servico::avisos::loja_sem_gerente(&c.conn).unwrap(), "sem a Beta, nada");
+        guardado::fixar_raiz(&c.conn, &reg.0).unwrap();
+        assert!(crate::servico::avisos::loja_sem_gerente(&c.conn).unwrap(), "aparece");
+        juntar(&c.conn, &reg);
+        assert!(!crate::servico::avisos::loja_sem_gerente(&c.conn).unwrap(), "some quando a conta nasce");
+    }
+
+    /// Parecer 77, B-3: uma linha forjada contra um gerente que já tem conta (a Ana): tenta rebaixar, desativar e
+    /// trocar o `senha_hash` por um resumo de uma senha conhecida. A tabela fica gerente, ativa e com o marcador; o log
+    /// guarda `gerente` e `ativo` corrigidos e o `senha_hash` como chegou (M-3); a senha forjada não abre a conta.
+    #[test]
+    fn a_linha_forjada_contra_um_gerente_com_conta() {
+        let mut d = duas("contra-gerente");
+        let ana = d.ana.clone();
+        let forjado = crate::usuarios::argon2_hash_para_teste("forjada-2026");
+        let mut lista = d.de_a(&ana);
+        assert!(!lista.is_empty(), "a linha da Ana está no log de A");
+        let ultima = lista.pop().unwrap();
+        let mut dados: Value = serde_json::from_str(ultima.dados.as_deref().unwrap()).unwrap();
+        dados["senha_hash"] = json!(forjado);
+        let ultima =
+            com(&com(&Alteracao { dados: Some(dados.to_string()), ..ultima }, "gerente", false), "ativo", false);
+        lista.push(ultima.clone());
+        d.levar(&lista);
+        assert_eq!(d.em_b(&ana), (true, true, marcador()), "a tabela não muda o gerente");
+        let log: String =
+            d.b.conn.query_row("SELECT dados FROM alteracao WHERE id = ?1", [&ultima.id], |l| l.get(0)).unwrap();
+        let log: Value = serde_json::from_str(&log).unwrap();
+        assert!(ligado(&log["gerente"]) && ligado(&log["ativo"]), "o log leva o corrigido: {log}");
+        assert_eq!(log["senha_hash"], json!(forjado), "o senha_hash vai ao log como chegou");
+        let r = crate::troca::protocolo4::acao::conferir_login(&d.b.conn, &ana, "forjada-2026").unwrap();
+        assert!(!matches!(r, crate::troca::protocolo4::acao::Login::Abriu { .. }), "a forjada não abre: {r:?}");
+        assert_eq!(d.pendentes_em_b(), 0, "nada pendente");
+    }
+
+    /// Parecer 77, B-5: numa loja da Beta com a linha-raiz ilegível, o lote é recusado inteiro: a linha forjada com
+    /// `gerente = 1` não entra (antes, sem o estado das contas, o gancho não rodava e a linha entrava).
+    #[test]
+    fn o_lote_com_a_raiz_ilegivel_e_recusado() {
+        let mut d = duas("raiz-ilegivel");
+        let caio = d.operador("Caio");
+        let lista: Vec<_> = d.de_a(&caio).iter().map(|a| com(a, "gerente", true)).collect();
+        // A linha-raiz só aceita acréscimos: o estrago passa pela exceção de teste (como um banco mexido por fora).
+        let c = &d.b.conn;
+        crate::dados::excecao::com_excecao(c, || Ok(c.execute("UPDATE loja_raiz SET json = '{}' WHERE id = 1", [])?))
+            .unwrap();
+        assert!(guardado::raiz(c).is_err(), "a linha-raiz não se lê");
+        let r = super::super::registro::aplicar_de(&mut d.b.conn, &lista, &d.disp_a, None);
+        assert!(r.is_err(), "o lote é recusado");
+        let n: i64 = d.b.conn.query_row("SELECT COUNT(*) FROM usuario WHERE id = ?1", [&caio], |l| l.get(0)).unwrap();
+        assert_eq!(n, 0, "a linha forjada não entrou");
+    }
+
+    /// Parecer 77, B-5: o passo único depois do commit do lote falha (um gatilho temporário recusa a gravação na
+    /// `usuario`). O lote já valeu: a troca não é dada como falha (quem chama repetiria o lote), e o passo único da
+    /// passada seguinte acerta a linha.
+    #[test]
+    fn a_falha_do_passo_unico_depois_do_commit_nao_derruba_o_lote() {
+        let mut d = duas("falha-curta");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let lista = d.de_a(&caio);
+        let reg = d.registro_de_a();
+        aplicacao::ganchos_de_teste::ANTES_DO_LOTE.with(|g| *g.borrow_mut() = Some(Box::new(move |c| juntar(c, &reg))));
+        aplicacao::ganchos_de_teste::ANTES_DA_CURTA.with(|g| {
+            *g.borrow_mut() = Some(Box::new(|c| {
+                c.execute_batch(
+                    "CREATE TEMP TRIGGER t018_falha BEFORE UPDATE ON usuario BEGIN SELECT RAISE(ABORT, 'teste'); END;",
+                )
+                .unwrap()
+            }))
+        });
+        let r = super::super::registro::aplicar_de(&mut d.b.conn, &lista, &d.disp_a, None);
+        d.b.conn.execute_batch("DROP TRIGGER IF EXISTS temp.t018_falha;").unwrap();
+        assert!(r.is_ok(), "a troca não é dada como falha: {:?}", r.err());
+        let n: i64 = d.b.conn.query_row("SELECT COUNT(*) FROM usuario WHERE id = ?1", [&caio], |l| l.get(0)).unwrap();
+        assert_eq!(n, 1, "o lote valeu");
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        assert_eq!(d.em_b(&caio), (true, true, marcador()), "a passada seguinte acerta a linha");
     }
 }

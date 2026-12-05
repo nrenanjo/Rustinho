@@ -476,7 +476,7 @@ fn nome_da_operacao(comando: &str) -> String {
 /// some de vez quando ela troca a senha. É por usuário: o computador pode
 /// ter vários, e esconder o aviso de um não esconde o do outro.
 pub fn da_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Aviso>> {
-    let Some(Some(problema)) = crate::usuarios::situacao_senha(conn, usuario_id)? else {
+    let Some(Some(problema)) = crate::troca::protocolo4::acao::situacao_senha(conn, usuario_id)? else {
         return Ok(None);
     };
     let id = format!("senha.{usuario_id}");
@@ -1372,6 +1372,25 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
         );
         avisos.push(a);
     }
+    // 010 (T018; desenho A §9.2 e §9.4, B-9, B-23): no lugar do C-06, o aviso de que a loja está sem gerente (há
+    // usuários e nenhuma conta de gerente ativa; na A, toda conta que vale está ativa). Diz o que fica parado e o que
+    // continua, sem prometer caminho que não existe (texto final na T021).
+    if loja_sem_gerente(conn)? {
+        let mut a = Aviso::simples(
+            "p4.loja_sem_gerente",
+            &hoje,
+            "A loja está sem gerente".to_string(),
+            "As vendas continuam".to_string(),
+            String::new(),
+            "configuracoes",
+        )
+        .categoria(CRITICA)
+        .secao("caixas");
+        a.descricao = "A loja está sem gerente. As vendas continuam, mas aprovar computadores, criar gerentes, mudar \
+                       as permissões e restaurar cópias de segurança ficam parados."
+            .to_string();
+        avisos.push(a);
+    }
     // Crítica primeiro, depois atenção, depois informativa (ordem estável).
     let peso = |c: &str| match c {
         CRITICA => 0,
@@ -1392,6 +1411,17 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
 
 /// A notificação de um caixa sem compatibilidade confirmada (Atenção). Os
 /// números e nomes vêm do estado real registrado.
+/// 010 (T018; desenho A §9.2): a loja da Beta tem usuários ativos e nenhuma conta de gerente ativa (na A, toda conta
+/// que vale está ativa). O estado vem da memória (B-4). Sem linha-raiz (o caixa que ainda não entrou numa loja), não.
+pub fn loja_sem_gerente(conn: &Connection) -> Resultado<bool> {
+    let Some(estado) = crate::troca::protocolo4::acao::estado_em_memoria(conn)? else { return Ok(false) };
+    if !estado.contas.is_empty() {
+        return Ok(false);
+    }
+    let usuarios: i64 = conn.query_row("SELECT COUNT(*) FROM usuario WHERE ativo = 1", [], |l| l.get(0))?;
+    Ok(usuarios > 0)
+}
+
 /// 010 (T007, P5): o texto do aviso, se a loja chegou a um teto (80 contas ou 2.048 aprovações guardadas). Sem as
 /// tabelas da Beta (banco de antes), nada.
 pub fn limite_da_loja(conn: &Connection) -> Resultado<Option<&'static str>> {

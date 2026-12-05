@@ -140,7 +140,20 @@ pub struct Pacote([u8; TAMANHO_PACOTE]);
 impl Drop for Pacote {
     fn drop(&mut self) {
         apagar(&mut self.0);
+        #[cfg(test)]
+        PACOTES_VIVOS.with(|c| c.set(c.get() - 1));
     }
+}
+
+// 010 (T017, desenho A §7.5 item 11): os pacotes vivos nesta linha de execução (todo pacote nasce pelo `Pacote::de`).
+// Só nos testes.
+#[cfg(test)]
+thread_local!(static PACOTES_VIVOS: std::cell::Cell<i64> = const { std::cell::Cell::new(0) });
+
+/// 010 (T017): quantos pacotes estão vivos nesta linha de execução. Só nos testes.
+#[cfg(test)]
+pub fn pacotes_vivos() -> i64 {
+    PACOTES_VIVOS.with(|c| c.get())
 }
 
 impl std::fmt::Debug for Pacote {
@@ -153,13 +166,20 @@ impl std::fmt::Debug for Pacote {
 impl Pacote {
     /// O pacote do primeiro gerente, na criação da loja: as três partes sorteadas.
     pub fn novo() -> Resultado<Pacote> {
-        Ok(Pacote(aleatorio::<TAMANHO_PACOTE>()?))
+        Ok(Pacote::de(aleatorio::<TAMANHO_PACOTE>()?))
+    }
+
+    /// O único jeito de fazer um pacote (para a contagem dos vivos nos testes).
+    fn de(bytes: [u8; TAMANHO_PACOTE]) -> Pacote {
+        #[cfg(test)]
+        PACOTES_VIVOS.with(|c| c.set(c.get() + 1));
+        Pacote(bytes)
     }
 
     /// O pacote de uma conta nova da mesma loja: a mesma semente da loja e o mesmo segredo das cópias, e uma semente
     /// própria sorteada.
     pub fn para_conta_nova(&self) -> Resultado<Pacote> {
-        let mut p = Pacote(self.0);
+        let mut p = Pacote::de(self.0);
         let mut propria = aleatorio::<32>()?;
         p.0[32..64].copy_from_slice(&propria);
         apagar(&mut propria);
@@ -403,7 +423,7 @@ fn abrir_com(
         apagar(&mut aberto);
         return Err(Erro::validacao(TEXTO_NAO_ABRE));
     }
-    let mut p = Pacote([0; TAMANHO_PACOTE]);
+    let mut p = Pacote::de([0; TAMANHO_PACOTE]);
     p.0.copy_from_slice(&aberto);
     apagar(&mut aberto);
     let confere = publica_de(&p.par_loja()?) == raiz.chave_loja
@@ -634,17 +654,17 @@ pub(crate) mod testes {
         let c = fechar(&falso, "s", Finalidade::Senha, LOJA, &chave_nova).unwrap();
         assert!(abrir(&c, "s", Finalidade::Senha, &raiz, &chave_nova).is_err());
         // Só a semente própria trocada (a loja e as cópias certas): recusado também.
-        let mut meio = Pacote(p.0);
+        let mut meio = Pacote::de(p.0);
         meio.0[40] ^= 1;
         let c = fechar(&meio, "s", Finalidade::Senha, LOJA, &chave_nova).unwrap();
         assert!(abrir(&c, "s", Finalidade::Senha, &raiz, &chave_nova).is_err());
         // B10 da revisão intermediária: só a semente da loja trocada (a própria e as cópias certas): recusado.
-        let mut loja_trocada = Pacote(p.0);
+        let mut loja_trocada = Pacote::de(p.0);
         loja_trocada.0[5] ^= 1;
         let c = fechar(&loja_trocada, "s", Finalidade::Senha, LOJA, &chave_nova).unwrap();
         assert!(abrir(&c, "s", Finalidade::Senha, &raiz, &chave_nova).is_err());
         // Só o segredo das cópias trocado: recusado.
-        let mut copias = Pacote(p.0);
+        let mut copias = Pacote::de(p.0);
         copias.0[80] ^= 1;
         let c = fechar(&copias, "s", Finalidade::Senha, LOJA, &chave_nova).unwrap();
         assert!(abrir(&c, "s", Finalidade::Senha, &raiz, &chave_nova).is_err());

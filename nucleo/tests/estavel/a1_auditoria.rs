@@ -307,4 +307,6 @@ fn montar_loja_d14() {
         json!({ "venda": v, "fechado": ontem, "aberto": hoje, "fechamento": antes }).to_string(),
     )
     .unwrap();
+    // 010 (T017): o login do gerente abre o cadeado; o programa deriva com os parâmetros dele (no fim da montagem).
+    l.para_o_programa();
 }

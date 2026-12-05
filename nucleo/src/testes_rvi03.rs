@@ -318,6 +318,8 @@ fn rvi03_recuperacao_pelo_modo_seguro_com_banco_antigo() {
 #[ignore]
 fn montar_loja_v22_com_defeito() {
     let Some(pasta) = std::env::var_os("RUSTINHO_LOJA_TESTE").map(PathBuf::from) else { return };
+    // 010 (T002; dívida achada na bateria da T017): montar uma estrutura antiga só sob a guarda dos testes.
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     std::fs::create_dir_all(&pasta).unwrap();
     let db = loja_v22(&pasta);
     backup::fazer(&db, false).expect("backup bom, antes do defeito");

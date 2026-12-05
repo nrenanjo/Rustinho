@@ -39,6 +39,8 @@ FocusScope {
 
     // FALHA-04: chave do salvar (nova ao começar um usuário novo ou editar um).
     property string chave: Api.novaChave()
+    // 010 (T018): a pessoa em edição é um gerente da Beta (tem conta de gerente): "Ativo" fica travado.
+    readonly property bool gerenteDaBeta: !!(editando && editando.contasDeGerente > 0)
 
     function novo() {
         chave = Api.novaChave()
@@ -251,6 +253,7 @@ FocusScope {
                         }
                         Text {
                             text: tela.quando(linha.modelData.ultimoAcesso) + (linha.modelData.senhaFraca ? "  ·  senha curta" : "")
+                                  + (linha.modelData.contasDeGerente > 1 ? "  ·  duas contas de gerente" : "")
                             textFormat: Text.PlainText
                             color: linha.aberto ? Tema.claroSuave(0.75) : Tema.tintaSuaveDaFaixa(linha.par)
                             font.family: Tema.serifa
@@ -301,7 +304,27 @@ FocusScope {
             }
             Marcar {
                 id: ativo
+                objectName: "usuarioAtivo"
                 text: "Ativo (pode entrar no Rustinho)"
+                // 010 (T018; desenho A §8.2 e §8.4, B-8): um gerente da Beta (com conta) não é desativado pelo cadastro.
+                enabled: !tela.gerenteDaBeta
+                // O Marcar não muda de cara quando travado: esmaecido, não parece clicável.
+                opacity: enabled ? 1 : 0.5
+            }
+            Nota {
+                objectName: "notaGerenteTravado"
+                visible: tela.gerenteDaBeta
+                text: tela.editando && tela.editando.voce
+                      ? "Para sair da loja, use 'Sair da loja' em Minha conta."
+                      : "Um gerente não desativa outro gerente. Cada gerente sai da loja pela própria conta."
+                Layout.fillWidth: true
+            }
+            // 010 (T018; desenho A §8.2, R10b): mais de uma conta de gerente na mesma pessoa (só num ataque).
+            Nota {
+                objectName: "notaDuasContas"
+                visible: !!(tela.editando && tela.editando.contasDeGerente > 1)
+                text: "Há duas contas de gerente para esta pessoa. Se uma delas não foi criada por ela, avise os outros gerentes."
+                Layout.fillWidth: true
             }
             // 010 (T009, P0; T005 P5, G8): tornar a pessoa gerente. Numa loja da Beta, isso cria a conta de gerente
             // dela: a senha de gerente dela vai nos campos de senha abaixo, e um gerente confirma com a senha dele.
@@ -314,7 +337,14 @@ FocusScope {
                 visible: !!(janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente)
                          && !(tela.editando && tela.editando.gerente)
                 text: "Tornar gerente"
-                onCheckedChanged: if (!checked) senhaGerente.texto = ""
+                // Parecer 77, B-8: um gerente fica sempre ativo (o núcleo recusa um gerente inativo): ao marcar, o
+                // "Ativo" é marcado junto.
+                onCheckedChanged: {
+                    if (checked)
+                        ativo.checked = true
+                    else
+                        senhaGerente.texto = ""
+                }
             }
             Nota {
                 visible: virarGerente.checked
@@ -322,7 +352,18 @@ FocusScope {
                       + "no último campo."
                 Layout.fillWidth: true
             }
+            // 010 (T018; B-8): a senha de um gerente da Beta não se troca pelo cadastro (o núcleo recusa). Os campos
+            // saem, e a nota diz onde trocar: a própria, em "Minha senha"; a de outro gerente, só ele.
+            Nota {
+                objectName: "notaSenhaDoGerente"
+                visible: tela.gerenteDaBeta
+                text: tela.editando && tela.editando.voce
+                      ? "Para trocar a sua senha, use 'Minha senha' em Configurações, na aba Loja."
+                      : "A senha de um gerente só ele mesmo troca. Se ele esqueceu, ele usa o código de recuperação."
+                Layout.fillWidth: true
+            }
             Rotulo {
+                visible: !tela.gerenteDaBeta
                 text: virarGerente.checked ? "Senha de gerente dela"
                       : tela.editando ? "Trocar a senha (deixe em branco para manter)" : "Senha"
                 wrapMode: Text.WordWrap
@@ -332,6 +373,7 @@ FocusScope {
             }
             Campo {
                 id: senha
+                visible: !tela.gerenteDaBeta
                 senha: true
                 // M-28 (010, T013): o mínimo de gerente é 4, como o de operador.
                 dica: virarGerente.checked ? "Senha de gerente (pelo menos 4 caracteres)"
@@ -344,6 +386,7 @@ FocusScope {
             }
             Campo {
                 id: senha2
+                visible: !tela.gerenteDaBeta
                 senha: true
                 dica: "Repita a senha"
                 maximo: 256

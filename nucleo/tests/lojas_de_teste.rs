@@ -311,11 +311,22 @@ fn montar_juncao_com_dado_chegado() {
     origem.pessoa("cliente", "Cliente Sintetico da Juncao");
     let (lista, _) = rustinho_nucleo::sync::alteracoes_desde(&origem.conexao(), 0, 10_000_000).unwrap();
     let sem_usuario: Vec<_> = lista.into_iter().filter(|a| a.tabela != "usuario").collect();
+    // 010 (T006b; dívida achada na bateria da T017): a entrada é a da Beta (o convite aprovado pela Ana, a linha-raiz
+    // fixada e a troca ligada), no lugar do `sync_juntar` com a senha da rede, que saiu com o protocolo 3.
+    origem.fechar();
+    let a = rustinho_nucleo::banco::Banco::abrir(&origem.db).unwrap();
+    let ana: String = a.conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |r| r.get(0)).unwrap();
+    rustinho_nucleo::sync::para_testes_beta::aprovar_na_beta(
+        &a,
+        &ana,
+        SENHA_ANA,
+        &pasta.join("rustinho.db"),
+        "Caixa 2",
+    )
+    .unwrap();
+    drop(a);
     drop(origem);
 
-    let mut l = Loja::abrir_em(&pasta, false);
-    l.ok("sync_juntar", json!({ "caixa": "Caixa 2", "senha": "rede-da-loja-teste", "enderecos": "" }));
-    l.fechar();
     let mut b = rustinho_nucleo::banco::Banco::abrir(&pasta.join("rustinho.db")).unwrap();
     assert!(rustinho_nucleo::sync::aplicar(&mut b.conn, &sem_usuario).unwrap() > 0, "chegou parte da loja");
     drop(b);
