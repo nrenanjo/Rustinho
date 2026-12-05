@@ -1563,6 +1563,9 @@ FocusScope {
                         text: tela.mudancasRestantes === 0
                               ? "Esta conta de gerente não tem mais mudanças: a senha não pode mais ser trocada. Ela só "
                                 + "pode sair da loja."
+                              // 010 (T021, P4; desenho A §5.5, R10i): o aviso antes da última.
+                              : tela.mudancasRestantes === 1
+                              ? "Esta é a última mudança desta conta. Depois dela, a conta só pode sair."
                               : "Esta conta de gerente ainda pode fazer " + tela.mudancasRestantes
                                 + (tela.mudancasRestantes === 1 ? " mudança" : " mudanças")
                                 + " (trocar a senha ou criar gerentes)."
@@ -2578,7 +2581,8 @@ FocusScope {
                     Nota {
                         objectName: "notaGerentesTravados"
                         visible: !!(tela.gerente && tela.gerente.usuarios.some(u => u.travado))
-                        text: "Quem tem conta de gerente não sai do cargo por aqui: cada gerente deixa de ser gerente pela própria conta."
+                        // T021 (P8; parecer 77, B-6): sem prometer o caminho da fase C.
+                        text: "Quem tem conta de gerente não sai do cargo por aqui: nesta versão, um gerente continua gerente."
                         font.pixelSize: 14
                         Layout.fillWidth: true
                     }

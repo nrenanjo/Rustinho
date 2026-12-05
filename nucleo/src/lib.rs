@@ -47,6 +47,8 @@ mod testes_r03;
 mod testes_rvi03;
 #[cfg(test)]
 mod testes_supervisao;
+#[cfg(test)]
+mod testes_textos;
 
 pub mod cadastros;
 pub mod catalogo;

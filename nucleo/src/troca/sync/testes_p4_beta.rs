@@ -1983,7 +1983,9 @@ mod t015_p4 {
     fn t015_a_origem_passa_vagas() {
         let l = loja();
         let campo = |r: crate::erro::Resultado<Resumo>| r.unwrap_err();
-        assert!(campo(acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 0)).to_string().contains("Escolha quantas"));
+        assert!(campo(acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 0))
+            .to_string()
+            .contains(acao::TEXTO_PASSAR_QUANTAS));
         assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 61)), acao::TEXTO_PASSAR_DEMAIS);
         assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.ana, [7; 32], 1)), acao::TEXTO_PASSAR_PARA_QUEM);
         assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.ana, l.ana.conta, 1)), acao::TEXTO_PASSAR_PARA_QUEM);

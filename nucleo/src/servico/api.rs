@@ -33,12 +33,13 @@ const ESPERA_APOS_ERROS: i64 = 30;
 pub const TEXTO_SENHA_IGUAL_A_DE_CAIXA: &str =
     "A senha de gerente precisa ser diferente da senha de caixa desta pessoa.";
 /// 010 (T018; desenho A §8.2, B-8): as recusas de mexer na linha de um gerente da Beta pelo cadastro ou pelo mapa.
-pub const TEXTO_REBAIXAR_A_SI: &str = "Para deixar de ser gerente, use 'Deixar de ser gerente' em Minha conta.";
-pub const TEXTO_DESATIVAR_A_SI: &str = "Para sair da loja, use 'Sair da loja' em Minha conta.";
-pub const TEXTO_REBAIXAR_OUTRO: &str =
-    "Um gerente não tira outro gerente do cargo. Cada gerente deixa de ser gerente pela própria conta.";
-pub const TEXTO_DESATIVAR_OUTRO: &str =
-    "Um gerente não desativa outro gerente. Cada gerente sai da loja pela própria conta.";
+/// T021 (P8; parecer 77, B-6): "Deixar de ser gerente" e "Sair da loja" são telas da fase C; até lá, o texto não as
+/// cita (o teste `testes_textos::t021_os_textos_da_tela_sem_termos_tecnicos` recusa a citação).
+pub const TEXTO_REBAIXAR_A_SI: &str = "Nesta versão, um gerente continua gerente: o cargo não muda por este cadastro.";
+pub const TEXTO_DESATIVAR_A_SI: &str =
+    "Nesta versão, um gerente continua ativo: ele não sai da loja por este cadastro.";
+pub const TEXTO_REBAIXAR_OUTRO: &str = "Um gerente não tira outro gerente do cargo.";
+pub const TEXTO_DESATIVAR_OUTRO: &str = "Um gerente não desativa outro gerente.";
 /// 010 (T018, parecer 77, B-8): criar ou promover um gerente com "Ativo" desmarcado.
 pub const TEXTO_GERENTE_SEMPRE_ATIVO: &str =
     "Um gerente fica sempre ativo. Marque \"Ativo\", ou deixe a pessoa como caixa.";
@@ -665,6 +666,9 @@ pub struct TrabalhoDeAperto {
     precisa: bool,
     /// 010 (T017; desenho A §7.2): o `entrar` de quem (o login pelo cadeado também deriva fora da linha da tela).
     entrar: Option<String>,
+    /// 010 (T021, P5; parecer 73, N-10): o gerente escolhido pelo nome na tela (acima de 8 gerentes ativos, o
+    /// núcleo pede o nome em vez de tentar todos).
+    gerente: Option<String>,
 }
 
 pub struct ConclusaoDeAperto {
@@ -719,7 +723,7 @@ impl TrabalhoDeAperto {
                 return Ok(VerificacaoDoAperto::NaoDigitada);
             }
             let conn = crate::banco::conexao_de_leitura(&self.caminho)?;
-            VerificacaoDoAperto::conferir(&conn, &self.senha)
+            VerificacaoDoAperto::conferir(&conn, &self.senha, self.gerente.as_deref())
         };
         let verificacao = conferir().map_err(|e| envelope(&self.chamada.comando, Err(e)).to_string())?;
         Ok(ConclusaoDeAperto { pedido: self.chamada, verificacao, login: None })
@@ -1082,6 +1086,7 @@ impl Servico {
                     caminho: self.caminho_banco()?,
                     precisa: true,
                     entrar: Some(id),
+                    gerente: None,
                 });
             }
             self.atualizar_sessao()?;
@@ -1121,6 +1126,7 @@ impl Servico {
                 caminho: self.caminho_banco()?,
                 precisa,
                 entrar: None,
+                gerente: d.get("gerente").and_then(Value::as_str).filter(|g| !g.is_empty()).map(str::to_string),
             })
         };
         preparar().map_err(|e| envelope(comando, Err(e)).to_string())
@@ -3613,7 +3619,9 @@ impl Servico {
                 }
                 usuarios::definir_gerente(&tx, &u.id, true)?;
             }
-            auditoria::registrar(&tx, &disp, Some(&sessao.usuario_id), "usuario.criar", "usuario", &u.id, &[])?;
+            // Parecer 79, N-5 (lacuna da mesma família do M-1 do 77): a criação de um gerente diz o papel na auditoria.
+            let detalhes: Vec<String> = if d.gerente == Some(true) { vec!["Gerente".into()] } else { Vec::new() };
+            auditoria::registrar(&tx, &disp, Some(&sessao.usuario_id), "usuario.criar", "usuario", &u.id, &detalhes)?;
             usuarios::buscar(&tx, &u.id)?
         } else {
             let antes = usuarios::buscar(&tx, &d.id)?;
@@ -5585,6 +5593,37 @@ mod testes {
         assert_eq!(detalhes, vec!["Senha de gerente criada".to_string(), "Agora é gerente".to_string()]);
     }
 
+    /// Parecer 79, N-5: a criação de um gerente pela ficha registra o papel na auditoria; a de um caixa, nada a mais.
+    #[test]
+    fn t021_a_criacao_do_gerente_diz_o_papel() {
+        let (mut s, _) = beta_com_codigo();
+        let mut ids = Vec::new();
+        for (nome, gerente) in [("Bia", true), ("Caio", false)] {
+            let r = beta_chamar(
+                &mut s,
+                "usuario_salvar",
+                json!({ "nome": nome, "senha": "senha-de-26", "senha2": "senha-de-26", "ativo": true,
+                        "gerente": gerente, "senha_gerente": "balcao-azul-2026" }),
+            );
+            assert_eq!(r["ok"], true, "{nome}: {r}");
+            ids.push(r["dados"]["id"].as_str().unwrap().to_string());
+        }
+        let detalhes = |id: &str| -> Vec<String> {
+            let t: String = s
+                .banco
+                .conn
+                .query_row(
+                    "SELECT detalhes FROM auditoria WHERE acao = 'usuario.criar' AND entidade_id = ?1",
+                    [id],
+                    |l| l.get(0),
+                )
+                .unwrap();
+            serde_json::from_str(&t).unwrap()
+        };
+        assert_eq!(detalhes(&ids[0]), vec!["Gerente".to_string()], "a Bia");
+        assert!(detalhes(&ids[1]).is_empty(), "o Caio");
+    }
+
     /// 010 (T018, parecer 77, B-8): na Beta, criar ou promover um gerente com "Ativo" desmarcado é recusado no campo
     /// "ativo" (antes, a linha aparecia ativa sem aviso, porque o passo único refaz o "ativo" de quem tem conta).
     #[test]
@@ -5616,6 +5655,70 @@ mod testes {
         let u = usuarios::buscar(&s.banco.conn, &caio).unwrap();
         assert!(!u.gerente && !u.ativo, "nada mudou");
         assert_eq!(beta_contas(&s).contas.len(), 1, "nenhuma conta nova");
+    }
+
+    /// 010 (T021, P2; desenho A §5.5, PD1): a ficha diz quantos gerentes a pessoa ainda pode criar, e o número anda
+    /// com o gasto de verdade da criação.
+    #[test]
+    fn t021_a_tela_diz_quantos_gerentes() {
+        use crate::troca::protocolo4::acao;
+        // A fórmula pela simulação: uma criação depois da outra, cada uma com o custo do `criar_comum`.
+        for saldo in 0..200u32 {
+            let (mut resta, mut n) = (saldo, 0);
+            while resta > 0 {
+                resta -= acao::custo_da_criacao(resta);
+                n += 1;
+            }
+            assert_eq!(acao::gerentes_que_pode_criar(saldo), n, "saldo {saldo}");
+        }
+        let (mut s, _) = beta_com_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let conta = beta_contas(&s).contas_do_usuario(&ana).next().unwrap().id;
+        let saldo = beta_contas(&s).saldo_da_ponta(&conta).unwrap();
+        let mudancas = beta_contas(&s).mudancas_restantes(&conta).unwrap() as u32;
+        assert_eq!(acao::gerentes_que_pode_criar(saldo), 21, "a primeira nasce com 63, e cada criação gasta 3");
+        // Cada criação gasta também uma mudança da conta: vale o menor dos dois limites.
+        let r = beta_chamar(&mut s, "gerentes_que_posso_criar", json!({}));
+        assert_eq!(r["dados"]["quantos"], json!(21.min(mudancas)), "saldo {saldo}, mudanças {mudancas}: {r}");
+        assert!(mudancas < 21, "a conta nova tem menos mudanças que permissões: o teste confere o menor ({mudancas})");
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Bia", "senha": "bia-senha-2026", "senha2": "bia-senha-2026", "gerente": true,
+                    "ativo": true, "senha_gerente": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let depois = beta_contas(&s).saldo_da_ponta(&conta).unwrap();
+        assert_eq!(saldo - depois, acao::custo_da_criacao(saldo), "o gasto de verdade é o da conta da tela");
+        let r = beta_chamar(&mut s, "gerentes_que_posso_criar", json!({}));
+        assert_eq!(r["dados"]["quantos"], json!(20.min(mudancas - 1)), "uma permissão e uma mudança a menos: {r}");
+        assert_eq!(r["dados"]["motivo"], json!(null), "com N > 0, sem motivo: {r}");
+    }
+
+    /// Parecer 81, B-3a e B-3b: a contagem respeita também o teto de 80 contas da loja, e com 0 o texto diz o porquê
+    /// certo (sem mudanças, passar permissões não resolve), na ordem em que a criação recusaria.
+    #[test]
+    fn t021_a_contagem_pelos_tres_limites() {
+        use crate::troca::protocolo4::{acao, contas};
+        let pc = |saldo, mudancas, contas_na_loja| acao::pode_criar(saldo, mudancas, contas_na_loja);
+        assert_eq!(pc(63, 20, 1), acao::PodeCriar { quantos: 20, motivo: None }, "as mudanças limitam");
+        assert_eq!(pc(9, 20, 1), acao::PodeCriar { quantos: 3, motivo: None }, "o saldo limita");
+        // 79 contas: cabe uma só (a 2ª seria recusada com o limite de contas).
+        assert_eq!(pc(63, 20, contas::CONTAS_MAXIMAS - 1), acao::PodeCriar { quantos: 1, motivo: None });
+        assert_eq!(
+            pc(63, 20, contas::CONTAS_MAXIMAS),
+            acao::PodeCriar { quantos: 0, motivo: Some(contas::TEXTO_LIMITE_DE_CONTAS) }
+        );
+        assert_eq!(pc(0, 20, 1), acao::PodeCriar { quantos: 0, motivo: Some(acao::TEXTO_SEM_VAGAS) });
+        // Sem mudanças, o motivo é esse, mesmo sem saldo nem lugar (o `conferir_tetos_em` recusa por ele primeiro).
+        assert_eq!(
+            pc(0, 0, contas::CONTAS_MAXIMAS),
+            acao::PodeCriar { quantos: 0, motivo: Some(contas::TEXTO_SEM_MUDANCAS) }
+        );
+        assert_eq!(
+            pc(0, 5, contas::CONTAS_MAXIMAS),
+            acao::PodeCriar { quantos: 0, motivo: Some(contas::TEXTO_LIMITE_DE_CONTAS) }
+        );
     }
 
     /// M1 da revisão intermediária (V7-B7, doc 23 §4.3): a senha de entrada de um gerente não muda sem ele. Antes da
@@ -5790,6 +5893,83 @@ mod testes {
         let e = acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::DaTela(&caio)).unwrap_err();
         assert_eq!(e.nome_do_campo(), Some("gerente"));
         assert!(acao::abrir(&s.banco.conn, "balcao-azul-2026", Quem::Gerente(&ana)).is_ok(), "escolhido pelo nome");
+    }
+
+    /// 010 (T021, P5; parecer 73, N-10): acima de 8 gerentes ativos, o aperto pelo caminho demorado pede o nome; com o
+    /// gerente escolhido (o campo `gerente` dos dados), só as contas dele são tentadas.
+    #[test]
+    fn t021_mais_de_8_gerentes_pelo_aperto() {
+        let pasta = std::env::temp_dir().join(format!("t021-p5-{}", crate::tempo::novo_id()));
+        let mut s = Servico::abrir_para_teste(&pasta.join("rustinho.db"), false).unwrap();
+        let senha = "balcao-azul-2026";
+        let r = beta_chamar(
+            &mut s,
+            "configurar_inicio",
+            json!({ "loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":senha,"senha2":senha }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let ana = s.quem().unwrap();
+        let mut outro = String::new();
+        for i in 0..8 {
+            let r = beta_chamar(
+                &mut s,
+                "usuario_salvar",
+                json!({ "nome": format!("Gerente {i}"), "senha": format!("senha-g-{i}-26"),
+                        "senha2": format!("senha-g-{i}-26"), "gerente": true, "ativo": true, "senha_gerente": senha }),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            outro = r["dados"]["id"].as_str().unwrap().to_string();
+        }
+        let lista = beta_chamar(&mut s, "gerentes_para_escolher", json!({}));
+        let nomes: Vec<&str> = lista["dados"].as_array().unwrap().iter().map(|g| g["nome"].as_str().unwrap()).collect();
+        assert_eq!(nomes.len(), 9, "{lista}");
+        assert!(nomes.contains(&"Ana"), "{lista}");
+        let liberar = |s: &mut Servico, dados: Value| -> Value {
+            match s.preparar_aperto("gerente_liberar", &dados.to_string()).unwrap().conferir() {
+                Ok(c) => serde_json::from_str(&s.concluir_aperto(c)).unwrap(),
+                Err(e) => serde_json::from_str(&e).unwrap(),
+            }
+        };
+        let r = liberar(&mut s, json!({ "senha": senha, "acao": "financeiro" }));
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("gerente")), "sem o nome: {r}");
+        assert_eq!(r["erro"], crate::troca::protocolo4::acao::TEXTO_ESCOLHA_O_GERENTE, "{r}");
+        // Parecer 81, B-5: um caixa (ativo ou não) não entra na lista; o nome dele, um id que não existe e o de um
+        // caixa inativo dão o texto de sem conta, sem derivar nem contar tentativa (a senha errada logo abaixo ainda
+        // é "senha", não a espera de quem errou).
+        let mut caixas = Vec::new();
+        for (nome, ativo) in [("Caio", true), ("Dora", false)] {
+            let r = beta_chamar(
+                &mut s,
+                "usuario_salvar",
+                json!({ "nome": nome, "senha": "caixa-1234", "senha2": "caixa-1234", "ativo": ativo }),
+            );
+            assert_eq!(r["ok"], true, "{r}");
+            caixas.push(r["dados"]["id"].as_str().unwrap().to_string());
+        }
+        let lista = beta_chamar(&mut s, "gerentes_para_escolher", json!({}));
+        let nomes: Vec<&str> = lista["dados"].as_array().unwrap().iter().map(|g| g["nome"].as_str().unwrap()).collect();
+        assert_eq!(nomes.len(), 9, "só os gerentes ativos: {lista}");
+        assert!(!nomes.contains(&"Caio") && !nomes.contains(&"Dora"), "{lista}");
+        let liberados_antes =
+            s.banco.conn.query_row("SELECT COUNT(*) FROM auditoria", [], |l| l.get::<_, i64>(0)).unwrap();
+        for quem in [caixas[0].as_str(), caixas[1].as_str(), "nao-existe"] {
+            let r = liberar(&mut s, json!({ "senha": senha, "acao": "financeiro", "gerente": quem }));
+            assert_eq!(r["ok"], false, "{quem}: {r}");
+            assert_eq!(r["erro"], crate::troca::protocolo4::acao::TEXTO_SEM_CONTA, "{quem}: {r}");
+        }
+        let liberados = s.banco.conn.query_row("SELECT COUNT(*) FROM auditoria", [], |l| l.get::<_, i64>(0)).unwrap();
+        assert_eq!(liberados, liberados_antes, "nada gravado na auditoria");
+        let r = liberar(&mut s, json!({ "senha": senha, "acao": "financeiro", "gerente": outro }));
+        assert_eq!(
+            (r["ok"].clone(), r["campo"].clone()),
+            (json!(false), json!("senha")),
+            "a senha da Ana em outro: {r}"
+        );
+        usuarios::limpar_falhas(&s.banco.conn, "gerente").unwrap();
+        let r = liberar(&mut s, json!({ "senha": senha, "acao": "financeiro", "gerente": ana }));
+        assert_eq!(r["ok"], true, "com o nome escolhido: {r}");
+        drop(s);
+        std::fs::remove_dir_all(pasta).unwrap();
     }
 
     /// B3 da revisão intermediária (E2): se a identidade deste computador não abre, a criação da loja falha inteira, com
@@ -6900,7 +7080,7 @@ mod testes {
             if curta {
                 assert_eq!(situacao, Some(Some(Problema::Curta)), "{nome}");
                 let a = aviso.expect("aviso da senha curta do gerente");
-                assert!(a["atraso"].as_str().unwrap().contains("backups"), "{nome}: {a}");
+                assert!(a["atraso"].as_str().unwrap().contains("cópias de segurança"), "{nome}: {a}");
             } else {
                 assert_eq!(situacao, Some(None), "{nome}: 4 ou mais caracteres está dentro da política (M-28)");
                 assert!(aviso.is_none(), "{nome}: sem aviso");
@@ -6932,12 +7112,12 @@ mod testes {
         f17_entrar(&mut s, &bia, F17_ANTIGA);
         assert_eq!(f17_auditorias(&s, &bia), 1);
 
-        // Gerente: aviso mais firme (backups) e entra do mesmo jeito.
+        // Gerente: aviso mais firme (as cópias de segurança) e entra do mesmo jeito.
         assert_eq!(f17_entrar(&mut s, &cida, F17_ANTIGA)["ok"], true);
         let avisos = chamar(&mut s, "avisos_do_dia", "{}");
         let a =
             avisos["dados"].as_array().unwrap().iter().find(|a| a["id"] == format!("senha.{cida}")).cloned().unwrap();
-        assert!(a["atraso"].as_str().unwrap().contains("backups"), "{a}");
+        assert!(a["atraso"].as_str().unwrap().contains("cópias de segurança"), "{a}");
         assert!(
             avisos["dados"].as_array().unwrap().iter().all(|a| a["id"] != format!("senha.{bia}")),
             "aviso é de quem entrou"

@@ -1957,7 +1957,13 @@ ApplicationWindow {
                 font.family: Tema.serifa
                 font.pixelSize: 16
             }
-            Botao { text: "Tentar de novo"; onClicked: if (janela.atualizarEstado()) janela.iniciar() }
+            // Parecer 81, B-1 (U3): a loja de antes da Beta (o `banco::TEXTO_ANTES_DA_BETA`, que a ponte manda sozinho)
+            // nunca abre nesta versão: tentar de novo não adianta, e o texto já diz o que fazer.
+            Botao {
+                visible: janela.erroGeral.indexOf("versão anterior do Rustinho") < 0
+                text: "Tentar de novo"
+                onClicked: if (janela.atualizarEstado()) janela.iniciar()
+            }
             // A atualização da estrutura falhou e o banco de antes voltou: só
             // tenta de novo quando alguém pede (0.9.15).
             Botao {

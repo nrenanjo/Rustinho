@@ -2,11 +2,11 @@
 """0.9.19 Beta, fase A (010, T018; desenho A §8.2 e §8.4, B-8): o gerente da Beta não é desativado nem rebaixado pelas
 telas de cadastro.
 
-- T1: na ficha da própria gerente (Usuários), a nota "Para sair da loja, use 'Sair da loja' em Minha conta." aparece
+- T1: na ficha da própria gerente (Usuários), a nota "Nesta versão, um gerente continua ativo…" (T021) aparece
   antes de qualquer clique; clicar em "Ativo" e salvar mostra "Usuário alterado." (o "Ativo" está travado, então nada
   foi desmarcado), sem a recusa do núcleo; a linha continua ativa, gerente e com o marcador.
 - T2: no mapa "Quem é gerente" (Configurações), a nota "Quem tem conta de gerente não sai do cargo por aqui…" aparece;
-  clicar no nome da gerente e salvar não mostra a recusa do núcleo ("Para deixar de ser gerente…"); a linha continua
+  clicar no nome da gerente e salvar não mostra a recusa do núcleo ("…o cargo não muda por este cadastro."); a linha continua
   gerente.
 - T3: zero TypeError/ReferenceError nos registros.
 - T5 (parecer 77, B-8): no usuário novo, desmarcar "Ativo" e marcar "Tornar gerente" volta a marcar "Ativo"; a Bia é
@@ -33,13 +33,15 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import telas_beta_t009 as t9  # noqa: E402  (a espera da linha-raiz)
 import telas_dev2_protocolo4 as d  # noqa: E402  (os auxiliares do roteiro da Beta e a loja criada pela tela)
+import telas_beta_t021_textos as t21  # noqa: E402  (o clique pelo lugar do item na janela)
 
 u, tema = d.u, d.tema
 TELA = u.TELA
 MARCADOR = "!conta-de-gerente"
-NOTA_FICHA = "Para sair da loja, use 'Sair da loja' em Minha conta."
+# T021 (P8; parecer 77, B-6): os textos não citam mais as telas da fase C.
+NOTA_FICHA = "Nesta versão, um gerente continua ativo: ele não sai da loja por este cadastro."
 NOTA_MAPA = "Quem tem conta de gerente não sai do cargo por aqui"
-RECUSA_MAPA = "Para deixar de ser gerente"
+RECUSA_MAPA = "o cargo não muda por este cadastro"
 NOTA_SENHA = "Para trocar a sua senha, use 'Minha senha' em Configurações, na aba Loja."
 
 
@@ -123,12 +125,12 @@ def gerente_novo_ativo(loja, fotos, logs, conferir):
         d.digitar("bia-gerente-26")
         passos.append(rr.clicar("Repita a senha"))
         d.digitar("bia-gerente-26")
-        passos.append(d.clicar_abaixo(rr, "Senha de um gerente (para confirmar)"))
+        # Parecer 81, B-4: o campo de confirmação fica inteiro na parte que rola, e o "Salvar" no pé da ficha, à vista:
+        # o roteiro clica nos dois, como quem usa o mouse.
+        passos.append(t21.clicar_no_meio(rr, "senhaDoGerenteQuePromoveCaixa"))
         d.digitar(d.base.SENHA["Ana"])
         rr.foto("-1-preenchido")
-        # O "Salvar" fica abaixo da parte visível com o formulário de gerente aberto: o Enter no último campo salva
-        # (como quem usa faz).
-        d.base.xdo("key", "Return")
+        passos.append(rr.clicar("Salvar"))
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Usuário criado."), 30)
         rr.foto("-2-salvo")
         criado = d.tem_texto(t, "Usuário criado.")

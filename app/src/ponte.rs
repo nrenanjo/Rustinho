@@ -192,7 +192,14 @@ fn abrir_servico() -> Result<Servico, String> {
         return Err("Este Rustinho foi montado com as âncoras de TESTE da NF-e e não pode ser usado.".into());
     }
     let caminho = rustinho_nucleo::caminho_padrao();
-    Servico::abrir(&caminho).map_err(|e| format!("Não consegui abrir o banco de dados em {}. {e}", caminho.display()))
+    Servico::abrir(&caminho).map_err(|e| {
+        // Parecer 81, B-1 (U1, U3): a loja de antes da Beta não é um defeito ao abrir: a tela mostra só o texto da Beta,
+        // que diz o que fazer, sem o caminho do arquivo (e sem "Tentar de novo", no Main.qml).
+        if e.nome_do_campo() == Some(rustinho_nucleo::banco::CAMPO_ANTES_DA_BETA) {
+            return rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string();
+        }
+        format!("Não consegui abrir o banco de dados em {}. {e}", caminho.display())
+    })
 }
 
 /// Antes de abrir o banco (na linha da janela): o núcleo compara a

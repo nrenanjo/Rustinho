@@ -707,7 +707,7 @@ pub const TEXTO_P4_INDISPONIVEL: &str = "Este caixa não conseguiu usar a identi
      outro caixa (que só troca dados pela conexão segura). A troca com ele espera; o Rustinho tenta de novo sozinho.";
 
 /// Texto para a tela: a retirada pela chave precisa da identidade deste caixa.
-pub const TEXTO_RETIRADA_SEM_IDENTIDADE: &str = "Este caixa tem a chave de segurança aprovada na loja, mas não \
+pub const TEXTO_RETIRADA_SEM_IDENTIDADE: &str = "Este caixa está aprovado na loja, mas não \
      deu para usar a identidade deste computador agora. Nada foi retirado. Tente de novo em instantes; se \
      continuar, faça a retirada em outro caixa aprovado.";
 

@@ -15,7 +15,52 @@ use crate::usuarios;
 pub const COMANDOS: &[Comando] = &[
     Comando { nome: "usuarios_listar", classe: Classe::Leitura, funcao: usuarios_listar },
     Comando { nome: "mecanicos", classe: Classe::Leitura, funcao: mecanicos },
+    Comando { nome: "gerentes_que_posso_criar", classe: Classe::Leitura, funcao: gerentes_que_posso_criar },
+    Comando { nome: "gerentes_para_escolher", classe: Classe::Leitura, funcao: gerentes_para_escolher },
 ];
+
+/// 010 (T021, P5; parecer 73, N-10): os gerentes ativos, pelo nome, para o pedido da senha escolher de quem é (acima
+/// de 8, o núcleo pede o nome: `acao::TEXTO_ESCOLHA_O_GERENTE`). Os mesmos nomes que a tela de entrada já mostra.
+fn gerentes_para_escolher(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+    Ok(json!(p
+        .conn
+        .prepare("SELECT id, nome FROM usuario WHERE gerente = 1 AND ativo = 1 ORDER BY nome COLLATE NOCASE")?
+        .query_map([], |l| Ok(json!({ "id": l.get::<_, String>(0)?, "nome": l.get::<_, String>(1)? })))?
+        .collect::<Result<Vec<_>, _>>()?))
+}
+
+/// 010 (T021, P2; desenho A §5.5, PD1): "Você ainda pode criar N gerentes" na ficha. `{ "quantos": N }` para um
+/// gerente da Beta cuja conta se sabe; `{ "quantos": null }` no resto (a tela não mostra nada). Com 0, `motivo` traz o
+/// texto com o porquê e o que fazer (parecer 81, B-3b); fora disso, `null`.
+fn gerentes_que_posso_criar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+    if !p.gerente {
+        return Ok(json!({ "quantos": null, "motivo": null }));
+    }
+    Ok(resposta_pode_criar(acao::gerentes_que_a_sessao_pode_criar(p.conn, p.usuario_id)?))
+}
+
+/// Parecer 83, B-N3: a resposta do `gerentes_que_posso_criar` (separada para o teste com N = 0).
+fn resposta_pode_criar(r: Option<acao::PodeCriar>) -> Value {
+    json!({ "quantos": r.map(|r| r.quantos), "motivo": r.and_then(|r| r.motivo) })
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// Parecer 83, B-N3: com N = 0, a resposta leva o motivo do núcleo (a ficha o mostra); sem conta, tudo nulo.
+    #[test]
+    fn t021_a_resposta_leva_o_motivo_do_zero() {
+        use crate::troca::protocolo4::contas;
+        let r = resposta_pode_criar(Some(acao::pode_criar(63, 0, 1)));
+        assert_eq!(r, json!({ "quantos": 0, "motivo": contas::TEXTO_SEM_MUDANCAS }));
+        let r = resposta_pode_criar(Some(acao::pode_criar(0, 20, 1)));
+        assert_eq!(r, json!({ "quantos": 0, "motivo": acao::TEXTO_SEM_VAGAS }));
+        let r = resposta_pode_criar(Some(acao::pode_criar(63, 20, 1)));
+        assert_eq!(r, json!({ "quantos": 20, "motivo": null }));
+        assert_eq!(resposta_pode_criar(None), json!({ "quantos": null, "motivo": null }));
+    }
+}
 
 fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
     let lista = usuarios::listar(p.conn, false)?;

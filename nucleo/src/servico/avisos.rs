@@ -487,7 +487,8 @@ pub fn da_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Aviso>>
         &hoje,
         "Sua senha".into(),
         format!("{} · troque quando puder", problema.resumo()),
-        if gerente { "ela também protege os backups".into() } else { String::new() },
+        // T021 (parecer 40, B-7): o mesmo termo das telas ("cópias de segurança").
+        if gerente { "ela também protege as cópias de segurança".into() } else { String::new() },
         "configuracoes",
     )
     .secao("loja");

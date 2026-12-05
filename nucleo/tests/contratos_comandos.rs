@@ -162,6 +162,10 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("gerente_ler", "gerente", &["leitura"]),
     ("gerente_liberar", "caixa", &["do_caixa"]),
     ("gerente_salvar", "gerente", &[]),
+    // 010 (T021, P2): "Você ainda pode criar N gerentes" na ficha (só lê; fora de um gerente da Beta, null).
+    // 010 (T021, P5): os gerentes ativos pelo nome, para o pedido da senha acima de 8 gerentes (só lê).
+    ("gerentes_para_escolher", "leitura", &["leitura"]),
+    ("gerentes_que_posso_criar", "leitura", &["leitura"]),
     ("importar_cadastros", "configuracoes", &["nao_repetir"]),
     // T-2 (a), lote 2: a prévia lê os arquivos da importação, que é do gerente;
     // passa a exigir a senha (a da tela, DP-52 (b)). Continua só lendo.

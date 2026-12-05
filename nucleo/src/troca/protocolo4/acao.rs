@@ -35,11 +35,13 @@ use super::loja::{self, publica_de, Cadeados, Finalidade, LinhaRaiz, Pacote};
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
 
-/// Quando o gerente que digitou não tem a chave da loja (G10).
-pub const TEXTO_SEM_CONTA: &str =
-    "Este gerente ainda não tem a chave da loja. Peça a outro gerente para recriá-lo como gerente.";
-/// Quando a loja ainda não tem a chave da Beta (uma loja de teste pelo caminho de antes).
-pub const TEXTO_SEM_CHAVE_DA_LOJA: &str = "Esta loja ainda não tem a chave da loja.";
+/// Quando o gerente que digitou não tem a chave da loja (G10), ou ela ainda não chegou a este computador. T021 (B-9,
+/// B-22): o texto não usa o termo técnico; parecer 81, B-2: não promete o que a fase A não tem (recriar um gerente).
+pub const TEXTO_SEM_CONTA: &str = "Este gerente ainda não pode usar a senha de gerente neste computador. Espere a \
+                                   próxima troca de dados com os outros computadores da loja, ou peça a outro gerente.";
+/// Quando a loja ainda não tem a chave da Beta (uma loja de teste pelo caminho de antes). T021: diz o que fazer.
+pub const TEXTO_SEM_CHAVE_DA_LOJA: &str =
+    "Esta loja ainda não está preparada para gerentes nesta versão do Rustinho. Fale com o suporte do Rustinho.";
 /// Quando há gerentes demais para tentar todos: a tela pede o nome (H8).
 pub const TEXTO_ESCOLHA_O_GERENTE: &str = "Escolha o seu nome na lista de gerentes e digite a sua senha.";
 /// Quantos gerentes, no máximo, são tentados sem a tela pedir o nome (H8). É também o teto de derivações de um aperto
@@ -52,8 +54,9 @@ pub const TEXTO_SEM_VAGAS: &str =
 pub const TEXTO_JA_E_GERENTE: &str = "Esta pessoa já é gerente.";
 /// A conta já escolheu os 3 sucessores.
 pub const TEXTO_SEM_SUCESSORES: &str = "Esta conta já escolheu os 3 sucessores que podia escolher.";
-/// Passar: o número de vagas.
-pub const TEXTO_PASSAR_QUANTAS: &str = "Escolha quantas permissões de criar gerentes você quer deixar.";
+/// Passar: o número de vagas. T021 (pareceres 48 B-2 e 50 B-7): diz o limite, o `contas::VAGAS_MAXIMAS` (o teste
+/// `t021_o_texto_do_passar_diz_o_limite` confere que os dois andam juntos).
+pub const TEXTO_PASSAR_QUANTAS: &str = "Escolha de 1 a 63 permissões de criar gerentes para deixar.";
 /// Passar: mais do que tem.
 pub const TEXTO_PASSAR_DEMAIS: &str = "Você não tem tantas permissões de criar gerentes para deixar.";
 /// Passar: para quem não é gerente desta loja, ou para si.
@@ -313,7 +316,7 @@ pub struct Aperto {
 /// linha-raiz**, o caminho antigo (`usuarios::conferir_gerente_com_hash`). Com a linha-raiz ilegível, o erro sobe: nunca o
 /// caminho antigo.
 pub fn aperto(conn: &Connection, senha: &str) -> Resultado<Option<Aperto>> {
-    let verificado = VerificacaoDoAperto::conferir(conn, senha)?;
+    let verificado = VerificacaoDoAperto::conferir(conn, senha, None)?;
     verificado.aplicar(conn)
 }
 
@@ -331,11 +334,13 @@ impl VerificacaoDoAperto {
     pub(crate) fn da_chamada(previa: Option<Self>, conn: &Connection, senha: &str) -> Resultado<Self> {
         match previa {
             Some(v) => Ok(v),
-            None => Self::conferir(conn, senha),
+            None => Self::conferir(conn, senha, None),
         }
     }
 
-    pub(crate) fn conferir(conn: &Connection, senha: &str) -> Resultado<Self> {
+    /// Com `gerente` (T021, P5: o nome escolhido na tela, acima de 8 gerentes), só as contas dele são tentadas
+    /// ([`Quem::Gerente`]); sem, qualquer gerente ativo, o lembrado primeiro ([`Quem::QualquerGerente`]).
+    pub(crate) fn conferir(conn: &Connection, senha: &str, gerente: Option<&str>) -> Resultado<Self> {
         if !conn.is_autocommit() {
             return Err(Erro::Interno("o aperto não confere dentro de uma transação".into()));
         }
@@ -346,7 +351,11 @@ impl VerificacaoDoAperto {
             });
         }
         let lembrado = crate::config::ler(conn, CHAVE_LEMBRADO)?;
-        match abrir(conn, senha, Quem::QualquerGerente { lembrado: lembrado.as_deref() }) {
+        let quem = match gerente {
+            Some(g) => Quem::Gerente(g),
+            None => Quem::QualquerGerente { lembrado: lembrado.as_deref() },
+        };
+        match abrir(conn, senha, quem) {
             Ok(a) => {
                 let (_, evento, _) = a
                     .estado
@@ -639,7 +648,72 @@ pub fn criar_conta(conn: &Connection, acao: &AcaoDeGerente, usuario_id: &str, se
     if saldo == 0 {
         return Err(Erro::validacao(TEXTO_SEM_VAGAS));
     }
-    criar(conn, acao, &estado, usuario_id, senha_nova, VAGAS_PADRAO.min(saldo - 1), false)
+    criar(conn, acao, &estado, usuario_id, senha_nova, custo_da_criacao(saldo) - 1, false)
+}
+
+/// 010 (T021, P2; PD1): o que uma criação comum gasta do saldo: 1 pela conta nova e as que ela recebe (o padrão, ou
+/// menos se não sobrar). Fonte única: o [`criar_conta`] entrega `custo − 1` vagas (parecer 81, B-3d); o teste
+/// `t021_a_tela_diz_quantos_gerentes` confere o gasto de verdade.
+pub fn custo_da_criacao(saldo: u32) -> u32 {
+    1 + VAGAS_PADRAO.min(saldo.saturating_sub(1))
+}
+
+/// 010 (T021, P2): a contagem da ficha de usuários e, quando é 0, o texto com o porquê e o que fazer (parecer 81, B-3b:
+/// sem mudanças, passar permissões não resolve).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PodeCriar {
+    pub quantos: u32,
+    pub motivo: Option<&'static str>,
+}
+
+/// 010 (T021, P2; desenho A §5.5): quantos gerentes ainda dá para criar com o saldo, um depois do outro. Cada criação
+/// gasta `1 + VAGAS_PADRAO` enquanto sobra, e a última leva o resto: dá a divisão arredondada para cima.
+pub fn gerentes_que_pode_criar(saldo: u32) -> u32 {
+    saldo.div_ceil(1 + VAGAS_PADRAO)
+}
+
+/// 010 (T021, P2): para a tela de usuários, quantos gerentes a pessoa da sessão ainda pode criar. `None` fora da Beta
+/// ou quando não dá para saber qual conta age (sem conta na linha, ou mais de uma e nenhuma lembrada do login): a
+/// tela não mostra a contagem, e o núcleo continua recusando na hora de criar (`TEXTO_SEM_VAGAS`).
+/// Limite aceito (parecer 81, B-3c): com duas contas na mesma linha, a contada (a lembrada) pode não ser a que a
+/// criação abre (`Quem::DaTela`, pela senha digitada); na fase A isso só acontece por ataque ou conta antiga, e o
+/// `p4_mudancas_restantes` tem o mesmo limite.
+pub fn gerentes_que_a_sessao_pode_criar(conn: &Connection, usuario_id: &str) -> Resultado<Option<PodeCriar>> {
+    let Some(estado) = estado_em_memoria(conn)? else { return Ok(None) };
+    let contas: Vec<Resumo> = estado.contas_do_usuario(usuario_id).map(|c| c.id).collect();
+    let lembrada = crate::config::ler(conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{usuario_id}"))?
+        .and_then(|t| super::de_hex::<32>(&t))
+        .filter(|l| contas.contains(l));
+    let conta = match (lembrada, contas.as_slice()) {
+        (Some(l), _) => l,
+        (None, [unica]) => *unica,
+        _ => return Ok(None),
+    };
+    // Cada criação comum também gasta uma mudança da conta e acrescenta uma conta à loja (o `conferir_tetos_em` recusa
+    // sem mudanças e com 80 contas): a conta é o menor dos três limites (parecer 81, B-3a).
+    let (Some(saldo), Some(mudancas)) = (estado.saldo_da_ponta(&conta), estado.mudancas_restantes(&conta)) else {
+        return Ok(None);
+    };
+    Ok(Some(pode_criar(saldo, mudancas, estado.contas.len())))
+}
+
+/// 010 (T021, P2; parecer 81, B-3a e B-3b): a contagem pelos três limites da criação comum (o saldo, as mudanças da
+/// conta e as contas da loja) e, com 0, o porquê na ordem em que o núcleo recusaria (`conferir_tetos_em`, depois o
+/// saldo).
+pub fn pode_criar(saldo: u32, mudancas: usize, contas_na_loja: usize) -> PodeCriar {
+    let pelas_mudancas = u32::try_from(mudancas).unwrap_or(u32::MAX);
+    let pelas_contas = u32::try_from(super::contas::CONTAS_MAXIMAS.saturating_sub(contas_na_loja)).unwrap_or(u32::MAX);
+    let quantos = gerentes_que_pode_criar(saldo).min(pelas_mudancas).min(pelas_contas);
+    let motivo = (quantos == 0).then(|| {
+        if pelas_mudancas == 0 {
+            super::contas::TEXTO_SEM_MUDANCAS
+        } else if pelas_contas == 0 {
+            super::contas::TEXTO_LIMITE_DE_CONTAS
+        } else {
+            TEXTO_SEM_VAGAS
+        }
+    });
+    PodeCriar { quantos, motivo }
 }
 
 /// 010 (T015, P6; desenho A §5.3; a tela é da C): cria a conta sucessora, que entrega todo o saldo (até 63, parecer

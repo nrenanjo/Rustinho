@@ -386,13 +386,25 @@ def loja_na_tela(fotos, logs, conferir):
             time.sleep(0.3)
             base.xdo("key", "ctrl+a")
             digitar("1234")
+        # T021 (parecer 42, B-2): o botão pode ter saído da parte visível com a mensagem de recusa.
+        trazer_a_vista(rr, "Trocar minha senha")
         rr.clicar("Trocar minha senha")
         t = esperar(rr, lambda x: tem_texto(x, "Senha trocada."), 15)
         rr.foto("-2-aceita-com-4")
         aceita = tem_texto(t, "Senha trocada.")
+        # T021 (parecer 42, B-1): a prova de que a senha nova tem exatamente 4 caracteres é entrar com "1234" (se o
+        # ctrl+a não tivesse limpado o campo, a senha seria outra e a entrada falharia).
+        rr.fechar()
+        rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "loja"}, fotos, "p6_m28_entra_com_4")
+        logs.append(rr.saida)
+        base.SENHA["Ana"] = "1234"   # o `entrar` dos roteiros usa a senha da tabela (é o fim do roteiro)
+        rr.entrar("Ana")
+        t = esperar(rr, lambda x: tem_texto(x, "Trocar minha senha"), 20)
+        rr.foto("-3-entrou-com-4")
+        entrou = tem_texto(t, "Trocar minha senha")
         conferir("P6", "M-28: a senha nova do gerente com 3 caracteres é recusada, com a recomendação, e com 4 vale",
-                 dica and recusada and aceita,
-                 f"dica e nota {dica}; recusada {recusada}; aceita com 4 {aceita}")
+                 dica and recusada and aceita and entrou,
+                 f"dica e nota {dica}; recusada {recusada}; aceita com 4 {aceita}; entrou com '1234' {entrou}")
     finally:
         escrever(troca, "fim.txt", "fim")
         if rr is not None:
