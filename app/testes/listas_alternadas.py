@@ -139,6 +139,8 @@ CLASSES = {
     ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.pessoasEsperando"): ("LISTA", "códigos de pessoa esperando"),
     ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.pessoasRepetidas"): ("LISTA", "códigos de pessoa repetidos"),
     ("TelaConfiguracoes.qml", "grupoPessoas.modelData.pessoas"): ("FORA", "pessoas de um grupo (o grupo alterna)"),
+    # 010 (T017): poucos gerentes (no máximo os da loja), cada um com o botão "Retirar": escolha, não registros.
+    ("TelaConfiguracoes.qml", "tela.gerentesQueAprovaram"): ("FORA", ESCOLHA + " (gerentes que aprovaram computadores)"),
     ("TelaConfiguracoes.qml", "tela.historicoTroca ? tela.historicoTroca.caixas"): ("LISTA", "histórico da troca por caixa"),
     ("TelaConfiguracoes.qml", "tela.historicoTroca ? tela.historicoTroca.encerradas"): ("LISTA", "pendências encerradas"),
     ("TelaConfiguracoes.qml", "{ const g = tela.filtroRegistro"): ("LISTA", "auditoria: quem fez o quê"),
