@@ -1309,7 +1309,7 @@ ApplicationWindow {
         return null
     }
     // O registro da linha de lista em que o item está: o 1º acima dele com um
-    // modelData que seja um registro (objeto), pela chave dele (id, chave ou
+    // modelData que seja um registro (objeto), pelo identificador dele (id, chave ou
     // número; senão, o conteúdo). "" quando não está numa lista.
     function linhaDe(item) {
         for (let i = item; i; i = i.parent) {

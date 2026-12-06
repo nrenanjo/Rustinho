@@ -98,6 +98,45 @@ fn montar_loja_de_teste() {
     }
 }
 
+/// Só nos roteiros de tela (010, T022 P6; emenda do parecer 87, B-1; `app/testes/telas_beta_t022_gerentes.py`): a loja
+/// da Beta em que a conta de gerente da Ana fica com `RUSTINHO_LOJA_MUDANCAS` mudanças (1, a "última mudança", ou 0).
+/// A Ana gasta as mudanças criando gerentes pelo mesmo comando da ficha (`usuario_salvar`, com a senha dela), e o
+/// cadeado dela vai para os parâmetros do programa no fim (o evento `cadeados` desse passo também gasta uma mudança:
+/// a conta para uma antes). Criar ~20 gerentes pela tela levaria minutos; a conta é montada aqui (decisão do plano).
+/// `RUSTINHO_LOJA_TESTE=/pasta RUSTINHO_LOJA_MUDANCAS=1 cargo test ... -- --ignored --exact montar_loja_de_gerentes`
+#[test]
+#[ignore]
+fn montar_loja_de_gerentes() {
+    let (Some(pasta), Ok(alvo)) = (std::env::var_os("RUSTINHO_LOJA_TESTE"), std::env::var("RUSTINHO_LOJA_MUDANCAS"))
+    else {
+        return;
+    };
+    let alvo: i64 = alvo.parse().expect("RUSTINHO_LOJA_MUDANCAS é um número");
+    let mut l = comum::Loja::abrir_em(std::path::Path::new(&pasta), false);
+    l.ok(
+        "configurar_inicio",
+        serde_json::json!({ "loja": "Loja Teste Auto Peças", "caixa": "Caixa 1", "nome": "Ana",
+                            "senha": comum::SENHA_ANA, "senha2": comum::SENHA_ANA }),
+    );
+    let restantes = |l: &mut comum::Loja| {
+        l.ok("p4_mudancas_restantes", serde_json::json!({}))["restantes"].as_i64().expect("a Ana tem conta de gerente")
+    };
+    let mut criados = 0;
+    while restantes(&mut l) > alvo + 1 {
+        criados += 1;
+        assert!(criados <= 25, "as mudanças da Ana não se gastaram (o laço teria prendido a bateria)");
+        let senha = format!("gerente-{criados:02}-26");
+        l.ok(
+            "usuario_salvar",
+            serde_json::json!({ "nome": format!("Gerente {criados:02}"), "senha": senha, "senha2": senha,
+                                "ativo": true, "gerente": true, "senha_gerente": comum::SENHA_ANA }),
+        );
+    }
+    assert_eq!(restantes(&mut l), alvo + 1, "a conta parou uma antes do alvo");
+    l.para_o_programa();
+    assert_eq!(restantes(&mut l), alvo, "o cadeado para o programa gastou a última mudança antes do alvo");
+}
+
 /// Consultas da validação da busca na tela (app/testes/validacao_visual_0918.py)
 /// e as peças que cada uma tem de achar, nesta ordem de exibição, na loja de
 /// `montar_loja_de_validacao`. O roteiro lê o mesmo arquivo gerado

@@ -1230,8 +1230,11 @@ pub(super) fn resumo_agora(conn: &Connection, outro: &str) -> Resultado<Value> {
             [],
             |l| l.get(0),
         )?;
+        // 010 (T022, P4; B-4 do parecer 77): o resumo do registro de contas e de caixas. O passo único muda a `usuario`
+        // pelo registro, sem log; com registros diferentes, a `usuario` pode diferir sem nenhuma alteração perdida.
+        let registro = crate::troca::protocolo4::hex(&crate::troca::protocolo4::guardado::resumo_do_registro(conn)?);
         Ok(json!({ "versao": RESUMO_VERSAO, "classes": RECURSO_CLASSES, "seqMaxima": seq, "cursorDoOutro": cursor,
-                   "pendencias": pendentes, "tabelas": resumo_das_tabelas(conn)? }))
+                   "pendencias": pendentes, "registro": registro, "tabelas": resumo_das_tabelas(conn)? }))
     })();
     if !dentro {
         let _ = conn.execute_batch("COMMIT");
@@ -1243,8 +1246,15 @@ pub(super) fn resumo_agora(conn: &Connection, outro: &str) -> Resultado<Value> {
 /// caixas em dia um com o outro (cada um já recebeu tudo o que o outro tinha
 /// quando tirou o resumo) e nada guardado sem aplicar (uma pendência é uma
 /// diferença conhecida, já mostrada ao gerente).
+///
+/// 010 (T022, P4): e o mesmo registro de contas e de caixas nos dois. Com registros diferentes, a `usuario` difere sem
+/// defeito (o passo único a refaz pelo registro, sem log), e a viagem acerta o registro sozinha. Um caixa de versão
+/// anterior não manda o campo: não compara (o lado seguro, sem conflito falso). Dois caixas com registros diferentes
+/// para sempre deixam de ter os resumos conferidos.
 pub(super) fn resumos_comparaveis(meu: &Value, dele: &Value) -> bool {
-    meu["versao"] == dele["versao"]
+    meu["registro"].is_string()
+        && meu["registro"] == dele["registro"]
+        && meu["versao"] == dele["versao"]
         && meu["classes"] == dele["classes"]
         && meu["seqMaxima"].is_i64()
         && meu["cursorDoOutro"] == dele["seqMaxima"]

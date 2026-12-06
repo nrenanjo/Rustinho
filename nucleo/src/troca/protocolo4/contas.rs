@@ -2030,6 +2030,121 @@ mod testes {
         assert_eq!(e.recusados_teto, vec![extra.conta]);
     }
 
+    /// 010 (T022, P3; V8-M1, doc 23 §4.2, emenda do 87 M-2): o lado das contas do pior caso **válido** dentro dos tetos,
+    /// com os tipos novos. A loja do `t007_oitenta_contas_na_loja` (com `criadores` no lugar dos 19: 80 contas com 19,
+    /// das quais 22 sucessores), cada conta com as 20 mudanças (as criações que ela fez contam) completadas por
+    /// cadeados, e as 3 saídas de cada tipo, com o máximo de vistas e a senha de operador. Confere que tudo vale e
+    /// devolve (itens, bytes do JSON, tempo do cálculo).
+    fn pior_caso_das_contas(criadores: usize) -> (usize, usize, usize, usize, std::time::Duration) {
+        let (mut l, ana) = criar_loja();
+        let cad = cadeados_de(&ana.pacote, "senha", None);
+        let mut todos = vec![];
+        let mut criados = vec![];
+        for i in 0..criadores {
+            criados.push(l.criar_conta(&ana, &format!("0193a1b2-c3d4-7e5f-8a9b-1000000000{i:02}"), &cad));
+        }
+        let mut n = 1 + criadores;
+        for (k, g) in criados.iter().enumerate() {
+            for (j, sucessor) in [false, false, true].into_iter().chain((k < 3).then_some(true)).enumerate() {
+                todos.push(l.criar_conta_com(
+                    g,
+                    &format!("0193a1b2-c3d4-7e5f-8a9b-2{:05}{j:06}", n),
+                    &cad,
+                    0,
+                    sucessor,
+                ));
+                n += 1;
+            }
+        }
+        todos.push(ana);
+        todos.extend(criados);
+        let base = l.estado();
+        assert_eq!(base.contas.len(), n);
+        // As mudanças que faltam a cada conta, por cadeados, encadeadas à mão (o `mudar` recalcula o estado a cada uma).
+        for g in &todos {
+            let mut ponta = base.ponta(&g.conta).unwrap();
+            for _ in 0..base.mudancas_restantes(&g.conta).unwrap() {
+                let e = evento(g, ponta, CorpoEvento::Cadeados(cad.clone()));
+                ponta = (e.posicao, e.resumo());
+                l.eventos.push(e);
+            }
+        }
+        // As 3 saídas de cada tipo (a data muda o resumo), com as 80 vistas e a senha de operador.
+        let senha = senha_de_operador();
+        let vs = vistas(VISTAS_MAXIMAS);
+        let cheio = l.estado();
+        for g in &todos {
+            let ponta = cheio.ponta(&g.conta).unwrap();
+            for k in 0..SAIDAS_POR_TIPO {
+                let quando = format!("2026-11-28T12:0{k}:00-03:00");
+                let d = DeixarDeSerGerente { vistas: vs.clone(), senha_operador: senha.clone() };
+                l.eventos.push(evento_em(g, ponta, CorpoEvento::DeixarDeSerGerente(d), &quando));
+                let s = SairDaLoja { vistas: vs.clone() };
+                l.eventos.push(evento_em(g, ponta, CorpoEvento::SairDaLoja(s), &quando));
+            }
+        }
+        let t = std::time::Instant::now();
+        let e = l.estado();
+        let tempo = t.elapsed();
+        assert_eq!(e.contas.len(), n);
+        assert_eq!(e.descartados, 0, "tudo confere");
+        for g in &todos {
+            assert_eq!(e.mudancas_restantes(&g.conta), Some(0), "as 20 mudanças");
+            assert_eq!(e.contas[&g.conta].saidas.len(), 2 * SAIDAS_POR_TIPO, "as 3 saídas de cada tipo");
+        }
+        let saidas: usize = l.eventos.iter().filter(|x| x.corpo.saida()).map(|x| x.para_json().unwrap().len()).sum();
+        let bytes = l.criacoes.iter().map(|c| c.para_json().unwrap().len()).sum::<usize>()
+            + l.eventos.iter().map(|x| x.para_json().unwrap().len()).sum::<usize>();
+        (n, l.criacoes.len() + l.eventos.len(), bytes, saidas, tempo)
+    }
+
+    /// A conta do pior caso (as duas da emenda do 87, M-2): o lado das contas medido, mais o lado do registro pelo
+    /// máximo de cada constante (as 2.048 aprovações, uma retirada de 32 chaves para cada chave, e um `livres` por conta),
+    /// cabe nos limites de uma entrada; e a soma de todos os máximos por constante também.
+    fn conferir_pior_caso(contas: usize, itens: usize, bytes: usize, saidas: usize) {
+        use super::super::ingresso::{ITENS_MAXIMOS, LIMITE_DA_ENTRADA};
+        use super::super::registro_plano::APROVACOES_MAXIMAS;
+        // O piso: as saídas estão cheias (cada vista são 32 caracteres de hexadecimal no JSON).
+        let piso = contas * 2 * SAIDAS_POR_TIPO * VISTAS_MAXIMAS * 32;
+        assert!(saidas >= piso, "as saídas com {saidas} bytes, abaixo do piso de {piso}");
+        let retirada = tamanho::RETIRADA_BASE + tamanho::RETIRADA_CHAVES_MAXIMAS * tamanho::RETIRADA_POR_CHAVE;
+        let registro = APROVACOES_MAXIMAS * (tamanho::APROVACAO + retirada) + contas * tamanho::LIVRES;
+        let itens_registro = 2 * APROVACOES_MAXIMAS + contas;
+        eprintln!(
+            "PIOR CASO (T022): contas {contas}; itens {itens} + {itens_registro} do registro; bytes {bytes} ({:.1} MiB) + \
+             {registro} do registro pelo máximo ({:.1} MiB); limite {LIMITE_DA_ENTRADA}",
+            bytes as f64 / 1_048_576.0,
+            (bytes + registro) as f64 / 1_048_576.0
+        );
+        assert!(bytes + registro <= LIMITE_DA_ENTRADA, "{} bytes", bytes + registro);
+        assert!(itens + itens_registro <= ITENS_MAXIMOS, "{} itens", itens + itens_registro);
+        let evento_comum = tamanho::CADEADOS.max(tamanho::PASSAR_VAGAS).max(tamanho::ACEITAR_VAGAS);
+        let maximos = CONTAS_MAXIMAS
+            * (tamanho::CRIACAO + MUDANCAS_COMUNS * evento_comum + 2 * SAIDAS_POR_TIPO * tamanho::SAIDA)
+            + APROVACOES_MAXIMAS * (tamanho::APROVACAO + retirada)
+            + CONTAS_MAXIMAS * tamanho::LIVRES;
+        eprintln!("SOMA DOS MÁXIMOS POR CONSTANTE: {maximos} bytes ({:.1} MiB)", maximos as f64 / 1_048_576.0);
+        assert!(maximos <= LIMITE_DA_ENTRADA, "{maximos} bytes");
+    }
+
+    /// A variante reduzida (B-3 da emenda do 87): a mesma montagem com 2 criadores (11 contas), na lib.
+    #[test]
+    fn t022_o_pior_caso_pequeno() {
+        let (contas, itens, bytes, saidas, _) = pior_caso_das_contas(2);
+        assert_eq!(contas, 11);
+        conferir_pior_caso(contas, itens, bytes, saidas);
+    }
+
+    /// O pior caso medido (`--ignored`, à parte): as 80 contas.
+    #[test]
+    #[ignore]
+    fn t022_o_pior_caso_com_os_tipos_novos() {
+        let (contas, itens, bytes, saidas, tempo) = pior_caso_das_contas(19);
+        assert_eq!(contas, CONTAS_MAXIMAS);
+        eprintln!("CONTAS: {itens} itens, {bytes} bytes, saídas {saidas} bytes; calcular {tempo:?}");
+        conferir_pior_caso(contas, itens, bytes, saidas);
+    }
+
     // -----------------------------------------------------------------------
     // 010 (T008, revisão 24, A2): as variantes de assinatura de um mesmo corpo.
     // -----------------------------------------------------------------------
@@ -3237,6 +3352,132 @@ mod testes {
         // Uma passada sem nada novo não muda nada.
         let e2 = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &l.eventos, &[], &[]);
         assert_eq!(e2.contas, puro.contas);
+    }
+
+    /// 010 (T022, P2; pareceres 54 B-2 e 56 B-4, emenda do 87 M-1): a carga do fecho forçado. A Bia tem `candidatos`
+    /// aceitares **guardados** em corrente; cada um cita uma passagem do Caio que chega nesta entrada e nunca se resolve
+    /// (o anterior dela não existe). O resto da entrada, até `itens`, são outras passagens do Caio à espera. Cada aceitar
+    /// fica segurado, e o fecho solta um por volta: são `candidatos` voltas, cada uma O(espera). Devolve o tempo do
+    /// cálculo e confere que tudo vale, na ordem dada e na inversa, com o mesmo estado.
+    fn carga_do_fecho(candidatos: usize, itens: usize) -> std::time::Duration {
+        let Cenario { l, ana: _, bia, caio } = cenario();
+        let presa = |k: usize| {
+            let mut anterior = [0xA5u8; 32];
+            anterior[..8].copy_from_slice(&(k as u64).to_le_bytes());
+            evento(&caio, (7, anterior), CorpoEvento::PassarVagas(PassarVagas { para: bia.conta, vagas: 1 }))
+        };
+        let mut aceitares = Vec::with_capacity(candidatos);
+        let mut novos = Vec::with_capacity(itens);
+        let mut ponta = l.ponta(&bia);
+        for k in 0..candidatos {
+            let p = presa(k);
+            let a = aceitar_em(&bia, ponta, vec![p.resumo()]);
+            ponta = (a.posicao, a.resumo());
+            novos.push(p);
+            aceitares.push(a);
+        }
+        for k in candidatos..itens.saturating_sub(candidatos) {
+            novos.push(presa(k));
+        }
+        let mut guardados = l.eventos.clone();
+        guardados.extend(aceitares.iter().cloned());
+        let t = std::time::Instant::now();
+        let e = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &guardados, &[], &novos);
+        let gasto = t.elapsed();
+        let bia_conta = e.conta(&bia.conta).expect("a Bia");
+        assert!(
+            aceitares.iter().all(|a| bia_conta.nos.contains_key(&a.resumo())),
+            "todos os aceitares guardados valem"
+        );
+        assert_eq!(e.esperando, novos.len(), "as passagens presas continuam à espera");
+        let mut ao_contrario = guardados.clone();
+        ao_contrario.reverse();
+        let mut novos_ao_contrario = novos.clone();
+        novos_ao_contrario.reverse();
+        let e2 = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &ao_contrario, &[], &novos_ao_contrario);
+        assert_eq!(e2.contas, e.contas, "o mesmo estado na ordem inversa");
+        eprintln!(
+            "FECHO FORÇADO: {candidatos} candidatos, {} itens na entrada ({} guardados): {gasto:?}",
+            guardados.len() + novos.len(),
+            guardados.len()
+        );
+        gasto
+    }
+
+    /// A variante reduzida da carga (B-3 da emenda do 87): a mesma estrutura, pequena, na lib.
+    #[test]
+    fn t022_o_fecho_forcado_pequeno() {
+        carga_do_fecho(60, 300);
+    }
+
+    /// A carga medida (`--ignored`, sozinha, sem outra coisa rodando): a forma alcançável (80 contas × 20 mudanças =
+    /// 1.600 candidatos, numa corrente só, o resto da entrada até 20 mil itens à espera) decide; a sintética (10 mil
+    /// candidatos, "teto inatingível pelo ingresso") é só registro. Medida de 06/12 (`t022_p2`, com 1.520): 1,17 s em
+    /// release e 8,1 s em debug; o teto folgado é 10× a de debug.
+    #[test]
+    #[ignore]
+    fn t022_o_fecho_forcado_com_vinte_mil_itens() {
+        let itens = super::super::ingresso::ITENS_MAXIMOS;
+        let alcancavel = carga_do_fecho(CONTAS_MAXIMAS * MUDANCAS_COMUNS, itens);
+        assert!(alcancavel < std::time::Duration::from_secs(80), "a forma alcançável levou {alcancavel:?}");
+        let mut medidas = vec![];
+        for n in [1_000, 2_500, 5_000, 10_000] {
+            medidas.push((n, carga_do_fecho(n, itens)));
+        }
+        eprintln!("ALCANÇÁVEL: {alcancavel:?}; SINTÉTICA: {medidas:?}");
+    }
+
+    /// 010 (T022, P8; o mutante vivo "fecha o maior" do P2): entre os candidatos prontos, o fecho começa pelo de menor
+    /// resumo, e isso decide a disputa do teto da loja. A loja tem 79 contas (a do `t007_oitenta_contas_na_loja` sem
+    /// um dos segundos sucessores). `criadores[17]` e `criadores[18]` têm cada um um aceitar guardado, segurado por uma
+    /// passagem guardada que nunca se resolve; cada um cria, sobre o próprio aceitar, um sucessor **novo**. Só cabe
+    /// uma conta: vale a do aceitar de menor resumo, e a outra é recusada pelo teto, nas duas ordens dos resumos.
+    #[test]
+    fn t022_o_fecho_pelo_menor_resumo_decide_o_teto() {
+        let (mut base, ana) = criar_loja();
+        let cad = cadeados_de(&ana.pacote, "senha", None);
+        let mut criadores = vec![];
+        for i in 0..19 {
+            criadores.push(base.criar_conta(&ana, &format!("0193a1b2-c3d4-7e5f-8a9b-1000000000{i:02}"), &cad));
+        }
+        let mut n = 1 + 19;
+        for (k, g) in criadores.iter().enumerate() {
+            for (j, sucessor) in [false, false, true].into_iter().chain((k < 2).then_some(true)).enumerate() {
+                base.criar_conta_com(g, &format!("0193a1b2-c3d4-7e5f-8a9b-2{:05}{j:06}", n), &cad, 0, sucessor);
+                n += 1;
+            }
+        }
+        assert_eq!(base.estado().contas.len(), CONTAS_MAXIMAS - 1);
+        let (g1, g2) = (&criadores[17], &criadores[18]);
+        let nunca = |para: &Gerente, b: u8| {
+            evento(&ana, (60, [b; 32]), CorpoEvento::PassarVagas(PassarVagas { para: para.conta, vagas: 1 }))
+        };
+        let (n1, n2) = (nunca(g1, 0x61), nunca(g2, 0x62));
+        base.eventos.extend([n1.clone(), n2.clone()]);
+        let a2 = evento_em(g2, base.ponta(g2), aceitar_corpo(vec![n2.resumo()]), DATA);
+        for a1_primeiro in [true, false] {
+            let a1 = (0..200)
+                .map(|i| {
+                    let quando = format!("2026-12-06T11:{:02}:{:02}Z", i / 60, i % 60);
+                    evento_em(g1, base.ponta(g1), aceitar_corpo(vec![n1.resumo()]), &quando)
+                })
+                .find(|a| (a.resumo() < a2.resumo()) == a1_primeiro)
+                .unwrap();
+            let mut l = base.clone();
+            l.eventos.extend([a1.clone(), a2.clone()]);
+            assert_eq!(l.estado().contas.len(), CONTAS_MAXIMAS - 1, "os aceitares fecham e não criam conta");
+            let x1 = l.criar_conta_com(g1, "0193a1b2-c3d4-7e5f-8a9b-300000000001", &cad, 0, true);
+            let x2 = l.criar_conta_com(g2, "0193a1b2-c3d4-7e5f-8a9b-300000000002", &cad, 0, true);
+            let novas = l.criacoes.split_off(l.criacoes.len() - 2);
+            l.eventos.truncate(l.eventos.len() - 2);
+            assert_eq!(novas[0].criador_anterior, a1.resumo(), "o sucessor de g1 vem logo depois do aceitar");
+            assert_eq!(novas[1].criador_anterior, a2.resumo(), "o sucessor de g2 vem logo depois do aceitar");
+            let e = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &l.eventos, &novas, &[]);
+            assert_eq!(e.contas.len(), CONTAS_MAXIMAS, "só uma cabe ({a1_primeiro})");
+            let (vale, fora) = if a1_primeiro { (&x1, &x2) } else { (&x2, &x1) };
+            assert!(e.conta(&vale.conta).is_some(), "vale a do aceitar de menor resumo ({a1_primeiro})");
+            assert_eq!(e.recusados_teto, vec![fora.conta], "a outra fica fora pelo teto ({a1_primeiro})");
+        }
     }
 
     /// Um evento de `g` com a data dada (para variar o resumo).

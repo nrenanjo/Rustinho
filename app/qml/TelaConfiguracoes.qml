@@ -915,7 +915,7 @@ FocusScope {
         // C2R2-1: o caixa retirado volta assim; C2R2-2: na raiz, a confirmação reforçada.
         // C2R3-3: quando é o gerente quem diz (o caixa não tem como saber), as duas consequências.
         const texto = p4.retirado
-            ? "Este caixa foi retirado da loja pela chave dele. Com uma identidade nova, ele pode ser aprovado de novo: "
+            ? "Este caixa foi retirado da loja por um gerente. Com uma identidade nova, ele pode ser aprovado de novo: "
               + "depois, peça ao gerente um convite com o código novo. A identidade antiga fica guardada nesta pasta."
             : retiradoPorEngano === true
               ? "Use só se este caixa foi retirado da loja (os outros caixas recusam a conexão dele). Com uma identidade nova, "
@@ -992,7 +992,7 @@ FocusScope {
     }
 
     function retirarCaixa(c) {
-        // T006b (D15, P4): a retirada é pela chave do computador (a assinada pela loja); a senha da rede e o
+        // T006b (D15, P4): a retirada é da identidade do computador (a assinada pela loja); a senha da rede e o
         // "quem cai junto" da cadeia saíram.
         motivoReferencia.perguntar(
             "Retirar " + c.nome + " da loja?",
@@ -2096,7 +2096,7 @@ FocusScope {
                     Nota {
                         text: !faixaSeguranca.p4 ? ""
                               : faixaSeguranca.p4.retirado
-                                ? "Este caixa foi retirado da loja pela chave dele: ele não troca dados com os outros caixas. "
+                                ? "Este caixa foi retirado da loja por um gerente: ele não troca dados com os outros caixas. "
                                   + "Para voltar, gere aqui uma identidade nova (com a senha do gerente) e peça ao gerente um "
                                   + "convite com o código novo."
                               : faixaSeguranca.p4.aprovado
@@ -2421,9 +2421,11 @@ FocusScope {
                                               + (linhaCaixa.modelData.compativelEmTexto ? " Última confirmação: " + linhaCaixa.modelData.compativelEmTexto + "." : "")
                                               + (linhaCaixa.modelData.naoEnviadas > 0 ? " A troca de dados com ele parou: " + linhaCaixa.modelData.naoEnviadas
                                                  + " alteração(ões) esperam a atualização dele." : "")
-                                              + (linhaCaixa.modelData.situacao === "retirado" ? " Motivo: " + linhaCaixa.modelData.retiradoMotivo
+                                              // T022 (P7, emenda do 87): na Beta a retirada assinada não traz o motivo do
+                                              // bloqueio antigo; sem ele, nada de " Motivo: ." vazio.
+                                              + (linhaCaixa.modelData.situacao === "retirado" && linhaCaixa.modelData.retiradoMotivo ? " Motivo: " + linhaCaixa.modelData.retiradoMotivo
                                                  + (linhaCaixa.modelData.retiradoPor ? " (" + linhaCaixa.modelData.retiradoPor + ")" : "") + "." : "")
-                                              + (linhaCaixa.modelData.retiradoPelaChave ? " Retirado pela chave: para voltar, só com uma aprovação nova do gerente." : "")
+                                              + (linhaCaixa.modelData.retiradoPelaChave ? " Foi retirado por um gerente. Para voltar, só com uma aprovação nova de um gerente." : "")
                                               // C2R3-4: aprovado de novo (chave nova), ainda com o bloqueio antigo.
                                               + (linhaCaixa.modelData.raiz ? " É o primeiro caixa da loja: ele aprova os outros e não pode ser retirado." : "")
                                         textFormat: Text.PlainText

@@ -17,7 +17,7 @@ Loja na tela (o gerente aprova; o caixa novo é o núcleo):
   P3  Configurações › Caixas da loja › Segurança dos caixas: o convite pede a
       senha do gerente, gera texto e QR com validade, e o caixa novo entra;
   P4  Retirar o caixa novo pede a senha do gerente, registra o motivo e deixa o
-      caixa retirado pela chave, sem readmissão;
+      caixa retirado (o texto diz "por um gerente", sem motivo vazio; T022), sem readmissão;
   P5  a configuração não oferece senha da rede, convivência, liberação de lugar
       ou readmissão;
   P6  M-28: a senha nova do gerente com 3 caracteres é recusada, com a
@@ -333,16 +333,22 @@ def loja_na_tela(fotos, logs, conferir):
             conferir("P4", "a retirada pede a senha do gerente", False,
                      f"pergunta do motivo {motivo_aberto}; pedido exibido {pediu_senha_retirada}; senha enviada {senha_retirada_enviada}")
             return
-        t = esperar(rr, lambda x: tem_texto(x, "Retirado pela chave"), 30)
+        # T022 (P7): o texto não diz mais "pela chave"; o caixa foi retirado "por um gerente", e o motivo vazio
+        # (" Motivo: .") não aparece mais na Beta.
+        t = esperar(rr, lambda x: tem_texto(x, "Foi retirado por um gerente"), 30)
         rr.foto("-2-retirado")
-        retirado = tem_texto(t, "Retirado pela chave")
+        retirado = tem_texto(t, "Foi retirado por um gerente") and tem_texto(t, "aprovação nova")
+        motivo_vazio = tem_texto(t, "Motivo: .")
+        conferir("P4b", "o caixa retirado não mostra motivo vazio nem \"pela chave\"",
+                 not motivo_vazio and not tem_texto(t, "pela chave"),
+                 f"motivo vazio {motivo_vazio}; pela chave {tem_texto(t, 'pela chave')}")
         sem_readmitir = not any(base.simples(tx) == "readmitir" for tx in textos_limpos(t))
         assinada = banco(loja, "SELECT COUNT(*) FROM caixa_retirada")
         chaves_retiradas = banco(loja, "SELECT COUNT(*) FROM caixa_retirada_chave")
         conferir("P4", "a retirada pede a senha e não permite readmissão",
                  pediu_senha_retirada and senha_retirada_enviada and retirado and sem_readmitir
                  and assinada == 1 and chaves_retiradas == 1,
-                 f"pedido {pediu_senha_retirada}; senha enviada {senha_retirada_enviada}; retirada pela chave {retirado}; sem Readmitir {sem_readmitir}; "
+                 f"pedido {pediu_senha_retirada}; senha enviada {senha_retirada_enviada}; retirado por um gerente {retirado}; sem Readmitir {sem_readmitir}; "
                  f"retiradas assinadas {assinada}; chaves retiradas {chaves_retiradas}")
         antigos = ("Senha da rede da loja", "Liberar o lugar", "Readmitir",
                    "Liberar os caixas antigos", "Recusar os caixas antigos agora", "Por quantos dias")
@@ -451,7 +457,8 @@ def main():
         reprovado |= not certo
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    sys.exit(1 if reprovado or len(resultados) != 7 else 0)
+    # T022: o P4b (motivo vazio e "pela chave") é a 8ª conferência.
+    sys.exit(1 if reprovado or len(resultados) != 8 else 0)
 
 
 if __name__ == "__main__":

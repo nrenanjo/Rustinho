@@ -1604,6 +1604,45 @@ mod testes {
         assert!(!um_a_menos.loja_sem_lugar_para(Some(&nova.chave()), &nova.conta()));
     }
 
+    /// 010 (T022, P1; doc 23 §5 linha A, V9-M1): a loja cheia ainda aceita a retirada. Com as 2.048 aprovações da vida
+    /// dela guardadas, a aprovação nova é recusada pelo teto, mas a retirada nova (de uma chave guardada, por um gerente
+    /// que aprovou e por um que nunca aprovou nada) vale: a chave deixa de estar autorizada, nas duas ordens.
+    #[test]
+    fn t022_a_loja_cheia_aceita_a_retirada() {
+        let l = loja();
+        let (mut criacoes, mut eventos, mut gerentes) = (vec![], vec![], vec![]);
+        let contas = contas_com(&l, 63, &mut criacoes, &mut eventos, &mut gerentes);
+        let mut lista: Vec<&(Pacote, Resumo)> = vec![&l.ana, &l.bia];
+        lista.extend(gerentes.iter());
+        let mut guardadas = vec![];
+        for g in &lista[..64] {
+            for _ in 0..32 {
+                guardadas.push(aprovar_por(&l, g, chave_sorteada()));
+            }
+        }
+        assert_eq!(guardadas.len(), APROVACOES_MAXIMAS);
+        let cheia = RegistroPlano::calcular(&l.raiz, &contas, &guardadas, &[]);
+        assert!(cheia.loja_sem_lugar_para(None, &l.ana.1), "a loja está cheia");
+        let (k0, k1) = (guardadas[0].chave(), guardadas[100].chave());
+        assert!(cheia.autorizada(&k0) && cheia.autorizada(&k1));
+        let nova = aprovar_por(&l, lista[64], chave_sorteada());
+        let pela_ana = l.retirar(&l.ana, &[k0]);
+        let pelo_65 = l.retirar(lista[64], &[k1]);
+        let retiradas = vec![pela_ana.clone(), pelo_65.clone()];
+        let r =
+            RegistroPlano::calcular_com_novas(&l.raiz, &contas, &guardadas, std::slice::from_ref(&nova), &retiradas);
+        assert_eq!(r.recusados_teto, vec![nova.resumo()], "a aprovação nova não cabe");
+        assert!(!r.autorizada(&k0), "a retirada da Ana vale com a loja cheia");
+        assert!(!r.autorizada(&k1), "a do gerente que nunca aprovou também");
+        assert!(r.retiradas.contains_key(&pela_ana.resumo()) && r.retiradas.contains_key(&pelo_65.resumo()));
+        assert_eq!(r.aprovacoes.len(), APROVACOES_MAXIMAS, "a retirada não devolve lugar");
+        let mut ao_contrario = retiradas.clone();
+        ao_contrario.reverse();
+        let r2 =
+            RegistroPlano::calcular_com_novas(&l.raiz, &contas, &guardadas, std::slice::from_ref(&nova), &ao_contrario);
+        assert_eq!(r2, r);
+    }
+
     /// 010 (T010, P1; doc 23 §4.2, "Testes do tamanho e da viagem"): a loja cheia nos tetos da Beta, medida. 80 contas
     /// (as que a Bia e os gerentes novos criam, até 19 cada), 2.048 aprovações (32 por conta, em 64 contas) e 64
     /// retiradas de 32 chaves (o maior tamanho de retirada). Mede o tamanho do registro em JSON e o tempo de conferir

@@ -228,3 +228,60 @@ fn t021_o_erro_interno_chega_a_tela_como_frase_simples() {
     }
     let _ = std::fs::remove_dir_all(&pasta);
 }
+
+/// 010 (T022, P7; parecer 81 B-6 e emenda do 87, M-3): o QML não diz "pela chave". A pessoa no caixa não sabe o que é a
+/// chave de um computador: a retirada é "por um gerente". Lista própria, só desses termos (a lista `PROIBIDOS` inteira
+/// não serve ao QML, ver o topo). Compara em minúsculas e ignora as linhas de comentário (`//`).
+const PROIBIDOS_NO_QML: &[&str] = &["pela chave", "chave dele"];
+
+fn achados_no_qml(pasta: &Path) -> Vec<String> {
+    let mut achados = vec![];
+    let mut arquivos: Vec<PathBuf> = std::fs::read_dir(pasta)
+        .expect("a pasta do QML abre")
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "qml"))
+        .collect();
+    arquivos.sort();
+    for arquivo in arquivos {
+        let texto = std::fs::read_to_string(&arquivo).expect("o QML lê");
+        for (n, linha) in texto.lines().enumerate() {
+            if linha.trim_start().starts_with("//") {
+                continue;
+            }
+            let minusculas = linha.to_lowercase();
+            for termo in PROIBIDOS_NO_QML {
+                if minusculas.contains(termo) {
+                    achados.push(format!("{}:{}: {termo}", arquivo.display(), n + 1));
+                }
+            }
+        }
+    }
+    achados
+}
+
+#[test]
+fn t022_o_qml_nao_fala_pela_chave() {
+    let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut achados = vec![];
+    // As pastas de QML do programa (as de teste e a do instalador ficam de fora).
+    for pasta in
+        ["app/qml", "app/base", "app/qml_android", "android/rust/qml", "android/rust/base", "android/rust/qml_android"]
+    {
+        let p = raiz.join(pasta);
+        assert!(p.is_dir(), "a pasta {} existe", p.display());
+        achados.extend(achados_no_qml(&p));
+    }
+    assert!(achados.is_empty(), "o QML ainda diz:\n{}", achados.join("\n"));
+}
+
+#[test]
+fn t022_a_varredura_do_qml_acha_o_termo() {
+    // O próprio leitor: acha em maiúsculas e não acha em comentário.
+    let pasta = std::env::temp_dir().join(format!("rustinho-t022-qml-{}", std::process::id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    std::fs::write(pasta.join("A.qml"), "Text { text: \"Retirado PELA CHAVE\" }\n// pela chave dele\n").unwrap();
+    let achados = achados_no_qml(&pasta);
+    std::fs::remove_dir_all(&pasta).unwrap();
+    assert_eq!(achados.len(), 1, "{achados:?}");
+    assert!(achados[0].ends_with(":1: pela chave"), "{achados:?}");
+}

@@ -535,6 +535,101 @@ fn beta_resumo_das_tabelas_pelo_p4() {
     .unwrap();
 }
 
+/// 010 (T022, P4): os resumos só se comparam com o mesmo registro; o par de versão anterior (sem o campo) não compara.
+#[test]
+fn t022_resumos_comparaveis_pelo_registro() {
+    let base = json!({ "versao": 1, "classes": 2, "seqMaxima": 5, "cursorDoOutro": 5, "pendencias": 0 });
+    let com = |r: Option<&str>| {
+        let mut v = base.clone();
+        if let Some(r) = r {
+            v["registro"] = json!(r);
+        }
+        v
+    };
+    assert!(aplicacao::resumos_comparaveis(&com(Some("aa")), &com(Some("aa"))), "iguais comparam");
+    assert!(!aplicacao::resumos_comparaveis(&com(Some("aa")), &com(Some("bb"))), "diferentes não comparam");
+    assert!(!aplicacao::resumos_comparaveis(&com(Some("aa")), &com(None)), "o par sem o campo não compara");
+    assert!(!aplicacao::resumos_comparaveis(&com(None), &com(Some("aa"))), "nem ao contrário");
+}
+
+/// 010 (T022, P4; B-4 do parecer 77, emenda do 87 A-1/M-4): o registro de contas muda num caixa e a `usuario` muda junto
+/// pelo passo único (sem log: a seq não anda). Na troca seguinte, quem puxa tira o resumo **antes** de a viagem trazer o
+/// registro novo e compara **depois**: sem o registro no resumo, a `usuario` diferente vira um conflito "resumo" falso.
+/// Pelo caminho real: o operador Carlos (que viajou pela troca) vira gerente na loja pelo núcleo, só nela.
+#[test]
+fn t022_o_resumo_nao_acusa_quando_o_registro_muda_na_troca() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    thread::spawn(|| {
+        let (ca, a, ua, cb, b) = loja_e_caixa_2("bt-t022-resumo");
+        let carlos = {
+            let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+            entrar(&mut sa, &ua);
+            let d = json!({ "nome": "Carlos", "senha": "caixa-1111", "senha2": "caixa-1111", "ativo": true });
+            ok(&mut sa, "usuario_salvar", d)["id"].as_str().unwrap().to_string()
+        };
+        for x in [&a, &b] {
+            config::gravar(&x.conn, "sync_resumo_teste", "sempre").unwrap();
+        }
+        let (mut ma, pt_a) = motor(&ca);
+        let (mut mb, pt_b) = motor(&cb);
+        let (end_a, end_b) = (format!("127.0.0.1:{pt_a}"), format!("127.0.0.1:{pt_b}"));
+        for _ in 0..2 {
+            puxar(&cb, &end_a, pt_b).unwrap();
+            puxar(&ca, &end_b, pt_a).unwrap();
+        }
+        let resumos = |x: &Banco| -> (i64, String) {
+            x.conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(group_concat(tabela), '') FROM sync_conflito WHERE tipo = 'resumo'",
+                    [],
+                    |l| Ok((l.get(0)?, l.get(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(
+            (resumos(&a).0, resumos(&b).0),
+            (0, 0),
+            "em dia e iguais: nada ({:?}; {:?})",
+            resumos(&a),
+            resumos(&b)
+        );
+        let carlos_na_b: i64 =
+            b.conn.query_row("SELECT COUNT(*) FROM usuario WHERE id = ?1", [&carlos], |l| l.get(0)).unwrap();
+        assert_eq!(carlos_na_b, 1, "o Carlos viajou");
+        // Na loja, só nela: o Carlos vira gerente pelo núcleo (a criação e o passo único, que não grava no log).
+        let seq_antes = caixas::seq_maxima(&a.conn).unwrap();
+        let ac = acao::abrir(&a.conn, "1234", Quem::SoDoUsuario(&ua)).unwrap();
+        acao::criar_conta(&a.conn, &ac, &carlos, "carlos-gerente-1").unwrap();
+        let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+        guardado::refazer_usuarios(&a.conn, &guardado::contas(&a.conn, &lr).unwrap()).unwrap();
+        let gerente_na_a: bool =
+            a.conn.query_row("SELECT gerente FROM usuario WHERE id = ?1", [&carlos], |l| l.get(0)).unwrap();
+        assert!(gerente_na_a, "o passo único mudou a usuario na loja");
+        assert_eq!(
+            caixas::seq_maxima(&a.conn).unwrap(),
+            seq_antes,
+            "a seq não andou: os resumos continuam comparáveis"
+        );
+        // O caixa 2 puxa: a viagem traz o registro novo no meio da troca, e o passo único muda a usuario dele também.
+        puxar(&cb, &end_a, pt_b).unwrap();
+        puxar(&ca, &end_b, pt_a).unwrap();
+        let gerente_na_b: bool =
+            b.conn.query_row("SELECT gerente FROM usuario WHERE id = ?1", [&carlos], |l| l.get(0)).unwrap();
+        assert!(ma.encerrar(PRAZO));
+        assert!(mb.encerrar(PRAZO));
+        assert!(gerente_na_b, "o registro chegou ao caixa 2 pela viagem");
+        assert_eq!(
+            (resumos(&a).0, resumos(&b).0),
+            (0, 0),
+            "o registro que muda na troca não vira conflito falso ({:?}; {:?})",
+            resumos(&a),
+            resumos(&b)
+        );
+    })
+    .join()
+    .unwrap();
+}
+
 // ---------------------------------------------------------------------------
 // A segurança da entrada (de `testes_seguranca_caixas.rs`).
 // ---------------------------------------------------------------------------
