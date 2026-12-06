@@ -32,6 +32,8 @@ mod testes_juncao;
 #[cfg(test)]
 mod testes_loja;
 #[cfg(test)]
+mod testes_loja_antiga;
+#[cfg(test)]
 mod testes_modo_seguro;
 #[cfg(test)]
 mod testes_nav;
@@ -72,7 +74,7 @@ pub use integracoes::{
 pub use operacao::{
     caixa, cheques, comissoes, devolucoes, dre, encomendas, financeiro, oficina, pagar, painel, receber, vendas,
 };
-pub use servico::{api, avisos, consulta, despacho, menu, requisitos, senhas, supervisao};
+pub use servico::{api, avisos, consulta, despacho, loja_antiga, menu, requisitos, senhas, supervisao};
 pub use troca::{caminhos, loja, rede_local, sync};
 
 // Da base (crate `rustinho-base`, etapa 1 da modularização), nos mesmos

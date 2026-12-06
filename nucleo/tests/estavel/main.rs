@@ -25,11 +25,18 @@ mod t8_sincronizacao;
 fn montar_loja_de_teste() {
     let Some(pasta) = std::env::var_os("RUSTINHO_LOJA_TESTE").map(std::path::PathBuf::from) else { return };
     let mut l = comum::Loja::abrir_em(&pasta, false);
-    l.ok(
+    let inicio = l.ok(
         "configurar_inicio",
         serde_json::json!({ "loja": "Loja Teste Auto Peças", "caixa": "Caixa 1", "nome": "Ana",
                             "senha": comum::SENHA_ANA, "senha2": comum::SENHA_ANA }),
     );
+    // 010 (T009b P2; app/testes/telas_inicio_restaurar.py): o código de recuperação da Ana, num arquivo FORA da pasta
+    // da loja, para o roteiro restaurar a cópia pelo código.
+    let codigo = std::env::var_os("RUSTINHO_LOJA_CODIGO").map(|arquivo| {
+        let codigo = inicio["codigoDeRecuperacao"].as_str().expect("o código de recuperação").to_string();
+        std::fs::write(arquivo, &codigo).unwrap();
+        codigo
+    });
     let povo = comum::povoar(&mut l);
     // RVI-02 (app/testes/telas_rvi02.py): a mesma loja com a troca de dados ligada.
     if std::env::var_os("RUSTINHO_LOJA_TROCA").is_some() {
@@ -84,7 +91,11 @@ fn montar_loja_de_teste() {
             )
             .unwrap();
     }
-    l.para_o_programa();
+    // T009b P2: com o código pedido, o cadeado dele também vai para os parâmetros do programa (senão a tela o recusa).
+    match codigo {
+        Some(c) => l.para_o_programa_com_codigo(&c),
+        None => l.para_o_programa(),
+    }
 }
 
 /// Consultas da validação da busca na tela (app/testes/validacao_visual_0918.py)

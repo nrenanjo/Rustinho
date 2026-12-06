@@ -59,13 +59,18 @@ FocusScope {
         // No registro (no Android, no logcat): o teste do emulador sabe se o
         // cadastro foi pedido e por que foi recusado. Nunca as senhas.
         console.info("Rustinho: cadastro inicial pedido")
-        const r = Api.chamar("configurar_inicio", {
+        // T009b P3 (parecer 89, M4): criar a loja deriva as chaves (alguns segundos): numa tarefa à parte, com a espera
+        // "Conferindo…" na tela, em vez de a janela parar sem sinal de vida.
+        Api.chamarDemorado("configurar_inicio", {
             loja: loja.texto,
             caixa: caixa.texto,
             nome: nome.texto,
             senha: senha.texto,
             senha2: senha2.texto
-        })
+        }, "Conferindo…", tela.depoisDeComecar)
+    }
+
+    function depoisDeComecar(r) {
         if (r.ok) {
             janela.entrou()
             return
@@ -241,7 +246,8 @@ FocusScope {
             Nota {
                 text: tela.copias.length === 0 ? ""
                       : "A loja volta como estava na cópia de " + tela.copias[tela.escolhida].quando
-                        + ". Digite a senha de um gerente da loja (a que ele usava quando a cópia foi feita)."
+                        + ". Digite a senha de um gerente da loja (a que ele usava quando a cópia foi feita)"
+                        + " ou o código de recuperação de um gerente."
                 font.pixelSize: 15
                 Layout.fillWidth: true
             }
@@ -273,7 +279,7 @@ FocusScope {
             }
             Campo {
                 id: senhaCopia
-                rotulo: "Senha de um gerente"
+                rotulo: "Senha de um gerente ou código de recuperação"
                 senha: true
                 maximo: 256
                 Layout.fillWidth: true

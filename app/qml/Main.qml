@@ -1960,9 +1960,27 @@ ApplicationWindow {
             // Parecer 81, B-1 (U3): a loja de antes da Beta (o `banco::TEXTO_ANTES_DA_BETA`, que a ponte manda sozinho)
             // nunca abre nesta versão: tentar de novo não adianta, e o texto já diz o que fazer.
             Botao {
-                visible: janela.erroGeral.indexOf("versão anterior do Rustinho") < 0
+                visible: !janela.lojaDeAntesDaBeta
                 text: "Tentar de novo"
                 onClicked: if (janela.atualizarEstado()) janela.iniciar()
+            }
+            // 010 (T009b, M-30): a saída para a loja de antes da Beta. A ponte diz se é ela (não o texto da tela).
+            Text {
+                visible: janela.erroDaLojaNova !== ""
+                text: janela.erroDaLojaNova
+                textFormat: Text.PlainText
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Tema.tinta
+                font.bold: true
+                font.family: Tema.serifa
+                font.pixelSize: 16
+            }
+            Botao {
+                objectName: "comecarLojaNova"
+                visible: janela.lojaDeAntesDaBeta
+                text: "Começar uma loja nova neste computador"
+                onClicked: janela.perguntarLojaNova()
             }
             // A atualização da estrutura falhou e o banco de antes voltou: só
             // tenta de novo quando alguém pede (0.9.15).
@@ -2099,17 +2117,62 @@ ApplicationWindow {
         espera.visible = true
         Sistema.abrir_em_segundo_plano()
     }
+
+    // 010 (T009b, M-30): a loja deste computador é de antes da Beta (a ponte diz, pela recusa guardada).
+    property bool lojaDeAntesDaBeta: false
+    property string erroDaLojaNova: ""
+    property string avisoDepoisDeAbrir: ""
+    function perguntarLojaNova() {
+        dialogo.perguntar("Começar uma loja nova?",
+                          "A loja nova começa vazia: sem peças, clientes nem vendas. Os dados desta loja não são "
+                          + "apagados: ficam guardados neste computador, sem mudança, na pasta de dados do Rustinho "
+                          + "(em \"lojas-guardadas\"). Para voltar a usá-los na versão em que a loja foi criada, chame "
+                          + "o suporte.",
+                          "Começar a loja nova", janela.comecarLojaNova, "principal", false)
+    }
+    function comecarLojaNova() {
+        janela.erroDaLojaNova = ""
+        if (!Sistema.comecar_loja_nova()) {
+            // Outra operação rodando, ou a situação mudou: lê de novo.
+            janela.erroGeral = ""
+            janela.abrirBanco()
+            return
+        }
+        // Parecer 95, M-1: a tela de erro (z 2000) fica por cima da espera (z 1800); ela sai antes, e o `onGuardou`
+        // e o `onAberto` a repõem se for o caso.
+        janela.erroGeral = ""
+        espera.texto = "Guardando a loja antiga…"
+        espera.visible = true
+    }
+
     Connections {
         target: Sistema
+        function onGuardou(erro, pasta) {
+            espera.visible = false
+            if (erro !== "") {
+                janela.erroDaLojaNova = erro
+            } else {
+                janela.avisoDepoisDeAbrir = "Os dados da loja antiga ficaram guardados em \"" + pasta
+                        + "\", na pasta de dados do Rustinho."
+            }
+            janela.erroGeral = ""
+            janela.abrirBanco()
+        }
         function onAberto(erro) {
             espera.visible = false
+            janela.lojaDeAntesDaBeta = erro !== "" && Sistema.loja_de_antes_da_beta()
             if (erro !== "") {
                 janela.erroGeral = erro
                 marcarDiagnostico("Main.qml: estado COM ERRO")
                 return
             }
+            janela.erroDaLojaNova = ""
             if (janela.atualizarEstado())
                 janela.iniciar()
+            if (janela.avisoDepoisDeAbrir !== "") {
+                janela.avisar(janela.avisoDepoisDeAbrir, "info")
+                janela.avisoDepoisDeAbrir = ""
+            }
             marcarDiagnostico("Main.qml: estado " + (janela.erroGeral === "" ? "lido" : "COM ERRO"))
         }
     }

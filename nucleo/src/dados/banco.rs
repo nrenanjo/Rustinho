@@ -205,6 +205,27 @@ pub(crate) fn estruturas_antigas_no_teste() -> bool {
     }
 }
 
+/// A regra da recusa ao abrir (M-30): estrutura de antes da Beta e com usuário. Sem usuário, o banco migra.
+fn recusa_antes_da_beta(v: i64, tem_dados: bool) -> bool {
+    usize::try_from(v).is_ok_and(|k| (1..PRIMEIRA_ESTRUTURA_DA_BETA).contains(&k)) && tem_dados
+}
+
+/// 010 (T009b; emenda do parecer 89, B1): o banco em `caminho` é uma loja de antes da Beta, que a abertura recusaria
+/// com o `CAMPO_ANTES_DA_BETA`? Só lê (abre só para leitura); sem o arquivo, `false`. Um arquivo que não é banco dá
+/// erro.
+pub fn e_de_antes_da_beta(caminho: &Path) -> Resultado<bool> {
+    if std::fs::symlink_metadata(caminho).is_err() {
+        return Ok(false);
+    }
+    let conn =
+        Connection::open_with_flags(caminho, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |l| l.get(0))?;
+    // A mesma leitura da abertura (H12: erro ao ler a `usuario` conta como "com dados").
+    let tem_dados =
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM usuario)", [], |l| l.get::<_, bool>(0)).unwrap_or(true);
+    Ok(recusa_antes_da_beta(v, tem_dados))
+}
+
 /// `aceitar_antes_da_beta` só sob a guarda dos testes (`estruturas_antigas_neste_teste`); o caminho de produção sempre
 /// recusa.
 fn conferir_linhagem_com(caminho: &Path, aceitar_antes_da_beta: bool) -> Resultado<()> {
@@ -225,10 +246,7 @@ fn conferir_linhagem_com(caminho: &Path, aceitar_antes_da_beta: bool) -> Resulta
     if v == 0 && real.is_empty() {
         return Ok(()); // arquivo novo, ainda sem estrutura
     }
-    if !aceitar_antes_da_beta
-        && usize::try_from(v).is_ok_and(|k| (1..PRIMEIRA_ESTRUTURA_DA_BETA).contains(&k))
-        && tem_dados
-    {
+    if !aceitar_antes_da_beta && recusa_antes_da_beta(v, tem_dados) {
         crate::registro::anotar(&format!(
             "banco recusado ao abrir, sem nada gravado (antes da Beta): {} tem a estrutura {v}, anterior à {}",
             caminho.display(),

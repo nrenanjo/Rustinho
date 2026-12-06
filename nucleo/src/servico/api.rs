@@ -780,7 +780,7 @@ pub struct Servico {
 /// o Rustinho fechar de qualquer jeito (até travando).
 /// BUG-20261119-1J8B: breve tolerância (~90 ms) para fechamento/reabertura imediata
 /// ou janela transitória `fork→exec` de subprocessos sem atrasar a recusa real.
-fn travar(caminho: &Path) -> Resultado<std::fs::File> {
+pub(crate) fn travar(caminho: &Path) -> Resultado<std::fs::File> {
     let mut nome = caminho.as_os_str().to_owned();
     nome.push(".trava");
     let f = std::fs::OpenOptions::new()

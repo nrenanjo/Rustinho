@@ -707,6 +707,13 @@ fn senha_de_gerente_errada() -> Erro {
     )
 }
 
+/// 010 (T009b P2; parecer 89, M5): na cópia da Beta (tipo 4), o código de recuperação de um gerente também abre.
+pub const TEXTO_SENHA_DA_COPIA_ERRADA: &str =
+    "Essa senha não abre esta cópia. Use a senha de um gerente (a atual ou a de quando a cópia foi feita) ou o código \
+     de recuperação de um gerente.";
+pub const TEXTO_DIGITE_A_SENHA_DA_COPIA: &str =
+    "Digite a senha de um gerente ou o código de recuperação para abrir esta cópia.";
+
 /// Maior backup do formato antigo (que é lido inteiro na memória).
 #[cfg(target_os = "android")]
 const TAMANHO_FORMATO_ANTIGO: u64 = 128 * 1024 * 1024;
@@ -800,9 +807,10 @@ fn desembrulhar(arquivo: &Path, destino: &mut impl Write, como: &Como) -> Result
             Como::Chave(k) => *k,
             Como::Senha { contas, .. } => {
                 if senha.is_empty() {
-                    return Err(Erro::campo("senha", "Digite a senha de um gerente para abrir este backup."));
+                    return Err(Erro::campo("senha", TEXTO_DIGITE_A_SENHA_DA_COPIA));
                 }
-                let segredo = tipo4::abrir_segredo(&cab, senha, contas).ok_or_else(senha_de_gerente_errada)?;
+                let segredo = tipo4::abrir_segredo(&cab, senha, contas)
+                    .ok_or_else(|| Erro::campo("senha", TEXTO_SENHA_DA_COPIA_ERRADA))?;
                 tipo4::chave_do_arquivo(&segredo, &efemera, &efemera, &publica, &bytes)
             }
         };
@@ -3516,7 +3524,11 @@ pub(crate) mod testes {
             assert_eq!(crate::troca::protocolo4::guardado::raiz(&b.conn).unwrap().as_ref(), Some(&cab.raiz), "{nome}");
         }
         let (cx, mut x) = beta_vazio(&pasta, "errada");
-        assert!(restaurar(&mut x.conn, Some(&cx), &copia, false, "9999").is_err());
+        // T009b P2 (parecer 89, M5): a recusa cita o código de recuperação, que também abre.
+        let e = restaurar(&mut x.conn, Some(&cx), &copia, false, "9999").unwrap_err();
+        assert_eq!((e.nome_do_campo(), e.para_a_tela().as_str()), (Some("senha"), TEXTO_SENHA_DA_COPIA_ERRADA));
+        let e = restaurar(&mut x.conn, Some(&cx), &copia, false, "").unwrap_err();
+        assert_eq!((e.nome_do_campo(), e.para_a_tela().as_str()), (Some("senha"), TEXTO_DIGITE_A_SENHA_DA_COPIA));
         drop(a);
         let _ = std::fs::remove_dir_all(&pasta);
     }

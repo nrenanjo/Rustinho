@@ -102,6 +102,20 @@ pub mod qobject {
         #[qinvokable]
         fn tentar_atualizacao_de_novo(self: Pin<&mut Self>) -> bool;
 
+        /// 010 (T009b, M-30): a abertura recusou a loja deste computador por ser de antes da Beta.
+        #[qinvokable]
+        fn loja_de_antes_da_beta(self: &Self) -> bool;
+
+        /// 010 (T009b, M-30): guarda a loja de antes da Beta (sem mudança, em "lojas-guardadas") numa tarefa à parte,
+        /// para a próxima abertura começar uma loja nova. `false` = não começou (outra operação rodando, ou a loja
+        /// não é de antes da Beta). Avisa em `guardou`.
+        #[qinvokable]
+        fn comecar_loja_nova(self: Pin<&mut Self>) -> bool;
+
+        /// A loja antiga foi guardada ("" = deu certo; senão, o erro) e o nome da pasta onde ficou.
+        #[qsignal]
+        fn guardou(self: Pin<&mut Self>, erro: QString, pasta: QString);
+
         /// Preferência de movimento reduzido do sistema operacional (P6 / MG-8).
         #[qinvokable]
         fn movimento_reduzido_sistema(self: &Self) -> bool;
@@ -200,6 +214,34 @@ fn abrir_servico() -> Result<Servico, String> {
         }
         format!("Não consegui abrir o banco de dados em {}. {e}", caminho.display())
     })
+}
+
+/// 010 (T009b): a abertura guardou a recusa da loja de antes da Beta (o texto exato que o `abrir_servico` manda).
+fn e_recusa_de_antes_da_beta(g: &Option<Result<Servico, String>>) -> bool {
+    matches!(g, Some(Err(m)) if m == rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA)
+}
+
+/// 010 (T009b, parecer 95, B-7): a guarda falhou e a loja continua de antes da Beta (nada saiu do lugar): a recusa
+/// volta a ser a guardada, para a tela manter o botão e mostrar o erro embaixo (sem isso, a próxima abertura leria o
+/// banco de novo e, com outro Rustinho aberto, mostraria o erro genérico com o caminho inteiro).
+fn repor_a_recusa(g: &mut Option<Result<Servico, String>>, ainda_de_antes_da_beta: bool) {
+    if g.is_none() && ainda_de_antes_da_beta {
+        *g = Some(Err(rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string()));
+    }
+}
+
+/// 010 (T009b): o resultado de guardar a loja antiga para a tela: o erro ("" = deu certo) e o nome da pasta (só o
+/// nome, sem o caminho inteiro).
+fn resultado_da_loja_nova(
+    r: rustinho_nucleo::Resultado<(std::path::PathBuf, Vec<rustinho_nucleo::loja_antiga::ArquivoGuardado>)>,
+) -> (String, String) {
+    match r {
+        Ok((pasta, _)) => {
+            let nome = pasta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            (String::new(), format!("{}/{nome}", rustinho_nucleo::loja_antiga::PASTA_DAS_GUARDADAS))
+        }
+        Err(e) => (e.para_a_tela(), String::new()),
+    }
 }
 
 /// Antes de abrir o banco (na linha da janela): o núcleo compara a
@@ -421,6 +463,45 @@ impl qobject::Sistema {
         liberou
     }
 
+    pub fn loja_de_antes_da_beta(&self) -> bool {
+        e_recusa_de_antes_da_beta(&travar(&self.guardado()))
+    }
+
+    pub fn comecar_loja_nova(self: Pin<&mut Self>) -> bool {
+        if self.rust().aperto_em_curso.load(Ordering::SeqCst) {
+            return false;
+        }
+        // Só com a recusa de antes da Beta guardada (o banco não está aberto por este processo).
+        if !self.loja_de_antes_da_beta() {
+            return false;
+        }
+        let Some(liberacao) = comecar(&self.rust().ocupado) else {
+            return false;
+        };
+        let guardado = self.guardado();
+        let linha = self.qt_thread();
+        std::thread::spawn(move || {
+            let (erro, pasta) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // A recusa guardada sai antes (parecer 89, A1): a próxima abertura lê o banco de novo.
+                *travar(&guardado) = None;
+                let caminho = rustinho_nucleo::caminho_padrao();
+                let r = rustinho_nucleo::loja_antiga::guardar_loja_de_antes_da_beta(&caminho);
+                if r.is_err() {
+                    let ainda = rustinho_nucleo::banco::e_de_antes_da_beta(&caminho).unwrap_or(false);
+                    repor_a_recusa(&mut travar(&guardado), ainda);
+                }
+                resultado_da_loja_nova(r)
+            }))
+            .unwrap_or_else(|_| ("Erro interno inesperado ao guardar a loja antiga.".to_string(), String::new()));
+            let _ = linha.queue(move |mut obj| {
+                drop(liberacao);
+                obj.as_mut().guardou(QString::from(&erro), QString::from(&pasta));
+                obj.concluir_aperto_pronto();
+            });
+        });
+        true
+    }
+
     pub fn imprimir(self: Pin<&mut Self>, tipo: &QString, id: &QString) -> QString {
         if self.ocupado() {
             return QString::from(&rustinho_nucleo::api::resposta_de_erro(AGUARDE));
@@ -573,5 +654,42 @@ mod testes {
         });
         assert!(tarefa.join().is_err());
         assert!(!ocupado.load(Ordering::SeqCst), "a trava não pode ficar presa");
+    }
+
+    /// 010 (T009b): o botão da loja nova só existe com a recusa de antes da Beta (o texto exato), e não com outro
+    /// erro ao abrir, nem com o banco aberto ou ainda não lido.
+    #[test]
+    fn t009b_so_a_recusa_de_antes_da_beta_libera_a_loja_nova() {
+        let antes = Some(Err(rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string()));
+        assert!(e_recusa_de_antes_da_beta(&antes));
+        assert!(!e_recusa_de_antes_da_beta(&Some(Err("Não consegui abrir o banco de dados em /x. y".into()))));
+        assert!(!e_recusa_de_antes_da_beta(&None));
+        let aberto = Some(Ok(Servico::em_memoria().unwrap()));
+        assert!(!e_recusa_de_antes_da_beta(&aberto));
+    }
+
+    /// 010 (T009b): a tela recebe só o nome da pasta guardada (sem o caminho inteiro), ou o erro em texto simples.
+    #[test]
+    fn t009b_o_resultado_da_loja_nova_para_a_tela() {
+        let pasta = std::path::PathBuf::from("/home/ana/.local/share/rustinho/lojas-guardadas/2026-12-06-031500");
+        let (erro, nome) = resultado_da_loja_nova(Ok((pasta, Vec::new())));
+        assert_eq!((erro.as_str(), nome.as_str()), ("", "lojas-guardadas/2026-12-06-031500"));
+        let (erro, nome) = resultado_da_loja_nova(Err(rustinho_nucleo::Erro::validacao("Não deu.")));
+        assert_eq!((erro.as_str(), nome.as_str()), ("Não deu.", ""));
+    }
+
+    /// 010 (T009b, parecer 95, B-7): a guarda que falha com a loja ainda de antes da Beta repõe a recusa (o botão
+    /// fica); se a loja já não é de antes da Beta, a próxima abertura lê o banco de novo; o que já estava fica.
+    #[test]
+    fn t009b_b7_a_guarda_que_falha_mantem_a_recusa() {
+        let mut g = None;
+        repor_a_recusa(&mut g, true);
+        assert!(e_recusa_de_antes_da_beta(&g), "o botão some depois da falha");
+        let mut g = None;
+        repor_a_recusa(&mut g, false);
+        assert!(g.is_none());
+        let mut g = Some(Err("outro".to_string()));
+        repor_a_recusa(&mut g, true);
+        assert!(matches!(&g, Some(Err(m)) if m == "outro"));
     }
 }

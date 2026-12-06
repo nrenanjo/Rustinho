@@ -23,6 +23,43 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telas_navegacao_casos import Placar, montar_loja, cargo_teste, por_fora, ler, xdo, SENHA, TELA  # noqa: E402
 
 FAIXA = "Restaurar a loja a partir da cópia"
+ROTULO = "Senha de um gerente ou código de recuperação"
+
+
+def pelo_codigo(placar, fotos):
+    """T009b P2 (parecer 89, M5): a cópia da Beta abre pela tela com o código de recuperação da Ana (guardado pela
+    montagem da loja num arquivo fora da pasta), digitado como a pessoa digita (minúsculas, com hífens)."""
+    ok = placar.ok
+    pasta = tempfile.mkdtemp(prefix="rustinho-inicio-codigo-")
+    arquivo = os.path.join(tempfile.mkdtemp(prefix="rustinho-codigo-"), "codigo.txt")
+    try:
+        cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_CODIGO": arquivo}, "montar_loja_de_teste")
+        codigo = open(arquivo).read().strip()
+        cargo_teste({"RUSTINHO_LOJA_TESTE": pasta}, "fazer_backup_por_fora")
+        for sufixo in ("", "-wal", "-shm"):
+            caminho = os.path.join(pasta, "rustinho.db" + sufixo)
+            if os.path.exists(caminho):
+                os.remove(caminho)
+        r = placar.abrir(pasta, "TelaBoasVindas", {}, fotos, "pelo_codigo")
+        try:
+            if not ok("código: a primeira tela oferece restaurar", r.esperar(lambda: r.tem(FAIXA), 15), r.foto("-1")):
+                return
+            r.clicar(FAIXA)
+            if not ok("código: o rótulo cita o código de recuperação", r.esperar(lambda: r.tem(ROTULO), 8),
+                      r.foto("-2")):
+                return
+            time.sleep(0.6)
+            digitado = "-".join(codigo[i:i + 4] for i in range(0, len(codigo), 4)).lower()
+            xdo("type", "--delay", "40", digitado)
+            time.sleep(0.3)
+            xdo("key", "Return")
+            ok("código: restaurada, a tela de entrada aparece com a Ana",
+               r.esperar(lambda: r.tem("Quem está usando?") and r.tem("Ana"), 30), r.foto("-3"))
+        finally:
+            r.fechar()
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+        shutil.rmtree(os.path.dirname(arquivo), ignore_errors=True)
 
 
 def reinstalado(placar, fotos):
@@ -41,7 +78,9 @@ def reinstalado(placar, fotos):
             if not ok("a primeira tela oferece restaurar a loja", achou and r.tem(FAIXA), r.foto("-1")):
                 return
             r.clicar(FAIXA)
-            if not ok("a janelinha pede a senha de um gerente", r.esperar(lambda: r.tem("Senha de um gerente"), 8),
+            # T009b P2 (parecer 89, M5): o rótulo inteiro, que diz que o código de recuperação também abre.
+            if not ok("a janelinha pede a senha de um gerente ou o código de recuperação",
+                      r.esperar(lambda: r.tem(ROTULO), 8) and r.tem("ou o código de recuperação de um gerente"),
                       r.foto("-2")):
                 return
             ok("com uma cópia só, não oferece outras", not r.tem("Outras cópias:"), r.foto("-2b"))
@@ -135,7 +174,7 @@ def main():
     time.sleep(1)
     placar = Placar()
     try:
-        for f in (sem_copia, reinstalado, duas_copias):
+        for f in (sem_copia, reinstalado, duas_copias, pelo_codigo):
             try:
                 f(placar, fotos)
             except Exception as e:

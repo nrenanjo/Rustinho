@@ -84,6 +84,19 @@ impl Loja {
         rustinho_nucleo::sync::para_testes_beta::cadeado_para_o_programa(&c, &ana, SENHA_ANA).unwrap();
     }
 
+    /// 010 (T009b P2): o [`Loja::para_o_programa`] com o cadeado do código de recuperação da Ana também fechado pelos
+    /// parâmetros do programa (o roteiro que restaura a cópia pelo código, na tela). Chamar no fim da montagem.
+    pub fn para_o_programa_com_codigo(&mut self, codigo: &str) {
+        use rustinho_nucleo::troca::protocolo4::acao;
+        let ana: String =
+            self.conexao().query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
+        let c = self.conexao();
+        let ac = acao::abrir(&c, SENHA_ANA, acao::Quem::SoDoUsuario(&ana)).unwrap();
+        let tx = c.unchecked_transaction().unwrap();
+        acao::trocar_senha_e_codigo_para_o_programa(&tx, &ac, SENHA_ANA, codigo).unwrap();
+        tx.commit().unwrap();
+    }
+
     /// Abre de novo na mesma pasta.
     pub fn reabrir(&mut self) {
         self.s.take();

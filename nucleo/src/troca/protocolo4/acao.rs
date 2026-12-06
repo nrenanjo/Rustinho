@@ -796,7 +796,7 @@ fn criar(
 /// 010 (T017, B-5): anota, na chave local `minha_troca:<conta>`, o evento `cadeados` gravado (para o aviso "sua senha
 /// nova não valeu"), na mesma transação.
 pub fn trocar_senha(conn: &Connection, acao: &AcaoDeGerente, senha_nova: &str) -> Resultado<()> {
-    let evento = trocar_senha_com(conn, acao, senha_nova, loja::fechar)?;
+    let evento = trocar_senha_com(conn, acao, senha_nova, None, loja::fechar)?;
     crate::config::gravar(conn, &chave_minha_troca(&acao.conta), &super::hex(&evento))
 }
 
@@ -880,13 +880,27 @@ pub fn senha_nova_nao_valeu_de(conn: &Connection, usuario_id: &str) -> Resultado
 /// montam e o programa abre, nos roteiros de tela). Só nos testes.
 #[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn trocar_senha_para_o_programa(conn: &Connection, acao: &AcaoDeGerente, senha_nova: &str) -> Resultado<()> {
-    trocar_senha_com(conn, acao, senha_nova, loja::fechar_para_o_programa).map(|_| ())
+    trocar_senha_com(conn, acao, senha_nova, None, loja::fechar_para_o_programa).map(|_| ())
+}
+
+/// 010 (T009b P2): como o [`trocar_senha_para_o_programa`], e o cadeado do código de recuperação também fechado de novo
+/// (com o mesmo `codigo`) pelos parâmetros do programa: o roteiro que restaura a cópia pelo código, na tela. Só nos
+/// testes.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
+pub fn trocar_senha_e_codigo_para_o_programa(
+    conn: &Connection,
+    acao: &AcaoDeGerente,
+    senha: &str,
+    codigo: &str,
+) -> Resultado<()> {
+    trocar_senha_com(conn, acao, senha, Some(codigo), loja::fechar_para_o_programa).map(|_| ())
 }
 
 fn trocar_senha_com(
     conn: &Connection,
     acao: &AcaoDeGerente,
     senha_nova: &str,
+    codigo_de_novo: Option<&str>,
     fechar: fn(&Pacote, &str, Finalidade, &str, &super::Chave) -> Resultado<loja::Cadeado>,
 ) -> Resultado<Resumo> {
     // T015 (P6; B-12): o estado e a ponta relidos dentro da transação de quem chama.
@@ -897,7 +911,12 @@ fn trocar_senha_com(
         conta.cadeados.clone().ok_or_else(|| Erro::Interno("a conta que age não tem cadeados".into()))?;
     let senha = fechar(&acao.pacote, senha_nova, Finalidade::Senha, &acao.raiz.loja_id, &conta.chave)?;
     let mut itens = vec![(Finalidade::Senha, senha)];
-    if let Some(codigo) = atuais.de(Finalidade::Codigo) {
+    if let Some(texto) = codigo_de_novo {
+        itens.push((
+            Finalidade::Codigo,
+            fechar(&acao.pacote, texto, Finalidade::Codigo, &acao.raiz.loja_id, &conta.chave)?,
+        ));
+    } else if let Some(codigo) = atuais.de(Finalidade::Codigo) {
         itens.push((Finalidade::Codigo, codigo.clone()));
     }
     let cadeados = Cadeados::novo(itens).ok_or_else(|| Erro::Interno("o conjunto novo não confere".into()))?;
@@ -1089,6 +1108,33 @@ mod testes {
         let senha = depois.de(Finalidade::Senha).unwrap();
         assert!(loja::abrir_no_programa(senha, "1234", Finalidade::Senha, &raiz, &chave).is_ok(), "abre no programa");
         assert_eq!(depois.de(Finalidade::Codigo), antes.de(Finalidade::Codigo), "o código fica");
+    }
+
+    /// 010 (T009b P2): o apoio do roteiro que restaura pelo código. Depois dele, a senha e o código (o mesmo de antes,
+    /// também como a pessoa o digita) abrem pelos parâmetros do programa; sem ele, o código não abria.
+    #[test]
+    fn t009b_o_codigo_da_loja_dos_roteiros_abre_no_programa() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, codigo) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let raiz = guardado::raiz(&b.conn).unwrap().unwrap();
+        let cadeados = |b: &Banco| {
+            let estado = guardado::contas(&b.conn, &raiz).unwrap();
+            let c = estado.contas_do_usuario(&ana).next().unwrap();
+            (c.chave, c.cadeados.clone().unwrap().2)
+        };
+        let (chave, antes) = cadeados(&b);
+        let c = antes.de(Finalidade::Codigo).unwrap();
+        assert!(loja::abrir_no_programa(c, &codigo, Finalidade::Codigo, &raiz, &chave).is_err(), "a leve não abre");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let tx = b.conn.unchecked_transaction().unwrap();
+        trocar_senha_e_codigo_para_o_programa(&tx, &ac, "1234", &codigo).unwrap();
+        tx.commit().unwrap();
+        let (_, depois) = cadeados(&b);
+        let senha = depois.de(Finalidade::Senha).unwrap();
+        assert!(loja::abrir_no_programa(senha, "1234", Finalidade::Senha, &raiz, &chave).is_ok(), "a senha abre");
+        let c = depois.de(Finalidade::Codigo).unwrap();
+        let digitado = loja::formatar_codigo(&codigo).to_lowercase();
+        assert!(loja::abrir_no_programa(c, &digitado, Finalidade::Codigo, &raiz, &chave).is_ok(), "o código abre");
     }
 
     /// 010 (T019; §10.6, item 2): o lembrado vem primeiro. Com o lembrado no último da ordem do id, a senha dele abre
