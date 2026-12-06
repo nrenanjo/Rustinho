@@ -603,7 +603,8 @@ pub fn estado_e_resumo(conn: &Connection) -> Resultado<Option<(std::sync::Arc<Es
     }
     let raiz = match guardado::raiz(conn) {
         Ok(Some(r)) => r,
-        Ok(None) | Err(Erro::Interno(_)) => return Ok(None),
+        Ok(None) => return Ok(None),
+        Err(e) if guardado::e_registro_ilegivel(&e) => return Ok(None),
         Err(e) => return Err(e),
     };
     let estado = std::sync::Arc::new(guardado::contas(conn, &raiz)?);

@@ -4070,7 +4070,8 @@ fn acoes_livres(conn: &rusqlite::Connection) -> Resultado<Vec<String>> {
         // Parecer 58, B-2: só ela é silenciosa; o erro do banco sobe.
         let raiz = match guardado::raiz(conn) {
             Ok(Some(r)) => r,
-            Ok(None) | Err(Erro::Interno(_)) => return Ok(Vec::new()),
+            Ok(None) => return Ok(Vec::new()),
+            Err(e) if guardado::e_registro_ilegivel(&e) => return Ok(Vec::new()),
             Err(e) => return Err(e),
         };
         let estado = guardado::contas(conn, &raiz)?;
@@ -5161,6 +5162,28 @@ mod testes {
             )
             .unwrap();
         assert!(matches!(acoes_livres(&b.conn), Err(Erro::Banco(_))), "o erro do banco da raiz sobe");
+    }
+
+    /// Parecer 92 (M-1): com o T021, um `Erro::Interno` chega à tela como "erro do programa". A linha-raiz ilegível
+    /// (banco mexido por fora) não é erro do programa: a tela recebe o texto que manda restaurar uma cópia, com o campo
+    /// próprio; e os caminhos que já tratavam a raiz ilegível em silêncio continuam silenciosos.
+    #[test]
+    fn p92_a_linha_raiz_ilegivel_chega_a_tela_com_texto_proprio() {
+        use crate::troca::protocolo4::guardado;
+        let (mut s, _) = beta_com_codigo();
+        {
+            let c = &s.banco.conn;
+            crate::dados::excecao::com_excecao(c, || Ok(c.execute("UPDATE loja_raiz SET json = 'x'", [])?)).unwrap();
+            let e = guardado::raiz(c).unwrap_err();
+            assert!(guardado::e_registro_ilegivel(&e), "a raiz ilegível tem o campo próprio: {e:?}");
+            assert!(acoes_livres(c).unwrap().is_empty(), "o caminho silencioso continua silencioso");
+        }
+        let r =
+            beta_chamar(&mut s, "gerente_salvar", json!({ "acoes": { "backup": false }, "senha": "balcao-azul-2026" }));
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["campo"], guardado::CAMPO_REGISTRO_DA_LOJA_ILEGIVEL, "{r}");
+        assert_eq!(r["erro"], guardado::TEXTO_REGISTRO_DA_LOJA_ILEGIVEL, "{r}");
+        assert_ne!(r["erro"], crate::erro::TEXTO_ERRO_INTERNO, "não é erro do programa: {r}");
     }
 
     fn beta_contas(s: &Servico) -> crate::troca::protocolo4::contas::EstadoDasContas {

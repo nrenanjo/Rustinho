@@ -178,11 +178,11 @@ fn t2_o_que_nao_esta_na_lista_e_recusado_sem_rodar() {
         }
         let r = consultar(&mut s, "t2", c, json!({}));
         assert_eq!(r["ok"], false, "{c} passou pela consulta: {r}");
-        assert_eq!(
-            r["erro"],
-            format!("Erro interno: \"{c}\" não é uma consulta que roda fora da linha da janela"),
-            "{c}: {r}"
-        );
+        // Parecer 83 (B-N4b): a tela recebe a frase simples; o detalhe ("… não é uma consulta que roda fora da
+        // linha da janela") vai para o registro técnico.
+        assert_eq!(r["erro"], crate::erro::TEXTO_ERRO_INTERNO, "{c}: {r}");
+        let detalhe = format!("{c}: Erro interno: \"{c}\" não é uma consulta que roda fora da linha da janela");
+        assert!(crate::registro::ler_teste_contagem(&detalhe) >= 1, "{c}: o detalhe não foi para o registro");
         recusados += 1;
     }
     assert!(recusados > 100, "{recusados}");

@@ -6,7 +6,7 @@
 //!
 //! **Limites (parecer 81, B-6):** só as constantes `TEXTO_*` do `nucleo/src`. Ficam de fora, e chegam à tela: os
 //! textos escritos direto no `Erro::validacao`/`Erro::campo`, os do QML e os de `base/src/erro.rs` (o
-//! `TEXTO_ERRO_DO_BANCO` e o prefixo "Erro interno: …" do `Erro::Interno`, que espera o conserto em `base/src/erro.rs`).
+//! `TEXTO_ERRO_DO_BANCO`; o `TEXTO_ERRO_INTERNO`, que substituiu na tela o "Erro interno: …", tem o seu teste abaixo).
 //! Uma varredura do QML pelos mesmos termos ainda não serve de teste: os literais do QML misturam nomes de comandos
 //! ("resumo") e termos certos do fiscal ("protocolo", "chave de acesso").
 
@@ -185,4 +185,46 @@ fn t021_o_leitor_entende_static_str() {
         textos.iter().any(|(_, n, t)| n == "TEXTO_PROVA_DO_LEITOR_ESTATICO" && t == "Um texto estático para o leitor."),
         "a constante `&'static str` não foi lida"
     );
+}
+
+/// Parecer 83 (B-N4b), pelo caminho de verdade (a API): o `Erro::Interno` chega à tela como frase simples, sem o
+/// prefixo "Erro interno: …" nem o texto técnico; o detalhe vai só para o registro técnico (como o `Erro::Banco`,
+/// G02). A frase não usa termo da lista `PROIBIDOS`.
+#[test]
+fn t021_o_erro_interno_chega_a_tela_como_frase_simples() {
+    let pasta = std::env::temp_dir().join(format!(
+        "rustinho-textos-interno-{}-{}",
+        std::process::id(),
+        crate::tempo::novo_id()
+    ));
+    std::fs::create_dir_all(&pasta).unwrap();
+    let mut s = crate::Servico::abrir_para_teste(&pasta.join("rustinho.db"), false).unwrap();
+    let chamar = |s: &mut crate::Servico, comando: &str, dados: serde_json::Value| -> serde_json::Value {
+        let d = dados.to_string();
+        serde_json::from_str(&crate::apoio_chave::chamar(crate::api::NAO_REPETIR, comando, &d, |x| {
+            s.chamar(comando, x)
+        }))
+        .unwrap()
+    };
+    // Com a sessão aberta (sem ela, a resposta é o "Entre com seu usuário", e o erro interno nem acontece).
+    let inicio = chamar(
+        &mut s,
+        "configurar_inicio",
+        serde_json::json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
+    );
+    assert_eq!(inicio["ok"], true, "{inicio}");
+    let comando = "comando_que_nao_existe_t021_interno";
+    let r = chamar(&mut s, comando, serde_json::json!({}));
+    assert_eq!(r["ok"], false, "{r}");
+    let erro = r["erro"].as_str().unwrap_or_default();
+    assert_eq!(erro, crate::erro::TEXTO_ERRO_INTERNO, "a tela recebeu: {erro}");
+    assert!(!erro.contains("Erro interno") && !erro.contains(comando), "texto técnico na tela: {erro}");
+    // O detalhe ficou no registro técnico (o comando e o texto de sempre).
+    let detalhe = format!("{comando}: Erro interno: comando desconhecido: {comando}");
+    assert_eq!(crate::registro::ler_teste_contagem(&detalhe), 1, "o detalhe não foi para o registro: {detalhe}");
+    let minusculo = crate::erro::TEXTO_ERRO_INTERNO.to_lowercase();
+    for p in PROIBIDOS {
+        assert!(!minusculo.contains(p), "a frase do erro interno usa \"{p}\"");
+    }
+    let _ = std::fs::remove_dir_all(&pasta);
 }

@@ -49,12 +49,19 @@ impl Erro {
 pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo por um erro no banco de dados. Tente de novo; se continuar, \
      chame o suporte (o detalhe ficou no registro técnico).";
 
+/// 010 (parecer 83, B-N4b): o mesmo para o erro interno. O "Erro interno: <texto técnico>" (o nome do comando, o
+/// erro da biblioteca) não ajuda quem está no caixa: o `Display` continua com ele para o registro técnico, e a tela
+/// recebe esta frase.
+pub const TEXTO_ERRO_INTERNO: &str = "Não deu certo por um erro do programa. Tente de novo; se continuar, chame o \
+     suporte (o detalhe ficou no registro técnico).";
+
 impl Erro {
-    /// A mensagem para a tela: a de sempre, menos no erro do banco (curta,
-    /// sem o texto do SQLite).
+    /// A mensagem para a tela: a de sempre, menos no erro do banco e no
+    /// erro interno (curtas, sem o texto técnico).
     pub fn para_a_tela(&self) -> String {
         match self {
             Erro::Banco(_) => TEXTO_ERRO_DO_BANCO.to_string(),
+            Erro::Interno(_) => TEXTO_ERRO_INTERNO.to_string(),
             outro => outro.to_string(),
         }
     }

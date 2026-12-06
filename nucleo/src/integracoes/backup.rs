@@ -2174,7 +2174,9 @@ pub fn restaurar_por(
             // 010 (T009, P4; B-2 da revisão 16): a linha-raiz de dentro não se lê (a cópia foi feita com o registro da
             // loja já com defeito): o texto diz isso, em vez de "estragada".
             // Revisão 31, B-21: só o erro da linha-raiz que não confere; outro erro (do banco) segue como é.
-            Err(Erro::Interno(_)) => return Err(Erro::validacao(TEXTO_COPIA_COM_O_REGISTRO_ILEGIVEL)),
+            Err(e) if crate::troca::protocolo4::guardado::e_registro_ilegivel(&e) => {
+                return Err(Erro::validacao(TEXTO_COPIA_COM_O_REGISTRO_ILEGIVEL))
+            }
             Err(e) => return Err(e),
             Ok(r) if r.as_ref() != Some(&c.raiz) => return Err(Erro::validacao(TEXTO_COPIA_ESTRAGADA)),
             Ok(_) => {}

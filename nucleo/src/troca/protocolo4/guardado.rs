@@ -157,12 +157,23 @@ pub fn raiz(conn: &Connection) -> Resultado<Option<LinhaRaiz>> {
     };
     match serde_json::from_str::<LinhaRaiz>(&json) {
         Ok(r) if r.valida() => Ok(Some(r)),
-        _ => Err(Erro::Interno(
-            "A identidade da loja guardada neste computador não confere (o banco foi mexido por fora). Restaure uma \
-             cópia de segurança."
-                .into(),
-        )),
+        _ => Err(Erro::campo(CAMPO_REGISTRO_DA_LOJA_ILEGIVEL, TEXTO_REGISTRO_DA_LOJA_ILEGIVEL)),
     }
+}
+
+/// Parecer 92 (M-1): o erro da linha-raiz que não se lê. Ele é um texto para a tela, com o que fazer (o `Erro::Interno`
+/// de antes virava "Tente de novo", o conselho errado), e o campo marca o caso para quem o trata em silêncio
+/// ([`e_registro_ilegivel`]).
+pub const CAMPO_REGISTRO_DA_LOJA_ILEGIVEL: &str = "registro_da_loja_ilegivel";
+
+/// O que a tela mostra quando a identidade da loja guardada não se lê.
+pub const TEXTO_REGISTRO_DA_LOJA_ILEGIVEL: &str =
+    "A identidade da loja guardada neste computador não confere (o banco foi mexido por fora). Restaure uma cópia de \
+     segurança.";
+
+/// O erro é o da linha-raiz que não se lê ([`raiz`]).
+pub fn e_registro_ilegivel(e: &Erro) -> bool {
+    e.nome_do_campo() == Some(CAMPO_REGISTRO_DA_LOJA_ILEGIVEL)
 }
 
 // ---------------------------------------------------------------------------
@@ -807,7 +818,8 @@ pub fn limpar_livres_apos_juncao(conn: &Connection, locais: &LinhasDoRegistro) -
     }
     let raiz = match raiz(conn) {
         Ok(Some(r)) => r,
-        Ok(None) | Err(crate::erro::Erro::Interno(_)) => return Ok(()),
+        Ok(None) => return Ok(()),
+        Err(e) if e_registro_ilegivel(&e) => return Ok(()),
         Err(e) => return Err(e),
     };
     let estado = contas(conn, &raiz)?;
@@ -1033,10 +1045,11 @@ pub fn limpar_saidas(conn: &Connection) -> Resultado<usize> {
     if !tem_linha_raiz(conn)? {
         return Ok(0);
     }
-    // Parecer 54, B-3: a linha ilegível é silenciosa (`Erro::Interno`, como a B restaura); o erro do banco sobe.
+    // Parecer 54, B-3: a linha ilegível é silenciosa (`e_registro_ilegivel`, como a B restaura); o erro do banco sobe.
     let raiz = match raiz(conn) {
         Ok(Some(r)) => r,
-        Ok(None) | Err(crate::erro::Erro::Interno(_)) => return Ok(0),
+        Ok(None) => return Ok(0),
+        Err(e) if e_registro_ilegivel(&e) => return Ok(0),
         Err(e) => return Err(e),
     };
     let (criacoes, eventos, _) = criacoes_e_eventos(conn)?;
