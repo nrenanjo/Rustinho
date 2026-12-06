@@ -139,8 +139,9 @@ CLASSES = {
     ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.pessoasEsperando"): ("LISTA", "códigos de pessoa esperando"),
     ("TelaConfiguracoes.qml", "tela.codigos ? tela.codigos.pessoasRepetidas"): ("LISTA", "códigos de pessoa repetidos"),
     ("TelaConfiguracoes.qml", "grupoPessoas.modelData.pessoas"): ("FORA", "pessoas de um grupo (o grupo alterna)"),
-    # 010 (T017): poucos gerentes (no máximo os da loja), cada um com o botão "Retirar": escolha, não registros.
-    ("TelaConfiguracoes.qml", "tela.gerentesQueAprovaram"): ("FORA", ESCOLHA + " (gerentes que aprovaram computadores)"),
+    # 010 (T017; parecer 91): é uma lista de registros (uma linha por gerente: o texto e o "Retirar todos"), como
+    # os convites ativos; fica FORA só até a 0.9.20, que põe a Tema.faixa no delegado (a QML não muda na dev.2).
+    ("TelaConfiguracoes.qml", "tela.gerentesQueAprovaram"): ("FORA", "linha de ação por gerente (texto e 'Retirar todos'), sem faixas nesta versão: vira LISTA na 0.9.20"),
     ("TelaConfiguracoes.qml", "tela.historicoTroca ? tela.historicoTroca.caixas"): ("LISTA", "histórico da troca por caixa"),
     ("TelaConfiguracoes.qml", "tela.historicoTroca ? tela.historicoTroca.encerradas"): ("LISTA", "pendências encerradas"),
     ("TelaConfiguracoes.qml", "{ const g = tela.filtroRegistro"): ("LISTA", "auditoria: quem fez o quê"),
