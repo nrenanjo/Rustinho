@@ -244,9 +244,27 @@ Painel {
         }, chavePendencia)
     }
 
+    // T024c (ESCP): a busca de "Escolher peça existente" abre como a da compra (TelaCompra.qml): a nota com o código
+    // do fornecedor e a busca com a primeira palavra da descrição.
+    function primeiraPalavra(texto) {
+        const p = (texto || "").split(" ").filter(x => x.length > 2)
+        return p.length > 0 ? p[0].toLowerCase() : ""
+    }
+    function referenciaDaPendencia() {
+        if (!pendenciaAberta)
+            return ""
+        const cod = pendenciaAberta.codigoFornecedor || ""
+        return pendenciaAberta.descricao + (cod !== "" ? "  ·  cód. " + cod : "")
+    }
+
     function resolverLigando(produtoId) {
-        if (!pendenciaAberta || !produtoId)
+        if (!pendenciaAberta)
             return
+        if (!produtoId) {
+            // T024c (AK-10): nunca mais sair calado; o registro mostra se a escolha chegou sem a peça.
+            console.warn("Rustinho: escolher peça sem id")
+            return
+        }
         erro = ""
         const r = Api.gravar("xml_pendencia_resolver", {
             id: pendenciaAberta.id,
@@ -994,7 +1012,10 @@ Painel {
                                     Botao {
                                         text: "Escolher peça existente"
                                         tipo: "secundario"
-                                        onClicked: escolherPecaParaPendencia.abrirCom(painel.pendenciaAberta ? painel.pendenciaAberta.descricao : "")
+                                        // T024c (ESCP): a nota com o código do fornecedor e a busca com a primeira palavra.
+                                        onClicked: escolherPecaParaPendencia.abrirCom(
+                                                       painel.referenciaDaPendencia(),
+                                                       painel.primeiraPalavra(painel.pendenciaAberta ? painel.pendenciaAberta.descricao : ""))
                                     }
                                     Botao {
                                         text: painel.corrigindoIdentificacao ? "Usar dados do XML" : "Corrigir identificação"
@@ -1104,7 +1125,8 @@ Painel {
 
         EscolherPeca {
             id: escolherPecaParaPendencia
-            onEscolhida: (p) => painel.resolverLigando(p.id)
+            // T024c (ESCP): o sinal manda o id da peça como texto (EscolherPeca.qml: escolhida(string produtoId)).
+            onEscolhida: (produtoId) => painel.resolverLigando(produtoId)
         }
     }
 }

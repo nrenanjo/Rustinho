@@ -64,6 +64,14 @@ pub(crate) fn ler_teste_contagem(texto: &str) -> usize {
     contagem_de_teste().lock().unwrap_or_else(|e| e.into_inner()).get(texto).copied().unwrap_or(0)
 }
 
+/// Só nos testes (T024c, AK-8): todos os textos anotados neste processo, de qualquer teste. Na lib em paralelo, a
+/// pasta do registro é uma só para todos, e uma anotação pode ir para a pasta de outro teste; o contador não perde
+/// nenhuma.
+#[cfg(test)]
+pub(crate) fn textos_anotados_de_teste() -> Vec<String> {
+    contagem_de_teste().lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
+}
+
 pub fn anotar(texto: &str) {
     #[cfg(test)]
     {

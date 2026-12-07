@@ -508,15 +508,29 @@ ApplicationWindow {
             Nota {
                 text: "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a senha de "
                       + "gerente for esquecida, ele permite restaurar a cópia de segurança da loja. Ele não aparece "
-                      + "outra vez."
+                      + "outra vez. Confira letra por letra."
                 Layout.fillWidth: true
             }
-            Campo {
+            // T024c (RCOP; D28 e D34 da 016): o código num Text de leitura, sem seleção, sem copiar, sem botão de
+            // copiar e sem reticências, fora do olho (não é valor). Em 5 grupos de 4 (o núcleo os forma), com letra
+            // grande; a letra só diminui quando a largura não cabe (fontSizeMode), e o código nunca é cortado. O
+            // despejo dos testes o mascara (segredoNoDespejo).
+            Text {
+                id: codigoMostrado
                 objectName: "codigoDeRecuperacaoMostrado"
-                texto: codigoDeRecuperacao.codigo
-                somenteLeitura: true
-                tamanhoFonte: Tema.estreito ? 16 : 24
-                altura: 52
+                property bool segredoNoDespejo: true
+                text: codigoDeRecuperacao.codigo
+                textFormat: Text.PlainText
+                color: Tema.roxo ? Tema.tintaNo(palette.window) : Tema.tinta
+                font.family: Tema.texto
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1
+                font.pixelSize: Tema.estreito ? 26 : 34
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 16
+                wrapMode: Text.NoWrap
+                elide: Text.ElideNone
+                horizontalAlignment: Text.AlignHCenter
                 Layout.fillWidth: true
             }
             Botao {
@@ -1682,6 +1696,17 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         onActivated: janela.close()
     }
+    // T024c (RCOP; D18 e S-12 da 016): o que tem a marca segredoNoDespejo (nele ou num pai) sai mascarado no despejo
+    // dos testes, nas linhas de texto, RET: e TOQUE:. A máscara mantém a forma (os hífens dos grupos).
+    function emSegredo(o) {
+        for (let p = o; p; p = p.parent)
+            if (p.segredoNoDespejo === true)
+                return true
+        return false
+    }
+    function mascarar(t) {
+        return String(t).replace(/[0-9A-Za-z]/g, "•")
+    }
     function escreverTextos() {
         const linhas = []
         function andar(item) {
@@ -1695,7 +1720,8 @@ ApplicationWindow {
                 t = item.nomeAcessivel
             if (typeof t === "string" && t.trim() !== "") {
                 const p = item.mapToItem(null, item.width / 2, item.height / 2)
-                linhas.push(Math.round(p.x) + "\t" + Math.round(p.y) + "\t" + t.replace(/\s+/g, " ").trim())
+                const visto = janela.emSegredo(item) ? janela.mascarar(t) : t
+                linhas.push(Math.round(p.x) + "\t" + Math.round(p.y) + "\t" + visto.replace(/\s+/g, " ").trim())
             }
             // Itens com nome (a seta de retorno, a busca da Início): onde estão
             // e o tamanho, para os testes conferirem o lugar (0.9.18).
@@ -1740,6 +1766,13 @@ ApplicationWindow {
         const comFoco = janela.activeFocusItem
         linhas.push("0\t0\tTESTE_FOCO_LINHA:" + (comFoco && comFoco.indice !== undefined && comFoco.atual !== undefined
                                                      ? comFoco.indice + (comFoco.atual ? ":atual" : ":outra") : ""))
+        // T024c (AK-1, AL-6): o código de recuperação foi cortado? E o tamanho efetivo da letra e as linhas. Vazio com
+        // a janelinha fechada.
+        linhas.push("0\t0\tTESTE_CODIGO_CORTADO:" + (codigoDeRecuperacao.opened
+                                                         ? (codigoMostrado.truncated ? 1 : 0) + "|"
+                                                           + codigoMostrado.fontInfo.pixelSize + "|"
+                                                           + codigoMostrado.lineCount
+                                                         : ""))
         console.info("TEXTOS-DA-TELA-INICIO\n" + linhas.join("\n") + "\nTEXTOS-DA-TELA-FIM")
     }
     // A15 (--medir-toque): onde o dedo aciona cada controle. Botões, caixas
@@ -1771,6 +1804,8 @@ ApplicationWindow {
                 for (let i = 0; i < o.children.length && t.trim() === ""; i++)
                     if (o.children[i].visible)
                         t = nome(o.children[i], fundo - 1)
+            if (janela.emSegredo(o))
+                t = janela.mascarar(t)
             return t.replace(/[\s|]+/g, " ").trim()
         }
         function linha(tipo, o, dono, margem) {
@@ -1804,7 +1839,8 @@ ApplicationWindow {
             const q = item.mapToItem(null, 0, 0)
             linhas.push(Math.round(q.x + item.width / 2) + "\t" + Math.round(q.y + item.height / 2) + "\tRET:"
                         + [q.x, q.y, item.width, item.height, item.contentWidth, item.contentHeight, item.implicitWidth].map(v => Math.round(v * 10) / 10).join(",")
-                        + "|" + item.horizontalAlignment + "|" + componente(item) + "|" + item.text.replace(/[\s|]+/g, " ").trim())
+                        + "|" + item.horizontalAlignment + "|" + componente(item) + "|"
+                        + (janela.emSegredo(item) ? janela.mascarar(item.text) : item.text).replace(/[\s|]+/g, " ").trim())
         }
     }
 

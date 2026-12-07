@@ -174,6 +174,46 @@ def caixas_da_loja(fotos, logs, conferir):
         shutil.rmtree(loja, ignore_errors=True)
 
 
+def foto_coberta(rr, sufixo, retangulo):
+    """T024c (AL-4): a foto da tela com o retângulo do código (pixels lógicos da janela) coberto de preto. A foto crua
+    fica numa pasta temporária fora das fotos e é apagada. Sem o retângulo ou sem o Pillow, nenhuma foto."""
+    if retangulo is None:
+        return None
+    try:
+        from PIL import Image, ImageDraw
+    except ImportError:
+        return None
+    tmp = tempfile.mkdtemp(prefix="rustinho-t009-foto-")
+    try:
+        crua = os.path.join(tmp, "crua.png")
+        subprocess.run(["import", "-window", "root", crua], env=dict(os.environ, DISPLAY=TELA), check=True)
+        img = Image.open(crua).convert("RGB")
+        x, y, w, h = retangulo
+        ax, ay = rr.ponto(x, y)
+        bx, by = rr.ponto(x + w, y + h)
+        ImageDraw.Draw(img).rectangle([ax - 8, ay - 8, bx + 8, by + 8], fill=(0, 0, 0))
+        caminho = os.path.join(rr.fotos, rr.nome + sufixo + ".png")
+        img.save(caminho)
+        return caminho
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def area_do_codigo(t):
+    """AN-6 (parecer 104): o retângulo do código mais a área do texto dele (o `RET:` da máscara), para o bloco preto
+    cobrir também o texto que passar do item. Sem o GEO, nada."""
+    geo = u.geos(t).get("codigoDeRecuperacaoMostrado")
+    if geo is None:
+        return None
+    x, y, w, h = geo
+    for rx, ry, rw, rh, cw, ch, texto in u.rets(t):
+        if re.fullmatch(r"•{4}(-•{4}){4}", texto):
+            ax, ay = min(x, rx), min(y, ry)
+            bx, by = max(x + w, rx + max(rw, cw)), max(y + h, ry + max(rh, ch))
+            return ax, ay, bx - ax, by - ay
+    return geo
+
+
 def codigo_de_recuperacao(fotos, logs, conferir):
     """T8 (revisão 31, A1): ao criar a loja, a janelinha "Código de recuperação" aparece com o código, não fecha pelo
     Esc, fecha pelo "Anotei" e não aparece de novo ao reabrir."""
@@ -190,9 +230,11 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         d.trazer_a_vista(rr, "Começar")
         rr.clicar("Começar")
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Código de recuperação"), 30)
-        rr.foto("-1-codigo")
+        # T024c (AL-4): a foto sai com o retângulo do código coberto de preto; sem o retângulo, nenhuma foto.
+        foto_coberta(rr, "-1-codigo", area_do_codigo(t))
         apareceu = d.tem_texto(t, "Código de recuperação") and d.tem_texto(t, "Ele não aparece outra vez")
-        codigo = [x for x in d.textos_limpos(t) if re.fullmatch(r"[A-Z0-9]{4,6}(-[A-Z0-9]{4,6}){2,5}", x)]
+        # T024c (RCOP): o despejo mascara o código; confere a máscara em 5 grupos de 4, nunca o valor.
+        codigo = [x for x in d.textos_limpos(t) if re.fullmatch(r"•{4}(-•{4}){4}", x)]
         base.xdo("key", "Escape")
         time.sleep(0.8)
         ficou = d.tem_texto(rr.textos(), "Código de recuperação")

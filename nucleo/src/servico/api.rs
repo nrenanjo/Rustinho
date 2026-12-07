@@ -3355,12 +3355,11 @@ impl Servico {
         tx.commit()?;
         self.liberacoes.clear();
         self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente: true, conta: Some(criada.conta) });
-        // O código de recuperação aparece uma vez, só para o primeiro gerente (doc 23 §4.5).
-        let mut estado = self.estado()?;
-        let codigo = crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo);
-        estado["codigoDeRecuperacao"] = json!(codigo);
-        // Revisão 31, A1: a tela de boas-vindas não o lê; a janela principal o pede logo depois da entrada.
-        self.codigo_a_mostrar = Some(codigo);
+        // O código de recuperação aparece uma vez, só para o primeiro gerente (doc 23 §4.5). T024c (RCOP): ele não vai
+        // na resposta da criação; só sai pelo `codigo_de_recuperacao_ver`, que a janela principal chama logo depois da
+        // entrada (revisão 31, A1) e que o entrega uma vez.
+        let estado = self.estado()?;
+        self.codigo_a_mostrar = Some(crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo));
         Ok(estado)
     }
 
@@ -4525,7 +4524,8 @@ mod testes {
 
     /// 010 (T005 P2; desenho da fase B v6 §5, E2, G6): a criação da loja da Beta pelo assistente, com a pasta de
     /// dados. Numa transação nascem a linha-raiz, a conta do primeiro gerente (com os cadeados da senha e do código) e
-    /// a aprovação deste computador. O código vem na resposta, uma vez. Ao abrir de novo, tudo confere outra vez
+    /// a aprovação deste computador. O código não vem na resposta: sai uma vez só, pelo `codigo_de_recuperacao_ver`
+    /// (T024c, RCOP). Ao abrir de novo, tudo confere outra vez
     /// (E12). Em memória (G6), a loja nasce sem a aprovação deste computador.
     #[test]
     fn beta_a_criacao_da_loja() {
@@ -4542,16 +4542,17 @@ mod testes {
             ))
             .unwrap();
             assert_eq!(r["ok"], true, "{r}");
-            let codigo = r["dados"]["codigoDeRecuperacao"].as_str().expect("o código vem na resposta").to_string();
-            assert!(p4::parece_codigo(&codigo), "{codigo}");
-            // Só na resposta da criação: o estado de depois não o leva.
+            // T024c (RCOP): a resposta da criação não leva o código, e o estado de depois também não.
+            assert!(r["dados"]["codigoDeRecuperacao"].is_null(), "a resposta da criação leva o código");
             let e: Value = serde_json::from_str(&s.chamar("estado", "")).unwrap();
             assert!(e["dados"]["codigoDeRecuperacao"].is_null());
-            // Revisão 31, A1: a janela principal pede o código uma vez, e ele é o mesmo; na segunda vez, não vem mais.
+            // Revisão 31, A1: a janela principal pede o código uma vez; na segunda vez, não vem mais. (T024c, AK-7: as
+            // mensagens não mostram o código.)
             let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
-            assert_eq!(v["dados"]["codigo"], codigo.as_str(), "{v}");
+            let codigo = v["dados"]["codigo"].as_str().expect("o código vem uma vez pelo ver").to_string();
+            assert!(p4::parece_codigo(&codigo), "o código não tem a forma certa ({} caracteres)", codigo.len());
             let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
-            assert!(v["dados"]["codigo"].is_null(), "uma vez só: {v}");
+            assert!(v["dados"]["codigo"].is_null(), "o código veio uma segunda vez");
             codigo
         };
         let b = crate::banco::Banco::abrir(&caminho).unwrap();
@@ -4595,7 +4596,9 @@ mod testes {
         ))
         .unwrap();
         assert_eq!(r["ok"], true, "{r}");
-        let codigo = r["dados"]["codigoDeRecuperacao"].as_str().unwrap().to_string();
+        // T024c (RCOP): o código só sai pelo `codigo_de_recuperacao_ver`.
+        let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+        let codigo = v["dados"]["codigo"].as_str().expect("o código vem uma vez pelo ver").to_string();
         (s, codigo)
     }
 

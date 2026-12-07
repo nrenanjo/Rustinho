@@ -198,9 +198,9 @@ fn t009b_o_predicado_e_o_da_abertura() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
-/// T009b P2, pelo caminho da tela: a loja criada pelo `configurar_inicio` (a API, como a boas-vindas) devolve o código de
-/// recuperação; a cópia feita depois abre num computador vazio com esse código, como a pessoa o vê
-/// (`formatar_codigo`) e em minúsculas.
+/// T009b P2, pelo caminho da tela: a loja criada pelo `configurar_inicio` (a API, como a boas-vindas) entrega o
+/// código de recuperação uma vez só, pelo `codigo_de_recuperacao_ver` (T024c, RCOP); a cópia feita depois abre num
+/// computador vazio com esse código, como a pessoa o vê (`formatar_codigo`) e em minúsculas.
 #[test]
 fn t009b_p2_o_codigo_da_criacao_abre_a_copia() {
     // A cópia e a restauração usam a vez única do backup: sem ela, na lib em paralelo, este teste e o
@@ -220,18 +220,29 @@ fn t009b_p2_o_codigo_da_criacao_abre_a_copia() {
             }))
             .unwrap();
         assert_eq!(r["ok"], true, "{r}");
-        r["dados"]["codigoDeRecuperacao"].as_str().expect("o código").to_string()
+        // T024c (RCOP): o código só sai pelo `codigo_de_recuperacao_ver`, uma vez.
+        let v: serde_json::Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+        v["dados"]["codigo"].as_str().expect("o código").to_string()
     };
     let copia = crate::backup::fazer(&db, false).expect("a cópia").arquivo;
     let mostrado = crate::troca::protocolo4::loja::formatar_codigo(&codigo);
-    for (nome, texto) in
-        [("cru", codigo.clone()), ("mostrado", mostrado.clone()), ("minusculas", mostrado.to_lowercase())]
-    {
+    // T024c (AK-16 c): o código anotado em grupos de 5, como as devs publicadas o mostravam, continua abrindo a cópia
+    // depois da troca para grupos de 4.
+    let cru = crate::troca::protocolo4::loja::normalizar_codigo(&codigo);
+    let grupos_de_5 =
+        cru.as_bytes().chunks(5).map(|g| String::from_utf8_lossy(g).into_owned()).collect::<Vec<_>>().join("-");
+    for (nome, texto) in [
+        ("cru", codigo.clone()),
+        ("mostrado", mostrado.clone()),
+        ("minusculas", mostrado.to_lowercase()),
+        ("grupos_de_5", grupos_de_5),
+    ] {
         let vazio = pasta.join(nome).join("rustinho.db");
         std::fs::create_dir_all(vazio.parent().unwrap()).unwrap();
         let mut b = crate::banco::Banco::abrir(&vazio).unwrap();
+        // T024c (AK-7): a mensagem diz só a forma do código, nunca o valor.
         crate::backup::restaurar(&mut b.conn, Some(&vazio), &copia, false, &texto)
-            .unwrap_or_else(|e| panic!("{nome} ({texto}): {}", e.para_a_tela()));
+            .unwrap_or_else(|e| panic!("{nome} ({} caracteres): {}", texto.chars().count(), e.para_a_tela()));
     }
     let _ = std::fs::remove_dir_all(&pasta);
 }

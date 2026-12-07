@@ -551,10 +551,16 @@ pub fn parece_codigo(texto: &str) -> bool {
     n.len() == TAMANHO_CODIGO && n.bytes().all(|b| ALFABETO_CODIGO.contains(&b))
 }
 
-/// O código em grupos de 5, para mostrar ("XXXXX-XXXXX-XXXXX-XXXXX").
+/// T024c (S2-g, D34 da 016): o tamanho de cada grupo do código mostrado. A janelinha não pede para digitar o código,
+/// então ele aparece em grupos de 4, mais fáceis de anotar à mão.
+pub const GRUPO_DO_CODIGO: usize = 4;
+const _: () = assert!(TAMANHO_CODIGO % GRUPO_DO_CODIGO == 0, "o código se divide em grupos inteiros");
+
+/// O código em 5 grupos de 4, para mostrar ("XXXX-XXXX-XXXX-XXXX-XXXX"). Quem anotou em grupos de 5 (as devs de antes)
+/// continua entrando: o `normalizar_codigo` tira os hífens.
 pub fn formatar_codigo(codigo: &str) -> String {
     let n = normalizar_codigo(codigo);
-    n.as_bytes().chunks(5).map(|g| String::from_utf8_lossy(g).into_owned()).collect::<Vec<_>>().join("-")
+    n.as_bytes().chunks(GRUPO_DO_CODIGO).map(|g| String::from_utf8_lossy(g).into_owned()).collect::<Vec<_>>().join("-")
 }
 
 #[cfg(test)]
@@ -756,7 +762,7 @@ pub(crate) mod testes {
         assert!(codigo.bytes().all(|b| ALFABETO_CODIGO.contains(&b)));
         assert!(parece_codigo(&codigo));
         let mostrado = formatar_codigo(&codigo);
-        assert_eq!(mostrado.len(), 23);
+        assert_eq!(mostrado.len(), 24, "5 grupos de 4 com 4 hífens (T024c)");
         let digitado = format!(" {} ", mostrado.to_lowercase().replace('-', " - ").replace('0', "o"));
         assert_eq!(normalizar_codigo(&digitado), codigo);
         assert!(parece_codigo(&digitado));
