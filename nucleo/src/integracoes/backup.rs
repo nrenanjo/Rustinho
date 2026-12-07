@@ -624,7 +624,12 @@ fn embrulhar(
 ) -> Resultado<Option<[u8; 32]>> {
     // 010 (T024a, B-4): abrir o zip temporário é deste computador; gravar no destino é da pasta do backup.
     let falha = |e: std::io::Error| erro_de_disco(Onde::Gravar, e);
-    let mut entrada = std::fs::File::open(origem).map_err(|e| erro_de_disco_em(Onde::Computador, origem, e))?;
+    // 010 (T024b, AM-1): o registro leva a pasta privada que contém a temporária (`.rustinho-tmp-<id>/zip`), estável
+    // entre as tentativas; com o caminho do arquivo, a mesma falha anotava uma linha a cada vez.
+    let mut entrada = std::fs::File::open(origem).map_err(|e| match origem.parent().and_then(|p| p.parent()) {
+        Some(privada) => erro_de_disco_em(Onde::Computador, privada, e),
+        None => erro_de_disco(Onde::Computador, e),
+    })?;
     destino.write_all(MAGICA).map_err(falha)?;
     // 010 (T005 P6): numa loja da Beta, o tipo 4: o cabeçalho e o corpo cifrado para a pública das cópias da
     // linha-raiz (e não para a `backup_publica`, que um caixa roubado poderia trocar).
@@ -779,8 +784,9 @@ pub enum Como<'a> {
 
 /// Tira o zip de dentro do backup e grava em `destino`.
 fn desembrulhar(arquivo: &Path, destino: &mut impl Write, como: &Como) -> Resultado<()> {
-    // Parecer 101 (AJ-9): o caminho do backup vai ao registro (nunca à tela).
-    let ler_falha = |e: std::io::Error| erro_de_disco_em(Onde::Ler, arquivo, e);
+    // Parecer 101 (AJ-9): o caminho do backup vai ao registro (nunca à tela). 010 (T024b, AM-1): a pasta do backup, e
+    // não o arquivo (que muda a cada tentativa e furava o limite do registro).
+    let ler_falha = |e: std::io::Error| erro_de_disco_em(Onde::Ler, arquivo.parent().unwrap_or(arquivo), e);
     let gravar_falha = |e: std::io::Error| erro_de_disco(Onde::Computador, e);
     let mut f = std::fs::File::open(arquivo).map_err(ler_falha)?;
     let mut cabeca = [0u8; 9];
@@ -1060,8 +1066,10 @@ impl Onde<'_> {
         match self {
             Onde::Pasta(_) | Onde::Gravar => TEXTO_CONSELHO_PASTA,
             Onde::Ler => TEXTO_CONSELHO_LER,
-            Onde::Computador | Onde::Restauracao if causa == crate::arquivos::TEXTO_DISCO_CHEIO => {
-                TEXTO_CONSELHO_LIBERAR_ESPACO
+            Onde::Computador if causa == crate::arquivos::TEXTO_DISCO_CHEIO => TEXTO_CONSELHO_LIBERAR_ESPACO,
+            // 010 (T024b, AM-2): na restauração, a frase não diz qual disco; o conselho diz.
+            Onde::Restauracao if causa == crate::arquivos::TEXTO_DISCO_CHEIO => {
+                TEXTO_CONSELHO_LIBERAR_ESPACO_NESTE_COMPUTADOR
             }
             Onde::Computador | Onde::Restauracao => crate::arquivos::TEXTO_DISCO_TENTE_DE_NOVO,
         }
@@ -1111,6 +1119,8 @@ impl Onde<'_> {
 
 /// O conselho do disco cheio num lugar do próprio Rustinho (parecer 101, AJ-7).
 const TEXTO_CONSELHO_LIBERAR_ESPACO: &str = "Libere espaço e tente de novo.";
+/// O conselho do disco cheio na restauração (010, T024b, AM-2): a marca fica ao lado do banco, neste computador.
+const TEXTO_CONSELHO_LIBERAR_ESPACO_NESTE_COMPUTADOR: &str = "Libere espaço neste computador e tente de novo.";
 /// A causa ao ler um backup que não está lá (parecer 101, AJ-8).
 const TEXTO_BACKUP_NAO_ENCONTRADO: &str = "o arquivo do backup não foi encontrado";
 
@@ -1303,10 +1313,14 @@ fn fazer_com_reserva(
                 }
             }
             Some(d) => {
-                return Err(Erro::validacao(format!(
-                    "O banco deste caixa tem um defeito de integridade ({d}) e não deu para fazer o backup dele ({e}). \
-                     Os backups antigos foram mantidos. Chame o suporte antes de restaurar."
-                )))
+                // 010 (T024b, V11): o defeito e o erro do banco vão ao registro; a tela recebe a frase sem eles.
+                crate::registro::anotar(&format!(
+                    "backup de um banco com defeito de integridade ({d}) não saiu ({e}); os backups antigos ficaram"
+                ));
+                return Err(Erro::validacao(
+                    "O banco deste caixa tem um defeito de integridade e não deu para fazer o backup dele. Os backups \
+                     antigos foram mantidos. Chame o suporte antes de restaurar.",
+                ));
             }
             // 010 (T024a, ponto j): o disco cheio vira a frase de disco deste computador.
             None => return Err(erro_do_vacuum(e)),
@@ -1415,17 +1429,24 @@ fn fazer_com_reserva(
     }
 
     if let Some(d) = &defeito_na_origem {
-        crate::registro::anotar(&format!("backup de um banco com defeito de integridade: {d}"));
+        // 010 (T024b, V11): o defeito e o caminho da cópia vão ao registro; a tela diz só o nome da pasta.
+        crate::registro::anotar(&format!(
+            "backup de um banco com defeito de integridade: {d}; a cópia para o suporte ficou em {}",
+            destino.display()
+        ));
         // A cópia de antes de restaurar continua: restaurar é justamente o
         // que se faz com um banco estragado (nada apagado, a cópia fica).
         if antes {
             return Ok(Feito { arquivo: destino.display().to_string(), tamanho });
         }
+        let onde = match destino.parent().and_then(nome_da_pasta) {
+            Some(nome) => format!("na pasta “{nome}”"),
+            None => "na pasta escolhida".to_string(),
+        };
         return Err(Erro::validacao(format!(
-            "O banco deste caixa tem um defeito de integridade ({d}). Foi feita só uma cópia para o suporte, em {} \
+            "O banco deste caixa tem um defeito de integridade. Foi feita só uma cópia para o suporte, {onde} \
              (pode estar incompleta: não é um backup confiável e não aparece para restaurar). Os backups antigos \
-             foram mantidos. Restaure um backup bom ou chame o suporte.",
-            destino.display()
+             foram mantidos. Restaure um backup bom ou chame o suporte."
         )));
     }
 
@@ -1468,6 +1489,24 @@ fn nomes_na_pasta(pasta: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// 010 (T024b, B-4 a): descomprime o banco do backup. Ler (descomprimir) que falha é o backup estragado; gravar que
+/// falha (o disco cheio, sem permissão) é o disco deste computador, com a frase de disco (antes, tudo virava
+/// "estragado", e a pessoa desistia de um backup bom).
+fn copiar_do_zip(leitor: &mut impl Read, escritor: &mut impl Write) -> Resultado<u64> {
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = match leitor.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Erro::validacao("O backup está estragado (falha ao descomprimir).")),
+        };
+        escritor.write_all(&buf[..n]).map_err(|e| erro_de_disco(Onde::Computador, e))?;
+        total += n as u64;
+    }
+}
+
 /// Abre o backup numa pasta temporária e confere. Devolve o caminho do
 /// banco tirado de dentro (vale enquanto `tmp` existir) e as informações.
 fn abrir(arquivo: &Path, como: &Como, tmp: &Temporaria) -> Resultado<(PathBuf, Info)> {
@@ -1498,8 +1537,7 @@ fn abrir(arquivo: &Path, como: &Como, tmp: &Temporaria) -> Resultado<(PathBuf, I
             return Err(Erro::validacao("O banco dentro do backup é grande demais para abrir neste aparelho."));
         }
         let mut saida = std::fs::File::create(&db).map_err(no_computador)?;
-        let copiado = std::io::copy(&mut f.take(limite + 1), &mut saida)
-            .map_err(|_| Erro::validacao("O backup está estragado (falha ao descomprimir)."))?;
+        let copiado = copiar_do_zip(&mut f.take(limite + 1), &mut saida)?;
         if copiado > limite {
             return Err(Erro::validacao("O banco dentro do backup é grande demais para abrir neste aparelho."));
         }
@@ -2954,6 +2992,98 @@ pub fn resumo(conn: &Connection, caminho_db: Option<&Path>, com_drive: bool) -> 
 #[cfg(test)]
 pub(crate) mod testes {
     use super::*;
+
+    /// 010 (T024b, A10; AM-1): duas falhas iguais ao ler backups da mesma pasta anotam uma linha só: o registro leva a
+    /// pasta do backup (estável), não o arquivo (que muda a cada tentativa e furava o limite).
+    #[test]
+    fn t024b_a10_desembrulhar_anota_a_pasta_uma_vez() {
+        let _vez = um_por_vez();
+        let pasta = pasta_teste("t024b-a10");
+        let (a, b) = (pasta.join("nao-existe-a.rbk"), pasta.join("nao-existe-b.rbk"));
+        let e = std::fs::File::open(&a).unwrap_err();
+        let esperado = format!("backup: {}: {e}", Onde::Ler.para_o_registro(Some(pasta.as_path())));
+        for arquivo in [&a, &b] {
+            let mut saida = Vec::new();
+            assert!(desembrulhar(arquivo, &mut saida, &Como::Chave([0u8; 32])).is_err());
+        }
+        assert_eq!(
+            crate::registro::ler_teste_contagem(&esperado),
+            1,
+            "o registro não anotou a pasta uma vez: {esperado}"
+        );
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// 010 (T024b, A10b; AM-1): o mesmo no `embrulhar`. A temporária (`.rustinho-tmp-<id>`) muda a cada vez; o registro
+    /// leva a pasta privada que a contém (P0 c).
+    #[test]
+    fn t024b_a10b_embrulhar_anota_a_pasta_privada_uma_vez() {
+        let _vez = um_por_vez();
+        let privada = pasta_teste("t024b-a10b");
+        let origens =
+            [privada.join(".rustinho-tmp-t024b-1").join("zip"), privada.join(".rustinho-tmp-t024b-2").join("zip")];
+        let e = std::fs::File::open(&origens[0]).unwrap_err();
+        let esperado = format!("backup: {}: {e}", Onde::Computador.para_o_registro(Some(privada.as_path())));
+        assert!(esperado.contains("pasta deste computador ("), "{esperado}");
+        for origem in &origens {
+            let mut saida = Vec::new();
+            assert!(embrulhar(origem, &mut saida, None, &[], None).is_err());
+        }
+        assert_eq!(
+            crate::registro::ler_teste_contagem(&esperado),
+            1,
+            "o registro não anotou a pasta privada uma vez: {esperado}"
+        );
+        let _ = std::fs::remove_dir_all(&privada);
+    }
+
+    /// 010 (T024b, A11; AM-2): o disco cheio na restauração diz qual disco ("neste computador"); o do `Computador`
+    /// fica como está.
+    #[test]
+    fn t024b_a11_disco_cheio_na_restauracao_diz_neste_computador() {
+        let cheio = std::io::ErrorKind::StorageFull;
+        assert_eq!(
+            frase_de_disco(&Onde::Restauracao, cheio).to_string(),
+            "Não deu para começar a restauração, e nada foi mudado: o disco está cheio. Libere espaço neste computador \
+             e tente de novo."
+        );
+        assert_eq!(
+            frase_de_disco(&Onde::Computador, cheio).to_string(),
+            "Não deu para preparar a cópia neste computador: o disco está cheio. Libere espaço e tente de novo."
+        );
+    }
+
+    /// 010 (T024b, B3; B-4 a): ao descomprimir o banco do backup, o disco cheio deste computador sai com a frase de
+    /// disco (e não "estragado", que fazia a pessoa desistir de um backup bom); ler que falha continua "estragado"; o
+    /// que deu certo conta os bytes.
+    #[test]
+    fn t024b_b3_descomprimir_separa_o_disco_do_backup_estragado() {
+        struct Cheio;
+        impl Write for Cheio {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        struct Quebrado;
+        impl Read for Quebrado {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "deflate"))
+            }
+        }
+        let e = copiar_do_zip(&mut &b"banco"[..], &mut Cheio).unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "Não deu para preparar a cópia neste computador: o disco está cheio. Libere espaço e tente de novo."
+        );
+        let e = copiar_do_zip(&mut Quebrado, &mut Vec::new()).unwrap_err().to_string();
+        assert_eq!(e, "O backup está estragado (falha ao descomprimir).");
+        let mut saida = Vec::new();
+        assert_eq!(copiar_do_zip(&mut &b"banco"[..], &mut saida).unwrap(), 5);
+        assert_eq!(saida, b"banco");
+    }
 
     /// C-M6 da R1: a restauração não preserva a versão do catálogo de regras deste computador (nem o aviso das
     /// puladas): fica a do banco que entra, e o catálogo se aplica de novo ao abrir se ele for de antes.
@@ -5593,8 +5723,10 @@ pub(crate) mod testes {
         format!("backup: a cópia gravada não passou na conferência e foi apagada: {e}")
     }
 
-    /// T17 (ponto l, E-99 M-5 e B-2): a cópia gravada que não passa na conferência (aqui, o banco de dentro passa do
-    /// limite de teste) sai com a frase nova, o detalhe vai ao registro e os backups antigos ficam.
+    /// T17 (ponto l, E-99 M-5 e B-2): com o limite de teste do banco em 1000 bytes (só nesta tarefa), a conferência
+    /// recusa a cópia recém-gravada. O teste confere a frase (no erro e na situação do backup), uma linha a mais no
+    /// registro com o motivo, que a cópia recusada saiu da pasta e que os backups antigos ficaram. 010 (T024b, AM-3 a):
+    /// o comentário de antes descrevia outro jeito de provocar a falha.
     #[test]
     fn t024a_copia_que_nao_passa_na_conferencia_frase_e_antigos_mantidos() {
         let _trava = um_por_vez();
@@ -5854,14 +5986,18 @@ pub(crate) mod testes {
 
     /// AJ-7: o disco cheio num lugar do próprio Rustinho (a pasta deste computador, a marca da restauração) pede para
     /// liberar espaço neste computador. As outras causas e o ramo "outro" continuam com o "Tente de novo; …"; na pasta
-    /// do backup, o disco cheio continua com o conselho da pasta.
+    /// do backup, o disco cheio continua com o conselho da pasta. 010 (T024b, AM-2): na restauração, cuja frase não diz
+    /// qual disco, o conselho diz "neste computador".
     #[test]
     fn t024a_disco_cheio_neste_computador_pede_para_liberar_espaco() {
         use std::io::ErrorKind as K;
-        let libere = "Libere espaço e tente de novo.";
-        for (onde, inicio) in [
-            (Onde::Computador, "Não deu para preparar a cópia neste computador"),
-            (Onde::Restauracao, "Não deu para começar a restauração, e nada foi mudado"),
+        for (onde, inicio, libere) in [
+            (Onde::Computador, "Não deu para preparar a cópia neste computador", "Libere espaço e tente de novo."),
+            (
+                Onde::Restauracao,
+                "Não deu para começar a restauração, e nada foi mudado",
+                "Libere espaço neste computador e tente de novo.",
+            ),
         ] {
             for k in [K::StorageFull, K::QuotaExceeded, K::FileTooLarge] {
                 assert_eq!(frase_de_disco(&onde, k).to_string(), format!("{inicio}: o disco está cheio. {libere}"));
@@ -5899,6 +6035,9 @@ pub(crate) mod testes {
     /// tela continua sem ele.
     #[test]
     fn t024a_o_registro_leva_o_caminho_que_estava_a_mao() {
+        // 010 (T024b): as chaves do registro são as mesmas do A10 e do A10b; um de cada vez, para o limite de um não
+        // contar a anotação do outro.
+        let _vez = um_por_vez();
         let conta = |linha: &str| crate::registro::ler_teste_contagem(linha);
         let pasta = pasta_teste("t024a-caminho-no-registro");
         let longe = |e: &str| !e.contains(&pasta.display().to_string()) && !e.contains("os error");
@@ -5908,7 +6047,8 @@ pub(crate) mod testes {
         let do_sistema = std::fs::File::open(&ausente).expect_err("o backup não existe");
         let e = desembrulhar(&ausente, &mut std::io::sink(), &sem_senha()).unwrap_err().to_string();
         assert!(longe(&e), "{e}");
-        let linha = format!("backup: ler o arquivo ({}): {do_sistema}", ausente.display());
+        // 010 (T024b, AM-1): a pasta do backup, não o arquivo.
+        let linha = format!("backup: ler o arquivo ({}): {do_sistema}", pasta.display());
         assert_eq!(conta(&linha), 1, "{linha}");
 
         // A pasta privada com um arquivo no lugar (`Temporaria::nova`): vai a privada, não a temporária, que muda a
@@ -5926,7 +6066,8 @@ pub(crate) mod testes {
         let do_sistema = std::fs::File::open(&zip).expect_err("o zip não existe");
         let e = embrulhar(&zip, &mut std::io::sink(), None, &[], None).unwrap_err().to_string();
         assert!(longe(&e), "{e}");
-        let linha = format!("backup: pasta deste computador ({}): {do_sistema}", zip.display());
+        // 010 (T024b, AM-1): a pasta que contém a temporária do zip (aqui, a de cima da `pasta`), não o zip.
+        let linha = format!("backup: pasta deste computador ({}): {do_sistema}", pasta.parent().unwrap().display());
         assert_eq!(conta(&linha), 1, "{linha}");
         let _ = std::fs::remove_dir_all(&pasta);
     }

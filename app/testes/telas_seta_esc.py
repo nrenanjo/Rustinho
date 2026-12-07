@@ -210,6 +210,11 @@ FICAM = [
     # de uma restauração interrompida (pela confirmação e pela senha de um gerente). Mexe nos dados; não é navegação.
     ("SecaoBackup.qml", "Voltar aos dados de antes", "secao.perguntarRestaurar(secao.b.interrompida.voltar)",
      "restaura a cópia de antes (ES-3 (a)); não é navegação"),
+    # T024b, AQ-14 (decisão de tela do condutor, aviso ao dono): na tela de erro dos dados de uma versão mais nova não
+    # há para onde voltar; o botão só fecha o Rustinho, sem backup nem comando, e não grava nada (o T3 prova pelo
+    # SHA-256 da pasta). Não é navegação: a seta e o Esc não teriam destino ali.
+    ("Main.qml", "Fechar o Rustinho", "janela.fecharSemBackup = true; Qt.quit()",
+     "fecha o Rustinho na tela da versão mais nova, sem gravar nada (T024b, AQ-14)"),
 ]
 
 ROTULO_DE_VOLTA = re.compile(r"^(Cancelar|Voltar|Fechar|Desistir|Sair|Continuar sem rascunho)")

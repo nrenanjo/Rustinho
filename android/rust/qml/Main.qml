@@ -333,7 +333,9 @@ ApplicationWindow {
             destino = [aberto.estado.tela, propsGuia]
         }
         if (!destino) {
-            avisar("Tipo de trabalho não suportado nesta tela: " + res.tipo, "erro")
+            // 010 (T024b, A14): o tipo vai ao registro; a tela diz o que fazer.
+            console.warn("Rustinho: rascunho de tipo desconhecido: " + res.tipo)
+            avisar("Não deu para abrir este rascunho. Avise o suporte.", "erro")
             return
         }
         const props = Object.assign({}, destino[1], {
@@ -456,7 +458,7 @@ ApplicationWindow {
             return false
         console.error("Rustinho: chamada com a senha do gerente na forma errada: " + comando
                       + " (os dados vêm antes da função de resposta)")
-        avisar("Erro interno do programa (" + comando + "): nada foi feito. Avise o suporte.", "erro")
+        avisar("Não deu certo agora, e nada foi feito. Se continuar, avise o suporte.", "erro")
         return true
     }
     function chamarGerente(comando, dados, depois, chave) {
@@ -1592,6 +1594,9 @@ ApplicationWindow {
     }
 
     function tentarFecharJanela(fechar) {
+        // 010 (T024b, AQ-14): o "Fechar o Rustinho" da tela de erro fecha na hora, sem backup nem comando (não há
+        // serviço aberto). A marca só vale com a tela de erro: com o Rustinho aberto, o fechamento de sempre.
+        if (janela.fecharSemBackup && janela.erroGeral !== "") return true
         // Revisão 34, B-28: o código de recuperação ainda na tela não se perde sem aviso (ele não aparece outra vez).
         if (codigoDeRecuperacao.opened && !podeFechar) {
             if (fechar)
@@ -1995,10 +2000,19 @@ ApplicationWindow {
             }
             // Parecer 81, B-1 (U3): a loja de antes da Beta (o `banco::TEXTO_ANTES_DA_BETA`, que a ponte manda sozinho)
             // nunca abre nesta versão: tentar de novo não adianta, e o texto já diz o que fazer.
+            // 010 (T024b, AQ-1): tentar de novo abre de novo (a ponte esquece o erro guardado); com o banco já aberto e
+            // o estado falhando, lê o estado como antes. Escondido onde tentar de novo não adianta.
             Botao {
-                visible: !janela.lojaDeAntesDaBeta
+                visible: !janela.lojaDeAntesDaBeta && !janela.versaoMaisNova && !janela.atualizacaoFalhou
                 text: "Tentar de novo"
-                onClicked: if (janela.atualizarEstado()) janela.iniciar()
+                onClicked: { if (Sistema.tentar_abrir_de_novo()) { janela.erroGeral = ""; janela.abrirBanco() } else if (janela.atualizarEstado()) janela.iniciar() }
+            }
+            // 010 (T024b, AQ-14): os dados são de uma versão mais nova; só resta fechar (nada é gravado).
+            Botao {
+                objectName: "fecharORustinho"
+                visible: janela.versaoMaisNova
+                text: "Fechar o Rustinho"
+                onClicked: { janela.fecharSemBackup = true; Qt.quit() }
             }
             // 010 (T009b, M-30): a saída para a loja de antes da Beta. A ponte diz se é ela (não o texto da tela).
             Text {
@@ -2019,9 +2033,9 @@ ApplicationWindow {
                 onClicked: janela.perguntarLojaNova()
             }
             // A atualização da estrutura falhou e o banco de antes voltou: só
-            // tenta de novo quando alguém pede (0.9.15).
+            // tenta de novo quando alguém pede (0.9.15). 010 (T024b, N-1): a ponte diz se é ela (não o texto da tela).
             Botao {
-                visible: janela.erroGeral.indexOf("Tentar a atualização de novo") >= 0
+                visible: janela.atualizacaoFalhou
                 text: "Tentar a atualização de novo"
                 tipo: "secundario"
                 onClicked: {
@@ -2156,6 +2170,11 @@ ApplicationWindow {
 
     // 010 (T009b, M-30): a loja deste computador é de antes da Beta (a ponte diz, pela recusa guardada).
     property bool lojaDeAntesDaBeta: false
+    // 010 (T024b): a atualização falhou, os dados são de uma versão mais nova (a ponte diz, pela recusa guardada), e o
+    // "Fechar o Rustinho" foi tocado.
+    property bool atualizacaoFalhou: false
+    property bool versaoMaisNova: false
+    property bool fecharSemBackup: false
     property string erroDaLojaNova: ""
     property string avisoDepoisDeAbrir: ""
     function perguntarLojaNova() {
@@ -2197,6 +2216,8 @@ ApplicationWindow {
         function onAberto(erro) {
             espera.visible = false
             janela.lojaDeAntesDaBeta = erro !== "" && Sistema.loja_de_antes_da_beta()
+            janela.atualizacaoFalhou = erro !== "" && Sistema.atualizacao_falhou()
+            janela.versaoMaisNova = erro !== "" && Sistema.dados_de_versao_mais_nova()
             if (erro !== "") {
                 janela.erroGeral = erro
                 marcarDiagnostico("Main.qml: estado COM ERRO")

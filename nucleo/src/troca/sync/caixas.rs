@@ -272,6 +272,10 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
             let tabela: String = l.get(4)?;
             let motivo: String = l.get(5)?;
             let estado: String = l.get(7)?;
+            let detalhe: String = l.get(6)?;
+            // 010 (T024b, B-1): o último erro igual ao detalhe não se repete na tela (vai vazio); o banco fica como está.
+            let ultimo_erro: String = l.get(9)?;
+            let ultimo_erro = if ultimo_erro == detalhe { String::new() } else { ultimo_erro };
             let quem = if lado == "nao_enviada" { &par } else { &origem };
             Ok(Pendencia {
                 caixa: caixas.get(quem).cloned().unwrap_or_else(|| {
@@ -290,10 +294,10 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
                 origem,
                 tabela,
                 motivo,
-                detalhe: l.get(6)?,
+                detalhe,
                 estado,
                 tentativas: l.get(8)?,
-                ultimo_erro: l.get(9)?,
+                ultimo_erro,
                 criado_em: l.get(10)?,
                 arquivada_por: l.get(11)?,
                 arquivada_motivo: l.get(12)?,

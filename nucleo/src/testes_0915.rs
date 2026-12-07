@@ -1097,10 +1097,107 @@ fn f06_abertura_confere_a_integridade() {
     let velhos = backups_velhos(&backups);
     let e = crate::backup::fazer(&db, false).expect_err("backup de banco com defeito sai como erro");
     assert!(e.to_string().contains("defeito de integridade"), "{e}");
+    // 010 (T024b, A8; V11): a frase não leva o texto do defeito (o que o `quick_check` devolveu) nem o caminho; os
+    // dois vão ao registro.
+    {
+        let texto = e.to_string();
+        let c = Connection::open(&db).unwrap();
+        let bruto: String = c.query_row("PRAGMA quick_check", [], |l| l.get(0)).unwrap();
+        let primeira = bruto.lines().next().unwrap_or_default().to_string();
+        assert!(primeira != "ok" && !primeira.is_empty(), "o banco devia estar com defeito: {bruto}");
+        assert!(!texto.contains(&primeira), "o texto do defeito foi para a tela: {texto}");
+        if let Err(d) = crate::banco::conferir_integridade(&c) {
+            assert!(!texto.contains(&d.to_string()), "o texto do defeito foi para a tela: {texto}");
+        }
+        assert!(!texto.contains('/') && !texto.contains('\\'), "caminho na tela: {texto}");
+        assert!(!texto.contains(&*pasta.to_string_lossy()), "caminho na tela: {texto}");
+        // 010 (T024b, M17): o defeito numa página de dados não deixa nem a cópia lógica sair (o `VACUUM INTO` lê a
+        // página estragada): este é o ramo "não deu para fazer o backup dele". O ramo da cópia para o suporte tem o
+        // teste dele, abaixo (`f06_backup_que_sai_de_banco_com_defeito_nao_leva_o_defeito`).
+        assert!(
+            texto.contains("não deu para fazer o backup dele"),
+            "o ramo devia ser o da cópia que não saiu: {texto}"
+        );
+        let d = defeitos_anotados("backup de um banco com defeito de integridade (", ") não saiu (");
+        assert!(!d.is_empty(), "o registro não anotou o defeito deste ramo");
+        assert!(d.iter().all(|d| !texto.contains(d.as_str())), "o defeito do registro foi para a tela: {texto}");
+    }
     for v in &velhos {
         assert!(backups.join(v).exists(), "o backup antigo {v} ficou");
     }
     assert!(copias_em(&backups).len() >= velhos.len(), "nada apagado");
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+/// 010 (T024b, M17): o que o registro anotou entre `antes` e `depois` (o texto do defeito que o `fazer()` recebeu,
+/// `Erro::Interno` do `conferir_integridade`), de todas as anotações deste processo.
+fn defeitos_anotados(antes: &str, depois: &str) -> Vec<String> {
+    crate::registro::textos_anotados_de_teste()
+        .iter()
+        .filter_map(|t| t.split_once(antes).and_then(|(_, r)| r.split_once(depois)).map(|(d, _)| d.to_string()))
+        .filter(|d| !d.is_empty())
+        .collect()
+}
+
+/// 010 (T024b, M17; V11): o ramo em que a cópia SAI de um banco com defeito (a cópia para o suporte, `backup.rs`, o
+/// `if let Some(d) = &defeito_na_origem` depois da conferência). O defeito aqui é só da estrutura das páginas (páginas
+/// soltas, que a lista de páginas livres esqueceu): o `quick_check` reprova, mas os dados se leem inteiros, a cópia
+/// lógica sai e passa na conferência. A frase não leva o defeito (o que o `fazer()` recebeu, lido do registro) nem o
+/// caminho; diz o nome da pasta; os backups antigos ficam.
+#[test]
+fn f06_backup_que_sai_de_banco_com_defeito_nao_leva_o_defeito() {
+    let pasta = pasta_nova("f06-copia-suporte");
+    let db = pasta.join("rustinho.db");
+    {
+        let b = Banco::abrir(&db).unwrap();
+        b.conn.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+        b.conn.execute_batch("CREATE TABLE lixo_m17 (x BLOB)").unwrap();
+        for _ in 0..200 {
+            b.conn.execute("INSERT INTO lixo_m17 (x) VALUES (?1)", params![vec![7u8; 2000]]).unwrap();
+        }
+        b.conn.execute_batch("DROP TABLE lixo_m17").unwrap();
+        let livres: i64 = b.conn.query_row("PRAGMA freelist_count", [], |l| l.get(0)).unwrap();
+        assert!(livres > 10, "o cenário precisa de páginas livres: {livres}");
+        b.conn.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+    }
+    // A lista das páginas livres some do cabeçalho (o primeiro tronco, bytes 32 a 35, e a contagem, 36 a 39): as
+    // páginas ficam soltas ("never used"), e nenhum dado se perde.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        f.seek(SeekFrom::Start(32)).unwrap();
+        f.write_all(&[0u8; 8]).unwrap();
+    }
+    let primeira = {
+        let c = Connection::open(&db).unwrap();
+        let bruto: String = c.query_row("PRAGMA quick_check", [], |l| l.get(0)).unwrap();
+        assert!(bruto != "ok", "o cenário precisa de um banco com defeito");
+        bruto.lines().next().unwrap_or_default().to_string()
+    };
+    drop(Banco::abrir(&db).expect("abre mesmo com defeito (em modo seguro)"));
+
+    let backups = pasta.join("backups");
+    let velhos = backups_velhos(&backups);
+    let e = crate::backup::fazer(&db, false).expect_err("backup de banco com defeito sai como erro");
+    let texto = e.to_string();
+    assert!(
+        texto.contains("Foi feita só uma cópia para o suporte"),
+        "o cenário devia chegar ao ramo da cópia para o suporte: {texto}"
+    );
+    assert!(texto.contains("na pasta “backups”"), "{texto}");
+    let d = defeitos_anotados(
+        "backup de um banco com defeito de integridade: ",
+        &format!("; a cópia para o suporte ficou em {}", backups.display()),
+    );
+    assert_eq!(d.len(), 1, "o registro devia anotar o defeito e a cópia uma vez: {d:?}");
+    assert!(!texto.contains(d[0].as_str()), "o defeito que o fazer() recebeu foi para a tela: {texto}");
+    assert!(!texto.contains(&primeira), "o texto do defeito foi para a tela: {texto}");
+    assert!(!texto.contains("Erro interno"), "{texto}");
+    assert!(!texto.contains('/') && !texto.contains('\\'), "caminho na tela: {texto}");
+    for v in &velhos {
+        assert!(backups.join(v).exists(), "o backup antigo {v} ficou");
+    }
+    assert!(copias_em(&backups).len() > velhos.len(), "a cópia para o suporte ficou na pasta");
     let _ = std::fs::remove_dir_all(&pasta);
 }
 

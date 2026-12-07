@@ -1591,7 +1591,7 @@ fn aviso_sem_contato(hoje: &str, c: &SemContato) -> Aviso {
         },
     ];
     if !c.erro.trim().is_empty() {
-        a.detalhes.push(Detalhe { rotulo: "Último aviso da troca".into(), valor: c.erro.chars().take(120).collect() });
+        a.detalhes.push(Detalhe { rotulo: "Último aviso da troca".into(), valor: curto_em(&c.erro, 120) });
     }
     a.acao = "Ver caixas".into();
     a
@@ -1602,7 +1602,26 @@ fn aviso_sem_contato(hoje: &str, c: &SemContato) -> Aviso {
 /// escapa no QML (`Tema.escapar`, H10) e o leitor de tela lê o resumo; com o
 /// escape aqui, um "&" aparecia como "&amp;".
 fn curto(t: &str) -> String {
-    t.chars().take(90).collect()
+    curto_em(t, 90)
+}
+
+/// 010 (T024b, AJ-4): o texto em `n` caracteres no máximo, sem partir palavra. Até `n`, fica como está; maior, corta no
+/// último espaço que cabe, tira a pontuação e os espaços do fim e põe "…". Uma palavra sozinha maior que o limite é
+/// cortada em `n - 1` caracteres, com "…".
+fn curto_em(t: &str, n: usize) -> String {
+    if t.chars().count() <= n {
+        return t.to_string();
+    }
+    let cabe: Vec<char> = t.chars().take(n).collect();
+    let corpo: String = match cabe.iter().rposition(|c| *c == ' ') {
+        Some(p) => cabe[..p].iter().collect(),
+        None => String::new(),
+    };
+    let corpo =
+        corpo.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | ':' | '.' | '-' | '–' | '—'));
+    let mut r = if corpo.is_empty() { cabe[..n.saturating_sub(1)].iter().collect() } else { corpo.to_string() };
+    r.push('…');
+    r
 }
 
 /// A3: o aviso do modo seguro (banco com defeito), crítico, com o que fazer.
@@ -1768,6 +1787,28 @@ mod testes {
     use crate::banco::Banco;
     use crate::receber::{self, LancamentoEntrada};
     use crate::{pessoas, usuarios};
+
+    /// 010 (T024b, A9; AJ-4): o motivo curto da faixa não parte palavra: corta no último espaço, põe "…" e fica em 90
+    /// caracteres no máximo. Até 90, fica como está. Uma palavra sozinha maior que o limite é cortada, com "…".
+    #[test]
+    fn t024b_a9_curto_nao_parte_palavra() {
+        let t = vec!["abcdefghij"; 11].join(" ");
+        assert_eq!(t.chars().count(), 120);
+        let c = curto(&t);
+        assert!(c.chars().count() <= 90, "{} caracteres: {c}", c.chars().count());
+        assert!(c.ends_with('…'), "sem o \"…\": {c}");
+        let corpo = c.trim_end_matches('…');
+        assert!(!corpo.ends_with(' ') && !corpo.is_empty(), "{c}");
+        assert!(t.starts_with(corpo), "{c}");
+        assert_eq!(t.chars().nth(corpo.chars().count()), Some(' '), "partiu uma palavra: {c}");
+        for n in [10, 89, 90] {
+            let t: String = "uma frase curta qualquer ".chars().cycle().take(n).collect();
+            assert_eq!(curto(&t), t, "com {n} caracteres o texto fica como está");
+        }
+        let longa = "a".repeat(120);
+        let c = curto(&longa);
+        assert!(c.chars().count() <= 90 && c.ends_with('…') && c.starts_with("aaaa"), "{c}");
+    }
 
     #[test]
     fn avisa_o_que_vence_hoje_e_o_vencido() {

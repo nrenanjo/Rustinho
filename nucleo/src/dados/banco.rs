@@ -62,6 +62,23 @@ pub const CAMPO_ANTES_DA_BETA: &str = "antes_da_beta";
 pub const TEXTO_ANTES_DA_BETA: &str = "Esta loja é de uma versão anterior do Rustinho. A Beta é só para lojas novas: \
      seus dados não foram mexidos. Use a versão em que esta loja foi criada.";
 
+/// 010 (T024b, V2): o marcador dos dados de uma versão mais nova do Rustinho (a tela mostra "Fechar o Rustinho").
+pub const CAMPO_VERSAO_MAIS_NOVA: &str = "versao_mais_nova";
+
+/// O que a tela mostra quando os dados são de uma versão mais nova (o número da estrutura vai só ao registro).
+pub const TEXTO_VERSAO_MAIS_NOVA: &str =
+    "Estes dados são de uma versão mais nova do Rustinho. Instale a versão mais nova.";
+
+/// 010 (T024b, V2): a recusa dos dados de uma versão mais nova. O registro leva onde estão os dados e a estrutura.
+fn erro_da_versao_mais_nova(onde: &str, estrutura: i64) -> Erro {
+    crate::registro::anotar(&format!(
+        "abertura recusada, sem nada gravado: {onde} é de uma versão mais nova do Rustinho (estrutura {estrutura}; esta \
+         versão vai até a {})",
+        MIGRACOES.len()
+    ));
+    Erro::campo(CAMPO_VERSAO_MAIS_NOVA, TEXTO_VERSAO_MAIS_NOVA)
+}
+
 /// Primeira linha da migração que recria tabelas: ela roda com as chaves
 /// estrangeiras desligadas (veja `aplicar_migracao`).
 const SEM_CHAVES_ESTRANGEIRAS: &str = "-- rustinho: sem_chaves_estrangeiras";
@@ -260,9 +277,7 @@ fn conferir_linhagem_com(caminho: &Path, aceitar_antes_da_beta: bool) -> Resulta
         Ok(k) if k > n => {
             let e = forma_esperada(n)?;
             if e.iter().all(|(chave, f)| real.get(chave) == Some(f)) {
-                return Err(Erro::Interno(format!(
-                    "este banco de dados é de uma versão mais nova do Rustinho (estrutura {v})"
-                )));
+                return Err(erro_da_versao_mais_nova(&caminho.display().to_string(), v));
             }
             (e, n)
         }
@@ -570,9 +585,7 @@ pub fn conexao_de_leitura(caminho: &Path) -> Resultado<Connection> {
 pub(crate) fn migrar(conn: &mut Connection) -> Resultado<()> {
     let versao: usize = conn.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0))? as usize;
     if versao > MIGRACOES.len() {
-        return Err(Erro::Interno(format!(
-            "este banco de dados é de uma versão mais nova do Rustinho (estrutura {versao})"
-        )));
+        return Err(erro_da_versao_mais_nova(conn.path().unwrap_or("(sem caminho)"), versao as i64));
     }
     for (i, sql) in MIGRACOES.iter().enumerate().skip(versao) {
         aplicar_migracao(conn, i, sql)?;

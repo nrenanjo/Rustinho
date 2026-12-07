@@ -42,18 +42,25 @@ impl Erro {
     }
 }
 
+/// 010 (T024b, V4; doc 26 §4): a frase segura, a de todo erro que a pessoa no caixa não precisa entender. Diz o que
+/// fazer, sem "banco de dados", "erro do programa" nem "registro técnico".
+pub const TEXTO_FRASE_SEGURA: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
+
 /// G02 (dev.3.3): o que a tela mostra de um erro do banco. O texto do SQLite
 /// ("no such table: …", "database is locked") não ajuda quem está no caixa:
-/// vai só para o registro técnico (o `Display` continua com ele, para os
-/// registros), e a tela diz o que fazer.
-pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo por um erro no banco de dados. Tente de novo; se continuar, \
-     chame o suporte (o detalhe ficou no registro técnico).";
+/// vai só para o registro (o `Display` continua com ele, para os
+/// registros), e a tela diz o que fazer. 010 (T024b): é a frase segura (o texto fica escrito aqui, para a guarda ler).
+pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
 
 /// 010 (parecer 83, B-N4b): o mesmo para o erro interno. O "Erro interno: <texto técnico>" (o nome do comando, o
-/// erro da biblioteca) não ajuda quem está no caixa: o `Display` continua com ele para o registro técnico, e a tela
-/// recebe esta frase.
-pub const TEXTO_ERRO_INTERNO: &str = "Não deu certo por um erro do programa. Tente de novo; se continuar, chame o \
-     suporte (o detalhe ficou no registro técnico).";
+/// erro da biblioteca) não ajuda quem está no caixa: o `Display` continua com ele para o registro, e a tela
+/// recebe esta frase. 010 (T024b): a frase segura.
+pub const TEXTO_ERRO_INTERNO: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
+
+/// 010 (T024b, V4): um comando parou no meio (pânico) e pode ter gravado ou não: a pessoa confere antes de repetir e
+/// reabre o Rustinho (até lá, nada mais é gravado).
+pub const TEXTO_PELA_METADE: &str = "Não deu certo agora. Confira se a operação foi gravada antes de repetir e reabra \
+     o Rustinho; se o problema voltar, avise o suporte.";
 
 impl Erro {
     /// A mensagem para a tela: a de sempre, menos no erro do banco e no

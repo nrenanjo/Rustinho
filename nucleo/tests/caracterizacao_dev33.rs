@@ -974,7 +974,11 @@ fn o2_erro_de_banco_na_compra_com_mensagem_amigavel() {
         !texto.contains("Erro no banco de dados") && !texto.contains("falha de teste"),
         "o detalhe técnico foi para a tela: {texto}"
     );
-    assert!(texto.contains("registro técnico"), "sem a mensagem amigável: {texto}");
+    // 010 (T024b, A12): a frase segura (literal).
+    assert!(
+        texto.contains("Não deu certo agora. Tente de novo; se continuar, avise o suporte."),
+        "sem a mensagem amigável: {texto}"
+    );
     assert!(texto.starts_with("2.xml"), "a tela continua dizendo qual arquivo: {texto}");
 }
 

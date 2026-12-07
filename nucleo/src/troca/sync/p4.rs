@@ -359,26 +359,20 @@ pub(super) fn responder_ingresso(
     pedido: &aprovados::Pedido,
     prova: &canal::ProvaIngressoCliente,
 ) -> canal::MensagemIngresso {
-    let recusa = |motivo: String| {
-        crate::registro::anotar(&format!(
-            "troca de dados (protocolo 4): entrada recusada para a chave {}: {motivo}",
-            hex(chave_cliente)
-        ));
-        canal::MensagemIngresso::Recusado { motivo }
-    };
+    let recusa = |e: Erro| recusa_do_ingresso(chave_cliente, &e);
     let agora = crate::tempo::agora();
     let candidatos = match cofre::convites_validos_agora(conn, &ctx.loja, &agora) {
         Ok(c) => c,
-        Err(e) => return recusa(e.to_string()),
+        Err(e) => return recusa(e),
     };
     let eu = ctx.eu();
     // 010 (T006a): o convite com a autorização e a (b) assinada por este caixa.
     let Some(c) = canal::casar_convite_da_prova_beta(&candidatos, exportador, chave_cliente, &eu, pedido, prova) else {
-        return recusa(TEXTO_CONVITE_NAO_CONFERE.into());
+        return recusa(Erro::validacao(TEXTO_CONVITE_NAO_CONFERE));
     };
     let registro = match ingresso::atender(conn, &ctx.linha, &ctx.identidade.identidade, &c.id, pedido, &agora) {
         Ok(r) => r,
-        Err(e) => return recusa(e.to_string()),
+        Err(e) => return recusa(e),
     };
     let prova_servidor = match canal::gerar_prova_servidor(
         &c.segredo_hash,
@@ -389,9 +383,20 @@ pub(super) fn responder_ingresso(
         &ctx.linha.loja_id,
     ) {
         Ok(p) => p,
-        Err(e) => return recusa(e.to_string()),
+        Err(e) => return recusa(e),
     };
     canal::MensagemIngresso::AprovadoBeta { prova_servidor, registro: Box::new(registro) }
+}
+
+/// 010 (T024b, B-4 c): a recusa da entrada pelo convite. O detalhe (o `Display`, com o texto do banco) vai ao registro
+/// deste caixa; o motivo, que o caixa novo mostra na tela (`canal.rs`, `Recusado`), é o da tela: a recusa escrita de
+/// propósito fica igual; o erro do banco e o interno viram a frase segura.
+fn recusa_do_ingresso(chave_cliente: &Chave, e: &Erro) -> canal::MensagemIngresso {
+    crate::registro::anotar(&format!(
+        "troca de dados (protocolo 4): entrada recusada para a chave {}: {e}",
+        hex(chave_cliente)
+    ));
+    canal::MensagemIngresso::Recusado { motivo: e.para_a_tela() }
 }
 
 /// Um anúncio `RSA4` ouvido por um caixa que ainda não é da loja (assinatura
@@ -1117,4 +1122,36 @@ pub(super) fn anotar_recusa_de_identidade(dispositivo: &str, chave: &Chave) {
         "troca de dados (protocolo 4): recusado o caixa que declarou o dispositivo {dispositivo:?} com a chave {}",
         hex(chave)
     ));
+}
+
+#[cfg(test)]
+mod testes_t024b {
+    use super::*;
+
+    /// 010 (T024b, B4; B-4 c): a recusa do convite com o erro do banco (uma falha de `UNIQUE`) manda ao caixa novo a
+    /// frase segura, sem o texto do banco; o registro deste caixa leva o detalhe. A recusa escrita de propósito vai
+    /// igual.
+    #[test]
+    fn t024b_b4_a_recusa_do_convite_nao_leva_o_texto_do_banco() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("CREATE TABLE t (x INTEGER PRIMARY KEY); INSERT INTO t VALUES (1);").unwrap();
+        let e: Erro = c.execute("INSERT INTO t VALUES (1)", []).unwrap_err().into();
+        assert!(matches!(e, Erro::Banco(_)), "{e:?}");
+        let chave: Chave = [7u8; 32];
+        match recusa_do_ingresso(&chave, &e) {
+            canal::MensagemIngresso::Recusado { motivo } => {
+                assert_eq!(motivo, crate::erro::TEXTO_FRASE_SEGURA);
+                assert!(!motivo.to_lowercase().contains("constraint"), "{motivo}");
+            }
+            _ => panic!("devia recusar"),
+        }
+        let detalhe = format!("troca de dados (protocolo 4): entrada recusada para a chave {}: {e}", hex(&chave));
+        assert!(detalhe.contains("UNIQUE"), "{detalhe}");
+        assert!(crate::registro::ler_teste_contagem(&detalhe) >= 1, "o detalhe não foi ao registro: {detalhe}");
+
+        match recusa_do_ingresso(&chave, &Erro::validacao(TEXTO_CONVITE_NAO_CONFERE)) {
+            canal::MensagemIngresso::Recusado { motivo } => assert_eq!(motivo, TEXTO_CONVITE_NAO_CONFERE),
+            _ => panic!("devia recusar"),
+        }
+    }
 }

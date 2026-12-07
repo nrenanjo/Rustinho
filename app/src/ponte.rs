@@ -106,6 +106,19 @@ pub mod qobject {
         #[qinvokable]
         fn loja_de_antes_da_beta(self: &Self) -> bool;
 
+        /// 010 (T024b, N-1): a abertura recusou porque a atualização dos dados falhou (o banco de antes voltou).
+        #[qinvokable]
+        fn atualizacao_falhou(self: &Self) -> bool;
+
+        /// 010 (T024b, AQ-14): a abertura recusou porque os dados são de uma versão mais nova do Rustinho.
+        #[qinvokable]
+        fn dados_de_versao_mais_nova(self: &Self) -> bool;
+
+        /// 010 (T024b, AQ-1): esquece o erro guardado da abertura, para a próxima abrir de novo. `false` = não há o
+        /// que esquecer (o banco já abriu, a recusa é a da loja de antes da Beta, ou outra operação está rodando).
+        #[qinvokable]
+        fn tentar_abrir_de_novo(self: Pin<&mut Self>) -> bool;
+
         /// 010 (T009b, M-30): guarda a loja de antes da Beta (sem mudança, em "lojas-guardadas") numa tarefa à parte,
         /// para a próxima abertura começar uma loja nova. `false` = não começou (outra operação rodando, ou a loja
         /// não é de antes da Beta). Avisa em `guardou`.
@@ -206,14 +219,40 @@ fn abrir_servico() -> Result<Servico, String> {
         return Err("Este Rustinho foi montado com as âncoras de TESTE da NF-e e não pode ser usado.".into());
     }
     let caminho = rustinho_nucleo::caminho_padrao();
-    Servico::abrir(&caminho).map_err(|e| {
-        // Parecer 81, B-1 (U1, U3): a loja de antes da Beta não é um defeito ao abrir: a tela mostra só o texto da Beta,
-        // que diz o que fazer, sem o caminho do arquivo (e sem "Tentar de novo", no Main.qml).
-        if e.nome_do_campo() == Some(rustinho_nucleo::banco::CAMPO_ANTES_DA_BETA) {
-            return rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string();
+    // Parecer 81, B-1 (U1, U3) e 010 (T024b, A3): a tela mostra só a frase do núcleo, que diz o que fazer, sem o
+    // caminho do arquivo nem o detalhe técnico (eles vão ao registro). A loja de antes da Beta, a versão mais nova e a
+    // atualização que falhou chegam com a frase própria; o resto, com a frase segura.
+    Servico::abrir(&caminho).map_err(|e| rustinho_nucleo::api::frase_da_abertura(&e, &caminho))
+}
+
+/// 010 (T024b, N-1): a abertura guardou a recusa da atualização que falhou (o texto exato do núcleo).
+fn e_atualizacao_falhou(g: &Option<Result<Servico, String>>) -> bool {
+    matches!(g, Some(Err(m)) if m == rustinho_nucleo::migracao::TEXTO_ATUALIZACAO_FALHOU)
+}
+
+/// 010 (T024b, AQ-14): a abertura guardou a recusa dos dados de uma versão mais nova (o texto exato do núcleo).
+fn e_versao_mais_nova(g: &Option<Result<Servico, String>>) -> bool {
+    matches!(g, Some(Err(m)) if m == rustinho_nucleo::banco::TEXTO_VERSAO_MAIS_NOVA)
+}
+
+/// 010 (T024b, AQ-1): tentar abrir de novo só sem outra operação rodando (nem a abertura, nem o aperto).
+fn pode_tentar(ocupado: bool, aperto: bool) -> bool {
+    !ocupado && !aperto
+}
+
+/// 010 (T024b, AQ-1): esquece o erro guardado da abertura, para a próxima chamada abrir de novo. `true` = a próxima
+/// abre (não havia nada guardado, ou o erro foi esquecido); `false` = o banco já abriu ou a recusa é a da loja de
+/// antes da Beta (essa tem o botão próprio).
+fn zerar_para_tentar(g: &mut Option<Result<Servico, String>>) -> bool {
+    match g {
+        None => true,
+        Some(Ok(_)) => false,
+        Some(Err(m)) if m == rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA => false,
+        Some(Err(_)) => {
+            *g = None;
+            true
         }
-        format!("Não consegui abrir o banco de dados em {}. {e}", caminho.display())
-    })
+    }
 }
 
 /// 010 (T009b): a abertura guardou a recusa da loja de antes da Beta (o texto exato que o `abrir_servico` manda).
@@ -391,7 +430,8 @@ impl qobject::Sistema {
                 let resultado =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preparado.and_then(|p| p.conferir())))
                         .unwrap_or_else(|_| {
-                            Err(rustinho_nucleo::api::resposta_de_erro("Erro interno inesperado na operação."))
+                            // 010 (T024b, A2): a frase que diz o que fazer quando não se sabe se gravou.
+                            Err(rustinho_nucleo::api::resposta_de_erro(rustinho_nucleo::erro::TEXTO_PELA_METADE))
                         });
                 let _ = linha.queue(move |mut obj| {
                     // Guarda sempre: o pedido desistido ainda precisa contar a senha errada (parecer 71, B-1).
@@ -405,7 +445,7 @@ impl qobject::Sistema {
             let resposta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 com_servico(&guardado, |s| s.chamar(&comando, &dados), rustinho_nucleo::api::resposta_de_erro)
             }))
-            .unwrap_or_else(|_| rustinho_nucleo::api::resposta_de_erro("Erro interno inesperado na operação."));
+            .unwrap_or_else(|_| rustinho_nucleo::api::resposta_de_erro(rustinho_nucleo::erro::TEXTO_PELA_METADE));
             // Libera `ocupado` na própria linha do Qt imediatamente antes de emitir `terminou`:
             // fecha tanto a janela entre o fim da thread e o enfileiramento quanto a corrida
             // em que `onTerminou` dispara um novo `chamar()` antes de `drop(liberacao)`.
@@ -439,7 +479,7 @@ impl qobject::Sistema {
                     Err(m) => m.clone(),
                 }
             }))
-            .unwrap_or_else(|_| "Erro interno inesperado ao abrir o banco.".to_string());
+            .unwrap_or_else(|_| rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string());
             // Libera `ocupado` na própria linha do Qt imediatamente antes de emitir `aberto`.
             // Parecer 73, N-5: como no `terminou`, um aperto que ficou pronto durante a abertura sai agora.
             let _ = linha.queue(move |mut obj| {
@@ -467,6 +507,19 @@ impl qobject::Sistema {
         e_recusa_de_antes_da_beta(&travar(&self.guardado()))
     }
 
+    pub fn atualizacao_falhou(&self) -> bool {
+        e_atualizacao_falhou(&travar(&self.guardado()))
+    }
+
+    pub fn dados_de_versao_mais_nova(&self) -> bool {
+        e_versao_mais_nova(&travar(&self.guardado()))
+    }
+
+    pub fn tentar_abrir_de_novo(self: Pin<&mut Self>) -> bool {
+        let aperto = self.rust().aperto_em_curso.load(Ordering::SeqCst);
+        pode_tentar(self.ocupado(), aperto) && zerar_para_tentar(&mut travar(&self.guardado()))
+    }
+
     pub fn comecar_loja_nova(self: Pin<&mut Self>) -> bool {
         if self.rust().aperto_em_curso.load(Ordering::SeqCst) {
             return false;
@@ -492,7 +545,7 @@ impl qobject::Sistema {
                 }
                 resultado_da_loja_nova(r)
             }))
-            .unwrap_or_else(|_| ("Erro interno inesperado ao guardar a loja antiga.".to_string(), String::new()));
+            .unwrap_or_else(|_| (rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string(), String::new()));
             let _ = linha.queue(move |mut obj| {
                 drop(liberacao);
                 obj.as_mut().guardou(QString::from(&erro), QString::from(&pasta));
@@ -691,5 +744,52 @@ mod testes {
         let mut g = Some(Err("outro".to_string()));
         repor_a_recusa(&mut g, true);
         assert!(matches!(&g, Some(Err(m)) if m == "outro"));
+    }
+
+    /// 010 (T024b, B5): a tela só esconde o "Tentar de novo" e mostra o botão próprio com a frase exata do núcleo
+    /// (não com um texto parecido, nem com o banco aberto ou ainda não lido).
+    #[test]
+    fn t024b_b5_os_leitores_so_dizem_sim_com_a_frase_exata() {
+        let falhou = Some(Err(rustinho_nucleo::migracao::TEXTO_ATUALIZACAO_FALHOU.to_string()));
+        let mais_nova = Some(Err(rustinho_nucleo::banco::TEXTO_VERSAO_MAIS_NOVA.to_string()));
+        let parecido = Some(Err(format!("{} ", rustinho_nucleo::migracao::TEXTO_ATUALIZACAO_FALHOU)));
+        let outro = Some(Err(rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string()));
+        assert!(e_atualizacao_falhou(&falhou));
+        assert!(!e_versao_mais_nova(&falhou));
+        assert!(e_versao_mais_nova(&mais_nova));
+        assert!(!e_atualizacao_falhou(&mais_nova));
+        for g in [&parecido, &outro, &None] {
+            assert!(!e_atualizacao_falhou(g));
+            assert!(!e_versao_mais_nova(g));
+        }
+        let aberto = Some(Ok(Servico::em_memoria().unwrap()));
+        assert!(!e_atualizacao_falhou(&aberto));
+        assert!(!e_versao_mais_nova(&aberto));
+    }
+
+    /// 010 (T024b, B5b): tentar abrir de novo esquece só o erro guardado comum; com o banco aberto ou com a recusa
+    /// da loja de antes da Beta, nada muda; com outra operação rodando, não tenta.
+    #[test]
+    fn t024b_b5b_tentar_abrir_de_novo_esquece_so_o_erro_comum() {
+        assert!(pode_tentar(false, false));
+        assert!(!pode_tentar(true, false));
+        assert!(!pode_tentar(false, true));
+        assert!(!pode_tentar(true, true));
+
+        let mut g: Option<Result<Servico, String>> = None;
+        assert!(zerar_para_tentar(&mut g));
+        assert!(g.is_none());
+
+        let mut g = Some(Err(rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string()));
+        assert!(zerar_para_tentar(&mut g), "o erro comum é esquecido");
+        assert!(g.is_none(), "a próxima chamada abre de novo");
+
+        let mut g = Some(Err(rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string()));
+        assert!(!zerar_para_tentar(&mut g));
+        assert!(e_recusa_de_antes_da_beta(&g), "a recusa da loja de antes da Beta fica (o botão é outro)");
+
+        let mut g = Some(Ok(Servico::em_memoria().unwrap()));
+        assert!(!zerar_para_tentar(&mut g));
+        assert!(matches!(g, Some(Ok(_))), "o banco aberto não sai");
     }
 }

@@ -585,9 +585,10 @@ pub fn sem_sessao(comando: &str) -> bool {
     classe(comando).is_some_and(Classe::sem_sessao)
 }
 
-/// Resposta a uma gravação depois de um erro interno grave (pânico).
-const TEXTO_COMPROMETIDO: &str =
-    "O Rustinho teve um erro interno. Feche e abra de novo para continuar; até lá nada é gravado.";
+/// Resposta a uma gravação depois de um erro interno grave (pânico). 010 (T024b, V4): da família da frase segura, sem
+/// "erro interno"; manda reabrir (tentar de novo não adianta até lá).
+const TEXTO_COMPROMETIDO: &str = "Não deu certo agora. Reabra o Rustinho para continuar; o que você fizer até lá não \
+     é gravado. Se o problema voltar, avise o suporte.";
 
 /// RVI-01: nos testes, toda consulta (classe que só lê) roda com o banco só
 /// para leitura, para a suíte acusar um comando de leitura que grave. No
@@ -787,8 +788,15 @@ pub(crate) fn travar(caminho: &Path) -> Resultado<std::fs::File> {
         .create(true)
         .truncate(false)
         .write(true)
-        .open(std::path::PathBuf::from(nome))
-        .map_err(|e| Erro::validacao(format!("Não deu para usar a pasta dos dados: {e}")))?;
+        .open(std::path::PathBuf::from(&nome))
+        .map_err(|e| {
+            // 010 (T024b, V2): o texto do sistema e o caminho vão ao registro; a tela recebe a causa e o conselho.
+            crate::registro::anotar(&format!(
+                "abertura: a pasta dos dados não serviu ({}): {e}",
+                nome.to_string_lossy()
+            ));
+            erro_da_pasta_dos_dados(&e)
+        })?;
     let mut ultimo = tentar_travar(&f);
     for _ in 0..6 {
         if !matches!(ultimo, Err(std::fs::TryLockError::WouldBlock)) {
@@ -841,6 +849,46 @@ fn resultado_da_trava(r: Result<(), std::fs::TryLockError>) -> Resultado<()> {
                  (pasta de rede ou sem permissão). Guarde os dados numa pasta deste computador.",
             ))
         }
+    }
+}
+
+/// 010 (T024b, V2): o marcador do erro da pasta dos dados (a ponte e a tela decidem pelo marcador, nunca pelo texto).
+pub const CAMPO_PASTA_DOS_DADOS: &str = "pasta_dos_dados";
+/// O começo da frase da pasta dos dados.
+pub const TEXTO_PASTA_DOS_DADOS: &str = "Não deu para usar a pasta dos dados";
+/// O conselho do disco cheio na pasta dos dados (é deste computador).
+pub const TEXTO_LIBERE_ESPACO_NESTE_COMPUTADOR: &str = "Libere espaço neste computador e tente de novo.";
+
+/// 010 (T024b, V2): a frase da pasta dos dados que não deu para usar, pelo tipo do erro (nunca pelo texto do sistema):
+/// "Não deu para usar a pasta dos dados: <causa>. <conselho>". Sem causa conhecida, a frase segura do disco.
+pub fn erro_da_pasta_dos_dados(e: &std::io::Error) -> Erro {
+    let frase = match crate::arquivos::frase_do_disco(e.kind(), true) {
+        Some(causa) if causa == crate::arquivos::TEXTO_DISCO_CHEIO => {
+            format!("{TEXTO_PASTA_DOS_DADOS}: {causa}. {TEXTO_LIBERE_ESPACO_NESTE_COMPUTADOR}")
+        }
+        Some(causa) => format!("{TEXTO_PASTA_DOS_DADOS}: {causa}. {}", crate::arquivos::TEXTO_DISCO_TENTE_DE_NOVO),
+        None => format!("{TEXTO_PASTA_DOS_DADOS}. {}", crate::arquivos::TEXTO_DISCO_TENTE_DE_NOVO),
+    };
+    Erro::campo(CAMPO_PASTA_DOS_DADOS, frase)
+}
+
+/// 010 (T024b, V2 e V3): a frase da tela de erro da abertura. O detalhe (o caminho e o `Display`, com o texto do
+/// sistema) vai ao registro, uma linha enquanto ele não muda. Os quatro marcadores da abertura e as recusas escritas de
+/// propósito (`Validacao`, como o "já está aberto") ficam como estão; o erro do banco, o interno e os outros viram a
+/// frase segura.
+pub fn frase_da_abertura(e: &Erro, caminho: &Path) -> String {
+    let tipo = match e {
+        Erro::Validacao { campo: Some(c), .. } => c.as_str(),
+        Erro::Validacao { .. } => "validacao",
+        Erro::SemSessao => "sem_sessao",
+        Erro::NaoEncontrado(_) => "nao_encontrado",
+        Erro::Banco(_) => "banco",
+        Erro::Interno(_) => "interno",
+    };
+    crate::registro::anotar_limitado(&format!("abertura:{tipo}"), &format!("abertura: {}: {e}", caminho.display()));
+    match e {
+        Erro::Validacao { mensagem, .. } => mensagem.clone(),
+        _ => crate::erro::TEXTO_FRASE_SEGURA.to_string(),
     }
 }
 
@@ -1278,11 +1326,8 @@ impl Servico {
                 crate::registro::anotar(&format!(
                     "{comando}: pânico (veja a linha anterior); só consultas até reabrir"
                 ));
-                json!({
-                    "ok": false,
-                    "erro": "Erro interno inesperado. Confira se a operação foi gravada antes de repetir. Feche e abra o Rustinho para continuar.",
-                    "campo": null
-                })
+                // 010 (T024b, V4): a frase da família da frase segura (o detalhe ficou no registro, acima).
+                json!({ "ok": false, "erro": crate::erro::TEXTO_PELA_METADE, "campo": null })
             }
         };
         self.se_a_sessao_mudou(quem_antes);
@@ -6214,7 +6259,14 @@ mod testes {
         let mut s = conectado();
         let r = chamar(&mut s, "__teste_panico", r#"{"onde":"antes_do_commit"}"#);
         assert_eq!(r["ok"], false);
-        assert!(r["erro"].as_str().unwrap().contains("Erro interno"));
+        // 010 (T024b, A12): a frase da família da frase segura (o `TEXTO_PELA_METADE`, aqui como literal), sem "Erro
+        // interno".
+        assert_eq!(
+            r["erro"].as_str().unwrap(),
+            "Não deu certo agora. Confira se a operação foi gravada antes de repetir e reabra o Rustinho; se o problema \
+             voltar, avise o suporte."
+        );
+        assert!(!r["erro"].as_str().unwrap().contains("Erro interno"));
         // Nada de dado técnico na resposta.
         assert!(!r.to_string().contains("segredo123"));
         assert_eq!(categorias_teste(&s), 0, "a transação foi desfeita");
@@ -6224,7 +6276,8 @@ mod testes {
         assert_eq!(chamar(&mut s, "produtos_buscar", r#"{"texto":""}"#)["ok"], true);
         let r = chamar(&mut s, "produto_salvar", r#"{"nome":"X"}"#);
         assert_eq!(r["ok"], false);
-        assert!(r["erro"].as_str().unwrap().contains("Feche e abra"));
+        // 010 (T024b, A12): o `TEXTO_COMPROMETIDO` novo manda reabrir.
+        assert!(r["erro"].as_str().unwrap().contains("Reabra o Rustinho"), "{r}");
         let r = chamar(&mut s, "__teste_panico", r#"{"onde":"nenhum"}"#);
         assert_eq!(r["ok"], false);
         assert_eq!(categorias_teste(&s), 0);
@@ -6349,7 +6402,8 @@ mod testes {
         let mudancas = s.banco.conn.total_changes();
         let r = chamar(&mut s, "encomenda_whatsapp", &json!({ "id": id }).to_string());
         assert_eq!(r["ok"], false, "gravou depois do pânico: {r}");
-        assert!(r["erro"].as_str().unwrap().contains("Feche e abra"), "{r}");
+        // 010 (T024b, A12): o `TEXTO_COMPROMETIDO` novo manda reabrir.
+        assert!(r["erro"].as_str().unwrap().contains("Reabra o Rustinho"), "{r}");
         assert_eq!(aviso_da_encomenda(&s, &id), antes, "avisado_em/atualizado_em mudaram");
         assert_eq!(s.banco.conn.total_changes(), mudancas);
         // Consultas que só leem continuam (a política do C-15).

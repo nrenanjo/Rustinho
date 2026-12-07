@@ -343,7 +343,8 @@ fn ler(comum: &Comum, conexao: &mut Option<(Connection, u64)>, geracao: u64, tra
             *conexao = None;
             comum.travar().conexao_aberta = false;
             comum.sinal.notify_all();
-            resposta_de_erro("Erro interno inesperado na consulta. Tente de novo.")
+            // 010 (T024b, V4): a frase segura (a consulta só lê: tentar de novo adianta).
+            resposta_de_erro(crate::erro::TEXTO_FRASE_SEGURA)
         }
     }
 }
