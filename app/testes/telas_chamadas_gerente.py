@@ -15,7 +15,9 @@ banco só é lido (somente leitura) para conferir o que o núcleo gravou.
   R4  o núcleo gravou exatamente um estorno (banco lido só para leitura);
   B1  Backup › "Fazer backup agora": a tela mostra o resultado ("Backup feito
       e conferido.") e a cópia aparece na pasta;
-  B2  com a pasta do backup trocada por um arquivo, a tela mostra o erro.
+  B2  com a pasta do backup trocada por um arquivo, a tela mostra o erro;
+  B3  (010, T024a) esse erro diz o nome da pasta ("“backups”"), sem o caminho
+      inteiro nem o texto do sistema ("os error").
 
 Antes da correção (4b253c6): R1, R2, R3, B1 e B2 falham (H11: o diálogo de
 motivo do Receber usava o retorno de `acao(…)` sem o `pronto`; H12: a seção
@@ -182,10 +184,17 @@ def main():
                 f.write("não é uma pasta\n")
             time.sleep(2.0)
             clicou = rr.clicar("Fazer backup agora")
-            erro = esperar_texto(rr, ["O backup não deu certo", "Não deu para gravar na pasta"], 40) if clicou else ""
+            erro = esperar_texto(rr, ["O backup não deu certo", "Não deu para gravar o backup",
+                                      "Não deu para gravar na pasta"], 40) if clicou else ""
             rr.foto("-6-backup-erro")
             conferir("B2", "com a pasta trocada por um arquivo, a tela mostra o erro",
                      "no lugar da pasta tem um arquivo" in erro, f"clicou={clicou}; tela={erro!r}")
+            # 010 (T024a, R1): a frase do erro diz o nome da pasta ("“backups”"), sem o caminho inteiro nem o
+            # texto do sistema ("os error").
+            caminho_na_tela = modelo in erro or pasta_backups in erro
+            conferir("B3", "o erro do backup diz o nome da pasta, sem o caminho inteiro nem o \"os error\"",
+                     bool(erro) and "“backups”" in erro and not caminho_na_tela and "os error" not in erro,
+                     f"tela={erro!r}; caminho na tela={caminho_na_tela}")
         finally:
             rr.fechar()
     finally:

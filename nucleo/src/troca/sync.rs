@@ -76,6 +76,9 @@ pub use aplicacao::*;
 pub use base::*;
 pub use caixas::*;
 use cifra::*;
+// 010 (T024a, E-99 B-5): as frases do erro de rede, para o ciclo (`caminhos.rs`) reconhecer e completar. (A
+// `frase_da_rede` fica em `cifra`: ninguém de fora a usa, e a reexportação sem uso daria aviso.)
+pub(crate) use cifra::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
 pub use cliente::*;
 pub use conflitos::*;
 use fio::*;
@@ -256,9 +259,15 @@ mod testes {
             crate::faixas::para_testes::peca(&a, &u, "Depois da cópia");
             // Quem pede a ela não recebe nada (C8: recusado por ela, com o
             // servidor no ar — não "Connection refused").
+            // 010 (T024a, T14): com o `rede()` novo, a conexão recusada vira a frase "O outro computador não
+            // respondeu…" (e o tipo desconhecido, "Não deu para falar com o outro computador…"): nenhuma das duas
+            // pode aparecer, senão o servidor estava fora do ar.
             let r = puxar(&cb, &para_a, 48302);
             assert!(
-                matches!(&r, Err(e) if !e.to_string().contains("Connection refused") && !e.to_string().contains("os error 111")),
+                matches!(&r, Err(e) if !e.to_string().contains("Connection refused")
+                    && !e.to_string().contains("os error 111")
+                    && !e.to_string().contains("O outro computador não respondeu. Veja se ele está ligado e na mesma rede.")
+                    && !e.to_string().contains("Não deu para falar com o outro computador agora. Tente de novo; se continuar, avise o suporte.")),
                 "{r:?}"
             );
             assert_eq!(produtos_b(&b), 1, "nada depois da cópia");

@@ -87,9 +87,67 @@ pub fn anotar(texto: &str) {
     }
 }
 
+/// 010 (T024a, E-99 M-4): de quanto em quanto tempo uma falha que se repete igual é anotada de novo.
+const REPETIR_DEPOIS: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
+
+/// O último texto anotado de cada chave e quando (só na memória; zera ao abrir o Rustinho de novo).
+static ULTIMOS: Mutex<Option<std::collections::HashMap<String, (String, std::time::Instant)>>> = Mutex::new(None);
+
+/// 010 (T024a, E-99 M-4): como o `anotar`, para as falhas que se repetem sozinhas (a troca de dados tenta de novo a
+/// cada poucos segundos): anota quando o texto daquela `chave` muda, ou quando o mesmo texto volta depois de 6 horas.
+pub fn anotar_limitado(chave: &str, texto: &str) {
+    anotar_limitado_em(chave, texto, std::time::Instant::now());
+}
+
+fn anotar_limitado_em(chave: &str, texto: &str, agora: std::time::Instant) {
+    let anotar_agora = {
+        let mut ultimos = ULTIMOS.lock().unwrap_or_else(|e| e.into_inner());
+        let mapa = ultimos.get_or_insert_with(Default::default);
+        let repetido = mapa
+            .get(chave)
+            .is_some_and(|(t, quando)| t == texto && agora.saturating_duration_since(*quando) < REPETIR_DEPOIS);
+        if !repetido {
+            // As chaves antigas saem (as pendências e os endereços mudam com o tempo): o mapa não cresce sem fim.
+            if mapa.len() >= 256 {
+                mapa.retain(|_, (_, quando)| agora.saturating_duration_since(*quando) < REPETIR_DEPOIS);
+            }
+            mapa.insert(chave.to_string(), (texto.to_string(), agora));
+        }
+        !repetido
+    };
+    if anotar_agora {
+        anotar(texto);
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// 010 (T024a, T16): a mesma falha seguida anota uma vez; a mudança do texto anota de novo; depois de 6 horas, o
+    /// mesmo texto anota outra vez.
+    #[test]
+    fn t024a_anotar_limitado_anota_quando_muda_ou_depois_de_6_horas() {
+        let id = crate::tempo::novo_id();
+        let chave = format!("teste:{id}");
+        let a = format!("falha de teste A {id}");
+        let b = format!("falha de teste B {id}");
+        let t0 = std::time::Instant::now();
+        anotar_limitado_em(&chave, &a, t0);
+        anotar_limitado_em(&chave, &a, t0 + std::time::Duration::from_secs(10));
+        assert_eq!(ler_teste_contagem(&a), 1, "duas falhas iguais seguidas: uma linha");
+        anotar_limitado_em(&chave, &b, t0 + std::time::Duration::from_secs(20));
+        assert_eq!(ler_teste_contagem(&b), 1, "o texto mudou: anota");
+        anotar_limitado_em(&chave, &a, t0 + std::time::Duration::from_secs(30));
+        assert_eq!(ler_teste_contagem(&a), 2, "voltou ao primeiro texto: mudou de novo, anota");
+        anotar_limitado_em(&chave, &a, t0 + std::time::Duration::from_secs(30 + 6 * 60 * 60 - 1));
+        assert_eq!(ler_teste_contagem(&a), 2, "antes das 6 horas, não repete");
+        anotar_limitado_em(&chave, &a, t0 + std::time::Duration::from_secs(30 + 6 * 60 * 60));
+        assert_eq!(ler_teste_contagem(&a), 3, "depois de 6 horas, anota de novo");
+        // Outra chave com o mesmo texto não é calada pela primeira.
+        anotar_limitado_em(&format!("outra:{id}"), &b, t0 + std::time::Duration::from_secs(40));
+        assert_eq!(ler_teste_contagem(&b), 2);
+    }
 
     #[test]
     fn grava_e_troca_o_arquivo() {

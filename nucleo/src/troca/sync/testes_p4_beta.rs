@@ -1051,11 +1051,115 @@ fn t008_o_lote_suspenso_na_beta() {
         alteracao_de_config("caixa-x", "loja_id", "loja-falsa"),
         alteracao_de_config("caixa-x", "caixa_retirado:disp-q", "{}"),
     ];
-    super::aplicacao::suspender_lote(&mut b.conn, &lista, "caixa-x", 1, "erro de teste", None).unwrap();
+    super::aplicacao::suspender_lote(
+        &mut b.conn,
+        &lista,
+        "caixa-x",
+        1,
+        "erro de teste",
+        super::aplicacao::TEXTO_LOTE_RECUSADO,
+        None,
+    )
+    .unwrap();
     assert_eq!(pendencias_de(&b, &lista[0].id), 0, "backup_publica: descartada, sem pendência");
     assert_eq!(pendencias_de(&b, &lista[1].id), 1, "loja_nome: a que falhou vira pendência");
     assert_eq!(pendencias_de(&b, &lista[2].id), 0, "loja_id: descartada");
     assert_eq!(pendencias_de(&b, &lista[3].id), 0, "caixa_retirado: descartada");
+}
+
+/// 010 (T024a, T10b): o `suspender_lote` grava só a frase (na pendência e no caixa); o detalhe vai ao registro.
+#[test]
+fn t024a_o_lote_suspenso_grava_so_a_frase() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    b.conn
+        .execute(
+            "INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('caixa-x', 'Caixa X', '10.0.0.9:47810')",
+            [],
+        )
+        .unwrap();
+    let lista = vec![alteracao_de_config("caixa-x", "loja_nome", "Nome Novo")];
+    let detalhe = format!("CHECK constraint failed: teste {}", crate::tempo::novo_id());
+    let tela = super::aplicacao::TEXTO_LOTE_RECUSADO;
+    super::aplicacao::suspender_lote(&mut b.conn, &lista, "caixa-x", 0, &detalhe, tela, None).unwrap();
+    let (guardado, ultimo): (String, String) = b
+        .conn
+        .query_row(
+            "SELECT detalhe, COALESCE(ultimo_erro, '') FROM sync_pendencia WHERE alteracao_id = ?1",
+            [&lista[0].id],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((guardado.as_str(), ultimo.as_str()), (tela, tela));
+    let par: String =
+        b.conn.query_row("SELECT erro FROM sync_par WHERE dispositivo = 'caixa-x'", [], |l| l.get(0)).unwrap();
+    assert_eq!(par, format!("Uma alteração vinda deste caixa não pôde ser aplicada. {tela}"));
+    assert!(!par.contains(&detalhe));
+    assert_eq!(
+        crate::registro::ler_teste_contagem(&format!("troca de dados: lote de 1 alterações suspenso: {detalhe}")),
+        1,
+        "o detalhe não foi ao registro"
+    );
+}
+
+/// 010 (T024a, T13): a frase de cada recusa do banco ao aplicar uma alteração.
+#[test]
+fn t024a_frase_do_lote_por_codigo() {
+    use super::aplicacao::{frase_do_lote, TEXTO_LOTE_FALTA_DEPENDENCIA, TEXTO_LOTE_RECUSADO, TEXTO_LOTE_REPETIDO};
+    let falha = |codigo: i32| rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(codigo), None);
+    assert_eq!(frase_do_lote(&falha(2067)), TEXTO_LOTE_REPETIDO, "UNIQUE");
+    assert_eq!(frase_do_lote(&falha(1555)), TEXTO_LOTE_REPETIDO, "PRIMARY KEY");
+    assert_eq!(frase_do_lote(&falha(787)), TEXTO_LOTE_FALTA_DEPENDENCIA, "FOREIGN KEY");
+    assert_eq!(frase_do_lote(&falha(275)), TEXTO_LOTE_RECUSADO, "CHECK");
+    assert_eq!(frase_do_lote(&falha(1299)), TEXTO_LOTE_RECUSADO, "NOT NULL");
+    assert_eq!(frase_do_lote(&falha(20)), TEXTO_LOTE_RECUSADO, "tipo errado (SQLITE_MISMATCH)");
+    assert_eq!(frase_do_lote(&rusqlite::Error::InvalidQuery), TEXTO_LOTE_RECUSADO);
+    // Os códigos de verdade do SQLite: os números escritos no código são os certos.
+    let c = rusqlite::Connection::open_in_memory().unwrap();
+    c.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE t (x TEXT UNIQUE, n INTEGER CHECK (n > 0));
+         CREATE TABLE p (id TEXT PRIMARY KEY);
+         CREATE TABLE f (p_id TEXT REFERENCES p (id));
+         INSERT INTO t (x) VALUES ('a'); INSERT INTO p VALUES ('a');",
+    )
+    .unwrap();
+    for (sql, esperada) in [
+        ("INSERT INTO t (x) VALUES ('a')", TEXTO_LOTE_REPETIDO),
+        ("INSERT INTO p VALUES ('a')", TEXTO_LOTE_REPETIDO),
+        ("INSERT INTO f VALUES ('nao-existe')", TEXTO_LOTE_FALTA_DEPENDENCIA),
+        ("INSERT INTO t (x, n) VALUES ('b', 0)", TEXTO_LOTE_RECUSADO),
+    ] {
+        let e = c.execute(sql, []).unwrap_err();
+        assert_eq!(frase_do_lote(&e), esperada, "{sql}: {e}");
+    }
+}
+
+/// 010 (T024a, T15 do lote; emenda E-100): a linha que o caixa mostra ("Uma alteração vinda deste caixa não pôde ser
+/// aplicada." mais a frase) cabe nos 120 caracteres, com cada uma das três frases. Parecer 101 (AJ-6): "deste caixa"
+/// é só o caixa de onde a alteração veio; a frase do motivo não fala de "caixa" (quem recusou é o seu computador).
+#[test]
+fn t024a_a_linha_do_lote_cabe_em_120() {
+    use super::aplicacao::{TEXTO_LOTE_FALTA_DEPENDENCIA, TEXTO_LOTE_RECUSADO, TEXTO_LOTE_REPETIDO};
+    assert_eq!(TEXTO_LOTE_RECUSADO, "Os dados não passaram na conferência do seu computador.");
+    assert_eq!(TEXTO_LOTE_REPETIDO, "Repete um cadastro que já existe no seu computador.");
+    for tela in [TEXTO_LOTE_REPETIDO, TEXTO_LOTE_FALTA_DEPENDENCIA, TEXTO_LOTE_RECUSADO] {
+        let mut b = Banco::em_memoria().unwrap();
+        crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        b.conn
+            .execute(
+                "INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('caixa-x', 'Caixa X', '10.0.0.9:47810')",
+                [],
+            )
+            .unwrap();
+        let lista = vec![alteracao_de_config("caixa-x", "loja_nome", "Nome Novo")];
+        super::aplicacao::suspender_lote(&mut b.conn, &lista, "caixa-x", 0, "detalhe", tela, None).unwrap();
+        let par: String =
+            b.conn.query_row("SELECT erro FROM sync_par WHERE dispositivo = 'caixa-x'", [], |l| l.get(0)).unwrap();
+        assert_eq!(par, format!("Uma alteração vinda deste caixa não pôde ser aplicada. {tela}"));
+        assert!(!tela.contains("caixa"), "o motivo fala de \"caixa\" com outro sentido: {tela}");
+        assert!(par.chars().count() <= 120, "{} caracteres: {par}", par.chars().count());
+    }
 }
 
 /// 010 (T008, P5; revisões 18 e 21): no `Modo::Reaplicar`, uma pendência do que a Beta descarta (guardada antes, por

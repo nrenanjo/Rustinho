@@ -1424,3 +1424,84 @@ fn r3_cod8_loja_com_dados_sobe_da_33_para_a_34() {
     };
     assert_eq!((raiz("a"), raiz("b"), raiz("x"), raiz("d")), ("a".into(), "a".into(), "a".into(), "k".into()));
 }
+
+// ---------------------------------------------------------------------------
+// 010 (T024a, V8 do 26a com a emenda E-99): a alteração recusada pelo banco
+// mostra uma frase, sem o texto do SQLite ("CHECK constraint failed: …").
+// ---------------------------------------------------------------------------
+
+/// A frase da recusa por uma regra do banco que não é repetição nem dependência (E-99, B-1).
+const T024A_LOTE_RECUSADO: &str = "Os dados não passaram na conferência do seu computador.";
+
+/// T10 (o `erro_de_check_…` mais forte): a pendência guarda a frase no `detalhe` e no `ultimo_erro`, e o erro do
+/// caixa (`sync_par.erro`) diz que a alteração não pôde ser aplicada, com a frase, sem o texto do SQLite.
+#[test]
+fn t024a_erro_de_check_mostra_a_frase_e_nao_o_texto_do_banco() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Caixa 2");
+    let lote = vec![
+        alteracao("a1", 1, "pessoa", json!(["p1"]), Some(pessoa("p1", "Zé")), Some("op-a")),
+        alteracao("a2", 2, "ordem_servico", json!(["o1"]), Some(os("o1", "situacao_que_nao_existe")), Some("op-b")),
+    ];
+    let r = aplicar_lote(&mut b, &lote, 0);
+    assert!(r.suspenso && r.avancou);
+    let (motivo, detalhe, ultimo): (String, String, String) = b
+        .conn
+        .query_row(
+            "SELECT motivo, detalhe, COALESCE(ultimo_erro, '') FROM sync_pendencia WHERE alteracao_id = 'a2'",
+            [],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(motivo, "erro_aplicacao", "o motivo (que a lógica lê) não muda");
+    assert_eq!(detalhe, T024A_LOTE_RECUSADO);
+    assert_eq!(ultimo, T024A_LOTE_RECUSADO);
+    let erro: String =
+        b.conn.query_row("SELECT erro FROM sync_par WHERE dispositivo = 'caixa-2'", [], |l| l.get(0)).unwrap();
+    assert_eq!(erro, format!("Uma alteração vinda deste caixa não pôde ser aplicada. {T024A_LOTE_RECUSADO}"));
+    for tecnico in ["constraint", "CHECK", "situacao_que_nao_existe"] {
+        assert!(!erro.contains(tecnico), "o texto do banco foi para a tela ({tecnico}): {erro}");
+    }
+}
+
+/// T11: tentar de novo uma pendência que o banco ainda recusa grava a frase no `ultimo_erro` (não o texto do
+/// SQLite) e anota o detalhe no registro ("troca de dados: pendência {id} ainda recusada: {erro}").
+#[test]
+fn t024a_reaplicar_recusado_grava_a_frase_e_anota_o_detalhe() {
+    // O texto que o SQLite dá a esta recusa: o mesmo INSERT num banco vazio (a mesma regra recusa).
+    let sqlite = {
+        let v = Banco::em_memoria().unwrap();
+        v.conn
+            .execute(
+                "INSERT INTO ordem_servico (id, numero, dispositivo, caixa_nome, situacao, criado_em, atualizado_em)
+                 VALUES ('o1', 1, 'caixa-2', 'Caixa 2', 'situacao_que_nao_existe', '2026-10-27', '2026-10-27')",
+                [],
+            )
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(sqlite.contains("CHECK"), "{sqlite}");
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Caixa 2");
+    // Um id único (B-6): a contagem do registro não se mistura com a de outros testes.
+    let id = format!("t024a-{}", crate::tempo::novo_id());
+    let lote = vec![alteracao(&id, 1, "ordem_servico", json!(["o1"]), Some(os("o1", "situacao_que_nao_existe")), None)];
+    let r = aplicar_lote(&mut b, &lote, 0);
+    assert!(r.suspenso);
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 0, "a regra do banco ainda recusa");
+    let (tentativas, ultimo): (i64, String) = b
+        .conn
+        .query_row(
+            "SELECT tentativas, COALESCE(ultimo_erro, '') FROM sync_pendencia WHERE alteracao_id = ?1",
+            [&id],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )
+        .unwrap();
+    assert!(tentativas >= 1, "a tentativa foi contada");
+    assert_eq!(ultimo, T024A_LOTE_RECUSADO);
+    assert_eq!(
+        crate::registro::ler_teste_contagem(&format!("troca de dados: pendência {id} ainda recusada: {sqlite}")),
+        1,
+        "o detalhe da recusa não foi ao registro"
+    );
+}

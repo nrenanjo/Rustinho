@@ -528,7 +528,9 @@ pub fn aplicar_de(
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         match aplicar_dentro(conn, lista, origem, cursor.as_ref(), Modo::Normal) {
             Ok(a) => Ok(a),
-            Err(Falha::Lote { indice, erro }) => suspender_lote(conn, lista, origem, indice, &erro, cursor.as_ref()),
+            Err(Falha::Lote { indice, erro, tela }) => {
+                suspender_lote(conn, lista, origem, indice, &erro, tela, cursor.as_ref())
+            }
             Err(Falha::Outra(e)) => Err(e),
         }
     }));

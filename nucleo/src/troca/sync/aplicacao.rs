@@ -49,7 +49,8 @@ pub(super) enum Modo {
 pub(super) enum Falha {
     /// A regra do banco recusou uma alteração do lote (índice na lista): o
     /// lote inteiro é desfeito.
-    Lote { indice: usize, erro: String },
+    /// 010 (T024a): `erro` é o detalhe (vai ao registro); `tela` é a frase para a tela (`frase_do_lote`).
+    Lote { indice: usize, erro: String, tela: &'static str },
     /// Outro problema (disco, banco ocupado...): nada muda, tenta depois.
     Outra(Erro),
 }
@@ -71,6 +72,37 @@ impl From<rusqlite::Error> for Falha {
 pub(super) fn erro_dos_dados(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _)
         if matches!(f.code, rusqlite::ErrorCode::ConstraintViolation | rusqlite::ErrorCode::TypeMismatch))
+}
+
+// 010 (T024a, V8 do 26a, com a emenda E-99 B-1): por que o banco deste caixa recusou uma alteração vinda de outro,
+// em palavras simples (o texto do SQLite vai só ao registro).
+/// A alteração repete um cadastro que já existe (UNIQUE, PRIMARY KEY). Sem o exemplo, para a linha do caixa caber
+/// nos 120 caracteres (emenda E-100; teste `t024a_a_linha_do_lote_cabe_em_120`). Parecer 101 (AJ-6): "deste caixa"
+/// fica só para o caixa de onde a alteração veio; o que recusou é "o seu computador".
+pub const TEXTO_LOTE_REPETIDO: &str = "Repete um cadastro que já existe no seu computador.";
+/// A alteração depende de um cadastro que não veio (FOREIGN KEY).
+pub const TEXTO_LOTE_FALTA_DEPENDENCIA: &str = "Depende de um cadastro que não chegou junto.";
+/// Outra regra do banco (CHECK, NOT NULL, tipo errado).
+pub const TEXTO_LOTE_RECUSADO: &str = "Os dados não passaram na conferência do seu computador.";
+/// O começo da linha do caixa de onde veio o lote suspenso (parecer 101, AJ-6; o "não pôde ser aplicada" fica:
+/// `testes_0915.rs`).
+pub const TEXTO_LOTE_COMECO: &str = "Uma alteração vinda deste caixa não pôde ser aplicada.";
+
+/// Os códigos estendidos do SQLite (`sqlite3.h`): `SQLITE_CONSTRAINT_UNIQUE`, `_PRIMARYKEY` e `_FOREIGNKEY`.
+const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
+const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
+const SQLITE_CONSTRAINT_FOREIGNKEY: i32 = 787;
+
+/// A frase da tela de uma recusa do banco ao aplicar uma alteração.
+pub(super) fn frase_do_lote(e: &rusqlite::Error) -> &'static str {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) => match f.extended_code {
+            SQLITE_CONSTRAINT_UNIQUE | SQLITE_CONSTRAINT_PRIMARYKEY => TEXTO_LOTE_REPETIDO,
+            SQLITE_CONSTRAINT_FOREIGNKEY => TEXTO_LOTE_FALTA_DEPENDENCIA,
+            _ => TEXTO_LOTE_RECUSADO,
+        },
+        _ => TEXTO_LOTE_RECUSADO,
+    }
 }
 
 /// O que está pendente agora: registros, operações e motivos (para decidir
@@ -546,7 +578,7 @@ pub(super) fn aplicar_dentro(
         }
         let falha = |e: rusqlite::Error| -> Falha {
             if erro_dos_dados(&e) {
-                Falha::Lote { indice, erro: e.to_string() }
+                Falha::Lote { indice, erro: e.to_string(), tela: frase_do_lote(&e) }
             } else {
                 Falha::Outra(e.into())
             }
@@ -624,6 +656,7 @@ pub(super) fn aplicar_dentro(
                 return Err(Falha::Lote {
                     indice,
                     erro: format!("{tabela} aponta para {pai} {falta}, gravado neste lote, e não o encontra"),
+                    tela: TEXTO_LOTE_FALTA_DEPENDENCIA,
                 });
             }
         }
@@ -836,12 +869,14 @@ pub(super) fn marcar_resolvida(conn: &Connection, id: &str) -> Resultado<()> {
 /// Numa transação nova: o lote inteiro vai para as pendências (a que falhou
 /// com o erro; as outras como suspensas junto) e a numeração avança, para a
 /// troca seguir com os lotes seguintes. Nada do lote entra nas tabelas.
+/// 010 (T024a): `erro` é o detalhe (só vai ao registro); `tela` é a frase gravada na pendência e no caixa.
 pub(super) fn suspender_lote(
     conn: &mut Connection,
     lista: &[Alteracao],
     origem: &str,
     indice: usize,
     erro: &str,
+    tela: &str,
     cursor: Option<&AvancoCursor>,
 ) -> Resultado<Aplicacao> {
     crate::registro::anotar(&format!("troca de dados: lote de {} alterações suspenso: {erro}", lista.len()));
@@ -861,10 +896,10 @@ pub(super) fn suspender_lote(
             continue;
         }
         if i == indice {
-            guardar_pendencia(&tx, origem, a, "erro_aplicacao", erro)?;
+            guardar_pendencia(&tx, origem, a, "erro_aplicacao", tela)?;
             tx.execute(
                 "UPDATE sync_pendencia SET ultimo_erro = ?2 WHERE lado = 'recebida' AND alteracao_id = ?1",
-                params![a.id, erro],
+                params![a.id, tela],
             )?;
         } else {
             guardar_pendencia(
@@ -881,13 +916,8 @@ pub(super) fn suspender_lote(
     if !origem.is_empty() {
         tx.execute(
             "UPDATE sync_par SET erro = ?2 WHERE dispositivo = ?1",
-            params![
-                origem,
-                format!(
-                    "Uma alteração vinda deste caixa não pôde ser aplicada ({erro}). O lote ficou guardado nas pendências; \
-                     a troca continua com o resto."
-                )
-            ],
+            // 010 (T024a, E-99 M-3): curta, com a frase (o "não pôde ser aplicada" fica: `testes_0915.rs`).
+            params![origem, format!("{TEXTO_LOTE_COMECO} {tela}")],
         )?;
     }
     tx.commit()?;
@@ -960,7 +990,7 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
             )?;
             Ok((antes - depois).max(0) as usize)
         }
-        Err(Falha::Lote { indice, erro }) => {
+        Err(Falha::Lote { indice, erro, tela }) => {
             let agora = tempo::agora();
             let tx = conn.transaction()?;
             tx.execute(
@@ -969,9 +999,14 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
                 [&agora],
             )?;
             if let Some(a) = alteracoes.get(indice) {
+                // 010 (T024a): o detalhe vai ao registro (uma linha enquanto ele não muda; E-99, M-4); a tela, a frase.
+                crate::registro::anotar_limitado(
+                    &format!("pendencia:{}", a.id),
+                    &format!("troca de dados: pendência {} ainda recusada: {erro}", a.id),
+                );
                 tx.execute(
                     "UPDATE sync_pendencia SET ultimo_erro = ?2 WHERE lado = 'recebida' AND alteracao_id = ?1",
-                    params![a.id, erro],
+                    params![a.id, tela],
                 )?;
             }
             tx.commit()?;

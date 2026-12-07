@@ -474,6 +474,28 @@ fn estab_erro_depois_da_troca_nao_deixa_usar_o_banco_pela_metade() {
     let _ = std::fs::remove_dir_all(&l.pasta);
 }
 
+/// 010 (T024a, T7; ponto o do plano): o erro depois de trocar o banco mostra só a frase da restauração pela metade,
+/// sem o "({e})" técnico no fim (o detalhe já vai ao registro). A frase pura é a mesma que a troca de dados e os
+/// ajustes usam (`motor.rs`, `ajustes.rs`).
+#[test]
+fn t024a_restauracao_pela_metade_mostra_so_a_frase() {
+    let l = loja("t024a-pela-metade");
+    {
+        let _vez = backup::testes::um_por_vez();
+        let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+        ok(&mut s, "entrar", json!({ "id": l.ana, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set("falhar_ao_terminar"));
+        let r = chamar(&mut s, "backup_restaurar", json!({ "arquivo": l.backup, "nuvem": false, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set(""));
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["erro"], crate::banco::RESTAURACAO_PELA_METADE, "{r}");
+    }
+    // Ao abrir, a restauração termina (como no teste de cima).
+    drop(crate::banco::Banco::abrir(&l.db).unwrap());
+    assert!(!marca(&l).exists());
+    let _ = std::fs::remove_dir_all(&l.pasta);
+}
+
 /// Item 2: restaurar uma cópia do Google Drive. O download (aqui, um rclone
 /// que leva 3 s para "baixar") NÃO para a troca de dados com os outros caixas
 /// (antes, ela ficava parada durante todo o download, que pode levar até meia

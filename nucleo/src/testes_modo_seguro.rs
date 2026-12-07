@@ -236,10 +236,18 @@ fn a3_sem_troca_de_dados_com_banco_com_defeito() {
         match &r {
             Ok(x) => assert_eq!(x.1, 0, "o banco com defeito entregou alterações: {r:?}"),
             // C8: a conexão chegou ao servidor (não é "Connection refused") e
-            // ele encerrou sem entregar nada.
+            // ele encerrou sem entregar nada. 010 (T024a, T14): com o `rede()` novo, a conexão recusada vira "O
+            // outro computador não respondeu…" (e o tipo desconhecido, "Não deu para falar com o outro
+            // computador…"): nenhuma das duas pode aparecer.
             Err(e) => assert!(
                 !e.to_string().contains("Connection refused")
                     && !e.to_string().contains("os error 111")
+                    && !e
+                        .to_string()
+                        .contains("O outro computador não respondeu. Veja se ele está ligado e na mesma rede.")
+                    && !e.to_string().contains(
+                        "Não deu para falar com o outro computador agora. Tente de novo; se continuar, avise o suporte."
+                    )
                     && e.to_string() != sync::TEXTO_CAIXA_SEM_APROVACAO,
                 "o servidor do caixa com defeito tinha de estar no ar (e a cópia, aprovada): {e}"
             ),

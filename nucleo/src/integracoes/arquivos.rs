@@ -6,6 +6,37 @@ use std::path::{Path, PathBuf};
 
 use crate::erro::{Erro, Resultado};
 
+// 010 (T024a, V5 e V6 do 26a, com a emenda E-99): a causa de um erro de disco, em palavras simples, para a frase da
+// tela (o texto do sistema e o caminho inteiro vão só ao registro). Ficam aqui, num lugar comum, para os outros erros
+// de disco reaproveitarem.
+/// O disco (ou a cota) acabou.
+pub const TEXTO_DISCO_CHEIO: &str = "o disco está cheio";
+/// O sistema não deixou o Rustinho usar a pasta.
+pub const TEXTO_DISCO_SEM_PERMISSAO: &str = "sem permissão para usar a pasta";
+/// A pasta escolhida não existe (o pen drive ou o HD foi tirado?).
+pub const TEXTO_DISCO_SUMIU: &str = "a pasta não foi encontrada";
+/// O disco foi montado só para leitura.
+pub const TEXTO_DISCO_SO_LEITURA: &str = "o disco só deixa ler";
+/// No caminho da pasta há um arquivo com o mesmo nome.
+pub const TEXTO_DISCO_ARQUIVO_NO_LUGAR: &str = "no lugar da pasta tem um arquivo";
+/// O conselho quando a causa não é uma das de cima.
+pub const TEXTO_DISCO_TENTE_DE_NOVO: &str = "Tente de novo; se continuar, avise o suporte.";
+
+/// A causa de um erro de disco, para a tela; `None` = uma causa que a pessoa não resolve (o ramo "outro").
+/// `interno` = a pasta é do próprio Rustinho (a pasta privada, a temporária, a marca da restauração): ali, "a pasta
+/// não foi encontrada" não ajuda (a pessoa não escolheu essa pasta), e o `NotFound` cai no "outro" (E-99, M-1).
+pub fn frase_do_disco(k: std::io::ErrorKind, interno: bool) -> Option<&'static str> {
+    use std::io::ErrorKind as K;
+    match k {
+        K::StorageFull | K::QuotaExceeded | K::FileTooLarge => Some(TEXTO_DISCO_CHEIO),
+        K::PermissionDenied => Some(TEXTO_DISCO_SEM_PERMISSAO),
+        K::NotFound if !interno => Some(TEXTO_DISCO_SUMIU),
+        K::ReadOnlyFilesystem => Some(TEXTO_DISCO_SO_LEITURA),
+        K::NotADirectory | K::AlreadyExists => Some(TEXTO_DISCO_ARQUIVO_NO_LUGAR),
+        _ => None,
+    }
+}
+
 /// Limites para não travar com uma pasta enorme por engano. No celular
 /// (2 GB de memória, às vezes 32 bits) os limites são menores (C-08): um
 /// ano de notas de uma loja cabe folgado nos dois.
@@ -739,6 +770,26 @@ fn de_rar(pacote: &str, caminho: &Path, saida: &mut Vec<Xml>, orc: &mut Orcament
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// 010 (T024a, T13): a causa de cada tipo de erro de disco, dentro e fora das pastas do próprio Rustinho.
+    #[test]
+    fn t024a_frase_do_disco_por_tipo() {
+        use std::io::ErrorKind as K;
+        for interno in [false, true] {
+            for k in [K::StorageFull, K::QuotaExceeded, K::FileTooLarge] {
+                assert_eq!(frase_do_disco(k, interno), Some("o disco está cheio"), "{k:?} {interno}");
+            }
+            assert_eq!(frase_do_disco(K::PermissionDenied, interno), Some("sem permissão para usar a pasta"));
+            assert_eq!(frase_do_disco(K::ReadOnlyFilesystem, interno), Some("o disco só deixa ler"));
+            assert_eq!(frase_do_disco(K::NotADirectory, interno), Some("no lugar da pasta tem um arquivo"));
+            assert_eq!(frase_do_disco(K::AlreadyExists, interno), Some("no lugar da pasta tem um arquivo"));
+            for k in [K::IsADirectory, K::Other, K::Interrupted, K::InvalidData, K::UnexpectedEof] {
+                assert_eq!(frase_do_disco(k, interno), None, "{k:?} {interno}");
+            }
+        }
+        assert_eq!(frase_do_disco(K::NotFound, false), Some("a pasta não foi encontrada"));
+        assert_eq!(frase_do_disco(K::NotFound, true), None, "na pasta do próprio Rustinho, o NotFound é \"outro\"");
+    }
 
     fn zip_com(arquivos: &[(&str, &[u8])]) -> Vec<u8> {
         use std::io::Write;
