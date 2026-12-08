@@ -700,14 +700,15 @@ pub(super) fn aceitar_anuncio(
 }
 
 /// O motivo, para a tela, de uma porta da troca de dados que não abre.
-pub(super) fn motivo_da_porta(protocolo: &str, porta: u16, erro: &str) -> String {
-    format!("não foi possível abrir a porta {protocolo} {porta} ({erro}); outro programa pode estar usando essa porta")
+/// O motivo que chega à tela (T023, parecer 121 M-1): sem o texto do sistema; ele vai só para o registro
+/// (`texto_da_porta`).
+pub(super) fn motivo_da_porta(protocolo: &str, porta: u16) -> String {
+    format!("não foi possível abrir a porta {protocolo} {porta}; outro programa pode estar usando essa porta")
 }
 
-/// O que vai para o registro quando uma porta da troca de dados não abre.
-#[cfg(test)]
-pub(super) fn texto_da_porta(protocolo: &str, porta: u16, erro: &str) -> String {
-    format!("troca de dados: {}", motivo_da_porta(protocolo, porta, erro))
+/// O que vai para o registro quando uma porta da troca de dados não abre: o motivo e o erro do sistema.
+pub(super) fn texto_da_porta(motivo: &str, erro: &str) -> String {
+    format!("troca de dados: {motivo} ({erro})")
 }
 
 /// RD-B (regra 5): identificação de qual instância do Rustinho neste computador
@@ -882,16 +883,17 @@ pub fn ocupante_em_conflito(meu_banco: &Path, porta_tcp: u16, porta_udp: u16) ->
     ocupante_da_porta("TCP", porta_tcp, meu_banco).or_else(|| ocupante_da_porta("UDP", porta_udp, meu_banco))
 }
 
-pub(super) fn motivo_da_porta_com_ocupante(protocolo: &str, porta: u16, erro: &str, meu_banco: &Path) -> String {
+/// O motivo que chega à tela, com quem ocupa a porta quando é outro Rustinho; o erro do sistema e a pasta do outro
+/// Rustinho ficam fora (T023, parecer 121 M-1) e vão para o registro (`texto_da_porta`).
+pub(super) fn motivo_da_porta_com_ocupante(protocolo: &str, porta: u16, _erro: &str, meu_banco: &Path) -> String {
     if let Some(o) = ocupante_da_porta(protocolo, porta, meu_banco) {
         let quem = resumo_ocupante(&o);
         format!(
-            "não foi possível abrir a porta {protocolo} {porta} ({erro}): já está em uso por outro Rustinho aberto \
-             neste computador ({quem}, em {})",
-            o.pasta
+            "não foi possível abrir a porta {protocolo} {porta}: já está em uso por outro Rustinho aberto neste \
+             computador, {quem}"
         )
     } else {
-        motivo_da_porta(protocolo, porta, erro)
+        motivo_da_porta(protocolo, porta)
     }
 }
 

@@ -30,8 +30,9 @@ O QUE FICA ISOLADO
 - Google Drive: desligado nesta versão (volta na 0.9.20).
 - Troca de dados: só conversa com outro Rustinho PORTÁTIL (portas 47820
   e 47821). Nunca com um caixa da loja. Para juntar dois portáteis, use
-  o convite: num deles, o gerente abre Configurações > Caixas da loja >
-  Aprovar caixa novo e digita o código que o outro mostra.
+  o convite: num deles, com a troca de dados ligada, o gerente abre
+  Configurações > Caixas da loja > Aprovar caixa novo e digita o código
+  que o outro mostra.
 - Não restaure aqui um backup da loja de verdade.
 
 
@@ -42,8 +43,8 @@ recusada. Para testar Compras, use uma CÓPIA do XML de uma nota de compra
 de verdade (o arquivo original fica onde está).
 
 
-DUAS LOJAS NO MESMO COMPUTADOR (parte B do roteiro: backup)
------------------------------------------------------------
+DUAS LOJAS NO MESMO COMPUTADOR (para testar o backup)
+-----------------------------------------------------
 Copie a pasta inteira (por exemplo, "Rustinho-Teste-2"). Cada cópia tem
 os seus próprios dados. Abra uma de cada vez.
 
@@ -55,8 +56,9 @@ Feche o Rustinho e apague a pasta inteira. Nada fica no computador.
 
 O QUE TESTAR
 ------------
-O roteiro está no arquivo ROTEIRO-DE-TESTE.txt, nesta pasta (é o mesmo
-do Linux; no Windows, em vez dos comandos do começo, use esta pasta). Anote em cada linha: certo, errado (o que apareceu) ou não deu
+Use o Rustinho como no dia a dia da loja, com dados de mentira: vender,
+receber, comprar pelo XML, backup e, com dois computadores, o convite.
+Anote o que deu certo, o que deu errado (o que apareceu) e o que não deu
 para fazer. Mande as fotos do que deu errado.
 
 Se o Rustinho fechar sozinho ou mostrar erro, mande também o arquivo

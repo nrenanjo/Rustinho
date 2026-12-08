@@ -115,7 +115,9 @@ mod testes {
         let interno = Erro::Interno("comando x: detalhe técnico".into());
         assert_eq!(interno.para_a_tela(), TEXTO_FRASE_SEGURA);
         assert!(interno.to_string().contains("detalhe técnico"));
-        let banco = Erro::Banco(rusqlite::Error::InvalidQuery);
+        // A base só cita o tipo `rusqlite::Error` (guarda `base_fica_embaixo_sem_sql_e_sem_ciclos`).
+        use rusqlite::Error as ErroDoBanco;
+        let banco = Erro::Banco(ErroDoBanco::InvalidQuery);
         assert_eq!(banco.para_a_tela(), TEXTO_FRASE_SEGURA);
         assert_eq!(Erro::validacao("Digite o nome.").para_a_tela(), "Digite o nome.");
     }

@@ -232,21 +232,62 @@ ApplicationWindow {
         }
     }
 
-    function temRascunhoAbertoNaPilha() {
-        for (let i = 0; i < pilha.depth; i++) {
+    // T023 (parecer 122 M-4): só conta como rascunho guardado a tela que sabe guardar (guardarRascunhoAgora). A de cima
+    // primeiro: o nome dela vai na pergunta de fechar (122 B-5).
+    function telaComRascunhoNaPilha() {
+        for (let i = pilha.depth - 1; i >= 0; i--) {
             const item = pilha.get(i, StackView.DontLoad)
-            if (!item)
+            if (!item || typeof item.guardarRascunhoAgora !== "function")
                 continue
             if (item.alterado === true && item.travada !== true)
-                return true
+                return item
             if (Array.isArray(item.carrinho) && item.carrinho.length > 0)
-                return true
+                return item
             if (typeof item.temRascunhoSignificativo === "function" && item.temRascunhoSignificativo())
-                return true
+                return item
             if (typeof item.rascunhoId === "string" && item.rascunhoId !== "" && item.rascunho === true)
+                return item
+        }
+        return null
+    }
+    function temRascunhoAbertoNaPilha() {
+        return telaComRascunhoNaPilha() !== null
+    }
+    // Uma tela que não guarda rascunho (as Configurações) com mudança ainda não salva: ao fechar, a mudança se perde.
+    function temMudancaSemSalvarNaPilha() {
+        for (let i = 0; i < pilha.depth; i++) {
+            const item = pilha.get(i, StackView.DontLoad)
+            if (item && typeof item.guardarRascunhoAgora !== "function" && item.alterado === true && item.travada !== true)
                 return true
         }
         return false
+    }
+    // T023 (parecer 122 M-1): com uma operação demorada rodando, o núcleo está ocupado e não responde à pergunta de
+    // fechar; a tela monta a pergunta sozinha, com a frase de cada operação (as mesmas do núcleo, sem nome interno).
+    function fechamentoComOperacaoRodando(comando) {
+        const r = { emAndamento: true, titulo: "Há uma operação em andamento",
+                    explicacao: "Uma operação ainda não terminou. Você pode esperar terminar ou fechar o Rustinho agora (o trabalho já guardado continua preservado).",
+                    textoSair: "Fechar agora" }
+        if (comando === "importar_previa") {
+            r.titulo = "O Rustinho está lendo os arquivos"
+            r.explicacao = "Os arquivos escolhidos ainda estão sendo lidos. Dá para fechar com segurança: nada foi cadastrado ainda."
+            r.textoSair = "Parar a leitura e sair"
+        } else if (comando === "compra_importar" || comando === "importar_cadastros") {
+            r.titulo = "Uma importação de arquivos está em andamento"
+            r.explicacao = "O Rustinho está importando os arquivos escolhidos. Dá para cancelar e fechar com segurança: as notas já confirmadas ficam guardadas e as restantes podem ser importadas depois, sem duplicar nada."
+            r.textoSair = "Cancelar importação e sair"
+        } else if (comando === "backup_restaurar" || comando === "inicio_restaurar") {
+            r.titulo = "A restauração do backup está em andamento"
+            r.explicacao = "O Rustinho está trocando os dados da loja pela cópia do backup. Essa etapa precisa terminar; se o programa for fechado agora, a restauração termina sozinha na próxima vez que o Rustinho abrir (nada fica misturado)."
+            r.textoSair = "Sair mesmo assim"
+        } else if (comando.indexOf("backup") === 0) {
+            r.titulo = "Um backup está sendo gravado"
+            r.explicacao = "O Rustinho está gerando uma cópia de segurança dos dados da loja. Você pode esperar alguns segundos até terminar ou cancelar a cópia agora (os dados da loja e os backups anteriores continuam intactos)."
+            r.textoSair = "Cancelar backup e sair"
+        } else if (["entrar", "gerente_liberar", "compra_conferir_autorizacao", "fiscal_ligar", "fiscal_ambiente_trocar"].indexOf(comando) >= 0) {
+            r.explicacao = "A conferência da senha ainda não terminou. Você pode esperar terminar ou fechar o Rustinho agora (o trabalho já guardado continua preservado)."
+        }
+        return r
     }
 
     // 7b / G9 / B1: ao sair com Esc/seta de uma tela aberta sobre trabalho de usuário desativado,
@@ -1615,14 +1656,17 @@ ApplicationWindow {
         if (fechar)
             fechar.accepted = false
         const cmdAtivo = Api.comandoAtivo() || comandoCriticoSimulado || (espera.visible ? "operacao_em_andamento" : "")
-        const temRascunho = temRascunhoAbertoNaPilha()
+        const comRascunho = telaComRascunhoNaPilha()
+        const temRascunho = comRascunho !== null
         if (temRascunho)
             guardarRascunhosDaPilha()
-        const r = Api.chamar("trabalho_fechamento_avaliar", {
+        let r = Api.chamar("trabalho_fechamento_avaliar", {
             comandoAtivo: cmdAtivo,
-            telaAtiva: pilha.currentItem && pilha.currentItem.nomeNaNavegacao ? pilha.currentItem.nomeNaNavegacao : "",
+            telaAtiva: comRascunho && comRascunho.nomeNaNavegacao ? comRascunho.nomeNaNavegacao : "",
             temRascunhoAberto: temRascunho
         })
+        if (!r.ok && (cmdAtivo !== "" || Sistema.ocupado()))
+            r = { ok: true, dados: fechamentoComOperacaoRodando(cmdAtivo) }
         if (r.ok && r.dados && r.dados.emAndamento) {
             avaliacaoFechamentoAtual = r.dados
             confirmar(
@@ -1635,6 +1679,12 @@ ApplicationWindow {
                 },
                 "perigo"
             )
+            return false
+        }
+        if (temMudancaSemSalvarNaPilha()) {
+            confirmar("Há mudanças sem salvar",
+                      "O que foi mudado nesta tela e ainda não foi salvo se perde ao fechar. Sair mesmo assim?",
+                      "Sair sem salvar", () => janela.fecharComBackup(), "perigo")
             return false
         }
         fecharComBackup()

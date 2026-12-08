@@ -1950,6 +1950,28 @@ mod testes {
     // PEND-10: anúncio, portas e descoberta por várias origens.
     // ------------------------------------------------------------------
 
+    /// T023, parecer 121 M-1: o motivo da porta ocupada vai para a tela (Configurações › Caixas e o aviso); o texto
+    /// do sistema ("os error 98") e a pasta do outro Rustinho ficam só no registro.
+    #[test]
+    fn t023_motivo_da_porta_sem_texto_do_sistema_nem_pasta() {
+        let erro = "Address already in use (os error 98)";
+        let (meu, outro) = (temp("motivo-meu"), temp("motivo-outro"));
+        let b = Banco::abrir(&outro).unwrap();
+        crate::faixas::para_testes::configurar_da_beta(&b, "Caixa", "1234");
+        let porta = 47_891;
+        let sem = motivo_da_porta_com_ocupante("TCP", porta, erro, &meu);
+        registrar_ocupante_porta("TCP", porta, &outro);
+        let com = motivo_da_porta_com_ocupante("TCP", porta, erro, &meu);
+        remover_ocupante_porta("TCP", porta, &outro);
+        assert!(com.contains("outro Rustinho"), "{com}");
+        for m in [&sem, &com] {
+            assert!(m.contains("TCP 47891"), "{m}");
+            for proibido in ["os error", "Address", "(", "/", "\\", "rustinho-sync-"] {
+                assert!(!m.contains(proibido), "{proibido:?} na tela: {m}");
+            }
+        }
+    }
+
     /// T-23 · CA-F2: porta ocupada deixa de ser silenciosa: o motor guarda o
     /// problema (e o registro recebe), sem pânico, e encerra normalmente.
     #[test]
@@ -1963,17 +1985,19 @@ mod testes {
         crate::faixas::para_testes::configurar_da_beta(&b, "Caixa", "1234");
         salvar_ajustes(&b.conn, true, "").unwrap();
         let mut m = Motor::iniciar(c, pt, pu);
-        thread::sleep(Duration::from_millis(600));
+        // Espera com prazo (não uma pausa fixa): com a máquina carregada, as duas tarefas podem demorar.
+        let fim = std::time::Instant::now() + Duration::from_secs(15);
+        while m.problemas().len() < 2 && std::time::Instant::now() < fim {
+            thread::sleep(Duration::from_millis(50));
+        }
         let problemas = m.problemas();
         assert_eq!(problemas.len(), 2, "{problemas:?}");
         assert!(problemas.iter().any(|p| p.contains("TCP") && p.contains(&pt.to_string())), "{problemas:?}");
         assert!(problemas.iter().any(|p| p.contains("UDP") && p.contains(&pu.to_string())), "{problemas:?}");
         assert!(m.encerrar(Duration::from_secs(10)));
-        assert_eq!(
-            texto_da_porta("TCP", 47810, "Address already in use"),
-            texto_da_porta("TCP", 47810, "Address already in use")
-        );
-        assert!(texto_da_porta("TCP", 47810, "x").contains("47810"));
+        // O registro leva o texto do sistema (a tela não, parecer 121 M-1).
+        let t = texto_da_porta(&motivo_da_porta("TCP", 47810), "Address already in use");
+        assert!(t.contains("47810") && t.contains("Address already in use"), "{t}");
     }
 
     /// T-05 (rede) · CA-D2, CA-I1, CA-I5, na Beta (T006b): o mesmo caixa anunciando de dois endereços (cabo e Wi-Fi)

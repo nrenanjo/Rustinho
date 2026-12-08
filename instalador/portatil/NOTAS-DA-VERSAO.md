@@ -6,9 +6,13 @@ nova". Quem testou a versão 0.9.19-dev.2 continua com os dados dela.
 
 ### Como instalar
 
-- Linux: baixe o arquivo `.AppImage`, dê permissão de execução e abra.
-- Windows: baixe o `.zip`, extraia numa pasta e abra o `rustinho.exe`. Se o Windows perguntar sobre o Firewall,
-  permita, para os computadores da loja se acharem (portas 47810 e 47811).
+- Linux: baixe o arquivo `.AppImage`, dê permissão de execução e abra. Se ele não abrir, instale o pacote `libfuse2`
+  (ou `fuse2`) da sua distribuição.
+- Windows: baixe o `.zip`, extraia numa pasta e abra o `rustinho.exe`. Como o programa não tem assinatura paga, o
+  Windows pode mostrar "O Windows protegeu o computador": clique em "Mais informações" e em "Executar assim mesmo".
+  Se o Windows perguntar sobre o Firewall, permita (portas 47820 e 47821).
+- O Windows desta Beta é a versão **portátil**: ela troca dados só com outro Rustinho portátil, não com o do Linux.
+  Numa loja com vários computadores, use o mesmo sistema em todos.
 - Use **a mesma versão em todos os computadores** da loja.
 
 ### O que mudou desde a 0.9.18

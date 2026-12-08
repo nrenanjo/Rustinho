@@ -1,5 +1,8 @@
 # Roteiro de teste à mão — Linux (vale também para o Windows)
 
+> **Histórico (até a 0.9.18).** A partir da 0.9.19 a entrada de um computador na loja é pelo convite, e este roteiro
+> não vai mais no ZIP portátil. As linhas que falam da senha da rede valem só para as versões antigas. <!-- histórico -->
+
 Para fazer **depois** dos testes automáticos e **antes** de chamar o Rustinho
 de estável. Use dados de mentira e uma pasta separada; a loja de verdade e o
 SINTEC não são tocados.
@@ -149,7 +152,7 @@ data de modificação de `%LOCALAPPDATA%\Rustinho\rustinho.db`.
 | L2 | Configure e abra Configurações → Sobre → "Pasta dos dados". | O caminho é a pasta `dados` dentro da pasta portátil. |
 | L3 | Faça um backup agora. Depois tente escolher, como pasta dos backups, uma pasta fora da pasta portátil (ex.: Documentos). | O backup aparece em `dados\backups`. A pasta de fora é recusada ("No Rustinho portátil, os backups ficam dentro da pasta dele"). |
 | L4 | Feche o portátil. Confira `%LOCALAPPDATA%\Rustinho\rustinho.db`. | Mesma data de modificação de antes (nada mudou). |
-| L5 | Com o Rustinho instalado aberto em outro computador da rede, com a troca de dados ligada: ligue a troca de dados no portátil com a **mesma** senha da rede. | O portátil não acha o caixa instalado e nada passa de um para o outro (nenhuma venda nem peça a mais em nenhum). |
-| L6 | Dois portáteis em dois computadores, com a mesma senha da rede. | Os dois se acham e trocam dados (é como se faz o FV-1 a FV-13 sem tocar na loja). |
+| L5 | Com o Rustinho instalado aberto em outro computador da rede, com a troca de dados ligada: ligue a troca de dados no portátil com a **mesma** senha da rede. | O portátil não acha o caixa instalado e nada passa de um para o outro (nenhuma venda nem peça a mais em nenhum). | <!-- histórico -->
+| L6 | Dois portáteis em dois computadores, com a mesma senha da rede. | Os dois se acham e trocam dados (é como se faz o FV-1 a FV-13 sem tocar na loja). | <!-- histórico -->
 | L7 | Apague a pasta portátil. | Nada fica no computador (o Rustinho instalado continua igual). |
 

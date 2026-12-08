@@ -3649,7 +3649,7 @@ impl Servico {
                 return Err(Erro::campo(
                     "senha",
                     if d.id == sessao.usuario_id {
-                        "Para trocar a sua senha de gerente, use \"Trocar a minha senha\" (ela pede a senha de agora)."
+                        "Para trocar a sua senha de gerente, use \"Trocar minha senha\" (ela pede a senha de agora)."
                     } else {
                         usuarios::TEXTO_NAO_REDEFINE_GERENTE
                     },

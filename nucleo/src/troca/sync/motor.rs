@@ -203,7 +203,10 @@ impl Motor {
                             Ok(o) => o,
                             Err(e) => {
                                 let motivo = motivo_da_porta_com_ocupante("TCP", p_alvo, &e.to_string(), &caminho);
-                                guardar_problema(&problemas, format!("troca de dados: {motivo}"));
+                                let texto = texto_da_porta(&motivo, &e.to_string());
+                                // Primeiro o aviso para a tela; o registro (arquivo) vem depois.
+                                guardar_problema(&problemas, texto.clone());
+                                crate::registro::anotar_limitado("troca_porta_tcp", &texto);
                                 return Err(motivo);
                             }
                         };
@@ -356,7 +359,10 @@ impl Motor {
                             Ok(s) => s,
                             Err(e) => {
                                 let motivo = motivo_da_porta_com_ocupante("UDP", p_alvo, &e.to_string(), &caminho);
-                                guardar_problema(&problemas, format!("troca de dados: {motivo}"));
+                                let texto = texto_da_porta(&motivo, &e.to_string());
+                                // Primeiro o aviso para a tela; o registro (arquivo) vem depois.
+                                guardar_problema(&problemas, texto.clone());
+                                crate::registro::anotar_limitado("troca_porta_udp", &texto);
                                 return Err(motivo);
                             }
                         };

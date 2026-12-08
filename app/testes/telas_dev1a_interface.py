@@ -258,6 +258,20 @@ def main():
                 time.sleep(0.3)
                 xdo("type", "--delay", "20", "CARLOS PICO")
                 time.sleep(0.3)
+                # T023 (parecer 122 M-5): com nada copiado (tela virtual nova), o Colar não apaga o que foi digitado.
+                xdo("mousemove", str(int(colares[0][0])), str(int(colares[0][1])), "click", "1")
+                time.sleep(0.6)
+                t_vazio = r.textos()
+                ok("P-ICO: Colar sem nada copiado mantém o campo e avisa",
+                   any("CARLOS PICO" in tx for _, _, tx in t_vazio)
+                   and any("Não há nada copiado" in tx for _, _, tx in t_vazio),
+                   f"textos: {[tx for _, _, tx in t_vazio if 'CARLOS' in tx or 'copiado' in tx]}")
+                # O aviso no alto reserva espaço e desce a tela enquanto aparece (Aviso.qml): as posições medidas
+                # antes só valem de novo quando ele some (some sozinho em 3 s).
+                fim_aviso = time.monotonic() + 8
+                while time.monotonic() < fim_aviso and any("Não há nada copiado" in tx for _, _, tx in r.textos()):
+                    time.sleep(0.3)
+                time.sleep(0.4)
                 # Clica no botão Copiar do campo Nome
                 xdo("mousemove", str(int(copiares[0][0])), str(int(copiares[0][1])), "click", "1")
                 time.sleep(0.4)
@@ -331,8 +345,9 @@ def main():
             vendas_r = achar_ret(t, "vendas R$")
             res_r = achar_ret(t, "resultado R$")
             chips_and = achar_ret(t, "em andamento", exato=True)
-            ov_ok = all(sem_sobreposicao_horiz(v, res) for v in vendas_r for res in res_r)
-            chip_ok = all(c[0] >= 0 and c[0] + c[2] <= 401 for c in chips_and)
+            # T023 (parecer 122 M-6): lista vazia não passa sem medir.
+            ov_ok = bool(vendas_r and res_r) and all(sem_sobreposicao_horiz(v, res) for v in vendas_r for res in res_r)
+            chip_ok = bool(chips_and) and all(c[0] >= 0 and c[0] + c[2] <= 401 for c in chips_and)
             ok("BUG-OV4C: DRE em 400x700 sem sobreposição vendas/resultado e chip dentro da largura",
                ov_ok and chip_ok, f"{f} vendas={vendas_r[:2]} res={res_r[:2]} chips={chips_and}")
 
@@ -360,7 +375,7 @@ def main():
             fundo = geos_de(t).get("fundoDaJanelinha", [])
             salvar_c = achar_ret(t, "Salvar", exato=True)
             nomes_cat = [x for x in rets_de(t) if simples(x[4]) in ("aluguel", "energia", "fornecedores", "agua", "internet", "vendas")]
-            jje5_ok = bool(fundo and salvar_c
+            jje5_ok = bool(fundo and salvar_c and nomes_cat
                            and fundo[-1][0] + fundo[-1][2] <= 401
                            and salvar_c[-1][0] + salvar_c[-1][2] <= fundo[-1][0] + fundo[-1][2] + 1
                            and all(c[2] >= 40 and c[0] + c[2] <= fundo[-1][0] + fundo[-1][2] + 1 for c in nomes_cat))

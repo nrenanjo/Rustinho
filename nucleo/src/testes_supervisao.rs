@@ -281,6 +281,37 @@ fn rvi02_falha_chega_a_api_das_telas() {
     assert!(parada["resumo"].as_str().unwrap().contains("ocupada"), "{parada}");
 }
 
+/// T023 (parecer 121 M-4): depois que a porta é liberada, o "Tentar de novo"
+/// da tela religa o motor do serviço, e a troca volta a funcionar sem fechar
+/// o programa.
+#[test]
+fn t023_tentar_de_novo_religa_o_motor_do_servico() {
+    let (pt, pu) = crate::portatil::portas();
+    let ocupada = TcpListener::bind(("0.0.0.0", pt)).expect("porta da troca livre no ambiente de teste");
+    let db = temp("tentar-de-novo");
+    let mut s = crate::Servico::abrir_para_teste(&db, true).unwrap();
+    chamar_ok(
+        &mut s,
+        "configurar_inicio",
+        serde_json::json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
+    );
+    chamar_ok(&mut s, "sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
+    esperar(Duration::from_secs(40), "o servidor para de vez com a porta ocupada", || tarefa(&db, "servidor").parada);
+    let r = chamar_ok(&mut s, "sync_ler", serde_json::json!({}));
+    assert_eq!(r["funcionando"], false, "{r}");
+    drop(ocupada);
+    chamar_ok(&mut s, "sync_tentar_novamente", serde_json::json!({}));
+    esperar(Duration::from_secs(20), "a troca volta a funcionar depois do Tentar de novo", || {
+        chamar_ok(&mut s, "sync_ler", serde_json::json!({}))["funcionando"] == true
+    });
+    // "funcionando" vem só da anotação da supervisão, que o "Tentar de novo" limpa: a prova é a porta
+    // aberta de verdade (o servidor parado tinha terminado e precisa ser relançado; parecer 121 M-4).
+    esperar(Duration::from_secs(20), "o servidor relançado atende na porta da troca", || {
+        TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, pt).into(), Duration::from_millis(300)).is_ok()
+    });
+    assert!(UdpSocket::bind(("0.0.0.0", pu)).is_err(), "o anúncio continua com a porta UDP {pu}");
+}
+
 /// RVI-02 + DP-31: com a troca de dados desligada, o motor não abre as portas
 /// nem gera falha de porta ocupada; ligar a troca faz o motor tentar abrir a
 /// porta ocupada e mostrar o aviso no Início.

@@ -227,6 +227,13 @@ ColumnLayout {
     function colar() {
         if (campo.somenteLeitura || (campo.senha && !campo.podeColar))
             return
+        // T023 (parecer 122 M-5): sem nada copiado, o campo fica como está (selecionar tudo e colar nada o apagaria).
+        if (!entrada.canPaste) {
+            const janela = ApplicationWindow.window
+            if (janela)
+                janela.avisar("Não há nada copiado.", "info")
+            return
+        }
         entrada.forceActiveFocus()
         entrada.selectAll()
         entrada.paste()

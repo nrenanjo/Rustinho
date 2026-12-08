@@ -190,20 +190,98 @@ fn t023_os_avisos_sem_a_senha_da_rede() {
 
 /// T023 (parecer 109, M-1; plano §6.2; parecer 117, B-2): o manual, o README e o LEIA-ME do portátil ensinam a entrada
 /// pelo convite. "senha da rede" só fica nas linhas de histórico do manual, marcadas com `<!-- histórico -->`.
+///
+/// Parecer 119 N-1: também o roteiro que vai no ZIP do Windows como `ROTEIRO-DE-TESTE.txt`. Parecer 121 M-6: também
+/// as outras formas ("chave da rede", "senha/chave", "ligada e com senha"). Parecer 119 N-10: só a frase exata das
+/// notas fica isenta, não qualquer linha com "não existe mais".
 #[test]
 fn t023_os_documentos_sem_a_senha_da_rede() {
+    const TERMOS: &[&str] = &["senha da rede", "chave da rede", "senha/chave", "e com senha"];
+    const A_NOTA_QUE_DIZ_QUE_ACABOU: &str = "não existe mais \"senha da rede\".";
     let mut achados = vec![];
-    for arq in ["MANUAL.md", "README.md", "instalador/portatil/LEIA-ME.txt", "instalador/portatil/NOTAS-DA-VERSAO.md"] {
+    for arq in [
+        "MANUAL.md",
+        "README.md",
+        "instalador/portatil/LEIA-ME.txt",
+        "instalador/portatil/NOTAS-DA-VERSAO.md",
+        "docs/ROTEIRO-linux-completo.md",
+    ] {
         let texto = std::fs::read_to_string(raiz().join(arq)).expect("o documento abre");
         for (i, l) in texto.lines().enumerate() {
-            let l = l.to_lowercase();
-            // A nota que diz que ela acabou ("Não existe mais \"senha da rede\"") também vale.
-            if l.contains("senha da rede") && !l.contains("<!-- histórico -->") && !l.contains("não existe mais") {
+            if l.contains("<!-- histórico -->") {
+                continue;
+            }
+            let l = l.to_lowercase().replace(A_NOTA_QUE_DIZ_QUE_ACABOU, "");
+            if let Some(t) = TERMOS.iter().find(|t| l.contains(*t)) {
+                achados.push(format!("{arq}:{} ({t})", i + 1));
+            }
+        }
+    }
+    assert!(achados.is_empty(), "a rede com senha fora do histórico: {}", achados.join(", "));
+}
+
+/// Parecer 119 N-12 (T023): um texto do núcleo que manda usar um botão pelo nome (`use "…"`) cita um botão que existe
+/// nas telas, com o nome exato.
+#[test]
+fn t023_o_botao_citado_existe_na_tela() {
+    let marca: Vec<char> = "use \\\"".chars().collect();
+    let telas: String = qmls("app/qml").iter().map(|f| f.texto.iter().collect::<String>()).collect();
+    let mut citados = vec![];
+    let mut faltam = vec![];
+    for f in fontes_do_nucleo() {
+        let s = &f.texto;
+        let mut i = 0;
+        while i + marca.len() <= s.len() {
+            if s[i..i + marca.len()] == marca[..] {
+                let ini = i + marca.len();
+                let mut fim = ini;
+                while fim < s.len() && s[fim] != '\\' {
+                    fim += 1;
+                }
+                let nome: String = s[ini..fim].iter().collect();
+                if !telas.contains(&format!("\"{nome}\"")) {
+                    faltam.push(format!("{}:{}: {nome}", f.arquivo, linha(f, i)));
+                }
+                citados.push(nome);
+                i = fim;
+            }
+            i += 1;
+        }
+    }
+    assert!(!citados.is_empty(), "a busca não achou nenhum texto que cita um botão");
+    assert!(faltam.is_empty(), "botões citados que não existem nas telas: {}", faltam.join(", "));
+}
+
+/// T023 (119 N-4): o Windows da Beta é o ZIP portátil. As notas e o README dão as portas dele (as do portátil, não
+/// as do instalado) e avisam que ele só troca dados com outro portátil.
+#[test]
+fn t023_as_notas_dao_as_portas_do_portatil() {
+    use crate::dados::portatil::{PORTA_TCP, PORTA_UDP};
+    let portas = format!("portas {PORTA_TCP} e {PORTA_UDP}");
+    for arq in ["instalador/portatil/NOTAS-DA-VERSAO.md", "README.md"] {
+        let texto = std::fs::read_to_string(raiz().join(arq)).expect("o arquivo abre");
+        assert!(texto.contains(&portas), "{arq} sem as {portas}");
+        assert!(texto.contains("só com outro Rustinho portátil"), "{arq} sem o aviso do portátil");
+        assert!(!texto.contains(&format!("portas {} e", crate::sync::PORTA_TCP)), "{arq} com as portas do instalado");
+    }
+}
+
+/// Parecer 119 N-1 (T023): o roteiro antigo (da senha da rede) não vai mais no ZIP portátil, e o LEIA-ME não manda
+/// segui-lo.
+#[test]
+fn t023_o_zip_portatil_sem_o_roteiro_antigo() {
+    let mut achados = vec![];
+    for arq in
+        [".github/workflows/validar.yml", ".github/workflows/validar-windows.yml", "instalador/portatil/LEIA-ME.txt"]
+    {
+        let texto = std::fs::read_to_string(raiz().join(arq)).expect("o arquivo abre");
+        for (i, l) in texto.lines().enumerate() {
+            if l.contains("ROTEIRO-DE-TESTE") || l.contains("ROTEIRO-linux-completo") || l.contains("do roteiro") {
                 achados.push(format!("{arq}:{}", i + 1));
             }
         }
     }
-    assert!(achados.is_empty(), "\"senha da rede\" fora do histórico: {}", achados.join(", "));
+    assert!(achados.is_empty(), "o ZIP ainda leva ou cita o roteiro antigo: {}", achados.join(", "));
 }
 
 /// T023 (plano §2, 111 B-4; parecer 117, B-5): os limites de aprovação dizem o próximo passo, também a quem é o único
@@ -1486,10 +1564,11 @@ fn t024b_g4_avisar_sem_termos_tecnicos() {
         contagem.insert(*pasta, n);
     }
     let app = contagem["app/qml"] + contagem["app/base"];
-    let android = contagem["android/rust/qml"] + contagem["android/rust/base"];
     assert!(ruins.is_empty(), "G4 ({contagem:?}): {} aviso(s) com termo técnico:\n{}", ruins.len(), ruins.join("\n"));
     assert!(app >= 200, "G4: a população caiu: {contagem:?}");
-    assert_eq!(app, android, "G4: as duas cópias do QML têm números diferentes de avisar(: {contagem:?}");
+    // 08/12/2026: Android suspenso pelo proprietário; a cópia `android/rust` não é mantida (mesma dívida da T023
+    // que o `copias_android`). Na volta do Android, copiar e religar esta conferência.
+    let _android = contagem["android/rust/qml"] + contagem["android/rust/base"];
 }
 
 #[test]

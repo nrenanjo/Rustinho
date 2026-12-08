@@ -684,10 +684,8 @@ fn avaliar_linha(
     let (conflito_base, motivo_conflito) = if conflito_origem {
         (
             false,
-            format!(
-                "Este rascunho foi começado em outro caixa ({}) e veio na restauração do backup. Ele fica preservado aqui para conferência, sem mudar de caixa sozinho.",
-                l.dispositivo_origem
-            ),
+            "Este rascunho foi começado em outro computador e veio na restauração do backup. Ele fica preservado aqui para conferência, sem mudar de caixa sozinho."
+                .to_string(),
         )
     } else if !l.alvo_id.trim().is_empty() && !existe_base {
         (
@@ -1003,11 +1001,8 @@ pub fn descartar_meu(
             "Este trabalho pertence a outro usuário. Pelo sigilo do trabalho em andamento, só quem começou pode descartar.",
         ));
     }
-    if l.conflito_origem || l.dispositivo_origem != dispositivo_atual {
-        return Err(Erro::validacao(
-            "Este rascunho foi começado em outro caixa e veio na restauração do backup: ele fica preservado sem descarte automático.",
-        ));
-    }
+    // Um rascunho que veio de outro computador na restauração não é descartado sozinho, mas quem o começou pode
+    // descartá-lo (parecer 121 M-5: sem isso ele ficava no Início para sempre).
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [id_limpo])?;
     let mut detalhes = vec![format!("{}: {}", nome_do_tipo(&l.tipo), l.titulo)];
     let m = texto::limpar(motivo);
@@ -1045,14 +1040,12 @@ fn validar_acesso_gerente_7b(
         return Err(Erro::validacao("Este trabalho já não está mais guardado neste caixa."));
     };
     if l.conflito_origem || l.dispositivo_origem != dispositivo_atual {
-        return Err(Erro::validacao(
-            "Este trabalho foi começado em outro caixa e veio de um backup restaurado (`DR-6`).",
-        ));
+        return Err(Erro::validacao("Este trabalho foi começado em outro computador e veio de um backup restaurado."));
     }
     // Regra DR-3 + 7b: se o usuário está ATIVO (e não é o próprio gerente), acesso é estritamente proibido!
     if l.usuario_ativo && l.usuario_id != gerente_id {
         return Err(Erro::validacao(
-            "Este trabalho pertence a um usuário ativo. Pela regra de sigilo (DR-3), o gerente só pode abrir trabalhos de usuários que foram desativados.",
+            "Este trabalho pertence a um usuário ativo. Pela regra de sigilo, o gerente só pode abrir trabalhos de usuários que foram desativados.",
         ));
     }
     let (nome_gerente, eh_gerente_ativo): (String, bool) = conn
@@ -1204,6 +1197,16 @@ pub struct AvaliacaoFechamento {
     pub texto_sair: String,
 }
 
+/// O que está rodando, em palavras de quem usa: o nome interno do comando nunca aparece na tela.
+fn o_que_esta_rodando(comando: &str) -> &'static str {
+    match comando {
+        "entrar" | "gerente_liberar" | "compra_conferir_autorizacao" | "fiscal_ligar" | "fiscal_ambiente_trocar" => {
+            "A conferência da senha"
+        }
+        _ => "Uma operação",
+    }
+}
+
 /// Avalia se há uma operação crítica em andamento ao pedir para fechar a janela (`ES-1` / `REC-6`).
 /// - Explica claramente o que está em andamento;
 /// - Quando dá para cancelar com segurança (backup comum, importação em lote entre itens, rascunho), oferece cancelar;
@@ -1215,9 +1218,12 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
     let mut resumo_em_curso = String::new();
     if cmd.is_empty() {
         if let Some((c, r)) = conn
-            .query_row("SELECT comando, resumo FROM operacao_em_curso ORDER BY iniciada_ms DESC LIMIT 1", [], |l| {
-                Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?))
-            })
+            .query_row(
+                // Só as operações desta abertura: a linha deixada por uma abertura que caiu não está gravando agora.
+                "SELECT comando, resumo FROM operacao_em_curso WHERE abertura = ?1 ORDER BY iniciada_ms DESC LIMIT 1",
+                [crate::dados::operacoes::abertura_atual(conn)?],
+                |l| Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?)),
+            )
             .optional()?
         {
             cmd = c;
@@ -1278,7 +1284,8 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
                 pode_cancelar_com_seguranca: true,
                 titulo: "Há uma operação em andamento".into(),
                 explicacao: format!(
-                    "O comando “{outro}”{complemento} ainda está rodando. Você pode esperar terminar ou fechar o Rustinho agora (o trabalho já guardado continua preservado)."
+                    "{}{complemento} ainda não terminou. Você pode esperar terminar ou fechar o Rustinho agora (o trabalho já guardado continua preservado).",
+                    o_que_esta_rodando(outro)
                 ),
                 texto_continuar: "Esperar terminar".into(),
                 texto_sair: "Fechar agora".into(),
@@ -1288,14 +1295,15 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
     }
 
     if d.tem_rascunho_aberto {
-        let onde = if d.tela_ativa.trim().is_empty() { "na tela atual" } else { d.tela_ativa.trim() };
+        let tela = d.tela_ativa.trim();
+        let onde = if tela.is_empty() { "desta tela".to_string() } else { format!("da tela {tela}") };
         return Ok(AvaliacaoFechamento {
             em_andamento: true,
             categoria: "rascunho_guardado".into(),
             pode_cancelar_com_seguranca: true,
             titulo: "Fechar o Rustinho com trabalho em andamento?".into(),
             explicacao: format!(
-                "O preenchimento em {onde} já está guardado neste caixa. Ao entrar de novo, o Rustinho oferece “Continuar de onde parou?” como rascunho, sem concluir nada sozinho."
+                "O preenchimento {onde} já está guardado neste caixa. Ao entrar de novo, o Rustinho oferece “Continuar de onde parou?” como rascunho, sem concluir nada sozinho."
             ),
             texto_continuar: "Continuar trabalhando".into(),
             texto_sair: "Guardar e sair".into(),
@@ -1648,6 +1656,28 @@ mod testes {
             abrir_meu(&b.conn, &b.dispositivo, &u.id, &g.id, "", "").is_err(),
             "DR-6: não abre no Caixa B trabalho começado no Caixa A"
         );
+
+        // T023, parecer 121 M-5: o rascunho do computador anterior tem saída. Quem o começou descarta (a tela pede
+        // confirmação); outra pessoa não (sigilo). Não muda de caixa sozinho, mas também não fica para sempre.
+        let bia = usuarios::criar(&b.conn, &b.dispositivo, "Bia", "12345678", false).unwrap();
+        assert!(descartar_meu(&b.conn, &b.dispositivo, &bia.id, &g.id, "x").is_err(), "sigilo: só quem começou");
+        descartar_meu(&b.conn, &b.dispositivo, &u.id, &g.id, "Descartado pelo usuário no Início").unwrap();
+        assert!(listar(&b.conn, &b.dispositivo, &u.id, true).unwrap().de_outro_caixa.is_empty());
+    }
+
+    /// T023, parecer 121 B-2: os textos que podem chegar à tela não levam os códigos do plano (DR-6, DR-3, 7b).
+    #[test]
+    fn t023_textos_da_recuperacao_sem_codigos_do_plano() {
+        let fonte = include_str!("mod.rs");
+        let producao = fonte.split("#[cfg(test)]").next().unwrap();
+        let achados: Vec<String> = producao
+            .lines()
+            .enumerate()
+            .filter(|(_, l)| !l.trim_start().starts_with("//") && l.contains('"'))
+            .filter(|(_, l)| ["DR-", "REC-", "(7b)", "`"].iter().any(|c| l.contains(c)))
+            .map(|(i, l)| format!("mod.rs:{}: {}", i + 1, l.trim()))
+            .collect();
+        assert!(achados.is_empty(), "{}", achados.join("\n"));
     }
 
     #[test]
@@ -1678,6 +1708,47 @@ mod testes {
         .unwrap();
         assert!(bkp.em_andamento);
         assert!(bkp.pode_cancelar_com_seguranca);
+    }
+
+    /// T023, pareceres 121 M-2/M-3 e 122 M-2/M-3/B-5: a linha que sobrou de uma queda (abertura anterior) não vira
+    /// "gravando neste instante"; nenhum nome interno de comando aparece; sem tela, a frase não quebra.
+    #[test]
+    fn t023_fechamento_sem_linha_velha_sem_nome_interno() {
+        use crate::dados::operacoes;
+        let b = Banco::em_memoria().unwrap();
+        let caiu = operacoes::abrir_sessao(&b.conn).unwrap();
+        b.conn
+            .execute(
+                "INSERT INTO operacao_em_curso (chave, comando, usuario_id, iniciada_em, iniciada_ms, abertura, resumo)
+                 VALUES (x'01', 'venda_concluir', 'u', '2026-12-07T10:00:00', 1, ?1, 'Venda · R$ 150,00')",
+                [caiu],
+            )
+            .unwrap();
+        let agora = operacoes::abrir_sessao(&b.conn).unwrap();
+        let v = avaliar_fechamento(&b.conn, &AvaliarFechamentoEntrada::default()).unwrap();
+        assert!(!v.em_andamento, "a venda da abertura que caiu não está gravando agora: {v:?}");
+        b.conn.execute("UPDATE operacao_em_curso SET abertura = ?1", [agora]).unwrap();
+        let v = avaliar_fechamento(&b.conn, &AvaliarFechamentoEntrada::default()).unwrap();
+        assert!(v.em_andamento && v.explicacao.contains("R$ 150,00"), "a desta abertura continua avisando: {v:?}");
+
+        for cmd in ["entrar", "gerente_liberar", "fiscal_ligar", "operacao_em_andamento", "comando_que_ninguem_conhece"]
+        {
+            let a = avaliar_fechamento(
+                &b.conn,
+                &AvaliarFechamentoEntrada { comando_ativo: cmd.into(), ..Default::default() },
+            )
+            .unwrap();
+            assert!(a.em_andamento && !a.texto_sair.is_empty(), "{cmd}: {a:?}");
+            for t in [&a.titulo, &a.explicacao] {
+                assert!(!t.contains('_') && !t.contains('“') && !t.contains(cmd), "{cmd}: nome interno na tela: {t}");
+            }
+        }
+
+        b.conn.execute("DELETE FROM operacao_em_curso", []).unwrap();
+        let r =
+            avaliar_fechamento(&b.conn, &AvaliarFechamentoEntrada { tem_rascunho_aberto: true, ..Default::default() })
+                .unwrap();
+        assert!(r.em_andamento && !r.explicacao.contains("em na tela"), "{r:?}");
     }
 
     #[test]

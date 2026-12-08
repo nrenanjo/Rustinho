@@ -175,8 +175,6 @@ jobs:
           }
           $t = (Get-Content -Raw -Encoding UTF8 LICENSE) -replace "`r?`n", "`r`n"
           [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $p) "LICENCA.txt"), $t, $utf8)
-          $t = (Get-Content -Raw -Encoding UTF8 docs\ROTEIRO-linux-completo.md) -replace "`r?`n", "`r`n"
-          [System.IO.File]::WriteAllText((Join-Path (Resolve-Path $p) "ROTEIRO-DE-TESTE.txt"), $t, $utf8)
           New-Item -ItemType Directory -Force "$p\dados" | Out-Null
           $copia = "conferir\$nome"
           New-Item -ItemType Directory -Force conferir | Out-Null

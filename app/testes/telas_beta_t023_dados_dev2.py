@@ -9,9 +9,10 @@ mesma execução que montou a loja, com o mesmo XDG_CONFIG_HOME.
 - D0: a amostra é da dev.2 (estrutura 36, a Ana e a Bia, 5 vendas) e a identidade está na pasta de configuração.
 - D1: a candidata abre a loja na entrada, com a Ana e a Bia; sem a tela "versão anterior" e sem a boas-vindas.
 - D2: a Ana entra com a senha dela e chega ao Início (sem a entrada, sem pedido de senha, sem erro).
-- D3: depois de fechar, o banco está na estrutura da candidata (o número de migrações em `nucleo/src/migracoes`;
-  hoje 36, a mesma da dev.2: abrir não migra nada), íntegro, com as 5 vendas e os 2 usuários (plano §4 item 8: "sem
-  recusa e sem migração destrutiva").
+- D3: depois de fechar, nada se perdeu (plano §4 item 8: "sem recusa e sem migração destrutiva"; parecer 120 M-1):
+  a estrutura é a da dev.2 (36) mais só as migrações de MIGRACOES_ACEITAS (hoje nenhuma), o banco está íntegro,
+  nenhuma tabela ou coluna sumiu, nenhuma tabela tem menos linhas, e continuam as 5 vendas e os 2 usuários.
+  O critério tem autoteste (`--autoteste`, sem tela), que roda antes de tudo: se ele falhar, sai com 2.
 - D4: nenhum TypeError nem ReferenceError no registro do programa.
 
 Sem a amostra, ou sem a identidade, sai com 2 (INCONCLUSIVO), nunca com aprovação.
@@ -44,17 +45,101 @@ def inconclusivo(motivo):
     sys.exit(2)
 
 
+# A estrutura da dev.2 (a amostra) e as migrações que a candidata pode aplicar sobre ela ao abrir. Hoje nenhuma:
+# a Beta tem as mesmas 36. Uma 0037 entra aqui por nome, depois de revisada (parecer 120 M-1), e nunca sozinha.
+ESTRUTURA_DEV2 = 36
+MIGRACOES_ACEITAS = []
+
+
 def contar(caminho):
     c = sqlite3.connect(f"file:{caminho}?mode=ro", uri=True)
     try:
+        tabelas = {}
+        for (nome,) in c.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+            colunas = sorted(r[1] for r in c.execute(f'PRAGMA table_info("{nome}")'))
+            linhas = c.execute(f'SELECT COUNT(*) FROM "{nome}"').fetchone()[0]
+            tabelas[nome] = (colunas, linhas)
         return {
             "estrutura": c.execute("PRAGMA user_version").fetchone()[0],
             "integridade": c.execute("PRAGMA integrity_check").fetchone()[0],
             "vendas": c.execute("SELECT COUNT(*) FROM venda").fetchone()[0],
             "usuarios": sorted(n for (n,) in c.execute("SELECT nome FROM usuario")),
+            "tabelas": tabelas,
         }
     finally:
         c.close()
+
+
+def perdas(antes, depois):
+    """O que a abertura destruiu: estrutura fora da lista aceita, tabela ou coluna que sumiu, tabela com menos linhas.
+    Abrir e entrar podem acrescentar (registro, sessão); nunca tirar. Lista vazia = nada se perdeu."""
+    achados = []
+    esperada = ESTRUTURA_DEV2 + len(MIGRACOES_ACEITAS)
+    if depois["estrutura"] != esperada:
+        achados.append(f"estrutura {depois['estrutura']}, esperada {esperada}")
+    if depois["integridade"] != "ok":
+        achados.append(f"integridade {depois['integridade']}")
+    for nome, (colunas, linhas) in antes["tabelas"].items():
+        if nome not in depois["tabelas"]:
+            achados.append(f"tabela {nome} sumiu")
+            continue
+        colunas_d, linhas_d = depois["tabelas"][nome]
+        faltam = sorted(set(colunas) - set(colunas_d))
+        if faltam:
+            achados.append(f"{nome}: colunas sumiram {faltam}")
+        if linhas_d < linhas:
+            achados.append(f"{nome}: {linhas} linhas antes, {linhas_d} depois")
+    if depois["usuarios"] != antes["usuarios"]:
+        achados.append(f"usuários {depois['usuarios']}")
+    return achados
+
+
+def autoteste():
+    """Prova do D3 sem tela: numa loja pequena, cada estrago tem de aparecer em `perdas`; abrir sem mexer, não."""
+    import shutil
+    pasta = tempfile.mkdtemp(prefix="rustinho-d3-")
+    try:
+        base = os.path.join(pasta, "base.db")
+        c = sqlite3.connect(base)
+        c.executescript(f"""
+            CREATE TABLE venda(id INTEGER PRIMARY KEY, total INTEGER);
+            CREATE TABLE usuario(id INTEGER PRIMARY KEY, nome TEXT);
+            CREATE TABLE produto(id INTEGER PRIMARY KEY, nome TEXT, preco INTEGER);
+            CREATE TABLE registro(id INTEGER PRIMARY KEY, texto TEXT);
+            INSERT INTO venda(total) VALUES (1),(2),(3),(4),(5);
+            INSERT INTO usuario(nome) VALUES ('Ana'),('Bia');
+            INSERT INTO produto(nome, preco) VALUES ('Filtro', 10),('Vela', 20);
+            PRAGMA user_version = {ESTRUTURA_DEV2};
+        """)
+        c.commit()
+        c.close()
+        antes = contar(base)
+        casos = {
+            "sem mudança": ("", False),
+            "registro cresce": ("INSERT INTO registro(texto) VALUES ('entrou')", False),
+            "coluna nova": ("ALTER TABLE produto ADD COLUMN gtin TEXT", False),
+            "linha de produto apagada": ("DELETE FROM produto WHERE id = 1", True),
+            "coluna apagada": ("ALTER TABLE produto DROP COLUMN preco", True),
+            "tabela apagada": ("DROP TABLE produto", True),
+            "estrutura sobe sem lista": (f"PRAGMA user_version = {ESTRUTURA_DEV2 + 1}", True),
+        }
+        certos = 0
+        for nome, (sql, deve_acusar) in casos.items():
+            copia = os.path.join(pasta, "copia.db")
+            shutil.copy(base, copia)
+            c = sqlite3.connect(copia)
+            if sql:
+                c.execute(sql)
+            c.commit()
+            c.close()
+            achou = perdas(antes, contar(copia))
+            ok = bool(achou) == deve_acusar
+            certos += ok
+            print(("✔ " if ok else "✘ ") + f"autoteste D3, {nome}: {achou or 'nada perdido'}")
+            os.remove(copia)
+        return 0 if certos == len(casos) else 1
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
 
 
 def tem_texto(textos, trecho):
@@ -83,8 +168,10 @@ def main():
     identidades = glob.glob(os.path.join(cfg, "rustinho", "identidade-*.p4")) if cfg else []
     if len(identidades) != 1 or os.path.exists(os.path.join(pasta, ".identidade-teste")):
         inconclusivo(f"a identidade do caixa não está como num computador de loja ({identidades})")
+    if autoteste() != 0:
+        inconclusivo("o autoteste do D3 falhou: o critério não acusaria um estrago")
     antes = contar(db)
-    ok_d0 = antes["estrutura"] == 36 and antes["vendas"] == 5 and antes["usuarios"] == ["Ana", "Bia"]
+    ok_d0 = antes["estrutura"] == ESTRUTURA_DEV2 and antes["vendas"] == 5 and antes["usuarios"] == ["Ana", "Bia"]
     print(("✔ " if ok_d0 else "✘ ") + f"D0: a amostra é da dev.2 ({antes})")
     if not ok_d0:
         inconclusivo("a amostra não é a esperada")
@@ -125,11 +212,11 @@ def roteiro(pasta, db, fotos):
     finally:
         r.fechar()
     depois = contar(db)
-    raiz = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    estrutura = len(glob.glob(os.path.join(raiz, "nucleo", "src", "migracoes", "[0-9][0-9][0-9][0-9]_*.sql")))
-    ok_d3 = (estrutura >= 36 and depois["estrutura"] == estrutura and depois["integridade"] == "ok"
-             and depois["vendas"] == 5 and depois["usuarios"] == ["Ana", "Bia"])
-    print(("✔ " if ok_d3 else "✘ ") + f"D3: os dados continuam, na estrutura da candidata, {estrutura} ({depois})")
+    achados = perdas(antes, depois)
+    ok_d3 = not achados and depois["vendas"] == 5 and depois["usuarios"] == ["Ana", "Bia"]
+    resumo = {k: v for k, v in depois.items() if k != "tabelas"}
+    print(("✔ " if ok_d3 else "✘ ") + f"D3: nada se perdeu ao abrir ({len(depois['tabelas'])} tabelas; {resumo};"
+          f" perdas: {achados or 'nenhuma'})")
     tudo_certo &= ok_d3
     registro = open(r.saida, encoding="utf-8", errors="replace").read()
     limpo = "TypeError" not in registro and "ReferenceError" not in registro
@@ -140,4 +227,6 @@ def roteiro(pasta, db, fotos):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--autoteste"]:
+        sys.exit(autoteste())
     sys.exit(main())
