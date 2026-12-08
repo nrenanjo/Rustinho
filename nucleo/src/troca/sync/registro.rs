@@ -31,17 +31,16 @@ pub const CONFIG_DA_LOJA: &[&str] = &[
     // ficam na lista para o apagar chegar aos outros caixas.
     "backup_senha",
     "backup_chave",
-    // Parte pública da chave do backup (a secreta só vai trancada, no usuário).
-    "backup_publica",
+    // (T006b, P6: a parte pública da chave do backup de antes, `backup_publica`, saiu: a chave das cópias é a da
+    // linha-raiz. A que chegar de um caixa é descartada na chegada.)
     "gerente_livres",
     // O caixa que dá as faixas de códigos das peças.
     "codigos_distribuidor",
     // O gerente confirmou a classificação das categorias na DRE.
     "dre_classificacao_confirmada",
-    // Identidade da loja (FALHA-01, veja `loja`).
-    "loja_id",
-    // (Protocolo 4: o prazo da convivência com os caixas antigos, `p4_convivencia_p3_ate`,
-    // é deste caixa e não vai para os outros — C2-1 da R1 da 2C.)
+    // (T006b, P5: a identidade da loja, `loja_id`, é a da linha-raiz e não viaja mais; a que chegar de um caixa é
+    // descartada na chegada, `aplicacao::config_descartada_na_beta`.)
+    // (T006b, D15: o prazo da convivência com os caixas antigos, `p4_convivencia_p3_ate`, saiu com o protocolo 3.)
 ];
 
 // ---------------------------------------------------------------------------
@@ -175,6 +174,9 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
         }
         conn.execute_batch(&sql)?;
     }
+    // 010 (T005, F11): as 5 tabelas da 0035 só aceitam acréscimos (recriados aqui, como os outros: no `Banco::preparar`
+    // e depois de toda restauração).
+    crate::troca::protocolo4::guardado::criar_gatilhos(conn)?;
     Ok(())
 }
 
@@ -526,7 +528,9 @@ pub fn aplicar_de(
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         match aplicar_dentro(conn, lista, origem, cursor.as_ref(), Modo::Normal) {
             Ok(a) => Ok(a),
-            Err(Falha::Lote { indice, erro }) => suspender_lote(conn, lista, origem, indice, &erro, cursor.as_ref()),
+            Err(Falha::Lote { indice, erro, tela }) => {
+                suspender_lote(conn, lista, origem, indice, &erro, tela, cursor.as_ref())
+            }
             Err(Falha::Outra(e)) => Err(e),
         }
     }));

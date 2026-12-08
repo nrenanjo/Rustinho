@@ -5,9 +5,9 @@
 //!   chave pública é o identificador real do caixa (não um texto declarado,
 //!   como o `dispositivo` do protocolo 3).
 //! - **X25519** (`x25519-dalek`): fica reservada para a troca de chaves do
-//!   canal autenticado (etapa 4). O desenho (`PROJETO_PROTOCOLO_4.md` §4.2)
-//!   põe as duas chaves públicas no registro de caixas aprovados; ela só é
-//!   usada se a biblioteca do canal (decisão A5) pedir chave estática.
+//!   canal autenticado (etapa 4). As duas chaves públicas vão na aprovação do
+//!   computador (`registro_plano`); ela só é usada se a biblioteca do canal
+//!   (decisão A5) pedir chave estática.
 //!
 //! O [`codigo_de_pedido`] é o resumo curto das duas chaves públicas que o
 //! gerente confere na tela do caixa novo antes de aprovar.
@@ -16,14 +16,15 @@
 //! [`Identidade::guardar_em`] sela as duas partes privadas com Argon2id +
 //! ChaCha20-Poly1305 — a mesma receita dos backups (`usuarios::argon2`,
 //! parâmetros intocados) — num arquivo próprio, **fora do banco**: copiar o
-//! banco não leva a chave. Qual senha sela (decisão A7) e onde o arquivo fica
-//! (junto com o serviço de senhas do sistema, D4) são de quem chama: aqui a
-//! senha e o caminho chegam como parâmetro.
+//! banco não leva a chave. Qual senha sela e onde o arquivo fica são do
+//! [`cofre`] (desde a 0.9.19-dev.2), que é quem chama; aqui a senha e o caminho
+//! chegam como parâmetro.
 //!
-//! Submódulos: [`aprovados`] (etapa 2, registro assinado de caixas aprovados e
-//! retirados), [`anuncio`] (etapa 3, anúncio assinado sem nada da senha da
-//! rede), [`canal`] (o canal TLS 1.3 com as chaves cruas) e [`cofre`] (a chave
-//! deste caixa fora do banco). Desde a 0.9.19-dev.2 (004), tudo isto está ligado
+//! Submódulos: [`aprovados`] (o pedido de entrada de um computador novo; T006b,
+//! P4: o registro da cadeia de antes saiu), [`anuncio`] (etapa 3, anúncio
+//! assinado sem nada da senha da rede), [`canal`] (o canal TLS 1.3 com as chaves
+//! cruas), [`cofre`] (a chave deste caixa fora do banco) e os da Beta (a
+//! linha-raiz, as contas, o registro plano, o ingresso e a retirada). Desde a 0.9.19-dev.2 (004), tudo isto está ligado
 //! à troca de dados da loja: `troca/sync/p4.rs` e `troca/sync/fio.rs`.
 
 use std::io::Write;
@@ -36,10 +37,19 @@ use sha2::{Digest, Sha256};
 
 use crate::erro::{Erro, Resultado};
 
+pub mod acao;
 pub mod anuncio;
 pub mod aprovados;
 pub mod canal;
 pub mod cofre;
+pub mod contas;
+pub mod formato;
+pub mod guardado;
+pub mod ingresso;
+pub mod loja;
+pub mod recusas;
+pub mod registro_plano;
+pub mod retirada;
 
 /// Uma chave pública (Ed25519 ou X25519): 32 bytes.
 pub type Chave = [u8; 32];
@@ -157,6 +167,17 @@ impl Identidade {
     /// O código que o gerente confere na tela (veja [`codigo_de_pedido`]).
     pub fn codigo_de_pedido(&self) -> String {
         codigo_de_pedido(&self.publica, &self.publica_troca)
+    }
+
+    /// 010 (T006a, G11): o código do pedido numa loja da Beta, que cobre também o `dispositivo`
+    /// ([`registro_plano::codigo_do_pedido`]).
+    pub fn codigo_de_pedido_beta(&self, dispositivo: &str) -> String {
+        registro_plano::codigo_do_pedido(&self.publica, &self.publica_troca, dispositivo)
+    }
+
+    /// 010 (T006a): o par Ed25519, para este computador assinar a aprovação (b) de quem ele atende.
+    pub(crate) fn par(&self) -> &Ed25519KeyPair {
+        &self.par
     }
 
     /// Assina `mensagem` no contexto `dominio`.
@@ -331,9 +352,17 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Parecer 114, M-3 (T023): o começo de um resumo (8 caracteres), para o que a pessoa lê (o Histórico). O resumo
+/// inteiro (64) é detalhe técnico e não ajuda a distinguir duas contas de uma mesma pessoa.
+pub fn hex_curto(b: &[u8]) -> String {
+    hex(&b[..b.len().min(4)])
+}
+
 /// Lê `N` bytes em hexadecimal (exatamente `2N` algarismos).
 pub fn de_hex<const N: usize>(t: &str) -> Option<[u8; N]> {
-    if t.len() != 2 * N || !t.is_ascii() {
+    // T023 (parecer 112, B-4): só a forma canônica (o `hex` daqui), `0-9a-f`: o `from_str_radix` aceitaria "+f" e
+    // maiúsculas, e dois textos diferentes dariam a mesma chave.
+    if t.len() != 2 * N || !t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     let mut saida = [0u8; N];
@@ -556,8 +585,9 @@ mod testes {
         {
             let b = Banco::abrir(&caminho_db).unwrap();
             let u = crate::faixas::para_testes::configurar(&b, "Caixa 1", 0);
-            let loja = crate::loja::criar(&b.conn).unwrap();
-            aprovados::registrar_raiz(&b.conn, &id, &loja, "Caixa 1", &u).unwrap();
+            // T006b (P4): a loja da Beta, com a aprovação (pública) desta identidade.
+            crate::loja::criar_da_beta(&b.conn, &u, "1234", None).unwrap();
+            crate::troca::sync::apoio_beta::aprovar_de_mentira(&b, &u, id.publica(), "disp-caixa-1", "Caixa 1");
             b.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
         }
         // "Copiar o banco": a pasta dos dados inteira, para outro lugar.
@@ -577,14 +607,14 @@ mod testes {
             assert!(!contem(&bytes, &selo[CABECALHO..]), "o selo da chave foi junto com os dados");
         }
         assert!(copiados >= 1);
-        // O banco copiado abre, sabe quem é a raiz (dado público), mas não tem
+        // O banco copiado abre, sabe qual chave foi aprovada (dado público), mas não tem
         // como assinar por ela: a chave não está em lugar nenhum da cópia.
         let b = Banco::abrir(&copia.join("rustinho.db")).unwrap();
-        let raizes: i64 = b
+        let aprovadas: i64 = b
             .conn
-            .query_row("SELECT COUNT(*) FROM caixa_aprovado WHERE chave = ?1", [hex(&id.publica())], |l| l.get(0))
+            .query_row("SELECT COUNT(*) FROM caixa_aprovacao WHERE chave = ?1", [hex(&id.publica())], |l| l.get(0))
             .unwrap();
-        assert_eq!(raizes, 1, "o registro público foi junto");
+        assert_eq!(aprovadas, 1, "o registro público foi junto");
         let texto: i64 = b
             .conn
             .query_row(
@@ -607,5 +637,9 @@ mod testes {
         assert_eq!(de_hex::<32>(&t[..62]), None);
         assert_eq!(de_hex::<2>("zz00"), None);
         assert_eq!(de_hex::<2>("é0"), None);
+        // T023 (parecer 112, B-4): só `0-9a-f`.
+        assert_eq!(de_hex::<1>("+f"), None);
+        assert_eq!(de_hex::<1>("0F"), None);
+        assert_eq!(de_hex::<1>("0f"), Some([15]));
     }
 }

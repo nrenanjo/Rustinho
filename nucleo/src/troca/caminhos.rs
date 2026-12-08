@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
-use crate::erro::Resultado;
+use crate::erro::{Erro, Resultado};
 use crate::rede_local::{self, Caminho, Confirmacao, Interface, Saida};
 
 /// O endereço é de uma das interfaces deste mesmo caixa.
@@ -365,9 +365,41 @@ fn marcar_ok(conn: &Connection, amb: &Ambiente, endereco: &str, p: &Puxada, said
     Ok(())
 }
 
-fn marcar_falha(conn: &Connection, amb: &Ambiente, endereco: &str, erro: &str) -> Resultado<()> {
-    let erro = curto(erro);
-    if erro.contains(ESTE_MESMO_CAIXA) {
+/// 010 (T024a, V7 do 26a, com a emenda E-99): o erro do programa ou do banco na troca com um caixa (o TLS, por
+/// exemplo). O ciclo tenta de novo sozinho.
+pub const TEXTO_TROCA_FALHOU: &str =
+    "Não deu para trocar os dados com este caixa agora. O Rustinho tenta de novo sozinho.";
+/// 010 (T024a, E-99 B-3): o erro de rede sem causa conhecida, no ciclo (que tenta de novo sozinho; o "Tente de novo"
+/// da frase do `rede()` não serve aqui).
+pub const TEXTO_REDE_OUTRO_CICLO: &str = "Não deu para falar com este caixa agora. O Rustinho tenta de novo sozinho.";
+/// O que o ciclo acrescenta às frases de rede com causa.
+const TENTA_SOZINHO: &str = " O Rustinho tenta de novo sozinho.";
+
+/// 010 (T024a): o que o ciclo grava para a tela de uma falha com o caixa de `endereco`. O erro do programa e o do banco
+/// vão ao registro (uma linha enquanto o texto não muda; E-99, M-4) e viram `TEXTO_TROCA_FALHOU`; as frases do erro
+/// de rede ganham a promessa de que o Rustinho tenta de novo; o resto (as frases de validação, já em português) passa
+/// como está.
+fn texto_da_tela(e: &Erro, endereco: &str) -> String {
+    use crate::sync::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
+    if matches!(e, Erro::Interno(_) | Erro::Banco(_)) {
+        crate::registro::anotar_limitado(&format!("troca:{endereco}"), &format!("troca de dados com {endereco}: {e}"));
+        return TEXTO_TROCA_FALHOU.to_string();
+    }
+    let t = e.to_string();
+    if t == TEXTO_REDE_OUTRO {
+        TEXTO_REDE_OUTRO_CICLO.to_string()
+    } else if [TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_CAIU, TEXTO_REDE_SEM_REDE].contains(&t.as_str()) {
+        format!("{t}{TENTA_SOZINHO}")
+    } else {
+        t
+    }
+}
+
+/// `e` é o erro como veio (a decisão de "é deste mesmo caixa" é sobre ele); `tela` é o texto para a tela.
+fn marcar_falha(conn: &Connection, amb: &Ambiente, endereco: &str, e: &Erro, tela: &str) -> Resultado<()> {
+    let proprio = e.to_string().contains(ESTE_MESMO_CAIXA);
+    let erro = curto(tela);
+    if proprio {
         // Outra interface deste mesmo caixa: não é falha de caminho de ninguém.
         conn.execute(
             "UPDATE sync_endereco SET tentado_ms = ?2, proxima_ms = ?3, erro = ?4 WHERE endereco = ?1",
@@ -464,15 +496,16 @@ fn ciclo_com_trava<G>(
                     break;
                 }
                 Err(e) => {
-                    let texto = e.to_string();
-                    let _ = marcar_falha(conn, amb, &c.endereco, &texto);
+                    // 010 (T024a): a mesma cópia de tela vai ao caminho, à tentativa e ao caixa.
+                    let texto = curto(&texto_da_tela(&e, &c.endereco));
+                    let _ = marcar_falha(conn, amb, &c.endereco, &e, &texto);
                     resumo.tentativas.push(Tentativa {
                         endereco: c.endereco.clone(),
                         dispositivo: String::new(),
                         ok: false,
-                        erro: curto(&texto),
+                        erro: texto.clone(),
                     });
-                    ultimo_erro = curto(&texto);
+                    ultimo_erro = texto;
                 }
             }
         }
@@ -510,7 +543,6 @@ mod testes {
     const T0: i64 = 1_800_000_000_000;
     const CABO: &str = "10.0.1.5:47810";
     const WIFI: &str = "10.0.2.5:47810";
-    const SENHA: &str = "balcao-azul-2026";
 
     fn interfaces(com_cabo: bool) -> Vec<Interface> {
         let mut v = vec![Interface::de_teste("wlan0", [10, 0, 2, 9], 24, Tipo::Wifi)];
@@ -1031,6 +1063,8 @@ mod testes {
     struct Caixa {
         caminho: PathBuf,
         banco: Banco,
+        /// A gerente da loja da Beta (T006b, D15).
+        ana: String,
         /// A porta que este caixa informa (e, depois de `servir`, a que ele
         /// abriu de verdade).
         pt: u16,
@@ -1039,14 +1073,32 @@ mod testes {
         motor: Option<Motor>,
     }
 
-    fn caixa(nome: &str) -> Caixa {
+    fn caminho_novo(nome: &str) -> PathBuf {
         let pasta = std::env::temp_dir().join(format!("rustinho-caminhos-{nome}-{}", crate::tempo::novo_id()));
         std::fs::create_dir_all(&pasta).unwrap();
-        let caminho = pasta.join("rustinho.db");
+        pasta.join("rustinho.db")
+    }
+
+    /// T006b (D15): o caixa A é a loja da Beta (a linha-raiz, um gerente e a troca ligada sem a senha da rede). Como
+    /// antes, ele não distribui as faixas de códigos (quem precisa, como o `t20`, configura); o gerente tem outro nome
+    /// que o da `faixas::para_testes::configurar` ("Ana").
+    fn loja_a() -> Caixa {
+        let caminho = caminho_novo("A");
         let banco = Banco::abrir(&caminho).unwrap();
-        config::gravar(&banco.conn, "caixa_nome", nome).unwrap();
-        sync::salvar_ajustes(&banco.conn, true, SENHA, "").unwrap();
-        Caixa { caminho, banco, pt: porta_livre(), pu: porta_livre(), servido: false, motor: None }
+        config::gravar(&banco.conn, "caixa_nome", "A").unwrap();
+        let ana = usuarios::criar(&banco.conn, &banco.dispositivo, "Gerente da loja", "1234", true).unwrap().id;
+        usuarios::definir_gerente(&banco.conn, &ana, true).unwrap();
+        crate::troca::sync::para_testes_beta::virar_loja_da_beta(&banco, &caminho, &ana, "1234").unwrap();
+        sync::salvar_ajustes(&banco.conn, true, "").unwrap();
+        Caixa { caminho, banco, ana, pt: porta_livre(), pu: porta_livre(), servido: false, motor: None }
+    }
+
+    /// T006b (D15): um caixa da loja de `a`, aprovado sem rede (os dados chegam pela troca, como antes).
+    fn caixa_da_loja(a: &Caixa, nome: &str) -> Caixa {
+        let caminho = caminho_novo(nome);
+        let banco = crate::troca::sync::apoio_beta::aprovar_sem_rede(&a.banco, &a.ana, &caminho, nome);
+        let ana = a.ana.clone();
+        Caixa { caminho, banco, ana, pt: porta_livre(), pu: porta_livre(), servido: false, motor: None }
     }
 
     impl Caixa {
@@ -1128,10 +1180,10 @@ mod testes {
     /// volta: reassume, a conexão sai do IP dele e a tela mostra "cabo".
     #[test]
     fn i01_cabo_cai_wifi_entrega_e_cabo_reassume() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 3);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let mut cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         {
@@ -1167,12 +1219,12 @@ mod testes {
     /// tentativa por outro caminho completa; os bancos ficam iguais.
     #[test]
     fn t10_resposta_cortada_em_qualquer_ponto() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 4);
         a.servir();
         // medida: quantos bytes tem a resposta inteira
         let medida = {
-            let b0 = caixa("B0");
+            let b0 = caixa_da_loja(&a, "B0");
             let e = Encaminhador::novo([127, 0, 0, 2], a.destino());
             let r = ciclo_real(&b0, T0, vec![eth_cabo(), eth_wifi()]);
             assert!(r.tentativas.is_empty(), "sem caminhos ainda");
@@ -1181,7 +1233,7 @@ mod testes {
             e.bytes_da_resposta.load(Ordering::SeqCst)
         };
         assert!(medida > 100, "medida = {medida}");
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let mut wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         wifi.fechar();
@@ -1217,16 +1269,13 @@ mod testes {
     /// de energia no meio): repetir não duplica nada e o contador avança.
     #[test]
     fn t11_lote_aplicado_sem_contador_gravado() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 3);
         a.servir();
-        let mut b = caixa("B");
+        let mut b = caixa_da_loja(&a, "B");
         let (lista, _) = sync::alteracoes_desde(&a.banco.conn, 0, 100_000).unwrap();
         let ultima = lista.iter().map(|x| x.seq).max().unwrap();
         sync::aplicar(&mut b.banco.conn, &lista).unwrap(); // aplicou; contador continua 0
-                                                           // Na vida real B recebeu esse lote puxando de A, e A aceitou B como
-                                                           // caixa da loja naquela hora (FALHA-01: `loja::confirmar`).
-        crate::loja::confirmar(&a.banco.conn, &b.dispositivo()).unwrap();
         let cursor0: i64 =
             b.banco.conn.query_row("SELECT COALESCE(MAX(cursor), 0) FROM sync_par", [], |x| x.get(0)).unwrap();
         assert_eq!(cursor0, 0);
@@ -1246,11 +1295,11 @@ mod testes {
     /// 2 em diante vem pelo Wi-Fi a partir do contador gravado: sem buracos, sem repetição.
     #[test]
     fn t12_troca_de_caminho_no_meio_da_puxada() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 10);
         config::gravar(&a.banco.conn, "sync_lote_teste", "4").unwrap();
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         cabo.modo(Modo::UmaSo); // atende a 1ª conexão (lote 1) e derruba as seguintes
@@ -1276,10 +1325,10 @@ mod testes {
     /// inicial; `sync_par` segue com uma linha só.
     #[test]
     fn t13_caminho_novo_de_caixa_conhecido_continua_do_contador() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 5);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let primeiro = Encaminhador::novo([127, 0, 0, 2], a.destino());
         aprender(&b.conexao(), &a.dispositivo(), "A", &primeiro.endereco(), T0).unwrap();
         ciclo_real(&b, T0, vec![eth_cabo(), eth_wifi()]);
@@ -1316,10 +1365,10 @@ mod testes {
     /// terminam iguais, sem duplicata.
     #[test]
     fn t19_duas_puxadas_ao_mesmo_tempo() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 6);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let alvo = a.destino().to_string();
         let tarefas: Vec<_> = (0..2)
             .map(|_| {
@@ -1338,10 +1387,10 @@ mod testes {
     /// refeito por outro caminho, vem a MESMA faixa — nunca duas.
     #[test]
     fn t20_pedido_de_faixa_refeito_por_outro_caminho() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         crate::faixas::para_testes::configurar(&a.banco, "A", 0);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let perde = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let bom = Encaminhador::novo([127, 0, 0, 3], a.destino());
         perde.modo(Modo::PerdeNaConexao(2)); // 1ª conexão: puxar; 2ª: o pedido de faixa (resposta perdida)
@@ -1387,10 +1436,10 @@ mod testes {
     /// quando um volta, a sincronização retoma sozinha. Nada usa a internet.
     #[test]
     fn t16_todos_os_caminhos_caidos_e_volta_sozinho() {
-        let mut a = caixa("A");
+        let mut a = loja_a();
         popular(&a, 2);
         a.servir();
-        let b = caixa("B");
+        let b = caixa_da_loja(&a, "B");
         let mut cabo = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let mut wifi = Encaminhador::novo([127, 0, 0, 3], a.destino());
         {
@@ -1424,4 +1473,101 @@ mod testes {
     }
 
     use std::net::Ipv4Addr;
+
+    // ------------------------------------------------------------------
+    // 010 (T024a, T9; V7 do 26a com a emenda E-99): o que o ciclo grava para a tela
+    // ------------------------------------------------------------------
+
+    /// Um ciclo com um caixa só (um caminho, o cabo) em que a puxada falha com o erro que `erro()` faz. Devolve a
+    /// tentativa, o erro do caminho (`sync_endereco.erro`) e o do caixa (`sync_par.erro`).
+    fn t024a_falha_no_ciclo(erro: impl Fn() -> Erro) -> (Tentativa, String, String) {
+        let b = Banco::em_memoria().unwrap();
+        aprender(&b.conn, "d1", "Caixa 2", CABO, T0).unwrap();
+        let r = rodar_com(&b.conn, &ambiente(T0, true), |_| Err(erro()));
+        assert_eq!(r.tentativas.len(), 1, "{r:?}");
+        let par: String =
+            b.conn.query_row("SELECT erro FROM sync_par WHERE dispositivo = 'd1'", [], |x| x.get(0)).unwrap();
+        (r.tentativas[0].clone(), l(&b.conn, CABO).erro, par)
+    }
+
+    /// T9: o erro do programa (o TLS, `Interno`) e o do banco (`Banco`) não vão para a tela: a tentativa, o caminho e
+    /// o caixa ficam com a frase de que o Rustinho tenta de novo sozinho, e o detalhe vai ao registro
+    /// ("troca de dados com {endereco}: {e}"). Na falha de rede (as frases do `rede()`), a frase ganha
+    /// " O Rustinho tenta de novo sozinho."; a de "outro" vira a do ciclo (E-99, B-3).
+    #[test]
+    fn t024a_o_ciclo_grava_a_frase_e_o_detalhe_vai_ao_registro() {
+        const FALHOU: &str = "Não deu para trocar os dados com este caixa agora. O Rustinho tenta de novo sozinho.";
+        let id = crate::tempo::novo_id();
+        let interno = format!("tls: o aperto de mão falhou (teste {id})");
+        let banco = format!("coluna_de_teste_{id}");
+        let fabricas: Vec<(Box<dyn Fn() -> Erro + '_>, String)> = vec![
+            (Box::new(|| Erro::Interno(interno.clone())), Erro::Interno(interno.clone()).to_string()),
+            (
+                Box::new(|| Erro::Banco(rusqlite::Error::InvalidColumnName(banco.clone()))),
+                Erro::Banco(rusqlite::Error::InvalidColumnName(banco.clone())).to_string(),
+            ),
+        ];
+        for (fabrica, detalhe) in fabricas {
+            let (t, caminho, par) = t024a_falha_no_ciclo(&*fabrica);
+            assert!(!t.ok);
+            assert_eq!(t.erro, FALHOU, "Tentativa.erro ({detalhe})");
+            assert_eq!(caminho, FALHOU, "sync_endereco.erro ({detalhe})");
+            assert_eq!(par, FALHOU, "sync_par.erro ({detalhe})");
+            assert_eq!(
+                crate::registro::ler_teste_contagem(&format!("troca de dados com {CABO}: {detalhe}")),
+                1,
+                "o detalhe não foi ao registro: {detalhe}"
+            );
+        }
+
+        // As frases do `rede()` (E-99, M-3), escritas aqui como o `rede()` novo as devolve.
+        let sozinho = " O Rustinho tenta de novo sozinho.";
+        let rede = [
+            (
+                "O outro computador não respondeu. Veja se ele está ligado e na mesma rede.",
+                format!("O outro computador não respondeu. Veja se ele está ligado e na mesma rede.{sozinho}"),
+            ),
+            (
+                "A conexão com o outro computador caiu. Veja o cabo ou o Wi-Fi dos dois.",
+                format!("A conexão com o outro computador caiu. Veja o cabo ou o Wi-Fi dos dois.{sozinho}"),
+            ),
+            (
+                "Este computador está sem rede. Veja o cabo ou o Wi-Fi.",
+                format!("Este computador está sem rede. Veja o cabo ou o Wi-Fi.{sozinho}"),
+            ),
+            (
+                "Não deu para falar com o outro computador agora. Tente de novo; se continuar, avise o suporte.",
+                "Não deu para falar com este caixa agora. O Rustinho tenta de novo sozinho.".to_string(),
+            ),
+        ];
+        for (do_rede, na_tela) in rede {
+            let (t, caminho, par) = t024a_falha_no_ciclo(|| Erro::validacao(do_rede));
+            assert_eq!(t.erro, na_tela, "Tentativa.erro");
+            assert_eq!(caminho, na_tela, "sync_endereco.erro");
+            assert_eq!(par, na_tela, "sync_par.erro");
+        }
+
+        // Controle: uma validação qualquer (já em português) passa como está.
+        let (t, _, par) = t024a_falha_no_ciclo(|| Erro::validacao("Frase de teste da troca."));
+        assert_eq!((t.erro.as_str(), par.as_str()), ("Frase de teste da troca.", "Frase de teste da troca."));
+    }
+
+    /// T15 (E-99, M-3): cada cópia de tela do ciclo (com a promessa de tentar de novo) tem no máximo 120 caracteres.
+    #[test]
+    fn t024a_as_copias_de_tela_do_ciclo_cabem_em_120() {
+        use crate::sync::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
+        let erros = [
+            Erro::Interno("tls (teste de tamanho)".into()),
+            Erro::Banco(rusqlite::Error::InvalidQuery),
+            Erro::validacao(TEXTO_REDE_NAO_RESPONDEU),
+            Erro::validacao(TEXTO_REDE_CAIU),
+            Erro::validacao(TEXTO_REDE_SEM_REDE),
+            Erro::validacao(TEXTO_REDE_OUTRO),
+        ];
+        for e in &erros {
+            let t = texto_da_tela(e, "10.9.9.9:47810");
+            assert!(t.chars().count() <= 120, "{} caracteres: {t}", t.chars().count());
+            assert!(t.ends_with("O Rustinho tenta de novo sozinho."), "{t}");
+        }
+    }
 }

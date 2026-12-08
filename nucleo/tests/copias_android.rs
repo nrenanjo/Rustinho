@@ -39,7 +39,11 @@ fn conteudo(caminho: &Path) -> Vec<u8> {
     }
 }
 
+// 08/12/2026, ordem do proprietário: "Suspenda tudo que tem a ver com Android. Não gastaremos cota com Android."
+// As cópias de `android/rust` deixam de acompanhar `app/` (dívida registrada na 010, T023). O teste fica ignorado,
+// e não apagado: na volta do Android, copiar e rodar com `--ignored` antes de tirar esta marca.
 #[test]
+#[ignore = "Android suspenso pelo proprietário em 08/12/2026: as cópias não são mantidas (dívida da T023)"]
 fn copias_do_android_iguais_as_do_computador() {
     let r = raiz();
     let mut diferentes = Vec::new();

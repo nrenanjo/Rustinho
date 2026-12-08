@@ -59,13 +59,18 @@ FocusScope {
         // No registro (no Android, no logcat): o teste do emulador sabe se o
         // cadastro foi pedido e por que foi recusado. Nunca as senhas.
         console.info("Rustinho: cadastro inicial pedido")
-        const r = Api.chamar("configurar_inicio", {
+        // T009b P3 (parecer 89, M4): criar a loja deriva as chaves (alguns segundos): numa tarefa à parte, com a espera
+        // "Conferindo…" na tela, em vez de a janela parar sem sinal de vida.
+        Api.chamarDemorado("configurar_inicio", {
             loja: loja.texto,
             caixa: caixa.texto,
             nome: nome.texto,
             senha: senha.texto,
             senha2: senha2.texto
-        })
+        }, "Conferindo…", tela.depoisDeComecar)
+    }
+
+    function depoisDeComecar(r) {
         if (r.ok) {
             janela.entrou()
             return
@@ -190,7 +195,9 @@ FocusScope {
                         id: senha
                         rotulo: "Senha"
                         senha: true
-                        dica: "Pelo menos 8 caracteres"
+                        // M-28 (T013; parecer 40, M-2): quem começa a loja é gerente; mínimo 4, e a recomendação de uma
+                        // senha maior vai na nota abaixo (não cabe no campo).
+                        dica: "Pelo menos 4 caracteres"
                         maximo: 256
                         Layout.fillWidth: true
                         onConfirmado: senha2.focar()
@@ -203,6 +210,11 @@ FocusScope {
                         Layout.fillWidth: true
                         onConfirmado: tela.comecar()
                     }
+                }
+                Nota {
+                    objectName: "recomendacaoSenhaGerente"
+                    text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
+                    Layout.fillWidth: true
                 }
             }
 
@@ -234,7 +246,8 @@ FocusScope {
             Nota {
                 text: tela.copias.length === 0 ? ""
                       : "A loja volta como estava na cópia de " + tela.copias[tela.escolhida].quando
-                        + ". Digite a senha de um gerente da loja (a que ele usava quando a cópia foi feita)."
+                        + ". Digite a senha de um gerente da loja (a que ele usava quando a cópia foi feita)"
+                        + " ou o código de recuperação de um gerente."
                 font.pixelSize: 15
                 Layout.fillWidth: true
             }
@@ -266,7 +279,7 @@ FocusScope {
             }
             Campo {
                 id: senhaCopia
-                rotulo: "Senha de um gerente"
+                rotulo: "Senha de um gerente ou código de recuperação"
                 senha: true
                 maximo: 256
                 Layout.fillWidth: true

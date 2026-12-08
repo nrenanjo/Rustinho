@@ -31,18 +31,11 @@ pub struct CaixaConhecido {
     pub retirado_por: String,
     /// T012 (protocolo 4): tem chave autorizada no registro da loja (troca pelo canal autenticado).
     pub tem_chave: bool,
-    /// T012: é a raiz da loja (não pode ser retirado, P4-3).
-    pub raiz: bool,
     /// T012: foi retirado pela chave (não volta pelo "Readmitir", só por convite novo).
     pub retirado_pela_chave: bool,
-    /// T012 (P4-4): os caixas que ficariam sem aprovação se ele fosse retirado.
-    pub dependentes: Vec<String>,
     /// C2R2-5: as identidades autorizadas dele quando são mais de uma
     /// (`[{chave, codigo}]`; vazia no caso normal).
     pub identidades: Vec<Value>,
-    /// C2R5-1: só no primeiro caixa e com o registro de caixas cheio, as chaves dele já
-    /// retiradas por outro caixa (botão "Liberar o lugar"); vazia no caso normal.
-    pub liberar_lugar: Vec<String>,
 }
 
 /// Todos os caixas que esta loja conhece: os que já conversaram com este
@@ -50,6 +43,7 @@ pub struct CaixaConhecido {
 /// repassou) e os retirados. Este computador não entra.
 pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
     let eu = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(conn)?;
     let ids: Vec<String> = conn
         .prepare(&format!(
             "SELECT dispositivo FROM sync_par
@@ -109,8 +103,9 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
                 id.chars().rev().take(6).collect::<String>().chars().rev().collect::<String>()
             );
         }
+        // 010 (T006a, P5): numa loja da Beta, o bloqueio de antes não conta (só a retirada assinada).
         let retirada: Option<Value> = config::ler(conn, &format!("{PREFIXO_RETIRADO}{id}"))?
-            .filter(|v| !v.trim().is_empty())
+            .filter(|v| !beta && !v.trim().is_empty())
             .map(|v| serde_json::from_str(&v).unwrap_or(json!({})));
         let (esquema, compativel_em, dias, compativel_em_texto) = match &par {
             Some((_, e, c, d, t)) => {
@@ -162,15 +157,8 @@ pub fn caixas_conhecidos(conn: &Connection) -> Resultado<Vec<CaixaConhecido>> {
             retirado_motivo: txt("motivo"),
             retirado_por: txt("por"),
             tem_chave: chave.tem_chave,
-            raiz: chave.raiz,
             retirado_pela_chave: chave.retirado_pela_chave,
-            dependentes: chave.dependentes,
-            identidades: chave
-                .identidades
-                .iter()
-                .map(|(k, c, caem)| json!({ "chave": k, "codigo": c, "dependentes": caem }))
-                .collect(),
-            liberar_lugar: chave.liberar_lugar,
+            identidades: chave.identidades.iter().map(|(k, c)| json!({ "chave": k, "codigo": c })).collect(),
         });
     }
     lista.sort_by(|a, b| a.nome.cmp(&b.nome));
@@ -186,6 +174,9 @@ pub fn bloqueios_de_rascunho(conn: &Connection) -> Resultado<Vec<CaixaConhecido>
 /// motivo). Não conclui com alterações recebidas dele ainda pendentes (elas
 /// ficariam sem dono). As que não iam para ele (versão antiga) deixam de
 /// valer: ele não recebe mais nada. Vai para todos os caixas.
+///
+/// Só nos testes (T023, parecer 109 B-3): na Beta a retirada é a assinada (`retirar_caixa_beta`).
+#[cfg(test)]
 pub fn retirar_caixa(conn: &Connection, dispositivo: &str, motivo: &str, quem: &str) -> Resultado<()> {
     let eu = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
     if dispositivo.is_empty() {
@@ -224,7 +215,8 @@ pub fn retirar_caixa(conn: &Connection, dispositivo: &str, motivo: &str, quem: &
     Ok(())
 }
 
-/// O gerente aceita de volta um caixa retirado.
+/// O gerente aceita de volta um caixa retirado. Só nos testes (T023, parecer 109 B-3).
+#[cfg(test)]
 pub fn readmitir_caixa(conn: &Connection, dispositivo: &str) -> Resultado<()> {
     if !retirado(conn, dispositivo)? {
         return Err(Erro::validacao("Este caixa não está retirado."));
@@ -284,6 +276,10 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
             let tabela: String = l.get(4)?;
             let motivo: String = l.get(5)?;
             let estado: String = l.get(7)?;
+            let detalhe: String = l.get(6)?;
+            // 010 (T024b, B-1): o último erro igual ao detalhe não se repete na tela (vai vazio); o banco fica como está.
+            let ultimo_erro: String = l.get(9)?;
+            let ultimo_erro = if ultimo_erro == detalhe { String::new() } else { ultimo_erro };
             let quem = if lado == "nao_enviada" { &par } else { &origem };
             Ok(Pendencia {
                 caixa: caixas.get(quem).cloned().unwrap_or_else(|| {
@@ -302,10 +298,10 @@ pub fn pendencias_da_troca(conn: &Connection) -> Resultado<Vec<Pendencia>> {
                 origem,
                 tabela,
                 motivo,
-                detalhe: l.get(6)?,
+                detalhe,
                 estado,
                 tentativas: l.get(8)?,
-                ultimo_erro: l.get(9)?,
+                ultimo_erro,
                 criado_em: l.get(10)?,
                 arquivada_por: l.get(11)?,
                 arquivada_motivo: l.get(12)?,

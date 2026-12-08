@@ -1223,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "rustinho"
-version = "0.9.18-dev.3.3.4"
+version = "0.9.19-beta"
 dependencies = [
  "cxx",
  "cxx-qt",
@@ -1236,7 +1236,7 @@ dependencies = [
 
 [[package]]
 name = "rustinho-base"
-version = "0.9.18-dev.3.3.4"
+version = "0.9.19-beta"
 dependencies = [
  "rusqlite",
  "serde_json",
@@ -1245,11 +1245,12 @@ dependencies = [
 
 [[package]]
 name = "rustinho-nucleo"
-version = "0.9.18-dev.3.3.4"
+version = "0.9.19-beta"
 dependencies = [
  "argon2",
  "base64",
  "chacha20poly1305",
+ "curve25519-dalek",
  "getrandom 0.3.4",
  "if-addrs",
  "libc",

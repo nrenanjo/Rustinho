@@ -178,11 +178,11 @@ fn t2_o_que_nao_esta_na_lista_e_recusado_sem_rodar() {
         }
         let r = consultar(&mut s, "t2", c, json!({}));
         assert_eq!(r["ok"], false, "{c} passou pela consulta: {r}");
-        assert_eq!(
-            r["erro"],
-            format!("Erro interno: \"{c}\" não é uma consulta que roda fora da linha da janela"),
-            "{c}: {r}"
-        );
+        // Parecer 83 (B-N4b): a tela recebe a frase simples; o detalhe ("… não é uma consulta que roda fora da
+        // linha da janela") vai para o registro técnico.
+        assert_eq!(r["erro"], crate::erro::TEXTO_ERRO_INTERNO, "{c}: {r}");
+        let detalhe = format!("{c}: Erro interno: \"{c}\" não é uma consulta que roda fora da linha da janela");
+        assert!(crate::registro::ler_teste_contagem(&detalhe) >= 1, "{c}: o detalhe não foi para o registro");
         recusados += 1;
     }
     assert!(recusados > 100, "{recusados}");
@@ -430,17 +430,22 @@ fn t6_t7_restaurar_backup_para_a_leitura_e_reabre_a_conexao() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
-/// Entrar numa loja (`sync_juntar`) e desistir dela também param a leitura e
-/// trocam a conexão.
+/// Entrar numa loja (`p4_juntar_com_convite`) e desistir dela também param a
+/// leitura e trocam a conexão. T006b (D15): a entrada é a do convite (o
+/// `sync_juntar` saiu).
 #[test]
 fn juntar_e_desistir_trocam_a_conexao() {
     let (pasta, _db, mut s) = loja("juntar", 1);
     assert_eq!(consultar(&mut s, "j", "produtos_buscar", json!({}))["ok"], true);
     assert_eq!(s.leitor_para_teste().unwrap().aberturas(), 1);
-    // Com usuários, a junção é recusada; mesmo assim a leitura parou e a
-    // conexão foi trocada (a pausa vem antes do comando, como na junção de
+    // Com usuários, a entrada é recusada; mesmo assim a leitura parou e a
+    // conexão foi trocada (a pausa vem antes do comando, como na entrada de
     // verdade, num caixa novo).
-    let r = chamar(&mut s, "sync_juntar", json!({ "caixa": "Caixa 2", "senha": "segredo-da-loja", "enderecos": "" }));
+    let r = chamar(
+        &mut s,
+        "p4_juntar_com_convite",
+        json!({ "convite": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F", "enderecos": "127.0.0.1:9" }),
+    );
     assert_eq!(r["ok"], false, "{r}");
     let r = chamar(&mut s, "sync_desistir_juntar", json!({}));
     assert_eq!(r["ok"], false, "{r}");

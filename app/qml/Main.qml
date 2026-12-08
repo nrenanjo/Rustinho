@@ -180,6 +180,8 @@ ApplicationWindow {
         Tema.oculto = true
         atualizarEstado()
         trocarPara("TelaInicio")
+        // Revisão 31, A1: logo depois da criação da loja, o código de recuperação (só aparece uma vez).
+        Qt.callLater(mostrarCodigoDeRecuperacao)
         // Para testes: rustinho --textos-da-tela --abrir TelaPecas.
         // (No Android, os do teste vêm em "argumentosExtras", de main.cpp.)
         const extras = typeof argumentosExtras !== "undefined" ? argumentosExtras : []
@@ -230,21 +232,62 @@ ApplicationWindow {
         }
     }
 
-    function temRascunhoAbertoNaPilha() {
-        for (let i = 0; i < pilha.depth; i++) {
+    // T023 (parecer 122 M-4): só conta como rascunho guardado a tela que sabe guardar (guardarRascunhoAgora). A de cima
+    // primeiro: o nome dela vai na pergunta de fechar (122 B-5).
+    function telaComRascunhoNaPilha() {
+        for (let i = pilha.depth - 1; i >= 0; i--) {
             const item = pilha.get(i, StackView.DontLoad)
-            if (!item)
+            if (!item || typeof item.guardarRascunhoAgora !== "function")
                 continue
             if (item.alterado === true && item.travada !== true)
-                return true
+                return item
             if (Array.isArray(item.carrinho) && item.carrinho.length > 0)
-                return true
+                return item
             if (typeof item.temRascunhoSignificativo === "function" && item.temRascunhoSignificativo())
-                return true
+                return item
             if (typeof item.rascunhoId === "string" && item.rascunhoId !== "" && item.rascunho === true)
+                return item
+        }
+        return null
+    }
+    function temRascunhoAbertoNaPilha() {
+        return telaComRascunhoNaPilha() !== null
+    }
+    // Uma tela que não guarda rascunho (as Configurações) com mudança ainda não salva: ao fechar, a mudança se perde.
+    function temMudancaSemSalvarNaPilha() {
+        for (let i = 0; i < pilha.depth; i++) {
+            const item = pilha.get(i, StackView.DontLoad)
+            if (item && typeof item.guardarRascunhoAgora !== "function" && item.alterado === true && item.travada !== true)
                 return true
         }
         return false
+    }
+    // T023 (parecer 122 M-1): com uma operação demorada rodando, o núcleo está ocupado e não responde à pergunta de
+    // fechar; a tela monta a pergunta sozinha, com a frase de cada operação (as mesmas do núcleo, sem nome interno).
+    function fechamentoComOperacaoRodando(comando) {
+        const r = { emAndamento: true, titulo: "Há uma operação em andamento",
+                    explicacao: "Uma operação ainda não terminou. Você pode esperar terminar ou fechar o Rustinho agora (o trabalho já guardado continua preservado).",
+                    textoSair: "Fechar agora" }
+        if (comando === "importar_previa") {
+            r.titulo = "O Rustinho está lendo os arquivos"
+            r.explicacao = "Os arquivos escolhidos ainda estão sendo lidos. Dá para fechar com segurança: nada foi cadastrado ainda."
+            r.textoSair = "Parar a leitura e sair"
+        } else if (comando === "compra_importar" || comando === "importar_cadastros") {
+            r.titulo = "Uma importação de arquivos está em andamento"
+            r.explicacao = "O Rustinho está importando os arquivos escolhidos. Dá para cancelar e fechar com segurança: as notas já confirmadas ficam guardadas e as restantes podem ser importadas depois, sem duplicar nada."
+            r.textoSair = "Cancelar importação e sair"
+        } else if (comando === "backup_restaurar" || comando === "inicio_restaurar") {
+            r.titulo = "A restauração do backup está em andamento"
+            r.explicacao = "O Rustinho está trocando os dados da loja pela cópia do backup. Essa etapa precisa terminar; se o programa for fechado agora, a restauração termina sozinha na próxima vez que o Rustinho abrir (nada fica misturado)."
+            r.textoSair = "Sair mesmo assim"
+        } else if (comando.indexOf("backup") === 0) {
+            r.titulo = "Um backup está sendo gravado"
+            r.explicacao = "O Rustinho está gerando uma cópia de segurança dos dados da loja. Você pode esperar alguns segundos até terminar ou cancelar a cópia agora (os dados da loja e os backups anteriores continuam intactos)."
+            r.textoSair = "Cancelar backup e sair"
+        } else if (["entrar", "gerente_liberar", "compra_conferir_autorizacao", "fiscal_ligar", "fiscal_ambiente_trocar"].indexOf(comando) >= 0) {
+            r.explicacao = "A conferência da senha ainda não terminou. Você pode esperar terminar ou fechar o Rustinho agora (o trabalho já guardado continua preservado)."
+        }
+        return r
     }
 
     // 7b / G9 / B1: ao sair com Esc/seta de uma tela aberta sobre trabalho de usuário desativado,
@@ -331,7 +374,9 @@ ApplicationWindow {
             destino = [aberto.estado.tela, propsGuia]
         }
         if (!destino) {
-            avisar("Tipo de trabalho não suportado nesta tela: " + res.tipo, "erro")
+            // 010 (T024b, A14): o tipo vai ao registro; a tela diz o que fazer.
+            console.warn("Rustinho: rascunho de tipo desconhecido: " + res.tipo)
+            avisar("Não deu para abrir este rascunho. Avise o suporte.", "erro")
             return
         }
         const props = Object.assign({}, destino[1], {
@@ -454,7 +499,7 @@ ApplicationWindow {
             return false
         console.error("Rustinho: chamada com a senha do gerente na forma errada: " + comando
                       + " (os dados vêm antes da função de resposta)")
-        avisar("Erro interno do programa (" + comando + "): nada foi feito. Avise o suporte.", "erro")
+        avisar("Não deu certo agora, e nada foi feito. Se continuar, avise o suporte.", "erro")
         return true
     }
     function chamarGerente(comando, dados, depois, chave) {
@@ -483,6 +528,65 @@ ApplicationWindow {
         Api.chamar("gerente_encerrar")
     }
     PedirGerente { id: pedirGerente }
+
+    // 010 (revisão 31, A1; M-25): o código de recuperação da loja recém-criada aparece uma vez, logo depois da
+    // criação, e a janelinha só fecha pelo "Anotei" (sem a seta, sem o Esc, sem clicar fora).
+    function mostrarCodigoDeRecuperacao() {
+        const r = Api.chamar("codigo_de_recuperacao_ver")
+        if (r.ok && r.dados && r.dados.codigo) {
+            codigoDeRecuperacao.codigo = r.dados.codigo
+            codigoDeRecuperacao.open()
+        }
+    }
+    Painel {
+        id: codigoDeRecuperacao
+        objectName: "painelCodigoDeRecuperacao"
+        property string codigo: ""
+        comSeta: false
+        closePolicy: Popup.NoAutoClose
+        width: Math.min(520, Tema.largura - 24)
+        contentItem: ColumnLayout {
+            spacing: 14
+            Titulo { text: "Código de recuperação"; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Nota {
+                text: "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a senha de "
+                      + "gerente for esquecida, ele permite restaurar a cópia de segurança da loja. Ele não aparece "
+                      + "outra vez. Confira letra por letra."
+                Layout.fillWidth: true
+            }
+            // T024c (RCOP; D28 e D34 da 016): o código num Text de leitura, sem seleção, sem copiar, sem botão de
+            // copiar e sem reticências, fora do olho (não é valor). Em 5 grupos de 4 (o núcleo os forma), com letra
+            // grande; a letra só diminui quando a largura não cabe (fontSizeMode), e o código nunca é cortado. O
+            // despejo dos testes o mascara (segredoNoDespejo).
+            Text {
+                id: codigoMostrado
+                objectName: "codigoDeRecuperacaoMostrado"
+                property bool segredoNoDespejo: true
+                text: codigoDeRecuperacao.codigo
+                textFormat: Text.PlainText
+                color: Tema.roxo ? Tema.tintaNo(palette.window) : Tema.tinta
+                font.family: Tema.texto
+                font.weight: Font.DemiBold
+                font.letterSpacing: 1
+                font.pixelSize: Tema.estreito ? 26 : 34
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 16
+                wrapMode: Text.NoWrap
+                elide: Text.ElideNone
+                horizontalAlignment: Text.AlignHCenter
+                Layout.fillWidth: true
+            }
+            Botao {
+                text: "Anotei"
+                icone: "check"
+                Layout.alignment: Qt.AlignRight
+                onClicked: {
+                    codigoDeRecuperacao.codigo = ""
+                    codigoDeRecuperacao.close()
+                }
+            }
+        }
+    }
 
     function avisar(texto, tipo) {
         // I6: a repetição devolveu "ok" sem gravar de novo (a operação já estava feita).
@@ -947,12 +1051,28 @@ ApplicationWindow {
         if (guiaAtiva)
             abandonarGuia(guiaAtiva)
     }
+    // 010 (T019): as janelinhas com a senha do gerente ainda em conferência
+    // (pedidoAperto) desistem do pedido e fecham: o resultado não chega a uma
+    // tela que saiu, e a senha errada conta do mesmo jeito (parecer 71, B-1).
+    function encerrarApertosDaTela() {
+        for (const p of janelinhasAbertas.slice()) {
+            if (!janelinhaViva(p) || p.pedidoAperto === 0)
+                continue
+            if (p === pedirGerente) {
+                p.desistiu = null
+                p.depois = null
+            }
+            p.cancelarAperto()
+            p.close()
+        }
+    }
     // A pilha inteira vai ser trocada (sessão encerrada, trocar de usuário,
     // backup restaurado): a pergunta e o pedido da senha do gerente que
     // estiverem abertos eram da tela (e da sessão) que sai. Fecham sem fazer
     // nada — sem confirmar e sem o "desistiu" de uma tela que já não existe.
     // Antes, ficavam abertos por cima da tela de entrada (0.9.18, frente estab).
     function fecharJanelinhas() {
+        encerrarApertosDaTela()
         dialogo.aoConfirmar = null
         dialogo.close()
         pedirGerente.desistiu = null
@@ -1246,7 +1366,7 @@ ApplicationWindow {
         return null
     }
     // O registro da linha de lista em que o item está: o 1º acima dele com um
-    // modelData que seja um registro (objeto), pela chave dele (id, chave ou
+    // modelData que seja um registro (objeto), pelo identificador dele (id, chave ou
     // número; senão, o conteúdo). "" quando não está numa lista.
     function linhaDe(item) {
         for (let i = item; i; i = i.parent) {
@@ -1515,19 +1635,38 @@ ApplicationWindow {
     }
 
     function tentarFecharJanela(fechar) {
+        // 010 (T024b, AQ-14): o "Fechar o Rustinho" da tela de erro fecha na hora, sem backup nem comando (não há
+        // serviço aberto). A marca só vale com a tela de erro: com o Rustinho aberto, o fechamento de sempre.
+        if (janela.fecharSemBackup && janela.erroGeral !== "") return true
+        // Revisão 34, B-28: o código de recuperação ainda na tela não se perde sem aviso (ele não aparece outra vez).
+        if (codigoDeRecuperacao.opened && !podeFechar) {
+            if (fechar)
+                fechar.accepted = false
+            confirmar("Você anotou o código de recuperação?",
+                      "Ele não aparece outra vez. Se fechar agora sem anotar, ele se perde.",
+                      "Fechar mesmo assim", () => {
+                          codigoDeRecuperacao.codigo = ""
+                          codigoDeRecuperacao.close()
+                          janela.close()
+                      }, "perigo")
+            return false
+        }
         if (podeFechar || estado.primeiraVez)
             return true
         if (fechar)
             fechar.accepted = false
         const cmdAtivo = Api.comandoAtivo() || comandoCriticoSimulado || (espera.visible ? "operacao_em_andamento" : "")
-        const temRascunho = temRascunhoAbertoNaPilha()
+        const comRascunho = telaComRascunhoNaPilha()
+        const temRascunho = comRascunho !== null
         if (temRascunho)
             guardarRascunhosDaPilha()
-        const r = Api.chamar("trabalho_fechamento_avaliar", {
+        let r = Api.chamar("trabalho_fechamento_avaliar", {
             comandoAtivo: cmdAtivo,
-            telaAtiva: pilha.currentItem && pilha.currentItem.nomeNaNavegacao ? pilha.currentItem.nomeNaNavegacao : "",
+            telaAtiva: comRascunho && comRascunho.nomeNaNavegacao ? comRascunho.nomeNaNavegacao : "",
             temRascunhoAberto: temRascunho
         })
+        if (!r.ok && (cmdAtivo !== "" || Sistema.ocupado()))
+            r = { ok: true, dados: fechamentoComOperacaoRodando(cmdAtivo) }
         if (r.ok && r.dados && r.dados.emAndamento) {
             avaliacaoFechamentoAtual = r.dados
             confirmar(
@@ -1540,6 +1679,12 @@ ApplicationWindow {
                 },
                 "perigo"
             )
+            return false
+        }
+        if (temMudancaSemSalvarNaPilha()) {
+            confirmar("Há mudanças sem salvar",
+                      "O que foi mudado nesta tela e ainda não foi salvo se perde ao fechar. Sair mesmo assim?",
+                      "Sair sem salvar", () => janela.fecharComBackup(), "perigo")
             return false
         }
         fecharComBackup()
@@ -1606,6 +1751,17 @@ ApplicationWindow {
         context: Qt.ApplicationShortcut
         onActivated: janela.close()
     }
+    // T024c (RCOP; D18 e S-12 da 016): o que tem a marca segredoNoDespejo (nele ou num pai) sai mascarado no despejo
+    // dos testes, nas linhas de texto, RET: e TOQUE:. A máscara mantém a forma (os hífens dos grupos).
+    function emSegredo(o) {
+        for (let p = o; p; p = p.parent)
+            if (p.segredoNoDespejo === true)
+                return true
+        return false
+    }
+    function mascarar(t) {
+        return String(t).replace(/[0-9A-Za-z]/g, "•")
+    }
     function escreverTextos() {
         const linhas = []
         function andar(item) {
@@ -1619,7 +1775,8 @@ ApplicationWindow {
                 t = item.nomeAcessivel
             if (typeof t === "string" && t.trim() !== "") {
                 const p = item.mapToItem(null, item.width / 2, item.height / 2)
-                linhas.push(Math.round(p.x) + "\t" + Math.round(p.y) + "\t" + t.replace(/\s+/g, " ").trim())
+                const visto = janela.emSegredo(item) ? janela.mascarar(t) : t
+                linhas.push(Math.round(p.x) + "\t" + Math.round(p.y) + "\t" + visto.replace(/\s+/g, " ").trim())
             }
             // Itens com nome (a seta de retorno, a busca da Início): onde estão
             // e o tamanho, para os testes conferirem o lugar (0.9.18).
@@ -1664,6 +1821,13 @@ ApplicationWindow {
         const comFoco = janela.activeFocusItem
         linhas.push("0\t0\tTESTE_FOCO_LINHA:" + (comFoco && comFoco.indice !== undefined && comFoco.atual !== undefined
                                                      ? comFoco.indice + (comFoco.atual ? ":atual" : ":outra") : ""))
+        // T024c (AK-1, AL-6): o código de recuperação foi cortado? E o tamanho efetivo da letra e as linhas. Vazio com
+        // a janelinha fechada.
+        linhas.push("0\t0\tTESTE_CODIGO_CORTADO:" + (codigoDeRecuperacao.opened
+                                                         ? (codigoMostrado.truncated ? 1 : 0) + "|"
+                                                           + codigoMostrado.fontInfo.pixelSize + "|"
+                                                           + codigoMostrado.lineCount
+                                                         : ""))
         console.info("TEXTOS-DA-TELA-INICIO\n" + linhas.join("\n") + "\nTEXTOS-DA-TELA-FIM")
     }
     // A15 (--medir-toque): onde o dedo aciona cada controle. Botões, caixas
@@ -1695,6 +1859,8 @@ ApplicationWindow {
                 for (let i = 0; i < o.children.length && t.trim() === ""; i++)
                     if (o.children[i].visible)
                         t = nome(o.children[i], fundo - 1)
+            if (janela.emSegredo(o))
+                t = janela.mascarar(t)
             return t.replace(/[\s|]+/g, " ").trim()
         }
         function linha(tipo, o, dono, margem) {
@@ -1726,9 +1892,21 @@ ApplicationWindow {
         if (item.contentWidth !== undefined && item.horizontalAlignment !== undefined && item.font !== undefined
                 && item.cursorPosition === undefined && typeof item.text === "string" && item.text.trim() !== "") {
             const q = item.mapToItem(null, 0, 0)
+            // Depois da largura natural, a parte que os pais com recorte (clip) deixam à vista: x,y,largura,altura.
+            // Um texto embaixo da rolagem não está à vista; a conferência de contraste não o mede (BUG-20261208-L5RC).
+            let v0x = -1e6, v0y = -1e6, v1x = 1e6, v1y = 1e6
+            for (let p = item.parent; p; p = p.parent) {
+                if (!p.clip)
+                    continue
+                const c = p.mapToItem(null, 0, 0)
+                v0x = Math.max(v0x, c.x); v0y = Math.max(v0y, c.y)
+                v1x = Math.min(v1x, c.x + p.width); v1y = Math.min(v1y, c.y + p.height)
+            }
             linhas.push(Math.round(q.x + item.width / 2) + "\t" + Math.round(q.y + item.height / 2) + "\tRET:"
-                        + [q.x, q.y, item.width, item.height, item.contentWidth, item.contentHeight, item.implicitWidth].map(v => Math.round(v * 10) / 10).join(",")
-                        + "|" + item.horizontalAlignment + "|" + componente(item) + "|" + item.text.replace(/[\s|]+/g, " ").trim())
+                        + [q.x, q.y, item.width, item.height, item.contentWidth, item.contentHeight, item.implicitWidth,
+                           v0x, v0y, Math.max(0, v1x - v0x), Math.max(0, v1y - v0y)].map(v => Math.round(v * 10) / 10).join(",")
+                        + "|" + item.horizontalAlignment + "|" + componente(item) + "|"
+                        + (janela.emSegredo(item) ? janela.mascarar(item.text) : item.text).replace(/[\s|]+/g, " ").trim())
         }
     }
 
@@ -1763,6 +1941,10 @@ ApplicationWindow {
     }
     Rectangle {
         id: espera
+        // Durante o aperto, a espera fica dentro do painel modal (senão o Voltar e o Esc não chegam), mas no item do
+        // próprio painel, e não no contentItem, que é um ColumnLayout (parecer 71, M-1).
+        parent: Api.painelDoAperto && Api.painelDoAperto.contentItem && Api.painelDoAperto.contentItem.parent
+                ? Api.painelDoAperto.contentItem.parent : janela.contentItem
         property string texto: ""
         property string detalhe: ""
         visible: false
@@ -1787,7 +1969,11 @@ ApplicationWindow {
             }
         }
         focus: visible
-        Keys.onPressed: (evento) => evento.accepted = true
+        Keys.onPressed: evento => {
+            if ((evento.key === Qt.Key_Escape || evento.key === Qt.Key_Back) && Api.painelDoAperto)
+                Api.desistirDoAperto()
+            evento.accepted = true
+        }
         MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (r) => r.accepted = true }
         Timer {
             interval: 300
@@ -1808,6 +1994,12 @@ ApplicationWindow {
                 y: 24
                 width: parent.width - 48
                 spacing: 12
+                // Na conferência da senha, a mesma seta da janelinha (decisão definitiva do dono: só a seta, sem
+                // texto); faz o mesmo que o Esc. No celular some, como no Painel: lá é o voltar do aparelho.
+                Seta {
+                    visible: Api.painelDoAperto !== null && !Tema.celular
+                    onClicked: Api.desistirDoAperto()
+                }
                 Titulo {
                     text: espera.texto
                     font.pixelSize: 26
@@ -1815,7 +2007,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Nota {
-                    text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho: isto pode levar alguns minutos."
+                    // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso não cabe.
+                    // T023 (parecer 116, B-1): sem prometer "minutos" numa espera de segundos (salvar, trocar a senha):
+                    // a frase serve às duas.
+                    visible: espera.detalhe !== "" || Api.painelDoAperto === null
+                    text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho até terminar."
                     font.pixelSize: 15
                     Layout.fillWidth: true
                 }
@@ -1854,7 +2050,9 @@ ApplicationWindow {
         z: 2000
         Column {
             anchors.centerIn: parent
-            width: Math.min(640, parent.width - 80)
+            // No estreito, margens de 16: o botão "Começar uma loja nova neste computador" cabe inteiro em 340
+            // (com 40 de cada lado, passava da tela; BUG-20261208-L5CO).
+            width: Math.min(640, parent.width - (Tema.estreito ? 32 : 80))
             spacing: 16
             Titulo { text: "Não foi possível abrir o Rustinho"; width: parent.width; wrapMode: Text.WordWrap }
             Text {
@@ -1865,11 +2063,44 @@ ApplicationWindow {
                 font.family: Tema.serifa
                 font.pixelSize: 16
             }
-            Botao { text: "Tentar de novo"; onClicked: if (janela.atualizarEstado()) janela.iniciar() }
-            // A atualização da estrutura falhou e o banco de antes voltou: só
-            // tenta de novo quando alguém pede (0.9.15).
+            // Parecer 81, B-1 (U3): a loja de antes da Beta (o `banco::TEXTO_ANTES_DA_BETA`, que a ponte manda sozinho)
+            // nunca abre nesta versão: tentar de novo não adianta, e o texto já diz o que fazer.
+            // 010 (T024b, AQ-1): tentar de novo abre de novo (a ponte esquece o erro guardado); com o banco já aberto e
+            // o estado falhando, lê o estado como antes. Escondido onde tentar de novo não adianta.
             Botao {
-                visible: janela.erroGeral.indexOf("Tentar a atualização de novo") >= 0
+                visible: !janela.lojaDeAntesDaBeta && !janela.versaoMaisNova && !janela.atualizacaoFalhou
+                text: "Tentar de novo"
+                onClicked: { if (Sistema.tentar_abrir_de_novo()) { janela.erroGeral = ""; janela.abrirBanco() } else if (janela.atualizarEstado()) janela.iniciar() }
+            }
+            // 010 (T024b, AQ-14): os dados são de uma versão mais nova; só resta fechar (nada é gravado).
+            Botao {
+                objectName: "fecharORustinho"
+                visible: janela.versaoMaisNova
+                text: "Fechar o Rustinho"
+                onClicked: { janela.fecharSemBackup = true; Qt.quit() }
+            }
+            // 010 (T009b, M-30): a saída para a loja de antes da Beta. A ponte diz se é ela (não o texto da tela).
+            Text {
+                visible: janela.erroDaLojaNova !== ""
+                text: janela.erroDaLojaNova
+                textFormat: Text.PlainText
+                width: parent.width
+                wrapMode: Text.WordWrap
+                color: Tema.tinta
+                font.bold: true
+                font.family: Tema.serifa
+                font.pixelSize: 16
+            }
+            Botao {
+                objectName: "comecarLojaNova"
+                visible: janela.lojaDeAntesDaBeta
+                text: "Começar uma loja nova neste computador"
+                onClicked: janela.perguntarLojaNova()
+            }
+            // A atualização da estrutura falhou e o banco de antes voltou: só
+            // tenta de novo quando alguém pede (0.9.15). 010 (T024b, N-1): a ponte diz se é ela (não o texto da tela).
+            Botao {
+                visible: janela.atualizacaoFalhou
                 text: "Tentar a atualização de novo"
                 tipo: "secundario"
                 onClicked: {
@@ -1919,6 +2150,7 @@ ApplicationWindow {
     Connections {
         target: pilha
         function onCurrentItemChanged() {
+            janela.encerrarApertosDaTela()
             // S2-R1: a conferência da lista é da tela que estava em cima; com
             // outra tela, ela termina (sem bloquear nada) e o toque guardado sai.
             if (conferirLinhaDoToque.running)
@@ -2000,17 +2232,69 @@ ApplicationWindow {
         espera.visible = true
         Sistema.abrir_em_segundo_plano()
     }
+
+    // 010 (T009b, M-30): a loja deste computador é de antes da Beta (a ponte diz, pela recusa guardada).
+    property bool lojaDeAntesDaBeta: false
+    // 010 (T024b): a atualização falhou, os dados são de uma versão mais nova (a ponte diz, pela recusa guardada), e o
+    // "Fechar o Rustinho" foi tocado.
+    property bool atualizacaoFalhou: false
+    property bool versaoMaisNova: false
+    property bool fecharSemBackup: false
+    property string erroDaLojaNova: ""
+    property string avisoDepoisDeAbrir: ""
+    function perguntarLojaNova() {
+        dialogo.perguntar("Começar uma loja nova?",
+                          "A loja nova começa vazia: sem peças, clientes nem vendas. Os dados desta loja não são "
+                          + "apagados: ficam guardados neste computador, sem mudança, na pasta de dados do Rustinho "
+                          + "(em \"lojas-guardadas\"). Para voltar a usá-los na versão em que a loja foi criada, chame "
+                          + "o suporte.",
+                          "Começar a loja nova", janela.comecarLojaNova, "principal", false)
+    }
+    function comecarLojaNova() {
+        janela.erroDaLojaNova = ""
+        if (!Sistema.comecar_loja_nova()) {
+            // Outra operação rodando, ou a situação mudou: lê de novo.
+            janela.erroGeral = ""
+            janela.abrirBanco()
+            return
+        }
+        // Parecer 95, M-1: a tela de erro (z 2000) fica por cima da espera (z 1800); ela sai antes, e o `onGuardou`
+        // e o `onAberto` a repõem se for o caso.
+        janela.erroGeral = ""
+        espera.texto = "Guardando a loja antiga…"
+        espera.visible = true
+    }
+
     Connections {
         target: Sistema
+        function onGuardou(erro, pasta) {
+            espera.visible = false
+            if (erro !== "") {
+                janela.erroDaLojaNova = erro
+            } else {
+                janela.avisoDepoisDeAbrir = "Os dados da loja antiga ficaram guardados em \"" + pasta
+                        + "\", na pasta de dados do Rustinho."
+            }
+            janela.erroGeral = ""
+            janela.abrirBanco()
+        }
         function onAberto(erro) {
             espera.visible = false
+            janela.lojaDeAntesDaBeta = erro !== "" && Sistema.loja_de_antes_da_beta()
+            janela.atualizacaoFalhou = erro !== "" && Sistema.atualizacao_falhou()
+            janela.versaoMaisNova = erro !== "" && Sistema.dados_de_versao_mais_nova()
             if (erro !== "") {
                 janela.erroGeral = erro
                 marcarDiagnostico("Main.qml: estado COM ERRO")
                 return
             }
+            janela.erroDaLojaNova = ""
             if (janela.atualizarEstado())
                 janela.iniciar()
+            if (janela.avisoDepoisDeAbrir !== "") {
+                janela.avisar(janela.avisoDepoisDeAbrir, "info")
+                janela.avisoDepoisDeAbrir = ""
+            }
             marcarDiagnostico("Main.qml: estado " + (janela.erroGeral === "" ? "lido" : "COM ERRO"))
         }
     }

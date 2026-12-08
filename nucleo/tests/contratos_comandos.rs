@@ -28,6 +28,7 @@ use rustinho_nucleo::api;
 use rustinho_nucleo::despacho::Classe;
 
 /// (comando, classe, marcas) — tirado do `api.rs` em `5b580c9`.
+/// 010 (T006a): entram `p4_aprovar_este_computador` e `p4_retirar_aprovados_por` (a Beta).
 #[rustfmt::skip]
 const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("aparencia_salvar", "caixa", &["sem_sessao"]),
@@ -55,7 +56,6 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     // R8 (D-AUD-8, 25/11/2026): a prévia do fechamento para a pergunta de confirmação (só lê).
     ("caixa_fechar_previa", "leitura", &["leitura"]),
     ("caixa_movimentar", "caixa", &["do_caixa", "nao_repetir"]),
-    ("caixa_readmitir", "gerente", &["nao_repetir"]),
     ("caixa_resumo", "leitura", &["leitura"]),
     ("caixa_retirar", "gerente", &["nao_repetir"]),
     ("caixas_conhecidos", "leitura", &["leitura"]),
@@ -69,6 +69,7 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("cheques_previa", "leitura", &["leitura"]),
     // dev.3.3, passo 2.3 (F03): o lugar do quadro da câmera é do núcleo; sem sessão, como o codigo_ler_foto.
     ("codigo_caminho_foto", "leitura", &["leitura", "sem_sessao"]),
+    ("codigo_de_recuperacao_ver", "leitura", &["leitura"]),
     ("codigo_ler_foto", "leitura", &["leitura", "sem_sessao"]),
     ("codigos_assumir", "gerente", &[]),
     ("codigos_confirmar_computador", "gerente", &[]),
@@ -161,6 +162,10 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("gerente_ler", "gerente", &["leitura"]),
     ("gerente_liberar", "caixa", &["do_caixa"]),
     ("gerente_salvar", "gerente", &[]),
+    // 010 (T021, P2): "Você ainda pode criar N gerentes" na ficha (só lê; fora de um gerente da Beta, null).
+    // 010 (T021, P5): os gerentes ativos pelo nome, para o pedido da senha acima de 8 gerentes (só lê).
+    ("gerentes_para_escolher", "leitura", &["leitura"]),
+    ("gerentes_que_posso_criar", "leitura", &["leitura"]),
     ("importar_cadastros", "configuracoes", &["nao_repetir"]),
     // T-2 (a), lote 2: a prévia lê os arquivos da importação, que é do gerente;
     // passa a exigir a senha (a da tela, DP-52 (b)). Continua só lendo.
@@ -196,13 +201,16 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("os_salvar", "caixa", &["do_caixa", "nao_repetir"]),
     ("os_situacao", "caixa", &["do_caixa", "nao_repetir"]),
     ("p4_aprovar_este_caixa", "configuracoes", &[]),
+    ("p4_aprovar_este_computador", "configuracoes", &[]),
     ("p4_cancelar_convite", "gerente", &[]),
     ("p4_convites", "gerente", &["leitura"]),
-    ("p4_convivencia_p3", "configuracoes", &[]),
     ("p4_gerar_convite", "gerente", &[]),
     ("p4_gerar_identidade_nova", "configuracoes", &[]),
+    ("p4_gerentes_que_aprovaram", "gerente", &["leitura"]),
     ("p4_identidade", "leitura", &["leitura", "sem_sessao"]),
     ("p4_juntar_com_convite", "caixa", &["sem_sessao"]),
+    ("p4_mudancas_restantes", "leitura", &["leitura"]),
+    ("p4_retirar_aprovados_por", "gerente", &[]),
     ("pagamento_estornar", "estornar", &["nao_repetir"]),
     ("pagar_alterar", "financeiro", &[]),
     ("pagar_cancelar", "financeiro", &["nao_repetir"]),
@@ -250,7 +258,6 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("senha_trocar", "caixa", &["do_caixa"]),
     ("situacao_cliente", "leitura", &["leitura"]),
     ("sync_desistir_juntar", "caixa", &["sem_sessao"]),
-    ("sync_juntar", "caixa", &["sem_sessao"]),
     ("sync_ler", "leitura", &["leitura", "sem_sessao"]),
     ("sync_salvar", "configuracoes", &[]),
     ("sync_tentar_novamente", "caixa", &["do_caixa"]),

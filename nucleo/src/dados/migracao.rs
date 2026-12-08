@@ -586,13 +586,24 @@ fn restaurar(caminho_db: &Path, mut estado: Estado, motivo: &str) -> Resultado<(
     Err(erro_de_falha(&estado))
 }
 
+/// 010 (T024b, V2): o marcador da atualização que falhou (a tela mostra "Tentar a atualização de novo").
+pub const CAMPO_ATUALIZACAO_FALHOU: &str = "atualizacao_falhou";
+
+/// O que a tela mostra quando a atualização falhou e tudo voltou como estava. O arquivo guardado e o motivo vão só ao
+/// registro. "Sem perder nada" vale: o `restaurar` confere o SHA-256 e a versão antes de marcar `Falhou`.
+pub const TEXTO_ATUALIZACAO_FALHOU: &str =
+    "A atualização dos dados para esta versão do Rustinho não deu certo, e tudo foi posto de volta como estava, \
+     sem perder nada. Toque em “Tentar a atualização de novo”; se falhar outra vez, avise o suporte.";
+
 fn erro_de_falha(estado: &Estado) -> Erro {
-    Erro::validacao(format!(
-        "A atualização do banco para esta versão do Rustinho não deu certo e o banco de antes foi posto de volta, \
-         sem perder nada. O banco que falhou ficou guardado em {}. Motivo: {}. \
-         Para tentar de novo, use \"Tentar a atualização de novo\"; se falhar outra vez, chame o suporte.",
-        estado.guardado_em, estado.motivo
-    ))
+    crate::registro::anotar_limitado(
+        "abertura:atualizacao",
+        &format!(
+            "a atualização da estrutura falhou e o banco de antes voltou; o que falhou ficou guardado em {}; motivo: {}",
+            estado.guardado_em, estado.motivo
+        ),
+    );
+    Erro::campo(CAMPO_ATUALIZACAO_FALHOU, TEXTO_ATUALIZACAO_FALHOU)
 }
 
 /// Termina uma atualização que ficou pela metade.

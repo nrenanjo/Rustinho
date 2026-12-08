@@ -46,7 +46,38 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0032_regras_st_com_fonte.sql"),
     include_str!("../migracoes/0033_nota_fiscal.sql"),
     include_str!("../migracoes/0034_raiz_no_circulo.sql"),
+    include_str!("../migracoes/0035_beta_chave_da_loja.sql"),
+    include_str!("../migracoes/0036_beta_livres.sql"),
 ];
+
+/// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
+/// usuário) é recusado antes de qualquer migração: a Beta é só para lojas novas e não converte lojas antigas. Sem dados
+/// (um banco novo da Beta interrompido na primeira abertura), ele continua migrando (F7 do desenho da fase B).
+pub const PRIMEIRA_ESTRUTURA_DA_BETA: usize = 35;
+
+/// O campo do erro "antes da Beta": o marcador estável que o núcleo, as cópias e a tela reconhecem (I7 do desenho).
+pub const CAMPO_ANTES_DA_BETA: &str = "antes_da_beta";
+
+/// O que a tela mostra quando o banco é de antes da Beta.
+pub const TEXTO_ANTES_DA_BETA: &str = "Esta loja é de uma versão anterior do Rustinho. A Beta é só para lojas novas: \
+     seus dados não foram mexidos. Use a versão em que esta loja foi criada.";
+
+/// 010 (T024b, V2): o marcador dos dados de uma versão mais nova do Rustinho (a tela mostra "Fechar o Rustinho").
+pub const CAMPO_VERSAO_MAIS_NOVA: &str = "versao_mais_nova";
+
+/// O que a tela mostra quando os dados são de uma versão mais nova (o número da estrutura vai só ao registro).
+pub const TEXTO_VERSAO_MAIS_NOVA: &str =
+    "Estes dados são de uma versão mais nova do Rustinho. Instale a versão mais nova.";
+
+/// 010 (T024b, V2): a recusa dos dados de uma versão mais nova. O registro leva onde estão os dados e a estrutura.
+fn erro_da_versao_mais_nova(onde: &str, estrutura: i64) -> Erro {
+    crate::registro::anotar(&format!(
+        "abertura recusada, sem nada gravado: {onde} é de uma versão mais nova do Rustinho (estrutura {estrutura}; esta \
+         versão vai até a {})",
+        MIGRACOES.len()
+    ));
+    Erro::campo(CAMPO_VERSAO_MAIS_NOVA, TEXTO_VERSAO_MAIS_NOVA)
+}
 
 /// Primeira linha da migração que recria tabelas: ela roda com as chaves
 /// estrangeiras desligadas (veja `aplicar_migracao`).
@@ -159,18 +190,87 @@ pub const TEXTO_OUTRA_LINHA: &str = "Este banco de dados não é de uma versão 
 /// conhece, igual, é de um Rustinho mais novo desta linha ("versão mais
 /// nova"); senão, é de outra linha.
 pub(crate) fn conferir_linhagem(caminho: &Path) -> Resultado<()> {
+    conferir_linhagem_com(caminho, estruturas_antigas_no_teste())
+}
+
+#[cfg(any(test, feature = "ancoras-de-teste"))]
+thread_local!(static ESTRUTURAS_ANTIGAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+
+/// Só nos testes da maquinaria de estruturas antigas (a migração, o modo seguro, a restauração de uma cópia antiga):
+/// enquanto a guarda viver, nesta linha de execução, um banco de antes da Beta é aceito. O caminho de produção sempre
+/// recusa, e os testes da recusa não usam a guarda. Cada teste roda na própria linha de execução.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
+pub fn estruturas_antigas_neste_teste() -> impl Drop {
+    struct Guarda;
+    impl Drop for Guarda {
+        fn drop(&mut self) {
+            ESTRUTURAS_ANTIGAS.with(|e| e.set(false));
+        }
+    }
+    ESTRUTURAS_ANTIGAS.with(|e| e.set(true));
+    Guarda
+}
+
+pub(crate) fn estruturas_antigas_no_teste() -> bool {
+    #[cfg(any(test, feature = "ancoras-de-teste"))]
+    {
+        ESTRUTURAS_ANTIGAS.with(|e| e.get())
+    }
+    #[cfg(not(any(test, feature = "ancoras-de-teste")))]
+    {
+        false
+    }
+}
+
+/// A regra da recusa ao abrir (M-30): estrutura de antes da Beta e com usuário. Sem usuário, o banco migra.
+fn recusa_antes_da_beta(v: i64, tem_dados: bool) -> bool {
+    usize::try_from(v).is_ok_and(|k| (1..PRIMEIRA_ESTRUTURA_DA_BETA).contains(&k)) && tem_dados
+}
+
+/// 010 (T009b; emenda do parecer 89, B1): o banco em `caminho` é uma loja de antes da Beta, que a abertura recusaria
+/// com o `CAMPO_ANTES_DA_BETA`? Só lê (abre só para leitura); sem o arquivo, `false`. Um arquivo que não é banco dá
+/// erro. B-6 do parecer 114: num banco em WAL sem o `-shm`, o SQLite cria o `-shm` e um `-wal` vazio mesmo só lendo
+/// (o `.db` não muda); a guarda da loja antiga leva os dois junto (o teste `t023_a_sonda_na_pasta_virgem`).
+pub fn e_de_antes_da_beta(caminho: &Path) -> Resultado<bool> {
+    if std::fs::symlink_metadata(caminho).is_err() {
+        return Ok(false);
+    }
+    let conn =
+        Connection::open_with_flags(caminho, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+    let v: i64 = conn.query_row("PRAGMA user_version", [], |l| l.get(0))?;
+    // A mesma leitura da abertura (H12: erro ao ler a `usuario` conta como "com dados").
+    let tem_dados =
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM usuario)", [], |l| l.get::<_, bool>(0)).unwrap_or(true);
+    Ok(recusa_antes_da_beta(v, tem_dados))
+}
+
+/// `aceitar_antes_da_beta` só sob a guarda dos testes (`estruturas_antigas_neste_teste`); o caminho de produção sempre
+/// recusa.
+fn conferir_linhagem_com(caminho: &Path, aceitar_antes_da_beta: bool) -> Resultado<()> {
     if !caminho.exists() {
         return Ok(());
     }
-    let (v, real) = {
+    let (v, real, tem_dados) = {
         let conn =
             Connection::open_with_flags(caminho, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
         registrar_funcoes(&conn)?;
         let v: i64 = conn.query_row("PRAGMA user_version", [], |l| l.get(0))?;
-        (v, forma(&conn)?)
+        // H12 do desenho: um erro ao ler a `usuario` (tabela ausente, banco com defeito) conta como "com dados" (a
+        // recusa conservadora).
+        let tem_dados =
+            conn.query_row("SELECT EXISTS (SELECT 1 FROM usuario)", [], |l| l.get::<_, bool>(0)).unwrap_or(true);
+        (v, forma(&conn)?, tem_dados)
     };
     if v == 0 && real.is_empty() {
         return Ok(()); // arquivo novo, ainda sem estrutura
+    }
+    if !aceitar_antes_da_beta && recusa_antes_da_beta(v, tem_dados) {
+        crate::registro::anotar(&format!(
+            "banco recusado ao abrir, sem nada gravado (antes da Beta): {} tem a estrutura {v}, anterior à {}",
+            caminho.display(),
+            PRIMEIRA_ESTRUTURA_DA_BETA
+        ));
+        return Err(Erro::campo(CAMPO_ANTES_DA_BETA, TEXTO_ANTES_DA_BETA));
     }
     let n = MIGRACOES.len();
     let (esperada, numero) = match usize::try_from(v) {
@@ -178,9 +278,7 @@ pub(crate) fn conferir_linhagem(caminho: &Path) -> Resultado<()> {
         Ok(k) if k > n => {
             let e = forma_esperada(n)?;
             if e.iter().all(|(chave, f)| real.get(chave) == Some(f)) {
-                return Err(Erro::Interno(format!(
-                    "este banco de dados é de uma versão mais nova do Rustinho (estrutura {v})"
-                )));
+                return Err(erro_da_versao_mais_nova(&caminho.display().to_string(), v));
             }
             (e, n)
         }
@@ -222,7 +320,8 @@ impl Banco {
                 .map_err(|e| Erro::Interno(format!("não foi possível criar a pasta {}: {e}", pasta.display())))?;
         }
         // N01 (dev.3.3): a estrutura é conferida pelo conteúdo antes de tudo,
-        // só lendo: banco de outra linha ou desconhecido é recusado sem gravar.
+        // só lendo: banco de outra linha ou desconhecido é recusado sem gravar; e (010) um banco de antes da Beta com
+        // dados também.
         conferir_linhagem(caminho)?;
         // Banco de uma versão anterior: cópia conferida antes de mexer na
         // estrutura, e volta da cópia se algo der errado (veja `migracao`).
@@ -314,11 +413,17 @@ impl Banco {
         // Códigos das peças: arquivo ao lado do banco, distribuidor e
         // peças com código a definir (veja `faixas`).
         crate::faixas::preparar(&mut conn, computador.as_deref())?;
-        // FALHA-01: banco de antes da identidade da loja (veja `loja`). Não
-        // impede o banco de abrir: a troca de dados é que confere.
-        if let Err(e) = crate::loja::garantir_ao_abrir(&conn) {
-            crate::registro::anotar(&format!("loja: identidade: {e}"));
+        // 010 (T018; desenho A §8.2, B-17): o passo único ao abrir (a `usuario` fica igual ao estado das contas; o
+        // banco que veio da B ganha o marcador no lugar do resumo da senha do gerente).
+        // O estado vem da memória (presa ao resumo do registro, B-4); a gravação, numa transação só (regra C5: quem
+        // abre a transação é o banco, e o domínio a recebe).
+        if let Some(estado) = crate::troca::protocolo4::acao::estado_em_memoria(&conn)? {
+            let tx = conn.transaction()?;
+            crate::troca::protocolo4::guardado::refazer_usuarios(&tx, &estado)?;
+            tx.commit()?;
         }
+        // 010 (T005 P3, E7): o `loja::garantir_ao_abrir` saiu: não se cria loja sem senha. A loja nasce só na criação
+        // (`loja::criar_da_beta`), com a chave dela.
         Ok(Banco { conn, dispositivo, caminho, defeito: None })
     }
 }
@@ -425,6 +530,12 @@ pub fn registrar_funcoes(conn: &Connection) -> Resultado<()> {
     static PROXIMA_CONEXAO: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     let conexao = PROXIMA_CONEXAO.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     conn.create_scalar_function("rustinho_conexao", 0, deterministica, move |_| Ok(conexao))?;
+    // 010 (T005, F11; B6 da revisão intermediária): a marca das exceções do registro da loja, desta conexão (as 5
+    // tabelas da 0035 só aceitam acréscimos; os gatilhos estão em `protocolo4::guardado`). Não é determinística: o
+    // valor muda durante a conexão.
+    conn.create_scalar_function("rustinho_excecao_do_registro", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+        Ok(i64::from(super::excecao::ligada_para(conexao)))
+    })?;
     conn.create_scalar_function("rustinho_agora", 0, FunctionFlags::SQLITE_UTF8, |_| Ok(tempo::agora()))?;
     // Operação comercial (0.9.15): todas as alterações gravadas na mesma
     // transação recebem o mesmo id (uma venda com itens, pagamentos e
@@ -475,9 +586,7 @@ pub fn conexao_de_leitura(caminho: &Path) -> Resultado<Connection> {
 pub(crate) fn migrar(conn: &mut Connection) -> Resultado<()> {
     let versao: usize = conn.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0))? as usize;
     if versao > MIGRACOES.len() {
-        return Err(Erro::Interno(format!(
-            "este banco de dados é de uma versão mais nova do Rustinho (estrutura {versao})"
-        )));
+        return Err(erro_da_versao_mais_nova(conn.path().unwrap_or("(sem caminho)"), versao as i64));
     }
     for (i, sql) in MIGRACOES.iter().enumerate().skip(versao) {
         aplicar_migracao(conn, i, sql)?;
@@ -686,6 +795,16 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (28, "index", "sessao_local_disp"),
         (29, "table", "p4_convite"),
         (29, "index", "idx_p4_convite_expira"),
+        // 0035 (010, a primeira estrutura da Beta): a linha-raiz, os eventos das contas e o registro plano.
+        (35, "table", "loja_raiz"),
+        (35, "table", "conta_evento"),
+        (35, "index", "conta_evento_conta"),
+        (35, "table", "caixa_aprovacao"),
+        (35, "table", "caixa_retirada"),
+        (35, "table", "caixa_retirada_chave"),
+        (35, "index", "caixa_retirada_chave_chave"),
+        // 0036 (010, fase A, T020): o item `livres` escolhido do registro plano.
+        (36, "table", "loja_livres"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -711,6 +830,16 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         )?;
         if !tem_coluna {
             return Err(Erro::Interno("falta a coluna caixa_aprovado.dispositivo".into()));
+        }
+    }
+    if v >= 35 {
+        let tem_coluna: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM pragma_table_info('p4_convite') WHERE name = 'autorizacao'",
+            [],
+            |l| l.get(0),
+        )?;
+        if !tem_coluna {
+            return Err(Erro::Interno("falta a coluna p4_convite.autorizacao".into()));
         }
     }
     Ok(())
@@ -768,6 +897,29 @@ pub fn caminho_padrao() -> PathBuf {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// Parecer 113, M-4 (T023): as migrações 0029 a 0036 foram publicadas na 0.9.19-dev.2 (que termina na estrutura
+    /// 36) e não mudam mais de conteúdo (`docs/MIGRACOES.md`): um complemento vira a 0037. As somas são as do
+    /// `v0.9.19-dev.2`, conferidas contra a etiqueta.
+    #[test]
+    fn t023_as_migracoes_publicadas_na_dev2_nao_mudam() {
+        use sha2::{Digest, Sha256};
+        let publicadas = [
+            (29, "e4867830c61a10bedc0606a5fa1457c75a5b1cda78ac2acea9c1140fc25bf7b9"),
+            (30, "e8d2fbe053a73e8fb1444d00cd40e77189d05af57d9c05c7d560645d6922a3c5"),
+            (31, "0bb715195e03d70a3f5d16d930947f31279bc54b09f4df9db128cc19cc91ab9c"),
+            (32, "9302331803db4186ac567f5fc7f66583a10eae00633e01d1274666495fa60112"),
+            (33, "9af089ca4d6a469f3715b9dff20480f0f52f24116d4c2dfb4538a9d664850222"),
+            (34, "7d2a560aad7f6e9048a05607e6cc8b1dd79e95486870aa5aa846c6d3d59765a9"),
+            (35, "d818613c9bcf513658668427641a612658491a44e84c9b3c59c8f18b32b41f18"),
+            (36, "7748c25160a9e9b950be44cbf5e7697824602edcfc7ea876e68588fd778550a2"),
+        ];
+        for (numero, soma) in publicadas {
+            let texto = MIGRACOES[numero - 1];
+            let agora: String = Sha256::digest(texto.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(agora, soma, "a migração {numero:04} mudou depois de publicada: faça uma 0037");
+        }
+    }
 
     fn arquivo_n01(nome: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rustinho-n01-{nome}-{}", tempo::novo_id()));
@@ -827,12 +979,70 @@ mod testes {
         assert_eq!(tabelas, 5);
     }
 
+    /// 010 (T002, M-30 e F7/H12 do desenho da fase B): um banco de estrutura anterior à Beta **com dados** (algum
+    /// usuário) é recusado pelo caminho de produção, com o marcador "antes da Beta", e o arquivo fica igual; **sem
+    /// dados** (um banco novo da Beta interrompido na primeira abertura), ele continua migrando até a estrutura da Beta.
+    /// A `usuario` que não dá para ler conta como "com dados". Um banco novo migra até a 35 e abre de novo.
+    #[test]
+    fn beta_recusa_o_banco_antigo_com_dados_e_migra_o_sem_dados() {
+        let usuario = "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
+             VALUES ('u1', 'Dona', 'x', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'caixa-antigo');";
+        for k in [27usize, 28, 34] {
+            for caso in ["com dados", "sem dados", "sem a tabela de usuários"] {
+                let pasta = std::env::temp_dir().join(format!("rustinho-beta-{k}-{}", tempo::novo_id()));
+                std::fs::create_dir_all(&pasta).unwrap();
+                let caminho = pasta.join("rustinho.db");
+                {
+                    let mut c = Connection::open(&caminho).unwrap();
+                    registrar_funcoes(&c).unwrap();
+                    migrar_ate(&mut c, k).unwrap();
+                    match caso {
+                        "com dados" => c.execute_batch(usuario).unwrap(),
+                        "sem a tabela de usuários" => c.execute_batch("DROP TABLE usuario;").unwrap(),
+                        _ => {}
+                    }
+                }
+                let antes = std::fs::read(&caminho).unwrap();
+                let r = Banco::abrir(&caminho);
+                if caso == "sem dados" {
+                    let b = r.unwrap_or_else(|e| panic!("estrutura {k} sem dados: devia migrar: {e}"));
+                    let v: i64 = b.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
+                    // Migra até a mais nova (a 36 desde a fase A; T020).
+                    assert_eq!(v as usize, MIGRACOES.len(), "estrutura {k} sem dados");
+                } else {
+                    match r {
+                        Err(Erro::Validacao { campo: Some(c), mensagem }) => {
+                            assert_eq!(c, CAMPO_ANTES_DA_BETA, "estrutura {k} {caso}");
+                            assert_eq!(mensagem, TEXTO_ANTES_DA_BETA);
+                        }
+                        outro => panic!("estrutura {k} {caso}: esperava a recusa antes da Beta: {:?}", outro.err()),
+                    }
+                    assert_eq!(std::fs::read(&caminho).unwrap(), antes, "estrutura {k} {caso}: o arquivo mudou");
+                }
+                let _ = std::fs::remove_dir_all(&pasta);
+            }
+        }
+        // O banco novo: migra até a estrutura da Beta e abre de novo.
+        let pasta = std::env::temp_dir().join(format!("rustinho-beta-novo-{}", tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("rustinho.db");
+        drop(Banco::abrir(&caminho).unwrap());
+        let b = Banco::abrir(&caminho).expect("o banco novo da Beta abre de novo");
+        let v: i64 = b.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
+        assert_eq!(v as usize, MIGRACOES.len());
+        assert!(MIGRACOES.len() >= PRIMEIRA_ESTRUTURA_DA_BETA);
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// Banco da 0.9.1 (estrutura 9, com a senha do backup em claro e o log
     /// sem "base") abre na 0.9.11 sem perder nada: o primeiro usuário vira
     /// gerente, a senha do backup sai do banco, a troca de dados continua e
     /// reabrir não muda nada.
     #[test]
     fn banco_da_091_abre_sem_perder_nada() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let pasta = std::env::temp_dir().join(format!("rustinho-migracao-{}", tempo::novo_id()));
         std::fs::create_dir_all(&pasta).unwrap();
         let caminho = pasta.join("rustinho.db");
@@ -1090,7 +1300,8 @@ mod testes {
         // caixas do protocolo 4, etapa 2) e a 0027 (R0 e QT-1b: a operação já
         // feita e o aviso de fechamento inesperado). Números provisórios (MIG-1 (a)).
         // A 0.9.19 (etapa 3) acrescentou a 0032 (as regras de ST com a fonte) e a 0033 (a nota fiscal).
-        assert_eq!(MIGRACOES.len(), 34);
+        // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
+        assert_eq!(MIGRACOES.len(), 36);
     }
 
     /// Protocolo 4, etapa 2: a migração 25 → 26 só cria o registro de caixas
@@ -1102,6 +1313,8 @@ mod testes {
     /// na integração, a 24 → 25.)
     #[test]
     fn p4_migracao_26_cria_o_registro_de_caixas_sem_mexer_no_resto() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let semear = |c: &Connection| {
             c.execute_batch(
                 "INSERT INTO config (chave, valor) VALUES ('dispositivo_id', 'caixa-dev32'),
@@ -1173,6 +1386,8 @@ mod testes {
                     "expira_em",
                     "usado_em",
                     "chave_aprovada",
+                    // 010 (a 0035): a autorização da loja para este caixa atender.
+                    "autorizacao",
                 ]
             );
             conferir_estrutura(&c).unwrap();
@@ -1192,7 +1407,8 @@ mod testes {
             let versao: i64 = b.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
             assert_eq!(versao as usize, MIGRACOES.len());
             assert_eq!(b.dispositivo, "caixa-dev32");
-            assert_eq!(crate::loja::id(&b.conn).unwrap(), "loja-dev32");
+            // T006b (P5): a `loja::id` é só a da linha-raiz; aqui a migração só preserva a `config` como estava.
+            assert_eq!(crate::config::ler(&b.conn, "loja_id").unwrap().as_deref(), Some("loja-dev32"));
             let cursor: i64 =
                 b.conn.query_row("SELECT cursor FROM sync_par WHERE dispositivo = 'd2'", [], |l| l.get(0)).unwrap();
             assert_eq!(cursor, 5);
@@ -1213,6 +1429,8 @@ mod testes {
     #[test]
     fn p4_backup_de_estrutura_anterior_restaura_e_atualiza_para_a_26() {
         let _vez = crate::backup::testes::um_por_vez();
+        // 010 (T002 e T005): a maquinaria das estruturas antigas, sob a guarda (a Beta recusa a cópia de antes dela).
+        let _antigas = estruturas_antigas_neste_teste();
         for estrutura in [25, 24] {
             let pasta = std::env::temp_dir().join(format!("rustinho-p4-backup{estrutura}-{}", tempo::novo_id()));
             let antigo = pasta.join("antigo").join("rustinho.db");
@@ -1273,7 +1491,6 @@ mod testes {
         crate::config::gravar(&c, "sync_inicio", "2026-11-01T00:00:00Z").unwrap();
         let u = crate::usuarios::criar(&c, "caixa-v24", "Ana", "1234", true).unwrap();
         crate::usuarios::definir_gerente(&c, &u.id, true).unwrap();
-        crate::backup::gerente_conferido(&c, &u.id, "1234", None).unwrap();
         for (i, nome) in ["Óleo 5W30 sintético", "ÁGUA destilada", "pastilha FRAS-LE", "Correia 8PK 1515", "Ácido"]
             .iter()
             .enumerate()
@@ -1380,6 +1597,8 @@ mod testes {
     /// (R-1). Elas ficam as que o dono grava (refazer de novo não muda nada).
     #[test]
     fn m25_nao_muda_o_que_existia() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let pasta = pasta_75("igual");
         let db = loja_v24(&pasta);
         let (colunas, antes) = {
@@ -1466,6 +1685,8 @@ mod testes {
     /// Elas ficam as que o dono grava (refazer de novo não muda nada).
     #[test]
     fn m25_backup_da_estrutura_24_restaura_e_atualiza() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let _vez = crate::backup::testes::um_por_vez();
         let pasta = pasta_75("backup");
         let db = loja_v24(&pasta);

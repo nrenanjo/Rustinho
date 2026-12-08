@@ -54,3 +54,6 @@ rustinho-nucleo = { path = ".", features = ["ancoras-de-teste"] }
 # Só nos testes: conectar de endereços diferentes (127.0.0.x) para testar o
 # limite por endereço do servidor da troca de dados.
 libc = "0.2"
+# Só nos testes (010, T020, mutação N1b): uma segunda assinatura Ed25519 válida do mesmo corpo, com outro nonce (o
+# ring assina sempre igual). A mesma versão que o x25519-dalek já traz no Cargo.lock.
+curve25519-dalek = { version = "4", default-features = false }

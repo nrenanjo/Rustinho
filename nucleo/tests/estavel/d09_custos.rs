@@ -218,7 +218,12 @@ fn so_o_gerente(l: &mut Loja, comando: &str, dados: Value) {
     let r = l.chamar(comando, dados);
     assert_eq!(r["ok"], false, "{comando} passou sem a senha do gerente: {r}");
     let campo = r["campo"].as_str().unwrap_or("");
-    assert!(campo == "gerente" || campo == "precos", "{comando}: {r}");
+    // Parecer 116, M-2 (T023): numa loja da Beta, o `gerente_salvar` confere a senha do próprio pedido; o caixa sem
+    // senha é recusado no campo `senha`, com a frase própria. Só ele, nesta lista de chamadas.
+    let pede_a_senha = comando == "gerente_salvar"
+        && campo == "senha"
+        && r["erro"] == rustinho_nucleo::api::TEXTO_DIGITE_A_SENHA_DO_GERENTE;
+    assert!(campo == "gerente" || campo == "precos" || pede_a_senha, "{comando}: {r}");
 }
 
 /// D-09.4 — Regras de preço só com a senha do gerente: o preço e o % de
@@ -274,7 +279,8 @@ fn d09_4_regras_de_preco_pedem_o_gerente() {
     // Loja que libera os resultados para todos: o caixa vê custo e %, mas
     // mudar preço continua pedindo o gerente (a pílula não tem marca para isso,
     // nem mandando a marca por chamada direta).
-    l.ok("gerente_salvar", json!({ "acoes": { "resultados": false, "precos": false } }));
+    // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
+    l.ok("gerente_salvar", json!({ "acoes": { "resultados": false, "precos": false }, "senha": SENHA_ANA }));
     let g = l.ok("gerente_ler", json!({}));
     assert!(g["acoes"].as_array().unwrap().iter().all(|a| a["id"] != "precos"), "{g}");
     l.entrar("Bia", SENHA_BIA);
@@ -343,15 +349,16 @@ fn d09_5_senha_presa_a_acao_e_aos_dados() {
     assert_eq!(l.estoque(&p.filtro), "8", "o ajuste corrigido não podia passar com a senha do errado");
 
     // Usuários: mexer na conta de um gerente com Usuários livre ainda pede
-    // a senha para aquela gravação.
+    // a senha para aquela gravação. 010 (T005 P5): numa loja da Beta, criar um
+    // gerente também leva a senha do gerente que cria (`senha_gerente`).
     l.entrar("Ana", SENHA_ANA);
-    l.ok("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
+    l.ok("gerente_salvar", json!({ "acoes": { "usuarios": false }, "senha": SENHA_ANA }));
     l.entrar("Bia", SENHA_BIA);
-    let nova_gerente =
-        json!({ "nome": "Gil", "senha": "gil-12345", "senha2": "gil-12345", "ativo": true, "gerente": true });
+    let nova_gerente = json!({ "nome": "Gil", "senha": "gil-12345", "senha2": "gil-12345", "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA });
     so_o_gerente(&mut l, "usuario_salvar", nova_gerente.clone());
-    let outra =
-        json!({ "nome": "Gil", "senha": "outra-senha", "senha2": "outra-senha", "ativo": true, "gerente": true });
+    let outra = json!({ "nome": "Gil", "senha": "outra-senha", "senha2": "outra-senha", "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA });
     liberar(&mut l, "usuario_salvar", &outra);
     so_o_gerente(&mut l, "usuario_salvar", nova_gerente);
     l.ok("usuario_salvar", outra);
@@ -463,9 +470,14 @@ fn d09_8_consulta_so_le_a_propria_tela() {
     so_o_gerente(&mut l, "conflitos_listar", json!({}));
     consultar(&mut l, "simultaneidade");
     l.ok("conflitos_listar", json!({}));
+    let geracao = "SELECT COALESCE(MAX(geracao), 0) FROM loja_livres";
+    let antes = l.numero(geracao);
     so_o_gerente(&mut l, "gerente_salvar", json!({ "acoes": { "cancelar_venda": false } }));
     so_o_gerente(&mut l, "codigos_definir_pendentes", json!({}));
     assert_eq!(l.numero("SELECT COUNT(*) FROM config WHERE chave = 'gerente_livres' AND valor LIKE '%cancelar%'"), 0);
+    // 010 (T020, parecer 58, B-4): na Beta, as ações livres moram no item `livres`; a recusa não lhe deu geração nova.
+    assert!(antes >= 1, "a loja da Beta tem o item");
+    assert_eq!(l.numero(geracao), antes, "o item não mudou");
     l.ok("gerente_encerrar", json!({}));
     so_o_gerente(&mut l, "backup_ler", json!({}));
 
@@ -549,7 +561,8 @@ fn d09_9_senha_do_gerente_nao_e_gravada() {
     const SENHA_GIL: &str = "Zebra-Listrada-Azul-4729";
     l.ok(
         "usuario_salvar",
-        json!({ "nome": "Gil", "senha": SENHA_GIL, "senha2": SENHA_GIL, "ativo": true, "gerente": true }),
+        json!({ "nome": "Gil", "senha": SENHA_GIL, "senha2": SENHA_GIL, "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA }),
     );
     l.entrar("Bia", SENHA_BIA);
     let errada = "Girafa-Pintada-Verde-8113";

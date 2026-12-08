@@ -265,6 +265,16 @@ FocusScope {
                         font.pixelSize: 17
                         Layout.fillWidth: true
                     }
+                    // 010 (T017, B-5): só para quem entrou, quando a troca de senha que ele fez aqui não valeu.
+                    Nota {
+                        objectName: "senhaNovaNaoValeu"
+                        visible: text !== ""
+                        text: tela.janela && tela.janela.estado.senhaNovaNaoValeu ? tela.janela.estado.senhaNovaNaoValeu : ""
+                        font.family: Tema.texto
+                        font.pixelSize: 17
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
                 }
                 ColumnLayout {
                     spacing: 2

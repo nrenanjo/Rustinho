@@ -17,6 +17,11 @@ use crate::{tempo, texto};
 
 const SENHA_MINIMA: usize = 4;
 
+/// 010 (T017; desenho A DA7, §7.2): o `senha_hash` de um gerente da Beta. Não é um texto PHC (nenhuma senha confere
+/// com ele) e diz que a linha é de um gerente cuja senha está só no cadeado da conta. O resumo da senha de um gerente
+/// nunca vai para a `usuario`, o log `alteracao` nem as cópias (doc 23 §4.3).
+pub const MARCADOR_DE_GERENTE: &str = "!conta-de-gerente";
+
 /// Argon2id com os parâmetros escritos aqui (os mesmos de sempre, o padrão
 /// da biblioteca: 19 MiB de memória, 2 passadas, 1 linha). Escritos para
 /// que uma atualização da biblioteca não mude a chave da rede nem a dos
@@ -95,9 +100,61 @@ pub fn criar(conn: &Connection, dispositivo: &str, nome: &str, senha: &str, ativ
     buscar(conn, &id)
 }
 
+/// 010 (T017, DA7; desenho A §7.2): cria a linha de um gerente da Beta. A linha nasce com o [`MARCADOR_DE_GERENTE`] e
+/// nunca com o resumo da senha (que só tranca o cadeado da conta): o INSERT é o único registro dela no log `alteracao`.
+/// A marca de gerente vem depois, pelo [`definir_gerente`], depois da conta (B-8).
+pub fn criar_gerente_da_beta(
+    conn: &Connection,
+    dispositivo: &str,
+    nome: &str,
+    senha: &str,
+    ativo: bool,
+) -> Resultado<Usuario> {
+    let nome = validar_nome(conn, nome, None)?;
+    validar_senha(senha)?;
+    let id = tempo::novo_id();
+    let agora = tempo::agora();
+    conn.execute(
+        "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+        params![id, nome, MARCADOR_DE_GERENTE, ativo, agora, dispositivo],
+    )?;
+    buscar(conn, &id)
+}
+
+/// 010 (T017, DA7): na promoção de um operador numa loja da Beta, o resumo de operador dá lugar ao marcador, na mesma
+/// transação da conta nova.
+pub fn marcar_gerente(conn: &Connection, id: &str) -> Resultado<()> {
+    conn.execute(
+        "UPDATE usuario SET senha_hash = ?2, atualizado_em = ?3 WHERE id = ?1",
+        params![id, MARCADOR_DE_GERENTE, tempo::agora()],
+    )?;
+    Ok(())
+}
+
+/// 010 (T017, B-25): a senha confere com o resumo de operador da linha? Sem resumo (o marcador) ou com um resumo que não
+/// se lê, não confere. Não olha a situação da linha nem conta tentativas: é só a conferência da promoção.
+pub fn senha_igual_a_de_operador(conn: &Connection, id: &str, senha: &str) -> Resultado<bool> {
+    if senha.chars().count() > crate::senhas::MAXIMO {
+        return Ok(false);
+    }
+    let hash: String = conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [id], |l| l.get(0))?;
+    Ok(PasswordHash::new(&hash).is_ok_and(|a| argon2().verify_password(senha.as_bytes(), &a).is_ok()))
+}
+
 /// Altera nome, situação (ativo) e, se informada, a senha.
 pub fn alterar(conn: &Connection, id: &str, nome: &str, ativo: bool, nova_senha: Option<&str>) -> Resultado<Usuario> {
     let atual = buscar(conn, id)?;
+    // 010 (T018; desenho A §8.1 e §8.2, M-17): a linha de um gerente da Beta (com conta, o marcador no `senha_hash`)
+    // não é desativada nem tem a senha redefinida por aqui (a A não tem saída; a senha do gerente é a do cadeado).
+    if tem_conta_de_gerente(conn, id)? {
+        if atual.ativo && !ativo {
+            return Err(Erro::campo("ativo", TEXTO_NAO_DESATIVA_GERENTE));
+        }
+        if nova_senha.is_some() {
+            return Err(Erro::campo("senha", TEXTO_NAO_REDEFINE_GERENTE));
+        }
+    }
     let nome = validar_nome(conn, nome, Some(id))?;
     if atual.ativo && !ativo {
         let outros_ativos: i64 =
@@ -184,6 +241,10 @@ pub fn definir_gerente(conn: &Connection, id: &str, gerente: bool) -> Resultado<
     if atual.gerente == gerente {
         return Ok(false);
     }
+    // 010 (T018; desenho A §8.2): numa linha com conta de gerente, `gerente = 0` é erro do núcleo (a A não tem saída).
+    if !gerente && tem_conta_de_gerente(conn, id)? {
+        return Err(Erro::campo("gerente", TEXTO_NAO_REBAIXA_GERENTE));
+    }
     if !gerente && gerentes_ativos_alem(conn, id)? == 0 {
         return Err(Erro::campo("gerente", "A loja precisa de pelo menos um gerente."));
     }
@@ -194,9 +255,26 @@ pub fn definir_gerente(conn: &Connection, id: &str, gerente: bool) -> Resultado<
     Ok(true)
 }
 
-/// Senha de algum gerente ativo (o "aperto": o gerente digita a senha na
-/// hora, sem trocar de usuário). Devolve o gerente que confere.
-pub fn conferir_gerente(conn: &Connection, senha: &str) -> Resultado<Option<Usuario>> {
+/// 010 (T018; B-8): os textos das recusas do núcleo na linha de um gerente da Beta (a tela mostra os da API, que
+/// distinguem a própria conta da de outro gerente; estes ficam para quem chamar o núcleo direto).
+pub const TEXTO_NAO_REBAIXA_GERENTE: &str = "Um gerente não deixa de ser gerente por este cadastro.";
+pub const TEXTO_NAO_DESATIVA_GERENTE: &str = "Um gerente não é desativado por este cadastro.";
+/// Parecer 113, M-1 (T023): sem a promessa do código de recuperação, que nesta Beta só restaura a cópia de segurança.
+pub const TEXTO_NAO_REDEFINE_GERENTE: &str = "A senha de um gerente só ele mesmo troca, em 'Minha senha'.";
+
+/// 010 (T018; desenho A §8.2): a linha tem conta de gerente da Beta? Pelo marcador no `senha_hash`, que o passo único
+/// mantém igual ao estado das contas (o `usuarios` não depende do `protocolo4`).
+pub fn tem_conta_de_gerente(conn: &Connection, id: &str) -> Resultado<bool> {
+    Ok(conn
+        .query_row("SELECT senha_hash = ?2 FROM usuario WHERE id = ?1", params![id, MARCADOR_DE_GERENTE], |l| l.get(0))
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// Senha de algum gerente ativo pelo `senha_hash`, com o resumo que conferiu. 010 (T017, B-16): o
+/// `conferir_gerente` de antes saiu (o login, o aperto, a troca de senha, a compra, o fiscal e as cópias abrem o
+/// cadeado); este fica só para o `VerificacaoDoAperto::Legado`, das lojas de teste sem a linha-raiz.
+pub(crate) fn conferir_gerente_com_hash(conn: &Connection, senha: &str) -> Resultado<Option<(String, String)>> {
     if senha.chars().count() > crate::senhas::MAXIMO {
         return Ok(None);
     }
@@ -205,7 +283,7 @@ pub fn conferir_gerente(conn: &Connection, senha: &str) -> Resultado<Option<Usua
     for (id, hash) in gerentes {
         if let Ok(analisado) = PasswordHash::new(&hash) {
             if argon2().verify_password(senha.as_bytes(), &analisado).is_ok() {
-                return Ok(Some(buscar(conn, &id)?));
+                return Ok(Some((id, hash)));
             }
         }
     }
@@ -325,13 +403,21 @@ pub struct Avaliacao {
 /// Avalia a senha digitada no login e guarda só o resultado (nunca a senha),
 /// numa tabela que não é sincronizada. Não muda a senha, o hash nem nada do
 /// backup: é só um marcador para o aviso e para o painel do gerente.
-pub fn avaliar_no_login(conn: &Connection, u: &Usuario, senha: &str) -> Resultado<Avaliacao> {
+///
+/// 010 (T017, §7.2): `cadeados` é o conjunto de cadeados que abriu no login pelo cadeado (o resumo do evento, em hex);
+/// ele é a "versão" da senha guardada, no lugar do `senha_hash` (que numa linha de gerente é o marcador).
+pub fn avaliar_no_login(conn: &Connection, u: &Usuario, senha: &str, cadeados: Option<&str>) -> Resultado<Avaliacao> {
     let loja = crate::config::nome_loja(conn)?;
     let caixa = crate::config::nome_caixa(conn)?;
     let ctx = crate::senhas::Contexto { usuario: &u.nome, loja: &loja, caixa: &caixa, gerente: u.gerente };
     let problema = crate::senhas::avaliar(senha, &ctx);
-    let antes = situacao_senha(conn, &u.id)?;
-    let hash: String = conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [&u.id], |l| l.get(0))?;
+    let hash: String = match cadeados {
+        Some(c) => c.to_string(),
+        None => conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [&u.id], |l| l.get(0))?,
+    };
+    // A avaliação de antes só conta se foi da mesma versão da senha que abriu agora.
+    let esta = [hash.clone()];
+    let antes = situacao_senha_com(conn, &u.id, cadeados.map(|_| &esta[..]))?;
     conn.execute(
         "INSERT INTO senha_situacao (usuario_id, hash, gerente, problema, avaliada_em)
          VALUES (?1, ?2, ?3, ?4, ?5)
@@ -345,16 +431,30 @@ pub fn avaliar_no_login(conn: &Connection, u: &Usuario, senha: &str) -> Resultad
 /// Situação conhecida da senha do usuário: `None` = não avaliada (ou a senha
 /// ou o papel mudaram desde a última avaliação), `Some(None)` = dentro da
 /// política, `Some(Some(p))` = fora da política pelo motivo `p`.
-pub fn situacao_senha(conn: &Connection, id: &str) -> Resultado<Option<Option<Problema>>> {
-    let r: Option<Option<String>> = conn
+///
+/// 010 (T017, §7.2 e B-4): `versoes` são as versões da senha que valem agora (numa linha com conta, os conjuntos de
+/// cadeados que valem nas contas dela; uma troca de senha, aqui ou em outro computador, zera a avaliação); `None` = sem
+/// conta, a de antes: o `senha_hash`. Quem tem o estado das contas chama `acao::situacao_senha` (o `usuarios` não
+/// depende do `protocolo4`).
+pub fn situacao_senha_com(
+    conn: &Connection,
+    id: &str,
+    versoes: Option<&[String]>,
+) -> Resultado<Option<Option<Problema>>> {
+    let r: Option<(Option<String>, String, String)> = conn
         .query_row(
-            "SELECT s.problema FROM senha_situacao s JOIN usuario u ON u.id = s.usuario_id
-              WHERE s.usuario_id = ?1 AND s.hash = u.senha_hash AND s.gerente = u.gerente",
+            "SELECT s.problema, s.hash, u.senha_hash FROM senha_situacao s JOIN usuario u ON u.id = s.usuario_id
+              WHERE s.usuario_id = ?1 AND s.gerente = u.gerente",
             [id],
-            |l| l.get(0),
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
         )
         .optional()?;
-    Ok(r.map(|p| p.and_then(|c| Problema::do_codigo(&c))))
+    let Some((problema, avaliada, senha_hash)) = r else { return Ok(None) };
+    let vale = match versoes {
+        Some(versoes) => versoes.contains(&avaliada),
+        None => avaliada == senha_hash,
+    };
+    Ok(vale.then(|| problema.and_then(|c| Problema::do_codigo(&c))))
 }
 
 /// Para os testes de outros módulos (banco antigo com senha).
@@ -370,48 +470,7 @@ fn gerar_hash(senha: &str) -> Resultado<String> {
         .map_err(|e| Erro::Interno(format!("não foi possível proteger a senha: {e}")))
 }
 
-// ------------------------------------------------------------- comandos das telas
-
-pub use comandos::COMANDOS;
-
-/// Os comandos das telas de usuários, a lista e os mecânicos da OS (etapa 3 da modularização: vieram do `match` do
-/// `api.rs` sem mudar nome, entrada, resposta nem permissão).
-mod comandos {
-    use serde_json::{json, Value};
-
-    use crate::despacho::{Classe, Comando, Pedido};
-    use crate::erro::Resultado;
-    use crate::usuarios;
-
-    pub const COMANDOS: &[Comando] = &[
-        Comando { nome: "usuarios_listar", classe: Classe::Leitura, funcao: usuarios_listar },
-        Comando { nome: "mecanicos", classe: Classe::Leitura, funcao: mecanicos },
-    ];
-
-    fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
-        let lista = usuarios::listar(p.conn, false)?;
-        Ok(json!(lista
-            .into_iter()
-            .map(|u| {
-                let voce = u.id == p.usuario_id;
-                let mut v = json!(u);
-                v["voce"] = json!(voce);
-                // Só o gerente vê quem está com senha fora da política.
-                let fraca = p.gerente && matches!(usuarios::situacao_senha(p.conn, &u.id), Ok(Some(Some(_))));
-                v["senhaFraca"] = json!(fraca);
-                v
-            })
-            .collect::<Vec<_>>()))
-    }
-
-    fn mecanicos(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
-        Ok(json!(p
-            .conn
-            .prepare("SELECT id, nome FROM usuario WHERE ativo = 1 ORDER BY nome COLLATE NOCASE")?
-            .query_map([], |l| Ok(json!({ "id": l.get::<_, String>(0)?, "nome": l.get::<_, String>(1)? })))?
-            .collect::<Result<Vec<_>, _>>()?))
-    }
-}
+// Os comandos das telas de usuários (`usuarios_listar`, `mecanicos`) estão em `servico/usuarios_telas.rs` (010, T017).
 
 #[cfg(test)]
 mod testes {
@@ -429,6 +488,28 @@ mod testes {
         assert_eq!((p.m_cost(), p.t_cost(), p.p_cost()), (19 * 1024, 2, 1));
     }
     use crate::banco::Banco;
+
+    /// Parecer 115, B-3 (T023): numa loja sem conta de gerente da Beta, o último gerente não deixa de ser gerente nem
+    /// é desativado; as duas frases são as que a tela mostra.
+    #[test]
+    fn t023_o_ultimo_gerente_sem_conta_fica() {
+        let b = Banco::em_memoria().unwrap();
+        let g = criar(&b.conn, &b.dispositivo, "Gerente", "1234", true).unwrap();
+        let o = criar(&b.conn, &b.dispositivo, "Operador", "1234", true).unwrap();
+        assert!(definir_gerente(&b.conn, &g.id, true).unwrap());
+        assert!(!tem_conta_de_gerente(&b.conn, &g.id).unwrap());
+        let e = definir_gerente(&b.conn, &g.id, false).unwrap_err();
+        assert_eq!(e.nome_do_campo(), Some("gerente"));
+        assert_eq!(e.to_string(), "A loja precisa de pelo menos um gerente.");
+        let e = alterar(&b.conn, &g.id, "Gerente", false, None).unwrap_err();
+        assert_eq!(e.nome_do_campo(), Some("ativo"));
+        assert_eq!(e.to_string(), "Este é o único gerente. Faça outro usuário gerente antes de desativar este.");
+        assert!(buscar(&b.conn, &g.id).unwrap().gerente && buscar(&b.conn, &g.id).unwrap().ativo);
+        // Controle positivo: com outro gerente ativo, as duas trocas passam.
+        assert!(definir_gerente(&b.conn, &o.id, true).unwrap());
+        assert!(definir_gerente(&b.conn, &g.id, false).unwrap());
+        assert!(!alterar(&b.conn, &g.id, "Gerente", false, None).unwrap().ativo);
+    }
 
     #[test]
     fn criar_entrar_e_trocar_senha() {
@@ -472,8 +553,9 @@ mod testes {
         assert!(!c.gerente);
         assert!(definir_gerente(&b.conn, &g.id, false).is_err());
         assert!(alterar(&b.conn, &g.id, "Renan", false, None).is_err());
-        assert_eq!(conferir_gerente(&b.conn, "1234").unwrap().unwrap().id, g.id);
-        assert!(conferir_gerente(&b.conn, "5678").unwrap().is_none());
+        // T017: o `conferir_gerente` saiu; o `conferir_gerente_com_hash` (lojas de teste sem a linha-raiz) fica.
+        assert_eq!(conferir_gerente_com_hash(&b.conn, "1234").unwrap().unwrap().0, g.id);
+        assert!(conferir_gerente_com_hash(&b.conn, "5678").unwrap().is_none());
         definir_gerente(&b.conn, &c.id, true).unwrap();
         assert!(definir_gerente(&b.conn, &g.id, false).unwrap());
     }

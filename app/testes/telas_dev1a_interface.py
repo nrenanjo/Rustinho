@@ -258,6 +258,20 @@ def main():
                 time.sleep(0.3)
                 xdo("type", "--delay", "20", "CARLOS PICO")
                 time.sleep(0.3)
+                # T023 (parecer 122 M-5): com nada copiado (tela virtual nova), o Colar não apaga o que foi digitado.
+                xdo("mousemove", str(int(colares[0][0])), str(int(colares[0][1])), "click", "1")
+                time.sleep(0.6)
+                t_vazio = r.textos()
+                ok("P-ICO: Colar sem nada copiado mantém o campo e avisa",
+                   any("CARLOS PICO" in tx for _, _, tx in t_vazio)
+                   and any("Não há nada copiado" in tx for _, _, tx in t_vazio),
+                   f"textos: {[tx for _, _, tx in t_vazio if 'CARLOS' in tx or 'copiado' in tx]}")
+                # O aviso no alto reserva espaço e desce a tela enquanto aparece (Aviso.qml): as posições medidas
+                # antes só valem de novo quando ele some (some sozinho em 3 s).
+                fim_aviso = time.monotonic() + 8
+                while time.monotonic() < fim_aviso and any("Não há nada copiado" in tx for _, _, tx in r.textos()):
+                    time.sleep(0.3)
+                time.sleep(0.4)
                 # Clica no botão Copiar do campo Nome
                 xdo("mousemove", str(int(copiares[0][0])), str(int(copiares[0][1])), "click", "1")
                 time.sleep(0.4)
@@ -303,20 +317,14 @@ def main():
             time.sleep(1.2)
             t = r.textos()
             f = r.foto("-0")
-            # Localiza a linha y do campo "Senha da rede da loja"
+            # P-ICO (0.9.19-dev.1) conferia os ícones do campo "Senha da rede da loja". Na Beta (010, T006b, fim do
+            # protocolo 3) o campo saiu: a troca usa a chave da loja, sem senha de rede. O caso passa a conferir que o
+            # campo não volta (e que a seção carregou, pelo campo dos endereços).
             rot_rede = achar_ret(t, "Senha da rede da loja")
-            colares = [(x, y) for x, y, tx in t if tx == "Colar"]
-            copiares = [(x, y) for x, y, tx in t if tx == "Copiar"]
-            # Só os ícones dentro da largura do campo da senha (em Configurações ele fica ao
-            # lado do campo dos endereços, que tem Copiar).
-            def no_campo(cx, cy):
-                rx, ry, rw = rot_rede[0][0], rot_rede[0][1], rot_rede[0][2]
-                return 0 < cy - ry < 80 and rx - 4 <= cx <= rx + rw + 4
-            tem_colar_rede = bool(rot_rede and any(no_campo(cx, cy) for cx, cy in colares))
-            tem_copiar_rede = bool(rot_rede and any(no_campo(cx, cy) for cx, cy in copiares))
-            ok("P-ICO: senha da rede expõe Colar e NÃO expõe Copiar",
-               tem_colar_rede and not tem_copiar_rede,
-               f"{f} rot={rot_rede} colares={colares} copiares={copiares}")
+            rot_enderecos = achar_ret(t, "Endereço dos outros caixas")
+            ok("P-ICO: a senha da rede saiu na Beta (a seção Caixas carregou sem ela)",
+               bool(rot_enderecos) and not rot_rede,
+               f"{f} rede={rot_rede} enderecos={rot_enderecos}")
         finally:
             r.fechar()
             shutil.rmtree(pasta, ignore_errors=True)
@@ -337,8 +345,9 @@ def main():
             vendas_r = achar_ret(t, "vendas R$")
             res_r = achar_ret(t, "resultado R$")
             chips_and = achar_ret(t, "em andamento", exato=True)
-            ov_ok = all(sem_sobreposicao_horiz(v, res) for v in vendas_r for res in res_r)
-            chip_ok = all(c[0] >= 0 and c[0] + c[2] <= 401 for c in chips_and)
+            # T023 (parecer 122 M-6): lista vazia não passa sem medir.
+            ov_ok = bool(vendas_r and res_r) and all(sem_sobreposicao_horiz(v, res) for v in vendas_r for res in res_r)
+            chip_ok = bool(chips_and) and all(c[0] >= 0 and c[0] + c[2] <= 401 for c in chips_and)
             ok("BUG-OV4C: DRE em 400x700 sem sobreposição vendas/resultado e chip dentro da largura",
                ov_ok and chip_ok, f"{f} vendas={vendas_r[:2]} res={res_r[:2]} chips={chips_and}")
 
@@ -366,7 +375,7 @@ def main():
             fundo = geos_de(t).get("fundoDaJanelinha", [])
             salvar_c = achar_ret(t, "Salvar", exato=True)
             nomes_cat = [x for x in rets_de(t) if simples(x[4]) in ("aluguel", "energia", "fornecedores", "agua", "internet", "vendas")]
-            jje5_ok = bool(fundo and salvar_c
+            jje5_ok = bool(fundo and salvar_c and nomes_cat
                            and fundo[-1][0] + fundo[-1][2] <= 401
                            and salvar_c[-1][0] + salvar_c[-1][2] <= fundo[-1][0] + fundo[-1][2] + 1
                            and all(c[2] >= 40 and c[0] + c[2] <= fundo[-1][0] + fundo[-1][2] + 1 for c in nomes_cat))

@@ -31,7 +31,17 @@ import tempfile
 import threading
 import time
 
-EXCLUIDOS = {"telas_seletor_nativo.py"}
+EXCLUIDOS = {
+    "telas_seletor_nativo.py",
+    # T023, parecer 120 A-1: só pelo executor, fora da CI. A campanha L5 leva ~30 min por Qt (estoura a unidade);
+    # os dados da dev.2 precisam da loja montada pela etiqueta v0.9.19-dev.2 e sem ela saem com 2 (inconclusivo).
+    # Resultados: evidencias/T023_L5 e evidencias/T023_dados_dev2 da feature 010.
+    "telas_beta_t023_l5_campanha.py",
+    "telas_beta_t023_dados_dev2.py",
+    # T023 (pareceres 122 M-1 e M-4): monta 9000 notas para uma leitura demorada de verdade; quando a leitura termina
+    # antes da tentativa de fechar, sai com 2 (inconclusivo), o que a CI contaria como falha. Só pelo executor.
+    "telas_t023_fechamento.py",
+}
 
 # Telas virtuais aceitas por TODOS os roteiros (incl. a lista fechada dos 4 roteiros C8/QT1).
 DISPLAYS_SEGUROS = [f":{n}" for n in range(60, 75)] + [":88", ":89", ":91", ":92", ":93"]

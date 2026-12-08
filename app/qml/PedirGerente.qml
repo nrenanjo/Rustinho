@@ -22,11 +22,16 @@ Painel {
     property string mensagem: ""
     property var depois: null
     property var desistiu: null
+    // 010 (T021, P5; parecer 73, N-10): acima de 8 gerentes ativos, o núcleo pede o nome (o erro do campo
+    // "gerente"); a lista aparece, e a senha vai com o gerente escolhido.
+    property var gerentes: []
     width: Math.min(460, Tema.largura - 24)
 
     function abrirPedido() {
+        pedido.cancelarAperto()
         senha.texto = ""
         senha.erro = ""
+        pedido.gerentes = []
         open()
         senha.focar()
     }
@@ -75,25 +80,36 @@ Painel {
         pedido.desistiu = desistiu
         abrirPedido()
     }
+    // 010 (T019; desenho A §10.2): a senha abre o cadeado de um dos gerentes, o que pode levar alguns segundos; a
+    // conferência roda à parte, com a espera na tela.
     function liberar() {
-        const r = Api.chamar("gerente_liberar", pedido.tela !== ""
-                             ? { senha: senha.texto, tela: pedido.tela, chave: pedido.chaveTela }
-                             : pedido.comando !== ""
-                             ? { senha: senha.texto, comando: pedido.comando, dados: pedido.dados }
-                             : pedido.acoes.length > 0 ? { senha: senha.texto, acoes: pedido.acoes }
-                             : { senha: senha.texto, acao: pedido.acao })
+        const dados = pedido.tela !== ""
+                      ? { senha: senha.texto, tela: pedido.tela, chave: pedido.chaveTela }
+                      : pedido.comando !== ""
+                      ? { senha: senha.texto, comando: pedido.comando, dados: pedido.dados }
+                      : pedido.acoes.length > 0 ? { senha: senha.texto, acoes: pedido.acoes }
+                      : { senha: senha.texto, acao: pedido.acao }
+        if (pedido.gerentes.length > 0 && escolha.indice >= 0)
+            dados.gerente = pedido.gerentes[escolha.indice].id
         senha.texto = ""
-        if (!r.ok) {
-            senha.erro = r.erro
-            senha.focar()
-            return
-        }
-        const f = depois
-        depois = null
-        desistiu = null
-        close()
-        if (f)
-            f()
+        Api.chamarAperto(pedido, "gerente_liberar", dados, r => {
+            if (!r.ok) {
+                if (r.campo === "gerente") {
+                    const l = Api.chamar("gerentes_para_escolher")
+                    pedido.gerentes = l.ok ? l.dados : []
+                    escolha.indice = -1
+                }
+                senha.erro = r.erro
+                senha.focar()
+                return
+            }
+            const f = pedido.depois
+            pedido.depois = null
+            pedido.desistiu = null
+            pedido.close()
+            if (f)
+                f()
+        })
     }
     onClosed: {
         senha.texto = ""
@@ -115,6 +131,14 @@ Painel {
                   : (pedido.oQue ? pedido.oQue + ": s" : "S") + "ó o gerente pode. Com a senha você só consulta "
                     + (pedido.acoes.length > 0 ? "estas telas" : "esta tela") + "; para gravar, ela é pedida de novo."
             font.pixelSize: 15
+            Layout.fillWidth: true
+        }
+        Selecao {
+            id: escolha
+            objectName: "gerenteEscolhido"
+            visible: pedido.gerentes.length > 0
+            rotulo: "Seu nome"
+            modelo: pedido.gerentes.map(g => g.nome)
             Layout.fillWidth: true
         }
         Campo {

@@ -177,6 +177,8 @@ fn identidade_do_caixa_so_pelo_caminho_demorado() {
         "p4_aprovar_este_caixa",
         "p4_gerar_identidade_nova",
         "caixa_retirar",
+        // T009b P3 (parecer 89, M4): criar a loja deriva as chaves da loja e da conta do primeiro gerente.
+        "configurar_inicio",
     ];
     let mut na_linha_da_janela = Vec::new();
     let mut demoradas = 0;

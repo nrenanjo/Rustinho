@@ -138,6 +138,9 @@ CRITICA_CODIGOS = "Crítico: Códigos"
 # Botões de ação (só na faixa).
 BOTAO_RECEBER = "Ver crediário"
 TEXTO_ATENCAO = "diferença entre caixas"   # só aparece na faixa aberta da atenção
+# Só na descrição longa da crítica da outra loja (a faixa aberta). Na loja da Beta (010, T006a) a descrição diz "é de
+# outra loja (a identidade da loja dele é diferente da desta)"; o "usa a mesma senha da rede" era do protocolo 3.
+TEXTO_CRITICA_LOJA = "a identidade da loja dele"
 BOTAO_CRITICA = "Ver caixas"   # a crítica "outra_loja" leva a Simultaneidade › Caixas
 LADO = 92                 # lado do quadrado (janela larga)
 
@@ -175,7 +178,7 @@ def main():
             # 4. Várias críticas: cada uma na sua faixa, expandidas.
             ylj, ycod = r.achar(CRITICA_LOJA), r.achar(CRITICA_CODIGOS)
             ok("4: duas críticas, cada uma na sua faixa", ylj and ycod and abs(ylj[1] - ycod[1]) > 40, f)
-            ok("4: críticas expandidas (com o texto)", r.tem("usa a mesma senha da rede"), f)
+            ok("4: críticas expandidas (com o texto)", r.tem(TEXTO_CRITICA_LOJA), f)
             # Não críticas começam em quadrado (sem faixa, sem botão).
             ok("não críticas começam em quadrado", all(r.tem(x) for x in (RECEBER, PAGAR, ENCOMENDAS, ATENCAO))
                and not r.tem(BOTAO_RECEBER) and not r.tem(TEXTO_ATENCAO), f)
@@ -211,7 +214,7 @@ def main():
             r.arrastar(CRITICA_LOJA, -420)
             f = r.foto("-5")
             ok("5: crítica não minimiza nem some (clique, direita, esquerda)", r.tem(CRITICA_LOJA)
-               and r.tem(BOTAO_CRITICA) and r.tem("usa a mesma senha da rede")
+               and r.tem(BOTAO_CRITICA) and r.tem(TEXTO_CRITICA_LOJA)
                and marca(pasta, "minimizado", "outra_loja") is None and marca(pasta, "escondido", "outra_loja") is None, f)
             # 9. Botão interno só faz a ação.
             r.clicar_em(RECEBER)

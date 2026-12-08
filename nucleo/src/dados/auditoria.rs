@@ -186,11 +186,12 @@ fn descrever(acao: &str) -> &'static str {
         // Protocolo 4 (0.9.19-dev.2): a aprovação de caixas pelo gerente.
         "aprovar_caixa_raiz" => "registrou o primeiro caixa da loja (aprova os outros)",
         "aprovar_caixa" => "aprovou um caixa na loja (pelo convite)",
-        "retirar_caixa_por_chave" => "retirou um caixa da loja pela chave dele",
+        "retirar_caixa_por_chave" => "retirou um caixa da loja",
         "p4_convite_gerado" => "gerou um convite para um caixa novo",
         "p4_convite_cancelado" => "cancelou um convite de caixa novo",
         "p4_convivencia_p3" => "mudou a liberação dos caixas antigos",
         "p4_identidade_nova" => "gerou uma identidade nova para este caixa",
+        "p4_aprovar_este_computador" => "aprovou este computador na loja (sem outro computador autorizado)",
         "caixa.readmitir" => "readmitiu um caixa na loja",
         "caixa.sangria" => "fez uma sangria",
         "caixa.suprimento" => "fez um suprimento",
@@ -205,6 +206,7 @@ fn descrever(acao: &str) -> &'static str {
         "conflito.manter_todos" => "deixou as diferenças entre caixas como estão",
         "dre.classificacao" => "classificou as categorias do resultado",
         "dre.meta" => "mudou uma meta do resultado",
+        "gerente.aperto" => "confirmou a senha do gerente",
         "gerente.liberar" => "digitou a senha do gerente",
         "gerente.senha_errada" => "errou a senha do gerente",
         "gerente.salvar" => "mudou quem é gerente ou o que só o gerente pode",
@@ -311,5 +313,24 @@ mod testes {
         faltam.sort();
         faltam.dedup();
         assert!(faltam.is_empty(), "ações sem frase no Histórico: {faltam:?}");
+    }
+
+    /// 010 (T024a, V10 do 26a): o Histórico não fala "pela chave" (termo técnico). A ação antiga
+    /// `retirar_caixa_por_chave` continua gravada nas linhas de antes; só a frase muda.
+    #[test]
+    fn t024a_o_historico_nao_fala_pela_chave() {
+        assert_eq!(descrever("retirar_caixa_por_chave"), "retirou um caixa da loja");
+        let acoes = acoes_gravadas();
+        let com_chave: Vec<&str> = acoes
+            .iter()
+            .map(|(a, _)| a.as_str())
+            .chain(PELA_VARIAVEL.iter().copied())
+            .chain(["retirar_caixa_por_chave"])
+            .filter(|a| {
+                let f = descrever(a).to_lowercase();
+                f.contains("pela chave") || f.contains("chave dele")
+            })
+            .collect();
+        assert!(com_chave.is_empty(), "frases do Histórico com \"pela chave\": {com_chave:?}");
     }
 }

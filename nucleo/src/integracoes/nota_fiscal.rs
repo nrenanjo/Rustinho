@@ -958,16 +958,32 @@ pub(crate) mod comandos {
     }
 
     fn fiscal_ambiente_trocar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        fiscal_ambiente_trocar_com(p, dados, None)
+    }
+
+    pub(crate) fn fiscal_ambiente_trocar_com(
+        p: &mut Pedido,
+        dados: Value,
+        previa: Option<crate::troca::protocolo4::acao::VerificacaoDoAperto>,
+    ) -> Resultado<Value> {
         let d: Troca = ler(dados)?;
         super::conferir_antes_da_senha(p.conn, p.gerente, d.para, &d.confirmacao)?;
         let liberou = if d.para == 1 && super::ambiente(p.conn)? != 1 {
-            Some(fiscal_porta::conferir_senha_do_gerente(p.conn, p.disp, p.usuario_id, &d.senha, "ir para a produção")?)
+            Some(fiscal_porta::conferir_com(p.conn, p.disp, p.usuario_id, &d.senha, "ir para a produção", previa)?)
         } else {
             None
         };
         let tx = p.conn.transaction()?;
-        let novo =
-            super::trocar_ambiente(&tx, p.disp, p.usuario_id, p.gerente, d.para, &d.confirmacao, liberou.as_deref())?;
+        fiscal_porta::revalidar_fiscal(&tx, p.usuario_id, liberou.as_ref().map(|(_, prova)| prova))?;
+        let novo = super::trocar_ambiente(
+            &tx,
+            p.disp,
+            p.usuario_id,
+            p.gerente,
+            d.para,
+            &d.confirmacao,
+            liberou.as_ref().map(|(nome, _)| nome.as_str()),
+        )?;
         tx.commit()?;
         Ok(json!({ "ambiente": novo }))
     }

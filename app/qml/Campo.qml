@@ -38,7 +38,7 @@ ColumnLayout {
     // P-ICO (diretriz do proprietário, 18/11 e 20/11/2026):
     // - Lupa removida de todas as barras de pesquisa (funcionalidade e cápsula preservadas).
     // - Botões reais de colar e copiar levados aos campos de preenchimento (sem reduzir área útil em campos curtos).
-    // - Campos sensíveis: `podeColar: true` exclusivamente na chave/senha da rede; em senhas/PIN, nem colar nem copiar.
+    // - Campos sensíveis: `podeColar: true` só nos campos de convite e de código do caixa novo; em senhas/PIN, nem colar nem copiar.
     property bool colarCopiar: icone === "busca"
     property bool podeColar: false
     property bool semAcoesTexto: false
@@ -227,6 +227,13 @@ ColumnLayout {
     function colar() {
         if (campo.somenteLeitura || (campo.senha && !campo.podeColar))
             return
+        // T023 (parecer 122 M-5): sem nada copiado, o campo fica como está (selecionar tudo e colar nada o apagaria).
+        if (!entrada.canPaste) {
+            const janela = ApplicationWindow.window
+            if (janela)
+                janela.avisar("Não há nada copiado.", "info")
+            return
+        }
         entrada.forceActiveFocus()
         entrada.selectAll()
         entrada.paste()
@@ -303,6 +310,10 @@ ColumnLayout {
         text: campo.rotulo
         visible: text !== ""
         color: campo.erro !== "" ? Tema.vermelhoNo(campo.superficie) : Tema.apagadoNo(campo.superficie)
+        // No roxo, o rótulo da busca fica sobre a parte mais viva do halo, onde nenhuma cor sozinha chega a 4,5:1
+        // (a letra clara dá 2,6:1): um contorno fino escuro separa a letra da luz (BUG-20261208-L5CO).
+        style: campo.busca && Tema.roxo ? Text.Outline : Text.Normal
+        styleColor: "#2B0A2A"
         // T042: o halo da barra de pesquisa fica ATRÁS do rótulo, como na
         // referência (sem isto, o halo, desenhado depois, pintava por cima).
         z: 1
@@ -579,7 +590,7 @@ ColumnLayout {
         }
         Keys.onPressed: (evento) => {
             // P-ICO: em senhas e PINs, bloqueia também atalhos de teclado (copiar/recortar sempre;
-            // colar bloqueado salvo na chave da rede onde `podeColar` é verdadeiro).
+            // colar bloqueado salvo onde `podeColar` é verdadeiro: convite e código do caixa novo).
             if (campo.senha && (evento.matches(StandardKey.Copy) || evento.matches(StandardKey.Cut))) {
                 evento.accepted = true
                 return

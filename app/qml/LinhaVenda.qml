@@ -32,7 +32,9 @@ Rectangle {
         anchors.leftMargin: Tema.estreito ? 12 : 18
         anchors.rightMargin: Tema.estreito ? 12 : 20
         spacing: Tema.estreito ? 10 : 16
-        opacity: linha.apagada ? 0.55 : 1
+        // A cancelada fica um pouco desbotada, mas legível nos três temas (4,5:1; com 0,55 caía a 2,5:1); o selo
+        // "Cancelada" é o que diz (BUG-20261208-L5CO).
+        opacity: linha.apagada ? 0.85 : 1
 
         Text {
             text: linha.item.numero

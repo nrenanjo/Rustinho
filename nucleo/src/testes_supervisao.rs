@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::avisos;
 use crate::banco::Banco;
 use crate::faixas::para_testes;
 use crate::supervisao;
 use crate::sync::{self, Motor};
-use crate::{avisos, config};
 
 fn temp(nome: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("rustinho-supervisao-{nome}-{}", crate::tempo::novo_id()));
@@ -36,14 +36,12 @@ fn tarefa_da_troca_volta_depois_de_cair_e_para_se_cair_demais() {
         let (ca, cb) = (temp("a"), temp("b"));
         // A: a loja; B: caixa novo que entra nela. Portas escolhidas pelo
         // sistema (C8): B abre primeiro, e A fica sabendo o endereço dele.
-        let a = Banco::abrir(&ca).unwrap();
-        let u = para_testes::configurar(&a, "Caixa A", 0);
-        let b = Banco::abrir(&cb).unwrap();
-        config::gravar(&b.conn, "caixa_nome", "Caixa B").unwrap();
-        sync::salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
+        // T006b (D15): A é a loja da Beta, e B é aprovado nela sem rede (sem a senha da rede).
+        let (a, u) = crate::troca::sync::apoio_beta::loja_beta_em_arquivo(&ca, "Caixa A");
+        let b = crate::troca::sync::apoio_beta::aprovar_sem_rede(&a, &u, &cb, "Caixa B");
         let mut mb = Motor::iniciar(cb.clone(), 0, 0);
         let (pt_b, _) = mb.portas(Duration::from_secs(10)).expect("as portas de B abriram");
-        sync::salvar_ajustes(&a.conn, true, "senha-da-loja", &format!("127.0.0.1:{pt_b}")).unwrap();
+        sync::salvar_ajustes(&a.conn, true, &format!("127.0.0.1:{pt_b}")).unwrap();
         // A puxada de A cai uma vez.
         supervisao::provocar_queda(&ca, "puxada", 1);
         let mut ma = Motor::iniciar(ca.clone(), 0, 0);
@@ -96,17 +94,25 @@ use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-/// Um caixa com a troca de dados ligada.
+/// Um caixa com a troca de dados ligada (T006b, D15: da Beta, com a linha-raiz; sem a senha da rede).
 fn caixa_ligado(nome: &str) -> (PathBuf, Banco) {
     let c = temp(nome);
     let b = Banco::abrir(&c).unwrap();
-    para_testes::configurar(&b, "Caixa", 0);
-    sync::salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
+    para_testes::configurar_da_beta(&b, "Caixa", "1234");
+    sync::salvar_ajustes(&b.conn, true, "").unwrap();
     (c, b)
 }
 
 fn aviso_da_troca(b: &Banco) -> Option<avisos::Aviso> {
     avisos::do_dia(&b.conn).unwrap().into_iter().find(|v| v.id.starts_with("troca_"))
+}
+
+/// T023 (parecer 124 M-1, sobre o 121 M-1): o motivo que chega à tela (situação e aviso do Início) não leva o erro do
+/// sistema nem pasta; esse texto vai só para o registro.
+fn sem_texto_do_sistema(onde: &str, texto: &str) {
+    for proibido in ["os error", "troca de dados:", "(", "/", "\\"] {
+        assert!(!texto.contains(proibido), "{onde} mostra \"{proibido}\": {texto}");
+    }
 }
 
 /// Porta TCP ocupada: o servidor não começa. A falha aparece na situação
@@ -125,6 +131,11 @@ fn rvi02_porta_tcp_ocupada_aparece_e_para_depois_do_limite() {
     });
     let a = aviso_da_troca(&b).expect("aviso no Início");
     assert!(a.descricao.contains(&format!("TCP {pt}")), "{a:?}");
+    assert!(!a.descricao.contains("os error"), "{a:?}");
+    let s = supervisao::situacao(&c);
+    for (_, motivo) in s.paradas.iter().chain(&s.tentando).filter(|(n, _)| *n == "servidor") {
+        sem_texto_do_sistema("o motivo do servidor", motivo);
+    }
     esperar(Duration::from_secs(30), "o servidor para de vez", || tarefa(&c, "servidor").parada);
     let a = aviso_da_troca(&b).expect("aviso no Início");
     assert_eq!(a.id, "troca_parada");
@@ -150,9 +161,13 @@ fn rvi02_porta_udp_ocupada_aparece_e_para_depois_do_limite() {
     esperar(Duration::from_secs(30), "o anúncio para de vez", || tarefa(&c, "anuncio").parada);
     let s = supervisao::situacao(&c);
     assert!(s.paradas.iter().any(|(n, motivo)| *n == "anuncio" && motivo.contains(&format!("UDP {pu}"))), "{s:?}");
+    for (_, motivo) in s.paradas.iter().filter(|(n, _)| *n == "anuncio") {
+        sem_texto_do_sistema("o motivo do anúncio", motivo);
+    }
     let a = aviso_da_troca(&b).expect("aviso no Início");
     assert_eq!(a.id, "troca_parada");
     assert!(a.descricao.contains(&format!("UDP {pu}")), "{a:?}");
+    assert!(!a.descricao.contains("os error"), "{a:?}");
     assert!(!tarefa(&c, "servidor").parada);
     assert!(m.encerrar(Duration::from_secs(20)));
     drop(ocupada);
@@ -260,7 +275,7 @@ fn rvi02_falha_chega_a_api_das_telas() {
         "configurar_inicio",
         serde_json::json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
     );
-    chamar_ok(&mut s, "sync_salvar", serde_json::json!({ "ligado": true, "senha": "rede-da-loja", "enderecos": "" }));
+    chamar_ok(&mut s, "sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
     let antes = chamar_ok(&mut s, "sync_ler", serde_json::json!({}));
     assert_eq!(antes["tarefasComFalha"], serde_json::json!([]), "{antes}");
     let parar = Arc::new(AtomicBool::new(false));
@@ -283,6 +298,41 @@ fn rvi02_falha_chega_a_api_das_telas() {
     assert!(parada["resumo"].as_str().unwrap().contains("ocupada"), "{parada}");
 }
 
+/// T023 (parecer 121 M-4): depois que a porta é liberada, o "Tentar de novo"
+/// da tela religa o motor do serviço, e a troca volta a funcionar sem fechar
+/// o programa.
+#[test]
+fn t023_tentar_de_novo_religa_o_motor_do_servico() {
+    // No binário de teste o portátil está desligado: são as portas do instalado (47810/47811). Este teste só roda no
+    // grupo serial isolado (TESTES_DE_REDE, `unshare -rn`), como os demais `testes_supervisao::` (parecer 124 B-1).
+    let (pt, pu) = crate::portatil::portas();
+    let ocupada = TcpListener::bind(("0.0.0.0", pt)).expect("porta da troca livre no ambiente de teste");
+    let db = temp("tentar-de-novo");
+    let mut s = crate::Servico::abrir_para_teste(&db, true).unwrap();
+    chamar_ok(
+        &mut s,
+        "configurar_inicio",
+        serde_json::json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
+    );
+    chamar_ok(&mut s, "sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
+    esperar(Duration::from_secs(40), "o servidor para de vez com a porta ocupada", || tarefa(&db, "servidor").parada);
+    let r = chamar_ok(&mut s, "sync_ler", serde_json::json!({}));
+    assert_eq!(r["funcionando"], false, "{r}");
+    drop(ocupada);
+    chamar_ok(&mut s, "sync_tentar_novamente", serde_json::json!({}));
+    esperar(Duration::from_secs(20), "a troca volta a funcionar depois do Tentar de novo", || {
+        chamar_ok(&mut s, "sync_ler", serde_json::json!({}))["funcionando"] == true
+    });
+    // "funcionando" vem só da anotação da supervisão, que o "Tentar de novo" limpa: a prova é a porta
+    // aberta de verdade (o servidor parado tinha terminado e precisa ser relançado; parecer 121 M-4).
+    esperar(Duration::from_secs(20), "o servidor relançado atende na porta da troca", || {
+        TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, pt).into(), Duration::from_millis(300)).is_ok()
+    });
+    esperar(Duration::from_secs(20), "o anúncio relançado ocupa a porta UDP", || {
+        UdpSocket::bind(("0.0.0.0", pu)).is_err()
+    });
+}
+
 /// RVI-02 + DP-31: com a troca de dados desligada, o motor não abre as portas
 /// nem gera falha de porta ocupada; ligar a troca faz o motor tentar abrir a
 /// porta ocupada e mostrar o aviso no Início.
@@ -293,14 +343,14 @@ fn rvi02_troca_desligada_sem_alarme_falso() {
     let pu = 0; // o sistema escolhe (sem intervalo entre reservar e usar)
     let c = temp("desligada");
     let b = Banco::abrir(&c).unwrap();
-    para_testes::configurar(&b, "Caixa", 0);
+    para_testes::configurar_da_beta(&b, "Caixa", "1234");
     let mut m = Motor::iniciar(c.clone(), pt, pu);
     // DP-31: enquanto a troca está desligada, nenhuma porta é aberta e não há queda.
     assert!(m.portas(Duration::from_millis(300)).is_none(), "troca desligada não pode abrir portas");
     assert_eq!(tarefa(&c, "servidor").quedas, 0, "troca desligada não pode tentar abrir porta");
     assert!(aviso_da_troca(&b).is_none(), "{:?}", aviso_da_troca(&b));
     // Ao ligar a troca, o servidor tenta abrir a porta ocupada, para depois do limite e avisa.
-    sync::salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
+    sync::salvar_ajustes(&b.conn, true, "").unwrap();
     esperar(Duration::from_secs(30), "o servidor para de vez", || tarefa(&c, "servidor").parada);
     let a = aviso_da_troca(&b).expect("com a troca ligada, avisa");
     assert_eq!(a.id, "troca_parada");
@@ -310,7 +360,7 @@ fn rvi02_troca_desligada_sem_alarme_falso() {
 }
 
 /// DP-31 (0.9.19-dev.1, Pacote 2): as portas TCP e UDP da troca de dados só
-/// abrem quando a sincronização está ligada e com senha, e fecham logo que a
+/// abrem quando a sincronização está ligada e com a linha-raiz (T006b, D15: a senha da rede saiu), e fecham logo que a
 /// sincronização é desligada (liberando as portas no sistema operacional).
 #[test]
 fn dp31_portas_so_abrem_com_troca_ligada_e_fecham_ao_desligar() {
@@ -324,7 +374,7 @@ fn dp31_portas_so_abrem_com_troca_ligada_e_fecham_ao_desligar() {
 
     let c = temp("dp31-ciclo");
     let b = Banco::abrir(&c).unwrap();
-    para_testes::configurar(&b, "Caixa 1", 0);
+    para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
     let mut m = Motor::iniciar(c.clone(), pt, pu);
 
     // 1. Com a troca desligada: nenhuma porta é ocupada (outro socket vincula sem erro).
@@ -336,7 +386,7 @@ fn dp31_portas_so_abrem_com_troca_ligada_e_fecham_ao_desligar() {
     drop(sonda_udp);
 
     // 2. Ligando a troca: o motor abre as portas TCP e UDP imediatamente.
-    sync::salvar_ajustes(&b.conn, true, "senha-forte-loja", "").unwrap();
+    sync::salvar_ajustes(&b.conn, true, "").unwrap();
     supervisao::reiniciar(&c);
     let abertas = m.portas(Duration::from_secs(10)).expect("ao ligar a troca, as portas abrem");
     assert_eq!(abertas, (pt, pu));
@@ -344,7 +394,7 @@ fn dp31_portas_so_abrem_com_troca_ligada_e_fecham_ao_desligar() {
     assert!(TcpListener::bind(("0.0.0.0", pt)).is_err(), "porta TCP está ocupada pelo motor");
 
     // 3. Desligando a troca: o motor fecha os sockets (TCP e UDP) e libera as portas no sistema.
-    sync::salvar_ajustes(&b.conn, false, "", "").unwrap();
+    sync::salvar_ajustes(&b.conn, false, "").unwrap();
     supervisao::reiniciar(&c);
     esperar(Duration::from_secs(10), "o motor fecha ambas as portas ao desligar a troca", || !m.alguma_porta_aberta());
     let sonda_tcp2 = TcpListener::bind(("0.0.0.0", pt)).expect("porta TCP liberada após desligar a troca");
@@ -418,7 +468,7 @@ fn rdb_duas_instancias_conflito_identifica_loja_caixa_trabalha_local_e_tenta_de_
     assert!(m_treino.portas(Duration::from_millis(250)).is_none(), "Regra 2: treino desligado não ocupa portas");
 
     // Loja A liga a troca e assume (pt, pu) sem ser bloqueada pela cópia de treino.
-    chamar_ok(&mut sa, "sync_salvar", serde_json::json!({ "ligado": true, "senha": "rede-central", "enderecos": "" }));
+    chamar_ok(&mut sa, "sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
     let mut ma = Motor::iniciar(db_a.clone(), pt, pu);
     assert_eq!(ma.portas(Duration::from_secs(10)), Some((pt, pu)), "Loja A assumiu as portas");
 
@@ -435,7 +485,7 @@ fn rdb_duas_instancias_conflito_identifica_loja_caixa_trabalha_local_e_tenta_de_
             "senha2": "12345678"
         }),
     );
-    chamar_ok(&mut sb, "sync_salvar", serde_json::json!({ "ligado": true, "senha": "rede-filial", "enderecos": "" }));
+    chamar_ok(&mut sb, "sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
     let mut mb = Motor::iniciar(db_b.clone(), pt, pu);
 
     // Espera B detectar o conflito de portas e parar.

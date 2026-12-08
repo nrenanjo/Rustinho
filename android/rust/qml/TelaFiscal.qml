@@ -52,16 +52,23 @@ FocusScope {
     }
 
     function ligarFiscal() {
-        const r = Api.chamar("fiscal_ligar", { senha: senhaLiga.texto })
+        const dados = Api.comGerenteEscolhido({ senha: senhaLiga.texto }, painelLiga.gerentes, escolhaDoGerenteLiga.indice)
         senhaLiga.texto = ""
-        if (!r.ok) {
-            senhaLiga.erro = r.erro
-            senhaLiga.focar()
-            return
-        }
-        liga = r.dados.estado
-        painelLiga.close()
-        janela.avisar("Fiscal ligado neste computador por " + r.dados.nome + ".", "ok")
+        Api.chamarAperto(painelLiga, "fiscal_ligar", dados, r => {
+            if (!r.ok) {
+                // T023 (parecer 116, M-3): acima de 8 gerentes, a lista aparece aqui mesmo, e a senha vai com o nome.
+                if (r.campo === "gerente") {
+                    painelLiga.gerentes = Api.gerentesParaEscolher()
+                    escolhaDoGerenteLiga.indice = -1
+                }
+                senhaLiga.erro = r.erro
+                senhaLiga.focar()
+                return
+            }
+            liga = r.dados.estado
+            painelLiga.close()
+            janela.avisar("Fiscal ligado neste computador por " + r.dados.nome + ".", "ok")
+        })
     }
 
     function carregar() {
@@ -346,6 +353,8 @@ FocusScope {
                         } else {
                             senhaLiga.texto = ""
                             senhaLiga.erro = ""
+                            painelLiga.gerentes = []
+                            painelLiga.cancelarAperto()
                             painelLiga.open()
                             senhaLiga.focar()
                         }
@@ -645,12 +654,22 @@ FocusScope {
         id: painelLiga
         width: Math.min(480, Tema.largura - 24)
         onClosed: senhaLiga.texto = ""
+        // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome).
+        property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 14
             Titulo { text: "Ligar o fiscal neste computador"; font.pixelSize: 26; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Nota {
                 text: "Com o fiscal ligado, o Rustinho passa a poder usar o certificado A3 e o emissor fiscal deste computador. Nos outros caixas, nada muda. Para ligar, digite a senha de um gerente."
                 font.pixelSize: 15
+                Layout.fillWidth: true
+            }
+            Selecao {
+                id: escolhaDoGerenteLiga
+                objectName: "gerenteEscolhido"
+                visible: painelLiga.gerentes.length > 0
+                rotulo: "Seu nome"
+                modelo: painelLiga.gerentes.map(g => g.nome)
                 Layout.fillWidth: true
             }
             Campo {

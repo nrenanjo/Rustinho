@@ -66,7 +66,7 @@ FocusScope {
     function abrirTrabalhoDeDesativado(item) {
         motivoTrabalhoGerente.perguntar(
             "Abrir trabalho de " + item.usuarioNome + "?",
-            "Este usuário está desativado. Como exceção de recuperação (7b), o gerente pode abrir o rascunho “"
+            "Este usuário está desativado. Como exceção de recuperação, o gerente pode abrir o rascunho “"
             + item.titulo + "” para conferir e concluir. O acesso fica registrado no histórico com o seu nome, o autor original e o motivo.",
             "Abrir rascunho",
             (m, pronto) => {
@@ -265,6 +265,16 @@ FocusScope {
                         font.pixelSize: 17
                         Layout.fillWidth: true
                     }
+                    // 010 (T017, B-5): só para quem entrou, quando a troca de senha que ele fez aqui não valeu.
+                    Nota {
+                        objectName: "senhaNovaNaoValeu"
+                        visible: text !== ""
+                        text: tela.janela && tela.janela.estado.senhaNovaNaoValeu ? tela.janela.estado.senhaNovaNaoValeu : ""
+                        font.family: Tema.texto
+                        font.pixelSize: 17
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
                 }
                 ColumnLayout {
                     spacing: 2
@@ -431,18 +441,30 @@ FocusScope {
                         spacing: 6
                         Layout.fillWidth: true
                         Nota {
-                            text: "Rascunhos vindos no backup de outro caixa (preservados para conferência; o trabalho não muda de caixa sozinho):"
+                            text: "Rascunhos do computador anterior, vindos no backup restaurado. Nada muda sozinho; quem começou pode descartar:"
                             font.pixelSize: 13
                             Layout.fillWidth: true
                         }
                         Repeater {
                             model: tela.trabalhos && tela.trabalhos.deOutroCaixa ? tela.trabalhos.deOutroCaixa : []
-                            delegate: Nota {
+                            // T023 (parecer 121 M-5, 122 B-4): sem o código do computador, sem vermelho; quem começou o
+                            // rascunho pode descartá-lo (antes ele ficava aqui para sempre).
+                            delegate: RowLayout {
                                 required property var modelData
-                                text: "• " + modelData.tipoNome + " · " + modelData.titulo + " (caixa de origem: " + modelData.dispositivoOrigem + " · guardado em " + modelData.atualizadoTexto + ")"
-                                color: Tema.vermelho
-                                font.pixelSize: 13
+                                spacing: 8
                                 Layout.fillWidth: true
+                                Nota {
+                                    text: "• " + modelData.tipoNome + " · " + modelData.titulo + " (do computador anterior · guardado em " + modelData.atualizadoTexto + ")"
+                                    font.pixelSize: 13
+                                    Layout.fillWidth: true
+                                }
+                                Botao {
+                                    visible: !!(tela.janela && tela.janela.estado.usuario && modelData.usuarioId === tela.janela.estado.usuario.id)
+                                    text: "Descartar"
+                                    tipo: "secundario"
+                                    altura: 38
+                                    onClicked: tela.descartarMeuTrabalho(modelData)
+                                }
                             }
                         }
                     }

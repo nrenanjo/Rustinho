@@ -41,6 +41,29 @@ pub(super) fn cochilar(parar: &AtomicBool, tempo: Duration) {
     }
 }
 
+/// BUG-20261129-PFEC: a decisão do servidor a cada conferência. Os ajustes lidos decidem (a troca desligada fecha a porta
+/// na hora, DP-31). Um erro passageiro do SQLite na leitura (o esquema mudou porque outra conexão recriou os gatilhos, o
+/// banco ocupado) mantém a decisão de antes; antes, a porta aberta fechava por um instante, e quem conectava nessa hora
+/// recebia "conexão recusada". Os outros erros (a restauração pela metade, em que a troca espera de propósito) fecham.
+pub(super) fn troca_continua_ligada(estado: &Resultado<bool>, antes: bool) -> bool {
+    match estado {
+        Ok(ligada) => *ligada,
+        Err(e) if erro_passageiro(e) => antes,
+        Err(_) => false,
+    }
+}
+
+fn erro_passageiro(e: &Erro) -> bool {
+    matches!(
+        e,
+        Erro::Banco(rusqlite::Error::SqliteFailure(f, _))
+            if matches!(
+                f.code,
+                rusqlite::ErrorCode::SchemaChanged | rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 impl Motor {
     /// Pede para parar e espera as tarefas até o prazo. true = todas
     /// terminaram (ninguém mais usa o banco). Pode ser chamado de novo.
@@ -147,9 +170,17 @@ impl Motor {
                     atendendo.retain(|a| !a.tarefa.is_finished());
                     if ouvinte.is_none() || ultima_checagem.elapsed() >= Duration::from_millis(200) {
                         ultima_checagem = Instant::now();
-                        troca_ligada = abrir_conexao(&caminho)
-                            .ok()
-                            .is_some_and(|c| ajustes(&c).ok().is_some_and(|a| p4::troca_ativa(&c, &a)));
+                        let estado = abrir_conexao(&caminho).and_then(|c| p4::troca_ativa_lida(&c, &ajustes(&c)?));
+                        // BUG-20261129-PFEC: um erro passageiro da leitura não fecha a porta; os outros erros, sim,
+                        // com o motivo no registro técnico.
+                        if let Err(e) = &estado {
+                            if ouvinte.is_some() {
+                                p4::anotar_sem_repetir(&format!(
+                                    "troca de dados: a conferência da porta {porta_aberta} não leu o banco: {e}"
+                                ));
+                            }
+                        }
+                        troca_ligada = troca_continua_ligada(&estado, troca_ligada);
                     }
                     if !troca_ligada {
                         if let Some(o) = ouvinte.take() {
@@ -172,7 +203,11 @@ impl Motor {
                             Ok(o) => o,
                             Err(e) => {
                                 let motivo = motivo_da_porta_com_ocupante("TCP", p_alvo, &e.to_string(), &caminho);
-                                guardar_problema(&problemas, format!("troca de dados: {motivo}"));
+                                let texto = texto_da_porta(&motivo, &e.to_string());
+                                // A tela recebe só o motivo (sem o erro do sistema), pela situação;
+                                // o texto completo fica nos problemas (testes) e no registro.
+                                guardar_problema(&problemas, texto.clone());
+                                crate::registro::anotar_limitado("troca_porta_tcp", &texto);
                                 return Err(motivo);
                             }
                         };
@@ -325,7 +360,11 @@ impl Motor {
                             Ok(s) => s,
                             Err(e) => {
                                 let motivo = motivo_da_porta_com_ocupante("UDP", p_alvo, &e.to_string(), &caminho);
-                                guardar_problema(&problemas, format!("troca de dados: {motivo}"));
+                                let texto = texto_da_porta(&motivo, &e.to_string());
+                                // A tela recebe só o motivo (sem o erro do sistema), pela situação;
+                                // o texto completo fica nos problemas (testes) e no registro.
+                                guardar_problema(&problemas, texto.clone());
+                                crate::registro::anotar_limitado("troca_porta_udp", &texto);
                                 return Err(motivo);
                             }
                         };
@@ -345,23 +384,6 @@ impl Motor {
                         ctx_p4 = p4::contexto(&conn, &caminho);
                         ultimo_ctx = Instant::now();
                     }
-                    // Gravações deste laço (sal novo, par visto) respeitam a
-                    // pausa da restauração de backup, como as outras tarefas.
-                    // A chave da senha da rede só existe com a senha (protocolo 3); o caixa
-                    // que entrou por convite (T009) não a tem e só usa o anúncio assinado.
-                    let k: Option<Chaves> = if !p4::anuncio_p3_permitido(&conn, &a) {
-                        None
-                    } else {
-                        let chaves = {
-                            let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
-                            Chaves::de(&conn, &a.senha)
-                        };
-                        let Ok(k) = chaves else {
-                            cochilar(&parar, Duration::from_secs(1));
-                            continue;
-                        };
-                        Some(k)
-                    };
                     let mudou = if ultima_lista.elapsed() >= Duration::from_secs(1) {
                         ultima_lista = Instant::now();
                         interfaces = rede_local::lista_ou_nada(rede_local::listar());
@@ -376,10 +398,8 @@ impl Motor {
                         // Um anúncio por interface apropriada (um broadcast só sai por
                         // uma), mais o limitado de sempre. Se o sistema não soube
                         // listar, só o limitado. Quais anúncios: `p4::pacotes_de_anuncio`
-                        // (o `RSA4` de quem fala o P4; o `RST3` só quando o P3 vale).
-                        for (qual, pacote) in
-                            p4::pacotes_de_anuncio(k.as_ref(), ctx_p4.as_ref(), &a, porta_tcp_de(&escolhidas))
-                        {
+                        // (só o `RSA4` de quem fala o P4; T006b, D15: o `RST3` saiu com o P3).
+                        for (qual, pacote) in p4::pacotes_de_anuncio(ctx_p4.as_ref(), porta_tcp_de(&escolhidas)) {
                             #[cfg(test)]
                             p4::anuncios_mandados()
                                 .lock()
@@ -399,6 +419,7 @@ impl Motor {
                     if let Ok((n, origem)) = s_udp.recv_from(&mut buf) {
                         // DT-P4-17: anúncio assinado do protocolo 4.
                         if buf[..n].starts_with(crate::troca::protocolo4::anuncio::MAGICA_ANUNCIO) {
+                            p4::anotar_origem_do_anuncio(Some(origem.ip()));
                             let lido =
                                 ctx_p4.as_ref().and_then(|ctx| p4::ler_anuncio(&conn, ctx, &buf[..n], &mut repeticoes));
                             if ctx_p4.is_none() {
@@ -414,22 +435,6 @@ impl Motor {
                                 }
                             }
                             continue;
-                        }
-                        // R-09: sal desconhecido só passa pela conta cara
-                        // (Argon2) poucas vezes por minuto (veja `decifrar`).
-                        if let Some(Ok(claro)) = k.as_ref().map(|k| decifrar(k, &buf[..n], Some(origem.ip()))) {
-                            if let Ok(v) = serde_json::from_slice::<Value>(&claro) {
-                                if let Some((d, nome, porta)) = ler_anuncio(&v) {
-                                    let endereco = format!("{}:{porta}", origem.ip());
-                                    // Anúncio recebido vale de qualquer interface, mas o
-                                    // caminho que sai de VPN/virtual/celular só entra se
-                                    // o gerente liberou essa interface.
-                                    if aceitar_anuncio(&d, &a, interfaces.as_deref(), &endereco) {
-                                        let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
-                                        let _ = registrar_par(&conn, &d, &nome, &endereco);
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -449,7 +454,6 @@ impl Motor {
             tarefas.push(crate::supervisao::supervisionar(caminho.clone(), "puxada", parar_tarefa, move || {
                 let mut ultima_limpeza = Instant::now() - Duration::from_secs(50 * 60);
                 let mut ultima_reaplicacao = Instant::now() - Duration::from_secs(60);
-                let mut ultima_raiz = Instant::now() - Duration::from_secs(120);
                 while !parar.load(Ordering::SeqCst) {
                     cochilar(&parar, Duration::from_secs(4));
                     if parar.load(Ordering::SeqCst) {
@@ -486,15 +490,6 @@ impl Motor {
                     if !p4::troca_ativa(&conn, &a) {
                         continue;
                     }
-                    // DT-P4-10 (A4): a raiz do protocolo 4, de minuto em minuto (grava a
-                    // configuração local; não faz nada quando já está fixada).
-                    if ultima_raiz.elapsed() >= Duration::from_secs(60) {
-                        let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
-                        if let Err(e) = p4::garantir_raiz(&conn, &caminho) {
-                            crate::registro::anotar(&format!("troca de dados (protocolo 4): raiz da loja: {e}"));
-                        }
-                        ultima_raiz = Instant::now();
-                    }
                     {
                         // R1 M2 (T002 da 009): os nomes são resolvidos antes de pegar a trava (até 2 s no total, ouvindo
                         // o pedido de parada); dentro da trava fica só o SQLite, como antes.
@@ -523,5 +518,29 @@ impl Motor {
         }
 
         Motor { parar, tarefas, portas, problemas, encerrado: false }
+    }
+}
+
+#[cfg(test)]
+mod testes_da_porta {
+    use super::*;
+
+    /// BUG-20261129-PFEC: o erro "o esquema mudou" não fecha a porta aberta (nem abre a fechada); a restauração pela
+    /// metade e a troca desligada fecham.
+    #[test]
+    fn a_porta_nao_fecha_por_um_erro_passageiro() {
+        let mudou: Resultado<bool> = Err(Erro::Banco(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(17),
+            Some("database schema has changed".into()),
+        )));
+        assert!(troca_continua_ligada(&mudou, true), "a porta aberta continua aberta");
+        assert!(!troca_continua_ligada(&mudou, false), "e a fechada, fechada");
+        let ocupado: Resultado<bool> =
+            Err(Erro::Banco(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None)));
+        assert!(troca_continua_ligada(&ocupado, true));
+        let metade: Resultado<bool> = Err(Erro::validacao(banco::RESTAURACAO_PELA_METADE));
+        assert!(!troca_continua_ligada(&metade, true), "a restauração pela metade fecha");
+        assert!(!troca_continua_ligada(&Ok(false), true), "a troca desligada fecha na hora");
+        assert!(troca_continua_ligada(&Ok(true), false));
     }
 }

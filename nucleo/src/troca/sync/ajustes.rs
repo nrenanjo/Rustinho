@@ -8,7 +8,6 @@ use super::*;
 #[derive(Debug, Clone, Default)]
 pub struct Ajustes {
     pub ligado: bool,
-    pub senha: String,
     /// Endereços digitados (ex.: "192.168.0.12").
     pub enderecos: Vec<String>,
     pub dispositivo: String,
@@ -21,7 +20,6 @@ pub struct Ajustes {
 pub fn ajustes(conn: &Connection) -> Resultado<Ajustes> {
     Ok(Ajustes {
         ligado: config::ler(conn, "sync_ligado")?.as_deref() == Some("1"),
-        senha: config::ler(conn, "sync_senha")?.unwrap_or_default(),
         enderecos: config::ler(conn, "sync_enderecos")?
             .unwrap_or_default()
             .split([',', ' ', ';', '\n'])
@@ -64,43 +62,11 @@ pub fn salvar_interfaces(conn: &Connection, nomes: &str) -> Resultado<()> {
     Ok(())
 }
 
-/// A senha da rede gravada está fora da política? (só informa; não força troca)
-pub fn senha_fora_da_politica(conn: &Connection) -> Resultado<bool> {
-    let senha = config::ler(conn, "sync_senha")?.unwrap_or_default();
-    if senha.is_empty() {
-        return Ok(false);
-    }
-    let loja = config::nome_loja(conn)?;
-    let caixa = config::nome_caixa(conn)?;
-    let ctx = crate::senhas::Contexto { usuario: "", loja: &loja, caixa: &caixa, gerente: false };
-    Ok(crate::senhas::avaliar(&senha, &ctx).is_some())
-}
-
-/// Grava as configurações da sincronização (só deste computador).
-pub fn salvar_ajustes(conn: &Connection, ligado: bool, senha: &str, enderecos: &str) -> Resultado<()> {
-    let senha = senha.trim();
-    // Senha da rede nova ou trocada segue a política (F-17: só o tamanho),
-    // com a rede ligada ou desligada (A2: uma senha curta gravada com a rede
-    // desligada valeria depois, ao ligar). Ligar a rede também confere a
-    // senha que vai valer, mesmo já gravada. Com a rede já ligada, manter a
-    // senha gravada (o campo vazio da tela) não exige nada: nada é forçado.
-    let gravada = config::ler(conn, "sync_senha")?.unwrap_or_default();
-    let estava_ligado = config::ler(conn, "sync_ligado")?.as_deref() == Some("1");
-    let troca = !senha.is_empty() && senha != gravada;
-    let liga = ligado && !estava_ligado;
-    // T012 (DT-P4-36): o caixa aprovado no protocolo 4 (raiz fixada) troca sem a
-    // senha da rede; ela só serve à convivência com os caixas antigos. Sem senha,
-    // ligar não exige nada; uma senha digitada segue a política como sempre.
-    let sem_senha_no_p4 = senha.is_empty() && super::p4::tem_raiz_fixada(conn);
-    if troca || ((liga || (ligado && senha.is_empty())) && !sem_senha_no_p4) {
-        if senha.chars().count() < 4 {
-            return Err(Erro::campo(
-                "senha",
-                "A senha da rede precisa ter pelo menos 4 caracteres. Use a mesma em todos os caixas.",
-            ));
-        }
-        crate::usuarios::exigir_politica(conn, senha, "", false, "senha")?;
-    }
+/// Grava as configurações da sincronização (só deste computador): ligada ou não, e os endereços digitados.
+///
+/// T006b (D15): a senha da rede saiu com o protocolo 3. A troca fala só pelo protocolo 4, autenticada pela chave de
+/// cada computador; a senha que ainda estiver gravada de antes é apagada aqui.
+pub fn salvar_ajustes(conn: &Connection, ligado: bool, enderecos: &str) -> Resultado<()> {
     for e in enderecos.split([',', ' ', ';', '\n']).filter(|e| !e.trim().is_empty()) {
         let e = e.trim();
         // E6-1 (T002 da 009): IP, IP:porta, nome ou nome:porta.
@@ -109,7 +75,7 @@ pub fn salvar_ajustes(conn: &Connection, ligado: bool, senha: &str, enderecos: &
         }
     }
     config::gravar(conn, "sync_ligado", if ligado { "1" } else { "0" })?;
-    config::gravar(conn, "sync_senha", senha)?;
+    conn.execute("DELETE FROM config WHERE chave = 'sync_senha'", [])?;
     config::gravar(conn, "sync_enderecos", enderecos.trim())?;
     Ok(())
 }

@@ -72,7 +72,8 @@ Button {
                 font.pixelSize: 12
                 font.weight: Font.Bold
                 color: botao.corTexto
-                opacity: 0.6
+                // No principal nem a letra cheia passa muito de 4,5:1: sem transparência (BUG-20261208-L5AT).
+                opacity: botao.tipo === "principal" ? 1 : 0.6
                 anchors.verticalCenter: parent.verticalCenter
             }
         }

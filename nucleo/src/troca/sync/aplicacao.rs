@@ -14,6 +14,30 @@ pub(super) fn config_da_loja(chave: &str) -> bool {
     }
 }
 
+/// 010 (T006a, P8; §4.1, §7, F5): numa loja da Beta, o que vem pela troca e é descartado na chegada (sem virar
+/// pendência): a `config.loja_id` (a loja é a da linha-raiz), a `config.backup_publica` (as cópias são cifradas para a
+/// chave da linha-raiz) e os bloqueios `caixa_retirado:<dispositivo>` (a retirada é a assinada). A
+/// `usuario.backup_acesso` sai coluna a coluna ([`coluna_descartada_na_beta`]).
+pub(super) fn config_descartada_na_beta(chave: &str) -> bool {
+    match serde_json::from_str::<Vec<Value>>(chave).ok().as_deref() {
+        Some([Value::String(c)]) => chave_descartada_na_beta(c),
+        _ => false,
+    }
+}
+
+/// A chave da `config` (a da tabela, sem o JSON) que, numa loja da Beta, é descartada na chegada: veja
+/// [`config_descartada_na_beta`].
+pub(super) fn chave_descartada_na_beta(c: &str) -> bool {
+    // 010 (T020, P4; M-1): as ações livres do gerente são um item assinado do registro; a configuração que chega de um
+    // caixa é descartada.
+    c == "loja_id" || c == "backup_publica" || c == "gerente_livres" || c.starts_with(PREFIXO_RETIRADO)
+}
+
+/// 010 (T006a, P8): a coluna que, numa loja da Beta, não é gravada quando chega (fica a daqui).
+pub(super) fn coluna_descartada_na_beta(tabela: &str, coluna: &str) -> bool {
+    tabela == "usuario" && coluna == "backup_acesso"
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Modo {
     /// Lote que acabou de chegar de outro caixa.
@@ -25,7 +49,8 @@ pub(super) enum Modo {
 pub(super) enum Falha {
     /// A regra do banco recusou uma alteração do lote (índice na lista): o
     /// lote inteiro é desfeito.
-    Lote { indice: usize, erro: String },
+    /// 010 (T024a): `erro` é o detalhe (vai ao registro); `tela` é a frase para a tela (`frase_do_lote`).
+    Lote { indice: usize, erro: String, tela: &'static str },
     /// Outro problema (disco, banco ocupado...): nada muda, tenta depois.
     Outra(Erro),
 }
@@ -47,6 +72,37 @@ impl From<rusqlite::Error> for Falha {
 pub(super) fn erro_dos_dados(e: &rusqlite::Error) -> bool {
     matches!(e, rusqlite::Error::SqliteFailure(f, _)
         if matches!(f.code, rusqlite::ErrorCode::ConstraintViolation | rusqlite::ErrorCode::TypeMismatch))
+}
+
+// 010 (T024a, V8 do 26a, com a emenda E-99 B-1): por que o banco deste caixa recusou uma alteração vinda de outro,
+// em palavras simples (o texto do SQLite vai só ao registro).
+/// A alteração repete um cadastro que já existe (UNIQUE, PRIMARY KEY). Sem o exemplo, para a linha do caixa caber
+/// nos 120 caracteres (emenda E-100; teste `t024a_a_linha_do_lote_cabe_em_120`). Parecer 101 (AJ-6): "deste caixa"
+/// fica só para o caixa de onde a alteração veio; o que recusou é "o seu computador".
+pub const TEXTO_LOTE_REPETIDO: &str = "Repete um cadastro que já existe no seu computador.";
+/// A alteração depende de um cadastro que não veio (FOREIGN KEY).
+pub const TEXTO_LOTE_FALTA_DEPENDENCIA: &str = "Depende de um cadastro que não chegou junto.";
+/// Outra regra do banco (CHECK, NOT NULL, tipo errado).
+pub const TEXTO_LOTE_RECUSADO: &str = "Os dados não passaram na conferência do seu computador.";
+/// O começo da linha do caixa de onde veio o lote suspenso (parecer 101, AJ-6; o "não pôde ser aplicada" fica:
+/// `testes_0915.rs`).
+pub const TEXTO_LOTE_COMECO: &str = "Uma alteração vinda deste caixa não pôde ser aplicada.";
+
+/// Os códigos estendidos do SQLite (`sqlite3.h`): `SQLITE_CONSTRAINT_UNIQUE`, `_PRIMARYKEY` e `_FOREIGNKEY`.
+const SQLITE_CONSTRAINT_UNIQUE: i32 = 2067;
+const SQLITE_CONSTRAINT_PRIMARYKEY: i32 = 1555;
+const SQLITE_CONSTRAINT_FOREIGNKEY: i32 = 787;
+
+/// A frase da tela de uma recusa do banco ao aplicar uma alteração.
+pub(super) fn frase_do_lote(e: &rusqlite::Error) -> &'static str {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) => match f.extended_code {
+            SQLITE_CONSTRAINT_UNIQUE | SQLITE_CONSTRAINT_PRIMARYKEY => TEXTO_LOTE_REPETIDO,
+            SQLITE_CONSTRAINT_FOREIGNKEY => TEXTO_LOTE_FALTA_DEPENDENCIA,
+            _ => TEXTO_LOTE_RECUSADO,
+        },
+        _ => TEXTO_LOTE_RECUSADO,
+    }
 }
 
 /// O que está pendente agora: registros, operações e motivos (para decidir
@@ -303,8 +359,30 @@ pub(super) fn aplicar_dentro(
     cursor: Option<&AvancoCursor>,
     modo: Modo,
 ) -> Result<Aplicacao, Falha> {
+    // 010 (T018; desenho A §8.2, B-20): o estado das contas para o gancho da `usuario` vem da memória (presa ao resumo
+    // do registro), obtido ANTES da transação do lote: nada que segura as vendas espera por uma conferência de
+    // assinaturas.
+    let contas = crate::troca::protocolo4::acao::estado_e_resumo(conn)?;
+    #[cfg(test)]
+    ganchos_de_teste::rodar(&ganchos_de_teste::ANTES_DO_LOTE, conn);
     let tx = conn.transaction()?;
     tx.execute("UPDATE sync_estado SET aplicando = 1 WHERE id = 1", [])?;
+    // 010 (T006a, P8): numa loja da Beta, o que chega e é descartado.
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(&tx)?;
+    // 010 (T018, parecer 77, B-5): numa loja da Beta sem o estado das contas (a linha-raiz existe, mas não se lê), o
+    // gancho da `usuario` não teria como corrigir nada: o lote inteiro é recusado (a transação é desfeita), em vez de
+    // deixar entrar uma linha com `gerente = 1` forjada. Pela rede isso nem chega aqui (o `fio` recusa a conexão).
+    if beta && contas.is_none() {
+        crate::registro::anotar("T018: lote recusado: a linha-raiz desta loja não se lê");
+        // Parecer 111, M-3 (T023): o mesmo texto da abertura, sem "mexido por fora".
+        return Err(Erro::Interno(crate::troca::protocolo4::guardado::TEXTO_REGISTRO_DA_LOJA_ILEGIVEL.into()).into());
+    }
+    // 010 (T018; B-30): o resumo relido dentro da transação. Se mudou, o gancho usa o estado já obtido, e o passo único
+    // roda de novo depois do commit.
+    let registro_mudou = match &contas {
+        Some((_, usado)) => crate::troca::protocolo4::guardado::resumo_do_registro(&tx)? != *usado,
+        None => false,
+    };
     let mut novas = 0;
     let mut pendentes_agora = 0;
     let mut colunas_cache: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
@@ -347,9 +425,48 @@ pub(super) fn aplicar_dentro(
         // D-16: da tabela de configurações só chegam as da loja (as mesmas
         // que os gatilhos mandam); as deste computador nunca vêm da rede.
         // Descarte de propósito: não vira pendência.
+        // 010 (T008, P5): na reaplicação, a pendência do que é descartado sai da fila (resolvida): senão ficaria
+        // pendente para sempre (achado pelo teste `t008_reaplicar_o_que_a_beta_descarta`).
         if a.tabela == "config" && !config_da_loja(&a.chave) {
+            if modo == Modo::Reaplicar {
+                marcar_resolvida(&tx, &a.id)?;
+            }
             continue;
         }
+        if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
+            if modo == Modo::Reaplicar {
+                marcar_resolvida(&tx, &a.id)?;
+            }
+            continue;
+        }
+        // 010 (T018; desenho A §8.1 e §8.2): o gancho da `usuario`, antes de "já vista" e também na reaplicação, antes
+        // do log: `gerente` e `ativo` corrigidos pelo estado das contas (o log já os guarda corrigidos, para não
+        // repassar o forjado); na linha com conta a tabela recebe o marcador, e o `senha_hash` vai ao log como chegou
+        // (M-3). O `apagar` de uma linha com conta é descartado (na reaplicação, a pendência sai resolvida).
+        let corrigida;
+        let mut marcador_na_tabela = false;
+        let a = match &contas {
+            Some((estado, _)) if a.tabela == "usuario" => match gancho_da_usuario(estado, a) {
+                GanchoDaUsuario::Igual => a,
+                GanchoDaUsuario::Descartar => {
+                    if modo == Modo::Reaplicar {
+                        marcar_resolvida(&tx, &a.id)?;
+                    }
+                    continue;
+                }
+                GanchoDaUsuario::Corrigida { alteracao, marcador } => {
+                    marcador_na_tabela = marcador;
+                    match alteracao {
+                        Some(c) => {
+                            corrigida = c;
+                            &corrigida
+                        }
+                        None => a,
+                    }
+                }
+            },
+            _ => a,
+        };
         // Já vista (reenvio, a própria alteração voltando, backup restaurado
         // em outro caixa): nada a fazer, nem aviso. Pelo id, não pela data
         // (o log guarda o id de toda versão, mesmo compactada). Uma alteração
@@ -457,7 +574,7 @@ pub(super) fn aplicar_dentro(
         }
         let falha = |e: rusqlite::Error| -> Falha {
             if erro_dos_dados(&e) {
-                Falha::Lote { indice, erro: e.to_string() }
+                Falha::Lote { indice, erro: e.to_string(), tela: frase_do_lote(&e) }
             } else {
                 Falha::Outra(e.into())
             }
@@ -476,13 +593,18 @@ pub(super) fn aplicar_dentro(
             .map_err(falha)?;
             continue;
         }
-        let Some(dados) = dados else { continue };
+        let Some(mut dados) = dados else { continue };
+        // 010 (T018; §8.2): só a tabela recebe o marcador (o log ficou com o que chegou).
+        if marcador_na_tabela {
+            dados.insert("senha_hash".to_string(), Value::String(crate::usuarios::MARCADOR_DE_GERENTE.to_string()));
+        }
         // Só as colunas que existem aqui (um caixa com versão mais nova pode ter
         // mais) e que viajam: a derivada e a local que vierem (de um log de
         // antes da 5.2) são ignoradas; a derivada é refeita aqui.
         let cols: Vec<&String> = todas
             .iter()
             .filter(|c| dados.contains_key(c.as_str()) && crate::dados::esquema::coluna_viaja(&a.tabela, c))
+            .filter(|c| !(beta && coluna_descartada_na_beta(&a.tabela, c)))
             .collect();
         let nomes = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
         let marcas = (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
@@ -530,6 +652,7 @@ pub(super) fn aplicar_dentro(
                 return Err(Falha::Lote {
                     indice,
                     erro: format!("{tabela} aponta para {pai} {falta}, gravado neste lote, e não o encontra"),
+                    tela: TEXTO_LOTE_FALTA_DEPENDENCIA,
                 });
             }
         }
@@ -538,7 +661,135 @@ pub(super) fn aplicar_dentro(
     limpar_conflitos(&tx)?;
     tx.execute("UPDATE sync_estado SET aplicando = 0 WHERE id = 1", [])?;
     tx.commit()?;
+    // 010 (T018; desenho A §8.2, B-30): o registro mudou entre a leitura do estado e a transação do lote (uma passada
+    // do registro gravou no meio, e o passo único dela pode ter rodado antes de o lote regravar a `usuario` com o
+    // estado velho): o passo único roda de novo, agora.
+    if registro_mudou {
+        // Parecer 77, B-5: o lote já valeu (commit feito). Uma falha aqui não pode virar "a troca falhou" (quem chama
+        // repetiria um lote já aplicado): fica anotada. A nova tentativa vem com o passo único do fim da passada que
+        // mudou o registro, se ela ainda não terminou; se já terminou, só na próxima mudança do registro ou na próxima
+        // abertura (`Banco::preparar`). Até lá a linha fica com menos privilégio, nunca com mais (parecer 79, R-3).
+        if let Err(e) = passo_unico_depois_do_commit(conn) {
+            crate::registro::anotar(&format!(
+                "T018: o passo único depois do lote falhou (fica para o da passada): {e}"
+            ));
+        }
+    }
     Ok(Aplicacao { novas, pendentes: pendentes_agora, avancou, suspenso: false })
+}
+
+/// 010 (T018; desenho A §8.1 e §8.2): o que o gancho faz com uma alteração da `usuario` que chegou.
+enum GanchoDaUsuario {
+    /// Nada a corrigir.
+    Igual,
+    /// O `apagar` de uma linha ligada a uma conta: descartado (doc 23 §4.3).
+    Descartar,
+    /// A alteração com `gerente` e `ativo` corrigidos pelo estado (`None`: já estavam certos), e se a tabela recebe o
+    /// marcador no `senha_hash` (a linha tem conta). O `senha_hash` vai ao log como chegou (M-3).
+    Corrigida { alteracao: Option<Alteracao>, marcador: bool },
+}
+
+/// 010 (T018; §8.2): o gancho da `usuario`. Só consulta o mapa `usuario_id → contas` do estado já calculado (nenhuma
+/// conferência de assinatura aqui dentro, B-20). Nunca descarta nem pendura uma gravação: corrige e aceita o resto.
+fn gancho_da_usuario(estado: &crate::troca::protocolo4::contas::EstadoDasContas, a: &Alteracao) -> GanchoDaUsuario {
+    let id = serde_json::from_str::<Vec<Value>>(&a.chave)
+        .ok()
+        .and_then(|v| v.first().and_then(|x| x.as_str().map(str::to_string)));
+    let Some(id) = id else { return GanchoDaUsuario::Igual };
+    let derivadas = estado.derivadas_da_linha(&id);
+    if a.operacao == "apagar" {
+        return if derivadas.is_some() { GanchoDaUsuario::Descartar } else { GanchoDaUsuario::Igual };
+    }
+    if a.operacao != "gravar" || a.compactada {
+        return GanchoDaUsuario::Igual;
+    }
+    let Some(Ok(Value::Object(mut m))) = a.dados.as_deref().map(serde_json::from_str::<Value>) else {
+        return GanchoDaUsuario::Igual;
+    };
+    // Parecer 109, A-1 (T023): só bool, 0 ou 1 valem como o valor de `gerente` e `ativo` (`como_01`). Qualquer outro
+    // (2, "1", 1.0, "sim", 1.5, [1]) é reescrito como o inteiro certo: a afinidade INTEGER guardaria 1 ou 2 (um operador
+    // com cara de gerente), e um texto ou uma fração impediriam o banco de abrir.
+    let canonico = crate::troca::protocolo4::guardado::como_01;
+    let mut mudou = false;
+    let mut por = |m: &mut serde_json::Map<String, Value>, campo: &str, valor: bool| {
+        let atual = m.get(campo);
+        if atual.and_then(canonico) != Some(valor) {
+            let novo = if matches!(atual, Some(Value::Bool(_))) { json!(valor) } else { json!(valor as i64) };
+            m.insert(campo.to_string(), novo);
+            mudou = true;
+        }
+    };
+    match derivadas {
+        Some(d) => {
+            por(&mut m, "gerente", d.gerente);
+            por(&mut m, "ativo", d.ativo);
+        }
+        None => {
+            // Sem conta, nunca gerente (M-16 a M-24).
+            if m.contains_key("gerente") {
+                por(&mut m, "gerente", false);
+            }
+            // Sem conta, o `ativo` legível fica como veio; o ilegível vira 0 (inativo), com anotação.
+            if m.get("ativo").is_some_and(|v| canonico(v).is_none()) {
+                crate::registro::anotar("T023: um usuário chegou com o 'ativo' ilegível; fica inativo");
+                por(&mut m, "ativo", false);
+            }
+        }
+    }
+    let alteracao = mudou.then(|| Alteracao { dados: Some(Value::Object(m).to_string()), ..a.clone() });
+    if alteracao.is_none() && derivadas.is_none() {
+        return GanchoDaUsuario::Igual;
+    }
+    GanchoDaUsuario::Corrigida { alteracao, marcador: derivadas.is_some() }
+}
+
+/// 010 (T018; desenho A §8.2, B-30 e B-37): o passo único depois do commit do lote, com o estado do resumo novo
+/// (obtido fora de transação) e uma transação curta só para as colunas derivadas. A transação curta relê o resumo: se
+/// outra passada gravou no meio, desfaz, obtém o estado de novo e repete (até 3 vezes; depois, fica para o passo único
+/// do fim da passada que mudou o registro, que sempre roda).
+fn passo_unico_depois_do_commit(conn: &mut Connection) -> Resultado<()> {
+    use crate::troca::protocolo4::{acao, guardado};
+    for _ in 0..3 {
+        let Some((estado, resumo)) = acao::estado_e_resumo(conn)? else { return Ok(()) };
+        #[cfg(test)]
+        ganchos_de_teste::rodar(&ganchos_de_teste::ANTES_DA_CURTA, conn);
+        let tx = conn.transaction()?;
+        if guardado::resumo_do_registro(&tx)? != resumo {
+            continue;
+        }
+        guardado::refazer_usuarios(&tx, &estado)?;
+        tx.commit()?;
+        return Ok(());
+    }
+    crate::registro::anotar(
+        "T018: o registro mudou três vezes durante o passo único depois do lote; fica para o da passada",
+    );
+    Ok(())
+}
+
+/// 010 (T018): pontos só de teste para fazer uma passada do registro gravar no meio (testes 1c e 1d do §8.5). Cada
+/// gancho roda uma vez e sai.
+#[cfg(test)]
+pub(crate) mod ganchos_de_teste {
+    use std::cell::RefCell;
+
+    pub(crate) type Gancho = Box<dyn FnMut(&mut rusqlite::Connection)>;
+
+    thread_local! {
+        /// Depois de o lote obter o estado e antes de a transação dele começar (B-30).
+        pub(crate) static ANTES_DO_LOTE: RefCell<Option<Gancho>> = RefCell::new(None);
+        /// Depois de o passo único (depois do commit) obter o estado e antes da transação curta dele (B-37).
+        pub(crate) static ANTES_DA_CURTA: RefCell<Option<Gancho>> = RefCell::new(None);
+    }
+
+    pub(crate) fn rodar(
+        qual: &'static std::thread::LocalKey<RefCell<Option<Gancho>>>,
+        conn: &mut rusqlite::Connection,
+    ) {
+        if let Some(mut g) = qual.with(|g| g.borrow_mut().take()) {
+            g(conn);
+        }
+    }
 }
 
 /// O dono refaz um derivado (passo 5.2, DP-15). Sem `_`: um derivado novo no
@@ -626,19 +877,25 @@ pub(super) fn marcar_resolvida(conn: &Connection, id: &str) -> Resultado<()> {
 /// Numa transação nova: o lote inteiro vai para as pendências (a que falhou
 /// com o erro; as outras como suspensas junto) e a numeração avança, para a
 /// troca seguir com os lotes seguintes. Nada do lote entra nas tabelas.
+/// 010 (T024a): `erro` é o detalhe (só vai ao registro); `tela` é a frase gravada na pendência e no caixa.
 pub(super) fn suspender_lote(
     conn: &mut Connection,
     lista: &[Alteracao],
     origem: &str,
     indice: usize,
     erro: &str,
+    tela: &str,
     cursor: Option<&AvancoCursor>,
 ) -> Resultado<Aplicacao> {
     crate::registro::anotar(&format!("troca de dados: lote de {} alterações suspenso: {erro}", lista.len()));
     let tx = conn.transaction()?;
+    let beta = crate::troca::protocolo4::guardado::tem_linha_raiz(&tx)?;
     let mut pendentes = 0;
     for (i, a) in lista.iter().enumerate() {
         if a.tabela == "config" && !config_da_loja(&a.chave) {
+            continue;
+        }
+        if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
             continue;
         }
         let ja: bool =
@@ -647,10 +904,10 @@ pub(super) fn suspender_lote(
             continue;
         }
         if i == indice {
-            guardar_pendencia(&tx, origem, a, "erro_aplicacao", erro)?;
+            guardar_pendencia(&tx, origem, a, "erro_aplicacao", tela)?;
             tx.execute(
                 "UPDATE sync_pendencia SET ultimo_erro = ?2 WHERE lado = 'recebida' AND alteracao_id = ?1",
-                params![a.id, erro],
+                params![a.id, tela],
             )?;
         } else {
             guardar_pendencia(
@@ -667,13 +924,8 @@ pub(super) fn suspender_lote(
     if !origem.is_empty() {
         tx.execute(
             "UPDATE sync_par SET erro = ?2 WHERE dispositivo = ?1",
-            params![
-                origem,
-                format!(
-                    "Uma alteração vinda deste caixa não pôde ser aplicada ({erro}). O lote ficou guardado nas pendências; \
-                     a troca continua com o resto."
-                )
-            ],
+            // 010 (T024a, E-99 M-3): curta, com a frase (o "não pôde ser aplicada" fica: `testes_0915.rs`).
+            params![origem, format!("{TEXTO_LOTE_COMECO} {tela}")],
         )?;
     }
     tx.commit()?;
@@ -746,7 +998,7 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
             )?;
             Ok((antes - depois).max(0) as usize)
         }
-        Err(Falha::Lote { indice, erro }) => {
+        Err(Falha::Lote { indice, erro, tela }) => {
             let agora = tempo::agora();
             let tx = conn.transaction()?;
             tx.execute(
@@ -755,9 +1007,14 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
                 [&agora],
             )?;
             if let Some(a) = alteracoes.get(indice) {
+                // 010 (T024a): o detalhe vai ao registro (uma linha enquanto ele não muda; E-99, M-4); a tela, a frase.
+                crate::registro::anotar_limitado(
+                    &format!("pendencia:{}", a.id),
+                    &format!("troca de dados: pendência {} ainda recusada: {erro}", a.id),
+                );
                 tx.execute(
                     "UPDATE sync_pendencia SET ultimo_erro = ?2 WHERE lado = 'recebida' AND alteracao_id = ?1",
-                    params![a.id, erro],
+                    params![a.id, tela],
                 )?;
             }
             tx.commit()?;
@@ -773,9 +1030,8 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
 ///   anotado para o gerente cancelar a que sobrou;
 /// - a mesma nota (chave da NF-e) entrou em mais de um caixa sem rede (G05,
 ///   passo 5.4): fica anotado para o gerente, do mesmo jeito;
-/// - a loja ficou sem gerente (cada caixa tirou um, sem ver o outro, C-06):
-///   o usuário mais antigo (quem configurou a loja) volta a ser gerente.
-///   Todos os caixas escolhem o mesmo, então o resultado é igual em todos.
+/// - (010, T018) a loja sem gerente já não promove ninguém (o C-06 saiu): o
+///   aviso `p4.loja_sem_gerente` mostra.
 pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
     let repetidos: Vec<(String, String)> = {
         let mut c = conn.prepare(
@@ -802,30 +1058,10 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
     // R-03: parcela recebida (ou conta paga) mais de uma vez e vale-troca usado
     // além do valor, por caixas sem rede.
     detectar_pago_a_mais(conn)?;
-    let (usuarios, gerentes): (i64, i64) =
-        conn.query_row("SELECT COUNT(*), COALESCE(SUM(gerente = 1), 0) FROM usuario WHERE ativo = 1", [], |l| {
-            Ok((l.get(0)?, l.get(1)?))
-        })?;
-    if usuarios > 0 && gerentes == 0 {
-        let id: String =
-            conn.query_row("SELECT id FROM usuario WHERE ativo = 1 ORDER BY criado_em, id LIMIT 1", [], |l| l.get(0))?;
-        // RC3-1: a volta do gerente só acontece se ainda não há nenhum (numa
-        // instrução só), e o item só se ela aconteceu: duas conferências ao
-        // mesmo tempo no mesmo banco não anotam duas vezes. RC4-4: e só se o
-        // escolhido continua ativo (a troca pode tê-lo desativado no meio).
-        let mudou = conn.execute(
-            "UPDATE usuario SET gerente = 1, atualizado_em = ?2
-              WHERE id = ?1 AND ativo = 1 AND NOT EXISTS (SELECT 1 FROM usuario WHERE ativo = 1 AND gerente = 1)",
-            params![id, tempo::agora()],
-        )?;
-        if mudou == 1 {
-            conn.execute(
-                "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)
-                 VALUES ('usuario', ?1, '', '', '', ?2, 'gerente')",
-                params![id, tempo::agora()],
-            )?;
-        }
-    }
+    // 010 (T018; desenho A §9): o C-06 saiu. Ele punha o usuário mais antigo como gerente quando a loja ficava sem
+    // gerente, o que criaria um gerente sem conta, num vaivém com o validador da `usuario`. No lugar, o aviso
+    // `p4.loja_sem_gerente` (servico/avisos.rs). Os itens `gerente` já gravados em `sync_conflito` ficam (histórico);
+    // nenhum novo é gravado.
     Ok(())
 }
 
@@ -961,12 +1197,21 @@ pub(super) fn resumo_comparado(caminho: &Path, outro: &str) {
 /// linha daqui fica, veja `dados::esquema::CHAVES_NATURAIS`), e só a chave
 /// natural é igual nos caixas em dia.
 pub fn resumo_das_tabelas(conn: &Connection) -> Resultado<Value> {
+    // BUG-20261130-RESB: numa loja da Beta, o que a chegada descarta de propósito (P8: a `config.loja_id`, a
+    // `config.backup_publica`, os `caixa_retirado:` e a `usuario.backup_acesso`) é de cada computador e fica fora do
+    // resumo; senão, dois computadores em dia "diferem" a cada comparação. Um erro ao ler a linha-raiz conta como Beta
+    // (o mesmo do `tem_raiz_fixada`): no pior caso, o resumo deixa de comparar o que a Beta descarta.
+    let beta = !matches!(crate::troca::protocolo4::guardado::tem_linha_raiz(conn), Ok(false));
     let mut tabelas = serde_json::Map::new();
     for tabela in TABELAS {
         let (todas, chave) = colunas(conn, tabela)?;
         let cols: Vec<String> = match crate::dados::esquema::chave_natural(tabela) {
             Some(natural) => natural.iter().map(|c| format!("\"{c}\"")).collect(),
-            None => que_viajam(tabela, &todas).into_iter().map(|c| format!("\"{c}\"")).collect(),
+            None => que_viajam(tabela, &todas)
+                .into_iter()
+                .filter(|c| !(beta && coluna_descartada_na_beta(tabela, c)))
+                .map(|c| format!("\"{c}\""))
+                .collect(),
         };
         let chave_sql = chave.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
         let mut c = conn.prepare(&format!(
@@ -977,8 +1222,11 @@ pub fn resumo_das_tabelas(conn: &Connection) -> Resultado<Value> {
         let mut linhas = c.query([])?;
         let (mut n, mut soma) = (0u64, 0u64);
         while let Some(l) = linhas.next()? {
-            if *tabela == "config" && !chave_da_loja(&l.get::<_, String>(2)?) {
-                continue;
+            if *tabela == "config" {
+                let c: String = l.get(2)?;
+                if !chave_da_loja(&c) || (beta && chave_descartada_na_beta(&c)) {
+                    continue;
+                }
             }
             let k: String = l.get(1)?;
             if NASCEM_EM_CADA_BANCO.iter().any(|(t, ch)| t == tabela && *ch == k) {
@@ -1025,8 +1273,11 @@ pub(super) fn resumo_agora(conn: &Connection, outro: &str) -> Resultado<Value> {
             [],
             |l| l.get(0),
         )?;
+        // 010 (T022, P4; B-4 do parecer 77): o resumo do registro de contas e de caixas. O passo único muda a `usuario`
+        // pelo registro, sem log; com registros diferentes, a `usuario` pode diferir sem nenhuma alteração perdida.
+        let registro = crate::troca::protocolo4::hex(&crate::troca::protocolo4::guardado::resumo_do_registro(conn)?);
         Ok(json!({ "versao": RESUMO_VERSAO, "classes": RECURSO_CLASSES, "seqMaxima": seq, "cursorDoOutro": cursor,
-                   "pendencias": pendentes, "tabelas": resumo_das_tabelas(conn)? }))
+                   "pendencias": pendentes, "registro": registro, "tabelas": resumo_das_tabelas(conn)? }))
     })();
     if !dentro {
         let _ = conn.execute_batch("COMMIT");
@@ -1038,8 +1289,15 @@ pub(super) fn resumo_agora(conn: &Connection, outro: &str) -> Resultado<Value> {
 /// caixas em dia um com o outro (cada um já recebeu tudo o que o outro tinha
 /// quando tirou o resumo) e nada guardado sem aplicar (uma pendência é uma
 /// diferença conhecida, já mostrada ao gerente).
+///
+/// 010 (T022, P4): e o mesmo registro de contas e de caixas nos dois. Com registros diferentes, a `usuario` difere sem
+/// defeito (o passo único a refaz pelo registro, sem log), e a viagem acerta o registro sozinha. Um caixa de versão
+/// anterior não manda o campo: não compara (o lado seguro, sem conflito falso). Dois caixas com registros diferentes
+/// para sempre deixam de ter os resumos conferidos.
 pub(super) fn resumos_comparaveis(meu: &Value, dele: &Value) -> bool {
-    meu["versao"] == dele["versao"]
+    meu["registro"].is_string()
+        && meu["registro"] == dele["registro"]
+        && meu["versao"] == dele["versao"]
         && meu["classes"] == dele["classes"]
         && meu["seqMaxima"].is_i64()
         && meu["cursorDoOutro"] == dele["seqMaxima"]

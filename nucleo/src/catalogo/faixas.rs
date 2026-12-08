@@ -1779,6 +1779,20 @@ pub(crate) mod para_testes {
         u
     }
 
+    /// 010 (T005 P7): uma loja da Beta (a chave da loja, a linha-raiz e a conta da gerente "Ana", com a `senha`), sem
+    /// a aprovação deste computador (como num banco sem a identidade do processo). Devolve o id da Ana e o código de
+    /// recuperação dela.
+    pub fn configurar_da_beta(b: &Banco, nome: &str, senha: &str) -> (String, String) {
+        config::gravar(&b.conn, "codigos_espera_teste", "0").unwrap();
+        config::gravar(&b.conn, "loja_nome", "Loja Teste").unwrap();
+        config::gravar(&b.conn, "caixa_nome", nome).unwrap();
+        let u = usuarios::criar(&b.conn, &b.dispositivo, "Ana", senha, true).unwrap().id;
+        usuarios::definir_gerente(&b.conn, &u, true).unwrap();
+        comecar_loja(&b.conn).unwrap();
+        let criada = crate::loja::criar_da_beta(&b.conn, &u, senha, None).unwrap();
+        (u, criada.codigo)
+    }
+
     /// Caixa novo que vai entrar na loja (sem usuários: recebe tudo).
     pub fn caixa_novo(nome: &str) -> Banco {
         let b = Banco::em_memoria().unwrap();
@@ -2175,6 +2189,8 @@ mod testes {
     /// não renumera nada e a primeira faixa cobre o maior código que existe.
     #[test]
     fn migracao_com_codigos_repetidos_e_acima_de_99999_sem_renumerar() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let caminho = temp("migracao");
         {
             let mut conn = rusqlite::Connection::open(&caminho).unwrap();
@@ -2494,7 +2510,8 @@ mod testes {
         assert_eq!(sit["bloqueio"]["podeConfirmar"], false);
         // Não troca dados: a troca de dados recusa antes de abrir a rede.
         let r = crate::sync::puxar(&caminho, "127.0.0.1:9", 0);
-        assert!(matches!(r, Err(Erro::Validacao { .. })), "{r:?}");
+        // T006b: pela recusa da cópia (e não por outra, como a falta de aprovação na loja).
+        assert!(matches!(&r, Err(e) if e.to_string() == texto_do_bloqueio(BLOQUEIO_COPIA)), "{r:?}");
         // Fechou e abriu de novo: continua bloqueado (fica gravado).
         drop(b);
         let b = Banco::abrir_em(&caminho, Some("pc-b")).unwrap();
@@ -3328,6 +3345,8 @@ mod testes_pessoas {
     /// maior deles.
     #[test]
     fn j_migracao_nao_renumera_pessoas_e_faixa_cobre_o_maior_codigo() {
+        // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
         let caminho = temp("migracao");
         {
             let mut conn = rusqlite::Connection::open(&caminho).unwrap();

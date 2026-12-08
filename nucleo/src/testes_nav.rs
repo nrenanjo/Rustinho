@@ -216,6 +216,25 @@ fn nav01_arquivos_conferir_separa_os_que_faltam() {
     assert_eq!(r["faltam"], json!([dois]), "{r}");
 }
 
+/// 010 (T006a): a gerente Ana aprova o "Caixa 2" (aprovação (a), com uma chave de mentira), como se ele tivesse entrado.
+fn aprovar_caixa_2(s: &mut crate::Servico) {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::guardado;
+    use crate::troca::protocolo4::registro_plano::{Aprovacao, AprovacaoLoja, Computador};
+    let conn = &s.banco_para_teste().conn;
+    let ana: String = conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
+    let ac = acao::abrir(conn, "12345678", Quem::SoDoUsuario(&ana)).unwrap();
+    let a = Aprovacao::Loja(AprovacaoLoja::assinar(
+        &ac.par_loja().unwrap(),
+        &ac.par_conta().unwrap(),
+        ac.conta,
+        &ac.raiz.loja_id,
+        &Computador { chave: [2; 32], chave_troca: [2; 32], dispositivo: "caixa-2", nome: "Caixa 2" },
+        &crate::tempo::agora(),
+    ));
+    assert!(guardado::guardar_aprovacao(conn, &a).unwrap());
+}
+
 /// Os comandos novos são só de leitura (o teste geral `so_leitura_nao_grava`
 /// também passa por eles) e não precisam de gerente.
 #[test]
@@ -242,6 +261,8 @@ fn nav06_rascunho_bloqueado_e_requisito_dos_caixas() {
             [],
         )
         .unwrap();
+    // 010 (T006a): na loja da Beta, o caixa 2 tem a aprovação dele no registro (a retirada é a assinada).
+    aprovar_caixa_2(&mut s);
     let os = json!({ "id": "", "clienteNome": "Carlos", "placa": "ABC1", "defeito": "Barulho",
                      "itens": [{ "tipo": "servico", "descricao": "Revisão", "preco": "50", "quantidade": "1" }] });
     let r = chamar(&mut s, "os_rascunho_salvar", os.clone());
@@ -257,7 +278,13 @@ fn nav06_rascunho_bloqueado_e_requisito_dos_caixas() {
             .unwrap()
     };
     assert_eq!(rascunhos(&mut s), 0);
-    ok(&mut s, "caixa_retirar", json!({ "dispositivo": "caixa-2", "motivo": "Computador vendido" }));
+    let r = chamar(&mut s, "caixa_retirar", json!({ "dispositivo": "caixa-2", "motivo": "Computador vendido" }));
+    assert_eq!(r["campo"], "senha", "na Beta, a retirada pede a senha do gerente: {r}");
+    ok(
+        &mut s,
+        "caixa_retirar",
+        json!({ "dispositivo": "caixa-2", "motivo": "Computador vendido", "senha": "12345678" }),
+    );
     assert_eq!(conferir(&mut s)["satisfeito"], true);
     assert_eq!(rascunhos(&mut s), 0, "conferir não salva o rascunho sozinho");
     assert_eq!(ok(&mut s, "os_rascunho_salvar", os)["situacao"], "rascunho", "com o clique, salva");

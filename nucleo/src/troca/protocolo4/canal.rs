@@ -50,6 +50,7 @@ use serde_json::Value;
 
 use super::aprovados::{self, Pedido};
 use super::cofre;
+use super::ingresso::{RegistroDaEntrada, RegistroDaEntradaJson};
 use super::{apagar, de_hex, hex, Chave, Identidade, Segredo};
 use crate::erro::{Erro, Resultado};
 
@@ -485,16 +486,6 @@ where
     }
 }
 
-/// O que o caixa novo recebe quando a loja aprova a entrada — só sai de
-/// [`CanalIngressoCliente::receber_aprovado`], **depois** de a prova do servidor
-/// conferir com o segredo do convite (N-05).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EntradaAprovada {
-    pub raiz: Chave,
-    pub loja_id: String,
-    pub linhas: aprovados::Linhas,
-}
-
 /// Texto para a tela: quem respondeu não provou conhecer o convite.
 pub const TEXTO_PROVA_DO_SERVIDOR: &str =
     "O computador que respondeu não provou conhecer o convite. Confira com o gerente e tente de novo.";
@@ -534,33 +525,37 @@ impl CanalIngresso<ClientConnection> {
         self.enviar(&MensagemIngresso::Ingressar { pedido: pedido.clone(), prova: prova.clone() }, prazo, parar)
     }
 
-    /// O caixa novo recebe a resposta. A entrada aprovada só é devolvida depois de a
-    /// prova do servidor conferir com o segredo do convite, as chaves desta sessão, a
-    /// raiz e a loja (N-05); `Recusado` vira erro com o motivo; um `Ingressar` vindo
-    /// do servidor é recusado.
-    pub fn receber_aprovado(
+    /// O caixa novo recebe a resposta. O registro da entrada só é devolvido depois de a prova do servidor conferir com
+    /// o segredo do convite e as chaves desta sessão (N-05); a prova cobre o resumo da linha-raiz e o `loja_id` dela
+    /// (010, T006a; E7: no convite digitado, sem a `chave_loja`, é a prova que a autentica). `Recusado` vira erro com o
+    /// motivo; um `Ingressar` vindo do servidor é recusado. (T006b, P4: a resposta da loja de antes saiu.)
+    pub fn receber_entrada(
         &mut self,
         segredo_convite: &str,
         minha_chave: &Chave,
         limite: usize,
         prazo: Duration,
         parar: Option<&AtomicBool>,
-    ) -> Resultado<EntradaAprovada> {
+    ) -> Resultado<Box<RegistroDaEntrada>> {
         match self.receber(limite, prazo, parar)? {
-            MensagemIngresso::Aprovado { prova_servidor, raiz, loja_id, linhas } => {
+            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => {
                 let chave_servidor = self.chave_do_par();
                 if !verificar_prova_servidor(
                     segredo_convite,
                     self.exportador_convite(),
                     minha_chave,
                     &chave_servidor,
-                    &raiz,
-                    &loja_id,
+                    &registro.linha_raiz.resumo(),
+                    &registro.linha_raiz.loja_id,
                     &prova_servidor,
                 ) {
                     return Err(Erro::validacao(TEXTO_PROVA_DO_SERVIDOR));
                 }
-                Ok(EntradaAprovada { raiz, loja_id, linhas })
+                // B-5 da revisão 18: a linha-raiz só é conferida depois da prova.
+                if !registro.linha_raiz.valida() {
+                    return Err(Erro::validacao(super::ingresso::TEXTO_LINHA_RAIZ_ILEGIVEL));
+                }
+                Ok(registro)
             }
             MensagemIngresso::Recusado { motivo } => Err(Erro::validacao(motivo)),
             MensagemIngresso::Ingressar { .. } => Err(Erro::validacao(TEXTO_MENSAGEM_INVALIDA)),
@@ -573,9 +568,9 @@ impl CanalIngresso<ClientConnection> {
 pub enum MensagemIngresso {
     /// Caixa novo → loja: o pedido (chaves e `dispositivo`, assinado) e a prova do convite.
     Ingressar { pedido: Pedido, prova: ProvaIngressoCliente },
-    /// Loja → caixa novo: aprovado. A prova de que a loja conhece o convite desta
-    /// sessão, a raiz e a loja (conferidas pela prova) e o registro de caixas.
-    Aprovado { prova_servidor: String, raiz: Chave, loja_id: String, linhas: aprovados::Linhas },
+    /// 010 (T006a): loja da Beta → caixa novo: aprovado. A prova cobre o resumo da linha-raiz e o `loja_id`; o registro
+    /// leva a linha-raiz e o que vale das contas, das aprovações e das retiradas.
+    AprovadoBeta { prova_servidor: String, registro: Box<RegistroDaEntrada> },
     /// Loja → caixa novo: recusado (texto para a tela).
     Recusado { motivo: String },
 }
@@ -589,11 +584,9 @@ struct CorpoIngressar {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CorpoAprovado {
+struct CorpoAprovadoBeta {
     prova_servidor: String,
-    raiz: String,
-    loja_id: String,
-    linhas: aprovados::Linhas,
+    registro: RegistroDaEntradaJson,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -609,13 +602,11 @@ impl MensagemIngresso {
             MensagemIngresso::Ingressar { pedido, prova } => {
                 ("ingressar", serde_json::to_value(CorpoIngressar { pedido: pedido.clone(), prova: prova.clone() })?)
             }
-            MensagemIngresso::Aprovado { prova_servidor, raiz, loja_id, linhas } => (
-                "aprovado",
-                serde_json::to_value(CorpoAprovado {
+            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => (
+                "aprovadoBeta",
+                serde_json::to_value(CorpoAprovadoBeta {
                     prova_servidor: prova_servidor.clone(),
-                    raiz: hex(raiz),
-                    loja_id: loja_id.clone(),
-                    linhas: linhas.clone(),
+                    registro: registro.para_json()?,
                 })?,
             ),
             MensagemIngresso::Recusado { motivo } => {
@@ -646,14 +637,11 @@ impl MensagemIngresso {
                 let c: CorpoIngressar = serde_json::from_value(corpo).map_err(|_| recusa())?;
                 Ok(MensagemIngresso::Ingressar { pedido: c.pedido, prova: c.prova })
             }
-            "aprovado" => {
-                let c: CorpoAprovado = serde_json::from_value(corpo).map_err(|_| recusa())?;
-                let raiz = de_hex::<32>(&c.raiz).ok_or_else(recusa)?;
-                Ok(MensagemIngresso::Aprovado {
+            "aprovadoBeta" => {
+                let c: CorpoAprovadoBeta = serde_json::from_value(corpo).map_err(|_| recusa())?;
+                Ok(MensagemIngresso::AprovadoBeta {
                     prova_servidor: c.prova_servidor,
-                    raiz,
-                    loja_id: c.loja_id,
-                    linhas: c.linhas,
+                    registro: Box::new(RegistroDaEntrada::de_json(c.registro)?),
                 })
             }
             "recusado" => {
@@ -674,6 +662,9 @@ pub const TEXTO_MENSAGEM_INVALIDA: &str = "O outro computador mandou uma mensage
 /// Texto para a tela quando a conexão segura não termina (prazo, queda) (U1).
 pub const TEXTO_CONEXAO_NAO_TERMINOU: &str =
     "A conexão segura com o outro caixa não terminou. Confira a rede e tente de novo.";
+/// Texto quando a troca de dados para porque o Rustinho está fechando (revisão 31, M3: uma constante só, usada também
+/// para separar a falha de rede da recusa).
+pub const TEXTO_TROCA_PAROU: &str = "A troca de dados parou (o Rustinho está fechando).";
 
 /// F-12: o motivo técnico (em inglês, do `rustls`) vai só para o registro técnico;
 /// a tela recebe um texto simples.
@@ -690,7 +681,7 @@ fn erro_rede(e: std::io::Error) -> Erro {
 
 fn checar_parada_e_prazo(fim: Instant, parar: Option<&AtomicBool>) -> Resultado<()> {
     if parar.is_some_and(|p| p.load(Ordering::SeqCst)) {
-        return Err(Erro::validacao("A troca de dados parou (o Rustinho está fechando)."));
+        return Err(Erro::validacao(TEXTO_TROCA_PAROU));
     }
     if Instant::now() >= fim {
         return Err(erro_rede(std::io::ErrorKind::TimedOut.into()));
@@ -1051,10 +1042,10 @@ pub fn verificar_prova_servidor(
     ok
 }
 
-/// Localiza o convite correspondente à prova apresentada no canal TLS 1.3 (primeiro
-/// consumo via `segredo_normalizado` ou retomada idempotente via `segredo_hash` +
-/// chave já aprovada).
-pub fn casar_convite_da_prova<'a>(
+/// Localiza o convite correspondente à prova apresentada no canal TLS 1.3 (primeiro consumo via `segredo_normalizado`
+/// ou retomada idempotente via `segredo_hash` + chave já aprovada). 010 (T006a): só os convites com a autorização, e só
+/// o código da Beta (G11). (T006b, P4: o convite de antes, sem a autorização, saiu.)
+pub fn casar_convite_da_prova_beta<'a>(
     candidatos: &'a [cofre::ConviteCandidato],
     exporter: &[u8; 32],
     chave_cliente: &Chave,
@@ -1062,11 +1053,22 @@ pub fn casar_convite_da_prova<'a>(
     pedido: &Pedido,
     prova: &ProvaIngressoCliente,
 ) -> Option<&'a cofre::ConviteCandidato> {
+    let codigo = pedido.codigo_beta();
+    let com_autorizacao: Vec<&cofre::ConviteCandidato> =
+        candidatos.iter().filter(|c| c.autorizacao.is_some() && c.codigo_pedido == codigo).collect();
+    casar_entre(&com_autorizacao, exporter, chave_cliente, chave_servidor, pedido, prova)
+}
+
+fn casar_entre<'a>(
+    candidatos: &[&'a cofre::ConviteCandidato],
+    exporter: &[u8; 32],
+    chave_cliente: &Chave,
+    chave_servidor: &Chave,
+    pedido: &Pedido,
+    prova: &ProvaIngressoCliente,
+) -> Option<&'a cofre::ConviteCandidato> {
     let chave_hex = hex(chave_cliente);
-    for c in candidatos {
-        if c.codigo_pedido != pedido.codigo() {
-            continue;
-        }
+    for &c in candidatos {
         if c.usado_em.is_none() {
             if let Some(seg) = &c.segredo_normalizado {
                 if verificar_prova_primeiro_consumo(seg, exporter, chave_cliente, chave_servidor, pedido, prova) {
@@ -1095,6 +1097,8 @@ pub struct ConviteQr {
     pub loja_id: String,
     pub aprovador_chave: Option<Chave>,
     pub endereco: String,
+    /// 010 (T006a): no QR da Beta, a chave da loja (a linha-raiz que chega tem de ter esta chave).
+    pub chave_loja: Option<Chave>,
 }
 
 impl std::fmt::Debug for ConviteQr {
@@ -1104,12 +1108,17 @@ impl std::fmt::Debug for ConviteQr {
             .field("loja_id", &self.loja_id)
             .field("aprovador_chave", &self.aprovador_chave.as_ref().map(|c| hex(c)))
             .field("endereco", &self.endereco)
+            .field("chave_loja", &self.chave_loja.as_ref().map(|c| hex(c)))
             .finish()
     }
 }
 
-/// Interpreta tanto um payload completo de QR (`RUST4|segredo|loja|aprovador|endereco`)
-/// quanto um segredo digitado à mão (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X`).
+/// T023 (parecer 109, B-4): o QR de convite de uma versão de antes da Beta.
+pub const TEXTO_QR_ANTIGO: &str =
+    "Este convite é de uma versão anterior do Rustinho. Peça ao gerente um convite novo, gerado nesta versão.";
+
+/// Interpreta tanto o QR da Beta (`RUST4|segredo|loja|chave_loja|atendente|endereco`) quanto um segredo digitado à
+/// mão (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X`). O QR de antes da Beta (3 ou 4 partes) é recusado com `TEXTO_QR_ANTIGO`.
 pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
     let limpo = texto.trim();
     if limpo.is_empty() {
@@ -1120,31 +1129,36 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
     }
     if let Some(resto) = limpo.strip_prefix("RUST4|") {
         let partes: Vec<&str> = resto.split('|').collect();
-        if partes.len() < 3 || partes.len() > 4 {
+        if partes.len() < 3 || partes.len() > 5 {
             return Err(Erro::campo("convite", "QR de convite inválido."));
         }
-        let norm = cofre::normalizar_segredo(partes[0]);
-        if !segredo_convite_valido(&norm) {
-            return Err(Erro::campo("convite", "Convite dentro do QR tem formato inválido."));
+        // T023 (parecer 109, B-4): o QR de antes da Beta (3 ou 4 partes, sem a chave da loja) é recusado já aqui.
+        if partes.len() < 5 {
+            return Err(Erro::campo("convite", TEXTO_QR_ANTIGO));
         }
-        let loja_id = partes[1].trim();
-        if loja_id.is_empty() {
-            return Err(Erro::campo("convite", "QR de convite sem identidade da loja."));
+        // 010 (T006a): o QR da Beta, `RUST4|segredo|loja_id|chave_loja|chave_atendente|endereco`.
+        if partes.len() == 5 {
+            let norm = cofre::normalizar_segredo(partes[0]);
+            if !segredo_convite_valido(&norm) {
+                return Err(Erro::campo("convite", "Convite dentro do QR tem formato inválido."));
+            }
+            let loja_id = partes[1].trim();
+            let chave_loja = de_hex::<32>(partes[2].trim());
+            let atendente = de_hex::<32>(partes[3].trim());
+            let (Some(chave_loja), Some(atendente)) = (chave_loja, atendente) else {
+                return Err(Erro::campo("convite", "QR de convite inválido."));
+            };
+            if loja_id.is_empty() {
+                return Err(Erro::campo("convite", "QR de convite sem identidade da loja."));
+            }
+            return Ok(ConviteQr {
+                segredo: partes[0].trim().to_string(),
+                loja_id: loja_id.to_string(),
+                aprovador_chave: Some(atendente),
+                endereco: partes[4].trim().to_string(),
+                chave_loja: Some(chave_loja),
+            });
         }
-        let aprovador_chave = if partes[2].trim().is_empty() {
-            None
-        } else {
-            Some(
-                de_hex::<32>(partes[2].trim())
-                    .ok_or_else(|| Erro::campo("convite", "Chave do aprovador inválida no QR."))?,
-            )
-        };
-        return Ok(ConviteQr {
-            segredo: partes[0].trim().to_string(),
-            loja_id: loja_id.to_string(),
-            aprovador_chave,
-            endereco: partes.get(3).map(|s| s.trim().to_string()).unwrap_or_default(),
-        });
     }
     let norm = cofre::normalizar_segredo(limpo);
     if !segredo_convite_valido(&norm) {
@@ -1153,7 +1167,13 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
             "O convite precisa ter 26 caracteres válidos (ou leia o QR gerado pelo gerente no outro caixa).",
         ));
     }
-    Ok(ConviteQr { segredo: limpo.to_string(), loja_id: String::new(), aprovador_chave: None, endereco: String::new() })
+    Ok(ConviteQr {
+        segredo: limpo.to_string(),
+        loja_id: String::new(),
+        aprovador_chave: None,
+        endereco: String::new(),
+        chave_loja: None,
+    })
 }
 
 /// Gera uma data URI SVG (`data:image/svg+xml;base64,...`) com o QR code de `texto`
@@ -1210,6 +1230,39 @@ mod testes {
 
     fn conjunto(chaves: &[Chave]) -> HashSet<Chave> {
         chaves.iter().copied().collect()
+    }
+
+    /// T006b (P4): uma loja da Beta em memória (a gerente Ana, senha "1234") com um computador `atendente` aprovado
+    /// (a (a) da identidade dele): (o banco, a Ana, a linha-raiz, o atendente).
+    fn loja_beta() -> (crate::banco::Banco, String, super::super::loja::LinhaRaiz, Arc<Identidade>) {
+        use super::super::acao::{self, Quem};
+        use super::super::guardado;
+        use super::super::registro_plano::{Aprovacao, AprovacaoLoja, Computador};
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+        let atendente = Arc::new(Identidade::gerar().unwrap());
+        let ac = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let a = Aprovacao::Loja(AprovacaoLoja::assinar(
+            &ac.par_loja().unwrap(),
+            &ac.par_conta().unwrap(),
+            ac.conta,
+            &lr.loja_id,
+            &Computador {
+                chave: atendente.publica(),
+                chave_troca: atendente.publica_troca(),
+                dispositivo: "disp-atendente",
+                nome: "Caixa 1",
+            },
+            &crate::tempo::agora(),
+        ));
+        assert!(guardado::guardar_aprovacao(&b.conn, &a).unwrap());
+        (b, ana, lr, atendente)
+    }
+
+    /// As chaves autorizadas agora na loja da Beta do banco `b`.
+    fn autorizadas_da_beta(b: &crate::banco::Banco, lr: &super::super::loja::LinhaRaiz) -> HashSet<Chave> {
+        super::super::guardado::registro(&b.conn, lr).unwrap().1.autorizadas().into_iter().collect()
     }
 
     const PRAZO: Duration = Duration::from_secs(5);
@@ -1336,45 +1389,43 @@ mod testes {
         assert!(h_srv.join().unwrap().is_err(), "chave pública sem a privada correspondente deve falhar no TLS 1.3");
     }
 
-    // 5. Fluxo completo de convite com *channel binding* mútuo (A6) sobre canais TLS 1.3 reais:
-    // - primeiro ingresso com convite válido aprova (com a prova QUE PASSOU PELO FIO, F-08)
-    //   e devolve a prova mútua do servidor;
-    // - MITM (exporter diferente), intruso, convite expirado e servidor falso são recusados;
-    // - queda após aprovação e retomada idempotente em 2º canal TLS 1.3 (agora autorizado)
-    //   funcionam sem duplicar, com o convite digitado (sem a chave do aprovador).
+    // 5. Fluxo completo do convite da Beta pelo canal (T006b, P4), com *channel binding* mútuo (A6), ponta a ponta, num TLS 1.3 de verdade:
+    // - o QR leva a chave da loja e a de quem atende; o caixa novo prova o convite amarrado à sessão (exportador) e
+    //   recebe o registro da entrada só depois de a prova do servidor conferir (N-05), com a linha-raiz e a loja;
+    // - o intermediário (outro exportador), o intruso (outra chave), o convite vencido e o convite já usado por outro
+    //   não casam;
+    // - a queda depois da aprovação e a retomada num 2º canal (agora autorizado, com o convite digitado) não duplicam.
+    // (Era o teste do convite de antes, com a raiz-caixa; as mesmas regras, sobre a Beta.)
     #[test]
     fn convite_channel_binding_mutuo_mitm_e_retomada_idempotente() {
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Arc::new(Identidade::gerar().unwrap());
+        let (b, ana, lr, atendente) = loja_beta();
         let novo = Identidade::gerar().unwrap();
         let intruso = Identidade::gerar().unwrap();
-        let raiz_pub = raiz.publica();
-        let novo_pub = novo.publica();
-        cofre::garantir_raiz_se_aplicavel(&b.conn, &raiz, false, LOJA, "Caixa 1", &gerente, true).unwrap();
-
+        let (atendente_pub, novo_pub) = (atendente.publica(), novo.publica());
         let pedido_novo = Pedido::com_dispositivo(&novo, "disp-caixa-2");
-        let conv = cofre::gerar_convite(
+        let ac = super::super::acao::abrir(&b.conn, "1234", super::super::acao::Quem::SoDoUsuario(&ana)).unwrap();
+        let conv = super::super::ingresso::gerar_convite(
             &b.conn,
-            &raiz,
-            &raiz_pub,
-            LOJA,
-            &pedido_novo.codigo(),
+            &ac,
+            &atendente_pub,
+            &pedido_novo.codigo_beta(),
             "Caixa 2",
-            &gerente,
+            &ana,
             "127.0.0.1:47810",
         )
         .unwrap();
         let qr = interpretar_convite_entrada(&conv.payload_qr).unwrap();
-        assert_eq!(qr.aprovador_chave, Some(raiz_pub));
-        assert_eq!(qr.loja_id, LOJA);
-        let autorizadas_antes = aprovados::avaliar(&b.conn, &raiz_pub, LOJA).unwrap().autorizadas().clone();
+        assert_eq!(qr.aprovador_chave, Some(atendente_pub));
+        assert_eq!(qr.chave_loja, Some(lr.chave_loja));
+        assert_eq!(qr.loja_id, lr.loja_id);
+        let autorizadas_antes = autorizadas_da_beta(&b, &lr);
 
-        // --- 1º canal TLS 1.3 real: ingresso completo, com a chave do aprovador vinda do QR ---
+        // --- 1º canal TLS 1.3 real: o ingresso completo, com a chave de quem atende vinda do QR ---
         let (cli_tcp, srv_tcp) = par_tcp();
-        let raiz_srv = raiz.clone();
+        let atendente_srv = atendente.clone();
         let h_srv = thread::spawn(move || {
             let Aceito::Ingresso(mut srv) =
-                aceitar_com_ingresso(srv_tcp, &raiz_srv, &autorizadas_antes, PRAZO, None).unwrap()
+                aceitar_com_ingresso(srv_tcp, &atendente_srv, &autorizadas_antes, PRAZO, None).unwrap()
             else {
                 panic!("chave desconhecida tem de cair no canal de ingresso");
             };
@@ -1383,78 +1434,89 @@ mod testes {
             let cli_k = srv.chave_do_par();
             (srv, pedido, prova, exp, cli_k)
         });
-
         let mut cli = conectar_para_ingresso(cli_tcp, &novo, qr.aprovador_chave, PRAZO, None).unwrap();
         let prova1 =
-            gerar_prova_cliente(&qr.segredo, cli.exportador_convite(), &novo_pub, &raiz_pub, &pedido_novo).unwrap();
+            gerar_prova_cliente(&qr.segredo, cli.exportador_convite(), &novo_pub, &atendente_pub, &pedido_novo)
+                .unwrap();
         cli.pedir_entrada(&pedido_novo, &prova1, PRAZO, None).unwrap();
-
         let (mut srv, ped_rx, prova_rx, exp_srv, cli_k) = h_srv.join().unwrap();
         assert_eq!(cli_k, novo_pub);
         assert_eq!(exp_srv, *cli.exportador_convite());
         assert_eq!((&ped_rx, &prova_rx), (&pedido_novo, &prova1), "o que passou pelo fio é o que foi mandado");
 
         let agora = crate::tempo::agora();
-        let candidatos = cofre::convites_validos_agora(&b.conn, LOJA, &agora).unwrap();
-
-        // MITM (exporter de outro túnel TLS) é recusado.
+        let candidatos = cofre::convites_validos_agora(&b.conn, &lr.loja_id, &agora).unwrap();
+        // O intermediário (exportador de outro túnel TLS) não casa.
         let mut exporter_mitm = exp_srv;
         exporter_mitm[0] ^= 0x80;
-        assert!(casar_convite_da_prova(&candidatos, &exporter_mitm, &novo_pub, &raiz_pub, &ped_rx, &prova_rx).is_none());
-        // Intruso com chave TLS diferente é recusado.
-        assert!(
-            casar_convite_da_prova(&candidatos, &exp_srv, &intruso.publica(), &raiz_pub, &ped_rx, &prova_rx).is_none()
-        );
-        // Convite expirado no futuro não entra nos candidatos válidos (e a consulta não apaga nada, F-08).
+        assert!(casar_convite_da_prova_beta(
+            &candidatos,
+            &exporter_mitm,
+            &novo_pub,
+            &atendente_pub,
+            &ped_rx,
+            &prova_rx
+        )
+        .is_none());
+        // O intruso, com outra chave TLS, não casa.
+        assert!(casar_convite_da_prova_beta(
+            &candidatos,
+            &exp_srv,
+            &intruso.publica(),
+            &atendente_pub,
+            &ped_rx,
+            &prova_rx
+        )
+        .is_none());
+        // O convite vencido não entra nos candidatos (e a consulta não apaga nada, F-08).
         let futuro = crate::tempo::somar_segundos(&agora, cofre::VALIDADE_CONVITE_SEG + 10).unwrap();
-        assert!(cofre::convites_validos_agora(&b.conn, LOJA, &futuro).unwrap().is_empty(), "vencido não casa");
+        assert!(cofre::convites_validos_agora(&b.conn, &lr.loja_id, &futuro).unwrap().is_empty(), "vencido não casa");
         // F-08: a prova que passou pelo fio casa com o convite certo.
-        let candidatos = cofre::convites_validos_agora(&b.conn, LOJA, &agora).unwrap();
-        let casado = casar_convite_da_prova(&candidatos, &exp_srv, &novo_pub, &raiz_pub, &ped_rx, &prova_rx)
+        let candidatos = cofre::convites_validos_agora(&b.conn, &lr.loja_id, &agora).unwrap();
+        let casado = casar_convite_da_prova_beta(&candidatos, &exp_srv, &novo_pub, &atendente_pub, &ped_rx, &prova_rx)
             .expect("a prova legítima que veio pelo canal deve casar");
         assert_eq!(casado.id, conv.id);
-        let apr1 =
-            cofre::consumir_convite_e_aprovar(&b.conn, &raiz, &raiz_pub, LOJA, &casado.id, &ped_rx, &agora).unwrap();
+        let registro1 = super::super::ingresso::atender(&b.conn, &lr, &atendente, &casado.id, &ped_rx, &agora).unwrap();
         let p_srv =
-            gerar_prova_servidor(&casado.segredo_hash, &exp_srv, &novo_pub, &raiz_pub, &raiz_pub, LOJA).unwrap();
-        let linhas = aprovados::linhas(&b.conn, LOJA).unwrap();
+            gerar_prova_servidor(&casado.segredo_hash, &exp_srv, &novo_pub, &atendente_pub, &lr.resumo(), &lr.loja_id)
+                .unwrap();
         let p_srv_copia = p_srv.clone();
         srv.responder(
-            &MensagemIngresso::Aprovado { prova_servidor: p_srv, raiz: raiz_pub, loja_id: LOJA.into(), linhas },
+            &MensagemIngresso::AprovadoBeta { prova_servidor: p_srv, registro: Box::new(registro1.clone()) },
             PRAZO,
             None,
         )
         .unwrap();
         srv.encerrar();
 
-        // N-05: a entrada só chega ao caixa novo depois de a prova do servidor conferir.
-        let entrada = cli.receber_aprovado(&qr.segredo, &novo_pub, 64 * 1024, PRAZO, None).unwrap();
-        assert_eq!((entrada.raiz, entrada.loja_id.as_str()), (raiz_pub, LOJA));
-        assert!(entrada.linhas.aprovacoes.iter().any(|a| a.chave == novo_pub), "o registro com a aprovação veio junto");
-        let confere = |raiz_alegada: &Chave, loja: &str| {
+        // N-05: o registro só chega ao caixa novo depois de a prova do servidor conferir.
+        let entrada = cli.receber_entrada(&qr.segredo, &novo_pub, 1 << 22, PRAZO, None).unwrap();
+        assert_eq!(entrada.linha_raiz, lr, "a linha-raiz da loja veio junto");
+        assert!(autorizadas_da_beta(&b, &lr).contains(&novo_pub), "o caixa novo ficou autorizado");
+        let confere = |resumo: &Chave, loja: &str| {
             verificar_prova_servidor(
                 &qr.segredo,
                 cli.exportador_convite(),
                 &novo_pub,
-                &raiz_pub,
-                raiz_alegada,
+                &atendente_pub,
+                resumo,
                 loja,
                 &p_srv_copia,
             )
         };
-        assert!(confere(&raiz_pub, LOJA));
-        assert!(!confere(&intruso.publica(), LOJA), "raiz trocada no caminho não confere");
-        assert!(!confere(&raiz_pub, "outra-loja"), "loja trocada no caminho não confere");
+        assert!(confere(&lr.resumo(), &lr.loja_id));
+        assert!(!confere(&[9; 32], &lr.loja_id), "a linha-raiz trocada no caminho não confere");
+        assert!(!confere(&lr.resumo(), "outra-loja"), "a loja trocada no caminho não confere");
         cli.encerrar();
 
-        // --- 2º canal: queda após aprovação e retomada idempotente (convite digitado, sem QR) ---
-        let autorizadas_depois = aprovados::avaliar(&b.conn, &raiz_pub, LOJA).unwrap().autorizadas().clone();
-        assert!(autorizadas_depois.contains(&novo_pub));
+        // --- 2º canal: a queda depois da aprovação e a retomada idempotente (o convite digitado, sem o QR) ---
+        let autorizadas_depois = autorizadas_da_beta(&b, &lr);
+        let aprovacoes_antes = super::super::guardado::registro(&b.conn, &lr).unwrap().1.aprovacoes.len();
         let (cli_tcp2, srv_tcp2) = par_tcp();
-        let raiz_srv2 = raiz.clone();
+        let atendente_srv2 = atendente.clone();
         let h_srv2 = thread::spawn(move || {
             let Aceito::Autenticado(mut srv2) =
-                aceitar_com_ingresso(srv_tcp2, &raiz_srv2, &autorizadas_depois, PRAZO, None).unwrap()
+                aceitar_com_ingresso(srv_tcp2, &atendente_srv2, &autorizadas_depois, PRAZO, None).unwrap()
             else {
                 panic!("o caixa já aprovado entra como autenticado");
             };
@@ -1466,40 +1528,41 @@ mod testes {
             let exp2 = *srv2.exportador_convite();
             (srv2, pedido, prova, exp2)
         });
-
         let mut cli2 = conectar_para_ingresso(cli_tcp2, &novo, None, PRAZO, None).unwrap();
         assert_ne!(cli2.exportador_convite(), &exp_srv, "nova sessão TLS gera exporter novo");
         let p_retry =
-            gerar_prova_cliente(&conv.segredo, cli2.exportador_convite(), &novo_pub, &raiz_pub, &pedido_novo).unwrap();
+            gerar_prova_cliente(&conv.segredo, cli2.exportador_convite(), &novo_pub, &atendente_pub, &pedido_novo)
+                .unwrap();
         cli2.pedir_entrada(&pedido_novo, &p_retry, PRAZO, None).unwrap();
-
         let (mut srv2, ped_rx2, prova_rx2, exp2) = h_srv2.join().unwrap();
-        let cands2 = cofre::convites_validos_agora(&b.conn, LOJA, &agora).unwrap();
-        let c_retry = casar_convite_da_prova(&cands2, &exp2, &novo_pub, &raiz_pub, &ped_rx2, &prova_rx2)
-            .expect("mesmo caixa retomando após queda casa via prova_retomada");
-        assert!(c_retry.segredo_normalizado.is_none(), "segredo em claro já apagado");
-        let apr2 =
-            cofre::consumir_convite_e_aprovar(&b.conn, &raiz, &raiz_pub, LOJA, &c_retry.id, &ped_rx2, &agora).unwrap();
-        assert_eq!(apr1, apr2, "retomada é idempotente e não duplica aprovação");
-        let p_srv2 = gerar_prova_servidor(&c_retry.segredo_hash, &exp2, &novo_pub, &raiz_pub, &raiz_pub, LOJA).unwrap();
-        let linhas2 = aprovados::linhas(&b.conn, LOJA).unwrap();
-        let resposta2 = MensagemIngresso::Aprovado {
-            prova_servidor: p_srv2,
-            raiz: raiz_pub,
-            loja_id: LOJA.into(),
-            linhas: linhas2,
-        };
+        let cands2 = cofre::convites_validos_agora(&b.conn, &lr.loja_id, &agora).unwrap();
+        let c_retry = casar_convite_da_prova_beta(&cands2, &exp2, &novo_pub, &atendente_pub, &ped_rx2, &prova_rx2)
+            .expect("o mesmo caixa retomando depois da queda casa pela prova de retomada");
+        assert!(c_retry.segredo_normalizado.is_none(), "o segredo em claro já foi apagado");
+        let registro2 =
+            super::super::ingresso::atender(&b.conn, &lr, &atendente, &c_retry.id, &ped_rx2, &agora).unwrap();
+        assert_eq!(
+            super::super::guardado::registro(&b.conn, &lr).unwrap().1.aprovacoes.len(),
+            aprovacoes_antes,
+            "a retomada é idempotente: nenhuma aprovação nova"
+        );
+        let p_srv2 =
+            gerar_prova_servidor(&c_retry.segredo_hash, &exp2, &novo_pub, &atendente_pub, &lr.resumo(), &lr.loja_id)
+                .unwrap();
+        let resposta2 = MensagemIngresso::AprovadoBeta { prova_servidor: p_srv2, registro: Box::new(registro2) };
         srv2.enviar_json(&resposta2.para_json().unwrap(), PRAZO, None).unwrap();
         srv2.encerrar();
-
-        let entrada2 = cli2.receber_aprovado(&conv.segredo, &novo_pub, 64 * 1024, PRAZO, None).unwrap();
-        assert_eq!(entrada2.raiz, raiz_pub, "a retomada devolve a mesma loja, com a prova conferida");
+        let entrada2 = cli2.receber_entrada(&conv.segredo, &novo_pub, 1 << 22, PRAZO, None).unwrap();
+        assert_eq!(entrada2.linha_raiz, lr, "a retomada devolve a mesma loja, com a prova conferida");
         cli2.encerrar();
 
-        // Outro caixa (intruso) tentando reusar o convite já consumido é recusado!
+        // Outro caixa (o intruso) tentando reusar o convite já usado não casa.
         let ped_int = Pedido::com_dispositivo(&intruso, "disp-int");
-        let p_int = gerar_prova_cliente(&conv.segredo, &exp2, &intruso.publica(), &raiz_pub, &ped_int).unwrap();
-        assert!(casar_convite_da_prova(&cands2, &exp2, &intruso.publica(), &raiz_pub, &ped_int, &p_int).is_none());
+        let p_int = gerar_prova_cliente(&conv.segredo, &exp2, &intruso.publica(), &atendente_pub, &ped_int).unwrap();
+        assert!(
+            casar_convite_da_prova_beta(&cands2, &exp2, &intruso.publica(), &atendente_pub, &ped_int, &p_int).is_none()
+        );
+        let _ = registro1;
     }
 
     /// F-04: no servidor com convite ativo, a chave desconhecida só ganha o canal de
@@ -1539,11 +1602,13 @@ mod testes {
         assert_eq!(h_srv.join().unwrap()["tipo"], "puxar");
     }
 
-    /// N-05: o servidor que não conhece o convite (sem o segredo) não consegue
-    /// entregar uma "aprovação" ao caixa novo: a prova não confere e nada da raiz,
-    /// da loja nem do registro chega a quem chama.
+    /// N-05: o servidor que não conhece o convite (sem o segredo) não consegue entregar uma "aprovação" ao caixa novo:
+    /// a prova não confere e nada da linha-raiz, da loja nem do registro chega a quem chama. (T006b, P4: a resposta da
+    /// Beta; o registro forjado é o de uma loja de verdade, de outro.)
     #[test]
     fn n05_aprovacao_forjada_sem_o_convite_e_recusada_pelo_caixa_novo() {
+        let (b, _ana, lr, _atendente) = loja_beta();
+        let registro = super::super::ingresso::registro_da_entrada(&b.conn, &lr).unwrap();
         let falso = Identidade::gerar().unwrap();
         let novo = Identidade::gerar().unwrap();
         let novo_pub = novo.publica();
@@ -1557,13 +1622,9 @@ mod testes {
                 panic!("chave desconhecida cai no ingresso");
             };
             let _ = srv.receber_ingressar(64 * 1024, PRAZO, None).unwrap();
-            // Não sabe o segredo: inventa uma prova e uma raiz.
-            let forjada = MensagemIngresso::Aprovado {
-                prova_servidor: hex(&[7u8; 32]),
-                raiz: falso.publica(),
-                loja_id: LOJA.into(),
-                linhas: aprovados::Linhas::default(),
-            };
+            // Não sabe o segredo: inventa a prova.
+            let forjada =
+                MensagemIngresso::AprovadoBeta { prova_servidor: hex(&[7u8; 32]), registro: Box::new(registro) };
             srv.responder(&forjada, PRAZO, None).unwrap();
             assert!(
                 srv.responder(
@@ -1580,21 +1641,17 @@ mod testes {
             srv.encerrar();
         });
         let mut cli = conectar_para_ingresso(cli_tcp, &novo, None, PRAZO, None).unwrap();
-        let prova = gerar_prova_cliente(
-            segredo,
-            cli.exportador_convite(),
-            &novo_pub,
-            &cli.chave_do_par(),
-            &Pedido::com_dispositivo(&novo, "disp-n05"),
-        )
-        .unwrap();
-        cli.pedir_entrada(&Pedido::com_dispositivo(&novo, "disp-n05"), &prova, PRAZO, None).unwrap();
-        let r = cli.receber_aprovado(segredo, &novo_pub, 64 * 1024, PRAZO, None);
+        let pedido = Pedido::com_dispositivo(&novo, "disp-n05");
+        let prova =
+            gerar_prova_cliente(segredo, cli.exportador_convite(), &novo_pub, &cli.chave_do_par(), &pedido).unwrap();
+        cli.pedir_entrada(&pedido, &prova, PRAZO, None).unwrap();
+        let r = cli.receber_entrada(segredo, &novo_pub, 1 << 22, PRAZO, None);
         assert!(matches!(&r, Err(Erro::Validacao { mensagem, .. }) if mensagem == TEXTO_PROVA_DO_SERVIDOR), "{r:?}");
         h_srv.join().unwrap();
     }
 
-    /// F-04 / observação 10: a leitura das mensagens do ingresso é estrita.
+    /// F-04 / observação 10: a leitura das mensagens do ingresso é estrita. (T006b, P4: a resposta da loja de antes,
+    /// `aprovado`, saiu: agora é um tipo desconhecido.)
     #[test]
     fn f04_mensagem_de_ingresso_lida_de_forma_estrita() {
         let id = Identidade::gerar().unwrap();
@@ -1612,16 +1669,17 @@ mod testes {
         assert!(MensagemIngresso::de_json(json!({ "tipo": "puxar" })).is_err(), "tipo desconhecido");
         assert!(MensagemIngresso::de_json(json!({ "pedido": pedido })).is_err(), "sem tipo");
         assert!(MensagemIngresso::de_json(json!([1, 2])).is_err(), "não é objeto");
-        let ap = MensagemIngresso::Aprovado {
-            prova_servidor: "cc".into(),
-            raiz: id.publica(),
-            loja_id: LOJA.into(),
-            linhas: aprovados::Linhas::default(),
-        };
+        // A resposta da Beta: ida e volta; o registro estragado e a resposta de antes são recusados.
+        let (b, _ana, lr, _atendente) = loja_beta();
+        let registro = super::super::ingresso::registro_da_entrada(&b.conn, &lr).unwrap();
+        let ap = MensagemIngresso::AprovadoBeta { prova_servidor: "cc".into(), registro: Box::new(registro) };
         assert_eq!(MensagemIngresso::de_json(ap.para_json().unwrap()).unwrap(), ap);
-        let mut raiz_ruim = ap.para_json().unwrap();
-        raiz_ruim["raiz"] = json!("nao-e-hex");
-        assert!(MensagemIngresso::de_json(raiz_ruim).is_err());
+        let mut registro_ruim = ap.para_json().unwrap();
+        registro_ruim["registro"] = json!("nao-e-registro");
+        assert!(MensagemIngresso::de_json(registro_ruim).is_err());
+        let de_antes = json!({ "tipo": "aprovado", "provaServidor": "cc", "raiz": hex(&id.publica()), "lojaId": LOJA,
+                               "linhas": { "aprovacoes": [], "retiradas": [] } });
+        assert!(MensagemIngresso::de_json(de_antes).is_err(), "a resposta da loja de antes não é mais aceita");
     }
 
     /// F-12: os textos que vão para a tela não trazem jargão nem o inglês da biblioteca.
@@ -1662,8 +1720,13 @@ mod testes {
     #[test]
     fn qr_code_do_convite_gera_svg_e_interpreta_ida_e_volta() {
         let raiz = Identidade::gerar().unwrap();
-        let payload =
-            format!("RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}|192.168.0.10:47810", hex(&raiz.publica()));
+        let loja = Identidade::gerar().unwrap();
+        // O QR da Beta (5 partes): segredo, loja, chave da loja, chave de quem atende e endereço.
+        let payload = format!(
+            "RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}|{}|192.168.0.10:47810",
+            hex(&loja.publica()),
+            hex(&raiz.publica())
+        );
         let uri = qr_svg_data_uri(&payload).unwrap();
         assert!(uri.starts_with("data:image/svg+xml;base64,"));
         let raw = base64::engine::general_purpose::STANDARD
@@ -1698,6 +1761,17 @@ mod testes {
         assert_eq!(qr.loja_id, LOJA);
         assert_eq!(qr.aprovador_chave, Some(raiz.publica()));
         assert_eq!(qr.endereco, "192.168.0.10:47810");
+        assert_eq!(qr.chave_loja, Some(loja.publica()));
+
+        // T023 (parecer 109, B-4): o QR antigo (3 ou 4 partes, de antes da Beta) é recusado já na leitura.
+        for antigo in [
+            format!("RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}|192.168.0.10:47810", hex(&raiz.publica())),
+            format!("RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}", hex(&raiz.publica())),
+        ] {
+            let e = interpretar_convite_entrada(&antigo).unwrap_err();
+            assert_eq!(e.to_string(), TEXTO_QR_ANTIGO, "{antigo}");
+            assert_eq!(e.nome_do_campo(), Some("convite"));
+        }
 
         // Convite digitado à mão (26 chars sem QR).
         let manual = interpretar_convite_entrada("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F").unwrap();
@@ -1740,20 +1814,11 @@ mod testes {
         assert!(res.is_err(), "leitura cancelada por parar deve falhar");
         assert!(dt < Duration::from_secs(3), "cancelamento cooperativo levou tempo demais: {dt:?}");
 
-        // Round-trip JSON de `Pedido` e `Linhas` (usado no ingresso e na replicação P4).
-        let (b, gerente) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
+        // Round-trip JSON do `Pedido` (usado no ingresso). (T006b, P4: as `Linhas` da cadeia saíram com ela.)
         let ped = Pedido::com_dispositivo(&cli_id, "disp-json-1");
         let ped_json = serde_json::to_value(&ped).unwrap();
         let ped_volta: Pedido = serde_json::from_value(ped_json).unwrap();
         assert_eq!(ped_volta, ped);
         assert!(ped_volta.confere());
-
-        aprovados::registrar_raiz(&b.conn, &raiz, LOJA, "Caixa 1", &gerente).unwrap();
-        aprovados::aprovar(&b.conn, &raiz, &raiz.publica(), LOJA, &ped, "Caixa 2", &gerente).unwrap();
-        let linhas = aprovados::linhas(&b.conn, LOJA).unwrap();
-        let linhas_json = serde_json::to_value(&linhas).unwrap();
-        let linhas_volta: aprovados::Linhas = serde_json::from_value(linhas_json).unwrap();
-        assert_eq!(linhas_volta, linhas);
     }
 }

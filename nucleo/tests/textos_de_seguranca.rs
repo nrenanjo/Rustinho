@@ -8,16 +8,14 @@ fn tela(nome: &str) -> String {
     std::fs::read_to_string(&caminho).unwrap_or_else(|e| panic!("{}: {e}", caminho.display()))
 }
 
+/// 010 (T006b, D15; atualizado na T020): na Beta, a retirada é pela chave do computador, assinada pela loja, e a senha
+/// da rede saiu. O computador retirado não volta sozinho: só com um convite novo do gerente. A tela diz isso, e não
+/// manda mais trocar uma senha que não existe.
 #[test]
 fn retirar_um_caixa_nao_promete_que_ele_nao_volta() {
     let t = tela("TelaConfiguracoes.qml");
-    assert!(
-        !t.contains("não entra sozinho"),
-        "a pergunta de Retirar da loja promete que o caixa não volta sozinho, e a senha da rede deixa voltar"
-    );
-    assert!(t.contains("troque a senha da rede"), "a retirada não orienta a trocar a senha da rede");
-    // T094 (informativo da 2ª conferência): o próprio computador retirado também volta, com uma pasta de dados nova.
-    assert!(t.contains("ou com este mesmo"), "a pergunta fala só de outro computador");
+    assert!(!t.contains("troque a senha da rede"), "a retirada ainda manda trocar a senha da rede, que saiu na Beta");
+    assert!(t.contains("Para voltar, só com um convite novo do gerente."), "a retirada não diz como o caixa volta");
 }
 
 /// DP-45 (0.9.19-dev.2): o instalador Windows libera exclusivamente as portas da troca

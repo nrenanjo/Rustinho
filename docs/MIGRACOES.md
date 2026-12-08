@@ -53,15 +53,32 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 | 0025 | `0025_indices_e_busca_normalizada.sql` | passo 7.5: o índice composto do estoque com nome novo (B01); a coluna `produto.nome_normalizado` (o nome sem acento, derivada da peça e que não viaja, em `dados::esquema::COLUNAS`: quem recebe a peça a refaz; preenchida na transação da migração sem entrar no log da troca) e o índice da lista de Peças (B04, PEND-39); o índice de cobertura do filtro da busca com texto (PEND-39) | **publicada** (`v0.9.18-dev.3.3`). **Não é a 0025 da dev.3** (`venda_cancelamento`, §3): a linhagem (§4) recusa o banco dev.3/25 |
 | 0026 | `0026_caixas_aprovados.sql` | registro assinado de caixas aprovados e retirados (protocolo 4, etapa 2; era a 0024 da `frente-p4`) | **publicada** (`v0.9.18-dev.3.3`). Era a 0025 da preparação `prod-p4` e da integração, renumerada porque a 7.5 entrou antes (MIG-1 (a)) |
 | 0027 | `0027_operacao_feita.sql` | R0 da recuperação do trabalho (QT-1): a operação já feita, gravada na mesma transação da própria operação, e as tabelas locais de operação em curso, abertura do programa e fechamento visto | **publicada** (`v0.9.18-dev.3.3`). Tabelas locais (não viajam) |
-| 0028 | `0028_recuperacao_trabalho.sql` | R1/R2 da recuperação do trabalho (0.9.19-dev.1, REC-1 a REC-6): `trabalho` (retrato com duas versões e SHA-256) e `sessao_local` | **não publicada** (linha `0.9.19`, `desenvolvimento-0.9.19`). Tabelas locais |
-| 0029 | `0029_protocolo4_identidade.sql` | protocolo 4 (0.9.19-dev.2): a coluna `caixa_aprovado.dispositivo` (I3, dentro da aprovação assinada) e a tabela local `p4_convite` (A6, convites de uso único) | **não publicada** (linha `0.9.19`). Só aditiva; a assinatura das aprovações da 28 continua valendo (teste `b7_migracao_28_para_29_preserva_assinatura_legada`) |
-| 0030 | `0030_regras_etapa4.sql` | etapa 4 da 0.9.19 Beta: a coluna `vale.acertado` (decisão 6, a compensação do vale usado além do valor) | **não publicada** (linha `0.9.19`). Só aditiva |
-| 0031 | `0031_produto_juncao.sql` | etapa 4 da 0.9.19 Beta (R13): a tabela `produto_juncao` (a peça juntada em outra; viaja) | **não publicada** (linha `0.9.19`). Só aditiva |
-| 0032 | `0032_regras_st_com_fonte.sql` | etapa 3 da 0.9.19 Beta (FIS-P5/P6): colunas `fonte`, `dispositivo`, `consultada_em`, `origem` e `inicio_informado` em `regra_st`; a fonte carimbada só nas 4 regras de SP iguais às da 0002 (fora do log da troca) | **não publicada** (linha `0.9.19`). Só aditiva |
-| 0033 | `0033_nota_fiscal.sql` | etapa 3 da 0.9.19 Beta (FIS-P1/P2): as tabelas `nota_fiscal` e `nota_fiscal_evento` (só deste computador), com o número único por ambiente, modelo e série | **não publicada** (linha `0.9.19`). Só aditiva |
-| 0034 | `0034_raiz_no_circulo.sql` | etapa 4 da 0.9.19 Beta (R8-N8): a visão `produto_raiz` sai e entra a `peca_raiz`, que segue `estoque::raiz` passo a passo (círculo e mais de 64 passos). Nome novo porque uma visão nunca é recriada com o mesmo nome (§6, itens 2 e 3). Um banco de teste na estrutura 34 feito por uma build entre `56f9613` e `7e6bbd0` (com a visão antiga) é recusado como "outra linha": recria-se; não há banco assim publicado | **não publicada** (linha `0.9.19`). Só troca uma visão: nenhuma tabela, nenhum registro |
+| 0028 | `0028_recuperacao_trabalho.sql` | R1/R2 da recuperação do trabalho (0.9.19-dev.1, REC-1 a REC-6): `trabalho` (retrato com duas versões e SHA-256) e `sessao_local` | **publicada** na `v0.9.19-dev.1` (a dev.1 termina na estrutura 28). Tabelas locais |
+| 0029 | `0029_protocolo4_identidade.sql` | protocolo 4 (0.9.19-dev.2): a coluna `caixa_aprovado.dispositivo` (I3, dentro da aprovação assinada) e a tabela local `p4_convite` (A6, convites de uso único) | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Só aditiva; a assinatura das aprovações da 28 continua valendo (teste `b7_migracao_28_para_29_preserva_assinatura_legada`) |
+| 0030 | `0030_regras_etapa4.sql` | etapa 4 da 0.9.19 Beta: a coluna `vale.acertado` (decisão 6, a compensação do vale usado além do valor) | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Só aditiva |
+| 0031 | `0031_produto_juncao.sql` | etapa 4 da 0.9.19 Beta (R13): a tabela `produto_juncao` (a peça juntada em outra; viaja) | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Só aditiva |
+| 0032 | `0032_regras_st_com_fonte.sql` | etapa 3 da 0.9.19 Beta (FIS-P5/P6): colunas `fonte`, `dispositivo`, `consultada_em`, `origem` e `inicio_informado` em `regra_st`; a fonte carimbada só nas 4 regras de SP iguais às da 0002 (fora do log da troca) | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Só aditiva |
+| 0033 | `0033_nota_fiscal.sql` | etapa 3 da 0.9.19 Beta (FIS-P1/P2): as tabelas `nota_fiscal` e `nota_fiscal_evento` (só deste computador), com o número único por ambiente, modelo e série | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Só aditiva |
+| 0034 | `0034_raiz_no_circulo.sql` | etapa 4 da 0.9.19 Beta (R8-N8): a visão `produto_raiz` sai e entra a `peca_raiz`, que segue `estoque::raiz` passo a passo (círculo e mais de 64 passos). Nome novo porque uma visão nunca é recriada com o mesmo nome (§6, itens 2 e 3). Um banco de teste na estrutura 34 feito por uma build entre `56f9613` e `7e6bbd0` (com a visão antiga) é recusado como "outra linha": recria-se; não há banco assim publicado | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Só troca uma visão: nenhuma tabela, nenhum registro |
+| 0035 | `0035_beta_chave_da_loja.sql` | **a primeira estrutura da 0.9.19 Beta** (010, doc 23 v15, segurança descentralizada): `loja_raiz`, `conta_evento`, `caixa_aprovacao`, `caixa_retirada`, `caixa_retirada_chave` e a coluna `p4_convite.autorizacao`. Só aditiva: `caixa_aprovado` e `caixa_retirado` (0026) ficam, vazias e sem uso numa loja da Beta. Completada no lugar durante a fase B, antes de qualquer publicação; desde a dev.2 nada muda nela: um complemento vira a 0037 | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Tabelas locais (viajam pelo canal do protocolo 4) |
+| 0036 | `0036_beta_livres.sql` | **a fase A da Beta** (010, T020; desenho A §10.3 e §10.4): a `loja_livres` (`resumo`, `conta`, `geracao`, `json`), com o item `livres` escolhido do registro plano (as ações que o operador faz sem a senha do gerente, assinadas pela loja e pela conta do gerente que salvou). Só aditiva. A `config.gerente_livres` deixa de ser lida na Beta e é descartada na chegada. Os gatilhos de só-acréscimo são criados pelo programa, como na 0035 | **publicada** na `v0.9.19-dev.2` (a dev.2 termina na estrutura 36); conteúdo fixo. Tabela local (viaja pelo canal do protocolo 4) |
 
-Um número publicado **nunca muda de conteúdo**.
+Um número publicado **nunca muda de conteúdo**. As 0029 a 0036, publicadas na `v0.9.19-dev.2`, estão presas pelas
+somas SHA-256 da etiqueta no teste `banco::testes::t023_as_migracoes_publicadas_na_dev2_nao_mudam`.
+
+**As estruturas da Beta são a 35 (a fase B) e a 36 (a fase A).** Uma loja da 35 com dados sobe para a 36 sem mudar o que
+existia, e uma cópia feita na 35 restaura num computador da 36 (a `loja_livres` nasce vazia: nenhuma ação livre até um
+gerente salvar; `backup::testes::t020_a_0036_e_a_copia_da_estrutura_35`). A recusa "antes da Beta" continua olhando
+só as estruturas de 1 a 34.
+
+**A Beta não converte lojas antigas (M-30).** `banco::PRIMEIRA_ESTRUTURA_DA_BETA` = 35: ao abrir, **antes de qualquer
+migração**, um banco de estrutura 1 a 34 **com dados** (alguma linha em `usuario`; se a `usuario` não puder ser lida,
+conta como "com dados") é recusado com o erro de validação de campo `antes_da_beta` e o texto
+`banco::TEXTO_ANTES_DA_BETA`, sem gravar nada. Sem dados (um banco novo da Beta interrompido na primeira abertura), ele
+continua migrando. Uma cópia de segurança com um banco assim dentro tem o texto próprio
+(`backup::TEXTO_COPIA_ANTES_DA_BETA`). Essa recusa vem antes da de "outra linha" (§4). Os testes da maquinaria de
+estruturas antigas (migração, modo seguro, restauração) continuam, sob a guarda só de teste
+`banco::estruturas_antigas_neste_teste()`; os testes da recusa usam o caminho de produção.
 
 ## 3. A linha paralela dev.3: não é esta estrutura
 
@@ -167,7 +184,8 @@ antes da publicação. A M-C e a M-E foram preparadas, cada uma, como 0025; na o
 | `estrutura_esperada_e_a_do_programa` | trava | a estrutura gerada dos `.sql` é a que o programa deixa num banco novo; nenhuma migração cria gatilho |
 | `amostra_dev32_e_a_estrutura_24_desta_linha` | trava | a amostra dev.3.2/24 bate com a 24 gerada |
 | `amostras_dev3_nao_sao_a_estrutura_desta_linha` | trava | as amostras dev.3/24 e dev.3/25 diferem nos pontos do §3 |
-| `banco_dev32_estrutura24_abre_normalmente` | trava | abre (e atualiza) sem perder dados |
+| `banco_dev32_estrutura24_abre_normalmente` | trava | sob a guarda de teste, abre (e atualiza) sem perder dados (a maquinaria da migração) |
+| `beta_recusa_o_banco_real_da_dev32_sem_mexer_nele` | trava (010) | pelo caminho de produção, a amostra real com dados é recusada "antes da Beta", e o arquivo fica igual |
 | `banco_na_estrutura_23_atualiza_para_a_atual` | trava | 0.9.15 a 0.9.17 atualizam |
 | `numeracao_das_migracoes_continua_e_igual_a_lista_do_banco` | trava | §6, item 1; a 0024 é a desta linha |
 | `nenhuma_migracao_reaproveita_nome` | trava | §6, itens 3 e 4 |

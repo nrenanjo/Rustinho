@@ -63,6 +63,49 @@ ambiente_neutro()
 SENHA = {"Ana": "12345678", "Bia": "1111"}
 
 
+def interfaces_fora_do_isolamento(linhas=None):
+    """As interfaces de rede além da `lo` e das de tipo `dummy` (a `d0` do executor confinado e a `dummy0` da suíte do
+    núcleo: não saem do computador). Pergunta ao `ip`, que mostra a rede do próprio processo (o /sys/class/net mostra a
+    rede de quem montou o /sys, e dentro do `unshare -rn` ainda listaria as interfaces do computador). `linhas`
+    (a saída do `ip -o -d link show`) serve à prova do próprio teste."""
+    if linhas is None:
+        try:
+            linhas = subprocess.run(["ip", "-o", "-d", "link", "show"], capture_output=True, text=True,
+                                    timeout=10, check=True).stdout.splitlines()
+        except (OSError, subprocess.SubprocessError):
+            return ["(a lista de interfaces não abriu)"]
+    fora = []
+    for ln in linhas:
+        partes = ln.split()
+        if len(partes) < 2:
+            continue
+        nome = partes[1].rstrip(":").split("@")[0]
+        if nome != "lo" and " dummy " not in f" {ln} ":
+            fora.append(nome)
+    return sorted(fora)
+
+
+def exigir_isolamento(tela):
+    """T023 (parecer 115, B-1): os roteiros da Beta abrem a loja na porta fixa (47810). Fora da rede isolada (o executor
+    confinado, o rodar_isolado.sh ou o `unshare -rn` da bateria), eles ocupariam a porta do Rustinho de verdade e
+    conversariam com a rede. Sem isolamento, ou com a tela virtual já ocupada, o roteiro não roda: sai com 2
+    (INCONCLUSIVO), nunca com aprovação. Na CI (CI=true, a máquina descartável do GitHub, sem Rustinho de verdade), a
+    rede não é exigida."""
+    problemas = []
+    if os.environ.get("CI") != "true":
+        fora = interfaces_fora_do_isolamento()
+        if fora:
+            problemas.append(f"a rede não está isolada (interfaces além da lo: {', '.join(fora)})")
+    numero = tela.lstrip(":")
+    ocupada = [c for c in (f"/tmp/.X11-unix/X{numero}", f"/tmp/.X{numero}-lock") if os.path.exists(c)]
+    if ocupada:
+        problemas.append(f"a tela virtual {tela} já está ocupada ({', '.join(ocupada)})")
+    if problemas:
+        print("INCONCLUSIVO: " + "; ".join(problemas) + ". Rode pelo executor confinado ou pelo rodar_isolado.sh.",
+              flush=True)
+        sys.exit(2)
+
+
 def ambiente_do_programa(pid, programa=None, prazo=5.0):
     """O ambiente do Rustinho do teste (`/proc/<pid>/environ`), lido só depois de o
     processo já ser o programa (`/proc/<pid>/cmdline` começa por `programa`).

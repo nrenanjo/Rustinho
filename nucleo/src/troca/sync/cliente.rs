@@ -324,8 +324,6 @@ pub(crate) fn puxar_por(
         return Err(Erro::validacao(crate::faixas::texto_do_bloqueio(crate::faixas::BLOQUEIO_COPIA)));
     }
     let a = ajustes(&conn)?;
-    // A chave da senha da rede (protocolo 3) só existe com a senha (T009).
-    let k = if a.senha.is_empty() { None } else { Some(Chaves::de(&conn, &a.senha)?) };
     // DT-P4-26: o contexto do protocolo 4 deste caixa (None = ainda não fala o P4).
     let ctx = p4::contexto(&conn, caminho);
     let alvo = endereco_completo(endereco)?;
@@ -379,7 +377,7 @@ pub(crate) fn puxar_por(
             let existe: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_par)", [], |l| l.get(0))?;
             existe
         };
-        let (mut fio, conf) = abrir_fio(&conn, k.as_ref(), &alvo, saida, ctx.as_ref(), &dono, parar)?;
+        let (mut fio, conf) = abrir_fio(&conn, &alvo, saida, ctx.as_ref(), &dono, parar)?;
         confirmacao = Some(conf);
         let saiu = agora_ms();
         let (minha_loja, sou_novo) = crate::loja::campos(&conn)?;
@@ -388,6 +386,10 @@ pub(crate) fn puxar_por(
                                  "dispositivo": a.dispositivo, "nome": a.nome, "porta": porta_local,
                                  "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                  "loja": minha_loja, "novo": sou_novo });
+        // 010 (T006a, P7; H5, I5): numa loja da Beta, o resumo da linha-raiz vai na 1ª mensagem.
+        if let Some(r) = crate::loja::resumo_da_raiz(&conn)? {
+            pedido["raiz"] = json!(r);
+        }
         // Passo 5.4 (PEND-35): a troca anterior com este caixa terminou
         // completa — de tempos em tempos, o primeiro pedido leva o resumo das
         // tabelas daqui. Se ele também estiver em dia, devolve o dele e os dois
@@ -413,6 +415,8 @@ pub(crate) fn puxar_por(
         if let Some(r) = &meu_resumo {
             pedido["resumo"] = r.clone();
         }
+        // 010 (T008): o resumo do registro de caixas daqui e o último deste outro caixa já aplicado.
+        super::viagem::campos_do_pedido(&conn, &dono, &mut pedido)?;
         fio.enviar(&pedido)?;
         let resposta = fio.receber(TAMANHO_MAXIMO, Duration::from_secs(30), parar)?;
         // Outro protocolo: recusa antes de ler qualquer alteração.
@@ -420,31 +424,52 @@ pub(crate) fn puxar_por(
             return Err(Erro::validacao(PROTOCOLO_DIFERENTE));
         }
         let voltou = agora_ms();
+        // 010 (T006a, P7; H5): o outro computador é de outra loja (ele recusou, ou a linha-raiz dele é outra).
+        let minha = crate::loja::resumo_da_raiz(&conn)?;
+        if let Some(texto) = recusa_de_outra_loja(minha.as_deref(), &resposta) {
+            if minha.is_some() {
+                crate::loja::anotar_outra_loja(&conn, resposta["nome"].as_str().unwrap_or(""), &alvo.ip().to_string())?;
+            }
+            return Err(Erro::validacao(texto));
+        }
         dispositivo = resposta["dispositivo"].as_str().unwrap_or_default().to_string();
         if dispositivo.is_empty() || dispositivo == a.dispositivo {
             return Err(Erro::validacao(caminhos::ESTE_MESMO_CAIXA));
         }
-        // DT-P4-28: pelo P4, o registro do outro caixa entra, e o `dispositivo` que ele
-        // diz ser tem de ser o da chave do canal (I3), antes de aplicar qualquer coisa.
+        // DT-P4-28: pelo P4, o `dispositivo` que o outro caixa diz ser tem de ser o da chave do canal (I3), antes de
+        // aplicar qualquer coisa. (T006b, P4: o registro da cadeia, que vinha junto, saiu; o plano viaja na T008.)
         if let (Some(par), Some(ctx)) = (fio.chave_do_par(), ctx.as_ref()) {
-            p4::juntar_registro(&conn, ctx, &resposta)?;
             if ctx.chave_de(&conn, &dispositivo)? != Some(par) {
                 p4::anotar_recusa_de_identidade(&dispositivo, &par);
                 return Err(Erro::validacao(p4::TEXTO_CAIXA_NAO_CONFERE));
             }
         }
-        // FALHA-01: é da mesma loja? Antes de conhecê-lo como caixa da loja e
-        // de aplicar qualquer alteração dele.
-        let decisao = if resposta["outraLoja"].as_bool() == Some(true) {
-            crate::loja::Decisao::Recusa
-        } else {
-            crate::loja::decidir(&conn, &dispositivo, &resposta, true)?
-        };
-        match decisao {
-            crate::loja::Decisao::Recusa => {
-                crate::loja::anotar_outra_loja(&conn, resposta["nome"].as_str().unwrap_or(""), &alvo.ip().to_string())?;
-                return Err(Erro::validacao(crate::loja::TEXTO_RECUSA_AQUI));
+        // 010 (T008): o registro de caixas do outro caixa é diferente do daqui e do último aplicado: busca as páginas e
+        // aplica (antes das alterações: uma retirada muda quem está autorizado). Um erro aqui não para a troca: fica no
+        // registro técnico, e a próxima troca tenta de novo.
+        if resposta["registroPendente"] == true {
+            if let (Some(c), Some(copia)) = (ctx.as_ref(), resposta["resumoRegistro"].as_str()) {
+                let r = super::viagem::buscar_e_aplicar(
+                    &mut conn,
+                    &a,
+                    &alvo,
+                    saida,
+                    c,
+                    &dispositivo,
+                    porta_local,
+                    parar,
+                    copia,
+                );
+                if let Err(e) = r {
+                    crate::registro::anotar(&format!("troca de dados: registro de caixas: {e}"));
+                }
             }
+        } else if let Err(e) = super::viagem::anotar_em_dia(&conn, &dispositivo, &pedido, &resposta) {
+            // Revisão 24, B1: o resumo do outro caixa é igual ao daqui: o `registroVisto` é gravado sem baixar nada.
+            crate::registro::anotar(&format!("troca de dados: registro de caixas: {e}"));
+        }
+        // FALHA-01: um caixa novo só recebe (a loja já foi conferida: o canal e a linha-raiz, acima).
+        match crate::loja::decidir(&conn, &resposta, true)? {
             crate::loja::Decisao::NadaAReceber => {
                 // Caixa novo entrando na loja: ele é que recebe daqui.
                 registrar_par(&conn, &dispositivo, resposta["nome"].as_str().unwrap_or(""), &alvo.to_string())?;
@@ -455,7 +480,7 @@ pub(crate) fn puxar_por(
                 });
                 return Ok(Puxada { dispositivo, total: 0, confirmacao });
             }
-            crate::loja::Decisao::Aceita => crate::loja::confirmar(&conn, &dispositivo)?,
+            crate::loja::Decisao::Aceita => {}
         }
         registrar_par(&conn, &dispositivo, resposta["nome"].as_str().unwrap_or(""), &alvo.to_string())?;
         registrar_versao(&conn, &dispositivo, &resposta)?;
@@ -589,7 +614,7 @@ pub(crate) fn puxar_por(
         && crate::faixas::distribuidor(&conn)?.as_deref() == Some(dispositivo.as_str())
         && crate::faixas::precisa(&conn)?
     {
-        match pedir_faixa(&mut conn, k.as_ref(), &alvo, saida, ctx.as_ref(), &dispositivo) {
+        match pedir_faixa(&mut conn, &alvo, saida, ctx.as_ref(), &dispositivo) {
             Ok(n) => total += n,
             Err(e) => crate::registro::anotar(&format!("troca de dados: pedido de faixa de códigos: {e}")),
         }
@@ -618,13 +643,29 @@ pub(super) fn completo_antes(conn: &Connection, dispositivo: &str) -> Resultado<
         .unwrap_or(false))
 }
 
+/// 010 (T006a, P7; H5): a resposta diz que o outro computador é de outra loja: ele recusou por isso, ou a linha-raiz
+/// dele (o resumo em `raiz`) é outra que `minha`.
+pub(super) fn resposta_de_outra_loja(minha: &str, resposta: &Value) -> bool {
+    resposta["recusado"].as_str() == Some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA)
+        || resposta["raiz"].as_str().is_some_and(|dele| dele != minha)
+}
+
+/// 010 (T009, P4; B-11 da revisão 16): o texto da recusa por outra loja, se houver. Com a linha-raiz aqui (`minha`), é
+/// "outra loja". Sem ela, a recusa do outro computador quer dizer que este perdeu o registro da loja.
+pub(super) fn recusa_de_outra_loja(minha: Option<&str>, resposta: &Value) -> Option<&'static str> {
+    match minha {
+        Some(m) => resposta_de_outra_loja(m, resposta).then_some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA),
+        None => (resposta["recusado"].as_str() == Some(crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA))
+            .then_some(crate::loja::TEXTO_SEM_O_REGISTRO_DA_LOJA),
+    }
+}
+
 /// Pede ao distribuidor uma faixa de códigos das peças. A faixa chega como
 /// uma alteração do log (com o mesmo id que o distribuidor gravou) e fica
 /// gravada aqui antes de qualquer código dela ser dado. Devolve quantas
 /// alterações eram novas.
 pub(super) fn pedir_faixa(
     conn: &mut Connection,
-    k: Option<&Chaves>,
     alvo: &SocketAddr,
     saida: Option<&Saida>,
     ctx: Option<&p4::ContextoP4>,
@@ -636,25 +677,15 @@ pub(super) fn pedir_faixa(
     let (loja, novo) = crate::loja::campos(conn)?;
     pedido["loja"] = json!(loja);
     pedido["novo"] = json!(novo);
-    let (mut fio, _) = abrir_fio(conn, k, alvo, saida, ctx, dono, None)?;
+    if let Some(r) = crate::loja::resumo_da_raiz(conn)? {
+        pedido["raiz"] = json!(r);
+    }
+    let (mut fio, _) = abrir_fio(conn, alvo, saida, ctx, dono, None)?;
     fio.enviar(&pedido)?;
-    // C2-3 (R1 da 2C): a resposta do P4 leva o registro de caixas (que só cresce): o
-    // limite é o das respostas, como na puxada.
+    // C2-3 (R1 da 2C): o limite é o das respostas, como na puxada. (010, T008: a resposta
+    // da faixa não leva mais o registro de caixas, que viaja em páginas pela `viagem`.)
     let resposta = fio.receber(TAMANHO_MAXIMO, Duration::from_secs(30), None)?;
     gravar_faixa_recebida(conn, &resposta)
-}
-
-/// O pacote de anúncio: continua `{dispositivo, nome, porta}` (o protocolo não
-/// muda); quem lê aceita campos a mais.
-pub(super) fn anuncio(dispositivo: &str, nome: &str, porta: u16) -> Value {
-    json!({ "dispositivo": dispositivo, "nome": nome, "porta": porta })
-}
-
-/// (dispositivo, nome, porta) de um anúncio; `None` se não diz quem é.
-pub(super) fn ler_anuncio(v: &Value) -> Option<(String, String, u16)> {
-    let d = v["dispositivo"].as_str().filter(|d| !d.is_empty())?;
-    let porta = v["porta"].as_u64().and_then(|p| u16::try_from(p).ok()).unwrap_or(crate::portatil::portas().0);
-    Some((d.to_string(), v["nome"].as_str().unwrap_or("").to_string(), porta))
 }
 
 /// Um anúncio recebido vira caminho? Não o do próprio caixa (por outra de
@@ -669,14 +700,15 @@ pub(super) fn aceitar_anuncio(
 }
 
 /// O motivo, para a tela, de uma porta da troca de dados que não abre.
-pub(super) fn motivo_da_porta(protocolo: &str, porta: u16, erro: &str) -> String {
-    format!("não foi possível abrir a porta {protocolo} {porta} ({erro}); outro programa pode estar usando essa porta")
+/// O motivo que chega à tela (T023, parecer 121 M-1): sem o texto do sistema; ele vai só para o registro
+/// (`texto_da_porta`).
+pub(super) fn motivo_da_porta(protocolo: &str, porta: u16) -> String {
+    format!("não foi possível abrir a porta {protocolo} {porta}; outro programa pode estar usando essa porta")
 }
 
-/// O que vai para o registro quando uma porta da troca de dados não abre.
-#[cfg(test)]
-pub(super) fn texto_da_porta(protocolo: &str, porta: u16, erro: &str) -> String {
-    format!("troca de dados: {}", motivo_da_porta(protocolo, porta, erro))
+/// O que vai para o registro quando uma porta da troca de dados não abre: o motivo e o erro do sistema.
+pub(super) fn texto_da_porta(motivo: &str, erro: &str) -> String {
+    format!("troca de dados: {motivo} ({erro})")
 }
 
 /// RD-B (regra 5): identificação de qual instância do Rustinho neste computador
@@ -851,16 +883,17 @@ pub fn ocupante_em_conflito(meu_banco: &Path, porta_tcp: u16, porta_udp: u16) ->
     ocupante_da_porta("TCP", porta_tcp, meu_banco).or_else(|| ocupante_da_porta("UDP", porta_udp, meu_banco))
 }
 
-pub(super) fn motivo_da_porta_com_ocupante(protocolo: &str, porta: u16, erro: &str, meu_banco: &Path) -> String {
+/// O motivo que chega à tela, com quem ocupa a porta quando é outro Rustinho; o erro do sistema e a pasta do outro
+/// Rustinho ficam fora (T023, parecer 121 M-1) e vão para o registro (`texto_da_porta`).
+pub(super) fn motivo_da_porta_com_ocupante(protocolo: &str, porta: u16, _erro: &str, meu_banco: &Path) -> String {
     if let Some(o) = ocupante_da_porta(protocolo, porta, meu_banco) {
         let quem = resumo_ocupante(&o);
         format!(
-            "não foi possível abrir a porta {protocolo} {porta} ({erro}): já está em uso por outro Rustinho aberto \
-             neste computador ({quem}, em {})",
-            o.pasta
+            "não foi possível abrir a porta {protocolo} {porta}: já está em uso por outro Rustinho aberto neste \
+             computador, {quem}"
         )
     } else {
-        motivo_da_porta(protocolo, porta, erro)
+        motivo_da_porta(protocolo, porta)
     }
 }
 
@@ -917,8 +950,8 @@ mod testes_nomes {
     #[test]
     fn t002_salvar_aceita_nome() {
         let b = crate::banco::Banco::em_memoria().unwrap();
-        salvar_ajustes(&b.conn, false, "", "caixa2.loja.local, 192.168.0.5:47810").unwrap();
-        let e = salvar_ajustes(&b.conn, false, "", "caixa_2").unwrap_err();
+        salvar_ajustes(&b.conn, false, "caixa2.loja.local, 192.168.0.5:47810").unwrap();
+        let e = salvar_ajustes(&b.conn, false, "caixa_2").unwrap_err();
         assert_eq!(e.nome_do_campo(), Some("enderecos"));
         // R3 B7: a mensagem diz o motivo (o nome do Windows com sublinhado).
         assert!(e.to_string().contains("sublinhado"), "{e}");

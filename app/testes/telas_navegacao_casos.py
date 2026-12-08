@@ -351,6 +351,123 @@ class Rustinho(base.Rustinho):
         self.clicar_em(x, y)
         return True
 
+    def _medidas_toque(self, tx):
+        medidas = []
+        linhas = list(tx)
+        if CELULAR:
+            linhas.extend(getattr(self, "_medidas", []))
+        for _, _, texto in linhas:
+            if not texto.startswith("TOQUE:"):
+                continue
+            partes = texto[6:].split("|")
+            if len(partes) != 6:
+                continue
+            try:
+                x, y, largura, altura = (float(v) for v in partes[4].split(","))
+            except ValueError:
+                continue
+            medidas.append({"tipo": partes[0], "componente": partes[1], "classe": partes[2],
+                            "nome": partes[3], "retangulo": (x, y, largura, altura), "ativo": partes[5] == "1"})
+        return medidas
+
+    @staticmethod
+    def _geo(tx, nome):
+        prefixo = f"GEO:{nome}:"
+        for _, _, texto in tx:
+            if texto.startswith(prefixo):
+                try:
+                    return tuple(float(v) for v in texto[len(prefixo):].split(","))
+                except ValueError:
+                    return None
+        return None
+
+    def ponto_de_toque_seguro(self, texto, tx=None):
+        """Centro do controle dentro da janela e abaixo do cabeçalho que não rola.
+
+        --medir-toque fornece os retângulos reais dos controles. No computador,
+        as pílulas ficam fora da Flickable; no desenho do celular, elas rolam
+        junto com o conteúdo, e só o cabeçalho da tela fica fixo.
+        """
+        tx = tx if tx is not None else self.textos_para_clicar()
+        janela = self._geo(tx, "Main")
+        cabecalho = self._geo(tx, "cabecalhoDaTela")
+        medidas = self._medidas_toque(tx)
+        if not janela or len(janela) != 4 or not cabecalho or len(cabecalho) != 4:
+            return None
+        wx, wy, ww, wh = janela
+        topo = max(wy, cabecalho[1] + cabecalho[3])
+        nomes_pilulas = {"Loja", "Este computador", "Vendas", "Crediário", "Impressão",
+                         "Simultaneidade", "Fiscal", "Gerente", "Aparência", "Sobre",
+                         "Duplicatas", "Histórico", "Caixas", "Backup"}
+        if not CELULAR:
+            pilulas = [m["retangulo"] for m in medidas
+                       if m["tipo"] == "tap" and m["componente"] == "Pilulas" and m["nome"] in nomes_pilulas]
+            if not pilulas:
+                return None
+            topo = max(topo, *(y + h for _, y, _, h in pilulas))
+        direita, base = wx + ww, wy + wh
+        acoes = [m["retangulo"] for m in medidas
+                 if m["tipo"] == "botao" and m["nome"] == texto and m["ativo"]]
+        for x, y, largura, altura in sorted(acoes, key=lambda r: r[1], reverse=True):
+            if x >= wx and y >= topo and x + largura <= direita and y + altura <= base:
+                return round(x + largura / 2), round(y + altura / 2)
+        return None
+
+    def rolar_ate_clicavel(self, texto, x=600, y=500, vezes=25):
+        """Rola até o botão inteiro ficar na área de conteúdo, sem usar um corte fixo de pixels."""
+        anterior = None
+        for _ in range(vezes):
+            tx = self.textos_para_clicar()
+            ponto = self.ponto_de_toque_seguro(texto, tx)
+            if ponto is not None and ponto == anterior:
+                return True
+            if ponto is not None:
+                anterior = ponto
+                time.sleep(0.15)
+                continue
+            janela = self._geo(tx, "Main")
+            cabecalho = self._geo(tx, "cabecalhoDaTela")
+            medidas = self._medidas_toque(tx)
+            if not janela or not cabecalho:
+                return False
+            topo = max(janela[1], cabecalho[1] + cabecalho[3])
+            acoes = [m["retangulo"] for m in medidas
+                     if m["tipo"] == "botao" and m["nome"] == texto and m["ativo"]]
+            if not acoes:
+                direcao = "5"
+            else:
+                _, ay, _, ah = max(acoes, key=lambda r: r[1])
+                if not CELULAR:
+                    nomes_pilulas = {"Loja", "Este computador", "Vendas", "Crediário", "Impressão",
+                                     "Simultaneidade", "Fiscal", "Gerente", "Aparência", "Sobre",
+                                     "Duplicatas", "Histórico", "Caixas", "Backup"}
+                    pilulas = [m["retangulo"] for m in medidas
+                               if m["tipo"] == "tap" and m["componente"] == "Pilulas"
+                               and m["nome"] in nomes_pilulas]
+                    if not pilulas:
+                        return False
+                    topo = max(topo, *(py + ph for _, py, _, ph in pilulas))
+                if ay < topo:
+                    direcao = "4"  # roda para cima: move o conteúdo para baixo
+                elif ay + ah > janela[1] + janela[3]:
+                    direcao = "5"  # roda para baixo: move o conteúdo para cima
+                else:
+                    direcao = "5"
+            if CELULAR:
+                self.arrastar(para_cima=direcao == "5")
+            else:
+                xdo("mousemove", str(x), str(y), "click", direcao)
+                time.sleep(0.2)
+            anterior = None
+        return self.ponto_de_toque_seguro(texto) is not None
+
+    def clicar_botao_seguro(self, texto):
+        ponto = self.ponto_de_toque_seguro(texto)
+        if ponto is None:
+            return False
+        self.clicar_em(*ponto)
+        return True
+
     def rolar_ate(self, texto, x=600, y=500, vezes=25):
         """Rola (roda do mouse) até o texto ficar dentro da janela."""
         if CELULAR:
@@ -483,8 +600,21 @@ class Placar:
             self.errados += 1
         return condicao
 
-    def abrir(self, pasta, tela, props, fotos, nome):
-        r = Rustinho(pasta, tela, props, fotos, nome)
+    def abrir(self, pasta, tela, props, fotos, nome, medir_toque=False):
+        anterior = os.environ.get("RUSTINHO_ARGS_TESTE")
+        if medir_toque and not CELULAR:
+            args = (anterior or "").split()
+            if "--medir-toque" not in args:
+                args.append("--medir-toque")
+            os.environ["RUSTINHO_ARGS_TESTE"] = " ".join(args)
+        try:
+            r = Rustinho(pasta, tela, props, fotos, nome)
+        finally:
+            if medir_toque and not CELULAR:
+                if anterior is None:
+                    os.environ.pop("RUSTINHO_ARGS_TESTE", None)
+                else:
+                    os.environ["RUSTINHO_ARGS_TESTE"] = anterior
         self.logs.append(r.saida)
         self.ok(f"{nome}: Rustinho na tela virtual {TELA}, sem Wayland", r.ambiente_ok)
         return r
@@ -806,9 +936,9 @@ def caso6(placar, fotos):
     ok = placar.ok
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-nav6-")
     try:
-        montar_loja(pasta)
-        # Um caixa da loja que nunca confirmou a versão: bloqueia rascunho novo.
-        por_fora(pasta, "INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('caixa-2', 'Caixa 2', '10.0.0.2:47810')")
+        # O segundo caixa pertence à loja da Beta e ainda não confirmou a versão.
+        cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_CAIXA_ANTIGO": "1"}, "montar_loja_de_teste")
+        [(chave,)] = ler(pasta, "SELECT chave FROM caixa_aprovacao WHERE json_extract(json, '$.loja.nome') = 'Caixa 2'")
         rascunhos = lambda: ler(pasta, "SELECT COUNT(*) FROM ordem_servico WHERE situacao = 'rascunho'")[0][0]  # noqa: E731
 
         def preencher_e_sair(r):
@@ -891,13 +1021,20 @@ def caso6(placar, fotos):
             ok("6a: retirar pede o motivo (decisão do gerente)", r.tem("Computador vendido"), f)
             ok("6a: ainda nenhum rascunho", rascunhos() == 0)
             xdo("key", "Return")
+            # 010 (T006a; verificado na T019): na loja da Beta, a retirada é assinada pela conta do gerente: o
+            # Rustinho pede a senha dele para concluir (e a confere no cadeado, fora da linha da tela).
+            ok("6a: a retirada pede a senha do gerente", r.esperar(lambda: r.tem("Confirme com a senha do gerente"), 8),
+               r.foto("-5b"))
+            time.sleep(0.3)
+            r.digitar(SENHA["Ana"])
+            xdo("key", "Return")
             f = r.foto("-6")
             ok("6a: resolvido, volta à OS (o núcleo confirmou)",
                r.esperar(lambda: r.pilha() == os_pilha and r.tem("Sair da OS?"), 12), f)
             ok("6a: avisa \"Requisito satisfeito — conclua a operação.\"", r.tem("Requisito satisfeito"), f)
             ok("6a: a saída abre de novo com Salvar rascunho", r.tem_igual("Salvar rascunho") and not r.tem_igual("Ver caixas"), f)
             ok("6a: o rascunho NÃO foi salvo sozinho", rascunhos() == 0)
-            ok("6a: o caixa foi retirado", len(ler(pasta, "SELECT 1 FROM config WHERE chave = 'caixa_retirado:caixa-2' AND valor <> ''")) == 1)
+            ok("6a: o caixa foi retirado", ler(pasta, "SELECT COUNT(*) FROM caixa_retirada_chave WHERE chave = ?", chave) == [(1,)])
             r.clicar("Salvar rascunho")
             f = r.foto("-7")
             ok("6a: com o clique, o rascunho é salvo (com a placa)",
@@ -1015,7 +1152,7 @@ def caso7(placar, fotos):
             confirmar(r, "Receber")
             return r.esperar(lambda: r.tem_igual("Ver o registro"))
 
-        r = placar.abrir(pasta, "TelaReceber", {"clienteInicial": ze}, fotos, "7-gerente")
+        r = placar.abrir(pasta, "TelaReceber", {"clienteInicial": ze}, fotos, "7-gerente", medir_toque=True)
         try:
             r.entrar("Ana")
             r.esperar(lambda: r.tem("Receber tudo"))
@@ -1057,11 +1194,15 @@ def caso7(placar, fotos):
             esperou = time.time()
             ok("7: a guia assenta (destaque ativo, nada se movendo) em até 30 s", r.esperar(assentada, 30))
             print(f"MEDIDA 7: a guia assentada {time.time() - esperou:.1f} s depois de chegar", flush=True)
-            r.rolar_ate("Aceitar como está")
+            r.rolar_ate_clicavel("Aceitar como está")
             ok("7: depois de rolar, a tela para em até 15 s",
                r.esperar(lambda: "TESTE_MOVIMENTO_ATIVO:0" in {t for _, _, t in r.textos()}, 15))
-            r.clicar_ultimo("Aceitar como está")
-            ok("7: a pergunta do aceite abre", r.esperar(lambda: r.tem("Aceitar como está?")), r.foto("-4b"))
+            ponto = r.ponto_de_toque_seguro("Aceitar como está")
+            ok("7: o botão fica na área de conteúdo, abaixo das pílulas fixas", ponto is not None, r.foto("-4a"))
+            if ponto is not None:
+                r.clicar_em(*ponto)
+            ok("7: a pergunta abre em Configurações › Caixas",
+               r.esperar(lambda: r.tem("Aceitar como está?") and r.tem("Segurança dos caixas")), r.foto("-4b"))
             time.sleep(0.5)
             r.digitar("Caixa de origem perdido")
             time.sleep(0.3)

@@ -30,10 +30,20 @@ fn montar_loja_de_teste() {
         serde_json::json!({ "loja": "Loja Teste Auto Peças", "caixa": "Caixa 1", "nome": "Ana",
                             "senha": comum::SENHA_ANA, "senha2": comum::SENHA_ANA }),
     );
+    // 010 (T009b P2; app/testes/telas_inicio_restaurar.py): o código de recuperação da Ana, num arquivo FORA da pasta
+    // da loja, para o roteiro restaurar a cópia pelo código. T024c (RCOP): ele só sai pelo `codigo_de_recuperacao_ver`.
+    let codigo = std::env::var_os("RUSTINHO_LOJA_CODIGO").map(|arquivo| {
+        let codigo = l.ok("codigo_de_recuperacao_ver", serde_json::json!({}))["codigo"]
+            .as_str()
+            .expect("o código de recuperação")
+            .to_string();
+        std::fs::write(arquivo, &codigo).unwrap();
+        codigo
+    });
     let povo = comum::povoar(&mut l);
     // RVI-02 (app/testes/telas_rvi02.py): a mesma loja com a troca de dados ligada.
     if std::env::var_os("RUSTINHO_LOJA_TROCA").is_some() {
-        l.ok("sync_salvar", serde_json::json!({ "ligado": true, "senha": "rede-da-loja-teste", "enderecos": "" }));
+        l.ok("sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));
     }
     // Notificações (app/testes/telas_notificacoes.py) no Início: informativas
     // (parcela vencida, conta a pagar vencida, encomenda em aberto), atenção
@@ -70,6 +80,64 @@ fn montar_loja_de_teste() {
             recusa
         ));
     }
+    if std::env::var_os("RUSTINHO_LOJA_CAIXA_ANTIGO").is_some() {
+        let b = rustinho_nucleo::banco::Banco::abrir(&l.db).unwrap();
+        let ana: String = b.conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |r| r.get(0)).unwrap();
+        let outro = pasta.join("caixa-2").join("rustinho.db");
+        rustinho_nucleo::sync::para_testes_beta::aprovar_na_beta(&b, &ana, comum::SENHA_ANA, &outro, "Caixa 2")
+            .unwrap();
+        let dispositivo = rustinho_nucleo::banco::Banco::abrir(&outro).unwrap().dispositivo;
+        b.conn
+            .execute(
+                "INSERT INTO sync_par (dispositivo, nome, endereco) VALUES (?1, 'Caixa 2', '10.0.0.2:47810')",
+                [&dispositivo],
+            )
+            .unwrap();
+    }
+    // T009b P2: com o código pedido, o cadeado dele também vai para os parâmetros do programa (senão a tela o recusa).
+    match codigo {
+        Some(c) => l.para_o_programa_com_codigo(&c),
+        None => l.para_o_programa(),
+    }
+}
+
+/// Só nos roteiros de tela (010, T022 P6; emenda do parecer 87, B-1; `app/testes/telas_beta_t022_gerentes.py`): a loja
+/// da Beta em que a conta de gerente da Ana fica com `RUSTINHO_LOJA_MUDANCAS` mudanças (1, a "última mudança", ou 0).
+/// A Ana gasta as mudanças criando gerentes pelo mesmo comando da ficha (`usuario_salvar`, com a senha dela), e o
+/// cadeado dela vai para os parâmetros do programa no fim (o evento `cadeados` desse passo também gasta uma mudança:
+/// a conta para uma antes). Criar ~20 gerentes pela tela levaria minutos; a conta é montada aqui (decisão do plano).
+/// `RUSTINHO_LOJA_TESTE=/pasta RUSTINHO_LOJA_MUDANCAS=1 cargo test ... -- --ignored --exact montar_loja_de_gerentes`
+#[test]
+#[ignore = "fixture manual: monta a loja dos roteiros de tela; só roda com RUSTINHO_LOJA_TESTE e RUSTINHO_LOJA_MUDANCAS"]
+fn montar_loja_de_gerentes() {
+    let (Some(pasta), Ok(alvo)) = (std::env::var_os("RUSTINHO_LOJA_TESTE"), std::env::var("RUSTINHO_LOJA_MUDANCAS"))
+    else {
+        return;
+    };
+    let alvo: i64 = alvo.parse().expect("RUSTINHO_LOJA_MUDANCAS é um número");
+    let mut l = comum::Loja::abrir_em(std::path::Path::new(&pasta), false);
+    l.ok(
+        "configurar_inicio",
+        serde_json::json!({ "loja": "Loja Teste Auto Peças", "caixa": "Caixa 1", "nome": "Ana",
+                            "senha": comum::SENHA_ANA, "senha2": comum::SENHA_ANA }),
+    );
+    let restantes = |l: &mut comum::Loja| {
+        l.ok("p4_mudancas_restantes", serde_json::json!({}))["restantes"].as_i64().expect("a Ana tem conta de gerente")
+    };
+    let mut criados = 0;
+    while restantes(&mut l) > alvo + 1 {
+        criados += 1;
+        assert!(criados <= 25, "as mudanças da Ana não se gastaram (o laço teria prendido a bateria)");
+        let senha = format!("gerente-{criados:02}-26");
+        l.ok(
+            "usuario_salvar",
+            serde_json::json!({ "nome": format!("Gerente {criados:02}"), "senha": senha, "senha2": senha,
+                                "ativo": true, "gerente": true, "senha_gerente": comum::SENHA_ANA }),
+        );
+    }
+    assert_eq!(restantes(&mut l), alvo + 1, "a conta parou uma antes do alvo");
+    l.para_o_programa();
+    assert_eq!(restantes(&mut l), alvo, "o cadeado para o programa gastou a última mudança antes do alvo");
 }
 
 /// Consultas da validação da busca na tela (app/testes/validacao_visual_0918.py)
@@ -211,6 +279,7 @@ fn montar_loja_de_validacao() {
         gravar.push(json!({ "tipo": tipo, "consulta": consulta, "esperado": esperado }));
     }
     std::fs::write(pasta.join("busca_esperada.json"), serde_json::to_string_pretty(&gravar).unwrap()).unwrap();
+    l.para_o_programa();
 }
 
 /// Só à mão: muda a loja de teste por fora, como num banco antigo ou

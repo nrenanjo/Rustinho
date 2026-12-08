@@ -62,6 +62,10 @@ pub mod qobject {
         #[qinvokable]
         fn chamar_demorado(self: Pin<&mut Self>, comando: &QString, dados: &QString) -> i32;
 
+        /// Cancela o aperto daquela abertura antes de aplicar o resultado.
+        #[qinvokable]
+        fn cancelar_aperto(self: Pin<&mut Self>, pedido: i32);
+
         /// Um comando demorado terminou.
         #[qsignal]
         fn terminou(self: Pin<&mut Self>, pedido: i32, resposta: QString);
@@ -98,6 +102,33 @@ pub mod qobject {
         #[qinvokable]
         fn tentar_atualizacao_de_novo(self: Pin<&mut Self>) -> bool;
 
+        /// 010 (T009b, M-30): a abertura recusou a loja deste computador por ser de antes da Beta.
+        #[qinvokable]
+        fn loja_de_antes_da_beta(self: &Self) -> bool;
+
+        /// 010 (T024b, N-1): a abertura recusou porque a atualização dos dados falhou (o banco de antes voltou).
+        #[qinvokable]
+        fn atualizacao_falhou(self: &Self) -> bool;
+
+        /// 010 (T024b, AQ-14): a abertura recusou porque os dados são de uma versão mais nova do Rustinho.
+        #[qinvokable]
+        fn dados_de_versao_mais_nova(self: &Self) -> bool;
+
+        /// 010 (T024b, AQ-1): esquece o erro guardado da abertura, para a próxima abrir de novo. `false` = não há o
+        /// que esquecer (o banco já abriu, a recusa é a da loja de antes da Beta, ou outra operação está rodando).
+        #[qinvokable]
+        fn tentar_abrir_de_novo(self: Pin<&mut Self>) -> bool;
+
+        /// 010 (T009b, M-30): guarda a loja de antes da Beta (sem mudança, em "lojas-guardadas") numa tarefa à parte,
+        /// para a próxima abertura começar uma loja nova. `false` = não começou (outra operação rodando, ou a loja
+        /// não é de antes da Beta). Avisa em `guardou`.
+        #[qinvokable]
+        fn comecar_loja_nova(self: Pin<&mut Self>) -> bool;
+
+        /// A loja antiga foi guardada ("" = deu certo; senão, o erro) e o nome da pasta onde ficou.
+        #[qsignal]
+        fn guardou(self: Pin<&mut Self>, erro: QString, pasta: QString);
+
         /// Preferência de movimento reduzido do sistema operacional (P6 / MG-8).
         #[qinvokable]
         fn movimento_reduzido_sistema(self: &Self) -> bool;
@@ -122,7 +153,19 @@ pub struct SistemaRust {
     servico: Guardado,
     /// Um comando demorado (ou a abertura) está rodando.
     ocupado: Arc<AtomicBool>,
+    aperto_em_curso: Arc<AtomicBool>,
+    pedido_aperto: Option<i32>,
+    aperto_pronto: Option<(i32, Result<rustinho_nucleo::api::ConclusaoDeAperto, String>, Liberacao)>,
     pedidos: i32,
+}
+
+impl SistemaRust {
+    fn aguardar_para(&self, comando: &str) -> bool {
+        self.ocupado.load(Ordering::SeqCst)
+            || (self.aperto_em_curso.load(Ordering::SeqCst)
+                && (rustinho_nucleo::api::TrabalhoDeAperto::trata(comando)
+                    || rustinho_nucleo::api::TROCAM_O_BANCO.contains(&comando)))
+    }
 }
 
 const AGUARDE: &str = "Aguarde: o Rustinho ainda está terminando a operação anterior.";
@@ -176,7 +219,68 @@ fn abrir_servico() -> Result<Servico, String> {
         return Err("Este Rustinho foi montado com as âncoras de TESTE da NF-e e não pode ser usado.".into());
     }
     let caminho = rustinho_nucleo::caminho_padrao();
-    Servico::abrir(&caminho).map_err(|e| format!("Não consegui abrir o banco de dados em {}. {e}", caminho.display()))
+    // Parecer 81, B-1 (U1, U3) e 010 (T024b, A3): a tela mostra só a frase do núcleo, que diz o que fazer, sem o
+    // caminho do arquivo nem o detalhe técnico (eles vão ao registro). A loja de antes da Beta, a versão mais nova e a
+    // atualização que falhou chegam com a frase própria; o resto, com a frase segura.
+    Servico::abrir(&caminho).map_err(|e| rustinho_nucleo::api::frase_da_abertura(&e, &caminho))
+}
+
+/// 010 (T024b, N-1): a abertura guardou a recusa da atualização que falhou (o texto exato do núcleo).
+fn e_atualizacao_falhou(g: &Option<Result<Servico, String>>) -> bool {
+    matches!(g, Some(Err(m)) if m == rustinho_nucleo::migracao::TEXTO_ATUALIZACAO_FALHOU)
+}
+
+/// 010 (T024b, AQ-14): a abertura guardou a recusa dos dados de uma versão mais nova (o texto exato do núcleo).
+fn e_versao_mais_nova(g: &Option<Result<Servico, String>>) -> bool {
+    matches!(g, Some(Err(m)) if m == rustinho_nucleo::banco::TEXTO_VERSAO_MAIS_NOVA)
+}
+
+/// 010 (T024b, AQ-1): tentar abrir de novo só sem outra operação rodando (nem a abertura, nem o aperto).
+fn pode_tentar(ocupado: bool, aperto: bool) -> bool {
+    !ocupado && !aperto
+}
+
+/// 010 (T024b, AQ-1): esquece o erro guardado da abertura, para a próxima chamada abrir de novo. `true` = a próxima
+/// abre (não havia nada guardado, ou o erro foi esquecido); `false` = o banco já abriu ou a recusa é a da loja de
+/// antes da Beta (essa tem o botão próprio).
+fn zerar_para_tentar(g: &mut Option<Result<Servico, String>>) -> bool {
+    match g {
+        None => true,
+        Some(Ok(_)) => false,
+        Some(Err(m)) if m == rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA => false,
+        Some(Err(_)) => {
+            *g = None;
+            true
+        }
+    }
+}
+
+/// 010 (T009b): a abertura guardou a recusa da loja de antes da Beta (o texto exato que o `abrir_servico` manda).
+fn e_recusa_de_antes_da_beta(g: &Option<Result<Servico, String>>) -> bool {
+    matches!(g, Some(Err(m)) if m == rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA)
+}
+
+/// 010 (T009b, parecer 95, B-7): a guarda falhou e a loja continua de antes da Beta (nada saiu do lugar): a recusa
+/// volta a ser a guardada, para a tela manter o botão e mostrar o erro embaixo (sem isso, a próxima abertura leria o
+/// banco de novo e, com outro Rustinho aberto, mostraria o erro genérico com o caminho inteiro).
+fn repor_a_recusa(g: &mut Option<Result<Servico, String>>, ainda_de_antes_da_beta: bool) {
+    if g.is_none() && ainda_de_antes_da_beta {
+        *g = Some(Err(rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string()));
+    }
+}
+
+/// 010 (T009b): o resultado de guardar a loja antiga para a tela: o erro ("" = deu certo) e o nome da pasta (só o
+/// nome, sem o caminho inteiro).
+fn resultado_da_loja_nova(
+    r: rustinho_nucleo::Resultado<(std::path::PathBuf, Vec<rustinho_nucleo::loja_antiga::ArquivoGuardado>)>,
+) -> (String, String) {
+    match r {
+        Ok((pasta, _)) => {
+            let nome = pasta.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            (String::new(), format!("{}/{nome}", rustinho_nucleo::loja_antiga::PASTA_DAS_GUARDADAS))
+        }
+        Err(e) => (e.para_a_tela(), String::new()),
+    }
 }
 
 /// Antes de abrir o banco (na linha da janela): o núcleo compara a
@@ -223,10 +327,10 @@ impl qobject::Sistema {
     }
 
     pub fn chamar(self: Pin<&mut Self>, comando: &QString, dados: &QString) -> QString {
-        if self.ocupado() {
+        let (comando, dados) = (comando.to_string(), dados.to_string());
+        if self.rust().aguardar_para(&comando) {
             return QString::from(&rustinho_nucleo::api::resposta_de_erro(AGUARDE));
         }
-        let (comando, dados) = (comando.to_string(), dados.to_string());
         definir_computador_se_preciso(&self.guardado());
         let resposta =
             com_servico(&self.guardado(), |s| s.chamar(&comando, &dados), rustinho_nucleo::api::resposta_de_erro);
@@ -262,8 +366,50 @@ impl qobject::Sistema {
         pedido
     }
 
+    pub fn cancelar_aperto(mut self: Pin<&mut Self>, pedido: i32) {
+        if self.rust().pedido_aperto == Some(pedido) {
+            self.as_mut().rust_mut().pedido_aperto = None;
+            // Se o resultado já chegou e está parado, ele é descartado agora (parecer 71, B-1).
+            self.concluir_aperto_pronto();
+        }
+    }
+
+    /// Sempre na fila do Qt. Fechar ou substituir o painel antes desta chamada invalida o pedido: o resultado
+    /// desistido não chega à tela, mas a senha errada conta como tentativa (parecer 71, B-1). Com uma operação
+    /// normal em curso (que segura o serviço), o resultado espera o fim dela; a linha do Qt nunca espera a trava.
+    fn concluir_aperto_pronto(mut self: Pin<&mut Self>) {
+        if self.ocupado() {
+            return;
+        }
+        let pronto = self.as_mut().rust_mut().aperto_pronto.take();
+        if let Some((pedido, resultado, liberacao)) = pronto {
+            if destino_do_aperto(self.rust().pedido_aperto, pedido) == DestinoDoAperto::Descartar {
+                if let Ok(prova) = resultado {
+                    com_servico(&self.guardado(), |s| s.descartar_aperto(prova), |_| ());
+                }
+                drop(liberacao);
+                return;
+            }
+            self.as_mut().rust_mut().pedido_aperto = None;
+            let resposta = match resultado {
+                Ok(prova) => {
+                    com_servico(&self.guardado(), |s| s.concluir_aperto(prova), rustinho_nucleo::api::resposta_de_erro)
+                }
+                Err(erro) => erro,
+            };
+            drop(liberacao);
+            self.terminou(pedido, QString::from(&resposta));
+        }
+    }
+
     pub fn chamar_demorado(mut self: Pin<&mut Self>, comando: &QString, dados: &QString) -> i32 {
-        let Some(liberacao) = comecar(&self.rust().ocupado) else {
+        let (comando, dados) = (comando.to_string(), dados.to_string());
+        let aperto = rustinho_nucleo::api::TrabalhoDeAperto::trata(&comando);
+        if self.rust().aguardar_para(&comando) {
+            return 0;
+        }
+        let trava = if aperto { &self.rust().aperto_em_curso } else { &self.rust().ocupado };
+        let Some(liberacao) = comecar(trava) else {
             return 0;
         };
         let pedido = {
@@ -271,26 +417,51 @@ impl qobject::Sistema {
             r.pedidos = r.pedidos.wrapping_add(1).max(1);
             r.pedidos
         };
-        let (comando, dados) = (comando.to_string(), dados.to_string());
         let guardado = self.guardado();
         let linha = self.qt_thread();
+        if aperto {
+            self.as_mut().rust_mut().pedido_aperto = Some(pedido);
+            let preparado = com_servico(
+                &guardado,
+                |s| s.preparar_aperto(&comando, &dados),
+                |e| Err(rustinho_nucleo::api::resposta_de_erro(e)),
+            );
+            std::thread::spawn(move || {
+                let resultado =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| preparado.and_then(|p| p.conferir())))
+                        .unwrap_or_else(|_| {
+                            // 010 (T024b, A2): a frase que diz o que fazer quando não se sabe se gravou.
+                            Err(rustinho_nucleo::api::resposta_de_erro(rustinho_nucleo::erro::TEXTO_PELA_METADE))
+                        });
+                let _ = linha.queue(move |mut obj| {
+                    // Guarda sempre: o pedido desistido ainda precisa contar a senha errada (parecer 71, B-1).
+                    obj.as_mut().rust_mut().aperto_pronto = Some((pedido, resultado, liberacao));
+                    obj.concluir_aperto_pronto();
+                });
+            });
+            return pedido;
+        }
         std::thread::spawn(move || {
             let resposta = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 com_servico(&guardado, |s| s.chamar(&comando, &dados), rustinho_nucleo::api::resposta_de_erro)
             }))
-            .unwrap_or_else(|_| rustinho_nucleo::api::resposta_de_erro("Erro interno inesperado na operação."));
+            .unwrap_or_else(|_| rustinho_nucleo::api::resposta_de_erro(rustinho_nucleo::erro::TEXTO_PELA_METADE));
             // Libera `ocupado` na própria linha do Qt imediatamente antes de emitir `terminou`:
             // fecha tanto a janela entre o fim da thread e o enfileiramento quanto a corrida
             // em que `onTerminou` dispara um novo `chamar()` antes de `drop(liberacao)`.
-            let _ = linha.queue(move |obj| {
+            let _ = linha.queue(move |mut obj| {
                 drop(liberacao);
-                obj.terminou(pedido, QString::from(&resposta));
+                obj.as_mut().terminou(pedido, QString::from(&resposta));
+                obj.concluir_aperto_pronto();
             });
         });
         pedido
     }
 
     pub fn abrir_em_segundo_plano(self: Pin<&mut Self>) {
+        if self.rust().aperto_em_curso.load(Ordering::SeqCst) {
+            return;
+        }
         let Some(liberacao) = comecar(&self.rust().ocupado) else {
             return;
         };
@@ -308,17 +479,19 @@ impl qobject::Sistema {
                     Err(m) => m.clone(),
                 }
             }))
-            .unwrap_or_else(|_| "Erro interno inesperado ao abrir o banco.".to_string());
+            .unwrap_or_else(|_| rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string());
             // Libera `ocupado` na própria linha do Qt imediatamente antes de emitir `aberto`.
-            let _ = linha.queue(move |obj| {
+            // Parecer 73, N-5: como no `terminou`, um aperto que ficou pronto durante a abertura sai agora.
+            let _ = linha.queue(move |mut obj| {
                 drop(liberacao);
-                obj.aberto(QString::from(&erro));
+                obj.as_mut().aberto(QString::from(&erro));
+                obj.concluir_aperto_pronto();
             });
         });
     }
 
     pub fn tentar_atualizacao_de_novo(self: Pin<&mut Self>) -> bool {
-        if self.ocupado() {
+        if self.ocupado() || self.rust().aperto_em_curso.load(Ordering::SeqCst) {
             return false;
         }
         let caminho = rustinho_nucleo::caminho_padrao();
@@ -328,6 +501,58 @@ impl qobject::Sistema {
             *travar(&self.guardado()) = None;
         }
         liberou
+    }
+
+    pub fn loja_de_antes_da_beta(&self) -> bool {
+        e_recusa_de_antes_da_beta(&travar(&self.guardado()))
+    }
+
+    pub fn atualizacao_falhou(&self) -> bool {
+        e_atualizacao_falhou(&travar(&self.guardado()))
+    }
+
+    pub fn dados_de_versao_mais_nova(&self) -> bool {
+        e_versao_mais_nova(&travar(&self.guardado()))
+    }
+
+    pub fn tentar_abrir_de_novo(self: Pin<&mut Self>) -> bool {
+        let aperto = self.rust().aperto_em_curso.load(Ordering::SeqCst);
+        pode_tentar(self.ocupado(), aperto) && zerar_para_tentar(&mut travar(&self.guardado()))
+    }
+
+    pub fn comecar_loja_nova(self: Pin<&mut Self>) -> bool {
+        if self.rust().aperto_em_curso.load(Ordering::SeqCst) {
+            return false;
+        }
+        // Só com a recusa de antes da Beta guardada (o banco não está aberto por este processo).
+        if !self.loja_de_antes_da_beta() {
+            return false;
+        }
+        let Some(liberacao) = comecar(&self.rust().ocupado) else {
+            return false;
+        };
+        let guardado = self.guardado();
+        let linha = self.qt_thread();
+        std::thread::spawn(move || {
+            let (erro, pasta) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                // A recusa guardada sai antes (parecer 89, A1): a próxima abertura lê o banco de novo.
+                *travar(&guardado) = None;
+                let caminho = rustinho_nucleo::caminho_padrao();
+                let r = rustinho_nucleo::loja_antiga::guardar_loja_de_antes_da_beta(&caminho);
+                if r.is_err() {
+                    let ainda = rustinho_nucleo::banco::e_de_antes_da_beta(&caminho).unwrap_or(false);
+                    repor_a_recusa(&mut travar(&guardado), ainda);
+                }
+                resultado_da_loja_nova(r)
+            }))
+            .unwrap_or_else(|_| (rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string(), String::new()));
+            let _ = linha.queue(move |mut obj| {
+                drop(liberacao);
+                obj.as_mut().guardou(QString::from(&erro), QString::from(&pasta));
+                obj.concluir_aperto_pronto();
+            });
+        });
+        true
     }
 
     pub fn imprimir(self: Pin<&mut Self>, tipo: &QString, id: &QString) -> QString {
@@ -380,10 +605,49 @@ impl qobject::Sistema {
     }
 }
 
+/// O que fazer com o resultado de um aperto que chegou: mostrar na tela (o painel ainda espera por ele) ou
+/// descartar (o painel foi fechado ou trocado), contando a senha errada no núcleo.
+#[derive(Debug, PartialEq, Eq)]
+enum DestinoDoAperto {
+    Mostrar,
+    Descartar,
+}
+
+fn destino_do_aperto(vigente: Option<i32>, chegou: i32) -> DestinoDoAperto {
+    if vigente == Some(chegou) {
+        DestinoDoAperto::Mostrar
+    } else {
+        DestinoDoAperto::Descartar
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
     use std::sync::mpsc;
+
+    #[test]
+    fn t019_m2_a_ponte_solta_as_vendas_e_protege_o_banco_da_leitura() {
+        let sistema = SistemaRust::default();
+        let aperto = comecar(&sistema.aperto_em_curso).unwrap();
+        assert!(!sistema.aguardar_para("venda_gravar"));
+        assert!(!sistema.aguardar_para("caixa_abrir"));
+        assert!(sistema.aguardar_para("gerente_liberar"));
+        for c in rustinho_nucleo::api::TROCAM_O_BANCO {
+            assert!(sistema.aguardar_para(c), "{c}");
+        }
+        drop(aperto);
+        assert!(!sistema.aguardar_para("gerente_liberar"));
+        let _normal = comecar(&sistema.ocupado).unwrap();
+        assert!(sistema.aguardar_para("venda_gravar"));
+    }
+
+    #[test]
+    fn t019_b1_aperto_desistido_vai_ao_descarte() {
+        assert_eq!(destino_do_aperto(Some(7), 7), DestinoDoAperto::Mostrar);
+        assert_eq!(destino_do_aperto(None, 7), DestinoDoAperto::Descartar, "Voltar ou Esc antes da resposta");
+        assert_eq!(destino_do_aperto(Some(8), 7), DestinoDoAperto::Descartar, "outro painel no lugar");
+    }
 
     #[test]
     fn t04_segunda_operacao_demorada_nao_comeca() {
@@ -443,5 +707,89 @@ mod testes {
         });
         assert!(tarefa.join().is_err());
         assert!(!ocupado.load(Ordering::SeqCst), "a trava não pode ficar presa");
+    }
+
+    /// 010 (T009b): o botão da loja nova só existe com a recusa de antes da Beta (o texto exato), e não com outro
+    /// erro ao abrir, nem com o banco aberto ou ainda não lido.
+    #[test]
+    fn t009b_so_a_recusa_de_antes_da_beta_libera_a_loja_nova() {
+        let antes = Some(Err(rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string()));
+        assert!(e_recusa_de_antes_da_beta(&antes));
+        assert!(!e_recusa_de_antes_da_beta(&Some(Err("Não consegui abrir o banco de dados em /x. y".into()))));
+        assert!(!e_recusa_de_antes_da_beta(&None));
+        let aberto = Some(Ok(Servico::em_memoria().unwrap()));
+        assert!(!e_recusa_de_antes_da_beta(&aberto));
+    }
+
+    /// 010 (T009b): a tela recebe só o nome da pasta guardada (sem o caminho inteiro), ou o erro em texto simples.
+    #[test]
+    fn t009b_o_resultado_da_loja_nova_para_a_tela() {
+        let pasta = std::path::PathBuf::from("/home/ana/.local/share/rustinho/lojas-guardadas/2026-12-06-031500");
+        let (erro, nome) = resultado_da_loja_nova(Ok((pasta, Vec::new())));
+        assert_eq!((erro.as_str(), nome.as_str()), ("", "lojas-guardadas/2026-12-06-031500"));
+        let (erro, nome) = resultado_da_loja_nova(Err(rustinho_nucleo::Erro::validacao("Não deu.")));
+        assert_eq!((erro.as_str(), nome.as_str()), ("Não deu.", ""));
+    }
+
+    /// 010 (T009b, parecer 95, B-7): a guarda que falha com a loja ainda de antes da Beta repõe a recusa (o botão
+    /// fica); se a loja já não é de antes da Beta, a próxima abertura lê o banco de novo; o que já estava fica.
+    #[test]
+    fn t009b_b7_a_guarda_que_falha_mantem_a_recusa() {
+        let mut g = None;
+        repor_a_recusa(&mut g, true);
+        assert!(e_recusa_de_antes_da_beta(&g), "o botão some depois da falha");
+        let mut g = None;
+        repor_a_recusa(&mut g, false);
+        assert!(g.is_none());
+        let mut g = Some(Err("outro".to_string()));
+        repor_a_recusa(&mut g, true);
+        assert!(matches!(&g, Some(Err(m)) if m == "outro"));
+    }
+
+    /// 010 (T024b, B5): a tela só esconde o "Tentar de novo" e mostra o botão próprio com a frase exata do núcleo
+    /// (não com um texto parecido, nem com o banco aberto ou ainda não lido).
+    #[test]
+    fn t024b_b5_os_leitores_so_dizem_sim_com_a_frase_exata() {
+        let falhou = Some(Err(rustinho_nucleo::migracao::TEXTO_ATUALIZACAO_FALHOU.to_string()));
+        let mais_nova = Some(Err(rustinho_nucleo::banco::TEXTO_VERSAO_MAIS_NOVA.to_string()));
+        let parecido = Some(Err(format!("{} ", rustinho_nucleo::migracao::TEXTO_ATUALIZACAO_FALHOU)));
+        let outro = Some(Err(rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string()));
+        assert!(e_atualizacao_falhou(&falhou));
+        assert!(!e_versao_mais_nova(&falhou));
+        assert!(e_versao_mais_nova(&mais_nova));
+        assert!(!e_atualizacao_falhou(&mais_nova));
+        for g in [&parecido, &outro, &None] {
+            assert!(!e_atualizacao_falhou(g));
+            assert!(!e_versao_mais_nova(g));
+        }
+        let aberto = Some(Ok(Servico::em_memoria().unwrap()));
+        assert!(!e_atualizacao_falhou(&aberto));
+        assert!(!e_versao_mais_nova(&aberto));
+    }
+
+    /// 010 (T024b, B5b): tentar abrir de novo esquece só o erro guardado comum; com o banco aberto ou com a recusa
+    /// da loja de antes da Beta, nada muda; com outra operação rodando, não tenta.
+    #[test]
+    fn t024b_b5b_tentar_abrir_de_novo_esquece_so_o_erro_comum() {
+        assert!(pode_tentar(false, false));
+        assert!(!pode_tentar(true, false));
+        assert!(!pode_tentar(false, true));
+        assert!(!pode_tentar(true, true));
+
+        let mut g: Option<Result<Servico, String>> = None;
+        assert!(zerar_para_tentar(&mut g));
+        assert!(g.is_none());
+
+        let mut g = Some(Err(rustinho_nucleo::erro::TEXTO_FRASE_SEGURA.to_string()));
+        assert!(zerar_para_tentar(&mut g), "o erro comum é esquecido");
+        assert!(g.is_none(), "a próxima chamada abre de novo");
+
+        let mut g = Some(Err(rustinho_nucleo::banco::TEXTO_ANTES_DA_BETA.to_string()));
+        assert!(!zerar_para_tentar(&mut g));
+        assert!(e_recusa_de_antes_da_beta(&g), "a recusa da loja de antes da Beta fica (o botão é outro)");
+
+        let mut g = Some(Ok(Servico::em_memoria().unwrap()));
+        assert!(!zerar_para_tentar(&mut g));
+        assert!(matches!(g, Some(Ok(_))), "o banco aberto não sai");
     }
 }

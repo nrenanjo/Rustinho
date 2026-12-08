@@ -1,8 +1,11 @@
 # Roteiro de teste à mão — Linux (vale também para o Windows)
 
+> **Histórico (até a 0.9.18).** A partir da 0.9.19 a entrada de um computador na loja é pelo convite, e este roteiro
+> não vai mais no ZIP portátil. As linhas que falam da senha da rede valem só para as versões antigas. <!-- histórico -->
+
 Para fazer **depois** dos testes automáticos e **antes** de chamar o Rustinho
-de estável. Use dados de mentira e uma pasta separada; a loja de verdade e o
-SINTEC não são tocados.
+de estável. Use dados de mentira e uma pasta separada; a loja de verdade não é
+tocada.
 
 ```
 chmod +x Rustinho-*-Linux-x86_64.AppImage
@@ -96,10 +99,10 @@ DRE, metas, olho). Faça primeiro: os cadastros dali servem para o resto.
 | G2 | Conclua uma venda e logo em seguida feche à força. Abra. | A venda está lá, com o estoque baixado. |
 | G3 | Faça backup agora e feche à força enquanto aparece "Fazendo o backup…". Abra e faça outro. | Os dados estão iguais; o backup novo funciona. |
 
-## H. Importação do SINTEC (prioridade 2)
+## H. Importação do sistema antigo (prioridade 2)
 
 Use uma **cópia** da exportação (pen drive ou pasta copiada), nunca a pasta do
-SINTEC. Anote antes quantos arquivos há na cópia.
+sistema antigo. Anote antes quantos arquivos há na cópia.
 
 | # | Faça | Deve acontecer |
 |---|---|---|
@@ -108,7 +111,7 @@ SINTEC. Anote antes quantos arquivos há na cópia.
 | H3 | Importar. | Os números batem com a prévia. |
 | H4 | Importar de novo. | Nada novo. |
 | H5 | Confira a cópia. | Mesma quantidade de arquivos; nada novo nem apagado. |
-| H6 | Abra 3 peças importadas e compare com o SINTEC. | Nome, código e preço iguais aos da nota mais nova. |
+| H6 | Abra 3 peças importadas e compare com o sistema antigo. | Nome, código e preço iguais aos da nota mais nova. |
 
 ## I. Troca de dados entre dois computadores (prioridade 2)
 
@@ -149,7 +152,7 @@ data de modificação de `%LOCALAPPDATA%\Rustinho\rustinho.db`.
 | L2 | Configure e abra Configurações → Sobre → "Pasta dos dados". | O caminho é a pasta `dados` dentro da pasta portátil. |
 | L3 | Faça um backup agora. Depois tente escolher, como pasta dos backups, uma pasta fora da pasta portátil (ex.: Documentos). | O backup aparece em `dados\backups`. A pasta de fora é recusada ("No Rustinho portátil, os backups ficam dentro da pasta dele"). |
 | L4 | Feche o portátil. Confira `%LOCALAPPDATA%\Rustinho\rustinho.db`. | Mesma data de modificação de antes (nada mudou). |
-| L5 | Com o Rustinho instalado aberto em outro computador da rede, com a troca de dados ligada: ligue a troca de dados no portátil com a **mesma** senha da rede. | O portátil não acha o caixa instalado e nada passa de um para o outro (nenhuma venda nem peça a mais em nenhum). |
-| L6 | Dois portáteis em dois computadores, com a mesma senha da rede. | Os dois se acham e trocam dados (é como se faz o FV-1 a FV-13 sem tocar na loja). |
+| L5 | Com o Rustinho instalado aberto em outro computador da rede, com a troca de dados ligada: ligue a troca de dados no portátil com a **mesma** senha da rede. | O portátil não acha o caixa instalado e nada passa de um para o outro (nenhuma venda nem peça a mais em nenhum). | <!-- histórico -->
+| L6 | Dois portáteis em dois computadores, com a mesma senha da rede. | Os dois se acham e trocam dados (é como se faz o FV-1 a FV-13 sem tocar na loja). | <!-- histórico -->
 | L7 | Apague a pasta portátil. | Nada fica no computador (o Rustinho instalado continua igual). |
 

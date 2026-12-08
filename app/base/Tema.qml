@@ -57,7 +57,8 @@ QtObject {
     // Vermelho sobre a linha escolhida (magenta nos três temas: branco).
     readonly property color vermelhoSobre: "#FFFFFF"
     readonly property color rosaSobre: roxo ? "#E5C6D8" : escuro ? "#4A2D3F" : "#F0DCE8"
-    readonly property color dica: roxo ? "#6E6472" : escuro ? "#A396A8" : "#6E6472"          // texto de exemplo nos campos
+    // Texto de exemplo nos campos: 4,5:1 também no campo cinza de só leitura (#E6E1E8) (BUG-20261208-L5CO).
+    readonly property color dica: roxo ? "#5E5562" : escuro ? "#A396A8" : "#5E5562"
     // Pílulas da tela inicial e notificações (0.9.15).
     readonly property color cartao: roxo ? "#DDDBDE" : escuro ? "#1C1820" : "#FFFFFF"       // fundo da pílula
     readonly property color bordaCartao: roxo ? "#5A0257" : escuro ? "#3B2F40" : "#D3C4DA"  // contorno fino

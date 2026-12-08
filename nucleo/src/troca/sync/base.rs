@@ -26,8 +26,6 @@ pub(super) const TAMANHO_PEDIDO: usize = 64 * 1024;
 pub(super) const CONEXOES_MAXIMAS: usize = 8;
 /// Diferença de relógio entre caixas que já vira aviso.
 pub(super) const RELOGIO_TOLERANCIA_MS: i64 = 2 * 60 * 1000;
-/// Começo de toda mensagem do protocolo 3 (ordem e história das alterações).
-pub(super) const MAGICA: &[u8; 4] = b"RST3";
 /// Versão do protocolo, também dentro de cada pedido e resposta.
 pub const PROTOCOLO: i64 = 3;
 pub(super) const PROTOCOLO_DIFERENTE: &str =

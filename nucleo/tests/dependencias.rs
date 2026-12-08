@@ -40,11 +40,13 @@ use std::path::{Path, PathBuf};
 ///   dos cheques de `vendas` para `cheques`, as duas consultas do resumo do
 ///   caixa para `caixa` e a OS que vira venda para `vendas`; 13 setas saíram.
 ///   Ficam 30; do componente C, só `cheques ↔ receber` (decisão do dono).
+/// - 0.9.19 Beta (010, T005): saiu o `loja::garantir_ao_abrir` (não se cria loja sem senha), e com ele a seta
+///   `banco → loja`.
 #[rustfmt::skip]
 const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
     ("arquivos", &["registro"]),
     ("backup", &["banco", "loja", "portatil", "sync"]),
-    ("banco", &["backup", "faixas", "loja", "migracao", "portatil", "sync"]),
+    ("banco", &["backup", "faixas", "migracao", "portatil", "sync"]),
     ("caminhos", &["sync"]),
     ("cheques", &["receber"]),
     ("faixas", &["pessoas", "produtos", "sync"]),

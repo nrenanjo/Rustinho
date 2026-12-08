@@ -54,12 +54,6 @@ def sha(caminho):
     return hashlib.sha256(open(caminho, "rb").read()).hexdigest()
 
 
-# A loja antiga (estrutura 22) tem a gerente Ana com a senha de antes da DP-33
-# (4 caracteres, `testes_rvi03::loja_v22`): a senha antiga continua entrando (só
-# a senha nova de gerente exige 8). Desde a 0.9.19-dev.2 a senha padrão dos
-# roteiros (`telas_d09.SENHA`) é a de uma loja nova, de 8 caracteres.
-SENHA_DA_LOJA_V22 = "1234"
-
 
 def montar_loja_v22_com_defeito(pasta):
     """RVI-03: loja de versão anterior (estrutura 22), com defeito, e um backup
@@ -75,9 +69,11 @@ def versao_do_banco(db):
 
 
 def banco_antigo(fotos):
-    """RVI-03: banco de versão anterior com defeito. O programa não atualiza a
-    estrutura nem trata o banco como loja vazia: mostra a entrada, a faixa do
-    modo seguro e o aviso no Início, e o arquivo não muda."""
+    """RVI-03 com o M-30 (010): uma loja de versão anterior (estrutura 22), com
+    dados, é recusada antes de qualquer migração. A tela diz que a Beta é só
+    para lojas novas, ninguém entra, e o arquivo não muda (nem a estrutura, nem
+    cópias de migração). A restauração pela tela de Backup saiu: numa loja
+    recusada não se entra."""
     tudo_certo = True
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-seguro-v22-")
     try:
@@ -87,31 +83,16 @@ def banco_antigo(fotos):
         arquivos_antes = sorted(os.listdir(pasta))
         r = Rustinho(pasta, "TelaInicio", {}, fotos, "seguro-v22")
         try:
-            r.entrar("Ana", SENHA_DA_LOJA_V22)
             time.sleep(3)
             textos = r.textos()
             tudo_certo &= conferir(
-                "banco antigo com defeito: entra (não é loja vazia), faixa e aviso do modo seguro no Início",
+                "banco antigo: a Beta recusa a loja e diz o que fazer (M-30)",
                 r.foto("-1"), textos,
-                tem=["Modo seguro", "o banco de dados tem defeito"],
-                nao_tem=["Vamos preparar este"],
+                tem=["Esta loja é de uma versão anterior do Rustinho", "Use a versão em que esta loja foi criada"],
+                # Parecer 81, B-1 (U1, U3): sem o caminho do arquivo nem o "Tentar de novo", que nunca adiantaria.
+                nao_tem=["Vamos preparar este", "Modo seguro", "Não consegui abrir o banco de dados", "rustinho.db",
+                         "Tentar de novo"],
             )
-        finally:
-            r.fechar()
-        time.sleep(1)
-        # O caminho de recuperação: Configurações › Backup lista o backup bom
-        # com o botão de restaurar.
-        r = Rustinho(pasta, "TelaConfiguracoes", {"secao": "backup"}, fotos, "seguro-v22-backup")
-        try:
-            r.entrar("Ana", SENHA_DA_LOJA_V22)
-            time.sleep(3)
-            textos = r.textos()
-            botoes = sum(1 for _, _, t in textos if t.strip() == "Restaurar")
-            r.foto("-1")
-            ok = botoes >= 2
-            print(("✔ " if ok else "✘ ") + "banco antigo com defeito: Configurações › Backup lista o backup bom para "
-                  f"restaurar ({botoes} textos \"Restaurar\": o título e o botão de cada backup)")
-            tudo_certo &= ok
         finally:
             r.fechar()
         time.sleep(2)
@@ -130,6 +111,51 @@ def banco_antigo(fotos):
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
     return tudo_certo
+
+
+def backup_bom_no_modo_seguro(fotos):
+    """T023 (parecer 115, B-7): o caminho de recuperação, que saiu com o caso da loja antiga (numa loja recusada não se
+    entra), volta numa loja da versão atual. A loja abre normal e fecha pela janela (o backup ao fechar); depois o
+    banco é estragado, e no modo seguro Configurações › Backup lista o backup bom com o botão "Restaurar"."""
+    pasta = tempfile.mkdtemp(prefix="rustinho-loja-seguro-backup-")
+    try:
+        montar_loja(pasta)
+        backups = os.path.join(pasta, "backups")
+        r = Rustinho(pasta, "TelaInicio", {}, fotos, "seguro-backup-bom")
+        try:
+            r.entrar("Ana")
+            time.sleep(2)
+            xdo("key", "ctrl+shift+F11")   # fecha pela janela: o mesmo caminho do "fechar" da pessoa
+            try:
+                r.p.wait(90)
+            except subprocess.TimeoutExpired:
+                pass
+        finally:
+            r.fechar()
+        bons = [b for b in (sorted(os.listdir(backups)) if os.path.isdir(backups) else [])
+                if not b.startswith(".") and "defeito" not in b]
+        ok = bool(bons)
+        print(("✔ " if ok else "✘ ") + "backup bom: fechar a loja sadia guarda um backup"
+              + (f" ({len(bons)})" if ok else " (nenhum na pasta backups)"))
+        if not ok:
+            return False
+        estragar_lista_livre(os.path.join(pasta, "rustinho.db"))
+        r = Rustinho(pasta, "TelaConfiguracoes", {"secao": "backup"}, fotos, "seguro-backup-bom-lista")
+        try:
+            r.entrar("Ana")
+            time.sleep(3)
+            textos = r.textos()
+            r.foto("-1")
+            seguro = any("modo seguro" in t.lower() for _, _, t in textos)
+            botoes = sum(1 for _, _, t in textos if t.strip() == "Restaurar")
+            ok = seguro and botoes >= 2
+            print(("✔ " if ok else "✘ ") + "modo seguro: Configurações › Backup lista o backup bom para restaurar "
+                  f"(modo seguro {seguro}; {botoes} textos \"Restaurar\": o título e o botão de cada backup)")
+            return ok
+        finally:
+            r.fechar()
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
 
 
 def main():
@@ -176,6 +202,7 @@ def main():
         print(("✔ " if ok else "✘ ") + "modo seguro: nenhum backup comum novo" + ("" if ok else f": {novos}"))
         tudo_certo &= ok
         tudo_certo &= banco_antigo(fotos)
+        tudo_certo &= backup_bom_no_modo_seguro(fotos)
     finally:
         xvfb.terminate()
         shutil.rmtree(pasta, ignore_errors=True)

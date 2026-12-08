@@ -194,8 +194,10 @@ def main():
                r2.tem("1 outro usuário ativo") and not r2.tem("Oficina da Bia")
                and not r2.tem("Segredo Ativo Bia Outro Caixa"),
                r2.foto("-2-dr3-sigilo"))
+            # T023 (parecer 121 M-5, 122 B-4): sem o código aleatório do computador; diz "do computador anterior".
             ok("DR-6: rascunho próprio vindo em backup de outro caixa aparece preservado e sinalizado",
-               r2.tem("caixa-antigo-B") and r2.tem("OS Fusca 1978"))
+               r2.tem("do computador anterior") and r2.tem("OS Fusca 1978") and not r2.tem("caixa-antigo-B"),
+               r2.foto("-2b-dr6-outro-computador"))
 
             # Clica em "Continuar" para reabrir a ficha da peça do ponto exato em que parou:
             r2.clicar("Continuar")
@@ -210,6 +212,22 @@ def main():
                r2.esperar(lambda: r2.tem("Descartar alterações?")))
             r2.clicar("Descartar")
             ok("Retomada: voltou ao Início", r2.esperar(lambda: r2.tem("Vender / Receber")))
+
+            # T023 (parecer 121 M-5): o rascunho do computador anterior tem saída: quem o começou descarta, com confirmação.
+            t = r2.textos()
+            fusca = [(x, y) for x, y, tx in t if "OS Fusca 1978" in tx]
+            botoes = [(x, y) for x, y, tx in t if tx == "Descartar"]
+            perto = min(botoes, key=lambda b: abs(b[1] - fusca[0][1])) if fusca and botoes else None
+            ok("DR-6: o rascunho do computador anterior tem o botão Descartar na mesma linha",
+               perto is not None and abs(perto[1] - fusca[0][1]) <= 30, r2.foto("-2c-dr6-descartar"))
+            if perto is not None:
+                xdo("mousemove", str(perto[0]), str(perto[1]), "click", "1")
+                ok("DR-6: Descartar pede confirmação",
+                   r2.esperar(lambda: r2.tem("Descartar este rascunho?") and r2.tem("OS Fusca 1978")))
+                r2.clicar("Descartar rascunho")
+                ok("DR-6: o rascunho do computador anterior saiu do Início",
+                   r2.esperar(lambda: r2.tem("Vender / Receber") and not r2.tem("OS Fusca 1978")),
+                   r2.foto("-2d-dr6-descartado"))
 
             # Agora desativa Bia no banco para testar a exceção auditável 7b (REC-2) + selo "abandonado" (DR-5):
             c = conexao_db(pasta)
@@ -257,7 +275,8 @@ def main():
             c.execute("BEGIN IMMEDIATE")
             c.execute(
                 """INSERT INTO operacao_em_curso (chave, comando, usuario_id, iniciada_em, iniciada_ms, abertura, resumo)
-                   VALUES (X'AA01', 'venda_concluir', ?, '2026-11-23T04:00:00Z', 1763870400000, 1, 'Venda · R$ 150,00')""",
+                   VALUES (X'AA01', 'venda_concluir', ?, '2026-11-23T04:00:00Z', 1763870400000,
+                           (SELECT COALESCE(MAX(numero), 0) FROM programa_abertura), 'Venda · R$ 150,00')""",
                 (bia_id,),
             )
             c.execute("COMMIT")

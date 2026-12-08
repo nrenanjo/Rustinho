@@ -68,7 +68,7 @@ fn loja(nome: &str) -> Loja {
         json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
     );
     peca(&mut s, "Antes do backup");
-    ok(&mut s, "sync_salvar", json!({ "ligado": true, "senha": "rede-da-loja", "enderecos": "" }));
+    ok(&mut s, "sync_salvar", json!({ "ligado": true, "enderecos": "" }));
     s.banco_para_teste()
         .conn
         .execute(
@@ -143,6 +143,36 @@ fn restaurar_caindo(l: &Loja, etapa: &'static str) -> Value {
     assert_eq!(r["ok"], false, "a queda simulada não aconteceu: {r}");
     assert!(marca(l).exists(), "a marca da restauração fica (a queda foi depois de gravá-la)");
     r
+}
+
+/// Parecer 114, M-1 (T023): a gravação da marca falha no meio (disco cheio, por exemplo). A restauração é recusada,
+/// e nenhuma marca fica ao lado do banco (nem inteira, nem pela metade, nem a provisória): a troca de dados não para, e
+/// a próxima abertura não avisa de uma restauração que nem começou.
+#[test]
+fn t023_a_marca_que_falha_ao_gravar_nao_fica() {
+    let l = loja("t023-marca");
+    {
+        let _vez = backup::testes::um_por_vez();
+        let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+        ok(&mut s, "entrar", json!({ "id": l.ana, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set("gravar_a_marca"));
+        let r = chamar(&mut s, "backup_restaurar", json!({ "arquivo": l.backup, "nuvem": false, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set(""));
+        assert_eq!(r["ok"], false, "a falha simulada não aconteceu: {r}");
+        assert!(!marca(&l).exists(), "nenhuma marca pela metade ao lado do banco");
+        assert!(!crate::banco::restauracao_pela_metade(&l.db), "a troca de dados não fica parada");
+        let sobras: Vec<String> = std::fs::read_dir(&l.pasta)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".restaurando"))
+            .collect();
+        assert!(sobras.is_empty(), "sobras da marca: {sobras:?}");
+    }
+    drop(crate::banco::Banco::abrir(&l.db).unwrap());
+    assert_eq!(aviso_da_restauracao(&l.db), None, "nenhum aviso de restauração interrompida");
+    assert!(tem_peca(&l.db, "Depois do backup"), "os dados são os de antes");
+    let _ = std::fs::remove_dir_all(&l.pasta);
 }
 
 /// M6 da R1 da 008: segue um dos dois botões da faixa da tela de Backup como a tela faz (a cópia que o resumo dá, pela
@@ -471,6 +501,28 @@ fn estab_erro_depois_da_troca_nao_deixa_usar_o_banco_pela_metade() {
     assert_eq!(restauracoes_na_auditoria(&l.db), 1);
     assert_eq!(numero(&l.db, "SELECT COUNT(*) FROM caixa_sessao WHERE fechado_em IS NULL"), 0);
     conferir_banco(&l.db);
+    let _ = std::fs::remove_dir_all(&l.pasta);
+}
+
+/// 010 (T024a, T7; ponto o do plano): o erro depois de trocar o banco mostra só a frase da restauração pela metade,
+/// sem o "({e})" técnico no fim (o detalhe já vai ao registro). A frase pura é a mesma que a troca de dados e os
+/// ajustes usam (`motor.rs`, `ajustes.rs`).
+#[test]
+fn t024a_restauracao_pela_metade_mostra_so_a_frase() {
+    let l = loja("t024a-pela-metade");
+    {
+        let _vez = backup::testes::um_por_vez();
+        let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+        ok(&mut s, "entrar", json!({ "id": l.ana, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set("falhar_ao_terminar"));
+        let r = chamar(&mut s, "backup_restaurar", json!({ "arquivo": l.backup, "nuvem": false, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set(""));
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(r["erro"], crate::banco::RESTAURACAO_PELA_METADE, "{r}");
+    }
+    // Ao abrir, a restauração termina (como no teste de cima).
+    drop(crate::banco::Banco::abrir(&l.db).unwrap());
+    assert!(!marca(&l).exists());
     let _ = std::fs::remove_dir_all(&l.pasta);
 }
 

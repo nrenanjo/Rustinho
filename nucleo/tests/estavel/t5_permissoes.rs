@@ -52,6 +52,23 @@ fn dados_para(c: &str, p: &Povo) -> Value {
     }
 }
 
+/// Parecer 116, M-2 (T023): numa loja da Beta, os comandos que conferem a senha do próprio pedido recusam o caixa
+/// sem senha com "Digite a senha de um gerente" (campo `senha`), não com "Só o gerente". Lista fechada, igual à do
+/// `api.rs` (`SENHA_NO_PEDIDO`): um comando fora dela continua exigindo "Só o gerente".
+fn pede_a_senha_no_pedido(comando: &str, r: &Value) -> bool {
+    const SENHA_NO_PEDIDO: [&str; 5] = [
+        "p4_gerar_convite",
+        "p4_aprovar_este_computador",
+        "caixa_retirar",
+        "p4_retirar_aprovados_por",
+        "gerente_salvar",
+    ];
+    SENHA_NO_PEDIDO.contains(&comando)
+        && r["ok"] == false
+        && r["campo"] == "senha"
+        && r["erro"] == api::TEXTO_DIGITE_A_SENHA_DO_GERENTE
+}
+
 /// T5.1 — Cada comando do gerente, chamado direto por um caixa, é recusado
 /// com a mensagem do gerente, e nada muda no banco.
 #[test]
@@ -64,7 +81,7 @@ fn t5_1_caixa_chamando_direto_cada_funcao_do_gerente() {
     for c in &lista {
         let r = l.chamar(c, dados_para(c, &p));
         let msg = r["erro"].as_str().unwrap_or_default();
-        if r["ok"] != false || !msg.contains("Só o gerente") {
+        if r["ok"] != false || !(msg.contains("Só o gerente") || pede_a_senha_no_pedido(c, &r)) {
             passaram.push(format!("{c}: {r}"));
         }
     }
@@ -173,7 +190,9 @@ fn t5_6_mudanca_feita_em_outro_caixa_vale_na_hora() {
     let p = povoar(&mut l);
     l.ok(
         "usuario_salvar",
-        json!({ "nome": "Cida", "senha": "43218765", "senha2": "43218765", "ativo": true, "gerente": true }),
+        // 010 (T005 P5): criar um gerente leva a senha do gerente que cria.
+        json!({ "nome": "Cida", "senha": "43218765", "senha2": "43218765", "ativo": true, "gerente": true,
+                "senha_gerente": SENHA_ANA }),
     );
     l.entrar("Cida", "43218765");
     l.ok("estoque_ajustar", json!({ "produtoId": p.filtro, "quantidade": "5", "motivo": "contagem" }));
@@ -270,8 +289,8 @@ fn t5_10_simultaneidade_nao_abre_a_pilula_gerente() {
     let m = l.erro("gerente_ler", json!({}));
     assert!(m.contains("Só o gerente"), "{m}");
     // Mudar as permissões continua pedindo a senha para a gravação.
-    let m = l.erro("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
-    assert!(m.contains("Só o gerente"), "{m}");
+    let r = l.chamar("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
+    assert!(pede_a_senha_no_pedido("gerente_salvar", &r), "{r}");
     // E a pílula Gerente sozinha não abre a Simultaneidade.
     l.ok("gerente_encerrar", json!({}));
     l.ok("gerente_liberar", json!({ "senha": SENHA_ANA, "acao": "gerente" }));
@@ -291,27 +310,23 @@ fn t5_10_simultaneidade_nao_abre_a_pilula_gerente() {
 fn r9_desligar_a_troca_de_dados_e_do_gerente() {
     let (mut l, _p) = loja_com_bia();
     l.entrar("Ana", SENHA_ANA);
-    l.ok("sync_salvar", json!({ "ligado": true, "senha": "rede-da-loja", "enderecos": "" }));
-    l.ok("gerente_salvar", json!({ "acoes": { "configuracoes": false } }));
+    l.ok("sync_salvar", json!({ "ligado": true, "enderecos": "" }));
+    // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
+    l.ok("gerente_salvar", json!({ "acoes": { "configuracoes": false }, "senha": SENHA_ANA }));
     l.entrar("Bia", SENHA_BIA);
-    let desligar = json!({ "ligado": false, "senha": "", "enderecos": "" });
+    let desligar = json!({ "ligado": false, "enderecos": "" });
     let r = l.chamar("sync_salvar", desligar.clone());
     assert_eq!(r["ok"], false, "a Bia desligou a troca sem o gerente: {r}");
     assert_eq!(r["campo"], "gerente", "{r}");
     assert_eq!(l.ok("sync_ler", json!({}))["ligado"], true, "a recusa não pode desligar");
     // Os endereços (o resto das Configurações liberadas) continuam com a Bia.
-    l.ok("sync_salvar", json!({ "ligado": true, "senha": "", "enderecos": "" }));
+    l.ok("sync_salvar", json!({ "ligado": true, "enderecos": "" }));
     // Com a senha do gerente para esta gravação, desliga.
     l.ok("gerente_liberar", json!({ "senha": SENHA_ANA, "comando": "sync_salvar", "dados": desligar }));
     l.ok("sync_salvar", desligar);
     assert_eq!(l.ok("sync_ler", json!({}))["ligado"], false);
-    // B-N4 da revisão R2: ligar (pela Ana, gerente) e desligar (pela Bia, com a senha) ficam no histórico; a senha da
-    // rede nunca vai para o registro.
+    // B-N4 da revisão R2: ligar (pela Ana, gerente) e desligar (pela Bia, com a senha) ficam no histórico. (T006b,
+    // D15: a senha da rede saiu, e com ela o registro da troca de senha.)
     assert_eq!(l.numero("SELECT COUNT(*) FROM auditoria WHERE acao = 'troca.ligar'"), 1);
     assert_eq!(l.numero("SELECT COUNT(*) FROM auditoria WHERE acao = 'troca.desligar'"), 1);
-    assert_eq!(
-        l.numero("SELECT COUNT(*) FROM auditoria WHERE acao LIKE 'troca.%' AND detalhes LIKE '%rede-da-loja%'"),
-        0
-    );
-    assert_eq!(l.numero("SELECT COUNT(*) FROM auditoria WHERE acao = 'troca.senha'"), 1, "a senha nova (só o fato)");
 }

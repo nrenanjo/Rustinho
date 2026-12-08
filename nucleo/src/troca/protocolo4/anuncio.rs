@@ -15,15 +15,16 @@
 //! anúncio só diz por onde achar o caixa: quem ele diz ser é provado de novo
 //! no canal autenticado (etapa 4).
 //!
-//! **Não está ligado à rede.** O `Motor` continua mandando o anúncio do
-//! protocolo 3: trocar exige o canal autenticado (decisão A5) e a convivência
-//! com os caixas da 0.9.17 (decisão A4). Enquanto o anúncio antigo sair, o
-//! R-01 continua aberto; estas funções ficam prontas para a etapa que ligar.
+//! **Está ligado à rede** desde a 010 (T006b): o protocolo 3 saiu, e o `Motor` manda só este anúncio. (Histórico: na
+//! etapa 3, o anúncio antigo ainda saía, pela convivência com os caixas da 0.9.17.)
 //!
 //! Formato (versão 1, no máximo 256 bytes):
 //! `RSA4` | versão (1) | momento em ms, com sinal (8) | nonce (16) |
 //! chave Ed25519 (32) | porta (2) | tamanho da loja (1) | loja (1 a 128,
 //! UTF-8) | assinatura Ed25519 (64) sobre tudo o que vem antes.
+//!
+//! 010 (T006a, P7; H5, I5): a versão 2, de uma loja da Beta, leva também o resumo da linha-raiz (32), depois da porta.
+//! Quem ouve um anúncio da mesma `loja_id` com outra linha-raiz sabe que é outra loja.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -33,6 +34,8 @@ use crate::erro::{Erro, Resultado};
 /// Começo de todo anúncio assinado (diferente do `RST3` do protocolo 3).
 pub const MAGICA_ANUNCIO: &[u8; 4] = b"RSA4";
 const VERSAO: u8 = 1;
+/// 010 (T006a, P7): a versão com o resumo da linha-raiz.
+const VERSAO_BETA: u8 = 2;
 /// Distância máxima entre o momento do anúncio e o relógio de quem recebe.
 /// Folgada de propósito: relógios de caixas da mesma loja costumam diferir
 /// alguns minutos (o aviso de relógio do protocolo 3 é de 2 min).
@@ -56,6 +59,8 @@ pub struct Anuncio {
     pub porta: u16,
     pub momento_ms: i64,
     pub nonce: [u8; 16],
+    /// 010 (T006a, P7): o resumo da linha-raiz (só na versão 2).
+    pub raiz: Option<[u8; 32]>,
 }
 
 /// Por que um anúncio foi recusado (para o registro; nada disso vira aviso
@@ -87,11 +92,29 @@ pub fn montar(id: &Identidade, loja_id: &str, porta: u16, agora_ms: i64) -> Resu
     montar_com(id, loja_id, porta, agora_ms, nonce)
 }
 
+/// 010 (T006a, P7): o anúncio de uma loja da Beta (versão 2), com o resumo da linha-raiz.
+pub fn montar_beta(id: &Identidade, loja_id: &str, raiz: &[u8; 32], porta: u16, agora_ms: i64) -> Resultado<Vec<u8>> {
+    let mut nonce = [0u8; 16];
+    getrandom::fill(&mut nonce).map_err(|e| Erro::Interno(format!("sem números aleatórios: {e}")))?;
+    montar_versao(id, loja_id, Some(raiz), porta, agora_ms, nonce)
+}
+
 /// [`montar`] com o nonce dado (os testes conferem que o anúncio é o mesmo
 /// com qualquer senha da rede).
 pub(crate) fn montar_com(
     id: &Identidade,
     loja_id: &str,
+    porta: u16,
+    momento_ms: i64,
+    nonce: [u8; 16],
+) -> Resultado<Vec<u8>> {
+    montar_versao(id, loja_id, None, porta, momento_ms, nonce)
+}
+
+fn montar_versao(
+    id: &Identidade,
+    loja_id: &str,
+    raiz: Option<&[u8; 32]>,
     porta: u16,
     momento_ms: i64,
     nonce: [u8; 16],
@@ -105,13 +128,16 @@ pub(crate) fn montar_com(
     if porta == 0 {
         return Err(Erro::Interno("porta 0 no anúncio".into()));
     }
-    let mut v = Vec::with_capacity(FIXO + loja_id.len() + 64);
+    let mut v = Vec::with_capacity(FIXO + 32 + loja_id.len() + 64);
     v.extend_from_slice(MAGICA_ANUNCIO);
-    v.push(VERSAO);
+    v.push(if raiz.is_some() { VERSAO_BETA } else { VERSAO });
     v.extend_from_slice(&momento_ms.to_be_bytes());
     v.extend_from_slice(&nonce);
     v.extend_from_slice(&id.publica());
     v.extend_from_slice(&porta.to_be_bytes());
+    if let Some(r) = raiz {
+        v.extend_from_slice(r);
+    }
     v.push(loja_id.len() as u8);
     v.extend_from_slice(loja_id.as_bytes());
     let assinatura = id.assinar(Dominio::Anuncio, &v);
@@ -122,18 +148,26 @@ pub(crate) fn montar_com(
 /// Lê e confere um anúncio: formato, janela de tempo e assinatura. Não olha
 /// loja, autorização nem repetição (veja [`verificar_anuncio`]).
 pub fn abrir(bytes: &[u8], agora_ms: i64) -> Result<Anuncio, Recusa> {
-    if bytes.len() < FIXO + 1 + 64 || bytes[..4] != MAGICA_ANUNCIO[..] || bytes[4] != VERSAO {
+    if bytes.len() < 5 || bytes[..4] != MAGICA_ANUNCIO[..] || (bytes[4] != VERSAO && bytes[4] != VERSAO_BETA) {
         return Err(Recusa::Formato);
     }
-    let tamanho = usize::from(bytes[FIXO - 1]);
-    if tamanho == 0 || tamanho > LOJA_MAXIMA || bytes.len() != FIXO + tamanho + 64 {
+    // 010 (T006a, P7): na versão 2, o resumo da linha-raiz vem antes do tamanho da loja.
+    let extra = if bytes[4] == VERSAO_BETA { 32 } else { 0 };
+    let fixo = FIXO + extra;
+    if bytes.len() < fixo + 1 + 64 {
+        return Err(Recusa::Formato);
+    }
+    let tamanho = usize::from(bytes[fixo - 1]);
+    if tamanho == 0 || tamanho > LOJA_MAXIMA || bytes.len() != fixo + tamanho + 64 {
         return Err(Recusa::Formato);
     }
     let momento_ms = i64::from_be_bytes(bytes[5..13].try_into().map_err(|_| Recusa::Formato)?);
     let nonce: [u8; 16] = bytes[13..29].try_into().map_err(|_| Recusa::Formato)?;
     let chave: Chave = bytes[29..61].try_into().map_err(|_| Recusa::Formato)?;
     let porta = u16::from_be_bytes([bytes[61], bytes[62]]);
-    let loja_id = std::str::from_utf8(&bytes[FIXO..FIXO + tamanho]).map_err(|_| Recusa::Formato)?;
+    let raiz: Option<[u8; 32]> =
+        if extra > 0 { Some(bytes[63..95].try_into().map_err(|_| Recusa::Formato)?) } else { None };
+    let loja_id = std::str::from_utf8(&bytes[fixo..fixo + tamanho]).map_err(|_| Recusa::Formato)?;
     if porta == 0 {
         return Err(Recusa::Formato);
     }
@@ -141,12 +175,12 @@ pub fn abrir(bytes: &[u8], agora_ms: i64) -> Result<Anuncio, Recusa> {
     if agora_ms.abs_diff(momento_ms) > JANELA_MS as u64 {
         return Err(Recusa::ForaDaJanela);
     }
-    let (assinado, assinatura) = bytes.split_at(FIXO + tamanho);
+    let (assinado, assinatura) = bytes.split_at(fixo + tamanho);
     let assinatura: Assinatura = assinatura.try_into().map_err(|_| Recusa::Formato)?;
     if !verificar(Dominio::Anuncio, &chave, assinado, &assinatura) {
         return Err(Recusa::Assinatura);
     }
-    Ok(Anuncio { loja_id: loja_id.to_string(), chave, porta, momento_ms, nonce })
+    Ok(Anuncio { loja_id: loja_id.to_string(), chave, porta, momento_ms, nonce, raiz })
 }
 
 /// Os anúncios já aceitos, para recusar repetição enquanto estão na janela.
@@ -208,7 +242,6 @@ pub fn verificar_anuncio(
 
 #[cfg(test)]
 mod testes {
-    use super::super::aprovados::{self, Pedido, Situacao};
     use super::*;
 
     const AGORA: i64 = 1_793_000_000_000;
@@ -230,6 +263,26 @@ mod testes {
         assert!(montar(&id, &"x".repeat(LOJA_MAXIMA + 1), 47810, AGORA).is_err());
         assert!(montar(&id, LOJA, 0, AGORA).is_err());
         assert!(abrir(&montar(&id, &"x".repeat(LOJA_MAXIMA), 1, AGORA).unwrap(), AGORA).is_ok());
+    }
+
+    /// 010 (T006a, P7): o anúncio da Beta (versão 2) leva o resumo da linha-raiz, assinado; a versão 1 continua abrindo
+    /// (sem o resumo); mexer no resumo derruba a assinatura.
+    #[test]
+    fn anuncio_da_beta_leva_o_resumo_da_linha_raiz() {
+        let id = Identidade::gerar().unwrap();
+        let raiz = [9u8; 32];
+        let bytes = montar_beta(&id, LOJA, &raiz, 47810, AGORA).unwrap();
+        assert!(bytes.len() <= 256 + 32);
+        assert_eq!(bytes[4], VERSAO_BETA);
+        let a = abrir(&bytes, AGORA).unwrap();
+        assert_eq!((a.loja_id.as_str(), a.chave, a.porta, a.raiz), (LOJA, id.publica(), 47810, Some(raiz)));
+        assert_eq!(abrir(&montar(&id, LOJA, 47810, AGORA).unwrap(), AGORA).unwrap().raiz, None, "a versão 1");
+        let mut mexido = bytes.clone();
+        mexido[70] ^= 1;
+        assert_eq!(abrir(&mexido, AGORA), Err(Recusa::Assinatura), "o resumo vai assinado");
+        let mut versao = bytes.clone();
+        versao[4] = VERSAO;
+        assert!(abrir(&versao, AGORA).is_err(), "a versão trocada não lê");
     }
 
     /// Ninguém anuncia um caixa sem a chave privada dele, e nenhum byte do
@@ -298,36 +351,44 @@ mod testes {
                 porta: 1,
                 momento_ms: AGORA + i,
                 nonce: [1; 16],
+                raiz: None,
             };
             cheia.primeira_vez(&a, AGORA).unwrap();
         }
-        let mais =
-            Anuncio { loja_id: LOJA.into(), chave: caixa.publica(), porta: 1, momento_ms: AGORA, nonce: [2; 16] };
+        let mais = Anuncio {
+            loja_id: LOJA.into(),
+            chave: caixa.publica(),
+            porta: 1,
+            momento_ms: AGORA,
+            nonce: [2; 16],
+            raiz: None,
+        };
         assert_eq!(cheia.primeira_vez(&mais, AGORA), Err(Recusa::Excesso));
     }
 
-    /// A conferência completa com o registro da etapa 2: só caixa autorizado
-    /// da mesma loja; retirado e desconhecido ficam fora, e quem é recusado
-    /// não ocupa a lembrança de repetição.
+    /// A conferência completa com o registro da Beta (T006b, P4: era o da cadeia): só computador autorizado da mesma
+    /// loja; retirado e desconhecido ficam fora, e quem é recusado não ocupa a lembrança de repetição.
     #[test]
     fn anuncio_so_de_caixa_autorizado_da_loja() {
-        let (b, u) = crate::faixas::para_testes::loja("Caixa 1");
-        let raiz = Identidade::gerar().unwrap();
-        let r = raiz.publica();
-        aprovados::registrar_raiz(&b.conn, &raiz, LOJA, "Caixa 1", &u).unwrap();
+        use crate::troca::protocolo4::{acao, guardado, retirada};
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+        let loja = lr.loja_id.clone();
         let c2 = Identidade::gerar().unwrap();
-        aprovados::aprovar(&b.conn, &raiz, &r, LOJA, &Pedido::de(&c2), "Caixa 2", &u).unwrap();
+        crate::troca::sync::apoio_beta::aprovar_de_mentira(&b, &ana, c2.publica(), "disp-c2", "Caixa 2");
         let estranho = Identidade::gerar().unwrap();
         let mut rep = Repeticoes::nova();
         let conferir = |bytes: &[u8], rep: &mut Repeticoes| {
-            let av = aprovados::avaliar(&b.conn, &r, LOJA).unwrap();
-            verificar_anuncio(bytes, LOJA, AGORA, rep, |k| av.situacao(k) == Situacao::Autorizada)
+            let (_, reg) = guardado::registro(&b.conn, &lr).unwrap();
+            verificar_anuncio(bytes, &loja, AGORA, rep, |k| reg.autorizada(k))
         };
-        assert_eq!(conferir(&montar(&c2, LOJA, 47810, AGORA).unwrap(), &mut rep).unwrap().chave, c2.publica());
-        assert_eq!(conferir(&montar(&estranho, LOJA, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
+        assert_eq!(conferir(&montar(&c2, &loja, 47810, AGORA).unwrap(), &mut rep).unwrap().chave, c2.publica());
+        assert_eq!(conferir(&montar(&estranho, &loja, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
         assert_eq!(conferir(&montar(&c2, "outra-loja", 47810, AGORA).unwrap(), &mut rep), Err(Recusa::OutraLoja));
-        aprovados::retirar(&b.conn, &raiz, &r, LOJA, &c2.publica(), "saiu", &u).unwrap();
-        assert_eq!(conferir(&montar(&c2, LOJA, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
+        let ac = acao::abrir(&b.conn, "1234", acao::Quem::SoDoUsuario(&ana)).unwrap();
+        retirada::retirar_computador(&b.conn, &ac, "disp-c2", None, "saiu", &[0; 32]).unwrap();
+        assert_eq!(conferir(&montar(&c2, &loja, 47810, AGORA).unwrap(), &mut rep), Err(Recusa::NaoAutorizada));
         assert_eq!(rep.vistos.len(), 1, "só o anúncio aceito ficou lembrado");
     }
 }

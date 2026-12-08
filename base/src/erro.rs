@@ -42,19 +42,35 @@ impl Erro {
     }
 }
 
+/// 010 (T024b, V4; doc 26 §4): a frase segura, a de todo erro que a pessoa no caixa não precisa entender. Diz o que
+/// fazer, sem "banco de dados", "erro do programa" nem "registro técnico".
+pub const TEXTO_FRASE_SEGURA: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
+
 /// G02 (dev.3.3): o que a tela mostra de um erro do banco. O texto do SQLite
 /// ("no such table: …", "database is locked") não ajuda quem está no caixa:
-/// vai só para o registro técnico (o `Display` continua com ele, para os
-/// registros), e a tela diz o que fazer.
-pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo por um erro no banco de dados. Tente de novo; se continuar, \
-     chame o suporte (o detalhe ficou no registro técnico).";
+/// vai só para o registro (o `Display` continua com ele, para os
+/// registros), e a tela diz o que fazer. 010 (T024b): é a frase segura (o texto fica escrito aqui, para a guarda G5
+/// do `testes_textos` ler; T023, parecer 113, B-7: o teste `as_tres_frases_seguras_sao_iguais`, abaixo, as mantém
+/// iguais).
+pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
+
+/// 010 (parecer 83, B-N4b): o mesmo para o erro interno. O "Erro interno: <texto técnico>" (o nome do comando, o
+/// erro da biblioteca) não ajuda quem está no caixa: o `Display` continua com ele para o registro, e a tela
+/// recebe esta frase. 010 (T024b): a frase segura.
+pub const TEXTO_ERRO_INTERNO: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
+
+/// 010 (T024b, V4): um comando parou no meio (pânico) e pode ter gravado ou não: a pessoa confere antes de repetir e
+/// reabre o Rustinho (até lá, nada mais é gravado).
+pub const TEXTO_PELA_METADE: &str = "Não deu certo agora. Confira se a operação foi gravada antes de repetir e reabra \
+     o Rustinho; se o problema voltar, avise o suporte.";
 
 impl Erro {
-    /// A mensagem para a tela: a de sempre, menos no erro do banco (curta,
-    /// sem o texto do SQLite).
+    /// A mensagem para a tela: a de sempre, menos no erro do banco e no
+    /// erro interno (curtas, sem o texto técnico).
     pub fn para_a_tela(&self) -> String {
         match self {
             Erro::Banco(_) => TEXTO_ERRO_DO_BANCO.to_string(),
+            Erro::Interno(_) => TEXTO_ERRO_INTERNO.to_string(),
             outro => outro.to_string(),
         }
     }
@@ -83,5 +99,26 @@ impl From<rusqlite::Error> for Erro {
 impl From<serde_json::Error> for Erro {
     fn from(e: serde_json::Error) -> Self {
         Erro::Interno(format!("dados em formato inesperado ({e})"))
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// T023 (parecer 113, B-7): as três frases seguras são o mesmo texto, e a tela recebe a frase segura do erro do
+    /// banco e do interno, sem o texto técnico (que fica só no `Display`, para o registro).
+    #[test]
+    fn as_tres_frases_seguras_sao_iguais() {
+        assert_eq!(TEXTO_ERRO_DO_BANCO, TEXTO_FRASE_SEGURA);
+        assert_eq!(TEXTO_ERRO_INTERNO, TEXTO_FRASE_SEGURA);
+        let interno = Erro::Interno("comando x: detalhe técnico".into());
+        assert_eq!(interno.para_a_tela(), TEXTO_FRASE_SEGURA);
+        assert!(interno.to_string().contains("detalhe técnico"));
+        // A base só cita o tipo `rusqlite::Error` (guarda `base_fica_embaixo_sem_sql_e_sem_ciclos`).
+        use rusqlite::Error as ErroDoBanco;
+        let banco = Erro::Banco(ErroDoBanco::InvalidQuery);
+        assert_eq!(banco.para_a_tela(), TEXTO_FRASE_SEGURA);
+        assert_eq!(Erro::validacao("Digite o nome.").para_a_tela(), "Digite o nome.");
     }
 }

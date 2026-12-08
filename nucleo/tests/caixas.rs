@@ -243,10 +243,12 @@ fn mesmo_orcamento_em_dois_caixas() {
     assert_eq!(estoque::saldo(&a.conn, &p).unwrap(), estoque::saldo(&b.conn, &p).unwrap());
 }
 
-/// C-06: cada caixa tira um gerente sem ver o outro. Depois de trocar, a
-/// loja não fica sem gerente, e os dois caixas escolhem o mesmo.
+/// C-06 (010, T018; desenho A §9.5, teste 1): cada caixa tira um gerente sem ver
+/// o outro. Antes, a troca punha o mais antigo de volta como gerente; o C-06 saiu
+/// (doc 23 §4.3): depois de trocar, ninguém vira gerente e nada é anotado (o aviso
+/// "A loja está sem gerente" é da loja da Beta).
 #[test]
-fn loja_nunca_fica_sem_gerente() {
+fn o_c06_nao_promove_mais() {
     let (mut a, mut b, ana) = loja();
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "oficina-verde-77", true).unwrap();
     usuarios::definir_gerente(&a.conn, &bia.id, true).unwrap();
@@ -255,12 +257,11 @@ fn loja_nunca_fica_sem_gerente() {
     usuarios::definir_gerente(&b.conn, &bia.id, false).unwrap();
     trocar(&mut a, &mut b);
     for x in [&a, &b] {
-        assert_eq!(contar(x, "SELECT COUNT(*) FROM usuario WHERE ativo = 1 AND gerente = 1"), 1);
-        assert!(usuarios::buscar(&x.conn, &ana).unwrap().gerente, "o mais antigo volta a ser gerente");
+        assert_eq!(contar(x, "SELECT COUNT(*) FROM usuario WHERE ativo = 1 AND gerente = 1"), 0);
+        assert!(!usuarios::buscar(&x.conn, &ana).unwrap().gerente, "o mais antigo não volta a ser gerente");
+        let anotado = sync::conflitos(&x.conn).unwrap().iter().any(|c| c.tipo == "gerente");
+        assert!(!anotado, "nada anotado");
     }
-    // Fica anotado no caixa que percebeu (para o gerente conferir).
-    let anotado = |x: &Banco| sync::conflitos(&x.conn).unwrap().iter().any(|c| c.tipo == "gerente");
-    assert!(anotado(&a) || anotado(&b));
 }
 
 /// F-16: três caixas criam um usuário com o mesmo nome (com e sem acento).
@@ -1432,31 +1433,34 @@ fn rc3_1_r03_duas_conferencias_ao_mesmo_tempo_anotam_uma_vez() {
     assert_eq!(na_lista, 1, "a lista do gerente mostra {na_lista} itens da mesma parcela");
 }
 
-/// RC3-1, C-06: a loja que ficou sem gerente (o usuário mais antigo volta a
-/// ser gerente) vira um item. Com duas conferências ao mesmo tempo em A (a
-/// segunda roda quando a primeira vai gravar no `usuario`), um item só e um
-/// gerente. Era a sonda `sonda_rev3_c06_…` da revisão.
+/// RC3-1, C-06 (que saiu na Beta, T018): com a loja sem gerente e duas
+/// conferências ao mesmo tempo em A, a conferência não grava no `usuario`, não
+/// promove ninguém e não anota item. Era a sonda `sonda_rev3_c06_…` da revisão;
+/// T023 (parecer 115, B-2): o nome dizia "anotam uma vez".
 #[test]
-fn rc3_1_c06_duas_conferencias_ao_mesmo_tempo_anotam_uma_vez() {
+fn rc3_1_c06_saiu_duas_conferencias_nao_promovem_nem_anotam() {
     let (a, b, _u, caminho) = loja_em_arquivo("rc3-1-c06");
     // Sem gerente, como depois de cada caixa tirar um sem ver o outro.
     a.conn.execute("UPDATE usuario SET gerente = 0", []).unwrap();
     let rodou = conferir_ao_mesmo_tempo_quando(&a, &caminho, |acao| {
         matches!(acao, rusqlite::hooks::AuthAction::Update { table_name: "usuario", .. })
     });
-    assert_eq!(rodou, 1, "a segunda conferência rodou no meio da primeira");
+    // 010 (T018; desenho A §9): o C-06 saiu. A conferência não grava mais no `usuario` (a segunda nem chega a rodar),
+    // não anota item e não promove ninguém.
+    assert_eq!(rodou, 0, "a conferência gravou no usuario");
     let n = contar(&a, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'gerente'");
     let gerentes = contar(&a, "SELECT COUNT(*) FROM usuario WHERE ativo = 1 AND gerente = 1");
     drop((a, b));
     let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
-    assert_eq!(gerentes, 1, "a loja ficou com {gerentes} gerentes");
-    assert_eq!(n, 1, "duas conferências ao mesmo tempo anotaram {n} itens 'a loja ficou sem gerente' (C-06)");
+    assert_eq!(gerentes, 0, "a loja ficou com {gerentes} gerentes");
+    assert_eq!(n, 0, "a conferência anotou {n} itens 'a loja ficou sem gerente' (o C-06 saiu)");
 }
 
-/// RC3-1, controle do C-06: uma conferência só (sem corrida) anota um item e
-/// deixa um gerente.
+/// RC3-1, controle do C-06 (que saiu na Beta): uma conferência só (sem
+/// corrida), e outra depois, não anotam item nem promovem ninguém. T023
+/// (parecer 115, B-2): o nome dizia "anota um item".
 #[test]
-fn rc3_1_c06_uma_conferencia_anota_um_item() {
+fn rc3_1_c06_saiu_uma_conferencia_nao_promove_nem_anota() {
     let (a, b, _u, caminho) = loja_em_arquivo("rc3-1-c06-um");
     a.conn.execute("UPDATE usuario SET gerente = 0", []).unwrap();
     sync::verificar_depois(&a.conn).unwrap();
@@ -1466,7 +1470,8 @@ fn rc3_1_c06_uma_conferencia_anota_um_item() {
     let de_novo = contar(&a, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'gerente'");
     drop((a, b));
     let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
-    assert_eq!((n, gerentes, de_novo), (1, 1, 1), "itens, gerentes, itens depois de conferir de novo");
+    // 010 (T018; desenho A §9): o C-06 saiu: nenhum item, ninguém promovido.
+    assert_eq!((n, gerentes, de_novo), (0, 0, 0), "itens, gerentes, itens depois de conferir de novo");
 }
 
 /// A parcela recebida em dois caixas sem rede (o caso do R-03), com A num
@@ -1504,13 +1509,12 @@ fn parcela_recebida_nos_dois(nome: &str) -> (Banco, Banco, std::path::PathBuf) {
     (a, b, caminho)
 }
 
-/// RC4-2 (revisão cruzada 4), C-06 com a gerente inativa: um caixa desativou
-/// a gerente Ana (o `gerente` continua 1) e outro tirou o gerente da Bia. A
-/// conferência não conta a gerente inativa: a Bia volta a ser gerente e sai
-/// um item. Segura o `ativo = 1` do `NOT EXISTS` do C-06 (RC3-1): sem ele a
-/// loja ficaria sem gerente ativo para sempre.
+/// RC4-2 (revisão cruzada 4), C-06 (que saiu na Beta) com a gerente inativa:
+/// um caixa desativou a gerente Ana (o `gerente` continua 1) e outro tirou o
+/// gerente da Bia. A conferência não promove ninguém nem anota item. T023
+/// (parecer 115, B-2): o nome e o texto falavam da promoção que saiu.
 #[test]
-fn rc4_2_c06_gerente_inativa_nao_conta() {
+fn rc4_2_c06_saiu_gerente_inativa_ninguem_e_promovido() {
     let (a, b, ana, caminho) = loja_em_arquivo("rc4-2-c06");
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "oficina-verde-77", true).unwrap().id;
     a.conn.execute("UPDATE usuario SET ativo = 0, gerente = 1 WHERE id = ?1", [&ana]).unwrap();
@@ -1527,8 +1531,9 @@ fn rc4_2_c06_gerente_inativa_nao_conta() {
     let itens = contar(&a, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'gerente'");
     drop((a, b));
     let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
-    assert_eq!(gerente_ativo, vec![bia], "a loja ficou sem gerente ativo (a gerente inativa contou)");
-    assert_eq!(itens, 1);
+    // 010 (T018; desenho A §9): o C-06 saiu: a Bia não é promovida e nada é anotado.
+    assert!(gerente_ativo.is_empty(), "{gerente_ativo:?} (a Bia é {bia}): o C-06 saiu, ninguém é promovido");
+    assert_eq!(itens, 0);
 }
 
 /// RC4-2, R-03 resolvido e ainda a mais: o gerente deu por resolvido o item
@@ -1560,14 +1565,14 @@ fn rc4_2_r03_resolvido_e_ainda_a_mais_anota_de_novo() {
     );
 }
 
-/// RC4-4 (revisão cruzada 4), C-06 com o escolhido desativado no meio: entre
-/// a escolha do usuário que volta a ser gerente (o mais antigo ativo, a Ana) e
-/// o UPDATE, outro caixa desativa a Ana (a troca grava por outra conexão). A
-/// Ana não pode virar gerente inativa: nenhum item nessa conferência, e na
-/// seguinte a Bia volta e sai um item só. Corrida provocada pelo authorizer,
-/// como nos `n_f54_2_*` e `rc3_1_*`.
+/// RC4-4 (revisão cruzada 4), C-06 (que saiu na Beta) com uma desativação no
+/// meio da conferência (outro caixa desativa a Ana pela troca, por outra
+/// conexão): a conferência não grava no `usuario`, a Ana não volta a ser
+/// gerente, ninguém é promovido depois e nada é anotado. Corrida provocada pelo
+/// authorizer, como nos `n_f54_2_*` e `rc3_1_*`. T023 (parecer 115, B-2): o
+/// texto falava da escolha e da promoção que saíram.
 #[test]
-fn rc4_4_c06_escolhido_desativado_no_meio_nao_vira_gerente() {
+fn rc4_4_c06_saiu_desativada_no_meio_nao_volta_a_gerente() {
     let (a, b, ana, caminho) = loja_em_arquivo("rc4-4-c06");
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "oficina-verde-77", true).unwrap().id;
     a.conn.execute("UPDATE usuario SET gerente = 0", []).unwrap();
@@ -1593,7 +1598,8 @@ fn rc4_4_c06_escolhido_desativado_no_meio_nao_vira_gerente() {
         sync::verificar_depois(&a.conn).unwrap();
         a.conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>).unwrap();
     }
-    assert_eq!(desativou.load(std::sync::atomic::Ordering::SeqCst), 1, "a Ana foi desativada no meio");
+    // 010 (T018; desenho A §9): o C-06 saiu: a conferência não grava no `usuario` (o gancho nunca roda).
+    assert_eq!(desativou.load(std::sync::atomic::Ordering::SeqCst), 0, "a conferência gravou no usuario");
     let ana_gerente: i64 = a.conn.query_row("SELECT gerente FROM usuario WHERE id = ?1", [&ana], |l| l.get(0)).unwrap();
     sync::verificar_depois(&a.conn).unwrap();
     let gerentes_ativos: Vec<String> = a
@@ -1607,9 +1613,9 @@ fn rc4_4_c06_escolhido_desativado_no_meio_nao_vira_gerente() {
     let itens = contar(&a, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'gerente'");
     drop((a, b));
     let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
-    assert_eq!(ana_gerente, 0, "a Ana, desativada no meio, virou gerente inativa");
-    assert_eq!(gerentes_ativos, vec![bia], "a Bia volta a ser gerente na conferência seguinte");
-    assert_eq!(itens, 1, "a loja ficou sem gerente uma vez: um item só");
+    assert_eq!(ana_gerente, 0, "a Ana não volta a ser gerente");
+    assert!(gerentes_ativos.is_empty(), "{gerentes_ativos:?} (a Bia é {bia}): ninguém é promovido depois");
+    assert_eq!(itens, 0, "nada anotado");
 }
 
 /// T111 / Achado 7.2 (Hydrogen): em loja multi-caixa, descartar um rascunho cuja peça provisória já foi
@@ -1674,6 +1680,16 @@ fn t111_h7_multi_caixa_descarte_provisorio_nao_quebra_venda_offline() {
     let mut sa = rustinho_nucleo::Servico::abrir(&arq_a).unwrap();
     let uid: String = chamar(&mut sa, "usuarios_entrada", serde_json::json!({}))[0]["id"].as_str().unwrap().to_string();
     chamar(&mut sa, "entrar", serde_json::json!({ "id": uid, "senha": "balcao-azul-2026" }));
+    // 010 (T017): na Beta a senha do gerente só abre pelo cadeado, que este B (trocando pelo protocolo de antes, sem a
+    // linha-raiz) não recebe; quem entra no B é uma operadora, criada aqui, que viaja pela troca como sempre.
+    let caio = chamar(
+        &mut sa,
+        "usuario_salvar",
+        serde_json::json!({ "nome": "Caio", "senha": "mesa-verde-2026", "senha2": "mesa-verde-2026", "ativo": true }),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let imp = chamar(&mut sa, "compra_importar", serde_json::json!({ "caminho": arq_xml.display().to_string() }));
     let compra_id = imp["compras"][0]["id"].as_str().unwrap().to_string();
     let pid0 = imp["compras"][0]["itens"][0]["peca"]["id"].as_str().unwrap().to_string();
@@ -1687,7 +1703,7 @@ fn t111_h7_multi_caixa_descarte_provisorio_nao_quebra_venda_offline() {
 
     // Caixa B (offline) faz uma venda ou encomenda usando pid0!
     let mut sb = rustinho_nucleo::Servico::abrir(&arq_b).unwrap();
-    chamar(&mut sb, "entrar", serde_json::json!({ "id": uid, "senha": "balcao-azul-2026" }));
+    chamar(&mut sb, "entrar", serde_json::json!({ "id": caio, "senha": "mesa-verde-2026" }));
     chamar(
         &mut sb,
         "encomenda_criar",

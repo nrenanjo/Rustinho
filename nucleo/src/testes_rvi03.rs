@@ -45,7 +45,6 @@ fn loja_v22(pasta: &Path) -> PathBuf {
     config::gravar(&c, "caixa_nome", "Caixa 1").unwrap();
     let u = usuarios::criar(&c, "disp-v22", "Ana", "1234", true).unwrap();
     usuarios::definir_gerente(&c, &u.id, true).unwrap();
-    backup::gerente_conferido(&c, &u.id, "1234", None).unwrap();
     for n in 1..=30 {
         c.execute(
             "INSERT INTO ordem_servico (id, numero, dispositivo, caixa_nome, situacao, cliente_nome, placa, criado_em, atualizado_em)
@@ -145,6 +144,8 @@ fn nada_mexido(db: &Path, sha_antes: &str, copias: &[(PathBuf, String)], lista_a
 /// modo seguro, na estrutura antiga, sem mexer em nada.
 #[test]
 fn rvi03_banco_antigo_com_defeito_abre_em_modo_seguro_sem_migrar() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     let pasta = pasta_nova("lista-livre");
     let db = loja_v22(&pasta);
     estragar_lista_livre(&db);
@@ -169,6 +170,8 @@ fn rvi03_banco_antigo_com_defeito_abre_em_modo_seguro_sem_migrar() {
 /// atualização preso (antes: erro a cada abertura).
 #[test]
 fn rvi03_banco_antigo_que_nem_copia_abre_em_modo_seguro() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     let pasta = pasta_nova("tabela");
     let db = loja_v22(&pasta);
     estragar_tabela(&db, "ordem_servico_item");
@@ -225,6 +228,8 @@ fn ok(s: &mut crate::Servico, cmd: &str, d: Value) -> Value {
 /// suporte e restaura um backup bom; ao abrir de novo, a loja volta inteira.
 #[test]
 fn rvi03_recuperacao_pelo_modo_seguro_com_banco_antigo() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     // A vez do backup é uma só no processo: a cópia para o suporte (em
     // segundo plano) e a restauração daqui não podem cruzar com as dos outros
     // testes quando rodam em paralelo (como na CI).
@@ -313,6 +318,8 @@ fn rvi03_recuperacao_pelo_modo_seguro_com_banco_antigo() {
 #[ignore]
 fn montar_loja_v22_com_defeito() {
     let Some(pasta) = std::env::var_os("RUSTINHO_LOJA_TESTE").map(PathBuf::from) else { return };
+    // 010 (T002; dívida achada na bateria da T017): montar uma estrutura antiga só sob a guarda dos testes.
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     std::fs::create_dir_all(&pasta).unwrap();
     let db = loja_v22(&pasta);
     backup::fazer(&db, false).expect("backup bom, antes do defeito");
@@ -325,6 +332,8 @@ fn montar_loja_v22_com_defeito() {
 /// não apaga os backups); mudar é decisão de fluxo (ver PENDENCIAS).
 #[test]
 fn p0915_banco_zerado_abre_como_primeira_vez_e_nao_apaga_backups() {
+    // 010 (T002): a maquinaria de estruturas antigas, que a Beta recusa (a recusa tem os testes dela).
+    let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
     let pasta = pasta_nova("zerado");
     let db = loja_v22(&pasta);
     backup::fazer(&db, false).expect("backup");

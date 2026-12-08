@@ -123,8 +123,8 @@ fn filho_portatil() {
     let r = chamar(&mut s, "sync_ler", json!({}));
     assert_eq!(r["dados"]["porta"], 47820, "{r}");
     assert_eq!(portatil::portas(), (47820, 47821));
-    // 3. A chave da rede sai de outro jeito (outra senha por dentro).
-    assert_ne!(portatil::senha_da_rede("1234"), "1234");
+    // 3. (T006b, D15: a chave da rede tirada da senha saiu com o protocolo 3; o portátil tem a identidade própria, no
+    //    modo portátil do cofre.)
     // 4. Backup: só dentro da pasta portátil.
     let fora = std::env::var_os("HOME").map(PathBuf::from).unwrap().join("backups-fora");
     let r =
@@ -160,21 +160,28 @@ fn filho_portatil() {
     // 5. Google Drive: configuração própria.
     assert_eq!(portatil::rclone_conf(), Some(raiz.join("dados").join("rclone.conf")));
     drop(s);
-    // 6. T078 (OPUS-D-6 = AUD-D-04): dois portáteis com a mesma senha trocam dados. A chave de cada um sai com a
-    //    marca do portátil; a do outro caixa saía sem ela, e um recusava o outro ("a senha não confere").
+    // 6. T078 (OPUS-D-6 = AUD-D-04): dois portáteis da mesma loja trocam dados. T006b (D15): sem a senha da rede, pela
+    //    Beta (a identidade de cada portátil, no modo portátil do cofre, aprovada na loja).
     let dois = raiz.join("dados").join("dois-portateis");
     std::fs::create_dir_all(&dois).unwrap();
     let (db1, db2) = (dois.join("um").join("rustinho.db"), dois.join("outro").join("rustinho.db"));
-    for (db, nome) in [(&db1, "Portátil 1"), (&db2, "Portátil 2")] {
+    for db in [&db1, &db2] {
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        let b = rustinho_nucleo::banco::Banco::abrir(db).unwrap();
-        rustinho_nucleo::config::gravar(&b.conn, "caixa_nome", nome).unwrap();
-        rustinho_nucleo::sync::salvar_ajustes(&b.conn, true, "senha-da-loja", "").unwrap();
+    }
+    {
+        use rustinho_nucleo::{config, sync, usuarios};
+        let a = rustinho_nucleo::banco::Banco::abrir(&db1).unwrap();
+        config::gravar(&a.conn, "caixa_nome", "Portátil 1").unwrap();
+        let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", "12345678", true).unwrap().id;
+        usuarios::definir_gerente(&a.conn, &ana, true).unwrap();
+        sync::para_testes_beta::virar_loja_da_beta(&a, &db1, &ana, "12345678").unwrap();
+        sync::salvar_ajustes(&a.conn, true, "").unwrap();
+        sync::para_testes_beta::aprovar_na_beta(&a, &ana, "12345678", &db2, "Portátil 2").unwrap();
     }
     let motor = rustinho_nucleo::sync::Motor::iniciar(db1.clone(), 0, 0);
     let (pt, _) = motor.portas(std::time::Duration::from_secs(10)).expect("as portas do motor abriram");
     let r = rustinho_nucleo::sync::puxar(&db2, &format!("127.0.0.1:{pt}"), 0);
-    assert!(r.is_ok(), "dois portáteis com a mesma senha não trocam dados: {r:?}");
+    assert!(r.is_ok(), "dois portáteis da mesma loja não trocam dados: {r:?}");
     drop(motor);
     println!("PORTATIL-OK");
 }

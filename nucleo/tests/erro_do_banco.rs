@@ -28,5 +28,6 @@ fn g02_erro_do_banco_chega_curto_na_tela() {
         !erro.contains("no such table") && !erro.contains("categoria"),
         "o erro do SQLite foi cru para a tela: {erro}"
     );
-    assert!(erro.contains("registro técnico"), "a mensagem não diz onde ficou o detalhe: {erro}");
+    // 010 (T024b, A12): a frase segura (literal), sem "banco de dados" nem "registro técnico".
+    assert_eq!(erro, "Não deu certo agora. Tente de novo; se continuar, avise o suporte.");
 }

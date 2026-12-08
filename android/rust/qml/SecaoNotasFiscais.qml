@@ -74,6 +74,7 @@ ColumnLayout {
     }
 
     function abrirTroca() {
+        painelTroca.cancelarAperto()
         const r = Api.chamar("fiscal_ambiente_impedimentos")
         if (!r.ok) {
             janela.avisar(r.erro, "erro")
@@ -81,25 +82,43 @@ ColumnLayout {
         }
         troca = r.dados
         confirmaProducao.texto = ""
+        confirmaProducao.erro = ""
         senhaTroca.texto = ""
+        senhaTroca.erro = ""
+        painelTroca.gerentes = []
         painelTroca.open()
     }
 
     function trocar() {
         const para = troca.ambiente === 1 ? 2 : 1
-        const r = Api.chamar("fiscal_ambiente_trocar", { para: para, confirmacao: confirmaProducao.texto, senha: senhaTroca.texto })
+        const dados = Api.comGerenteEscolhido({ para: para, confirmacao: confirmaProducao.texto, senha: senhaTroca.texto },
+                                              painelTroca.gerentes, escolhaDoGerenteTroca.indice)
         senhaTroca.texto = ""
-        if (!r.ok) {
-            if (r.campo === "confirmacao")
-                confirmaProducao.erro = r.erro
-            else if (r.campo === "senha")
-                senhaTroca.erro = r.erro
-            janela.avisar(r.erro, "erro")
-            return
-        }
-        painelTroca.close()
-        janela.avisar("Ambiente fiscal trocado.", "ok")
-        carregar()
+        confirmaProducao.erro = ""
+        senhaTroca.erro = ""
+        Api.chamarAperto(painelTroca, "fiscal_ambiente_trocar", dados, r => {
+            if (!r.ok) {
+                // T023 (parecer 116, B-4): o erro aparece uma vez só: no campo, quando é de um campo; senão, no aviso.
+                // M-3: acima de 8 gerentes, a lista aparece aqui mesmo, e a senha vai com o nome.
+                if (r.campo === "gerente") {
+                    painelTroca.gerentes = Api.gerentesParaEscolher()
+                    escolhaDoGerenteTroca.indice = -1
+                }
+                if (r.campo === "confirmacao" && confirmaProducao.visible) {
+                    confirmaProducao.erro = r.erro
+                    confirmaProducao.focar()
+                } else if ((r.campo === "senha" || r.campo === "gerente") && senhaTroca.visible) {
+                    senhaTroca.erro = r.erro
+                    senhaTroca.focar()
+                } else {
+                    janela.avisar(r.erro, "erro")
+                }
+                return
+            }
+            painelTroca.close()
+            janela.avisar("Ambiente fiscal trocado.", "ok")
+            carregar()
+        })
     }
 
     function nomeDoEstado(e) {
@@ -459,6 +478,8 @@ ColumnLayout {
         width: Math.min(560, Tema.largura - 24)
         readonly property bool livre: !!secao.troca && secao.troca.impedimentos.length === 0
         readonly property bool paraProducao: !!secao.troca && secao.troca.ambiente === 2
+        // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome).
+        property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 12
             Titulo {
@@ -494,6 +515,14 @@ ColumnLayout {
                 enabled: painelTroca.livre
                 rotulo: "Para confirmar, digite PRODUÇÃO"
                 maximo: 20
+                Layout.fillWidth: true
+            }
+            Selecao {
+                id: escolhaDoGerenteTroca
+                objectName: "gerenteEscolhido"
+                visible: painelTroca.paraProducao && painelTroca.gerentes.length > 0
+                rotulo: "Seu nome"
+                modelo: painelTroca.gerentes.map(g => g.nome)
                 Layout.fillWidth: true
             }
             Campo {

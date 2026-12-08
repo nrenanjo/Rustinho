@@ -812,25 +812,28 @@ fn caixa_retirado_nao_troca_dados() {
 }
 
 /// Regra dos cinco pontos do gerente local (verificação do que existe; nada
-/// mudou na 0.9.15): entrar numa loja que já existe ("sync_juntar") não cria
-/// usuário nem gerente neste computador e só é aceito sem usuários; a
-/// instalação independente ("configurar_inicio") faz do primeiro usuário o
-/// gerente; depois de configurado, não dá para "juntar" de novo por ali.
+/// mudou na 0.9.15): entrar numa loja que já existe não cria usuário nem
+/// gerente neste computador e só é aceito sem usuários; a instalação
+/// independente ("configurar_inicio") faz do primeiro usuário o gerente;
+/// depois de configurado, não dá para entrar numa loja por ali.
+///
+/// T006b (D15): a entrada é a do convite da Beta (gravada sem rede); a do `sync_juntar` saiu.
 #[test]
 fn juntar_a_loja_existente_nao_cria_gerente_local() {
     let mut s = crate::Servico::em_memoria().unwrap();
     let chamar = |s: &mut crate::Servico, cmd: &str, d: Value| -> Value {
         serde_json::from_str(&s.chamar(cmd, &d.to_string())).unwrap()
     };
-    let r = chamar(&mut s, "sync_juntar", json!({ "caixa": "Caixa 2", "senha": "rede-da-loja", "enderecos": "" }));
-    assert_eq!(r["ok"], true, "{r}");
+    crate::troca::sync::apoio_beta::entrada_beta_sem_rede(s.banco_para_teste(), "Caixa 2", "");
     let r = chamar(&mut s, "usuarios_entrada", json!({}));
     assert_eq!(r["dados"].as_array().map(|a| a.len()), Some(0), "nenhum usuário (nem gerente) local: {r}");
     // Sem ninguém conectado, nada do gerente responde.
     let r = chamar(&mut s, "gerente_ler", json!({}));
     assert_eq!(r["ok"], false, "{r}");
 
-    let mut s = crate::Servico::em_memoria().unwrap();
+    let db = std::env::temp_dir().join(format!("rustinho-0915-juntar-{}", crate::tempo::novo_id())).join("rustinho.db");
+    std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+    let mut s = crate::Servico::abrir_para_teste(&db, false).unwrap();
     let r = chamar(
         &mut s,
         "configurar_inicio",
@@ -839,8 +842,15 @@ fn juntar_a_loja_existente_nao_cria_gerente_local() {
     assert_eq!(r["ok"], true, "{r}");
     let e = chamar(&mut s, "estado", json!({}));
     assert_eq!(e["dados"]["usuario"]["gerente"], true, "instalação independente: o primeiro é gerente: {e}");
-    let r = chamar(&mut s, "sync_juntar", json!({ "caixa": "Caixa 1", "senha": "rede-da-loja", "enderecos": "" }));
-    assert_eq!(r["ok"], false, "já configurado não junta por ali: {r}");
+    let r = chamar(
+        &mut s,
+        "p4_juntar_com_convite",
+        json!({ "convite": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F", "enderecos": "127.0.0.1:9" }),
+    );
+    assert_eq!(r["ok"], false, "já configurado não entra numa loja por ali: {r}");
+    assert!(r["erro"].as_str().unwrap_or("").contains("já tem usuários"), "{r}");
+    drop(s);
+    let _ = std::fs::remove_dir_all(db.parent().unwrap());
 }
 
 // ---------------------------------------------------------------------------
@@ -1087,10 +1097,107 @@ fn f06_abertura_confere_a_integridade() {
     let velhos = backups_velhos(&backups);
     let e = crate::backup::fazer(&db, false).expect_err("backup de banco com defeito sai como erro");
     assert!(e.to_string().contains("defeito de integridade"), "{e}");
+    // 010 (T024b, A8; V11): a frase não leva o texto do defeito (o que o `quick_check` devolveu) nem o caminho; os
+    // dois vão ao registro.
+    {
+        let texto = e.to_string();
+        let c = Connection::open(&db).unwrap();
+        let bruto: String = c.query_row("PRAGMA quick_check", [], |l| l.get(0)).unwrap();
+        let primeira = bruto.lines().next().unwrap_or_default().to_string();
+        assert!(primeira != "ok" && !primeira.is_empty(), "o banco devia estar com defeito: {bruto}");
+        assert!(!texto.contains(&primeira), "o texto do defeito foi para a tela: {texto}");
+        if let Err(d) = crate::banco::conferir_integridade(&c) {
+            assert!(!texto.contains(&d.to_string()), "o texto do defeito foi para a tela: {texto}");
+        }
+        assert!(!texto.contains('/') && !texto.contains('\\'), "caminho na tela: {texto}");
+        assert!(!texto.contains(&*pasta.to_string_lossy()), "caminho na tela: {texto}");
+        // 010 (T024b, M17): o defeito numa página de dados não deixa nem a cópia lógica sair (o `VACUUM INTO` lê a
+        // página estragada): este é o ramo "não deu para fazer o backup dele". O ramo da cópia para o suporte tem o
+        // teste dele, abaixo (`f06_backup_que_sai_de_banco_com_defeito_nao_leva_o_defeito`).
+        assert!(
+            texto.contains("não deu para fazer o backup dele"),
+            "o ramo devia ser o da cópia que não saiu: {texto}"
+        );
+        let d = defeitos_anotados("backup de um banco com defeito de integridade (", ") não saiu (");
+        assert!(!d.is_empty(), "o registro não anotou o defeito deste ramo");
+        assert!(d.iter().all(|d| !texto.contains(d.as_str())), "o defeito do registro foi para a tela: {texto}");
+    }
     for v in &velhos {
         assert!(backups.join(v).exists(), "o backup antigo {v} ficou");
     }
     assert!(copias_em(&backups).len() >= velhos.len(), "nada apagado");
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+/// 010 (T024b, M17): o que o registro anotou entre `antes` e `depois` (o texto do defeito que o `fazer()` recebeu,
+/// `Erro::Interno` do `conferir_integridade`), de todas as anotações deste processo.
+fn defeitos_anotados(antes: &str, depois: &str) -> Vec<String> {
+    crate::registro::textos_anotados_de_teste()
+        .iter()
+        .filter_map(|t| t.split_once(antes).and_then(|(_, r)| r.split_once(depois)).map(|(d, _)| d.to_string()))
+        .filter(|d| !d.is_empty())
+        .collect()
+}
+
+/// 010 (T024b, M17; V11): o ramo em que a cópia SAI de um banco com defeito (a cópia para o suporte, `backup.rs`, o
+/// `if let Some(d) = &defeito_na_origem` depois da conferência). O defeito aqui é só da estrutura das páginas (páginas
+/// soltas, que a lista de páginas livres esqueceu): o `quick_check` reprova, mas os dados se leem inteiros, a cópia
+/// lógica sai e passa na conferência. A frase não leva o defeito (o que o `fazer()` recebeu, lido do registro) nem o
+/// caminho; diz o nome da pasta; os backups antigos ficam.
+#[test]
+fn f06_backup_que_sai_de_banco_com_defeito_nao_leva_o_defeito() {
+    let pasta = pasta_nova("f06-copia-suporte");
+    let db = pasta.join("rustinho.db");
+    {
+        let b = Banco::abrir(&db).unwrap();
+        b.conn.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+        b.conn.execute_batch("CREATE TABLE lixo_m17 (x BLOB)").unwrap();
+        for _ in 0..200 {
+            b.conn.execute("INSERT INTO lixo_m17 (x) VALUES (?1)", params![vec![7u8; 2000]]).unwrap();
+        }
+        b.conn.execute_batch("DROP TABLE lixo_m17").unwrap();
+        let livres: i64 = b.conn.query_row("PRAGMA freelist_count", [], |l| l.get(0)).unwrap();
+        assert!(livres > 10, "o cenário precisa de páginas livres: {livres}");
+        b.conn.execute_batch("PRAGMA journal_mode = DELETE").unwrap();
+    }
+    // A lista das páginas livres some do cabeçalho (o primeiro tronco, bytes 32 a 35, e a contagem, 36 a 39): as
+    // páginas ficam soltas ("never used"), e nenhum dado se perde.
+    {
+        use std::io::{Seek, SeekFrom, Write};
+        let mut f = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
+        f.seek(SeekFrom::Start(32)).unwrap();
+        f.write_all(&[0u8; 8]).unwrap();
+    }
+    let primeira = {
+        let c = Connection::open(&db).unwrap();
+        let bruto: String = c.query_row("PRAGMA quick_check", [], |l| l.get(0)).unwrap();
+        assert!(bruto != "ok", "o cenário precisa de um banco com defeito");
+        bruto.lines().next().unwrap_or_default().to_string()
+    };
+    drop(Banco::abrir(&db).expect("abre mesmo com defeito (em modo seguro)"));
+
+    let backups = pasta.join("backups");
+    let velhos = backups_velhos(&backups);
+    let e = crate::backup::fazer(&db, false).expect_err("backup de banco com defeito sai como erro");
+    let texto = e.to_string();
+    assert!(
+        texto.contains("Foi feita só uma cópia para o suporte"),
+        "o cenário devia chegar ao ramo da cópia para o suporte: {texto}"
+    );
+    assert!(texto.contains("na pasta “backups”"), "{texto}");
+    let d = defeitos_anotados(
+        "backup de um banco com defeito de integridade: ",
+        &format!("; a cópia para o suporte ficou em {}", backups.display()),
+    );
+    assert_eq!(d.len(), 1, "o registro devia anotar o defeito e a cópia uma vez: {d:?}");
+    assert!(!texto.contains(d[0].as_str()), "o defeito que o fazer() recebeu foi para a tela: {texto}");
+    assert!(!texto.contains(&primeira), "o texto do defeito foi para a tela: {texto}");
+    assert!(!texto.contains("Erro interno"), "{texto}");
+    assert!(!texto.contains('/') && !texto.contains('\\'), "caminho na tela: {texto}");
+    for v in &velhos {
+        assert!(backups.join(v).exists(), "o backup antigo {v} ficou");
+    }
+    assert!(copias_em(&backups).len() > velhos.len(), "a cópia para o suporte ficou na pasta");
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
@@ -1400,7 +1507,9 @@ fn r3_cod8_loja_com_dados_sobe_da_33_para_a_34() {
     };
     let antes = (contar(&c, "produto"), contar(&c, "produto_juncao"));
     crate::banco::migrar(&mut c).unwrap();
-    assert_eq!(c.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(), 34);
+    // 010 (T020): a estrutura mais nova (a 36 desde a fase A), e não um número fixo.
+    let atual = crate::banco::versao_da_estrutura() as i64;
+    assert_eq!(c.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0)).unwrap(), atual);
     assert_eq!((contar(&c, "produto"), contar(&c, "produto_juncao")), antes);
     let existe = |nome: &str| -> bool {
         c.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'view' AND name = ?1", [nome], |l| l.get(0))
@@ -1411,4 +1520,85 @@ fn r3_cod8_loja_com_dados_sobe_da_33_para_a_34() {
         c.query_row("SELECT raiz FROM peca_raiz WHERE produto_id = ?1", [p], |l| l.get(0)).unwrap()
     };
     assert_eq!((raiz("a"), raiz("b"), raiz("x"), raiz("d")), ("a".into(), "a".into(), "a".into(), "k".into()));
+}
+
+// ---------------------------------------------------------------------------
+// 010 (T024a, V8 do 26a com a emenda E-99): a alteração recusada pelo banco
+// mostra uma frase, sem o texto do SQLite ("CHECK constraint failed: …").
+// ---------------------------------------------------------------------------
+
+/// A frase da recusa por uma regra do banco que não é repetição nem dependência (E-99, B-1).
+const T024A_LOTE_RECUSADO: &str = "Os dados não passaram na conferência do seu computador.";
+
+/// T10 (o `erro_de_check_…` mais forte): a pendência guarda a frase no `detalhe` e no `ultimo_erro`, e o erro do
+/// caixa (`sync_par.erro`) diz que a alteração não pôde ser aplicada, com a frase, sem o texto do SQLite.
+#[test]
+fn t024a_erro_de_check_mostra_a_frase_e_nao_o_texto_do_banco() {
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Caixa 2");
+    let lote = vec![
+        alteracao("a1", 1, "pessoa", json!(["p1"]), Some(pessoa("p1", "Zé")), Some("op-a")),
+        alteracao("a2", 2, "ordem_servico", json!(["o1"]), Some(os("o1", "situacao_que_nao_existe")), Some("op-b")),
+    ];
+    let r = aplicar_lote(&mut b, &lote, 0);
+    assert!(r.suspenso && r.avancou);
+    let (motivo, detalhe, ultimo): (String, String, String) = b
+        .conn
+        .query_row(
+            "SELECT motivo, detalhe, COALESCE(ultimo_erro, '') FROM sync_pendencia WHERE alteracao_id = 'a2'",
+            [],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(motivo, "erro_aplicacao", "o motivo (que a lógica lê) não muda");
+    assert_eq!(detalhe, T024A_LOTE_RECUSADO);
+    assert_eq!(ultimo, T024A_LOTE_RECUSADO);
+    let erro: String =
+        b.conn.query_row("SELECT erro FROM sync_par WHERE dispositivo = 'caixa-2'", [], |l| l.get(0)).unwrap();
+    assert_eq!(erro, format!("Uma alteração vinda deste caixa não pôde ser aplicada. {T024A_LOTE_RECUSADO}"));
+    for tecnico in ["constraint", "CHECK", "situacao_que_nao_existe"] {
+        assert!(!erro.contains(tecnico), "o texto do banco foi para a tela ({tecnico}): {erro}");
+    }
+}
+
+/// T11: tentar de novo uma pendência que o banco ainda recusa grava a frase no `ultimo_erro` (não o texto do
+/// SQLite) e anota o detalhe no registro ("troca de dados: pendência {id} ainda recusada: {erro}").
+#[test]
+fn t024a_reaplicar_recusado_grava_a_frase_e_anota_o_detalhe() {
+    // O texto que o SQLite dá a esta recusa: o mesmo INSERT num banco vazio (a mesma regra recusa).
+    let sqlite = {
+        let v = Banco::em_memoria().unwrap();
+        v.conn
+            .execute(
+                "INSERT INTO ordem_servico (id, numero, dispositivo, caixa_nome, situacao, criado_em, atualizado_em)
+                 VALUES ('o1', 1, 'caixa-2', 'Caixa 2', 'situacao_que_nao_existe', '2026-10-27', '2026-10-27')",
+                [],
+            )
+            .unwrap_err()
+            .to_string()
+    };
+    assert!(sqlite.contains("CHECK"), "{sqlite}");
+    let mut b = Banco::em_memoria().unwrap();
+    com_par(&b, "caixa-2", "Caixa 2");
+    // Um id único (B-6): a contagem do registro não se mistura com a de outros testes.
+    let id = format!("t024a-{}", crate::tempo::novo_id());
+    let lote = vec![alteracao(&id, 1, "ordem_servico", json!(["o1"]), Some(os("o1", "situacao_que_nao_existe")), None)];
+    let r = aplicar_lote(&mut b, &lote, 0);
+    assert!(r.suspenso);
+    assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 0, "a regra do banco ainda recusa");
+    let (tentativas, ultimo): (i64, String) = b
+        .conn
+        .query_row(
+            "SELECT tentativas, COALESCE(ultimo_erro, '') FROM sync_pendencia WHERE alteracao_id = ?1",
+            [&id],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )
+        .unwrap();
+    assert!(tentativas >= 1, "a tentativa foi contada");
+    assert_eq!(ultimo, T024A_LOTE_RECUSADO);
+    assert_eq!(
+        crate::registro::ler_teste_contagem(&format!("troca de dados: pendência {id} ainda recusada: {sqlite}")),
+        1,
+        "o detalhe da recusa não foi ao registro"
+    );
 }
