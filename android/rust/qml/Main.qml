@@ -1910,7 +1910,7 @@ ApplicationWindow {
         focus: visible
         Keys.onPressed: evento => {
             if ((evento.key === Qt.Key_Escape || evento.key === Qt.Key_Back) && Api.painelDoAperto)
-                Api.painelDoAperto.close()
+                Api.desistirDoAperto()
             evento.accepted = true
         }
         MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (r) => r.accepted = true }
@@ -1937,7 +1937,7 @@ ApplicationWindow {
                 // texto); faz o mesmo que o Esc. No celular some, como no Painel: lá é o voltar do aparelho.
                 Seta {
                     visible: Api.painelDoAperto !== null && !Tema.celular
-                    onClicked: { if (Api.painelDoAperto) Api.painelDoAperto.close() }
+                    onClicked: Api.desistirDoAperto()
                 }
                 Titulo {
                     text: espera.texto
@@ -1946,9 +1946,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Nota {
-                    // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso de "minutos" não cabe.
+                    // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso não cabe.
+                    // T023 (parecer 116, B-1): sem prometer "minutos" numa espera de segundos (salvar, trocar a senha):
+                    // a frase serve às duas.
                     visible: espera.detalhe !== "" || Api.painelDoAperto === null
-                    text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho: isto pode levar alguns minutos."
+                    text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho até terminar."
                     font.pixelSize: 15
                     Layout.fillWidth: true
                 }

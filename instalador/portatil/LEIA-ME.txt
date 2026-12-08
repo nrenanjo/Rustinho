@@ -29,7 +29,9 @@ O QUE FICA ISOLADO
 - Backups: só dentro desta pasta.
 - Google Drive: desligado nesta versão (volta na 0.9.20).
 - Troca de dados: só conversa com outro Rustinho PORTÁTIL (portas 47820
-  e 47821). Nunca com um caixa da loja, mesmo com a mesma senha da rede.
+  e 47821). Nunca com um caixa da loja. Para juntar dois portáteis, use
+  o convite: num deles, o gerente abre Configurações > Caixas da loja >
+  Aprovar caixa novo e digita o código que o outro mostra.
 - Não restaure aqui um backup da loja de verdade.
 
 

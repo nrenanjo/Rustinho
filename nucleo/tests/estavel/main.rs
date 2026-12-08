@@ -108,7 +108,7 @@ fn montar_loja_de_teste() {
 /// a conta para uma antes). Criar ~20 gerentes pela tela levaria minutos; a conta é montada aqui (decisão do plano).
 /// `RUSTINHO_LOJA_TESTE=/pasta RUSTINHO_LOJA_MUDANCAS=1 cargo test ... -- --ignored --exact montar_loja_de_gerentes`
 #[test]
-#[ignore]
+#[ignore = "fixture manual: monta a loja dos roteiros de tela; só roda com RUSTINHO_LOJA_TESTE e RUSTINHO_LOJA_MUDANCAS"]
 fn montar_loja_de_gerentes() {
     let (Some(pasta), Ok(alvo)) = (std::env::var_os("RUSTINHO_LOJA_TESTE"), std::env::var("RUSTINHO_LOJA_MUDANCAS"))
     else {

@@ -114,7 +114,7 @@ pub(crate) fn conferir_com(
             &[format!(
                 "{} (conta {}) confirmou a senha de gerente para {para_que}",
                 g.nome,
-                crate::troca::protocolo4::hex(&conta)
+                crate::troca::protocolo4::hex_curto(&conta)
             )],
         )?;
     }
@@ -506,5 +506,42 @@ mod testes {
             .unwrap();
         assert_eq!(chamar(&mut s, "fiscal_desligar", json!({}))["ok"], false);
         assert!(ligado(&s.banco_para_teste().conn).unwrap(), "o registro falhou: o seletor não pode ter desligado");
+    }
+
+    /// B-7 do parecer 114: a guarda "sem emissão real" pela porta dos comandos. Numa loja nova, ligar o fiscal não
+    /// leva à produção, e a troca para a produção, mesmo com PRODUÇÃO e a senha certa, devolve os impedimentos.
+    #[test]
+    fn t023_sem_as_chaves_a_porta_nao_leva_a_producao() {
+        use serde_json::{json, Value};
+        let mut s = crate::Servico::em_memoria().unwrap();
+        let chamar = |s: &mut crate::Servico, cmd: &str, d: Value| -> Value {
+            serde_json::from_str(&s.chamar(cmd, &d.to_string())).unwrap()
+        };
+        let r = chamar(
+            &mut s,
+            "configurar_inicio",
+            json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let ambiente = |s: &mut crate::Servico| crate::nota_fiscal::ambiente(&s.banco_para_teste().conn).unwrap();
+        assert_eq!(ambiente(&mut s), 2, "de fábrica, homologação");
+        let r = chamar(&mut s, "fiscal_ligar", json!({ "senha": "12345678" }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(ambiente(&mut s), 2, "ligar o fiscal não muda o ambiente");
+        let r = chamar(
+            &mut s,
+            "fiscal_ambiente_trocar",
+            json!({ "para": 1, "confirmacao": "PRODUÇÃO", "senha": "12345678" }),
+        );
+        assert_eq!(r["ok"], false, "{r}");
+        let e = r["erro"].as_str().unwrap_or_default();
+        assert!(e.contains("Ainda não dá para trocar"), "{r}");
+        assert_eq!(ambiente(&mut s), 2, "sem as chaves, continua na homologação");
+        let trocas: i64 = s
+            .banco_para_teste()
+            .conn
+            .query_row("SELECT COUNT(*) FROM auditoria WHERE acao = 'fiscal.ambiente'", [], |l| l.get(0))
+            .unwrap();
+        assert_eq!(trocas, 0, "nenhuma troca registrada");
     }
 }

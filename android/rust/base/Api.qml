@@ -147,6 +147,38 @@ QtObject {
         }
     }
 
+    // T023 (parecer 116, M-3): acima de 8 gerentes ativos, o núcleo pede o nome de quem digita a senha (campo
+    // "gerente"). Toda janelinha com a senha do gerente (PedirGerente, Compra, Fiscal, Notas fiscais e a senha das ações
+    // da loja nas Configurações) mostra então a lista, e manda o escolhido em `gerente`.
+    function gerentesParaEscolher() {
+        const l = chamar("gerentes_para_escolher")
+        return l.ok && Array.isArray(l.dados) ? l.dados : []
+    }
+    function comGerenteEscolhido(dados, gerentes, indice) {
+        if (gerentes && indice >= 0 && indice < gerentes.length)
+            dados.gerente = gerentes[indice].id
+        return dados
+    }
+
+    // T023 (parecer 116, M-1): a seta, o Esc e o voltar do aparelho durante "Conferindo a senha…". A janelinha (Painel)
+    // fecha, e o fechar desiste do pedido. A tela de entrada não é janelinha: o pedido é desistido aqui, e ela devolve o
+    // foco à senha (desistiuDoAperto). Antes, o Main chamava close() na tela de entrada, que não tem: TypeError, e a
+    // pessoa não conseguia desistir.
+    function desistirDoAperto() {
+        const p = painelDoAperto
+        if (!p)
+            return
+        if (typeof p.close === "function") {
+            p.close()
+            return
+        }
+        const n = p.pedidoAperto
+        p.pedidoAperto = 0
+        cancelarAperto(n)
+        if (typeof p.desistiuDoAperto === "function")
+            p.desistiuDoAperto()
+    }
+
     // Gravação com a chave da operação (FALHA-04). A chave identifica UMA
     // tentativa lógica: `chave` é a da operação que a tela está montando (a
     // mesma em cada nova tentativa dela, como o duplo clique ou o Enter
@@ -217,18 +249,26 @@ QtObject {
         return r
     }
 
+    // T023 (parecer 116, B-3; doc 26): nada de texto técnico na tela. A resposta que não se lê pode ser de uma gravação
+    // que aconteceu: a pessoa confere antes de repetir (a mesma frase do núcleo, TEXTO_PELA_METADE). O erro sem texto
+    // usa a frase segura (TEXTO_FRASE_SEGURA). O detalhe vai só para o registro.
+    readonly property string textoRespostaIlegivel: "Não deu certo agora. Confira se a operação foi gravada antes de repetir e reabra o Rustinho; se o problema voltar, avise o suporte."
+    readonly property string textoFraseSegura: "Não deu certo agora. Tente de novo; se continuar, avise o suporte."
     function interpretar(comando, texto) {
         let r
         try {
             r = JSON.parse(texto)
         } catch (e) {
-            return { ok: false, erro: "Resposta inválida do sistema.", campo: null }
+            console.error("Rustinho: resposta que não se lê para " + comando)
+            return { ok: false, erro: textoRespostaIlegivel, campo: null }
         }
         // Só "ok: true" de verdade conta como sucesso (C-14).
-        if (r === null || typeof r !== "object" || typeof r.ok !== "boolean")
-            return { ok: false, erro: "Resposta inválida do sistema.", campo: null }
+        if (r === null || typeof r !== "object" || typeof r.ok !== "boolean") {
+            console.error("Rustinho: resposta sem o campo ok para " + comando)
+            return { ok: false, erro: textoRespostaIlegivel, campo: null }
+        }
         if (!r.ok && typeof r.erro !== "string")
-            r.erro = "Erro desconhecido."
+            r.erro = textoFraseSegura
         if (r.ok && r.dados === undefined)
             r.dados = null
         if (!r.ok && r.campo === "sessao" && comando !== "entrar")

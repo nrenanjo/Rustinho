@@ -229,7 +229,8 @@ fn recusa_antes_da_beta(v: i64, tem_dados: bool) -> bool {
 
 /// 010 (T009b; emenda do parecer 89, B1): o banco em `caminho` é uma loja de antes da Beta, que a abertura recusaria
 /// com o `CAMPO_ANTES_DA_BETA`? Só lê (abre só para leitura); sem o arquivo, `false`. Um arquivo que não é banco dá
-/// erro.
+/// erro. B-6 do parecer 114: num banco em WAL sem o `-shm`, o SQLite cria o `-shm` e um `-wal` vazio mesmo só lendo
+/// (o `.db` não muda); a guarda da loja antiga leva os dois junto (o teste `t023_a_sonda_na_pasta_virgem`).
 pub fn e_de_antes_da_beta(caminho: &Path) -> Resultado<bool> {
     if std::fs::symlink_metadata(caminho).is_err() {
         return Ok(false);
@@ -896,6 +897,29 @@ pub fn caminho_padrao() -> PathBuf {
 #[cfg(test)]
 mod testes {
     use super::*;
+
+    /// Parecer 113, M-4 (T023): as migrações 0029 a 0036 foram publicadas na 0.9.19-dev.2 (que termina na estrutura
+    /// 36) e não mudam mais de conteúdo (`docs/MIGRACOES.md`): um complemento vira a 0037. As somas são as do
+    /// `v0.9.19-dev.2`, conferidas contra a etiqueta.
+    #[test]
+    fn t023_as_migracoes_publicadas_na_dev2_nao_mudam() {
+        use sha2::{Digest, Sha256};
+        let publicadas = [
+            (29, "e4867830c61a10bedc0606a5fa1457c75a5b1cda78ac2acea9c1140fc25bf7b9"),
+            (30, "e8d2fbe053a73e8fb1444d00cd40e77189d05af57d9c05c7d560645d6922a3c5"),
+            (31, "0bb715195e03d70a3f5d16d930947f31279bc54b09f4df9db128cc19cc91ab9c"),
+            (32, "9302331803db4186ac567f5fc7f66583a10eae00633e01d1274666495fa60112"),
+            (33, "9af089ca4d6a469f3715b9dff20480f0f52f24116d4c2dfb4538a9d664850222"),
+            (34, "7d2a560aad7f6e9048a05607e6cc8b1dd79e95486870aa5aa846c6d3d59765a9"),
+            (35, "d818613c9bcf513658668427641a612658491a44e84c9b3c59c8f18b32b41f18"),
+            (36, "7748c25160a9e9b950be44cbf5e7697824602edcfc7ea876e68588fd778550a2"),
+        ];
+        for (numero, soma) in publicadas {
+            let texto = MIGRACOES[numero - 1];
+            let agora: String = Sha256::digest(texto.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+            assert_eq!(agora, soma, "a migração {numero:04} mudou depois de publicada: faça uma 0037");
+        }
+    }
 
     fn arquivo_n01(nome: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rustinho-n01-{nome}-{}", tempo::novo_id()));

@@ -15,10 +15,11 @@
 //! - **Os limites de uma passada** (doc 23 §4.2, V13-B7; revisão 24, A1): no máximo [`PAGINAS_MAXIMAS`] páginas, o
 //!   mesmo total em todas, 32 MiB de itens e 20 mil **itens assinados** (não assinaturas; revisões 18 e 21). O item
 //!   maior que o tamanho máximo da classe dele fica de fora na leitura. Para os eventos, a classe é o maior dos tipos
-//!   (8.000, a saída; T014): o máximo de cada tipo é conferido depois, no `Evento::de_json`, e o evento acima dele vai
-//!   para a memória de recusas (parecer 44, B-1). A passada recusada não grava o `registroVisto`, e
+//!   (8.000, a saída; T014): o máximo de cada tipo é conferido depois, no `Evento::de_json`, e o evento acima dele fica
+//!   de fora (parecer 44, B-1; desde a T023, parecer 112, B-1, sem ir à memória de recusas). A passada recusada não
+//!   grava o `registroVisto`, e
 //!   a mesma cópia daquele caixa não é pedida de novo por 10 minutos (V14-B4).
-//! - **Quem pediu** lê cada item (o que não se lê, pelo formato ou pelo tamanho, vai para a memória de recusas, T007),
+//! - **Quem pediu** lê cada item (o que não se lê, pelo formato ou pelo tamanho, só fica de fora; T023, parecer 112),
 //!   confere tudo **antes** de reservar a gravação ([`guardado::sem_os_recusados`], revisão 24, A2) e aplica o que
 //!   sobrou com [`guardado::aplicar_com_relato`] numa transação; só então grava o `registroVisto` e o número de itens de
 //!   conta desconhecida daquele caixa (o aviso de Início usa o maior; revisão 24, B2).
@@ -32,7 +33,7 @@ use crate::troca::protocolo4::formato::{tamanho, Resumo};
 use crate::troca::protocolo4::ingresso::{itens_maximos, LIMITE_DA_ENTRADA, TEXTO_ENTRADA_GRANDE};
 use crate::troca::protocolo4::loja::LinhaRaiz;
 use crate::troca::protocolo4::registro_plano::{Aprovacao, Livres, RetiradaLoja};
-use crate::troca::protocolo4::{guardado, hex, recusas};
+use crate::troca::protocolo4::{guardado, hex};
 
 /// O tamanho máximo de uma página no fio (desenho §8: 4 MiB), o envelope incluído.
 pub(super) const PAGINA_MAXIMA: usize = 4 * 1024 * 1024;
@@ -357,7 +358,6 @@ pub(super) fn aplicar_itens(
     }
     let (mut criacoes, mut eventos, mut aprovacoes, mut retiradas) = (vec![], vec![], vec![], vec![]);
     let mut livres = vec![];
-    let da = raiz.resumo();
     for (tipo, json) in itens {
         let lido = match tipo.as_str() {
             "c" => Criacao::de_json(json).map(|c| criacoes.push(c)),
@@ -367,10 +367,10 @@ pub(super) fn aplicar_itens(
             "l" => Livres::de_json(json).map(|x| livres.push(x)),
             _ => None,
         };
-        if lido.is_none() {
-            // T007, P3: o formato ou o tamanho: recusa definitiva (contra esta linha-raiz; revisão 24, B9).
-            recusas::lembrar(&da, json);
-        }
+        // T023 (parecer 112, B-1): o item ilegível (formato ou tamanho) só fica fora; **não** vai à memória de recusas.
+        // Ninguém consulta a marca dele (a leitura recusa de novo, e barato), e milhares de itens de lixo expulsariam
+        // da memória as recusas úteis.
+        let _ = lido;
     }
     // Fora da reserva, cada livres conhecido passa pelas assinaturas da loja e da conta.
     // A gravação confirma a vinculação da chave à conta válida. Se uma conta até então

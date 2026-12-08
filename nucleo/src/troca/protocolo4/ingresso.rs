@@ -51,8 +51,8 @@ const LINHA_RAIZ_MAXIMA: usize = 4096;
 
 /// Texto para a tela: o teto de 32, ao gerar o convite (G11).
 pub const TEXTO_TETO_AO_GERAR: &str =
-    "Você já aprovou 32 computadores. Para aprovar mais um, peça a outro gerente que \
-     gere o convite.";
+    "Você já aprovou 32 computadores, o máximo de cada gerente. Para aprovar mais um, peça a outro gerente da loja \
+     que gere o convite, com a senha dele. Se a loja tem um gerente só, fale com o suporte do Rustinho.";
 /// Texto para a tela: o teto de 32, ao atender (F10).
 pub const TEXTO_TETO_AO_ATENDER: &str = "O gerente que fez este convite já aprovou 32 computadores. Peça a outro \
      gerente um convite novo.";
@@ -68,8 +68,8 @@ pub const TEXTO_ATENDENTE_NAO_AUTORIZADO: &str = "Este caixa não está autoriza
 pub const TEXTO_AUTORIZACAO_NAO_CONFERE: &str =
     "A autorização deste convite não confere. Peça ao gerente um convite novo.";
 /// Texto para a tela: a resposta do ingresso é grande demais (E7).
-pub const TEXTO_ENTRADA_GRANDE: &str = "O registro da loja que chegou é maior do que o permitido. Nada foi gravado. \
-     Chame o suporte.";
+pub const TEXTO_ENTRADA_GRANDE: &str = "Os dados da loja que chegaram são maiores do que o permitido. Nada foi \
+     gravado. Chame o suporte.";
 /// Texto para a tela: a linha-raiz que chegou não se lê.
 pub const TEXTO_LINHA_RAIZ_ILEGIVEL: &str = "A identidade da loja que chegou não confere. Nada foi gravado.";
 /// Texto para a tela: este computador já guarda outra loja.
@@ -544,6 +544,68 @@ mod testes {
         let c = convite(&m, &pedido).unwrap();
         cofre::cancelar_convite(&m.b.conn, &c.id, &m.ana).unwrap();
         assert_eq!((linhas(&m.b.conn, "conta_evento"), linhas(&m.b.conn, "caixa_aprovacao")), antes);
+    }
+
+    /// T023 (parecer 111, B-9): a frase da entrada grande demais fala de "dados da loja", sem o jargão "registro".
+    #[test]
+    fn t023_a_entrada_grande_demais_sem_jargao() {
+        let t = TEXTO_ENTRADA_GRANDE.to_lowercase();
+        assert!(!t.contains("registro"), "{t}");
+        assert!(t.contains("nada foi gravado"), "{t}");
+    }
+
+    /// T023 (parecer 111, M-2; parecer 115, M-4): as três guardas das 2.048 aprovações da loja, de ponta a ponta, num
+    /// banco com as 2.048 guardadas. A Bia (gerente com 0 aprovações, longe do teto de 32 dela) gera o convite antes de
+    /// a loja encher; depois, o convite novo, o atendimento do convite já gerado e o "aprovar este computador" recusam
+    /// com o texto do limite e não gravam nada.
+    #[test]
+    fn t023_a_loja_com_2048_aprovacoes_recusa_nas_tres_guardas() {
+        use super::super::registro_plano::{APROVACOES_MAXIMAS, TEXTO_LIMITE_DE_APROVACOES};
+        let m = montar();
+        let c = &m.b.conn;
+        let bia = crate::usuarios::criar(c, &m.b.dispositivo, "Bia", "2222", true).unwrap().id;
+        crate::usuarios::definir_gerente(c, &bia, true).unwrap();
+        let ac_ana = acao::abrir(c, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        acao::criar_conta(c, &ac_ana, &bia, "2222").unwrap();
+        let ac_bia = || acao::abrir(c, "2222", Quem::SoDoUsuario(&bia)).unwrap();
+        let (_, p1) = novo("disp-cheia-1");
+        let c1 = gerar_convite(c, &ac_bia(), &m.atendente.publica(), &p1.codigo_beta(), "Caixa A", &bia, "").unwrap();
+        // A Ana enche a loja: com o atendente, 2.048.
+        let ac_ana = acao::abrir(c, SENHA, Quem::SoDoUsuario(&m.ana)).unwrap();
+        let (par_loja, par_conta) = (ac_ana.par_loja().unwrap(), ac_ana.par_conta().unwrap());
+        let agora = crate::tempo::agora();
+        for i in 1..APROVACOES_MAXIMAS as u32 {
+            let mut k = [0xA5u8; 32];
+            k[..4].copy_from_slice(&i.to_be_bytes());
+            let disp = format!("disp-enche-{i}");
+            let comp = Computador { chave: k, chave_troca: k, dispositivo: &disp, nome: "Caixa" };
+            let a = AprovacaoLoja::assinar(&par_loja, &par_conta, ac_ana.conta, &m.lr.loja_id, &comp, &agora);
+            assert!(guardado::guardar_aprovacao(c, &Aprovacao::Loja(a)).unwrap());
+        }
+        let (_, reg) = guardado::registro(c, &m.lr).unwrap();
+        assert_eq!(reg.aprovacoes.len(), APROVACOES_MAXIMAS, "a loja está cheia");
+        let tabelas = ["caixa_aprovacao", "conta_evento", "p4_convite", "caixa_retirada"];
+        let contar = || tabelas.map(|t| linhas(c, t));
+        let antes = contar();
+        // 1) O convite novo (`gerar_convite`).
+        let (_, p2) = novo("disp-cheia-2");
+        let r = gerar_convite(c, &ac_bia(), &m.atendente.publica(), &p2.codigo_beta(), "Caixa B", &bia, "");
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_LIMITE_DE_APROVACOES, "ao gerar");
+        assert_eq!(contar(), antes, "ao gerar: nada gravado");
+        // 2) O atendimento do convite gerado antes (`atender`).
+        let r = atender(c, &m.lr, &m.atendente, &c1.id, &p1, &crate::tempo::agora());
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_LIMITE_DE_APROVACOES, "ao atender");
+        assert_eq!(contar(), antes, "ao atender: nada gravado");
+        // 3) "Aprovar este computador" (`aprovar_este_mesmo`): ele só vale sem outro computador autorizado, então a Ana
+        // retira todos antes (a retirada não devolve lugar: as 2.048 contam na vida da loja).
+        let k = [0x5Au8; 32];
+        let r = super::super::retirada::retirar_aprovados_por(c, &ac_ana, &ac_ana.conta, "loja fechou", &k).unwrap();
+        assert_eq!(r.chaves, APROVACOES_MAXIMAS, "todas retiradas");
+        let antes = contar();
+        let comp = Computador { chave: k, chave_troca: k, dispositivo: "disp-cheia-3", nome: "Caixa C" };
+        let r = super::super::retirada::aprovar_este_mesmo(c, &ac_bia(), &comp);
+        assert_eq!(r.unwrap_err().to_string(), TEXTO_LIMITE_DE_APROVACOES, "ao aprovar este");
+        assert_eq!(contar(), antes, "ao aprovar este: nada gravado");
     }
 
     /// G11: o teto de 32 computadores por conta é conferido ao gerar o convite.

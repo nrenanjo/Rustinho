@@ -777,10 +777,7 @@ impl EscolhaLivres {
 fn json_limitado<T: Serialize>(item: &T, maximo: usize) -> Resultado<String> {
     let t = serde_json::to_string(item).map_err(|e| Erro::Interno(format!("não foi possível escrever o item: {e}")))?;
     if t.len() > maximo {
-        return Err(Erro::validacao(format!(
-            "O registro ficou maior do que o permitido ({} bytes; o máximo é {maximo}).",
-            t.len()
-        )));
+        return Err(super::formato::recusa_por_tamanho("um item do registro passou do tamanho", t.len(), maximo));
     }
     Ok(t)
 }
@@ -996,7 +993,18 @@ impl RegistroPlano {
 
 /// 010 (revisão 24, B10): o texto na origem quando a loja já tem as 2.048 aprovações da vida dela.
 pub const TEXTO_LIMITE_DE_APROVACOES: &str =
-    "A loja chegou ao limite de computadores aprovados. Nenhum computador novo pode ser aprovado.";
+    "A loja chegou ao limite de computadores aprovados. Os computadores que já estão na loja continuam funcionando; \
+     para aprovar um computador novo, fale com o suporte do Rustinho.";
+
+#[cfg(test)]
+mod testes_t023 {
+    /// T023 (parecer 112, B-2): o mesmo no registro plano.
+    #[test]
+    fn t023_o_item_do_registro_grande_demais_sem_numeros_na_tela() {
+        let e = super::json_limitado(&"x".repeat(100), 10).unwrap_err().to_string();
+        assert_eq!(e, super::super::formato::TEXTO_ITEM_GRANDE_DEMAIS);
+    }
+}
 
 #[cfg(test)]
 mod testes {

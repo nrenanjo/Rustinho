@@ -61,6 +61,16 @@ FocusScope {
         })
     }
 
+    // T023 (parecer 116, M-1): a seta ou o Esc durante "Conferindo a senha…" desistiu (Api.desistirDoAperto); a
+    // pessoa continua aqui, com a senha limpa e o foco nela, para digitar de novo.
+    function desistiuDoAperto() {
+        senha.texto = ""
+        Qt.callLater(() => {
+            if (tela.escolhido >= 0 && tela.visible)
+                senha.focarSempre()
+        })
+    }
+
     function agoraPorExtenso() {
         const d = new Date()
         return d.toLocaleDateString(Qt.locale("pt_BR"), "dddd, d 'de' MMMM 'de' yyyy")

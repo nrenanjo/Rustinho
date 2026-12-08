@@ -11,6 +11,9 @@ FocusScope {
     property string compraId: ""
     property bool abrirConferenciaAoAbrir: false
     property bool primeiraAtivacao: true
+    // Até a pessoa rolar a lista, ela fica no começo, com os avisos do topo à vista: o cabeçalho ganha altura
+    // depois da primeira rolagem (a largura chega depois), e a lista ficava rolada (BUG-20261208-L5CN).
+    property bool listaRolada: false
     property var compra: null
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
     // Rustinho volta para …").
@@ -257,6 +260,7 @@ FocusScope {
         quandoConferido.erro = ""
         senhaConferencia.texto = ""
         senhaConferencia.erro = ""
+        conferencia.gerentes = []
         conferencia.open()
         protocoloConferido.focar()
     }
@@ -266,6 +270,7 @@ FocusScope {
             id: compra.id, situacao: conferencia.situacao, protocolo: protocoloConferido.texto,
             conferidoEm: quandoConferido.texto, senha: senhaConferencia.texto
         }
+        Api.comGerenteEscolhido(dados, conferencia.gerentes, escolhaDoGerenteConferencia.indice)
         senhaConferencia.texto = ""
         Api.chamarAperto(conferencia, "compra_conferir_autorizacao", dados, r => {
             if (r.ok) {
@@ -289,6 +294,12 @@ FocusScope {
                 senhaConferencia.erro = r.erro
                 senhaConferencia.focar()
                 senhaConferencia.entrada.selectAll()
+            } else if (r.campo === "gerente") {
+                // T023 (parecer 116, M-3): acima de 8 gerentes, a lista aparece aqui mesmo, e a senha vai com o nome.
+                conferencia.gerentes = Api.gerentesParaEscolher()
+                escolhaDoGerenteConferencia.indice = -1
+                senhaConferencia.erro = r.erro
+                senhaConferencia.focar()
             } else if (janela.ehReferenciaInconsistente(r)) {
                 // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
                 // M-7 da revisão: a senha do gerente não fica guardada na janelinha durante a guia (na volta, pede de
@@ -442,9 +453,11 @@ FocusScope {
                 model: tela.compra ? tela.compra.itens : []
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
+                onMovementStarted: tela.listaRolada = true
                 header: Item {
                     width: lista.width
                     height: (avisoTopo.visible ? avisoTopo.height + 10 : 0) + (avisoConferencia.visible ? avisoConferencia.height + 10 : 0)
+                    onHeightChanged: if (!tela.listaRolada) Qt.callLater(() => lista.positionViewAtBeginning())
                     // PEND-09: assinatura do emitente e autorização da SEFAZ (uma faixa só).
                     Rectangle {
                         id: avisoConferencia
@@ -817,6 +830,8 @@ FocusScope {
         // na janelinha fechada.
         onClosed: senhaConferencia.texto = ""
         width: Math.min(520, Tema.largura - 24)
+        // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome).
+        property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 14
             Titulo { text: "Conferência no portal da NF-e"; font.pixelSize: 28; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -890,6 +905,14 @@ FocusScope {
                 maximo: 16
                 Layout.fillWidth: true
                 onConfirmado: senhaConferencia.focar()
+            }
+            Selecao {
+                id: escolhaDoGerenteConferencia
+                objectName: "gerenteEscolhido"
+                visible: conferencia.gerentes.length > 0
+                rotulo: "Seu nome"
+                modelo: conferencia.gerentes.map(g => g.nome)
+                Layout.fillWidth: true
             }
             Campo {
                 id: senhaConferencia

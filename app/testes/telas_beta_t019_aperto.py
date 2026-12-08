@@ -23,6 +23,12 @@ O Esc vai junto com o Enter (as duas teclas na mesma fila do X), então chega du
   no Painel: lá é o voltar do aparelho).
 - A7 (parecer 73, N-4), no computador: com a espera à vista, a seta dela fecha a janelinha sem gravar nada; depois, a
   senha certa liga. O "Aguarde" de quem pede de novo antes do fim da conferência fica no teste de QML telas_beta_t019_aguarde.py.
+- A8 e A9 (T023; parecer 116, M-1): na tela de entrada, o Esc (A8) e a seta da espera (A9) durante "Conferindo a
+  senha…" desistem: a pessoa fica na entrada, sem entrar, e a senha digitada de novo (sem clicar) entra. Antes, o Main
+  chamava close() na própria tela de entrada (TypeError, a espera ficava e a pessoa entrava).
+- A10 e A11 (T023; parecer 116, M-4): "Tornar gerente" e "Minha senha", com o Rustinho disputado, mostram a espera
+  ("Salvando…", "Trocando a senha…") lida durante o trabalho (a janela responde) e terminam. Antes, os dois rodavam na
+  linha da janela, que congelava sem aviso.
 
 Uso: python3 telas_beta_t019_aperto.py [pasta das fotos]. Precisa de Xvfb, xdotool e ImageMagick; o programa vem de
 RUSTINHO_PROGRAMA. Rodar sempre isolado da rede (o executor confinado, ou o rodar_isolado.sh). Sai com 0 se aprovado.
@@ -326,10 +332,146 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         conferir("A7", "Voltar na espera: fecha sem gravar nada; depois a senha certa liga",
                  pediu and na_espera and voltou and nada and ligou,
                  f"pediu {pediu}; espera com Voltar {na_espera}; fechou {voltou}; nada gravado {nada}; ligou {ligou}")
+
+        # A8 e A9 (T023; parecer 116, M-1): o mesmo na tela de entrada.
+        rr.fechar()
+        rr = None
+        login_desistido(loja, fotos, logs, conferir)
+        # A10 e A11 (T023; parecer 116, M-4): a janela não congela ao criar a conta de gerente nem ao trocar a senha
+        # (a troca da senha da Ana fica por último: as partes de cima usam a senha de sempre).
+        sem_congelar(loja, fotos, logs, conferir)
     finally:
         if rr:
             rr.fechar()
         shutil.rmtree(loja, ignore_errors=True)
+
+
+QUEM = "Quem está usando?"
+
+
+def na_entrada(t):
+    return d.tem_texto(t, QUEM)
+
+
+def login_desistido(loja, fotos, logs, conferir):
+    """A8 e A9 (T023; parecer 116, M-1): na tela de entrada, a senha certa da Ana e, durante "Conferindo a senha…", o
+    Esc (A8) ou a seta da espera (A9). A espera fecha, a pessoa continua na entrada (não entrou), a senha vazia e com o
+    foco: digitar de novo e o Enter entram. Antes do conserto, o Main chamava close() na tela de entrada: TypeError, a
+    espera ficava até o fim da conferência e a Ana entrava."""
+    for codigo, como in (("A8", "Esc"), ("A9", "seta")):
+        rr = u.Rustinho(loja, "TelaInicio", {}, fotos, f"t019_login_{como}")
+        logs.append(rr.saida)
+        try:
+            t = d.esperar(rr, lambda x: d.tem_texto(x, "Ana") and na_entrada(x), 40)
+            passos = [na_entrada(t) and rr.clicar("Ana")]
+            d.esperar(rr, lambda x: d.tem_texto(x, "Senha de Ana"), 10)
+            na_espera = False
+            with Disputado(rr.p.pid, lacos=31):
+                if como == "Esc":
+                    enviar(d.base.SENHA["Ana"], "Escape")
+                    na_espera = True
+                else:
+                    enviar(d.base.SENHA["Ana"])
+                    t = d.esperar(rr, lambda x: d.tem_texto(x, ESPERA), 20)
+                    volta = seta_da_espera(t)
+                    na_espera = d.tem_texto(t, ESPERA) and volta is not None
+                    if na_espera:
+                        px, py = rr.ponto(*volta)
+                        d.base.xdo("mousemove", str(px), str(py), "click", "1")
+                        time.sleep(1)
+            esperar_conferencia()
+            t = rr.textos()
+            rr.foto(f"-{codigo}-desistiu")
+            ficou = na_entrada(t) and not d.tem_texto(t, ESPERA)
+            # O foco voltou à senha: digitar de novo (sem clicar) e o Enter entram.
+            enviar(d.base.SENHA["Ana"])
+            t = d.esperar(rr, lambda x: not na_entrada(x), 30)
+            rr.foto(f"-{codigo}-entrou")
+            entrou_depois = not na_entrada(t)
+            conferir(codigo, f"login: {como} durante 'Conferindo a senha…' desiste (fica na entrada, sem entrar), e a "
+                     "senha seguinte, digitada sem clicar, entra",
+                     all(passos) and na_espera and ficou and entrou_depois,
+                     f"passos {passos}; {como} durante a espera {na_espera}; ficou na entrada sem a espera {ficou}; "
+                     f"digitou de novo e entrou {entrou_depois}")
+        finally:
+            rr.fechar()
+
+
+def espera_a_vista(rr, texto, segundos=20):
+    """Lê a tela enquanto o Rustinho trabalha: só responde se a janela não congelou. Devolve se `texto` (a espera)
+    apareceu."""
+    fim = time.time() + segundos
+    while time.time() < fim:
+        try:
+            if d.tem_texto(rr.textos(), texto):
+                return True
+        except RuntimeError:
+            pass  # a janela não respondeu à leitura (congelada): tenta de novo até o prazo
+        time.sleep(0.2)
+    return False
+
+
+def sem_congelar(loja, fotos, logs, conferir):
+    """A10 e A11 (T023; parecer 116, M-4): "Tornar gerente" (A10) e "Minha senha" (A11) abrem e fecham o cadeado da
+    conta (segundos). Com o Rustinho disputado, a espera ("Salvando…", "Trocando a senha…") aparece na tela, lida
+    durante o trabalho (a janela responde), e depois o resultado. Antes do conserto, os dois rodavam na linha da janela:
+    a janela congelava sem aviso e a leitura dos textos não respondia."""
+    import telas_beta_t021_textos as t21
+    novo, senha_nova = "Bruno", "bruno-gerente-26"
+    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, "t019_tornar_gerente")
+    logs.append(rr.saida)
+    try:
+        rr.entrar("Ana")
+        d.esperar(rr, lambda x: d.tem_texto(x, "Como aparece na tela de entrada"), 30)
+        passos = [rr.clicar("Como aparece na tela de entrada")]
+        d.digitar(novo)
+        passos.append(rr.clicar("Tornar gerente"))
+        d.esperar(rr, lambda x: d.tem_texto(x, "Senha de um gerente (para confirmar)"), 10)
+        passos.append(d.trazer_a_vista(rr, "Senha de gerente (pelo menos 4 caracteres)")
+                      and rr.clicar("Senha de gerente (pelo menos 4 caracteres)"))
+        d.digitar(senha_nova)
+        passos.append(rr.clicar("Repita a senha"))
+        d.digitar(senha_nova)
+        passos.append(t21.clicar_no_meio(rr, "senhaDoGerenteQuePromoveCaixa"))
+        d.digitar(d.base.SENHA["Ana"])
+        with Disputado(rr.p.pid, lacos=31):
+            passos.append(rr.clicar("Salvar"))
+            viu = espera_a_vista(rr, "Salvando")
+        sql = "SELECT COUNT(*) FROM usuario WHERE nome = ? AND gerente = 1 AND ativo = 1"
+        fim = time.time() + 60
+        while time.time() < fim and contar(loja, sql, novo) == 0:
+            time.sleep(0.5)
+        rr.foto("-A10")
+        gravado = contar(loja, sql, novo) == 1
+        conferir("A10", "Tornar gerente: a espera 'Salvando…' aparece com a janela respondendo, e o gerente é gravado",
+                 all(passos) and viu and gravado, f"passos {passos}; espera lida durante o trabalho {viu}; "
+                 f"gravado {gravado}")
+    finally:
+        rr.fechar()
+
+    rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "loja"}, fotos, "t019_minha_senha")
+    logs.append(rr.saida)
+    try:
+        rr.entrar("Ana")
+        d.esperar(rr, lambda x: d.tem_texto(x, "Trocar minha senha"), 30)
+        d.trazer_a_vista(rr, "Trocar minha senha")
+        passos = [d.clicar_abaixo(rr, "Senha atual")]
+        d.digitar(d.base.SENHA["Ana"])
+        passos.append(d.clicar_abaixo(rr, "Nova senha"))
+        d.digitar("ana-nova-t019")
+        passos.append(d.clicar_abaixo(rr, "Repita a nova senha"))
+        d.digitar("ana-nova-t019")
+        with Disputado(rr.p.pid, lacos=31):
+            passos.append(rr.clicar("Trocar minha senha"))
+            viu = espera_a_vista(rr, "Trocando a senha")
+        t = d.esperar(rr, lambda x: d.tem_texto(x, "Senha trocada."), 60)
+        rr.foto("-A11")
+        trocada = d.tem_texto(t, "Senha trocada.")
+        conferir("A11", "Minha senha: a espera 'Trocando a senha…' aparece com a janela respondendo, e a senha troca",
+                 all(passos) and viu and trocada, f"passos {passos}; espera lida durante o trabalho {viu}; "
+                 f"trocada {trocada}")
+    finally:
+        rr.fechar()
 
 
 def avisos_do_layout(caminho):
@@ -343,6 +485,7 @@ def main():
             sys.exit(f"Falta o programa {p}")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t019-aperto-")
     os.makedirs(fotos, exist_ok=True)
+    d.base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []
@@ -374,7 +517,7 @@ def main():
         reprovado |= not certo
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    sys.exit(1 if reprovado or len(resultados) != 7 else 0)
+    sys.exit(1 if reprovado or len(resultados) != 11 else 0)
 
 
 if __name__ == "__main__":

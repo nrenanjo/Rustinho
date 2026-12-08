@@ -1113,8 +1113,12 @@ impl std::fmt::Debug for ConviteQr {
     }
 }
 
-/// Interpreta tanto um payload completo de QR (`RUST4|segredo|loja|aprovador|endereco`)
-/// quanto um segredo digitado à mão (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X`).
+/// T023 (parecer 109, B-4): o QR de convite de uma versão de antes da Beta.
+pub const TEXTO_QR_ANTIGO: &str =
+    "Este convite é de uma versão anterior do Rustinho. Peça ao gerente um convite novo, gerado nesta versão.";
+
+/// Interpreta tanto o QR da Beta (`RUST4|segredo|loja|chave_loja|atendente|endereco`) quanto um segredo digitado à
+/// mão (`XXXXX-XXXXX-XXXXX-XXXXX-XXXXX-X`). O QR de antes da Beta (3 ou 4 partes) é recusado com `TEXTO_QR_ANTIGO`.
 pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
     let limpo = texto.trim();
     if limpo.is_empty() {
@@ -1127,6 +1131,10 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
         let partes: Vec<&str> = resto.split('|').collect();
         if partes.len() < 3 || partes.len() > 5 {
             return Err(Erro::campo("convite", "QR de convite inválido."));
+        }
+        // T023 (parecer 109, B-4): o QR de antes da Beta (3 ou 4 partes, sem a chave da loja) é recusado já aqui.
+        if partes.len() < 5 {
+            return Err(Erro::campo("convite", TEXTO_QR_ANTIGO));
         }
         // 010 (T006a): o QR da Beta, `RUST4|segredo|loja_id|chave_loja|chave_atendente|endereco`.
         if partes.len() == 5 {
@@ -1151,29 +1159,6 @@ pub fn interpretar_convite_entrada(texto: &str) -> Resultado<ConviteQr> {
                 chave_loja: Some(chave_loja),
             });
         }
-        let norm = cofre::normalizar_segredo(partes[0]);
-        if !segredo_convite_valido(&norm) {
-            return Err(Erro::campo("convite", "Convite dentro do QR tem formato inválido."));
-        }
-        let loja_id = partes[1].trim();
-        if loja_id.is_empty() {
-            return Err(Erro::campo("convite", "QR de convite sem identidade da loja."));
-        }
-        let aprovador_chave = if partes[2].trim().is_empty() {
-            None
-        } else {
-            Some(
-                de_hex::<32>(partes[2].trim())
-                    .ok_or_else(|| Erro::campo("convite", "Chave do aprovador inválida no QR."))?,
-            )
-        };
-        return Ok(ConviteQr {
-            segredo: partes[0].trim().to_string(),
-            loja_id: loja_id.to_string(),
-            aprovador_chave,
-            endereco: partes.get(3).map(|s| s.trim().to_string()).unwrap_or_default(),
-            chave_loja: None,
-        });
     }
     let norm = cofre::normalizar_segredo(limpo);
     if !segredo_convite_valido(&norm) {
@@ -1735,8 +1720,13 @@ mod testes {
     #[test]
     fn qr_code_do_convite_gera_svg_e_interpreta_ida_e_volta() {
         let raiz = Identidade::gerar().unwrap();
-        let payload =
-            format!("RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}|192.168.0.10:47810", hex(&raiz.publica()));
+        let loja = Identidade::gerar().unwrap();
+        // O QR da Beta (5 partes): segredo, loja, chave da loja, chave de quem atende e endereço.
+        let payload = format!(
+            "RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}|{}|192.168.0.10:47810",
+            hex(&loja.publica()),
+            hex(&raiz.publica())
+        );
         let uri = qr_svg_data_uri(&payload).unwrap();
         assert!(uri.starts_with("data:image/svg+xml;base64,"));
         let raw = base64::engine::general_purpose::STANDARD
@@ -1771,6 +1761,17 @@ mod testes {
         assert_eq!(qr.loja_id, LOJA);
         assert_eq!(qr.aprovador_chave, Some(raiz.publica()));
         assert_eq!(qr.endereco, "192.168.0.10:47810");
+        assert_eq!(qr.chave_loja, Some(loja.publica()));
+
+        // T023 (parecer 109, B-4): o QR antigo (3 ou 4 partes, de antes da Beta) é recusado já na leitura.
+        for antigo in [
+            format!("RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}|192.168.0.10:47810", hex(&raiz.publica())),
+            format!("RUST4|AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F|{LOJA}|{}", hex(&raiz.publica())),
+        ] {
+            let e = interpretar_convite_entrada(&antigo).unwrap_err();
+            assert_eq!(e.to_string(), TEXTO_QR_ANTIGO, "{antigo}");
+            assert_eq!(e.nome_do_campo(), Some("convite"));
+        }
 
         // Convite digitado à mão (26 chars sem QR).
         let manual = interpretar_convite_entrada("AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F").unwrap();

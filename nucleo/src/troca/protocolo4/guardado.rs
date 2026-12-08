@@ -167,9 +167,10 @@ pub fn raiz(conn: &Connection) -> Resultado<Option<LinhaRaiz>> {
 pub const CAMPO_REGISTRO_DA_LOJA_ILEGIVEL: &str = "registro_da_loja_ilegivel";
 
 /// O que a tela mostra quando a identidade da loja guardada não se lê.
+/// Parecer 111, M-3 (T023): sem palavra técnica e sem culpar a pessoa.
 pub const TEXTO_REGISTRO_DA_LOJA_ILEGIVEL: &str =
-    "A identidade da loja guardada neste computador não confere (o banco foi mexido por fora). Restaure uma cópia de \
-     segurança.";
+    "Não foi possível confirmar os dados da loja guardados neste computador. Restaure uma cópia de segurança; se \
+     continuar, avise o suporte.";
 
 /// O erro é o da linha-raiz que não se lê ([`raiz`]).
 pub fn e_registro_ilegivel(e: &Erro) -> bool {
@@ -661,34 +662,77 @@ pub(crate) fn sem_registrar_mantendo<T>(
 /// Idempotente: compara antes e só escreve o que mudou, sem gravar alteração no log (nada disto viaja: cada caixa
 /// refaz igual a partir do mesmo estado). Devolve quantas linhas mudou.
 pub fn refazer_usuarios(conn: &Connection, estado: &EstadoDasContas) -> Resultado<usize> {
+    use rusqlite::types::ValueRef;
     let marcador = crate::usuarios::MARCADOR_DE_GERENTE;
-    let linhas: Vec<(String, bool, bool, String)> = conn
+    // Parecer 109, A-2 (T023): `gerente` e `ativo` são lidos sem tipo (`como_01_sql`): um valor não canônico já
+    // gravado (texto, fração, 2) nunca impede a abertura; ele é curado aqui. O `senha_hash` que não é texto conta
+    // como "não é o marcador".
+    let linhas: Vec<(String, Option<bool>, Option<bool>, bool)> = conn
         .prepare("SELECT id, gerente, ativo, senha_hash FROM usuario")?
-        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
+        .query_map([], |l| {
+            let marcado = matches!(l.get_ref(3)?, ValueRef::Text(t) if t == marcador.as_bytes());
+            Ok((l.get(0)?, como_01_sql(l.get_ref(1)?), como_01_sql(l.get_ref(2)?), marcado))
+        })?
         .collect::<Result<_, _>>()?;
-    let mudar: Vec<(String, bool, bool, String)> = linhas
-        .into_iter()
-        .filter_map(|(id, gerente, ativo, hash)| match estado.derivadas_da_linha(&id) {
-            Some(d) if (gerente, ativo, hash.as_str()) != (d.gerente, d.ativo, marcador) => {
-                Some((id, d.gerente, d.ativo, marcador.to_string()))
+    // (id, gerente, ativo, trocar o `senha_hash` pelo marcador)
+    let mut mudar: Vec<(String, bool, bool, bool)> = Vec::new();
+    for (id, gerente, ativo, marcado) in linhas {
+        match estado.derivadas_da_linha(&id) {
+            Some(d) => {
+                if (gerente, ativo, marcado) != (Some(d.gerente), Some(d.ativo), true) {
+                    mudar.push((id, d.gerente, d.ativo, true));
+                }
             }
-            None if gerente => Some((id, false, ativo, hash)),
-            _ => None,
-        })
-        .collect();
+            None => {
+                if ativo.is_none() {
+                    crate::registro::anotar("T023: um usuário estava com o 'ativo' ilegível; fica inativo");
+                }
+                if gerente != Some(false) || ativo.is_none() {
+                    mudar.push((id, false, ativo.unwrap_or(false), false));
+                }
+            }
+        }
+    }
     if mudar.is_empty() {
         return Ok(0);
     }
     sem_registrar_mantendo(conn, |c| {
-        for (id, gerente, ativo, hash) in &mudar {
-            c.execute(
-                "UPDATE usuario SET gerente = ?2, ativo = ?3, senha_hash = ?4 WHERE id = ?1",
-                params![id, gerente, ativo, hash],
-            )?;
+        for (id, gerente, ativo, com_marcador) in &mudar {
+            if *com_marcador {
+                c.execute(
+                    "UPDATE usuario SET gerente = ?2, ativo = ?3, senha_hash = ?4 WHERE id = ?1",
+                    params![id, gerente, ativo, marcador],
+                )?;
+            } else {
+                c.execute("UPDATE usuario SET gerente = ?2, ativo = ?3 WHERE id = ?1", params![id, gerente, ativo])?;
+            }
         }
         Ok(())
     })?;
     Ok(mudar.len())
+}
+
+/// Parecer 109, A-1 (T023): o valor de `gerente` ou `ativo` que chegou pela troca, se for canônico (verdadeiro ou
+/// falso, 0 ou 1). Qualquer outro (2, "1", 1.0, "sim", 1.5, [1]) dá `None`, e quem chama o reescreve.
+pub(crate) fn como_01(v: &serde_json::Value) -> Option<bool> {
+    match v {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::Number(n) => match n.as_i64() {
+            Some(0) if !n.is_f64() => Some(false),
+            Some(1) if !n.is_f64() => Some(true),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Parecer 109, A-2 (T023): o mesmo, para o que está guardado: só o inteiro 0 ou 1.
+pub(crate) fn como_01_sql(v: rusqlite::types::ValueRef<'_>) -> Option<bool> {
+    match v {
+        rusqlite::types::ValueRef::Integer(0) => Some(false),
+        rusqlite::types::ValueRef::Integer(1) => Some(true),
+        _ => None,
+    }
 }
 
 /// 010 (T009, P(-1); B-6 das revisões 27 e 29): o número de itens de conta desconhecida que um caixa deu (o aviso de

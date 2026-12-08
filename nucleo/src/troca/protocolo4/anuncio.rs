@@ -15,11 +15,8 @@
 //! anúncio só diz por onde achar o caixa: quem ele diz ser é provado de novo
 //! no canal autenticado (etapa 4).
 //!
-//! (010, T006b: o protocolo 3 saiu, e o `Motor` usa este anúncio; o parágrafo abaixo é
-//! o histórico da etapa 3.) **Não estava ligado à rede.** O `Motor` continuava mandando o anúncio do
-//! protocolo 3: trocar exige o canal autenticado (decisão A5) e a convivência
-//! com os caixas da 0.9.17 (decisão A4). Enquanto o anúncio antigo sair, o
-//! R-01 continua aberto; estas funções ficam prontas para a etapa que ligar.
+//! **Está ligado à rede** desde a 010 (T006b): o protocolo 3 saiu, e o `Motor` manda só este anúncio. (Histórico: na
+//! etapa 3, o anúncio antigo ainda saía, pela convivência com os caixas da 0.9.17.)
 //!
 //! Formato (versão 1, no máximo 256 bytes):
 //! `RSA4` | versão (1) | momento em ms, com sinal (8) | nonce (16) |

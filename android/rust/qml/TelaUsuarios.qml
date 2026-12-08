@@ -143,7 +143,9 @@ FocusScope {
 
     function salvar() {
         limparErros()
-        janela.chamarGerente("usuario_salvar", {
+        // T023 (parecer 116, M-4): "Tornar gerente" cria a conta de gerente (o cadeado leva alguns segundos): a gravação
+        // roda fora da linha da janela, com a espera na tela.
+        janela.chamarGerenteDemorado("usuario_salvar", {
             id: editando ? editando.id : "",
             nome: nome.texto,
             ativo: ativo.checked,
@@ -153,7 +155,7 @@ FocusScope {
             // 010 (T009, P0): virar gerente (sem marcar, o papel não muda).
             gerente: virarGerente.checked ? true : undefined,
             senha_gerente: virarGerente.checked ? senhaGerente.texto : ""
-        }, r => {
+        }, "Salvando…", r => {
             if (r.ok) {
                 janela.avisar(editando ? "Usuário alterado." : "Usuário criado.", "ok")
                 carregar()
@@ -372,7 +374,9 @@ FocusScope {
                 dica: "Como aparece na tela de entrada"
                 maximo: 40
                 Layout.fillWidth: true
-                onConfirmado: senha.focar()
+                // T023 (parecer 116, B-2): no gerente da Beta os campos de senha não aparecem; o Enter segue para a
+                // comissão, e dela salva.
+                onConfirmado: tela.gerenteDaBeta ? comissao.focar() : senha.focar()
             }
             Campo {
                 id: comissao
@@ -383,7 +387,12 @@ FocusScope {
                 numerico: true
                 maximo: 6
                 Layout.preferredWidth: 200
-                onConfirmado: senha.focar()
+                onConfirmado: {
+                    if (tela.gerenteDaBeta)
+                        tela.salvar()
+                    else
+                        senha.focar()
+                }
             }
             Marcar {
                 id: ativo
@@ -451,7 +460,8 @@ FocusScope {
             Nota {
                 objectName: "notaUltimaMudanca"
                 visible: virarGerente.checked && tela.mudancasRestantes === 1
-                text: "Esta é a última mudança desta conta. Depois dela, a conta só pode sair."
+                // T023 (§3.1): só o que a Beta faz (sair da loja é da fase C).
+                text: "Esta é a última mudança desta conta. Depois dela, não dará mais para trocar a senha nem criar gerentes com ela, mas a conta continua entrando normalmente."
                 Layout.fillWidth: true
             }
             Nota {
@@ -469,7 +479,9 @@ FocusScope {
                 visible: tela.gerenteDaBeta
                 text: tela.editando && tela.editando.voce
                       ? "Para trocar a sua senha, use 'Minha senha' em Configurações, na aba Loja."
-                      : "A senha de um gerente só ele mesmo troca. Se ele esqueceu, ele usa o código de recuperação."
+                      // T023 (§3.1; pareceres 110 A-2, 113 M-1 e 117 M-5): o código de recuperação só restaura a cópia
+                      // de segurança; nesta versão, ninguém troca a senha esquecida de um gerente. Não prometer.
+                      : "A senha de um gerente só ele mesmo troca, em 'Minha senha'."
                 Layout.fillWidth: true
             }
             Rotulo {

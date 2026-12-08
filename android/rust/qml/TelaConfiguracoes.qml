@@ -619,14 +619,17 @@ FocusScope {
                 carregarGerente()
             }
         }
-        janela.chamarGerente("gerente_salvar", { acoes: acoes, gerentes: gerentes }, r => {
-            // 010 (T020): numa loja da Beta, mudar o que só o gerente pode fazer pede a senha de um gerente.
-            if (!r.ok && r.campo === "senha") {
-                senhaGerenteDaAcao.solicitar("gerente_salvar", { acoes: acoes, gerentes: gerentes }, "Salvando…", terminou)
-                return
-            }
-            terminou(r)
-        })
+        // 010 (T020): numa loja da Beta, mudar o que só o gerente pode fazer pede a senha de um gerente.
+        // T023 (parecer 116, M-2): com um operador na tela, a senha é pedida uma vez só, aqui (antes, o pedido do gerente
+        // abria primeiro e esta janelinha depois: a senha duas vezes).
+        const dados = { acoes: acoes, gerentes: gerentes }
+        const r = Api.chamar("gerente_salvar", Api.comChave(dados))
+        const operador = !(janela.estado.usuario && janela.estado.usuario.gerente)
+        if (!r.ok && (r.campo === "senha" || (r.campo === "gerente" && operador))) {
+            senhaGerenteDaAcao.solicitar("gerente_salvar", dados, "Salvando…", terminou)
+            return
+        }
+        terminou(r)
     }
 
     // Caixa: só o nome deste computador e a impressora.
@@ -1064,11 +1067,15 @@ FocusScope {
         property var depois: null
         width: Math.min(460, Tema.largura - 24)
 
+        // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome, acima de 8).
+        property var gerentes: []
+
         function solicitar(comando, dados, textoEspera, depois) {
             senhaGerenteDaAcao.comando = comando
             senhaGerenteDaAcao.dados = Api.comChave(dados)
             senhaGerenteDaAcao.textoEspera = textoEspera
             senhaGerenteDaAcao.depois = depois
+            senhaGerenteDaAcao.gerentes = []
             campoSenhaGerente.texto = ""
             campoSenhaGerente.erro = ""
             open()
@@ -1083,17 +1090,24 @@ FocusScope {
             }
             const comandoPedido = comando
             const dadosBase = Object.assign({}, dados)
-            const dadosPedido = Object.assign({}, dadosBase, { senha: campoSenhaGerente.texto })
+            const dadosPedido = Api.comGerenteEscolhido(Object.assign({}, dadosBase, { senha: campoSenhaGerente.texto }),
+                                                        gerentes, escolhaDoGerenteDaAcao.indice)
             const textoPedido = textoEspera
             const retorno = depois
+            const lista = gerentes
+            const indice = escolhaDoGerenteDaAcao.indice
             campoSenhaGerente.texto = ""
             close()
             Api.chamarDemorado(comandoPedido, dadosPedido, textoPedido, r => {
-                if (!r.ok && r.campo === "senha") {
+                // A senha errada e o pedido do nome (parecer 116, M-2 e M-3) voltam para esta mesma janelinha, com o
+                // erro e a mesma chave da operação: a pessoa tenta de novo sem recomeçar.
+                if (!r.ok && (r.campo === "senha" || r.campo === "gerente")) {
                     senhaGerenteDaAcao.comando = comandoPedido
                     senhaGerenteDaAcao.dados = dadosBase
                     senhaGerenteDaAcao.textoEspera = textoPedido
                     senhaGerenteDaAcao.depois = retorno
+                    senhaGerenteDaAcao.gerentes = r.campo === "gerente" || lista.length > 0 ? Api.gerentesParaEscolher() : []
+                    escolhaDoGerenteDaAcao.indice = r.campo === "gerente" ? -1 : indice
                     campoSenhaGerente.erro = r.erro
                     open()
                     campoSenhaGerente.focar()
@@ -1124,6 +1138,14 @@ FocusScope {
             Nota {
                 text: "Confirme com a senha do gerente para concluir esta ação. A senha vale só para esta operação."
                 font.pixelSize: 15
+                Layout.fillWidth: true
+            }
+            Selecao {
+                id: escolhaDoGerenteDaAcao
+                objectName: "gerenteEscolhido"
+                visible: senhaGerenteDaAcao.gerentes.length > 0
+                rotulo: "Seu nome"
+                modelo: senhaGerenteDaAcao.gerentes.map(g => g.nome)
                 Layout.fillWidth: true
             }
             Campo {
@@ -1263,19 +1285,26 @@ FocusScope {
         atual.erro = ""
         nova.erro = ""
         nova2.erro = ""
-        const r = Api.chamar("senha_trocar", { atual: atual.texto, nova: nova.texto, nova2: nova2.texto })
-        if (r.ok) {
-            atual.texto = ""
-            nova.texto = ""
-            nova2.texto = ""
-            janela.avisar("Senha trocada.", "ok")
-            carregarMudancas()
-            return
-        }
-        const campos = { atual: atual, nova: nova, nova2: nova2 }
-        const alvo = campos[r.campo] || nova
-        alvo.erro = r.erro
-        alvo.focar()
+        // T023 (parecer 116, M-4): a troca abre e fecha o cadeado da conta (alguns segundos): roda fora da linha da
+        // janela, com a espera na tela, e a janela não congela.
+        Api.chamarDemorado("senha_trocar", { atual: atual.texto, nova: nova.texto, nova2: nova2.texto }, "Trocando a senha…", r => {
+            if (r.ok) {
+                atual.texto = ""
+                nova.texto = ""
+                nova2.texto = ""
+                janela.avisar("Senha trocada.", "ok")
+                carregarMudancas()
+                return
+            }
+            const campos = { atual: atual, nova: nova, nova2: nova2 }
+            const alvo = campos[r.campo]
+            if (alvo) {
+                alvo.erro = r.erro
+                alvo.focar()
+            } else {
+                janela.avisar(r.erro, "erro")
+            }
+        })
     }
 
     function aoEsc() {
@@ -1560,12 +1589,12 @@ FocusScope {
                     Nota {
                         objectName: "mudancasRestantes"
                         visible: tela.mudancasRestantes >= 0
+                        // T023 (§3.1): só o que a Beta faz (sair da loja é da fase C); a frase numa linha só.
                         text: tela.mudancasRestantes === 0
-                              ? "Esta conta de gerente não tem mais mudanças: a senha não pode mais ser trocada. Ela só "
-                                + "pode sair da loja."
+                              ? "Esta conta de gerente já usou todas as mudanças: a senha não pode mais ser trocada nem dá para criar gerentes com ela. A conta continua entrando normalmente."
                               // 010 (T021, P4; desenho A §5.5, R10i): o aviso antes da última.
                               : tela.mudancasRestantes === 1
-                              ? "Esta é a última mudança desta conta. Depois dela, a conta só pode sair."
+                              ? "Esta é a última mudança desta conta. Depois dela, não dará mais para trocar a senha nem criar gerentes com ela, mas a conta continua entrando normalmente."
                               : "Esta conta de gerente ainda pode fazer " + tela.mudancasRestantes
                                 + (tela.mudancasRestantes === 1 ? " mudança" : " mudanças")
                                 + " (trocar a senha ou criar gerentes)."
@@ -2100,7 +2129,7 @@ FocusScope {
                                   + "Para voltar, gere aqui uma identidade nova (com a senha do gerente) e peça ao gerente um "
                                   + "convite com o código novo."
                               : faixaSeguranca.p4.aprovado
-                                ? (faixaSeguranca.p4.raiz ? "Este caixa é aprovado na loja (foi o primeiro caixa dela)." : "Este caixa é aprovado na loja.")
+                                ? "Este caixa é aprovado na loja."
                                   + " Para um caixa novo entrar, gere aqui um convite com o código que aparece na tela dele."
                                 : "Para trocar dados com os caixas atualizados, este caixa precisa ser aprovado pelo gerente, uma vez só: "
                                   + "num caixa já aprovado, o gerente gera um convite com o código deste caixa; depois, digite o convite aqui."
@@ -2143,8 +2172,8 @@ FocusScope {
                         // C2R2-1: o caixa retirado não fica sabendo (os outros recusam a
                         // conexão dele: a troca mostra a recusa); o gerente gera a identidade nova.
                         Botao {
-                            // A raiz não é retirada (P4-3).
-                            visible: !!faixaSeguranca.p4 && !faixaSeguranca.p4.raiz
+                            // T023 (parecer 109, B-2): na Beta não há caixa "raiz"; a condição dela saiu.
+                            visible: !!faixaSeguranca.p4
                             text: "Este caixa foi retirado da loja?"
                             tipo: "discreto"
                             onClicked: tela.gerarIdentidadeNova(true)
@@ -2426,8 +2455,6 @@ FocusScope {
                                               + (linhaCaixa.modelData.situacao === "retirado" && linhaCaixa.modelData.retiradoMotivo ? " Motivo: " + linhaCaixa.modelData.retiradoMotivo
                                                  + (linhaCaixa.modelData.retiradoPor ? " (" + linhaCaixa.modelData.retiradoPor + ")" : "") + "." : "")
                                               + (linhaCaixa.modelData.retiradoPelaChave ? " Foi retirado por um gerente. Para voltar, só com uma aprovação nova de um gerente." : "")
-                                              // C2R3-4: aprovado de novo (chave nova), ainda com o bloqueio antigo.
-                                              + (linhaCaixa.modelData.raiz ? " É o primeiro caixa da loja: ele aprova os outros e não pode ser retirado." : "")
                                         textFormat: Text.PlainText
                                         color: linhaCaixa.modelData.bloqueia ? Tema.vermelhoDaFaixa(linhaCaixa.par) : Tema.tintaSuaveDaFaixa(linhaCaixa.par)
                                         font.family: Tema.texto
@@ -2464,7 +2491,7 @@ FocusScope {
                                     }
                                 }
                                 Botao {
-                                    visible: linhaCaixa.modelData.situacao !== "retirado" && !linhaCaixa.modelData.raiz
+                                    visible: linhaCaixa.modelData.situacao !== "retirado"
                                     text: "Retirar da loja"
                                     tipo: "discreto"
                                     onClicked: tela.retirarCaixa(linhaCaixa.modelData)

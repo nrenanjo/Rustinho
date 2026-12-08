@@ -1433,12 +1433,12 @@ fn rc3_1_r03_duas_conferencias_ao_mesmo_tempo_anotam_uma_vez() {
     assert_eq!(na_lista, 1, "a lista do gerente mostra {na_lista} itens da mesma parcela");
 }
 
-/// RC3-1, C-06: a loja que ficou sem gerente (o usuário mais antigo volta a
-/// ser gerente) vira um item. Com duas conferências ao mesmo tempo em A (a
-/// segunda roda quando a primeira vai gravar no `usuario`), um item só e um
-/// gerente. Era a sonda `sonda_rev3_c06_…` da revisão.
+/// RC3-1, C-06 (que saiu na Beta, T018): com a loja sem gerente e duas
+/// conferências ao mesmo tempo em A, a conferência não grava no `usuario`, não
+/// promove ninguém e não anota item. Era a sonda `sonda_rev3_c06_…` da revisão;
+/// T023 (parecer 115, B-2): o nome dizia "anotam uma vez".
 #[test]
-fn rc3_1_c06_duas_conferencias_ao_mesmo_tempo_anotam_uma_vez() {
+fn rc3_1_c06_saiu_duas_conferencias_nao_promovem_nem_anotam() {
     let (a, b, _u, caminho) = loja_em_arquivo("rc3-1-c06");
     // Sem gerente, como depois de cada caixa tirar um sem ver o outro.
     a.conn.execute("UPDATE usuario SET gerente = 0", []).unwrap();
@@ -1456,10 +1456,11 @@ fn rc3_1_c06_duas_conferencias_ao_mesmo_tempo_anotam_uma_vez() {
     assert_eq!(n, 0, "a conferência anotou {n} itens 'a loja ficou sem gerente' (o C-06 saiu)");
 }
 
-/// RC3-1, controle do C-06: uma conferência só (sem corrida) anota um item e
-/// deixa um gerente.
+/// RC3-1, controle do C-06 (que saiu na Beta): uma conferência só (sem
+/// corrida), e outra depois, não anotam item nem promovem ninguém. T023
+/// (parecer 115, B-2): o nome dizia "anota um item".
 #[test]
-fn rc3_1_c06_uma_conferencia_anota_um_item() {
+fn rc3_1_c06_saiu_uma_conferencia_nao_promove_nem_anota() {
     let (a, b, _u, caminho) = loja_em_arquivo("rc3-1-c06-um");
     a.conn.execute("UPDATE usuario SET gerente = 0", []).unwrap();
     sync::verificar_depois(&a.conn).unwrap();
@@ -1508,13 +1509,12 @@ fn parcela_recebida_nos_dois(nome: &str) -> (Banco, Banco, std::path::PathBuf) {
     (a, b, caminho)
 }
 
-/// RC4-2 (revisão cruzada 4), C-06 com a gerente inativa: um caixa desativou
-/// a gerente Ana (o `gerente` continua 1) e outro tirou o gerente da Bia. A
-/// conferência não conta a gerente inativa: a Bia volta a ser gerente e sai
-/// um item. Segura o `ativo = 1` do `NOT EXISTS` do C-06 (RC3-1): sem ele a
-/// loja ficaria sem gerente ativo para sempre.
+/// RC4-2 (revisão cruzada 4), C-06 (que saiu na Beta) com a gerente inativa:
+/// um caixa desativou a gerente Ana (o `gerente` continua 1) e outro tirou o
+/// gerente da Bia. A conferência não promove ninguém nem anota item. T023
+/// (parecer 115, B-2): o nome e o texto falavam da promoção que saiu.
 #[test]
-fn rc4_2_c06_gerente_inativa_nao_conta() {
+fn rc4_2_c06_saiu_gerente_inativa_ninguem_e_promovido() {
     let (a, b, ana, caminho) = loja_em_arquivo("rc4-2-c06");
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "oficina-verde-77", true).unwrap().id;
     a.conn.execute("UPDATE usuario SET ativo = 0, gerente = 1 WHERE id = ?1", [&ana]).unwrap();
@@ -1565,14 +1565,14 @@ fn rc4_2_r03_resolvido_e_ainda_a_mais_anota_de_novo() {
     );
 }
 
-/// RC4-4 (revisão cruzada 4), C-06 com o escolhido desativado no meio: entre
-/// a escolha do usuário que volta a ser gerente (o mais antigo ativo, a Ana) e
-/// o UPDATE, outro caixa desativa a Ana (a troca grava por outra conexão). A
-/// Ana não pode virar gerente inativa: nenhum item nessa conferência, e na
-/// seguinte a Bia volta e sai um item só. Corrida provocada pelo authorizer,
-/// como nos `n_f54_2_*` e `rc3_1_*`.
+/// RC4-4 (revisão cruzada 4), C-06 (que saiu na Beta) com uma desativação no
+/// meio da conferência (outro caixa desativa a Ana pela troca, por outra
+/// conexão): a conferência não grava no `usuario`, a Ana não volta a ser
+/// gerente, ninguém é promovido depois e nada é anotado. Corrida provocada pelo
+/// authorizer, como nos `n_f54_2_*` e `rc3_1_*`. T023 (parecer 115, B-2): o
+/// texto falava da escolha e da promoção que saíram.
 #[test]
-fn rc4_4_c06_escolhido_desativado_no_meio_nao_vira_gerente() {
+fn rc4_4_c06_saiu_desativada_no_meio_nao_volta_a_gerente() {
     let (a, b, ana, caminho) = loja_em_arquivo("rc4-4-c06");
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "oficina-verde-77", true).unwrap().id;
     a.conn.execute("UPDATE usuario SET gerente = 0", []).unwrap();

@@ -53,7 +53,8 @@ pub fn texto_da_retirada_da_conta(sairam: usize, ficou_a_propria: bool) -> Strin
     if ficou_a_propria {
         // Parecer 48, B-5: a orientação do texto antigo (H6) volta.
         format!(
-            "{quantos} Este computador ficou: ele não retira a si mesmo. Para retirá-lo, use outro computador da loja."
+            "{quantos} Este computador continua na loja: ele não retira a si mesmo. Para retirá-lo, use outro \
+             computador da loja."
         )
     } else {
         quantos
@@ -105,7 +106,11 @@ fn retirar_chaves(
             propria,
         )?);
     }
-    guardado::aplicar(conn, &acao.raiz, &[], &[], &[], &novas)?;
+    let (_, reg) = guardado::aplicar(conn, &acao.raiz, &[], &[], &[], &novas)?;
+    // T023 (parecer 111, B-3): relê e confere que cada chave saiu, como o `aprovar_este_mesmo` confere a dele.
+    if lista.iter().any(|k| reg.autorizada(k)) {
+        return Err(Erro::Interno("a retirada não ficou valendo".into()));
+    }
     Ok(novas.len())
 }
 
@@ -477,8 +482,8 @@ mod testes {
         assert_eq!(texto_da_retirada_da_conta(3, false), "3 computadores saíram da loja.");
         assert_eq!(
             texto_da_retirada_da_conta(1, true),
-            "1 computador saiu da loja. Este computador ficou: ele não retira a si mesmo. Para retirá-lo, use outro \
-             computador da loja."
+            "1 computador saiu da loja. Este computador continua na loja: ele não retira a si mesmo. Para retirá-lo, \
+             use outro computador da loja."
         );
     }
 }

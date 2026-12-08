@@ -989,16 +989,16 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
                 "{} é de outra loja",
                 if nome.trim().is_empty() { format!("O computador {endereco}") } else { nome.clone() }
             ),
-            "nada foi misturado; confira a senha da rede".into(),
+            "nada foi misturado".into(),
             "configuracoes",
         )
         .categoria(CRITICA)
         .secao("caixas");
+        // T023 (parecer 109, B-1): sem a "senha da rede", que a Beta não tem mais.
         a.descricao = format!(
-            "Um computador{} usa a mesma senha da rede, mas foi configurado como outra loja. Para não misturar \
-             as duas lojas (gerentes, cadastros e códigos), a troca de dados com ele foi recusada. Se ele devia \
-             ser um caixa desta loja, ele precisa entrar pela opção \"Entrar numa loja que já existe\", com o \
-             banco vazio. Se é de outra loja, troque a senha da rede de uma das duas.",
+            "Um computador{} é de outra loja. Para não misturar as duas lojas (gerentes, cadastros e códigos), a \
+             troca de dados com ele foi recusada. Se ele devia ser um caixa desta loja, gere um convite para ele em \
+             Configurações › Caixas da loja.",
             if endereco.is_empty() { String::new() } else { format!(" ({endereco})") }
         );
         avisos.push(a);
@@ -1346,9 +1346,8 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
         )
         .categoria(ATENCAO)
         .secao("caixas");
-        a.descricao = "A loja chegou ao limite do que guarda na vida dela. O que já existe continua funcionando; \
-                       contas de gerente ou computadores novos não são mais aceitos."
-            .to_string();
+        // T023 (parecer 113, B-3): diz a saída.
+        a.descricao = format!("{} {}", TEXTO_LIMITE_DA_LOJA, TEXTO_O_QUE_FAZER_SUPORTE);
         avisos.push(a);
     }
     // 010 (T008, P3; doc 23 §4.2 v15, V9-M1, V10-M2): a última viagem do registro trouxe coisas assinadas por uma
@@ -1359,23 +1358,25 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
         let mut a = Aviso::simples(
             "p4.assinado_por_desconhecida",
             &hoje,
-            "Há coisas assinadas por uma conta que este computador não conhece".to_string(),
+            TITULO_GERENTE_DESCONHECIDO.to_string(),
             "Confira os gerentes da loja".to_string(),
             String::new(),
             "configuracoes",
         )
         .categoria(ATENCAO)
         .secao("caixas");
+        // T023 (parecer 113, B-2): sem o jargão "assinado".
         a.descricao = format!(
-            "Na última troca de dados, {desconhecidos} {} de uma conta de gerente que este computador não conhece. \
-             Nada disso foi guardado. Se isso continuar, confira com os gerentes da loja quem criou essa conta.",
-            if desconhecidos == 1 { "item chegou assinado" } else { "itens chegaram assinados" }
+            "Na última troca de dados, {desconhecidos} {} por uma conta de gerente que este computador ainda não \
+             conhece. Nada disso foi guardado por enquanto: costuma se acertar sozinho numa das próximas trocas. Se \
+             isso continuar, confira com os gerentes da loja quem criou essa conta.",
+            if desconhecidos == 1 { "mudança chegou feita" } else { "mudanças chegaram feitas" }
         );
         avisos.push(a);
     }
     // 010 (T018; desenho A §9.2 e §9.4, B-9, B-23): no lugar do C-06, o aviso de que a loja está sem gerente (há
-    // usuários e nenhuma conta de gerente ativa; na A, toda conta que vale está ativa). Diz o que fica parado e o que
-    // continua, sem prometer caminho que não existe (texto final na T021).
+    // usuários e nenhuma conta de gerente ativa; na A, toda conta que vale está ativa). Diz o que fica parado, o que
+    // continua e o que fazer (T023, parecer 113, B-1), sem prometer caminho que a Beta não tem.
     if loja_sem_gerente(conn)? {
         let mut a = Aviso::simples(
             "p4.loja_sem_gerente",
@@ -1387,9 +1388,10 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
         )
         .categoria(CRITICA)
         .secao("caixas");
-        a.descricao = "A loja está sem gerente. As vendas continuam, mas aprovar computadores, criar gerentes, mudar \
-                       as permissões e restaurar cópias de segurança ficam parados."
-            .to_string();
+        a.descricao = format!(
+            "A loja está sem gerente. As vendas continuam, mas aprovar computadores, criar gerentes, mudar as \
+             permissões e restaurar cópias de segurança ficam parados. {TEXTO_O_QUE_FAZER_SUPORTE}"
+        );
         avisos.push(a);
     }
     // Crítica primeiro, depois atenção, depois informativa (ordem estável).
@@ -1409,6 +1411,15 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
     }
     Ok(visiveis)
 }
+
+/// T023 (parecer 113, B-1 e B-3): o que fazer, nos avisos da loja sem gerente e no limite (a Beta não tem caminho
+/// próprio para nenhum dos dois).
+pub const TEXTO_O_QUE_FAZER_SUPORTE: &str = "Para resolver, chame o suporte do Rustinho.";
+/// T023 (parecer 113, B-3): a situação no limite da loja.
+pub const TEXTO_LIMITE_DA_LOJA: &str = "A loja chegou ao limite do que guarda na vida dela. O que já existe continua \
+                                        funcionando; contas de gerente ou computadores novos não são mais aceitos.";
+/// T023 (parecer 113, B-2): o título do aviso de mudanças de uma conta de gerente desconhecida, sem jargão.
+pub const TITULO_GERENTE_DESCONHECIDO: &str = "Chegaram mudanças de um gerente que este computador ainda não conhece";
 
 /// A notificação de um caixa sem compatibilidade confirmada (Atenção). Os
 /// números e nomes vêm do estado real registrado.
@@ -1808,6 +1819,34 @@ mod testes {
         let longa = "a".repeat(120);
         let c = curto(&longa);
         assert!(c.chars().count() <= 90 && c.ends_with('…') && c.starts_with("aaaa"), "{c}");
+        let t91: String = "uma frase curta qualquer ".chars().cycle().take(91).collect();
+        assert!(curto(&t91).ends_with('…'), "com 91 caracteres o texto é cortado");
+    }
+
+    /// T023 (parecer 113, B-8): o "Último aviso da troca" do caixa sem contato fica em 120 caracteres: até 120, como
+    /// está; acima, cortado sem partir palavra.
+    #[test]
+    fn t023_o_ultimo_aviso_da_troca_fica_em_120() {
+        let aviso = |erro: &str| {
+            let c = SemContato {
+                dispositivo: "d".into(),
+                nome: "Caixa 2".into(),
+                horas: 30,
+                ultima: "03/11/2026 10:32".into(),
+                visto: String::new(),
+                erro: erro.into(),
+            };
+            let a = aviso_sem_contato("2026-11-04", &c);
+            a.detalhes.iter().find(|d| d.rotulo == "Último aviso da troca").expect("o detalhe do erro").valor.clone()
+        };
+        for n in [91, 120] {
+            let t: String = "a troca não respondeu ".chars().cycle().take(n).collect();
+            assert_eq!(aviso(&t), t, "com {n} caracteres o aviso fica como está");
+        }
+        let t: String = "a troca não respondeu ".chars().cycle().take(121).collect();
+        let v = aviso(&t);
+        assert!(v.chars().count() <= 120 && v.ends_with('…'), "{} caracteres: {v}", v.chars().count());
+        assert!(t.starts_with(v.trim_end_matches('…')), "{v}");
     }
 
     #[test]
@@ -2175,7 +2214,10 @@ mod testes {
         assert!(!do_dia(c).unwrap().iter().any(|a| a.id == "p4.limite_da_loja"));
         criacao(999);
         assert_eq!(limite_da_loja(c).unwrap(), Some("A loja chegou ao limite de contas de gerente"));
-        assert!(do_dia(c).unwrap().iter().any(|a| a.id == "p4.limite_da_loja"));
+        let avisos = do_dia(c).unwrap();
+        let a = avisos.iter().find(|a| a.id == "p4.limite_da_loja").expect("o aviso do limite");
+        // T023 (parecer 113, B-3): o aviso diz a saída.
+        assert!(a.descricao.contains(TEXTO_O_QUE_FAZER_SUPORTE), "{}", a.descricao);
         // As aprovações.
         let b = Banco::em_memoria().unwrap();
         let c = &b.conn;
@@ -2199,6 +2241,13 @@ mod testes {
         let de = |caixa: &str| format!("{}:{caixa}", crate::sync::CHAVE_P4_DESCONHECIDOS);
         config::gravar(c, &de("caixa-a"), "3").unwrap();
         assert!(tem(c));
+        // T023 (parecer 113, B-2): sem o jargão "assinado" em nenhuma parte do aviso.
+        let avisos = do_dia(c).unwrap();
+        let a = avisos.iter().find(|a| a.id == "p4.assinado_por_desconhecida").unwrap();
+        for parte in [&a.titulo, &a.texto, &a.descricao, &a.titulo_longo, &a.resumo] {
+            assert!(!parte.to_lowercase().contains("assinad"), "{parte}");
+        }
+        assert!(a.descricao.contains("3 mudanças"), "{}", a.descricao);
         // Revisão 24, B2: a viagem de outro caixa, que não tem o item, não apaga o aviso.
         config::gravar(c, &de("caixa-b"), "0").unwrap();
         assert!(tem(c));

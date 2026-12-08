@@ -7,8 +7,9 @@
 //!   duas criações da mesma chave nova são duas contas.
 //! - **A primeira criação** (a do primeiro gerente, na criação da loja) é a única sem criador e só tem duas assinaturas
 //!   (E14); ela só vale se o id dela for o `conta_primeira` da linha-raiz (D3). Grava `vagas = 0` (F9).
-//! - **Os eventos** ([`Evento`]): a conta, a posição, o anterior, o corpo (na B, só o conjunto de cadeados), a data e a
-//!   assinatura da chave própria da conta.
+//! - **Os eventos** ([`Evento`]): a conta, a posição, o anterior, o corpo ([`CorpoEvento`]: os cadeados, passar e
+//!   aceitar vagas e, desde a fase A, deixar de ser gerente e sair da loja), a data e a assinatura da chave própria da
+//!   conta.
 //! - **A corrente:** a criação de uma conta é o nó de posição 0 da corrente dela; o primeiro evento (posição 1) é o
 //!   conjunto de cadeados que a criação resumiu (F2); cada evento cita o anterior, da mesma conta, na posição de baixo.
 //!   Uma criação feita por um gerente é também um evento da corrente dele, na posição `criador_posicao` (E14).
@@ -36,17 +37,20 @@ pub const VAGAS_PADRAO: u32 = 2;
 
 /// 010 (T007; doc 23 §4.2 v15, V8-M1 a V14-B2): os eventos guardados por conta são no máximo 29: **20 comuns** (trocar a
 /// senha, o código de recuperação, criar contas, passar e aceitar vagas) e 9 lugares reservados aos tipos da fase A
-/// (3 "deixar de ser gerente", 3 "sair da loja", 3 sucessores). Na B todo evento é comum. A criação da própria conta
-/// (o nó de posição 0) não conta (H12).
+/// (3 "deixar de ser gerente", 3 "sair da loja", 3 sucessores; a saída e o sucessor não gastam mudança comum). A
+/// criação da própria conta (o nó de posição 0) não conta (H12).
 pub const MUDANCAS_COMUNS: usize = 20;
-/// Os lugares reservados por conta aos tipos da fase A (ainda sem uso na B).
+/// Os lugares reservados por conta aos tipos da fase A (a saída e o sucessor).
 pub const MUDANCAS_RESERVADAS: usize = 9;
 /// As contas guardadas na vida da loja (doc 23 §4.2 v15).
 pub const CONTAS_MAXIMAS: usize = 80;
 /// O texto na origem quando a loja já tem 80 contas (V11-B6).
 pub const TEXTO_LIMITE_DE_CONTAS: &str = "A loja chegou ao limite de contas de gerente.";
 /// O texto na origem quando a conta já usou as 20 mudanças comuns (V11-B6).
-pub const TEXTO_SEM_MUDANCAS: &str = "Esta conta não tem mais mudanças; ela só pode sair.";
+/// T023 (plano §3.1; parecer 112, M-1; 117, B-6): sem a saída da fase C; diz o que a conta ainda faz.
+pub const TEXTO_SEM_MUDANCAS: &str =
+    "Esta conta de gerente já usou todas as mudanças: não dá mais para trocar a senha nem criar gerentes com ela. A \
+     conta continua entrando normalmente.";
 
 /// 010 (T008, revisão 24, A2): quantas cópias de um mesmo corpo (o mesmo id ou o mesmo resumo, com assinaturas
 /// diferentes) são conferidas num cálculo. Só uma pode ser a verdadeira; as outras só existem por falsificação, e cada
@@ -512,10 +516,7 @@ impl Evento {
 fn para_json<T: Serialize>(item: &T, maximo: usize) -> Resultado<String> {
     let t = serde_json::to_string(item).map_err(|e| Erro::Interno(format!("não foi possível escrever o item: {e}")))?;
     if t.len() > maximo {
-        return Err(Erro::validacao(format!(
-            "O registro ficou maior do que o permitido ({} bytes; o máximo é {maximo}).",
-            t.len()
-        )));
+        return Err(super::formato::recusa_por_tamanho("um item de conta passou do tamanho", t.len(), maximo));
     }
     Ok(t)
 }
@@ -1392,6 +1393,14 @@ mod testes {
     const BIA: &str = "0193a1b2-c3d4-7e5f-8a9b-000000000002";
     const CAIO: &str = "0193a1b2-c3d4-7e5f-8a9b-000000000003";
 
+    /// T023 (parecer 112, B-2): o item acima do tamanho na origem sai com a frase segura, sem "bytes" nem "registro".
+    #[test]
+    fn t023_o_item_grande_demais_sem_numeros_na_tela() {
+        let e = para_json(&"x".repeat(100), 10).unwrap_err().to_string();
+        assert_eq!(e, super::super::formato::TEXTO_ITEM_GRANDE_DEMAIS);
+        assert!(!e.contains("bytes") && !e.to_lowercase().contains("registro"), "{e}");
+    }
+
     /// Uma loja de teste: o primeiro gerente (Ana), com a senha e o código.
     #[derive(Clone)]
     struct Loja {
@@ -2134,6 +2143,50 @@ mod testes {
         assert_eq!(contas, 11);
         conferir_pior_caso(contas, itens, bytes, saidas);
     }
+
+    /// T023 (§2, B-1 do parecer 98): o pior caso pela soma, sem `#[ignore]` e em segundos. Mede **um** item real de cada
+    /// tipo, no maior formato (a criação comum, a do sucessor, os cadeados, as saídas com as 80 vistas), e soma: 80
+    /// contas vezes (a criação maior, as 20 mudanças comuns e as 3 saídas de cada tipo), mais o registro pelo máximo de
+    /// cada constante. A soma passa do medido de verdade (cada conta conta as 20 mudanças além das criações que fez),
+    /// e tem de caber no limite da entrada. Os tamanhos medidos ficam fixos aqui: um tipo que cresce, nem que seja 1
+    /// byte, reprova, e o teto é revisto junto.
+    #[test]
+    fn t023_o_pior_caso_pela_soma() {
+        use super::super::ingresso::LIMITE_DA_ENTRADA;
+        use super::super::registro_plano::APROVACOES_MAXIMAS;
+        let (mut l, ana) = criar_loja();
+        let cad = cadeados_de(&ana.pacote, "senha", None);
+        let comum = l.criar_conta_com(&ana, "0193a1b2-c3d4-7e5f-8a9b-200001000000", &cad, 0, false);
+        l.criar_conta_com(&ana, "0193a1b2-c3d4-7e5f-8a9b-200002000001", &cad, 0, true);
+        let json = |c: &Criacao| c.para_json().unwrap().len();
+        let (criacao, sucessor) = (json(&l.criacoes[l.criacoes.len() - 2]), json(&l.criacoes[l.criacoes.len() - 1]));
+        let ponta = l.estado().ponta(&comum.conta).unwrap();
+        let cadeados = evento(&comum, ponta, CorpoEvento::Cadeados(cad.clone())).para_json().unwrap().len();
+        let (vs, senha) = (vistas(VISTAS_MAXIMAS), senha_de_operador());
+        let quando = "2026-11-28T12:00:00-03:00";
+        let deixar = DeixarDeSerGerente { vistas: vs.clone(), senha_operador: senha };
+        let deixar =
+            evento_em(&comum, ponta, CorpoEvento::DeixarDeSerGerente(deixar), quando).para_json().unwrap().len();
+        let sair = SairDaLoja { vistas: vs };
+        let sair = evento_em(&comum, ponta, CorpoEvento::SairDaLoja(sair), quando).para_json().unwrap().len();
+        let medidos =
+            [("criação", criacao), ("sucessor", sucessor), ("cadeados", cadeados), ("deixar", deixar), ("sair", sair)];
+        eprintln!("T023 B-1, OS TAMANHOS MEDIDOS: {medidos:?}");
+        assert_eq!(medidos, TAMANHOS_MEDIDOS, "um tipo mudou de tamanho: reveja o pior caso e o teto");
+        let retirada = tamanho::RETIRADA_BASE + tamanho::RETIRADA_CHAVES_MAXIMAS * tamanho::RETIRADA_POR_CHAVE;
+        let soma = CONTAS_MAXIMAS
+            * (criacao.max(sucessor)
+                + MUDANCAS_COMUNS * cadeados
+                + SAIDAS_POR_TIPO * (deixar + sair)
+                + tamanho::LIVRES)
+            + APROVACOES_MAXIMAS * (tamanho::APROVACAO + retirada);
+        eprintln!("T023 B-1, A SOMA: {soma} bytes; limite {LIMITE_DA_ENTRADA}");
+        assert!(soma <= LIMITE_DA_ENTRADA, "o pior caso pela soma ({soma} bytes) passa do limite da entrada");
+    }
+
+    /// Os tamanhos de um item de cada tipo, medidos pelo `t023_o_pior_caso_pela_soma` (bytes do JSON).
+    const TAMANHOS_MEDIDOS: [(&str, usize); 5] =
+        [("criação", 1036), ("sucessor", 1035), ("cadeados", 692), ("deixar", 3314), ("sair", 3189)];
 
     /// O pior caso medido (`--ignored`, à parte): as 80 contas.
     #[test]

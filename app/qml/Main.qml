@@ -1842,8 +1842,19 @@ ApplicationWindow {
         if (item.contentWidth !== undefined && item.horizontalAlignment !== undefined && item.font !== undefined
                 && item.cursorPosition === undefined && typeof item.text === "string" && item.text.trim() !== "") {
             const q = item.mapToItem(null, 0, 0)
+            // Depois da largura natural, a parte que os pais com recorte (clip) deixam à vista: x,y,largura,altura.
+            // Um texto embaixo da rolagem não está à vista; a conferência de contraste não o mede (BUG-20261208-L5RC).
+            let v0x = -1e6, v0y = -1e6, v1x = 1e6, v1y = 1e6
+            for (let p = item.parent; p; p = p.parent) {
+                if (!p.clip)
+                    continue
+                const c = p.mapToItem(null, 0, 0)
+                v0x = Math.max(v0x, c.x); v0y = Math.max(v0y, c.y)
+                v1x = Math.min(v1x, c.x + p.width); v1y = Math.min(v1y, c.y + p.height)
+            }
             linhas.push(Math.round(q.x + item.width / 2) + "\t" + Math.round(q.y + item.height / 2) + "\tRET:"
-                        + [q.x, q.y, item.width, item.height, item.contentWidth, item.contentHeight, item.implicitWidth].map(v => Math.round(v * 10) / 10).join(",")
+                        + [q.x, q.y, item.width, item.height, item.contentWidth, item.contentHeight, item.implicitWidth,
+                           v0x, v0y, Math.max(0, v1x - v0x), Math.max(0, v1y - v0y)].map(v => Math.round(v * 10) / 10).join(",")
                         + "|" + item.horizontalAlignment + "|" + componente(item) + "|"
                         + (janela.emSegredo(item) ? janela.mascarar(item.text) : item.text).replace(/[\s|]+/g, " ").trim())
         }
@@ -1910,7 +1921,7 @@ ApplicationWindow {
         focus: visible
         Keys.onPressed: evento => {
             if ((evento.key === Qt.Key_Escape || evento.key === Qt.Key_Back) && Api.painelDoAperto)
-                Api.painelDoAperto.close()
+                Api.desistirDoAperto()
             evento.accepted = true
         }
         MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons; onWheel: (r) => r.accepted = true }
@@ -1937,7 +1948,7 @@ ApplicationWindow {
                 // texto); faz o mesmo que o Esc. No celular some, como no Painel: lá é o voltar do aparelho.
                 Seta {
                     visible: Api.painelDoAperto !== null && !Tema.celular
-                    onClicked: { if (Api.painelDoAperto) Api.painelDoAperto.close() }
+                    onClicked: Api.desistirDoAperto()
                 }
                 Titulo {
                     text: espera.texto
@@ -1946,9 +1957,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                 }
                 Nota {
-                    // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso de "minutos" não cabe.
+                    // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso não cabe.
+                    // T023 (parecer 116, B-1): sem prometer "minutos" numa espera de segundos (salvar, trocar a senha):
+                    // a frase serve às duas.
                     visible: espera.detalhe !== "" || Api.painelDoAperto === null
-                    text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho: isto pode levar alguns minutos."
+                    text: espera.detalhe !== "" ? espera.detalhe : "Não feche o Rustinho até terminar."
                     font.pixelSize: 15
                     Layout.fillWidth: true
                 }
@@ -1987,7 +2000,9 @@ ApplicationWindow {
         z: 2000
         Column {
             anchors.centerIn: parent
-            width: Math.min(640, parent.width - 80)
+            // No estreito, margens de 16: o botão "Começar uma loja nova neste computador" cabe inteiro em 340
+            // (com 40 de cada lado, passava da tela; BUG-20261208-L5CO).
+            width: Math.min(640, parent.width - (Tema.estreito ? 32 : 80))
             spacing: 16
             Titulo { text: "Não foi possível abrir o Rustinho"; width: parent.width; wrapMode: Text.WordWrap }
             Text {

@@ -550,6 +550,9 @@ fn t022_resumos_comparaveis_pelo_registro() {
     assert!(!aplicacao::resumos_comparaveis(&com(Some("aa")), &com(Some("bb"))), "diferentes não comparam");
     assert!(!aplicacao::resumos_comparaveis(&com(Some("aa")), &com(None)), "o par sem o campo não compara");
     assert!(!aplicacao::resumos_comparaveis(&com(None), &com(Some("aa"))), "nem ao contrário");
+    // T023 (§2, B-4 do parecer 98): os dois sem o campo (nulo × nulo) também não comparam. Mata o sub-mutante que tira
+    // só o `is_string()`.
+    assert!(!aplicacao::resumos_comparaveis(&com(None), &com(None)), "nulo com nulo não compara");
 }
 
 /// 010 (T022, P4; B-4 do parecer 77, emenda do 87 A-1/M-4): o registro de contas muda num caixa e a `usuario` muda junto
@@ -784,12 +787,17 @@ fn beta_convite_e_entrada_recusados_fora_das_regras() {
         let caixa = crate::usuarios::criar(&a.conn, &a.dispositivo, "Bia", "1234", true).unwrap().id;
         let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
         entrar(&mut sa, &caixa);
+        // T023 (parecer 116, M-2): com o operador na tela, o convite pede a senha de um gerente no próprio pedido; sem
+        // ela, ou com uma senha que não é de gerente, não sai (a senha certa de um gerente abre a ação: ver
+        // `t023_operador_com_a_senha_do_gerente_no_pedido`).
+        let r = chamar(&mut sa, "p4_gerar_convite", json!({ "codigoPedido": "ABCD-EFGH-JKLM", "nome": "X" }));
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "sem a senha: {r}");
         let r = chamar(
             &mut sa,
             "p4_gerar_convite",
-            json!({ "codigoPedido": "ABCD-EFGH-JKLM", "nome": "X", "senha": "1234" }),
+            json!({ "codigoPedido": "ABCD-EFGH-JKLM", "nome": "X", "senha": "nao-e-de-gerente" }),
         );
-        assert_eq!(r["campo"], "gerente", "quem não é gerente não gera convite: {r}");
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "senha errada: {r}");
         let r = chamar(&mut sa, "p4_convites", json!({}));
         assert_eq!(r["ok"], false, "nem vê a lista: {r}");
 

@@ -543,6 +543,30 @@ fn do_dominio(comando: &str) -> Option<&'static Comando> {
     TABELAS.iter().flat_map(|t| t.iter()).find(|c| c.nome == comando)
 }
 
+/// Parecer 116, M-2 (T023): os comandos do gerente que conferem a senha do próprio pedido (`dados.senha`) pela conta
+/// de um gerente, no tratador. Numa loja da Beta, com a sessão de um operador, essa senha é a autenticação. Lista curta
+/// e explícita: um comando novo só entra aqui se o tratador abre a ação de gerente antes de gravar qualquer coisa.
+const SENHA_NO_PEDIDO: &[&str] =
+    &["p4_gerar_convite", "p4_aprovar_este_computador", "caixa_retirar", "p4_retirar_aprovados_por", "gerente_salvar"];
+
+/// Parecer 116, M-2 (T023): um desses comandos, com a sessão de um operador, chegou sem a senha.
+pub const TEXTO_DIGITE_A_SENHA_DO_GERENTE: &str = "Digite a senha de um gerente para continuar.";
+
+/// Parecer 116, M-2 (T023; pedido PN-1 das telas): o gerente escolhido pelo nome na lista (acima de 8 gerentes
+/// ativos), ou, sem escolha, o da tela (ele mesmo, se é gerente; senão, um dos gerentes).
+fn quem_do_pedido<'a>(escolhido: Option<&'a str>, sessao: &'a Sessao) -> crate::troca::protocolo4::acao::Quem<'a> {
+    use crate::troca::protocolo4::acao::Quem;
+    match escolhido.filter(|g| !g.is_empty()) {
+        Some(g) => Quem::Gerente(g),
+        None => Quem::DaTela(&sessao.usuario_id),
+    }
+}
+
+/// O id do gerente escolhido no pedido (`dados.gerente`), se veio.
+fn gerente_escolhido(dados: &Value) -> Option<String> {
+    dados.get("gerente").and_then(Value::as_str).filter(|g| !g.is_empty()).map(str::to_string)
+}
+
 /// A classe de permissão de um comando.
 pub fn classe(comando: &str) -> Option<Classe> {
     DO_SERVICO
@@ -1112,7 +1136,12 @@ impl Servico {
 
     pub fn preparar_aperto(&mut self, comando: &str, dados: &str) -> Result<TrabalhoDeAperto, String> {
         let mut preparar = || -> Resultado<TrabalhoDeAperto> {
-            if !TrabalhoDeAperto::trata(comando) || self.comprometido {
+            // T023 (parecer 113, B-4): o comando fora da tabela é erro do programa (frase segura na tela, o nome no
+            // registro), e não o "reabra o Rustinho" do serviço comprometido.
+            if !TrabalhoDeAperto::trata(comando) {
+                return Err(Erro::Interno(format!("preparar_aperto: \"{comando}\" não passa pelo aperto")));
+            }
+            if self.comprometido {
                 return Err(Erro::validacao(TEXTO_COMPROMETIDO));
             }
             // 010 (T017; §7.2): o login não pede sessão. A espera depois de muitas erradas vem antes de derivar.
@@ -1685,6 +1714,8 @@ impl Servico {
             }
             "sair" => {
                 self.liberacoes.clear();
+                // Parecer 113, M-3 (T023): o código de recuperação não fica para quem entrar depois.
+                self.codigo_a_mostrar = None;
                 if let Some(s) = self.sessao.take() {
                     let _ = self
                         .gravar_se_der(crate::recuperacao::encerrar_sessao(&self.banco.conn, &self.banco.dispositivo));
@@ -1883,7 +1914,20 @@ impl Servico {
         match classe(comando) {
             Some(c) => {
                 if let Some(acao) = c.acao() {
-                    self.exigir(acao, sessao)?;
+                    // Parecer 116, M-2 (T023): estes comandos abrem a ação de gerente com a senha do próprio pedido
+                    // (`abrir_acao_de_gerente`, a senha conferida pela conta). Com a sessão de um operador numa loja
+                    // da Beta, a senha do pedido é a autenticação: o `exigir` não barra antes ("Peça para o gerente
+                    // digitar a senha" depois de a pessoa já ter digitado). Sem senha, o pedido é recusado aqui.
+                    if !sessao.gerente
+                        && SENHA_NO_PEDIDO.contains(&comando)
+                        && crate::troca::protocolo4::guardado::raiz(&self.banco.conn)?.is_some()
+                    {
+                        if dados.get("senha").and_then(Value::as_str).is_none_or(str::is_empty) {
+                            return Err(Erro::campo("senha", TEXTO_DIGITE_A_SENHA_DO_GERENTE));
+                        }
+                    } else {
+                        self.exigir(acao, sessao)?;
+                    }
                 }
             }
             // Só nos testes: o defeito de propósito (C-15) não tem classe.
@@ -1988,7 +2032,7 @@ impl Servico {
                         let mut liberacoes = self.liberacoes.clone();
                         let pela_conta = ap
                             .conta
-                            .map(|c| format!(" (conta {})", crate::troca::protocolo4::hex(&c)))
+                            .map(|c| format!(" (conta {})", crate::troca::protocolo4::hex_curto(&c)))
                             .unwrap_or_default();
                         self.gravar_se_der(usuarios::limpar_falhas(&self.banco.conn, "gerente"))?;
                         let usuario_id = sessao.usuario_id.clone();
@@ -2452,6 +2496,7 @@ impl Servico {
                 Ok(Value::Null)
             }
             "gerente_salvar" => {
+                let escolhido = gerente_escolhido(&dados);
                 let d: GerenteEntrada = ler(dados)?;
                 // 010 (T020, P5; desenho A §10.3, B-12, B-19): numa loja da Beta, as ações livres são um item assinado
                 // do registro. Mudar a lista pede a senha de um gerente (a ação abre fora da transação: a senha leva
@@ -2463,7 +2508,14 @@ impl Servico {
                     .map(|(id, _)| id.to_string())
                     .collect();
                 pedidas.sort();
-                let mut acao_livres = None;
+                // Parecer 116, M-2 (T023): com a sessão de um operador (o `exigir` não barrou: `SENHA_NO_PEDIDO`), a
+                // senha do pedido abre a ação de gerente antes de qualquer gravação, mesmo sem mudança nas ações
+                // livres (o mapa dos gerentes também é só do gerente).
+                let mut acao_livres = if !sessao.gerente && raiz_beta.is_some() {
+                    Some(self.abrir_acao_de_gerente(&d.senha, quem_do_pedido(escolhido.as_deref(), sessao), "senha")?)
+                } else {
+                    None
+                };
                 let mut mudancas = 0;
                 let (tx, atuais) = loop {
                     let observado = if raiz_beta.is_some() {
@@ -2516,7 +2568,7 @@ impl Servico {
                     }
                     acao_livres = Some(self.abrir_acao_de_gerente(
                         &d.senha,
-                        crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
+                        quem_do_pedido(escolhido.as_deref(), sessao),
                         "senha",
                     )?);
                 };
@@ -2682,7 +2734,7 @@ impl Servico {
                                     "{} (conta {}) confirmou a senha de gerente para conferir a autorização de uma nota \
                                      de compra",
                                     ap.usuario.nome,
-                                    crate::troca::protocolo4::hex(&conta)
+                                    crate::troca::protocolo4::hex_curto(&conta)
                                 )],
                             )?;
                         }
@@ -2711,7 +2763,8 @@ impl Servico {
             }
 
             // 010 (revisão 31, M4; T007): quantas mudanças comuns a conta de gerente de quem está na tela ainda pode
-            // fazer (a tela da troca de senha mostra; em 0, a conta só pode sair). Sem a Beta, ou sem conta, nada.
+            // fazer (a tela da troca de senha mostra; em 0, a conta continua entrando, sem trocar a senha nem criar
+            // gerentes). Sem a Beta, ou sem conta, nada.
             "p4_mudancas_restantes" => {
                 let conn = &self.banco.conn;
                 let restantes = match crate::troca::protocolo4::guardado::raiz(conn)? {
@@ -2738,16 +2791,14 @@ impl Servico {
                 "prazoDias": sync::PRAZO_COMPATIBILIDADE_DIAS,
             })),
             "caixa_retirar" => {
+                let escolhido = gerente_escolhido(&dados);
                 let d: CaixaDaLoja = ler(dados)?;
                 let caminho = self.banco.caminho.clone().unwrap_or_default();
                 // 010 (T006a, P5; §6): a retirada pede a senha de um gerente; a loja e a conta dele a assinam. Não barra
                 // por pendência (a tela avisa antes). (T006b, P4: a retirada de antes, pela identidade deste caixa e o
                 // bloqueio por identificador, saiu.)
-                let acao = self.abrir_acao_de_gerente(
-                    &d.senha,
-                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
-                    "senha",
-                )?;
+                let acao =
+                    self.abrir_acao_de_gerente(&d.senha, quem_do_pedido(escolhido.as_deref(), sessao), "senha")?;
                 // C2R3-1 (R3 da 2C): uma transação só (a marca da operação é atômica com um commit).
                 let tx = self.banco.conn.transaction()?;
                 sync::retirar_caixa_beta(&tx, &caminho, &acao, &d.dispositivo, &d.chave, &d.motivo)?;
@@ -2770,6 +2821,7 @@ impl Servico {
             // gerente vai pelo identificador (assinado na aprovação e na auditoria). Sem
             // a chave da operação de propósito: a resposta guardada levaria o segredo.
             "p4_gerar_convite" => {
+                let escolhido = gerente_escolhido(&dados);
                 let d: ConviteNovo = ler(dados)?;
                 let caminho = self.caminho_p4()?;
                 let ip = endereco_local();
@@ -2777,11 +2829,8 @@ impl Servico {
                     if ip.is_empty() { String::new() } else { format!("{ip}:{}", crate::portatil::portas().0) };
                 let conn = &self.banco.conn;
                 // 010 (T006a, §6): o convite pede a senha do gerente.
-                let acao = self.abrir_acao_de_gerente(
-                    &d.senha,
-                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
-                    "senha",
-                )?;
+                let acao =
+                    self.abrir_acao_de_gerente(&d.senha, quem_do_pedido(escolhido.as_deref(), sessao), "senha")?;
                 let c =
                     sync::gerar_convite(conn, &caminho, &acao, &d.codigo_pedido, &d.nome, &acao.usuario_id, &endereco)?;
                 let qr = crate::troca::protocolo4::canal::qr_svg_data_uri(&c.payload_qr)?;
@@ -2830,13 +2879,11 @@ impl Servico {
             // só quando não sobra outro computador autorizado (os fantasmas já retirados). Abre a identidade: caminho
             // demorado.
             "p4_aprovar_este_computador" => {
+                let escolhido = gerente_escolhido(&dados);
                 let d: SenhaDoGerente = ler(dados)?;
                 let caminho = self.caminho_p4()?;
-                let acao = self.abrir_acao_de_gerente(
-                    &d.senha,
-                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
-                    "senha",
-                )?;
+                let acao =
+                    self.abrir_acao_de_gerente(&d.senha, quem_do_pedido(escolhido.as_deref(), sessao), "senha")?;
                 let tx = self.banco.conn.transaction()?;
                 sync::aprovar_este_computador(&tx, &caminho, &acao)?;
                 auditoria::registrar(
@@ -2855,13 +2902,11 @@ impl Servico {
             // 010 (T006a, P5; H6, I12): "retirar tudo o que a conta aprovou", com a senha de um gerente. A chave
             // deste computador fica de fora (e a resposta avisa); com a lista vazia, nada é gravado.
             "p4_retirar_aprovados_por" => {
+                let escolhido = gerente_escolhido(&dados);
                 let d: RetirarDaConta = ler(dados)?;
                 let caminho = self.caminho_p4()?;
-                let acao = self.abrir_acao_de_gerente(
-                    &d.senha,
-                    crate::troca::protocolo4::acao::Quem::DaTela(&sessao.usuario_id),
-                    "senha",
-                )?;
+                let acao =
+                    self.abrir_acao_de_gerente(&d.senha, quem_do_pedido(escolhido.as_deref(), sessao), "senha")?;
                 let tx = self.banco.conn.transaction()?;
                 let r = sync::retirar_aprovados_por_beta(&tx, &caminho, &acao, &d.conta, &d.motivo)?;
                 if r.chaves > 0 {
@@ -3403,9 +3448,13 @@ impl Servico {
         // O código de recuperação aparece uma vez, só para o primeiro gerente (doc 23 §4.5). T024c (RCOP): ele não vai
         // na resposta da criação; só sai pelo `codigo_de_recuperacao_ver`, que a janela principal chama logo depois da
         // entrada (revisão 31, A1) e que o entrega uma vez.
-        let estado = self.estado()?;
+        // Parecer 113, M-3 (T023): o código fica guardado antes do `estado()`: se ele falhar, o código não se perde.
         self.codigo_a_mostrar = Some(crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo));
-        Ok(estado)
+        #[cfg(test)]
+        if FALHAR_O_ESTADO_DA_CRIACAO.with(|f| f.replace(false)) {
+            return Err(Erro::Interno("estado: falha de teste".into()));
+        }
+        self.estado()
     }
 
     /// Depois de muitas senhas erradas seguidas, espera um pouco (fica
@@ -3495,7 +3544,10 @@ impl Servico {
                     crate::recuperacao::registrar_entrada(&self.banco.conn, &self.banco.dispositivo, &u.id).map(|_| ()),
                 );
                 self.liberacoes.clear();
-                self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente: u.gerente, conta });
+                // Parecer 113, M-3 (T023): o código de recuperação de quem criou a loja não passa para outra entrada.
+                self.codigo_a_mostrar = None;
+                let gerente = self.gerente_na_sessao(u.gerente, conta.is_some())?;
+                self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente, conta });
                 self.estado()
             }
             Err(e) => {
@@ -3509,18 +3561,32 @@ impl Servico {
 
     /// Nome e papel podem ter mudado (por este ou por outro caixa).
     fn atualizar_sessao(&mut self) -> Resultado<()> {
+        let Some((id, tem_conta)) = self.sessao.as_ref().map(|s| (s.usuario_id.clone(), s.conta.is_some())) else {
+            return Ok(());
+        };
+        let u = usuarios::buscar(&self.banco.conn, &id)?;
+        // D-07: desativado (aqui ou em outro caixa): a sessão acaba na hora.
+        if !u.ativo {
+            self.sessao = None;
+            self.liberacoes.clear();
+            return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
+        }
+        let gerente = self.gerente_na_sessao(u.gerente, tem_conta)?;
         if let Some(s) = self.sessao.as_mut() {
-            let u = usuarios::buscar(&self.banco.conn, &s.usuario_id)?;
-            // D-07: desativado (aqui ou em outro caixa): a sessão acaba na hora.
-            if !u.ativo {
-                self.sessao = None;
-                self.liberacoes.clear();
-                return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
-            }
             s.nome = u.nome;
-            s.gerente = u.gerente;
+            s.gerente = gerente;
         }
         Ok(())
+    }
+
+    /// Parecer 113, M-2 (T023): numa loja da Beta (com a linha-raiz), só quem entrou pela conta de gerente (o cadeado)
+    /// tem sessão de gerente. Uma linha `usuario` com `gerente = 1` que entrou pelo resumo da senha (sem conta) entra
+    /// como operador. Fora da Beta (só as lojas de teste de antes), a linha decide, como antes.
+    fn gerente_na_sessao(&self, linha_gerente: bool, tem_conta: bool) -> Resultado<bool> {
+        if !linha_gerente || tem_conta {
+            return Ok(linha_gerente);
+        }
+        Ok(crate::troca::protocolo4::guardado::raiz(&self.banco.conn)?.is_none())
     }
 
     fn gerente_ler(&self) -> Resultado<Value> {
@@ -3585,7 +3651,7 @@ impl Servico {
                     if d.id == sessao.usuario_id {
                         "Para trocar a sua senha de gerente, use \"Trocar a minha senha\" (ela pede a senha de agora)."
                     } else {
-                        "A senha de um gerente só ele mesmo troca. Se ele esqueceu, ele usa o código de recuperação."
+                        usuarios::TEXTO_NAO_REDEFINE_GERENTE
                     },
                 ));
             }
@@ -3613,12 +3679,16 @@ impl Servico {
         if d.senha_gerente.is_empty() {
             return Err(Erro::campo("senha_gerente", "Digite também a sua senha de gerente."));
         }
+        // T023 (parecer 113, B-5): a senha do gerente que promove vem **antes**; sem ela, a recusa abaixo diria se uma
+        // senha qualquer é a de caixa da pessoa (um oráculo).
+        let ac =
+            self.abrir_acao_de_gerente(&d.senha_gerente, acao::Quem::DaTela(&sessao.usuario_id), "senha_gerente")?;
         // 010 (T017, B-25): o resumo de operador viaja e é mais barato de quebrar; a senha de gerente não pode ser ele.
-        // Conferido fora da transação, antes de abrir a ação (nada é gravado na recusa).
+        // Conferido fora da transação (nada é gravado na recusa).
         if antes.is_some() && usuarios::senha_igual_a_de_operador(conn, &d.id, &d.senha)? {
             return Err(Erro::campo("senha", TEXTO_SENHA_IGUAL_A_DE_CAIXA));
         }
-        self.abrir_acao_de_gerente(&d.senha_gerente, acao::Quem::DaTela(&sessao.usuario_id), "senha_gerente").map(Some)
+        Ok(Some(ac))
     }
 
     fn usuario_salvar(&mut self, d: UsuarioEntrada, sessao: &Sessao) -> Resultado<Value> {
@@ -4056,6 +4126,8 @@ fn erro_so_do_gerente(acao: &str) -> Erro {
 
 #[cfg(test)]
 thread_local! {
+    /// Parecer 113, M-3 (T023): só nos testes, o `estado()` do fim da criação da loja falha uma vez.
+    static FALHAR_O_ESTADO_DA_CRIACAO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static ANTES_DA_RESERVA_LIVRES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static ASSINATURAS_NA_LEITURA_RESERVADA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -4654,6 +4726,142 @@ mod testes {
         .unwrap()
     }
 
+    /// Parecer 113, M-2 (T023): numa loja da Beta, uma linha `usuario` com `gerente = 1` e um resumo de senha comum
+    /// (gravada por SQL, sem conta de gerente) entra como operador, e o `atualizar_sessao` não lhe devolve o cargo.
+    #[test]
+    fn t023_linha_de_gerente_sem_conta_entra_como_operador() {
+        let (mut s, _) = beta_com_codigo();
+        let disp = s.banco.dispositivo.clone();
+        let forjado = usuarios::criar(&s.banco.conn, &disp, "Forjado", "forjado-1234", true).unwrap();
+        s.banco.conn.execute("UPDATE usuario SET gerente = 1 WHERE id = ?1", [&forjado.id]).unwrap();
+        assert!(usuarios::buscar(&s.banco.conn, &forjado.id).unwrap().gerente, "a linha diz gerente");
+        let r = beta_chamar(&mut s, "sair", json!({}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = beta_chamar(&mut s, "entrar", json!({ "id": forjado.id, "senha": "forjado-1234" }));
+        assert_eq!(r["ok"], true, "entra pelo resumo, como operador: {r}");
+        let sessao = s.sessao.as_ref().expect("entrou");
+        assert!(!sessao.gerente && sessao.conta.is_none(), "sem conta, sem sessão de gerente");
+        s.atualizar_sessao().unwrap();
+        assert!(!s.sessao.as_ref().unwrap().gerente, "o atualizar_sessao não devolve o cargo");
+        let r = beta_chamar(&mut s, "p4_gerar_convite", json!({ "codigoPedido": "x", "nome": "y" }));
+        assert_eq!(r["ok"], false, "nada de gerente: {r}");
+    }
+
+    /// Parecer 116, M-2 (T023): com a sessão de um operador, os comandos de `SENHA_NO_PEDIDO` aceitam a senha de um
+    /// gerente no próprio pedido (o `exigir` não barra antes); a senha errada ou ausente volta com `campo: "senha"`; um
+    /// comando de gerente fora da lista continua barrado pelo `exigir` mesmo com a senha no pedido.
+    #[test]
+    fn t023_operador_com_a_senha_do_gerente_no_pedido() {
+        let (mut s, _) = beta_com_codigo();
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "nome": "Caio", "senha": "caio-caixa-11", "senha2": "caio-caixa-11", "ativo": true }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let caio = r["dados"]["id"].as_str().unwrap().to_string();
+        let r = beta_chamar(&mut s, "sair", json!({}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = beta_chamar(&mut s, "entrar", json!({ "id": caio, "senha": "caio-caixa-11" }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!s.sessao.as_ref().unwrap().gerente, "o Caio é operador");
+        let livres = |s: &Servico| acoes_livres(&s.banco.conn).unwrap();
+        let antes = livres(&s);
+        // Sem senha e com a senha errada: `campo: "senha"`, nada gravado.
+        for senha in [None, Some(""), Some("errada-0000")] {
+            let mut d = json!({ "acoes": { "backup": false }, "gerentes": {} });
+            if let Some(x) = senha {
+                d["senha"] = json!(x);
+            }
+            let r = beta_chamar(&mut s, "gerente_salvar", d);
+            assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "{senha:?}: {r}");
+            assert_eq!(livres(&s), antes, "nada gravado: {senha:?}");
+        }
+        // Com a senha certa da Ana: o operador salva, sem o "Peça para o gerente digitar a senha".
+        let r = beta_chamar(
+            &mut s,
+            "gerente_salvar",
+            json!({ "acoes": { "backup": false }, "gerentes": {}, "senha": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(livres(&s).iter().any(|a| a == "backup"), "a ação ficou livre: {:?}", livres(&s));
+        // Escolhida pelo nome (a lista acima de 8): a senha é conferida só na conta dessa pessoa.
+        let ana: String =
+            s.banco.conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
+        let r = beta_chamar(
+            &mut s,
+            "gerente_salvar",
+            json!({ "acoes": {}, "gerentes": {}, "senha": "balcao-azul-2026", "gerente": ana }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = beta_chamar(
+            &mut s,
+            "gerente_salvar",
+            json!({ "acoes": {}, "gerentes": {}, "senha": "balcao-azul-2026", "gerente": caio }),
+        );
+        assert_eq!(r["ok"], false, "o Caio não é gerente: {r}");
+        // Fora da lista: o `exigir` continua barrando, mesmo com a senha no pedido.
+        let r = beta_chamar(&mut s, "p4_cancelar_convite", json!({ "id": "x", "senha": "balcao-azul-2026" }));
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("gerente")), "{r}");
+    }
+
+    /// Uma loja da Beta em memória com a gerente Ana, sem ler o código de recuperação.
+    fn beta_sem_ler_o_codigo() -> Servico {
+        let mut s = Servico::em_memoria().unwrap();
+        let r: Value = serde_json::from_str(&s.chamar(
+            "configurar_inicio",
+            r#"{"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], true, "{r}");
+        s
+    }
+
+    fn ver_codigo(s: &mut Servico) -> Value {
+        let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        v["dados"]["codigo"].clone()
+    }
+
+    /// Parecer 113, M-3 (a) (T023): uma sessão que não é de gerente recebe nulo, e o código não é consumido.
+    #[test]
+    fn t023_codigo_de_recuperacao_operador_recebe_nulo_sem_consumir() {
+        let mut s = beta_sem_ler_o_codigo();
+        let ana = s.sessao.clone().expect("a Ana entrou");
+        s.sessao = Some(Sessao { gerente: false, conta: None, ..ana.clone() });
+        assert!(ver_codigo(&mut s).is_null(), "o operador não vê o código");
+        s.sessao = Some(ana);
+        assert!(ver_codigo(&mut s).is_string(), "o código continua lá para a gerente");
+        assert!(ver_codigo(&mut s).is_null(), "e sai uma vez só");
+    }
+
+    /// Parecer 113, M-3 (b) (T023): sair e entrar de novo: o código não reaparece (nem para outra pessoa).
+    #[test]
+    fn t023_codigo_de_recuperacao_nao_sobrevive_a_sair_e_entrar() {
+        let mut s = beta_sem_ler_o_codigo();
+        let ana = s.sessao.as_ref().unwrap().usuario_id.clone();
+        let r = beta_chamar(&mut s, "sair", json!({}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = beta_chamar(&mut s, "entrar", json!({ "id": ana, "senha": "balcao-azul-2026" }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(ver_codigo(&mut s).is_null(), "o código não passa de uma entrada para a outra");
+    }
+
+    /// Parecer 113, M-3 (c) (T023): se o `estado()` do fim da criação falha, o código ainda é entregue pelo `ver`.
+    #[test]
+    fn t023_codigo_de_recuperacao_sobrevive_a_falha_do_estado() {
+        let mut s = Servico::em_memoria().unwrap();
+        FALHAR_O_ESTADO_DA_CRIACAO.with(|f| f.set(true));
+        let r: Value = serde_json::from_str(&s.chamar(
+            "configurar_inicio",
+            r#"{"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}"#,
+        ))
+        .unwrap();
+        assert_eq!(r["ok"], false, "o estado falhou: {r}");
+        assert!(s.sessao.as_ref().is_some_and(|x| x.gerente), "a loja foi criada e a Ana entrou");
+        assert!(ver_codigo(&mut s).is_string(), "o código não se perdeu");
+    }
+
     #[test]
     fn t019_m2_grava_durante_a_derivacao_e_relê_a_autorizacao() {
         use crate::troca::protocolo4::acao::derivacoes;
@@ -4774,6 +4982,23 @@ mod testes {
         drop(caixa);
         drop(s);
         std::fs::remove_dir_all(pasta).unwrap();
+    }
+
+    /// T023 (parecer 113, B-4): um comando fora da tabela do aperto é erro do programa: a tela recebe a frase segura,
+    /// e não o "reabra o Rustinho" do serviço comprometido.
+    #[test]
+    fn t023_o_aperto_de_comando_fora_da_tabela_e_erro_do_programa() {
+        let pasta = std::env::temp_dir().join(format!("t023-aperto-{}", crate::tempo::novo_id()));
+        let mut s = Servico::abrir_para_teste(&pasta.join("rustinho.db"), false).unwrap();
+        let erro = match s.preparar_aperto("produto_salvar", "{}") {
+            Ok(_) => panic!("o comando fora da tabela não passa pelo aperto"),
+            Err(e) => e,
+        };
+        let r: Value = serde_json::from_str(&erro).unwrap();
+        assert_eq!(r["erro"], crate::erro::TEXTO_FRASE_SEGURA, "{r}");
+        assert_ne!(r["erro"], TEXTO_COMPROMETIDO, "{r}");
+        drop(s);
+        let _ = std::fs::remove_dir_all(pasta);
     }
 
     /// Parecer 71, B-1: desistir do aperto com a senha errada conta como tentativa errada (e a certa desistida não conta
@@ -5145,6 +5370,14 @@ mod testes {
             "{fiscal}"
         );
         assert!(compra.contains("confirmou a senha de gerente para conferir"), "{compra}");
+        // Parecer 114, M-3 (T023): nos três, a conta vai abreviada (8 caracteres), nunca o resumo de 64.
+        let liberar = auditada(&s, "gerente.liberar");
+        for detalhes in [&liberar, &compra, &fiscal] {
+            let longo = detalhes.split(|c: char| !c.is_ascii_hexdigit()).any(|p| p.len() >= 64);
+            assert!(!longo, "um resumo de 64 caracteres no Histórico: {detalhes}");
+            let depois = detalhes.split("(conta ").nth(1).expect("a conta está lá");
+            assert_eq!(depois.find(')'), Some(8), "a conta com 8 caracteres: {detalhes}");
+        }
     }
 
     /// 010 (T020, §10.6 item 15; B-4): a leitura das ações livres fica na memória do processo, presa ao resumo do
@@ -5413,6 +5646,16 @@ mod testes {
             s.banco.conn.query_row("SELECT COUNT(*) FROM conta_evento", [], |l| l.get(0)).unwrap()
         };
         let antes = eventos(&s);
+        // T023 (parecer 113, B-5): com a senha do gerente errada, a recusa é dela, e não diz se a senha digitada para
+        // o Caio é a de caixa dele (sem oráculo).
+        let r = beta_chamar(
+            &mut s,
+            "usuario_salvar",
+            json!({ "id": caio, "nome": "Caio", "ativo": true, "gerente": true, "senha": "caio-caixa-11",
+                    "senha2": "caio-caixa-11", "senha_gerente": "nao-e-a-senha-1" }),
+        );
+        assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha_gerente")), "{r}");
+        assert_ne!(r["erro"], TEXTO_SENHA_IGUAL_A_DE_CAIXA, "{r}");
         let r = promover(&mut s, "caio-caixa-11");
         assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("senha")), "{r}");
         assert_eq!(r["erro"], "A senha de gerente precisa ser diferente da senha de caixa desta pessoa.", "{r}");
@@ -5469,7 +5712,7 @@ mod testes {
                 "Caio",
                 json!({ "senha": "outra-senha-33", "senha2": "outra-senha-33" }),
                 "senha",
-                "A senha de um gerente só ele mesmo troca. Se ele esqueceu, ele usa o código de recuperação.",
+                usuarios::TEXTO_NAO_REDEFINE_GERENTE,
             ),
             (ana.as_str(), "Ana", json!({ "gerente": false }), "gerente", TEXTO_REBAIXAR_A_SI),
             (ana.as_str(), "Ana", json!({ "ativo": false }), "ativo", TEXTO_DESATIVAR_A_SI),
@@ -5920,7 +6163,10 @@ mod testes {
                     "ativo": true, "senha_gerente": "ze-senha-1234" }),
         );
         assert_eq!(r["ok"], false, "{r}");
-        assert_eq!(r["erro"], crate::troca::protocolo4::acao::TEXTO_SEM_CONTA);
+        // T023 (parecer 113, M-2): numa loja da Beta, a linha de gerente sem conta vale como operador; a sessão forjada
+        // perde o gerente já ao refazer a sessão, e o pedido para antes (só o gerente pode).
+        assert_eq!(r["campo"], "gerente", "{r}");
+        assert!(!s.sessao.as_ref().unwrap().gerente, "a sessão sem conta não é de gerente");
         assert_eq!(beta_contas(&s).contas.len(), antes);
         assert!(usuarios::listar(&s.banco.conn, false).unwrap().iter().all(|u| u.nome != "Bia"), "nada foi gravado");
     }

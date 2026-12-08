@@ -251,6 +251,7 @@ def main():
             sys.exit(f"Falta o programa {p}")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t021-")
     os.makedirs(fotos, exist_ok=True)
+    d.base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []

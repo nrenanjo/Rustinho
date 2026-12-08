@@ -374,12 +374,8 @@ pub(super) fn aplicar_dentro(
     // deixar entrar uma linha com `gerente = 1` forjada. Pela rede isso nem chega aqui (o `fio` recusa a conexão).
     if beta && contas.is_none() {
         crate::registro::anotar("T018: lote recusado: a linha-raiz desta loja não se lê");
-        return Err(Erro::Interno(
-            "A identidade da loja guardada neste computador não confere (o banco foi mexido por fora). Restaure uma \
-             cópia de segurança."
-                .into(),
-        )
-        .into());
+        // Parecer 111, M-3 (T023): o mesmo texto da abertura, sem "mexido por fora".
+        return Err(Erro::Interno(crate::troca::protocolo4::guardado::TEXTO_REGISTRO_DA_LOJA_ILEGIVEL.into()).into());
     }
     // 010 (T018; B-30): o resumo relido dentro da transação. Se mudou, o gancho usa o estado já obtido, e o passo único
     // roda de novo depois do commit.
@@ -710,11 +706,14 @@ fn gancho_da_usuario(estado: &crate::troca::protocolo4::contas::EstadoDasContas,
     let Some(Ok(Value::Object(mut m))) = a.dados.as_deref().map(serde_json::from_str::<Value>) else {
         return GanchoDaUsuario::Igual;
     };
-    let ligado = |v: Option<&Value>| v.is_some_and(|v| v.as_i64() == Some(1) || v.as_bool() == Some(true));
+    // Parecer 109, A-1 (T023): só bool, 0 ou 1 valem como o valor de `gerente` e `ativo` (`como_01`). Qualquer outro
+    // (2, "1", 1.0, "sim", 1.5, [1]) é reescrito como o inteiro certo: a afinidade INTEGER guardaria 1 ou 2 (um operador
+    // com cara de gerente), e um texto ou uma fração impediriam o banco de abrir.
+    let canonico = crate::troca::protocolo4::guardado::como_01;
     let mut mudou = false;
     let mut por = |m: &mut serde_json::Map<String, Value>, campo: &str, valor: bool| {
         let atual = m.get(campo);
-        if atual.is_none() || ligado(atual) != valor {
+        if atual.and_then(canonico) != Some(valor) {
             let novo = if matches!(atual, Some(Value::Bool(_))) { json!(valor) } else { json!(valor as i64) };
             m.insert(campo.to_string(), novo);
             mudou = true;
@@ -725,8 +724,17 @@ fn gancho_da_usuario(estado: &crate::troca::protocolo4::contas::EstadoDasContas,
             por(&mut m, "gerente", d.gerente);
             por(&mut m, "ativo", d.ativo);
         }
-        None if ligado(m.get("gerente")) => por(&mut m, "gerente", false),
-        None => {}
+        None => {
+            // Sem conta, nunca gerente (M-16 a M-24).
+            if m.contains_key("gerente") {
+                por(&mut m, "gerente", false);
+            }
+            // Sem conta, o `ativo` legível fica como veio; o ilegível vira 0 (inativo), com anotação.
+            if m.get("ativo").is_some_and(|v| canonico(v).is_none()) {
+                crate::registro::anotar("T023: um usuário chegou com o 'ativo' ilegível; fica inativo");
+                por(&mut m, "ativo", false);
+            }
+        }
     }
     let alteracao = mudou.then(|| Alteracao { dados: Some(Value::Object(m).to_string()), ..a.clone() });
     if alteracao.is_none() && derivadas.is_none() {

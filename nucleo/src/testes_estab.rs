@@ -145,6 +145,36 @@ fn restaurar_caindo(l: &Loja, etapa: &'static str) -> Value {
     r
 }
 
+/// Parecer 114, M-1 (T023): a gravação da marca falha no meio (disco cheio, por exemplo). A restauração é recusada,
+/// e nenhuma marca fica ao lado do banco (nem inteira, nem pela metade, nem a provisória): a troca de dados não para, e
+/// a próxima abertura não avisa de uma restauração que nem começou.
+#[test]
+fn t023_a_marca_que_falha_ao_gravar_nao_fica() {
+    let l = loja("t023-marca");
+    {
+        let _vez = backup::testes::um_por_vez();
+        let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+        ok(&mut s, "entrar", json!({ "id": l.ana, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set("gravar_a_marca"));
+        let r = chamar(&mut s, "backup_restaurar", json!({ "arquivo": l.backup, "nuvem": false, "senha": "12345678" }));
+        queda_de_teste::ETAPA.with(|e| e.set(""));
+        assert_eq!(r["ok"], false, "a falha simulada não aconteceu: {r}");
+        assert!(!marca(&l).exists(), "nenhuma marca pela metade ao lado do banco");
+        assert!(!crate::banco::restauracao_pela_metade(&l.db), "a troca de dados não fica parada");
+        let sobras: Vec<String> = std::fs::read_dir(&l.pasta)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.contains(".restaurando"))
+            .collect();
+        assert!(sobras.is_empty(), "sobras da marca: {sobras:?}");
+    }
+    drop(crate::banco::Banco::abrir(&l.db).unwrap());
+    assert_eq!(aviso_da_restauracao(&l.db), None, "nenhum aviso de restauração interrompida");
+    assert!(tem_peca(&l.db, "Depois do backup"), "os dados são os de antes");
+    let _ = std::fs::remove_dir_all(&l.pasta);
+}
+
 /// M6 da R1 da 008: segue um dos dois botões da faixa da tela de Backup como a tela faz (a cópia que o resumo dá, pela
 /// restauração de sempre, com a senha de um gerente). Devolve o resumo depois.
 fn seguir_botao(l: &Loja, botao: &str) -> Value {

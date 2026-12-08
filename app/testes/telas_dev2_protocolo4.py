@@ -7,12 +7,14 @@ núcleo, pelos mesmos comandos das telas (`nucleo/tests/lojas_de_teste.rs`:
 `servir_loja_p4`, `entrar_por_convite_p4`, `montar_loja_p4`). Eles conversam
 com este roteiro por arquivos numa pasta de troca.
 
-Caixa novo na tela (a loja é o núcleo, numa porta sorteada):
-  P1  Juntar este caixa mostra o código deste caixa (12 caracteres) e não pede a
-      senha da rede;
-  P2  com o convite que a loja gerou para esse código (e o endereço da loja), o
-      caixa novo entra: a tela passa para a entrada com os usuários da loja, e o
-      cliente da loja chegou — sem a senha da rede.
+Caixa novo na tela:
+  P1  Juntar este caixa mostra o código deste caixa (12 caracteres);
+  P2  e não pede a senha da rede;
+  P2b (T023; parecer 115, M-1) o "Entrar na loja" chega ao comando do núcleo
+      com o convite e o endereço: um convite de formato certo e um endereço sem
+      ninguém param na conexão, com a frase do núcleo no campo (não a frase
+      segura do comando desconhecido). A entrada de verdade, com a loja servida
+      por outro Rustinho sem âncoras de teste, é dívida declarada da T023.
 Loja na tela (o gerente aprova; o caixa novo é o núcleo):
   P3  Configurações › Caixas da loja › Segurança dos caixas: o convite pede a
       senha do gerente, gera texto e QR com validade, e o caixa novo entra;
@@ -173,6 +175,39 @@ def caixa_novo_na_tela(fotos, logs, conferir):
         sem_senha = not tem_texto(t, "Senha da rede")
         conferir("P2", "Juntar não pede senha de rede na Beta", sem_senha,
                  f"campo/aviso de senha da rede presente: {not sem_senha}")
+        # P2b (T023; parecer 115, M-1, a alternativa mínima): o "Entrar na loja" da TelaJuntar chega ao comando do
+        # núcleo (`p4_juntar_com_convite`) com o convite e o endereço. Um convite de formato certo e um endereço sem
+        # ninguém (127.0.0.1:9, na rede isolada) passam da leitura e param na conexão: a tela continua no Juntar, com a
+        # frase do núcleo num dos campos, e não com a frase segura do comando desconhecido. A entrada de verdade, com a
+        # loja servida por outro Rustinho sem âncoras de teste, é dívida declarada (`evidencias/T023_consertos/`).
+        time.sleep(0.5)
+        digitar("ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-3")
+        if not rr.clicar("Aparece junto do convite.", comeca=True):
+            conferir("P2b", "o Entrar na loja chega ao núcleo com o convite e o endereço", False, "sem o campo do endereço")
+            return
+        time.sleep(0.3)
+        digitar("127.0.0.1:9")
+        rr.foto("-2-convite")
+        base.xdo("key", "Return")
+        frase_segura = "Não deu certo agora. Tente de novo"
+        antes = set(textos_limpos(t))
+
+        def novos(x):
+            # Os textos que apareceram depois do Enter (o erro do campo), sem a espera e sem o que já estava lá.
+            return [tx for tx in textos_limpos(x) if tx not in antes and not base.simples(tx).startswith("entrando")
+                    and tx not in ("ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-3", "127.0.0.1:9")]
+
+        # A espera "Entrando na loja…" some e fica o erro no campo (o convite ou o endereço), na mesma tela.
+        t = esperar(rr, lambda x: not tem_texto(x, "Entrando na loja") and bool(novos(x)), 90)
+        rr.foto("-3-recusado")
+        vivo = rr.p.poll() is None
+        no_juntar = tem_texto(t, "Mostre este código ao gerente")
+        segura = tem_texto(t, frase_segura)
+        erro_do_nucleo = novos(t)
+        conferir("P2b", "o Entrar na loja chega ao núcleo com o convite e o endereço (para na conexão, sem frase segura)",
+                 vivo and no_juntar and not segura and bool(erro_do_nucleo),
+                 f"vivo {vivo}; no Juntar {no_juntar}; frase segura (comando desconhecido) {segura}; "
+                 f"frase do núcleo {erro_do_nucleo}")
     finally:
         if rr is not None:
             rr.fechar()
@@ -427,6 +462,7 @@ def main():
             sys.exit(f"Falta o programa {p}")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-p4-")
     os.makedirs(fotos, exist_ok=True)
+    base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []
@@ -457,8 +493,8 @@ def main():
         reprovado |= not certo
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    # T022: o P4b (motivo vazio e "pela chave") é a 8ª conferência.
-    sys.exit(1 if reprovado or len(resultados) != 8 else 0)
+    # T022: o P4b (motivo vazio e "pela chave") é a 8ª conferência; T023: o P2b é a 9ª.
+    sys.exit(1 if reprovado or len(resultados) != 9 else 0)
 
 
 if __name__ == "__main__":

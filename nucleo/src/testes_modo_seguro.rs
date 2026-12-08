@@ -239,17 +239,13 @@ fn a3_sem_troca_de_dados_com_banco_com_defeito() {
             // ele encerrou sem entregar nada. 010 (T024a, T14): com o `rede()` novo, a conexão recusada vira "O
             // outro computador não respondeu…" (e o tipo desconhecido, "Não deu para falar com o outro
             // computador…"): nenhuma das duas pode aparecer.
-            Err(e) => assert!(
-                !e.to_string().contains("Connection refused")
-                    && !e.to_string().contains("os error 111")
-                    && !e
-                        .to_string()
-                        .contains("O outro computador não respondeu. Veja se ele está ligado e na mesma rede.")
-                    && !e.to_string().contains(
-                        "Não deu para falar com o outro computador agora. Tente de novo; se continuar, avise o suporte."
-                    )
-                    && e.to_string() != sync::TEXTO_CAIXA_SEM_APROVACAO,
-                "o servidor do caixa com defeito tinha de estar no ar (e a cópia, aprovada): {e}"
+            // T023 (parecer 115, B-8): o erro exato. O servidor em modo seguro aceita a conexão e fecha sem responder
+            // (`servidor.rs`, `banco::defeito`): a conexão segura não termina. Qualquer outra frase (recusa, rede
+            // fora, caixa sem aprovação) é outro caminho e reprova.
+            Err(e) => assert_eq!(
+                e.to_string(),
+                crate::troca::protocolo4::canal::TEXTO_CONEXAO_NAO_TERMINOU,
+                "o servidor do caixa com defeito tinha de estar no ar e fechar sem responder: {e}"
             ),
         }
         let depois_g: i64 = {

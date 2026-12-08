@@ -238,6 +238,17 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         base.xdo("key", "Escape")
         time.sleep(0.8)
         ficou = d.tem_texto(rr.textos(), "Código de recuperação")
+        # T023 (parecer 116, B-5): fechar o Rustinho com o código ainda na tela pergunta antes ("Você anotou…?"); o
+        # programa continua aberto e, desistindo da pergunta (Esc), o código continua na tela.
+        base.xdo("key", "ctrl+shift+F11")
+        t = d.esperar(rr, lambda x: d.tem_texto(x, "Você anotou o código de recuperação?"), 10)
+        perguntou = d.tem_texto(t, "Você anotou o código de recuperação?") and rr.p.poll() is None
+        rr.foto("-1b-fechar-sem-anotar")
+        base.xdo("key", "Escape")
+        time.sleep(0.8)
+        t = rr.textos()
+        continua = (rr.p.poll() is None and d.tem_texto(t, "Código de recuperação")
+                    and not d.tem_texto(t, "Você anotou o código de recuperação?"))
         rr.clicar("Anotei")
         time.sleep(0.8)
         fechou = not d.tem_texto(rr.textos(), "Código de recuperação")
@@ -248,8 +259,9 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         time.sleep(2)
         nao_voltou = not d.tem_texto(rr.textos(), "Código de recuperação")
         conferir("T8", "o código de recuperação aparece uma vez, e só o \"Anotei\" o fecha",
-                 apareceu and bool(codigo) and ficou and fechou and nao_voltou,
-                 f"apareceu {apareceu}; código {codigo}; ficou com o Esc {ficou}; fechou com o Anotei {fechou}; "
+                 apareceu and bool(codigo) and ficou and perguntou and continua and fechou and nao_voltou,
+                 f"apareceu {apareceu}; código {codigo}; ficou com o Esc {ficou}; fechar sem anotar pergunta "
+                 f"{perguntou}; desistindo da pergunta o código continua {continua}; fechou com o Anotei {fechou}; "
                  f"não voltou ao reabrir {nao_voltou}")
     finally:
         if rr is not None:
@@ -324,6 +336,7 @@ def main():
             sys.exit(f"Falta o programa {p}")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t009-")
     os.makedirs(fotos, exist_ok=True)
+    base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []

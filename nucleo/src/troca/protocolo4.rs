@@ -16,9 +16,9 @@
 //! [`Identidade::guardar_em`] sela as duas partes privadas com Argon2id +
 //! ChaCha20-Poly1305 — a mesma receita dos backups (`usuarios::argon2`,
 //! parâmetros intocados) — num arquivo próprio, **fora do banco**: copiar o
-//! banco não leva a chave. Qual senha sela (decisão A7) e onde o arquivo fica
-//! (junto com o serviço de senhas do sistema, D4) são de quem chama: aqui a
-//! senha e o caminho chegam como parâmetro.
+//! banco não leva a chave. Qual senha sela e onde o arquivo fica são do
+//! [`cofre`] (desde a 0.9.19-dev.2), que é quem chama; aqui a senha e o caminho
+//! chegam como parâmetro.
 //!
 //! Submódulos: [`aprovados`] (o pedido de entrada de um computador novo; T006b,
 //! P4: o registro da cadeia de antes saiu), [`anuncio`] (etapa 3, anúncio
@@ -352,9 +352,17 @@ pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// Parecer 114, M-3 (T023): o começo de um resumo (8 caracteres), para o que a pessoa lê (o Histórico). O resumo
+/// inteiro (64) é detalhe técnico e não ajuda a distinguir duas contas de uma mesma pessoa.
+pub fn hex_curto(b: &[u8]) -> String {
+    hex(&b[..b.len().min(4)])
+}
+
 /// Lê `N` bytes em hexadecimal (exatamente `2N` algarismos).
 pub fn de_hex<const N: usize>(t: &str) -> Option<[u8; N]> {
-    if t.len() != 2 * N || !t.is_ascii() {
+    // T023 (parecer 112, B-4): só a forma canônica (o `hex` daqui), `0-9a-f`: o `from_str_radix` aceitaria "+f" e
+    // maiúsculas, e dois textos diferentes dariam a mesma chave.
+    if t.len() != 2 * N || !t.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')) {
         return None;
     }
     let mut saida = [0u8; N];
@@ -629,5 +637,9 @@ mod testes {
         assert_eq!(de_hex::<32>(&t[..62]), None);
         assert_eq!(de_hex::<2>("zz00"), None);
         assert_eq!(de_hex::<2>("é0"), None);
+        // T023 (parecer 112, B-4): só `0-9a-f`.
+        assert_eq!(de_hex::<1>("+f"), None);
+        assert_eq!(de_hex::<1>("0F"), None);
+        assert_eq!(de_hex::<1>("0f"), Some([15]));
     }
 }

@@ -62,7 +62,8 @@ FocusScope {
                     Layout.fillWidth: Tema.estreito
                     onConfirmado: { secao.periodo = ""; secao.carregar() }
                 }
-                Text { text: "a"; color: Tema.tintaSuave; font.family: Tema.serifa; font.italic: true; font.pixelSize: 15 }
+                // Direto sobre o fundo da página: no roxo, a cor clara, como na Nota (BUG-20261208-L5SA).
+                Text { text: "a"; color: Tema.roxo ? Tema.tintaSuaveNo(palette.window) : Tema.tintaSuave; font.family: Tema.serifa; font.italic: true; font.pixelSize: 15 }
                 Campo {
                     id: ate
                     dica: "até"

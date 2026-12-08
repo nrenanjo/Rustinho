@@ -257,6 +257,7 @@ FocusScope {
         quandoConferido.erro = ""
         senhaConferencia.texto = ""
         senhaConferencia.erro = ""
+        conferencia.gerentes = []
         conferencia.open()
         protocoloConferido.focar()
     }
@@ -266,6 +267,7 @@ FocusScope {
             id: compra.id, situacao: conferencia.situacao, protocolo: protocoloConferido.texto,
             conferidoEm: quandoConferido.texto, senha: senhaConferencia.texto
         }
+        Api.comGerenteEscolhido(dados, conferencia.gerentes, escolhaDoGerenteConferencia.indice)
         senhaConferencia.texto = ""
         Api.chamarAperto(conferencia, "compra_conferir_autorizacao", dados, r => {
             if (r.ok) {
@@ -289,6 +291,12 @@ FocusScope {
                 senhaConferencia.erro = r.erro
                 senhaConferencia.focar()
                 senhaConferencia.entrada.selectAll()
+            } else if (r.campo === "gerente") {
+                // T023 (parecer 116, M-3): acima de 8 gerentes, a lista aparece aqui mesmo, e a senha vai com o nome.
+                conferencia.gerentes = Api.gerentesParaEscolher()
+                escolhaDoGerenteConferencia.indice = -1
+                senhaConferencia.erro = r.erro
+                senhaConferencia.focar()
             } else if (janela.ehReferenciaInconsistente(r)) {
                 // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
                 // M-7 da revisão: a senha do gerente não fica guardada na janelinha durante a guia (na volta, pede de
@@ -817,6 +825,8 @@ FocusScope {
         // na janelinha fechada.
         onClosed: senhaConferencia.texto = ""
         width: Math.min(520, Tema.largura - 24)
+        // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome).
+        property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 14
             Titulo { text: "Conferência no portal da NF-e"; font.pixelSize: 28; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -890,6 +900,14 @@ FocusScope {
                 maximo: 16
                 Layout.fillWidth: true
                 onConfirmado: senhaConferencia.focar()
+            }
+            Selecao {
+                id: escolhaDoGerenteConferencia
+                objectName: "gerenteEscolhido"
+                visible: conferencia.gerentes.length > 0
+                rotulo: "Seu nome"
+                modelo: conferencia.gerentes.map(g => g.nome)
+                Layout.fillWidth: true
             }
             Campo {
                 id: senhaConferencia

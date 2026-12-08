@@ -124,6 +124,17 @@ pub fn conferir(dominio: DominioBeta, publica: &Chave, corpo: &[u8], assinatura:
     signature::UnparsedPublicKey::new(&signature::ED25519, publica).verify(&mensagem, assinatura).is_ok()
 }
 
+/// T023 (parecer 112, B-2): a frase da tela quando um item passa do tamanho máximo na origem (os números vão só ao
+/// registro de falhas).
+pub const TEXTO_ITEM_GRANDE_DEMAIS: &str =
+    "O que foi digitado ficou grande demais para ser guardado. Use um nome ou um motivo mais curto e tente de novo.";
+
+/// A recusa de um item acima de `maximo` bytes na origem: a frase segura na tela e os números no registro.
+pub fn recusa_por_tamanho(o_que: &str, bytes: usize, maximo: usize) -> crate::erro::Erro {
+    crate::registro::anotar(&format!("{o_que}: {bytes} bytes; o máximo é {maximo}"));
+    crate::erro::Erro::validacao(TEXTO_ITEM_GRANDE_DEMAIS)
+}
+
 /// Os tamanhos máximos de cada item, em bytes do JSON como ele viaja (doc 23 §4.2 v15, V10-A1, V11-B1, B2, V12-B2). Acima
 /// deles, o item é recusado na origem e descartado (e contado) na chegada. Os números do doc 23 já têm 25% de folga
 /// sobre os campos; os testes da T003 (as contas) e da T004 (o registro plano) medem o pior caso de cada um.

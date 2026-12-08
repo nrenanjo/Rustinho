@@ -60,6 +60,33 @@ mod testes {
         assert_eq!(r, json!({ "quantos": 20, "motivo": null }));
         assert_eq!(resposta_pode_criar(None), json!({ "quantos": null, "motivo": null }));
     }
+
+    /// B-6 do parecer 113: quando o estado das contas não se lê, a lista de usuários sai (antes, falhava inteira), e o
+    /// gerente continua com a conta contada (a tela trava o "Ativo" dele). A linha-raiz ilegível já dava "sem estado"
+    /// (`estado_e_resumo` devolve `None`); o erro de fato vem do registro que o SQLite não lê (aqui, a coluna `resumo`
+    /// do `conta_evento` com outro nome).
+    #[test]
+    fn t023_a_lista_de_usuarios_sai_com_o_registro_que_nao_se_le() {
+        let mut s = crate::Servico::em_memoria().unwrap();
+        let chamar = |s: &mut crate::Servico, cmd: &str, d: Value| -> Value {
+            serde_json::from_str(&s.chamar(cmd, &d.to_string())).unwrap()
+        };
+        let r = chamar(
+            &mut s,
+            "configurar_inicio",
+            json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let r = chamar(&mut s, "usuarios_listar", json!({}));
+        assert_eq!(r["dados"][0]["contasDeGerente"], 1, "{r}");
+        let c = &s.banco_para_teste().conn;
+        c.execute("ALTER TABLE conta_evento RENAME COLUMN resumo TO resumo_velho", []).unwrap();
+        assert!(acao::estado_em_memoria(c).is_err(), "o registro não se lê");
+        let r = chamar(&mut s, "usuarios_listar", json!({}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(r["dados"][0]["nome"], "Ana", "{r}");
+        assert_eq!(r["dados"][0]["contasDeGerente"], 1, "{r}");
+    }
 }
 
 fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
@@ -67,7 +94,11 @@ fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
     // 010 (T018; desenho A §8.2 e §8.4, R10b): quantas contas de gerente ativas cada linha tem, pelo estado das contas
     // (na memória). Com conta, a tela trava "Ativo" (ninguém desativa um gerente da Beta pelo cadastro); com mais de
     // uma, mostra o aviso das duas contas.
-    let estado = acao::estado_em_memoria(p.conn)?;
+    // B-6 do parecer 113: com o estado das contas que não se lê (o registro com defeito), a lista sai assim mesmo (o detalhe vai ao registro). Sem o estado,
+    // o gerente conta como uma conta (a conservadora: a tela continua travando "Ativo" dele).
+    let estado = acao::estado_em_memoria(p.conn).map_err(|e| {
+        crate::registro::anotar(&format!("usuarios_listar: o estado das contas não se lê ({e}); a lista sai sem ele"));
+    });
     Ok(json!(lista
         .into_iter()
         .map(|u| {
@@ -77,7 +108,10 @@ fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
             // Só o gerente vê quem está com senha fora da política.
             let fraca = p.gerente && matches!(acao::situacao_senha(p.conn, &u.id), Ok(Some(Some(_))));
             v["senhaFraca"] = json!(fraca);
-            v["contasDeGerente"] = json!(estado.as_ref().map_or(0, |e| e.contas_ativas_na_linha(&u.id)));
+            v["contasDeGerente"] = json!(match &estado {
+                Ok(e) => e.as_ref().map_or(0, |e| e.contas_ativas_na_linha(&u.id)),
+                Err(()) => usize::from(u.gerente),
+            });
             v
         })
         .collect::<Vec<_>>()))

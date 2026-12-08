@@ -174,6 +174,9 @@ pub fn bloqueios_de_rascunho(conn: &Connection) -> Resultado<Vec<CaixaConhecido>
 /// motivo). Não conclui com alterações recebidas dele ainda pendentes (elas
 /// ficariam sem dono). As que não iam para ele (versão antiga) deixam de
 /// valer: ele não recebe mais nada. Vai para todos os caixas.
+///
+/// Só nos testes (T023, parecer 109 B-3): na Beta a retirada é a assinada (`retirar_caixa_beta`).
+#[cfg(test)]
 pub fn retirar_caixa(conn: &Connection, dispositivo: &str, motivo: &str, quem: &str) -> Resultado<()> {
     let eu = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
     if dispositivo.is_empty() {
@@ -212,7 +215,8 @@ pub fn retirar_caixa(conn: &Connection, dispositivo: &str, motivo: &str, quem: &
     Ok(())
 }
 
-/// O gerente aceita de volta um caixa retirado.
+/// O gerente aceita de volta um caixa retirado. Só nos testes (T023, parecer 109 B-3).
+#[cfg(test)]
 pub fn readmitir_caixa(conn: &Connection, dispositivo: &str) -> Resultado<()> {
     if !retirado(conn, dispositivo)? {
         return Err(Erro::validacao("Este caixa não está retirado."));

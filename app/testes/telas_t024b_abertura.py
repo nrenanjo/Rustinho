@@ -288,6 +288,8 @@ def main():
             sys.exit(2)
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t024b-")
     os.makedirs(fotos, exist_ok=True)
+    import telas_d09
+    telas_d09.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)

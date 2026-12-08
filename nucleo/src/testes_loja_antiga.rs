@@ -23,7 +23,8 @@ fn sha(caminho: &Path) -> String {
 }
 
 /// Os arquivos da pasta (sem subpastas), com o SHA de cada um. O `-shm` (o índice que o SQLite refaz a cada leitura)
-/// entra só pela presença: os bytes dele são detalhe do SQLite (parecer 95, B-3).
+/// entra só pela presença: os bytes dele são detalhe do SQLite (parecer 95, B-3). A `.trava` também: no Windows o
+/// programa aberto a mantém travada e ler os bytes dela falha (os error 33, J1 da T023); o conteúdo não é dado da loja.
 fn retrato(pasta: &Path) -> Vec<(String, String)> {
     let mut v: Vec<(String, String)> = std::fs::read_dir(pasta)
         .unwrap()
@@ -31,12 +32,30 @@ fn retrato(pasta: &Path) -> Vec<(String, String)> {
         .filter(|e| e.path().is_file())
         .map(|e| {
             let n = e.file_name().to_string_lossy().into_owned();
-            let s = if n.ends_with("-shm") { "presente".to_string() } else { sha(&e.path()) };
+            let s = if so_pela_presenca(&n) { "presente".to_string() } else { sha(&e.path()) };
             (n, s)
         })
         .collect();
     v.sort();
     v
+}
+
+fn so_pela_presenca(nome: &str) -> bool {
+    nome.ends_with("-shm") || nome.ends_with(".trava")
+}
+
+/// T023 (J1, t009b no Windows): o retrato não lê os bytes da `.trava`. Dois conteúdos diferentes dão o mesmo retrato;
+/// e sem leitura (o que no Windows falha com a trava presa) a `.trava` aparece como presente.
+#[test]
+fn t023_o_retrato_nao_le_a_trava() {
+    let a = pasta_nova("retrato-trava-a");
+    let b = pasta_nova("retrato-trava-b");
+    std::fs::write(a.join("rustinho.db.trava"), b"processo 1").unwrap();
+    std::fs::write(b.join("rustinho.db.trava"), b"outro processo, outro tamanho").unwrap();
+    assert_eq!(retrato(&a), retrato(&b), "a .trava entra só pela presença");
+    assert_eq!(retrato(&a), vec![("rustinho.db.trava".to_string(), "presente".to_string())]);
+    let _ = std::fs::remove_dir_all(&a);
+    let _ = std::fs::remove_dir_all(&b);
 }
 
 /// A loja da `dev1_wal_pendente` (o `.db`, o `-wal` e o `-shm`) na pasta, mais os acompanhantes de mentira: o estado
@@ -117,6 +136,28 @@ fn t009b_guarda_a_loja_antiga_com_os_acompanhantes_e_a_nova_abre_vazia() {
     let usuarios: i64 = nova.conn.query_row("SELECT COUNT(*) FROM usuario", [], |l| l.get(0)).unwrap();
     assert_eq!(usuarios, 0, "a loja nova não começou vazia");
     drop(nova);
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
+/// B-6 do parecer 114: a sonda numa pasta virgem (só o `.db`, em WAL, sem `-wal` nem `-shm`). O SQLite cria o `-shm`
+/// e um `-wal` vazio mesmo só lendo; o `.db` não muda, e a loja guardada leva os três, com o `.db` igual ao de antes.
+#[test]
+fn t023_a_sonda_na_pasta_virgem() {
+    let pasta = pasta_nova("sonda-virgem");
+    let db = pasta.join("rustinho.db");
+    std::fs::copy(amostra("dev1_wal_pendente.db"), &db).unwrap();
+    let original = sha(&db);
+    assert_eq!(retrato(&pasta), vec![("rustinho.db".to_string(), original.clone())], "a pasta começa virgem");
+    assert!(crate::banco::e_de_antes_da_beta(&db).unwrap());
+    assert_eq!(sha(&db), original, "a sonda não muda o .db");
+    let nomes: Vec<String> = retrato(&pasta).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(nomes, ["rustinho.db", "rustinho.db-shm", "rustinho.db-wal"], "o que a sonda deixa na pasta");
+    assert_eq!(std::fs::metadata(pasta.join("rustinho.db-wal")).unwrap().len(), 0, "o -wal criado é vazio");
+    let (guardada, _) = guardar_loja_de_antes_da_beta(&db).expect("a loja antiga é guardada");
+    assert_eq!(sha(&guardada.join("rustinho.db")), original, "o .db guardado é o de antes");
+    for n in &nomes {
+        assert!(!pasta.join(n).exists(), "{n} ficou na pasta de dados");
+    }
     let _ = std::fs::remove_dir_all(&pasta);
 }
 

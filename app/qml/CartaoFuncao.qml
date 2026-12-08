@@ -95,7 +95,9 @@ Rectangle {
             Text {
                 visible: !cartao.item.disponivel
                 text: "em breve"
-                color: Tema.apagadoNo(cartao.base)
+                // O cartão inteiro já fica desbotado (0,78): com o "apagado" por cima, a letra não chegava a 4,5:1
+                // (BUG-20261208-L5CO).
+                color: Tema.tintaSuaveNo(cartao.base)
                 font.family: Tema.texto
                 font.italic: true
                 font.pixelSize: 13

@@ -61,6 +61,16 @@ FocusScope {
         })
     }
 
+    // T023 (parecer 116, M-1): a seta ou o Esc durante "Conferindo a senha…" desistiu (Api.desistirDoAperto); a
+    // pessoa continua aqui, com a senha limpa e o foco nela, para digitar de novo.
+    function desistiuDoAperto() {
+        senha.texto = ""
+        Qt.callLater(() => {
+            if (tela.escolhido >= 0 && tela.visible)
+                senha.focarSempre()
+        })
+    }
+
     function agoraPorExtenso() {
         const d = new Date()
         return d.toLocaleDateString(Qt.locale("pt_BR"), "dddd, d 'de' MMMM 'de' yyyy")
@@ -126,7 +136,9 @@ FocusScope {
 
                         Text {
                             x: 18
-                            y: 6
+                            // Logo acima do nome: a linha da letra termina onde a do nome começa, e a perna de um
+                            // "J" ou "Q" em itálico não encosta no nome (BUG-20261208-L5LN).
+                            anchors.bottom: nomeDoCartao.top
                             text: cartao.modelData.nome.charAt(0).toUpperCase()
                             textFormat: Text.PlainText
                             font.family: Tema.titulo
@@ -137,6 +149,7 @@ FocusScope {
                             opacity: 0.85
                         }
                         Text {
+                            id: nomeDoCartao
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom

@@ -1,37 +1,13 @@
-//! Identidade da loja e entrada de um caixa numa loja (FALHA-01 da auditoria
-//! da 0.9.15).
+//! Identidade da loja e entrada de um caixa numa loja.
 //!
-//! Até a 0.9.15 a loja não tinha identidade: dois caixas eram "da mesma loja"
-//! só por conhecerem a mesma senha da rede. Duas lojas criadas separadamente
-//! com a mesma senha se fundiam pela troca de dados (gerentes somados, faixas
-//! de códigos cruzadas). Aqui:
+//! **Na Beta (010; T006b, P5; T023, parecer 109 B-5):** a identidade da loja é a linha-raiz (assinada pela chave da
+//! loja), criada por [`criar_da_beta`]; a `config.loja_id` não vale mais e não é gravada. Um computador novo entra pelo
+//! convite de um gerente e pela aprovação assinada (`protocolo4::ingresso`); não existe mais "senha da rede". A outra
+//! loja é recusada antes, no canal (a chave fora do registro) e pela linha-raiz da 1ª mensagem; a [`decidir`] ficou só
+//! com a regra do caixa novo (ele só recebe, e nada dele é aplicado).
 //!
-//! - A loja ganha um identificador (`loja_id`), criado na primeira tela e
-//!   replicado como as outras configurações da loja (`sync::CONFIG_DA_LOJA`).
-//!   Banco de antes, sem identificador: o caixa que distribui as faixas de
-//!   códigos (um só por loja) cria ao abrir; os outros recebem pela troca.
-//! - Cada pedido e cada resposta da troca levam dois campos a mais, `loja` e
-//!   `novo` (sem usuários). O protocolo continua o 3 (campos a mais são
-//!   ignorados por quem não conhece; o recurso "loja-v1" diz que o caixa
-//!   confere a loja).
-//! - Antes de entregar ou de aplicar qualquer alteração, cada lado decide
-//!   (`decidir`): mesma loja, caixa novo entrando, ou caixa com quem já trocou
-//!   dados de verdade → troca; senão → recusa, com aviso no Início. Um banco
-//!   copiado (registrado como caixa novo) ou restaurado leva a mesma
-//!   identidade; divergência por falta de rede não muda a identidade.
-//! - Um caixa novo (sem usuários) só **recebe**: o que ele tiver não é
-//!   aplicado por ninguém. A senha da rede deixa um caixa novo receber a loja;
-//!   não deixa ninguém introduzir um gerente nela.
-//!
-//! O que fica para a etapa D1 (`docs/SIMULTANEIDADE-requisitos.md`): o gerente
-//! da loja existente aprovar a entrada de cada caixa novo, com chaves por
-//! computador. Até lá, quem tem a senha da rede e um banco sem usuários
-//! recebe os dados da loja (como antes).
-//!
-//! **Na Beta (010; T006b, P5):** a identidade da loja é a linha-raiz (assinada pela chave da loja), e a `config.loja_id`
-//! não vale mais. A outra loja é recusada antes, no canal (a chave fora do registro) e pela linha-raiz da 1ª mensagem;
-//! a [`decidir`] ficou só com a regra do caixa novo (ele só recebe, e nada dele é aplicado). A loja escolhida na
-//! entrada (`juntar_alvo`) e a confirmação por caixa (`loja_par:`) saíram: a linha-raiz já diz qual é a loja.
+//! História (até a 0.9.18): a FALHA-01 da 0.9.15 deu à loja um `loja_id` em `config`, conferido a cada troca pelo
+//! protocolo 3, e a entrada era pela senha da rede. Esse caminho saiu na Beta.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
@@ -81,7 +57,7 @@ pub const TEXTO_IDENTIDADE_NAO_ABRIU: &str = "Não deu para abrir a identidade d
 ///   testes; G6), sem a aprovação.
 ///
 /// Tudo é conferido antes de gravar, pelas mesmas regras da chegada (a conta vale, o computador fica autorizado). O
-/// `loja_id` também vai para a `config` (o caminho antigo o lê até a T006b; H7).
+/// `loja_id` fica só na linha-raiz: a `config.loja_id` não é mais gravada (T006b; T023, parecer 109 B-5).
 pub fn criar_da_beta(
     conn: &Connection,
     usuario_id: &str,

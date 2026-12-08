@@ -1,96 +1,55 @@
-## ⚠️ Versão de TESTE (pré-lançamento) — o Rustinho ainda NÃO é estável
+## Rustinho 0.9.19 Beta
 
-Use só com **dados de mentira**. Não use na loja. Esta versão serve para
-fazer o roteiro de testes no Windows 10/11 e no Linux.
+Esta é uma versão de teste. **Ela é para lojas novas:** comece uma loja nova nela. Os dados de uma loja feita numa
+versão anterior não abrem nesta Beta. O Rustinho os guarda intactos, numa pasta à parte, e oferece "Começar uma loja
+nova". Quem testou a versão 0.9.19-dev.2 continua com os dados dela.
 
-Os dois arquivos saíram do **mesmo commit**: `{{COMMIT}}`.
-Instalador do Windows e APK do Android não fazem parte desta versão.
+### Como instalar
 
-### Windows 10 e 11 (64 bits) — `{{ZIP}}`
+- Linux: baixe o arquivo `.AppImage`, dê permissão de execução e abra.
+- Windows: baixe o `.zip`, extraia numa pasta e abra o `rustinho.exe`. Se o Windows perguntar sobre o Firewall,
+  permita, para os computadores da loja se acharem (portas 47810 e 47811).
+- Use **a mesma versão em todos os computadores** da loja.
 
-1. Baixe o ZIP. Clique nele com o botão direito → **Extrair tudo** (para uma pasta sua, por exemplo na Área de Trabalho). Não abra o programa de dentro do ZIP.
-2. Abra a pasta extraída e dê dois cliques em `rustinho.exe`.
-3. Se aparecer "O Windows protegeu o computador": **Mais informações** → **Executar assim mesmo** (o programa não é assinado).
-4. Na primeira vez, configure uma loja de mentira (ex.: loja "Loja Teste", gerente "Ana", senha "1234").
+### O que mudou desde a 0.9.18
 
-O `LEIA-ME.txt` e o `ROTEIRO-DE-TESTE.txt` vêm dentro da pasta.
+- A loja não depende mais de um computador principal. Cada gerente tem a própria conta, protegida por senha (no mínimo
+  4 caracteres). Quem cria a loja recebe um código de recuperação pessoal, que serve para restaurar a cópia de
+  segurança: guarde-o bem.
+- Um computador novo entra na loja pelo convite, e um gerente aprova. Não existe mais "senha da rede".
+- Um gerente cria outros gerentes. Cada conta de gerente tem 20 mudanças para toda a vida dela: trocar a própria senha
+  ou criar um gerente gasta uma. As telas mostram quantas ainda restam. Quando acabam, a conta continua entrando
+  normalmente, mas não troca mais a senha nem cria gerentes nesta Beta.
+- Abertura e cópias de segurança mais claras: quando algo não dá certo, a tela diz o que fazer, com "Tentar de novo".
+- Fiscal: a configuração numa sequência só, a descoberta dos dados fiscais nas notas que a loja já emitiu e as regras
+  de substituição tributária com fonte. *(A emissão de nota fica para depois: "em breve".)*
+- Estoque e compras: juntar peças iguais, código do fornecedor em disputa resolvido na tela, leitura tolerante do XML
+  da nota.
+- Vendas e dinheiro: o orçamento vencido vira venda pelos preços dele, a compensação do pagamento a mais com um clique
+  do gerente, e só o gerente desfaz a devolução de um cheque.
+- A navegação guiada e as janelinhas foram revistas, e nada fica cortado.
 
-### Linux (x86-64) — `{{APPIMAGE}}` (para o CachyOS e outros Linux de 64 bits)
+### O que ainda não existe nesta Beta
 
-1. Baixe o arquivo para uma pasta sua.
-2. No terminal, nessa pasta: `chmod +x {{APPIMAGE}}`
-3. Para testar com uma pasta de dados separada (recomendado):
-   `RUSTINHO_DADOS=~/rustinho-teste ./{{APPIMAGE}}`
-   Sem `RUSTINHO_DADOS`, o AppImage usa a pasta de sempre do Rustinho no Linux (`~/.local/share/rustinho`).
-4. Na primeira vez, configure uma loja de mentira.
+- Um gerente deixar de ser gerente e continuar na loja como caixa.
+- Um gerente sair da loja pela própria conta, e indicar quem fica no lugar dele.
+- Uma conta nova ocupar o lugar de uma conta antiga.
+- Trocar o código de recuperação por um novo.
+- Trocar uma senha esquecida. Nesta Beta, o código de recuperação serve para restaurar a cópia de segurança; trocar a
+  senha pelo código ainda não existe. Os outros gerentes ainda não têm código. Por isso, **todo gerente, inclusive quem
+  criou a loja**, precisa guardar bem a própria senha: se esquecer, ninguém consegue trocá-la nesta Beta.
+- Mais mudanças para uma conta de gerente que já usou as 20.
+- Emitir nota fiscal: em breve.
+- Cópia de segurança no Google Drive: fica para a 0.9.20. As cópias no computador e no pen drive continuam.
+- Lojas parceiras e troca por Bluetooth: na 0.9.20.
+- Celular (Android): fora desta versão.
 
-Precisa do FUSE 2 (no CachyOS/Arch: `sudo pacman -S --needed fuse2`). O Qt, as telas e o rclone vão dentro do AppImage. Na sessão Wayland do KDE, ele abre pelo XWayland.
+### Conferir os arquivos
 
-### Dados de teste
+A "conferência" (SHA-256) de cada arquivo está na página da versão e no arquivo `SHA256SUMS.txt` publicado junto. Ela
+só bate se o arquivo baixado é exatamente o publicado. Não é obrigatório conferir.
 
-- **Windows (ZIP portátil):** tudo fica na própria pasta e não abre nem muda o Rustinho instalado no computador: banco, backups, registro de falhas e PDFs na pasta `dados`; a pasta de sempre (`%LOCALAPPDATA%\Rustinho`) e `RUSTINHO_DADOS` não são usadas; backups só dentro da pasta; sem o Google Drive nesta versão (ele volta na 0.9.20); troca de dados só com outro Rustinho portátil (portas 47820 e 47821, e outra chave). Para apagar o teste, apague a pasta.
-- **Linux (AppImage normal):** use `RUSTINHO_DADOS=~/rustinho-teste` (passo 3) para separar os dados de teste; para apagar o teste, apague essa pasta. Nos testes, não ligue a troca de dados com a senha da rede de uma loja de verdade.
+### Como avisar um problema
 
-### Conferir os arquivos (SHA-256)
-
-| Arquivo | SHA-256 |
-|---|---|
-| `{{ZIP}}` | `{{SHA_ZIP}}` |
-| `{{APPIMAGE}}` | `{{SHA_APPIMAGE}}` |
-
-Windows (PowerShell, na pasta do arquivo): `Get-FileHash .\{{ZIP}} -Algorithm SHA256`
-Linux: `sha256sum {{APPIMAGE}}`
-
-### O que foi testado (só por programas, nesta montagem)
-
-- Testes automáticos do núcleo **no Linux** (robô do GitHub, este commit): {{TESTES_LINUX}}.
-- Testes automáticos do núcleo **no Windows** (robô do GitHub, este commit): {{TESTES_WINDOWS}}. Falharam: {{FALHAS_WINDOWS}}.
-- Isolamento do portátil **no Windows** (robô): uma cópia do ZIP aberta sem tela criou o banco dentro da pasta dela e nada em `%LOCALAPPDATA%\Rustinho` nem em `RUSTINHO_DADOS`.
-- AppImage **no Linux** (robô): {{CONFERENCIA_LINUX}}.
-- Antes da montagem, no computador de desenvolvimento (Linux): todos os testes automáticos e as telas de verdade numa tela virtual (D-09, D-14 e o portátil), com cada regra nova desligada de propósito para conferir que o teste falha.
-
-### O que ainda NÃO foi testado (pendente)
-
-- **Nenhum dos dois pacotes foi aberto num computador de verdade** (Windows 10/11 ou Linux, com tela, mouse e teclado).
-- O roteiro à mão inteiro (`ROTEIRO-DE-TESTE.txt`), no Windows e no Linux.
-- Troca de dados entre dois computadores de verdade (FV-1 a FV-13) e, no Windows, prender a conexão à placa de rede (PEND-13).
-- Conferência da DRE pelo dono e pelo contador (PEND-20).
-- Importação de uma cópia da exportação real do SINTEC.
-- Decisões pendentes da auditoria: R-01 (senha da rede curta), R-02 (cancelar venda de um caixa aberto em outro computador), R-03 (parcela paga a mais por dois caixas sem rede).
-- **Deixe a troca de dados entre caixas desligada** (como hoje): a proteção nova da entrada de caixas (protocolo 4) ainda não está nesta versão.
-
-### O que mudou na 0.9.18
-
-- **Lista de peças recuperada (0.9.18-dev.3.2):** desenho visual e densidade da dev.2, com o código do fornecedor exibido na 1ª coluna (84 px), descrição completa na coluna central e balão `Fornecedor · CÓDIGO · FORNECEDOR` quando achado por esse código. Paginação estável de 50 em 50 e navegação por PageUp/PageDown.
-- **Colar e Copiar nas buscas:** botões integrados em todas as barras de pesquisa (Colar à esquerda, Copiar à direita), preservando a lupa e os atalhos.
-- **Três temas na mesma identidade roxa:** claro (sol), escuro (lua) e Planeta Roxo (planeta), com o magenta nos botões, na linha escolhida e no foco. Listas em faixas claras e escuras em todas as telas, com a linha escolhida em magenta.
-- **Campos com seis estados:** normal, com o cursor (contorno magenta), preenchido, com erro (vermelho), desligado e conferido (verde: CNPJ da loja, CPF/CNPJ de clientes e fornecedores e código de barras da peça ficam verdes quando os números conferem).
-- **Seta de retorno** com vidro roxo no canto de cima, à esquerda, nas telas e nas janelinhas; faz o mesmo que o Esc. Saíram os botões "Voltar"/"Cancelar" que só fechavam.
-- **Busca de peças** melhor: termos em qualquer ordem, começo do código, palavra curta só no começo da palavra.
-- **Unidades de medida** na ordem combinada: as 5 mais usadas nas peças, depois as que mais venderam nas últimas 24 horas (entrando pela direita), e as outras em ordem alfabética; no celular, 3 por linha. Sigla repetida ("kg" e "KG") é recusada.
-- **Estoque inteiro:** peça em UN, PC, PAR... não aceita estoque com vírgula (ajuste, estoque inicial e mínimo).
-- **Peça e serviço:** trocar o tipo não leva mais o fiscal do outro tipo junto ao salvar.
-- **Navegação contextual:** quando algo falta (ex.: código ambíguo nas etiquetas, conta de destino na transferência), a tela leva ao lugar de resolver e volta.
-- **Backup:** o Google Drive fica desligado nesta versão (volta na 0.9.20); a cópia num pen drive pode ser restaurada já na primeira tela; a restauração registra quem restaurou e nunca deixa o banco pela metade.
-- **Celular:** botões e campos com área de toque de pelo menos 48 dp; ícone adaptativo do Android.
-- **Android:** o app passa a abrir o banco (antes mostrava sempre "Não foi possível abrir o Rustinho… a pasta não aceita trava") e a cadastrar a loja (antes recusava, sem conseguir saber em que aparelho estava). Conferido no emulador; ainda precisa ser conferido num celular de verdade. No Android de 32 bits a tela cinza (PEND-18) continua.
-
-As notas da 0.9.16 e da 0.9.17 ainda faltam neste arquivo (achado NEW-B17-02 da auditoria).
-
-### O que mudou na 0.9.15
-
-- **Atualização do banco com cópia de segurança:** antes de atualizar, o Rustinho guarda uma cópia conferida (SHA-256); se a atualização falhar ou o computador desligar no meio, a cópia volta e nada se perde.
-- **Rascunho de OS:** ao sair de uma OS nova com algo preenchido, dá para "Salvar rascunho", "Cancelar" ou "Sair sem salvar". O rascunho fica em Abertas e Todas, sem número, e vira orçamento (com número) ao salvar. Só é permitido quando todos os caixas da loja confirmaram, nos últimos 7 dias, uma versão que entende rascunho.
-- **Troca de dados mais segura:** o que não pode ser aplicado fica guardado inteiro como pendência (nunca é jogado fora) e é tentado de novo sozinho; o gerente vê, arquiva com motivo ou retira da loja um caixa que não existe mais.
-- **Tela inicial nova:** notificações por gravidade (informativa, atenção, crítica), que minimizam com um clique e levam ao lugar de resolver; pílulas na horizontal, com ícone; "Vender / Receber" e "Estoque / Fornecedores" juntos.
-- **Configurações › Simultaneidade:** Duplicatas, Histórico (troca de dados e quem fez o quê), Caixas, Backup e Fiscal, com uma senha do gerente ao entrar.
-- **Clique duplo:** a mesma gravação não é feita duas vezes; funções demoradas mostram uma barra de espera.
-- **Windows:** corrigida a causa dos acentos trocados nas telas (ex.: "NinguÃ©m"): o compilador do Windows passa a ler os arquivos como UTF-8. Ainda precisa ser conferido num Windows de verdade.
-
-### O que mudou na 0.9.14
-
-- **Caixa já fechado não muda mais (D-14):** cancelar uma venda, estornar um recebimento ou desfazer uma devolução de um caixa já fechado não mexe no fechamento dele; o dinheiro sai (ou entra) na gaveta aberta deste computador ou, sem caixa aberto, no Caixa geral.
-- **Troca de dados (D-16):** configurações que são só deste computador não são aceitas se chegarem pela rede.
-- **Compras (D-15):** % de lucro abaixo do custo com o arredondamento certo.
-- **Rustinho portátil para Windows** (ZIP), para testar sem instalar e sem encostar na loja.
-- Auditoria técnica do núcleo: `docs/AUDITORIA-0.9.14.md`.
+Fale com quem instalou o Rustinho para você, ou abra um aviso na aba "Issues" da página do Rustinho no GitHub. Diga o
+que estava fazendo e o que apareceu na tela.

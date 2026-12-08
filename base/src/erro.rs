@@ -49,7 +49,9 @@ pub const TEXTO_FRASE_SEGURA: &str = "Não deu certo agora. Tente de novo; se co
 /// G02 (dev.3.3): o que a tela mostra de um erro do banco. O texto do SQLite
 /// ("no such table: …", "database is locked") não ajuda quem está no caixa:
 /// vai só para o registro (o `Display` continua com ele, para os
-/// registros), e a tela diz o que fazer. 010 (T024b): é a frase segura (o texto fica escrito aqui, para a guarda ler).
+/// registros), e a tela diz o que fazer. 010 (T024b): é a frase segura (o texto fica escrito aqui, para a guarda G5
+/// do `testes_textos` ler; T023, parecer 113, B-7: o teste `as_tres_frases_seguras_sao_iguais`, abaixo, as mantém
+/// iguais).
 pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
 
 /// 010 (parecer 83, B-N4b): o mesmo para o erro interno. O "Erro interno: <texto técnico>" (o nome do comando, o
@@ -97,5 +99,24 @@ impl From<rusqlite::Error> for Erro {
 impl From<serde_json::Error> for Erro {
     fn from(e: serde_json::Error) -> Self {
         Erro::Interno(format!("dados em formato inesperado ({e})"))
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    /// T023 (parecer 113, B-7): as três frases seguras são o mesmo texto, e a tela recebe a frase segura do erro do
+    /// banco e do interno, sem o texto técnico (que fica só no `Display`, para o registro).
+    #[test]
+    fn as_tres_frases_seguras_sao_iguais() {
+        assert_eq!(TEXTO_ERRO_DO_BANCO, TEXTO_FRASE_SEGURA);
+        assert_eq!(TEXTO_ERRO_INTERNO, TEXTO_FRASE_SEGURA);
+        let interno = Erro::Interno("comando x: detalhe técnico".into());
+        assert_eq!(interno.para_a_tela(), TEXTO_FRASE_SEGURA);
+        assert!(interno.to_string().contains("detalhe técnico"));
+        let banco = Erro::Banco(rusqlite::Error::InvalidQuery);
+        assert_eq!(banco.para_a_tela(), TEXTO_FRASE_SEGURA);
+        assert_eq!(Erro::validacao("Digite o nome.").para_a_tela(), "Digite o nome.");
     }
 }

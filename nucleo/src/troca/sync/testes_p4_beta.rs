@@ -283,9 +283,10 @@ fn beta_retirar_o_que_a_conta_aprovou_pela_tela() {
     // Revisão 34, B-30: o aviso diz quantos saíram e por que este computador ficou.
     assert_eq!(
         r["aviso"],
-        "2 computadores saíram da loja. Este computador ficou: ele não retira a si mesmo. Para retirá-lo, use outro \
-         computador da loja.",
-        "este computador ficou: {r}"
+        // T023 (parecer 111, B-8): "continua na loja", e não "ficou".
+        "2 computadores saíram da loja. Este computador continua na loja: ele não retira a si mesmo. Para retirá-lo, \
+         use outro computador da loja.",
+        "este computador continua: {r}"
     );
     let (_, reg) = guardado::registro(&a.conn, &lr).unwrap();
     assert_eq!(reg.autorizadas().len(), 1, "só este");
@@ -1235,8 +1236,8 @@ fn itens_da_copia(b: &Banco) -> (String, Vec<(String, String)>) {
 
 /// 010 (T008, P3; as mutações do plano "o tamanho acima do máximo aceito", "a conta desconhecida sem contar" e "o
 /// `registroVisto` gravado antes de aplicar"): quem pede aplica os itens da cópia. Acima do limite de itens, nada é
-/// gravado (nem o `registroVisto`). Dentro dele: o que vale é guardado; o item acima do tamanho máximo fica fora e vai
-/// para a memória de recusas; o de conta desconhecida é contado (o aviso de Início); o `registroVisto` passa a ir no
+/// gravado (nem o `registroVisto`). Dentro dele: o que vale é guardado; o item acima do tamanho máximo fica fora (sem
+/// ir à memória de recusas, T023); o de conta desconhecida é contado (o aviso de Início); o `registroVisto` passa a ir no
 /// pedido, e o servidor não manda de novo a mesma cópia.
 #[test]
 fn t008_quem_pede_aplica_os_itens() {
@@ -1283,7 +1284,8 @@ fn t008_quem_pede_aplica_os_itens() {
     assert!(autorizada(&b, [32; 32]), "a aprovação da Ana foi guardada");
     assert!(!autorizada(&b, [31; 32]), "a da Bia (conta desconhecida aqui) não");
     assert!(!autorizada(&b, [33; 32]), "nem a grande demais");
-    assert!(recusas::recusado(&lr.resumo(), &grande), "a grande demais foi para a memória de recusas");
+    // T023 (parecer 112, B-1): a ilegível pelo tamanho só fica fora; não vai à memória de recusas.
+    assert!(!recusas::recusado(&lr.resumo(), &grande), "a grande demais não vai à memória de recusas");
     assert!(d >= 1, "o que é da Bia foi contado: {d}");
     let de_a = format!("{}:caixa-a", crate::sync::CHAVE_P4_DESCONHECIDOS);
     assert_eq!(config::ler(&b.conn, &de_a).unwrap(), Some(d.to_string()));
@@ -1297,6 +1299,25 @@ fn t008_quem_pede_aplica_os_itens() {
     let mut resposta = json!({});
     super::viagem::campos_da_resposta(&a.conn, &pedido, &mut resposta).unwrap();
     assert_eq!(resposta["registroPendente"], false, "{resposta}");
+}
+
+/// T023 (parecer 112, B-1): 10.001 itens ilegíveis numa passada não expulsam da memória as recusas úteis (antes, cada
+/// ilegível ia à memória, de 10 mil marcas, e as 10 de antes saíam).
+#[test]
+fn t023_o_lixo_ilegivel_nao_expulsa_as_recusas_uteis() {
+    use crate::troca::protocolo4::recusas;
+    let caminho = temp("t023-lixo");
+    let (mut b, _) = loja_beta_em_arquivo(&caminho, "Caixa 1");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let da = lr.resumo();
+    let uteis: Vec<String> = (0..10).map(|i| format!("{{\"t023-util\":{i}}}")).collect();
+    for u in &uteis {
+        recusas::lembrar(&da, u);
+    }
+    let lixo: Vec<(String, String)> = (0..10_001).map(|i| ("e".to_string(), format!("lixo {i}"))).collect();
+    let _ = super::viagem::aplicar_itens(&mut b.conn, &lr, &lixo, "caixa-lixo", "copia-lixo");
+    let ficaram = uteis.iter().filter(|u| recusas::recusado(&da, u)).count();
+    assert_eq!(ficaram, 10, "as recusas úteis continuam na memória");
 }
 
 /// 010 (T008, P2; a mutação do plano "a página de outra cópia aceita"): quem pede confere cada página: a de outra
@@ -2697,8 +2718,9 @@ mod t018 {
         guardado::aplicar_com_relato(conn, &r.0, &r.1, &r.2, &[], &[]).unwrap();
     }
 
+    /// Parecer 115, M-3 (T023): a regra de produção (`guardado::como_01`), e não uma cópia dela.
     fn ligado(v: &Value) -> bool {
-        v.as_i64() == Some(1) || v.as_bool() == Some(true)
+        guardado::como_01(v) == Some(true)
     }
 
     /// A loja A (em arquivo, pela tela, com a Ana dentro; senha "1234") e o computador B, aprovado sem rede (sem
@@ -2804,6 +2826,112 @@ mod t018 {
             assert_eq!(log["senha_hash"], json!(hash), "o senha_hash vai ao log como chegou");
         }
         assert_eq!(d.pendentes_em_b(), 0, "nada pendente");
+    }
+
+    /// A versão `a` com `campo` trocado por um valor JSON qualquer (forjado).
+    fn com_valor(a: &Alteracao, campo: &str, valor: &Value) -> Alteracao {
+        let mut d: Value = serde_json::from_str(a.dados.as_deref().unwrap()).unwrap();
+        d[campo] = valor.clone();
+        Alteracao { dados: Some(d.to_string()), ..a.clone() }
+    }
+
+    /// `typeof` e valor guardado de uma coluna da `usuario` em B.
+    fn tipo_em_b(d: &Duas, id: &str, coluna: &str) -> (String, Value) {
+        d.b.conn
+            .query_row(&format!("SELECT typeof({coluna}), {coluna} FROM usuario WHERE id = ?1"), [id], |l| {
+                let v: rusqlite::types::Value = l.get(1)?;
+                let v = match v {
+                    rusqlite::types::Value::Integer(i) => json!(i),
+                    rusqlite::types::Value::Real(r) => json!(r),
+                    rusqlite::types::Value::Text(t) => json!(t),
+                    outro => json!(format!("{outro:?}")),
+                };
+                Ok((l.get(0)?, v))
+            })
+            .unwrap()
+    }
+
+    /// Parecer 109, A-1 (T023): um operador sem conta chega com `gerente` ou `ativo` não canônicos (verdadeiros que não
+    /// são o inteiro 1, texto, fração, lista). O gancho grava `gerente` como o inteiro 0 (e o `ativo` não canônico
+    /// como 0), o log leva o 0 inteiro, a leitura dá operador, e o banco reabre.
+    #[test]
+    fn a_usuario_forjada_com_valor_nao_canonico_e_forcada_antes_do_log() {
+        let mut d = duas("nao-canonico");
+        let casos: Vec<(&str, Value)> = vec![
+            ("gerente", json!(2)),
+            ("gerente", json!("1")),
+            ("gerente", json!(1.0)),
+            ("gerente", json!("sim")),
+            ("gerente", json!(1.5)),
+            ("gerente", json!([1])),
+            ("ativo", json!("talvez")),
+            ("ativo", json!(2.5)),
+            // Parecer 115, M-3: os que só a regra de produção (`guardado::como_01`) separa (sem conta, o `gerente` é
+            // forçado de qualquer jeito; o `ativo` passa pela regra).
+            ("ativo", json!(2)),
+            ("ativo", json!(1.0)),
+            ("ativo", json!("1")),
+        ];
+        for (i, (campo, valor)) in casos.iter().enumerate() {
+            let id = d.operador(&format!("Forjado {i}"));
+            let lista: Vec<_> = d.de_a(&id).iter().map(|a| com_valor(a, campo, valor)).collect();
+            d.levar(&lista);
+            assert_eq!(tipo_em_b(&d, &id, campo), ("integer".to_string(), json!(0)), "{campo} = {valor}");
+            assert_eq!(tipo_em_b(&d, &id, "gerente"), ("integer".to_string(), json!(0)), "{campo} = {valor}");
+            for a in &lista {
+                let log: String =
+                    d.b.conn.query_row("SELECT dados FROM alteracao WHERE id = ?1", [&a.id], |l| l.get(0)).unwrap();
+                let log: Value = serde_json::from_str(&log).unwrap();
+                assert_eq!(log[*campo], json!(0), "o log leva o 0 inteiro ({campo} = {valor}): {log}");
+            }
+            let u = crate::usuarios::buscar(&d.b.conn, &id).expect("a leitura não falha");
+            assert!(!u.gerente, "{campo} = {valor}: continua operador");
+        }
+        assert_eq!(d.pendentes_em_b(), 0, "nada pendente");
+        drop(std::mem::replace(&mut d.b, Banco::abrir(&temp("t018-nao-canonico-vazio")).unwrap()));
+        Banco::abrir(&d.cb).expect("o banco de B reabre");
+    }
+
+    /// Parecer 109, A-2 (T023): valores não canônicos já gravados (por um caixa antigo, ou à mão) não impedem a
+    /// abertura: o `refazer_usuarios` os lê sem erro e os cura (linha sem conta: `gerente` 0; `ativo` ilegível: 0; linha
+    /// com conta: os do estado), e o `Banco::abrir` reabre com tudo canônico.
+    #[test]
+    fn refazer_usuarios_cura_valor_nao_canonico_ja_gravado() {
+        let mut d = duas("cura");
+        let caio = d.operador("Caio");
+        let dora = d.operador("Dora");
+        let edu = d.operador("Edu");
+        let ana = d.ana.clone();
+        for id in [&caio, &dora, &edu, &ana] {
+            let lista = d.de_a(id);
+            d.levar(&lista);
+        }
+        let estragar = |c: &Connection| {
+            for (sql, id) in [
+                ("UPDATE usuario SET gerente = 'sim' WHERE id = ?1", &caio),
+                ("UPDATE usuario SET gerente = 2 WHERE id = ?1", &dora),
+                ("UPDATE usuario SET ativo = 'x' WHERE id = ?1", &edu),
+                ("UPDATE usuario SET gerente = 'talvez', ativo = 1.5 WHERE id = ?1", &ana),
+            ] {
+                super::super::registro::sem_registrar(c, |c| Ok(c.execute(sql, [id])?)).unwrap();
+            }
+        };
+        estragar(&d.b.conn);
+        let estado = crate::troca::protocolo4::acao::estado_em_memoria(&d.b.conn).unwrap().expect("B tem o registro");
+        let n = guardado::refazer_usuarios(&d.b.conn, &estado).expect("a leitura não impede nada");
+        assert!(n >= 4, "as quatro linhas foram curadas ({n})");
+        let conferir = |d: &Duas| {
+            assert_eq!(tipo_em_b(d, &caio, "gerente"), ("integer".to_string(), json!(0)));
+            assert_eq!(tipo_em_b(d, &dora, "gerente"), ("integer".to_string(), json!(0)));
+            assert_eq!(tipo_em_b(d, &edu, "ativo"), ("integer".to_string(), json!(0)));
+            assert_eq!(tipo_em_b(d, &ana, "gerente"), ("integer".to_string(), json!(1)), "a Ana tem conta");
+            assert_eq!(tipo_em_b(d, &ana, "ativo"), ("integer".to_string(), json!(1)), "a Ana tem conta");
+        };
+        conferir(&d);
+        estragar(&d.b.conn);
+        drop(std::mem::replace(&mut d.b, Banco::abrir(&temp("t018-cura-vazio")).unwrap()));
+        d.b = Banco::abrir(&d.cb).expect("o banco de B abre com os valores estragados");
+        conferir(&d);
     }
 
     /// §8.5, teste 1b (B-20): o gancho não confere assinaturas dentro da transação do lote. O estado vem da memória,
@@ -3136,6 +3264,10 @@ mod t018 {
         assert!(!crate::servico::avisos::loja_sem_gerente(&c.conn).unwrap(), "sem a Beta, nada");
         guardado::fixar_raiz(&c.conn, &reg.0).unwrap();
         assert!(crate::servico::avisos::loja_sem_gerente(&c.conn).unwrap(), "aparece");
+        // T023 (parecer 113, B-1): o aviso diz o que fazer.
+        let avisos = crate::servico::avisos::do_dia(&c.conn).unwrap();
+        let a = avisos.iter().find(|a| a.id == "p4.loja_sem_gerente").expect("o aviso da loja sem gerente");
+        assert!(a.descricao.contains(crate::servico::avisos::TEXTO_O_QUE_FAZER_SUPORTE), "{}", a.descricao);
         juntar(&c.conn, &reg);
         assert!(!crate::servico::avisos::loja_sem_gerente(&c.conn).unwrap(), "some quando a conta nasce");
     }

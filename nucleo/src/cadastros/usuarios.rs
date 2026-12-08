@@ -259,8 +259,8 @@ pub fn definir_gerente(conn: &Connection, id: &str, gerente: bool) -> Resultado<
 /// distinguem a própria conta da de outro gerente; estes ficam para quem chamar o núcleo direto).
 pub const TEXTO_NAO_REBAIXA_GERENTE: &str = "Um gerente não deixa de ser gerente por este cadastro.";
 pub const TEXTO_NAO_DESATIVA_GERENTE: &str = "Um gerente não é desativado por este cadastro.";
-pub const TEXTO_NAO_REDEFINE_GERENTE: &str =
-    "A senha de um gerente só ele mesmo troca. Se ele esqueceu, ele usa o código de recuperação.";
+/// Parecer 113, M-1 (T023): sem a promessa do código de recuperação, que nesta Beta só restaura a cópia de segurança.
+pub const TEXTO_NAO_REDEFINE_GERENTE: &str = "A senha de um gerente só ele mesmo troca, em 'Minha senha'.";
 
 /// 010 (T018; desenho A §8.2): a linha tem conta de gerente da Beta? Pelo marcador no `senha_hash`, que o passo único
 /// mantém igual ao estado das contas (o `usuarios` não depende do `protocolo4`).
@@ -488,6 +488,28 @@ mod testes {
         assert_eq!((p.m_cost(), p.t_cost(), p.p_cost()), (19 * 1024, 2, 1));
     }
     use crate::banco::Banco;
+
+    /// Parecer 115, B-3 (T023): numa loja sem conta de gerente da Beta, o último gerente não deixa de ser gerente nem
+    /// é desativado; as duas frases são as que a tela mostra.
+    #[test]
+    fn t023_o_ultimo_gerente_sem_conta_fica() {
+        let b = Banco::em_memoria().unwrap();
+        let g = criar(&b.conn, &b.dispositivo, "Gerente", "1234", true).unwrap();
+        let o = criar(&b.conn, &b.dispositivo, "Operador", "1234", true).unwrap();
+        assert!(definir_gerente(&b.conn, &g.id, true).unwrap());
+        assert!(!tem_conta_de_gerente(&b.conn, &g.id).unwrap());
+        let e = definir_gerente(&b.conn, &g.id, false).unwrap_err();
+        assert_eq!(e.nome_do_campo(), Some("gerente"));
+        assert_eq!(e.to_string(), "A loja precisa de pelo menos um gerente.");
+        let e = alterar(&b.conn, &g.id, "Gerente", false, None).unwrap_err();
+        assert_eq!(e.nome_do_campo(), Some("ativo"));
+        assert_eq!(e.to_string(), "Este é o único gerente. Faça outro usuário gerente antes de desativar este.");
+        assert!(buscar(&b.conn, &g.id).unwrap().gerente && buscar(&b.conn, &g.id).unwrap().ativo);
+        // Controle positivo: com outro gerente ativo, as duas trocas passam.
+        assert!(definir_gerente(&b.conn, &o.id, true).unwrap());
+        assert!(definir_gerente(&b.conn, &g.id, false).unwrap());
+        assert!(!alterar(&b.conn, &g.id, "Gerente", false, None).unwrap().ativo);
+    }
 
     #[test]
     fn criar_entrar_e_trocar_senha() {

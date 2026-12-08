@@ -30,11 +30,28 @@ const PROIBIDOS: &[&str] = &[
     "'sair da loja'",
     "'deixar de ser gerente'",
     "pela própria conta",
+    // T023 (plano §3.2; pareceres 108 M-5, 112 M-1, 115 M-5): as ações da fase C, que a Beta não tem. "anular" solto não
+    // entra (o botão "Anular" do convite é legítimo).
+    "só pode sair",
+    "pode sair da loja",
+    "deixar essa permissão",
+    "deixar de ser gerente",
+    "anular a conta",
+    "anulação da conta",
+    "anular uma ação",
+    "sucessor",
+    // T023 (parecer 111, M-3; 117, M-4): culpa a pessoa e não ajuda. "banco" e "mexido" soltos não entram: pegariam
+    // textos bons (`TEXTO_ANTES_DA_BETA`, `TEXTO_SEM_O_REGISTRO_DA_LOJA`, `TEXTO_SEM_IDENTIDADE_DA_LOJA`).
+    "mexido por fora",
 ];
 
-/// Constantes que não chegam à tela, com o motivo. Hoje nenhuma precisa (parecer 81, B-6: o `TEXTO_SO_ACRESCIMO`
-/// não usa termo da lista).
-const FORA_DA_TELA: &[(&str, &str)] = &[];
+/// Constantes que não chegam à tela, com o motivo (parecer 81, B-6: o `TEXTO_SO_ACRESCIMO` não usa termo da lista).
+/// A guarda `t023_as_constantes_fora_da_tela_nao_chegam_a_tela` confere que nenhuma é usada pelo serviço, pela ponte
+/// ou pelo QML.
+const FORA_DA_TELA: &[(&str, &str)] = &[(
+    "TEXTO_SEM_SUCESSORES",
+    "não chega à tela na Beta: fase C (o `criar_sucessor` só é chamado pelos testes; T023, plano §3.2)",
+)];
 
 fn arquivos_rs(pasta: &Path, saida: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(pasta).expect("a pasta do código abre") {
@@ -148,6 +165,129 @@ fn t021_os_textos_da_tela_sem_termos_tecnicos() {
     assert!(ruins.is_empty(), "textos da tela com termos técnicos:\n{}", ruins.join("\n"));
 }
 
+/// Parecer 111, M-3 (T023): o texto da loja ilegível não fala de "banco" nem de "mexido" (palavra técnica que culpa a
+/// pessoa), e diz o que fazer.
+#[test]
+fn t023_o_registro_da_loja_ilegivel_sem_banco_nem_mexido() {
+    let t = crate::troca::protocolo4::guardado::TEXTO_REGISTRO_DA_LOJA_ILEGIVEL.to_lowercase();
+    assert!(!t.contains("banco") && !t.contains("mexido"), "{t}");
+    assert!(t.contains("restaure uma cópia de segurança"), "{t}");
+}
+
+/// T023 (parecer 109, B-1; parecer 117, B-2): os literais do `avisos.rs` (textos de `format!`, que a varredura dos
+/// `TEXTO_*` não vê) não falam em "senha da rede". Os comentários não contam.
+#[test]
+fn t023_os_avisos_sem_a_senha_da_rede() {
+    let texto = std::fs::read_to_string(raiz().join("nucleo/src/servico/avisos.rs")).expect("o avisos.rs abre");
+    let achados: Vec<String> = texto
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim_start().starts_with("//") && l.to_lowercase().contains("senha da rede"))
+        .map(|(i, l)| format!("avisos.rs:{}: {}", i + 1, l.trim()))
+        .collect();
+    assert!(achados.is_empty(), "{}", achados.join("\n"));
+}
+
+/// T023 (parecer 109, M-1; plano §6.2; parecer 117, B-2): o manual, o README e o LEIA-ME do portátil ensinam a entrada
+/// pelo convite. "senha da rede" só fica nas linhas de histórico do manual, marcadas com `<!-- histórico -->`.
+#[test]
+fn t023_os_documentos_sem_a_senha_da_rede() {
+    let mut achados = vec![];
+    for arq in ["MANUAL.md", "README.md", "instalador/portatil/LEIA-ME.txt", "instalador/portatil/NOTAS-DA-VERSAO.md"] {
+        let texto = std::fs::read_to_string(raiz().join(arq)).expect("o documento abre");
+        for (i, l) in texto.lines().enumerate() {
+            let l = l.to_lowercase();
+            // A nota que diz que ela acabou ("Não existe mais \"senha da rede\"") também vale.
+            if l.contains("senha da rede") && !l.contains("<!-- histórico -->") && !l.contains("não existe mais") {
+                achados.push(format!("{arq}:{}", i + 1));
+            }
+        }
+    }
+    assert!(achados.is_empty(), "\"senha da rede\" fora do histórico: {}", achados.join(", "));
+}
+
+/// T023 (plano §2, 111 B-4; parecer 117, B-5): os limites de aprovação dizem o próximo passo, também a quem é o único
+/// gerente (o suporte), no modelo do `TEXTO_TETO_APROVAR_ESTE`.
+#[test]
+fn t023_os_limites_de_aprovacao_dizem_o_proximo_passo() {
+    use crate::troca::protocolo4::{ingresso, registro_plano, retirada};
+    for t in
+        [registro_plano::TEXTO_LIMITE_DE_APROVACOES, ingresso::TEXTO_TETO_AO_GERAR, retirada::TEXTO_TETO_APROVAR_ESTE]
+    {
+        assert!(t.contains("fale com o suporte do Rustinho"), "sem o próximo passo: {t}");
+    }
+    assert!(registro_plano::TEXTO_LIMITE_DE_APROVACOES.contains("continuam funcionando"));
+}
+
+/// T023 (plano §3.2, item 2; parecer 110, M-2): uma constante de `FORA_DA_TELA` não pode ser usada pelo código que
+/// chega à tela: a ponte (`app/src`), o serviço (`nucleo/src/servico`) e o QML. Devolve os usos achados.
+fn usos_fora_da_tela(nomes: &[&str], fontes: &[&Fonte]) -> Vec<String> {
+    let mut usos = vec![];
+    for f in fontes {
+        let s = &f.mascara;
+        for nome in nomes {
+            let p: Vec<char> = nome.chars().collect();
+            let mut i = 0;
+            while i + p.len() <= s.len() {
+                let antes_ok = i == 0 || !(s[i - 1].is_alphanumeric() || s[i - 1] == '_');
+                let depois_ok = i + p.len() == s.len() || !(s[i + p.len()].is_alphanumeric() || s[i + p.len()] == '_');
+                if s[i..i + p.len()] == p[..] && antes_ok && depois_ok {
+                    usos.push(format!("{}:{}: {nome}", f.arquivo, linha(f, i)));
+                }
+                i += 1;
+            }
+        }
+    }
+    usos
+}
+
+#[test]
+fn t023_as_constantes_fora_da_tela_nao_chegam_a_tela() {
+    let nomes: Vec<&str> = FORA_DA_TELA.iter().map(|(n, _)| *n).collect();
+    let mut fontes: Vec<&Fonte> =
+        fontes_do_nucleo().iter().filter(|f| f.arquivo.contains("nucleo/src/servico/")).collect();
+    fontes.extend(fontes_da_ponte().iter());
+    let qml: Vec<Fonte> =
+        ["app/qml", "app/base", "android/rust/qml", "android/rust/base"].iter().flat_map(|p| qmls(p)).collect();
+    fontes.extend(qml.iter());
+    assert!(fontes.iter().any(|f| f.arquivo.ends_with("servico/api.rs")), "o serviço foi lido");
+    let usos = usos_fora_da_tela(&nomes, &fontes);
+    assert!(usos.is_empty(), "constantes de FORA_DA_TELA usadas no caminho da tela:\n{}", usos.join("\n"));
+}
+
+#[test]
+fn t023_a_guarda_de_fora_da_tela_acha_o_uso() {
+    // O caso sintético: uma constante listada, usada por um texto de tela (no serviço), é pega; o mesmo nome dentro de
+    // um texto ou de um comentário, ou como parte de outro nome, não.
+    let f = fonte_rust(
+        "nucleo/src/servico/canario.rs",
+        "fn t() -> Erro { Erro::validacao(TEXTO_SO_DA_FASE_C) }\n// TEXTO_SO_DA_FASE_C\nconst X: &str = \"TEXTO_SO_DA_FASE_C\";\nconst TEXTO_SO_DA_FASE_C_2: u8 = 0;\n",
+    );
+    let usos = usos_fora_da_tela(&["TEXTO_SO_DA_FASE_C"], &[&f]);
+    assert_eq!(usos, vec!["nucleo/src/servico/canario.rs:1: TEXTO_SO_DA_FASE_C".to_string()]);
+}
+
+/// Parecer 113, M-1, e 117, M-1 (T023): nesta Beta o código de recuperação só abre (restaura) uma cópia de
+/// segurança. Um texto do núcleo que o cita fora disso promete um caminho que não existe (por exemplo, "se ele esqueceu,
+/// ele usa o código de recuperação"). Só as constantes da cópia podem citá-lo.
+const CODIGO_SO_NA_COPIA: &[&str] = &["TEXTO_SENHA_DA_COPIA_ERRADA", "TEXTO_DIGITE_A_SENHA_DA_COPIA"];
+
+#[test]
+fn t023_o_codigo_de_recuperacao_so_nos_textos_da_copia() {
+    let textos = textos_do_codigo();
+    let ruins: Vec<String> = textos
+        .iter()
+        .filter(|(_, nome, texto)| {
+            texto.to_lowercase().contains("código de recuperação") && !CODIGO_SO_NA_COPIA.contains(&nome.as_str())
+        })
+        .map(|(arq, nome, texto)| format!("{arq}: {nome}: {texto}"))
+        .collect();
+    assert!(ruins.is_empty(), "textos que prometem o código de recuperação fora da cópia:\n{}", ruins.join("\n"));
+    for nome in CODIGO_SO_NA_COPIA {
+        assert!(textos.iter().any(|(_, n, _)| n == nome), "{nome} não existe mais: tire da lista CODIGO_SO_NA_COPIA");
+    }
+}
+
 #[test]
 fn t021_a_lista_de_fora_da_tela_existe() {
     // Uma exceção cujo nome sumiu do código é lixo: sai da lista.
@@ -232,7 +372,95 @@ fn t021_o_erro_interno_chega_a_tela_como_frase_simples() {
 /// 010 (T022, P7; parecer 81 B-6 e emenda do 87, M-3): o QML não diz "pela chave". A pessoa no caixa não sabe o que é a
 /// chave de um computador: a retirada é "por um gerente". Lista própria, só desses termos (a lista `PROIBIDOS` inteira
 /// não serve ao QML, ver o topo). Compara em minúsculas e ignora as linhas de comentário (`//`).
-const PROIBIDOS_NO_QML: &[&str] = &["pela chave", "chave dele"];
+///
+/// T023 (plano §3.2; pareceres 108 M-5, 109 B-2, 110 A-2, 112 M-1, 113 M-1, 115 M-5 e 117 M-1): também as ações da fase
+/// C que a Beta não tem, os restos do "primeiro caixa" (a raiz que saiu) e a promessa do código de recuperação fora da
+/// cópia de segurança (`EXCECOES_NO_QML`). "anular" solto não entra (o botão "Anular" do convite é legítimo).
+const PROIBIDOS_NO_QML: &[&str] = &[
+    "pela chave",
+    "chave dele",
+    "só pode sair",
+    "pode sair da loja",
+    "deixar essa permissão",
+    "deixar de ser gerente",
+    "anular a conta",
+    "anulação da conta",
+    "anular uma ação",
+    "primeiro caixa da loja",
+    "primeiro caixa dela",
+    "código de recuperação",
+];
+
+/// T023 (parecer 117, M-1): onde um termo de `PROIBIDOS_NO_QML` é legítimo, por arquivo: (arquivo, termo, quantas
+/// vezes, motivo). Um uso a mais (ou a menos) no arquivo reprova: a lista acompanha o QML.
+const EXCECOES_NO_QML: &[(&str, &str, usize, &str)] = &[
+    (
+        "Main.qml",
+        "código de recuperação",
+        2,
+        "o painel que entrega o código a quem criou a loja e a pergunta \"Você anotou o código de recuperação?\"",
+    ),
+    ("TelaBoasVindas.qml", "código de recuperação", 2, "restaurar a cópia de segurança com o código"),
+];
+
+/// O texto do QML com as linhas de comentário (`//`) em branco e as concatenações de literais (`"…" + "…"`, também
+/// partidas em linhas) juntas, em minúsculas, com a linha de origem de cada caractere. Sem a junção, "só " + "pode
+/// sair" escaparia (plano §3.2, item 3).
+fn qml_juntado(texto: &str) -> (Vec<char>, Vec<usize>) {
+    let (mut c, mut l) = (vec![], vec![]);
+    for (n, linha) in texto.lines().enumerate() {
+        if !linha.trim_start().starts_with("//") {
+            for x in linha.chars() {
+                c.push(x.to_lowercase().next().unwrap_or(x));
+                l.push(n + 1);
+            }
+        }
+        c.push('\n');
+        l.push(n + 1);
+    }
+    let (mut s, mut ls) = (vec![], vec![]);
+    let mut i = 0;
+    while i < c.len() {
+        if c[i] == '"' {
+            let mut j = i + 1;
+            while j < c.len() && c[j].is_whitespace() {
+                j += 1;
+            }
+            if c.get(j) == Some(&'+') {
+                let mut k = j + 1;
+                while k < c.len() && c[k].is_whitespace() {
+                    k += 1;
+                }
+                if c.get(k) == Some(&'"') {
+                    i = k + 1;
+                    continue;
+                }
+            }
+        }
+        s.push(c[i]);
+        ls.push(l[i]);
+        i += 1;
+    }
+    (s, ls)
+}
+
+/// Os termos de `PROIBIDOS_NO_QML` num texto de QML: (linha, termo).
+fn termos_no_qml(texto: &str) -> Vec<(usize, &'static str)> {
+    let (s, linhas) = qml_juntado(texto);
+    let mut achados = vec![];
+    for termo in PROIBIDOS_NO_QML {
+        let p: Vec<char> = termo.chars().collect();
+        let mut i = 0;
+        while i + p.len() <= s.len() {
+            if s[i..i + p.len()] == p[..] {
+                achados.push((linhas[i], *termo));
+            }
+            i += 1;
+        }
+    }
+    achados.sort();
+    achados
+}
 
 fn achados_no_qml(pasta: &Path) -> Vec<String> {
     let mut achados = vec![];
@@ -244,16 +472,14 @@ fn achados_no_qml(pasta: &Path) -> Vec<String> {
     arquivos.sort();
     for arquivo in arquivos {
         let texto = std::fs::read_to_string(&arquivo).expect("o QML lê");
-        for (n, linha) in texto.lines().enumerate() {
-            if linha.trim_start().starts_with("//") {
+        let nome = arquivo.file_name().unwrap().to_string_lossy().into_owned();
+        let termos = termos_no_qml(&texto);
+        for (n, termo) in &termos {
+            let quantas = termos.iter().filter(|(_, t)| t == termo).count();
+            if EXCECOES_NO_QML.iter().any(|(a, t, q, _)| *a == nome && t == termo && *q == quantas) {
                 continue;
             }
-            let minusculas = linha.to_lowercase();
-            for termo in PROIBIDOS_NO_QML {
-                if minusculas.contains(termo) {
-                    achados.push(format!("{}:{}: {termo}", arquivo.display(), n + 1));
-                }
-            }
+            achados.push(format!("{}:{}: {termo}", arquivo.display(), n));
         }
     }
     achados
@@ -284,6 +510,35 @@ fn t022_a_varredura_do_qml_acha_o_termo() {
     std::fs::remove_dir_all(&pasta).unwrap();
     assert_eq!(achados.len(), 1, "{achados:?}");
     assert!(achados[0].ends_with(":1: pela chave"), "{achados:?}");
+}
+
+/// T023 (plano §3.2, item 3): o texto partido em duas linhas por `+` é pego, na linha onde o termo começa ("só pode
+/// sair" atravessa a junção).
+#[test]
+fn t023_a_varredura_do_qml_junta_as_concatenacoes() {
+    let qml = "Item {\n    Text { text: \"A senha não pode mais ser trocada. Ela só \" +\n        \"pode sair da loja.\" }\n}\n";
+    assert_eq!(termos_no_qml(qml), vec![(2, "só pode sair"), (3, "pode sair da loja")]);
+    // Sem o `+` entre os dois, não é uma frase só.
+    assert!(termos_no_qml("Text { text: \"só \"; x: \"pode sair\" }").is_empty());
+}
+
+/// T023 (parecer 117, M-1): a exceção vale por arquivo e pela contagem; um uso novo no mesmo arquivo reprova, e o
+/// termo noutro arquivo também.
+#[test]
+fn t023_as_excecoes_do_qml_contam() {
+    let pasta =
+        std::env::temp_dir().join(format!("rustinho-t023-qml-{}-{}", std::process::id(), crate::tempo::novo_id()));
+    std::fs::create_dir_all(&pasta).unwrap();
+    let dois = "Text { text: \"Código de recuperação\" }\nText { text: \"o código de recuperação\" }\n";
+    std::fs::write(pasta.join("TelaBoasVindas.qml"), dois).unwrap();
+    std::fs::write(pasta.join("TelaUsuarios.qml"), "Text { text: \"use o código de recuperação\" }\n").unwrap();
+    let achados = achados_no_qml(&pasta);
+    assert_eq!(achados.len(), 1, "{achados:?}");
+    assert!(achados[0].contains("TelaUsuarios.qml:1: código de recuperação"), "{achados:?}");
+    std::fs::write(pasta.join("TelaBoasVindas.qml"), format!("{dois}Text {{ text: \"e o código de recuperação\" }}\n"))
+        .unwrap();
+    assert_eq!(achados_no_qml(&pasta).len(), 4, "um uso a mais na TelaBoasVindas reprova os três");
+    std::fs::remove_dir_all(&pasta).unwrap();
 }
 
 // =====================================================================================================================
@@ -318,8 +573,6 @@ const SO_REGISTRADA: &[(&str, &str, &str)] = &[
     ("nucleo/src/integracoes/arquivos.rs", "não abriu ({e})", "V16, 0.9.20"),
     ("nucleo/src/servico/avisos.rs", "achou um defeito ({defeito})", "V11, 0.9.20"),
     ("nucleo/src/servico/api.rs", "pub const TEXTO_MODO_SEGURO", "V11, 0.9.20"),
-    ("app/base/Api.qml", "Resposta inválida do sistema.", "AQ-16 b, 0.9.20"),
-    ("app/base/Api.qml", "Erro desconhecido.", "AQ-16 b, 0.9.20"),
     (
         "nucleo/src/integracoes/backup.rs",
         "gravar(&conn, \"backup_nuvem_erro\", &e.to_string())",
@@ -697,11 +950,57 @@ fn raiz() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..")
 }
 
-/// Arquivos que só existem nos testes (`testes_*.rs`, `teste_rede.rs`, `dre/testes.rs`, `arquivos_teste_rar.rs`, o
-/// `apoio_beta.rs` e as âncoras de teste do `para_testes_beta.rs`).
+/// Arquivos que só existem nos testes, um a um. T023 (parecer 115, B-6): antes, a isenção era pelo nome (`teste*`,
+/// `*_teste*`), e um arquivo de produção com "teste" no nome escaparia das conferências de texto. Um arquivo de teste
+/// novo entra aqui à mão.
+const ARQUIVOS_DE_TESTE: &[&str] = &[
+    "nucleo/src/integracoes/arquivos_teste_rar.rs",
+    "nucleo/src/integracoes/nfe_assinatura/testes.rs",
+    "nucleo/src/operacao/dre/testes.rs",
+    "nucleo/src/teste_rede.rs",
+    "nucleo/src/testes_0915.rs",
+    "nucleo/src/testes_avisos.rs",
+    "nucleo/src/testes_chave.rs",
+    "nucleo/src/testes_codigo_fornecedor.rs",
+    "nucleo/src/testes_codigo_fornecedor_troca.rs",
+    "nucleo/src/testes_consulta.rs",
+    "nucleo/src/testes_disputa_fornecedor.rs",
+    "nucleo/src/testes_estab.rs",
+    "nucleo/src/testes_fase6.rs",
+    "nucleo/src/testes_juncao.rs",
+    "nucleo/src/testes_loja.rs",
+    "nucleo/src/testes_loja_antiga.rs",
+    "nucleo/src/testes_modo_seguro.rs",
+    "nucleo/src/testes_nav.rs",
+    "nucleo/src/testes_qt1b_rerevisao.rs",
+    "nucleo/src/testes_qt1b_revisao.rs",
+    "nucleo/src/testes_r0.rs",
+    "nucleo/src/testes_r03.rs",
+    "nucleo/src/testes_rvi03.rs",
+    "nucleo/src/testes_supervisao.rs",
+    "nucleo/src/testes_t024b.rs",
+    "nucleo/src/testes_t024c.rs",
+    "nucleo/src/testes_textos.rs",
+    "nucleo/src/troca/sync/apoio_beta.rs",
+    "nucleo/src/troca/sync/para_testes_beta.rs",
+    "nucleo/src/troca/sync/testes_beta_troca.rs",
+    "nucleo/src/troca/sync/testes_p4_beta.rs",
+];
+
 fn de_teste(p: &Path) -> bool {
-    let nome = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    nome.starts_with("teste") || nome.contains("_teste") || nome == "apoio_beta"
+    let nome = p.strip_prefix(raiz()).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+    ARQUIVOS_DE_TESTE.contains(&nome.as_str())
+}
+
+/// T023 (parecer 115, B-6): a lista existe arquivo por arquivo, e o nome sozinho não isenta.
+#[test]
+fn t023_os_arquivos_de_teste_sao_uma_lista() {
+    for a in ARQUIVOS_DE_TESTE {
+        assert!(raiz().join(a).is_file(), "{a} não existe: tire da lista");
+    }
+    assert!(de_teste(&raiz().join("nucleo/src/testes_textos.rs")));
+    assert!(!de_teste(&raiz().join("nucleo/src/servico/um_teste_novo.rs")), "o nome sozinho não isenta");
+    assert!(!de_teste(&raiz().join("nucleo/src/testes_de_producao.rs")), "o nome sozinho não isenta");
 }
 
 fn fonte_rust(arquivo: &str, codigo: &str) -> Fonte {
@@ -1557,6 +1856,23 @@ fn t024b_listas_da_guarda_valem() {
         }
     }
     assert!(ruins.is_empty(), "{}", ruins.join("\n"));
+}
+
+/// Parecer 116, B-3 (T023; pedido PN-3 das telas): o `Api.qml` (nas duas cópias) não mostra mais "Resposta inválida do
+/// sistema." nem "Erro desconhecido."; no lugar, as frases seguras do núcleo (o detalhe vai ao registro). Sai da
+/// `SO_REGISTRADA` e vira guarda.
+#[test]
+fn t023_o_api_qml_sem_as_frases_genericas() {
+    let mut ruins = vec![];
+    for arq in ["app/base/Api.qml", "android/rust/base/Api.qml"] {
+        let texto = std::fs::read_to_string(raiz().join(arq)).expect("o Api.qml abre");
+        for frase in ["Resposta inválida do sistema.", "Erro desconhecido."] {
+            if texto.contains(frase) {
+                ruins.push(format!("{arq}: \"{frase}\""));
+            }
+        }
+    }
+    assert!(ruins.is_empty(), "frases genéricas na tela:\n{}", ruins.join("\n"));
 }
 
 #[test]

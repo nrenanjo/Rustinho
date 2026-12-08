@@ -113,6 +113,51 @@ def banco_antigo(fotos):
     return tudo_certo
 
 
+def backup_bom_no_modo_seguro(fotos):
+    """T023 (parecer 115, B-7): o caminho de recuperação, que saiu com o caso da loja antiga (numa loja recusada não se
+    entra), volta numa loja da versão atual. A loja abre normal e fecha pela janela (o backup ao fechar); depois o
+    banco é estragado, e no modo seguro Configurações › Backup lista o backup bom com o botão "Restaurar"."""
+    pasta = tempfile.mkdtemp(prefix="rustinho-loja-seguro-backup-")
+    try:
+        montar_loja(pasta)
+        backups = os.path.join(pasta, "backups")
+        r = Rustinho(pasta, "TelaInicio", {}, fotos, "seguro-backup-bom")
+        try:
+            r.entrar("Ana")
+            time.sleep(2)
+            xdo("key", "ctrl+shift+F11")   # fecha pela janela: o mesmo caminho do "fechar" da pessoa
+            try:
+                r.p.wait(90)
+            except subprocess.TimeoutExpired:
+                pass
+        finally:
+            r.fechar()
+        bons = [b for b in (sorted(os.listdir(backups)) if os.path.isdir(backups) else [])
+                if not b.startswith(".") and "defeito" not in b]
+        ok = bool(bons)
+        print(("✔ " if ok else "✘ ") + "backup bom: fechar a loja sadia guarda um backup"
+              + (f" ({len(bons)})" if ok else " (nenhum na pasta backups)"))
+        if not ok:
+            return False
+        estragar_lista_livre(os.path.join(pasta, "rustinho.db"))
+        r = Rustinho(pasta, "TelaConfiguracoes", {"secao": "backup"}, fotos, "seguro-backup-bom-lista")
+        try:
+            r.entrar("Ana")
+            time.sleep(3)
+            textos = r.textos()
+            r.foto("-1")
+            seguro = any("modo seguro" in t.lower() for _, _, t in textos)
+            botoes = sum(1 for _, _, t in textos if t.strip() == "Restaurar")
+            ok = seguro and botoes >= 2
+            print(("✔ " if ok else "✘ ") + "modo seguro: Configurações › Backup lista o backup bom para restaurar "
+                  f"(modo seguro {seguro}; {botoes} textos \"Restaurar\": o título e o botão de cada backup)")
+            return ok
+        finally:
+            r.fechar()
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
 def main():
     for p in ("Xvfb", "xdotool", "import"):
         if not shutil.which(p):
@@ -157,6 +202,7 @@ def main():
         print(("✔ " if ok else "✘ ") + "modo seguro: nenhum backup comum novo" + ("" if ok else f": {novos}"))
         tudo_certo &= ok
         tudo_certo &= banco_antigo(fotos)
+        tudo_certo &= backup_bom_no_modo_seguro(fotos)
     finally:
         xvfb.terminate()
         shutil.rmtree(pasta, ignore_errors=True)

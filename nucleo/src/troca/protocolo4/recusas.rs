@@ -23,12 +23,18 @@ pub fn marca(json: &str) -> Marca {
     Sha256::digest(json.as_bytes()).into()
 }
 
-/// Uma memória de recusas com teto: a mais antiga sai primeiro.
-#[derive(Default)]
+/// Uma memória de recusas com teto: a mais antiga sai primeiro. T023 (parecer 112, B-5): o `Default` tem o teto
+/// padrão ([`MEMORIA_MAXIMA`]), e não 0 (que não lembraria nada).
 pub struct Memoria {
     ordem: VecDeque<Marca>,
     conjunto: HashSet<Marca>,
     maximo: usize,
+}
+
+impl Default for Memoria {
+    fn default() -> Memoria {
+        Memoria::nova(MEMORIA_MAXIMA)
+    }
 }
 
 impl Memoria {
@@ -113,6 +119,15 @@ mod testes {
         assert_eq!(m.len(), MEMORIA_MAXIMA, "nunca passa do máximo");
         assert!(!m.recusado(&marca("item 0")), "a mais antiga saiu");
         assert!(m.recusado(&marca("item 1")) && m.recusado(&marca("item novo")));
+    }
+
+    /// T023 (parecer 112, B-5): a memória padrão tem o teto padrão e lembra.
+    #[test]
+    fn t023_a_memoria_padrao_lembra() {
+        let mut m = Memoria::default();
+        assert_eq!(m.maximo, MEMORIA_MAXIMA);
+        m.lembrar(marca("x"));
+        assert!(m.recusado(&marca("x")));
     }
 
     /// A marca é do item inteiro: o mesmo corpo com outra assinatura é outra marca.

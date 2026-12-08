@@ -303,6 +303,10 @@ ColumnLayout {
         text: campo.rotulo
         visible: text !== ""
         color: campo.erro !== "" ? Tema.vermelhoNo(campo.superficie) : Tema.apagadoNo(campo.superficie)
+        // No roxo, o rótulo da busca fica sobre a parte mais viva do halo, onde nenhuma cor sozinha chega a 4,5:1
+        // (a letra clara dá 2,6:1): um contorno fino escuro separa a letra da luz (BUG-20261208-L5CO).
+        style: campo.busca && Tema.roxo ? Text.Outline : Text.Normal
+        styleColor: "#2B0A2A"
         // T042: o halo da barra de pesquisa fica ATRÁS do rótulo, como na
         // referência (sem isto, o halo, desenhado depois, pintava por cima).
         z: 1

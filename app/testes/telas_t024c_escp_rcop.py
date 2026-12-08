@@ -861,6 +861,7 @@ def main():
     if not caso_l1():
         print("INCONCLUSIVO: o limpador não passou no L1; nada foi rodado")
         sys.exit(2)
+    d.base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)

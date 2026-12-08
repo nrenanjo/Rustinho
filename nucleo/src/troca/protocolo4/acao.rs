@@ -48,8 +48,10 @@ pub const TEXTO_ESCOLHA_O_GERENTE: &str = "Escolha o seu nome na lista de gerent
 /// (cada conta tentada é uma derivação; parecer 71, M-2 e B-5).
 pub const GERENTES_SEM_ESCOLHER: usize = 8;
 /// 010 (T015, P6; desenho A §5.5; os textos finais são da T021): a conta não tem vagas para criar um gerente.
+/// T023 (plano §3.1; parecer 110, M-1): sem a ação da fase C ("deixar essa permissão") e sem prometer ajuda a quem é o
+/// único gerente.
 pub const TEXTO_SEM_VAGAS: &str =
-    "Você não pode criar mais gerentes. Peça a outro gerente para criar, ou para deixar essa permissão com você.";
+    "Esta conta não pode criar mais gerentes. Se a loja tiver outro gerente que ainda possa criar, peça a ele.";
 /// A linha da pessoa já tem uma conta de gerente (B-8).
 pub const TEXTO_JA_E_GERENTE: &str = "Esta pessoa já é gerente.";
 /// A conta já escolheu os 3 sucessores.
@@ -123,7 +125,8 @@ pub struct AcaoDeGerente {
     pub conta: Resumo,
     pub usuario_id: String,
     pub raiz: LinhaRaiz,
-    pub estado: EstadoDasContas,
+    /// T023 (parecer 111, B-2): só dentro do `protocolo4` (fora dele, ninguém troca o estado de uma ação aberta).
+    pub(super) estado: EstadoDasContas,
     /// 010 (T015, P6; B-7): a ação foi aberta com a senha do próprio usuário da tela ([`Quem::SoDoUsuario`]). Só assim
     /// ela aceita vagas. Parecer 48, B-3: privado (quem tem a ação não pode se declarar titular).
     titular: bool,
@@ -827,6 +830,24 @@ pub fn senha_nova_nao_valeu(conn: &Connection, conta: &Resumo) -> Resultado<bool
     if *que_vale == anotado {
         return Ok(false);
     }
+    // Parecer 111, M-1 (T023): a troca anotada aqui é uma ancestral da que vale (outro computador trocou de novo
+    // depois dela, a partir dela): não "perdeu" nada, foi seguida. Sobe pela corrente da conta (`anterior`) a partir da
+    // que vale; a corrente de uma conta é curta (o teto de mudanças), e o laço tem um limite.
+    let alvo = super::hex(&anotado);
+    let da_conta = super::hex(conta);
+    let mut atual = super::hex(que_vale);
+    for _ in 0..4096 {
+        let anterior: Option<String> = conn
+            .query_row("SELECT anterior FROM conta_evento WHERE resumo = ?1 AND conta = ?2", [&atual, &da_conta], |l| {
+                l.get(0)
+            })
+            .optional()?;
+        match anterior {
+            Some(a) if a == alvo => return Ok(false),
+            Some(a) if a != atual => atual = a,
+            _ => break,
+        }
+    }
     let posicao: Option<u32> = conn
         .query_row("SELECT posicao FROM conta_evento WHERE resumo = ?1", [super::hex(&anotado)], |l| l.get(0))
         .optional()?;
@@ -974,14 +995,10 @@ pub fn aceitar_vagas(conn: &Connection, acao: &AcaoDeGerente) -> Resultado<u32> 
     Ok(recebe)
 }
 
-/// 010 (T007, P4; doc 23 §4.2 v15, V11-B6): a origem recusa antes, com texto, o que a chegada recusaria por teto: a
-/// conta sem mudanças comuns ("ela só pode sair") e, numa criação, a loja com 80 contas. Pelo estado de quando a ação
-/// abriu; as gravações conferem de novo pelo estado relido ([`conferir_tetos_em`]).
-pub fn conferir_tetos(acao: &AcaoDeGerente, cria: bool) -> Resultado<()> {
-    conferir_tetos_em(&acao.estado, &acao.conta, cria)
-}
-
-/// 010 (T015, P6; B-12): os tetos pelo `estado` dado (o relido dentro da transação de gravação).
+/// 010 (T007, P4; T015, P6; B-12; doc 23 §4.2 v15, V11-B6): a origem recusa antes, com texto, o que a chegada
+/// recusaria por teto: a conta sem mudanças comuns (ela continua entrando, mas não muda mais nada) e, numa criação, a
+/// loja com 80 contas. Pelo `estado` dado (o relido dentro da transação de gravação). O `conferir_tetos`, pelo estado de
+/// quando a ação abriu, não tinha chamador e saiu (T023, parecer 111 B-1).
 pub fn conferir_tetos_em(estado: &EstadoDasContas, conta: &Resumo, cria: bool) -> Resultado<()> {
     if estado.mudancas_restantes(conta) == Some(0) {
         return Err(Erro::validacao(super::contas::TEXTO_SEM_MUDANCAS));
@@ -1486,6 +1503,28 @@ mod testes {
         assert!(matches!(conferir_login(&b.conn, &bia, "bia-1234").unwrap(), Login::Abriu { .. }));
     }
 
+    /// Parecer 111, M-1 (T023): trocas em sequência. Este computador trocou a senha (e5); outro computador trocou de
+    /// novo a partir dela (e6), e a e6 chegou. A troca daqui não "perdeu": foi seguida. Nada de "a sua senha nova não
+    /// valeu".
+    #[test]
+    fn t023_troca_em_sequencia_nao_avisa_que_a_senha_nao_valeu() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        trocar_senha(&b.conn, &ac, "senha-cinco").unwrap();
+        let e5 =
+            crate::config::ler(&b.conn, &chave_minha_troca(&ac.conta)).unwrap().expect("a troca daqui foi anotada");
+        let ac2 = abrir(&b.conn, "senha-cinco", Quem::SoDoUsuario(&ana)).unwrap();
+        trocar_senha(&b.conn, &ac2, "senha-seis").unwrap();
+        let e6 = crate::config::ler(&b.conn, &chave_minha_troca(&ac.conta)).unwrap().unwrap();
+        assert_ne!(e5, e6);
+        // Como no computador A: ele anotou a e5; a e6 veio do B.
+        crate::config::gravar(&b.conn, &chave_minha_troca(&ac.conta), &e5).unwrap();
+        assert!(!senha_nova_nao_valeu(&b.conn, &ac.conta).unwrap(), "a troca daqui foi seguida, não perdeu");
+        assert!(!senha_nova_nao_valeu_de(&b.conn, &ana).unwrap());
+        assert!(matches!(conferir_login(&b.conn, &ana, "senha-seis").unwrap(), Login::Abriu { .. }));
+    }
+
     /// 010 (T017; desenho A §7.5, item 4; B-5): duas trocas da mesma conta na mesma posição (como em dois computadores
     /// ao mesmo tempo). O computador cuja troca perdeu no empate (a de maior resumo) vê o aviso; o outro não. Entrar com
     /// a senha que vale apaga o aviso, e uma troca nova também.
@@ -1637,7 +1676,19 @@ mod testes {
                 |l| l.get(0),
             )
             .unwrap();
-        assert!(detalhes.contains(&super::super::hex(&ap.conta.unwrap())), "a auditoria grava a conta: {detalhes}");
+        // Parecer 114, M-3 (T023): a conta vai abreviada (8 caracteres), nunca o resumo inteiro de 64.
+        let conta = ap.conta.unwrap();
+        assert!(
+            detalhes.contains(&format!("(conta {})", super::super::hex_curto(&conta))),
+            "a auditoria grava a conta abreviada: {detalhes}"
+        );
+        assert!(!detalhes.contains(&super::super::hex(&conta)), "sem o resumo inteiro: {detalhes}");
+        assert!(!tem_64_hex(&detalhes), "nenhum resumo de 64 caracteres: {detalhes}");
+    }
+
+    /// Parecer 114, M-3 (T023): um texto com 64 caracteres hexadecimais seguidos (um resumo inteiro).
+    fn tem_64_hex(texto: &str) -> bool {
+        texto.split(|c: char| !c.is_ascii_hexdigit()).any(|pedaco| pedaco.len() >= 64)
     }
 
     /// 010 (T019; §10.6, item 6; B-14 e B-26): o aperto não segura as vendas. Com 8 senhas erradas, nenhuma derivação

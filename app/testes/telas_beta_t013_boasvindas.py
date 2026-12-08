@@ -44,6 +44,8 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
+    import telas_d09
+    telas_d09.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = Placar()
