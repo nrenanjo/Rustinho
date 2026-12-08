@@ -99,10 +99,10 @@ DRE, metas, olho). Faça primeiro: os cadastros dali servem para o resto.
 | G2 | Conclua uma venda e logo em seguida feche à força. Abra. | A venda está lá, com o estoque baixado. |
 | G3 | Faça backup agora e feche à força enquanto aparece "Fazendo o backup…". Abra e faça outro. | Os dados estão iguais; o backup novo funciona. |
 
-## H. Importação do SINTEC (prioridade 2)
+## H. Importação do sistema antigo (prioridade 2)
 
 Use uma **cópia** da exportação (pen drive ou pasta copiada), nunca a pasta do
-SINTEC. Anote antes quantos arquivos há na cópia.
+sistema antigo. Anote antes quantos arquivos há na cópia.
 
 | # | Faça | Deve acontecer |
 |---|---|---|
@@ -111,7 +111,7 @@ SINTEC. Anote antes quantos arquivos há na cópia.
 | H3 | Importar. | Os números batem com a prévia. |
 | H4 | Importar de novo. | Nada novo. |
 | H5 | Confira a cópia. | Mesma quantidade de arquivos; nada novo nem apagado. |
-| H6 | Abra 3 peças importadas e compare com o SINTEC. | Nome, código e preço iguais aos da nota mais nova. |
+| H6 | Abra 3 peças importadas e compare com o sistema antigo. | Nome, código e preço iguais aos da nota mais nova. |
 
 ## I. Troca de dados entre dois computadores (prioridade 2)
 
