@@ -218,7 +218,12 @@ fn so_o_gerente(l: &mut Loja, comando: &str, dados: Value) {
     let r = l.chamar(comando, dados);
     assert_eq!(r["ok"], false, "{comando} passou sem a senha do gerente: {r}");
     let campo = r["campo"].as_str().unwrap_or("");
-    assert!(campo == "gerente" || campo == "precos", "{comando}: {r}");
+    // Parecer 116, M-2 (T023): numa loja da Beta, o `gerente_salvar` confere a senha do próprio pedido; o caixa sem
+    // senha é recusado no campo `senha`, com a frase própria. Só ele, nesta lista de chamadas.
+    let pede_a_senha = comando == "gerente_salvar"
+        && campo == "senha"
+        && r["erro"] == rustinho_nucleo::api::TEXTO_DIGITE_A_SENHA_DO_GERENTE;
+    assert!(campo == "gerente" || campo == "precos" || pede_a_senha, "{comando}: {r}");
 }
 
 /// D-09.4 — Regras de preço só com a senha do gerente: o preço e o % de

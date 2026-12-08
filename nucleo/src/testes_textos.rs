@@ -1567,8 +1567,8 @@ fn t024b_g4_avisar_sem_termos_tecnicos() {
     assert!(ruins.is_empty(), "G4 ({contagem:?}): {} aviso(s) com termo técnico:\n{}", ruins.len(), ruins.join("\n"));
     assert!(app >= 200, "G4: a população caiu: {contagem:?}");
     // 08/12/2026: Android suspenso pelo proprietário; a cópia `android/rust` não é mantida (mesma dívida da T023
-    // que o `copias_android`). Na volta do Android, copiar e religar esta conferência.
-    let _android = contagem["android/rust/qml"] + contagem["android/rust/base"];
+    // que o `copias_android`). Na volta do Android, copiar e religar a comparação de `app` com
+    // `android/rust/qml` + `android/rust/base`.
 }
 
 #[test]

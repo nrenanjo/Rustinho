@@ -107,6 +107,14 @@ fn aviso_da_troca(b: &Banco) -> Option<avisos::Aviso> {
     avisos::do_dia(&b.conn).unwrap().into_iter().find(|v| v.id.starts_with("troca_"))
 }
 
+/// T023 (parecer 124 M-1, sobre o 121 M-1): o motivo que chega à tela (situação e aviso do Início) não leva o erro do
+/// sistema nem pasta; esse texto vai só para o registro.
+fn sem_texto_do_sistema(onde: &str, texto: &str) {
+    for proibido in ["os error", "troca de dados:", "(", "/", "\\"] {
+        assert!(!texto.contains(proibido), "{onde} mostra \"{proibido}\": {texto}");
+    }
+}
+
 /// Porta TCP ocupada: o servidor não começa. A falha aparece na situação
 /// das tarefas, no aviso do Início (com o motivo) e, como a porta continua
 /// ocupada, a tarefa para de vez depois do limite, com aviso crítico.
@@ -123,6 +131,11 @@ fn rvi02_porta_tcp_ocupada_aparece_e_para_depois_do_limite() {
     });
     let a = aviso_da_troca(&b).expect("aviso no Início");
     assert!(a.descricao.contains(&format!("TCP {pt}")), "{a:?}");
+    assert!(!a.descricao.contains("os error"), "{a:?}");
+    let s = supervisao::situacao(&c);
+    for (_, motivo) in s.paradas.iter().chain(&s.tentando).filter(|(n, _)| *n == "servidor") {
+        sem_texto_do_sistema("o motivo do servidor", motivo);
+    }
     esperar(Duration::from_secs(30), "o servidor para de vez", || tarefa(&c, "servidor").parada);
     let a = aviso_da_troca(&b).expect("aviso no Início");
     assert_eq!(a.id, "troca_parada");
@@ -148,9 +161,13 @@ fn rvi02_porta_udp_ocupada_aparece_e_para_depois_do_limite() {
     esperar(Duration::from_secs(30), "o anúncio para de vez", || tarefa(&c, "anuncio").parada);
     let s = supervisao::situacao(&c);
     assert!(s.paradas.iter().any(|(n, motivo)| *n == "anuncio" && motivo.contains(&format!("UDP {pu}"))), "{s:?}");
+    for (_, motivo) in s.paradas.iter().filter(|(n, _)| *n == "anuncio") {
+        sem_texto_do_sistema("o motivo do anúncio", motivo);
+    }
     let a = aviso_da_troca(&b).expect("aviso no Início");
     assert_eq!(a.id, "troca_parada");
     assert!(a.descricao.contains(&format!("UDP {pu}")), "{a:?}");
+    assert!(!a.descricao.contains("os error"), "{a:?}");
     assert!(!tarefa(&c, "servidor").parada);
     assert!(m.encerrar(Duration::from_secs(20)));
     drop(ocupada);
@@ -286,6 +303,8 @@ fn rvi02_falha_chega_a_api_das_telas() {
 /// o programa.
 #[test]
 fn t023_tentar_de_novo_religa_o_motor_do_servico() {
+    // No binário de teste o portátil está desligado: são as portas do instalado (47810/47811). Este teste só roda no
+    // grupo serial isolado (TESTES_DE_REDE, `unshare -rn`), como os demais `testes_supervisao::` (parecer 124 B-1).
     let (pt, pu) = crate::portatil::portas();
     let ocupada = TcpListener::bind(("0.0.0.0", pt)).expect("porta da troca livre no ambiente de teste");
     let db = temp("tentar-de-novo");
@@ -309,7 +328,9 @@ fn t023_tentar_de_novo_religa_o_motor_do_servico() {
     esperar(Duration::from_secs(20), "o servidor relançado atende na porta da troca", || {
         TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, pt).into(), Duration::from_millis(300)).is_ok()
     });
-    assert!(UdpSocket::bind(("0.0.0.0", pu)).is_err(), "o anúncio continua com a porta UDP {pu}");
+    esperar(Duration::from_secs(20), "o anúncio relançado ocupa a porta UDP", || {
+        UdpSocket::bind(("0.0.0.0", pu)).is_err()
+    });
 }
 
 /// RVI-02 + DP-31: com a troca de dados desligada, o motor não abre as portas

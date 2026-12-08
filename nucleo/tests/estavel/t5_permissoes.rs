@@ -52,6 +52,23 @@ fn dados_para(c: &str, p: &Povo) -> Value {
     }
 }
 
+/// Parecer 116, M-2 (T023): numa loja da Beta, os comandos que conferem a senha do próprio pedido recusam o caixa
+/// sem senha com "Digite a senha de um gerente" (campo `senha`), não com "Só o gerente". Lista fechada, igual à do
+/// `api.rs` (`SENHA_NO_PEDIDO`): um comando fora dela continua exigindo "Só o gerente".
+fn pede_a_senha_no_pedido(comando: &str, r: &Value) -> bool {
+    const SENHA_NO_PEDIDO: [&str; 5] = [
+        "p4_gerar_convite",
+        "p4_aprovar_este_computador",
+        "caixa_retirar",
+        "p4_retirar_aprovados_por",
+        "gerente_salvar",
+    ];
+    SENHA_NO_PEDIDO.contains(&comando)
+        && r["ok"] == false
+        && r["campo"] == "senha"
+        && r["erro"] == api::TEXTO_DIGITE_A_SENHA_DO_GERENTE
+}
+
 /// T5.1 — Cada comando do gerente, chamado direto por um caixa, é recusado
 /// com a mensagem do gerente, e nada muda no banco.
 #[test]
@@ -64,7 +81,7 @@ fn t5_1_caixa_chamando_direto_cada_funcao_do_gerente() {
     for c in &lista {
         let r = l.chamar(c, dados_para(c, &p));
         let msg = r["erro"].as_str().unwrap_or_default();
-        if r["ok"] != false || !msg.contains("Só o gerente") {
+        if r["ok"] != false || !(msg.contains("Só o gerente") || pede_a_senha_no_pedido(c, &r)) {
             passaram.push(format!("{c}: {r}"));
         }
     }
@@ -272,8 +289,8 @@ fn t5_10_simultaneidade_nao_abre_a_pilula_gerente() {
     let m = l.erro("gerente_ler", json!({}));
     assert!(m.contains("Só o gerente"), "{m}");
     // Mudar as permissões continua pedindo a senha para a gravação.
-    let m = l.erro("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
-    assert!(m.contains("Só o gerente"), "{m}");
+    let r = l.chamar("gerente_salvar", json!({ "acoes": { "usuarios": false } }));
+    assert!(pede_a_senha_no_pedido("gerente_salvar", &r), "{r}");
     // E a pílula Gerente sozinha não abre a Simultaneidade.
     l.ok("gerente_encerrar", json!({}));
     l.ok("gerente_liberar", json!({ "senha": SENHA_ANA, "acao": "gerente" }));

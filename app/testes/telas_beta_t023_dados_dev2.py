@@ -184,7 +184,7 @@ def main():
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
-        return roteiro(pasta, db, fotos)
+        return roteiro(pasta, db, fotos, antes)
     finally:
         xvfb.terminate()
         try:
@@ -193,7 +193,7 @@ def main():
             xvfb.kill()
 
 
-def roteiro(pasta, db, fotos):
+def roteiro(pasta, db, fotos, antes):
     tudo_certo = True
     r = Rustinho(pasta, "TelaInicio", {}, fotos, "dev2")
     try:

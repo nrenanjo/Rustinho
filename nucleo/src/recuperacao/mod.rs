@@ -929,7 +929,7 @@ pub fn abrir_meu(
     let (resumo, estado_val, percurso_val) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
     if resumo.conflito_origem {
         return Err(Erro::validacao(
-            "Este trabalho foi começado em outro caixa e veio de um backup restaurado. Na versão atual o trabalho não muda de caixa automaticamente.",
+            "Este trabalho foi começado no computador anterior e veio de um backup restaurado. Ele não passa sozinho para este computador; quem começou pode descartá-lo no Início.",
         ));
     }
     let resultado_concluida =

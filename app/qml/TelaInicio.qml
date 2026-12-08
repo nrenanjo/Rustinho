@@ -441,7 +441,7 @@ FocusScope {
                         spacing: 6
                         Layout.fillWidth: true
                         Nota {
-                            text: "Rascunhos vindos no backup de outro caixa (preservados para conferência; o trabalho não muda de caixa sozinho):"
+                            text: "Rascunhos do computador anterior, vindos no backup restaurado. Nada muda sozinho; quem começou pode descartar:"
                             font.pixelSize: 13
                             Layout.fillWidth: true
                         }

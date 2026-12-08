@@ -38,7 +38,7 @@ ColumnLayout {
     // P-ICO (diretriz do proprietário, 18/11 e 20/11/2026):
     // - Lupa removida de todas as barras de pesquisa (funcionalidade e cápsula preservadas).
     // - Botões reais de colar e copiar levados aos campos de preenchimento (sem reduzir área útil em campos curtos).
-    // - Campos sensíveis: `podeColar: true` exclusivamente na chave/senha da rede; em senhas/PIN, nem colar nem copiar.
+    // - Campos sensíveis: `podeColar: true` só nos campos de convite e de código do caixa novo; em senhas/PIN, nem colar nem copiar.
     property bool colarCopiar: icone === "busca"
     property bool podeColar: false
     property bool semAcoesTexto: false
@@ -590,7 +590,7 @@ ColumnLayout {
         }
         Keys.onPressed: (evento) => {
             // P-ICO: em senhas e PINs, bloqueia também atalhos de teclado (copiar/recortar sempre;
-            // colar bloqueado salvo na chave da rede onde `podeColar` é verdadeiro).
+            // colar bloqueado salvo onde `podeColar` é verdadeiro: convite e código do caixa novo).
             if (campo.senha && (evento.matches(StandardKey.Copy) || evento.matches(StandardKey.Cut))) {
                 evento.accepted = true
                 return

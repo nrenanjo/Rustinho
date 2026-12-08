@@ -4,8 +4,8 @@
 > não vai mais no ZIP portátil. As linhas que falam da senha da rede valem só para as versões antigas. <!-- histórico -->
 
 Para fazer **depois** dos testes automáticos e **antes** de chamar o Rustinho
-de estável. Use dados de mentira e uma pasta separada; a loja de verdade e o
-SINTEC não são tocados.
+de estável. Use dados de mentira e uma pasta separada; a loja de verdade não é
+tocada.
 
 ```
 chmod +x Rustinho-*-Linux-x86_64.AppImage

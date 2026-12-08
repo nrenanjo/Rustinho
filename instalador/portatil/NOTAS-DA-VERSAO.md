@@ -31,7 +31,7 @@ nova". Quem testou a versão 0.9.19-dev.2 continua com os dados dela.
   da nota.
 - Vendas e dinheiro: o orçamento vencido vira venda pelos preços dele, a compensação do pagamento a mais com um clique
   do gerente, e só o gerente desfaz a devolução de um cheque.
-- A navegação guiada e as janelinhas foram revistas, e nada fica cortado.
+- A navegação guiada e as janelinhas foram revistas para caberem na tela.
 
 ### O que ainda não existe nesta Beta
 
