@@ -68,6 +68,55 @@ CAIXA, SENHA_CAIXA = "Caio", "caio-caixa-26"
 GERENTES = ["Davi", "Elisa", "Fabio", "Gina", "Hugo", "Iara", "Joana", "Lia"]
 ESCOLHIDO = "Elisa"
 BOTAO_MEXER = "Mexer nos usuários (senha do gerente)"
+
+
+def digitar_exato(texto):
+    """Digita `texto` letra por letra pelo XTest, sem depender do teclado da máquina (T023, CI 48129409767).
+
+    O `xdotool type` da CI (Ubuntu 24.04) prende a letra que falta no teclado a uma tecla livre com um símbolo só, e o
+    X a completa com as duas caixas: sem Shift sai a minúscula, e "PRODUÇÃO" chegava como "PRODUçãO" (o Rustinho
+    recusa, com razão). Aqui a tecla livre recebe a letra exata nos dois níveis, então sai sempre a letra pedida.
+    Sem o python-xlib (E-C1 da T024c), código 3: INCONCLUSIVO, nunca aprovado."""
+    try:
+        from Xlib import X, display
+        from Xlib.ext import xtest
+    except ImportError:
+        print("INCONCLUSIVO: falta o python-xlib para digitar a confirmação", flush=True)
+        sys.exit(3)
+    dsp = display.Display(TELA)
+    try:
+        minimo = dsp.display.info.min_keycode
+        mapa = dsp.get_keyboard_mapping(minimo, dsp.display.info.max_keycode - minimo + 1)
+        livre = next((minimo + i for i, simbolos in enumerate(mapa) if not any(simbolos)), None)
+        if livre is None:
+            raise RuntimeError("o teclado virtual não tem tecla livre para digitar a confirmação")
+        try:
+            for letra in texto:
+                cp = ord(letra)
+                simbolo = cp if cp < 0x100 else 0x01000000 + cp
+                dsp.change_keyboard_mapping(livre, [(simbolo, simbolo)])
+                dsp.sync()
+                time.sleep(0.1)
+                xtest.fake_input(dsp, X.KeyPress, livre)
+                xtest.fake_input(dsp, X.KeyRelease, livre)
+                dsp.sync()
+                time.sleep(0.05)
+        finally:
+            dsp.change_keyboard_mapping(livre, [(0, 0)])
+            dsp.sync()
+    finally:
+        dsp.close()
+
+
+def campo_recebeu(rr, texto, prazo=5):
+    """O campo mostra exatamente `texto` (a linha TOQUE do campo traz o valor dele)."""
+    fim = time.time() + prazo
+    while True:
+        if any(t.startswith("TOQUE:campo|") and f"|{texto}|" in t for _, _, t in rr.textos()):
+            return True
+        if time.time() >= fim:
+            return False
+        time.sleep(0.3)
 # T023 (§3.1; parecer 115, M-5): sem prometer "sair" (fase C); os mesmos textos em Usuários e em Configurações.
 ULTIMA = ("Esta é a última mudança desta conta. Depois dela, não dará mais para trocar a senha nem criar gerentes com "
           "ela, mas a conta continua entrando normalmente.")
@@ -414,7 +463,8 @@ def outras_janelinhas(loja, fotos, logs, conferir):
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Ir para a produção"), 15)
         abriu = abriu and d.tem_texto(t, "Ir para a produção") and not d.tem_texto(t, "Ainda não dá para trocar")
         confirmou = d.clicar_abaixo(rr, "Para confirmar, digite PRODUÇÃO", 30)
-        d.digitar("PRODUÇÃO")
+        digitar_exato("PRODUÇÃO")
+        confirmou = confirmou and campo_recebeu(rr, "PRODUÇÃO")
         sem_lista, pediu = senha_pede_o_nome(rr, "Senha do gerente", 30) if abriu else (False, False)
         rr.foto("-1-pediu-o-nome")
         # B5d (116 B-5): com o nome e a senha certa, o Esc durante a conferência fecha a janelinha sem trocar nada; ela
@@ -428,14 +478,15 @@ def outras_janelinhas(loja, fotos, logs, conferir):
             t = d.esperar(rr, lambda x: d.tem_texto(x, "Ir para a produção"), 15)
             reabriu = reabriu and d.tem_texto(t, "Ir para a produção") and not tem_geo(t, "gerenteEscolhido")
             d.clicar_abaixo(rr, "Para confirmar, digite PRODUÇÃO", 30)
-            d.digitar("PRODUÇÃO")
+            digitar_exato("PRODUÇÃO")
             _, pediu = senha_pede_o_nome(rr, "Senha do gerente", 30) if reabriu else (False, False)
             desistiu = passos_d and fechou and vivo and nada and reabriu
             conferir("B5d", "a troca de ambiente: o Esc durante 'Conferindo a senha…' fecha sem trocar, e reabre limpa",
                      desistiu, f"escolheu e digitou {passos_d}; fechou {fechou}; programa aberto {vivo}; nada auditado "
                      f"{nada}; reabriu sem a lista {reabriu}")
         else:
-            conferir("B5d", "a troca de ambiente: o Esc durante a conferência", False, "o pedido do nome não veio")
+            conferir("B5d", "a troca de ambiente: o Esc durante a conferência", False,
+                     "o pedido do nome não veio" if confirmou else "a confirmação PRODUÇÃO não chegou inteira ao campo")
         passos = com_o_nome(rr, "Senha do gerente", 30) if pediu else False
         fim = time.time() + 30
         while time.time() < fim and contar(loja, "SELECT COUNT(*) FROM auditoria WHERE acao LIKE 'fiscal.ambiente%'") == 0:

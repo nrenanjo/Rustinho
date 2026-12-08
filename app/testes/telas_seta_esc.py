@@ -62,6 +62,7 @@ import telas_tema_0918 as tema  # noqa: E402
 TELA = tema.TELA
 PROGRAMA = tema.PROGRAMA
 RAIZ = base.RAIZ
+ANDROID_SUSPENSO = True  # ordem do dono, 06/12 e 08/12/2026: as cópias de android/rust não acompanham a Beta
 QML = os.path.join(RAIZ, "app", "qml")
 simples = base.simples
 
@@ -381,7 +382,13 @@ def estatico(res):
                  pecas and pecas.group(1) == "chave" and oficina and oficina.group(1) == "prancheta",
                  f"Peças {pecas and pecas.group(1)}, Ordens {oficina and oficina.group(1)}")
 
-    # Cópias do Android.
+    # Cópias do Android: suspensas com o Android (ordem do dono, 06/12 e 08/12/2026). As cópias de `android/rust` não
+    # acompanham a Beta, como no `copias_android` da lib (ignorado, dívida no `actions.md`). Quando o Android voltar,
+    # trocar ANDROID_SUSPENSO para False: a conferência volta a valer.
+    if ANDROID_SUSPENSO:
+        print("– ESTÁTICO: cópias do Android iguais: não se aplica (Android suspenso pelo dono; dívida registrada)",
+              flush=True)
+        return
     diferentes = []
     for pasta in ("qml", "base"):
         a, b = os.path.join(RAIZ, "app", pasta), os.path.join(RAIZ, "android", "rust", pasta)
