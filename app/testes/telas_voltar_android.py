@@ -33,6 +33,9 @@ import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja, xdo  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
+# 016 R0.1-S (como a Beta em telas_seta_esc.py): ordem do dono, 06/12 e 08/12/2026, as cópias de android/rust não
+# acompanham o computador. Na volta do Android, trocar para False: a conferência das cópias volta a valer (plano R0.1).
+ANDROID_SUSPENSO = True
 JANELA = "celular" if nav.CELULAR else "computador"
 # As telas com a seta (o levantamento da T047), abertas pela abertura direta dos testes (por cima do Início). A
 # TelaJuntar fica só no levantamento do código: o voltar dela desiste de juntar e troca a pilha inteira.
@@ -64,7 +67,9 @@ def setas(t):
 def levantamento():
     """S: as setas das telas no código, nas duas cópias."""
     problemas = []
-    for nome in ("Cabecalho.qml", "TelaVender.qml", "TelaJuntar.qml", "Painel.qml"):
+    if ANDROID_SUSPENSO:
+        print("– S: cópias do Android iguais: não se aplica (Android suspenso pelo dono; dívida registrada)", flush=True)
+    for nome in () if ANDROID_SUSPENSO else ("Cabecalho.qml", "TelaVender.qml", "TelaJuntar.qml", "Painel.qml"):
         a = os.path.join(RAIZ, "app", "qml", nome)
         b = os.path.join(RAIZ, "android", "rust", "qml", nome)
         if open(a, encoding="utf-8").read() != open(b, encoding="utf-8").read():
