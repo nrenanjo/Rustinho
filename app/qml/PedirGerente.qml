@@ -12,6 +12,8 @@ import rustinho
 // A senha não fica guardada.
 Painel {
     id: pedido
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "Senha do gerente"
     property string acao: ""
     property var acoes: []
     property string comando: ""
@@ -122,7 +124,6 @@ Painel {
 
     contentItem: ColumnLayout {
         spacing: 14
-        Titulo { text: "Senha do gerente"; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         Nota {
             text: pedido.tela !== ""
                   ? (pedido.oQue || "Esta tela") + ": só o gerente pode. Com a senha, você usa esta tela até fechá-la; o cadastro não pede a senha de novo."

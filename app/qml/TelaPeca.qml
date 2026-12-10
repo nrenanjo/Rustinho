@@ -21,14 +21,32 @@ FocusScope {
     property var sugestoes: ({ marcas: [], categorias: [], montadoras: [], modelos: [], locais: [], unidades: [], origens: [], csosns: [] })
     property var tributacao: null
     property bool alterado: false
+    // 016 T085 (dono, 09/12): depois de salvar aqui, sem nada mudado, o botão "Salvar" vira "Nova peça": a peça já
+    // está guardada, então abrir uma ficha em branco não perde nada. O F2 continua só salvando (dono, 10/12).
+    property bool salvouAqui: false
+    // Revisão Sonnet (achado 2): o salvar é síncrono; um duplo-clique ou Enter repetido cairia no "Nova peça"
+    // que acabou de aparecer e abriria uma ficha em branco sem a pessoa pedir. Logo depois de salvar, ele espera 1 s.
+    // Um Timer, não o relógio do sistema: um acerto de hora para trás não deixa o botão parado (2ª revisão, achado 3).
+    Timer { id: guardaNovaPeca; interval: 1000 }
+    readonly property bool mostraNovaPeca: salvouAqui && !alterado && !apagada && !nova
     property bool carregando: true
     property bool mostrarOutros: false
     // R1 (REC-1 / REC-2): retrato único do estado da ficha e indicador honesto de rascunho guardado.
     property var rascunhoRecuperado: null
+    // T081 F5: a ficha (no formato do `coletar()`) como estava quando o rascunho começou; vai junto no retrato.
+    property var fichaBase: null
+    // T081 F3: rascunho retomado → a guia acende no que falta; vindo dos Rascunhos → salvar volta para lá.
+    property bool guiarAoAbrir: false
+    property bool voltarAoConcluir: false
     property string trabalhoDesativadoId: ""
     property string rascunhoId: ""
     property string rascunhoStatus: ""
     property bool rascunhoFalhou: false
+    // 016 T080: na janela baixa e estreita (ex.: 480x340), o topo (seta, nome e botões, com o olho) rola junto
+    // com a ficha, como no Financeiro: fixo, ele ocupava mais da metade da altura e a ficha não tinha onde rolar
+    // (dev1d P6 A3/A13 e A8). O Esc continua voltando. Só na fina: deitada e larga (ex.: 900x520) o topo cabe numa
+    // linha e continua fixo, com o recorte do destaque abaixo dele (A10).
+    readonly property bool topoRola: Tema.baixo && Tema.fino
     // D-09: custo e % de lucro só para quem vê os resultados (vem da ficha).
     readonly property bool verCustos: !!ficha && !!ficha.verCustos
     readonly property bool nova: !ficha || ficha.id === ""
@@ -53,6 +71,8 @@ FocusScope {
     // ---------- Carregar e salvar ----------
 
     function carregar() {
+        // 016 T085 (achado 4): outra peça (ex.: outro tamanho da grade) não foi salva aqui; o botão volta a "Salvar".
+        salvouAqui = false
         chave = Api.novaChave()
         chaveVariacao = Api.novaChave()
         carregando = true
@@ -66,19 +86,80 @@ FocusScope {
             return
         }
         preencher(r.dados)
+        fichaBase = coletar()
         if (rascunhoRecuperado && rascunhoRecuperado.estado) {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
-            restaurarRetrato(rec.estado)
-            rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+            const status = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+            const est = rec.estado
+            const anotada = est.ficha && typeof est.ficha === "object" ? est.ficha : null
+            // T081 F5: com a base guardada, o que mudou só no cadastro fica; o que mudou nos dois, a pessoa escolhe.
+            const m = anotada && est.base && typeof est.base === "object"
+                    ? janela.mesclarRascunho(est.base, anotada, fichaBase) : null
+            if (m && m.conflitos.length > 0) {
+                carregando = false
+                janela.escolherDoRascunho(m.conflitos.map(c => ({
+                    chave: c.chave, rotulo: rotuloDoCampo(c.chave),
+                    agora: textoDoCampo(c.chave, c.agora), anotado: textoDoCampo(c.chave, c.anotado)
+                })), escolhas => {
+                    for (const c of m.conflitos)
+                        m.ficha[c.chave] = escolhas[c.chave] === "agora" ? c.agora : c.anotado
+                    restaurarRetrato(Object.assign({}, est, { ficha: m.ficha }))
+                    rascunhoStatus = status
+                    Qt.callLater(() => {
+                        if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
+                            nome.focarNoFim()
+                    })
+                }, () => janela.voltar())
+                return
+            }
+            restaurarRetrato(m ? Object.assign({}, est, { ficha: m.ficha }) : est)
+            guiarAoAbrir = true
+            rascunhoStatus = status
         }
         carregando = false
+    }
+
+    // T081 F5: o nome de cada campo do `coletar()` na escolha do rascunho, e o valor em texto.
+    function rotuloDoCampo(k) {
+        const nomes = {
+            codigo: "Código", nome: "Nome", marca: "Marca", unidade: "Unidade", codigoBarras: "Código de barras",
+            codigoOriginal: "Código original", categoria: "Categoria", ativo: "Ativo", custo: "Custo",
+            precos: "Preços de venda", estoqueInicial: "Estoque", estoqueMinimo: "Estoque mínimo", local: "Local",
+            ncm: "NCM", cest: "CEST", origem: "Origem", csosn: "CSOSN", monofasico: "Monofásico",
+            anpCodigo: "Código ANP", anpDescricao: "Descrição ANP", tipo: "Tipo", variacao: "Variação",
+            precoAberto: "Preço aberto", ofertaPreco: "Preço de oferta", ofertaAte: "Oferta até",
+            fiscal: "Dados fiscais da nota", peso: "Peso", descontoMaximo: "Desconto máximo", comissao: "Comissão",
+            observacoes: "Observações", aplicacoes: "Aplicações", equivalentes: "Equivalentes",
+            codigosFornecedor: "Códigos nos fornecedores", gtins: "Códigos de barras extras"
+        }
+        return nomes[k] || k
+    }
+    function textoDoCampo(k, v) {
+        if (v === undefined || v === null || v === "")
+            return "(vazio)"
+        if (typeof v === "boolean")
+            return v ? "Sim" : "Não"
+        if (k === "precos" && Array.isArray(v))
+            return v.filter(p => p.preco !== "").map(p => (p.nome || ("Tabela " + p.tabela)) + ": R$ " + p.preco).join("\n") || "(vazio)"
+        if (k === "aplicacoes" && Array.isArray(v))
+            return v.map(a => [a.montadora, a.modelo, a.motor].filter(x => x).join(" ")).join("\n") || "(vazio)"
+        if (k === "equivalentes" && Array.isArray(v))
+            return v.map(q => q.marca + " " + q.codigo).join("\n") || "(vazio)"
+        if (k === "codigosFornecedor" && Array.isArray(v))
+            return v.map(c => c.codigo).filter(x => x).join(", ") || "(vazio)"
+        if (Array.isArray(v))
+            return v.length ? v.join(", ") : "(vazio)"
+        if (typeof v === "object")
+            return "Versão " + (k === "fiscal" ? "dos dados fiscais" : "da lista")
+        return String(v)
     }
 
     function coletarRetrato() {
         return {
             ficha: coletar(),
+            base: fichaBase,
             blocoFiscal: blocoFiscal,
             mostrarOutros: mostrarOutros,
             rolagemY: rolagem.contentY,
@@ -126,10 +207,11 @@ FocusScope {
         alterado = true
     }
 
-    function guardarRascunhoAgora() {
+    // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
+    function guardarRascunhoAgora(anotar) {
         timerRascunho.stop()
         if (!alterado || carregando || trabalhoDesativadoId !== "")
-            return
+            return false
         const tituloPeca = nome.texto.trim() !== "" ? nome.texto.trim()
                          : (ficha && ficha.nome ? ficha.nome : (servico ? "Novo serviço" : "Nova peça"))
         const r = Api.chamar("trabalho_guardar", {
@@ -139,16 +221,18 @@ FocusScope {
             titulo: tituloPeca,
             estado: coletarRetrato(),
             baseAtualizadoEm: ficha && ficha.atualizadoEm ? ficha.atualizadoEm : "",
-            chaveOperacao: chave
+            chaveOperacao: chave,
+            anotar: anotar === true
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
             rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
             rascunhoFalhou = false
-        } else {
-            rascunhoStatus = "Não foi possível guardar"
-            rascunhoFalhou = true
+            return true
         }
+        rascunhoStatus = "Não foi possível guardar"
+        rascunhoFalhou = true
+        return false
     }
 
     function concluirRascunho() {
@@ -508,8 +592,16 @@ FocusScope {
                 if (s.ok)
                     sugestoes = s.dados
                 preencher(r.dados)
+                fichaBase = coletar()
                 produtoId = r.dados.id
+                tela.salvouAqui = true
+                guardaNovaPeca.restart()
                 janela.avisar(eraNova ? (servico ? "Serviço cadastrado." : "Peça cadastrada.") : "Alterações salvas.", "ok")
+                if (tela.voltarAoConcluir) {
+                    // T081 F3: veio dos Rascunhos; concluída a ficha, volta para lá.
+                    tela.voltarAoConcluir = false
+                    janela.voltar()
+                }
             } else {
                 mostrarErro(r.campo, r.erro)
             }
@@ -640,13 +732,39 @@ FocusScope {
         }
     }
 
+    // 016 T075: a peça apagada abre só para consulta (o link da história); nada nela muda mais.
+    readonly property bool apagada: !!ficha && !!ficha.apagada
+
+    function apagar() {
+        if (!ficha || !ficha.id)
+            return
+        const id = ficha.id
+        const nomePeca = ficha.nome || "esta peça"
+        janela.confirmar("Apagar " + nomePeca + "?",
+                         "Ela some das listas, das buscas e do leitor. As vendas, compras e ordens de serviço que já "
+                         + "têm ela continuam com o nome dela. Isto não se desfaz.",
+                         "Apagar", () => {
+            janela.chamarGerente("produto_apagar", { id: id }, r => {
+                if (!r.ok) {
+                    janela.avisar(r.erro, "erro")
+                    return
+                }
+                tela.concluirRascunho()
+                janela.avisar("Peça " + r.dados.nome + " apagada.", "ok")
+                janela.voltar()
+            })
+        }, "perigo")
+    }
+
     function aoEsc() {
         if (trabalhoDesativadoId !== "") {
             const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Peça")
             janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
         } else if (alterado)
-            janela.confirmar("Descartar alterações?", "O que você mudou nesta peça ainda não foi salvo.",
-                             "Descartar", () => tela.descartarRascunho(() => janela.voltar()), "perigo")
+            janela.confirmarDescarteOuAnotar("Descartar alterações?",
+                                             "O que você mudou nesta peça ainda não foi salvo. Anotar guarda nos Rascunhos para terminar depois.",
+                                             () => tela.descartarRascunho(() => janela.voltar()),
+                                             () => tela.guardarRascunhoAgora(true))
         else
             janela.voltar()
     }
@@ -695,8 +813,21 @@ FocusScope {
 
     Shortcut {
         sequence: "F2"
-        enabled: tela.StackView.status === StackView.Active
+        enabled: tela.StackView.status === StackView.Active && !tela.apagada
+        // 016 T085 (dono, 10/12): "F2 só salvando"; o "Nova peça" é só o botão.
         onActivated: tela.salvar()
+    }
+
+    // 016 T085: troca esta ficha (já salva) por uma em branco; a seta continua voltando para onde ia.
+    // Não troca logo depois de salvar (achado 2: duplo-clique ou Enter repetido no botão) nem com uma janelinha da
+    // ficha aberta (achado 6: o que se digitava nela se perderia). Por 1 s: o bloqueio de clique da descida das telas
+    // (o aviso "Alterações salvas." no alto, Main.cliqueDescartado) dura ~440 ms, e 700 ms foi pouco para um 2º clique
+    // apressado no botão que desceu.
+    function novaPeca() {
+        if (!mostraNovaPeca || guardaNovaPeca.running
+                || painelVariacao.opened || escolherUnidade.opened || ajusteEstoque.opened)
+            return
+        janela.substituir("TelaPeca", { produtoId: "" })
     }
 
     // ---------- Tela ----------
@@ -708,7 +839,18 @@ FocusScope {
         anchors.bottomMargin: 0
         spacing: 12
 
+        // O lugar do topo fixo; com `topoRola`, o mesmo topo passa para `lugarDoTopoNaRolagem`.
+        Item {
+            id: lugarDoTopoFixo
+            visible: !tela.topoRola
+            Layout.fillWidth: true
+            Layout.preferredHeight: cabecalhoDaPeca.implicitHeight
+        }
+
         Cabecalho {
+            id: cabecalhoDaPeca
+            parent: tela.topoRola ? lugarDoTopoNaRolagem : lugarDoTopoFixo
+            width: parent ? parent.width : 0
             sensivel: true
             titulo: tela.nova ? (tela.servico ? "Novo serviço" : "Nova peça") : tela.ficha.nome
             subtitulo: {
@@ -741,17 +883,32 @@ FocusScope {
                 Layout.rightMargin: 6
             }
             Botao {
-                visible: !tela.nova && !tela.alterado
+                visible: !tela.nova && !tela.alterado && !tela.apagada
                 text: "Etiqueta"
                 icone: "impressora"
                 tipo: "secundario"
                 onClicked: tela.janela.abrir("TelaEtiquetas", { produtoId: tela.ficha.id })
             }
+            // 016 T075 (pedido do dono, 09/12): a lixeira ao lado da Etiqueta, só na peça já salva e sem mudança.
+            // 016 T084 (dono, 09/12): "só a lixeira é suficiente, assim o botão pode ser menor": sem texto, quadrado.
             Botao {
-                text: "Salvar"
-                icone: "check"
-                atalho: "F2"
-                onClicked: tela.salvar()
+                objectName: "botaoApagarPeca"
+                visible: !tela.nova && !tela.alterado && !tela.apagada
+                icone: "lixeira"
+                largura: altura
+                leftPadding: 0
+                rightPadding: 0
+                Accessible.name: "Apagar a peça"
+                tipo: "perigo"
+                onClicked: tela.apagar()
+            }
+            Botao {
+                visible: !tela.apagada
+                text: tela.mostraNovaPeca ? "Nova peça" : "Salvar"
+                icone: tela.mostraNovaPeca ? "mais" : "check"
+                // O F2 só salva (dono, 10/12): no "Nova peça" a dica não aparece.
+                atalho: tela.mostraNovaPeca ? "" : "F2"
+                onClicked: tela.mostraNovaPeca ? tela.novaPeca() : tela.salvar()
             }
         }
 
@@ -761,14 +918,24 @@ FocusScope {
             Layout.fillHeight: true
             clip: true
             contentWidth: width
-            contentHeight: corpo.implicitHeight + Tema.margem + 8
+            contentHeight: corpo.y + corpo.implicitHeight + Tema.margem + 2
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
 
+            // 016 T080: o lugar do topo quando ele rola junto (`tela.topoRola`).
+            Item {
+                id: lugarDoTopoNaRolagem
+                visible: tela.topoRola
+                width: rolagem.width - 14
+                height: tela.topoRola ? cabecalhoDaPeca.implicitHeight : 0
+            }
+
             Linha {
                 id: corpo
+                // T075: na peça apagada os campos ficam só para ler (a rolagem continua).
+                enabled: !tela.apagada
                 width: rolagem.width - 14
-                y: 6
+                y: tela.topoRola ? lugarDoTopoNaRolagem.height + 12 : 6
                 spacing: 18
 
                 // ---------- Coluna da esquerda ----------
@@ -781,6 +948,16 @@ FocusScope {
                         titulo: tela.servico ? "Serviço" : "Peça"
                         color: Tema.pergaminho
                         Layout.fillWidth: true
+
+                        Nota {
+                            objectName: "notaApagada"
+                            visible: tela.apagada
+                            text: "Esta peça foi apagada. Ela não aparece mais nas listas nem nas buscas, e nada nela "
+                                  + "muda mais. As vendas, compras e ordens de serviço que já têm ela continuam com o nome dela."
+                            font.pixelSize: 14
+                            wrapMode: Text.WordWrap
+                            Layout.fillWidth: true
+                        }
 
                         // R13 (DP-42): a peça juntada em outra (não volta a ser usada) e as juntadas nesta.
                         Nota {
@@ -1169,20 +1346,13 @@ FocusScope {
                         }
                         Nota {
                             visible: !tela.verCustos
-                            text: "O custo e o % de lucro ficam com o gerente. Mudar o preço de venda de uma peça já cadastrada pede a senha do gerente."
+                            // 016 T084 M2 (dono, 09/12): sem falar de custo nem de lucro, que o cliente lê do balcão.
+                            text: "Mudar o preço de venda de uma peça já cadastrada pede a senha do gerente."
                             font.pixelSize: 14
                             Layout.fillWidth: true
                         }
-                        // B4 da revisão (OLHO-1): com o olho fechado, a pista de onde estão o custo e o % de lucro
-                        // (embaixo dos preços, para o preço continuar subindo para o lugar do custo).
-                        Nota {
-                            objectName: "notaCustoEscondido"
-                            visible: tela.verCustos && Tema.oculto
-                            // B-N5 da revisão R2: a pista não nomeia o custo nem o lucro (o olho esconde também os títulos).
-                            text: "Há valores escondidos pelo olho: toque em Mostrar valores para ver e mudar."
-                            font.pixelSize: 14
-                            Layout.fillWidth: true
-                        }
+                        // 016 T084 (dono, 09/12): sem a pista "Há valores escondidos pelo olho". O olho deixa a tela
+                        // discreta diante do cliente, que não pode perceber que há custo e lucro escondidos.
                         Botao {
                             text: tela.mostrarOutros ? "Esconder outros preços" : "Outros preços"
                             icone: tela.mostrarOutros ? "cima" : "baixo"
@@ -1721,9 +1891,10 @@ FocusScope {
 
     Painel {
         id: painelVariacao
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Tamanho ou cor"
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: "Tamanho ou cor"; font.pixelSize: 30 }
             Nota {
                 text: "O novo copia tudo deste (preços, fiscal, carros), com código próprio e estoque zero. Cada tamanho ou cor tem o seu estoque."
                 font.pixelSize: 15
@@ -1766,6 +1937,15 @@ FocusScope {
     StackView.onActivated: {
         if (janela && janela.retornandoDeF11)
             return
+        if (guiarAoAbrir) {
+            // T081 F3: rascunho retomado: a guia acende no que falta; sem pendência, cursor no fim do nome.
+            guiarAoAbrir = false
+            Qt.callLater(() => {
+                if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
+                    nome.focarNoFim()
+            })
+            return
+        }
         if (nova)
             nome.focar()
         else

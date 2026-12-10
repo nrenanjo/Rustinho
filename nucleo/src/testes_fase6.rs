@@ -2083,3 +2083,268 @@ fn r14_dois_caixas_de_verdade_a_gaveta_do_outro_nao_muda() {
     assert_eq!(caixa::resumo(&a.conn, &sa).unwrap().diferenca, "0,00");
     assert_eq!(esperado(&b.conn, &sb), "200,00");
 }
+
+/// 016 T074 (pedido do proprietário de 09/12/2026, noite: "A janela de unidades de medida não tem botão de apagar as
+/// unidades"; decisões D-T074 e D-T074b): apagar uma unidade é sempre do gerente (a senha dele). Sem peças, sai. Com
+/// peças (ativas, inativas e serviços, todas), a pessoa escolhe a unidade que fica no lugar: as peças passam para ela
+/// e a de antes sai, numa só gravação, com o registro e a troca de dados. A UN (a unidade de quem não diz qual) fica.
+#[test]
+fn t074_apagar_unidade_so_com_a_senha_e_com_a_que_fica_no_lugar() {
+    let (mut s, _bia) = loja_com_bia();
+    ok(&mut s, "unidade_salvar", json!({ "sigla": "CX2", "descricao": "Caixa com 2", "fracionada": false }));
+    ok(&mut s, "unidade_salvar", json!({ "sigla": "SOB", "descricao": "Sobra", "fracionada": false }));
+    {
+        let c = &s.banco_para_teste().conn;
+        c.execute("UPDATE produto SET unidade = 'CX2'", []).unwrap();
+        c.execute("UPDATE produto SET ativo = 0 WHERE nome = 'Filtro de óleo'", []).unwrap();
+    }
+    // O uso: todas as peças, as inativas também.
+    assert_eq!(ok(&mut s, "unidade_uso", json!({ "sigla": "CX2" }))["pecas"], 2);
+    assert_eq!(ok(&mut s, "unidade_uso", json!({ "sigla": "SOB" }))["pecas"], 0);
+
+    // Sem peças: pede a senha; com ela, sai, com o registro e a troca de dados.
+    let livre = json!({ "sigla": "SOB" });
+    so_o_gerente(&chamar(&mut s, "unidade_apagar", livre.clone()), "apagar uma unidade");
+    assert_eq!(contar(&s.banco_para_teste().conn, "SELECT COUNT(*) FROM unidade WHERE sigla = 'SOB'", []), 1);
+    liberar(&mut s, "unidade_apagar", &livre);
+    let r = ok(&mut s, "unidade_apagar", livre);
+    assert!(r["lista"].as_array().unwrap().iter().all(|u| u["sigla"] != "SOB"), "{r}");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM unidade WHERE sigla = 'SOB'", []), 0);
+    assert_eq!(
+        contar(c, "SELECT COUNT(*) FROM auditoria WHERE acao = 'unidade.apagar' AND entidade_id = 'SOB'", []),
+        1
+    );
+    assert_eq!(
+        contar(
+            c,
+            "SELECT COUNT(*) FROM alteracao WHERE tabela = 'unidade' AND operacao = 'apagar' AND chave LIKE '%SOB%'",
+            []
+        ),
+        1
+    );
+
+    // Em uso, sem a que fica no lugar (ou com ela igual, ou que não existe): recusa no campo, nada muda.
+    for (dados, trecho) in [
+        (json!({ "sigla": "CX2" }), "2 peças"),
+        (json!({ "sigla": "CX2", "substituta": "cx2" }), "outra"),
+        (json!({ "sigla": "CX2", "substituta": "NAOHA" }), "não existe"),
+    ] {
+        liberar(&mut s, "unidade_apagar", &dados);
+        let r = chamar(&mut s, "unidade_apagar", dados.clone());
+        assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("substituta")), "{dados}: {r}");
+        assert!(r["erro"].as_str().unwrap_or_default().contains(trecho), "{dados}: {r}");
+    }
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE unidade = 'CX2'", []), 2);
+
+    // Com a que fica no lugar: as duas peças passam para a PC (e viajam), e a CX2 sai.
+    let com = json!({ "sigla": "CX2", "substituta": "pc" });
+    liberar(&mut s, "unidade_apagar", &com);
+    ok(&mut s, "unidade_apagar", com);
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE unidade = 'PC'", []), 2);
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM unidade WHERE sigla = 'CX2'", []), 0);
+    assert!(
+        contar(
+            c,
+            "SELECT COUNT(*) FROM alteracao WHERE tabela = 'produto' AND operacao = 'gravar' AND dados LIKE '%\"PC\"%'",
+            []
+        ) >= 2
+    );
+    let det = texto(c, "SELECT detalhes FROM auditoria WHERE acao = 'unidade.apagar' AND entidade_id = 'CX2'", []);
+    assert!(det.contains("2 peças") && det.contains("PC"), "{det}");
+
+    // A UN fica; e a que vende quebrado não passa para uma inteira se alguma peça tem estoque quebrado.
+    let un = json!({ "sigla": "UN", "substituta": "PC" });
+    liberar(&mut s, "unidade_apagar", &un);
+    let r = chamar(&mut s, "unidade_apagar", un);
+    assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("sigla")), "{r}");
+    {
+        let c = &s.banco_para_teste().conn;
+        c.execute("UPDATE produto SET unidade = 'KG' WHERE nome = 'Lâmpada H4'", []).unwrap();
+        let id = texto(c, "SELECT id FROM produto WHERE nome = 'Lâmpada H4'", []);
+        crate::estoque::lancar(c, "disp", None, &id, 350, "ajuste", "teste").unwrap();
+    }
+    let kg = json!({ "sigla": "KG", "substituta": "PC" });
+    liberar(&mut s, "unidade_apagar", &kg);
+    let r = chamar(&mut s, "unidade_apagar", kg);
+    assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("substituta")), "{r}");
+    assert!(r["erro"].as_str().unwrap_or_default().contains("quebrad"), "{r}");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM unidade WHERE sigla = 'KG'", []), 1);
+}
+
+/// 016 T075 (pedido do proprietário de 09/12/2026, decisão "Some de tudo"): apagar uma peça é sempre do gerente (a
+/// senha dele). A que nunca foi usada sai de vez. A que tem história (aqui, estoque) fica no banco com a marca: some
+/// da busca, até com "mostrar desativadas", e do leitor; perde o código de barras (que pode ir para uma peça nova);
+/// não muda mais pela ficha nem pelo estoque; e a ficha dela ainda abre (link da história) dizendo que foi apagada.
+#[test]
+fn t075_apagar_peca_some_de_tudo_e_a_historia_fica() {
+    let (mut s, _bia) = loja_com_bia();
+    let id_de = |s: &mut crate::Servico, nome: &str| {
+        texto(&s.banco_para_teste().conn, "SELECT id FROM produto WHERE nome = ?1", [nome])
+    };
+    let nunca = id_de(&mut s, "Filtro de óleo");
+    let usada = id_de(&mut s, "Lâmpada H4");
+    s.banco_para_teste()
+        .conn
+        .execute("UPDATE produto SET codigo_barras = '7891234567895' WHERE id = ?1", [&usada])
+        .unwrap();
+    crate::catalogo::codigos::refazer_indice(&s.banco_para_teste().conn, &usada).unwrap();
+    assert_eq!(ok(&mut s, "produto_por_codigo", json!({ "texto": "7891234567895" }))["repetidos"], 1);
+
+    // Só com a senha do gerente.
+    let d = json!({ "id": nunca });
+    so_o_gerente(&chamar(&mut s, "produto_apagar", d.clone()), "apagar uma peça");
+    assert_eq!(contar(&s.banco_para_teste().conn, "SELECT COUNT(*) FROM produto WHERE id = ?1", [&nunca]), 1);
+
+    // A nunca usada sai de vez, com o registro.
+    liberar(&mut s, "produto_apagar", &d);
+    let r = ok(&mut s, "produto_apagar", d);
+    assert_eq!(r["deVez"], true, "{r}");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE id = ?1", [&nunca]), 0);
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto_apagado", []), 0);
+    let det = texto(c, "SELECT detalhes FROM auditoria WHERE acao = 'produto.apagar' AND entidade_id = ?1", [&nunca]);
+    assert!(det.contains("Filtro de óleo"), "{det}");
+
+    // A que tem história fica, marcada, e some de tudo.
+    let d = json!({ "id": usada });
+    liberar(&mut s, "produto_apagar", &d);
+    let r = ok(&mut s, "produto_apagar", d.clone());
+    assert_eq!(r["deVez"], false, "{r}");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(
+        contar(c, "SELECT COUNT(*) FROM produto WHERE id = ?1 AND ativo = 0 AND codigo_barras = ''", [&usada]),
+        1
+    );
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto_apagado WHERE produto_id = ?1", [&usada]), 1);
+    assert_eq!(
+        contar(c, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'produto_apagado' AND instr(chave, ?1) > 0", [&usada]),
+        1,
+        "a marca viaja"
+    );
+    for inativas in [false, true] {
+        let b = ok(&mut s, "produtos_buscar", json!({ "texto": "lampada", "inativas": inativas }));
+        assert!(b["itens"].as_array().unwrap().is_empty(), "inativas={inativas}: {b}");
+    }
+    assert_eq!(ok(&mut s, "produto_por_codigo", json!({ "texto": "7891234567895" }))["repetidos"], 0);
+    let f = ok(&mut s, "produto_abrir", json!({ "id": usada }));
+    assert_eq!((f["apagada"].as_bool(), f["nome"].as_str()), (Some(true), Some("Lâmpada H4")), "{f}");
+
+    // Não muda mais: nem a ficha (nem para voltar a ativa), nem o estoque; e apagar de novo diz que já foi.
+    let mut f2 = f.clone();
+    f2["ativo"] = json!(true);
+    let r = chamar(&mut s, "produto_salvar", f2);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["erro"].as_str().unwrap_or_default().contains("apagada"), "{r}");
+    let aj = json!({ "produtoId": usada, "quantidade": "3", "motivo": "conferência" });
+    liberar(&mut s, "estoque_ajustar", &aj);
+    let r = chamar(&mut s, "estoque_ajustar", aj);
+    assert!(r["erro"].as_str().unwrap_or_default().contains("apagada"), "{r}");
+    liberar(&mut s, "produto_apagar", &d);
+    let r = chamar(&mut s, "produto_apagar", d);
+    assert!(r["erro"].as_str().unwrap_or_default().contains("já foi apagada"), "{r}");
+    assert_eq!(
+        contar(&s.banco_para_teste().conn, "SELECT COUNT(*) FROM auditoria WHERE acao = 'produto.apagar'", []),
+        2
+    );
+}
+
+/// 016 T075: a peça em que outra foi juntada fica (a junção não se desfaz), com a explicação.
+#[test]
+fn t075_a_peca_que_recebeu_uma_juntada_nao_se_apaga() {
+    let (mut s, _bia) = loja_com_bia();
+    let (k, d) = {
+        let c = &s.banco_para_teste().conn;
+        let k = texto(c, "SELECT id FROM produto WHERE nome = 'Lâmpada H4'", []);
+        let d = texto(c, "SELECT id FROM produto WHERE nome = 'Filtro de óleo'", []);
+        c.execute(
+            "INSERT INTO produto_juncao (produto_id, para_id, em) VALUES (?1, ?2, '2026-12-09T00:00:00Z')",
+            [&d, &k],
+        )
+        .unwrap();
+        (k, d)
+    };
+    let dados = json!({ "id": k });
+    liberar(&mut s, "produto_apagar", &dados);
+    let r = chamar(&mut s, "produto_apagar", dados);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["erro"].as_str().unwrap_or_default().contains("junção não se desfaz"), "{r}");
+    assert_eq!(contar(&s.banco_para_teste().conn, "SELECT COUNT(*) FROM produto_apagado", []), 0);
+    // A juntada (já desativada) pode ser apagada: tem a junção como história, então fica com a marca.
+    let dados = json!({ "id": d });
+    liberar(&mut s, "produto_apagar", &dados);
+    assert_eq!(ok(&mut s, "produto_apagar", dados)["deVez"], false);
+}
+
+/// 016 T075: a peça apagada que fica (com história) sai do índice de códigos e das candidatas da compra por XML:
+/// o código de barras dela não fica no índice, e o código original dela não deixa a outra peça com o mesmo
+/// código original "ambígua" (a nota ligaria sozinha à que sobrou).
+#[test]
+fn t075_apagada_sai_do_indice_e_das_candidatas_da_compra() {
+    let (mut s, _bia) = loja_com_bia();
+    let (filtro, lampada) = {
+        let c = &s.banco_para_teste().conn;
+        let filtro = texto(c, "SELECT id FROM produto WHERE nome = 'Filtro de óleo'", []);
+        let lampada = texto(c, "SELECT id FROM produto WHERE nome = 'Lâmpada H4'", []);
+        c.execute("UPDATE produto SET codigo_original = 'FAB-775' WHERE id IN (?1, ?2)", [&filtro, &lampada])
+            .unwrap();
+        c.execute("UPDATE produto SET codigo_barras = '7891234567895' WHERE id = ?1", [&lampada]).unwrap();
+        for id in [&filtro, &lampada] {
+            crate::catalogo::codigos::refazer_indice(c, id).unwrap();
+        }
+        let compacto = crate::texto::compactar("FAB-775");
+        let mut antes = crate::catalogo::codigos::candidatos_por_codigo_original(c, &compacto).unwrap();
+        antes.sort();
+        let mut as_duas = vec![filtro.clone(), lampada.clone()];
+        as_duas.sort();
+        assert_eq!(antes, as_duas, "antes de apagar, as duas são candidatas");
+        (filtro, lampada)
+    };
+    let d = json!({ "id": lampada });
+    liberar(&mut s, "produto_apagar", &d);
+    assert_eq!(ok(&mut s, "produto_apagar", d)["deVez"], false, "a lâmpada tem estoque inicial: fica marcada");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(
+        contar(c, "SELECT COUNT(*) FROM produto WHERE id = ?1 AND instr(codigos, '7891234567895') > 0", [&lampada]),
+        0,
+        "o código de barras sai do índice"
+    );
+    let compacto = crate::texto::compactar("FAB-775");
+    assert_eq!(crate::catalogo::codigos::candidatos_por_codigo_original(c, &compacto).unwrap(), vec![filtro]);
+}
+
+/// 016 T075: a peça nunca vendida aqui não sai de vez se estiver numa venda guardada para continuar depois
+/// (recuperação, 0028) nem se a loja tem outros caixas (A7.2: pode estar numa venda sem rede noutro caixa).
+/// Fica com a marca de apagada, e a venda guardada ou o outro caixa ainda acham a peça pelo id.
+#[test]
+fn t075_peca_em_trabalho_guardado_ou_com_outros_caixas_fica_marcada() {
+    for caso in ["trabalho", "outro caixa"] {
+        let (mut s, _bia) = loja_com_bia();
+        let id = {
+            let c = &s.banco_para_teste().conn;
+            let id = texto(c, "SELECT id FROM produto WHERE nome = 'Filtro de óleo'", []);
+            if caso == "trabalho" {
+                c.execute(
+                    "INSERT INTO trabalho (id, usuario_id, dispositivo_origem, tipo, estado_json, resumo_sha256,
+                                           criado_em, atualizado_em)
+                     VALUES ('trab-t075', 'u', 'disp', 'venda', ?1, 'x', '2026-12-10T00:00:00Z', '2026-12-10T00:00:00Z')",
+                    [format!("{{\"itens\":[{{\"produtoId\":\"{id}\",\"quantidade\":\"1\"}}]}}")],
+                )
+                .unwrap();
+            } else {
+                c.execute("INSERT INTO sync_par (dispositivo, nome) VALUES ('caixa-2', 'Caixa 2')", []).unwrap();
+            }
+            id
+        };
+        let d = json!({ "id": id });
+        liberar(&mut s, "produto_apagar", &d);
+        let r = ok(&mut s, "produto_apagar", d);
+        assert_eq!(r["deVez"], false, "{caso}: {r}");
+        let c = &s.banco_para_teste().conn;
+        assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE id = ?1 AND ativo = 0", [&id]), 1, "{caso}");
+        assert_eq!(contar(c, "SELECT COUNT(*) FROM produto_apagado WHERE produto_id = ?1", [&id]), 1, "{caso}");
+    }
+}

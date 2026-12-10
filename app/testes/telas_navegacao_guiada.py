@@ -102,8 +102,10 @@ def brilho(c):
 
 # Escurecimento da guia (A11), em Configurações › Loja com a faixa no alto:
 # o campo CNPJ (no destaque) e o campo Endereço (fora dele) têm a mesma cor sem
-# o véu; com o véu, o de fora fica mais escuro. Vale nos três temas.
-CAMPO_NO_DESTAQUE = (270, 496)
+# o véu; com o véu, o de fora fica mais escuro. Vale nos três temas. 016 T077: o
+# ponto fica dentro da caixa do CNPJ (y 441–478), e não 18 px abaixo dela: ali
+# agora está a luz magenta, que não clareia como a luz creme de antes.
+CAMPO_NO_DESTAQUE = (260, 470)
 CAMPO_FORA = (700, 575)
 FUNDO = (1200, 740)
 

@@ -240,9 +240,10 @@ FocusScope {
     // PEND-30: a senha de um gerente da loja da cópia (a cópia sai trancada com a chave da loja).
     Painel {
         id: painelRestaurar
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Restaurar a loja"
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: "Restaurar a loja"; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Nota {
                 text: tela.copias.length === 0 ? ""
                       : "A loja volta como estava na cópia de " + tela.copias[tela.escolhida].quando

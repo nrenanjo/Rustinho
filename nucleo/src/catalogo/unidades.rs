@@ -186,6 +186,70 @@ pub fn salvar(conn: &Connection, sigla: &str, descricao: &str, fracionada: bool)
     Ok(sigla)
 }
 
+/// 016 T074: quantas peças usam a unidade (todas: ativas, inativas e serviços).
+pub fn pecas_da_unidade(conn: &Connection, sigla: &str) -> Resultado<i64> {
+    Ok(conn.query_row("SELECT COUNT(*) FROM produto WHERE unidade = ?1", [sigla], |l| l.get(0))?)
+}
+
+/// O que `conferir_apagar` achou: a unidade, a que fica no lugar dela, quantas peças a usam e se a troca é de uma
+/// que vende quebrado para uma inteira (então nenhuma peça pode ter estoque quebrado: quem confere é `produtos`).
+pub struct ParaApagar {
+    pub sigla: String,
+    pub substituta: String,
+    pub pecas: i64,
+    pub de_quebrada_para_inteira: bool,
+}
+
+/// 016 T074 (pedido do proprietário de 09/12/2026; D-T074): confere se a unidade pode ser apagada. Em uso, as peças
+/// passam para a `substituta` (outra unidade que existe); a que vende quebrado só passa para uma inteira se nenhuma
+/// peça tem estoque quebrado (conferido em `produtos::apagar_unidade`, que orquestra: a tabela das peças é dela).
+/// A UN fica (é a unidade de quem não diz qual: `de_fora`).
+pub fn conferir_apagar(conn: &Connection, sigla: &str, substituta: &str) -> Resultado<ParaApagar> {
+    let sigla = sigla.trim().to_uppercase();
+    let existe = |s: &str| -> Resultado<Option<bool>> {
+        Ok(conn.query_row("SELECT fracionada FROM unidade WHERE sigla = ?1", [s], |l| l.get(0)).optional()?)
+    };
+    let Some(quebrada) = existe(&sigla)? else {
+        return Err(Erro::campo(
+            "sigla",
+            format!("A unidade {sigla} não existe mais. Ela pode ter sido apagada agora."),
+        ));
+    };
+    if sigla == "UN" {
+        return Err(Erro::campo(
+            "sigla",
+            "A UN fica: é a unidade que o Rustinho usa quando a nota ou o cadastro não diz qual.",
+        ));
+    }
+    let pecas = pecas_da_unidade(conn, &sigla)?;
+    let mut nova = String::new();
+    let mut de_quebrada_para_inteira = false;
+    if pecas > 0 {
+        nova = substituta.trim().to_uppercase();
+        let quantas = if pecas == 1 { "1 peça usa".to_string() } else { format!("{pecas} peças usam") };
+        if nova.is_empty() {
+            return Err(Erro::campo(
+                "substituta",
+                format!("{quantas} a {sigla}. Escolha a unidade que vai ficar no lugar dela."),
+            ));
+        }
+        if nova == sigla {
+            return Err(Erro::campo("substituta", format!("Escolha outra unidade para ficar no lugar da {sigla}.")));
+        }
+        let Some(nova_quebrada) = existe(&nova)? else {
+            return Err(Erro::campo("substituta", format!("A unidade {nova} não existe. Escolha outra.")));
+        };
+        de_quebrada_para_inteira = quebrada && !nova_quebrada;
+    }
+    Ok(ParaApagar { sigla, substituta: nova, pecas, de_quebrada_para_inteira })
+}
+
+/// 016 T074: tira a unidade da lista (depois de `conferir_apagar` e de as peças mudarem de unidade).
+pub fn remover(conn: &Connection, sigla: &str) -> Resultado<()> {
+    conn.execute("DELETE FROM unidade WHERE sigla = ?1", [sigla])?;
+    Ok(())
+}
+
 /// Garante que a unidade existe na lista (uma digitada ou vinda de outro
 /// sistema entra como da loja, inteira).
 pub fn garantir(conn: &Connection, sigla: &str) -> Resultado<()> {
@@ -258,7 +322,21 @@ mod comandos {
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "unidades_listar", classe: Classe::Leitura, funcao: unidades_listar },
         Comando { nome: "unidade_salvar", classe: Classe::Caixa, funcao: unidade_salvar },
+        Comando { nome: "unidade_uso", classe: Classe::Leitura, funcao: unidade_uso },
+        // O `unidade_apagar` está em `produtos` (ele muda as peças, e a tabela das peças é dela).
     ];
+
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct UsoEntrada {
+        sigla: String,
+    }
+
+    /// 016 T074: quantas peças usam a unidade (todas: ativas, inativas e serviços), para a janelinha de apagar.
+    fn unidade_uso(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: UsoEntrada = ler(dados)?;
+        Ok(json!({ "pecas": unidades::pecas_da_unidade(p.conn, &d.sigla.trim().to_uppercase())? }))
+    }
 
     /// `referencia` (opcional): a abertura da pílula Peças, fim da janela de
     /// 24 horas das vendas. Sem ela, agora.

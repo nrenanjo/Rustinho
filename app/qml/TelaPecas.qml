@@ -388,6 +388,7 @@ FocusScope {
 
         ListView {
             id: lista
+            objectName: "listaDePecas"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

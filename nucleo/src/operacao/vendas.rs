@@ -751,8 +751,10 @@ fn conferir_itens(c: &Calculo) -> Resultado<()> {
 
 /// Grava a venda (e o que foi pago) e tira as peças do estoque.
 pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &VendaEntrada) -> Resultado<String> {
-    let sessao =
-        caixa::sessao_aberta(conn, dispositivo)?.ok_or_else(|| Erro::validacao("Abra o caixa antes de vender."))?;
+    // 016 T076: com o caixa da loja toda, fora da gaveta, a venda entra no caixa aberto da gaveta (D-T076-P2: sem a
+    // abertura dele aqui, não vende) e leva o nome do computador de quem vendeu (D-T076-P4).
+    let sessao = caixa::exigir_sessao_para_receber(conn, dispositivo, "Abra o caixa antes de vender.")?;
+    let caixa_nome = caixa::nome_de_quem_vende(conn, dispositivo, &sessao)?;
     let c = calcular(conn, e)?;
     conferir_itens(&c)?;
     // Pagamentos
@@ -835,7 +837,7 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
             id,
             numero,
             dispositivo,
-            sessao.caixa_nome,
+            caixa_nome,
             sessao.id,
             cliente_id,
             c.cliente,
@@ -851,7 +853,7 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
             agora
         ],
     )?;
-    let motivo = format!("Venda {numero} · {}", sessao.caixa_nome);
+    let motivo = format!("Venda {numero} · {caixa_nome}");
     gravar_itens(conn, &id, &c)?;
     for it in c.itens.iter().filter(|i| !i.servico) {
         estoque::lancar(conn, dispositivo, Some(usuario_id), &it.produto_id, -it.v_quantidade, "venda", &motivo)?;
@@ -868,7 +870,7 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
             dispositivo,
             usuario_id,
             &id,
-            &format!("Venda {numero} · {}", sessao.caixa_nome),
+            &format!("Venda {numero} · {caixa_nome}"),
             &e.cliente_id,
             c.crediario.v_valor,
             e.parcelas,
@@ -1041,6 +1043,16 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
                 "Esta venda tem devolução. Desfaça a devolução (em Trocas e devoluções) antes de cancelar a venda.",
             ));
         }
+        // 016 T076 (D-T076-P1): com o caixa da loja toda, o dinheiro da venda só volta ao cliente na gaveta.
+        let dinheiro_da_venda: i64 = conn.query_row(
+            "SELECT COALESCE((SELECT SUM(valor) FROM venda_pagamento WHERE venda_id = ?1 AND forma = 'dinheiro'), 0)
+                    - troco FROM venda WHERE id = ?1",
+            [id],
+            |l| l.get(0),
+        )?;
+        if dinheiro_da_venda > 0 {
+            caixa::exigir_gaveta_para_dinheiro(conn, dispositivo, "cancele esta venda por lá.")?;
+        }
         // 0915-L (R14): os cheques e as parcelas da venda conferidos antes de mudar qualquer coisa.
         crate::sync::exigir_filhos_prontos(conn, "cheque", "venda_id", id)?;
         crate::sync::exigir_filhos_prontos(conn, "conta_receber", "venda_id", id)?;
@@ -1074,17 +1086,11 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
         )?;
         let mut detalhes = vec![format!("Motivo: {motivo}")];
         if let Some(fora) = &de_fora {
-            let dinheiro: i64 = conn.query_row(
-                "SELECT COALESCE((SELECT SUM(valor) FROM venda_pagamento WHERE venda_id = ?1 AND forma = 'dinheiro'), 0)
-                        - troco FROM venda WHERE id = ?1",
-                [id],
-                |l| l.get(0),
-            )?;
             let onde = caixa::compensar_caixa_fechado(
                 conn,
                 dispositivo,
                 usuario_id,
-                -dinheiro.max(0),
+                -dinheiro_da_venda.max(0),
                 "venda_cancelada",
                 id,
                 &format!("Cancelamento da venda {numero} · {caixa_nome} ({}) · {motivo}", fora.na_descricao()),

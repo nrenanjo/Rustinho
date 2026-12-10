@@ -57,6 +57,9 @@ CLASSES = {
     # cada grupo uma grade de botões de escolha.
     ("EscolherUnidade.qml", "[escolher.linha1"): ("FORA", ESCOLHA + " (os grupos de unidades)"),
     ("EscolherUnidade.qml", "grade.modelData"): ("FORA", ESCOLHA),
+    # 016 (T075): a unidade que fica no lugar da que vai ser apagada, e o componente de escolha em cartões.
+    ("EscolherUnidade.qml", "apagarUnidade.outras"): ("FORA", ESCOLHA + " (a unidade substituta)"),
+    ("EscolherOpcao.qml", "escolha.opcoes"): ("FORA", ESCOLHA),
     ("Etapas.qml", "etapas.modelo"): ("FORA", ESCOLHA + " (etapas da ordem)"),
     ("GraficoBarras.qml", "grafico.barras"): ("FORA", "gráfico"),
     ("ImportarCadastros.qml", "painel.previa ? ["): ("FORA", PREVIA + " (contagem por tipo)"),
@@ -110,7 +113,9 @@ CLASSES = {
     ("SecaoVendidos.qml", "secao.dados ? secao.dados.itens"): ("LISTA", "peças vendidas"),
     ("Selecao.qml", ""): ("FORA", MENU),
     ("TelaCaixa.qml", '!tela.r ? [] : [["Troco inicial"'): ("FORA", RESUMO),
-    ("TelaCaixa.qml", "tela.r ? tela.r.movimentos"): ("LISTA", "sangrias e suprimentos"),
+    # 016 (T076): no Caixa da loja toda, o total de cada pessoa (nome e valores).
+    ("TelaCaixa.qml", "tela.r ? tela.r.porUsuario"): ("FORA", RESUMO + " (por pessoa)"),
+    ("TelaCaixa.qml", "tela.r ? tela.r.movimentos"):("LISTA", "sangrias e suprimentos"),
     ("TelaCaixa.qml", "tela.estado ? tela.estado.historico"): ("LISTA", "caixas anteriores"),
     ("TelaCaixa.qml", "tela.vendas"): ("LISTA", "vendas do caixa (LinhaVenda)"),
     ("TelaCompra.qml", ""): ("FORA", D_V5 + " (LinhaItemCompra)"),
@@ -159,9 +164,10 @@ CLASSES = {
     ("TelaInicio.qml", "tela.faixas"): ("FORA", "notificações"),
     ("TelaInicio.qml", "tela.quadrados"): ("FORA", "notificações"),
     ("TelaInicio.qml", "tela.menu.todos"): ("FORA", "cartões da Início: xadrez próprio (V-7)"),
-    ("TelaInicio.qml", "tela.trabalhos && tela.trabalhos.meus"): ("LISTA", "trabalhos guardados deste usuário"),
-    ("TelaInicio.qml", "tela.trabalhos && tela.trabalhos.deOutroCaixa"): ("FORA", AVISOS + " (trabalhos de outro caixa, só o aviso)"),
-    ("TelaInicio.qml", "tela.trabalhos && tela.trabalhos.deUsuariosDesativados"): ("LISTA", "trabalhos de usuários desativados"),
+    # T081 F3: a lista dos rascunhos mudou do Início para a tela Rascunhos.
+    ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.meus"): ("LISTA", "trabalhos guardados deste usuário"),
+    ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deOutroCaixa"): ("FORA", AVISOS + " (trabalhos de outro caixa, só o aviso)"),
+    ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deUsuariosDesativados"): ("LISTA", "trabalhos de usuários desativados"),
     ("TelaJuntar.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas achados na rede"),
     ("TelaOrcamentos.qml", "tela.itens"): ("LISTA", "orçamentos (LinhaVenda)"),
     ("TelaOrdem.qml", "tela.achados"): ("FORA", MENU),

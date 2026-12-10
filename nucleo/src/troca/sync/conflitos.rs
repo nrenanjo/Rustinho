@@ -333,6 +333,7 @@ pub(super) fn nome_no_resumo(t: &str) -> &'static str {
         "produto_codigo_antigo" => "Lista de códigos antigos das peças",
         "produto_gtin" => "Lista de códigos de barras (GTIN) das peças",
         "produto_juncao" => "Lista de peças juntadas",
+        "produto_apagado" => "Lista de peças apagadas",
         "faixa_codigo" => "Lista de faixas de códigos das peças",
         "estoque_movimento" => "Lista de movimentos de estoque",
         "pessoa" => "Lista de clientes e fornecedores",
@@ -363,6 +364,7 @@ pub(super) fn nome_no_resumo(t: &str) -> &'static str {
         "ordem_servico_item" => "Lista de itens das ordens de serviço",
         "auditoria" => "Histórico",
         "sync_resolucao" => "Lista de decisões do gerente sobre diferenças entre caixas",
+        "trabalho" => "Lista de rascunhos",
         outra => nome_da_tabela(outra),
     }
 }
@@ -376,8 +378,10 @@ pub(super) fn nome_da_tabela(t: &str) -> &'static str {
         | "produto_fornecedor"
         | "produto_codigo_antigo"
         | "produto_gtin"
-        | "produto_juncao" => "Peça",
+        | "produto_juncao"
+        | "produto_apagado" => "Peça",
         "faixa_codigo" => "Faixa de códigos das peças",
+        "trabalho" => "Rascunho",
         "pessoa" | "pessoa_veiculo" => "Cliente ou fornecedor",
         "usuario" => "Usuário",
         "config" => "Configuração da loja",

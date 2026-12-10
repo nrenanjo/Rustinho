@@ -311,23 +311,27 @@ def conferir(nome, foto, textos, tem=(), nao_tem=(), igual=(), sem_igual=(), sem
     """tem/nao_tem: pedaço de algum texto; igual/sem_igual: o texto inteiro;
     sem_percentual: nenhum número com % (um % de lucro ou margem)."""
     todos = [simples(t) for _, _, t in textos]
+    # 016 T084: as linhas TESTE_… do despejo (ex.: TESTE_MARGEM:32, da T080) não são texto na tela; contadas, o
+    # nao_tem "margem" da caixa-compra reprovava sem nada na tela dizer margem. Saem só das conferências do que NÃO
+    # pode aparecer: o tem/igual continua vendo todas (o caso E da navegação guiada exige "TESTE_PILHA:3").
+    visiveis = [simples(t) for _, _, t in textos if not t.startswith("TESTE_")]
     erros = []
     if sem_percentual:
-        achados = [x for x in todos if re.search(r"\d\s*%", x)]
+        achados = [x for x in visiveis if re.search(r"\d\s*%", x)]
         if achados:
             erros.append(f"apareceu um percentual em {achados[:3]}")
     for t in tem:
         if not any(simples(t) in x for x in todos):
             erros.append(f"faltou \"{t}\"")
     for t in nao_tem:
-        achados = [x for x in todos if simples(t) in x]
+        achados = [x for x in visiveis if simples(t) in x]
         if achados:
             erros.append(f"apareceu \"{t}\" em {achados[:3]}")
     for t in igual:
         if simples(t) not in todos:
             erros.append(f"faltou o texto \"{t}\"")
     for t in sem_igual:
-        if simples(t) in todos:
+        if simples(t) in visiveis:
             erros.append(f"apareceu o texto \"{t}\"")
     print(("✔ " if not erros else "✘ ") + nome + ("" if not erros else ": " + "; ".join(erros) + f" (foto: {foto})"))
     return not erros
@@ -350,10 +354,13 @@ def main():
         casos = [
             # (nome, usuário, tela, propriedades, conferências)
             ("caixa-peca", "Bia", "TelaPeca", {"produtoId": filtro},
-             dict(tem=["ficam com o gerente", "Preço de revenda", "100,00"],
-                  nao_tem=["sobre o custo"], sem_igual=["Custo"])),
+             # 016 T084 M2 (dono, 09/12): a nota do caixa só avisa a senha, sem falar de custo nem de lucro.
+             dict(tem=["Mudar o preço de venda de uma peça já cadastrada pede a senha do gerente", "Preço de revenda",
+                       "100,00"],
+                  nao_tem=["sobre o custo", "ficam com o gerente", "% de lucro"], sem_igual=["Custo"])),
             ("gerente-peca", "Ana", "TelaPeca", {"produtoId": filtro},
-             dict(tem=["sobre o custo", "Preço de revenda"], nao_tem=["ficam com o gerente"], igual=["Custo"])),
+             dict(tem=["sobre o custo", "Preço de revenda"],
+                  nao_tem=["Mudar o preço de venda de uma peça já cadastrada"], igual=["Custo"])),
             ("caixa-compra", "Bia", "TelaCompra", {"compraId": compra},
              # O nome da opção "pelo % de lucro de cada peça" pode aparecer;
              # nenhum valor de % nem margem.

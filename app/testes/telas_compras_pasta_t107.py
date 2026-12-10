@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-"""Roteiro da T107 (texto Q do proprietário, 21/11/2026): "Escolher uma pasta" em Compras › Importar XML, no mesmo
-padrão de Peças › Trazer cadastros pelo XML: uma pasta inteira, com as subpastas, vai à importação das notas de
-compra. A escolha de arquivos (o "Importar XML", F2) continua como era.
+"""Roteiro da T107 (texto Q do proprietário, 21/11/2026), refeito pelo pedido do proprietário de 09/12/2026 (016):
+"A tela de Compras deve seguir o estilo das janelas de Peças. [...] O comportamento da tela de Compras deve ser igual
+à tela Peças." Como em Peças › Importar XML, o topo de Compras só tem o "Importar XML" (F2); ele abre uma janelinha
+com "Escolher arquivos" e "Escolher uma pasta" (uma pasta inteira, com as subpastas, vai à mesma importação).
 
-  ESTÁTICA  no código: o botão "Escolher uma pasta" abre um FolderDialog que manda a pasta à mesma importação
-            (`tela.importar([selectedFolder])`); o "Importar XML" continua com o F2 e a janela de arquivos.
-  TELA      Compras, com a nota guardada numa subpasta de Downloads (notas/2026/): o botão está ao lado do
-            "Importar XML"; ele abre a janela de pasta; escolhida a Downloads, a importação chega à nota da subpasta
-            (o aviso cita o arquivo dela); o F2 continua abrindo a janela de arquivos.
+  ESTÁTICA  no código: o topo (Cabecalho) não tem mais o botão solto "Escolher uma pasta"; o "Importar XML" e o F2
+            abrem a janelinha `escolherImportacao`; nela, "Escolher arquivos" abre a janela de arquivos (vários) e
+            "Escolher uma pasta" abre o FolderDialog que manda a pasta à mesma importação
+            (`tela.importar([selectedFolder])`); a janelinha também aceita arrastar.
+  TELA      Compras, com a nota guardada numa subpasta de Downloads (notas/2026/): o topo não mostra o
+            "Escolher uma pasta"; o "Importar XML" abre a janelinha com o título e os dois botões; o da pasta abre a
+            janela de pasta; escolhida a Downloads, a importação chega à nota da subpasta (o aviso cita o arquivo
+            dela); o F2 abre a janelinha de novo e o "Escolher arquivos" abre a janela de arquivos.
 
 O programa dos roteiros confere a assinatura com as autoridades de verdade: a nota de exemplo (assinada pela PKI de
 teste) é recusada com o nome do arquivo no aviso. É a prova de que a pasta e a subpasta foram lidas.
@@ -37,18 +41,46 @@ QML = os.path.join(RAIZ, "app", "qml", "TelaCompras.qml")
 TITULO_PASTA = "Escolha a pasta com os XMLs das notas de compra"
 TITULO_ARQUIVOS = "Escolha os XMLs das notas de compra"
 NOTA = "nota-da-subpasta.xml"
+TITULO_JANELINHA = "Trazer notas de compra pelo XML"
 
 
 def estatica(caminho=QML):
     """[(o que falta)] no código."""
     t = open(caminho, encoding="utf-8").read()
     faltas = []
-    if '"Escolher uma pasta"' not in t or "seletorPasta.open()" not in t:
-        faltas.append("não há o botão Escolher uma pasta")
+    m = re.search(r"Cabecalho\s*\{\s*id: cabecalhoDeCompras(.*?)\n        \}", t, re.S)
+    if not m:
+        faltas.append("não achei o topo (cabecalhoDeCompras)")
+    else:
+        topo = m.group(1)
+        if "Escolher uma pasta" in topo or "seletorPasta.open()" in topo:
+            faltas.append("o topo ainda tem o botão solto Escolher uma pasta")
+        if not re.search(r'text: "Importar XML"[^}]*atalho: "F2"[^}]*onClicked: escolherImportacao\.open\(\)', topo, re.S):
+            faltas.append("o Importar XML do topo não abre a janelinha")
+    if not re.search(r'sequence: "F2"[^}]*onActivated: escolherImportacao\.open\(\)', t, re.S):
+        faltas.append("o F2 não abre a janelinha")
+    # Só o bloco da janelinha (do "    Painel {" ao "    }" do mesmo recuo): a DropArea da tela não vale por ela.
+    j = re.search(r"\n    Painel \{\n        id: escolherImportacao\n(.*?)\n    \}\n", t, re.S)
+    if not j:
+        faltas.append("não há a janelinha escolherImportacao")
+    else:
+        corpo = j.group(1)
+        if TITULO_JANELINHA not in corpo:
+            faltas.append("a janelinha não tem o título")
+        if not re.search(r'text: "Escolher arquivos"[^}]*onClicked: \{ escolherImportacao\.close\(\); seletor\.open\(\) \}',
+                         corpo, re.S):
+            faltas.append("a janelinha não tem o Escolher arquivos (que fecha a janelinha e abre a janela)")
+        if not re.search(r'text: "Escolher uma pasta"[^}]*onClicked: \{ escolherImportacao\.close\(\); seletorPasta\.open\(\) \}',
+                         corpo, re.S):
+            faltas.append("a janelinha não tem o Escolher uma pasta (que fecha a janelinha e abre a janela)")
+        if not re.search(r"DropArea \{.*?escolherImportacao\.close\(\).*?tela\.importar\(", corpo, re.S):
+            faltas.append("a janelinha não aceita arrastar (fechando-se antes de importar)")
+    # Arrastar para a tela com a janelinha aberta também a fecha (achado 4 da revisão de 09/12).
+    k = re.search(r"\n    DropArea \{\n(.*?)\n    \}\n", t, re.S)
+    if not k or not re.search(r"escolherImportacao\.close\(\).*?tela\.importar\(", k.group(1), re.S):
+        faltas.append("arrastar para a tela não fecha a janelinha antes de importar")
     if not re.search(r"FolderDialog\s*\{[^}]*onAccepted:\s*tela\.importar\(\[selectedFolder\]\)", t, re.S):
         faltas.append("a pasta não vai à mesma importação")
-    if not re.search(r'text: "Importar XML"\s*\n\s*icone: "mais"\s*\n\s*atalho: "F2"\s*\n\s*onClicked: seletor\.open\(\)', t):
-        faltas.append("o Importar XML (F2, janela de arquivos) mudou")
     if "fileMode: FileDialog.OpenFiles" not in t:
         faltas.append("a janela de arquivos não escolhe mais vários arquivos")
     return faltas
@@ -71,7 +103,8 @@ def main():
         certo &= bool(condicao)
 
     faltas = estatica()
-    ok("ESTÁTICA: o Escolher uma pasta manda a pasta à mesma importação; o Importar XML (F2) como era", not faltas,
+    ok("ESTÁTICA: o topo só tem o Importar XML (F2), que abre a janelinha com Escolher arquivos e Escolher uma pasta",
+       not faltas,
        str(faltas))
 
     for p in ("Xvfb", "xdotool", "import"):
@@ -104,7 +137,15 @@ def main():
             if not botao(tx, "Importar XML"):
                 raise RuntimeError(f"INSTRUMENTAÇÃO: Compras não abriu (foto {r.foto('-instr')})")
             f = r.foto("-1-tela")
-            ok("TELA: o Escolher uma pasta está ao lado do Importar XML", botao(tx, "Escolher uma pasta"), f"foto {f}")
+            ok("TELA: o topo de Compras não tem o botão solto Escolher uma pasta (como Peças)",
+               not botao(tx, "Escolher uma pasta"), f"foto {f}")
+            r.clicar("Importar XML")
+            time.sleep(1.5)
+            tx = [t for _, _, t in r.textos()]
+            f = r.foto("-1b-janelinha")
+            ok("TELA: o Importar XML abre a janelinha com o título", any(TITULO_JANELINHA in t for t in tx), f"foto {f}")
+            ok("TELA: a janelinha tem o Escolher arquivos e o Escolher uma pasta",
+               botao(tx, "Escolher arquivos") and botao(tx, "Escolher uma pasta"), f"foto {f}")
             if botao(tx, "Escolher uma pasta"):
                 r.clicar("Escolher uma pasta")
                 time.sleep(2)
@@ -127,16 +168,21 @@ def main():
                             time.sleep(1)
                     ok("TELA: escolhida a Downloads, a importação chega à nota da subpasta (notas/2026)", chegou,
                        f"foto {r.foto('-3-depois')}")
-            # O Importar XML (F2) continua abrindo a janela de arquivos. (O Esc só se a importação abriu outra tela:
-            # na tela de Compras, ele voltaria ao Início.)
+            # O F2 abre a janelinha de novo; nela, o Escolher arquivos abre a janela de arquivos. (O Esc só se a
+            # importação abriu outra tela: na tela de Compras, ele voltaria ao Início.)
             nav.devolver_teclado()
             if not botao([t for _, _, t in r.textos()], "Importar XML"):
                 xdo("key", "Escape")
                 time.sleep(1.5)
-            r.clicar("Importar XML")
+            xdo("key", "F2")
+            time.sleep(1.5)
+            tx = [t for _, _, t in r.textos()]
+            ok("TELA: o F2 abre a mesma janelinha", any(TITULO_JANELINHA in t for t in tx) and botao(tx, "Escolher arquivos"),
+               f"foto {r.foto('-4a-f2')}")
+            r.clicar("Escolher arquivos")
             time.sleep(2)
             arquivos = nav.janela_de_arquivos(TITULO_ARQUIVOS)
-            ok("TELA: o Importar XML continua abrindo a janela de arquivos", arquivos is not None,
+            ok("TELA: o Escolher arquivos abre a janela de arquivos", arquivos is not None,
                f"foto {r.foto('-4-arquivos')}")
             if arquivos:
                 xdo("windowfocus", "--sync", arquivos[4])

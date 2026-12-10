@@ -10,6 +10,9 @@ import rustinho
 // "Não importadas", em Compras. Nada aqui muda o cadastro da loja.
 Painel {
     id: janelaConflito
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "CNPJ da nota é diferente"
+    tamanhoTitulo: Tema.estreito ? 24 : 28
     property var conflito: null
     property bool conferindo: false
     property bool descartando: false
@@ -71,12 +74,6 @@ Painel {
                     ColumnLayout {
                         spacing: 4
                         Layout.fillWidth: true
-                        Titulo {
-                            text: "CNPJ da nota é diferente"
-                            font.pixelSize: Tema.estreito ? 24 : 28
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                        }
                         Nota {
                             text: "O destinatário desta nota não é a loja. Ela não entra como compra; confira antes de decidir."
                             Layout.fillWidth: true
@@ -152,7 +149,8 @@ Painel {
                 // D-IMG-3: avisa como revelar os CNPJs sem mudar a regra de sigilo ("Mostrar valores").
                 Nota {
                     visible: Tema.oculto
-                    text: "Os CNPJs estão escondidos. Use “Mostrar valores” no canto superior para comparar."
+                    // 016 T080: o olho é só um ícone, junto dos botões do topo.
+                    text: "Os CNPJs estão escondidos. Toque no olho, no topo da tela, para comparar."
                     font.pixelSize: 13
                     Layout.fillWidth: true
                 }

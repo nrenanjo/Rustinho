@@ -23,6 +23,11 @@ FocusScope {
     property bool carregando: true
     // R2 (REC-1 / REC-2): retrato único do cadastro de pessoa e indicador honesto de rascunho guardado.
     property var rascunhoRecuperado: null
+    // T081 F5: a ficha (no formato do `coletar()`) como estava quando o rascunho começou; vai junto no retrato.
+    property var fichaBase: null
+    // T081 F3: rascunho retomado → a guia acende no que falta; vindo dos Rascunhos → salvar volta para lá.
+    property bool guiarAoAbrir: false
+    property bool voltarAoConcluir: false
     property string trabalhoDesativadoId: ""
     property string rascunhoId: ""
     property string rascunhoStatus: ""
@@ -45,19 +50,72 @@ FocusScope {
             return
         }
         preencher(r.dados)
+        fichaBase = coletar()
         if (rascunhoRecuperado && rascunhoRecuperado.estado) {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
-            restaurarRetrato(rec.estado)
-            rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+            const status = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+            const est = rec.estado
+            const anotada = est.ficha && typeof est.ficha === "object" ? est.ficha : null
+            // T081 F5: com a base guardada, o que mudou só no cadastro fica; o que mudou nos dois, a pessoa escolhe.
+            const m = anotada && est.base && typeof est.base === "object"
+                    ? janela.mesclarRascunho(est.base, anotada, fichaBase) : null
+            if (m && m.conflitos.length > 0) {
+                carregando = false
+                janela.escolherDoRascunho(m.conflitos.map(c => ({
+                    chave: c.chave, rotulo: rotuloDoCampo(c.chave),
+                    agora: textoDoCampo(c.chave, c.agora), anotado: textoDoCampo(c.chave, c.anotado)
+                })), escolhas => {
+                    for (const c of m.conflitos)
+                        m.ficha[c.chave] = escolhas[c.chave] === "agora" ? c.agora : c.anotado
+                    restaurarRetrato(Object.assign({}, est, { ficha: m.ficha }))
+                    rascunhoStatus = status
+                    Qt.callLater(() => {
+                        if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
+                            documento.focarNoFim()
+                    })
+                }, () => janela.voltar())
+                return
+            }
+            restaurarRetrato(m ? Object.assign({}, est, { ficha: m.ficha }) : est)
+            guiarAoAbrir = true
+            rascunhoStatus = status
         }
         carregando = false
+    }
+
+    // T081 F5: o nome de cada campo do `coletar()` na escolha do rascunho, e o valor em texto.
+    function rotuloDoCampo(k) {
+        const nomes = {
+            codigo: "Código", cliente: "Cliente", fornecedor: "Fornecedor", tipo: "Pessoa física ou empresa",
+            nome: "Nome", fantasia: "Nome fantasia", documento: "CPF ou CNPJ", ie: "Inscrição estadual",
+            indicadorIe: "Isento de inscrição estadual", telefone: "Telefone", celular: "Celular", email: "E-mail",
+            cep: "CEP", logradouro: "Endereço", numero: "Número", complemento: "Complemento", bairro: "Bairro",
+            municipio: "Município", municipioIbge: "Código do município", uf: "Estado",
+            limiteCredito: "Limite de crédito", diaVencimento: "Dia de vencimento", observacoes: "Observações",
+            ativo: "Ativo", veiculos: "Veículos"
+        }
+        return nomes[k] || k
+    }
+    function textoDoCampo(k, v) {
+        if (v === undefined || v === null || v === "")
+            return "(vazio)"
+        if (typeof v === "boolean")
+            return v ? "Sim" : "Não"
+        if (k === "tipo")
+            return v === "J" ? "Empresa" : "Pessoa física"
+        if (k === "indicadorIe")
+            return v === 2 ? "Sim" : "Não"
+        if (k === "veiculos" && Array.isArray(v))
+            return v.map(x => [x.placa, x.descricao].filter(y => y).join(" ")).join("\n") || "(vazio)"
+        return String(v)
     }
 
     function coletarRetrato() {
         return {
             ficha: coletar(),
+            base: fichaBase,
             papel: papel,
             rolagemY: rolagem.contentY,
             chave: chave
@@ -85,10 +143,11 @@ FocusScope {
         alterado = true
     }
 
-    function guardarRascunhoAgora() {
+    // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
+    function guardarRascunhoAgora(anotar) {
         timerRascunho.stop()
         if (!alterado || carregando || trabalhoDesativadoId !== "")
-            return
+            return false
         const tituloPessoa = nome.texto.trim() !== "" ? nome.texto.trim()
                            : (ficha && ficha.nome ? ficha.nome : (papel === "fornecedor" ? "Novo fornecedor" : "Novo cliente"))
         const r = Api.chamar("trabalho_guardar", {
@@ -98,16 +157,18 @@ FocusScope {
             titulo: tituloPessoa,
             estado: coletarRetrato(),
             baseAtualizadoEm: ficha && ficha.atualizadoEm ? ficha.atualizadoEm : "",
-            chaveOperacao: chave
+            chaveOperacao: chave,
+            anotar: anotar === true
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
             rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
             rascunhoFalhou = false
-        } else {
-            rascunhoStatus = "Não foi possível guardar"
-            rascunhoFalhou = true
+            return true
         }
+        rascunhoStatus = "Não foi possível guardar"
+        rascunhoFalhou = true
+        return false
     }
 
     function concluirRascunho() {
@@ -353,8 +414,14 @@ FocusScope {
                 concluirRascunho()
                 chave = Api.novaChave()
                 preencher(r.dados)
+                fichaBase = coletar()
                 pessoaId = r.dados.id
                 janela.avisar(eraNova ? "Cadastro feito." : "Alterações salvas.", "ok")
+                if (tela.voltarAoConcluir) {
+                    // T081 F3: veio dos Rascunhos; concluída a ficha, volta para lá.
+                    tela.voltarAoConcluir = false
+                    janela.voltar()
+                }
             } else {
                 mostrarErro(r.campo, r.erro)
             }
@@ -401,8 +468,10 @@ FocusScope {
             const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Cadastro")
             janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
         } else if (alterado)
-            janela.confirmar("Descartar alterações?", "O que você mudou neste cadastro ainda não foi salvo.",
-                             "Descartar", () => tela.descartarRascunho(() => janela.voltar()), "perigo")
+            janela.confirmarDescarteOuAnotar("Descartar alterações?",
+                                             "O que você mudou neste cadastro ainda não foi salvo. Anotar guarda nos Rascunhos para terminar depois.",
+                                             () => tela.descartarRascunho(() => janela.voltar()),
+                                             () => tela.guardarRascunhoAgora(true))
         else
             janela.voltar()
     }
@@ -874,6 +943,15 @@ FocusScope {
     StackView.onActivated: {
         if (janela && janela.retornandoDeF11)
             return
+        if (guiarAoAbrir) {
+            // T081 F3: rascunho retomado: a guia acende no que falta; sem pendência, cursor no fim do documento.
+            guiarAoAbrir = false
+            Qt.callLater(() => {
+                if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
+                    documento.focarNoFim()
+            })
+            return
+        }
         if (nova)
             documento.focar()
         else

@@ -41,6 +41,75 @@ FocusScope {
     }
     readonly property int folhas: total > 0 ? Math.ceil((inicio - 1 + total) / porFolha) : 0
 
+    // 016 T081 F1 (dono, 09/12, "nada se perde"): a lista montada fica guardada nos Rascunhos. O ponto de partida é
+    // a lista como a tela abriu (vinda da peça ou da compra): só o que a pessoa juntou depois disso vira rascunho.
+    property var rascunhoRecuperado: null
+    property string trabalhoDesativadoId: ""
+    property string _partida: ""
+    property bool _pronta: false
+    readonly property bool alterado: {
+        versaoDasQuantidades
+        return _pronta && JSON.stringify(retratoDaLista()) !== _partida
+    }
+    function retratoDaLista() {
+        const todas = itens.concat(bloqueadas)
+        return {
+            itens: todas.filter(i => (i.quantidade || 0) > 0).map(i => ({ produtoId: i.etiqueta.produtoId, quantidade: i.quantidade })),
+            modelo: modelo, inicio: inicio, barras: comBarras, loja: comLoja
+        }
+    }
+    function guardarRascunhoAgora(anotar) {
+        return rascunho.guardar(anotar)
+    }
+    RascunhoDaTela {
+        id: rascunho
+        janela: tela.janela
+        tipo: "etiquetas"
+        ondeDescarta: "etiquetas"
+        desativadoId: tela.trabalhoDesativadoId
+        titulo: function () {
+            const n = tela.itens.length + tela.bloqueadas.length
+            return n === 0 ? "Etiquetas" : (n === 1 ? "Etiquetas de " + (tela.itens.concat(tela.bloqueadas))[0].etiqueta.nome
+                                                   : "Etiquetas de " + n + " peças")
+        }
+        retrato: function () { return tela.retratoDaLista() }
+        temOQueGuardar: function () { return tela.alterado }
+    }
+    onItensChanged: if (_pronta) rascunho.mudou()
+    onBloqueadasChanged: if (_pronta) rascunho.mudou()
+    onVersaoDasQuantidadesChanged: if (_pronta) rascunho.mudou()
+    onModeloChanged: if (_pronta) rascunho.mudou()
+    onInicioChanged: if (_pronta) rascunho.mudou()
+    onComBarrasChanged: if (_pronta) rascunho.mudou()
+    onComLojaChanged: if (_pronta) rascunho.mudou()
+
+    // A lista anotada volta: cada peça é conferida de novo (a que não sai agora fica à parte, com a causa de agora;
+    // a que não existe mais sai).
+    function retomar(est) {
+        if (typeof est.modelo === "string" && opcoes && opcoes.modelos.some(x => x.id === est.modelo))
+            modelo = est.modelo
+        if (typeof est.inicio === "number" && est.inicio >= 1)
+            inicio = est.inicio
+        if (typeof est.barras === "boolean")
+            comBarras = est.barras
+        if (typeof est.loja === "boolean")
+            comLoja = est.loja
+        const lista = []
+        const fora = []
+        for (const i of (Array.isArray(est.itens) ? est.itens : [])) {
+            const q = Math.max(1, Math.min(999, parseInt(i.quantidade) || 1))
+            const r = Api.chamar("etiqueta_previa", { id: String(i.produtoId || "") })
+            if (!r.ok)
+                continue
+            if (r.dados.bloqueio)
+                fora.push({ etiqueta: r.dados, quantidade: q })
+            else
+                lista.push({ etiqueta: r.dados, quantidade: q })
+        }
+        itens = lista
+        bloqueadas = fora
+    }
+
     function carregar() {
         const r = Api.chamar("etiquetas_opcoes")
         if (r.ok) {
@@ -65,6 +134,16 @@ FocusScope {
                 bloqueadas = c.dados.filter(x => !!x.etiqueta.bloqueio)
             }
         }
+        _partida = JSON.stringify(retratoDaLista())
+        if (rascunhoRecuperado && rascunhoRecuperado.estado) {
+            const rec = rascunhoRecuperado
+            rascunhoRecuperado = null
+            rascunho.rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
+            retomar(rec.estado)
+            rascunho.status = rec.resumo && rec.resumo.atualizadoTexto
+                              ? "Rascunho retomado (" + rec.resumo.atualizadoTexto + ")" : "Rascunho retomado"
+        }
+        _pronta = true
     }
 
     function adicionar(id, quantidade) {
@@ -194,12 +273,16 @@ FocusScope {
         const r = JSON.parse(Sistema.imprimir("etiquetas", JSON.stringify(pedido)))
         if (!r.ok)
             janela.avisar(r.erro, "erro")
-        else if (r.dados.impresso)
+        else if (r.dados.impresso) {
             janela.avisar("Enviado para a impressora.", "ok")
+            // T081 F1: impressa, a lista sai dos Rascunhos (o que mudar daqui em diante volta a ser guardado).
+            rascunho.concluir()
+            _partida = JSON.stringify(retratoDaLista())
+        }
     }
 
     function aoEsc() {
-        janela.voltar()
+        rascunho.sair("Descartar as etiquetas?", "A lista de etiquetas ainda não foi impressa.")
     }
     function focarBusca() {
         busca.focar()
@@ -223,6 +306,13 @@ FocusScope {
             titulo: "Etiquetas"
             subtitulo: "Preço e código de barras em folha A4 de etiquetas adesivas"
             Layout.fillWidth: true
+            Rotulo {
+                visible: tela.alterado && rascunho.status !== ""
+                text: rascunho.status
+                color: rascunho.falhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
+                Layout.alignment: Qt.AlignVCenter
+                Layout.rightMargin: 6
+            }
             Rotulo {
                 visible: tela.total > 0
                 text: tela.total + (tela.total === 1 ? " etiqueta" : " etiquetas") + " · " + tela.folhas + (tela.folhas === 1 ? " folha" : " folhas")
@@ -269,6 +359,7 @@ FocusScope {
                 }
                 ListView {
                     id: lista
+                    objectName: "listaDeEtiquetas"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -454,6 +545,7 @@ FocusScope {
 
             // ---------- Folha ----------
             Flickable {
+                objectName: "rolagemDaFolha"
                 visible: !Tema.estreito || tela.parte === "folha"
                 Layout.fillWidth: Tema.estreito
                 Layout.preferredWidth: Tema.estreito ? -1 : 420

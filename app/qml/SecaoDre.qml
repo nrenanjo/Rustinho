@@ -76,6 +76,7 @@ FocusScope {
 
     Flickable {
         id: rolagem
+        objectName: "rolagemDaDre"
         anchors.fill: parent
         clip: true
         contentHeight: corpo.implicitHeight + 24

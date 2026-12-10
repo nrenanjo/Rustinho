@@ -120,6 +120,7 @@ FocusScope {
 
         ListView {
             id: lista
+            objectName: "listaDeOrdens"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

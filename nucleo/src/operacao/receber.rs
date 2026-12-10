@@ -921,8 +921,10 @@ pub fn calcular(conn: &Connection, e: &ReceberEntrada) -> Resultado<ReceberCalcu
 
 /// Lança o recebimento no caixa aberto deste computador.
 pub fn receber(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &ReceberEntrada) -> Resultado<String> {
-    let sessao =
-        caixa::sessao_aberta(conn, dispositivo)?.ok_or_else(|| Erro::validacao("Abra o caixa antes de receber."))?;
+    // 016 T076: com o caixa da loja toda, fora da gaveta, recebe no caixa aberto da gaveta (D-T076-P2), com o nome
+    // deste computador (D-T076-P4).
+    let sessao = caixa::exigir_sessao_para_receber(conn, dispositivo, "Abra o caixa antes de receber.")?;
+    let caixa_nome = caixa::nome_de_quem_vende(conn, dispositivo, &sessao)?;
     match caixa::FORMAS.iter().find(|f| f.0 == e.forma) {
         None => return Err(Erro::campo("forma", "Escolha como o cliente pagou.")),
         Some((f, ..)) if *f == "crediario" => return Err(Erro::campo("forma", "Crediário não paga crediário.")),
@@ -959,7 +961,7 @@ pub fn receber(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Receb
             e.cliente_id,
             numero,
             dispositivo,
-            sessao.caixa_nome,
+            caixa_nome,
             sessao.id,
             e.forma,
             c.v_recebido - c.v_troco,
@@ -1006,7 +1008,7 @@ pub fn receber(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Receb
         &e.cliente_id,
         &[format!(
             "Recebimento {numero} · {} · R$ {}",
-            sessao.caixa_nome,
+            caixa_nome,
             numeros::escrever_dinheiro(c.v_recebido - c.v_troco)
         )],
     )?;
@@ -1047,6 +1049,10 @@ pub fn estornar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     let motivo = texto::limpar(motivo);
     if motivo.is_empty() {
         return Err(Erro::campo("motivo", "Diga o motivo do estorno."));
+    }
+    // 016 T076 (D-T076-P1): com o caixa da loja toda, o dinheiro só volta ao cliente na gaveta.
+    if forma == "dinheiro" && valor > 0 {
+        caixa::exigir_gaveta_para_dinheiro(conn, dispositivo, "estorne este recebimento por lá.")?;
     }
     // 0915-L (R14): o cheque do recebimento conferido antes de mudar qualquer coisa.
     crate::sync::exigir_filhos_prontos(conn, "cheque", "recebimento_id", id)?;

@@ -11,7 +11,7 @@ Compras (T054):
   C4  Ver numa nota abre a janelinha daquela nota;
   C5  com a janelinha aberta, o "Mostrar valores" do canto da tela continua no
       mesmo lugar, um só (não duplicado), e responde ao clique: os números aparecem na janelinha e o
-      controle vira "Esconder"; outro clique esconde de novo;
+      controle vira "Esconder valores" (016 T080: o nome do ícone); outro clique esconde de novo;
   C6  "Descartar nota" na janelinha tira a nota da lista na hora;
   C7  fechada a janelinha, o controle volta ao lugar de sempre e funciona;
   C8  o mesmo em janelas menores (1024 x 600, 800 x 520, 640 x 480 e
@@ -283,7 +283,7 @@ def casos_compras(modelo, fotos, w, h, completo):
         # C5: o controle do canto com a janelinha aberta.
         olho = igual(t, "Mostrar valores")
         # T054-R4 da revisão: um controle só ("não duplicar o controle").
-        um_so = len(olho) + len(igual(t, "Esconder")) == 1
+        um_so = len(olho) + len(igual(t, "Esconder valores")) == 1
         mesmo_lugar = olho and olho_antes and abs(olho[0][0] - olho_antes[0][0]) <= 2 \
             and abs(olho[0][1] - olho_antes[0][1]) <= 2
         dentro = olho and 0 < olho[0][0] < ww and 0 < olho[0][1] < wh
@@ -293,10 +293,10 @@ def casos_compras(modelo, fotos, w, h, completo):
             time.sleep(0.8)
             t2 = rr.textos()
             rr.foto("-4-olho-aberto")
-            clicou = bool(achar(t2, "11.222.333/0001-81") and igual(t2, "Esconder")
+            clicou = bool(achar(t2, "11.222.333/0001-81") and igual(t2, "Esconder valores")
                           and achar(t2, "CNPJ da nota é diferente"))
-            um_so = um_so and len(igual(t2, "Esconder")) + len(igual(t2, "Mostrar valores")) == 1
-            esc = igual(t2, "Esconder")
+            um_so = um_so and len(igual(t2, "Esconder valores")) + len(igual(t2, "Mostrar valores")) == 1
+            esc = igual(t2, "Esconder valores")
             if esc:
                 tela.clicar_ponto(esc[0][0], esc[0][1])
                 time.sleep(0.8)
@@ -330,9 +330,9 @@ def casos_compras(modelo, fotos, w, h, completo):
             t2 = rr.textos()
             conferir("C7", "fechada a janelinha, o controle volta ao lugar e funciona",
                      olho and olho_antes and abs(olho[0][0] - olho_antes[0][0]) <= 2
-                     and abs(olho[0][1] - olho_antes[0][1]) <= 2 and igual(t2, "Esconder"),
-                     f"olho {olho[:1]} (antes {olho_antes[:1]}), depois do clique {igual(t2, 'Esconder')[:1]}")
-            esc = igual(t2, "Esconder")
+                     and abs(olho[0][1] - olho_antes[0][1]) <= 2 and igual(t2, "Esconder valores"),
+                     f"olho {olho[:1]} (antes {olho_antes[:1]}), depois do clique {igual(t2, 'Esconder valores')[:1]}")
+            esc = igual(t2, "Esconder valores")
             if esc:
                 tela.clicar_ponto(esc[0][0], esc[0][1])
                 time.sleep(0.6)

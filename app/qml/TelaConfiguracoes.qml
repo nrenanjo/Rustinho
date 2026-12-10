@@ -277,8 +277,28 @@ FocusScope {
             else if (foco.combo)
                 foco.combo.forceActiveFocus()
         }
-        if (janela.guiaDestacar(campo, rolagem, aplicarFoco) !== true)
+        campoAcesoDaGuia = campo
+        if (janela.guiaDestacar(campo, rolagem, aplicarFoco, acesosDaGuia(campo)) !== true)
             aplicarFoco()
+    }
+    // T077: na linha do CNPJ e do Estado, ficam acesos os dois que faltam, cada um com a sua luz; o que a pessoa
+    // preenche apaga, e o outro continua aceso.
+    property Item campoAcesoDaGuia: null
+    function acesosDaGuia(campo) {
+        if (campo !== linhaDocumentos)
+            return [campo]
+        const l = []
+        const cnpj = cnpjLoja.texto.replace(/[^0-9A-Za-z]/g, "").toUpperCase()
+        const cnpjOk = cnpj.length === 14 ? cnpjLoja.cnpjValido(cnpj) : cnpj.length === 11 ? cnpjLoja.cpfValido(cnpj) : false
+        if (!cnpjOk)
+            l.push(cnpjLoja)
+        if (ufLoja.indice <= 0)
+            l.push(ufLoja)
+        return l.length > 0 ? l : [cnpjLoja, ufLoja]
+    }
+    function reacenderGuia() {
+        if (tela.guia && campoAcesoDaGuia === linhaDocumentos && janela)
+            janela.guiaAcender(acesosDaGuia(linhaDocumentos))
     }
     function iniciarGuiaNaMesmaTela(g) {
         secaoAntesDaGuia = secao
@@ -864,6 +884,11 @@ FocusScope {
                 nomeNovo.erro = r.erro
             } else if (r.campo === "codigoPedido") {
                 codigoNovo.erro = r.erro
+            } else if (r.erro && r.erro.indexOf("Ligue a troca de dados deste caixa") === 0) {
+                janela.avisar(r.erro, "erro")
+                // 016 T082 (pedido do dono, 09/12): a luz da navegação guiada mostra onde ligar a troca;
+                // com a caixinha já marcada e ainda não salva, mostra o botão de salvar.
+                janela.destacarAlvo(syncLigado.checked ? botaoSalvarSync : syncLigado, rolagem)
             } else {
                 janela.avisar(r.erro, "erro")
             }
@@ -1061,6 +1086,8 @@ FocusScope {
     // da operação é preservado se uma senha incorreta precisar ser tentada de novo.
     Painel {
         id: senhaGerenteDaAcao
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Senha do gerente"
         property string comando: ""
         property var dados: null
         property string textoEspera: ""
@@ -1129,12 +1156,6 @@ FocusScope {
 
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo {
-                text: "Senha do gerente"
-                font.pixelSize: 30
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
             Nota {
                 text: "Confirme com a senha do gerente para concluir esta ação. A senha vale só para esta operação."
                 font.pixelSize: 15
@@ -1543,13 +1564,13 @@ FocusScope {
                             maiusculas: true
                             sensivel: true
                             Layout.preferredWidth: 270
-                            onEditado: tela.marcarAlterado()
+                            onEditado: { tela.marcarAlterado(); tela.reacenderGuia() }
                         }
                         Selecao {
                             id: ufLoja
                             rotulo: "Estado"
                             Layout.preferredWidth: 100
-                            onEscolhido: tela.marcarAlterado()
+                            onEscolhido: { tela.marcarAlterado(); tela.reacenderGuia() }
                         }
                         Nota {
                             text: "O estado decide as regras de ST. O CNPJ confere se a nota de compra é mesmo para a loja."
@@ -1888,6 +1909,7 @@ FocusScope {
                     Layout.fillWidth: true
                     Marcar {
                         id: syncLigado
+                        objectName: "syncLigado"
                         text: "Trocar dados com os outros caixas"
                         Layout.fillWidth: true
                     }
@@ -1957,6 +1979,8 @@ FocusScope {
                     Row {
                         spacing: 12
                         Botao {
+                            id: botaoSalvarSync
+                            objectName: "salvarSync"
                             text: "Salvar sincronização"
                             tipo: "secundario"
                             onClicked: tela.salvarSync()

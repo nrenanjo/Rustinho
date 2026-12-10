@@ -70,12 +70,15 @@ def main():
                 "peça, olho fechado: sem custo, sem % de lucro e sem os títulos; o preço fica",
                 r.foto("-1-fechado"),
                 fechado,
-                tem=["Preço de revenda", "Mostrar valores",
-                     "Há valores escondidos pelo olho"],  # B4 da revisão: a pista
-                sem_igual=["Custo", "% sobre o custo"],
+                tem=["Mostrar valores", "100,00"],
+                # 016 T084 (dono, 09/12): sem a pista; o cliente não pode perceber que há valores escondidos.
+                nao_tem=["Há valores escondidos pelo olho", "toque no olho"],
+                # 016 T080 (D-T080-revenda): com o olho fechado, o título "Preço de revenda" some; o valor fica.
+                sem_igual=["Custo", "% sobre o custo", "Preço de revenda"],
                 sem_percentual=True,
             )
-            y_fechado = y_de(fechado, "Preço de revenda")
+            # O botão "Outros preços", logo abaixo dos preços, mede a subida (o título do preço sumiu).
+            y_fechado = y_de(fechado, "Outros preços")
             # M1 da revisão: com o olho fechado, os preços das outras tabelas levam o nome da tabela (e não quatro
             # campos só "Preço").
             if not r.clicar("Outros preços"):
@@ -86,6 +89,13 @@ def main():
             if not r.clicar("Esconder outros preços"):
                 raise RuntimeError(f"não achei o botão Esconder outros preços (veja {r.saida})")
             time.sleep(1)
+            # 016 T084: a dica do olho (o mouse parado sobre ele) fica neutra. Ela não entra no retrato de textos:
+            # a foto é para ver; o teste que reprova antes é o estatico_t084_dica_olho.py.
+            olho = r.posicao_do_texto("Mostrar valores")
+            if olho:
+                xdo("mousemove", str(olho[0]), str(olho[1]))
+                time.sleep(1.4)
+                print("FOTO da dica do olho:", r.foto("-1c-dica"), flush=True)
             if not r.clicar("Mostrar valores"):
                 raise RuntimeError(f"não achei o botão Mostrar valores (veja {r.saida})")
             time.sleep(1)
@@ -94,24 +104,24 @@ def main():
                 "peça, olho aberto: o custo e o % de lucro voltam, com os títulos",
                 r.foto("-2-aberto"),
                 aberto,
-                tem=["Preço de revenda", "Esconder"],
+                tem=["Preço de revenda", "Esconder valores"],
                 igual=["Custo", "% sobre o custo"],
                 nao_tem=["Há valores escondidos pelo olho"],
             )
-            y_aberto = y_de(aberto, "Preço de revenda")
+            y_aberto = y_de(aberto, "Outros preços")
             sobe = y_fechado is not None and y_aberto is not None and y_fechado < y_aberto
             print(("✔ " if sobe else "✘ ") + "peça: com o olho fechado, o preço sobe para o lugar do custo"
                   + ("" if sobe else f" (y fechado {y_fechado}, y aberto {y_aberto})"))
             tudo_certo &= sobe
-            if not r.clicar("Esconder"):
+            if not r.clicar("Esconder valores"):
                 raise RuntimeError(f"não achei o botão Esconder (veja {r.saida})")
             time.sleep(1)
             tudo_certo &= conferir(
                 "peça, olho fechado de novo: o custo e o % somem outra vez",
                 r.foto("-3-fechado-de-novo"),
                 r.textos(),
-                tem=["Preço de revenda"],
-                sem_igual=["Custo", "% sobre o custo"],
+                tem=["100,00"],
+                sem_igual=["Custo", "% sobre o custo", "Preço de revenda"],
                 sem_percentual=True,
             )
         finally:

@@ -46,7 +46,112 @@ Item {
 
     readonly property bool destacando: opacidadeDestaque > 0.005 && area.width > 0
     readonly property real folga: 8
-    readonly property real alcanceLuz: 58
+
+    // 016 T077 (pedido do dono, 09/12/2026, com a imagem de referência): todos os campos que faltam acesos ao mesmo
+    // tempo, cada um com o contorno magenta e a luz difusa do padrão do Rustinho (a mesma da barra de pesquisa:
+    // Tema.buscaLuz, que cai aos poucos até Tema.buscaAlcance px). `alvo` continua sendo o que guia a rolagem e o
+    // movimento; `pecas` são os itens acesos (vazio = só o alvo). Um campo (Campo, Selecao) informa a caixa desenhada
+    // (`caixaDaLuz`), e a luz abraça a caixa, sem o rótulo; os outros itens (linhas, cartões) ganham a folga em volta.
+    property var pecas: []
+    // Os retângulos acesos nesta camada (um por peça à vista).
+    property var luzes: []
+    readonly property real passoLuz: 2
+    readonly property int aneisLuz: Math.ceil(Tema.buscaAlcance / passoLuz)
+    readonly property real forcaLuz: 0.85
+    // O véu em pedaços: a janela toda menos os furos das luzes (recortados à área rolável, S-3).
+    readonly property var pedacosVeu: _pedacosDoVeu(luzes, recorte, width, height)
+
+    function _retDaPeca(it) {
+        if (!it || !it.visible || it.width <= 0 || it.height <= 0)
+            return null
+        const caixa = it.caixaDaLuz !== undefined && it.caixaDaLuz && it.caixaDaLuz.width > 0 ? it.caixaDaLuz : null
+        const base = caixa || it
+        const f = caixa ? 0 : folga
+        const p = base.mapToItem(guia, 0, 0)
+        return Qt.rect(p.x - f, p.y - f, base.width + 2 * f, base.height + 2 * f)
+    }
+    function _atualizarLuzes() {
+        if (recarregandoLista || deslizandoRegistro || aguardandoChegada) {
+            luzes = area.width > 0 ? [area] : []
+            return
+        }
+        const lista = pecas.length > 0 ? pecas : (alvo ? [alvo] : [])
+        const l = []
+        for (let i = 0; i < lista.length; i++) {
+            const r = _retDaPeca(lista[i])
+            if (r)
+                l.push(r)
+        }
+        luzes = l.length > 0 ? l : (area.width > 0 ? [area] : [])
+    }
+    function definirPecas(lista) {
+        pecas = Array.isArray(lista) ? lista.filter(x => !!x) : []
+        _atualizarLuzes()
+    }
+    // A região [x0, y0, x1, y1] menos os furos ([x1, y1, x2, y2], já dentro da região), em faixas horizontais que não
+    // se cobrem: com k furos, no máximo (2k + 1)(k + 1) pedaços.
+    function _semFuros(x0, y0, x1, y1, furos) {
+        if (furos.length === 0)
+            return [Qt.rect(x0, y0, x1 - x0, y1 - y0)]
+        const ys = [y0, y1]
+        furos.forEach(f => { ys.push(f[1]); ys.push(f[3]) })
+        const ord = Array.from(new Set(ys)).sort((a, b) => a - b)
+        const out = []
+        for (let i = 0; i + 1 < ord.length; i++) {
+            const ya = ord[i], yb = ord[i + 1]
+            if (yb <= ya)
+                continue
+            const xs = furos.filter(f => f[1] <= ya && f[3] >= yb).map(f => [f[0], f[2]]).sort((a, b) => a[0] - b[0])
+            let x = x0
+            for (let k = 0; k < xs.length; k++) {
+                if (xs[k][0] > x)
+                    out.push(Qt.rect(x, ya, xs[k][0] - x, yb - ya))
+                x = Math.max(x, xs[k][1])
+            }
+            if (x < x1)
+                out.push(Qt.rect(x, ya, x1 - x, yb - ya))
+        }
+        return out
+    }
+    function _pedacosDoVeu(ls, rc, W, H) {
+        const furos = []
+        for (let i = 0; i < ls.length; i++) {
+            const r = ls[i]
+            const x1 = Math.max(0, Math.round(Math.max(r.x, rc.x))), y1 = Math.max(0, Math.round(Math.max(r.y, rc.y)))
+            const x2 = Math.min(W, Math.round(Math.min(r.x + r.width, rc.x + rc.width)))
+            const y2 = Math.min(H, Math.round(Math.min(r.y + r.height, rc.y + rc.height)))
+            if (x2 > x1 && y2 > y1)
+                furos.push([x1, y1, x2, y2])
+        }
+        return _semFuros(0, 0, W, H, furos)
+    }
+    // T077 (a foto do roxo, 09/12): com dois campos acesos lado a lado (CNPJ e Estado), a luz de um pintava por dentro
+    // do outro. A luz de cada campo vai em pedaços: a volta dele (até Tema.buscaAlcance px) menos as caixas dos outros
+    // campos acesos, em coordenadas da própria caixa. Cada luz tem sempre (2k + 1)(k + 1) vagas (k = as outras luzes),
+    // as que sobram vazias ({luz: -1}): o número de pedaços só muda quando muda o número de luzes.
+    readonly property var pedacosLuz: _pedacosDasLuzes(luzes, Tema.buscaAlcance)
+    function _pedacosDasLuzes(ls, a) {
+        const n = ls.length, vagas = (2 * n - 1) * n, out = []
+        for (let i = 0; i < n; i++) {
+            const r = ls[i]
+            const x0 = -a, y0 = -a, x1 = r.width + a, y1 = r.height + a
+            const furos = []
+            for (let j = 0; j < n; j++) {
+                if (j === i)
+                    continue
+                const o = ls[j]
+                const fx1 = Math.max(x0, o.x - r.x), fy1 = Math.max(y0, o.y - r.y)
+                const fx2 = Math.min(x1, o.x + o.width - r.x), fy2 = Math.min(y1, o.y + o.height - r.y)
+                if (fx2 > fx1 && fy2 > fy1)
+                    furos.push([fx1, fy1, fx2, fy2])
+            }
+            const ps = _semFuros(x0, y0, x1, y1, furos)
+            for (let k = 0; k < vagas; k++)
+                out.push(k < ps.length ? { luz: i, r: ps[k] } : { luz: -1, r: Qt.rect(0, 0, 0, 0) })
+        }
+        return out
+    }
+    onAreaChanged: _atualizarLuzes()
 
     property string estado: ""      // "" | "pendente" | "erro" | "satisfeito"
     property string titulo: ""
@@ -120,11 +225,12 @@ Item {
         }))
     }
 
-    function destacar(item, rolagem, leve, aoChegar) {
+    function destacar(item, rolagem, leve, aoChegar, acesos) {
         const token = ++_tokenDestaque
         deslizandoRegistro = false
         recarregandoLista = false
         veuLeve = leve === true
+        pecas = Array.isArray(acesos) ? acesos.filter(x => !!x) : []
         alvo = item || null
         areaRolagem = rolagem || null
         if (!item) {
@@ -171,6 +277,7 @@ Item {
         recarregandoLista = false
         aguardandoChegada = false
         veuLeve = false
+        pecas = []
         alvo = null
         areaRolagem = null
         _animarOpacidadePara(0, imediato === true || Tema.movimentoReduzido)
@@ -192,6 +299,7 @@ Item {
             return
         }
         const antes = area
+        pecas = []
         alvo = novoItem
         const p = novoItem.mapToItem(guia, 0, 0)
         const novoRect = Qt.rect(p.x - folga, p.y - folga, novoItem.width + 2 * folga, novoItem.height + 2 * folga)
@@ -236,6 +344,7 @@ Item {
         }
         const p = alvo.mapToItem(guia, 0, 0)
         area = Qt.rect(p.x - folga, p.y - folga, alvo.width + 2 * folga, alvo.height + 2 * folga)
+        _atualizarLuzes()
     }
 
     function passoAcompanhamento() {
@@ -321,11 +430,6 @@ Item {
     readonly property color corVeu: Tema.roxo ? Qt.rgba(0.09, 0, 0.09, 0.5 * forcaVeu)
                                     : Tema.escuro ? Qt.rgba(0, 0, 0, 0.55 * forcaVeu)
                                     : Qt.rgba(0.16, 0.15, 0.13, 0.30 * forcaVeu)
-    readonly property real vx1: Math.max(guia.area.x, guia.recorte.x)
-    readonly property real vy1: Math.max(guia.area.y, guia.recorte.y)
-    readonly property real vx2: Math.min(guia.area.x + guia.area.width, guia.recorte.x + guia.recorte.width)
-    readonly property real vy2: Math.min(guia.area.y + guia.area.height, guia.recorte.y + guia.recorte.height)
-    readonly property bool janelaVisivel: vx2 > vx1 && vy2 > vy1
 
     Item {
         id: camadaVeu
@@ -333,35 +437,18 @@ Item {
         opacity: guia.opacidadeDestaque
         visible: guia.destacando
 
-        Rectangle {   // quando o alvo rolou inteiramente para fora da área rolável, véu contínuo sem buraco nas pílulas
-            visible: !guia.janelaVisivel
-            anchors.fill: parent
-            color: guia.corVeu
-        }
-        Rectangle {   // em cima
-            visible: guia.janelaVisivel
-            x: 0; y: 0; width: parent.width; height: Math.max(0, guia.vy1)
-            color: guia.corVeu
-        }
-        Rectangle {   // embaixo
-            visible: guia.janelaVisivel
-            x: 0; y: guia.vy2
-            width: parent.width; height: Math.max(0, parent.height - y)
-            color: guia.corVeu
-        }
-        Rectangle {   // à esquerda
-            visible: guia.janelaVisivel
-            x: 0; y: guia.vy1
-            width: Math.max(0, guia.vx1)
-            height: Math.max(0, guia.vy2 - guia.vy1)
-            color: guia.corVeu
-        }
-        Rectangle {   // à direita
-            visible: guia.janelaVisivel
-            x: guia.vx2; y: guia.vy1
-            width: Math.max(0, parent.width - x)
-            height: Math.max(0, guia.vy2 - guia.vy1)
-            color: guia.corVeu
+        // T077: o véu em pedaços que não se cobrem (a janela menos os furos das luzes); quando nenhuma luz está à vista
+        // na área rolável, um pedaço só, sem furo. O número de pedaços só muda quando muda o número de luzes (a rolagem
+        // move os pedaços, sem criar outros).
+        Repeater {
+            model: Math.max(5, (2 * guia.luzes.length + 1) * (guia.luzes.length + 1))
+            Rectangle {
+                required property int index
+                readonly property rect r: index < guia.pedacosVeu.length ? guia.pedacosVeu[index] : Qt.rect(0, 0, 0, 0)
+                x: r.x; y: r.y; width: r.width; height: r.height
+                visible: r.width > 0 && r.height > 0
+                color: guia.corVeu
+            }
         }
     }
 
@@ -374,80 +461,77 @@ Item {
         height: guia.recorte.height
         clip: true
         opacity: guia.opacidadeDestaque
-        visible: guia.destacando && guia.janelaVisivel
+        visible: guia.destacando
 
-        readonly property real lx: guia.area.x - x
-        readonly property real ly: guia.area.y - y
-        readonly property real lw: guia.area.width
-        readonly property real lh: guia.area.height
-
-        // T040: a luz é feita de anéis (Rectangle), e não de um Canvas. O Canvas com sombra de 42 px era repintado no
-        // processador a cada mudança de lugar da área (a parada de ~1 s na rolagem guiada, T039); os anéis só mudam de
-        // lugar, sem pintura nova. Cada anel tem a opacidade da sombra naquela distância (desfoque 42 ≈ 21 px de
-        // espalhamento); o anel de dentro (a folga) leva a sombra e o tom claro, e o interior do campo fica limpo.
-        Item {
-            id: luz
-            objectName: "luzGuia"
-            x: camadaDestaque.lx
-            y: camadaDestaque.ly
-            width: camadaDestaque.lw
-            height: camadaDestaque.lh
-            visible: width > 0 && height > 0
-
-            readonly property real raio: Math.min(Tema.raioCampo + guia.folga, Math.min(width, height) / 2)
-            readonly property color corSombra: Tema.roxo ? Qt.rgba(1, 214 / 255, 246 / 255, 0.92)
-                                               : Tema.escuro ? Qt.rgba(232 / 255, 194 / 255, 126 / 255, 0.62)
-                                               : Qt.rgba(1, 248 / 255, 230 / 255, 0.96)
-            readonly property color corTom: Tema.roxo ? Qt.rgba(1, 230 / 255, 250 / 255, 0.14)
-                                            : Tema.escuro ? Qt.rgba(232 / 255, 194 / 255, 126 / 255, 0.06)
-                                            : Qt.rgba(1, 249 / 255, 237 / 255, 0.16)
-            readonly property real passo: 3
-            // A força dos anéis (M-1 da R19): no Canvas, a sombra nascia da forma preenchida pelo tom, então a luz era
-            // a do tom vezes a da sombra; a força é o alfa do tom de cada tema (0,16 no claro, 0,06 no escuro, 0,14 no
-            // roxo). Conferido nos três temas contra fotos do Canvas antigo (telas_luz_guia_temas).
-            readonly property real forcaLuz: corTom.a
-            readonly property int aneis: Math.ceil(guia.alcanceLuz / passo)
-
-            // A força da sombra a uma distância d da borda (d < 0 é dentro): metade de erfc(d / (σ√2)), σ = 21.
-            function forca(d) {
-                const z = d / (21 * Math.SQRT2)
-                const t = 1 / (1 + 0.3275911 * Math.abs(z))
-                const e = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027
-                          + t * 1.061405429)))) * Math.exp(-z * z)
-                return 0.5 * (z >= 0 ? e : 2 - e)
-            }
-            function comAlfa(c, a) { return Qt.rgba(c.r, c.g, c.b, c.a * a) }
-
-            Repeater {
-                model: luz.aneis
-                Rectangle {
-                    required property int index
-                    readonly property real fora: (index + 1) * luz.passo
-                    x: -fora
-                    y: -fora
-                    width: luz.width + 2 * fora
-                    height: luz.height + 2 * fora
-                    radius: luz.raio + fora
-                    color: "transparent"
-                    border.width: luz.passo
-                    border.color: luz.comAlfa(luz.corSombra, luz.forcaLuz * luz.forca(fora - luz.passo / 2))
-                    antialiasing: false
+        // T077: uma luz por peça acesa. Cada luz é o contorno magenta (Tema.buscaBorda) na borda da caixa e a luz
+        // difusa em anéis (T040: anéis de Rectangle, sem Canvas, para a rolagem guiada não parar), cada anel com a
+        // força de Tema.buscaLuzEm naquela distância: forte junto ao contorno e sumindo aos poucos até
+        // Tema.buscaAlcance px, como o halo da barra de pesquisa. O número de luzes só muda quando muda o número de
+        // peças; a rolagem só move as luzes. Os anéis vão nos pedaços de `pedacosLuz` (recortados, para a luz de um
+        // campo não entrar noutro campo aceso); cada pedaço desenha os anéis inteiros da sua luz e mostra só a parte dele.
+        Repeater {
+            model: guia.pedacosLuz.length
+            Item {
+                id: pedaco
+                required property int index
+                readonly property var p: index < guia.pedacosLuz.length ? guia.pedacosLuz[index] : null
+                readonly property rect base: p && p.luz >= 0 && p.luz < guia.luzes.length ? guia.luzes[p.luz]
+                                                                                          : Qt.rect(0, 0, 0, 0)
+                readonly property rect pr: p && p.luz >= 0 ? p.r : Qt.rect(0, 0, 0, 0)
+                x: base.x + pr.x - camadaDestaque.x
+                y: base.y + pr.y - camadaDestaque.y
+                width: pr.width
+                height: pr.height
+                visible: width > 0 && height > 0 && base.width > 0 && base.height > 0
+                clip: true
+                Item {
+                    id: caixaDoPedaco
+                    x: -pedaco.pr.x
+                    y: -pedaco.pr.y
+                    width: pedaco.base.width
+                    height: pedaco.base.height
+                    readonly property real raio: Math.min(Tema.raioCampo, Math.min(width, height) / 2)
+                    Repeater {
+                        model: pedaco.visible ? guia.aneisLuz : 0
+                        Rectangle {
+                            required property int index
+                            readonly property real dentro: index * guia.passoLuz
+                            readonly property real fora: dentro + guia.passoLuz
+                            x: -fora
+                            y: -fora
+                            width: caixaDoPedaco.width + 2 * fora
+                            height: caixaDoPedaco.height + 2 * fora
+                            radius: caixaDoPedaco.raio + fora
+                            color: "transparent"
+                            border.width: guia.passoLuz
+                            border.color: Qt.rgba(Tema.buscaLuz.r, Tema.buscaLuz.g, Tema.buscaLuz.b,
+                                                  guia.forcaLuz * Tema.buscaLuzEm(dentro + guia.passoLuz / 2))
+                            antialiasing: false
+                        }
+                    }
                 }
             }
-            Rectangle {   // a folga: a sombra por baixo e o tom claro por cima
-                anchors.fill: parent
-                radius: luz.raio
-                color: "transparent"
-                border.width: Math.min(guia.folga, Math.min(luz.width, luz.height) / 2)
-                border.color: luz.comAlfa(luz.corSombra, luz.forcaLuz * luz.forca(-guia.folga / 2))
-                antialiasing: false
-                Rectangle {
+        }
+        Repeater {
+            model: guia.luzes.length
+            Item {
+                id: luz
+                required property int index
+                readonly property rect r: index < guia.luzes.length ? guia.luzes[index] : Qt.rect(0, 0, 0, 0)
+                objectName: index === 0 ? "luzGuia" : "luzGuia_" + index
+                x: r.x - camadaDestaque.x
+                y: r.y - camadaDestaque.y
+                width: r.width
+                height: r.height
+                visible: width > 0 && height > 0
+                readonly property real raio: Math.min(Tema.raioCampo, Math.min(width, height) / 2)
+
+                Rectangle {   // o contorno do campo aceso
                     anchors.fill: parent
-                    radius: parent.radius
+                    radius: luz.raio
                     color: "transparent"
-                    border.width: parent.border.width
-                    border.color: luz.corTom
-                    antialiasing: false
+                    border.width: 2
+                    border.color: Tema.buscaBorda
                 }
             }
         }

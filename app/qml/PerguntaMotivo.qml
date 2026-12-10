@@ -7,7 +7,7 @@ import rustinho
 // acao(motivo) devolve a resposta da Api; se der certo, avisa com `feito`.
 Painel {
     id: motivo
-    property string titulo: ""
+    // 016 T061: o título é o do Painel (no topo, à direita da seta).
     property string mensagem: ""
     property string textoBotao: ""
     property string rotulo: "Motivo"
@@ -57,7 +57,6 @@ Painel {
 
     contentItem: ColumnLayout {
         spacing: 14
-        Titulo { text: motivo.titulo; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
         Nota { text: motivo.mensagem; visible: text !== ""; font.pixelSize: 15; Layout.fillWidth: true }
         Campo {
             id: campo

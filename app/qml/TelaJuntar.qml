@@ -118,7 +118,11 @@ FocusScope {
     }
 
     Flickable {
+        id: rolagem
         anchors.fill: parent
+        // 016, item 5: a rolagem começa abaixo do topo (a seta e o título).
+        anchors.topMargin: topoDaJuntar.y + topoDaJuntar.height + 8
+        clip: true
         contentHeight: Math.max(height, coluna.implicitHeight + 120)
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
@@ -127,20 +131,14 @@ FocusScope {
             id: coluna
             width: Math.min(620, parent.width - 2 * Tema.margem)
             x: (parent.width - width) / 2
-            // Abaixo da seta de retorno, mesmo numa tela baixa (no celular,
-            // sem a seta, só a margem).
-            // (S1-R5 da revisão Sonnet: pela regra, e não pela visibilidade efetiva da seta.)
-            y: Math.max(Tema.margem + (Tema.celular ? 0 : Tema.toqueSeta + 8), (tela.height - implicitHeight) / 2 - 20)
+            // Abaixo do topo (a rolagem já começa embaixo dele); centrada na
+            // tela quando sobra altura.
+            y: Math.max(10, (tela.height - implicitHeight) / 2 - 20 - rolagem.y)
             spacing: 18
 
             ColumnLayout {
                 spacing: 0
                 Layout.fillWidth: true
-                Titulo {
-                    text: "Juntar este caixa"
-                    font.pixelSize: Tema.estreito ? 42 : 56
-                    Layout.fillWidth: true
-                }
                 Nota {
                     text: "Este " + Tema.aparelho + " vai receber tudo da loja: usuários, peças, clientes e estoque. "
                           + "O gerente aprova a entrada num caixa da loja que já tem o Rustinho 0.9.19 ou mais novo. "
@@ -274,17 +272,18 @@ FocusScope {
     }
 
     // A seta de retorno no canto de cima, à esquerda, no mesmo lugar das
-    // telas com Cabecalho (Tema.margem; Seta.descida no computador). Fica por
-    // cima da rolagem, sempre à vista.
-    Seta {
-        id: seta
-        // No celular (Android), sem a seta (pedido do proprietário,
-        // 18/11/2026): o "voltar" do Android faz o mesmo.
-        visible: !Tema.celular
+    // telas com Cabecalho (Tema.margem; Seta.descida no computador), e o
+    // título à direita dela (016, item 5: o topo comum). Fica fora da
+    // rolagem, sempre à vista. No celular (Android), sem a seta (pedido do
+    // proprietário, 18/11/2026): o "voltar" do Android faz o mesmo.
+    TopoComSeta {
+        id: topoDaJuntar
         x: Tema.margem
-        y: Tema.margem - 12 + seta.descida
+        y: Tema.margem - 12
+        width: Math.max(0, tela.width - 2 * Tema.margem)
         z: 1
-        onClicked: tela.janela.retornar(true)
+        titulo: "Juntar este caixa"
+        onVoltar: tela.janela.retornar(true)
     }
 
     // O foco: no convite quando ele está à vista; senão, na própria tela — sem foco

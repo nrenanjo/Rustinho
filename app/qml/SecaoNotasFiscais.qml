@@ -347,6 +347,10 @@ ColumnLayout {
     // FIS-P2: o detalhe da nota.
     Painel {
         id: painelDetalhe
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: !secao.detalhe ? "" : (secao.detalhe.nota.modelo === 65 ? "NFC-e " : "NF-e ") + secao.numero(secao.detalhe.nota.numero)
+                                      + " · " + secao.nomeDoEstado(secao.detalhe.nota.estado)
+        tamanhoTitulo: 26
         width: Math.min(680, Tema.largura - 24)
         contentItem: Flickable {
             implicitHeight: Math.min(colunaDetalhe.implicitHeight, painelDetalhe.alturaMaxima - 40)
@@ -357,13 +361,6 @@ ColumnLayout {
                 id: colunaDetalhe
                 width: parent.width
                 spacing: 12
-                Titulo {
-                    text: !secao.detalhe ? "" : (secao.detalhe.nota.modelo === 65 ? "NFC-e " : "NF-e ") + secao.numero(secao.detalhe.nota.numero)
-                                                + " · " + secao.nomeDoEstado(secao.detalhe.nota.estado)
-                    font.pixelSize: 26
-                    wrapMode: Text.WordWrap
-                    Layout.fillWidth: true
-                }
                 Text {
                     text: secao.detalhe ? secao.detalhe.explicacao : ""
                     textFormat: Text.PlainText
@@ -475,6 +472,9 @@ ColumnLayout {
     // bloqueio (texto A §14).
     Painel {
         id: painelTroca
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: painelTroca.paraProducao ? "Ir para a produção" : "Voltar para a homologação"
+        tamanhoTitulo: 26
         width: Math.min(560, Tema.largura - 24)
         readonly property bool livre: !!secao.troca && secao.troca.impedimentos.length === 0
         readonly property bool paraProducao: !!secao.troca && secao.troca.ambiente === 2
@@ -482,12 +482,6 @@ ColumnLayout {
         property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo {
-                text: painelTroca.paraProducao ? "Ir para a produção" : "Voltar para a homologação"
-                font.pixelSize: 26
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
             Nota {
                 text: painelTroca.paraProducao
                       ? "Na produção, as notas têm valor fiscal. Filas, números e histórico de cada ambiente ficam separados."

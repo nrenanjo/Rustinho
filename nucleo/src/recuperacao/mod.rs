@@ -55,8 +55,10 @@ pub const DIAS_ABANDONADO: i64 = 30;
 /// Tolerância (1 minuto) para considerar que o relógio do computador voltou para trás (`T-03`).
 const TOLERANCIA_RELOGIO_MS: i64 = 60_000;
 
-/// Tipos de trabalho aceitos pelo motor (`R1`: `peca`; `R2`: `pessoa`, `venda`, `receber`, `os`, `compra`, `guia`).
-pub const TIPOS_VALIDOS: &[&str] = &["peca", "pessoa", "venda", "receber", "os", "compra", "guia"];
+/// Tipos de trabalho aceitos pelo motor (`R1`: `peca`; `R2`: `pessoa`, `venda`, `receber`, `os`, `compra`, `guia`;
+/// 016 T081 F1: `devolucao`, `etiquetas` e `caixa`, a contagem do fechamento).
+pub const TIPOS_VALIDOS: &[&str] =
+    &["peca", "pessoa", "venda", "receber", "os", "compra", "guia", "devolucao", "etiquetas", "caixa"];
 
 fn agora_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -142,8 +144,10 @@ pub fn relogio_recuado_em(conn: &Connection, dispositivo_atual: &str, agora_epoc
         .unwrap_or(0);
     let max_trabalho: i64 = conn
         .query_row(
-            "SELECT COALESCE(MAX(atualizado_ms), 0) FROM trabalho WHERE dispositivo_origem = ?1 AND conflito_origem = 0",
-            [dispositivo_atual],
+            // 016 T081 F4: a hora do último guardar NESTE computador (a do rascunho que veio pela troca é do relógio de
+            // outro computador; a do de backup de outro computador nunca foi gravada aqui).
+            "SELECT COALESCE(MAX(guardado_aqui_ms), 0) FROM trabalho WHERE conflito_origem = 0",
+            [],
             |l| l.get(0),
         )
         .unwrap_or(0);
@@ -166,13 +170,16 @@ pub fn registrar_entrada(conn: &Connection, dispositivo_id: &str, usuario_id: &s
     Ok(id)
 }
 
-/// Marca as sessões abertas deste dispositivo como encerradas de forma limpa (`sair` ou fechar janela).
+/// Marca a sessão atual deste dispositivo (a última aberta) como encerrada de forma limpa (`sair` ou fechar janela).
 /// Os trabalhos em andamento continuam guardados para a pessoa retomar quando voltar (`ES-5` 7a).
+/// T081: só a atual. Uma sessão anterior que caiu (`limpa = 0`) continua marcada como queda até a própria pessoa
+/// ver o aviso (`queda_vista`): a saída normal de outra pessoa no mesmo computador não apaga a queda dela.
 pub fn encerrar_sessao(conn: &Connection, dispositivo_id: &str) -> Resultado<()> {
     let quando = tempo::agora();
     conn.execute(
         "UPDATE sessao_local SET encerrada_em = COALESCE(encerrada_em, ?1), limpa = 1
-          WHERE dispositivo_id = ?2 AND limpa = 0",
+          WHERE dispositivo_id = ?2 AND limpa = 0
+            AND id = (SELECT MAX(id) FROM sessao_local WHERE dispositivo_id = ?2)",
         params![quando, dispositivo_id],
     )?;
     Ok(())
@@ -180,10 +187,29 @@ pub fn encerrar_sessao(conn: &Connection, dispositivo_id: &str) -> Resultado<()>
 
 /// Atualiza no banco as marcas persistentes de `conflito_origem` (`DR-6`), `sem_conserto` (`REC-1`)
 /// e `abandonado` (`DR-5`, 30 dias, suspenso se `relogio_recuado`).
+///
+/// 016 T081 F4: as marcas são de cada computador e não vão pela troca (o estrago do disco de um não marca o rascunho
+/// inteiro do outro): gravadas sem registrar, num ponto de salvamento (dentro ou fora de uma transação de quem chama).
 pub fn sincronizar_classificacoes(conn: &Connection, dispositivo_atual: &str, relogio_recuado: bool) -> Resultado<()> {
+    conn.execute_batch("SAVEPOINT classificar_trabalho")?;
+    let r = crate::sync::sem_registrar(conn, |c| classificar(c, dispositivo_atual, relogio_recuado));
+    match r {
+        Ok(()) => {
+            conn.execute_batch("RELEASE classificar_trabalho")?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO classificar_trabalho; RELEASE classificar_trabalho");
+            Err(e)
+        }
+    }
+}
+
+fn classificar(conn: &Connection, dispositivo_atual: &str, relogio_recuado: bool) -> Resultado<()> {
+    // DR-6: de outro computador e sem ter vindo pela troca = veio num backup.
     conn.execute(
-        "UPDATE trabalho SET conflito_origem = CASE WHEN dispositivo_origem <> ?1 THEN 1 ELSE 0 END
-          WHERE conflito_origem <> CASE WHEN dispositivo_origem <> ?1 THEN 1 ELSE 0 END",
+        "UPDATE trabalho SET conflito_origem = CASE WHEN dispositivo_origem <> ?1 AND pela_troca = 0 THEN 1 ELSE 0 END
+          WHERE conflito_origem <> CASE WHEN dispositivo_origem <> ?1 AND pela_troca = 0 THEN 1 ELSE 0 END",
         params![dispositivo_atual],
     )?;
     // Marca em disco linhas cujas duas versões estão corrompidas (`sem_conserto`), preservando-as sem apagar.
@@ -229,6 +255,9 @@ pub struct GuardarEntrada {
     pub percurso: Value,
     pub base_atualizado_em: String,
     pub chave_operacao: String,
+    /// T081: o "Anotar" da janelinha de descartar. O rascunho fica marcado como deixado para depois (sai do "em
+    /// andamento"). Guardar de novo sem a marca, a ficha reaberta e mexida, volta a deixá-lo "em andamento".
+    pub anotar: bool,
 }
 
 /// Resposta confirmada ao guardar um trabalho (`REC-1`).
@@ -255,6 +284,9 @@ pub fn nome_do_tipo(tipo: &str) -> &'static str {
         "os" => "Ordem de serviço",
         "compra" => "Conferência de nota de compra",
         "guia" => "Percurso de navegação guiada",
+        "devolucao" => "Devolução de venda",
+        "etiquetas" => "Impressão de etiquetas",
+        "caixa" => "Fechamento do caixa",
         _ => "Trabalho guardado",
     }
 }
@@ -331,6 +363,8 @@ fn operacao_ja_concluida(
         "receber" => &["receber_baixar", "receber_lancar"],
         "os" => &["os_salvar", "os_rascunho_salvar"],
         "compra" => &["compra_lancar", "compra_importar"],
+        "devolucao" => &["devolucao_gravar"],
+        "caixa" => &["caixa_fechar"],
         _ => &[],
     };
     for cmd in comandos_possiveis {
@@ -397,14 +431,15 @@ pub fn guardar(
     // Procura se já existe um trabalho aberto/abandonado para (usuario_id, dispositivo_id, tipo, alvo_id)
     // ou pelo id informado. Linhas `sem_conserto` ou de outro caixa (`conflito_origem <> 0`) nunca são
     // sobrescritas silenciosamente (ficam preservadas no banco para conferência/suporte).
+    // 016 T081 F4: o rascunho que veio pela troca (começado no outro computador) é da pessoa e continua aqui. Uma
+    // ficha nova (alvo vazio) só casa pelo id: pela chave, a segunda "Nova peça" sobrescrevia a primeira.
     let existente: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT id, estado_json, resumo_sha256, base_atualizado_em FROM trabalho
               WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0
-                AND (
-                    (usuario_id = ?1 AND dispositivo_origem = ?2 AND tipo = ?3 AND alvo_id = ?4)
-                    OR (?5 <> '' AND id = ?5 AND usuario_id = ?1 AND dispositivo_origem = ?2)
-                )
+                AND usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
+                AND ((?5 <> '' AND id = ?5) OR (?4 <> '' AND tipo = ?3 AND alvo_id = ?4))
+              ORDER BY (?5 <> '' AND id = ?5) DESC, atualizado_ms DESC
               LIMIT 1",
             params![usuario_id, dispositivo_id, tipo, alvo_id, d.id.trim()],
             |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
@@ -435,7 +470,9 @@ pub fn guardar(
                             situacao = 'aberto',
                             conflito_origem = 0,
                             atualizado_em = ?8,
-                            atualizado_ms = ?9
+                            atualizado_ms = ?9,
+                            guardado_aqui_ms = ?9,
+                            anotado = ?11
                       WHERE id = ?10",
                     params![
                         titulo,
@@ -447,7 +484,8 @@ pub fn guardar(
                         d.chave_operacao.trim(),
                         agora,
                         ms,
-                        id_atual
+                        id_atual,
+                        i64::from(d.anotar)
                     ],
                 )?;
             } else {
@@ -463,7 +501,9 @@ pub fn guardar(
                             situacao = 'aberto',
                             conflito_origem = 0,
                             atualizado_em = ?8,
-                            atualizado_ms = ?9
+                            atualizado_ms = ?9,
+                            guardado_aqui_ms = ?9,
+                            anotado = ?11
                       WHERE id = ?10",
                     params![
                         titulo,
@@ -475,7 +515,8 @@ pub fn guardar(
                         d.chave_operacao.trim(),
                         agora,
                         ms,
-                        id_atual
+                        id_atual,
+                        i64::from(d.anotar)
                     ],
                 )?;
             }
@@ -494,8 +535,8 @@ pub fn guardar(
                     id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, formato_versao,
                     estado_json, resumo_sha256, estado_anterior_json, resumo_anterior_sha256,
                     percurso_json, base_atualizado_em, chave_operacao, situacao, conflito_origem,
-                    criado_em, atualizado_em, atualizado_ms
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, 'aberto', 0, ?13, ?13, ?14)",
+                    criado_em, atualizado_em, atualizado_ms, guardado_aqui_ms, anotado
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, 'aberto', 0, ?13, ?13, ?14, ?14, ?15)",
                 params![
                     novo_id,
                     usuario_id,
@@ -510,7 +551,8 @@ pub fn guardar(
                     base_atualizado_em,
                     d.chave_operacao.trim(),
                     agora,
-                    ms
+                    ms,
+                    i64::from(d.anotar)
                 ],
             )?;
             novo_id
@@ -549,12 +591,20 @@ pub struct ResumoTrabalho {
     pub conflito_origem: bool,
     pub conflito_base: bool,
     pub motivo_conflito: String,
+    /// 016 T081 F5: o conflito é só o cadastro ter mudado depois do rascunho (ele existe). A ficha de peça e a de
+    /// pessoa resolvem campo a campo, sem o aviso.
+    pub cadastro_mudou: bool,
     pub usou_versao_anterior: bool,
     pub ja_concluida: bool,
     pub resumo_concluida: String,
     pub criado_em: String,
     pub atualizado_em: String,
     pub atualizado_texto: String,
+    /// T081: deixado para depois pelo "Anotar".
+    pub anotado: bool,
+    /// T081: a ficha ainda está aberta: o rascunho foi guardado nesta sessão da pessoa, neste computador, e não foi
+    /// anotado. Some sozinho quando a ficha é salva (`trabalho_concluir`). Só o `listar` calcula; fora dele, `false`.
+    pub em_andamento: bool,
 }
 
 /// Contagem de trabalhos de outros usuários ativos (`DR-3`: o gerente vê só que existem, sem abrir).
@@ -581,6 +631,10 @@ pub struct PainelTrabalhos {
     pub houve_interrupcao: bool,
     /// O relógio do computador recuou em relação às gravações anteriores (`T-03`)?
     pub relogio_recuado: bool,
+    /// T081 ("nada se perde"): a sessão anterior desta pessoa neste computador caiu (travamento, falta de energia) e
+    /// estes rascunhos dela ficaram abertos nela, o mais recente primeiro. A entrada avisa uma vez, com Continuar;
+    /// `trabalho_queda_vista` faz o aviso não voltar. Os rascunhos continuam em `meus`.
+    pub deixados_na_queda: Vec<String>,
 }
 
 /// Detalhe completo de um trabalho aberto para retomada (`trabalho_abrir` ou `trabalho_gerente_abrir`).
@@ -619,6 +673,16 @@ struct LinhaBruta {
     conflito_origem: bool,
     criado_em: String,
     atualizado_em: String,
+    anotado: bool,
+    /// 016 T081 F4: veio pela troca (é da pessoa, começado no outro computador) — não é cópia de backup.
+    pela_troca: bool,
+    /// 016 T081 F4: a última vez que foi guardado NESTE computador ("em andamento" e a queda são de cada um).
+    guardado_aqui_ms: i64,
+}
+
+/// 016 T081 F4: de outro computador sem ter vindo pela troca = veio num backup (`DR-6`).
+fn de_outro_caixa(l: &LinhaBruta, dispositivo_atual: &str) -> bool {
+    l.conflito_origem || (l.dispositivo_origem != dispositivo_atual && !l.pela_troca)
 }
 
 /// Avalia a integridade (2 versões + SHA-256), compatibilidade de formato, prazo de 30 dias (`DR-5`),
@@ -629,7 +693,7 @@ fn avaliar_linha(
     relogio_recuado: bool,
     l: &LinhaBruta,
 ) -> Resultado<(ResumoTrabalho, Value, Value)> {
-    let conflito_origem = l.conflito_origem || l.dispositivo_origem != dispositivo_atual;
+    let conflito_origem = de_outro_caixa(l, dispositivo_atual);
     let formato_incompativel = l.formato_versao <= 0 || l.formato_versao > FORMATO_ATUAL;
 
     let mut usou_versao_anterior = false;
@@ -711,6 +775,7 @@ fn avaliar_linha(
     } else {
         (false, String::new())
     };
+    let cadastro_mudou = conflito_base && existe_base && !l.alvo_id.trim().is_empty();
 
     let (ja_concluida, resumo_concluida, resultado_concluida) =
         match operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)? {
@@ -740,12 +805,15 @@ fn avaliar_linha(
         conflito_origem,
         conflito_base,
         motivo_conflito,
+        cadastro_mudou,
         usou_versao_anterior,
         ja_concluida,
         resumo_concluida,
         criado_em: l.criado_em.clone(),
         atualizado_em: l.atualizado_em.clone(),
         atualizado_texto: data_hora_local(conn, &l.atualizado_em),
+        anotado: l.anotado,
+        em_andamento: false,
     };
     let _ = resultado_concluida;
     Ok((resumo, estado_val, percurso_val))
@@ -761,7 +829,8 @@ fn carregar_linhas(
                 t.dispositivo_origem, t.tipo, t.alvo_id, t.titulo, t.formato_versao,
                 t.estado_json, t.resumo_sha256, t.estado_anterior_json, t.resumo_anterior_sha256,
                 t.percurso_json, t.base_atualizado_em, t.chave_operacao, t.situacao,
-                t.conflito_origem, t.criado_em, t.atualizado_em
+                t.conflito_origem, t.criado_em, t.atualizado_em, t.atualizado_ms, t.anotado,
+                t.pela_troca, t.guardado_aqui_ms
            FROM trabalho t
            LEFT JOIN usuario u ON u.id = t.usuario_id
           WHERE {filtro_sql}
@@ -791,6 +860,9 @@ fn carregar_linhas(
                 conflito_origem: l.get::<_, i64>(17)? != 0,
                 criado_em: l.get(18)?,
                 atualizado_em: l.get(19)?,
+                anotado: l.get::<_, i64>(21)? != 0,
+                pela_troca: l.get::<_, i64>(22)? != 0,
+                guardado_aqui_ms: l.get(23)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -807,14 +879,39 @@ pub fn listar(
 ) -> Resultado<PainelTrabalhos> {
     let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
 
+    // T081: as duas últimas sessões desta pessoa neste computador (a de agora e a anterior), pelo começo (ms) e pela
+    // marca de fechamento: `limpa = 0` na anterior é queda (travou, faltou energia), ainda não avisada.
+    let sessoes: Vec<(i64, i64)> = conn
+        .prepare(
+            "SELECT aberta_ms, limpa FROM sessao_local
+              WHERE dispositivo_id = ?1 AND usuario_id = ?2
+              ORDER BY id DESC
+              LIMIT 2",
+        )?
+        .query_map(params![dispositivo_atual, usuario_id], |l| Ok((l.get(0)?, l.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let inicio_agora = sessoes.first().map(|s| s.0);
+    let inicio_queda = sessoes.get(1).filter(|s| s.1 == 0).map(|s| s.0);
+
     let proprias = carregar_linhas(conn, "t.usuario_id = ?1", &[&usuario_id])?;
     let mut meus = Vec::new();
     let mut de_outro_caixa = Vec::new();
+    let mut deixados_na_queda = Vec::new();
     for l in &proprias {
-        let (resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
+        let (mut resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
         if resumo.conflito_origem {
             de_outro_caixa.push(resumo);
         } else {
+            let aberto = resumo.situacao == "aberto" && !resumo.ja_concluida && !l.anotado;
+            if let Some(agora) = inicio_agora {
+                // 016 T081 F4: pelo que foi guardado NESTE computador (o que veio da troca não é "em andamento" aqui).
+                resumo.em_andamento = aberto && l.guardado_aqui_ms >= agora;
+                if let Some(queda) = inicio_queda {
+                    if aberto && l.guardado_aqui_ms >= queda && l.guardado_aqui_ms < agora {
+                        deixados_na_queda.push(resumo.id.clone());
+                    }
+                }
+            }
             meus.push(resumo);
         }
     }
@@ -828,7 +925,7 @@ pub fn listar(
         // expõem título nem conteúdo ao gerente (entram apenas na contagem agregada `outros_ativos`).
         let outros_caixas = carregar_linhas(
             conn,
-            "t.usuario_id <> ?1 AND COALESCE(u.ativo, 0) = 0 AND (t.conflito_origem <> 0 OR t.dispositivo_origem <> ?2)",
+            "t.usuario_id <> ?1 AND COALESCE(u.ativo, 0) = 0 AND (t.conflito_origem <> 0 OR (t.dispositivo_origem <> ?2 AND t.pela_troca = 0))",
             &[&usuario_id, &dispositivo_atual],
         )?;
         for l in &outros_caixas {
@@ -839,7 +936,7 @@ pub fn listar(
         // 7b: trabalhos locais deixados por usuários DESATIVADOS (`u.ativo = 0`).
         let desativados = carregar_linhas(
             conn,
-            "t.usuario_id <> ?1 AND t.dispositivo_origem = ?2 AND COALESCE(u.ativo, 0) = 0",
+            "t.usuario_id <> ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.conflito_origem = 0 AND COALESCE(u.ativo, 0) = 0",
             &[&usuario_id, &dispositivo_atual],
         )?;
         for l in &desativados {
@@ -893,7 +990,19 @@ pub fn listar(
         outros_ativos,
         houve_interrupcao: sessao_interrompida || programa_caiu,
         relogio_recuado: recuado,
+        deixados_na_queda,
     })
+}
+
+/// T081: o aviso "Você tinha N rascunho(s) em andamento" já foi mostrado. A sessão anterior que caiu, desta pessoa
+/// neste computador, fica marcada (`limpa = 2`: caiu e já foi avisada), e o aviso não volta. Os rascunhos ficam.
+pub fn queda_vista(conn: &Connection, dispositivo_atual: &str, usuario_id: &str) -> Resultado<usize> {
+    Ok(conn.execute(
+        "UPDATE sessao_local SET limpa = 2
+          WHERE dispositivo_id = ?1 AND usuario_id = ?2 AND limpa = 0
+            AND id < (SELECT MAX(id) FROM sessao_local WHERE dispositivo_id = ?1 AND usuario_id = ?2)",
+        params![dispositivo_atual, usuario_id],
+    )?)
 }
 
 /// Abre um trabalho do próprio usuário neste caixa para retomada (`REC-1`, `DR-3`, `DR-6`).
@@ -913,7 +1022,7 @@ pub fn abrir_meu(
         let a = alvo_id.trim();
         carregar_linhas(
             conn,
-            "t.usuario_id = ?1 AND t.dispositivo_origem = ?2 AND t.tipo = ?3 AND t.alvo_id = ?4 AND t.situacao IN ('aberto', 'abandonado')",
+            "t.usuario_id = ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.tipo = ?3 AND t.alvo_id = ?4 AND t.situacao IN ('aberto', 'abandonado')",
             &[&usuario_id, &dispositivo_atual, &t, &a],
         )?
     };
@@ -952,28 +1061,34 @@ pub fn concluir_meu(
     alvo_id: &str,
 ) -> Resultado<bool> {
     let apagados = if !id.trim().is_empty() {
-        let dono: Option<(String, String)> = conn
-            .query_row("SELECT usuario_id, dispositivo_origem FROM trabalho WHERE id = ?1", [id.trim()], |l| {
-                Ok((l.get(0)?, l.get(1)?))
-            })
+        let dono: Option<(String, String, bool)> = conn
+            .query_row(
+                "SELECT usuario_id, dispositivo_origem, pela_troca <> 0 FROM trabalho WHERE id = ?1",
+                [id.trim()],
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+            )
             .optional()?;
-        if let Some((u, disp)) = dono {
+        if let Some((u, disp, pela_troca)) = dono {
             if u != usuario_id {
                 return Err(Erro::validacao("Só o próprio usuário pode encerrar este trabalho."));
             }
-            if disp != dispositivo_atual {
+            if disp != dispositivo_atual && !pela_troca {
                 return Err(Erro::validacao(
                     "Este trabalho veio de outro caixa no backup e não pode ser encerrado como se fosse deste caixa.",
                 ));
             }
         }
         conn.execute(
-            "DELETE FROM trabalho WHERE id = ?1 AND usuario_id = ?2 AND dispositivo_origem = ?3",
+            "DELETE FROM trabalho WHERE id = ?1 AND usuario_id = ?2 AND (dispositivo_origem = ?3 OR pela_troca <> 0)",
             params![id.trim(), usuario_id, dispositivo_atual],
         )?
+    } else if alvo_id.trim().is_empty() {
+        // 016 T081 F4: ficha nova sem id: pela chave apagaria TODOS os rascunhos de ficha nova desta pessoa.
+        0
     } else {
         conn.execute(
-            "DELETE FROM trabalho WHERE usuario_id = ?1 AND dispositivo_origem = ?2 AND tipo = ?3 AND alvo_id = ?4",
+            "DELETE FROM trabalho WHERE usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
+                AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0",
             params![usuario_id, dispositivo_atual, tipo.trim(), alvo_id.trim()],
         )?
     };
@@ -1039,7 +1154,7 @@ fn validar_acesso_gerente_7b(
     let Some(l) = linhas.into_iter().next() else {
         return Err(Erro::validacao("Este trabalho já não está mais guardado neste caixa."));
     };
-    if l.conflito_origem || l.dispositivo_origem != dispositivo_atual {
+    if de_outro_caixa(&l, dispositivo_atual) {
         return Err(Erro::validacao("Este trabalho foi começado em outro computador e veio de um backup restaurado."));
     }
     // Regra DR-3 + 7b: se o usuário está ATIVO (e não é o próprio gerente), acesso é estritamente proibido!
@@ -1350,7 +1465,13 @@ mod comandos {
         },
         Comando { nome: "trabalho_guardar", classe: Classe::Caixa, funcao: trabalho_guardar },
         Comando { nome: "trabalho_listar", classe: Classe::Leitura, funcao: trabalho_listar },
+        Comando { nome: "trabalho_queda_vista", classe: Classe::Caixa, funcao: trabalho_queda_vista },
     ];
+
+    fn trabalho_queda_vista(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+        let n = recuperacao::queda_vista(p.conn, p.disp, p.usuario_id)?;
+        Ok(json!({ "marcadas": n }))
+    }
 
     fn trabalho_guardar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: GuardarEntrada = ler(dados)?;
@@ -1804,6 +1925,8 @@ mod testes {
             .as_str()
             .unwrap()
             .contains("alterado depois que o rascunho começou"));
+        // T081 F5: a ficha resolve campo a campo; o caso fica marcado.
+        assert_eq!(aberto["resumo"]["cadastroMudou"], true, "{aberto}");
 
         // REC-5 / DR-7: se a operação com a mesma chaveOperacao ("chave-peca-r5") já foi concluída em operacao_feita:
         let mut f2 = peca;
@@ -1816,6 +1939,67 @@ mod testes {
         assert_eq!(aberto_depois["resumo"]["jaConcluida"], true, "REC-5: reconhece que a chave já foi concluída");
         assert_eq!(aberto_depois["estado"], Value::Null, "não devolve formulário para não induzir reenvio");
         assert_eq!(aberto_depois["resultadoConcluida"]["nome"], "Pastilha Dianteira Editada");
+    }
+
+    /// 016 T081 F1, item 2 (dono, 09/12, "nada se perde"): a devolução, a lista de etiquetas e a contagem do
+    /// fechamento do caixa guardam rascunho; o nome aparece nos Rascunhos, e o fechamento feito com a mesma chave
+    /// é reconhecido como já concluído (o "Continuar" não fecha de novo).
+    #[test]
+    fn t081_devolucao_etiquetas_e_caixa_guardam_rascunho() {
+        let mut s = crate::Servico::em_memoria().unwrap();
+        let chamar = |s: &mut crate::Servico, cmd: &str, d: Value| -> Value {
+            let txt = crate::apoio_chave::chamar(crate::api::NAO_REPETIR, cmd, &d.to_string(), |x| s.chamar(cmd, x));
+            serde_json::from_str(&txt).unwrap()
+        };
+        assert_eq!(
+            chamar(
+                &mut s,
+                "configurar_inicio",
+                json!({ "loja": "Loja F1", "caixa": "Caixa 1", "nome": "Ana", "senha": "12345678", "senha2": "12345678" })
+            )["ok"],
+            true
+        );
+        let abriu = chamar(&mut s, "caixa_abrir", json!({ "valor": "100" }));
+        assert_eq!(abriu["ok"], true, "{abriu}");
+
+        let mut ids = Vec::new();
+        for (tipo, nome) in [
+            ("devolucao", "Devolução de venda"),
+            ("etiquetas", "Impressão de etiquetas"),
+            ("caixa", "Fechamento do caixa"),
+        ] {
+            let g = chamar(
+                &mut s,
+                "trabalho_guardar",
+                json!({
+                    "tipo": tipo,
+                    "alvoId": "",
+                    "titulo": format!("Rascunho de {tipo}"),
+                    "estado": { "motivo": "Peça errada", "contado": "123,45" },
+                    "baseAtualizadoEm": "",
+                    "chaveOperacao": format!("chave-{tipo}")
+                }),
+            );
+            assert_eq!(g["ok"], true, "{tipo}: {g}");
+            let id = g["dados"]["id"].as_str().unwrap().to_string();
+            let aberto = chamar(&mut s, "trabalho_abrir", json!({ "id": id }))["dados"].clone();
+            assert_eq!(aberto["resumo"]["tipoNome"], nome, "{aberto}");
+            assert_eq!(aberto["estado"]["contado"], "123,45", "{aberto}");
+            assert_eq!(aberto["resumo"]["jaConcluida"], false, "{aberto}");
+            ids.push(id);
+        }
+
+        // O caixa foi fechado com a chave do rascunho (a queda veio depois de fechar): o rascunho não fecha de novo.
+        let fechou: Value = serde_json::from_str(&s.chamar(
+            "caixa_fechar",
+            &json!({ "valor": "100", "motivo": "", "chaveOperacao": "chave-caixa" }).to_string(),
+        ))
+        .unwrap();
+        assert_eq!(fechou["ok"], true, "{fechou}");
+        let caixa = chamar(&mut s, "trabalho_abrir", json!({ "id": ids[2] }))["dados"].clone();
+        assert_eq!(caixa["resumo"]["jaConcluida"], true, "{caixa}");
+        let dev = chamar(&mut s, "trabalho_abrir", json!({ "id": ids[0] }))["dados"].clone();
+        assert_eq!(dev["resumo"]["jaConcluida"], false, "{dev}");
     }
 
     #[test]
@@ -1930,6 +2114,7 @@ mod testes {
         let rid = gr["dados"]["id"].as_str().unwrap().to_string();
         let ab_ok = chamar(&mut s, "trabalho_abrir", json!({ "id": rid }))["dados"].clone();
         assert_eq!(ab_ok["resumo"]["conflitoBase"], false, "sem mudança na conta não há conflito");
+        assert_eq!(ab_ok["resumo"]["cadastroMudou"], false, "T081 F5: sem conflito, nada a resolver");
 
         // Lança nova dívida no crediário (muda conta_receber sem mexer em pessoa.atualizado_em):
         assert_eq!(

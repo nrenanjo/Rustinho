@@ -38,6 +38,8 @@ pub const CONFIG_DA_LOJA: &[&str] = &[
     "codigos_distribuidor",
     // O gerente confirmou a classificação das categorias na DRE.
     "dre_classificacao_confirmada",
+    // 016 T076 (0.9.20): o computador da gaveta do "caixa da loja toda" (vazio = desligado).
+    "caixa_loja_gaveta",
     // (T006b, P5: a identidade da loja, `loja_id`, é a da linha-raiz e não viaja mais; a que chegar de um caixa é
     // descartada na chegada, `aplicacao::config_descartada_na_beta`.)
     // (T006b, D15: o prazo da convivência com os caixas antigos, `p4_convivencia_p3_ate`, saiu com o protocolo 3.)
@@ -83,6 +85,19 @@ pub(super) fn filtro_config(prefixo: &str) -> String {
         " AND ({prefixo}.chave IN ({}) OR {prefixo}.chave LIKE '{PREFIXO_RETIRADO}%' OR {prefixo}.chave LIKE '{PREFIXO_ESTACAO_FISCAL}%')",
         CONFIG_DA_LOJA.iter().map(|c| format!("'{c}'")).collect::<Vec<_>>().join(", ")
     )
+}
+
+/// 016 T081 F4: as linhas de uma tabela que viaja que não viajam. Do rascunho (`trabalho`), só viaja o começado neste
+/// computador ou o que veio pela troca; o de backup de outro computador (DR-6: outro `dispositivo_origem`, sem
+/// `pela_troca`) fica só aqui, marcado, e nem o descarte dele viaja. Nas outras tabelas, todas as linhas viajam.
+pub(super) fn filtro_da_linha(tabela: &str, prefixo: &str) -> String {
+    if tabela == "trabalho" {
+        format!(
+            " AND ({prefixo}.pela_troca <> 0 OR {prefixo}.dispositivo_origem = (SELECT valor FROM config WHERE chave = 'dispositivo_id'))"
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// Grava `uso` sem registrar nada no log da troca (o que todo caixa faz igual,
@@ -159,7 +174,7 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
             } else {
                 String::new()
             };
-            let extra = if *tabela == "config" { filtro_config(prefixo) } else { String::new() };
+            let extra = if *tabela == "config" { filtro_config(prefixo) } else { filtro_da_linha(tabela, prefixo) };
             let (base, ordem, historia, base_da_base) =
                 (ultima(&k, "id"), ultima(&k, "ordem"), ultima(&k, "historia"), ultima(&k, "base"));
             sql.push_str(&format!(
@@ -220,7 +235,11 @@ pub fn registrar_existentes(conn: &Connection) -> Resultado<()> {
 fn registrar_linhas(conn: &Connection, tabela: &str) -> Resultado<()> {
     let (todas, chave) = colunas(conn, tabela)?;
     let (k, d) = expressoes(tabela, &que_viajam(tabela, &todas), &chave, "t");
-    let filtro = if tabela == "config" { format!(" WHERE 1 = 1{}", filtro_config("t")) } else { String::new() };
+    let filtro = if tabela == "config" {
+        format!(" WHERE 1 = 1{}", filtro_config("t"))
+    } else {
+        format!(" WHERE 1 = 1{}", filtro_da_linha(tabela, "t"))
+    };
     conn.execute(
         &format!(
             "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando)

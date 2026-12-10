@@ -36,8 +36,15 @@ Popup {
                                                        - 2 * (Tema.estreito ? 8 : 16))
     height: Math.min(implicitHeight, alturaMaxima)
     padding: Tema.estreito ? 18 : 30
-    // O conteúdo começa logo abaixo da área de toque da seta, com folga visual (doc 12, ponto 10).
-    topPadding: mostraSeta ? setaDoPainel.y + setaDoPainel.height + 8 : padding
+    // 016, item 5 (R5.5, T2-10): o título e o subtítulo da janelinha ficam no topo, à direita da seta (TopoComSeta);
+    // o conteúdo não põe mais o próprio Titulo.
+    property string titulo: ""
+    property string subtitulo: ""
+    property real tamanhoTitulo: 30
+    readonly property bool _temTopo: mostraSeta || titulo !== "" || subtitulo !== ""
+    // O conteúdo começa logo abaixo do topo (a seta e o título), com folga visual (doc 12, ponto 10).
+    topPadding: _temTopo ? topoDoPainel.y + topoDoPainel.height + (titulo !== "" || subtitulo !== "" ? 14 : 8)
+                         : padding
     // T058 (pedido do proprietário, 20/11/2026): a janelinha com passos (ex.:
     // a pendência aberta dentro da lista de pendências) dá a função
     // voltarUmPasso, que volta um passo e devolve true; quando não há passo
@@ -132,14 +139,21 @@ Popup {
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
         }
-        Seta {
-            id: setaDoPainel
-            visible: painel.mostraSeta
+        // 016, item 5 (R5.1, R5.5): a seta e, à direita dela, o título da janelinha (o topo comum).
+        TopoComSeta {
+            id: topoDoPainel
+            comSeta: painel.comSeta
+            titulo: painel.titulo
+            subtitulo: painel.subtitulo
+            tamanhoTitulo: painel.tamanhoTitulo
+            descidaSeta: 0
             // O vidro da seta um pouco à esquerda do conteúdo, como no print,
-            // com folga das bordas da janelinha (0.9.18: a seta tem vidro).
-            x: Math.max(8, painel.leftPadding - 12)
-            y: Tema.estreito ? 8 : 12
-            onClicked: painel.retornar()
+            // com folga das bordas da janelinha (0.9.18: a seta tem vidro). Sem
+            // a seta (celular), o título começa onde começa o conteúdo.
+            x: painel.mostraSeta ? Math.max(8, painel.leftPadding - 12) : painel.leftPadding
+            y: painel.mostraSeta ? (Tema.estreito ? 8 : 12) : painel.padding
+            width: Math.max(0, painel.width - x - painel.rightPadding)
+            onVoltar: painel.retornar()
         }
     }
 }

@@ -69,6 +69,7 @@ FocusScope {
             Layout.fillHeight: true
             ListView {
                 id: lista
+                objectName: "listaDeContas"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -211,6 +212,7 @@ FocusScope {
 
                 ListView {
                     id: listaExtrato
+                    objectName: "listaDoExtrato"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -318,6 +320,8 @@ FocusScope {
     // ---------- Cadastro da conta ----------
     Painel {
         id: cadastro
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: cadastro.id_ ? "Editar conta" : "Nova conta da loja"
         property string chave: ""
         property string id_: ""
         property string erro: ""
@@ -367,7 +371,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: cadastro.id_ ? "Editar conta" : "Nova conta da loja"; font.pixelSize: 30; Layout.fillWidth: true }
             Campo { id: cNome; rotulo: "Nome"; dica: "Ex.: Sicoob, Banco do Brasil, Cofre"; maximo: 40; Layout.fillWidth: true }
             Linha {
                 spacing: 12
@@ -401,6 +404,8 @@ FocusScope {
     // ---------- Entrada ou saída ----------
     Painel {
         id: movimento
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: (movimento.tipo === "entrada" ? "Entrada em " : "Saída de ") + (secao.atual ? secao.atual.nome : "")
         property string chave: ""
         property string tipo: "entrada"
         property string erro: ""
@@ -432,12 +437,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo {
-                text: (movimento.tipo === "entrada" ? "Entrada em " : "Saída de ") + (secao.atual ? secao.atual.nome : "")
-                font.pixelSize: 30
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
             Nota {
                 text: movimento.tipo === "entrada" ? "Dinheiro que entrou fora das vendas: rendimento, dinheiro do dono, devolução..."
                                                    : "Saída sem conta lançada: tarifa do banco, retirada do dono... (contas e boletos: use o A pagar)"
@@ -469,6 +468,8 @@ FocusScope {
     // ---------- Transferir ----------
     Painel {
         id: transferencia
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Transferir de " + (secao.atual ? secao.atual.nome : "")
         property string chave: ""
         property string erro: ""
         readonly property var outras: secao.contas.filter(c => c.ativo && c.id !== secao.contaId)
@@ -505,7 +506,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: "Transferir de " + (secao.atual ? secao.atual.nome : ""); font.pixelSize: 30; elide: Text.ElideRight; Layout.fillWidth: true }
             Nota {
                 text: transferencia.outras.length === 0
                       ? "Ainda não há outra conta para receber a transferência. Cadastre a conta de destino: o que você já digitou aqui continua."
@@ -542,6 +542,8 @@ FocusScope {
     // ---------- Conferir saldo ----------
     Painel {
         id: conferencia
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Conferir saldo"
         property string erro: ""
         width: Math.min(520, Tema.largura - 24)
         function abrirCom() {
@@ -563,7 +565,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: "Conferir saldo"; font.pixelSize: 30; Layout.fillWidth: true }
             Nota {
                 text: "Pelo Rustinho, " + (secao.atual ? secao.atual.nome + " tem R$ " + Tema.valor(secao.atual.saldo) : "") +
                       ". Digite o saldo de verdade (do extrato do banco ou contado no cofre); a diferença vira um ajuste."

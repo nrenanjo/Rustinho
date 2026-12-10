@@ -4266,7 +4266,12 @@ pub(crate) mod testes {
         let a = Banco::abrir(&ca).unwrap();
         let tabelas = |c: &Connection| -> Vec<(String, Vec<String>)> {
             let nomes: Vec<String> = c
-                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> 'loja_livres' ORDER BY name")
+                // As tabelas que nascem da 0036 em diante (016 T075 e T076: a `produto_apagado` e a
+                // `caixa_fechamento_venda`, da 0037) ficam fora da foto.
+                .prepare(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'
+                        AND name NOT IN ('loja_livres', 'produto_apagado', 'caixa_fechamento_venda') ORDER BY name",
+                )
                 .unwrap()
                 .query_map([], |l| l.get(0))
                 .unwrap()
@@ -4300,7 +4305,24 @@ pub(crate) mod testes {
                 .collect()
         };
         // A loja volta à estrutura 35: sem a tabela da 0036.
-        a.conn.execute_batch("DROP TABLE loja_livres; PRAGMA user_version = 35;").unwrap();
+        // 016 T081 F4: e a `trabalho` volta a ser local (sem gatilhos, sem as colunas novas, com o índice da 0028).
+        // 016 T075 e T076: as tabelas da 0037 também saem, para a loja ficar de fato na 35 (T081: e a coluna
+        // `trabalho.anotado`).
+        a.conn
+            .execute_batch(
+                "DROP TABLE loja_livres; DROP TABLE produto_apagado; DROP TABLE caixa_fechamento_venda;
+                 DROP TRIGGER sync_trabalho_i; DROP TRIGGER sync_trabalho_u; DROP TRIGGER sync_trabalho_d;
+                 DELETE FROM alteracao WHERE tabela = 'trabalho';
+                 DELETE FROM config WHERE chave = 'sync_inicio:trabalho';
+                 DROP INDEX trabalho_chave_aberta;
+                 ALTER TABLE trabalho DROP COLUMN anotado;
+                 ALTER TABLE trabalho DROP COLUMN pela_troca;
+                 ALTER TABLE trabalho DROP COLUMN guardado_aqui_ms;
+                 CREATE UNIQUE INDEX trabalho_unico_chave ON trabalho(usuario_id, dispositivo_origem, tipo, alvo_id)
+                     WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0;
+                 PRAGMA user_version = 35;",
+            )
+            .unwrap();
         // A cópia antes da foto (ela pode gravar registros dela; a foto é do banco que a 0036 vai encontrar).
         let copia_35 = fazer(&ca, false).unwrap().arquivo;
         let antes = tabelas(&a.conn);
@@ -4309,8 +4331,16 @@ pub(crate) mod testes {
         // Abrir migra para a 36: o que existia fica igual, e a `loja_livres` nasce vazia.
         let a = Banco::abrir(&ca).unwrap();
         let v: i64 = a.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
-        assert_eq!(v, 36);
-        assert_eq!(tabelas(&a.conn), antes, "a 0036 não muda o que existia");
+        assert_eq!(v as usize, crate::banco::versao_da_estrutura());
+        // 016 T081 F4: a abertura grava a marca `sync_inicio:trabalho` (a `trabalho` passou a viajar, e as linhas
+        // dela viram alteração uma vez); é a única linha nova esperada.
+        let mut depois = tabelas(&a.conn);
+        for (t, l) in depois.iter_mut() {
+            if t == "config" {
+                l.retain(|x| !x.starts_with("'sync_inicio:trabalho',"));
+            }
+        }
+        assert_eq!(depois, antes, "a 0036 não muda o que existia");
         let livres: i64 = a.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap();
         assert_eq!(livres, 0);
         drop(a);

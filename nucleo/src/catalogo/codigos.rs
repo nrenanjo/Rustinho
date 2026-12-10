@@ -833,6 +833,7 @@ pub(crate) fn candidatos_por_codigo_original(conn: &Connection, compacto: &str) 
     let mut c = conn.prepare_cached(
         "SELECT p.id, p.codigo_original FROM produto p
           WHERE instr(p.codigos, ' ' || ?1 || ' ') > 0
+            AND NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id = p.id)
           ORDER BY p.id",
     )?;
     let linhas: Vec<(String, String)> =
@@ -933,6 +934,17 @@ pub(crate) fn pecas_por_descricao_compacta(conn: &Connection, descricao: &str) -
     let mut achados: Vec<(bool, String)> = Vec::new();
     let mut avaliar = |id: String, nome: String, ativo: i64| -> Resultado<()> {
         if texto::compactar(&nome) == alvo {
+            // 016 T075: a peça apagada não é escolha (nem para dizer que a nota repete uma peça).
+            // Consulta direta (como em `candidatos_por_codigo_original`): `produtos` já usa este módulo.
+            let apagada = ativo == 0
+                && conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM produto_apagado WHERE produto_id = ?1)",
+                    [&id],
+                    |l| l.get::<_, bool>(0),
+                )?;
+            if apagada {
+                return Ok(());
+            }
             if ativo == 0 {
                 // V2-2: peça provisória desfeita em ambiente multi-caixa não é cadastro
                 // real e não deve bloquear reimportação futura do mesmo XML.
@@ -1062,6 +1074,13 @@ pub fn passar_para_juncao(conn: &Connection, d: &str, k: &str) -> Resultado<()> 
 
 pub(crate) fn limpar_gtins_do_produto(conn: &Connection, produto_id: &str) -> Resultado<()> {
     conn.execute("DELETE FROM produto_gtin WHERE produto_id = ?1", [produto_id])?;
+    Ok(())
+}
+
+/// 016 T075: a peça apagada solta os códigos dos fornecedores (a próxima compra com o mesmo código não cai nela).
+/// Fica em `codigos` (único escritor de `produto_fornecedor`).
+pub(crate) fn soltar_fornecedores_do_produto(conn: &Connection, produto_id: &str) -> Resultado<()> {
+    conn.execute("DELETE FROM produto_fornecedor WHERE produto_id = ?1", [produto_id])?;
     Ok(())
 }
 

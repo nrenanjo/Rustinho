@@ -21,13 +21,6 @@ FocusScope {
         houveInterrupcao: false,
         relogioRecuado: false
     })
-    readonly property bool temTrabalhosParaMostrar: {
-        const t = trabalhos || {}
-        return ((t.meus && t.meus.length > 0)
-                || (t.deOutroCaixa && t.deOutroCaixa.length > 0)
-                || (t.deUsuariosDesativados && t.deUsuariosDesativados.length > 0)
-                || (t.outrosAtivos && t.outrosAtivos.totalTrabalhos > 0))
-    }
     // Faixas (as críticas primeiro, depois a expandida) e quadrados (as
     // informativas e de atenção minimizadas), na ordem que vem do núcleo.
     readonly property var faixas: avisos.filter(a => !(a.minimizado && a.categoria !== "critica"))
@@ -41,62 +34,42 @@ FocusScope {
         if (a.ok)
             avisos = a.dados.filter(x => funcao(x.funcao))
         const t = Api.chamar("trabalho_listar")
-        if (t.ok && t.dados)
+        if (t.ok && t.dados) {
             trabalhos = t.dados
+            // T081 (nada se perde): depois de uma queda, o aviso aparece uma vez só. A marca de
+            // "visto" vai ao núcleo logo que o aviso é mostrado; a janela guarda os ids (valem para
+            // esta entrada, mesmo se a tela inicial for criada de novo) até a pessoa continuar ou
+            // dizer "Agora não".
+            const q = t.dados.deixadosNaQueda || []
+            if (q.length > 0 && !janela.quedaConferida) {
+                janela.quedaConferida = true
+                janela.rascunhosDaQueda = q
+                Api.chamar("trabalho_queda_vista")
+            }
+        }
     }
 
-    function descartarMeuTrabalho(item) {
-        janela.confirmar(
-            "Descartar este rascunho?",
-            "O trabalho guardado “" + item.titulo + "” (" + item.tipoNome + ") será descartado deste caixa e ficará anotado no histórico.",
-            "Descartar rascunho",
-            () => {
-                const r = Api.chamar("trabalho_descartar", { id: item.id, motivo: "Descartado pelo usuário no Início" })
-                if (r.ok) {
-                    janela.avisar("Rascunho descartado.", "ok")
-                    carregar()
-                } else {
-                    janela.avisar(r.erro, "erro")
-                }
-            },
-            "perigo"
-        )
+    // T081: ids dos rascunhos que estavam em andamento quando o Rustinho fechou sem querer.
+    readonly property var avisoQueda: janela && janela.rascunhosDaQueda ? janela.rascunhosDaQueda : []
+    function continuarDaQueda() {
+        const meus = trabalhos && trabalhos.meus ? trabalhos.meus : []
+        const item = meus.find(m => avisoQueda.indexOf(m.id) >= 0)
+        janela.rascunhosDaQueda = []
+        if (item)
+            janela.retomarTrabalho(item)
     }
 
-    function abrirTrabalhoDeDesativado(item) {
-        motivoTrabalhoGerente.perguntar(
-            "Abrir trabalho de " + item.usuarioNome + "?",
-            "Este usuário está desativado. Como exceção de recuperação, o gerente pode abrir o rascunho “"
-            + item.titulo + "” para conferir e concluir. O acesso fica registrado no histórico com o seu nome, o autor original e o motivo.",
-            "Abrir rascunho",
-            (m, pronto) => {
-                janela.retomarTrabalhoDesativado(item, m, r => pronto(r))
-            },
-            "Motivo da abertura pelo gerente",
-            "principal"
-        )
+    // T081: a pílula "Rascunhos" (fica sempre no Início; vazia, a tela dela explica para que serve).
+    // O número vai escrito embaixo do nome (o selo numérico na pílula foi reprovado pelo dono, C.1).
+    readonly property int rascunhosGuardados: {
+        const t = trabalhos || {}
+        const meu = tela.janela && tela.janela.estado.usuario ? tela.janela.estado.usuario.id : ""
+        return (t.meus ? t.meus.length : 0)
+               + (t.deOutroCaixa ? t.deOutroCaixa.filter(x => x.usuarioId === meu).length : 0)
     }
-
-    function descartarTrabalhoDeDesativado(item) {
-        motivoTrabalhoGerente.perguntar(
-            "Descartar trabalho de " + item.usuarioNome + "?",
-            "O rascunho “" + item.titulo + "” deixado pelo usuário desativado será descartado e ficará registrado no histórico com o seu nome e o motivo.",
-            "Descartar rascunho",
-            (m, pronto) => {
-                janela.chamarGerente("trabalho_gerente_descartar", { id: item.id, motivo: m }, r => {
-                    pronto(r)
-                    if (r.ok) {
-                        janela.avisar("Rascunho do usuário desativado descartado.", "ok")
-                        carregar()
-                    } else {
-                        janela.avisar(r.erro, "erro")
-                    }
-                })
-            },
-            "Motivo do descarte pelo gerente",
-            "perigo"
-        )
-    }
+    readonly property var pilulaRascunhos: ({
+        id: "rascunhos", titulo: "Rascunhos", icone: "rascunho", disponivel: true, podeFixar: false, fixo: false
+    })
 
     function funcao(id) {
         return (menu.todos || []).find(f => f.id === id && f.disponivel)
@@ -342,17 +315,43 @@ FocusScope {
                 width: rolagem.width - 2 * Tema.margem
                 spacing: 14
 
-                // REC-1 a REC-5: "Continuar de onde parou?" — só aparece quando há trabalhos guardados
-                // (próprios, de outro caixa vindos em backup, de usuários desativados para o gerente 7b,
-                // ou contagem de outros usuários ativos DR-3).
+                // T081: a lista dos rascunhos mudou para a tela Rascunhos (pílula do Início). Aqui fica só o
+                // aviso calmo depois de uma queda (com Continuar) e a nota do relógio.
                 Faixa {
                     id: faixaContinuarTrabalho
                     objectName: "faixaContinuarTrabalho"
-                    visible: tela.temTrabalhosParaMostrar
+                    visible: tela.avisoQueda.length > 0 || !!(tela.trabalhos && tela.trabalhos.relogioRecuado)
                     titulo: "Continuar de onde parou?"
-                    subtitulo: "rascunhos guardados neste caixa · nada definitivo é concluído sozinho"
+                    subtitulo: "nada se perdeu · nada definitivo é concluído sozinho"
                     color: Tema.pergaminho
                     Layout.fillWidth: true
+
+                    // T081: o aviso calmo depois de uma queda, com Continuar.
+                    RowLayout {
+                        objectName: "avisoQuedaRascunhos"
+                        visible: tela.avisoQueda.length > 0
+                        spacing: 10
+                        Layout.fillWidth: true
+                        Nota {
+                            text: "Você tinha " + tela.avisoQueda.length
+                                  + (tela.avisoQueda.length === 1 ? " rascunho em andamento" : " rascunhos em andamento")
+                                  + " quando o Rustinho fechou. Está tudo guardado."
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                        }
+                        Botao {
+                            text: "Continuar"
+                            tipo: "principal"
+                            altura: 38
+                            onClicked: tela.continuarDaQueda()
+                        }
+                        Botao {
+                            text: "Agora não"
+                            tipo: "secundario"
+                            altura: 38
+                            onClicked: tela.janela.rascunhosDaQueda = []
+                        }
+                    }
 
                     Nota {
                         visible: !!(tela.trabalhos && tela.trabalhos.relogioRecuado)
@@ -362,209 +361,6 @@ FocusScope {
                         Layout.fillWidth: true
                     }
 
-                    Repeater {
-                        model: tela.trabalhos && tela.trabalhos.meus ? tela.trabalhos.meus : []
-                        delegate: Rectangle {
-                            id: linhaMeuTrabalho
-                            required property var modelData
-                            required property int index
-                            readonly property bool par: (index + 1) % 2 === 0
-                            Layout.fillWidth: true
-                            radius: Tema.raioCampo
-                            color: Tema.faixa(par, Tema.vela(0.45), Tema.vela(0.25))
-                            palette.window: Tema.superficie(color)
-                            implicitHeight: mioloMeuTrabalho.implicitHeight + 16
-                            GridLayout {
-                                id: mioloMeuTrabalho
-                                x: 12
-                                y: 8
-                                width: linhaMeuTrabalho.width - 24
-                                columns: Tema.estreito ? 1 : 2
-                                columnSpacing: 12
-                                rowSpacing: 8
-                                ColumnLayout {
-                                    spacing: 2
-                                    Layout.fillWidth: true
-                                    Text {
-                                        text: modelData.tipoNome + " · " + modelData.titulo
-                                        textFormat: Text.PlainText
-                                        color: Tema.tintaDaFaixa(linhaMeuTrabalho.par)
-                                        font.family: Tema.titulo
-                                        font.weight: Font.Bold
-                                        font.pixelSize: 17
-                                        wrapMode: Text.WordWrap
-                                        Layout.fillWidth: true
-                                    }
-                                    Text {
-                                        text: "Guardado em " + modelData.atualizadoTexto
-                                              + (modelData.situacao === "abandonado" ? " · Guardado há mais de 30 dias (abandonado)" : "")
-                                              + (modelData.situacao === "sem_conserto" ? " · Estado ilegível (sem conserto)" : "")
-                                              + (modelData.formatoIncompativel ? " · Formato incompatível com esta versão" : "")
-                                              + (modelData.usouVersaoAnterior ? " · Recuperado da versão anterior íntegra" : "")
-                                              + (modelData.conflitoBase ? " · " + modelData.motivoConflito : "")
-                                              + (modelData.jaConcluida ? " · Operação já concluída" + (modelData.resumoConcluida ? " (" + modelData.resumoConcluida + ")" : "") : "")
-                                        textFormat: Text.PlainText
-                                        color: (modelData.conflitoBase || modelData.situacao === "sem_conserto" || modelData.formatoIncompativel)
-                                               ? Tema.vermelhoDaFaixa(linhaMeuTrabalho.par)
-                                               : Tema.tintaSuaveDaFaixa(linhaMeuTrabalho.par)
-                                        font.family: Tema.serifa
-                                        font.italic: true
-                                        font.pixelSize: 13
-                                        wrapMode: Text.WordWrap
-                                        Layout.fillWidth: true
-                                    }
-                                }
-                                Flow {
-                                    spacing: 8
-                                    Layout.alignment: Tema.estreito ? Qt.AlignLeft : Qt.AlignRight | Qt.AlignVCenter
-                                    Botao {
-                                        text: modelData.jaConcluida ? "Ver conclusão" : "Continuar"
-                                        tipo: "principal"
-                                        altura: 38
-                                        enabled: modelData.situacao !== "sem_conserto" && !modelData.formatoIncompativel
-                                        onClicked: tela.janela.retomarTrabalho(modelData)
-                                    }
-                                    Botao {
-                                        text: "Descartar"
-                                        tipo: "secundario"
-                                        altura: 38
-                                        onClicked: tela.descartarMeuTrabalho(modelData)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // DR-6 / REC-4: trabalhos vindos num backup restaurado de outro caixa.
-                    ColumnLayout {
-                        visible: !!(tela.trabalhos && tela.trabalhos.deOutroCaixa && tela.trabalhos.deOutroCaixa.length > 0)
-                        spacing: 6
-                        Layout.fillWidth: true
-                        Nota {
-                            text: "Rascunhos do computador anterior, vindos no backup restaurado. Nada muda sozinho; quem começou pode descartar:"
-                            font.pixelSize: 13
-                            Layout.fillWidth: true
-                        }
-                        Repeater {
-                            model: tela.trabalhos && tela.trabalhos.deOutroCaixa ? tela.trabalhos.deOutroCaixa : []
-                            // T023 (parecer 121 M-5, 122 B-4): sem o código do computador, sem vermelho; quem começou o
-                            // rascunho pode descartá-lo (antes ele ficava aqui para sempre).
-                            delegate: RowLayout {
-                                required property var modelData
-                                spacing: 8
-                                Layout.fillWidth: true
-                                Nota {
-                                    text: "• " + modelData.tipoNome + " · " + modelData.titulo + " (do computador anterior · guardado em " + modelData.atualizadoTexto + ")"
-                                    font.pixelSize: 13
-                                    Layout.fillWidth: true
-                                }
-                                Botao {
-                                    visible: !!(tela.janela && tela.janela.estado.usuario && modelData.usuarioId === tela.janela.estado.usuario.id)
-                                    text: "Descartar"
-                                    tipo: "secundario"
-                                    altura: 38
-                                    onClicked: tela.descartarMeuTrabalho(modelData)
-                                }
-                            }
-                        }
-                    }
-
-                    // DR-3: para o gerente, existência de trabalhos de outros usuários ativos (sem ver nem abrir o conteúdo).
-                    Nota {
-                        visible: !!(tela.trabalhos && tela.trabalhos.outrosAtivos && tela.trabalhos.outrosAtivos.totalTrabalhos > 0)
-                        text: {
-                            const o = tela.trabalhos && tela.trabalhos.outrosAtivos ? tela.trabalhos.outrosAtivos : { totalTrabalhos: 0, usuariosComTrabalho: 0 }
-                            return "Há " + o.totalTrabalhos + (o.totalTrabalhos === 1 ? " trabalho guardado de " : " trabalhos guardados de ")
-                                   + o.usuariosComTrabalho + (o.usuariosComTrabalho === 1 ? " outro usuário ativo" : " outros usuários ativos")
-                                   + " neste caixa (pelo sigilo do trabalho em andamento, só cada usuário abre o seu)."
-                        }
-                        font.pixelSize: 13
-                        Layout.fillWidth: true
-                    }
-
-                    // 7b / REC-2: trabalhos deixados por usuários desativados (exceção restrita e auditável para o gerente).
-                    ColumnLayout {
-                        visible: !!(tela.trabalhos && tela.trabalhos.deUsuariosDesativados && tela.trabalhos.deUsuariosDesativados.length > 0)
-                        spacing: 6
-                        Layout.fillWidth: true
-                        Nota {
-                            text: "Trabalhos deixados por usuários desativados (acesso do gerente com senha e registro no histórico):"
-                            font.pixelSize: 13
-                            Layout.fillWidth: true
-                        }
-                        Repeater {
-                            model: tela.trabalhos && tela.trabalhos.deUsuariosDesativados ? tela.trabalhos.deUsuariosDesativados : []
-                            delegate: Rectangle {
-                                id: linhaDesativado
-                                required property var modelData
-                                required property int index
-                                readonly property bool par: (index + 1) % 2 === 0
-                                Layout.fillWidth: true
-                                radius: Tema.raioCampo
-                                color: Tema.faixa(par, Tema.vela(0.45), Tema.vela(0.25))
-                                palette.window: Tema.superficie(color)
-                                implicitHeight: mioloDesativado.implicitHeight + 14
-                                GridLayout {
-                                    id: mioloDesativado
-                                    x: 12
-                                    y: 7
-                                    width: linhaDesativado.width - 24
-                                    columns: Tema.estreito ? 1 : 2
-                                    columnSpacing: 12
-                                    rowSpacing: 6
-                                    ColumnLayout {
-                                        spacing: 2
-                                        Layout.fillWidth: true
-                                        Text {
-                                            text: modelData.usuarioNome + " (desativado) · " + modelData.tipoNome + " · " + modelData.titulo
-                                            textFormat: Text.PlainText
-                                            color: Tema.tintaDaFaixa(linhaDesativado.par)
-                                            font.family: Tema.titulo
-                                            font.weight: Font.Bold
-                                            font.pixelSize: 16
-                                            wrapMode: Text.WordWrap
-                                            Layout.fillWidth: true
-                                        }
-                                        Text {
-                                            text: "Guardado em " + modelData.atualizadoTexto
-                                                  + (modelData.situacao === "abandonado" ? " · Guardado há mais de 30 dias (abandonado)" : "")
-                                                  + (modelData.situacao === "sem_conserto" ? " · Estado ilegível (sem conserto)" : "")
-                                                  + (modelData.formatoIncompativel ? " · Formato incompatível com esta versão" : "")
-                                                  + (modelData.usouVersaoAnterior ? " · Recuperado da versão anterior íntegra" : "")
-                                                  + (modelData.conflitoBase ? " · " + modelData.motivoConflito : "")
-                                                  + (modelData.jaConcluida ? " · Operação já concluída" + (modelData.resumoConcluida ? " (" + modelData.resumoConcluida + ")" : "") : "")
-                                            textFormat: Text.PlainText
-                                            color: (modelData.conflitoBase || modelData.situacao === "sem_conserto" || modelData.formatoIncompativel)
-                                                   ? Tema.vermelhoDaFaixa(linhaDesativado.par)
-                                                   : Tema.tintaSuaveDaFaixa(linhaDesativado.par)
-                                            font.family: Tema.serifa
-                                            font.italic: true
-                                            font.pixelSize: 13
-                                            wrapMode: Text.WordWrap
-                                            Layout.fillWidth: true
-                                        }
-                                    }
-                                    Flow {
-                                        spacing: 8
-                                        Layout.alignment: Tema.estreito ? Qt.AlignLeft : Qt.AlignRight | Qt.AlignVCenter
-                                        Botao {
-                                            text: modelData.jaConcluida ? "Ver conclusão" : "Abrir como gerente"
-                                            tipo: "principal"
-                                            altura: 36
-                                            enabled: modelData.situacao !== "sem_conserto" && !modelData.formatoIncompativel
-                                            onClicked: tela.abrirTrabalhoDeDesativado(modelData)
-                                        }
-                                        Botao {
-                                            text: "Descartar como gerente"
-                                            tipo: "secundario"
-                                            altura: 36
-                                            onClicked: tela.descartarTrabalhoDeDesativado(modelData)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
 
                 // Notificações: as faixas (largura toda, uma embaixo da outra) e,
@@ -630,13 +426,22 @@ FocusScope {
                             onFixar: tela.fixar(modelData)
                         }
                     }
+                    // T081: a pílula dos Rascunhos, sempre presente, depois das funções.
+                    CartaoFuncao {
+                        objectName: "pilulaRascunhos"
+                        item: tela.pilulaRascunhos
+                        indice: (tela.menu.todos || []).length
+                        colunas: tela.colunas
+                        detalhe: tela.rascunhosGuardados === 0 ? ""
+                                 : tela.rascunhosGuardados === 1 ? "1 guardado"
+                                 : tela.rascunhosGuardados + " guardados"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 100
+                        onAbrir: tela.janela.abrir("TelaRascunhos", {})
+                    }
                 }
             }
         }
-    }
-
-    PerguntaMotivo {
-        id: motivoTrabalhoGerente
     }
 
     StackView.onActivated: {

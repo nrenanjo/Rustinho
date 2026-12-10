@@ -41,6 +41,31 @@ fn montar_loja_de_teste() {
         codigo
     });
     let povo = comum::povoar(&mut l);
+    // 016 T010 (app/testes/telas_rodape_listas.py, T-31): com RUSTINHO_LOJA_MUITOS=n, n de cada (clientes,
+    // fornecedores, peças, contas a pagar, orçamentos e crediário), para as listas passarem da altura da janela e o
+    // roteiro medir o fim delas rolado até o último item.
+    if let Some(n) = std::env::var("RUSTINHO_LOJA_MUITOS").ok().and_then(|v| v.parse::<usize>().ok()) {
+        for i in 1..=n {
+            let cliente = l.pessoa("cliente", &format!("Cliente de teste {i:03}"));
+            let fornecedor = l.pessoa("fornecedor", &format!("Fornecedor de teste {i:03}"));
+            let peca = l.peca(&format!("Peça de teste {i:03}"), "10", "20", "1");
+            l.ok(
+                "pagar_lancar",
+                serde_json::json!({ "categoriaId": "cat-aluguel", "descricao": format!("Conta de teste {i:03}"),
+                                    "valor": "10", "parcelas": 1, "competencia": "", "fornecedorId": fornecedor }),
+            );
+            l.ok(
+                "orcamento_salvar",
+                serde_json::json!({ "itens": [{ "produtoId": peca, "quantidade": "1" }], "tabela": 1,
+                                    "validadeDias": 7 }),
+            );
+            l.ok(
+                "receber_lancar",
+                serde_json::json!({ "clienteId": cliente, "descricao": format!("Crediário de teste {i:03}"),
+                                    "valor": "10", "parcelas": 1, "primeiroVencimento": "" }),
+            );
+        }
+    }
     // RVI-02 (app/testes/telas_rvi02.py): a mesma loja com a troca de dados ligada.
     if std::env::var_os("RUSTINHO_LOJA_TROCA").is_some() {
         l.ok("sync_salvar", serde_json::json!({ "ligado": true, "enderecos": "" }));

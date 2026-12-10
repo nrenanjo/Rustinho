@@ -55,7 +55,15 @@ FocusScope {
     property int itemAtual: -1
     property var formas: []
     property var ultimaVenda: null
-    readonly property bool caixaAberto: !!caixaEstado && caixaEstado.aberto
+    // 016 T076 (D-T076): com o caixa da loja toda, fora da gaveta, este computador vende no caixa aberto da gaveta.
+    readonly property bool vendeNaGaveta: !!caixaEstado && !caixaEstado.aberto && !!caixaEstado.lojaToda
+                                          && !caixaEstado.souGaveta
+    readonly property string nomeDaGaveta: vendeNaGaveta && caixaEstado.gaveta ? caixaEstado.gaveta.nome : ""
+    readonly property bool caixaAberto: !!caixaEstado && (caixaEstado.aberto || (vendeNaGaveta && !!caixaEstado.caixaDaLoja))
+    // D-T076-P2: sem a abertura da gaveta recebida, não vende, e a tela diz por quê com calma.
+    readonly property string motivoSemCaixa: vendeNaGaveta
+        ? "O caixa da loja ainda não foi aberto no " + nomeDaGaveta + ". Assim que ele abrir lá e chegar aqui, este computador pode vender."
+        : "Abra o caixa antes de vender."
     // VIS33-05 (7.2): janela baixa (1366 × 768, 1280 × 760): a coluna do
     // cliente e do total fica mais compacta, para o "Salvar como orçamento"
     // caber inteiro com peças no carrinho.
@@ -474,7 +482,7 @@ FocusScope {
 
     function abrirReceber() {
         if (!caixaAberto) {
-            janela.avisar("Abra o caixa antes de vender.", "erro")
+            janela.avisar(motivoSemCaixa, vendeNaGaveta ? "info" : "erro")
             return
         }
         if (carrinho.length === 0) {
@@ -568,93 +576,68 @@ FocusScope {
         spacing: 12
 
         // Topo igual ao do Receber (pílula unida "Vender / Receber"): o
-        // "Mostrar valores" no canto de cima e o botão "Caixa" no lugar do
-        // "Lançar dívida" (abrir e fechar o caixa é por ele).
-        ColumnLayout {
-            spacing: 2
-            Layout.fillWidth: true
+        // olho junto dos botões (016 T080) e o botão "Caixa" no lugar do
+        // "Lançar dívida" (abrir e fechar o caixa é por ele). 016, item 5: o
+        // topo comum (TopoComSeta), com o título à direita da seta.
+        TopoComSeta {
+            id: topoDaVenda
             // A seta de retorno no mesmo lugar das telas com Cabecalho (esta
             // coluna começa 4 px mais à esquerda e mais acima) e pelo mesmo
-            // caminho do Esc (V-2/V-3).
-            RowLayout {
-                spacing: 10
-                Layout.fillWidth: true
-                Layout.topMargin: 4
-                // No celular (Android), sem a seta (pedido do proprietário,
-                // 18/11/2026): o "voltar" do Android faz o mesmo. A linha
-                // fica pelo olho.
-                Seta {
-                    id: seta
-                    visible: !Tema.celular
-                    Layout.leftMargin: 4
-                    Layout.topMargin: seta.descida
-                    onClicked: tela.janela.retornar(true)
+            // caminho do Esc (V-2/V-3). No celular (Android), sem a seta
+            // (pedido do proprietário, 18/11/2026): o "voltar" do Android faz
+            // o mesmo.
+            Layout.fillWidth: true
+            Layout.topMargin: 4
+            Layout.leftMargin: 4
+            titulo: tela.osCarregada ? "Entregar OS nº " + tela.osNumero + (tela.osCaixa ? " (" + tela.osCaixa + ")" : "")
+                    : tela.encomendaCarregada ? "Vender encomenda nº " + tela.encomendaNumero + (tela.encomendaCaixa ? " (" + tela.encomendaCaixa + ")" : "")
+                    : tela.orcamentoCarregado ? "Vender orçamento" : "Vender / Receber"
+            subtitulo: !tela.caixaEstado ? ""
+                       : tela.caixaEstado.aberto
+                       ? tela.caixaEstado.caixa + " · aberto por " + tela.caixaEstado.resumo.sessao.abertoPor
+                         + " às " + Qt.formatTime(new Date(tela.caixaEstado.resumo.sessao.abertoEm), "HH:mm")
+                       // 016 T076: fora da gaveta, o caixa da loja (o do computador da gaveta).
+                       : tela.vendeNaGaveta
+                       ? tela.caixaEstado.caixa + " · " + (tela.caixaEstado.caixaDaLoja
+                           ? "caixa da loja no " + tela.nomeDaGaveta + ", aberto por " + tela.caixaEstado.caixaDaLoja.abertoPor
+                             + " às " + Qt.formatTime(new Date(tela.caixaEstado.caixaDaLoja.abertoEm), "HH:mm")
+                           : "o caixa da loja ainda não foi aberto no " + tela.nomeDaGaveta)
+                       : tela.caixaEstado.caixa + " · caixa fechado: abra pelo botão Caixa para finalizar vendas"
+            onVoltar: tela.janela.retornar(true)
+            complemento: Rectangle {
+                visible: !!tela.valeTroca
+                radius: height / 2
+                color: Tema.verde
+                implicitHeight: 30
+                implicitWidth: textoVale.implicitWidth + 24
+                width: implicitWidth
+                height: implicitHeight
+                Text {
+                    id: textoVale
+                    anchors.centerIn: parent
+                    text: tela.valeTroca ? "Vale-troca nº " + tela.valeTroca.numero + " · R$ " + tela.valeTroca.saldo + " (vai no Receber)" : ""
+                    textFormat: Text.PlainText
+                    color: Tema.verdeEscuro
+                    font.family: Tema.texto
+                    font.weight: Font.DemiBold
+                    font.pixelSize: 14
                 }
-                // S1-R5 da revisão Sonnet: pela regra (o celular), e não pela visibilidade
-                // efetiva da seta, que fica falsa quando a tela é coberta na pilha.
-                Item { Layout.fillWidth: true; implicitHeight: Tema.celular ? 0 : Tema.toqueSeta }
-                Olho {}
             }
-            GridLayout {
-                columns: Tema.fino ? 1 : 2
-                columnSpacing: 16
-                rowSpacing: 10
-                Layout.fillWidth: true
-                ColumnLayout {
-                    spacing: 0
-                    Layout.fillWidth: true
-                    RowLayout {
-                        spacing: 16
-                        Titulo {
-                            text: tela.osCarregada ? "Entregar OS nº " + tela.osNumero + (tela.osCaixa ? " (" + tela.osCaixa + ")" : "")
-                                  : tela.encomendaCarregada ? "Vender encomenda nº " + tela.encomendaNumero + (tela.encomendaCaixa ? " (" + tela.encomendaCaixa + ")" : "")
-                                  : tela.orcamentoCarregado ? "Vender orçamento" : "Vender / Receber"
-                            font.pixelSize: Tema.baixo ? 30 : Tema.estreito ? 34 : 44
-                        }
-                        Rectangle {
-                            visible: !!tela.valeTroca
-                            radius: height / 2
-                            color: Tema.verde
-                            implicitHeight: 30
-                            implicitWidth: textoVale.implicitWidth + 24
-                            Layout.alignment: Qt.AlignVCenter
-                            Text {
-                                id: textoVale
-                                anchors.centerIn: parent
-                                text: tela.valeTroca ? "Vale-troca nº " + tela.valeTroca.numero + " · R$ " + tela.valeTroca.saldo + " (vai no Receber)" : ""
-                                textFormat: Text.PlainText
-                                color: Tema.verdeEscuro
-                                font.family: Tema.texto
-                                font.weight: Font.DemiBold
-                                font.pixelSize: 14
-                            }
-                        }
-                    }
-                    Nota {
-                        text: !tela.caixaEstado ? "" : tela.caixaAberto
-                              ? tela.caixaEstado.caixa + " · aberto por " + tela.caixaEstado.resumo.sessao.abertoPor
-                                + " às " + Qt.formatTime(new Date(tela.caixaEstado.resumo.sessao.abertoEm), "HH:mm")
-                              : tela.caixaEstado.caixa + " · caixa fechado: abra pelo botão Caixa para finalizar vendas"
-                        font.pixelSize: Tema.estreito ? 15 : 16
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
+            RowLayout {
+                spacing: 12
+                // 016 T080: o olho, só com o ícone, junto dos botões (antes, no canto do topo).
+                Olho {}
+                Rotulo {
+                    visible: tela.rascunhoStatus !== ""
+                    text: tela.rascunhoStatus
+                    color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
+                    Layout.alignment: Qt.AlignVCenter
                 }
-                RowLayout {
-                    spacing: 12
-                    Layout.alignment: Tema.fino ? Qt.AlignLeft : Qt.AlignBottom | Qt.AlignRight
-                    Rotulo {
-                        visible: tela.rascunhoStatus !== ""
-                        text: tela.rascunhoStatus
-                        color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
-                        Layout.alignment: Qt.AlignVCenter
-                    }
-                    Botao {
-                        text: "Caixa"
-                        icone: "caixa"
-                        tipo: "secundario"
-                        onClicked: tela.janela.abrir("TelaCaixa")
-                    }
+                Botao {
+                    text: "Caixa"
+                    icone: "caixa"
+                    tipo: "secundario"
+                    onClicked: tela.janela.abrir("TelaCaixa")
                 }
             }
         }
@@ -730,6 +713,7 @@ FocusScope {
 
                         ListView {
                             id: listaCarrinho
+                            objectName: "listaDoCarrinho"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
@@ -772,6 +756,7 @@ FocusScope {
 
                         ListView {
                             id: listaResultados
+                            objectName: "listaDeResultados"
                             anchors.fill: parent
                             anchors.margins: 6
                             clip: true
@@ -971,6 +956,7 @@ FocusScope {
                 }
 
                 Faixa {
+                    objectName: "peDaVenda"
                     titulo: "Total"
                     color: Tema.verde
                     corTitulo: Tema.verdeEscuro
@@ -1053,6 +1039,7 @@ FocusScope {
         }
         // Celular: total sempre à vista, com o botão de receber.
         Rectangle {
+            objectName: "peDaVendaEstreita"
             visible: Tema.estreito && !tela.verLateral
             color: Tema.verde
             palette.window: Tema.superficie(color)
@@ -1108,6 +1095,9 @@ FocusScope {
     // ---------- Receber ----------
     Painel {
         id: receber
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Receber R$ " + receber.total
+        tamanhoTitulo: 34
         property string total: "0,00"
         property string erro: ""
         property var calc: null
@@ -1232,11 +1222,6 @@ FocusScope {
                     id: mioloReceber
                     width: rolagemReceber.width
                     spacing: 12
-                Titulo {
-                    text: "Receber R$ " + receber.total
-                    font.pixelSize: 34
-                    Layout.fillWidth: true
-                }
                 Nota {
                     text: "Clique no nome da forma para pôr nela o que falta. Dá para dividir entre várias."
                     font.pixelSize: 14
@@ -1480,16 +1465,14 @@ FocusScope {
     // ---------- Venda concluída ----------
     Painel {
         id: concluida
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: tela.ultimaVenda ? "Venda " + tela.ultimaVenda.numero + " concluída" : ""
+        tamanhoTitulo: 34
         width: Math.min(520, Tema.largura - 24)
         padding: 32
         cor: Tema.verde
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo {
-                text: tela.ultimaVenda ? "Venda " + tela.ultimaVenda.numero + " concluída" : ""
-                font.pixelSize: 34
-                Layout.fillWidth: true
-            }
             Text {
                 visible: !!tela.ultimaVenda && tela.ultimaVenda.troco !== "0,00"
                 text: tela.ultimaVenda ? "Troco R$ " + tela.ultimaVenda.troco : ""
@@ -1543,6 +1526,9 @@ FocusScope {
     // ---------- Salvar orçamento ----------
     Painel {
         id: caixaOrcamento
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Salvar como orçamento"
+        tamanhoTitulo: 32
         width: Math.min(520, Tema.largura - 24)
 
         function abrirCom() {
@@ -1554,7 +1540,6 @@ FocusScope {
 
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: "Salvar como orçamento"; font.pixelSize: 32; Layout.fillWidth: true }
             Nota {
                 text: (tela.clienteNome ? "Para " + tela.clienteNome + ". " : "Sem cliente (dá para escolher na faixa Cliente). ")
                       + "O orçamento não mexe no estoque; depois ele vira venda com um clique."

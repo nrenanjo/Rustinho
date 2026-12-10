@@ -298,13 +298,23 @@ def estatico(res):
     com_cabecalho = sorted(f[:-4] for f, t in conteudo.items() if re.search(r"\bCabecalho\s*\{", t) and f != "Cabecalho.qml")
     res.conferir("ESTÁTICO: as 21 telas com Cabecalho são as da espec (§7)", com_cabecalho == sorted(TELAS_CABECALHO),
                  f"{len(com_cabecalho)}: {com_cabecalho}")
-    trata = [f for f, t in conteudo.items() if "onVoltar" in t]
-    res.conferir("ESTÁTICO: nenhuma tela trata a seta à parte (onVoltar)", not trata, str(trata))
+    # 016 T061 (R5.6): a seta e o título moram juntos no TopoComSeta (a única casa da Seta). Cada lugar que
+    # usa o topo diz para onde a seta leva, e só por um destes caminhos (o mesmo do Esc ou o do Painel).
+    voltar_ok = {"Cabecalho.qml": "ApplicationWindow.window.retornar(true)", "Painel.qml": "painel.retornar()",
+                 "TelaVender.qml": "tela.janela.retornar(true)", "TelaJuntar.qml": "tela.janela.retornar(true)",
+                 "Main.qml": "Api.desistirDoAperto()"}
+    trata = sorted(f"{f}: {m.strip()}" for f, t in conteudo.items() for m in re.findall(r"onVoltar:\s*(.*)", t)
+                   if voltar_ok.get(f) != m.strip())
+    res.conferir("ESTÁTICO: nenhuma tela trata a seta à parte (onVoltar só pelos caminhos de sempre)", not trata, str(trata))
+    casas = sorted(f for f, t in conteudo.items() if re.search(r"^\s*Seta\s*\{", t, re.M))
+    res.conferir("ESTÁTICO: a Seta só existe dentro do TopoComSeta (seta e título juntos)",
+                 casas == ["TopoComSeta.qml"], str(casas))
     cab = conteudo["Cabecalho.qml"]
-    res.conferir("ESTÁTICO: o Cabecalho usa a Seta e o caminho do Esc (retornar(true))",
-                 "Seta {" in cab and "retornar(true)" in cab and "Botao" not in cab)
+    res.conferir("ESTÁTICO: o Cabecalho usa o TopoComSeta e o caminho do Esc (retornar(true))",
+                 re.search(r"^TopoComSeta\s*\{", cab, re.M) is not None and "retornar(true)" in cab and "Botao" not in cab)
     vender = conteudo["TelaVender.qml"]
-    res.conferir("ESTÁTICO: a TelaVender usa a mesma Seta, pelo mesmo caminho", "Seta {" in vender and "retornar(true)" in vender
+    res.conferir("ESTÁTICO: a TelaVender usa a mesma seta, pelo mesmo caminho", "TopoComSeta {" in vender
+                 and "retornar(true)" in vender
                  and "icone: \"voltar\"\n                    text: \"Início\"" not in vender)
     main = conteudo["Main.qml"]
     esc = re.search(r"Keys\.onEscapePressed:[^}]*\}", main)
@@ -341,7 +351,7 @@ def estatico(res):
         res.conferir("ESTÁTICO: o Popup do Cabecalho é só a camada do olho (sem véu, não modal, sem fundo, só o olho)",
                      camada_ok, str(blocos_popup(conteudo["Cabecalho.qml"])))
     res.conferir("ESTÁTICO: a seta está no Painel e o Dialogo é um Painel",
-                 "Seta {" in conteudo["Painel.qml"] and re.search(r"^Painel\s*\{", conteudo["Dialogo.qml"], re.M) is not None)
+                 "TopoComSeta {" in conteudo["Painel.qml"] and re.search(r"^Painel\s*\{", conteudo["Dialogo.qml"], re.M) is not None)
 
     # Botões de texto que só voltam ou só fecham: só os da tabela final.
     achados, sobra = [], []
@@ -609,8 +619,11 @@ def a8_peca(res, fotos, modelo, ids, nome_tema, completo=True):
             if not completo:
                 return
             j = seta_da_janelinha(r, textos)
-            res.conferir("A8 peça: a seta da janelinha fica no canto de cima, à esquerda (antes do título)",
-                         j is not None and [y for x, y, t in textos if t == "Descartar alterações?"][-1] > j[1] + j[3] // 2)
+            # 016 T062 (R5.6): o título fica AO LADO da seta, à direita, na mesma altura (antes ficava embaixo dela).
+            tit = [(x, y) for x, y, t in textos if t == "Descartar alterações?"]
+            res.conferir("A8 peça: a seta da janelinha fica no canto de cima, à esquerda, e o título ao lado dela",
+                         j is not None and bool(tit) and tit[-1][0] > j[0] + j[2]
+                         and abs(tit[-1][1] - (j[1] + j[3] // 2)) <= j[3] // 2, f"seta {j} título {tit}")
             r.clicar_geo(j)
             time.sleep(1)
             textos = r.textos()

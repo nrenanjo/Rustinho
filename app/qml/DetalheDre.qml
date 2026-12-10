@@ -7,6 +7,9 @@ import rustinho
 // cada valor. Uso: detalhe.abrir("dre_detalhe", { ...filtro, linha: "cmv" })
 Painel {
     id: janelinha
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: janelinha.d ? (janelinha.d.nome || "Lançamentos").replace(/^\(.\) |^= /, "") : "Lançamentos"
+    tamanhoTitulo: 28
     property var d: null
     property string erro: ""
     width: Math.min(820, Tema.largura - 24)
@@ -21,11 +24,6 @@ Painel {
 
     contentItem: ColumnLayout {
         spacing: 12
-        Titulo {
-            text: janelinha.d ? (janelinha.d.nome || "Lançamentos").replace(/^\(.\) |^= /, "") : "Lançamentos"
-            font.pixelSize: 28
-            Layout.fillWidth: true
-        }
         Nota {
             visible: !!janelinha.d
             text: janelinha.d ? janelinha.d.quantidade + (janelinha.d.quantidade === 1 ? " lançamento" : " lançamentos")

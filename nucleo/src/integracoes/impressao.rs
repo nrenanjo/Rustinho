@@ -362,6 +362,28 @@ pub fn caixa(conn: &Connection, sessao_id: &str) -> Resultado<String> {
     }
     linha("Vendas canceladas", &r.canceladas.to_string());
     h.push_str("</table>");
+    // D-T076: no caixa da loja toda, quem vendeu e em que computador; P3: o que chegou depois do fechamento.
+    if !r.por_usuario.is_empty() {
+        h.push_str("<p style=\"margin-top:10pt\"><b>Vendas por usuário</b></p><table class=\"itens\" width=\"60%\" cellspacing=\"0\">");
+        for p in &r.por_usuario {
+            h.push_str(&format!(
+                "<tr><td>{} · {}</td><td class=\"num\">{} (R$ {})</td></tr>",
+                escapar(if p.usuario.is_empty() { "Sem usuário" } else { &p.usuario }),
+                escapar(&p.computador),
+                p.vendas,
+                p.total
+            ));
+        }
+        h.push_str("</table>");
+    }
+    if r.chegou_depois > 0 {
+        h.push_str(&format!(
+            "<p class=\"nota\" style=\"margin-top:8pt\">Chegou depois do fechamento: {} {} (R$ {}), fora da conferência do dinheiro.</p>",
+            r.chegou_depois,
+            if r.chegou_depois == 1 { "venda" } else { "vendas" },
+            r.chegou_depois_total
+        ));
+    }
     if !r.movimentos.is_empty() {
         h.push_str("<p style=\"margin-top:10pt\"><b>Sangrias e suprimentos</b></p><table class=\"itens\" width=\"100%\" cellspacing=\"0\">");
         for m in &r.movimentos {

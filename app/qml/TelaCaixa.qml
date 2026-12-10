@@ -19,6 +19,57 @@ FocusScope {
     property string chaveAbrir: Api.novaChave()
     readonly property bool aberto: !!estado && estado.aberto
     readonly property var r: aberto ? estado.resumo : null
+    // 016 T076 (D-T076): com o caixa da loja toda, este computador fora da gaveta (e sem caixa próprio ainda aberto)
+    // não abre, não fecha e não faz sangria nem suprimento: só vende no caixa da gaveta.
+    readonly property bool lojaToda: !!estado && !!estado.lojaToda
+    readonly property bool foraDaGaveta: lojaToda && !estado.souGaveta && !aberto
+    readonly property string nomeDaGaveta: lojaToda && estado.gaveta ? estado.gaveta.nome : ""
+
+    // 016 T081 F1 (dono, 09/12, "nada se perde"): a contagem do fechamento (o dinheiro contado e as observações) fica
+    // guardada nos Rascunhos enquanto a pessoa digita; se o Rustinho cair, o "Continuar" reabre o fechamento com ela.
+    property var rascunhoRecuperado: null
+    property string trabalhoDesativadoId: ""
+    readonly property bool alterado: contado.texto.trim() !== "" || obs.texto.trim() !== ""
+    function guardarRascunhoAgora(anotar) {
+        return rascunho.guardar(anotar)
+    }
+    RascunhoDaTela {
+        id: rascunho
+        janela: tela.janela
+        tipo: "caixa"
+        ondeDescarta: "fechamento do caixa"
+        desativadoId: tela.trabalhoDesativadoId
+        alvo: function () { return tela.r ? tela.r.sessao.id : "" }
+        titulo: function () { return tela.estado && tela.estado.caixa ? "Fechamento do " + tela.estado.caixa : "Fechamento do caixa" }
+        retrato: function () { return { contado: contado.texto, obs: obs.texto, chave: fechar.chave } }
+        temOQueGuardar: function () { return tela.alterado }
+        chaveOperacao: function () { return fechar.chave }
+    }
+    Connections {
+        target: contado
+        function onTextoChanged() { rascunho.mudou() }
+    }
+    Connections {
+        target: obs
+        function onTextoChanged() { rascunho.mudou() }
+    }
+    // Do "Continuar" dos Rascunhos: com o mesmo caixa ainda aberto, o fechamento reabre com a contagem anotada; se
+    // ele já foi fechado (em outro lugar), a contagem não serve mais e sai dos Rascunhos, com o aviso.
+    function retomar() {
+        const rec = rascunhoRecuperado
+        rascunhoRecuperado = null
+        rascunho.rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
+        const est = rec.estado
+        const alvo = rec.resumo ? (rec.resumo.alvoId || "") : ""
+        if (!aberto || !r || r.sessao.id !== alvo) {
+            janela.avisar("Este caixa já foi fechado. A contagem anotada saiu dos Rascunhos.", "info")
+            rascunho.concluir()
+            return
+        }
+        fechar.abrirCom(est)
+        rascunho.status = rec.resumo && rec.resumo.atualizadoTexto
+                          ? "Rascunho retomado (" + rec.resumo.atualizadoTexto + ")" : "Rascunho retomado"
+    }
 
     function carregar() {
         chaveAbrir = Api.novaChave()
@@ -33,7 +84,8 @@ FocusScope {
             vendas = v.ok ? v.dados : []
         } else {
             vendas = []
-            Qt.callLater(() => trocoInicial.focar())
+            if (!foraDaGaveta)
+                Qt.callLater(() => trocoInicial.focar())
         }
     }
 
@@ -60,6 +112,7 @@ FocusScope {
             titulo: "Caixa"
             subtitulo: !tela.estado ? "" : tela.aberto
                        ? tela.estado.caixa + " · aberto " + tela.hora(tela.r.sessao.abertoEm) + " por " + tela.r.sessao.abertoPor
+                       : tela.foraDaGaveta ? tela.estado.caixa + " · vende no caixa da loja (" + tela.nomeDaGaveta + ")"
                        : tela.estado.caixa + " · fechado"
             Layout.fillWidth: true
             Botao {
@@ -116,8 +169,28 @@ FocusScope {
                     width: parent.width
                     spacing: 14
 
+                    // 016 T076: fora da gaveta, no lugar de "Abrir o caixa", o caixa da loja (aberto ou ainda não).
                     Faixa {
-                        visible: !!tela.estado && !tela.aberto
+                        objectName: "caixaDaLojaFora"
+                        visible: tela.foraDaGaveta
+                        titulo: "Caixa da loja"
+                        color: tela.estado && tela.estado.caixaDaLoja ? Tema.verde : Tema.pergaminho
+                        corTitulo: tela.estado && tela.estado.caixaDaLoja ? Tema.verdeEscuro : Tema.tinta
+                        Layout.fillWidth: true
+                        Nota {
+                            text: !tela.foraDaGaveta ? ""
+                                  : tela.estado.caixaDaLoja
+                                    ? "As vendas deste computador entram no caixa do " + tela.nomeDaGaveta + ", aberto "
+                                      + tela.hora(tela.estado.caixaDaLoja.abertoEm) + " por " + tela.estado.caixaDaLoja.abertoPor
+                                      + ". Abrir, fechar, sangria e suprimento são feitos lá."
+                                    : "O caixa da loja ainda não foi aberto no " + tela.nomeDaGaveta
+                                      + ". Assim que ele abrir lá e chegar aqui, este computador pode vender."
+                            Layout.fillWidth: true
+                        }
+                    }
+
+                    Faixa {
+                        visible: !!tela.estado && !tela.aberto && !tela.foraDaGaveta
                         titulo: "Abrir o caixa"
                         color: Tema.verde
                         corTitulo: Tema.verdeEscuro
@@ -215,6 +288,41 @@ FocusScope {
                         }
                     }
 
+                    // 016 T076: as vendas por quem vendeu e em que computador (também no fechamento impresso).
+                    Faixa {
+                        objectName: "vendasPorUsuario"
+                        visible: tela.aberto && tela.r.porUsuario.length > 0
+                        titulo: "Vendas por usuário"
+                        color: Tema.pergaminho
+                        espacamento: 7
+                        Layout.fillWidth: true
+                        Repeater {
+                            model: tela.r ? tela.r.porUsuario : []
+                            delegate: RowLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                Text {
+                                    text: (modelData.usuario || "Sem usuário") + " · " + modelData.computador
+                                          + " (" + modelData.vendas + (modelData.vendas === 1 ? " venda)" : " vendas)")
+                                    textFormat: Text.PlainText
+                                    color: Tema.tintaSuave
+                                    font.family: Tema.texto
+                                    font.pixelSize: 15
+                                    wrapMode: Text.WordWrap
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: Tema.sigiloTexto("R$ " + modelData.total)
+                                    textFormat: Text.PlainText
+                                    color: Tema.tinta
+                                    font.family: Tema.texto
+                                    font.weight: Font.DemiBold
+                                    font.pixelSize: 15
+                                }
+                            }
+                        }
+                    }
+
                     Faixa {
                         visible: tela.aberto && tela.r.movimentos.length > 0
                         titulo: "Sangrias e suprimentos"
@@ -292,6 +400,31 @@ FocusScope {
                             }
                         }
                     }
+
+                    // 016 T076 (D-T076): o caixa da loja toda. Ligar, trocar a gaveta ou desligar pede a senha do gerente.
+                    Faixa {
+                        objectName: "caixaDaLojaToda"
+                        visible: !!tela.estado
+                        titulo: "Caixa da loja toda"
+                        color: Tema.pergaminho
+                        espacamento: 8
+                        Layout.fillWidth: true
+                        Nota {
+                            text: !tela.lojaToda
+                                  ? "Desligado: cada computador tem o seu caixa. Ligado, a loja tem um caixa só: a gaveta fica num computador e os outros vendem nele."
+                                  : tela.estado.souGaveta
+                                    ? "Ligado: a gaveta fica neste computador. Os outros vendem no caixa daqui."
+                                    : "Ligado: a gaveta fica no " + tela.nomeDaGaveta + "."
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                        }
+                        Botao {
+                            objectName: "mudarCaixaDaLoja"
+                            text: tela.lojaToda ? "Mudar" : "Ligar"
+                            tipo: "secundario"
+                            onClicked: caixaDaLoja.abrirCom()
+                        }
+                    }
                 }
             }
 
@@ -334,6 +467,9 @@ FocusScope {
     // Sangria / suprimento
     Painel {
         id: movimento
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: movimento.tipo === "sangria" ? "Sangria" : "Suprimento"
+        tamanhoTitulo: 32
         // Como antes (o padrão do Popup): fecha também com um clique fora.
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         property string tipo: "sangria"
@@ -355,7 +491,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: movimento.tipo === "sangria" ? "Sangria" : "Suprimento"; font.pixelSize: 32 }
             Nota {
                 text: movimento.tipo === "sangria" ? "Dinheiro que sai da gaveta (ex.: levar para o cofre ou o banco)."
                                                    : "Dinheiro que entra na gaveta (ex.: mais troco)."
@@ -394,26 +529,98 @@ FocusScope {
         }
     }
 
+    // 016 T076: escolher o computador da gaveta (ou desligar). O núcleo pede a senha do gerente e recusa com o caixa
+    // da loja aberto ou com um computador numa versão antiga; a recusa aparece embaixo da escolha.
+    Painel {
+        id: caixaDaLoja
+        objectName: "painelCaixaDaLoja"
+        titulo: "Caixa da loja toda"
+        tamanhoTitulo: 32
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        width: Math.min(520, Tema.largura - 24)
+        property var opcoes: []
+        property string chave: ""
+        function abrirCom() {
+            chave = Api.novaChave()
+            const lista = tela.estado ? tela.estado.computadores : []
+            opcoes = [{ dispositivo: "", nome: "Desligado: cada computador com o seu caixa" }]
+                     .concat(lista.map(c => ({ dispositivo: c.dispositivo,
+                                               nome: "A gaveta no " + c.nome + (c.eu ? " (este computador)" : "")
+                                                     + (c.pronto ? "" : " · versão antiga") })))
+            const atual = tela.lojaToda ? tela.estado.gaveta.dispositivo : ""
+            escolhaGaveta.indice = Math.max(0, opcoes.findIndex(o => o.dispositivo === atual))
+            escolhaGaveta.erro = ""
+            open()
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Nota {
+                text: "Com o caixa da loja toda, só o computador da gaveta abre, fecha e faz sangria e suprimento. Os outros vendem, e o pagamento entra no caixa da gaveta. Dinheiro só entra e sai na gaveta. O fechamento mostra o que cada usuário vendeu."
+                Layout.fillWidth: true
+            }
+            Selecao {
+                id: escolhaGaveta
+                rotulo: "Caixa da loja"
+                modelo: caixaDaLoja.opcoes.map(o => o.nome)
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Botao {
+                    objectName: "salvarCaixaDaLoja"
+                    text: "Salvar"
+                    icone: "check"
+                    onClicked: {
+                        escolhaGaveta.erro = ""
+                        const o = caixaDaLoja.opcoes[escolhaGaveta.indice] || { dispositivo: "" }
+                        tela.janela.chamarGerente("caixa_loja_salvar", { gaveta: o.dispositivo }, r => {
+                            if (!r.ok) {
+                                escolhaGaveta.erro = r.erro
+                                return
+                            }
+                            caixaDaLoja.close()
+                            tela.carregar()
+                            const t = r.dados.texto
+                            tela.janela.avisar(t.endsWith(".") ? t : t + ".", "ok")
+                        }, caixaDaLoja.chave)
+                    }
+                }
+            }
+        }
+    }
+
     // Fechar
     Painel {
         id: fechar
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Fechar o caixa"
+        tamanhoTitulo: 32
         // Como antes (o padrão do Popup): fecha também com um clique fora.
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width: Math.min(520, Tema.largura - 24)
         property string chave: ""
-        function abrirCom() {
+        // `anotado`: o retrato do rascunho retomado. Sem ele, a contagem que ficou da última vez (a janelinha fechada
+        // sem fechar o caixa) continua: ela está guardada nos Rascunhos (T081 F1).
+        function abrirCom(anotado) {
             // R21: o esperado do momento (outra tela pode ter vendido desde a última leitura).
             tela.carregar()
-            chave = Api.novaChave()
-            contado.texto = ""
             contado.erro = ""
-            obs.texto = ""
+            if (anotado) {
+                chave = typeof anotado.chave === "string" && anotado.chave !== "" ? anotado.chave : Api.novaChave()
+                contado.texto = typeof anotado.contado === "string" ? anotado.contado : ""
+                obs.texto = typeof anotado.obs === "string" ? anotado.obs : ""
+            } else if (!tela.alterado) {
+                chave = Api.novaChave()
+                contado.texto = ""
+                obs.texto = ""
+            }
             open()
             contado.focar()
         }
+        // Fechada sem fechar o caixa: o que foi digitado vai já para os Rascunhos.
+        onClosed: if (tela.alterado) rascunho.guardar()
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: "Fechar o caixa"; font.pixelSize: 32 }
             Nota {
                 text: "Conte o dinheiro da gaveta e digite o total. O Rustinho mostra a diferença e imprime o fechamento."
                 Layout.fillWidth: true
@@ -436,7 +643,14 @@ FocusScope {
             Campo { id: contado; rotulo: "Dinheiro contado"; prefixo: "R$"; numerico: true; Layout.fillWidth: true; onConfirmado: obs.focar() }
             AreaTexto { id: obs; rotulo: "Observações"; Layout.fillWidth: true }
             RowLayout {
-                Layout.alignment: Qt.AlignRight
+                Layout.fillWidth: true
+                Rotulo {
+                    visible: tela.alterado && rascunho.status !== ""
+                    text: rascunho.status
+                    color: rascunho.falhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
+                    Layout.alignment: Qt.AlignVCenter
+                }
+                Item { Layout.fillWidth: true }
                 Botao {
                     id: botaoFechar
                     text: "Fechar e imprimir"
@@ -469,6 +683,10 @@ FocusScope {
                 contado.erro = x.erro
                 return
             }
+            // T081 F1: fechado o caixa, a contagem sai dos Rascunhos (e os campos se esvaziam, para não voltar).
+            rascunho.concluir()
+            contado.texto = ""
+            obs.texto = ""
             fechar.close()
             const d = x.dados.diferencaCentavos
             const valor = x.dados.diferenca.replace("-", "")
@@ -484,5 +702,7 @@ FocusScope {
         if (janela && janela.retornandoDeF11)
             return
         carregar()
+        if (rascunhoRecuperado && rascunhoRecuperado.estado)
+            retomar()
     }
 }

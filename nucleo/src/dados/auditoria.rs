@@ -195,6 +195,8 @@ fn descrever(acao: &str) -> &'static str {
         "caixa.readmitir" => "readmitiu um caixa na loja",
         "caixa.sangria" => "fez uma sangria",
         "caixa.suprimento" => "fez um suprimento",
+        // 016 T076: o caixa da loja toda (o computador da gaveta escolhido, trocado ou desligado).
+        "caixa.loja_toda" => "mudou o caixa da loja toda",
         "categoria.criar" => "criou a categoria",
         "categoria.alterar" => "alterou a categoria",
         "codigos.assumir" => "passou a distribuir as faixas de códigos",
@@ -227,6 +229,9 @@ fn descrever(acao: &str) -> &'static str {
         "produto.desfazer_provisorio" => "removeu peça provisória ao desfazer compra",
         "produto.gtin_importado" => "gravou GTIN do XML na peça",
         "unidade.criar" => "cadastrou a unidade",
+        // 016 T074 e T075: apagar uma unidade de medida e apagar uma peça.
+        "unidade.apagar" => "apagou a unidade",
+        "produto.apagar" => "apagou a peça",
         "referencia.aceitar" => "aceitou um registro incompleto como está",
         "trabalho.descartar" => "descartou rascunho de trabalho",
         "trabalho.gerente_abrir" => "abriu trabalho guardado de usuário desativado",

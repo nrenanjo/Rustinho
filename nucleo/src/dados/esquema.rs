@@ -113,6 +113,11 @@ pub const TABELAS: &[Tabela] = &[
     t("produto_gtin", Viaja, &["codigos"]),
     // R13 (DP-42, 25/11/2026): a peça juntada em outra (viaja; só o `produtos` grava).
     t("produto_juncao", Viaja, &["produtos"]),
+    // 016 T075 (0.9.20, 09/12/2026): a marca da peça apagada que tem história (viaja; só o `produtos` grava).
+    t("produto_apagado", Viaja, &["produtos"]),
+    // 016 T081 F4 (0.9.20, 09/12/2026): o rascunho segue a pessoa para os outros computadores da loja (viaja só o
+    // começado aqui ou vindo pela troca: veja `troca::sync::registro::filtro_da_linha`).
+    t("trabalho", Viaja, &["recuperacao", "sync"]),
 
     // Só deste caixa.
     t("alteracao", Local, &["loja", "sync"]),
@@ -134,6 +139,9 @@ pub const TABELAS: &[Tabela] = &[
     // loja e pela conta; viaja pelo canal do protocolo 4.
     t("loja_livres", Local, &["protocolo4"]),
     t("entrada_falha", Local, &["usuarios"]),
+    // 016 T076 (0.9.20, 09/12/2026): as vendas que já estavam aqui quando o caixa fechou aqui (a que chega depois
+    // aparece como "chegou depois"); não viaja.
+    t("caixa_fechamento_venda", Local, &["caixa"]),
     t("menu_uso", Local, &["menu"]),
     // 0.9.19, etapa 3 (pacote E): as notas fiscais emitidas por este computador (a estação fiscal, DF-4) e o
     // histórico delas; não viajam (a numeração e o certificado são deste computador).
@@ -158,7 +166,6 @@ pub const TABELAS: &[Tabela] = &[
     t("sync_par", Local, &["backup", "caminhos", "sync"]),
     t("sync_pendencia", Local, &["sync"]),
     t("sync_referencia", Local, &["sync"]),
-    t("trabalho", Local, &["recuperacao"]),
     t("xml_pendencia_identificacao", Local, &["pendencias"]),
 
     // Visões (saldos calculados na hora).
@@ -238,6 +245,11 @@ pub const COLUNAS: &[Coluna] = &[
     // B04 (passo 7.5, 0025): o nome sem acento, o desempate da lista de Peças,
     // sai do nome da peça e é refeito com o índice (DP-15, D75-1).
     c("produto", "nome_normalizado", ClasseDaColuna::Derivada(Derivado::IndiceDaPeca)),
+    // 016 T081 F4: do rascunho, é de cada computador a marca de backup de outro computador (DR-6), a de que veio
+    // pela troca e a hora do último guardar aqui (o "em andamento" e o aviso de queda).
+    c("trabalho", "conflito_origem", ClasseDaColuna::Local),
+    c("trabalho", "pela_troca", ClasseDaColuna::Local),
+    c("trabalho", "guardado_aqui_ms", ClasseDaColuna::Local),
 ];
 
 /// Tabelas que viajam cujas linhas alimentam um derivado: (tabela, coluna com
@@ -272,7 +284,7 @@ pub fn alimenta(tabela: &str) -> Option<(&'static str, Derivado)> {
 /// fim de [`TABELAS`], entre as que viajam). Num banco de antes, as linhas que
 /// elas já tinham nunca viraram alteração: ao abrir, viram uma vez só (veja
 /// `sync::registrar_existentes`; a marca fica na configuração deste caixa).
-pub const PASSARAM_A_VIAJAR: &[&str] = &["produto_gtin", "produto_juncao"];
+pub const PASSARAM_A_VIAJAR: &[&str] = &["produto_gtin", "produto_juncao", "produto_apagado", "trabalho"];
 
 /// Chave natural de uma tabela que viaja e cuja chave primária é um id
 /// sorteado: o mesmo dado pode nascer em dois caixas com ids diferentes (o

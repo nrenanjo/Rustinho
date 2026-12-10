@@ -7,6 +7,9 @@ import rustinho
 // meta, diferença e percentual atingido.
 Painel {
     id: janelinha
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "Metas"
+    tamanhoTitulo: janelinha.estreita ? 24 : 30
     property var metas: []
     property var vendedores: []
     property string erro: ""
@@ -53,11 +56,6 @@ Painel {
 
     contentItem: ColumnLayout {
         spacing: 12
-        Titulo {
-            text: "Metas"
-            font.pixelSize: janelinha.estreita ? 24 : 30
-            Layout.fillWidth: true
-        }
         Flickable {
             id: rolagemDasMetas
             objectName: "rolagemDasMetas"

@@ -25,6 +25,49 @@ FocusScope {
     // FALHA-04: chave desta devolução (a mesma se repetir; nova ao carregar de novo).
     property string chaveDevolucao: Api.novaChave()
 
+    // 016 T081 F1 (dono, 09/12, "nada se perde"): o que a pessoa escolheu fica guardado nos Rascunhos enquanto ela
+    // preenche; o "Continuar" dos Rascunhos volta com as peças, o destino e o motivo.
+    property var rascunhoRecuperado: null
+    property string trabalhoDesativadoId: ""
+    readonly property bool alterado: {
+        if (feita)
+            return false
+        if (motivo.texto.trim() !== "")
+            return true
+        for (const id in escolha)
+            if (escolha[id].quantidade !== "" && escolha[id].quantidade !== "0")
+                return true
+        return false
+    }
+    function guardarRascunhoAgora(anotar) {
+        return rascunho.guardar(anotar)
+    }
+    RascunhoDaTela {
+        id: rascunho
+        janela: tela.janela
+        tipo: "devolucao"
+        ondeDescarta: "devolução"
+        desativadoId: tela.trabalhoDesativadoId
+        alvo: function () { return tela.vendaId }
+        titulo: function () {
+            return !tela.venda ? "Devolução"
+                               : "Devolução da venda " + tela.venda.numero + " · " + (tela.venda.cliente || "Consumidor")
+        }
+        retrato: function () {
+            return { escolha: tela.escolha, destino: tela.destino, resto: tela.resto, motivo: motivo.texto,
+                     chave: tela.chaveDevolucao }
+        }
+        temOQueGuardar: function () { return tela.alterado }
+        chaveOperacao: function () { return tela.chaveDevolucao }
+    }
+    onEscolhaChanged: rascunho.mudou()
+    onDestinoChanged: rascunho.mudou()
+    onRestoChanged: rascunho.mudou()
+    Connections {
+        target: motivo
+        function onTextoChanged() { rascunho.mudou() }
+    }
+
     readonly property var motivos: ["Peça errada", "Não serviu no carro", "Veio com defeito", "Desistiu da compra", "Comprou a mais"]
 
     function carregar() {
@@ -34,6 +77,25 @@ FocusScope {
             janela.avisar(r.erro, "erro")
             janela.voltar()
             return
+        }
+        // T081 F1: a escolha vem antes da venda, para cada linha da lista já nascer com a quantidade anotada.
+        if (rascunhoRecuperado && rascunhoRecuperado.estado) {
+            const rec = rascunhoRecuperado
+            rascunhoRecuperado = null
+            rascunho.rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
+            const est = rec.estado
+            if (est.escolha && typeof est.escolha === "object")
+                escolha = est.escolha
+            if (typeof est.destino === "string" && est.destino !== "")
+                destino = est.destino
+            if (typeof est.resto === "string" && est.resto !== "")
+                resto = est.resto
+            if (typeof est.motivo === "string")
+                motivo.texto = est.motivo
+            if (typeof est.chave === "string" && est.chave !== "")
+                chaveDevolucao = est.chave
+            rascunho.status = rec.resumo && rec.resumo.atualizadoTexto
+                              ? "Rascunho retomado (" + rec.resumo.atualizadoTexto + ")" : "Rascunho retomado"
         }
         venda = r.dados
         recalcular()
@@ -85,6 +147,7 @@ FocusScope {
                 motivo.focar()
             return
         }
+        rascunho.concluir()
         feita = r.dados
         feita.trocar = trocar
         if (trocar && feita.valeId) {
@@ -106,7 +169,7 @@ FocusScope {
     }
 
     function aoEsc() {
-        janela.voltar()
+        rascunho.sair("Descartar a devolução em andamento?", "As peças e o motivo escolhidos ainda não foram devolvidos.")
     }
 
     Timer { id: espera; interval: 150; onTriggered: tela.recalcular() }
@@ -122,6 +185,13 @@ FocusScope {
             titulo: tela.venda ? "Devolução da venda " + tela.venda.numero : "Devolução"
             subtitulo: !tela.venda ? "" : [tela.venda.quando, tela.venda.caixa, tela.venda.cliente || "Consumidor", "total R$ " + tela.venda.total].join(" · ")
             Layout.fillWidth: true
+            Rotulo {
+                visible: tela.alterado && rascunho.status !== ""
+                text: rascunho.status
+                color: rascunho.falhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
+                Layout.alignment: Qt.AlignVCenter
+                Layout.rightMargin: 6
+            }
             Botao {
                 visible: !!tela.venda && tela.venda.situacao === "concluida"
                 text: "Devolver tudo"
@@ -169,6 +239,7 @@ FocusScope {
                 Rotulo { text: "Quais peças voltam? Digite a quantidade." }
                 ListView {
                     id: lista
+                    objectName: "listaDaDevolucao"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -271,6 +342,7 @@ FocusScope {
 
             // ---------- Valor e como devolver ----------
             Flickable {
+                objectName: "rolagemDoComo"
                 visible: !Tema.estreito || tela.parte === "como"
                 Layout.preferredWidth: Tema.estreito ? -1 : 430
                 Layout.fillWidth: Tema.estreito
@@ -450,12 +522,14 @@ FocusScope {
     // da operação; antes, o "Fechar" fazia isso e o Esc só fechava).
     Painel {
         id: pronto
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Devolução feita"
+        tamanhoTitulo: 34
         cor: Tema.verde
         width: Math.min(520, Tema.largura - 24)
         onClosed: tela.janela.voltar()
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: "Devolução feita"; font.pixelSize: 34; Layout.fillWidth: true }
             Nota {
                 text: !tela.feita ? "" : tela.feita.valeId ? "Ficou um vale-troca para o cliente. Imprima e entregue o comprovante."
                                                            : "As peças já voltaram ao estoque (menos as com defeito)."

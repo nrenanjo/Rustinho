@@ -67,6 +67,14 @@ pub const ESQUEMA_GTINS: i64 = 24;
 pub const ESQUEMA_VALE_ACERTADO: i64 = 30;
 /// Estrutura que tem as peças juntadas (`produto_juncao`, 0031, 0.9.19).
 pub const ESQUEMA_JUNCAO: i64 = 31;
+/// Estrutura que tem a marca da peça apagada (`produto_apagado`, 0037, 0.9.20; 016 T075).
+pub const ESQUEMA_PECA_APAGADA: i64 = 37;
+/// Estrutura em que o rascunho viaja (`trabalho` com `pela_troca`, 0037, 0.9.20; 016 T081 F4). Antes dela a tabela é
+/// só do computador e não tem como guardar o rascunho de outro.
+pub const ESQUEMA_RASCUNHOS: i64 = 37;
+/// Estrutura que entende o "caixa da loja toda" (a gaveta num computador só; 0037, 0.9.20; 016 T076). Antes dela, um
+/// computador ignora a chave da gaveta e continuaria abrindo o próprio caixa: a opção só liga com todos nela.
+pub const ESQUEMA_CAIXA_DA_LOJA: i64 = 37;
 /// Caixa que não informa a estrutura é de antes da 0.9.15: tratado como a
 /// 0.9.14 (estrutura 22).
 pub const ESQUEMA_LEGADO: i64 = 22;

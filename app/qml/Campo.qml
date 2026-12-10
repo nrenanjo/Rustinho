@@ -11,6 +11,8 @@ ColumnLayout {
     property alias texto: entrada.text
     property alias dica: entrada.placeholderText
     property alias entrada: entrada
+    // T077: a caixa desenhada, para a luz da guia abraçar só ela (sem o rótulo).
+    readonly property Item caixaDaLuz: entrada.background
     property string erro: ""
     property bool numerico: false
     property bool senha: false
@@ -221,6 +223,15 @@ ColumnLayout {
     function focarCursor() {
         if (podeFocar())
             entrada.forceActiveFocus()
+    }
+    // T081 F3: ao continuar um rascunho, o cursor vai para o fim do que já foi escrito, sem selecionar
+    // (selecionar tudo fazia a primeira tecla apagar o nome inteiro: trabalho perdido).
+    function focarNoFim() {
+        if (!podeFocar())
+            return
+        entrada.forceActiveFocus()
+        entrada.deselect()
+        entrada.cursorPosition = entrada.length
     }
 
     // P-ICO: reutiliza a mesma função real de colar e copiar na busca e nos campos editáveis.

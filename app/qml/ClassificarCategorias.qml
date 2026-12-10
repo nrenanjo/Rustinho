@@ -7,6 +7,9 @@ import rustinho
 // o gerente confere com o contador e confirma (fica na auditoria).
 Painel {
     id: janelinha
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "Classificar categorias"
+    tamanhoTitulo: janelinha.estreita ? 24 : 30
     property var c: null
     property var escolhas: ({})
     property string erro: ""
@@ -53,11 +56,6 @@ Painel {
 
     contentItem: ColumnLayout {
         spacing: 12
-        Titulo {
-            text: "Classificar categorias"
-            font.pixelSize: janelinha.estreita ? 24 : 30
-            Layout.fillWidth: true
-        }
         Flickable {
             id: rolagemClassificar
             objectName: "rolagemClassificar"

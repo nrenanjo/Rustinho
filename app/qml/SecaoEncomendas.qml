@@ -412,6 +412,9 @@ FocusScope {
     // ---------- Nova encomenda (paga quando chegar) ----------
     Painel {
         id: nova_
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Nova encomenda"
+        tamanhoTitulo: 32
         width: Math.min(600, Tema.largura - 24)
         property string clienteId: ""
         property var achados: []
@@ -485,7 +488,6 @@ FocusScope {
 
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: "Nova encomenda"; font.pixelSize: 32; Layout.fillWidth: true }
             Nota {
                 text: "Para o cliente que paga quando a peça chegar. Se ele vai pagar agora (tudo ou um sinal), "
                       + "faça a venda e marque “Encomendar” na peça."

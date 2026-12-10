@@ -405,8 +405,9 @@ fn telas_desfazem_e_retomam_a_juncao() {
     };
     let juntar = qml("TelaJuntar.qml");
     assert!(!juntar.contains("text: \"Voltar\""), "o botão de texto Voltar saiu (a seta faz o retorno)");
-    let seta = juntar.split("Seta {").nth(1).expect("a seta de retorno");
-    let clique = seta.lines().find(|l| l.contains("onClicked")).unwrap();
+    // 016, item 5: a seta é a do topo comum (TopoComSeta), e o clique nela chega pelo `onVoltar`.
+    let seta = juntar.split("TopoComSeta {").nth(1).expect("o topo com a seta de retorno");
+    let clique = seta.lines().find(|l| l.contains("onVoltar")).expect("o clique na seta (onVoltar)");
     assert!(clique.contains("retornar(true)"), "a seta vai pelo caminho do Esc: {clique}");
     let esc = juntar.split("function aoEsc(").nth(1).expect("função aoEsc").split("function ").next().unwrap();
     assert!(esc.contains("desistir()"), "a seta e o Esc desfazem a tentativa: {esc}");

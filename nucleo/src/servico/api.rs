@@ -68,6 +68,13 @@ pub use crate::troca::protocolo4::registro_plano::ACOES_DO_GERENTE;
 /// descartar uma pendência de identificação do XML, com motivo.
 /// "cheque_devolucao" (R19 / DP-18, decisão de 25/11/2026): desfazer a
 /// devolução de um cheque, com registro.
+/// "apagar_unidade" (016 T074, decisão D-T074b do proprietário, 09/12/2026):
+/// apagar uma unidade de medida, com registro.
+/// "apagar_peca" (016 T075, pedido do proprietário de 09/12/2026: "pede a
+/// senha do gerente"): apagar uma peça, com registro.
+/// "caixa_loja" (016 T076, pedido do proprietário de 09/12/2026: "o computador
+/// da gaveta é escolhido com a senha do gerente"): ligar, trocar ou desligar o
+/// caixa da loja toda, com registro.
 const SEMPRE_DO_GERENTE: &[&str] = &[
     "gerente",
     "precos",
@@ -78,6 +85,9 @@ const SEMPRE_DO_GERENTE: &[&str] = &[
     "desconto_e_comissao",
     "pendencia_xml",
     "cheque_devolucao",
+    "apagar_unidade",
+    "apagar_peca",
+    "caixa_loja",
 ];
 
 /// Nome da ação para as mensagens.
@@ -92,6 +102,9 @@ fn nome_da_acao(acao: &str) -> String {
         "desconto_e_comissao" => "mudar o desconto máximo ou a comissão da peça".into(),
         "pendencia_xml" => "descartar uma pendência de identificação do XML".into(),
         "cheque_devolucao" => "desfazer a devolução de um cheque".into(),
+        "apagar_unidade" => "apagar uma unidade de medida".into(),
+        "apagar_peca" => "apagar uma peça".into(),
+        "caixa_loja" => "ligar ou mudar o caixa da loja toda".into(),
         _ => ACOES_DO_GERENTE
             .iter()
             .find(|(id, _)| *id == acao)
@@ -298,6 +311,14 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "trabalho_gerente_concluir",
     "trabalho_gerente_descartar",
     "trabalho_guardar",
+    // 016 T081: o aviso da queda já foi mostrado (não volta).
+    "trabalho_queda_vista",
+    // 016 T074: apagar uma unidade de medida (as peças passam para a que fica no lugar).
+    "unidade_apagar",
+    // 016 T075: apagar uma peça (repetir só diz que ela já foi apagada).
+    "produto_apagar",
+    // 016 T076: ligar, trocar ou desligar o caixa da loja toda (repetir só diz que nada mudou).
+    "caixa_loja_salvar",
 ];
 
 /// A3: no modo seguro só passam consultas, entrar/sair, a senha do gerente,

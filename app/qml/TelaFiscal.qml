@@ -652,13 +652,15 @@ FocusScope {
     // digitada antes, no "aperto", não vale), e diz o que muda.
     Painel {
         id: painelLiga
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Ligar o fiscal neste computador"
+        tamanhoTitulo: 26
         width: Math.min(480, Tema.largura - 24)
         onClosed: senhaLiga.texto = ""
         // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome).
         property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: "Ligar o fiscal neste computador"; font.pixelSize: 26; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Nota {
                 text: "Com o fiscal ligado, o Rustinho passa a poder usar o certificado A3 e o emissor fiscal deste computador. Nos outros caixas, nada muda. Para ligar, digite a senha de um gerente."
                 font.pixelSize: 15
@@ -692,15 +694,12 @@ FocusScope {
     // senha do gerente (janela.chamarGerente), como antes.
     Painel {
         id: painelRegra
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: tela.editando ? "Mudar a regra de ST" : "Nova regra de ST"
+        tamanhoTitulo: 26
         width: Math.min(620, Tema.largura - 24)
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo {
-                text: tela.editando ? "Mudar a regra de ST" : "Nova regra de ST"
-                font.pixelSize: 26
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
             Nota {
                 text: tela.editando && tela.editando.jaValeu
                       ? "Esta regra já valeu: o estado, o CEST, o início e o \"com ST\" ficam como estão. Para mudar, encerre esta e crie outra. Mude só com o contador."

@@ -48,6 +48,7 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0034_raiz_no_circulo.sql"),
     include_str!("../migracoes/0035_beta_chave_da_loja.sql"),
     include_str!("../migracoes/0036_beta_livres.sql"),
+    include_str!("../migracoes/0037_estrutura_0920.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -805,11 +806,16 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (35, "index", "caixa_retirada_chave_chave"),
         // 0036 (010, fase A, T020): o item `livres` escolhido do registro plano.
         (36, "table", "loja_livres"),
+        // 0037 (0.9.20, 016 T075): a marca da peça apagada que tem história.
+        (37, "table", "produto_apagado"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
             continue;
         }
+        // 0037 (016 T081 F4): o índice único dos rascunhos foi refeito com outro nome (sem o alvo vazio e sem as
+        // linhas da troca); nome novo porque nenhuma migração reaproveita nome.
+        let nome = if *nome == "trabalho_unico_chave" && v >= 37 { &"trabalho_chave_aberta" } else { nome };
         let tem: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = ?1 AND name = ?2",
             [tipo, nome],
@@ -1301,7 +1307,8 @@ mod testes {
         // feita e o aviso de fechamento inesperado). Números provisórios (MIG-1 (a)).
         // A 0.9.19 (etapa 3) acrescentou a 0032 (as regras de ST com a fonte) e a 0033 (a nota fiscal).
         // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
-        assert_eq!(MIGRACOES.len(), 36);
+        // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma).
+        assert_eq!(MIGRACOES.len(), 37);
     }
 
     /// Protocolo 4, etapa 2: a migração 25 → 26 só cria o registro de caixas
@@ -1573,7 +1580,7 @@ mod testes {
             "0029: a coluna dispositivo da aprovação (I3)"
         );
         assert!(falta("DROP TABLE sessao_local;"), "0028");
-        assert!(falta("DROP INDEX trabalho_unico_chave;"), "0028");
+        assert!(falta("DROP INDEX trabalho_chave_aberta;"), "0028, refeito na 0037");
         assert!(falta("DROP TABLE operacao_em_curso;"), "0027");
     }
 

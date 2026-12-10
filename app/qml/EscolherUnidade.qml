@@ -12,6 +12,8 @@ import rustinho
 // linha nova e a sequência não muda.
 Painel {
     id: escolher
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "Unidade"
     property var lista: []
     property string atual: ""
     // T da janela de 24 horas (RFC 3339). Vazio: o núcleo usa agora.
@@ -61,6 +63,130 @@ Painel {
             close()
         }, chave)
     }
+    // 016 T074 (D-T074, D-T074b): a lixeira do cartão abre a confirmação. Se alguma peça usa a unidade, a
+    // confirmação pede a que fica no lugar; apagar pede a senha do gerente (o núcleo confere tudo de novo).
+    function pedirApagar(sigla) {
+        const r = Api.chamar("unidade_uso", { sigla: sigla })
+        if (!r.ok) {
+            janela.avisar(r.erro, "erro")
+            return
+        }
+        apagarUnidade.abrirCom(sigla, r.dados.pecas)
+    }
+    function apagar(sigla, substituta) {
+        janela.chamarGerente("unidade_apagar", { sigla: sigla, substituta: substituta }, r => {
+            if (!r.ok) {
+                janela.avisar(r.erro, "erro")
+                return
+            }
+            apagarUnidade.close()
+            lista = r.dados.lista
+            const n = r.dados.pecas
+            janela.avisar("Unidade " + sigla + " apagada."
+                          + (n > 0 ? " " + (n === 1 ? "1 peça passou" : n + " peças passaram") + " para a "
+                                     + r.dados.substituta + "." : ""), "ok")
+            // A peça aberta usava a unidade apagada: ela passa a usar a que ficou no lugar.
+            if (escolher.atual === sigla && r.dados.substituta) {
+                escolher.atual = r.dados.substituta
+                escolher.escolhida(r.dados.substituta)
+            }
+        }, Api.novaChave())
+    }
+
+    Painel {
+        id: apagarUnidade
+        objectName: "apagarUnidade"
+        property string sigla: ""
+        property int pecas: 0
+        property string substituta: ""
+        readonly property var outras: escolher.lista.filter(u => u.sigla !== apagarUnidade.sigla)
+        titulo: "Apagar a unidade " + sigla
+        width: Math.min(560, Tema.largura - 24)
+        function abrirCom(s, n) {
+            sigla = s
+            pecas = n
+            substituta = ""
+            open()
+        }
+        contentItem: ColumnLayout {
+            spacing: 14
+            Nota {
+                Layout.fillWidth: true
+                font.pixelSize: 15
+                text: apagarUnidade.pecas === 0
+                      ? "Nenhuma peça usa a " + apagarUnidade.sigla + ". Ela sai da lista de unidades."
+                      : (apagarUnidade.pecas === 1 ? "1 peça usa" : apagarUnidade.pecas + " peças usam")
+                        + " a " + apagarUnidade.sigla + ". Escolha a unidade que fica no lugar dela: "
+                        + (apagarUnidade.pecas === 1 ? "a peça passa" : "as peças passam")
+                        + " para a unidade escolhida, e a " + apagarUnidade.sigla + " sai da lista."
+            }
+            Flickable {
+                id: rolagemTroca
+                objectName: "substitutas"
+                visible: apagarUnidade.pecas > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(gradeTroca.implicitHeight, Tema.altura * 0.4)
+                contentHeight: gradeTroca.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                GridLayout {
+                    id: gradeTroca
+                    width: rolagemTroca.width
+                    columns: escolher.colunas
+                    columnSpacing: 6
+                    rowSpacing: 6
+                    Repeater {
+                        model: apagarUnidade.outras
+                        delegate: AbstractButton {
+                            id: cartaoTroca
+                            required property var modelData
+                            readonly property bool ativa: modelData.sigla === apagarUnidade.substituta
+                            objectName: "substituta_" + modelData.sigla
+                            Layout.fillWidth: true
+                            implicitHeight: Math.max(Tema.toqueMinimo, 44)
+                            focusPolicy: Qt.StrongFocus
+                            hoverEnabled: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: modelData.sigla + ", " + modelData.descricao
+                            background: Rectangle {
+                                radius: Tema.raioCampo
+                                color: cartaoTroca.ativa ? Tema.atual
+                                     : cartaoTroca.down ? Tema.botaoBaixo
+                                     : cartaoTroca.hovered ? Tema.botaoSobre : Tema.cartaoEscolha
+                                border.width: cartaoTroca.visualFocus ? 2 : 0
+                                border.color: Tema.azulEscuro
+                            }
+                            contentItem: Text {
+                                text: cartaoTroca.modelData.sigla
+                                textFormat: Text.PlainText
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                                color: cartaoTroca.ativa ? Tema.tintaAtual : Tema.tinta
+                                font.family: Tema.texto
+                                font.pixelSize: 16
+                                font.bold: true
+                            }
+                            onClicked: apagarUnidade.substituta = modelData.sigla
+                            Keys.onReturnPressed: clicked()
+                            Keys.onEnterPressed: clicked()
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                spacing: 10
+                Botao {
+                    objectName: "confirmarApagarUnidade"
+                    tipo: "perigo"
+                    icone: "lixeira"
+                    text: "Apagar"
+                    enabled: apagarUnidade.pecas === 0 || apagarUnidade.substituta !== ""
+                    onClicked: escolher.apagar(apagarUnidade.sigla, apagarUnidade.substituta)
+                }
+            }
+        }
+    }
 
     contentItem: ColumnLayout {
         id: coluna
@@ -68,10 +194,11 @@ Painel {
         // A janelinha cabe na tela (no celular, em pé, a tela é baixa): a lista
         // das unidades fica com a altura que sobra e rola; o resto (título,
         // nova unidade, "Criar e usar") aparece sempre inteiro.
-        readonly property real alturaDoResto: tituloUnidade.implicitHeight + notaUnidade.implicitHeight
+        // 016 T063: o título saiu do conteúdo (está no topo do Painel, já contado no topPadding); restam 6 itens e
+        // 5 espaços entre eles.
+        readonly property real alturaDoResto: notaUnidade.implicitHeight
             + rotuloNova.implicitHeight + camposNova.implicitHeight + fracionada.implicitHeight
-            + acoesNova.implicitHeight + 6 * spacing + escolher.topPadding + escolher.bottomPadding
-        Titulo { id: tituloUnidade; text: "Unidade"; font.pixelSize: 30 }
+            + acoesNova.implicitHeight + 5 * spacing + escolher.topPadding + escolher.bottomPadding
         Nota {
             id: notaUnidade
             text: "As que vendem quebrado (como 0,350 kg ou 1,5 m) estão marcadas com “quebrado”."
@@ -122,9 +249,10 @@ Painel {
                                     radius: Tema.raioCampo
                                     color: botaoUnidade.ativa ? Tema.atual
                                          : botaoUnidade.down ? Tema.botaoBaixo
-                                         : botaoUnidade.hovered ? Tema.botaoSobre : Tema.papel
-                                    border.width: botaoUnidade.visualFocus ? 2 : 1
-                                    border.color: botaoUnidade.visualFocus ? Tema.azulEscuro : Tema.sombra(0.18)
+                                         : botaoUnidade.hovered ? Tema.botaoSobre : Tema.cartaoEscolha
+                                    // 016 T073: sem contorno; só o foco do teclado desenha a borda.
+                                    border.width: botaoUnidade.visualFocus ? 2 : 0
+                                    border.color: Tema.azulEscuro
                                 }
                                 // A descrição inteira, sem cortar: quebra em quantas linhas precisar.
                                 contentItem: Column {
@@ -167,6 +295,45 @@ Painel {
                                 }
                                 Keys.onReturnPressed: clicked()
                                 Keys.onEnterPressed: clicked()
+                                // 016 T074: a lixeira no canto do cartão (a UN fica: o núcleo não a apaga).
+                                // Delete com o cartão em foco faz o mesmo.
+                                Keys.onDeletePressed: if (lixeira.visible) escolher.pedirApagar(modelData.sigla)
+                                AbstractButton {
+                                    id: lixeira
+                                    objectName: "apagarUnidade_" + botaoUnidade.modelData.sigla
+                                    visible: botaoUnidade.modelData.sigla !== "UN"
+                                    anchors.top: parent.top
+                                    anchors.right: parent.right
+                                    width: 28
+                                    height: 28
+                                    focusPolicy: Qt.NoFocus
+                                    hoverEnabled: true
+                                    Accessible.role: Accessible.Button
+                                    Accessible.name: "Apagar a unidade " + botaoUnidade.modelData.sigla
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Apagar a unidade"
+                                    background: Rectangle {
+                                        radius: Tema.raioCampo
+                                        color: lixeira.down ? Tema.botaoBaixo : lixeira.hovered ? Tema.botaoSobre : "transparent"
+                                    }
+                                    contentItem: Item {
+                                        Icone {
+                                            // No desenho por software (computador sem placa de vídeo) o Shape do
+                                            // ícone não respeita o corte da rolagem e vazava por cima de "Nova
+                                            // unidade" (016 T074, foto t074-confirma-zz): só aparece inteiro à vista.
+                                            readonly property real topoNaLista: grade.y + botaoUnidade.y + lixeira.y
+                                                                                + (lixeira.height - tamanho) / 2
+                                            objectName: "iconeLixeira_" + botaoUnidade.modelData.sigla
+                                            visible: topoNaLista >= rolagem.contentY
+                                                     && topoNaLista + tamanho <= rolagem.contentY + rolagem.height
+                                            anchors.centerIn: parent
+                                            nome: "lixeira"
+                                            tamanho: 16
+                                            cor: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tintaSuave
+                                        }
+                                    }
+                                    onClicked: escolher.pedirApagar(botaoUnidade.modelData.sigla)
+                                }
                             }
                         }
                     }

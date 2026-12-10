@@ -220,7 +220,8 @@ fn r12_varredura_ninguem_le_a_ligacao_fora_do_ponto_unico() {
     use std::collections::BTreeMap;
     let conferidos: BTreeMap<&str, usize> = [
         ("src/catalogo/busca.rs", 2), // a busca do balcão (filtra a disputa) e a lista de fornecedores (mostrar)
-        ("src/catalogo/codigos.rs", 8), // o ponto único (escritores e leituras com a trava)
+        // O ponto único (escritores e leituras com a trava). 016 T075: mais o DELETE das ligações da peça apagada de vez.
+        ("src/catalogo/codigos.rs", 9),
         ("src/catalogo/faixas.rs", 1), // a Duplicatas: quantas ligações a peça juntada ainda tem (pela peça)
         ("src/catalogo/produtos.rs", 2), // apagar a peça (existe alguma?) e a ficha (mostrar)
         ("src/compras/reposicao.rs", 1), // o "O que comprar" (mostrar o código mais recente)

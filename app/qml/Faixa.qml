@@ -28,6 +28,21 @@ Rectangle {
     // O texto de dentro sabe a cor embaixo dele (no roxo, a faixa é clara).
     palette.window: Tema.superficie(color)
     radius: Tema.raio
+    // 016 (proprietário, 09/12/2026: "Falta contraste nessa tela", o Painel no cinza): as faixas azul e verde ficavam
+    // 1,02:1 do fundo da tela e sumiam. Dentro do Painel (quem tem `cartoesComContorno`), nos temas claros sem o roxo,
+    // a faixa ganha um contorno fino. Fora do Painel, nada muda. As abas vêm por Loader: o pai só existe depois de
+    // criada, por isso a procura vai para o fim do evento (Qt.callLater).
+    property bool contorno: false
+    border.width: contorno && !Tema.roxo && !Tema.escuro ? 1 : 0
+    border.color: Tema.bordaCartao
+    function procurarContorno() {
+        for (let p = faixa.parent; p; p = p.parent)
+            if (p.cartoesComContorno === true) {
+                faixa.contorno = true
+                return
+            }
+    }
+    Component.onCompleted: Qt.callLater(procurarContorno)
     implicitHeight: coluna.implicitHeight + preenchimento * 2
     implicitWidth: coluna.implicitWidth + preenchimento * 2
 

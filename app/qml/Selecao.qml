@@ -3,7 +3,11 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import rustinho
 
-// Lista de escolha (ComboBox) com rótulo.
+// Lista de escolha com rótulo. 016 T072 (pedido do dono, 09/12/2026, noite): "Quero que esses menus em lista comum
+// fiquem como o seletor de unidades de medida". O campo continua o mesmo (o ComboBox guarda a lista, a escolha e o
+// foco), mas abrir não mostra mais a lista suspensa: abre a janelinha de cartões (EscolherOpcao), como a das unidades.
+// O mouse, o toque e o teclado (Espaço, Enter, F4, Alt+seta para baixo) abrem a janelinha; nela, clicar num cartão
+// (ou Enter) escolhe e fecha, e o Esc ou a seta fecham sem mudar nada.
 ColumnLayout {
     id: selecao
     property string rotulo: ""
@@ -11,6 +15,8 @@ ColumnLayout {
     property alias indice: combo.currentIndex
     property alias combo: combo
     property string erro: ""
+    // T077: a caixa desenhada, para a luz da guia abraçar só ela (sem o rótulo).
+    readonly property Item caixaDaLuz: combo.background
 
     signal escolhido()
 
@@ -20,6 +26,15 @@ ColumnLayout {
     Layout.fillWidth: false
     // A superfície embaixo (0.9.18; veja Tema.superficie), como no Campo.
     readonly property color superficie: Tema.roxo ? palette.window : Tema.fundo
+
+    function abrirEscolha() {
+        if (!combo.enabled || escolha.opened)
+            return
+        const lista = []
+        for (let i = 0; i < combo.count; i++)
+            lista.push(combo.textAt(i))
+        escolha.abrir(lista, combo.currentIndex)
+    }
 
     Rotulo {
         text: selecao.rotulo
@@ -41,10 +56,8 @@ ColumnLayout {
         bottomInset: topInset
         font.family: Tema.texto
         font.pixelSize: 15
-        onActivated: {
-            selecao.erro = ""
-            selecao.escolhido()
-        }
+        // T072: a roda do mouse não troca a escolha escondida (sem a lista à vista, mudaria sem a pessoa ver).
+        wheelEnabled: false
 
         background: Rectangle {
             radius: Tema.raioCampo
@@ -69,65 +82,66 @@ ColumnLayout {
             x: combo.width - width - 12
             y: (combo.height - height) / 2
         }
+        // T072: a lista suspensa do ComboBox não abre mais (nem pelo teclado nem pelo mouse); fica uma vazia, que
+        // fecha logo se algo a abrir.
+        popup: Popup {
+            width: 0
+            height: 0
+            onOpened: close()
+        }
+        // H10 (RC3-2): mesmo sem a lista à vista, o delegate é o nosso, em texto puro (o do Qt é AutoText: com um
+        // <img> numa opção o programa fecharia se a lista chegasse a abrir).
         delegate: ItemDelegate {
             required property var modelData
-            required property int index
-            width: combo.width - 8
-            // A15: no celular, cada opção com 48 dp de altura.
-            height: Math.max(36, Tema.toqueMinimo)
+            width: combo.width
             text: modelData
-            font: combo.font
-            highlighted: combo.highlightedIndex === index
-            // Texto sempre em tinta: o "realçado" do estilo usava letra clara
-            // sobre o azul claro, sem contraste (Nova OS › Serviço, 0.9.15).
             contentItem: Text {
                 text: parent.text
                 textFormat: Text.PlainText
-                font: parent.font
+                font: combo.font
                 color: Tema.tinta
                 elide: Text.ElideRight
-                verticalAlignment: Text.AlignVCenter
-                leftPadding: 4
-            }
-            background: Rectangle {
-                radius: 6
-                color: parent.highlighted ? Tema.azul : "transparent"
             }
         }
-        popup: Popup {
-            // Logo abaixo do desenho da lista (no celular, a área de toque é maior).
-            y: (combo.height + 40) / 2 + 4
-            width: combo.width
-            padding: 4
-            implicitHeight: Math.min(contentItem.implicitHeight + 8, 340)
-            contentItem: Item {
-                implicitHeight: listaOpcoes.contentHeight
-                ListView {
-                    id: listaOpcoes
-                    anchors.fill: parent
-                    clip: true
-                    implicitHeight: contentHeight
-                    model: combo.popup.visible ? combo.delegateModel : null
-                    currentIndex: combo.highlightedIndex
-                    boundsBehavior: Flickable.StopAtBounds
-                }
-                // BUG-20261118-54N7: descarta cliques na lista enquanto as telas se movem (N6).
-                MouseArea {
-                    anchors.fill: parent
-                    z: 1000
-                    readonly property var janela: ApplicationWindow.window
-                    enabled: !!janela && janela.descartandoCliqueNoMovimento === true
-                    acceptedButtons: Qt.AllButtons
-                }
-            }
-            background: Rectangle {
-                color: Tema.papel
-                radius: 8
-                border.width: 1
-                border.color: Tema.sombra(0.12)
+        // As teclas que abririam a lista suspensa (e as setas, que trocariam a escolha sem a pessoa ver) abrem a
+        // janelinha de cartões.
+        Keys.onPressed: (e) => {
+            const abre = e.key === Qt.Key_Space || e.key === Qt.Key_Return || e.key === Qt.Key_Enter
+                         || e.key === Qt.Key_F4 || e.key === Qt.Key_Up || e.key === Qt.Key_Down
+            if (abre && !(e.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
+                e.accepted = true
+                selecao.abrirEscolha()
             }
         }
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
+        Keys.onReleased: (e) => {
+            if (e.key === Qt.Key_Space)
+                e.accepted = true
+        }
+        // O mouse e o toque: a janelinha (o ComboBox não recebe o clique, então não abre a lista suspensa).
+        MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            enabled: combo.enabled
+            // BUG-20261118-54N7: descarta o clique enquanto as telas se movem (N6), como a lista suspensa fazia.
+            readonly property var janela: ApplicationWindow.window
+            onClicked: {
+                if (!!janela && janela.descartandoCliqueNoMovimento === true)
+                    return
+                combo.forceActiveFocus(Qt.MouseFocusReason)
+                selecao.abrirEscolha()
+            }
+        }
+    }
+
+    EscolherOpcao {
+        id: escolha
+        titulo: selecao.rotulo !== "" ? selecao.rotulo : "Escolha"
+        onEscolhida: (i) => {
+            selecao.erro = ""
+            combo.currentIndex = i
+            selecao.escolhido()
+        }
+        onClosed: combo.forceActiveFocus()
     }
 
     Text {

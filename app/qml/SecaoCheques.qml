@@ -94,6 +94,7 @@ FocusScope {
 
         ListView {
             id: lista
+            objectName: "listaDeCheques"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -289,6 +290,8 @@ FocusScope {
     // ---------- Depositar ----------
     Painel {
         id: deposito
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: deposito.cheque ? "Depositar o nº " + deposito.cheque.numero : ""
         property var cheque: null
         property string erro: ""
         readonly property var bancos: secao.contas
@@ -316,7 +319,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: deposito.cheque ? "Depositar o nº " + deposito.cheque.numero : ""; font.pixelSize: 30; Layout.fillWidth: true }
             Nota {
                 text: deposito.cheque ? "R$ " + deposito.cheque.valor + " · bom para " + deposito.cheque.bomPara
                                         + (deposito.cheque.diasPara > 0 ? " (ainda faltam " + deposito.cheque.diasPara + " dias)" : "") : ""
@@ -336,6 +338,8 @@ FocusScope {
     // ---------- Devolvido ----------
     Painel {
         id: devolucao
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: devolucao.cheque ? "Cheque nº " + devolucao.cheque.numero + " devolvido" : ""
         property var cheque: null
         property string erro: ""
         width: Math.min(520, Tema.largura - 24)
@@ -361,7 +365,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: devolucao.cheque ? "Cheque nº " + devolucao.cheque.numero + " devolvido" : ""; font.pixelSize: 30; Layout.fillWidth: true }
             Nota {
                 text: devolucao.cheque ? "R$ " + devolucao.cheque.valor + (devolucao.cheque.situacao === "depositado" ? ". O valor sai de " + devolucao.cheque.conta + "." : ".") : ""
                 font.pixelSize: 15

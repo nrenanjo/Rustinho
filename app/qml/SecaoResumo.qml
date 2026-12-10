@@ -235,6 +235,9 @@ FocusScope {
                             Layout.fillWidth: true
                             implicitHeight: 64
                             radius: Tema.raio
+                            // 016 (contraste do Painel): o contorno fino dos cartões, nos temas claros sem o roxo.
+                            border.width: !Tema.roxo && !Tema.escuro ? 1 : 0
+                            border.color: Tema.bordaCartao
                             color: sobreConta.hovered ? Qt.lighter(modelData.cor, 1.04) : modelData.cor
                             palette.window: Tema.superficie(color)
                             RowLayout {

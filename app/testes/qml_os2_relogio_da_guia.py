@@ -41,6 +41,8 @@ TestCase {
         height: 400
         property var janela: null
         property var guia: null
+        // 016 T077: o campo que a guia acendeu (na tela de verdade, uma propriedade dela).
+        property Item campoAcesoDaGuia: null
         Flickable {
             id: rolagem
             width: 400
@@ -130,9 +132,11 @@ TestCase {
 """
 
 PADROES = [
-    ("o relógio esperaDaGuia", r"^    Timer \{\n        id: esperaDaGuia\n.*?^    \}\n"),
-    ("destacarCampoDaGuia", r"^    function destacarCampoDaGuia\(campo\) \{\n.*?^    \}\n"),
-    ("sair", r"^    function sair\(\) \{\n.*?^    \}\n"),
+    ("o relógio esperaDaGuia", r"^    Timer \{\n        id: esperaDaGuia\n.*?^    \}\n", True),
+    ("destacarCampoDaGuia", r"^    function destacarCampoDaGuia\(campo\) \{\n.*?^    \}\n", True),
+    ("sair", r"^    function sair\(\) \{\n.*?^    \}\n", True),
+    # 016 T077: os campos acesos juntos (só na cópia do app; a do Android, suspensa, ainda não tem).
+    ("acesosDaGuia", r"^    function acesosDaGuia\(campo\) \{\n.*?^    \}\n", False),
 ]
 
 
@@ -151,8 +155,10 @@ def runner():
 def blocos(caminho):
     texto = open(caminho, encoding="utf-8").read()
     partes = []
-    for nome, padrao in PADROES:
+    for nome, padrao, obrigatorio in PADROES:
         m = re.search(padrao, texto, re.S | re.M)
+        if not m and not obrigatorio:
+            continue
         if not m:
             sys.exit(f"não achei {nome} em {caminho}")
         partes.append("\n".join(("    " + ln) if ln.strip() else ln for ln in m.group(0).splitlines()))

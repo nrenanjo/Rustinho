@@ -45,7 +45,10 @@ TELAS = ["TelaPecas", "TelaEstoque", "TelaPessoas", "TelaCompras", "TelaOrcament
          ]
 # (A TelaVenda e a TelaCompra precisam de uma venda ou compra escolhida: abertas sozinhas, mostram um erro. Ficam de
 # fora; usam o mesmo Cabecalho, conferido no levantamento.)
-OLHO = ("Mostrar valores", "Esconder")
+OLHO = ("Mostrar valores", "Esconder valores")
+# 016 T-66 (T5-12): o número exato de lugares com seta depois da T061 (Cabecalho, Painel, TelaVender, TelaJuntar e a
+# espera do aperto no Main); uma seta a mais ou a menos reprova (M-100e).
+SETAS_NO_CODIGO = 5
 
 
 def escrito(tx):
@@ -91,14 +94,20 @@ def levantamento():
             if nome == "Painel.qml" and regra.strip() == "painel.mostraSeta" and re.search(
                     r"readonly property bool mostraSeta: comSeta && !Tema\.celular", texto):
                 continue
+            # 016 T061 (R5.6): a casa única da seta, ao lado do título; a mesma regra do celular.
+            if nome == "TopoComSeta.qml" and regra.strip() == "topo.mostraSeta" and re.search(
+                    r"readonly property bool mostraSeta: comSeta && !Tema\.celular", texto):
+                continue
             problemas.append(f"{nome}: uma seta sem a regra do celular (visible: {regra or 'nenhum'})")
     # S1-R5 da revisão Sonnet: o espaço da seta segue a regra (Tema.celular), e não a visibilidade efetiva da seta
     # (`seta.visible`), que fica falsa quando a tela é coberta na pilha e mexia no layout no computador também.
     for nome in sorted(os.listdir(pasta)):
         if nome.endswith(".qml") and re.search(r"\bseta\.visible\b", open(os.path.join(pasta, nome), encoding="utf-8").read()):
             problemas.append(f"{nome}: o espaço depende de seta.visible (a visibilidade efetiva), e não da regra do celular")
-    contagem = sum(len(re.findall(r"^\s*Seta \{", open(os.path.join(pasta, n), encoding="utf-8").read(), re.M))
-                   for n in os.listdir(pasta) if n.endswith(".qml") and n != "Seta.qml")
+    # 016 T061: cada lugar com seta usa o TopoComSeta (Cabecalho, Painel, TelaVender, TelaJuntar e a espera do aperto
+    # no Main); contam os usos dele e as setas soltas que sobrarem (nenhuma, pelo teste da seta).
+    contagem = sum(len(re.findall(r"^\s*(?:Seta|TopoComSeta) \{", open(os.path.join(pasta, n), encoding="utf-8").read(), re.M))
+                   for n in os.listdir(pasta) if n.endswith(".qml") and n not in ("Seta.qml", "TopoComSeta.qml"))
     return problemas, contagem
 
 
@@ -239,7 +248,7 @@ def main():
         problemas, contagem = levantamento()
         print(f"MEDIDA S: {contagem} seta(s) no código (telas e janelinhas)", flush=True)
         placar.ok("S: no código, cada seta (telas e janelinhas) só aparece fora do celular, e as duas cópias são iguais",
-                  not problemas and contagem >= 4, "; ".join(problemas) or f"{contagem} setas")
+                  not problemas and contagem == SETAS_NO_CODIGO, "; ".join(problemas) or f"{contagem} setas")
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     # T038 da 005 (B-4 da R16): a saída do Xvfb vai para um arquivo nas fotos (antes, descartada): nas CIs, o programa

@@ -41,6 +41,10 @@ EXCLUIDOS = {
     # T023 (pareceres 122 M-1 e M-4): monta 9000 notas para uma leitura demorada de verdade; quando a leitura termina
     # antes da tentativa de fechar, sai com 2 (inconclusivo), o que a CI contaria como falha. Só pelo executor.
     "telas_t023_fechamento.py",
+    # 016 T077: aposentado. Media a luz creme do Canvas antigo; a luz magenta difusa pedida pelo dono a deixa sem
+    # validade. Quem mede a luz agora é o `telas_luz_difusa_t077.py`. O arquivo fica porque o `qml_luz_escolher.py`
+    # ainda usa a função de escolha das fotos dele.
+    "telas_luz_guia_temas.py",
 }
 
 # Telas virtuais aceitas por TODOS os roteiros (incl. a lista fechada dos 4 roteiros C8/QT1).
@@ -52,7 +56,7 @@ EXIGEM_REDE_EXCLUSIVA = {"telas_rvi02", "telas_dev2_protocolo4"}
 
 # Pesos estimados (em segundos, calibrados pelos tempos reais medidos no CachyOS + CI 44984217573) para balanceamento LPT.
 PESOS_SEGUNDOS = {
-    "telas_luz_guia_temas": 75,
+    "telas_luz_difusa_t077": 75,
     "telas_seta_esc__estatico_a6_cinza": 75,
     "telas_seta_esc__a6_amoled": 90,
     "telas_seta_esc__a6_roxo": 75,

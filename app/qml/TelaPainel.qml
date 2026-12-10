@@ -10,6 +10,9 @@ FocusScope {
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
     // Rustinho volta para …").
     readonly property string nomeNaNavegacao: "Painel"
+    // 016 (proprietário, 09/12/2026: "Falta contraste nessa tela"): as faixas e os cartões de dentro ganham um
+    // contorno fino nos temas claros (Faixa e CartaoNumero procuram esta marca).
+    readonly property bool cartoesComContorno: true
     readonly property var janela: ApplicationWindow.window
     property string secao: "resumo"
     property int dias: 30

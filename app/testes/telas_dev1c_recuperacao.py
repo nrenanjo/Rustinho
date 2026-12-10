@@ -38,6 +38,20 @@ def xdo(*args):
     subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
+def abrir_rascunhos(r):
+    """T081 F3: a pílula Rascunhos é a última da grade do Início; com o aviso da queda e o alerta do encerramento,
+    ela fica abaixo da parte visível da janela de teste (1280×760). Rola o Início com a roda do mouse e clica."""
+    for _ in range(4):
+        pos = [(x, y) for x, y, tx in r.textos_para_clicar() if tx == "Rascunhos"]
+        if pos and 0 < pos[0][1] < 740:
+            xdo("mousemove", str(pos[0][0]), str(pos[0][1]), "click", "1")
+            return r.esperar(lambda: r.tem("Fichas guardadas para terminar depois"), 6)
+        xdo("mousemove", "640", "640")
+        xdo("click", "--repeat", "8", "--delay", "40", "5")
+        time.sleep(0.6)
+    return False
+
+
 def montar_loja(pasta):
     base._aux_nucleo.executar("estavel", "montar_loja_de_teste", {"RUSTINHO_LOJA_TESTE": pasta}, raiz=RAIZ)
 
@@ -187,8 +201,12 @@ def main():
         r2 = Rustinho(pasta, "TelaInicio", {}, fotos, "2-retomada")
         try:
             r2.entrar("Ana")
-            ok("Retomada: faixa 'Continuar de onde parou?' visível no Início após SIGKILL",
-               r2.esperar(lambda: r2.tem("Continuar de onde parou?") and r2.tem("Amortecedor Turbo R1")),
+            # T081 F3: a lista dos rascunhos mudou do Início para a tela Rascunhos (pílula do Início).
+            ok("Retomada: a pílula 'Rascunhos' está no Início após SIGKILL",
+               r2.esperar(lambda: any(tx == "Rascunhos" for _, _, tx in r2.textos())), r2.foto("-1a-inicio"))
+            abrir_rascunhos(r2)
+            ok("Retomada: a tela Rascunhos mostra a peça guardada após SIGKILL",
+               r2.esperar(lambda: r2.tem("Fichas guardadas para terminar depois") and r2.tem("Amortecedor Turbo R1")),
                r2.foto("-1-inicio-continuar"))
             ok("DR-3: gerente vê apenas contagem de outro usuário ativo (Bia), sem vazar nem local nem backup de outro caixa",
                r2.tem("1 outro usuário ativo") and not r2.tem("Oficina da Bia")
@@ -211,7 +229,8 @@ def main():
             ok("Retomada: Esc na peça retomada pergunta 'Descartar alterações?'",
                r2.esperar(lambda: r2.tem("Descartar alterações?")))
             r2.clicar("Descartar")
-            ok("Retomada: voltou ao Início", r2.esperar(lambda: r2.tem("Vender / Receber")))
+            ok("Retomada: voltou aos Rascunhos", r2.esperar(lambda: r2.tem("Fichas guardadas para terminar depois")
+                                                            and not r2.tem("Nova peça")))
 
             # T023 (parecer 121 M-5): o rascunho do computador anterior tem saída: quem o começou descarta, com confirmação.
             t = r2.textos()
@@ -225,8 +244,8 @@ def main():
                 ok("DR-6: Descartar pede confirmação",
                    r2.esperar(lambda: r2.tem("Descartar este rascunho?") and r2.tem("OS Fusca 1978")))
                 r2.clicar("Descartar rascunho")
-                ok("DR-6: o rascunho do computador anterior saiu do Início",
-                   r2.esperar(lambda: r2.tem("Vender / Receber") and not r2.tem("OS Fusca 1978")),
+                ok("DR-6: o rascunho do computador anterior saiu dos Rascunhos",
+                   r2.esperar(lambda: r2.tem("Fichas guardadas para terminar depois") and not r2.tem("OS Fusca 1978")),
                    r2.foto("-2d-dr6-descartado"))
 
             # Agora desativa Bia no banco para testar a exceção auditável 7b (REC-2) + selo "abandonado" (DR-5):
@@ -238,10 +257,10 @@ def main():
             c.execute("COMMIT")
             c.close()
 
-            # Recarrega o Início (abrindo Configurações e voltando):
-            r2.clicar("Configurações")
-            r2.esperar(lambda: r2.tem("Simultaneidade"))
+            # Recarrega os Rascunhos (volta ao Início e abre de novo):
             xdo("key", "Escape")
+            r2.esperar(lambda: r2.tem("Vender / Receber"))
+            abrir_rascunhos(r2)
             ok("7b (REC-2) + DR-5: gerente vê trabalho de Bia (desativado) COM selo 'abandonado' e botões de gerente",
                r2.esperar(lambda: r2.tem("Bia (desativado)") and r2.tem("Oficina da Bia")
                           and r2.tem("abandonado") and r2.tem("Abrir como gerente")
@@ -267,6 +286,10 @@ def main():
             ok("7b (G9): trilha de auditoria gravada com autor original, gerente e motivo",
                len(aud) == 1 and aud[0][0] == "trabalho.gerente_descartar"
                and "Bia" in aud[0][1] and "Venda refeita no balcao pelo gerente" in aud[0][1])
+
+            # T081 F3: dos Rascunhos de volta ao Início.
+            xdo("key", "Escape")
+            r2.esperar(lambda: r2.tem("Vender / Receber"))
 
             # =================================================================
             # 3. REC-6 / ES-1: Fechar a janela durante operação crítica

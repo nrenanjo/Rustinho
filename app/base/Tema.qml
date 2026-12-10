@@ -73,6 +73,10 @@ QtObject {
     readonly property color botao: roxo ? "#FACBE3" : escuro ? "#3A2A3E" : "#F3DCEB"
     readonly property color botaoSobre: roxo ? "#F3BCD9" : escuro ? "#47344C" : "#EDCDE2"
     readonly property color botaoBaixo: roxo ? "#EBADCF" : escuro ? "#553F5A" : "#E4BDD6"
+    // 016 T073 (pedido do dono, 09/12/2026): o cartão de escolha (unidades e listas) sem contorno; só a cor separa o
+    // cartão do fundo da janelinha (pergaminho), pelo menos 1,2:1: no cinza, o fundo do seletor (1,24); no AMOLED, a
+    // cor do botão (1,32); no roxo, o papel (1,25; a cor do botão lá quase some, 1,04).
+    readonly property color cartaoEscolha: roxo ? papel : escuro ? botao : seletorFundo
     readonly property color tintaBotao: roxo ? "#3A0B45" : escuro ? tinta : "#3A0B45"
     // Botão principal (magenta, a cor da identidade, nos três temas) com
     // mouse em cima e apertado, e o texto dele.

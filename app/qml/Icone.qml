@@ -34,12 +34,17 @@ Item {
         "ajuste": "M 4 8 L 20 8 M 4 16 L 20 16 M 9 5.5 L 9 10.5 M 15 13.5 L 15 18.5",
         "relogio": "M 20 12 A 8 8 0 1 1 4 12 A 8 8 0 1 1 20 12 M 12 7.5 L 12 12 L 15 14",
         "mensagem": "M 4.5 5.5 L 19.5 5.5 L 19.5 16 L 11 16 L 7 19.5 L 7 16 L 4.5 16 Z",
-        "olho": "M 2.5 12 C 6 6 18 6 21.5 12 C 18 18 6 18 2.5 12 Z M 15 12 A 3 3 0 1 1 9 12 A 3 3 0 1 1 15 12",
-        "olhoFechado": "M 3 10 C 7 15.5 17 15.5 21 10 M 6.4 13.4 L 4.8 15.6 M 12 15 L 12 17.8 M 17.6 13.4 L 19.2 15.6",
+        // 016 T080: o olho egípcio (sobrancelha, o traço que se estende, a íris, a lágrima e a volta), aberto e riscado.
+        "olho": "M 3.5 6.8 C 8.5 4.2 15.5 4.2 20.8 6.6 M 2.8 11.6 C 6.5 7.6 13.5 7.4 17.6 10.6 L 21.6 10.6 M 4.4 12.2 C 8 14.6 13.6 14.4 17.6 10.6 M 12.8 10.9 A 2.2 2.2 0 1 1 8.4 10.9 A 2.2 2.2 0 1 1 12.8 10.9 M 9.2 14 L 8.4 20 M 13.2 14 C 14.6 16.6 15.4 19.4 17.8 19.6 C 19.4 19.7 19.8 17.8 18.4 17.3",
+        "olhoRiscado": "M 3.5 6.8 C 8.5 4.2 15.5 4.2 20.8 6.6 M 2.8 11.6 C 6.5 7.6 13.5 7.4 17.6 10.6 L 21.6 10.6 M 4.4 12.2 C 8 14.6 13.6 14.4 17.6 10.6 M 12.8 10.9 A 2.2 2.2 0 1 1 8.4 10.9 A 2.2 2.2 0 1 1 12.8 10.9 M 9.2 14 L 8.4 20 M 13.2 14 C 14.6 16.6 15.4 19.4 17.8 19.6 C 19.4 19.7 19.8 17.8 18.4 17.3 M 18.5 3 L 7.5 21",
+        // 016 T080: só o risco do olho oculto, na direção da imagem do dono (de cima à direita para baixo à esquerda).
+        "riscoDoOlho": "M 18.5 3 L 7.5 21",
         "impressora": "M 7.5 9 L 7.5 4.5 L 16.5 4.5 L 16.5 9 M 7.5 16.5 L 4.5 16.5 L 4.5 9 L 19.5 9 L 19.5 16.5 L 16.5 16.5 M 7.5 13 L 16.5 13 L 16.5 20 L 7.5 20 Z",
         // Pílulas da tela inicial (0.9.15).
         "carrinho": "M 2.5 4.5 L 5.5 4.5 L 7.5 15 L 18 15 L 20 7.5 L 6.3 7.5 M 10.5 19 A 1.4 1.4 0 1 1 7.7 19 A 1.4 1.4 0 1 1 10.5 19 M 18 19 A 1.4 1.4 0 1 1 15.2 19 A 1.4 1.4 0 1 1 18 19",
         "engrenagem": "M 18.75 10.13 L 21.08 10.52 L 21.08 13.48 L 18.75 13.87 L 18.09 15.45 L 19.47 17.37 L 17.37 19.47 L 15.45 18.09 L 13.87 18.75 L 13.48 21.08 L 10.52 21.08 L 10.13 18.75 L 8.55 18.09 L 6.63 19.47 L 4.53 17.37 L 5.91 15.45 L 5.25 13.87 L 2.92 13.48 L 2.92 10.52 L 5.25 10.13 L 5.91 8.55 L 4.53 6.63 L 6.63 4.53 L 8.55 5.91 L 10.13 5.25 L 10.52 2.92 L 13.48 2.92 L 13.87 5.25 L 15.45 5.91 L 17.37 4.53 L 19.47 6.63 L 18.09 8.55 Z M 15 12 A 3 3 0 1 1 9 12 A 3 3 0 1 1 15 12",
+        // T081: Rascunhos (a folha com o lápis por cima).
+        "rascunho": "M 11 20.5 L 4.5 20.5 L 4.5 3.5 L 12.5 3.5 L 16.5 7.5 L 16.5 10 M 12.5 3.5 L 12.5 7.5 L 16.5 7.5 M 7.5 11 L 13.5 11 M 7.5 14 L 11 14 M 13 21 L 13.5 18 L 19.5 12 L 22 14.5 L 16 20.5 Z M 18 13.5 L 20.5 16",
         "documento": "M 6 3.5 L 14 3.5 L 18.5 8 L 18.5 20.5 L 6 20.5 Z M 14 3.5 L 14 8 L 18.5 8 M 9 12 L 15.5 12 M 9 15 L 15.5 15 M 9 18 L 13 18",
         "registradora": "M 4 20 L 20 20 L 20 13.5 L 4 13.5 Z M 6 13.5 L 7 8.5 L 17 8.5 L 18 13.5 M 9.5 8.5 L 9.5 4.5 L 15 4.5 L 15 8.5 M 7.5 17 L 9 17 M 11.25 17 L 12.75 17 M 15 17 L 16.5 17 M 8.5 11 L 15.5 11",
         "trocas": "M 4 8.5 L 18.5 8.5 M 14.5 4.5 L 18.5 8.5 L 14.5 12.5 M 20 15.5 L 5.5 15.5 M 9.5 11.5 L 5.5 15.5 L 9.5 19.5",
@@ -60,12 +65,52 @@ Item {
         "prancheta": "M 9 2.5 L 15 2.5 A 1 1 0 0 1 16 3.5 L 16 5 A 1 1 0 0 1 15 6 L 9 6 A 1 1 0 0 1 8 5 L 8 3.5 A 1 1 0 0 1 9 2.5 Z M 16 4 L 17.5 4 A 2 2 0 0 1 19.5 6 L 19.5 19.5 A 2 2 0 0 1 17.5 21.5 L 6.5 21.5 A 2 2 0 0 1 4.5 19.5 L 4.5 6 A 2 2 0 0 1 6.5 4 L 8 4 M 9 14 L 11 16 L 15 12"
     })
 
+    // 016 T078: no desenho por processador ("software"), o Shape do Qt não
+    // respeita o recorte de quem o contém: numa lista rolada, a lixeira das
+    // linhas fora da parte visível aparecia por cima do cabeçalho e do rodapé.
+    // Nesse desenho, o mesmo traço sai num Canvas, que vira imagem e é recortado.
+    readonly property bool porProcessador: GraphicsInfo.api === GraphicsInfo.Software
+
+    Canvas {
+        id: tela
+        anchors.fill: parent
+        visible: icone.porProcessador
+        enabled: false
+        property string traco: icone.desenhos[icone.nome] || ""
+        onTracoChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onHeightChanged: requestPaint()
+        onPaint: {
+            var c = getContext("2d")
+            c.reset()
+            if (!icone.porProcessador || traco === "")
+                return
+            // O mesmo que o ShapePath: só o desenho cresce (tamanho/24); o traço fica com a espessura dada.
+            var k = icone.tamanho / 24
+            c.scale(k, k)
+            c.strokeStyle = icone.cor
+            c.lineWidth = icone.espessura / k
+            c.lineCap = "round"
+            c.lineJoin = "round"
+            c.path = traco
+            c.stroke()
+        }
+        Connections {
+            target: icone
+            function onCorChanged() { tela.requestPaint() }
+            function onEspessuraChanged() { tela.requestPaint() }
+            function onTamanhoChanged() { tela.requestPaint() }
+            function onPorProcessadorChanged() { tela.requestPaint() }
+        }
+    }
+
     Shape {
         anchors.fill: parent
+        visible: !icone.porProcessador
         // A camada (para suavizar as linhas) fica só no desenho normal: no
         // desenho por processador ("software"), com a tela em escala diferente
         // de 100%, o ícone com camada sai cortado (150%) ou some (200%).
-        layer.enabled: GraphicsInfo.api !== GraphicsInfo.Software
+        layer.enabled: !icone.porProcessador
         layer.samples: 4
         layer.smooth: true
 

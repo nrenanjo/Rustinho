@@ -14,6 +14,8 @@ Rectangle {
     // Colunas da grade (1 a 4): no Planeta Roxo os cartões ficam em xadrez,
     // claro e escuro por (linha + coluna) % 2, o primeiro escuro (V-7).
     property int colunas: 1
+    // T081: uma segunda linha curta embaixo do nome (ex.: "2 guardados" nos Rascunhos); vazia, não aparece.
+    property string detalhe: ""
     readonly property int linhaNaGrade: Math.floor(indice / Math.max(1, colunas))
     readonly property int colunaNaGrade: indice % Math.max(1, colunas)
     readonly property bool escuraNoXadrez: (linhaNaGrade + colunaNaGrade) % 2 === 0
@@ -63,8 +65,31 @@ Rectangle {
             Layout.preferredWidth: Math.round(altura * 100 / 82)
             Layout.alignment: Qt.AlignVCenter
         }
+        // T081: os Rascunhos não têm PNG; o ladrilho é desenhado aqui, no mesmo roxo dos outros
+        // (degradê do lilás de cima ao roxo fundo de baixo, desenho claro), e no mesmo tamanho.
+        Rectangle {
+            id: ladrilhoDesenhado
+            readonly property bool tem: cartao.item.id === "rascunhos"
+            visible: tem
+            Layout.preferredHeight: ladrilho.altura
+            Layout.preferredWidth: Math.round(ladrilho.altura * 100 / 82)
+            Layout.alignment: Qt.AlignVCenter
+            radius: 6
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: "#A64ACA" }
+                GradientStop { position: 0.5; color: "#7A3193" }
+                GradientStop { position: 1.0; color: "#561067" }
+            }
+            Icone {
+                anchors.centerIn: parent
+                nome: "rascunho"
+                cor: "#FBE9FE"
+                tamanho: Math.round(ladrilho.altura * 0.72)
+                espessura: 1.7
+            }
+        }
         IconeFuncao {
-            visible: !ladrilho.tem
+            visible: !ladrilho.tem && !ladrilhoDesenhado.tem
             funcao: cartao.item.id || ""
             nome: cartao.item.icone || "caixa"
             Layout.alignment: Qt.AlignVCenter
@@ -91,6 +116,15 @@ Rectangle {
                 }
                 // Selo numérico fora da pílula (diretriz do dono, C.1 reprovada;
                 // passo 7.1): o aviso textual das pendências fica na Início.
+            }
+            Text {
+                objectName: "detalheDaPilula"
+                visible: cartao.detalhe !== "" && cartao.item.disponivel
+                text: cartao.detalhe
+                textFormat: Text.PlainText
+                color: Tema.tintaSuaveNo(cartao.base)
+                font.family: Tema.texto
+                font.pixelSize: 14
             }
             Text {
                 visible: !cartao.item.disponivel

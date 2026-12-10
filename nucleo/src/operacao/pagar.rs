@@ -778,6 +778,13 @@ pub fn pagar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Pagamen
         if data != hoje {
             return Err(Erro::campo("data", "Da gaveta, o pagamento é hoje."));
         }
+        // 016 T076 (D-T076-P1): com o caixa da loja toda, só se paga da gaveta no computador dela.
+        caixa::exigir_gaveta_para_dinheiro(conn, dispositivo, "pague por lá, ou escolha outra conta.").map_err(
+            |e| match e {
+                Erro::Validacao { mensagem, .. } => Erro::campo("origem", mensagem),
+                outro => outro,
+            },
+        )?;
         let s = caixa::sessao_aberta(conn, dispositivo)?
             .ok_or_else(|| Erro::campo("origem", "O caixa deste computador está fechado."))?;
         let mov = caixa::movimentar_com_conta(

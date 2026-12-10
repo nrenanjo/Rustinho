@@ -824,6 +824,9 @@ FocusScope {
     // D7 (provisória, até o PEND-15): conferência humana do gerente no portal.
     Painel {
         id: conferencia
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Conferência no portal da NF-e"
+        tamanhoTitulo: 28
         property string situacao: "autorizada"
         readonly property bool bloqueia: situacao !== "autorizada"
         // Parecer 73, N-6: a senha devolvida ao campo depois de um erro de protocolo ou de data não fica guardada
@@ -834,7 +837,6 @@ FocusScope {
         property var gerentes: []
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: "Conferência no portal da NF-e"; font.pixelSize: 28; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Nota {
                 text: "Consulte esta chave no portal da NF-e e registre o que ele mostra. É uma conferência humana do gerente, não uma prova automática da SEFAZ."
                 font.pixelSize: 15
@@ -937,12 +939,13 @@ FocusScope {
 
     Painel {
         id: caixaEstorno
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Estornar a compra?"
         // Como antes (o padrão do Popup): fecha também com um clique fora.
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         width: Math.min(480, Tema.largura - 24)
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo { text: "Estornar a compra?"; font.pixelSize: 30; Layout.fillWidth: true }
             Nota {
                 text: "As peças desta nota saem do estoque. O custo e os preços não voltam ao que eram."
                 Layout.fillWidth: true

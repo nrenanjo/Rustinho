@@ -55,6 +55,8 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("caixa_fechar", "caixa", &["do_caixa", "nao_repetir"]),
     // R8 (D-AUD-8, 25/11/2026): a prévia do fechamento para a pergunta de confirmação (só lê).
     ("caixa_fechar_previa", "leitura", &["leitura"]),
+    // 016 T076 (09/12/2026): ligar, trocar ou desligar o caixa da loja toda, com a senha do gerente.
+    ("caixa_loja_salvar", "caixa_loja", &[]),
     ("caixa_movimentar", "caixa", &["do_caixa", "nao_repetir"]),
     ("caixa_resumo", "leitura", &["leitura"]),
     ("caixa_retirar", "gerente", &["nao_repetir"]),
@@ -234,6 +236,8 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("pessoas_buscar", "leitura", &["leitura"]),
     ("preco_calcular", "leitura", &["leitura", "sem_sessao"]),
     ("produto_abrir", "leitura", &["leitura"]),
+    // 016 T075 (09/12/2026): apagar uma peça, com a senha do gerente.
+    ("produto_apagar", "apagar_peca", &[]),
     ("produto_juncao_escolher", "gerente", &[]),
     ("produto_juncao_reativar", "gerente", &[]),
     ("produto_juntar", "gerente", &["nao_repetir"]),
@@ -270,9 +274,14 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("trabalho_gerente_descartar", "usuarios", &[]),
     ("trabalho_guardar", "caixa", &["do_caixa"]),
     ("trabalho_listar", "leitura", &["leitura"]),
+    // 016 T081 (09/12/2026): o aviso da queda ("Você tinha N rascunho(s) em andamento") já foi mostrado.
+    ("trabalho_queda_vista", "caixa", &["do_caixa"]),
     ("transferir", "financeiro", &["nao_repetir"]),
     ("troca_historico", "simultaneidade", &["leitura"]),
+    // 016 T074 (09/12/2026): apagar uma unidade de medida (com a senha do gerente) e quantas peças a usam.
+    ("unidade_apagar", "apagar_unidade", &[]),
     ("unidade_salvar", "caixa", &["do_caixa", "nao_repetir"]),
+    ("unidade_uso", "leitura", &["leitura"]),
     ("unidades_listar", "leitura", &["leitura"]),
     ("usuario_salvar", "usuarios", &["nao_repetir"]),
     ("usuarios_entrada", "leitura", &["leitura", "sem_sessao"]),

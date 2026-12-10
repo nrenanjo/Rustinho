@@ -7,6 +7,9 @@ import rustinho
 // Janela para acertar o estoque com a quantidade contada na prateleira.
 Painel {
     id: ajuste
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "Ajustar estoque"
+    tamanhoTitulo: 32
     property string produtoId: ""
     property string estoqueAtual: "0"
     property string unidade: "UN"
@@ -50,7 +53,6 @@ Painel {
 
     contentItem: ColumnLayout {
         spacing: 16
-        Titulo { text: "Ajustar estoque"; font.pixelSize: 32 }
         Nota {
             text: "O sistema mostra " + ajuste.estoqueAtual + " " + ajuste.unidade + ". Digite quanto tem na prateleira agora; fica registrado quem ajustou e por quê."
             font.pixelSize: 16

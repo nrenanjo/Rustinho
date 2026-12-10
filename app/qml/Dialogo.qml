@@ -7,7 +7,7 @@ import rustinho
 // ao Esc; o botão faz a ação. Não há mais o "Cancelar" que só fechava.
 Painel {
     id: dialogo
-    property string titulo: ""
+    // 016 T061: o título é o do Painel (no topo, à direita da seta).
     property string mensagem: ""
     property string textoConfirmar: "Confirmar"
     property string tipoConfirmar: "principal"
@@ -16,17 +16,15 @@ Painel {
     // de confirmar não abre com o foco, então o Enter (às vezes o do leitor de código de barras) não confirma. O Tab
     // chega até ele, e o clique continua valendo.
     property bool enterConfirma: true
+    // T081 F2 (dono, 09/12): na janelinha de descartar, um segundo caminho que guarda nos Rascunhos ("Anotar").
+    // Vazio, o botão não aparece; toda pergunta nova começa sem ele.
+    property string textoOutro: ""
+    property var aoOutro: null
 
     width: Math.min(480, Tema.largura - 24)
 
     contentItem: ColumnLayout {
         spacing: 16
-        Titulo {
-            text: dialogo.titulo
-            font.pixelSize: 30
-            wrapMode: Text.WordWrap
-            Layout.fillWidth: true
-        }
         Text {
             text: dialogo.mensagem
             textFormat: Text.PlainText
@@ -43,6 +41,19 @@ Painel {
             Layout.alignment: Qt.AlignRight
             Layout.topMargin: 6
             Botao {
+                id: outro
+                objectName: "dialogoOutro"
+                text: dialogo.textoOutro
+                tipo: "principal"
+                visible: dialogo.textoOutro !== ""
+                onClicked: {
+                    const funcao = dialogo.aoOutro
+                    dialogo.close()
+                    if (funcao)
+                        funcao()
+                }
+            }
+            Botao {
                 id: confirmar
                 text: dialogo.textoConfirmar
                 tipo: dialogo.tipoConfirmar
@@ -57,19 +68,36 @@ Painel {
     }
 
     onOpened: {
-        if (dialogo.enterConfirma)
+        if (dialogo.textoOutro !== "")
+            outro.forceActiveFocus()
+        else if (dialogo.enterConfirma)
             confirmar.forceActiveFocus()
         else
             dialogo.contentItem.forceActiveFocus()
     }
 
     function perguntar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma) {
+        prepararPergunta(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma)
+        dialogo.open()
+    }
+
+    function prepararPergunta(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma) {
         dialogo.titulo = titulo
         dialogo.mensagem = mensagem
         dialogo.textoConfirmar = textoBotao
         dialogo.aoConfirmar = funcao
         dialogo.tipoConfirmar = tipo || "principal"
         dialogo.enterConfirma = enterConfirma !== undefined ? !!enterConfirma : dialogo.tipoConfirmar !== "perigo"
+        dialogo.textoOutro = ""
+        dialogo.aoOutro = null
+    }
+
+    // T081 F2: a pergunta de descartar com o "Anotar" ao lado. O Descartar (perigo) não abre com o foco; o Anotar,
+    // que não perde nada, abre — o Enter anota.
+    function perguntarComAnotar(titulo, mensagem, aoDescartar, aoAnotar) {
+        prepararPergunta(titulo, mensagem, "Descartar", aoDescartar, "perigo", false)
+        dialogo.textoOutro = "Anotar"
+        dialogo.aoOutro = aoAnotar
         dialogo.open()
     }
 }

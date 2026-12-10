@@ -257,6 +257,14 @@ pub fn incompatibilidade(esquema: i64, a: &Alteracao) -> Option<String> {
     if esquema < ESQUEMA_JUNCAO && a.tabela == "produto_juncao" {
         return Some("peças juntadas: o caixa precisa da versão 0.9.19 ou mais nova".into());
     }
+    // 0.9.20 (estrutura 37, 016 T075): a peça apagada. Antes da 37 a tabela não existe.
+    if esquema < ESQUEMA_PECA_APAGADA && a.tabela == "produto_apagado" {
+        return Some("peças apagadas: o caixa precisa da versão 0.9.20 ou mais nova".into());
+    }
+    // 0.9.20 (estrutura 37, 016 T081 F4): os rascunhos que seguem a pessoa.
+    if esquema < ESQUEMA_RASCUNHOS && a.tabela == "trabalho" {
+        return Some("rascunhos: o caixa precisa da versão 0.9.20 ou mais nova".into());
+    }
     // 0.9.19 (estrutura 30): o acerto do vale usado além do valor. Um caixa sem a coluna gravaria o vale sem ele
     // (o conflito e a compensação voltariam depois de atualizar): fica guardado até ele atualizar (B2 da revisão R6).
     if esquema < ESQUEMA_VALE_ACERTADO && a.tabela == "vale" && a.operacao == "gravar" {
@@ -556,7 +564,10 @@ pub(super) fn aplicar_dentro(
             // o gerente, com as duas guardadas. Uma feita depois da outra
             // (mesmo com o relógio atrasado) não é conflito.
             let r = relacao(&tx, &chegou, u)?;
-            if matches!(r, Relacao::Concorrente | Relacao::Incerta) && a.tabela != "auditoria" {
+            // 016 T081 F4: o rascunho editado em dois computadores também não (é de uma pessoa só, não é dado da loja):
+            // vale a ordem de sempre, e a versão que perdeu fica no log.
+            if matches!(r, Relacao::Concorrente | Relacao::Incerta) && a.tabela != "auditoria" && a.tabela != "trabalho"
+            {
                 let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
                 if !diferencas(ficou.dados.as_deref(), perdeu.dados.as_deref()).is_empty() {
                     anotar_conflito(&tx, &a.tabela, &a.chave, ficou, perdeu, r)?;
@@ -625,6 +636,17 @@ pub(super) fn aplicar_dentro(
             chave.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ")
         );
         tx.execute(&sql, params_from_iter(cols.iter().map(|c| para_sql(&dados[c.as_str()])))).map_err(falha)?;
+        // 016 T081 F4: o rascunho de outro computador que chegou é da pessoa (não de backup: DR-6). O que volta para o
+        // computador que o começou continua dele, sem a marca.
+        if a.tabela == "trabalho" {
+            tx.execute(
+                "UPDATE trabalho SET pela_troca = 1
+                  WHERE id = ?1 AND pela_troca = 0
+                    AND dispositivo_origem <> COALESCE((SELECT valor FROM config WHERE chave = 'dispositivo_id'), '')",
+                params_from_iter(valores_chave.iter().map(para_sql)),
+            )
+            .map_err(falha)?;
+        }
     }
     for (derivado, id) in &refazer {
         refazer_derivado(&tx, *derivado, id)?;

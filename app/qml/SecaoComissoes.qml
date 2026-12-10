@@ -123,6 +123,7 @@ FocusScope {
 
         ListView {
             id: lista
+            objectName: "listaDeComissoes"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -316,6 +317,8 @@ FocusScope {
     // ---------- Fechar ----------
     Painel {
         id: fechamento
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: fechamento.vendedor ? "Fechar comissão de " + fechamento.vendedor.nome : ""
         property string chave: ""
         property var vendedor: null
         property string erro: ""
@@ -346,7 +349,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: fechamento.vendedor ? "Fechar comissão de " + fechamento.vendedor.nome : ""; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Nota {
                 text: fechamento.vendedor ? de.texto + " a " + ate.texto + "  ·  " + fechamento.vendedor.vendas + " vendas  ·  comissão R$ " + Tema.valor(fechamento.vendedor.comissao) : ""
                 font.pixelSize: 15

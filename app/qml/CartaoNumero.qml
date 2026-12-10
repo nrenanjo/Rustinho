@@ -22,6 +22,20 @@ Rectangle {
     radius: Tema.raio
     color: cor
     palette.window: Tema.superficie(color)
+    // 016 (proprietário, 09/12/2026: "Falta contraste nessa tela", o Painel no cinza): dentro do Painel (quem tem
+    // `cartoesComContorno`), nos temas claros sem o roxo, o cartão ganha um contorno fino; fora, nada muda. A procura
+    // vai para o fim do evento: as abas do Painel vêm por Loader, e o pai só existe depois de criado.
+    property bool contorno: false
+    border.width: contorno && !Tema.roxo && !Tema.escuro ? 1 : 0
+    border.color: Tema.bordaCartao
+    function procurarContorno() {
+        for (let p = cartao.parent; p; p = p.parent)
+            if (p.cartoesComContorno === true) {
+                cartao.contorno = true
+                return
+            }
+    }
+    Component.onCompleted: Qt.callLater(procurarContorno)
     // VIS33-08 (7.2): cresce se o rótulo quebrar em duas linhas no celular.
     // I8 (VIS-C8-02, 15/11/2026): quem quer o cartão mais alto dá a altura mínima (e não fixa o `implicitHeight`):
     // fixar impedia o cartão de crescer, e a nota passava da borda de baixo quando o rótulo quebrava.

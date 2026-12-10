@@ -106,9 +106,10 @@ fn como_ano(token: &str) -> Option<i64> {
 pub(crate) const SQL_LISTA_ATIVAS: &str = "SELECT p.id, p.atualizado_em, p.nome_normalizado, p.codigo
      FROM produto p WHERE p.ativo = 1
      ORDER BY p.atualizado_em DESC, p.nome_normalizado ASC, p.codigo ASC, p.id ASC LIMIT ?1 OFFSET ?2";
-/// A mesma lista com as inativas ("Mostrar inativas").
+/// A mesma lista com as inativas ("Mostrar inativas"). 016 T075: a peça apagada (`produto_apagado`) não volta nem
+/// aqui (a ativa nunca é apagada: apagar desativa).
 pub(crate) const SQL_LISTA_TODAS: &str = "SELECT p.id, p.atualizado_em, p.nome_normalizado, p.codigo
-     FROM produto p
+     FROM produto p WHERE NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id = p.id)
      ORDER BY p.atualizado_em DESC, p.nome_normalizado ASC, p.codigo ASC, p.id ASC LIMIT ?1 OFFSET ?2";
 /// R-2 (revisão cruzada de 13/11): a parte seguinte da lista sem busca, depois
 /// da chave da última linha vista (?2 a ?5: alterada em, nome sem acento,
@@ -123,6 +124,7 @@ pub(crate) const SQL_LISTA_ATIVAS_DEPOIS: &str = "SELECT p.id, p.atualizado_em, 
 /// A mesma, com as inativas.
 pub(crate) const SQL_LISTA_TODAS_DEPOIS: &str = "SELECT p.id, p.atualizado_em, p.nome_normalizado, p.codigo
      FROM produto p WHERE p.atualizado_em <= ?2
+      AND NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id = p.id)
       AND (p.atualizado_em < ?2 OR (p.nome_normalizado, p.codigo, p.id) > (?3, ?4, ?5))
      ORDER BY p.atualizado_em DESC, p.nome_normalizado ASC, p.codigo ASC, p.id ASC LIMIT ?1";
 
@@ -704,7 +706,7 @@ fn candidatas(
         "SELECT p.id, p.nome, p.ativo, p.busca, p.codigos
            FROM produto p
           WHERE {}{onde}",
-        if incluir_inativas { "" } else { "p.ativo = 1 AND " }
+        if incluir_inativas { FORA_AS_APAGADAS } else { "p.ativo = 1 AND " }
     );
     let mut c = conn.prepare(&sql)?;
     let linhas = c.query_map(params_from_iter(valores), |l| {
@@ -1226,10 +1228,25 @@ fn total_guardado(conn: &Connection, incluir_inativas: bool) -> Resultado<i64> {
     crate::catalogo::contagem::guardada(conn, incluir_inativas, || total(conn, incluir_inativas))
 }
 
-/// Quantas peças existem.
+/// 016 T075: com as inativas, a peça apagada (`produto_apagado`) continua fora.
+pub(crate) const FORA_AS_APAGADAS: &str = "NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id = p.id) AND ";
+
+/// Quantas peças existem (a apagada não conta).
 pub fn total(conn: &Connection, incluir_inativas: bool) -> Resultado<i64> {
-    let sql =
-        if incluir_inativas { "SELECT COUNT(*) FROM produto" } else { "SELECT COUNT(*) FROM produto WHERE ativo = 1" };
+    // 016 T075: no modo seguro, o banco antigo com defeito abre sem migrar, e a marca das apagadas (estrutura nova da
+    // 016) ainda não existe; a tela de Configurações conta as peças ali também (rvi03). Lá nenhuma peça foi apagada.
+    let tem_apagadas: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'produto_apagado')",
+        [],
+        |l| l.get(0),
+    )?;
+    let sql = if incluir_inativas && !tem_apagadas {
+        "SELECT COUNT(*) FROM produto"
+    } else if incluir_inativas {
+        "SELECT COUNT(*) FROM produto p WHERE NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id = p.id)"
+    } else {
+        "SELECT COUNT(*) FROM produto WHERE ativo = 1"
+    };
     Ok(conn.query_row(sql, [], |l| l.get(0))?)
 }
 
@@ -1989,7 +2006,11 @@ mod testes_75 {
                 .unwrap()
                 .map(Result::unwrap)
                 .collect();
-            assert_eq!(plano, ["SCAN p USING COVERING INDEX produto_alteradas_por_ultimo"], "{sql}");
+            assert_eq!(
+                plano,
+                com_a_marca_de_apagada(sql, "SCAN p USING COVERING INDEX produto_alteradas_por_ultimo"),
+                "{sql}"
+            );
         }
     }
 
@@ -2327,9 +2348,24 @@ mod testes_75 {
                 .collect();
             assert_eq!(
                 plano,
-                ["SEARCH p USING COVERING INDEX produto_alteradas_por_ultimo (atualizado_em<?)"],
+                com_a_marca_de_apagada(
+                    sql,
+                    "SEARCH p USING COVERING INDEX produto_alteradas_por_ultimo (atualizado_em<?)"
+                ),
                 "{sql}"
             );
         }
+    }
+
+    /// 016 T075: com as inativas, a lista confere a marca de apagada de cada peça lida pela chave primária da
+    /// `produto_apagado` (uma busca por linha, sem ler a tabela inteira); a leitura da lista continua pelo índice, na
+    /// ordem dele, sem ordenar nada.
+    fn com_a_marca_de_apagada(sql: &str, leitura: &str) -> Vec<String> {
+        let mut plano = vec![leitura.to_string()];
+        if sql.contains("produto_apagado") {
+            plano.push("CORRELATED SCALAR SUBQUERY 1".into());
+            plano.push("SEARCH a USING COVERING INDEX sqlite_autoindex_produto_apagado_1 (produto_id=?)".into());
+        }
+        plano
     }
 }

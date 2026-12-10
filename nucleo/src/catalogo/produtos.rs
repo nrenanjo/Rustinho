@@ -107,6 +107,9 @@ pub struct ProdutoFicha {
     /// R13: na peça que ficou, as peças juntadas nela ("código · nome"); o histórico inclui o delas.
     #[serde(skip_deserializing)]
     pub juntadas: Vec<String>,
+    /// 016 T075: a peça foi apagada (aberta pela história: só para ler).
+    #[serde(skip_deserializing)]
+    pub apagada: bool,
     /// CSOSN e CFOP que a venda vai usar, com a explicação e o alerta.
     #[serde(skip_deserializing)]
     pub tributacao: Option<fiscal::Tributacao>,
@@ -597,6 +600,9 @@ pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &Pr
     let antes = if novo { None } else { Some(carregar(conn, &ficha.id)?) };
     let (mut dados, estoque_inicial) = validar(ficha)?;
     let id = if novo { tempo::novo_id() } else { ficha.id.clone() };
+    if !novo {
+        exigir_nao_apagada(conn, &id)?;
+    }
     if let Some(a) = &antes {
         // R13 (DP-42): a peça juntada não volta pela ficha (não há desfazer a junção nesta versão).
         if dados.ativo && !a.ativo {
@@ -889,6 +895,147 @@ fn manter_lucros(antes: &Dados, dados: &mut Dados) {
             p.2 = a.2;
         }
     }
+}
+
+/// 016 T074 (pedido do proprietário de 09/12/2026; D-T074): apaga a unidade. Em uso, as peças passam para a
+/// substituta; da que vende quebrado para uma inteira, só se nenhuma peça tem estoque quebrado. Fica aqui (e não em
+/// `unidades`) porque muda as peças, e quem grava na tabela delas é este módulo. Devolve (sigla, substituta, peças
+/// que mudaram). Quem chama abre a transação e registra.
+pub fn apagar_unidade(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    sigla: &str,
+    substituta: &str,
+) -> Resultado<(String, String, usize)> {
+    let a = unidades::conferir_apagar(conn, sigla, substituta)?;
+    if a.de_quebrada_para_inteira && alguma_com_estoque_quebrado(conn, &a.sigla)? {
+        return Err(Erro::campo(
+            "substituta",
+            format!(
+                "Alguma peça da {} tem estoque quebrado (como 0,350). Escolha uma unidade que vende quebrado.",
+                a.sigla
+            ),
+        ));
+    }
+    let mudaram = if a.pecas > 0 { trocar_unidade(conn, dispositivo, usuario_id, &a.sigla, &a.substituta)? } else { 0 };
+    unidades::remover(conn, &a.sigla)?;
+    Ok((a.sigla, a.substituta, mudaram))
+}
+
+/// 016 T074: as peças da unidade `de` passam para a `para` (todas: ativas, inativas e serviços), cada uma com quem
+/// mudou e quando (a troca de dados leva a peça inteira). Devolve quantas mudaram. Quem chama confere as unidades e
+/// faz tudo numa transação.
+pub(crate) fn trocar_unidade(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    de: &str,
+    para: &str,
+) -> Resultado<usize> {
+    Ok(conn.execute(
+        "UPDATE produto SET unidade = ?2, atualizado_em = ?3, atualizado_por = ?4, dispositivo = ?5 WHERE unidade = ?1",
+        params![de, para, tempo::agora(), usuario_id, dispositivo],
+    )?)
+}
+
+/// 016 T074: alguma peça da unidade tem estoque quebrado (como 0,350)?
+pub(crate) fn alguma_com_estoque_quebrado(conn: &Connection, unidade: &str) -> Resultado<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM produto p
+                        WHERE p.unidade = ?1
+                          AND (SELECT COALESCE(SUM(m.quantidade), 0) FROM estoque_movimento m WHERE m.produto_id = p.id)
+                              % 1000 <> 0)",
+        [unidade],
+        |l| l.get(0),
+    )?)
+}
+
+/// 016 T075: a peça foi apagada (tem a marca `produto_apagado`)?
+pub fn apagada(conn: &Connection, id: &str) -> Resultado<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM produto_apagado WHERE produto_id = ?1)", [id], |l| l.get(0))?)
+}
+
+/// 016 T075: a peça apagada não muda mais (nem a ficha, nem o estoque, nem uma variação nova).
+pub fn exigir_nao_apagada(conn: &Connection, id: &str) -> Resultado<()> {
+    if apagada(conn, id)? {
+        return Err(Erro::validacao(
+            "Esta peça foi apagada e não muda mais. As vendas, compras e ordens de serviço que já têm ela continuam \
+             com o nome dela.",
+        ));
+    }
+    Ok(())
+}
+
+/// 016 T075 (pedido do proprietário de 09/12/2026, decisão "Some de tudo"): apaga a peça. A que nunca foi usada
+/// (nada de estoque, venda, devolução, OS, encomenda, compra, código antigo, pendência do XML, junção ou trabalho
+/// guardado) e que nunca saiu deste caixa (regra A7.2 do `remover_provisorio_se_orfao`) é apagada de vez, com o que é
+/// só dela. A que tem história fica no banco para a história continuar com o nome dela: desativada, sem código de
+/// barras, GTINs e ligações de fornecedor (o código pode ir para uma peça nova) e com a marca `produto_apagado`, que a
+/// tira de todas as listas, buscas e escolhas. A peça em que outras foram juntadas fica (a junção não se desfaz).
+/// Devolve (nome, apagada de vez). Quem chama abre a transação e registra.
+pub fn apagar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str) -> Resultado<(String, bool)> {
+    let Some(nome): Option<String> =
+        conn.query_row("SELECT nome FROM produto WHERE id = ?1", [id], |l| l.get(0)).optional()?
+    else {
+        return Err(Erro::validacao("Esta peça não existe mais. Ela pode ter sido apagada agora."));
+    };
+    if apagada(conn, id)? {
+        return Err(Erro::validacao("Esta peça já foi apagada."));
+    }
+    let juntadas: i64 = conn.query_row("SELECT COUNT(*) FROM produto_juncao WHERE para_id = ?1", [id], |l| l.get(0))?;
+    if juntadas > 0 {
+        return Err(Erro::validacao(format!(
+            "{nome} fica: {} juntada{} nela, e a junção não se desfaz. O estoque e os códigos {} estão nesta peça.",
+            if juntadas == 1 { "uma peça foi".to_string() } else { format!("{juntadas} peças foram") },
+            if juntadas == 1 { "" } else { "s" },
+            if juntadas == 1 { "dela" } else { "delas" },
+        )));
+    }
+    let mut tem_historia = false;
+    for sql in [
+        "SELECT EXISTS(SELECT 1 FROM estoque_movimento WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM venda_item WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM devolucao_item WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM ordem_servico_item WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM encomenda WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM compra_item WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM produto_codigo_antigo WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM xml_pendencia_identificacao WHERE produto_id = ?1)",
+        "SELECT EXISTS(SELECT 1 FROM produto_juncao WHERE produto_id = ?1)",
+        // Uma venda, OS ou compra guardada para continuar depois (recuperação, 0028) que tem a peça.
+        "SELECT EXISTS(SELECT 1 FROM trabalho WHERE instr(estado_json, ?1) > 0)",
+    ] {
+        if conn.query_row::<bool, _, _>(sql, [id], |l| l.get(0))? {
+            tem_historia = true;
+            break;
+        }
+    }
+    // A7.2: com outros caixas, a peça pode já estar numa venda sem rede noutro caixa.
+    let outros_caixas: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_par) OR EXISTS(SELECT 1 FROM alteracao WHERE dispositivo <> ?1)",
+        [dispositivo],
+        |l| l.get(0),
+    )?;
+    if !tem_historia && !outros_caixas {
+        // Os preços, aplicações, equivalentes, ligações de fornecedor e GTINs saem juntos (ON DELETE CASCADE).
+        conn.execute("DELETE FROM produto WHERE id = ?1", [id])?;
+        return Ok((nome, true));
+    }
+    crate::catalogo::codigos::limpar_gtins_do_produto(conn, id)?;
+    crate::catalogo::codigos::soltar_fornecedores_do_produto(conn, id)?;
+    let agora = tempo::agora();
+    conn.execute(
+        "UPDATE produto SET ativo = 0, codigo_barras = '', atualizado_em = ?2, atualizado_por = ?3, dispositivo = ?4
+          WHERE id = ?1",
+        params![id, agora, usuario_id, dispositivo],
+    )?;
+    crate::catalogo::codigos::refazer_indice(conn, id)?;
+    conn.execute(
+        "INSERT INTO produto_apagado (produto_id, em, por) VALUES (?1, ?2, ?3)",
+        params![id, agora, (!usuario_id.is_empty()).then_some(usuario_id)],
+    )?;
+    Ok((nome, false))
 }
 
 /// T111 (A5 — limpeza anti-órfão + Achado 7): remove (em caixa único) ou
@@ -1330,6 +1477,7 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<ProdutoFicha> {
         historico,
         juntada_com,
         juntadas,
+        apagada: apagada(conn, id)?,
         tributacao: Some(tributacao),
         fornecedores,
         codigos_fornecedor: Vec::new(),
@@ -1385,6 +1533,7 @@ pub fn criar_variacao(
     atual: &str,
     nova: &str,
 ) -> Resultado<String> {
+    exigir_nao_apagada(conn, id)?;
     let mut base = ficha(conn, id)?;
     let nova = texto_curto(nova, "nova", "Tamanho ou cor", 30)?;
     if nova.is_empty() {
@@ -1900,7 +2049,52 @@ mod comandos {
         Comando { nome: "produto_sugestoes", classe: Classe::Leitura, funcao: produto_sugestoes },
         Comando { nome: "produto_variacao_criar", classe: Classe::Caixa, funcao: produto_variacao_criar },
         Comando { nome: "estoque_ajustar", classe: Classe::Gerente("ajustar_estoque"), funcao: estoque_ajustar },
+        Comando { nome: "produto_apagar", classe: Classe::Gerente("apagar_peca"), funcao: produto_apagar },
+        Comando { nome: "unidade_apagar", classe: Classe::Gerente("apagar_unidade"), funcao: unidade_apagar },
     ];
+
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct ApagarUnidadeEntrada {
+        sigla: String,
+        substituta: String,
+    }
+
+    /// 016 T074 (pedido do proprietário de 09/12/2026; D-T074 e D-T074b): apaga a unidade de medida, sempre com a
+    /// senha do gerente. Em uso, as peças passam para a `substituta`, na mesma transação, com o registro.
+    fn unidade_apagar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: ApagarUnidadeEntrada = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let (sigla, substituta, pecas) = produtos::apagar_unidade(&tx, p.disp, p.usuario_id, &d.sigla, &d.substituta)?;
+        let mut detalhes = vec![format!("Unidade {sigla} apagada")];
+        if pecas > 0 {
+            detalhes.push(format!("{pecas} {} passaram para {substituta}", if pecas == 1 { "peça" } else { "peças" }));
+        }
+        crate::auditoria::registrar(&tx, p.disp, Some(p.usuario_id), "unidade.apagar", "unidade", &sigla, &detalhes)?;
+        let resposta = json!({ "lista": crate::unidades::listar(&tx)?, "pecas": pecas, "substituta": substituta });
+        tx.commit()?;
+        Ok(resposta)
+    }
+
+    /// 016 T075 (pedido do proprietário de 09/12/2026, decisão "Some de tudo"): apaga a peça, sempre com a senha do
+    /// gerente, numa só gravação com o registro. `deVez`: a peça nunca usada saiu do banco; senão, ficou com a marca.
+    fn produto_apagar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: Id = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let (nome, de_vez) = produtos::apagar(&tx, p.disp, p.usuario_id, &d.id)?;
+        let detalhes = [
+            format!("Peça \"{nome}\" apagada"),
+            if de_vez {
+                "Nunca foi usada: saiu de vez".to_string()
+            } else {
+                "Tem história: some das listas e das buscas, e a história continua com o nome dela".to_string()
+            },
+        ];
+        crate::auditoria::registrar(&tx, p.disp, Some(p.usuario_id), "produto.apagar", "produto", &d.id, &detalhes)?;
+        let resposta = json!({ "nome": nome, "deVez": de_vez });
+        tx.commit()?;
+        Ok(resposta)
+    }
 
     fn produto_novo(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
         let f = produtos::ficha_nova(p.conn)?;
@@ -1971,6 +2165,7 @@ mod comandos {
         let ve = p.ve_custos()?;
         let tx = p.conn.transaction()?;
         produtos::ficha(&tx, &d.produto_id)?; // confere se a peça existe
+        produtos::exigir_nao_apagada(&tx, &d.produto_id)?;
         estoque::ajustar(&tx, p.disp, p.usuario_id, &d.produto_id, &d.quantidade, &d.motivo)?;
         let resposta = peca_com_custos(produtos::ficha(&tx, &d.produto_id)?, ve);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;

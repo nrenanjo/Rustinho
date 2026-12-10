@@ -234,7 +234,7 @@ FocusScope {
     Shortcut {
         sequence: "F2"
         enabled: tela.StackView.status === StackView.Active
-        onActivated: seletor.open()
+        onActivated: escolherImportacao.open()
     }
 
     Keys.onDownPressed: lista.currentIndex = Math.min(lista.currentIndex + 1, lista.count - 1)
@@ -258,6 +258,70 @@ FocusScope {
         title: "Escolha a pasta com os XMLs das notas de compra"
         currentFolder: StandardPaths.standardLocations(StandardPaths.DownloadLocation)[0]
         onAccepted: tela.importar([selectedFolder])
+    }
+
+    // 016 (pedido do proprietário, 09/12/2026: "O comportamento da tela de Compras deve ser igual à tela Peças"):
+    // a janelinha do Importar XML, no estilo de Peças › Trazer cadastros pelo XML. Cada botão fecha a janelinha e
+    // abre a janela do sistema; a importação segue a mesma de antes (tela.importar). Também dá para arrastar.
+    Painel {
+        id: escolherImportacao
+        titulo: "Trazer notas de compra pelo XML"
+        tamanhoTitulo: 32
+        width: Math.min(680, Tema.largura - 24)
+
+        contentItem: Item {
+            implicitWidth: colunaImportacao.implicitWidth
+            implicitHeight: colunaImportacao.implicitHeight
+
+            DropArea {
+                anchors.fill: parent
+                keys: ["text/uri-list"]
+                onDropped: (evento) => {
+                    if (evento.hasUrls) {
+                        const urls = evento.urls
+                        escolherImportacao.close()
+                        tela.importar(urls)
+                    }
+                }
+            }
+
+            ColumnLayout {
+                id: colunaImportacao
+                anchors.fill: parent
+                spacing: 14
+
+                Nota {
+                    text: "Use os XMLs das notas dos fornecedores. Cada nota entra em Compras, em rascunho: "
+                          + "o estoque e o financeiro só mudam quando ela for lançada."
+                    font.pixelSize: 14
+                    Layout.fillWidth: true
+                }
+                Linha {
+                    spacing: 10
+                    Layout.fillWidth: true
+                    Botao {
+                        text: "Escolher arquivos"
+                        icone: "mais"
+                        tipo: "principal"
+                        onClicked: { escolherImportacao.close(); seletor.open() }
+                    }
+                    Botao {
+                        text: "Escolher uma pasta"
+                        visible: !Tema.celular
+                        tipo: "secundario"
+                        onClicked: { escolherImportacao.close(); seletorPasta.open() }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                Nota {
+                    text: Tema.celular
+                          ? "Dá para escolher vários .xml ou um .zip ou .rar com os XMLs dentro."
+                          : "Dá para escolher vários .xml, um .zip ou .rar com os XMLs dentro ou uma pasta inteira (com subpastas). Também dá para arrastar para cá."
+                    font.pixelSize: 13
+                    Layout.fillWidth: true
+                }
+            }
+        }
     }
 
     ConflitoCnpj {
@@ -286,19 +350,13 @@ FocusScope {
                        ? "Importe ou arraste XMLs de notas"
                        : "Importe os XMLs das notas dos fornecedores (escolha vários arquivos ou arraste para cá)"
             Layout.fillWidth: true
-            Botao {
-                // Na janela bem estreita, o rótulo curto deixa os dois botões numa linha só (a busca continua à vista
-                // na janela mínima; t054, C8-340x480-1).
-                text: Tema.largura < 440 ? "Pasta" : "Escolher uma pasta"
-                visible: !Tema.celular
-                tipo: "secundario"
-                onClicked: seletorPasta.open()
-            }
+            // 016 (pedido do proprietário, 09/12/2026): como em Peças, o topo só tem o "Importar XML"; ele abre a
+            // janelinha com a escolha de arquivos ou de pasta (escolherImportacao).
             Botao {
                 text: "Importar XML"
                 icone: "mais"
                 atalho: "F2"
-                onClicked: seletor.open()
+                onClicked: escolherImportacao.open()
             }
         }
 
@@ -528,6 +586,7 @@ FocusScope {
 
         ListView {
             id: lista
+            objectName: "listaDeCompras"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -573,13 +632,17 @@ FocusScope {
         }
     }
 
-    // Arrastar arquivos XML para a janela também importa.
+    // Arrastar arquivos XML para a janela também importa. Se a janelinha do Importar XML estiver aberta, ela
+    // fecha antes (o mesmo que soltar dentro dela).
     DropArea {
         anchors.fill: parent
         keys: ["text/uri-list"]
         onDropped: (evento) => {
-            if (evento.hasUrls)
-                tela.importar(evento.urls)
+            if (evento.hasUrls) {
+                const urls = evento.urls
+                escolherImportacao.close()
+                tela.importar(urls)
+            }
         }
     }
 

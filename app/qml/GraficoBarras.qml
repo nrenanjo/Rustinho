@@ -66,14 +66,18 @@ Item {
                 width: grafico.coluna
                 height: grafico.height
 
-                // Trilho claro em pílula, e a barra por dentro.
+                // Trilho em pílula, e a barra por dentro. 016 (proprietário, 09/12/2026: "Falta contraste nessa
+                // tela"): nos temas claros, o trilho branco sumia no cartão claro (1,04:1); agora é um tom mais
+                // escuro que o cartão (contraste_painel_016.py). No escuro, o trilho claro continua.
                 Rectangle {
                     id: trilho
                     width: Math.max(6, Math.min(grafico.coluna * 0.58, 26))
                     height: grafico.alturaBarras
                     anchors.horizontalCenter: parent.horizontalCenter
                     radius: width / 2
-                    color: col.modelData.futuro ? Tema.vela(0.18) : sobre.hovered ? Tema.vela(0.75) : Tema.vela(0.45)
+                    color: col.modelData.futuro ? (Tema.escuro ? Tema.vela(0.18) : Tema.sombra(0.05))
+                         : sobre.hovered ? (Tema.escuro ? Tema.vela(0.75) : Tema.sombra(0.2))
+                         : (Tema.escuro ? Tema.vela(0.45) : Tema.sombra(0.12))
                     Behavior on color { ColorAnimation { duration: 100 } }
 
                     Rectangle {
@@ -83,7 +87,8 @@ Item {
                         anchors.bottom: parent.bottom
                         radius: width / 2
                         color: col.modelData.destaque ? grafico.corDestaque : grafico.cor
-                        opacity: col.modelData.destaque ? 0.9 : sobre.hovered ? 0.75 : 0.5
+                        // 016: a 50% a barra ficava abaixo de 3:1 do cartão; a 80%, passa (o mouse em cima a enche).
+                        opacity: col.modelData.destaque || sobre.hovered ? 1 : 0.8
                         Behavior on height { NumberAnimation { duration: Tema.duracaoPosicao(260); easing.type: Easing.OutCubic } }
                     }
                 }

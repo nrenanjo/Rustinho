@@ -14,6 +14,9 @@ import rustinho
 // esta tela até fechá-la. A aba de pendências continua sem senha.
 Painel {
     id: painel
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: painel.aba === "pendencias" ? "Pendências de identificação XML" : "Trazer cadastros pelo XML"
+    tamanhoTitulo: 32
     property string chave: ""
     property string chavePendencia: ""
     readonly property var janela: ApplicationWindow.window
@@ -488,11 +491,6 @@ Painel {
                         }
                     }
 
-                    Titulo {
-                        text: painel.aba === "pendencias" ? "Pendências de identificação XML" : "Trazer cadastros pelo XML"
-                        font.pixelSize: 32
-                        Layout.fillWidth: true
-                    }
                     Nota {
                         visible: painel.naImportacao
                         text: "Use os XMLs das notas emitidas pela loja (exportados do sistema antigo) para trazer clientes e peças com o código e o preço da loja, "

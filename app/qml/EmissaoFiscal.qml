@@ -213,6 +213,9 @@ ColumnLayout {
     // T010b: o que foi achado, item por item; nada se grava sem o "Usar este".
     Painel {
         id: painelDescoberta
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "O que achei nas notas da loja"
+        tamanhoTitulo: 26
         width: Math.min(680, Tema.largura - 24)
         readonly property var d: emissao.achado ? emissao.achado.descoberta : null
         readonly property var loja: emissao.achado ? emissao.achado.loja : null
@@ -227,7 +230,6 @@ ColumnLayout {
                 id: colunaDescoberta
                 width: parent.width
                 spacing: 12
-                Titulo { text: "O que achei nas notas da loja"; font.pixelSize: 26; wrapMode: Text.WordWrap; Layout.fillWidth: true }
                 Nota {
                     text: !painelDescoberta.d ? ""
                           // B-6 da R9: com ou sem a pergunta, o resumo termina igual (antes, pela precedência do "?:", o

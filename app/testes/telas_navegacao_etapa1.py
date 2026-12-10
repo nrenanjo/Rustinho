@@ -129,13 +129,14 @@ FONTE_RS = fonte_so_do_rs()
 
 def mostrar_regras_do_rs(r):
     """Na lista "Estado" das regras de ST, troca do SP (o de início, sem UF na loja) para o RS: abre a lista e sobe
-    três (SP → SE → SC → RS, a ordem de `documento::UFS`)."""
+    três (SP → SE → SC → RS, a ordem de `documento::UFS`). 016 T072: a lista abre a janelinha de cartões (em 5
+    colunas para as UFs), com o foco no SP; a seta para a esquerda volta um cartão."""
     if not r.clicar_visivel("Estado"):
         return False
     r.clicar_campo("Estado")
     time.sleep(0.8)
     for _ in range(3):
-        xdo("key", "Up")
+        xdo("key", "Left")
         time.sleep(0.2)
     xdo("key", "Return")
     time.sleep(1.2)
@@ -148,9 +149,13 @@ class Rustinho(nav.Rustinho):
         super().__init__(pasta, tela, props, fotos, nome, casa)
 
     def escolher_xml_de_compra(self):
-        """Compras › Importar XML › o primeiro da lista."""
+        """Compras › Importar XML › Escolher arquivos › o primeiro da lista."""
         if not self.clicar("Importar XML"):
             raise RuntimeError(f"não achei Importar XML (veja {self.saida})")
+        time.sleep(1.5)
+        # 016 (pedido do proprietário, 09/12/2026): como em Peças, o Importar XML abre a janelinha com os dois botões.
+        if not self.clicar("Escolher arquivos"):
+            raise RuntimeError(f"não achei Escolher arquivos na janelinha (veja {self.saida})")
         time.sleep(2)
         aberto = self.posicao("Open")
         if aberto:
@@ -540,9 +545,13 @@ def main():
                 r.clicar_visivel("Ir para Loja")
                 ok("F: voltou à Loja depois do descarte", r.esperar("volta para Fiscal"), r.foto("-2k-reabriu"))
                 ok("F: descarte recarregou o nome persistido", not r.tem("TEMP-NAO-SALVAR"), r.foto("-2l-nome-recarregado"))
-                # O cursor está no estado (o que falta primeiro): SP.
+                # O cursor está no estado (o que falta primeiro): SP. 016 T072: a seta para baixo abre a janelinha de
+                # cartões, com o foco no vazio (o 1º); 26 cartões adiante está o SP, e o Enter escolhe.
+                xdo("key", "Down")
+                time.sleep(0.8)
                 for _ in range(26):
-                    xdo("key", "Down")
+                    xdo("key", "Right")
+                xdo("key", "Return")
                 time.sleep(0.3)
                 xdo("key", "F2")
                 time.sleep(3)

@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""016, item 5 (DONO-4; T060): o título da tela à direita da seta de voltar, na mesma faixa. Só no computador; no
+celular não há seta e o título fica como sempre.
+
+  T-60  Em 1366×768, 1024×600, 800×520 e 340×480, em cada tela com seta (as do Cabecalho, TelaVender e TelaJuntar) e
+        na janelinha de pergunta (Dialogo, aberta pelo "Descartar alterações?" da ficha da peça): título.x >
+        seta.x + seta.largura, e o centro da 1ª linha do título (linha TITULO: do despejo) a ±4 px do centro da seta.
+  T-61  Nos 4 tamanhos: o título começa à direita da seta (nenhuma linha por baixo dela), título.y ≥ 0 e o título
+        nunca cortado com "…" (truncated falso).
+  T-62  A seta fica a ±1 px do lugar gravado antes da mudança (app/testes/dados/seta_referencia_016.json), tela por
+        tela e tamanho por tamanho. Com --gravar-referencia, o roteiro grava esse arquivo (só no código de antes).
+        Na janelinha (centrada, fica mais baixa com o título ao lado da seta): o mesmo x, nunca mais alta que antes e
+        a seta no canto de cima dela (D-T062-centro).
+  T-63  Na janela larga (≥ 760), o olho ("Mostrar valores") fica na faixa da seta, à direita do título; o toque no olho
+        alterna para "Esconder valores" (016 T080: o olho é só ícone; o despejo dá o nome). Os botões do topo (GEO:acoesDoTopo): em 1366 × 768, na faixa da seta, à direita do
+        título; em todo tamanho, o título só quebra linha com os botões já embaixo, e embaixo eles não cobrem o
+        título. O halo da busca atrás do título é o z do Cabecalho (estático, T-65).
+  T-65  Estático: TelaVender, TelaJuntar e a espera do aperto (Main.qml) usam o TopoComSeta; nenhum Painel com seta
+        põe um Titulo no próprio conteúdo.
+
+    RUSTINHO_TELA=:88 python3 app/testes/telas_titulo_seta.py [pasta das fotos] [--gravar-referencia]
+"""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+AQUI = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, AQUI)
+import telas_navegacao_casos as nav  # noqa: E402
+from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja, xdo  # noqa: E402
+
+RAIZ = os.path.dirname(os.path.dirname(AQUI))
+QML = os.path.join(RAIZ, "app", "qml")
+REFERENCIA = os.path.join(AQUI, "dados", "seta_referencia_016.json")
+TAMANHOS = [(1366, 768), (1024, 600), (800, 520), (340, 480)]
+# As telas com o Cabecalho que abrem sozinhas (a TelaVenda e a TelaCompra precisam de uma escolhida; usam o mesmo
+# Cabecalho), mais as duas de topo próprio.
+TELAS = ["TelaPecas", "TelaEstoque", "TelaPessoas", "TelaCompras", "TelaOrcamentos", "TelaOrdens", "TelaTrocas",
+         "TelaFinanceiro", "TelaEtiquetas", "TelaConfiguracoes", "TelaFiscal", "TelaUsuarios", "TelaPainel",
+         "TelaReceber", "TelaCaixa", "TelaPeca", "TelaPessoa", "TelaOrdem", "TelaDevolucao", "TelaVender",
+         "TelaJuntar"]
+OLHO = ("Mostrar valores", "Esconder valores")  # os nomes do Olho.qml (016 T080: só o ícone; o despejo dá o nome)
+GRAVAR = "--gravar-referencia" in sys.argv
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+
+
+def esperar(condicao, segundos=15):
+    fim = time.time() + segundos
+    while time.time() < fim:
+        v = condicao()
+        if v:
+            return v
+        time.sleep(0.3)
+    return None
+
+
+def geos(t, nome):
+    return [tuple(int(v) for v in tx.rsplit(":", 1)[1].split(",")) for _, _, tx in t if tx.startswith(f"GEO:{nome}:")]
+
+
+def titulos(t):
+    """[(x, y, w, h, meio da 1ª linha, linhas, cortado, texto)] das linhas TITULO:."""
+    saida = []
+    for _, _, tx in t:
+        if tx.startswith("TITULO:"):
+            caixa, meio, linhas, cortado, texto = tx[len("TITULO:"):].split("|", 4)
+            x, y, w, h = (int(v) for v in caixa.split(","))
+            saida.append((x, y, w, h, int(meio), int(linhas), cortado == "1", texto))
+    return saida
+
+
+def dentro(caixa, x, y):
+    cx, cy, cw, ch = caixa
+    return cx <= x <= cx + cw and cy <= y <= cy + ch
+
+
+def redimensionar(r, largura, altura):
+    s = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(r.p.pid)],
+                       env=dict(os.environ, DISPLAY=TELA), capture_output=True, text=True)
+    for j in s.stdout.split():
+        xdo("windowsize", j, str(largura), str(altura))
+        xdo("windowmove", j, "0", "0")
+    xdo("mousemove", str(largura // 2), str(altura // 2))
+    time.sleep(1.5)
+
+
+def par_seta_titulo(t, janelinha=False):
+    """A seta e o título do topo (o da janelinha aberta, se janelinha)."""
+    setas = geos(t, "setaDeRetorno")
+    tits = titulos(t)
+    if janelinha:
+        fundo = geos(t, "fundoDaJanelinha")
+        if not fundo:
+            return None, None
+        f = fundo[-1]
+        setas = [s for s in setas if dentro(f, s[0] + s[2] / 2, s[1] + s[3] / 2)]
+        tits = [x for x in tits if dentro(f, x[0] + x[2] / 2, x[1] + x[3] / 2)]
+    return (min(setas, key=lambda s: s[1]) if setas else None), (tits[0] if tits else None)
+
+
+def medir(placar, rotulo, t, foto, referencia, chave, janelinha=False):
+    ok = placar.ok
+    seta, tit = par_seta_titulo(t, janelinha)
+    # T-62: a posição da seta antes da mudança é gravada mesmo sem o título no despejo (no código de antes, o
+    # título não tem o nome "tituloDoTopo").
+    if GRAVAR and seta:
+        referencia[chave] = list(seta)
+        print(f"REF {chave} {','.join(map(str, seta))}", flush=True)
+    if not ok(f"{rotulo}: a seta e o título do topo estão no despejo", seta and tit, f"{foto} seta={seta} título={tit}"):
+        return
+    sx, sy, sw, sh = seta
+    x, y, w, h, meio, linhas, cortado, texto = tit
+    centro_seta = sy + sh / 2
+    # Revisão do Sonnet de 09/12 (achado 5): também AO LADO, e não longe (no máximo 30 px depois da seta).
+    ok(f"T-60 {rotulo}: o título começa logo à direita da seta (título.x={x}; a seta termina em {sx + sw}; "
+       f"até 30 px)", sx + sw < x <= sx + sw + 30, foto)
+    ok(f"T-60 {rotulo}: a 1ª linha do título alinha com a seta (centro {meio} × seta {centro_seta:.0f}, ±4 px)",
+       abs(meio - centro_seta) <= 4, foto)
+    ok(f"T-61 {rotulo}: o título no alto da janela (y={y} ≥ 0) e sem \"…\" ({linhas} linha(s), \"{texto}\")",
+       y >= 0 and not cortado and not texto.endswith("…"), foto)
+    if GRAVAR:
+        pass
+    elif chave in referencia and janelinha:
+        # T-62 nas janelinhas (decisoes.md, D-T062-centro, 09/12/2026): a janelinha fica no centro da janela; com o
+        # título subindo para o lado da seta, ela fica mais baixa, e o centro a desce por inteiro. Por isso o
+        # vertical não pode ser igual ao de antes. Vale: o mesmo x (±1), o mesmo tamanho, nunca mais alta que antes,
+        # e a seta no canto de cima da janelinha (no máximo 20 px da borda de cima).
+        rx, ry, rw, rh = referencia[chave]
+        f = geos(t, "fundoDaJanelinha")[-1]
+        # Revisão do Sonnet de 09/12 (achado 5): a distância exata da borda de cima da janelinha, e não uma faixa de
+        # 0 a 20. O Painel.qml põe o topo a 12 px (8 na janela estreita), e o TopoComSeta desce a seta pelo _ajuste
+        # quando a meia linha do título passa do meio da seta.
+        # A regra é a do Tema.estreito (largura < 760, ou altura < 560 com largura < 1100): a 800×520 é estreita.
+        largura_janela, altura_janela = (int(v) for v in chave.rsplit("@", 1)[1].split("x")[:2])
+        estreita = largura_janela < 760 or (altura_janela < 560 and largura_janela < 1100)
+        base_seta = 8 if estreita else 12
+        esperado = base_seta + max(0, (meio - y) - sh / 2)
+        ok(f"T-62 {rotulo}: a seta no mesmo x de antes e a {esperado:.0f} px (±1) da borda de cima da janelinha "
+           f"(agora {seta}, antes {referencia[chave]}, janelinha {f})",
+           abs(sx - rx) <= 1 and sy >= ry - 1 and abs(sy - f[1] - esperado) <= 1 and (sw, sh) == (rw, rh), foto)
+    elif chave in referencia:
+        rx, ry, rw, rh = referencia[chave]
+        ok(f"T-62 {rotulo}: a seta no mesmo lugar de antes (±1 px: agora {seta}, antes {referencia[chave]})",
+           abs(sx - rx) <= 1 and abs(sy - ry) <= 1 and (sw, sh) == (rw, rh), foto)
+    else:
+        placar.nao_se_aplica(f"T-62 {rotulo}", "sem a posição gravada antes da mudança")
+    return seta, tit
+
+
+def olho(placar, rotulo, r, t, seta, tit, foto):
+    """T-63 na janela larga: o olho na faixa da seta, à direita do título; o toque alterna."""
+    ok = placar.ok
+    achado = [(x, y, tx) for x, y, tx in t if tx in OLHO]
+    if not achado:
+        return
+    ox, oy, texto = achado[0]
+    centro_seta = seta[1] + seta[3] / 2
+    ok(f"T-63 {rotulo}: o olho na faixa da seta (centro {oy} × {centro_seta:.0f}, ±12 px) e à direita do título",
+       abs(oy - centro_seta) <= 12 and ox > tit[0], foto)
+    r.clicar_em(ox, oy)
+    trocou = esperar(lambda: any(tx in OLHO and tx != texto for _, _, tx in r.textos()), 5)
+    ok(f"T-63 {rotulo}: o toque no olho alterna (\"{texto}\" → o outro)", trocou, foto)
+    if trocou:
+        novo = [(x, y) for x, y, tx in r.textos() if tx in OLHO and tx != texto]
+        if novo:
+            r.clicar_em(*novo[0])
+            time.sleep(0.5)
+
+
+def botoes(placar, rotulo, t, seta, tit, largura, foto):
+    """T-63, os botões do topo (GEO:acoesDoTopo): na janela larga, na faixa da seta e à direita do título; quando
+    não cabem, primeiro os botões descem, e só então o título quebra linha."""
+    acoes = geos(t, "acoesDoTopo")
+    if not acoes:
+        return
+    ax, ay, aw, ah = acoes[0]
+    centro_seta = seta[1] + seta[3] / 2
+    na_faixa = abs(ay + ah / 2 - centro_seta) <= 12 and ax > tit[0]
+    linhas = tit[5]
+    if largura >= 1366:
+        placar.ok(f"T-63 {rotulo}: os botões na faixa da seta, à direita do título (centro {ay + ah / 2:.0f} × "
+                  f"{centro_seta:.0f}, ±12 px)", na_faixa, foto)
+    placar.ok(f"T-63 {rotulo}: o título só quebra depois de os botões descerem ({linhas} linha(s); botões "
+              f"{'na faixa' if na_faixa else 'embaixo'})", linhas == 1 or not na_faixa, foto)
+    if not na_faixa:
+        placar.ok(f"T-63 {rotulo}: os botões embaixo do título, sem cobri-lo (botões y={ay} ≥ título termina em "
+                  f"{tit[1] + tit[3]})", ay >= tit[1] + tit[3] - 1, foto)
+
+
+def cenario_tela(placar, fotos, pasta, nome, referencia):
+    r = placar.abrir(pasta, nome, {}, fotos, f"titulo-{nome}")
+    try:
+        r.entrar("Ana")
+        if not placar.ok(f"{nome}: abriu por cima do Início", esperar(lambda: (r.pilha() or 0) >= 2, 20),
+                         r.foto("-0")):
+            return
+        for largura, altura in TAMANHOS:
+            redimensionar(r, largura, altura)
+            t = r.textos()
+            foto = r.foto(f"-{largura}x{altura}")
+            rotulo = f"{nome} {largura}×{altura}"
+            par = medir(placar, rotulo, t, foto, referencia, f"{nome}@{largura}x{altura}")
+            if par:
+                botoes(placar, rotulo, t, *par, largura, foto)
+            if par and largura >= 760:
+                olho(placar, rotulo, r, t, *par, foto)
+    finally:
+        r.fechar()
+
+
+def cenario_dialogo(placar, fotos, pasta, referencia):
+    """A janelinha de pergunta (Dialogo): a ficha da peça nova com algo digitado, a seta pergunta "Descartar…?"."""
+    r = placar.abrir(pasta, "TelaPeca", {}, fotos, "titulo-Dialogo")
+    try:
+        r.entrar("Ana")
+        if not placar.ok("Dialogo: a ficha abriu", esperar(lambda: (r.pilha() or 0) >= 2, 20), r.foto("-0")):
+            return
+        time.sleep(1.0)
+        xdo("key", "Tab")
+        time.sleep(0.4)
+        xdo("type", "--delay", "60", "Teste")
+        time.sleep(0.6)
+        r.clicar_seta_de_cima()
+        if not placar.ok("Dialogo: a pergunta abriu", esperar(lambda: r.tem("Descartar"), 8), r.foto("-1")):
+            return
+        for largura, altura in TAMANHOS:
+            redimensionar(r, largura, altura)
+            t = r.textos()
+            foto = r.foto(f"-{largura}x{altura}")
+            medir(placar, f"Dialogo {largura}×{altura}", t, foto, referencia, f"Dialogo@{largura}x{altura}",
+                  janelinha=True)
+    finally:
+        r.fechar()
+
+
+def no_topo(t, texto):
+    """O texto está à vista dentro dos botões do topo (GEO:acoesDoTopo)."""
+    caixas = geos(t, "acoesDoTopo")
+    return any(tx == texto and any(dentro(c, x, y) for c in caixas) for x, y, tx in t)
+
+
+def presentes(placar, rotulo, r, botoes_do_topo, com_olho, foto):
+    t = esperar(lambda: (lambda tt: tt if all(no_topo(tt, b) for b in botoes_do_topo) else None)(r.textos()), 6) \
+        or r.textos()
+    for b in botoes_do_topo:
+        placar.ok(f"T-66 {rotulo}: o botão \"{b}\" está à vista no topo", no_topo(t, b), foto)
+    if com_olho:
+        placar.ok(f"T-66 {rotulo}: o olho (Mostrar valores) está à vista", any(tx in OLHO for _, _, tx in t), foto)
+
+
+def cenario_cobrir(placar, fotos, pasta):
+    """T-66 (revisão do Sonnet de 09/12, achado 1): os botões e o olho do topo continuam à vista depois de outra tela
+    cobrir esta e a seta ou o Esc voltar, e depois de trocar de seção (o que esconde um botão e mostra outro).
+    Antes, o topo escondia a fila de botões quando a tela ficava coberta e não a mostrava mais."""
+    r = placar.abrir(pasta, "TelaPecas", {}, fotos, "titulo-T66-pecas")
+    try:
+        r.entrar("Ana")
+        if not placar.ok("T-66 Peças: abriu por cima do Início", esperar(lambda: (r.pilha() or 0) >= 2, 20),
+                         r.foto("-0")):
+            return
+        redimensionar(r, 1366, 768)
+        # Peças não tem o olho (o Cabecalho dela não é `sensivel`); o olho fica no Financeiro, abaixo.
+        presentes(placar, "Peças, ao abrir", r, ["Etiquetas", "Importar XML", "Nova peça"], False, r.foto("-1"))
+        r.clicar("Nova peça")
+        placar.ok("T-66 Peças: o Nova peça cobriu a tela", esperar(lambda: (r.pilha() or 0) >= 3, 10), r.foto("-2"))
+        xdo("key", "Escape")
+        placar.ok("T-66 Peças: o Esc voltou", esperar(lambda: (r.pilha() or 0) == 2, 10), r.foto("-3"))
+        time.sleep(1)
+        presentes(placar, "Peças, depois de voltar", r, ["Etiquetas", "Importar XML", "Nova peça"], False,
+                  r.foto("-4"))
+    finally:
+        r.fechar()
+    r = placar.abrir(pasta, "TelaFinanceiro", {}, fotos, "titulo-T66-financeiro")
+    try:
+        r.entrar("Ana")
+        if not placar.ok("T-66 Financeiro: abriu por cima do Início", esperar(lambda: (r.pilha() or 0) >= 2, 20),
+                         r.foto("-0")):
+            return
+        redimensionar(r, 1366, 768)
+        presentes(placar, "Financeiro › A pagar", r, ["Lançar conta"], True, r.foto("-1"))
+        r.clicar("Contas da loja")
+        presentes(placar, "Financeiro › Contas da loja", r, ["Nova conta"], True, r.foto("-2"))
+        r.clicar("A pagar")
+        presentes(placar, "Financeiro › A pagar de novo", r, ["Lançar conta"], True, r.foto("-3"))
+    finally:
+        r.fechar()
+
+
+def blocos(texto, abertura):
+    """Os blocos `abertura {` … `}` do texto (pelas chaves)."""
+    for m in re.finditer(r"(?m)^\s*" + re.escape(abertura) + r"\s*\{", texto):
+        nivel, i = 0, m.end() - 1
+        for j in range(i, len(texto)):
+            if texto[j] == "{":
+                nivel += 1
+            elif texto[j] == "}":
+                nivel -= 1
+                if nivel == 0:
+                    yield texto[i:j + 1]
+                    break
+
+
+def estatico():
+    """T-65: (problemas)."""
+    problemas = []
+    for nome in ("TelaVender.qml", "TelaJuntar.qml", "Main.qml"):
+        if not re.search(r"(?m)^\s*TopoComSeta\s*\{", open(os.path.join(QML, nome), encoding="utf-8").read()):
+            problemas.append(f"{nome} sem o TopoComSeta")
+    # T-63: o halo da busca passa atrás do título e dos botões (T042): o Cabecalho fica por cima (z: 1).
+    if not re.search(r"(?m)^    z: 1$", open(os.path.join(QML, "Cabecalho.qml"), encoding="utf-8").read()):
+        problemas.append("Cabecalho.qml sem o z: 1 (o halo da busca cobriria o título)")
+    for nome in sorted(os.listdir(QML)):
+        if not nome.endswith(".qml"):
+            continue
+        texto = open(os.path.join(QML, nome), encoding="utf-8").read()
+        for bloco in list(blocos(texto, "Painel")) + (list(blocos(texto, "contentItem: ColumnLayout"))
+                                                      if nome == "Dialogo.qml" else []):
+            if "comSeta: false" in bloco:
+                continue
+            if re.search(r"(?m)^\s*Titulo\s*\{", bloco):
+                problemas.append(f"{nome}: um Painel com seta põe um Titulo no conteúdo")
+                break
+    return problemas
+
+
+def main():
+    placar = Placar()
+    problemas = estatico()
+    placar.ok("T-65: TelaVender, TelaJuntar e Main usam o TopoComSeta; nenhum Painel com seta põe um Titulo no "
+              "conteúdo", not problemas, "; ".join(problemas[:8]) + (f" (+{len(problemas) - 8})" if len(problemas) > 8
+                                                                       else ""))
+    if os.environ.get("RUSTINHO_TITULO_SO_ESTATICO"):
+        print(f"RESULTADO: {placar.certos} certos, {placar.errados} errados")
+        sys.exit(0 if placar.errados == 0 else 1)
+    for p in ("Xvfb", "xdotool", "import"):
+        if not shutil.which(p):
+            sys.exit(f"falta o programa {p}")
+    if not os.path.exists(PROGRAMA):
+        sys.exit(f"compile antes: cargo build -p rustinho ({PROGRAMA})")
+    fotos = ARGS[0] if ARGS else tempfile.mkdtemp(prefix="rustinho-fotos-titulo-")
+    os.makedirs(fotos, exist_ok=True)
+    referencia = {}
+    if not GRAVAR and os.path.exists(REFERENCIA):
+        referencia = json.load(open(REFERENCIA, encoding="utf-8"))
+    if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
+        sys.exit(f"a tela virtual {TELA} já está em uso")
+    xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
+    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    time.sleep(1)
+    pasta = tempfile.mkdtemp(prefix="rustinho-loja-titulo-")
+    try:
+        montar_loja(pasta)
+        # Só algumas telas (os mutantes): RUSTINHO_TITULO_TELAS=TelaPecas,Dialogo
+        so = [n for n in os.environ.get("RUSTINHO_TITULO_TELAS", "").split(",") if n]
+        for nome in TELAS:
+            if so and nome not in so:
+                continue
+            try:
+                cenario_tela(placar, fotos, pasta, nome, referencia)
+            except Exception as e:
+                placar.ok(f"{nome} chegou ao fim ({e})", False)
+        if not so or "T66" in so:
+            try:
+                cenario_cobrir(placar, fotos, pasta)
+            except Exception as e:
+                placar.ok(f"T-66 chegou ao fim ({e})", False)
+        if not so or "Dialogo" in so:
+            try:
+                cenario_dialogo(placar, fotos, pasta, referencia)
+            except Exception as e:
+                placar.ok(f"Dialogo chegou ao fim ({e})", False)
+        erros = []
+        for log in placar.logs:
+            with open(log, errors="replace") as fh:
+                erros += [ln.strip() for ln in fh if "TypeError" in ln or "ReferenceError" in ln]
+        placar.ok("nenhum TypeError/ReferenceError nos registros", not erros, "; ".join(erros[:3]))
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+        xvfb.terminate()
+        try:
+            xvfb.wait(10)
+        except subprocess.TimeoutExpired:
+            xvfb.kill()
+    if GRAVAR:
+        with open(os.path.join(fotos, "seta_referencia_016.json"), "w", encoding="utf-8") as f:
+            json.dump(referencia, f, indent=1, sort_keys=True)
+        print(f"REFERÊNCIA gravada em {os.path.join(fotos, 'seta_referencia_016.json')} ({len(referencia)} medidas)")
+    if placar.nao_se_aplicam:
+        print(f"NÃO SE APLICA: {len(placar.nao_se_aplicam)}")
+    print(f"RESULTADO: {placar.certos} certos, {placar.errados} errados")
+    sys.exit(0 if placar.errados == 0 else 1)
+
+
+if __name__ == "__main__":
+    main()

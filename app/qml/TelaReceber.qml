@@ -106,10 +106,11 @@ FocusScope {
                || (clienteId !== "" && marcadas.length > 0)
     }
 
-    function guardarRascunhoAgora() {
+    // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
+    function guardarRascunhoAgora(anotar) {
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "")
-            return
+            return false
         if (!temRascunhoSignificativo()) {
             // N1: quando a pessoa limpa as seleções ou fecha a janelinha sem nada preenchido,
             // remove o rascunho obsoleto para não reaparecer no Início.
@@ -123,7 +124,7 @@ FocusScope {
                 rascunhoStatus = ""
                 rascunhoFalhou = false
             }
-            return
+            return false
         }
         const nomeCli = conta && conta.nome ? conta.nome : (campoCliente.texto.trim() || "Cliente")
         const tituloRec = lancar.opened
@@ -137,16 +138,18 @@ FocusScope {
             titulo: tituloRec,
             estado: coletarRetrato(),
             baseAtualizadoEm: conta && conta.revisaoBase ? conta.revisaoBase : "",
-            chaveOperacao: chaveOp
+            chaveOperacao: chaveOp,
+            anotar: anotar === true
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
             rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
             rascunhoFalhou = false
-        } else {
-            rascunhoStatus = "Não foi possível guardar"
-            rascunhoFalhou = true
+            return true
         }
+        rascunhoStatus = "Não foi possível guardar"
+        rascunhoFalhou = true
+        return false
     }
 
     function concluirRascunho() {
@@ -283,9 +286,10 @@ FocusScope {
             const desc = conta && conta.nome ? ("Recebimento · " + conta.nome) : "Recebimento em andamento"
             janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
         } else if (temRascunhoSignificativo()) {
-            janela.confirmar("Descartar recebimento em andamento?",
-                             "As parcelas marcadas ou dados ainda não confirmados serão descartados.",
-                             "Descartar", () => tela.descartarRascunho(() => janela.voltar()), "perigo")
+            janela.confirmarDescarteOuAnotar("Descartar recebimento em andamento?",
+                                             "As parcelas marcadas ou dados ainda não confirmados serão descartados. Anotar guarda nos Rascunhos para terminar depois.",
+                                             () => tela.descartarRascunho(() => janela.voltar()),
+                                             () => tela.guardarRascunhoAgora(true))
         } else {
             if (rascunhoId !== "")
                 guardarRascunhoAgora()
@@ -717,6 +721,8 @@ FocusScope {
     // ---------- Receber ----------
     Painel {
         id: pagar
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: pagar.calc ? "Receber de " + (tela.conta ? tela.conta.nome : "") : ""
         property var calc: null
         property string forma: "dinheiro"
         property string erro: ""
@@ -815,12 +821,6 @@ FocusScope {
                     id: mioloPagar
                     width: rolagemPagar.width
                     spacing: 12
-                    Titulo {
-                        text: pagar.calc ? "Receber de " + (tela.conta ? tela.conta.nome : "") : ""
-                        font.pixelSize: 30
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
                     Nota {
                         text: pagar.calc ? Tema.sigiloTexto("Deve R$ " + pagar.calc.saldo + (pagar.calc.jurosSugerido !== "0,00" ? " · juros e multa até hoje R$ " + pagar.calc.jurosSugerido : "")) : ""
                         font.pixelSize: 15
@@ -948,17 +948,15 @@ FocusScope {
     // ---------- Recebido ----------
     Painel {
         id: feito
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: feito.recibo ? Tema.sigiloTexto("Recebido R$ " + feito.recibo.valor) : ""
+        tamanhoTitulo: 34
         property var recibo: null
         width: Math.min(520, Tema.largura - 24)
         padding: 32
         cor: Tema.verde
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo {
-                text: feito.recibo ? Tema.sigiloTexto("Recebido R$ " + feito.recibo.valor) : ""
-                font.pixelSize: 34
-                Layout.fillWidth: true
-            }
             Text {
                 visible: !!feito.recibo && feito.recibo.troco !== "0,00"
                 text: feito.recibo ? Tema.sigiloTexto("Troco R$ " + feito.recibo.troco) : ""
@@ -997,6 +995,9 @@ FocusScope {
     // ---------- Lançar dívida ----------
     Painel {
         id: lancar
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Lançar dívida"
+        tamanhoTitulo: 32
         // FALHA-04: chave deste lançamento (nova a cada vez que a janela abre).
         property string chave: ""
         property string cliente: ""
@@ -1087,7 +1088,6 @@ FocusScope {
                     id: mioloLancar
                     width: rolagemLancar.width
                     spacing: 12
-                    Titulo { text: "Lançar dívida"; font.pixelSize: 32; Layout.fillWidth: true }
                     Nota {
                         text: "Para quem já devia antes do Rustinho (caderninho, sistema antigo). Venda nova no crediário se faz na tela Vender."
                         font.pixelSize: 14

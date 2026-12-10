@@ -412,7 +412,12 @@ pub fn devolver(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Entr
     }
     let motivo: String = motivo.chars().take(200).collect();
     let (din, pix, vale, cred) = c.v_partes;
-    let sessao = caixa::sessao_aberta(conn, dispositivo)?;
+    // 016 T076: com o caixa da loja toda, fora da gaveta, a devolução fica no caixa aberto da gaveta; em dinheiro,
+    // só na gaveta (D-T076-P1).
+    if din > 0 {
+        caixa::exigir_gaveta_para_dinheiro(conn, dispositivo, "devolva em dinheiro por lá, ou escolha outra forma.")?;
+    }
+    let sessao = caixa::sessao_para_receber(conn, dispositivo)?;
     if din > 0 {
         let Some(s) = &sessao else {
             return Err(Erro::campo("destino", "Abra o caixa para devolver em dinheiro (sai da gaveta)."));

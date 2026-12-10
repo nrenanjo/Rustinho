@@ -120,6 +120,7 @@ FocusScope {
         // ---------- Devolver: escolher a venda ----------
         ListView {
             id: listaVendas
+            objectName: "listaDeVendasDaTroca"
             visible: tela.secao === "devolver"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -158,6 +159,7 @@ FocusScope {
         // ---------- Vales-troca em aberto ----------
         ListView {
             id: listaVales
+            objectName: "listaDeVales"
             visible: tela.secao === "vales"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -278,6 +280,7 @@ FocusScope {
         // ---------- Devoluções já feitas ----------
         ListView {
             id: listaFeitas
+            objectName: "listaDeTrocasFeitas"
             visible: tela.secao === "feitas"
             Layout.fillWidth: true
             Layout.fillHeight: true

@@ -123,6 +123,7 @@ FocusScope {
 
         ListView {
             id: lista
+            objectName: "listaAPagar"
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: Tema.baixo ? 160 : 0
@@ -169,6 +170,9 @@ FocusScope {
     // ---------- Lançar conta ----------
     Painel {
         id: lancamento
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Lançar conta a pagar"
+        tamanhoTitulo: 32
         property string chave: ""
         property string fornecedor: ""
         property var achados: []
@@ -255,7 +259,6 @@ FocusScope {
                     id: mioloLancamento
                     width: rolagemLancamento.width
                     spacing: 12
-                    Titulo { text: "Lançar conta a pagar"; font.pixelSize: 32; Layout.fillWidth: true }
                     Campo {
                         id: lDescricao
                         rotulo: "Do que é"
@@ -404,6 +407,8 @@ FocusScope {
     // ---------- Pagar ----------
     Painel {
         id: pagamento
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: pagamento.conta ? "Pagar " + pagamento.conta.descricao : ""
         property string chave: ""
         property var conta: null
         property string forma: "boleto"
@@ -479,12 +484,6 @@ FocusScope {
 
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo {
-                text: pagamento.conta ? "Pagar " + pagamento.conta.descricao : ""
-                font.pixelSize: 30
-                elide: Text.ElideRight
-                Layout.fillWidth: true
-            }
             Nota {
                 text: pagamento.conta ? "Falta R$ " + pagamento.conta.saldo + "  ·  vence " + pagamento.conta.vencimento
                                         + (pagamento.conta.diasAtraso > 0 ? " (" + pagamento.conta.diasAtraso + " dias de atraso)" : "") : ""
@@ -585,6 +584,8 @@ FocusScope {
     // ---------- Ficha da conta ----------
     Painel {
         id: ficha
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: ficha.p ? ficha.p.descricao : ""
         property string contaId: ""
         property var dados: null
         property var aoFechar: null
@@ -607,12 +608,6 @@ FocusScope {
 
         contentItem: ColumnLayout {
             spacing: 10
-            Titulo {
-                text: ficha.p ? ficha.p.descricao : ""
-                font.pixelSize: 30
-                wrapMode: Text.WordWrap
-                Layout.fillWidth: true
-            }
             Nota {
                 text: !ficha.p ? "" : [ficha.p.fornecedor, ficha.p.categoria, ficha.p.documento ? "doc. " + ficha.p.documento : "",
                                        ficha.p.parcela !== "1/1" ? "parcela " + ficha.p.parcela : "",
@@ -752,6 +747,8 @@ FocusScope {
     // ---------- Corrigir ----------
     Painel {
         id: correcao
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Corrigir a conta"
         property string contaId: ""
         property string erro: ""
         width: Math.min(600, Tema.largura - 24)
@@ -785,7 +782,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Titulo { text: "Corrigir a conta"; font.pixelSize: 30; Layout.fillWidth: true }
             Campo { id: cDescricao; rotulo: "Do que é"; maximo: 80; Layout.fillWidth: true }
             RowLayout {
                 spacing: 12
@@ -813,6 +809,8 @@ FocusScope {
     // ---------- Categorias ----------
     Painel {
         id: categorias
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Categorias"
         // FALHA-04: chave da categoria nova (renovada ao abrir e depois de criar).
         property string chaveNova: ""
         property var itens: []
@@ -847,7 +845,6 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 10
-            Titulo { text: "Categorias"; font.pixelSize: 30; Layout.fillWidth: true }
             Nota {
                 text: "Para saber para onde vai o dinheiro. Mude o nome à vontade; desmarque as que não usa."
                 font.pixelSize: 14

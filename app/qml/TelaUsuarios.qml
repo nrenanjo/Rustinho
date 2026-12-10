@@ -261,6 +261,7 @@ FocusScope {
             }
             ListView {
                 id: lista
+                objectName: "listaDeUsuarios"
                 visible: !tela.soSair
                 Layout.fillWidth: true
                 Layout.fillHeight: true

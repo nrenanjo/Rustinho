@@ -116,6 +116,7 @@ FocusScope {
                 Rotulo { text: "O que aconteceu"; Layout.topMargin: 2 }
                 ListView {
                     id: realizado
+                    objectName: "listaDoRealizado"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -184,6 +185,7 @@ FocusScope {
                     }
                     ListView {
                         id: previsto
+                        objectName: "listaDoPrevisto"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true

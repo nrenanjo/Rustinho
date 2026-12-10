@@ -2,6 +2,10 @@
 //! com a conferência do dinheiro da gaveta.
 //!
 //! Cada computador tem o seu caixa. Vender só com o caixa aberto.
+//!
+//! 016 T076 (D-T076, pedido do proprietário de 09/12/2026): com o "caixa da loja toda" ligado, a loja tem um caixa
+//! só, no computador da gaveta (chave da loja [`CHAVE_GAVETA`]). Só ele abre, fecha e faz sangria e suprimento; os
+//! outros vendem e recebem no caixa aberto da gaveta, e dinheiro só entra e sai na gaveta.
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -64,6 +68,185 @@ fn ler_sessao(l: &rusqlite::Row) -> rusqlite::Result<Sessao> {
     })
 }
 
+// ------------------------------------------------------------- caixa da loja toda (016 T076)
+
+/// A chave da loja (viaja para todos os computadores) com o dispositivo do computador da gaveta; vazia = desligada
+/// (cada computador com o seu caixa, como sempre).
+pub const CHAVE_GAVETA: &str = "caixa_loja_gaveta";
+
+/// O dispositivo do computador da gaveta, com a opção ligada.
+pub fn gaveta_da_loja(conn: &Connection) -> Resultado<Option<String>> {
+    Ok(crate::config::ler(conn, CHAVE_GAVETA)?.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+}
+
+/// Com a opção ligada e este computador fora da gaveta: o dispositivo da gaveta.
+fn fora_da_gaveta(conn: &Connection, dispositivo: &str) -> Resultado<Option<String>> {
+    Ok(gaveta_da_loja(conn)?.filter(|g| g != dispositivo))
+}
+
+/// O nome do computador da gaveta, para as mensagens.
+pub fn nome_da_gaveta(conn: &Connection, gaveta: &str) -> Resultado<String> {
+    if crate::config::ler(conn, "dispositivo_id")?.as_deref() == Some(gaveta) {
+        return crate::config::nome_caixa(conn);
+    }
+    let nome: Option<String> = conn
+        .query_row(
+            "SELECT nome FROM sync_par WHERE dispositivo = ?1 AND nome <> ''
+             UNION ALL SELECT caixa_nome FROM caixa_sessao WHERE dispositivo = ?1 AND caixa_nome <> ''
+             LIMIT 1",
+            [gaveta],
+            |l| l.get(0),
+        )
+        .optional()?;
+    Ok(nome.unwrap_or_else(|| "computador da gaveta".into()))
+}
+
+/// O caixa onde entra o que este computador vende ou recebe: o próprio, se estiver aberto (quem já tinha o caixa
+/// aberto quando a opção foi ligada termina nele); com a opção ligada, o caixa aberto da gaveta.
+pub fn sessao_para_receber(conn: &Connection, dispositivo: &str) -> Resultado<Option<Sessao>> {
+    if let Some(s) = sessao_aberta(conn, dispositivo)? {
+        return Ok(Some(s));
+    }
+    match fora_da_gaveta(conn, dispositivo)? {
+        Some(g) => sessao_aberta(conn, &g),
+        None => Ok(None),
+    }
+}
+
+/// D-T076-P4: o nome do computador que fica na venda (e no comprovante): o do próprio caixa; no caixa da loja toda,
+/// fora da gaveta, o deste computador (não o da gaveta).
+pub fn nome_de_quem_vende(conn: &Connection, dispositivo: &str, sessao: &Sessao) -> Resultado<String> {
+    if sessao_aberta(conn, dispositivo)?.is_some_and(|s| s.id == sessao.id) {
+        return Ok(sessao.caixa_nome.clone());
+    }
+    crate::config::nome_caixa(conn)
+}
+
+/// [`sessao_para_receber`] ou o motivo de não ter caixa (D-T076-P2: sem a abertura da gaveta, não vende). `padrao`
+/// é a mensagem de sempre, com a opção desligada.
+pub fn exigir_sessao_para_receber(conn: &Connection, dispositivo: &str, padrao: &str) -> Resultado<Sessao> {
+    if let Some(s) = sessao_para_receber(conn, dispositivo)? {
+        return Ok(s);
+    }
+    match fora_da_gaveta(conn, dispositivo)? {
+        Some(g) => Err(Erro::validacao(format!(
+            "O caixa da loja ainda não está aberto. Ele é aberto no {}; se já abriram por lá, espere um pouco: a \
+             abertura ainda não chegou a este computador.",
+            nome_da_gaveta(conn, &g)?
+        ))),
+        None => Err(Erro::validacao(padrao)),
+    }
+}
+
+/// Com a opção ligada e sem caixa próprio aberto: abrir, fechar, sangria e suprimento só no computador da gaveta.
+fn exigir_a_gaveta(conn: &Connection, dispositivo: &str) -> Resultado<()> {
+    if let Some(g) = fora_da_gaveta(conn, dispositivo)? {
+        if sessao_aberta(conn, dispositivo)?.is_none() {
+            return Err(Erro::validacao(format!(
+                "O caixa da loja fica no {}: abrir, fechar, sangria e suprimento são feitos por lá.",
+                nome_da_gaveta(conn, &g)?
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// D-T076-P1: com a opção ligada, dinheiro só entra e sai na gaveta. Fora dela (e sem caixa próprio ainda aberto),
+/// recusa o que tiraria ou poria dinheiro (`o_que`: o que fazer, ex.: "cancele esta venda por lá").
+pub fn exigir_gaveta_para_dinheiro(conn: &Connection, dispositivo: &str, o_que: &str) -> Resultado<()> {
+    if let Some(g) = fora_da_gaveta(conn, dispositivo)? {
+        if sessao_aberta(conn, dispositivo)?.is_none() {
+            return Err(Erro::validacao(format!(
+                "Dinheiro só entra e sai na gaveta, que fica no {}: {o_que}",
+                nome_da_gaveta(conn, &g)?
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Um computador da loja para a escolha da gaveta.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Computador {
+    pub dispositivo: String,
+    pub nome: String,
+    /// Este computador.
+    pub eu: bool,
+    /// Já está numa versão que entende o caixa da loja toda.
+    pub pronto: bool,
+}
+
+/// Este computador e os outros da loja (menos os retirados), para escolher a gaveta.
+pub fn computadores_para_gaveta(conn: &Connection, dispositivo: &str) -> Resultado<Vec<Computador>> {
+    let mut lista = vec![Computador {
+        dispositivo: dispositivo.to_string(),
+        nome: crate::config::nome_caixa(conn)?,
+        eu: true,
+        pronto: true,
+    }];
+    for c in crate::sync::caixas_conhecidos(conn)? {
+        if c.situacao == "retirado" || c.dispositivo == dispositivo {
+            continue;
+        }
+        lista.push(Computador {
+            pronto: c.esquema.unwrap_or(crate::sync::ESQUEMA_LEGADO) >= crate::sync::ESQUEMA_CAIXA_DA_LOJA,
+            dispositivo: c.dispositivo,
+            nome: c.nome,
+            eu: false,
+        });
+    }
+    Ok(lista)
+}
+
+/// D-T076: liga (`gaveta` = o dispositivo do computador da gaveta), troca ou desliga (vazio) o caixa da loja toda.
+/// Devolve o texto do que mudou. A senha do gerente é pedida pelo comando.
+pub fn salvar_gaveta(conn: &Connection, dispositivo: &str, usuario_id: &str, gaveta: &str) -> Resultado<String> {
+    let nova = gaveta.trim();
+    let atual = gaveta_da_loja(conn)?;
+    if atual.as_deref().unwrap_or("") == nova {
+        return Ok("Nada mudou.".into());
+    }
+    if let Some(a) = &atual {
+        if sessao_aberta(conn, a)?.is_some() {
+            return Err(Erro::validacao(format!(
+                "O caixa da loja está aberto no {}. Feche-o antes de mudar o caixa da loja toda.",
+                nome_da_gaveta(conn, a)?
+            )));
+        }
+    }
+    let texto = if nova.is_empty() {
+        "Caixa da loja toda desligado: cada computador volta a ter o seu caixa".to_string()
+    } else {
+        let lista = computadores_para_gaveta(conn, dispositivo)?;
+        let escolhido = lista
+            .iter()
+            .find(|c| c.dispositivo == nova)
+            .ok_or_else(|| Erro::campo("gaveta", "Escolha o computador da gaveta."))?;
+        if let Some(antigo) = lista.iter().find(|c| !c.pronto) {
+            return Err(Erro::campo(
+                "gaveta",
+                format!(
+                    "O {} ainda está numa versão antiga do Rustinho. Atualize-o antes de ligar o caixa da loja toda.",
+                    antigo.nome
+                ),
+            ));
+        }
+        format!("Caixa da loja toda: a gaveta fica no {}", escolhido.nome)
+    };
+    crate::config::gravar(conn, CHAVE_GAVETA, nova)?;
+    auditoria::registrar(
+        conn,
+        dispositivo,
+        Some(usuario_id),
+        "caixa.loja_toda",
+        "caixa",
+        CHAVE_GAVETA,
+        std::slice::from_ref(&texto),
+    )?;
+    Ok(texto)
+}
+
 /// Abre o caixa com o dinheiro que já está na gaveta (troco).
 pub fn abrir(
     conn: &Connection,
@@ -75,6 +258,7 @@ pub fn abrir(
     if sessao_aberta(conn, dispositivo)?.is_some() {
         return Err(Erro::validacao("O caixa deste computador já está aberto."));
     }
+    exigir_a_gaveta(conn, dispositivo)?;
     let valor = numeros::ler_dinheiro(valor_inicial).map_err(|m| Erro::campo("valorInicial", m))?.unwrap_or(0);
     if valor < 0 {
         return Err(Erro::campo("valorInicial", "O valor não pode ser negativo."));
@@ -137,6 +321,7 @@ fn movimentar_de(
     conta_loja: Option<&str>,
     origem: Option<(&str, &str)>,
 ) -> Resultado<String> {
+    exigir_a_gaveta(conn, dispositivo)?;
     let sessao = sessao_aberta(conn, dispositivo)?.ok_or_else(|| Erro::validacao("O caixa está fechado."))?;
     if tipo != "sangria" && tipo != "suprimento" {
         return Err(Erro::Interno(format!("movimento desconhecido: {tipo}")));
@@ -271,6 +456,56 @@ pub struct Resumo {
     pub diferenca: String,
     pub diferenca_centavos: i64,
     pub fechado_por: String,
+    /// D-T076: as vendas da sessão por quem vendeu e em que computador (no caixa da loja toda, todos vendem nele).
+    pub por_usuario: Vec<PorUsuario>,
+    /// D-T076-P3: vendas que chegaram depois do fechamento feito aqui (já fora da conferência do dinheiro).
+    pub chegou_depois: i64,
+    pub chegou_depois_total: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PorUsuario {
+    pub usuario: String,
+    /// O computador de quem vendeu (o `caixa_nome` da venda; D-T076-P4).
+    pub computador: String,
+    pub vendas: i64,
+    pub total: String,
+    pub total_centavos: i64,
+}
+
+fn por_usuario_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<Vec<PorUsuario>> {
+    let mut c = conn.prepare_cached(
+        "SELECT COALESCE(u.nome, ''), v.caixa_nome, COUNT(*), COALESCE(SUM(v.total), 0)
+           FROM venda v LEFT JOIN usuario u ON u.id = v.vendedor_id
+          WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
+          GROUP BY v.vendedor_id, v.caixa_nome ORDER BY 4 DESC, 1",
+    )?;
+    let linhas = c.query_map([sessao_id], |l| {
+        let total: i64 = l.get(3)?;
+        Ok(PorUsuario {
+            usuario: l.get(0)?,
+            computador: l.get(1)?,
+            vendas: l.get(2)?,
+            total: numeros::escrever_dinheiro(total),
+            total_centavos: total,
+        })
+    })?;
+    Ok(linhas.collect::<Result<_, _>>()?)
+}
+
+/// D-T076-P3: vendas que chegaram a este computador depois de o caixa ser fechado aqui (o fechamento guardou as que
+/// já tinha na `caixa_fechamento_venda`; a linha com `venda_id` vazio marca que o fechamento foi feito aqui).
+/// (quantidade, total). Sem a marca: nada (o fechamento foi em outro computador).
+fn chegou_depois_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<(i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(v.total), 0) FROM venda v
+          WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
+            AND EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = '')
+            AND NOT EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = v.id)",
+        [sessao_id],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?)
 }
 
 /// Resumo de uma sessão de caixa. D-14: o que foi cancelado, estornado ou
@@ -287,10 +522,11 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
         )
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Caixa".into()))?;
-    let (contado, fechado_por): (Option<i64>, String) = conn.query_row(
-        "SELECT s.contado, COALESCE(u.nome, '') FROM caixa_sessao s LEFT JOIN usuario u ON u.id = s.fechado_por WHERE s.id = ?1",
+    let (contado, fechado_por, esperado_guardado): (Option<i64>, String, Option<i64>) = conn.query_row(
+        "SELECT s.contado, COALESCE(u.nome, ''), CASE WHEN s.fechado_em IS NOT NULL THEN s.esperado END
+           FROM caixa_sessao s LEFT JOIN usuario u ON u.id = s.fechado_por WHERE s.id = ?1",
         [sessao_id],
-        |l| Ok((l.get(0)?, l.get(1)?)),
+        |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
     )?;
     let (vendas, total_vendido, troco): (i64, i64, i64) = conn.query_row(
         "SELECT COUNT(*), COALESCE(SUM(total), 0), COALESCE(SUM(troco), 0) FROM venda
@@ -362,9 +598,13 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
     let suprimentos =
         numeros::somar(movs.iter().filter(|m| m.0 == "suprimento").map(|m| m.1)).ok_or_else(numeros::grande_demais)?;
     let devolvido = dinheiro_na_sessao(conn, sessao_id)?;
-    let esperado =
+    let esperado_agora =
         numeros::somar([sessao.valor_inicial, dinheiro_vendas, dinheiro_recebido, suprimentos, -sangrias, -devolvido])
             .ok_or_else(numeros::grande_demais)?;
+    // D-T076-P3: o caixa fechado mostra o esperado do fechamento (o dinheiro foi contado contra ele); uma venda que
+    // chega depois entra nas vendas, mas não muda a diferença.
+    let esperado = esperado_guardado.unwrap_or(esperado_agora);
+    let (chegou_depois, chegou_depois_total) = chegou_depois_na_sessao(conn, sessao_id)?;
     let diferenca = match contado {
         Some(c) => numeros::somar([c, -esperado]).ok_or_else(numeros::grande_demais)?,
         None => 0,
@@ -400,6 +640,9 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
         diferenca: if contado.is_some() { numeros::escrever_dinheiro(diferenca) } else { String::new() },
         diferenca_centavos: diferenca,
         fechado_por,
+        por_usuario: por_usuario_na_sessao(conn, sessao_id)?,
+        chegou_depois,
+        chegou_depois_total: numeros::escrever_dinheiro(chegou_depois_total),
     })
 }
 
@@ -456,6 +699,7 @@ pub struct PreviaFechamento {
 }
 
 pub fn previa_fechar(conn: &Connection, dispositivo: &str, contado: &str) -> Resultado<PreviaFechamento> {
+    exigir_a_gaveta(conn, dispositivo)?;
     let sessao = sessao_aberta(conn, dispositivo)?.ok_or_else(|| Erro::validacao("O caixa já está fechado."))?;
     let contado = ler_contado(contado)?;
     let r = resumo(conn, &sessao.id)?;
@@ -475,6 +719,7 @@ pub fn fechar(
     contado: &str,
     observacoes: &str,
 ) -> Resultado<String> {
+    exigir_a_gaveta(conn, dispositivo)?;
     let sessao = sessao_aberta(conn, dispositivo)?.ok_or_else(|| Erro::validacao("O caixa já está fechado."))?;
     let contado = ler_contado(contado)?;
     let r = resumo(conn, &sessao.id)?;
@@ -482,6 +727,14 @@ pub fn fechar(
     conn.execute(
         "UPDATE caixa_sessao SET fechado_em = ?2, fechado_por = ?3, contado = ?4, esperado = ?5, observacoes = ?6 WHERE id = ?1",
         params![sessao.id, tempo::agora(), usuario_id, contado, r.esperado_dinheiro, observacoes],
+    )?;
+    // D-T076-P3: guarda as vendas que já estavam aqui (e a marca de que fechou aqui, `venda_id` vazio): a que chegar
+    // depois (vendida em outro computador antes de a troca de dados trazê-la) aparece como "chegou depois".
+    conn.execute("INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id) VALUES (?1, '')", [&sessao.id])?;
+    conn.execute(
+        "INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id)
+         SELECT ?1, id FROM venda WHERE sessao_id = ?1",
+        [&sessao.id],
     )?;
     let diferenca = contado - r.esperado_dinheiro;
     auditoria::registrar(
@@ -557,6 +810,15 @@ pub fn sessao_de_fora(conn: &Connection, dispositivo: &str, sessao_id: Option<&s
     Ok(match s {
         None => Some(DeFora::OutroComputador("outro caixa".into())),
         Some((_, _, true)) => Some(DeFora::Fechada),
+        // 016 T076: o caixa da loja toda, aberto na gaveta, é o caixa deste computador também (sem caixa próprio
+        // ainda aberto): a operação muda o caixa da loja, como na gaveta. O dinheiro, esse, só sai na gaveta
+        // (`exigir_gaveta_para_dinheiro`, chamado por quem desfaz).
+        Some((d, _, false))
+            if fora_da_gaveta(conn, dispositivo)?.as_deref() == Some(d.as_str())
+                && sessao_aberta(conn, dispositivo)?.is_none() =>
+        {
+            None
+        }
         Some((d, nome, false)) if d != dispositivo => Some(DeFora::OutroComputador(nome)),
         Some(_) => None,
     })
@@ -580,6 +842,9 @@ pub fn compensar_caixa_fechado(
 ) -> Resultado<Option<String>> {
     if valor == 0 {
         return Ok(None);
+    }
+    if valor < 0 {
+        exigir_gaveta_para_dinheiro(conn, dispositivo, "devolva o dinheiro por lá.")?;
     }
     let ja: bool = conn
         .query_row(
@@ -670,6 +935,8 @@ mod comandos {
         Comando { nome: "caixa_fechar_previa", classe: Classe::Leitura, funcao: caixa_fechar_previa },
         Comando { nome: "caixa_resumo", classe: Classe::Leitura, funcao: caixa_resumo },
         Comando { nome: "formas_pagamento", classe: Classe::Leitura, funcao: formas_pagamento },
+        // 016 T076 (D-T076): ligar, trocar ou desligar o caixa da loja toda, com a senha do gerente.
+        Comando { nome: "caixa_loja_salvar", classe: Classe::Gerente("caixa_loja"), funcao: caixa_loja_salvar },
     ];
 
     fn caixa_estado(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
@@ -678,12 +945,44 @@ mod comandos {
             Some(s) => Some(caixa::resumo(p.conn, &s.id)?),
             None => None,
         };
+        // 016 T076: com o caixa da loja toda, fora da gaveta, a tela mostra o caixa da loja (aberto ou não) e o
+        // histórico dele.
+        let gaveta = caixa::gaveta_da_loja(p.conn)?;
+        let sou_gaveta = gaveta.as_deref() == Some(p.disp);
+        let (da_loja, historico) = match gaveta.as_deref().filter(|_| !sou_gaveta) {
+            Some(g) => (caixa::sessao_aberta(p.conn, g)?, caixa::historico(p.conn, g, 30)?),
+            None => (None, caixa::historico(p.conn, p.disp, 30)?),
+        };
+        let gaveta_json = match &gaveta {
+            Some(g) => json!({ "dispositivo": g, "nome": caixa::nome_da_gaveta(p.conn, g)? }),
+            None => Value::Null,
+        };
         Ok(json!({
             "aberto": s.is_some(),
             "resumo": resumo,
             "caixa": config::nome_caixa(p.conn)?,
-            "historico": caixa::historico(p.conn, p.disp, 30)?,
+            "historico": historico,
+            "lojaToda": gaveta.is_some(),
+            "gaveta": gaveta_json,
+            "souGaveta": sou_gaveta,
+            "caixaDaLoja": da_loja,
+            "computadores": caixa::computadores_para_gaveta(p.conn, p.disp)?,
         }))
+    }
+
+    // Repetir só diz "Nada mudou." (fica no `GRAVAM_TAMBEM`).
+    fn caixa_loja_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: Gaveta = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let texto = caixa::salvar_gaveta(&tx, p.disp, p.usuario_id, &d.gaveta)?;
+        tx.commit()?;
+        Ok(json!({ "texto": texto }))
+    }
+
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Gaveta {
+        gaveta: String,
     }
 
     fn caixa_abrir(p: &mut Pedido, dados: Value) -> Resultado<Value> {

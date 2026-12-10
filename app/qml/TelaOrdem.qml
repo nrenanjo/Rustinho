@@ -650,6 +650,7 @@ FocusScope {
             // ---------- Carro, cliente e o problema ----------
             Flickable {
                 id: rolagemCarro
+                objectName: "rolagemDoCarro"
                 visible: !Tema.estreito || tela.parte === "carro"
                 Layout.preferredWidth: Tema.estreito ? -1 : 420
                 Layout.fillWidth: Tema.estreito
@@ -891,6 +892,7 @@ FocusScope {
 
                 ListView {
                     id: listaItens
+                    objectName: "listaDeItensDaOs"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -1070,6 +1072,7 @@ FocusScope {
 
                 // Totais
                 Rectangle {
+                    objectName: "peDaOs"
                     Layout.fillWidth: true
                     radius: Tema.raio
                     color: Tema.pergaminho
@@ -1143,6 +1146,8 @@ FocusScope {
     // sem rascunho (volta à OS, para salvar normalmente) ou sair sem salvar.
     Painel {
         id: saida
+        // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+        titulo: "Sair da OS?"
         // O motivo do bloqueio do rascunho (vazio = sem bloqueio) e o
         // requisito que o núcleo mandou.
         property string bloqueio: ""
@@ -1152,11 +1157,6 @@ FocusScope {
         onClosed: bloqueio = ""
         contentItem: ColumnLayout {
             spacing: 14
-            Titulo {
-                text: "Sair da OS?"
-                font.pixelSize: 30
-                Layout.fillWidth: true
-            }
             Text {
                 text: "Os campos preenchidos e os itens ainda não foram salvos. Salve como rascunho para continuar depois."
                 color: Tema.tinta

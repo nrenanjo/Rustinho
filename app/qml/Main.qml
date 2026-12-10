@@ -175,8 +175,16 @@ ApplicationWindow {
         pilha.push(Qt.resolvedUrl(tela + ".qml"), propriedades || {}, StackView.Immediate)
     }
 
+    // T081 (nada se perde): os ids dos rascunhos que estavam em andamento quando o Rustinho fechou sem querer, e se a
+    // queda desta entrada já foi conferida no núcleo (o aviso aparece uma vez só).
+    property var rascunhosDaQueda: []
+    property bool quedaConferida: false
+
     // Depois de entrar (ou de configurar pela primeira vez).
     function entrou() {
+        // T081: o aviso da queda é de cada entrada; fica aqui, e não na tela inicial, porque ela pode ser criada de novo.
+        rascunhosDaQueda = []
+        quedaConferida = false
         Tema.oculto = true
         atualizarEstado()
         trocarPara("TelaInicio")
@@ -359,13 +367,19 @@ ApplicationWindow {
             )
             return
         }
+        // T081 F3: aberta pelos Rascunhos, a ficha volta para lá ao ser salva.
+        const vemDosRascunhos = !!(pilha.currentItem && pilha.currentItem.objectName === "telaRascunhos")
         const mapaTelas = {
-            peca: ["TelaPeca", { produtoId: res.alvoId || "" }],
-            pessoa: ["TelaPessoa", { pessoaId: res.alvoId || "" }],
+            peca: ["TelaPeca", { produtoId: res.alvoId || "", voltarAoConcluir: vemDosRascunhos }],
+            pessoa: ["TelaPessoa", { pessoaId: res.alvoId || "", voltarAoConcluir: vemDosRascunhos }],
             venda: ["TelaVender", {}],
             receber: ["TelaReceber", { clienteInicial: res.alvoId || "" }],
             os: ["TelaOrdem", { osId: res.alvoId || "" }],
-            compra: ["TelaCompra", { compraId: res.alvoId || "" }]
+            compra: ["TelaCompra", { compraId: res.alvoId || "" }],
+            // T081 F1, item 2 (dono, 09/12): a devolução, a lista de etiquetas e a contagem do fechamento do caixa.
+            devolucao: ["TelaDevolucao", { vendaId: res.alvoId || "" }],
+            etiquetas: ["TelaEtiquetas", {}],
+            caixa: ["TelaCaixa", {}]
         }
         let destino = mapaTelas[res.tipo]
         if (!destino && res.tipo === "guia" && aberto.estado && typeof aberto.estado.tela === "string"
@@ -386,7 +400,11 @@ ApplicationWindow {
         abrir(destino[0], props)
         if (res.usouVersaoAnterior)
             avisar("A última gravação estava incompleta; o Rustinho restaurou a versão anterior íntegra do rascunho.", "info")
-        if (res.conflitoBase && res.motivoConflito)
+        // T081 F5: a ficha de peça e a de pessoa, com a base no retrato, resolvem o cadastro mudado campo a campo
+        // (o que mudou de um lado só fica sozinho; o que mudou nos dois a pessoa escolhe): sem o aviso vermelho.
+        const resolveNaFicha = res.cadastroMudou === true && (res.tipo === "peca" || res.tipo === "pessoa")
+                && !!aberto.estado && typeof aberto.estado.base === "object" && aberto.estado.base !== null
+        if (res.conflitoBase && res.motivoConflito && !resolveNaFicha)
             avisar(res.motivoConflito, "erro")
     }
 
@@ -615,6 +633,47 @@ ApplicationWindow {
         dialogo.perguntar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma)
     }
 
+    // T081 F2 (dono, 09/12): a janelinha de descartar oferece também "Anotar", que guarda o preenchimento nos
+    // Rascunhos (marcado como deixado para depois) e volta. `anotar` devolve true quando guardou; só então avisa e
+    // volta — se não deu para guardar, a pessoa fica na tela com tudo o que tinha.
+    function confirmarDescarteOuAnotar(titulo, mensagem, aoDescartar, anotar) {
+        dialogo.perguntarComAnotar(titulo, mensagem, aoDescartar, () => {
+            if (anotar()) {
+                avisar("Anotado nos Rascunhos.", "ok")
+                voltar()
+            } else {
+                avisar("Não foi possível anotar. O que você preencheu continua aqui.", "erro")
+            }
+        })
+    }
+
+    // 016 T081 F5 (dono, 09/12): mescla de três vias do rascunho retomado, campo a campo do `coletar()` da tela.
+    // `base` é a ficha como estava quando o rascunho começou; `anotado`, o rascunho; `atual`, o cadastro de agora.
+    // Mudou só no rascunho: fica o anotado. Mudou só no cadastro: fica o de agora. Mudou nos dois, cada um de um
+    // jeito: vai para `conflitos` (a pessoa escolhe). Campo que a base não tem (rascunho de antes) fica o anotado.
+    function mesclarRascunho(base, anotado, atual) {
+        const json = v => JSON.stringify(v === undefined ? null : v)
+        const ficha = Object.assign({}, anotado)
+        const conflitos = []
+        for (const k of Object.keys(anotado)) {
+            if (k === "id" || !(k in atual) || !base || !(k in base))
+                continue
+            const mudouAqui = json(anotado[k]) !== json(base[k])
+            const mudouLa = json(atual[k]) !== json(base[k])
+            if (!mudouAqui)
+                ficha[k] = atual[k]
+            else if (mudouLa && json(anotado[k]) !== json(atual[k]))
+                conflitos.push({ chave: k, agora: atual[k], anotado: anotado[k] })
+        }
+        return { ficha: ficha, conflitos: conflitos }
+    }
+
+    // Mostra os conflitos da mescla (já com rótulo e textos) e devolve as escolhas ({ chave: "agora" | "anotado" }).
+    function escolherDoRascunho(conflitos, aoEscolher, aoDesistir) {
+        escolhaDoRascunho.mostrar(conflitos, aoEscolher, aoDesistir)
+    }
+    EscolhaDoRascunho { id: escolhaDoRascunho }
+
     // ---------------------------------------------------------------------
     // Navegação guiada (0.9.16). Quando uma operação não pode seguir porque
     // falta um cadastro ou uma configuração, o núcleo recusa com
@@ -727,11 +786,17 @@ ApplicationWindow {
     // A tela de destino mostra qual campo destacar (e a rolagem dele).
     // MG-15: `aoChegar` é chamado somente depois que a rolagem concluir e o destaque aparecer.
     // Retorna true quando a janela assumiu o callback `aoChegar`.
-    function guiaDestacar(item, rolagem, aoChegar) {
+    // T077: `acesos` (opcional) são todos os campos que faltam, acesos juntos; `item` guia a rolagem.
+    function guiaDestacar(item, rolagem, aoChegar, acesos) {
         if (!guiaAtiva)
             return false
-        guia.destacar(item, rolagem, false, aoChegar)
+        guia.destacar(item, rolagem, false, aoChegar, acesos)
         return true
+    }
+    // T077: a tela muda os campos acesos (um foi preenchido e apaga; os outros continuam).
+    function guiaAcender(acesos) {
+        if (guiaAtiva)
+            guia.definirPecas(acesos)
     }
     // MG-5: preserva o destaque preso ao registro durante recarga de lista.
     function guiaIniciarRecargaLista() {
@@ -865,6 +930,11 @@ ApplicationWindow {
             ? " (1 de " + pendencias.length + " pendências — corrija e avance para a próxima)"
             : ""
         guia.mostrar("pendente", p.titulo || "Corrija o campo destacado", (p.texto || "") + restantes, false, true)
+        // T077: todos os campos pendentes à vista ficam acesos juntos (os de outra parte da tela não aparecem e
+        // ficam de fora sozinhos); o cursor vai para o primeiro.
+        const acesos = pendencias.map(x => x.item).filter(x => !!x)
+        if (validacaoAtiva.ultimoCampo === p.chave)
+            guia.definirPecas(acesos)
         if (validacaoAtiva.ultimoCampo !== p.chave) {
             validacaoAtiva.ultimoCampo = p.chave
             const alvoItem = p.item
@@ -884,7 +954,7 @@ ApplicationWindow {
             Qt.callLater(() => {
                 if (!validacaoAtiva || validacaoAtiva.ultimoCampo !== p.chave)
                     return
-                guia.destacar(alvoItem, areaItem, false, focarFn)
+                guia.destacar(alvoItem, areaItem, false, focarFn, acesos)
             })
         }
     }
@@ -949,17 +1019,18 @@ ApplicationWindow {
     }
 
     // ---- NCG-3 (0.9.19-dev.1): navegação livre com F11 e retorno exato sem banner ----
+    // 016 T081 ("nada se perde", regra permanente do dono, 09/12): TODO atalho que leva a outra tela passa por aqui
+    // antes de sair. Guarda o preenchimento de todas as telas da pilha, não só a de cima, para que um travamento ou uma
+    // queda de energia não percam nada. O que fica guardado aparece nos Rascunhos como "em andamento".
+    function antesDeSairPorAtalho() {
+        guardarRascunhosDaPilha()
+    }
+
     function abrirBuscaLivreF11() {
         const tela = pilha.currentItem
         if (!tela)
             return
-        if (typeof tela.guardarRascunhoAgora === "function") {
-            try {
-                tela.guardarRascunhoAgora()
-            } catch (e) {
-                console.warn("Rustinho: falha ao guardar rascunho antes do F11: " + e)
-            }
-        }
+        antesDeSairPorAtalho()
         const foco = janela.activeFocusItem
         const snap = {
             tela: tela,
@@ -977,6 +1048,7 @@ ApplicationWindow {
                 persistente: guia.persistente
             } : null,
             alvoDestaque: guia.alvo,
+            pecasDestaque: guia.pecas,
             rolagemDestaque: guia.areaRolagem,
             veuLeve: guia.veuLeve
         }
@@ -1010,7 +1082,7 @@ ApplicationWindow {
                 guia.mostrar(topo.avisoGuia.estado, topo.avisoGuia.titulo, topo.avisoGuia.texto,
                              !topo.avisoGuia.persistente, topo.avisoGuia.persistente)
             if (topo.alvoDestaque && topo.alvoDestaque.visible)
-                guia.destacar(topo.alvoDestaque, topo.rolagemDestaque, topo.veuLeve)
+                guia.destacar(topo.alvoDestaque, topo.rolagemDestaque, topo.veuLeve, undefined, topo.pecasDestaque)
             if (topo.foco && topo.foco.visible) {
                 try {
                     topo.foco.forceActiveFocus()
@@ -1074,6 +1146,7 @@ ApplicationWindow {
     function fecharJanelinhas() {
         encerrarApertosDaTela()
         dialogo.aoConfirmar = null
+        dialogo.aoOutro = null
         dialogo.close()
         pedirGerente.desistiu = null
         pedirGerente.depois = null
@@ -1784,6 +1857,23 @@ ApplicationWindow {
                 const q = item.mapToItem(null, 0, 0)
                 linhas.push(Math.round(q.x + item.width / 2) + "\t" + Math.round(q.y + item.height / 2) + "\tGEO:"
                             + item.objectName + ":" + [q.x, q.y, item.width, item.height].map(Math.round).join(","))
+                // 016 T060 (T-60, T-61): o título do topo, com o centro da 1ª linha, o número de linhas, o corte
+                // com "…" e o texto. TITULO:x,y,largura,altura|centro da 1ª linha|linhas|cortado|texto
+                if (item.objectName === "tituloDoTopo" && item.lineCount !== undefined) {
+                    const linhasDoTitulo = Math.max(1, item.lineCount)
+                    const alturaDaLinha = item.contentHeight / linhasDoTitulo
+                    const meio = q.y + item.topPadding + alturaDaLinha / 2
+                    linhas.push(Math.round(q.x + item.width / 2) + "\t" + Math.round(q.y + item.height / 2) + "\tTITULO:"
+                                + [q.x, q.y, item.width, item.height].map(Math.round).join(",") + "|" + Math.round(meio)
+                                + "|" + item.lineCount + "|" + (item.truncated ? 1 : 0) + "|"
+                                + String(item.text).replace(/\s+/g, " ").trim())
+                }
+                // 016 T010 (T-30 a T-35): a rolagem das listas com nome. ROLAGEM:nome:contentY,contentHeight,altura,
+                // originY,no fim (1/0),itens (count; -1 quando não é ListView)
+                if (item.contentY !== undefined && item.contentHeight !== undefined && item.atYEnd !== undefined)
+                    linhas.push("0\t0\tROLAGEM:" + item.objectName + ":"
+                                + [item.contentY, item.contentHeight, item.height, item.originY].map(Math.round).join(",")
+                                + "," + (item.atYEnd ? 1 : 0) + "," + (item.count !== undefined ? item.count : -1))
             }
             if (janela.medirToque)
                 medir(item, linhas)
@@ -1810,6 +1900,7 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_SETAS_VISIVEIS:" + janela.setasVisiveis())
         linhas.push("0\t0\tTESTE_MOVIMENTO_REDUZIDO:" + (Tema.movimentoReduzido ? 1 : 0))
         linhas.push("0\t0\tTESTE_MODO_MOVIMENTO:" + Tema.modoMovimento)
+        linhas.push("0\t0\tTESTE_MARGEM:" + Tema.margem)
         linhas.push("0\t0\tTESTE_GUIA_PERSISTENTE:" + (guia.temAviso && guia.persistente ? 1 : 0))
         linhas.push("0\t0\tTESTE_F11_SUSPENSAS:" + janela.pilhaSuspensaoF11.length)
         linhas.push("0\t0\tTESTE_MOVIMENTO_ATIVO:" + (janela.movimentoAtivo || guia.aguardandoChegada ? 1 : 0))
@@ -1996,15 +2087,14 @@ ApplicationWindow {
                 spacing: 12
                 // Na conferência da senha, a mesma seta da janelinha (decisão definitiva do dono: só a seta, sem
                 // texto); faz o mesmo que o Esc. No celular some, como no Painel: lá é o voltar do aparelho.
-                Seta {
-                    visible: Api.painelDoAperto !== null && !Tema.celular
-                    onClicked: Api.desistirDoAperto()
-                }
-                Titulo {
-                    text: espera.texto
-                    font.pixelSize: 26
-                    wrapMode: Text.WordWrap
+                // 016, item 5: o topo comum, com o título à direita da seta (sem a seta, o título à esquerda).
+                TopoComSeta {
+                    comSeta: Api.painelDoAperto !== null
+                    titulo: espera.texto
+                    tamanhoTitulo: 26
+                    descidaSeta: 0
                     Layout.fillWidth: true
+                    onVoltar: Api.desistirDoAperto()
                 }
                 Nota {
                     // Parecer 73, N-2: na conferência da senha (segundos, com o Voltar) o aviso não cabe.

@@ -7,6 +7,9 @@ import rustinho
 // Janela para escolher uma peça (usada na compra).
 Painel {
     id: janela
+    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
+    titulo: "Qual é a peça?"
+    tamanhoTitulo: 34
     property string referencia: ""
     property var itens: []
     // Texto da lista que está na tela: Enter só escolhe se a lista é deste texto.
@@ -54,13 +57,6 @@ Painel {
         Keys.onDownPressed: lista.currentIndex = Math.min(lista.currentIndex + 1, lista.count - 1)
         Keys.onUpPressed: lista.currentIndex = Math.max(lista.currentIndex - 1, 0)
 
-        Titulo {
-            // T042: por cima da barra de pesquisa logo abaixo: o halo dela passa atrás, não por cima.
-            z: 1
-            text: "Qual é a peça?"
-            font.pixelSize: 34
-            Layout.fillWidth: true
-        }
         Nota {
             z: 1
             text: "Na nota: " + janela.referencia
