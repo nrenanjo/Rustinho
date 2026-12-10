@@ -915,7 +915,8 @@ pub fn apagar_unidade(
         return Err(Erro::campo(
             "substituta",
             format!(
-                "Alguma peça da {} tem estoque quebrado (como 0,350). Escolha uma unidade que vende quebrado.",
+                "Alguma peça da {} tem estoque ou estoque mínimo quebrado (como 0,350). Escolha uma unidade que vende \
+                 quebrado.",
                 a.sigla
             ),
         ));
@@ -941,13 +942,15 @@ pub(crate) fn trocar_unidade(
     )?)
 }
 
-/// 016 T074: alguma peça da unidade tem estoque quebrado (como 0,350)?
+/// 016 T074: alguma peça da unidade tem estoque quebrado (como 0,350)? O estoque mínimo quebrado conta também
+/// (revisão Sonnet C1): numa unidade inteira, a ficha com mínimo quebrado não grava mais.
 pub(crate) fn alguma_com_estoque_quebrado(conn: &Connection, unidade: &str) -> Resultado<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM produto p
                         WHERE p.unidade = ?1
-                          AND (SELECT COALESCE(SUM(m.quantidade), 0) FROM estoque_movimento m WHERE m.produto_id = p.id)
-                              % 1000 <> 0)",
+                          AND (p.estoque_minimo % 1000 <> 0
+                               OR (SELECT COALESCE(SUM(m.quantidade), 0) FROM estoque_movimento m
+                                    WHERE m.produto_id = p.id) % 1000 <> 0))",
         [unidade],
         |l| l.get(0),
     )?)

@@ -11,6 +11,9 @@ import rustinho
 ColumnLayout {
     id: selecao
     property string rotulo: ""
+    // T072 (revisão A4): o título da janelinha de cartões quando a Selecao não tem rótulo à vista (numa linha de
+    // tabela, por exemplo); sem ele, o título é o rótulo, ou "Escolha".
+    property string tituloDaEscolha: ""
     property alias modelo: combo.model
     property alias indice: combo.currentIndex
     property alias combo: combo
@@ -58,6 +61,15 @@ ColumnLayout {
         font.pixelSize: 15
         // T072: a roda do mouse não troca a escolha escondida (sem a lista à vista, mudaria sem a pessoa ver).
         wheelEnabled: false
+        // T072 (revisão A1): a escolha pelo teclado do próprio ComboBox (uma letra, Home, End) também avisa a tela e
+        // apaga o erro; durante o passo a passo da janelinha, quem avisa é ela, uma vez só.
+        property bool _movendo: false
+        onActivated: {
+            if (_movendo)
+                return
+            selecao.erro = ""
+            selecao.escolhido()
+        }
 
         background: Rectangle {
             radius: Tema.raioCampo
@@ -135,10 +147,18 @@ ColumnLayout {
 
     EscolherOpcao {
         id: escolha
-        titulo: selecao.rotulo !== "" ? selecao.rotulo : "Escolha"
+        titulo: selecao.tituloDaEscolha !== "" ? selecao.tituloDaEscolha
+                                               : (selecao.rotulo !== "" ? selecao.rotulo : "Escolha")
+        // T072 (revisão A2): anda passo a passo (pelo próprio ComboBox), em vez de escrever o currentIndex: a escrita
+        // por JS quebrava a ligação de quem usa `indice: alguma.coisa`, e a tela parava de acompanhar.
         onEscolhida: (i) => {
             selecao.erro = ""
-            combo.currentIndex = i
+            combo._movendo = true
+            while (combo.currentIndex < i && combo.currentIndex < combo.count - 1)
+                combo.incrementCurrentIndex()
+            while (combo.currentIndex > i && combo.currentIndex > 0)
+                combo.decrementCurrentIndex()
+            combo._movendo = false
             selecao.escolhido()
         }
         onClosed: combo.forceActiveFocus()

@@ -45,6 +45,22 @@ TELAS = ["TelaPecas", "TelaEstoque", "TelaPessoas", "TelaCompras", "TelaOrcament
          "TelaReceber", "TelaCaixa", "TelaPeca", "TelaPessoa", "TelaOrdem", "TelaDevolucao", "TelaVender",
          "TelaJuntar"]
 OLHO = ("Mostrar valores", "Esconder valores")  # os nomes do Olho.qml (016 T080: só o ícone; o despejo dá o nome)
+
+
+def _com_olho():
+    """T061, condição 4 da reconferência: as telas que mostram o olho (o Cabecalho com `sensivel: true`, e a TelaVender,
+    que tem o dela), lidas do código; nelas, o olho que some é falha, e não um retorno calado."""
+    pasta = os.path.join(AQUI, "..", "qml")
+    com = {"TelaVender"}
+    for n in TELAS:
+        caminho = os.path.join(pasta, n + ".qml")
+        if os.path.exists(caminho) and re.search(r"^\s*sensivel:\s*true\b", open(caminho, encoding="utf-8").read(),
+                                                 re.M):
+            com.add(n)
+    return com
+
+
+COM_OLHO = _com_olho()
 GRAVAR = "--gravar-referencia" in sys.argv
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 
@@ -163,11 +179,15 @@ def medir(placar, rotulo, t, foto, referencia, chave, janelinha=False):
     return seta, tit
 
 
-def olho(placar, rotulo, r, t, seta, tit, foto):
+def olho(placar, nome, rotulo, r, t, seta, tit, foto):
     """T-63 na janela larga: o olho na faixa da seta, à direita do título; o toque alterna."""
     ok = placar.ok
     achado = [(x, y, tx) for x, y, tx in t if tx in OLHO]
     if not achado:
+        if nome in COM_OLHO:
+            ok(f"T-63 {rotulo}: o olho está à vista (a tela mostra valores sensíveis)", False, foto)
+        else:
+            placar.nao_se_aplica(f"T-63 {rotulo} (olho)", "a tela não tem o olho")
         return
     ox, oy, texto = achado[0]
     centro_seta = seta[1] + seta[3] / 2
@@ -188,6 +208,8 @@ def botoes(placar, rotulo, t, seta, tit, largura, foto):
     não cabem, primeiro os botões descem, e só então o título quebra linha."""
     acoes = geos(t, "acoesDoTopo")
     if not acoes:
+        # T061, condição 4: o que não foi medido aparece na conta (antes, um retorno calado).
+        placar.nao_se_aplica(f"T-63 {rotulo} (botões)", "a tela não tem a linha dos botões do topo (acoesDoTopo)")
         return
     ax, ay, aw, ah = acoes[0]
     centro_seta = seta[1] + seta[3] / 2
@@ -219,7 +241,7 @@ def cenario_tela(placar, fotos, pasta, nome, referencia):
             if par:
                 botoes(placar, rotulo, t, *par, largura, foto)
             if par and largura >= 760:
-                olho(placar, rotulo, r, t, *par, foto)
+                olho(placar, nome, rotulo, r, t, *par, foto)
     finally:
         r.fechar()
 

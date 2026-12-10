@@ -136,6 +136,8 @@ Painel {
                                 }
                                 Selecao {
                                     modelo: janelinha.nomesGrupos()
+                                    // T072 A4: a janelinha diz de qual categoria é a escolha.
+                                    tituloDaEscolha: "Grupo de " + linha.modelData.nome
                                     indice: janelinha.indiceDe(janelinha.escolhas[linha.modelData.id])
                                     Layout.fillWidth: janelinha.estreita
                                     Layout.preferredWidth: janelinha.estreita ? -1 : Math.min(300, Math.max(200, Math.round(linha.width * 0.48)))

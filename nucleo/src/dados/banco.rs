@@ -49,6 +49,7 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0035_beta_chave_da_loja.sql"),
     include_str!("../migracoes/0036_beta_livres.sql"),
     include_str!("../migracoes/0037_estrutura_0920.sql"),
+    include_str!("../migracoes/0038_pendencias_e_recuperacao.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -1307,8 +1308,138 @@ mod testes {
         // feita e o aviso de fechamento inesperado). Números provisórios (MIG-1 (a)).
         // A 0.9.19 (etapa 3) acrescentou a 0032 (as regras de ST com a fonte) e a 0033 (a nota fiscal).
         // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
-        // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma).
-        assert_eq!(MIGRACOES.len(), 37);
+        // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma) e a 0038 (T030, as
+        // pendências do XML com quem resolveu e os lotes que se desfazem).
+        assert_eq!(MIGRACOES.len(), 38);
+    }
+
+    /// 016 (T030, N-37, R1.32, D3): a migração das pendências da importação de XML. Com 1.000 pendências na estrutura
+    /// 37, ela refaz a tabela (o CHECK novo aceita `'descartada'`) sem perder nem mudar nada: a mesma contagem e os
+    /// mesmos valores em cada coluna de antes; os dois índices ficam com as mesmas colunas; as colunas novas nascem
+    /// vazias; `xml_lote` e `xml_lote_item` nascem vazias; nenhuma tabela de passagem sobra; rodar de novo não muda
+    /// nada. Mutantes: M-40 (sem `'descartada'` no CHECK) e M-41 (sem um dos índices).
+    #[test]
+    fn n37_migracao_das_pendencias_xml_refaz_a_tabela_sem_perder_nada() {
+        use rusqlite::types::Value;
+        const TABELA: &str = "xml_pendencia_identificacao";
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", true).unwrap();
+        registrar_funcoes(&c).unwrap();
+        migrar_ate(&mut c, 37).unwrap();
+        // 1.000 pendências com valores diferentes em todas as colunas (um quarto já resolvida, algumas com NULL).
+        c.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+             INSERT INTO xml_pendencia_identificacao (
+                 id, fornecedor_documento, fornecedor_nome, chave_nfe, numero_nfe, emissao_nfe, codigo_fornecedor,
+                 codigo_compacto, gtin_comercial, origem_comercial, gtin_tributavel, origem_tributavel, gtins_json,
+                 descricao, descricao_compacta, ncm, cest, cfop, unidade, origem_mercadoria, origem_fiscal, cst_icms,
+                 cst_pis, quantidade, valor_unitario, valor_produtos, frete, seguro, desconto, outras, ipi, icms_st,
+                 motivo, candidatos_json, situacao, criado_em, resolvido_em)
+             SELECT printf('p%04d', i), printf('%014d', i % 37), 'Fornecedor ' || (i % 37), printf('chave%d', i),
+                    i, '2026-12-' || (1 + i % 28), 'COD-' || i, 'cod' || i, printf('789%010d', i), 'cEAN',
+                    printf('790%010d', i), 'cEANTrib', '[\"' || i || '\"]', 'Peça número ' || i, 'peca numero ' || i,
+                    '8708' || (i % 10000), '01.' || i, '5102', 'UN', i % 9, i % 3, '00', '01', 1000 * i, 37 * i,
+                    370 * i, i % 7, i % 5, i % 11, i % 13, i % 17, i % 19, 'motivo ' || i, '[]',
+                    CASE WHEN i % 4 = 0 THEN 'resolvida' ELSE 'pendente' END, printf('2026-12-10T%02d:00', i % 24),
+                    CASE WHEN i % 4 = 0 THEN '2026-12-11' END
+               FROM n;",
+        )
+        .unwrap();
+        let colunas = |c: &Connection, t: &str| -> Vec<String> {
+            c.prepare(&format!("SELECT name FROM pragma_table_info('{t}') ORDER BY cid"))
+                .unwrap()
+                .query_map([], |l| l.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let de_antes = colunas(&c, TABELA);
+        assert_eq!(de_antes.len(), 39, "a tabela da 0024 tem 39 colunas");
+        let linhas = |c: &Connection| -> Vec<Vec<Value>> {
+            let sql = format!("SELECT {} FROM {TABELA} ORDER BY id", de_antes.join(", "));
+            let mut st = c.prepare(&sql).unwrap();
+            let n = de_antes.len();
+            st.query_map([], |l| (0..n).map(|i| l.get::<_, Value>(i)).collect::<Result<Vec<_>, _>>())
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let indices = |c: &Connection| -> Vec<(String, String)> {
+            c.prepare(
+                "SELECT il.name, (SELECT group_concat(name, ',') FROM pragma_index_info(il.name))
+                   FROM pragma_index_list(?1) il WHERE il.origin = 'c' ORDER BY il.name",
+            )
+            .unwrap()
+            .query_map([TABELA], |l| Ok((l.get(0)?, l.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let antes = linhas(&c);
+        let indices_antes = indices(&c);
+        assert_eq!(antes.len(), 1000);
+        assert_eq!(
+            indices_antes,
+            [
+                ("xml_pendencia_fornecedor".to_string(), "fornecedor_documento,codigo_compacto".to_string()),
+                ("xml_pendencia_situacao".to_string(), "situacao,criado_em".to_string()),
+            ]
+        );
+        let contagens_antes = crate::migracao::contagens(&c).unwrap();
+
+        migrar(&mut c).unwrap();
+        let versao: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
+        assert!(versao >= 38, "a estrutura ficou na {versao}: falta a migração das pendências (T030)");
+
+        // A mesma contagem e os mesmos valores, coluna por coluna; os índices com as mesmas colunas.
+        assert_eq!(linhas(&c), antes, "a migração mudou algum valor das pendências");
+        assert_eq!(indices(&c), indices_antes, "um índice das pendências sumiu ou mudou (M-41)");
+        let depois: std::collections::HashMap<String, i64> =
+            crate::migracao::contagens(&c).unwrap().into_iter().collect();
+        for (t, n) in &contagens_antes {
+            assert_eq!(depois.get(t), Some(n), "{t} mudou de contagem");
+        }
+        // As colunas novas (D3), no fim e vazias.
+        let novas = ["resolvido_por", "dispositivo", "lote_id", "acao_resolucao", "motivo_descarte"];
+        let agora = colunas(&c, TABELA);
+        assert_eq!(&agora[..de_antes.len()], &de_antes[..], "as colunas de antes mudaram de ordem");
+        assert_eq!(&agora[de_antes.len()..], &novas[..]);
+        for col in novas {
+            let cheias: i64 = c
+                .query_row(&format!("SELECT COUNT(*) FROM {TABELA} WHERE {col} IS NOT NULL AND {col} <> ''"), [], |l| {
+                    l.get(0)
+                })
+                .unwrap();
+            assert_eq!(cheias, 0, "{col} nasce vazia");
+        }
+        // As tabelas novas, vazias; nenhuma tabela de passagem sobra.
+        assert_eq!(depois.get("xml_lote"), Some(&0));
+        assert_eq!(depois.get("xml_lote_item"), Some(&0));
+        let sobra: i64 = c
+            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name LIKE 'xml_pendencia_identificacao_%'", [], |l| {
+                l.get(0)
+            })
+            .unwrap();
+        assert_eq!(sobra, 0, "sobrou tabela de passagem");
+        conferir_estrutura(&c).unwrap();
+
+        // O CHECK: aceita 'descartada' (M-40) e continua recusando o que não existe.
+        c.execute(
+            &format!("UPDATE {TABELA} SET situacao = 'descartada', motivo_descarte = 'x' WHERE id = 'p0001'"),
+            [],
+        )
+        .expect("o CHECK novo aceita 'descartada' (M-40)");
+        let recusa = c.execute(&format!("UPDATE {TABELA} SET situacao = 'outra' WHERE id = 'p0002'"), []);
+        assert!(recusa.is_err(), "o CHECK aceitou uma situação que não existe");
+        c.execute(&format!("UPDATE {TABELA} SET situacao = 'pendente', motivo_descarte = '' WHERE id = 'p0001'"), [])
+            .unwrap();
+
+        // Rodar de novo não muda nada.
+        migrar(&mut c).unwrap();
+        let versao2: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
+        assert_eq!(versao2, versao);
+        assert_eq!(linhas(&c), antes);
+        assert_eq!(indices(&c), indices_antes);
     }
 
     /// Protocolo 4, etapa 2: a migração 25 → 26 só cria o registro de caixas

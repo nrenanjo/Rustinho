@@ -168,6 +168,9 @@ CLASSES = {
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.meus"): ("LISTA", "trabalhos guardados deste usuário"),
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deOutroCaixa"): ("FORA", AVISOS + " (trabalhos de outro caixa, só o aviso)"),
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deUsuariosDesativados"): ("LISTA", "trabalhos de usuários desativados"),
+    # T081: na volta de um rascunho em conflito, cada campo diferente é uma faixa com a escolha do lado (esta versão
+    # ou a guardada); é formulário de escolha, não lista de registros.
+    ("EscolhaDoRascunho.qml", "escolha.conflitos"): ("FORA", ESCOLHA + " (os campos em conflito de um rascunho, T081)"),
     ("TelaJuntar.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas achados na rede"),
     ("TelaOrcamentos.qml", "tela.itens"): ("LISTA", "orçamentos (LinhaVenda)"),
     ("TelaOrdem.qml", "tela.achados"): ("FORA", MENU),

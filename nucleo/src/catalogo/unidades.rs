@@ -250,10 +250,50 @@ pub fn remover(conn: &Connection, sigla: &str) -> Resultado<()> {
     Ok(())
 }
 
+/// As unidades de fábrica (migração 0009): sigla, nome e se vende quebrado. O teste `t074_c2` confere com a 0009.
+pub const DE_FABRICA: &[(&str, &str, bool)] = &[
+    ("UN", "Unidade", false),
+    ("PC", "Peça", false),
+    ("JG", "Jogo", false),
+    ("KIT", "Kit", false),
+    ("PAR", "Par", false),
+    ("CJ", "Conjunto", false),
+    ("CX", "Caixa", false),
+    ("PCT", "Pacote", false),
+    ("DZ", "Dúzia", false),
+    ("FD", "Fardo", false),
+    ("SC", "Saco", false),
+    ("FR", "Frasco", false),
+    ("GL", "Galão", false),
+    ("BD", "Balde", false),
+    ("LATA", "Lata", false),
+    ("TB", "Tubo", false),
+    ("PT", "Pote", false),
+    ("CT", "Cartela", false),
+    ("RL", "Rolo", false),
+    ("KG", "Quilo", true),
+    ("G", "Grama", true),
+    ("TON", "Tonelada", true),
+    ("LT", "Litro", true),
+    ("ML", "Mililitro", true),
+    ("MT", "Metro", true),
+    ("CM", "Centímetro", true),
+    ("MM", "Milímetro", true),
+    ("M2", "Metro quadrado", true),
+    ("M3", "Metro cúbico", true),
+];
+
 /// Garante que a unidade existe na lista (uma digitada ou vinda de outro
 /// sistema entra como da loja, inteira).
+/// 016 T074 (revisão Sonnet C2): a de fábrica que foi apagada e volta (uma ficha antiga, uma nota) volta como era de
+/// fábrica (o nome e se vende quebrado).
 pub fn garantir(conn: &Connection, sigla: &str) -> Resultado<()> {
-    conn.execute("INSERT OR IGNORE INTO unidade (sigla, descricao) VALUES (?1, ?1)", [sigla])?;
+    let (descricao, fracionada) =
+        DE_FABRICA.iter().find(|(s, _, _)| *s == sigla).map(|(_, d, f)| (*d, *f)).unwrap_or((sigla, false));
+    conn.execute(
+        "INSERT OR IGNORE INTO unidade (sigla, descricao, fracionada) VALUES (?1, ?2, ?3)",
+        params![sigla, descricao, fracionada],
+    )?;
     Ok(())
 }
 

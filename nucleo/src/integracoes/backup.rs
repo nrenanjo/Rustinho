@@ -4267,10 +4267,11 @@ pub(crate) mod testes {
         let tabelas = |c: &Connection| -> Vec<(String, Vec<String>)> {
             let nomes: Vec<String> = c
                 // As tabelas que nascem da 0036 em diante (016 T075 e T076: a `produto_apagado` e a
-                // `caixa_fechamento_venda`, da 0037) ficam fora da foto.
+                // `caixa_fechamento_venda`, da 0037) ficam fora da foto; T030: e as `xml_lote*`, da 0038.
                 .prepare(
                     "SELECT name FROM sqlite_master WHERE type = 'table'
-                        AND name NOT IN ('loja_livres', 'produto_apagado', 'caixa_fechamento_venda') ORDER BY name",
+                        AND name NOT IN ('loja_livres', 'produto_apagado', 'caixa_fechamento_venda', 'xml_lote',
+                                         'xml_lote_item') ORDER BY name",
                 )
                 .unwrap()
                 .query_map([], |l| l.get(0))
@@ -4308,6 +4309,43 @@ pub(crate) mod testes {
         // 016 T081 F4: e a `trabalho` volta a ser local (sem gatilhos, sem as colunas novas, com o índice da 0028).
         // 016 T075 e T076: as tabelas da 0037 também saem, para a loja ficar de fato na 35 (T081: e a coluna
         // `trabalho.anotado`).
+        // 016 T030: e a 0038 sai (as `xml_lote*` e a pendência volta ao texto da 0024, com as 39 colunas de antes e
+        // os dois índices), pelo texto que a estrutura 35 tem de fato.
+        let textos_35: Vec<String> = {
+            let mut c35 = Connection::open_in_memory().unwrap();
+            c35.pragma_update(None, "foreign_keys", true).unwrap();
+            crate::banco::registrar_funcoes(&c35).unwrap();
+            crate::banco::migrar_ate(&mut c35, 35).unwrap();
+            let textos: Vec<String> = c35
+                .prepare(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name = 'xml_pendencia_identificacao' AND sql IS NOT NULL
+                      ORDER BY type = 'index', name",
+                )
+                .unwrap()
+                .query_map([], |l| l.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            textos
+        };
+        assert_eq!(textos_35.len(), 3, "a pendência da 35: a tabela e os dois índices");
+        let colunas_35 = "id, fornecedor_documento, fornecedor_nome, fornecedor_id, chave_nfe, numero_nfe, \
+             emissao_nfe, codigo_fornecedor, codigo_compacto, gtin_comercial, origem_comercial, gtin_tributavel, \
+             origem_tributavel, gtins_json, descricao, descricao_compacta, ncm, cest, cfop, unidade, \
+             origem_mercadoria, origem_fiscal, cst_icms, cst_pis, quantidade, valor_unitario, valor_produtos, frete, \
+             seguro, desconto, outras, ipi, icms_st, motivo, candidatos_json, situacao, produto_id, criado_em, \
+             resolvido_em";
+        a.conn
+            .execute_batch(&format!(
+                "DROP TABLE xml_lote_item; DROP TABLE xml_lote;
+                 CREATE TABLE pendencia_de_volta AS SELECT {colunas_35} FROM xml_pendencia_identificacao;
+                 DROP TABLE xml_pendencia_identificacao;
+                 {};
+                 INSERT INTO xml_pendencia_identificacao ({colunas_35}) SELECT {colunas_35} FROM pendencia_de_volta;
+                 DROP TABLE pendencia_de_volta;",
+                textos_35.join(";\n")
+            ))
+            .unwrap();
         a.conn
             .execute_batch(
                 "DROP TABLE loja_livres; DROP TABLE produto_apagado; DROP TABLE caixa_fechamento_venda;

@@ -221,15 +221,37 @@ ColumnLayout {
     // fica sob a camada das janelinhas, T.Overlay) foca como sempre. O foco adiado volta quando a última janelinha
     // fecha, se o campo ainda estiver à vista.
     property string _focoAdiado: ""
+    // B3 (10/12): o campo que saiu de vista (a janelinha dele fechou, a tela saiu) esquece o foco adiado; senão ele
+    // ficava velho e roubava o foco de outra janelinha na próxima troca.
+    onVisibleChanged: {
+        if (!campo.visible)
+            campo._focoAdiado = ""
+    }
     function _janelinhaPorCima() {
         const j = campo.ApplicationWindow.window
         if (!j || !j.janelinhasAbertas || !j.janelinhasAbertas.some(p => p && p.opened))
             return false
         const camada = T.Overlay.overlay
+        let naCamada = false
         for (let p = campo.parent; p; p = p.parent)
-            if (p === camada)
+            if (p === camada) {
+                naCamada = true
+                break
+            }
+        if (!naCamada)
+            return true
+        // B3 (10/12): dentro de uma janelinha, o campo espera se outra janelinha abriu depois dela, por cima.
+        const lista = j.janelinhasAbertas
+        const ehMinha = (pp) => {
+            if (!pp || !pp.contentItem)
                 return false
-        return true
+            for (let x = campo.parent; x; x = x.parent)
+                if (x === pp.contentItem)
+                    return true
+            return false
+        }
+        const minha = lista.findIndex(ehMinha)
+        return minha >= 0 && lista.slice(minha + 1).some(p => p && p.opened)
     }
     function _adiar(modo) {
         if (!_janelinhaPorCima())

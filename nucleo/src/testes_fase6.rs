@@ -2175,6 +2175,91 @@ fn t074_apagar_unidade_so_com_a_senha_e_com_a_que_fica_no_lugar() {
     assert_eq!(contar(c, "SELECT COUNT(*) FROM unidade WHERE sigla = 'KG'", []), 1);
 }
 
+/// 016 T074 (revisão Sonnet de 10/12, C1): da que vende quebrado para uma inteira, o estoque mínimo quebrado também
+/// segura. Antes só o saldo era olhado: a peça em KG com mínimo 0,500 e saldo inteiro passava para PC, e depois nenhuma
+/// gravação dela saía ("PC é contado inteiro" no mínimo), nem só para mudar o preço.
+#[test]
+fn t074_c1_minimo_quebrado_segura_a_troca_para_inteira() {
+    let (mut s, _bia) = loja_com_bia();
+    {
+        let c = &s.banco_para_teste().conn;
+        c.execute("UPDATE produto SET unidade = 'KG', estoque_minimo = 500 WHERE nome = 'Lâmpada H4'", []).unwrap();
+        let id = texto(c, "SELECT id FROM produto WHERE nome = 'Lâmpada H4'", []);
+        crate::estoque::lancar(c, "disp", None, &id, 2000, "ajuste", "teste").unwrap();
+    }
+    let kg = json!({ "sigla": "KG", "substituta": "PC" });
+    liberar(&mut s, "unidade_apagar", &kg);
+    let r = chamar(&mut s, "unidade_apagar", kg);
+    assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("substituta")), "{r}");
+    assert!(r["erro"].as_str().unwrap_or_default().contains("quebrad"), "{r}");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM unidade WHERE sigla = 'KG'", []), 1);
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE unidade = 'KG'", []), 1, "a peça continua em KG");
+}
+
+/// 016 T074 (revisão Sonnet de 10/12, C2): a unidade de fábrica apagada que volta (uma ficha antiga gravada, uma nota
+/// com ela) volta como era de fábrica: a KG vende quebrado e se chama Quilo. Antes voltava inteira, com a sigla no
+/// lugar do nome. A que a loja criou volta como antes (inteira, com a sigla).
+#[test]
+fn t074_c2_unidade_de_fabrica_volta_como_era() {
+    let a = Banco::em_memoria().unwrap();
+    for (sigla, descricao, fracionada) in [("KG", "Quilo", true), ("MT", "Metro", true), ("PC", "Peça", false)] {
+        a.conn.execute("DELETE FROM unidade WHERE sigla = ?1", [sigla]).unwrap();
+        crate::catalogo::unidades::garantir(&a.conn, sigla).unwrap();
+        let (d, f): (String, bool) = a
+            .conn
+            .query_row("SELECT descricao, fracionada FROM unidade WHERE sigla = ?1", [sigla], |l| {
+                Ok((l.get(0)?, l.get(1)?))
+            })
+            .unwrap();
+        assert_eq!((d.as_str(), f), (descricao, fracionada), "{sigla} volta como era de fábrica");
+    }
+    crate::catalogo::unidades::garantir(&a.conn, "ZZ9").unwrap();
+    let (d, f): (String, bool) = a
+        .conn
+        .query_row("SELECT descricao, fracionada FROM unidade WHERE sigla = 'ZZ9'", [], |l| Ok((l.get(0)?, l.get(1)?)))
+        .unwrap();
+    assert_eq!((d.as_str(), f), ("ZZ9", false));
+    // A lista de fábrica do núcleo é a mesma da migração 0009 (sigla, nome e se vende quebrado).
+    let sql = include_str!("migracoes/0009_cadastro.sql");
+    for (sigla, descricao, fracionada) in crate::catalogo::unidades::DE_FABRICA {
+        let linha = format!("('{sigla}', '{descricao}', {})", u8::from(*fracionada));
+        assert!(sql.contains(&linha), "{linha} não está na 0009");
+    }
+    assert_eq!(
+        sql.matches("', 0)").count() + sql.matches("', 1)").count(),
+        crate::catalogo::unidades::DE_FABRICA.len(),
+        "a 0009 tem uma unidade que falta no núcleo"
+    );
+}
+
+/// 016 T074 (revisão Sonnet de 10/12, C3): dois caixas. A unidade apagada no Caixa 1, com as peças passando para a
+/// que fica no lugar, chega igual ao Caixa 2: a peça muda lá também e a unidade sai da lista dele.
+#[test]
+fn t074_c3_dois_caixas_a_unidade_apagada_chega_ao_outro() {
+    let mut a = Banco::em_memoria().unwrap();
+    let u = usuarios::criar(&a.conn, &a.dispositivo, "Ana", "12345678", true).unwrap().id;
+    crate::catalogo::unidades::salvar(&a.conn, "CX2", "Caixa com 2", false).unwrap();
+    let mut f = produtos::ficha_nova(&a.conn).unwrap();
+    f.nome = "Bateria 60Ah".into();
+    f.custo = "150".into();
+    f.unidade = "CX2".into();
+    let peca = produtos::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
+    let mut b = Banco::em_memoria().unwrap();
+    trocar(&mut a, &mut b);
+    let unidade_em = |x: &Banco| texto(&x.conn, "SELECT unidade FROM produto WHERE id = ?1", [&peca]);
+    assert_eq!(unidade_em(&b), "CX2");
+    assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM unidade WHERE sigla = 'CX2'", []), 1);
+
+    let d = a.dispositivo.clone();
+    produtos::apagar_unidade(&a.conn, &d, &u, "CX2", "PC").unwrap();
+    trocar(&mut a, &mut b);
+    for (nome, x) in [("Caixa 1", &a), ("Caixa 2", &b)] {
+        assert_eq!(unidade_em(x), "PC", "{nome}: a peça passou para a PC");
+        assert_eq!(contar(&x.conn, "SELECT COUNT(*) FROM unidade WHERE sigla = 'CX2'", []), 0, "{nome}: a CX2 saiu");
+    }
+}
+
 /// 016 T075 (pedido do proprietário de 09/12/2026, decisão "Some de tudo"): apagar uma peça é sempre do gerente (a
 /// senha dele). A que nunca foi usada sai de vez. A que tem história (aqui, estoque) fica no banco com a marca: some
 /// da busca, até com "mostrar desativadas", e do leitor; perde o código de barras (que pode ir para uma peça nova);
