@@ -2403,9 +2403,32 @@ ApplicationWindow {
         }
     }
 
+    // 016 T089: qual desenho a janela usa (a placa de vídeo ou o processador), na saída do programa.
+    // Serve para conferir a fluidez na máquina de quem usa sem perguntar nada.
+    // Lido no conteúdo: no Qt 6.8.3 o GraphicsInfo da própria janela vem indefinido.
+    readonly property int apiDoDesenho: contentItem.GraphicsInfo.api
+    function anotarDesenho() {
+        const nomes = {}
+        nomes[GraphicsInfo.Unknown] = "desconhecido"
+        nomes[GraphicsInfo.Software] = "processador"
+        nomes[GraphicsInfo.OpenVG] = "OpenVG"
+        nomes[GraphicsInfo.OpenGL] = "OpenGL"
+        nomes[GraphicsInfo.Direct3D11] = "Direct3D 11"
+        nomes[GraphicsInfo.Vulkan] = "Vulkan"
+        nomes[GraphicsInfo.Metal] = "Metal"
+        nomes[GraphicsInfo.Null] = "nenhum"
+        if (GraphicsInfo.Direct3D12 !== undefined)
+            nomes[GraphicsInfo.Direct3D12] = "Direct3D 12"
+        const nome = nomes[apiDoDesenho] !== undefined ? nomes[apiDoDesenho] : ("api " + apiDoDesenho)
+        console.info("DESENHO:" + JSON.stringify({ api: nome, placa: apiDoDesenho !== GraphicsInfo.Software
+                                                                    && apiDoDesenho !== GraphicsInfo.Unknown }))
+    }
+    onApiDoDesenhoChanged: anotarDesenho()
+
     Component.onCompleted: {
         if (textosDaTela && Qt.application.arguments.indexOf("--celular") >= 0)
             Tema.simularCelular = true
+        anotarDesenho()
         marcarDiagnostico("Main.qml: início")
         janela.showMaximized()
         abrirBanco()

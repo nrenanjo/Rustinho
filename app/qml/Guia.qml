@@ -127,11 +127,23 @@ Item {
     }
     // T077 (a foto do roxo, 09/12): com dois campos acesos lado a lado (CNPJ e Estado), a luz de um pintava por dentro
     // do outro. A luz de cada campo vai em pedaços: a volta dele (até Tema.buscaAlcance px) menos as caixas dos outros
-    // campos acesos, em coordenadas da própria caixa. Cada luz tem sempre (2k + 1)(k + 1) vagas (k = as outras luzes),
-    // as que sobram vazias ({luz: -1}): o número de pedaços só muda quando muda o número de luzes.
-    readonly property var pedacosLuz: _pedacosDasLuzes(luzes, Tema.buscaAlcance)
+    // campos acesos, em coordenadas da própria caixa.
+    // T089 (a medida na APU, 10/12): com 8 campos acesos, refazer os pedaços a cada quadro da rolagem (e as 960 vagas
+    // fixas de antes) perdia quadros. A rolagem move as luzes juntas e não muda a forma delas (os tamanhos e a posição
+    // de uma em relação às outras), e os pedaços estão nas coordenadas de cada caixa: só se refazem quando a forma muda.
+    readonly property string formaLuzes: _formaDasLuzes(luzes, Tema.buscaAlcance)
+    function _formaDasLuzes(ls, a) {
+        if (ls.length === 0)
+            return ""
+        // Em 1/64 px (exato em binário): as posições de tela em múltiplos de 1/8 não caem em empate de arredondamento
+        // pelo erro de ponto flutuante da rolagem, que viraria a forma sem ela mudar (revisão T089, B-1).
+        const o = ls[0], c = v => Math.round(v * 64)
+        return a + "|" + ls.map(r => [c(r.x - o.x), c(r.y - o.y), c(r.width), c(r.height)].join(",")).join(";")
+    }
+    property var pedacosLuz: []
+    onFormaLuzesChanged: pedacosLuz = _pedacosDasLuzes(luzes, Tema.buscaAlcance)
     function _pedacosDasLuzes(ls, a) {
-        const n = ls.length, vagas = (2 * n - 1) * n, out = []
+        const n = ls.length, out = []
         for (let i = 0; i < n; i++) {
             const r = ls[i]
             const x0 = -a, y0 = -a, x1 = r.width + a, y1 = r.height + a
@@ -146,8 +158,8 @@ Item {
                     furos.push([fx1, fy1, fx2, fy2])
             }
             const ps = _semFuros(x0, y0, x1, y1, furos)
-            for (let k = 0; k < vagas; k++)
-                out.push(k < ps.length ? { luz: i, r: ps[k] } : { luz: -1, r: Qt.rect(0, 0, 0, 0) })
+            for (let k = 0; k < ps.length; k++)
+                out.push({ luz: i, r: ps[k] })
         }
         return out
     }

@@ -4,8 +4,8 @@ import rustinho
 
 // Motor único de movimento e rolagem suave (0.9.19-dev.1, P6: MG-1..MG-8, MG-D2, MG-D4).
 // - Rolagem guiada e automática usa 250–450 ms (InOutCubic; OutCubic se já em movimento).
-// - Relógio de passos sob demanda (~60 Hz, desligado em repouso = 0% CPU), independente de
-//   eventos externos ou vsync de renderização por software (Xvfb/llvmpipe).
+// - Passos sob demanda (desligados em repouso = 0% CPU). Com a placa de vídeo, um passo por quadro da tela
+//   (FrameAnimation, T089); no desenho por software, um relógio de ~60 Hz que não depende do vsync.
 // - Grande distância (> 3 alturas da área): esmaece (95 ms) → salta para perto →
 //   entra suavemente (95 ms) com rolagem curta final (260 ms, OutCubic).
 // - Interrupção manual (arrasto, flick ou roda do mouse / tecla): para no mesmo
@@ -38,6 +38,19 @@ Item {
     property int indiceAlvo: -1
     property int modoLista: ListView.Contain
     property int _geracao: 0
+
+    // 016 T089: com a placa de vídeo desenhando, a rolagem anda pelo quadro da tela (FrameAnimation),
+    // no mesmo compasso em que a imagem é trocada: sem passo perdido nem passo dobrado. No desenho por
+    // processador (software) continua o relógio de ~60 Hz, que não depende do vsync.
+    // `pulsoForcado` ("quadro" ou "relogio") só serve aos testes. `apiDoDesenho` segue a da janela; os testes a trocam
+    // para conferir a escolha automática (sem placa de vídeo, o offscreen da CI é sempre Software).
+    property string pulsoForcado: ""
+    property int apiDoDesenho: GraphicsInfo.api
+    readonly property bool porQuadro: pulsoForcado !== ""
+                                      ? pulsoForcado === "quadro"
+                                      : (apiDoDesenho !== GraphicsInfo.Software
+                                         && apiDoDesenho !== GraphicsInfo.Unknown)
+    property int passosPorQuadro: 0
 
     function _limites(a) {
         const minY = a.originY !== undefined ? a.originY : 0
@@ -233,7 +246,8 @@ Item {
         _log("lista_inicio", lista.contentY, { indice: indice })
     }
 
-    function _passo() {
+    // `intervaloQuadroMs`: o tempo do quadro, quando o passo vem da FrameAnimation.
+    function _passo(intervaloQuadroMs) {
         const a = mov.area
         if (!a) {
             mov._limpar()
@@ -250,16 +264,19 @@ Item {
         }
         mov.ultimaAlturaArea = a.height
         const agora = Date.now()
-        const dtReal = mov.ultimoTickMs > 0 ? agora - mov.ultimoTickMs : 16
+        const doQuadro = intervaloQuadroMs !== undefined && intervaloQuadroMs > 0
+        const dtReal = doQuadro ? intervaloQuadroMs : (mov.ultimoTickMs > 0 ? agora - mov.ultimoTickMs : 16)
         mov.ultimoTickMs = agora
+        // T089: pelo quadro, o piso é 4 ms (telas de 120 a 240 Hz andam no tempo certo); pelo relógio, 12 ms.
+        const piso = doQuadro ? 4 : 12
         // MG-9: acompanha o tempo real de relógio para nunca virar câmera lenta em hardware
         // mais modesto ou renderização por software (Xvfb/llvmpipe). No 1º quadro dá um passo
         // inicial de 16 ms; nos seguintes avança pelo tempo real decorrido. Apenas o fadeOut
         // inicial de grande distância limita o passo a 75 ms para garantir ao menos 1 quadro
         // esmaecido antes do salto (A3).
-        const dt = mov.primeiroQuadro ? 16 : Math.max(12, dtReal)
+        const dt = mov.primeiroQuadro ? 16 : Math.max(piso, dtReal)
         const dtFase = (mov.estado === "fadeOut" || mov.estado === "listaFadeOut")
-                       ? (mov.primeiroQuadro ? 16 : Math.min(75, Math.max(12, dtReal)))
+                       ? (mov.primeiroQuadro ? 16 : Math.min(75, Math.max(piso, dtReal)))
                        : dt
         mov.primeiroQuadro = false
         mov.decorridoMs += dt
@@ -343,11 +360,20 @@ Item {
     }
 
     // Pulso ativo estritamente durante o movimento (250–450 ms); desligado em repouso (0% CPU).
+    // T089: com a placa, pelo quadro da tela; no software, pelo relógio. Nunca os dois.
+    FrameAnimation {
+        id: pulsoPorQuadro
+        running: mov.ativo && mov.porQuadro
+        onTriggered: {
+            mov.passosPorQuadro++
+            mov._passo(frameTime * 1000)
+        }
+    }
     Timer {
         id: pulsoMovimento
         interval: 16
         repeat: true
-        running: mov.ativo
+        running: mov.ativo && !mov.porQuadro
         onTriggered: mov._passo()
     }
 }
