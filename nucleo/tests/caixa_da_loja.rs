@@ -182,6 +182,8 @@ fn t076_venda_que_chega_depois_nao_muda_a_diferenca() {
     let depois = caixa::resumo(&a.conn, &sessao).unwrap();
     assert_eq!(depois.vendas, 2, "a venda de B entra no caixa fechado");
     assert_eq!(depois.chegou_depois, 1, "só a de B fica marcada \"chegou depois\"");
+    assert_eq!(depois.chegou_depois_total, "100,00", "o valor que chegou depois é só o da venda de B");
+    assert_eq!(antes.chegou_depois_total, "0,00", "antes de a venda de B chegar, nada chegou depois");
     assert_eq!(depois.diferenca_centavos, 0, "a diferença contada não muda");
     assert_eq!(depois.esperado, antes.esperado, "o esperado é o do fechamento");
     // A impressão do fechamento avisa o que chegou depois.

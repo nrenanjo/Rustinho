@@ -2289,8 +2289,7 @@ fn t075_apagada_sai_do_indice_e_das_candidatas_da_compra() {
         let c = &s.banco_para_teste().conn;
         let filtro = texto(c, "SELECT id FROM produto WHERE nome = 'Filtro de óleo'", []);
         let lampada = texto(c, "SELECT id FROM produto WHERE nome = 'Lâmpada H4'", []);
-        c.execute("UPDATE produto SET codigo_original = 'FAB-775' WHERE id IN (?1, ?2)", [&filtro, &lampada])
-            .unwrap();
+        c.execute("UPDATE produto SET codigo_original = 'FAB-775' WHERE id IN (?1, ?2)", [&filtro, &lampada]).unwrap();
         c.execute("UPDATE produto SET codigo_barras = '7891234567895' WHERE id = ?1", [&lampada]).unwrap();
         for id in [&filtro, &lampada] {
             crate::catalogo::codigos::refazer_indice(c, id).unwrap();
@@ -2316,17 +2315,65 @@ fn t075_apagada_sai_do_indice_e_das_candidatas_da_compra() {
     assert_eq!(crate::catalogo::codigos::candidatos_por_codigo_original(c, &compacto).unwrap(), vec![filtro]);
 }
 
+/// 016 T075 (revisão Sonnet, 10/12): a peça apagada que fica solta os GTINs e os códigos dos fornecedores (a próxima
+/// compra com o mesmo código não cai nela) e não aparece como "a mesma peça" pela descrição da nota.
+#[test]
+fn t075_apagada_solta_gtin_e_fornecedor_e_sai_da_busca_por_descricao() {
+    let (mut s, _bia) = loja_com_bia();
+    let lampada = {
+        let c = &s.banco_para_teste().conn;
+        let lampada = texto(c, "SELECT id FROM produto WHERE nome = 'Lâmpada H4'", []);
+        let forn = texto(c, "SELECT id FROM pessoa WHERE nome = 'Distribuidora Sul'", []);
+        c.execute(
+            "INSERT INTO produto_gtin (id, produto_id, gtin, criado_em) VALUES ('g-t075', ?1, '7891234567895', '')",
+            [&lampada],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO produto_fornecedor (fornecedor_id, codigo_compacto, codigo, produto_id, atualizado_em)
+             VALUES (?1, 'LH4', 'LH-4', ?2, '2026-12-10T00:00:00Z')",
+            [&forn, &lampada],
+        )
+        .unwrap();
+        let antes = crate::catalogo::codigos::pecas_por_descricao_compacta(c, "LAMPADA H4").unwrap();
+        assert_eq!(antes, vec![lampada.clone()], "antes de apagar, a descrição acha a lâmpada");
+        lampada
+    };
+    let d = json!({ "id": lampada });
+    liberar(&mut s, "produto_apagar", &d);
+    assert_eq!(ok(&mut s, "produto_apagar", d)["deVez"], false, "a lâmpada tem estoque inicial: fica marcada");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto_gtin WHERE produto_id = ?1", [&lampada]), 0, "o GTIN se solta");
+    assert_eq!(
+        contar(c, "SELECT COUNT(*) FROM produto_fornecedor WHERE produto_id = ?1", [&lampada]),
+        0,
+        "o código do fornecedor se solta"
+    );
+    assert!(
+        crate::catalogo::codigos::pecas_por_descricao_compacta(c, "LAMPADA H4").unwrap().is_empty(),
+        "a apagada não é \"a mesma peça\" da nota"
+    );
+}
+
 /// 016 T075: a peça nunca vendida aqui não sai de vez se estiver numa venda guardada para continuar depois
 /// (recuperação, 0028) nem se a loja tem outros caixas (A7.2: pode estar numa venda sem rede noutro caixa).
 /// Fica com a marca de apagada, e a venda guardada ou o outro caixa ainda acham a peça pelo id.
 #[test]
 fn t075_peca_em_trabalho_guardado_ou_com_outros_caixas_fica_marcada() {
-    for caso in ["trabalho", "outro caixa"] {
+    for caso in ["trabalho", "outro caixa", "alteração de outro caixa"] {
         let (mut s, _bia) = loja_com_bia();
         let id = {
             let c = &s.banco_para_teste().conn;
             let id = texto(c, "SELECT id FROM produto WHERE nome = 'Filtro de óleo'", []);
-            if caso == "trabalho" {
+            if caso == "alteração de outro caixa" {
+                // Sem `sync_par`: o outro caixa só aparece pelas alterações que mandou (A7.2, a 2ª metade da regra).
+                c.execute(
+                    "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando)
+                     VALUES ('alt-t075', 'pessoa', '[\"p-t075\"]', 'gravar', '{}', 'caixa-2', '2026-12-10T00:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            } else if caso == "trabalho" {
                 c.execute(
                     "INSERT INTO trabalho (id, usuario_id, dispositivo_origem, tipo, estado_json, resumo_sha256,
                                            criado_em, atualizado_em)

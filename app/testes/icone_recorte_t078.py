@@ -72,16 +72,22 @@ if v.status() != QQuickView.Status.Ready:
         print("ERRO_QML", e.toString())
     sys.exit(3)
 v.show()
+codigo = [5]
 def foto():
     try:
         img = v.grabWindow()
-        img.save(saida)
-        print("API", v.rendererInterface().graphicsApi().name, "DPR", img.devicePixelRatio(), img.width(),
-              img.height())
+        if img.isNull() or not img.save(saida):
+            print("ERRO_FOTO a foto não foi gravada")
+            codigo[0] = 4
+        else:
+            print("API", v.rendererInterface().graphicsApi().name, "DPR", img.devicePixelRatio(), img.width(),
+                  img.height())
+            codigo[0] = 0
     finally:
         app.quit()
 QTimer.singleShot(900, foto)
 app.exec()
+sys.exit(codigo[0])
 """
 
 
@@ -121,6 +127,7 @@ def main():
 
     falhas = 0
     total = 0
+    nao_medido = []
     for modo in ("software", "normal"):
         for escala in ("1", "1.5", "2"):
             total += 1
@@ -129,6 +136,9 @@ def main():
             amb = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=escala,
                        QT_ENABLE_HIGHDPI_SCALING="1", QML_DISABLE_DISK_CACHE="1")
             amb.pop("QT_QUICK_BACKEND", None)
+            # Revisão Sonnet (10/12): nunca medir a foto de uma rodada anterior na mesma pasta.
+            if os.path.exists(saida):
+                os.remove(saida)
             p = subprocess.run([sys.executable, rodar, pasta, modo, saida], env=amb, capture_output=True,
                                text=True, timeout=60)
             linha = [l for l in p.stdout.splitlines() if l.startswith(("API", "ERRO_QML"))]
@@ -140,6 +150,7 @@ def main():
                 # Sem placa de vídeo (a tela virtual), o "normal" cai no desenho por processador: não confere nada
                 # do desenho normal. Não conta como aprovado.
                 print(f"INCONCLUSIVO {modo} {escala}: sem placa de vídeo aqui, o desenho normal não foi conferido")
+                nao_medido.append(f"desenho normal {escala}")
                 total -= 1
                 continue
             dpr = float(escala)
@@ -169,10 +180,12 @@ def main():
             saida = os.path.join(fotos, f"t078-qt683-software-{escala.replace('.', '_')}.png")
             amb = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_SCALE_FACTOR=escala, QT_QUICK_BACKEND="software",
                        QML_DISABLE_DISK_CACHE="1", LD_LIBRARY_PATH=os.path.join(qml683, "lib"))
+            if os.path.exists(saida):
+                os.remove(saida)
             p = subprocess.run([os.path.join(qml683, "bin", "qml"), "-I", pasta,
                                 os.path.join(pasta, "cena_janela.qml"), "--", saida],
                                env=amb, capture_output=True, text=True, timeout=60)
-            if not os.path.exists(saida):
+            if p.returncode != 0 or not os.path.exists(saida):
                 print(f"FALHA qt683 {escala}: não abriu ({p.returncode}) {p.stderr[-400:]}")
                 falhas += 1
                 continue
@@ -188,7 +201,12 @@ def main():
             falhas += (not ok1) + (not ok2)
     else:
         print("INCONCLUSIVO qt683: o Qt 6.8.3 não está aqui (RUSTINHO_QT683)")
-    print(f"RESULTADO T078: {2 * total - falhas}/{2 * total} conferências, {falhas} falha(s)")
+        nao_medido.append("Qt 6.8.3")
+    # O que não foi medido fica escrito na linha final: o resultado vale só para o que foi medido.
+    falta = f"; NÃO MEDIDO (inconclusivo): {', '.join(nao_medido)}" if nao_medido else ""
+    print(f"RESULTADO T078: {2 * total - falhas}/{2 * total} conferências, {falhas} falha(s){falta}")
+    if total == 0:
+        sys.exit(2)
     sys.exit(1 if falhas else 0)
 
 
