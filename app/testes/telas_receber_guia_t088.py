@@ -15,7 +15,12 @@ Abre o Rustinho de verdade numa tela virtual, como Ana (gerente), na tela Recebe
       faixa diz que ainda falta abrir o caixa;
   G4  fora da gaveta (o caixa da loja é de outro computador e não abriu): só o aviso calmo, sem guia e sem Caixa;
   G5  com o caixa aberto, "Receber tudo" abre o pagamento direto, sem guia;
-  G6  nenhum TypeError/ReferenceError no registro.
+  G6  nenhum TypeError/ReferenceError no registro;
+  G7  com uma parcela marcada ("Receber escolhidas"), a guia volta com o pagamento só dela.
+  Não há caso "tocar no Receber com outra janelinha aberta": o escudo do Main barra o clique na tela de trás, e a
+  janelinha é modal e prende o foco, então o Enter não chega ao botão. Fica sem teste um caminho raro: se alguma
+  janelinha estiver aberta quando a guia volta do Caixa, a guarda do abrirPagamento() não abre o pagamento (revisão
+  Sonnet da T088, registrado na ficha).
 
     python3 app/testes/telas_receber_guia_t088.py [pasta para as fotos]
 """
@@ -97,6 +102,36 @@ def seta_parada(rr, segundos=8.0):
         time.sleep(0.6)
 
 
+# A primeira parcela da venda do Zé (o G2 prova que ela aparece quando nada foi escolhido; o G7, que some).
+VENDA = "Venda 3 · Caixa 1 · 1/2 (vence"
+
+
+def parado(t):
+    """O movimento e a chegada do destaque acabaram (é no fim da chegada que o cursor entra no troco)."""
+    return any(s == "TESTE_MOVIMENTO_ATIVO:0" for *_, s in t)
+
+
+def abrir_o_caixa(rr):
+    """No Caixa guiado: espera o destaque chegar (no lugar de um tempo fixo, revisão Sonnet da T088, item a), digita o
+    troco de 50 e confirma com Enter."""
+    esperar(rr, parado, 8)
+    time.sleep(0.3)
+    base.xdo("type", "--delay", "80", "50")
+    time.sleep(0.5)
+    base.xdo("key", "Return")
+
+
+def marcar_parcela(rr, t, texto):
+    """Toca na caixinha de marcar da linha de parcela cujo título é `texto` (ela fica à esquerda do título, 12 de
+    espaço + 30 de largura). Devolve se achou a linha."""
+    for *_, s in t:
+        if s.startswith("RET:") and s.endswith("|LinhaParcela|" + texto):
+            x, y, w, h = (float(v) for v in s[4:].split("|")[0].split(",")[:4])
+            rr.clicar_em((x - 12 - 30, y + h / 2 - 15, 30, 30))
+            return True
+    return False
+
+
 def pedir_receber(rr, res, rotulo):
     """Espera a dívida do Zé na tela e toca em "Receber tudo"; devolve se tocou (a falha já fica conferida)."""
     t = esperar(rr, lambda t: tem(t, "Receber tudo"), 20)
@@ -132,15 +167,14 @@ def rodar(res, fotos):
                      and "luzGuia" in u.geos(t) and not tem(t, "Receber de"), f"foto {foto}")
         if not tem(t, "Abrir o caixa"):
             return False
-        time.sleep(1.5)   # o cursor entra no troco depois do destaque
-        base.xdo("type", "--delay", "80", "50")
-        time.sleep(0.5)
-        base.xdo("key", "Return")
+        abrir_o_caixa(rr)
         t = esperar(rr, lambda t: tem(t, "Receber de"))
         foto = rr.foto("-recebendo")
         caixa = abertos(pasta)
         res.conferir("G2 abrir o caixa volta ao Receber e o pagamento abre sozinho, com a dívida do Zé",
-                     caixa == [(5000,)] and tem(t, "Receber de Zé da Oficina") and not tem(t, "Abrir o caixa"),
+                     caixa == [(5000,)] and tem(t, "Receber de Zé da Oficina") and not tem(t, "Abrir o caixa")
+                     # Controle do G7: sem parcela escolhida, a parcela da venda entra no pagamento.
+                     and tem_parte(t, VENDA) and tem_parte(t, "Quita tudo"),
                      f"caixa no banco {caixa}, foto {foto}")
         rr.fechar()
         rr = None
@@ -198,6 +232,35 @@ def rodar(res, fotos):
         res.conferir("G5 com o caixa aberto, \"Receber tudo\" abre o pagamento direto, sem guia",
                      tem(t, "Receber de Zé da Oficina") and not tem(t, "Abra o caixa para receber")
                      and "luzGuia" not in u.geos(t), f"foto {foto}")
+        rr.fechar()
+        rr = None
+
+        # ---------- G7: só a parcela escolhida, pela guia ----------
+        pasta = nova()
+        rr = receber_do_ze(pasta, fotos, "t088e", t086.FECHAR_ESTE)
+        t = esperar(rr, lambda t: tem(t, "Receber tudo") and tem(t, "Caderno · 1/1"), 20)
+        esperar(rr, parado, 8)
+        t = rr.textos_para_clicar()
+        achou = marcar_parcela(rr, t, "Caderno · 1/1")
+        t = esperar(rr, lambda t: tem(t, "Receber escolhidas"), 6)
+        if not (achou and tem(t, "Receber escolhidas")):
+            res.conferir("G7 marcar a parcela \"Caderno\" troca o botão para \"Receber escolhidas\"", False,
+                         f"linha achada: {achou}, foto {rr.foto('-sem-marcar')}")
+            return False
+        esperar(rr, parado, 8)
+        rr.clicar("Receber escolhidas")
+        t = esperar(rr, lambda t: tem(t, "Abrir o caixa") and "luzGuia" in u.geos(t))
+        if not tem(t, "Abrir o caixa"):
+            res.conferir("G7 o \"Receber escolhidas\" leva ao Caixa", False, f"foto {rr.foto('-sem-caixa')}")
+            return False
+        abrir_o_caixa(rr)
+        t = esperar(rr, lambda t: tem(t, "Receber de"))
+        foto = rr.foto("-escolhida")
+        res.conferir("G7 com uma parcela escolhida, a guia volta com o pagamento só dela (\"Quita as parcelas "
+                     "escolhidas\", sem as parcelas da venda)",
+                     abertos(pasta) == [(5000,)] and tem(t, "Receber de Zé da Oficina")
+                     and tem_parte(t, "Quita as parcelas escolhidas") and tem_parte(t, "Caderno · 1/1 (vence")
+                     and not tem_parte(t, VENDA), f"foto {foto}")
         return True
     finally:
         if rr is not None:

@@ -1238,6 +1238,8 @@ ApplicationWindow {
     property var janelinhasAbertas: []
     // 016 (revisão Sonnet B4): quantas vezes um campo da tela teve o foco adiado por uma janelinha aberta (Campo).
     property int focosAdiados: 0
+    // E o nome do último campo adiado (revisão Sonnet da T088, item c): o teste do Esc só conta a volta se foi a busca.
+    property string ultimoFocoAdiado: ""
     property bool fechandoParaGuia: false
     function registrarJanelinha(p, aberta) {
         // N-1 da re-revisão: a janelinha destruída não vale `null` no JavaScript do Qt; `janelinhaViva` a reconhece.
@@ -1919,6 +1921,7 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_FOCO:" + (janela.activeFocusItem && janela.activeFocusItem.objectName
                                                ? janela.activeFocusItem.objectName : ""))
         linhas.push("0\t0\tTESTE_FOCO_ADIADO:" + janela.focosAdiados)
+        linhas.push("0\t0\tTESTE_FOCO_ADIADO_QUEM:" + janela.ultimoFocoAdiado)
         // B4 da revisão R6: na linha de lista com foco, o número dela e se é a destacada (setas e Enter).
         const comFoco = janela.activeFocusItem
         linhas.push("0\t0\tTESTE_FOCO_LINHA:" + (comFoco && comFoco.indice !== undefined && comFoco.atual !== undefined

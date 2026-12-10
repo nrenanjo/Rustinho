@@ -115,13 +115,15 @@ def main():
             abriu = abriu and r.tem(AVISO)
             foco = linha_teste(r, "TESTE_FOCO")
             depois = adiados(r)
-            if depois > antes:
+            quem = linha_teste(r, "TESTE_FOCO_ADIADO_QUEM")
+            # Só conta a volta em que o adiado foi a busca do Início (o contador é de qualquer campo da tela).
+            if depois > antes and quem == "buscaDaInicio":
                 voltas_com_corrida += 1
             else:
-                print(f"– volta {volta}: a corrida não aconteceu (nenhum foco adiado): esta volta não prova nada",
-                      flush=True)
+                print(f"– volta {volta}: a corrida da busca não aconteceu (adiados {antes} → {depois}, último {quem!r}):"
+                      " esta volta não prova nada", flush=True)
             ok(f"volta {volta}: E1 o aviso abre por cima do Início e o foco não está na busca atrás dele "
-               f"(foco: {foco!r}; focos adiados {antes} → {depois})",
+               f"(foco: {foco!r}; focos adiados {antes} → {depois}, o último: {quem!r})",
                abriu and foco is not None and foco != "buscaDaInicio", r.foto(f"-{volta}-1-aviso"))
             if not abriu:
                 break

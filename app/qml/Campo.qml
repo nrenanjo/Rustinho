@@ -237,8 +237,10 @@ ColumnLayout {
         _focoAdiado = modo
         // Revisão Sonnet (B4): os testes contam os adiamentos (TESTE_FOCO_ADIADO) para provar que a guarda agiu.
         const j = campo.ApplicationWindow.window
-        if (j && j.focosAdiados !== undefined)
+        if (j && j.focosAdiados !== undefined) {
             j.focosAdiados++
+            j.ultimoFocoAdiado = entrada.objectName !== "" ? entrada.objectName : campo.objectName
+        }
         return true
     }
     Connections {
