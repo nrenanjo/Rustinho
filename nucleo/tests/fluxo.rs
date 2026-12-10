@@ -118,9 +118,11 @@ fn fluxo_completo() {
     let mut sem_preco = rolamento();
     sem_preco["precos"] = json!([]);
     assert_eq!(erro(&mut s, "produto_salvar", sem_preco).1, "preco1");
-    let mut barras_errado = rolamento();
-    barras_errado["codigoBarras"] = json!("7891234567890");
-    assert_eq!(erro(&mut s, "produto_salvar", barras_errado).1, "codigoBarras");
+    // T087 (D-T087): o código que não é GTIN é aceito (o teste da ficha está em busca.rs, t087_*); só o tamanho
+    // ainda é recusado.
+    let mut barras_comprido = rolamento();
+    barras_comprido["codigoBarras"] = json!("7".repeat(61));
+    assert_eq!(erro(&mut s, "produto_salvar", barras_comprido).1, "codigoBarras");
     let mut ano_errado = rolamento();
     ano_errado["aplicacoes"][0]["anoFim"] = json!("2005");
     assert_eq!(erro(&mut s, "produto_salvar", ano_errado).1, "aplicacoes.0.anoFim");

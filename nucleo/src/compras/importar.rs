@@ -2525,8 +2525,9 @@ pub fn resolver_pendencia(
         }
     }
 
-    let orig_barras: String = gtin_comercial.trim().chars().filter(|c| !matches!(c, ' ' | '-')).collect();
-    let barras_corrigido: String = d.codigo_barras.trim().chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+    let orig_barras = gtin::limpar_codigo_barras(&gtin_comercial);
+    // T087 (revisão): a mesma limpeza da ficha; o traço do código que não é GTIN ("ABC-12345") fica.
+    let barras_corrigido = gtin::limpar_codigo_barras(&d.codigo_barras);
     let barras_alterado = d.corrigir && barras_corrigido != orig_barras;
     if d.corrigir && acao == "nova" {
         // Achado 3b + V2-3: só descarta GTINs adicionais/tributáveis do XML se o usuário
@@ -2536,9 +2537,8 @@ pub fn resolver_pendencia(
             gtins_ficha.clear();
         }
         if !barras_corrigido.is_empty() {
-            if !gtin::gtin_valido(&barras_corrigido) {
-                return Err(Erro::campo("codigoBarras", "Código de barras (GTIN) inválido. Confira os dígitos."));
-            }
+            // T087 (D-T087): o código que não é GTIN é aceito (a peça nova o guarda e o marca "Cód.não-GTIN"); o
+            // repetido em outra peça, mesmo escrito diferente, o salvar da ficha recusa.
             if peca_por_barras(conn, &barras_corrigido)?.is_some() {
                 return Err(Erro::campo("codigoBarras", "Este código de barras já está cadastrado em outra peça."));
             }
@@ -2554,8 +2554,14 @@ pub fn resolver_pendencia(
             }
         }
     } else if !barras_corrigido.is_empty() {
-        if !gtin::gtin_valido(&barras_corrigido) {
-            return Err(Erro::campo("codigoBarras", "Código de barras (GTIN) inválido. Confira os dígitos."));
+        // T087 (D-T087): na peça nova, o código que não é GTIN é aceito. Ao ligar a uma peça existente, os códigos
+        // entram pelo caminho dos GTINs da nota (`registrar_gtins_xml`), que só grava GTIN válido: o código não-GTIN
+        // seria perdido sem aviso. Então é recusado com o caminho certo (a tela de hoje não o manda ao ligar).
+        if acao == "ligar" && gtin::nao_gtin(&barras_corrigido) {
+            return Err(Erro::campo(
+                "codigoBarras",
+                "Este código não é um GTIN. Para guardá-lo, abra a peça escolhida e escreva-o no código de barras.",
+            ));
         }
         if peca_por_barras(conn, &barras_corrigido)?.is_some() {
             return Err(Erro::campo("codigoBarras", "Este código de barras já está cadastrado em outra peça."));

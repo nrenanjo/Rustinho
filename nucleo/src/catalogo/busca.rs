@@ -10,7 +10,7 @@ use rusqlite::{params, params_from_iter, Connection};
 use serde::Serialize;
 
 use crate::erro::Resultado;
-use crate::{numeros, texto};
+use crate::{gtin, numeros, texto};
 
 /// Uma linha da lista de resultados.
 #[derive(Debug, Serialize)]
@@ -51,6 +51,8 @@ pub struct ProdutoResumo {
     pub fornecedor_nome: String,
     /// Quantos códigos de fornecedor estão vinculados a esta peça.
     pub fornecedores_qtd: i64,
+    /// T087: o código de barras guardado não é GTIN (a pílula "Cód.não-GTIN" ao lado do nome).
+    pub nao_gtin: bool,
 }
 
 /// Uma página determinística da lista de peças controlada pelo núcleo.
@@ -889,8 +891,10 @@ fn montar(
             codigo_fornecedor: String::new(),
             fornecedor_nome: String::new(),
             fornecedores_qtd: 0,
+            nao_gtin: false,
         };
         let codigo_barras: String = l.get(11)?;
+        let item = ProdutoResumo { nao_gtin: gtin::nao_gtin(&codigo_barras), ..item };
         // Código com letras que ainda espera a confirmação do caixa que
         // distribui as faixas: o leitor não acha a peça por ele.
         let esperando: bool = l.get(14)?;
@@ -1578,6 +1582,28 @@ mod testes {
         assert_eq!(v.ids("pa6"), vec![disco.clone()]);
         assert_eq!(v.ids("pa62"), vec![disco.clone()]);
         assert_eq!(v.primeira("pa62").achou, "Cód. original");
+    }
+
+    /// T087 (D-T087, dono 10/12): o código de barras que não é GTIN (dígito final errado, letras, tamanho fora de
+    /// 8/12/13/14) é aceito ao salvar, fica guardado como foi digitado, a busca acha a peça por ele e a lista a marca
+    /// "Cód.não-GTIN" (`nao_gtin`). O GTIN válido continua sem a marca.
+    #[test]
+    fn t087_codigo_nao_gtin_aceito_buscado_e_marcado() {
+        let v = Vitrine::nova();
+        for (nome, barras) in
+            [("Filtro de ar Alfa", "7891234567890"), ("Junta Beta", "ABC-12345"), ("Bucha Gama", "123456")]
+        {
+            let id = v.peca(nome, |f| f.codigo_barras = barras.into());
+            assert_eq!(produtos::ficha(&v.b.conn, &id).unwrap().codigo_barras, barras, "{nome}: guardado como veio");
+            let achada = v.primeira(barras);
+            assert_eq!(achada.id, id, "{nome}: a busca acha pelo código");
+            assert!(achada.nao_gtin, "{nome}: marcada Cód.não-GTIN");
+        }
+        let gtin_ok = v.peca("Rolamento Delta", |f| f.codigo_barras = "7891234567895".into());
+        let achada = v.primeira("7891234567895");
+        assert_eq!(achada.id, gtin_ok);
+        assert!(!achada.nao_gtin, "GTIN válido não leva a marca");
+        assert!(v.primeira("Junta Beta").nao_gtin, "a marca vale também quando acha pelo nome");
     }
 
     /// As modalidades de antes continuam: código interno, barras, original,

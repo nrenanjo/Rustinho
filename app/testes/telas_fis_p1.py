@@ -107,7 +107,13 @@ def main():
             # FIS-P3: a troca de ambiente mostra os impedimentos; com eles, trocar não acontece.
             tecla("Escape")
             time.sleep(1)
-            if not clicar_rolando(r, "Trocar de ambiente"):
+            # 016 (bateria tel78a, 10/12): o botão já está à vista (y≈235, abaixo do cabeçalho, que acaba em ~205);
+            # o clicar_rolando rolava a ficha só por estar acima de 280, e as linhas de nota saíam de trás do
+            # "Trocar" (o controle abaixo reprovava como "não medido"). À vista, clica sem rolar.
+            ja = [(x, y) for x, y, t in r.textos_para_clicar() if t == "Trocar de ambiente" and 215 < y < 740]
+            if ja:
+                xdo("mousemove", str(ja[0][0]), str(ja[0][1]), "click", "1")
+            elif not clicar_rolando(r, "Trocar de ambiente"):
                 raise RuntimeError(f"não achei o botão Trocar de ambiente (veja {r.saida})")
             time.sleep(1.5)
             tudo_certo &= conferir("FIS-P3: a troca mostra cada impedimento", r.foto("-5"), r.textos(),

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import rustinho
 
 // Campo de texto com rótulo em cima e mensagem de erro embaixo.
@@ -92,7 +93,9 @@ ColumnLayout {
     // "cnpj", "gtin" = código de barras), com as mesmas contas do núcleo
     // (base/src/documento.rs e gtin.rs, CNPJ alfanumérico incluído). Fica
     // verde só quando o número está completo e certo; o núcleo continua
-    // conferindo ao salvar (o erro dele aparece como sempre).
+    // conferindo ao salvar (o erro dele aparece como sempre). O código de
+    // barras é a exceção (T087): o que não é GTIN é aceito, e a ficha mostra
+    // a pílula "Cód.não-GTIN" em vez de recusar.
     property bool valido: false
     property string conferir: ""
     readonly property bool validoAgora: valido || (conferir !== "" && confere(entrada.text))
@@ -212,22 +215,67 @@ ColumnLayout {
     function podeFocar() {
         return !Tema.celular || Qt.inputMethod.visible
     }
+    // 016 (achado da tel87h, 10/12): um campo da TELA não tira o foco de uma janelinha aberta. A tela que volta
+    // (StackView.onActivated) põe o foco na busca; se uma janelinha abriu nesse instante (o aviso de fechar com uma
+    // gravação terminando), o foco saía dela e o Esc deixava de fechá-la. O campo de dentro de uma janelinha (ela
+    // fica sob a camada das janelinhas, T.Overlay) foca como sempre. O foco adiado volta quando a última janelinha
+    // fecha, se o campo ainda estiver à vista.
+    property string _focoAdiado: ""
+    function _janelinhaPorCima() {
+        const j = campo.ApplicationWindow.window
+        if (!j || !j.janelinhasAbertas || !j.janelinhasAbertas.some(p => p && p.opened))
+            return false
+        const camada = T.Overlay.overlay
+        for (let p = campo.parent; p; p = p.parent)
+            if (p === camada)
+                return false
+        return true
+    }
+    function _adiar(modo) {
+        if (!_janelinhaPorCima())
+            return false
+        _focoAdiado = modo
+        // Revisão Sonnet (B4): os testes contam os adiamentos (TESTE_FOCO_ADIADO) para provar que a guarda agiu.
+        const j = campo.ApplicationWindow.window
+        if (j && j.focosAdiados !== undefined)
+            j.focosAdiados++
+        return true
+    }
+    Connections {
+        target: campo._focoAdiado !== "" ? campo.ApplicationWindow.window : null
+        function onJanelinhasAbertasChanged() {
+            if (campo._janelinhaPorCima())
+                return
+            const modo = campo._focoAdiado
+            campo._focoAdiado = ""
+            if (!campo.visible)
+                return
+            if (modo === "sempre")
+                campo.focarSempre()
+            else if (modo === "cursor")
+                campo.focarCursor()
+            else
+                campo.focarNoFim()
+        }
+    }
     function focar() {
         if (podeFocar())
             focarSempre()
     }
     function focarSempre() {
+        if (_adiar("sempre"))
+            return
         entrada.forceActiveFocus()
         entrada.selectAll()
     }
     function focarCursor() {
-        if (podeFocar())
+        if (podeFocar() && !_adiar("cursor"))
             entrada.forceActiveFocus()
     }
     // T081 F3: ao continuar um rascunho, o cursor vai para o fim do que já foi escrito, sem selecionar
     // (selecionar tudo fazia a primeira tecla apagar o nome inteiro: trabalho perdido).
     function focarNoFim() {
-        if (!podeFocar())
+        if (!podeFocar() || _adiar("fim"))
             return
         entrada.forceActiveFocus()
         entrada.deselect()

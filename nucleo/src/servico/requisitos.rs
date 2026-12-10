@@ -29,6 +29,9 @@ pub const CAMPO_RASCUNHO_DE_OS: &str = "requisito:caixas.rascunho";
 /// Configurações › Simultaneidade › Caixas, por decisão do gerente (aceitar como
 /// está ou restaurar o backup do caixa de origem).
 pub const REFERENCIA: &str = "caixas.referencia";
+/// 016 T086 (dono, 10/12): receber uma venda com o caixa deste computador fechado. O "Receber" leva ao Caixa;
+/// satisfeito quando este computador tem o caixa aberto (depende do computador: só o comando o confere).
+pub const CAIXA_ABERTO: &str = "caixa.aberto";
 
 /// Por que a importação de cadastros (Peças) precisa do CNPJ da loja.
 pub const PARA_CADASTROS: &str = "É por ele que o Rustinho separa as notas da loja das notas de fornecedores.";
@@ -147,6 +150,11 @@ mod comandos {
     // Navegação guiada (piloto 0.9.16): só leitura.
     fn requisito_conferir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Requisito = ler(dados)?;
+        if d.id == requisitos::CAIXA_ABERTO {
+            let aberto = crate::caixa::sessao_aberta(p.conn, p.disp)?.is_some();
+            let falta = if aberto { "" } else { "O caixa deste computador ainda está fechado." };
+            return Ok(json!(requisitos::Situacao { id: d.id, satisfeito: aberto, falta: falta.to_string() }));
+        }
         Ok(json!(requisitos::conferir(p.conn, &d.id)?))
     }
 

@@ -76,10 +76,11 @@ def xdo(*args):
 # ---------------------------------------------------------------------------
 
 # As 21 telas com Cabecalho (espec §7) e a TelaVender (seta própria, a 22ª).
+# 016 (bateria tel78a, 10/12): a TelaRascunhos ganhou o Cabecalho na 016: agora são 22.
 TELAS_CABECALHO = ["TelaCaixa", "TelaCompra", "TelaCompras", "TelaConfiguracoes", "TelaDevolucao", "TelaEstoque",
                    "TelaEtiquetas", "TelaFinanceiro", "TelaFiscal", "TelaOrcamentos", "TelaOrdem", "TelaOrdens",
-                   "TelaPainel", "TelaPeca", "TelaPecas", "TelaPessoa", "TelaPessoas", "TelaReceber", "TelaTrocas",
-                   "TelaUsuarios", "TelaVenda"]
+                   "TelaPainel", "TelaPeca", "TelaPecas", "TelaPessoa", "TelaPessoas", "TelaRascunhos", "TelaReceber",
+                   "TelaTrocas", "TelaUsuarios", "TelaVenda"]
 
 # (tela, propriedades); FILTRO, ZE, COMPRA e VENDA viram os ids da loja de teste.
 TELAS = [
@@ -87,8 +88,8 @@ TELAS = [
     ("TelaConfiguracoes", {"secao": "loja"}), ("TelaDevolucao", {"vendaId": "VENDA"}), ("TelaEstoque", {"secao": "comprar"}),
     ("TelaEtiquetas", {}), ("TelaFinanceiro", {"secao": "pagar"}), ("TelaFiscal", {}), ("TelaOrcamentos", {}),
     ("TelaOrdem", {}), ("TelaOrdens", {}), ("TelaPainel", {"secao": "resumo"}), ("TelaPeca", {"produtoId": "FILTRO"}),
-    ("TelaPecas", {}), ("TelaPessoa", {"pessoaId": "ZE"}), ("TelaPessoas", {"papel": "cliente"}), ("TelaReceber", {}),
-    ("TelaTrocas", {}), ("TelaUsuarios", {}), ("TelaVenda", {"vendaId": "VENDA"}), ("TelaVender", {}),
+    ("TelaPecas", {}), ("TelaPessoa", {"pessoaId": "ZE"}), ("TelaPessoas", {"papel": "cliente"}), ("TelaRascunhos", {}),
+    ("TelaReceber", {}), ("TelaTrocas", {}), ("TelaUsuarios", {}), ("TelaVenda", {"vendaId": "VENDA"}), ("TelaVender", {}),
 ]
 
 # D-V3: telas com busca; com ela preenchida, o Esc e a seta voltam direto (iguais).
@@ -296,7 +297,7 @@ def estatico(res):
     conteudo = {f: open(os.path.join(QML, f), encoding="utf-8").read() for f in arquivos}
 
     com_cabecalho = sorted(f[:-4] for f, t in conteudo.items() if re.search(r"\bCabecalho\s*\{", t) and f != "Cabecalho.qml")
-    res.conferir("ESTÁTICO: as 21 telas com Cabecalho são as da espec (§7)", com_cabecalho == sorted(TELAS_CABECALHO),
+    res.conferir(f"ESTÁTICO: as {len(TELAS_CABECALHO)} telas com Cabecalho são as da espec (§7)", com_cabecalho == sorted(TELAS_CABECALHO),
                  f"{len(com_cabecalho)}: {com_cabecalho}")
     # 016 T061 (R5.6): a seta e o título moram juntos no TopoComSeta (a única casa da Seta). Cada lugar que
     # usa o topo diz para onde a seta leva, e só por um destes caminhos (o mesmo do Esc ou o do Painel).

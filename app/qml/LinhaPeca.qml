@@ -106,6 +106,11 @@ Rectangle {
                 texto: linha.textoAchou
                 escuro: linha.atual
             }
+            Balao {
+                objectName: "naoGtinLinha"
+                texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
+                verde: true
+            }
             Rectangle {
                 implicitWidth: estoqueC.implicitWidth + 16
                 implicitHeight: estoqueC.implicitHeight + 6
@@ -152,12 +157,14 @@ Rectangle {
             Layout.fillWidth: true
             Item {
                 Layout.fillWidth: true
+                readonly property real baloes: (achou.visible ? achou.implicitWidth + 10 : 0)
+                                               + (naoGtin.visible ? naoGtin.implicitWidth + 10 : 0)
                 implicitHeight: Math.max(nomePeca.implicitHeight, achou.implicitHeight)
-                implicitWidth: nomePeca.implicitWidth + (achou.visible ? achou.implicitWidth + 10 : 0)
+                implicitWidth: nomePeca.implicitWidth + baloes
                 Text {
                     id: nomePeca
                     objectName: "nomePeca"
-                    width: Math.min(implicitWidth, parent.width - (achou.visible ? achou.implicitWidth + 10 : 0))
+                    width: Math.min(implicitWidth, parent.width - parent.baloes)
                     text: (linha.item.nome || "") + (linha.item.ativo ? "" : "  (inativa)")
                     textFormat: Text.PlainText
                     color: linha.corTexto
@@ -173,6 +180,15 @@ Rectangle {
                     larguraMaxima: 360
                     texto: linha.textoAchou
                     escuro: linha.atual
+                }
+                // T087: o código de barras guardado não é GTIN.
+                Balao {
+                    id: naoGtin
+                    objectName: "naoGtinLinha"
+                    x: nomePeca.width + 10 + (achou.visible ? achou.width + 10 : 0)
+                    anchors.verticalCenter: nomePeca.verticalCenter
+                    texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
+                    verde: true
                 }
             }
             Text {

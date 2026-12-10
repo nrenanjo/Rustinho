@@ -95,7 +95,9 @@ FocusScope {
             const est = rec.estado
             const anotada = est.ficha && typeof est.ficha === "object" ? est.ficha : null
             // T081 F5: com a base guardada, o que mudou só no cadastro fica; o que mudou nos dois, a pessoa escolhe.
-            const m = anotada && est.base && typeof est.base === "object"
+            // Peça NOVA (sem produtoId) não tem cadastro para comparar: a ficha anotada volta como está (bateria
+            // tel78a: o 2º Continuar mostrava "O cadastro mudou" com conflito falso nos preços sugeridos).
+            const m = produtoId && anotada && est.base && typeof est.base === "object"
                     ? janela.mesclarRascunho(est.base, anotada, fichaBase) : null
             if (m && m.conflitos.length > 0) {
                 carregando = false
@@ -532,18 +534,10 @@ FocusScope {
                 linha1.campoPreco.erro = ""
             }
         }
-        const cb = codigoBarras.texto.replace(/\s+/g, "")
-        if (cb !== "" && (!/^\d+$/.test(cb) || !codigoBarras.gtinValido(cb))) {
-            lista.push({
-                chave: "codigoBarras",
-                item: codigoBarras,
-                rolagem: rolagem,
-                titulo: "Código de barras inválido",
-                texto: "Código de barras inválido. Confira os números (o último dígito não confere)."
-            })
-        } else {
-            codigoBarras.erro = ""
-        }
+        // T087 (dono, 10/12): o código que não é GTIN não é mais recusado;
+        // fica guardado, a busca acha a peça por ele e a pílula verde
+        // "Cód.não-GTIN" avisa. Na nota ele nunca sai como GTIN.
+        codigoBarras.erro = ""
         if (!servico) {
             const digNcm = ncm.texto.replace(/\D/g, "")
             if (digNcm !== "" && digNcm.length !== 8) {
@@ -1017,9 +1011,26 @@ FocusScope {
                                 conferir: "gtin"
                                 rotulo: "Código de barras"
                                 dica: "Passe o leitor aqui"
-                                maximo: 14
+                                // T087: aceita o código que não é GTIN (até 60, como o núcleo).
+                                maximo: 60
                                 Layout.preferredWidth: 190
                                 onEditado: tela.marcarAlterado()
+                            }
+                            // T087: o código preenchido não é GTIN (dígito não confere,
+                            // letras ou tamanho fora do padrão): fica guardado e a peça
+                            // é achada por ele, mas não vai à nota como GTIN.
+                            Balao {
+                                objectName: "naoGtinFicha"
+                                readonly property bool manterLargura: true
+                                readonly property string limpo: codigoBarras.texto.replace(/\s+/g, "")
+                                // Revisão de 10/12: só com o campo fora do foco (a digitação não faz a pílula piscar nem empurrar
+                    // o campo do lado). "789-1234567895" é GTIN: o núcleo guarda sem o traço (gtin::limpar_codigo_barras).
+                    visible: !tela.servico && limpo !== "" && !codigoBarras.entrada.activeFocus
+                             && !codigoBarras.gtinValido(limpo) && !codigoBarras.gtinValido(limpo.replace(/-/g, ""))
+                                texto: "Cód.não-GTIN"
+                                verde: true
+                                Layout.alignment: Qt.AlignBottom | Qt.AlignLeft
+                                Layout.bottomMargin: Math.max(0, (codigoBarras.altura - implicitHeight) / 2)
                             }
                             Campo {
                                 id: codigoOriginal
@@ -1567,6 +1578,7 @@ FocusScope {
                                 Layout.fillWidth: true
                                 Campo {
                                     id: ncm
+                                    objectName: "campoNcm"
                                     rotulo: "NCM"
                                     dica: "8 números"
                                     maximo: 12

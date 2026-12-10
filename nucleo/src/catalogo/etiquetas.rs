@@ -139,10 +139,13 @@ pub fn etiqueta(conn: &Connection, produto_id: &str) -> Resultado<Etiqueta> {
         )
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Peça".into()))?;
+    // T087 (revisão de 10/12): o código não-GTIN que o Code 128 não desenha (mais de 40 caracteres, acento) não deixa
+    // a etiqueta sem barras: ela sai com o código interno, como a peça sem código de barras.
+    let barras_128 = if barras.is_empty() { None } else { code128(&barras) };
     let (modulos, texto) = if barras.len() == 13 && gtin::gtin_valido(&barras) {
         (ean13(&barras).unwrap_or_default(), barras.clone())
-    } else if !barras.is_empty() {
-        (code128(&barras).unwrap_or_default(), barras.clone())
+    } else if let Some(m) = barras_128 {
+        (m, barras.clone())
     } else {
         (code128(&codigo).unwrap_or_default(), codigo.clone())
     };
@@ -373,6 +376,29 @@ mod testes {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| montar(&b.conn, &p)))
             .expect("não pode dar pânico");
         assert!(r.unwrap_err().to_string().contains("5.000"));
+    }
+
+    /// T087 (revisão de 10/12): o código não-GTIN que o Code 128 não desenha (acento, mais de 40 caracteres) não deixa
+    /// a etiqueta sem barras: ela sai com o código interno. O que ele desenha continua saindo com ele.
+    #[test]
+    fn t087_codigo_nao_gtin_que_o_code128_nao_desenha_usa_o_interno() {
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        let u = crate::usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
+        let comprido = "X".repeat(45);
+        for (n, (barras, sai)) in
+            [("Código 1", "PEC-1"), (comprido.as_str(), "PEC-2"), ("ABC-12345", "ABC-12345")].into_iter().enumerate()
+        {
+            let mut f = crate::produtos::ficha_nova(&b.conn).unwrap();
+            f.nome = format!("Peça {n}");
+            f.codigo = format!("PEC-{}", n + 1);
+            f.codigo_barras = barras.into();
+            f.preco_aberto = true;
+            let id = crate::produtos::salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+            let e = etiqueta(&b.conn, &id).unwrap();
+            assert!(!e.barras.is_empty(), "{barras}: a etiqueta não pode sair sem barras");
+            assert_eq!(e.texto_barras, sai, "{barras}");
+            assert_eq!(e.barras, code128(sai).unwrap(), "{barras}");
+        }
     }
 
     #[test]

@@ -720,6 +720,14 @@ ApplicationWindow {
             nome: "a decisão do gerente sobre o registro inconsistente",
             titulo: "Registro inconsistente: o dinheiro dele está bloqueado",
             texto: "O registro destacado precisa de uma decisão do gerente: aceitar como está ou restaurar o backup do caixa de origem. Depois o Rustinho volta para %1 e você conclui a operação."
+        },
+        // 016 T086 (dono, 10/12): sem o botão "Caixa" na venda, o "Receber" com o caixa fechado leva ao Caixa
+        // (Abrir o caixa); aberto, o Rustinho volta à venda e o recebimento abre com o carrinho como estava.
+        "caixa.aberto": {
+            tela: "TelaCaixa", propriedades: {}, campos: ["troco"],
+            nome: "abrir o caixa",
+            titulo: "Abra o caixa para receber",
+            texto: "Conte o troco da gaveta e toque em Abrir caixa. Depois o Rustinho volta para %1 e você continua o recebimento."
         }
     })
     property var guiaAtiva: null
@@ -1228,6 +1236,8 @@ ApplicationWindow {
     }
     // As janelinhas (Painel) abertas, na ordem em que abriram (A-1 da revisão).
     property var janelinhasAbertas: []
+    // 016 (revisão Sonnet B4): quantas vezes um campo da tela teve o foco adiado por uma janelinha aberta (Campo).
+    property int focosAdiados: 0
     property bool fechandoParaGuia: false
     function registrarJanelinha(p, aberta) {
         // N-1 da re-revisão: a janelinha destruída não vale `null` no JavaScript do Qt; `janelinhaViva` a reconhece.
@@ -1908,6 +1918,7 @@ ApplicationWindow {
         // Decisão 5 (R11, 25/11/2026): o item com o foco do teclado (o nome dele), para os testes do Tab.
         linhas.push("0\t0\tTESTE_FOCO:" + (janela.activeFocusItem && janela.activeFocusItem.objectName
                                                ? janela.activeFocusItem.objectName : ""))
+        linhas.push("0\t0\tTESTE_FOCO_ADIADO:" + janela.focosAdiados)
         // B4 da revisão R6: na linha de lista com foco, o número dela e se é a destacada (setas e Enter).
         const comFoco = janela.activeFocusItem
         linhas.push("0\t0\tTESTE_FOCO_LINHA:" + (comFoco && comFoco.indice !== undefined && comFoco.atual !== undefined

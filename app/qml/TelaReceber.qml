@@ -27,6 +27,12 @@ FocusScope {
     property string rascunhoId: ""
     property string rascunhoStatus: ""
     property bool rascunhoFalhou: false
+    // 016 T088: a situação do caixa deste computador, com a mesma regra da venda (TelaVender): o recebimento do
+    // crediário pede o caixa aberto aqui, ou o caixa da loja aberto na gaveta.
+    property var caixaEstado: null
+    readonly property bool vendeNaGaveta: !!caixaEstado && !caixaEstado.aberto && !!caixaEstado.lojaToda
+                                          && !caixaEstado.souGaveta
+    readonly property bool caixaAberto: !!caixaEstado && (caixaEstado.aberto || (vendeNaGaveta && !!caixaEstado.caixaDaLoja))
 
     function coletarRetrato() {
         return {
@@ -241,6 +247,37 @@ FocusScope {
         } else {
             janela.avisar(r.erro, "erro")
         }
+    }
+
+    function carregarCaixa() {
+        const r = Api.chamar("caixa_estado")
+        caixaEstado = r.ok ? r.dados : null
+    }
+
+    // 016 T088 (regra "conduz, não reclama" e o pedido da T086): com o caixa fechado neste computador, "Receber"
+    // leva ao Caixa pela navegação guiada; aberto o caixa, volta aqui e o pagamento abre com as parcelas escolhidas.
+    // Fora da gaveta (o caixa da loja abre no outro computador), só o aviso calmo. Sem ler a situação do caixa, abre
+    // como antes (o núcleo continua recusando com calma se faltar o caixa).
+    function abrirPagamento() {
+        if (janela.temJanelinhaAberta)
+            return
+        carregarCaixa()
+        if (caixaEstado && !caixaAberto) {
+            if (vendeNaGaveta) {
+                const gaveta = caixaEstado.gaveta ? caixaEstado.gaveta.nome : "computador da gaveta"
+                janela.avisar("O caixa da loja ainda não foi aberto no " + gaveta
+                              + ". Assim que ele abrir lá e chegar aqui, este computador pode receber.", "info")
+                return
+            }
+            janela.guiar("requisito:caixa.aberto", "", satisfeito => {
+                // A situação do caixa é lida de novo aqui, sem depender da ordem da volta da tela.
+                tela.carregarCaixa()
+                if (satisfeito && tela.caixaAberto && tela.abertas.length > 0)
+                    tela.abrirPagamento()
+            }, "Caixa aberto. Confira o recebimento e conclua.")
+            return
+        }
+        pagar.abrirCom()
     }
 
     function atualizarTudo() {
@@ -709,7 +746,7 @@ FocusScope {
                                 text: tela.marcadas.length > 0 ? "Receber escolhidas" : "Receber tudo"
                                 icone: "check"
                                 enabled: tela.abertas.length > 0
-                                onClicked: pagar.abrirCom()
+                                onClicked: tela.abrirPagamento()
                             }
                         }
                     }

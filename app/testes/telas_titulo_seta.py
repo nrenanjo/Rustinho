@@ -140,9 +140,20 @@ def medir(placar, rotulo, t, foto, referencia, chave, janelinha=False):
         estreita = largura_janela < 760 or (altura_janela < 560 and largura_janela < 1100)
         base_seta = 8 if estreita else 12
         esperado = base_seta + max(0, (meio - y) - sh / 2)
-        ok(f"T-62 {rotulo}: a seta no mesmo x de antes e a {esperado:.0f} px (±1) da borda de cima da janelinha "
-           f"(agora {seta}, antes {referencia[chave]}, janelinha {f})",
-           abs(sx - rx) <= 1 and sy >= ry - 1 and abs(sy - f[1] - esperado) <= 1 and (sw, sh) == (rw, rh), foto)
+        # 016 (bateria tel78a, 10/12): o "nunca mais alta que antes" supunha o mesmo texto; a frase M2 da T084
+        # ("Anotar guarda nos Rascunhos...") alongou o "Descartar alterações?" e a janelinha cresceu, subindo pelo
+        # centro. O que a D-T062-centro pede é a janelinha no centro da janela (±1): é isso que se confere.
+        centrada = abs(f[1] - (altura_janela - f[3]) / 2) <= 1
+        # D-T062-centro2 (decisoes.md, 10/12; revisão Sonnet do T084, item 9): o crescimento tem limite. A janelinha
+        # cabe inteira na janela, e a seta sobe no máximo 60 px do lugar de antes (a janelinha cresce até ~120 px,
+        # umas 4 linhas de texto); mais que isso é texto demais, não a frase M2.
+        cabe = f[1] >= 0 and f[1] + f[3] <= altura_janela
+        subida = ry - sy
+        ok(f"T-62 {rotulo}: a seta no mesmo x de antes, a {esperado:.0f} px (±1) da borda de cima da janelinha, a "
+           f"janelinha no centro e inteira na janela, e a seta no máximo 60 px acima de antes (subiu {subida} px; "
+           f"agora {seta}, antes {referencia[chave]}, janelinha {f})",
+           abs(sx - rx) <= 1 and centrada and cabe and subida <= 60 and abs(sy - f[1] - esperado) <= 1
+           and (sw, sh) == (rw, rh), foto)
     elif chave in referencia:
         rx, ry, rw, rh = referencia[chave]
         ok(f"T-62 {rotulo}: a seta no mesmo lugar de antes (±1 px: agora {seta}, antes {referencia[chave]})",

@@ -98,12 +98,18 @@ def trazer_a_vista(rr, texto, comeca=False):
     devolve True quando está à vista. A tela de verdade é rolável: quem usa rola."""
     for _ in range(25):
         _, _, _, altura = tema.janela_do_rustinho()
-        pos = [(x, y) for x, y, t in rr.textos()
+        ts = rr.textos()
+        pos = [(x, y) for x, y, t in ts
                if base.simples(t) == base.simples(texto) or (comeca and base.simples(t).startswith(base.simples(texto)))]
         if not pos:
             return False
-        y = pos[0][1]
+        x, y = pos[0]
         if 90 < y < altura - 70:
+            return True
+        # 016 (bateria tel78a, 10/12): os botões do topo (TopoComSeta, item 5) ficam na faixa do título, acima de
+        # y=90, e não rolam: dentro deles, o texto já está à vista (rolar não o traria para baixo).
+        topo = u.geos(ts).get("acoesDoTopo")
+        if topo is not None and topo[0] <= x <= topo[0] + topo[2] and topo[1] <= y <= topo[1] + topo[3]:
             return True
         px, py = rr.ponto(400, altura // 2)
         base.xdo("mousemove", str(px), str(py), "click", "--repeat", "3", "5" if y >= altura - 70 else "4")

@@ -41,7 +41,10 @@ def achar(rr, texto):
     anterior = None
     # A ficha rola por baixo do cabeçalho fixo ("Nova peça", Salvar...): o
     # que está acima de TOPO fica escondido atrás dele.
-    topo = 200
+    # 016 (bateria tel78a, 10/12): com o topo da T080 (TopoComSeta) o cabeçalho ficou mais baixo; a área da ficha
+    # começa em y=114 (o recorte "32,114,..." do RET) e as pílulas Produto/Serviço ficam em y=190. Com 200 o teste
+    # achava a pílula "escondida", rolava para cima sem sair do lugar e desistia.
+    topo = 120
     for _ in range(16):
         achados = [(x, y) for x, y, t in rr.textos() if base.simples(t) == base.simples(texto)]
         _, _, jw, jh = tema.janela_do_rustinho()

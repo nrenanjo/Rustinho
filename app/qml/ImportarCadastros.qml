@@ -987,9 +987,10 @@ Painel {
                                     }
                                     Campo {
                                         id: campoCorrBarras
-                                        rotulo: "Código de barras (GTIN, opcional)"
-                                        maximo: 14
-                                        dica: "Deixe vazio se o produto não tiver GTIN"
+                                        // T087 (revisão de 10/12): o código que não é GTIN também é aceito (até 60).
+                                        rotulo: "Código de barras (opcional)"
+                                        maximo: 60
+                                        dica: "Deixe vazio se o produto não tiver código de barras"
                                         Layout.fillWidth: true
                                     }
                                 }

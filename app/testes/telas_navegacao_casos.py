@@ -92,7 +92,8 @@ def montar_loja(pasta, avisos=False):
 
 
 def por_fora(pasta, sql):
-    """Muda a loja de teste pelo núcleo (com os gatilhos), com o Rustinho fechado."""
+    """Muda a loja de teste pelo núcleo (com os gatilhos). Em geral com o Rustinho fechado; com ele aberto vale
+    para simular outro computador mudando a loja (o caixa fechado no telas_receber_altura)."""
     cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_SQL": sql}, "executar_por_fora")
 
 
@@ -494,7 +495,17 @@ class Rustinho(base.Rustinho):
                 return True
             # x = 20: dentro da área que rola (a margem da tela no celular é 14; em x = 6, o arrasto caía fora da
             # rolagem e nada rolava: a parte de instrumentação do 8b "inconclusivo", 15/11).
-            x, y0, y1 = 20, int(altura * 0.75), int(altura * 0.35)
+            # 016 (bateria tel78a, 10/12): com o topo da T080 os cartões subiram, e em 75% da altura caía o campo
+            # "Filtrar" do Estoque: o arrasto do mouse num campo seleciona texto e não rola (J do clique_no_movimento).
+            # O arrasto começa na primeira altura que não cai num campo de texto nem numa lista de escolha.
+            x = 20
+            campos = [m["retangulo"] for m in self._medidas_toque(self.textos())
+                      if m["tipo"] in ("campo", "lista")]
+            def livre(yy):
+                return not any(cx - 4 <= x <= cx + cw + 4 and cy - 4 <= yy <= cy + ch + 4 for cx, cy, cw, ch in campos)
+            y0 = next((int(altura * f) for f in (0.75, 0.82, 0.68, 0.88, 0.6) if livre(int(altura * f))),
+                      int(altura * 0.75))
+            y1 = y0 - int(altura * 0.4)
             xdo("mousemove", str(x), str(y0))
             xdo("mousedown", "1")
             for i in range(1, 9):

@@ -10,6 +10,40 @@ FocusScope {
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
     // Rustinho volta para …").
     readonly property string nomeNaNavegacao: "Caixa"
+    // 016 T086 (dono, 10/12): aberta pelo "Receber" da venda com o caixa fechado (janela.guiar, "caixa.aberto"). O
+    // troco fica destacado; abrir o caixa volta à venda; a seta (e o Esc) desiste e volta sem nada marcado.
+    property var guia: null
+    function aoEsc(daSeta) {
+        // Revisão Sonnet (10/12): só com a guia ainda ativa; uma guia já encerrada não prende a seta nem o Esc.
+        if (guia && janela.guiaAtiva)
+            janela.concluirGuia(false)
+        else
+            janela.voltar()
+    }
+    // Como na TelaConfiguracoes: se a tela sair da pilha por outro caminho com a guia pendente, a guia acaba junto
+    // (sem isso o Receber da venda ficaria preso). Destruída, a tela já não tem "janela"; por isso fica guardada.
+    property var janelaAoSair: null
+    Component.onCompleted: janelaAoSair = janela
+    Component.onDestruction: {
+        if (guia && janelaAoSair)
+            janelaAoSair.abandonarGuia(guia)
+    }
+    function mostrarCampoDaGuia() {
+        if (!guia || !janela)
+            return
+        if (aberto) {
+            janela.concluirGuia(true)
+            return
+        }
+        if (foraDaGaveta) {
+            janela.guiaOrientar("Este computador vende no caixa da loja (" + nomeDaGaveta
+                                + "). Ele é aberto lá; use a seta para voltar.")
+            return
+        }
+        const focar = () => { if (tela.guia) trocoInicial.focar() }
+        if (janela.guiaDestacar(trocoInicial, rolagemDoResumo, focar) !== true)
+            focar()
+    }
     property string parte: "resumo"
     readonly property var janela: ApplicationWindow.window
     property var estado: null
@@ -156,6 +190,7 @@ FocusScope {
 
             // ---------- Resumo ou abertura ----------
             Flickable {
+                id: rolagemDoResumo
                 visible: !Tema.estreito || tela.parte === "resumo" || !tela.aberto
                 Layout.fillWidth: Tema.estreito
                 Layout.preferredWidth: Tema.estreito ? -1 : 400
@@ -217,6 +252,9 @@ FocusScope {
                                 if (x.ok) {
                                     tela.carregar()
                                     tela.janela.avisar("Caixa aberto.", "ok")
+                                    // 016 T086: veio do "Receber" da venda: volta para ela.
+                                    if (tela.guia)
+                                        tela.janela.concluirGuia(true)
                                 } else {
                                     trocoInicial.erro = x.erro
                                 }
@@ -704,5 +742,7 @@ FocusScope {
         carregar()
         if (rascunhoRecuperado && rascunhoRecuperado.estado)
             retomar()
+        if (guia)
+            Qt.callLater(mostrarCampoDaGuia)
     }
 }

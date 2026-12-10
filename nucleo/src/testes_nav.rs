@@ -244,6 +244,31 @@ fn nav01_comandos_novos_sao_so_leitura() {
     }
 }
 
+/// 016 T086 (dono, 10/12): o "Receber" com o caixa fechado leva ao Caixa; `requisito_conferir` só diz satisfeito
+/// quando o caixa DESTE computador está aberto (o de outro computador não conta) e nada grava.
+#[test]
+fn t086_requisito_do_caixa_aberto_e_deste_computador() {
+    let (mut s, _) = loja();
+    let conferir = |s: &mut crate::Servico| ok(s, "requisito_conferir", json!({ "id": "caixa.aberto" }));
+    let antes = conferir(&mut s);
+    assert_eq!(
+        (antes["satisfeito"].clone(), antes["falta"].clone()),
+        (json!(false), json!("O caixa deste computador ainda está fechado.")),
+        "{antes}"
+    );
+    s.banco_para_teste()
+        .conn
+        .execute(
+            "INSERT INTO caixa_sessao (id, dispositivo, caixa_nome, aberto_em) VALUES ('s-outro', 'caixa-2', 'Caixa 2', '2026-12-10T08:00:00Z')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(conferir(&mut s)["satisfeito"], false, "o caixa aberto de outro computador não conta");
+    ok(&mut s, "caixa_abrir", json!({ "valor": "0", "chaveOperacao": "abrir-t086" }));
+    let depois = conferir(&mut s);
+    assert_eq!((depois["satisfeito"].clone(), depois["falta"].clone()), (json!(true), json!("")), "{depois}");
+}
+
 /// Caso 6 (C8, 0.9.18): o rascunho de OS novo bloqueado por um caixa sem
 /// versão confirmada vem com o requisito (a tela oferece "Ver caixas", sem
 /// desviar sozinha); `requisito_conferir` só diz satisfeito quando nenhum

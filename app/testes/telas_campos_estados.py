@@ -10,8 +10,13 @@ valores esperados lidos do próprio Tema.qml:
   E3. Focado: contorno magenta (Tema.foco) e brilho magenta em volta.
   E4. Validado: código de barras com o dígito certo fica com contorno verde
       e a marca de conferido; com o dígito errado, não.
-  E5. Inválido: o núcleo recusa o código de barras errado ao salvar; o campo
-      fica com contorno vermelho, brilho vermelho e a mensagem embaixo.
+  E5. Inválido: o NCM incompleto é recusado ao salvar; o campo recebe a luz
+      magenta da pendência (T077) e a mensagem, e a luz continua depois do Tab,
+      até o campo ser corrigido.
+  N1–N3 (T087, dono 10/12: "Aceitar e marcar"): o código de barras que não é
+      GTIN mostra a pílula verde "Cód.não-GTIN" ao lado do campo, NÃO é
+      recusado (salva como veio) e a lista de Peças mostra a pílula ao lado
+      do nome só da peça que tem código não-GTIN.
   E6. Desabilitado: o lucro das tabelas, para quem não vê custos (Bia, caixa,
       em Configurações › Vendas), fica apagado perto do nome da tabela, que
       está habilitado.
@@ -76,13 +81,34 @@ def medir(rr, nome_campo, sufixo):
     return foto, borda, fora, painel, caixa, g
 
 
+def conexao_gravar(pasta):
+    """Conexão para gravar no banco com o programa fechado. Os gatilhos da sincronização usam funções que o programa
+    registra ao abrir; aqui, equivalentes simples (como a telas_beta_t009). Sem elas o UPDATE cai com "no such
+    function: rustinho_id" (bateria tel87d, 10/12)."""
+    import sqlite3
+    import uuid
+    from datetime import datetime, timezone
+    c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
+    c.create_function("rustinho_id", 0, lambda: str(uuid.uuid4()))
+    c.create_function("rustinho_agora", 0, lambda: datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+    c.create_function("rustinho_conexao", 0, lambda: 999999)
+    c.create_function("rustinho_excecao_do_registro", 0, lambda: 0)
+    c.create_function("rustinho_operacao", 0, lambda: None)
+    c.create_function("normalizar", 1, lambda x: x)
+    c.create_function("rustinho_historia", 3, lambda base, historia, base_da_base: None)
+    return c
+
+
 def ficha(modelo, fotos, res, nome_tema):
     cores = tema.cores_do_tema(nome_tema)
     pasta = tema.nova_loja(modelo, nome_tema)
     ids = {"FILTRO": None}
     import sqlite3
-    c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
+    c = conexao_gravar(pasta)
     ids["FILTRO"] = c.execute("SELECT id FROM produto WHERE nome = 'Filtro de óleo'").fetchone()[0]
+    # E5: o NCM incompleto (3 números) é a recusa que deixa o campo vermelho.
+    c.execute("UPDATE produto SET ncm = '123' WHERE id = ?", (ids["FILTRO"],))
+    c.commit()
     c.close()
     rr = u.Rustinho(pasta, "TelaPeca", {"produtoId": ids["FILTRO"]}, fotos, f"{nome_tema}-ficha")
     campo = "campoCodigoBarras"
@@ -124,6 +150,10 @@ def ficha(modelo, fotos, res, nome_tema):
         verde = tema.cores_do_tema(nome_tema)["verdeEscuro"]
         res.conferir(f"E4 {nome_tema} validado: contorno verde {verde} e a marca de conferido",
                      perto(borda_v, verde) and campo + "Valido" in g, f"borda {tema.hx(borda_v)}")
+        # N1 (T087, revisão de 10/12): o GTIN válido nunca leva a pílula (um "pílula sempre visível" passaria só com
+        # o N1 de baixo).
+        res.conferir(f"N1 {nome_tema}: GTIN válido sem a pílula Cód.não-GTIN", "naoGtinFicha" not in g,
+                     str(g.get("naoGtinFicha")))
         # O dígito errado não fica verde (até salvar, fica só preenchido).
         rr.clicar_em(caixa)
         base.xdo("key", "ctrl+a")
@@ -133,34 +163,125 @@ def ficha(modelo, fotos, res, nome_tema):
         _, borda_e, _, _, _, g = medir(rr, campo, "-5-digito-errado")
         res.conferir(f"E4 {nome_tema}: dígito errado não fica verde", not perto(borda_e, verde, 20) and campo + "Valido" not in g,
                      tema.hx(borda_e))
-        # Inválido: o núcleo recusa ao salvar (e a notificação no topo pode descer o conteúdo;
-        # aguarda a mensagem aparecer e a geometria do campo estabilizar após a descida).
+        # N1 (T087): o dígito errado mostra a pílula verde ao lado do campo, na altura dele.
+        pilula = g.get("naoGtinFicha")
+        cx_e = g.get(campo + "Caixa")
+        res.conferir(f"N1 {nome_tema}: pílula Cód.não-GTIN ao lado do campo",
+                     bool(pilula and cx_e) and pilula[0] >= cx_e[0] + cx_e[2]
+                     and cx_e[1] <= pilula[1] + pilula[3] / 2 <= cx_e[1] + cx_e[3]
+                     and any(t == "Cód.não-GTIN" for _, _, t in rr.textos()),
+                     f"pílula {pilula} campo {cx_e}")
+        # N1 (revisão de 10/12): enquanto digita (campo com o foco) a pílula não aparece.
+        rr.clicar_em(caixa)
+        time.sleep(0.6)
+        g_foco = u.geos(rr.textos())
+        res.conferir(f"N1 {nome_tema}: sem a pílula enquanto digita", "naoGtinFicha" not in g_foco,
+                     str(g_foco.get("naoGtinFicha")))
+        base.xdo("key", "Tab")
+        time.sleep(0.6)
+        # Inválido: o NCM incompleto é recusado ao salvar (e a notificação no topo pode descer o
+        # conteúdo; aguarda a mensagem aparecer e a geometria do campo estabilizar após a descida).
+        campo_i = "campoNcm"
         base.xdo("key", "F2")
         fim_e5 = time.time() + 12
         ultima_cx = None
         estavel = 0
+        textos_e5 = []
         while time.time() < fim_e5:
             tx = rr.textos()
-            tem_msg = any("Código de barras inválido" in t for _, _, t in tx)
+            textos_e5 = [t for _, _, t in tx]
+            tem_msg = any("NCM incompleto" in t or "O NCM tem 8 números" in t for t in textos_e5)
             g_tmp = u.geos(tx)
-            cx = g_tmp.get(campo + "Caixa")
-            mov_parado = any(t == "TESTE_MOVIMENTO_ATIVO:0" for _, _, t in tx)
-            if tem_msg and "cartaoNotificacao" in g_tmp and mov_parado and cx is not None:
+            cx = g_tmp.get(campo_i + "Caixa")
+            mov_parado = any(t == "TESTE_MOVIMENTO_ATIVO:0" for t in textos_e5)
+            if tem_msg and mov_parado and cx is not None:
                 if cx == ultima_cx:
                     estavel += 1
-                    if (cx[1] > caixa[1] + 50 and estavel >= 2) or estavel >= 5:
+                    if estavel >= 3:
                         break
                 else:
                     ultima_cx = cx
                     estavel = 0
             time.sleep(0.35)
-        _, borda_i, fora_i, painel_i, _, _ = medir(rr, campo, "-6-invalido")
-        vermelho = cores["vermelho"]
+        m_i = medir(rr, campo_i, "-6-invalido")
+        if not m_i:
+            res.conferir(f"E5 {nome_tema}: achei o campo do NCM", False, rr.saida)
+            return
+        _, borda_i, fora_i, painel_i, caixa_i, _ = m_i
         textos = [t for _, _, t in rr.textos()]
-        res.conferir(f"E5 {nome_tema} inválido: contorno vermelho {vermelho}, brilho e mensagem",
-                     perto(borda_i, vermelho) and dist(fora_i, painel_i) > 12
-                     and any("Código de barras inválido" in t for t in textos),
+        # T077: o campo da pendência recebe o foco e a luz magenta da guia, com a mensagem embaixo. A luz é larga e
+        # cobre também a amostra do painel ao lado (no roxo), então ela é conferida pela cor: magenta (vermelho e azul
+        # bem acima do verde) logo fora do campo, onde sem a luz fica o painel cinza.
+        # O contorno da luz é o da barra de pesquisa (Tema.buscaBorda no Guia.qml), que no roxo é diferente do
+        # Tema.foco do campo focado.
+        def magenta(c):
+            return c[0] - c[1] > 80 and c[2] - c[1] > 80
+        luz = cores["buscaBorda"]
+        res.conferir(f"E5 {nome_tema} inválido: o NCM recebe a luz da pendência e a mensagem",
+                     perto(borda_i, luz) and magenta(fora_i)
+                     and any("O NCM tem 8 números" in t for t in textos),
                      f"borda {tema.hx(borda_i)} fora {tema.hx(fora_i)} painel {tema.hx(painel_i)}")
+        # T077: a luz fica no campo que falta até ele ser preenchido; sair dele com o Tab não a apaga nem tira a
+        # mensagem (o contorno vermelho fica por baixo da luz).
+        base.xdo("key", "Tab")
+        time.sleep(1.2)
+        m_v = medir(rr, campo_i, "-6b-invalido-sem-foco")
+        borda_v2 = m_v[1] if m_v else (0, 0, 0)
+        fora_v2 = m_v[2] if m_v else (0, 0, 0)
+        textos_v = [t for _, _, t in rr.textos()]
+        res.conferir(f"E5 {nome_tema} inválido: fora do foco, a luz continua até corrigir",
+                     bool(m_v) and perto(borda_v2, luz) and magenta(fora_v2)
+                     and any("O NCM tem 8 números" in t for t in textos_v),
+                     f"borda {tema.hx(borda_v2)} fora {tema.hx(fora_v2)}")
+        # N2 (T087): o código de barras não-GTIN não é recusado (nenhuma mensagem dele).
+        res.conferir(f"N2 {nome_tema}: o código não-GTIN não é recusado ao salvar",
+                     not any("Código de barras inválido" in t for t in textos_e5 + textos), "")
+        # Corrige o NCM e salva: o código fica guardado como veio.
+        rr.clicar_em(m_v[4] if m_v else caixa_i)
+        base.xdo("key", "ctrl+a")
+        base.xdo("type", "--delay", "40", "84212300")
+        base.xdo("key", "F2")
+        guardado = None
+        fim_n2 = time.time() + 10
+        while time.time() < fim_n2:
+            c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
+            guardado = c.execute("SELECT codigo_barras, ncm FROM produto WHERE id = ?", (ids["FILTRO"],)).fetchone()
+            c.close()
+            if guardado and guardado[0] == GTIN_ERRADO:
+                break
+            time.sleep(0.4)
+        rr.foto("-7-salvo")
+        res.conferir(f"N2 {nome_tema}: salvou o código não-GTIN como veio", bool(guardado) and guardado[0] == GTIN_ERRADO,
+                     str(guardado))
+    finally:
+        rr.fechar()
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+def lista_nao_gtin(modelo, fotos, res, nome_tema):
+    """N3 (T087): na lista de Peças, a pílula verde só na peça de código não-GTIN."""
+    pasta = tema.nova_loja(modelo, nome_tema)
+    c = conexao_gravar(pasta)
+    c.execute("UPDATE produto SET codigo_barras = ''")
+    c.execute("UPDATE produto SET codigo_barras = 'ABC-12345' WHERE nome = 'Filtro de óleo'")
+    outra = c.execute("SELECT nome FROM produto WHERE nome <> 'Filtro de óleo' AND tipo = 'produto' AND ativo = 1 ORDER BY id LIMIT 1").fetchone()[0]
+    c.execute("UPDATE produto SET codigo_barras = ? WHERE nome = ?", (GTIN_CERTO, outra))
+    c.commit()
+    c.close()
+    rr = u.Rustinho(pasta, "TelaPecas", {}, fotos, f"{nome_tema}-lista-nao-gtin")
+    try:
+        rr.entrar("Ana")
+        time.sleep(2.5)
+        tx = rr.textos()
+        rr.foto("-lista")
+        pilulas = [(x, y) for x, y, t in tx if t.startswith("GEO:naoGtinLinha:")]
+        filtro = [(x, y) for x, y, t in tx if t == "Filtro de óleo"]
+        da_outra = [(x, y) for x, y, t in tx if t == outra]
+        ok = (len(pilulas) == 1 and len(filtro) == 1 and abs(pilulas[0][1] - filtro[0][1]) <= 14
+              and pilulas[0][0] > filtro[0][0] and len(da_outra) == 1
+              and all(abs(y - da_outra[0][1]) > 14 for _, y in pilulas))
+        res.conferir(f"N3 {nome_tema}: pílula Cód.não-GTIN só ao lado do nome da peça não-GTIN", ok,
+                     f"pílulas {pilulas} filtro {filtro} {outra} {da_outra}")
     finally:
         rr.fechar()
         shutil.rmtree(pasta, ignore_errors=True)
@@ -225,6 +346,7 @@ def main():
         base.montar_loja(modelo)
         for nome_tema in TEMAS:
             ficha(modelo, fotos, res, nome_tema)
+            lista_nao_gtin(modelo, fotos, res, nome_tema)
             desabilitado(modelo, fotos, res, nome_tema)
         erros = [f for f in os.listdir(fotos) if f.endswith(".log")
                  and any(e in open(os.path.join(fotos, f), errors="replace").read() for e in ("TypeError", "ReferenceError"))]

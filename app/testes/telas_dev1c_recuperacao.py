@@ -312,8 +312,14 @@ def main():
                           and r2.tem("Sair mesmo assim")),
                r2.foto("-6-es1-fechar-durante-venda"))
             xdo("key", "Escape")
-            ok("ES-1: Esc/seta fecha o aviso para aguardar terminar e mantém o trabalho aberto",
-               r2.esperar(lambda: not r2.tem("Uma gravação importante está terminando") and r2.tem("Vender / Receber")))
+            fechou = r2.esperar(lambda: not r2.tem("Uma gravação importante está terminando")
+                                and r2.tem("Vender / Receber"))
+            # Quando falha, a foto e os textos da tela mostram o que ficou depois do Esc.
+            foto_es1 = ""
+            if not fechou:
+                foto_es1 = r2.foto("-6b-es1-depois-do-esc")
+                print("  textos depois do Esc:", [t for *_, t in r2.textos()][:40])
+            ok("ES-1: Esc/seta fecha o aviso para aguardar terminar e mantém o trabalho aberto", fechou, foto_es1)
 
             # Limpa operacao_em_curso para o fechamento normal no finally:
             c = conexao_db(pasta)

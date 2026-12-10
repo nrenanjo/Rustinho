@@ -7,12 +7,12 @@ Caso real: Estoque › Encomendas com três encomendas; "Nova encomenda"; no cam
 botões dela, como "Cancelar encomenda"). Antes da T035, o clique no cliente também escolhia a encomenda que estava atrás.
 
 Conferências:
-- CONTROLE do sensor (B-4 da R14): com a "Pastilha dianteira" escolhida antes, o sensor ("Cancelar encomenda", lido com o
+- CONTROLE do sensor (B-4 da R14): com a encomenda ESCOLHIDA ("Bomba de óleo") escolhida antes, o sensor ("Cancelar encomenda", lido com o
   mouse fora da janela) vê exatamente a linha dela; um sensor cego reprova;
 - CONTROLE da sobreposição: a linha do cliente fica na altura (e no x) de uma linha de encomenda atrás, que não é a
-  Pastilha; sem isso, o roteiro reprova como "não medido" (ele não pode passar sem provar nada; B-1 da R13);
+  escolhida; sem isso, o roteiro reprova como "não medido" (ele não pode passar sem provar nada; B-1 da R13);
 - o clique no cliente escolhe o cliente (a linha da lista some; o nome vai para o campo);
-- a escolha da lista de trás não muda (os "Cancelar encomenda" continuam na Pastilha).
+- a escolha da lista de trás não muda (os "Cancelar encomenda" continuam na escolhida).
 
     python3 app/testes/telas_janelinha_nao_vaza.py [pasta das fotos]
 """
@@ -28,6 +28,11 @@ import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import Placar, montar_loja, por_fora, xdo, TELA  # noqa: E402
 
 TITULOS = ("Pastilha dianteira", "Correia dentada", "Bomba de óleo")
+# A encomenda escolhida antes de abrir a janelinha (o controle do sensor): uma que NÃO fica atrás da linha do cliente.
+# 016 (bateria tel78a, 10/12): com o topo da T080 a lista subiu, e a linha do cliente passou a cair em cima da
+# Pastilha (a escolhida até então), sem nenhuma outra atrás: o controle reprovava sem medir. A 1ª linha (Bomba de
+# óleo, a mais nova) fica acima da janelinha; a Pastilha passa a ser a de trás.
+ESCOLHIDA = "Bomba de óleo"
 
 
 def unicos(pontos, folga=4):
@@ -79,16 +84,16 @@ def caso(placar, fotos):
             if not ok("as encomendas aparecem", r.esperar(lambda: all(r.tem(t) for t in TITULOS), 15), r.foto("-1")):
                 return
             # B-4 da R14: o controle positivo do sensor. Antes de abrir a janelinha, escolhe com o mouse uma encomenda que
-            # NÃO fica atrás do clique (a "Pastilha dianteira") e confere que o sensor a vê; depois, exige o mesmo
-            # resultado (se vazar, os botões mudam para a linha de trás).
-            pastilha = [(x, y) for x, y, t in r.textos() if t == "Pastilha dianteira"]
-            if pastilha:
-                r.clicar_em(*pastilha[0])
+            # NÃO fica atrás do clique (a ESCOLHIDA, "Bomba de óleo") e confere que o sensor a vê; depois, exige o
+            # mesmo resultado (se vazar, os botões mudam para a linha de trás).
+            escolhida = [(x, y) for x, y, t in r.textos() if t == ESCOLHIDA]
+            if escolhida:
+                r.clicar_em(*escolhida[0])
                 time.sleep(0.8)
             antes = escolhidos(r)
-            print(f"MEDIDA: \"Cancelar encomenda\" com a Pastilha escolhida: {antes}", flush=True)
-            if not ok("CONTROLE: o sensor vê a encomenda escolhida (os botões da Pastilha à vista)",
-                      bool(pastilha) and len(antes) == 1 and abs(antes[0][1] - (pastilha[0][1] + 8)) < 25, r.foto("-1b")):
+            print(f"MEDIDA: \"Cancelar encomenda\" com a {ESCOLHIDA} escolhida: {antes}", flush=True)
+            if not ok("CONTROLE: o sensor vê a encomenda escolhida (os botões dela à vista)",
+                      bool(escolhida) and len(antes) == 1 and abs(antes[0][1] - (escolhida[0][1] + 8)) < 25, r.foto("-1b")):
                 return
             r.clicar("Nova encomenda")
             if not ok("a janelinha da nova encomenda abre", r.esperar(lambda: r.tem("Para o cliente que paga"), 10),
@@ -105,8 +110,8 @@ def caso(placar, fotos):
             # O controle: alguma linha de encomenda atrás está na mesma altura da linha do cliente (a linha da
             # encomenda tem 66 px; o título fica ~11 px acima do meio).
             # A linha de encomenda ocupa a largura da lista (x de 32 a 1248): o controle confere a altura e que o x do
-            # clique está dentro dela (B-4 da R14); a Pastilha (escolhida antes) não pode ser a de trás.
-            atras = [(t, y) for x, y, t in r.textos() if t in TITULOS and t != "Pastilha dianteira"
+            # clique está dentro dela (B-4 da R14); a ESCOLHIDA (antes) não pode ser a de trás.
+            atras = [(t, y) for x, y, t in r.textos() if t in TITULOS and t != ESCOLHIDA
                      and abs((y + 11) - cliente[1]) < 30 and 32 < cliente[0] < 1248]
             print(f"MEDIDA: cliente em {cliente}; linhas de trás na mesma altura: {atras}", flush=True)
             if not ok("CONTROLE: há uma linha de encomenda atrás da linha do cliente (senão, não mede nada)",
@@ -123,7 +128,7 @@ def caso(placar, fotos):
                any(t == "Zé da Oficina" and y < cliente[1] - 6 for _, y, t in r.textos()), f)
             depois = escolhidos(r)
             print(f"MEDIDA: \"Cancelar encomenda\" antes {antes}, depois {depois}", flush=True)
-            ok("o clique na janelinha não escolhe a encomenda de trás (os botões continuam na Pastilha)",
+            ok("o clique na janelinha não escolhe a encomenda de trás (os botões continuam na escolhida)",
                len(depois) == len(antes) and all(abs(a[1] - d[1]) <= 4 for a, d in zip(antes, depois)), f)
         finally:
             r.fechar()

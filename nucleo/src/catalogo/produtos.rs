@@ -278,17 +278,12 @@ fn validar(f: &ProdutoFicha) -> Resultado<(Dados, i64)> {
     }
     .to_string();
 
-    let codigo_barras: String = f.codigo_barras.chars().filter(|c| !c.is_whitespace()).collect();
-    if !codigo_barras.is_empty() {
-        if !codigo_barras.chars().all(|c| c.is_ascii_digit()) {
-            return Err(Erro::campo("codigoBarras", "O código de barras só tem números."));
-        }
-        if !gtin::gtin_valido(&codigo_barras) {
-            return Err(Erro::campo(
-                "codigoBarras",
-                "Código de barras inválido. Confira os números (o último dígito não confere).",
-            ));
-        }
+    let codigo_barras = gtin::limpar_codigo_barras(&f.codigo_barras);
+    // T087 (D-T087, dono 10/12): o código que não é GTIN (letras, tamanho fora de 8/12/13/14, dígito final que não
+    // confere) é aceito e guardado; a ficha e a lista o marcam "Cód.não-GTIN". Quando a nota levar os itens, ela o
+    // leva como "SEM GTIN" (`gtin::gtin_para_nota`; hoje a nota leva só o total). Só o tamanho tem limite.
+    if texto::tamanho(&codigo_barras) > 60 {
+        return Err(Erro::campo("codigoBarras", "Código de barras: use no máximo 60 caracteres."));
     }
 
     let codigo_original = texto_curto(&f.codigo_original, "codigoOriginal", "Código original", 60)?;
@@ -462,7 +457,9 @@ fn validar(f: &ProdutoFicha) -> Resultado<(Dados, i64)> {
 
     let mut gtins: Vec<GtinFicha> = Vec::new();
     for g in &f.gtins {
-        let codigo: String = g.gtin.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
+        // T087 (revisão): a mesma limpeza do código de barras; antes o traço saía sempre, e o "ABC-12345" virava um
+        // segundo código "ABC12345" no salvar seguinte.
+        let codigo = gtin::limpar_codigo_barras(&g.gtin);
         if codigo.is_empty() {
             continue;
         }
@@ -678,6 +675,11 @@ pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &Pr
             conn.query_row(SQL_BARRAS_DE_OUTRA_PECA, params![dados.codigo_barras, id], |l| l.get(0)).optional()?;
         if let Some(outro) = mesmo_barras {
             return Err(Erro::campo("codigoBarras", format!("Este código de barras já é da peça \"{outro}\".")));
+        }
+        if gtin::nao_gtin(&dados.codigo_barras) {
+            if let Some(outro) = barras_parecido_de_outra_peca(conn, &dados.codigo_barras, &id)? {
+                return Err(Erro::campo("codigoBarras", format!("Este código de barras já é da peça \"{outro}\".")));
+            }
         }
     }
 
@@ -1743,6 +1745,36 @@ pub fn registrar_gtins_xml(conn: &Connection, produto_id: &str, gtins: &[GtinFic
 /// N07: o nome de outra peça (que não ?2) com o código de barras ?1, no código
 /// de barras principal ou num GTIN. Cada metade pelo seu índice: o de
 /// `produto.codigo_barras` é parcial e só vale com `codigo_barras <> ''`.
+/// T087 (revisão de 10/12): o código não-GTIN de outra peça que só difere deste em maiúsculas, acentos, espaços ou
+/// sinais ("AB-123" e "ab123"). O leitor compara pela forma compacta (`texto::compactar`) e acharia as duas peças.
+/// Os candidatos vêm do índice `produto.codigos` (formas compactas do código de barras e dos GTINs); a conferência
+/// é feita aqui, só no código de barras e nos GTINs de cada candidata.
+pub(crate) fn barras_parecido_de_outra_peca(conn: &Connection, codigo: &str, id: &str) -> Resultado<Option<String>> {
+    let compacto = texto::compactar(codigo);
+    if compacto.is_empty() {
+        return Ok(None);
+    }
+    let candidatas: Vec<(String, String, String)> = conn
+        .prepare_cached(
+            "SELECT id, nome, codigo_barras FROM produto WHERE id <> ?2 AND instr(codigos, ' ' || ?1 || ' ') > 0",
+        )?
+        .query_map(params![compacto, id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (outra, nome, barras) in candidatas {
+        if texto::compactar(&barras) == compacto {
+            return Ok(Some(nome));
+        }
+        let gtins: Vec<String> = conn
+            .prepare_cached("SELECT gtin FROM produto_gtin WHERE produto_id = ?1")?
+            .query_map([&outra], |l| l.get(0))?
+            .collect::<Result<_, _>>()?;
+        if gtins.iter().any(|g| texto::compactar(g) == compacto) {
+            return Ok(Some(nome));
+        }
+    }
+    Ok(None)
+}
+
 pub(crate) const SQL_BARRAS_DE_OUTRA_PECA: &str =
     "SELECT nome FROM produto WHERE id <> ?2 AND codigo_barras = ?1 AND codigo_barras <> ''
      UNION ALL SELECT p.nome FROM produto_gtin g JOIN produto p ON p.id = g.produto_id

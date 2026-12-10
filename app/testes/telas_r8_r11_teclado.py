@@ -149,8 +149,12 @@ def main():
             xdo("key", "Return")
             time.sleep(1.5)
             textos = r.textos()
-            ok = tem(textos, "Descartar alterações?") and tem(textos, "Filtro de óleo X")
-            print(("✔ " if ok else "✘ ") + "perigo: o Enter não confirma o descarte (a pergunta e a mudança continuam)"
+            # 016 (bateria tel78a, 10/12): a pergunta ganhou o "Anotar" (T081, nada se perde) e o Enter fica nele:
+            # a mudança vai para os Rascunhos. O que não pode é o Enter descartar: exige o aviso "Anotado nos
+            # Rascunhos." (o descarte não dá esse aviso; revisão Sonnet do T081, item 15: a alternativa "a pergunta
+            # continua aberta" deixava passar um Enter que não faz nada).
+            ok = tem(textos, "Anotado nos Rascunhos.")
+            print(("✔ " if ok else "✘ ") + "perigo: o Enter não confirma o descarte (a mudança é anotada nos Rascunhos)"
                   + ("" if ok else f" (foto: {r.foto('-2')})"))
             tudo_certo &= ok
         finally:

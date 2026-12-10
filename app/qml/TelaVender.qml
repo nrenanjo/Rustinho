@@ -481,13 +481,37 @@ FocusScope {
     // ---------- Receber ----------
 
     function abrirReceber() {
-        if (!caixaAberto) {
-            janela.avisar(motivoSemCaixa, vendeNaGaveta ? "info" : "erro")
-            return
-        }
         if (carrinho.length === 0) {
             janela.avisar("Passe ou busque pelo menos uma peça.", "erro")
             busca.focar()
+            return
+        }
+        if (!caixaAberto) {
+            // 016 T086 (dono, 10/12): sem o botão "Caixa", o Receber conduz ao Caixa pela navegação guiada; aberto
+            // o caixa, volta aqui e o recebimento abre com o carrinho como estava. Fora da gaveta não há o que abrir
+            // aqui (o caixa da loja abre no outro computador): só o aviso calmo.
+            // Revisão Sonnet (10/12): com outra janelinha aberta (o F2 continua valendo sobre ela), a guia não
+            // abre por baixo dela; e, se a situação do caixa ainda não foi lida, ela é lida de novo antes de decidir.
+            if (janela.temJanelinhaAberta)
+                return
+            if (!caixaEstado) {
+                carregarCaixa()
+                if (!caixaEstado) {
+                    janela.avisar("Não deu para conferir o caixa agora. Tente de novo em instantes.", "info")
+                    return
+                }
+                if (caixaAberto)
+                    return abrirReceber()
+            }
+            if (vendeNaGaveta)
+                janela.avisar(motivoSemCaixa, "info")
+            else
+                janela.guiar("requisito:caixa.aberto", "", satisfeito => {
+                    // A situação do caixa é lida de novo aqui, sem depender da ordem da volta da tela.
+                    tela.carregarCaixa()
+                    if (satisfeito && tela.caixaAberto)
+                        tela.abrirReceber()
+                }, "Caixa aberto. Confira o recebimento e conclua a venda.")
             return
         }
         recalcular()
@@ -576,9 +600,10 @@ FocusScope {
         spacing: 12
 
         // Topo igual ao do Receber (pílula unida "Vender / Receber"): o
-        // olho junto dos botões (016 T080) e o botão "Caixa" no lugar do
-        // "Lançar dívida" (abrir e fechar o caixa é por ele). 016, item 5: o
-        // topo comum (TopoComSeta), com o título à direita da seta.
+        // olho junto dos botões (016 T080). Sem o botão "Caixa" (016 T086, dono,
+        // 10/12): com o caixa fechado, o "Receber" leva ao Caixa pela navegação
+        // guiada. 016, item 5: o topo comum (TopoComSeta), com o título à
+        // direita da seta.
         TopoComSeta {
             id: topoDaVenda
             // A seta de retorno no mesmo lugar das telas com Cabecalho (esta
@@ -602,7 +627,7 @@ FocusScope {
                            ? "caixa da loja no " + tela.nomeDaGaveta + ", aberto por " + tela.caixaEstado.caixaDaLoja.abertoPor
                              + " às " + Qt.formatTime(new Date(tela.caixaEstado.caixaDaLoja.abertoEm), "HH:mm")
                            : "o caixa da loja ainda não foi aberto no " + tela.nomeDaGaveta)
-                       : tela.caixaEstado.caixa + " · caixa fechado: abra pelo botão Caixa para finalizar vendas"
+                       : tela.caixaEstado.caixa + " · caixa fechado: o Receber leva você a abri-lo"
             onVoltar: tela.janela.retornar(true)
             complemento: Rectangle {
                 visible: !!tela.valeTroca
@@ -632,12 +657,6 @@ FocusScope {
                     text: tela.rascunhoStatus
                     color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
                     Layout.alignment: Qt.AlignVCenter
-                }
-                Botao {
-                    text: "Caixa"
-                    icone: "caixa"
-                    tipo: "secundario"
-                    onClicked: tela.janela.abrir("TelaCaixa")
                 }
             }
         }
@@ -736,8 +755,8 @@ FocusScope {
                                 onEncomendar: tela.alternarEncomenda(index)
                             }
 
-                            // Meio da tela limpo, sem mensagem nem ícone (0.9.15): o
-                            // caixa abre e fecha pelo botão "Caixa" lá em cima.
+                            // Meio da tela limpo, sem mensagem nem ícone (0.9.15): com o
+                            // caixa fechado, o "Receber" leva a abri-lo (016 T086).
                         }
                     }
 
@@ -1022,7 +1041,8 @@ FocusScope {
                         atalho: "F2"
                         altura: tela.compacta ? 46 : 52
                         font.pixelSize: 18
-                        enabled: tela.carrinho.length > 0 && tela.caixaAberto
+                        // 016 T086: com o caixa fechado também (leva a abri-lo).
+                        enabled: tela.carrinho.length > 0
                         Layout.fillWidth: true
                         onClicked: tela.abrirReceber()
                     }
@@ -1085,7 +1105,7 @@ FocusScope {
                     text: "Receber"
                     icone: "check"
                     altura: 48
-                    enabled: tela.carrinho.length > 0 && tela.caixaAberto
+                    enabled: tela.carrinho.length > 0
                     onClicked: tela.abrirReceber()
                 }
             }

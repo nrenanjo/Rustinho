@@ -59,7 +59,8 @@ FocusScope {
             const est = rec.estado
             const anotada = est.ficha && typeof est.ficha === "object" ? est.ficha : null
             // T081 F5: com a base guardada, o que mudou só no cadastro fica; o que mudou nos dois, a pessoa escolhe.
-            const m = anotada && est.base && typeof est.base === "object"
+            // Pessoa NOVA (sem pessoaId) não tem cadastro para comparar: a ficha anotada volta como está.
+            const m = pessoaId && anotada && est.base && typeof est.base === "object"
                     ? janela.mesclarRascunho(est.base, anotada, fichaBase) : null
             if (m && m.conflitos.length > 0) {
                 carregando = false

@@ -10,7 +10,8 @@ Para cada caso e cada tamanho, abre a tela de receber do Zé da Oficina, pede "R
   - o botão "Receber" da janelinha está inteiro dentro da janela, ou fica, depois de rolar o miolo da janelinha;
   - no caso do erro longo, a mensagem do recebimento recusado fica à vista, dentro do miolo que rola.
 Casos: normal (uma conta); erro longo (a conta de registro inconsistente, depois de tentar receber); caixa fechado
-(sem caixa aberto: a recusa comum, duas vezes, com o miolo levado ao começo entre elas: R8 da revisão da T040); muitas
+(o caixa é fechado por fora depois que a janelinha abre, porque com o caixa fechado o "Receber tudo" guia ao Caixa,
+T088: a recusa comum, duas vezes, com o miolo levado ao começo entre elas: R8 da revisão da T040); muitas
 parcelas (12 contas). Tamanhos: celular 360×780 e 320×640, celular deitado 780×360, computador 1280×760 e 1024×600.
 Mede pelo que o programa informa (--medir-toque: as linhas TOQUE: com o retângulo de cada botão).
 
@@ -57,6 +58,10 @@ def conta(id_, descricao, valor, dias=0):
         FROM pessoa WHERE nome = 'Zé da Oficina';"""
 
 
+FECHAR_TODOS = """
+    UPDATE caixa_sessao SET fechado_em = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), contado = 0, esperado = 0
+     WHERE fechado_em IS NULL;"""
+
 CASOS = {
     "normal": SQL_BASE + conta("cr-alt-1", "Caderno", 5000),
     "erro longo": SQL_BASE + conta("cr-alt-1", "Caderno", 5000) + """
@@ -64,10 +69,10 @@ CASOS = {
       VALUES ('conta_receber', '["cr-alt-1"]', 'pessoa', '["sumiu"]', 'inconsistente', '2026-01-01T00:00:00Z', 'log');""",
     # R8 da revisão da T040: uma recusa comum (sem a janela "Registro inconsistente" por cima, que no "erro longo"
     # pega o segundo Enter e bloqueia a rolagem): sem caixa aberto, "Abra o caixa antes de receber.", duas vezes.
-    # A loja de ensaio já vem com um caixa aberto (1ª rodada, v4: o recebimento deu certo): fecha todos.
-    "caixa fechado": conta("cr-alt-1", "Caderno", 5000) + """
-    UPDATE caixa_sessao SET fechado_em = strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), contado = 0, esperado = 0
-     WHERE fechado_em IS NULL;""",
+    # A loja de ensaio já vem com um caixa aberto (1ª rodada, v4: o recebimento deu certo). 016 T088: com o caixa
+    # fechado, o "Receber tudo" agora leva ao Caixa (navegação guiada). A recusa comum vem quando o caixa fecha
+    # (noutro lugar) com a janelinha já aberta: FECHAR_TODOS roda por fora logo depois que ela abre.
+    "caixa fechado": conta("cr-alt-1", "Caderno", 5000),
     "muitas parcelas": SQL_BASE + "".join(conta(f"cr-alt-{i}", f"Venda a prazo {i:02d}", 1000 + 100 * i, -i)
                                           for i in range(1, 13)),
 }
@@ -230,6 +235,8 @@ def caso(placar, fotos, modelo, nome_caso, nome_tam, celular, tamanho):
         if not ok(f"{rotulo}: a janelinha abriu", r.esperar(lambda: r.tem("Receber de"), 10), r.foto("-1")):
             return
         time.sleep(0.8)
+        if nome_caso == "caixa fechado":
+            nav.por_fora(pasta, FECHAR_TODOS)
         if nome_caso in MENSAGEM:
             # Tenta receber (o Enter, como a pessoa faz no teclado; no celular o toque no botão, se ele estiver à vista):
             # a conta é de registro inconsistente (a mensagem longa) ou não há caixa aberto.

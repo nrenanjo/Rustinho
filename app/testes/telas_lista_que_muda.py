@@ -264,6 +264,25 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             t, b = achar_botao(r, NOME + "B")
             ls = linhas(t)
             ref = [v for v in ls if v[2] == NOME + "P05"] or [v for v in ls if v[2].startswith(NOME + "P")]
+            # 016 (bateria tel78a, 10/12): no celular o topo ganhou uma linha (o olho junto do "Nova encomenda",
+            # T080) e, com o botão de B no pé da janela, nenhuma linha de referência ficava à vista. Como uma pessoa:
+            # sobe a lista um pouco (o arrasto na borda direita do cartão, longe dos botões) até aparecer uma linha
+            # de referência, sem perder o botão de B.
+            for _ in range(3):
+                if b is None or ref:
+                    break
+                x0, y0 = 330, ALTURA[0] - 60
+                xdo("mousemove", str(x0), str(y0), "mousedown", "1")
+                for k in range(1, 6):
+                    xdo("mousemove", str(x0), str(y0 - 30 * k))
+                    time.sleep(0.03)
+                time.sleep(0.15)
+                xdo("mouseup", "1")
+                time.sleep(0.8)
+                esperar_parada(r)
+                t, b = achar_botao(r, NOME + "B")
+                ls = linhas(t)
+                ref = [v for v in ls if v[2] == NOME + "P05"] or [v for v in ls if v[2].startswith(NOME + "P")]
             if not ok("K2: o \"Já pedi\" de B e uma linha de referência à vista", b is not None and ref, r.foto("-3")):
                 return
             yref, xref, nref = ref[0]
