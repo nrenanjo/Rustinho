@@ -13,6 +13,7 @@ pedidos com a senha do gerente.
   4. Apagar outra unidade não mexe na unidade da peça aberta.
   5. O erro do núcleo ao apagar vira aviso de erro; a confirmação fica aberta e nada muda na tela.
   6. (C5) A lixeira meio escondida pela rolagem fica desligada e sem ícone: o clique na parte à vista não apaga.
+     O 6b repete com o corte embaixo (revisão 14).
   7. (C5) A lixeira fica fora do Tab, e a dica ensina o Delete no cartão.
   8. (C5) A sigla de 6 letras não passa por baixo da lixeira.
 
@@ -237,6 +238,30 @@ Item {
             tryVerify(() => p.opened, 3000)
             compare(p.sigla, "U20")
         }
+        function test_6b_lixeira_cortada_embaixo_nao_apaga() {
+            // Revisão 14 (ressalva média): o vazamento da foto t074-confirma-zz era na borda de baixo; aqui a lixeira
+            // fica com 10 px escondidos embaixo da área que rola.
+            abrir("PC", muitas())
+            const rol = findChild(esc.contentItem, "unidadesGrupos")
+            verify(rol !== null, "INSTRUMENTAÇÃO: não achei a rolagem das unidades")
+            // A última unidade da lista: longe do topo, para o corte embaixo pedir rolagem.
+            const lix = findChild(findChild(esc.contentItem, "unidade_U39"), "apagarUnidade_U39")
+            tryVerify(() => rol.contentHeight > rol.height + 200, 3000, "INSTRUMENTAÇÃO: a lista não rola")
+            const y = lix.mapToItem(rol.contentItem, 0, 0).y
+            rol.contentY = y + lix.height - 10 - rol.height
+            verify(rol.contentY > 0, "INSTRUMENTAÇÃO: a U39 está perto demais do topo para cortar embaixo")
+            wait(50)
+            compare(lix.mapToItem(rol, 0, 0).y + lix.height, rol.height + 10, "a lixeira passa 10 px da área que rola")
+            verify(!lix.enabled, "a lixeira cortada embaixo fica desligada")
+            const icone = findChild(lix, "iconeLixeira_U39")
+            verify(icone !== null && !icone.visible, "o ícone da lixeira cortada embaixo não aparece")
+            const antes = chamadasDe("unidade_uso").length
+            mouseClick(lix, 14, 6)
+            wait(100)
+            compare(chamadasDe("unidade_uso").length, antes, "a lixeira cortada embaixo apagou")
+            compare(espia.count, 1, "o clique no cartão escolheu a unidade")
+            compare(espia.signalArguments[0][0], "U39")
+        }
         function test_7_a_lixeira_diz_que_o_delete_faz_o_mesmo() {
             // A lixeira não recebe o foco do teclado (o Tab anda de cartão em cartão); quem usa o teclado apaga com o
             // Delete no cartão, e a dica da lixeira conta isso.
@@ -304,7 +329,7 @@ def main():
                            capture_output=True, text=True, errors="replace", timeout=180)
         print(r.stdout + r.stderr)
         passou = r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout and " 0 skipped" in r.stdout
-        print("RESULTADO:", "T074 C4 provado (5 casos)" if passou else "REPROVOU")
+        print("RESULTADO:", "T074 C4/C5 provado (9 casos)" if passou else "REPROVOU")
         return 0 if passou else 1
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
