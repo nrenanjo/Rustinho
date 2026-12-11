@@ -36,6 +36,8 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 14
 

@@ -9,10 +9,10 @@
 //! | Ramo | Herda de | Linhas |
 //! |---|---|---|
 //! | Disputa da ligação → gerente | `ligar_sozinho` | `compras/mod.rs:733-745` (o `decidir` a vê como `fornecedor_ambiguo`) |
-//! | GTIN ambíguo, fornecedor ambíguo, GTIN contra vínculo | `decidir` | `importar.rs:1708-1718` |
-//! | Peça achada desativada | `decidir` | `importar.rs:1723-1735`; a juntada (raiz) é da triagem |
-//! | GTIN único → peça; vínculo único → peça | `decidir` | `importar.rs:1737-1764` (aqui viram certeza, com os vetos da D2) |
-//! | Código original: 1 → Escolha (D1, R18); mais → `codigo_ambiguo` | `ligar_sozinho` | `compras/mod.rs:796-811` (lá o 1 liga) |
+//! | GTIN ambíguo, fornecedor ambíguo, GTIN contra vínculo | `decidir` | `importar.rs:1697-1708` |
+//! | Peça achada desativada | `decidir` | `importar.rs:1709-1724`; a juntada (raiz) é da triagem |
+//! | GTIN único → peça; vínculo único → peça | `decidir` | `importar.rs:1725-1754` (aqui viram certeza, com os vetos da D2) |
+//! | Código original: 1 → Escolha (D1, R18); mais → `codigo_ambiguo` | `ligar_sozinho` | `compras/mod.rs:804-818` (lá o 1 liga, se a peça está ativa) |
 //! | Só símbolos, código fraco, mesma descrição, nova | `importar_compra` | `compras/mod.rs:371-384` |
 //! | `codigo_repetido`, `codigo_de_outra_peca`, `gtin_ambiguo`, `peca_pelo_gtin` e o código curto | o motivo gravado | Dependem da nota inteira ou da opção marcada, que a pendência não guarda |
 
@@ -142,7 +142,7 @@ pub enum Caminho {
 
 /// Para onde a pendência vai.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "destino", rename_all = "snake_case")]
+#[serde(tag = "destino", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum Destino {
     /// D2: um único caminho para uma só peça ativa, sem veto.
     Certeza { produto_id: String, caminho: Caminho },
@@ -313,7 +313,16 @@ pub fn classificar_pendencia(conn: &Connection, ctx: &Contexto, p: &PendenciaLid
     // 7. Nada achado.
     if compacto.len() >= 3 {
         let candidatos = codigos::candidatos_por_codigo_original(conn, &compacto)?;
-        if candidatos.len() == 1 {
+        if let [pid] = candidatos.as_slice() {
+            // A candidata única segue a peça achada no passo 4: a juntada leva à que ficou e a desativada não é
+            // "É esta peça?" (como o `ligar_se_ativa` do `ligar_sozinho`).
+            let raiz = crate::estoque::raiz(conn, pid)?;
+            if raiz != *pid {
+                return Ok(Destino::escolha("peca_desativada", vec![raiz]));
+            }
+            if !ativa(conn, pid)? {
+                return Ok(Destino::escolha("peca_desativada", candidatos));
+            }
             return Ok(Destino::escolha(MOTIVO_CODIGO_ORIGINAL, candidatos));
         }
         if candidatos.len() > 1 {

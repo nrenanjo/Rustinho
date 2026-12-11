@@ -140,7 +140,8 @@ FocusScope {
             // R11: se a folga muda com a seção aberta (girar o tablet, mudar o tamanho da janela), o conteúdo volta ao lugar.
             onFolgaDoHaloChanged: contentX = -folgaDoHalo
             header: Tema.celular ? espacoDoTopo : null
-            footer: Tema.celular ? espacoDoRodape : null
+            // 016 T011 (D20, caso C): no celular, o espaço do rodapé de sempre; no computador, a folga do fim.
+            footer: Tema.celular ? espacoDoRodape : folgaDoFim
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -303,15 +304,27 @@ FocusScope {
     }
     // A nota de rodapé também vai para dentro da lista (no fim), no celular: fora dela, tomava altura e ficava
     // por cima das linhas cortadas na borda.
+    // 016 T011 (D20, caso C): no computador, a nota de rodapé também fica dentro da lista, no fim, e a folga vem
+    // depois dela. Fora da lista, a nota tomava a faixa de baixo e a lista não chegava à borda.
+    Component {
+        id: folgaDoFim
+        Column {
+            width: lista.larguraUtil
+            Item { width: parent.width; height: rodape.implicitHeight + 12 }
+            FolgaDoFim { objectName: "fimDeListaDoEstoque"; width: parent.width }
+        }
+    }
     Component {
         id: espacoDoRodape
         Item { width: lista.larguraUtil; height: rodape.implicitHeight + 12 }
     }
-    function topoNaLista() {
+    function rodapeNaLista() {
         rodape.parent = lista.contentItem
         rodape.x = 0
         rodape.width = Qt.binding(() => lista.larguraUtil)
         rodape.y = Qt.binding(() => lista.footerItem ? lista.footerItem.y + 12 : 0)
+    }
+    function topoNaLista() {
         topo.parent = lista.contentItem
         topo.x = 0
         topo.width = Qt.binding(() => lista.larguraUtil)
@@ -326,6 +339,7 @@ FocusScope {
     }
 
     Component.onCompleted: {
+        rodapeNaLista()
         if (Tema.celular)
             topoNaLista()
         carregar()

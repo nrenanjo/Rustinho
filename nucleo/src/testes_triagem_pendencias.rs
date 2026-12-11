@@ -5,12 +5,17 @@
 //!   peça ativa ou não);
 //! - N-03: a triagem só lê (nenhuma linha muda);
 //! - N-04: as candidatas são as de agora, nunca o `candidatos_json` gravado;
-//! - N-05: a impressão e a chave das certezas mudam quando o banco muda e ficam iguais quando não muda;
-//! - N-06: o GTIN válido desconhecido dá identidade ao código curto;
+//! - N-05: a certeza (a), GTIN válido de uma só peça ativa, sem vínculo ou com o vínculo para ela;
+//! - N-05b: a impressão e a chave das certezas mudam quando o banco muda e ficam iguais quando não muda;
+//! - N-06: a certeza (b) pelo vínculo com o GTIN desconhecido, e o GTIN de reserva pula o comercial inválido;
+//! - N-06c: o GTIN válido desconhecido dá identidade ao código curto;
 //! - N-07: os motivos da nota vetam a certeza;
+//! - N-07b: o GTIN com o dígito errado nunca acha a peça, nem a que tem esse mesmo código;
+//! - N-07c: o fornecedor com dois cadastros que ligam o código a peças diferentes (`fornecedor_ambiguo`);
+//! - N-07d: a candidata única do código original desativada ou juntada (revisão 15, B4);
 //! - N-08: o caso X/Y (outra pendência, de qualquer situação, com outra descrição);
-//! - N-10: a contagem, os montes por motivo e por fornecedor, o filtro e o JSON;
-//! - N-06b: o GTIN que não acha peça deixa a certeza pelo vínculo, e o GTIN de reserva pula o comercial inválido.
+//! - N-10: o vínculo que chegou depois (por sincronização, com o fornecedor sem o id gravado) fecha como certeza;
+//! - N-10b: a contagem, os montes por motivo e por fornecedor, o filtro e o JSON (as chaves em camelCase).
 
 use rusqlite::{params, Connection};
 
@@ -476,9 +481,32 @@ fn n04_as_candidatas_sao_as_de_agora() {
     assert!(matches!(destino(b.c(), "e"), Destino::Gerente { .. }));
 }
 
-/// N-05: a impressão e a chave das certezas acompanham o banco.
+/// N-05: a certeza (a): o GTIN válido de uma só peça ativa, sem vínculo ou com o vínculo para ela; com o vínculo
+/// para outra, ou a peça desativada, não é certeza.
 #[test]
-fn n05_impressao_e_chave_mudam_com_o_banco() {
+fn n05_certeza_pelo_gtin() {
+    let g1 = ean("789100000015");
+    let b = base();
+    dar_gtin(b.c(), &b.p, &g1);
+    Pend::nova(&b, "1").gtin(&g1).gravar(b.c());
+    assert_eq!(destino(b.c(), "1"), certeza(&b.p, Caminho::Gtin));
+    ligar(&b, COD, &b.p);
+    assert_eq!(destino(b.c(), "1"), certeza(&b.p, Caminho::Gtin));
+    let b = base();
+    dar_gtin(b.c(), &b.p, &g1);
+    ligar(&b, COD, &b.q);
+    Pend::nova(&b, "2").gtin(&g1).gravar(b.c());
+    assert!(!matches!(destino(b.c(), "2"), Destino::Certeza { .. }));
+    let b = base();
+    dar_gtin(b.c(), &b.p, &g1);
+    desativar(b.c(), &b.p);
+    Pend::nova(&b, "3").gtin(&g1).gravar(b.c());
+    assert!(!matches!(destino(b.c(), "3"), Destino::Certeza { .. }));
+}
+
+/// N-05b: a impressão e a chave das certezas acompanham o banco.
+#[test]
+fn n05b_impressao_e_chave_mudam_com_o_banco() {
     let g1 = ean("789100000005");
     let b = base();
     dar_gtin(b.c(), &b.p, &g1);
@@ -511,9 +539,9 @@ fn n05_impressao_e_chave_mudam_com_o_banco() {
     assert_ne!(t5.itens[1].impressao, t4.itens[1].impressao);
 }
 
-/// N-06: o GTIN válido que nenhuma peça tem dá identidade ao código curto ou vazio.
+/// N-06c: o GTIN válido que nenhuma peça tem dá identidade ao código curto ou vazio.
 #[test]
-fn n06_gtin_valido_desconhecido() {
+fn n06c_gtin_valido_desconhecido() {
     let g1 = ean("789100000006");
     let b = base();
     Pend::nova(&b, "1").codigo("A1").gtin(&g1).gravar(b.c());
@@ -525,10 +553,10 @@ fn n06_gtin_valido_desconhecido() {
     assert_eq!(destino(b.c(), "3"), escolha("codigo_fraco_sem_gtin", &[]));
 }
 
-/// N-06b (fora da matriz; o N-11 da matriz é da T032): (a) o GTIN que não acha nenhuma peça não impede a certeza
-/// pelo vínculo do fornecedor; (b) o GTIN de reserva pula o comercial inválido e usa o tributável válido.
+/// N-06: a certeza (b): (a) o GTIN que não acha nenhuma peça (`BuscaId::Nenhum`) não impede a certeza pelo vínculo
+/// do fornecedor (mata o M-09e); (b) o GTIN de reserva pula o comercial inválido e usa o tributável válido.
 #[test]
-fn n06b_gtin_sem_peca_e_gtin_de_reserva() {
+fn n06_certeza_pelo_vinculo_e_gtin_de_reserva() {
     let b = base();
     // (a) GTIN válido que nenhuma peça tem, e o código ligado à P: a certeza vem pelo vínculo.
     ligar(&b, COD, &b.p);
@@ -619,8 +647,80 @@ fn n08_caso_x_y() {
 }
 
 /// N-10: a contagem, os montes, o filtro e o JSON.
+/// N-07b: o GTIN com o dígito errado (origem cEAN) não acha a peça, nem a que guarda esse mesmo código (a T087
+/// aceita código que não é GTIN na peça). Mata o M-09.
 #[test]
-fn n10_contagem_filtro_e_json() {
+fn n07b_gtin_com_digito_errado_nunca_acha() {
+    let inv = ean_invalido("789100000017");
+    let b = base();
+    dar_gtin(b.c(), &b.p, &inv);
+    Pend::nova(&b, "1").codigo("XQ-5521").desc("Bomba de óleo do motor").gtin(&inv).gravar(b.c());
+    let d = destino(b.c(), "1");
+    assert!(!matches!(d, Destino::Certeza { .. }), "o GTIN com dígito errado deu certeza: {d:?}");
+}
+
+/// N-07c: o mesmo CNPJ em dois cadastros, cada um ligando o código a uma peça: `fornecedor_ambiguo` (revisão 15, B6).
+#[test]
+fn n07c_fornecedor_ambiguo() {
+    let b = base();
+    ligar(&b, COD, &b.p);
+    b.c()
+        .execute_batch(&format!(
+            "CREATE TEMP TABLE outra AS SELECT * FROM pessoa WHERE id = '{}';
+             UPDATE outra SET id = 'f2';
+             INSERT INTO pessoa SELECT * FROM outra;",
+            b.f
+        ))
+        .unwrap();
+    assert!(vincular_fornecedor(b.c(), "f2", COD, &b.q, 1000, JaLigado::Manter).unwrap());
+    Pend::nova(&b, "1").gravar(b.c());
+    let mut pq = vec![&b.p, &b.q];
+    pq.sort();
+    assert_eq!(destino(b.c(), "1"), escolha("fornecedor_ambiguo", &pq));
+}
+
+/// N-07d: a candidata única do código original desativada vai para `peca_desativada`; a juntada leva à que ficou
+/// (revisão 15, B4; como o `ligar_se_ativa` do `ligar_sozinho`). Nunca se oferece "É esta peça?" com ela.
+#[test]
+fn n07d_codigo_original_de_peca_desativada_ou_juntada() {
+    let b = base();
+    let r = peca(&b.b, &b.u, "Pastilha Erre", "ORIG-777");
+    desativar(b.c(), &r);
+    Pend::nova(&b, "1").codigo("orig 777").gravar(b.c());
+    assert_eq!(destino(b.c(), "1"), escolha("peca_desativada", &[&r]));
+
+    let b = base();
+    let r = peca(&b.b, &b.u, "Pastilha Erre", "ORIG-777");
+    produtos::juntar_cadastro(b.c(), &b.b.dispositivo, &b.u, &r, &b.p).unwrap();
+    Pend::nova(&b, "2").codigo("orig 777").gravar(b.c());
+    match destino(b.c(), "2") {
+        Destino::Escolha { candidatos, .. } => assert_eq!(candidatos, vec![b.p.clone()]),
+        outro => panic!("o código original da peça juntada foi para {outro:?}"),
+    }
+}
+
+/// N-10 (D6): a pendência gravada sem o id do fornecedor (ele chegou depois) e sem vínculo é nova; quando o vínculo
+/// chega (a troca de dados grava a linha do `produto_fornecedor`), a mesma pendência vira certeza pelo vínculo.
+#[test]
+fn n10_vinculo_que_chegou_depois_fecha_como_certeza() {
+    let b = base();
+    let mut p = Pend::nova(&b, "1");
+    p.fid = None;
+    p.gravar(b.c());
+    assert_eq!(destino(b.c(), "1"), Destino::Nova);
+    b.c()
+        .execute(
+            "INSERT INTO produto_fornecedor (fornecedor_id, codigo_compacto, codigo, produto_id, fator, atualizado_em)
+             VALUES (?1, ?2, ?3, ?4, 1000, '2026-12-02T10:00:00Z')",
+            params![b.f, texto::compactar(COD), COD, b.q],
+        )
+        .unwrap();
+    assert_eq!(destino(b.c(), "1"), certeza(&b.q, Caminho::CodigoFornecedor));
+}
+
+/// N-10b: a contagem, os montes, o filtro e o JSON.
+#[test]
+fn n10b_contagem_filtro_e_json() {
     let g1 = ean("789100000010");
     let b = base();
     dar_gtin(b.c(), &b.p, &g1);
@@ -663,6 +763,9 @@ fn n10_contagem_filtro_e_json() {
     assert_eq!(i0["pendenciaId"], "1");
     assert_eq!(i0["destino"], "certeza");
     assert_eq!(i0["caminho"], "gtin");
+    // Revisão 15, B5: os campos do destino também em camelCase, como os da pendência.
+    assert_eq!(i0["produtoId"], serde_json::json!(b.p));
+    assert!(i0.get("produto_id").is_none());
     assert_eq!(json["itens"][1]["destino"], "gerente");
     assert_eq!(json["itens"][2]["destino"], "nova");
     assert_eq!(json["itens"][3]["destino"], "escolha");
