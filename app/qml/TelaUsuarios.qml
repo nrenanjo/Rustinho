@@ -194,6 +194,8 @@ FocusScope {
     Linha {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 22
 
@@ -262,6 +264,8 @@ FocusScope {
             ListView {
                 id: lista
                 objectName: "listaDeUsuarios"
+                // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                footer: FolgaDoFim { objectName: "fimDeListaDeUsuarios" }
                 visible: !tela.soSair
                 Layout.fillWidth: true
                 Layout.fillHeight: true

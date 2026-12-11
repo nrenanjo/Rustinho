@@ -124,6 +124,8 @@ FocusScope {
         ListView {
             id: lista
             objectName: "listaAPagar"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaAPagar" }
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.minimumHeight: Tema.baixo ? 160 : 0

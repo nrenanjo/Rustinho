@@ -337,6 +337,8 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 14
 
@@ -424,6 +426,8 @@ FocusScope {
                 id: listaNaoImportadas
                 // Os testes leem onde a lista fica (T054-R6 da revisão).
                 objectName: "listaNaoImportadas"
+                // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                footer: FolgaDoFim { objectName: "fimDeListaNaoImportadas" }
                 Layout.fillWidth: true
                 // Até 40% da tela (em janela baixa como 340 × 480, mínimo 110 px para a busca continuar à vista).
                 Layout.preferredHeight: Math.min(contentHeight, Math.max(Tema.baixo ? 110 : 150, tela.height * 0.4 - 90))
@@ -587,6 +591,8 @@ FocusScope {
         ListView {
             id: lista
             objectName: "listaDeCompras"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDeCompras" }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

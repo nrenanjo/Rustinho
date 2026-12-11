@@ -68,6 +68,9 @@ FocusScope {
     // cliente e do total fica mais compacta, para o "Salvar como orçamento"
     // caber inteiro com peças no carrinho.
     readonly property bool compacta: !Tema.estreito && Tema.altura < 820
+    // 016 T011 (D20): janela mais baixa ainda (1024 × 600): mais compacta, para o "Salvar como orçamento" caber
+    // com o carrinho vazio; com peças, a coluna rola (nada fica fora de alcance).
+    readonly property bool baixa: !Tema.estreito && Tema.altura < 680
 
     // ---------- Dados ----------
 
@@ -597,6 +600,8 @@ FocusScope {
         anchors.fill: parent
         anchors.margins: Tema.margem - 4
         anchors.topMargin: Tema.margem - 16
+        // 016 T011 (D20, caso F): o pé encosta na borda; a folga fica por dentro dele.
+        anchors.bottomMargin: 0
         spacing: 12
 
         // Topo igual ao do Receber (pílula unida "Vender / Receber"): o
@@ -733,6 +738,8 @@ FocusScope {
                         ListView {
                             id: listaCarrinho
                             objectName: "listaDoCarrinho"
+                            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                            footer: FolgaDoFim { objectName: "fimDeListaDoCarrinho" }
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             clip: true
@@ -776,6 +783,8 @@ FocusScope {
                         ListView {
                             id: listaResultados
                             objectName: "listaDeResultados"
+                            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                            footer: FolgaDoFim { objectName: "fimDeListaDeResultados" }
                             anchors.fill: parent
                             anchors.margins: 6
                             clip: true
@@ -900,20 +909,33 @@ FocusScope {
 
             // ---------- Cliente e total ----------
             // No celular, fica numa "página" à parte (botão no rodapé).
-            ColumnLayout {
+            // 016 T011 (D20, caso F): o total é o pé e encosta na borda; a folga do fim fica por dentro dele. A coluna
+            // rola quando não cabe na janela: em 1024 × 600 com peças no carrinho os botões ficavam fora da tela.
+            Flickable {
+                id: rolagemDoTotal
+                objectName: "rolagemDoTotal"
                 visible: !Tema.estreito || tela.verLateral
-                spacing: tela.compacta ? 8 : 12
                 Layout.preferredWidth: Tema.estreito ? -1 : 340
                 Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : 340
                 Layout.fillWidth: Tema.estreito
                 Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: colunaDoTotal.height
+                clip: contentHeight > height
+                interactive: contentHeight > height
+                boundsBehavior: Flickable.StopAtBounds
+            ColumnLayout {
+                id: colunaDoTotal
+                width: rolagemDoTotal.width
+                height: Math.max(implicitHeight, rolagemDoTotal.height)
+                spacing: tela.baixa ? 6 : tela.compacta ? 8 : 12
 
                 Faixa {
                     titulo: "Cliente"
                     subtitulo: tela.clienteId ? "cadastrado" : "opcional"
                     color: Tema.pergaminho
-                    preenchimento: tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
-                    espacamento: tela.compacta ? 8 : 14
+                    preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
+                    espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
                     Layout.fillWidth: true
                     Campo {
                         id: campoCliente
@@ -975,12 +997,13 @@ FocusScope {
                 }
 
                 Faixa {
+                    id: faixaDoTotal
                     objectName: "peDaVenda"
                     titulo: "Total"
                     color: Tema.verde
                     corTitulo: Tema.verdeEscuro
-                    preenchimento: tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
-                    espacamento: tela.compacta ? 8 : 14
+                    preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
+                    espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
                     Layout.fillWidth: true
                     Layout.fillHeight: true
 
@@ -1030,7 +1053,7 @@ FocusScope {
                         color: Tema.tinta
                         font.family: Tema.texto
                         font.weight: Font.Bold
-                        font.pixelSize: tela.compacta ? 36 : 46
+                        font.pixelSize: tela.baixa ? 30 : tela.compacta ? 36 : 46
                         fontSizeMode: Text.HorizontalFit
                         minimumPixelSize: 24
                         Layout.fillWidth: true
@@ -1039,7 +1062,7 @@ FocusScope {
                         text: "Receber"
                         icone: "check"
                         atalho: "F2"
-                        altura: tela.compacta ? 46 : 52
+                        altura: tela.baixa ? 42 : tela.compacta ? 46 : 52
                         font.pixelSize: 18
                         // 016 T086: com o caixa fechado também (leva a abri-lo).
                         enabled: tela.carrinho.length > 0
@@ -1054,7 +1077,12 @@ FocusScope {
                         Layout.fillWidth: true
                         onClicked: caixaOrcamento.abrirCom()
                     }
+                    // A folga do fim por dentro do pé: o último botão termina Tema.margem antes da borda.
+                    Item {
+                        Layout.preferredHeight: Math.max(0, Tema.margem - faixaDoTotal.preenchimento - faixaDoTotal.espacamento)
+                    }
                 }
+            }
             }
         }
         // Celular: total sempre à vista, com o botão de receber.
@@ -1065,12 +1093,14 @@ FocusScope {
             palette.window: Tema.superficie(color)
             radius: Tema.raio
             Layout.fillWidth: true
-            implicitHeight: rodapeLinha.implicitHeight + 20
+            // 016 T011 (D20, caso F): o pé encosta na borda, e a folga do fim fica por dentro dele.
+            implicitHeight: rodapeLinha.implicitHeight + 20 + Tema.margem
             RowLayout {
                 id: rodapeLinha
                 x: 12
                 width: parent.width - 24
                 anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -Tema.margem / 2
                 spacing: 10
                 ColumnLayout {
                     spacing: 0

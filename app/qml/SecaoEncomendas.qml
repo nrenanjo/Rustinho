@@ -191,6 +191,8 @@ FocusScope {
             id: lista
             // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
             objectName: "listaDoEstoque"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDoEstoque" }
             // T042: no celular, o topo (cartões e barra de pesquisa) rola dentro desta lista, que recorta o que passa da
             // borda (o halo da barra era cortado). A lista começa Tema.buscaAlcance antes e acaba depois, com essa margem
             // por dentro: o conteúdo fica no mesmo lugar e com a mesma largura (larguraUtil). No computador, nada muda.

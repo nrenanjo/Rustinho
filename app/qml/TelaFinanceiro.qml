@@ -46,17 +46,21 @@ FocusScope {
         clip: true
         interactive: tela.telaRolavel
         contentWidth: width
-        contentHeight: tela.telaRolavel ? Math.max(height, corpoFinanceiro.implicitHeight + 2 * Tema.margem) : height
+        // 016 T011 (D20, caso D): sem margem embaixo; quando rola, a folga (FolgaDoFim) vem depois do conteúdo.
+        contentHeight: tela.telaRolavel && corpoFinanceiro.implicitHeight > height - corpoFinanceiro.y
+                       ? corpoFinanceiro.y + corpoFinanceiro.implicitHeight + Tema.margem : height
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar { visible: tela.telaRolavel }
+
+        FolgaDoFim { objectName: "fimDeRolagemDoFinanceiro"; y: corpoFinanceiro.y + corpoFinanceiro.height }
 
         ColumnLayout {
             id: corpoFinanceiro
             x: Tema.margem
             y: Tema.margem - 12
             width: rolagemDoFinanceiro.width - 2 * Tema.margem - (tela.telaRolavel ? 10 : 0)
-            height: tela.telaRolavel ? Math.max(rolagemDoFinanceiro.height - (Tema.margem - 12) - Tema.margem, implicitHeight)
-                                     : rolagemDoFinanceiro.height - (Tema.margem - 12) - Tema.margem
+            height: tela.telaRolavel ? Math.max(rolagemDoFinanceiro.height - y, implicitHeight)
+                                     : rolagemDoFinanceiro.height - y
             spacing: tela.telaMinima ? 8 : 14
 
             Cabecalho {
@@ -95,7 +99,9 @@ FocusScope {
             Loader {
                 id: conteudo
                 Layout.fillWidth: true
-                Layout.fillHeight: !tela.telaRolavel
+                // 016 T011: preenche também quando a tela rola. Sem isso, a sobra da janela baixa (800×520) era
+                // repartida entre as linhas do layout: o topo descia 9 px e a lista parava 10 px antes da borda.
+                Layout.fillHeight: true
                 Layout.preferredHeight: tela.telaRolavel ? Math.max(360, item ? item.implicitHeight : 360) : -1
                 source: ({
                     pagar: "SecaoPagar.qml",

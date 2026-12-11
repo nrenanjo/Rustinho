@@ -148,6 +148,8 @@ FocusScope {
                             secao.carregar()
                         }
                     }
+                    // 016 T011 (D20, caso B): a folga do fim, depois do conteúdo do rodapé.
+                    FolgaDoFim { objectName: "fimDeListaDeContas"; Layout.fillWidth: true; Layout.preferredHeight: Tema.margem }
                 }
             }
         }
@@ -213,6 +215,8 @@ FocusScope {
                 ListView {
                     id: listaExtrato
                     objectName: "listaDoExtrato"
+                    // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                    footer: FolgaDoFim { objectName: "fimDeListaDoExtrato" }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true

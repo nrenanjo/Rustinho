@@ -310,6 +310,8 @@ FocusScope {
                         }
                     }
                 }
+                // 016 T011 (D20, caso B): a folga do fim, depois do conteúdo do rodapé.
+                FolgaDoFim { objectName: "fimDeListaDeComissoes"; Layout.fillWidth: true; Layout.preferredHeight: Tema.margem }
             }
         }
     }

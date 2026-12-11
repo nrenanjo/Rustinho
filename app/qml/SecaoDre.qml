@@ -79,9 +79,12 @@ FocusScope {
         objectName: "rolagemDaDre"
         anchors.fill: parent
         clip: true
-        contentHeight: corpo.implicitHeight + 24
+        // 016 T011 (D20, caso D): a folga do fim depois do conteúdo.
+        contentHeight: corpo.implicitHeight + Tema.margem
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+
+        FolgaDoFim { objectName: "fimDeRolagemDaDre"; y: corpo.implicitHeight }
 
         ColumnLayout {
             id: corpo

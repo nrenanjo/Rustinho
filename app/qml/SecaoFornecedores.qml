@@ -44,6 +44,8 @@ FocusScope {
         ListView {
             id: lista
             objectName: "listaDeFornecedoresDoPainel"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDeFornecedoresDoPainel" }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

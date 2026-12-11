@@ -351,18 +351,24 @@ FocusScope {
         contentWidth: width
         // O pé de sempre (Tema.margem). A janela do app fica entre as barras do sistema no Android (alvo SDK 34, sem
         // desenho por baixo delas): a faixa do gesto fica fora da janela (T041, classificado em 18/11).
-        readonly property real pe: Tema.margem
-        contentHeight: corpoDaTela.y + corpoDaTela.height + pe
+        // 016 T011 (D20): no estreito sem conta aberta, a coluna termina na lista de clientes, que já traz a própria
+        // folga do fim (fimDeListaDeClientes); o pé da página ali dobrava a margem (28 px no 340×480).
+        readonly property real pe: Tema.estreito && !tela.conta ? 0 : Tema.margem
+        // 016 T011 (D20, caso D): sem margem embaixo quando cabe; quando rola, a folga vem depois do conteúdo.
+        contentHeight: corpoDaTela.implicitHeight > height - corpoDaTela.y ? corpoDaTela.y + corpoDaTela.implicitHeight + pe
+                                                                          : height
         interactive: contentHeight > height + 1
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+
+        FolgaDoFim { objectName: "fimDeRolagemDaTelaReceber"; y: corpoDaTela.y + corpoDaTela.height }
 
         ColumnLayout {
             id: corpoDaTela
             x: Tema.margem
             y: Tema.margem - 12
             width: rolagemDaTela.width - 2 * Tema.margem
-            height: Math.max(rolagemDaTela.height - y - rolagemDaTela.pe, implicitHeight)
+            height: Math.max(rolagemDaTela.height - y, implicitHeight)
             spacing: 14
 
             Cabecalho {
@@ -492,6 +498,8 @@ FocusScope {
                         Layout.minimumHeight: 90
                         // A geometria da lista para os roteiros (GEO:listaDeClientes).
                         objectName: "listaDeClientes"
+                        // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                        footer: FolgaDoFim { objectName: "fimDeListaDeClientes" }
                         clip: true
                         spacing: 6
                         model: tela.painel ? tela.painel.clientes : []
@@ -730,6 +738,8 @@ FocusScope {
                                         }
                                     }
                                 }
+                                // 016 T011 (D20, caso B): a folga do fim, depois do conteúdo do rodapé.
+                                FolgaDoFim { objectName: "fimDeListaDeParcelas"; Layout.fillWidth: true; Layout.preferredHeight: Tema.margem }
                             }
                         }
 

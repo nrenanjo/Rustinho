@@ -81,6 +81,8 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 14
 
@@ -163,6 +165,8 @@ FocusScope {
         ListView {
             id: lista
             objectName: "listaDePessoas"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDePessoas" }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -185,6 +189,8 @@ FocusScope {
             }
 
             ColumnLayout {
+                // 016 T011 (T-34, R3.5): o nome deixa o teste medir se o vazio fica no centro da lista.
+                objectName: "vazioDePessoas"
                 anchors.centerIn: parent
                 width: Math.min(560, parent.width - 40)
                 visible: tela.buscou && tela.itens.length === 0

@@ -299,6 +299,8 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 14
 
@@ -360,6 +362,8 @@ FocusScope {
                 ListView {
                     id: lista
                     objectName: "listaDeEtiquetas"
+                    // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                    footer: FolgaDoFim { objectName: "fimDeListaDeEtiquetas" }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -550,9 +554,12 @@ FocusScope {
                 Layout.fillWidth: Tema.estreito
                 Layout.preferredWidth: Tema.estreito ? -1 : 420
                 Layout.fillHeight: true
-                contentHeight: lado.implicitHeight
+                // 016 T011 (D20, caso D): a folga do fim depois do conteúdo.
+                contentHeight: lado.implicitHeight + Tema.margem
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+
+                FolgaDoFim { objectName: "fimDeRolagemDaFolha"; y: lado.implicitHeight }
 
                 ColumnLayout {
                     id: lado

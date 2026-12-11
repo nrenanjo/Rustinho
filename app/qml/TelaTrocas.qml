@@ -71,6 +71,8 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 14
 
@@ -121,6 +123,8 @@ FocusScope {
         ListView {
             id: listaVendas
             objectName: "listaDeVendasDaTroca"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDeVendasDaTroca" }
             visible: tela.secao === "devolver"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -160,6 +164,8 @@ FocusScope {
         ListView {
             id: listaVales
             objectName: "listaDeVales"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDeVales" }
             visible: tela.secao === "vales"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -281,6 +287,8 @@ FocusScope {
         ListView {
             id: listaFeitas
             objectName: "listaDeTrocasFeitas"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDeTrocasFeitas" }
             visible: tela.secao === "feitas"
             Layout.fillWidth: true
             Layout.fillHeight: true

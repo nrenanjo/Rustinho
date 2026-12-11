@@ -178,7 +178,8 @@ FocusScope {
         anchors.fill: parent
         anchors.margins: Tema.margem
         anchors.topMargin: Tema.margem - 12
-        anchors.bottomMargin: Tema.margem - 8
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         spacing: 12
 
         Cabecalho {
@@ -240,6 +241,18 @@ FocusScope {
                 ListView {
                     id: lista
                     objectName: "listaDaDevolucao"
+                    // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                    // A nota vai no fim da lista (como no Fluxo): fora dela, tomava a faixa de baixo.
+                    footer: Column {
+                        width: lista.width
+                        Item { width: parent.width; height: 8 }
+                        Nota {
+                            text: "“Com defeito”: a peça não volta para a prateleira (fica anotado no histórico dela, para a garantia com o fornecedor)."
+                            font.pixelSize: 12
+                            width: parent.width
+                        }
+                        FolgaDoFim { objectName: "fimDeListaDaDevolucao"; width: parent.width }
+                    }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -333,11 +346,6 @@ FocusScope {
                         Component.onCompleted: atualizar()
                     }
                 }
-                Nota {
-                    text: "“Com defeito”: a peça não volta para a prateleira (fica anotado no histórico dela, para a garantia com o fornecedor)."
-                    font.pixelSize: 12
-                    Layout.fillWidth: true
-                }
             }
 
             // ---------- Valor e como devolver ----------
@@ -347,9 +355,12 @@ FocusScope {
                 Layout.preferredWidth: Tema.estreito ? -1 : 430
                 Layout.fillWidth: Tema.estreito
                 Layout.fillHeight: true
-                contentHeight: lado.implicitHeight
+                // 016 T011 (D20, caso D): a folga do fim depois do conteúdo.
+                contentHeight: lado.implicitHeight + Tema.margem
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+
+                FolgaDoFim { objectName: "fimDeRolagemDoComo"; y: lado.implicitHeight }
 
                 ColumnLayout {
                     id: lado

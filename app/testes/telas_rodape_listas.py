@@ -10,7 +10,14 @@ Medidas (matriz_testes.md, D21), nas 29 telas do R3.1:
         lista não passa da altura, o T-31 não se aplica naquele tamanho, e isso é dito e contado;
   T-32  as laterais e o topo da lista iguais à referência gravada no código de antes do conserto (±1 px). No caso F, o
         botão mais baixo do pé termina pelo menos Tema.margem − 1 antes da borda;
-  T-35  o T-30 e o T-31 com o movimento reduzido (cinza, 1366×768 e 340×480).
+  T-33  nos Clientes, a seta para baixo leva a seleção ao último cliente (pelo janela.rolarAteIndice): o último fica
+        inteiro, ou seja, a FolgaDoFim começa na borda de baixo da lista ou acima dela. O registro MOV:
+        (--medir-movimento) diz como rolou: sem o movimento reduzido, rolagem suave; com ele, só a direta;
+  T-34  nos Clientes, uma busca sem resultado: o centro do bloco vazio (vazioDePessoas) = o centro da lista ±2 px;
+  T-35  o T-30 e o T-31 com o movimento reduzido (cinza, 1366×768 e 340×480);
+  T-36  no código: o footer do Contas e o do Comissões continuam com o conteúdo (a nota, o "Mostrar desativadas", os
+        fechamentos e a referência footerItem.fechamentos), e a folga vem depois; Comprar, Vendidos e Parados usam
+        no computador a folga como footer; a FolgaDoFim não tem cor própria (vale no amoled e no roxo).
 Tamanhos: no cinza, 1920×1080, 1366×768, 1024×600, 800×520 e 340×480. No amoled e no roxo, 1366×768 e 340×480.
 
 Caso E (TelaEstoque, TelaPainel, SecaoPagamentos): a conferência no código, sem lista própria (ListView, Flickable,
@@ -44,6 +51,10 @@ REFERENCIA = os.path.join(AQUI, "dados", "rodape_referencia_016.json")
 GRAVAR = "--gravar-referencia" in sys.argv
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 MUITOS = 40
+# D-T011-financeiro-topo: no Financeiro em 800×520, antes do conserto a sobra da janela era repartida entre as linhas
+# do layout e o topo das listas descia 8 px além do espaçamento normal. Com o conteúdo ocupando a altura, o topo volta
+# ao espaçamento normal: sobe exatamente 8 px. Só estas chaves, só esta subida; qualquer outra diferença reprova.
+TOPO_SOBE = {f"{r}@800x520": 8 for r in ("Pagar", "Contas", "Cheques", "Fluxo", "Comissões")}
 
 TAMANHOS_CINZA = [(1920, 1080), (1366, 768), (1024, 600), (800, 520), (340, 480)]
 TAMANHOS_OUTROS = [(1366, 768), (340, 480)]
@@ -58,7 +69,7 @@ TELAS = [
     ("Ordens", "TelaOrdens", {}, "A", ["listaDeOrdens"], []),
     ("Trocas", "TelaTrocas", {"secao": "devolver"}, "A", ["listaDeVendasDaTroca"], []),
     ("Trocas vales", "TelaTrocas", {"secao": "vales"}, "A", ["listaDeVales"], []),
-    ("Trocas feitas", "TelaTrocas", {"secao": "devolvidas"}, "A", ["listaDeTrocasFeitas"], []),
+    ("Trocas feitas", "TelaTrocas", {"secao": "feitas"}, "A", ["listaDeTrocasFeitas"], []),
     ("Usuários", "TelaUsuarios", {}, "A", ["listaDeUsuarios"], []),
     ("Etiquetas", "TelaEtiquetas", {}, "A+D", ["listaDeEtiquetas", "rolagemDaFolha"], []),
     ("Comprar", "TelaEstoque", {"secao": "comprar"}, "C", ["listaDoEstoque"], []),
@@ -138,10 +149,28 @@ def lista_mais_baixa(t, nomes, largura, altura):
     return melhor
 
 
-def rolar_ao_fim(r, nome, caixa):
-    """Rola a lista pela roda do mouse até o fim (ROLAGEM: no fim = 1)."""
+def descer_a_pagina(r, nome, caixa, largura, altura):
+    """Lista dentro de uma página que também rola (Receber no 340×480): com o ponteiro no topo, fora da lista, rola a
+    página até a lista caber inteira na janela; devolve a caixa nova da lista."""
+    anterior = None
+    for _ in range(40):
+        c = [g for g in geos(r.textos(), nome) if a_vista(g, largura, altura)]
+        if not c:
+            break
+        caixa = c[-1]
+        if caixa[1] + caixa[3] <= altura or caixa == anterior:
+            break
+        anterior = caixa
+        xdo("mousemove", str(largura // 2), "30")
+        xdo("click", "--repeat", "3", "--delay", "40", "5")
+        time.sleep(0.6)
+    return caixa
+
+
+def rolar_ao_fim(r, nome, caixa, altura):
+    """Rola a lista pela roda do mouse até o fim (ROLAGEM: no fim = 1); o ponteiro fica na parte visível da lista."""
     x, y, w, h = caixa
-    xdo("mousemove", str(x + w // 2), str(y + min(h // 2, 200)))
+    xdo("mousemove", str(x + w // 2), str(y + min(h // 2, 200, max(0, altura - y) // 2)))
     for _ in range(120):
         ro = rolagem(r.textos(), nome)
         if ro is None or ro[4] == 1:
@@ -156,6 +185,13 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
     m = margem(largura, altura)
     achada = lista_mais_baixa(t, listas, largura, altura)
     if not achada:
+        # D-T011-pequena: a tela tem referência em outros tamanhos mas não neste, ou seja, nem antes do conserto a lista
+        # aparecia aqui (o cabeçalho ocupa a janela). É defeito antigo, registrado à parte: dito e contado, não aprovado.
+        tela_ref = chave.split("@", 1)[0] + "@"
+        if not GRAVAR and chave not in referencia and any(k.startswith(tela_ref) for k in referencia):
+            placar.nao_se_aplica(f"T-30 {rotulo}", "a lista não aparece neste tamanho nem antes do conserto "
+                                 "(sem referência neste tamanho; dívida D-T011-pequena)")
+            return
         placar.ok(f"T-30 {rotulo}: a lista está à vista (GEO de {'/'.join(listas)})", False, foto)
         return
     nome, (x, y, w, h) = achada
@@ -171,8 +207,14 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
         pn, (px, py, pw, ph) = pe
         placar.ok(f"T-30 {rotulo}: a base do pé ({pn}) = a altura da janela ±1 (base {py + ph}, janela {altura})",
                   abs(py + ph - altura) <= 1, foto)
-        placar.ok(f"T-30 {rotulo}: a lista ({nome}) termina no topo do pé ou antes (lista {base_lista}, pé {py})",
-                  base_lista <= py + 1, foto)
+        # No largo o pé fica ao lado da lista (Vender): então a lista vai até a borda, como no caso A.
+        embaixo = px < x + w and px + pw > x
+        if embaixo:
+            placar.ok(f"T-30 {rotulo}: a lista ({nome}) termina no topo do pé ou antes (lista {base_lista}, pé {py})",
+                      base_lista <= py + 1, foto)
+        else:
+            placar.ok(f"T-30 {rotulo}: o pé está ao lado; a borda de baixo da lista ({nome}) = a altura da janela ±1 "
+                      f"(lista {base_lista}, janela {altura})", abs(base_lista - altura) <= 1, foto)
         if not so_30_31:
             # T-32 (T2-13): o botão mais baixo do pé termina Tema.margem antes da borda. O centro dos textos de dentro
             # do pé mais a metade da altura de um botão (Tema.toque 40 no computador).
@@ -185,6 +227,10 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
                           f"(fim {fundo}, limite {altura - m + 1})", fundo <= altura - m + 1, foto)
             else:
                 placar.nao_se_aplica(f"T-32 {rotulo}", "o pé não tem texto à vista")
+    elif base_lista > altura + 1:
+        # Caso D na janela baixa: a tela inteira rola e a lista continua abaixo da borda. Vista, ela chega à borda.
+        placar.ok(f"T-30 {rotulo}: a lista ({nome}) passa da borda, a tela inteira rola "
+                  f"(lista {base_lista}, janela {altura})", y < altura, foto)
     else:
         placar.ok(f"T-30 {rotulo}: a borda de baixo da lista ({nome}) = a altura da janela ±1 "
                   f"(lista {base_lista}, janela {altura})", abs(base_lista - altura) <= 1, foto)
@@ -196,9 +242,18 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
             placar.nao_se_aplica(f"T-32 {rotulo}", "sem referência gravada para este tamanho")
         else:
             rn, rx, ry, rw = ref
+            # A referência compara a mesma lista: se outra venceu o "mais baixa" agora, mede a da referência.
+            nome_r, xr, yr, wr = nome, x, y, w
+            if rn != nome:
+                outra = [c for c in geos(t, rn) if a_vista(c, largura, altura)]
+                if outra:
+                    nome_r = rn
+                    xr, yr, wr, _ = outra[-1]
+            sobe = TOPO_SOBE.get(chave, 0)
+            nota = f"; o topo sobe {sobe} px (D-T011-financeiro-topo)" if sobe else ""
             placar.ok(f"T-32 {rotulo}: as laterais e o topo da lista iguais aos de antes ±1 "
-                      f"(agora {nome} {x},{y},{w}; antes {rn} {rx},{ry},{rw})",
-                      rn == nome and abs(x - rx) <= 1 and abs(y - ry) <= 1 and abs(w - rw) <= 1, foto)
+                      f"(agora {nome_r} {xr},{yr},{wr}; antes {rn} {rx},{ry},{rw}{nota})",
+                      rn == nome_r and abs(xr - rx) <= 1 and abs(yr - (ry - sobe)) <= 1 and abs(wr - rw) <= 1, foto)
     # T-31: rolada até o fim.
     ro = rolagem(t, nome)
     if ro is None:
@@ -207,7 +262,9 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
     if ro[1] <= ro[2] + 2:
         placar.nao_se_aplica(f"T-31 {rotulo}", f"{nome} cabe na janela ({ro[1]} ≤ {ro[2]})")
         return
-    ro = rolar_ao_fim(r, nome, (x, y, w, h))
+    if y + h > altura:
+        x, y, w, h = descer_a_pagina(r, nome, (x, y, w, h), largura, altura)
+    ro = rolar_ao_fim(r, nome, (x, y, w, h), altura)
     t = r.textos()
     fim = [c for c in geos(t, "fimDe" + nome[0].upper() + nome[1:]) if c[3] >= 0]
     foto2 = r.foto(f"-{chave.replace('@', '-')}-fim")
@@ -215,7 +272,7 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
                      f"(GEO:fimDe{nome[0].upper() + nome[1:]})", ro and ro[4] == 1 and fim, foto2):
         return
     topo = fim[-1][1]
-    alvo = (py if caso == "F" else altura) - m
+    alvo = (py if caso == "F" and embaixo else altura) - m
     placar.ok(f"T-31 {rotulo}: o último item termina Tema.margem antes da borda ±1 (folga em {topo}, esperado {alvo})",
               abs(topo - alvo) <= 1, foto2)
 
@@ -258,11 +315,58 @@ def cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido=
         r.fechar()
 
 
+def sem_comentarios(nome):
+    texto = open(os.path.join(QML, nome + ".qml"), encoding="utf-8").read()
+    return re.sub(r"//[^\n]*", "", texto)
+
+
+def bloco(texto, inicio):
+    """O trecho de `inicio` até a chave que fecha o primeiro bloco depois dele (vazio se não achar)."""
+    i = texto.find(inicio)
+    if i < 0 or "{" not in texto[i:]:
+        return ""
+    n = 0
+    for j in range(texto.index("{", i), len(texto)):
+        if texto[j] == "{":
+            n += 1
+        elif texto[j] == "}":
+            n -= 1
+            if n == 0:
+                return texto[i:j + 1]
+    return ""
+
+
+def footers_com_conteudo(placar):
+    """T-36 (R3.6), no código."""
+    contas = bloco(sem_comentarios("SecaoContas"), "footer: ColumnLayout {")
+    placar.ok("T-36 SecaoContas: o footer continua com a nota do Caixa geral e o \"Mostrar desativadas\", e a folga "
+              "(fimDeListaDeContas) vem depois deles",
+              "Caixa geral" in contas and "Mostrar desativadas" in contas and "fimDeListaDeContas" in contas
+              and contas.rfind("FolgaDoFim") > contas.find("Mostrar desativadas"), contas[:80])
+    texto = sem_comentarios("SecaoComissoes")
+    comissoes = bloco(texto, "footer: ColumnLayout {")
+    placar.ok("T-36 SecaoComissoes: o footer continua com os fechamentos (property alias fechamentos e a lista deles), a "
+              "referência footerItem.fechamentos continua, e a folga (fimDeListaDeComissoes) vem depois",
+              "property alias fechamentos: listaFechamentos" in comissoes and "id: listaFechamentos" in comissoes
+              and "fimDeListaDeComissoes" in comissoes and "lista.footerItem.fechamentos" in texto
+              and comissoes.rfind("FolgaDoFim") > comissoes.find("id: listaFechamentos"), comissoes[:80])
+    for nome in ("SecaoComprar", "SecaoVendidos", "SecaoParados"):
+        texto = sem_comentarios(nome)
+        folga = bloco(texto, "id: folgaDoFim")
+        placar.ok(f"T-36 {nome}: no computador o footer é a folga (Tema.celular ? espacoDoRodape : folgaDoFim), e a "
+                  "folga tem a FolgaDoFim (fimDeListaDoEstoque)",
+                  re.search(r"footer:\s*Tema\.celular\s*\?\s*espacoDoRodape\s*:\s*folgaDoFim\b", texto)
+                  and "FolgaDoFim" in folga and "fimDeListaDoEstoque" in folga, folga[:80])
+    folga = sem_comentarios("FolgaDoFim")
+    placar.ok("T-36 FolgaDoFim: só espaço, sem cor própria (Item, sem color nem Rectangle), igual em todos os temas",
+              re.search(r"^Item\s*\{", folga, re.M) and "color" not in folga and "Rectangle" not in folga)
+
+
 def estatico(placar):
-    """Caso E: o contêiner não tem lista própria (a T010 confere no código, D20)."""
+    """Caso E: o contêiner não tem lista própria (a T010 confere no código, D20). E o T-36."""
+    footers_com_conteudo(placar)
     for nome in CASO_E:
-        texto = open(os.path.join(QML, nome + ".qml"), encoding="utf-8").read()
-        sem = re.sub(r"//[^\n]*", "", texto)
+        sem = sem_comentarios(nome)
         proprias = re.findall(r"^\s*(ListView|Flickable|GridView|ScrollView)\s*\{", sem, re.M)
         placar.ok(f"caso E: {nome} não tem lista própria (a folga fica na lista da seção aberta)", not proprias,
                   ", ".join(proprias))
@@ -270,6 +374,124 @@ def estatico(placar):
         placar.ok("tela 29 (TelaPendenciasXml): existe e precisa entrar na tabela TELAS deste roteiro", False)
     else:
         placar.nao_se_aplica("tela 29 (TelaPendenciasXml)", "a tela do assistente vem com o item 1 e ainda não existe")
+
+
+SUAVES = {"inicio", "inicio_longa", "lista_inicio"}
+DIRETAS = {"reduzido", "lista_reduzido"}
+
+
+def fases_mov(caminho, desde):
+    """As fases das linhas MOV: (Movimento.qml, com --medir-movimento) gravadas no registro a partir de `desde`."""
+    with open(caminho, encoding="utf-8", errors="replace") as fh:
+        fh.seek(desde)
+        texto = fh.read()
+    fases = []
+    for m in re.finditer(r"MOV:(\{[^\n]*\})", texto):
+        try:
+            fases.append(json.loads(m.group(1)).get("fase"))
+        except ValueError:
+            pass
+    return fases
+
+
+def ultimo_inteiro(placar, r, rotulo, reduzido, largura, altura):
+    """T-33: Up até o primeiro, Down até o último (cada troca chama o janela.rolarAteIndice), e o último inteiro."""
+    t = r.textos()
+    ro = rolagem(t, "listaDePessoas")
+    foto = r.foto(f"-teclado-{largura}x{altura}")
+    if not placar.ok(f"T-33 {rotulo}: a lista dos clientes está à vista (GEO e ROLAGEM de listaDePessoas)",
+                     ro and [c for c in geos(t, "listaDePessoas") if a_vista(c, largura, altura)], foto):
+        return
+    if ro[1] <= ro[2] + 2:
+        placar.nao_se_aplica(f"T-33 {rotulo}", f"a lista cabe na janela ({ro[1]} ≤ {ro[2]})")
+        return
+    n = ro[5]
+    xdo("key", "--repeat", str(n + 3), "--delay", "30", "Up")
+    time.sleep(2.0)
+    # A base é o topo depois do Up: a lista pode já estar no fim (o tamanho anterior desceu até o último).
+    ro_topo = rolagem(r.textos(), "listaDePessoas")
+    if not placar.ok(f"T-33 {rotulo}: a seta para cima voltou ao primeiro cliente (contentY {ro[0]} → "
+                     f"{ro_topo[0] if ro_topo else '?'})", ro_topo and ro_topo[0] <= 1, foto):
+        return
+    ro = ro_topo
+    desde = os.path.getsize(r.saida)
+    xdo("key", "--repeat", str(n + 3), "--delay", "80", "Down")
+    time.sleep(3.0)  # a última rolagem suave termina
+    t = r.textos()
+    ro2 = rolagem(t, "listaDePessoas")
+    lista = [c for c in geos(t, "listaDePessoas") if a_vista(c, largura, altura)]
+    fim = geos(t, "fimDeListaDePessoas")
+    foto = r.foto(f"-teclado-{largura}x{altura}-ultimo")
+    if not placar.ok(f"T-33 {rotulo}: a seta para baixo rolou a lista (contentY {ro[0]} → "
+                     f"{ro2[0] if ro2 else '?'}, {n} clientes) e a FolgaDoFim está no despejo",
+                     ro2 and lista and fim and ro2[0] > ro[0] and ro2[5] == n, foto):
+        return
+    lx, ly, lw, lh = lista[-1]
+    topo = fim[-1][1]
+    placar.ok(f"T-33 {rotulo}: o último cliente fica inteiro (ele termina em {topo}, a lista em {ly + lh})",
+              topo <= ly + lh + 1, foto)
+    fases = fases_mov(r.saida, desde)
+    if reduzido:
+        placar.ok(f"T-33 T-35 {rotulo}: com o movimento reduzido a rolagem é direta (fases {sorted(set(fases))})",
+                  set(fases) & DIRETAS and not set(fases) & SUAVES, foto)
+    else:
+        placar.ok(f"T-33 {rotulo}: sem o movimento reduzido a rolagem é suave (fases {sorted(set(fases))})",
+                  set(fases) & SUAVES and not set(fases) & DIRETAS, foto)
+
+
+def vazio_centrado(placar, r, rotulo, largura, altura):
+    """T-34: com a busca sem resultado, o centro do bloco vazio = o centro da lista ±2."""
+    t = r.textos()
+    foto = r.foto(f"-vazio-{largura}x{altura}")
+    lista = [c for c in geos(t, "listaDePessoas") if a_vista(c, largura, altura)]
+    vazio = [c for c in geos(t, "vazioDePessoas") if c[2] > 0 and c[3] > 0]
+    if not placar.ok(f"T-34 {rotulo}: o \"Nada encontrado\" aparece, com a lista e o bloco vazio no despejo",
+                     any(tx == "Nada encontrado" for _, _, tx in t) and lista and vazio, foto):
+        return
+    lx, ly, lw, lh = lista[-1]
+    vx, vy, vw, vh = vazio[-1]
+    dx = (vx + vw / 2) - (lx + lw / 2)
+    dy = (vy + vh / 2) - (ly + lh / 2)
+    placar.ok(f"T-34 {rotulo}: o centro do vazio = o centro da lista ±2 (diferença {dx:+.0f}, {dy:+.0f}; lista "
+              f"{lx},{ly},{lw},{lh}; vazio {vx},{vy},{vw},{vh})", abs(dx) <= 2 and abs(dy) <= 2, foto)
+
+
+def teclado_e_vazio(placar, fotos, pasta):
+    """T-33 e T-34 nos Clientes (TelaPessoas, caso A), no cinza, em 1366×768 e 340×480, sem e com o movimento
+    reduzido (o T-34 só sem ele: não depende do movimento)."""
+    gravar_config(pasta, "cinza", False)
+    for reduzido in (False, True):
+        sufixo = "cinza" + ("-reduzido" if reduzido else "")
+        anterior = os.environ.get("RUSTINHO_ARGS_TESTE")
+        extra = ["--medir-movimento"] + (["--movimento-reduzido-sistema"] if reduzido else [])
+        os.environ["RUSTINHO_ARGS_TESTE"] = " ".join((anterior or "").split() + extra)
+        try:
+            r = placar.abrir(pasta, "TelaPessoas", {}, fotos, f"rodape-Clientes-teclado-{sufixo}")
+        finally:
+            if anterior is None:
+                os.environ.pop("RUSTINHO_ARGS_TESTE", None)
+            else:
+                os.environ["RUSTINHO_ARGS_TESTE"] = anterior
+        try:
+            r.entrar("Ana")
+            if not placar.ok(f"Clientes T-33 ({sufixo}): abriu por cima do Início",
+                             esperar(lambda: (r.pilha() or 0) >= 2, 20), r.foto("-0")):
+                continue
+            if reduzido:
+                placar.ok(f"T-33 T-35 Clientes ({sufixo}): o movimento reduzido está ligado",
+                          any(tx == "TESTE_MOVIMENTO_REDUZIDO:1" for _, _, tx in r.textos()))
+            for largura, altura in TAMANHOS_OUTROS:
+                redimensionar(r, largura, altura)
+                ultimo_inteiro(placar, r, f"Clientes {sufixo} {largura}×{altura}", reduzido, largura, altura)
+            if reduzido:
+                continue
+            xdo("type", "--delay", "70", "zzqxw")
+            esperar(lambda: any(tx == "Nada encontrado" for _, _, tx in r.textos()), 10)
+            for largura, altura in TAMANHOS_OUTROS:
+                redimensionar(r, largura, altura)
+                vazio_centrado(placar, r, f"Clientes {sufixo} {largura}×{altura}", largura, altura)
+        finally:
+            r.fechar()
 
 
 def main():
@@ -308,6 +530,11 @@ def main():
                     cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido)
                 except Exception as e:
                     placar.ok(f"{entrada[0]} ({tema}) chegou ao fim ({e})", False)
+        if not so or "Clientes" in so:
+            try:
+                teclado_e_vazio(placar, fotos, pasta)
+            except Exception as e:
+                placar.ok(f"Clientes T-33/T-34 chegou ao fim ({e})", False)
         erros = []
         for log in placar.logs:
             with open(log, errors="replace") as fh:

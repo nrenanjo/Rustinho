@@ -499,7 +499,8 @@ FocusScope {
         anchors.fill: parent
         anchors.margins: Tema.margem
         anchors.topMargin: Tema.margem - 12
-        anchors.bottomMargin: Tema.margem - 10
+        // 016 T011 (D20, caso F): o pé encosta na borda; a folga fica por dentro dele.
+        anchors.bottomMargin: 0
         spacing: 12
 
         Cabecalho {
@@ -893,6 +894,8 @@ FocusScope {
                 ListView {
                     id: listaItens
                     objectName: "listaDeItensDaOs"
+                    // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+                    footer: FolgaDoFim { objectName: "fimDeListaDeItensDaOs" }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -1077,11 +1080,13 @@ FocusScope {
                     radius: Tema.raio
                     color: Tema.pergaminho
                     palette.window: Tema.superficie(color)
-                    implicitHeight: 76
+                    // 016 T011 (D20, caso F): o pé encosta na borda, e a folga do fim fica por dentro dele.
+                    implicitHeight: 76 + Tema.margem
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 18
                         anchors.rightMargin: 18
+                        anchors.bottomMargin: Tema.margem
                         spacing: 22
                         ColumnLayout {
                             spacing: 0

@@ -272,6 +272,8 @@ FocusScope {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Tema.margem
+        // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
+        anchors.bottomMargin: 0
         anchors.topMargin: Tema.margem - 12
         spacing: 14
 
@@ -389,6 +391,8 @@ FocusScope {
         ListView {
             id: lista
             objectName: "listaDePecas"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            footer: FolgaDoFim { objectName: "fimDeListaDePecas" }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

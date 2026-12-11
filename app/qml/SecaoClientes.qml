@@ -44,6 +44,18 @@ FocusScope {
         ListView {
             id: lista
             objectName: "listaDeClientesDoPainel"
+            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
+            // A nota vai no fim da lista (como no Fluxo): fora dela, tomava a faixa de baixo.
+            footer: Column {
+                width: lista.width
+                Item { width: parent.width; height: 8 }
+                Nota {
+                    text: "Só entram as vendas com cliente cadastrado. Clique no nome para abrir o cadastro."
+                    font.pixelSize: 12
+                    width: parent.width
+                }
+                FolgaDoFim { objectName: "fimDeListaDeClientesDoPainel"; width: parent.width }
+            }
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -173,11 +185,6 @@ FocusScope {
                     Layout.fillWidth: true
                 }
             }
-        }
-        Nota {
-            text: "Só entram as vendas com cliente cadastrado. Clique no nome para abrir o cadastro."
-            font.pixelSize: 12
-            Layout.fillWidth: true
         }
     }
 
