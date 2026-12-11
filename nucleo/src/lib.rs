@@ -55,6 +55,8 @@ mod testes_t024b;
 mod testes_t024c;
 #[cfg(test)]
 mod testes_textos;
+#[cfg(test)]
+mod testes_triagem_pendencias;
 
 pub mod cadastros;
 pub mod catalogo;

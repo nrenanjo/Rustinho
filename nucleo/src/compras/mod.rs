@@ -21,6 +21,7 @@ pub mod nfe_xml;
 pub mod nome_proposto;
 pub mod pendencias;
 pub mod reposicao;
+pub mod triagem;
 
 use std::collections::{HashMap, HashSet};
 

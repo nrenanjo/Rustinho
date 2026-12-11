@@ -479,7 +479,7 @@ pub(crate) fn peca_por_gtins_inequivoco(
     crate::catalogo::codigos::pecas_pelos_gtins(conn, &codigos)
 }
 
-fn pessoa_existe(conn: &Connection, doc: &str) -> Resultado<Option<String>> {
+pub(crate) fn pessoa_existe(conn: &Connection, doc: &str) -> Resultado<Option<String>> {
     // N07: `documento <> ''` deixa o SQLite usar o índice parcial; nunca vem vazio.
     Ok(conn
         .query_row("SELECT id FROM pessoa WHERE documento = ?1 AND documento <> ''", [doc], |l| l.get(0))
@@ -1197,7 +1197,7 @@ fn na_ordem_do_banco(ids: Vec<String>) -> Vec<String> {
 }
 
 /// Os códigos que a busca por GTIN usa (os de `peca_por_gtins_inequivoco`).
-fn codigos_da_busca(gtins: &[nfe_xml::GtinXml], gtin_fallback: &str) -> Vec<String> {
+pub(crate) fn codigos_da_busca(gtins: &[nfe_xml::GtinXml], gtin_fallback: &str) -> Vec<String> {
     let mut codigos: Vec<String> = Vec::new();
     for g in gtins {
         let valido = gtin::gtin_valido(&g.codigo)
@@ -2244,6 +2244,9 @@ pub(crate) fn motivo_legivel(motivo: &str) -> &'static str {
         "peca_pelo_gtin" => {
             "O GTIN aponta para uma peça cadastrada; a importação não estava marcada para mexer em peças"
         }
+        // 016 T031 (D1 e R1): os motivos que só a triagem dá.
+        "codigo_original" => "O código do fornecedor é o código original de uma peça cadastrada: confira se é ela",
+        "certeza_desfeita" => "A ligação automática desta peça foi desfeita: confira antes de ligar de novo",
         _ => "Peça ainda não identificada no cadastro para este fornecedor",
     }
 }
@@ -2777,6 +2780,35 @@ mod comandos {
         tx.commit()?;
         Ok(resposta)
     }
+}
+
+/// 016 T031 (N-02): a decisão do `decidir` para uma nota de um item só, com "Fornecedores" e "Peças do fornecedor"
+/// marcados. Devolve o ramo ("pendencia:<motivo>", "gtin", "codigo_fornecedor", "nova"…) e a peça, se houver.
+#[cfg(test)]
+pub(crate) fn decisao_de_um_item(
+    conn: &Connection,
+    emitente: Emitente,
+    it: ItemXml,
+) -> Resultado<(String, Option<String>)> {
+    let mut lido = Lido::default();
+    let doc = emitente.documento.clone();
+    lido.fornecedores.insert(doc.clone(), (emitente, "2026-12-01".to_string()));
+    let chave = (doc, it.codigo.clone(), descricao_chave(&it));
+    lido.pecas_fornecedor.insert(chave, (it, "2026-12-01".to_string()));
+    let e = Entrada { fornecedores: true, pecas_fornecedor: true, ..Default::default() };
+    let d = decidir(conn, &e, &lido)?;
+    let Some(f) = d.forn.into_iter().next() else {
+        return Ok(("nada".to_string(), None));
+    };
+    Ok(match f.decisao {
+        DecisaoForn::Pendencia { motivo, candidatos } => (format!("pendencia:{motivo}"), candidatos.first().cloned()),
+        DecisaoForn::JaLigadoFecha { pid } => ("ja_ligado".to_string(), Some(pid)),
+        DecisaoForn::PeloGtin { pid, .. } => ("gtin".to_string(), Some(pid)),
+        DecisaoForn::PeloVinculo { pid, .. } => ("codigo_fornecedor".to_string(), Some(pid)),
+        DecisaoForn::MesmaDescricao { pid, .. } => ("mesma_descricao".to_string(), Some(pid)),
+        DecisaoForn::Nova { .. } => ("nova".to_string(), None),
+        DecisaoForn::Nada => ("nada".to_string(), None),
+    })
 }
 
 #[cfg(test)]
