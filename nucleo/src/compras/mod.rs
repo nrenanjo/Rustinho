@@ -18,6 +18,7 @@
 
 pub mod importar;
 pub mod nfe_xml;
+pub mod nome_proposto;
 pub mod pendencias;
 pub mod reposicao;
 
