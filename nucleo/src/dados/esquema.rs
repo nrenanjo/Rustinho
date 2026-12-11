@@ -166,9 +166,9 @@ pub const TABELAS: &[Tabela] = &[
     t("sync_par", Local, &["backup", "caminhos", "sync"]),
     t("sync_pendencia", Local, &["sync"]),
     t("sync_referencia", Local, &["sync"]),
-    // 016 (T030): o lote da recuperação das pendências; o escritor chega na T031 (até lá em AINDA_SEM_ESCRITOR).
-    t("xml_lote", Local, &[]),
-    t("xml_lote_item", Local, &[]),
+    // 016 (T030, T032): o lote da recuperação das pendências (compras::lote).
+    t("xml_lote", Local, &["lote"]),
+    t("xml_lote_item", Local, &["lote"]),
     t("xml_pendencia_identificacao", Local, &["pendencias"]),
 
     // Visões (saldos calculados na hora).
@@ -452,7 +452,7 @@ mod testes {
     /// lá elas são as únicas tabelas sem escritor além das visões. Cada uma sai daqui quando ganhar o escritor (o teste
     /// abaixo reprova se uma daqui ganhar escritor e continuar na lista); a lista tem de estar vazia no fim da fase B
     /// (T010).
-    const AINDA_SEM_ESCRITOR: &[&str] = &["xml_lote", "xml_lote_item"];
+    const AINDA_SEM_ESCRITOR: &[&str] = &[];
 
     /// T006b (P4): as tabelas do registro da cadeia de antes (a raiz-caixa), que ficaram na estrutura sem escritor
     /// (nenhuma migração nova na Beta). Ninguém volta a gravar nelas (o teste das dependências segura).

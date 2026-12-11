@@ -463,6 +463,8 @@ pub const NOMES_DAS_OPERACOES: &[(&str, &str)] = &[
     ("usuario_salvar", "Cadastro de usuário"),
     ("venda_cancelar", "Cancelamento de venda"),
     ("venda_concluir", "Venda"),
+    ("xml_lote_aplicar", "Lote de pendências de XML"),
+    ("xml_lote_desfazer", "Lote de pendências de XML desfeito"),
     ("xml_pendencia_resolver", "Pendência de XML resolvida"),
 ];
 

@@ -89,9 +89,27 @@ TELAS = [
     ("Vender", "TelaVender", {}, "F", ["listaDoCarrinho", "listaDeResultados"], ["peDaVenda", "peDaVendaEstreita"]),
     # D-T010-devolucao: a TelaDevolucao não tem pé fixo irmão da lista (o "Valor e como devolver" é um Flickable ao
     # lado, rolagemDoComo); as duas vão até a borda, como A + D.
-    ("Devolução", "TelaDevolucao", {}, "A+D", ["listaDaDevolucao", "rolagemDoComo"], []),
+    # 11/12 (mut12a): sem venda, a tela avisava "Venda não encontrada." e voltava; a medida pegava o aviso por cima
+    # (topo 200 contra 132 em 340×480). "VENDA" vira o id de uma venda concluída da loja de teste.
+    ("Devolução", "TelaDevolucao", {"vendaId": "VENDA"}, "A+D", ["listaDaDevolucao", "rolagemDoComo"], []),
     ("OS", "TelaOrdem", {}, "F", ["listaDeItensDaOs"], ["peDaOs"]),
+    # Revisão 16 (T011): as rolagens de página que ficaram sem a folga do fim. A coluna do carro e do cliente da OS
+    # (o container perdeu a margem de baixo) e o Resumo e os Indicadores do Painel (idem, com `+ 24` fixo).
+    ("OS carro", "TelaOrdem", {}, "D", ["rolagemDoCarro"], []),
+    ("Resumo do Painel", "TelaPainel", {"secao": "resumo"}, "D", ["rolagemDoResumo"], []),
+    ("Peças e vendedores", "TelaPainel", {"secao": "pecas"}, "D", ["rolagemDosIndicadores"], []),
+    # 11/12 (mut12a: M-70.24 e M-70d1 sobreviveram): abertas vazias, a lista de parcelas e o pé do carrinho não
+    # apareciam. Com o Zé (que tem conta) e com um orçamento carregado no carrinho.
+    ("Receber com conta", "TelaReceber", {"clienteInicial": "ZE"}, "B",
+     ["listaDeParcelas", "listaDeClientes", "rolagemDaTelaReceber"], []),
+    ("Vender com carrinho", "TelaVender", {"orcamentoId": "ORCAMENTO"}, "F", ["listaDoCarrinho", "listaDeResultados"],
+     ["peDaVenda", "peDaVendaEstreita"]),
+    # 11/12 (mut12a: M-70.27 sobreviveu): a OS nova abre sem itens. A loja de teste ganhou uma OS com MUITOS serviços.
+    ("OS com itens", "TelaOrdem", {"osId": "OS"}, "F", ["listaDeItensDaOs"], ["peDaOs"]),
 ]
+# Revisão 16 (T011): cartões fixos ao lado da lista que não são o pé do caso F: terminam pelo menos Tema.margem antes
+# da borda, como nas laterais (o container perdeu a margem de baixo; o cartão tem de guardar a dele).
+CARTOES_COM_MARGEM = {"Usuários": ["peDaFicha"]}
 CASO_E = ["TelaEstoque", "TelaPainel", "SecaoPagamentos"]
 
 
@@ -196,6 +214,16 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
         return
     nome, (x, y, w, h) = achada
     base_lista = y + h
+    # 11/12 (rod16a3): o `rotulo` daqui já vem com o tema e o tamanho ("Usuários cinza 1920×1080"); a tela é a da
+    # chave, antes do "@". Pelo rótulo a busca nunca achava nada e o cartão não era medido.
+    for cartao in CARTOES_COM_MARGEM.get(chave.split("@", 1)[0], []):
+        vistos = [c for c in geos(t, cartao) if a_vista(c, largura, altura)]
+        if not vistos:
+            placar.nao_se_aplica(f"T-30 {rotulo} ({cartao})", "o cartão não está à vista neste tamanho")
+            continue
+        cx, cy, cw, ch = vistos[-1]
+        placar.ok(f"T-30 {rotulo}: o cartão {cartao} termina pelo menos Tema.margem antes da borda "
+                  f"(fim {cy + ch}, limite {altura - m + 1})", cy + ch <= altura - m + 1, foto)
     if caso == "F":
         pe = None
         for n in pes:
@@ -218,8 +246,12 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
         if not so_30_31:
             # T-32 (T2-13): o botão mais baixo do pé termina Tema.margem antes da borda. O centro dos textos de dentro
             # do pé mais a metade da altura de um botão (Tema.toque 40 no computador).
+            # 11/12 (rod16b): sem os textos que um recorte esconde (RECORTE:x,y). A lista deixa itens prontos abaixo da
+            # parte à vista, e eles caíam dentro do pé (o "Serviço de teste 038" em 733, com o pé de 660 a 768).
+            escondidos = {tuple(tx.split(":", 1)[1].split(",")) for _, _, tx in t if tx.startswith("RECORTE:")}
             centros = [int(cy) for cx, cy, tx in t
-                       if not tx.startswith(("GEO:", "TITULO:", "ROLAGEM:", "TESTE_"))
+                       if not tx.startswith(("GEO:", "TITULO:", "ROLAGEM:", "TESTE_", "RECORTE:"))
+                       and (str(cx), str(cy)) not in escondidos
                        and px <= int(cx) <= px + pw and py <= int(cy) <= py + ph]
             if centros:
                 fundo = max(centros) + 20
@@ -285,6 +317,13 @@ def gravar_config(pasta, tema, reduzido):
 
 def cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido=False):
     rotulo, tela, props, caso, listas, pes = entrada
+    # Os ids da loja de teste: as telas abertas com dados (a lista cheia e o pé que só aparece com ela).
+    ids = {"VENDA": "SELECT id FROM venda WHERE situacao = 'concluida' ORDER BY rowid LIMIT 1",
+           "ZE": "SELECT id FROM pessoa WHERE nome = 'Zé da Oficina'",
+           # 11/12 (rod16a3): o orçamento é uma venda de tipo 'orcamento', não uma tabela à parte.
+           "ORCAMENTO": "SELECT id FROM venda WHERE tipo = 'orcamento' ORDER BY rowid LIMIT 1",
+           "OS": "SELECT id FROM ordem_servico WHERE defeito = 'Revisão de teste'"}
+    props = {k: (nav.ler(pasta, ids[v])[0][0] if v in ids else v) for k, v in props.items()}
     sufixo = f"{tema}{'-reduzido' if reduzido else ''}"
     anterior = os.environ.get("RUSTINHO_ARGS_TESTE")
     if reduzido:
@@ -311,8 +350,67 @@ def cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido=
             prefixo = "T-35 " if reduzido else ""
             medir(placar, r, f"{prefixo}{rotulo} {sufixo} {largura}×{altura}".strip(), caso, listas, pes, largura,
                   altura, foto, referencia, chave, so_30_31=(tema != "cinza" or reduzido))
+            if rotulo == "OS com itens" and not reduzido:
+                medir_linha_da_os(placar, r, f"{rotulo} {sufixo} {largura}×{altura}", largura, altura)
+        if rotulo == "OS com itens" and not reduzido:
+            # T-90 no celular em pé: a lista de 372 px pede o modo de 4 linhas (em 340×480 ela não aparece).
+            redimensionar(r, 400, 800)
+            medir_linha_da_os(placar, r, f"{rotulo} {sufixo} 400×800", 400, 800)
     finally:
         r.fechar()
+
+
+def medir_linha_da_os(placar, r, rotulo, largura, altura):
+    """T-90 (016): a linha do item da OS cabe na lista. Em 1024×600 ela pedia uns 600 px numa lista de 522: a descrição
+    sumia, o valor saía cortado e a lixeira ficava fora. Mede a primeira linha inteira à vista: a descrição (ou a peça)
+    com pelo menos 150 px, o total com pelo menos 80 px antes da lixeira, e a lixeira dentro da lista. No estreito a OS
+    mostra uma parte de cada vez: toca em "Peças e serviços" e, no fim, volta ao "Carro e cliente"."""
+    t = r.textos()
+    trocou = False
+    if not any(a_vista(c, largura, altura) for c in geos(t, "listaDeItensDaOs")):
+        trocou = r.clicar("Peças e serviços")
+        time.sleep(1.2)
+        t = r.textos()
+    try:
+        foto = r.foto(f"-{largura}x{altura}-linha")
+        vistas = [c for c in geos(t, "listaDeItensDaOs") if a_vista(c, largura, altura)]
+        if not vistas and largura < 760 and altura < 560 and geos(t, "listaDeItensDaOs"):
+            # 11/12 (rod16c): em 340×480 o cabeçalho da OS ocupa a janela e a lista fica abaixo da borda, mesmo na aba
+            # "Peças e serviços" (foto ...-340x480-linha). É a dívida D-T011-pequena, não a linha do item: dito e
+            # contado. O modo de 4 linhas é medido em 400×800 (celular em pé), no fim da rodada.
+            placar.nao_se_aplica(f"T-90 {rotulo}", "a lista fica abaixo da borda nesta altura (D-T011-pequena)")
+            return
+        if not placar.ok(f"T-90 {rotulo}: a lista de itens está à vista", vistas, foto):
+            return
+        lx, ly, lw, lh = vistas[-1]
+
+        def dentro(nome):
+            return [c for c in geos(t, nome) if c[2] > 0 and ly - 1 <= c[1] and c[1] + c[3] <= ly + lh + 1]
+
+        lixeiras = dentro("lixeiraDoItemDaOs")
+        totais = dentro("totalDoItemDaOs")
+        descricoes = dentro("descricaoDoItemDaOs") + dentro("pecaDoItemDaOs")
+        if not placar.ok(f"T-90 {rotulo}: há uma linha inteira à vista (lixeira, total e descrição)",
+                         lixeiras and totais and descricoes, foto):
+            return
+        lix = min(lixeiras, key=lambda c: c[1])
+        # A linha da lixeira: o total e a descrição que ficam na mesma faixa de altura (a linha tem até 4 andares).
+        linha = [c for c in totais + descricoes if c[1] < lix[1] + lix[3] + 160 and c[1] + c[3] > lix[1] - 160]
+        tot = min([c for c in totais if c in linha] or totais, key=lambda c: abs(c[1] - lix[1]))
+        desc = min([c for c in descricoes if c in linha] or descricoes, key=lambda c: abs(c[1] - lix[1]))
+        placar.ok(f"T-90 {rotulo}: a lixeira termina dentro da lista (lixeira {lix[0] + lix[2]}, lista {lx + lw})",
+                  lix[0] >= lx and lix[0] + lix[2] <= lx + lw + 1, foto)
+        placar.ok(f"T-90 {rotulo}: o total cabe inteiro (largura {tot[2]} ≥ 80, fim {tot[0] + tot[2]}, "
+                  f"lista {lx + lw})", tot[2] >= 80 and tot[0] + tot[2] <= lx + lw + 1, foto)
+        mesma = abs((tot[1] + tot[3] / 2) - (lix[1] + lix[3] / 2)) <= lix[3]
+        placar.ok(f"T-90 {rotulo}: o total não fica por baixo da lixeira (total até {tot[0] + tot[2]}, "
+                  f"lixeira de {lix[0]})", not mesma or tot[0] + tot[2] <= lix[0] + 1, foto)
+        placar.ok(f"T-90 {rotulo}: a descrição tem largura de uso (largura {desc[2]} ≥ 150, fim {desc[0] + desc[2]}, "
+                  f"lista {lx + lw})", desc[2] >= 150 and desc[0] >= lx and desc[0] + desc[2] <= lx + lw + 1, foto)
+    finally:
+        if trocou:
+            r.clicar("Carro e cliente")
+            time.sleep(1.2)
 
 
 def sem_comentarios(nome):

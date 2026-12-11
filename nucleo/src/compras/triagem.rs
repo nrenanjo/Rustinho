@@ -187,7 +187,10 @@ pub struct Contexto {
     por_codigo: HashMap<(String, String), Vec<(String, String)>>,
     /// GTIN → [(pendência, descrição compacta)].
     por_gtin: HashMap<String, Vec<(String, String)>>,
-    lotes_desfeitos: HashSet<String>,
+    /// B1 (T033, D-T033-B1): as pendências que passaram por um lote de **certezas** desfeito, pelo retrato do lote
+    /// (`pendencias_json`) ou pelo `lote_id` da pendência: a certeza desfeita não volta sozinha. Um lote de peças
+    /// novas desfeito não conta (a peça que ele criou foi apagada ou desativada e não volta como candidata).
+    desfeitas: HashSet<String>,
 }
 
 impl Contexto {
@@ -208,8 +211,14 @@ impl Contexto {
                 ctx.por_gtin.entry(c).or_default().push((p.id.clone(), desc.clone()));
             }
         }
-        let mut stmt = conn.prepare("SELECT id FROM xml_lote WHERE tipo = 'certezas' AND estado = 'desfeito'")?;
-        ctx.lotes_desfeitos = stmt.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
+        let mut stmt = conn.prepare(
+            "SELECT j.value FROM xml_lote l, json_each(l.pendencias_json) j
+              WHERE l.estado = 'desfeito' AND l.tipo = 'certezas' AND json_valid(l.pendencias_json)
+             UNION
+             SELECT p.id FROM xml_pendencia_identificacao p JOIN xml_lote l ON l.id = p.lote_id
+              WHERE l.estado = 'desfeito' AND l.tipo = 'certezas'",
+        )?;
+        ctx.desfeitas = stmt.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
         Ok(ctx)
     }
 
@@ -294,7 +303,7 @@ pub fn classificar_pendencia(conn: &Connection, ctx: &Contexto, p: &PendenciaLid
         if ctx.outra_descricao(p) {
             return Ok(Destino::escolha(MOTIVO_OUTRA_DESCRICAO, vec![pid.clone()]));
         }
-        if p.lote_id.as_ref().is_some_and(|l| ctx.lotes_desfeitos.contains(l)) {
+        if ctx.desfeitas.contains(&p.id) {
             return Ok(Destino::escolha(MOTIVO_CERTEZA_DESFEITA, vec![pid.clone()]));
         }
     }
@@ -497,4 +506,153 @@ pub fn triagem(conn: &Connection, filtro: &Filtro) -> Resultado<Triagem> {
     chave.update(b"\0");
     chave.update(impressao.as_bytes());
     Ok(Triagem { itens, contagem, por_motivo, por_fornecedor, impressao, chave_certezas: hex(chave) })
+}
+
+// ------------------------------------------------------------------------------------------- a página (T034)
+
+/// R1.31: o maior tamanho de uma página.
+pub const PAGINA_MAX: usize = 200;
+
+/// R1.31: onde a página parou. A ordem é `criado_em DESC, id ASC`; o `id` desempata as pendências criadas no mesmo
+/// instante (M-42), para nenhuma repetir nem faltar na divisa das páginas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Cursor {
+    pub criado_em: String,
+    pub id: String,
+}
+
+/// O pedido de uma página: o filtro da triagem, o monte (vazio: todos), onde a anterior parou e quantas.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PedidoPagina {
+    #[serde(flatten)]
+    pub filtro: Filtro,
+    /// "certeza", "nova", "escolha" ou "gerente".
+    pub destino: Option<String>,
+    pub depois_de: Option<Cursor>,
+    /// Até `PAGINA_MAX`; vazio ou maior: `PAGINA_MAX`.
+    pub quantidade: Option<usize>,
+}
+
+/// Uma linha da página: a pendência, o destino de agora (com as candidatas), o nome proposto (D9) e a marca "vale
+/// conferir" (D10). O `no_xml` é sempre a descrição como veio: o Rustinho nunca escreve um nome que não esteja nele.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinhaDaPagina {
+    pub pendencia_id: String,
+    pub criado_em: String,
+    pub motivo_gravado: String,
+    pub fornecedor_documento: String,
+    pub codigo_fornecedor: String,
+    pub numero_nfe: String,
+    #[serde(flatten)]
+    pub destino: Destino,
+    pub nome_proposto: String,
+    /// D9: o código original tirado da descrição (vazio fora da regra).
+    pub codigo_original: String,
+    pub no_xml: String,
+    pub vale_conferir: bool,
+}
+
+/// Uma página e onde ela parou (vazio: acabou).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pagina {
+    pub itens: Vec<LinhaDaPagina>,
+    pub depois_de: Option<Cursor>,
+}
+
+fn nome_do_destino(d: &Destino) -> &'static str {
+    match d {
+        Destino::Certeza { .. } => "certeza",
+        Destino::Nova => "nova",
+        Destino::Escolha { .. } => "escolha",
+        Destino::Gerente { .. } => "gerente",
+    }
+}
+
+/// R1.31: a consulta da página (o teste confere o plano com os índices da 0038).
+pub(crate) fn sql_pagina() -> String {
+    format!(
+        "{SQL_PENDENCIA} WHERE situacao = 'pendente'
+            AND (?1 IS NULL OR fornecedor_documento = ?1) AND (?2 IS NULL OR chave_nfe = ?2)
+            AND (?3 IS NULL OR criado_em < ?3 OR (criado_em = ?3 AND id > ?4))
+          ORDER BY criado_em DESC, id ASC LIMIT ?5"
+    )
+}
+
+/// R1.31: uma página das pendências pendentes, em ordem estável. Com o filtro de monte, varre (de `PAGINA_MAX` em
+/// `PAGINA_MAX`) até juntar a página ou acabar; o cursor devolvido é o da última pendência olhada, mesmo que ela
+/// não tenha entrado, para a próxima página não olhar de novo. Só lê.
+pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
+    if let Some(d) = pedido.destino.as_deref() {
+        if !["certeza", "nova", "escolha", "gerente"].contains(&d) {
+            return Err(crate::erro::Erro::validacao("Escolha um monte que existe."));
+        }
+    }
+    let quantidade = pedido.quantidade.unwrap_or(PAGINA_MAX).clamp(1, PAGINA_MAX);
+    let ctx = Contexto::ler(conn)?;
+    let mut stmt = conn.prepare_cached(&sql_pagina())?;
+    let mut cursor = pedido.depois_de.clone();
+    let mut itens = Vec::with_capacity(quantidade);
+    loop {
+        let (c_em, c_id) = match &cursor {
+            Some(c) => (Some(c.criado_em.as_str()), Some(c.id.as_str())),
+            None => (None, None),
+        };
+        let lote: Vec<PendenciaLida> = stmt
+            .query_map(
+                params![pedido.filtro.fornecedor_documento, pedido.filtro.chave_nfe, c_em, c_id, PAGINA_MAX as i64],
+                da_linha,
+            )?
+            .collect::<Result<_, _>>()?;
+        let acabou = lote.len() < PAGINA_MAX;
+        for p in lote {
+            cursor = Some(Cursor { criado_em: p.criado_em.clone(), id: p.id.clone() });
+            let destino = classificar_pendencia(conn, &ctx, &p)?;
+            if pedido.destino.as_deref().is_some_and(|d| d != nome_do_destino(&destino)) {
+                continue;
+            }
+            let (nome_proposto, codigo_original) = match super::nome_proposto::separar_codigo_grudado(&p.descricao) {
+                Some(g) => (g.resto.to_string(), g.codigo.to_string()),
+                None => (p.descricao.clone(), String::new()),
+            };
+            itens.push(LinhaDaPagina {
+                vale_conferir: super::nome_proposto::vale_conferir(&nome_proposto),
+                pendencia_id: p.id,
+                criado_em: p.criado_em,
+                motivo_gravado: p.motivo,
+                fornecedor_documento: p.fornecedor_documento,
+                codigo_fornecedor: p.codigo_fornecedor,
+                numero_nfe: p.numero_nfe,
+                destino,
+                nome_proposto,
+                codigo_original,
+                no_xml: p.descricao,
+            });
+            if itens.len() == quantidade {
+                // Parou cheia: só acabou se não sobrou nada depois desta.
+                let sobra = conn
+                    .query_row(
+                        "SELECT 1 FROM xml_pendencia_identificacao WHERE situacao = 'pendente'
+                            AND (?1 IS NULL OR fornecedor_documento = ?1) AND (?2 IS NULL OR chave_nfe = ?2)
+                            AND (criado_em < ?3 OR (criado_em = ?3 AND id > ?4)) LIMIT 1",
+                        params![
+                            pedido.filtro.fornecedor_documento,
+                            pedido.filtro.chave_nfe,
+                            cursor.as_ref().map(|c| c.criado_em.as_str()),
+                            cursor.as_ref().map(|c| c.id.as_str())
+                        ],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some();
+                return Ok(Pagina { itens, depois_de: if sobra { cursor } else { None } });
+            }
+        }
+        if acabou {
+            return Ok(Pagina { itens, depois_de: None });
+        }
+    }
 }

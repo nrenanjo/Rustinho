@@ -147,6 +147,11 @@ const CRIAM: &[&str] = &[
     "importar_cadastros",
 ];
 
+/// Comandos de `NAO_REPETIR` que ainda não têm tela: o núcleo chegou antes. 016: o lote de pendências do XML
+/// (T032) e o desfazer dele (T033); as telas são a T035 e a T038, que tiram os comandos daqui. Fora desta lista, todo
+/// comando tem de aparecer numa tela.
+const SEM_TELA_AINDA: &[&str] = &["xml_lote_aplicar", "xml_lote_desfazer"];
+
 /// Os caminhos que levam a chave ao núcleo.
 const CAMINHOS: &[&str] =
     &["Api.gravar(", "Api.gravarDemorado(", "chamarGerente(", "chamarGerenteDemorado(", "secao.acao("];
@@ -223,6 +228,11 @@ fn telas_mandam_a_chave() {
     // Todos os comandos têm ao menos um caminho com chave nas telas.
     let tudo: String = telas().into_iter().map(|(_, t)| t).collect();
     for c in NAO_REPETIR {
+        if SEM_TELA_AINDA.contains(c) {
+            // Quando a tela chegar, o comando sai desta lista (e passa pela conferência da chave acima).
+            assert!(!tudo.contains(&format!("\"{c}\"")), "{c} já tem tela: tire-o de SEM_TELA_AINDA");
+            continue;
+        }
         assert!(tudo.contains(&format!("\"{c}\"")), "{c} não aparece em tela nenhuma");
     }
     // Os caminhos de fato põem a chave, e não há janela de tempo nem resumo.

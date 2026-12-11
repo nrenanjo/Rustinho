@@ -656,10 +656,12 @@ FocusScope {
                 Layout.preferredWidth: Tema.estreito ? -1 : 420
                 Layout.fillWidth: Tema.estreito
                 Layout.fillHeight: true
-                contentHeight: lado.implicitHeight
+                // 016 T011 (revisão 16, caso D): a folga do fim depois do conteúdo, como nas outras rolagens.
+                contentHeight: lado.implicitHeight + Tema.margem
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 interactive: contentHeight > height
+                FolgaDoFim { objectName: "fimDeRolagemDoCarro"; y: lado.implicitHeight }
                 ColumnLayout {
                     id: lado
                     width: parent.width
@@ -865,14 +867,21 @@ FocusScope {
             // ---------- Peças e serviços ----------
             ColumnLayout {
                 visible: !Tema.estreito || tela.parte === "pecas"
-                spacing: 10
+                // 016 T011 (rod16b, caso F): sem espaço entre a lista e o pé. A folga do fim (FolgaDoFim) já deixa
+                // Tema.margem depois do último item; os 10 px de antes ficam como margem de cada um dos outros.
+                spacing: 0
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
+                // 016 T090 (rod16d, 400×800): na tela fina o rótulo, que repete a pílula "Peças e serviços", sai e
+                // os dois botões ficam lado a lado. Antes eram três andares (uns 96 px) e a lista ficava com 140 px,
+                // menos que um item: nenhum aparecia inteiro.
                 Linha {
                     spacing: 10
+                    colunasEstreito: 2
                     Layout.fillWidth: true
-                    Rotulo { text: "Peças e mão de obra"; Layout.fillWidth: true }
+                    Layout.bottomMargin: 10
+                    Rotulo { visible: !Tema.fino; text: "Peças e mão de obra"; Layout.fillWidth: true }
                     Botao {
                         visible: !tela.travada
                         text: "Peça"
@@ -915,28 +924,47 @@ FocusScope {
                         function focarPreco() {
                             precoItem.focar()
                         }
+                        // 016 T090: a linha pedia uns 600 px e, em 1024×600, a lista tem 522: a descrição sumia, o
+                        // valor saía cortado e a lixeira ficava fora. Pela largura da lista: 0 = uma linha só (como
+                        // antes), 1 = duas (a descrição e a lixeira em cima, os números embaixo), 2 = três (celular: a descrição em cima,
+                        // entre o selo e a lixeira, com uns 190 px; embaixo qtd e preço; depois desconto e total). Com
+                        // quatro andares o item pedia uns 210 px e, em 400×800, a lista tem menos que isso (rod16d).
+                        readonly property int modo: listaItens.width >= 760 ? 0 : listaItens.width >= 480 ? 1 : 2
                         width: listaItens.width
-                        implicitHeight: 74
+                        implicitHeight: modo === 0 ? 74 : grade.implicitHeight + 24
                         radius: Tema.raio
                         // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                         readonly property bool par: (index + 1) % 2 === 0 && !c.erro && !servico
                         color: c.erro ? Tema.rosa : servico ? Tema.verde : Tema.faixa(li.par)
                         palette.window: Tema.superficie(color)
-                        RowLayout {
+                        // Modo 0: selo, descrição, qtd, preço, desconto, total, lixeira numa linha.
+                        // Modo 1: selo, descrição e lixeira; embaixo qtd, preço, desconto e o total à direita.
+                        // Modo 2: selo, descrição e lixeira; qtd e preço; desconto e o total à direita.
+                        GridLayout {
+                            id: grade
                             anchors.fill: parent
                             anchors.leftMargin: 14
                             anchors.rightMargin: 8
-                            spacing: 10
+                            anchors.topMargin: li.modo === 0 ? 0 : 12
+                            anchors.bottomMargin: li.modo === 0 ? 0 : 12
+                            columnSpacing: 10
+                            rowSpacing: 8
                             enabled: !tela.travada
                             Chip {
                                 texto: li.servico ? "serviço" : "peça"
                                 color: Tema.vela(0.55)
                                 corTexto: li.servico ? Tema.verdeEscuro : Tema.tintaSuave
-                                Layout.alignment: Qt.AlignVCenter
+                                Layout.row: 0
+                                Layout.column: 0
+                                Layout.alignment: Qt.AlignVCenter | Qt.AlignLeft
                             }
                             ColumnLayout {
+                                objectName: "pecaDoItemDaOs"
                                 visible: !li.servico
                                 spacing: 0
+                                Layout.row: 0
+                                Layout.column: 1
+                                Layout.columnSpan: li.modo === 1 ? 3 : 1
                                 Layout.fillWidth: true
                                 Text {
                                     text: li.c.descricao || ""
@@ -962,12 +990,16 @@ FocusScope {
                             }
                             Campo {
                                 id: descricaoServico
+                                objectName: "descricaoDoItemDaOs"
                                 visible: li.servico
                                 texto: li.e.descricao || ""
                                 dica: "O que vai ser feito (ex.: troca de pastilhas)"
                                 sugestoes: tela.servicosComuns
                                 maximo: 120
                                 altura: 42
+                                Layout.row: 0
+                                Layout.column: 1
+                                Layout.columnSpan: li.modo === 1 ? 3 : 1
                                 Layout.fillWidth: true
                                 Layout.alignment: Qt.AlignVCenter
                                 onEditado: tela.mudarItem(li.index, "descricao", texto)
@@ -981,6 +1013,8 @@ FocusScope {
                                 sufixo: li.servico ? "×" : (li.c.unidade || "")
                                 altura: 42
                                 Layout.preferredWidth: 96
+                                Layout.row: li.modo === 0 ? 0 : 1
+                                Layout.column: li.modo === 0 ? 2 : 0
                                 Layout.alignment: Qt.AlignVCenter
                                 onEditado: tela.mudarItem(li.index, "quantidade", texto)
                             }
@@ -993,6 +1027,9 @@ FocusScope {
                                 dica: li.servico ? "valor" : ""
                                 altura: 42
                                 Layout.preferredWidth: 124
+                                Layout.row: li.modo === 0 ? 0 : 1
+                                Layout.column: li.modo === 0 ? 3 : 1
+                                Layout.columnSpan: li.modo === 2 ? 2 : 1
                                 Layout.alignment: Qt.AlignVCenter
                                 onEditado: tela.mudarItem(li.index, "preco", texto)
                             }
@@ -1003,10 +1040,13 @@ FocusScope {
                                 maximo: 10
                                 altura: 42
                                 Layout.preferredWidth: 104
+                                Layout.row: li.modo === 0 ? 0 : li.modo === 1 ? 1 : 2
+                                Layout.column: li.modo === 0 ? 4 : li.modo === 1 ? 2 : 0
                                 Layout.alignment: Qt.AlignVCenter
                                 onEditado: tela.mudarItem(li.index, "desconto", texto)
                             }
                             Text {
+                                objectName: "totalDoItemDaOs"
                                 text: li.c.total ? "R$ " + li.c.total : ""
                                 textFormat: Text.PlainText
                                 color: Tema.tintaDaFaixa(li.par)
@@ -1015,13 +1055,23 @@ FocusScope {
                                 font.pixelSize: 16
                                 horizontalAlignment: Text.AlignRight
                                 Layout.preferredWidth: 104
+                                Layout.minimumWidth: implicitWidth
+                                Layout.row: li.modo === 0 ? 0 : li.modo === 1 ? 1 : 2
+                                Layout.column: li.modo === 0 ? 5 : li.modo === 1 ? 3 : 1
+                                Layout.columnSpan: li.modo === 0 ? 1 : 2
+                                Layout.fillWidth: li.modo !== 0
+                                Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
                             }
                             Botao {
+                                objectName: "lixeiraDoItemDaOs"
                                 visible: !tela.travada
                                 tipo: "discreto"
                                 icone: "lixeira"
                                 text: ""
                                 altura: 36
+                                Layout.row: 0
+                                Layout.column: li.modo === 0 ? 6 : li.modo === 1 ? 4 : 2
+                                Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
                                 onClicked: tela.tirar(li.index)
                             }
                         }
@@ -1123,11 +1173,12 @@ FocusScope {
                         }
                     }
                 }
-                TextoErro { text: tela.calc && tela.calc.erro && tela.alterado ? tela.calc.erro : ""; Layout.fillWidth: true }
+                TextoErro { text: tela.calc && tela.calc.erro && tela.alterado ? tela.calc.erro : ""; Layout.fillWidth: true; Layout.topMargin: 10 }
 
                 // Outras vezes que o carro veio
                 Text {
                     visible: !!tela.ficha && tela.ficha.historico.length > 0
+                    Layout.topMargin: 10
                     text: tela.ficha ? "Este carro já veio: " + tela.ficha.historico.slice(0, 4).map(h => "OS " + h.numero + " (" + (h.caixa ? h.caixa + ", " : "") + h.quando + ")").join(", ") : ""
                     textFormat: Text.PlainText
                     color: Tema.tintaSuaveNo(palette.window)

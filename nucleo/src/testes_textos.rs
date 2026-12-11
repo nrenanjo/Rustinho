@@ -1397,6 +1397,49 @@ fn erro_do_banco_g3() -> crate::Erro {
     ))
 }
 
+/// 016 (foto do mut12a: "Venda não encontrado."): a frase do `Erro::NaoEncontrado` concorda com o gênero. Lê o
+/// código: toda palavra usada em `NaoEncontrado` (com o texto entre aspas) está numa das duas listas de `erro.rs`, e a frase sai certa.
+#[test]
+fn nao_encontrado_concorda_com_o_genero() {
+    use crate::Erro;
+    fn ler(d: &std::path::Path, achadas: &mut std::collections::BTreeSet<String>) {
+        for e in std::fs::read_dir(d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                ler(&p, achadas);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let texto = std::fs::read_to_string(&p).unwrap();
+                for parte in texto.split("NaoEncontrado(\"").skip(1) {
+                    achadas.insert(parte.split('"').next().unwrap().to_string());
+                }
+            }
+        }
+    }
+    let mut achadas = std::collections::BTreeSet::new();
+    ler(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut achadas);
+    assert!(achadas.len() > 20, "a leitura achou poucas palavras: {achadas:?}");
+    let sem_lista: Vec<&String> = achadas
+        .iter()
+        .filter(|a| !crate::erro::FEMININOS.contains(&a.as_str()) && !crate::erro::MASCULINOS.contains(&a.as_str()))
+        .collect();
+    assert!(sem_lista.is_empty(), "palavras sem gênero em erro.rs (FEMININOS ou MASCULINOS): {sem_lista:?}");
+    for (palavra, frase) in [
+        ("Venda", "Venda não encontrada."),
+        ("Ordem de serviço", "Ordem de serviço não encontrada."),
+        ("Nota fiscal", "Nota fiscal não encontrada."),
+        ("Cliente", "Cliente não encontrado."),
+        ("Caixa", "Caixa não encontrado."),
+    ] {
+        assert_eq!(Erro::NaoEncontrado(palavra.into()).para_a_tela(), frase);
+    }
+    for f in crate::erro::FEMININOS {
+        assert!(Erro::NaoEncontrado((*f).into()).to_string().ends_with(" não encontrada."), "{f}");
+    }
+    for m in crate::erro::MASCULINOS {
+        assert!(Erro::NaoEncontrado((*m).into()).to_string().ends_with(" não encontrado."), "{m}");
+    }
+}
+
 /// Confere que a tabela tem as 5 variantes de `Erro`: com uma variante nova, este `match` não compila.
 fn variante_g3(e: &crate::Erro) -> &'static str {
     use crate::Erro;
@@ -1416,7 +1459,7 @@ fn t024b_g3_para_a_tela_por_variante() {
         (Erro::validacao("Frase de teste da G3."), "Frase de teste da G3."),
         (Erro::campo("x", "Frase de teste da G3."), "Frase de teste da G3."),
         (Erro::SemSessao, "Entre com seu usuário para continuar."),
-        (Erro::NaoEncontrado("Peça".into()), "Peça não encontrado."),
+        (Erro::NaoEncontrado("Peça".into()), "Peça não encontrada."),
         (erro_do_banco_g3(), FRASE_SEGURA_G3),
         (Erro::Interno(SISTEMA_G3.into()), FRASE_SEGURA_G3),
     ];

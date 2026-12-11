@@ -76,12 +76,53 @@ impl Erro {
     }
 }
 
+/// O que pode faltar (`Erro::NaoEncontrado`) e é palavra feminina: a frase diz "não encontrada".
+pub const FEMININOS: &[&str] = &[
+    "Categoria",
+    "Compra",
+    "Conta",
+    "Devolução",
+    "Encomenda",
+    "Identidade deste caixa",
+    "Nota fiscal",
+    "Ordem de serviço",
+    "Parcela",
+    "Peça",
+    "Pendência",
+    "Pendência de identificação",
+    "Regra de ST",
+    "Venda",
+];
+
+/// O que pode faltar e é palavra masculina ("não encontrado"). Toda palavra nova entra numa das duas listas (o teste
+/// `testes_textos::nao_encontrado_concorda_com_o_genero` lê o código e reprova a que faltar).
+pub const MASCULINOS: &[&str] = &[
+    "Cadastro",
+    "Caixa",
+    "Cheque",
+    "Cliente",
+    "Conflito",
+    "Convite",
+    "Fechamento",
+    "Movimento",
+    "Orçamento",
+    "Pagamento",
+    "Recebimento",
+    "Usuário",
+    "Vale-troca",
+    "Vendedor",
+];
+
 impl fmt::Display for Erro {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Erro::Validacao { mensagem, .. } => write!(f, "{mensagem}"),
             Erro::SemSessao => write!(f, "Entre com seu usuário para continuar."),
-            Erro::NaoEncontrado(o_que) => write!(f, "{o_que} não encontrado."),
+            // 016 (revisão 16, foto do mut12a): "Venda não encontrado." Concorda com o gênero do que faltou.
+            Erro::NaoEncontrado(o_que) => {
+                let fim = if FEMININOS.contains(&o_que.as_str()) { "encontrada" } else { "encontrado" };
+                write!(f, "{o_que} não {fim}.")
+            }
             Erro::Banco(e) => write!(f, "Erro no banco de dados: {e}"),
             Erro::Interno(msg) => write!(f, "Erro interno: {msg}"),
         }

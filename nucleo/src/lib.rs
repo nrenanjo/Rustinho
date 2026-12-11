@@ -34,6 +34,8 @@ mod testes_loja;
 #[cfg(test)]
 mod testes_loja_antiga;
 #[cfg(test)]
+mod testes_lote_pendencias;
+#[cfg(test)]
 mod testes_modo_seguro;
 #[cfg(test)]
 mod testes_nav;

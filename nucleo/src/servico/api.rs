@@ -160,14 +160,18 @@ fn acao_de_consulta(acao: &str) -> Resultado<&'static str> {
 /// desconto máximo, na comissão (R4) e no CSOSN (R24); pessoa_salvar, no
 /// limite de crédito; unidade_salvar, na unidade fracionada;
 /// fiscal_automatico, que troca o CSOSN das peças pelo automático (R24); e
-/// xml_pendencia_resolver, ao descartar a pendência (R6).
-const AS_VEZES_DO_GERENTE: &[&str] = &[
+/// xml_pendencia_resolver, ao descartar a pendência (R6); xml_lote_aplicar,
+/// quando o lote descarta (016 D23: o gerente uma vez por lote); e
+/// xml_lote_desfazer, quando o lote desfeito tinha descarte (016 D5).
+pub(crate) const AS_VEZES_DO_GERENTE: &[&str] = &[
     "produto_salvar",
     "compra_lancar",
     "pessoa_salvar",
     "unidade_salvar",
     "fiscal_automatico",
     "xml_pendencia_resolver",
+    "xml_lote_aplicar",
+    "xml_lote_desfazer",
 ];
 
 /// O comando pode pedir a senha do gerente? (os do gerente e os que só às
@@ -187,6 +191,8 @@ fn nome_da_liberacao(comando: &str) -> String {
         "unidade_salvar" => nome_da_acao("unidade_fracionada"),
         "fiscal_automatico" => "passar o CSOSN das peças para automático".into(),
         "xml_pendencia_resolver" => nome_da_acao("pendencia_xml"),
+        "xml_lote_aplicar" => "descartar pendências de identificação do XML num lote".into(),
+        "xml_lote_desfazer" => "desfazer um lote de pendências do XML que descartou itens".into(),
         "cheque_desfazer" => "desfazer o depósito, o repasse ou a devolução de um cheque".into(),
         _ => nome_da_acao(acao_do_comando(comando).unwrap_or("precos")),
     }
@@ -407,6 +413,8 @@ pub const NAO_REPETIR: &[&str] = &[
     "caixa_retirar",
     "pendencia_arquivar",
     "xml_pendencia_resolver",
+    "xml_lote_aplicar",
+    "xml_lote_desfazer",
 ];
 
 /// R0 (QT-1): comandos de `NAO_REPETIR` cuja operação NÃO é marcada no banco. `backup_restaurar` troca o
@@ -544,6 +552,7 @@ const TABELAS: &[&[Comando]] = &[
     fiscal_porta::COMANDOS,
     nota_fiscal::COMANDOS,
     importar::COMANDOS,
+    crate::compras::lote::COMANDOS,
     menu::COMANDOS,
     oficina::COMANDOS,
     pagar::COMANDOS,

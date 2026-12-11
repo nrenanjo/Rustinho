@@ -33,11 +33,15 @@ FocusScope {
 
     Flickable {
         id: rolagem
+        objectName: "rolagemDoResumo"
         anchors.fill: parent
         clip: true
-        contentHeight: corpo.implicitHeight + 24
+        // 016 T011 (revisão 16, caso D): a folga do fim é a de todas as telas (Tema.margem), não 24 fixo.
+        contentHeight: corpo.implicitHeight + Tema.margem
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+
+        FolgaDoFim { objectName: "fimDeRolagemDoResumo"; y: corpo.implicitHeight }
 
         ColumnLayout {
             id: corpo

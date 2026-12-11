@@ -131,6 +131,10 @@ fn descrever(acao: &str) -> &'static str {
         "troca.senha" => "trocou a senha da rede",
         // R6 (D-AUD-5, 25/11/2026): o descarte da pendência de identificação do XML, com o motivo.
         "xml_pendencia.descartar" => "descartou a pendência do XML",
+        // 016 T032 (N-17): o lote de pendências do XML aplicado de uma vez.
+        "xml_lote.aplicar" => "resolveu um lote de pendências do XML",
+        // 016 T033 (D5): o lote desfeito.
+        "xml_lote.desfazer" => "desfez um lote de pendências do XML",
         "fiscal.regras" => "mudou as regras de ST",
         "fiscal.catalogo" => "corrigiu as regras de ST que vêm com o programa",
         "fiscal.ligar" => "ligou o uso do certificado A3 e a integração fiscal",

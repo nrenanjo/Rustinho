@@ -38,6 +38,7 @@ FocusScope {
 
     Flickable {
         id: rolagem
+        objectName: "rolagemDosIndicadores"
         anchors.fill: parent
         // T042: a barra de pesquisa fica no alto, à esquerda, da rolagem, e a
         // rolagem recorta o que passa da borda: o halo da barra era cortado. A
@@ -46,9 +47,12 @@ FocusScope {
         anchors.leftMargin: -Tema.buscaAlcance
         anchors.topMargin: -12
         clip: true
-        contentHeight: corpo.y + corpo.implicitHeight + 24
+        // 016 T011 (revisão 16, caso D): a folga do fim é a de todas as telas (Tema.margem), não 24 fixo.
+        contentHeight: corpo.y + corpo.implicitHeight + Tema.margem
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
+
+        FolgaDoFim { objectName: "fimDeRolagemDosIndicadores"; y: corpo.y + corpo.implicitHeight }
 
         ColumnLayout {
             id: corpo

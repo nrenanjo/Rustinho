@@ -316,7 +316,9 @@ Painel {
                                     readonly property bool inteiraAVista: topoNaLista >= rolagem.contentY
                                         && topoNaLista + height <= rolagem.contentY + rolagem.height
                                     // Fora da ordem do Tab (o cartão já recebe o foco): a dica ensina o Delete.
-                                    readonly property string dica: "Apagar a unidade (tecla Delete no cartão)"
+                                    // O texto fixo fica no ToolTip.text (H10: dica com dado precisaria de formato
+                                    // declarado); a propriedade só o repete para a leitura de tela e os testes.
+                                    readonly property string dica: ToolTip.text
                                     enabled: inteiraAVista
                                     focusPolicy: Qt.NoFocus
                                     hoverEnabled: true
@@ -324,7 +326,7 @@ Painel {
                                     Accessible.name: "Apagar a unidade " + botaoUnidade.modelData.sigla
                                     Accessible.description: dica
                                     ToolTip.visible: hovered
-                                    ToolTip.text: dica
+                                    ToolTip.text: "Apagar a unidade (tecla Delete no cartão)"
                                     background: Rectangle {
                                         radius: Tema.raioCampo
                                         color: lixeira.down ? Tema.botaoBaixo : lixeira.hovered ? Tema.botaoSobre : "transparent"

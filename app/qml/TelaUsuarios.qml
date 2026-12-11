@@ -547,6 +547,8 @@ FocusScope {
         Rectangle {
             objectName: "peDaFicha"
             Layout.fillWidth: true
+            // 016 T011 (revisão 16): o cartão termina Tema.margem antes da borda, como as listas.
+            Layout.bottomMargin: Tema.margem
             color: Tema.pergaminho
             palette.window: Tema.superficie(color)
             radius: Tema.raio

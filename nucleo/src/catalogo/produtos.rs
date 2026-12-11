@@ -1058,7 +1058,7 @@ pub(crate) fn remover_provisorio_se_orfao(
     fornecedor_id: &str,
     codigo_fornecedor: &str,
 ) -> Resultado<bool> {
-    let Some((nome, criado_em, atualizado_em, ativo)): Option<(String, String, String, i64)> = conn
+    let Some((_nome, criado_em, atualizado_em, ativo)): Option<(String, String, String, i64)> = conn
         .query_row("SELECT nome, criado_em, atualizado_em, ativo FROM produto WHERE id = ?1", [produto_id], |l| {
             Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
         })
@@ -1140,15 +1140,68 @@ pub(crate) fn remover_provisorio_se_orfao(
     // Achado 7.2: em ambiente multi-caixa, a peça pode já ter viajado e sido
     // usada offline noutro caixa (venda/encomenda); desativar em vez de apagar
     // fisicamente preserva a integridade referencial da sincronização.
-    let multi_caixa: bool = conn.query_row(
+    let varios = varios_caixas(conn, dispositivo)?;
+    tirar_peca_provisoria(conn, dispositivo, usuario_id, produto_id, varios, "item/rascunho da compra")?;
+    Ok(true)
+}
+
+/// 016 T032 (contrato §4): "Reativar a peça" pelo lote de pendências do XML: ela volta à busca e à venda, com o
+/// histórico dela. Devolve se reativou (já ativa: nada muda). Fica em `produtos` (escritor de `produto`).
+pub(crate) fn reativar(conn: &Connection, produto_id: &str, usuario_id: &str, dispositivo: &str) -> Resultado<bool> {
+    Ok(conn.execute(
+        "UPDATE produto SET ativo = 1, atualizado_em = ?2, atualizado_por = ?3, dispositivo = ?4
+          WHERE id = ?1 AND ativo = 0",
+        params![produto_id, tempo::agora(), usuario_id, dispositivo],
+    )? > 0)
+}
+
+/// 016 T033 (D5): o desfazer do lote de pendências do XML volta o `ativo` e o código de barras do "antes" (só se
+/// mudaram). Fica em `produtos` (escritor de `produto`).
+pub(crate) fn voltar_ativo_e_barras(
+    conn: &Connection,
+    produto_id: &str,
+    ativo: i64,
+    barras: &str,
+    usuario_id: &str,
+    dispositivo: &str,
+) -> Resultado<()> {
+    conn.execute(
+        "UPDATE produto SET ativo = ?2, codigo_barras = ?3, atualizado_em = ?4, atualizado_por = ?5, dispositivo = ?6
+          WHERE id = ?1 AND (ativo <> ?2 OR codigo_barras <> ?3)",
+        params![produto_id, ativo, barras, tempo::agora(), usuario_id, dispositivo],
+    )?;
+    Ok(())
+}
+
+/// Achado 7.2 (T111) e 016 T033: há mais de um caixa (um par de troca, ou alterações vindas de outro computador)?
+/// Com vários caixas, a peça provisória é desativada, nunca apagada.
+pub(crate) fn varios_caixas(conn: &Connection, dispositivo: &str) -> Resultado<bool> {
+    Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM sync_par) OR EXISTS(SELECT 1 FROM alteracao WHERE dispositivo <> ?1)",
         [dispositivo],
         |l| l.get(0),
-    )?;
-    if multi_caixa {
-        // V2-2: solta codigo_barras e produto_gtin (e refaz o índice) para que
-        // reimportar o mesmo XML depois não caia em `peca_desativada`, mantendo
-        // o registro `produto` intacto para referências offline (vendas/encomendas).
+    )?)
+}
+
+/// T111 e 016 T033 (D5): tira a peça provisória que nunca foi usada. Com vários caixas, desativa (V2-2: solta o
+/// código de barras e os GTINs, e refaz o índice, para que a mesma nota não caia em `peca_desativada`; o registro
+/// fica para as referências de outro caixa); num caixa só, apaga. Sempre com `produto.desfazer_provisorio` (a peça
+/// desfeita nunca volta como candidata). `contexto`: o que foi desfeito, para a auditoria. Devolve `true` quando
+/// desativou.
+pub(crate) fn tirar_peca_provisoria(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    produto_id: &str,
+    varios: bool,
+    contexto: &str,
+) -> Resultado<bool> {
+    let nome: String = conn
+        .query_row("SELECT nome FROM produto WHERE id = ?1", [produto_id], |l| l.get(0))
+        .optional()?
+        .unwrap_or_default();
+    let por = (!usuario_id.is_empty()).then_some(usuario_id);
+    if varios {
         crate::catalogo::codigos::limpar_gtins_do_produto(conn, produto_id)?;
         conn.execute(
             "UPDATE produto SET ativo = 0, codigo_barras = '', atualizado_em = ?2, atualizado_por = ?3, dispositivo = ?4 WHERE id = ?1",
@@ -1158,27 +1211,28 @@ pub(crate) fn remover_provisorio_se_orfao(
         auditoria::registrar(
             conn,
             dispositivo,
-            (!usuario_id.is_empty()).then_some(usuario_id),
+            por,
             "produto.desfazer_provisorio",
             "produto",
             produto_id,
             &[format!(
-                "Peça \"{nome}\" desativada ao desfazer item/rascunho da compra em ambiente multi-caixa (nunca movimentada nem editada)"
+                "Peça \"{nome}\" desativada ao desfazer {contexto} em ambiente multi-caixa (nunca movimentada nem editada)"
             )],
         )?;
     } else {
+        crate::catalogo::codigos::limpar_gtins_do_produto(conn, produto_id)?;
         conn.execute("DELETE FROM produto WHERE id = ?1", [produto_id])?;
         auditoria::registrar(
             conn,
             dispositivo,
-            (!usuario_id.is_empty()).then_some(usuario_id),
+            por,
             "produto.desfazer_provisorio",
             "produto",
             produto_id,
-            &[format!("Peça \"{nome}\" removida ao desfazer item/rascunho da compra (nunca movimentada nem editada)")],
+            &[format!("Peça \"{nome}\" removida ao desfazer {contexto} (nunca movimentada nem editada)")],
         )?;
     }
-    Ok(true)
+    Ok(varios)
 }
 
 /// D-09: a ficha para quem não vê custos (o caixa): sem o custo, sem o %

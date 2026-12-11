@@ -221,10 +221,18 @@ fn r12_varredura_ninguem_le_a_ligacao_fora_do_ponto_unico() {
     let conferidos: BTreeMap<&str, usize> = [
         ("src/catalogo/busca.rs", 2), // a busca do balcão (filtra a disputa) e a lista de fornecedores (mostrar)
         // O ponto único (escritores e leituras com a trava). 016 T075: mais o DELETE das ligações da peça apagada de vez.
-        ("src/catalogo/codigos.rs", 9),
+        // 016 T033: mais o DELETE do `voltar_vinculo_do_fornecedor` (o desfazer do lote tira a ligação que o lote fez).
+        ("src/catalogo/codigos.rs", 10),
         ("src/catalogo/faixas.rs", 1), // a Duplicatas: quantas ligações a peça juntada ainda tem (pela peça)
         ("src/catalogo/produtos.rs", 2), // apagar a peça (existe alguma?) e a ficha (mostrar)
         ("src/compras/reposicao.rs", 1), // o "O que comprar" (mostrar o código mais recente)
+        // 016 T032: o "antes" da ligação na auditoria do lote (o retrato cru, para desfazer; não decide nada).
+        // 016 T033: o desfazer lê as ligações da peça criada, cruas e de propósito: enxerga até a chave em disputa, e
+        // qualquer ligação que não seja do próprio lote recusa o desfazer (o lado mais conservador; não liga nada).
+        ("src/compras/lote.rs", 2),
+        // 016 T031: a impressão do estado da pendência (o retrato cru, com a contagem de conflitos: a disputa muda a
+        // impressão e a escolha velha é recusada; não decide nada).
+        ("src/compras/triagem.rs", 1),
     ]
     .into_iter()
     .collect();

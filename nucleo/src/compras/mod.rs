@@ -17,6 +17,7 @@
 //! de ICMS-ST, por isso eles entram no custo.
 
 pub mod importar;
+pub mod lote;
 pub mod nfe_xml;
 pub mod nome_proposto;
 pub mod pendencias;
@@ -503,6 +504,7 @@ pub(crate) fn criar_compra_com_opcoes(
 /// para o mesmo fornecedor, código compactado e descrição compactada.
 /// Achado 8: ignora pendência antiga `sem_vinculo` (vinda de Peças sem
 /// "Peças do fornecedor"), que na Opção C não trava o cadastro automático.
+/// 016 T032 (D27, R8): a descartada conta (lembrada): o item não vira peça sozinho.
 fn pendencia_aberta_do_item(
     conn: &Connection,
     fornecedor_doc: &str,
@@ -511,8 +513,7 @@ fn pendencia_aberta_do_item(
 ) -> Resultado<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM xml_pendencia_identificacao
-          WHERE situacao = 'pendente'
-            AND motivo <> 'sem_vinculo'
+          WHERE ((situacao = 'pendente' AND motivo <> 'sem_vinculo') OR situacao = 'descartada')
             AND fornecedor_documento = ?1
             AND codigo_compacto = ?2
             AND descricao_compacta = ?3)",
@@ -2393,6 +2394,16 @@ pub fn passar_para_juncao(conn: &Connection, d: &str, k: &str) -> Resultado<usiz
         "UPDATE compra_item SET produto_id = ?2 WHERE produto_id = ?1
            AND compra_id IN (SELECT id FROM compra WHERE situacao = 'rascunho')",
         params![d, k],
+    )?)
+}
+
+/// 016 T033 (D5): o desfazer do lote de pendências do XML solta os itens das compras em rascunho que apontavam para a
+/// peça criada pelo lote (voltam a "sem decisão"). A compra lançada ou estornada nunca é tocada.
+pub(crate) fn soltar_peca_dos_rascunhos(conn: &Connection, produto_id: &str) -> Resultado<usize> {
+    Ok(conn.execute(
+        "UPDATE compra_item SET acao = '', produto_id = NULL, achado_por = ''
+          WHERE produto_id = ?1 AND compra_id IN (SELECT id FROM compra WHERE situacao = 'rascunho')",
+        [produto_id],
     )?)
 }
 

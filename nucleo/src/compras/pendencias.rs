@@ -22,6 +22,20 @@ pub(crate) fn descartar(
     id: &str,
     motivo: &str,
 ) -> Resultado<()> {
+    descartar_no_lote(conn, dispositivo, usuario_id, id, motivo, None)
+}
+
+/// 016 T032 (D27): o descarte não apaga mais a pendência: ela fica `'descartada'`, LEMBRADA (a mesma não volta na
+/// próxima nota, veja [`registrar_pendencia_xml`]), com quem, onde, o motivo e o lote (o desfazer a traz de volta). O
+/// item da compra não é decidido (T2-5). A auditoria é a de sempre.
+pub(crate) fn descartar_no_lote(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    id: &str,
+    motivo: &str,
+    lote_id: Option<&str>,
+) -> Resultado<()> {
     let motivo = texto::limpar(motivo);
     if motivo.is_empty() {
         return Err(Erro::campo("motivo", "Diga por que descartar esta pendência."));
@@ -40,7 +54,13 @@ pub(crate) fn descartar(
     let Some((fornecedor, codigo, descricao, numero, chave)) = linha else {
         return Err(Erro::validacao("Esta pendência já foi resolvida ou descartada."));
     };
-    conn.execute("DELETE FROM xml_pendencia_identificacao WHERE id = ?1", [id])?;
+    conn.execute(
+        "UPDATE xml_pendencia_identificacao
+            SET situacao = 'descartada', resolvido_em = ?2, resolvido_por = ?3, dispositivo = ?4, lote_id = ?5,
+                acao_resolucao = 'descartar', motivo_descarte = ?6
+          WHERE id = ?1",
+        params![id, tempo::agora(), usuario_id, dispositivo, lote_id, motivo],
+    )?;
     auditoria::registrar(
         conn,
         dispositivo,
@@ -80,6 +100,13 @@ pub(crate) fn registrar_pendencia_xml(
     let gtins_json = serde_json::to_string(&item.gtins).unwrap_or_else(|_| "[]".to_string());
     let candidatos_json = serde_json::to_string(candidatos).unwrap_or_else(|_| "[]".to_string());
     let v_unit = valor_unitario;
+
+    // 016 T032 (D27): o item descartado fica lembrado: a mesma pendência não volta. Lembra pelo fornecedor + código
+    // compacto + descrição compacta (sem código, pelo fornecedor + descrição): o código que o fornecedor reusou numa
+    // peça de outra descrição volta a ser perguntado.
+    if let Some(id) = descartada_lembrada(conn, &doc_limpo, &compacto, &desc_comp)? {
+        return Ok(id);
+    }
 
     // Se já foi resolvida anteriormente para o mesmo fornecedor + código (sem ambiguidade),
     // ou se já existe pendência aberta para o mesmo fornecedor + código + descrição, não duplica.
@@ -189,6 +216,108 @@ pub(crate) fn registrar_pendencia_xml(
         ],
     )?;
     Ok(id)
+}
+
+/// 016 T032 (D27): a pendência descartada que lembra este item (fornecedor + código compacto + descrição compacta;
+/// sem código, fornecedor + descrição). Sem fornecedor não lembra nada.
+pub(crate) fn descartada_lembrada(
+    conn: &Connection,
+    fornecedor_doc: &str,
+    codigo_compacto: &str,
+    descricao_compacta: &str,
+) -> Resultado<Option<String>> {
+    if fornecedor_doc.is_empty() {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT id FROM xml_pendencia_identificacao
+              WHERE situacao = 'descartada' AND fornecedor_documento = ?1 AND codigo_compacto = ?2
+                AND descricao_compacta = ?3
+              ORDER BY resolvido_em DESC, id LIMIT 1",
+            params![fornecedor_doc, codigo_compacto, descricao_compacta],
+            |l| l.get(0),
+        )
+        .optional()?)
+}
+
+/// 016 T032: fecha a pendência pelo lote (`resolvida`, com a peça, quem, onde, a ação e o lote).
+pub(crate) fn marcar_resolvida_no_lote(
+    conn: &Connection,
+    id: &str,
+    produto_id: &str,
+    lote_id: &str,
+    acao: &str,
+    usuario_id: &str,
+    dispositivo: &str,
+) -> Resultado<()> {
+    conn.execute(
+        "UPDATE xml_pendencia_identificacao
+            SET situacao = 'resolvida', produto_id = ?2, resolvido_em = ?3, lote_id = ?4, acao_resolucao = ?5,
+                resolvido_por = ?6, dispositivo = ?7
+          WHERE id = ?1",
+        params![id, produto_id, tempo::agora(), lote_id, acao, usuario_id, dispositivo],
+    )?;
+    Ok(())
+}
+
+/// 016 T033 (D5, B1): o desfazer do lote devolve a pendência a `pendente`, com o `lote_id` (a certeza desfeita não volta
+/// sozinha). Só a do próprio lote. Devolve quantas voltaram.
+pub(crate) fn reabrir_do_lote(conn: &Connection, id: &str, lote_id: &str, dispositivo: &str) -> Resultado<usize> {
+    Ok(conn.execute(
+        "UPDATE xml_pendencia_identificacao
+            SET situacao = 'pendente', produto_id = NULL, resolvido_em = NULL, resolvido_por = '',
+                acao_resolucao = '', motivo_descarte = '', dispositivo = ?3
+          WHERE id = ?1 AND lote_id = ?2",
+        params![id, lote_id, dispositivo],
+    )?)
+}
+
+/// 016 T032 (D5): as irmãs (as pendentes do mesmo fornecedor, código e descrição) fechadas pelo lote, com o lote. O
+/// mesmo filtro de [`resolver_pendencias_do_item`]. Devolve os ids fechados.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn resolver_irmas_no_lote(
+    conn: &Connection,
+    fornecedor_id: &str,
+    codigo_fornecedor: &str,
+    descricao: &str,
+    produto_id: &str,
+    lote_id: &str,
+    usuario_id: &str,
+    dispositivo: &str,
+    do_lote: &std::collections::BTreeSet<&str>,
+) -> Resultado<Vec<String>> {
+    let compacto = texto::compactar(codigo_fornecedor);
+    if compacto.is_empty() {
+        return Ok(Vec::new());
+    }
+    let desc_comp = texto::compactar(descricao);
+    let doc: String = conn
+        .query_row("SELECT documento FROM pessoa WHERE id = ?1", [fornecedor_id], |l| l.get(0))
+        .optional()?
+        .unwrap_or_default();
+    let mut stmt = conn.prepare_cached(
+        "SELECT id, descricao FROM xml_pendencia_identificacao
+          WHERE situacao = 'pendente'
+            AND (fornecedor_id = ?1 OR (?2 <> '' AND fornecedor_documento = ?2))
+            AND codigo_compacto = ?3",
+    )?;
+    let linhas: Vec<(String, String)> = stmt
+        .query_map(params![fornecedor_id, doc, compacto], |l| Ok((l.get(0)?, l.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut fechadas = Vec::new();
+    for (id, desc) in linhas {
+        // 11/12 (revisão Sonnet da T032, nota 6): uma linha do próprio lote não é irmã: fica com a ação dela (e não
+        // é contada duas vezes).
+        if do_lote.contains(id.as_str()) {
+            continue;
+        }
+        if texto::compactar(&desc) == desc_comp {
+            marcar_resolvida_no_lote(conn, &id, produto_id, lote_id, "irma", usuario_id, dispositivo)?;
+            fechadas.push(id);
+        }
+    }
+    Ok(fechadas)
 }
 
 /// Fecha as pendências abertas do mesmo fornecedor, código e descrição com a

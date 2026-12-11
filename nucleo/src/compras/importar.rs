@@ -493,7 +493,7 @@ fn peca_por_codigo(conn: &Connection, codigo: &str) -> Resultado<Option<String>>
     Ok(conn.query_row("SELECT id FROM produto WHERE codigo = ?1", [codigo], |l| l.get(0)).optional()?)
 }
 
-fn peca_por_barras(conn: &Connection, gtin_: &str) -> Resultado<Option<String>> {
+pub(crate) fn peca_por_barras(conn: &Connection, gtin_: &str) -> Resultado<Option<String>> {
     if gtin_.is_empty() || !gtin::gtin_valido(gtin_) {
         return Ok(None);
     }
@@ -2389,6 +2389,61 @@ pub fn listar_pendencias(conn: &Connection) -> Resultado<Vec<PendenciaXml>> {
     Ok(lista)
 }
 
+/// 016 T032: os dados fiscais e o custo do item do XML com que a peça nova nasce.
+pub(crate) struct DadosDoXml<'a> {
+    pub unidade: &'a str,
+    pub ncm: &'a str,
+    pub cest: &'a str,
+    pub origem_fiscal: i64,
+    pub cst_pis: &'a str,
+    pub valor_unitario: i64,
+}
+
+/// A ficha da peça nova a partir do item do XML (a pendência resolvida como "nova" e o lote de peças novas, T032): o
+/// nome (120 caracteres; vazio vira "Peça sem nome"), a unidade, o NCM e o CEST válidos, a origem, o monofásico, e o
+/// custo do XML com o lucro padrão da tabela 1 (D8). Custo 0 nasce com o preço na hora da venda. O estoque é o da
+/// ficha nova (0). Os códigos de barras ficam com quem chama.
+pub(crate) fn ficha_do_xml(conn: &Connection, nome: &str, x: &DadosDoXml) -> Resultado<produtos::ProdutoFicha> {
+    let mut f = produtos::ficha_nova(conn)?;
+    f.nome = texto::limpar(nome).chars().take(120).collect();
+    if f.nome.is_empty() {
+        f.nome = "Peça sem nome".into();
+    }
+    f.unidade = crate::unidades::de_fora(x.unidade);
+    if x.ncm.len() == 8 && x.ncm.chars().all(|c| c.is_ascii_digit()) {
+        f.ncm = x.ncm.to_string();
+    }
+    if x.cest.len() == 7 && x.cest.chars().all(|c| c.is_ascii_digit()) {
+        f.cest = x.cest.to_string();
+    }
+    if (0..produtos::ORIGENS.len() as i64).contains(&x.origem_fiscal) {
+        f.origem = x.origem_fiscal;
+    }
+    f.monofasico = x.cst_pis == "04";
+    if x.valor_unitario > 0 {
+        f.custo = numeros::escrever_dinheiro(x.valor_unitario);
+        if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
+            if p.lucro.is_empty() {
+                p.lucro = "100".into();
+            }
+        }
+    } else {
+        // Achado 1 (Crítico): item sem custo (bonificação/brinde) nasce com preço na hora da venda.
+        f.preco_aberto = true;
+    }
+    Ok(f)
+}
+
+/// 016 T032: a peça salva pelo mesmo caminho da importação (o código ou o código de barras recusados saem).
+pub(crate) fn salvar_peca_do_xml(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    f: produtos::ProdutoFicha,
+) -> Resultado<String> {
+    salvar_peca(conn, dispositivo, usuario_id, f)
+}
+
 pub fn resolver_pendencia(
     conn: &Connection,
     dispositivo: &str,
@@ -2475,6 +2530,12 @@ pub fn resolver_pendencia(
     };
     if situacao == "resolvida" {
         return Err(Erro::validacao("Esta pendência já foi resolvida."));
+    }
+    // 016 T032 (R7): a descartada fica lembrada (D27) e só volta desfazendo o lote.
+    if situacao == "descartada" {
+        return Err(Erro::validacao(
+            "Esta pendência foi descartada. Para trazê-la de volta, desfaça o lote em \"Ver o que foi feito\".",
+        ));
     }
 
     let gtins_xml: Vec<nfe_xml::GtinXml> = serde_json::from_str(&gtins_json).unwrap_or_default();
@@ -2612,12 +2673,17 @@ pub fn resolver_pendencia(
             d.produto_id.trim().to_string()
         }
         "nova" => {
-            let mut f = produtos::ficha_nova(conn)?;
             let nome_base = if !nome_corrigido.is_empty() { &nome_corrigido } else { &descricao };
-            f.nome = texto::limpar(nome_base).chars().take(120).collect();
-            if f.nome.is_empty() {
-                f.nome = "Peça sem nome".into();
-            }
+            let unidade_xml = if !unidade_corrigida.is_empty() { &unidade_corrigida } else { &unidade };
+            let dados = DadosDoXml {
+                unidade: unidade_xml,
+                ncm: &ncm,
+                cest: &cest,
+                origem_fiscal,
+                cst_pis: &cst_pis,
+                valor_unitario,
+            };
+            let mut f = ficha_do_xml(conn, nome_base, &dados)?;
             if d.corrigir || !barras_corrigido.is_empty() {
                 f.codigo_barras = barras_corrigido.clone();
             } else if !fallback.is_empty() && gtin::gtin_valido(fallback) && peca_por_barras(conn, fallback)?.is_none()
@@ -2625,29 +2691,6 @@ pub fn resolver_pendencia(
                 f.codigo_barras = fallback.to_string();
             }
             f.gtins = gtins_ficha.clone();
-            f.unidade =
-                crate::unidades::de_fora(if !unidade_corrigida.is_empty() { &unidade_corrigida } else { &unidade });
-            if ncm.len() == 8 && ncm.chars().all(|c| c.is_ascii_digit()) {
-                f.ncm = ncm;
-            }
-            if cest.len() == 7 && cest.chars().all(|c| c.is_ascii_digit()) {
-                f.cest = cest;
-            }
-            if (0..produtos::ORIGENS.len() as i64).contains(&origem_fiscal) {
-                f.origem = origem_fiscal;
-            }
-            f.monofasico = cst_pis == "04";
-            if valor_unitario > 0 {
-                f.custo = numeros::escrever_dinheiro(valor_unitario);
-                if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
-                    if p.lucro.is_empty() {
-                        p.lucro = "100".into();
-                    }
-                }
-            } else {
-                // Achado 1 (Crítico): item sem custo (bonificação/brinde) nasce com preço na hora da venda.
-                f.preco_aberto = true;
-            }
             salvar_peca(conn, dispositivo, usuario_id, f)?
         }
         _ => {

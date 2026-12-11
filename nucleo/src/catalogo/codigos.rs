@@ -1084,6 +1084,37 @@ pub(crate) fn soltar_fornecedores_do_produto(conn: &Connection, produto_id: &str
     Ok(())
 }
 
+/// 016 T033 (D5): o desfazer do lote de pendências do XML devolve a ligação fornecedor+código ao "antes": `None`
+/// apaga a que o lote criou (ou cuja peça dona não existe mais); `Some((código, peça, fator))` volta a de antes. Fica
+/// em `codigos` (único escritor de `produto_fornecedor`).
+pub(crate) fn voltar_vinculo_do_fornecedor(
+    conn: &Connection,
+    fornecedor_id: &str,
+    compacto: &str,
+    antes: Option<(&str, &str, i64)>,
+    agora: &str,
+) -> Resultado<()> {
+    match antes {
+        None => conn.execute(
+            "DELETE FROM produto_fornecedor WHERE fornecedor_id = ?1 AND codigo_compacto = ?2",
+            params![fornecedor_id, compacto],
+        )?,
+        Some((codigo, produto_id, fator)) => conn.execute(
+            "UPDATE produto_fornecedor SET codigo = ?3, produto_id = ?4, fator = ?5, atualizado_em = ?6
+              WHERE fornecedor_id = ?1 AND codigo_compacto = ?2",
+            params![fornecedor_id, compacto, codigo, produto_id, fator, agora],
+        )?,
+    };
+    Ok(())
+}
+
+/// 016 T033 (D5): o desfazer do lote tira o GTIN que o lote deu à peça (os que ela já tinha ficam). Fica em `codigos`
+/// (único escritor de `produto_gtin`).
+pub(crate) fn tirar_gtin(conn: &Connection, id: &str) -> Resultado<()> {
+    conn.execute("DELETE FROM produto_gtin WHERE id = ?1", [id])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod testes_indice {
     //! O índice refeito pelo id é o mesmo que a ficha grava ao salvar (passo

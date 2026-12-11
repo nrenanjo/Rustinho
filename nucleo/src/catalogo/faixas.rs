@@ -1698,7 +1698,7 @@ pub fn juntadas_para_ver(conn: &Connection) -> Resultado<Vec<JuntadaParaVer>> {
             ),
             (
                 "SELECT COUNT(*) FROM xml_pendencia_identificacao
-                  WHERE produto_id = ?1 OR instr(candidatos_json, '\"' || ?1 || '\"') > 0",
+                  WHERE situacao = 'pendente' AND (produto_id = ?1 OR instr(candidatos_json, '\"' || ?1 || '\"') > 0)",
                 "pendência(s) do XML",
             ),
         ] {

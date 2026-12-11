@@ -1862,6 +1862,17 @@ ApplicationWindow {
                 const p = item.mapToItem(null, item.width / 2, item.height / 2)
                 const visto = janela.emSegredo(item) ? janela.mascarar(t) : t
                 linhas.push(Math.round(p.x) + "\t" + Math.round(p.y) + "\t" + visto.replace(/\s+/g, " ").trim())
+                // 016 T011 (rod16b): um texto que um pai com recorte (clip) esconde inteiro, como o item que a lista
+                // deixa pronto abaixo da parte à vista. A linha do texto continua igual; esta só diz que ele não aparece.
+                for (let a = item.parent; a; a = a.parent) {
+                    if (!a.clip)
+                        continue
+                    const c = a.mapToItem(null, 0, 0)
+                    if (p.x < c.x || p.x > c.x + a.width || p.y < c.y || p.y > c.y + a.height) {
+                        linhas.push("0\t0\tRECORTE:" + Math.round(p.x) + "," + Math.round(p.y))
+                        break
+                    }
+                }
             }
             // Itens com nome (a seta de retorno, a busca da Início): onde estão
             // e o tamanho, para os testes conferirem o lugar (0.9.18).

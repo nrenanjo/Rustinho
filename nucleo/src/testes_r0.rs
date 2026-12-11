@@ -221,6 +221,7 @@ fn todo_atendente_de_nao_repetir_marca_na_propria_transacao() {
         ("operacao/comissoes.rs", include_str!("operacao/comissoes.rs")),
         ("compras/mod.rs", include_str!("compras/mod.rs")),
         ("compras/importar.rs", include_str!("compras/importar.rs")),
+        ("compras/lote.rs", include_str!("compras/lote.rs")),
         ("cadastros/pessoas.rs", include_str!("cadastros/pessoas.rs")),
         ("catalogo/produtos.rs", include_str!("catalogo/produtos.rs")),
         ("catalogo/unidades.rs", include_str!("catalogo/unidades.rs")),

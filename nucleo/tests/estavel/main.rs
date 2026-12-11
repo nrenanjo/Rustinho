@@ -65,6 +65,16 @@ fn montar_loja_de_teste() {
                                     "valor": "10", "parcelas": 1, "primeiroVencimento": "" }),
             );
         }
+        // 016 T012 (mut12a, M-70.27 sobreviveu): uma OS com n serviços, para a lista de itens da OS passar da altura
+        // da janela e o roteiro medir o fim dela (a OS nova abre vazia e o fim nunca era medido).
+        let itens: Vec<_> = (1..=n)
+            .map(|i| serde_json::json!({ "tipo": "servico", "descricao": format!("Serviço de teste {i:03}"), "preco": "10" }))
+            .collect();
+        l.ok(
+            "os_salvar",
+            serde_json::json!({ "clienteNome": "Cliente da OS de teste", "placa": "TST1A23", "veiculo": "Gol 1.0",
+                                "defeito": "Revisão de teste", "itens": itens }),
+        );
     }
     // RVI-02 (app/testes/telas_rvi02.py): a mesma loja com a troca de dados ligada.
     if std::env::var_os("RUSTINHO_LOJA_TROCA").is_some() {
