@@ -184,7 +184,7 @@ fn completar(conn: &Connection, mut a: Aviso) -> Resultado<Aviso> {
             // NOTIF-01 (0.9.18): o botão abre Simultaneidade › Duplicatas.
             "conflitos" | "codigos" | "codigos_bloqueio" => "Ver duplicatas",
             "referencias" | "referencias_atrasadas" | "outra_loja" => "Ver caixas",
-            "xml_pendencias" => "Resolver pendências",
+            "xml_pendencias" => "Resolver com o assistente",
             id if id.starts_with("senha.") => "Trocar senha",
             _ => "Abrir",
         }
@@ -277,6 +277,9 @@ pub fn esconder(conn: &Connection, atuais: &[Aviso], id: &str) -> Resultado<()> 
 fn escondida_hoje(conn: &Connection, a: &Aviso, hoje: &str) -> Resultado<bool> {
     Ok(a.categoria == INFORMATIVA && config::ler(conn, &format!("aviso_escondido.{}", a.id))?.as_deref() == Some(hoje))
 }
+
+/// 016 (contrato §8): o título das notificações do item 1.
+const TITULO_PENDENCIAS: &str = "Pendências de identificação";
 
 fn plural(n: i64, um: &str, varios: &str) -> String {
     format!("{n} {}", if n == 1 { um } else { varios })
@@ -813,7 +816,9 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
     // na tela inicial até todas as associações serem salvas.
     // A13: uma falha ao contar não vira "zero pendências": o aviso continua,
     // dizendo que não deu para conferir, e o detalhe vai para o registro técnico.
-    let xml_pendentes = crate::importar::contar_pendencias_ou_erro(conn);
+    // 016 (R1.33, D24, P-23): o número é o de `contar_para_assistente` (sem as disputas, que aparecem só na
+    // `conflitos`), o mesmo do selo do menu e da faixa de Peças.
+    let xml_pendentes = crate::compras::pendencias::contar_para_assistente(conn);
     if let Err(e) = &xml_pendentes {
         crate::registro::anotar(&format!("contagem das pendências de identificação XML: {e}"));
     }
@@ -821,22 +826,48 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
     // o aviso é de atenção, que pode ser minimizado. A falha ao contar continua crítica (é defeito, não pendência).
     let (texto_xml, categoria_xml) = match xml_pendentes {
         Ok(0) => (None, ATENCAO),
-        Ok(n) => {
-            (Some(format!("{} aguardando associação com peças", plural(n, "item de XML", "itens de XML"))), ATENCAO)
-        }
-        Err(_) => (Some("não foi possível conferir as pendências agora".to_string()), CRITICA),
+        // Contrato §8: "N itens de XML esperam virar peça." (singular: "1 item de XML espera virar peça.").
+        Ok(1) => (Some("1 item de XML espera virar peça.".to_string()), ATENCAO),
+        Ok(n) => (Some(format!("{n} itens de XML esperam virar peça.")), ATENCAO),
+        Err(_) => (Some("Não foi possível conferir as pendências agora.".to_string()), CRITICA),
     };
     if let Some(texto) = texto_xml {
-        let mut a = Aviso::simples(
-            "xml_pendencias",
-            &hoje,
-            "Pendências de identificação XML".into(),
-            texto,
-            "associe a uma peça existente ou cadastre como peça nova".into(),
-            "pecas",
-        )
-        .categoria(categoria_xml);
-        a.acao = "Resolver pendências".into();
+        let mut a = Aviso::simples("xml_pendencias", &hoje, TITULO_PENDENCIAS.into(), texto, String::new(), "pecas")
+            .categoria(categoria_xml);
+        a.acao = "Resolver com o assistente".into();
+        avisos.push(a);
+    }
+
+    // 016 (D14, D24, contrato §8): depois das pendências, o último lote de peças novas e o último de certezas, cada
+    // um enquanto está feito, ainda pode ser desfeito e não foi visto neste computador.
+    if let Some(l) = crate::compras::lote::lote_do_aviso(conn, "novas")? {
+        let mut texto = if l.criadas == 1 {
+            "1 peça cadastrada pelo XML.".to_string()
+        } else {
+            format!("{} peças cadastradas pelo XML.", l.criadas)
+        };
+        match l.destravadas {
+            0 => {}
+            1 => texto.push_str(" 1 nota de compra destravada."),
+            m => texto.push_str(&format!(" {m} notas de compra destravadas.")),
+        }
+        let mut a = Aviso::simples("xml_lote_feito", &hoje, TITULO_PENDENCIAS.into(), texto, String::new(), "pecas")
+            .alvo(format!("lote:{}", l.lote_id));
+        a.acao = "Ver a lista".into();
+        a.resolver = "Entendi".into();
+        avisos.push(a);
+    }
+    if let Some(l) = crate::compras::lote::lote_do_aviso(conn, "certezas")? {
+        let texto = if l.ligadas == 1 {
+            "Associei 1 item a uma peça que já existia. Só havia um caminho.".to_string()
+        } else {
+            format!("Associei {} itens a peças que já existiam. Só havia um caminho.", l.ligadas)
+        };
+        // T3-4: o "Desfazer" à vista, sem "Entendi"; o "Ver a lista" marca o lote como visto.
+        let mut a = Aviso::simples("xml_certezas", &hoje, TITULO_PENDENCIAS.into(), texto, String::new(), "pecas")
+            .alvo(format!("lote:{}", l.lote_id));
+        a.acao = "Desfazer".into();
+        a.resolver = "Ver a lista".into();
         avisos.push(a);
     }
 
@@ -1733,6 +1764,19 @@ mod comandos {
                 }
                 Ok(json!(true))
             }
+            // 016 (D24, T4-3): "Ver a lista" (as duas) e "Entendi" (a de peças novas): o lote fica visto neste
+            // computador. O alvo diz qual lote; sem ele, o que a notificação mostra agora.
+            id @ ("xml_certezas" | "xml_lote_feito") => {
+                let tipo = if id == "xml_certezas" { "certezas" } else { "novas" };
+                let lote = match d["alvo"].as_str().and_then(|a| a.strip_prefix("lote:")) {
+                    Some(l) if !l.is_empty() => Some(l.to_string()),
+                    _ => crate::compras::lote::lote_do_aviso(p.conn, tipo)?.map(|l| l.lote_id),
+                };
+                if let Some(l) = lote {
+                    crate::compras::lote::marcar_visto(p.conn, &l)?;
+                }
+                Ok(json!(true))
+            }
             _ => Err(crate::erro::Erro::validacao("Esta notificação não tem o que conferir.")),
         }
     }
@@ -1776,6 +1820,10 @@ mod comandos {
         // financeiro: só para quem pode ver o financeiro.
         if !p.pode_sem_senha("financeiro")? {
             avisos.retain(|a| a.funcao != "financeiro");
+        }
+        // 016 (R1.12, D7, P-23): as diferenças entre caixas são do gerente: só quem tem "simultaneidade" as vê.
+        if !p.pode_sem_senha("simultaneidade")? {
+            avisos.retain(|a| a.id != "conflitos");
         }
         if let Some(a) = crate::avisos::da_senha(p.conn, p.usuario_id)? {
             avisos.push(a);

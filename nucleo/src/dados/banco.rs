@@ -50,6 +50,7 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0036_beta_livres.sql"),
     include_str!("../migracoes/0037_estrutura_0920.sql"),
     include_str!("../migracoes/0038_pendencias_e_recuperacao.sql"),
+    include_str!("../migracoes/0039_indice_pendencias_resolvidas.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -524,6 +525,12 @@ pub fn registrar_funcoes(conn: &Connection) -> Resultado<()> {
     conn.create_scalar_function("normalizar", 1, deterministica, |ctx| {
         let t: Option<String> = ctx.get(0)?;
         Ok(t.map(|t| crate::texto::normalizar(&t)).unwrap_or_default())
+    })?;
+    // 016 (T035, D11): o código e a descrição na forma compacta, os mesmos de `texto::compactar` (a coluna
+    // "pendentes" de Compras e o filtro "Prontas para lançar" usam o estado efetivo dos itens, como `itens_banco`).
+    conn.create_scalar_function("rustinho_compactar", 1, deterministica, |ctx| {
+        let t: Option<String> = ctx.get(0)?;
+        Ok(t.map(|t| crate::texto::compactar(&t)).unwrap_or_default())
     })?;
     conn.create_scalar_function("rustinho_id", 0, FunctionFlags::SQLITE_UTF8, |_| Ok(tempo::novo_id()))?;
     // PEND-39 (7.5): um número desta conexão, nunca repetido enquanto o
@@ -1309,8 +1316,8 @@ mod testes {
         // A 0.9.19 (etapa 3) acrescentou a 0032 (as regras de ST com a fonte) e a 0033 (a nota fiscal).
         // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
         // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma) e a 0038 (T030, as
-        // pendências do XML com quem resolveu e os lotes que se desfazem).
-        assert_eq!(MIGRACOES.len(), 38);
+        // pendências do XML com quem resolveu e os lotes que se desfazem) e a 0039 (T035, o índice das resolvidas).
+        assert_eq!(MIGRACOES.len(), 39);
     }
 
     /// 016 (T030, N-37, R1.32, D3): a migração das pendências da importação de XML. Com 1.000 pendências na estrutura
@@ -1391,7 +1398,14 @@ mod testes {
         let versao: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
         assert!(versao >= 38, "a estrutura ficou na {versao}: falta a migração das pendências (T030)");
 
-        // A mesma contagem e os mesmos valores, coluna por coluna; os índices com as mesmas colunas.
+        // A mesma contagem e os mesmos valores, coluna por coluna; os índices com as mesmas colunas, mais o da 0039
+        // (T035: as pendências resolvidas por fornecedor, código e descrição).
+        let mut indices_antes = indices_antes;
+        indices_antes.push((
+            "xml_pendencia_resolvida".to_string(),
+            "fornecedor_id,situacao,codigo_compacto,descricao_compacta".to_string(),
+        ));
+        indices_antes.sort();
         assert_eq!(linhas(&c), antes, "a migração mudou algum valor das pendências");
         assert_eq!(indices(&c), indices_antes, "um índice das pendências sumiu ou mudou (M-41)");
         let depois: std::collections::HashMap<String, i64> =

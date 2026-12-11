@@ -185,7 +185,9 @@ fn fixadas(conn: &Connection, usuario_id: &str) -> Resultado<Vec<String>> {
 /// Monta o menu do usuário: as fixadas primeiro (na ordem em que foram
 /// fixadas) e depois as outras, na ordem fixa.
 pub fn menu(conn: &Connection, usuario_id: &str) -> Resultado<Menu> {
-    let pend_pecas = crate::importar::contar_pendencias(conn);
+    // 016 (R1.33, D24): o mesmo número do aviso `xml_pendencias` e da faixa de Peças (sem as disputas). Uma falha ao
+    // contar não esconde o menu: o selo fica em 0 e o aviso da Início mostra a falha (A13).
+    let pend_pecas = crate::compras::pendencias::contar_para_assistente(conn).unwrap_or(0);
     Ok(montar(fixadas(conn, usuario_id)?, pend_pecas))
 }
 

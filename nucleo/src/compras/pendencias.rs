@@ -4,12 +4,80 @@
 //! (as funções vieram do `importar`). A lista, a contagem e a resolução pela
 //! tela continuam no `importar`, que chama estas. O descarte com motivo e o
 //! fechamento pela decisão de outro caixa são da fase 4 (4.5) e 5 (5.3).
+//! 016 (R1.33): a contagem única do assistente e a das disputas ficam aqui, só
+//! de leitura, para o `importar`, a `triagem`, os avisos, o menu e os
+//! requisitos as usarem sem ciclo entre eles.
 
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::erro::{Erro, Resultado};
 use crate::nfe_xml::ItemXml;
 use crate::{auditoria, documento, tempo, texto};
+
+/// 016 (D1 e D2, passos 1 e 2 da triagem): a disputa entre caixas na chave `(fornecedor, código)` de uma pendência. O
+/// fornecedor é o gravado; sem ele, a pessoa pelo documento (como o `importar::pessoa_existe`). A chave é o código
+/// compacto gravado; sem ele, o código do fornecedor compactado. Devolve as peças candidatas, ou `None`.
+pub(crate) fn disputa_da_chave(
+    conn: &Connection,
+    fornecedor_id: Option<&str>,
+    fornecedor_documento: &str,
+    codigo_compacto: &str,
+    codigo_fornecedor: &str,
+) -> Resultado<Option<Vec<String>>> {
+    let fid: Option<String> = match fornecedor_id.filter(|f| !f.is_empty()) {
+        Some(f) => Some(f.to_string()),
+        None if !fornecedor_documento.is_empty() => conn
+            .query_row("SELECT id FROM pessoa WHERE documento = ?1 AND documento <> ''", [fornecedor_documento], |l| {
+                l.get(0)
+            })
+            .optional()?,
+        None => None,
+    };
+    let compacto =
+        if codigo_compacto.is_empty() { texto::compactar(codigo_fornecedor) } else { codigo_compacto.to_string() };
+    match fid {
+        Some(f) if !compacto.is_empty() => crate::catalogo::codigos::fornecedor_em_disputa(conn, &f, &compacto),
+        _ => Ok(None),
+    }
+}
+
+/// R1.33 e D24 (P-23): o número único de pendências que o assistente resolve: as `'pendente'` fora da disputa entre
+/// caixas (as disputas aparecem só na notificação `conflitos`; as descartadas não são `'pendente'`). Alimenta o aviso
+/// `xml_pendencias`, o selo do menu e a faixa de Peças.
+pub fn contar_para_assistente(conn: &Connection) -> Resultado<i64> {
+    let total: i64 =
+        conn.query_row("SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'pendente'", [], |l| {
+            l.get(0)
+        })?;
+    Ok(total - contar_em_disputa(conn)?)
+}
+
+/// R1.10 (N-33): quantas `'pendente'` têm a ligação do fornecedor em disputa entre caixas (o gerente escolhe nas
+/// Diferenças entre caixas; o requisito `pecas.disputa` espera chegar a zero). Sem nenhum conflito aberto de ligação
+/// do fornecedor não há disputa possível, e nada é lido linha a linha.
+pub fn contar_em_disputa(conn: &Connection) -> Resultado<i64> {
+    let ha_conflito: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sync_conflito WHERE tabela = 'produto_fornecedor' AND resolvido_em IS NULL)",
+        [],
+        |l| l.get(0),
+    )?;
+    if !ha_conflito {
+        return Ok(0);
+    }
+    let mut stmt = conn.prepare(
+        "SELECT fornecedor_id, fornecedor_documento, codigo_compacto, codigo_fornecedor
+           FROM xml_pendencia_identificacao WHERE situacao = 'pendente'",
+    )?;
+    let chaves: Vec<(Option<String>, String, String, String)> =
+        stmt.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
+    let mut em_disputa = 0;
+    for (fid, doc, compacto, codigo) in &chaves {
+        if disputa_da_chave(conn, fid.as_deref(), doc, compacto, codigo)?.is_some() {
+            em_disputa += 1;
+        }
+    }
+    Ok(em_disputa)
+}
 
 /// R6 (D-AUD-5, decisão do proprietário de 25/11/2026): descarta uma pendência de identificação aberta, com o
 /// motivo. A pendência sai da lista (importar um ano de notas não deixa milhares dela para sempre), e o que ela

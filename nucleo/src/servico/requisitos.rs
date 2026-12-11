@@ -32,6 +32,9 @@ pub const REFERENCIA: &str = "caixas.referencia";
 /// 016 T086 (dono, 10/12): receber uma venda com o caixa deste computador fechado. O "Receber" leva ao Caixa;
 /// satisfeito quando este computador tem o caixa aberto (depende do computador: só o comando o confere).
 pub const CAIXA_ABERTO: &str = "caixa.aberto";
+/// 016 (R1.10, D7; N-33): as pendências de identificação com a ligação do fornecedor em disputa entre caixas. O
+/// gerente escolhe em Configurações › Simultaneidade › Diferenças entre caixas; satisfeito quando não sobra nenhuma.
+pub const PECAS_DISPUTA: &str = "pecas.disputa";
 
 /// Por que a importação de cadastros (Peças) precisa do CNPJ da loja.
 pub const PARA_CADASTROS: &str = "É por ele que o Rustinho separa as notas da loja das notas de fornecedores.";
@@ -87,6 +90,11 @@ pub fn conferir(conn: &Connection, id: &str) -> Resultado<Situacao> {
                 (false, format!("{nomes} ainda não confirmou uma versão do Rustinho que entende rascunho."))
             }
         }
+        PECAS_DISPUTA => match crate::compras::pendencias::contar_em_disputa(conn)? {
+            0 => (true, String::new()),
+            1 => (false, "1 item de XML espera o gerente escolher a peça em Diferenças entre caixas.".to_string()),
+            n => (false, format!("{n} itens de XML esperam o gerente escolher a peça em Diferenças entre caixas.")),
+        },
         _ => return Err(Erro::validacao(format!("Requisito desconhecido: {id}."))),
     };
     Ok(Situacao { id: id.to_string(), satisfeito, falta })

@@ -2456,7 +2456,11 @@ pub fn resolver_pendencia(
     // R6 (D-AUD-5): descartar, com o motivo (a permissão do gerente é conferida no comando).
     if d.acao == "descartar" {
         crate::compras::pendencias::descartar(conn, dispositivo, usuario_id, &d.id, &d.motivo)?;
-        return Ok(PendenciaResolvida { produto_id: String::new(), pendentes: contar_pendencias_ou_erro(conn)? });
+        // 016 (R1.33): o mesmo número do aviso e do selo (sem as disputas).
+        return Ok(PendenciaResolvida {
+            produto_id: String::new(),
+            pendentes: crate::compras::pendencias::contar_para_assistente(conn)?,
+        });
     }
     /// A pendência como a resolução lê (A16: no lugar da tupla de 16 campos).
     struct PendenciaGravada {
@@ -2767,7 +2771,11 @@ pub fn resolver_pendencia(
         )],
     )?;
 
-    Ok(PendenciaResolvida { produto_id, pendentes: contar_pendencias(conn) })
+    // 016 (R1.33): o mesmo número do aviso e do selo (sem as disputas).
+    Ok(PendenciaResolvida {
+        produto_id,
+        pendentes: crate::compras::pendencias::contar_para_assistente(conn).unwrap_or(0),
+    })
 }
 
 // ------------------------------------------------------------- comandos das telas

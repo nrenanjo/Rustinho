@@ -238,6 +238,18 @@ impl Contexto {
     }
 }
 
+/// Os passos 1 e 2 da classificação: a disputa na chave `(fornecedor, código)`, pela mesma regra da contagem
+/// (`pendencias::disputa_da_chave`). Devolve as candidatas da disputa, ou `None`.
+fn disputa_da_pendencia(conn: &Connection, p: &PendenciaLida) -> Resultado<Option<Vec<String>>> {
+    crate::compras::pendencias::disputa_da_chave(
+        conn,
+        p.fornecedor_id.as_deref(),
+        &p.fornecedor_documento,
+        &p.codigo_compacto,
+        &p.codigo_fornecedor,
+    )
+}
+
 fn ativa(conn: &Connection, pid: &str) -> Resultado<bool> {
     let ativo: Option<i64> =
         conn.query_row("SELECT ativo FROM produto WHERE id = ?1", [pid], |l| l.get(0)).optional()?;
@@ -246,22 +258,11 @@ fn ativa(conn: &Connection, pid: &str) -> Resultado<bool> {
 
 /// D1 e D2: o destino da pendência no estado atual. Só lê.
 pub fn classificar_pendencia(conn: &Connection, ctx: &Contexto, p: &PendenciaLida) -> Resultado<Destino> {
-    // 1. O fornecedor: o gravado, senão a pessoa pelo documento (como em `importar.rs:2482-2486`).
-    let fid = match p.fornecedor_id.as_deref().filter(|f| !f.is_empty()) {
-        Some(f) => Some(f.to_string()),
-        None if !p.fornecedor_documento.is_empty() => crate::importar::pessoa_existe(conn, &p.fornecedor_documento)?,
-        None => None,
-    };
-    let compacto = p.compacto();
-
-    // 2. A ligação em disputa entre dois caixas: o gerente.
-    if let Some(f) = &fid {
-        if !compacto.is_empty() {
-            if let Some(candidatos) = codigos::fornecedor_em_disputa(conn, f, &compacto)? {
-                return Ok(Destino::Gerente { candidatos });
-            }
-        }
+    // 1 e 2. A ligação em disputa entre dois caixas: o gerente.
+    if let Some(candidatos) = disputa_da_pendencia(conn, p)? {
+        return Ok(Destino::Gerente { candidatos });
     }
+    let compacto = p.compacto();
 
     // 3. O GTIN válido e o vínculo do fornecedor.
     let codigos_gtin = p.codigos_gtin();

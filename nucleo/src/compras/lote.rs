@@ -99,6 +99,10 @@ pub struct LoteFeito {
     pub preco_aberto: i64,
     /// As irmãs fechadas junto (as pendências iguais de outras notas).
     pub irmas: i64,
+    /// D11: os rascunhos de compra que tinham item sem decisão antes do lote e não têm nenhum depois.
+    pub destravadas: i64,
+    /// D11 (T2-3): delas, as que já podem ser lançadas (as outras esperam a autorização; o Fim as conta à parte).
+    pub destravadas_prontas: i64,
 }
 
 /// Uma ação decidida para uma linha, antes de gravar.
@@ -415,6 +419,9 @@ pub fn aplicar(conn: &Connection, dispositivo: &str, usuario_id: &str, pedido: &
     // 4. A duplicidade interna das peças novas (D29).
     recusar_duplicidade(&lidas)?;
 
+    // D11: os rascunhos com item sem decisão antes do lote (as destravadas são os que deixam de ter).
+    let travadas_antes = crate::compras::rascunhos_com_item_sem_decisao(conn)?;
+
     // 5. O lote.
     let lote_id = tempo::novo_id();
     let agora = tempo::agora();
@@ -537,11 +544,16 @@ pub fn aplicar(conn: &Connection, dispositivo: &str, usuario_id: &str, pedido: &
         let (fid, compacto) = chave.split_once('\t').unwrap_or((chave.as_str(), ""));
         depois_vinculos.insert(chave.clone(), antes_do_vinculo(conn, fid, compacto)?);
     }
+    // 11. As notas destravadas (D11), pela mesma regra da coluna "pendentes" e do filtro "Prontas para lançar".
+    let travadas_depois = crate::compras::rascunhos_com_item_sem_decisao(conn)?;
+    let destravadas: Vec<String> = travadas_antes.difference(&travadas_depois).cloned().collect();
+    let destravadas_prontas = crate::compras::prontas_entre(conn, &destravadas)?;
     let antes = json!({
         "pecas": antes_pecas,
         "vinculos": antes_vinculos,
         "depoisPecas": depois_pecas,
         "depoisVinculos": depois_vinculos,
+        "destravadas": destravadas,
     });
     conn.execute(
         "UPDATE xml_lote SET antes_json = ?2, pecas_criadas_json = ?3, pendencias_json = ?4 WHERE id = ?1",
@@ -577,6 +589,8 @@ pub fn aplicar(conn: &Connection, dispositivo: &str, usuario_id: &str, pedido: &
         pecas_criadas: criadas,
         preco_aberto,
         irmas,
+        destravadas: destravadas.len() as i64,
+        destravadas_prontas,
     })
 }
 
@@ -899,6 +913,132 @@ fn lista(v: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// O passo 1 do [`desfazer`] (I-5): as guardas. Só lê; `Erro::Validacao` com a frase de por que não dá.
+fn guardas_do_desfazer(
+    conn: &Connection,
+    lote_id: &str,
+    quando: &str,
+    antes: &Value,
+    criadas: &[String],
+    pendencias_do_lote: &[String],
+) -> Resultado<()> {
+    let vazio = serde_json::Map::new();
+    let antes_pecas = antes.get("pecas").and_then(Value::as_object).unwrap_or(&vazio);
+    let depois_pecas = antes.get("depoisPecas").and_then(Value::as_object).unwrap_or(&vazio);
+    let depois_vinculos = antes.get("depoisVinculos").and_then(Value::as_object).unwrap_or(&vazio);
+    let mut pecas: BTreeSet<&str> = antes_pecas.keys().map(String::as_str).collect();
+    pecas.extend(criadas.iter().map(String::as_str));
+    for pid in &pecas {
+        let criada = criadas.iter().any(|c| c == pid);
+        let depois = depois_pecas.get(*pid).unwrap_or(&Value::Null);
+        conferir_peca(conn, quando, pid, criada, depois)?;
+    }
+    for (chave, depois) in depois_vinculos {
+        let (fid, compacto) = chave.split_once('\t').unwrap_or((chave.as_str(), ""));
+        if antes_do_vinculo(conn, fid, compacto)? != *depois {
+            let pid = txt(depois, "produtoId");
+            let nome = nome_da_peca(conn, &pid)?.map(|(n, _)| n).unwrap_or_default();
+            return Err(nao_da(&format!("\"{nome}\""), "foi usada por outro lote."));
+        }
+    }
+    // A peça criada só leva as ligações do próprio lote (outra ligação nela é uso de fora).
+    for pid in criadas {
+        let mut stmt = conn.prepare_cached(
+            "SELECT fornecedor_id || char(9) || codigo_compacto FROM produto_fornecedor WHERE produto_id = ?1",
+        )?;
+        let chaves: Vec<String> = stmt.query_map([pid], |l| l.get(0))?.collect::<Result<_, _>>()?;
+        if chaves.iter().any(|c| !depois_vinculos.contains_key(c)) {
+            let nome = nome_da_peca(conn, pid)?.map(|(n, _)| n).unwrap_or_default();
+            return Err(nao_da(&format!("\"{nome}\""), "foi usada por outro lote."));
+        }
+    }
+    for id in pendencias_do_lote {
+        let ainda: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM xml_pendencia_identificacao
+                            WHERE id = ?1 AND lote_id = ?2 AND situacao IN ('resolvida', 'descartada'))",
+            params![id, lote_id],
+            |l| l.get(0),
+        )?;
+        if !ainda {
+            return Err(Erro::validacao(
+                "Não dá mais para desfazer: um item deste lote foi resolvido de outro jeito depois.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// D24 (T4-3): o lote de uma notificação do Início (`xml_certezas` ou `xml_lote_feito`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoteDoAviso {
+    pub lote_id: String,
+    /// As pendências ligadas a peças que já existiam.
+    pub ligadas: i64,
+    /// As peças cadastradas pelo lote.
+    pub criadas: i64,
+    /// As notas de compra destravadas (D11).
+    pub destravadas: i64,
+}
+
+/// D24: o lote mais recente do tipo (`certezas` ou `novas`), se ele está `feito`, ainda pode ser desfeito e não foi
+/// visto neste computador (a tabela é local). Um lote mais novo já visto ou desfeito esconde os mais velhos: a
+/// notificação fala sempre do último lote.
+pub fn lote_do_aviso(conn: &Connection, tipo: &str) -> Resultado<Option<LoteDoAviso>> {
+    let linha: Option<(String, String, i64, String, String)> = conn
+        .query_row(
+            "SELECT id, estado, visto, pecas_criadas_json, antes_json FROM xml_lote
+              WHERE tipo = ?1 ORDER BY quando DESC, id DESC LIMIT 1",
+            [tipo],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
+        )
+        .optional()?;
+    let Some((lote_id, estado, visto, criadas_json, antes_json)) = linha else {
+        return Ok(None);
+    };
+    if estado != "feito" || visto != 0 || !pode_desfazer(conn, &lote_id)? {
+        return Ok(None);
+    }
+    let ligadas: i64 =
+        conn.query_row("SELECT COUNT(*) FROM xml_lote_item WHERE lote_id = ?1 AND acao = 'ligar'", [&lote_id], |l| {
+            l.get(0)
+        })?;
+    let criadas = serde_json::from_str::<Vec<String>>(&criadas_json).map(|v| v.len()).unwrap_or(0) as i64;
+    let antes: Value = serde_json::from_str(&antes_json).unwrap_or(Value::Null);
+    let destravadas = antes.get("destravadas").and_then(Value::as_array).map(|v| v.len()).unwrap_or(0) as i64;
+    Ok(Some(LoteDoAviso { lote_id, ligadas, criadas, destravadas }))
+}
+
+/// D24 (T4-3): "Ver a lista" ou "Entendi" na notificação: o lote fica visto neste computador e ela some.
+pub fn marcar_visto(conn: &Connection, lote_id: &str) -> Resultado<bool> {
+    Ok(conn.execute("UPDATE xml_lote SET visto = 1 WHERE id = ?1 AND visto = 0", [lote_id])? > 0)
+}
+
+/// D24: o lote ainda pode ser desfeito? (está `feito` e as guardas do [`desfazer`] passam). Só lê: a notificação
+/// `xml_certezas` some quando não dá mais. Um lote que não está neste computador também dá `false`.
+pub fn pode_desfazer(conn: &Connection, lote_id: &str) -> Resultado<bool> {
+    let linha: Option<(String, String, String, String, String)> = conn
+        .query_row(
+            "SELECT estado, quando, antes_json, pecas_criadas_json, pendencias_json FROM xml_lote WHERE id = ?1",
+            [lote_id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
+        )
+        .optional()?;
+    let Some((estado, quando, antes_json, criadas_json, pendencias_json)) = linha else {
+        return Ok(false);
+    };
+    if estado != "feito" {
+        return Ok(false);
+    }
+    let antes: Value = serde_json::from_str(&antes_json).unwrap_or(Value::Null);
+    let criadas: Vec<String> = serde_json::from_str(&criadas_json).unwrap_or_default();
+    let pendencias_do_lote: Vec<String> = serde_json::from_str(&pendencias_json).unwrap_or_default();
+    match guardas_do_desfazer(conn, lote_id, &quando, &antes, &criadas, &pendencias_do_lote) {
+        Ok(()) => Ok(true),
+        Err(Erro::Validacao { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// D5 e R1.25: desfaz o lote. **Quem chama abre a transação** e a fecha depois de marcar a operação (I-2).
 ///
 /// Confere tudo antes de mexer (I-5): qualquer uso de uma peça do lote depois dele, qualquer ligação ou GTIN mudado
@@ -940,50 +1080,11 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id:
     let vazio = serde_json::Map::new();
     let antes_pecas = antes.get("pecas").and_then(Value::as_object).unwrap_or(&vazio);
     let antes_vinculos = antes.get("vinculos").and_then(Value::as_object).unwrap_or(&vazio);
-    let depois_pecas = antes.get("depoisPecas").and_then(Value::as_object).unwrap_or(&vazio);
     let depois_vinculos = antes.get("depoisVinculos").and_then(Value::as_object).unwrap_or(&vazio);
     let pendencias_do_lote: Vec<String> = serde_json::from_str(&pendencias_json).unwrap_or_default();
 
     // 1. As guardas (I-5): nada muda se qualquer uma recusar.
-    let mut pecas: BTreeSet<&str> = antes_pecas.keys().map(String::as_str).collect();
-    pecas.extend(criadas.iter().map(String::as_str));
-    for pid in &pecas {
-        let criada = criadas.iter().any(|c| c == pid);
-        let depois = depois_pecas.get(*pid).unwrap_or(&Value::Null);
-        conferir_peca(conn, &quando, pid, criada, depois)?;
-    }
-    for (chave, depois) in depois_vinculos {
-        let (fid, compacto) = chave.split_once('\t').unwrap_or((chave.as_str(), ""));
-        if antes_do_vinculo(conn, fid, compacto)? != *depois {
-            let pid = txt(depois, "produtoId");
-            let nome = nome_da_peca(conn, &pid)?.map(|(n, _)| n).unwrap_or_default();
-            return Err(nao_da(&format!("\"{nome}\""), "foi usada por outro lote."));
-        }
-    }
-    // A peça criada só leva as ligações do próprio lote (outra ligação nela é uso de fora).
-    for pid in &criadas {
-        let mut stmt = conn.prepare_cached(
-            "SELECT fornecedor_id || char(9) || codigo_compacto FROM produto_fornecedor WHERE produto_id = ?1",
-        )?;
-        let chaves: Vec<String> = stmt.query_map([pid], |l| l.get(0))?.collect::<Result<_, _>>()?;
-        if chaves.iter().any(|c| !depois_vinculos.contains_key(c)) {
-            let nome = nome_da_peca(conn, pid)?.map(|(n, _)| n).unwrap_or_default();
-            return Err(nao_da(&format!("\"{nome}\""), "foi usada por outro lote."));
-        }
-    }
-    for id in &pendencias_do_lote {
-        let ainda: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM xml_pendencia_identificacao
-                            WHERE id = ?1 AND lote_id = ?2 AND situacao IN ('resolvida', 'descartada'))",
-            params![id, lote_id],
-            |l| l.get(0),
-        )?;
-        if !ainda {
-            return Err(Erro::validacao(
-                "Não dá mais para desfazer: um item deste lote foi resolvido de outro jeito depois.",
-            ));
-        }
-    }
+    guardas_do_desfazer(conn, lote_id, &quando, &antes, &criadas, &pendencias_do_lote)?;
 
     let agora = tempo::agora();
     let mut feito = LoteDesfeito { lote_id: lote_id.to_string(), ..Default::default() };

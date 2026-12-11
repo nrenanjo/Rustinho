@@ -177,3 +177,136 @@ fn d3_aviso_das_pendencias_do_xml_e_de_atencao_e_minimiza() {
     ok(&mut s, "aviso_minimizar", json!({ "id": "xml_pendencias", "minimizado": true }));
     assert_eq!(aviso(&mut s, "xml_pendencias").unwrap()["minimizado"], true);
 }
+
+// ------------------------------------------------------------------ 016 T035 (D7, D14, D24, P-23; N-42, N-43, T4-3)
+
+/// Um conflito comum entre caixas (outra tabela que não a do código do fornecedor), uma pendência de identificação e
+/// dois lotes feitos (gravados como o lote os grava, sem peças), e a operadora Bia.
+fn loja_com_pendencias(caminho: &std::path::Path) -> crate::Servico {
+    let (mut s, _) = loja(caminho);
+    ok(
+        &mut s,
+        "usuario_salvar",
+        json!({ "id": "", "nome": "Bia", "senha": "1111", "senha2": "1111", "gerente": false, "ativo": true }),
+    );
+    let conn = &s.banco_para_teste().conn;
+    conn.execute(
+        "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando) VALUES ('pessoa', 'x', '', '', 'y', '')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO xml_pendencia_identificacao (id, fornecedor_documento, fornecedor_id, codigo_fornecedor,
+                codigo_compacto, gtin_comercial, gtins_json, descricao, descricao_compacta, motivo, candidatos_json,
+                situacao, chave_nfe, valor_unitario, unidade, ncm, criado_em)
+             VALUES ('p1', '11222333000181', NULL, 'AB-1', 'AB1', '', '[]', 'Peça', 'PECA', 'sem_vinculo', '[]', 'pendente',
+                '35260000000000000000550010000000011000000011', 0, 'UN', '87083090', '2026-12-01T10:00:00Z')",
+        [],
+    )
+    .unwrap();
+    for (id, tipo, quando) in [
+        ("L-velho", "certezas", "2026-12-10T09:00:00Z"),
+        ("L-c", "certezas", "2026-12-11T09:00:00Z"),
+        ("L-n", "novas", "2026-12-11T09:00:00Z"),
+    ] {
+        conn.execute(
+            "INSERT INTO xml_lote (id, tipo, quando) VALUES (?1, ?2, ?3)",
+            rusqlite::params![id, tipo, quando],
+        )
+        .unwrap();
+    }
+    s
+}
+
+fn entrar_como(s: &mut crate::Servico, nome: &str, senha: &str) {
+    ok(s, "sair", json!({}));
+    let lista = ok(s, "usuarios_entrada", json!({}));
+    let id = lista.as_array().unwrap().iter().find(|u| u["nome"] == nome).unwrap()["id"].as_str().unwrap().to_string();
+    ok(s, "entrar", json!({ "id": id, "senha": senha }));
+}
+
+fn ids(s: &mut crate::Servico) -> Vec<String> {
+    ok(s, "avisos_do_dia", json!({}))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn n42_conflitos_so_para_quem_ve_a_simultaneidade() {
+    // P-23, D7 (M-44): a operadora não vê as diferenças entre caixas; o gerente vê. O resto é igual para as duas.
+    let caminho = pasta();
+    let mut s = loja_com_pendencias(&caminho);
+    entrar_como(&mut s, "Ana", "12345678");
+    let da_ana = ids(&mut s);
+    assert!(da_ana.contains(&"conflitos".to_string()), "{da_ana:?}");
+    entrar_como(&mut s, "Bia", "1111");
+    let da_bia = ids(&mut s);
+    assert!(!da_bia.contains(&"conflitos".to_string()), "{da_bia:?}");
+    for id in ["xml_pendencias", "xml_lote_feito", "xml_certezas"] {
+        assert!(da_ana.contains(&id.to_string()) && da_bia.contains(&id.to_string()), "{id}");
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
+}
+
+#[test]
+fn n43_ordem_fixa_e_uma_aberta() {
+    // D14, contrato §8 (M-45): conflitos, pendências, lote feito, certezas; só uma não crítica aberta.
+    let caminho = pasta();
+    let mut s = loja_com_pendencias(&caminho);
+    entrar_como(&mut s, "Ana", "12345678");
+    let lista = ok(&mut s, "avisos_do_dia", json!({}));
+    let lista = lista.as_array().unwrap();
+    let pos = |id: &str| lista.iter().position(|a| a["id"] == id).unwrap_or_else(|| panic!("falta {id}"));
+    assert!(pos("conflitos") < pos("xml_pendencias"));
+    assert!(pos("xml_pendencias") < pos("xml_lote_feito"));
+    assert!(pos("xml_lote_feito") < pos("xml_certezas"));
+    let abertas = |s: &mut crate::Servico| -> Vec<String> {
+        ok(s, "avisos_do_dia", json!({}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["categoria"] != "critica" && a["minimizado"] == false)
+            .map(|a| a["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(abertas(&mut s).len() <= 1);
+    ok(&mut s, "aviso_minimizar", json!({ "id": "xml_pendencias", "minimizado": false }));
+    assert_eq!(abertas(&mut s), vec!["xml_pendencias".to_string()]);
+    ok(&mut s, "aviso_minimizar", json!({ "id": "xml_certezas", "minimizado": false }));
+    assert_eq!(abertas(&mut s), vec!["xml_certezas".to_string()], "abrir uma fecha a outra");
+    // A de certezas fala do último lote do tipo.
+    assert_eq!(lista[pos("xml_certezas")]["alvo"], "lote:L-c");
+    assert_eq!(lista[pos("xml_lote_feito")]["alvo"], "lote:L-n");
+    drop(s);
+    let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
+}
+
+#[test]
+fn t4_3_ver_a_lista_e_entendi_marcam_o_lote_visto() {
+    let caminho = pasta();
+    let mut s = loja_com_pendencias(&caminho);
+    entrar_como(&mut s, "Bia", "1111");
+    let visto = |s: &mut crate::Servico, id: &str| -> i64 {
+        s.banco_para_teste().conn.query_row("SELECT visto FROM xml_lote WHERE id = ?1", [id], |l| l.get(0)).unwrap()
+    };
+    // Com o alvo: aquele lote.
+    assert_eq!(ok(&mut s, "aviso_resolver", json!({ "id": "xml_lote_feito", "alvo": "lote:L-n" })), json!(true));
+    assert_eq!(visto(&mut s, "L-n"), 1);
+    assert!(aviso(&mut s, "xml_lote_feito").is_none());
+    // Sem o alvo: o que a notificação mostra agora (o último), não o mais velho.
+    assert_eq!(ok(&mut s, "aviso_resolver", json!({ "id": "xml_certezas" })), json!(true));
+    assert_eq!((visto(&mut s, "L-c"), visto(&mut s, "L-velho")), (1, 0));
+    assert!(aviso(&mut s, "xml_certezas").is_none(), "o último visto esconde os mais velhos");
+    assert!(aviso(&mut s, "xml_pendencias").is_some(), "a das pendências continua");
+    // Fechar e abrir: continua visto.
+    drop(s);
+    let mut s = crate::Servico::abrir(&caminho).unwrap();
+    entrar_como(&mut s, "Bia", "1111");
+    assert!(aviso(&mut s, "xml_lote_feito").is_none() && aviso(&mut s, "xml_certezas").is_none());
+    drop(s);
+    let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
+}

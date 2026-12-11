@@ -843,6 +843,67 @@ pub(crate) fn autorizacao_permite_lancar(tem_xml: bool, autorizacao: &str) -> bo
     !tem_xml || matches!(autorizacao, "confirmada_gerente" | "comprovada_sefaz" | "anterior")
 }
 
+/// T2-3 (D11): o mesmo que [`autorizacao_permite_lancar`], em SQL, sobre a compra `c` (o filtro "Prontas para lançar"
+/// vai na consulta, antes do limite). Os testes conferem os dois para todas as situações.
+pub(crate) const SQL_AUTORIZACAO_PERMITE: &str =
+    "(c.xml = '' OR c.autorizacao IN ('confirmada_gerente', 'comprovada_sefaz', 'anterior'))";
+
+/// D11 (P-7): o item `i` da compra `c` está **sem decisão no estado efetivo**: `acao = ''`, a menos que a leitura o
+/// religue como `itens_banco` faz (um rascunho com fornecedor, o item sem peça, e uma pendência resolvida do mesmo
+/// fornecedor, código e descrição, com a peça ativa; R9: código sem alfanuméricos só na mesma nota). É a fonte única
+/// da coluna "pendentes", do filtro "Prontas para lançar" e das notas destravadas pelo lote.
+pub(crate) const SQL_ITEM_SEM_DECISAO: &str = "(i.acao = '' AND NOT (i.produto_id IS NULL
+      AND c.situacao = 'rascunho' AND COALESCE(c.fornecedor_id, '') <> ''
+      AND EXISTS (SELECT 1 FROM xml_pendencia_identificacao x
+                    JOIN produto p ON p.id = x.produto_id AND p.ativo = 1
+                   WHERE x.fornecedor_id = c.fornecedor_id
+                     AND (x.chave_nfe = c.chave OR x.codigo_compacto <> '')
+                     AND x.codigo_compacto = rustinho_compactar(i.codigo_fornecedor)
+                     AND x.descricao_compacta = rustinho_compactar(i.descricao)
+                     AND x.situacao = 'resolvida' AND x.produto_id IS NOT NULL)))";
+
+/// D11: quantos itens da compra estão sem decisão no estado efetivo (o número que a compra aberta mostra).
+pub fn itens_sem_decisao_efetivos(conn: &Connection, compra_id: &str) -> Resultado<i64> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT COUNT(*) FROM compra_item i JOIN compra c ON c.id = i.compra_id
+              WHERE i.compra_id = ?1 AND {SQL_ITEM_SEM_DECISAO}"
+        ),
+        [compra_id],
+        |l| l.get(0),
+    )?)
+}
+
+/// D11: os rascunhos com algum item sem decisão no estado efetivo (o lote compara o antes e o depois: as destravadas).
+pub(crate) fn rascunhos_com_item_sem_decisao(conn: &Connection) -> Resultado<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT c.id FROM compra c
+          WHERE c.situacao = 'rascunho'
+            AND EXISTS (SELECT 1 FROM compra_item i WHERE i.compra_id = c.id AND {SQL_ITEM_SEM_DECISAO})"
+    ))?;
+    let ids = stmt.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// D11 e T2-3: das compras dadas, quantas estão prontas para lançar (sem item sem decisão e com a autorização que
+/// deixa lançar). As outras esperam a autorização (o Fim do lote as conta à parte).
+pub(crate) fn prontas_entre(conn: &Connection, ids: &[String]) -> Resultado<i64> {
+    let mut n = 0;
+    for id in ids {
+        let pronta: bool = conn.query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM compra c WHERE c.id = ?1 AND c.situacao = 'rascunho'
+                    AND {SQL_AUTORIZACAO_PERMITE}
+                    AND NOT EXISTS (SELECT 1 FROM compra_item i WHERE i.compra_id = c.id AND {SQL_ITEM_SEM_DECISAO}))"
+            ),
+            [id],
+            |l| l.get(0),
+        )?;
+        n += i64::from(pronta);
+    }
+    Ok(n)
+}
+
 /// Quantas notas de compra em rascunho (de XML) aguardam a conferência da autorização.
 pub fn contar_aguardando_autorizacao(conn: &Connection) -> Resultado<i64> {
     Ok(conn.query_row(&format!("SELECT COUNT(*) FROM compra WHERE {SQL_AGUARDANDO_AUTORIZACAO}"), [], |l| l.get(0))?)
@@ -2542,13 +2603,22 @@ pub fn listar_filtrada(conn: &Connection, busca: &str, filtro: &str, limite: i64
         "rascunho" => "c.situacao = 'rascunho'",
         "lancada" => "c.situacao = 'lancada'",
         "negada" => "c.situacao = 'rascunho' AND c.xml <> '' AND c.autorizacao = 'negada'",
+        // D11 (T2-3 e T2-22): pronta = rascunho sem item sem decisão no estado efetivo e com a autorização que deixa
+        // lançar; vai no WHERE, antes do LIMIT.
+        "prontas" => {
+            "c.situacao = 'rascunho' AND {AUTORIZACAO}
+             AND NOT EXISTS (SELECT 1 FROM compra_item i WHERE i.compra_id = c.id AND {SEM_DECISAO})"
+        }
         _ => return Err(Erro::validacao("Filtro de compras inválido.")),
     };
+    let clausula_filtro = clausula_filtro
+        .replace("{AUTORIZACAO}", SQL_AUTORIZACAO_PERMITE)
+        .replace("{SEM_DECISAO}", SQL_ITEM_SEM_DECISAO);
     let termo = format!("%{}%", texto::normalizar(busca));
     let sql = format!(
         "SELECT c.id, COALESCE(p.nome, ''), c.numero, c.emissao,
                 (SELECT COUNT(*) FROM compra_item i WHERE i.compra_id = c.id),
-                (SELECT COUNT(*) FROM compra_item i WHERE i.compra_id = c.id AND i.acao = ''),
+                (SELECT COUNT(*) FROM compra_item i WHERE i.compra_id = c.id AND {SQL_ITEM_SEM_DECISAO}),
                 c.total, c.situacao, c.autorizacao, c.xml <> ''
            FROM compra c LEFT JOIN pessoa p ON p.id = c.fornecedor_id
           WHERE ({clausula_filtro})

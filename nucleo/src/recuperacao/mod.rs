@@ -56,9 +56,38 @@ pub const DIAS_ABANDONADO: i64 = 30;
 const TOLERANCIA_RELOGIO_MS: i64 = 60_000;
 
 /// Tipos de trabalho aceitos pelo motor (`R1`: `peca`; `R2`: `pessoa`, `venda`, `receber`, `os`, `compra`, `guia`;
-/// 016 T081 F1: `devolucao`, `etiquetas` e `caixa`, a contagem do fechamento).
-pub const TIPOS_VALIDOS: &[&str] =
-    &["peca", "pessoa", "venda", "receber", "os", "compra", "guia", "devolucao", "etiquetas", "caixa"];
+/// 016 T081 F1: `devolucao`, `etiquetas` e `caixa`, a contagem do fechamento; 016 T036: `pendencias_xml`, o
+/// assistente de pendências do XML).
+pub const TIPOS_VALIDOS: &[&str] = &[
+    "peca",
+    "pessoa",
+    "venda",
+    "receber",
+    "os",
+    "compra",
+    "guia",
+    "devolucao",
+    "etiquetas",
+    "caixa",
+    TIPO_PENDENCIAS_XML,
+];
+
+/// 016 T036 (R1.28, D6): o trabalho do assistente de pendências do XML. É um retrato só por pessoa neste computador,
+/// qualquer que seja a nota em que ela parou: o alvo é sempre o mesmo.
+pub const TIPO_PENDENCIAS_XML: &str = "pendencias_xml";
+const ALVO_PENDENCIAS_XML: &str = "assistente";
+
+/// 016 T036 (E-06): o teto do retrato do assistente. Acima dele a guarda é recusada e o retrato anterior fica.
+pub const RETRATO_PENDENCIAS_MAX: usize = 2 * 1024 * 1024;
+
+/// O alvo com que o trabalho é guardado e procurado: no assistente, um só por pessoa.
+fn alvo_do_tipo(tipo: &str, alvo_id: &str) -> String {
+    if tipo == TIPO_PENDENCIAS_XML {
+        ALVO_PENDENCIAS_XML.to_string()
+    } else {
+        alvo_id.trim().to_string()
+    }
+}
 
 fn agora_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -287,6 +316,7 @@ pub fn nome_do_tipo(tipo: &str) -> &'static str {
         "devolucao" => "Devolução de venda",
         "etiquetas" => "Impressão de etiquetas",
         "caixa" => "Fechamento do caixa",
+        TIPO_PENDENCIAS_XML => "Pendências de identificação",
         _ => "Trabalho guardado",
     }
 }
@@ -397,7 +427,7 @@ pub fn guardar(
     if !d.estado.is_object() {
         return Err(Erro::validacao("O retrato do trabalho precisa ser um objeto JSON válido."));
     }
-    let alvo_id = d.alvo_id.trim().to_string();
+    let alvo_id = alvo_do_tipo(&tipo, &d.alvo_id);
     let formato_versao = d.formato_versao.unwrap_or(FORMATO_ATUAL);
     if formato_versao <= 0 || formato_versao > FORMATO_ATUAL {
         return Err(Erro::validacao(format!(
@@ -406,6 +436,12 @@ pub fn guardar(
     }
     let estado_limpo = sanitizar_estado(&d.estado);
     let estado_json = serde_json::to_string(&estado_limpo)?;
+    if tipo == TIPO_PENDENCIAS_XML && estado_json.len() > RETRATO_PENDENCIAS_MAX {
+        // Recusa antes de gravar: o retrato anterior continua guardado.
+        return Err(Erro::validacao(
+            "O trabalho ficou grande demais para guardar de uma vez. O que já estava guardado continua guardado.",
+        ));
+    }
     let resumo_sha256 = sha256_hex(&estado_json);
 
     let percurso_limpo = if d.percurso.is_array() { sanitizar_estado(&d.percurso) } else { json!([]) };
@@ -925,7 +961,7 @@ pub fn listar(
         // expõem título nem conteúdo ao gerente (entram apenas na contagem agregada `outros_ativos`).
         let outros_caixas = carregar_linhas(
             conn,
-            "t.usuario_id <> ?1 AND COALESCE(u.ativo, 0) = 0 AND (t.conflito_origem <> 0 OR (t.dispositivo_origem <> ?2 AND t.pela_troca = 0))",
+            "t.usuario_id <> ?1 AND COALESCE(u.ativo, 0) = 0 AND t.tipo <> 'pendencias_xml' AND (t.conflito_origem <> 0 OR (t.dispositivo_origem <> ?2 AND t.pela_troca = 0))",
             &[&usuario_id, &dispositivo_atual],
         )?;
         for l in &outros_caixas {
@@ -936,7 +972,7 @@ pub fn listar(
         // 7b: trabalhos locais deixados por usuários DESATIVADOS (`u.ativo = 0`).
         let desativados = carregar_linhas(
             conn,
-            "t.usuario_id <> ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.conflito_origem = 0 AND COALESCE(u.ativo, 0) = 0",
+            "t.usuario_id <> ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.conflito_origem = 0 AND COALESCE(u.ativo, 0) = 0 AND t.tipo <> 'pendencias_xml'",
             &[&usuario_id, &dispositivo_atual],
         )?;
         for l in &desativados {
@@ -945,12 +981,13 @@ pub fn listar(
         }
 
         // DR-3: para usuários ATIVOS diferentes do gerente atual (locais ou de backup),
-        // só a contagem/existência, sem abrir nem listar títulos/conteúdo.
+        // só a contagem/existência, sem abrir nem listar títulos/conteúdo. 016 T036 (D6): o retrato do assistente de
+        // pendências fica só na contagem, mesmo o de quem foi desativado.
         let (usuarios_cnt, total_cnt): (i64, i64) = conn.query_row(
             "SELECT COUNT(DISTINCT t.usuario_id), COUNT(*)
                FROM trabalho t
                JOIN usuario u ON u.id = t.usuario_id
-              WHERE t.usuario_id <> ?1 AND u.ativo = 1",
+              WHERE t.usuario_id <> ?1 AND (u.ativo = 1 OR t.tipo = 'pendencias_xml')",
             params![usuario_id],
             |l| Ok((l.get(0)?, l.get(1)?)),
         )?;
@@ -1019,7 +1056,8 @@ pub fn abrir_meu(
         carregar_linhas(conn, "t.id = ?1", &[&id.trim()])?
     } else {
         let t = tipo.trim();
-        let a = alvo_id.trim();
+        let a = alvo_do_tipo(t, alvo_id);
+        let a = a.as_str();
         carregar_linhas(
             conn,
             "t.usuario_id = ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.tipo = ?3 AND t.alvo_id = ?4 AND t.situacao IN ('aberto', 'abandonado')",
@@ -1156,6 +1194,12 @@ fn validar_acesso_gerente_7b(
     };
     if de_outro_caixa(&l, dispositivo_atual) {
         return Err(Erro::validacao("Este trabalho foi começado em outro computador e veio de um backup restaurado."));
+    }
+    // 016 T036 (D6): o trabalho do assistente de pendências é só de quem começou; o gerente vê só a contagem.
+    if l.tipo == TIPO_PENDENCIAS_XML && l.usuario_id != gerente_id {
+        return Err(Erro::validacao(
+            "Este trabalho é a conferência de pendências de outra pessoa. Pelo sigilo, só quem começou pode abrir.",
+        ));
     }
     // Regra DR-3 + 7b: se o usuário está ATIVO (e não é o próprio gerente), acesso é estritamente proibido!
     if l.usuario_ativo && l.usuario_id != gerente_id {
@@ -1358,6 +1402,18 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
                 titulo: "Uma gravação importante está terminando".into(),
                 explicacao: format!(
                     "O Rustinho está gravando a operação{complemento} neste instante. Ela precisa terminar para que o dinheiro e o estoque fiquem certos. Se a gravação travou e você precisar sair mesmo assim, o banco desfaz o que não terminou e o seu rascunho mais recente continua guardado."
+                ),
+                texto_continuar: "Esperar terminar".into(),
+                texto_sair: "Sair mesmo assim".into(),
+            },
+            // 016 T036 (T3-3): o lote de pendências grava as peças, os vínculos e as notas de uma vez.
+            "xml_lote_aplicar" | "xml_lote_desfazer" => AvaliacaoFechamento {
+                em_andamento: true,
+                categoria: "transacao_critica".into(),
+                pode_cancelar_com_seguranca: false,
+                titulo: "Uma gravação importante está terminando".into(),
+                explicacao: format!(
+                    "O Rustinho está gravando as pendências escolhidas{complemento} neste instante. Ela precisa terminar para que as peças e as notas fiquem certas. Se a gravação travou e você precisar sair mesmo assim, o banco desfaz o que não terminou e a sua conferência continua guardada."
                 ),
                 texto_continuar: "Esperar terminar".into(),
                 texto_sair: "Sair mesmo assim".into(),
@@ -2303,5 +2359,203 @@ mod testes {
         registrar_entrada(&b.conn, &b.dispositivo, &gerente.id).unwrap();
         let p_limpo = listar(&b.conn, &b.dispositivo, &gerente.id, true).unwrap();
         assert!(!p_limpo.houve_interrupcao, "após encerramento limpo, sessão seguinte não acusa interrupção antiga");
+    }
+
+    // ---------------------------------------------------------------- 016 T036 (R1.28, D6): o trabalho do assistente
+
+    /// O retrato do assistente de pendências, no formato que a tela (T038) guarda: a nota onde parou, a página, as
+    /// marcas, os nomes editados e as puladas. Nenhuma dessas chaves pode ser apagada pelo sanitizador.
+    fn retrato_assistente(marcas: usize, nomes: usize, nota: &str) -> Value {
+        let marcas: Vec<Value> = (0..marcas).map(|i| json!(format!("pendencia-{i:05}"))).collect();
+        let mut mapa = serde_json::Map::new();
+        for i in 0..nomes {
+            mapa.insert(
+                format!("pendencia-{i:05}"),
+                json!(format!("Filtro de óleo do motor 1.0 8V, edição {i} com o nome que a pessoa escreveu")),
+            );
+        }
+        json!({
+            "versao": 1,
+            "chaveDaNota": nota,
+            "pagina": 3,
+            "filtro": "todas",
+            "marcas": marcas,
+            "nomes": Value::Object(mapa),
+            "puladas": ["pendencia-00007", "pendencia-00009"],
+            "ultimoCursor": { "criadoEm": "2026-12-11T10:00:00", "id": "pendencia-00050" }
+        })
+    }
+
+    fn guardar_assistente(b: &Banco, usuario: &str, alvo: &str, estado: Value) -> Resultado<TrabalhoGuardado> {
+        guardar(
+            &b.conn,
+            &b.dispositivo,
+            usuario,
+            GuardarEntrada {
+                tipo: "pendencias_xml".into(),
+                alvo_id: alvo.into(),
+                titulo: "Pendências de identificação".into(),
+                estado,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// N-40 (sigilo): o tipo existe, o retrato volta inteiro depois de reabrir o banco (a queda), só quem começou
+    /// lista e abre, o gerente vê só a contagem (nem o desativado ele abre), e nada vai para a `alteracao`.
+    #[test]
+    fn n40_sigilo_do_trabalho_do_assistente() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-n40-{}-{}", std::process::id(), tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("rustinho.db");
+        let (ana_id, bia_id, gerente_id, tid);
+        let retrato = retrato_assistente(40, 12, "35261200000000000000550010000001231000001234");
+        {
+            let b = Banco::abrir(&caminho).unwrap();
+            let gerente = usuarios::criar(&b.conn, &b.dispositivo, "Gerente Gil", "12345678", true).unwrap();
+            usuarios::definir_gerente(&b.conn, &gerente.id, true).unwrap();
+            let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+            let bia = usuarios::criar(&b.conn, &b.dispositivo, "Bia", "12345678", true).unwrap();
+            let alteracoes_antes: i64 = b.conn.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap();
+            let g = guardar_assistente(&b, &ana.id, "", retrato.clone()).expect("o tipo pendencias_xml é aceito");
+            let alteracoes_depois: i64 = b.conn.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap();
+            assert_eq!(alteracoes_antes, alteracoes_depois, "o trabalho do assistente não viaja (nada em alteracao)");
+            (ana_id, bia_id, gerente_id, tid) = (ana.id, bia.id, gerente.id, g.id);
+        }
+        // A queda: o banco é aberto de novo e o retrato volta igual, com todas as chaves.
+        let b = Banco::abrir(&caminho).unwrap();
+        let painel = listar(&b.conn, &b.dispositivo, &ana_id, false).unwrap();
+        assert_eq!(painel.meus.len(), 1, "a Ana vê o próprio trabalho");
+        assert_eq!(painel.meus[0].tipo_nome, "Pendências de identificação");
+        let aberto = abrir_meu(&b.conn, &b.dispositivo, &ana_id, "", "pendencias_xml", "").unwrap().unwrap();
+        assert_eq!(aberto.estado, retrato, "o retrato volta inteiro: nenhuma chave some no sanitizador");
+        assert_eq!(aberto.resumo.id, tid);
+
+        // Outro usuário não lista nem abre.
+        let p_bia = listar(&b.conn, &b.dispositivo, &bia_id, false).unwrap();
+        assert!(p_bia.meus.is_empty(), "a Bia não vê o trabalho da Ana");
+        assert!(abrir_meu(&b.conn, &b.dispositivo, &bia_id, &tid, "", "").is_err(), "a Bia não abre pelo id");
+        assert!(
+            abrir_meu(&b.conn, &b.dispositivo, &bia_id, "", "pendencias_xml", "").unwrap().is_none(),
+            "pelo tipo, a Bia só acharia o dela"
+        );
+
+        // O gerente vê só a contagem, com a Ana ativa e também depois que ela sai.
+        let p_g = listar(&b.conn, &b.dispositivo, &gerente_id, true).unwrap();
+        assert_eq!(p_g.outros_ativos.total_trabalhos, 1);
+        assert!(gerente_abrir_desativado(&b.conn, &b.dispositivo, &gerente_id, &tid, "ver").is_err());
+        usuarios::alterar(&b.conn, &ana_id, "Ana", false, None).unwrap();
+        let p_g2 = listar(&b.conn, &b.dispositivo, &gerente_id, true).unwrap();
+        assert!(
+            p_g2.de_usuarios_desativados.iter().all(|r| r.id != tid) && p_g2.de_outro_caixa.iter().all(|r| r.id != tid),
+            "nem da pessoa desativada o gerente vê o retrato do assistente"
+        );
+        assert_eq!(p_g2.outros_ativos.total_trabalhos, 1, "ele continua só na contagem");
+        assert!(
+            gerente_abrir_desativado(&b.conn, &b.dispositivo, &gerente_id, &tid, "conferir").is_err(),
+            "o gerente não abre o retrato do assistente nem de quem saiu"
+        );
+
+        // Nem a cópia inteira da troca (a primeira vez, ou a ressincronização) nem o descarte levam o retrato.
+        let do_trabalho = |b: &Banco| -> i64 {
+            b.conn.query_row("SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho'", [], |l| l.get(0)).unwrap()
+        };
+        b.conn.execute("DELETE FROM config WHERE chave LIKE 'sync_inicio%'", []).unwrap();
+        crate::sync::registrar_existentes(&b.conn).unwrap();
+        assert_eq!(do_trabalho(&b), 0, "a cópia inteira da troca não leva o retrato do assistente");
+        usuarios::alterar(&b.conn, &ana_id, "Ana", true, None).unwrap();
+        descartar_meu(&b.conn, &b.dispositivo, &ana_id, &tid, "terminei").unwrap();
+        assert_eq!(do_trabalho(&b), 0, "nem o descarte viaja");
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// N-47 (as costuras): um retrato só por pessoa (guardar 2× e em notas diferentes), o teto de 2 MiB sem perder o
+    /// anterior, o nome do tipo, a contagem no fechamento e o lote em curso como gravação importante (T3-3).
+    #[test]
+    fn n47_costuras_do_trabalho_do_assistente() {
+        let b = Banco::em_memoria().unwrap();
+        let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+        let bia = usuarios::criar(&b.conn, &b.dispositivo, "Bia", "12345678", true).unwrap();
+        let g1 = guardar_assistente(&b, &ana.id, "", retrato_assistente(5, 1, "nota-1")).unwrap();
+        let g2 = guardar_assistente(&b, &ana.id, "", retrato_assistente(6, 1, "nota-1")).unwrap();
+        let g3 = guardar_assistente(&b, &ana.id, "nota-2", retrato_assistente(7, 2, "nota-2")).unwrap();
+        guardar_assistente(&b, &bia.id, "nota-3", retrato_assistente(1, 0, "nota-3")).unwrap();
+        let da_ana: i64 = b
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM trabalho WHERE usuario_id = ?1 AND tipo = 'pendencias_xml'",
+                [&ana.id],
+                |l| l.get(0),
+            )
+            .unwrap();
+        assert_eq!(da_ana, 1, "um retrato só por pessoa, mesmo em notas diferentes");
+        assert!(g1.id == g2.id && g2.id == g3.id, "o mesmo trabalho é atualizado");
+        let total: i64 =
+            b.conn.query_row("SELECT COUNT(*) FROM trabalho WHERE tipo = 'pendencias_xml'", [], |l| l.get(0)).unwrap();
+        assert_eq!(total, 2, "cada pessoa tem o seu");
+
+        // O teto: acima de 2 MiB é recusado, e o anterior fica.
+        let grande = json!({ "versao": 1, "nomes": { "p": "x".repeat(2 * 1024 * 1024 + 10) } });
+        assert!(guardar_assistente(&b, &ana.id, "", grande).is_err(), "retrato acima de 2 MiB é recusado");
+        let aberto = abrir_meu(&b.conn, &b.dispositivo, &ana.id, &g3.id, "", "").unwrap().unwrap();
+        assert_eq!(aberto.estado, retrato_assistente(7, 2, "nota-2"), "o retrato anterior continua guardado");
+
+        assert_eq!(nome_do_tipo("pendencias_xml"), "Pendências de identificação");
+
+        // O fechamento: o lote em curso é gravação importante; o rascunho conta como os outros.
+        use crate::dados::operacoes;
+        let abertura = operacoes::abrir_sessao(&b.conn).unwrap();
+        for cmd in ["xml_lote_aplicar", "xml_lote_desfazer"] {
+            b.conn.execute("DELETE FROM operacao_em_curso", []).unwrap();
+            b.conn
+                .execute(
+                    "INSERT INTO operacao_em_curso (chave, comando, usuario_id, iniciada_em, iniciada_ms, abertura, resumo)
+                     VALUES (x'02', ?1, 'u', '2026-12-11T10:00:00', 1, ?2, '')",
+                    params![cmd, abertura],
+                )
+                .unwrap();
+            let v = avaliar_fechamento(&b.conn, &AvaliarFechamentoEntrada::default()).unwrap();
+            assert_eq!(v.categoria, "transacao_critica", "{cmd}: o lote em curso é uma gravação importante: {v:?}");
+            assert!(!v.pode_cancelar_com_seguranca && !v.texto_sair.is_empty(), "{cmd}: {v:?}");
+            assert!(!v.explicacao.contains('_') && !v.explicacao.contains(cmd), "{cmd}: nome interno: {v:?}");
+            let pelo_nome = avaliar_fechamento(
+                &b.conn,
+                &AvaliarFechamentoEntrada { comando_ativo: cmd.into(), ..Default::default() },
+            )
+            .unwrap();
+            assert_eq!(pelo_nome.categoria, "transacao_critica", "{cmd} pelo comando ativo");
+        }
+        b.conn.execute("DELETE FROM operacao_em_curso", []).unwrap();
+        let r = avaliar_fechamento(
+            &b.conn,
+            &AvaliarFechamentoEntrada {
+                tela_ativa: "Pendências de identificação".into(),
+                tem_rascunho_aberto: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(r.categoria, "rascunho_guardado", "o trabalho do assistente conta como os outros: {r:?}");
+    }
+
+    /// E-06: guardar o retrato com 2.000 marcas e 300 nomes editados fica abaixo de 200 ms e de 2 MiB.
+    #[test]
+    #[ignore = "ensaio E-06: rodar em release (cargo test --release -- --ignored e06)"]
+    fn e06_ensaio_retrato_do_assistente() {
+        let b = Banco::em_memoria().unwrap();
+        let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+        let retrato = retrato_assistente(2000, 300, "nota-e06");
+        let tamanho = serde_json::to_string(&retrato).unwrap().len();
+        guardar_assistente(&b, &ana.id, "", retrato.clone()).unwrap();
+        let mut pior = std::time::Duration::ZERO;
+        for _ in 0..10 {
+            let t = std::time::Instant::now();
+            guardar_assistente(&b, &ana.id, "", retrato.clone()).unwrap();
+            pior = pior.max(t.elapsed());
+        }
+        println!("E-06: retrato de {tamanho} bytes; o pior de 10 guardas: {pior:?}");
+        assert!(tamanho < 2 * 1024 * 1024, "E-06: retrato de {tamanho} bytes");
+        assert!(pior.as_millis() <= 200, "E-06: {pior:?}");
     }
 }

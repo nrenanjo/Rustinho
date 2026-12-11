@@ -89,11 +89,12 @@ pub(super) fn filtro_config(prefixo: &str) -> String {
 
 /// 016 T081 F4: as linhas de uma tabela que viaja que não viajam. Do rascunho (`trabalho`), só viaja o começado neste
 /// computador ou o que veio pela troca; o de backup de outro computador (DR-6: outro `dispositivo_origem`, sem
-/// `pela_troca`) fica só aqui, marcado, e nem o descarte dele viaja. Nas outras tabelas, todas as linhas viajam.
+/// `pela_troca`) fica só aqui, marcado, e nem o descarte dele viaja. 016 T036 (R1.28, D6): o trabalho do assistente
+/// de pendências (`pendencias_xml`) nunca viaja. Nas outras tabelas, todas as linhas viajam.
 pub(super) fn filtro_da_linha(tabela: &str, prefixo: &str) -> String {
     if tabela == "trabalho" {
         format!(
-            " AND ({prefixo}.pela_troca <> 0 OR {prefixo}.dispositivo_origem = (SELECT valor FROM config WHERE chave = 'dispositivo_id'))"
+            " AND {prefixo}.tipo <> 'pendencias_xml' AND ({prefixo}.pela_troca <> 0 OR {prefixo}.dispositivo_origem = (SELECT valor FROM config WHERE chave = 'dispositivo_id'))"
         )
     } else {
         String::new()
