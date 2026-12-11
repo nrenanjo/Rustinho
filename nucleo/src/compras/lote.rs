@@ -1008,16 +1008,24 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id:
         if let Some(d) = depois_vinculos.get(chave) {
             reindexar.insert(txt(d, "produtoId"));
         }
-        // A peça dona do "antes" pode não existir mais (apagada num caixa só): o vínculo some com ela.
-        let dono_existe = !velho.is_null()
-            && conn
-                .query_row("SELECT 1 FROM produto WHERE id = ?1", [txt(velho, "produtoId")], |_| Ok(()))
-                .optional()?
-                .is_some();
-        if !dono_existe {
-            codigos::voltar_vinculo_do_fornecedor(conn, fid, compacto, None, &agora)?;
+        // A peça dona do "antes" pode ter mudado depois do lote (revisão 20, D-1):
+        // - apagada num caixa só (a linha some) ou com vários caixas (fica a marca `produto_apagado`): o vínculo some
+        //   com ela, como na T075 (a próxima compra com o mesmo código não cai numa peça apagada);
+        // - juntada em outra: o vínculo vai para a raiz, como faz a junção (a peça juntada não guarda vínculo).
+        let dono = if velho.is_null() {
+            None
         } else {
-            let pid = txt(velho, "produtoId");
+            let antigo = txt(velho, "produtoId");
+            let existe =
+                conn.query_row("SELECT 1 FROM produto WHERE id = ?1", [&antigo], |_| Ok(())).optional()?.is_some();
+            if existe {
+                let raiz = crate::catalogo::estoque::raiz(conn, &antigo)?;
+                (!crate::catalogo::produtos::apagada(conn, &raiz)?).then_some(raiz)
+            } else {
+                None
+            }
+        };
+        if let Some(pid) = dono {
             let fator = velho.get("fator").and_then(Value::as_i64).unwrap_or(1000);
             codigos::voltar_vinculo_do_fornecedor(
                 conn,
@@ -1027,6 +1035,8 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id:
                 &agora,
             )?;
             reindexar.insert(pid);
+        } else {
+            codigos::voltar_vinculo_do_fornecedor(conn, fid, compacto, None, &agora)?;
         }
         feito.ligacoes += 1;
     }

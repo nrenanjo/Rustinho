@@ -586,12 +586,18 @@ pub(crate) fn sql_pagina() -> String {
 /// `PAGINA_MAX`) até juntar a página ou acabar; o cursor devolvido é o da última pendência olhada, mesmo que ela
 /// não tenha entrado, para a próxima página não olhar de novo. Só lê.
 pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
-    if let Some(d) = pedido.destino.as_deref() {
+    // Revisão 20 (N-4): o contrato diz "destino vazio = todos"; o monte vazio vale como nenhum filtro.
+    let monte = pedido.destino.as_deref().filter(|d| !d.is_empty());
+    if let Some(d) = monte {
         if !["certeza", "nova", "escolha", "gerente"].contains(&d) {
             return Err(crate::erro::Erro::validacao("Escolha um monte que existe."));
         }
     }
-    let quantidade = pedido.quantidade.unwrap_or(PAGINA_MAX).clamp(1, PAGINA_MAX);
+    // Revisão 20 (N-4): quantidade 0 é "sem número", como a ausente: a página cheia, não uma pendência só.
+    let quantidade = match pedido.quantidade {
+        None | Some(0) => PAGINA_MAX,
+        Some(q) => q.min(PAGINA_MAX),
+    };
     let ctx = Contexto::ler(conn)?;
     let mut stmt = conn.prepare_cached(&sql_pagina())?;
     let mut cursor = pedido.depois_de.clone();
@@ -611,7 +617,7 @@ pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
         for p in lote {
             cursor = Some(Cursor { criado_em: p.criado_em.clone(), id: p.id.clone() });
             let destino = classificar_pendencia(conn, &ctx, &p)?;
-            if pedido.destino.as_deref().is_some_and(|d| d != nome_do_destino(&destino)) {
+            if monte.is_some_and(|d| d != nome_do_destino(&destino)) {
                 continue;
             }
             let (nome_proposto, codigo_original) = match super::nome_proposto::separar_codigo_grudado(&p.descricao) {

@@ -111,6 +111,15 @@ TELAS = [
 # da borda, como nas laterais (o container perdeu a margem de baixo; o cartão tem de guardar a dele).
 CARTOES_COM_MARGEM = {"Usuários": ["peDaFicha"]}
 CASO_E = ["TelaEstoque", "TelaPainel", "SecaoPagamentos"]
+# 11/12 (mut12c: M-70.24 e M-70d1 sobreviveram de novo, com a tela já cheia).
+#  - A lista de parcelas não é a mais baixa da tela: a dos clientes vence, e nada media a das parcelas. A caixa
+#    inteira dela, com a altura, é comparada à referência (T-32): a margem de baixo de volta encolhe a lista.
+#  - A coluna do total da Venda só rola em janela larga e baixa (não estreita e mais baixa que a coluna), que não
+#    estava entre os tamanhos. O caso ganha 1280×540, onde a coluna TEM de rolar; rolada ao fim, o botão mais baixo
+#    termina Tema.margem antes da borda (T-32 do pé).
+LISTAS_TRAVADAS = {"Receber com conta": ["listaDeParcelas"]}
+TAMANHOS_EXTRA = {"Vender com carrinho": [(1280, 540)]}
+ROLAGEM_DO_PE = {"Vender com carrinho": "rolagemDoTotal"}
 
 
 def margem(largura, altura):
@@ -224,7 +233,36 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
         cx, cy, cw, ch = vistos[-1]
         placar.ok(f"T-30 {rotulo}: o cartão {cartao} termina pelo menos Tema.margem antes da borda "
                   f"(fim {cy + ch}, limite {altura - m + 1})", cy + ch <= altura - m + 1, foto)
+    tela_chave = chave.split("@", 1)[0]
+    for travada in LISTAS_TRAVADAS.get(tela_chave, []):
+        vistas = [list(c) for c in geos(t, travada) if a_vista(c, largura, altura)]
+        k = f"{chave}#{travada}"
+        if GRAVAR:
+            if vistas:
+                referencia[k] = vistas[-1]
+            continue
+        ref = referencia.get(k)
+        if ref is None and not vistas:
+            placar.nao_se_aplica(f"T-32 {rotulo} ({travada})", "a lista não está à vista neste tamanho (nem antes)")
+            continue
+        agora = vistas[-1] if vistas else None
+        placar.ok(f"T-32 {rotulo}: a caixa inteira de {travada} igual à referência ±1, com a altura "
+                  f"(agora {agora}; referência {ref})",
+                  ref is not None and agora is not None and all(abs(a - b) <= 1 for a, b in zip(agora, ref)), foto)
     if caso == "F":
+        rp = ROLAGEM_DO_PE.get(tela_chave)
+        ro_pe = rolagem(t, rp) if rp else None
+        tem_de_rolar = (largura, altura) in TAMANHOS_EXTRA.get(tela_chave, [])
+        if ro_pe and ro_pe[1] > ro_pe[2] + 2:
+            caixa = [c for c in geos(t, rp) if a_vista(c, largura, altura)]
+            ro_pe = rolar_ao_fim(r, rp, caixa[-1], altura) if caixa else None
+            t = r.textos()
+            foto = r.foto(f"-{chave.replace('@', '-')}-pe-fim")
+            if not placar.ok(f"T-31 {rotulo}: a coluna do pé ({rp}) rolada ao fim", ro_pe and ro_pe[4] == 1, foto):
+                return
+        elif tem_de_rolar:
+            placar.ok(f"T-31 {rotulo}: a coluna do pé ({rp}) tinha de rolar neste tamanho ({ro_pe})", False, foto)
+            return
         pe = None
         for n in pes:
             for c in geos(t, n):
@@ -343,7 +381,8 @@ def cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido=
         if reduzido:
             placar.ok(f"T-35 {rotulo}: o movimento reduzido está ligado",
                       any(tx == "TESTE_MOVIMENTO_REDUZIDO:1" for _, _, tx in r.textos()))
-        for largura, altura in tamanhos:
+        extras = TAMANHOS_EXTRA.get(rotulo, []) if tema == "cinza" and not reduzido else []
+        for largura, altura in list(tamanhos) + extras:
             redimensionar(r, largura, altura)
             chave = f"{rotulo}@{largura}x{altura}"
             foto = r.foto(f"-{largura}x{altura}")

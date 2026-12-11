@@ -321,7 +321,8 @@ fn n13_e1_codigo_ligado_a_outra_fica_onde_esta() {
 #[test]
 fn n13_e2_codigo_repetido_e_ambiguo_nao_ligam_o_codigo_mas_ligam_os_gtins() {
     // O `codigo_ambiguo` e o `fornecedor_ambiguo` a triagem calcula dos cadastros (N-07c); a regra é a mesma lista.
-    for motivo in ["codigo_repetido"] {
+    {
+        let motivo = "codigo_repetido";
         let mut base = base();
         let g = ean("789100000011");
         let a =
@@ -581,7 +582,8 @@ fn n19_duplicidade_interna_volta_como_problema_de_linha() {
     let g = ean("789100000066");
     // O mesmo código (ou o mesmo GTIN) com outra descrição a triagem já manda para Escolha (o caso X/Y, D2); o que
     // chega às peças novas é a mesma descrição (com ou sem o mesmo GTIN) em códigos diferentes.
-    let casos: [(&str, [(&str, &str, &str); 2]); 2] = [
+    type Linha = (&'static str, &'static str, &'static str);
+    let casos: [(&str, [Linha; 2]); 2] = [
         ("o mesmo GTIN", [("a", "DUP-101", "Junta da tampa"), ("b", "DUP-202", "Junta da tampa")]),
         ("a mesma descrição", [("a", "DUP-101", "Mesma descrição"), ("b", "DUP-202", "Mesma  descrição")]),
     ];
@@ -1679,6 +1681,66 @@ fn n27_a_peca_ligada_so_conta_o_uso_depois_do_lote() {
 }
 
 #[test]
+fn n27_a_peca_ligada_cada_uso_de_antes_do_lote_nao_recusa() {
+    // Revisão 20, L-1 (m1 e m2): cada uso da peça ligada com data ANTES do lote, um por vez, não impede o desfazer
+    // (sem a cláusula da data, uma devolução ou compra antiga prendia a peça para sempre).
+    const ANTES: &str = "2000-01-01T00:00:00Z";
+    let usos: [(&str, Usar); 7] = [
+        ("venda", |b, x| {
+            inserir(b.c(), "venda", &[("id", "v1"), ("criado_em", ANTES)]);
+            inserir(b.c(), "venda_item", &[("id", "vi1"), ("venda_id", "v1"), ("produto_id", x)]);
+        }),
+        ("devolução", |b, x| {
+            inserir(b.c(), "devolucao", &[("id", "d1"), ("criado_em", ANTES)]);
+            inserir(b.c(), "devolucao_item", &[("id", "di1"), ("devolucao_id", "d1"), ("produto_id", x)]);
+        }),
+        ("ordem de serviço", |b, x| {
+            inserir(b.c(), "ordem_servico", &[("id", "o1"), ("criado_em", ANTES), ("atualizado_em", ANTES)]);
+            inserir(b.c(), "ordem_servico_item", &[("id", "oi1"), ("ordem_id", "o1"), ("produto_id", x)]);
+        }),
+        ("encomenda", |b, x| {
+            inserir(
+                b.c(),
+                "encomenda",
+                &[("id", "e1"), ("produto_id", x), ("criado_em", ANTES), ("atualizado_em", ANTES)],
+            );
+        }),
+        ("compra lançada", |b, x| {
+            inserir(
+                b.c(),
+                "compra",
+                &[("id", "c1"), ("situacao", "lancada"), ("lancada_em", ANTES), ("criado_em", ANTES)],
+            );
+            inserir(b.c(), "compra_item", &[("id", "ci1"), ("compra_id", "c1"), ("produto_id", x)]);
+        }),
+        ("compra estornada", |b, x| {
+            inserir(
+                b.c(),
+                "compra",
+                &[("id", "c2"), ("situacao", "estornada"), ("lancada_em", ANTES), ("criado_em", ANTES)],
+            );
+            inserir(b.c(), "compra_item", &[("id", "ci2"), ("compra_id", "c2"), ("produto_id", x)]);
+        }),
+        ("estoque", |b, x| {
+            inserir(b.c(), "estoque_movimento", &[("id", "m1"), ("produto_id", x), ("criado_em", ANTES)]);
+        }),
+    ];
+    for (caso, usar) in usos {
+        let mut base = base();
+        let g = ean("789100000333");
+        let p = base.p.clone();
+        dar_gtin(base.c(), &p, &g);
+        let a = pend("a", "CT-27", "Rolamento roda").gtin(&g).gravar(&base);
+        let ped = pedido(base.c(), "certezas");
+        let lote_id = aplicar(&mut base, &ped).unwrap().lote_id;
+        usar(&base, &p);
+        let r = desfazer(&mut base, &lote_id);
+        assert!(r.is_ok(), "{caso} de antes do lote não impede: {r:?}");
+        assert_eq!(situacao(base.c(), &a), "pendente", "{caso}");
+    }
+}
+
+#[test]
 fn n27_d6_o_trabalho_guardado_so_recusa_aberto_ou_abandonado() {
     // D-T033-guardado (revisão 19, D6): o trabalho aberto ou abandonado (o que volta pelos Rascunhos) recusa; o que
     // ficou sem conserto não volta para a tela e não prende a peça.
@@ -1771,6 +1833,58 @@ fn n29_b1_a_certeza_desfeita_volta_para_conferir() {
 }
 
 #[test]
+fn n29_b1_so_pelo_lote_id_a_certeza_desfeita_volta_para_conferir() {
+    // Revisão 20 (L-3): o braço do `lote_id` sozinho. O retrato do lote (`pendencias_json`) fica sem a pendência, e só
+    // o `lote_id` dela diz que ela passou pelo lote de certezas desfeito.
+    let mut base = base();
+    let g = ean("789100000779");
+    let p = base.p.clone();
+    dar_gtin(base.c(), &p, &g);
+    let a = pend("a", "CT-29L", "Rolamento roda").gtin(&g).gravar(&base);
+    let ped = pedido(base.c(), "certezas");
+    let lote_id = aplicar(&mut base, &ped).unwrap().lote_id;
+    desfazer(&mut base, &lote_id).unwrap();
+    base.c().execute("UPDATE xml_lote SET pendencias_json = '[]' WHERE id = ?1", [&lote_id]).unwrap();
+    let ligada: String = base
+        .c()
+        .query_row("SELECT COALESCE(lote_id, '') FROM xml_pendencia_identificacao WHERE id = ?1", [&a], |l| l.get(0))
+        .unwrap();
+    assert_eq!(ligada, lote_id, "a pendência guarda o lote");
+    let conferir =
+        Destino::Escolha { motivo: triagem::MOTIVO_CERTEZA_DESFEITA.to_string(), candidatos: vec![p.clone()] };
+    assert_eq!(destino_de(base.c(), &a), conferir, "só pelo lote_id");
+    // O lote que não foi desfeito não veta: o mesmo retrato vazio com o lote feito volta a ser certeza.
+    base.c().execute("UPDATE xml_lote SET estado = 'feito' WHERE id = ?1", [&lote_id]).unwrap();
+    assert!(matches!(destino_de(base.c(), &a), Destino::Certeza { .. }), "{:?}", destino_de(base.c(), &a));
+}
+
+#[test]
+fn n38e_o_monte_da_certeza_na_pagina() {
+    // Revisão 20 (L-2): o monte "certeza" é aceito e traz só as certezas, com o destino e o nome dele.
+    let base = base();
+    let g = ean("789100000780");
+    let p = base.p.clone();
+    dar_gtin(base.c(), &p, &g);
+    let a = pend("cert", "CT-38", "Rolamento roda").gtin(&g).gravar(&base);
+    let n = pend("nova", "NV-38", "Junta qualquer").gravar(&base);
+    assert!(matches!(destino_de(base.c(), &a), Destino::Certeza { .. }));
+    assert_eq!(destino_de(base.c(), &n), Destino::Nova);
+    let pagina = pedir(base.c(), Some("certeza"), None, 200);
+    assert_eq!(ids_da(&pagina), std::slice::from_ref(&a));
+    assert!(
+        matches!(pagina.itens[0].destino, Destino::Certeza { ref produto_id, .. } if produto_id == &p),
+        "{:?}",
+        pagina.itens[0].destino
+    );
+    assert!(pagina.depois_de.is_none());
+    assert_eq!(ids_da(&pedir(base.c(), Some("nova"), None, 200)), [n]);
+    // Na tela o destino sai com o nome do monte.
+    let json = serde_json::to_value(&pagina.itens[0]).unwrap();
+    assert_eq!(json["destino"], "certeza", "{json}");
+    assert_eq!(json["produtoId"], p.as_str(), "{json}");
+}
+
+#[test]
 fn n29_b1_o_lote_de_novas_desfeito_nao_veta_a_certeza() {
     // B1 (revisão 19): o lote de peças novas desfeito apagou a peça; a peça cadastrada depois com o mesmo GTIN é
     // certeza (o veto vale só para o lote de certezas).
@@ -1860,6 +1974,48 @@ fn n27_vinculo_mudado_ou_pendencia_mexida_por_outro_recusa() {
         let (_, msg) = erro_campo(desfazer(&mut base, &lote_id).unwrap_err());
         assert!(msg.starts_with("Não dá mais para desfazer:") && msg.ends_with(fim), "{fim}: {msg}");
         assert_eq!(foto(base.c()), antes, "{fim}: nada muda");
+    }
+}
+
+#[test]
+fn n28d_o_vinculo_nao_volta_para_a_dona_apagada_e_vai_para_a_raiz_da_juntada() {
+    // Revisão 20, D-1: o lote passou o código CF-28 da Q para a P. Depois do lote, a Q foi apagada (com vários
+    // caixas: a linha fica, com a marca) ou juntada numa R. O desfazer não devolve o vínculo a uma peça apagada
+    // (T075: a próxima compra com o mesmo código não cai nela) e, na juntada, devolve à raiz (a juntada não guarda
+    // vínculo).
+    type Depois = fn(&Base) -> Option<String>;
+    let casos: [(&str, Depois); 3] = [
+        ("apagada com vários caixas", |b| {
+            b.c()
+                .execute("INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('outro', 'Caixa 2', '')", [])
+                .unwrap();
+            produtos::apagar(b.c(), b.d(), &b.u, &b.q).unwrap();
+            assert!(produtos::apagada(b.c(), &b.q).unwrap(), "a Q ficou marcada como apagada");
+            None
+        }),
+        ("apagada num caixa só", |b| {
+            produtos::apagar(b.c(), b.d(), &b.u, &b.q).unwrap();
+            None
+        }),
+        ("juntada", |b| {
+            let r = peca(&b.b, &b.u, "Correia Erre");
+            produtos::juntar_cadastro(b.c(), b.d(), &b.u, &b.q, &r).unwrap();
+            Some(r)
+        }),
+    ];
+    for (caso, depois) in casos {
+        let mut base = base();
+        let g = ean("789100000444");
+        dar_gtin(base.c(), &base.p.clone(), &g);
+        ligar(&base, "CF-28", &base.q.clone());
+        let a = pend("cf", "CF-28", "Amortecedor dianteiro").gtin(&g).gravar(&base);
+        let mut p = pedido(base.c(), "escolhas");
+        p.ligacoes.insert(a.clone(), base.p.clone());
+        let lote_id = aplicar(&mut base, &p).unwrap().lote_id;
+        assert_eq!(dono_do_codigo(&base, "CF-28").as_deref(), Some(base.p.as_str()), "{caso}: o código passou");
+        let esperado = depois(&base);
+        desfazer(&mut base, &lote_id).unwrap();
+        assert_eq!(dono_do_codigo(&base, "CF-28"), esperado, "{caso}: o dono do CF-28 depois do desfazer");
     }
 }
 
@@ -2073,7 +2229,8 @@ fn n30_pelo_comando_uma_vez_so_e_o_gerente_quando_o_lote_descartou() {
     assert_eq!(r["ok"].as_bool(), Some(false), "{r}");
     assert_eq!(foto(&s.banco_para_teste().conn), antes, "a falha no meio não deixa nada pela metade");
     s.banco_para_teste().conn.execute_batch("DROP TRIGGER falha_no_fim;").unwrap();
-    ok(&mut s, "gerente_liberar", json!({ "senha": "12345678", "comando": "xml_lote_desfazer", "dados": quer }));
+    // Revisão 20, D-2: a recusa não gasta a senha do gerente (ela só acaba quando o comando dá certo): o mesmo
+    // pedido passa sem digitar de novo.
     ok(&mut s, "xml_lote_desfazer", quer);
     assert_eq!(situacao(&s.banco_para_teste().conn, &d), "pendente");
     drop(s);
@@ -2353,8 +2510,8 @@ fn n38b_corpo() {
     assert!(p.itens.is_empty() && p.depois_de.is_none());
 }
 
-/// R1.31: o tamanho fica entre 1 e 200, o monte desconhecido é recusado e a linha traz o nome proposto (D9), o
-/// "no XML" e o "vale conferir" (D10).
+/// R1.31: o tamanho fica entre 1 e 200 (0 e ausente valem 200), o monte vazio vale todos, o desconhecido é recusado
+/// e a linha traz o nome proposto (D9), o "no XML" e o "vale conferir" (D10).
 #[test]
 fn n38c_o_tamanho_o_monte_e_a_linha() {
     let base = base();
@@ -2364,7 +2521,14 @@ fn n38c_o_tamanho_o_monte_e_a_linha() {
     }
     gravar_muitas(base.c(), &base.f, &linhas);
     assert_eq!(pedir(base.c(), None, None, 1000).itens.len(), 200);
-    assert_eq!(pedir(base.c(), None, None, 0).itens.len(), 1);
+    assert_eq!(pedir(base.c(), None, None, 1).itens.len(), 1);
+    // Revisão 20 (N-4): a quantidade 0 é "sem número", como a ausente, e não uma pendência só.
+    assert_eq!(pedir(base.c(), None, None, 0).itens.len(), 200);
+    let sem_numero = triagem::PedidoPagina::default();
+    assert_eq!(triagem::pagina(base.c(), &sem_numero).unwrap().itens.len(), 200);
+    // Revisão 20 (N-4): o contrato diz "destino vazio = todos".
+    let vazio = pedir(base.c(), Some(""), None, 200);
+    assert_eq!(ids_da(&vazio), ids_da(&pedir(base.c(), None, None, 200)));
     let ruim = triagem::PedidoPagina { destino: Some("todas".into()), ..Default::default() };
     assert!(matches!(triagem::pagina(base.c(), &ruim), Err(Erro::Validacao { .. })));
     let exato = pedir(
@@ -2480,4 +2644,25 @@ fn ensaio_e02_e03_lote_e_desfazer_de_2000() {
     eprintln!("ENSAIO E-03: {ms} ms");
     assert!(ms <= 30_000, "{ms} ms");
     assert_eq!(conta(base.c(), "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'pendente'"), 2000);
+}
+
+#[test]
+fn n28e_a_juntada_cuja_raiz_foi_apagada_solta_o_vinculo() {
+    // Revisão 21 (R-1, teste escrito pelo revisor): a Q foi juntada numa R que já estava apagada (vários caixas: fica
+    // a marca). O desfazer não pode devolver o código CF-28 à R apagada: confere a raiz, não a peça de antes (mA).
+    let mut base = base();
+    let g = ean("789100000444");
+    dar_gtin(base.c(), &base.p.clone(), &g);
+    ligar(&base, "CF-28", &base.q.clone());
+    let a = pend("cf", "CF-28", "Amortecedor dianteiro").gtin(&g).gravar(&base);
+    let mut p = pedido(base.c(), "escolhas");
+    p.ligacoes.insert(a.clone(), base.p.clone());
+    let lote_id = aplicar(&mut base, &p).unwrap().lote_id;
+    let r = peca(&base.b, &base.u, "Correia Erre");
+    base.c().execute("INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('outro', 'Caixa 2', '')", []).unwrap();
+    produtos::apagar(base.c(), base.d(), &base.u, &r).unwrap();
+    assert!(produtos::apagada(base.c(), &r).unwrap(), "a R ficou apagada");
+    produtos::juntar_cadastro(base.c(), base.d(), &base.u, &base.q, &r).unwrap();
+    desfazer(&mut base, &lote_id).unwrap();
+    assert_eq!(dono_do_codigo(&base, "CF-28"), None, "o código não volta para a raiz apagada");
 }
