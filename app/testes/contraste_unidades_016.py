@@ -2,7 +2,8 @@
 """016 T073 (pedido do proprietário, 09/12/2026, noite): "tire o delineado dos cartões das unidades de medida, quero
 apenas as cores padrão fazendo diferença entre a área interna e a externa."
 
-Confere no código (sem abrir o programa), nos três temas (cinza, roxo e AMOLED):
+Confere no código (sem abrir o programa), nos três temas (cinza, roxo e AMOLED), nos três cartões de escolha
+(o da unidade, o da troca de unidade e o da EscolherOpcao; revisão 12, B2):
   U1  o cartão de unidade não tem contorno em repouso (só o foco do teclado desenha a borda de 2 px);
   U2  a cor do cartão em repouso é uma cor do Tema e fica pelo menos 1,2:1 do fundo da janelinha (Painel: pergaminho);
   U3  o texto do cartão (tinta) fica pelo menos 4,5:1 do cartão, e o do cartão atual (tintaAtual) do "atual".
@@ -18,6 +19,8 @@ RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 QML = os.path.join(RAIZ, "app", "qml")
 TEMA = os.path.join(RAIZ, "app", "base", "Tema.qml")
 TEMAS = ("cinza", "roxo", "amoled")
+CARTOES = (("EscolherUnidade.qml", "botaoUnidade"), ("EscolherUnidade.qml", "cartaoTroca"),
+           ("EscolherOpcao.qml", "cartao"))
 
 
 def hexa(c):
@@ -72,31 +75,35 @@ def conferir():
     def ok(nome, cond, detalhe=""):
         (certos if cond else faltas).append(nome + (f" ({detalhe})" if detalhe else ""))
 
-    q = open(os.path.join(QML, "EscolherUnidade.qml"), encoding="utf-8").read()
-    m = re.search(r"id: botaoUnidade.*?background: Rectangle \{(.*?)\n\s*\}", q, re.S)
-    if not m:
-        raise RuntimeError("INSTRUMENTAÇÃO: não achei o fundo do cartão de unidade")
-    fundo = m.group(1)
-    borda = re.search(r"border\.width:\s*([^\n]+)", fundo)
-    ok("U1 o cartão de unidade não tem contorno em repouso (só o foco desenha a borda)",
-       borda is not None and re.fullmatch(r"botaoUnidade\.visualFocus \? 2 : 0", borda.group(1).strip()) is not None,
-       borda.group(1).strip() if borda else "sem border.width")
-    cor = re.search(r"color:\s*botaoUnidade\.ativa \? Tema\.atual\s*:.*?: botaoUnidade\.hovered \? Tema\.botaoSobre : Tema\.(\w+)",
-                    fundo, re.S)
-    if not cor:
-        raise RuntimeError("INSTRUMENTAÇÃO: não achei a cor do cartão em repouso")
-    repouso = cor.group(1)
     painel = open(os.path.join(QML, "Painel.qml"), encoding="utf-8").read()
     mp = re.search(r"property color cor: Tema\.(\w+)", painel)
     if not mp:
         raise RuntimeError("INSTRUMENTAÇÃO: não achei a cor do Painel")
+    # Revisão 12 (B2): os três cartões de escolha, não só o da unidade: o da troca de unidade e o da EscolherOpcao.
+    for arquivo, ident in CARTOES:
+        q = open(os.path.join(QML, arquivo), encoding="utf-8").read()
+        m = re.search(r"id: " + ident + r"\b.*?background: Rectangle \{(.*?)\n\s*\}", q, re.S)
+        if not m:
+            raise RuntimeError(f"INSTRUMENTAÇÃO: não achei o fundo do cartão {ident} em {arquivo}")
+        fundo = m.group(1)
+        quem = f"{arquivo} {ident}"
+        borda = re.search(r"border\.width:\s*([^\n]+)", fundo)
+        ok(f"U1 {quem}: o cartão não tem contorno em repouso (só o foco desenha a borda)",
+           borda is not None and re.fullmatch(ident + r"\.visualFocus \? 2 : 0", borda.group(1).strip()) is not None,
+           borda.group(1).strip() if borda else "sem border.width")
+        cor = re.search(r"color:\s*" + ident + r"\.ativa \? Tema\.atual\s*:.*?: " + ident
+                        + r"\.hovered \? Tema\.botaoSobre : Tema\.(\w+)", fundo, re.S)
+        if not cor:
+            raise RuntimeError(f"INSTRUMENTAÇÃO: não achei a cor do cartão {ident} em repouso")
+        repouso = cor.group(1)
+        for tema in TEMAS:
+            c, p = cor_do_tema(tema, repouso), cor_do_tema(tema, mp.group(1))
+            r = contraste(c, p)
+            ok(f"U2 {quem} {tema}: o cartão ({repouso}) fica pelo menos 1,2:1 do fundo da janelinha "
+               f"({mp.group(1)})", r >= 1.2, f"{r:.2f}")
+            rt = contraste(cor_do_tema(tema, "tinta"), c)
+            ok(f"U3 {quem} {tema}: o texto (tinta) fica pelo menos 4,5:1 do cartão", rt >= 4.5, f"{rt:.2f}")
     for tema in TEMAS:
-        c, p = cor_do_tema(tema, repouso), cor_do_tema(tema, mp.group(1))
-        r = contraste(c, p)
-        ok(f"U2 {tema}: o cartão ({repouso}) fica pelo menos 1,2:1 do fundo da janelinha ({mp.group(1)})", r >= 1.2,
-           f"{r:.2f}")
-        rt = contraste(cor_do_tema(tema, "tinta"), c)
-        ok(f"U3 {tema}: o texto (tinta) fica pelo menos 4,5:1 do cartão", rt >= 4.5, f"{rt:.2f}")
         ra = contraste(cor_do_tema(tema, "tintaAtual"), cor_do_tema(tema, "atual"))
         ok(f"U3 {tema}: o texto do cartão atual fica pelo menos 4,5:1 do atual", ra >= 4.5, f"{ra:.2f}")
     return certos, faltas

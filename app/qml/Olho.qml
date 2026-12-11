@@ -54,10 +54,38 @@ Item {
     }
 
     // O halo claro atrás do olho aberto (como na imagem).
+    // 016 T080 (revisão 12, E1): no desenho por processador ("software"), o
+    // Shape do Qt não respeita o recorte de quem o contém (a mesma família da
+    // T078): dentro de uma lista rolada, o halo aparecia fora dela. Nesse
+    // desenho, o mesmo halo sai num Canvas, que vira imagem e é recortado.
+    readonly property bool porProcessador: GraphicsInfo.api === GraphicsInfo.Software
+    Canvas {
+        id: haloPorProcessador
+        anchors.centerIn: parent
+        width: 40; height: 30
+        visible: !Tema.oculto && olho.porProcessador
+        enabled: false
+        onVisibleChanged: if (visible) requestPaint()
+        onPaint: {
+            var c = getContext("2d")
+            c.reset()
+            if (!visible)
+                return
+            // O mesmo que o ShapePath: a elipse 40×30, com o degradê redondo de raio 18 no meio.
+            var g = c.createRadialGradient(20, 15, 0, 20, 15, 18)
+            g.addColorStop(0.0, "#F0C8F8")
+            g.addColorStop(0.6, "rgba(224, 184, 248, 0.5)")
+            g.addColorStop(1.0, "rgba(224, 184, 248, 0)")
+            c.fillStyle = g
+            c.beginPath()
+            c.ellipse(0, 0, 40, 30)
+            c.fill()
+        }
+    }
     Shape {
         anchors.centerIn: parent
         width: 40; height: 30
-        visible: !Tema.oculto
+        visible: !Tema.oculto && !olho.porProcessador
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeWidth: -1

@@ -259,6 +259,10 @@ Painel {
                                     spacing: 1
                                     Text {
                                         width: parent.width
+                                        // 016 T074 C5: a sigla longa (MWMWMW) não passa por baixo da lixeira;
+                                        // margem igual dos dois lados para continuar centrada.
+                                        leftPadding: lixeira.visible ? 22 : 0
+                                        rightPadding: lixeira.visible ? 22 : 0
                                         text: botaoUnidade.modelData.sigla
                                         textFormat: Text.PlainText
                                         horizontalAlignment: Text.AlignHCenter
@@ -306,12 +310,21 @@ Painel {
                                     anchors.right: parent.right
                                     width: 28
                                     height: 28
+                                    // 016 T074 C5: meio escondida pela rolagem, a lixeira fica desligada (o ícone
+                                    // some e um clique na parte à vista não pode apagar às cegas).
+                                    readonly property real topoNaLista: grade.y + botaoUnidade.y + y
+                                    readonly property bool inteiraAVista: topoNaLista >= rolagem.contentY
+                                        && topoNaLista + height <= rolagem.contentY + rolagem.height
+                                    // Fora da ordem do Tab (o cartão já recebe o foco): a dica ensina o Delete.
+                                    readonly property string dica: "Apagar a unidade (tecla Delete no cartão)"
+                                    enabled: inteiraAVista
                                     focusPolicy: Qt.NoFocus
                                     hoverEnabled: true
                                     Accessible.role: Accessible.Button
                                     Accessible.name: "Apagar a unidade " + botaoUnidade.modelData.sigla
+                                    Accessible.description: dica
                                     ToolTip.visible: hovered
-                                    ToolTip.text: "Apagar a unidade"
+                                    ToolTip.text: dica
                                     background: Rectangle {
                                         radius: Tema.raioCampo
                                         color: lixeira.down ? Tema.botaoBaixo : lixeira.hovered ? Tema.botaoSobre : "transparent"
@@ -321,11 +334,8 @@ Painel {
                                             // No desenho por software (computador sem placa de vídeo) o Shape do
                                             // ícone não respeita o corte da rolagem e vazava por cima de "Nova
                                             // unidade" (016 T074, foto t074-confirma-zz): só aparece inteiro à vista.
-                                            readonly property real topoNaLista: grade.y + botaoUnidade.y + lixeira.y
-                                                                                + (lixeira.height - tamanho) / 2
                                             objectName: "iconeLixeira_" + botaoUnidade.modelData.sigla
-                                            visible: topoNaLista >= rolagem.contentY
-                                                     && topoNaLista + tamanho <= rolagem.contentY + rolagem.height
+                                            visible: lixeira.inteiraAVista
                                             anchors.centerIn: parent
                                             nome: "lixeira"
                                             tamanho: 16

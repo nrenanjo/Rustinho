@@ -64,7 +64,9 @@ def main():
         resultados.append(("A2", "o programa em outra tela não passa", nao is False))
         morto, demora = caso(falso, "import sys; sys.exit(0)")
         resultados.append(("A3", f"o processo que termina antes não passa nem prende ({demora:.1f} s)",
-                           morto is False and demora < 6))
+                           # O prazo da espera é 5,0 s (o processo morto vira zumbi até o kill); 4 s de folga para
+                           # computador carregado (revisão 13, ressalva 6). Preso de verdade passaria muito disso.
+                           morto is False and demora < 9))
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
     for codigo, nome, certo in resultados:

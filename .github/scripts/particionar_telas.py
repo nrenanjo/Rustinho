@@ -231,6 +231,21 @@ def listar_qml(raiz):
     )
 
 
+# 016 (revisão 13, ressalva 4): os testes soltos do passo "Testes soltos (shard 1)" do validar.yml (os mesmos
+# padrões; o manifesto confere que cada um rodou e passou, como faz com os `qml_*.py`).
+SOLTOS = ("contraste_*.py", "estatico_*.py", "icone_recorte_*.py", "conferir_controle_avisos_d.py",
+          "conferir_ambiente_antes_do_exec.py")
+
+
+def listar_soltos(raiz):
+    """Lista ordenada dos nomes (sem .py) dos testes soltos que a CI roda."""
+    nomes = set()
+    for padrao in SOLTOS:
+        for a in glob.glob(os.path.join(raiz, "app", "testes", padrao)):
+            nomes.add(os.path.splitext(os.path.basename(a))[0])
+    return sorted(nomes)
+
+
 def catalogo(raiz):
     """Devolve a lista determinística de unidades de execução cobrindo 100% dos roteiros.
 

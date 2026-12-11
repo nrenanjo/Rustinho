@@ -23,6 +23,11 @@ pub fn iniciar(pasta_dados: &Path) {
     *PASTA.lock().unwrap_or_else(|e| e.into_inner()) = Some(pasta.clone());
     // Depois de saber a pasta: se não der para proteger, fica anotado.
     crate::arquivos::so_do_usuario(&pasta, "pasta do registro");
+    // 016 T089: o desenho da janela chega antes de o banco abrir; fica anotado agora.
+    let pendente = desenho_pendente_ao_iniciar(&mut DESENHO.lock().unwrap_or_else(|e| e.into_inner()));
+    if let Some(texto) = pendente {
+        anotar(&texto);
+    }
     // Pânico (defeito no programa): anota só ONDE foi (arquivo e linha).
     // A mensagem do pânico não entra: ela pode trazer um valor digitado
     // (senha, CPF, nome do cliente) vindo de alguma biblioteca. Fora do
@@ -95,6 +100,69 @@ pub fn anotar(texto: &str) {
     }
 }
 
+/// 016 T089: o último desenho da janela e se já foi para o arquivo.
+static DESENHO: Mutex<Option<(String, bool)>> = Mutex::new(None);
+
+/// 016 T089: a linha do desenho da janela, pelo número da api do Qt (`QSGRendererInterface::GraphicsApi`): qual
+/// desenho e se é a placa de vídeo. Serve ao suporte para saber da fluidez sem perguntar nada a quem usa.
+pub fn texto_do_desenho(api: i32) -> String {
+    let (nome, placa) = match api {
+        0 => ("desconhecido", false),
+        1 => ("processador", false),
+        2 => ("OpenVG", true),
+        3 => ("OpenGL", true),
+        4 => ("Direct3D 11", true),
+        5 => ("Vulkan", true),
+        6 => ("Metal", true),
+        7 => ("nenhum", false),
+        8 => ("Direct3D 12", true),
+        _ => return format!("DESENHO: api {api}, placa de vídeo: não se sabe"),
+    };
+    format!("DESENHO: {nome}, placa de vídeo: {}", if placa { "sim" } else { "não" })
+}
+
+/// 016 T089: anota o desenho da janela uma vez por mudança. O "desconhecido" (antes de a janela aparecer) não
+/// entra. Se o registro ainda não começou (o banco abre depois da janela), fica para o `iniciar`.
+pub fn anotar_desenho(api: i32) {
+    let escrever = {
+        // A PASTA é lida com a trava do DESENHO já tomada (revisão 13, ressalva 1): se o `iniciar` põe a pasta logo
+        // depois desta leitura, ele só olha o DESENHO depois de soltarmos a trava e escreve a linha pendente; nunca
+        // ficam os dois achando que o outro escreveu.
+        let mut g = DESENHO.lock().unwrap_or_else(|e| e.into_inner());
+        let ja_comecou = PASTA.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+        decidir_desenho(&mut g, api, ja_comecou)
+    };
+    if let Some(texto) = escrever {
+        anotar(&texto);
+    }
+}
+
+/// 016 T089: a decisão do `anotar_desenho`, sem estado global (testável): o que escrever agora, se algo. A api 0
+/// (antes de a janela aparecer) não entra; o mesmo desenho seguido não repete; antes de o registro começar, guarda
+/// para o `iniciar`.
+fn decidir_desenho(estado: &mut Option<(String, bool)>, api: i32, ja_comecou: bool) -> Option<String> {
+    if api == 0 {
+        return None;
+    }
+    let texto = texto_do_desenho(api);
+    if estado.as_ref().is_some_and(|(t, _)| *t == texto) {
+        return None;
+    }
+    *estado = Some((texto.clone(), ja_comecou));
+    ja_comecou.then_some(texto)
+}
+
+/// 016 T089: o desenho guardado antes de o registro começar, para o `iniciar` escrever uma vez só.
+fn desenho_pendente_ao_iniciar(estado: &mut Option<(String, bool)>) -> Option<String> {
+    match estado.as_mut() {
+        Some((texto, escrito)) if !*escrito => {
+            *escrito = true;
+            Some(texto.clone())
+        }
+        _ => None,
+    }
+}
+
 /// 010 (T024a, E-99 M-4): de quanto em quanto tempo uma falha que se repete igual é anotada de novo.
 const REPETIR_DEPOIS: std::time::Duration = std::time::Duration::from_secs(6 * 60 * 60);
 
@@ -155,6 +223,48 @@ mod testes {
         // Outra chave com o mesmo texto não é calada pela primeira.
         anotar_limitado_em(&format!("outra:{id}"), &b, t0 + std::time::Duration::from_secs(40));
         assert_eq!(ler_teste_contagem(&b), 2);
+    }
+
+    /// 016 T089 (revisão, D): o nome do desenho e a placa de vídeo, pelos números da api do Qt (iguais no 6.8 e no
+    /// 6.12: Unknown 0, Software 1, OpenVG 2, OpenGL 3, Direct3D11 4, Vulkan 5, Metal 6, Null 7, Direct3D12 8).
+    #[test]
+    fn t089_texto_do_desenho() {
+        assert_eq!(texto_do_desenho(1), "DESENHO: processador, placa de vídeo: não");
+        assert_eq!(texto_do_desenho(3), "DESENHO: OpenGL, placa de vídeo: sim");
+        assert_eq!(texto_do_desenho(4), "DESENHO: Direct3D 11, placa de vídeo: sim");
+        assert_eq!(texto_do_desenho(5), "DESENHO: Vulkan, placa de vídeo: sim");
+        assert_eq!(texto_do_desenho(6), "DESENHO: Metal, placa de vídeo: sim");
+        assert_eq!(texto_do_desenho(8), "DESENHO: Direct3D 12, placa de vídeo: sim");
+        assert_eq!(texto_do_desenho(0), "DESENHO: desconhecido, placa de vídeo: não");
+        assert_eq!(texto_do_desenho(7), "DESENHO: nenhum, placa de vídeo: não");
+        assert_eq!(texto_do_desenho(42), "DESENHO: api 42, placa de vídeo: não se sabe");
+    }
+
+    /// 016 T089 (revisão 13, ressalva 2): a sequência do desenho, sem estado global. A api 0 não entra; antes de o
+    /// registro começar, fica para o `iniciar`, que escreve uma vez só; o mesmo desenho seguido não repete; a
+    /// mudança escreve.
+    #[test]
+    fn t089_sequencia_do_desenho() {
+        let gl = "DESENHO: OpenGL, placa de vídeo: sim";
+        let sw = "DESENHO: processador, placa de vídeo: não";
+        let mut e = None;
+        assert_eq!(decidir_desenho(&mut e, 0, false), None, "api 0 antes de começar");
+        assert_eq!(e, None, "a api 0 não guarda nada");
+        assert_eq!(desenho_pendente_ao_iniciar(&mut e), None, "nada guardado, nada a escrever");
+        assert_eq!(decidir_desenho(&mut e, 3, false), None, "antes de começar, não escreve");
+        assert_eq!(decidir_desenho(&mut e, 3, false), None);
+        assert_eq!(desenho_pendente_ao_iniciar(&mut e).as_deref(), Some(gl), "o iniciar escreve o guardado");
+        assert_eq!(desenho_pendente_ao_iniciar(&mut e), None, "um segundo iniciar não repete");
+        assert_eq!(decidir_desenho(&mut e, 3, true), None, "o mesmo desenho seguido não repete");
+        assert_eq!(decidir_desenho(&mut e, 0, true), None, "api 0 depois de começar");
+        assert_eq!(decidir_desenho(&mut e, 3, true), None, "a api 0 no meio não faz repetir");
+        assert_eq!(decidir_desenho(&mut e, 1, true).as_deref(), Some(sw), "mudou: escreve");
+        assert_eq!(decidir_desenho(&mut e, 1, true), None);
+        assert_eq!(decidir_desenho(&mut e, 3, true).as_deref(), Some(gl), "voltou: escreve de novo");
+        // A api chega depois do iniciar (o registro já começou): escreve na hora, e nada fica pendente.
+        let mut d = None;
+        assert_eq!(decidir_desenho(&mut d, 1, true).as_deref(), Some(sw));
+        assert_eq!(desenho_pendente_ao_iniciar(&mut d), None);
     }
 
     #[test]

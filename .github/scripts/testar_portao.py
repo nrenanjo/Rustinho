@@ -450,6 +450,9 @@ class CoberturaShardsT112(unittest.TestCase):
                 with open(os.path.join(d, "qml-resultado.txt"), "w", encoding="utf-8") as f:
                     for q in self.pt.listar_qml(self.c.repo):
                         f.write(f"{q}\tok\n")
+                with open(os.path.join(d, "soltos-resultado.txt"), "w", encoding="utf-8") as f:
+                    for s in self.pt.listar_soltos(self.c.repo):
+                        f.write(f"{s}\tok\n")
         return unidades, grupos
 
     def rodar_manifesto_com_shards(self, total=6):
@@ -520,6 +523,45 @@ class CoberturaShardsT112(unittest.TestCase):
         self.assertFalse(m["aprovado"])
         self.assertTrue(any("testes QML omitidos" in p for p in m["problemas"]), m["problemas"])
         self.assertNotEqual(self.c.portao("nao").returncode, 0)
+
+    def _soltos(self):
+        arq = os.path.join(self.c.artefatos, "Telas-Linux-shard-1", "soltos-resultado.txt")
+        with open(arq, encoding="utf-8") as f:
+            linhas = f.read().splitlines()
+        self.assertTrue(linhas, "INSTRUMENTAÇÃO: o repositório do teste não tem testes soltos")
+        return arq, linhas
+
+    def test_solto_omitido_reprova(self):
+        # Revisão 13, ressalva 4: o manifesto confere os testes soltos como confere os QML.
+        self.popular_shards_completos(6)
+        arq, linhas = self._soltos()
+        with open(arq, "w", encoding="utf-8") as f:
+            f.write("\n".join(linhas[1:]) + "\n")
+        _, m = self.rodar_manifesto_com_shards(6)
+        self.assertFalse(m["aprovado"])
+        self.assertTrue(any("testes soltos omitidos" in p for p in m["problemas"]), m["problemas"])
+        self.assertNotEqual(self.c.portao("nao").returncode, 0)
+
+    def test_solto_reprovado_reprova(self):
+        self.popular_shards_completos(6)
+        arq, linhas = self._soltos()
+        nome = linhas[0].split("\t")[0]
+        with open(arq, "w", encoding="utf-8") as f:
+            f.write("\n".join([f"{nome}\tfalhou"] + linhas[1:]) + "\n")
+        _, m = self.rodar_manifesto_com_shards(6)
+        self.assertFalse(m["aprovado"])
+        self.assertTrue(any("testes soltos reprovados" in p for p in m["problemas"]), m["problemas"])
+        self.assertNotEqual(self.c.portao("nao").returncode, 0)
+
+    def test_solto_nao_medido_aparece_em_nao_validado(self):
+        self.popular_shards_completos(6)
+        with open(os.path.join(self.c.artefatos, "Telas-Linux-shard-1", "soltos.txt"), "w", encoding="utf-8") as f:
+            f.write("=== icone_recorte_t078\nNÃO MEDIDO (inconclusivo): desenho normal\n")
+        _, m = self.rodar_manifesto_com_shards(6)
+        with open(os.path.join(self.c.artefatos, "Manifesto", "NOTAS.md"), encoding="utf-8") as f:
+            notas = f.read()
+        nao_validado = notas.split("## Não validado", 1)[1].split("## Arquivos", 1)[0]
+        self.assertIn("NÃO MEDIDO (inconclusivo): desenho normal", nao_validado)
 
     def test_testes_programa_ausente_reprova(self):
         self.popular_shards_completos(6)

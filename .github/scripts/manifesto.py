@@ -116,6 +116,8 @@ def _coletar_telas(pasta, raiz_repo, total_shards_esperado, problemas):
     esperadas = []
     shards_vistos = []
     qml_resultado = {}
+    soltos_resultado = {}
+    nao_medido = []
     programa_suite = None
 
     for d in pastas_telas:
@@ -132,6 +134,15 @@ def _coletar_telas(pasta, raiz_repo, total_shards_esperado, problemas):
             if "\t" in linha:
                 qnome, qres = linha.split("\t", 1)
                 qml_resultado[qnome.strip()] = qres.strip()
+
+        # 016 (revisão 13, ressalva 4): os testes soltos, e o que eles dizem que não mediram.
+        for linha in ler(os.path.join(d, "soltos-resultado.txt")).splitlines():
+            if "\t" in linha:
+                snome, sres = linha.split("\t", 1)
+                soltos_resultado[snome.strip()] = sres.strip()
+        for linha in ler(os.path.join(d, "soltos.txt")).splitlines():
+            if "NÃO MEDIDO" in linha and linha.strip() not in nao_medido:
+                nao_medido.append(linha.strip())
 
         res_path = os.path.join(d, "telas-resultado.txt")
         for linha in ler(res_path).splitlines():
@@ -162,10 +173,18 @@ def _coletar_telas(pasta, raiz_repo, total_shards_esperado, problemas):
                     problemas.append(f"testes QML omitidos: {faltam_qml}")
                 if falhos_qml:
                     problemas.append(f"testes QML reprovados: {falhos_qml}")
+            soltos_esperados = particionar_telas.listar_soltos(raiz_repo)
+            if soltos_esperados:
+                faltam_s = sorted(set(soltos_esperados) - set(soltos_resultado))
+                falhos_s = sorted(s for s, st in soltos_resultado.items() if st != "ok")
+                if faltam_s:
+                    problemas.append(f"testes soltos omitidos: {faltam_s}")
+                if falhos_s:
+                    problemas.append(f"testes soltos reprovados: {falhos_s}")
             if programa_suite is None or not programa_suite[1]["terminou"] or programa_suite[1]["falharam"] > 0:
                 problemas.append("testes do programa (testes-programa.txt) ausentes, incompletos ou reprovados")
             cobertura_verificada = not erros_cob and not any(
-                p.startswith(("testes QML", "testes do programa")) for p in problemas
+                p.startswith(("testes QML", "testes soltos", "testes do programa")) for p in problemas
             )
         else:
             esperados_shards = list(range(1, total_shards_esperado + 1))
@@ -181,6 +200,8 @@ def _coletar_telas(pasta, raiz_repo, total_shards_esperado, problemas):
         "shards_vistos": sorted(shards_vistos),
         "shards_esperados": total_shards_esperado,
         "qml": qml_resultado,
+        "soltos": soltos_resultado,
+        "nao_medido": nao_medido,
         "cobertura_verificada": cobertura_verificada,
     }
     return info_telas, programa_suite
@@ -380,6 +401,9 @@ def notas(m):
     if rt.get("qml"):
         ok_q = sum(1 for r in rt["qml"].values() if r == "ok")
         linhas.append(f"- testes QML: {ok_q} de {len(rt['qml'])} aprovados")
+    if rt.get("soltos"):
+        ok_s = sum(1 for r in rt["soltos"].values() if r == "ok")
+        linhas.append(f"- testes soltos: {ok_s} de {len(rt['soltos'])} aprovados")
     for nome, kv in m["emulador"].items():
         extra = ""
         if kv.get("resultado") != "aprovado" and kv.get("causa"):
@@ -401,6 +425,8 @@ def notas(m):
     ]
     for c in ("L5", "L6", "L7"):
         linhas.append(f"- **{c}** ({m['camadas'][c]['o_que']}): não executado")
+    for nm in (rt.get("nao_medido") or []):
+        linhas.append(f"- teste solto: {nm}")
     for nome, kv in m["emulador"].items():
         if kv.get("resultado") != "aprovado":
             linhas.append(f"- APK {nome} no emulador: {kv.get('resultado', '?')} — {kv.get('observacao', '')}")

@@ -128,7 +128,15 @@ def main():
     falhas = 0
     total = 0
     nao_medido = []
-    for modo in ("software", "normal"):
+    # Na CI não há PySide6 (o Qt de lá é o dos pacotes, medido abaixo pelo RUSTINHO_QT683): sem ele, esta parte não
+    # mede nada e fica escrita como não medida, nunca como aprovada.
+    import importlib.util
+    modos = ("software", "normal")
+    if importlib.util.find_spec("PySide6") is None:
+        print("INCONCLUSIVO pyside6: o PySide6 não está aqui, o Qt dele não foi conferido")
+        nao_medido.append("PySide6")
+        modos = ()
+    for modo in modos:
         for escala in ("1", "1.5", "2"):
             total += 1
             nome = f"t078-{modo}-{escala.replace('.', '_')}.png"

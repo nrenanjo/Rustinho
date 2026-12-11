@@ -2260,6 +2260,33 @@ fn t074_c3_dois_caixas_a_unidade_apagada_chega_ao_outro() {
     }
 }
 
+/// 016 T074 (revisão 12 do Sonnet, C4): o serviço que usa a unidade também conta. Ele aparece no uso, segura o apagar
+/// sem a que fica no lugar e passa para ela. Um `tipo <> 'servico'` no uso ou na troca deixaria o serviço com uma
+/// unidade que não existe mais.
+#[test]
+fn t074_c4_servico_conta_no_uso_e_passa_para_a_que_fica() {
+    let (mut s, _bia) = loja_com_bia();
+    ok(&mut s, "unidade_salvar", json!({ "sigla": "HR", "descricao": "Hora", "fracionada": false }));
+    {
+        let c = &s.banco_para_teste().conn;
+        c.execute("UPDATE produto SET unidade = 'HR', tipo = 'servico' WHERE nome = 'Lâmpada H4'", []).unwrap();
+        assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE unidade = 'HR' AND tipo = 'servico'", []), 1);
+        assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE unidade = 'HR'", []), 1, "só o serviço usa a HR");
+    }
+    assert_eq!(ok(&mut s, "unidade_uso", json!({ "sigla": "HR" }))["pecas"], 1, "o serviço conta no uso");
+    let sem = json!({ "sigla": "HR" });
+    liberar(&mut s, "unidade_apagar", &sem);
+    let r = chamar(&mut s, "unidade_apagar", sem);
+    assert_eq!((r["ok"].as_bool(), r["campo"].as_str()), (Some(false), Some("substituta")), "{r}");
+    let com = json!({ "sigla": "HR", "substituta": "PC" });
+    liberar(&mut s, "unidade_apagar", &com);
+    let r = ok(&mut s, "unidade_apagar", com);
+    assert_eq!((r["pecas"].as_i64(), r["substituta"].as_str()), (Some(1), Some("PC")), "{r}");
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE unidade = 'HR'", []), 0, "nada ficou na HR apagada");
+    assert_eq!(contar(c, "SELECT COUNT(*) FROM produto WHERE nome = 'Lâmpada H4' AND unidade = 'PC'", []), 1);
+}
+
 /// 016 T075 (pedido do proprietário de 09/12/2026, decisão "Some de tudo"): apagar uma peça é sempre do gerente (a
 /// senha dele). A que nunca foi usada sai de vez. A que tem história (aqui, estoque) fica no banco com a marca: some
 /// da busca, até com "mostrar desativadas", e do leitor; perde o código de barras (que pode ir para uma peça nova);

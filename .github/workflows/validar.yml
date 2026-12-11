@@ -363,6 +363,36 @@ jobs:
             echo "::error title=Testes de QML::falharam:$falhou"
             exit 1
           fi
+      # 016 T073 (revisão 12, B1): os testes soltos (contraste, estáticos, recorte do ícone e as provas
+      # determinísticas) também rodam aqui. O estatico_ci_cobre_os_testes.py reprova se algum teste de
+      # app/testes ficar sem CI. Código diferente de 0 (inclusive 2, inconclusivo) é falha.
+      - name: Testes soltos (shard 1)
+        if: ${{ matrix.shard == 1 && !cancelled() }}
+        shell: bash
+        run: |
+          set -o pipefail
+          mkdir -p saida_telas/fotos/t078
+          echo "commit: $GITHUB_SHA" > saida_telas/soltos.txt
+          : > saida_telas/soltos-resultado.txt
+          export RUSTINHO_QT683="$QT_ROOT_DIR"
+          falhou=""
+          for t in app/testes/contraste_*.py app/testes/estatico_*.py app/testes/icone_recorte_*.py \
+                   app/testes/conferir_controle_avisos_d.py app/testes/conferir_ambiente_antes_do_exec.py; do
+            nome=$(basename "$t" .py)
+            arg="$PWD"
+            case "$nome" in icone_recorte_*) arg="$PWD/saida_telas/fotos/t078" ;; esac
+            echo "=== $nome" | tee -a saida_telas/soltos.txt
+            if timeout 600 /usr/bin/python3 -I "$t" "$arg" 2>&1 | tee -a saida_telas/soltos.txt; then
+              printf '%s\tok\n' "$nome" >> saida_telas/soltos-resultado.txt
+            else
+              printf '%s\tfalhou\n' "$nome" >> saida_telas/soltos-resultado.txt
+              falhou="$falhou $nome"
+            fi
+          done
+          if [ -n "$falhou" ]; then
+            echo "::error title=Testes soltos::falharam:$falhou"
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -374,6 +404,8 @@ jobs:
             saida_telas/testes-programa.txt
             saida_telas/qml.txt
             saida_telas/qml-resultado.txt
+            saida_telas/soltos.txt
+            saida_telas/soltos-resultado.txt
             saida_telas/fotos/
           retention-days: 90
 

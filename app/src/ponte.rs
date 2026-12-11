@@ -132,6 +132,10 @@ pub mod qobject {
         /// Preferência de movimento reduzido do sistema operacional (P6 / MG-8).
         #[qinvokable]
         fn movimento_reduzido_sistema(self: &Self) -> bool;
+
+        /// 016 T089: anota no registro técnico o desenho da janela (o número da api do Qt).
+        #[qinvokable]
+        fn anotar_desenho(self: &Self, api: i32);
     }
 
     impl cxx_qt::Threading for Sistema {}
@@ -315,6 +319,10 @@ impl qobject::Sistema {
 
     pub fn movimento_reduzido_sistema(&self) -> bool {
         qobject::rustinho_movimento_reduzido_sistema()
+    }
+
+    pub fn anotar_desenho(&self, api: i32) {
+        rustinho_nucleo::registro::anotar_desenho(api);
     }
 
     pub fn ocupado(&self) -> bool {

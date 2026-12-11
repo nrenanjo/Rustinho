@@ -2422,6 +2422,8 @@ ApplicationWindow {
         const nome = nomes[apiDoDesenho] !== undefined ? nomes[apiDoDesenho] : ("api " + apiDoDesenho)
         console.info("DESENHO:" + JSON.stringify({ api: nome, placa: apiDoDesenho !== GraphicsInfo.Software
                                                                     && apiDoDesenho !== GraphicsInfo.Unknown }))
+        // E no registro técnico (rustinho.log), para o suporte: o nome sai do número, no núcleo.
+        Sistema.anotar_desenho(apiDoDesenho)
     }
     onApiDoDesenhoChanged: anotarDesenho()
 
