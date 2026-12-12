@@ -822,7 +822,15 @@ fn txt(v: &Value, campo: &str) -> String {
 
 /// I-5: o que impede o desfazer em uma peça do lote, depois de `quando` (a peça criada pelo lote: qualquer uso). O
 /// "depois" é o estado em que o lote deixou a peça: qualquer diferença é mudança feita fora do lote ou por outro.
-fn conferir_peca(conn: &Connection, quando: &str, pid: &str, criada: bool, depois: &Value) -> Resultado<()> {
+/// `guardados`: o estado dos trabalhos guardados para continuar, lido uma vez por lote (revisão 22, achado 2).
+fn conferir_peca(
+    conn: &Connection,
+    quando: &str,
+    pid: &str,
+    criada: bool,
+    depois: &Value,
+    guardados: &Guardados,
+) -> Resultado<()> {
     let Some((nome, atualizado, ativo, barras)): Option<(String, String, i64, String)> = conn
         .query_row("SELECT nome, atualizado_em, ativo, codigo_barras FROM produto WHERE id = ?1", [pid], |l| {
             Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
@@ -865,14 +873,7 @@ fn conferir_peca(conn: &Connection, quando: &str, pid: &str, criada: bool, depoi
     }
     // D-T033-guardado (revisão 19, D6): a peça criada que está numa venda, OS ou compra guardada para continuar (como
     // na T075). Apagá-la deixaria o trabalho guardado apontando para uma peça que não existe mais.
-    if criada
-        && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trabalho
-                            WHERE situacao IN ('aberto', 'abandonado') AND instr(estado_json, ?1) > 0)",
-            [pid],
-            |l| l.get::<_, bool>(0),
-        )?
-    {
+    if criada && guardados.citam(pid) {
         return Err(nao_da(&nome, "está numa venda, OS ou compra guardada para continuar."));
     }
     // A peça alterada: o código antigo, a auditoria de alteração ou de compra, e o "depois" do lote (a data de
@@ -897,6 +898,49 @@ fn conferir_peca(conn: &Connection, quando: &str, pid: &str, criada: bool, depoi
         return Err(nao_da(&nome, "foi usada por outro lote."));
     }
     Ok(())
+}
+
+/// Revisão 22 (achado 2, E-07): o estado dos trabalhos guardados (venda, OS, compra), lido uma vez por lote. A pergunta
+/// é a de antes (o texto de algum deles contém o id da peça?), mas sem percorrer todos os textos a cada peça: o id
+/// (UUID, 36 letras de `0-9a-f` e `-`) só aparece dentro de um trecho feito dessas letras, então basta comparar com os
+/// trechos de 36 letras e procurar dentro dos maiores. Um id de outro formato é procurado como antes, texto a texto.
+pub(crate) struct Guardados {
+    textos: Vec<String>,
+    trechos: std::collections::HashSet<String>,
+    maiores: Vec<String>,
+}
+
+const TAMANHO_DO_ID: usize = 36;
+
+fn letra_de_id(c: char) -> bool {
+    c.is_ascii_hexdigit() || c == '-'
+}
+
+impl Guardados {
+    pub(crate) fn de(textos: Vec<String>) -> Self {
+        let mut trechos = std::collections::HashSet::new();
+        let mut maiores = Vec::new();
+        for t in &textos {
+            for trecho in t.split(|c: char| !letra_de_id(c)) {
+                match trecho.len().cmp(&TAMANHO_DO_ID) {
+                    std::cmp::Ordering::Equal => {
+                        trechos.insert(trecho.to_string());
+                    }
+                    std::cmp::Ordering::Greater => maiores.push(trecho.to_string()),
+                    std::cmp::Ordering::Less => {}
+                }
+            }
+        }
+        Guardados { textos, trechos, maiores }
+    }
+
+    /// Algum trabalho guardado cita a peça (o mesmo que `textos.iter().any(|e| e.contains(pid))`).
+    pub(crate) fn citam(&self, pid: &str) -> bool {
+        if pid.len() != TAMANHO_DO_ID || !pid.chars().all(letra_de_id) {
+            return self.textos.iter().any(|e| e.contains(pid));
+        }
+        self.trechos.contains(pid) || self.maiores.iter().any(|m| m.contains(pid))
+    }
 }
 
 /// Os ids dos GTINs da peça, em ordem.
@@ -928,10 +972,20 @@ fn guardas_do_desfazer(
     let depois_vinculos = antes.get("depoisVinculos").and_then(Value::as_object).unwrap_or(&vazio);
     let mut pecas: BTreeSet<&str> = antes_pecas.keys().map(String::as_str).collect();
     pecas.extend(criadas.iter().map(String::as_str));
+    // Os trabalhos guardados (venda, OS, compra) só importam para as peças criadas: lidos uma vez (antes, um
+    // `instr` em todos eles por peça).
+    let guardados = Guardados::de(if criadas.is_empty() {
+        Vec::new()
+    } else {
+        let mut stmt =
+            conn.prepare_cached("SELECT estado_json FROM trabalho WHERE situacao IN ('aberto', 'abandonado')")?;
+        let v = stmt.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
+        v
+    });
     for pid in &pecas {
         let criada = criadas.iter().any(|c| c == pid);
         let depois = depois_pecas.get(*pid).unwrap_or(&Value::Null);
-        conferir_peca(conn, quando, pid, criada, depois)?;
+        conferir_peca(conn, quando, pid, criada, depois, &guardados)?;
     }
     for (chave, depois) in depois_vinculos {
         let (fid, compacto) = chave.split_once('\t').unwrap_or((chave.as_str(), ""));
@@ -1015,7 +1069,15 @@ pub fn marcar_visto(conn: &Connection, lote_id: &str) -> Resultado<bool> {
 
 /// D24: o lote ainda pode ser desfeito? (está `feito` e as guardas do [`desfazer`] passam). Só lê: a notificação
 /// `xml_certezas` some quando não dá mais. Um lote que não está neste computador também dá `false`.
+/// Revisão 22 (achado 2): a resposta fica guardada até o banco mudar (`contagem::resposta_guardada`); o Início pergunta
+/// a cada abertura e a cada clique, e as guardas custam umas 13 consultas por peça.
 pub fn pode_desfazer(conn: &Connection, lote_id: &str) -> Resultado<bool> {
+    crate::catalogo::contagem::resposta_guardada(conn, &format!("lote:{lote_id}"), || {
+        pode_desfazer_agora(conn, lote_id)
+    })
+}
+
+fn pode_desfazer_agora(conn: &Connection, lote_id: &str) -> Resultado<bool> {
     let linha: Option<(String, String, String, String, String)> = conn
         .query_row(
             "SELECT estado, quando, antes_json, pecas_criadas_json, pendencias_json FROM xml_lote WHERE id = ?1",

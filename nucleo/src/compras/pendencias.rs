@@ -55,14 +55,35 @@ pub fn contar_para_assistente(conn: &Connection) -> Resultado<i64> {
 /// R1.10 (N-33): quantas `'pendente'` têm a ligação do fornecedor em disputa entre caixas (o gerente escolhe nas
 /// Diferenças entre caixas; o requisito `pecas.disputa` espera chegar a zero). Sem nenhum conflito aberto de ligação
 /// do fornecedor não há disputa possível, e nada é lido linha a linha.
+///
+/// Revisão 22 (achado 3): os conflitos abertos são lidos uma vez só, e a classificação (`disputa_da_chave`) roda só
+/// para a pendência cuja chave tem conflito aberto; antes cada pendente percorria todos os conflitos (a tabela não
+/// tem índice pela chave). O resultado é o mesmo: sem conflito na chave a resposta era sempre "sem disputa".
 pub fn contar_em_disputa(conn: &Connection) -> Resultado<i64> {
-    let ha_conflito: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sync_conflito WHERE tabela = 'produto_fornecedor' AND resolvido_em IS NULL)",
-        [],
-        |l| l.get(0),
-    )?;
-    if !ha_conflito {
+    let abertas: std::collections::HashSet<(String, String)> = conn
+        .prepare(
+            "SELECT DISTINCT CAST(json_extract(chave, '$[0]') AS TEXT), CAST(json_extract(chave, '$[1]') AS TEXT)
+               FROM sync_conflito
+              WHERE tabela = 'produto_fornecedor' AND resolvido_em IS NULL AND json_valid(chave)",
+        )?
+        .query_map([], |l| Ok((l.get::<_, Option<String>>(0)?, l.get::<_, Option<String>>(1)?)))?
+        .filter_map(|r| match r {
+            Ok((Some(f), Some(c))) => Some(Ok((f, c))),
+            Ok(_) => None,
+            Err(e) => Some(Err(e)),
+        })
+        .collect::<Result<_, _>>()?;
+    if abertas.is_empty() {
         return Ok(0);
+    }
+    // Os documentos dos fornecedores com conflito aberto: a pendência sem fornecedor gravado só pode estar em
+    // disputa se o documento dela for de um deles.
+    let mut documentos = std::collections::HashSet::new();
+    let mut doc_do = conn.prepare_cached("SELECT documento FROM pessoa WHERE id = ?1 AND documento <> ''")?;
+    for f in abertas.iter().map(|(f, _)| f).collect::<std::collections::HashSet<_>>() {
+        if let Some(d) = doc_do.query_row([f], |l| l.get::<_, String>(0)).optional()? {
+            documentos.insert(d);
+        }
     }
     let mut stmt = conn.prepare(
         "SELECT fornecedor_id, fornecedor_documento, codigo_compacto, codigo_fornecedor
@@ -72,7 +93,14 @@ pub fn contar_em_disputa(conn: &Connection) -> Resultado<i64> {
         stmt.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
     let mut em_disputa = 0;
     for (fid, doc, compacto, codigo) in &chaves {
-        if disputa_da_chave(conn, fid.as_deref(), doc, compacto, codigo)?.is_some() {
+        let pode = match fid.as_deref().filter(|f| !f.is_empty()) {
+            Some(f) => {
+                let c = if compacto.is_empty() { texto::compactar(codigo) } else { compacto.clone() };
+                abertas.contains(&(f.to_string(), c))
+            }
+            None => !doc.is_empty() && documentos.contains(doc),
+        };
+        if pode && disputa_da_chave(conn, fid.as_deref(), doc, compacto, codigo)?.is_some() {
             em_disputa += 1;
         }
     }

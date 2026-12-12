@@ -1120,15 +1120,19 @@ pub fn concluir_meu(
             "DELETE FROM trabalho WHERE id = ?1 AND usuario_id = ?2 AND (dispositivo_origem = ?3 OR pela_troca <> 0)",
             params![id.trim(), usuario_id, dispositivo_atual],
         )?
-    } else if alvo_id.trim().is_empty() {
-        // 016 T081 F4: ficha nova sem id: pela chave apagaria TODOS os rascunhos de ficha nova desta pessoa.
-        0
     } else {
-        conn.execute(
-            "DELETE FROM trabalho WHERE usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
-                AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0",
-            params![usuario_id, dispositivo_atual, tipo.trim(), alvo_id.trim()],
-        )?
+        // 016 (T036, revisão 22): o alvo como o `guardar` e o `abrir_meu` o gravam (o assistente tem alvo próprio).
+        let alvo = alvo_do_tipo(tipo.trim(), alvo_id);
+        if alvo.is_empty() {
+            // 016 T081 F4: ficha nova sem id: pela chave apagaria TODOS os rascunhos de ficha nova desta pessoa.
+            0
+        } else {
+            conn.execute(
+                "DELETE FROM trabalho WHERE usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
+                    AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0",
+                params![usuario_id, dispositivo_atual, tipo.trim(), alvo],
+            )?
+        }
     };
     Ok(apagados > 0)
 }
@@ -1401,7 +1405,7 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
                 pode_cancelar_com_seguranca: false,
                 titulo: "Uma gravação importante está terminando".into(),
                 explicacao: format!(
-                    "O Rustinho está gravando a operação{complemento} neste instante. Ela precisa terminar para que o dinheiro e o estoque fiquem certos. Se a gravação travou e você precisar sair mesmo assim, o banco desfaz o que não terminou e o seu rascunho mais recente continua guardado."
+                    "O Rustinho está gravando a operação{complemento} neste instante. Ela precisa terminar para que o dinheiro e o estoque fiquem certos. Se a gravação travou e você precisar sair mesmo assim, o Rustinho desfaz o que não terminou e o seu rascunho mais recente continua guardado."
                 ),
                 texto_continuar: "Esperar terminar".into(),
                 texto_sair: "Sair mesmo assim".into(),
@@ -1413,7 +1417,7 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
                 pode_cancelar_com_seguranca: false,
                 titulo: "Uma gravação importante está terminando".into(),
                 explicacao: format!(
-                    "O Rustinho está gravando as pendências escolhidas{complemento} neste instante. Ela precisa terminar para que as peças e as notas fiquem certas. Se a gravação travou e você precisar sair mesmo assim, o banco desfaz o que não terminou e a sua conferência continua guardada."
+                    "O Rustinho está gravando as pendências escolhidas{complemento} neste instante. Ela precisa terminar para que as peças e as notas fiquem certas. Se a gravação travou e você precisar sair mesmo assim, o Rustinho desfaz o que não terminou e a sua conferência continua guardada."
                 ),
                 texto_continuar: "Esperar terminar".into(),
                 texto_sair: "Sair mesmo assim".into(),
@@ -1434,7 +1438,7 @@ pub fn avaliar_fechamento(conn: &Connection, d: &AvaliarFechamentoEntrada) -> Re
                 categoria: "restauracao_backup".into(),
                 pode_cancelar_com_seguranca: false,
                 titulo: "A restauração do backup está em andamento".into(),
-                explicacao: "O Rustinho está trocando o banco de dados pela cópia do backup. Essa etapa precisa terminar; se o programa for fechado agora, a restauração termina sozinha na próxima vez que o Rustinho abrir (nada fica misturado)."
+                explicacao: "O Rustinho está trocando os dados da loja pela cópia do backup. Essa etapa precisa terminar; se o programa for fechado agora, a restauração termina sozinha na próxima vez que o Rustinho abrir (nada fica misturado)."
                     .into(),
                 texto_continuar: "Esperar a restauração".into(),
                 texto_sair: "Sair mesmo assim".into(),
@@ -1885,6 +1889,34 @@ mod testes {
         .unwrap();
         assert!(bkp.em_andamento);
         assert!(bkp.pode_cancelar_com_seguranca);
+    }
+
+    /// Revisão 22 (achado 8): nenhum texto do fechamento usa palavra técnica ("banco", "transação", "SQL").
+    #[test]
+    fn r22_fechamento_sem_palavra_tecnica() {
+        let b = Banco::em_memoria().unwrap();
+        for cmd in [
+            "venda_concluir",
+            "xml_lote_aplicar",
+            "xml_lote_desfazer",
+            "compra_importar",
+            "backup_restaurar",
+            "backup_agora",
+        ] {
+            let a = avaliar_fechamento(
+                &b.conn,
+                &AvaliarFechamentoEntrada {
+                    comando_ativo: cmd.into(),
+                    tem_rascunho_aberto: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let tudo = format!("{} {} {} {}", a.titulo, a.explicacao, a.texto_continuar, a.texto_sair).to_lowercase();
+            for palavra in ["banco", "transação", "transacao", "sql", "sqlite"] {
+                assert!(!tudo.contains(palavra), "{cmd}: \"{palavra}\" em {tudo:?}");
+            }
+        }
     }
 
     /// T023, pareceres 121 M-2/M-3 e 122 M-2/M-3/B-5: a linha que sobrou de uma queda (abertura anterior) não vira
@@ -2537,6 +2569,29 @@ mod testes {
         )
         .unwrap();
         assert_eq!(r.categoria, "rascunho_guardado", "o trabalho do assistente conta como os outros: {r:?}");
+    }
+
+    /// N-47b (revisão 22, achado 1): concluir o assistente pelo tipo, sem o id e com qualquer alvo (vazio, a nota),
+    /// apaga o retrato, como o `guardar` e o `abrir_meu` o acham; o de outra pessoa fica.
+    #[test]
+    fn n47b_concluir_o_assistente_pelo_tipo_com_qualquer_alvo() {
+        let b = Banco::em_memoria().unwrap();
+        let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+        let bia = usuarios::criar(&b.conn, &b.dispositivo, "Bia", "12345678", true).unwrap();
+        guardar_assistente(&b, &bia.id, "nota-9", retrato_assistente(1, 0, "nota-9")).unwrap();
+        for alvo in ["", "nota-1", "assistente"] {
+            guardar_assistente(&b, &ana.id, "nota-1", retrato_assistente(2, 1, "nota-1")).unwrap();
+            assert!(
+                abrir_meu(&b.conn, &b.dispositivo, &ana.id, "", "pendencias_xml", alvo).unwrap().is_some(),
+                "alvo {alvo:?}: o abrir pelo tipo acha o retrato"
+            );
+            let apagou = concluir_meu(&b.conn, &b.dispositivo, &ana.id, "", "pendencias_xml", alvo).unwrap();
+            assert!(apagou, "alvo {alvo:?}: o concluir pelo tipo apaga o retrato");
+            assert!(abrir_meu(&b.conn, &b.dispositivo, &ana.id, "", "pendencias_xml", alvo).unwrap().is_none());
+        }
+        let da_bia: i64 =
+            b.conn.query_row("SELECT COUNT(*) FROM trabalho WHERE usuario_id = ?1", [&bia.id], |l| l.get(0)).unwrap();
+        assert_eq!(da_bia, 1, "o retrato da outra pessoa fica");
     }
 
     /// E-06: guardar o retrato com 2.000 marcas e 300 nomes editados fica abaixo de 200 ms e de 2 MiB.

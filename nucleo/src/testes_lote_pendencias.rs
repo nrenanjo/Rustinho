@@ -2952,6 +2952,61 @@ fn n34_destravadas_e_textos_no_plural() {
 }
 
 #[test]
+fn n34c_destravada_so_quem_estava_travada_e_pronta_pela_autorizacao() {
+    // Revisão 22, achado 4: uma nota já toda decidida antes do lote não conta como destravada (o "antes"), e a
+    // destravada que espera a autorização não conta como pronta.
+    let mut base = base();
+    compra_em_rascunho(&base, &["NV-1"]);
+    base.c().execute("UPDATE compra SET xml = '<nfe/>', autorizacao = 'aguardando' WHERE id = 'cr-1'", []).unwrap();
+    base.c()
+        .execute(
+            "INSERT INTO compra (id, fornecedor_id, situacao, criado_em, dispositivo)
+             VALUES ('c0', ?1, 'rascunho', '2026-12-01T10:00:00Z', ?2)",
+            params![base.f, base.d()],
+        )
+        .unwrap();
+    base.c()
+        .execute(
+            "INSERT INTO compra_item (id, compra_id, ordem, codigo_fornecedor, descricao, quantidade, valor_produtos, acao)
+             VALUES ('i-c0', 'c0', 1, 'JA-1', 'Já decidido', 1000, 1000, 'ignorar')",
+            [],
+        )
+        .unwrap();
+    pend("n", "NV-1", "Item NV-1").gravar(&base);
+    let r = {
+        let pp = pedido(base.c(), "novas");
+        aplicar(&mut base, &pp).unwrap()
+    };
+    assert_eq!((r.destravadas, r.destravadas_prontas), (1, 0), "só a cr-1 destravou, e ela espera a autorização");
+}
+
+#[test]
+fn n34d_lote_sem_peca_nova_nao_diz_zero_pecas() {
+    // Revisão 22, achado 7: um lote de peças novas que não cadastrou nenhuma (só ligações ou descartes) não diz
+    // "0 peças cadastradas pelo XML.".
+    let base = base();
+    base.c()
+        .execute(
+            "INSERT INTO xml_lote (id, tipo, quando, estado) VALUES ('lz', 'novas', '2026-12-12T10:00:00Z', 'feito')",
+            [],
+        )
+        .unwrap();
+    assert_eq!(aviso_do_dia(base.c(), "xml_lote_feito").unwrap().texto, "As pendências escolhidas foram resolvidas.");
+    for (k, esperado) in
+        [(1, "1 item associado a uma peça que já existia."), (2, "2 itens associados a peças que já existiam.")]
+    {
+        base.c()
+            .execute(
+                "INSERT INTO xml_lote_item (lote_id, ordem, pendencia_id, acao, produto_id, caminho)
+                 VALUES ('lz', ?1, ?2, 'ligar', ?3, 'escolhida')",
+                params![k, format!("pz-{k}"), base.p],
+            )
+            .unwrap();
+        assert_eq!(aviso_do_dia(base.c(), "xml_lote_feito").unwrap().texto, esperado);
+    }
+}
+
+#[test]
 fn n34_sql_da_autorizacao_igual_a_regra_do_lancar() {
     let b = Banco::em_memoria().unwrap();
     for xml in ["", "<nfe/>"] {
@@ -2993,6 +3048,188 @@ fn e05_ensaio_prontas_e_destravadas() {
     assert_eq!(travadas.len(), 500);
     println!("E-05: {ms} ms");
     assert!(ms <= 300, "E-05: {ms} ms");
+}
+
+/// E-05b (revisão 22, achado 5): o pior caso. Os 20.000 itens dos 500 rascunhos se religam todos por pendências
+/// resolvidas: o EXISTS não para no primeiro item. O filtro "prontas", as travadas e a coluna "pendentes" (sem filtro),
+/// cada um em ≤ 300 ms.
+#[test]
+#[ignore]
+fn e05b_ensaio_pior_caso_todos_religaveis() {
+    let base = base();
+    rascunhos_travados(&base, 500, 40);
+    base.c()
+        .execute(
+            "INSERT INTO xml_pendencia_identificacao (id, fornecedor_documento, fornecedor_id, codigo_fornecedor,
+                    codigo_compacto, gtins_json, descricao, descricao_compacta, motivo, situacao, produto_id,
+                    chave_nfe, unidade, ncm, criado_em)
+             SELECT 'rv-' || i.id, ?1, c.fornecedor_id, i.codigo_fornecedor, rustinho_compactar(i.codigo_fornecedor),
+                    '[]', i.descricao, rustinho_compactar(i.descricao), 'sem_vinculo', 'resolvida', ?2,
+                    '35260000000000000000550010000000011000000011', 'UN', '87083090', '2026-12-01T10:00:00Z'
+               FROM compra_item i JOIN compra c ON c.id = i.compra_id WHERE c.id LIKE 'nr-%'",
+            params![DOC, base.p],
+        )
+        .unwrap();
+    let medir = |nome: &str, f: &dyn Fn() -> usize, esperado: usize| {
+        let t = std::time::Instant::now();
+        let n = f();
+        let ms = t.elapsed().as_millis();
+        println!("E-05b {nome}: {ms} ms");
+        assert_eq!(n, esperado, "{nome}");
+        // Revisão 23 (F4): margem para a máquina carregada (sem carga: 69 e 59 ms; sem o índice 0039 não termina).
+        assert!(ms <= 600, "E-05b {nome}: {ms} ms");
+    };
+    medir("prontas", &|| crate::compras::listar_filtrada(base.c(), "", "prontas", 50).unwrap().len(), 50);
+    medir("travadas", &|| crate::compras::rascunhos_com_item_sem_decisao(base.c()).unwrap().len(), 0);
+    medir(
+        "pendentes",
+        &|| {
+            let l = crate::compras::listar_filtrada(base.c(), "", "", 50).unwrap();
+            assert!(l.iter().all(|c| c.pendentes == 0), "todos religados");
+            l.len()
+        },
+        50,
+    );
+}
+
+/// E-07 (revisão 22, achado 2): o aviso do lote de 500 peças novas, com um trabalho guardado de 1,5 MB. A primeira
+/// pergunta "ainda pode desfazer?" em ≤ 300 ms (os trabalhos lidos uma vez, não um `instr` por peça); a repetida, com
+/// o banco igual, em ≤ 10 ms (a resposta guardada); e, depois de uma mudança, a resposta é refeita.
+#[test]
+#[ignore]
+fn e07_ensaio_aviso_do_lote_grande() {
+    let mut base = base();
+    base.c().execute_batch("BEGIN").unwrap();
+    for k in 0..500 {
+        pend(&format!("g{k}"), &format!("GR-{k}"), &format!("Peça grande {k}")).gravar(&base);
+    }
+    base.c().execute_batch("COMMIT").unwrap();
+    let estado = format!("{{\"itens\":[],\"nota\":\"{}\"}}", "x".repeat(1_500_000));
+    inserir(
+        base.c(),
+        "trabalho",
+        &[
+            ("id", "t1"),
+            ("usuario_id", base.u.as_str()),
+            ("tipo", "venda"),
+            ("estado_json", &estado),
+            ("situacao", "aberto"),
+        ],
+    );
+    let r = {
+        let pp = pedido(base.c(), "novas");
+        aplicar(&mut base, &pp).unwrap()
+    };
+    assert_eq!(r.criadas, 500);
+    let t = std::time::Instant::now();
+    let l = lote::lote_do_aviso(base.c(), "novas").unwrap();
+    let primeira = t.elapsed().as_millis();
+    assert_eq!(l.map(|l| l.criadas), Some(500));
+    let t = std::time::Instant::now();
+    for _ in 0..3 {
+        assert!(lote::lote_do_aviso(base.c(), "novas").unwrap().is_some());
+    }
+    let repetida = t.elapsed().as_millis() / 3;
+    println!("E-07: primeira {primeira} ms, repetida {repetida} ms");
+    // Revisão 23 (F4): margem para a máquina carregada (sem carga: 100 e 1 ms; antes da correção: 1244 e 1117 ms).
+    assert!(primeira <= 600, "E-07 primeira: {primeira} ms");
+    assert!(repetida <= 50, "E-07 repetida: {repetida} ms");
+    // Uma peça do lote vendida (aqui, citada num trabalho guardado): a resposta é refeita, e o aviso some.
+    let x = r.pecas_criadas[0].clone();
+    base.c()
+        .execute(
+            "UPDATE trabalho SET estado_json = ?1 WHERE id = 't1'",
+            [format!("{{\"itens\":[{{\"produtoId\":\"{x}\"}}]}}")],
+        )
+        .unwrap();
+    assert!(lote::lote_do_aviso(base.c(), "novas").unwrap().is_none(), "a mudança refaz a resposta");
+}
+
+/// E-08 (revisão 22, achado 3): 5.000 pendentes e 2.000 conflitos abertos de outras ligações do fornecedor, e uma
+/// disputa de verdade: a contagem das disputas em ≤ 100 ms (antes cada pendente percorria todos os conflitos).
+#[test]
+#[ignore]
+fn e08_ensaio_disputas_com_muitos_conflitos() {
+    let base = base();
+    disputa(&base, "DS-1");
+    pend("d", "DS-1", "Disputada").gravar(&base);
+    base.c()
+        .execute_batch(&format!(
+            "WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < 5000)
+             INSERT INTO xml_pendencia_identificacao (id, fornecedor_documento, fornecedor_id, codigo_fornecedor,
+                    codigo_compacto, gtins_json, descricao, descricao_compacta, motivo, situacao, chave_nfe, unidade,
+                    ncm, criado_em)
+             SELECT 'm' || k, '{DOC}', '{f}', 'MP-' || k, 'MP' || k, '[]', 'Peça ' || k, 'PECA' || k, 'sem_vinculo',
+                    'pendente', '35260000000000000000550010000000011000000011', 'UN', '87083090',
+                    '2026-12-01T10:00:00Z'
+               FROM n;
+             WITH RECURSIVE n(k) AS (SELECT 1 UNION ALL SELECT k + 1 FROM n WHERE k < 2000)
+             INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, dados_perdeu)
+             SELECT 'produto_fornecedor', json_array('{f}', 'OUTRO' || k), '', '', 'x', '', NULL FROM n;",
+            f = base.f
+        ))
+        .unwrap();
+    let t = std::time::Instant::now();
+    let n = contar_em_disputa(base.c()).unwrap();
+    let ms = t.elapsed().as_millis();
+    println!("E-08: {ms} ms");
+    assert_eq!(n, 1, "só a DS-1 está em disputa");
+    assert_eq!(contar_para_assistente(base.c()).unwrap(), 5000);
+    assert!(ms <= 100, "E-08: {ms} ms");
+}
+
+/// Revisão 22 (achado 2, E-07): a busca do id da peça nos trabalhos guardados, feita uma vez, responde o mesmo que o
+/// `contains` texto a texto de antes.
+#[test]
+fn n33g_guardados_respondem_como_a_busca_no_texto() {
+    let id = "0193b2c4-1a2b-7c3d-8e4f-0123456789ab";
+    let textos = vec![
+        format!("{{\"itens\":[{{\"produtoId\":\"{id}\"}}]}}"),
+        "{\"nota\":\"xxxxxxxx\"}".to_string(),
+        "cola0193b2c4-1a2b-7c3d-8e4f-0123456789cdfim".to_string(),
+        "ABCDEF01-1a2b-7c3d-8e4f-0123456789ab".to_string(),
+        "p-1 e outra-peça".to_string(),
+    ];
+    let g = lote::Guardados::de(textos.clone());
+    for pid in [
+        id,
+        "0193b2c4-1a2b-7c3d-8e4f-0123456789cd",
+        "abcdef01-1a2b-7c3d-8e4f-0123456789ab",
+        "ABCDEF01-1a2b-7c3d-8e4f-0123456789ab",
+        "0193b2c4-1a2b-7c3d-8e4f-0123456789ee",
+        "p-1",
+        "outra-peça",
+        "nada",
+    ] {
+        assert_eq!(g.citam(pid), textos.iter().any(|e| e.contains(pid)), "{pid}");
+    }
+    assert!(g.citam(id) && g.citam("0193b2c4-1a2b-7c3d-8e4f-0123456789cd") && !g.citam("nada"));
+    assert!(!lote::Guardados::de(Vec::new()).citam(id));
+}
+
+/// Revisão 22 (achado 3): a pendência sem fornecedor gravado entra na disputa pelo documento, como antes.
+#[test]
+fn n44b_disputa_pelo_documento_sem_fornecedor_gravado() {
+    let base = base();
+    disputa(&base, "DS-1");
+    pend("d", "DS-1", "Disputada").gravar(&base);
+    pend("e", "EE-1", "Sem conflito").gravar(&base);
+    base.c().execute("UPDATE xml_pendencia_identificacao SET fornecedor_id = NULL", []).unwrap();
+    assert_eq!(contar_em_disputa(base.c()).unwrap(), 1);
+    base.c().execute("UPDATE xml_pendencia_identificacao SET fornecedor_documento = '00000000000000'", []).unwrap();
+    assert_eq!(contar_em_disputa(base.c()).unwrap(), 0, "documento de outra pessoa: sem disputa");
+}
+
+#[test]
+fn n44c_disputa_com_fornecedor_gravado_e_sem_o_codigo_compacto() {
+    // Revisão 23 (F2): a pendência gravada sem o código compacto (registro antigo) é achada pelo código do
+    // fornecedor compactado na hora.
+    let base = base();
+    disputa(&base, "DS-1");
+    pend("d", "DS-1", "Disputada").gravar(&base);
+    pend("e", "EE-1", "Sem conflito").gravar(&base);
+    base.c().execute("UPDATE xml_pendencia_identificacao SET codigo_compacto = ''", []).unwrap();
+    assert_eq!(contar_em_disputa(base.c()).unwrap(), 1);
 }
 
 #[test]

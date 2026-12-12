@@ -841,10 +841,13 @@ pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
     // 016 (D14, D24, contrato §8): depois das pendências, o último lote de peças novas e o último de certezas, cada
     // um enquanto está feito, ainda pode ser desfeito e não foi visto neste computador.
     if let Some(l) = crate::compras::lote::lote_do_aviso(conn, "novas")? {
-        let mut texto = if l.criadas == 1 {
-            "1 peça cadastrada pelo XML.".to_string()
-        } else {
-            format!("{} peças cadastradas pelo XML.", l.criadas)
+        // Revisão 22 (achado 7): um lote sem peça nova (só ligações ou descartes) não diz "0 peças cadastradas".
+        let mut texto = match (l.criadas, l.ligadas) {
+            (1, _) => "1 peça cadastrada pelo XML.".to_string(),
+            (0, 0) => "As pendências escolhidas foram resolvidas.".to_string(),
+            (0, 1) => "1 item associado a uma peça que já existia.".to_string(),
+            (0, n) => format!("{n} itens associados a peças que já existiam."),
+            (n, _) => format!("{n} peças cadastradas pelo XML."),
         };
         match l.destravadas {
             0 => {}
