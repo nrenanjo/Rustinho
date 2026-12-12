@@ -51,34 +51,11 @@ Painel {
                 width: rolagem.width
                 spacing: 8
 
-                RowLayout {
-                    spacing: 14
+                // 016 T052 (R4.6): o alerta no cartão rosa das notificações.
+                CartaoNotificacao {
+                    objectName: "faixaConflitoCnpj"
+                    texto: "O destinatário desta nota não é a loja. Ela não entra como compra; confira antes de decidir."
                     Layout.fillWidth: true
-                    Rectangle {
-                        Layout.preferredWidth: 52
-                        Layout.preferredHeight: 52
-                        Layout.alignment: Qt.AlignTop
-                        radius: Tema.raio
-                        color: Tema.atencao
-                        border.color: Tema.bordaAtencao
-                        Image {
-                            anchors.centerIn: parent
-                            width: 30
-                            height: 30
-                            source: Tema.escuro ? "qrc:/qt/qml/rustinho/icone/alerta-branco.png" : "qrc:/qt/qml/rustinho/icone/alerta-preto.png"
-                            fillMode: Image.PreserveAspectFit
-                            smooth: true
-                            mipmap: true
-                        }
-                    }
-                    ColumnLayout {
-                        spacing: 4
-                        Layout.fillWidth: true
-                        Nota {
-                            text: "O destinatário desta nota não é a loja. Ela não entra como compra; confira antes de decidir."
-                            Layout.fillWidth: true
-                        }
-                    }
                 }
 
                 Nota {

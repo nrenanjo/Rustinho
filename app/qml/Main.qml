@@ -1306,39 +1306,30 @@ ApplicationWindow {
 
     // A3 (0.9.15): banco com defeito de integridade — modo seguro. A faixa
     // fica sempre à vista, em todas as telas; o núcleo recusa toda gravação.
-    Rectangle {
+    // 016 T052 (R4.6, R4.7; D44, Decisão 4b): no cartão rosa das notificações, com o título "Atenção". Não minimiza,
+    // não some com o toque e não se arrasta. O botão entra no Tab; com o foco nele, o Esc continua voltando.
+    Item {
         id: faixaModoSeguro
         visible: !!janela.estado.modoSeguro
         anchors { left: parent.left; right: parent.right; top: parent.top }
-        height: visible ? conteudoModoSeguro.implicitHeight + 16 : 0
-        color: Tema.critico
-        border.color: Tema.bordaCritico
+        height: visible ? cartaoModoSeguro.implicitHeight + 16 : 0
         z: 1500
-        GridLayout {
-            id: conteudoModoSeguro
-            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 12 }
-            // No celular, o botão fica embaixo do texto.
-            columns: Tema.estreito ? 1 : 2
-            columnSpacing: 14
-            rowSpacing: 8
-            Text {
-                id: textoModoSeguro
-                text: "Modo seguro: o banco de dados deste caixa tem defeito e nada é gravado (vendas, recebimentos, estoque, caixa, troca de dados). Não continue a operar: restaure um backup bom em Configurações › Backup ou chame o suporte."
-                wrapMode: Text.WordWrap
-                color: Tema.vermelho
-                font.family: Tema.serifa
-                font.pixelSize: 15
-                font.bold: true
-                Layout.fillWidth: true
-            }
+        Keys.onEscapePressed: (evento) => {
+            janela.retornar(false)
+            evento.accepted = true
+        }
+        CartaoNotificacao {
+            id: cartaoModoSeguro
+            objectName: "faixaModoSeguro"
+            anchors { left: parent.left; right: parent.right; top: parent.top; margins: 8 }
+            height: implicitHeight
+            titulo: "Atenção"
+            texto: "Modo seguro: o banco de dados deste caixa tem defeito e nada é gravado (vendas, recebimentos, estoque, caixa, troca de dados). Não continue a operar: restaure um backup bom em Configurações › Backup ou chame o suporte."
             // Só com alguém dentro (na tela de entrada não há o que abrir).
-            Botao {
+            BotaoCartao {
+                objectName: "botaoRestaurarBackupModoSeguro"
                 visible: !!janela.estado.usuario
                 text: "Restaurar um backup"
-                tipo: "secundario"
-                // Não tira o teclado da tela (o Esc continua voltando).
-                focusPolicy: Qt.NoFocus
-                Layout.alignment: Qt.AlignVCenter
                 onClicked: janela.irParaBackup()
             }
         }
@@ -1882,6 +1873,9 @@ ApplicationWindow {
     }
     function escreverTextos() {
         const linhas = []
+        // 016 T052: as linhas ACESSIVEL das faixas vão para o fim, depois de todos os textos: elas repetem o título, e
+        // os roteiros que procuram um texto pelo começo da lista acham primeiro o texto da tela, não esta linha.
+        const acessiveis = []
         function andar(item) {
             if (!item || !item.visible || item.opacity === 0)
                 return
@@ -1934,6 +1928,10 @@ ApplicationWindow {
                     linhas.push("0\t0\tCOR:" + item.objectName + ":" + String(item.color) + "|"
                                 + (item.border ? String(item.border.color) + "|" + item.border.width : "|") + "|" + g)
                 }
+                // 016 T052 (T-47): como o leitor de tela anuncia as faixas. ACESSIVEL:nome:papel|nome acessível
+                if (item.objectName.startsWith("faixa") && item.Accessible)
+                    acessiveis.push("0\t0\tACESSIVEL:" + item.objectName + ":" + item.Accessible.role + "|"
+                                + String(item.Accessible.name || "").replace(/\s+/g, " ").trim())
                 // TEXTO:nome:linhas|cortado|formato (Text.PlainText = 0)|máximo de linhas
                 if (item.lineCount !== undefined && item.truncated !== undefined && item.textFormat !== undefined)
                     linhas.push("0\t0\tTEXTO:" + item.objectName + ":" + item.lineCount + "|" + (item.truncated ? 1 : 0)
@@ -1961,6 +1959,8 @@ ApplicationWindow {
         while (raiz.parent)
             raiz = raiz.parent
         andar(raiz)
+        for (const a of acessiveis)
+            linhas.push(a)
         // TESTE_PILHA é consumido pelo teste visual da Etapa 1 (caso F) para
         // confirmar que Fiscal → Loja reutiliza Configurações sem empilhar outra tela.
         linhas.push("0\t0\tTESTE_PILHA:" + pilha.depth)

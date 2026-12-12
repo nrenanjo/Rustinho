@@ -363,35 +363,38 @@ FocusScope {
         }
 
         // Arquivos esperando o CNPJ da loja (navegação guiada).
-        Faixa {
+        // 016 T052 (R4.6, R4.7): as faixas de Compras no cartão rosa das notificações, com as cores fixas dentro.
+        CartaoNotificacao {
+            id: faixaEsperandoImportar
+            objectName: "faixaEsperandoImportar"
             // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
             z: 1
             visible: tela.pendentes.length > 0
             titulo: "Esperando para importar"
-            corTitulo: Tema.apagado
-            color: Tema.atencao
+            texto: tela.pendentes.map(a => tela.nomeArquivo(a)).join(" · ")
             Layout.fillWidth: true
-            Nota {
-                text: tela.pendentes.map(a => tela.nomeArquivo(a)).join(" · ")
-                Layout.fillWidth: true
-            }
-            Nota {
+            Text {
                 visible: tela.avisoPendentes !== ""
                 text: tela.avisoPendentes
-                color: Tema.vermelho
+                textFormat: Text.PlainText
+                color: faixaEsperandoImportar.fixaErro
+                font.family: Tema.texto
+                font.weight: Font.DemiBold
+                font.pixelSize: 14
+                wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             Flow {
                 spacing: 12
                 Layout.fillWidth: true
-                Botao {
+                BotaoCartao {
+                    objectName: "botaoImportarAgora"
                     text: "Importar agora"
-                    icone: "mais"
                     onClicked: tela.importar(tela.pendentes)
                 }
-                Botao {
+                BotaoCartao {
                     text: "Desistir"
-                    tipo: "secundario"
+                    principal: false
                     onClicked: {
                         tela.pendentes = []
                         tela.avisoPendentes = ""
@@ -401,22 +404,17 @@ FocusScope {
         }
 
         // Notas de outro CNPJ: não entraram; dá para ver de novo ou descartar.
-        Faixa {
+        CartaoNotificacao {
             id: notasDeOutroCnpj
+            objectName: "faixaNotasDeOutroCnpj"
             // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
             z: 1
             visible: tela.naoImportadas.length > 0
             titulo: tela.naoImportadas.length === 1 ? "Não importada: nota de outro CNPJ"
                                                      : "Não importadas: " + tela.naoImportadas.length + " notas de outro CNPJ"
-            corTitulo: Tema.vermelho
-            color: Tema.rosa
-            Layout.fillWidth: true
             // D-IMG-5: orientação curta sob o título de "Não importadas".
-            Nota {
-                text: "Nada foi importado. Veja cada nota; descartar só tira da lista."
-                font.pixelSize: Tema.baixo ? 12 : 14
-                Layout.fillWidth: true
-            }
+            texto: "Nada foi importado. Veja cada nota; descartar só tira da lista."
+            Layout.fillWidth: true
             // T054 (pedido do proprietário, 20/11/2026): com centenas de notas, a
             // lista rola por conta própria numa altura limitada, e a busca e as
             // compras continuam à vista. Antes, um Repeater desenhava todas as
@@ -443,10 +441,10 @@ FocusScope {
                     width: listaNaoImportadas.width
                            - (listaNaoImportadas.contentHeight > listaNaoImportadas.height ? barraNaoImportadas.width + 4 : 0)
                     required property int index
-                    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
+                    // Faixas alternadas (V-6). 016 T052: no cartão rosa, com as cores fixas dele (iguais nos três temas).
                     readonly property bool par: (index + 1) % 2 === 0
-                    color: Tema.faixa(faixaDaLista.par, Tema.vela(0.4), "transparent")
-                    palette.window: Tema.superficie(color)
+                    color: faixaDaLista.par ? notasDeOutroCnpj.fixaQuadroFundo : "transparent"
+                    palette.window: notasDeOutroCnpj.fixaFundoMeio
                     radius: Tema.raioCampo
                     implicitHeight: conteudoDaFaixa.implicitHeight + 10
                     implicitWidth: conteudoDaFaixa.implicitWidth + 16
@@ -464,29 +462,32 @@ FocusScope {
                             Text {
                                 text: (modelData.emitenteNome || "Fornecedor") + " — nota " + (modelData.numero || "—")
                                 textFormat: Text.PlainText
-                                color: Tema.tintaDaFaixa(faixaDaLista.par)
+                                color: notasDeOutroCnpj.fixaTitulo
                                 font.family: Tema.texto
                                 font.weight: Font.DemiBold
                                 font.pixelSize: 15
                                 elide: Text.ElideRight
                                 Layout.fillWidth: true
                             }
-                            Nota {
+                            Text {
                                 text: tela.textoArquivosDaNota(modelData)
+                                textFormat: Text.PlainText
+                                color: notasDeOutroCnpj.fixaRotulo
+                                font.family: Tema.texto
                                 font.pixelSize: 12
                                 elide: Text.ElideMiddle
                                 wrapMode: Text.NoWrap
                                 Layout.fillWidth: true
                             }
                         }
-                        Botao {
+                        BotaoCartao {
                             text: "Ver"
-                            tipo: "secundario"
+                            principal: false
                             onClicked: conflitoCnpj.mostrar(modelData)
                         }
-                        Botao {
+                        BotaoCartao {
                             text: "Descartar"
-                            tipo: "discreto"
+                            principal: false
                             onClicked: tela.descartarNaoImportada(modelData, false)
                         }
                     }
@@ -517,36 +518,28 @@ FocusScope {
             }
         }
 
-        Faixa {
+        CartaoNotificacao {
             id: faixaConferencia
+            objectName: "faixaConferencia"
             z: 1
             visible: tela.naoImportadas.length === 0 && tela.filtro === "aguardando_autorizacao"
+            icone: tela.aguardandoAutorizacao > 0 ? "alerta" : "check"
             titulo: tela.aguardandoAutorizacao === 0
                     ? "Conferência da autorização"
                     : tela.aguardandoAutorizacao === 1
                       ? "1 nota aguardando conferência da autorização"
                       : tela.aguardandoAutorizacao + " notas aguardando conferência da autorização"
-            corTitulo: Tema.apagado
-            color: Tema.atencao
+            texto: tela.aguardandoAutorizacao > 0
+                   ? "Clique em Conferir na nota para copiar a chave, consultar no portal da NF-e e registrar o protocolo antes de lançar."
+                   : "Todas as notas de compra já tiveram a autorização conferida."
             Layout.fillWidth: true
-            GridLayout {
-                columns: Tema.estreito ? 1 : 2
-                columnSpacing: 12
-                rowSpacing: 8
-                Layout.fillWidth: true
-                Nota {
-                    text: tela.aguardandoAutorizacao > 0
-                          ? "Clique em Conferir na nota para copiar a chave, consultar no portal da NF-e e registrar o protocolo antes de lançar."
-                          : "Todas as notas de compra já tiveram a autorização conferida."
-                    Layout.fillWidth: true
-                }
-                Botao {
-                    text: "Mostrar todas"
-                    tipo: "secundario"
-                    onClicked: {
-                        tela.filtro = ""
-                        tela.buscar()
-                    }
+            BotaoCartao {
+                objectName: "botaoMostrarTodasConferencia"
+                text: "Mostrar todas"
+                principal: false
+                onClicked: {
+                    tela.filtro = ""
+                    tela.buscar()
                 }
             }
         }

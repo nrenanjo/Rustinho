@@ -324,52 +324,20 @@ FocusScope {
 
         // Aviso contextual persistente de pendências de identificação XML (Fase 4.D):
         // não pode ser dispensado enquanto houver pendências.
-        Rectangle {
+        // 016 T052 (R4.6, R4.7): no cartão rosa das notificações.
+        CartaoNotificacao {
+            objectName: "faixaPendenciasXml"
             visible: tela.pendenciasXml > 0
             Layout.fillWidth: true
-            implicitHeight: linhaAvisoXml.implicitHeight + 22
-            radius: Tema.raio
-            color: Tema.critico
-            palette.window: Tema.superficie(color)
-            border.width: 1
-            border.color: Tema.bordaCritico
-            RowLayout {
-                id: linhaAvisoXml
-                x: 18
-                y: 11
-                width: parent.width - 36
-                spacing: 14
-                ColumnLayout {
-                    spacing: 2
-                    Layout.fillWidth: true
-                    Text {
-                        text: "Pendências de identificação XML"
-                        color: Tema.tinta
-                        font.family: Tema.texto
-                        font.weight: Font.Bold
-                        font.pixelSize: 16
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                    Text {
-                        text: (tela.pendenciasXml === 1
-                               ? "1 item de XML aguardando associação com peça"
-                               : tela.pendenciasXml + " itens de XML aguardando associação com peças")
-                              + " · associe a uma peça existente ou cadastre como nova para concluir."
-                        textFormat: Text.PlainText
-                        color: Tema.tinta
-                        font.family: Tema.texto
-                        font.pixelSize: 14
-                        wrapMode: Text.WordWrap
-                        Layout.fillWidth: true
-                    }
-                }
-                Botao {
-                    text: "Pendências de identificação"
-                    tipo: "principal"
-                    Layout.alignment: Qt.AlignVCenter
-                    onClicked: importador.abrirPendencias()
-                }
+            titulo: "Pendências de identificação XML"
+            texto: (tela.pendenciasXml === 1
+                    ? "1 item de XML aguardando associação com peça"
+                    : tela.pendenciasXml + " itens de XML aguardando associação com peças")
+                   + " · associe a uma peça existente ou cadastre como nova para concluir."
+            BotaoCartao {
+                objectName: "botaoPendenciasXml"
+                text: "Pendências de identificação"
+                onClicked: importador.abrirPendencias()
             }
         }
 
