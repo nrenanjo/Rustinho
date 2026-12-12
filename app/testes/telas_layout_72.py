@@ -452,7 +452,10 @@ def main():
                 selos = [r for r in rs if pecas and r[6] == "CartaoFuncao" and r[7].strip().isdigit()
                          and abs((r[1] + r[3] / 2) - (pecas[0][1] + pecas[0][3] / 2)) < 20
                          and 0 < r[0] - pecas[0][0] < 400]
-                aviso = any("Pendências de identificação XML" in s for _, _, s in t)
+                # Desde a T035 (73268a36) o aviso da Início se chama "Pendências de
+                # identificação" (avisos.rs TITULO_PENDENCIAS) e começa recolhido
+                # (decisão 3 de 25/11): o texto vem como "Atenção: Pendências de identificação".
+                aviso = any("Pendências de identificação" in s for _, _, s in t)
                 if pecas:
                     conferir("M11", "Início: a pílula de Peças sem selo numérico; o aviso textual das pendências fica",
                              not selos and aviso, f"selos ao lado de Peças: {[r[7] for r in selos]}; aviso textual: {aviso}")
