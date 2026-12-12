@@ -5189,6 +5189,81 @@ mod testes {
         guardado::livres(&s.banco.conn, &raiz, &beta_contas(s)).unwrap()
     }
 
+    /// T020 · N-51 (016): o código de recuperação só existe na memória até o `ver`. Ele não é uma operação de
+    /// `NAO_REPETIR` (que fica gravada), não fica em nenhuma tabela nem coluna (texto ou bytes, com ou sem hífens,
+    /// maiúsculo ou minúsculo), nem nos arquivos da pasta de dados; e uma segunda sessão, aberta sobre o mesmo banco,
+    /// não o recebe.
+    #[test]
+    fn t020_n51_o_codigo_so_existe_na_memoria() {
+        use crate::troca::protocolo4::loja as p4;
+        assert!(!NAO_REPETIR.contains(&"codigo_de_recuperacao_ver"), "o ver ficaria gravado como operação feita");
+        let pasta = std::env::temp_dir().join(format!("t020-n51-{}", crate::tempo::novo_id()));
+        let caminho = pasta.join("rustinho.db");
+        let mut s = Servico::abrir(&caminho).unwrap();
+        let r = beta_chamar(
+            &mut s,
+            "configurar_inicio",
+            json!({"loja":"Loja Teste","caixa":"Caixa 1","nome":"Ana","senha":"balcao-azul-2026","senha2":"balcao-azul-2026"}),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!r.to_string().contains("codigo\":\""), "a resposta da criação leva um código: {r}");
+        let ana = s.sessao.as_ref().expect("a Ana entrou").usuario_id.clone();
+        let codigo = ver_codigo(&mut s).as_str().expect("o código vem uma vez pelo ver").to_string();
+        let puro = p4::normalizar_codigo(&codigo);
+        assert!(p4::parece_codigo(&puro));
+        let grupos5: Vec<String> = puro.as_bytes().chunks(5).map(|c| String::from_utf8(c.to_vec()).unwrap()).collect();
+        let formas: Vec<String> = [codigo.clone(), puro.clone(), p4::formatar_codigo(&puro), grupos5.join("-")]
+            .into_iter()
+            .flat_map(|f| [f.to_ascii_uppercase(), f.to_ascii_lowercase()])
+            .collect();
+        let tem = |bytes: &[u8]| formas.iter().any(|f| bytes.windows(f.len()).any(|j| j == f.as_bytes()));
+        // Todas as tabelas, todas as colunas (as de `operacao_feita`, `trabalho`, `auditoria`, `config` e `alteracao`
+        // entre elas), em texto e em bytes.
+        {
+            let c = &s.banco.conn;
+            let mut st = c.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").unwrap();
+            let tabelas: Vec<String> = st.query_map([], |l| l.get(0)).unwrap().map(|t| t.unwrap()).collect();
+            for nome in ["operacao_feita", "auditoria", "config", "alteracao"] {
+                assert!(tabelas.iter().any(|t| t == nome), "a tabela {nome} sumiu: a varredura perderia o alvo");
+            }
+            for t in tabelas {
+                let mut st = c.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+                let n = st.column_count();
+                let mut linhas = st.query([]).unwrap();
+                while let Some(l) = linhas.next().unwrap() {
+                    for i in 0..n {
+                        let bytes: Vec<u8> = match l.get_ref(i).unwrap() {
+                            rusqlite::types::ValueRef::Text(b) | rusqlite::types::ValueRef::Blob(b) => b.to_vec(),
+                            _ => continue,
+                        };
+                        assert!(!tem(&bytes), "o código ficou gravado na tabela {t}, coluna {i}");
+                    }
+                }
+            }
+        }
+        drop(s);
+        // Uma segunda sessão sobre o mesmo banco (o Rustinho abre um só por vez: a primeira já fechou): a Ana entra e
+        // não recebe nada.
+        let mut s2 = Servico::abrir(&caminho).unwrap();
+        let r = beta_chamar(&mut s2, "entrar", json!({ "id": ana, "senha": "balcao-azul-2026" }));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(ver_codigo(&mut s2).is_null(), "a segunda sessão recebeu o código");
+        drop(s2);
+        // Os arquivos da pasta (o banco, o diário WAL e o que mais houver), byte a byte.
+        let mut pastas = vec![pasta.clone()];
+        while let Some(p) = pastas.pop() {
+            for e in std::fs::read_dir(&p).unwrap() {
+                let e = e.unwrap().path();
+                if e.is_dir() {
+                    pastas.push(e);
+                } else {
+                    assert!(!tem(&std::fs::read(&e).unwrap()), "o código ficou no arquivo {}", e.display());
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     #[test]
     fn t020_troca_entre_a_leitura_e_a_reserva_de_gerente_salvar() {
         use crate::troca::protocolo4::{acao, guardado, registro_plano};
