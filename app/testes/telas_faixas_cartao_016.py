@@ -137,6 +137,10 @@ def modo_seguro(fotos):
             # O mesmo pelo Tab e Enter: a tela nova recebe o teclado.
             xdo("key", "Escape")
             time.sleep(1.5)
+            # Revisão 27 (4): o Esc volta da tela do backup para a de antes do clique.
+            pilha3 = linha(r.textos(), "TESTE_PILHA:")
+            ok("modo seguro: o Esc depois do clique volta para a tela de antes", pilha3 == pilha1,
+               f"pilha antes do clique {pilha1}, depois do Esc {pilha3}", r.foto("-4b"))
             achou = False
             for _ in range(40):
                 xdo("key", "Tab")
@@ -187,6 +191,10 @@ def modo_seguro_temas(fotos):
                 time.sleep(2)
                 t = r.textos()
                 foto = r.foto("-1")
+                # Revisão 27 (2): o tema foi aplicado de fato (sem isso, o teste passaria no tema claro).
+                fundo = linha(t, "TESTE_FUNDO:")
+                ok(f"modo seguro, tema {tema}: o tema foi aplicado", fundo is not None and fundo.endswith("|" + tema),
+                   f"TESTE_FUNDO {fundo}", foto)
                 cor = linha(t, "COR:faixaModoSeguro:")
                 ok(f"modo seguro, tema {tema}: a faixa tem as cores do cartão", cor is not None
                    and cor.lower().endswith(PARADAS) and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)

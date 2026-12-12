@@ -125,7 +125,7 @@ CLASSES = {
     ("TelaCompra.qml", "tela.compra ? ["): ("FORA", RESUMO),
     # 016 T052 (revisão 26, achado 1): a lista mora no cartão rosa de cores fixas (iguais nos três temas). Alterna
     # com o quadro do cartão (`fixaQuadroFundo` nas linhas pares), não com o Tema.faixa do tema.
-    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA_CARTAO", "notas esperando (no cartão de cores fixas)"),
+    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA_CARTAO", "notas de outro CNPJ (no cartão de cores fixas)"),
     ("TelaCompras.qml", "tela.itens"): ("LISTA", "compras (LinhaCompra)"),
     ("TelaConfiguracoes.qml", ""): ("FORA", D_V5 + " (tabelas de preço)"),
     ("TelaConfiguracoes.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas da rede"),
@@ -325,7 +325,7 @@ def main():
         if c == "FORA" and usa:
             erros.append(f"{arq}: linha de formulário (D-V5) mudou sem a decisão")
 
-    print("LISTAS DE REGISTROS (alternam com Tema.faixa):")
+    print("LISTAS DE REGISTROS (alternam com Tema.faixa, ou com as cores fixas do cartão):")
     for arq, linha, oque, ok in listas:
         print(f"  {'✔' if ok else '✘'} {arq}:{linha}  {oque}")
     print("COMPONENTES Linha*.qml:")
@@ -335,7 +335,7 @@ def main():
     for arq, linha, motivo in fora:
         print(f"  · {arq}:{linha}  {motivo}")
     n_ok = sum(1 for x in listas if x[3])
-    print(f"\n{len(listas)} listas de registros, {n_ok} com Tema.faixa; "
+    print(f"\n{len(listas)} listas de registros, {n_ok} alternando (Tema.faixa ou cartão); "
           f"{sum(1 for x in linhas_ok if x[1] == 'LISTA' and x[2])} de {sum(1 for x in linhas_ok if x[1] == 'LISTA')} componentes Linha* de lista; "
           f"{len(fora)} delegados fora; {len(erros)} erro(s).")
     for e in erros:
