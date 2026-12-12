@@ -340,7 +340,7 @@ ColumnLayout {
         entrada.copy()
         entrada.select(de, ate)
         if (janela)
-            janela.avisar(campo.sensivel ? "Copiado." : "Copiado: " + entrada.text, "ok")
+            janela.avisar("Copiado.", "ok")
     }
 
     function semAcento(s) {

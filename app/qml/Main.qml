@@ -517,7 +517,7 @@ ApplicationWindow {
             return false
         console.error("Rustinho: chamada com a senha do gerente na forma errada: " + comando
                       + " (os dados vêm antes da função de resposta)")
-        avisar("Não deu certo agora, e nada foi feito. Se continuar, avise o suporte.", "erro")
+        avisar("Não deu para fazer isto agora. Nada foi feito.", "erro")
         return true
     }
     function chamarGerente(comando, dados, depois, chave) {
@@ -1943,8 +1943,11 @@ ApplicationWindow {
             const q = aviso.mapToItem(null, 0, 0)
             linhas.push("0\t0\tAVISO:" + [q.x, q.y, aviso.width, aviso.height].map(Math.round).join(",") + "|"
                         + (aviso.ativo ? 1 : 0) + "|" + aviso.tipo + "|" + aviso.opacity.toFixed(2))
-            linhas.push("0\t0\tACESSIVEL:aviso:" + aviso.Accessible.role + "|"
-                        + String(aviso.Accessible.name || "").replace(/\s+/g, " ").trim())
+            // Só com o aviso à vista: o nome guarda o último texto, e os roteiros que esperam um texto sumir da tela
+            // (como "Copiado.") o achariam aqui depois do aviso fechado.
+            if (aviso.ativo)
+                linhas.push("0\t0\tACESSIVEL:aviso:" + aviso.Accessible.role + "|"
+                            + String(aviso.Accessible.name || "").replace(/\s+/g, " ").trim())
             linhas.push("0\t0\tTESTE_PAPEL_ALERTA:" + Accessible.AlertMessage)
             linhas.push("0\t0\tTESTE_FUNDO:" + String(Tema.fundo) + "|" + Tema.tema)
         }
@@ -2094,6 +2097,8 @@ ApplicationWindow {
     Aviso {
         id: aviso
         topo: faixaModoSeguro.height + guia.alturaNoAlto
+        telaAtual: pilha.currentItem
+        janelinhas: janela.janelinhasAbertas.length
     }
 
     Guia {

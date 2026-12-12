@@ -211,6 +211,14 @@ def mostrar(r, placar, rotulo):
     return t or r.textos()
 
 
+def linha_so(placar, rotulo, t, texto, foto):
+    """T-49: na janela larga, o texto curto cabe numa linha só (o cartão não fica estreito demais e quebra
+    "Configurações / salvas."; t051a, 11/12/2026)."""
+    ti = texto_info(t, "textoDoAviso")
+    placar.ok(f"T-49 {rotulo}: \"{texto}\" numa linha só (TEXTO:textoDoAviso linhas={ti and ti[0]})",
+              ti is not None and ti[0] == 1, foto)
+
+
 def medir_cartao(placar, rotulo, t, largura, altura, tipo, texto, titulo, nome_icone, foto):
     ok = placar.ok
     a = aviso(t)
@@ -243,6 +251,7 @@ def medir_cartao(placar, rotulo, t, largura, altura, tipo, texto, titulo, nome_i
            abs(w - (largura - 24)) <= 1, foto)
     else:
         ok(f"T-40 {rotulo}: a largura até a janela menos 80 px (w={w} ≤ {largura - 80})", w <= largura - 80, foto)
+        linha_so(placar, rotulo, t, texto, foto)
     seta = geo(t, "setaDeRetorno")
     ok(f"T-40 {rotulo}: no alto (y={y} < 40) e sem cobrir a seta (seta {seta}, o cartão termina em {y + h})",
        y < 40 and seta and seta[1] >= y + h, foto)
@@ -281,12 +290,15 @@ def cenario(placar, fotos, pasta, largura, altura):
         t = mostrar(r, placar, "T-45 fechado")
         foto = r.foto("-olho-fechado")
         placar.ok(f"T-45 {rotulo0}: com o olho fechado, \"Pago R$ •••.\"",
-                  any("Pago R$ •••." in tx for _, _, tx in t) and not any("12,34" in tx for _, _, tx in t), foto)
+                  # "R$ 12,34", e não só "12,34": a linha GEO:nomePeca:152,712,343,32 também tem "12,34" (t051a).
+                  any("Pago R$ •••." in tx for _, _, tx in t) and not any("R$ 12,34" in tx for _, _, tx in t), foto)
+        linha_so(placar, f"{rotulo0} olho fechado", t, "Pago R$ •••.", foto)
         fechar_aviso(r)
         t = mostrar(r, placar, "T-45 aberto")
         foto = r.foto("-olho-aberto")
         placar.ok(f"T-45 {rotulo0}: com o olho aberto, \"Pago R$ 56,78.\"",
                   any("Pago R$ 56,78." in tx for _, _, tx in t), foto)
+        linha_so(placar, f"{rotulo0} olho aberto", t, "Pago R$ 56,78.", foto)
         fechar_aviso(r)
         soltar(r)  # o olho fechado de novo
         # T-50: a forma errada.

@@ -657,11 +657,11 @@ def cenario_f(placar, fotos, pasta):
         time.sleep(0.4)
         # 1) O aviso some sozinho; depois, continuar digitando.
         r.clicar("Copiar a busca")
-        apareceu = r.esperar(lambda: onde(r, "Copiado: fil"), 4)
+        apareceu = r.esperar(lambda: onde(r, "Copiado."), 4)
         f = r.foto("-sozinho-com-aviso")
         if not ok("F (sozinho): o aviso aparece com a busca digitada", apareceu, f):
             return
-        sumiu = r.esperar(lambda: not onde(r, "Copiado: fil"), 8)
+        sumiu = r.esperar(lambda: not onde(r, "Copiado."), 8)
         time.sleep(0.5)
         xdo("type", "--delay", "70", "tro")
         time.sleep(0.6)
@@ -673,15 +673,15 @@ def cenario_f(placar, fotos, pasta):
            f"{f} busca y {busca[1]} → {busca1[1]}")
         # 2) Fechar com um toque e digitar logo em seguida (durante a volta de 140 ms).
         r.clicar("Copiar a busca")
-        apareceu = r.esperar(lambda: onde(r, "Copiado: filtro"), 4)
+        apareceu = r.esperar(lambda: onde(r, "Copiado."), 4)
         if not ok("F (toque): o aviso aparece de novo", apareceu, r.foto("-toque-com-aviso")):
             return
-        r.clicar("Copiado: filtro")
+        r.clicar("Copiado.")
         xdo("type", "--delay", "40", "s")
         time.sleep(0.8)
         f = r.foto("-toque-depois")
         ok("F (toque): fechado com o toque, o que se digita logo em seguida vai para a busca (filtros)",
-           not onde(r, "Copiado: filtro") and valor_da_busca(r) == "filtros", f"{f} busca={valor_da_busca(r)!r}")
+           not onde(r, "Copiado.") and valor_da_busca(r) == "filtros", f"{f} busca={valor_da_busca(r)!r}")
         busca2 = geo(r, "buscaDaInicio")
         ok("F (toque): a busca voltou ao lugar de antes", abs(busca2[1] - busca[1]) <= 2,
            f"{f} busca y {busca[1]} → {busca2[1]}")
