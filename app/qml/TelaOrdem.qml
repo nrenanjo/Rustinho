@@ -505,7 +505,7 @@ FocusScope {
 
         Cabecalho {
             // Revisão 24 (A3): a OS que não abriu fica sem ficha até a tela voltar; o título não lê o que não existe.
-            titulo: tela.nova ? "Nova OS" : !tela.ficha ? (tela.rascunho ? "Rascunho de OS" : "OS")
+            titulo: tela.nova ? "Nova OS" : !tela.ficha ? "OS"
                     : tela.rascunho ? "Rascunho de OS" + (tela.ficha.placa ? " · " + tela.ficha.placa : "")
                     : "OS " + tela.ficha.numero + (tela.ficha.caixa ? " · " + tela.ficha.caixa : "") + (tela.ficha.placa ? " · " + tela.ficha.placa : "")
             subtitulo: !tela.ficha ? "Comece pela placa: se o carro já veio antes, o Rustinho preenche o resto."

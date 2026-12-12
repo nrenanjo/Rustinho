@@ -30,6 +30,10 @@ CASOS = (
     ("TelaDevolucao", {"vendaId": "venda-que-nao-existe"}),
     ("TelaPessoa", {"pessoaId": "pessoa-que-nao-existe"}),
     ("TelaOrdem", {"osId": "os-que-nao-existe"}),
+    # Revisão 25 (achado 3): as outras três que avisam e voltam ao não abrir. A TelaVenda carrega no onActivated.
+    ("TelaCompra", {"compraId": "compra-que-nao-existe"}),
+    ("TelaPeca", {"produtoId": "peca-que-nao-existe"}),
+    ("TelaVenda", {"vendaId": "venda-que-nao-existe"}),
 )
 
 

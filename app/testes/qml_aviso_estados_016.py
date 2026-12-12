@@ -322,6 +322,14 @@ Item {
         compare(aviso.fila.length, 1, "o mesmo texto com outro tipo foi tratado como igual")
         compare(aviso.fila[0].tipo, "info")
     }
+    // Revisão 25, achado 4: na fila, o mesmo texto com outro tipo também é outro aviso (enfileirar compara os dois).
+    function test_42i_na_fila_o_mesmo_texto_com_outro_tipo_entra() {
+        aviso.mostrar("Não deu para salvar.", "erro")
+        aviso.mostrar("Pronto.", "info")
+        aviso.mostrar("Pronto.", "ok")
+        compare(aviso.fila.length, 2, "na fila, o mesmo texto com outro tipo foi tratado como igual")
+        compare(aviso.fila[1].tipo, "ok")
+    }
 
     // ---- T-44 ----
     function test_44_esc_vai_para_a_tela_e_o_aviso_nao_fecha() {

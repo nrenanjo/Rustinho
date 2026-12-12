@@ -120,6 +120,11 @@ ApplicationWindow {
     property bool telaEntrando: false
     property bool voltarDepoisDeEntrar: false
     function entrando(f) {
+        // Revisão 25 (achado 2): um entrando dentro de outro (um abrir no onCompleted) não apaga o estado do de fora.
+        if (telaEntrando) {
+            f()
+            return
+        }
         telaEntrando = true
         voltarDepoisDeEntrar = false
         try {
