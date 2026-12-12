@@ -504,7 +504,9 @@ FocusScope {
         spacing: 12
 
         Cabecalho {
-            titulo: tela.nova ? "Nova OS" : tela.rascunho ? "Rascunho de OS" + (tela.ficha.placa ? " · " + tela.ficha.placa : "")
+            // Revisão 24 (A3): a OS que não abriu fica sem ficha até a tela voltar; o título não lê o que não existe.
+            titulo: tela.nova ? "Nova OS" : !tela.ficha ? (tela.rascunho ? "Rascunho de OS" : "OS")
+                    : tela.rascunho ? "Rascunho de OS" + (tela.ficha.placa ? " · " + tela.ficha.placa : "")
                     : "OS " + tela.ficha.numero + (tela.ficha.caixa ? " · " + tela.ficha.caixa : "") + (tela.ficha.placa ? " · " + tela.ficha.placa : "")
             subtitulo: !tela.ficha ? "Comece pela placa: se o carro já veio antes, o Rustinho preenche o resto."
                        : [tela.ficha.veiculo, tela.ficha.cliente, "aberta " + tela.ficha.criadoEm + (tela.ficha.criadoPor ? " por " + tela.ficha.criadoPor : ""),

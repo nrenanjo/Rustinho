@@ -229,7 +229,12 @@ def main():
             ):
                 # T053 (016): o aviso "Pronto" do passo 5 dura 4 s e empurra o Início para baixo; quando ele sai, a
                 # tela sobe e o clique dado durante a subida é descartado (de propósito). Espera o aviso sair.
-                r.esperar(lambda: not r.tem("Conferência registrada. A compra já pode ser lançada."), 8)
+                # Revisão 24 (A10): a espera é conferida (o "Pronto" some em 4 s); se travasse, a causa aparece aqui.
+                ok(
+                    "7a2. O aviso \"Pronto\" do passo 5 saiu em até 8 s",
+                    r.esperar(lambda: not r.tem("Conferência registrada. A compra já pode ser lançada."), 8),
+                    f"foto {r.foto('-7a2-sem-aviso')}",
+                )
                 time.sleep(0.6)
                 r.clicar("Ver compras")
                 if ok(

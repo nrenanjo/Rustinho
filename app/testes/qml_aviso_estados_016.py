@@ -80,6 +80,12 @@ Item {
             id: aviso
             topo: 0
         }
+        // Revisão 24, A1: cada mudança do y do aviso, para o T-48 medir a entrada quadro a quadro.
+        property var ysDoAviso: []
+        Connections {
+            target: aviso
+            function onYChanged() { palco.ysDoAviso = palco.ysDoAviso.concat([aviso.y]) }
+        }
     }
 
     TestCase {
@@ -202,6 +208,38 @@ Item {
         compare(aviso.texto, "Configurações salvas.")
         compare(aviso.fechadoPor, "troca", "o motivo da saída do erro se perdeu")
     }
+    // Revisão 24, A2: com o erro há 4,5 s o aviso novo ainda espera (o limite é 5 s, não menos).
+    function test_41i_aviso_novo_com_o_erro_ha_4s5_vai_para_a_fila() {
+        aviso.mostrar("Não deu para salvar.", "erro")
+        wait(4500)
+        aviso.mostrar("Configurações salvas.", "ok")
+        wait(20)
+        compare(aviso.tipo, "erro", "o aviso novo tomou o lugar do erro antes dos 5 s")
+        compare(aviso.texto, "Não deu para salvar.")
+        compare(aviso.fila.length, 1, "o aviso novo não foi para a fila")
+    }
+
+    // ---- T-48 (revisão 24, A1): a entrada sem deslizar, medida a cada quadro do esmaecer ----
+    function test_48_entrada_sem_deslizar_quadro_a_quadro() {
+        wait(400)
+        verify(!aviso.visible, "o aviso do caso anterior ainda está na tela")
+        palco.ysDoAviso = []
+        const ys = []
+        const meios = []
+        aviso.mostrar("Configurações salvas.", "ok")
+        const t0 = Date.now()
+        while (Date.now() - t0 < 400) {
+            ys.push(aviso.y)
+            if (aviso.opacity > 0 && aviso.opacity < 1)
+                meios.push(aviso.opacity)
+            wait(5)
+        }
+        verify(meios.length >= 2, "a medida não pegou o esmaecer (quadros no meio: " + meios.length + ")")
+        compare(palco.ysDoAviso.length, 0, "o y mudou durante a entrada: " + JSON.stringify(palco.ysDoAviso))
+        const unicos = ys.filter(function(v, i) { return ys.indexOf(v) === i })
+        compare(unicos.length, 1, "o y variou na entrada: " + JSON.stringify(unicos))
+        compare(ys[0], aviso.topo + aviso.espaco)
+    }
 
     // ---- T-42 ----
     function test_42a_info_e_logo_um_erro_aparecem_um_depois_do_outro() {
@@ -268,6 +306,21 @@ Item {
         compare(aviso.fila.length, 0, "a fila ficou")
         wait(300)
         verify(!aviso.ativo, "o da fila apareceu na tela nova")
+    }
+    // Revisão 24, A2: o igual que já espera na fila não entra outra vez.
+    function test_42g_o_igual_que_ja_espera_na_fila_nao_entra_de_novo() {
+        aviso.mostrar("Não deu para salvar.", "erro")
+        aviso.mostrar("Configurações salvas.", "ok")
+        aviso.mostrar("Configurações salvas.", "ok")
+        compare(aviso.fila.length, 1, "o igual entrou duas vezes na fila")
+    }
+    // Revisão 24, A2: o mesmo texto com outro tipo é outro aviso (entra na fila).
+    function test_42h_mesmo_texto_com_outro_tipo_e_outro_aviso() {
+        aviso.mostrar("Pronto.", "erro")
+        aviso.mostrar("Pronto.", "info")
+        compare(aviso.tipo, "erro")
+        compare(aviso.fila.length, 1, "o mesmo texto com outro tipo foi tratado como igual")
+        compare(aviso.fila[0].tipo, "info")
     }
 
     // ---- T-44 ----

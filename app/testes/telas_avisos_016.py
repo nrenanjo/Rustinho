@@ -345,7 +345,7 @@ def cenario(placar, fotos, pasta, largura, altura):
             placar.ok(f"T-48 {rotulo0} {tema}: o tema trocou (TESTE_FUNDO {fundo[-1] if fundo else None})",
                       fundo and fundo[-1].endswith("|" + tema), foto)
             placar.ok(f"T-48 {rotulo0} {tema}: a entrada sem deslizar (y durante a entrada: {ys})",
-                      len(set(ys)) <= 1, foto)
+                      len(ys) >= 2 and len(set(ys)) <= 1, foto)
             vistos[tema] = (cor(t, "cartaoDoAviso"), cor(t, "tituloDoAviso"), cor(t, "textoDoAviso"))
             cartao, ct, cx = vistos[tema]
             if not placar.ok(f"T-48 {rotulo0} {tema}: as cores do cartão no despejo", cartao and ct and cx, foto):

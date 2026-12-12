@@ -243,4 +243,15 @@ mod testes {
         assert!(vale_conferir("CB.BAT.P/CHUP.2,50MTS.600AMP"));
         assert!(vale_conferir("REG.VOLT.SCANIA 112>24V.105A."));
     }
+
+    /// Revisão 24, A6: os três limites que os casos acima não prendiam.
+    #[test]
+    fn t004_d10_limites_da_media() {
+        // Palavras de 2 letras entram na média: 11 letras em 4 palavras dá 2,75 (com o mínimo 3, só "BOMBA" contaria).
+        assert!(vale_conferir("DE AR DO BOMBA"));
+        // Palavra com dígito fica fora da média: só as quatro de 2 letras contam (contando o número, daria 3,2).
+        assert!(vale_conferir("AB CD EF GH 12345678"));
+        // Nenhuma palavra que conte: a média é 0 e marca (8 letras soltas, no limite das letras).
+        assert!(vale_conferir("A B C D E F G H"));
+    }
 }

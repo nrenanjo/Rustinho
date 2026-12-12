@@ -102,19 +102,47 @@ ApplicationWindow {
     function abrir(tela, propriedades) {
         // Telas do gerente: pede a senha dele se quem está usando é caixa.
         const acao = ({ TelaFinanceiro: "financeiro", TelaUsuarios: "usuarios" })[tela]
-        const empurrar = () => pilha.push(Qt.resolvedUrl(tela + ".qml"), propriedades || {})
+        const empurrar = () => entrando(() => pilha.push(Qt.resolvedUrl(tela + ".qml"), propriedades || {}))
         // Decisão 1 do proprietário (25/11/2026): Usuários abre sem a senha para quem não é gerente, só com o "Sair".
         if (tela === "TelaUsuarios" && !podeGerente(acao, true))
-            pilha.push(Qt.resolvedUrl(tela + ".qml"), Object.assign({ soSair: true }, propriedades || {}))
+            entrando(() => pilha.push(Qt.resolvedUrl(tela + ".qml"), Object.assign({ soSair: true }, propriedades || {})))
         else if (acao)
             comGerente(acao, empurrar)
         else
             empurrar()
     }
 
+    // 016, revisão 24 (A3): enquanto uma tela entra na pilha (o Component.onCompleted dela roda dentro do push), o
+    // StackView recusa o pop ("cannot pop while already in the process of completing a push"). A tela que não consegue
+    // abrir o que pediram (a venda, a pessoa ou a OS não existe mais) avisa o erro e volta: sem isto, ficava aberta e
+    // vazia. Então o voltar() desse instante só marca o pedido, e a volta acontece logo depois do push. Durante o push,
+    // o currentItem ainda é a tela de baixo: guardar "quem sai" ali apontaria para ela (nuc29).
+    property bool telaEntrando: false
+    property bool voltarDepoisDeEntrar: false
+    function entrando(f) {
+        telaEntrando = true
+        voltarDepoisDeEntrar = false
+        try {
+            f()
+        } finally {
+            telaEntrando = false
+        }
+        if (voltarDepoisDeEntrar) {
+            voltarDepoisDeEntrar = false
+            // O erro avisado no onCompleted ainda não tem dono (Aviso.exibir o marca por Qt.callLater): ele fica na
+            // tela de chegada, como no gesto avisar(erro) + voltar().
+            voltar()
+        }
+    }
+
     function voltar() {
-        if (pilha.depth > 1)
-            pilha.pop()
+        if (telaEntrando) {
+            voltarDepoisDeEntrar = true
+            return
+        }
+        if (pilha.depth <= 1)
+            return
+        pilha.pop()
     }
 
     // V-3 (0.9.18): a seta de retorno (Cabecalho) e o Esc (e o "voltar" do
@@ -142,7 +170,7 @@ ApplicationWindow {
     // Vender / Receber e Estoque / Fornecedores). A seta continua voltando
     // para onde ia antes.
     function substituir(tela, propriedades) {
-        pilha.replace(Qt.resolvedUrl(tela + ".qml"), propriedades || {}, StackView.Immediate)
+        entrando(() => pilha.replace(Qt.resolvedUrl(tela + ".qml"), propriedades || {}, StackView.Immediate))
     }
 
     function inicio() {

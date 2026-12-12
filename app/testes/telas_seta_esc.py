@@ -761,7 +761,9 @@ def inicio(res, fotos, modelo, nome_tema, cores):
             # Antes de colar: o aviso some e a tela volta (140 ms); só então a posição do "colar" é lida de novo.
             # T053 (016): o aviso diz só "Copiado." (sem o texto copiado); com o "Copiado:" de antes a espera passava na
             # hora, com o aviso ainda à vista e a tela ainda descida.
-            r.esperar(lambda: not any(t == "Copiado." for _, _, t in r.textos()), 6)
+            # Revisão 24 (A10): a espera é conferida (o ok/info some em 4 s); se o aviso travasse, a causa aparece aqui.
+            res.conferir(f"INICIO {nome_tema}: o aviso \"Copiado.\" saiu em até 6 s",
+                         r.esperar(lambda: not any(t == "Copiado." for _, _, t in r.textos()), 6))
             time.sleep(0.4)
             textos3 = r.textos()
             pos3 = {t: (x, y) for x, y, t in textos3 if t == "Colar na busca"}
