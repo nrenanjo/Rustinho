@@ -1893,6 +1893,23 @@ ApplicationWindow {
                 }
                 // 016 T010 (T-30 a T-35): a rolagem das listas com nome. ROLAGEM:nome:contentY,contentHeight,altura,
                 // originY,no fim (1/0),itens (count; -1 quando não é ListView)
+                // 016 T050 (T-40, T-48, T-51; T2-16): as cores de quem tem nome, lidas do próprio item (não da foto).
+                // COR:nome:cor|cor da borda|largura da borda|paradas do degradê (separadas por vírgula)
+                if (item.color !== undefined) {
+                    const g = item.gradient && typeof item.gradient === "object" && item.gradient.stops
+                            ? Array.from(item.gradient.stops).map(st => String(st.color)).join(",") : ""
+                    linhas.push("0\t0\tCOR:" + item.objectName + ":" + String(item.color) + "|"
+                                + (item.border ? String(item.border.color) + "|" + item.border.width : "|") + "|" + g)
+                }
+                // TEXTO:nome:linhas|cortado|formato (Text.PlainText = 0)|máximo de linhas
+                if (item.lineCount !== undefined && item.truncated !== undefined && item.textFormat !== undefined)
+                    linhas.push("0\t0\tTEXTO:" + item.objectName + ":" + item.lineCount + "|" + (item.truncated ? 1 : 0)
+                                + "|" + item.textFormat + "|" + item.maximumLineCount)
+                // ICONE:nome:qual (o nome do Icone.qml ou a fonte da imagem)|cor|largura|altura
+                if ((item.nome !== undefined && item.cor !== undefined) || (item.source !== undefined && item.sourceSize !== undefined))
+                    linhas.push("0\t0\tICONE:" + item.objectName + ":" + String(item.nome !== undefined ? item.nome : item.source)
+                                + "|" + (item.cor !== undefined ? String(item.cor) : "") + "|" + Math.round(item.width) + "|"
+                                + Math.round(item.height))
                 if (item.contentY !== undefined && item.contentHeight !== undefined && item.atYEnd !== undefined)
                     linhas.push("0\t0\tROLAGEM:" + item.objectName + ":"
                                 + [item.contentY, item.contentHeight, item.height, item.originY].map(Math.round).join(",")
@@ -1920,6 +1937,17 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_LISTA_MUDOU:" + janela.listasQueMudaram)
         linhas.push("0\t0\tTESTE_TOQUE_DEPOIS_DA_MUDANCA:" + Math.round(janela.toqueDepoisDaMudanca))
         linhas.push("0\t0\tTESTE_AVISO_FECHADO:" + aviso.fechadoPor)
+        // 016 T050 (T-40, T-43, T-51; T2-16): o aviso curto. AVISO:x,y,largura,altura|ativo|tipo|opacidade e
+        // ACESSIVEL:aviso:papel (o número do Qt; TESTE_PAPEL_ALERTA dá o do AlertMessage)|nome acessível
+        {
+            const q = aviso.mapToItem(null, 0, 0)
+            linhas.push("0\t0\tAVISO:" + [q.x, q.y, aviso.width, aviso.height].map(Math.round).join(",") + "|"
+                        + (aviso.ativo ? 1 : 0) + "|" + aviso.tipo + "|" + aviso.opacity.toFixed(2))
+            linhas.push("0\t0\tACESSIVEL:aviso:" + aviso.Accessible.role + "|"
+                        + String(aviso.Accessible.name || "").replace(/\s+/g, " ").trim())
+            linhas.push("0\t0\tTESTE_PAPEL_ALERTA:" + Accessible.AlertMessage)
+            linhas.push("0\t0\tTESTE_FUNDO:" + String(Tema.fundo) + "|" + Tema.tema)
+        }
         linhas.push("0\t0\tTESTE_SETAS_VISIVEIS:" + janela.setasVisiveis())
         linhas.push("0\t0\tTESTE_MOVIMENTO_REDUZIDO:" + (Tema.movimentoReduzido ? 1 : 0))
         linhas.push("0\t0\tTESTE_MODO_MOVIMENTO:" + Tema.modoMovimento)
@@ -2027,6 +2055,40 @@ ApplicationWindow {
     }
 
     Movimento { id: movimento }
+
+    // 016 T050 (só nos testes, com --textos-da-tela): --avisos-de-teste=<JSON em base64> traz grupos de avisos com o
+    // texto escolhido, [[[texto, tipo], ...], ...]; cada Ctrl+Shift+F10 solta o grupo seguinte. Tipos especiais:
+    // "olho" põe o Tema.oculto ("1" fecha, "0" abre), "tema" e "movimento" trocam o Tema.tema e o Tema.modoMovimento,
+    // e "forma_errada" faz uma chamada com a senha do gerente na forma errada (R4.9, T-50). Sem a opção, nada.
+    property var avisosDeTeste: {
+        if (!textosDaTela)
+            return []
+        const a = Qt.application.arguments.find(x => x.startsWith("--avisos-de-teste="))
+        return a ? JSON.parse(Qt.atob(a.slice("--avisos-de-teste=".length))) : []
+    }
+    property int proximoAvisoDeTeste: 0
+    Shortcut {
+        sequence: "Ctrl+Shift+F10"
+        enabled: janela.textosDaTela && janela.avisosDeTeste.length > 0
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            const grupo = janela.avisosDeTeste[janela.proximoAvisoDeTeste] || []
+            janela.proximoAvisoDeTeste++
+            for (const [texto, tipo] of grupo) {
+                if (tipo === "olho")
+                    Tema.oculto = texto === "1"
+                else if (tipo === "tema")
+                    Tema.tema = texto
+                else if (tipo === "movimento")
+                    Tema.modoMovimento = texto
+                else if (tipo === "forma_errada")
+                    janela.chamarGerente(texto, function () {})
+                else
+                    janela.avisar(texto, tipo)
+            }
+            console.log("TESTE_AVISOS_SOLTOS:" + janela.proximoAvisoDeTeste)
+        }
+    }
 
     // O aviso rápido, no alto: abaixo da faixa do modo seguro e da orientação da guia.
     Aviso {
