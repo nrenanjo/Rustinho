@@ -80,7 +80,15 @@ Popup {
     property var _janelaDoRegistro: null
     Connections {
         target: painel
-        function onAboutToHide() { painel.cancelarAperto() }
+        function onAboutToHide() {
+            painel.cancelarAperto()
+            // A4 (revisão 24, T054): sai do registro já no começo do fechar, no mesmo gesto. O `closed` vem depois da
+            // transição de saída; com saída animada, a janelinha sairia do registro depois de o erro ser marcado, e o
+            // erro do gesto sumiria sozinho.
+            const j = painel._janelaDoRegistro || painel.ApplicationWindow.window
+            if (j && typeof j.registrarJanelinha === "function")
+                j.registrarJanelinha(painel, false)
+        }
         function onOpened() {
             const j = painel.ApplicationWindow.window
             if (j && typeof j.registrarJanelinha === "function") {

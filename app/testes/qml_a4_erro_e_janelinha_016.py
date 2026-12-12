@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""016, item 4 (T054; revisão 24, nota A4): o erro avisado e a janelinha fechada no MESMO gesto continuam juntos.
+
+O erro pertence à tela e às janelinhas do fim do gesto que o criou (T3-2; `Aviso.marcarDonoDoErro`, chamado depois do
+gesto). Antes, a janelinha só saía do registro (`registrarJanelinha`) no `closed`, que vem DEPOIS da transição de saída:
+uma janelinha com saída animada (150 ms) sairia do registro depois de o erro ser marcado, e o erro sumiria sozinho.
+A guarda: a janelinha sai do registro já no `aboutToHide` (o começo do fechar), no mesmo gesto.
+
+Roda no `qmltestrunner` do Qt 6 (offscreen), com o `Painel`, o `Aviso` e o `Tema` de verdade (app/qml, app/base) e uma
+janela com o mesmo registro de janelinhas do `Main.qml`:
+  1. Um erro avisado e uma janelinha COM SAÍDA DE 150 ms fechada no mesmo gesto: o erro continua 1 s depois.
+  2. Depois, uma janelinha que abre por cima tira o erro ("janelinha").
+  3. O erro nascido com a janelinha aberta sai quando ela fecha depois (o T-41 com o Painel de verdade).
+  4. O caso 1 com uma janelinha sem saída animada (a de hoje).
+
+    python3 app/testes/qml_a4_erro_e_janelinha_016.py [raiz do projeto]
+"""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+RAIZ = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
+
+TESTE = """import QtQuick
+import QtQuick.Controls.Basic
+import QtQuick.Layouts
+import QtTest
+import rustinho
+
+Item {
+    width: 900
+    height: 700
+
+    ApplicationWindow {
+        id: j
+        width: 900
+        height: 700
+        visible: true
+        // O mesmo registro do Main.qml (registrarJanelinha e janelinhaViva).
+        property var janelinhasAbertas: []
+        property int focosAdiados: 0
+        property string ultimoFocoAdiado: ""
+        function registrarJanelinha(p, aberta) {
+            const lista = janelinhasAbertas.filter(x => x !== p && janelinhaViva(x))
+            if (aberta)
+                lista.push(p)
+            janelinhasAbertas = lista
+        }
+        function janelinhaViva(p) {
+            try {
+                return !!p && typeof p.close === "function" && typeof p.open === "function" && p.opened === true
+            } catch (e) {
+                return false
+            }
+        }
+
+        Item { id: telaA }
+
+        Item {
+            id: palco
+            anchors.fill: parent
+            Aviso {
+                id: aviso
+                topo: 0
+                telaAtual: telaA
+                janelinhas: j.janelinhasAbertas.length
+            }
+        }
+
+        // Uma janelinha com saída animada (150 ms): o caso da nota A4.
+        Painel {
+            id: lenta
+            comSeta: false
+            width: 400
+            exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 150 } }
+            Text { text: "Janelinha com saída de 150 ms" }
+        }
+        // A janelinha de hoje (sem saída animada).
+        Painel {
+            id: rapida
+            comSeta: false
+            width: 400
+            Text { text: "Janelinha sem saída animada" }
+        }
+        Painel {
+            id: outra
+            comSeta: false
+            width: 300
+            Text { text: "Outra janelinha" }
+        }
+    }
+
+    TestCase {
+        name: "A4ErroEJanelinha016"
+        when: windowShown
+
+        function abrir(p) {
+            p.open()
+            tryVerify(() => p.opened, 3000, "a janelinha não abriu")
+        }
+        function fechar(p) {
+            p.close()
+            tryVerify(() => !p.opened && !p.visible, 3000, "a janelinha não fechou")
+        }
+        function init() {
+            for (const p of [outra, rapida, lenta])
+                if (p.opened || p.visible) fechar(p)
+            aviso.fila = []
+            aviso.ativo = false
+            aviso.fechadoPor = ""
+            compare(j.janelinhasAbertas.length, 0, "sobrou janelinha no registro")
+            wait(20)
+        }
+
+        function test_1_e_2_erro_e_janelinha_lenta_no_mesmo_gesto() {
+            abrir(lenta)
+            compare(aviso.janelinhas, 1)
+            // O mesmo gesto: o erro e o fechar (como o "Salvar" que avisa e fecha a janelinha).
+            aviso.mostrar("Não deu para salvar.", "erro")
+            lenta.close()
+            tryVerify(() => !lenta.visible, 3000, "a janelinha não fechou")
+            wait(1000)
+            verify(aviso.ativo, "A4: o erro sumiu com a janelinha que fechou no próprio gesto (fechadoPor="
+                   + aviso.fechadoPor + ")")
+            // Uma janelinha que abre depois, por cima, tira o erro.
+            abrir(outra)
+            wait(20)
+            verify(!aviso.ativo, "a janelinha aberta depois não tirou o erro")
+            compare(aviso.fechadoPor, "janelinha")
+        }
+
+        function test_3_erro_nascido_com_a_janelinha_sai_quando_ela_fecha() {
+            abrir(lenta)
+            aviso.mostrar("Não deu para salvar.", "erro")
+            wait(200)
+            fechar(lenta)
+            wait(300)
+            verify(!aviso.ativo, "o erro ficou depois de a janelinha em que nasceu fechar")
+            compare(aviso.fechadoPor, "janelinha")
+        }
+
+        function test_4_erro_e_janelinha_de_hoje_no_mesmo_gesto() {
+            abrir(rapida)
+            aviso.mostrar("Não deu para salvar.", "erro")
+            rapida.close()
+            tryVerify(() => !rapida.visible, 3000, "a janelinha não fechou")
+            wait(1000)
+            verify(aviso.ativo, "o erro sumiu com a janelinha (sem saída animada) que fechou no próprio gesto")
+        }
+    }
+}
+"""
+
+
+def runner():
+    candidatos = [os.environ.get("RUSTINHO_QMLTESTRUNNER", "")]
+    if os.environ.get("QT_ROOT_DIR"):
+        candidatos.append(os.path.join(os.environ["QT_ROOT_DIR"], "bin", "qmltestrunner"))
+    candidatos += ["/usr/lib/qt6/bin/qmltestrunner", "/usr/lib64/qt6/bin/qmltestrunner",
+                   shutil.which("qmltestrunner6") or "", shutil.which("qmltestrunner") or ""]
+    for c in candidatos:
+        if c and os.access(c, os.X_OK):
+            return c
+    sys.exit("falta o qmltestrunner do Qt 6")
+
+
+def funcao(texto, nome):
+    """O corpo da função `nome` (de `function nome(` até a chave que a fecha), sem comentários nem espaços."""
+    i = texto.index(f"function {nome}(")
+    abre = texto.index("{", i)
+    nivel = 0
+    for k in range(abre, len(texto)):
+        nivel += {"{": 1, "}": -1}.get(texto[k], 0)
+        if nivel == 0:
+            break
+    corpo = re.sub(r"//[^\n]*", "", texto[i:k + 1])
+    return re.sub(r"\s+", "", corpo)
+
+
+def registro_igual_ao_main():
+    """O teste copia o registro do Main.qml; se o Main mudar, o teste avisa."""
+    main_qml = open(os.path.join(RAIZ, "app", "qml", "Main.qml"), encoding="utf-8").read()
+    for nome in ("registrarJanelinha", "janelinhaViva"):
+        if funcao(main_qml, nome) != funcao(TESTE, nome):
+            print(f"✘ {nome} do teste difere do Main.qml: copie de novo a função para o teste")
+            return False
+    print("✔ registrarJanelinha e janelinhaViva iguais às do Main.qml")
+    return True
+
+
+def main():
+    if not registro_igual_ao_main():
+        print("RESULTADO: REPROVOU")
+        return 1
+    pasta = tempfile.mkdtemp(prefix="rustinho-qml-a4-")
+    try:
+        mod = os.path.join(pasta, "rustinho")
+        os.makedirs(mod)
+        tipos = []
+        for f in sorted(os.listdir(os.path.join(RAIZ, "app", "qml"))):
+            if f.endswith(".qml") and f != "Main.qml":
+                shutil.copy(os.path.join(RAIZ, "app", "qml", f), os.path.join(mod, f))
+                tipos.append(f[:-4])
+        shutil.copy(os.path.join(RAIZ, "app", "base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
+        with open(os.path.join(mod, "Api.qml"), "w", encoding="utf-8") as f:
+            f.write("pragma Singleton\nimport QtQuick\nQtObject {\n"
+                    "    signal sessaoEncerrada(string motivo)\n    signal esperaComecou(string texto)\n"
+                    "    signal esperaTerminou()\n    signal gravou()\n}\n")
+        with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
+            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nsingleton Api 1.0 Api.qml\n")
+            for t in tipos:
+                f.write(f"{t} 1.0 {t}.qml\n")
+        with open(os.path.join(pasta, "tst_a4_erro_e_janelinha_016.qml"), "w", encoding="utf-8") as f:
+            f.write(TESTE)
+        r = subprocess.run([runner(), "-import", pasta, "-input",
+                            os.path.join(pasta, "tst_a4_erro_e_janelinha_016.qml")],
+                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), capture_output=True, text=True,
+                           errors="replace", timeout=300)
+        print(r.stdout + r.stderr)
+        ok = r.returncode == 0 and "Totals:" in r.stdout
+        print("RESULTADO: " + ("PASSOU" if ok else "REPROVOU"))
+        return 0 if ok else 1
+    finally:
+        shutil.rmtree(pasta, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

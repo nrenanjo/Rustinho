@@ -62,6 +62,8 @@ SEIS_LINHAS = ("Não deu para gravar a nota agora porque a pasta escolhida não 
                "escrever nela. Depois tente de novo pelo mesmo botão, e se continuar, avise o suporte da loja para "
                "olhar com calma o que está acontecendo com essa pasta e com o disco do computador da loja.")
 TEMAS = ("cinza", "amoled", "roxo")
+# T-44 na tela (revisão 24, nota A5): o erro à vista e o Esc.
+ERRO_ESC = "Não deu para salvar a peça agora."
 
 # Os grupos soltos, em ordem, por Ctrl+Shift+F10 (o mesmo roteiro em cada tamanho; o índice é o do grupo).
 GRUPOS = (
@@ -74,6 +76,7 @@ GRUPOS = (
     + [[[SEIS_LINHAS, "erro"]]]
     + [[[t, "tema"], ["Configurações salvas.", "ok"]] for t in TEMAS]
     + [[["cinza", "tema"]]]
+    + [[[ERRO_ESC, "erro"]]]
 )
 
 
@@ -364,6 +367,25 @@ def cenario(placar, fotos, pasta, largura, altura):
         valores = {json.dumps(v, sort_keys=True) for v in vistos.values() if all(v)}
         placar.ok(f"T-48 {rotulo0}: as cores do cartão iguais nos três temas ({len(valores)} combinação(ões))",
                   len(valores) == 1 and len(vistos) == 3, r.saida)
+        # T-44 na tela (revisão 24, nota A5): com o erro à vista, o Esc volta a tela, como a seta, e o erro vai junto
+        # (ele é da tela que saiu). O Esc não fecha só o aviso.
+        pilha0 = r.pilha() or 0
+        t = mostrar(r, placar, "T-44")
+        foto = r.foto("-esc-antes")
+        a = aviso(t)
+        placar.ok(f"T-44 {rotulo0}: o erro à vista em Peças antes do Esc (pilha {pilha0}, AVISO {a})",
+                  a and a[4] and a[5] == "erro" and pilha0 >= 2, foto)
+        time.sleep(0.4)
+        xdo("key", "Escape")
+        voltou = esperar(lambda: (r.pilha() or 99) < pilha0, 6)
+        time.sleep(0.4)
+        t = r.textos()
+        foto = r.foto("-esc-depois")
+        placar.ok(f"T-44 {rotulo0}: o Esc voltou a tela (pilha {r.pilha()}, antes {pilha0})", bool(voltou), foto)
+        a = aviso(t)
+        fechado = linha(t, "TESTE_AVISO_FECHADO:")
+        placar.ok(f"T-44 {rotulo0}: o erro saiu junto com a tela (AVISO {a}, fechado por {fechado[-1:]})",
+                  not (a and a[4]) and fechado[-1:] == ["tela"], foto)
     finally:
         r.fechar()
 
