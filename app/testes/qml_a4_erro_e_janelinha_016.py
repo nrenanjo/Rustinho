@@ -12,6 +12,10 @@ janela com o mesmo registro de janelinhas do `Main.qml`:
   2. Depois, uma janelinha que abre por cima tira o erro ("janelinha").
   3. O erro nascido com a janelinha aberta sai quando ela fecha depois (o T-41 com o Painel de verdade).
   4. O caso 1 com uma janelinha sem saída animada (a de hoje).
+  5. Revisão 28 (achado 1): com a guarda, o campo da tela cujo foco esperava a janelinha com saída animada recebe o
+     foco depois da saída (no Qt 6.12 ele se perdia). A janela guarda a lista das que estão saindo (`marcarFechando`).
+  6. O mesmo com o campo de uma janelinha de baixo.
+  7. Reaberta no meio da saída, ela sai da lista das que estão saindo; fechada de vez, a lista fica vazia.
 
     python3 app/testes/qml_a4_erro_e_janelinha_016.py [raiz do projeto]
 """
@@ -39,7 +43,7 @@ Item {
         width: 900
         height: 700
         visible: true
-        // O mesmo registro do Main.qml (registrarJanelinha e janelinhaViva).
+        // O mesmo registro do Main.qml (registrarJanelinha, janelinhaViva, marcarFechando e janelinhaFechando).
         property var janelinhasAbertas: []
         property int focosAdiados: 0
         property string ultimoFocoAdiado: ""
@@ -56,8 +60,23 @@ Item {
                 return false
             }
         }
+        property var janelinhasFechando: []
+        function marcarFechando(p, fechando) {
+            const lista = janelinhasFechando.filter(x => x !== p && janelinhaFechando(x))
+            if (fechando)
+                lista.push(p)
+            janelinhasFechando = lista
+        }
+        function janelinhaFechando(p) {
+            try {
+                return !!p && typeof p.close === "function" && p.visible === true && p.opened !== true
+            } catch (e) {
+                return false
+            }
+        }
 
         Item { id: telaA }
+        Campo { id: campoTela; objectName: "campoTela"; width: 300 }
 
         Item {
             id: palco
@@ -77,6 +96,14 @@ Item {
             width: 400
             exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 150 } }
             Text { text: "Janelinha com saída de 150 ms" }
+            Campo { id: campoLenta; objectName: "campoLenta"; Layout.fillWidth: true }
+        }
+        // Uma janelinha de baixo, com campo (caso 6).
+        Painel {
+            id: base
+            comSeta: false
+            width: 500
+            Campo { id: campoBase; objectName: "campoBase"; Layout.fillWidth: true }
         }
         // A janelinha de hoje (sem saída animada).
         Painel {
@@ -106,12 +133,15 @@ Item {
             tryVerify(() => !p.opened && !p.visible, 3000, "a janelinha não fechou")
         }
         function init() {
-            for (const p of [outra, rapida, lenta])
+            for (const p of [outra, rapida, lenta, base])
                 if (p.opened || p.visible) fechar(p)
             aviso.fila = []
             aviso.ativo = false
             aviso.fechadoPor = ""
             compare(j.janelinhasAbertas.length, 0, "sobrou janelinha no registro")
+            compare(j.janelinhasFechando.length, 0, "sobrou janelinha na lista das que estão saindo")
+            j.focosAdiados = 0
+            j.requestActivate()
             wait(20)
         }
 
@@ -150,6 +180,49 @@ Item {
             wait(1000)
             verify(aviso.ativo, "o erro sumiu com a janelinha (sem saída animada) que fechou no próprio gesto")
         }
+
+        function test_5_foco_adiado_da_tela_com_saida_animada() {
+            abrir(lenta)
+            campoLenta.focarSempre()
+            tryVerify(() => campoLenta.entrada.activeFocus, 2000, "o campo da janelinha não pegou o foco")
+            campoTela.focarSempre()
+            wait(100)
+            compare(j.focosAdiados, 1, "o foco do campo da tela não foi adiado")
+            lenta.close()
+            tryVerify(() => !lenta.visible, 3000, "a janelinha não fechou")
+            wait(300)
+            verify(campoTela.entrada.activeFocus,
+                   "revisão 28: o campo da tela não recebeu o foco adiado depois da saída animada")
+        }
+
+        function test_6_foco_adiado_da_janelinha_de_baixo_com_saida_animada() {
+            abrir(base)
+            abrir(lenta)
+            campoLenta.focarSempre()
+            tryVerify(() => campoLenta.entrada.activeFocus, 2000, "o campo da janelinha não pegou o foco")
+            campoBase.focarSempre()
+            wait(100)
+            compare(j.focosAdiados, 1, "o foco do campo da janelinha de baixo não foi adiado")
+            lenta.close()
+            tryVerify(() => !lenta.visible, 3000, "a janelinha não fechou")
+            wait(300)
+            verify(campoBase.entrada.activeFocus,
+                   "revisão 28: o campo da janelinha de baixo não recebeu o foco adiado depois da saída animada")
+        }
+
+        function test_7_reaberta_no_meio_da_saida() {
+            abrir(lenta)
+            lenta.close()
+            wait(30)
+            compare(j.janelinhasFechando.length, 1, "a janelinha na saída não entrou na lista das que estão saindo")
+            lenta.open()
+            tryVerify(() => lenta.opened, 3000, "não reabriu")
+            compare(j.janelinhasFechando.length, 0, "reaberta, ela continuou na lista das que estão saindo")
+            compare(j.janelinhasAbertas.length, 1, "reaberta, ela não voltou ao registro")
+            fechar(lenta)
+            compare(j.janelinhasFechando.length, 0, "fechada de vez, ela ficou na lista das que estão saindo")
+            compare(j.janelinhasAbertas.length, 0)
+        }
     }
 }
 """
@@ -183,11 +256,14 @@ def funcao(texto, nome):
 def registro_igual_ao_main():
     """O teste copia o registro do Main.qml; se o Main mudar, o teste avisa."""
     main_qml = open(os.path.join(RAIZ, "app", "qml", "Main.qml"), encoding="utf-8").read()
-    for nome in ("registrarJanelinha", "janelinhaViva"):
+    for nome in ("registrarJanelinha", "janelinhaViva", "marcarFechando", "janelinhaFechando"):
+        if f"function {nome}(" not in main_qml:
+            print(f"✘ o Main.qml não tem a função {nome}")
+            return False
         if funcao(main_qml, nome) != funcao(TESTE, nome):
             print(f"✘ {nome} do teste difere do Main.qml: copie de novo a função para o teste")
             return False
-    print("✔ registrarJanelinha e janelinhaViva iguais às do Main.qml")
+    print("✔ registrarJanelinha, janelinhaViva, marcarFechando e janelinhaFechando iguais às do Main.qml")
     return True
 
 

@@ -1194,6 +1194,7 @@ ApplicationWindow {
         pedirGerente.close()
         // N-1 da re-revisão: as janelinhas das telas que saem não voltam (a pilha inteira vai ser trocada).
         janelinhasAbertas = []
+        janelinhasFechando = []
     }
     // A tela de destino saiu por outro caminho (Início, trocar de usuário):
     // a guia acaba sem voltar e sem marcar nada.
@@ -1285,6 +1286,24 @@ ApplicationWindow {
     function janelinhaViva(p) {
         try {
             return !!p && typeof p.close === "function" && typeof p.open === "function" && p.opened === true
+        } catch (e) {
+            return false
+        }
+    }
+    // Revisão 28 (achado 1): as janelinhas que já saíram do registro (no `aboutToHide`, guarda A4) e ainda fazem a
+    // saída animada. O foco adiado do Campo espera esta lista esvaziar: no Qt 6.12, o foco dado durante a saída se
+    // perde quando ela termina.
+    property var janelinhasFechando: []
+    function marcarFechando(p, fechando) {
+        const lista = janelinhasFechando.filter(x => x !== p && janelinhaFechando(x))
+        if (fechando)
+            lista.push(p)
+        janelinhasFechando = lista
+    }
+    // A janelinha existe e ainda está na saída (visível, mas já não aberta).
+    function janelinhaFechando(p) {
+        try {
+            return !!p && typeof p.close === "function" && p.visible === true && p.opened !== true
         } catch (e) {
             return false
         }

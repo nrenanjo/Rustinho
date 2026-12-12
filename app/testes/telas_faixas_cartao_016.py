@@ -139,7 +139,8 @@ def modo_seguro(fotos):
             time.sleep(1.5)
             # Revisão 27 (4): o Esc volta da tela do backup para a de antes do clique.
             pilha3 = linha(r.textos(), "TESTE_PILHA:")
-            ok("modo seguro: o Esc depois do clique volta para a tela de antes", pilha3 == pilha1,
+            ok("modo seguro: o Esc depois do clique volta para a tela de antes",
+               pilha3 is not None and pilha3 == pilha1,
                f"pilha antes do clique {pilha1}, depois do Esc {pilha3}", r.foto("-4b"))
             achou = False
             for _ in range(40):

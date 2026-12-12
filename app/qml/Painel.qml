@@ -86,6 +86,10 @@ Popup {
             // transição de saída; com saída animada, a janelinha sairia do registro depois de o erro ser marcado, e o
             // erro do gesto sumiria sozinho.
             const j = painel._janelaDoRegistro || painel.ApplicationWindow.window
+            // Revisão 28 (achado 1): até o `closed`, ela fica na lista das que estão saindo; o foco adiado espera.
+            // Entra na lista ANTES de sair do registro: a saída do registro já acorda o foco adiado do Campo.
+            if (j && typeof j.marcarFechando === "function")
+                j.marcarFechando(painel, true)
             if (j && typeof j.registrarJanelinha === "function")
                 j.registrarJanelinha(painel, false)
         }
@@ -95,17 +99,24 @@ Popup {
                 painel._janelaDoRegistro = j
                 j.registrarJanelinha(painel, true)
             }
+            // Reaberta no meio da saída: já não está saindo.
+            if (j && typeof j.marcarFechando === "function")
+                j.marcarFechando(painel, false)
         }
         function onClosed() {
             const j = painel._janelaDoRegistro || painel.ApplicationWindow.window
             if (j && typeof j.registrarJanelinha === "function")
                 j.registrarJanelinha(painel, false)
+            if (j && typeof j.marcarFechando === "function")
+                j.marcarFechando(painel, false)
         }
     }
     Component.onDestruction: {
         painel.cancelarAperto()
         if (painel._janelaDoRegistro && typeof painel._janelaDoRegistro.registrarJanelinha === "function")
             painel._janelaDoRegistro.registrarJanelinha(painel, false)
+        if (painel._janelaDoRegistro && typeof painel._janelaDoRegistro.marcarFechando === "function")
+            painel._janelaDoRegistro.marcarFechando(painel, false)
     }
     // O pop-up herda as cores da janela, não da tela: diz a sua superfície.
     palette.window: Tema.superficie(painel.cor)

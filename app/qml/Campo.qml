@@ -229,6 +229,11 @@ ColumnLayout {
     }
     function _janelinhaPorCima() {
         const j = campo.ApplicationWindow.window
+        // Revisão 28 (achado 1): uma janelinha ainda na saída animada (fora do registro desde o `aboutToHide`, guarda
+        // A4) também segura o foco: no Qt 6.12, o foco dado durante a saída se perde quando ela termina.
+        if (j && j.janelinhasFechando && typeof j.janelinhaFechando === "function"
+                && j.janelinhasFechando.some(p => j.janelinhaFechando(p)))
+            return true
         if (!j || !j.janelinhasAbertas || !j.janelinhasAbertas.some(p => p && p.opened))
             return false
         const camada = T.Overlay.overlay
@@ -267,6 +272,8 @@ ColumnLayout {
     }
     Connections {
         target: campo._focoAdiado !== "" ? campo.ApplicationWindow.window : null
+        // Revisão 28: não precisa ouvir a lista das que estão saindo. O `closed` tira a janelinha do registro de
+        // novo (a lista muda), e nessa hora ela já não está visível, então não segura mais o foco.
         function onJanelinhasAbertasChanged() {
             if (campo._janelinhaPorCima())
                 return
