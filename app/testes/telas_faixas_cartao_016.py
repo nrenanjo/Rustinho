@@ -63,6 +63,7 @@ def conferir_cartao(r, nome, faixa, titulo, botao, sufixo):
     t = r.textos()
     foto = r.foto(f"-{sufixo}")
     cor = linha(t, f"COR:{faixa}:")
+    geo = linha(t, f"GEO:{faixa}:")
     ok(f"{nome}: a faixa tem as cores do cartão", cor is not None and cor.lower().endswith(PARADAS)
        and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
     ac = linha(t, f"ACESSIVEL:{faixa}:")
@@ -76,8 +77,12 @@ def conferir_cartao(r, nome, faixa, titulo, botao, sufixo):
         xdo("mousemove", str(alvo[-1][0]), str(alvo[-1][1]), "click", "1")
         time.sleep(1.2)
         t2 = r.textos()
+        # Revisão 26 (5a): também o lugar e o tamanho (GEO), para pegar a faixa que minimiza sem sumir.
         ok(f"{nome}: depois do toque, a faixa continua inteira", linha(t2, f"COR:{faixa}:") == cor
-           and any(tx == titulo for _, _, tx in t2), f"COR depois {linha(t2, f'COR:{faixa}:')}", r.foto(f"-{sufixo}-toque"))
+           and geo is not None and linha(t2, f"GEO:{faixa}:") == geo
+           and any(tx == titulo for _, _, tx in t2),
+           f"COR depois {linha(t2, f'COR:{faixa}:')}, GEO antes {geo}, depois {linha(t2, f'GEO:{faixa}:')}",
+           r.foto(f"-{sufixo}-toque"))
     else:
         ok(f"{nome}: o título \"{titulo}\" está na tela", False, "título não achado", foto)
     if botao:
@@ -101,16 +106,112 @@ def modo_seguro(fotos):
             r.entrar("Ana")
             time.sleep(2)
             conferir_cartao(r, "modo seguro", "faixaModoSeguro", "Atenção", "botaoRestaurarBackupModoSeguro", "1")
-            # Em outra tela, a faixa continua.
+            # Revisão 26 (achado 2): com o foco no botão da faixa (o Tab acima), o Esc ainda volta a tela.
+            pilha0 = linha(r.textos(), "TESTE_PILHA:")
             xdo("key", "Escape")
             time.sleep(1.5)
             t = r.textos()
+            pilha1 = linha(t, "TESTE_PILHA:")
+            ok("modo seguro: com o foco no botão da faixa, o Esc volta a tela (Vender → Início)",
+               pilha0 is not None and pilha1 is not None and int(pilha1) == int(pilha0) - 1,
+               f"pilha antes {pilha0}, depois {pilha1}", r.foto("-2"))
+            # Em outra tela, a faixa continua.
             ok("modo seguro: a faixa continua no Início", linha(t, "COR:faixaModoSeguro:") is not None
                and any("nada é gravado" in tx for _, _, tx in t), "", r.foto("-2"))
+            # Revisão 26 (achado 3): o clique no "Restaurar um backup" abre o backup e não leva o teclado para o
+            # botão (a faixa fica fora da pilha: com o foco nele, o Enter repetiria a ida e a tela nova ficaria sem
+            # teclado).
+            b = [(x, y) for x, y, tx in t if tx == "Restaurar um backup"]
+            if not ok("modo seguro: o botão \"Restaurar um backup\" está na faixa", bool(b), "", r.foto("-3")):
+                return
+            xdo("mousemove", str(b[-1][0]), str(b[-1][1]), "click", "1")
+            time.sleep(2)
+            t = r.textos()
+            pilha2 = linha(t, "TESTE_PILHA:")
+            foco = linha(t, "TESTE_FOCO:")
+            ok("modo seguro: o clique no botão abriu o backup (a pilha cresceu)",
+               pilha1 is not None and pilha2 is not None and int(pilha2) == int(pilha1) + 1,
+               f"pilha antes {pilha1}, depois {pilha2}", r.foto("-4"))
+            ok("modo seguro: depois do clique, o teclado não ficou no botão da faixa",
+               foco != "botaoRestaurarBackupModoSeguro", f"TESTE_FOCO {foco}", r.foto("-4"))
+            # O mesmo pelo Tab e Enter: a tela nova recebe o teclado.
+            xdo("key", "Escape")
+            time.sleep(1.5)
+            achou = False
+            for _ in range(40):
+                xdo("key", "Tab")
+                time.sleep(0.15)
+                if linha(r.textos(), "TESTE_FOCO:") == "botaoRestaurarBackupModoSeguro":
+                    achou = True
+                    break
+            if ok("modo seguro: o botão volta a entrar no Tab", achou, "", r.foto("-5")):
+                xdo("key", "Return")
+                time.sleep(2)
+                t = r.textos()
+                foco = linha(t, "TESTE_FOCO:")
+                ok("modo seguro: depois do Enter no botão, o teclado não ficou no botão da faixa",
+                   foco != "botaoRestaurarBackupModoSeguro"
+                   and int(linha(t, "TESTE_PILHA:") or 0) == int(pilha1 or 0) + 1,
+                   f"TESTE_FOCO {foco}, pilha {linha(t, 'TESTE_PILHA:')}", r.foto("-6"))
         finally:
             r.fechar()
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
+
+
+def dentro(geo, largura, altura):
+    """GEO "x,y,w,h" inteira dentro de largura × altura."""
+    try:
+        x, y, w, h = (float(v) for v in geo.split(","))
+    except (AttributeError, ValueError):
+        return False
+    return w > 0 and h > 0 and x >= 0 and y >= 0 and x + w <= largura + 0.5 and y + h <= altura + 0.5
+
+
+def modo_seguro_temas(fotos):
+    """Revisão 26 (achado 4): a faixa do modo seguro nos temas escuro e roxo (as cores do cartão são as mesmas) e
+    na janela pequena de 340 × 480 (a faixa e o botão inteiros, dentro da largura)."""
+    for tema in ("amoled", "roxo"):
+        pasta = tempfile.mkdtemp(prefix=f"rustinho-faixas-{tema}-")
+        try:
+            montar_loja(pasta)
+            # O tema antes de estragar o banco: com o defeito, o núcleo não abre o banco para gravar.
+            _aux_nucleo.executar("estavel", "executar_por_fora", {
+                "RUSTINHO_LOJA_TESTE": pasta,
+                "RUSTINHO_SQL": "DELETE FROM config WHERE chave IN ('tela_tema', 'tela_escura');"
+                                f"INSERT INTO config (chave, valor) VALUES ('tela_tema', '{tema}');"}, raiz=RAIZ)
+            seguro.estragar_lista_livre(os.path.join(pasta, "rustinho.db"))
+            r = Rustinho(pasta, "TelaVender", {}, fotos, f"faixa-modo-seguro-{tema}")
+            try:
+                r.entrar("Ana")
+                time.sleep(2)
+                t = r.textos()
+                foto = r.foto("-1")
+                cor = linha(t, "COR:faixaModoSeguro:")
+                ok(f"modo seguro, tema {tema}: a faixa tem as cores do cartão", cor is not None
+                   and cor.lower().endswith(PARADAS) and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
+                if tema != "roxo":
+                    continue
+                ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "rustinho"],
+                                     env=dict(os.environ, DISPLAY=TELA), capture_output=True, text=True).stdout.split()
+                if not ids:
+                    raise RuntimeError("a janela do Rustinho não foi achada para mudar o tamanho")
+                for i in ids:
+                    xdo("windowmove", i, "0", "0")
+                    xdo("windowsize", i, "340", "480")
+                time.sleep(2)
+                t = r.textos()
+                foto = r.foto("-340x480")
+                geo = linha(t, "GEO:faixaModoSeguro:")
+                ok("modo seguro em 340 × 480: a faixa inteira dentro da janela", dentro(geo, 340, 480),
+                   f"GEO {geo}", foto)
+                b = [(x, y) for x, y, tx in t if tx == "Restaurar um backup"]
+                ok("modo seguro em 340 × 480: o botão \"Restaurar um backup\" à vista, dentro da largura",
+                   bool(b) and 0 <= b[-1][0] <= 340, f"botão {b}", foto)
+            finally:
+                r.fechar()
+        finally:
+            shutil.rmtree(pasta, ignore_errors=True)
 
 
 def pendencias_xml(fotos):
@@ -161,6 +262,11 @@ def compras(fotos):
                 cor = linha(t, "COR:faixaConflitoCnpj:")
                 ok("ConflitoCnpj: o alerta tem as cores do cartão", cor is not None
                    and cor.lower().endswith(PARADAS) and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
+                # Revisão 26 (5c): o alerta da janelinha também é anunciado como alerta.
+                ac = linha(t, "ACESSIVEL:faixaConflitoCnpj:")
+                alerta = papel_alerta(t)
+                ok("ConflitoCnpj: o leitor de tela anuncia o alerta como alerta",
+                   ac is not None and alerta is not None and ac.split("|")[0] == alerta, f"ACESSIVEL {ac}", foto)
         finally:
             r.fechar()
         r = Rustinho(pasta, "TelaCompras", {"pendentes": ["/tmp/nota-esperando.xml"]}, fotos, "faixa-compras-espera")
@@ -198,11 +304,11 @@ def main():
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
-        for caso in (modo_seguro, pendencias_xml, compras):
+        for caso in (modo_seguro, modo_seguro_temas, pendencias_xml, compras):
             try:
                 caso(fotos)
-            except RuntimeError as e:
-                print(f"inconclusivo em {caso.__name__}: {e}")
+            except Exception as e:  # noqa: BLE001 — uma quebra do roteiro não é reprovação: fica inconclusivo
+                print(f"inconclusivo em {caso.__name__}: {type(e).__name__}: {e}")
                 inconclusivo = True
     finally:
         xvfb.terminate()

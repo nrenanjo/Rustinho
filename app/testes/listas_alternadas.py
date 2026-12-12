@@ -8,6 +8,8 @@ Percorre todas as telas e componentes (`app/qml`) e acha cada lista feita por
     cheque, histórico, caixa da rede...). Tem de usar `Tema.faixa(` no
     delegado (ou no componente da linha, como `LinhaPeca`), para alternar
     claro/escuro nos três temas e inverter o texto no Planeta Roxo.
+  - LISTA_CARTAO: lista de registros dentro do cartão rosa de cores fixas
+    (iguais nos três temas): alterna com o `fixaQuadroFundo` do cartão.
   - FORA: não é lista de registros (menu suspenso, sugestões de busca,
     botões e pílulas de escolha, resumo chave-valor, prévia de cálculo antes
     de gravar, avisos, gráfico, prévia de impressão) ou é linha editável de
@@ -121,7 +123,9 @@ CLASSES = {
     ("TelaCompra.qml", ""): ("FORA", D_V5 + " (LinhaItemCompra)"),
     ("TelaCompra.qml", "tela.compra ? tela.compra.duplicatas"): ("LISTA", "duplicatas da nota"),
     ("TelaCompra.qml", "tela.compra ? ["): ("FORA", RESUMO),
-    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA", "notas esperando"),
+    # 016 T052 (revisão 26, achado 1): a lista mora no cartão rosa de cores fixas (iguais nos três temas). Alterna
+    # com o quadro do cartão (`fixaQuadroFundo` nas linhas pares), não com o Tema.faixa do tema.
+    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA_CARTAO", "notas esperando (no cartão de cores fixas)"),
     ("TelaCompras.qml", "tela.itens"): ("LISTA", "compras (LinhaCompra)"),
     ("TelaConfiguracoes.qml", ""): ("FORA", D_V5 + " (tabelas de preço)"),
     ("TelaConfiguracoes.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas da rede"),
@@ -295,6 +299,15 @@ def main():
             texto += open(os.path.join(QML, tipo + ".qml"), encoding="utf-8").read()
         if tipo == "Loader":
             texto += open(os.path.join(QML, arq), encoding="utf-8").read()
+        if c[0] == "LISTA_CARTAO":
+            # Dentro do cartão de cores fixas: alterna pelo índice, com o quadro do cartão numa das cores.
+            ok = (re.search(r"index\s*\+\s*1\)\s*%\s*2|index\s*%\s*2", texto) is not None
+                  and re.search(r"\?\s*[\w.]+\.fixaQuadroFundo\s*:", texto) is not None)
+            listas.append((arq, linha, c[1], ok))
+            if not ok:
+                erros.append(f"{arq}:{linha} ({c[1]}) é lista no cartão de cores fixas e não alterna com o "
+                             "fixaQuadroFundo do cartão")
+            continue
         ok = "Tema.faixa(" in texto
         listas.append((arq, linha, c[1], ok))
         if not ok:

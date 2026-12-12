@@ -1330,7 +1330,13 @@ ApplicationWindow {
                 objectName: "botaoRestaurarBackupModoSeguro"
                 visible: !!janela.estado.usuario
                 text: "Restaurar um backup"
-                onClicked: janela.irParaBackup()
+                // Revisão 26 (achado 3): a faixa fica fora da pilha. Depois de acionado (clique ou Enter), o teclado
+                // volta para as telas: o Esc continua voltando, o Enter não repete a ida e a tela nova recebe o
+                // teclado. (Um focusPolicy só de Tab não mudava nada que se visse: a sabotagem M-101 sobreviveu.)
+                onClicked: {
+                    pilha.forceActiveFocus()
+                    janela.irParaBackup()
+                }
             }
         }
     }

@@ -274,17 +274,38 @@ def main():
                 time.sleep(0.4)
                 # Clica no botão Copiar do campo Nome
                 xdo("mousemove", str(int(copiares[0][0])), str(int(copiares[0][1])), "click", "1")
-                time.sleep(0.4)
+                # Revisão 26 (achado 4): até a T051 o aviso dizia "Copiado: CARLOS PICO" e esta prova achava o nome
+                # no próprio aviso (passava mesmo sem colar nada). Agora o aviso diz só "Copiado." e desce a tela:
+                # espera ele aparecer e sumir, mede de novo e confere o nome no campo, sem aviso nenhum na tela.
+                viu_copiado = False
+                fim_aviso = time.monotonic() + 12
+                while time.monotonic() < fim_aviso:
+                    tem_copiado = any(tx == "Copiado." for _, _, tx in r.textos())
+                    viu_copiado = viu_copiado or tem_copiado
+                    if viu_copiado and not tem_copiado:
+                        break
+                    time.sleep(0.2)
+                time.sleep(0.8)
+                t2 = r.textos()
+                rot_nome2 = achar_ret(t2, "Nome", exato=True) or rot_nome
+                colares2 = [x for x in t2 if x[2] == "Colar"] or colares
+                nx2, ny2 = int(rot_nome2[0][0] + 120), int(rot_nome2[0][1] + 42)
                 # Limpa o campo Nome e clica Colar
-                xdo("mousemove", str(nx), str(ny), "click", "1")
-                xdo("key", "ctrl+a", "BackSpace")
+                xdo("mousemove", str(nx2), str(ny2), "click", "1")
                 time.sleep(0.2)
-                xdo("mousemove", str(int(colares[0][0])), str(int(colares[0][1])), "click", "1")
-                time.sleep(0.4)
+                xdo("key", "ctrl+a", "BackSpace")
+                time.sleep(0.3)
+                limpou = not any("CARLOS PICO" in tx for _, _, tx in r.textos())
+                xdo("mousemove", str(int(colares2[0][0])), str(int(colares2[0][1])), "click", "1")
+                time.sleep(0.6)
                 t_col = r.textos()
-                colou_nome = any("CARLOS PICO" in tx for _, _, tx in t_col)
+                f_col = r.foto("-colar")
+                colou_nome = (any("CARLOS PICO" in tx for _, _, tx in t_col)
+                              and not any(tx.startswith("Copiado") for _, _, tx in t_col))
                 ok("P-ICO: Copiar e Colar executam função real no campo editável (Nome)",
-                   colou_nome, f"textos após colar: {[tx for _, _, tx in t_col if 'CARLOS' in tx]}")
+                   viu_copiado and limpou and colou_nome,
+                   f"{f_col} avisou Copiado={viu_copiado} limpou={limpou} "
+                   f"textos após colar: {[tx for _, _, tx in t_col if 'CARLOS' in tx]}")
                 # Tenta Ctrl+V no campo Senha (não deve colar, então Salvar recusa por falta de senha)
                 sx, sy = int(rot_senha[0][0] + 120), int(rot_senha[0][1] + 42)
                 xdo("mousemove", str(sx), str(sy), "click", "1")

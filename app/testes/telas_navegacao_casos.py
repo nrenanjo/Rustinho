@@ -923,7 +923,8 @@ def caso4(placar, fotos):
             ok("4: de volta às Etiquetas", r.esperar(lambda: r.pilha() == etiquetas), f)
             ok("4: resolvida, sai das bloqueadas e volta para a lista",
                r.esperar(lambda: not r.tem("Não saem agora") and r.tem(travada)), f)
-            ok("4: avisa que já pode sair", r.tem("já pode sair"), f)
+            # Desde a T051 o aviso novo espera na fila o anterior sair (4 s): o "ganhou um código novo" vem antes.
+            ok("4: avisa que já pode sair", r.esperar(lambda: r.tem("já pode sair"), 12), r.foto("-8"))
             ok("4: as outras continuam na lista", all(r.tem(n) for n in outras), f)
             ok("4: nada impresso sem clique", impresso() == 0)
         finally:

@@ -251,7 +251,9 @@ def botoes(arquivo):
     """[(linha, textos do botão, onClicked)] de cada Botao do arquivo."""
     texto = open(os.path.join(QML, arquivo), encoding="utf-8").read()
     lista = []
-    for m in re.finditer(r"\bBotao\s*\{", texto):
+    # Revisão 26 (achado 4): o BotaoCartao (os botões das faixas no cartão, T052) também; sem ele, o "Desistir" das
+    # Compras, que virou BotaoCartao, sumia da varredura e a tabela ficava com a linha sobrando.
+    for m in re.finditer(r"\b(?:Botao|BotaoCartao)\s*\{", texto):
         b = bloco(texto, m.end() - 1)
         corpo = b[1:-1]
         # Só as propriedades do próprio botão (blocos de dentro fora, menos o do onClicked).

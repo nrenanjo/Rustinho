@@ -5217,6 +5217,8 @@ mod testes {
             .flat_map(|f| [f.to_ascii_uppercase(), f.to_ascii_lowercase()])
             .collect();
         let tem = |bytes: &[u8]| formas.iter().any(|f| bytes.windows(f.len()).any(|j| j == f.as_bytes()));
+        // Revisão 26 (achado 6): a resposta da criação não leva o código em forma nenhuma, com qualquer chave.
+        assert!(!tem(r.to_string().as_bytes()), "a resposta da criação leva o código: {r}");
         // Todas as tabelas, todas as colunas (as de `operacao_feita`, `trabalho`, `auditoria`, `config` e `alteracao`
         // entre elas), em texto e em bytes.
         {
@@ -5247,6 +5249,8 @@ mod testes {
         let mut s2 = Servico::abrir(&caminho).unwrap();
         let r = beta_chamar(&mut s2, "entrar", json!({ "id": ana, "senha": "balcao-azul-2026" }));
         assert_eq!(r["ok"], true, "{r}");
+        assert!(!tem(r.to_string().as_bytes()), "a entrada da segunda sessão leva o código: {r}");
+        // Guarda simples: o primeiro `ver` já levou o código (revisão 26: nenhum mutante a mata sozinha).
         assert!(ver_codigo(&mut s2).is_null(), "a segunda sessão recebeu o código");
         drop(s2);
         // Os arquivos da pasta (o banco, o diário WAL e o que mais houver), byte a byte.
