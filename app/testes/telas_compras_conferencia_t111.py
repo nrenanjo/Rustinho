@@ -227,6 +227,10 @@ def main():
                 r.esperar(lambda: r.tem("1 nota de compra aguardando a conferência da autorização")),
                 f"foto {r.foto('-7a-inicio-1')}",
             ):
+                # T053 (016): o aviso "Pronto" do passo 5 dura 4 s e empurra o Início para baixo; quando ele sai, a
+                # tela sobe e o clique dado durante a subida é descartado (de propósito). Espera o aviso sair.
+                r.esperar(lambda: not r.tem("Conferência registrada. A compra já pode ser lançada."), 8)
+                time.sleep(0.6)
                 r.clicar("Ver compras")
                 if ok(
                     "7b. Com 1 única nota aguardando, Ver compras abre direto TelaCompra com o painel de conferência",

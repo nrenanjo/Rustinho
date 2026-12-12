@@ -7,19 +7,29 @@
 //! - **D10, "vale conferir":** um nome muito abreviado (`V.SOL.CAM.VW.FORD 2000> 24V.`) ganha a marca, que nunca
 //!   bloqueia.
 //!
-//! As duas são só pela especificação: os limiares ficam nas constantes abaixo, e a T004 os confere nas descrições
-//! reais (ela depende da cópia congelada do banco do dono, que ainda não foi feita).
+//! Os limiares ficam nas constantes abaixo. A T004 (11/12) os conferiu nas 3.284 descrições distintas das compras e
+//! pendências reais, numa cópia congelada, e ajustou duas coisas:
+//! - **D9:** 15 descrições do tipo `03899ROL ROLAMENTO CARDAN - C/ SUPORTE - SAB` separavam um "código" com palavras
+//!   dentro. Agora um grupo só de letras com 4 ou mais (`ROLAMENTO`, `CABO`) tira a descrição da regra. As 605 que
+//!   continuam separando são todas código de verdade (`000 430 20 70`, `2T0198156`, `N 000127 008203`).
+//! - **D10:** a média antiga contava números e medidas (`12MM`, `M16X1`) como palavras e marcava 69% das peças. Agora
+//!   a média é só das palavras de letras com 2 ou mais, e o limite é 3; os pontos de abreviação passam a valer a
+//!   partir de 2 (`INT.OLEO MB1113 TDS.S/MANOMET`). Resultado: 11% marcadas, e os exemplos do mockup não mudam.
 
 /// D9: o código tem no máximo 30 caracteres.
 pub const CODIGO_MAX: usize = 30;
 /// D9: o código tem no máximo 4 grupos (separados por espaço).
 pub const GRUPOS_MAX: usize = 4;
+/// D9 (T004): um grupo do código só de letras, com este tanto ou mais, é palavra, não código.
+pub const PALAVRA_NO_CODIGO: usize = 4;
 /// D9: o resto tem pelo menos 2 palavras.
 pub const RESTO_MIN_PALAVRAS: usize = 2;
-/// D10: com 3 ou mais pontos de abreviação, vale conferir.
-pub const PONTOS_MIN: usize = 3;
-/// D10: com menos de 4 letras por palavra, em média, vale conferir.
-pub const MEDIA_MIN: f64 = 4.0;
+/// D10 (T004): com 2 ou mais pontos de abreviação, vale conferir.
+pub const PONTOS_MIN: usize = 2;
+/// D10 (T004): com menos de 3 letras por palavra, em média, vale conferir.
+pub const MEDIA_MIN: f64 = 3.0;
+/// D10 (T004): só entram na média as palavras feitas só de letras, com este tanto ou mais.
+pub const PALAVRA_MIN_LETRAS: usize = 2;
 /// D10: com menos de 8 letras, vale conferir.
 pub const LETRAS_MIN: usize = 8;
 
@@ -44,7 +54,8 @@ pub fn separar_codigo_grudado(descricao: &str) -> Option<CodigoGrudado<'_>> {
 }
 
 /// O código da D9: de 1 a 30 caracteres, pelo menos um dígito, só `A-Z`, `0-9`, espaço, `.`, `/` e `-`, e no máximo
-/// 4 grupos. Sem espaço sobrando nas pontas (senão os grupos não batem com o que se vê).
+/// 4 grupos, nenhum deles uma palavra (só letras, 4 ou mais; T004). Sem espaço sobrando nas pontas (senão os grupos
+/// não batem com o que se vê).
 fn codigo_valido(codigo: &str) -> bool {
     let tamanho = codigo.chars().count();
     (1..=CODIGO_MAX).contains(&tamanho)
@@ -52,11 +63,14 @@ fn codigo_valido(codigo: &str) -> bool {
         && codigo.chars().any(|c| c.is_ascii_digit())
         && codigo.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || " ./-".contains(c))
         && codigo.split_whitespace().count() <= GRUPOS_MAX
+        && !codigo.split_whitespace().any(|g| g.len() >= PALAVRA_NO_CODIGO && g.chars().all(|c| c.is_ascii_uppercase()))
 }
 
-/// D10: o nome merece uma conferida? Marca com 3 ou mais pontos de abreviação (um "." logo depois de uma letra), ou
-/// com média menor que 4 letras por palavra (as palavras separadas por espaço e por "."), ou com menos de 8 letras.
-/// Nos limites exatos (2 pontos, média 4, 8 letras) não marca.
+/// D10: o nome merece uma conferida? Marca com 2 ou mais pontos de abreviação (um "." logo depois de uma letra), ou
+/// com média menor que 3 letras por palavra, ou com menos de 8 letras. Na média só entram as palavras feitas só de
+/// letras, com 2 ou mais (separadas por qualquer coisa que não seja letra ou dígito): números, medidas como `12MM` e
+/// letras soltas como o "X" de `12 X 40` ficam de fora (T004). Sem nenhuma palavra assim, a média é 0 e marca. Nos
+/// limites exatos (1 ponto, média 3, 8 letras) não marca.
 pub fn vale_conferir(nome: &str) -> bool {
     let mut pontos = 0;
     let mut anterior_letra = false;
@@ -67,8 +81,11 @@ pub fn vale_conferir(nome: &str) -> bool {
         anterior_letra = c.is_alphabetic();
     }
     let letras = nome.chars().filter(|c| c.is_alphabetic()).count();
-    let palavras = nome.split(|c: char| c.is_whitespace() || c == '.').filter(|p| !p.is_empty()).count();
-    let media = if palavras == 0 { 0.0 } else { letras as f64 / palavras as f64 };
+    let (soma, palavras) = nome
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|p| p.chars().count() >= PALAVRA_MIN_LETRAS && p.chars().all(char::is_alphabetic))
+        .fold((0, 0), |(s, q), p| (s + p.chars().count(), q + 1));
+    let media = if palavras == 0 { 0.0 } else { soma as f64 / palavras as f64 };
     pontos >= PONTOS_MIN || media < MEDIA_MIN || letras < LETRAS_MIN
 }
 
@@ -172,12 +189,12 @@ mod testes {
         ] {
             assert!(!vale_conferir(nome), "{nome}");
         }
-        // Só pelos pontos: 3 marcam, 2 não (o M-51 marcaria com 2). Média 4, 16 letras.
-        assert!(vale_conferir("AB. CDEF. GHIJ. KLMNOP"));
-        assert!(!vale_conferir("AB. CDEF. GHIJ KLMNOP"));
-        // Só pela média: 10 letras em 3 palavras marca; média exatamente 4 não.
-        assert!(vale_conferir("ABC DEF GHIJ"));
-        assert!(!vale_conferir("ABCD EFGH IJKL"));
+        // Só pelos pontos: 2 marcam, 1 não (o M-51 marcaria com 1). Média 4, 12 letras.
+        assert!(vale_conferir("ABCD. EFGH. IJKL"));
+        assert!(!vale_conferir("ABCD. EFGH IJKL"));
+        // Só pela média: 8 letras em 4 palavras (média 2) marca; média exatamente 3 não.
+        assert!(vale_conferir("AB CD EF GH"));
+        assert!(!vale_conferir("ABC DEF GHI"));
         // Só pelas letras: 7 marca, 8 não.
         assert!(vale_conferir("ABCDEFG"));
         assert!(!vale_conferir("ABCD EFGH"));
@@ -189,5 +206,41 @@ mod testes {
         assert!(vale_conferir("123 456"));
         // Letras acentuadas contam como letras.
         assert!(!vale_conferir("ÓLEO HIDRÁULICO"));
+    }
+
+    /// T004: descrições tiradas dos dados reais (cópia congelada de 11/12). Com a regra antiga, a D9 separava um
+    /// "código" com palavras dentro, e a D10 marcava 69% das peças porque contava números e medidas na média.
+    #[test]
+    fn t004_d9_codigo_com_palavra_nao_separa() {
+        for d in [
+            "03899ROL ROLAMENTO CARDAN - C/ SUPORTE - SAB",
+            "CABO DE ACO 3/4 - ALMA DE ACO 6X25 POLIDO",
+            "ROLAMENTO NSK 20X52X15 - TECNOLOGIA E CONFIABILIDADE",
+            "3111014CT ARRUELA LISA M14 - ZINCADA(113PCS KG)",
+        ] {
+            assert_eq!(separa(d), None, "{d}");
+        }
+        // Os códigos de verdade continuam separando, com letras no meio ou não.
+        assert_eq!(
+            separa("TRA130302 - CANO INJETOR 2  CIL CUMMINS"),
+            Some(("TRA130302", "CANO INJETOR 2  CIL CUMMINS"))
+        );
+        assert_eq!(separa("2T0198156 - JG REPARO COMPRESSOR"), Some(("2T0198156", "JG REPARO COMPRESSOR")));
+        assert_eq!(separa("N 000127 008203 - ARRUELA PRESSAO 8MM"), Some(("N 000127 008203", "ARRUELA PRESSAO 8MM")));
+        // O limite: um grupo de 3 letras ainda é código; de 4, é palavra (o M-51b aceitaria).
+        assert!(separa("ABC 123 - PORCA CASTELO").is_some());
+        assert_eq!(separa("ABCD 123 - PORCA CASTELO"), None);
+    }
+
+    #[test]
+    fn t004_d10_numeros_e_letras_soltas_fora_da_media() {
+        // Números, medidas e o "X" de "12 X 40" não puxam a média para baixo (o M-51c marcaria a primeira).
+        assert!(!vale_conferir("PARAF SEXT MA 12 X  40 RI ACO 1358"));
+        assert!(!vale_conferir("CORREIA-V DUPLA-PESADO 2X13X1675"));
+        assert!(!vale_conferir("JUNTA COLETOR ESCAPE CUMMINS MULTILAMINA"));
+        // Abreviados de verdade continuam marcando, também com 2 pontos só.
+        assert!(vale_conferir("INT.OLEO MB1113 TDS.S/MANOMET"));
+        assert!(vale_conferir("CB.BAT.P/CHUP.2,50MTS.600AMP"));
+        assert!(vale_conferir("REG.VOLT.SCANIA 112>24V.105A."));
     }
 }

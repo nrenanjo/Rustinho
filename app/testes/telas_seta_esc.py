@@ -759,7 +759,9 @@ def inicio(res, fotos, modelo, nome_tema, cores):
             time.sleep(0.5)
             vazio = not r.tem_igual("8PK1515")
             # Antes de colar: o aviso some e a tela volta (140 ms); só então a posição do "colar" é lida de novo.
-            r.esperar(lambda: not any("Copiado:" in t for _, _, t in r.textos()), 6)
+            # T053 (016): o aviso diz só "Copiado." (sem o texto copiado); com o "Copiado:" de antes a espera passava na
+            # hora, com o aviso ainda à vista e a tela ainda descida.
+            r.esperar(lambda: not any(t == "Copiado." for _, _, t in r.textos()), 6)
             time.sleep(0.4)
             textos3 = r.textos()
             pos3 = {t: (x, y) for x, y, t in textos3 if t == "Colar na busca"}
