@@ -11,19 +11,15 @@ import rustinho
 // existem e mudam (A03b) e o que vai para pendências (O-3).
 // PEND-38/H02 (DP-52 (b)): quem não é gerente nem tem a ação liberada pela loja
 // digita a senha do gerente ao abrir, antes de escolher arquivos; ela vale para
-// esta tela até fechá-la. A aba de pendências continua sem senha.
+// esta tela até fechá-la. As pendências de identificação ficam no assistente (TelaPendenciasXml, D22).
 Painel {
     id: painel
     // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
-    titulo: painel.aba === "pendencias" ? "Pendências de identificação XML" : "Trazer cadastros pelo XML"
+    titulo: "Trazer cadastros pelo XML"
     tamanhoTitulo: 32
     property string chave: ""
-    property string chavePendencia: ""
     readonly property var janela: ApplicationWindow.window
     width: Math.min(680, Tema.largura - 24)
-    property string aba: "importar"
-    property var pendencias: []
-    property var pendenciaAberta: null
     property var arquivos: []
     property var previa: null
     property string erro: ""
@@ -44,26 +40,8 @@ Painel {
     property bool liberada: false
     // A navegação guiada fecha e reabre o painel: não encerra a liberação.
     property bool naGuia: false
-    // A07: a peça desativada que o "Associar" recusou (para "Abrir a peça").
-    property string pecaDesativadaId: ""
-    // T111 (Regra 3): corrigir identificação do registro provisório sem redigitar o restante do XML.
-    property bool corrigindoIdentificacao: false
-    // R6 (D-AUD-5, decisão do proprietário de 25/11/2026): descartando a pendência aberta (pede o motivo).
-    property bool descartando: false
-    // A aba de importar, já com a senha (ou sem precisar dela).
-    readonly property bool naImportacao: aba === "importar" && liberada
-    // T058 (pedido do proprietário, 20/11/2026): com uma pendência aberta e
-    // outras na lista, a seta e o Esc voltam à lista (no lugar do antigo
-    // "Todas as pendências"); sem passo para voltar, fecham a janela.
-    voltarUmPasso: function () {
-        if (painel.aba === "pendencias" && painel.pendenciaAberta && painel.pendencias.length > 1) {
-            painel.pendenciaAberta = null
-            painel.erro = ""
-            return true
-        }
-        return false
-    }
-
+    // A importação, já com a senha (ou sem precisar dela).
+    readonly property bool naImportacao: liberada
     signal importou()
 
 
@@ -126,165 +104,26 @@ Painel {
         })
     }
 
-    function carregarPendencias() {
-        const r = Api.chamar("xml_pendencias_listar")
-        if (r.ok && Array.isArray(r.dados)) {
-            pendencias = r.dados
-            if (pendenciaAberta) {
-                const atualizada = pendencias.find(p => p.id === pendenciaAberta.id)
-                pendenciaAberta = atualizada || null
-            }
-        }
+    // D22 (porta única, T038): as pendências de identificação saíram desta janela e são resolvidas só no assistente
+    // (TelaPendenciasXml). Quem ainda chama abrirPendencias (a Compra, com a chave da nota) vai direto para ele.
+    function abrirPendencias(chaveNfe) {
+        janela.abrir("TelaPendenciasXml", { chaveNfe: chaveNfe || "" })
     }
 
     function abrirCom() {
         chave = Api.novaChave()
-        aba = "importar"
-        pendenciaAberta = null
         arquivos = []
         previa = null
         erro = ""
         escolhas = null
         avisoArquivos = ""
-        pecaDesativadaId = ""
         naGuia = false
         liberada = false
         chaveTela = ""
-        carregarPendencias()
         open()
         // Antes de escolher arquivos: sem a senha, nada da importação aparece e,
         // desistindo, a tela fecha sem ler nada.
         Qt.callLater(() => painel.exigirSenhaDaTela(() => {}, () => painel.close()))
-    }
-
-    function abrirPendencias() {
-        chave = Api.novaChave()
-        aba = "pendencias"
-        pendenciaAberta = null
-        erro = ""
-        carregarPendencias()
-        if (pendencias.length === 1)
-            abrirPendencia(pendencias[0])
-        open()
-    }
-
-    function abrirPendencia(p) {
-        pendenciaAberta = p
-        chavePendencia = Api.novaChave()
-        erro = ""
-        pecaDesativadaId = ""
-        corrigindoIdentificacao = false
-        descartando = false
-        motivoDescarte.texto = ""
-        motivoDescarte.erro = ""
-        campoCorrNome.texto = p ? (p.descricao || "") : ""
-        campoCorrNome.erro = ""
-        campoCorrCodigo.texto = p ? (p.codigoFornecedor || "") : ""
-        campoCorrCodigo.erro = ""
-        campoCorrBarras.texto = p ? (p.gtinComercial || "") : ""
-        campoCorrBarras.erro = ""
-        campoCorrUnidade.texto = p ? (p.unidade || "") : ""
-        campoCorrUnidade.erro = ""
-    }
-
-    function resolverComoNova(comCorrecao) {
-        if (!pendenciaAberta)
-            return
-        erro = ""
-        campoCorrNome.erro = ""
-        campoCorrCodigo.erro = ""
-        campoCorrBarras.erro = ""
-        const payload = {
-            id: pendenciaAberta.id,
-            acao: "nova",
-            produtoId: ""
-        }
-        if (comCorrecao) {
-            payload.corrigir = true
-            payload.nome = campoCorrNome.texto
-            payload.codigoFornecedor = campoCorrCodigo.texto
-            payload.codigoBarras = campoCorrBarras.texto
-            payload.unidade = campoCorrUnidade.texto
-        }
-        const r = Api.gravar("xml_pendencia_resolver", payload, chavePendencia)
-        if (!r.ok) {
-            erro = r.erro
-            if (r.campo === "nome")
-                campoCorrNome.erro = r.erro
-            else if (r.campo === "codigoFornecedor")
-                campoCorrCodigo.erro = r.erro
-            else if (r.campo === "codigoBarras")
-                campoCorrBarras.erro = r.erro
-            return
-        }
-        corrigindoIdentificacao = false
-        pendenciaAberta = null
-        carregarPendencias()
-        janela.avisar(comCorrecao ? "Identificação corrigida, peça cadastrada e associada ao fornecedor."
-                                  : "Peça cadastrada e associada ao fornecedor.", "ok")
-        painel.importou()
-    }
-
-    // R6: descarta a pendência aberta com o motivo; é do gerente (a caixa recebe o pedido da senha).
-    function descartarPendencia() {
-        if (!pendenciaAberta)
-            return
-        erro = ""
-        motivoDescarte.erro = ""
-        janela.chamarGerente("xml_pendencia_resolver",
-                             { id: pendenciaAberta.id, acao: "descartar", motivo: motivoDescarte.texto }, r => {
-            if (!r.ok) {
-                if (r.campo === "motivo")
-                    motivoDescarte.erro = r.erro
-                else
-                    erro = r.erro
-                return
-            }
-            descartando = false
-            pendenciaAberta = null
-            carregarPendencias()
-            janela.avisar("Pendência descartada. O motivo ficou no histórico.", "ok")
-        }, chavePendencia)
-    }
-
-    // T024c (ESCP): a busca de "Escolher peça existente" abre como a da compra (TelaCompra.qml): a nota com o código
-    // do fornecedor e a busca com a primeira palavra da descrição.
-    function primeiraPalavra(texto) {
-        const p = (texto || "").split(" ").filter(x => x.length > 2)
-        return p.length > 0 ? p[0].toLowerCase() : ""
-    }
-    function referenciaDaPendencia() {
-        if (!pendenciaAberta)
-            return ""
-        const cod = pendenciaAberta.codigoFornecedor || ""
-        return pendenciaAberta.descricao + (cod !== "" ? "  ·  cód. " + cod : "")
-    }
-
-    function resolverLigando(produtoId) {
-        if (!pendenciaAberta)
-            return
-        if (!produtoId) {
-            // T024c (AK-10): nunca mais sair calado; o registro mostra se a escolha chegou sem a peça.
-            console.warn("Rustinho: escolher peça sem id")
-            return
-        }
-        erro = ""
-        const r = Api.gravar("xml_pendencia_resolver", {
-            id: pendenciaAberta.id,
-            acao: "ligar",
-            produtoId: produtoId
-        }, chavePendencia)
-        if (!r.ok) {
-            erro = r.erro
-            // A07: a peça está desativada; a tela oferece abrir a ficha dela.
-            pecaDesativadaId = r.campo === "pecaDesativada" ? produtoId : ""
-            return
-        }
-        pecaDesativadaId = ""
-        pendenciaAberta = null
-        carregarPendencias()
-        janela.avisar("Item do XML associado à peça.", "ok")
-        painel.importou()
     }
 
     function ler(lista) {
@@ -403,7 +242,6 @@ Painel {
                 msg = (msg ? msg + " " : "") + (d.compras === 1
                     ? "1 nota de compra foi para Compras, em rascunho: abra em Compras para conferir e lançar."
                     : d.compras + " notas de compra foram para Compras, em rascunho: abra cada uma em Compras para conferir e lançar.")
-            painel.carregarPendencias()
             // T-05 da 2ª re-revisão: a resposta é tratada depois (Qt.callLater), quando a marca da repetição (I6) já
             // caiu; aqui ela vem da própria resposta.
             if (r.repetida === true)
@@ -470,26 +308,6 @@ Painel {
                     id: coluna
                     width: rolagemDoImportar.width
                     spacing: 14
-
-                    Pilulas {
-                        visible: painel.pendencias.length > 0 || painel.aba === "pendencias"
-                        pequenas: true
-                        modelo: [
-                            { id: "importar", nome: "Trazer cadastros" },
-                            { id: "pendencias", nome: "Pendências de identificação" + (painel.pendencias.length > 0 ? " (" + painel.pendencias.length + ")" : "") }
-                        ]
-                        atual: painel.aba
-                        onEscolhido: (id) => {
-                            painel.erro = ""
-                            if (id === "pendencias") {
-                                painel.aba = id
-                                painel.carregarPendencias()
-                                return
-                            }
-                            // A aba de importar pede a senha (se precisar) antes.
-                            painel.exigirSenhaDaTela(() => painel.aba = id, () => {})
-                        }
-                    }
 
                     Nota {
                         visible: painel.naImportacao
@@ -736,365 +554,14 @@ Painel {
                             }
                         }
                     }
-
-                    // Pendências de identificação XML (Fase 4.D)
-                    ColumnLayout {
-                        visible: painel.aba === "pendencias"
-                        spacing: 10
-                        Layout.fillWidth: true
-
-                        Nota {
-                            visible: painel.pendencias.length === 0
-                            text: "Nenhuma pendência de identificação XML aberta no momento."
-                            font.pixelSize: 15
-                            Layout.fillWidth: true
-                        }
-
-                        // Lista de pendências abertas
-                        ListView {
-                            id: listaPendencias
-                            visible: !painel.pendenciaAberta && painel.pendencias.length > 0
-                            Layout.fillWidth: true
-                            implicitHeight: Math.min(360, contentHeight)
-                            clip: true
-                            spacing: 6
-                            model: painel.pendencias
-                            boundsBehavior: Flickable.StopAtBounds; delegate: Rectangle {
-                                id: cartaoPend
-                                required property var modelData
-                                required property int index
-                                readonly property bool par: (index + 1) % 2 === 0
-                                width: listaPendencias.width
-                                implicitHeight: colPend.implicitHeight + 20
-                                radius: Tema.raio
-                                color: Tema.faixa(par)
-                                palette.window: Tema.superficie(color)
-                                RowLayout {
-                                    id: colPend
-                                    x: 14
-                                    y: 10
-                                    width: parent.width - 28
-                                    spacing: 12
-                                    ColumnLayout {
-                                        spacing: 2
-                                        Layout.fillWidth: true
-                                        Text {
-                                            text: cartaoPend.modelData.descricao || ""
-                                            textFormat: Text.PlainText
-                                            color: Tema.tintaDaFaixa(cartaoPend.par)
-                                            font.family: Tema.texto
-                                            font.weight: Font.Bold
-                                            font.pixelSize: 16
-                                            elide: Text.ElideRight
-                                            Layout.fillWidth: true
-                                        }
-                                        Text {
-                                            text: [
-                                                "Cód. forn.: " + (cartaoPend.modelData.codigoFornecedor || "—"),
-                                                cartaoPend.modelData.fornecedorNome || cartaoPend.modelData.fornecedorDocumento,
-                                                cartaoPend.modelData.gtinComercial ? "GTIN: " + cartaoPend.modelData.gtinComercial + " (" + cartaoPend.modelData.origemComercial + ")" : "SEM GTIN"
-                                            ].filter(x => !!x).join("  ·  ")
-                                            textFormat: Text.PlainText
-                                            color: Tema.tintaSuaveDaFaixa(cartaoPend.par)
-                                            font.family: Tema.texto
-                                            font.pixelSize: 13
-                                            elide: Text.ElideRight
-                                            Layout.fillWidth: true
-                                        }
-                                        Text {
-                                            text: cartaoPend.modelData.motivoTexto || ""
-                                            textFormat: Text.PlainText
-                                            // H04 (7.2): o vermelho da faixa (claro na faixa escura do roxo).
-                                            color: Tema.vermelhoDaFaixa(cartaoPend.par)
-                                            font.family: Tema.texto
-                                            font.pixelSize: 12
-                                            wrapMode: Text.WordWrap
-                                            Layout.fillWidth: true
-                                        }
-                                    }
-                                    Botao {
-                                        text: "Abrir pendência"
-                                        tipo: "secundario"
-                                        Layout.alignment: Qt.AlignVCenter
-                                        onClicked: painel.abrirPendencia(cartaoPend.modelData)
-                                    }
-                                }
-                            }
-                        }
-
-                        // Detalhe da pendência aberta com todos os dados preservados do XML
-                        Rectangle {
-                            visible: !!painel.pendenciaAberta
-                            Layout.fillWidth: true
-                            implicitHeight: detCol.implicitHeight + 28
-                            radius: Tema.raio
-                            color: Tema.pergaminho
-                            palette.window: Tema.superficie(color)
-                            ColumnLayout {
-                                id: detCol
-                                x: 16
-                                y: 14
-                                width: parent.width - 32
-                                spacing: 8
-                                Text {
-                                    text: painel.pendenciaAberta ? painel.pendenciaAberta.descricao : ""
-                                    textFormat: Text.PlainText
-                                    color: Tema.tintaNo(Tema.pergaminho)
-                                    font.family: Tema.titulo
-                                    font.weight: Font.Bold
-                                    font.pixelSize: 20
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    visible: !!painel.pendenciaAberta && !!painel.pendenciaAberta.motivoTexto
-                                    text: painel.pendenciaAberta ? painel.pendenciaAberta.motivoTexto : ""
-                                    textFormat: Text.PlainText
-                                    color: Tema.vermelho
-                                    font.family: Tema.texto
-                                    font.weight: Font.DemiBold
-                                    font.pixelSize: 13
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    text: !painel.pendenciaAberta ? "" : [
-                                        "Fornecedor: " + (painel.pendenciaAberta.fornecedorNome || "—") + " · CNPJ " + (painel.pendenciaAberta.fornecedorDocumento || "—"),
-                                        "NF-e: " + (painel.pendenciaAberta.numeroNfe || "—")
-                                            + (painel.pendenciaAberta.emissaoNfe ? " · emissão " + painel.pendenciaAberta.emissaoNfe : "")
-                                            + (painel.pendenciaAberta.chaveNfe ? " · chave " + painel.pendenciaAberta.chaveNfe : ""),
-                                        "Cód. fornecedor (cProd): " + (painel.pendenciaAberta.codigoFornecedor || "—"),
-                                        "GTIN comercial: " + (painel.pendenciaAberta.gtinComercial
-                                            ? painel.pendenciaAberta.gtinComercial + " (" + painel.pendenciaAberta.origemComercial + ")"
-                                            : "SEM GTIN")
-                                            + "  ·  GTIN tributável: " + (painel.pendenciaAberta.gtinTributavel
-                                            ? painel.pendenciaAberta.gtinTributavel + " (" + painel.pendenciaAberta.origemTributavel + ")"
-                                            : "SEM GTIN"),
-                                        "NCM: " + (painel.pendenciaAberta.ncm || "—")
-                                            + (painel.pendenciaAberta.cest ? " · CEST: " + painel.pendenciaAberta.cest : "")
-                                            + (painel.pendenciaAberta.cfop ? " · CFOP: " + painel.pendenciaAberta.cfop : ""),
-                                        "Quantidade: " + (painel.pendenciaAberta.quantidade || "1") + " " + (painel.pendenciaAberta.unidade || "UN")
-                                            + "  ·  Valor unitário: R$ " + (painel.pendenciaAberta.valorUnitario || "0,00")
-                                    ].join("\n")
-                                    textFormat: Text.PlainText
-                                    color: Tema.tintaNo(Tema.pergaminho)
-                                    font.family: Tema.texto
-                                    font.pixelSize: 13
-                                    lineHeight: 1.25
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-
-                                Rotulo {
-                                    visible: !!painel.pendenciaAberta && (painel.pendenciaAberta.candidatos || []).length > 0
-                                    text: "Peças candidatas no cadastro"
-                                    color: Tema.roxo ? Tema.apagadoNo(Tema.pergaminho) : Tema.apagado
-                                }
-
-                                ListView {
-                                    id: listaCands
-                                    visible: !!painel.pendenciaAberta && (painel.pendenciaAberta.candidatos || []).length > 0
-                                    Layout.fillWidth: true
-                                    implicitHeight: Math.min(180, contentHeight)
-                                    clip: true
-                                    spacing: 4
-                                    model: painel.pendenciaAberta ? (painel.pendenciaAberta.candidatos || []) : []
-                                    boundsBehavior: Flickable.StopAtBounds; delegate: Rectangle {
-                                        id: candItem
-                                        required property var modelData
-                                        required property int index
-                                        readonly property bool par: (index + 1) % 2 === 0
-                                        width: listaCands.width
-                                        implicitHeight: candLinha.implicitHeight + 14
-                                        radius: Tema.raioCampo
-                                        color: Tema.faixa(par)
-                                        palette.window: Tema.superficie(color)
-                                        RowLayout {
-                                            id: candLinha
-                                            x: 10
-                                            y: 7
-                                            width: parent.width - 20
-                                            spacing: 10
-                                            ColumnLayout {
-                                                spacing: 1
-                                                Layout.fillWidth: true
-                                                Text {
-                                                    text: candItem.modelData.nome || ""
-                                                    textFormat: Text.PlainText
-                                                    color: Tema.tintaDaFaixa(candItem.par)
-                                                    font.family: Tema.texto
-                                                    font.weight: Font.Bold
-                                                    font.pixelSize: 14
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
-                                                }
-                                                Text {
-                                                    text: [
-                                                        "Interno: " + (candItem.modelData.codigo || "a definir"),
-                                                        candItem.modelData.marca,
-                                                        candItem.modelData.codigoBarras ? "GTIN: " + candItem.modelData.codigoBarras : ""
-                                                    ].filter(x => !!x).join("  ·  ")
-                                                    textFormat: Text.PlainText
-                                                    color: Tema.tintaSuaveDaFaixa(candItem.par)
-                                                    font.family: Tema.texto
-                                                    font.pixelSize: 12
-                                                    elide: Text.ElideRight
-                                                    Layout.fillWidth: true
-                                                }
-                                            }
-                                            Botao {
-                                                text: "Associar a esta peça"
-                                                tipo: "principal"
-                                                onClicked: painel.resolverLigando(candItem.modelData.id)
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // T111 (Regra 3): corrigir apenas a identificação sem redigitar NCM/CEST/origem/custo.
-                                ColumnLayout {
-                                    visible: painel.corrigindoIdentificacao
-                                    Layout.fillWidth: true
-                                    Layout.topMargin: 4
-                                    spacing: 8
-                                    Nota {
-                                        text: "Corrija apenas o que precisa. NCM, CEST, origem e custo do XML continuam preenchidos automaticamente."
-                                        font.pixelSize: 13
-                                        Layout.fillWidth: true
-                                    }
-                                    Campo {
-                                        id: campoCorrNome
-                                        rotulo: "Nome da peça"
-                                        maximo: 120
-                                        Layout.fillWidth: true
-                                    }
-                                    RowLayout {
-                                        spacing: 10
-                                        Layout.fillWidth: true
-                                        Campo {
-                                            id: campoCorrCodigo
-                                            rotulo: "Código no fornecedor"
-                                            maximo: 60
-                                            Layout.fillWidth: true
-                                        }
-                                        Campo {
-                                            id: campoCorrUnidade
-                                            rotulo: "Unidade"
-                                            maximo: 6
-                                            maiusculas: true
-                                            Layout.preferredWidth: 100
-                                        }
-                                    }
-                                    Campo {
-                                        id: campoCorrBarras
-                                        // T087 (revisão de 10/12): o código que não é GTIN também é aceito (até 60).
-                                        rotulo: "Código de barras (opcional)"
-                                        maximo: 60
-                                        dica: "Deixe vazio se o produto não tiver código de barras"
-                                        Layout.fillWidth: true
-                                    }
-                                }
-
-                                Flow {
-                                    spacing: 10
-                                    Layout.fillWidth: true
-                                    Layout.topMargin: 4
-                                    layoutDirection: Qt.RightToLeft
-                                    // T058: o "Todas as pendências" saiu; a seta e o Esc
-                                    // voltam à lista (voltarUmPasso, lá em cima).
-                                    Botao {
-                                        text: painel.corrigindoIdentificacao ? "Salvar e cadastrar peça" : "Cadastrar como peça nova"
-                                        icone: painel.corrigindoIdentificacao ? "check" : "mais"
-                                        tipo: "principal"
-                                        onClicked: painel.resolverComoNova(painel.corrigindoIdentificacao)
-                                    }
-                                    Botao {
-                                        text: "Escolher peça existente"
-                                        tipo: "secundario"
-                                        // T024c (ESCP): a nota com o código do fornecedor e a busca com a primeira palavra.
-                                        onClicked: escolherPecaParaPendencia.abrirCom(
-                                                       painel.referenciaDaPendencia(),
-                                                       painel.primeiraPalavra(painel.pendenciaAberta ? painel.pendenciaAberta.descricao : ""))
-                                    }
-                                    Botao {
-                                        text: painel.corrigindoIdentificacao ? "Usar dados do XML" : "Corrigir identificação"
-                                        tipo: "secundario"
-                                        onClicked: {
-                                            painel.corrigindoIdentificacao = !painel.corrigindoIdentificacao
-                                            painel.erro = ""
-                                            campoCorrNome.erro = ""
-                                            campoCorrCodigo.erro = ""
-                                            campoCorrBarras.erro = ""
-                                        }
-                                    }
-                                    // R6: descartar, com o motivo (o mesmo botão desiste).
-                                    Botao {
-                                        objectName: "descartarPendencia"
-                                        text: painel.descartando ? "Não descartar" : "Descartar"
-                                        tipo: "discreto"
-                                        onClicked: {
-                                            painel.descartando = !painel.descartando
-                                            painel.erro = ""
-                                            motivoDescarte.erro = ""
-                                            if (painel.descartando)
-                                                motivoDescarte.focar()
-                                        }
-                                    }
-                                }
-
-                                // R6 (D-AUD-5): o motivo do descarte.
-                                ColumnLayout {
-                                    visible: painel.descartando && !!painel.pendenciaAberta
-                                    spacing: 8
-                                    Layout.fillWidth: true
-                                    Nota {
-                                        text: "A pendência sai da lista. O que ela dizia e o motivo ficam no histórico."
-                                        Layout.fillWidth: true
-                                    }
-                                    Campo {
-                                        id: motivoDescarte
-                                        rotulo: "Motivo do descarte"
-                                        maximo: 200
-                                        dica: "Ex.: uso e consumo, brinde do fornecedor"
-                                        Layout.fillWidth: true
-                                        onConfirmado: painel.descartarPendencia()
-                                    }
-                                    Flow {
-                                        spacing: 10
-                                        Layout.fillWidth: true
-                                        layoutDirection: Qt.RightToLeft
-                                        Botao {
-                                            objectName: "confirmarDescarte"
-                                            text: "Descartar a pendência"
-                                            tipo: "principal"
-                                            onClicked: painel.descartarPendencia()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
 
-            // T077 (AUD-X-1): o erro, o aviso dos arquivos e o "Abrir a peça" ficam fora da rolagem, logo
-            // acima do Cadastrar (como no Vender e no A pagar): quem rolou até o fim e apertou o Cadastrar vê
-            // a recusa (ex.: a prévia vencida).
+            // T077 (AUD-X-1): o erro e o aviso dos arquivos ficam fora da rolagem, logo acima do Cadastrar
+            // (como no Vender e no A pagar): quem rolou até o fim e apertou o Cadastrar vê a recusa (ex.: a
+            // prévia vencida). O "Abrir a peça" das pendências saiu com a D22 (T038 da 016): as pendências se
+            // resolvem no assistente TelaPendenciasXml.
             TextoErro { text: painel.erro; Layout.fillWidth: true }
-            // A07: a peça escolhida está desativada; dá para abrir a ficha e reativá-la.
-            Botao {
-                visible: painel.aba === "pendencias" && painel.pecaDesativadaId !== ""
-                text: "Abrir a peça"
-                tipo: "secundario"
-                // Fecha o painel antes: a ficha abre por baixo dele e precisa ficar à vista
-                // (é lá que a peça é reativada); a pendência continua aberta.
-                onClicked: {
-                    const id = painel.pecaDesativadaId
-                    painel.pecaDesativadaId = ""
-                    painel.close()
-                    painel.janela.abrir("TelaPeca", { produtoId: id })
-                }
-            }
             Nota {
                 visible: painel.naImportacao && painel.avisoArquivos !== ""
                 text: painel.avisoArquivos
@@ -1121,11 +588,5 @@ Painel {
 
         // PEND-38/H02: o pedido da senha da tela, por cima do painel aberto.
         PedirGerente { id: pedirSenhaTela }
-
-        EscolherPeca {
-            id: escolherPecaParaPendencia
-            // T024c (ESCP): o sinal manda o id da peça como texto (EscolherPeca.qml: escolhida(string produtoId)).
-            onEscolhida: (produtoId) => painel.resolverLigando(produtoId)
-        }
     }
 }

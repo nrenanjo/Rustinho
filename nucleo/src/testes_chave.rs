@@ -150,7 +150,13 @@ const CRIAM: &[&str] = &[
 /// Comandos de `NAO_REPETIR` que ainda não têm tela: o núcleo chegou antes. 016: o lote de pendências do XML
 /// (T032) e o desfazer dele (T033); as telas são a T035 e a T038, que tiram os comandos daqui. Fora desta lista, todo
 /// comando tem de aparecer numa tela.
-const SEM_TELA_AINDA: &[&str] = &["xml_lote_aplicar", "xml_lote_desfazer"];
+const SEM_TELA_AINDA: &[&str] = &[];
+
+/// Comandos de `NAO_REPETIR` que saíram das telas DE PROPÓSITO e não devem voltar. 016 (D22, a porta única, T038): as
+/// pendências de identificação do XML só se resolvem no assistente, pelo lote (`xml_lote_aplicar`); o resolver de uma
+/// pendência por vez continua no núcleo (com as regras R7 e R8 e os testes dele), mas nenhuma tela o chama.
+/// Para uma tela voltar a chamá-lo, é preciso uma decisão nova registrada, e o comando sai daqui.
+const SEM_TELA_DE_PROPOSITO: &[&str] = &["xml_pendencia_resolver"];
 
 /// Os caminhos que levam a chave ao núcleo.
 const CAMINHOS: &[&str] =
@@ -231,6 +237,10 @@ fn telas_mandam_a_chave() {
         if SEM_TELA_AINDA.contains(c) {
             // Quando a tela chegar, o comando sai desta lista (e passa pela conferência da chave acima).
             assert!(!tudo.contains(&format!("\"{c}\"")), "{c} já tem tela: tire-o de SEM_TELA_AINDA");
+            continue;
+        }
+        if SEM_TELA_DE_PROPOSITO.contains(c) {
+            assert!(!tudo.contains(&format!("\"{c}\"")), "{c} voltou a uma tela, contra a porta única (D22)");
             continue;
         }
         assert!(tudo.contains(&format!("\"{c}\"")), "{c} não aparece em tela nenhuma");

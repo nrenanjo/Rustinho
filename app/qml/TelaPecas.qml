@@ -44,10 +44,19 @@ FocusScope {
     // Uma busca pedida e ainda sem resposta.
     property bool buscando: false
 
+    // T038 (achado 10 da revisão 22, R1.33, D24): o número da faixa é o mesmo do aviso `xml_pendencias` e do menu,
+    // sem as disputas (que esperam o gerente em Diferenças entre caixas).
     function atualizarPendenciasXml() {
-        const p = Api.chamar("xml_pendencias_listar")
-        if (p.ok && Array.isArray(p.dados))
-            pendenciasXml = p.dados.length
+        const m = Api.chamar("menu")
+        if (!m.ok || !m.dados || !Array.isArray(m.dados.todos))
+            return
+        const f = m.dados.todos.find(x => x.id === "pecas")
+        pendenciasXml = f ? (f.pendencias || 0) : 0
+    }
+
+    // D22 (porta única): as pendências se resolvem só no assistente.
+    function abrirAssistente() {
+        janela.abrir("TelaPendenciasXml", {})
     }
 
     // A busca digitada (e "Mostrar inativas"): fora da linha da janela.
@@ -330,14 +339,15 @@ FocusScope {
             visible: tela.pendenciasXml > 0
             Layout.fillWidth: true
             titulo: "Pendências de identificação XML"
-            texto: (tela.pendenciasXml === 1
-                    ? "1 item de XML aguardando associação com peça"
-                    : tela.pendenciasXml + " itens de XML aguardando associação com peças")
-                   + " · associe a uma peça existente ou cadastre como nova para concluir."
+            // Contrato §8: o mesmo texto do aviso `xml_pendencias`.
+            texto: tela.pendenciasXml === 1
+                   ? "1 item de XML espera virar peça."
+                   : tela.pendenciasXml + " itens de XML esperam virar peça."
             BotaoCartao {
                 objectName: "botaoPendenciasXml"
-                text: "Pendências de identificação"
-                onClicked: importador.abrirPendencias()
+                text: "Resolver com o assistente"
+                principal: true
+                onClicked: tela.abrirAssistente()
             }
         }
 
@@ -452,7 +462,7 @@ FocusScope {
         atualizarPendenciasXml()
         if (abrirPendenciasXml) {
             abrirPendenciasXml = false
-            Qt.callLater(() => importador.abrirPendencias())
+            Qt.callLater(() => tela.abrirAssistente())
         } else {
             // T067: de volta de uma ficha, o texto da busca fica selecionado:
             // uma leitura nova (ou o que se digitar) troca o texto de antes, em

@@ -595,6 +595,12 @@ FocusScope {
             if (r.ok) {
                 conflitos = r.dados
                 janela.avisar(usar ? "Voltou a versão que tinha perdido. Ela vai para os outros caixas." : "Ficou como está.", "ok")
+                // 016 T038 (T-12): veio do assistente de pendências pela guia; sem mais disputa, volta para ele.
+                if (janela.guiaAtiva && janela.guiaAtiva.id === "pecas.disputa") {
+                    const q = Api.chamar("requisito_conferir", { id: "pecas.disputa" })
+                    if (q.ok && q.dados.satisfeito)
+                        Qt.callLater(() => janela.concluirGuia(true))
+                }
             } else {
                 janela.avisar(r.erro, "erro")
             }

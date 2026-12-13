@@ -44,6 +44,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, xdo  # noqa: E402
+import telas_pendencias_xml_016 as pend  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
 QML = os.path.join(RAIZ, "app", "qml")
@@ -106,7 +107,17 @@ TELAS = [
      ["peDaVenda", "peDaVendaEstreita"]),
     # 11/12 (mut12a: M-70.27 sobreviveu): a OS nova abre sem itens. A loja de teste ganhou uma OS com MUITOS serviços.
     ("OS com itens", "TelaOrdem", {"osId": "OS"}, "F", ["listaDeItensDaOs"], ["peDaOs"]),
+    # Tela 29, o assistente (T038, D-T038-rodape): o R3.1 diz "caso A", mas a triagem é uma página que rola inteira
+    # (caso D) e a tabela das peças novas tem a barra presa embaixo (caso F, pé barraNovas). A lista do "Ver o que foi
+    # feito" (listaLotes, caso A) só aparece depois de cadastrar, e a loja de teste não tem lote: fica de fora da medida.
+    ("Pendências", "TelaPendenciasXml", {}, "D", ["rolagemTriagem"], []),
+    ("Pendências novas", "TelaPendenciasXml", {}, "F", ["listaNovas"], ["barraNovas"]),
 ]
+# As telas que abrem na loja com as pendências de XML (uma loja à parte, para não mudar as outras telas).
+TELAS_DA_LOJA_PENDENCIAS = {"TelaPendenciasXml"}
+# O botão a clicar depois de entrar, antes de medir (a tela abre sempre na triagem).
+CLIQUE_ANTES = {"Pendências novas": "botaoRevisarNovas"}
+PENDENCIAS = 40
 # Revisão 16 (T011): cartões fixos ao lado da lista que não são o pé do caso F: terminam pelo menos Tema.margem antes
 # da borda, como nas laterais (o container perdeu a margem de baixo; o cartão tem de guardar a dele).
 CARTOES_COM_MARGEM = {"Usuários": ["peDaFicha"]}
@@ -347,6 +358,18 @@ def medir(placar, r, rotulo, caso, listas, pes, largura, altura, foto, referenci
               abs(topo - alvo) <= 1, foto2)
 
 
+def montar_loja_pendencias(pasta):
+    """A loja de teste com 40 pendências de XML sem vínculo, de 2 fornecedores (a triagem e a tabela das novas cheias),
+    como o telas_pendencias_xml_016.py as monta: pelo núcleo, com os gatilhos."""
+    nav.cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_MUITOS": str(MUITOS)}, "montar_loja_de_teste")
+    sql = (pend.sql_fornecedor("forn-rodape", pend.DOC_FORN, pend.NOME_FORN)
+           + pend.sql_fornecedor("forn-rodape-b", pend.DOC_OUTRO, pend.NOME_OUTRO))
+    for i in range(PENDENCIAS):
+        doc, nome = (pend.DOC_FORN, pend.NOME_FORN) if i % 2 == 0 else (pend.DOC_OUTRO, pend.NOME_OUTRO)
+        sql += pend.sql_pendencia(f"rod{i:02d}", f"RD-{i:03d}", f"PECA DO RODAPE {i:03d}", doc=doc, nome=nome)
+    nav.por_fora(pasta, sql)
+
+
 def gravar_config(pasta, tema, reduzido):
     sql = "DELETE FROM config WHERE chave IN ('tela_tema', 'tela_escura');"
     sql += f"INSERT INTO config (chave, valor) VALUES ('tela_tema', '{tema}');"
@@ -378,6 +401,15 @@ def cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido=
         if not placar.ok(f"{rotulo} ({sufixo}): abriu por cima do Início",
                          esperar(lambda: (r.pilha() or 0) >= 2, 20), r.foto("-0")):
             return
+        if tela in TELAS_DA_LOJA_PENDENCIAS and not placar.ok(f"{rotulo} ({sufixo}): o assistente separou os itens",
+                                                             pend.pronto(r), r.foto("-pronto")):
+            return
+        botao = CLIQUE_ANTES.get(rotulo)
+        if botao:
+            pend.clicar_obj(r, botao)
+            if not placar.ok(f"{rotulo} ({sufixo}): abriu a página depois de {botao}",
+                             esperar(lambda: geos(r.textos(), listas[0]), 10), r.foto("-pagina")):
+                return
         if reduzido:
             placar.ok(f"T-35 {rotulo}: o movimento reduzido está ligado",
                       any(tx == "TESTE_MOVIMENTO_REDUZIDO:1" for _, _, tx in r.textos()))
@@ -508,7 +540,8 @@ def estatico(placar):
         placar.ok(f"caso E: {nome} não tem lista própria (a folga fica na lista da seção aberta)", not proprias,
                   ", ".join(proprias))
     if os.path.exists(os.path.join(QML, "TelaPendenciasXml.qml")):
-        placar.ok("tela 29 (TelaPendenciasXml): existe e precisa entrar na tabela TELAS deste roteiro", False)
+        placar.ok("tela 29 (TelaPendenciasXml): está na tabela TELAS deste roteiro",
+                  any(e[1] == "TelaPendenciasXml" for e in TELAS))
     else:
         placar.nao_se_aplica("tela 29 (TelaPendenciasXml)", "a tela do assistente vem com o item 1 e ainda não existe")
 
@@ -652,19 +685,28 @@ def main():
     so = [n for n in os.environ.get("RUSTINHO_RODAPE_TELAS", "").split(",") if n]
     rapido = bool(os.environ.get("RUSTINHO_RODAPE_RAPIDO"))
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-rodape-")
+    pasta_pend = tempfile.mkdtemp(prefix="rustinho-loja-rodape-pendencias-")
     try:
         nav.cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_MUITOS": str(MUITOS)}, "montar_loja_de_teste")
+        if not so or any(e[0] in so and e[1] in TELAS_DA_LOJA_PENDENCIAS for e in TELAS):
+            montar_loja_pendencias(pasta_pend)
         rodadas = [("cinza", TAMANHOS_OUTROS if rapido else TAMANHOS_CINZA, False)]
         if not rapido:
             rodadas += [("amoled", TAMANHOS_OUTROS, False), ("roxo", TAMANHOS_OUTROS, False),
                         ("cinza", TAMANHOS_OUTROS, True)]
         for tema, tamanhos, reduzido in rodadas:
             gravar_config(pasta, tema, reduzido)
+            gravar_config(pasta_pend, tema, reduzido)
             for entrada in TELAS:
                 if so and entrada[0] not in so:
                     continue
+                loja = pasta_pend if entrada[1] in TELAS_DA_LOJA_PENDENCIAS else pasta
+                if loja == pasta_pend:
+                    # O assistente guarda o trabalho em andamento (nada se perde) e, na abertura seguinte, volta
+                    # à página onde parou: sem esta limpeza, o tema seguinte abria nas Peças novas (t038j).
+                    nav.por_fora(pasta_pend, "DELETE FROM trabalho;")
                 try:
-                    cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido)
+                    cenario(placar, fotos, loja, entrada, tema, tamanhos, referencia, reduzido)
                 except Exception as e:
                     placar.ok(f"{entrada[0]} ({tema}) chegou ao fim ({e})", False)
         if not so or "Clientes" in so:
@@ -679,6 +721,7 @@ def main():
         placar.ok("nenhum TypeError/ReferenceError nos registros", not erros, "; ".join(erros[:3]))
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
+        shutil.rmtree(pasta_pend, ignore_errors=True)
         xvfb.terminate()
         try:
             xvfb.wait(10)

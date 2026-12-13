@@ -11,10 +11,17 @@ e confere pelos textos da tela e pelo banco:
     3. com a senha, escolhe e a prévia lê (a chamada protegida passa) sem uma
        segunda senha;
     4. o gerente não vê o pedido;
-    5. a aba de pendências abre sem senha.
-  A07 (item 06)
-    6. "Associar" a uma peça desativada mostra a mensagem e "Abrir a peça", que
-       abre a ficha dela; a pendência continua aberta.
+    5. as pendências abrem sem senha, agora no assistente (TelaPendenciasXml):
+       a aba de pendências da janelinha não existe mais (T038 da 016, D22).
+  A07 (item 06), migrado na T038 da 016 para o assistente
+    6. ligar o item à peça desativada ("Vale o código do fornecedor", sem
+       "Reativar") é recusado com a mensagem "está desativada. Reative a peça ou
+       escolha outra." na própria escolha, e nada muda (a pendência continua
+       aberta, a peça continua desativada, nenhum lote). O botão "Abrir a peça"
+       foi tirado de propósito (D22: a peça desativada vira escolha "Reativar a
+       peça / Escolher outra peça / Cadastrar como nova" no assistente). Depois,
+       "Vale o código de barras" resolve a pendência num lote de escolhas, sem
+       a senha do gerente.
 
 O que a tela NÃO confere aqui, e onde está provado: as notas de teste são
 assinadas pela PKI de teste, e o programa de tela recusa abrir se for montado
@@ -46,6 +53,38 @@ nav.TELA = base.TELA
 TELA = base.TELA
 NOTA_LOJA = os.path.join(RAIZ, "nucleo", "tests", "pki", "xml", "venda_da_loja_sem_protocolo.xml")
 PEDIDO_DA_TELA = "Trazer cadastros: só o gerente pode"
+PEDIDO_SENHA = "Senha do gerente"
+
+
+def linha_do_despejo(r, prefixo):
+    """O valor da última linha do despejo com esse prefixo (MODELO:, GEO:<nome>:...), ou None."""
+    v = [t[len(prefixo):] for _, _, t in r.textos() if t.startswith(prefixo)]
+    return v[-1] if v else None
+
+
+def pagina_do_assistente(r):
+    """A página do assistente de pendências (linha MODELO: do despejo), ou None se ele não está em cima."""
+    m = linha_do_despejo(r, "MODELO:")
+    return m.partition(":")[0] if m is not None else None
+
+
+def esperar_ate(condicao, segundos):
+    fim = time.monotonic() + segundos
+    while time.monotonic() < fim:
+        if condicao():
+            return True
+        time.sleep(0.5)
+    return bool(condicao())
+
+
+def clicar_obj(r, nome):
+    """Clica no centro do item com esse objectName (as linhas GEO: trazem o centro nas duas primeiras colunas)."""
+    for x, y, t in r.textos():
+        if t.startswith(f"GEO:{nome}:"):
+            xdo("mousemove", str(int(x)), str(int(y)), "click", "1")
+            time.sleep(1.0)
+            return True
+    return False
 
 
 def xdo(*args):
@@ -173,24 +212,48 @@ def main():
         r = nav.Rustinho(pasta, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "5-6-pendencias", casa)
         try:
             r.entrar("Bia")
-            ok("5: a aba de pendências abre sem senha",
-               r.esperar("Pendências de identificação XML") and not r.tem(PEDIDO_DA_TELA), r.foto("-1"))
-            # 6: "Associar" à candidata desativada (a Pastilha de freio).
-            alvo = r.posicao("Pastilha de freio")
-            botoes = [(x, y) for x, y, t in r.textos() if base.simples(t) == base.simples("Associar a esta peça")]
-            ok("6: as candidatas aparecem", alvo is not None and len(botoes) >= 2, r.foto("-2"))
-            if alvo and botoes:
-                x, y = min(botoes, key=lambda b: abs(b[1] - alvo[1]))
-                xdo("mousemove", str(x), str(y), "click", "1")
-                time.sleep(1.5)
-                f = r.foto("-3")
-                ok("6: a mensagem da peça desativada", r.tem("está desativada"), f)
-                ok("6: e o botão Abrir a peça", r.clicar("Abrir a peça"), f)
-                time.sleep(2)
-                f = r.foto("-4")
-                ok("6: abre a ficha da peça, à vista", r.esperar("Peça ativa") and not r.tem("Pendências de identificação XML"), f)
-                ok("6: a pendência continua aberta",
-                   um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'pendente'") == 1)
+            # 5: a faixa de Peças abre o assistente (porta única, D22), sem a senha: a aba da janelinha acabou.
+            abriu = esperar_ate(lambda: pagina_do_assistente(r) == "triagem" and not r.tem("Separando os itens"), 15)
+            f = r.foto("-1")
+            ok("5: as pendências abrem sem senha, no assistente", abriu and not r.tem(PEDIDO_DA_TELA)
+               and not r.tem(PEDIDO_SENHA), f)
+            ok("5: a aba \"Pendências de identificação XML\" da janelinha não existe mais",
+               not r.tem("Trazer cadastros pelo XML") and linha_do_despejo(r, "GEO:abaPendencias:") is None, f)
+            # 6: o conflito (o GTIN aponta o rolamento; o FAG-32206, a Pastilha desativada) vira uma escolha.
+            ok("6: o conflito aparece como 1 escolha", r.tem("1 precisa da sua escolha"), f)
+            clicar_obj(r, "botaoComecarEscolhas")
+            na_escolha = esperar_ate(lambda: pagina_do_assistente(r) == "escolhas", 6)
+            f = r.foto("-2")
+            ok("6: a pergunta do conflito, com as duas peças",
+               na_escolha and r.tem("O código de barras aponta para uma peça e o código do fornecedor para outra")
+               and r.tem("Vale o código de barras") and r.tem("Vale o código do fornecedor"), f)
+            # "Vale o código do fornecedor" = ligar à Pastilha, desativada, sem "Reativar": o lote recusa a linha.
+            xdo("key", "2")
+            time.sleep(0.5)
+            xdo("key", "Return")
+            recusou = r.esperar("está desativada", 8)
+            f = r.foto("-3")
+            ok("6: a mensagem da peça desativada, na escolha", recusou and r.tem("Reative a peça ou escolha outra")
+               and linha_do_despejo(r, "GEO:erroEscolha:") is not None, f)
+            ok("6: o \"Abrir a peça\" não existe mais (D22: a peça desativada se resolve na escolha)",
+               not r.tem("Abrir a peça"), f)
+            ok("6: nada mudou: a pendência aberta, a Pastilha desativada, nenhum lote",
+               um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'pendente'") == 1
+               and um(pasta, "SELECT ativo FROM produto WHERE id = ?", pastilha) == 0
+               and um(pasta, "SELECT COUNT(*) FROM xml_lote") == 0)
+            # "Vale o código de barras" = ligar ao rolamento, ativo: a escolha é gravada, sem a senha do gerente.
+            xdo("key", "1")
+            time.sleep(0.5)
+            xdo("key", "Return")
+            resolveu = esperar_ate(lambda: um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao"
+                                                     " WHERE situacao = 'pendente'") == 0, 10)
+            f = r.foto("-4")
+            ok("6: \"Vale o código de barras\" resolve a pendência num lote de escolhas, sem senha",
+               resolveu and um(pasta, "SELECT COUNT(*) FROM xml_lote WHERE tipo = 'escolhas'") == 1
+               and not r.tem(PEDIDO_SENHA), f)
+            ok("6: o FAG-32206 passou para o rolamento",
+               [x[0] for x in nav.banco(pasta, "SELECT produto_id FROM produto_fornecedor WHERE codigo = 'FAG-32206'")]
+               == [rolamento])
         finally:
             r.fechar()
     finally:

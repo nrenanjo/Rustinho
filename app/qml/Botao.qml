@@ -93,6 +93,19 @@ Button {
         }
         border.width: botao.visualFocus ? 2 : 0
         border.color: botao.tipo === "discreto" ? Tema.azulEscuroNo(botao.superficie) : Tema.azulEscuro
+
+        // O anel de fora (0.9.20, T-13): no principal e no perigo, a borda de dentro fica sobre a cor cheia do botão
+        // e quase não se vê (o magenta e o azulEscuro ficam abaixo de 3:1). O anel colado por fora contrasta com o
+        // que está embaixo do botão, como o do discreto.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -2
+            radius: parent.radius + 2
+            color: "transparent"
+            visible: botao.visualFocus && botao.escuro
+            border.width: 2
+            border.color: Tema.azulEscuroNo(botao.superficie)
+        }
     }
 
     // Enter também aperta o botão (no Qt, só a barra de espaço apertava).

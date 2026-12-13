@@ -86,7 +86,11 @@ FocusScope {
     // QT-1b: "Conferi" (a pessoa conferiu o que foi e o que não foi gravado). Só resolve a notificação: não
     // grava, não refaz e não desfaz nenhuma operação.
     function resolverAviso(aviso) {
-        const r = Api.chamar("aviso_resolver", { id: aviso.id })
+        // 016 T038 (T4-2, T-09b, M-46c): o "Ver a lista" da `xml_certezas` abre os itens do lote e, depois de abrir,
+        // marca o lote como visto (a notificação some). O alvo diz qual lote (D24).
+        if (aviso.id === "xml_certezas")
+            janela.abrir("TelaPendenciasXml", { verLote: tela.loteDoAviso(aviso) })
+        const r = Api.chamar("aviso_resolver", { id: aviso.id, alvo: aviso.alvo || "" })
         if (!r.ok)
             janela.avisar(r.erro, "info")
         carregar()
@@ -107,6 +111,59 @@ FocusScope {
                                    ? Object.assign({}, a, { minimizado: true }) : a)
     }
 
+    // 016 T038: o lote que a notificação mostra ("lote:<id>").
+    function loteDoAviso(aviso) {
+        const a = aviso.alvo || ""
+        return a.indexOf("lote:") === 0 ? a.slice(5) : ""
+    }
+
+    // 016 T038 (contrato §6): o texto da janelinha "Desfazer este lote?" (o mesmo do assistente, TelaPendenciasXml).
+    function textoDesfazerLote(itens, varios) {
+        const criadas = itens.filter(i => i.acao === "criar").length
+        const ligacoes = itens.filter(i => i.acao === "ligar").length
+        const descartes = itens.filter(i => i.acao === "descartar").length
+        const partes = []
+        if (criadas > 0)
+            partes.push((criadas === 1 ? "1 peça criada será " : criadas + " peças criadas serão ")
+                        + (varios ? (criadas === 1 ? "desativada (ela já pode estar em outro caixa)"
+                                                   : "desativadas (elas já podem estar em outro caixa)")
+                                  : (criadas === 1 ? "apagada" : "apagadas")))
+        if (ligacoes > 0)
+            partes.push(ligacoes === 1 ? "1 ligação volta a ser como era" : ligacoes + " ligações voltam a ser como eram")
+        partes.push(itens.length === 1 ? "o item volta para as pendências" : "os " + itens.length + " itens voltam para as pendências")
+        let texto = partes.length === 1 ? partes[0]
+                  : partes.slice(0, -1).join(", ") + " e " + partes[partes.length - 1]
+        texto = texto.charAt(0).toUpperCase() + texto.slice(1) + "."
+        if (descartes > 0)
+            texto += " Os itens descartados voltam a ser perguntados."
+        return texto
+    }
+
+    // 016 T038 (contrato §6 e §8, T4-2): o "Desfazer" da `xml_certezas` pergunta por cima do Início. O texto diz o
+    // que volta (peças criadas, ligações e itens); "Manter" deixa tudo como estava.
+    function desfazerLoteDoAviso(aviso) {
+        const lote = loteDoAviso(aviso)
+        const it = Api.chamar("xml_lote_itens", { lote: lote })
+        if (!it.ok || !Array.isArray(it.dados)) {
+            console.warn("Rustinho: xml_lote_itens: " + (it.erro || ""))
+            janela.avisar("Não deu para terminar agora. Nada foi gravado. Tente de novo em instantes.", "erro")
+            return
+        }
+        const s = Api.chamar("sync_ler")
+        const varios = s.ok && !!s.dados && Array.isArray(s.dados.pares) && s.dados.pares.length > 0
+        janela.confirmarComManter("Desfazer este lote?", tela.textoDesfazerLote(it.dados, varios), "Desfazer", () => {
+            janela.chamarGerente("xml_lote_desfazer", { lote: lote }, r => {
+                if (r.ok)
+                    janela.avisar("Lote desfeito. Os itens voltaram para as pendências.", "ok")
+                else if (r.campo === "gerente")
+                    janela.avisar("Para desfazer um lote com itens descartados, um gerente precisa confirmar.", "info")
+                else
+                    janela.avisar(r.erro, "info")
+                tela.carregar()
+            }, Api.novaChave())
+        }, "perigo", "Manter")
+    }
+
     // Linkagem: leva direto ao lugar de resolver.
     function abrirAviso(aviso) {
         const f = funcao(aviso.funcao)
@@ -121,8 +178,14 @@ FocusScope {
         if (aviso.id.indexOf("senha.") === 0) {
             janela.abrir("TelaConfiguracoes", { secao: "loja" })
         } else if (aviso.id === "xml_pendencias") {
+            // 016 T038 (D22, contrato §8): "Resolver com o assistente" leva à triagem.
             Api.chamar("menu_usar", { id: f.id })
-            janela.abrir("TelaPecas", { abrirPendenciasXml: true })
+            janela.abrir("TelaPendenciasXml", {})
+        } else if (aviso.id === "xml_certezas") {
+            tela.desfazerLoteDoAviso(aviso)
+        } else if (aviso.id === "xml_lote_feito") {
+            // "Ver a lista": os itens do lote (§6), onde ficam o Desfazer e o "Abrir Compras".
+            janela.abrir("TelaPendenciasXml", { verLote: tela.loteDoAviso(aviso) })
         } else if (aviso.id === "fiscal_notas") {
             Api.chamar("menu_usar", { id: f.id })
             if (aviso.alvo)

@@ -790,7 +790,7 @@ fn avaliar_linha(
     } else if !l.alvo_id.trim().is_empty() && !existe_base {
         (
             true,
-            "O cadastro original que estava sendo editado não existe mais no banco de dados. Confira antes de salvar para não recriar por engano."
+            "O cadastro que você estava editando não está mais na loja. Confira antes de salvar, para não cadastrar de novo por engano."
                 .to_string(),
         )
     } else if !l.alvo_id.trim().is_empty()

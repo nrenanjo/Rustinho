@@ -19,8 +19,12 @@ outros roteiros, e MEDE pelas posições que o próprio programa informa
                 dentro da janela.
   M7  H06       Celular, Receber com crediário: "Concluir venda" inteiro dentro
                 da tela.
-  M8  H04       Roxo, pendências XML: o motivo (vermelho) de cada cartão tem
+  M8  H04       Roxo, pendências XML: o aviso vermelho de cada linha tem
                 contraste de texto (>= 4,5:1), inclusive na faixa escura.
+                (T038 da 016: os cartões da aba de pendências saíram com a
+                D22; o vermelho por linha agora é o problemaLinhaN de "Peças
+                novas" no assistente, aqui o da D29, duas linhas com o mesmo
+                nome, uma em cada faixa.)
   M10 H10       Peça com variação de nome "<i>P</i>" na grade: o texto formatado
                 (StyledText) recebe o nome escapado (&lt;i&gt;), e não a marcação.
   M11 H01/7.1   Início com 2 pendências XML: a pílula de Peças sem o selo
@@ -372,6 +376,10 @@ def main():
                 rr.fechar()
 
         # ---- M8: pendências XML no roxo ----
+        # T038 da 016 (D22): a aba de pendências com um cartão por item e o motivo em vermelho não existe mais. O
+        # vermelho por item agora é o problemaLinhaN da página "Peças novas" do assistente (Tema.vermelhoNo(cor da
+        # linha), com as linhas alternando pergaminho e papel). Duas pendências com a MESMA descrição (códigos
+        # diferentes: viram duas peças novas) dão o aviso da D29 nas duas linhas, uma em cada faixa.
         if quer("M8"):
             pasta = nova(est, "roxo")
             # Pelo núcleo (os gatilhos do banco usam funções dele).
@@ -381,30 +389,44 @@ def main():
                 f" situacao, criado_em) VALUES ('m8-{i}', '11222333000181', 'FORNECEDOR DE TESTE', '1', '2026-11-01',"
                 f" 'COD-{i}', 'cod{i}', '{d}', '{d.lower().replace(' ', '')}', 'PC', 'sem_vinculo', 'pendente',"
                 f" '2026-11-1{i}T00:00:00Z');"
-                for i, d in ((1, "PENDENCIA DE TESTE A"), (2, "PENDENCIA DE TESTE B"))))
+                for i, d in ((1, "PENDENCIA DE TESTE REPETIDA"), (2, "PENDENCIA DE TESTE REPETIDA"))))
             rr = abrir(pasta, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "m8_pendencias_roxo")
             logs.append(rr.saida)
+
+            def pagina_m8():
+                v = [s[len("MODELO:"):] for _, _, s in rr.textos() if s.startswith("MODELO:")]
+                return v[-1].partition(":")[0] if v else None
+
+            def esperar_pagina_m8(p, segundos):
+                fim_m8 = time.monotonic() + segundos
+                while time.monotonic() < fim_m8:
+                    if pagina_m8() == p and not any("Separando os itens" in s for _, _, s in rr.textos()):
+                        return True
+                    time.sleep(0.5)
+                return False
+
             try:
+                na_triagem = esperar_pagina_m8("triagem", 15)
+                g = u.geos(rr.textos()).get("botaoRevisarNovas")
+                if g:
+                    rr.clicar_em(g)
+                nas_novas = esperar_pagina_m8("novas", 8)
                 time.sleep(1)
                 t = rr.textos()
                 foto, pt = foto_e_ponto(rr)
                 rs = rets_completos(t)
+                avisos = sorted((r for r in rs if "parecem a mesma peça" in r[7]), key=lambda r: r[1])
+                geos_m8 = u.geos(t)
                 medidas = []
-                for d in ("PENDENCIA DE TESTE A", "PENDENCIA DE TESTE B"):
-                    desc = [r for r in rs if r[7] == d]
-                    if not desc:
-                        continue
-                    linhas = [r for r in rs if r[6] == desc[0][6] and abs(r[0] - desc[0][0]) <= 1
-                              and desc[0][1] + 10 < r[1] < desc[0][1] + 90 and r[7] and not r[7].startswith("Cód. forn.")]
-                    if not linhas:
-                        continue
-                    m = linhas[-1]
+                for n, m in enumerate(avisos[:2]):
                     x, y = pt(m[0], m[1])
                     razao, fundo, frente = medir_contraste(foto, x, y, min(m[2], m[4]), min(m[3], m[5]), folga=1)
-                    medidas.append((d[-1], m[7][:30], round(razao, 2), hx(frente), hx(fundo)))
-                ok = len(medidas) == 2 and all(m[2] >= 4.5 for m in medidas)
-                conferir("M8", "Pendências no roxo: o motivo de cada cartão tem contraste >= 4,5:1", ok,
-                         f"(cartão, motivo, razão, frente, fundo): {medidas}")
+                    medidas.append((n, m[7][:30], round(razao, 2), hx(frente), hx(fundo)))
+                linhas_m8 = [k for k in ("problemaLinha0", "problemaLinha1") if k in geos_m8]
+                ok = len(medidas) == 2 and len(linhas_m8) == 2 and all(m[2] >= 4.5 for m in medidas)
+                conferir("M8", "Pendências no roxo: o aviso vermelho de cada linha de Peças novas tem contraste >= 4,5:1",
+                         ok, f"triagem {na_triagem}, novas {nas_novas}, GEO {linhas_m8}; "
+                             f"(linha, aviso, razão, frente, fundo): {medidas}")
                 if len(medidas) != 2:
                     ESPERADAS.pop("M8", None)
             finally:

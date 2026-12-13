@@ -505,6 +505,9 @@ FocusScope {
                 ]
                 if (tela.negadasAutorizacao > 0 || tela.filtro === "negada")
                     m.push({ id: "negada", nome: "Bloqueadas" + (tela.negadasAutorizacao > 0 ? " · " + tela.negadasAutorizacao : "") })
+                // 016 T038 (contrato §5): o "Abrir Compras →" do assistente abre com "Prontas para lançar".
+                if (tela.filtro === "prontas")
+                    m.push({ id: "prontas", nome: "Prontas para lançar" })
                 m.push({ id: "rascunho", nome: "Rascunhos" })
                 m.push({ id: "lancada", nome: "Lançadas" })
                 return m

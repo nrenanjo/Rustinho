@@ -44,16 +44,23 @@ Ordens de serviço (T057):
   O4  em janelas menores, filtros e busca dentro da janela, a busca embaixo e
       larga, o Nova OS à vista.
 
-Pendências de identificação XML, sobre Peças (T058):
-  P1  a janela abre sobre Peças, com a lista;
-  P2  alternar 4 vezes entre "Trazer cadastros" e "Pendências de
-      identificação" muda só a janela: Peças não abre peça nenhuma;
-  P3  a pendência aberta não tem mais o "Todas as pendências";
-  P4  a seta volta da pendência para a lista;
-  P5  o Esc faz o mesmo e, na lista, fecha a janela; Peças fica intacta;
+Pendências de identificação XML, a partir de Peças (T058; migrado na T038 da
+016 para o assistente TelaPendenciasXml, a porta única da D22: a janela com as
+pílulas "Trazer cadastros" / "Pendências de identificação (N)" e a pendência
+aberta uma a uma deixaram de existir):
+  P1  a faixa de Peças (abrirPendenciasXml) abre o assistente na triagem, sem
+      abrir peça nenhuma;
+  P2  as pílulas "Trazer cadastros" e "Pendências de identificação (N)" não
+      existem mais; alternar 4 vezes entre a triagem e "Peças novas" muda só a
+      página do assistente: a pilha fica igual e Peças não abre peça nenhuma;
+  P3  "Peças novas" lista os itens de uma vez, sem "Abrir pendência",
+      "Escolher peça existente" nem "Todas as pendências";
+  P4  a seta volta de "Peças novas" para a triagem, sem fechar o assistente;
+  P5  o Esc faz o mesmo e, na triagem, fecha o assistente e volta a Peças
+      (a pilha diminui um), intacta;
   P6  com outra janelinha por cima ("Qual é a peça?"), o Esc fecha só ela;
-  P7  como caixa, a senha do gerente abre por cima ao trocar para "Trazer
-      cadastros", e o Esc fecha só a senha.
+  P7  como caixa, o assistente abre sem senha; o descarte pede a senha do
+      gerente por cima, e o Esc fecha só a senha (nada gravado).
 
     python3 app/testes/telas_compras_trocas_t054.py [pasta para as fotos]
     RUSTINHO_CASOS=F python3 app/testes/telas_compras_trocas_t054.py   (só alguns grupos: C, T, O, F, P)
@@ -556,134 +563,206 @@ def montar_loja_pecas(pasta):
     base._aux_nucleo.executar("lojas_de_teste", "montar_pendencias_com_caixa", {"RUSTINHO_LOJA_TESTE": pasta}, raiz=base.RAIZ)
 
 
-def casos_pendencias(modelo, fotos):
-    """T058: a janela de Pendências de identificação XML sobre Peças (1920 x 1080)."""
-    rr = u.Rustinho(modelo, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "pendencias")
-    tela = Tela(rr)
+# T038 da 016 (P-24): o grupo P migrado para o assistente TelaPendenciasXml (D22, a porta única). As linhas do despejo
+# que ele usa: MODELO: (pagina:linhas|total|marcadas|mudados|desmarcadas|versao), TESTE_PILHA: e GEO:<objectName>:.
+PEDIDO_SENHA = "Senha do gerente"
 
-    def peca_atras(t):
-        return bool(igual(t, "Código interno") or igual(t, "Nome da peça"))
 
-    def titulo(t):
-        """A opção que a janela mostra (None com a janela fechada). Não usa o
-        título "Pendências de identificação XML": a faixa de Peças, atrás da
-        janela, tem o mesmo texto."""
-        if achar(t, "Trazer cadastros pelo XML"):
-            return "importar"
-        if [x for x in so_textos(t) if x[2].startswith("Pendências de identificação (")]:
-            return "pendencias"
+def despejo(t, prefixo):
+    return [tx[len(prefixo):] for _, _, tx in t if tx.startswith(prefixo)]
+
+
+def modelo_do_assistente(t):
+    """{'pagina', 'linhas', 'total'} da linha MODELO: do assistente, ou None (o assistente não está em cima)."""
+    v = despejo(t, "MODELO:")
+    if not v:
+        return None
+    pagina, _, resto = v[-1].partition(":")
+    n = (resto.split("|") + ["0", "0"])[:2]
+    try:
+        return {"pagina": pagina, "linhas": int(n[0]), "total": int(n[1])}
+    except ValueError:
         return None
 
+
+def pagina(t):
+    m = modelo_do_assistente(t)
+    return m["pagina"] if m else None
+
+
+def pilha(t):
+    v = despejo(t, "TESTE_PILHA:")
+    return int(v[-1]) if v and v[-1].isdigit() else -1
+
+
+def tem_obj(t, nome):
+    return bool(despejo(t, f"GEO:{nome}:"))
+
+
+def clicar_obj(rr, nome):
+    """Clica no centro do item com esse objectName (as linhas GEO: trazem o centro nas duas primeiras colunas)."""
+    for x, y, tx in rr.textos():
+        if tx.startswith(f"GEO:{nome}:"):
+            Tela(rr).clicar_ponto(int(x), int(y))
+            time.sleep(1.0)
+            return True
+    return False
+
+
+def esperar_pagina(rr, esperada, segundos=15):
+    """Espera o assistente mostrar a página (e sair do "Separando os itens…"); devolve os textos da última leitura."""
+    fim = time.monotonic() + segundos
+    while True:
+        t = rr.textos()
+        if pagina(t) == esperada and not achar(t, "Separando os itens"):
+            return t
+        if time.monotonic() > fim:
+            return t
+        time.sleep(0.5)
+
+
+def peca_atras(t):
+    """Peças abriu uma ficha de peça (o que nenhum caso deste grupo pode fazer). Só o "Código interno": o
+    "Nome da peça" também é o título da coluna de Peças novas no assistente (T038, t038j: o P2, o P3, o P6 e o P7
+    reprovavam com o assistente certo)."""
+    return bool(igual(t, "Código interno"))
+
+
+def pilulas_antigas(t):
+    """As pílulas da janela antiga (Trazer cadastros / Pendências de identificação (N)), que a D22 tirou."""
+    return [tx for _, _, tx in so_textos(t) if tx == "Trazer cadastros" or tx.startswith("Pendências de identificação (")]
+
+
+def casos_pendencias(modelo, fotos):
+    """T058, migrado na T038 da 016: o assistente de pendências aberto pela faixa de Peças (1920 x 1080)."""
+    rr = u.Rustinho(modelo, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "pendencias")
     try:
         esperar_janela()
         time.sleep(0.5)
         rr.redimensionar(1920, 1080)
         rr.entrar("Ana")
-        time.sleep(4)
-        t = rr.textos()
+        t = esperar_pagina(rr, "triagem")
         rr.foto("-0")
-        conferir("P1", "a janela de pendências abre sobre Peças, com a lista", titulo(t) == "pendencias"
-                 and achar(t, "PASTILHA FREIO DIANT COBREQ N-1100") and not peca_atras(t),
-                 f"título {titulo(t)}, peça atrás {peca_atras(t)}")
+        m = modelo_do_assistente(t)
+        no_assistente = pilha(t)
+        conferir("P1", "a faixa de Peças abre o assistente na triagem, com as 2 pendências, sem abrir peça",
+                 m is not None and m["pagina"] == "triagem" and m["total"] == 2 and tem_obj(t, "cartaoNovas")
+                 and not peca_atras(t) and not achar(t, PEDIDO_SENHA),
+                 f"modelo {m}, cartaoNovas {tem_obj(t, 'cartaoNovas')}, peça atrás {peca_atras(t)}")
+        # P2: a janela com as pílulas acabou (D22). O que o caso protegia (trocar de vista não mexe em Peças nem
+        # empilha telas) passa a valer para as páginas do assistente: triagem ⇄ Peças novas, 4 vezes.
+        sem_pilulas = not pilulas_antigas(t) and not igual(t, "Trazer cadastros pelo XML")
         problemas = []
         for volta in range(4):
-            for nome, esperado in (("Trazer cadastros", "importar"), ("Pendências de identificação (", "pendencias")):
-                alvo = [(x, y) for x, y, tx in so_textos(t) if tx.startswith(nome) and tx != "Trazer cadastros pelo XML"]
-                if not alvo:
-                    problemas.append(f"volta {volta}: sem a pílula {nome}")
-                    continue
-                tela.clicar_ponto(*alvo[0])
-                time.sleep(1.5)
-                t = rr.textos()
-                if peca_atras(t) or titulo(t) != esperado:
-                    problemas.append(f"volta {volta}, {nome}: título {titulo(t)}, peça atrás {peca_atras(t)}")
+            if not clicar_obj(rr, "botaoRevisarNovas"):
+                problemas.append(f"volta {volta}: sem o botaoRevisarNovas")
+                break
+            t = esperar_pagina(rr, "novas", 6)
+            if pagina(t) != "novas" or pilha(t) != no_assistente or peca_atras(t) or pilulas_antigas(t):
+                problemas.append(f"volta {volta}, novas: página {pagina(t)}, pilha {pilha(t)}, peça atrás {peca_atras(t)}")
+            rr.clicar_seta_de_cima()
+            t = esperar_pagina(rr, "triagem", 6)
+            if pagina(t) != "triagem" or pilha(t) != no_assistente or peca_atras(t) or pilulas_antigas(t):
+                problemas.append(f"volta {volta}, triagem: página {pagina(t)}, pilha {pilha(t)}, peça atrás {peca_atras(t)}")
         rr.foto("-1-alternou")
-        conferir("P2", "alternar 4 vezes entre as opções muda só a janela; Peças fica intacta", not problemas,
-                 "; ".join(problemas[:4]))
-        abrir = igual(t, "Abrir pendência")
-        if abrir:
-            tela.clicar_ponto(abrir[0][0], abrir[0][1])
-            time.sleep(1.2)
-        t = rr.textos()
-        rr.foto("-2-pendencia")
-        conferir("P3", "a pendência aberta tem Escolher e Cadastrar, e não tem mais o Todas as pendências",
-                 igual(t, "Escolher peça existente") and not igual(t, "Todas as pendências") and not peca_atras(t),
-                 f"Escolher {igual(t, 'Escolher peça existente')[:1]}, Todas {igual(t, 'Todas as pendências')[:1]}")
+        conferir("P2", "sem as pílulas antigas; alternar 4 vezes triagem ⇄ Peças novas muda só a página; Peças intacta",
+                 sem_pilulas and not problemas and no_assistente > 0,
+                 f"pílulas {pilulas_antigas(t)}; " + "; ".join(problemas[:4]))
+        clicar_obj(rr, "botaoRevisarNovas")
+        t = esperar_pagina(rr, "novas", 6)
+        rr.foto("-2-novas")
+        m = modelo_do_assistente(t)
+        conferir("P3", "Peças novas lista os 2 itens de uma vez, sem Abrir pendência, Escolher peça existente "
+                       "nem Todas as pendências",
+                 m is not None and m["pagina"] == "novas" and m["linhas"] == 2
+                 and tem_obj(t, "nomeLinha0") and tem_obj(t, "nomeLinha1")
+                 and not igual(t, "Abrir pendência") and not igual(t, "Escolher peça existente")
+                 and not igual(t, "Todas as pendências") and not peca_atras(t),
+                 f"modelo {m}, Abrir {igual(t, 'Abrir pendência')[:1]}, Escolher {igual(t, 'Escolher peça existente')[:1]}, "
+                 f"Todas {igual(t, 'Todas as pendências')[:1]}")
         rr.clicar_seta_de_cima()
-        time.sleep(1.2)
-        t = rr.textos()
+        t = esperar_pagina(rr, "triagem", 6)
         rr.foto("-3-seta")
-        conferir("P4", "a seta volta da pendência para a lista, com a janela aberta e Peças intacta",
-                 titulo(t) == "pendencias" and igual(t, "Abrir pendência") and not igual(t, "Escolher peça existente")
-                 and not peca_atras(t), f"título {titulo(t)}, peça atrás {peca_atras(t)}")
-        abrir = igual(t, "Abrir pendência")
-        if abrir:
-            tela.clicar_ponto(abrir[0][0], abrir[0][1])
-            time.sleep(1.2)
-        # P6: o Esc na janelinha de cima (Qual é a peça?) fecha só ela.
-        t = rr.textos()
-        escolher = igual(t, "Escolher peça existente")
-        if escolher:
-            tela.clicar_ponto(escolher[0][0], escolher[0][1])
-            time.sleep(1.5)
+        conferir("P4", "a seta volta de Peças novas para a triagem, com o assistente aberto e Peças intacta",
+                 pagina(t) == "triagem" and pilha(t) == no_assistente and not peca_atras(t),
+                 f"página {pagina(t)}, pilha {pilha(t)} (era {no_assistente}), peça atrás {peca_atras(t)}")
+        # P6: o Esc na janelinha de cima (Qual é a peça?) fecha só ela. No assistente ela abre pelo "Já existe:
+        # escolher a peça" do painel "Não é peça nova?" de uma linha de Peças novas.
+        clicar_obj(rr, "botaoRevisarNovas")
+        esperar_pagina(rr, "novas", 6)
+        clicar_obj(rr, "nomeLinha0")
+        xdo("key", "Return")
+        time.sleep(1.0)
+        clicar_obj(rr, "acaoJaExiste")
+        time.sleep(0.5)
         t = rr.textos()
         abriu_escolher = bool(achar(t, "Qual é a peça?"))
         xdo("key", "Escape")
         time.sleep(1.2)
         t = rr.textos()
         rr.foto("-3b-esc-de-cima")
-        conferir("P6", "com outra janelinha por cima (Qual é a peça?), o Esc fecha só ela; a pendência continua aberta",
-                 abriu_escolher and not achar(t, "Qual é a peça?") and igual(t, "Escolher peça existente")
-                 and titulo(t) == "pendencias" and not peca_atras(t),
+        conferir("P6", "com outra janelinha por cima (Qual é a peça?), o Esc fecha só ela; o assistente fica em Peças novas",
+                 abriu_escolher and not achar(t, "Qual é a peça?") and pagina(t) == "novas"
+                 and pilha(t) == no_assistente and not peca_atras(t),
                  f"abriu a de cima {abriu_escolher}, de cima ainda aberta {bool(achar(t, 'Qual é a peça?'))}, "
-                 f"pendência aberta {bool(igual(t, 'Escolher peça existente'))}, título {titulo(t)}")
+                 f"página {pagina(t)}, pilha {pilha(t)}")
         xdo("key", "Escape")
-        time.sleep(1.2)
-        t = rr.textos()
-        volta_esc = titulo(t) == "pendencias" and bool(igual(t, "Abrir pendência"))
+        t = esperar_pagina(rr, "triagem", 6)
+        volta_esc = pagina(t) == "triagem" and pilha(t) == no_assistente
         xdo("key", "Escape")
-        time.sleep(1.2)
+        time.sleep(1.5)
         t = rr.textos()
         rr.foto("-4-esc")
-        conferir("P5", "o Esc faz o mesmo que a seta: volta à lista e, na lista, fecha a janela; Peças intacta",
-                 volta_esc and titulo(t) is None and not peca_atras(t)
+        conferir("P5", "o Esc faz o mesmo que a seta: volta à triagem e, na triagem, fecha o assistente; Peças intacta",
+                 volta_esc and pagina(t) is None and pilha(t) == no_assistente - 1 and not peca_atras(t)
                  and achar(t, "Qualquer código, nome, modelo"),
-                 f"voltou à lista {volta_esc}, título depois {titulo(t)}, peça atrás {peca_atras(t)}")
+                 f"voltou à triagem {volta_esc}, página depois {pagina(t)}, pilha {pilha(t)} (era {no_assistente}), "
+                 f"peça atrás {peca_atras(t)}")
     finally:
         rr.fechar()
 
 
 def caso_senha_por_cima(modelo, fotos):
-    """P7 (T054-R1 da revisão): como caixa, trocar para "Trazer cadastros" abre a
-    senha do gerente por cima da janela de pendências; o Esc fecha só a senha e a
-    janela continua nas pendências."""
+    """P7 (T054-R1 da revisão), migrado na T038 da 016: a troca para "Trazer cadastros" não existe mais (D22). Como
+    caixa, o assistente abre sem senha (só o descarte é do gerente: p.exigir("pendencia_xml") no lote); o descarte
+    pede a senha do gerente por cima do assistente, e o Esc fecha só a senha: o assistente continua em Peças novas,
+    com as 2 linhas (nada gravado; a conferência no banco é a T-05 de telas_pendencias_xml_016.py)."""
     rr = u.Rustinho(modelo, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "pendencias_caixa")
-    tela = Tela(rr)
     try:
         esperar_janela()
         time.sleep(0.5)
         rr.redimensionar(1920, 1080)
         rr.entrar("Bia")
-        time.sleep(4)
+        t = esperar_pagina(rr, "triagem")
+        abriu_sem_senha = pagina(t) == "triagem" and not achar(t, PEDIDO_SENHA) \
+            and not achar(t, "Trazer cadastros: só o gerente pode")
+        clicar_obj(rr, "botaoRevisarNovas")
+        t = esperar_pagina(rr, "novas", 6)
+        no_assistente = pilha(t)
+        clicar_obj(rr, "nomeLinha0")
+        xdo("key", "Return")
+        time.sleep(1.0)
+        clicar_obj(rr, "acaoDescartar")
+        time.sleep(0.8)
         t = rr.textos()
-        alvo = [(x, y) for x, y, tx in so_textos(t) if tx == "Trazer cadastros"]
-        if alvo:
-            tela.clicar_ponto(*alvo[0])
-            time.sleep(1.5)
+        aviso = bool(achar(t, "Para descartar 1 item, um gerente precisa confirmar."))
+        clicar_obj(rr, "botaoCadastrar")
+        time.sleep(1.5)
         t = rr.textos()
-        senha = bool(achar(t, "Trazer cadastros: só o gerente pode"))
+        senha = bool(achar(t, PEDIDO_SENHA))
         rr.foto("-0-senha")
         xdo("key", "Escape")
         time.sleep(1.2)
         t = rr.textos()
         rr.foto("-1-esc")
-        pendencias = [x for x in so_textos(t) if x[2].startswith("Pendências de identificação (")]
-        conferir("P7", "como caixa, a senha do gerente abre por cima; o Esc fecha só ela e a janela fica nas pendências",
-                 senha and not achar(t, "Trazer cadastros: só o gerente pode") and pendencias
-                 and igual(t, "Abrir pendência") and not achar(t, "Trazer cadastros pelo XML")
-                 and not (igual(t, "Código interno") or igual(t, "Nome da peça")),
-                 f"senha abriu {senha}, senha ainda aberta {bool(achar(t, 'Trazer cadastros: só o gerente pode'))}, "
-                 f"janela {bool(pendencias)}, lista {bool(igual(t, 'Abrir pendência'))}")
+        m = modelo_do_assistente(t)
+        conferir("P7", "como caixa, o assistente abre sem senha; o descarte pede a senha do gerente por cima; o Esc "
+                       "fecha só ela e o assistente fica em Peças novas, com as 2 linhas",
+                 abriu_sem_senha and aviso and senha and not achar(t, PEDIDO_SENHA)
+                 and m is not None and m["pagina"] == "novas" and m["linhas"] == 2 and pilha(t) == no_assistente
+                 and not pilulas_antigas(t) and not peca_atras(t),
+                 f"abriu sem senha {abriu_sem_senha}, aviso do descarte {aviso}, senha abriu {senha}, "
+                 f"senha ainda aberta {bool(achar(t, PEDIDO_SENHA))}, modelo {m}, pilha {pilha(t)} (era {no_assistente})")
     finally:
         rr.fechar()
 

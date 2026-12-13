@@ -79,8 +79,9 @@ def xdo(*args):
 # 016 (bateria tel78a, 10/12): a TelaRascunhos ganhou o Cabecalho na 016: agora são 22.
 TELAS_CABECALHO = ["TelaCaixa", "TelaCompra", "TelaCompras", "TelaConfiguracoes", "TelaDevolucao", "TelaEstoque",
                    "TelaEtiquetas", "TelaFinanceiro", "TelaFiscal", "TelaOrcamentos", "TelaOrdem", "TelaOrdens",
-                   "TelaPainel", "TelaPeca", "TelaPecas", "TelaPessoa", "TelaPessoas", "TelaRascunhos", "TelaReceber",
-                   "TelaTrocas", "TelaUsuarios", "TelaVenda"]
+                   "TelaPainel", "TelaPeca", "TelaPecas", "TelaPendenciasXml", "TelaPessoa", "TelaPessoas",
+                   "TelaRascunhos", "TelaReceber", "TelaTrocas", "TelaUsuarios", "TelaVenda"]
+# 016 T038 (t038b, 12/12): a tela do assistente das pendências do XML (porta única, D22) tem o Cabecalho: 23.
 
 # (tela, propriedades); FILTRO, ZE, COMPRA e VENDA viram os ids da loja de teste.
 TELAS = [
@@ -185,6 +186,9 @@ def resolver(props, ids):
 # A tabela final dos botões de texto que ficam (V-5 e o resto do inventário):
 # (arquivo, um texto do botão, um pedaço do onClicked, por quê).
 FICAM = [
+    # 016 T038 (contrato_telas §3, T2-5): desmarca o descarte ou a ligação da linha em Peças novas; não sai da tela.
+    ("TelaPendenciasXml.qml", "Voltar atrás", "tela.voltarAtras(linha.pid)",
+     "desfaz a marca da linha (descartar ou ligar) em Peças novas; não é navegação"),
     # Correção definitiva do botão de retorno (dono, 07/11/2026): saíram o
     # "Cancelar" da restauração do backup, os dois das Configurações (caixa
     # novo, assumir as faixas), o "Voltar" do Juntar, os "Voltar à lista" e o

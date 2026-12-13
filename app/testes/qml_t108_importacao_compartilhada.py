@@ -14,6 +14,14 @@ Confere:
   A3  (FI-1 da opção nova): "Notas de compra em Compras" prende "Fornecedores", na 1ª leitura e ao marcar, com o porquê.
   A8  a linha das notas de compra aparece também só com as que não servem para Compras, e diz quantas.
   N5  o singular: "1 já estava em Compras".
+  D22 (T038, porta única): a Compra com pendência mostra "Conferir pendências (N)" e o clique chama
+      `abrirPendencias(chave da nota)`, que abre a TelaPendenciasXml com essa chave; sem compra, a chave vai vazia.
+      A correção item a item (abrirPendencia/resolverComoNova e o comando xml_pendencia_resolver) não existe mais:
+      o teste confere que ela saiu. O que ela cobria passou para o assistente (telas_pendencias_xml_016.py):
+      o nome mudado é o T-03, o "já existe" é o T-04 e o erro do nome repetido é o T-18 (e o M8 de telas_layout_72).
+
+Se um trecho do QML não for achado, o roteiro para ANTES de montar o QML e diz qual trecho falta (nunca monta um
+teste quebrado, que o qmltestrunner rejeitaria como "Incomplete binding" sem dizer o porquê).
 
     python3 app/testes/qml_t108_importacao_compartilhada.py [raiz do projeto]
 """
@@ -162,17 +170,10 @@ TestCase {
         property bool qPecasFornecedor: false
         property bool qCompras: false
         property int refeitas: 0
-        property var pendenciaAberta: null
-        property string chavePendencia: ""
-        property string pecaDesativadaId: ""
-        property bool corrigindoIdentificacao: false
-        // R6 (D-AUD-5, 25/11/2026): o painel também guarda se a pendência aberta está sendo descartada.
-        property bool descartando: false
         property bool liberada: true
         property bool fechou: false
         signal importou()
         function close() { fechou = true }
-        function carregarPendencias() {}
         function refazerPrevia(x) { refeitas += 1 }
         function dadosDaPrevia(comOpcoes) { return {} }
         function exigirSenhaDaTela(ok, cancel) {}
@@ -181,19 +182,24 @@ TestCase {
 %TEXTO%
 %LER%
 %DEPOIS_IMPORTAR%
-%ABRIR_PENDENCIA%
-%RESOLVER_NOVA%
+%ABRIR_PENDENCIAS%
         function linhas() { return %MODELO% }
         function alternar(linha, checked) {
 %ALTERNAR%
         }
     }
 
-    QtObject { id: campoCorrNome; property string texto: ""; property string erro: "" }
-    QtObject { id: campoCorrCodigo; property string texto: ""; property string erro: "" }
-    QtObject { id: campoCorrBarras; property string texto: ""; property string erro: "" }
-    QtObject { id: campoCorrUnidade; property string texto: ""; property string erro: "" }
-    QtObject { id: motivoDescarte; property string texto: ""; property string erro: "" }
+    // D22: o botão "Conferir pendências" da Compra, com a expressão e o clique copiados da TelaCompra.qml.
+    // `pendenciasXml` é o ImportarCadastros que a Compra tem dentro dela; aqui, o painel com o abrirPendencias real.
+    function botaoPendenciasVisivel(rascunho, compra) {
+        const tela = { rascunho: rascunho, compra: compra }
+        return %VIS_CONFERIR_PENDENCIAS%
+    }
+    function clicarConferirPendencias(compra) {
+        const tela = { compra: compra }
+        const pendenciasXml = painel
+        %CLIQUE_CONFERIR_PENDENCIAS%
+    }
 
     function visivel(modelData) { return %VISIVEL% }
     function textoJa(linha) { return %TEXTOJA% }
@@ -225,8 +231,6 @@ TestCase {
         linhaCompraFalsa.item = ({})
         painel.escolhas = null
         painel.fechou = false
-        painel.pendenciaAberta = null
-        painel.corrigindoIdentificacao = false
         painel.erro = ""
         painel.qClientes = false
         painel.qFornecedores = false
@@ -236,10 +240,6 @@ TestCase {
         telaCompraFalsa.compra = null
         linhaItem.item = ({})
         linhaItem.editavel = true
-        campoCorrNome.erro = ""
-        campoCorrCodigo.erro = ""
-        campoCorrBarras.erro = ""
-        campoCorrUnidade.erro = ""
     }
 
     function test_n1_com_erro_uma_mensagem_so_e_de_erro() {
@@ -342,30 +342,38 @@ TestCase {
         verify(t.indexOf("1 já estava em Compras") >= 0, t)
     }
 
-    function test_t111_corrigir_identificacao_envia_campos_no_resolver() {
-        painel.abrirPendencia({ id: "p-1", descricao: "CORREIA X", codigoFornecedor: "B-1", gtinComercial: "", unidade: "UN" })
-        compare(campoCorrNome.texto, "CORREIA X")
-        compare(campoCorrCodigo.texto, "B-1")
-        campoCorrNome.texto = "CORREIA GATES"
-        campoCorrCodigo.texto = "F1-200"
-        campoCorrUnidade.texto = "PC"
-        Api.respostas = [{ ok: true, dados: { produtoId: "prod-1", pendentes: 0 } }]
-        painel.resolverComoNova(true)
-        compare(Api.gravacoes.length, 1)
-        compare(Api.gravacoes[0].comando, "xml_pendencia_resolver")
-        compare(Api.gravacoes[0].dados.nome, "CORREIA GATES")
-        compare(Api.gravacoes[0].dados.codigoFornecedor, "F1-200")
-        compare(Api.gravacoes[0].dados.unidade, "PC")
-        compare(painel.pendenciaAberta, null)
+    // D22 (T038): a correção item a item saiu de Importar cadastros. Os três testes antigos (corrigir nome, código,
+    // barras e unidade no resolver; erro no campo do GTIN; erro do nome no campo certo) perderam o sentido de
+    // propósito: o assistente cadastra o lote, com o nome editável na linha (T-03 de telas_pendencias_xml_016.py),
+    // e o problema aparece na linha (T-18; M8 de telas_layout_72). Aqui fica a prova de que o caminho antigo saiu.
+    function test_d22_correcao_item_a_item_saiu() {
+        verify(%SEM_RESOLVER_POR_ITEM%,
+               "D22: nenhum QML de app/qml pode chamar xml_pendencia_resolver nem guardar a pendência aberta: %ONDE_RESOLVER%")
     }
 
-    function test_t111_corrigir_identificacao_erro_no_campo_gtin() {
-        painel.abrirPendencia({ id: "p-2", descricao: "FILTRO", codigoFornecedor: "B-2", gtinComercial: "", unidade: "UN" })
-        campoCorrBarras.texto = "12345"
-        Api.respostas = [{ ok: false, campo: "codigoBarras", erro: "GTIN inválido" }]
-        painel.resolverComoNova(true)
-        compare(campoCorrBarras.erro, "GTIN inválido")
-        verify(painel.pendenciaAberta !== null, "mantém a pendência aberta para ajustar")
+    function test_d22_compra_abre_o_assistente_com_a_chave_da_nota() {
+        clicarConferirPendencias({ chave: "35261112345678000199550010000012341000012345", pendentes: 2 })
+        compare(janelaFalsa.abertasProps.length, 1, JSON.stringify(janelaFalsa.abertasProps))
+        compare(janelaFalsa.abertasProps[0].nome, "TelaPendenciasXml")
+        compare(janelaFalsa.abertasProps[0].props.chaveNfe, "35261112345678000199550010000012341000012345")
+        compare(janelaFalsa.avisos.length, 0, "abrir o assistente não avisa nada")
+        compare(Api.gravacoes.length, 0, "abrir o assistente não grava nada")
+    }
+
+    function test_d22_sem_compra_o_assistente_abre_sem_filtro() {
+        clicarConferirPendencias(null)
+        compare(janelaFalsa.abertasProps.length, 1)
+        compare(janelaFalsa.abertasProps[0].nome, "TelaPendenciasXml")
+        compare(janelaFalsa.abertasProps[0].props.chaveNfe, "")
+        painel.abrirPendencias(undefined)
+        compare(janelaFalsa.abertasProps[1].props.chaveNfe, "", "chave ausente vira texto vazio, nunca undefined")
+    }
+
+    function test_d22_botao_so_com_pendencia_no_rascunho() {
+        verify(botaoPendenciasVisivel(true, { pendentes: 2 }), "rascunho com pendência mostra o botão")
+        verify(!botaoPendenciasVisivel(true, { pendentes: 0 }), "sem pendência, sem botão")
+        verify(!botaoPendenciasVisivel(false, { pendentes: 2 }), "compra lançada, sem botão")
+        verify(!botaoPendenciasVisivel(true, null), "sem compra carregada, sem botão")
     }
 
     function test_t111_h2_selecao_multipla_envia_caminhos_em_uma_chamada() {
@@ -377,17 +385,6 @@ TestCase {
         compare(Api.gravacoesDemoradas[0].dados.caminhos.length, 2, JSON.stringify(Api.gravacoesDemoradas[0].dados))
         compare(janelaFalsa.avisos.length, 1)
         verify(janelaFalsa.avisos[0].texto.indexOf("2 notas importadas") >= 0, janelaFalsa.avisos[0].texto)
-    }
-
-    function test_t111_h3_corrigir_envia_flag_e_erro_nome() {
-        painel.abrirPendencia({ id: "p-3", descricao: "CORREIA", codigoFornecedor: "B-1", gtinComercial: "", unidade: "UN" })
-        campoCorrNome.texto = ""
-        Api.respostas = [{ ok: false, campo: "nome", erro: "Informe o nome da peça." }]
-        painel.resolverComoNova(true)
-        compare(Api.gravacoes.length, 1)
-        compare(Api.gravacoes[0].dados.corrigir, true, "H3: deve enviar corrigir: true")
-        compare(campoCorrNome.erro, "Informe o nome da peça.", "H3: erro de nome deve ir para campoCorrNome")
-        verify(painel.pendenciaAberta !== null)
     }
 
     function test_t111_h9_linha_item_editavel_motivo_e_baixou() {
@@ -528,10 +525,30 @@ def runner():
     sys.exit("falta o qmltestrunner do Qt 6")
 
 
+FALTANDO = []
+
+
 def achar(padrao, texto, nome, grupo=0):
-    """O trecho do QML; sem ele, o teste reprova (a tela não tem o que se confere)."""
+    """O trecho do QML. Sem ele, anota o que falta: o main() para antes de montar o QML (nunca monta QML quebrado)."""
     m = re.search(padrao, texto, re.S | re.M)
-    return m.group(grupo) if m else f"/* FALTA: {nome} */ undefined"
+    if not m:
+        FALTANDO.append(nome)
+        return ""
+    return m.group(grupo)
+
+
+def resolver_por_item(qml):
+    """D22: os arquivos de app/qml que ainda guardam a correção item a item (devem ser nenhum)."""
+    achados = []
+    for nome in sorted(os.listdir(qml)):
+        if not nome.endswith(".qml"):
+            continue
+        fonte = open(os.path.join(qml, nome), encoding="utf-8").read()
+        for marca in ("xml_pendencia_resolver", "function abrirPendencia(", "function resolverComoNova(",
+                      "pendenciaAberta", "pecaDesativadaId"):
+            if marca in fonte:
+                achados.append(f"{nome}: {marca}")
+    return achados
 
 
 def main():
@@ -541,6 +558,7 @@ def main():
     compra = open(os.path.join(RAIZ, "app", "qml", "TelaCompra.qml"), encoding="utf-8").read()
     linha_item = open(os.path.join(RAIZ, "app", "qml", "LinhaItemCompra.qml"), encoding="utf-8").read()
     cad = open(os.path.join(RAIZ, "app", "qml", "ImportarCadastros.qml"), encoding="utf-8").read()
+    resolver_antigo = resolver_por_item(os.path.join(RAIZ, "app", "qml"))
     nota_bloco = achar(r"Nota \{\n\s*visible: text !== \"\"\n\s*text: \{\n(.*?)\n\s*\}\n\s*font\.pixelSize: 13", linha_item, "nota do item", 1)
     situacao_bloco = achar(r"readonly property string textoSituacao: \{\n(.*?)\n    \}\n", linha_compra, "textoSituacao", 1)
     trocas = {
@@ -556,23 +574,35 @@ def main():
         "%DESCARTAR%": achar(r"^    function descartar\(\) \{\n.*?^    \}\n", compra, "descartar"),
         "%NOTA_ITEM%": f"(function() {{\n{nota_bloco.replace('linha.', 'linhaItem.')}\n}})()",
         "%VIS_BAIXOU%": achar(r"// O custo baixou: o preço baixa junto\?\n\s*Rectangle \{\n\s*visible: ([^\n]+)", linha_item, "visivel custoBaixou", 1).replace("linha.", "linhaItem."),
-        "%TEM_ATALHO_PENDENCIAS%": "true" if ("abrirPendencias()" in compra and "Conferir pendências" in compra) else "false",
+        # D22: o atalho agora passa a chave da nota (abrirPendencias(tela.compra ? tela.compra.chave : "")).
+        "%TEM_ATALHO_PENDENCIAS%": "true" if ("pendenciasXml.abrirPendencias(" in compra and "Conferir pendências" in compra) else "false",
+        "%VIS_CONFERIR_PENDENCIAS%": achar(r"visible: (tela\.rascunho && !!tela\.compra && tela\.compra\.pendentes > 0)\n\s*text: \"Conferir pendências",
+                                           compra, "visible do botão Conferir pendências", 1),
+        "%CLIQUE_CONFERIR_PENDENCIAS%": achar(r"text: \"Conferir pendências.*?onClicked: (pendenciasXml\.abrirPendencias\([^\n]*\))\n",
+                                              compra, "onClicked do botão Conferir pendências", 1),
+        "%SEM_RESOLVER_POR_ITEM%": "false" if resolver_antigo else "true",
+        "%ONDE_RESOLVER%": ", ".join(resolver_antigo).replace('"', "'"),
         "%TEM_ATALHO_CONFERENCIA%": "true" if ("Conferir autorização…" in compra and "abrirConferenciaAoAbrir" in compra) else "false",
         "%TEM_COPIAR_CHAVE%": "true" if ("Copiar chave" in compra and "chaveSemEspacos.copy()" in compra) else "false",
         "%CAT%": achar(r"^    function cat\(codigo\) \{\n.*?^    \}\n", cad, "cat"),
         "%TEXTO%": achar(r"^    function texto\(n, um, varios\) \{\n.*?^    \}\n", cad, "texto"),
         "%LER%": achar(r"^    function lerArquivos\(\) \{\n.*?^    \}\n", cad, "lerArquivos"),
         "%DEPOIS_IMPORTAR%": achar(r"^    function depoisDeImportar\(r\) \{\n.*?^    \}\n", cad, "depoisDeImportar"),
-        "%ABRIR_PENDENCIA%": achar(r"^    function abrirPendencia\(p\) \{\n.*?^    \}\n", cad, "abrirPendencia"),
-        "%RESOLVER_NOVA%": achar(r"^    function resolverComoNova\(comCorrecao\) \{\n.*?^    \}\n", cad, "resolverComoNova"),
+        "%ABRIR_PENDENCIAS%": achar(r"^    function abrirPendencias\(chaveNfe\) \{\n.*?^    \}\n", cad, "abrirPendencias"),
         "%MODELO%": achar(r"model: (painel\.previa \? \[.*?\] : \[\])\n", cad, "o modelo da prévia", 1),
         "%VISIVEL%": achar(r"delegate: Rectangle \{\n\s*id: linha\n.*?\n\s*visible: ([^\n]*)\n", cad, "visible", 1),
         "%TEXTOJA%": achar(r"text: (\[linha\.modelData\.ja > 0 \?.*?\.join\(\"  ·  \"\))", cad, "o texto do já", 1),
         "%ALTERNAR%": achar(r"onToggled: \{\n(.*?)\n\s*\}\n\s*leftPadding", cad, "onToggled", 1),
     }
+    if FALTANDO:
+        sys.exit("T108: o QML mudou e estes trechos não foram achados (o teste não monta QML quebrado): "
+                 + "; ".join(FALTANDO))
     teste = TESTE
     for k, v in trocas.items():
         teste = teste.replace(k, v)
+    sobrou = sorted(set(re.findall(r"%[A-Z_]+%", teste)))
+    if sobrou:
+        sys.exit("T108: marcadores sem troca no QML do teste: " + ", ".join(sobrou))
     pasta = tempfile.mkdtemp(prefix="rustinho-qml-t108-")
     try:
         mod = os.path.join(pasta, "falsos")

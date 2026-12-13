@@ -617,7 +617,8 @@ FocusScope {
                             visible: tela.rascunho && !!tela.compra && tela.compra.pendentes > 0
                             text: "Conferir pendências (" + (tela.compra ? tela.compra.pendentes : 0) + ")"
                             tipo: "secundario"
-                            onClicked: pendenciasXml.abrirPendencias()
+                            // T038 (D22): o assistente abre filtrado por esta nota.
+                            onClicked: pendenciasXml.abrirPendencias(tela.compra ? tela.compra.chave : "")
                         }
                     }
 

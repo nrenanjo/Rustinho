@@ -16,8 +16,12 @@ Por tamanho, pelas medidas do programa (--medir-toque):
   R4  quando a janelinha está na altura máxima (o conteúdo não cabe), rolar o miolo leva ao último aviso e o
       Cadastrar continua inteiro à vista; quando cabe, todos os avisos já estão dentro da janelinha;
   R5  no alto (antes de rolar), o título e o Escolher arquivos estão dentro da janelinha.
-  R6  (no código, T077/AUD-X-1) o erro do Cadastrar, o aviso dos arquivos e o "Abrir a peça" ficam FORA do miolo que
-      rola, logo acima do Cadastrar: quem rolou até o fim e apertou o Cadastrar vê a recusa.
+  R6  (no código, T077/AUD-X-1) o erro do Cadastrar e o aviso dos arquivos EXISTEM e ficam FORA do miolo que rola,
+      entre ele e o Cadastrar: quem rolou até o fim e apertou o Cadastrar vê a recusa;
+  R6b (no código, T038 da 016, D22) o botão "Abrir a peça" da pendência com peça desativada não existe mais na
+      janelinha: as pendências saíram dela para o assistente TelaPendenciasXml; lá, escolher uma peça desativada
+      é recusado na própria linha ("Reative a peça ou escolha outra") e a outra opção grava (caso 6 de
+      telas_importar_cadastros.py).
 
 Os tamanhos são lógicos. No Qt, a escala de 125% e de 150% desenha a mesma tela numa janela lógica menor (ex.: 1366 ×
 768 a 150% são 911 × 512 lógicos); por isso, os tamanhos de 125% e 150% entram como janelas lógicas desse tamanho. Não
@@ -69,7 +73,11 @@ QML_DO_IMPORTAR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
 
 
 def dentro_da_rolagem(caminho=QML_DO_IMPORTAR):
-    """R6: o que devia ficar fora do Flickable do miolo e está dentro dele (no texto do QML)."""
+    """R6 e R6b, no texto do QML. Devolve (dentro, faltando_fora, abrir_a_peca):
+    - dentro: o que devia ficar fora do Flickable do miolo e está dentro dele;
+    - faltando_fora: o que devia existir entre o fim do Flickable e o Cadastrar e não está lá (T038 da 016: antes o
+      caso só olhava se NÃO estava dentro, e passaria em silêncio com o erro ou o aviso apagados da janelinha);
+    - abrir_a_peca: o botão "Abrir a peça" (text: "Abrir a peça") ainda na janelinha, que a D22 tirou."""
     texto = open(caminho, encoding="utf-8").read()
     marca = texto.index('objectName: "rolagemDoImportar"')
     inicio = texto.rindex("Flickable {", 0, marca)
@@ -80,7 +88,14 @@ def dentro_da_rolagem(caminho=QML_DO_IMPORTAR):
             fim = i
             break
     miolo = texto[inicio:fim]
-    return [nome for nome in ("TextoErro", "painel.avisoArquivos", '"Abrir a peça"') if nome in miolo]
+    cadastrar = texto.find('text: "Cadastrar"', fim)
+    depois = texto[fim:cadastrar] if cadastrar >= 0 else ""
+    dentro = [nome for nome in ("TextoErro", "painel.avisoArquivos") if nome in miolo]
+    faltando_fora = [nome for nome in ("TextoErro {", "text: painel.avisoArquivos") if nome not in depois]
+    if cadastrar < 0:
+        faltando_fora.append('text: "Cadastrar" (depois do miolo)')
+    abrir_a_peca = 'text: "Abrir a peça"' in texto
+    return dentro, faltando_fora, abrir_a_peca
 
 
 def xdo(*args):
@@ -186,9 +201,11 @@ def main():
         print(("✔ " if condicao else "✘ ") + nome + ("" if condicao else f" ({detalhe})"))
         certo &= bool(condicao)
 
-    dentro = dentro_da_rolagem()
-    ok("R6: o erro, o aviso dos arquivos e o Abrir a peça ficam fora do miolo que rola (acima do Cadastrar)",
-       not dentro, f"dentro da rolagem: {dentro}")
+    dentro, faltando_fora, abrir_a_peca = dentro_da_rolagem()
+    ok("R6: o erro e o aviso dos arquivos existem e ficam fora do miolo que rola (acima do Cadastrar)",
+       not dentro and not faltando_fora, f"dentro da rolagem: {dentro}; faltando entre o miolo e o Cadastrar: {faltando_fora}")
+    ok("R6b: o \"Abrir a peça\" das pendências não existe mais na janelinha (D22: as pendências vão ao assistente)",
+       not abrir_a_peca, "o botão text: \"Abrir a peça\" ainda está no ImportarCadastros.qml")
     antes = os.environ.get("RUSTINHO_ARGS_TESTE")
     os.environ["RUSTINHO_ARGS_TESTE"] = ((antes or "") + " --medir-toque").strip()
     try:

@@ -2,8 +2,9 @@
 """0.9.19 Beta, T024c (010; `plano_T024c.md` com as emendas E-C1 a E-C3): ESCP e RCOP na tela.
 
 ESCP, "Escolher peça existente" nas pendências de identificação XML (loja `montar_pendencias_com_caixa`):
-- E1: escolher a peça liga a pendência (`situacao = 'resolvida'` com a peça clicada), fecha "Qual é a peça?" e
-  mostra "Item do XML associado à peça.".
+- E1: escolher a peça liga a pendência (`situacao = 'resolvida'` com a peça clicada) e fecha "Qual é a peça?". Desde a
+  016 (D22) o caminho é o assistente das pendências (TelaPendenciasXml): nas novas, "Já existe: escolher a peça", a
+  linha diz "Será ligada a…" e o Ctrl+Enter cadastra; nas escolhas, "Escolher a peça" e o Enter confirma.
 - E2: a busca abre com a primeira palavra da descrição ("pastilha"), a nota diz "Na nota: <descrição> · cód. <código>"
   e a lista só tem "PASTILHA…".
 - E3: zero TypeError/ReferenceError, "Binding loop", "polish loop" e "Rustinho: escolher peça sem id" no registro.
@@ -365,19 +366,35 @@ def foto_coberta(rr, sufixo, retangulos):
 
 # ---- ESCP ----
 
-def pendencia_na_tela(pasta, t):
-    """(id, descrição, código do fornecedor) da pendência aberta: a pendente cuja descrição está na tela."""
+def pendencia_da_nota(pasta, t):
+    """(id, descrição, código do fornecedor) da pendente que a janelinha cita: "Na nota: <descrição>  ·  cód. <código>"
+    (espaços normalizados). None se nenhuma casa (a nota errada, como o id interno, ou nenhuma nota)."""
     c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
     try:
         linhas = c.execute("SELECT id, descricao, codigo_fornecedor FROM xml_pendencia_identificacao "
                            "WHERE situacao = 'pendente'").fetchall()
     finally:
         c.close()
-    na_tela = {base.simples(tx) for _, _, tx in so_textos(t)}
+    na_tela = {re.sub(r"\s+", " ", tx).strip() for _, _, tx in so_textos(t)}
     for linha in linhas:
-        if base.simples(linha[1]) in na_tela:
+        cod = linha[2] or ""
+        referencia = re.sub(r"\s+", " ", f"Na nota: {linha[1]}" + (f"  ·  cód. {cod}" if cod else "")).strip()
+        if referencia in na_tela:
             return linha
     return None
+
+
+def geo_de(t, nome):
+    """[(x, y, texto)] da linha GEO do item com esse objectName (x, y = o centro), ou []."""
+    return [(x, y, tx) for x, y, tx in t if tx.startswith(f"GEO:{nome}:")]
+
+
+def clicar_geo(rr, t, nome):
+    achados = geo_de(t, nome)
+    if achados:
+        clicar_ponto(rr, achados[0][0], achados[0][1])
+        time.sleep(0.6)
+    return bool(achados)
 
 
 def caso_escp(fotos, logs):
@@ -392,25 +409,34 @@ def caso_escp(fotos, logs):
         rr.redimensionar(1920, 1080)
         rr.entrar("Ana")
         time.sleep(4)
-        t = rr.textos()
-        abrir = igual(t, "Abrir pendência")
-        if not abrir:
-            rr.foto("-0-sem-lista")
-            conferir("E1", "escolher a peça liga a pendência", REPROVA, "a lista não mostrou “Abrir pendência”")
-            conferir("E2", "a busca abre com a primeira palavra e a referência com o código", REPROVA, "idem")
-            return
-        clicar_ponto(rr, abrir[0][0], abrir[0][1])
-        time.sleep(1.2)
-        t = rr.textos()
-        pend = pendencia_na_tela(modelo, t)
-        escolher = igual(t, "Escolher peça existente")
-        if not pend or not escolher:
-            rr.foto("-1-sem-pendencia")
-            detalhe = f"pendência na tela {bool(pend)}; botão Escolher {bool(escolher)}"
+        # 016 (D22): a faixa de Peças abre o assistente das pendências; a aba "Pendências de identificação" da
+        # janelinha acabou. A busca da peça abre pela linha das novas ("Já existe: escolher a peça") ou, na página
+        # das escolhas, pela opção "Escolher a peça".
+        t = d.esperar(rr, lambda x: bool(geo_de(x, "botaoRevisarNovas") or geo_de(x, "botaoComecarEscolhas")), 15)
+        caminho = "novas" if geo_de(t, "botaoRevisarNovas") else "escolhas" if geo_de(t, "botaoComecarEscolhas") else ""
+        if caminho == "novas":
+            clicar_geo(rr, t, "botaoRevisarNovas")
+            t = d.esperar(rr, lambda x: bool(geo_de(x, "nomeLinha0")), 8)
+            clicar_geo(rr, t, "nomeLinha0")
+            time.sleep(0.5)
+            base.xdo("key", "Return")
+            t = d.esperar(rr, lambda x: bool(geo_de(x, "acaoJaExiste")), 6)
+            porta = geo_de(t, "acaoJaExiste")
+        elif caminho == "escolhas":
+            clicar_geo(rr, t, "botaoComecarEscolhas")
+            # A opção da busca se chama "Escolher a peça" ou "Escolher outra peça", conforme o motivo.
+            t = d.esperar(rr, lambda x: bool(igual(x, "Escolher a peça") or igual(x, "Escolher outra peça")), 8)
+            porta = igual(t, "Escolher a peça") or igual(t, "Escolher outra peça")
+        else:
+            porta = None
+        if not porta:
+            rr.foto("-0-sem-assistente")
+            detalhe = f"o assistente não chegou à porta da busca (caminho “{caminho or 'nenhum'}”)"
             conferir("E1", "escolher a peça liga a pendência", REPROVA, detalhe)
             conferir("E2", "a busca abre com a primeira palavra e a referência com o código", REPROVA, detalhe)
             return
-        pid, descricao, cod = pend
+        time.sleep(0.5)
+        t = rr.textos()
         # Rodada t024c_a2: no Qt 6.8.3, peças com os mesmos nomes ficam visíveis atrás da janelinha. Por isso as
         # peças da janelinha são as que estão em lugar novo (posição e texto), abaixo da busca dela e na largura dela.
         antes = {(x, y, tx) for x, y, tx in so_textos(t)}
@@ -434,7 +460,7 @@ def caso_escp(fotos, logs):
             return sorted((y, x, n) for x, y, n in so_textos(tx)
                           if n in nomes and (x, y, n) not in antes and bx <= x <= bx + bw and y > by + bh)
 
-        clicar_ponto(rr, escolher[0][0], escolher[0][1])
+        clicar_ponto(rr, porta[0][0], porta[0][1])
         # Espera a janelinha com a busca dela; a lista pode vir vazia (o defeito de hoje), então não espera peças aqui.
         t2 = d.esperar(rr, lambda x: bool(achar(x, "Qual é a peça?")) and campo_da_janelinha(x) is not None, 10)
         time.sleep(0.5)
@@ -442,8 +468,18 @@ def caso_escp(fotos, logs):
         rr.foto("-2-qual-e-a-peca")
         novos = pecas_da_janelinha(t2)
         busca = bool(igual(t2, "pastilha"))
-        referencia = re.sub(r"\s+", " ", f"Na nota: {descricao}" + (f"  ·  cód. {cod}" if cod else "")).strip()
-        nota = any(re.sub(r"\s+", " ", tx).strip() == referencia for _, _, tx in so_textos(t2))
+        # A pendência da busca é a que a janelinha cita em "Na nota: <descrição>  ·  cód. <código>" (a nota certa).
+        pend = pendencia_da_nota(modelo, t2)
+        nota = pend is not None
+        if not nota:
+            notas = [tx for _, _, tx in so_textos(t2) if tx.startswith("Na nota:")]
+            rr.foto("-2-sem-nota")
+            conferir("E2", "a busca abre com a primeira palavra e a referência com o código", REPROVA,
+                     f"busca com “pastilha” {busca}; nenhuma pendência aberta casa com a nota da janelinha "
+                     f"(na janelinha: {notas})")
+            conferir("E1", "escolher a peça liga a pendência", REPROVA, "sem a pendência da busca")
+            return
+        pid, descricao, cod = pend
         so_pastilha = bool(novos) and all(tx.startswith("PASTILHA") for _, _, tx in novos)
         conferir("E2", "a busca abre com a primeira palavra e a referência com o código",
                  OK if busca and nota and so_pastilha else REPROVA,
@@ -474,7 +510,25 @@ def caso_escp(fotos, logs):
         t3 = rr.textos()
         rr.foto("-3-depois")
         fechou = not achar(t3, "Qual é a peça?")
-        aviso = bool(achar(t3, "Item do XML associado à peça"))
+        # 016: a escolha fica na tela até a pessoa confirmar. Nas novas, a linha diz "Será ligada a <código> · <nome>"
+        # e o Ctrl+Enter cadastra; nas escolhas, a peça buscada aparece na opção e o Enter confirma.
+        if caminho == "novas":
+            aviso = bool(achar(t3, "Será ligada a")) and bool(achar(t3, escolhida))
+            base.xdo("key", "ctrl+Return")
+        else:
+            aviso = bool(achar(t3, escolhida))
+            base.xdo("key", "Return")
+
+        def situacao_agora():
+            c = sqlite3.connect(os.path.join(modelo, "rustinho.db"))
+            try:
+                return c.execute("SELECT situacao FROM xml_pendencia_identificacao WHERE id = ?", (pid,)).fetchone()[0]
+            finally:
+                c.close()
+        fim = time.time() + 15
+        while situacao_agora() == "pendente" and time.time() < fim:
+            time.sleep(0.5)
+        rr.foto("-4-confirmou")
         c = sqlite3.connect(os.path.join(modelo, "rustinho.db"))
         try:
             situacao, produto = c.execute("SELECT situacao, produto_id FROM xml_pendencia_identificacao WHERE id = ?",

@@ -412,7 +412,9 @@ ApplicationWindow {
             // T081 F1, item 2 (dono, 09/12): a devolução, a lista de etiquetas e a contagem do fechamento do caixa.
             devolucao: ["TelaDevolucao", { vendaId: res.alvoId || "" }],
             etiquetas: ["TelaEtiquetas", {}],
-            caixa: ["TelaCaixa", {}]
+            caixa: ["TelaCaixa", {}],
+            // 016 T038 (R1.28, T2-12, M-90b): o trabalho do assistente de pendências de identificação volta onde parou.
+            pendencias_xml: ["TelaPendenciasXml", {}]
         }
         let destino = mapaTelas[res.tipo]
         if (!destino && res.tipo === "guia" && aberto.estado && typeof aberto.estado.tela === "string"
@@ -665,6 +667,13 @@ ApplicationWindow {
     function confirmar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma) {
         dialogo.perguntar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma)
     }
+    // 016 T038 (contrato §6): a pergunta com um segundo botão que só fecha ("Manter" no "Desfazer este lote?").
+    function confirmarComManter(titulo, mensagem, textoBotao, funcao, tipo, textoManter) {
+        dialogo.prepararPergunta(titulo, mensagem, textoBotao, funcao, tipo, false)
+        dialogo.textoOutro = textoManter || "Manter"
+        dialogo.aoOutro = () => {}
+        dialogo.open()
+    }
 
     // T081 F2 (dono, 09/12): a janelinha de descartar oferece também "Anotar", que guarda o preenchimento nos
     // Rascunhos (marcado como deixado para depois) e volta. `anotar` devolve true quando guardou; só então avisa e
@@ -761,6 +770,14 @@ ApplicationWindow {
             nome: "abrir o caixa",
             titulo: "Abra o caixa para receber",
             texto: "Conte o troco da gaveta e toque em Abrir caixa. Depois o Rustinho volta para %1 e você continua o recebimento."
+        },
+        // 016 T038 (R1.10, T-12): os itens de XML que esperam o gerente (disputa de código entre caixas) se resolvem
+        // em Diferenças entre caixas; quando não sobra nenhum, o Rustinho volta ao assistente.
+        "pecas.disputa": {
+            tela: "TelaConfiguracoes", propriedades: { secao: "duplicatas" }, campos: ["disputa"],
+            nome: "a escolha do gerente nas Diferenças entre caixas",
+            titulo: "Itens de XML esperando o gerente",
+            texto: "Escolha a peça de cada item em Diferenças entre caixas. Depois o Rustinho volta para %1."
         }
     })
     property var guiaAtiva: null
@@ -1989,6 +2006,10 @@ ApplicationWindow {
         // TESTE_PILHA é consumido pelo teste visual da Etapa 1 (caso F) para
         // confirmar que Fiscal → Loja reutiliza Configurações sem empilhar outra tela.
         linhas.push("0\t0\tTESTE_PILHA:" + pilha.depth)
+        // 016 T038 (E-01g, T-03b; M-43, M-27d): o que a tela de cima tem no modelo, quando ela diz (o assistente de
+        // pendências: "<página>:<linhas no modelo>|<total>|<marcadas>|<nomes mudados>|<desmarcadas>").
+        if (pilha.currentItem && typeof pilha.currentItem.modeloParaTeste === "string")
+            linhas.push("0\t0\tMODELO:" + pilha.currentItem.modeloParaTeste)
         // N6 e YVZ4 (18/11/2026): os roteiros esperam o fim do instante em que
         // o clique é descartado antes de clicar. Só para os testes.
         linhas.push("0\t0\tTESTE_CLIQUE_DESCARTADO:" + (janela.descartandoClique ? 1 : 0))
