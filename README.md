@@ -51,4 +51,4 @@ A cada envio, o GitHub testa e monta o AppImage e o ZIP portátil do Windows (`.
 
 ## Licença
 
-[MIT](LICENSE). As fontes (Cormorant Garamond, Source Sans 3 e Source Serif 4) têm licença OFL, em `app/fontes/LICENCAS/`. O rclone, que vai junto nos instaladores, é MIT.
+[MIT](LICENSE). As fontes (Cormorant Garamond, Source Sans 3, Source Serif 4 e, no cartão do código de recuperação, Edu NSW ACT Cursive e JetBrains Mono) têm licença OFL, em `app/fontes/LICENCAS/`. O rclone, que vai junto nos instaladores, é MIT.

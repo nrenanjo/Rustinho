@@ -590,6 +590,10 @@ ApplicationWindow {
             codigoDeRecuperacao.codigo = r.dados.codigo
             // T022: a matriz do QR vem na mesma resposta; sem ela (o QR falhou no núcleo), só o texto aparece.
             codigoDeRecuperacao.matriz = Array.isArray(r.dados.matriz) ? r.dados.matriz : []
+            // T024: o que o cartão do Print leva além do código e da matriz.
+            codigoDeRecuperacao.loja = r.dados.loja || ""
+            codigoDeRecuperacao.computador = r.dados.computador || ""
+            codigoDeRecuperacao.geradoEm = r.dados.geradoEm || ""
             codigoDeRecuperacao.open()
         }
     }
@@ -599,6 +603,17 @@ ApplicationWindow {
         property string codigo: ""
         // T022 (016, D16, T5-1): a matriz do QR do mesmo código (linhas de '0' e '1'); limpa junto com o código.
         property var matriz: []
+        // T024 (016): a loja, o computador e a data do cartão do Print; limpos junto com o código.
+        property string loja: ""
+        property string computador: ""
+        property string geradoEm: ""
+        // T039 parecer 2, M5: o código inteiro dentro da parte à vista da rolagem. Com letra maior (outro sistema) ou
+        // janela baixa, a rolagem pode deixar o código fora da vista; aí o "Anotei" espera e a nota pede para rolar,
+        // para ninguém fechar a janelinha sem ter visto o código (ele não aparece outra vez).
+        readonly property bool codigoAVista: rolagemDoCodigo.height > 0
+            && rolagemDoCodigo.contentY <= gradeDoCodigo.y + codigoMostrado.y + 1
+            && rolagemDoCodigo.contentY + rolagemDoCodigo.height + 1
+               >= gradeDoCodigo.y + codigoMostrado.y + codigoMostrado.height
         comSeta: false
         closePolicy: Popup.NoAutoClose
         // T022: na janela larga o QR fica ao lado do código; a janelinha alarga para a letra do código não encolher.
@@ -607,14 +622,59 @@ ApplicationWindow {
         // "Anotei", o "Fechar mesmo assim" e o que vier depois); nenhum caminho guarda o código depois de fechar.
         // Revisão 31, N3: menos quando a guia "Ver o registro" fecha as janelinhas para reabri-las na volta
         // (fechandoParaGuia): o núcleo já entregou o código e não o dá de novo.
+        // T024 (D18, S-17): no Windows, a janela sai das capturas enquanto o código está à vista (nos outros sistemas
+        // a chamada não faz nada).
+        onOpened: {
+            Sistema.excluir_da_captura(true)
+            ajusteDoCodigo.vezes = 0
+            ajusteDoCodigo.restart()
+        }
         onClosed: {
+            Sistema.excluir_da_captura(false)
+            printDoCodigo.limpar()
             if (fechandoParaGuia)
                 return
             codigo = ""
             matriz = []
+            loja = ""
+            computador = ""
+            geradoEm = ""
+        }
+        // T039 (rodada t039e, T-27 em 340 × 480): a nota de rolar ocupa lugar; quando ela aparecia num tamanho de
+        // passagem, a rolagem encolhia e o código ficava preso fora da vista mesmo no tamanho em que caberia. Depois de
+        // abrir e de cada mudança do tamanho da janela, a rolagem leva o código para a vista quando ele cabe nela.
+        // Só nesses momentos: a rolagem que a pessoa faz (para reler o título, por exemplo) não é desfeita.
+        function trazerCodigoAVista() {
+            const f = rolagemDoCodigo
+            const maximo = Math.max(0, f.contentHeight - f.height)
+            if (f.contentY > maximo)
+                f.contentY = maximo
+            const topo = gradeDoCodigo.y + codigoMostrado.y
+            const fim = topo + codigoMostrado.height
+            if (codigoAVista || f.height < codigoMostrado.height)
+                return
+            f.contentY = fim > f.contentY + f.height ? Math.min(maximo, fim - f.height) : Math.max(0, topo)
         }
         contentItem: ColumnLayout {
             spacing: Tema.estreito ? 10 : 14
+            // A rolagem espera o arranjo assentar (a nota some, a rolagem cresce) e confere de novo, até 3 vezes.
+            Timer {
+                id: ajusteDoCodigo
+                property int vezes: 0
+                interval: 80
+                onTriggered: {
+                    if (!codigoDeRecuperacao.opened)
+                        return
+                    codigoDeRecuperacao.trazerCodigoAVista()
+                    if (++vezes < 3)
+                        restart()
+                }
+            }
+            Connections {
+                target: Tema
+                function onAlturaChanged() { ajusteDoCodigo.vezes = 0; ajusteDoCodigo.restart() }
+                function onLarguraChanged() { ajusteDoCodigo.vezes = 0; ajusteDoCodigo.restart() }
+            }
             // T022: na janela estreita, com o QR em cima, o miolo rola se não couber, e o "Anotei" fica sempre à vista.
             Flickable {
                 id: rolagemDoCodigo
@@ -640,15 +700,20 @@ ApplicationWindow {
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
+                    // T039 parecer 2, M5: na janela baixa, a mesma nota mais curta, para sobrar folga ao código.
                     Nota {
-                        text: "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a "
-                              + "senha de gerente for esquecida, ele permite restaurar a cópia de segurança da loja. "
-                              + "Ele não aparece outra vez. Confira letra por letra."
+                        text: Tema.baixo
+                              ? "Anote num papel, confira letra por letra e guarde longe do computador. Se a senha de "
+                                + "gerente for esquecida, ele restaura a cópia da loja. Não aparece outra vez."
+                              : "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a "
+                                + "senha de gerente for esquecida, ele permite restaurar a cópia de segurança da loja. "
+                                + "Ele não aparece outra vez. Confira letra por letra."
                         Layout.fillWidth: true
                     }
                     // T022 (contrato_telas §9): o QR de 176 px ao lado do código; na janela estreita, em cima dele, com
                     // 140 px. Sem a matriz (o QR falhou no núcleo), ele não aparece e o código ocupa a linha toda.
                     GridLayout {
+                        id: gradeDoCodigo
                         columns: Tema.estreito ? 1 : 2
                         columnSpacing: 20
                         // T022 (rodada t022b): no Qt 6.8.3 a linha do código sai 1 px mais alta e passava da área à
@@ -689,17 +754,53 @@ ApplicationWindow {
                             Layout.alignment: Qt.AlignVCenter
                         }
                     }
+                    // Revisão 32, achado 3 (S-16, D18; contrato §9 "Embaixo"): a legenda do QR, embaixo do código, para
+                    // ninguém fotografar a tela (a foto vai à galeria na nuvem). Sem o QR, ela não aparece.
+                    Nota {
+                        objectName: "legendaDoQr"
+                        text: "Leia o QR com um gerenciador de senhas, ou imprima a imagem. Não fotografe a tela."
+                        visible: qrDoCodigo.visible
+                        Layout.fillWidth: true
+                    }
                 }
             }
-            Botao {
-                text: "Anotei"
-                icone: "check"
+            Nota {
+                objectName: "notaRolarAteOCodigo"
+                text: "Role para ver o código inteiro. O “Anotei” libera quando ele aparece."
+                visible: !codigoDeRecuperacao.codigoAVista
+                Layout.fillWidth: true
+            }
+            RowLayout {
+                spacing: 10
                 Layout.alignment: Qt.AlignRight
-                // T022 (revisão 30, achado 6): quem limpa o código e a matriz é o onClosed do Painel (o T-26 o confere).
-                onClicked: codigoDeRecuperacao.close()
+                // T024 (016, D17): o Print salva o cartão do código como imagem, pelo diálogo de salvar do sistema. Sem
+                // a matriz (o QR falhou no núcleo), não há cartão, e o botão não aparece. Não fecha a janelinha.
+                Botao {
+                    objectName: "botaoPrintDoCodigo"
+                    text: "Print"
+                    tipo: "secundario"
+                    visible: codigoDeRecuperacao.matriz.length > 0
+                    onClicked: printDoCodigo.comecar(JSON.stringify({
+                                                         codigo: codigoDeRecuperacao.codigo,
+                                                         matriz: codigoDeRecuperacao.matriz,
+                                                         loja: codigoDeRecuperacao.loja,
+                                                         computador: codigoDeRecuperacao.computador,
+                                                         geradoEm: codigoDeRecuperacao.geradoEm
+                                                     }), codigoDeRecuperacao.geradoEm)
+                }
+                Botao {
+                    text: "Anotei"
+                    icone: "check"
+                    enabled: codigoDeRecuperacao.codigoAVista
+                    // T022 (revisão 30, achado 6): quem limpa o código e a matriz é o onClosed do Painel (o T-26 o
+                    // confere).
+                    onClicked: codigoDeRecuperacao.close()
+                }
             }
         }
     }
+
+    PrintDoCodigo { id: printDoCodigo }
 
     function avisar(texto, tipo) {
         // I6: a repetição devolveu "ok" sem gravar de novo (a operação já estava feita).
@@ -735,6 +836,15 @@ ApplicationWindow {
         dialogo.open()
     }
 
+    // 016 T024 (D31): a pergunta com um segundo caminho principal (o Print na nuvem: "Escolher outro lugar"). O botão
+    // de confirmar é o secundário e não abre com o foco: o Enter escolhe o caminho seguro.
+    function confirmarComOutro(titulo, mensagem, textoBotao, funcao, textoOutro, aoOutro) {
+        dialogo.prepararPergunta(titulo, mensagem, textoBotao, funcao, "secundario", false)
+        dialogo.textoOutro = textoOutro
+        dialogo.aoOutro = aoOutro
+        dialogo.open()
+    }
+
     // T081 F2 (dono, 09/12): a janelinha de descartar oferece também "Anotar", que guarda o preenchimento nos
     // Rascunhos (marcado como deixado para depois) e volta. `anotar` devolve true quando guardou; só então avisa e
     // volta — se não deu para guardar, a pessoa fica na tela com tudo o que tinha.
@@ -754,7 +864,21 @@ ApplicationWindow {
     // Mudou só no rascunho: fica o anotado. Mudou só no cadastro: fica o de agora. Mudou nos dois, cada um de um
     // jeito: vai para `conflitos` (a pessoa escolhe). Campo que a base não tem (rascunho de antes) fica o anotado.
     function mesclarRascunho(base, anotado, atual) {
-        const json = v => JSON.stringify(v === undefined ? null : v)
+        // Revisão 33, R1: a base e o anotado voltam do núcleo com as chaves em ordem alfabética (serde_json sem
+        // preserve_order) e o atual vem do coletar() na ordem em que a tela monta. A comparação é pela forma canônica
+        // (chaves ordenadas em todos os níveis); sem isso, preços, aplicações e veículos iguais pareciam mudados.
+        const canonico = v => {
+            if (Array.isArray(v))
+                return v.map(canonico)
+            if (v !== null && typeof v === "object") {
+                const o = {}
+                for (const k of Object.keys(v).sort())
+                    o[k] = canonico(v[k])
+                return o
+            }
+            return v === undefined ? null : v
+        }
+        const json = v => JSON.stringify(canonico(v))
         const ficha = Object.assign({}, anotado)
         const conflitos = []
         for (const k of Object.keys(anotado)) {
@@ -2074,8 +2198,8 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_PILHA:" + pilha.depth)
         // 016 T038 (E-01g, T-03b; M-43, M-27d): o que a tela de cima tem no modelo, quando ela diz (o assistente de
         // pendências: "<página>:<linhas no modelo>|<total>|<marcadas>|<nomes mudados>|<desmarcadas>").
-        if (pilha.currentItem && typeof pilha.currentItem.modeloParaTeste === "string")
-            linhas.push("0\t0\tMODELO:" + pilha.currentItem.modeloParaTeste)
+        if (pilha.currentItem && typeof pilha.currentItem.modeloParaTeste === "function")
+            linhas.push("0\t0\tMODELO:" + pilha.currentItem.modeloParaTeste())
         // N6 e YVZ4 (18/11/2026): os roteiros esperam o fim do instante em que
         // o clique é descartado antes de clicar. Só para os testes.
         linhas.push("0\t0\tTESTE_CLIQUE_DESCARTADO:" + (janela.descartandoClique ? 1 : 0))
@@ -2124,6 +2248,9 @@ ApplicationWindow {
         // também com a janelinha fechada. TESTE_CODIGO_GUARDADO:<caracteres do código>|<linhas da matriz>
         linhas.push("0\t0\tTESTE_CODIGO_GUARDADO:" + codigoDeRecuperacao.codigo.length + "|"
                     + (codigoDeRecuperacao.matriz ? codigoDeRecuperacao.matriz.length : 0))
+        // T024 (T-21, M-69k): quantas vezes o cartão foi desenhado para gravar (-1 no programa da loja) e se o Print
+        // ainda guarda os dados do cartão (1) ou não (0).
+        linhas.push("0\t0\tTESTE_PRINT:" + Sistema.desenhos_do_print() + "|" + (printDoCodigo.dados !== "" ? 1 : 0))
         console.info("TEXTOS-DA-TELA-INICIO\n" + linhas.join("\n") + "\nTEXTOS-DA-TELA-FIM")
     }
     // A15 (--medir-toque): onde o dedo aciona cada controle. Botões, caixas

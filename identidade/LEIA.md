@@ -1,9 +1,9 @@
-> **0.9.18-dev (experimental):** a fonte oficial dos ícones passou a ser `identidade/planeta-roxo-crescente.png` (PNG original com transparência, SHA-256 `b971216718df9bfd…`). Os ícones são gerados por `identidade/gerar_icones_planeta.py`. O `gerar_icones.py` e a `rustinho-icone-original.png` (engrenagem) ficam como histórico da 0.9.17.
-
 # Identidade visual do Rustinho — ícone
 
-**Fonte única:** `identidade/rustinho-icone-original.png` (1254 × 1254, RGBA, opaca; enviada pelo dono do projeto em 20/10/2026).
-O arquivo nunca é alterado. `identidade/gerar_icones.py` só **redimensiona** (Lanczos) o quadrado inteiro: sem recorte, sem borda extra, sem distorção, cores RGB iguais. Para refazer tudo: `python3 identidade/gerar_icones.py` (precisa do Pillow); para só conferir se os arquivos batem com a fonte: `python3 identidade/gerar_icones.py --conferir` (sai com erro se algo estiver diferente).
+**Fonte oficial desde a 0.9.20:** `identidade/rustinho-logo-perola-lua.png` (a pérola diante da lua rosa de borda dourada; enviada pelo dono em 12/12/2026, D57; SHA-256 `531b08fbae9911e4…`).
+O arquivo nunca é alterado. Os ícones são gerados por `identidade/gerar_icones_logo.py`: limpa só o ruído da transparência, recorta no desenho, centraliza com 2% de folga e redimensiona (Lanczos). Para refazer tudo: `python3 identidade/gerar_icones_logo.py` (precisa do Pillow); para só conferir: `python3 identidade/gerar_icones_logo.py --conferir` (compara pixel a pixel e sai com erro se algo estiver diferente). A CI faz essa conferência em todo envio, pelo `app/testes/estatico_icones_logo.py` (testes soltos).
+
+**Não rode os geradores antigos:** eles apagariam a logo nova. Ficam só como histórico: `gerar_icones_planeta.py` com `planeta-roxo-crescente.png` (0.9.18 e 0.9.19) e `gerar_icones.py` com `rustinho-icone-original.png` (a engrenagem da 0.9.17). O Android está suspenso: o gerador novo não escreve em `android/`, e os ícones do Android ficam como estão. O planeta da pílula do tema "Planeta Roxo" (`app/icone/planeta.png`) é a figura do tema, não a marca.
 
 ## Quem usa cada arquivo
 

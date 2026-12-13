@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
+[features]
+# T023 (016): o build de teste. Liga o modo `--teste-cartao-codigo` (desenha o cartão do código e grava o PNG e o
+# plano do desenho). O programa da loja é montado sem esta feature e não tem nada disso.
+build-de-teste = []
+
 [dependencies]
 rustinho-nucleo = { path = "../nucleo" }
 cxx = "1.0.176"

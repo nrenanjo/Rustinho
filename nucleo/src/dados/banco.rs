@@ -816,6 +816,15 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (36, "table", "loja_livres"),
         // 0037 (0.9.20, 016 T075): a marca da peça apagada que tem história.
         (37, "table", "produto_apagado"),
+        // 0038 (016 T030, revisão 33 M2): a tabela das pendências foi refeita, e os lotes da importação nasceram.
+        (38, "table", "xml_lote"),
+        (38, "table", "xml_lote_item"),
+        (38, "index", "xml_lote_quando"),
+        (38, "index", "xml_lote_item_pendencia"),
+        (38, "index", "xml_pendencia_situacao"),
+        (38, "index", "xml_pendencia_fornecedor"),
+        // 0039 (016 T035): as pendências resolvidas por fornecedor, código e descrição.
+        (39, "index", "xml_pendencia_resolvida"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -854,6 +863,36 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         )?;
         if !tem_coluna {
             return Err(Erro::Interno("falta a coluna p4_convite.autorizacao".into()));
+        }
+    }
+    // 0038 (016 T030, revisão 33 M2): a tabela refeita aceita 'descartada', tem as colunas novas e não deixou a de
+    // passagem para trás.
+    if v >= 38 {
+        let sql: String = conn.query_row(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'xml_pendencia_identificacao'",
+            [],
+            |l| l.get(0),
+        )?;
+        if !sql.contains("'descartada'") {
+            return Err(Erro::Interno("xml_pendencia_identificacao não aceita a situação descartada".into()));
+        }
+        for coluna in ["resolvido_por", "dispositivo", "lote_id", "acao_resolucao", "motivo_descarte"] {
+            let tem: bool = conn.query_row(
+                "SELECT COUNT(*) > 0 FROM pragma_table_info('xml_pendencia_identificacao') WHERE name = ?1",
+                [coluna],
+                |l| l.get(0),
+            )?;
+            if !tem {
+                return Err(Erro::Interno(format!("falta a coluna xml_pendencia_identificacao.{coluna}")));
+            }
+        }
+        let sobrou: bool = conn.query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE name = 'xml_pendencia_identificacao_nova'",
+            [],
+            |l| l.get(0),
+        )?;
+        if sobrou {
+            return Err(Erro::Interno("sobrou a tabela xml_pendencia_identificacao_nova".into()));
         }
     }
     Ok(())
@@ -1333,25 +1372,39 @@ mod testes {
         c.pragma_update(None, "foreign_keys", true).unwrap();
         registrar_funcoes(&c).unwrap();
         migrar_ate(&mut c, 37).unwrap();
-        // 1.000 pendências com valores diferentes em todas as colunas (um quarto já resolvida, algumas com NULL).
+        // 1.000 pendências com valores diferentes em todas as 39 colunas (um quarto já resolvida, algumas com NULL).
+        // Revisão 33, M1: fornecedor_id e produto_id (as duas com chave estrangeira) também vêm preenchidos, apontando
+        // para pessoas e peças de verdade, para que a cópia que as perdesse reprove aqui.
         c.execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
+            "INSERT INTO pessoa (id, codigo, nome, criado_em, atualizado_em, dispositivo)
+             VALUES ('f1', 'F1', 'Fornecedor um', 'x', 'x', 'd'), ('f2', 'F2', 'Fornecedor dois', 'x', 'x', 'd');
+             INSERT INTO produto (id, codigo, nome, criado_em, atualizado_em, dispositivo)
+             VALUES ('pr1', 'P1', 'Pastilha', 'x', 'x', 'd'), ('pr2', 'P2', 'Disco', 'x', 'x', 'd');
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000)
              INSERT INTO xml_pendencia_identificacao (
                  id, fornecedor_documento, fornecedor_nome, chave_nfe, numero_nfe, emissao_nfe, codigo_fornecedor,
                  codigo_compacto, gtin_comercial, origem_comercial, gtin_tributavel, origem_tributavel, gtins_json,
                  descricao, descricao_compacta, ncm, cest, cfop, unidade, origem_mercadoria, origem_fiscal, cst_icms,
                  cst_pis, quantidade, valor_unitario, valor_produtos, frete, seguro, desconto, outras, ipi, icms_st,
-                 motivo, candidatos_json, situacao, criado_em, resolvido_em)
+                 motivo, candidatos_json, situacao, criado_em, resolvido_em, fornecedor_id, produto_id)
              SELECT printf('p%04d', i), printf('%014d', i % 37), 'Fornecedor ' || (i % 37), printf('chave%d', i),
                     i, '2026-12-' || (1 + i % 28), 'COD-' || i, 'cod' || i, printf('789%010d', i), 'cEAN',
                     printf('790%010d', i), 'cEANTrib', '[\"' || i || '\"]', 'Peça número ' || i, 'peca numero ' || i,
                     '8708' || (i % 10000), '01.' || i, '5102', 'UN', i % 9, i % 3, '00', '01', 1000 * i, 37 * i,
                     370 * i, i % 7, i % 5, i % 11, i % 13, i % 17, i % 19, 'motivo ' || i, '[]',
                     CASE WHEN i % 4 = 0 THEN 'resolvida' ELSE 'pendente' END, printf('2026-12-10T%02d:00', i % 24),
-                    CASE WHEN i % 4 = 0 THEN '2026-12-11' END
+                    CASE WHEN i % 4 = 0 THEN '2026-12-11' END,
+                    CASE i % 3 WHEN 0 THEN 'f1' WHEN 1 THEN 'f2' END,
+                    CASE i % 4 WHEN 0 THEN 'pr1' WHEN 1 THEN 'pr2' END
                FROM n;",
         )
         .unwrap();
+        let ligadas: (i64, i64) = c
+            .query_row("SELECT COUNT(fornecedor_id), COUNT(produto_id) FROM xml_pendencia_identificacao", [], |l| {
+                Ok((l.get(0)?, l.get(1)?))
+            })
+            .unwrap();
+        assert!(ligadas.0 > 600 && ligadas.1 > 400, "o teste precisa de pendências ligadas: {ligadas:?}");
         let colunas = |c: &Connection, t: &str| -> Vec<String> {
             c.prepare(&format!("SELECT name FROM pragma_table_info('{t}') ORDER BY cid"))
                 .unwrap()
@@ -1382,6 +1435,31 @@ mod testes {
             .collect::<Result<_, _>>()
             .unwrap()
         };
+        // Revisão 33, B1: a forma de cada coluna (tipo, NOT NULL, padrão, chave) e as chaves estrangeiras, além do nome.
+        let forma = |c: &Connection| -> Vec<(String, String, i64, Option<String>, i64)> {
+            c.prepare(&format!(
+                "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{TABELA}') ORDER BY cid"
+            ))
+            .unwrap()
+            .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let estrangeiras = |c: &Connection| -> Vec<(String, String, String, String, String)> {
+            c.prepare(&format!(
+                "SELECT \"table\", \"from\", \"to\", on_update, on_delete FROM pragma_foreign_key_list('{TABELA}')
+                  ORDER BY \"from\""
+            ))
+            .unwrap()
+            .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let forma_antes = forma(&c);
+        let estrangeiras_antes = estrangeiras(&c);
+        assert_eq!(estrangeiras_antes.len(), 2, "a 0024 liga fornecedor_id e produto_id");
         let antes = linhas(&c);
         let indices_antes = indices(&c);
         assert_eq!(antes.len(), 1000);
@@ -1418,6 +1496,12 @@ mod testes {
         let agora = colunas(&c, TABELA);
         assert_eq!(&agora[..de_antes.len()], &de_antes[..], "as colunas de antes mudaram de ordem");
         assert_eq!(&agora[de_antes.len()..], &novas[..]);
+        assert_eq!(
+            &forma(&c)[..de_antes.len()],
+            &forma_antes[..],
+            "tipo, NOT NULL, padrão ou chave de uma coluna mudou"
+        );
+        assert_eq!(estrangeiras(&c), estrangeiras_antes, "as chaves estrangeiras das pendências mudaram");
         for col in novas {
             let cheias: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {TABELA} WHERE {col} IS NOT NULL AND {col} <> ''"), [], |l| {
@@ -1454,6 +1538,41 @@ mod testes {
         assert_eq!(versao2, versao);
         assert_eq!(linhas(&c), antes);
         assert_eq!(indices(&c), indices_antes);
+    }
+
+    /// 016 (T030, revisão 33 M2): a conferência da estrutura acusa um banco na 38 ou depois a que falte o que a 0038
+    /// e a 0039 criaram (cada tabela, cada índice e cada coluna nova das pendências) ou que aceite só as situações
+    /// antigas. Antes da M2, `conferir_estrutura` não olhava nada da 0038 e passava com tudo isso faltando.
+    #[test]
+    fn t030_r33_m2_conferir_estrutura_olha_a_0038() {
+        let novo = || {
+            let mut c = Connection::open_in_memory().unwrap();
+            registrar_funcoes(&c).unwrap();
+            migrar(&mut c).unwrap();
+            conferir_estrutura(&c).expect("a estrutura completa passa");
+            c
+        };
+        for (objeto, tipo) in [
+            ("xml_lote_item", "TABLE"),
+            ("xml_lote", "TABLE"),
+            ("xml_lote_quando", "INDEX"),
+            ("xml_lote_item_pendencia", "INDEX"),
+            ("xml_pendencia_situacao", "INDEX"),
+            ("xml_pendencia_fornecedor", "INDEX"),
+            ("xml_pendencia_resolvida", "INDEX"),
+        ] {
+            let c = novo();
+            c.execute_batch(&format!("DROP {tipo} {objeto};")).unwrap();
+            assert!(conferir_estrutura(&c).is_err(), "a conferência não viu que faltava {objeto}");
+        }
+        for coluna in ["resolvido_por", "dispositivo", "lote_id", "acao_resolucao", "motivo_descarte"] {
+            let c = novo();
+            c.execute_batch(&format!("ALTER TABLE xml_pendencia_identificacao DROP COLUMN {coluna};")).unwrap();
+            assert!(conferir_estrutura(&c).is_err(), "a conferência não viu que faltava a coluna {coluna}");
+        }
+        let c = novo();
+        c.execute_batch("CREATE TABLE xml_pendencia_identificacao_nova (id TEXT);").unwrap();
+        assert!(conferir_estrutura(&c).is_err(), "a conferência não viu a tabela de passagem que sobrou");
     }
 
     /// Protocolo 4, etapa 2: a migração 25 → 26 só cria o registro de caixas

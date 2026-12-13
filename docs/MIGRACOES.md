@@ -14,8 +14,8 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
      cópia (`migracao::atualizar_com_copia`);
   2. `banco::migrar` aplica as migrações que faltam;
   3. um número **maior** que o conhecido é recusado ("versão mais nova").
-- A migração que recria tabelas começa com a linha `-- rustinho: sem_chaves_estrangeiras` (hoje só
-  a 0023). Ela roda com as chaves estrangeiras desligadas e `legacy_alter_table`, e confere
+- A migração que recria tabelas começa com a linha `-- rustinho: sem_chaves_estrangeiras` (hoje a
+  0023 e a 0038). Ela roda com as chaves estrangeiras desligadas e `legacy_alter_table`, e confere
   contagens e referências antes do COMMIT.
 - `banco::conferir_estrutura` confere o que as migrações recentes deixam, depois de atualizar um
   banco antigo.

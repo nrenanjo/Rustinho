@@ -17,6 +17,22 @@ As fontes Source Sans 3 e Source Serif 4 não têm nenhuma alteração no
 desenho; só são convertidas de .woff2 para .ttf (o PDF dos impressos só
 consegue embutir fontes .ttf).
 
+As fontes do cartão do código de recuperação (T023, 016, D35) entram como
+vieram, sem nenhuma alteração e sem passar por este script. As duas são da
+SIL Open Font License 1.1 (o texto de cada uma está em LICENCAS/):
+  - Edu NSW ACT Cursive Regular (a cursiva do título; D58, no lugar da
+    Great Vibes), versão 2.000, o arquivo estático "static/" do pacote do
+    Google Fonts, "Copyright 2023 The NSW ACT School Hand Australia Project
+    Authors"; o OFL.txt vem do mesmo pacote, sem mudança;
+  - JetBrains Mono (a de largura fixa do código), variável no eixo wght
+    (de Thin a ExtraBold), versão 2.211,
+    "Copyright 2020 The JetBrains Mono Project Authors".
+O sha256 de cada arquivo (o app/testes/estatico_fontes_licencas.py confere estas linhas contra os arquivos):
+  sha256 10c0fb659bd452def7d8d4fcd7525bdbe6f57df81fde9840b3c5739fffc6d66e  EduNSWACTCursive-Regular.ttf
+  sha256 48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda  JetBrainsMono.ttf
+  sha256 d2c0818957103ae86247bb519f3628b694fac3745462146805240280c49fdc77  LICENCAS/OFL-EduNSWACTCursive.txt
+  sha256 b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d  LICENCAS/OFL-JetBrainsMono.txt
+
 Não é preciso rodar este script para compilar o Rustinho: os arquivos .ttf
 gerados já estão nesta pasta. Ele fica aqui para quem quiser refazer.
 

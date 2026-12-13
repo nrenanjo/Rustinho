@@ -189,6 +189,10 @@ FICAM = [
     # 016 T038 (contrato_telas §3, T2-5): desmarca o descarte ou a ligação da linha em Peças novas; não sai da tela.
     ("TelaPendenciasXml.qml", "Voltar atrás", "tela.voltarAtras(linha.pid)",
      "desfaz a marca da linha (descartar ou ligar) em Peças novas; não é navegação"),
+    # 010 (revisão 31, A1; M-25) e 016 T039 (parecer 2, M5): o código de recuperação aparece uma vez só, e a
+    # janelinha não tem seta nem Esc; o "Anotei" é a confirmação de quem anotou o código, não um voltar.
+    ("Main.qml", "Anotei", "codigoDeRecuperacao.close()",
+     "confirma que o código de recuperação foi anotado; a janelinha dele não tem seta nem Esc"),
     # Correção definitiva do botão de retorno (dono, 07/11/2026): saíram o
     # "Cancelar" da restauração do backup, os dois das Configurações (caixa
     # novo, assumir as faixas), o "Voltar" do Juntar, os "Voltar à lista" e o

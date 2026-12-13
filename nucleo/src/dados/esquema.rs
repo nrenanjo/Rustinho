@@ -450,8 +450,8 @@ mod testes {
     /// 0.9.19 Beta (010, T002): as tabelas da migração 0035 já existem, mas o código que grava nelas chega nas tarefas
     /// seguintes (o registro plano na T004, a criação da loja e as contas de gerente na T005, o convite na T006a). Até
     /// lá elas são as únicas tabelas sem escritor além das visões. Cada uma sai daqui quando ganhar o escritor (o teste
-    /// abaixo reprova se uma daqui ganhar escritor e continuar na lista); a lista tem de estar vazia no fim da fase B
-    /// (T010).
+    /// abaixo reprova se uma daqui ganhar escritor e continuar na lista). Desde a T031 (016) ela está vazia: toda tabela
+    /// local tem escritor; uma tabela nova sem escritor entra aqui até ganhar o dela.
     const AINDA_SEM_ESCRITOR: &[&str] = &[];
 
     /// T006b (P4): as tabelas do registro da cadeia de antes (a raiz-caixa), que ficaram na estrutura sem escritor

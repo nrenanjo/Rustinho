@@ -50,6 +50,8 @@ ColumnLayout {
 
     ComboBox {
         id: combo
+        // Para os testes do Tab (TESTE_FOCO): o campo que recebe o foco leva o nome da Selecao com "Combo" no fim.
+        objectName: selecao.objectName !== "" ? selecao.objectName + "Combo" : ""
         Layout.fillWidth: true
         implicitWidth: 120
         // A15 (0.9.18): no celular, a área de toque tem pelo menos 48 dp de

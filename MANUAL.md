@@ -442,7 +442,7 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
 - `app/cpp/pdf.cpp`: transforma o comprovante em PDF A4 (Qt).
   - `migracoes/` guarda a estrutura do banco. Ao abrir, o Rustinho atualiza o banco da etapa 1 sozinho, sem perder nada.
 - `app/`: a janela. `src/` liga o Qt ao núcleo, `qml/` tem as telas e `base/Tema.qml` tem as cores, as fontes e as medidas.
-- `app/fontes/`: as fontes do livro (Cormorant Garamond, Source Sans 3 e Source Serif 4), com as licenças OFL em `LICENCAS/`. A Cormorant tem os acentos ajustados e números alinhados, como no livro (`preparar_fontes.py`).
+- `app/fontes/`: as fontes do livro (Cormorant Garamond, Source Sans 3 e Source Serif 4) e as do cartão do código de recuperação (Edu NSW ACT Cursive no título, JetBrains Mono no código), com as licenças OFL em `LICENCAS/`. A Cormorant tem os acentos ajustados e números alinhados, como no livro (`preparar_fontes.py`).
 
 ## Próximas etapas
 

@@ -41,6 +41,13 @@ EXCLUIDOS = {
     # T023 (pareceres 122 M-1 e M-4): monta 9000 notas para uma leitura demorada de verdade; quando a leitura termina
     # antes da tentativa de fechar, sai com 2 (inconclusivo), o que a CI contaria como falha. Só pelo executor.
     "telas_t023_fechamento.py",
+    # 016 T023 (revisão A-2): o cartão do código de recuperação. Precisa do build de teste (feature build-de-teste,
+    # modo --teste-cartao-codigo) e da entrada RUSTINHO_T023_ENTRADA do núcleo; a CI monta o programa da loja sem
+    # essa feature, e ali o roteiro sairia com 1 ou 2. Só pelo executor.
+    "telas_t023_cartao.py",
+    # 016 T024: o botão "Print" do código de recuperação. Precisa do build de teste (--teste-destino-salvar responde
+    # ao diálogo de salvar do sistema) e, para o P7, do programa da loja em RUSTINHO_PROGRAMA_LOJA. Só pelo executor.
+    "telas_t024_print.py",
     # 016 T077: aposentado. Media a luz creme do Canvas antigo; a luz magenta difusa pedida pelo dono a deixa sem
     # validade. Quem mede a luz agora é o `telas_luz_difusa_t077.py`. O arquivo fica porque o `qml_luz_escolher.py`
     # ainda usa a função de escolha das fotos dele.

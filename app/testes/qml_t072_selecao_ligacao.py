@@ -13,10 +13,15 @@ Roda no `qmltestrunner` do Qt 6 (offscreen), com a `Selecao`, a `EscolherOpcao` 
   5. (A3) Uma Selecao dentro de outra janelinha: o Esc fecha só os cartões; a janelinha de baixo fica aberta e o
      índice não muda.
   6. (A3) A roda do mouse não troca a escolha.
+  7. (A4) A janelinha diz de que é a escolha (tituloDaEscolha, depois o rótulo, por fim "Escolha").
+  8. (revisão 33, M3) Escolher pelo cartão apaga o erro, e fechar os cartões devolve o foco ao campo.
+  9. (revisão 33, M3 e B4, no texto dos .qml de verdade) Toda Selecao do app tem rótulo ou tituloDaEscolha: nenhuma
+     janelinha abre com o "Escolha" genérico (antes, a do vale-troca da TelaVender abria assim).
 
     python3 app/testes/qml_t072_selecao_ligacao.py [raiz do projeto]
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -176,6 +181,24 @@ Item {
             semRotulo.tituloDaEscolha = ""
             compare(cartoesDe(semRotulo).titulo, "Escolha")
         }
+
+        // Revisão 33, M3: escolher pelo CARTÃO (não pela letra) também apaga o erro, e fechar os cartões devolve o
+        // foco ao campo (e não ao campo que tinha o foco antes).
+        function test_8_cartao_apaga_o_erro_e_devolve_o_foco() {
+            uf.indice = 0
+            uf.erro = "Escolha o estado"
+            sel.combo.forceActiveFocus()
+            verify(sel.combo.activeFocus)
+            const c = cartoesDe(uf)
+            uf.abrirEscolha()
+            tryCompare(c, "opened", true)
+            c.escolhida(6)
+            c.close()
+            tryCompare(c, "opened", false)
+            compare(uf.indice, 6, "o cartão escolhido vira a escolha")
+            compare(uf.erro, "", "escolher pelo cartão apaga o erro")
+            tryCompare(uf.combo, "activeFocus", true, 2000, "fechar os cartões devolve o foco ao campo")
+        }
     }
 }
 """
@@ -193,7 +216,35 @@ def runner():
     sys.exit("falta o qmltestrunner do Qt 6")
 
 
+def selecoes_sem_titulo():
+    """Caso 9: as Selecao dos .qml do app sem `rotulo:` nem `tituloDaEscolha:` (arquivo e linha)."""
+    faltam = []
+    pasta = os.path.join(RAIZ, "app", "qml")
+    for nome in sorted(os.listdir(pasta)):
+        if not nome.endswith(".qml") or nome == "Selecao.qml":
+            continue
+        with open(os.path.join(pasta, nome), encoding="utf-8") as f:
+            texto = f.read()
+        for m in re.finditer(r"(?<![\w.])Selecao\s*\{", texto):
+            j = m.end() - 1
+            nivel = 0
+            for k in range(j, len(texto)):
+                if texto[k] == "{":
+                    nivel += 1
+                elif texto[k] == "}":
+                    nivel -= 1
+                    if nivel == 0:
+                        break
+            corpo = texto[j:k]
+            if not re.search(r"\brotulo\s*:", corpo) and not re.search(r"\btituloDaEscolha\s*:", corpo):
+                faltam.append(f"{nome}:{texto[:m.start()].count(chr(10)) + 1}")
+    return faltam
+
+
 def main():
+    faltam = selecoes_sem_titulo()
+    print(("✔" if not faltam else "✘") + " 9 toda Selecao tem rótulo ou título da janelinha"
+          + ("" if not faltam else f" (faltam: {', '.join(faltam)})"))
     pasta = tempfile.mkdtemp(prefix="rustinho-qml-t072-")
     try:
         mod = os.path.join(pasta, "rustinho")
@@ -219,8 +270,9 @@ def main():
                            env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                            capture_output=True, text=True, errors="replace", timeout=180)
         print(r.stdout + r.stderr)
-        passou = r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout and " 0 skipped" in r.stdout
-        print("RESULTADO:", "T072 A1, A2 e A4 provados (7 casos)" if passou else "REPROVOU")
+        passou = (r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout
+                  and " 0 skipped" in r.stdout and not faltam)
+        print("RESULTADO:", "T072 A1, A2, A4, M3 e B4 provados (9 casos)" if passou else "REPROVOU")
         return 0 if passou else 1
     finally:
         shutil.rmtree(pasta, ignore_errors=True)

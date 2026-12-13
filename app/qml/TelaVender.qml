@@ -1327,6 +1327,8 @@ FocusScope {
                     }
                     Selecao {
                         id: escolhaVale
+                        // Revisão 33, B4: a janelinha diz o que se escolhe (antes abria com o "Escolha" genérico).
+                        tituloDaEscolha: "Qual vale-troca usar"
                         modelo: tela.vales.map(v => v.rotulo)
                         Layout.fillWidth: true
                         onEscolhido: receber.atualizar()

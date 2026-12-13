@@ -6,6 +6,11 @@
 //! se cria a aplicação Qt e se carrega a tela principal (qml/Main.qml).
 
 mod ponte;
+// T024 (016): o que o Print do código decide antes de gravar (o nome sugerido, o caminho e os avisos do destino).
+mod print;
+// T023 (016): o modo de teste do cartão do código; só no build de teste.
+#[cfg(feature = "build-de-teste")]
+mod teste_cartao;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -63,6 +68,10 @@ fn main() {
         eprintln!("Rustinho montado com as âncoras de TESTE da NF-e: este programa não pode ser usado.");
         std::process::exit(2);
     }
+    // T023 (016): `--teste-cartao-codigo` desenha o cartão do código e sai. Só no build de teste: o programa da loja
+    // não tem o argumento nem o código.
+    #[cfg(feature = "build-de-teste")]
+    teste_cartao::talvez_rodar();
     // Rustinho portátil: nada fora da própria pasta. O Qt guardaria a cópia
     // compilada das telas na pasta de sempre do usuário (no Windows,
     // %LOCALAPPDATA%\rustinho, a mesma do Rustinho instalado).

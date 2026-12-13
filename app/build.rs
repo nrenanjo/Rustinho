@@ -33,7 +33,23 @@ fn main() {
         .files(["src/ponte.rs"])
         // Impressão em PDF (QTextDocument + QPdfWriter, do QtGui).
         .cpp_file("cpp/pdf.cpp")
-        .cpp_file("cpp/janela.cpp");
+        .cpp_file("cpp/janela.cpp")
+        // T023 (016, D17, D35): o cartão do código de recuperação (QPainter).
+        .cpp_file("cpp/cartao.cpp")
+        // T024 (016, D17, D18): a gravação do "Print" e a marca anti-captura do Windows.
+        .cpp_file("cpp/print.cpp");
+    println!("cargo::rerun-if-changed=cpp");
+    // T023: o modo de teste do cartão e o plano do desenho só entram no build de teste (`--features build-de-teste`).
+    // O programa da loja não tem o `cartao_teste.cpp` nem o RUSTINHO_BUILD_DE_TESTE (sem ele, o plano não existe).
+    if std::env::var_os("CARGO_FEATURE_BUILD_DE_TESTE").is_some() {
+        construtor = construtor.cpp_file("cpp/cartao_teste.cpp");
+        // SAFETY: só acrescenta uma definição ao compilador.
+        construtor = unsafe {
+            construtor.cc_builder(|cc| {
+                cc.define("RUSTINHO_BUILD_DE_TESTE", None);
+            })
+        };
+    }
     // Montagem do Android (android/rust): os cabeçalhos "rustinho/cpp/..."
     // ficam numa pasta à parte, porque lá o pacote tem outro nome.
     if std::path::Path::new("include").is_dir() {

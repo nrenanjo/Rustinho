@@ -85,7 +85,8 @@ ACAO_AVISO = "Resolver com o assistente"
 
 # As conferências que têm de rodar (T038, lacunas de cobertura): cada código entra em CONFERIDOS na 1ª conferência
 # dele; no fim, o que faltar reprova.
-ESPERADOS = ("T-NV", "T-AI", "T-13", "C1", "T-06c", "N-21", "T-12", "M7", "I4", "M4", "M1", "M2", "M3", "M12", "M6", "M5")
+ESPERADOS = ("T-NV", "T-AI", "T-13", "C1", "T-06c", "N-21", "T-12", "M7", "I4", "M4", "M1", "M2", "M3", "M12", "M6", "M5",
+             "P2-I1", "P2-I2", "P2-I3", "P2-I4", "P2-M9", "P2-M1", "P2-M4")
 CONFERIDOS = set()
 
 
@@ -330,6 +331,11 @@ def estatico(placar, *_):
         atalhos = re.findall(r"Shortcut\s*\{(.*?)\n?\s*\}", fonte, re.S)
         conferir(placar, "M2", "todo atalho da tela só age com a tela pronta",
                  bool(atalhos) and all('tela.estado === "pronto"' in a for a in atalhos), f"{len(atalhos)} atalho(s)")
+        # T039, parecer 2, I1: a linha MODELO: é função chamada só pelo despejo. Como propriedade, a ligação lia o
+        # contentY (delegadosParaTeste) e refazia as contagens da lista inteira a cada quadro da rolagem.
+        conferir(placar, "P2-I1", "a linha MODELO: é função, e não propriedade ligada à rolagem",
+                 re.search(r"\n\s*function modeloParaTeste\(\)", fonte) is not None
+                 and re.search(r"property\s+\w+\s+modeloParaTeste\b", fonte) is None)
     imp = open(os.path.join(QML, "ImportarCadastros.qml"), encoding="utf-8").read()
     placar.ok("T-01: a aba \"Pendências\" não existe mais em Importar cadastros",
               "Pendências de identificação XML" not in imp and "abaPendencias" not in imp)
@@ -572,6 +578,94 @@ def cen_filtro_guarda(placar, fotos, raiz):
         r.fechar()
 
 
+def trabalhos_abertos(pasta):
+    return um(pasta, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'pendencias_xml' AND situacao = 'aberto'")
+
+
+def cen_filtro_cadastra(placar, fotos, raiz):
+    """T039, parecer 2, I2 e I4: com o filtro de um fornecedor ligado, o Cadastrar leva só as linhas dele (a decisão
+    guardada do outro não vai no pedido, que o núcleo recusaria como lista mudada) e a decisão do outro continua
+    guardada, também quando o fornecedor filtrado acaba. Reaberto, o assistente traz a decisão do outro de volta."""
+    pasta = loja(raiz, "filtro-cadastra")
+    sql = "".join(sql_pendencia(f"k{i}", f"FORN-K{i}0", f"PECA FILTRADA {i}") for i in range(3))
+    sql += "".join(sql_pendencia(f"q{i}", f"OUTR-K{i}0", f"PECA DO OUTRO K{i}", doc=DOC_OUTRO, nome=NOME_OUTRO)
+                   for i in range(2))
+    por_fora(pasta, sql)
+    total_pecas = um(pasta, "SELECT COUNT(*) FROM produto")
+    r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t039-filtro-cadastra")
+    try:
+        r.entrar("Ana")
+        pronto(r)
+        clicar_obj(r, "botaoRevisarNovas")
+        esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6)
+        conferir(placar, "P2-I2", "a pílula do outro fornecedor filtra (2 linhas)",
+                 clicar_pilula(r, NOME_OUTRO) and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 2, 6),
+                 r.foto("-outro"))
+        clicar_obj(r, "caixaLinha0")
+        conferir(placar, "P2-I2", "uma linha do outro desmarcada",
+                 esperar(lambda: (modelo(r.textos()) or {}).get("desmarcadas") == 1, 4), r.foto("-desmarcou"))
+        conferir(placar, "P2-I2", "\"Todos\" e depois o primeiro fornecedor (3 linhas, nenhuma desmarcada)",
+                 clicar_pilula(r, "Todos") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6)
+                 and clicar_pilula(r, NOME_FORN)
+                 and esperar(lambda: (lambda m: m.get("total") == 3 and m.get("desmarcadas") == 0)(modelo(r.textos()) or {}), 6),
+                 r.foto("-primeiro"))
+        clicar_obj(r, "botaoCadastrar")
+        conferir(placar, "P2-I2", "com o filtro ligado, o Cadastrar grava as 3 do fornecedor",
+                 esperar(lambda: um(pasta, "SELECT COUNT(*) FROM produto") == total_pecas + 3, 15), r.foto("-cadastrou"))
+        conferir(placar, "P2-I2", "as 2 do outro continuam pendentes", pendentes(pasta) == 2)
+        # O fornecedor filtrado acabou; a decisão do outro segura o trabalho guardado (I4).
+        time.sleep(3.5)
+        conferir(placar, "P2-I4", "o trabalho com a decisão do outro continua guardado",
+                 trabalhos_abertos(pasta) == 1, f"abertos={trabalhos_abertos(pasta)} {r.foto('-guardado')}")
+    finally:
+        matar(r)
+    r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t039-filtro-cadastra-2")
+    try:
+        r.entrar("Ana")
+        conferir(placar, "P2-I4", "reaberto, a frase do trabalho em andamento",
+                 r.esperar(lambda: r.tem("Você tinha um trabalho em andamento aqui"), 10), r.foto("-volta"))
+        m = esperar(lambda: (lambda x: x if x and x["pagina"] in ("triagem", "novas", "fim") else None)(modelo(r.textos())), 10)
+        if m and m["pagina"] != "novas":
+            if m["pagina"] == "fim":
+                tecla("Escape")
+                esperar(lambda: (modelo(r.textos()) or {}).get("pagina") == "triagem", 6)
+            clicar_obj(r, "botaoRevisarNovas")
+        m = esperar(lambda: (lambda x: x if x and x["pagina"] == "novas" else None)(modelo(r.textos())), 6) or {}
+        conferir(placar, "P2-I4", "as 2 linhas do outro, com a desmarcada de volta",
+                 m.get("total") == 2 and m.get("desmarcadas") == 1, f"{m} {r.foto('-desmarcada')}")
+    finally:
+        r.fechar()
+
+
+def cen_desmarcada_fica(placar, fotos, raiz):
+    """T039, parecer 2, M9: depois do Cadastrar, a linha que a pessoa desmarcou continua pendente E desmarcada; não
+    volta marcada (o próximo Cadastrar ou o Ctrl+Enter gravaria o que ela decidiu deixar de fora)."""
+    pasta = loja(raiz, "desmarcada-fica")
+    por_fora(pasta, "".join(sql_pendencia(f"m{i}", f"FICA-M{i}0", f"PECA DA MARCA {i}") for i in range(3)))
+    total_pecas = um(pasta, "SELECT COUNT(*) FROM produto")
+    r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t039-desmarcada-fica")
+    try:
+        r.entrar("Ana")
+        pronto(r)
+        clicar_obj(r, "botaoRevisarNovas")
+        esperar(lambda: (modelo(r.textos()) or {}).get("total") == 3, 6)
+        clicar_obj(r, "caixaLinha0")
+        conferir(placar, "P2-M9", "uma das 3 desmarcada",
+                 esperar(lambda: (modelo(r.textos()) or {}).get("desmarcadas") == 1, 4), r.foto("-desmarcou"))
+        clicar_obj(r, "botaoCadastrar")
+        conferir(placar, "P2-M9", "o Cadastrar grava só as 2 marcadas",
+                 esperar(lambda: um(pasta, "SELECT COUNT(*) FROM produto") == total_pecas + 2, 15), r.foto("-cadastrou"))
+        conferir(placar, "P2-M9", "a desmarcada continua pendente", pendentes(pasta) == 1)
+        m = esperar(lambda: (lambda x: x if x and x["pagina"] in ("triagem", "novas") else None)(modelo(r.textos())), 8)
+        if m and m["pagina"] == "triagem":
+            clicar_obj(r, "botaoRevisarNovas")
+        m = esperar(lambda: (lambda x: x if x and x["pagina"] == "novas" and x["total"] == 1 else None)(modelo(r.textos())), 8) or {}
+        conferir(placar, "P2-M9", "a que sobrou continua desmarcada (não volta marcada)",
+                 m.get("desmarcadas") == 1 and m.get("marcadas") == 0, f"{m} {r.foto('-sobrou')}")
+    finally:
+        r.fechar()
+
+
 def cen_nome_vazio(placar, fotos, raiz):
     """T-NV: o nome apagado numa linha das novas (D29) não grava nada e diz o que falta, na própria linha."""
     pasta = loja(raiz, "nome-vazio")
@@ -758,8 +852,9 @@ def cen_foco_sem_marcadas(placar, fotos, raiz):
         clicar_obj(r, "nomeLinha1")
         esperar(lambda: foco(r.textos()) == "nomeLinha1", 4)
         tecla("Tab")
-        conferir(placar, "M5", "o Tab no nome da última linha deixa o foco na última linha",
-                 esperar(lambda: foco(r.textos()) == "caixaLinha1", 4), f"foco={foco(r.textos())!r}; {r.foto('-tab')}")
+        # Parecer 2, M2: o foco vai ao "Deixar para depois" (na última linha, o Tab nunca chegava a ele).
+        conferir(placar, "M5", "o Tab no nome da última linha leva ao \"Deixar para depois\"",
+                 esperar(lambda: foco(r.textos()) == "botaoDepois", 4), f"foco={foco(r.textos())!r}; {r.foto('-tab')}")
     finally:
         r.fechar()
 
@@ -952,6 +1047,65 @@ def cen_iguais_fornecedor(placar, fotos, raiz):
                  um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE id = 'b0' AND situacao = 'pendente'") == 1)
     finally:
         r.fechar()
+
+
+def cen_iguais_candidatas_motivo(placar, fotos, raiz):
+    """N-21, os casos que faltavam (T039 parecer 2, M1): "Fazer o mesmo nos outros" só junta as escolhas com as
+    MESMAS candidatas e o MESMO motivo. Em cada loja: duas iguais e uma que difere só nas candidatas (loja 1) ou só
+    no motivo (loja 2), todas do mesmo fornecedor. Qualquer que seja a primeira à vista, a caixa oferece no máximo
+    "o outro igual", nunca "os outros 2 iguais" (que levaria a diferente junto, ligada a uma peça que ela não tem como
+    candidata, ou respondida com a pergunta de outro motivo)."""
+    # As candidatas são as da triagem de agora (o vínculo do fornecedor; o `candidatos_json` gravado não é lido): a
+    # diferente leva a outra peça. O motivo "codigo_fraco_sem_gtin" fica da nota e as opções dele (buscar, nova,
+    # descartar) não levam a peça: as ações saem iguais e só a comparação das candidatas separa a diferente. No caso do
+    # motivo, as três ficam sem candidata e os dois motivos (ambos da nota, que a triagem mantém) têm as mesmas opções:
+    # só a comparação do motivo separa. Na t039e o "possivel_duplicata_descricao" não chegava às escolhas (a triagem o
+    # recalcula) e a sabotagem do motivo passava sem ser vista.
+    casos = [
+        ("candidatas", lambda p: [("c0", "codigo_fraco_sem_gtin", [p[0], p[1]]), ("c1", "codigo_fraco_sem_gtin", [p[0], p[1]]),
+                                  ("c2", "codigo_fraco_sem_gtin", [p[0], p[2]])], "c2"),
+        ("motivo", lambda p: [("m0", "codigo_de_outra_peca", [p[0]]), ("m1", "codigo_de_outra_peca", [p[0]]),
+                              ("m2", "codigo_fraco_sem_gtin", [p[0]])], "m2"),
+    ]
+    for nome, monta, diferente in casos:
+        pasta = loja(raiz, f"iguais-{nome}")
+        p = produtos(pasta, 3)
+        linhas = monta(p)
+        sql = "".join(sql_pendencia(pid, f"IG-{pid.upper()}0", f"PECA IGUAL {pid.upper()}", motivo,
+                                    candidatos="[" + ",".join(f'"{c}"' for c in cand) + "]")
+                      for pid, motivo, cand in linhas)
+        if nome == "candidatas":
+            # A triagem nunca lê o `candidatos_json` gravado (as candidatas são as de agora): a candidata vem do vínculo
+            # do fornecedor. As duas iguais levam à mesma peça (a última da lista) e a diferente, a outra (t039e: sem
+            # o vínculo, as três chegavam sem candidata e a caixa dizia "nos outros 2").
+            sql += "".join(f"INSERT INTO produto_fornecedor (fornecedor_id, codigo_compacto, codigo, produto_id, fator,"
+                           f" atualizado_em) SELECT id, '{compactar(f'IG-{pid.upper()}0')}', 'IG-{pid.upper()}0',"
+                           f" '{cand[-1]}', 1000, '{AGORA}' FROM pessoa WHERE documento = '{DOC_FORN}';"
+                           for pid, _, cand in linhas)
+        por_fora(pasta, sql)
+        r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, f"t039-iguais-{nome}")
+        try:
+            r.entrar("Ana")
+            pronto(r)
+            clicar_obj(r, "botaoComecarEscolhas")
+            m = esperar(lambda: (lambda x: x if x and x["pagina"] == "escolhas" else None)(modelo(r.textos())), 6)
+            conferir(placar, "P2-M1", f"{nome}: a página das escolhas abre", bool(m), r.foto("-1"))
+            time.sleep(0.8)
+            t = r.textos()
+            f = r.foto("-caixa")
+            conferir(placar, "P2-M1", f"{nome}: as três estão nas escolhas (\"1 de 3\")",
+                     any("1 de 3" in x.lower() for x in textos_visiveis(t)), f)
+            e_a_diferente = tem_texto(t, f"PECA IGUAL {diferente.upper()}")
+            if e_a_diferente:
+                ok = geo(t, "fazerNosIguais") is None
+                esperado = "a diferente à vista: nenhuma caixa de iguais"
+            else:
+                ok = tem_texto(t, "Fazer o mesmo no outro igual") and not tem_texto(t, "Fazer o mesmo nos outros 2 iguais")
+                esperado = "uma das iguais à vista: \"Fazer o mesmo no outro igual\", não \"nos outros 2\""
+            conferir(placar, "P2-M1", f"{nome}: {esperado}", ok,
+                     f"{[x for x in textos_visiveis(t) if x.startswith('Fazer o mesmo')]} {f}")
+        finally:
+            r.fechar()
 
 
 def cen_disputa(placar, fotos, raiz):
@@ -1200,8 +1354,11 @@ def cen_2000(placar, fotos, raiz):
         placar.ok("T-03b: 2.000 marcadas de 2.000", m and m["marcadas"] == 2000 and m["total"] == 2000, foto_inicio)
         placar.ok("E-01g: no máximo 400 linhas no modelo (a janela da lista, não a lista inteira)",
                   m and m["linhas"] <= 400, f"linhas={m and m['linhas']}")
-        placar.ok("E-01c: do toque à primeira linha à vista em até 1,5 s (medida por cima, depuração)",
-                  bool(m) and e01c <= 1.5, f"{e01c:.2f} s")
+        # T039 parecer 2, M3: o 1,5 s da matriz vale no ensaio de release da T040 (D-T039-ensaios). Em depuração a
+        # medida só é impressa, e reprova acima de um teto folgado de 5 s (um travamento, não uma oscilação).
+        print(f"MEDIDA E-01c (depuração): {e01c:.2f} s do toque à primeira linha à vista", flush=True)
+        placar.ok("E-01c: do toque à primeira linha à vista em até 5 s (teto folgado da depuração; 1,5 s no ensaio)",
+                  bool(m) and e01c <= 5.0, f"{e01c:.2f} s")
         placar.ok("E-01e: delegados vivos ≤ 3 × os à vista + 10, ao abrir",
                   bool(m) and m["vivos"] <= 3 * m["vista"] + 10, f"vivos={m and m['vivos']} à vista={m and m['vista']}")
         clicar_obj(r, "nomeLinha0")
@@ -1294,9 +1451,24 @@ def cen_filtros_apertados(placar, fotos, raiz):
             conferir(placar, "I4", f"{tam}: a tabela das novas com altura (≥ 100 px)",
                      lista is not None and lista[3] >= 100, f"lista={lista}")
             conferir(placar, "I4", f"{tam}: ao menos uma linha à vista", ((modelo(t) or {}).get("vista") or 0) >= 1)
+            if largura == 340:
+                # T039, parecer 2, I3: na janela estreita o nome do fornecedor quebra dentro da largura (saía cortado
+                # na borda, "…NUMERO 0 LTD").
+                forn = geo(t, "fornecedorLinha0")
+                conferir(placar, "P2-I3", f"{tam}: o nome do fornecedor termina dentro da janela",
+                         forn is not None and forn[0] >= 0 and forn[0] + forn[2] <= largura, f"fornecedor={forn}")
             conferir(placar, "I4", f"{tam}: o Cadastrar inteiro na janela",
                      cad is not None and cad[0] >= 0 and cad[1] >= 0 and cad[0] + cad[2] <= largura + 1
                      and cad[1] + cad[3] <= altura + 1, f"cadastrar={cad}")
+        # T039 parecer 2, M4 (a): o Shift+Tab da primeira linha leva o foco à lista de escolha (no lugar das pílulas).
+        clicar_obj(r, "nomeLinha0")
+        tecla("shift+Tab")
+        conferir(placar, "P2-M4", "Shift+Tab do nome da 1ª linha: o foco vai à caixa dela",
+                 esperar(lambda: foco(r.textos()) == "caixaLinha0", 3), f"foco={foco(r.textos())}")
+        tecla("shift+Tab")
+        conferir(placar, "P2-M4", "Shift+Tab da caixa da 1ª linha: o foco vai à lista de escolha do filtro",
+                 esperar(lambda: foco(r.textos()) == "seletorFiltrosNovasCombo", 3),
+                 f"foco={foco(r.textos())} {r.foto('-shift-tab')}")
         alvo = "DISTRIBUIDORA DE PECAS NUMERO 3 LTDA"
         conferir(placar, "I4", "a lista de escolha abre a janelinha de cartões",
                  clicar_obj(r, "seletorFiltrosNovas") and r.esperar(lambda: r.tem("Mostrar quais peças"), 4),
@@ -1397,6 +1569,12 @@ def cen_contraste(placar, fotos, raiz):
         sql += sql_pendencia("d1", "DUPLA-C01", "FILTRO IGUAL DO CONTRASTE")
         sql += sql_pendencia("d2", "DUPLA-C02", "FILTRO IGUAL DO CONTRASTE")
         sql += sql_pendencia("e1", "Z1", "PECA FRACA DO CONTRASTE", "codigo_fraco_sem_gtin")
+        # T039 parecer 2, M4 (b): mais três fornecedores de nome comprido, para as pílulas das novas não caberem em
+        # 340 px e virarem a lista de escolha (a Selecao), que também passa pelo contraste nos três temas.
+        for i in range(3):
+            doc, nome = f"{11222444000100 + i:014d}", f"DISTRIBUIDORA DO CONTRASTE NUMERO {i} LTDA"
+            sql += sql_fornecedor(f"fc{i}", doc, nome)
+            sql += sql_pendencia(f"f{i}", f"FORN-C{i}0", f"PECA DE OUTRO FORNECEDOR {i}", doc=doc, nome=nome)
         por_fora(pasta, sql)
         r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, f"t038-contraste-{nome_tema}", "--medir-toque")
         try:
@@ -1408,11 +1586,15 @@ def cen_contraste(placar, fotos, raiz):
             ok = esperar(lambda: (lambda m: m and m["pagina"] == "novas")(modelo(r.textos())), 6)
             conferir(placar, "T-13", f"{nome_tema}: a página das novas", ok, r.foto("-novas"))
             medir_c4(placar, l5, r, f"{nome_tema} · novas")
+            redimensionar(r, 340, 480)
+            conferir(placar, "P2-M4", f"{nome_tema}: em 340 × 480 o filtro das novas é a lista de escolha",
+                     esperar(lambda: geo(r.textos(), "seletorFiltrosNovas") is not None, 4), r.foto("-apertada"))
+            medir_c4(placar, l5, r, f"{nome_tema} · novas apertada")
         finally:
             r.fechar()
 
 
-CENARIOS = [cen_triagem, cen_novas, cen_filtro_guarda, cen_nome_vazio, cen_descartes, cen_descarte_desmarcado, cen_foco_sem_marcadas, cen_fim_desfeito, cen_escolhas, cen_escolha_textos, cen_dois_gtins, cen_iguais_fornecedor, cen_disputa, cen_lote, cen_aviso_inicio, cen_velha,
+CENARIOS = [cen_triagem, cen_novas, cen_filtro_guarda, cen_filtro_cadastra, cen_desmarcada_fica, cen_nome_vazio, cen_descartes, cen_descarte_desmarcado, cen_foco_sem_marcadas, cen_fim_desfeito, cen_escolhas, cen_escolha_textos, cen_dois_gtins, cen_iguais_fornecedor, cen_iguais_candidatas_motivo, cen_disputa, cen_lote, cen_aviso_inicio, cen_velha,
             cen_queda, cen_2000, cen_tamanhos, cen_filtros_apertados, cen_contraste]
 
 

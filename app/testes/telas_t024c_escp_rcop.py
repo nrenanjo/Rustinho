@@ -37,6 +37,9 @@ RCOP, o código de recuperação na janelinha (loja criada pela própria tela, c
   "Anotei"); sem a leitura do QR, INCONCLUSIVO.
 - T-26 (T022; M-67): depois do "Anotei", o despejo não tem o código, nem a máscara, nem o QR, e a janela não guarda
   mais nada (`TESTE_CODIGO_GUARDADO:0|0`).
+- T-27 (T039 parecer 2, M5): em 340 × 480, 640 × 480, 800 × 520, 1280 × 540, 1100 × 559 e 759 × 760 (as bordas do
+  "estreito" e do "baixo"), o código inteiro à vista, o "Anotei" ativo e sem encostar nele, e a nota de rolar
+  escondida; nunca o "Anotei" ativo com o código fora da vista. A folga até o "Anotei" vai à MEDIDA T-27.
 
 Nada imprime o código nem a matriz: só tamanhos e formas. Os registros passam pelo limpador no fim (também no
 `finally`), e as fotos da janelinha saem com o retângulo do código e o do QR cobertos de preto.
@@ -190,6 +193,7 @@ TELA = u.TELA
 ESTE = os.path.abspath(__file__)
 NOME_DO_CODIGO = "codigoDeRecuperacaoMostrado"
 NOME_DO_QR = "qrDoCodigoDeRecuperacao"
+LEGENDA_DO_QR = "Leia o QR com um gerenciador de senhas, ou imprima a imagem. Não fotografe a tela."
 LOJA_DO_CONTROLE = "Loja do Código"
 
 OK, REPROVA, INCONCLUSIVO = "ok", "reprova", "inconclusivo"
@@ -327,7 +331,7 @@ def toques(t):
             rect = tuple(float(v) for v in partes[-2].split(","))
         except ValueError:
             continue
-        lista.append({"tipo": partes[0], "nome": "|".join(partes[3:-2]), "rect": rect})
+        lista.append({"tipo": partes[0], "nome": "|".join(partes[3:-2]), "rect": rect, "ativo": partes[-1] == "1"})
     return lista
 
 
@@ -481,9 +485,12 @@ def s8_no_qml():
         return [("reprova", "S-8: o bloco da janelinha do código não foi achado no Main.qml")]
     # Revisão 31, N3: o onClosed que limpa o código não pode limpar quando a guia fecha a janelinha para reabri-la.
     # Conferência só do texto (a cadeia da guia com esta janelinha não se alcança num roteiro).
-    if not re.search(r"onClosed: \{\s*if \(fechandoParaGuia\)\s*return\b", sem_comentarios(bloco)):
+    # T024: antes do retorno podem vir a volta da captura e a limpeza do Print (nada que apague o código); o que apaga
+    # o código, a matriz e os dados da loja tem de vir depois dele.
+    guarda = re.search(r"onClosed: \{(?P<antes>[^{}]*?)\bif \(fechandoParaGuia\)\s*return\b", sem_comentarios(bloco))
+    if not guarda or re.search(r"\b(codigo|matriz|loja|computador|geradoEm)\s*=[^=]", guarda.group("antes")):
         achados.append(("reprova", "a janelinha do código limpa o código também quando a guia a fecha "
-                                   "(falta o fechandoParaGuia no onClosed)"))
+                                   "(falta o fechandoParaGuia no onClosed, ou há limpeza antes dele)"))
     for nome, texto in (("MatrizQr.qml", matriz), ("a janelinha no Main.qml", sem_comentarios(bloco))):
         n = len(PROIBIDOS_NO_QR.findall(texto))
         if n:
@@ -981,6 +988,13 @@ def caso_rcop(fotos, logs):
         if qr is not None:
             estado_qr, lido = ler_qr(rr, qr)
         t20 = []
+        # Revisão 32, achado 3 (S-16, D18, contrato §9 "Embaixo"): a legenda do QR, exata e abaixo do código.
+        legenda = igual(t, LEGENDA_DO_QR)
+        codigo_geo = u.geos(t).get(NOME_DO_CODIGO)
+        if not legenda:
+            t20.append(("reprova", "sem a legenda do QR (S-16) na janelinha em 1920 × 1080"))
+        elif codigo_geo is not None and not all(y >= codigo_geo[1] + codigo_geo[3] - 1 for _, y, _ in legenda):
+            t20.append(("reprova", "a legenda do QR (S-16) não está abaixo do código"))
         if qr is None:
             t20.append(("reprova", "sem o QR (qrDoCodigoDeRecuperacao) na janelinha em 1920 × 1080"))
         else:
@@ -1024,7 +1038,10 @@ def caso_rcop(fotos, logs):
 
         # R2 (parte 1): nenhum controle dentro do retângulo do código.
         dentro_do_codigo = [c for c in toques(t) if contido(c["rect"], r)]
-        com_copiar = [c for c in toques(t) if "copiar" in base.simples(c["nome"]) and contido(c["rect"], r, 40)]
+        # T025 (M-59): um botão "Copiar" em qualquer lugar da janelinha também reprova, não só colado ao código.
+        # Os únicos "Copiar" da base são os botões internos dos campos (tipo "mousearea", BotaoInterno), atrás dela.
+        com_copiar = [c for c in toques(t) if "copi" in base.simples(c["nome"])
+                      and (contido(c["rect"], r, 40) or c["tipo"] == "botao")]
 
         # R4 em 1920 × 1080.
         r4_grande, detalhe_grande = medir_codigo(t, r, "1920 × 1080", 28)
@@ -1139,6 +1156,40 @@ def caso_rcop(fotos, logs):
                 t20.append(("inconclusivo", "340 × 480: sem a foto coberta (o R4 reprovou)"))
         else:
             r4_pequeno, detalhe_pequeno = False, "340 × 480: a janelinha do código saiu da tela"
+        # T-27 (T039 parecer 2, M5): nos tamanhos de borda do "estreito" e do "baixo", o código inteiro à vista, o
+        # "Anotei" ativo e fora dele; e nunca o "Anotei" ativo com o código fora da vista. A folga entre o fim do
+        # código e o "Anotei" vai à medida (no 340 × 480 era de ~4 px antes da nota curta).
+        t27 = []
+        for lw, lh in ((340, 480), (640, 480), (800, 520), (1280, 540), (1100, 559), (759, 760)):
+            rr.redimensionar(lw, lh)
+            time.sleep(1.2)
+            certo_t, r_t, t = condicoes(rr)
+            despejos.append(t)
+            rotulo = f"{lw} × {lh}"
+            anotei = [c for c in toques(t) if base.simples(c["nome"]) == "anotei"]
+            vista = area_a_vista(t)
+            if not certo_t or r_t is None or not anotei:
+                t27.append(f"{rotulo}: a janelinha, o código ou o “Anotei” não estão na tela")
+                continue
+            _, _, jw, jh = tema.janela_do_rustinho()
+            inteiro = vista is not None and contido(r_t, vista, 0.5) and contido(r_t, (0, 0, jw, jh), 0.5)
+            ax, ay, aw, ah = anotei[0]["rect"]
+            folga = ay - (r_t[1] + r_t[3])
+            nota = d.tem_texto(t, "Role para ver o código inteiro")
+            print(f"MEDIDA T-27: {rotulo}: código inteiro à vista {inteiro}; “Anotei” ativo {anotei[0]['ativo']}; "
+                  f"folga até o “Anotei” {folga:.1f} px; nota de rolar {nota}", flush=True)
+            if anotei[0]["ativo"] and not inteiro:
+                t27.append(f"{rotulo}: o “Anotei” ativo com o código fora da vista")
+            if not inteiro:
+                t27.append(f"{rotulo}: o código não fica inteiro à vista")
+            if not anotei[0]["ativo"]:
+                t27.append(f"{rotulo}: o “Anotei” inativo")
+            if nota == inteiro:
+                t27.append(f"{rotulo}: a nota de rolar {'aparece' if nota else 'falta'}")
+            if folga < 0.5 and not (ax >= r_t[0] + r_t[2] or r_t[0] >= ax + aw):
+                t27.append(f"{rotulo}: o “Anotei” encosta no código (folga {folga:.1f} px)")
+        conferir("T-27", "em 6 tamanhos de borda, o código inteiro à vista e o “Anotei” ativo só assim",
+                 REPROVA if t27 else OK, "; ".join(t27) if t27 else "os 6 tamanhos certos (folgas na MEDIDA T-27)")
         rr.redimensionar(1920, 1080)
         time.sleep(0.8)
         d.clicar_ultimo(rr, "Anotei")
@@ -1264,7 +1315,7 @@ def main():
             conferir("E3", f"zero erros de script, laços e “escolher peça sem id” em {len(logs)} registro(s)",
                      OK if logs and not erros else REPROVA, f"{erros}")
         if "rcop" in casos:
-            esperados |= {"R1", "R2", "R3", "R4", "R5", "R1e", "T-20", "T-26"}
+            esperados |= {"R1", "R2", "R3", "R4", "R5", "R1e", "T-20", "T-26", "T-27"}
             try:
                 caso_rcop(fotos, [])
             except Exception as e:  # noqa: BLE001

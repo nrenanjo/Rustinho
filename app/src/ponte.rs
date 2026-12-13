@@ -34,6 +34,10 @@ pub mod qobject {
         fn rustinho_arquivo_local(endereco: &QString) -> QString;
         fn rustinho_identidade_do_computador() -> QString;
         fn rustinho_movimento_reduzido_sistema() -> bool;
+
+        include!("rustinho/cpp/print.h");
+        fn rustinho_salvar_cartao(caminho: &QString, dados: &QString) -> i32;
+        fn rustinho_excluir_da_captura(ligar: bool) -> bool;
     }
 
     extern "RustQt" {
@@ -136,6 +140,31 @@ pub mod qobject {
         /// 016 T089: anota no registro técnico o desenho da janela (o número da api do Qt).
         #[qinvokable]
         fn anotar_desenho(self: &Self, api: i32);
+
+        /// 016 T024 (D17): o nome sugerido no diálogo do Print, `Rustinho-<AAAA-MM-DD>.png`, pelo `geradoEm`.
+        #[qinvokable]
+        fn nome_do_print(self: &Self, gerado_em: &QString) -> QString;
+
+        /// 016 T024 (D17, D31): grava o cartão do código no endereço escolhido no diálogo. Antes, confere o destino:
+        /// a pasta das cópias recusa; nuvem ou rede pedem `mesmo_assim`. Devolve JSON {situacao: "salvo" | "copias" |
+        /// "nuvem" | "outro_lugar" | "erro", erro}; o erro é uma frase simples, sem caminho. Em "outro_lugar" o
+        /// diálogo abre de novo; em "erro" (desenho que não saiu, serviço ocupado) a escolha acaba.
+        #[qinvokable]
+        fn salvar_cartao_do_codigo(self: &Self, endereco: &QString, dados: &QString, mesmo_assim: bool) -> QString;
+
+        /// 016 T024 (D18, S-17): no Windows, tira (ou devolve) a janela das capturas enquanto o código está à vista.
+        #[qinvokable]
+        fn excluir_da_captura(self: &Self, ligar: bool) -> bool;
+
+        /// 016 T024 (S-13): só no build de teste, o próximo destino dado por `--teste-destino-salvar=<a>|<b>|…` (o
+        /// endereço `file://`, ou "cancelar"); acabada a lista, "cancelar". No programa da loja, sempre "" (o diálogo
+        /// de verdade abre).
+        #[qinvokable]
+        fn destino_de_teste_do_print(self: Pin<&mut Self>) -> QString;
+
+        /// 016 T024 (T-21): só no build de teste, quantas vezes o cartão foi desenhado para gravar; -1 no da loja.
+        #[qinvokable]
+        fn desenhos_do_print(self: &Self) -> i32;
     }
 
     impl cxx_qt::Threading for Sistema {}
@@ -161,6 +190,56 @@ pub struct SistemaRust {
     pedido_aperto: Option<i32>,
     aperto_pronto: Option<(i32, Result<rustinho_nucleo::api::ConclusaoDeAperto, String>, Liberacao)>,
     pedidos: i32,
+    /// 016 T024: quantos destinos de teste do Print já foram entregues (só no build de teste).
+    #[cfg(feature = "build-de-teste")]
+    print_destinos_usados: usize,
+}
+
+/// 016 T024 (T-21): os desenhos do cartão para gravar, contados só no build de teste.
+static DESENHOS_DO_PRINT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// 016 T024 (D17, D31): as frases do Print para a tela (sem caminho nem detalhe técnico).
+const PRINT_ERRO_GRAVAR: &str = "Não deu para salvar a imagem aí. Escolha outro lugar.";
+const PRINT_ERRO_LUGAR: &str = "Esse lugar não serve para salvar a imagem. Escolha uma pasta deste computador.";
+const PRINT_ERRO_DESENHO: &str = "Não deu para montar a imagem. O código continua na tela: anote no papel.";
+const PRINT_ERRO_OCUPADO: &str = "Não deu para salvar agora. Toque em Print de novo.";
+
+/// 016 T024 (revisão 32, achado 4): lê o que a trava guarda sem prender a linha da janela. Tenta `tentativas` vezes,
+/// com 10 ms entre uma e outra; com a trava ocupada (ou envenenada) até o fim, devolve `None`, e quem chama recusa.
+fn ler_sem_esperar<T, R>(m: &Mutex<T>, tentativas: u32, ler: impl Fn(&T) -> R) -> Option<R> {
+    for i in 0..tentativas {
+        if let Ok(g) = m.try_lock() {
+            return Some(ler(&g));
+        }
+        if i + 1 < tentativas {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    None
+}
+
+/// 016 T024: o resultado do Print para a tela.
+fn resposta_do_print(situacao: &str, erro: &str) -> String {
+    serde_json::json!({ "situacao": situacao, "erro": erro }).to_string()
+}
+
+/// 016 T024: a situação e a frase de cada resultado do `rustinho_salvar_cartao` (print.h). Revisão 32, achado 5
+/// (contrato §9 "Depois"): o lugar que não serve e a gravação que falhou são "outro_lugar", e o diálogo abre de novo;
+/// o desenho que não saiu (e o teto) é "erro": o código continua na tela, para anotar no papel.
+fn resultado_do_print(codigo: i32) -> (&'static str, &'static str) {
+    match codigo {
+        1 => ("outro_lugar", PRINT_ERRO_LUGAR),
+        2 | 3 => ("erro", PRINT_ERRO_DESENHO),
+        _ => ("outro_lugar", PRINT_ERRO_GRAVAR),
+    }
+}
+
+/// 016 T024 (S-13): os destinos de teste do Print, de `--teste-destino-salvar=<a>|<b>|…`.
+#[cfg(feature = "build-de-teste")]
+fn destinos_de_teste(args: &[String]) -> Option<Vec<String>> {
+    args.iter()
+        .find_map(|a| a.strip_prefix("--teste-destino-salvar="))
+        .map(|lista| lista.split('|').map(str::to_string).collect())
 }
 
 impl SistemaRust {
@@ -323,6 +402,80 @@ impl qobject::Sistema {
 
     pub fn anotar_desenho(&self, api: i32) {
         rustinho_nucleo::registro::anotar_desenho(api);
+    }
+
+    pub fn nome_do_print(&self, gerado_em: &QString) -> QString {
+        QString::from(&crate::print::nome_sugerido(&gerado_em.to_string()))
+    }
+
+    pub fn salvar_cartao_do_codigo(&self, endereco: &QString, dados: &QString, mesmo_assim: bool) -> QString {
+        use crate::print::Destino;
+        let Some(caminho) = crate::print::caminho_do_endereco(&endereco.to_string()) else {
+            return QString::from(&resposta_do_print("outro_lugar", PRINT_ERRO_LUGAR));
+        };
+        // A pasta das cópias vem do núcleo. A linha da janela não fica presa à trava: tenta por até ~200 ms e, com o
+        // serviço ainda ocupado por outra operação (ou a trava envenenada), recusa e pede para tentar de novo. Na
+        // dúvida, não grava (revisão 32, achado 4: a pasta das cópias é "não grava", D31). Sem serviço aberto não há
+        // pasta das cópias, e a escolha segue.
+        let g = self.guardado();
+        let Some(copias) = ler_sem_esperar(&g, 20, |s| match s {
+            Some(Ok(servico)) => servico.pastas_das_copias(),
+            _ => Vec::new(),
+        }) else {
+            return QString::from(&resposta_do_print("erro", PRINT_ERRO_OCUPADO));
+        };
+        let montagens = std::fs::read_to_string("/proc/self/mountinfo").ok();
+        let destino = crate::print::classificar(
+            std::path::Path::new(&caminho),
+            &copias,
+            &|v| std::env::var_os(v),
+            montagens.as_deref(),
+        );
+        match destino {
+            Destino::DasCopias => return QString::from(&resposta_do_print("copias", "")),
+            Destino::NuvemOuRede if !mesmo_assim => return QString::from(&resposta_do_print("nuvem", "")),
+            _ => {}
+        }
+        if cfg!(feature = "build-de-teste") {
+            DESENHOS_DO_PRINT.fetch_add(1, Ordering::SeqCst);
+        }
+        let codigo = qobject::rustinho_salvar_cartao(&QString::from(&caminho), dados);
+        if codigo == 0 {
+            QString::from(&resposta_do_print("salvo", ""))
+        } else {
+            rustinho_nucleo::registro::anotar(&format!("Print do código: não gravou (resultado {codigo})."));
+            let (situacao, frase) = resultado_do_print(codigo);
+            QString::from(&resposta_do_print(situacao, frase))
+        }
+    }
+
+    pub fn excluir_da_captura(&self, ligar: bool) -> bool {
+        qobject::rustinho_excluir_da_captura(ligar)
+    }
+
+    #[cfg(feature = "build-de-teste")]
+    pub fn destino_de_teste_do_print(self: Pin<&mut Self>) -> QString {
+        let args: Vec<String> = std::env::args().collect();
+        let Some(lista) = destinos_de_teste(&args) else {
+            return QString::default();
+        };
+        let mut r = self.rust_mut();
+        let i = r.print_destinos_usados;
+        r.print_destinos_usados += 1;
+        QString::from(lista.get(i).map(String::as_str).unwrap_or("cancelar"))
+    }
+
+    #[cfg(not(feature = "build-de-teste"))]
+    pub fn destino_de_teste_do_print(self: Pin<&mut Self>) -> QString {
+        QString::default()
+    }
+
+    pub fn desenhos_do_print(&self) -> i32 {
+        if cfg!(feature = "build-de-teste") {
+            DESENHOS_DO_PRINT.load(Ordering::SeqCst)
+        } else {
+            -1
+        }
     }
 
     pub fn ocupado(&self) -> bool {
@@ -648,6 +801,24 @@ mod testes {
         assert!(!sistema.aguardar_para("gerente_liberar"));
         let _normal = comecar(&sistema.ocupado).unwrap();
         assert!(sistema.aguardar_para("venda_gravar"));
+    }
+
+    #[test]
+    fn t024_r32_a4_trava_ocupada_ou_envenenada_recusa_o_print() {
+        let m = Mutex::new(5);
+        assert_eq!(ler_sem_esperar(&m, 3, |v| *v), Some(5), "livre: lê");
+        let segura = m.lock().unwrap();
+        assert_eq!(ler_sem_esperar(&m, 3, |v| *v), None, "ocupada: recusa, não segue sem saber");
+        drop(segura);
+        let envenenada = Arc::new(Mutex::new(1));
+        let c = Arc::clone(&envenenada);
+        let _ = std::thread::spawn(move || {
+            let _g = c.lock().unwrap();
+            panic!("envenena a trava (esperado no teste)");
+        })
+        .join();
+        assert!(envenenada.is_poisoned());
+        assert_eq!(ler_sem_esperar(&envenenada, 3, |v| *v), None, "envenenada: recusa");
     }
 
     #[test]

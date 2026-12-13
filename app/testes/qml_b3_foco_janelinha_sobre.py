@@ -12,6 +12,9 @@ mesmo registro de janelinhas do `Main.qml` (`registrarJanelinha`, na ordem em qu
   3. Quando B fecha, o campo de A recebe o foco que esperava.
   4. Com B aberta ANTES de A (A por cima), o campo de A foca na hora: só a de cima manda.
   5. O campo da tela, com uma janelinha aberta, continua adiado (a guarda de antes não muda).
+  6. O foco adiado não fica velho: o campo que sai de vista desiste do pedido e não rouba o foco depois.
+  7. Campo de uma janelinha que não está no registro (dona fora do registro) foca na hora, como antes.
+(Revisão 33, B6: são 7 casos; o 6 e o 7 vieram da revisão do Sonnet de 10/12.)
 
     python3 app/testes/qml_b3_foco_janelinha_sobre.py [raiz do projeto]
 """

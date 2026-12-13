@@ -89,10 +89,14 @@ FocusScope {
     property bool verPrecoAberto: false
     property var listaPrecoAberto: []
 
-    // O despejo dos testes lê esta linha (`MODELO:`).
-    readonly property string modeloParaTeste: pagina + ":" + modeloNovas.count + "|" + vistaNovas().length + "|"
-                                              + contagemNovas().marcadas + "|" + contagemNovas().mudados + "|"
-                                              + contagemNovas().desmarcadas + "|" + versao + "|" + delegadosParaTeste()
+    // O despejo dos testes lê esta linha (`MODELO:`). É função, chamada só pelo despejo: como propriedade, a ligação
+    // seria refeita a cada quadro da rolagem (a delegadosParaTeste lê o contentY), com as contagens da lista inteira
+    // (T039, parecer 2, I1).
+    function modeloParaTeste() {
+        const c = contagemNovas()
+        return pagina + ":" + modeloNovas.count + "|" + vistaNovas().length + "|" + c.marcadas + "|" + c.mudados + "|"
+               + c.desmarcadas + "|" + versao + "|" + delegadosParaTeste()
+    }
     // E-01e (T039 I2): os delegados vivos da lista das novas e os que estão à vista ("vivos|à vista").
     function delegadosParaTeste() {
         const l = listaNovas
@@ -178,7 +182,8 @@ FocusScope {
         retrato: function () {
             return {
                 pagina: tela.pagina === "lote" ? "triagem" : tela.pagina,
-                filtroFornecedor: tela.filtroFornecedor,
+                // O fornecedor filtrado que já acabou não volta como filtro: na volta, o trabalho é o dos outros.
+                filtroFornecedor: tela.tri && tela.restantes() === 0 ? "" : tela.filtroFornecedor,
                 chaveNfe: tela.chaveNfe,
                 desmarcadas: tela.desmarcadas, nomes: tela.nomes, descartes: tela.descartes,
                 ligacoes: tela.ligacoes, pulados: tela.pulados, indiceEscolha: tela.indiceEscolha,
@@ -202,8 +207,20 @@ FocusScope {
         avisoRestaurado = ""
         rascunho.mudou()
     }
+    // Com o filtro de um fornecedor, a triagem só conta as linhas dele: as decisões guardadas das linhas de outro
+    // fornecedor (ainda pendentes, no `dic`) seguram o trabalho guardado até elas acabarem (T039, parecer 2, I4).
+    function decisoesForaDoFiltro() {
+        if (filtroFornecedor === "")
+            return false
+        for (const dicio of [desmarcadas, nomes, descartes, ligacoes])
+            for (const k of Object.keys(dicio))
+                if (!infoNovas[k] && dic[k])
+                    return true
+        return false
+    }
+    function trabalhoAcabou() { return restantes() === 0 && !decisoesForaDoFiltro() }
     function guardarAgora() {
-        if (tri && restantes() === 0)
+        if (tri && trabalhoAcabou())
             return
         if (rascunho.temOQueGuardar() || rascunho.rascunhoId !== "")
             rascunho.guardar(false)
@@ -291,7 +308,7 @@ FocusScope {
         carregarCertezas()
         variosCaixas = (() => { const s = Api.chamar("sync_ler"); return s.ok && s.dados && (s.dados.pares || []).length > 0 })()
         estado = tri.itens.length === 0 && !certezasLote ? "vazio" : "pronto"
-        if (restantes() === 0 && rascunho.rascunhoId !== "")
+        if (trabalhoAcabou() && rascunho.rascunhoId !== "")
             rascunho.concluir()
         if (paginaDepois === "novas" && contagem().novas === 0)
             paginaDepois = restantes() === 0 && resolvidas() > 0 ? "fim" : "triagem"
@@ -537,7 +554,12 @@ FocusScope {
                 botaoCadastrar.forceActiveFocus()
                 return
             }
-            // T039 M5: sem nenhuma marcada, o Cadastrar some; o foco fica na última linha, à vista.
+            // T039 M5: sem nenhuma marcada, o Cadastrar some. O foco vai ao "Deixar para depois", que continua à
+            // vista (parecer 2, M2: ficar na última linha prendia o Tab antes dele).
+            if (botaoDepois !== tela && botaoDepois.visible) {
+                botaoDepois.forceActiveFocus()
+                return
+            }
             posicao = v.length - 1
         }
         if (posicao < 0) {
@@ -691,7 +713,9 @@ FocusScope {
         const nm = {}
         for (const k of Object.keys(nomes).filter(doFiltro))
             nm[k] = nomes[k]
-        const enviadas = Object.keys(infoNovas)
+        // T039 parecer 2, M9: a linha desmarcada não foi cadastrada e continua pendente; a marca dela fica, para
+        // que não volte marcada e o próximo Cadastrar não grave o que a pessoa decidiu deixar de fora.
+        const enviadas = Object.keys(infoNovas).filter(k => !desmarcadas[k])
         const pedido = {
             tipo: "novas", filtro: filtro(), desmarcadas: Object.keys(desmarcadas).filter(doFiltro), nomes: nm,
             descartes: Object.keys(descartes).filter(vai), ligacoes: lig, novas: [], reativar: [], impressao: tri.impressao
@@ -1284,7 +1308,10 @@ FocusScope {
     Component {
         id: paginaTriagem
         Flickable {
+            id: rolagemTri
             objectName: "rolagemTriagem"
+            // T039, parecer 2: o Tab que chega ao "Ver o que foi feito" (abaixo da lista dos fornecedores) rola até ele.
+            SeguirFoco { rolagem: rolagemTri }
             // 016 T038 (D20, caso D): depois do conteúdo, só a folga do fim (antes sobrava margem e meia).
             contentHeight: colTri.y + colTri.implicitHeight + Tema.margem
             clip: true
@@ -1541,6 +1568,7 @@ FocusScope {
     property Item filtrosNovas: tela
     property Item listaNovas: null
     property Item botaoCadastrar: tela
+    property Item botaoDepois: tela
 
     Component {
         id: paginaNovas
@@ -1558,6 +1586,7 @@ FocusScope {
             Component.onCompleted: {
                 tela.listaNovas = lista
                 tela.botaoCadastrar = cadastrarBotao
+                tela.botaoDepois = depoisBotao
                 tela.filtrosNovas = Qt.binding(() => colNovas.filtrosApertados ? seletorFiltro.combo : pilulas)
             }
             Component.onDestruction: tela.listaNovas = null
@@ -1756,13 +1785,26 @@ FocusScope {
                                 }
                             }
                             // Na janela estreita, os dados vão por baixo do nome, sem rolar para o lado.
+                            // Cada texto fica na largura da linha e quebra quando não cabe (um nome de fornecedor
+                            // comprido saía cortado na borda em 340 × 480; T039, parecer 2, I3).
                             Flow {
+                                id: dadosEstreitos
                                 visible: Tema.estreito
                                 Layout.fillWidth: true
                                 spacing: 10
-                                Rotulo { text: "Código original: " + (linha.info.codigoOriginal || "—") }
-                                Rotulo { text: tela.nomeDoFornecedor(linha.p.fornecedorDocumento) + " · " + (linha.p.codigoFornecedor || "—") }
-                                Rotulo { text: "NCM " + (linha.p.ncm || "—") + " · CEST " + (linha.p.cest || "—") }
+                                Rotulo {
+                                    width: Math.min(implicitWidth, dadosEstreitos.width); wrapMode: Text.WrapAnywhere
+                                    text: "Código original: " + (linha.info.codigoOriginal || "—")
+                                }
+                                Rotulo {
+                                    objectName: Tema.estreito ? "fornecedorLinha" + linha.posicao : ""
+                                    width: Math.min(implicitWidth, dadosEstreitos.width); wrapMode: Text.Wrap
+                                    text: tela.nomeDoFornecedor(linha.p.fornecedorDocumento) + " · " + (linha.p.codigoFornecedor || "—")
+                                }
+                                Rotulo {
+                                    width: Math.min(implicitWidth, dadosEstreitos.width); wrapMode: Text.Wrap
+                                    text: "NCM " + (linha.p.ncm || "—") + " · CEST " + (linha.p.cest || "—")
+                                }
                                 Rotulo { text: "Un. " + (linha.p.unidade || "—") }
                                 Rotulo { objectName: "custoLinha" + linha.posicao; text: "Custo " + tela.dinheiro(linha.p.valorUnitario) }
                             }
@@ -1858,6 +1900,7 @@ FocusScope {
                             onClicked: tela.cadastrar()
                         }
                         Botao {
+                            id: depoisBotao
                             objectName: "botaoDepois"
                             tipo: "secundario"
                             text: "Deixar para depois"
@@ -2176,6 +2219,8 @@ FocusScope {
     Component {
         id: paginaFim
         Flickable {
+            id: rolagemFim
+            SeguirFoco { rolagem: rolagemFim }
             contentHeight: colFim.implicitHeight + 2 * Tema.margem
             clip: true
             boundsBehavior: Flickable.StopAtBounds

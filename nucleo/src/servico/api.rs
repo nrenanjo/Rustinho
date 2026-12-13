@@ -1128,6 +1128,21 @@ impl Servico {
         Ok(Self::com_banco(Banco::em_memoria()?))
     }
 
+    /// T024 (016, D31): as pastas das cópias de segurança (a padrão e a configurada), para o Print do código de
+    /// recuperação não gravar a imagem junto delas. Só os caminhos; sem sessão, porque a janelinha do código abre
+    /// logo depois da criação da loja. Se o ajuste não puder ser lido, fica a padrão.
+    pub fn pastas_das_copias(&self) -> Vec<std::path::PathBuf> {
+        let caminho = self.banco.caminho.as_deref();
+        let padrao = backup::pasta_padrao(caminho);
+        let mut pastas = vec![padrao.clone()];
+        if let Ok(a) = backup::ajustes(&self.banco.conn, caminho) {
+            if a.pasta != padrao {
+                pastas.push(a.pasta);
+            }
+        }
+        pastas
+    }
+
     /// Só nos testes: o banco por baixo do serviço.
     #[cfg(test)]
     pub(crate) fn banco_para_teste(&mut self) -> &mut Banco {

@@ -33,6 +33,9 @@ FERRAMENTAS = {
     "telas_beta_t023_l5_campanha.py": "a campanha L5 leva ~30 min por Qt e estoura a unidade da CI; só pelo executor",
     "telas_beta_t023_dados_dev2.py": "precisa da loja montada pela etiqueta v0.9.19-dev.2; só pelo executor",
     "telas_t023_fechamento.py": "monta 9000 notas e pode sair inconclusivo (2) pelo tempo; só pelo executor",
+    "telas_t023_cartao.py": "precisa do build de teste (--teste-cartao-codigo) e da entrada do núcleo; só pelo executor",
+    "telas_t024_print.py": "precisa do build de teste (--teste-destino-salvar) e do programa da loja; só pelo executor",
+    "t024_gravacao.py": "precisa do build de teste (--teste-salvar-cartao); só pelo executor",
     "telas_luz_guia_temas.py": "aposentado na T077 (mede a luz antiga); o qml_luz_escolher.py usa funções dele",
     "janela_que_nao_carrega.sh": "monta uma cópia do programa com erro de propósito no Main.qml; só pelo executor",
 }
