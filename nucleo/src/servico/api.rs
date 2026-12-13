@@ -2812,9 +2812,38 @@ impl Servico {
                 Ok(json!({ "restantes": restantes }))
             }
             // 010 (revisão 31, A1): o código de recuperação da loja recém-criada, uma vez só, ao gerente na tela.
+            // T022 (016, D16, T5-1): no mesmo `take()`, o código, os módulos do QR (nível Q), a loja, o computador (o
+            // nome do topo do Início) e o instante do `ver` em hora local. Depois do `take()` nada fica guardado (S-9);
+            // a 2ª chamada, ou uma sessão que não é de gerente, recebe tudo nulo.
             "codigo_de_recuperacao_ver" => {
-                let codigo = if sessao.gerente { self.codigo_a_mostrar.take() } else { None };
-                Ok(json!({ "codigo": codigo }))
+                if !sessao.gerente || self.codigo_a_mostrar.is_none() {
+                    Ok(json!({ "codigo": null, "matriz": null, "loja": null, "computador": null, "geradoEm": null }))
+                } else {
+                    // O código sai SEMPRE (revisão 30, achados 5 e 7): a tela não chama o `ver` de novo, e o `sair`
+                    // apaga o que ficou na memória. Por isso nada aqui devolve erro: a loja, o computador e o
+                    // instante são extras do cartão e saem nulos se o banco falhar; o QR é calculado antes do
+                    // `take()`, a partir de uma referência, e sai nulo se o gerador falhar (a janelinha mostra só o
+                    // texto). A falha do QR fica no registro, sem o conteúdo.
+                    let matriz = self.codigo_a_mostrar.as_deref().and_then(|c| match matriz_do_qr(c) {
+                        Ok(m) => Some(m),
+                        Err(_) => {
+                            crate::registro::anotar("código de recuperação: o QR não foi desenhado");
+                            None
+                        }
+                    });
+                    let conn = &self.banco.conn;
+                    let loja = config::nome_loja(conn).ok();
+                    let computador = config::nome_caixa(conn).ok();
+                    let gerado_em = agora_local(conn).ok();
+                    let codigo = self.codigo_a_mostrar.take();
+                    Ok(json!({
+                        "codigo": codigo,
+                        "matriz": matriz,
+                        "loja": loja,
+                        "computador": computador,
+                        "geradoEm": gerado_em,
+                    }))
+                }
             }
             "caixas_conhecidos" => Ok(json!({
                 "caixas": sync::caixas_conhecidos(&self.banco.conn)?,
@@ -4580,6 +4609,27 @@ fn hora_local(conn: &rusqlite::Connection, iso: &str) -> Resultado<String> {
         .unwrap_or_else(|| iso.to_string()))
 }
 
+/// T022 (016, T5-1): o instante de agora no horário daqui, "AAAA-MM-DD HH:MM", dado pelo núcleo (o cartão do Print
+/// não lê o relógio por conta própria).
+fn agora_local(conn: &rusqlite::Connection) -> Resultado<String> {
+    Ok(conn.query_row("SELECT strftime('%Y-%m-%d %H:%M', 'now', 'localtime')", [], |l| l.get(0))?)
+}
+
+/// T022 (016, D16): o nível de correção do QR do código de recuperação (Q: aguenta ~25% do QR sujo ou riscado).
+const NIVEL_DO_QR: &str = "Q";
+
+/// T022 (016, D16): os módulos do QR de `texto`, gerados pelo rxing no nível Q, com a zona silenciosa de 4 módulos:
+/// uma linha de '0' e '1' por linha do QR ('1' = módulo escuro). Sem SVG, imagem, data URI nem URL (S-8). O erro é
+/// neutro: não leva o texto nem a mensagem do gerador (que poderia repetir o conteúdo).
+fn matriz_do_qr(texto: &str) -> Resultado<Vec<String>> {
+    use rxing::{BarcodeFormat, EncodeHints, Writer};
+    let dicas = EncodeHints { ErrorCorrection: Some(NIVEL_DO_QR.to_string()), ..Default::default() };
+    let m = rxing::MultiFormatWriter
+        .encode_with_hints(texto, &BarcodeFormat::QR_CODE, 0, 0, &dicas)
+        .map_err(|_| Erro::Interno("não foi possível desenhar o QR".to_string()))?;
+    Ok((0..m.getHeight()).map(|y| (0..m.getWidth()).map(|x| if m.get(x, y) { '1' } else { '0' }).collect()).collect())
+}
+
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct CaixaDaLoja {
@@ -4890,6 +4940,156 @@ mod testes {
         assert_eq!(r["ok"], false, "o estado falhou: {r}");
         assert!(s.sessao.as_ref().is_some_and(|x| x.gerente), "a loja foi criada e a Ana entrou");
         assert!(ver_codigo(&mut s).is_string(), "o código não se perdeu");
+    }
+
+    /// T022: o nível de correção gravado nos bits de formato de um QR (a cópia de cima à esquerda, lida na ordem do
+    /// leitor do rxing, `BitMatrixParser::readFormatInformation`), numa matriz com a zona silenciosa de 4 módulos.
+    fn nivel_do_qr(m: &[Vec<bool>]) -> char {
+        let px = |x: usize, y: usize| m[y + 4][x + 4];
+        let mut bits = 0u32;
+        let mut pega = |b: bool| bits = (bits << 1) | u32::from(b);
+        for x in 0..6 {
+            pega(px(x, 8));
+        }
+        pega(px(7, 8));
+        pega(px(8, 8));
+        pega(px(8, 7));
+        for y in (0..6).rev() {
+            pega(px(8, y));
+        }
+        // Tira a máscara dos bits de formato; os 2 de cima dizem o nível (00 M, 01 L, 10 H, 11 Q).
+        match ((bits ^ 0x5412) >> 13) & 0b11 {
+            0 => 'M',
+            1 => 'L',
+            2 => 'H',
+            _ => 'Q',
+        }
+    }
+
+    /// T022: os módulos que o rxing gera para `texto` no nível pedido (sem passar pelo `ver`).
+    fn modulos_do_rxing(texto: &str, nivel: &str) -> Vec<Vec<bool>> {
+        use rxing::Writer as _;
+        let dicas = rxing::EncodeHints { ErrorCorrection: Some(nivel.to_string()), ..Default::default() };
+        let m =
+            rxing::MultiFormatWriter.encode_with_hints(texto, &rxing::BarcodeFormat::QR_CODE, 0, 0, &dicas).unwrap();
+        (0..m.getHeight()).map(|y| (0..m.getWidth()).map(|x| m.get(x, y)).collect()).collect()
+    }
+
+    /// T022 · N-50 (016, D16, T5-1): o `ver` devolve `{codigo, matriz, loja, computador, geradoEm}` no mesmo `take()`.
+    /// A matriz, desenhada numa imagem cinza e lida pelo leitor do Rustinho (rxing), é igual ao código, e o nível do QR
+    /// é Q (lido dos bits de formato da própria matriz; a leitura é conferida antes em QRs L, M e H, e a matriz é a
+    /// mesma que o rxing gera em Q). O `computador` é o nome do caixa; o `geradoEm` vem do núcleo, em hora local. A 2ª
+    /// chamada e uma sessão que não é de gerente recebem tudo nulo (M-57).
+    #[test]
+    fn t022_n50_codigo_de_recuperacao_ver_traz_o_qr_em_nivel_q() {
+        let mut s = beta_sem_ler_o_codigo();
+        // O operador recebe tudo nulo e não consome nada.
+        let ana = s.sessao.clone().expect("a Ana entrou");
+        s.sessao = Some(Sessao { gerente: false, conta: None, ..ana.clone() });
+        let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let chaves = ["codigo", "computador", "geradoEm", "loja", "matriz"];
+        for k in chaves {
+            assert!(v["dados"][k].is_null(), "o operador recebeu {k}");
+        }
+        s.sessao = Some(ana);
+        let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        let d = v["dados"].as_object().expect("os dados do ver");
+        let mut tem: Vec<&str> = d.keys().map(String::as_str).collect();
+        tem.sort_unstable();
+        assert_eq!(tem, chaves, "as chaves do ver");
+        let codigo = d["codigo"].as_str().expect("o código vem uma vez pelo ver").to_string();
+        assert!(crate::troca::protocolo4::loja::parece_codigo(&codigo), "o código não tem a forma certa");
+        assert_eq!(d["loja"], "Loja Teste");
+        let caixa = config::nome_caixa(&s.banco.conn).unwrap();
+        assert_eq!((d["computador"].as_str(), caixa.as_str()), (Some("Caixa 1"), "Caixa 1"), "o computador é o caixa");
+        // "AAAA-MM-DD HH:MM", em hora local (a mesma que o SQLite dá a 'now', 'localtime').
+        let gerado = d["geradoEm"].as_str().expect("o geradoEm");
+        let forma: String = gerado.chars().map(|c| if c.is_ascii_digit() { '9' } else { c }).collect();
+        assert_eq!(forma, "9999-99-99 99:99", "o geradoEm fora da forma combinada");
+        let hoje: String = s.banco.conn.query_row("SELECT date('now', 'localtime')", [], |l| l.get(0)).unwrap();
+        let ontem: String =
+            s.banco.conn.query_row("SELECT date('now', 'localtime', '-1 day')", [], |l| l.get(0)).unwrap();
+        assert!(gerado.starts_with(&hoje) || gerado.starts_with(&ontem), "o geradoEm não é de agora (hora local)");
+
+        // A matriz: linhas de '0' e '1', quadrada, com a zona silenciosa de 4 módulos clara.
+        let linhas: Vec<&str> =
+            d["matriz"].as_array().expect("a matriz").iter().map(|l| l.as_str().expect("uma linha")).collect();
+        let n = linhas.len();
+        assert!(n >= 21 + 8, "a matriz é pequena demais para um QR");
+        assert!(linhas.iter().all(|l| l.len() == n && l.bytes().all(|b| b == b'0' || b == b'1')), "a matriz");
+        let m: Vec<Vec<bool>> = linhas.iter().map(|l| l.bytes().map(|b| b == b'1').collect()).collect();
+        for i in 0..n {
+            for k in (0..4).chain(n - 4..n) {
+                assert!(!m[i][k] && !m[k][i], "a zona silenciosa tem módulo escuro");
+            }
+        }
+        // Desenhada numa imagem cinza (4 px por módulo), o leitor do Rustinho a lê igual ao código.
+        let escala = 4usize;
+        let w = n * escala;
+        let mut px = vec![255u8; w * w];
+        for (y, linha) in m.iter().enumerate() {
+            for (x, &escuro) in linha.iter().enumerate() {
+                if escuro {
+                    for dy in 0..escala {
+                        for dx in 0..escala {
+                            px[(y * escala + dy) * w + x * escala + dx] = 0;
+                        }
+                    }
+                }
+            }
+        }
+        let lido = crate::codigo::ler_imagem(w as u32, w as u32, px).expect("o QR da matriz não foi lido");
+        assert!(lido == codigo, "o QR lido não é o código");
+        // O nível Q (M-69g): a leitura dos bits de formato é conferida antes nos outros níveis.
+        for nivel in ["L", "M", "H", "Q"] {
+            let outro = modulos_do_rxing(&codigo, nivel);
+            assert_eq!(nivel_do_qr(&outro).to_string(), nivel, "a leitura do nível está errada");
+            assert_eq!(outro == m, nivel == "Q", "a matriz do ver comparada à do rxing em {nivel}");
+        }
+        assert_eq!(nivel_do_qr(&m), 'Q', "o QR não está no nível Q");
+
+        // A 2ª chamada: tudo nulo (M-57), e nada mais fica guardado (S-9).
+        let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
+        assert_eq!(v["ok"], true, "{v}");
+        for k in chaves {
+            assert!(v["dados"][k].is_null(), "a 2ª chamada devolveu {k}");
+        }
+        assert!(s.codigo_a_mostrar.is_none(), "o código ficou na memória depois do ver");
+    }
+
+    /// T022 (revisão 30, achado 5): com o banco quebrado no meio do `ver` (sem a tabela `config` e com o `strftime`
+    /// recusando), o código sai mesmo assim, uma vez, com a loja, o computador e o geradoEm nulos e o QR inteiro. O
+    /// `ver` é chamado direto no `executar_comando`, porque a entrada do `chamar` (a sessão) também lê o banco.
+    #[test]
+    fn t022_n51_codigo_de_recuperacao_sai_com_o_banco_quebrado() {
+        use rusqlite::functions::FunctionFlags;
+        let mut s = beta_sem_ler_o_codigo();
+        let sessao = s.sessao.clone().expect("a Ana entrou");
+        assert!(sessao.gerente, "a Ana é gerente");
+        let esperado = s.codigo_a_mostrar.clone().expect("o código está na memória");
+        s.banco.conn.execute_batch("DROP TABLE config").unwrap();
+        s.banco
+            .conn
+            .create_scalar_function("strftime", 3, FunctionFlags::SQLITE_UTF8, |_| {
+                Err::<String, _>(rusqlite::Error::UserFunctionError("banco quebrado de propósito".into()))
+            })
+            .unwrap();
+        assert!(config::nome_loja(&s.banco.conn).is_err(), "a loja ainda é lida");
+        assert!(config::nome_caixa(&s.banco.conn).is_err(), "o computador ainda é lido");
+        let instante: rusqlite::Result<String> =
+            s.banco.conn.query_row("SELECT strftime('%Y-%m-%d %H:%M', 'now', 'localtime')", [], |l| l.get(0));
+        assert!(instante.is_err(), "o instante ainda é lido");
+        let d = s.executar_comando("codigo_de_recuperacao_ver", json!({}), &sessao).expect("o ver falhou");
+        assert_eq!(d["codigo"].as_str(), Some(esperado.as_str()), "o código não saiu com o banco quebrado");
+        for k in ["loja", "computador", "geradoEm"] {
+            assert!(d[k].is_null(), "{k} devia sair nulo com o banco quebrado: {d}");
+        }
+        assert!(d["matriz"].as_array().is_some_and(|m| m.len() >= 29), "o QR não depende do banco: {d}");
+        assert!(s.codigo_a_mostrar.is_none(), "o código ficou na memória depois do ver");
+        let d = s.executar_comando("codigo_de_recuperacao_ver", json!({}), &sessao).expect("a 2ª chamada falhou");
+        assert!(d["codigo"].is_null(), "o código saiu duas vezes");
     }
 
     #[test]

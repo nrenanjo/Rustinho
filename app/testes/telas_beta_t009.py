@@ -9,9 +9,12 @@
 - T5 (P0): "Tornar gerente" na ficha de Usuários: sem a senha do gerente, o texto no campo; com a errada, "A senha
   não confere."; com a certa, a Bia vira gerente e ganha a conta dela.
 - T4: zero TypeError/ReferenceError nos registros.
+- T8b (T022, revisão 30, achado 1): a foto da pergunta "Você anotou…?" sai com o código e o QR cobertos de preto, e o
+  zbarimg não lê nada nela. Sem o zbarimg (ou sem o Pillow), inconclusivo.
 
 Uso: python3 telas_beta_t009.py [pasta das fotos]. Precisa de Xvfb, xdotool e ImageMagick; o programa vem de
-RUSTINHO_PROGRAMA. Rodar sempre isolado da rede (o executor confinado, ou o rodar_isolado.sh). Sai com 0 se aprovado.
+RUSTINHO_PROGRAMA (o T8b usa também o zbarimg). Rodar sempre isolado da rede (o executor confinado, ou o
+rodar_isolado.sh). Sai com 0 se aprovado, 1 se reprovado e 2 se inconclusivo.
 """
 
 import os
@@ -201,17 +204,42 @@ def foto_coberta(rr, sufixo, retangulo):
 
 def area_do_codigo(t):
     """AN-6 (parecer 104): o retângulo do código mais a área do texto dele (o `RET:` da máscara), para o bloco preto
-    cobrir também o texto que passar do item. Sem o GEO, nada."""
-    geo = u.geos(t).get("codigoDeRecuperacaoMostrado")
+    cobrir também o texto que passar do item. Sem o GEO, nada. T022: com o QR do mesmo código na janelinha
+    (`qrDoCodigoDeRecuperacao`), o retângulo cobre também o QR."""
+    geos = u.geos(t)
+    geo = geos.get("codigoDeRecuperacaoMostrado")
     if geo is None:
         return None
     x, y, w, h = geo
+    area = geo
     for rx, ry, rw, rh, cw, ch, texto in u.rets(t):
         if re.fullmatch(r"•{4}(-•{4}){4}", texto):
             ax, ay = min(x, rx), min(y, ry)
             bx, by = max(x + w, rx + max(rw, cw)), max(y + h, ry + max(rh, ch))
-            return ax, ay, bx - ax, by - ay
-    return geo
+            area = ax, ay, bx - ax, by - ay
+            break
+    qr = geos.get("qrDoCodigoDeRecuperacao")
+    if qr is not None:
+        ax, ay = min(area[0], qr[0]), min(area[1], qr[1])
+        bx, by = max(area[0] + area[2], qr[0] + qr[2]), max(area[1] + area[3], qr[1] + qr[3])
+        area = ax, ay, bx - ax, by - ay
+    return area
+
+
+def qr_legivel_na_foto(caminho):
+    """T022 (revisão 30, achado 1): o zbarimg lê algum código na foto já coberta? True, False ou None (sem o zbarimg).
+    O que ele lê nunca é impresso nem gravado."""
+    if not shutil.which("zbarimg"):
+        return None
+    r = subprocess.run(["zbarimg", "--raw", "-q", caminho], capture_output=True, text=True, timeout=30)
+    lido = any(linha.strip() for linha in r.stdout.splitlines())
+    # Revisão 31, N1: só a saída 4 ("nada lido") ou 0 conta; 1 a 3 são erros do zbarimg (a foto não abriu) e não podem
+    # virar "não leu nada": viram inconclusivo.
+    if r.returncode == 4 or (r.returncode == 0 and not lido):
+        return False
+    if r.returncode == 0:
+        return True
+    return None
 
 
 def codigo_de_recuperacao(fotos, logs, conferir):
@@ -243,7 +271,18 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         base.xdo("key", "ctrl+shift+F11")
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Você anotou o código de recuperação?"), 10)
         perguntou = d.tem_texto(t, "Você anotou o código de recuperação?") and rr.p.poll() is None
-        rr.foto("-1b-fechar-sem-anotar")
+        # T022 (revisão 30, achado 1): a pergunta (480 px) fica por cima de uma janelinha mais larga, com o QR e o
+        # fim do código à mostra; a foto sai com os dois cobertos, e o zbarimg não pode ler nada nela.
+        foto = foto_coberta(rr, "-1b-fechar-sem-anotar", area_do_codigo(t))
+        if foto is None:
+            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", None,
+                     "sem a foto (sem o Pillow ou sem o retângulo do código no despejo)")
+        else:
+            legivel = qr_legivel_na_foto(foto)
+            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos",
+                     None if legivel is None else not legivel,
+                     "sem o zbarimg ou o zbarimg não abriu a foto" if legivel is None
+                     else "o zbarimg leu um código na foto" if legivel else "o zbarimg não leu nada na foto")
         base.xdo("key", "Escape")
         time.sleep(0.8)
         t = rr.textos()
@@ -341,8 +380,9 @@ def main():
     time.sleep(1)
     resultados, logs = {}, []
 
+    # T022 (revisão 30): `certo` None é inconclusivo (o T8b sem o zbarimg).
     def conferir(codigo, nome, certo, detalhe=""):
-        resultados[codigo] = (bool(certo), nome, detalhe)
+        resultados[codigo] = (None if certo is None else bool(certo), nome, detalhe)
 
     try:
         if xvfb.poll() is not None:
@@ -358,16 +398,19 @@ def main():
         xvfb.terminate()
         xvfb.wait()
 
-    reprovado = False
+    reprovado = inconclusivo = False
     for codigo in sorted(resultados):
         certo, nome, detalhe = resultados[codigo]
-        print(f"  {'✔' if certo else '✘'} {codigo} {nome}" + ("" if certo else f" — {detalhe}"))
+        marca = "?" if certo is None else "✔" if certo else "✘"
+        print(f"  {marca} {codigo} {nome}" + ("" if certo else f" — {detalhe}"))
         if certo:
             print(f"      {detalhe}")
-        reprovado |= not certo
+        reprovado |= certo is False
+        inconclusivo |= certo is None
     certas = sum(1 for c in resultados.values() if c[0])
-    print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    sys.exit(1 if reprovado or len(resultados) != 8 else 0)
+    print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}"
+          + ("; INCONCLUSIVO" if inconclusivo and not reprovado else ""))
+    sys.exit(1 if reprovado or len(resultados) != 9 else 2 if inconclusivo else 0)
 
 
 if __name__ == "__main__":

@@ -1861,6 +1861,33 @@ mod testes {
         assert!(achados.is_empty(), "{}", achados.join("\n"));
     }
 
+    /// T039 M11: o cadastro que o rascunho editava não existe mais: a frase é a da tela, sem "banco de dados".
+    #[test]
+    fn t039_m11_cadastro_que_sumiu_tem_a_frase_da_tela() {
+        let b = Banco::em_memoria().unwrap();
+        let u = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+        let g = guardar(
+            &b.conn,
+            &b.dispositivo,
+            &u.id,
+            GuardarEntrada {
+                tipo: "peca".into(),
+                alvo_id: "peca-que-nao-existe-mais".into(),
+                titulo: "Filtro de ar".into(),
+                estado: json!({ "ficha": { "nome": "Filtro de ar" } }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rec = abrir_meu(&b.conn, &b.dispositivo, &u.id, &g.id, "", "").unwrap().unwrap();
+        assert!(rec.resumo.conflito_base, "o cadastro sumiu: é conflito");
+        assert_eq!(
+            rec.resumo.motivo_conflito,
+            "O cadastro que você estava editando não está mais na loja. Confira antes de salvar, para não cadastrar de novo por engano."
+        );
+        assert!(!rec.resumo.motivo_conflito.contains("banco de dados"));
+    }
+
     #[test]
     fn rec6_es1_avaliar_fechamento_explica_operacao_e_nao_prende_usuario() {
         let b = Banco::em_memoria().unwrap();

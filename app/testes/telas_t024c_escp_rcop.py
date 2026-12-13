@@ -21,15 +21,31 @@ RCOP, o código de recuperação na janelinha (loja criada pela própria tela, c
   1920 × 1080 e ≥ 16 em 340 × 480, uma linha, o `RET:` cabe, o "Anotei" cabe em 340 × 480; sem "Binding loop" nem
   "polish loop".
 - R5: o registro da rodada e o `registro/` da loja não têm token com a forma do código.
+- T-20 (T022; D16, T5-1): o QR com o mesmo código: em 1920 × 1080 o QR (`qrDoCodigoDeRecuperacao`, ~176 px) é lido
+  pelo `zbarimg --raw -q` numa foto crua guardada numa pasta temporária, apagada logo depois da leitura (sem o
+  zbarimg: INCONCLUSIVO); o lido tem a forma do código (5 grupos de 4 do ALFABETO); nenhuma linha do despejo tem
+  "data:" (nenhuma Image com endereço de dados), nenhuma linha de módulo do QR (`moduloDoQr`) e nenhuma sequência de
+  21 ou mais '0'/'1'; em 340 × 480 o QR fica em cima do código, com ~140 px. O lido (nunca impresso) endurece o R1 e
+  o R5: o código exato não aparece em nenhum despejo nem registro. Revisão 30 (achados 2 a 4):
+  - cada foto coberta é aberta de novo: o zbarimg não lê nada nela, e os pixels da região do QR são todos pretos;
+  - o S-8 também pela imagem: nenhuma linha `ICONE:` do QR (uma Image com `source`) e, no QML, nenhum `Image`,
+    "data:", "image://" nem "file://" no `MatrizQr.qml` nem no bloco da janelinha no `Main.qml`;
+  - a posição: em 1920 × 1080 o QR fica à esquerda do código, na mesma faixa vertical, e os dois dentro da área à
+    vista (a do `RET:` do código, recortada pela rolagem da janelinha); em 340 × 480 os dois inteiros dentro dessa área
+    e da janela, e o QR de 140 px também é lido, igual ao de 1920 × 1080.
+- R1e (T022): o código exato lido no QR não aparece em nenhum despejo (1920 × 1080, 340 × 480 e depois do
+  "Anotei"); sem a leitura do QR, INCONCLUSIVO.
+- T-26 (T022; M-67): depois do "Anotei", o despejo não tem o código, nem a máscara, nem o QR, e a janela não guarda
+  mais nada (`TESTE_CODIGO_GUARDADO:0|0`).
 
-Nada imprime o código: só tamanhos e formas. Os registros passam pelo limpador no fim (também no `finally`), e as
-fotos da janelinha saem com o retângulo do código coberto de preto.
+Nada imprime o código nem a matriz: só tamanhos e formas. Os registros passam pelo limpador no fim (também no
+`finally`), e as fotos da janelinha saem com o retângulo do código e o do QR cobertos de preto.
 
 Saída: 0 aprovado; 1 alguma conferência reprovou; 2 inconclusivo (nada reprovou, mas algo não pôde ser provado:
 python-xlib ausente, controle do leitor que falhou, gesto que não chegou). O inconclusivo nunca conta como aprovado.
 
 Uso (sempre isolado da rede, pelo executor ou pelo rodar_isolado.sh; precisa de Xvfb, xdotool, ImageMagick, cargo e
-python-xlib):
+python-xlib; o T-20 precisa do zbarimg, do pacote zbar-tools):
     RUSTINHO_PROGRAMA=/caminho/rustinho python3 app/testes/telas_t024c_escp_rcop.py [pasta das fotos]
     RUSTINHO_T024C_CASOS=escp|rcop|escp,rcop (padrão: os dois); RUSTINHO_T024C_DUAS_LINHAS=1 aceita 2 linhas (AK-16 e).
 Modos internos (AL-5), despachados antes dos imports pesados:
@@ -173,6 +189,7 @@ u, base, tema = d.u, d.base, d.tema
 TELA = u.TELA
 ESTE = os.path.abspath(__file__)
 NOME_DO_CODIGO = "codigoDeRecuperacaoMostrado"
+NOME_DO_QR = "qrDoCodigoDeRecuperacao"
 LOJA_DO_CONTROLE = "Loja do Código"
 
 OK, REPROVA, INCONCLUSIVO = "ok", "reprova", "inconclusivo"
@@ -362,6 +379,170 @@ def foto_coberta(rr, sufixo, retangulos):
         return caminho
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ---- O QR do código (T022) ----
+
+FORMA_DO_LIDO = re.compile(r"^[" + ALFABETO + r"]{4}(-[" + ALFABETO + r"]{4}){4}$")
+# A matriz em texto: uma linha da matriz tem 29 ou mais '0'/'1' seguidos (21 já é suspeito).
+MATRIZ_EM_TEXTO = re.compile(r"[01]{21,}")
+
+
+def ler_qr(rr, ret):
+    """(estado, lido): a foto crua da tela, só numa pasta temporária apagada logo depois, recortada no QR (com folga
+    clara) e lida pelo `zbarimg --raw -q`. Estados: "ok", "sem_zbarimg", "sem_pillow", "nada_lido". O lido nunca é
+    impresso nem gravado."""
+    if not shutil.which("zbarimg"):
+        return "sem_zbarimg", ""
+    try:
+        from PIL import Image
+    except ImportError:
+        return "sem_pillow", ""
+    tmp = tempfile.mkdtemp(prefix="rustinho-t022-qr-")
+    try:
+        crua = os.path.join(tmp, "crua.png")
+        subprocess.run(["import", "-window", "root", crua], env=dict(os.environ, DISPLAY=TELA), check=True)
+        x, y, w, h = ret
+        ax, ay = rr.ponto(x, y)
+        bx, by = rr.ponto(x + w, y + h)
+        recorte = os.path.join(tmp, "qr.png")
+        Image.open(crua).convert("L").crop((ax - 24, ay - 24, bx + 24, by + 24)).save(recorte)
+        r = subprocess.run(["zbarimg", "--raw", "-q", recorte], capture_output=True, text=True, timeout=30)
+        linhas = [l.strip() for l in r.stdout.splitlines() if l.strip()]
+        return ("ok", linhas[0]) if r.returncode == 0 and linhas else ("nada_lido", "")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def conferir_foto(rr, caminho, qr, rotulo):
+    """T-20 (revisão 30, achado 2): a foto já salva, aberta de novo. O zbarimg não pode ler nada nela, e a região do QR
+    (pixels lógicos da janela) tem de estar toda preta. Devolve a lista de (estado, mensagem), sem o que foi lido."""
+    if caminho is None:
+        return [("inconclusivo", f"{rotulo}: sem a foto coberta (sem o Pillow)")]
+    achados = []
+    if not shutil.which("zbarimg"):
+        achados.append(("inconclusivo", f"{rotulo}: sem o zbarimg para ler a foto"))
+    else:
+        r = subprocess.run(["zbarimg", "--raw", "-q", caminho], capture_output=True, text=True, timeout=30)
+        if any(linha.strip() for linha in r.stdout.splitlines()):
+            achados.append(("reprova", f"{rotulo}: o zbarimg leu um código na foto coberta"))
+        elif r.returncode not in (0, 4):
+            # Revisão 31, N1: 1 a 3 são erros do zbarimg (a foto não abriu); "nada lido" só com a saída 4 (ou 0 vazia).
+            achados.append(("inconclusivo", f"{rotulo}: o zbarimg não abriu a foto (saída {r.returncode})"))
+    if qr is not None:
+        from PIL import Image
+        x, y, w, h = qr
+        ax, ay = rr.ponto(x, y)
+        bx, by = rr.ponto(x + w, y + h)
+        with Image.open(caminho) as img:
+            extremos = img.convert("RGB").crop((round(ax), round(ay), round(bx), round(by))).getextrema()
+        if any(maior > 0 for _, maior in extremos):
+            achados.append(("reprova", f"{rotulo}: a região do QR não está toda preta na foto"))
+    return achados
+
+
+# O S-8 no QML (revisão 30, achado 3): nada de imagem nem de endereço no QR e na janelinha do código.
+PROIBIDOS_NO_QR = re.compile(r"\b\w*Image\b|data:|image://|file://")
+QML = os.path.join(os.path.dirname(ESTE), "..", "qml")
+
+
+def sem_comentarios(texto):
+    """O QML sem os comentários de linha (um "//" depois de espaço ou no começo; o de "file://" fica)."""
+    return "\n".join(re.sub(r"(^|\s)//.*$", "", linha) for linha in texto.splitlines())
+
+
+def bloco_da_janelinha(main):
+    """O bloco `Painel { id: codigoDeRecuperacao ... }` do Main.qml, pelas chaves; None se não achar."""
+    m = re.search(r"\n(\s*)Painel \{\n\s*id: codigoDeRecuperacao\n", main)
+    if not m:
+        return None
+    nivel, i = 0, m.start() + 1
+    for k in range(i, len(main)):
+        if main[k] == "{":
+            nivel += 1
+        elif main[k] == "}":
+            nivel -= 1
+            if nivel == 0:
+                return main[i:k + 1]
+    return None
+
+
+def s8_no_qml():
+    """Lista de (estado, mensagem) da conferência estática: só as contagens, por arquivo."""
+    achados = []
+    try:
+        with open(os.path.join(QML, "MatrizQr.qml"), encoding="utf-8") as f:
+            matriz = sem_comentarios(f.read())
+        with open(os.path.join(QML, "Main.qml"), encoding="utf-8") as f:
+            bloco = bloco_da_janelinha(f.read())
+    except OSError as e:
+        return [("inconclusivo", f"QML não lido para o S-8: {type(e).__name__}")]
+    if bloco is None:
+        return [("reprova", "S-8: o bloco da janelinha do código não foi achado no Main.qml")]
+    # Revisão 31, N3: o onClosed que limpa o código não pode limpar quando a guia fecha a janelinha para reabri-la.
+    # Conferência só do texto (a cadeia da guia com esta janelinha não se alcança num roteiro).
+    if not re.search(r"onClosed: \{\s*if \(fechandoParaGuia\)\s*return\b", sem_comentarios(bloco)):
+        achados.append(("reprova", "a janelinha do código limpa o código também quando a guia a fecha "
+                                   "(falta o fechandoParaGuia no onClosed)"))
+    for nome, texto in (("MatrizQr.qml", matriz), ("a janelinha no Main.qml", sem_comentarios(bloco))):
+        n = len(PROIBIDOS_NO_QR.findall(texto))
+        if n:
+            achados.append(("reprova", f"S-8: {n} Image/“data:”/“image://”/“file://” em {nome}"))
+    return achados
+
+
+def icones_do_qr(t):
+    """Linhas `ICONE:` do QR (uma Image ou um ícone com `source` no lugar do MatrizQr): a contagem."""
+    return sum(1 for _, _, tx in t if tx.startswith(f"ICONE:{NOME_DO_QR}:"))
+
+
+def area_a_vista(t):
+    """A parte à vista do código (x, y, largura, altura), do `RET:` com a máscara: o recorte dos pais com clip (a
+    rolagem da janelinha). None sem o `RET:`."""
+    for _, _, tx in t:
+        if not tx.startswith("RET:"):
+            continue
+        partes = tx[4:].split("|")
+        if len(partes) < 4 or not MASCARA.match(partes[-1]):
+            continue
+        try:
+            v = [float(n) for n in partes[0].split(",")]
+        except ValueError:
+            continue
+        if len(v) >= 11:
+            return v[7], v[8], v[9], v[10]
+    return None
+
+
+def tem_exato(texto, exato):
+    """O código exato (normalizado, sem hífens nem espaços) aparece no texto?"""
+    return bool(exato) and exato in normalizar(texto)
+
+
+def vazamentos_do_qr(t):
+    """O que o despejo não pode ter (T-20): linhas com "data:", linhas de módulo do QR e a matriz em texto. Devolve
+    as contagens por tipo (nunca o conteúdo)."""
+    achados = {"data:": 0, "moduloDoQr": 0, "matriz": 0}
+    for _, _, tx in t:
+        if "data:" in tx:
+            achados["data:"] += 1
+        if "moduloDoQr" in tx:
+            achados["moduloDoQr"] += 1
+        if MATRIZ_EM_TEXTO.search(tx):
+            achados["matriz"] += 1
+    return {k: v for k, v in achados.items() if v}
+
+
+def guardado(t):
+    """(caracteres do código, linhas da matriz) que a janela ainda guarda (TESTE_CODIGO_GUARDADO:), ou None."""
+    for _, _, tx in t:
+        if tx.startswith("TESTE_CODIGO_GUARDADO:"):
+            try:
+                a, b = tx.split(":", 1)[1].split("|")
+                return int(a), int(b)
+            except ValueError:
+                return None
+    return None
 
 
 # ---- ESCP ----
@@ -792,6 +973,46 @@ def caso_rcop(fotos, logs):
                 conferir(codigo, nome, REPROVA, "a janelinha do código não apareceu (ou sem o “Anotei”)")
             return
 
+        despejos = [t]  # T022: todos os despejos, para o código exato lido no QR (R1 endurecido).
+        qr = u.geos(t).get(NOME_DO_QR)
+
+        # T-20 (parte 1), em 1920 × 1080: o QR existe, com ~176 px, e o zbarimg o lê (foto crua só no temporário).
+        lido, estado_qr = "", "sem o QR na tela"
+        if qr is not None:
+            estado_qr, lido = ler_qr(rr, qr)
+        t20 = []
+        if qr is None:
+            t20.append(("reprova", "sem o QR (qrDoCodigoDeRecuperacao) na janelinha em 1920 × 1080"))
+        else:
+            if abs(qr[2] - 176) > 2 or abs(qr[3] - 176) > 2:
+                t20.append(("reprova", f"QR com {qr[2]:g} × {qr[3]:g} px em 1920 × 1080 (esperado ~176)"))
+            if estado_qr == "ok" and not FORMA_DO_LIDO.match(lido):
+                t20.append(("reprova", f"o lido no QR não tem a forma do código (forma {forma(lido)})"))
+            elif estado_qr in ("sem_zbarimg", "sem_pillow"):
+                t20.append(("inconclusivo", f"QR não lido: {estado_qr}"))
+            elif estado_qr != "ok":
+                t20.append(("reprova", f"QR não lido: {estado_qr}"))
+        exato = normalizar(lido) if estado_qr == "ok" and FORMA_DO_LIDO.match(lido) else ""
+        # T-20 (revisão 30, achado 3): o S-8 também pela imagem e no QML.
+        t20 += s8_no_qml()
+        # T-20 (revisão 30, achado 4): em 1920 × 1080 o QR à esquerda do código, na mesma faixa vertical, e os dois
+        # dentro da área à vista da janelinha.
+        vista = area_a_vista(t)
+        if qr is not None:
+            qx, qy, qw, qh = qr
+            cx, cy, cw, ch = r
+            if qx + qw > cx + 0.5:
+                t20.append(("reprova", "1920 × 1080: o QR não fica à esquerda do código"))
+            if not (qy - 0.5 <= cy + ch / 2 <= qy + qh + 0.5):
+                t20.append(("reprova", "1920 × 1080: o QR e o código não ficam na mesma faixa vertical"))
+            if vista is None:
+                t20.append(("reprova", "1920 × 1080: sem o RET: do código (a área à vista)"))
+            elif not (contido(qr, vista, 0.5) and contido(r, vista, 0.5)):
+                t20.append(("reprova", "1920 × 1080: o QR ou o código passa da área à vista da janelinha"))
+        print(f"MEDIDA T-20: QR {'presente' if qr else 'ausente'}"
+              + (f" ({qr[2]:g} × {qr[3]:g} px)" if qr else "") + f"; leitura {estado_qr}; forma do lido "
+              f"{forma(lido) if lido else '-'}", flush=True)
+
         # R1: o despejo.
         achados = sum(trechos_de_codigo(tx) for _, _, tx in t)
         no_codigo = [tx for x, y, tx in so_textos(t) if dentro(x, y, r)]
@@ -808,7 +1029,10 @@ def caso_rcop(fotos, logs):
         # R4 em 1920 × 1080.
         r4_grande, detalhe_grande = medir_codigo(t, r, "1920 × 1080", 28)
         if r4_grande:  # AN-6: com o R4 reprovado o texto pode passar do bloco preto; aí, nenhuma foto.
-            foto_coberta(rr, "-1-codigo-1920", [r])
+            foto = foto_coberta(rr, "-1-codigo-1920", [r] + ([qr] if qr else []))  # T022: o QR também coberto.
+            t20 += conferir_foto(rr, foto, qr, "foto de 1920 × 1080")
+        else:
+            t20.append(("inconclusivo", "1920 × 1080: sem a foto coberta (o R4 reprovou)"))
 
         # R3: (c) o sentinela retomado, (d) o gesto, (e) a leitura, um gesto por vez.
         if dono.janela is not None:
@@ -857,6 +1081,45 @@ def caso_rcop(fotos, logs):
         rr.redimensionar(340, 480)
         time.sleep(1.2)
         certo, r_pequeno, t = condicoes(rr)
+        despejos.append(t)
+        qr_pequeno = u.geos(t).get(NOME_DO_QR)
+        # T-20 (parte 2), em 340 × 480: o QR em cima do código, com ~140 px.
+        if not certo or r_pequeno is None:
+            t20.append(("reprova", "340 × 480: a janelinha do código saiu da tela"))
+        elif qr_pequeno is None:
+            t20.append(("reprova", "340 × 480: sem o QR"))
+        else:
+            qx, qy, qw, qh = qr_pequeno
+            cx, cy, cw, ch = r_pequeno
+            if abs(qw - 140) > 2 or abs(qh - 140) > 2:
+                t20.append(("reprova", f"340 × 480: QR com {qw:g} × {qh:g} px (esperado ~140)"))
+            if qy + qh > cy + 0.5:
+                t20.append(("reprova", f"340 × 480: o QR (até y={qy + qh:g}) não fica em cima do código (y={cy:g})"))
+            if qx + qw <= cx or cx + cw <= qx:
+                t20.append(("reprova", "340 × 480: o QR não fica em cima do código (sem sobreposição na horizontal)"))
+            # Revisão 30, achado 4: os dois inteiros dentro da área à vista (a rolagem) e da janela.
+            vista = area_a_vista(t)
+            _, _, jw, jh = tema.janela_do_rustinho()
+            if vista is None:
+                t20.append(("reprova", "340 × 480: sem o RET: do código (a área à vista)"))
+            elif not (contido(qr_pequeno, vista, 0.5) and contido(r_pequeno, vista, 0.5)):
+                t20.append(("reprova", "340 × 480: o QR ou o código não fica inteiro na área à vista (precisa rolar)"))
+            if not (contido(qr_pequeno, (0, 0, jw, jh), 0.5) and contido(r_pequeno, (0, 0, jw, jh), 0.5)):
+                t20.append(("reprova", "340 × 480: o QR ou o código passa da janela"))
+            # O QR de 140 px também é lido, e é o mesmo de 1920 × 1080.
+            estado_p, lido_p = ler_qr(rr, qr_pequeno)
+            if estado_p == "ok":
+                if not FORMA_DO_LIDO.match(lido_p):
+                    t20.append(("reprova", f"340 × 480: o lido no QR não tem a forma do código ({forma(lido_p)})"))
+                elif exato and normalizar(lido_p) != exato:
+                    t20.append(("reprova", "340 × 480: o lido no QR não é o mesmo de 1920 × 1080"))
+            elif estado_p in ("sem_zbarimg", "sem_pillow"):
+                t20.append(("inconclusivo", f"340 × 480: QR não lido: {estado_p}"))
+            else:
+                t20.append(("reprova", f"340 × 480: QR não lido: {estado_p}"))
+            lido_p = ""
+            print(f"MEDIDA T-20: 340 × 480: QR {qw:g} × {qh:g} px em y={qy:g}; código em y={cy:g}; leitura {estado_p}",
+                  flush=True)
         if certo:
             r4_pequeno, detalhe_pequeno = medir_codigo(t, r_pequeno, "340 × 480", 16)
             _, _, jw, jh = tema.janela_do_rustinho()
@@ -870,13 +1133,40 @@ def caso_rcop(fotos, logs):
             detalhe_pequeno += f"; “Anotei” inteiro e fora do código {cabe}"
             r4_pequeno = r4_pequeno and cabe
             if r4_pequeno:  # AN-6
-                foto_coberta(rr, "-2-codigo-340", [r_pequeno])
+                foto = foto_coberta(rr, "-2-codigo-340", [r_pequeno] + ([qr_pequeno] if qr_pequeno else []))
+                t20 += conferir_foto(rr, foto, qr_pequeno, "foto de 340 × 480")
+            else:
+                t20.append(("inconclusivo", "340 × 480: sem a foto coberta (o R4 reprovou)"))
         else:
             r4_pequeno, detalhe_pequeno = False, "340 × 480: a janelinha do código saiu da tela"
         rr.redimensionar(1920, 1080)
         time.sleep(0.8)
         d.clicar_ultimo(rr, "Anotei")
         time.sleep(0.8)
+        # T-26 (M-67): depois do "Anotei", nada do código nem do QR no despejo, e a janela não guarda mais nada.
+        t = rr.textos() if rr.p.poll() is None else []
+        despejos.append(t)
+        sobras = []
+        if not t:
+            sobras.append("sem despejo depois do “Anotei”")
+        g = u.geos(t)
+        for nome in (NOME_DO_CODIGO, NOME_DO_QR):
+            if nome in g:
+                sobras.append(f"{nome} ainda na tela")
+        if any(MASCARA.match(tx) for _, _, tx in so_textos(t)):
+            sobras.append("a máscara do código ainda na tela")
+        if sum(trechos_de_codigo(tx) for _, _, tx in t) or any(tem_exato(tx, exato) for _, _, tx in t):
+            sobras.append("o código no despejo")
+        if vazamentos_do_qr(t):
+            sobras.append(f"o QR no despejo {vazamentos_do_qr(t)}")
+        if icones_do_qr(t):
+            sobras.append("o QR como ícone/imagem no despejo")
+        resto = guardado(t)
+        if resto != (0, 0):
+            sobras.append("a janela ainda guarda " + (f"{resto[0]} caractere(s) do código e {resto[1]} linha(s) da "
+                                                     f"matriz" if resto else "algo (sem TESTE_CODIGO_GUARDADO:)"))
+        conferir("T-26", "depois do “Anotei”, o despejo não tem o código nem a matriz",
+                 REPROVA if sobras else OK, "; ".join(sobras) if sobras else "nada do código nem do QR")
         rr.fechar()
         lacos = lacos_e_erros(rr.saida)
         sem_lacos = not lacos.get("Binding loop") and not lacos.get("polish loop")
@@ -885,18 +1175,54 @@ def caso_rcop(fotos, logs):
                  f"{detalhe_grande}; {detalhe_pequeno}; laços no registro {lacos}")
         rr = None
 
+        # T-20 (parte 3): nenhum despejo tem "data:", módulo do QR ou a matriz em texto; e o R1 endurecido com o lido.
+        fugas = {}
+        for tt in despejos:
+            for k, v in vazamentos_do_qr(tt).items():
+                fugas[k] = fugas.get(k, 0) + v
+        if fugas:
+            t20.append(("reprova", f"o despejo mostra o QR: {fugas}"))
+        icones = sum(icones_do_qr(tt) for tt in despejos)
+        if icones:
+            t20.append(("reprova", f"S-8: {icones} linha(s) ICONE: do QR (uma imagem com source)"))
+        exatos = sum(1 for tt in despejos for _, _, tx in tt if tem_exato(tx, exato))
+        if exato:
+            conferir("R1e", "o código exato lido no QR não aparece em nenhum despejo",
+                     OK if exatos == 0 else REPROVA,
+                     f"{exatos} linha(s) com o código exato em {len(despejos)} despejo(s)")
+        else:
+            conferir("R1e", "o código exato lido no QR não aparece em nenhum despejo", INCONCLUSIVO,
+                     "sem o código lido no QR (veja o T-20)")
+        reprovas = [m for e, m in t20 if e == "reprova"]
+        inconcl = [m for e, m in t20 if e == "inconclusivo"]
+        conferir("T-20", "o QR tem o mesmo código, sem Image nem “data:”, coberto nas fotos, no lugar certo",
+                 REPROVA if reprovas else INCONCLUSIVO if inconcl else OK,
+                 "; ".join(reprovas + inconcl) if t20 else "lido pelo zbarimg com a forma do código; 176 px à "
+                 "esquerda do código; 140 px em cima dele em 340 × 480, lido igual; os dois à vista; fotos sem QR "
+                 "legível e com o QR preto; despejo e QML sem imagem")
+
         # R5: o registro da rodada e o da loja.
         caminhos = [logs[-1]]
         for raiz, _, nomes in os.walk(os.path.join(loja, "registro")):
             caminhos += [os.path.join(raiz, n) for n in nomes]
-        contagem = {}
+        contagem, exatos_reg, matriz_reg = {}, {}, {}
         for caminho in caminhos:
+            n = e = m = 0
             with open(caminho, encoding="utf-8", errors="replace") as f:
-                n = sum(trechos_de_codigo(linha) for linha in f)
+                for linha in f:
+                    n += trechos_de_codigo(linha)
+                    e += tem_exato(linha, exato)  # T022: o código exato lido no QR (vazio sem a leitura)
+                    m += bool(MATRIZ_EM_TEXTO.search(linha))
             contagem[os.path.basename(caminho)] = n
-        conferir("R5", "o registro da rodada e o da loja não têm o código",
-                 OK if not any(contagem.values()) else REPROVA,
-                 f"tokens com a forma do código por arquivo: {contagem}")
+            if e:
+                exatos_reg[os.path.basename(caminho)] = e
+            if m:
+                matriz_reg[os.path.basename(caminho)] = m
+        conferir("R5", "o registro da rodada e o da loja não têm o código (nem o exato lido no QR, nem a matriz)",
+                 OK if not any(contagem.values()) and not exatos_reg and not matriz_reg else REPROVA,
+                 f"tokens com a forma do código por arquivo: {contagem}; o código exato: {exatos_reg or 0}"
+                 f"{'' if exato else ' (sem a leitura do QR)'}; linhas com a matriz: {matriz_reg or 0}")
+        exato = lido = ""  # o lido não sai daqui
     finally:
         dono.fechar()
         if rr is not None:
@@ -938,7 +1264,7 @@ def main():
             conferir("E3", f"zero erros de script, laços e “escolher peça sem id” em {len(logs)} registro(s)",
                      OK if logs and not erros else REPROVA, f"{erros}")
         if "rcop" in casos:
-            esperados |= {"R1", "R2", "R3", "R4", "R5"}
+            esperados |= {"R1", "R2", "R3", "R4", "R5", "R1e", "T-20", "T-26"}
             try:
                 caso_rcop(fotos, [])
             except Exception as e:  # noqa: BLE001

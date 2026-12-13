@@ -588,6 +588,8 @@ ApplicationWindow {
         const r = Api.chamar("codigo_de_recuperacao_ver")
         if (r.ok && r.dados && r.dados.codigo) {
             codigoDeRecuperacao.codigo = r.dados.codigo
+            // T022: a matriz do QR vem na mesma resposta; sem ela (o QR falhou no núcleo), só o texto aparece.
+            codigoDeRecuperacao.matriz = Array.isArray(r.dados.matriz) ? r.dados.matriz : []
             codigoDeRecuperacao.open()
         }
     }
@@ -595,48 +597,106 @@ ApplicationWindow {
         id: codigoDeRecuperacao
         objectName: "painelCodigoDeRecuperacao"
         property string codigo: ""
+        // T022 (016, D16, T5-1): a matriz do QR do mesmo código (linhas de '0' e '1'); limpa junto com o código.
+        property var matriz: []
         comSeta: false
         closePolicy: Popup.NoAutoClose
-        width: Math.min(520, Tema.largura - 24)
+        // T022: na janela larga o QR fica ao lado do código; a janelinha alarga para a letra do código não encolher.
+        width: Math.min(Tema.estreito ? 520 : 760, Tema.largura - 24)
+        // T022 (revisão 30, achado 6): o código e a matriz são limpos aqui, em qualquer saída da janelinha (o
+        // "Anotei", o "Fechar mesmo assim" e o que vier depois); nenhum caminho guarda o código depois de fechar.
+        // Revisão 31, N3: menos quando a guia "Ver o registro" fecha as janelinhas para reabri-las na volta
+        // (fechandoParaGuia): o núcleo já entregou o código e não o dá de novo.
+        onClosed: {
+            if (fechandoParaGuia)
+                return
+            codigo = ""
+            matriz = []
+        }
         contentItem: ColumnLayout {
-            spacing: 14
-            Titulo { text: "Código de recuperação"; font.pixelSize: 30; wrapMode: Text.WordWrap; Layout.fillWidth: true }
-            Nota {
-                text: "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a senha de "
-                      + "gerente for esquecida, ele permite restaurar a cópia de segurança da loja. Ele não aparece "
-                      + "outra vez. Confira letra por letra."
+            spacing: Tema.estreito ? 10 : 14
+            // T022: na janela estreita, com o QR em cima, o miolo rola se não couber, e o "Anotei" fica sempre à vista.
+            Flickable {
+                id: rolagemDoCodigo
+                implicitHeight: mioloDoCodigo.implicitHeight
+                contentHeight: mioloDoCodigo.implicitHeight
+                contentWidth: width
+                interactive: contentHeight > height + 0.5
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
                 Layout.fillWidth: true
-            }
-            // T024c (RCOP; D28 e D34 da 016): o código num Text de leitura, sem seleção, sem copiar, sem botão de
-            // copiar e sem reticências, fora do olho (não é valor). Em 5 grupos de 4 (o núcleo os forma), com letra
-            // grande; a letra só diminui quando a largura não cabe (fontSizeMode), e o código nunca é cortado. O
-            // despejo dos testes o mascara (segredoNoDespejo).
-            Text {
-                id: codigoMostrado
-                objectName: "codigoDeRecuperacaoMostrado"
-                property bool segredoNoDespejo: true
-                text: codigoDeRecuperacao.codigo
-                textFormat: Text.PlainText
-                color: Tema.roxo ? Tema.tintaNo(palette.window) : Tema.tinta
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.letterSpacing: 1
-                font.pixelSize: Tema.estreito ? 26 : 34
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: 16
-                wrapMode: Text.NoWrap
-                elide: Text.ElideNone
-                horizontalAlignment: Text.AlignHCenter
-                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 60
+                ColumnLayout {
+                    id: mioloDoCodigo
+                    width: rolagemDoCodigo.width
+                    spacing: Tema.estreito ? 10 : 14
+                    // T022: 22 px no estreito para o título caber numa linha em 340 × 480 (com 30 px ele quebra em
+                    // duas, e o código e o QR não cabem juntos à vista acima do "Anotei"); 30 px no largo, como antes.
+                    Titulo {
+                        text: "Código de recuperação"
+                        font.pixelSize: Tema.estreito ? 22 : 30
+                        wrapMode: Text.WordWrap
+                        Layout.fillWidth: true
+                    }
+                    Nota {
+                        text: "Anote este código num papel e guarde num lugar seguro, longe do computador. Se a "
+                              + "senha de gerente for esquecida, ele permite restaurar a cópia de segurança da loja. "
+                              + "Ele não aparece outra vez. Confira letra por letra."
+                        Layout.fillWidth: true
+                    }
+                    // T022 (contrato_telas §9): o QR de 176 px ao lado do código; na janela estreita, em cima dele, com
+                    // 140 px. Sem a matriz (o QR falhou no núcleo), ele não aparece e o código ocupa a linha toda.
+                    GridLayout {
+                        columns: Tema.estreito ? 1 : 2
+                        columnSpacing: 20
+                        // T022 (rodada t022b): no Qt 6.8.3 a linha do código sai 1 px mais alta e passava da área à
+                        // vista em 340 × 480; com 6 px entre o QR e o código os dois cabem inteiros nos dois Qt.
+                        rowSpacing: Tema.estreito ? 6 : 10
+                        Layout.fillWidth: true
+                        MatrizQr {
+                            id: qrDoCodigo
+                            objectName: "qrDoCodigoDeRecuperacao"
+                            matriz: codigoDeRecuperacao.matriz
+                            tamanho: Tema.estreito ? 140 : 176
+                            visible: modulos > 0
+                            Layout.preferredWidth: tamanho
+                            Layout.preferredHeight: tamanho
+                            Layout.alignment: Qt.AlignHCenter | Qt.AlignVCenter
+                        }
+                        // T024c (RCOP; D28 e D34 da 016): o código num Text de leitura, sem seleção, sem copiar, sem
+                        // botão de copiar e sem reticências, fora do olho (não é valor). Em 5 grupos de 4 (o núcleo os
+                        // forma), com letra grande; a letra só diminui quando a largura não cabe (fontSizeMode), e o
+                        // código nunca é cortado. O despejo dos testes o mascara (segredoNoDespejo).
+                        Text {
+                            id: codigoMostrado
+                            objectName: "codigoDeRecuperacaoMostrado"
+                            property bool segredoNoDespejo: true
+                            text: codigoDeRecuperacao.codigo
+                            textFormat: Text.PlainText
+                            color: Tema.roxo ? Tema.tintaNo(palette.window) : Tema.tinta
+                            font.family: Tema.texto
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: 1
+                            font.pixelSize: Tema.estreito ? 26 : 34
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 16
+                            wrapMode: Text.NoWrap
+                            elide: Text.ElideNone
+                            horizontalAlignment: Text.AlignHCenter
+                            Layout.fillWidth: true
+                            Layout.alignment: Qt.AlignVCenter
+                        }
+                    }
+                }
             }
             Botao {
                 text: "Anotei"
                 icone: "check"
                 Layout.alignment: Qt.AlignRight
-                onClicked: {
-                    codigoDeRecuperacao.codigo = ""
-                    codigoDeRecuperacao.close()
-                }
+                // T022 (revisão 30, achado 6): quem limpa o código e a matriz é o onClosed do Painel (o T-26 o confere).
+                onClicked: codigoDeRecuperacao.close()
             }
         }
     }
@@ -1796,7 +1856,9 @@ ApplicationWindow {
             confirmar("Você anotou o código de recuperação?",
                       "Ele não aparece outra vez. Se fechar agora sem anotar, ele se perde.",
                       "Fechar mesmo assim", () => {
+                          // T022: limpos já aqui (a janela fecha logo em seguida) e de novo no onClosed do Painel.
                           codigoDeRecuperacao.codigo = ""
+                          codigoDeRecuperacao.matriz = []
                           codigoDeRecuperacao.close()
                           janela.close()
                       }, "perigo")
@@ -1990,6 +2052,10 @@ ApplicationWindow {
             }
             if (janela.medirToque)
                 medir(item, linhas)
+            // T022 (016, D16): dentro de um item com a marca de segredo o despejo não desce. O QR do código de
+            // recuperação (MatrizQr) sai só no GEO: dele, que diz que ele existe e o tamanho; os módulos não saem.
+            if (item.segredoNoDespejo === true)
+                return
             for (let i = 0; i < item.children.length; i++)
                 andar(item.children[i])
         }
@@ -2054,6 +2120,10 @@ ApplicationWindow {
                                                            + codigoMostrado.fontInfo.pixelSize + "|"
                                                            + codigoMostrado.lineCount
                                                          : ""))
+        // T022 (T-26; M-67): quanto do código e da matriz a janela ainda guarda (só os tamanhos, nunca o conteúdo),
+        // também com a janelinha fechada. TESTE_CODIGO_GUARDADO:<caracteres do código>|<linhas da matriz>
+        linhas.push("0\t0\tTESTE_CODIGO_GUARDADO:" + codigoDeRecuperacao.codigo.length + "|"
+                    + (codigoDeRecuperacao.matriz ? codigoDeRecuperacao.matriz.length : 0))
         console.info("TEXTOS-DA-TELA-INICIO\n" + linhas.join("\n") + "\nTEXTOS-DA-TELA-FIM")
     }
     // A15 (--medir-toque): onde o dedo aciona cada controle. Botões, caixas

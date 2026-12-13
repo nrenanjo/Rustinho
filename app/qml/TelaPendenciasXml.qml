@@ -52,6 +52,7 @@ FocusScope {
     property int destravadasProntas: 0
     property int precoAberto: 0
     property var pecasCriadas: []
+    property var lotesDaSessao: ({})
     property var pulados: ({})
 
     // Peças novas: a lista inteira (ids) e os textos de cada linha; as decisões por id.
@@ -91,7 +92,26 @@ FocusScope {
     // O despejo dos testes lê esta linha (`MODELO:`).
     readonly property string modeloParaTeste: pagina + ":" + modeloNovas.count + "|" + vistaNovas().length + "|"
                                               + contagemNovas().marcadas + "|" + contagemNovas().mudados + "|"
-                                              + contagemNovas().desmarcadas + "|" + versao
+                                              + contagemNovas().desmarcadas + "|" + versao + "|" + delegadosParaTeste()
+    // E-01e (T039 I2): os delegados vivos da lista das novas e os que estão à vista ("vivos|à vista").
+    function delegadosParaTeste() {
+        const l = listaNovas
+        if (!l || !l.contentItem)
+            return "0|0"
+        void l.contentY
+        void l.height
+        const filhos = l.contentItem.children
+        let vivos = 0, vista = 0
+        for (let i = 0; i < filhos.length; i++) {
+            const d = filhos[i]
+            if (!d || !d.visible || d.height <= 0)
+                continue
+            vivos++
+            if (d.y + d.height > l.contentY && d.y < l.contentY + l.height)
+                vista++
+        }
+        return vivos + "|" + vista
+    }
 
     // ------------------------------------------------------------------ textos e contas pequenas
 
@@ -165,7 +185,7 @@ FocusScope {
                 totalInicial: tela.totalInicial, associadas: tela.associadas, cadastradas: tela.cadastradas,
                 escolhidas: tela.escolhidas, descartadas: tela.descartadas, destravadas: tela.destravadas,
                 destravadasProntas: tela.destravadasProntas, precoAberto: tela.precoAberto,
-                pecasCriadas: tela.pecasCriadas
+                pecasCriadas: tela.pecasCriadas, lotesDaSessao: tela.lotesDaSessao
             }
         }
         temOQueGuardar: function () {
@@ -210,6 +230,7 @@ FocusScope {
         destravadasProntas = e.destravadasProntas || 0
         precoAberto = e.precoAberto || 0
         pecasCriadas = e.pecasCriadas || []
+        lotesDaSessao = e.lotesDaSessao || {}
         const hora = String((rec.resumo && rec.resumo.atualizadoTexto) || "").match(/(\d{1,2}:\d{2})(?!.*\d{1,2}:\d{2})/)
         avisoRestaurado = "Você tinha um trabalho em andamento aqui, guardado às " + (hora ? hora[1] : "")
                           + ". Ele continua de onde parou."
@@ -235,6 +256,7 @@ FocusScope {
             if (feito && feito.ok) {
                 associadas += feito.dados.ligadas + feito.dados.irmas
                 somarDestravadas(feito.dados)
+                anotarLote(feito.dados, { associadas: feito.dados.ligadas + feito.dados.irmas })
             } else if (feito && !feito.ok && !falhaDoSistema(feito)) {
                 console.warn("Rustinho: certezas: " + feito.erro)
             }
@@ -302,10 +324,12 @@ FocusScope {
         }
         ordemNovas = ordem
         infoNovas = info
-        // A sobra de uma página que já não existe (outra pessoa resolveu) sai das decisões.
+        // A sobra de uma linha que já não existe (outra pessoa resolveu) sai das decisões. Uma linha só fora do
+        // filtro de fornecedor continua pendente (está no `dic`): a decisão dela fica guardada para quando o
+        // filtro voltar (T039 C1).
         for (const dicio of [desmarcadas, nomes, descartes, ligacoes])
             for (const k of Object.keys(dicio))
-                if (!info[k])
+                if (!info[k] && !dic[k])
                     delete dicio[k]
         problemasServidor = {}
         montarJanela(Math.min(inicioJanela, Math.max(0, vistaNovas().length - tamanhoJanela)))
@@ -333,6 +357,37 @@ FocusScope {
     function somarDestravadas(d) {
         destravadas += d.destravadas || 0
         destravadasProntas += d.destravadasProntas || 0
+    }
+    // 016 T039 (M4, D-T039-fim): o que cada lote desta sessão somou nos números do Fim, para o "Desfazer" descontar.
+    // Sem isso, o Fim afirmava "7 cadastradas" quando 5 tinham sido desfeitas na mesma sessão.
+    function anotarLote(d, conta) {
+        if (!d || !d.loteId)
+            return
+        const l = Object.assign({ associadas: 0, cadastradas: 0, escolhidas: 0, descartadas: 0 }, conta)
+        l.precoAberto = d.precoAberto || 0
+        l.destravadas = d.destravadas || 0
+        l.destravadasProntas = d.destravadasProntas || 0
+        l.pecas = d.pecasCriadas || []
+        const n = Object.assign({}, lotesDaSessao)
+        n[d.loteId] = l
+        lotesDaSessao = n
+    }
+    function descontarLote(id) {
+        const l = lotesDaSessao[id]
+        if (!l)
+            return
+        const menos = (a, b) => Math.max(0, a - (b || 0))
+        associadas = menos(associadas, l.associadas)
+        cadastradas = menos(cadastradas, l.cadastradas)
+        escolhidas = menos(escolhidas, l.escolhidas)
+        descartadas = menos(descartadas, l.descartadas)
+        precoAberto = menos(precoAberto, l.precoAberto)
+        destravadas = menos(destravadas, l.destravadas)
+        destravadasProntas = menos(destravadasProntas, l.destravadasProntas)
+        pecasCriadas = pecasCriadas.filter(p => l.pecas.indexOf(p) < 0)
+        const n = Object.assign({}, lotesDaSessao)
+        delete n[id]
+        lotesDaSessao = n
     }
 
     // ------------------------------------------------------------------ navegação
@@ -362,6 +417,12 @@ FocusScope {
         if (painelAcoes.opened || painelGrupo.opened || escolherPeca.opened)
             return true
         if (pagina === "lote" && loteAberto !== "") {
+            // T039 M6: aberto pelo "Ver a lista" do Início, a seta e o Esc voltam ao Início de uma vez.
+            if (abertoNoLote) {
+                guardarAgora()
+                janela.voltar()
+                return true
+            }
             loteAberto = ""
             return true
         }
@@ -451,14 +512,36 @@ FocusScope {
             return
         listaNovas.positionViewAtIndex(Math.max(0, absoluto - inicioJanela), ListView.Beginning)
     }
-    function focarLinha(posicao, onde) {
-        const v = vistaNovas()
-        if (posicao < 0) {
-            filtrosNovas.forceActiveFocus()
+    // O filtro das Peças novas, pelas pílulas ou pela lista de escolha (D-T039-filtros).
+    function escolherFiltroNovas(id) {
+        if (id === "olhar") {
+            soOlhar = !soOlhar
+            versao++
+            montarJanela(0)
             return
         }
+        soOlhar = false
+        const doc = id.indexOf("f:") === 0 ? id.slice(2) : ""
+        if (doc !== filtroFornecedor) {
+            filtroFornecedor = doc
+            inicioJanela = 0
+            carregar("novas")
+        } else {
+            montarJanela(0)
+        }
+    }
+    function focarLinha(posicao, onde) {
+        const v = vistaNovas()
         if (posicao >= v.length) {
-            botaoCadastrar.forceActiveFocus()
+            if (botaoCadastrar.visible) {
+                botaoCadastrar.forceActiveFocus()
+                return
+            }
+            // T039 M5: sem nenhuma marcada, o Cadastrar some; o foco fica na última linha, à vista.
+            posicao = v.length - 1
+        }
+        if (posicao < 0) {
+            filtrosNovas.forceActiveFocus()
             return
         }
         if (posicao < inicioJanela || posicao >= inicioJanela + modeloNovas.count)
@@ -598,19 +681,29 @@ FocusScope {
             return irAoPrimeiroProblema()
         if (c.marcadas === 0)
             return
+        // Só as decisões das linhas deste filtro vão no lote; as de outro fornecedor ficam guardadas (T039 C1).
+        const doFiltro = k => !!infoNovas[k]
+        // Linha desmarcada não vai: o descarte dela pediria a senha do gerente sem descartar nada (T039 M7).
+        const vai = k => doFiltro(k) && !desmarcadas[k]
         const lig = {}
-        for (const k of Object.keys(ligacoes))
+        for (const k of Object.keys(ligacoes).filter(vai))
             lig[k] = ligacoes[k].produtoId
+        const nm = {}
+        for (const k of Object.keys(nomes).filter(doFiltro))
+            nm[k] = nomes[k]
+        const enviadas = Object.keys(infoNovas)
         const pedido = {
-            tipo: "novas", filtro: filtro(), desmarcadas: Object.keys(desmarcadas), nomes: nomes,
-            descartes: Object.keys(descartes), ligacoes: lig, novas: [], reativar: [], impressao: tri.impressao
+            tipo: "novas", filtro: filtro(), desmarcadas: Object.keys(desmarcadas).filter(doFiltro), nomes: nm,
+            descartes: Object.keys(descartes).filter(vai), ligacoes: lig, novas: [], reativar: [], impressao: tri.impressao
         }
         const n = c.marcadas - c.descartes - Object.keys(lig).length
         estado = "gravando"
         textoGravando = pl(n, "Cadastrando 1 peça…", "Cadastrando " + n + " peças…")
         const chave = chaveNovas
         janela.chamarGerenteDemorado("xml_lote_aplicar", pedido, textoGravando, r => {
-            chaveNovas = Api.novaChave()
+            // T039 M1: na falha do sistema a chave fica, e o "Tentar de novo" é reconhecido como o mesmo pedido (I-3).
+            if (r.ok || !falhaDoSistema(r))
+                chaveNovas = Api.novaChave()
             estado = "pronto"
             if (!r.ok)
                 return tratarErroDoLote(r, () => cadastrar())
@@ -620,10 +713,13 @@ FocusScope {
             precoAberto += r.dados.precoAberto
             pecasCriadas = pecasCriadas.concat(r.dados.pecasCriadas || [])
             somarDestravadas(r.dados)
-            desmarcadas = ({})
-            nomes = ({})
-            descartes = ({})
-            ligacoes = ({})
+            anotarLote(r.dados, { cadastradas: r.dados.criadas, escolhidas: r.dados.ligadas,
+                                  descartadas: r.dados.descartadas })
+            const tirar = d => { const n = Object.assign({}, d); for (const k of enviadas) delete n[k]; return n }
+            desmarcadas = tirar(desmarcadas)
+            nomes = tirar(nomes)
+            descartes = tirar(descartes)
+            ligacoes = tirar(ligacoes)
             carregar("novas")
         }, chave)
     }
@@ -822,15 +918,21 @@ FocusScope {
             escolherPeca.abrirCom(referenciaDe(it.pendenciaId), primeiraPalavra(p.descricao))
         }
     }
-    // Os iguais: o mesmo motivo e as mesmas candidatas, ainda sem decisão (R1.9).
+    // Os iguais: o mesmo motivo, o mesmo fornecedor, as mesmas candidatas e as mesmas ações, ainda sem decisão
+    // (R1.9, D13). Sem o fornecedor na chave, "Fazer nos N" ligava o código de outro fornecedor sem ele ser visto
+    // (T039 I1).
+    function fornecedorDe(x) { return chaveDoc((dic[x.pendenciaId] || {}).fornecedorDocumento || "") }
     function iguais() {
         const it = itemEscolha()
         if (!it)
             return []
         const chave = c => (c.candidatos || []).map(x => idDe(x)).sort().join(",")
+        const acoes = c => opcoesDe(c).map(o => o.acao + ":" + (o.produtoId || "")).join(",")
         const k = chave(it)
+        const f = fornecedorDe(it)
+        const a = acoes(it)
         return escolhas().filter(x => x.pendenciaId !== it.pendenciaId && x.motivo === it.motivo && chave(x) === k
-                                      && !pulados[x.pendenciaId])
+                                      && fornecedorDe(x) === f && acoes(x) === a && !pulados[x.pendenciaId])
     }
     function proxima() {
         const it = itemEscolha()
@@ -870,7 +972,8 @@ FocusScope {
         estado = "gravando"
         const chave = chaveEscolhas
         janela.chamarGerente("xml_lote_aplicar", pedido, r => {
-            chaveEscolhas = Api.novaChave()
+            if (r.ok || !falhaDoSistema(r))
+                chaveEscolhas = Api.novaChave()
             estado = "pronto"
             if (!r.ok)
                 return tratarErroDoLote(r, () => gravarEscolha(ids))
@@ -879,6 +982,8 @@ FocusScope {
             precoAberto += r.dados.precoAberto
             pecasCriadas = pecasCriadas.concat(r.dados.pecasCriadas || [])
             somarDestravadas(r.dados)
+            anotarLote(r.dados, { escolhidas: r.dados.ligadas + r.dados.criadas + r.dados.irmas,
+                                  descartadas: r.dados.descartadas })
             for (const id of ids)
                 delete pulados[id]
             const ultima = indiceEscolha >= escolhas().length - 1
@@ -916,6 +1021,13 @@ FocusScope {
         if (x === "" || y === "")
             return "não informado"
         return compacto(x) === compacto(y) ? "igual" : "diferente"
+    }
+    // Um item do XML pode trazer mais de um código de barras: basta um deles bater com o da ficha (T039 I5).
+    function comparaCodigos(lista, b) {
+        const y = String(b || "").trim()
+        if ((lista || []).length === 0 || y === "")
+            return "não informado"
+        return lista.some(x => compacto(x) === compacto(y)) ? "igual" : "diferente"
     }
 
     // ------------------------------------------------------------------ Ver o que foi feito e Desfazer
@@ -983,6 +1095,8 @@ FocusScope {
                     versao++
                     return
                 }
+                // Desfeito agora ou já por outra pessoa, o lote não conta mais no Fim desta sessão (M4).
+                descontarLote(id)
                 if (d.dados.jaDesfeito) {
                     textoDoLote[id] = "Desfeito por " + d.dados.desfeitoPor + " em " + horaDe(d.dados.desfeitoEm) + "."
                     versao++
@@ -1000,6 +1114,8 @@ FocusScope {
     function abrirPrecoAberto() {
         const l = []
         for (const id of pecasCriadas) {
+            // T039 M3: a ficha é lida de novo a cada vez; a peça pode ter ganhado preço na ficha dela.
+            delete fichas[id]
             const f = ficha(id)
             // A marca da própria peça (o núcleo a liga quando o XML veio sem custo): o custo da ficha não serve,
             // porque a peça recém-criada volta com o custo vazio (o custo nasce das compras) e todas entravam aqui.
@@ -1013,13 +1129,16 @@ FocusScope {
     // ------------------------------------------------------------------ atalhos
 
     readonly property bool ativa: tela.StackView.status === StackView.Active
+    // T039 M3: de volta da ficha de uma peça, a lista do preço aberto é refeita.
+    onAtivaChanged: if (ativa && verPrecoAberto) abrirPrecoAberto()
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
         enabled: tela.ativa && tela.pagina === "novas" && tela.estado === "pronto"
         onActivated: tela.cadastrar()
     }
-    Shortcut { sequence: "Alt+Left"; enabled: tela.ativa && tela.pagina === "escolhas"; onActivated: tela.anterior() }
-    Shortcut { sequence: "Alt+P"; enabled: tela.ativa && tela.pagina === "escolhas"; onActivated: tela.pular() }
+    // T039 M2: durante a gravação, os atalhos não mexem na página.
+    Shortcut { sequence: "Alt+Left"; enabled: tela.ativa && tela.pagina === "escolhas" && tela.estado === "pronto"; onActivated: tela.anterior() }
+    Shortcut { sequence: "Alt+P"; enabled: tela.ativa && tela.pagina === "escolhas" && tela.estado === "pronto"; onActivated: tela.pular() }
 
     // ------------------------------------------------------------------ o desenho
 
@@ -1434,10 +1553,12 @@ FocusScope {
             // toda: a lista ficava com altura zero e o botão de cadastrar saía cortado (t038j). Ali as duas notas de
             // ajuda saem, e a lista e os botões cabem.
             readonly property bool baixa: Tema.altura < 500
+            // As pílulas numa linha só (a soma das larguras, que não depende da largura do Flow) cabem?
+            readonly property bool filtrosApertados: pilulas._soma > width - 2 * Tema.margem
             Component.onCompleted: {
                 tela.listaNovas = lista
                 tela.botaoCadastrar = cadastrarBotao
-                tela.filtrosNovas = pilulas
+                tela.filtrosNovas = Qt.binding(() => colNovas.filtrosApertados ? seletorFiltro.combo : pilulas)
             }
             Component.onDestruction: tela.listaNovas = null
 
@@ -1449,9 +1570,35 @@ FocusScope {
                 wrapMode: Text.WordWrap
                 text: "Confira só os nomes. NCM, CEST, origem e custo vêm do XML e já estão preenchidos. A tecla Tab passa pela caixa de marcar e pelo nome de cada linha; o Espaço marca ou desmarca."
             }
+            // 016 T039 (I4, D-T039-filtros): quando as pílulas não cabem numa linha (muitos fornecedores ou a janela
+            // estreita), elas empilhavam e a tabela ficava sem altura. Aí o mesmo filtro vira uma lista de escolha
+            // (a Selecao, a janelinha de cartões das listas comuns, T072): uma linha só, nada cortado.
+            Selecao {
+                id: seletorFiltro
+                objectName: "seletorFiltrosNovas"
+                visible: colNovas.filtrosApertados
+                rotulo: "Mostrar"
+                tituloDaEscolha: "Mostrar quais peças"
+                Layout.topMargin: 8
+                Layout.leftMargin: Tema.margem
+                Layout.rightMargin: Tema.margem
+                Layout.fillWidth: true
+                modelo: pilulas.modelo.map(o => o.nome)
+                indice: seletorFiltro.doAtual()
+                function doAtual() { return Math.max(0, pilulas.modelo.findIndex(o => o.id === pilulas.atual)) }
+                onEscolhido: {
+                    const id = pilulas.modelo[indice] ? pilulas.modelo[indice].id : ""
+                    // Na lista, escolher de novo o "olhar" já escolhido não o desliga (a pílula alterna; a lista, não).
+                    if (!(id === "olhar" && tela.soOlhar))
+                        tela.escolherFiltroNovas(id)
+                    // A escolha do ComboBox desfaz a ligação do índice; ela volta a seguir o filtro da tela.
+                    indice = Qt.binding(() => seletorFiltro.doAtual())
+                }
+            }
             Pilulas {
                 id: pilulas
                 objectName: "filtrosNovas"
+                visible: !colNovas.filtrosApertados
                 Layout.topMargin: 8
                 Layout.leftMargin: Tema.margem
                 Layout.rightMargin: Tema.margem
@@ -1470,23 +1617,7 @@ FocusScope {
                     return m
                 }
                 atual: tela.soOlhar ? "olhar" : tela.filtroFornecedor !== "" ? "f:" + tela.filtroFornecedor : ""
-                onEscolhido: id => {
-                    if (id === "olhar") {
-                        tela.soOlhar = !tela.soOlhar
-                        tela.versao++
-                        tela.montarJanela(0)
-                        return
-                    }
-                    tela.soOlhar = false
-                    const doc = id.indexOf("f:") === 0 ? id.slice(2) : ""
-                    if (doc !== tela.filtroFornecedor) {
-                        tela.filtroFornecedor = doc
-                        tela.inicioJanela = 0
-                        tela.carregar("novas")
-                    } else {
-                        tela.montarJanela(0)
-                    }
-                }
+                onEscolhido: id => tela.escolherFiltroNovas(id)
             }
 
             // O cabeçalho da tabela (só na janela larga; na estreita, cada linha é um cartão).
@@ -1864,7 +1995,7 @@ FocusScope {
                                 spacing: 14
                                 Repeater {
                                     model: [
-                                        { r: "Código de barras", v: tela.compara(tela.codigosDeBarras(cand.px.gtins).join(","), cand.f ? cand.f.codigoBarras : "") },
+                                        { r: "Código de barras", v: tela.comparaCodigos(tela.codigosDeBarras(cand.px.gtins), cand.f ? cand.f.codigoBarras : "") },
                                         { r: "NCM", v: tela.compara(cand.px.ncm, cand.f ? cand.f.ncm : "") },
                                         { r: "Unidade", v: tela.compara(cand.px.unidade, cand.f ? cand.f.unidade : "") }
                                     ]
