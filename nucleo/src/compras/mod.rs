@@ -852,7 +852,10 @@ pub(crate) const SQL_AUTORIZACAO_PERMITE: &str =
 /// religue como `itens_banco` faz (um rascunho com fornecedor, o item sem peça, e uma pendência resolvida do mesmo
 /// fornecedor, código e descrição, com a peça ativa; R9: código sem alfanuméricos só na mesma nota). É a fonte única
 /// da coluna "pendentes", do filtro "Prontas para lançar" e das notas destravadas pelo lote.
-pub(crate) const SQL_ITEM_SEM_DECISAO: &str = "(i.acao = '' AND NOT (i.produto_id IS NULL
+// 016 T094: no rascunho, o item ligado a uma peça apagada conta como sem decisão (como no `itens_banco`).
+pub(crate) const SQL_ITEM_SEM_DECISAO: &str = "((c.situacao = 'rascunho' AND i.acao IN ('ligar', 'nova')
+      AND i.produto_id IN (SELECT produto_id FROM produto_apagado))
+   OR (i.acao = '' AND NOT (i.produto_id IS NULL
       AND c.situacao = 'rascunho' AND COALESCE(c.fornecedor_id, '') <> ''
       AND EXISTS (SELECT 1 FROM xml_pendencia_identificacao x
                     JOIN produto p ON p.id = x.produto_id AND p.ativo = 1
@@ -860,7 +863,7 @@ pub(crate) const SQL_ITEM_SEM_DECISAO: &str = "(i.acao = '' AND NOT (i.produto_i
                      AND (x.chave_nfe = c.chave OR x.codigo_compacto <> '')
                      AND x.codigo_compacto = rustinho_compactar(i.codigo_fornecedor)
                      AND x.descricao_compacta = rustinho_compactar(i.descricao)
-                     AND x.situacao = 'resolvida' AND x.produto_id IS NOT NULL)))";
+                     AND x.situacao = 'resolvida' AND x.produto_id IS NOT NULL))))";
 
 /// D11: quantos itens da compra estão sem decisão no estado efetivo (o número que a compra aberta mostra).
 pub fn itens_sem_decisao_efetivos(conn: &Connection, compra_id: &str) -> Resultado<i64> {
@@ -1281,7 +1284,13 @@ struct ItemBanco {
     achado_por: String,
     fator: i64,
     baixar_preco: bool,
+    /// 016 T094 (análise 37, achado 3; D-T094 do dono, 13/12): o item do rascunho estava ligado a uma peça que foi
+    /// apagada. Na leitura ele volta a pedir a peça (sem decisão), e nada é lançado até escolherem outra.
+    peca_apagada: bool,
 }
+
+/// O texto do item que voltou a pedir a peça porque a dele foi apagada (T094).
+const TEXTO_PECA_APAGADA: &str = "A peça deste item foi apagada. Escolha outra peça ou cadastre uma nova.";
 
 impl ItemBanco {
     /// Valor que a loja pagou pelo item, sem o frete pago à parte.
@@ -1343,9 +1352,32 @@ fn itens_banco(conn: &Connection, compra_id: &str) -> Resultado<Vec<ItemBanco>> 
             achado_por: l.get(21)?,
             fator: l.get(22)?,
             baixar_preco: l.get(23)?,
+            peca_apagada: false,
         })
     })?;
     let mut itens: Vec<ItemBanco> = linhas.collect::<Result<_, _>>()?;
+    // 016 T094: no rascunho, o item ligado a uma peça apagada volta a pedir a peça (a apagada não recebe estoque, custo
+    // nem vínculo de fornecedor). A compra lançada continua mostrando a peça que entrou.
+    if itens.iter().any(|i| i.produto_id.is_some()) {
+        let rascunho: bool = conn
+            .query_row("SELECT situacao = 'rascunho' FROM compra WHERE id = ?1", [compra_id], |l| l.get(0))
+            .optional()?
+            .unwrap_or(false);
+        if rascunho {
+            for it in &mut itens {
+                let apagada = match &it.produto_id {
+                    Some(pid) if it.acao == "ligar" || it.acao == "nova" => produtos::apagada(conn, pid)?,
+                    _ => false,
+                };
+                if apagada {
+                    it.acao.clear();
+                    it.produto_id = None;
+                    it.achado_por.clear();
+                    it.peca_apagada = true;
+                }
+            }
+        }
+    }
     if itens.iter().any(|i| i.acao.is_empty() && i.produto_id.is_none()) {
         if let Some((situacao, fornecedor_id, chave_compra)) = conn
             .query_row(
@@ -1380,6 +1412,19 @@ fn itens_banco(conn: &Connection, compra_id: &str) -> Resultado<Vec<ItemBanco>> 
                         )
                         .optional()?;
                     if let Some(pid) = resolvido {
+                        // 016 T093 (análise 37, achado 2): o item ficou pendente com o fator 1 (a peça estava
+                        // desativada, ou sem peça). Religado à peça que o vínculo deste fornecedor já conhece, vale o
+                        // fator da embalagem do vínculo (a caixa com 12): sem ele, o estoque e o custo entravam por
+                        // unidade e o lançamento ainda gravava o fator 1 por cima do vínculo.
+                        if !cod_comp.is_empty() {
+                            if let Some((vpid, fator)) =
+                                crate::catalogo::codigos::vinculo_do_fornecedor(conn, &fornecedor_id, &cod_comp)?
+                            {
+                                if vpid == pid || crate::estoque::raiz(conn, &vpid)? == pid {
+                                    it.fator = fator;
+                                }
+                            }
+                        }
                         it.acao = "ligar".into();
                         it.produto_id = Some(pid);
                         it.achado_por = "fornecedor".into();
@@ -1719,7 +1764,9 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<CompraFicha> {
                 }
             }
         }
-        let motivo_pendencia = if it.acao.is_empty() {
+        let motivo_pendencia = if it.peca_apagada {
+            TEXTO_PECA_APAGADA.to_string()
+        } else if it.acao.is_empty() {
             motivo_pendencia_do_item(conn, &fornecedor_id, &fdoc, &chave, &it.codigo_fornecedor, &it.descricao)?
         } else {
             String::new()
@@ -1993,6 +2040,10 @@ pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
             if !existe {
                 return Err(Erro::NaoEncontrado("Peça".into()));
             }
+            // 016 T094: a peça apagada não volta a ser escolhida (a tela velha ainda podia mandá-la).
+            if produtos::apagada(conn, &it.produto_id)? {
+                return Err(Erro::campo(&format!("itens.{i}.produto"), TEXTO_PECA_APAGADA));
+            }
             let ach = if prod_antes.as_deref() == Some(it.produto_id.as_str()) {
                 achado_antes.clone()
             } else {
@@ -2002,11 +2053,16 @@ pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
             (Some(crate::estoque::raiz(conn, &it.produto_id)?), ach)
         } else if acao == "nova" && acao_antes == "nova" && achado_antes == "importacao" {
             if let Some(pid) = prod_antes.as_ref().filter(|pid| {
-                conn.query_row("SELECT 1 FROM produto WHERE id = ?1", [pid.as_str()], |_| Ok(true))
-                    .optional()
-                    .ok()
-                    .flatten()
-                    .unwrap_or(false)
+                // 016 T094: a provisória apagada não volta pela "peça nova".
+                conn.query_row(
+                    "SELECT 1 FROM produto WHERE id = ?1 AND id NOT IN (SELECT produto_id FROM produto_apagado)",
+                    [pid.as_str()],
+                    |_| Ok(true),
+                )
+                .optional()
+                .ok()
+                .flatten()
+                .unwrap_or(false)
             }) {
                 (Some(pid.clone()), "importacao".into())
             } else {
@@ -2074,6 +2130,13 @@ pub fn lancar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str) 
     }
     let itens = itens_banco(conn, id)?;
     if let Some(p) = itens.iter().find(|i| i.acao.is_empty()) {
+        if p.peca_apagada {
+            return Err(Erro::validacao(format!(
+                "A peça do item {} ({}) foi apagada. Escolha outra peça ou cadastre uma nova antes de lançar.",
+                p.ordem + 1,
+                p.descricao
+            )));
+        }
         return Err(Erro::validacao(format!(
             "Falta decidir o item {} ({}): ligar a uma peça, cadastrar como nova ou não lançar.",
             p.ordem + 1,

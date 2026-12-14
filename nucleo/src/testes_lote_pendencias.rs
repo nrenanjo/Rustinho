@@ -579,6 +579,32 @@ fn n18_impressao_velha_recusa_nada_gravado() {
 }
 
 #[test]
+fn t099_dados_da_nota_mudaram_depois_da_previa_recusa() {
+    // Astra #8: a nota reimportada entre a prévia e o clique muda o que o lote grava na peça nova (custo, unidade,
+    // NCM, CEST). O destino fica igual; a impressão tem de mudar, e o lote recusa sem gravar nada.
+    let casos = [
+        ("custo", "UPDATE xml_pendencia_identificacao SET valor_unitario = valor_unitario + 1 WHERE id = 'n'"),
+        ("unidade", "UPDATE xml_pendencia_identificacao SET unidade = 'CX' WHERE id = 'n'"),
+        ("NCM", "UPDATE xml_pendencia_identificacao SET ncm = '85122011' WHERE id = 'n'"),
+        ("CEST", "UPDATE xml_pendencia_identificacao SET cest = '0107500' WHERE id = 'n'"),
+    ];
+    for (nome, sql) in casos {
+        let mut base = base();
+        pend("n", "NV-9", "Linha nova").valor(4500).gravar(&base);
+        let destino = |c: &Connection| triagem::triagem(c, &Filtro::default()).unwrap().itens[0].destino.clone();
+        let antes_destino = destino(base.c());
+        assert!(matches!(antes_destino, Destino::Nova), "{antes_destino:?}");
+        let p = pedido(base.c(), "novas");
+        assert_eq!(base.c().execute(sql, []).unwrap(), 1, "{nome}");
+        assert_eq!(destino(base.c()), antes_destino, "{nome}: o destino é o mesmo");
+        let antes = foto(base.c());
+        let e = aplicar(&mut base, &p).unwrap_err();
+        assert_eq!(erro_campo(e), (Some("impressao".into()), TEXTO_MUDOU.into()), "{nome}");
+        assert_eq!(foto(base.c()), antes, "{nome}: nada gravado");
+    }
+}
+
+#[test]
 fn n19_duplicidade_interna_volta_como_problema_de_linha() {
     let g = ean("789100000066");
     // O mesmo código (ou o mesmo GTIN) com outra descrição a triagem já manda para Escolha (o caso X/Y, D2); o que
@@ -970,6 +996,48 @@ fn n13b_reativar_a_peca_desativada_liga_e_reativa() {
         .unwrap();
     assert!(detalhes.contains("peça reativada pelo lote"), "{detalhes}");
     assert_eq!(situacao(base.c(), &a), "resolvida");
+}
+
+/// 016 T093 (análise 37, achado 2): a nota chegou com a peça desativada; o item ficou pendente com o fator 1. O lote
+/// reativa e liga a peça; a compra religada usa o fator da caixa que o vínculo do fornecedor já conhece (12 por
+/// caixa): entram 24 peças a R$ 5,00, e o lançamento não grava o fator 1 por cima do vínculo.
+#[test]
+fn t093_reativada_pelo_lote_a_compra_usa_o_fator_do_vinculo() {
+    let mut base = base();
+    let g = ean("789100000099");
+    let (morta, a) = desativada_achada(&base, &g);
+    base.c().execute("UPDATE produto SET ativo = 1 WHERE id = ?1", [&morta]).unwrap();
+    assert!(vincular_fornecedor(base.c(), &base.f, "LH-4", &morta, 12000, JaLigado::Manter).unwrap());
+    base.c().execute("UPDATE produto SET ativo = 0 WHERE id = ?1", [&morta]).unwrap();
+    base.c()
+        .execute(
+            "INSERT INTO compra (id, fornecedor_id, situacao, criado_em, dispositivo)
+             VALUES ('cr-1', ?1, 'rascunho', '2026-12-01T10:00:00Z', ?2)",
+            params![base.f, base.d()],
+        )
+        .unwrap();
+    // Duas caixas por R$ 120,00; o item ficou sem decisão e com o fator 1 (o padrão).
+    base.c()
+        .execute(
+            "INSERT INTO compra_item (id, compra_id, ordem, codigo_fornecedor, descricao, quantidade, valor_produtos,
+                    acao)
+             VALUES ('ci-0', 'cr-1', 1, 'LH-4', 'Lampada H4 24V', 2000, 12000, '')",
+            [],
+        )
+        .unwrap();
+    let mut p = pedido(base.c(), tipo_da_linha(base.c()));
+    p.ligacoes.insert(a.clone(), morta.clone());
+    p.reativar.push(a.clone());
+    aplicar(&mut base, &p).unwrap();
+    let (d, u) = (base.b.dispositivo.clone(), base.u.clone());
+    crate::compras::lancar(base.c(), &d, &u, "cr-1").unwrap();
+    assert_eq!(crate::estoque::saldo(base.c(), &morta).unwrap(), 24_000, "2 caixas com 12 = 24 peças");
+    assert_eq!(conta(base.c(), &format!("SELECT custo FROM produto WHERE id = '{morta}'")), 500, "R$ 5,00 por peça");
+    assert_eq!(
+        conta(base.c(), &format!("SELECT fator FROM produto_fornecedor WHERE produto_id = '{morta}'")),
+        12_000,
+        "o vínculo continua com a caixa de 12"
+    );
 }
 
 #[test]
@@ -1453,6 +1521,27 @@ fn lote_de_uma_nova(base: &mut Base, codigo: &str, desc: &str) -> (String, Strin
     let r = aplicar(base, &p).unwrap();
     assert_eq!(r.criadas, 1);
     (r.lote_id, r.pecas_criadas[0].clone(), n)
+}
+
+#[test]
+fn t099_registro_do_lote_danificado_recusa_o_desfazer_sem_mudar_nada() {
+    // Astra #9: antes, o JSON que não se lia virava "nada a desfazer", e o lote ficava "desfeito" com a peça criada e
+    // a pendência resolvida. Agora recusa, sem gravar nada, e o botão de desfazer some.
+    for coluna in ["antes_json", "pecas_criadas_json", "pendencias_json"] {
+        let mut base = base();
+        let (lote_id, peca_criada, n) = lote_de_uma_nova(&mut base, "DN-1", "Lote danificado");
+        base.c().execute(&format!("UPDATE xml_lote SET {coluna} = '{{quebrado' WHERE id = ?1"), [&lote_id]).unwrap();
+        let antes = foto(base.c());
+        let e = desfazer(&mut base, &lote_id).unwrap_err();
+        assert!(matches!(e, Erro::Validacao { .. }) && e.to_string().contains("incompleto"), "{coluna}: {e:?}");
+        assert_eq!(foto(base.c()), antes, "{coluna}: nada gravado");
+        let estado: String =
+            base.c().query_row("SELECT estado FROM xml_lote WHERE id = ?1", [&lote_id], |l| l.get(0)).unwrap();
+        assert_eq!(estado, "feito", "{coluna}");
+        assert_eq!(situacao(base.c(), &n), "resolvida", "{coluna}");
+        assert_eq!(conta(base.c(), &format!("SELECT count(*) FROM produto WHERE id = '{peca_criada}'")), 1, "{coluna}");
+        assert!(!lote::pode_desfazer(base.c(), &lote_id).unwrap(), "{coluna}: sem o botão de desfazer");
+    }
 }
 
 fn destino_de(c: &Connection, id: &str) -> Destino {

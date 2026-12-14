@@ -94,6 +94,8 @@ FocusScope {
         // referência): os filtros numa linha própria, com Categorias à direita
         // (fora da busca); embaixo, a busca na largura toda.
         Flow {
+            // T042: por cima da barra de pesquisa logo abaixo: o halo da barra passa atrás dos filtros.
+            z: 1
             spacing: Tema.largura < 420 ? 8 : 14
             Layout.fillWidth: true
             Pilulas {

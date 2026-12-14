@@ -40,7 +40,10 @@ DadosDoCartao lerDados(const QString& json)
     return d;
 }
 
-// "Zerado o que dá para zerar" (D18, S-15): o que este arquivo guardou do código sai zerado da memória.
+// "Zerado o que dá para zerar" (D18, S-15): as cópias que este arquivo guarda (os campos, os bytes e a imagem) saem
+// zeradas da memória. Não alcança as cópias que não são dele (revisão 36, m5): o texto que veio do QML (o motor do
+// QML guarda as strings e as libera quando quer), nem as cópias temporárias que o Qt faz ao converter o texto (como
+// o `toUtf8()` do JSON). É o limite da tecnologia; o QML apaga a sua referência no `limpar()`.
 void zerar(DadosDoCartao& d)
 {
     d.codigo.fill(QChar(u'0'));

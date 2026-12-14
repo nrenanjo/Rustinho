@@ -2297,6 +2297,16 @@ mod testes {
         let a = Banco::abrir(&caminho).unwrap();
         let u = configurar(&a, "Caixa A", 100);
         drop(a);
+        // a37c, 13/12: o distribuidor abre o banco ANTES das 8 conexões
+        // começarem a gravar. Abrir grava (migração e preparo) com a espera
+        // de 5 s do programa e, sob a carga da bateria, a vez não chegava
+        // ("database is locked"). O que se testa são as faixas que nunca se
+        // cruzam; as peças do distribuidor continuam disputando com as 8.
+        let distribuidor = Banco::abrir(&caminho).unwrap();
+        // O-6: a mesma espera pela vez de gravar das outras 8 conexões
+        // (o que se testa aqui não é o tempo de espera, que depende da
+        // carga da máquina).
+        distribuidor.conn.busy_timeout(Duration::from_secs(30)).unwrap();
         let mut tarefas = Vec::new();
         for t in 0..8 {
             let caminho = caminho.clone();
@@ -2315,14 +2325,9 @@ mod testes {
             }));
         }
         {
-            let caminho = caminho.clone();
             let u = u.clone();
             tarefas.push(std::thread::spawn(move || {
-                let a = Banco::abrir(&caminho).unwrap();
-                // O-6: a mesma espera pela vez de gravar das outras 8 conexões
-                // (o que se testa aqui é que as faixas nunca se cruzam, não o
-                // tempo de espera, que depende da carga da máquina).
-                a.conn.busy_timeout(Duration::from_secs(30)).unwrap();
+                let a = distribuidor;
                 for i in 0..250 {
                     peca(&a, &u, &format!("A{i}"));
                 }

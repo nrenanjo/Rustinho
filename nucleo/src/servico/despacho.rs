@@ -221,7 +221,12 @@ impl<'a> Pedido<'a> {
 /// de `NAO_REPETIR`), não faz nada. Todo atendente de `NAO_REPETIR` chama (teste gerado da lista).
 pub fn marcar_feita(tx: &Connection, operacao: Option<&crate::operacoes::Operacao>, resposta: &Value) -> Resultado<()> {
     match operacao {
-        Some(op) => crate::operacoes::marcar(tx, op, resposta),
+        Some(op) => {
+            crate::operacoes::marcar(tx, op, resposta)?;
+            // 016 T092 (análise 37, achado 1): o rascunho com a mesma chave fica marcado como concluído, e a marca
+            // viaja com ele (a `operacao_feita` é só deste computador).
+            crate::operacoes::marcar_rascunho_concluido(tx, op, resposta)
+        }
         None => Ok(()),
     }
 }

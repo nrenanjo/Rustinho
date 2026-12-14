@@ -225,6 +225,14 @@ FICAM = [
     # SHA-256 da pasta). Não é navegação: a seta e o Esc não teriam destino ali.
     ("Main.qml", "Fechar o Rustinho", "janela.fecharSemBackup = true; Qt.quit()",
      "fecha o Rustinho na tela da versão mais nova, sem gravar nada (T024b, AQ-14)"),
+    # 016, revisão 35, achados 1 e 1b: na TelaCompras, os cartões da importação (os motivos dos arquivos que não
+    # entraram, e o resumo do que entrou quando não cabe no aviso) ficam até o "Fechar" ou até a importação seguinte.
+    # O "Fechar" só tira o cartão da tela: a pessoa continua em Compras, e a seta e o Esc seguem voltando ao Início.
+    # Não é navegação. (O pedaço do segundo também aparece no clique do primeiro, que limpa os dois.)
+    ("TelaCompras.qml", "Fechar", "tela.errosImportacao = []",
+     "tira da tela o cartão dos arquivos que não entraram (revisão 35, achado 1); não é navegação"),
+    ("TelaCompras.qml", "Fechar", "tela.resumoImportacao = \"\"",
+     "tira da tela o cartão do resumo da importação (revisão 35, achado 1b); não é navegação"),
 ]
 
 ROTULO_DE_VOLTA = re.compile(r"^(Cancelar|Voltar|Fechar|Desistir|Sair|Continuar sem rascunho)")

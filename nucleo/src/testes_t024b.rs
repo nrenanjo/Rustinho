@@ -246,3 +246,14 @@ fn t024b_b6_os_literais_da_fase_a_sao_as_constantes() {
         assert!(crate::migracao::TEXTO_ATUALIZACAO_FALHOU.contains(pedaco), "{pedaco}");
     }
 }
+
+/// T099 (Astra #10, rev36 m6): com o ajuste das cópias ilegível, `pastas_das_copias` devolve o erro (antes devolvia só
+/// a pasta padrão, e o Print podia gravar dentro da pasta configurada).
+#[test]
+fn t099_ajuste_das_copias_ilegivel_devolve_o_erro() {
+    let mut s = crate::Servico::em_memoria().unwrap();
+    let pastas = s.pastas_das_copias().expect("com o ajuste legível, as pastas");
+    assert!(!pastas.is_empty());
+    s.banco_para_teste().conn.execute_batch("ALTER TABLE config RENAME TO config_fora").unwrap();
+    assert!(s.pastas_das_copias().is_err(), "ajuste ilegível: erro, não só a padrão");
+}

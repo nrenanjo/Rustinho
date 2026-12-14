@@ -31,7 +31,8 @@ ColumnLayout {
     readonly property color superficie: Tema.roxo ? palette.window : Tema.fundo
 
     function abrirEscolha() {
-        if (!combo.enabled || escolha.opened)
+        // Revisão 35, achado 8: sem opções, não abre uma janelinha vazia.
+        if (!combo.enabled || escolha.opened || combo.count === 0)
             return
         const lista = []
         for (let i = 0; i < combo.count; i++)
@@ -156,9 +157,11 @@ ColumnLayout {
         onEscolhida: (i) => {
             selecao.erro = ""
             combo._movendo = true
-            while (combo.currentIndex < i && combo.currentIndex < combo.count - 1)
+            // Revisão 35, achado 8: no máximo `count` passos em cada sentido (um passo que não anda não trava a tela).
+            for (let passos = 0; passos < combo.count && combo.currentIndex < i
+                                 && combo.currentIndex < combo.count - 1; passos++)
                 combo.incrementCurrentIndex()
-            while (combo.currentIndex > i && combo.currentIndex > 0)
+            for (let passos = 0; passos < combo.count && combo.currentIndex > i && combo.currentIndex > 0; passos++)
                 combo.decrementCurrentIndex()
             combo._movendo = false
             selecao.escolhido()

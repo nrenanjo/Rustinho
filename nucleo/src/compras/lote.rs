@@ -1077,6 +1077,27 @@ pub fn pode_desfazer(conn: &Connection, lote_id: &str) -> Resultado<bool> {
     })
 }
 
+/// T099 (Astra #9): o registro do lote lido sem adivinhar. Um JSON que não se lê (banco danificado) recusava nada e
+/// desfazia nada, e o lote ficava "desfeito". Agora o desfazer recusa, sem mudar nada.
+const TEXTO_REGISTRO_DANIFICADO: &str =
+    "Não dá para desfazer este lote: o registro dele neste computador está incompleto. Nada foi mudado.";
+
+fn ler_registro_do_lote(
+    antes_json: &str,
+    criadas_json: &str,
+    pendencias_json: &str,
+) -> Resultado<(Value, Vec<String>, Vec<String>)> {
+    let antes: Value = serde_json::from_str(antes_json).map_err(|_| Erro::validacao(TEXTO_REGISTRO_DANIFICADO))?;
+    if !antes.is_object() {
+        return Err(Erro::validacao(TEXTO_REGISTRO_DANIFICADO));
+    }
+    let criadas: Vec<String> =
+        serde_json::from_str(criadas_json).map_err(|_| Erro::validacao(TEXTO_REGISTRO_DANIFICADO))?;
+    let pendencias: Vec<String> =
+        serde_json::from_str(pendencias_json).map_err(|_| Erro::validacao(TEXTO_REGISTRO_DANIFICADO))?;
+    Ok((antes, criadas, pendencias))
+}
+
 fn pode_desfazer_agora(conn: &Connection, lote_id: &str) -> Resultado<bool> {
     let linha: Option<(String, String, String, String, String)> = conn
         .query_row(
@@ -1091,9 +1112,12 @@ fn pode_desfazer_agora(conn: &Connection, lote_id: &str) -> Resultado<bool> {
     if estado != "feito" {
         return Ok(false);
     }
-    let antes: Value = serde_json::from_str(&antes_json).unwrap_or(Value::Null);
-    let criadas: Vec<String> = serde_json::from_str(&criadas_json).unwrap_or_default();
-    let pendencias_do_lote: Vec<String> = serde_json::from_str(&pendencias_json).unwrap_or_default();
+    let (antes, criadas, pendencias_do_lote) = match ler_registro_do_lote(&antes_json, &criadas_json, &pendencias_json)
+    {
+        Ok(r) => r,
+        Err(Erro::Validacao { .. }) => return Ok(false),
+        Err(e) => return Err(e),
+    };
     match guardas_do_desfazer(conn, lote_id, &quando, &antes, &criadas, &pendencias_do_lote) {
         Ok(()) => Ok(true),
         Err(Erro::Validacao { .. }) => Ok(false),
@@ -1137,13 +1161,11 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id:
             ..Default::default()
         });
     }
-    let antes: Value = serde_json::from_str(&antes_json).unwrap_or(Value::Null);
-    let criadas: Vec<String> = serde_json::from_str(&criadas_json).unwrap_or_default();
+    let (antes, criadas, pendencias_do_lote) = ler_registro_do_lote(&antes_json, &criadas_json, &pendencias_json)?;
     let vazio = serde_json::Map::new();
     let antes_pecas = antes.get("pecas").and_then(Value::as_object).unwrap_or(&vazio);
     let antes_vinculos = antes.get("vinculos").and_then(Value::as_object).unwrap_or(&vazio);
     let depois_vinculos = antes.get("depoisVinculos").and_then(Value::as_object).unwrap_or(&vazio);
-    let pendencias_do_lote: Vec<String> = serde_json::from_str(&pendencias_json).unwrap_or_default();
 
     // 1. As guardas (I-5): nada muda se qualquer uma recusar.
     guardas_do_desfazer(conn, lote_id, &quando, &antes, &criadas, &pendencias_do_lote)?;

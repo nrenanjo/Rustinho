@@ -204,12 +204,25 @@ const PRINT_ERRO_LUGAR: &str = "Esse lugar não serve para salvar a imagem. Esco
 const PRINT_ERRO_DESENHO: &str = "Não deu para montar a imagem. O código continua na tela: anote no papel.";
 const PRINT_ERRO_OCUPADO: &str = "Não deu para salvar agora. Toque em Print de novo.";
 
+/// T099 (Astra #10, rev36 m6): as pastas das cópias para o Print, ou `None` quando não se sabe (sem serviço aberto, ou
+/// o ajuste das cópias que não se lê). Com `None` o Print não grava.
+fn pastas_para_o_print(s: &Option<Result<Servico, String>>) -> Option<Vec<std::path::PathBuf>> {
+    match s {
+        Some(Ok(servico)) => servico.pastas_das_copias().ok(),
+        _ => None,
+    }
+}
+
 /// 016 T024 (revisão 32, achado 4): lê o que a trava guarda sem prender a linha da janela. Tenta `tentativas` vezes,
-/// com 10 ms entre uma e outra; com a trava ocupada (ou envenenada) até o fim, devolve `None`, e quem chama recusa.
+/// com 10 ms entre uma e outra; com a trava ocupada até o fim, devolve `None`, e quem chama recusa. A trava
+/// envenenada (um pânico de outra linha com ela presa) é recuperada, como no resto do app (revisão 36, m3): senão o
+/// Print ficaria recusado para sempre, e o "Toque em Print de novo" nunca se cumpriria.
 fn ler_sem_esperar<T, R>(m: &Mutex<T>, tentativas: u32, ler: impl Fn(&T) -> R) -> Option<R> {
     for i in 0..tentativas {
-        if let Ok(g) = m.try_lock() {
-            return Some(ler(&g));
+        match m.try_lock() {
+            Ok(g) => return Some(ler(&g)),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Some(ler(&e.into_inner())),
+            Err(std::sync::TryLockError::WouldBlock) => {}
         }
         if i + 1 < tentativas {
             std::thread::sleep(std::time::Duration::from_millis(10));
@@ -415,13 +428,11 @@ impl qobject::Sistema {
         };
         // A pasta das cópias vem do núcleo. A linha da janela não fica presa à trava: tenta por até ~200 ms e, com o
         // serviço ainda ocupado por outra operação (ou a trava envenenada), recusa e pede para tentar de novo. Na
-        // dúvida, não grava (revisão 32, achado 4: a pasta das cópias é "não grava", D31). Sem serviço aberto não há
-        // pasta das cópias, e a escolha segue.
+        // dúvida, não grava (revisão 32, achado 4: a pasta das cópias é "não grava", D31). T099 (Astra #10, rev36 m6):
+        // sem serviço aberto, ou com o ajuste das cópias que não se lê, também não grava (antes a escolha seguia sem
+        // saber nem a pasta padrão).
         let g = self.guardado();
-        let Some(copias) = ler_sem_esperar(&g, 20, |s| match s {
-            Some(Ok(servico)) => servico.pastas_das_copias(),
-            _ => Vec::new(),
-        }) else {
+        let Some(Some(copias)) = ler_sem_esperar(&g, 20, pastas_para_o_print) else {
             return QString::from(&resposta_do_print("erro", PRINT_ERRO_OCUPADO));
         };
         let montagens = std::fs::read_to_string("/proc/self/mountinfo").ok();
@@ -804,7 +815,7 @@ mod testes {
     }
 
     #[test]
-    fn t024_r32_a4_trava_ocupada_ou_envenenada_recusa_o_print() {
+    fn t024_r32_a4_trava_ocupada_recusa_e_envenenada_e_recuperada() {
         let m = Mutex::new(5);
         assert_eq!(ler_sem_esperar(&m, 3, |v| *v), Some(5), "livre: lê");
         let segura = m.lock().unwrap();
@@ -818,7 +829,19 @@ mod testes {
         })
         .join();
         assert!(envenenada.is_poisoned());
-        assert_eq!(ler_sem_esperar(&envenenada, 3, |v| *v), None, "envenenada: recusa");
+        // Revisão 36, m3: a envenenada é recuperada (como no resto do app); senão o Print ficaria recusado para
+        // sempre. A recusa "na dúvida" continua no `pastas_para_o_print` (T099), que não sabe a pasta → não grava.
+        assert_eq!(ler_sem_esperar(&envenenada, 3, |v| *v), Some(1), "envenenada: recupera e lê");
+        assert_eq!(ler_sem_esperar(&envenenada, 3, |v| *v), Some(1), "e continua lendo depois");
+    }
+
+    #[test]
+    fn t099_sem_saber_a_pasta_das_copias_o_print_nao_grava() {
+        let aberto: Option<Result<Servico, String>> = Some(Ok(Servico::em_memoria().unwrap()));
+        let pastas = pastas_para_o_print(&aberto).expect("com o serviço aberto, as pastas");
+        assert!(!pastas.is_empty(), "ao menos a padrão");
+        assert_eq!(pastas_para_o_print(&None), None, "sem serviço: não grava");
+        assert_eq!(pastas_para_o_print(&Some(Err("não abriu".into()))), None, "serviço com erro: não grava");
     }
 
     #[test]

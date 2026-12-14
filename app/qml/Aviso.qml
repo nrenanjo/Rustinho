@@ -155,6 +155,7 @@ Rectangle {
 
     Timer {
         id: tempo
+        objectName: "tempoDoAviso"
         interval: 4000
         onTriggered: {
             if (aviso.ativo && aviso.tipo !== "erro")
@@ -223,8 +224,12 @@ Rectangle {
             return
         const nova = fila.slice()
         nova.push({ texto: t, tipo: tp })
-        while (nova.length > 3)
-            nova.shift()
+        // Revisão 35, achado 2: com a fila cheia, sai o ok ou o info mais antigo; um erro ainda não visto fica (só
+        // sai o erro mais antigo quando a fila inteira é de erros).
+        while (nova.length > 3) {
+            const comum = nova.findIndex(f => f.tipo !== "erro")
+            nova.splice(comum >= 0 ? comum : 0, 1)
+        }
         fila = nova
     }
 

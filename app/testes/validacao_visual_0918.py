@@ -392,10 +392,24 @@ class Rustinho:
         x, y, w, h = g[-1] if ultimo else g[0]
         return x + w // 2, y + h // 2
 
+    def topo_do_fiscal(self, t=None):
+        """016 T062 (T-64): onde começa a parte que rola no Fiscal, medido na tela. A linha "Estado da loja não
+        informado · regras válidas em …" (ou "Loja em SP · …") fica fixa logo acima da rolagem do Fiscal (a Nota da
+        TelaFiscal embutida nas Configurações, ou o subtítulo da tela Fiscal), e a rolagem começa 12 px abaixo dela.
+        Devolve o centro da linha + 30 px (a metade da linha, o espaço e uma folga), ou None sem a linha. Antes era 330
+        fixo: com o topo novo, o "Ir para Loja" subiu para y = 324 e nunca era clicado (t062k, N4)."""
+        for _, y, tx in (t if t is not None else self.textos()):
+            if re.match(r"(estado da loja nao informado|loja em [a-z]{2}) · regras validas em ", simples(tx)):
+                return y + 30
+        return None
+
     def clicar(self, texto, comeca=False, topo=0, tentativas=30):
         """Clica no texto; se ele estiver fora da área visível (acima de
         "topo", atrás de um cabeçalho fixo, ou abaixo da janela), rola com a
-        roda do mouse e só clica com a tela parada."""
+        roda do mouse e só clica com a tela parada. topo=None (não deu para
+        medir o topo) não clica."""
+        if topo is None:
+            return False
         _, _, w, h = self.s.janela()
         anterior = None
         for _ in range(tentativas):
@@ -833,7 +847,7 @@ def navegacao(r, res, pasta):
                  r.esperar("Para continuar, informe a UF e o CNPJ da loja") and r.tem("Ir para Loja"),
                  r.foto("N4-a-fiscal"))
     profundidade = r.pilha()
-    r.clicar("Ir para Loja", topo=330)
+    r.clicar("Ir para Loja", topo=r.topo_do_fiscal())
     t = r.textos() if r.esperar("volta para Fiscal") else []
     res.conferir("N4: \"Ir para Loja\" leva à Loja, com \"volta para Fiscal\" e a orientação",
                  r.tem("volta para Fiscal", t) and r.tem("CNPJ da loja", t) and r.pilha(t) == profundidade,
@@ -842,7 +856,7 @@ def navegacao(r, res, pasta):
     certo = r.esperar("Ir para Loja")
     res.conferir("N4: o Esc desiste e volta ao Fiscal, sem empilhar tela", certo and r.pilha() == profundidade,
                  r.foto("N4-c-esc-voltou"))
-    r.clicar("Ir para Loja", topo=330)
+    r.clicar("Ir para Loja", topo=r.topo_do_fiscal())
     r.esperar("volta para Fiscal")
     r.campo("Nome da loja")
     r.s.tecla("ctrl+a")
@@ -856,22 +870,33 @@ def navegacao(r, res, pasta):
     res.conferir("N4: \"Descartar\" volta ao Fiscal", certo and r.pilha() == profundidade, r.foto("N4-f-descartou"))
     nome = config_loja(pasta, "loja_nome")
     res.conferir("N4: o nome da loja não mudou", nome == "Loja Teste Auto Peças", detalhe=f"no banco: {nome!r}")
-    r.clicar("Ir para Loja", topo=330)
+    r.clicar("Ir para Loja", topo=r.topo_do_fiscal())
     r.esperar("volta para Fiscal")
     time.sleep(0.8)
-    for _ in range(26):  # o cursor começa no estado (o que falta primeiro): 26 para baixo = SP
-        r.s.tecla("Down")
-    time.sleep(0.3)
+    # 016 T072: o "Estado" abre a janelinha de cartões (antes era uma lista, e 26 setas para baixo davam SP). O cursor
+    # começa no estado, o que falta primeiro: a seta abre a janelinha, e o cartão "SP" escolhe.
+    r.s.tecla("Down")
+    r.esperar("Em branco", 6)
+    r.clicar("SP")
+    time.sleep(0.8)
     r.s.tecla("F2")
     time.sleep(3)
     t = r.textos()
     res.conferir("N4: só a UF não basta: fica na Loja e diz o que falta",
                  r.tem("O CNPJ da loja ainda não está salvo.", t) and config_loja(pasta, "loja_uf") == "SP",
                  r.foto("N4-g-so-uf"), f"UF gravada: {config_loja(pasta, 'loja_uf')!r}")
+    # O aviso "Configurações salvas." ocupa o alto por 4 s e, ao sair, a tela sobe: medir o campo antes disso faz o
+    # clique cair fora dele (t062n: campo vazio antes do F2). Espera o aviso sair e a tela parar.
+    for _ in range(40):
+        if not r.geos("cartaoDoAviso"):
+            break
+        time.sleep(0.2)
+    time.sleep(0.8)
     r.campo("CNPJ da loja")
     r.s.tecla("ctrl+a")
     r.s.digitar(CNPJ_BOM)
     time.sleep(0.3)
+    res.conferir("N4: o CNPJ aparece no campo antes do F2", r.tem(CNPJ_BOM), r.foto("N4-g2-digitado"))
     r.s.tecla("F2")
     res.conferir("N4: com a UF e o CNPJ, volta ao Fiscal com o requisito satisfeito",
                  r.esperar("Requisito satisfeito", 10) and r.pilha() == profundidade, r.foto("N4-h-satisfeito"))

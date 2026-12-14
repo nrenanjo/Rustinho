@@ -6,9 +6,10 @@ Abre o Rustinho de verdade numa tela virtual, pelo caminho de verdade (Peças �
 senha do gerente para quem não é gerente é conferida no teste do núcleo, t074_...). Confere:
 
   A1  cada cartão de unidade tem a lixeira, menos a UN (que o núcleo não apaga);
-  A2  a lixeira da ZZ (nenhuma peça usa) abre a confirmação "Nenhuma peça usa a ZZ"; "Apagar" apaga, e a ZZ sai da
-      janelinha e do banco;
-  A3  a lixeira da MQQ (1 peça usa) abre a confirmação "1 peça usa a MQQ" com os cartões da unidade que fica no lugar;
+  A2  a lixeira da ZZ (nenhuma peça usa) abre a confirmação "Nenhuma peça usa a unidade ZZ"; "Apagar" apaga, e a ZZ
+      sai da janelinha e do banco;
+  A3  a lixeira da MQQ (1 peça usa) abre a confirmação "1 peça usa a unidade MQQ" com os cartões da unidade que fica
+      no lugar;
       sem escolher, "Apagar" não faz nada; escolhendo a PC, "Apagar" passa a peça para a PC e apaga a MQQ;
   A4  nenhum TypeError/ReferenceError no registro.
 
@@ -148,7 +149,7 @@ def rodar(res, fotos):
         foto = rr.foto("-confirma-zz")
         tx = textos_limpos(t)
         res.conferir("A2 a confirmação diz que nenhuma peça usa a ZZ",
-                     any("Nenhuma peça usa a ZZ" in s for s in tx), f"foto {foto}")
+                     any("Nenhuma peça usa a unidade ZZ" in s for s in tx), f"foto {foto}")
         g = u.geos(t)
         if "confirmarApagarUnidade" in g:
             rr.clicar_em(g["confirmarApagarUnidade"])
@@ -169,7 +170,7 @@ def rodar(res, fotos):
         g = u.geos(t)
         tx = textos_limpos(t)
         res.conferir("A3 a confirmação diz que 1 peça usa a MQQ e mostra os cartões da que fica no lugar",
-                     any("1 peça usa a MQQ" in s for s in tx) and "substituta_PC" in g and "substituta_MQQ" not in g,
+                     any("1 peça usa a unidade MQQ" in s for s in tx) and "substituta_PC" in g and "substituta_MQQ" not in g,
                      f"foto {foto}")
         if "confirmarApagarUnidade" in g:
             rr.clicar_em(g["confirmarApagarUnidade"])

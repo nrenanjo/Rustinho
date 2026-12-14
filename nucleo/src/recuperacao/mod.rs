@@ -375,6 +375,19 @@ pub fn estado_base_no_banco(conn: &Connection, tipo: &str, alvo_id: &str) -> Res
     })
 }
 
+// 016 T092: a lista dos comandos que concluem cada tipo de rascunho e a marca do rascunho concluído ficam em
+// `operacoes::{comandos_do_tipo, marcar_rascunho_concluido}` (13/12, a37r: daqui, o `despacho` fechava 12 ciclos).
+
+/// A conclusão do rascunho: a `operacao_feita` deste computador ou, sem ela, a marca que veio com o rascunho (T092).
+fn concluida_da_linha(conn: &Connection, l: &LinhaBruta) -> Resultado<Option<(String, Value)>> {
+    if let Some(achada) = operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)? {
+        return Ok(Some(achada));
+    }
+    Ok(l.concluida_resultado
+        .as_deref()
+        .map(|r| (l.concluida_resumo.clone(), serde_json::from_str(r).unwrap_or(Value::Null))))
+}
+
 /// Verifica se a `chave_operacao` associada ao trabalho já foi concluída em `operacao_feita` (`DR-7` / `REC-5`).
 fn operacao_ja_concluida(
     conn: &Connection,
@@ -386,18 +399,7 @@ fn operacao_ja_concluida(
     if chave_limpa.is_empty() {
         return Ok(None);
     }
-    let comandos_possiveis: &[&str] = match tipo {
-        "peca" => &["produto_salvar"],
-        "pessoa" => &["pessoa_salvar"],
-        "venda" => &["venda_concluir", "orcamento_salvar"],
-        "receber" => &["receber_baixar", "receber_lancar"],
-        "os" => &["os_salvar", "os_rascunho_salvar"],
-        "compra" => &["compra_lancar", "compra_importar"],
-        "devolucao" => &["devolucao_gravar"],
-        "caixa" => &["caixa_fechar"],
-        _ => &[],
-    };
-    for cmd in comandos_possiveis {
+    for cmd in crate::operacoes::comandos_do_tipo(tipo) {
         let op = crate::operacoes::identificar(cmd, chave_limpa, usuario_id, &Value::Null);
         let linha: Option<(String, String)> = conn
             .query_row("SELECT resultado, resumo FROM operacao_feita WHERE chave = ?1", [&op.chave[..]], |l| {
@@ -469,12 +471,17 @@ pub fn guardar(
     // sobrescritas silenciosamente (ficam preservadas no banco para conferência/suporte).
     // 016 T081 F4: o rascunho que veio pela troca (começado no outro computador) é da pessoa e continua aqui. Uma
     // ficha nova (alvo vazio) só casa pelo id: pela chave, a segunda "Nova peça" sobrescrevia a primeira.
+    // 016 T096 (análise 37, achado 6): pela chave (a tela aberta pelo caminho normal, ainda sem o id) só casa o
+    // rascunho de queda deste computador, nunca o anotado nem o que veio do outro computador: esses só se continuam
+    // pelos Rascunhos, com o id. O assistente das pendências (um retrato por pessoa, aberto pela chave) fica como era.
     let existente: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT id, estado_json, resumo_sha256, base_atualizado_em FROM trabalho
               WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0
                 AND usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
-                AND ((?5 <> '' AND id = ?5) OR (?4 <> '' AND tipo = ?3 AND alvo_id = ?4))
+                AND ((?5 <> '' AND id = ?5)
+                     OR (?4 <> '' AND tipo = ?3 AND alvo_id = ?4
+                         AND (tipo = 'pendencias_xml' OR (anotado = 0 AND pela_troca = 0))))
               ORDER BY (?5 <> '' AND id = ?5) DESC, atualizado_ms DESC
               LIMIT 1",
             params![usuario_id, dispositivo_id, tipo, alvo_id, d.id.trim()],
@@ -502,6 +509,8 @@ pub fn guardar(
                             resumo_sha256 = ?4,
                             percurso_json = ?5,
                             base_atualizado_em = ?6,
+                            concluida_resumo = CASE WHEN chave_operacao = ?7 THEN concluida_resumo ELSE '' END,
+                            concluida_resultado = CASE WHEN chave_operacao = ?7 THEN concluida_resultado ELSE NULL END,
                             chave_operacao = ?7,
                             situacao = 'aberto',
                             conflito_origem = 0,
@@ -533,6 +542,8 @@ pub fn guardar(
                             resumo_sha256 = ?4,
                             percurso_json = ?5,
                             base_atualizado_em = ?6,
+                            concluida_resumo = CASE WHEN chave_operacao = ?7 THEN concluida_resumo ELSE '' END,
+                            concluida_resultado = CASE WHEN chave_operacao = ?7 THEN concluida_resultado ELSE NULL END,
                             chave_operacao = ?7,
                             situacao = 'aberto',
                             conflito_origem = 0,
@@ -641,6 +652,21 @@ pub struct ResumoTrabalho {
     /// T081: a ficha ainda está aberta: o rascunho foi guardado nesta sessão da pessoa, neste computador, e não foi
     /// anotado. Some sozinho quando a ficha é salva (`trabalho_concluir`). Só o `listar` calcula; fora dele, `false`.
     pub em_andamento: bool,
+    /// 016 T095 (análise 37, achado 5): no rascunho do fechamento (`caixa`), a sessão de caixa dele já foi fechada
+    /// (onde quer que tenha sido). Só então a contagem anotada deixa de servir; aberta em outro computador, na gaveta
+    /// da loja ou ainda não chegada pela troca, a contagem fica nos Rascunhos.
+    pub caixa_fechado: bool,
+}
+
+/// 016 T095: a sessão de caixa do rascunho de fechamento existe aqui e já foi fechada.
+fn caixa_do_rascunho_fechado(conn: &Connection, sessao_id: &str) -> Resultado<bool> {
+    if sessao_id.trim().is_empty() {
+        return Ok(false);
+    }
+    Ok(conn
+        .query_row("SELECT fechado_em IS NOT NULL FROM caixa_sessao WHERE id = ?1", [sessao_id.trim()], |l| l.get(0))
+        .optional()?
+        .unwrap_or(false))
 }
 
 /// Contagem de trabalhos de outros usuários ativos (`DR-3`: o gerente vê só que existem, sem abrir).
@@ -714,6 +740,10 @@ struct LinhaBruta {
     pela_troca: bool,
     /// 016 T081 F4: a última vez que foi guardado NESTE computador ("em andamento" e a queda são de cada um).
     guardado_aqui_ms: i64,
+    /// 016 T092 (0040): a operação deste rascunho foi concluída (em qualquer computador da loja): o resumo e a resposta
+    /// da primeira vez, gravados na transação da operação e vindos com o rascunho pela troca.
+    concluida_resumo: String,
+    concluida_resultado: Option<String>,
 }
 
 /// 016 T081 F4: de outro computador sem ter vindo pela troca = veio num backup (`DR-6`).
@@ -813,11 +843,10 @@ fn avaliar_linha(
     };
     let cadastro_mudou = conflito_base && existe_base && !l.alvo_id.trim().is_empty();
 
-    let (ja_concluida, resumo_concluida, resultado_concluida) =
-        match operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)? {
-            Some((res, val)) => (true, res, val),
-            None => (false, String::new(), Value::Null),
-        };
+    let (ja_concluida, resumo_concluida, resultado_concluida) = match concluida_da_linha(conn, l)? {
+        Some((res, val)) => (true, res, val),
+        None => (false, String::new(), Value::Null),
+    };
 
     let percurso_val = serde_json::from_str::<Value>(&l.percurso_json)
         .ok()
@@ -850,6 +879,7 @@ fn avaliar_linha(
         atualizado_texto: data_hora_local(conn, &l.atualizado_em),
         anotado: l.anotado,
         em_andamento: false,
+        caixa_fechado: l.tipo == "caixa" && caixa_do_rascunho_fechado(conn, &l.alvo_id)?,
     };
     let _ = resultado_concluida;
     Ok((resumo, estado_val, percurso_val))
@@ -866,7 +896,7 @@ fn carregar_linhas(
                 t.estado_json, t.resumo_sha256, t.estado_anterior_json, t.resumo_anterior_sha256,
                 t.percurso_json, t.base_atualizado_em, t.chave_operacao, t.situacao,
                 t.conflito_origem, t.criado_em, t.atualizado_em, t.atualizado_ms, t.anotado,
-                t.pela_troca, t.guardado_aqui_ms
+                t.pela_troca, t.guardado_aqui_ms, t.concluida_resumo, t.concluida_resultado
            FROM trabalho t
            LEFT JOIN usuario u ON u.id = t.usuario_id
           WHERE {filtro_sql}
@@ -899,6 +929,8 @@ fn carregar_linhas(
                 anotado: l.get::<_, i64>(21)? != 0,
                 pela_troca: l.get::<_, i64>(22)? != 0,
                 guardado_aqui_ms: l.get(23)?,
+                concluida_resumo: l.get(24)?,
+                concluida_resultado: l.get(25)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -1079,8 +1111,7 @@ pub fn abrir_meu(
             "Este trabalho foi começado no computador anterior e veio de um backup restaurado. Ele não passa sozinho para este computador; quem começou pode descartá-lo no Início.",
         ));
     }
-    let resultado_concluida =
-        operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)?.map(|(_, v)| v).unwrap_or(Value::Null);
+    let resultado_concluida = concluida_da_linha(conn, l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel || resumo.ja_concluida {
         Value::Null
     } else {
@@ -1127,9 +1158,11 @@ pub fn concluir_meu(
             // 016 T081 F4: ficha nova sem id: pela chave apagaria TODOS os rascunhos de ficha nova desta pessoa.
             0
         } else {
+            // 016 T096: pela chave, o mesmo que o `guardar` casa; o anotado e o do outro computador ficam.
             conn.execute(
                 "DELETE FROM trabalho WHERE usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
-                    AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0",
+                    AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0
+                    AND (tipo = 'pendencias_xml' OR (anotado = 0 AND pela_troca = 0))",
                 params![usuario_id, dispositivo_atual, tipo.trim(), alvo],
             )?
         }
@@ -1255,8 +1288,7 @@ pub fn gerente_abrir_desativado(
         &l.id,
         &detalhes,
     )?;
-    let resultado_concluida =
-        operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)?.map(|(_, v)| v).unwrap_or(Value::Null);
+    let resultado_concluida = concluida_da_linha(conn, &l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel || resumo.ja_concluida {
         Value::Null
     } else {

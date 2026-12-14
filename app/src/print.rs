@@ -37,7 +37,8 @@ pub fn caminho_do_endereco(endereco: &str) -> Option<String> {
     Some(format!("//{decodificado}"))
 }
 
-/// O "%20" e os outros escapes da URL. None se o escape estiver quebrado ou o resultado não for UTF-8.
+/// O "%20" e os outros escapes da URL. None se o escape estiver quebrado, se o resultado não for UTF-8 ou se
+/// tiver caractere de controle (o "%00" cortaria o caminho no sistema; revisão 36, m2).
 fn decodificar(s: &str) -> Option<String> {
     let b = s.as_bytes();
     let mut saida = Vec::with_capacity(b.len());
@@ -52,7 +53,11 @@ fn decodificar(s: &str) -> Option<String> {
             i += 1;
         }
     }
-    String::from_utf8(saida).ok()
+    let texto = String::from_utf8(saida).ok()?;
+    if texto.chars().any(char::is_control) {
+        return None;
+    }
+    Some(texto)
 }
 
 /// Para onde a pessoa quer gravar (D31).
@@ -76,7 +81,37 @@ const VARIAVEIS_DE_NUVEM: &[&str] = &["OneDrive", "OneDriveConsumer", "OneDriveC
 
 /// Os sistemas de arquivos de rede (Linux, na tabela de montagens).
 const SISTEMAS_DE_REDE: &[&str] =
-    &["smb", "smb3", "smbfs", "cifs", "nfs", "nfs4", "sshfs", "fuse.sshfs", "gvfs", "fuse.gvfsd-fuse"];
+    // Revisão 36, m8: também o rclone, o WebDAV, o kio-fuse do KDE e as montagens de nuvem por FUSE.
+    &[
+        "smb",
+        "smb3",
+        "smbfs",
+        "cifs",
+        "nfs",
+        "nfs4",
+        "sshfs",
+        "fuse.sshfs",
+        "gvfs",
+        "fuse.gvfsd-fuse",
+        "fuse.rclone",
+        "rclone",
+        "davfs",
+        "fuse.davfs2",
+        "fuse.kio-fuse",
+        "fuse.s3fs",
+        "fuse.onedriver",
+        "fuse.google-drive-ocamlfuse",
+        "ceph",
+        "fuse.ceph",
+        "glusterfs",
+        "fuse.glusterfs",
+        "9p",
+        "afs",
+        "ncpfs",
+    ];
+
+/// Quantos links seguidos o `classificar` segue (o mesmo teto do Linux para o caminho); um laço de links para nele.
+const MAX_SALTOS_DE_LINK: usize = 40;
 
 /// Classifica o destino. `copias`: a pasta das cópias configurada e a padrão. `ambiente`: as variáveis do sistema.
 /// `montagens`: o conteúdo de `/proc/self/mountinfo` (None fora do Linux ou se não deu para ler).
@@ -96,14 +131,25 @@ pub fn classificar(
         if let Ok(real) = pasta.canonicalize() {
             candidatos.push(real.join(nome));
         }
-        if let Ok(alvo) = std::fs::read_link(caminho) {
-            // Um link relativo é relativo à pasta dele; o alvo pode nem existir ainda (o QSaveFile o cria).
-            let alvo = if alvo.is_absolute() { alvo } else { pasta.join(alvo) };
-            if let (Some(pa), Some(na)) = (alvo.parent(), alvo.file_name()) {
-                candidatos.push(pa.canonicalize().map(|r| r.join(na)).unwrap_or_else(|_| alvo.clone()));
-            }
-            candidatos.push(alvo);
+    }
+    // Revisão 36, m1: o arquivo pode ser um link para outro link. O caminho real inteiro (quando o fim da cadeia
+    // existe) e cada salto da cadeia (quando o fim ainda não existe: o QSaveFile o cria) entram.
+    if let Ok(real) = caminho.canonicalize() {
+        candidatos.push(real);
+    }
+    let mut atual = caminho.to_path_buf();
+    for _ in 0..MAX_SALTOS_DE_LINK {
+        let Ok(alvo) = std::fs::read_link(&atual) else { break };
+        // Um link relativo é relativo à pasta dele.
+        let alvo = match atual.parent() {
+            Some(pasta) if !alvo.is_absolute() => pasta.join(alvo),
+            _ => alvo,
+        };
+        if let (Some(pa), Some(na)) = (alvo.parent(), alvo.file_name()) {
+            candidatos.push(pa.canonicalize().map(|r| r.join(na)).unwrap_or_else(|_| alvo.clone()));
         }
+        candidatos.push(alvo.clone());
+        atual = alvo;
     }
     let peso = |d: Destino| match d {
         Destino::DasCopias => 2,
@@ -115,6 +161,18 @@ pub fn classificar(
         .map(|c| classificar_um(c, copias, ambiente, montagens))
         .max_by_key(|d| peso(*d))
         .unwrap_or(Destino::Comum)
+}
+
+/// Revisão 36, R3: no Windows o `canonicalize` devolve `\\?\C:\...` (o caminho estendido). Esse prefixo não é rede:
+/// sai antes de olhar o começo do caminho. O `\\?\UNC\servidor\pasta` é rede de verdade e vira `\\servidor\pasta`.
+fn sem_prefixo_estendido(texto: &str) -> String {
+    if let Some(resto) = texto.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{resto}")
+    } else if let Some(resto) = texto.strip_prefix("\\\\?\\") {
+        resto.to_string()
+    } else {
+        texto.to_string()
+    }
 }
 
 fn classificar_um(
@@ -134,7 +192,7 @@ fn classificar_um(
     if copias.iter().filter(|c| !c.as_os_str().is_empty()).any(|c| dentro(c)) {
         return Destino::DasCopias;
     }
-    let texto = caminho.to_string_lossy();
+    let texto = sem_prefixo_estendido(&caminho.to_string_lossy());
     if texto.starts_with("//") || texto.starts_with("\\\\") {
         return Destino::NuvemOuRede;
     }
@@ -239,6 +297,10 @@ mod testes {
         assert_eq!(caminho_do_endereco("content://x/1"), None);
         assert_eq!(caminho_do_endereco("file:///home/%ZZ.png"), None);
         assert_eq!(caminho_do_endereco("file://"), None);
+        // Revisão 36, m2: NUL e outros caracteres de controle não viram caminho.
+        assert_eq!(caminho_do_endereco("file:///home/ana/a%00.png"), None);
+        assert_eq!(caminho_do_endereco("file:///home/ana/a%0Ab.png"), None);
+        assert_eq!(caminho_do_endereco("file:///home/ana/a%7F.png"), None);
     }
 
     // N-56: a pasta das cópias (e subpasta) recusa; nuvem e rede avisam; pasta comum, nada.
@@ -304,6 +366,66 @@ mod testes {
         assert_eq!(normal, Destino::Comum);
     }
 
+    // Revisão 36, m1: a cadeia de links (o arquivo é um link para outro link). Com o fim que ainda não existe (cada
+    // salto conta), com o fim que existe (o caminho real conta) e com um laço (para, sem travar).
+    #[cfg(unix)]
+    #[test]
+    fn r36_m1_cadeia_de_links() {
+        use std::os::unix::fs::symlink;
+        let raiz = std::env::temp_dir().join(format!("rustinho-print-cadeia-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let nuvem = raiz.join("OneDrive").join("Fotos");
+        let copias = raiz.join("dados").join("backups");
+        let comum = raiz.join("Comum");
+        for p in [&nuvem, &copias, &comum] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        // duplo → meio → as cópias (o alvo final não existe)
+        symlink(Path::new("../dados/backups/alvo.png"), comum.join("meio.png")).unwrap();
+        symlink(Path::new("meio.png"), comum.join("duplo.png")).unwrap();
+        // duplo-nuvem → meio-nuvem → a nuvem (o alvo final existe)
+        std::fs::write(nuvem.join("existe.png"), b"x").unwrap();
+        symlink(nuvem.join("existe.png"), comum.join("meio-nuvem.png")).unwrap();
+        symlink(comum.join("meio-nuvem.png"), comum.join("duplo-nuvem.png")).unwrap();
+        // um laço: a → b → a
+        symlink(Path::new("b.png"), comum.join("a.png")).unwrap();
+        symlink(Path::new("a.png"), comum.join("b.png")).unwrap();
+        let lista = vec![copias.clone()];
+        let c = |p: &Path| classificar(p, &lista, &sem_variaveis, None);
+        let para_copias = c(&comum.join("duplo.png"));
+        let para_nuvem = c(&comum.join("duplo-nuvem.png"));
+        let laco = c(&comum.join("a.png"));
+        let _ = std::fs::remove_dir_all(&raiz);
+        assert_eq!(para_copias, Destino::DasCopias, "dois links até as cópias");
+        assert_eq!(para_nuvem, Destino::NuvemOuRede, "dois links até a nuvem");
+        assert_eq!(laco, Destino::Comum, "o laço de links para e não trava");
+    }
+
+    // Revisão 36, R3: o caminho estendido do Windows (`\\?\C:\...`, que o canonicalize devolve) é pasta comum; o
+    // `\\?\UNC\servidor\...` continua rede.
+    #[test]
+    fn r36_r3_caminho_estendido_do_windows() {
+        let c = |p: &str| classificar(Path::new(p), &[], &sem_variaveis, None);
+        assert_eq!(c(r"\\?\C:\Users\Ana\Pictures\a.png"), Destino::Comum);
+        assert_eq!(c(r"\\?\D:\Fotos\Rustinho-2026-12-13.png"), Destino::Comum);
+        assert_eq!(c(r"\\?\UNC\servidor\fotos\a.png"), Destino::NuvemOuRede);
+        assert_eq!(c(r"\\servidor\fotos\a.png"), Destino::NuvemOuRede);
+        assert_eq!(sem_prefixo_estendido(r"\\?\UNC\s\x"), r"\\s\x");
+        assert_eq!(sem_prefixo_estendido(r"\\?\C:\a"), r"C:\a");
+        assert_eq!(sem_prefixo_estendido("/home/ana/a.png"), "/home/ana/a.png");
+    }
+
+    // Revisão 36, R3, no próprio Windows: uma pasta que existe (o canonicalize entra e põe o prefixo) é comum.
+    #[cfg(windows)]
+    #[test]
+    fn r36_r3_pasta_que_existe_no_windows() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-print-r36-{}", std::process::id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let d = classificar(&pasta.join("a.png"), &[], &sem_variaveis, None);
+        let _ = std::fs::remove_dir_all(&pasta);
+        assert_eq!(d, Destino::Comum);
+    }
+
     // N-56: as variáveis do sistema que apontam a nuvem, com qualquer nome de pasta.
     #[test]
     fn n56_variaveis_de_nuvem() {
@@ -328,6 +450,9 @@ mod testes {
 33 22 0:43 / /home/ana/remoto rw - fuse.sshfs ana@servidor: rw
 34 30 0:44 / /mnt/loja/local rw - ext4 /dev/sdb1 rw
 35 22 0:45 / /mnt/com\\040espaco rw - smb3 //s/x rw
+36 22 0:46 / /home/ana/rclone rw - fuse.rclone drive: rw
+37 22 0:47 / /home/ana/kio rw - fuse.kio-fuse kio-fuse rw
+38 22 0:48 / /home/ana/dav rw - davfs https://s/dav rw
 ";
         let c = |p: &str| classificar(Path::new(p), &[], &sem_variaveis, Some(tabela));
         assert_eq!(c("/mnt/loja/a.png"), Destino::NuvemOuRede);
@@ -335,6 +460,10 @@ mod testes {
         assert_eq!(c("/run/user/1000/gvfs/smb-share:server=s,share=x/a.png"), Destino::NuvemOuRede);
         assert_eq!(c("/home/ana/remoto/a.png"), Destino::NuvemOuRede);
         assert_eq!(c("/mnt/com espaco/a.png"), Destino::NuvemOuRede);
+        // Revisão 36, m8.
+        assert_eq!(c("/home/ana/rclone/Fotos/a.png"), Destino::NuvemOuRede);
+        assert_eq!(c("/home/ana/kio/a.png"), Destino::NuvemOuRede);
+        assert_eq!(c("/home/ana/dav/a.png"), Destino::NuvemOuRede);
         assert_eq!(c("/mnt/loja/local/a.png"), Destino::Comum, "a montagem mais funda (ext4) vale");
         assert_eq!(c("/home/ana/Imagens/a.png"), Destino::Comum);
         // Tabela estranha: na dúvida, grava sem aviso.

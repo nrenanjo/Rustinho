@@ -293,8 +293,11 @@ def cenario(placar, fotos, pasta, largura, altura):
         t = mostrar(r, placar, "T-45 fechado")
         foto = r.foto("-olho-fechado")
         placar.ok(f"T-45 {rotulo0}: com o olho fechado, \"Pago R$ •••.\"",
-                  # "R$ 12,34", e não só "12,34": a linha GEO:nomePeca:152,712,343,32 também tem "12,34" (t051a).
-                  any("Pago R$ •••." in tx for _, _, tx in t) and not any("R$ 12,34" in tx for _, _, tx in t), foto)
+                  # Revisão 35, achado 6: o valor sem o "R$ " também vaza ("12,34"); as linhas de medida (GEO:, TOQUE:,
+                  # RET:) ficam de fora, porque a GEO:nomePeca:152,712,343,32 também tem "12,34" (t051a).
+                  any("Pago R$ •••." in tx for _, _, tx in t)
+                  and not any("12,34" in tx for _, _, tx in t if not tx.startswith(("GEO:", "TOQUE:", "RET:"))),
+                  foto)
         linha_so(placar, f"{rotulo0} olho fechado", t, "Pago R$ •••.", foto)
         fechar_aviso(r)
         t = mostrar(r, placar, "T-45 aberto")

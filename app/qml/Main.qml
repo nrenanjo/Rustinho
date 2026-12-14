@@ -838,10 +838,12 @@ ApplicationWindow {
 
     // 016 T024 (D31): a pergunta com um segundo caminho principal (o Print na nuvem: "Escolher outro lugar"). O botão
     // de confirmar é o secundário e não abre com o foco: o Enter escolhe o caminho seguro.
-    function confirmarComOutro(titulo, mensagem, textoBotao, funcao, textoOutro, aoOutro) {
+    // `aoDesistir` (revisão 36, m4): opcional; roda quando a pessoa fecha com o Esc ou a seta.
+    function confirmarComOutro(titulo, mensagem, textoBotao, funcao, textoOutro, aoOutro, aoDesistir) {
         dialogo.prepararPergunta(titulo, mensagem, textoBotao, funcao, "secundario", false)
         dialogo.textoOutro = textoOutro
         dialogo.aoOutro = aoOutro
+        dialogo.aoDesistir = aoDesistir || null
         dialogo.open()
     }
 
@@ -2249,8 +2251,9 @@ ApplicationWindow {
         linhas.push("0\t0\tTESTE_CODIGO_GUARDADO:" + codigoDeRecuperacao.codigo.length + "|"
                     + (codigoDeRecuperacao.matriz ? codigoDeRecuperacao.matriz.length : 0))
         // T024 (T-21, M-69k): quantas vezes o cartão foi desenhado para gravar (-1 no programa da loja) e se o Print
-        // ainda guarda os dados do cartão (1) ou não (0).
-        linhas.push("0\t0\tTESTE_PRINT:" + Sistema.desenhos_do_print() + "|" + (printDoCodigo.dados !== "" ? 1 : 0))
+        // ainda guarda os dados do cartão (1) ou não (0); revisão 36, R1: e se o diálogo de salvar está aberto (1/0).
+        linhas.push("0\t0\tTESTE_PRINT:" + Sistema.desenhos_do_print() + "|" + (printDoCodigo.dados !== "" ? 1 : 0)
+                    + "|" + (printDoCodigo.dialogoAberto ? 1 : 0))
         console.info("TEXTOS-DA-TELA-INICIO\n" + linhas.join("\n") + "\nTEXTOS-DA-TELA-FIM")
     }
     // A15 (--medir-toque): onde o dedo aciona cada controle. Botões, caixas
@@ -2274,6 +2277,9 @@ ApplicationWindow {
         }
         function nome(o, fundo) {
             let t = typeof o.text === "string" ? o.text : ""
+            // T098 (Astra #6): num campo de senha o text é a senha em claro; o despejo usa o que a tela mostra.
+            if (o.echoMode !== undefined && o.echoMode !== TextInput.Normal)
+                t = typeof o.displayText === "string" ? o.displayText : ""
             if (t.trim() === "" && typeof o.nomeAcessivel === "string")
                 t = o.nomeAcessivel
             if (t.trim() === "" && typeof o.displayText === "string")

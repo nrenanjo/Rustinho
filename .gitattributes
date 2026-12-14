@@ -12,3 +12,4 @@
 # Estes têm CRLF de propósito (teste da canonicalização) ou vieram assim.
 nucleo/tests/pki/c14n/11_espacos_e_crlf.xml -text
 app/fontes/LICENCAS/OFL-SourceSans3.txt -text
+app/fontes/LICENCAS/OFL-EduNSWACTCursive.txt -text

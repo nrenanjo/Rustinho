@@ -45,7 +45,9 @@ def limpar(im):
     perto = desenho.filter(ImageFilter.MaxFilter(2 * RUIDO_DISTANCIA + 1))
     ruido = ImageChops.multiply(a.point(lambda v: 255 if 0 < v <= RUIDO_ALFA_MAX else 0),
                                 ImageChops.invert(perto))
-    a = ImageChops.subtract(a, ImageChops.multiply(a, ruido.point(lambda v: 1 if v else 0)))
+    # A máscara precisa ser 255: o multiply do Pillow faz a*m/255, e com 1 o resultado era 0 e a
+    # limpeza não tirava nada (revisão 34, R1).
+    a = ImageChops.subtract(a, ImageChops.multiply(a, ruido.point(lambda v: 255 if v else 0)))
     a = a.point(lambda v: 255 if v >= CORPO_ALFA_MIN else v)
     return Image.merge("RGBA", (r, g, b, a))
 

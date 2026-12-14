@@ -16,8 +16,9 @@ de salvar por `--teste-destino-salvar=<a>|<b>|…` (S-13): cada abertura do diá
 - P6 (T-26): depois do "Anotei", nada do código nem dos dados do Print na janela (`TESTE_CODIGO_GUARDADO:0|0` e
   `TESTE_PRINT:2|0`).
 - P7 (T-29, M-69f): o programa da loja (`RUSTINHO_PROGRAMA_LOJA`, montado sem o build de teste) com a mesma opção abre
-  o diálogo de verdade ("Salvar a imagem do código" na tela) e não grava no destino dado. Sem o programa da loja:
-  INCONCLUSIVO.
+  o diálogo de verdade (`TESTE_PRINT:-1|1|1`, com o diálogo visível, ou a janela "Salvar a imagem" na tela) e não
+  grava no destino dado. Sem o programa da loja: INCONCLUSIVO.
+- P8r (revisão 36, R2): o detector da matriz do P8 acha uma matriz de exemplo e não acha 0/1 sem localizadores.
 - P8 (T-24, M-62): o programa roda com HOME, TMPDIR e XDG próprios. Do abrir ao "Anotei", nenhum PNG e nenhum
   arquivo com o código (com e sem hífens, lido no QR da tela) aparece neles, e o TMPDIR não muda do código na tela
   ao "Anotei" (um PNG criado lá e movido para o destino muda a data da pasta). Sem o código lido: INCONCLUSIVO.
@@ -25,6 +26,8 @@ de salvar por `--teste-destino-salvar=<a>|<b>|…` (S-13): cada abertura do diá
   sem hífens) ou a matriz do QR em texto. Sem o código lido ou com um arquivo ilegível: INCONCLUSIVO.
 - P10 (revisão 32, achado 5; contrato §9): a gravação que falha (o destino dentro de um arquivo comum) mostra "Não deu
   para salvar a imagem aí. Escolha outro lugar.", nada é gravado, e o diálogo abre de novo; o Print seguinte grava.
+- P11 (revisão 36, m4): o Esc na pergunta da nuvem desiste: nada gravado, a imagem sai da memória e a janelinha do
+  código continua aberta.
 
 Nada imprime o código: só formas e tamanhos. Os PNG salvos ficam numa pasta temporária apagada no fim.
 
@@ -57,7 +60,7 @@ FRASE_COPIAS = ("Esta é a pasta das cópias de segurança. Guardar o código ju
 FRASE_NUVEM = "Esta pasta é copiada para a internet (ou para outro computador). Quem entrar lá vê o código."
 FRASE_SALVO = "Imagem salva. Leve este arquivo para fora deste computador."
 FRASE_GRAVAR = "Não deu para salvar a imagem aí. Escolha outro lugar."
-TITULO_DIALOGO = "Salvar a imagem do código"
+TITULO_DIALOGO = "Salvar a imagem"  # PrintDoCodigo.qml (dialogoSalvar) e contrato §9
 
 resultados = {}
 
@@ -98,8 +101,17 @@ def print_do_despejo(t):
     # Linhas TESTE_* ficam fora de rc.so_textos (e ela devolve tuplas (x, y, texto)): lê o despejo inteiro.
     for _, _, linha in t:
         if linha.startswith("TESTE_PRINT:"):
-            n, g = linha.split(":", 1)[1].split("|")
+            n, g = linha.split(":", 1)[1].split("|")[:2]
             return int(n), g == "1"
+    return None
+
+
+def dialogo_aberto(t):
+    """O 3º campo de `TESTE_PRINT:<n>|<g>|<diálogo aberto 0/1>` (revisão 36, R1); None se não veio."""
+    for _, _, linha in t:
+        if linha.startswith("TESTE_PRINT:"):
+            partes = linha.split(":", 1)[1].split("|")
+            return partes[2] == "1" if len(partes) > 2 else None
     return None
 
 
@@ -166,6 +178,20 @@ def parece_matriz(texto):
     return any(LOCALIZADORES.search(s) for s in rc.MATRIZ_EM_TEXTO.findall(texto))
 
 
+def conferir_detector_da_matriz():
+    """P8r (revisão 36, R2): o detector do P8 acha uma matriz de 21 × 21 escrita como texto (as linhas juntas, a de
+    cima com os dois localizadores) e não acha uma sequência de 0/1 sem localizadores. Um padrão quebrado (que não casa
+    nada) deixaria o P8 verde com a matriz vazada: aqui ele reprova."""
+    cima = "1111111" + "0" + "10101" + "0" + "1111111"
+    matriz = cima + "1000001" + "0" * 7 + "1000001" + "0101010" * 3 * 19
+    problemas = []
+    if not parece_matriz(matriz):
+        problemas.append("não achou a matriz de exemplo")
+    if parece_matriz("01" * 300):
+        problemas.append("achou matriz numa sequência sem localizadores")
+    conferir("P8r", "o detector da matriz do P8 funciona", REPROVA if problemas else OK, "; ".join(problemas))
+
+
 def texto_do_aviso(tx):
     """O texto como a tela o mostra; na linha ACESSIVEL:aviso:papel|título: texto, só o texto depois do título."""
     if tx.startswith("ACESSIVEL:"):
@@ -209,7 +235,27 @@ def tamanho_do_png(caminho):
 
 
 def esperar_texto(rr, texto, segundos=10):
-    return d.esperar(rr, lambda x: d.tem_texto(x, texto), segundos)
+    """True só se o texto apareceu dentro do prazo. `d.esperar` devolve os textos também quando o prazo acaba, e uma
+    lista não vazia é verdadeira (revisão 36, R1): por isso o texto é conferido de novo no que voltou."""
+    return bool(d.tem_texto(d.esperar(rr, lambda x: d.tem_texto(x, texto), segundos), texto))
+
+
+def esperar_condicao(rr, condicao, segundos=10):
+    """True só se a condição valeu dentro do prazo (a mesma correção do esperar_texto)."""
+    return bool(condicao(d.esperar(rr, condicao, segundos)))
+
+
+def janela_com_titulo(titulo, segundos=10):
+    """True se alguma janela da tela de teste tem `titulo` no nome (o diálogo de salvar fica fora dos textos da
+    janela principal)."""
+    fim = time.time() + segundos
+    while time.time() < fim:
+        r = subprocess.run(["xdotool", "search", "--name", re.escape(titulo)], capture_output=True, text=True,
+                           env={**os.environ, "DISPLAY": TELA})
+        if r.returncode == 0 and r.stdout.strip():
+            return True
+        time.sleep(0.5)
+    return False
 
 
 def criar_loja(rr):
@@ -263,6 +309,7 @@ def caso_teste(fotos, tmp):
         # Do código na tela ao "Anotei" só o Print grava: o TMPDIR do programa não pode nem mudar (um arquivo criado
         # e depois movido para o destino muda a data da pasta).
         tmp_estado = estado_da_pasta(tmp_prog)
+        loja_inicio = arquivos([loja])  # revisão 36, R2: um PNG do cartão na pasta da loja também reprova o P8
         t = rr.textos()
         qr = u.geos(t).get(rc.NOME_DO_QR)
         estado_tela, lido_tela = rc.ler_qr(rr, qr) if qr else ("sem o QR na tela", "")
@@ -393,6 +440,9 @@ def caso_teste(fotos, tmp):
         pngs = [c for c in mudados if e_png(c)]
         if pngs:
             problemas.append(f"{len(pngs)} PNG no HOME/TMPDIR/cache do programa")
+        pngs_loja = [c for c in novos(loja_inicio, arquivos([loja])) if e_png(c)]
+        if pngs_loja:
+            problemas.append(f"{len(pngs_loja)} PNG novo(s) ou mudado(s) na pasta da loja")
         if estado_tela != "ok" or not lido_tela:
             inconclusivo.append(f"sem o código lido no QR da tela ({estado_tela}) para varrer o conteúdo")
         else:
@@ -481,6 +531,7 @@ def caso_erro(fotos, tmp):
         problemas = []
         rr.clicar("Print")
         viu_erro = esperar_texto(rr, FRASE_GRAVAR, 10)
+        quando_erro = time.time()
         time.sleep(1.0)
         t = rr.textos()
         p = print_do_despejo(t)
@@ -499,6 +550,13 @@ def caso_erro(fotos, tmp):
             problemas.append("a janelinha fechou depois da falha")
         # O diálogo reaberto consumiu o "cancelar"; o Print seguinte pega o lugar bom. Sem a reabertura, este Print
         # pegaria o "cancelar" e nada seria salvo.
+        # t036 (14/12): a máquina de estados do aviso (contrato §12, Decisão 4a, T4-1): com o erro à vista há menos de
+        # 5 s, o aviso novo vai para a fila e só aparece depois do toque no erro; com 5 s ou mais, toma o lugar do erro.
+        # A pessoa leva esse tempo no diálogo; o teste espera os 5 s (mais a folga) antes do Print seguinte.
+        falta = 5.5 - (time.time() - quando_erro)
+        if falta > 0:
+            time.sleep(falta)
+        print(f"MEDIDA P10: o Print seguinte {time.time() - quando_erro:.1f} s depois de o erro aparecer", flush=True)
         rr.clicar("Print")
         salvo = esperar_texto(rr, FRASE_SALVO, 15)
         t = rr.textos()
@@ -513,6 +571,53 @@ def caso_erro(fotos, tmp):
             problemas.append(f"TESTE_PRINT {p} no fim (esperado 2 desenhos)")
         conferir("P10", "a gravação que falha pede outro lugar e o diálogo abre de novo",
                  REPROVA if problemas else OK, "; ".join(problemas))
+    finally:
+        if rr is not None:
+            rr.fechar()
+
+
+def caso_esc_na_nuvem(fotos, tmp):
+    """P11 (revisão 36, m4): na pergunta da nuvem, o Esc desiste. Nada é gravado, a imagem montada sai da memória
+    (`TESTE_PRINT:<n>|0`) e a janelinha do código continua aberta."""
+    loja = os.path.join(tmp, "loja4")
+    os.makedirs(loja)
+    # t036 (14/12): o nome da pasta é "OneDrive" (ou "OneDrive - Empresa"); "OneDrive-esc" não é a nuvem para o
+    # programa (o print.rs: "um nome que só começa igual não é a nuvem"), e o teste gravava sem a pergunta.
+    nuvem = os.path.join(tmp, "esc", "OneDrive", "Fotos")
+    os.makedirs(nuvem)
+    rr = None
+    try:
+        rr = abrir_com_destinos(tmp, u.PROGRAMA, endereco(os.path.join(nuvem, "Rustinho-esc.png")), loja, fotos,
+                                "t024_print_esc")
+        if not criar_loja(rr):
+            conferir("P11", "o Esc na pergunta da nuvem limpa", REPROVA, "a janelinha do código não apareceu")
+            return
+        rr.redimensionar(1920, 1080)
+        time.sleep(1.0)
+        problemas = []
+        rr.clicar("Print")
+        viu = esperar_texto(rr, "Salvar aqui mesmo assim", 10)
+        p_antes = print_do_despejo(rr.textos())
+        if not viu:
+            problemas.append("a pergunta da nuvem não veio")
+        elif p_antes is None or not p_antes[1]:
+            problemas.append(f"TESTE_PRINT {p_antes} com a pergunta aberta (esperado os dados guardados)")
+        d.base.xdo("key", "Escape")
+        fechou = esperar_condicao(rr, lambda x: not d.tem_texto(x, "Salvar aqui mesmo assim"), 5)
+        time.sleep(1.0)
+        t = rr.textos()
+        p = print_do_despejo(t)
+        print(f"MEDIDA P11: antes {p_antes}, depois {p}", flush=True)
+        if viu and not fechou:
+            problemas.append("o Esc não fechou a pergunta")
+        if p is None or p[1]:
+            problemas.append(f"TESTE_PRINT {p} depois do Esc (esperado sem dados)")
+        if os.listdir(nuvem):
+            problemas.append("gravou na pasta da nuvem")
+        if rc.NOME_DO_CODIGO not in u.geos(t):
+            problemas.append("a janelinha do código fechou")
+        conferir("P11", "o Esc na pergunta da nuvem limpa a imagem e não grava", REPROVA if problemas else OK,
+                 "; ".join(problemas))
     finally:
         if rr is not None:
             rr.fechar()
@@ -536,16 +641,23 @@ def caso_loja(fotos, tmp):
         rr.redimensionar(1920, 1080)
         time.sleep(1.0)
         rr.clicar("Print")
-        abriu = esperar_texto(rr, TITULO_DIALOGO, 10)
+        # O diálogo aberto (revisão 36, R1): `TESTE_PRINT:-1|1|1` (-1 = o programa da loja não conta desenhos; os
+        # dados guardados à espera da escolha; o diálogo de salvar visível) ou a janela "Salvar a imagem" na tela.
+        aberto = esperar_condicao(rr, lambda x: dialogo_aberto(x) is True, 10)
+        janela = aberto or janela_com_titulo(TITULO_DIALOGO, 3)
         t = rr.textos()
         p = print_do_despejo(t)
+        print(f"MEDIDA P7: TESTE_PRINT {p}, diálogo no despejo {dialogo_aberto(t)}, janela do diálogo {janela}",
+              flush=True)
         problemas = []
         if os.path.exists(alvo):
             problemas.append("gravou no destino da opção de teste")
-        if not abriu:
-            problemas.append("o diálogo de salvar não apareceu")
         if p is None or p[0] != -1:
             problemas.append(f"TESTE_PRINT {p} (esperado -1 no programa da loja)")
+        elif not p[1]:
+            problemas.append("o Print não guardou os dados à espera da escolha")
+        if not (aberto or janela):
+            problemas.append("o diálogo de salvar não apareceu (nem no despejo nem como janela)")
         conferir("P7", "o programa da loja ignora o modo de teste e abre o diálogo", REPROVA if problemas else OK,
                  "; ".join(problemas))
     finally:
@@ -565,12 +677,13 @@ def main():
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
     xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
-    esperados = {"P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P9", "P10"}
+    esperados = {"P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P8r", "P9", "P10", "P11"}
+    conferir_detector_da_matriz()
     try:
         if xvfb.poll() is not None:
             print(f"INCONCLUSIVO: o Xvfb não abriu na tela {TELA}")
             sys.exit(2)
-        for caso in (caso_teste, caso_erro, caso_loja):
+        for caso in (caso_teste, caso_erro, caso_esc_na_nuvem, caso_loja):
             try:
                 caso(fotos, tmp)
             except Exception as e:  # noqa: BLE001  (a falha conta e o roteiro segue)

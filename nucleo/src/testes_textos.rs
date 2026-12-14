@@ -479,6 +479,13 @@ const EXCECOES_NO_QML: &[(&str, &str, usize, &str)] = &[
         "o painel que entrega o código a quem criou a loja e a pergunta \"Você anotou o código de recuperação?\"",
     ),
     ("TelaBoasVindas.qml", "código de recuperação", 2, "restaurar a cópia de segurança com o código"),
+    // 13/12 (a37r): o MatrizQr entrou na T022 (dcea4652) sem a exceção, e a bateria inteira do núcleo reprovou.
+    (
+        "MatrizQr.qml",
+        "código de recuperação",
+        1,
+        "o nome acessível do QR que leva o mesmo código, no painel que o entrega a quem criou a loja",
+    ),
 ];
 
 /// O texto do QML com as linhas de comentário (`//`) em branco e as concatenações de literais (`"…" + "…"`, também

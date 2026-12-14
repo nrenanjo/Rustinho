@@ -230,11 +230,14 @@ pub fn conferir_apagar(conn: &Connection, sigla: &str, substituta: &str) -> Resu
         if nova.is_empty() {
             return Err(Erro::campo(
                 "substituta",
-                format!("{quantas} a {sigla}. Escolha a unidade que vai ficar no lugar dela."),
+                format!("{quantas} a unidade {sigla}. Escolha a unidade que vai ficar no lugar dela."),
             ));
         }
         if nova == sigla {
-            return Err(Erro::campo("substituta", format!("Escolha outra unidade para ficar no lugar da {sigla}.")));
+            return Err(Erro::campo(
+                "substituta",
+                format!("Escolha outra unidade para ficar no lugar da unidade {sigla}."),
+            ));
         }
         let Some(nova_quebrada) = existe(&nova)? else {
             return Err(Erro::campo("substituta", format!("A unidade {nova} não existe. Escolha outra.")));

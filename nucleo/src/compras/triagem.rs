@@ -431,6 +431,18 @@ fn impressao_da_pendencia(conn: &Connection, p: &PendenciaLida, destino: &Destin
     };
     linha(format!("p\t{}\t{}\t{}\t{}", p.id, p.situacao, p.lote_id.clone().unwrap_or_default(), p.motivo));
     linha(format!("d\t{}", destino.texto()));
+    // T099 (Astra #8): os dados da nota que a aplicação do lote grava na peça (lote.rs) e os que identificam o item.
+    // Reimportar a nota entre a prévia e o clique muda a impressão, e o lote é recusado como "mudou".
+    let dados: Option<String> = conn
+        .query_row(
+            "SELECT json_array(descricao, codigo_fornecedor, gtins_json, unidade, ncm, cest, origem_fiscal, cst_pis,
+                    valor_unitario, quantidade, fornecedor_id)
+               FROM xml_pendencia_identificacao WHERE id = ?1",
+            [&p.id],
+            |l| l.get(0),
+        )
+        .optional()?;
+    linha(format!("x\t{}", dados.unwrap_or_default()));
     let pecas: BTreeSet<String> = destino.pecas().into_iter().collect();
     for pid in pecas {
         let estado: Option<(i64, String)> = conn

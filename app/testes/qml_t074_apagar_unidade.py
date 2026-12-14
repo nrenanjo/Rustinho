@@ -16,6 +16,10 @@ pedidos com a senha do gerente.
      O 6b repete com o corte embaixo (revisão 14).
   7. (C5) A lixeira fica fora do Tab, e a dica ensina o Delete no cartão.
   8. (C5) A sigla de 6 letras não passa por baixo da lixeira.
+  R35 a3. A confirmação abriu sem peças e o núcleo recusou porque achou uma: a tela relê o uso e mostra as unidades
+     que podem ficar no lugar (o Apagar espera a escolha).
+  R35 a4. A unidade da peça aberta, apagada sem nenhuma peça salva, sai da ficha: a peça fica com a UN, e o aviso
+     diz isso. Os avisos dizem "a unidade PC" (achado 5).
 
     python3 app/testes/qml_t074_apagar_unidade.py [raiz do projeto]
 """
@@ -159,7 +163,7 @@ Item {
             tryVerify(() => !p.opened, 3000, "a confirmação fechou")
             compare(esc.lista.length, 2, "a lista nova veio do núcleo")
             compare(janela.avisos.length, 1)
-            compare(janela.avisos[0][0], "Unidade CXX apagada. 1 peça passou para a PC.")
+            compare(janela.avisos[0][0], "Unidade CXX apagada. 1 peça passou para a unidade PC.")
             compare(janela.avisos[0][1], "ok")
         }
 
@@ -169,7 +173,48 @@ Item {
             esc.apagar("CXX", "UN")
             compare(esc.atual, "PC")
             compare(espia.count, 0, "a ficha não foi avisada")
-            compare(janela.avisos[0][0], "Unidade CXX apagada. 3 peças passaram para a UN.")
+            compare(janela.avisos[0][0], "Unidade CXX apagada. 3 peças passaram para a unidade UN.")
+        }
+
+        // Revisão 35, achado 4: a unidade da peça aberta, sem nenhuma peça salva, sai da ficha: a peça fica com a UN.
+        function test_r35_a4_sem_pecas_a_peca_aberta_fica_com_a_un() {
+            abrir("CXX")
+            janela.respostaApagar = { ok: true, dados: { lista: lista(["UN", "PC"]), pecas: 0, substituta: "" } }
+            esc.apagar("CXX", "")
+            compare(esc.atual, "UN", "a ficha ficou com a sigla apagada")
+            compare(espia.count, 1, "a ficha não foi avisada")
+            compare(espia.signalArguments[0][0], "UN")
+            compare(janela.avisos[0][0], "Unidade CXX apagada. A peça aberta ficou com a unidade UN.")
+            // Outra unidade sem peças: a peça aberta não muda, e o aviso não fala dela.
+            abrir("PC")
+            esc.apagar("CXX", "")
+            compare(esc.atual, "PC")
+            compare(espia.count, 0)
+            compare(janela.avisos[0][0], "Unidade CXX apagada.")
+        }
+
+        // Revisão 35, achado 3: a confirmação abriu sem peças, e o núcleo achou uma (outro caixa mudou a peça).
+        // A tela relê o uso, e a confirmação passa a mostrar as que podem ficar no lugar.
+        function test_r35_a3_nucleo_ve_pecas_que_a_tela_nao_viu() {
+            abrir("PC")
+            Api.respostas["unidade_uso"] = { ok: true, dados: { pecas: 0 } }
+            esc.pedirApagar("CXX")
+            const p = confirmacao()
+            tryVerify(() => p.opened, 3000)
+            const quadro = findChild(p.contentItem, "substitutas")
+            verify(quadro !== null, "INSTRUMENTAÇÃO: falta o quadro das substitutas")
+            verify(!quadro.visible, "sem peças, o quadro não aparece")
+            Api.respostas["unidade_uso"] = { ok: true, dados: { pecas: 1 } }
+            janela.respostaApagar = { ok: false, campo: "substituta",
+                                      erro: "1 peça usa a unidade CXX. Escolha a unidade que vai ficar no lugar dela." }
+            esc.apagar("CXX", "")
+            compare(chamadasDe("unidade_uso").length, 2, "o uso não foi lido de novo")
+            compare(p.pecas, 1)
+            verify(p.opened, "a confirmação fechou")
+            tryVerify(() => quadro.visible, 3000, "o quadro das substitutas não apareceu")
+            const botao = findChild(p.contentItem, "confirmarApagarUnidade")
+            verify(!botao.enabled, "o Apagar ficou liberado sem a que fica no lugar")
+            compare(janela.avisos[janela.avisos.length - 1][1], "erro")
         }
 
         function test_5_erro_do_nucleo_no_apagar() {
@@ -329,7 +374,7 @@ def main():
                            capture_output=True, text=True, errors="replace", timeout=180)
         print(r.stdout + r.stderr)
         passou = r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout and " 0 skipped" in r.stdout
-        print("RESULTADO:", "T074 C4/C5 provado (9 casos)" if passou else "REPROVOU")
+        print("RESULTADO:", "T074 C4/C5 e revisão 35 a3/a4 provados (11 casos)" if passou else "REPROVOU")
         return 0 if passou else 1
     finally:
         shutil.rmtree(pasta, ignore_errors=True)

@@ -226,6 +226,30 @@ def area_do_codigo(t):
     return area
 
 
+def regioes_nao_pretas(rr, caminho, t):
+    """Revisão 34, R3 (controle positivo do T8b): o zbarimg não lê QR pela metade, então "não leu nada" não prova a
+    cobertura. Cada região que tem de sair coberta, tirada do despejo por conta própria (o item do código e o QR, sem
+    passar pela `area_do_codigo`), precisa estar toda preta na foto. Devolve os nomes das que não estão.
+    Análise 37, achado 11: as duas regiões são obrigatórias (a janelinha tem o QR desde a T022); a que faltar no
+    despejo também volta como falha, para o T8b nunca dizer "o código e o QR" tendo conferido só um."""
+    from PIL import Image
+    geos = u.geos(t)
+    regioes, falhas = [], []
+    for nome, chave in (("do código", "codigoDeRecuperacaoMostrado"), ("do QR", "qrDoCodigoDeRecuperacao")):
+        if chave in geos:
+            regioes.append((nome, geos[chave]))
+        else:
+            falhas.append(f"{nome} (ausente do despejo)")
+    with Image.open(caminho) as img:
+        rgb = img.convert("RGB")
+        for nome, (x, y, w, h) in regioes:
+            ax, ay = rr.ponto(x, y)
+            bx, by = rr.ponto(x + w, y + h)
+            if any(maior > 0 for _, maior in rgb.crop((round(ax), round(ay), round(bx), round(by))).getextrema()):
+                falhas.append(nome)
+    return falhas
+
+
 def qr_legivel_na_foto(caminho):
     """T022 (revisão 30, achado 1): o zbarimg lê algum código na foto já coberta? True, False ou None (sem o zbarimg).
     O que ele lê nunca é impresso nem gravado."""
@@ -279,10 +303,16 @@ def codigo_de_recuperacao(fotos, logs, conferir):
                      "sem a foto (sem o Pillow ou sem o retângulo do código no despejo)")
         else:
             legivel = qr_legivel_na_foto(foto)
-            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos",
-                     None if legivel is None else not legivel,
-                     "sem o zbarimg ou o zbarimg não abriu a foto" if legivel is None
-                     else "o zbarimg leu um código na foto" if legivel else "o zbarimg não leu nada na foto")
+            descobertas = regioes_nao_pretas(rr, foto, t)
+            if descobertas:
+                conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", False,
+                         "à mostra na foto: a região " + " e a região ".join(descobertas))
+            else:
+                conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos",
+                         None if legivel is None else not legivel,
+                         "sem o zbarimg ou o zbarimg não abriu a foto" if legivel is None
+                         else "o zbarimg leu um código na foto" if legivel
+                         else "o zbarimg não leu nada na foto, e o código e o QR estão pretos")
         base.xdo("key", "Escape")
         time.sleep(0.8)
         t = rr.textos()

@@ -15,6 +15,10 @@ celular não há seta e o título fica como sempre.
         alterna para "Esconder valores" (016 T080: o olho é só ícone; o despejo dá o nome). Os botões do topo (GEO:acoesDoTopo): em 1366 × 768, na faixa da seta, à direita do
         título; em todo tamanho, o título só quebra linha com os botões já embaixo, e embaixo eles não cobrem o
         título. O halo da busca atrás do título é o z do Cabecalho (estático, T-65).
+        Nome longo (RUSTINHO_TITULO_TELAS=T63L; t062g, 14/12): a ficha de uma peça de nome comprido, de 1366 a 760
+        px (janela larga, não fina): o título só quebra com os botões embaixo, e em 800 e 760 o nome não cabe ao
+        lado deles, que descem pela conta da largura do título (a sabotagem M-99h, a conta 4 vezes mais curta,
+        passava em todas as telas acima: nelas o título curto e os botões cabem lado a lado de 800 px para cima).
   T-65  Estático: TelaVender, TelaJuntar e a espera do aperto (Main.qml) usam o TopoComSeta; nenhum Painel com seta
         põe um Titulo no próprio conteúdo.
 
@@ -226,7 +230,14 @@ def botoes(placar, rotulo, t, seta, tit, largura, foto):
 
 
 def cenario_tela(placar, fotos, pasta, nome, referencia):
-    r = placar.abrir(pasta, nome, {}, fotos, f"titulo-{nome}")
+    # 13/12 (t062f): desde a revisão 24 (A3), a tela que não acha o que pediram avisa e volta mesmo ao abrir. A
+    # TelaDevolucao sem venda ("Venda não encontrada.") voltava antes da medida; ela abre com uma venda concluída da
+    # loja de teste, como no telas_rodape_listas.
+    props = {}
+    if nome == "TelaDevolucao":
+        props = {"vendaId": nav.ler(pasta, "SELECT id FROM venda WHERE situacao = 'concluida' ORDER BY rowid "
+                                           "LIMIT 1")[0][0]}
+    r = placar.abrir(pasta, nome, props, fotos, f"titulo-{nome}")
     try:
         r.entrar("Ana")
         if not placar.ok(f"{nome}: abriu por cima do Início", esperar(lambda: (r.pilha() or 0) >= 2, 20),
@@ -324,6 +335,52 @@ def cenario_cobrir(placar, fotos, pasta):
         r.fechar()
 
 
+NOME_LONGO = "Pastilha de freio dianteira cerâmica Cobreq N-1234"
+TAMANHOS_LONGO = [(1366, 768), (1024, 600), (900, 600), (800, 520), (760, 560)]
+
+
+def cenario_nome_longo(placar, fotos, pasta):
+    """T-63 com o título comprido (t062g, 14/12): em janela larga mas não fina (≥ 760), só a conta da largura do
+    título (TopoComSeta.acoesEmbaixo) faz os botões descerem antes de o título quebrar linha. Muda a loja (o nome de
+    uma peça): roda por último."""
+    peca = nav.ler(pasta, "SELECT id FROM produto WHERE tipo <> 'servico' ORDER BY rowid LIMIT 1")[0][0]
+    nav.por_fora(pasta, f"UPDATE produto SET nome = '{NOME_LONGO}' WHERE id = '{peca}';")
+    r = placar.abrir(pasta, "TelaPeca", {"produtoId": peca}, fotos, "titulo-T63-nome-longo")
+    try:
+        r.entrar("Ana")
+        if not placar.ok("T-63 nome longo: a ficha da peça abriu", esperar(lambda: (r.pilha() or 0) >= 2, 20),
+                         r.foto("-0")):
+            return
+        for largura, altura in TAMANHOS_LONGO:
+            redimensionar(r, largura, altura)
+            t = r.textos()
+            foto = r.foto(f"-{largura}x{altura}")
+            rotulo = f"ficha de nome longo {largura}×{altura}"
+            seta, tit = par_seta_titulo(t)
+            acoes = geos(t, "acoesDoTopo")
+            if not placar.ok(f"T-63 {rotulo}: a seta, o título e os botões do topo estão no despejo",
+                             bool(seta and tit and acoes), f"{foto} seta={seta} título={tit} botões={acoes}"):
+                continue
+            placar.ok(f"T-63 {rotulo}: o título é o nome da peça (\"{tit[7]}\")", tit[7] == NOME_LONGO, foto)
+            ax, ay, aw, ah = acoes[0]
+            na_faixa = abs(ay + ah / 2 - (seta[1] + seta[3] / 2)) <= 12 and ax > tit[0]
+            linhas = tit[5]
+            placar.ok(f"T-63 {rotulo}: o título só quebra depois de os botões descerem ({linhas} linha(s); botões "
+                      f"{'na faixa' if na_faixa else 'embaixo'})", linhas == 1 or not na_faixa, foto)
+            if largura <= 800:
+                placar.ok(f"T-63 {rotulo}: o nome não cabe ao lado dos botões e eles descem (botões "
+                          f"{'na faixa' if na_faixa else 'embaixo'}; o caso exercita a conta da largura do título)",
+                          not na_faixa, foto)
+            if not na_faixa:
+                placar.ok(f"T-63 {rotulo}: os botões embaixo do título, sem cobri-lo (botões y={ay} ≥ título termina "
+                          f"em {tit[1] + tit[3]})", ay >= tit[1] + tit[3] - 1, foto)
+            placar.ok(f"T-61 {rotulo}: o título sem \"…\" e começando à direita da seta (título.x={tit[0]}; a seta "
+                      f"termina em {seta[0] + seta[2]})",
+                      not tit[6] and not tit[7].endswith("…") and tit[0] > seta[0] + seta[2], foto)
+    finally:
+        r.fechar()
+
+
 def blocos(texto, abertura):
     """Os blocos `abertura {` … `}` do texto (pelas chaves)."""
     for m in re.finditer(r"(?m)^\s*" + re.escape(abertura) + r"\s*\{", texto):
@@ -407,6 +464,12 @@ def main():
                 cenario_dialogo(placar, fotos, pasta, referencia)
             except Exception as e:
                 placar.ok(f"Dialogo chegou ao fim ({e})", False)
+        # Por último: muda o nome de uma peça da loja.
+        if not so or "T63L" in so:
+            try:
+                cenario_nome_longo(placar, fotos, pasta)
+            except Exception as e:
+                placar.ok(f"T-63 nome longo chegou ao fim ({e})", False)
         erros = []
         for log in placar.logs:
             with open(log, errors="replace") as fh:

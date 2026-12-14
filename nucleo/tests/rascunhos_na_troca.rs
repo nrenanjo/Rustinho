@@ -225,6 +225,111 @@ fn t081_segunda_nova_peca_nao_sobrescreve_nem_apaga_a_primeira() {
     assert_eq!(painel(&b, &ana).meus.len(), 2, "nada se perde");
 }
 
+/// 016 T096 (análise 37, achado 6): abrir a peça pelo caminho normal (a tela ainda sem o id do rascunho) não
+/// sobrescreve o rascunho anotado da mesma peça, nem o apaga ao salvar a ficha. Duas gravações automáticas bastavam
+/// para a anotação sumir.
+#[test]
+fn t096_abrir_a_peca_nao_sobrescreve_nem_apaga_o_anotado() {
+    let b = Banco::em_memoria().unwrap();
+    let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
+    let anotado = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", "P1", "Correia anotada", true)).unwrap();
+    // A Ana abre a mesma peça pela lista e mexe: a tela guarda sem id, duas vezes.
+    let novo = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", "P1", "Correia mexida", false)).unwrap();
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&novo.id, "P1", "Correia mexida 2", false)).unwrap();
+    assert_ne!(novo.id, anotado.id, "o caminho normal não reaproveita o rascunho anotado");
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &anotado.id, "", "").unwrap().unwrap();
+    assert_eq!(aberto.estado["nome"], "Correia anotada", "a anotação continua inteira");
+    assert!(painel(&b, &ana).meus.iter().any(|r| r.id == anotado.id && r.anotado), "e continua anotada");
+
+    // Salvar a ficha antes do primeiro guardar (sem id) não apaga o anotado.
+    recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana, "", "peca", "P1").unwrap();
+    assert!(painel(&b, &ana).meus.iter().any(|r| r.id == anotado.id), "salvar a ficha não leva a anotação");
+}
+
+/// 016 T096: o mesmo para o rascunho começado no outro computador (chegou pela troca, não anotado).
+#[test]
+fn t096_abrir_a_peca_nao_sobrescreve_o_rascunho_vindo_do_outro_computador() {
+    let (mut a, mut b, ana, _) = loja();
+    let de_a = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "P1", "Correia de A", false)).unwrap();
+    trocar(&mut a, &mut b);
+    let em_b = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", "P1", "Correia de B", false)).unwrap();
+    assert_ne!(em_b.id, de_a.id, "em B o caminho normal começa outro rascunho");
+    recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana, "", "peca", "P1").unwrap();
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &de_a.id, "", "").unwrap().unwrap();
+    assert_eq!(aberto.estado["nome"], "Correia de A", "o rascunho de A continua inteiro em B");
+    trocar(&mut a, &mut b);
+    assert!(painel(&a, &ana).meus.iter().any(|r| r.id == de_a.id), "e continua em A");
+}
+
+/// 016 T092 (análise 37, achado 1): A concluiu a venda e caiu antes de encerrar o rascunho. A marca de operação feita
+/// é só de A; o rascunho chegava a B sem ela, e o "Continuar" em B deixava fazer a mesma venda de novo. Agora a
+/// conclusão marca o rascunho na mesma transação, e a marca viaja com ele.
+#[test]
+fn t092_venda_concluida_em_a_nao_se_repete_em_b() {
+    use rustinho_nucleo::{despacho, operacoes};
+    let (mut a, mut b, ana, _) = loja();
+    let venda = |chave: &str| GuardarEntrada {
+        tipo: "venda".into(),
+        titulo: "Venda no balcão".into(),
+        estado: json!({ "itens": [{ "nome": "Correia", "qtd": "1" }] }),
+        chave_operacao: chave.into(),
+        ..Default::default()
+    };
+    let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, venda("chave-venda-t092")).unwrap();
+    trocar(&mut a, &mut b);
+    let antes = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
+    assert!(!antes.resumo.ja_concluida, "a venda ainda não foi feita");
+
+    // Em A, a venda é concluída (a mesma chamada de todo comando que não se repete) e o programa cai antes do
+    // `trabalho_concluir`.
+    let op = operacoes::identificar("venda_concluir", "chave-venda-t092", &ana, &json!({}));
+    despacho::marcar_feita(&a.conn, Some(&op), &json!({ "numero": 7 })).unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM operacao_feita"), 0, "a marca de operação feita não viaja");
+    let em_b = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
+    assert!(em_b.resumo.ja_concluida, "B reconhece a venda feita em A: o Continuar não a faz de novo");
+    assert_eq!(em_b.estado, serde_json::Value::Null, "sem formulário para reenviar");
+    assert_eq!(em_b.resultado_concluida["numero"], 7, "o Ver conclusão mostra a venda de A");
+    let em_a = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
+    assert!(em_a.resumo.ja_concluida);
+
+    // O mesmo rascunho guardado com outra chave (uma venda nova na mesma tela) deixa de estar concluído.
+    let mut nova = venda("chave-venda-t092-b");
+    nova.id = g.id.clone();
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, nova).unwrap();
+    let outra = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
+    assert!(!outra.resumo.ja_concluida, "a chave nova é outra venda");
+    assert_eq!(outra.estado["itens"][0]["nome"], "Correia");
+}
+
+/// 016 T095 (análise 37, achado 5): a contagem do fechamento começada em A chega a B pela troca. Em B, o caixa aberto
+/// não é o dela (ou nenhum está aberto); a tela tomava isso por "já fechado" e tirava a contagem dos Rascunhos (e a
+/// exclusão voltava para A). Agora o núcleo diz se o caixa dela foi de fato fechado; só então ela sai.
+#[test]
+fn t095_contagem_do_caixa_aberto_em_outro_computador_nao_sai_dos_rascunhos() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let sessao = caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "50").unwrap();
+    let contagem = GuardarEntrada {
+        tipo: "caixa".into(),
+        alvo_id: sessao.clone(),
+        titulo: "Fechamento do Caixa 1".into(),
+        estado: json!({ "contado": "123,45", "obs": "" }),
+        ..Default::default()
+    };
+    let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, contagem).unwrap();
+    trocar(&mut a, &mut b);
+    let em_b = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
+    assert!(!em_b.resumo.caixa_fechado, "o Caixa 1 continua aberto em A: a contagem fica");
+    assert_eq!(em_b.estado["contado"], "123,45");
+
+    caixa::fechar(&a.conn, &a.dispositivo, &ana, "123,45", "").unwrap();
+    trocar(&mut a, &mut b);
+    let depois = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
+    assert!(depois.resumo.caixa_fechado, "fechado em A: em B a contagem não serve mais");
+}
+
 fn sha256_de(texto: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();

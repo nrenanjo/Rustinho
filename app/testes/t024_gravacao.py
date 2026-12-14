@@ -11,6 +11,9 @@
 - G6: dados fora do formato (código errado): sai com 2 e nada é gravado.
 - G7: pasta que não existe: sai com 4 e nada aparece.
 - G8: entrada que não abre: sai com 13.
+- G9 (revisão 36, m7): o destino é uma pasta: sai com 4 e a pasta fica igual.
+- G10 (m7): o destino é um link: grava no alvo (0600) e o link continua.
+- G11 (m7): sobrescrever um PNG 0444: grava com 0600 ou recusa com 4 sem mexer; nenhum irmão sobra.
 
 Uso:
     RUSTINHO_PROGRAMA=<rustinho do build de teste> RUSTINHO_T023_ENTRADA=<entrada.json do núcleo> \\
@@ -186,6 +189,49 @@ def conferencias(programa, entrada, raiz):
     p = pasta("g8")
     rc, err = rodar(programa, os.path.join(raiz, "sem-entrada.json"), os.path.join(p, "Rustinho.png"), p)
     conferir("G8: entrada que não abre: sai com 13", rc == 13 and os.listdir(p) == [], f"rc={rc} {err}")
+
+    # G9 (revisão 36, m7): o destino é uma pasta. Não grava, sai com 4 e a pasta fica como estava.
+    p = pasta("g9")
+    alvo = os.path.join(p, "Rustinho.png")
+    os.makedirs(os.path.join(alvo, "dentro"))
+    rc, err = rodar(programa, entrada, alvo, p)
+    conferir("G9: o destino é uma pasta: sai com 4 e a pasta fica igual",
+             rc == 4 and os.path.isdir(alvo) and os.listdir(alvo) == ["dentro"] and os.listdir(p) == ["Rustinho.png"],
+             f"rc={rc} {os.listdir(p)} {err}")
+
+    # G10 (m7): o destino é um link para um PNG da mesma pasta. O QSaveFile grava no alvo: o link continua link, o
+    # alvo vira o cartão (0600), e nenhum irmão sobra.
+    p = pasta("g10")
+    real = os.path.join(p, "real.png")
+    with open(real, "wb") as f:
+        f.write(PNG + b"antigo")
+    os.chmod(real, 0o644)
+    link = os.path.join(p, "link.png")
+    os.symlink("real.png", link)
+    rc, err = rodar(programa, entrada, link, p)
+    e_link = os.path.islink(link)
+    print(f"MEDIDA G10: rc={rc}, link continua link={e_link}, na pasta={sorted(os.listdir(p))}")
+    conferir("G10: o destino é um link: grava no alvo e o link continua",
+             rc == 0 and e_link and tamanho_png(real) == (2400, 1500) and modo(real) == 0o600
+             and sorted(os.listdir(p)) == ["link.png", "real.png"], f"rc={rc} {sorted(os.listdir(p))} {err}")
+
+    # G11 (m7): sobrescrever um PNG 0444. As duas saídas seguras valem, conforme quem roda pode ou não escrever nele
+    # (o root do namespace pode): gravar o cartão com 0600 (sai com 0), ou recusar com 4 e deixar o antigo igual.
+    # Em nenhuma sobra irmão.
+    p = pasta("g11")
+    alvo = os.path.join(p, "Rustinho.png")
+    antigo = PNG + b"somente leitura"
+    with open(alvo, "wb") as f:
+        f.write(antigo)
+    os.chmod(alvo, 0o444)
+    rc, err = rodar(programa, entrada, alvo, p)
+    with open(alvo, "rb") as f:
+        depois = f.read()
+    gravou = rc == 0 and tamanho_png(alvo) == (2400, 1500) and modo(alvo) == 0o600
+    recusou = rc == 4 and depois == antigo and modo(alvo) == 0o444
+    print(f"MEDIDA G11: rc={rc}, gravou={gravou}, recusou={recusou}")
+    conferir("G11: o PNG 0444: grava com 0600 ou recusa sem mexer", (gravou or recusou) and os.listdir(p) == ["Rustinho.png"],
+             f"rc={rc} {len(depois)} bytes {oct(modo(alvo))} {os.listdir(p)} {err}")
 
     print(f"RESULTADO: {certos} certos, {errados} errados")
     return 1 if errados else 0

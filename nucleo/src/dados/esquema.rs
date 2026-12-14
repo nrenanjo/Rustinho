@@ -117,7 +117,8 @@ pub const TABELAS: &[Tabela] = &[
     t("produto_apagado", Viaja, &["produtos"]),
     // 016 T081 F4 (0.9.20, 09/12/2026): o rascunho segue a pessoa para os outros computadores da loja (viaja só o
     // começado aqui ou vindo pela troca: veja `troca::sync::registro::filtro_da_linha`).
-    t("trabalho", Viaja, &["recuperacao", "sync"]),
+    // 13/12 (T092, a37r): o `operacoes` marca, na transação da operação concluída, o rascunho dela como concluído.
+    t("trabalho", Viaja, &["operacoes", "recuperacao", "sync"]),
 
     // Só deste caixa.
     t("alteracao", Local, &["loja", "sync"]),

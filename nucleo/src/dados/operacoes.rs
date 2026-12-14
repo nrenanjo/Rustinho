@@ -160,6 +160,61 @@ pub fn marcar(tx: &Connection, op: &Operacao, resultado: &Value) -> Resultado<()
     Ok(())
 }
 
+// ------------------------------------------------------------- 016 T092: o rascunho da operação concluída
+
+/// Os comandos que concluem o rascunho de cada tipo (`DR-7` / `REC-5`). 13/12 (a37r): a lista e a marca abaixo
+/// moraram na `recuperacao`, e o `despacho` (de quem quase todo domínio depende) passou a depender dela; o núcleo
+/// ganhou 12 setas em ciclo (teste `nenhum_ciclo_novo_entre_os_modulos_do_nucleo`). Aqui (este módulo só usa `erro`,
+/// `numeros` e `tempo`), a marca continua na mesma transação, sem ciclo.
+const TIPOS_E_COMANDOS: &[(&str, &[&str])] = &[
+    ("peca", &["produto_salvar"]),
+    ("pessoa", &["pessoa_salvar"]),
+    ("venda", &["venda_concluir", "orcamento_salvar"]),
+    ("receber", &["receber_baixar", "receber_lancar"]),
+    ("os", &["os_salvar", "os_rascunho_salvar"]),
+    ("compra", &["compra_lancar", "compra_importar"]),
+    ("devolucao", &["devolucao_gravar"]),
+    ("caixa", &["caixa_fechar"]),
+];
+
+/// Os comandos que concluem o rascunho do tipo (vazio para um tipo desconhecido).
+pub fn comandos_do_tipo(tipo: &str) -> &'static [&'static str] {
+    TIPOS_E_COMANDOS.iter().find(|(t, _)| *t == tipo).map(|(_, c)| *c).unwrap_or(&[])
+}
+
+/// 016 T092 (análise 37, achado 1): a operação concluída marca, NA MESMA transação, o rascunho desta pessoa com a mesma
+/// chave (o resumo e a resposta da primeira vez). A `operacao_feita` é de cada computador; a marca viaja com o rascunho,
+/// e o outro computador da loja reconhece a operação já concluída em vez de deixar fazê-la de novo pelo "Continuar".
+/// Chamada por `despacho::marcar_feita`; um comando que não conclui rascunho nenhum não acha linha e não muda nada.
+pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Value) -> Resultado<()> {
+    let tipos: Vec<&str> =
+        TIPOS_E_COMANDOS.iter().filter(|(_, cmds)| cmds.contains(&op.comando.as_str())).map(|(t, _)| *t).collect();
+    if tipos.is_empty() {
+        return Ok(());
+    }
+    let resultado = resposta.to_string();
+    for tipo in tipos {
+        let candidatos: Vec<(String, String)> = {
+            let mut st = tx.prepare_cached(
+                "SELECT id, chave_operacao FROM trabalho
+                  WHERE usuario_id = ?1 AND tipo = ?2 AND TRIM(chave_operacao) <> '' AND concluida_resultado IS NULL",
+            )?;
+            let linhas = st.query_map(params![op.usuario_id, tipo], |l| Ok((l.get(0)?, l.get(1)?)))?;
+            linhas.collect::<Result<_, _>>()?
+        };
+        for (id, chave) in candidatos {
+            let desta = identificar(&op.comando, chave.trim(), &op.usuario_id, &Value::Null);
+            if desta.chave == op.chave {
+                tx.execute(
+                    "UPDATE trabalho SET concluida_resumo = ?1, concluida_resultado = ?2 WHERE id = ?3",
+                    params![op.resumo, resultado, id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------- QT-1b: o aviso de fechamento inesperado
 
 /// Comandos de várias transações (um pacote de notas grava nota por nota): se o programa caiu no meio, pode ter

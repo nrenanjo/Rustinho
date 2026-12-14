@@ -156,7 +156,37 @@ FocusScope {
             const r = Api.chamar("venda_calcular", entrada())
             if (r.ok)
                 calculo = r.dados
+            tirarApagadas()
         }
+    }
+
+    // 016 T094 (D-T094 do dono, 13/12): a peça apagada depois de o carrinho ser guardado sai dele, com um aviso
+    // simples. O núcleo também recusa vendê-la (o item vem com erro), então nada sai do estoque.
+    function tirarApagadas() {
+        if (!calculo || !calculo.itens || calculo.itens.length !== carrinho.length)
+            return
+        const nomes = []
+        const fica = []
+        for (let i = 0; i < carrinho.length; i++) {
+            if (calculo.itens[i].apagada)
+                nomes.push(calculo.itens[i].descricao)
+            else
+                fica.push(carrinho[i])
+        }
+        if (nomes.length === 0)
+            return
+        carrinho = fica
+        itemAtual = carrinho.length - 1
+        calculo = null
+        if (carrinho.length > 0) {
+            const r = Api.chamar("venda_calcular", entrada())
+            if (r.ok)
+                calculo = r.dados
+        }
+        janela.avisar(nomes.length === 1
+                      ? "A peça \"" + nomes[0] + "\" foi apagada e saiu do carrinho."
+                      : "Estas peças foram apagadas e saíram do carrinho: " + nomes.join(", ") + ".", "info")
+        timerRascunhoVenda.restart()
     }
 
     function guardarRascunhoAgora() {

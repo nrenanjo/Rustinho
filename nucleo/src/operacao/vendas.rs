@@ -105,6 +105,9 @@ pub struct ItemCalculado {
     pub fracionada: bool,
     /// Problema neste item (desconto acima do máximo, quantidade inválida...).
     pub erro: String,
+    /// 016 T094 (análise 37, achado 3; D-T094 do dono, 13/12): a peça foi apagada depois de entrar no carrinho
+    /// (carrinho guardado nos Rascunhos). A tela avisa e tira o item; a venda nunca a grava.
+    pub apagada: bool,
     #[serde(skip)]
     pub v_quantidade: i64,
     #[serde(skip)]
@@ -590,6 +593,11 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
             }
         }
         let falta = if !servico && pedido > p.estoque { quantidade.min(pedido - p.estoque.max(0)) } else { 0 };
+        // 016 T094: a peça apagada não sai do estoque nem entra na venda (o erro trava o concluir).
+        let apagada = !avulso && crate::produtos::apagada(conn, &it.produto_id)?;
+        if apagada {
+            erro = "Esta peça foi apagada. Tire-a do carrinho.".into();
+        }
         itens.push(ItemCalculado {
             produto_id: it.produto_id.clone(),
             codigo: p.codigo,
@@ -609,6 +617,7 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
             servico,
             fracionada: p.fracionada,
             erro,
+            apagada,
             v_quantidade: quantidade,
             v_preco: preco,
             v_desconto: desconto,

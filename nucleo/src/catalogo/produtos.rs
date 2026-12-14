@@ -2157,7 +2157,12 @@ mod comandos {
         let (sigla, substituta, pecas) = produtos::apagar_unidade(&tx, p.disp, p.usuario_id, &d.sigla, &d.substituta)?;
         let mut detalhes = vec![format!("Unidade {sigla} apagada")];
         if pecas > 0 {
-            detalhes.push(format!("{pecas} {} passaram para {substituta}", if pecas == 1 { "peça" } else { "peças" }));
+            // Revisão 35, achado 5: "a unidade KG" (o artigo fixo dava "a KG"), e o singular ("1 peça passou").
+            detalhes.push(if pecas == 1 {
+                format!("1 peça passou para a unidade {substituta}")
+            } else {
+                format!("{pecas} peças passaram para a unidade {substituta}")
+            });
         }
         crate::auditoria::registrar(&tx, p.disp, Some(p.usuario_id), "unidade.apagar", "unidade", &sigla, &detalhes)?;
         let resposta = json!({ "lista": crate::unidades::listar(&tx)?, "pecas": pecas, "substituta": substituta });

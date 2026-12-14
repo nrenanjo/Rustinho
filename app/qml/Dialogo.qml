@@ -20,6 +20,19 @@ Painel {
     // Vazio, o botão não aparece; toda pergunta nova começa sem ele.
     property string textoOutro: ""
     property var aoOutro: null
+    // Revisão 36, m4: o que fazer quando a pessoa desiste (Esc ou a seta), sem tocar em nenhum botão. Toda pergunta
+    // nova começa sem ele; os botões o apagam antes de fechar.
+    property var aoDesistir: null
+
+    onClosed: {
+        // Se outra pergunta já abriu por cima (um botão que pergunta de novo), não é desistência.
+        if (dialogo.visible)
+            return
+        const funcao = dialogo.aoDesistir
+        dialogo.aoDesistir = null
+        if (funcao)
+            funcao()
+    }
 
     width: Math.min(480, Tema.largura - 24)
 
@@ -48,6 +61,7 @@ Painel {
                 visible: dialogo.textoOutro !== ""
                 onClicked: {
                     const funcao = dialogo.aoOutro
+                    dialogo.aoDesistir = null
                     dialogo.close()
                     if (funcao)
                         funcao()
@@ -59,6 +73,7 @@ Painel {
                 tipo: dialogo.tipoConfirmar
                 onClicked: {
                     const funcao = dialogo.aoConfirmar
+                    dialogo.aoDesistir = null
                     dialogo.close()
                     if (funcao)
                         funcao()
@@ -90,6 +105,7 @@ Painel {
         dialogo.enterConfirma = enterConfirma !== undefined ? !!enterConfirma : dialogo.tipoConfirmar !== "perigo"
         dialogo.textoOutro = ""
         dialogo.aoOutro = null
+        dialogo.aoDesistir = null
     }
 
     // T081 F2: a pergunta de descartar com o "Anotar" ao lado. O Descartar (perigo) não abre com o foco; o Anotar,

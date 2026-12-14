@@ -31,6 +31,7 @@ pela cor dos pixels (o escurecimento). Usa as peças do teste do piloto
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -224,14 +225,30 @@ class Rustinho(nav.Rustinho):
                 return min(max(alturas), 1000)
         return 760
 
-    def clicar_visivel(self, texto, topo=330, tentativas=40):
+    def topo_do_fiscal(self):
+        """016 T062 (T-64): onde começa a parte que rola no Fiscal, medido na tela. A linha "Estado da loja não
+        informado · regras válidas em …" (ou "Loja em SP · …") fica fixa logo acima da rolagem do Fiscal (a Nota da
+        TelaFiscal embutida nas Configurações), e a rolagem começa 12 px abaixo dela. Devolve o centro da linha + 30 px
+        (a metade da linha, o espaço e uma folga), ou None sem a linha. Antes era 330 fixo, a altura do cabeçalho de
+        antes (título e abas, até uns 300 px; na 0.9.18 a linha da seta ficou 6 px mais alta e um botão em y = 301
+        ficava escondido); com o topo novo, o "Ir para Loja" sobe para uns 324 px na janela larga."""
+        for _, y, tx in self.textos():
+            if re.match(r"(estado da loja nao informado|loja em [a-z]{2}) · regras validas em ", simples(tx)):
+                return y + 30
+        return None
+
+    def clicar_visivel(self, texto, topo=None, tentativas=40):
         """Rola com a roda do mouse até o texto ficar dentro da área que rola e
         clica. Na seção Fiscal, a lista "Estado" das regras fica bem abaixo e "Ir para
         Loja" no alto: clicar pela posição sem rolar cairia fora da janela ou
-        atrás do cabeçalho fixo das Configurações (título e abas, até uns
-        300 px; "topo" com folga: na 0.9.18 a linha da seta ficou 6 px mais
-        alta e um botão em y = 301 ficava escondido). Só clica com a tela
-        parada: um clique durante o deslize só para a rolagem."""
+        atrás da parte fixa das Configurações (o topo, as abas e a linha do
+        estado da loja; "topo" medido por topo_do_fiscal quando não vem). Sem
+        a medida, não clica. Só clica com a tela parada: um clique durante o
+        deslize só para a rolagem."""
+        if topo is None:
+            topo = self.topo_do_fiscal()
+            if topo is None:
+                return False
         altura = self.altura_da_janela()
         anterior = None
         for _ in range(tentativas):

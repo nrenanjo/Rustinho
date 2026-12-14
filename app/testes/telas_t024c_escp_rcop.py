@@ -418,9 +418,11 @@ def ler_qr(rr, ret):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def conferir_foto(rr, caminho, qr, rotulo):
-    """T-20 (revisão 30, achado 2): a foto já salva, aberta de novo. O zbarimg não pode ler nada nela, e a região do QR
-    (pixels lógicos da janela) tem de estar toda preta. Devolve a lista de (estado, mensagem), sem o que foi lido."""
+def conferir_foto(rr, caminho, regioes, rotulo):
+    """T-20 (revisão 30, achado 2): a foto já salva, aberta de novo. O zbarimg não pode ler nada nela, e cada região de
+    `regioes` (nome, retângulo em pixels lógicos da janela) tem de estar toda preta: o texto do código E o QR (revisão
+    34, R3: antes só o QR era conferido, e uma foto com o texto do código à mostra passava). Devolve a lista de
+    (estado, mensagem), sem o que foi lido."""
     if caminho is None:
         return [("inconclusivo", f"{rotulo}: sem a foto coberta (sem o Pillow)")]
     achados = []
@@ -433,15 +435,15 @@ def conferir_foto(rr, caminho, qr, rotulo):
         elif r.returncode not in (0, 4):
             # Revisão 31, N1: 1 a 3 são erros do zbarimg (a foto não abriu); "nada lido" só com a saída 4 (ou 0 vazia).
             achados.append(("inconclusivo", f"{rotulo}: o zbarimg não abriu a foto (saída {r.returncode})"))
-    if qr is not None:
-        from PIL import Image
-        x, y, w, h = qr
-        ax, ay = rr.ponto(x, y)
-        bx, by = rr.ponto(x + w, y + h)
-        with Image.open(caminho) as img:
-            extremos = img.convert("RGB").crop((round(ax), round(ay), round(bx), round(by))).getextrema()
-        if any(maior > 0 for _, maior in extremos):
-            achados.append(("reprova", f"{rotulo}: a região do QR não está toda preta na foto"))
+    from PIL import Image
+    with Image.open(caminho) as img:
+        rgb = img.convert("RGB")
+        for nome, (x, y, w, h) in regioes:
+            ax, ay = rr.ponto(x, y)
+            bx, by = rr.ponto(x + w, y + h)
+            extremos = rgb.crop((round(ax), round(ay), round(bx), round(by))).getextrema()
+            if any(maior > 0 for _, maior in extremos):
+                achados.append(("reprova", f"{rotulo}: a região {nome} não está toda preta na foto"))
     return achados
 
 
@@ -1047,7 +1049,7 @@ def caso_rcop(fotos, logs):
         r4_grande, detalhe_grande = medir_codigo(t, r, "1920 × 1080", 28)
         if r4_grande:  # AN-6: com o R4 reprovado o texto pode passar do bloco preto; aí, nenhuma foto.
             foto = foto_coberta(rr, "-1-codigo-1920", [r] + ([qr] if qr else []))  # T022: o QR também coberto.
-            t20 += conferir_foto(rr, foto, qr, "foto de 1920 × 1080")
+            t20 += conferir_foto(rr, foto, [("do código", r)] + ([("do QR", qr)] if qr else []), "foto de 1920 × 1080")
         else:
             t20.append(("inconclusivo", "1920 × 1080: sem a foto coberta (o R4 reprovou)"))
 
@@ -1151,7 +1153,8 @@ def caso_rcop(fotos, logs):
             r4_pequeno = r4_pequeno and cabe
             if r4_pequeno:  # AN-6
                 foto = foto_coberta(rr, "-2-codigo-340", [r_pequeno] + ([qr_pequeno] if qr_pequeno else []))
-                t20 += conferir_foto(rr, foto, qr_pequeno, "foto de 340 × 480")
+                t20 += conferir_foto(rr, foto, [("do código", r_pequeno)]
+                                     + ([("do QR", qr_pequeno)] if qr_pequeno else []), "foto de 340 × 480")
             else:
                 t20.append(("inconclusivo", "340 × 480: sem a foto coberta (o R4 reprovou)"))
         else:

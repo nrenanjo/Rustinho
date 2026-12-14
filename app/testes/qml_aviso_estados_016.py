@@ -2,7 +2,8 @@
 """016, item 4 (T051; T-41, T-42, T-44, T-49 e o T-50 lógico): a máquina de estados do aviso curto, proposta (a) da Decisão
 4a (contrato §12), testada no `Aviso.qml` de verdade, sem janela do programa (qmltestrunner).
 
-  T-41  ok e info somem entre 3,8 e 4,5 s; o erro continua depois de 10 s e sai no toque, na troca de tela, quando a
+  T-41  ok e info somem pelo prazo de 4 s do Timer (medidos no relógio entre 3,8 e 6 s, pela máquina carregada:
+        revisão 35, achado 7); o erro continua depois de 10 s e sai no toque, na troca de tela, quando a
         janelinha em que nasceu fecha, quando uma janelinha abre por cima e quando um aviso novo chega com o erro há
         5 s ou mais. O gesto duplo (T3-2): o erro avisado junto com a troca de tela fica na tela de chegada; só uma
         troca seguinte o tira.
@@ -14,6 +15,10 @@
   T-49  O texto curto ("Configurações salvas.", "Pago R$ 56,78."...) cabe numa linha só: a largura do cartão é a
         medida arredondada para cima (com a fração cortada, o texto quebrava em duas linhas; t051a, 11/12/2026).
   T-50  (estático) a formaErradaGerente do Main.qml diz a frase da R4.9, e as duas frases antigas não existem.
+  R35   Revisão 35: (a1) os avisos da importação com arquivos que não entraram não cortam, em 760 px e em 340 px
+        (estreito); (a1b) nem os avisos de sucesso (uma parte só ou a frase que leva ao cartão do resumo, com números
+        grandes; antes as 4 partes juntas cortavam a 340 px); (a2) com a fila cheia, sai o ok ou o info mais
+        antigo, e o erro ainda não visto fica (só erros: sai o mais antigo).
 
 Os tempos são os de verdade (cerca de 1 minuto). Sai com 0 (passou) ou 1 (reprovou).
 
@@ -133,25 +138,89 @@ Item {
         }
     }
 
+    // ---- Revisão 35, achado 1: o aviso da importação com arquivos que não entraram cabe inteiro ----
+    // Na janela mais estreita sem o modo estreito (760 px) e na menor janela do programa (340 px, modo estreito).
+    function test_r35_a1_aviso_da_importacao_nao_corta() {
+        const textos = ["1 arquivo não entrou. O motivo está na tela.",
+                        "9 arquivos não entraram. Os motivos estão na tela.",
+                        "120 arquivos não entraram. Os motivos estão na tela."]
+        const texto = findChild(aviso, "textoDoAviso")
+        verify(texto !== null, "falta o textoDoAviso")
+        const larguraAntes = palco.width
+        try {
+            const casos = [[false, 760], [true, 340]]
+            for (let c = 0; c < casos.length; ++c) {
+                Tema.estreito = casos[c][0]
+                palco.width = casos[c][1]
+                for (let i = 0; i < textos.length; ++i) {
+                    aviso.fila = []
+                    aviso.ativo = false
+                    aviso.mostrar(textos[i], "erro")
+                    wait(30)
+                    verify(!texto.truncated, "'" + textos[i] + "' cortou com " + casos[c][1] + " px: "
+                           + texto.lineCount + " linhas")
+                    compare(texto.text, textos[i])
+                }
+            }
+            // Revisão 35, achado 1b: as 4 partes juntas cortavam a 340 px (8 linhas; o aviso mostra 4). Agora, sem
+            // erro, o aviso "ok" leva uma parte só (as duas ou mais vão ao cartão da TelaCompras) ou a frase que diz
+            // onde está o resumo. Cada uma, com números grandes, cabe inteira nas duas larguras. (Os textos são os da
+            // TelaCompras.importar; o qml_t108 confere que o aviso é um deles.)
+            const oks = ["Importação concluída. O resumo está na tela de Compras.",
+                         "1200 notas importadas. Abra cada uma para conferir e lançar.",
+                         "3400 peças novas cadastradas automaticamente.",
+                         "2500 itens com identificação duvidosa enviados para conferência em Peças.",
+                         "1200 notas já estavam em Compras e não entraram de novo."]
+            for (let c = 0; c < casos.length; ++c) {
+                Tema.estreito = casos[c][0]
+                palco.width = casos[c][1]
+                for (let i = 0; i < oks.length; ++i) {
+                    aviso.fila = []
+                    aviso.ativo = false
+                    aviso.mostrar(oks[i], "ok")
+                    wait(30)
+                    verify(!texto.truncated, "'" + oks[i] + "' cortou com " + casos[c][1] + " px: "
+                           + texto.lineCount + " linhas")
+                    compare(texto.text, oks[i])
+                    console.log("MEDIDA R35A1B largura=" + casos[c][1] + " linhas=" + texto.lineCount + " '"
+                                + oks[i].slice(0, 24) + "…'")
+                }
+            }
+        } finally {
+            Tema.estreito = false
+            palco.width = larguraAntes
+            aviso.fila = []
+            aviso.ativo = false
+        }
+    }
+
     // ---- T-41 ----
-    function test_41a_ok_some_entre_3800_e_4500() {
+    // Revisão 35, achado 7: o instante em que o aviso sai é medido (a cada 20 ms), sem um wait(3700) que, atrasado
+    // pela máquina carregada, reprovava o programa certo. O prazo exato (4 s) é conferido no Timer; o relógio aceita
+    // de 3,8 a 6 s (o atraso da máquina) e a MEDIDA fica no registro.
+    function saidaPeloTempo(texto, tipo) {
+        const timer = findChild(aviso, "tempoDoAviso")
+        verify(timer !== null, "falta o tempoDoAviso")
+        compare(timer.interval, 4000, "o prazo do " + tipo + " não é 4 s")
         const t0 = Date.now()
-        aviso.mostrar("Configurações salvas.", "ok")
-        wait(3700)
-        verify(aviso.ativo, "o ok sumiu antes de 3,8 s")
-        tryVerify(function() { return !aviso.ativo }, 1500)
-        const total = Date.now() - t0
-        verify(total >= 3800 && total <= 4500, "o ok sumiu em " + total + " ms")
+        aviso.mostrar(texto, tipo)
+        let total = -1
+        while (Date.now() - t0 < 8000) {
+            wait(20)
+            if (!aviso.ativo) {
+                total = Date.now() - t0
+                break
+            }
+        }
+        console.log("MEDIDA T-41 " + tipo + " saiu em " + total + " ms")
+        verify(total >= 3800 && total <= 6000, "o " + tipo + " sumiu em " + total + " ms")
         compare(aviso.fechadoPor, "tempo")
     }
-    function test_41b_info_some_entre_3800_e_4500() {
-        const t0 = Date.now()
-        aviso.mostrar("Notas fiscais chega na etapa 5.", "info")
-        wait(3700)
-        verify(aviso.ativo, "o info sumiu antes de 3,8 s")
-        tryVerify(function() { return !aviso.ativo }, 1500)
-        const total = Date.now() - t0
-        verify(total >= 3800 && total <= 4500, "o info sumiu em " + total + " ms")
+    function test_41a_ok_some_entre_3800_e_6000() {
+        saidaPeloTempo("Configurações salvas.", "ok")
+    }
+    function test_41b_info_some_entre_3800_e_6000() {
+        saidaPeloTempo("Notas fiscais chega na etapa 5.", "info")
     }
     function test_41c_erro_continua_depois_de_10s_e_sai_no_toque() {
         aviso.mostrar("Não deu para salvar a peça.", "erro")
@@ -259,6 +328,25 @@ Item {
         compare(aviso.texto, "A")
         compare(aviso.fila.length, 3)
         compare(aviso.fila.map(function(f) { return f.texto }).join(""), "CDE", "o mais antigo da fila não saiu")
+    }
+    // Revisão 35, achado 2: com a fila cheia, o erro ainda não visto fica; sai o ok ou o info mais antigo.
+    function test_r35_a2_fila_cheia_guarda_o_erro() {
+        aviso.mostrar("Info na tela.", "info")
+        aviso.mostrar("Erro X", "erro")
+        aviso.mostrar("Ok 1", "ok")
+        aviso.mostrar("Ok 2", "ok")
+        aviso.mostrar("Ok 3", "ok")
+        compare(aviso.texto, "Info na tela.")
+        compare(aviso.fila.length, 3)
+        compare(aviso.fila.map(function(f) { return f.texto }).join("|"), "Erro X|Ok 2|Ok 3",
+                "o erro da fila foi descartado")
+        // Só erros: sai o erro mais antigo.
+        aviso.fila = []
+        aviso.mostrar("E1", "erro")
+        aviso.mostrar("E2", "erro")
+        aviso.mostrar("E3", "erro")
+        aviso.mostrar("E4", "erro")
+        compare(aviso.fila.map(function(f) { return f.texto }).join("|"), "E2|E3|E4")
     }
     function test_42c_o_igual_renova_o_tempo_e_nao_repete() {
         aviso.mostrar("Copiado.", "ok")

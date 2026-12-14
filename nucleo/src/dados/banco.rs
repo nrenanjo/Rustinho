@@ -51,6 +51,7 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0037_estrutura_0920.sql"),
     include_str!("../migracoes/0038_pendencias_e_recuperacao.sql"),
     include_str!("../migracoes/0039_indice_pendencias_resolvidas.sql"),
+    include_str!("../migracoes/0040_rascunho_concluido.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -831,8 +832,13 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
             continue;
         }
         // 0037 (016 T081 F4): o índice único dos rascunhos foi refeito com outro nome (sem o alvo vazio e sem as
-        // linhas da troca); nome novo porque nenhuma migração reaproveita nome.
-        let nome = if *nome == "trabalho_unico_chave" && v >= 37 { &"trabalho_chave_aberta" } else { nome };
+        // linhas da troca); nome novo porque nenhuma migração reaproveita nome. 0040 (016 T096): deixou de ser único
+        // (o anotado e o de queda da mesma peça coexistem) e ganhou outro nome.
+        let nome = match *nome {
+            "trabalho_unico_chave" if v >= 40 => &"trabalho_chave",
+            "trabalho_unico_chave" if v >= 37 => &"trabalho_chave_aberta",
+            _ => nome,
+        };
         let tem: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = ?1 AND name = ?2",
             [tipo, nome],
@@ -1356,7 +1362,8 @@ mod testes {
         // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
         // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma) e a 0038 (T030, as
         // pendências do XML com quem resolveu e os lotes que se desfazem) e a 0039 (T035, o índice das resolvidas).
-        assert_eq!(MIGRACOES.len(), 39);
+        // A 0040 (T092, análise 37): o rascunho sabe que a operação dele foi concluída.
+        assert_eq!(MIGRACOES.len(), 40);
     }
 
     /// 016 (T030, N-37, R1.32, D3): a migração das pendências da importação de XML. Com 1.000 pendências na estrutura
@@ -1844,7 +1851,7 @@ mod testes {
             "0029: a coluna dispositivo da aprovação (I3)"
         );
         assert!(falta("DROP TABLE sessao_local;"), "0028");
-        assert!(falta("DROP INDEX trabalho_chave_aberta;"), "0028, refeito na 0037");
+        assert!(falta("DROP INDEX trabalho_chave;"), "0028, refeito na 0037 e na 0040");
         assert!(falta("DROP TABLE operacao_em_curso;"), "0027");
     }
 

@@ -461,6 +461,9 @@ pub struct Resumo {
     /// D-T076-P3: vendas que chegaram depois do fechamento feito aqui (já fora da conferência do dinheiro).
     pub chegou_depois: i64,
     pub chegou_depois_total: String,
+    /// 016 T097: recebimentos do crediário que chegaram depois do fechamento feito aqui (fora da conferência).
+    pub recebido_depois: i64,
+    pub recebido_depois_total: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -503,6 +506,19 @@ fn chegou_depois_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<(i64
           WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
             AND EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = '')
             AND NOT EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = v.id)",
+        [sessao_id],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?)
+}
+
+/// 016 T097 (análise 37, achado 7): os recebimentos do crediário que chegaram depois do fechamento feito aqui, com a
+/// mesma regra das vendas (`chegou_depois_na_sessao`). (quantidade, total).
+fn recebido_depois_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<(i64, i64)> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(r.valor), 0) FROM recebimento r
+          WHERE r.sessao_id = ?1 AND (r.estornado_em IS NULL OR r.estornado_apos_fechar = 1)
+            AND EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = '')
+            AND NOT EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = r.id)",
         [sessao_id],
         |l| Ok((l.get(0)?, l.get(1)?)),
     )?)
@@ -605,6 +621,7 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
     // chega depois entra nas vendas, mas não muda a diferença.
     let esperado = esperado_guardado.unwrap_or(esperado_agora);
     let (chegou_depois, chegou_depois_total) = chegou_depois_na_sessao(conn, sessao_id)?;
+    let (recebido_depois, recebido_depois_total) = recebido_depois_na_sessao(conn, sessao_id)?;
     let diferenca = match contado {
         Some(c) => numeros::somar([c, -esperado]).ok_or_else(numeros::grande_demais)?,
         None => 0,
@@ -643,6 +660,8 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
         por_usuario: por_usuario_na_sessao(conn, sessao_id)?,
         chegou_depois,
         chegou_depois_total: numeros::escrever_dinheiro(chegou_depois_total),
+        recebido_depois,
+        recebido_depois_total: numeros::escrever_dinheiro(recebido_depois_total),
     })
 }
 
@@ -734,6 +753,13 @@ pub fn fechar(
     conn.execute(
         "INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id)
          SELECT ?1, id FROM venda WHERE sessao_id = ?1",
+        [&sessao.id],
+    )?;
+    // 016 T097 (análise 37, achado 7): os recebimentos do crediário que já estavam aqui também (o id do recebimento
+    // vai na mesma coluna: os ids são únicos entre as tabelas). O que chegar depois fica "chegou depois", como a venda.
+    conn.execute(
+        "INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id)
+         SELECT ?1, id FROM recebimento WHERE sessao_id = ?1",
         [&sessao.id],
     )?;
     let diferenca = contado - r.esperado_dinheiro;

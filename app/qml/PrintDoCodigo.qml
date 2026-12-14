@@ -10,7 +10,7 @@ import rustinho
 // - O destino passa pelos avisos (D31): a pasta das cópias recusa e o diálogo abre de novo; nuvem ou rede pergunta,
 //   com "Escolher outro lugar" (principal) e "Salvar aqui mesmo assim".
 // - Os dados do cartão ficam aqui só até o fim da escolha (salvou, cancelou, deu erro ou a janelinha fechou).
-// - No build de teste, `--teste-destino-salvar=<a>|<b>|…` responde no lugar do diálogo (S-13); no programa da loja a
+// - No build de teste, a opção dos destinos de teste responde no lugar do diálogo (S-13); no programa da loja a
 //   ponte devolve sempre "" e o diálogo de verdade abre.
 Item {
     id: printDoCodigo
@@ -18,6 +18,8 @@ Item {
 
     property string dados: ""
     property string nome: "Rustinho.png"
+    // Revisão 36, R1: o despejo dos testes diz se o diálogo de salvar está aberto (o P7 confere no programa da loja).
+    readonly property bool dialogoAberto: dialogoSalvar.visible
 
     readonly property string fraseDasCopias: "Esta é a pasta das cópias de segurança. Guardar o código junto delas "
                                              + "tira a proteção das cópias. Escolha outro lugar."
@@ -76,7 +78,8 @@ Item {
             escolher()
         } else if (r.situacao === "nuvem") {
             janela.confirmarComOutro("Salvar nesta pasta?", fraseDaNuvem, "Salvar aqui mesmo assim",
-                                     () => salvar(endereco, true), "Escolher outro lugar", () => escolher())
+                                     () => salvar(endereco, true), "Escolher outro lugar", () => escolher(),
+                                     () => limpar())
         } else {
             limpar()
             janela.avisar(r.erro || "Não deu para montar a imagem. O código continua na tela: anote no papel.", "erro")

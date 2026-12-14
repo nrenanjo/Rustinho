@@ -89,6 +89,9 @@ FocusScope {
     }
     // Do "Continuar" dos Rascunhos: com o mesmo caixa ainda aberto, o fechamento reabre com a contagem anotada; se
     // ele já foi fechado (em outro lugar), a contagem não serve mais e sai dos Rascunhos, com o aviso.
+    // 016 T095 (análise 37, achado 5): "não é o caixa aberto aqui" não quer dizer "fechado". A contagem começada em
+    // outro computador (ou na gaveta do caixa da loja) só sai dos Rascunhos quando o núcleo diz que aquele caixa foi
+    // fechado; aberto lá, ela fica para fechar lá.
     function retomar() {
         const rec = rascunhoRecuperado
         rascunhoRecuperado = null
@@ -96,8 +99,14 @@ FocusScope {
         const est = rec.estado
         const alvo = rec.resumo ? (rec.resumo.alvoId || "") : ""
         if (!aberto || !r || r.sessao.id !== alvo) {
-            janela.avisar("Este caixa já foi fechado. A contagem anotada saiu dos Rascunhos.", "info")
-            rascunho.concluir()
+            if (rec.resumo && rec.resumo.caixaFechado) {
+                janela.avisar("Este caixa já foi fechado. A contagem anotada saiu dos Rascunhos.", "info")
+                rascunho.concluir()
+            } else {
+                // A contagem não é deste caixa: a tela não pode gravar por cima dela.
+                rascunho.rascunhoId = ""
+                janela.avisar("Esta contagem é de um caixa que continua aberto em outro computador. Ela fica nos Rascunhos para fechar lá.", "info")
+            }
             return
         }
         fechar.abrirCom(est)

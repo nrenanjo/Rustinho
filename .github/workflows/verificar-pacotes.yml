@@ -83,6 +83,11 @@ jobs:
             if (-not (Test-Path (Join-Path $dir $m))) { throw "faltou o módulo $m" }
           }
           anota "arquivos essenciais e módulos do QML: presentes"
+          # Revisão 36, R4 (016): o programa da loja não pode ter o modo de teste (a feature build-de-teste).
+          $txt = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exe))
+          $achados = @(@("teste-cartao-codigo", "teste-destino-salvar", "RUSTINHO_TESTE_PRINT") | Where-Object { $txt.Contains($_) })
+          anota "modo de teste no rustinho.exe: $($achados.Count) (deve ser 0)"
+          if ($achados.Count -ne 0) { throw "o rustinho.exe tem o modo de teste: $($achados -join ', ')" }
 
           # Versão e ícone do executável.
           $v = (Get-Item $exe).VersionInfo
@@ -190,6 +195,15 @@ jobs:
           A=$(ls pacote/*.AppImage | head -1)
           chmod +x "$A"
           { sha256sum "$A"; file "$A"; ldd --version | head -1; } | tee verificacao/relatorio.txt
+          # Revisão 36, R4 (016): o programa da loja não pode ter o modo de teste (a feature build-de-teste).
+          "$A" --appimage-extract > /dev/null 2>&1
+          B=$(find squashfs-root -type f -name rustinho | head -1)
+          test -n "$B" || { echo "o rustinho não está dentro do AppImage" | tee -a verificacao/relatorio.txt; exit 1; }
+          # (grep -c sai com 1 quando conta 0: o "|| true" evita que o bash -e da CI pare aqui.)
+          n=$(strings -a "$B" | grep -c -E 'teste-cartao-codigo|teste-destino-salvar|RUSTINHO_TESTE_PRINT' || true)
+          echo "modo de teste no programa: $n (deve ser 0)" | tee -a verificacao/relatorio.txt
+          test "$n" = 0 || exit 1
+          rm -rf squashfs-root
           Xvfb :99 -screen 0 1440x900x24 &
           sleep 2
           export DISPLAY=:99

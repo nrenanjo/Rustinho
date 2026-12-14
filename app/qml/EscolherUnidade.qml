@@ -76,19 +76,30 @@ Painel {
     function apagar(sigla, substituta) {
         janela.chamarGerente("unidade_apagar", { sigla: sigla, substituta: substituta }, r => {
             if (!r.ok) {
+                // Revisão 35, achado 3: o núcleo viu peças que a tela não viu (outro caixa mudou a unidade de uma
+                // peça depois que a confirmação abriu). Relê o uso: a confirmação passa a pedir a que fica no lugar.
+                if (r.campo === "substituta") {
+                    const uso = Api.chamar("unidade_uso", { sigla: sigla })
+                    if (uso.ok)
+                        apagarUnidade.pecas = uso.dados.pecas
+                }
                 janela.avisar(r.erro, "erro")
                 return
             }
             apagarUnidade.close()
             lista = r.dados.lista
             const n = r.dados.pecas
+            // Revisão 35, achado 4: a peça aberta usava a unidade apagada. Ela passa para a que ficou no lugar ou,
+            // sem nenhuma peça salva na unidade, para a UN (que nunca é apagada); antes, a ficha guardava a sigla
+            // apagada e o salvar a criava de novo.
+            const aberta = escolher.atual === sigla ? (r.dados.substituta || "UN") : ""
             janela.avisar("Unidade " + sigla + " apagada."
-                          + (n > 0 ? " " + (n === 1 ? "1 peça passou" : n + " peças passaram") + " para a "
-                                     + r.dados.substituta + "." : ""), "ok")
-            // A peça aberta usava a unidade apagada: ela passa a usar a que ficou no lugar.
-            if (escolher.atual === sigla && r.dados.substituta) {
-                escolher.atual = r.dados.substituta
-                escolher.escolhida(r.dados.substituta)
+                          + (n > 0 ? " " + (n === 1 ? "1 peça passou" : n + " peças passaram") + " para a unidade "
+                                     + r.dados.substituta + "."
+                                   : aberta ? " A peça aberta ficou com a unidade " + aberta + "." : ""), "ok")
+            if (aberta) {
+                escolher.atual = aberta
+                escolher.escolhida(aberta)
             }
         }, Api.novaChave())
     }
@@ -114,11 +125,11 @@ Painel {
                 Layout.fillWidth: true
                 font.pixelSize: 15
                 text: apagarUnidade.pecas === 0
-                      ? "Nenhuma peça usa a " + apagarUnidade.sigla + ". Ela sai da lista de unidades."
+                      ? "Nenhuma peça usa a unidade " + apagarUnidade.sigla + ". Ela sai da lista de unidades."
                       : (apagarUnidade.pecas === 1 ? "1 peça usa" : apagarUnidade.pecas + " peças usam")
-                        + " a " + apagarUnidade.sigla + ". Escolha a unidade que fica no lugar dela: "
+                        + " a unidade " + apagarUnidade.sigla + ". Escolha a unidade que fica no lugar dela: "
                         + (apagarUnidade.pecas === 1 ? "a peça passa" : "as peças passam")
-                        + " para a unidade escolhida, e a " + apagarUnidade.sigla + " sai da lista."
+                        + " para a unidade escolhida, e a unidade " + apagarUnidade.sigla + " sai da lista."
             }
             Flickable {
                 id: rolagemTroca

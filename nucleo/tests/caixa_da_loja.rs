@@ -3,7 +3,7 @@
 //! computadores trocando dados sem rede de verdade (como em `caixas.rs`), com dados de mentira.
 
 use rustinho_nucleo::banco::Banco;
-use rustinho_nucleo::{caixa, config, devolucoes, produtos, receber, sync, usuarios, vendas};
+use rustinho_nucleo::{caixa, config, devolucoes, pessoas, produtos, receber, sync, usuarios, vendas};
 
 fn levar(de: &Banco, para: &mut Banco) -> usize {
     let mut desde = 0;
@@ -193,6 +193,74 @@ fn t076_venda_que_chega_depois_nao_muda_a_diferenca() {
     // B, sem o caixa da loja aberto, não vende mais.
     let e = erro(vendas::concluir(&b.conn, &b.dispositivo, &u, &entrada(&p, "pix", "100")));
     assert!(e.contains("O caixa da loja ainda não está aberto"), "{e}");
+}
+
+/// 016 T097 (análise 37, achado 7): o recebimento do crediário feito em B que chega depois do fechamento em A entra no
+/// caixa fechado marcado "chegou depois", como a venda (5.), e a diferença contada não muda. O recebido em A antes do
+/// fechamento não é marcado.
+#[test]
+fn t097_recebimento_que_chega_depois_fica_marcado() {
+    let (mut a, mut b, u, _) = loja();
+    let mut f = pessoas::ficha_nova(&a.conn, "cliente").unwrap();
+    f.nome = "Zé da Silva".into();
+    let cliente = pessoas::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
+    let contas = receber::lancar(
+        &a.conn,
+        &a.dispositivo,
+        &u,
+        &receber::LancamentoEntrada {
+            cliente_id: cliente.clone(),
+            descricao: "caderno".into(),
+            valor: "120".into(),
+            parcelas: 2,
+            primeiro_vencimento: String::new(),
+        },
+    )
+    .unwrap();
+    assert_eq!(contas.len(), 2);
+    ligar_em_a(&mut a, &mut b, &u);
+    let sessao = caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa 1", "50").unwrap();
+    // A 1ª parcela é recebida em A com o caixa aberto: ela é do fechamento, nunca "chegou depois".
+    receber::receber(
+        &a.conn,
+        &a.dispositivo,
+        &u,
+        &receber::ReceberEntrada {
+            cliente_id: cliente.clone(),
+            contas: vec![contas[0].clone()],
+            forma: "pix".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    trocar(&mut a, &mut b);
+    receber::receber(
+        &b.conn,
+        &b.dispositivo,
+        &u,
+        &receber::ReceberEntrada {
+            cliente_id: cliente,
+            contas: vec![contas[1].clone()],
+            forma: "pix".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    caixa::fechar(&a.conn, &a.dispositivo, &u, "50", "").unwrap();
+    let antes = caixa::resumo(&a.conn, &sessao).unwrap();
+    assert_eq!((antes.recebimentos, antes.recebido_depois, antes.diferenca_centavos), (1, 0, 0));
+    trocar(&mut a, &mut b);
+    let depois = caixa::resumo(&a.conn, &sessao).unwrap();
+    assert_eq!(depois.recebimentos, 2, "o recebimento de B entra no caixa fechado");
+    assert_eq!(depois.recebido_depois, 1, "só o de B fica marcado \"chegou depois\"");
+    assert_eq!(depois.recebido_depois_total, "60,00");
+    assert_eq!(depois.chegou_depois, 0, "não é venda");
+    assert_eq!(depois.diferenca_centavos, 0, "a diferença contada não muda");
+    let impresso = rustinho_nucleo::impressao::caixa(&a.conn, &sessao).unwrap();
+    assert!(
+        impresso.contains("Chegou depois do fechamento: 1 recebimento do crediário (R$ 60,00), fora da conferência"),
+        "{impresso}"
+    );
 }
 
 /// 6. Cancelar em B uma venda do caixa da loja: em Pix, cancela no caixa da loja (não é "de fora"); em dinheiro, é

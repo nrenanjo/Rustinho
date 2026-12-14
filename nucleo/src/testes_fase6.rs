@@ -2126,8 +2126,9 @@ fn t074_apagar_unidade_so_com_a_senha_e_com_a_que_fica_no_lugar() {
 
     // Em uso, sem a que fica no lugar (ou com ela igual, ou que não existe): recusa no campo, nada muda.
     for (dados, trecho) in [
-        (json!({ "sigla": "CX2" }), "2 peças"),
-        (json!({ "sigla": "CX2", "substituta": "cx2" }), "outra"),
+        // Revisão 35, achado 5: "a unidade CX2" (o artigo fixo dava "a CX2", e "a KG" para o quilo).
+        (json!({ "sigla": "CX2" }), "2 peças usam a unidade CX2."),
+        (json!({ "sigla": "CX2", "substituta": "cx2" }), "no lugar da unidade CX2."),
         (json!({ "sigla": "CX2", "substituta": "NAOHA" }), "não existe"),
     ] {
         liberar(&mut s, "unidade_apagar", &dados);
@@ -2153,7 +2154,7 @@ fn t074_apagar_unidade_so_com_a_senha_e_com_a_que_fica_no_lugar() {
         ) >= 2
     );
     let det = texto(c, "SELECT detalhes FROM auditoria WHERE acao = 'unidade.apagar' AND entidade_id = 'CX2'", []);
-    assert!(det.contains("2 peças") && det.contains("PC"), "{det}");
+    assert!(det.contains("2 peças passaram para a unidade PC"), "{det}");
 
     // A UN fica; e a que vende quebrado não passa para uma inteira se alguma peça tem estoque quebrado.
     let un = json!({ "sigla": "UN", "substituta": "PC" });

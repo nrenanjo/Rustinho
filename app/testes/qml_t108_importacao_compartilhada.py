@@ -9,9 +9,14 @@ O núcleo (`Api`), a janela e o tema são simulados. O programa dos roteiros de 
 verdade (PEND-09: ele só confia nas autoridades de verdade); por isso esta prova lê o QML.
 
 Confere:
-  N1  (2ª conferência): UMA mensagem só no fim da importação de Compras; com erro, ela é de erro e leva também as
-      notas importadas e as que já estavam em Compras.
-  A3  (FI-1 da opção nova): "Notas de compra em Compras" prende "Fornecedores", na 1ª leitura e ao marcar, com o porquê.
+  N1  (2ª conferência): UMA mensagem só no fim da importação de Compras; com erro, ela é de erro.
+      Revisão 35, achado 1: com erro, o aviso só diz quantos arquivos não entraram (cabe nas 4 linhas). Cada motivo,
+      as notas importadas e as que já estavam em Compras ficam no cartão da tela (`errosImportacao` e
+      `resumoImportacao`), inteiros. A importação seguinte começa sem eles.
+      Revisão 35, achado 1b: sem erro, uma parte só fica no aviso "ok"; duas ou mais (o pior caso, com as 4, cortava
+      a 340 px e sumia em 4 s) vão ao cartão "Importação concluída" (`resumoImportacao`, uma parte por linha), e o
+      aviso só diz onde está o resumo. A visibilidade do cartão e o "Fechar" saem da própria TelaCompras.
+  A3 (FI-1 da opção nova): "Notas de compra em Compras" prende "Fornecedores", na 1ª leitura e ao marcar, com o porquê.
   A8  a linha das notas de compra aparece também só com as que não servem para Compras, e diz quantas.
   N5  o singular: "1 já estava em Compras".
   D22 (T038, porta única): a Compra com pendência mostra "Conferir pendências (N)" e o clique chama
@@ -66,6 +71,10 @@ import falsos
 
 TestCase {
     name: "T108"
+
+    // Revisão 35, achado 1b: o aviso "ok" de uma importação sem erro com duas partes ou mais.
+    readonly property string avisoDoResumo: "Importação concluída. O resumo está na tela de Compras."
+    readonly property string quebra: String.fromCharCode(10)
 
     QtObject {
         id: janelaFalsa
@@ -144,6 +153,8 @@ TestCase {
         property var pendentes: []
         property string avisoPendentes: ""
         property var naoImportadas: []
+        property var errosImportacao: []
+        property string resumoImportacao: ""
         function buscar() {}
         function nomeArquivo(a) { return a }
 %CONFERIR_COMPRA%
@@ -201,6 +212,10 @@ TestCase {
         %CLIQUE_CONFERIR_PENDENCIAS%
     }
 
+    // Revisão 35, achado 1b: a visibilidade e o "Fechar" do cartão "Importação concluída", copiados da TelaCompras.qml.
+    function cartaoResumoVisivel() { return %VIS_CARTAO_RESUMO% }
+    function fecharResumo() { %FECHAR_CARTAO_RESUMO% }
+
     function visivel(modelData) { return %VISIVEL% }
     function textoJa(linha) { return %TEXTOJA% }
 
@@ -249,9 +264,94 @@ TestCase {
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         const a = janelaFalsa.avisos[0]
         compare(a.tipo, "erro")
-        verify(a.texto.indexOf("x.xml: XML alterado") >= 0, a.texto)
-        verify(a.texto.indexOf("2 notas importadas") >= 0, a.texto)
-        verify(a.texto.indexOf("1 nota já estava em Compras") >= 0, a.texto)
+        // Revisão 35, achado 1: o aviso só diz quantos não entraram (cabe nas 4 linhas); o motivo e o resumo ficam
+        // no cartão da tela, inteiros.
+        compare(a.texto, "1 arquivo não entrou. O motivo está na tela.")
+        compare(tela.errosImportacao, ["x.xml: XML alterado"])
+        verify(tela.resumoImportacao.indexOf("2 notas importadas") >= 0, tela.resumoImportacao)
+        verify(tela.resumoImportacao.indexOf("1 nota já estava em Compras") >= 0, tela.resumoImportacao)
+    }
+
+    function test_r35_a1_muitos_erros_todos_no_cartao_e_o_aviso_curto() {
+        const erros = []
+        for (let i = 0; i < 9; ++i)
+            erros.push("nota-" + i + ".xml: este arquivo não é uma nota fiscal eletrônica")
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: erros, conflitos: [] } }]
+        tela.importar(["pasta"])
+        compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
+        compare(janelaFalsa.avisos[0].texto, "9 arquivos não entraram. Os motivos estão na tela.")
+        compare(tela.errosImportacao.length, 9, "os 9, sem o '… e mais'")
+        compare(tela.errosImportacao[8], erros[8])
+        // A importação seguinte, sem erro, tira o cartão.
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "c" }, { id: "d" }], erros: [], conflitos: [] } }]
+        tela.importar(["pasta"])
+        compare(tela.errosImportacao.length, 0)
+        compare(tela.resumoImportacao, "")
+    }
+
+    // Revisão 35, achado 1b: sem erro, as 4 partes no aviso davam 8 linhas a 340 px (o aviso mostra 4) e sumiam em
+    // 4 s. O aviso só diz onde está o resumo; o cartão "Importação concluída" fica com uma parte por linha, inteiras,
+    // até o "Fechar".
+    function test_r35_a1b_varias_partes_aviso_curto_e_resumo_no_cartao() {
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: [], conflitos: [],
+                                              pecasCadastradas: 340, pendenciasIdentificacao: 25, jaEmCompras: 12 } }]
+        tela.importar(["pasta"])
+        compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
+        compare(janelaFalsa.avisos[0].tipo, "ok")
+        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
+        compare(tela.errosImportacao.length, 0)
+        compare(tela.resumoImportacao.split(quebra),
+                ["2 notas importadas. Abra cada uma para conferir e lançar.",
+                 "340 peças novas cadastradas automaticamente.",
+                 "25 itens com identificação duvidosa enviados para conferência em Peças.",
+                 "12 notas já estavam em Compras e não entraram de novo."])
+        verify(cartaoResumoVisivel(), "o cartão do resumo aparece")
+        fecharResumo()
+        compare(tela.resumoImportacao, "")
+        verify(!cartaoResumoVisivel(), "o Fechar tira o cartão")
+    }
+
+    // Com uma nota, a Compra abre por cima; a tela de Compras fica viva embaixo (a pilha empilha), com o cartão.
+    function test_r35_a1b_uma_nota_abre_a_compra_e_o_resumo_espera_em_compras() {
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }], erros: [], conflitos: [], jaEmCompras: 1,
+                                              pecasCadastradas: 1 } }]
+        tela.importar(["pasta"])
+        compare(janelaFalsa.abertas, ["TelaCompra"])
+        compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
+        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
+        compare(tela.resumoImportacao.split(quebra),
+                ["1 peça nova cadastrada automaticamente.", "1 nota já estava em Compras e não entrou de novo."])
+        verify(cartaoResumoVisivel())
+    }
+
+    // Uma parte só cabe no aviso (a medida a 340 px está no qml_aviso_estados_016): fica como era, sem cartão.
+    function test_r35_a1b_uma_parte_so_fica_no_aviso() {
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: [], conflitos: [] } }]
+        tela.importar(["pasta"])
+        compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
+        compare(janelaFalsa.avisos[0].tipo, "ok")
+        compare(janelaFalsa.avisos[0].texto, "2 notas importadas. Abra cada uma para conferir e lançar.")
+        compare(tela.resumoImportacao, "")
+        verify(!cartaoResumoVisivel())
+    }
+
+    // Com erro, o resumo fica no cartão "não entraram" (achado 1); o "Importação concluída" não aparece junto.
+    // E a importação seguinte, de uma parte só, tira o resumo da anterior.
+    function test_r35_a1b_com_erro_so_o_cartao_dos_que_nao_entraram() {
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "a" }, { id: "b" }], erros: ["x.xml: falha"],
+                                              conflitos: [], pecasCadastradas: 2 } }]
+        tela.importar(["pasta"])
+        compare(janelaFalsa.avisos[0].tipo, "erro")
+        verify(tela.resumoImportacao !== "", "o resumo vai ao cartão dos que não entraram")
+        verify(!cartaoResumoVisivel(), "com erro, o cartão do resumo não aparece")
+        Api.respostas = [{ ok: true, dados: { compras: [{ id: "c" }, { id: "d" }], erros: [], conflitos: [],
+                                              pecasCadastradas: 2 } }]
+        tela.importar(["pasta"])
+        verify(cartaoResumoVisivel(), "sem erro e com duas partes, o cartão do resumo")
+        Api.respostas = [{ ok: true, dados: { compras: [], erros: [], conflitos: [], jaEmCompras: 1 } }]
+        tela.importar(["pasta"])
+        compare(tela.resumoImportacao, "")
+        verify(!cartaoResumoVisivel(), "a importação seguinte, de uma parte, tira o resumo da anterior")
     }
 
     function test_n1_uma_nota_e_as_que_ja_estavam() {
@@ -277,8 +377,11 @@ TestCase {
         compare(janelaFalsa.abertas, ["TelaCompra"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         compare(janelaFalsa.avisos[0].tipo, "ok")
-        verify(janelaFalsa.avisos[0].texto.indexOf("3 peças novas cadastradas automaticamente") >= 0, janelaFalsa.avisos[0].texto)
-        verify(janelaFalsa.avisos[0].texto.indexOf("1 item com identificação duvidosa enviado para conferência") >= 0, janelaFalsa.avisos[0].texto)
+        // Revisão 35, achado 1b: duas partes vão ao cartão do resumo, inteiras; o aviso diz onde ele está.
+        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
+        verify(tela.resumoImportacao.indexOf("3 peças novas cadastradas automaticamente") >= 0, tela.resumoImportacao)
+        verify(tela.resumoImportacao.indexOf("1 item com identificação duvidosa enviado para conferência") >= 0,
+               tela.resumoImportacao)
     }
 
     function test_t111_singular_e_plural_com_erro() {
@@ -287,9 +390,11 @@ TestCase {
         tela.importar(["pasta"])
         compare(janelaFalsa.avisos.length, 1, JSON.stringify(janelaFalsa.avisos))
         compare(janelaFalsa.avisos[0].tipo, "erro")
-        verify(janelaFalsa.avisos[0].texto.indexOf("1 peça nova cadastrada automaticamente") >= 0, janelaFalsa.avisos[0].texto)
-        verify(janelaFalsa.avisos[0].texto.indexOf("2 itens com identificação duvidosa enviados para conferência") >= 0, janelaFalsa.avisos[0].texto)
-        verify(janelaFalsa.avisos[0].texto.indexOf("z.xml: falha") >= 0, janelaFalsa.avisos[0].texto)
+        // Revisão 35, achado 1: o resumo e o motivo no cartão da tela.
+        verify(tela.resumoImportacao.indexOf("1 peça nova cadastrada automaticamente") >= 0, tela.resumoImportacao)
+        verify(tela.resumoImportacao.indexOf("2 itens com identificação duvidosa enviados para conferência") >= 0,
+               tela.resumoImportacao)
+        compare(tela.errosImportacao, ["z.xml: falha"])
     }
 
     function test_a3_primeira_leitura_prende_fornecedores() {
@@ -384,7 +489,9 @@ TestCase {
         compare(Api.gravacoesDemoradas[0].comando, "compra_importar")
         compare(Api.gravacoesDemoradas[0].dados.caminhos.length, 2, JSON.stringify(Api.gravacoesDemoradas[0].dados))
         compare(janelaFalsa.avisos.length, 1)
-        verify(janelaFalsa.avisos[0].texto.indexOf("2 notas importadas") >= 0, janelaFalsa.avisos[0].texto)
+        // Revisão 35, achado 1b: três partes; o "2 notas importadas" fica no cartão do resumo.
+        compare(janelaFalsa.avisos[0].texto, avisoDoResumo)
+        verify(tela.resumoImportacao.indexOf("2 notas importadas") >= 0, tela.resumoImportacao)
     }
 
     function test_t111_h9_linha_item_editavel_motivo_e_baixou() {
@@ -566,6 +673,10 @@ def main():
         "%TEXTO_SITUACAO_COMPRA%": f"(function() {{\n{situacao_bloco}\n}})()",
         "%CONFERIR_COMPRA%": achar(r"^    function conferirCompra\(indice\) \{\n.*?^    \}\n", compras, "conferirCompra"),
         "%IMPORTAR%": achar(r"^    function importar\(arquivos\) \{\n.*?^    \}\n", compras, "importar"),
+        "%VIS_CARTAO_RESUMO%": achar(r"objectName: \"cartaoResumoImportacao\"[^}]*?\n\s*visible: ([^\n]+)\n", compras,
+                                     "visible do cartão do resumo", 1),
+        "%FECHAR_CARTAO_RESUMO%": achar(r"objectName: \"botaoFecharResumoImportacao\"[^}]*?\n\s*onClicked: ([^\n]+)\n",
+                                        compras, "Fechar do cartão do resumo", 1),
         "%CHAVE_NOTA%": achar(r"^    function chaveDaNota\(c\) \{\n.*?^    \}\n", compras, "chaveDaNota"),
         "%ARQUIVOS_NOTA%": achar(r"^    function arquivosDaNota\(c\) \{\n.*?^    \}\n", compras, "arquivosDaNota"),
         "%TEXTO_ARQUIVOS_NOTA%": achar(r"^    function textoArquivosDaNota\(c\) \{\n.*?^    \}\n", compras, "textoArquivosDaNota"),

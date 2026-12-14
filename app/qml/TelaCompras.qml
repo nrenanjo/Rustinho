@@ -22,6 +22,10 @@ FocusScope {
     // Notas de outro CNPJ: não entraram (nada foi gravado). Ficam à vista até
     // a pessoa descartar ou sair de Compras.
     property var naoImportadas: []
+    // Revisão 35, achado 1: os arquivos da última importação que não entraram ("nome: motivo"), no cartão da tela.
+    property var errosImportacao: []
+    // E o resumo do que entrou nessa importação (as notas, as peças novas…), no mesmo cartão.
+    property string resumoImportacao: ""
 
     function atualizarContagem() {
         const c = Api.chamar("compras_contagem", {})
@@ -70,6 +74,8 @@ FocusScope {
         let pendenciasIdentificacao = 0
         pendentes = []
         avisoPendentes = ""
+        errosImportacao = []
+        resumoImportacao = ""
         function terminar() {
             buscar()
             tela.guardarNaoImportadas(conflitos)
@@ -90,10 +96,23 @@ FocusScope {
             if (jaEmCompras > 0)
                 partes.push(jaEmCompras === 1 ? "1 nota já estava em Compras e não entrou de novo."
                                               : jaEmCompras + " notas já estavam em Compras e não entraram de novo.")
-            if (erros.length > 0)
-                janela.avisar((partes.length > 0 ? partes.join(" ") + "\n" : "")
-                              + erros.slice(0, 6).join("\n") + (erros.length > 6 ? "\n… e mais " + (erros.length - 6) : ""), "erro")
-            else if (partes.length > 0)
+            // Revisão 35, achado 1: o aviso tem até 4 linhas, e os arquivos que não entraram eram justamente o que
+            // sumia. Agora eles ficam no cartão "não entraram", na tela, com o motivo de cada um e o resumo do que
+            // entrou; o aviso só diz quantos (cabe sempre).
+            if (erros.length > 0) {
+                tela.resumoImportacao = partes.join(" ")
+                tela.errosImportacao = erros.slice()
+                janela.avisar(erros.length === 1 ? "1 arquivo não entrou. O motivo está na tela."
+                                                 : erros.length + " arquivos não entraram. Os motivos estão na tela.",
+                              "erro")
+            } else if (partes.length > 1) {
+                // Revisão 35, achado 1b: duas partes ou mais não cabiam no aviso na menor janela (as 4 davam 8 linhas
+                // a 340 px, e o aviso mostra 4) e sumiam em 4 s. O resumo fica no cartão "Importação concluída", uma
+                // parte por linha, até o "Fechar"; o aviso só diz onde ele está (cabe sempre). Com uma nota, a Compra
+                // abre por cima, e esta tela fica viva embaixo (a pilha empilha), com o cartão à espera.
+                tela.resumoImportacao = partes.join("\n")
+                janela.avisar("Importação concluída. O resumo está na tela de Compras.", "ok")
+            } else if (partes.length > 0)
                 janela.avisar(partes.join(" "), "ok")
             if (novas.length === 1)
                 janela.abrir("TelaCompra", { compraId: novas[0].id })
@@ -399,6 +418,79 @@ FocusScope {
                         tela.pendentes = []
                         tela.avisoPendentes = ""
                     }
+                }
+            }
+        }
+
+        // Revisão 35, achado 1: os arquivos da última importação que não entraram, cada um com o motivo, inteiros
+        // (sem corte). Muitos? A lista rola, numa altura limitada, como a de outro CNPJ. "Fechar" só tira da tela.
+        CartaoNotificacao {
+            id: cartaoNaoEntraram
+            objectName: "cartaoArquivosNaoEntraram"
+            z: 1
+            visible: tela.errosImportacao.length > 0
+            titulo: tela.errosImportacao.length === 1 ? "1 arquivo não entrou"
+                                                       : tela.errosImportacao.length + " arquivos não entraram"
+            texto: (tela.resumoImportacao !== "" ? tela.resumoImportacao + "\n" : "")
+                   + (tela.errosImportacao.length === 1 ? "Confira o arquivo e importe de novo."
+                                                        : "Confira os arquivos e importe de novo.")
+            Layout.fillWidth: true
+            ListView {
+                id: listaNaoEntraram
+                objectName: "listaArquivosNaoEntraram"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(contentHeight, Math.max(Tema.baixo ? 110 : 150, tela.height * 0.4 - 90))
+                clip: true
+                spacing: 4
+                boundsBehavior: Flickable.StopAtBounds
+                model: tela.errosImportacao
+                ScrollBar.vertical: ScrollBar { id: barraNaoEntraram }
+                delegate: Text {
+                    required property var modelData
+                    width: listaNaoEntraram.width
+                           - (listaNaoEntraram.contentHeight > listaNaoEntraram.height ? barraNaoEntraram.width + 4 : 0)
+                    text: modelData
+                    textFormat: Text.PlainText
+                    color: cartaoNaoEntraram.fixaErro
+                    font.family: Tema.texto
+                    font.pixelSize: 14
+                    wrapMode: Text.Wrap
+                }
+            }
+            Flow {
+                spacing: 12
+                Layout.fillWidth: true
+                BotaoCartao {
+                    objectName: "botaoFecharNaoEntraram"
+                    text: "Fechar"
+                    principal: false
+                    onClicked: {
+                        tela.errosImportacao = []
+                        tela.resumoImportacao = ""
+                    }
+                }
+            }
+        }
+
+        // Revisão 35, achado 1b: o resumo de uma importação sem erro que não cabe no aviso (duas partes ou mais), uma
+        // parte por linha, inteiro. Fica até o "Fechar" ou até a importação seguinte. Com erro, o resumo vai no cartão
+        // de cima ("não entraram"), e este não aparece.
+        CartaoNotificacao {
+            objectName: "cartaoResumoImportacao"
+            z: 1
+            visible: tela.errosImportacao.length === 0 && tela.resumoImportacao !== ""
+            icone: "check"
+            titulo: "Importação concluída"
+            texto: tela.resumoImportacao
+            Layout.fillWidth: true
+            Flow {
+                spacing: 12
+                Layout.fillWidth: true
+                BotaoCartao {
+                    objectName: "botaoFecharResumoImportacao"
+                    text: "Fechar"
+                    principal: false
+                    onClicked: tela.resumoImportacao = ""
                 }
             }
         }

@@ -17,6 +17,7 @@ Roda no `qmltestrunner` do Qt 6 (offscreen), com a `Selecao`, a `EscolherOpcao` 
   8. (revisão 33, M3) Escolher pelo cartão apaga o erro, e fechar os cartões devolve o foco ao campo.
   9. (revisão 33, M3 e B4, no texto dos .qml de verdade) Toda Selecao do app tem rótulo ou tituloDaEscolha: nenhuma
      janelinha abre com o "Escolha" genérico (antes, a do vale-troca da TelaVender abria assim).
+  R35 a8. Sem opções, a janelinha não abre vazia; a escolha fora da lista para na ponta, sem travar.
 
     python3 app/testes/qml_t072_selecao_ligacao.py [raiz do projeto]
 """
@@ -67,6 +68,13 @@ Item {
             tituloDaEscolha: "Grupo de Aluguel"
             modelo: ["Sem classificação", "Fixas"]
             indice: 0
+        }
+        Selecao {
+            id: vazia
+            y: 360
+            width: 300
+            rotulo: "Sem opções"
+            modelo: []
         }
         Painel {
             id: fundo
@@ -198,6 +206,24 @@ Item {
             compare(uf.indice, 6, "o cartão escolhido vira a escolha")
             compare(uf.erro, "", "escolher pelo cartão apaga o erro")
             tryCompare(uf.combo, "activeFocus", true, 2000, "fechar os cartões devolve o foco ao campo")
+        }
+
+        // Revisão 35, achado 8: sem opções, a janelinha não abre vazia; e uma escolha fora da lista não trava a tela
+        // (os passos são contados).
+        function test_r35_a8_lista_vazia_nao_abre() {
+            const c = cartoesDe(vazia)
+            verify(c !== null, "a Selecao vazia tem a janelinha de cartões")
+            vazia.abrirEscolha()
+            wait(150)
+            verify(!c.opened, "a janelinha abriu sem nenhuma opção")
+            const antes = vazia.indice
+            c.escolhida(5)
+            compare(vazia.indice, antes, "a escolha fora da lista mudou a Selecao vazia")
+            uf.indice = 1
+            cartoesDe(uf).escolhida(99)
+            compare(uf.indice, 7, "a escolha além do fim para no último")
+            cartoesDe(uf).escolhida(-4)
+            compare(uf.indice, 0, "a escolha antes do começo para no primeiro")
         }
     }
 }

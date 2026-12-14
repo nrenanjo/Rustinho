@@ -376,12 +376,28 @@ pub fn caixa(conn: &Connection, sessao_id: &str) -> Resultado<String> {
         }
         h.push_str("</table>");
     }
+    // 016 T097: os recebimentos do crediário que chegaram depois entram na mesma nota.
+    let mut depois = Vec::new();
     if r.chegou_depois > 0 {
-        h.push_str(&format!(
-            "<p class=\"nota\" style=\"margin-top:8pt\">Chegou depois do fechamento: {} {} (R$ {}), fora da conferência do dinheiro.</p>",
+        depois.push(format!(
+            "{} {} (R$ {})",
             r.chegou_depois,
             if r.chegou_depois == 1 { "venda" } else { "vendas" },
             r.chegou_depois_total
+        ));
+    }
+    if r.recebido_depois > 0 {
+        depois.push(format!(
+            "{} {} do crediário (R$ {})",
+            r.recebido_depois,
+            if r.recebido_depois == 1 { "recebimento" } else { "recebimentos" },
+            r.recebido_depois_total
+        ));
+    }
+    if !depois.is_empty() {
+        h.push_str(&format!(
+            "<p class=\"nota\" style=\"margin-top:8pt\">Chegou depois do fechamento: {}, fora da conferência do dinheiro.</p>",
+            depois.join(" e ")
         ));
     }
     if !r.movimentos.is_empty() {

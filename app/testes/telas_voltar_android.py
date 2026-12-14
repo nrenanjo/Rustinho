@@ -123,7 +123,13 @@ def esperar(condicao, segundos=15):
 
 def cenario_tela(placar, fotos, pasta, nome):
     ok = placar.ok
-    r = placar.abrir(pasta, nome, {}, fotos, f"V-{nome}-{JANELA}")
+    # 14/12 (t062g): como no telas_titulo_seta (t062f), a TelaDevolucao sem venda avisa "Venda não encontrada." e
+    # volta ao abrir (revisão 24, A3), antes de qualquer medida; ela abre com uma venda concluída da loja de teste.
+    props = {}
+    if nome == "TelaDevolucao":
+        props = {"vendaId": nav.ler(pasta, "SELECT id FROM venda WHERE situacao = 'concluida' ORDER BY rowid "
+                                           "LIMIT 1")[0][0]}
+    r = placar.abrir(pasta, nome, props, fotos, f"V-{nome}-{JANELA}")
     try:
         r.entrar("Ana")
         aberta = esperar(lambda: (r.pilha() or 0) >= 2, 20)

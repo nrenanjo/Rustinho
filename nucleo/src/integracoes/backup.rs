@@ -4352,10 +4352,12 @@ pub(crate) mod testes {
                  DROP TRIGGER sync_trabalho_i; DROP TRIGGER sync_trabalho_u; DROP TRIGGER sync_trabalho_d;
                  DELETE FROM alteracao WHERE tabela = 'trabalho';
                  DELETE FROM config WHERE chave = 'sync_inicio:trabalho';
-                 DROP INDEX trabalho_chave_aberta;
+                 DROP INDEX trabalho_chave;
                  ALTER TABLE trabalho DROP COLUMN anotado;
                  ALTER TABLE trabalho DROP COLUMN pela_troca;
                  ALTER TABLE trabalho DROP COLUMN guardado_aqui_ms;
+                 ALTER TABLE trabalho DROP COLUMN concluida_resumo;
+                 ALTER TABLE trabalho DROP COLUMN concluida_resultado;
                  CREATE UNIQUE INDEX trabalho_unico_chave ON trabalho(usuario_id, dispositivo_origem, tipo, alvo_id)
                      WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0;
                  PRAGMA user_version = 35;",
