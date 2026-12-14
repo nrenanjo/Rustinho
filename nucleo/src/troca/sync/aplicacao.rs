@@ -1099,8 +1099,15 @@ fn detectar_conclusoes_repetidas(conn: &Connection) -> Resultado<()> {
         let mut c = conn.prepare(
             "SELECT trabalho_id, group_concat(documento_id, ',') FROM
                (SELECT DISTINCT trabalho_id, documento_id FROM trabalho_conclusao
-                 WHERE documento_id <> '' ORDER BY trabalho_id, documento_id)
-              GROUP BY trabalho_id HAVING COUNT(*) > 1",
+                 WHERE documento_id <> '' AND trabalho_id <> '' ORDER BY trabalho_id, documento_id)
+              GROUP BY trabalho_id HAVING COUNT(*) > 1
+             UNION ALL
+             -- A mesma operação (comando, chave e pessoa) com dois documentos, inclusive a antiga sem rascunho.
+             SELECT CASE WHEN MAX(trabalho_id) = '' THEN operacao_hex ELSE MAX(trabalho_id) END,
+                    group_concat(documento_id, ',') FROM
+               (SELECT operacao_hex, documento_id, MAX(trabalho_id) AS trabalho_id FROM trabalho_conclusao
+                 WHERE documento_id <> '' GROUP BY operacao_hex, documento_id ORDER BY operacao_hex, documento_id)
+              GROUP BY operacao_hex HAVING COUNT(*) > 1",
         )?;
         let l = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?;
         l.collect::<Result<_, _>>()?
@@ -1111,7 +1118,7 @@ fn detectar_conclusoes_repetidas(conn: &Connection) -> Resultado<()> {
             "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)
              SELECT 'venda', ?1, ?2, ?3, '', ?4, 'trabalho_conclusao'
               WHERE NOT EXISTS (SELECT 1 FROM sync_conflito
-                                WHERE tipo = 'trabalho_conclusao' AND chave = ?1 AND perdeu = ?3)",
+                                WHERE tipo = 'trabalho_conclusao' AND perdeu = ?3)",
             params![trabalho, primeiro, documentos, tempo::agora()],
         )?;
     }

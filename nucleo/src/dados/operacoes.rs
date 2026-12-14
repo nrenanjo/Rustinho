@@ -263,7 +263,8 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
     inseridas += tx.execute(
         "INSERT OR IGNORE INTO trabalho_conclusao
          (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
-         SELECT 'hist-' || lower(hex(o.chave)), '', o.comando, lower(hex(o.chave)), o.usuario_id, '',
+         SELECT 'hist-' || lower(hex(o.chave)), '', o.comando, lower(hex(o.chave)), o.usuario_id,
+                CASE WHEN json_valid(o.resultado) THEN COALESCE(json_extract(o.resultado, '$.id'), '') ELSE '' END,
                 COALESCE(o.resumo, ''), o.resultado, o.feita_em
            FROM operacao_feita o
           WHERE o.comando IN ('venda_concluir', 'orcamento_salvar')
@@ -293,6 +294,33 @@ fn trabalhos_da_operacao(conn: &Connection, op: &Operacao) -> Resultado<Vec<(Str
         .collect())
 }
 
+/// As identidades que o autor do rascunho teria usado: (comando, autor, hex). Quem retoma o carrinho pode ser outra
+/// pessoa (um gerente), e a conclusão antiga, de antes do rascunho viajar, só se reconhece pela chave do autor.
+fn identidades_do_autor(tx: &Connection, trabalho_id: &str) -> Resultado<Vec<(&'static str, String, String)>> {
+    let linha: Option<(String, String, String)> = tx
+        .query_row(
+            "SELECT usuario_id, chave_operacao, estado_json FROM trabalho WHERE id = ?1 AND tipo = 'venda'",
+            [trabalho_id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+        )
+        .optional()?;
+    let Some((autor, chave, estado)) = linha else { return Ok(Vec::new()) };
+    let estado: Value = serde_json::from_str(&estado).unwrap_or(Value::Null);
+    let mut identidades = Vec::new();
+    for &comando in comandos_do_tipo("venda") {
+        let campo = if comando == "orcamento_salvar" { "chaveOrcamento" } else { "chaveVenda" };
+        for c in [chave.as_str(), estado[campo].as_str().unwrap_or("")] {
+            if c.trim().is_empty() {
+                continue;
+            }
+            let hex = hex_da_operacao(&identificar(comando, c.trim(), &autor, &Value::Null));
+            identidades.push((comando, autor.clone(), hex));
+        }
+    }
+    identidades.dedup();
+    Ok(identidades)
+}
+
 /// Recusa a conclusão antes de qualquer efeito financeiro. Sem trabalhoId, preserva o contrato dos clientes antigos;
 /// a chave ainda é verificada contra conclusões recebidas.
 pub fn exigir_trabalho_livre(
@@ -311,7 +339,15 @@ pub fn exigir_trabalho_livre(
         params![id, hex],
         |l| l.get(0),
     )?;
-    if concluida {
+    let mut do_autor = false;
+    for (_, _, hex) in identidades_do_autor(tx, id)? {
+        do_autor |= tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operacao_hex = ?1)",
+            [&hex],
+            |l| l.get::<_, bool>(0),
+        )?;
+    }
+    if concluida || do_autor {
         return Err(Erro::validacao(
             "Este trabalho já foi concluído em outro caixa ou por outra pessoa. Confira a conclusão antes de vender de novo.",
         ));
@@ -394,6 +430,21 @@ pub fn reservar_conclusao(tx: &Connection, trabalho_id: &str, op: Option<&Operac
             params![id, trabalho, op.comando, hex_da_operacao(op), op.usuario_id, op.resumo, crate::tempo::agora()],
         )?;
         reservas.push(id);
+        // Quem conclui não é o autor: a linha com a identidade do autor é o que denuncia a mesma venda feita antes,
+        // num computador que ainda não tinha trocado.
+        for (comando, autor, hex) in identidades_do_autor(tx, &trabalho)? {
+            if comando != op.comando || autor == op.usuario_id {
+                continue;
+            }
+            let id = crate::tempo::novo_id();
+            tx.execute(
+                "INSERT INTO trabalho_conclusao
+                 (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                 VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, 'null', ?7)",
+                params![id, trabalho, comando, hex, op.usuario_id, op.resumo, crate::tempo::agora()],
+            )?;
+            reservas.push(id);
+        }
     }
     Ok(reservas)
 }

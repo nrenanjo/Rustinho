@@ -585,6 +585,55 @@ fn t092_venda_antiga_sem_rascunho_impede_repetir_no_outro_computador() {
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 0);
 }
 
+/// rev016-codigo-5 2.3: o gerente retoma o carrinho de Ana, desativada; a venda antiga dela continua valendo.
+#[test]
+fn t092_gerente_nao_repete_a_venda_antiga_do_autor() {
+    use rustinho_nucleo::{caixa, operacoes};
+    let (mut a, mut b, ana, bruno) = loja();
+    usuarios::definir_gerente(&a.conn, &bruno, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    trocar(&mut a, &mut b);
+    let trabalho = guardar_venda(&b, &ana, &peca, "chave-da-ana");
+    let op = operacoes::identificar("venda_concluir", "chave-da-ana", &ana, &json!({}));
+    operacoes::marcar(&a.conn, &op, &json!({ "id": "v-antiga" })).unwrap();
+    operacoes::reconciliar_antigas(&a.conn).unwrap();
+    trocar(&mut a, &mut b);
+    usuarios::alterar(&b.conn, &ana, "Ana", false, None).unwrap();
+    caixa::abrir(&b.conn, &b.dispositivo, &bruno, "Caixa 2", "0").unwrap();
+    assert!(concluir_documento(&mut b, &bruno, &trabalho, &peca, "chave-da-ana", "venda_concluir", true).is_err());
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 0);
+}
+
+/// rev016-codigo-5 2.3.1: vendido de novo antes de a venda antiga chegar (pela autora ou pelo gerente): o aviso nasce.
+#[test]
+fn t092_venda_repetida_antes_de_a_antiga_chegar_gera_aviso() {
+    use rustinho_nucleo::{caixa, operacoes};
+    for pelo_gerente in [false, true] {
+        let (mut a, mut b, ana, bruno) = loja();
+        usuarios::definir_gerente(&a.conn, &bruno, true).unwrap();
+        let peca = peca_para_venda(&a, &ana);
+        trocar(&mut a, &mut b);
+        let trabalho = guardar_venda(&b, &ana, &peca, "chave-dupla");
+        let op = operacoes::identificar("venda_concluir", "chave-dupla", &ana, &json!({}));
+        operacoes::marcar(&a.conn, &op, &json!({ "id": "v-antiga" })).unwrap();
+        operacoes::reconciliar_antigas(&a.conn).unwrap();
+        let quem = if pelo_gerente { &bruno } else { &ana };
+        if pelo_gerente {
+            usuarios::alterar(&b.conn, &ana, "Ana", false, None).unwrap();
+        }
+        caixa::abrir(&b.conn, &b.dispositivo, quem, "Caixa 2", "0").unwrap();
+        concluir_documento(&mut b, quem, &trabalho, &peca, "chave-dupla", "venda_concluir", pelo_gerente).unwrap();
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            assert_eq!(
+                contar(banco, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"),
+                1,
+                "pelo gerente: {pelo_gerente}"
+            );
+        }
+    }
+}
+
 #[test]
 fn t092_gerente_e_orcamento_preservam_autoria_e_bloqueiam_repeticao() {
     use rustinho_nucleo::{caixa, estoque};
