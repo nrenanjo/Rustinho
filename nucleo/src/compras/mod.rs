@@ -1389,7 +1389,7 @@ fn itens_banco(conn: &Connection, compra_id: &str) -> Resultado<Vec<ItemBanco>> 
         {
             if situacao == "rascunho" && !fornecedor_id.is_empty() {
                 for it in &mut itens {
-                    if !it.acao.is_empty() || it.produto_id.is_some() {
+                    if it.peca_apagada || !it.acao.is_empty() || it.produto_id.is_some() {
                         continue;
                     }
                     let cod_comp = texto::compactar(&it.codigo_fornecedor);
@@ -2052,29 +2052,48 @@ pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
             // R13: escolher uma peça juntada liga à peça que ficou.
             (Some(crate::estoque::raiz(conn, &it.produto_id)?), ach)
         } else if acao == "nova" && acao_antes == "nova" && achado_antes == "importacao" {
-            if let Some(pid) = prod_antes.as_ref().filter(|pid| {
-                // 016 T094: a provisória apagada não volta pela "peça nova".
+            // 016 T094: a provisória apagada não volta pela "peça nova".
+            let disponivel = if let Some(pid) = &prod_antes {
                 conn.query_row(
-                    "SELECT 1 FROM produto WHERE id = ?1 AND id NOT IN (SELECT produto_id FROM produto_apagado)",
-                    [pid.as_str()],
-                    |_| Ok(true),
-                )
-                .optional()
-                .ok()
-                .flatten()
-                .unwrap_or(false)
-            }) {
-                (Some(pid.clone()), "importacao".into())
+                    "SELECT EXISTS(SELECT 1 FROM produto p WHERE p.id = ?1
+                       AND NOT EXISTS (SELECT 1 FROM produto_apagado a WHERE a.produto_id = p.id))",
+                    [pid],
+                    |l| l.get::<_, bool>(0),
+                )?
+            } else {
+                false
+            };
+            // Identificador na entrada: a ficha ainda prometia confirmar aquela provisória. A exclusão dela não vira o
+            // cadastro de outra peça.
+            if !it.produto_id.is_empty() && !disponivel {
+                return Err(Erro::campo(
+                    "pecaApagada",
+                    "A peça deste item foi apagada. Confira a compra e escolha outra peça ou cadastre uma nova.",
+                ));
+            }
+            if disponivel {
+                (prod_antes.clone(), "importacao".into())
             } else {
                 (None, String::new())
             }
         } else {
             (None, String::new())
         };
+        // A ficha mostra a peça apagada como pendente; a referência antiga fica na linha até a pessoa decidir.
+        let conservar_pedido = acao.is_empty()
+            && match (acao_antes.as_str(), prod_antes.as_deref()) {
+                ("ligar" | "nova", Some(pid)) => produtos::apagada(conn, pid)?,
+                _ => false,
+            };
+        let (acao_gravar, produto_id, achado_por) = if conservar_pedido {
+            (acao_antes.as_str(), prod_antes.clone(), achado_antes.clone())
+        } else {
+            (acao, produto_id, achado_por)
+        };
         conn.execute(
             "UPDATE compra_item SET acao = ?3, produto_id = ?4, fator = ?5, baixar_preco = ?6, achado_por = ?7
               WHERE id = ?1 AND compra_id = ?2",
-            params![it.id, e.id, acao, produto_id, fator, it.baixar_preco, achado_por],
+            params![it.id, e.id, acao_gravar, produto_id, fator, it.baixar_preco, achado_por],
         )?;
     }
     Ok(())
@@ -2230,7 +2249,12 @@ pub fn lancar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str) 
             }
         } else {
             let pid = it.produto_id.clone().ok_or_else(|| Erro::Interno("item ligado sem peça".into()))?;
-            conn.execute("UPDATE compra_item SET acao = 'ligar', produto_id = ?2 WHERE id = ?1", params![it.id, pid])?;
+            conn.execute(
+                "UPDATE compra_item
+                    SET acao = 'ligar', produto_id = ?2, fator = ?3, achado_por = ?4
+                  WHERE id = ?1",
+                params![it.id, pid, it.fator, it.achado_por],
+            )?;
             let (d, mudou_preco) = atualizar_custo(
                 conn,
                 dispositivo,

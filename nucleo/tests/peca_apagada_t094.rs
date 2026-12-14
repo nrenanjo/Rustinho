@@ -4,7 +4,7 @@
 //! Dados de mentira.
 
 use rustinho_nucleo::banco::Banco;
-use rustinho_nucleo::{caixa, compras, config, estoque, pessoas, produtos, usuarios, vendas};
+use rustinho_nucleo::{caixa, compras, config, estoque, pessoas, produtos, texto, usuarios, vendas};
 
 struct Loja {
     b: Banco,
@@ -63,6 +63,20 @@ fn t094_compra_em_rascunho_com_a_peca_apagada_pede_outra_e_nao_lanca() {
             [&l.peca],
         )
         .unwrap();
+    // B5: há outra peça compatível numa pendência resolvida. Apagar a escolha não autoriza trocar para ela.
+    let mut outra = produtos::ficha_nova(&l.b.conn).unwrap();
+    outra.nome = "Outra lâmpada H4".into();
+    outra.precos = vec![produtos::PrecoFicha { tabela: 1, preco: "30".into(), ..Default::default() }];
+    let q = produtos::salvar(&l.b.conn, &l.b.dispositivo, &l.u, &outra).unwrap();
+    l.b.conn
+        .execute(
+            "INSERT INTO xml_pendencia_identificacao
+                 (id, fornecedor_id, codigo_fornecedor, codigo_compacto, descricao, descricao_compacta, situacao,
+                  produto_id, resolvido_em)
+             VALUES ('pend-q', ?1, 'LH-4', ?2, 'Lampada H4 24V', ?3, 'resolvida', ?4, '2026-12-13T10:00:00Z')",
+            rusqlite::params![forn, texto::compactar("LH-4"), texto::compactar("Lampada H4 24V"), &q],
+        )
+        .unwrap();
     let pendentes = |l: &Loja| compras::listar_filtrada(&l.b.conn, "", "", 50).unwrap()[0].pendentes;
     assert_eq!(pendentes(&l), 0, "antes de apagar, o item está decidido");
     apagar(&l);
@@ -77,6 +91,23 @@ fn t094_compra_em_rascunho_com_a_peca_apagada_pede_outra_e_nao_lanca() {
     assert!(it["motivoPendencia"].as_str().unwrap().contains("foi apagada"), "{it}");
     assert_eq!(pendentes(&l), 1, "a lista conta o item como sem decisão");
     assert!(compras::listar_filtrada(&l.b.conn, "", "prontas", 50).unwrap().is_empty(), "não está pronta");
+
+    // Gravar o frete com a ficha aberta não apaga o motivo nem escolhe a outra peça.
+    compras::atualizar(
+        &l.b.conn,
+        &compras::CompraEntrada {
+            id: "cr-1".into(),
+            frete_extra: "3".into(),
+            itens: vec![compras::ItemEntrada { id: "ci-0".into(), fator: "1".into(), ..Default::default() }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let reaberta = compras::ficha(&l.b.conn, "cr-1").unwrap();
+    let it = serde_json::to_value(&reaberta.itens[0]).unwrap();
+    assert_eq!(it["acao"], "", "{it}");
+    assert!(it["motivoPendencia"].as_str().unwrap().contains("foi apagada"), "{it}");
+    assert_eq!(pendentes(&l), 1);
 
     // Lançar recusa, com o texto simples, e nada muda.
     let e = format!("{:?}", compras::lancar(&l.b.conn, &l.b.dispositivo, &l.u, "cr-1").expect_err("devia recusar"));

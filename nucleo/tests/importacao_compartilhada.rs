@@ -337,6 +337,32 @@ fn importou_por_compras_cadastra_pecas_novas_automaticamente_sem_mexer_em_estoqu
     assert!(n(&l, "SELECT COUNT(*) FROM conta_pagar") >= 1, "contas a pagar nascem somente no lançar");
 }
 
+#[test]
+fn t094_ficha_antiga_nao_cadastra_substituta_ao_lancar() {
+    let mut l = loja("t094-ficha-antiga", LOJA_CNPJ);
+    let arquivo = arquivo(&l, "compra");
+    let importada = l.ok("compra_importar", json!({ "caminho": arquivo }));
+    let id = importada["compras"][0]["id"].as_str().unwrap().to_string();
+    conferir_autorizacao(&mut l, &id, "135260000000001");
+
+    // A entrada é a que a ficha montou enquanto a provisória ainda existia.
+    let ficha_antiga = l.ok("compra_abrir", json!({ "id": id }));
+    let escolhas_antigas = escolhas_atuais(&ficha_antiga);
+    let pid = ficha_antiga["itens"][0]["peca"]["id"].as_str().unwrap().to_string();
+    assert_eq!(escolhas_antigas[0]["acao"], "nova");
+    assert_eq!(escolhas_antigas[0]["produtoId"], pid);
+    l.ok("produto_apagar", json!({ "id": pid }));
+
+    let pecas = n(&l, "SELECT COUNT(*) FROM produto");
+    let movimentos = n(&l, "SELECT COUNT(*) FROM estoque_movimento");
+    let resposta = l.chamar("compra_lancar", json!({ "id": id, "itens": escolhas_antigas, "gerarPagar": true }));
+    assert_eq!(resposta["ok"], false, "{resposta}");
+    assert_eq!(resposta["campo"], "pecaApagada", "{resposta}");
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM produto"), pecas, "nenhuma substituta foi cadastrada");
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM estoque_movimento"), movimentos);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM compra WHERE situacao = 'rascunho'"), 1);
+}
+
 /// Opção C + A6 (D-09): o caixa importa a compra e as peças novas nascem automaticamente sem expor custo/lucro;
 /// porém, se o gerente já editou o preço de uma peça provisória antes do lançamento, o caixa NÃO pode
 /// sobrescrever esse preço ao lançar (D-09 exige senha do gerente).

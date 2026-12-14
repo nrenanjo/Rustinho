@@ -1038,6 +1038,10 @@ fn t093_reativada_pelo_lote_a_compra_usa_o_fator_do_vinculo() {
         12_000,
         "o vínculo continua com a caixa de 12"
     );
+    // B4: o fator usado fica na linha, e o estorno retira as mesmas 24.
+    assert_eq!(conta(base.c(), "SELECT fator FROM compra_item WHERE id = 'ci-0'"), 12_000);
+    crate::compras::estornar(base.c(), &d, &u, "cr-1", "Conferência de teste").unwrap();
+    assert_eq!(crate::estoque::saldo(base.c(), &morta).unwrap(), 0, "o estorno retira as 24 peças");
 }
 
 #[test]

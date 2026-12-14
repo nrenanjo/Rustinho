@@ -189,6 +189,21 @@ FocusScope {
     // N-5 da re-revisão: a regra de "uma vez por tela" vale só para a gravação campo a campo; a ação explícita
     // (lançar) sempre oferece "Ver o registro" (`explicita`).
     function mostrarErro(r, explicita) {
+        // 016 T094 (B6): a ficha ficou velha. Recarrega e leva ao item que pede outra peça.
+        if (r.campo === "pecaApagada") {
+            const atual = Api.chamar("compra_abrir", { id: compra.id })
+            if (atual.ok) {
+                compra = atual.dados
+                const i = compra.itens.findIndex(it => it.acao === ""
+                    && it.motivoPendencia.indexOf("foi apagada") >= 0)
+                if (i >= 0)
+                    Qt.callLater(() => lista.positionViewAtIndex(i, ListView.Contain))
+                janela.avisar(r.erro, "erro")
+            } else {
+                janela.avisar("A peça foi apagada. Feche e abra esta compra para escolher outra.", "erro")
+            }
+            return
+        }
         if (r.campo === "freteExtra")
             freteExtra.erro = r.erro
         if (janela.ehReferenciaInconsistente(r) && referenciaOferecida && !explicita) {
