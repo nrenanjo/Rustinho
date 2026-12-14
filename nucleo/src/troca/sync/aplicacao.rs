@@ -1112,7 +1112,19 @@ fn detectar_conclusoes_repetidas(conn: &Connection) -> Resultado<()> {
         let l = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?;
         l.collect::<Result<_, _>>()?
     };
-    for (trabalho, documentos) in conclusoes {
+    let avisos: Vec<String> = conn
+        .prepare("SELECT perdeu FROM sync_conflito WHERE tipo = 'trabalho_conclusao'")?
+        .query_map([], |l| l.get(0))?
+        .collect::<Result<_, _>>()?;
+    for (trabalho, documentos) in &conclusoes {
+        let ids: Vec<&str> = documentos.split(',').collect();
+        let coberto = conclusoes.iter().map(|(_, d)| d).chain(avisos.iter()).any(|outros| {
+            let outros_ids: Vec<&str> = outros.split(',').collect();
+            outros_ids.len() > ids.len() && ids.iter().all(|id| outros_ids.contains(id))
+        });
+        if coberto {
+            continue;
+        }
         let primeiro = documentos.split(',').next().unwrap_or_default();
         conn.execute(
             "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)

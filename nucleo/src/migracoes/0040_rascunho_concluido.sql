@@ -4,10 +4,14 @@
 -- 0037. Se o computador A concluía a venda e caía antes de encerrar o rascunho, o rascunho chegava ao computador B sem
 -- a marca de concluído, e o "Continuar" em B deixava fazer a mesma venda de novo. Agora, na MESMA transação da
 -- operação, o rascunho com a mesma chave recebe o resumo e a resposta da primeira vez; as duas colunas viajam com o
--- rascunho, e B mostra "Operação já concluída" com o "Ver conclusão", como A. Todo rascunho que já existia nasce sem a
--- marca (vazio e NULL): nada muda para ele.
+-- rascunho, e B mostra "Operação já concluída" com o "Ver conclusão", como A.
 ALTER TABLE trabalho ADD COLUMN concluida_resumo TEXT NOT NULL DEFAULT '';
 ALTER TABLE trabalho ADD COLUMN concluida_resultado TEXT;
+
+-- Carrinhos de venda guardados até a estrutura 36 exigem conferência humana antes de concluir ou virar orçamento.
+-- A coluna viaja com o trabalho; os carrinhos criados depois desta migração nascem sem a marca.
+ALTER TABLE trabalho ADD COLUMN exige_conferencia INTEGER NOT NULL DEFAULT 0;
+UPDATE trabalho SET exige_conferencia = 1 WHERE tipo = 'venda';
 
 -- 016 (B1 e B3 da rev016-codigo-1): a conclusão de um trabalho em linha própria, que viaja mesmo com o rascunho apagado.
 CREATE TABLE trabalho_conclusao (

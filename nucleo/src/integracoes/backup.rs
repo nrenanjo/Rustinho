@@ -4287,7 +4287,7 @@ pub(crate) mod testes {
                 .map(|t| {
                     // Parecer 58, M-2: cada linha como a lista dos valores (`quote` de cada coluna, pelo
                     // `pragma_table_info`); o erro aparece (antes, um SQL inválido virava lista vazia em silêncio).
-                    let colunas: Vec<String> = c
+                    let mut colunas: Vec<String> = c
                         .prepare("SELECT name FROM pragma_table_info(?1) ORDER BY cid")
                         .unwrap()
                         .query_map([&t], |l| l.get(0))
@@ -4295,6 +4295,9 @@ pub(crate) mod testes {
                         .collect::<Result<_, _>>()
                         .unwrap();
                     assert!(!colunas.is_empty(), "a tabela {t} tem colunas");
+                    if t == "trabalho" {
+                        colunas.retain(|c| c != "exige_conferencia");
+                    }
                     let expr =
                         colunas.iter().map(|k| format!("quote(\"{k}\")")).collect::<Vec<_>>().join(" || ',' || ");
                     let mut linhas: Vec<String> = c
@@ -4365,6 +4368,7 @@ pub(crate) mod testes {
                  ALTER TABLE trabalho DROP COLUMN guardado_aqui_ms;
                  ALTER TABLE trabalho DROP COLUMN concluida_resumo;
                  ALTER TABLE trabalho DROP COLUMN concluida_resultado;
+                 ALTER TABLE trabalho DROP COLUMN exige_conferencia;
                  CREATE UNIQUE INDEX trabalho_unico_chave ON trabalho(usuario_id, dispositivo_origem, tipo, alvo_id)
                      WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0;
                  PRAGMA user_version = 35;",
@@ -4471,6 +4475,7 @@ pub(crate) mod testes {
         let mut b = Banco::abrir(&caminho).unwrap();
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM operacao_feita"), 0, "a limpeza veio depois");
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 3);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'venda' AND exige_conferencia = 1"), 4);
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 3);
         let primeira = contar(&b.conn, "SELECT MIN(seq) FROM alteracao WHERE tabela = 'trabalho_conclusao'");
         let trabalho = contar(&b.conn, "SELECT MIN(seq) FROM alteracao WHERE tabela = 'trabalho'");
@@ -4483,6 +4488,7 @@ pub(crate) mod testes {
         assert!(crate::operacoes::conclusao_do_trabalho(&b.conn, "t-b2-livre").unwrap().is_none());
 
         restaurar(&mut b.conn, Some(&caminho), &copia, false, "1111").unwrap();
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'venda' AND exige_conferencia = 1"), 4);
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 3);
         // Publicadas já na restauração, sem precisar reabrir.
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 3);

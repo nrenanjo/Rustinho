@@ -638,6 +638,7 @@ pub struct ResumoTrabalho {
     /// pessoa resolvem campo a campo, sem o aviso.
     pub cadastro_mudou: bool,
     pub usou_versao_anterior: bool,
+    pub exige_conferencia: bool,
     pub ja_concluida: bool,
     pub resumo_concluida: String,
     pub criado_em: String,
@@ -740,6 +741,7 @@ struct LinhaBruta {
     /// da primeira vez, gravados na transação da operação e vindos com o rascunho pela troca.
     concluida_resumo: String,
     concluida_resultado: Option<String>,
+    exige_conferencia: bool,
 }
 
 /// 016 T081 F4: de outro computador sem ter vindo pela troca = veio num backup (`DR-6`).
@@ -868,6 +870,7 @@ fn avaliar_linha(
         motivo_conflito,
         cadastro_mudou,
         usou_versao_anterior,
+        exige_conferencia: l.exige_conferencia,
         ja_concluida,
         resumo_concluida,
         criado_em: l.criado_em.clone(),
@@ -892,7 +895,8 @@ fn carregar_linhas(
                 t.estado_json, t.resumo_sha256, t.estado_anterior_json, t.resumo_anterior_sha256,
                 t.percurso_json, t.base_atualizado_em, t.chave_operacao, t.situacao,
                 t.conflito_origem, t.criado_em, t.atualizado_em, t.atualizado_ms, t.anotado,
-                t.pela_troca, t.guardado_aqui_ms, t.concluida_resumo, t.concluida_resultado
+                t.pela_troca, t.guardado_aqui_ms, t.concluida_resumo, t.concluida_resultado,
+                t.exige_conferencia
            FROM trabalho t
            LEFT JOIN usuario u ON u.id = t.usuario_id
           WHERE {filtro_sql}
@@ -927,6 +931,7 @@ fn carregar_linhas(
                 guardado_aqui_ms: l.get(23)?,
                 concluida_resumo: l.get(24)?,
                 concluida_resultado: l.get(25)?,
+                exige_conferencia: l.get::<_, i64>(26)? != 0,
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;

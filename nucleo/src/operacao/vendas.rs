@@ -1541,8 +1541,10 @@ mod comandos {
 
     fn venda_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let trabalho_id = dados["trabalhoId"].as_str().unwrap_or("").to_string();
+        let conferido = dados["conferido"].as_bool() == Some(true);
         let d: vendas::VendaEntrada = ler(dados)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        operacoes::exigir_conferencia(&tx, &trabalho_id, conferido)?;
         operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
         let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
         let id = vendas::concluir(&tx, p.disp, p.usuario_id, &d)?;
@@ -1555,9 +1557,11 @@ mod comandos {
 
     fn orcamento_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let trabalho_id = dados["trabalhoId"].as_str().unwrap_or("").to_string();
+        let conferido = dados["conferido"].as_bool() == Some(true);
         let d: vendas::VendaEntrada = ler(dados)?;
         let caixa_nome = config::nome_caixa(p.conn)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        operacoes::exigir_conferencia(&tx, &trabalho_id, conferido)?;
         operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
         let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
         let id = vendas::salvar_orcamento(&tx, p.disp, p.usuario_id, &caixa_nome, &d)?;

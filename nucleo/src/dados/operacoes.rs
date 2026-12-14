@@ -250,7 +250,8 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
                      (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
                      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
                       WHERE NOT EXISTS
-                        (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4)",
+                        (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4
+                           AND documento_id = ?6)",
                     params![
                         crate::tempo::novo_id(), id, comando, hex, operador, documento_id, resumo, resultado, feita_em
                     ],
@@ -263,12 +264,17 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
     inseridas += tx.execute(
         "INSERT OR IGNORE INTO trabalho_conclusao
          (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
-         SELECT 'hist-' || lower(hex(o.chave)), '', o.comando, lower(hex(o.chave)), o.usuario_id,
+         SELECT 'hist-' || lower(hex(o.chave)) || '-' ||
+                CASE WHEN json_valid(o.resultado) THEN COALESCE(json_extract(o.resultado, '$.id'), '') ELSE '' END,
+                '', o.comando, lower(hex(o.chave)), o.usuario_id,
                 CASE WHEN json_valid(o.resultado) THEN COALESCE(json_extract(o.resultado, '$.id'), '') ELSE '' END,
                 COALESCE(o.resumo, ''), o.resultado, o.feita_em
            FROM operacao_feita o
           WHERE o.comando IN ('venda_concluir', 'orcamento_salvar')
-            AND NOT EXISTS (SELECT 1 FROM trabalho_conclusao c WHERE c.operacao_hex = lower(hex(o.chave)))",
+            AND NOT EXISTS (SELECT 1 FROM trabalho_conclusao c
+                             WHERE c.operacao_hex = lower(hex(o.chave))
+                               AND c.documento_id = CASE WHEN json_valid(o.resultado)
+                                   THEN COALESCE(json_extract(o.resultado, '$.id'), '') ELSE '' END)",
         [],
     )?;
     Ok(inseridas)
@@ -319,6 +325,23 @@ fn identidades_do_autor(tx: &Connection, trabalho_id: &str) -> Resultado<Vec<(&'
     }
     identidades.dedup();
     Ok(identidades)
+}
+
+/// Carrinhos anteriores à atualização só podem ser usados depois da conferência em Vendas.
+pub fn exigir_conferencia(tx: &Connection, trabalho_id: &str, conferido: bool) -> Resultado<()> {
+    if !conferido && !trabalho_id.trim().is_empty() {
+        let antigo: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trabalho WHERE id = ?1 AND tipo = 'venda' AND exige_conferencia <> 0)",
+            [trabalho_id.trim()],
+            |l| l.get(0),
+        )?;
+        if antigo {
+            return Err(crate::erro::Erro::validacao(
+                "Confira em Vendas se este carrinho já não foi vendido antes de continuar.",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Recusa a conclusão antes de qualquer efeito financeiro. Sem trabalhoId, preserva o contrato dos clientes antigos;

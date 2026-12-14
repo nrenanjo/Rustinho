@@ -39,6 +39,8 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     property string rascunhoId: ""
+    property bool exigeConferencia: false
+    property bool conferenciaAceita: false
     property string rascunhoStatus: ""
     property bool rascunhoFalhou: false
     // FALHA-04: chave da venda (e do orçamento) que está sendo montada; a
@@ -90,7 +92,8 @@ FocusScope {
             cheques: painelCheque.dados(),
             encomendaId: encomendaCarregada,
             osId: osCarregada,
-            trabalhoId: trabalhoDesativadoId || rascunhoId
+            trabalhoId: trabalhoDesativadoId || rascunhoId,
+            conferido: conferenciaAceita
         }
     }
 
@@ -206,6 +209,8 @@ FocusScope {
                     alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || ""
                 })
                 rascunhoId = ""
+                exigeConferencia = false
+                conferenciaAceita = false
                 rascunhoStatus = ""
                 rascunhoFalhou = false
             }
@@ -423,6 +428,8 @@ FocusScope {
     }
 
     function limparCamposVenda() {
+        exigeConferencia = false
+        conferenciaAceita = false
         chaveVenda = Api.novaChave()
         chaveOrcamento = Api.novaChave()
         carrinho = []
@@ -566,7 +573,23 @@ FocusScope {
         receber.abrirCom(calculo.total)
     }
 
+    function confirmarCarrinhoAntigo(continuar) {
+        if (!exigeConferencia || conferenciaAceita)
+            return false
+        janela.confirmarComManter(
+            "Conferir carrinho",
+            "Este carrinho foi guardado antes da atualização. Confira em Vendas se ele já não foi vendido.",
+            "Já conferi, continuar",
+            () => {
+                conferenciaAceita = true
+                continuar()
+            }, "principal", "Voltar")
+        return true
+    }
+
     function concluir(pagamentos) {
+        if (confirmarCarrinhoAntigo(() => concluir(pagamentos)))
+            return
         // B1: a venda vai ligada ao trabalho guardado; sem guardar, não conclui.
         if (!guardarRascunhoAgora()) {
             receber.erro = "Não foi possível guardar o carrinho."
@@ -587,6 +610,8 @@ FocusScope {
     }
 
     function salvarOrcamento(dias, observacoes) {
+        if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
+            return
         if (!guardarRascunhoAgora())
             return
         const e = entrada()
@@ -1738,6 +1763,8 @@ FocusScope {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
+            exigeConferencia = !!(rec.resumo && rec.resumo.exigeConferencia)
+            conferenciaAceita = false
             restaurarRetrato(rec.estado)
             rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
             rascunhoFalhou = false

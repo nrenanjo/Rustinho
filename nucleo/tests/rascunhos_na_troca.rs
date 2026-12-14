@@ -773,6 +773,98 @@ fn t095_fechar_y_nao_apaga_contagem_de_x_da_ana() {
     assert_eq!(preservado.estado["obs"], "Conferir notas");
 }
 
+/// A 0040 marca os carrinhos antigos; guardar de novo e trocar de caixa não retiram a exigência.
+#[test]
+fn t092_carrinho_antigo_exige_conferencia_para_venda_e_orcamento() {
+    use rustinho_nucleo::{caixa, estoque};
+    for comando in ["venda_concluir", "orcamento_salvar"] {
+        let (mut a, mut b, ana, _) = loja();
+        let peca = peca_para_venda(&a, &ana);
+        caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+        let chave = format!("carrinho-{comando}");
+        let trabalho = guardar_venda(&a, &ana, &peca, &chave);
+        let marcado = |banco: &Banco| {
+            painel(banco, &ana).meus.iter().find(|r| r.id == trabalho).unwrap().exige_conferencia
+        };
+        assert!(!marcado(&a), "um carrinho novo não é marcado");
+        // Equivale à marca que a 0040 põe nas linhas de venda da estrutura 36.
+        a.conn.execute("UPDATE trabalho SET exige_conferencia = 1 WHERE id = ?1", [&trabalho]).unwrap();
+        trocar(&mut a, &mut b);
+        assert!(marcado(&b));
+        let edicao = GuardarEntrada {
+            id: trabalho.clone(),
+            tipo: "venda".into(),
+            titulo: "Carrinho editado".into(),
+            estado: json!({ "itens": [{ "produtoId": peca, "quantidade": "1" }],
+                            "chaveVenda": chave, "chaveOrcamento": format!("{chave}-orc") }),
+            chave_operacao: chave.clone(),
+            ..Default::default()
+        };
+        recuperacao::guardar(&b.conn, &b.dispositivo, &ana, edicao).unwrap();
+        trocar(&mut a, &mut b);
+        assert!(marcado(&a));
+        let chave_documento = if comando == "orcamento_salvar" { format!("{chave}-orc") } else { chave.clone() };
+        let erro = concluir_documento(&mut b, &ana, &trabalho, &peca, &chave_documento, comando, false).unwrap_err();
+        assert!(erro.to_string().contains("Confira em Vendas"), "{erro}");
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda"), 0);
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda_pagamento"), 0);
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'venda'"), 0);
+
+        let pagamentos = if comando == "venda_concluir" {
+            json!([{ "forma": "dinheiro", "valor": "30" }])
+        } else {
+            json!([])
+        };
+        let dados = json!({
+            "trabalhoId": trabalho,
+            "conferido": true,
+            "itens": [{ "produtoId": peca, "quantidade": "1" }],
+            "tabela": 1,
+            "pagamentos": pagamentos
+        });
+        let feito = chamar_documento(&mut b, &ana, &chave_documento, comando, false, dados).unwrap();
+        assert_eq!(feito["tipo"], if comando == "venda_concluir" { "venda" } else { "orcamento" });
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda"), 1);
+        let saldo = if comando == "venda_concluir" { 4_000 } else { 5_000 };
+        assert_eq!(estoque::saldo(&b.conn, &peca).unwrap(), saldo);
+    }
+}
+
+#[test]
+fn t092_aviso_de_trabalho_cobre_subconjunto_da_mesma_operacao() {
+    let (mut a, mut b, _, _) = loja();
+    for (id, operacao, documento) in
+        [("c-a", "operacao-um", "v-a"), ("c-b", "operacao-um", "v-b"), ("c-c", "operacao-dois", "v-c")]
+    {
+        a.conn
+            .execute(
+                "INSERT INTO trabalho_conclusao
+                 (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                 VALUES (?1, 'mesmo-carrinho', 'venda_concluir', ?2, 'ana', ?3, '', '{}', '2026-12-14')",
+                rusqlite::params![id, operacao, documento],
+            )
+            .unwrap();
+    }
+    trocar(&mut a, &mut b);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"), 1);
+}
+
+#[test]
+fn t092_conclusoes_historicas_com_documentos_distintos_viajam_ambas() {
+    use rustinho_nucleo::operacoes;
+    let (mut a, mut b, ana, _) = loja();
+    let op = operacoes::identificar("venda_concluir", "chave-historica", &ana, &json!({}));
+    operacoes::marcar(&a.conn, &op, &json!({ "id": "v-a" })).unwrap();
+    operacoes::marcar(&b.conn, &op, &json!({ "id": "v-b" })).unwrap();
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+    assert_eq!(operacoes::reconciliar_antigas(&b.conn).unwrap(), 1);
+    trocar(&mut a, &mut b);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"), 1);
+}
+
 fn sha256_de(texto: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
