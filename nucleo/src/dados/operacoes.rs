@@ -258,6 +258,18 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
             }
         }
     }
+    // A venda feita cujo rascunho já não existe nesta cópia também leva a identidade dela: outro computador pode
+    // ainda ter o carrinho (cópias restauradas em sequência). Sem trabalho e sem documento: só impede repetir.
+    inseridas += tx.execute(
+        "INSERT OR IGNORE INTO trabalho_conclusao
+         (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+         SELECT 'hist-' || lower(hex(o.chave)), '', o.comando, lower(hex(o.chave)), o.usuario_id, '',
+                COALESCE(o.resumo, ''), o.resultado, o.feita_em
+           FROM operacao_feita o
+          WHERE o.comando IN ('venda_concluir', 'orcamento_salvar')
+            AND NOT EXISTS (SELECT 1 FROM trabalho_conclusao c WHERE c.operacao_hex = lower(hex(o.chave)))",
+        [],
+    )?;
     Ok(inseridas)
 }
 

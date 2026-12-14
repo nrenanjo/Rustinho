@@ -567,6 +567,24 @@ fn t092_aviso_de_duplicidade_nasce_com_o_lote_recebido() {
     assert_eq!(contar(&b, "SELECT COUNT(DISTINCT documento_id) FROM trabalho_conclusao"), 2);
 }
 
+/// rev016-codigo-4: a cópia restaurada tem a venda feita e já não tem o rascunho; o outro computador ainda o tem.
+#[test]
+fn t092_venda_antiga_sem_rascunho_impede_repetir_no_outro_computador() {
+    use rustinho_nucleo::{caixa, operacoes};
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&b, &ana, &peca, "chave-restaurada");
+    let op = operacoes::identificar("venda_concluir", "chave-restaurada", &ana, &json!({}));
+    operacoes::marcar(&a.conn, &op, &json!({ "id": "v-antiga" })).unwrap();
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    trocar(&mut a, &mut b);
+    assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "chave-restaurada", "venda_concluir", false).is_err());
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 0);
+}
+
 #[test]
 fn t092_gerente_e_orcamento_preservam_autoria_e_bloqueiam_repeticao() {
     use rustinho_nucleo::{caixa, estoque};
