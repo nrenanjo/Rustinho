@@ -245,7 +245,7 @@ FocusScope {
                 motivo: "Ficha de peça salva pelo gerente"
             }, () => {})
             trabalhoDesativadoId = ""
-        } else if (rascunhoId !== "" || alterado) {
+        } else if (rascunhoId !== "") {
             Api.chamar("trabalho_concluir", {
                 id: rascunhoId,
                 tipo: "peca",
@@ -273,12 +273,6 @@ FocusScope {
         }
         if (rascunhoId !== "") {
             Api.chamar("trabalho_descartar", { id: rascunhoId, motivo: "Descartado na ficha de peça" })
-        } else if (alterado) {
-            Api.chamar("trabalho_concluir", {
-                id: "",
-                tipo: "peca",
-                alvoId: ficha && ficha.id ? ficha.id : ""
-            })
         }
         rascunhoId = ""
         rascunhoStatus = ""

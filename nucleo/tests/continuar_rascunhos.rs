@@ -116,11 +116,11 @@ fn t081_em_andamento_anotar_e_concluir() {
     let r = achar(&b).unwrap();
     assert!(r.anotado && !r.em_andamento, "o anotado não está em andamento");
 
-    // Reaberto e mexido: volta a estar em andamento (o mesmo rascunho, sem duplicar).
+    // Reaberto e mexido: a gravação automática conserva a anotação.
     recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, mesmo("Amortecedor dianteiro", false)).unwrap();
     let p = painel(&b, &ana.id);
     assert_eq!(p.meus.len(), 1, "um rascunho só");
-    assert!(p.meus[0].em_andamento && !p.meus[0].anotado);
+    assert!(p.meus[0].anotado && !p.meus[0].em_andamento);
 
     // Salvou a ficha: o rascunho sai.
     assert!(recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana.id, &g.id, "", "").unwrap());

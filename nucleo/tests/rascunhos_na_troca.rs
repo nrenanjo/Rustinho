@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rustinho_nucleo::banco::Banco;
 use rustinho_nucleo::recuperacao::{self, GuardarEntrada};
-use rustinho_nucleo::{sync, usuarios};
+use rustinho_nucleo::{produtos, sync, usuarios};
 use serde_json::json;
 
 fn levar(de: &Banco, para: &mut Banco) -> usize {
@@ -57,6 +57,13 @@ fn peca(id: &str, alvo: &str, nome: &str, anotar: bool) -> GuardarEntrada {
         anotar,
         ..Default::default()
     }
+}
+
+fn peca_cadastrada(b: &Banco, usuario: &str) -> String {
+    let mut f = produtos::ficha_nova(&b.conn).unwrap();
+    f.nome = "Correia".into();
+    f.precos = vec![produtos::PrecoFicha { tabela: 1, preco: "30".into(), ..Default::default() }];
+    produtos::salvar(&b.conn, &b.dispositivo, usuario, &f).unwrap()
 }
 
 fn painel(b: &Banco, usuario: &str) -> recuperacao::PainelTrabalhos {
@@ -261,6 +268,55 @@ fn t096_abrir_a_peca_nao_sobrescreve_o_rascunho_vindo_do_outro_computador() {
     assert!(painel(&a, &ana).meus.iter().any(|r| r.id == de_a.id), "e continua em A");
 }
 
+#[test]
+fn t096_anotacao_e_outro_trabalho_sobrevivem_ao_descarte_sem_id() {
+    let b = Banco::em_memoria().unwrap();
+    let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
+    let alvo = peca_cadastrada(&b, &ana);
+    let anotado = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", &alvo, "Edição A", true)).unwrap();
+    let outro = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", &alvo, "Edição B", false)).unwrap();
+    assert_ne!(anotado.id, outro.id);
+
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&anotado.id, &alvo, "Edição A retomada", false)).unwrap();
+    assert!(painel(&b, &ana).meus.iter().any(|r| r.id == anotado.id && r.anotado));
+    assert!(!recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana, "", "peca", &alvo).unwrap());
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 2);
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &outro.id, "", "").unwrap().unwrap();
+    assert_eq!(aberto.estado["nome"], "Edição B");
+}
+
+#[test]
+fn t096_id_desaparecido_nao_sobrescreve_outro_trabalho() {
+    let b = Banco::em_memoria().unwrap();
+    let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
+    let alvo = peca_cadastrada(&b, &ana);
+    let antigo = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", &alvo, "Antigo", true)).unwrap();
+    let outro = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca("", &alvo, "Outro", false)).unwrap();
+    recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana, &antigo.id, "", "").unwrap();
+
+    let novo = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&antigo.id, &alvo, "Novo", false)).unwrap();
+    assert_ne!(novo.id, antigo.id);
+    assert_ne!(novo.id, outro.id);
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &outro.id, "", "").unwrap().unwrap();
+    assert_eq!(aberto.estado["nome"], "Outro");
+}
+
+#[test]
+fn t096_volta_de_b_para_a_nao_reaproveita_trabalho_sem_id() {
+    let (mut a, mut b, ana, _) = loja();
+    let alvo = peca_cadastrada(&a, &ana);
+    trocar(&mut a, &mut b);
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", &alvo, "Edição A", false)).unwrap();
+    trocar(&mut a, &mut b);
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&original.id, &alvo, "Edição B", false)).unwrap();
+    trocar(&mut a, &mut b);
+
+    let novo = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", &alvo, "Nova edição A", false)).unwrap();
+    assert_ne!(novo.id, original.id);
+    let aberto = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &original.id, "", "").unwrap().unwrap();
+    assert_eq!(aberto.estado["nome"], "Edição B");
+}
+
 /// 016 T092 (análise 37, achado 1): A concluiu a venda e caiu antes de encerrar o rascunho. A marca de operação feita
 /// é só de A; o rascunho chegava a B sem ela, e o "Continuar" em B deixava fazer a mesma venda de novo. Agora a
 /// conclusão marca o rascunho na mesma transação, e a marca viaja com ele.
@@ -328,6 +384,39 @@ fn t095_contagem_do_caixa_aberto_em_outro_computador_nao_sai_dos_rascunhos() {
     trocar(&mut a, &mut b);
     let depois = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
     assert!(depois.resumo.caixa_fechado, "fechado em A: em B a contagem não serve mais");
+}
+
+#[test]
+fn t095_fechar_y_nao_apaga_contagem_de_x_da_ana() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bruno) = loja();
+    let x = caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "50").unwrap();
+    let contagem = GuardarEntrada {
+        tipo: "caixa".into(),
+        alvo_id: x,
+        titulo: "Fechamento do Caixa 1".into(),
+        estado: json!({ "contado": "123,45", "obs": "Conferir notas" }),
+        ..Default::default()
+    };
+    let guardado = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, contagem).unwrap();
+    usuarios::definir_gerente(&a.conn, &bruno, true).unwrap();
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+
+    let y = caixa::abrir(&b.conn, &b.dispositivo, &bruno, "Caixa 2", "50").unwrap();
+    let aberto =
+        recuperacao::gerente_abrir_desativado(&b.conn, &b.dispositivo, &bruno, &guardado.id, "Conferir contagem")
+            .unwrap();
+    assert_ne!(aberto.resumo.alvo_id, y);
+    assert_eq!(aberto.estado["contado"], "123,45");
+
+    caixa::fechar(&b.conn, &b.dispositivo, &bruno, "50", "").unwrap();
+    assert!(recuperacao::gerente_concluir_desativado(&b.conn, &b.dispositivo, &bruno, &guardado.id, "Fechamento")
+        .is_err());
+    trocar(&mut a, &mut b);
+    let preservado = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &guardado.id, "", "").unwrap().unwrap();
+    assert_eq!(preservado.estado["contado"], "123,45");
+    assert_eq!(preservado.estado["obs"], "Conferir notas");
 }
 
 fn sha256_de(texto: &str) -> String {

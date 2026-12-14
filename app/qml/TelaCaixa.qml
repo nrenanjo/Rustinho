@@ -104,9 +104,11 @@ FocusScope {
                 rascunho.concluir()
             } else {
                 // A contagem não é deste caixa: a tela não pode gravar por cima dela.
-                rascunho.rascunhoId = ""
                 janela.avisar("Esta contagem é de um caixa que continua aberto em outro computador. Ela fica nos Rascunhos para fechar lá.", "info")
             }
+            // B7: a tela se desliga do trabalho do outro caixa; fechar o deste não o apaga.
+            rascunho.rascunhoId = ""
+            trabalhoDesativadoId = ""
             return
         }
         fechar.abrirCom(est)

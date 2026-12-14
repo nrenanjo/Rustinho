@@ -466,22 +466,18 @@ pub fn guardar(
     let recuado = relogio_recuado_em(conn, dispositivo_id, ms)?;
     let agora = tempo::agora();
 
-    // Procura se já existe um trabalho aberto/abandonado para (usuario_id, dispositivo_id, tipo, alvo_id)
-    // ou pelo id informado. Linhas `sem_conserto` ou de outro caixa (`conflito_origem <> 0`) nunca são
-    // sobrescritas silenciosamente (ficam preservadas no banco para conferência/suporte).
-    // 016 T081 F4: o rascunho que veio pela troca (começado no outro computador) é da pessoa e continua aqui. Uma
-    // ficha nova (alvo vazio) só casa pelo id: pela chave, a segunda "Nova peça" sobrescrevia a primeira.
-    // 016 T096 (análise 37, achado 6): pela chave (a tela aberta pelo caminho normal, ainda sem o id) só casa o
-    // rascunho de queda deste computador, nunca o anotado nem o que veio do outro computador: esses só se continuam
-    // pelos Rascunhos, com o id. O assistente das pendências (um retrato por pessoa, aberto pela chave) fica como era.
+    // Procura o trabalho pelo id informado. Linhas `sem_conserto` ou de outro caixa (`conflito_origem <> 0`) nunca
+    // são sobrescritas silenciosamente (ficam preservadas no banco para conferência/suporte).
+    // 016 T081 F4: o rascunho que veio pela troca é da pessoa e continua aqui.
+    // 016 T096 (B8 da rev016-codigo-1): sem id, a ficha começa outro trabalho; o anterior continua nos Rascunhos.
+    // Só o assistente das pendências (um retrato por pessoa) continua a ser achado pela chave.
     let existente: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT id, estado_json, resumo_sha256, base_atualizado_em FROM trabalho
               WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0
                 AND usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
                 AND ((?5 <> '' AND id = ?5)
-                     OR (?4 <> '' AND tipo = ?3 AND alvo_id = ?4
-                         AND (tipo = 'pendencias_xml' OR (anotado = 0 AND pela_troca = 0))))
+                     OR (?5 = '' AND tipo = 'pendencias_xml' AND tipo = ?3 AND alvo_id = ?4))
               ORDER BY (?5 <> '' AND id = ?5) DESC, atualizado_ms DESC
               LIMIT 1",
             params![usuario_id, dispositivo_id, tipo, alvo_id, d.id.trim()],
@@ -517,7 +513,7 @@ pub fn guardar(
                             atualizado_em = ?8,
                             atualizado_ms = ?9,
                             guardado_aqui_ms = ?9,
-                            anotado = ?11
+                            anotado = CASE WHEN ?11 <> 0 THEN 1 ELSE anotado END
                       WHERE id = ?10",
                     params![
                         titulo,
@@ -550,7 +546,7 @@ pub fn guardar(
                             atualizado_em = ?8,
                             atualizado_ms = ?9,
                             guardado_aqui_ms = ?9,
-                            anotado = ?11
+                            anotado = CASE WHEN ?11 <> 0 THEN 1 ELSE anotado END
                       WHERE id = ?10",
                     params![
                         titulo,
@@ -570,13 +566,7 @@ pub fn guardar(
             id_atual
         }
         None => {
-            let id_pedido = d.id.trim();
-            let id_ocupado: bool = if id_pedido.is_empty() {
-                false
-            } else {
-                conn.query_row("SELECT EXISTS(SELECT 1 FROM trabalho WHERE id = ?1)", [id_pedido], |l| l.get(0))?
-            };
-            let novo_id = if id_pedido.is_empty() || id_ocupado { tempo::novo_id() } else { id_pedido.to_string() };
+            let novo_id = tempo::novo_id();
             conn.execute(
                 "INSERT INTO trabalho (
                     id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, formato_versao,
@@ -1151,21 +1141,17 @@ pub fn concluir_meu(
             "DELETE FROM trabalho WHERE id = ?1 AND usuario_id = ?2 AND (dispositivo_origem = ?3 OR pela_troca <> 0)",
             params![id.trim(), usuario_id, dispositivo_atual],
         )?
-    } else {
+    } else if tipo.trim() == TIPO_PENDENCIAS_XML {
         // 016 (T036, revisão 22): o alvo como o `guardar` e o `abrir_meu` o gravam (o assistente tem alvo próprio).
         let alvo = alvo_do_tipo(tipo.trim(), alvo_id);
-        if alvo.is_empty() {
-            // 016 T081 F4: ficha nova sem id: pela chave apagaria TODOS os rascunhos de ficha nova desta pessoa.
-            0
-        } else {
-            // 016 T096: pela chave, o mesmo que o `guardar` casa; o anotado e o do outro computador ficam.
-            conn.execute(
-                "DELETE FROM trabalho WHERE usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
-                    AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0
-                    AND (tipo = 'pendencias_xml' OR (anotado = 0 AND pela_troca = 0))",
-                params![usuario_id, dispositivo_atual, tipo.trim(), alvo],
-            )?
-        }
+        conn.execute(
+            "DELETE FROM trabalho WHERE usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
+                AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0",
+            params![usuario_id, dispositivo_atual, tipo.trim(), alvo],
+        )?
+    } else {
+        // 016 (B8): pela chave nada sai; o descarte de um trabalho vai sempre pelo id.
+        0
     };
     Ok(apagados > 0)
 }
@@ -1307,6 +1293,10 @@ pub fn gerente_concluir_desativado(
     motivo: &str,
 ) -> Resultado<()> {
     let (l, nome_gerente) = validar_acesso_gerente_7b(conn, dispositivo_atual, gerente_id, id)?;
+    // 016 (B7): a contagem de um caixa ainda aberto não sai por causa do fechamento de outro.
+    if l.tipo == "caixa" && !crate::caixa::sessao_fechada(conn, Some(&l.alvo_id))? {
+        return Err(Erro::validacao("A contagem só sai dos Rascunhos depois que o caixa dela for fechado."));
+    }
     let motivo_limpo = texto::limpar(motivo);
     let motivo_final = if motivo_limpo.is_empty() {
         "Conclusão de trabalho deixado por usuário desativado".to_string()
