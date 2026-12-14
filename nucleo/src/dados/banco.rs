@@ -390,6 +390,10 @@ impl Banco {
         conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         registrar_funcoes(&conn)?;
         migrar(&mut conn)?;
+        // 016 (B2): antes da limpeza das operações antigas, as conclusões delas passam para a `trabalho_conclusao`.
+        let tx = conn.transaction()?;
+        crate::operacoes::reconciliar_antigas(&tx)?;
+        tx.commit()?;
         // D-08: restauração que caiu no meio termina antes de tudo (a
         // identidade deste computador volta antes de ser lida).
         if let Some(c) = &caminho {

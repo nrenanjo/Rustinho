@@ -119,6 +119,7 @@ pub const TABELAS: &[Tabela] = &[
     // começado aqui ou vindo pela troca: veja `troca::sync::registro::filtro_da_linha`).
     // 13/12 (T092, a37r): o `operacoes` marca, na transação da operação concluída, o rascunho dela como concluído.
     t("trabalho", Viaja, &["operacoes", "recuperacao", "sync"]),
+    t("trabalho_conclusao", Viaja, &["operacoes"]),
 
     // Só deste caixa.
     t("alteracao", Local, &["loja", "sync"]),
@@ -288,7 +289,8 @@ pub fn alimenta(tabela: &str) -> Option<(&'static str, Derivado)> {
 /// fim de [`TABELAS`], entre as que viajam). Num banco de antes, as linhas que
 /// elas já tinham nunca viraram alteração: ao abrir, viram uma vez só (veja
 /// `sync::registrar_existentes`; a marca fica na configuração deste caixa).
-pub const PASSARAM_A_VIAJAR: &[&str] = &["produto_gtin", "produto_juncao", "produto_apagado", "trabalho"];
+pub const PASSARAM_A_VIAJAR: &[&str] =
+    &["produto_gtin", "produto_juncao", "produto_apagado", "trabalho", "trabalho_conclusao"];
 
 /// Chave natural de uma tabela que viaja e cuja chave primária é um id
 /// sorteado: o mesmo dado pode nascer em dois caixas com ids diferentes (o

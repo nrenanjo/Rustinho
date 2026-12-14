@@ -1520,7 +1520,7 @@ mod comandos {
 
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Estorno, Id, Pedido};
     use crate::erro::Resultado;
-    use crate::{config, vendas};
+    use crate::{config, operacoes, vendas};
 
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "venda_calcular", classe: Classe::Leitura, funcao: venda_calcular },
@@ -1540,22 +1540,28 @@ mod comandos {
     }
 
     fn venda_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let trabalho_id = dados["trabalhoId"].as_str().unwrap_or("").to_string();
         let d: vendas::VendaEntrada = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
         let id = vendas::concluir(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(vendas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        operacoes::registrar_conclusao(&tx, &trabalho_id, p.operacao.as_ref(), &id, &resposta)?;
         tx.commit()?;
         Ok(resposta)
     }
 
     fn orcamento_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let trabalho_id = dados["trabalhoId"].as_str().unwrap_or("").to_string();
         let d: vendas::VendaEntrada = ler(dados)?;
         let caixa_nome = config::nome_caixa(p.conn)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
         let id = vendas::salvar_orcamento(&tx, p.disp, p.usuario_id, &caixa_nome, &d)?;
         let resposta = json!(vendas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        operacoes::registrar_conclusao(&tx, &trabalho_id, p.operacao.as_ref(), &id, &resposta)?;
         tx.commit()?;
         Ok(resposta)
     }

@@ -262,7 +262,7 @@ pub fn incompatibilidade(esquema: i64, a: &Alteracao) -> Option<String> {
         return Some("peças apagadas: o caixa precisa da versão 0.9.20 ou mais nova".into());
     }
     // 0.9.20 (estrutura 37, 016 T081 F4): os rascunhos que seguem a pessoa.
-    if esquema < ESQUEMA_RASCUNHOS && a.tabela == "trabalho" {
+    if esquema < ESQUEMA_RASCUNHOS && (a.tabela == "trabalho" || a.tabela == "trabalho_conclusao") {
         return Some("rascunhos: o caixa precisa da versão 0.9.20 ou mais nova".into());
     }
     // 0.9.19 (estrutura 30): o acerto do vale usado além do valor. Um caixa sem a coluna gravaria o vale sem ele
@@ -1074,6 +1074,27 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
              SELECT 'venda', ?1, ?2, ?3, '', ?4, 'orcamento'
               WHERE NOT EXISTS (SELECT 1 FROM sync_conflito WHERE tipo = 'orcamento' AND chave = ?1 AND perdeu = ?3)",
             params![orcamento, primeira, vendas, tempo::agora()],
+        )?;
+    }
+    // 016 (B1): o mesmo carrinho concluído em dois caixas sem rede: avisa e preserva tudo.
+    let conclusoes: Vec<(String, String)> = {
+        let mut c = conn.prepare(
+            "SELECT trabalho_id, group_concat(documento_id, ',') FROM
+               (SELECT DISTINCT trabalho_id, documento_id FROM trabalho_conclusao
+                 WHERE documento_id <> '' ORDER BY trabalho_id, documento_id)
+              GROUP BY trabalho_id HAVING COUNT(*) > 1",
+        )?;
+        let l = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?;
+        l.collect::<Result<_, _>>()?
+    };
+    for (trabalho, documentos) in conclusoes {
+        let primeiro = documentos.split(',').next().unwrap_or_default();
+        conn.execute(
+            "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)
+             SELECT 'venda', ?1, ?2, ?3, '', ?4, 'trabalho_conclusao'
+              WHERE NOT EXISTS (SELECT 1 FROM sync_conflito
+                                WHERE tipo = 'trabalho_conclusao' AND chave = ?1 AND perdeu = ?3)",
+            params![trabalho, primeiro, documentos, tempo::agora()],
         )?;
     }
     detectar_nota_repetida(conn)?;

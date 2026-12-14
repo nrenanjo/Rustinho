@@ -9,6 +9,21 @@
 ALTER TABLE trabalho ADD COLUMN concluida_resumo TEXT NOT NULL DEFAULT '';
 ALTER TABLE trabalho ADD COLUMN concluida_resultado TEXT;
 
+-- 016 (B1 e B3 da rev016-codigo-1): a conclusão de um trabalho em linha própria, que viaja mesmo com o rascunho apagado.
+CREATE TABLE trabalho_conclusao (
+    id TEXT PRIMARY KEY NOT NULL,
+    trabalho_id TEXT NOT NULL,
+    comando TEXT NOT NULL,
+    operacao_hex TEXT NOT NULL,
+    operador_id TEXT NOT NULL,
+    documento_id TEXT NOT NULL,
+    resumo TEXT NOT NULL DEFAULT '',
+    resultado TEXT NOT NULL,
+    feita_em TEXT NOT NULL
+);
+CREATE INDEX trabalho_conclusao_trabalho ON trabalho_conclusao(trabalho_id);
+CREATE INDEX trabalho_conclusao_operacao ON trabalho_conclusao(operacao_hex);
+
 -- 016 T096 (análise estática 37, achado 6): a chave do rascunho deixa de ser única. O rascunho anotado ("Guardar para
 -- depois") e o rascunho de queda da MESMA peça são trabalhos diferentes da mesma pessoa e precisam coexistir: abrir a
 -- peça pelo caminho normal cria o de queda sem tocar no anotado (nada se perde). O `guardar` já procura pela chave o

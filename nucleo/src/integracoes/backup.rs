@@ -2538,6 +2538,9 @@ pub fn restaurar_por(
             return Err(Erro::Interno("falha simulada ao terminar (teste)".into()));
         }
         banco::migrar(conn)?;
+        let tx = conn.transaction()?;
+        crate::operacoes::reconciliar_antigas(&tx)?;
+        tx.commit()?;
         sync::criar_gatilhos(conn)?;
         pendente.aplicar(conn)
     })();
@@ -4352,6 +4355,9 @@ pub(crate) mod testes {
                  DROP TRIGGER sync_trabalho_i; DROP TRIGGER sync_trabalho_u; DROP TRIGGER sync_trabalho_d;
                  DELETE FROM alteracao WHERE tabela = 'trabalho';
                  DELETE FROM config WHERE chave = 'sync_inicio:trabalho';
+                 DROP TABLE trabalho_conclusao;
+                 DELETE FROM alteracao WHERE tabela = 'trabalho_conclusao';
+                 DELETE FROM config WHERE chave = 'sync_inicio:trabalho_conclusao';
                  DROP INDEX trabalho_chave;
                  ALTER TABLE trabalho DROP COLUMN anotado;
                  ALTER TABLE trabalho DROP COLUMN pela_troca;
@@ -4375,11 +4381,15 @@ pub(crate) mod testes {
         // 016 T081 F4: a abertura grava a marca `sync_inicio:trabalho` (a `trabalho` passou a viajar, e as linhas
         // dela viram alteração uma vez); é a única linha nova esperada.
         let mut depois = tabelas(&a.conn);
+        // 016 (B1): a `trabalho_conclusao` nasce vazia na mesma migração, com a marca dela.
         for (t, l) in depois.iter_mut() {
             if t == "config" {
-                l.retain(|x| !x.starts_with("'sync_inicio:trabalho',"));
+                l.retain(|x| {
+                    !x.starts_with("'sync_inicio:trabalho',") && !x.starts_with("'sync_inicio:trabalho_conclusao',")
+                });
             }
         }
+        depois.retain(|(t, l)| !(t == "trabalho_conclusao" && l.is_empty()));
         assert_eq!(depois, antes, "a 0036 não muda o que existia");
         let livres: i64 = a.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap();
         assert_eq!(livres, 0);
@@ -4390,6 +4400,89 @@ pub(crate) mod testes {
         let a = Banco::abrir(&ca).unwrap();
         let livres: i64 = a.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap();
         assert_eq!(livres, 0, "nenhuma ação livre até um gerente salvar");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// B2: a cópia da 36 conserva venda, pagamento, baixa, operação e dois trabalhos com a mesma chave.
+    #[test]
+    fn t092_estrutura_36_reconcilia_ao_abrir_e_restaurar() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("t092-b2-36");
+        let caminho = pasta.join("rustinho.db");
+        let mut antiga = Connection::open(&caminho).unwrap();
+        banco::registrar_funcoes(&antiga).unwrap();
+        banco::migrar_ate(&mut antiga, 36).unwrap();
+        config::gravar(&antiga, "dispositivo_id", "caixa-b2").unwrap();
+        let mut b =
+            Banco { conn: antiga, dispositivo: "caixa-b2".into(), caminho: Some(caminho.clone()), defeito: None };
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa B2", "1111");
+        let antigo = "2020-01-01T00:00:00Z";
+        let resumo = crate::recuperacao::sha256_hex("{}");
+        for (id, alvo, chave) in
+            [("t-b2-1", "um", "chave-venda-b2"), ("t-b2-2", "dois", "chave-venda-b2"), ("t-b2-livre", "tres", "outra")]
+        {
+            b.conn
+                .execute(
+                    "INSERT INTO trabalho
+                     (id, usuario_id, dispositivo_origem, tipo, alvo_id, estado_json, resumo_sha256,
+                      chave_operacao, criado_em, atualizado_em)
+                     VALUES (?1, ?2, 'caixa-b2', 'venda', ?3, '{}', ?4, ?5, ?6, ?6)",
+                    params![id, &ana, alvo, &resumo, chave, antigo],
+                )
+                .unwrap();
+        }
+        let op = crate::operacoes::identificar("venda_concluir", "chave-venda-b2", &ana, &json!({}));
+        let tx = b.conn.transaction().unwrap();
+        tx.execute_batch(
+            "INSERT INTO produto (id, codigo, nome, criado_em, atualizado_em, dispositivo)
+             VALUES ('p-b2', 'B2', 'Peça B2', '2020-01-01T00:00:00Z', '2020-01-01T00:00:00Z', 'caixa-b2');
+             INSERT INTO caixa_sessao (id, dispositivo, caixa_nome, aberto_em)
+             VALUES ('s-b2', 'caixa-b2', 'Caixa B2', '2020-01-01T00:00:00Z');
+             INSERT INTO venda (id, tipo, numero, dispositivo, caixa_nome, situacao, sessao_id,
+                                subtotal, total, criado_em)
+             VALUES ('v-b2', 'venda', 1, 'caixa-b2', 'Caixa B2', 'concluida', 's-b2',
+                     3000, 3000, '2020-01-01T00:00:00Z');
+             INSERT INTO venda_item (id, venda_id, ordem, produto_id, descricao, quantidade, preco, total)
+             VALUES ('i-b2', 'v-b2', 1, 'p-b2', 'Peça B2', 1000, 3000, 3000);
+             INSERT INTO venda_pagamento (id, venda_id, forma, valor)
+             VALUES ('pg-b2', 'v-b2', 'dinheiro', 3000);
+             INSERT INTO estoque_movimento (id, produto_id, quantidade, tipo, dispositivo, criado_em)
+             VALUES ('e-b2-in', 'p-b2', 5000, 'inicial', 'caixa-b2', '2020-01-01T00:00:00Z'),
+                    ('e-b2-out', 'p-b2', -1000, 'venda', 'caixa-b2', '2020-01-01T00:00:00Z');",
+        )
+        .unwrap();
+        crate::operacoes::marcar(&tx, &op, &json!({"id": "v-b2", "tipo": "venda", "numero": 1})).unwrap();
+        tx.execute(
+            "UPDATE operacao_feita SET feita_em = ?1, entregue = 1 WHERE chave = ?2",
+            params![antigo, &op.chave[..]],
+        )
+        .unwrap();
+        tx.commit().unwrap();
+        let contar = |c: &Connection, sql: &str| c.query_row(sql, [], |l| l.get::<_, i64>(0)).unwrap();
+        let copia = fazer(&caminho, false).unwrap().arquivo;
+        drop(b);
+
+        let mut b = Banco::abrir(&caminho).unwrap();
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM operacao_feita"), 0, "a limpeza veio depois");
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 2);
+        for id in ["t-b2-1", "t-b2-2"] {
+            let (_, resposta) = crate::operacoes::conclusao_do_trabalho(&b.conn, id).unwrap().unwrap();
+            assert_eq!(resposta["id"], "v-b2");
+            assert!(crate::operacoes::exigir_trabalho_livre(&b.conn, id, &ana, false, Some(&op)).is_err());
+        }
+        assert!(crate::operacoes::conclusao_do_trabalho(&b.conn, "t-b2-livre").unwrap().is_none());
+
+        restaurar(&mut b.conn, Some(&caminho), &copia, false, "1111").unwrap();
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+        assert_eq!(crate::operacoes::reconciliar_antigas(&mut b.conn).unwrap(), 0);
+        drop(b);
+        let b = Banco::abrir(&caminho).unwrap();
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 2);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM venda"), 1);
+        assert_eq!(contar(&b.conn, "SELECT SUM(quantidade) FROM estoque_movimento WHERE produto_id = 'p-b2'"), 4000);
+        drop(b);
         let _ = std::fs::remove_dir_all(&pasta);
     }
 

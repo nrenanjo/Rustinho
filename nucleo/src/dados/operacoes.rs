@@ -215,6 +215,147 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
     Ok(())
 }
 
+/// 016 (B2): reconstrói as conclusões de bancos anteriores à 0040 antes da limpeza local e da primeira publicação.
+/// A chave usa o autor original do trabalho; uma operação pode corresponder a vários IDs guardados. Idempotente.
+pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
+    let trabalhos: Vec<(String, String, String, String)> = tx
+        .prepare("SELECT id, tipo, chave_operacao, usuario_id FROM trabalho WHERE TRIM(chave_operacao) <> ''")?
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut inseridas = 0;
+    for (id, tipo, chave, autor) in trabalhos {
+        for &comando in comandos_do_tipo(&tipo) {
+            let op = identificar(comando, chave.trim(), &autor, &Value::Null);
+            let feita: Option<(String, String, String)> = tx
+                .query_row(
+                    "SELECT resultado, resumo, feita_em FROM operacao_feita WHERE chave = ?1",
+                    [&op.chave[..]],
+                    |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+                )
+                .optional()?;
+            let Some((resultado, resumo, feita_em)) = feita else { continue };
+            let resposta: Value = serde_json::from_str(&resultado)?;
+            let documento_id = resposta["id"].as_str().unwrap_or("");
+            let hex = hex_da_operacao(&op);
+            inseridas += tx.execute(
+                "INSERT INTO trabalho_conclusao
+                 (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                  WHERE NOT EXISTS (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4)",
+                params![crate::tempo::novo_id(), id, comando, hex, autor, documento_id, resumo, resultado, feita_em],
+            )?;
+        }
+    }
+    Ok(inseridas)
+}
+
+/// Identidade estável da operação, independente do usuário que abriu o trabalho.
+fn hex_da_operacao(op: &Operacao) -> String {
+    op.chave.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Recusa a conclusão antes de qualquer efeito financeiro. Sem trabalhoId, preserva o contrato dos clientes antigos;
+/// a chave ainda é verificada contra conclusões recebidas.
+pub fn exigir_trabalho_livre(
+    tx: &Connection,
+    trabalho_id: &str,
+    operador_id: &str,
+    gerente: bool,
+    op: Option<&Operacao>,
+) -> Resultado<()> {
+    use crate::erro::Erro;
+    let id = trabalho_id.trim();
+    let hex = op.map(hex_da_operacao).unwrap_or_default();
+    let concluida: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao
+          WHERE (?1 <> '' AND trabalho_id = ?1) OR (?2 <> '' AND operacao_hex = ?2))",
+        params![id, hex],
+        |l| l.get(0),
+    )?;
+    if concluida {
+        return Err(Erro::validacao(
+            "Este trabalho já foi concluído em outro caixa ou por outra pessoa. Confira a conclusão antes de vender de novo.",
+        ));
+    }
+    if id.is_empty() {
+        return Ok(());
+    }
+    if op.is_none() {
+        return Err(Erro::validacao("A conclusão deste trabalho precisa de uma chave de operação."));
+    }
+    let linha: Option<(String, bool, bool)> = tx
+        .query_row(
+            "SELECT t.usuario_id, u.ativo = 1, t.conflito_origem <> 0
+               FROM trabalho t JOIN usuario u ON u.id = t.usuario_id
+              WHERE t.id = ?1 AND t.tipo = 'venda' AND t.situacao IN ('aberto', 'abandonado')",
+            [id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+        )
+        .optional()?;
+    let Some((autor, ativo, conflito_origem)) = linha else {
+        return Err(Erro::validacao("Este trabalho já não está guardado. Abra um carrinho novo."));
+    };
+    if conflito_origem {
+        return Err(Erro::validacao("Este trabalho veio de um backup de outro computador."));
+    }
+    if autor != operador_id {
+        let gerente_ativo: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM usuario WHERE id = ?1 AND ativo = 1 AND gerente = 1)",
+            [operador_id],
+            |l| l.get(0),
+        )?;
+        if ativo || !gerente || !gerente_ativo {
+            return Err(Erro::validacao(
+                "Só o autor ou um gerente ativo pode concluir o trabalho de um usuário desativado.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A linha viaja mesmo quando o rascunho é apagado depois do COMMIT.
+pub fn registrar_conclusao(
+    tx: &Connection,
+    trabalho_id: &str,
+    op: Option<&Operacao>,
+    documento_id: &str,
+    resposta: &Value,
+) -> Resultado<()> {
+    if trabalho_id.trim().is_empty() {
+        return Ok(());
+    }
+    let op = op
+        .ok_or_else(|| crate::erro::Erro::validacao("A conclusão deste trabalho precisa de uma chave de operação."))?;
+    tx.execute(
+        "INSERT INTO trabalho_conclusao
+         (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            crate::tempo::novo_id(),
+            trabalho_id.trim(),
+            op.comando,
+            hex_da_operacao(op),
+            op.usuario_id,
+            documento_id,
+            op.resumo,
+            resposta.to_string(),
+            crate::tempo::agora()
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn conclusao_do_trabalho(conn: &Connection, trabalho_id: &str) -> Resultado<Option<(String, Value)>> {
+    let linha: Option<(String, String)> = conn
+        .query_row(
+            "SELECT resumo, resultado FROM trabalho_conclusao WHERE trabalho_id = ?1 ORDER BY feita_em, id LIMIT 1",
+            [trabalho_id],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )
+        .optional()?;
+    linha.map(|(resumo, resultado)| Ok((resumo, serde_json::from_str(&resultado)?))).transpose()
+}
+
 // ------------------------------------------------------------- QT-1b: o aviso de fechamento inesperado
 
 /// Comandos de várias transações (um pacote de notas grava nota por nota): se o programa caiu no meio, pode ter

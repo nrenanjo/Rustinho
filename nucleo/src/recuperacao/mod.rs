@@ -380,6 +380,9 @@ pub fn estado_base_no_banco(conn: &Connection, tipo: &str, alvo_id: &str) -> Res
 
 /// A conclusão do rascunho: a `operacao_feita` deste computador ou, sem ela, a marca que veio com o rascunho (T092).
 fn concluida_da_linha(conn: &Connection, l: &LinhaBruta) -> Resultado<Option<(String, Value)>> {
+    if let Some(achada) = crate::operacoes::conclusao_do_trabalho(conn, &l.id)? {
+        return Ok(Some(achada));
+    }
     if let Some(achada) = operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)? {
         return Ok(Some(achada));
     }
@@ -471,6 +474,9 @@ pub fn guardar(
     // 016 T081 F4: o rascunho que veio pela troca é da pessoa e continua aqui.
     // 016 T096 (B8 da rev016-codigo-1): sem id, a ficha começa outro trabalho; o anterior continua nos Rascunhos.
     // Só o assistente das pendências (um retrato por pessoa) continua a ser achado pela chave.
+    if !d.id.trim().is_empty() && crate::operacoes::conclusao_do_trabalho(conn, d.id.trim())?.is_some() {
+        return Err(Erro::validacao("Este trabalho já foi concluído. Comece um carrinho novo."));
+    }
     let existente: Option<(String, String, String, String)> = conn
         .query_row(
             "SELECT id, estado_json, resumo_sha256, base_atualizado_em FROM trabalho

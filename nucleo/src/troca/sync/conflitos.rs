@@ -365,6 +365,7 @@ pub(super) fn nome_no_resumo(t: &str) -> &'static str {
         "auditoria" => "Histórico",
         "sync_resolucao" => "Lista de decisões do gerente sobre diferenças entre caixas",
         "trabalho" => "Lista de rascunhos",
+        "trabalho_conclusao" => "Lista de rascunhos concluídos",
         outra => nome_da_tabela(outra),
     }
 }
@@ -381,7 +382,7 @@ pub(super) fn nome_da_tabela(t: &str) -> &'static str {
         | "produto_juncao"
         | "produto_apagado" => "Peça",
         "faixa_codigo" => "Faixa de códigos das peças",
-        "trabalho" => "Rascunho",
+        "trabalho" | "trabalho_conclusao" => "Rascunho",
         "pessoa" | "pessoa_veiculo" => "Cliente ou fornecedor",
         "usuario" => "Usuário",
         "config" => "Configuração da loja",
@@ -578,6 +579,28 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                     "O orçamento Nº {} virou mais de uma venda em caixas sem rede: {}. Cancele a venda que sobrou (se o cliente pagou uma vez só).",
                     numero.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
                     vendas.join(" e ")
+                );
+            }
+            "trabalho_conclusao" => {
+                let mut c = conn.prepare(
+                    "SELECT tipo, numero, caixa_nome FROM venda
+                      WHERE id IN (SELECT value FROM json_each('[\"' || replace(?1, ',', '\",\"') || '\"]'))
+                      ORDER BY id",
+                )?;
+                let documentos: Vec<String> = c
+                    .query_map([&perdeu], |l| {
+                        Ok(format!(
+                            "{} nº {} ({})",
+                            l.get::<_, String>(0)?,
+                            l.get::<_, i64>(1)?,
+                            l.get::<_, String>(2)?
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                k.o_que = "Carrinho concluído duas vezes".into();
+                k.texto = format!(
+                    "O mesmo carrinho foi concluído mais de uma vez em caixas sem rede: {}. Confira os pagamentos e o estoque antes de corrigir.",
+                    documentos.join(" e ")
                 );
             }
             "nota" => {

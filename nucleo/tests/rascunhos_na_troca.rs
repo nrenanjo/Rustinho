@@ -359,6 +359,207 @@ fn t092_venda_concluida_em_a_nao_se_repete_em_b() {
     assert_eq!(outra.estado["itens"][0]["nome"], "Correia");
 }
 
+/// T092/B1: os testes abaixo usam venda real (pagamento e baixa) pelo atendente do comando.
+struct AcessoVenda;
+impl rustinho_nucleo::despacho::Acesso for AcessoVenda {
+    fn pode_sem_senha(&mut self, _: &rusqlite::Connection, _: &str) -> rustinho_nucleo::erro::Resultado<bool> {
+        Ok(true)
+    }
+    fn pode_ler(&mut self, _: &rusqlite::Connection, _: &str) -> rustinho_nucleo::erro::Resultado<bool> {
+        Ok(true)
+    }
+    fn exigir(&mut self, _: &rusqlite::Connection, _: &str) -> rustinho_nucleo::erro::Resultado<()> {
+        Ok(())
+    }
+}
+
+fn peca_para_venda(b: &Banco, usuario: &str) -> String {
+    let mut f = produtos::ficha_nova(&b.conn).unwrap();
+    f.nome = "Correia de venda".into();
+    f.estoque_inicial = "5".into();
+    f.precos = vec![produtos::PrecoFicha { tabela: 1, preco: "30".into(), ..Default::default() }];
+    produtos::salvar(&b.conn, &b.dispositivo, usuario, &f).unwrap()
+}
+
+fn guardar_venda(b: &Banco, usuario: &str, peca: &str, chave: &str) -> String {
+    let g = GuardarEntrada {
+        tipo: "venda".into(),
+        titulo: "Carrinho".into(),
+        estado: json!({ "itens": [{ "produtoId": peca, "quantidade": "1" }],
+                        "chaveVenda": chave, "chaveOrcamento": format!("{chave}-orc") }),
+        chave_operacao: chave.into(),
+        ..Default::default()
+    };
+    recuperacao::guardar(&b.conn, &b.dispositivo, usuario, g).unwrap().id
+}
+
+/// Venda, pagamento, baixa e marca entram na mesma transação.
+fn concluir_documento(
+    b: &mut Banco,
+    usuario: &str,
+    trabalho: &str,
+    peca: &str,
+    chave: &str,
+    comando: &str,
+    gerente: bool,
+) -> rustinho_nucleo::erro::Resultado<serde_json::Value> {
+    use rustinho_nucleo::{despacho::Pedido, operacoes};
+    let pagamentos =
+        if comando == "venda_concluir" { json!([{ "forma": "dinheiro", "valor": "30" }]) } else { json!([]) };
+    let dados = json!({
+        "trabalhoId": trabalho,
+        "itens": [{ "produtoId": peca, "quantidade": "1" }],
+        "tabela": 1,
+        "pagamentos": pagamentos
+    });
+    let op = operacoes::identificar(comando, chave, usuario, &dados);
+    let mut acesso = AcessoVenda;
+    let disp = b.dispositivo.clone();
+    let mut pedido =
+        Pedido::novo(&mut b.conn, &disp, usuario, gerente, false, None, &mut acesso).com_operacao(Some(op));
+    let atender = rustinho_nucleo::vendas::COMANDOS.iter().find(|c| c.nome == comando).unwrap().funcao;
+    atender(&mut pedido, dados)
+}
+
+fn conferir_uma_venda(b: &Banco, peca: &str) {
+    use rustinho_nucleo::estoque;
+    assert_eq!(contar(b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 1);
+    assert_eq!(contar(b, "SELECT COUNT(*) FROM venda_pagamento"), 1);
+    assert_eq!(contar(b, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'venda'"), 1);
+    assert_eq!(estoque::saldo(&b.conn, peca).unwrap(), 4_000);
+}
+
+#[test]
+fn t092_venda_real_nao_se_repete_apos_troca_queda_limpeza_e_edicao_concorrente() {
+    use rustinho_nucleo::caixa;
+    for variante in ["queda", "limpeza", "edicao"] {
+        let (mut a, mut b, ana, _) = loja();
+        let peca = peca_para_venda(&a, &ana);
+        caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+        let trabalho = guardar_venda(&a, &ana, &peca, "chave-venda-t092");
+        trocar(&mut a, &mut b);
+        let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &trabalho, "", "").unwrap().unwrap();
+        assert!(!aberto.resumo.ja_concluida);
+        if variante == "edicao" {
+            let edicao = GuardarEntrada {
+                id: trabalho.clone(),
+                tipo: "venda".into(),
+                titulo: "Carrinho editado".into(),
+                estado: json!({ "itens": [{ "produtoId": peca, "quantidade": "1" }], "nota": "editado em B" }),
+                chave_operacao: "chave-venda-t092".into(),
+                ..Default::default()
+            };
+            recuperacao::guardar(&b.conn, &b.dispositivo, &ana, edicao).unwrap();
+        }
+        let venda =
+            concluir_documento(&mut a, &ana, &trabalho, &peca, "chave-venda-t092", "venda_concluir", false).unwrap();
+        assert_eq!(venda["tipo"], "venda");
+        conferir_uma_venda(&a, &peca);
+        if variante == "limpeza" {
+            assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &trabalho, "", "").unwrap());
+        }
+        trocar(&mut a, &mut b);
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM operacao_feita"), 0);
+        assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "chave-b", "venda_concluir", false).is_err());
+        conferir_uma_venda(&b, &peca);
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 1);
+        if variante != "limpeza" {
+            let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &trabalho, "", "").unwrap().unwrap();
+            assert!(aberto.resumo.ja_concluida);
+            assert_eq!(aberto.estado, serde_json::Value::Null);
+            assert_eq!(aberto.resultado_concluida["id"], venda["id"]);
+            let de_novo = GuardarEntrada {
+                id: trabalho,
+                tipo: "venda".into(),
+                estado: json!({ "itens": [] }),
+                ..Default::default()
+            };
+            assert!(recuperacao::guardar(&b.conn, &b.dispositivo, &ana, de_novo).is_err());
+        }
+    }
+}
+
+#[test]
+fn t092_gerente_e_orcamento_preservam_autoria_e_bloqueiam_repeticao() {
+    use rustinho_nucleo::{caixa, estoque};
+    let (mut a, _, ana, bruno) = loja();
+    usuarios::definir_gerente(&a.conn, &bruno, true).unwrap();
+    let carla = usuarios::criar(&a.conn, &a.dispositivo, "Carla", "balcao-roxo-2026", true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &carla, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    let venda = guardar_venda(&a, &ana, &peca, "venda-ana");
+    let orcamento = guardar_venda(&a, &ana, &peca, "orcamento-ana");
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    caixa::abrir(&a.conn, &a.dispositivo, &bruno, "Caixa 1", "0").unwrap();
+    recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bruno, &venda, "Terminar venda").unwrap();
+    let feita =
+        concluir_documento(&mut a, &bruno, &venda, &peca, "venda-ana", "venda_concluir", true).unwrap();
+    assert_eq!(feita["tipo"], "venda");
+    let autor = |b: &Banco, id: &str| -> (String, String) {
+        b.conn
+            .query_row(
+                "SELECT t.usuario_id, c.operador_id FROM trabalho t JOIN trabalho_conclusao c ON c.trabalho_id = t.id
+                  WHERE t.id = ?1",
+                [id],
+                |l| Ok((l.get(0)?, l.get(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(autor(&a, &venda), (ana.clone(), bruno.clone()));
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bruno, &venda, "Venda concluída").unwrap();
+    assert!(concluir_documento(&mut a, &carla, &venda, &peca, "venda-ana", "venda_concluir", true).is_err());
+    conferir_uma_venda(&a, &peca);
+
+    recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bruno, &orcamento, "Terminar orçamento").unwrap();
+    let salvo = concluir_documento(&mut a, &bruno, &orcamento, &peca, "orcamento-ana-orc", "orcamento_salvar", true)
+        .unwrap();
+    assert_eq!(salvo["tipo"], "orcamento");
+    assert_eq!(autor(&a, &orcamento), (ana.clone(), bruno.clone()));
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda WHERE tipo = 'orcamento'"), 1);
+    assert_eq!(estoque::saldo(&a.conn, &peca).unwrap(), 4_000);
+    let aberto =
+        recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bruno, &orcamento, "Ver conclusão").unwrap();
+    assert!(aberto.resumo.ja_concluida);
+    assert_eq!(aberto.resultado_concluida["id"], salvo["id"]);
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bruno, &orcamento, "Orçamento salvo").unwrap();
+    assert!(concluir_documento(&mut a, &carla, &orcamento, &peca, "orcamento-ana-orc", "orcamento_salvar", true)
+        .is_err());
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda WHERE tipo = 'orcamento'"), 1);
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda_pagamento"), 1);
+}
+
+#[test]
+fn t092_duas_conclusoes_sem_rede_ficam_visiveis_sem_apagar_documentos() {
+    use rustinho_nucleo::{caixa, estoque};
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &peca, "chave-base");
+    trocar(&mut a, &mut b);
+    let va = concluir_documento(&mut a, &ana, &trabalho, &peca, "sem-rede-a", "venda_concluir", false).unwrap();
+    let vb = concluir_documento(&mut b, &ana, &trabalho, &peca, "sem-rede-b", "venda_concluir", false).unwrap();
+    assert_ne!(va["id"], vb["id"]);
+    trocar(&mut a, &mut b);
+    for banco in [&a, &b] {
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 2);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM venda_pagamento"), 2);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'venda'"), 2);
+        assert_eq!(estoque::saldo(&banco.conn, &peca).unwrap(), 3_000);
+        let abertos = "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao' AND resolvido_em IS NULL";
+        assert_eq!(contar(banco, abertos), 1);
+        let lista = rustinho_nucleo::sync::conflitos(&banco.conn).unwrap();
+        assert!(lista
+            .iter()
+            .any(|c| c.tipo == "trabalho_conclusao" && c.texto.contains("nº") && c.texto.contains("pagamentos")));
+        assert!(rustinho_nucleo::sync::conflitos_abertos(&banco.conn).unwrap() > 0);
+    }
+}
+
 /// 016 T095 (análise 37, achado 5): a contagem do fechamento começada em A chega a B pela troca. Em B, o caixa aberto
 /// não é o dela (ou nenhum está aberto); a tela tomava isso por "já fechado" e tirava a contagem dos Rascunhos (e a
 /// exclusão voltava para A). Agora o núcleo diz se o caixa dela foi de fato fechado; só então ela sai.

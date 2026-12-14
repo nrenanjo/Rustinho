@@ -89,7 +89,8 @@ FocusScope {
             primeiroVencimento: campoVencimento.texto,
             cheques: painelCheque.dados(),
             encomendaId: encomendaCarregada,
-            osId: osCarregada
+            osId: osCarregada,
+            trabalhoId: trabalhoDesativadoId || rascunhoId
         }
     }
 
@@ -126,7 +127,8 @@ FocusScope {
             osCaixa: osCaixa,
             itemAtual: itemAtual,
             busca: busca.texto,
-            chaveVenda: chaveVenda
+            chaveVenda: chaveVenda,
+            chaveOrcamento: chaveOrcamento
         }
     }
 
@@ -152,6 +154,8 @@ FocusScope {
         itemAtual = typeof est.itemAtual === "number" ? est.itemAtual : (carrinho.length - 1)
         if (typeof est.chaveVenda === "string" && est.chaveVenda !== "")
             chaveVenda = est.chaveVenda
+        if (typeof est.chaveOrcamento === "string" && est.chaveOrcamento !== "")
+            chaveOrcamento = est.chaveOrcamento
         if (carrinho.length > 0) {
             const r = Api.chamar("venda_calcular", entrada())
             if (r.ok)
@@ -192,7 +196,7 @@ FocusScope {
     function guardarRascunhoAgora() {
         timerRascunhoVenda.stop()
         if (trabalhoDesativadoId !== "")
-            return
+            return true
         if (carrinho.length === 0) {
             // N1: quando o usuário esvazia o carrinho, remove o rascunho obsoleto para não reaparecer no Início.
             if (rascunhoId !== "") {
@@ -205,7 +209,7 @@ FocusScope {
                 rascunhoStatus = ""
                 rascunhoFalhou = false
             }
-            return
+            return false
         }
         const qtd = carrinho.length + (carrinho.length === 1 ? " item" : " itens")
         const cli = campoCliente.texto.trim() !== "" ? (" · " + campoCliente.texto.trim()) : ""
@@ -225,7 +229,9 @@ FocusScope {
         } else {
             rascunhoStatus = "Não foi possível guardar"
             rascunhoFalhou = true
+            janela.avisar(r.erro || "Não foi possível guardar o carrinho.", "erro")
         }
+        return r.ok && !!r.dados
     }
 
     function concluirRascunho() {
@@ -561,6 +567,11 @@ FocusScope {
     }
 
     function concluir(pagamentos) {
+        // B1: a venda vai ligada ao trabalho guardado; sem guardar, não conclui.
+        if (!guardarRascunhoAgora()) {
+            receber.erro = "Não foi possível guardar o carrinho."
+            return
+        }
         const encomendas = calculo ? calculo.encomendas : 0
         const r = Api.gravar("venda_concluir", entrada(pagamentos), chaveVenda)
         if (!r.ok) {
@@ -576,6 +587,8 @@ FocusScope {
     }
 
     function salvarOrcamento(dias, observacoes) {
+        if (!guardarRascunhoAgora())
+            return
         const e = entrada()
         e.validadeDias = dias
         e.observacoes = observacoes
