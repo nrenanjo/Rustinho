@@ -12,6 +12,7 @@ No binário real (Qt/QML em Xvfb):
     RUSTINHO_TELA=:89 python3 app/testes/telas_t081_rascunhos.py [pasta para as fotos]
 """
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -33,6 +34,19 @@ CABECALHO = "Fichas guardadas para terminar depois"
 
 def xdo(*args):
     subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
+
+
+def abrir_rascunhos(r):
+    """O aviso de fechamento empurra a pílula para fora da janela: rola o Início até ela, como uma pessoa faria."""
+    for _ in range(4):
+        pos = next(((x, y) for x, y, t in r.textos_para_clicar() if t == "Rascunhos"), None)
+        if pos and 0 < pos[1] < 740:
+            xdo("mousemove", str(pos[0]), str(pos[1]), "click", "1")
+            return True
+        xdo("mousemove", "640", "640")
+        xdo("click", "--repeat", "8", "--delay", "40", "5")
+        time.sleep(0.6)
+    return False
 
 
 def conexao_db(pasta):
@@ -109,7 +123,8 @@ def main():
             r.entrar("Ana")
             ok("o Início tem a pílula 'Rascunhos' mesmo sem nada guardado",
                r.esperar(lambda: r.tem_exato("Rascunhos") and r.tem_exato("Vender / Receber")), r.foto("-1-inicio"))
-            ok("sem número na pílula vazia", not r.tem("guardado"))
+            ok("sem número na pílula vazia",
+               not any(re.fullmatch(r"\d+ guardados?", simples(t)) for _, _, t in r.textos()))
             r.clicar("Rascunhos")
             ok("a tela dos Rascunhos vazia explica para que serve (Anotar)",
                r.esperar(lambda: r.tem(VAZIA) and r.tem("escolha “Anotar”"), 6), r.foto("-2-tela-vazia"))
@@ -133,7 +148,7 @@ def main():
             ok("volta ao Início: a pílula diz '1 guardado' e a lista não fica mais no Início",
                r2.esperar(lambda: r2.tem_exato("Vender / Receber") and r2.tem_exato("1 guardado"), 8) and not r2.tem(PECA),
                r2.foto("-1-inicio"))
-            r2.clicar("Rascunhos")
+            abrir_rascunhos(r2)
             ok("a tela dos Rascunhos mostra a peça com Continuar e Descartar",
                r2.esperar(lambda: r2.tem(CABECALHO) and r2.tem(PECA) and r2.tem_exato("Continuar")
                           and r2.tem_exato("Descartar"), 6) and not r2.tem(VAZIA),
@@ -193,7 +208,7 @@ def main():
             r3.esperar(lambda: r3.tem_exato("Anotar"), 6)
             r3.clicar("Anotar")
             r3.esperar(lambda: r3.tem_exato("1 guardado"), 8)
-            r3.clicar("Rascunhos")
+            abrir_rascunhos(r3)
             ok("a tela dos Rascunhos abre com a peça", r3.esperar(lambda: r3.tem(PECA2)), r3.foto("-1-lista"))
             s = situacao(pasta, PECA2)
             ok(f"no banco: o rascunho está aberto antes de descartar ({s})", s == "aberto")
