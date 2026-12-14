@@ -337,7 +337,7 @@ pub fn exigir_conferencia(tx: &Connection, trabalho_id: &str, conferido: bool) -
         )?;
         if antigo {
             return Err(crate::erro::Erro::validacao(
-                "Confira em Vendas se este carrinho já não foi vendido antes de continuar.",
+                "Este carrinho pode já ter sido vendido. Confira em Trocas e devoluções antes de continuar.",
             ));
         }
     }

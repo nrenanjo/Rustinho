@@ -301,6 +301,7 @@ pub struct TrabalhoGuardado {
     pub guardado_hora: String,
     pub resumo_sha256: String,
     pub relogio_recuado: bool,
+    pub exige_conferencia: bool,
 }
 
 /// Nome amigável do tipo de trabalho para exibição na tela.
@@ -491,6 +492,16 @@ pub fn guardar(
         )
         .optional()?;
 
+    // Carrinho com id que sumiu (apagado em outro caixa com a tela aberta): a marca da conferência não pode se
+    // perder na recriação. Se a linha ainda existe, herda a marca dela; se sumiu, pede a conferência.
+    let recriado = existente.is_none() && tipo == "venda" && !d.id.trim().is_empty();
+    let exige_recriado: bool = recriado
+        && conn.query_row(
+            "SELECT COALESCE((SELECT exige_conferencia FROM trabalho WHERE id = ?1), 1)",
+            [d.id.trim()],
+            |l| l.get::<_, i64>(0),
+        )? != 0;
+
     let id = match existente {
         Some((id_atual, est_ant, sha_ant, base_ant)) => {
             // Só promove a versão anterior para o slot de fallback se ela estiver íntegra (SHA-256 bate).
@@ -578,8 +589,8 @@ pub fn guardar(
                     id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, formato_versao,
                     estado_json, resumo_sha256, estado_anterior_json, resumo_anterior_sha256,
                     percurso_json, base_atualizado_em, chave_operacao, situacao, conflito_origem,
-                    criado_em, atualizado_em, atualizado_ms, guardado_aqui_ms, anotado
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, 'aberto', 0, ?13, ?13, ?14, ?14, ?15)",
+                    criado_em, atualizado_em, atualizado_ms, guardado_aqui_ms, anotado, exige_conferencia
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, NULL, ?10, ?11, ?12, 'aberto', 0, ?13, ?13, ?14, ?14, ?15, ?16)",
                 params![
                     novo_id,
                     usuario_id,
@@ -595,7 +606,8 @@ pub fn guardar(
                     d.chave_operacao.trim(),
                     agora,
                     ms,
-                    i64::from(d.anotar)
+                    i64::from(d.anotar),
+                    i64::from(exige_recriado)
                 ],
             )?;
             novo_id
@@ -603,8 +615,11 @@ pub fn guardar(
     };
 
     let guardado_hora = hora_local_curta(conn, &agora);
+    let exige_conferencia: bool =
+        conn.query_row("SELECT exige_conferencia FROM trabalho WHERE id = ?1", [&id], |l| l.get::<_, i64>(0))? != 0;
     Ok(TrabalhoGuardado {
         id,
+        exige_conferencia,
         tipo,
         alvo_id,
         titulo,

@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_t081_rascunhos as t81  # noqa: E402
 
 base, RAIZ, TELA, xdo = t81.base, t81.RAIZ, t81.TELA, t81.xdo
-FRASE = "Confira em Vendas"
+FRASE = "Confira em Trocas"
 
 
 def consultar(pasta, sql):

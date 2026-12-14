@@ -807,7 +807,7 @@ fn t092_carrinho_antigo_exige_conferencia_para_venda_e_orcamento() {
         assert!(marcado(&a));
         let chave_documento = if comando == "orcamento_salvar" { format!("{chave}-orc") } else { chave.clone() };
         let erro = concluir_documento(&mut b, &ana, &trabalho, &peca, &chave_documento, comando, false).unwrap_err();
-        assert!(erro.to_string().contains("Confira em Vendas"), "{erro}");
+        assert!(erro.to_string().contains("Confira em Trocas"), "{erro}");
         assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda"), 0);
         assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda_pagamento"), 0);
         assert_eq!(contar(&b, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'venda'"), 0);
@@ -830,6 +830,29 @@ fn t092_carrinho_antigo_exige_conferencia_para_venda_e_orcamento() {
         let saldo = if comando == "venda_concluir" { 4_000 } else { 5_000 };
         assert_eq!(estoque::saldo(&b.conn, &peca).unwrap(), saldo);
     }
+}
+
+/// rev016-codigo-7 2.1: apagado em outro caixa e salvo de novo, o carrinho continua pedindo a conferência.
+#[test]
+fn t092_carrinho_recriado_depois_de_apagado_pede_conferencia() {
+    use rustinho_nucleo::caixa;
+    let (mut a, _, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &peca, "recriado");
+    a.conn.execute("DELETE FROM trabalho WHERE id = ?1", [&trabalho]).unwrap();
+    let de_novo = GuardarEntrada {
+        id: trabalho,
+        tipo: "venda".into(),
+        titulo: "Carrinho".into(),
+        estado: json!({ "itens": [{ "produtoId": peca, "quantidade": "1" }], "chaveVenda": "recriado" }),
+        chave_operacao: "recriado".into(),
+        ..Default::default()
+    };
+    let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, de_novo).unwrap();
+    assert!(g.exige_conferencia);
+    assert!(concluir_documento(&mut a, &ana, &g.id, &peca, "recriado", "venda_concluir", false).is_err());
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda"), 0);
 }
 
 #[test]

@@ -229,6 +229,11 @@ FocusScope {
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
+            // Recriado depois de apagado em outro caixa: passa a pedir a conferência sem precisar reabrir.
+            if (r.dados.exigeConferencia && !exigeConferencia) {
+                exigeConferencia = true
+                conferenciaAceita = false
+            }
             rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
             rascunhoFalhou = false
         } else {
@@ -578,7 +583,7 @@ FocusScope {
             return false
         janela.confirmarComManter(
             "Conferir carrinho",
-            "Este carrinho foi guardado antes da atualização. Confira em Vendas se ele já não foi vendido.",
+            "Este carrinho pode já ter sido vendido. Confira em Trocas e devoluções antes de continuar.",
             "Já conferi, continuar",
             () => {
                 conferenciaAceita = true
@@ -588,13 +593,14 @@ FocusScope {
     }
 
     function concluir(pagamentos) {
-        if (confirmarCarrinhoAntigo(() => concluir(pagamentos)))
-            return
         // B1: a venda vai ligada ao trabalho guardado; sem guardar, não conclui.
         if (!guardarRascunhoAgora()) {
             receber.erro = "Não foi possível guardar o carrinho."
             return
         }
+        // Depois de guardar: é o salvamento que descobre que o carrinho foi recriado.
+        if (confirmarCarrinhoAntigo(() => concluir(pagamentos)))
+            return
         const encomendas = calculo ? calculo.encomendas : 0
         const r = Api.gravar("venda_concluir", entrada(pagamentos), chaveVenda)
         if (!r.ok) {
@@ -610,9 +616,9 @@ FocusScope {
     }
 
     function salvarOrcamento(dias, observacoes) {
-        if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
-            return
         if (!guardarRascunhoAgora())
+            return
+        if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
             return
         const e = entrada()
         e.validadeDias = dias
