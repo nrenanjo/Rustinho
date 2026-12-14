@@ -535,6 +535,8 @@ fn t092_primeiro_lote_da_venda_grande_ja_protege_o_carrinho() {
         "pagamentos": [{"forma": "dinheiro", "valor": "2970"}]
     });
     chamar_documento(&mut a, &ana, "chave-grande", "venda_concluir", false, dados).unwrap();
+    // A compactação periódica pode rodar antes de o outro caixa pedir.
+    sync::compactar(&a.conn).unwrap();
     let (primeiro, mais) = sync::alteracoes_desde(&a.conn, desde, 200).unwrap();
     assert!(mais, "a conclusão precisa atravessar mais de um lote");
     assert!(primeiro.iter().any(|x| x.tabela == "trabalho_conclusao"));
