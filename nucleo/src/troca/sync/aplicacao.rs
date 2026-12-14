@@ -679,6 +679,10 @@ pub(super) fn aplicar_dentro(
             }
         }
     }
+    // 016 (B1): o aviso e o cursor do lote valem juntos, mesmo se o programa cair depois do COMMIT.
+    if tabelas_tocadas.contains("trabalho_conclusao") {
+        detectar_conclusoes_repetidas(&tx)?;
+    }
     let avancou = avancar_cursor(&tx, cursor)?;
     limpar_conflitos(&tx)?;
     tx.execute("UPDATE sync_estado SET aplicando = 0 WHERE id = 1", [])?;
@@ -1077,6 +1081,20 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
         )?;
     }
     // 016 (B1): o mesmo carrinho concluído em dois caixas sem rede: avisa e preserva tudo.
+    detectar_conclusoes_repetidas(conn)?;
+    detectar_nota_repetida(conn)?;
+    // R-03: parcela recebida (ou conta paga) mais de uma vez e vale-troca usado
+    // além do valor, por caixas sem rede.
+    detectar_pago_a_mais(conn)?;
+    // 010 (T018; desenho A §9): o C-06 saiu. Ele punha o usuário mais antigo como gerente quando a loja ficava sem
+    // gerente, o que criaria um gerente sem conta, num vaivém com o validador da `usuario`. No lugar, o aviso
+    // `p4.loja_sem_gerente` (servico/avisos.rs). Os itens `gerente` já gravados em `sync_conflito` ficam (histórico);
+    // nenhum novo é gravado.
+    Ok(())
+}
+
+/// 016 (B1): o mesmo carrinho concluído em dois caixas sem rede: avisa e preserva tudo.
+fn detectar_conclusoes_repetidas(conn: &Connection) -> Resultado<()> {
     let conclusoes: Vec<(String, String)> = {
         let mut c = conn.prepare(
             "SELECT trabalho_id, group_concat(documento_id, ',') FROM
@@ -1097,14 +1115,6 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
             params![trabalho, primeiro, documentos, tempo::agora()],
         )?;
     }
-    detectar_nota_repetida(conn)?;
-    // R-03: parcela recebida (ou conta paga) mais de uma vez e vale-troca usado
-    // além do valor, por caixas sem rede.
-    detectar_pago_a_mais(conn)?;
-    // 010 (T018; desenho A §9): o C-06 saiu. Ele punha o usuário mais antigo como gerente quando a loja ficava sem
-    // gerente, o que criaria um gerente sem conta, num vaivém com o validador da `usuario`. No lugar, o aviso
-    // `p4.loja_sem_gerente` (servico/avisos.rs). Os itens `gerente` já gravados em `sync_conflito` ficam (histórico);
-    // nenhum novo é gravado.
     Ok(())
 }
 

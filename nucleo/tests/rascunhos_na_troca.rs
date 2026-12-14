@@ -278,7 +278,7 @@ fn t096_anotacao_e_outro_trabalho_sobrevivem_ao_descarte_sem_id() {
     assert_ne!(anotado.id, outro.id);
 
     recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&anotado.id, &alvo, "Edição A retomada", false)).unwrap();
-    assert!(painel(&b, &ana).meus.iter().any(|r| r.id == anotado.id && r.anotado));
+    assert!(painel(&b, &ana).meus.iter().any(|r| r.id == anotado.id && !r.anotado));
     assert!(!recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana, "", "peca", &alvo).unwrap());
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 2);
     let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &outro.id, "", "").unwrap().unwrap();
@@ -347,6 +347,8 @@ fn t092_venda_concluida_em_a_nao_se_repete_em_b() {
     assert!(em_b.resumo.ja_concluida, "B reconhece a venda feita em A: o Continuar não a faz de novo");
     assert_eq!(em_b.estado, serde_json::Value::Null, "sem formulário para reenviar");
     assert_eq!(em_b.resultado_concluida["numero"], 7, "o Ver conclusão mostra a venda de A");
+    let outra_op = operacoes::identificar("venda_concluir", "outra-chave", &ana, &json!({}));
+    assert!(operacoes::exigir_trabalho_livre(&b.conn, &g.id, &ana, false, Some(&outra_op)).is_err());
     let em_a = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
     assert!(em_a.resumo.ja_concluida);
 
@@ -403,7 +405,6 @@ fn concluir_documento(
     comando: &str,
     gerente: bool,
 ) -> rustinho_nucleo::erro::Resultado<serde_json::Value> {
-    use rustinho_nucleo::{despacho::Pedido, operacoes};
     let pagamentos =
         if comando == "venda_concluir" { json!([{ "forma": "dinheiro", "valor": "30" }]) } else { json!([]) };
     let dados = json!({
@@ -412,6 +413,18 @@ fn concluir_documento(
         "tabela": 1,
         "pagamentos": pagamentos
     });
+    chamar_documento(b, usuario, chave, comando, gerente, dados)
+}
+
+fn chamar_documento(
+    b: &mut Banco,
+    usuario: &str,
+    chave: &str,
+    comando: &str,
+    gerente: bool,
+    dados: serde_json::Value,
+) -> rustinho_nucleo::erro::Resultado<serde_json::Value> {
+    use rustinho_nucleo::{despacho::Pedido, operacoes};
     let op = operacoes::identificar(comando, chave, usuario, &dados);
     let mut acesso = AcessoVenda;
     let disp = b.dispositivo.clone();
@@ -479,6 +492,77 @@ fn t092_venda_real_nao_se_repete_apos_troca_queda_limpeza_e_edicao_concorrente()
             assert!(recuperacao::guardar(&b.conn, &b.dispositivo, &ana, de_novo).is_err());
         }
     }
+}
+
+#[test]
+fn t092_contrato_antigo_publica_a_conclusao_do_carrinho() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &peca, "chave-antiga");
+    trocar(&mut a, &mut b);
+    let dados = json!({
+        "itens": [{ "produtoId": peca, "quantidade": "1" }],
+        "tabela": 1,
+        "pagamentos": [{ "forma": "dinheiro", "valor": "30" }]
+    });
+    let venda = chamar_documento(&mut a, &ana, "chave-antiga", "venda_concluir", false, dados).unwrap();
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao"), 1);
+    trocar(&mut a, &mut b);
+    assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "outra-chave", "venda_concluir", false).is_err());
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 1);
+    let (_, resposta) = rustinho_nucleo::operacoes::conclusao_do_trabalho(&b.conn, &trabalho).unwrap().unwrap();
+    assert_eq!(resposta["id"], venda["id"]);
+}
+
+#[test]
+fn t092_primeiro_lote_da_venda_grande_ja_protege_o_carrinho() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let pecas: Vec<String> = (0..99).map(|_| peca_para_venda(&a, &ana)).collect();
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &pecas[0], "chave-grande");
+    trocar(&mut a, &mut b);
+    let desde: i64 = a.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM alteracao", [], |l| l.get(0)).unwrap();
+    let itens: Vec<_> = pecas.iter().map(|id| json!({"produtoId": id, "quantidade": "1"})).collect();
+    let dados = json!({
+        "trabalhoId": trabalho, "itens": itens, "tabela": 1,
+        "pagamentos": [{"forma": "dinheiro", "valor": "2970"}]
+    });
+    chamar_documento(&mut a, &ana, "chave-grande", "venda_concluir", false, dados).unwrap();
+    let (primeiro, mais) = sync::alteracoes_desde(&a.conn, desde, 200).unwrap();
+    assert!(mais, "a conclusão precisa atravessar mais de um lote");
+    assert!(primeiro.iter().any(|x| x.tabela == "trabalho_conclusao"));
+    sync::aplicar(&mut b.conn, &primeiro).unwrap();
+    assert!(concluir_documento(&mut b, &ana, &trabalho, &pecas[0], "outra-chave", "venda_concluir", false).is_err());
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 1);
+}
+
+#[test]
+fn t092_aviso_de_duplicidade_nasce_com_o_lote_recebido() {
+    let (a, mut b, _, _) = loja();
+    let desde: i64 = a.conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM alteracao", [], |l| l.get(0)).unwrap();
+    for (banco, id, documento) in [(&a, "conclusao-a", "venda-a"), (&b, "conclusao-b", "venda-b")] {
+        banco
+            .conn
+            .execute(
+                "INSERT INTO trabalho_conclusao
+                 (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                 VALUES (?1, 'mesmo-carrinho', 'venda_concluir', ?1, 'ana', ?2, '', '{}', '2026-12-14')",
+                rusqlite::params![id, documento],
+            )
+            .unwrap();
+    }
+    let (lista, _) = sync::alteracoes_desde(&a.conn, desde, 200).unwrap();
+    sync::aplicar(&mut b.conn, &lista).unwrap();
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"), 1);
+    assert_eq!(contar(&b, "SELECT COUNT(DISTINCT documento_id) FROM trabalho_conclusao"), 2);
 }
 
 #[test]

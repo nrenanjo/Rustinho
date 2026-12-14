@@ -118,8 +118,9 @@ pub const TABELAS: &[Tabela] = &[
     // 016 T081 F4 (0.9.20, 09/12/2026): o rascunho segue a pessoa para os outros computadores da loja (viaja só o
     // começado aqui ou vindo pela troca: veja `troca::sync::registro::filtro_da_linha`).
     // 13/12 (T092, a37r): o `operacoes` marca, na transação da operação concluída, o rascunho dela como concluído.
-    t("trabalho", Viaja, &["operacoes", "recuperacao", "sync"]),
+    // A conclusão vem antes do trabalho: na primeira publicação, a proteção viaja primeiro.
     t("trabalho_conclusao", Viaja, &["operacoes"]),
+    t("trabalho", Viaja, &["operacoes", "recuperacao", "sync"]),
 
     // Só deste caixa.
     t("alteracao", Local, &["loja", "sync"]),
@@ -290,7 +291,7 @@ pub fn alimenta(tabela: &str) -> Option<(&'static str, Derivado)> {
 /// elas já tinham nunca viraram alteração: ao abrir, viram uma vez só (veja
 /// `sync::registrar_existentes`; a marca fica na configuração deste caixa).
 pub const PASSARAM_A_VIAJAR: &[&str] =
-    &["produto_gtin", "produto_juncao", "produto_apagado", "trabalho", "trabalho_conclusao"];
+    &["produto_gtin", "produto_juncao", "produto_apagado", "trabalho_conclusao", "trabalho"];
 
 /// Chave natural de uma tabela que viaja e cuja chave primária é um id
 /// sorteado: o mesmo dado pode nascer em dois caixas com ids diferentes (o

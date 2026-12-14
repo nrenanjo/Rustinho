@@ -623,8 +623,9 @@ pub(crate) fn puxar_por(
     registrar_referencias(&conn)?;
     if total > 0 {
         crate::usuarios::resolver_nomes_repetidos(&conn)?;
-        verificar_depois(&conn)?;
     }
+    // Também refaz avisos de uma passada que caiu depois de avançar o cursor.
+    verificar_depois(&conn)?;
     // Peças deste caixa com código a definir recebem código da faixa.
     if let Err(e) = crate::faixas::manter(&mut conn) {
         crate::registro::anotar(&format!("códigos das peças: {e}"));

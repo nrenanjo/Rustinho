@@ -222,28 +222,40 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
         .prepare("SELECT id, tipo, chave_operacao, usuario_id FROM trabalho WHERE TRIM(chave_operacao) <> ''")?
         .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
         .collect::<Result<_, _>>()?;
+    // A operação antiga pertence a quem a executou, inclusive um gerente que terminou o trabalho de outra pessoa.
+    let operadores: Vec<String> = tx
+        .prepare("SELECT DISTINCT usuario_id FROM operacao_feita")?
+        .query_map([], |l| l.get(0))?
+        .collect::<Result<_, _>>()?;
     let mut inseridas = 0;
-    for (id, tipo, chave, autor) in trabalhos {
+    for (id, tipo, chave, _) in trabalhos {
         for &comando in comandos_do_tipo(&tipo) {
-            let op = identificar(comando, chave.trim(), &autor, &Value::Null);
-            let feita: Option<(String, String, String)> = tx
-                .query_row(
-                    "SELECT resultado, resumo, feita_em FROM operacao_feita WHERE chave = ?1",
-                    [&op.chave[..]],
-                    |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
-                )
-                .optional()?;
-            let Some((resultado, resumo, feita_em)) = feita else { continue };
-            let resposta: Value = serde_json::from_str(&resultado)?;
-            let documento_id = resposta["id"].as_str().unwrap_or("");
-            let hex = hex_da_operacao(&op);
-            inseridas += tx.execute(
-                "INSERT INTO trabalho_conclusao
-                 (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
-                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
-                  WHERE NOT EXISTS (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4)",
-                params![crate::tempo::novo_id(), id, comando, hex, autor, documento_id, resumo, resultado, feita_em],
-            )?;
+            for operador in &operadores {
+                let op = identificar(comando, chave.trim(), operador, &Value::Null);
+                let feita: Option<(String, String, String)> = tx
+                    .query_row(
+                        "SELECT resultado, resumo, feita_em FROM operacao_feita WHERE chave = ?1",
+                        [&op.chave[..]],
+                        |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+                    )
+                    .optional()?;
+                let Some((resultado, resumo, feita_em)) = feita else { continue };
+                let documento_id = serde_json::from_str::<Value>(&resultado)
+                    .ok()
+                    .and_then(|resposta| resposta["id"].as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                let hex = hex_da_operacao(&op);
+                inseridas += tx.execute(
+                    "INSERT INTO trabalho_conclusao
+                     (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                     SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
+                      WHERE NOT EXISTS
+                        (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4)",
+                    params![
+                        crate::tempo::novo_id(), id, comando, hex, operador, documento_id, resumo, resultado, feita_em
+                    ],
+                )?;
+            }
         }
     }
     Ok(inseridas)
@@ -252,6 +264,21 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
 /// Identidade estável da operação, independente do usuário que abriu o trabalho.
 fn hex_da_operacao(op: &Operacao) -> String {
     op.chave.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn trabalhos_da_operacao(conn: &Connection, op: &Operacao) -> Resultado<Vec<(String, bool)>> {
+    let candidatos: Vec<(String, String, bool)> = conn
+        .prepare(
+            "SELECT id, chave_operacao, concluida_resultado IS NOT NULL FROM trabalho
+              WHERE usuario_id = ?1 AND tipo = 'venda' AND TRIM(chave_operacao) <> ''",
+        )?
+        .query_map([&op.usuario_id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(candidatos
+        .into_iter()
+        .filter(|(_, chave, _)| identificar(&op.comando, chave.trim(), &op.usuario_id, &Value::Null).chave == op.chave)
+        .map(|(id, _, marcada)| (id, marcada))
+        .collect())
 }
 
 /// Recusa a conclusão antes de qualquer efeito financeiro. Sem trabalhoId, preserva o contrato dos clientes antigos;
@@ -273,6 +300,24 @@ pub fn exigir_trabalho_livre(
         |l| l.get(0),
     )?;
     if concluida {
+        return Err(Erro::validacao(
+            "Este trabalho já foi concluído em outro caixa ou por outra pessoa. Confira a conclusão antes de vender de novo.",
+        ));
+    }
+    // A marca antiga, na própria linha do rascunho, também impede a repetição.
+    let marcada = if id.is_empty() {
+        match op {
+            Some(op) => trabalhos_da_operacao(tx, op)?.iter().any(|(_, marcada)| *marcada),
+            None => false,
+        }
+    } else {
+        tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trabalho WHERE id = ?1 AND concluida_resultado IS NOT NULL)",
+            [id],
+            |l| l.get(0),
+        )?
+    };
+    if marcada {
         return Err(Erro::validacao(
             "Este trabalho já foi concluído em outro caixa ou por outra pessoa. Confira a conclusão antes de vender de novo.",
         ));
@@ -313,35 +358,47 @@ pub fn exigir_trabalho_livre(
     Ok(())
 }
 
-/// A linha viaja mesmo quando o rascunho é apagado depois do COMMIT.
-pub fn registrar_conclusao(
+/// A identidade viaja primeiro, inclusive quando a venda passa de um lote da troca; a própria transação desfaz a
+/// reserva se a conclusão falhar. A linha fica mesmo quando o rascunho é apagado depois do COMMIT.
+pub fn reservar_conclusao(tx: &Connection, trabalho_id: &str, op: Option<&Operacao>) -> Resultado<Vec<String>> {
+    let Some(op) = op else {
+        if trabalho_id.trim().is_empty() {
+            return Ok(Vec::new());
+        }
+        return Err(crate::erro::Erro::validacao("A conclusão deste trabalho precisa de uma chave de operação."));
+    };
+    let trabalhos: Vec<String> = if trabalho_id.trim().is_empty() {
+        trabalhos_da_operacao(tx, op)?.into_iter().map(|(id, _)| id).collect()
+    } else {
+        vec![trabalho_id.trim().to_string()]
+    };
+    let mut reservas = Vec::new();
+    for trabalho in trabalhos {
+        let id = crate::tempo::novo_id();
+        tx.execute(
+            "INSERT INTO trabalho_conclusao
+             (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+             VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, 'null', ?7)",
+            params![id, trabalho, op.comando, hex_da_operacao(op), op.usuario_id, op.resumo, crate::tempo::agora()],
+        )?;
+        reservas.push(id);
+    }
+    Ok(reservas)
+}
+
+/// Completa as mesmas linhas depois de gravar os efeitos e montar a resposta.
+pub fn completar_conclusao(
     tx: &Connection,
-    trabalho_id: &str,
-    op: Option<&Operacao>,
+    reservas: &[String],
     documento_id: &str,
     resposta: &Value,
 ) -> Resultado<()> {
-    if trabalho_id.trim().is_empty() {
-        return Ok(());
+    for id in reservas {
+        tx.execute(
+            "UPDATE trabalho_conclusao SET documento_id = ?2, resultado = ?3 WHERE id = ?1",
+            params![id, documento_id, resposta.to_string()],
+        )?;
     }
-    let op = op
-        .ok_or_else(|| crate::erro::Erro::validacao("A conclusão deste trabalho precisa de uma chave de operação."))?;
-    tx.execute(
-        "INSERT INTO trabalho_conclusao
-         (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            crate::tempo::novo_id(),
-            trabalho_id.trim(),
-            op.comando,
-            hex_da_operacao(op),
-            op.usuario_id,
-            documento_id,
-            op.resumo,
-            resposta.to_string(),
-            crate::tempo::agora()
-        ],
-    )?;
     Ok(())
 }
 
@@ -353,7 +410,8 @@ pub fn conclusao_do_trabalho(conn: &Connection, trabalho_id: &str) -> Resultado<
             |l| Ok((l.get(0)?, l.get(1)?)),
         )
         .optional()?;
-    linha.map(|(resumo, resultado)| Ok((resumo, serde_json::from_str(&resultado)?))).transpose()
+    // A resposta ilegível não libera a repetição nem derruba a lista.
+    Ok(linha.map(|(resumo, resultado)| (resumo, serde_json::from_str(&resultado).unwrap_or(Value::Null))))
 }
 
 // ------------------------------------------------------------- QT-1b: o aviso de fechamento inesperado

@@ -7,6 +7,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use rustinho_nucleo::banco::Banco;
+use rustinho_nucleo::operacoes;
 use rustinho_nucleo::recuperacao::{self, GuardarEntrada};
 use rustinho_nucleo::usuarios;
 use serde_json::json;
@@ -76,6 +77,60 @@ fn t081_saida_limpa_nao_avisa_e_o_anotado_nao_entra_no_aviso() {
 }
 
 #[test]
+fn t081_anotado_retomado_e_guardado_volta_ao_aviso_de_queda() {
+    let b = Banco::em_memoria().unwrap();
+    let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap();
+    recuperacao::registrar_entrada(&b.conn, &b.dispositivo, &ana.id).unwrap();
+    passo();
+    let g = recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, peca("", "Filtro", true)).unwrap();
+    assert!(painel(&b, &ana.id).meus[0].anotado);
+    passo();
+    let retomada = GuardarEntrada { id: g.id.clone(), ..peca("", "Filtro novo", false) };
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, retomada).unwrap();
+    let p = painel(&b, &ana.id);
+    assert!(!p.meus[0].anotado && p.meus[0].em_andamento, "a ficha retomada está em edição");
+    passo();
+    recuperacao::registrar_entrada(&b.conn, &b.dispositivo, &ana.id).unwrap();
+    assert_eq!(painel(&b, &ana.id).deixados_na_queda, vec![g.id]);
+}
+
+#[test]
+fn t092_resposta_historica_ilegivel_nao_apaga_a_conclusao() {
+    let b = Banco::em_memoria().unwrap();
+    let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap();
+    let mut entrada = peca("", "Filtro", false);
+    entrada.chave_operacao = "historica".into();
+    let g = recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, entrada.clone()).unwrap();
+    let op = operacoes::identificar("produto_salvar", "historica", &ana.id, &serde_json::Value::Null);
+    operacoes::marcar(&b.conn, &op, &json!({ "id": "produto-1" })).unwrap();
+    b.conn.execute("UPDATE operacao_feita SET resultado = '{'", []).unwrap();
+
+    assert_eq!(operacoes::reconciliar_antigas(&b.conn).unwrap(), 1);
+    assert!(painel(&b, &ana.id).meus[0].ja_concluida);
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana.id, &g.id, "", "").unwrap().unwrap();
+    assert!(aberto.estado.is_null() && aberto.resultado_concluida.is_null());
+    entrada.id = g.id;
+    assert!(recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, entrada).is_err());
+}
+
+#[test]
+fn t092_conclusao_ilegivel_nao_impede_listar_nem_repetir() {
+    let b = Banco::em_memoria().unwrap();
+    let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap();
+    let g = recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, peca("", "Filtro", false)).unwrap();
+    let op = operacoes::identificar("produto_salvar", "concluida", &ana.id, &serde_json::Value::Null);
+    let reservas = operacoes::reservar_conclusao(&b.conn, &g.id, Some(&op)).unwrap();
+    operacoes::completar_conclusao(&b.conn, &reservas, "produto-1", &json!({ "id": "produto-1" })).unwrap();
+    b.conn.execute("UPDATE trabalho_conclusao SET resultado = '{' WHERE trabalho_id = ?1", [&g.id]).unwrap();
+
+    assert!(painel(&b, &ana.id).meus[0].ja_concluida);
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana.id, &g.id, "", "").unwrap().unwrap();
+    assert!(aberto.estado.is_null() && aberto.resultado_concluida.is_null());
+    let repetida = GuardarEntrada { id: g.id, ..peca("", "Filtro repetido", false) };
+    assert!(recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, repetida).is_err());
+}
+
+#[test]
 fn t081_a_queda_de_uma_pessoa_nao_aparece_para_outra() {
     let b = Banco::em_memoria().unwrap();
     let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap();
@@ -116,11 +171,11 @@ fn t081_em_andamento_anotar_e_concluir() {
     let r = achar(&b).unwrap();
     assert!(r.anotado && !r.em_andamento, "o anotado não está em andamento");
 
-    // Reaberto e mexido: a gravação automática conserva a anotação.
+    // Reaberto e mexido: volta a estar em andamento (o mesmo rascunho, sem duplicar).
     recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, mesmo("Amortecedor dianteiro", false)).unwrap();
     let p = painel(&b, &ana.id);
     assert_eq!(p.meus.len(), 1, "um rascunho só");
-    assert!(p.meus[0].anotado && !p.meus[0].em_andamento);
+    assert!(!p.meus[0].anotado && p.meus[0].em_andamento);
 
     // Salvou a ficha: o rascunho sai.
     assert!(recuperacao::concluir_meu(&b.conn, &b.dispositivo, &ana.id, &g.id, "", "").unwrap());

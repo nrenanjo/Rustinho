@@ -2542,7 +2542,8 @@ pub fn restaurar_por(
         crate::operacoes::reconciliar_antigas(&tx)?;
         tx.commit()?;
         sync::criar_gatilhos(conn)?;
-        pendente.aplicar(conn)
+        pendente.aplicar(conn)?;
+        sync::registrar_existentes(conn)
     })();
     if let Err(e) = terminar {
         // O banco já é o do backup, mas o que é deste computador (nome,
@@ -4416,11 +4417,15 @@ pub(crate) mod testes {
         let mut b =
             Banco { conn: antiga, dispositivo: "caixa-b2".into(), caminho: Some(caminho.clone()), defeito: None };
         let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa B2", "1111");
+        let bruno = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bruno", "balcao-bruno-2026", true).unwrap().id;
         let antigo = "2020-01-01T00:00:00Z";
         let resumo = crate::recuperacao::sha256_hex("{}");
-        for (id, alvo, chave) in
-            [("t-b2-1", "um", "chave-venda-b2"), ("t-b2-2", "dois", "chave-venda-b2"), ("t-b2-livre", "tres", "outra")]
-        {
+        for (id, alvo, chave) in [
+            ("t-b2-1", "um", "chave-venda-b2"),
+            ("t-b2-2", "dois", "chave-venda-b2"),
+            ("t-b2-gerente", "quatro", "chave-gerente-b2"),
+            ("t-b2-livre", "tres", "outra"),
+        ] {
             b.conn
                 .execute(
                     "INSERT INTO trabalho
@@ -4452,11 +4457,12 @@ pub(crate) mod testes {
         )
         .unwrap();
         crate::operacoes::marcar(&tx, &op, &json!({"id": "v-b2", "tipo": "venda", "numero": 1})).unwrap();
-        tx.execute(
-            "UPDATE operacao_feita SET feita_em = ?1, entregue = 1 WHERE chave = ?2",
-            params![antigo, &op.chave[..]],
-        )
-        .unwrap();
+        let op_gerente = crate::operacoes::identificar("venda_concluir", "chave-gerente-b2", &bruno, &json!({}));
+        crate::operacoes::marcar(&tx, &op_gerente, &json!({"id": "v-b2", "tipo": "venda", "numero": 1})).unwrap();
+        for chave in [&op.chave[..], &op_gerente.chave[..]] {
+            tx.execute("UPDATE operacao_feita SET feita_em = ?1, entregue = 1 WHERE chave = ?2", params![antigo, chave])
+                .unwrap();
+        }
         tx.commit().unwrap();
         let contar = |c: &Connection, sql: &str| c.query_row(sql, [], |l| l.get::<_, i64>(0)).unwrap();
         let copia = fazer(&caminho, false).unwrap().arquivo;
@@ -4464,9 +4470,12 @@ pub(crate) mod testes {
 
         let mut b = Banco::abrir(&caminho).unwrap();
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM operacao_feita"), 0, "a limpeza veio depois");
-        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
-        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 2);
-        for id in ["t-b2-1", "t-b2-2"] {
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 3);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 3);
+        let primeira = contar(&b.conn, "SELECT MIN(seq) FROM alteracao WHERE tabela = 'trabalho_conclusao'");
+        let trabalho = contar(&b.conn, "SELECT MIN(seq) FROM alteracao WHERE tabela = 'trabalho'");
+        assert!(primeira < trabalho, "a publicação inicial começa pelas proteções");
+        for id in ["t-b2-1", "t-b2-2", "t-b2-gerente"] {
             let (_, resposta) = crate::operacoes::conclusao_do_trabalho(&b.conn, id).unwrap().unwrap();
             assert_eq!(resposta["id"], "v-b2");
             assert!(crate::operacoes::exigir_trabalho_livre(&b.conn, id, &ana, false, Some(&op)).is_err());
@@ -4474,12 +4483,14 @@ pub(crate) mod testes {
         assert!(crate::operacoes::conclusao_do_trabalho(&b.conn, "t-b2-livre").unwrap().is_none());
 
         restaurar(&mut b.conn, Some(&caminho), &copia, false, "1111").unwrap();
-        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 3);
+        // Publicadas já na restauração, sem precisar reabrir.
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 3);
         assert_eq!(crate::operacoes::reconciliar_antigas(&mut b.conn).unwrap(), 0);
         drop(b);
         let b = Banco::abrir(&caminho).unwrap();
-        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
-        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 2);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM trabalho_conclusao"), 3);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho_conclusao'"), 3);
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM venda"), 1);
         assert_eq!(contar(&b.conn, "SELECT SUM(quantidade) FROM estoque_movimento WHERE produto_id = 'p-b2'"), 4000);
         drop(b);

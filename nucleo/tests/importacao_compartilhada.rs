@@ -363,6 +363,39 @@ fn t094_ficha_antiga_nao_cadastra_substituta_ao_lancar() {
     assert_eq!(n(&l, "SELECT COUNT(*) FROM compra WHERE situacao = 'rascunho'"), 1);
 }
 
+#[test]
+fn t094_ficha_antiga_nao_desfaz_decisao_de_outro_caixa() {
+    let mut l = loja("t094-decisao-antiga", LOJA_CNPJ);
+    let arquivo = arquivo(&l, "compra");
+    let importada = l.ok("compra_importar", json!({ "caminho": arquivo }));
+    let id = importada["compras"][0]["id"].as_str().unwrap().to_string();
+    conferir_autorizacao(&mut l, &id, "135260000000001");
+
+    let antiga = escolhas_atuais(&l.ok("compra_abrir", json!({ "id": id })));
+    let pid = antiga[0]["produtoId"].as_str().unwrap().to_string();
+    assert_eq!(antiga[0]["acao"], "nova");
+    l.ok("produto_apagar", json!({ "id": pid }));
+    let mut outra_decisao = escolhas_atuais(&l.ok("compra_abrir", json!({ "id": id })));
+    outra_decisao[0]["acao"] = json!("ignorar");
+    outra_decisao[0]["produtoId"] = json!("");
+    l.ok("compra_atualizar", json!({ "id": id, "itens": outra_decisao }));
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM compra_item WHERE acao = 'ignorar'"), 1);
+
+    let pecas = n(&l, "SELECT COUNT(*) FROM produto");
+    let movimentos = n(&l, "SELECT COUNT(*) FROM estoque_movimento");
+    let pagar = n(&l, "SELECT COUNT(*) FROM conta_pagar");
+    for comando in ["compra_atualizar", "compra_lancar"] {
+        let resposta = l.chamar(comando, json!({ "id": id, "itens": antiga.clone(), "gerarPagar": true }));
+        assert_eq!(resposta["ok"], false, "{comando}: {resposta}");
+        assert_eq!(resposta["campo"], "pecaApagada", "{comando}: {resposta}");
+    }
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM compra_item WHERE acao = 'ignorar'"), 1);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM compra WHERE situacao = 'rascunho'"), 1);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM produto"), pecas);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM estoque_movimento"), movimentos);
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM conta_pagar"), pagar);
+}
+
 /// Opção C + A6 (D-09): o caixa importa a compra e as peças novas nascem automaticamente sem expor custo/lucro;
 /// porém, se o gerente já editou o preço de uma peça provisória antes do lançamento, o caixa NÃO pode
 /// sobrescrever esse preço ao lançar (D-09 exige senha do gerente).

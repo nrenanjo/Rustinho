@@ -519,7 +519,7 @@ pub fn guardar(
                             atualizado_em = ?8,
                             atualizado_ms = ?9,
                             guardado_aqui_ms = ?9,
-                            anotado = CASE WHEN ?11 <> 0 THEN 1 ELSE anotado END
+                            anotado = ?11
                       WHERE id = ?10",
                     params![
                         titulo,
@@ -552,7 +552,7 @@ pub fn guardar(
                             atualizado_em = ?8,
                             atualizado_ms = ?9,
                             guardado_aqui_ms = ?9,
-                            anotado = CASE WHEN ?11 <> 0 THEN 1 ELSE anotado END
+                            anotado = ?11
                       WHERE id = ?10",
                     params![
                         titulo,

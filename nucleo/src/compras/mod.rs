@@ -2029,6 +2029,17 @@ pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
         let Some((acao_antes, prod_antes, achado_antes)) = atual else {
             return Err(Erro::Interno("item não pertence à compra".into()));
         };
+        // A ficha antiga não pode desfazer outra decisão nem trocar a provisória confirmada.
+        if acao == "nova" && !it.produto_id.is_empty()
+            && (acao_antes != "nova"
+                || achado_antes != "importacao"
+                || prod_antes.as_deref() != Some(it.produto_id.as_str()))
+        {
+            return Err(Erro::campo(
+                "pecaApagada",
+                "A decisão sobre esta peça mudou. Reabra a compra e confira o item antes de lançar.",
+            ));
+        }
         let (produto_id, achado_por) = if acao == "ligar" {
             if it.produto_id.is_empty() {
                 return Err(Erro::campo(&format!("itens.{i}.produto"), "Escolha a peça."));

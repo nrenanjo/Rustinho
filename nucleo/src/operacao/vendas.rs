@@ -1544,10 +1544,11 @@ mod comandos {
         let d: vendas::VendaEntrada = ler(dados)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
+        let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
         let id = vendas::concluir(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(vendas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
-        operacoes::registrar_conclusao(&tx, &trabalho_id, p.operacao.as_ref(), &id, &resposta)?;
+        operacoes::completar_conclusao(&tx, &reservas, &id, &resposta)?;
         tx.commit()?;
         Ok(resposta)
     }
@@ -1558,10 +1559,11 @@ mod comandos {
         let caixa_nome = config::nome_caixa(p.conn)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
+        let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
         let id = vendas::salvar_orcamento(&tx, p.disp, p.usuario_id, &caixa_nome, &d)?;
         let resposta = json!(vendas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
-        operacoes::registrar_conclusao(&tx, &trabalho_id, p.operacao.as_ref(), &id, &resposta)?;
+        operacoes::completar_conclusao(&tx, &reservas, &id, &resposta)?;
         tx.commit()?;
         Ok(resposta)
     }
