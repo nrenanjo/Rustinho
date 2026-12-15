@@ -530,6 +530,31 @@ pub(super) fn aplicar_dentro(
             pend.juntar(a);
             continue;
         }
+        // A versão que vale agora deste registro, neste caixa (a compactada só entra para a cadeia).
+        let ultima = if a.compactada { None } else { versao_atual(&tx, &a.tabela, &a.chave)? };
+        // Revisão 12, §4: o retrato ilegível (o recebido ou o deste caixa) não entra no log nem desfaz o lote. Fica
+        // guardado como pendência para conferência; o cursor avança e o resto do lote segue.
+        if a.tabela == "trabalho" && !a.compactada {
+            let retrato_valido = |texto: &str| -> bool {
+                serde_json::from_str::<Value>(texto)
+                    .ok()
+                    .and_then(|linha| linha["estado_json"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
+                    .is_some_and(|estado| estado.is_object())
+            };
+            let recebido_ruim = a.operacao == "gravar" && !a.dados.as_deref().is_some_and(retrato_valido);
+            let local_ruim =
+                ultima.as_ref().and_then(|v| v.dados.as_deref()).is_some_and(|texto| !retrato_valido(texto));
+            if recebido_ruim || local_ruim {
+                let motivo = if recebido_ruim {
+                    "Não foi possível ler o rascunho recebido. Ele ficou guardado para conferência."
+                } else {
+                    "Não foi possível conferir o rascunho deste computador. A outra versão ficou guardada."
+                };
+                guardar(&tx, a, "invalida", motivo)?;
+                pend.juntar(a);
+                continue;
+            }
+        }
         if modo == Modo::Reaplicar {
             marcar_resolvida(&tx, &a.id)?;
         }
@@ -548,8 +573,7 @@ pub(super) fn aplicar_dentro(
             novas += 1;
             continue;
         }
-        // A versão que vale agora deste registro, neste caixa.
-        let ultima = versao_atual(&tx, &a.tabela, &a.chave)?;
+        // A versão atual já foi lida antes da conferência e da entrada no log.
         tx.execute(
             "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, operacao_id)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",

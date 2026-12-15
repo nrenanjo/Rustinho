@@ -1602,3 +1602,113 @@ fn t024a_reaplicar_recusado_grava_a_frase_e_anota_o_detalhe() {
         "o detalhe da recusa não foi ao registro"
     );
 }
+
+/// Revisão 12, §4: o rascunho ilegível (o recebido ou o deste caixa) não desfaz o lote. A alteração fica guardada como
+/// pendência, o rascunho local continua, o cadastro independente do mesmo lote entra e o cursor avança.
+#[test]
+fn c9_retrato_ilegivel_isolado_preserva_dados_e_avanca_cursor() {
+    use crate::recuperacao::{self, GuardarEntrada};
+
+    for ruim_local in [false, true] {
+        let mut b = Banco::em_memoria().unwrap();
+        com_par(&b, "caixa-2", "Caixa 2");
+        let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+        let trabalho = recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, GuardarEntrada {
+            tipo: "peca".into(),
+            titulo: "Local".into(),
+            estado: json!({ "nome": "Local" }),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+
+        let chave = json!([trabalho]).to_string();
+        let (id_local, texto_local, ordem): (String, String, i64) = b
+            .conn
+            .query_row(
+                "SELECT id, dados, ordem FROM alteracao
+                  WHERE tabela = 'trabalho' AND chave = ?1 AND compactada = 0
+                  ORDER BY ordem DESC, id DESC LIMIT 1",
+                [&chave],
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+            )
+            .unwrap();
+
+        let mut remoto: Value = serde_json::from_str(&texto_local).unwrap();
+        remoto["titulo"] = json!("Remoto");
+        let estado_remoto = json!({ "nome": "Remoto" }).to_string();
+        remoto["estado_json"] = json!(estado_remoto);
+        remoto["resumo_sha256"] = json!(recuperacao::sha256_hex(&estado_remoto));
+        if ruim_local {
+            let mut local: Value = serde_json::from_str(&texto_local).unwrap();
+            local["estado_json"] = json!("{quebrado");
+            b.conn.execute("UPDATE alteracao SET dados = ?1 WHERE id = ?2", params![local.to_string(), id_local]).unwrap();
+        } else {
+            remoto["estado_json"] = json!("{quebrado");
+        }
+
+        // Mesmo nível, raízes independentes. O id decide quem perde: "!c9" perde de qualquer id, "zz-c9" ganha.
+        let id_remoto = if ruim_local { "zz-c9" } else { "!c9" };
+        let mut recebida = alteracao(id_remoto, 1, "trabalho", json!([trabalho]), Some(remoto), Some("op-rascunho"));
+        recebida.ordem = ordem;
+        recebida.base = None;
+        recebida.historia = Some("[]".into());
+        let independente = alteracao(
+            "pessoa-c9",
+            2,
+            "pessoa",
+            json!(["p-c9"]),
+            Some(pessoa("p-c9", "Cadastro independente")),
+            Some("op-cadastro"),
+        );
+        let lote = vec![recebida, independente];
+        let resultado = aplicar_lote(&mut b, &lote, 0);
+
+        assert!(resultado.avancou, "ruim_local={ruim_local}");
+        assert!(!resultado.suspenso, "ruim_local={ruim_local}");
+        assert_eq!(resultado.pendentes, 1, "ruim_local={ruim_local}");
+        assert_eq!(resultado.novas, 1, "ruim_local={ruim_local}");
+        assert_eq!(cursor_de(&b, "caixa-2"), 2);
+        assert_eq!(
+            contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id = 'p-c9' AND nome = 'Cadastro independente'"),
+            1
+        );
+        assert_eq!(
+            contar(
+                &b.conn,
+                "SELECT COUNT(*) FROM sync_pendencia
+                  WHERE tabela = 'trabalho' AND estado = 'pendente' AND motivo = 'invalida'"
+            ),
+            1,
+            "ruim_local={ruim_local}"
+        );
+        let guardado: String = b
+            .conn
+            .query_row("SELECT dados FROM sync_pendencia WHERE alteracao_id = ?1", [id_remoto], |l| l.get(0))
+            .unwrap();
+        assert_eq!(guardado, lote[0].dados.as_deref().unwrap());
+        let atual: String =
+            b.conn.query_row("SELECT estado_json FROM trabalho WHERE id = ?1", [&trabalho], |l| l.get(0)).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&atual).unwrap()["nome"], "Local", "ruim_local={ruim_local}");
+
+        conferir_marca_dagua(&b, &lote, 2);
+        assert_eq!(sync::reaplicar_pendencias(&mut b.conn).unwrap(), 0);
+        assert_eq!(cursor_de(&b, "caixa-2"), 2);
+
+        let repetido = aplicar_lote(&mut b, &lote, 2);
+        assert_eq!(repetido.novas, 0);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM sync_pendencia WHERE tabela = 'trabalho'"), 1);
+
+        let seguinte = vec![alteracao(
+            "pessoa-c9-2",
+            3,
+            "pessoa",
+            json!(["p-c9-2"]),
+            Some(pessoa("p-c9-2", "Outro cadastro")),
+            Some("op-cadastro-2"),
+        )];
+        assert!(aplicar_lote(&mut b, &seguinte, 2).avancou);
+        assert_eq!(cursor_de(&b, "caixa-2"), 3);
+        assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM pessoa WHERE id = 'p-c9-2'"), 1);
+    }
+}

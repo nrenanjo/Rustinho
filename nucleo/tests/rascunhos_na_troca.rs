@@ -1619,3 +1619,269 @@ fn c7_versoes_velhas_do_trabalho_saem_do_log_sem_perder_a_edicao_concorrente() {
         assert_eq!(versoes_com_conteudo(banco, &retirado.id), 0, "{nome}");
     }
 }
+
+/// Revisão 12, 2.3.A.1: a cópia leva a origem no próprio ID ("versao:<origem>:<id>"), também em cópia de cópia.
+#[test]
+fn c9_raiz_do_trabalho_reconhece_a_origem_pelo_id() {
+    use rustinho_nucleo::operacoes::raiz_do_trabalho;
+    assert_eq!(raiz_do_trabalho("abc"), "abc");
+    assert_eq!(raiz_do_trabalho("versao:abc:v1"), "abc");
+    assert_eq!(raiz_do_trabalho("versao:versao:abc:v1:v2"), "abc");
+    assert_eq!(raiz_do_trabalho("versao:abc"), "abc");
+    assert_eq!(raiz_do_trabalho("versao:"), "versao:");
+    assert_eq!(raiz_do_trabalho(""), "");
+}
+
+/// Revisão 12, 2.3.A.1: recebida pela cópia e retirada a linha, a cópia some dos dois computadores. Repetir o pedido
+/// com o ID da cópia, em outro caixa, sem o resumo e com outra chave, ainda acha a conclusão do trabalho de origem
+/// (pelo ID) e não recebe de novo. A parcela tem saldo: quem impede é a trava, não a falta do que receber.
+#[test]
+fn c9_a_propria_copia_retirada_nao_recebe_de_novo() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        titulo: "Outra versão · Recebimento".into(),
+        estado: json!({ "origemTrabalhoId": original, "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    assert!(copia.starts_with(&format!("versao:{original}:")), "{copia}");
+    trocar(&mut a, &mut b);
+
+    let dados = json!({ "trabalhoId": copia, "resumoEsperado": resumo_de(&a, &copia), "clienteId": cliente,
+                        "contas": [parcela], "valor": "30", "forma": "dinheiro" });
+    chamar_recebimento(&mut a, &ana, "c9-copia-1", dados).unwrap();
+    let resumo = resumo_de(&a, &copia);
+    chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": copia, "resumoEsperado": resumo })).unwrap();
+    trocar(&mut a, &mut b);
+    assert!(recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &copia, "", "").unwrap().is_none());
+
+    let novamente = json!({ "trabalhoId": copia, "clienteId": cliente, "contas": [parcela], "valor": "30",
+                            "forma": "dinheiro" });
+    let erro = chamar_recebimento(&mut b, &ana, "c9-copia-2", novamente).unwrap_err();
+    assert!(erro.to_string().contains("já foi concluído"), "{erro}");
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1);
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 3000);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 1);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM operacao_feita"), 0);
+    let raiz: String = b.conn.query_row("SELECT trabalho_id FROM trabalho_conclusao", [], |l| l.get(0)).unwrap();
+    assert_eq!(raiz, original);
+}
+
+/// Revisão 12, 2.3.A.2: a tela que remonta o formulário regrava só os campos que conhece. A origem é do trabalho: em
+/// toda modalidade ela continua no retrato (sem o campo, vazia ou trocada), e o resumo bate com o que foi gravado.
+#[test]
+fn c9_regravar_conserva_origem_em_todas_as_modalidades() {
+    let (a, _, ana, _) = loja();
+    for tipo in ["devolucao", "compra", "os", "peca", "pessoa", "caixa", "receber", "venda"] {
+        let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+            tipo: tipo.into(),
+            estado: json!({ "etapa": "original" }),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+        let copia = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+            tipo: tipo.into(),
+            estado: json!({ "origemTrabalhoId": original, "etapa": "cópia" }),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+        for novo in [
+            json!({ "etapa": "sem campo" }),
+            json!({ "etapa": "vazio", "origemTrabalhoId": "" }),
+            json!({ "etapa": "trocado", "origemTrabalhoId": "outra" }),
+        ] {
+            let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, conferida(&a, GuardarEntrada {
+                id: copia.clone(),
+                tipo: tipo.into(),
+                estado: novo.clone(),
+                ..Default::default()
+            }))
+            .unwrap();
+            assert_eq!(g.id, copia, "{tipo}");
+            let aberto = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &copia, "", "").unwrap().unwrap();
+            assert_eq!(aberto.estado["origemTrabalhoId"], original, "{tipo}");
+            assert_eq!(aberto.estado["etapa"], novo["etapa"], "{tipo}");
+            let texto: String =
+                a.conn.query_row("SELECT estado_json FROM trabalho WHERE id = ?1", [&copia], |l| l.get(0)).unwrap();
+            assert_eq!(g.resumo_sha256, sha256_de(&texto), "{tipo}");
+            assert_eq!(g.resumo_sha256, resumo_de(&a, &copia), "{tipo}");
+        }
+    }
+}
+
+/// Revisão 12, 2.3.A.2, com o efeito real: a cópia de uma devolução, regravada pela tela sem a origem e concluída por
+/// um gerente no caixa A, impede o original no caixa B. Um vale só, uma unidade de volta ao estoque.
+#[test]
+fn c9_devolucao_regravada_emite_um_vale_e_devolve_uma_unidade() {
+    use rustinho_nucleo::{caixa, despacho::Pedido, devolucoes, estoque, operacoes};
+
+    let (mut a, mut b, ana, bia) = loja();
+    let caio = usuarios::criar(&a.conn, &a.dispositivo, "Caio", "balcao-roxo-2026", true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    usuarios::definir_gerente(&a.conn, &caio, true).unwrap();
+    let produto = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    let venda = chamar_documento(&mut a, &ana, "c9-venda-3", "venda_concluir", false, json!({
+        "trabalhoId": "",
+        "itens": [{ "produtoId": produto, "quantidade": "3" }],
+        "tabela": 1,
+        "pagamentos": [{ "forma": "dinheiro", "valor": "90" }]
+    }))
+    .unwrap();
+    let venda_id = venda["id"].as_str().unwrap().to_string();
+    let item = devolucoes::da_venda(&a.conn, &venda_id).unwrap().itens[0].venda_item_id.clone();
+    assert_eq!(estoque::saldo(&a.conn, &produto).unwrap(), 2_000);
+
+    let estado = json!({
+        "escolha": { (item.clone()): { "quantidade": "1", "defeito": false } },
+        "destino": "vale",
+        "resto": "",
+        "motivo": "Peça errada",
+        "chave": "c9-devolver"
+    });
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "devolucao".into(),
+        alvo_id: venda_id.clone(),
+        chave_operacao: "c9-devolver".into(),
+        estado: estado.clone(),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    let mut estado_copia = estado.clone();
+    estado_copia["origemTrabalhoId"] = json!(original);
+    let copia = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "devolucao".into(),
+        alvo_id: venda_id.clone(),
+        titulo: "Outra versão · Devolução".into(),
+        chave_operacao: "c9-devolver".into(),
+        estado: estado_copia,
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    // A tela regrava somente os campos que conhece (TelaDevolucao.qml não manda a origem).
+    recuperacao::guardar(&a.conn, &a.dispositivo, &ana, conferida(&a, GuardarEntrada {
+        id: copia.clone(),
+        tipo: "devolucao".into(),
+        alvo_id: venda_id.clone(),
+        chave_operacao: "c9-devolver".into(),
+        estado,
+        ..Default::default()
+    }))
+    .unwrap();
+
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &caio, "Caixa B", "0").unwrap();
+    let vista_a =
+        recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bia, &copia, "Conferir devolução").unwrap();
+    let vista_b =
+        recuperacao::gerente_abrir_desativado(&b.conn, &b.dispositivo, &caio, &original, "Conferir devolução").unwrap();
+
+    let atender = devolucoes::COMANDOS.iter().find(|c| c.nome == "devolucao_gravar").unwrap().funcao;
+    let devolver = |banco: &mut Banco, gerente: &str, id: &str, resumo: &str| {
+        let dados = json!({
+            "trabalhoId": id,
+            "resumoEsperado": resumo,
+            "vendaId": venda_id,
+            "itens": [{ "vendaItemId": item, "quantidade": "1", "defeito": false }],
+            "destino": "vale",
+            "resto": "",
+            "motivo": "Peça errada"
+        });
+        let op = operacoes::identificar("devolucao_gravar", "c9-devolver", gerente, &dados);
+        let mut acesso = AcessoVenda;
+        let disp = banco.dispositivo.clone();
+        let mut pedido =
+            Pedido::novo(&mut banco.conn, &disp, gerente, true, false, None, &mut acesso).com_operacao(Some(op));
+        atender(&mut pedido, dados)
+    };
+
+    let feita = devolver(&mut a, &bia, &copia, &vista_a.resumo.resumo_sha256).unwrap();
+    assert!(feita["valeId"].is_string(), "{feita}");
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &copia, "Devolução concluída").unwrap();
+    trocar(&mut a, &mut b);
+
+    let erro = devolver(&mut b, &caio, &original, &vista_b.resumo.resumo_sha256).unwrap_err();
+    assert!(erro.to_string().contains("já foi concluído"), "{erro}");
+    trocar(&mut a, &mut b);
+    for banco in [&a, &b] {
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM devolucao"), 1);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM devolucao_item"), 1);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM vale"), 1);
+        assert_eq!(contar(banco, "SELECT SUM(valor) FROM vale"), 3000);
+        assert_eq!(estoque::saldo(&banco.conn, &produto).unwrap(), 3_000);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = 'devolucao_gravar'"), 1);
+    }
+}
+
+/// Revisão 12, 3.1: recebido pela cópia, o original de Receber (que nunca teve a origem no retrato) continua abrindo
+/// para conferência no outro computador, com o resultado da primeira vez; regravar continua recusado.
+#[test]
+fn c9_original_de_receber_sem_origem_abre_para_conferencia() {
+    use rustinho_nucleo::{despacho, operacoes};
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "preenchimento original" }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [parcela], "origemTrabalhoId": original,
+                        "nota": "preenchimento da cópia" }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    trocar(&mut a, &mut b);
+    let dados = json!({ "trabalhoId": copia, "resumoEsperado": resumo_de(&a, &copia) });
+    let op = operacoes::identificar("receber_baixar", "c9-primeira", &ana, &dados);
+    let tx = a.conn.transaction().unwrap();
+    despacho::marcar_feita(&tx, Some(&op), &json!({ "id": "recibo-1" })).unwrap();
+    tx.commit().unwrap();
+    let resumo = resumo_de(&a, &copia);
+    chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": copia, "resumoEsperado": resumo })).unwrap();
+    trocar(&mut a, &mut b);
+
+    let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &original, "", "").unwrap().unwrap();
+    assert!(aberto.resumo.ja_concluida);
+    assert!(aberto.resumo.versao_preservada);
+    assert_eq!(aberto.estado["nota"], "preenchimento original");
+    assert_eq!(aberto.estado["marcadas"], json!([parcela]));
+    assert_eq!(aberto.resultado_concluida["id"], "recibo-1");
+    assert!(recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, GuardarEntrada {
+        id: original,
+        tipo: "receber".into(),
+        estado: json!({ "nota": "tentativa de regravação" }),
+        ..Default::default()
+    }))
+    .is_err());
+}

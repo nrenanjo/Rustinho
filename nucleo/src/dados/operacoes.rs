@@ -257,8 +257,9 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
         .map(str::to_owned)
         .unwrap_or_else(crate::tempo::novo_id);
     for tipo in tipos {
-        // O ID explícito continua válido depois de a tela retirar a linha do rascunho. Sem ele, preserva-se o
-        // contrato dos clientes antigos, que associam pela chave.
+        // O ID explícito continua válido depois de a tela retirar a linha do rascunho (a cópia leva a origem no
+        // próprio ID, ver raiz_do_trabalho). Sem ele, preserva-se o contrato dos clientes antigos, que associam pela
+        // chave.
         let candidatos: Vec<(String, bool)> = if atomica && !op.trabalho_id.is_empty() {
             // Revisão 11, 3.7: um trabalho que passou por outro caixa só se conclui dizendo qual versão a tela viu.
             if op.resumo_esperado.is_none() {
@@ -468,8 +469,23 @@ fn trabalhos_da_operacao(conn: &Connection, op: &Operacao) -> Resultado<Vec<(Str
         .collect())
 }
 
+/// O trabalho de origem escrito no próprio ID da cópia: "versao:<origem>:<id>", também em cópia de cópia
+/// ("versao:versao:<origem>:<a>:<b>"). Um ID sem o prefixo (ou sem origem depois dele) é a própria raiz. Vale mesmo
+/// quando a linha da cópia já saiu do banco: a conclusão do trabalho continua achada pelo ID que a tela tem.
+pub fn raiz_do_trabalho(trabalho_id: &str) -> &str {
+    let mut resto = trabalho_id;
+    while let Some(depois) = resto.strip_prefix("versao:") {
+        resto = depois;
+    }
+    if resto.len() == trabalho_id.len() {
+        return trabalho_id;
+    }
+    let raiz = resto.split_once(':').map_or(resto, |(raiz, _)| raiz);
+    if raiz.trim().is_empty() { trabalho_id } else { raiz }
+}
+
 /// A linha remontada tem outro ID, mas continua sendo o carrinho de origem. O retrato já viaja com o trabalho; não
-/// exige migração nem reduz a troca offline.
+/// exige migração nem reduz a troca offline. Sem a linha (ou sem a origem no retrato), vale a origem escrita no ID.
 fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
     let estado: Option<String> = conn
         .query_row("SELECT estado_json FROM trabalho WHERE id = ?1", [trabalho_id], |l| l.get(0))
@@ -478,10 +494,9 @@ fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String>
         .as_deref()
         .and_then(|s| serde_json::from_str::<Value>(s).ok())
         .and_then(|v| v["origemTrabalhoId"].as_str().map(str::to_owned))
-        .filter(|id| !id.trim().is_empty());
-    // A cópia concorrente ("versao:<id>:<alteração>") é o mesmo trabalho.
-    let id_da_copia = trabalho_id.strip_prefix("versao:").and_then(|resto| resto.split_once(':')).map(|(id, _)| id);
-    Ok(origem.unwrap_or_else(|| id_da_copia.unwrap_or(trabalho_id).to_string()))
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| raiz_do_trabalho(&id).to_string());
+    Ok(origem.unwrap_or_else(|| raiz_do_trabalho(trabalho_id).to_string()))
 }
 
 /// As identidades que o autor do rascunho teria usado: (comando, autor, hex). Quem retoma o carrinho pode ser outra

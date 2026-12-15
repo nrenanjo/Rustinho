@@ -423,6 +423,32 @@ fn operacao_ja_concluida(
     Ok(None)
 }
 
+/// Revisão 12, 2.3.A.2: a origem já guardada deste trabalho. Lê só as versões íntegras (o SHA-256 bate), a atual
+/// antes da anterior, e, sem elas, a origem escrita no ID da cópia. Nada legível: `None`.
+fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<String>> {
+    let linha: Option<(String, String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT estado_json, resumo_sha256, estado_anterior_json, resumo_anterior_sha256 FROM trabalho WHERE id = ?1",
+            [id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+        )
+        .optional()?;
+    let mut versoes: Vec<(String, Option<String>)> = Vec::new();
+    if let Some((atual, sha, anterior, sha_anterior)) = linha {
+        versoes.push((atual, Some(sha)));
+        if let Some(anterior) = anterior {
+            versoes.push((anterior, sha_anterior));
+        }
+    }
+    let da_versao = versoes
+        .into_iter()
+        .filter(|(retrato, sha)| sha.as_deref() == Some(sha256_hex(retrato).as_str()))
+        .filter_map(|(retrato, _)| serde_json::from_str::<Value>(&retrato).ok())
+        .find_map(|v| v["origemTrabalhoId"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned));
+    let pelo_id = Some(crate::operacoes::raiz_do_trabalho(id)).filter(|raiz| *raiz != id).map(str::to_owned);
+    Ok(da_versao.or(pelo_id))
+}
+
 /// Guarda (cria ou atualiza) o retrato de um trabalho em andamento (`REC-1`).
 /// Roda dentro da transação aberta pelo comando (`mod comandos`).
 pub fn guardar(
@@ -445,8 +471,9 @@ pub fn guardar(
             "Versão de formato do trabalho ({formato_versao}) incompatível com esta versão do Rustinho ({FORMATO_ATUAL})."
         )));
     }
-    let estado_limpo = sanitizar_estado(&d.estado);
-    let estado_json = serde_json::to_string(&estado_limpo)?;
+    // Mutáveis só pela origem guardada do trabalho (revisão 12, 2.3.A.2), que volta ao retrato ao regravar.
+    let mut estado_limpo = sanitizar_estado(&d.estado);
+    let mut estado_json = serde_json::to_string(&estado_limpo)?;
     if let Some(origem) = estado_limpo["origemTrabalhoId"].as_str().filter(|id| !id.trim().is_empty()) {
         if crate::operacoes::conclusao_do_trabalho(conn, origem)?.is_some() {
             return Err(Erro::validacao("Este trabalho já foi concluído. Confira o que foi gravado antes de continuar."));
@@ -458,7 +485,7 @@ pub fn guardar(
             "O trabalho ficou grande demais para guardar de uma vez. O que já estava guardado continua guardado.",
         ));
     }
-    let resumo_sha256 = sha256_hex(&estado_json);
+    let mut resumo_sha256 = sha256_hex(&estado_json);
 
     let percurso_limpo = if d.percurso.is_array() { sanitizar_estado(&d.percurso) } else { json!([]) };
     let percurso_json = serde_json::to_string(&percurso_limpo)?;
@@ -526,6 +553,28 @@ pub fn guardar(
         Some((id_atual, est_ant, sha_ant, base_ant)) => {
             // Só promove a versão anterior para o slot de fallback se ela estiver íntegra (SHA-256 bate).
             let ant_integra = sha256_hex(&est_ant) == sha_ant;
+            // Revisão 12, 2.3.A.2: a origem é do trabalho, não da tela. A tela que remonta o formulário regrava só os
+            // campos que conhece; a origem guardada volta ao retrato (sem o campo, vazia ou trocada) e o resumo é o do
+            // que foi gravado. Sem nada legível, segue sem origem: nunca recusa por isso.
+            if let Some(origem) = origem_guardada(conn, &id_atual)? {
+                if crate::operacoes::conclusao_do_trabalho(conn, &origem)?.is_some() {
+                    return Err(Erro::validacao(
+                        "Este trabalho já foi concluído. Confira o que foi gravado antes de continuar.",
+                    ));
+                }
+                if estado_limpo["origemTrabalhoId"].as_str() != Some(origem.as_str()) {
+                    if let Some(retrato) = estado_limpo.as_object_mut() {
+                        retrato.insert("origemTrabalhoId".into(), json!(origem));
+                    }
+                    estado_json = serde_json::to_string(&estado_limpo)?;
+                    if tipo == TIPO_PENDENCIAS_XML && estado_json.len() > RETRATO_PENDENCIAS_MAX {
+                        return Err(Erro::validacao(
+                            "O trabalho ficou grande demais para guardar de uma vez. O que já estava guardado continua guardado.",
+                        ));
+                    }
+                    resumo_sha256 = sha256_hex(&estado_json);
+                }
+            }
             let base_final = if d.base_atualizado_em.trim().is_empty() && !base_ant.is_empty() {
                 base_ant
             } else {
@@ -603,7 +652,12 @@ pub fn guardar(
             id_atual
         }
         None => {
-            let novo_id = tempo::novo_id();
+            // Revisão 12, 2.3.A.1: a cópia nasce com a origem no próprio ID. Retirada a linha (em qualquer caixa), a
+            // conclusão do trabalho continua achada pelo ID que a tela ainda tem, e a venda segue sem recusa.
+            let novo_id = match estado_limpo["origemTrabalhoId"].as_str().map(str::trim).filter(|o| !o.is_empty()) {
+                Some(origem) => format!("versao:{}:{}", crate::operacoes::raiz_do_trabalho(origem), tempo::novo_id()),
+                None => tempo::novo_id(),
+            };
             conn.execute(
                 "INSERT INTO trabalho (
                     id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, formato_versao,
@@ -917,7 +971,13 @@ fn avaliar_linha(
         exige_conferencia: l.exige_conferencia,
         ja_concluida,
         versao_preservada: l.id.starts_with("versao:")
-            || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty()),
+            || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty())
+            // Revisão 12, 3.1: o original de Receber nunca teve a origem no retrato; recebido pela cópia, abre para
+            // conferência com o resultado da primeira vez (a marca da própria linha não conta).
+            || (l.tipo == "receber"
+                && ja_concluida
+                && l.concluida_resultado.is_none()
+                && crate::operacoes::conclusao_do_trabalho(conn, &l.id)?.is_some()),
         resumo_concluida,
         criado_em: l.criado_em.clone(),
         atualizado_em: l.atualizado_em.clone(),
