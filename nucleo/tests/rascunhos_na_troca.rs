@@ -1024,7 +1024,7 @@ fn duas_conclusoes_de_recebimento_sem_rede_geram_aviso_legivel() {
     use rustinho_nucleo::{despacho, operacoes};
 
     let (mut a, mut b, ana, _) = loja();
-    recuperacao::guardar(
+    let guardado = recuperacao::guardar(
         &a.conn,
         &a.dispositivo,
         &ana,
@@ -1039,12 +1039,26 @@ fn duas_conclusoes_de_recebimento_sem_rede_geram_aviso_legivel() {
     .unwrap();
     trocar(&mut a, &mut b);
 
-    let op = operacoes::identificar("receber_baixar", "receber-sem-rede", &ana, &json!({}));
+    // Cada caixa abriu a sua versão antes de ficar sem comunicação.
+    let preparar = |banco: &Banco| {
+        let aberto =
+            recuperacao::abrir_meu(&banco.conn, &banco.dispositivo, &ana, &guardado.id, "", "").unwrap().unwrap();
+        assert!(!aberto.resumo.resumo_sha256.is_empty());
+        let dados = json!({
+            "trabalhoId": guardado.id.as_str(),
+            "resumoEsperado": aberto.resumo.resumo_sha256
+        });
+        operacoes::identificar("receber_baixar", "receber-sem-rede", &ana, &dados)
+    };
+    let op_a = preparar(&a);
+    let op_b = preparar(&b);
+    assert_eq!(op_a.chave, op_b.chave);
+    assert_eq!(op_a.trabalho_id, op_b.trabalho_id);
     let tx = a.conn.transaction().unwrap();
-    despacho::marcar_feita(&tx, Some(&op), &serde_json::Value::Null).unwrap();
+    despacho::marcar_feita(&tx, Some(&op_a), &serde_json::Value::Null).unwrap();
     tx.commit().unwrap();
     let tx = b.conn.transaction().unwrap();
-    despacho::marcar_feita(&tx, Some(&op), &serde_json::Value::Null).unwrap();
+    despacho::marcar_feita(&tx, Some(&op_b), &serde_json::Value::Null).unwrap();
     tx.commit().unwrap();
 
     trocar(&mut a, &mut b);
@@ -2551,4 +2565,646 @@ fn r13_sessao() {
         ),
         1
     );
+}
+
+#[test]
+fn r14_retirada() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    let dados = json!({ "trabalhoId": copia, "resumoEsperado": resumo_de(&a, &copia), "clienteId": cliente,
+                        "contas": [parcela], "valor": "30", "forma": "dinheiro" });
+    chamar_recebimento(&mut a, &ana, "c9-copia-1", dados).unwrap();
+    let resumo = resumo_de(&a, &copia);
+    chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": copia, "resumoEsperado": resumo })).unwrap();
+    trocar(&mut a, &mut b);
+    assert!(recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &copia, "", "").unwrap().is_none());
+
+    let r = recuperacao::guardar(
+        &b.conn,
+        &b.dispositivo,
+        &ana,
+        GuardarEntrada {
+            id: copia,
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({"clienteId":cliente,"marcadas":[parcela]}),
+            ..Default::default()
+        },
+    );
+    if let Ok(g) = &r {
+        let p = json!({"trabalhoId":g.id,"resumoEsperado":g.resumo_sha256,
+                      "clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+        chamar_recebimento(&mut b, &ana, "nova-apos-retirada", p).unwrap();
+        assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 6000);
+    }
+    assert!(r.is_err(), "R14_retirada");
+    assert_eq!(r.err().unwrap().nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 3000);
+}
+
+#[test]
+fn r14_cadeia() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256, estado_json='{}',resumo_sha256=?1 WHERE id=?2",
+            rusqlite::params![sha256_de("{}"), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    let nova = recuperacao::guardar(
+        &b.conn,
+        &b.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            estado: json!({"origemTrabalhoId":copia,"clienteId":cliente}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(rustinho_nucleo::operacoes::raiz_do_trabalho(&nova.id), original.as_str(), "R14_cadeia");
+    let r = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &nova.id, "", "").unwrap().unwrap();
+    assert_eq!(r.estado["origemTrabalhoId"], original);
+}
+
+#[test]
+fn r14_elo() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256, estado_json='{}',resumo_sha256=?1 WHERE id=?2",
+            rusqlite::params![sha256_de("{}"), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    let nova = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada { tipo: "receber".into(), estado: json!({"clienteId":cliente}), ..Default::default() },
+    )
+    .unwrap()
+    .id;
+    let est = json!({"origemTrabalhoId":copia,"clienteId":cliente}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![est, sha256_de(&est), nova],
+        )
+        .unwrap();
+    let d = |b: &Banco, id: &str| {
+        json!({"trabalhoId":id,"resumoEsperado":resumo_de(b,id),
+        "clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"})
+    };
+    let p = d(&a, &nova);
+    chamar_recebimento(&mut a, &ana, "elo-a", p).unwrap();
+    trocar(&mut a, &mut b);
+    let p = d(&b, &original);
+    let r = chamar_recebimento(&mut b, &ana, "elo-b", p);
+    assert!(r.is_err(), "R14_elo");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 3000);
+}
+
+#[test]
+fn r14_retorno() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, bia) = loja();
+    let caio = usuarios::criar(&a.conn, &a.dispositivo, "Caio", "balcao-roxo-2026", true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    usuarios::definir_gerente(&a.conn, &caio, true).unwrap();
+
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    let trabalho = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            chave_operacao: "chave-da-ana".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &caio, "Caixa B", "0").unwrap();
+
+    recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bia, &trabalho, "Conferir recebimento").unwrap();
+    recuperacao::gerente_abrir_desativado(&b.conn, &b.dispositivo, &caio, &trabalho, "Conferir recebimento").unwrap();
+
+    let primeiro = json!({
+        "trabalhoId": trabalho,
+        "resumoEsperado": resumo_de(&a, &trabalho),
+        "clienteId": cliente,
+        "contas": [parcela],
+        "valor": "30",
+        "forma": "dinheiro"
+    });
+    chamar_recebimento(&mut a, &bia, "chave-da-bia", primeiro).unwrap();
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &trabalho, "Recebido").unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1);
+
+    let antigo = json!({
+        "clienteId": cliente,
+        "contas": [parcela],
+        "valor": "30",
+        "forma": "dinheiro"
+    });
+    assert!(antigo.get("trabalhoId").is_none());
+
+    usuarios::alterar(&b.conn, &ana, "Ana", true, None).unwrap();
+    let r = chamar_recebimento(&mut b, &ana, "outra", antigo.clone());
+    assert!(r.is_err(), "R14_retorno");
+    let erro = r.unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 3000);
+    let mut novo = antigo;
+    novo["trabalhoId"] = json!("");
+    novo["valor"] = json!("10");
+    chamar_recebimento(&mut b, &ana, "nova-r14", novo).unwrap();
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 4000);
+}
+
+#[test]
+fn r14_invalido() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, bia) = loja();
+    let caio = usuarios::criar(&a.conn, &a.dispositivo, "Caio", "balcao-roxo-2026", true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    usuarios::definir_gerente(&a.conn, &caio, true).unwrap();
+
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    let trabalho = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            chave_operacao: "chave-da-ana".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &caio, "Caixa B", "0").unwrap();
+
+    recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bia, &trabalho, "Conferir recebimento").unwrap();
+    recuperacao::gerente_abrir_desativado(&b.conn, &b.dispositivo, &caio, &trabalho, "Conferir recebimento").unwrap();
+
+    let primeiro = json!({
+        "trabalhoId": trabalho,
+        "resumoEsperado": resumo_de(&a, &trabalho),
+        "clienteId": cliente,
+        "contas": [parcela],
+        "valor": "30",
+        "forma": "dinheiro"
+    });
+    chamar_recebimento(&mut a, &bia, "chave-da-bia", primeiro).unwrap();
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &trabalho, "Recebido").unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1);
+
+    let antigo = json!({
+        "clienteId": cliente,
+        "contas": [parcela],
+        "valor": "30",
+        "forma": "dinheiro"
+    });
+    assert!(antigo.get("trabalhoId").is_none());
+
+    let mut antigo = antigo;
+    antigo["trabalhoId"] = json!(null);
+    let r = chamar_recebimento(&mut b, &caio, "outra", antigo.clone());
+    assert!(r.is_err(), "R14_invalido");
+    let erro = r.unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 3000);
+    let mut novo = antigo;
+    novo["trabalhoId"] = json!("");
+    novo["valor"] = json!("10");
+    chamar_recebimento(&mut b, &caio, "nova-r14", novo).unwrap();
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 4000);
+}
+
+#[test]
+fn r14_reenvio() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, bia) = loja();
+    let caio = usuarios::criar(&a.conn, &a.dispositivo, "Caio", "balcao-roxo-2026", true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    usuarios::definir_gerente(&a.conn, &caio, true).unwrap();
+
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    let trabalho = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            chave_operacao: "chave-da-ana".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &caio, "Caixa B", "0").unwrap();
+
+    recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bia, &trabalho, "Conferir recebimento").unwrap();
+    recuperacao::gerente_abrir_desativado(&b.conn, &b.dispositivo, &caio, &trabalho, "Conferir recebimento").unwrap();
+
+    let primeiro = json!({
+        "trabalhoId": trabalho,
+        "resumoEsperado": resumo_de(&a, &trabalho),
+        "clienteId": cliente,
+        "contas": [parcela],
+        "valor": "30",
+        "forma": "dinheiro"
+    });
+    chamar_recebimento(&mut a, &bia, "chave-da-bia", primeiro).unwrap();
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &trabalho, "Recebido").unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1);
+
+    let antigo = json!({
+        "clienteId": cliente,
+        "contas": [parcela],
+        "valor": "30",
+        "forma": "dinheiro"
+    });
+    assert!(antigo.get("trabalhoId").is_none());
+
+    let mut antigo = antigo;
+    antigo["trabalhoId"] = json!("");
+    let r = chamar_recebimento(&mut b, &bia, "chave-da-bia", antigo.clone());
+    assert!(r.is_err(), "R14_reenvio");
+    let erro = r.unwrap_err();
+    assert!(erro.to_string().contains("já foi concluído"));
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 3000);
+    let mut novo = antigo;
+    novo["trabalhoId"] = json!("");
+    novo["valor"] = json!("10");
+    chamar_recebimento(&mut b, &bia, "nova-r14", novo).unwrap();
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM recebimento"), 4000);
+}
+
+#[test]
+fn r14_cega() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    let trabalho = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            chave_operacao: "k-cega".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    trocar(&mut a, &mut b);
+
+    let mut d = json!({"clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+    let r = chamar_recebimento(&mut b, &ana, "k-cega", d.clone());
+    assert!(r.is_err(), "R14_cega");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("resumoEsperado"));
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 0);
+    d["trabalhoId"] = json!(trabalho);
+    d["resumoEsperado"] = json!(resumo_de(&b, &trabalho));
+    chamar_recebimento(&mut b, &ana, "k-cega", d).unwrap();
+}
+
+#[test]
+fn r14_integro() {
+    use rustinho_nucleo::{caixa, pessoas};
+    let (mut a, _, ana, bia) = loja();
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let (y, py) = cliente_com_parcela(&a, &ana);
+    let mut ficha = pessoas::ficha_nova(&a.conn, "cliente").unwrap();
+    ficha.nome = "Cliente X".into();
+    let x = pessoas::salvar(&a.conn, &a.dispositivo, &ana, &ficha).unwrap();
+    let id = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: x.clone(),
+            estado: json!({"clienteId":x}),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa B", "0").unwrap();
+
+    let ruim = json!({"clienteId":y}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256,estado_json=?1 WHERE id=?2",
+            rusqlite::params![ruim, id],
+        )
+        .unwrap();
+    let g = recuperacao::gerente_abrir_desativado(&a.conn, &a.dispositivo, &bia, &id, "Conferir").unwrap();
+    assert!(g.resumo.usou_versao_anterior);
+    assert_eq!(g.estado["clienteId"], x);
+    let d = json!({"trabalhoId":id,"resumoEsperado":g.resumo.resumo_sha256,
+        "clienteId":y,"contas":[py],"valor":"30","forma":"dinheiro"});
+    let r = chamar_recebimento(&mut a, &bia, "sha-y", d);
+    assert!(r.is_err(), "R14_integro");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("clienteId"));
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM recebimento"), 0);
+}
+
+#[test]
+fn r14_sessao() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bruno) = loja();
+    let x = caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "50").unwrap();
+    let contagem = GuardarEntrada {
+        tipo: "caixa".into(),
+        alvo_id: x,
+        titulo: "Fechamento do Caixa 1".into(),
+        estado: json!({ "contado": "123,45", "obs": "Conferir notas" }),
+        ..Default::default()
+    };
+    let guardado = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, contagem).unwrap();
+    usuarios::definir_gerente(&a.conn, &bruno, true).unwrap();
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+
+    let y = caixa::abrir(&b.conn, &b.dispositivo, &bruno, "Caixa 2", "50").unwrap();
+    let aberto =
+        recuperacao::gerente_abrir_desativado(&b.conn, &b.dispositivo, &bruno, &guardado.id, "Conferir contagem")
+            .unwrap();
+    assert_ne!(aberto.resumo.alvo_id, y);
+    assert_eq!(aberto.estado["contado"], "123,45");
+
+    use rustinho_nucleo::{despacho::Pedido, operacoes};
+    let d = json!({"trabalhoId":guardado.id,"resumoEsperado":aberto.resumo.resumo_sha256,"valor":"50"});
+    let op = operacoes::identificar("caixa_fechar", "cx-y", &bruno, &d);
+    let mut acesso = AcessoVenda;
+    let mut p =
+        Pedido::novo(&mut b.conn, &b.dispositivo, &bruno, true, false, None, &mut acesso).com_operacao(Some(op));
+    let f = caixa::COMANDOS.iter().find(|c| c.nome == "caixa_fechar").unwrap().funcao;
+    let r = f(&mut p, d);
+    drop(p);
+    assert!(r.is_err(), "R14_sessao");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(caixa::sessao_aberta(&b.conn, &b.dispositivo).unwrap().unwrap().id, y);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 0);
+}
+
+#[test]
+fn r14_conferencia() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &peca, "chave-antiga");
+    trocar(&mut a, &mut b);
+    let dados = json!({
+        "itens": [{ "produtoId": peca, "quantidade": "1" }],
+        "tabela": 1,
+        "pagamentos": [{ "forma": "dinheiro", "valor": "30" }]
+    });
+
+    a.conn.execute("UPDATE trabalho SET exige_conferencia=1 WHERE id=?1", [&trabalho]).unwrap();
+    let r = chamar_documento(&mut a, &ana, "chave-antiga", "venda_concluir", false, dados);
+    assert!(r.is_err(), "R14_conferencia");
+    assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda"), 0);
+}
+
+#[test]
+fn r14_balcao() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &peca, "chave-antiga");
+    trocar(&mut a, &mut b);
+    let dados = json!({
+        "itens": [{ "produtoId": peca, "quantidade": "1" }],
+        "tabela": 1,
+        "pagamentos": [{ "forma": "dinheiro", "valor": "30" }]
+    });
+
+    concluir_documento(&mut a, &ana, &trabalho, &peca, "chave-antiga", "venda_concluir", false).unwrap();
+    chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({"id":trabalho})).unwrap();
+    trocar(&mut a, &mut b);
+    let r = chamar_documento(&mut b, &ana, "renovada", "venda_concluir", false, dados);
+    assert!(r.is_err(), "R14_balcao");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+    conferir_uma_venda(&b, &peca);
+}
+
+#[test]
+fn r14_original() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let trabalho = guardar_venda(&a, &ana, &peca, "chave-antiga");
+    trocar(&mut a, &mut b);
+
+    let c = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: "chave-antiga".into(),
+            estado: json!({"origemTrabalhoId":trabalho,"nota":"edição local"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    concluir_documento(&mut a, &ana, &c.id, &peca, "chave-antiga", "venda_concluir", false).unwrap();
+    chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({"id":c.id})).unwrap();
+    trocar(&mut a, &mut b);
+    let g = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &trabalho, "", "").unwrap().unwrap();
+    assert!(g.resumo.ja_concluida);
+    assert!(g.resumo.versao_preservada, "R14_original");
+    assert_eq!(g.estado["itens"][0]["produtoId"], peca);
+    assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "outra", "venda_concluir", false).is_err());
+    conferir_uma_venda(&b, &peca);
 }

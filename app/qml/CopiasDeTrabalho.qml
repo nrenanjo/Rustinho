@@ -55,7 +55,10 @@ QtObject {
                             || dados.resumo.situacao === "sem_conserto")
                         return false
 
-                    if (canonico(dados.estado) === canonico(estado))
+                    const raiz = dados.estado.origemTrabalhoId
+                    const esperado = raiz && idDaCopia.startsWith("versao:" + raiz + ":")
+                        ? Object.assign({}, estado, { origemTrabalhoId: raiz }) : estado
+                    if (canonico(dados.estado) === canonico(esperado))
                         return true
                 }
 

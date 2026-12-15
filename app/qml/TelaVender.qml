@@ -223,13 +223,14 @@ FocusScope {
             "A versão guardada mudou. Confira-a antes de continuar. O que está nesta tela não será gravado por cima dela.",
             "Abrir versão guardada",
             () => {
-                const abrirGuardada = () => {
-                    const r = Api.chamar("trabalho_abrir", { id: rascunhoId })
+                const aplicar = r => {
                     if (!r.ok || !r.dados || !r.dados.estado || !r.dados.resumo) {
                         janela.avisar(r.erro || "Este carrinho já não está guardado. Volte e comece outro.", "erro")
                         return
                     }
                     const pagamentoAberto = receber.opened
+                    if (caixaOrcamento.opened)
+                        caixaOrcamento.close()
                     if (pagamentoAberto)
                         receber.close()
                     restaurarRetrato(r.dados.estado)
@@ -243,6 +244,16 @@ FocusScope {
                     rascunhoFalhou = false
                     mudancaPendente = false
                     timerRascunhoVenda.stop()
+                    if (trabalhoDesativadoId !== "")
+                        inicioGerente = JSON.stringify(coletarRetrato())
+                }
+                const abrirGuardada = () => {
+                    if (trabalhoDesativadoId !== "")
+                        janela.chamarGerente("trabalho_gerente_abrir", {
+                            id: trabalhoDesativadoId, motivo: "Conferir carrinho atualizado"
+                        }, aplicar)
+                    else
+                        aplicar(Api.chamar("trabalho_abrir", { id: rascunhoId }))
                 }
 
                 let guardou = false
@@ -262,10 +273,10 @@ FocusScope {
                     guardou = false
                 }
 
-                if (!guardou || receber.opened) {
+                if (!guardou || receber.opened || caixaOrcamento.opened) {
                     const perda = !guardou
                         ? "Não foi possível garantir uma cópia das alterações desta tela. Se abrir a versão guardada, essas alterações serão perdidas."
-                        : "O carrinho ficou guardado. Os pagamentos preenchidos nesta tela serão perdidos ao abrir a outra versão."
+                        : "O carrinho ficou guardado. Os dados do pagamento ou do orçamento serão perdidos ao abrir a outra versão."
                     janela.confirmarComManter(
                         "Abrir e perder alterações?",
                         perda,
@@ -279,6 +290,8 @@ FocusScope {
                 abrirGuardada()
             }, "principal", "Ficar nesta tela")
     }
+
+    readonly property bool painelSemRetrato: receber.opened || caixaOrcamento.opened
 
     function guardarRascunhoAgora() {
         timerRascunhoVenda.stop()

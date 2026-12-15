@@ -32,6 +32,7 @@ pub struct Operacao {
     pub trabalho_id: String,
     /// A tela mandou o campo `trabalhoId` (mesmo vazio). Sem ele, é o contrato antigo, que só associa pela chave.
     pub trabalho_id_informado: bool,
+    pub trabalho_id_invalido: bool,
     /// Versão vista pela tela; os atendentes conferem antes do COMMIT.
     pub resumo_esperado: Option<String>,
     /// SHA-256 dos dados do comando em forma canônica, sem a chave e sem senhas.
@@ -74,6 +75,9 @@ pub fn identificar(comando: &str, chave_da_tela: &str, usuario_id: &str, dados: 
         usuario_id: usuario_id.to_string(),
         trabalho_id: dados["trabalhoId"].as_str().unwrap_or("").trim().to_string(),
         trabalho_id_informado: dados.get("trabalhoId").is_some(),
+        trabalho_id_invalido: dados
+            .get("trabalhoId")
+            .is_some_and(|v| v.as_str().is_none_or(|s| !s.is_empty() && s.trim().is_empty())),
         resumo_esperado: dados["resumoEsperado"].as_str().map(str::to_owned),
         pedido: pedido(dados),
         abertura: 0,
@@ -238,6 +242,9 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
     if tipos.is_empty() {
         return Ok(());
     }
+    if op.trabalho_id_invalido {
+        return Err(crate::erro::Erro::campo("trabalhoId", "Identificação do trabalho inválida."));
+    }
     if let Some(esperado) = op.resumo_esperado.as_deref() {
         let atual: Option<String> = tx
             .query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [&op.trabalho_id], |l| l.get(0))
@@ -303,12 +310,18 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                         ));
                     }
                     if tipo == "receber" {
-                        let (texto, alvo): (String, String) = tx.query_row(
-                            "SELECT estado_json, alvo_id FROM trabalho WHERE id = ?1",
-                            [&op.trabalho_id],
-                            |l| Ok((l.get(0)?, l.get(1)?)),
-                        )?;
-                        let e: Value = serde_json::from_str(&texto).unwrap_or(Value::Null);
+                        let alvo: String =
+                            tx.query_row("SELECT alvo_id FROM trabalho WHERE id=?1", [&op.trabalho_id], |l| l.get(0))?;
+                        let e = retratos_integros(tx, &op.trabalho_id)?
+                            .into_iter()
+                            .next()
+                            .filter(Value::is_object)
+                            .ok_or_else(|| {
+                                crate::erro::Erro::campo(
+                                    "trabalhoId",
+                                    "Não foi possível conferir o cliente do rascunho.",
+                                )
+                            })?;
                         let cliente = e["lancar"]["cliente"]
                             .as_str()
                             .filter(|s| !s.is_empty())
@@ -350,7 +363,7 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
         };
         // Revisão 11, 3.7: o contrato antigo (sem o campo trabalhoId) só se reconhece pela linha do rascunho. Retirada
         // a linha, ele não pode confirmar de novo o que já foi concluído nem operar trabalho compartilhado às cegas.
-        if atomica && !op.trabalho_id_informado && candidatos.is_empty() {
+        if (atomica || tipo == "venda") && !op.trabalho_id_informado && candidatos.is_empty() {
             let repetida: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operacao_hex = ?1)",
                 [&operacao_hex],
@@ -367,6 +380,14 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                  )
                  OR EXISTS(
                      SELECT 1 FROM trabalho_conclusao WHERE operador_id = ?1 AND comando = ?3
+                       AND (?2 <> 'venda' OR trabalho_id <> '')
+                 )
+                 OR EXISTS(
+                     SELECT 1 FROM trabalho_conclusao c
+                     LEFT JOIN recebimento r ON r.id = c.documento_id
+                     LEFT JOIN conta_receber d ON d.id = c.documento_id
+                      WHERE ?2 = 'receber' AND c.comando = ?3
+                        AND COALESCE(r.cliente_id, d.cliente_id, ?4) = ?4
                  )
                  OR (
                      EXISTS(
@@ -385,7 +406,7 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                          )
                      )
                  )",
-                params![op.usuario_id, tipo, op.comando],
+                params![op.usuario_id, tipo, op.comando, op.cliente_id],
                 |l| l.get(0),
             )?;
             if compartilhado {
@@ -395,7 +416,26 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                 ));
             }
         }
+        if atomica
+            && (op.trabalho_id_informado || !candidatos.is_empty())
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operacao_hex=?1)",
+                [&operacao_hex],
+                |l| l.get::<_, bool>(0),
+            )?
+        {
+            return Err(crate::erro::Erro::validacao("Este trabalho já foi concluído. Confira os registros."));
+        }
         for (id, ja_concluida) in candidatos {
+            if tipo == "caixa"
+                && tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trabalho WHERE id=?1 AND alvo_id<>'' AND alvo_id<>?2)",
+                    params![id, efeito_id],
+                    |l| l.get::<_, bool>(0),
+                )?
+            {
+                return Err(crate::erro::Erro::campo("trabalhoId", "A contagem pertence a outro caixa."));
+            }
             if atomica {
                 let origem = origem_do_carrinho(tx, &id)?;
                 let anterior: bool = tx.query_row(
@@ -407,6 +447,9 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                     return Err(crate::erro::Erro::validacao(
                         "Este trabalho já foi concluído. Confira o que foi gravado antes de repetir.",
                     ));
+                }
+                if op.trabalho_id.is_empty() && trabalho_compartilhado(tx, &id)? {
+                    return Err(crate::erro::Erro::campo("resumoEsperado", "Abra a versão guardada para confirmar."));
                 }
                 tx.execute(
                     "INSERT INTO trabalho_conclusao
@@ -550,7 +593,7 @@ pub fn raiz_do_trabalho(trabalho_id: &str) -> &str {
 
 /// Revisão 12, 2.3.A.2: a origem já guardada deste trabalho. Lê só as versões íntegras (o SHA-256 bate), a atual
 /// antes da anterior, e, sem elas, a origem escrita no ID da cópia. Nada legível: `None`.
-pub(crate) fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<String>> {
+fn retratos_integros(conn: &Connection, id: &str) -> Resultado<Vec<Value>> {
     let linha: Option<(String, String, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT estado_json, resumo_sha256, estado_anterior_json, resumo_anterior_sha256 FROM trabalho WHERE id = ?1",
@@ -565,7 +608,7 @@ pub(crate) fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<S
             versoes.push((anterior, sha_anterior));
         }
     }
-    let da_versao = versoes
+    Ok(versoes
         .into_iter()
         .filter(|(retrato, sha)| {
             sha.as_deref()
@@ -574,14 +617,28 @@ pub(crate) fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<S
                 )
         })
         .filter_map(|(retrato, _)| serde_json::from_str::<Value>(&retrato).ok())
+        .collect())
+}
+
+pub(crate) fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<String>> {
+    let da_versao = retratos_integros(conn, id)?
+        .into_iter()
         .find_map(|v| v["origemTrabalhoId"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned));
     let pelo_id = Some(raiz_do_trabalho(id)).filter(|raiz| *raiz != id).map(str::to_owned);
     Ok(da_versao.or(pelo_id))
 }
 
-fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
-    let o = origem_guardada(conn, trabalho_id)?;
-    Ok(raiz_do_trabalho(o.as_deref().unwrap_or(trabalho_id)).to_owned())
+pub(crate) fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
+    let mut id = trabalho_id.to_owned();
+    let mut vistos = std::collections::HashSet::new();
+    while vistos.insert(id.clone()) {
+        let Some(pai) = origem_guardada(conn, &id)? else { break };
+        if pai == id {
+            break;
+        }
+        id = pai;
+    }
+    Ok(raiz_do_trabalho(&id).to_owned())
 }
 
 /// As identidades que o autor do rascunho teria usado: (comando, autor, hex). Quem retoma o carrinho pode ser outra
@@ -678,6 +735,14 @@ pub fn exigir_trabalho_livre(
         ));
     }
     if id.is_empty() {
+        if let Some(op) = op {
+            for (trab, _) in trabalhos_da_operacao(tx, op)? {
+                exigir_conferencia(tx, &trab, false)?;
+                if trabalho_compartilhado(tx, &trab)? {
+                    return Err(Erro::campo("resumoEsperado", "Abra o carrinho guardado antes de confirmar."));
+                }
+            }
+        }
         return Ok(());
     }
     if op.is_none() {
@@ -730,7 +795,15 @@ pub fn reservar_conclusao(tx: &Connection, trabalho_id: &str, op: Option<&Operac
     let mut reservas = Vec::new();
     for trabalho in trabalhos {
         let origem = origem_do_carrinho(tx, &trabalho)?;
-        let id = crate::tempo::novo_id();
+        let nova_reserva = || {
+            let uuid = crate::tempo::novo_id();
+            if trabalho == origem {
+                uuid
+            } else {
+                format!("copia-{uuid}")
+            }
+        };
+        let id = nova_reserva();
         tx.execute(
             "INSERT INTO trabalho_conclusao
              (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
@@ -744,7 +817,7 @@ pub fn reservar_conclusao(tx: &Connection, trabalho_id: &str, op: Option<&Operac
             if comando != op.comando || autor == op.usuario_id {
                 continue;
             }
-            let id = crate::tempo::novo_id();
+            let id = nova_reserva();
             tx.execute(
                 "INSERT INTO trabalho_conclusao
                  (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)

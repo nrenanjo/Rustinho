@@ -447,6 +447,12 @@ pub fn guardar(
     }
     // Mutáveis só pela origem guardada do trabalho (revisão 12, 2.3.A.2), que volta ao retrato ao regravar.
     let mut estado_limpo = sanitizar_estado(&d.estado);
+    if d.id.trim().is_empty() {
+        if let Some(pai) = estado_limpo["origemTrabalhoId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            let raiz = crate::operacoes::origem_do_carrinho(conn, pai)?;
+            estado_limpo["origemTrabalhoId"] = json!(raiz);
+        }
+    }
     let mut estado_json = serde_json::to_string(&estado_limpo)?;
     if let Some(origem) = estado_limpo["origemTrabalhoId"].as_str().filter(|id| !id.trim().is_empty()) {
         if crate::operacoes::conclusao_do_trabalho(conn, origem)?.is_some() {
@@ -517,6 +523,12 @@ pub fn guardar(
 
     // Carrinho com id que sumiu (apagado em outro caixa com a tela aberta): a marca da conferência não pode se
     // perder na recriação. Se a linha ainda existe, herda a marca dela; se sumiu, pede a conferência.
+    if existente.is_none()
+        && !d.id.trim().is_empty()
+        && matches!(tipo.as_str(), "receber" | "devolucao" | "caixa" | "compra")
+    {
+        return Err(Erro::campo("trabalhoId", "Rascunho indisponível. Confira os registros antes de continuar."));
+    }
     let recriado = existente.is_none() && tipo == "venda" && !d.id.trim().is_empty();
     let exige_recriado: bool = recriado
         && conn.query_row(
@@ -949,9 +961,12 @@ fn avaliar_linha(
         versao_preservada: l.id.starts_with("versao:")
             || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty())
             // A conclusão sobre a cópia não marcou o original divergente.
-            || (matches!(l.tipo.as_str(), "receber" | "peca" | "pessoa" | "os" | "compra" | "devolucao" | "caixa")
+            || ((matches!(l.tipo.as_str(), "receber" | "peca" | "pessoa" | "os" | "compra" | "devolucao" | "caixa")
+                || (l.tipo == "venda" && conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE trabalho_id=?1 AND id LIKE 'copia-%')",
+                    [&l.id], |r| r.get::<_,bool>(0))?))
                 && ja_concluida
-                && l.concluida_resultado.is_none()
+                && (l.tipo == "venda" || l.concluida_resultado.is_none())
                 && crate::operacoes::conclusao_legivel(conn, &l.id)?),
         resumo_concluida,
         criado_em: l.criado_em.clone(),

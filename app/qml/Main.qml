@@ -223,7 +223,8 @@ ApplicationWindow {
         }
         pilha.enabled = true
         pilha.visible = true
-        erroGeral = ""
+        if (erroGeral === "Não foi possível abrir a próxima tela. Tente novamente.")
+            erroGeral = ""
         return true
     }
 
@@ -321,7 +322,8 @@ ApplicationWindow {
             if (item && typeof item.guardarRascunhoAgora === "function") {
                 try {
                     item.guardarRascunhoAgora()
-                    if (item.rascunhoFalhou === true || item.mudancaPendente === true)
+                    if (item.rascunhoFalhou === true || item.mudancaPendente === true
+                            || item.painelSemRetrato === true)
                         guardou = false
                 } catch (e) {
                     console.warn("Rustinho: falha ao guardar rascunho da tela: " + e)

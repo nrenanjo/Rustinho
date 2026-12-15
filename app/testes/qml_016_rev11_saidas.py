@@ -67,7 +67,7 @@ QtObject {
             return JSON.stringify({ ok: true, dados: { id: d.id || ("copia-" + copias), resumoSha256: "r-" + copias,
                                                        guardadoHora: "10:00" } })
         }
-        if (comando === "trabalho_abrir")
+        if (comando === "trabalho_abrir" || comando === "trabalho_gerente_abrir")
             return JSON.stringify({ ok: true, dados: abrir[d.id] === undefined ? null : abrir[d.id] })
         if (comando === "caixa_fechar")
             return JSON.stringify({ ok: true, dados: { diferencaCentavos: 0, diferenca: "0,00", sessao: { id: "s1" } } })
@@ -356,6 +356,58 @@ TestCase {
         }
     }
 
+    function test_r14_cache() {
+        const p = janela.copiasDeTrabalho
+        const id = "versao:O:123"
+        const d = {id:"C", tipo:"receber", estado:{clienteId:"X"}}
+        const e = {clienteId:"X", origemTrabalhoId:"C"}
+        p.copias[p.canonico(["C","receber","",e])] = id
+        Sistema.abrir[id] = {resumo:{id:id},estado:{clienteId:"X",origemTrabalhoId:"O"}}
+        verify(p.preservar(d))
+        verify(Sistema.copias === 0, "R14_cache")
+        Sistema.abrir[id].estado.clienteId = "Y"
+        verify(p.preservar(d))
+        compare(Sistema.copias, 1)
+    }
+
+    function test_r14_gerente() {
+        venda.trabalhoDesativadoId = "v"
+        escolher()
+        compare(janela.confirmacoes[1].textoBotao, "Descartar e abrir")
+        janela.confirmacoes[1].funcao()
+        verify(Sistema.chamados("trabalho_gerente_abrir") === 1, "R14_gerente")
+        compare(Sistema.chamados("trabalho_abrir"), 0)
+        compare(venda.q, "1")
+        compare(venda.inicioGerente, JSON.stringify(venda.coletarRetrato()))
+    }
+
+    function test_r14_painel() {
+        venda.trabalhoDesativadoId = "v"
+        venda.inicioGerente = JSON.stringify(venda.coletarRetrato())
+        pilha.itens = [venda]
+        receber.opened = true
+        janela.trocarUsuario()
+        verify(janela.trocas.length === 0, "R14_painel")
+        compare(janela.confirmacoes[0].textoBotao, "Trocar sem guardar")
+    }
+
+    function test_r14_orcamento() {
+        caixaOrcamento.opened = true
+        escolher()
+        verify(venda.q === "5", "R14_orcamento")
+        compare(janela.confirmacoes[1].textoBotao, "Descartar e abrir")
+        janela.confirmacoes[1].funcao()
+        compare(venda.q, "1")
+        verify(!caixaOrcamento.opened)
+    }
+
+    function test_r14_estado() {
+        navegacao.erroGeral = "Falha ao ler estado"
+        navegacao.trocarPara("TelaC9Boa", { marca: "nova" })
+        verify(navegacao.erroGeral === "Falha ao ler estado", "R14_estado")
+        navegacao.erroGeral = ""
+    }
+
     function test_r13_ordem() {
         const a = {
             id: "trab-v", tipo: "venda", alvoId: "",
@@ -531,6 +583,7 @@ TestCase {
 
     QtObject { id: timerRascunhoVenda; function stop() {} }
     QtObject { id: receber; property bool opened: false; function close() { opened = false } }
+    QtObject { id: caixaOrcamento; property bool opened: false; function close() { opened = false } }
     Item {
         id: venda
         property string q: "5"
@@ -607,6 +660,10 @@ TestCase {
         venda.trabalhoDesativadoId = ""
         venda.q = "5"
         receber.opened = false
+        caixaOrcamento.opened = false
+        venda.mudancaPendente = false
+        venda.rascunhoFalhou = false
+        venda.inicioGerente = ""
         Sistema.limpar()
         Tema.largura = 1000
         Tema.altura = 700
@@ -1407,6 +1464,8 @@ def main():
     )
     teste = teste.replace("%TROCAR_PARA%", trocar_para)
     vender = ler("app", "qml", "TelaVender.qml")
+    prop = re.findall(r"^    readonly property bool painelSemRetrato: .+$", vender, re.M)
+    teste = teste.replace("%VENDA%", ("    " + prop[0] + "\n" if prop else "") + "%VENDA%")
     teste = teste.replace("%VENDA%", "\n".join(funcao(vender,n,4,8) for n in
         ("resolverMudanca","guardarRascunhoAgora","aoEsc")))
     pasta = tempfile.mkdtemp(prefix="rustinho-rev11-qml-")
