@@ -279,6 +279,8 @@ pub struct GuardarEntrada {
     pub tipo: String,
     pub alvo_id: String,
     pub titulo: String,
+    /// Ausente mantém a compatibilidade com clientes antigos. "" significa que a linha não existia.
+    pub resumo_esperado: Option<String>,
     pub formato_versao: Option<i64>,
     pub estado: Value,
     pub percurso: Value,
@@ -495,6 +497,14 @@ pub fn guardar(
         )
         .optional()?;
 
+    if let Some(esperado) = d.resumo_esperado.as_deref() {
+        let atual = existente.as_ref().map(|(_, _, resumo, _)| resumo.as_str());
+        let esperado = if esperado.is_empty() { None } else { Some(esperado) };
+        if atual != esperado {
+            return Err(Erro::campo("resumoEsperado", TRABALHO_MUDOU));
+        }
+    }
+
     // Carrinho com id que sumiu (apagado em outro caixa com a tela aberta): a marca da conferência não pode se
     // perder na recriação. Se a linha ainda existe, herda a marca dela; se sumiu, pede a conferência.
     let recriado = existente.is_none() && tipo == "venda" && !d.id.trim().is_empty();
@@ -641,6 +651,8 @@ pub fn guardar(
 #[serde(rename_all = "camelCase")]
 pub struct ResumoTrabalho {
     pub id: String,
+    /// A versão que a tela viu: volta como `resumoEsperado` em quem for alterar ou concluir.
+    pub resumo_sha256: String,
     pub usuario_id: String,
     pub usuario_nome: String,
     pub usuario_ativo: bool,
@@ -875,6 +887,7 @@ fn avaliar_linha(
 
     let resumo = ResumoTrabalho {
         id: l.id.clone(),
+        resumo_sha256: l.resumo_sha256.clone(),
         usuario_id: l.usuario_id.clone(),
         usuario_nome: l.usuario_nome.clone(),
         usuario_ativo: l.usuario_ativo,
@@ -1140,6 +1153,21 @@ pub fn abrir_meu(
         estado_val
     };
     Ok(Some(TrabalhoAberto { resumo, estado, percurso: percurso_val, rascunho: true, resultado_concluida }))
+}
+
+const TRABALHO_MUDOU: &str = "Este trabalho mudou em outro caixa. Abra a versão guardada antes de continuar.";
+
+/// Confere a versão dentro da mesma transação que vai alterar ou concluir o trabalho.
+/// O resumo vazio representa ausência da linha; campo omitido não chama esta função.
+pub fn conferir_resumo(conn: &Connection, id: &str, esperado: &str) -> Resultado<()> {
+    let atual: Option<String> = conn
+        .query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [id.trim()], |l| l.get(0))
+        .optional()?;
+    let esperado = if esperado.is_empty() { None } else { Some(esperado) };
+    if atual.as_deref() != esperado {
+        return Err(Erro::campo("resumoEsperado", TRABALHO_MUDOU));
+    }
+    Ok(())
 }
 
 /// Remove o trabalho do próprio usuário quando a operação dele é concluída normalmente (`REC-1`).
@@ -1607,6 +1635,9 @@ mod comandos {
     fn trabalho_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AbrirEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        if let Some(esperado) = d.resumo_esperado.as_deref() {
+            recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
+        }
         let removido = recuperacao::concluir_meu(&tx, p.disp, p.usuario_id, &d.id, &d.tipo, &d.alvo_id)?;
         tx.commit()?;
         Ok(json!({ "removido": removido }))
@@ -1615,6 +1646,9 @@ mod comandos {
     fn trabalho_descartar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AcaoTrabalhoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        if let Some(esperado) = d.resumo_esperado.as_deref() {
+            recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
+        }
         recuperacao::descartar_meu(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         tx.commit()?;
         Ok(json!({ "descartado": true }))
@@ -1650,6 +1684,7 @@ mod comandos {
         id: String,
         tipo: String,
         alvo_id: String,
+        resumo_esperado: Option<String>,
     }
 
     #[derive(Deserialize, Default)]
@@ -1657,6 +1692,7 @@ mod comandos {
     struct AcaoTrabalhoEntrada {
         id: String,
         motivo: String,
+        resumo_esperado: Option<String>,
     }
 }
 

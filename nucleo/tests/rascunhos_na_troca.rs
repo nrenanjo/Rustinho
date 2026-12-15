@@ -1003,6 +1003,103 @@ fn duas_conclusoes_de_recebimento_sem_rede_geram_aviso_legivel() {
         .any(|c| c.tipo == "trabalho_conclusao" && c.texto.contains("Confira os registros")));
 }
 
+fn chamar_trabalho(
+    b: &mut Banco,
+    usuario: &str,
+    comando: &str,
+    dados: serde_json::Value,
+) -> rustinho_nucleo::erro::Resultado<serde_json::Value> {
+    use rustinho_nucleo::despacho::Pedido;
+    let mut acesso = AcessoVenda;
+    let disp = b.dispositivo.clone();
+    let mut pedido = Pedido::novo(&mut b.conn, &disp, usuario, false, false, None, &mut acesso);
+    let atender = recuperacao::COMANDOS.iter().find(|c| c.nome == comando).unwrap().funcao;
+    atender(&mut pedido, dados)
+}
+
+#[test]
+fn c2_guardar_e_apagar_com_revisao_antiga_preservam_edicao_recebida() {
+    let (mut a, mut b, ana, _) = loja();
+    let original = chamar_trabalho(&mut a, &ana, "trabalho_guardar", json!({
+        "tipo": "venda", "titulo": "No caixa A", "estado": { "nota": "A" },
+        "chaveOperacao": "c2-carrinho"
+    }))
+    .unwrap();
+    let id = original["id"].as_str().unwrap().to_string();
+    let antiga = original["resumoSha256"].as_str().unwrap().to_string();
+    trocar(&mut a, &mut b);
+    let recebida = chamar_trabalho(&mut b, &ana, "trabalho_guardar", json!({
+        "id": id, "tipo": "venda", "titulo": "No caixa B", "estado": { "nota": "B" },
+        "chaveOperacao": "c2-carrinho", "resumoEsperado": antiga
+    }))
+    .unwrap();
+    trocar(&mut a, &mut b);
+    let antes = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &id, "", "").unwrap().unwrap();
+    assert_eq!(antes.estado["nota"], "B");
+    for comando in ["trabalho_guardar", "trabalho_concluir", "trabalho_descartar"] {
+        let dados = match comando {
+            "trabalho_guardar" => json!({
+                "id": id, "tipo": "venda", "titulo": "Temporizador A",
+                "estado": { "nota": "A atrasado" }, "resumoEsperado": antiga
+            }),
+            "trabalho_concluir" => json!({ "id": id, "resumoEsperado": antiga }),
+            _ => json!({ "id": id, "motivo": "Excluir", "resumoEsperado": antiga }),
+        };
+        let erro = chamar_trabalho(&mut a, &ana, comando, dados).unwrap_err();
+        assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{comando}");
+        let preservado = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &id, "", "").unwrap().unwrap();
+        assert_eq!(preservado.estado["nota"], "B");
+    }
+    assert_ne!(recebida["resumoSha256"], antiga);
+    assert!(chamar_trabalho(&mut a, &ana, "trabalho_descartar", json!({
+        "id": id, "motivo": "Exclusão escolhida após conferir",
+        "resumoEsperado": recebida["resumoSha256"]
+    }))
+    .is_ok());
+}
+
+#[test]
+fn c2_venda_e_orcamento_recusam_edicao_recebida_antes_da_conclusao() {
+    use rustinho_nucleo::caixa;
+    for comando in ["venda_concluir", "orcamento_salvar"] {
+        let (mut a, mut b, ana, _) = loja();
+        let peca = peca_para_venda(&a, &ana);
+        caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+        let chave = format!("c2-fechar-{comando}");
+        let id = guardar_venda(&a, &ana, &peca, &chave);
+        let antiga: String = a
+            .conn
+            .query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [&id], |l| l.get(0))
+            .unwrap();
+        trocar(&mut a, &mut b);
+        chamar_trabalho(&mut b, &ana, "trabalho_guardar", json!({
+            "id": id, "tipo": "venda", "titulo": "Editado no caixa B",
+            "estado": { "itens": [{ "produtoId": peca, "quantidade": "2" }],
+                        "chaveVenda": chave, "chaveOrcamento": format!("{chave}-orc") },
+            "chaveOperacao": chave, "resumoEsperado": antiga
+        }))
+        .unwrap();
+        trocar(&mut a, &mut b);
+        let documento_chave =
+            if comando == "orcamento_salvar" { format!("{chave}-orc") } else { chave.clone() };
+        let dados = json!({
+            "trabalhoId": id, "resumoEsperado": antiga, "conferido": true,
+            "itens": [{ "produtoId": peca, "quantidade": "1" }], "tabela": 1,
+            "pagamentos": if comando == "venda_concluir" {
+                json!([{ "forma": "dinheiro", "valor": "30" }])
+            } else {
+                json!([])
+            }
+        });
+        let erro = chamar_documento(&mut a, &ana, &documento_chave, comando, false, dados).unwrap_err();
+        assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{comando}");
+        assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda"), 0);
+        assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao"), 0);
+    }
+}
+
 fn sha256_de(texto: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();

@@ -382,7 +382,14 @@ ApplicationWindow {
                                 pilha.currentItem.carregar()
                         })
                     else {
-                        Api.chamar("trabalho_concluir", { id: res.id })
+                        const pedido = { id: res.id }
+                        if (res.resumoSha256)
+                            pedido.resumoEsperado = res.resumoSha256
+                        const retirado = Api.chamar("trabalho_concluir", pedido)
+                        if (!retirado.ok) {
+                            avisar(retirado.erro, "erro")
+                            return
+                        }
                         if (pilha.currentItem && typeof pilha.currentItem.carregar === "function")
                             pilha.currentItem.carregar()
                     }

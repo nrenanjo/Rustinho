@@ -39,6 +39,9 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     property string rascunhoId: ""
+    // A versão do carrinho guardado que esta tela viu; o núcleo recusa gravar por cima de outra.
+    property string rascunhoResumo: ""
+    property bool mudancaPendente: false
     property bool exigeConferencia: false
     property bool conferenciaAceita: false
     property string rascunhoStatus: ""
@@ -77,7 +80,7 @@ FocusScope {
     // ---------- Dados ----------
 
     function entrada(pagamentos) {
-        return {
+        const dados = {
             itens: carrinho,
             tabela: 1,
             clienteId: clienteId,
@@ -95,12 +98,17 @@ FocusScope {
             trabalhoId: trabalhoDesativadoId || rascunhoId,
             conferido: conferenciaAceita
         }
+        // O trabalho de pessoa desativada é de outro autor: o gerente não tem versão própria para comparar, e
+        // "" significaria "linha ausente".
+        if (trabalhoDesativadoId === "" && rascunhoId !== "" && rascunhoResumo !== "")
+            dados.resumoEsperado = rascunhoResumo
+        return dados
     }
 
     function recalcular() {
         if (carrinho.length === 0) {
             calculo = null
-            if (rascunhoId !== "" && trabalhoDesativadoId === "")
+            if (rascunhoId !== "" && trabalhoDesativadoId === "" && !mudancaPendente)
                 timerRascunhoVenda.restart()
             return
         }
@@ -109,7 +117,8 @@ FocusScope {
             calculo = r.dados
         else
             janela.avisar(r.erro, "erro")
-        timerRascunhoVenda.restart()
+        if (!mudancaPendente)
+            timerRascunhoVenda.restart()
     }
 
     function coletarRetrato() {
@@ -193,22 +202,68 @@ FocusScope {
         janela.avisar(nomes.length === 1
                       ? "A peça \"" + nomes[0] + "\" foi apagada e saiu do carrinho."
                       : "Estas peças foram apagadas e saíram do carrinho: " + nomes.join(", ") + ".", "info")
-        timerRascunhoVenda.restart()
+        if (!mudancaPendente)
+            timerRascunhoVenda.restart()
+    }
+
+    // A versão guardada mudou em outro caixa: nada desta tela é gravado por cima; a pessoa escolhe.
+    function resolverMudanca() {
+        timerRascunhoVenda.stop()
+        if (mudancaPendente)
+            return
+        mudancaPendente = true
+        rascunhoFalhou = true
+        rascunhoStatus = "Carrinho alterado em outro caixa"
+        janela.confirmarComManter(
+            "Carrinho alterado",
+            "A versão guardada mudou. Confira-a antes de continuar. O que está nesta tela não será gravado por cima dela.",
+            "Abrir versão guardada",
+            () => {
+                const r = Api.chamar("trabalho_abrir", { id: rascunhoId })
+                if (!r.ok || !r.dados || !r.dados.estado || !r.dados.resumo) {
+                    janela.avisar(r.erro || "Este carrinho já não está guardado. Volte e comece outro.", "erro")
+                    return
+                }
+                restaurarRetrato(r.dados.estado)
+                rascunhoId = r.dados.resumo.id
+                rascunhoResumo = r.dados.resumo.resumoSha256 || ""
+                exigeConferencia = !!r.dados.resumo.exigeConferencia
+                conferenciaAceita = false
+                rascunhoStatus = "Rascunho retomado"
+                rascunhoFalhou = false
+                mudancaPendente = false
+                timerRascunhoVenda.stop()
+            }, "principal", "Ficar nesta tela")
     }
 
     function guardarRascunhoAgora() {
         timerRascunhoVenda.stop()
         if (trabalhoDesativadoId !== "")
             return true
+        if (mudancaPendente)
+            return false
+        if (rascunhoId !== "" && rascunhoResumo === "") {
+            resolverMudanca()
+            return false
+        }
         if (carrinho.length === 0) {
             // N1: quando o usuário esvazia o carrinho, remove o rascunho obsoleto para não reaparecer no Início.
             if (rascunhoId !== "") {
-                Api.chamar("trabalho_concluir", {
+                const r = Api.chamar("trabalho_concluir", {
                     id: rascunhoId,
                     tipo: "venda",
-                    alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || ""
+                    alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || "",
+                    resumoEsperado: rascunhoResumo
                 })
+                if (!r.ok) {
+                    if (r.campo === "resumoEsperado")
+                        resolverMudanca()
+                    else
+                        janela.avisar(r.erro, "erro")
+                    return false
+                }
                 rascunhoId = ""
+                rascunhoResumo = ""
                 // A venda continua com a mesma identidade: a conferência continua valendo para o que for montado.
                 conferenciaAceita = false
                 rascunhoStatus = ""
@@ -219,7 +274,7 @@ FocusScope {
         const qtd = carrinho.length + (carrinho.length === 1 ? " item" : " itens")
         const cli = campoCliente.texto.trim() !== "" ? (" · " + campoCliente.texto.trim()) : ""
         const tot = calculo && calculo.total ? (" · R$ " + calculo.total) : ""
-        const r = Api.chamar("trabalho_guardar", {
+        const pedido = {
             id: rascunhoId,
             tipo: "venda",
             alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || "",
@@ -227,9 +282,13 @@ FocusScope {
             estado: coletarRetrato(),
             chaveOperacao: chaveVenda,
             exigeConferencia: exigeConferencia
-        })
+        }
+        if (rascunhoId !== "")
+            pedido.resumoEsperado = rascunhoResumo
+        const r = Api.chamar("trabalho_guardar", pedido)
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
+            rascunhoResumo = r.dados.resumoSha256 || ""
             // Recriado depois de apagado em outro caixa: passa a pedir a conferência sem precisar reabrir.
             if (r.dados.exigeConferencia && !exigeConferencia) {
                 exigeConferencia = true
@@ -237,6 +296,8 @@ FocusScope {
             }
             rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
             rascunhoFalhou = false
+        } else if (r.campo === "resumoEsperado") {
+            resolverMudanca()
         } else {
             rascunhoStatus = "Não foi possível guardar"
             rascunhoFalhou = true
@@ -253,14 +314,20 @@ FocusScope {
                 motivo: "Venda concluída ou orçamento salvo pelo gerente"
             }, () => {})
             trabalhoDesativadoId = ""
-        } else if (rascunhoId !== "" || carrinho.length > 0) {
-            Api.chamar("trabalho_concluir", {
+        } else if (rascunhoId !== "") {
+            const pedido = {
                 id: rascunhoId,
                 tipo: "venda",
                 alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || ""
-            })
+            }
+            if (rascunhoResumo !== "")
+                pedido.resumoEsperado = rascunhoResumo
+            const r = Api.chamar("trabalho_concluir", pedido)
+            if (!r.ok)
+                janela.avisar(r.erro, "erro")
         }
         rascunhoId = ""
+        rascunhoResumo = ""
         rascunhoStatus = ""
         rascunhoFalhou = false
     }
@@ -272,6 +339,7 @@ FocusScope {
             janela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
                 trabalhoDesativadoId = ""
                 rascunhoId = ""
+                rascunhoResumo = ""
                 rascunhoStatus = ""
                 rascunhoFalhou = false
                 if (depois)
@@ -279,16 +347,33 @@ FocusScope {
             })
             return
         }
+        if (mudancaPendente) {
+            // A pessoa confirmou limpar a tela; a versão do outro caixa fica intacta.
+            rascunhoId = ""
+            rascunhoResumo = ""
+            mudancaPendente = false
+            rascunhoStatus = ""
+            rascunhoFalhou = false
+            if (depois)
+                depois()
+            return
+        }
         if (rascunhoId !== "") {
-            Api.chamar("trabalho_descartar", { id: rascunhoId, motivo: "Venda limpa ou descartada na tela" })
-        } else if (carrinho.length > 0) {
-            Api.chamar("trabalho_concluir", {
-                id: "",
-                tipo: "venda",
-                alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || ""
+            const r = Api.chamar("trabalho_descartar", {
+                id: rascunhoId,
+                resumoEsperado: rascunhoResumo,
+                motivo: "Venda limpa ou descartada na tela"
             })
+            if (!r.ok) {
+                if (r.campo === "resumoEsperado")
+                    resolverMudanca()
+                else
+                    janela.avisar(r.erro, "erro")
+                return
+            }
         }
         rascunhoId = ""
+        rascunhoResumo = ""
         rascunhoStatus = ""
         rascunhoFalhou = false
         if (depois)
@@ -436,6 +521,8 @@ FocusScope {
     function limparCamposVenda() {
         exigeConferencia = false
         conferenciaAceita = false
+        rascunhoResumo = ""
+        mudancaPendente = false
         chaveVenda = Api.novaChave()
         chaveOrcamento = Api.novaChave()
         carrinho = []
@@ -609,6 +696,8 @@ FocusScope {
         const r = Api.gravar("venda_concluir", entrada(pagamentos), chaveVenda)
         if (!r.ok) {
             receber.erro = r.erro
+            if (r.campo === "resumoEsperado")
+                resolverMudanca()
             return
         }
         receber.close()
@@ -632,6 +721,8 @@ FocusScope {
         const r = Api.gravar("orcamento_salvar", e, chaveOrcamento)
         if (!r.ok) {
             janela.avisar(r.erro, "erro")
+            if (r.campo === "resumoEsperado")
+                resolverMudanca()
             return
         }
         caixaOrcamento.close()
@@ -1775,6 +1866,7 @@ FocusScope {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
+            rascunhoResumo = rec.resumo ? (rec.resumo.resumoSha256 || "") : ""
             exigeConferencia = !!(rec.resumo && rec.resumo.exigeConferencia)
             conferenciaAceita = false
             restaurarRetrato(rec.estado)

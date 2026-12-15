@@ -1520,7 +1520,7 @@ mod comandos {
 
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Estorno, Id, Pedido};
     use crate::erro::Resultado;
-    use crate::{config, operacoes, vendas};
+    use crate::{config, operacoes, recuperacao, vendas};
 
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "venda_calcular", classe: Classe::Leitura, funcao: venda_calcular },
@@ -1541,9 +1541,13 @@ mod comandos {
 
     fn venda_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let trabalho_id = dados["trabalhoId"].as_str().unwrap_or("").to_string();
+        let resumo_esperado = dados["resumoEsperado"].as_str().map(str::to_owned);
         let conferido = dados["conferido"].as_bool() == Some(true);
         let d: vendas::VendaEntrada = ler(dados)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(esperado) = resumo_esperado.as_deref() {
+            recuperacao::conferir_resumo(&tx, &trabalho_id, esperado)?;
+        }
         operacoes::exigir_conferencia(&tx, &trabalho_id, conferido)?;
         operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
         let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
@@ -1557,10 +1561,14 @@ mod comandos {
 
     fn orcamento_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let trabalho_id = dados["trabalhoId"].as_str().unwrap_or("").to_string();
+        let resumo_esperado = dados["resumoEsperado"].as_str().map(str::to_owned);
         let conferido = dados["conferido"].as_bool() == Some(true);
         let d: vendas::VendaEntrada = ler(dados)?;
         let caixa_nome = config::nome_caixa(p.conn)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if let Some(esperado) = resumo_esperado.as_deref() {
+            recuperacao::conferir_resumo(&tx, &trabalho_id, esperado)?;
+        }
         operacoes::exigir_conferencia(&tx, &trabalho_id, conferido)?;
         operacoes::exigir_trabalho_livre(&tx, &trabalho_id, p.usuario_id, p.gerente, p.operacao.as_ref())?;
         let reservas = operacoes::reservar_conclusao(&tx, &trabalho_id, p.operacao.as_ref())?;
