@@ -1613,12 +1613,17 @@ fn c9_retrato_ilegivel_isolado_preserva_dados_e_avanca_cursor() {
         let mut b = Banco::em_memoria().unwrap();
         com_par(&b, "caixa-2", "Caixa 2");
         let ana = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
-        let trabalho = recuperacao::guardar(&b.conn, &b.dispositivo, &ana.id, GuardarEntrada {
-            tipo: "peca".into(),
-            titulo: "Local".into(),
-            estado: json!({ "nome": "Local" }),
-            ..Default::default()
-        })
+        let trabalho = recuperacao::guardar(
+            &b.conn,
+            &b.dispositivo,
+            &ana.id,
+            GuardarEntrada {
+                tipo: "peca".into(),
+                titulo: "Local".into(),
+                estado: json!({ "nome": "Local" }),
+                ..Default::default()
+            },
+        )
         .unwrap()
         .id;
 
@@ -1642,7 +1647,9 @@ fn c9_retrato_ilegivel_isolado_preserva_dados_e_avanca_cursor() {
         if ruim_local {
             let mut local: Value = serde_json::from_str(&texto_local).unwrap();
             local["estado_json"] = json!("{quebrado");
-            b.conn.execute("UPDATE alteracao SET dados = ?1 WHERE id = ?2", params![local.to_string(), id_local]).unwrap();
+            b.conn
+                .execute("UPDATE alteracao SET dados = ?1 WHERE id = ?2", params![local.to_string(), id_local])
+                .unwrap();
         } else {
             remoto["estado_json"] = json!("{quebrado");
         }

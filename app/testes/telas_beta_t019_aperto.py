@@ -172,13 +172,21 @@ def foto_da_espera(rr, nome, senha, com_seta=True):
     return do_aperto and (seta_da_espera(t) is not None or not com_seta)
 
 
+def fiscal_ligado(t):
+    return "Ligado neste computador" in d.textos_limpos(t)
+
+
+def fiscal_desligado(t):
+    return "Desligado neste computador" in d.textos_limpos(t)
+
+
 def desligar(rr):
     if not clicar_visivel(rr, "Desligar"):
         return False
     d.esperar(rr, lambda x: d.tem_texto(x, "Desligar o fiscal neste computador?"), 10)
     d.base.xdo("key", "Return")
-    t = d.esperar(rr, lambda x: d.tem_texto(x, "Desligado neste computador"), 15)
-    return d.tem_texto(t, "Desligado neste computador")
+    t = d.esperar(rr, fiscal_desligado, 15)
+    return fiscal_desligado(t)
 
 
 def espera_em_outro_tamanho(rr, nome, com_seta=True):
@@ -187,8 +195,8 @@ def espera_em_outro_tamanho(rr, nome, com_seta=True):
     if t is None or not d.tem_texto(t, PAINEL):
         return False
     vista = foto_da_espera(rr, nome, d.base.SENHA["Ana"], com_seta)
-    t = d.esperar(rr, lambda x: d.tem_texto(x, "Ligado neste computador"), 30)
-    return vista and d.tem_texto(t, "Ligado neste computador") and desligar(rr)
+    t = d.esperar(rr, fiscal_ligado, 30)
+    return vista and fiscal_ligado(t) and desligar(rr)
 
 
 def desistir_durante_a_conferencia(fotos, logs, conferir):
@@ -202,9 +210,9 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "t019_aperto")
         logs.append(rr.saida)
         rr.entrar("Ana")
-        t = d.esperar(rr, lambda x: d.tem_texto(x, "Desligado neste computador"), 30)
+        t = d.esperar(rr, fiscal_desligado, 30)
         rr.foto("-0-fiscal")
-        if not d.tem_texto(t, "Desligado neste computador"):
+        if not fiscal_desligado(t):
             conferir("A0", "o Fiscal abre desligado", False, f"veja {rr.saida}")
             return
 
@@ -217,7 +225,7 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         t = rr.textos()
         rr.foto("-1-errada-desistida")
         fechou = not d.tem_texto(t, PAINEL)
-        continua = d.tem_texto(t, "Desligado neste computador")
+        continua = fiscal_desligado(t)
         sem_resultado = not d.tem_texto(t, "Senha do gerente errada")
         n_falhas, n_desist = falhas(loja), desistencias(loja)
         conferir("A1", "senha errada + Esc: fecha sem resultado na tela, e a tentativa conta",
@@ -235,7 +243,7 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         t = rr.textos()
         rr.foto("-2-certa-desistida")
         fechou = not d.tem_texto(t, PAINEL)
-        desligado = d.tem_texto(t, "Desligado neste computador")
+        desligado = fiscal_desligado(t)
         apertos, ligou = registros(loja, "gerente.aperto"), registros(loja, "fiscal.ligar")
         conferir("A2", "reabre limpa; senha certa + Esc: nada gravado",
                  reabriu and limpo and fechou and desligado and apertos == 0 and ligou == 0,
@@ -249,9 +257,9 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         if reabriu:
             # A espera dentro do painel (M-1; parecer 73, N-1).
             espera_no_computador = foto_da_espera(rr, "-3a-conferindo", d.base.SENHA["Ana"])
-        t = d.esperar(rr, lambda x: d.tem_texto(x, "Ligado neste computador"), 30)
+        t = d.esperar(rr, fiscal_ligado, 30)
         rr.foto("-3b-ligado")
-        ligado = d.tem_texto(t, "Ligado neste computador")
+        ligado = fiscal_ligado(t)
         aguarde = d.tem_texto(t, "Aguarde")
         conferir("A3", "reabre e, com a senha certa, liga (nada preso da desistência)",
                  reabriu and ligado and not aguarde and falhas(loja) == 0 and registros(loja, "fiscal.ligar") == 1,
@@ -270,7 +278,7 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         vivo = rr.p.poll() is None
         saiu = not d.tem_texto(t, PAINEL) and not d.tem_texto(t, "Senha do gerente errada")
         # Parecer 73, N-4: o segundo Esc levou ao Início de fato (o "F11" só existe lá; o fiscal não está mais à vista).
-        no_inicio = d.tem_texto(t, "F11") and not d.tem_texto(t, "Desligado neste computador")
+        no_inicio = d.tem_texto(t, "F11") and not fiscal_desligado(t) and not fiscal_ligado(t)
         n_falhas, n_desist = falhas(loja), desistencias(loja)
         conferir("A4", "senha errada + Esc + Esc (outra tela): a tentativa conta do mesmo jeito",
                  desligou and pediu and vivo and saiu and no_inicio and n_falhas == 1 and n_desist == 2,
@@ -283,7 +291,9 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "t019_aperto_celular", celular=True)
         logs.append(rr.saida)
         rr.entrar("Ana")
-        d.esperar(rr, lambda x: d.tem_texto(x, "Desligado neste computador"), 30)
+        t = d.esperar(rr, fiscal_desligado, 30)
+        if not fiscal_desligado(t):
+            raise RuntimeError("o Fiscal não abriu desligado no celular")
         rr.foto("-6-celular-fiscal")
         no_celular = espera_em_outro_tamanho(rr, "-6a-conferindo-celular", com_seta=False)
         rr.redimensionar(800, 480)
@@ -302,7 +312,9 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "t019_aperto_seta")
         logs.append(rr.saida)
         rr.entrar("Ana")
-        d.esperar(rr, lambda x: d.tem_texto(x, "Desligado neste computador"), 30)
+        t = d.esperar(rr, fiscal_desligado, 30)
+        if not fiscal_desligado(t):
+            raise RuntimeError("o Fiscal não abriu desligado no A7")
         antes_ligar = registros(loja, "fiscal.ligar")
         t = abrir_o_pedido(rr)
         pediu = t is not None and d.tem_texto(t, PAINEL)
@@ -321,13 +333,13 @@ def desistir_durante_a_conferencia(fotos, logs, conferir):
         t = rr.textos()
         rr.foto("-7-voltou")
         voltou = not d.tem_texto(t, PAINEL) and not d.tem_texto(t, ESPERA)
-        nada = registros(loja, "fiscal.ligar") == antes_ligar and d.tem_texto(t, "Desligado neste computador")
+        nada = registros(loja, "fiscal.ligar") == antes_ligar and fiscal_desligado(t)
         t = abrir_o_pedido(rr)
         ligou = False
         if t is not None and d.tem_texto(t, PAINEL):
             enviar(d.base.SENHA["Ana"])
-            t = d.esperar(rr, lambda x: d.tem_texto(x, "Ligado neste computador"), 30)
-            ligou = d.tem_texto(t, "Ligado neste computador") and registros(loja, "fiscal.ligar") == antes_ligar + 1
+            t = d.esperar(rr, fiscal_ligado, 30)
+            ligou = fiscal_ligado(t) and registros(loja, "fiscal.ligar") == antes_ligar + 1
         rr.foto("-7-ligado")
         conferir("A7", "Voltar na espera: fecha sem gravar nada; depois a senha certa liga",
                  pediu and na_espera and voltou and nada and ligou,
@@ -499,6 +511,8 @@ def main():
         try:
             desistir_durante_a_conferencia(fotos, logs, conferir)
         except Exception as e:  # noqa: BLE001  (a falha conta e o roteiro segue para o fim)
+            import traceback
+            traceback.print_exc()
             conferir("A0", "o roteiro chegou ao fim", False, repr(e))
         erros = [e for caminho in logs for e in tema.erros_de_script(caminho)]
         layout = [a for caminho in logs for a in avisos_do_layout(caminho)]

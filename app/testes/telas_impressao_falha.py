@@ -120,18 +120,37 @@ def main():
                      AVISO in [tx for _, _, tx in t], f"textos {avisos}")
             conferir("I2", "o PDF foi criado", len(novos) == 1, f"{novos}")
 
-            # Some sozinho (5,5 s); depois, com a impressão direta desligada.
-            time.sleep(6.5)
+            # T051: o erro permanece até o toque. A segunda impressão
+            # começa sem o aviso da primeira e com a tela já assentada.
+            cartao = u.geos(t).get("cartaoDoAviso")
+            if not cartao:
+                raise RuntimeError("não achei o cartão do erro de impressão")
+            rr.clicar_em(cartao)
+
+            fim = time.monotonic() + 8
+            while time.monotonic() < fim:
+                textos = {tx for _, _, tx in rr.textos()}
+                if ("TESTE_AVISO_FECHADO:toque" in textos
+                        and "TESTE_CLIQUE_DESCARTADO:0" in textos
+                        and AVISO not in textos):
+                    break
+                time.sleep(0.15)
+            else:
+                raise RuntimeError("o toque não fechou o erro de impressão")
+
             direto(pasta, False)
-            antes = pdfs(pasta)
+            antes = {p: os.stat(p).st_mtime_ns for p in pdfs(pasta)}
             if not rr.clicar("Imprimir lista"):
                 raise RuntimeError("não achei o botão Imprimir lista (2ª vez)")
             time.sleep(1.5)
             t2 = rr.textos()
             rr.foto("-2-pdf-escolhido")
             avisos2 = [tx for _, _, tx in t2 if "imprimiu" in tx.lower()]
+            atualizados = [p for p in pdfs(pasta)
+                           if os.stat(p).st_mtime_ns != antes.get(p)]
             conferir("I3", "impressão direta desligada: o PDF é o esperado, sem aviso de que não imprimiu",
-                     not avisos2 and len(pdfs(pasta) - antes) <= 1, f"textos {avisos2}")
+                     not avisos2 and len(atualizados) == 1,
+                     f"textos {avisos2}; PDFs gravados {atualizados}")
         finally:
             rr.fechar()
         with open(rr.saida, errors="replace") as f:

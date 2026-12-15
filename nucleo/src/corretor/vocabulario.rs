@@ -448,8 +448,7 @@ fn vetado(dic: &Corretor, texto: &str) -> bool {
             && p.colada
             && lista.get(i + 1).is_some_and(|proxima| proxima.colada);
 
-        dic.en_us.sem_sugestao.contains(&s)
-            || (!ligacao_interna && dic.pt_br.sem_sugestao.contains(&s))
+        dic.en_us.sem_sugestao.contains(&s) || (!ligacao_interna && dic.pt_br.sem_sugestao.contains(&s))
     })
 }
 
@@ -482,9 +481,7 @@ pub fn sugerir(conn: &Connection, usuario: &str, texto: &str, cursor: Option<usi
     let dic = dicionarios()?;
     let lista = palavras(texto);
     let total = texto.encode_utf16().count();
-    let atual = cursor
-        .map(|c| c.min(total))
-        .and_then(|c| lista.iter().position(|w| w.inicio <= c && c <= w.fim));
+    let atual = cursor.map(|c| c.min(total)).and_then(|c| lista.iter().position(|w| w.inicio <= c && c <= w.fim));
     let mut aprendidas = aprendidas(conn, usuario)?;
     aprendidas.retain(|a| !vetado(dic, &a.termo));
     let palavras_aprendidas: HashSet<&str> =
@@ -650,11 +647,7 @@ mod testes {
     fn palavras_com_hifen_apostrofo_e_posicoes_utf16() {
         assert_eq!(
             trechos("Bomba d’água, guarda-chuva"),
-            vec![
-                ("Bomba".into(), 0, 5, false),
-                ("d'água".into(), 6, 12, true),
-                ("guarda-chuva".into(), 14, 26, false),
-            ]
+            vec![("Bomba".into(), 0, 5, false), ("d'água".into(), 6, 12, true), ("guarda-chuva".into(), 14, 26, false),]
         );
         // O emoji ocupa 2 posições na tela (UTF-16); a palavra depois dele fica no lugar certo.
         assert_eq!(trechos("Óleo 🚗 Dudu"), vec![("Óleo".into(), 0, 4, false), ("Dudu".into(), 8, 12, false)]);

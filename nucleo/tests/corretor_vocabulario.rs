@@ -376,15 +376,27 @@ fn t079_comandos_do_corretor() {
         "configurar_inicio",
         json!({ "loja": "Loja Teste", "caixa": "Caixa 1", "nome": "Ana", "senha": "balcao-azul-2026", "senha2": "balcao-azul-2026" }),
     );
-    assert_eq!(ok(&mut s, "corretor_ler", json!({})), json!({ "ligado": true, "ptBr": true, "enUs": true, "aprendidas": [] }));
-    assert_eq!(ok(&mut s, "corretor_aprender", json!({ "documento": "venda-1", "textos": ["Juvinho"] }))["aprendidas"], json!([]));
+    assert_eq!(
+        ok(&mut s, "corretor_ler", json!({})),
+        json!({ "ligado": true, "ptBr": true, "enUs": true, "aprendidas": [] })
+    );
+    assert_eq!(
+        ok(&mut s, "corretor_aprender", json!({ "documento": "venda-1", "textos": ["Juvinho"] }))["aprendidas"],
+        json!([])
+    );
     assert_eq!(
         ok(&mut s, "corretor_aprender", json!({ "documento": "venda-2", "textos": ["Juvinho"] }))["aprendidas"],
         json!(["Juvinho"])
     );
     let r = ok(&mut s, "corretor_sugerir", json!({ "texto": "Juv", "cursor": 3 }));
-    assert_eq!(r["sugestoes"][0], json!({ "texto": "Juvinho", "inicio": 0, "fim": 3, "aprendida": true, "chave": "juvinho" }));
-    assert_eq!(ok(&mut s, "corretor_sugerir", json!({})), json!({ "ligado": true, "erradas": [], "palavra": null, "sugestoes": [] }));
+    assert_eq!(
+        r["sugestoes"][0],
+        json!({ "texto": "Juvinho", "inicio": 0, "fim": 3, "aprendida": true, "chave": "juvinho" })
+    );
+    assert_eq!(
+        ok(&mut s, "corretor_sugerir", json!({})),
+        json!({ "ligado": true, "erradas": [], "palavra": null, "sugestoes": [] })
+    );
     let l = ok(&mut s, "corretor_ler", json!({}));
     assert_eq!(l["aprendidas"], json!([{ "chave": "juvinho", "termo": "Juvinho" }]));
     assert_eq!(ok(&mut s, "corretor_esquecer", json!({ "chave": "juvinho" })), json!({ "esquecidos": 2 }));
@@ -397,30 +409,38 @@ fn t079_comandos_do_corretor() {
 
 #[test]
 fn r13_esquecer() {
-    let (a,u,_) = um_caixa();
-    salvar_escolhas(&a.conn,&u,&EscolhasEntrada{en_us:Some(false),..Default::default()}).unwrap();
-    for d in ["a","b"] { aprender(&a.conn,&u,d,&textos(&["received"])).unwrap(); }
-    assert_eq!(chaves(aprendidas(&a.conn,&u).unwrap()),vec!["received"]);
-    assert_eq!(esquecer(&a.conn,&u,"received").unwrap(),2);
-    assert!(aprendidas(&a.conn,&u).unwrap().is_empty());
-    assert!(esquecer(&a.conn,&u,"received").is_err());
+    let (a, u, _) = um_caixa();
+    salvar_escolhas(&a.conn, &u, &EscolhasEntrada { en_us: Some(false), ..Default::default() }).unwrap();
+    for d in ["a", "b"] {
+        aprender(&a.conn, &u, d, &textos(&["received"])).unwrap();
+    }
+    assert_eq!(chaves(aprendidas(&a.conn, &u).unwrap()), vec!["received"]);
+    assert_eq!(esquecer(&a.conn, &u, "received").unwrap(), 2);
+    assert!(aprendidas(&a.conn, &u).unwrap().is_empty());
+    assert!(esquecer(&a.conn, &u, "received").is_err());
 }
 
 #[test]
 fn r13_veto() {
-    let (a,u,_) = um_caixa();
-    salvar_escolhas(&a.conn,&u,&EscolhasEntrada{en_us:Some(false),..Default::default()}).unwrap();
-    for d in ["a","b"] { aprender(&a.conn,&u,d,&textos(&["bullshit Juvinho"])).unwrap(); }
-    assert_eq!(contar(&a,"SELECT COUNT(*) FROM vocabulario_uso WHERE chave LIKE '%bullshit%'"),0);
+    let (a, u, _) = um_caixa();
+    salvar_escolhas(&a.conn, &u, &EscolhasEntrada { en_us: Some(false), ..Default::default() }).unwrap();
+    for d in ["a", "b"] {
+        aprender(&a.conn, &u, d, &textos(&["bullshit Juvinho"])).unwrap();
+    }
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM vocabulario_uso WHERE chave LIKE '%bullshit%'"), 0);
 }
 
 #[test]
 fn r13_veto_antigo() {
-    let (a,u,_) = um_caixa();
-    for d in ["a","b"] {
-        a.conn.execute("INSERT INTO vocabulario_uso VALUES (?1,?2,'bullshit','bullshit',?1,'2026-12-15')",
-            rusqlite::params![d,u]).unwrap();
+    let (a, u, _) = um_caixa();
+    for d in ["a", "b"] {
+        a.conn
+            .execute(
+                "INSERT INTO vocabulario_uso VALUES (?1,?2,'bullshit','bullshit',?1,'2026-12-15')",
+                rusqlite::params![d, u],
+            )
+            .unwrap();
     }
-    let s=sugerir(&a.conn,&u,"bullshi",Some(7)).unwrap();
-    assert!(!sugestoes(&s).iter().any(|(t,_)| t=="bullshit"));
+    let s = sugerir(&a.conn, &u, "bullshi", Some(7)).unwrap();
+    assert!(!sugestoes(&s).iter().any(|(t, _)| t == "bullshit"));
 }

@@ -651,10 +651,9 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                           ORDER BY c.feita_em, c.id LIMIT 1",
                     )?;
                     for documento in perdeu.split(',') {
-                        let linha: Option<(String, Option<String>, String, String)> =
-                            consulta.query_row([documento], |l| {
-                                Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
-                            }).optional()?;
+                        let linha: Option<(String, Option<String>, String, String)> = consulta
+                            .query_row([documento], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))
+                            .optional()?;
                         if let Some((comando, referencia, operador, quando)) = linha {
                             let tipo = match comando.as_str() {
                                 "receber_baixar" => "Recebimento",

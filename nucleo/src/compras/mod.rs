@@ -2030,7 +2030,8 @@ pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
             return Err(Erro::Interno("item não pertence à compra".into()));
         };
         // A ficha antiga não pode desfazer outra decisão nem trocar a provisória confirmada.
-        if acao == "nova" && !it.produto_id.is_empty()
+        if acao == "nova"
+            && !it.produto_id.is_empty()
             && (acao_antes != "nova"
                 || achado_antes != "importacao"
                 || prod_antes.as_deref() != Some(it.produto_id.as_str()))
@@ -2839,7 +2840,10 @@ mod comandos {
         // Este comando importa cada nota em sua própria transação e não nasce de um trabalho da TelaCompra. Não
         // aceitar um vínculo cuja marca seria gravada somente depois dos commits das notas.
         if dados["trabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty()) {
-            return Err(crate::erro::Erro::campo("trabalhoId", "A importação em lote não conclui um rascunho de compra."));
+            return Err(crate::erro::Erro::campo(
+                "trabalhoId",
+                "A importação em lote não conclui um rascunho de compra.",
+            ));
         }
         let d: EntradaCompraImportar = ler(dados)?;
         // Achado 2: aceita tanto `{ caminho }` quanto `{ caminhos: [...] }` (seleção múltipla/arraste)

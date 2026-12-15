@@ -4472,8 +4472,11 @@ pub(crate) mod testes {
         let op_gerente = crate::operacoes::identificar("venda_concluir", "chave-gerente-b2", &bruno, &json!({}));
         crate::operacoes::marcar(&tx, &op_gerente, &json!({"id": "v-b2", "tipo": "venda", "numero": 1})).unwrap();
         for chave in [&op.chave[..], &op_gerente.chave[..]] {
-            tx.execute("UPDATE operacao_feita SET feita_em = ?1, entregue = 1 WHERE chave = ?2", params![antigo, chave])
-                .unwrap();
+            tx.execute(
+                "UPDATE operacao_feita SET feita_em = ?1, entregue = 1 WHERE chave = ?2",
+                params![antigo, chave],
+            )
+            .unwrap();
         }
         tx.commit().unwrap();
         let contar = |c: &Connection, sql: &str| c.query_row(sql, [], |l| l.get::<_, i64>(0)).unwrap();

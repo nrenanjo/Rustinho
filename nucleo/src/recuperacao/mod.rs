@@ -450,7 +450,9 @@ pub fn guardar(
     let mut estado_json = serde_json::to_string(&estado_limpo)?;
     if let Some(origem) = estado_limpo["origemTrabalhoId"].as_str().filter(|id| !id.trim().is_empty()) {
         if crate::operacoes::conclusao_do_trabalho(conn, origem)?.is_some() {
-            return Err(Erro::validacao("Este trabalho já foi concluído. Confira o que foi gravado antes de continuar."));
+            return Err(Erro::validacao(
+                "Este trabalho já foi concluído. Confira o que foi gravado antes de continuar.",
+            ));
         }
     }
     if tipo == TIPO_PENDENCIAS_XML && estado_json.len() > RETRATO_PENDENCIAS_MAX {
@@ -1193,8 +1195,10 @@ pub fn abrir_meu(
     }
     let resultado_concluida = concluida_da_linha(conn, l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     // Revisão 11, 3.1: a versão preservada continua aberta para conferência pela identidade, não pelo título.
-    let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel
-        || (resumo.ja_concluida && !resumo.versao_preservada) {
+    let estado = if resumo.situacao == "sem_conserto"
+        || resumo.formato_incompativel
+        || (resumo.ja_concluida && !resumo.versao_preservada)
+    {
         Value::Null
     } else {
         estado_val
@@ -1207,9 +1211,8 @@ const TRABALHO_MUDOU: &str = "Este trabalho mudou em outro caixa. Abra a versão
 /// Confere a versão dentro da mesma transação que vai alterar ou concluir o trabalho.
 /// O resumo vazio representa ausência da linha; campo omitido não chama esta função.
 pub fn conferir_resumo(conn: &Connection, id: &str, esperado: &str) -> Resultado<()> {
-    let atual: Option<String> = conn
-        .query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [id.trim()], |l| l.get(0))
-        .optional()?;
+    let atual: Option<String> =
+        conn.query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [id.trim()], |l| l.get(0)).optional()?;
     let esperado = if esperado.is_empty() { None } else { Some(esperado) };
     if atual.as_deref() != esperado {
         return Err(Erro::campo("resumoEsperado", TRABALHO_MUDOU));
@@ -1399,8 +1402,10 @@ pub fn gerente_abrir_desativado(
         &detalhes,
     )?;
     let resultado_concluida = concluida_da_linha(conn, &l)?.map(|(_, v)| v).unwrap_or(Value::Null);
-    let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel
-        || (resumo.ja_concluida && !resumo.versao_preservada) {
+    let estado = if resumo.situacao == "sem_conserto"
+        || resumo.formato_incompativel
+        || (resumo.ja_concluida && !resumo.versao_preservada)
+    {
         Value::Null
     } else {
         estado_val

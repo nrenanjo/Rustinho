@@ -34,17 +34,16 @@ impl Lexico {
         for &termo in complemento {
             dicionario.add(termo).map_err(|e| e.to_string())?;
         }
-        let sem_sugestao = aff
-            .lines()
-            .find_map(|linha| linha.strip_prefix("NOSUGGEST "))
-            .and_then(|flag| flag.trim().chars().next());
+        let sem_sugestao =
+            aff.lines().find_map(|linha| linha.strip_prefix("NOSUGGEST ")).and_then(|flag| flag.trim().chars().next());
         let proibidas: std::collections::HashSet<String> = dic
             .lines()
             .skip(1)
             .filter_map(|linha| {
                 let termo = linha.split(['/', '\t']).next()?;
                 let flags = linha.split_once('/').map(|(_, r)| r.split('\t').next().unwrap_or("")).unwrap_or("");
-                (!termo.is_empty() && sem_sugestao.is_some_and(|flag| flags.contains(flag))).then(|| termo.to_lowercase())
+                (!termo.is_empty() && sem_sugestao.is_some_and(|flag| flags.contains(flag)))
+                    .then(|| termo.to_lowercase())
             })
             .collect();
         let mut entradas: Vec<String> = dic

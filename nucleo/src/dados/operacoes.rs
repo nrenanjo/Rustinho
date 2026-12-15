@@ -303,17 +303,21 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                         ));
                     }
                     if tipo == "receber" {
-                        let (texto, alvo): (String,String) = tx.query_row(
+                        let (texto, alvo): (String, String) = tx.query_row(
                             "SELECT estado_json, alvo_id FROM trabalho WHERE id = ?1",
-                            [&op.trabalho_id], |l| Ok((l.get(0)?, l.get(1)?)),
+                            [&op.trabalho_id],
+                            |l| Ok((l.get(0)?, l.get(1)?)),
                         )?;
                         let e: Value = serde_json::from_str(&texto).unwrap_or(Value::Null);
-                        let cliente = e["lancar"]["cliente"].as_str().filter(|s| !s.is_empty())
+                        let cliente = e["lancar"]["cliente"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
                             .or_else(|| e["clienteId"].as_str().filter(|s| !s.is_empty()))
                             .unwrap_or(&alvo);
                         if !cliente.is_empty() && op.cliente_id.as_deref() != Some(cliente) {
                             return Err(crate::erro::Erro::campo(
-                                "clienteId", "O cliente mudou. Confira o trabalho nos Rascunhos.",
+                                "clienteId",
+                                "O cliente mudou. Confira o trabalho nos Rascunhos.",
                             ));
                         }
                     }
@@ -322,7 +326,8 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
             } else {
                 if conclusao_do_trabalho(tx, &op.trabalho_id)?.is_none() {
                     return Err(crate::erro::Erro::campo(
-                        "trabalhoId", "Rascunho indisponível. Confira o que foi gravado antes de continuar.",
+                        "trabalhoId",
+                        "Rascunho indisponível. Confira o que foi gravado antes de continuar.",
                     ));
                 }
                 false
@@ -469,7 +474,15 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
                       WHERE NOT EXISTS
                         (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4)",
                     params![
-                        crate::tempo::novo_id(), id, comando, hex, operador, documento_id, resumo, resultado, feita_em
+                        crate::tempo::novo_id(),
+                        id,
+                        comando,
+                        hex,
+                        operador,
+                        documento_id,
+                        resumo,
+                        resultado,
+                        feita_em
                     ],
                 )?;
             }
@@ -528,7 +541,11 @@ pub fn raiz_do_trabalho(trabalho_id: &str) -> &str {
         return trabalho_id;
     }
     let raiz = resto.split_once(':').map_or(resto, |(raiz, _)| raiz);
-    if raiz.trim().is_empty() { trabalho_id } else { raiz }
+    if raiz.trim().is_empty() {
+        trabalho_id
+    } else {
+        raiz
+    }
 }
 
 /// Revisão 12, 2.3.A.2: a origem já guardada deste trabalho. Lê só as versões íntegras (o SHA-256 bate), a atual
@@ -550,7 +567,12 @@ pub(crate) fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<S
     }
     let da_versao = versoes
         .into_iter()
-        .filter(|(retrato, sha)| sha.as_deref() == Some(Sha256::digest(retrato.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()))
+        .filter(|(retrato, sha)| {
+            sha.as_deref()
+                == Some(
+                    Sha256::digest(retrato.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>().as_str(),
+                )
+        })
         .filter_map(|(retrato, _)| serde_json::from_str::<Value>(&retrato).ok())
         .find_map(|v| v["origemTrabalhoId"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned));
     let pelo_id = Some(raiz_do_trabalho(id)).filter(|raiz| *raiz != id).map(str::to_owned);
@@ -627,11 +649,10 @@ pub fn exigir_trabalho_livre(
     )?;
     let mut do_autor = false;
     for (_, _, hex) in identidades_do_autor(tx, id)? {
-        do_autor |= tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operacao_hex = ?1)",
-            [&hex],
-            |l| l.get::<_, bool>(0),
-        )?;
+        do_autor |=
+            tx.query_row("SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operacao_hex = ?1)", [&hex], |l| {
+                l.get::<_, bool>(0)
+            })?;
     }
     if concluida || do_autor {
         return Err(Erro::validacao(
