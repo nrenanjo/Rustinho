@@ -447,6 +447,11 @@ pub fn guardar(
     }
     let estado_limpo = sanitizar_estado(&d.estado);
     let estado_json = serde_json::to_string(&estado_limpo)?;
+    if let Some(origem) = estado_limpo["origemTrabalhoId"].as_str().filter(|id| !id.trim().is_empty()) {
+        if crate::operacoes::conclusao_do_trabalho(conn, origem)?.is_some() {
+            return Err(Erro::validacao("Este trabalho já foi concluído. Confira o que foi gravado antes de continuar."));
+        }
+    }
     if tipo == TIPO_PENDENCIAS_XML && estado_json.len() > RETRATO_PENDENCIAS_MAX {
         // Recusa antes de gravar: o retrato anterior continua guardado.
         return Err(Erro::validacao(
@@ -1147,7 +1152,8 @@ pub fn abrir_meu(
         ));
     }
     let resultado_concluida = concluida_da_linha(conn, l)?.map(|(_, v)| v).unwrap_or(Value::Null);
-    let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel || resumo.ja_concluida {
+    let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel
+        || (resumo.ja_concluida && !resumo.titulo.starts_with("Outra versão · ")) {
         Value::Null
     } else {
         estado_val
@@ -1335,7 +1341,8 @@ pub fn gerente_abrir_desativado(
         &detalhes,
     )?;
     let resultado_concluida = concluida_da_linha(conn, &l)?.map(|(_, v)| v).unwrap_or(Value::Null);
-    let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel || resumo.ja_concluida {
+    let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel
+        || (resumo.ja_concluida && !resumo.titulo.starts_with("Outra versão · ")) {
         Value::Null
     } else {
         estado_val
@@ -1665,6 +1672,9 @@ mod comandos {
     fn trabalho_gerente_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AcaoTrabalhoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        if let Some(esperado) = d.resumo_esperado.as_deref() {
+            recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
+        }
         recuperacao::gerente_concluir_desativado(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         tx.commit()?;
         Ok(json!({ "concluido": true }))
@@ -1673,6 +1683,9 @@ mod comandos {
     fn trabalho_gerente_descartar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AcaoTrabalhoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        if let Some(esperado) = d.resumo_esperado.as_deref() {
+            recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
+        }
         recuperacao::gerente_descartar_desativado(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         tx.commit()?;
         Ok(json!({ "descartado": true }))

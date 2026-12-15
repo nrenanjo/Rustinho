@@ -45,6 +45,7 @@ FocusScope {
     // a lista como a tela abriu (vinda da peça ou da compra): só o que a pessoa juntou depois disso vira rascunho.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
+    readonly property bool rascunhoFalhou: rascunho.falhou
     property string _partida: ""
     property bool _pronta: false
     readonly property bool alterado: {

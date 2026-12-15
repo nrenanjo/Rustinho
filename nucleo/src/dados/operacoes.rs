@@ -28,6 +28,10 @@ pub struct Operacao {
     pub chave: [u8; 32],
     pub comando: String,
     pub usuario_id: String,
+    /// ID do trabalho enviado pela tela, independente da chave da operação.
+    pub trabalho_id: String,
+    /// Versão vista pela tela; os atendentes conferem antes do COMMIT.
+    pub resumo_esperado: Option<String>,
     /// SHA-256 dos dados do comando em forma canônica, sem a chave e sem senhas.
     pub pedido: [u8; 32],
     /// QT-1b: a abertura do programa em que a operação acontece (0 = nenhuma: testes, banco em memória).
@@ -63,6 +67,8 @@ pub fn identificar(comando: &str, chave_da_tela: &str, usuario_id: &str, dados: 
         chave,
         comando: comando.to_string(),
         usuario_id: usuario_id.to_string(),
+        trabalho_id: dados["trabalhoId"].as_str().unwrap_or("").trim().to_string(),
+        resumo_esperado: dados["resumoEsperado"].as_str().map(str::to_owned),
         pedido: pedido(dados),
         abertura: 0,
         resumo: resumo(comando, dados),
@@ -206,58 +212,115 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
     if tipos.is_empty() {
         return Ok(());
     }
+    if let Some(esperado) = op.resumo_esperado.as_deref() {
+        let atual: Option<String> = tx
+            .query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [&op.trabalho_id], |l| l.get(0))
+            .optional()?;
+        let esperado = if esperado.is_empty() { None } else { Some(esperado) };
+        if atual.as_deref() != esperado {
+            return Err(crate::erro::Erro::campo(
+                "resumoEsperado",
+                "Este trabalho mudou. Abra a versão guardada antes de concluir.",
+            ));
+        }
+    }
     let resultado = resposta.to_string();
     let atomica = CONCLUSOES_ATOMICAS.contains(&op.comando.as_str());
     let operacao_hex = hex_da_operacao(op);
-    // Um identificador por efeito, compartilhado por todos os rascunhos que porventura tenham a mesma chave.
-    // Dois efeitos sem rede recebem identificadores distintos.
-    let efeito_id = crate::tempo::novo_id();
+    // O identificador do efeito é o do que foi gravado, quando a resposta o traz; dois efeitos sem rede recebem
+    // identificadores distintos.
+    let efeito_id = resposta["id"]
+        .as_str()
+        .or_else(|| resposta["compra"]["id"].as_str())
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(crate::tempo::novo_id);
     for tipo in tipos {
-        let candidatos: Vec<(String, String, bool)> = {
+        // O ID explícito continua válido depois de a tela retirar a linha do rascunho. Sem ele, preserva-se o
+        // contrato dos clientes antigos, que associam pela chave.
+        let candidatos: Vec<(String, bool)> = if atomica && !op.trabalho_id.is_empty() {
+            let linha: Option<(String, String, bool)> = tx
+                .query_row(
+                    "SELECT tipo, usuario_id, concluida_resultado IS NOT NULL FROM trabalho WHERE id = ?1",
+                    [&op.trabalho_id],
+                    |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+                )
+                .optional()?;
+            let marcada = if let Some((tipo_da_linha, autor, marcada)) = linha {
+                if tipo_da_linha != tipo {
+                    return Err(crate::erro::Erro::validacao("O trabalho informado não pertence a esta operação."));
+                }
+                if autor != op.usuario_id {
+                    let gerente_do_inativo: bool = tx.query_row(
+                        "SELECT EXISTS(
+                            SELECT 1 FROM usuario autor, usuario gerente
+                             WHERE autor.id = ?1 AND autor.ativo = 0
+                               AND gerente.id = ?2 AND gerente.ativo = 1 AND gerente.gerente = 1
+                         )",
+                        params![autor, op.usuario_id],
+                        |l| l.get(0),
+                    )?;
+                    if !gerente_do_inativo {
+                        return Err(crate::erro::Erro::validacao(
+                            "Só o autor ou um gerente ativo pode concluir o trabalho de um usuário desativado.",
+                        ));
+                    }
+                }
+                marcada
+            } else {
+                false
+            };
+            vec![(op.trabalho_id.clone(), marcada)]
+        } else {
             let mut st = tx.prepare_cached(
                 "SELECT id, chave_operacao, concluida_resultado IS NOT NULL FROM trabalho
                   WHERE usuario_id = ?1 AND tipo = ?2 AND TRIM(chave_operacao) <> ''",
             )?;
             let linhas = st.query_map(params![op.usuario_id, tipo], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?;
-            linhas.collect::<Result<_, _>>()?
+            let linhas: Vec<(String, String, bool)> = linhas.collect::<Result<_, _>>()?;
+            linhas
+                .into_iter()
+                .filter(|(_, chave, _)| {
+                    identificar(&op.comando, chave.trim(), &op.usuario_id, &Value::Null).chave == op.chave
+                })
+                .map(|(id, _, marcada)| (id, marcada))
+                .collect()
         };
-        for (id, chave, ja_concluida) in candidatos {
-            let desta = identificar(&op.comando, chave.trim(), &op.usuario_id, &Value::Null);
-            if desta.chave == op.chave {
-                if atomica {
-                    let anterior: bool = tx.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?1)",
-                        [&id],
-                        |l| l.get(0),
-                    )?;
-                    if ja_concluida || anterior {
-                        return Err(crate::erro::Erro::validacao(
-                            "Este trabalho já foi concluído. Confira o que foi gravado antes de repetir.",
-                        ));
-                    }
-                    tx.execute(
-                        "INSERT INTO trabalho_conclusao
-                         (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                        params![
-                            crate::tempo::novo_id(),
-                            &id,
-                            &op.comando,
-                            &operacao_hex,
-                            &op.usuario_id,
-                            &efeito_id,
-                            &op.resumo,
-                            &resultado,
-                            crate::tempo::agora()
-                        ],
-                    )?;
+        for (id, ja_concluida) in candidatos {
+            if atomica {
+                let origem = origem_do_carrinho(tx, &id)?;
+                let anterior: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE trabalho_id IN (?1, ?2))",
+                    params![id, origem],
+                    |l| l.get(0),
+                )?;
+                if ja_concluida || anterior {
+                    return Err(crate::erro::Erro::validacao(
+                        "Este trabalho já foi concluído. Confira o que foi gravado antes de repetir.",
+                    ));
                 }
-                if !ja_concluida {
-                    tx.execute(
-                        "UPDATE trabalho SET concluida_resumo = ?1, concluida_resultado = ?2 WHERE id = ?3",
-                        params![op.resumo, resultado, id],
-                    )?;
-                }
+                tx.execute(
+                    "INSERT INTO trabalho_conclusao
+                     (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        crate::tempo::novo_id(),
+                        &id,
+                        &op.comando,
+                        &operacao_hex,
+                        &op.usuario_id,
+                        &efeito_id,
+                        &op.resumo,
+                        &resultado,
+                        crate::tempo::agora()
+                    ],
+                )?;
+            }
+            if !ja_concluida {
+                tx.execute(
+                    "UPDATE trabalho SET concluida_resumo = ?1, concluida_resultado = ?2 WHERE id = ?3",
+                    params![op.resumo, resultado, id],
+                )?;
             }
         }
     }
@@ -348,6 +411,22 @@ fn trabalhos_da_operacao(conn: &Connection, op: &Operacao) -> Resultado<Vec<(Str
         .collect())
 }
 
+/// A linha remontada tem outro ID, mas continua sendo o carrinho de origem. O retrato já viaja com o trabalho; não
+/// exige migração nem reduz a troca offline.
+fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
+    let estado: Option<String> = conn
+        .query_row("SELECT estado_json FROM trabalho WHERE id = ?1", [trabalho_id], |l| l.get(0))
+        .optional()?;
+    let origem = estado
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        .and_then(|v| v["origemTrabalhoId"].as_str().map(str::to_owned))
+        .filter(|id| !id.trim().is_empty());
+    // A cópia concorrente ("versao:<id>:<alteração>") é o mesmo trabalho.
+    let id_da_copia = trabalho_id.strip_prefix("versao:").and_then(|resto| resto.split_once(':')).map(|(id, _)| id);
+    Ok(origem.unwrap_or_else(|| id_da_copia.unwrap_or(trabalho_id).to_string()))
+}
+
 /// As identidades que o autor do rascunho teria usado: (comando, autor, hex). Quem retoma o carrinho pode ser outra
 /// pessoa (um gerente), e a conclusão antiga, de antes do rascunho viajar, só se reconhece pela chave do autor.
 fn identidades_do_autor(tx: &Connection, trabalho_id: &str) -> Resultado<Vec<(&'static str, String, String)>> {
@@ -404,10 +483,11 @@ pub fn exigir_trabalho_livre(
     use crate::erro::Erro;
     let id = trabalho_id.trim();
     let hex = op.map(hex_da_operacao).unwrap_or_default();
+    let origem = if id.is_empty() { String::new() } else { origem_do_carrinho(tx, id)? };
     let concluida: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao
-          WHERE (?1 <> '' AND trabalho_id = ?1) OR (?2 <> '' AND operacao_hex = ?2))",
-        params![id, hex],
+          WHERE (?1 <> '' AND trabalho_id IN (?1, ?3)) OR (?2 <> '' AND operacao_hex = ?2))",
+        params![id, hex, origem],
         |l| l.get(0),
     )?;
     let mut do_autor = false;
@@ -493,12 +573,13 @@ pub fn reservar_conclusao(tx: &Connection, trabalho_id: &str, op: Option<&Operac
     };
     let mut reservas = Vec::new();
     for trabalho in trabalhos {
+        let origem = origem_do_carrinho(tx, &trabalho)?;
         let id = crate::tempo::novo_id();
         tx.execute(
             "INSERT INTO trabalho_conclusao
              (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
              VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, 'null', ?7)",
-            params![id, trabalho, op.comando, hex_da_operacao(op), op.usuario_id, op.resumo, crate::tempo::agora()],
+            params![id, origem, op.comando, hex_da_operacao(op), op.usuario_id, op.resumo, crate::tempo::agora()],
         )?;
         reservas.push(id);
         // Quem conclui não é o autor: a linha com a identidade do autor é o que denuncia a mesma venda feita antes,
@@ -512,7 +593,7 @@ pub fn reservar_conclusao(tx: &Connection, trabalho_id: &str, op: Option<&Operac
                 "INSERT INTO trabalho_conclusao
                  (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
                  VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, 'null', ?7)",
-                params![id, trabalho, comando, hex, op.usuario_id, op.resumo, crate::tempo::agora()],
+                params![id, origem, comando, hex, op.usuario_id, op.resumo, crate::tempo::agora()],
             )?;
             reservas.push(id);
         }
@@ -537,10 +618,12 @@ pub fn completar_conclusao(
 }
 
 pub fn conclusao_do_trabalho(conn: &Connection, trabalho_id: &str) -> Resultado<Option<(String, Value)>> {
+    let origem = origem_do_carrinho(conn, trabalho_id)?;
     let linha: Option<(String, String)> = conn
         .query_row(
-            "SELECT resumo, resultado FROM trabalho_conclusao WHERE trabalho_id = ?1 ORDER BY feita_em, id LIMIT 1",
-            [trabalho_id],
+            "SELECT resumo, resultado FROM trabalho_conclusao
+              WHERE trabalho_id IN (?1, ?2) ORDER BY feita_em, id LIMIT 1",
+            params![trabalho_id, origem],
             |l| Ok((l.get(0)?, l.get(1)?)),
         )
         .optional()?;

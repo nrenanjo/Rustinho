@@ -166,6 +166,19 @@ def main():
 
                         if apareceu:
                             r.foto("-dialogo")
+                            ficou = clicar_na_fileira(
+                                r, "Ficar nesta tela", "Abrir versão guardada")
+                            ok("ficou com o preenchimento na tela", ficou, "-ficou")
+                            if ficou:
+                                time.sleep(1)
+                                # Sem gerenciador de janelas o Alt+F4 não chega: o F11 passa
+                                # pela mesma conferência de "guardou tudo?" antes de sair da tela.
+                                xdo("key", "F11")
+                                ok("sair pelo atalho reabre a escolha sem afirmar que guardou",
+                                   r.esperar(lambda: r.tem_exato("Carrinho alterado")
+                                             and r.tem_exato("Abrir versão guardada")
+                                             and not r.tem_exato("Guardar e sair"), 8),
+                                   "-fechar")
                             clicou = clicar_na_fileira(
                                 r, "Abrir versão guardada", "Ficar nesta tela")
                             ok("clicou no botão da fileira do diálogo",

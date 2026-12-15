@@ -409,7 +409,9 @@ FocusScope {
         const eraNova = nova
         // R24 (DP-23, decisão do proprietário de 25/11/2026): mudar o limite
         // de crédito pede a senha do gerente, para esta gravação.
-        janela.chamarGerente("pessoa_salvar", coletar(), r => {
+        const pedido = coletar()
+        pedido.trabalhoId = trabalhoDesativadoId || rascunhoId
+        janela.chamarGerente("pessoa_salvar", pedido, r => {
             if (r.ok) {
                 janela.encerrarValidacaoProgressiva(tela)
                 concluirRascunho()

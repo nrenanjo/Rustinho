@@ -779,7 +779,8 @@ FocusScope {
 
         function entrada() {
             return { clienteId: tela.clienteId, contas: tela.marcadas, valor: valor.texto, juros: juros.texto,
-                     desconto: desconto.texto, forma: forma, observacoes: "", cheques: chequesReceber.dados() }
+                     desconto: desconto.texto, forma: forma, observacoes: "", cheques: chequesReceber.dados(),
+                     trabalhoId: tela.trabalhoDesativadoId || tela.rascunhoId }
         }
         function abrirCom() {
             chave = Api.novaChave()
@@ -1078,7 +1079,8 @@ FocusScope {
         }
         function entrada() {
             return { clienteId: cliente, descricao: descricao.texto, valor: valorDivida.texto,
-                     parcelas: parseInt(parcelas.texto) || 1, primeiroVencimento: vencimento.texto }
+                     parcelas: parseInt(parcelas.texto) || 1, primeiroVencimento: vencimento.texto,
+                     trabalhoId: tela.trabalhoDesativadoId || tela.rascunhoId }
         }
         function atualizar() {
             const r = Api.chamar("receber_previa", entrada())

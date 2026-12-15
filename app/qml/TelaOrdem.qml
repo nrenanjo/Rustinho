@@ -217,6 +217,7 @@ FocusScope {
     function entrada() {
         return {
             id: osId, clienteId: clienteId, clienteNome: clienteId ? "" : cliente.texto, telefone: telefone.texto,
+            trabalhoId: trabalhoDesativadoId || rascunhoId,
             placa: placa.texto, veiculo: veiculo.texto, km: km.texto, defeito: defeito.texto, diagnostico: diagnostico.texto,
             observacoes: observacoes.texto, previsao: previsao.texto, desconto: desconto.texto,
             mecanicoId: mecanico.indice > 0 ? mecanicos[mecanico.indice - 1].id : "",

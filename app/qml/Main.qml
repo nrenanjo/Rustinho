@@ -212,12 +212,26 @@ ApplicationWindow {
     // queda desta entrada já foi conferida no núcleo (o aviso aparece uma vez só).
     property var rascunhosDaQueda: []
     property bool quedaConferida: false
+    property var versoesAvisadas: ({})
+    Connections {
+        target: Api
+        function onTrabalhoMudou(mensagem) { janela.avisar(mensagem, "erro") }
+    }
+    function avisarVersoesConcorrentes(meus) {
+        for (const item of (meus || [])) {
+            if (!item.titulo.startsWith("Outra versão · ") || versoesAvisadas[item.id])
+                continue
+            versoesAvisadas[item.id] = true
+            avisar("Há outra versão do seu rascunho. Ela foi guardada para você conferir em Rascunhos.", "info")
+        }
+    }
 
     // Depois de entrar (ou de configurar pela primeira vez).
     function entrou() {
         // T081: o aviso da queda é de cada entrada; fica aqui, e não na tela inicial, porque ela pode ser criada de novo.
         rascunhosDaQueda = []
         quedaConferida = false
+        versoesAvisadas = ({})
         Tema.oculto = true
         atualizarEstado()
         trocarPara("TelaInicio")
@@ -250,7 +264,10 @@ ApplicationWindow {
     }
 
     function trocarUsuario() {
-        guardarRascunhosDaPilha()
+        if (!guardarRascunhosDaPilha()) {
+            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de trocar de usuário.", "erro")
+            return
+        }
         Tema.oculto = true
         Api.chamar("sair")
         atualizarEstado()
@@ -261,16 +278,21 @@ ApplicationWindow {
     // da janela, garante que qualquer tela com edição pendente na pilha persista o seu
     // retrato mais recente em `trabalho`.
     function guardarRascunhosDaPilha() {
+        let guardou = true
         for (let i = 0; i < pilha.depth; i++) {
             const item = pilha.get(i, StackView.DontLoad)
             if (item && typeof item.guardarRascunhoAgora === "function") {
                 try {
                     item.guardarRascunhoAgora()
+                    if (item.rascunhoFalhou === true || item.mudancaPendente === true)
+                        guardou = false
                 } catch (e) {
                     console.warn("Rustinho: falha ao guardar rascunho da tela: " + e)
+                    guardou = false
                 }
             }
         }
+        return guardou
     }
 
     // T023 (parecer 122 M-4): só conta como rascunho guardado a tela que sabe guardar (guardarRascunhoAgora). A de cima
@@ -368,7 +390,7 @@ ApplicationWindow {
         if (!aberto || !aberto.resumo)
             return
         const res = aberto.resumo
-        if (res.jaConcluida) {
+        if (res.jaConcluida && !res.titulo.startsWith("Outra versão · ")) {
             confirmar(
                 "Operação já concluída",
                 "Esta operação já tinha sido confirmada e gravada antes da interrupção"
@@ -1274,14 +1296,17 @@ ApplicationWindow {
     // antes de sair. Guarda o preenchimento de todas as telas da pilha, não só a de cima, para que um travamento ou uma
     // queda de energia não percam nada. O que fica guardado aparece nos Rascunhos como "em andamento".
     function antesDeSairPorAtalho() {
-        guardarRascunhosDaPilha()
+        return guardarRascunhosDaPilha()
     }
 
     function abrirBuscaLivreF11() {
         const tela = pilha.currentItem
         if (!tela)
             return
-        antesDeSairPorAtalho()
+        if (!antesDeSairPorAtalho()) {
+            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de sair.", "erro")
+            return
+        }
         const foco = janela.activeFocusItem
         const snap = {
             tela: tela,
@@ -1973,7 +1998,10 @@ ApplicationWindow {
     property var avaliacaoFechamentoAtual: null
 
     function fecharComBackup() {
-        guardarRascunhosDaPilha()
+        if (!guardarRascunhosDaPilha()) {
+            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de fechar.", "erro")
+            return
+        }
         fechando.visible = true
         esperaFechar.start()
     }
@@ -2004,8 +2032,10 @@ ApplicationWindow {
         const cmdAtivo = Api.comandoAtivo() || comandoCriticoSimulado || (espera.visible ? "operacao_em_andamento" : "")
         const comRascunho = telaComRascunhoNaPilha()
         const temRascunho = comRascunho !== null
-        if (temRascunho)
-            guardarRascunhosDaPilha()
+        if (!guardarRascunhosDaPilha()) {
+            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de fechar.", "erro")
+            return false
+        }
         let r = Api.chamar("trabalho_fechamento_avaliar", {
             comandoAtivo: cmdAtivo,
             telaAtiva: comRascunho && comRascunho.nomeNaNavegacao ? comRascunho.nomeNaNavegacao : "",

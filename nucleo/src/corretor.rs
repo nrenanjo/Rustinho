@@ -20,6 +20,8 @@ struct Lexico {
     dicionario: Dictionary,
     entradas: Vec<String>,
     sem_acentos: Vec<String>,
+    /// Verbetes marcados como "não sugerir" (NOSUGGEST): valem na conferência, nunca como sugestão.
+    sem_sugestao: std::collections::HashSet<String>,
 }
 
 impl Lexico {
@@ -28,13 +30,29 @@ impl Lexico {
         for &termo in complemento {
             dicionario.add(termo).map_err(|e| e.to_string())?;
         }
+        let sem_sugestao = aff
+            .lines()
+            .find_map(|linha| linha.strip_prefix("NOSUGGEST "))
+            .and_then(|flag| flag.trim().chars().next());
+        let proibidas: std::collections::HashSet<String> = dic
+            .lines()
+            .skip(1)
+            .filter_map(|linha| {
+                let termo = linha.split(['/', '\t']).next()?;
+                let flags = linha.split_once('/').map(|(_, r)| r.split('\t').next().unwrap_or("")).unwrap_or("");
+                (!termo.is_empty() && sem_sugestao.is_some_and(|flag| flags.contains(flag))).then(|| termo.to_lowercase())
+            })
+            .collect();
         let mut entradas: Vec<String> = dic
             .lines()
             .skip(1) // a primeira linha do .dic é a contagem de verbetes
             .filter_map(|linha| {
                 let termo = linha.split(['/', '\t']).next()?;
-                (!termo.is_empty() && termo.chars().all(|c| c.is_alphabetic() || c == '-'))
-                    .then(|| termo.to_lowercase())
+                let flags = linha.split_once('/').map(|(_, r)| r.split('\t').next().unwrap_or("")).unwrap_or("");
+                (!termo.is_empty()
+                    && !sem_sugestao.is_some_and(|flag| flags.contains(flag))
+                    && termo.chars().all(|c| c.is_alphabetic() || c == '-'))
+                .then(|| termo.to_lowercase())
             })
             .collect();
         entradas.extend(complemento.iter().map(|termo| termo.to_lowercase()));
@@ -49,7 +67,7 @@ impl Lexico {
             .collect();
         sem_acentos.sort_unstable();
         sem_acentos.dedup();
-        Ok(Self { dicionario, entradas, sem_acentos })
+        Ok(Self { dicionario, entradas, sem_acentos, sem_sugestao: proibidas })
     }
 
     fn correta(&self, palavra: &str) -> bool {
@@ -71,6 +89,9 @@ impl Lexico {
         let mut correcoes = Vec::new();
         self.dicionario.suggest(palavra, &mut correcoes);
         for termo in correcoes {
+            if self.sem_sugestao.contains(&termo.to_lowercase()) {
+                continue;
+            }
             adicionar(saida, palavra, &termo);
             if saida.len() == 3 {
                 return;
@@ -133,6 +154,9 @@ fn caixa_alta(palavra: &str) -> bool {
 }
 
 fn adicionar(saida: &mut Vec<String>, palavra: &str, termo: &str) {
+    if palavra.to_lowercase() == termo.to_lowercase() {
+        return;
+    }
     let termo = if caixa_alta(palavra) {
         termo.to_uppercase()
     } else if palavra.chars().next().is_some_and(|c| c.is_uppercase()) {

@@ -20,6 +20,13 @@ fn confere_hunspell_real_e_respeita_idiomas() {
 }
 
 #[test]
+fn nao_completa_verbete_marcado_sem_sugestao_nem_repete_a_palavra() {
+    let c = corretor();
+    assert!(!c.sugerir("bullshi", &[Idioma::EnUs]).contains(&"bullshit".to_owned()));
+    assert!(!c.sugerir("receive", &[Idioma::EnUs]).contains(&"receive".to_owned()));
+}
+
+#[test]
 fn sugere_correcao_e_complemento_com_limite_e_caixa() {
     let c = corretor();
     assert!(c.sugerir("re", &[Idioma::EnUs]).is_empty());

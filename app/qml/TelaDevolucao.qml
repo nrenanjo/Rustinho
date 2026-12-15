@@ -29,6 +29,7 @@ FocusScope {
     // preenche; o "Continuar" dos Rascunhos volta com as peças, o destino e o motivo.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
+    readonly property bool rascunhoFalhou: rascunho.falhou
     readonly property bool alterado: {
         if (feita)
             return false
@@ -105,7 +106,8 @@ FocusScope {
         const itens = []
         for (const id in escolha)
             itens.push({ vendaItemId: id, quantidade: escolha[id].quantidade, defeito: escolha[id].defeito })
-        return { vendaId: vendaId, itens: itens, destino: destino, resto: resto, motivo: motivo.texto }
+        return { vendaId: vendaId, itens: itens, destino: destino, resto: resto, motivo: motivo.texto,
+                 trabalhoId: trabalhoDesativadoId || rascunho.rascunhoId }
     }
 
     function recalcular() {

@@ -199,8 +199,8 @@ fn t081_f4_editado_nos_dois_nao_vira_conflito_para_o_gerente() {
     trocar(&mut a, &mut b);
     assert_eq!(contar(&a, "SELECT COUNT(*) FROM sync_conflito WHERE tabela = 'trabalho'"), 0);
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tabela = 'trabalho'"), 0);
-    let ta = painel(&a, &ana).meus[0].titulo.clone();
-    let tb = painel(&b, &ana).meus[0].titulo.clone();
+    let ta = painel(&a, &ana).meus.iter().find(|r| r.id == g.id).unwrap().titulo.clone();
+    let tb = painel(&b, &ana).meus.iter().find(|r| r.id == g.id).unwrap().titulo.clone();
     assert_eq!(ta, tb, "os dois computadores ficam com a mesma versão");
 }
 
@@ -1003,6 +1003,140 @@ fn duas_conclusoes_de_recebimento_sem_rede_geram_aviso_legivel() {
         .any(|c| c.tipo == "trabalho_conclusao" && c.texto.contains("Confira os registros")));
 }
 
+#[test]
+fn conclusao_explicita_sobrevive_a_retirada_e_a_chave_renovada() {
+    use rustinho_nucleo::{despacho, operacoes};
+    let casos = [
+        ("peca", "produto_salvar"),
+        ("pessoa", "pessoa_salvar"),
+        ("receber", "receber_baixar"),
+        ("receber", "receber_lancar"),
+        ("os", "os_salvar"),
+        ("os", "os_rascunho_salvar"),
+        ("compra", "compra_lancar"),
+        ("devolucao", "devolucao_gravar"),
+        ("caixa", "caixa_fechar"),
+    ];
+    for (tipo, comando) in casos {
+        let (mut a, mut b, ana, _) = loja();
+        let guardado = recuperacao::guardar(
+            &a.conn,
+            &a.dispositivo,
+            &ana,
+            GuardarEntrada {
+                tipo: tipo.into(),
+                titulo: comando.into(),
+                estado: json!({ "etapa": "selecionada" }),
+                // TelaReceber pode ter seleção guardada antes de existir chave.
+                chave_operacao: String::new(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        trocar(&mut a, &mut b);
+        let dados = json!({ "trabalhoId": guardado.id });
+        let primeira = operacoes::identificar(comando, "primeira", &ana, &dados);
+        let tx = a.conn.transaction().unwrap();
+        despacho::marcar_feita(&tx, Some(&primeira), &json!({ "id": "efeito-primeiro" })).unwrap();
+        tx.commit().unwrap();
+        assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao"), 1, "{comando}");
+        // A tela retira o rascunho em outra chamada, depois do sucesso.
+        chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": guardado.id })).unwrap();
+        trocar(&mut a, &mut b);
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 0, "{comando}");
+        let segunda = operacoes::identificar(comando, "chave-renovada", &ana, &dados);
+        let tx = b.conn.transaction().unwrap();
+        let erro = despacho::marcar_feita(&tx, Some(&segunda), &json!({ "id": "efeito-segundo" })).unwrap_err();
+        assert!(erro.to_string().contains("já foi concluído"), "{comando}: {erro}");
+    }
+}
+
+#[test]
+fn gerentes_distintos_concluem_o_trabalho_do_autor_uma_vez() {
+    use rustinho_nucleo::{despacho, operacoes};
+    let (mut a, mut b, ana, bia) = loja();
+    let caio = usuarios::criar(&a.conn, &a.dispositivo, "Caio", "balcao-roxo-2026", true).unwrap().id;
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    usuarios::definir_gerente(&a.conn, &caio, true).unwrap();
+    let guardado = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            titulo: "Dívida da Ana".into(),
+            estado: json!({ "valor": "30" }),
+            chave_operacao: "chave-da-ana".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    trocar(&mut a, &mut b);
+    let dados = json!({ "trabalhoId": guardado.id });
+    let primeira = operacoes::identificar("receber_lancar", "chave-da-bia", &bia, &dados);
+    let tx = a.conn.transaction().unwrap();
+    despacho::marcar_feita(&tx, Some(&primeira), &json!({ "id": "divida-1" })).unwrap();
+    tx.commit().unwrap();
+    // A retirada normal pelo gerente também elimina a linha.
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &guardado.id, "Dívida lançada").unwrap();
+    trocar(&mut a, &mut b);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho"), 0);
+    let segunda = operacoes::identificar("receber_lancar", "chave-do-caio", &caio, &dados);
+    let tx = b.conn.transaction().unwrap();
+    assert!(despacho::marcar_feita(&tx, Some(&segunda), &json!({ "id": "divida-2" }))
+        .unwrap_err()
+        .to_string()
+        .contains("já foi concluído"));
+}
+
+#[test]
+fn carrinho_remontado_conserva_origem_entre_venda_e_orcamento() {
+    use rustinho_nucleo::caixa;
+    for (primeiro, segundo) in [("venda_concluir", "orcamento_salvar"), ("orcamento_salvar", "venda_concluir")] {
+        let (mut a, mut b, ana, _) = loja();
+        let peca = peca_para_venda(&a, &ana);
+        caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+        let origem = guardar_venda(&a, &ana, &peca, "chave-a");
+        trocar(&mut a, &mut b);
+        let chave_a = if primeiro == "venda_concluir" { "chave-a" } else { "chave-a-orc" };
+        concluir_documento(&mut a, &ana, &origem, &peca, chave_a, primeiro, false).unwrap();
+        chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": origem })).unwrap();
+        // B esvazia como a tela, antes de receber a conclusão de A.
+        chamar_trabalho(&mut b, &ana, "trabalho_concluir", json!({ "id": origem })).unwrap();
+        let remontado = recuperacao::guardar(
+            &b.conn,
+            &b.dispositivo,
+            &ana,
+            GuardarEntrada {
+                tipo: "venda".into(),
+                titulo: "Carrinho remontado".into(),
+                estado: json!({
+                    "origemTrabalhoId": origem,
+                    "itens": [{ "produtoId": peca, "quantidade": "1" }],
+                    "chaveVenda": "chave-b",
+                    "chaveOrcamento": "chave-b-orc"
+                }),
+                chave_operacao: "chave-b".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .id;
+        let chave_b = if segundo == "venda_concluir" { "chave-b" } else { "chave-b-orc" };
+        concluir_documento(&mut b, &ana, &remontado, &peca, chave_b, segundo, false).unwrap();
+        trocar(&mut a, &mut b);
+        assert_eq!(contar(&b, "SELECT COUNT(DISTINCT trabalho_id) FROM trabalho_conclusao"), 1);
+        assert_eq!(
+            contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"),
+            1,
+            "{primeiro} / {segundo}"
+        );
+    }
+}
+
 fn chamar_trabalho(
     b: &mut Banco,
     usuario: &str,
@@ -1097,6 +1231,65 @@ fn c2_venda_e_orcamento_recusam_edicao_recebida_antes_da_conclusao() {
         assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{comando}");
         assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda"), 0);
         assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao"), 0);
+    }
+}
+
+#[test]
+fn c2_edicoes_offline_e_retiradas_guardam_copia_so_para_o_autor() {
+    for acao in ["editar", "trabalho_descartar", "trabalho_concluir"] {
+        let (mut a, mut b, ana, bia) = loja();
+        let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Original", true)).unwrap();
+        trocar(&mut a, &mut b);
+        // Só campos que já existiam: o teste também compila contra o código antigo.
+        recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&original.id, "", "Edição de B", true)).unwrap();
+        if acao == "editar" {
+            recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&original.id, "", "Edição de A", true)).unwrap();
+        } else {
+            chamar_trabalho(&mut a, &ana, acao, json!({ "id": original.id, "motivo": "Retirada escolhida" })).unwrap();
+        }
+        sync::compactar(&a.conn).unwrap();
+        sync::compactar(&b.conn).unwrap();
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            let meus = painel(banco, &ana).meus;
+            // A que perdeu fica como cópia; contra uma retirada, é a edição que sobra.
+            let conteudos: Vec<String> = meus
+                .iter()
+                .map(|r| {
+                    let aberto = recuperacao::abrir_meu(&banco.conn, &banco.dispositivo, &ana, &r.id, "", "")
+                        .unwrap()
+                        .unwrap();
+                    aberto.estado["nome"].as_str().unwrap_or("").to_string()
+                })
+                .collect();
+            assert!(meus.iter().any(|r| r.titulo.starts_with("Outra versão · ")), "{acao}: {conteudos:?}");
+            assert!(conteudos.iter().any(|c| c == "Edição de B"), "{acao}: {conteudos:?}");
+            if acao == "editar" {
+                assert!(conteudos.iter().any(|c| c == "Edição de A"), "{acao}: {conteudos:?}");
+            }
+            assert!(painel(banco, &bia).meus.is_empty(), "o conteúdo é só do autor");
+        }
+    }
+}
+
+#[test]
+fn c2_gerente_nao_retira_versao_mudada_de_usuario_desativado() {
+    let (mut a, _, ana, gerente) = loja();
+    usuarios::definir_gerente(&a.conn, &gerente, true).unwrap();
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Primeira", true)).unwrap();
+    let antiga: String = a
+        .conn
+        .query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [&original.id], |l| l.get(0))
+        .unwrap();
+    recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&original.id, "", "Versão recebida", true)).unwrap();
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+    for comando in ["trabalho_gerente_concluir", "trabalho_gerente_descartar"] {
+        let erro = chamar_trabalho(&mut a, &gerente, comando, json!({
+            "id": original.id, "motivo": "Conferência do gerente", "resumoEsperado": antiga
+        }))
+        .unwrap_err();
+        assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{comando}");
+        assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho"), 1);
     }
 }
 

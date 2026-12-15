@@ -39,6 +39,8 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     property string rascunhoId: ""
+    // Persiste no retrato quando o carrinho vazio sai dos Rascunhos e é remontado.
+    property string origemTrabalhoId: ""
     // A versão do carrinho guardado que esta tela viu; o núcleo recusa gravar por cima de outra.
     property string rascunhoResumo: ""
     property bool mudancaPendente: false
@@ -98,9 +100,8 @@ FocusScope {
             trabalhoId: trabalhoDesativadoId || rascunhoId,
             conferido: conferenciaAceita
         }
-        // O trabalho de pessoa desativada é de outro autor: o gerente não tem versão própria para comparar, e
-        // "" significaria "linha ausente".
-        if (trabalhoDesativadoId === "" && rascunhoId !== "" && rascunhoResumo !== "")
+        // "" significaria "linha ausente": sem versão vista, o campo não vai.
+        if ((trabalhoDesativadoId !== "" || rascunhoId !== "") && rascunhoResumo !== "")
             dados.resumoEsperado = rascunhoResumo
         return dados
     }
@@ -140,7 +141,8 @@ FocusScope {
             itemAtual: itemAtual,
             busca: busca.texto,
             chaveVenda: chaveVenda,
-            chaveOrcamento: chaveOrcamento
+            chaveOrcamento: chaveOrcamento,
+            origemTrabalhoId: origemTrabalhoId
         }
     }
 
@@ -168,6 +170,7 @@ FocusScope {
             chaveVenda = est.chaveVenda
         if (typeof est.chaveOrcamento === "string" && est.chaveOrcamento !== "")
             chaveOrcamento = est.chaveOrcamento
+        origemTrabalhoId = est.origemTrabalhoId || rascunhoId || origemTrabalhoId
         if (carrinho.length > 0) {
             const r = Api.chamar("venda_calcular", entrada())
             if (r.ok)
@@ -207,9 +210,9 @@ FocusScope {
     }
 
     // A versão guardada mudou em outro caixa: nada desta tela é gravado por cima; a pessoa escolhe.
-    function resolverMudanca() {
+    function resolverMudanca(reabrir) {
         timerRascunhoVenda.stop()
-        if (mudancaPendente)
+        if (mudancaPendente && reabrir !== true)
             return
         mudancaPendente = true
         rascunhoFalhou = true
@@ -224,7 +227,12 @@ FocusScope {
                     janela.avisar(r.erro || "Este carrinho já não está guardado. Volte e comece outro.", "erro")
                     return
                 }
+                const pagamentoAberto = receber.opened
+                if (pagamentoAberto)
+                    receber.close()
                 restaurarRetrato(r.dados.estado)
+                if (pagamentoAberto)
+                    janela.avisar("Carrinho atualizado. Abra Receber de novo para conferir o total e os pagamentos.", "info")
                 rascunhoId = r.dados.resumo.id
                 rascunhoResumo = r.dados.resumo.resumoSha256 || ""
                 exigeConferencia = !!r.dados.resumo.exigeConferencia
@@ -240,8 +248,10 @@ FocusScope {
         timerRascunhoVenda.stop()
         if (trabalhoDesativadoId !== "")
             return true
-        if (mudancaPendente)
+        if (mudancaPendente) {
+            resolverMudanca(true)
             return false
+        }
         if (rascunhoId !== "" && rascunhoResumo === "") {
             resolverMudanca()
             return false
@@ -249,6 +259,8 @@ FocusScope {
         if (carrinho.length === 0) {
             // N1: quando o usuário esvazia o carrinho, remove o rascunho obsoleto para não reaparecer no Início.
             if (rascunhoId !== "") {
+                if (origemTrabalhoId === "")
+                    origemTrabalhoId = rascunhoId
                 const r = Api.chamar("trabalho_concluir", {
                     id: rascunhoId,
                     tipo: "venda",
@@ -271,6 +283,8 @@ FocusScope {
             }
             return false
         }
+        if (origemTrabalhoId === "" && rascunhoId !== "")
+            origemTrabalhoId = rascunhoId
         const qtd = carrinho.length + (carrinho.length === 1 ? " item" : " itens")
         const cli = campoCliente.texto.trim() !== "" ? (" · " + campoCliente.texto.trim()) : ""
         const tot = calculo && calculo.total ? (" · R$ " + calculo.total) : ""
@@ -288,6 +302,8 @@ FocusScope {
         const r = Api.chamar("trabalho_guardar", pedido)
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
+            if (origemTrabalhoId === "")
+                origemTrabalhoId = rascunhoId
             rascunhoResumo = r.dados.resumoSha256 || ""
             // Recriado depois de apagado em outro caixa: passa a pedir a conferência sem precisar reabrir.
             if (r.dados.exigeConferencia && !exigeConferencia) {
@@ -522,6 +538,7 @@ FocusScope {
         exigeConferencia = false
         conferenciaAceita = false
         rascunhoResumo = ""
+        origemTrabalhoId = ""
         mudancaPendente = false
         chaveVenda = Api.novaChave()
         chaveOrcamento = Api.novaChave()

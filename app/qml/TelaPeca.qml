@@ -571,7 +571,9 @@ FocusScope {
         // D-09: mudar o preço de venda de uma peça cadastrada pede a senha
         // do gerente, para este salvar com estes dados (desconto na venda é
         // outra coisa).
-        janela.chamarGerente("produto_salvar", coletar(), r => {
+        const pedido = coletar()
+        pedido.trabalhoId = trabalhoDesativadoId || rascunhoId
+        janela.chamarGerente("produto_salvar", pedido, r => {
             if (r.ok) {
                 janela.encerrarValidacaoProgressiva(tela)
                 tela.concluirRascunho()

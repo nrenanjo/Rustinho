@@ -16,6 +16,16 @@ QtObject {
     // (a lista da tela pode mudar no lugar). O Main descarta o clique nas
     // telas por 0,4 s.
     signal gravou()
+    // 016 (2.2): a versão guardada de um trabalho mudou em outro caixa.
+    signal trabalhoMudou(string mensagem)
+    property var _resumosTrabalho: ({})
+    property var _copiasTrabalho: ({})
+
+    function lembrarResumo(item, substituir) {
+        if (item && item.id && item.resumoSha256 !== undefined
+                && (substituir || _resumosTrabalho[item.id] === undefined))
+            _resumosTrabalho[item.id] = item.resumoSha256
+    }
 
     // Pedidos demorados em andamento: número → { comando, depois }.
     property var _pendentes: ({})
@@ -242,8 +252,59 @@ QtObject {
     }
 
     function chamar(comando, dados) {
-        const texto = Sistema.chamar(comando, JSON.stringify(dados === undefined ? {} : dados))
+        let d = dados === undefined ? {} : dados
+        if (d && typeof d === "object" && !Array.isArray(d)) {
+            d = Object.assign({}, d)
+            const id = d.trabalhoId || (comando.startsWith("trabalho_") ? d.id : "")
+            if (id && d.resumoEsperado === undefined && _resumosTrabalho[id] !== undefined)
+                d.resumoEsperado = _resumosTrabalho[id]
+        }
+        const texto = Sistema.chamar(comando, JSON.stringify(d))
         const r = interpretar(comando, texto)
+        if (!r.ok && r.campo === "resumoEsperado") {
+            // A tela ainda conserva o preenchimento. Guarda também uma cópia separada, sem tocar na versão
+            // recebida. Repetir a mesma tentativa não cria cópias.
+            if (comando === "trabalho_guardar" && d.id && d.estado && d.tipo !== "pendencias_xml") {
+                const chave = d.id + "|" + JSON.stringify(d.estado)
+                if (!_copiasTrabalho[chave]) {
+                    const estado = Object.assign({}, d.estado, {
+                        origemTrabalhoId: d.estado.origemTrabalhoId || d.id
+                    })
+                    const copia = Object.assign({}, d, {
+                        id: "", estado: estado, anotar: true,
+                        titulo: "Outra versão · " + (d.titulo || "Rascunho")
+                    })
+                    delete copia.resumoEsperado
+                    const salva = interpretar("trabalho_guardar",
+                                              Sistema.chamar("trabalho_guardar", JSON.stringify(copia)))
+                    if (salva.ok && salva.dados) {
+                        _copiasTrabalho[chave] = salva.dados.id
+                        lembrarResumo(salva.dados, true)
+                    }
+                }
+                if (_copiasTrabalho[chave])
+                    r.erro = "Este trabalho mudou. Sua edição foi guardada como outro rascunho. Confira as duas versões."
+            }
+            trabalhoMudou(r.erro)
+        }
+        if (r.ok && r.dados) {
+            if (comando === "trabalho_listar") {
+                for (const grupo of ["meus", "deOutroCaixa", "deUsuariosDesativados"])
+                    for (const item of (r.dados[grupo] || []))
+                        lembrarResumo(item, false)
+            } else if (comando === "trabalho_abrir" || comando === "trabalho_gerente_abrir") {
+                lembrarResumo(r.dados.resumo, true)
+            } else if (comando === "trabalho_guardar") {
+                lembrarResumo(r.dados, true)
+            }
+        }
+        if (r.ok && (comando === "trabalho_concluir" || comando === "trabalho_descartar"
+                     || comando === "trabalho_gerente_concluir" || comando === "trabalho_gerente_descartar"))
+            delete _resumosTrabalho[d.id]
+        if (r.ok && comando === "sair") {
+            _resumosTrabalho = ({})
+            _copiasTrabalho = ({})
+        }
         if (dados && dados.chaveOperacao && comando !== "trabalho_guardar")
             _depoisDeGravar(r)
         return r

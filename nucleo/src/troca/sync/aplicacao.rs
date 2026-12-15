@@ -564,8 +564,19 @@ pub(super) fn aplicar_dentro(
             // o gerente, com as duas guardadas. Uma feita depois da outra
             // (mesmo com o relógio atrasado) não é conflito.
             let r = relacao(&tx, &chegou, u)?;
-            // 016 T081 F4: o rascunho editado em dois computadores também não (é de uma pessoa só, não é dado da loja):
-            // vale a ordem de sempre, e a versão que perdeu fica no log.
+            // 016 T081 F4: o trabalho é da pessoa. Uma edição concorrente vira outro rascunho dela, sem abrir um
+            // conflito de conteúdo para o gerente.
+            if a.tabela == "trabalho" && matches!(r, Relacao::Concorrente | Relacao::Incerta) {
+                let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
+                let guardar = if ficou.dados.is_none() || perdeu.dados.is_some() { perdeu } else { ficou };
+                if guardar.dados.is_some()
+                    && (ficou.dados.is_none()
+                        || perdeu.dados.is_none()
+                        || !diferencas(ficou.dados.as_deref(), perdeu.dados.as_deref()).is_empty())
+                {
+                    preservar_versao_do_autor(&tx, &a.chave, guardar)?;
+                }
+            }
             if matches!(r, Relacao::Concorrente | Relacao::Incerta) && a.tabela != "auditoria" && a.tabela != "trabalho"
             {
                 let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
@@ -1412,4 +1423,55 @@ pub(super) fn comparar_resumos(conn: &Connection, outro: &str, meu: &Value, dele
         )?;
     }
     Ok(diferentes)
+}
+
+/// Uma cópia por versão perdedora, com ID estável em todos os computadores. O autor original permanece dono dela; a
+/// aplicação da troca não registra outra alteração para essa cópia.
+fn preservar_versao_do_autor(conn: &Connection, chave: &str, versao: &Versao) -> Resultado<()> {
+    let Some(dados) = versao.dados.as_deref() else { return Ok(()) };
+    let valor: Value = serde_json::from_str(dados).map_err(Erro::from)?;
+    let Some(m) = valor.as_object() else { return Ok(()) };
+    let origem: Vec<String> = serde_json::from_str(chave).map_err(Erro::from)?;
+    let Some(id_origem) = origem.first() else { return Ok(()) };
+    let campo = |nome: &str| m.get(nome).and_then(Value::as_str).unwrap_or("").to_string();
+    let mut estado: Value = serde_json::from_str(&campo("estado_json")).map_err(Erro::from)?;
+    let Some(retrato) = estado.as_object_mut() else { return Ok(()) };
+    let primeira_origem = retrato
+        .get("origemTrabalhoId")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .unwrap_or(id_origem)
+        .to_string();
+    retrato.insert("origemTrabalhoId".into(), Value::String(primeira_origem));
+    let estado_json = serde_json::to_string(&estado).map_err(Erro::from)?;
+    let resumo = Sha256::digest(estado_json.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let tipo = campo("tipo");
+    conn.execute(
+        "INSERT OR IGNORE INTO trabalho
+         (id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, formato_versao,
+          estado_json, resumo_sha256, percurso_json, base_atualizado_em, chave_operacao,
+          situacao, conflito_origem, criado_em, atualizado_em, atualizado_ms,
+          guardado_aqui_ms, anotado, pela_troca, exige_conferencia)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                 'aberto', 0, ?13, ?14, ?15, 0, 1, 1, ?16)",
+        params![
+            format!("versao:{id_origem}:{}", versao.id),
+            campo("usuario_id"),
+            campo("dispositivo_origem"),
+            tipo,
+            campo("alvo_id"),
+            format!("Outra versão · {}", campo("titulo")),
+            m.get("formato_versao").and_then(Value::as_i64).unwrap_or(1),
+            estado_json,
+            resumo,
+            campo("percurso_json"),
+            campo("base_atualizado_em"),
+            campo("chave_operacao"),
+            campo("criado_em"),
+            tempo::agora(),
+            m.get("atualizado_ms").and_then(Value::as_i64).unwrap_or(0),
+            if campo("tipo") == "venda" { 1 } else { m.get("exige_conferencia").and_then(Value::as_i64).unwrap_or(0) }
+        ],
+    )?;
+    Ok(())
 }

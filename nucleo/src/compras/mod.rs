@@ -2836,6 +2836,11 @@ mod comandos {
     // contada à parte ("jaEmCompras"), não é erro; o XML sozinho repetido continua recusado. O que é de Peças (o
     // fornecedor; o item sem peça vai para as pendências que a tela de Peças mostra) segue como antes.
     fn compra_importar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        // Este comando importa cada nota em sua própria transação e não nasce de um trabalho da TelaCompra. Não
+        // aceitar um vínculo cuja marca seria gravada somente depois dos commits das notas.
+        if dados["trabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty()) {
+            return Err(crate::erro::Erro::campo("trabalhoId", "A importação em lote não conclui um rascunho de compra."));
+        }
         let d: EntradaCompraImportar = ler(dados)?;
         // Achado 2: aceita tanto `{ caminho }` quanto `{ caminhos: [...] }` (seleção múltipla/arraste)
         // para que `analisar_lote` e `pacote` vejam o lote inteiro de uma vez.

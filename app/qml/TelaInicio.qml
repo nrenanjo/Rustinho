@@ -36,6 +36,7 @@ FocusScope {
         const t = Api.chamar("trabalho_listar")
         if (t.ok && t.dados) {
             trabalhos = t.dados
+            janela.avisarVersoesConcorrentes(t.dados.meus)
             // T081 (nada se perde): depois de uma queda, o aviso aparece uma vez só. A marca de
             // "visto" vai ao núcleo logo que o aviso é mostrado; a janela guarda os ids (valem para
             // esta entrada, mesmo se a tela inicial for criada de novo) até a pessoa continuar ou

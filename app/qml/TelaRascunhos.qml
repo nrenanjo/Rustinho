@@ -31,9 +31,10 @@ FocusScope {
 
     function carregar() {
         const t = Api.chamar("trabalho_listar")
-        if (t.ok && t.dados)
+        if (t.ok && t.dados) {
             trabalhos = t.dados
-        else if (!t.ok)
+            janela.avisarVersoesConcorrentes(t.dados.meus)
+        } else if (!t.ok)
             janela.avisar(t.erro, "erro")
         carregou = true
     }
@@ -48,7 +49,10 @@ FocusScope {
             "O rascunho “" + item.titulo + "” (" + item.tipoNome + ") será descartado e ficará anotado no histórico.",
             "Descartar rascunho",
             () => {
-                const r = Api.chamar("trabalho_descartar", { id: item.id, motivo: "Descartado pelo usuário nos Rascunhos" })
+                const r = Api.chamar("trabalho_descartar", {
+                    id: item.id, resumoEsperado: item.resumoSha256,
+                    motivo: "Descartado pelo usuário nos Rascunhos"
+                })
                 if (r.ok) {
                     janela.avisar("Rascunho descartado.", "ok")
                     carregar()
@@ -80,7 +84,8 @@ FocusScope {
             "O rascunho “" + item.titulo + "” deixado pelo usuário desativado será descartado e ficará registrado no histórico com o seu nome e o motivo.",
             "Descartar rascunho",
             (m, pronto) => {
-                janela.chamarGerente("trabalho_gerente_descartar", { id: item.id, motivo: m }, r => {
+                janela.chamarGerente("trabalho_gerente_descartar",
+                                    { id: item.id, resumoEsperado: item.resumoSha256, motivo: m }, r => {
                     pronto(r)
                     if (r.ok) {
                         janela.avisar("Rascunho do usuário desativado descartado.", "ok")

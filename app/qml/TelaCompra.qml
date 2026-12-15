@@ -162,6 +162,7 @@ FocusScope {
         })
         return {
             id: compra.id,
+            trabalhoId: trabalhoDesativadoId || rascunhoId,
             freteExtra: freteExtra.texto,
             atualizarPrecos: atualizar.checked,
             observacoes: observacoes.texto,

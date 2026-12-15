@@ -63,6 +63,7 @@ FocusScope {
     // guardada nos Rascunhos enquanto a pessoa digita; se o Rustinho cair, o "Continuar" reabre o fechamento com ela.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
+    readonly property bool rascunhoFalhou: rascunho.falhou
     readonly property bool alterado: contado.texto.trim() !== "" || obs.texto.trim() !== ""
     function guardarRascunhoAgora(anotar) {
         return rascunho.guardar(anotar)
@@ -727,7 +728,8 @@ FocusScope {
         }
         // O fechamento de fato, depois da confirmação (R8).
         function efetivar() {
-            const x = Api.gravar("caixa_fechar", { valor: contado.texto, motivo: obs.texto }, fechar.chave)
+            const x = Api.gravar("caixa_fechar", { valor: contado.texto, motivo: obs.texto,
+                                                  trabalhoId: tela.trabalhoDesativadoId || rascunho.rascunhoId }, fechar.chave)
             if (!x.ok) {
                 contado.erro = x.erro
                 return
