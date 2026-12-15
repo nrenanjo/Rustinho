@@ -177,6 +177,20 @@ const TIPOS_E_COMANDOS: &[(&str, &[&str])] = &[
     ("caixa", &["caixa_fechar"]),
 ];
 
+// Estes atendentes confirmam o efeito e chamam `marcar_feita` na mesma transação. Venda e orçamento já reservam a
+// conclusão no próprio atendente. `compra_importar` confirma cada nota separadamente (fica para a próxima fatia).
+const CONCLUSOES_ATOMICAS: &[&str] = &[
+    "produto_salvar",
+    "pessoa_salvar",
+    "receber_baixar",
+    "receber_lancar",
+    "os_salvar",
+    "os_rascunho_salvar",
+    "compra_lancar",
+    "devolucao_gravar",
+    "caixa_fechar",
+];
+
 /// Os comandos que concluem o rascunho do tipo (vazio para um tipo desconhecido).
 pub fn comandos_do_tipo(tipo: &str) -> &'static [&'static str] {
     TIPOS_E_COMANDOS.iter().find(|(t, _)| *t == tipo).map(|(_, c)| *c).unwrap_or(&[])
@@ -193,22 +207,57 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
         return Ok(());
     }
     let resultado = resposta.to_string();
+    let atomica = CONCLUSOES_ATOMICAS.contains(&op.comando.as_str());
+    let operacao_hex = hex_da_operacao(op);
+    // Um identificador por efeito, compartilhado por todos os rascunhos que porventura tenham a mesma chave.
+    // Dois efeitos sem rede recebem identificadores distintos.
+    let efeito_id = crate::tempo::novo_id();
     for tipo in tipos {
-        let candidatos: Vec<(String, String)> = {
+        let candidatos: Vec<(String, String, bool)> = {
             let mut st = tx.prepare_cached(
-                "SELECT id, chave_operacao FROM trabalho
-                  WHERE usuario_id = ?1 AND tipo = ?2 AND TRIM(chave_operacao) <> '' AND concluida_resultado IS NULL",
+                "SELECT id, chave_operacao, concluida_resultado IS NOT NULL FROM trabalho
+                  WHERE usuario_id = ?1 AND tipo = ?2 AND TRIM(chave_operacao) <> ''",
             )?;
-            let linhas = st.query_map(params![op.usuario_id, tipo], |l| Ok((l.get(0)?, l.get(1)?)))?;
+            let linhas = st.query_map(params![op.usuario_id, tipo], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?;
             linhas.collect::<Result<_, _>>()?
         };
-        for (id, chave) in candidatos {
+        for (id, chave, ja_concluida) in candidatos {
             let desta = identificar(&op.comando, chave.trim(), &op.usuario_id, &Value::Null);
             if desta.chave == op.chave {
-                tx.execute(
-                    "UPDATE trabalho SET concluida_resumo = ?1, concluida_resultado = ?2 WHERE id = ?3",
-                    params![op.resumo, resultado, id],
-                )?;
+                if atomica {
+                    let anterior: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?1)",
+                        [&id],
+                        |l| l.get(0),
+                    )?;
+                    if ja_concluida || anterior {
+                        return Err(crate::erro::Erro::validacao(
+                            "Este trabalho já foi concluído. Confira o que foi gravado antes de repetir.",
+                        ));
+                    }
+                    tx.execute(
+                        "INSERT INTO trabalho_conclusao
+                         (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        params![
+                            crate::tempo::novo_id(),
+                            &id,
+                            &op.comando,
+                            &operacao_hex,
+                            &op.usuario_id,
+                            &efeito_id,
+                            &op.resumo,
+                            &resultado,
+                            crate::tempo::agora()
+                        ],
+                    )?;
+                }
+                if !ja_concluida {
+                    tx.execute(
+                        "UPDATE trabalho SET concluida_resumo = ?1, concluida_resultado = ?2 WHERE id = ?3",
+                        params![op.resumo, resultado, id],
+                    )?;
+                }
             }
         }
     }
@@ -250,8 +299,7 @@ pub fn reconciliar_antigas(tx: &Connection) -> Resultado<usize> {
                      (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
                      SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9
                       WHERE NOT EXISTS
-                        (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4
-                           AND documento_id = ?6)",
+                        (SELECT 1 FROM trabalho_conclusao WHERE trabalho_id = ?2 AND operacao_hex = ?4)",
                     params![
                         crate::tempo::novo_id(), id, comando, hex, operador, documento_id, resumo, resultado, feita_em
                     ],

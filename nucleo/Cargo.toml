@@ -24,6 +24,8 @@ rars = { version = "0.11", default-features = false }
 rxing = { version = "0.9", default-features = false, features = ["decoders", "encoders", "oned", "qrcode", "encoding_rs"] }
 if-addrs = "0.15.0"
 socket2 = { version = "0.6", features = ["all"] }
+spellbook = "=0.4.2"
+unicode-normalization = "0.1.25"
 # PEND-09: verificação da assinatura das NF-e recebidas. Nenhuma criptografia
 # própria: RSA/SHA-1 legado e SHA-2 vêm do `ring`; a cadeia X.509 do
 # `rustls-webpki`; a leitura dos certificados do `x509-parser` (sem o recurso

@@ -597,11 +597,16 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                         ))
                     })?
                     .collect::<Result<_, _>>()?;
-                k.o_que = "Carrinho concluído duas vezes".into();
-                k.texto = format!(
-                    "O mesmo carrinho foi concluído mais de uma vez em caixas sem rede: {}. Confira os pagamentos e o estoque antes de corrigir.",
-                    documentos.join(" e ")
-                );
+                if documentos.is_empty() {
+                    k.o_que = "Trabalho concluído duas vezes".into();
+                    k.texto = "O mesmo trabalho foi concluído mais de uma vez em computadores sem comunicação. Confira os registros antes de corrigir.".into();
+                } else {
+                    k.o_que = "Carrinho concluído duas vezes".into();
+                    k.texto = format!(
+                        "O mesmo carrinho foi concluído mais de uma vez em caixas sem rede: {}. Confira os pagamentos e o estoque antes de corrigir.",
+                        documentos.join(" e ")
+                    );
+                }
             }
             "nota" => {
                 // G05 (passo 5.4): a mesma nota em mais de um caixa.

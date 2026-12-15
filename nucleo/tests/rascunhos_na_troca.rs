@@ -910,6 +910,99 @@ fn t092_conclusoes_historicas_com_documentos_distintos_viajam_ambas() {
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"), 1);
 }
 
+#[test]
+fn conclusoes_atomicas_compartilham_a_mesma_trava_duravel() {
+    use rustinho_nucleo::{despacho, operacoes};
+
+    let (mut a, mut b, ana, _) = loja();
+    let casos = [
+        ("peca", "produto_salvar"),
+        ("pessoa", "pessoa_salvar"),
+        ("receber", "receber_baixar"),
+        ("receber", "receber_lancar"),
+        ("os", "os_salvar"),
+        ("os", "os_rascunho_salvar"),
+        ("compra", "compra_lancar"),
+        ("devolucao", "devolucao_gravar"),
+        ("caixa", "caixa_fechar"),
+    ];
+    let mut trabalhos = Vec::new();
+    for (tipo, comando) in casos {
+        let chave = format!("compartilhado-{comando}");
+        let guardado = recuperacao::guardar(
+            &a.conn,
+            &a.dispositivo,
+            &ana,
+            GuardarEntrada {
+                tipo: tipo.into(),
+                titulo: format!("Trabalho {tipo}"),
+                estado: json!({ "etapa": "aberta" }),
+                chave_operacao: chave.clone(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        trabalhos.push((guardado.id, comando, chave));
+    }
+    trocar(&mut a, &mut b);
+
+    for (_, comando, chave) in &trabalhos {
+        let op = operacoes::identificar(comando, chave, &ana, &json!({}));
+        let tx = a.conn.transaction().unwrap();
+        despacho::marcar_feita(&tx, Some(&op), &json!({ "id": format!("efeito-{comando}") })).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao"), casos.len() as i64);
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    trocar(&mut a, &mut b);
+
+    for (_, comando, chave) in &trabalhos {
+        let op = operacoes::identificar(comando, chave, &ana, &json!({}));
+        let tx = b.conn.transaction().unwrap();
+        let erro = despacho::marcar_feita(&tx, Some(&op), &json!({ "id": "segunda" })).unwrap_err();
+        assert!(erro.to_string().contains("já foi concluído"), "{comando}: {erro}");
+        // Sem commit: nem a chave local da tentativa fica gravada.
+    }
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM operacao_feita"), 0);
+}
+
+#[test]
+fn duas_conclusoes_de_recebimento_sem_rede_geram_aviso_legivel() {
+    use rustinho_nucleo::{despacho, operacoes};
+
+    let (mut a, mut b, ana, _) = loja();
+    recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            titulo: "Recebimento".into(),
+            estado: json!({ "valor": "30" }),
+            chave_operacao: "receber-sem-rede".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    trocar(&mut a, &mut b);
+
+    let op = operacoes::identificar("receber_baixar", "receber-sem-rede", &ana, &json!({}));
+    let tx = a.conn.transaction().unwrap();
+    despacho::marcar_feita(&tx, Some(&op), &serde_json::Value::Null).unwrap();
+    tx.commit().unwrap();
+    let tx = b.conn.transaction().unwrap();
+    despacho::marcar_feita(&tx, Some(&op), &serde_json::Value::Null).unwrap();
+    tx.commit().unwrap();
+
+    trocar(&mut a, &mut b);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"), 1);
+    assert!(sync::conflitos(&b.conn)
+        .unwrap()
+        .iter()
+        .any(|c| c.tipo == "trabalho_conclusao" && c.texto.contains("Confira os registros")));
+}
+
 fn sha256_de(texto: &str) -> String {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();

@@ -63,6 +63,7 @@ mod testes_triagem_pendencias;
 pub mod cadastros;
 pub mod catalogo;
 pub mod compras;
+pub mod corretor;
 pub mod dados;
 pub mod integracoes;
 pub mod operacao;
