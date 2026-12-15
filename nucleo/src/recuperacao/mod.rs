@@ -287,6 +287,9 @@ pub struct GuardarEntrada {
     /// T081: o "Anotar" da janelinha de descartar. O rascunho fica marcado como deixado para depois (sai do "em
     /// andamento"). Guardar de novo sem a marca, a ficha reaberta e mexida, volta a deixá-lo "em andamento".
     pub anotar: bool,
+    /// 016: a tela conserva a identidade de um carrinho que pedia conferência (esvaziado e montado de novo).
+    /// Só liga a marca; nunca a tira.
+    pub exige_conferencia: bool,
 }
 
 /// Resposta confirmada ao guardar um trabalho (`REC-1`).
@@ -614,6 +617,9 @@ pub fn guardar(
         }
     };
 
+    if d.exige_conferencia && tipo == "venda" {
+        conn.execute("UPDATE trabalho SET exige_conferencia = 1 WHERE id = ?1 AND exige_conferencia = 0", [&id])?;
+    }
     let guardado_hora = hora_local_curta(conn, &agora);
     let exige_conferencia: bool =
         conn.query_row("SELECT exige_conferencia FROM trabalho WHERE id = ?1", [&id], |l| l.get::<_, i64>(0))? != 0;

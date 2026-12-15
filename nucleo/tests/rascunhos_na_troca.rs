@@ -855,6 +855,28 @@ fn t092_carrinho_recriado_depois_de_apagado_pede_conferencia() {
     assert_eq!(contar(&a, "SELECT COUNT(*) FROM venda"), 0);
 }
 
+/// rev016-codigo-8 2.1: a tela que esvaziou o carrinho antigo guarda o novo, sem id, ainda pedindo a conferência.
+#[test]
+fn t092_carrinho_antigo_montado_de_novo_continua_marcado() {
+    let (a, _, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    let g = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        serde_json::from_value(json!({
+            "tipo": "venda",
+            "titulo": "Carrinho",
+            "estado": { "itens": [{ "produtoId": peca, "quantidade": "1" }] },
+            "chaveOperacao": "montado-de-novo",
+            "exigeConferencia": true
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(g.exige_conferencia);
+}
+
 #[test]
 fn t092_aviso_de_trabalho_cobre_subconjunto_da_mesma_operacao() {
     let (mut a, mut b, _, _) = loja();

@@ -209,7 +209,7 @@ FocusScope {
                     alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || ""
                 })
                 rascunhoId = ""
-                exigeConferencia = false
+                // A venda continua com a mesma identidade: a conferência continua valendo para o que for montado.
                 conferenciaAceita = false
                 rascunhoStatus = ""
                 rascunhoFalhou = false
@@ -225,7 +225,8 @@ FocusScope {
             alvoId: osCarregada || encomendaCarregada || orcamentoCarregado || "",
             titulo: "Carrinho (" + qtd + cli + tot + ")",
             estado: coletarRetrato(),
-            chaveOperacao: chaveVenda
+            chaveOperacao: chaveVenda,
+            exigeConferencia: exigeConferencia
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
@@ -593,6 +594,9 @@ FocusScope {
     }
 
     function concluir(pagamentos) {
+        // Perguntar antes de guardar: "Voltar" não pode sobrescrever o que chegou de outro caixa.
+        if (confirmarCarrinhoAntigo(() => concluir(pagamentos)))
+            return
         // B1: a venda vai ligada ao trabalho guardado; sem guardar, não conclui.
         if (!guardarRascunhoAgora()) {
             receber.erro = "Não foi possível guardar o carrinho."
@@ -616,6 +620,8 @@ FocusScope {
     }
 
     function salvarOrcamento(dias, observacoes) {
+        if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
+            return
         if (!guardarRascunhoAgora())
             return
         if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))

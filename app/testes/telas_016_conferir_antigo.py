@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_t081_rascunhos as t81  # noqa: E402
@@ -45,18 +46,20 @@ def main():
     orcamentos = "SELECT COUNT(*) FROM venda WHERE tipo = 'orcamento'"
     try:
         base._aux_nucleo.executar("estavel", "montar_loja_de_teste", {"RUSTINHO_LOJA_TESTE": pasta}, raiz=RAIZ)
+        codigo = str(consultar(pasta, "SELECT codigo FROM produto WHERE ativo = 1 LIMIT 1"))
         r = t81.Rustinho(pasta, "TelaVender", {}, fotos, "1-guardar")
         try:
             r.entrar("Ana")
             ok("abriu Vender", r.esperar(lambda: r.tem("Total a pagar")))
             time.sleep(0.4)
-            xdo("type", "--delay", "30", str(consultar(pasta, "SELECT codigo FROM produto WHERE ativo = 1 LIMIT 1")))
+            xdo("type", "--delay", "30", codigo)
             xdo("key", "Return")
             ok("o carrinho ficou guardado", r.esperar(lambda: r.tem("Guardado às"), 8), r.foto("-guardado"))
         finally:
             r.fechar()
 
         c = t81.conexao_db(pasta)
+        c.create_function("rustinho_id", 0, lambda: str(uuid.uuid4()))
         c.execute("UPDATE trabalho SET exige_conferencia = 1 WHERE tipo = 'venda'")
         c.close()
         antes = consultar(pasta, orcamentos)
@@ -70,8 +73,28 @@ def main():
             r.clicar("Continuar")
             ok("o carrinho reabriu", r.esperar(lambda: r.tem("Total a pagar"), 8), r.foto("-reaberto"))
             time.sleep(0.8)
+            # Esvaziar e montar de novo não pode tirar a exigência (rev016-codigo-8 2.1).
+            linha = [p for p in r.textos() if p[2].startswith("R$ ") and "ou %" not in p[2]
+                     and 700 <= p[0] <= 860 and p[1] < 450]
+            ok("achou a linha do item", bool(linha), r.foto("-linha"))
+            if linha:
+                xdo("mousemove", str(int(linha[0][0] + 88)), str(int(linha[0][1])), "click", "1")
+            ok("o carrinho ficou vazio", r.esperar(lambda: not r.tem("Guardado às") and not r.tem("Rascunho retomado"), 8)
+               or r.esperar(lambda: consultar(pasta, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'venda' "
+                                                     "AND situacao = 'aberto'") == 0, 8), r.foto("-vazio"))
+            time.sleep(1.0)
+            xdo("type", "--delay", "30", codigo)
+            xdo("key", "Return")
+            ok("a peça voltou ao carrinho e foi guardada", r.esperar(lambda: r.tem("Guardado às"), 8),
+               r.foto("-de-novo"))
+            time.sleep(0.8)
             xdo("key", "F6")
             ok("janelinha do orçamento", r.esperar(lambda: r.tem("Salvar e imprimir"), 6), r.foto("-orcamento"))
+            # Uma edição que chegou de outro caixa com a tela aberta: "Voltar" não pode passar por cima dela.
+            c = t81.conexao_db(pasta)
+            c.create_function("rustinho_id", 0, lambda: str(uuid.uuid4()))
+            c.execute("UPDATE trabalho SET titulo = 'Editado no outro caixa' WHERE tipo = 'venda'")
+            c.close()
             r.clicar("Salvar e imprimir")
             ok("o aviso de conferência aparece",
                r.esperar(lambda: r.tem(FRASE) and r.tem_exato("Já conferi, continuar") and r.tem_exato("Voltar"), 6),
@@ -83,6 +106,8 @@ def main():
             xdo("mousemove", str(int(x)), str(int(y)), "click", "1")
             ok("Voltar fecha o aviso", r.esperar(lambda: not r.tem(FRASE), 6), r.foto("-voltou"))
             ok("e nada foi gravado", consultar(pasta, orcamentos) == antes)
+            titulo = consultar(pasta, "SELECT titulo FROM trabalho WHERE tipo = 'venda' AND situacao = 'aberto'")
+            ok(f"nem a edição recebida foi sobrescrita ({titulo})", titulo == "Editado no outro caixa")
             r.clicar("Salvar e imprimir")
             ok("o aviso volta na nova tentativa", r.esperar(lambda: r.tem(FRASE), 6), r.foto("-aviso-2"))
             r.clicar("Já conferi, continuar")
