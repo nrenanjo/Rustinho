@@ -75,6 +75,9 @@ pub const ESQUEMA_RASCUNHOS: i64 = 37;
 /// Estrutura que entende o "caixa da loja toda" (a gaveta num computador só; 0037, 0.9.20; 016 T076). Antes dela, um
 /// computador ignora a chave da gaveta e continuaria abrindo o próprio caixa: a opção só liga com todos nela.
 pub const ESQUEMA_CAIXA_DA_LOJA: i64 = 37;
+/// Estrutura que tem o vocabulário e as escolhas do corretor (`vocabulario_uso`, `vocabulario_esquecido`,
+/// `usuario_preferencia`; 0041, 0.9.20; T079). Antes dela as tabelas não existem.
+pub const ESQUEMA_CORRETOR: i64 = 41;
 /// Caixa que não informa a estrutura é de antes da 0.9.15: tratado como a
 /// 0.9.14 (estrutura 22).
 pub const ESQUEMA_LEGADO: i64 = 22;

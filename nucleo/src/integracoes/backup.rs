@@ -4362,6 +4362,11 @@ pub(crate) mod testes {
                  DROP TABLE trabalho_conclusao;
                  DELETE FROM alteracao WHERE tabela = 'trabalho_conclusao';
                  DELETE FROM config WHERE chave = 'sync_inicio:trabalho_conclusao';
+                 DROP TABLE vocabulario_uso; DROP TABLE vocabulario_esquecido; DROP TABLE usuario_preferencia;
+                 DELETE FROM alteracao
+                  WHERE tabela IN ('vocabulario_uso', 'vocabulario_esquecido', 'usuario_preferencia');
+                 DELETE FROM config WHERE chave IN ('sync_inicio:vocabulario_uso', 'sync_inicio:vocabulario_esquecido',
+                                                    'sync_inicio:usuario_preferencia');
                  DROP INDEX trabalho_chave;
                  ALTER TABLE trabalho DROP COLUMN anotado;
                  ALTER TABLE trabalho DROP COLUMN pela_troca;
@@ -4386,15 +4391,18 @@ pub(crate) mod testes {
         // 016 T081 F4: a abertura grava a marca `sync_inicio:trabalho` (a `trabalho` passou a viajar, e as linhas
         // dela viram alteração uma vez); é a única linha nova esperada.
         let mut depois = tabelas(&a.conn);
-        // 016 (B1): a `trabalho_conclusao` nasce vazia na mesma migração, com a marca dela.
+        // 016 (B1): a `trabalho_conclusao` nasce vazia na mesma migração, com a marca dela. T079 (0041): as três
+        // tabelas do corretor também nascem vazias, com as marcas delas.
+        let nascem_vazias = ["trabalho_conclusao", "vocabulario_uso", "vocabulario_esquecido", "usuario_preferencia"];
         for (t, l) in depois.iter_mut() {
             if t == "config" {
                 l.retain(|x| {
-                    !x.starts_with("'sync_inicio:trabalho',") && !x.starts_with("'sync_inicio:trabalho_conclusao',")
+                    !x.starts_with("'sync_inicio:trabalho',")
+                        && !nascem_vazias.iter().any(|n| x.starts_with(&format!("'sync_inicio:{n}',")))
                 });
             }
         }
-        depois.retain(|(t, l)| !(t == "trabalho_conclusao" && l.is_empty()));
+        depois.retain(|(t, l)| !(nascem_vazias.contains(&t.as_str()) && l.is_empty()));
         assert_eq!(depois, antes, "a 0036 não muda o que existia");
         let livres: i64 = a.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap();
         assert_eq!(livres, 0);

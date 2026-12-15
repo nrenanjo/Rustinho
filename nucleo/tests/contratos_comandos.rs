@@ -105,6 +105,12 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("conta_loja_extrato", "financeiro", &["leitura"]),
     ("conta_loja_salvar", "financeiro", &["nao_repetir"]),
     ("contas_loja", "leitura", &["leitura"]),
+    // 016 T079: o corretor (aprende, esquece e guarda as escolhas de cada pessoa; sugere e lê sem gravar).
+    ("corretor_aprender", "caixa", &["do_caixa"]),
+    ("corretor_esquecer", "caixa", &["do_caixa"]),
+    ("corretor_ler", "leitura", &["leitura"]),
+    ("corretor_salvar", "caixa", &["do_caixa"]),
+    ("corretor_sugerir", "leitura", &["leitura"]),
     // dev.3.3, passo 2.2 (ARQ-09): o exemplo de atraso das Configurações pela conta da cobrança.
     ("crediario_exemplo", "leitura", &["leitura", "sem_sessao"]),
     ("devolucao_calcular", "leitura", &["leitura"]),

@@ -325,6 +325,11 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "produto_apagar",
     // 016 T076: ligar, trocar ou desligar o caixa da loja toda (repetir só diz que nada mudou).
     "caixa_loja_salvar",
+    // 016 T079: o corretor aprende, esquece e guarda as escolhas da pessoa (repetir não conta duas vezes: o
+    // documento conta uma vez, o esquecer só cancela o que ainda vale e a escolha igual não grava).
+    "corretor_aprender",
+    "corretor_esquecer",
+    "corretor_salvar",
 ];
 
 /// A3: no modo seguro só passam consultas, entrar/sair, a senha do gerente,
@@ -542,6 +547,7 @@ const TABELAS: &[&[Comando]] = &[
     cheques::COMANDOS,
     comissoes::COMANDOS,
     compras::COMANDOS,
+    crate::corretor::COMANDOS,
     devolucoes::COMANDOS,
     dre::COMANDOS,
     encomendas::COMANDOS,
@@ -625,7 +631,11 @@ pub fn so_leitura(comando: &str) -> bool {
 /// o `consultar` recusa na hora o que não estiver aqui. Comando novo aqui
 /// precisa entrar também no teste de equivalência
 /// (`testes_consulta.rs`, `t1_mesma_resposta_que_o_chamar`).
-pub const CONSULTAS_FORA_DA_JANELA: &[&str] = &["produtos_buscar"];
+pub const CONSULTAS_FORA_DA_JANELA: &[&str] = &[
+    "produtos_buscar",
+    // 016 T079: as sugestões do corretor a cada tecla (só lê; a carga dos dicionários fica no módulo dele).
+    "corretor_sugerir",
+];
 
 /// 7.6: comandos que trocam o banco por baixo (restaurar um backup) ou o mudam
 /// de dono (entrar numa loja ou desistir dela). Antes deles, a tarefa de

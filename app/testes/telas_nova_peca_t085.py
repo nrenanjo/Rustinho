@@ -217,9 +217,11 @@ def rodar(res, fotos):
                      gravado == nome2 and nome2 in limpos(t) and "Nova peça" in limpos(t) and pilha(t) == p0,
                      f"banco {gravado!r}, pilha {p0} -> {pilha(t)}, intervalo {intervalo:.3f} s, foto {foto}")
 
-        time.sleep(1.0)
-
         # N4: o pedido do dono é o botão; clicar nele troca a ficha (sem empilhar) por uma em branco.
+        # O aviso "Alterações salvas." conta 4 s (T051); quando sai, as telas sobem e o clique é descartado por
+        # ~440 ms (Main.cliqueDescartado). O clique espera o aviso sair e a tela parar, como faria quem usa.
+        esperar(rr, lambda t: "Alterações salvas." not in limpos(t))
+        time.sleep(0.8)
         rr.clicar("Nova peça")
         t = esperar(rr, lambda t: "Salvar" in limpos(t) and nome2 not in limpos(t))
         foto = rr.foto("-7-ficha-em-branco")

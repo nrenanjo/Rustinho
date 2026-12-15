@@ -52,6 +52,7 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0038_pendencias_e_recuperacao.sql"),
     include_str!("../migracoes/0039_indice_pendencias_resolvidas.sql"),
     include_str!("../migracoes/0040_rascunho_concluido.sql"),
+    include_str!("../migracoes/0041_corretor.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -830,6 +831,14 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (38, "index", "xml_pendencia_fornecedor"),
         // 0039 (016 T035): as pendências resolvidas por fornecedor, código e descrição.
         (39, "index", "xml_pendencia_resolvida"),
+        // 0041 (T079): o que o corretor aprende com cada pessoa e as escolhas dela.
+        (41, "table", "vocabulario_uso"),
+        (41, "index", "vocabulario_uso_chave"),
+        (41, "index", "vocabulario_uso_documento"),
+        (41, "table", "vocabulario_esquecido"),
+        (41, "index", "vocabulario_esquecido_chave"),
+        (41, "table", "usuario_preferencia"),
+        (41, "index", "usuario_preferencia_chave"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -1366,8 +1375,9 @@ mod testes {
         // A Beta: a 0035 (a fase B) e a 0036 (a fase A, o item `livres`; T020).
         // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma) e a 0038 (T030, as
         // pendências do XML com quem resolveu e os lotes que se desfazem) e a 0039 (T035, o índice das resolvidas).
-        // A 0040 (T092, análise 37): o rascunho sabe que a operação dele foi concluída.
-        assert_eq!(MIGRACOES.len(), 40);
+        // A 0040 (T092, análise 37): o rascunho sabe que a operação dele foi concluída. A 0041 (T079): o vocabulário e
+        // as escolhas do corretor.
+        assert_eq!(MIGRACOES.len(), 41);
     }
 
     /// 016 (T030, N-37, R1.32, D3): a migração das pendências da importação de XML. Com 1.000 pendências na estrutura

@@ -366,6 +366,9 @@ pub(super) fn nome_no_resumo(t: &str) -> &'static str {
         "sync_resolucao" => "Lista de decisões do gerente sobre diferenças entre caixas",
         "trabalho" => "Lista de rascunhos",
         "trabalho_conclusao" => "Lista de rascunhos concluídos",
+        "vocabulario_uso" => "Lista de palavras aprendidas pelo corretor",
+        "vocabulario_esquecido" => "Lista de palavras esquecidas pelo corretor",
+        "usuario_preferencia" => "Lista de preferências dos usuários",
         outra => nome_da_tabela(outra),
     }
 }
@@ -383,6 +386,8 @@ pub(super) fn nome_da_tabela(t: &str) -> &'static str {
         | "produto_apagado" => "Peça",
         "faixa_codigo" => "Faixa de códigos das peças",
         "trabalho" | "trabalho_conclusao" => "Rascunho",
+        "vocabulario_uso" | "vocabulario_esquecido" => "Palavra aprendida pelo corretor",
+        "usuario_preferencia" => "Preferência do usuário",
         "pessoa" | "pessoa_veiculo" => "Cliente ou fornecedor",
         "usuario" => "Usuário",
         "config" => "Configuração da loja",

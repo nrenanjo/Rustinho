@@ -86,7 +86,8 @@ def nomes_das_pecas(textos):
 
 
 def aviso_xml(textos):
-    return next((t for _, _, t in textos if "de XML aguardando" in t), "")
+    # O texto do cartão (TelaPecas, contrato §8): "1 item de XML espera virar peça." / "N itens de XML esperam ...".
+    return next((t for _, _, t in textos if "de XML espera" in t), "")
 
 
 def texto_com(textos, trecho):

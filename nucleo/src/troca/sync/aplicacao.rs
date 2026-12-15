@@ -265,6 +265,12 @@ pub fn incompatibilidade(esquema: i64, a: &Alteracao) -> Option<String> {
     if esquema < ESQUEMA_RASCUNHOS && (a.tabela == "trabalho" || a.tabela == "trabalho_conclusao") {
         return Some("rascunhos: o caixa precisa da versão 0.9.20 ou mais nova".into());
     }
+    // 0.9.20 (estrutura 41, T079): o que o corretor aprendeu com cada pessoa e as escolhas dela.
+    if esquema < ESQUEMA_CORRETOR
+        && matches!(a.tabela.as_str(), "vocabulario_uso" | "vocabulario_esquecido" | "usuario_preferencia")
+    {
+        return Some("corretor: o caixa precisa da versão 0.9.20 ou mais nova".into());
+    }
     // 0.9.19 (estrutura 30): o acerto do vale usado além do valor. Um caixa sem a coluna gravaria o vale sem ele
     // (o conflito e a compensação voltariam depois de atualizar): fica guardado até ele atualizar (B2 da revisão R6).
     if esquema < ESQUEMA_VALE_ACERTADO && a.tabela == "vale" && a.operacao == "gravar" {

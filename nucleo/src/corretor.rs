@@ -1,4 +1,5 @@
-//! Correção ortográfica offline para palavras isoladas. A tokenização fica com a interface.
+//! Correção ortográfica offline. Aqui, as palavras isoladas nos dicionários; em [`vocabulario`], o texto dos campos,
+//! o que cada pessoa ensina ao corretor e os comandos das telas.
 use spellbook::Dictionary;
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
@@ -9,6 +10,9 @@ const EN_DIC: &str = include_str!("../recursos/dicionarios/en_US.dic");
 // Termos comuns do exemplo da T079 ausentes como verbetes isolados no VERO recebido.
 // O complemento é separado: os arquivos de terceiros continuam intactos.
 const COMPLEMENTO_PT: &[&str] = &["lâmpada", "automóvel", "automático"];
+
+pub mod vocabulario;
+pub use vocabulario::comandos::COMANDOS;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Idioma {
@@ -153,11 +157,10 @@ fn caixa_alta(palavra: &str) -> bool {
         && palavra.chars().filter(|c| c.is_alphabetic()).all(|c| c.is_uppercase())
 }
 
-fn adicionar(saida: &mut Vec<String>, palavra: &str, termo: &str) {
-    if palavra.to_lowercase() == termo.to_lowercase() {
-        return;
-    }
-    let termo = if caixa_alta(palavra) {
+/// O termo no estilo do que foi digitado: tudo em maiúsculas, ou com a primeira letra maiúscula; em minúsculas, como
+/// o termo é (um nome aprendido continua com a maiúscula de quem ensinou).
+fn no_estilo(palavra: &str, termo: &str) -> String {
+    if caixa_alta(palavra) {
         termo.to_uppercase()
     } else if palavra.chars().next().is_some_and(|c| c.is_uppercase()) {
         let mut letras = termo.chars();
@@ -167,7 +170,14 @@ fn adicionar(saida: &mut Vec<String>, palavra: &str, termo: &str) {
         }
     } else {
         termo.to_owned()
-    };
+    }
+}
+
+fn adicionar(saida: &mut Vec<String>, palavra: &str, termo: &str) {
+    if palavra.to_lowercase() == termo.to_lowercase() {
+        return;
+    }
+    let termo = no_estilo(palavra, termo);
     if !saida.contains(&termo) {
         saida.push(termo);
     }

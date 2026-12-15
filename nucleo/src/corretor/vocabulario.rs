@@ -1,0 +1,674 @@
+//! T079, fatia 2: o que o corretor aprende com cada pessoa, as escolhas dela e os comandos das telas.
+//!
+//! As três tabelas (migração 0041) só recebem linhas novas, com id sorteado, e viajam entre os computadores da loja:
+//! a mesma pessoa usando dois computadores sem rede nunca abre uma diferença para o gerente.
+//! - `vocabulario_uso`: a palavra ou expressão fora do dicionário usada num documento salvo. Aprendida = usada em
+//!   [`DOCUMENTOS_PARA_APRENDER`] documentos distintos, com usos não esquecidos.
+//! - `vocabulario_esquecido`: o "esquecer" cancela os usos que ele lista (sem relógio).
+//! - `usuario_preferencia`: vale a linha de maior `ordem` (empate: o maior id).
+//!
+//! As posições que vão e voltam da tela são em unidades UTF-16 (as do `TextInput` do QML).
+
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde_json::{json, Value};
+use unicode_normalization::char::is_combining_mark;
+
+use super::{no_estilo, sem_acentos, Corretor, Idioma};
+use crate::erro::{Erro, Resultado};
+use crate::tempo;
+
+/// Em quantos documentos distintos a palavra precisa aparecer para virar aprendida.
+pub const DOCUMENTOS_PARA_APRENDER: i64 = 2;
+/// Sugestões no balão, no máximo.
+const SUGESTOES: usize = 3;
+/// Palavras de uma expressão, no máximo.
+const PALAVRAS_POR_EXPRESSAO: usize = 4;
+/// Usos gravados num documento, no máximo, somados todos os pedidos dele (cada campo ensina no seu pedido, e salvar
+/// de novo o mesmo cadastro é o mesmo documento): um texto colado com centenas de termos desconhecidos (uma lista de
+/// códigos, outro idioma) não enche a tabela que viaja. Os primeiros termos do documento contam; os outros contam
+/// quando aparecerem em outro documento.
+pub const USOS_POR_DOCUMENTO: i64 = 100;
+
+const LIGADO: &str = "corretor_ligado";
+const PT_BR: &str = "corretor_pt_br";
+const EN_US: &str = "corretor_en_us";
+
+/// A frase quando o último idioma é desligado.
+pub const TEXTO_SEM_IDIOMA: &str = "Sem nenhum idioma, o corretor ficou desligado.";
+/// A frase quando o corretor é ligado sem nenhum idioma.
+pub const TEXTO_VOLTOU_PORTUGUES: &str = "O corretor voltou com o português ligado.";
+
+static DICIONARIOS: OnceLock<Result<Corretor, String>> = OnceLock::new();
+
+/// Os dicionários, carregados uma vez por programa (o primeiro a pedir espera a carga). A carga que falha, ou que
+/// quebra, fica guardada como erro: o corretor responde com o erro (o campo só deixa de sugerir e o motivo vai para
+/// o registro) e o resto do Rustinho segue sem perceber.
+pub fn dicionarios() -> Resultado<&'static Corretor> {
+    DICIONARIOS
+        .get_or_init(|| carga_contida(Corretor::carregar))
+        .as_ref()
+        .map_err(|e| Erro::Interno(format!("dicionários do corretor: {e}")))
+}
+
+/// A carga sem deixar um pânico escapar: ele vira o erro guardado (sem tentar de novo a cada tecla).
+fn carga_contida<F>(carregar: F) -> Result<Corretor, String>
+where
+    F: FnOnce() -> Result<Corretor, String> + std::panic::UnwindSafe,
+{
+    std::panic::catch_unwind(carregar).unwrap_or_else(|_| Err("a carga dos dicionários quebrou".to_string()))
+}
+
+/// Começa a carregar os dicionários em segundo plano (ao abrir o Rustinho), para a primeira sugestão não esperar.
+pub fn aquecer() {
+    if DICIONARIOS.get().is_some() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("corretor".into()).spawn(|| {
+        let _ = dicionarios();
+    });
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Palavras do texto
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Uma palavra do texto: letras e números seguidos, com hífen ou apóstrofo entre eles ("guarda-chuva", "d'água").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Palavra {
+    /// Como foi escrita (o apóstrofo curvo vira o reto, como nos dicionários).
+    pub texto: String,
+    /// Posição na tela (UTF-16), do começo e logo depois do fim.
+    pub inicio: usize,
+    pub fim: usize,
+    pub letras: usize,
+    /// Tem algarismo ("CG160", "15W40"): é código, não é conferida nem aprendida.
+    pub tem_digito: bool,
+    /// Separada da anterior só por espaços (forma expressão com ela).
+    pub colada: bool,
+}
+
+impl Palavra {
+    /// Conta para o corretor: sem algarismo e com 2 letras ou mais.
+    fn conta(&self) -> bool {
+        !self.tem_digito && self.letras >= 2
+    }
+}
+
+fn parte_da_palavra(c: char) -> bool {
+    c.is_alphanumeric() || is_combining_mark(c)
+}
+
+fn conector(c: char) -> bool {
+    matches!(c, '-' | '\'' | '\u{2019}')
+}
+
+fn espaco(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\u{a0}')
+}
+
+/// As palavras do texto, em ordem.
+pub fn palavras(texto: &str) -> Vec<Palavra> {
+    let cs: Vec<char> = texto.chars().collect();
+    let mut pos = Vec::with_capacity(cs.len() + 1);
+    let mut p = 0;
+    for c in &cs {
+        pos.push(p);
+        p += c.len_utf16();
+    }
+    pos.push(p);
+    let mut saida: Vec<Palavra> = Vec::new();
+    let mut so_espacos = true;
+    let mut i = 0;
+    while i < cs.len() {
+        if !cs[i].is_alphanumeric() {
+            if !espaco(cs[i]) {
+                so_espacos = false;
+            }
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        loop {
+            while j < cs.len() && parte_da_palavra(cs[j]) {
+                j += 1;
+            }
+            if j + 1 < cs.len() && conector(cs[j]) && cs[j + 1].is_alphanumeric() {
+                j += 1;
+                continue;
+            }
+            break;
+        }
+        let pedaco = &cs[i..j];
+        saida.push(Palavra {
+            texto: pedaco.iter().map(|&c| if c == '\u{2019}' { '\'' } else { c }).collect(),
+            inicio: pos[i],
+            fim: pos[j],
+            letras: pedaco.iter().filter(|c| c.is_alphabetic()).count(),
+            tem_digito: pedaco.iter().any(|c| c.is_numeric()),
+            colada: !saida.is_empty() && so_espacos,
+        });
+        so_espacos = true;
+        i = j;
+    }
+    saida
+}
+
+/// A chave de um termo: minúsculas, espaços simples, apóstrofo reto.
+pub fn chave_de(termo: &str) -> String {
+    termo.replace('\u{2019}', "'").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+fn juntar(lista: &[Palavra]) -> String {
+    lista.iter().map(|w| w.texto.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// A sequência forma expressão: cada palavra colada na anterior e nenhuma com algarismo.
+fn expressao_possivel(lista: &[Palavra]) -> bool {
+    lista.iter().all(|w| !w.tem_digito) && lista.iter().skip(1).all(|w| w.colada)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Escolhas
+// ---------------------------------------------------------------------------------------------------------------
+
+/// As escolhas do corretor de uma pessoa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Escolhas {
+    pub ligado: bool,
+    pub pt_br: bool,
+    pub en_us: bool,
+}
+
+impl Escolhas {
+    pub fn idiomas(&self) -> Vec<Idioma> {
+        let mut v = Vec::new();
+        if self.pt_br {
+            v.push(Idioma::PtBr);
+        }
+        if self.en_us {
+            v.push(Idioma::EnUs);
+        }
+        v
+    }
+}
+
+/// As escolhas para a tela e os comandos (`Deserialize` com os nomes da tela).
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EscolhasEntrada {
+    pub ligado: Option<bool>,
+    pub pt_br: Option<bool>,
+    pub en_us: Option<bool>,
+}
+
+fn preferencia(conn: &Connection, usuario: &str, chave: &str) -> Resultado<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT valor FROM usuario_preferencia WHERE usuario_id = ?1 AND chave = ?2
+              ORDER BY ordem DESC, id DESC LIMIT 1",
+            params![usuario, chave],
+            |l| l.get(0),
+        )
+        .optional()?)
+}
+
+fn gravar_preferencia(conn: &Connection, usuario: &str, chave: &str, valor: &str) -> Resultado<()> {
+    conn.execute(
+        "INSERT INTO usuario_preferencia (id, usuario_id, chave, valor, ordem, gravada_em)
+         VALUES (?1, ?2, ?3, ?4,
+                 (SELECT COALESCE(MAX(ordem), 0) + 1 FROM usuario_preferencia WHERE usuario_id = ?2 AND chave = ?3),
+                 ?5)",
+        params![tempo::novo_id(), usuario, chave, valor, tempo::agora()],
+    )?;
+    Ok(())
+}
+
+/// Como estão gravadas (sem nada gravado, tudo ligado).
+fn escolhas_gravadas(conn: &Connection, usuario: &str) -> Resultado<Escolhas> {
+    let ligada = |chave: &str| -> Resultado<bool> { Ok(preferencia(conn, usuario, chave)?.as_deref() != Some("0")) };
+    Ok(Escolhas { ligado: ligada(LIGADO)?, pt_br: ligada(PT_BR)?, en_us: ligada(EN_US)? })
+}
+
+/// As escolhas que valem: sem nenhum idioma (dois computadores desligando um idioma cada, sem rede), desligado.
+pub fn escolhas(conn: &Connection, usuario: &str) -> Resultado<Escolhas> {
+    let mut e = escolhas_gravadas(conn, usuario)?;
+    e.ligado = e.ligado && (e.pt_br || e.en_us);
+    Ok(e)
+}
+
+/// Grava as escolhas mudadas (só as chaves que mudaram ganham linha nova). Desligar o último idioma desliga o
+/// corretor; ligar o corretor sem idioma liga o português. Devolve as escolhas que valem e o aviso, se houve.
+pub fn salvar_escolhas(conn: &Connection, usuario: &str, pedido: &EscolhasEntrada) -> Resultado<Value> {
+    let antes = escolhas_gravadas(conn, usuario)?;
+    let mut novo = Escolhas {
+        ligado: pedido.ligado.unwrap_or(antes.ligado),
+        pt_br: pedido.pt_br.unwrap_or(antes.pt_br),
+        en_us: pedido.en_us.unwrap_or(antes.en_us),
+    };
+    let mut aviso = None;
+    if novo.ligado && !novo.pt_br && !novo.en_us {
+        let desligou_idioma = (antes.pt_br && !novo.pt_br) || (antes.en_us && !novo.en_us);
+        if desligou_idioma {
+            novo.ligado = false;
+            aviso = Some(TEXTO_SEM_IDIOMA);
+        } else {
+            novo.pt_br = true;
+            aviso = Some(TEXTO_VOLTOU_PORTUGUES);
+        }
+    }
+    for (chave, a, n) in
+        [(LIGADO, antes.ligado, novo.ligado), (PT_BR, antes.pt_br, novo.pt_br), (EN_US, antes.en_us, novo.en_us)]
+    {
+        if a != n {
+            gravar_preferencia(conn, usuario, chave, if n { "1" } else { "0" })?;
+        }
+    }
+    let valem = escolhas(conn, usuario)?;
+    Ok(json!({ "ligado": valem.ligado, "ptBr": valem.pt_br, "enUs": valem.en_us, "aviso": aviso }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Vocabulário
+// ---------------------------------------------------------------------------------------------------------------
+
+/// Uma palavra ou expressão aprendida: a chave (minúsculas) e como a pessoa escreveu da última vez.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Aprendida {
+    pub chave: String,
+    pub termo: String,
+}
+
+/// O uso não cancelado por um "esquecer" (para as consultas abaixo; `u` é a `vocabulario_uso`).
+const USO_VALE: &str = "NOT EXISTS (SELECT 1 FROM vocabulario_esquecido e, json_each(e.usos) j
+                                     WHERE e.usuario_id = u.usuario_id AND e.chave = u.chave AND j.value = u.id)";
+
+/// As aprendidas da pessoa, em ordem alfabética (sem acento).
+pub fn aprendidas(conn: &Connection, usuario: &str) -> Resultado<Vec<Aprendida>> {
+    let mut lista: Vec<Aprendida> = conn
+        .prepare(&format!(
+            "SELECT u.chave, u.termo, MAX(u.usado_em) FROM vocabulario_uso u
+              WHERE u.usuario_id = ?1 AND {USO_VALE}
+              GROUP BY u.chave HAVING COUNT(DISTINCT u.documento) >= ?2"
+        ))?
+        .query_map(params![usuario, DOCUMENTOS_PARA_APRENDER], |l| {
+            Ok(Aprendida { chave: l.get(0)?, termo: l.get(1)? })
+        })?
+        .collect::<Result<_, _>>()?;
+    lista.sort_by_cached_key(|a| (sem_acentos(&a.chave), a.chave.clone()));
+    Ok(lista)
+}
+
+fn documentos_da_chave(conn: &Connection, usuario: &str, chave: &str) -> Resultado<i64> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT COUNT(DISTINCT u.documento) FROM vocabulario_uso u
+              WHERE u.usuario_id = ?1 AND u.chave = ?2 AND {USO_VALE}"
+        ),
+        params![usuario, chave],
+        |l| l.get(0),
+    )?)
+}
+
+fn ja_usada_no_documento(conn: &Connection, usuario: &str, chave: &str, documento: &str) -> Resultado<bool> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM vocabulario_uso u
+                            WHERE u.usuario_id = ?1 AND u.chave = ?2 AND u.documento = ?3 AND {USO_VALE})"
+        ),
+        params![usuario, chave, documento],
+        |l| l.get(0),
+    )?)
+}
+
+/// Os termos de um texto que contam uso: as palavras que nenhum idioma ligado reconhece e as expressões de 2 a 4
+/// palavras coladas com pelo menos uma delas, que começam e terminam com 3 letras ou mais.
+fn candidatos(dic: &Corretor, idiomas: &[Idioma], textos: &[String]) -> Vec<(String, String)> {
+    let mut vistos = HashSet::new();
+    let mut palavras_novas = Vec::new();
+    let mut expressoes = Vec::new();
+    for texto in textos {
+        let lista = palavras(texto);
+        let desconhecida: Vec<bool> =
+            lista.iter().map(|w| w.conta() && !dic.palavra_correta(&w.texto, idiomas)).collect();
+        for (w, &d) in lista.iter().zip(&desconhecida) {
+            if d && vistos.insert(chave_de(&w.texto)) {
+                palavras_novas.push((chave_de(&w.texto), w.texto.clone()));
+            }
+        }
+        for i in 0..lista.len() {
+            for n in 2..=PALAVRAS_POR_EXPRESSAO {
+                let Some(trecho) = lista.get(i..i + n) else { break };
+                if !expressao_possivel(trecho) {
+                    break;
+                }
+                let bordas = trecho[0].letras >= 3 && trecho[n - 1].letras >= 3;
+                if bordas && desconhecida[i..i + n].iter().any(|&d| d) {
+                    let termo = juntar(trecho);
+                    if vistos.insert(chave_de(&termo)) {
+                        expressoes.push((chave_de(&termo), termo));
+                    }
+                }
+            }
+        }
+    }
+    palavras_novas.extend(expressoes);
+    palavras_novas
+}
+
+/// Conta um uso de cada termo do documento salvo (uma vez por documento). Devolve os que viraram aprendidos agora.
+/// Com o corretor desligado, nada é aprendido.
+pub fn aprender(conn: &Connection, usuario: &str, documento: &str, textos: &[String]) -> Resultado<Vec<String>> {
+    let documento = documento.trim();
+    if documento.is_empty() {
+        return Err(Erro::campo("documento", "Falta dizer qual documento foi salvo."));
+    }
+    let e = escolhas(conn, usuario)?;
+    if !e.ligado {
+        return Ok(Vec::new());
+    }
+    let dic = dicionarios()?;
+    let ja: HashSet<String> = aprendidas(conn, usuario)?.into_iter().map(|a| a.chave).collect();
+    let agora = tempo::agora();
+    let mut gravados: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM vocabulario_uso WHERE usuario_id = ?1 AND documento = ?2",
+        params![usuario, documento],
+        |l| l.get(0),
+    )?;
+    let mut novas = Vec::new();
+    for (chave, termo) in candidatos(dic, &e.idiomas(), textos) {
+        if gravados >= USOS_POR_DOCUMENTO {
+            break;
+        }
+        if ja.contains(&chave) || ja_usada_no_documento(conn, usuario, &chave, documento)? {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO vocabulario_uso (id, usuario_id, chave, termo, documento, usado_em)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![tempo::novo_id(), usuario, &chave, &termo, documento, &agora],
+        )?;
+        gravados += 1;
+        if documentos_da_chave(conn, usuario, &chave)? >= DOCUMENTOS_PARA_APRENDER {
+            novas.push(termo);
+        }
+    }
+    Ok(novas)
+}
+
+/// Esquece a palavra ou expressão (Esc no balão, lixeira nas Configurações): cancela os usos que valem. Volta a
+/// contar do zero se for usada de novo. A palavra do dicionário não se esquece. Devolve quantos usos cancelou.
+pub fn esquecer(conn: &Connection, usuario: &str, termo: &str) -> Resultado<usize> {
+    let chave = chave_de(termo);
+    if chave.is_empty() {
+        return Err(Erro::campo("chave", "Escolha a palavra para esquecer."));
+    }
+    if !chave.contains(' ') && dicionarios()?.palavra_correta(&chave, &[Idioma::PtBr, Idioma::EnUs]) {
+        return Err(Erro::validacao(format!("“{chave}” é do dicionário: não dá para esquecer.")));
+    }
+    let ids: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT u.id FROM vocabulario_uso u WHERE u.usuario_id = ?1 AND u.chave = ?2 AND {USO_VALE} ORDER BY u.id"
+        ))?
+        .query_map(params![usuario, &chave], |l| l.get(0))?
+        .collect::<Result<_, _>>()?;
+    if ids.is_empty() {
+        return Ok(0);
+    }
+    conn.execute(
+        "INSERT INTO vocabulario_esquecido (id, usuario_id, chave, usos, esquecido_em) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![tempo::novo_id(), usuario, &chave, json!(ids).to_string(), tempo::agora()],
+    )?;
+    Ok(ids.len())
+}
+
+/// As escolhas e a lista das aprendidas (Configurações › Corretor).
+pub fn ler(conn: &Connection, usuario: &str) -> Resultado<Value> {
+    let e = escolhas(conn, usuario)?;
+    Ok(json!({ "ligado": e.ligado, "ptBr": e.pt_br, "enUs": e.en_us, "aprendidas": aprendidas(conn, usuario)? }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Sugestões
+// ---------------------------------------------------------------------------------------------------------------
+
+struct Sugestao {
+    texto: String,
+    inicio: usize,
+    fim: usize,
+    chave: Option<String>,
+}
+
+fn sugerir_ao_balao(saida: &mut Vec<Sugestao>, digitado: &str, s: Sugestao) {
+    if saida.len() == SUGESTOES || chave_de(&s.texto) == chave_de(digitado) {
+        return;
+    }
+    if saida.iter().any(|x| chave_de(&x.texto) == chave_de(&s.texto)) {
+        return;
+    }
+    saida.push(s);
+}
+
+/// O que a tela desenha no campo: as palavras erradas (fora a do cursor), a palavra do cursor e até 3 sugestões para
+/// ela (a partir da 3ª letra): expressões aprendidas, palavras aprendidas, depois o dicionário. `cursor` em UTF-16;
+/// sem ele (o campo não está sendo editado), nenhuma palavra está em digitação e todas são conferidas.
+pub fn sugerir(conn: &Connection, usuario: &str, texto: &str, cursor: Option<usize>) -> Resultado<Value> {
+    let e = escolhas(conn, usuario)?;
+    if !e.ligado {
+        return Ok(json!({ "ligado": false, "erradas": [], "palavra": null, "sugestoes": [] }));
+    }
+    let idiomas = e.idiomas();
+    let dic = dicionarios()?;
+    let lista = palavras(texto);
+    let total = texto.encode_utf16().count();
+    let atual = cursor
+        .map(|c| c.min(total))
+        .and_then(|c| lista.iter().position(|w| w.inicio <= c && c <= w.fim));
+    let aprendidas = aprendidas(conn, usuario)?;
+    let palavras_aprendidas: HashSet<&str> =
+        aprendidas.iter().filter(|a| !a.chave.contains(' ')).map(|a| a.chave.as_str()).collect();
+    let erradas: Vec<Value> = lista
+        .iter()
+        .enumerate()
+        .filter(|(k, w)| {
+            Some(*k) != atual
+                && w.conta()
+                && !palavras_aprendidas.contains(chave_de(&w.texto).as_str())
+                && !dic.palavra_correta(&w.texto, &idiomas)
+        })
+        .map(|(_, w)| json!({ "inicio": w.inicio, "fim": w.fim }))
+        .collect();
+    let Some(k) = atual else {
+        return Ok(json!({ "ligado": true, "erradas": erradas, "palavra": null, "sugestoes": [] }));
+    };
+    let w = &lista[k];
+    let mut saida: Vec<Sugestao> = Vec::new();
+    if w.letras >= 3 && !w.tem_digito {
+        // 1. Expressões aprendidas: com até 3 palavras coladas antes, a mais longa primeiro.
+        let mut antes = 0;
+        while antes < PALAVRAS_POR_EXPRESSAO - 1 && k > antes && expressao_possivel(&lista[k - antes - 1..=k]) {
+            antes += 1;
+        }
+        for n in (0..=antes).rev() {
+            let trecho = &lista[k - n..=k];
+            let digitado = juntar(trecho);
+            let base = sem_acentos(&chave_de(&digitado));
+            for a in aprendidas.iter().filter(|a| a.chave.contains(' ')) {
+                let alvo = sem_acentos(&a.chave);
+                if alvo.starts_with(&base) && alvo != base {
+                    let s = Sugestao {
+                        texto: no_estilo(&digitado, &a.termo),
+                        inicio: trecho[0].inicio,
+                        fim: w.fim,
+                        chave: Some(a.chave.clone()),
+                    };
+                    sugerir_ao_balao(&mut saida, &digitado, s);
+                }
+            }
+        }
+        // 2. Palavras aprendidas que começam com o que foi digitado (sem acento).
+        let base = sem_acentos(&w.texto);
+        let aprendida_inteira = palavras_aprendidas.contains(chave_de(&w.texto).as_str());
+        for a in aprendidas.iter().filter(|a| !a.chave.contains(' ')) {
+            if sem_acentos(&a.chave).starts_with(&base) && a.chave != chave_de(&w.texto) {
+                let s = Sugestao {
+                    texto: no_estilo(&w.texto, &a.termo),
+                    inicio: w.inicio,
+                    fim: w.fim,
+                    chave: Some(a.chave.clone()),
+                };
+                sugerir_ao_balao(&mut saida, &w.texto, s);
+            }
+        }
+        // 3. O dicionário (complementos e correções), se a palavra não é uma aprendida.
+        if !aprendida_inteira {
+            for t in dic.sugerir(&w.texto, &idiomas) {
+                let s = Sugestao { texto: t, inicio: w.inicio, fim: w.fim, chave: None };
+                sugerir_ao_balao(&mut saida, &w.texto, s);
+            }
+        }
+    }
+    let sugestoes: Vec<Value> = saida
+        .into_iter()
+        .map(|s| {
+            json!({ "texto": s.texto, "inicio": s.inicio, "fim": s.fim, "aprendida": s.chave.is_some(), "chave": s.chave })
+        })
+        .collect();
+    Ok(json!({
+        "ligado": true,
+        "erradas": erradas,
+        "palavra": { "inicio": w.inicio, "fim": w.fim },
+        "sugestoes": sugestoes,
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Comandos das telas
+// ---------------------------------------------------------------------------------------------------------------
+
+pub mod comandos {
+    use serde::Deserialize;
+    use serde_json::{json, Value};
+
+    use super::EscolhasEntrada;
+    use crate::despacho::{ler, Classe, Comando, Pedido};
+    use crate::erro::Resultado;
+
+    pub const COMANDOS: &[Comando] = &[
+        Comando { nome: "corretor_aprender", classe: Classe::Caixa, funcao: corretor_aprender },
+        Comando { nome: "corretor_esquecer", classe: Classe::Caixa, funcao: corretor_esquecer },
+        Comando { nome: "corretor_ler", classe: Classe::Leitura, funcao: corretor_ler },
+        Comando { nome: "corretor_salvar", classe: Classe::Caixa, funcao: corretor_salvar },
+        Comando { nome: "corretor_sugerir", classe: Classe::Leitura, funcao: corretor_sugerir },
+    ];
+
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct AprenderEntrada {
+        documento: String,
+        textos: Vec<String>,
+    }
+
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct EsquecerEntrada {
+        chave: String,
+    }
+
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct SugerirEntrada {
+        texto: String,
+        cursor: Option<usize>,
+    }
+
+    fn corretor_aprender(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: AprenderEntrada = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let novas = super::aprender(&tx, p.usuario_id, &d.documento, &d.textos)?;
+        tx.commit()?;
+        Ok(json!({ "aprendidas": novas }))
+    }
+
+    fn corretor_esquecer(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: EsquecerEntrada = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let n = super::esquecer(&tx, p.usuario_id, &d.chave)?;
+        tx.commit()?;
+        Ok(json!({ "esquecidos": n }))
+    }
+
+    fn corretor_ler(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+        super::ler(&*p.conn, p.usuario_id)
+    }
+
+    fn corretor_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: EscolhasEntrada = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let r = super::salvar_escolhas(&tx, p.usuario_id, &d)?;
+        tx.commit()?;
+        Ok(r)
+    }
+
+    fn corretor_sugerir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: SugerirEntrada = ler(dados)?;
+        super::sugerir(&*p.conn, p.usuario_id, &d.texto, d.cursor)
+    }
+}
+
+#[cfg(test)]
+mod testes {
+    use super::*;
+
+    fn trechos(t: &str) -> Vec<(String, usize, usize, bool)> {
+        palavras(t).into_iter().map(|w| (w.texto, w.inicio, w.fim, w.colada)).collect()
+    }
+
+    #[test]
+    fn palavras_com_hifen_apostrofo_e_posicoes_utf16() {
+        assert_eq!(
+            trechos("Bomba d’água, guarda-chuva"),
+            vec![
+                ("Bomba".into(), 0, 5, false),
+                ("d'água".into(), 6, 12, true),
+                ("guarda-chuva".into(), 14, 26, false),
+            ]
+        );
+        // O emoji ocupa 2 posições na tela (UTF-16); a palavra depois dele fica no lugar certo.
+        assert_eq!(trechos("Óleo 🚗 Dudu"), vec![("Óleo".into(), 0, 4, false), ("Dudu".into(), 8, 12, false)]);
+        // Hífen e apóstrofo nas pontas não são da palavra.
+        assert_eq!(trechos("-freio- 'x'"), vec![("freio".into(), 1, 6, false), ("x".into(), 9, 10, false)]);
+    }
+
+    #[test]
+    fn codigo_com_algarismo_nao_conta_e_quebra_a_expressao() {
+        let l = palavras("Pastilha CG160 Titan");
+        assert!(l[1].tem_digito && !l[1].conta());
+        assert!(!expressao_possivel(&l[0..2]) && !expressao_possivel(&l[1..3]));
+        assert!(l[2].colada, "colada vale só pelo espaço; o algarismo é que quebra");
+    }
+
+    #[test]
+    fn pontuacao_e_quebra_de_linha_separam_expressoes() {
+        let l = palavras("Dudu, do fusca\nazul");
+        assert_eq!(l.iter().map(|w| w.colada).collect::<Vec<_>>(), vec![false, false, true, false]);
+    }
+
+    // Diretriz do dono (15/12): a falha de um módulo não estraga os outros. O pânico na carga dos dicionários vira o
+    // erro guardado do corretor, sem escapar para quem pediu.
+    #[test]
+    fn t079_carga_que_quebra_vira_erro_guardado() {
+        let r = carga_contida(|| panic!("dicionário estragado de propósito"));
+        assert_eq!(r.err().as_deref(), Some("a carga dos dicionários quebrou"));
+        let r = carga_contida(|| Err("arquivo ruim".to_string()));
+        assert_eq!(r.err().as_deref(), Some("arquivo ruim"));
+    }
+
+    #[test]
+    fn chave_em_minusculas_com_espaco_simples() {
+        assert_eq!(chave_de("  Dudu   do\tFusca "), "dudu do fusca");
+        assert_eq!(chave_de("D’ÁGUA"), "d'água");
+    }
+}
