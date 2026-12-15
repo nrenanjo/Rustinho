@@ -126,7 +126,11 @@ QtObject {
     // A seta e o Esc da tela: com algo preenchido, pergunta (Anotar guarda; Descartar descarta); senão, volta.
     function sair(perguntaTitulo, perguntaTexto) {
         if (desativadoId !== "") {
-            janela.confirmarSaidaTrabalhoDesativado(titulo(), () => janela.voltar())
+            // Revisão 12, 2.2.B: a seta e o Esc podem chegar antes dos 600 ms.
+            // Conferir agora também interrompe a espera, sem regravar o trabalho do desativado.
+            guardar()
+            janela.confirmarSaidaTrabalhoDesativado(
+                titulo(), () => janela.voltar(), falhou)
         } else if (temOQueGuardar()) {
             janela.confirmarDescarteOuAnotar(perguntaTitulo,
                                              perguntaTexto + " Anotar guarda nos Rascunhos para terminar depois.",

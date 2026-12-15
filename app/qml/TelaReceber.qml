@@ -74,7 +74,7 @@ FocusScope {
             busca.texto = est.busca
         carregarPainel()
         if (typeof est.clienteId === "string" && est.clienteId !== "") {
-            abrirCliente(est.clienteId)
+            abrirCliente(est.clienteId, true)
         }
         if (Array.isArray(est.marcadas))
             marcadas = est.marcadas
@@ -162,11 +162,17 @@ FocusScope {
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "" || rascunhoId === "" || temRascunhoSignificativo())
             return
-        Api.chamar("trabalho_concluir", {
+        const retirada = Api.chamar("trabalho_concluir", {
             id: rascunhoId,
             tipo: "receber",
             alvoId: clienteId || lancar.cliente || ""
         })
+        if (!retirada.ok) {
+            rascunhoStatus = "Não foi possível retirar o rascunho anterior"
+            rascunhoFalhou = true
+            janela.avisar(rascunhoStatus + ". Confira os Rascunhos antes de continuar.", "erro")
+            return false
+        }
         rascunhoId = ""
         origemTrabalhoId = ""
         pagar.chave = ""
@@ -253,17 +259,18 @@ FocusScope {
         buscou = true
     }
 
-    function abrirCliente(id) {
-        // Revisão 11, 2.3.B: outro cliente é outra operação. O que estava escolhido fica nos Rascunhos (nada se
-        // perde); a próxima começa com outro ID e outras chaves.
-        if (clienteId !== "" && id !== clienteId && trabalhoDesativadoId === "") {
+    function abrirCliente(id, restaurando) {
+        // Revisão 12, 2.3.B: restaurar o retrato nunca encerra o trabalho que está sendo aberto.
+        // A troca voluntária guarda o escolhido ou retira o rascunho vazio antes de liberar a identidade.
+        if (restaurando !== true && clienteId !== "" && id !== clienteId
+                && trabalhoDesativadoId === "") {
             if (temRascunhoSignificativo()) {
                 if (!guardarRascunhoAgora(true)) {
                     janela.avisar("Não foi possível guardar o recebimento anterior. Confira a tela antes de trocar de cliente.", "erro")
                     return
                 }
-            } else {
-                encerrarRascunhoVazio()
+            } else if (encerrarRascunhoVazio() === false) {
+                return
             }
             timerRascunhoReceber.stop()
             rascunhoId = ""
@@ -357,9 +364,8 @@ FocusScope {
         // No celular, a ficha do cliente ocupa a tela: a seta e o Esc voltam
         // à lista (o botão "Voltar à lista" saiu na correção definitiva do
         // botão de retorno, 07/11/2026).
-        if (Tema.estreito && conta) {
-            clienteId = ""
-            conta = null
+        if (Tema.estreito && conta && trabalhoDesativadoId === "") {
+            abrirCliente("")
             return
         }
         if (busca.texto !== "" && janela.limparBuscaAntes(daSeta)) {
@@ -375,8 +381,8 @@ FocusScope {
                                              () => tela.guardarRascunhoAgora(true))
         } else {
             // N1: voltar sem nada escolhido encerra o rascunho vazio (a seleção vazia só se guarda com a tela aberta).
-            encerrarRascunhoVazio()
-            janela.voltar()
+            if (encerrarRascunhoVazio() !== false)
+                janela.voltar()
         }
     }
 
@@ -1335,15 +1341,23 @@ FocusScope {
         onClosed: busca.focar()
     }
 
-    StackView.onActivated: {
+    StackView.onActivated: tela.aoAtivar()
+
+    function aoAtivar() {
         if (janela && janela.retornandoDeF11)
             return
         const f = Api.chamar("formas_pagamento")
         if (f.ok)
             formas = f.dados
         carregarPainel()
-        if (clienteInicial !== "") {
-            abrirCliente(clienteInicial)
+        // Revisão 12, 2.3.B: há trabalhos antigos cujo alvo ficou em X e cujo retrato já é de Y.
+        // Nesse caso, só a restauração abre o cliente, uma única vez.
+        const clienteDoRetrato = rascunhoRecuperado && rascunhoRecuperado.estado
+                ? rascunhoRecuperado.estado.clienteId : ""
+        if (typeof clienteDoRetrato === "string" && clienteDoRetrato !== "") {
+            clienteInicial = ""
+        } else if (clienteInicial !== "") {
+            abrirCliente(clienteInicial, true)
             clienteInicial = ""
         } else {
             carregarConta()

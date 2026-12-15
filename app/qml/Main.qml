@@ -266,9 +266,9 @@ ApplicationWindow {
     // Revisão 11, 3.2: uma falha que não passa não prende a pessoa. Ela fica sabendo o que se perde e escolhe.
     // Quando a própria tela já abriu a sua pergunta ao tentar guardar (o carrinho que mudou em outro caixa, com a
     // edição guardada como outra versão), é ela que conduz: a pergunta geral não cobre a dela.
-    function guardarAntesDeSair(texto, textoBotao, seguirSemGuardar) {
+    function guardarAntesDeSair(texto, textoBotao, seguirSemGuardar, falhaNaConferencia) {
         const perguntaAntes = dialogo.visible
-        if (guardarRascunhosDaPilha())
+        if (guardarRascunhosDaPilha() && falhaNaConferencia !== true)
             return true
         if (!perguntaAntes && dialogo.visible)
             return false
@@ -319,8 +319,15 @@ ApplicationWindow {
                 return item
             if (Array.isArray(item.carrinho) && item.carrinho.length > 0)
                 return item
-            if (typeof item.temRascunhoSignificativo === "function" && item.temRascunhoSignificativo())
-                return item
+            try {
+                if (typeof item.temRascunhoSignificativo === "function"
+                        && item.temRascunhoSignificativo())
+                    return item
+            } catch (e) {
+                // Revisão 12, §4: undefined distingue a falha de conferência da ausência de rascunho.
+                console.warn("Rustinho: não foi possível conferir o rascunho da tela")
+                return undefined
+            }
             if (typeof item.rascunhoId === "string" && item.rascunhoId !== "" && item.rascunho === true)
                 return item
         }
@@ -368,7 +375,17 @@ ApplicationWindow {
 
     // 7b / G9 / B1: ao sair com Esc/seta de uma tela aberta sobre trabalho de usuário desativado,
     // permite voltar mantendo o trabalho guardado no Início (para conferência sem obrigar descarte).
-    function confirmarSaidaTrabalhoDesativado(descricao, aoVoltar) {
+    function confirmarSaidaTrabalhoDesativado(descricao, aoVoltar, alterado) {
+        if (alterado === true) {
+            confirmarComManter(
+                "Voltar sem guardar as alterações?",
+                "O trabalho original continuará guardado nos Rascunhos. As alterações que você fez nesta tela serão perdidas.",
+                "Descartar alterações e voltar",
+                aoVoltar,
+                "perigo",
+                "Ficar nesta tela")
+            return
+        }
         confirmar(
             "Manter trabalho guardado e voltar?",
             "O trabalho" + (descricao ? " (“" + descricao + "”)" : "")
@@ -2051,14 +2068,18 @@ ApplicationWindow {
         const aceitouPerda = perdaAceitaAoFechar
         perdaAceitaAoFechar = false
         const cmdAtivo = Api.comandoAtivo() || comandoCriticoSimulado || (espera.visible ? "operacao_em_andamento" : "")
-        const comRascunho = telaComRascunhoNaPilha()
-        const temRascunho = comRascunho !== null
+        const comRascunho = aceitouPerda ? null : telaComRascunhoNaPilha()
+        const falhaNaConferencia = comRascunho === undefined
+        const temRascunho = comRascunho !== null && !falhaNaConferencia
         if (!aceitouPerda
-                && !guardarAntesDeSair("Parte do preenchimento não pôde ser guardada e será perdida ao fechar.",
-                                       "Fechar sem guardar", () => {
-                                           janela.perdaAceitaAoFechar = true
-                                           janela.close()
-                                       }))
+                && !guardarAntesDeSair(
+                    falhaNaConferencia
+                    ? "Não foi possível conferir todo o preenchimento. Se fechar agora, as alterações que não ficaram guardadas serão perdidas."
+                    : "Parte do preenchimento não pôde ser guardada e será perdida ao fechar.",
+                    "Fechar sem guardar", () => {
+                        janela.perdaAceitaAoFechar = true
+                        janela.close()
+                    }, falhaNaConferencia))
             return false
         // Com a perda já aceita, o rascunho não entra de novo na pergunta: ela diria "já está guardado" sobre o que
         // não pôde ser guardado. Uma gravação ainda em curso continua sendo perguntada.

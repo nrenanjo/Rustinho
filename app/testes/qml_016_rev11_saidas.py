@@ -97,6 +97,7 @@ QtObject {
     property bool oculto: false
     property real largura: 1000
     property real altura: 700
+    readonly property bool estreito: largura < 760 || (altura < 560 && largura < 1100)
 }
 """
 
@@ -130,6 +131,15 @@ TestCase {
             dialogo.visible = true
         }
         function atualizarEstado() {}
+        property bool retornandoDeF11: false
+        property bool guiaAtiva: false
+        property var guiasConcluidas: []
+        function concluirGuia(satisfeito) { guiasConcluidas.push(satisfeito) }
+        function limparBuscaAntes(daSeta) { return false }
+        function confirmarComManter(titulo, mensagem, textoBotao, funcao, tipo, textoManter) {
+            confirmar(titulo, mensagem, textoBotao, funcao, tipo)
+            confirmacoes[confirmacoes.length - 1].textoManter = textoManter
+        }
         function trocarPara(nome) { trocas.push(nome) }
         function voltar() { voltas += 1 }
         function abrir(nome, props) { trocas.push(nome) }
@@ -225,7 +235,20 @@ TestCase {
         property bool rascunhoFalhou: false
         property var painel: null
         property int contasCarregadas: 0
-        function carregarConta() { contasCarregadas += 1 }
+        property var clientesAbertos: []
+        property string clienteInicial: ""
+        property var rascunhoRecuperado: null
+        property var formas: []
+        function carregarConta() {
+            contasCarregadas += 1
+            if (clienteId !== "")
+                clientesAbertos.push(clienteId)
+            conta = clienteId ? { nome: clienteId, revisaoBase: "", parcelas: [] } : null
+        }
+        function carregarPainel() {}
+        property var guia: null
+        readonly property bool alterado: contado.texto.trim() !== "" || obs.texto.trim() !== ""
+%SAIDAS_CAIXA%
 %FUNCOES_RECEBER%
     }
     // TelaCaixa
@@ -233,10 +256,30 @@ TestCase {
         id: fechar
         property string chave: "k-fechar"
         property int fechadas: 0
-        function close() { fechadas += 1 }
+        signal closed()
+        function close() { fechadas += 1; closed() }
+        function open() {}
+%PAINEL_CAIXA%
 %EFETIVAR%
     }
-    QtObject { id: contado; property string texto: "50,00"; property string erro: "" }
+    QtObject {
+        id: contado
+        property string texto: "50,00"
+        property string erro: ""
+        function focar() {}
+    }
+    RascunhoDaTela {
+        id: contagem
+        janela: tela.janela
+        tipo: "caixa"
+        desativadoId: tela.trabalhoDesativadoId
+        titulo: function () { return "Fechamento do caixa" }
+        retrato: function () {
+            return { contado: contado.texto, obs: obs.texto, chave: fechar.chave }
+        }
+        temOQueGuardar: function () { return tela.alterado }
+        chaveOperacao: function () { return fechar.chave }
+    }
     QtObject { id: obs; property string texto: "" }
     QtObject {
         id: rascunho
@@ -276,7 +319,11 @@ TestCase {
     QtObject { id: lista; property int currentIndex: -1 }
     QtObject { id: rolagemPagar; property real contentY: 0 }
     QtObject { id: chequesReceber; function limpar() {} }
-    QtObject { id: busca; property string texto: "" }
+    QtObject {
+        id: busca
+        property string texto: ""
+        function focar() {}
+    }
     QtObject {
         id: valor
         property string texto: ""
@@ -291,12 +338,53 @@ TestCase {
     QtObject { id: parcelas; property string texto: "" }
     QtObject { id: vencimento; property string texto: "" }
 
-    function initTestCase() { tela.janela = janela }
+    QtObject {
+        id: telaQueLanca
+        property int consultas: 0
+        property int guardas: 0
+        property bool rascunhoFalhou: false
+        function temRascunhoSignificativo() {
+            consultas += 1
+            throw new Error("detalhe interno do teste")
+        }
+        function guardarRascunhoAgora() {
+            guardas += 1
+            return true
+        }
+    }
+
+    function initTestCase() {
+        tela.janela = janela
+        rascunhoReal.janela = janela
+    }
 
     function init() {
+        rascunhoReal.espera.stop()
+        contagem.espera.stop()
         Api.confirmarEntrega(); wait(0)
         Api._pendentes = ({}); Api._resumosTrabalho = ({}); Api._copiasTrabalho = ({})
         Sistema.limpar()
+        Tema.largura = 1000
+        Tema.altura = 700
+        busca.texto = ""
+        tela.painel = null
+        tela.clienteInicial = ""
+        tela.rascunhoRecuperado = null
+        tela.formas = []
+        tela.contasCarregadas = 0
+        tela.clientesAbertos = []
+        tela.guia = null
+        lista.currentIndex = -1
+        janela.retornandoDeF11 = false
+        janela.guiaAtiva = false
+        janela.guiasConcluidas = []
+        telaQueLanca.consultas = 0
+        telaQueLanca.guardas = 0
+        contagem.zerar()
+        rascunhoReal.tipo = "caixa"
+        fechar.chave = "k-fechar"
+        fechar.fechadas = 0
+        obs.texto = ""
         janela.confirmacoes = []; janela.trocas = []; janela.voltas = 0; janela.fechamentos = []
         janela.perdaAceitaAoFechar = false; janela.podeFechar = false; janela.comandoCriticoSimulado = ""
         dialogo.visible = false; fechando.visible = false; espera.visible = false; esperaFechar.inicios = 0
@@ -314,6 +402,433 @@ TestCase {
         rascunho.rascunhoId = ""; rascunho.concluidos = 0
         contado.texto = "50,00"; contado.erro = ""
         pagar.opened = false; pagar.chave = ""; lancar.opened = false; lancar.chave = ""; lancar.cliente = ""
+    }
+
+    // ---- Revisão 12, 2.3.B ----
+    function test_c9_23b_lista_estreita_separa_clientes_e_chaves() {
+        Tema.largura = 600
+        Sistema.conflito = false
+        tela.abrirCliente("X")
+        tela.marcadas = ["px"]
+        pagar.abrirCom()
+        const chaveX = pagar.chave
+        verify(chaveX !== "")
+        verify(tela.guardarRascunhoAgora())
+        const idX = tela.rascunhoId
+        verify(idX !== "")
+
+        const primeiro = Sistema.dadosDe("trabalho_guardar")[0]
+        compare(primeiro.alvoId, "X")
+        compare(primeiro.estado.clienteId, "X")
+        compare(primeiro.estado.marcadas[0], "px")
+        compare(primeiro.chaveOperacao, chaveX)
+
+        pagar.opened = false
+        lancar.chave = "lancamento-X"
+        tela.origemTrabalhoId = "origem-X"
+        tela.aoEsc(false)
+
+        compare(tela.clienteId, "")
+        compare(tela.conta, null)
+        compare(tela.rascunhoId, "", "a lista estreita libera o ID de X")
+        compare(tela.origemTrabalhoId, "")
+        compare(pagar.chave, "", "a lista estreita libera a chave do pagamento de X")
+        compare(lancar.chave, "")
+        compare(tela.marcadas.length, 0)
+        compare(janela.voltas, 0)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+
+        tela.abrirCliente("Y")
+        tela.marcadas = ["py"]
+        pagar.abrirCom()
+        verify(pagar.chave !== "" && pagar.chave !== chaveX)
+        verify(tela.guardarRascunhoAgora())
+        const idY = tela.rascunhoId
+        verify(idY !== "" && idY !== idX)
+
+        const g = Sistema.dadosDe("trabalho_guardar")
+        compare(g.length, 3)
+        const x = g[1]
+        compare(x.id, idX)
+        compare(x.alvoId, "X")
+        compare(x.estado.clienteId, "X")
+        compare(x.estado.marcadas[0], "px")
+        verify(x.anotar)
+        const y = g[2]
+        compare(y.id, "")
+        compare(y.alvoId, "Y")
+        compare(y.estado.clienteId, "Y")
+        compare(y.estado.origemTrabalhoId, "")
+        compare(y.estado.marcadas[0], "py")
+        compare(y.chaveOperacao, pagar.chave)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+        compare(Sistema.chamados("trabalho_descartar"), 0)
+    }
+
+    function test_c9_23b_retomar_alvo_antigo_nao_exclui_trabalho() {
+        Tema.largura = 600
+        Sistema.conflito = false
+        tela.clienteId = "X"
+        tela.conta = ({ nome: "X" })
+        tela.rascunhoId = "R"
+        tela.marcadas = []
+
+        tela.restaurarRetrato({
+            clienteId: "Y",
+            origemTrabalhoId: "O",
+            marcadas: ["py"],
+            todas: false,
+            busca: ""
+        })
+
+        compare(Sistema.chamados("trabalho_concluir"), 0,
+                "restaurar o retrato de Y nunca retira R")
+        compare(Sistema.chamados("trabalho_descartar"), 0)
+        compare(Sistema.chamados("trabalho_guardar"), 0)
+        compare(tela.rascunhoId, "R")
+        compare(tela.origemTrabalhoId, "O")
+        compare(tela.clienteId, "Y")
+        compare(tela.conta.nome, "Y")
+        compare(tela.marcadas.length, 1)
+        compare(tela.marcadas[0], "py")
+    }
+
+    function test_c9_23b_seta_conserva_cliente_quando_guardar_falha() {
+        Tema.largura = 600
+        Sistema.conflito = false
+        tela.clienteId = "X"
+        tela.conta = ({ nome: "X" })
+        tela.rascunhoId = "R"
+        tela.marcadas = ["px"]
+        pagar.chave = "chave-X"
+        Sistema.gerente = "trabalho_guardar"
+
+        tela.aoEsc(true)
+
+        compare(tela.clienteId, "X", "a falha impede a volta à lista")
+        compare(tela.conta.nome, "X")
+        compare(tela.rascunhoId, "R")
+        compare(tela.marcadas[0], "px")
+        compare(pagar.chave, "chave-X")
+        compare(janela.voltas, 0)
+        compare(Sistema.chamados("trabalho_guardar"), 1)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+        verify(tela.rascunhoFalhou)
+        verify(aviso.todos.length > 0)
+    }
+
+    function test_c9_23b_ao_ativar_abre_so_o_cliente_do_retrato() {
+        Tema.largura = 600
+        Sistema.conflito = false
+        tela.clienteInicial = "X"
+        tela.rascunhoRecuperado = ({
+            resumo: { id: "R", alvoId: "X" },
+            estado: {
+                clienteId: "Y",
+                origemTrabalhoId: "O",
+                marcadas: ["py"],
+                todas: false,
+                busca: ""
+            }
+        })
+
+        tela.aoAtivar()
+
+        compare(tela.clientesAbertos.length, 1,
+                "a ativação abre somente Y, sem abrir X provisoriamente")
+        compare(tela.clientesAbertos[0], "Y")
+        compare(tela.contasCarregadas, 1)
+        compare(tela.clienteInicial, "")
+        compare(tela.rascunhoRecuperado, null)
+        compare(tela.clienteId, "Y")
+        compare(tela.conta.nome, "Y")
+        compare(tela.rascunhoId, "R")
+        compare(tela.origemTrabalhoId, "O")
+        compare(tela.marcadas[0], "py")
+        compare(tela.rascunhoStatus, "Rascunho retomado")
+        verify(!tela.rascunhoFalhou)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+        compare(Sistema.chamados("trabalho_descartar"), 0)
+        compare(Sistema.chamados("trabalho_guardar"), 0)
+
+        // Outra ativação recarrega Y, sem consumir o retrato novamente.
+        tela.aoAtivar()
+        compare(tela.clientesAbertos.length, 2)
+        compare(tela.clientesAbertos[1], "Y")
+        compare(tela.rascunhoId, "R")
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+    }
+
+    function test_c9_23b_retirada_recusada_preserva_identidade() {
+        Sistema.conflito = false
+        Sistema.gerente = "trabalho_concluir"
+        tela.abrirCliente("X")
+        tela.rascunhoId = "R"
+        tela.origemTrabalhoId = "O"
+        tela.marcadas = []
+        pagar.chave = "pagamento-X"
+        lancar.chave = "lancamento-X"
+
+        tela.abrirCliente("Y")
+
+        compare(Sistema.chamados("trabalho_concluir"), 1)
+        compare(tela.clienteId, "X", "a retirada recusada impede a troca")
+        compare(tela.conta.nome, "X")
+        compare(tela.rascunhoId, "R")
+        compare(tela.origemTrabalhoId, "O")
+        compare(pagar.chave, "pagamento-X")
+        compare(lancar.chave, "lancamento-X")
+        verify(tela.rascunhoFalhou)
+        verify(aviso.todos.length > 0)
+
+        // Na largura comum, a mesma falha também impede sair da tela.
+        tela.aoEsc(false)
+        compare(Sistema.chamados("trabalho_concluir"), 2)
+        compare(janela.voltas, 0)
+        compare(tela.rascunhoId, "R")
+        compare(tela.clienteId, "X")
+
+        // Liberada a retirada, a saída funciona.
+        Sistema.gerente = ""
+        tela.aoEsc(false)
+        compare(Sistema.chamados("trabalho_concluir"), 3)
+        compare(janela.voltas, 1)
+        compare(tela.rascunhoId, "")
+        compare(tela.origemTrabalhoId, "")
+        compare(pagar.chave, "")
+        compare(lancar.chave, "")
+        verify(!tela.rascunhoFalhou)
+    }
+
+    function test_c9_23b_estreita_gerente_pede_confirmacao() {
+        Tema.largura = 600
+        tela.trabalhoDesativadoId = "trab-bia"
+        tela.clienteId = "X"
+        tela.conta = ({ nome: "X" })
+        tela.rascunhoId = "trab-bia"
+        tela.marcadas = ["px"]
+
+        tela.aoEsc(true)
+
+        compare(janela.confirmacoes.length, 1,
+                "a seta não solta o trabalho do desativado na lista")
+        compare(janela.confirmacoes[0].textoBotao, "Manter e voltar")
+        compare(tela.clienteId, "X")
+        compare(tela.rascunhoId, "trab-bia")
+        compare(tela.marcadas[0], "px")
+        compare(janela.voltas, 0)
+        compare(Sistema.chamados("trabalho_guardar"), 0)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+        janela.confirmacoes[0].funcao()
+        compare(janela.voltas, 1)
+    }
+
+    // ---- Revisão 12, 2.2.B ----
+    function test_c9_22b_saida_imediata_distingue_retrato_do_gerente() {
+        for (const tipo of ["devolucao", "etiquetas", "caixa"]) {
+            janela.confirmacoes = []
+            janela.voltas = 0
+            dialogo.visible = false
+            rascunhoReal.tipo = tipo
+            rascunhoReal.desativadoId = "trabalho-bia"
+            caso.retratoAtual = ({ valor: "30" })
+            rascunhoReal.fixarInicioDesativado()
+
+            rascunhoReal.sair("Descartar?", "Teste")
+            compare(janela.confirmacoes.length, 1)
+            compare(janela.confirmacoes[0].textoBotao, "Manter e voltar")
+            verify(!rascunhoReal.falhou)
+
+            janela.confirmacoes = []
+            dialogo.visible = false
+            caso.retratoAtual = ({ valor: "80" })
+            rascunhoReal.mudou()
+            verify(rascunhoReal.espera.running)
+
+            // Sem wait: a saída chega antes de disparar o temporizador.
+            rascunhoReal.sair("Descartar?", "Teste")
+
+            compare(janela.confirmacoes.length, 1)
+            const q = janela.confirmacoes[0]
+            compare(q.textoBotao, "Descartar alterações e voltar",
+                    tipo + ": a pergunta precisa dizer que a edição será perdida")
+            compare(q.textoManter, "Ficar nesta tela")
+            compare(q.tipo, "perigo")
+            verify(q.mensagem.includes("serão perdidas"))
+            verify(q.mensagem.includes("original"))
+            compare(janela.voltas, 0)
+            verify(!rascunhoReal.espera.running)
+            verify(rascunhoReal.falhou)
+            compare(caso.retratoAtual.valor, "80")
+            compare(Sistema.chamados("trabalho_guardar"), 0)
+            compare(Sistema.chamados("trabalho_concluir"), 0)
+            compare(Sistema.chamados("trabalho_gerente_concluir"), 0)
+
+            q.funcao()
+            compare(janela.voltas, 1)
+        }
+    }
+
+    function test_c9_22b_caixa_fecha_painel_e_seta_antes_de_600ms() {
+        tela.trabalhoDesativadoId = "trab-bia"
+        fechar.abrirCom({ contado: "30,00", obs: "", chave: "k-bia" })
+        contagem.fixarInicioDesativado()
+
+        contado.texto = "80,00"
+        contagem.mudou()
+        verify(contagem.espera.running)
+
+        fechar.close()
+
+        compare(fechar.fechadas, 1)
+        verify(contagem.falhou)
+        verify(!contagem.espera.running)
+        verify(aviso.todos.some(x => x.includes("contagem original")),
+               "o aviso aparece fora do painel fechado")
+        compare(contado.texto, "80,00")
+        compare(fechar.chave, "k-bia")
+        compare(janela.voltas, 0)
+        compare(janela.confirmacoes.length, 0)
+
+        tela.aoEscCaixa(true)
+
+        compare(janela.voltas, 0)
+        compare(janela.confirmacoes.length, 1)
+        const q = janela.confirmacoes[0]
+        compare(q.textoBotao, "Descartar alterações e voltar",
+                "a seta reconhece o trabalho do gerente")
+        compare(q.textoManter, "Ficar nesta tela")
+        compare(q.tipo, "perigo")
+        verify(q.mensagem.includes("serão perdidas"))
+        compare(Sistema.chamados("trabalho_guardar"), 0)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+        compare(Sistema.chamados("trabalho_gerente_concluir"), 0)
+
+        // A pessoa ficou na tela e reabriu o painel.
+        dialogo.visible = false
+        fechar.abrirCom()
+        compare(contado.texto, "80,00")
+        compare(fechar.chave, "k-bia")
+        compare(janela.voltas, 0)
+
+        tela.aoEscCaixa(false)
+        compare(janela.confirmacoes.length, 2)
+        janela.confirmacoes[1].funcao()
+        compare(janela.voltas, 1)
+    }
+
+    function test_c9_22b_caixa_reabre_vazio_com_a_mesma_chave() {
+        tela.trabalhoDesativadoId = "trab-bia"
+        fechar.abrirCom({ contado: "30,00", obs: "", chave: "k-bia" })
+        contagem.fixarInicioDesativado()
+
+        contado.texto = ""
+        obs.texto = ""
+        contagem.mudou()
+        verify(!tela.alterado)
+        verify(contagem.espera.running)
+        fechar.close()
+
+        verify(contagem.falhou, "apagar a contagem também altera o retrato")
+        verify(!contagem.espera.running)
+        fechar.abrirCom()
+        compare(contado.texto, "")
+        compare(obs.texto, "")
+        compare(fechar.chave, "k-bia",
+                "reabrir o painel vazio conserva a identidade do trabalho")
+
+        // A pessoa desfez a alteração. O retrato voltou a ser o original.
+        contado.texto = "30,00"
+        contagem.mudou()
+        tela.aoEscCaixa(false)
+        verify(!contagem.falhou)
+        verify(!contagem.espera.running)
+        compare(janela.voltas, 0)
+        compare(janela.confirmacoes.length, 1)
+        compare(janela.confirmacoes[0].textoBotao, "Manter e voltar")
+        compare(Sistema.chamados("trabalho_guardar"), 0)
+        compare(Sistema.chamados("trabalho_concluir"), 0)
+        compare(Sistema.chamados("trabalho_gerente_concluir"), 0)
+        janela.confirmacoes[0].funcao()
+        compare(janela.voltas, 1)
+    }
+
+    function test_c9_22b_caixa_proprio_pergunta_quando_guardar_falha() {
+        Sistema.conflito = false
+        Sistema.gerente = "trabalho_guardar"
+        tela.guia = ({ requisito: "caixa.aberto" })
+        janela.guiaAtiva = true
+        fechar.abrirCom({ contado: "80,00", obs: "Conferir", chave: "k-caixa" })
+        contagem.mudou()
+        fechar.close()
+
+        verify(contagem.falhou)
+        verify(aviso.todos.some(x => x.includes("Não foi possível guardar a contagem")),
+               "a falha da contagem própria também fica visível")
+        compare(contado.texto, "80,00")
+        compare(obs.texto, "Conferir")
+
+        tela.aoEscCaixa(true)
+
+        compare(Sistema.chamados("trabalho_guardar"), 2)
+        compare(janela.voltas, 0)
+        compare(janela.guiasConcluidas.length, 0)
+        compare(janela.confirmacoes.length, 1)
+        const q = janela.confirmacoes[0]
+        compare(q.textoBotao, "Voltar sem guardar")
+        compare(q.textoManter, "Ficar nesta tela")
+        compare(q.tipo, "perigo")
+        verify(q.mensagem.includes("serão perdidas"))
+        compare(fechar.chave, "k-caixa")
+        q.funcao()
+        compare(janela.voltas, 0)
+        compare(janela.guiasConcluidas.length, 1)
+        compare(janela.guiasConcluidas[0], false)
+    }
+
+    // ---- Revisão 12, §4 ----
+    function test_c9_excecao_de_uma_tela_nao_interrompe_fechamento() {
+        telaAlterada.falhar = false
+        pilha.itens = [telaAlterada, telaQueLanca]
+
+        const ev = { accepted: true }
+        let resultado = true
+        let escapou = false
+        try {
+            resultado = janela.tentarFecharJanela(ev)
+        } catch (e) {
+            escapou = true
+        }
+
+        verify(!escapou, "a exceção da consulta não pode escapar do fechamento")
+        verify(!resultado)
+        verify(!ev.accepted)
+        compare(telaQueLanca.consultas, 1)
+        compare(telaAlterada.vezes, 1)
+        compare(telaQueLanca.guardas, 1)
+        compare(janela.confirmacoes.length, 1)
+        const q = janela.confirmacoes[0]
+
+        compare(q.textoBotao, "Fechar sem guardar")
+        verify(q.mensagem.includes("conferir"))
+        verify(!q.mensagem.includes("detalhe interno"))
+        verify(!q.mensagem.includes("já está guardado"))
+        compare(esperaFechar.inicios, 0)
+        compare(Sistema.chamados("trabalho_fechamento_avaliar"), 0)
+
+        q.funcao()
+
+        compare(janela.confirmacoes.length, 1)
+        compare(telaQueLanca.consultas, 1, "a perda aceita não repete a consulta")
+        compare(telaAlterada.vezes, 1)
+        compare(telaQueLanca.guardas, 1)
+        compare(esperaFechar.inicios, 1)
+        verify(fechando.visible)
+        verify(!janela.perdaAceitaAoFechar)
+        const avaliacao = Sistema.dadosDe("trabalho_fechamento_avaliar")
+        compare(avaliacao.length, 1)
+        verify(!avaliacao[0].temRascunhoAberto)
+        compare(avaliacao[0].telaAtiva, "")
     }
 
     // ---- 3.2 ----
@@ -586,12 +1101,48 @@ def main():
         + [funcao(main_qml, n, 4, 8) for n in
            ("trocarUsuario", "guardarRascunhosDaPilha", "telaComRascunhoNaPilha", "temMudancaSemSalvarNaPilha",
             "fechamentoComOperacaoRodando", "fecharComBackup", "tentarFecharJanela", "formaErradaGerente",
-            "chamarGerente", "chamarGerenteDemorado", "avisar")])
+            "chamarGerente", "chamarGerenteDemorado", "avisar",
+            "confirmarSaidaTrabalhoDesativado")])
+
+    # Em 76b9d5ac a ativação ainda é um bloco do StackView. Para a prova de antes,
+    # só lhe damos um nome, conservando integralmente o corpo antigo.
+    ativacao = funcao(receber, "aoAtivar", 4, 8, opcional=True)
+    if ativacao:
+        if not re.search(r"^    StackView\.onActivated: tela\.aoAtivar\(\)\s*$", receber, re.M):
+            sys.exit("o StackView de Receber não chama aoAtivar")
+    else:
+        cabecalho = "    StackView.onActivated: {"
+        if receber.count(cabecalho) != 1:
+            sys.exit("não achei a ativação antiga de Receber")
+        legado = receber.replace(cabecalho, "    function aoAtivar() {", 1)
+        ativacao = funcao(legado, "aoAtivar", 4, 8)
+
     funcoes_receber = "\n".join(
         [funcao(receber, n, 4, 8) for n in
-         ("coletarRetrato", "temRascunhoSignificativo", "guardarRascunhoAgora", "abrirCliente")]
-        + [funcao(receber, "encerrarRascunhoVazio", 4, 8, opcional=True)])
+         ("coletarRetrato", "temRascunhoSignificativo", "guardarRascunhoAgora",
+          "abrirCliente", "restaurarRetrato", "aoEsc")]
+        + [funcao(receber, "encerrarRascunhoVazio", 4, 8, opcional=True),
+           ativacao])
+
     efetivar = funcao(caixa, "efetivar", 8, 8)
+    # A saída da tela usa a instância verdadeira de RascunhoDaTela da contagem.
+    # O efetivar mantém o substituto antigo que serve aos testes 3.3.
+    saidas_caixa = (funcao(caixa, "aoEsc", 4, 8)
+                    .replace("function aoEsc(", "function aoEscCaixa(", 1)
+                    .replace("rascunho.", "contagem."))
+
+    # Copia também o handler antigo de uma linha ou o novo de várias linhas.
+    # No harness, fechar.close() emite o sinal closed do próprio objeto.
+    marca_fechar = "        id: fechar\n"
+    if caixa.count(marca_fechar) != 1:
+        sys.exit("não achei o painel de fechamento do Caixa")
+    trecho_fechar = caixa.split(marca_fechar, 1)[1]
+    inicio_closed = trecho_fechar.index("        onClosed: ")
+    fim_closed = trecho_fechar.index("\n        contentItem:", inicio_closed)
+    painel_caixa = (
+        funcao(trecho_fechar, "abrirCom", 8, 8)
+        + "\n" + trecho_fechar[inicio_closed:fim_closed]
+    ).replace("rascunho.", "contagem.")
     funcoes_devolucao = "\n".join(funcao(devolucao, n, 4, 8) for n in ("entrada", "devolver"))
     # O abrirCom do pagamento (sem parâmetro); o do lançamento recebe a conta.
     m = re.search(r"^        function abrirCom\(\) \{\n.*?^        \}\n", receber, re.S | re.M)
@@ -600,7 +1151,9 @@ def main():
     abrir_com = m.group(0).rstrip("\n")
     teste = (TESTE.replace("%FUNCOES_MAIN%", funcoes_main).replace("%FUNCOES_RECEBER%", funcoes_receber)
              .replace("%EFETIVAR%", efetivar).replace("%FUNCOES_DEVOLUCAO%", funcoes_devolucao)
-             .replace("%ABRIRCOM%", abrir_com))
+             .replace("%ABRIRCOM%", abrir_com)
+             .replace("%SAIDAS_CAIXA%", saidas_caixa)
+             .replace("%PAINEL_CAIXA%", painel_caixa))
     pasta = tempfile.mkdtemp(prefix="rustinho-rev11-qml-")
     try:
         mod = os.path.join(pasta, "rustinho")

@@ -14,11 +14,31 @@ FocusScope {
     // troco fica destacado; abrir o caixa volta à venda; a seta (e o Esc) desiste e volta sem nada marcado.
     property var guia: null
     function aoEsc(daSeta) {
-        // Revisão Sonnet (10/12): só com a guia ainda ativa; uma guia já encerrada não prende a seta nem o Esc.
-        if (guia && janela.guiaAtiva)
-            janela.concluirGuia(false)
-        else
-            janela.voltar()
+        const voltar = () => {
+            // Uma guia já encerrada não prende a seta nem o Esc.
+            if (guia && janela.guiaAtiva)
+                janela.concluirGuia(false)
+            else
+                janela.voltar()
+        }
+        // Revisão 12, 2.2.B: a contagem pode ter mudado há menos de 600 ms.
+        if (trabalhoDesativadoId !== "") {
+            rascunho.guardar()
+            janela.confirmarSaidaTrabalhoDesativado(
+                rascunho.titulo(), voltar, rascunho.falhou)
+            return
+        }
+        if (alterado) {
+            rascunho.guardar()
+            if (rascunho.falhou) {
+                janela.confirmarComManter(
+                    "Voltar sem guardar a contagem?",
+                    "Não foi possível guardar a contagem. Se voltar agora, as alterações serão perdidas.",
+                    "Voltar sem guardar", voltar, "perigo", "Ficar nesta tela")
+                return
+            }
+        }
+        voltar()
     }
     // Como na TelaConfiguracoes: se a tela sair da pilha por outro caminho com a guia pendente, a guia acaba junto
     // (sem isso o Receber da venda ficaria preso). Destruída, a tela já não tem "janela"; por isso fica guardada.
@@ -663,7 +683,7 @@ FocusScope {
                 chave = typeof anotado.chave === "string" && anotado.chave !== "" ? anotado.chave : Api.novaChave()
                 contado.texto = typeof anotado.contado === "string" ? anotado.contado : ""
                 obs.texto = typeof anotado.obs === "string" ? anotado.obs : ""
-            } else if (!tela.alterado) {
+            } else if (!tela.alterado && tela.trabalhoDesativadoId === "") {
                 chave = Api.novaChave()
                 contado.texto = ""
                 obs.texto = ""
@@ -671,8 +691,20 @@ FocusScope {
             open()
             contado.focar()
         }
-        // Fechada sem fechar o caixa: o que foi digitado vai já para os Rascunhos.
-        onClosed: if (tela.alterado) rascunho.guardar()
+        // Revisão 12, 2.2.B: os campos continuam nesta tela até a pessoa confirmar a saída.
+        // O aviso precisa aparecer mesmo depois de o painel fechar.
+        onClosed: {
+            if (tela.trabalhoDesativadoId !== "" || tela.alterado) {
+                rascunho.guardar()
+                if (rascunho.falhou && tela.janela) {
+                    tela.janela.avisar(
+                        tela.trabalhoDesativadoId !== ""
+                        ? "A contagem original continua guardada. Suas alterações estão nesta tela. Abra “Fechar caixa” para conferi-las."
+                        : "Não foi possível guardar a contagem. Abra “Fechar caixa” para conferir o que você digitou.",
+                        "info")
+                }
+            }
+        }
         contentItem: ColumnLayout {
             spacing: 14
             Nota {
