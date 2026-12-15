@@ -111,11 +111,13 @@ TestCase {
     name: "Rev11Saidas"
     property var retratoAtual: ({})
     readonly property var estadoV: ({ carrinho: [{ quantidade: "2" }] })
+%POLITICA_COPIAS%
 
     // ---- a janela (Main.qml) ----
     Item {
         id: janela
         property var estado: ({ usuario: { gerente: false }, primeiraVez: false })
+        property var copiasDeTrabalho: typeof politicaCopias === "undefined" ? null : politicaCopias
         property var confirmacoes: []
         property var trocas: []
         property int voltas: 0
@@ -222,6 +224,7 @@ TestCase {
         property var janela: null
         property string trabalhoDesativadoId: ""
         property int impressos: 0
+        property string inicioGerente: ""
         property int carregados: 0
         function imprimir(id) { impressos += 1 }
         function carregar() { carregados += 1 }
@@ -353,6 +356,239 @@ TestCase {
         }
     }
 
+    function test_r13_ordem() {
+        const a = {
+            id: "trab-v", tipo: "venda", alvoId: "",
+            estado: {
+                clienteId: "c1",
+                carrinho: [{ produtoId: "p1", quantidade: "2" }]
+            }
+        }
+        const b = {
+            id: "trab-v", tipo: "venda", alvoId: "",
+            estado: {
+                carrinho: [{ quantidade: "2", produtoId: "p1" }],
+                clienteId: "c1"
+            }
+        }
+        Api.chamar("trabalho_guardar", a)
+        compare(Sistema.copias, 1)
+
+        Sistema.abrir = ({
+            "copia-1": {
+                resumo: { id: "copia-1", resumoSha256: "r-1" },
+                estado: {
+                    origemTrabalhoId: "trab-v",
+                    clienteId: "c1",
+                    carrinho: [{ quantidade: "2", produtoId: "p1" }]
+                }
+            }
+        })
+
+        const r = Api.chamar("trabalho_guardar", b)
+        compare(Sistema.copias, 1)
+        compare(Sistema.chamados("trabalho_abrir"), 1)
+        verify(r.erro.includes("outro rascunho"))
+    }
+
+    function test_r13_leitura() {
+        caso.guardarComConflito()
+        compare(Sistema.copias, 1)
+
+        Sistema.gerente = "trabalho_abrir"
+        const falha = caso.guardarComConflito()
+
+        verify(!falha.ok)
+        compare(Sistema.copias, 1)
+        verify(!falha.erro.includes("foi guardada como outro rascunho"))
+        verify(falha.erro.includes("conferir"))
+
+        Sistema.gerente = ""
+        Sistema.abrir = ({
+            "copia-1": {
+                resumo: { id: "copia-1", resumoSha256: "r-1" },
+                estado: {
+                    origemTrabalhoId: "trab-v",
+                    carrinho: [{ quantidade: "2" }]
+                }
+            }
+        })
+
+        const recuperou = caso.guardarComConflito()
+        compare(Sistema.copias, 1)
+        compare(Sistema.chamados("trabalho_abrir"), 2)
+        verify(recuperou.erro.includes("outro rascunho"))
+    }
+    function test_r13_api() {
+        verify(typeof Api.tratarRespostaTrabalho === "function")
+        const anterior = Api.tratarRespostaTrabalho
+        try {
+            Api.tratarRespostaTrabalho = (comando, dados, resposta) => {
+                throw new Error("falha interna da recuperação")
+            }
+
+            const conflito = caso.guardarComConflito()
+            verify(!conflito.ok)
+            compare(conflito.campo, "resumoEsperado")
+            verify(conflito.erro.includes("continua nesta tela"))
+            verify(!conflito.erro.includes("falha interna"))
+
+            const outra = Api.chamar("caixa_fechar", { valor: "50" })
+            verify(outra.ok)
+            compare(outra.dados.diferencaCentavos, 0)
+
+            Sistema.conflito = false
+            const guardado = Api.chamar("trabalho_guardar", {
+                id: "R", tipo: "peca", estado: { nome: "Filtro" }
+            })
+            verify(guardado.ok)
+            compare(guardado.dados.id, "R")
+        } finally {
+            Api.tratarRespostaTrabalho = anterior
+        }
+    }
+
+    function test_r13_sessao() {
+        caso.guardarComConflito()
+        compare(Sistema.copias, 1)
+        Sistema.abrir = ({
+            "copia-1": {
+                resumo: { id: "copia-1" },
+                estado: {
+                    origemTrabalhoId: "trab-v",
+                    carrinho: [{ quantidade: "2" }]
+                }
+            }
+        })
+
+        Api.chamar("sair")
+        caso.guardarComConflito()
+
+        compare(Sistema.copias, 2)
+        compare(Sistema.chamados("trabalho_abrir"), 0)
+    }
+    Item {
+        id: navegacao
+        width: 800
+        height: 600
+        property string erroGeral: ""
+        property var pilhaSuspensaoF11: []
+        property var origemDaFaixa: null
+        function largarGuia() {}
+        function encerrarValidacaoProgressiva() {}
+        function fecharJanelinhas() {}
+
+        QtObject {
+            id: movimentoTeste
+            function cancelar(tudo) {}
+        }
+        QtObject {
+            id: guiaTeste
+            function semDestaque(tudo) {}
+            function esconder() {}
+        }
+        Component { id: destinoNeutro; Item { objectName: "destinoNeutro" } }
+        StackView {
+            id: pilhaTeste
+            anchors.fill: parent
+        }
+%TROCAR_PARA%
+    }
+    function test_r13_pilha() {
+        navegacao.trocarPara("TelaC9Boa", { marca: "anterior" })
+        compare(pilhaTeste.depth, 1)
+        compare(pilhaTeste.currentItem.marca, "anterior")
+        navegacao.trocarPara("TelaC9Inexistente", {})
+        verify(navegacao.erroGeral.includes("próxima tela"))
+        compare(pilhaTeste.depth, 1)
+        compare(pilhaTeste.currentItem.objectName, "destinoNeutro")
+        verify(!pilhaTeste.enabled)
+        navegacao.trocarPara("TelaC9Boa", { marca: "nova" })
+        compare(pilhaTeste.currentItem.marca, "nova")
+        verify(pilhaTeste.enabled)
+        compare(navegacao.erroGeral, "")
+    }
+
+    function test_r13_cliente() {
+        tela.trabalhoDesativadoId = "X1"
+        tela.abrirCliente("X", true)
+        tela.marcadas = ["px"]
+        tela.abrirCliente("Y")
+        compare(tela.clienteId, "X")
+        compare(tela.marcadas[0], "px")
+    }
+
+    function test_r13_selecao() {
+        tela.trabalhoDesativadoId = "X1"
+        tela.rascunhoRecuperado = ({resumo:{id:"X1"}, estado:{clienteId:"X", marcadas:["px"]}})
+        tela.aoAtivar()
+        tela.marcadas = []
+        tela.aoEsc(true)
+        compare(janela.confirmacoes[0].textoBotao, "Descartar alterações e voltar")
+        verify(tela.rascunhoFalhou)
+        compare(Sistema.chamados("trabalho_guardar"), 0)
+    }
+
+    QtObject { id: timerRascunhoVenda; function stop() {} }
+    QtObject { id: receber; property bool opened: false; function close() { opened = false } }
+    Item {
+        id: venda
+        property string q: "5"
+        property string rascunhoId: "v"
+        property string trabalhoDesativadoId: ""
+        property string inicioGerente: ""
+        property string rascunhoResumo: ""
+        property string rascunhoStatus: ""
+        property bool mudancaPendente: false
+        property bool rascunhoFalhou: false
+        property bool exigeConferencia: false
+        property bool conferenciaAceita: false
+        property string osCarregada: ""
+        property string encomendaCarregada: ""
+        property string orcamentoCarregado: ""
+        property string chaveVenda: "kv"
+        property bool verLateral: false
+        function coletarRetrato() { return { carrinho: [{ quantidade:q }] } }
+        function restaurarRetrato(e) { q = e.carrinho[0].quantidade }
+%VENDA%
+    }
+    function escolher() {
+        Sistema.abrir = ({v:{resumo:{id:"v"},estado:{carrinho:[{quantidade:"1"}]}}})
+        venda.resolverMudanca(true)
+        janela.confirmacoes[0].funcao()
+    }
+    function test_r13_cinco() {
+        escolher()
+        const g = Sistema.dadosDe("trabalho_guardar")
+        compare(g.length, 1)
+        compare(g[0].estado.carrinho[0].quantidade, "5")
+        compare(venda.q, "1")
+    }
+    function test_r13_falhou() {
+        Sistema.gerente = "trabalho_guardar"
+        escolher()
+        compare(venda.q, "5")
+        verify(venda.mudancaPendente)
+        compare(janela.confirmacoes[1].textoBotao, "Descartar e abrir")
+        compare(janela.confirmacoes[1].textoManter, "Ficar nesta tela")
+        janela.confirmacoes[1].funcao()
+        compare(venda.q, "1")
+    }
+    function test_r13_pagamento() {
+        receber.opened = true
+        escolher()
+        verify(receber.opened)
+        compare(venda.q, "5")
+        compare(janela.confirmacoes[1].textoBotao, "Descartar e abrir")
+    }
+    function test_r13_vendedor() {
+        venda.trabalhoDesativadoId = "v"
+        venda.inicioGerente = JSON.stringify(venda.coletarRetrato())
+        venda.q = "8"
+        venda.aoEsc(true)
+        compare(janela.confirmacoes[0].textoBotao, "Descartar alterações e voltar")
+        verify(venda.rascunhoFalhou)
+    }
     function initTestCase() {
         tela.janela = janela
         rascunhoReal.janela = janela
@@ -362,7 +598,15 @@ TestCase {
         rascunhoReal.espera.stop()
         contagem.espera.stop()
         Api.confirmarEntrega(); wait(0)
-        Api._pendentes = ({}); Api._resumosTrabalho = ({}); Api._copiasTrabalho = ({})
+        Api._pendentes = ({})
+        Api.chamar("sair")
+        Api._resumosTrabalho = ({})
+        if (janela.copiasDeTrabalho)
+            janela.copiasDeTrabalho.limpar()
+        tela.inicioGerente = ""
+        venda.trabalhoDesativadoId = ""
+        venda.q = "5"
+        receber.opened = false
         Sistema.limpar()
         Tema.largura = 1000
         Tema.altura = 700
@@ -1154,6 +1398,17 @@ def main():
              .replace("%ABRIRCOM%", abrir_com)
              .replace("%SAIDAS_CAIXA%", saidas_caixa)
              .replace("%PAINEL_CAIXA%", painel_caixa))
+    trocar_para = (
+        funcao(main_qml, "trocarPara", 4, 8)
+        .replace("pilha.", "pilhaTeste.")
+        .replace("createObject(pilha,", "createObject(pilhaTeste,")
+        .replace("movimento.", "movimentoTeste.")
+        .replace("guia.", "guiaTeste.")
+    )
+    teste = teste.replace("%TROCAR_PARA%", trocar_para)
+    vender = ler("app", "qml", "TelaVender.qml")
+    teste = teste.replace("%VENDA%", "\n".join(funcao(vender,n,4,8) for n in
+        ("resolverMudanca","guardarRascunhoAgora","aoEsc")))
     pasta = tempfile.mkdtemp(prefix="rustinho-rev11-qml-")
     try:
         mod = os.path.join(pasta, "rustinho")
@@ -1166,6 +1421,24 @@ def main():
             "singleton Tema 1.0 Tema.qml\n")
         # O RascunhoDaTela de verdade, ao lado do teste (o QML acha os tipos da própria pasta).
         shutil.copy(os.path.join(RAIZ, "app", "qml", "RascunhoDaTela.qml"), os.path.join(pasta, "RascunhoDaTela.qml"))
+        origem_copias = os.path.join(RAIZ, "app", "qml", "CopiasDeTrabalho.qml")
+        if os.path.exists(origem_copias):
+            shutil.copy(origem_copias, os.path.join(pasta, "CopiasDeTrabalho.qml"))
+            teste = teste.replace("%POLITICA_COPIAS%", """
+    CopiasDeTrabalho {
+        id: politicaCopias
+        executar: (comando, dados) => Api.executarDireto(comando, dados)
+        lembrar: item => Api.lembrarResumo(item, true)
+        Component.onCompleted: {
+            Api.tratarRespostaTrabalho = (comando, dados, resposta) =>
+                politicaCopias.tratarResposta(comando, dados, resposta)
+        }
+    }
+""")
+        else:
+            teste = teste.replace("%POLITICA_COPIAS%", "")
+        with open(os.path.join(pasta, "TelaC9Boa.qml"), "w", encoding="utf-8") as f:
+            f.write("import QtQuick\nItem { property string marca: \"\" }\n")
         entrada = os.path.join(pasta, "tst_rev11.qml")
         open(entrada, "w", encoding="utf-8").write(teste)
         r = subprocess.run([runner(), "-import", pasta, "-input", entrada],

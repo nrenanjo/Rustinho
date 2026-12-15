@@ -602,9 +602,90 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                         ))
                     })?
                     .collect::<Result<_, _>>()?;
-                if documentos.is_empty() {
-                    k.o_que = "Trabalho concluído duas vezes".into();
-                    k.texto = "O mesmo trabalho foi concluído mais de uma vez em computadores sem comunicação. Confira os registros antes de corrigir.".into();
+                if documentos.len() != perdeu.split(',').count() {
+                    let mut referencias = Vec::new();
+                    let mut consulta = conn.prepare_cached(
+                        "SELECT c.comando,
+                                CASE c.comando
+                                  WHEN 'receber_baixar' THEN
+                                    (SELECT 'Recebimento nº ' || numero || ' (' || caixa_nome || ')'
+                                       FROM recebimento WHERE id = c.documento_id)
+                                  WHEN 'receber_lancar' THEN
+                                    (SELECT 'Dívida de ' || p.nome || ' · ' || cr.descricao ||
+                                            ' · ' || cr.parcelas || ' parcela(s)'
+                                       FROM conta_receber cr JOIN pessoa p ON p.id = cr.cliente_id
+                                      WHERE cr.id = c.documento_id)
+                                  WHEN 'devolucao_gravar' THEN
+                                    (SELECT 'Devolução nº ' || numero || ' (' || caixa_nome || ')'
+                                       FROM devolucao WHERE id = c.documento_id)
+                                  WHEN 'caixa_fechar' THEN
+                                    (SELECT 'Fechamento do ' || caixa_nome
+                                       FROM caixa_sessao WHERE id = c.documento_id)
+                                  WHEN 'compra_lancar' THEN
+                                    (SELECT 'Compra nº ' || COALESCE(NULLIF(numero, ''), 'sem número')
+                                       FROM compra WHERE id = c.documento_id)
+                                  WHEN 'produto_salvar' THEN
+                                    (SELECT 'Peça ' || codigo || ' · ' || nome
+                                       FROM produto WHERE id = c.documento_id)
+                                  WHEN 'pessoa_salvar' THEN
+                                    (SELECT 'Cadastro ' || codigo || ' · ' || nome
+                                       FROM pessoa WHERE id = c.documento_id)
+                                  WHEN 'os_salvar' THEN
+                                    (SELECT 'Ordem de serviço nº ' || numero || ' (' || caixa_nome || ')'
+                                       FROM ordem_servico WHERE id = c.documento_id)
+                                  WHEN 'os_rascunho_salvar' THEN
+                                    (SELECT 'Rascunho de ordem de serviço (' || caixa_nome || ')'
+                                       FROM ordem_servico WHERE id = c.documento_id)
+                                  WHEN 'venda_concluir' THEN
+                                    (SELECT 'Venda nº ' || numero || ' (' || caixa_nome || ')'
+                                       FROM venda WHERE id = c.documento_id)
+                                  WHEN 'orcamento_salvar' THEN
+                                    (SELECT 'Orçamento nº ' || numero || ' (' || caixa_nome || ')'
+                                       FROM venda WHERE id = c.documento_id)
+                                END,
+                                COALESCE(u.nome, ''),
+                                COALESCE(strftime('%d/%m/%Y às %H:%M', c.feita_em, 'localtime'), '')
+                           FROM trabalho_conclusao c
+                           LEFT JOIN usuario u ON u.id = c.operador_id
+                          WHERE c.documento_id = ?1
+                          ORDER BY c.feita_em, c.id LIMIT 1",
+                    )?;
+                    for documento in perdeu.split(',') {
+                        let linha: Option<(String, Option<String>, String, String)> =
+                            consulta.query_row([documento], |l| {
+                                Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
+                            }).optional()?;
+                        if let Some((comando, referencia, operador, quando)) = linha {
+                            let tipo = match comando.as_str() {
+                                "receber_baixar" => "Recebimento",
+                                "receber_lancar" => "Lançamento de dívida",
+                                "devolucao_gravar" => "Devolução",
+                                "caixa_fechar" => "Fechamento de caixa",
+                                "compra_lancar" => "Compra",
+                                "produto_salvar" => "Ficha de peça",
+                                "pessoa_salvar" => "Cadastro",
+                                "os_salvar" | "os_rascunho_salvar" => "Ordem de serviço",
+                                "venda_concluir" => "Venda",
+                                "orcamento_salvar" => "Orçamento",
+                                _ => "Registro",
+                            };
+                            let mut texto = referencia.unwrap_or_else(|| tipo.to_string());
+                            if !operador.is_empty() {
+                                texto.push_str(&format!(" · {operador}"));
+                            }
+                            if !quando.is_empty() {
+                                texto.push_str(&format!(" · {quando}"));
+                            }
+                            referencias.push(texto);
+                        } else {
+                            referencias.push("Registro ainda não identificado".into());
+                        }
+                    }
+                    k.o_que = "Trabalho concluído mais de uma vez".into();
+                    k.texto = format!(
+                        "O mesmo trabalho foi concluído em caixas sem comunicação. Confira os registros antes de corrigir.\n{}",
+                        referencias.join("\n")
+                    );
                 } else {
                     k.o_que = "Carrinho concluído duas vezes".into();
                     k.texto = format!(

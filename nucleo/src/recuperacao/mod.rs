@@ -423,32 +423,6 @@ fn operacao_ja_concluida(
     Ok(None)
 }
 
-/// Revisão 12, 2.3.A.2: a origem já guardada deste trabalho. Lê só as versões íntegras (o SHA-256 bate), a atual
-/// antes da anterior, e, sem elas, a origem escrita no ID da cópia. Nada legível: `None`.
-fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<String>> {
-    let linha: Option<(String, String, Option<String>, Option<String>)> = conn
-        .query_row(
-            "SELECT estado_json, resumo_sha256, estado_anterior_json, resumo_anterior_sha256 FROM trabalho WHERE id = ?1",
-            [id],
-            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
-        )
-        .optional()?;
-    let mut versoes: Vec<(String, Option<String>)> = Vec::new();
-    if let Some((atual, sha, anterior, sha_anterior)) = linha {
-        versoes.push((atual, Some(sha)));
-        if let Some(anterior) = anterior {
-            versoes.push((anterior, sha_anterior));
-        }
-    }
-    let da_versao = versoes
-        .into_iter()
-        .filter(|(retrato, sha)| sha.as_deref() == Some(sha256_hex(retrato).as_str()))
-        .filter_map(|(retrato, _)| serde_json::from_str::<Value>(&retrato).ok())
-        .find_map(|v| v["origemTrabalhoId"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned));
-    let pelo_id = Some(crate::operacoes::raiz_do_trabalho(id)).filter(|raiz| *raiz != id).map(str::to_owned);
-    Ok(da_versao.or(pelo_id))
-}
-
 /// Guarda (cria ou atualiza) o retrato de um trabalho em andamento (`REC-1`).
 /// Roda dentro da transação aberta pelo comando (`mod comandos`).
 pub fn guardar(
@@ -556,7 +530,7 @@ pub fn guardar(
             // Revisão 12, 2.3.A.2: a origem é do trabalho, não da tela. A tela que remonta o formulário regrava só os
             // campos que conhece; a origem guardada volta ao retrato (sem o campo, vazia ou trocada) e o resumo é o do
             // que foi gravado. Sem nada legível, segue sem origem: nunca recusa por isso.
-            if let Some(origem) = origem_guardada(conn, &id_atual)? {
+            if let Some(origem) = crate::operacoes::origem_guardada(conn, &id_atual)? {
                 if crate::operacoes::conclusao_do_trabalho(conn, &origem)?.is_some() {
                     return Err(Erro::validacao(
                         "Este trabalho já foi concluído. Confira o que foi gravado antes de continuar.",
@@ -972,12 +946,11 @@ fn avaliar_linha(
         ja_concluida,
         versao_preservada: l.id.starts_with("versao:")
             || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty())
-            // Revisão 12, 3.1: o original de Receber nunca teve a origem no retrato; recebido pela cópia, abre para
-            // conferência com o resultado da primeira vez (a marca da própria linha não conta).
-            || (l.tipo == "receber"
+            // A conclusão sobre a cópia não marcou o original divergente.
+            || (matches!(l.tipo.as_str(), "receber" | "peca" | "pessoa" | "os" | "compra" | "devolucao" | "caixa")
                 && ja_concluida
                 && l.concluida_resultado.is_none()
-                && crate::operacoes::conclusao_do_trabalho(conn, &l.id)?.is_some()),
+                && crate::operacoes::conclusao_legivel(conn, &l.id)?),
         resumo_concluida,
         criado_em: l.criado_em.clone(),
         atualizado_em: l.atualizado_em.clone(),

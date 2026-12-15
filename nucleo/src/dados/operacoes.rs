@@ -38,6 +38,9 @@ pub struct Operacao {
     pub pedido: [u8; 32],
     /// QT-1b: a abertura do programa em que a operação acontece (0 = nenhuma: testes, banco em memória).
     pub abertura: i64,
+    /// Registro efetivamente criado quando a resposta pública não contém o ID.
+    pub documento_id: Option<String>,
+    pub cliente_id: Option<String>,
     /// QT-1b: o que identifica a operação no aviso quando a resposta não diz (tipo e valor: "Sangria · R$ 5,00").
     pub resumo: String,
     /// F-09 (revisão): o pedido tem um campo de senha preenchido. A senha não entra no resumo do pedido; por isso a
@@ -74,6 +77,8 @@ pub fn identificar(comando: &str, chave_da_tela: &str, usuario_id: &str, dados: 
         resumo_esperado: dados["resumoEsperado"].as_str().map(str::to_owned),
         pedido: pedido(dados),
         abertura: 0,
+        documento_id: None,
+        cliente_id: dados["clienteId"].as_str().map(str::to_owned),
         resumo: resumo(comando, dados),
         tem_senha: tem_senha(dados),
     }
@@ -253,13 +258,14 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
     let efeito_id = resposta["id"]
         .as_str()
         .or_else(|| resposta["compra"]["id"].as_str())
+        .or_else(|| resposta["sessao"]["id"].as_str())
+        .or_else(|| op.documento_id.as_deref())
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(crate::tempo::novo_id);
     for tipo in tipos {
-        // O ID explícito continua válido depois de a tela retirar a linha do rascunho (a cópia leva a origem no
-        // próprio ID, ver raiz_do_trabalho). Sem ele, preserva-se o contrato dos clientes antigos, que associam pela
-        // chave.
+        // Uma identidade explícita retirada nunca autoriza uma conclusão nova.
+        // Sem o campo, a compatibilidade antiga usa a chave.
         let candidatos: Vec<(String, bool)> = if atomica && !op.trabalho_id.is_empty() {
             // Revisão 11, 3.7: um trabalho que passou por outro caixa só se conclui dizendo qual versão a tela viu.
             if op.resumo_esperado.is_none() {
@@ -296,9 +302,29 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                             "Só o autor ou um gerente ativo pode concluir o trabalho de um usuário desativado.",
                         ));
                     }
+                    if tipo == "receber" {
+                        let (texto, alvo): (String,String) = tx.query_row(
+                            "SELECT estado_json, alvo_id FROM trabalho WHERE id = ?1",
+                            [&op.trabalho_id], |l| Ok((l.get(0)?, l.get(1)?)),
+                        )?;
+                        let e: Value = serde_json::from_str(&texto).unwrap_or(Value::Null);
+                        let cliente = e["lancar"]["cliente"].as_str().filter(|s| !s.is_empty())
+                            .or_else(|| e["clienteId"].as_str().filter(|s| !s.is_empty()))
+                            .unwrap_or(&alvo);
+                        if !cliente.is_empty() && op.cliente_id.as_deref() != Some(cliente) {
+                            return Err(crate::erro::Erro::campo(
+                                "clienteId", "O cliente mudou. Confira o trabalho nos Rascunhos.",
+                            ));
+                        }
+                    }
                 }
                 marcada
             } else {
+                if conclusao_do_trabalho(tx, &op.trabalho_id)?.is_none() {
+                    return Err(crate::erro::Erro::campo(
+                        "trabalhoId", "Rascunho indisponível. Confira o que foi gravado antes de continuar.",
+                    ));
+                }
                 false
             };
             vec![(op.trabalho_id.clone(), marcada)]
@@ -331,15 +357,36 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                 ));
             }
             let compartilhado: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM trabalho WHERE usuario_id = ?1 AND tipo = ?2)
-                     OR EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operador_id = ?1 AND comando = ?3)",
+                "SELECT EXISTS(
+                     SELECT 1 FROM trabalho WHERE usuario_id = ?1 AND tipo = ?2
+                 )
+                 OR EXISTS(
+                     SELECT 1 FROM trabalho_conclusao WHERE operador_id = ?1 AND comando = ?3
+                 )
+                 OR (
+                     EXISTS(
+                         SELECT 1 FROM usuario
+                          WHERE id = ?1 AND ativo = 1 AND gerente = 1
+                     )
+                     AND (
+                         EXISTS(
+                             SELECT 1 FROM trabalho t
+                             JOIN usuario u ON u.id = t.usuario_id
+                              WHERE t.tipo = ?2 AND u.ativo = 0
+                         )
+                         OR EXISTS(
+                             SELECT 1 FROM trabalho_conclusao
+                              WHERE trabalho_id <> '' AND comando = ?3
+                         )
+                     )
+                 )",
                 params![op.usuario_id, tipo, op.comando],
                 |l| l.get(0),
             )?;
             if compartilhado {
                 return Err(crate::erro::Erro::campo(
                     "trabalhoId",
-                    "Este trabalho é compartilhado entre caixas. Atualize o aplicativo e abra o trabalho guardado antes de confirmar.",
+                    "Não foi possível conferir se este trabalho já foi concluído. Atualize o aplicativo e confira os Rascunhos antes de continuar.",
                 ));
             }
         }
@@ -484,19 +531,35 @@ pub fn raiz_do_trabalho(trabalho_id: &str) -> &str {
     if raiz.trim().is_empty() { trabalho_id } else { raiz }
 }
 
-/// A linha remontada tem outro ID, mas continua sendo o carrinho de origem. O retrato já viaja com o trabalho; não
-/// exige migração nem reduz a troca offline. Sem a linha (ou sem a origem no retrato), vale a origem escrita no ID.
-fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
-    let estado: Option<String> = conn
-        .query_row("SELECT estado_json FROM trabalho WHERE id = ?1", [trabalho_id], |l| l.get(0))
+/// Revisão 12, 2.3.A.2: a origem já guardada deste trabalho. Lê só as versões íntegras (o SHA-256 bate), a atual
+/// antes da anterior, e, sem elas, a origem escrita no ID da cópia. Nada legível: `None`.
+pub(crate) fn origem_guardada(conn: &Connection, id: &str) -> Resultado<Option<String>> {
+    let linha: Option<(String, String, Option<String>, Option<String>)> = conn
+        .query_row(
+            "SELECT estado_json, resumo_sha256, estado_anterior_json, resumo_anterior_sha256 FROM trabalho WHERE id = ?1",
+            [id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+        )
         .optional()?;
-    let origem = estado
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<Value>(s).ok())
-        .and_then(|v| v["origemTrabalhoId"].as_str().map(str::to_owned))
-        .filter(|id| !id.trim().is_empty())
-        .map(|id| raiz_do_trabalho(&id).to_string());
-    Ok(origem.unwrap_or_else(|| raiz_do_trabalho(trabalho_id).to_string()))
+    let mut versoes: Vec<(String, Option<String>)> = Vec::new();
+    if let Some((atual, sha, anterior, sha_anterior)) = linha {
+        versoes.push((atual, Some(sha)));
+        if let Some(anterior) = anterior {
+            versoes.push((anterior, sha_anterior));
+        }
+    }
+    let da_versao = versoes
+        .into_iter()
+        .filter(|(retrato, sha)| sha.as_deref() == Some(Sha256::digest(retrato.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>().as_str()))
+        .filter_map(|(retrato, _)| serde_json::from_str::<Value>(&retrato).ok())
+        .find_map(|v| v["origemTrabalhoId"].as_str().map(str::trim).filter(|o| !o.is_empty()).map(str::to_owned));
+    let pelo_id = Some(raiz_do_trabalho(id)).filter(|raiz| *raiz != id).map(str::to_owned);
+    Ok(da_versao.or(pelo_id))
+}
+
+fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
+    let o = origem_guardada(conn, trabalho_id)?;
+    Ok(raiz_do_trabalho(o.as_deref().unwrap_or(trabalho_id)).to_owned())
 }
 
 /// As identidades que o autor do rascunho teria usado: (comando, autor, hex). Quem retoma o carrinho pode ser outra
@@ -689,7 +752,7 @@ pub fn completar_conclusao(
     Ok(())
 }
 
-pub fn conclusao_do_trabalho(conn: &Connection, trabalho_id: &str) -> Resultado<Option<(String, Value)>> {
+fn primeira_conclusao(conn: &Connection, trabalho_id: &str) -> Resultado<Option<(String, String)>> {
     let origem = origem_do_carrinho(conn, trabalho_id)?;
     let linha: Option<(String, String)> = conn
         .query_row(
@@ -699,6 +762,18 @@ pub fn conclusao_do_trabalho(conn: &Connection, trabalho_id: &str) -> Resultado<
             |l| Ok((l.get(0)?, l.get(1)?)),
         )
         .optional()?;
+    Ok(linha)
+}
+
+/// T092: JSON null é uma resposta válida, inclusive no lançamento de dívida.
+/// Uma resposta corrompida conserva a conclusão, mas não identifica um original preservado.
+pub(crate) fn conclusao_legivel(conn: &Connection, trabalho_id: &str) -> Resultado<bool> {
+    Ok(primeira_conclusao(conn, trabalho_id)?
+        .is_some_and(|(_, resultado)| serde_json::from_str::<Value>(&resultado).is_ok()))
+}
+
+pub fn conclusao_do_trabalho(conn: &Connection, trabalho_id: &str) -> Resultado<Option<(String, Value)>> {
+    let linha = primeira_conclusao(conn, trabalho_id)?;
     // A resposta ilegível não libera a repetição nem derruba a lista.
     Ok(linha.map(|(resumo, resultado)| (resumo, serde_json::from_str(&resultado).unwrap_or(Value::Null))))
 }

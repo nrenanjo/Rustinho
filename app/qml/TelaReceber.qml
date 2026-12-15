@@ -24,6 +24,7 @@ FocusScope {
     // R2 (REC-1 / REC-2): retrato único do recebimento / lançamento de dívida em andamento.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
+    property string inicioGerente: ""
     property string rascunhoId: ""
     // Revisão 11, 2.3.A: a cópia de um trabalho guarda o ID da origem; o recebimento dela é o mesmo do original.
     property string origemTrabalhoId: ""
@@ -119,8 +120,10 @@ FocusScope {
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
     function guardarRascunhoAgora(anotar) {
         timerRascunhoReceber.stop()
-        if (trabalhoDesativadoId !== "")
+        if (trabalhoDesativadoId !== "") {
+            rascunhoFalhou = inicioGerente !== "" && JSON.stringify(coletarRetrato()) !== inicioGerente
             return false
+        }
         // Revisão 11, 2.3.B: desmarcar todas as parcelas do cliente por um momento ainda é a mesma operação. Com o
         // cliente aberto, o retrato vazio também se guarda (o ID e a chave continuam, e remarcar não cria outra
         // operação). Sem cliente (a janelinha de lançar fechada vazia), N1: o rascunho obsoleto sai.
@@ -261,6 +264,11 @@ FocusScope {
 
     function abrirCliente(id, restaurando) {
         // Revisão 12, 2.3.B: restaurar o retrato nunca encerra o trabalho que está sendo aberto.
+        if (restaurando !== true && trabalhoDesativadoId !== "") {
+            if (id !== clienteId)
+                janela.avisar("Volte aos Rascunhos antes de trocar de cliente.", "info")
+            return
+        }
         // A troca voluntária guarda o escolhido ou retira o rascunho vazio antes de liberar a identidade.
         if (restaurando !== true && clienteId !== "" && id !== clienteId
                 && trabalhoDesativadoId === "") {
@@ -373,7 +381,8 @@ FocusScope {
             carregarPainel()
         } else if (trabalhoDesativadoId !== "") {
             const desc = conta && conta.nome ? ("Recebimento · " + conta.nome) : "Recebimento em andamento"
-            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
+            guardarRascunhoAgora()
+            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar(), rascunhoFalhou)
         } else if (temRascunhoSignificativo()) {
             janela.confirmarDescarteOuAnotar("Descartar recebimento em andamento?",
                                              "As parcelas marcadas ou dados ainda não confirmados serão descartados. Anotar guarda nos Rascunhos para terminar depois.",
@@ -1367,6 +1376,11 @@ FocusScope {
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
             restaurarRetrato(rec.estado)
+            if (trabalhoDesativadoId !== "") {
+                inicioGerente = JSON.stringify(coletarRetrato())
+                if (rec.estado.pagarAberto || rec.estado.lancarAberto)
+                    Qt.callLater(() => { inicioGerente = JSON.stringify(coletarRetrato()) })
+            }
             rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
             rascunhoFalhou = false
         }

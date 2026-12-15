@@ -1236,7 +1236,10 @@ mod comandos {
     fn receber_lancar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: receber::LancamentoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
-        receber::lancar(&tx, p.disp, p.usuario_id, &d)?;
+        let parcelas = receber::lancar(&tx, p.disp, p.usuario_id, &d)?;
+        if let Some(op) = p.operacao.as_mut() {
+            op.documento_id = parcelas.first().cloned();
+        }
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;

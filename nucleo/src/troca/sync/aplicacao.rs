@@ -1174,6 +1174,16 @@ fn detectar_conclusoes_repetidas(conn: &Connection) -> Resultado<()> {
                                 WHERE tipo = 'trabalho_conclusao' AND perdeu = ?3)",
             params![trabalho, primeiro, documentos, tempo::agora()],
         )?;
+        for menor in &avisos {
+            let anteriores: Vec<_> = menor.split(',').collect();
+            if anteriores.len() < ids.len() && anteriores.iter().all(|id| ids.contains(id)) {
+                conn.execute(
+                    "UPDATE sync_conflito SET resolvido_em = ?1, resolucao = 'Reunido ao aviso mais completo.'
+                      WHERE tipo = 'trabalho_conclusao' AND resolvido_em IS NULL AND perdeu = ?2",
+                    params![tempo::agora(), menor],
+                )?;
+            }
+        }
     }
     Ok(())
 }

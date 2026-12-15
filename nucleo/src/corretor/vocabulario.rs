@@ -379,6 +379,9 @@ pub fn aprender(conn: &Connection, usuario: &str, documento: &str, textos: &[Str
     )?;
     let mut novas = Vec::new();
     for (chave, termo) in candidatos(dic, &e.idiomas(), textos) {
+        if vetado(dic, &chave) {
+            continue;
+        }
         if gravados >= USOS_POR_DOCUMENTO {
             break;
         }
@@ -405,9 +408,6 @@ pub fn esquecer(conn: &Connection, usuario: &str, termo: &str) -> Resultado<usiz
     if chave.is_empty() {
         return Err(Erro::campo("chave", "Escolha a palavra para esquecer."));
     }
-    if !chave.contains(' ') && dicionarios()?.palavra_correta(&chave, &[Idioma::PtBr, Idioma::EnUs]) {
-        return Err(Erro::validacao(format!("“{chave}” é do dicionário: não dá para esquecer.")));
-    }
     let ids: Vec<String> = conn
         .prepare(&format!(
             "SELECT u.id FROM vocabulario_uso u WHERE u.usuario_id = ?1 AND u.chave = ?2 AND {USO_VALE} ORDER BY u.id"
@@ -415,6 +415,9 @@ pub fn esquecer(conn: &Connection, usuario: &str, termo: &str) -> Resultado<usiz
         .query_map(params![usuario, &chave], |l| l.get(0))?
         .collect::<Result<_, _>>()?;
     if ids.is_empty() {
+        if !chave.contains(' ') && dicionarios()?.palavra_correta(&chave, &[Idioma::PtBr, Idioma::EnUs]) {
+            return Err(Erro::validacao(format!("“{chave}” é do dicionário: não dá para esquecer.")));
+        }
         return Ok(0);
     }
     conn.execute(
@@ -433,6 +436,22 @@ pub fn ler(conn: &Connection, usuario: &str) -> Resultado<Value> {
 // ---------------------------------------------------------------------------------------------------------------
 // Sugestões
 // ---------------------------------------------------------------------------------------------------------------
+
+fn vetado(dic: &Corretor, texto: &str) -> bool {
+    let lista = palavras(texto);
+    lista.iter().enumerate().any(|(i, p)| {
+        let s = chave_de(&p.texto);
+
+        // O VERO marca também palavras de ligação como NOSUGGEST.
+        // Entre duas palavras da expressão, elas fazem parte do contexto.
+        let ligacao_interna = matches!(s.as_str(), "do" | "e" | "o" | "os")
+            && p.colada
+            && lista.get(i + 1).is_some_and(|proxima| proxima.colada);
+
+        dic.en_us.sem_sugestao.contains(&s)
+            || (!ligacao_interna && dic.pt_br.sem_sugestao.contains(&s))
+    })
+}
 
 struct Sugestao {
     texto: String,
@@ -466,7 +485,8 @@ pub fn sugerir(conn: &Connection, usuario: &str, texto: &str, cursor: Option<usi
     let atual = cursor
         .map(|c| c.min(total))
         .and_then(|c| lista.iter().position(|w| w.inicio <= c && c <= w.fim));
-    let aprendidas = aprendidas(conn, usuario)?;
+    let mut aprendidas = aprendidas(conn, usuario)?;
+    aprendidas.retain(|a| !vetado(dic, &a.termo));
     let palavras_aprendidas: HashSet<&str> =
         aprendidas.iter().filter(|a| !a.chave.contains(' ')).map(|a| a.chave.as_str()).collect();
     let erradas: Vec<Value> = lista
@@ -664,6 +684,34 @@ mod testes {
         assert_eq!(r.err().as_deref(), Some("a carga dos dicionários quebrou"));
         let r = carga_contida(|| Err("arquivo ruim".to_string()));
         assert_eq!(r.err().as_deref(), Some("arquivo ruim"));
+    }
+
+    #[test]
+    fn t079_nosuggest_preserva_ligacao_interna_sem_liberar_outros_verbetes() {
+        let dic = dicionarios().unwrap();
+
+        for ligacao in ["do", "e", "o", "os"] {
+            assert!(dic.pt_br.sem_sugestao.contains(ligacao));
+
+            assert!(!vetado(dic, &format!("Juvinho {ligacao} Fusca")));
+            assert!(vetado(dic, ligacao));
+            assert!(vetado(dic, &format!("{ligacao} Fusca")));
+            assert!(vetado(dic, &format!("Juvinho {ligacao}")));
+        }
+
+        assert!(!vetado(dic, "Juvinho DO Fusca"));
+        assert!(vetado(dic, "Juvinho, do Fusca"));
+        assert!(vetado(dic, "Juvinho do, Fusca"));
+
+        // Outros verbetes portugueses marcados continuam vetados.
+        assert!(vetado(dic, "Juvinho bi Fusca"));
+        assert!(vetado(dic, "Juvinho auto Fusca"));
+
+        // O veto inglês vale em qualquer posição da expressão.
+        assert!(vetado(dic, "bullshit"));
+        assert!(vetado(dic, "bullshit Juvinho"));
+        assert!(vetado(dic, "Juvinho bullshit Fusca"));
+        assert!(vetado(dic, "Juvinho BULLSHIT"));
     }
 
     #[test]

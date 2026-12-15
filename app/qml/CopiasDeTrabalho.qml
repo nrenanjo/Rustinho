@@ -1,0 +1,110 @@
+import QtQuick
+
+QtObject {
+    id: politica
+
+    property var copias: ({})
+    property var executar: null
+    property var lembrar: null
+
+    function canonico(v) {
+        if (Array.isArray(v))
+            return "[" + v.map(x => canonico(x === undefined ? null : x)).join(",") + "]"
+        if (v !== null && typeof v === "object")
+            return "{" + Object.keys(v)
+                .filter(k => v[k] !== undefined && typeof v[k] !== "function")
+                .sort()
+                .map(k => JSON.stringify(k) + ":" + canonico(v[k]))
+                .join(",") + "}"
+        return JSON.stringify(v === undefined ? null : v)
+    }
+
+    function limpar() {
+        copias = ({})
+    }
+
+    function esquecer(id) {
+        for (const chave of Object.keys(copias)) {
+            if (copias[chave] === id)
+                delete copias[chave]
+        }
+    }
+
+    function preservar(d) {
+        if (!d || !d.id || !d.estado || d.tipo === "pendencias_xml"
+                || typeof executar !== "function")
+            return false
+
+        try {
+            const estado = Object.assign({}, d.estado, {
+                origemTrabalhoId: d.estado.origemTrabalhoId || d.id
+            })
+            const chave = canonico([d.id, d.tipo, d.alvoId || "", estado])
+            const idDaCopia = copias[chave]
+
+            if (idDaCopia) {
+                const aberta = executar("trabalho_abrir", { id: idDaCopia })
+                if (!aberta || !aberta.ok) {
+                    return false
+                }
+
+                if (aberta.dados !== null) {
+                    const dados = aberta.dados
+                    if (!dados || !dados.resumo || dados.resumo.id !== idDaCopia
+                            || !dados.estado || dados.resumo.formatoIncompativel
+                            || dados.resumo.situacao === "sem_conserto")
+                        return false
+
+                    if (canonico(dados.estado) === canonico(estado))
+                        return true
+                }
+
+                // A leitura comprovou que a cópia saiu ou foi modificada.
+                delete copias[chave]
+            }
+
+            const copia = Object.assign({}, d, {
+                id: "",
+                estado: estado,
+                anotar: true,
+                titulo: "Outra versão · " + (d.titulo || "Rascunho")
+            })
+            delete copia.resumoEsperado
+
+            const salva = executar("trabalho_guardar", copia)
+            if (!salva || !salva.ok || !salva.dados || !salva.dados.id)
+                return false
+
+            copias[chave] = salva.dados.id
+            if (typeof lembrar === "function")
+                lembrar(salva.dados)
+            return true
+        } catch (e) {
+            return false
+        }
+    }
+
+    function tratarResposta(comando, d, r) {
+        if (r.ok && comando === "sair") {
+            limpar()
+            return ""
+        }
+
+        if (r.ok && (comando === "trabalho_concluir"
+                     || comando === "trabalho_descartar"
+                     || comando === "trabalho_gerente_concluir"
+                     || comando === "trabalho_gerente_descartar")) {
+            esquecer(d.id)
+            return ""
+        }
+
+        if (!r.ok && r.campo === "resumoEsperado"
+                && comando === "trabalho_guardar"
+                && d.id && d.estado && d.tipo !== "pendencias_xml") {
+            if (preservar(d))
+                return "Este trabalho mudou. Sua edição foi guardada como outro rascunho. Confira as duas versões."
+            return "Não foi possível conferir ou guardar sua cópia agora. O preenchimento continua nesta tela. Tente novamente."
+        }
+        return ""
+    }
+}

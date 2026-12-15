@@ -171,6 +171,11 @@ def main():
                             ok("ficou com o preenchimento na tela", ficou, "-ficou")
                             if ficou:
                                 time.sleep(1)
+                                for unidade in range(3, 6):
+                                    ok(f"acrescentou a unidade {unidade} depois de ficar",
+                                       digitar_codigo(r, codigo), f"-unidade-{unidade}")
+                                    time.sleep(0.35)
+
                                 # Sem gerenciador de janelas o Alt+F4 não chega: o F11 passa
                                 # pela mesma conferência de "guardou tudo?" antes de sair da tela.
                                 xdo("key", "F11")
@@ -192,6 +197,38 @@ def main():
                                 ok("a tela mostra a versão guardada",
                                    reabriu, "-reaberto")
                                 if reabriu:
+                                    def c9_edicao_depois_de_ficar_fica_guardada():
+                                        c = t81.conexao_db(pasta)
+                                        try:
+                                            linhas = c.execute(
+                                                "SELECT id, estado_json, resumo_sha256 FROM trabalho "
+                                                "WHERE tipo = 'venda' AND id <> ? "
+                                                "AND situacao IN ('aberto', 'abandonado')",
+                                                (id_trabalho,)
+                                            ).fetchall()
+                                        finally:
+                                            c.close()
+
+                                        for _, texto, sha in linhas:
+                                            if hashlib.sha256(texto.encode("utf-8")).hexdigest() != sha:
+                                                continue
+                                            est = json.loads(texto)
+                                            if est.get("origemTrabalhoId") != id_trabalho:
+                                                continue
+                                            itens = est.get("carrinho", [])
+                                            if len(itens) == 1 and itens[0].get("quantidade") == "5":
+                                                return True
+                                        return False
+
+                                    ok("a edição de cinco unidades ficou em outro rascunho",
+                                       r.esperar(c9_edicao_depois_de_ficar_fica_guardada, 8),
+                                       "-copia-cinco")
+
+                                    original = trabalho(pasta, id_trabalho)
+                                    ok("a abertura conservou a versão recebida",
+                                       original is not None and original[1] == texto_outro
+                                       and original[2] == resumo_outro, "-outra-intacta")
+
                                     ok("editou novamente o carrinho reaberto",
                                        digitar_codigo(r, codigo), "-nova-edicao")
 

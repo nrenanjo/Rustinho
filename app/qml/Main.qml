@@ -189,7 +189,9 @@ ApplicationWindow {
         pilha.pop(null)
     }
 
+    Component { id: destinoNeutro; Item { objectName: "destinoNeutro" } }
     function trocarPara(tela, propriedades) {
+        const c = Qt.createComponent(Qt.resolvedUrl(tela + ".qml"), Component.PreferSynchronous)
         largarGuia()
         encerrarValidacaoProgressiva()
         pilhaSuspensaoF11 = []
@@ -204,8 +206,25 @@ ApplicationWindow {
         guia.semDestaque(true)
         guia.esconder()
         fecharJanelinhas()
-        pilha.clear(StackView.Immediate)
-        pilha.push(Qt.resolvedUrl(tela + ".qml"), propriedades || {}, StackView.Immediate)
+        const instalar = (comp, props) => pilha.depth
+            ? pilha.replace(null, comp, props, StackView.Immediate)
+            : pilha.push(comp, props, StackView.Immediate)
+        let item = null
+        try {
+            if (c.status === Component.Ready)
+                item = instalar(c, propriedades || {})
+        } catch (e) {}
+        if (!item || pilha.currentItem !== item || pilha.depth !== 1) {
+            pilha.enabled = false
+            pilha.visible = false
+            instalar(destinoNeutro, {})
+            erroGeral = "Não foi possível abrir a próxima tela. Tente novamente."
+            return false
+        }
+        pilha.enabled = true
+        pilha.visible = true
+        erroGeral = ""
+        return true
     }
 
     // T081 (nada se perde): os ids dos rascunhos que estavam em andamento quando o Rustinho fechou sem querer, e se a
@@ -213,6 +232,10 @@ ApplicationWindow {
     property var rascunhosDaQueda: []
     property bool quedaConferida: false
     property var versoesAvisadas: ({})
+    readonly property CopiasDeTrabalho copiasDeTrabalho: CopiasDeTrabalho {
+        executar: (comando, dados) => Api.executarDireto(comando, dados)
+        lembrar: item => Api.lembrarResumo(item, true)
+    }
     Connections {
         target: Api
         function onTrabalhoMudou(mensagem) { janela.avisar(mensagem, "erro") }
@@ -232,6 +255,7 @@ ApplicationWindow {
         rascunhosDaQueda = []
         quedaConferida = false
         versoesAvisadas = ({})
+        copiasDeTrabalho.limpar()
         Tema.oculto = true
         atualizarEstado()
         trocarPara("TelaInicio")
@@ -2872,6 +2896,8 @@ ApplicationWindow {
     onApiDoDesenhoChanged: anotarDesenho()
 
     Component.onCompleted: {
+        Api.tratarRespostaTrabalho = (comando, dados, resposta) =>
+            janela.copiasDeTrabalho.tratarResposta(comando, dados, resposta)
         if (textosDaTela && Qt.application.arguments.indexOf("--celular") >= 0)
             Tema.simularCelular = true
         anotarDesenho()

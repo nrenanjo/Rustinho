@@ -19,7 +19,11 @@ QtObject {
     // 016 (2.2): a versão guardada de um trabalho mudou em outro caixa.
     signal trabalhoMudou(string mensagem)
     property var _resumosTrabalho: ({})
-    property var _copiasTrabalho: ({})
+    property var tratarRespostaTrabalho: null
+
+    function executarDireto(comando, dados) {
+        return interpretar(comando, Sistema.chamar(comando, JSON.stringify(dados)))
+    }
 
     function lembrarResumo(item, substituir) {
         if (item && item.id && item.resumoSha256 !== undefined
@@ -251,15 +255,6 @@ QtObject {
         return d
     }
 
-    // O núcleo devolve os campos em ordem alfabética: a comparação de dois retratos não depende da ordem.
-    function _canonico(v) {
-        if (Array.isArray(v))
-            return "[" + v.map(x => _canonico(x === undefined ? null : x)).join(",") + "]"
-        if (v !== null && typeof v === "object")
-            return "{" + Object.keys(v).filter(k => v[k] !== undefined && typeof v[k] !== "function").sort()
-                .map(k => JSON.stringify(k) + ":" + _canonico(v[k])).join(",") + "}"
-        return JSON.stringify(v === undefined ? null : v)
-    }
 
     // Revisão 11, 3.4: os dados com a versão vista do trabalho. O pedido que o gerente autoriza precisa ser o mesmo
     // que se repete depois da senha, então quem pede autorização já o monta completo.
@@ -277,43 +272,19 @@ QtObject {
             d = comResumo(comando, d)
         const texto = Sistema.chamar(comando, JSON.stringify(d))
         const r = interpretar(comando, texto)
-        if (!r.ok && r.campo === "resumoEsperado") {
-            // A tela ainda conserva o preenchimento. Guarda também uma cópia separada, sem tocar na versão
-            // recebida. Repetir a mesma tentativa não cria cópias.
-            if (comando === "trabalho_guardar" && d.id && d.estado && d.tipo !== "pendencias_xml") {
-                const chave = d.id + "|" + JSON.stringify(d.estado)
-                const estado = Object.assign({}, d.estado, {
-                    origemTrabalhoId: d.estado.origemTrabalhoId || d.id
-                })
-                // Revisão 11, 2.2.A: a cópia lembrada só vale se ainda existe com este mesmo preenchimento; retirada
-                // ou alterada em outro lugar, guarda-se outra em vez de afirmar o que não está guardado.
-                const idDaCopia = _copiasTrabalho[chave]
-                if (idDaCopia) {
-                    const aberta = interpretar("trabalho_abrir",
-                                               Sistema.chamar("trabalho_abrir", JSON.stringify({ id: idDaCopia })))
-                    if (!aberta.ok || !aberta.dados || !aberta.dados.resumo
-                            || aberta.dados.resumo.id !== idDaCopia
-                            || _canonico(aberta.dados.estado) !== _canonico(estado))
-                        delete _copiasTrabalho[chave]
-                }
-                if (!_copiasTrabalho[chave]) {
-                    const copia = Object.assign({}, d, {
-                        id: "", estado: estado, anotar: true,
-                        titulo: "Outra versão · " + (d.titulo || "Rascunho")
-                    })
-                    delete copia.resumoEsperado
-                    const salva = interpretar("trabalho_guardar",
-                                              Sistema.chamar("trabalho_guardar", JSON.stringify(copia)))
-                    if (salva.ok && salva.dados) {
-                        _copiasTrabalho[chave] = salva.dados.id
-                        lembrarResumo(salva.dados, true)
-                    }
-                }
-                if (_copiasTrabalho[chave])
-                    r.erro = "Este trabalho mudou. Sua edição foi guardada como outro rascunho. Confira as duas versões."
+        if (typeof tratarRespostaTrabalho === "function"
+                && (comando.startsWith("trabalho_") || comando === "sair")) {
+            try {
+                const mensagem = tratarRespostaTrabalho(comando, d, r)
+                if (!r.ok && mensagem)
+                    r.erro = mensagem
+            } catch (e) {
+                if (!r.ok && r.campo === "resumoEsperado")
+                    r.erro = "Não foi possível conferir o trabalho agora. O preenchimento continua nesta tela."
             }
-            trabalhoMudou(r.erro)
         }
+        if (!r.ok && r.campo === "resumoEsperado")
+            trabalhoMudou(r.erro)
         if (r.ok && r.dados) {
             if (comando === "trabalho_listar") {
                 for (const grupo of ["meus", "deOutroCaixa", "deUsuariosDesativados"])
@@ -328,14 +299,9 @@ QtObject {
         if (r.ok && (comando === "trabalho_concluir" || comando === "trabalho_descartar"
                      || comando === "trabalho_gerente_concluir" || comando === "trabalho_gerente_descartar")) {
             delete _resumosTrabalho[d.id]
-            for (const chaveDaCopia of Object.keys(_copiasTrabalho))
-                if (_copiasTrabalho[chaveDaCopia] === d.id)
-                    delete _copiasTrabalho[chaveDaCopia]
         }
-        if (r.ok && comando === "sair") {
+        if (r.ok && comando === "sair")
             _resumosTrabalho = ({})
-            _copiasTrabalho = ({})
-        }
         if (dados && dados.chaveOperacao && comando !== "trabalho_guardar")
             _depoisDeGravar(r)
         return r
