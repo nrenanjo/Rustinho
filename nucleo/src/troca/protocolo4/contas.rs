@@ -3507,15 +3507,21 @@ mod testes {
         };
         let (n1, n2) = (nunca(g1, 0x61), nunca(g2, 0x62));
         base.eventos.extend([n1.clone(), n2.clone()]);
-        let a2 = evento_em(g2, base.ponta(g2), aceitar_corpo(vec![n2.resumo()]), DATA);
-        for a1_primeiro in [true, false] {
-            let a1 = (0..200)
+        // Os resumos variam com as chaves, sorteadas a cada rodada: os dois aceitares vêm de 200 candidatos cada (só a
+        // data muda), e o par sai das pontas (par_na_ordem).
+        let candidatos = |g: &Gerente, passagem: &Evento, hora: u32| {
+            let ponta = base.ponta(g);
+            (0..200)
                 .map(|i| {
-                    let quando = format!("2026-12-06T11:{:02}:{:02}Z", i / 60, i % 60);
-                    evento_em(g1, base.ponta(g1), aceitar_corpo(vec![n1.resumo()]), &quando)
+                    let quando = format!("2026-12-06T{hora}:{:02}:{:02}Z", i / 60, i % 60);
+                    evento_em(g, ponta, aceitar_corpo(vec![passagem.resumo()]), &quando)
                 })
-                .find(|a| (a.resumo() < a2.resumo()) == a1_primeiro)
-                .unwrap();
+                .collect::<Vec<_>>()
+        };
+        let (a1s, a2s) = (candidatos(g1, &n1, 11), candidatos(g2, &n2, 12));
+        for a1_primeiro in [true, false] {
+            let (a1, a2) = par_na_ordem(&a1s, &a2s, Evento::resumo, a1_primeiro)
+                .expect("um par na ordem pedida (falharia só com chance de 1 em 10^119)");
             let mut l = base.clone();
             l.eventos.extend([a1.clone(), a2.clone()]);
             assert_eq!(l.estado().contas.len(), CONTAS_MAXIMAS - 1, "os aceitares fecham e não criam conta");
@@ -3531,6 +3537,33 @@ mod testes {
             assert!(e.conta(&vale.conta).is_some(), "vale a do aceitar de menor resumo ({a1_primeiro})");
             assert_eq!(e.recusados_teto, vec![fora.conta], "a outra fica fora pelo teto ({a1_primeiro})");
         }
+    }
+
+    /// O par (do lado 1, do lado 2) cuja ordem das chaves é a pedida: o menor de um lado com o maior do outro. Falha só
+    /// se todos os de um lado ficarem do lado errado de todos os do outro. Antes, o candidato do lado 2 era um só: com
+    /// o resumo dele perto de uma ponta, nenhum dos 200 do lado 1 servia (cerca de 1 rodada em 100; a r25 de 15/12).
+    fn par_na_ordem<T: Clone, K: Ord>(
+        lado1: &[T],
+        lado2: &[T],
+        chave: impl Fn(&T) -> K,
+        primeiro_menor: bool,
+    ) -> Option<(T, T)> {
+        let menor = |v: &[T]| v.iter().min_by_key(|x| chave(x)).cloned();
+        let maior = |v: &[T]| v.iter().max_by_key(|x| chave(x)).cloned();
+        let (x, y) = if primeiro_menor { (menor(lado1)?, maior(lado2)?) } else { (maior(lado1)?, menor(lado2)?) };
+        ((chave(&x) < chave(&y)) == primeiro_menor).then_some((x, y))
+    }
+
+    /// A escolha do par acha a ordem pedida quando ela existe, também com o primeiro do lado 2 numa ponta (o caso em que
+    /// a busca antiga, com um candidato só do lado 2, não achava nada), e diz que não há quando não há.
+    #[test]
+    fn t022_o_par_na_ordem_sai_das_pontas() {
+        let id = |x: &u8| *x;
+        assert_eq!(par_na_ordem(&[5, 6, 7], &[1, 9], id, true), Some((5, 9)));
+        assert_eq!(par_na_ordem(&[5, 6, 7], &[9, 1], id, false), Some((7, 1)));
+        assert_eq!(par_na_ordem(&[5, 6, 7], &[1, 2], id, true), None);
+        assert_eq!(par_na_ordem(&[5, 6, 7], &[8, 9], id, false), None);
+        assert_eq!(par_na_ordem(&[], &[1], id, true), None);
     }
 
     /// Um evento de `g` com a data dada (para variar o resumo).

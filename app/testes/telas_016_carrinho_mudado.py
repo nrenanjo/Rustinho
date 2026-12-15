@@ -177,7 +177,9 @@ def main():
                                 ok("sair pelo atalho reabre a escolha sem afirmar que guardou",
                                    r.esperar(lambda: r.tem_exato("Carrinho alterado")
                                              and r.tem_exato("Abrir versão guardada")
-                                             and not r.tem_exato("Guardar e sair"), 8),
+                                             and not r.tem_exato("Guardar e sair")
+                                             # Revisão 11, 3.2: a pergunta geral não cobre a do carrinho.
+                                             and not r.tem_exato("Alterações não guardadas"), 8),
                                    "-fechar")
                             clicou = clicar_na_fileira(
                                 r, "Abrir versão guardada", "Ficar nesta tela")

@@ -502,6 +502,8 @@ pub fn guardar(
         )
         .optional()?;
 
+    // Revisão 11, 3.7: o cliente antigo não sobrescreve a versão recebida de outro caixa sem dizer qual retrato viu.
+    exigir_resumo_se_compartilhado(conn, d.id.trim(), d.resumo_esperado.as_deref())?;
     if let Some(esperado) = d.resumo_esperado.as_deref() {
         let atual = existente.as_ref().map(|(_, _, resumo, _)| resumo.as_str());
         let esperado = if esperado.is_empty() { None } else { Some(esperado) };
@@ -678,6 +680,9 @@ pub struct ResumoTrabalho {
     pub usou_versao_anterior: bool,
     pub exige_conferencia: bool,
     pub ja_concluida: bool,
+    /// Revisão 11, 3.1: a versão preservada (cópia concorrente) tem identidade estável; o título pode ser editado.
+    /// Concluída a operação, ela continua aberta para conferência.
+    pub versao_preservada: bool,
     pub resumo_concluida: String,
     pub criado_em: String,
     pub atualizado_em: String,
@@ -911,6 +916,8 @@ fn avaliar_linha(
         usou_versao_anterior,
         exige_conferencia: l.exige_conferencia,
         ja_concluida,
+        versao_preservada: l.id.starts_with("versao:")
+            || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty()),
         resumo_concluida,
         criado_em: l.criado_em.clone(),
         atualizado_em: l.atualizado_em.clone(),
@@ -1152,8 +1159,9 @@ pub fn abrir_meu(
         ));
     }
     let resultado_concluida = concluida_da_linha(conn, l)?.map(|(_, v)| v).unwrap_or(Value::Null);
+    // Revisão 11, 3.1: a versão preservada continua aberta para conferência pela identidade, não pelo título.
     let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel
-        || (resumo.ja_concluida && !resumo.titulo.starts_with("Outra versão · ")) {
+        || (resumo.ja_concluida && !resumo.versao_preservada) {
         Value::Null
     } else {
         estado_val
@@ -1172,6 +1180,23 @@ pub fn conferir_resumo(conn: &Connection, id: &str, esperado: &str) -> Resultado
     let esperado = if esperado.is_empty() { None } else { Some(esperado) };
     if atual.as_deref() != esperado {
         return Err(Erro::campo("resumoEsperado", TRABALHO_MUDOU));
+    }
+    Ok(())
+}
+
+/// Revisão 11, 3.7: um cliente antigo não sobrescreve nem retira uma versão recebida de outro caixa sem dizer qual
+/// retrato viu. A ausência da linha continua sendo tratada pelo comando que chamou esta função.
+pub fn exigir_resumo_se_compartilhado(conn: &Connection, id: &str, esperado: Option<&str>) -> Resultado<()> {
+    let id = id.trim();
+    if id.is_empty() || esperado.is_some() {
+        return Ok(());
+    }
+    // A consulta mora em `operacoes` (abaixo desta camada): a conclusão atômica também a usa, sem subir até aqui.
+    if crate::operacoes::trabalho_compartilhado(conn, id)? {
+        return Err(Erro::campo(
+            "resumoEsperado",
+            "Este trabalho também foi alterado em outro caixa. Atualize o aplicativo e abra a versão guardada antes de alterar ou retirar.",
+        ));
     }
     Ok(())
 }
@@ -1342,7 +1367,7 @@ pub fn gerente_abrir_desativado(
     )?;
     let resultado_concluida = concluida_da_linha(conn, &l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     let estado = if resumo.situacao == "sem_conserto" || resumo.formato_incompativel
-        || (resumo.ja_concluida && !resumo.titulo.starts_with("Outra versão · ")) {
+        || (resumo.ja_concluida && !resumo.versao_preservada) {
         Value::Null
     } else {
         estado_val
@@ -1642,6 +1667,7 @@ mod comandos {
     fn trabalho_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AbrirEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        recuperacao::exigir_resumo_se_compartilhado(&tx, &d.id, d.resumo_esperado.as_deref())?;
         if let Some(esperado) = d.resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
         }
@@ -1653,6 +1679,7 @@ mod comandos {
     fn trabalho_descartar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AcaoTrabalhoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        recuperacao::exigir_resumo_se_compartilhado(&tx, &d.id, d.resumo_esperado.as_deref())?;
         if let Some(esperado) = d.resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
         }
@@ -1672,6 +1699,7 @@ mod comandos {
     fn trabalho_gerente_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AcaoTrabalhoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        recuperacao::exigir_resumo_se_compartilhado(&tx, &d.id, d.resumo_esperado.as_deref())?;
         if let Some(esperado) = d.resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
         }
@@ -1683,6 +1711,7 @@ mod comandos {
     fn trabalho_gerente_descartar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AcaoTrabalhoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        recuperacao::exigir_resumo_se_compartilhado(&tx, &d.id, d.resumo_esperado.as_deref())?;
         if let Some(esperado) = d.resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
         }
@@ -2334,12 +2363,14 @@ mod testes {
         assert_eq!(ab_ok["resumo"]["conflitoBase"], false, "sem mudança na conta não há conflito");
         assert_eq!(ab_ok["resumo"]["cadastroMudou"], false, "T081 F5: sem conflito, nada a resolver");
 
-        // Lança nova dívida no crediário (muda conta_receber sem mexer em pessoa.atualizado_em):
+        // Lança nova dívida no crediário (muda conta_receber sem mexer em pessoa.atualizado_em). A tela de hoje manda
+        // `trabalhoId` (vazio fora de um rascunho); sem o campo, a revisão 11 (3.7) recusa o contrato antigo.
         assert_eq!(
             chamar(
                 &mut s,
                 "receber_lancar",
-                json!({ "clienteId": cli_id, "descricao": "Peça extra", "valor": "50,00", "parcelas": 1, "primeiroVencimento": "" })
+                json!({ "clienteId": cli_id, "descricao": "Peça extra", "valor": "50,00", "parcelas": 1,
+                        "primeiroVencimento": "", "trabalhoId": "" })
             )["ok"],
             true
         );

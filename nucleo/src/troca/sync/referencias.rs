@@ -472,8 +472,9 @@ pub fn compactar(conn: &Connection) -> Resultado<usize> {
                  WHERE a.compactada = 0
                    -- 016 (B1): a reserva da conclusão precisa chegar com dados, antes dos efeitos da venda grande.
                    AND a.tabela <> 'trabalho_conclusao'
-                   -- Um computador sem comunicação ainda pode ter editado uma versão antiga.
-                   AND a.tabela <> 'trabalho'
+                   -- 016 (rev. 11, 3.5): o `trabalho` volta a ser compactado. A edição feita sem comunicação sobre
+                   -- uma versão antiga vira outra versão do autor na hora em que a troca a recebe (`preservar_versao_do_autor`),
+                   -- comparando só a versão que vale aqui com a que chegou; nenhuma versão velha do log é lida.
                    AND EXISTS (SELECT 1 FROM alteracao b
                                 WHERE b.tabela = a.tabela AND b.chave = a.chave AND b.compactada = 0
                                   AND (b.ordem > a.ordem OR (b.ordem = a.ordem AND b.id > a.id)))

@@ -104,7 +104,8 @@ fn t081_f4_o_rascunho_segue_a_pessoa_e_so_ela_ve() {
 
     // A Ana continua em B: o mesmo rascunho muda (sem duplicar) e a mudança volta para A.
     recuperacao::registrar_entrada(&b.conn, &b.dispositivo, &ana).unwrap();
-    let g2 = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&g.id, "", "Correia dentada 5PK", true)).unwrap();
+    let g2 = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, peca(&g.id, "", "Correia dentada 5PK", true)))
+        .unwrap();
     assert_eq!(g2.id, g.id, "continua o mesmo rascunho");
     assert_eq!(painel(&b, &ana).meus.len(), 1, "um rascunho só em B");
     trocar(&mut a, &mut b);
@@ -195,7 +196,7 @@ fn t081_f4_editado_nos_dois_nao_vira_conflito_para_o_gerente() {
     let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Amortecedor", true)).unwrap();
     trocar(&mut a, &mut b);
     recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&g.id, "", "Amortecedor A", true)).unwrap();
-    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&g.id, "", "Amortecedor B", true)).unwrap();
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, peca(&g.id, "", "Amortecedor B", true))).unwrap();
     trocar(&mut a, &mut b);
     assert_eq!(contar(&a, "SELECT COUNT(*) FROM sync_conflito WHERE tabela = 'trabalho'"), 0);
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM sync_conflito WHERE tabela = 'trabalho'"), 0);
@@ -308,7 +309,7 @@ fn t096_volta_de_b_para_a_nao_reaproveita_trabalho_sem_id() {
     trocar(&mut a, &mut b);
     let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", &alvo, "Edição A", false)).unwrap();
     trocar(&mut a, &mut b);
-    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&original.id, &alvo, "Edição B", false)).unwrap();
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, peca(&original.id, &alvo, "Edição B", false))).unwrap();
     trocar(&mut a, &mut b);
 
     let novo = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", &alvo, "Nova edição A", false)).unwrap();
@@ -355,7 +356,7 @@ fn t092_venda_concluida_em_a_nao_se_repete_em_b() {
     // O mesmo rascunho guardado com outra chave (uma venda nova na mesma tela) deixa de estar concluído.
     let mut nova = venda("chave-venda-t092-b");
     nova.id = g.id.clone();
-    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, nova).unwrap();
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, nova)).unwrap();
     let outra = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &g.id, "", "").unwrap().unwrap();
     assert!(!outra.resumo.ja_concluida, "a chave nova é outra venda");
     assert_eq!(outra.estado["itens"][0]["nome"], "Correia");
@@ -434,6 +435,56 @@ fn chamar_documento(
     atender(&mut pedido, dados)
 }
 
+/// Revisão 11 (c7): o recebimento real pelo atendente do comando, com a chave da tela.
+fn chamar_recebimento(
+    b: &mut Banco,
+    usuario: &str,
+    chave: &str,
+    dados: serde_json::Value,
+) -> rustinho_nucleo::erro::Resultado<serde_json::Value> {
+    use rustinho_nucleo::{despacho::Pedido, operacoes, receber};
+    let op = operacoes::identificar("receber_baixar", chave, usuario, &dados);
+    let mut acesso = AcessoVenda;
+    let disp = b.dispositivo.clone();
+    let mut pedido =
+        Pedido::novo(&mut b.conn, &disp, usuario, false, false, None, &mut acesso).com_operacao(Some(op));
+    let atender = receber::COMANDOS.iter().find(|c| c.nome == "receber_baixar").unwrap().funcao;
+    atender(&mut pedido, dados)
+}
+
+/// O resumo atual do trabalho neste computador (o que a tela atual manda como `resumoEsperado`).
+fn resumo_de(b: &Banco, id: &str) -> String {
+    b.conn.query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [id], |l| l.get(0)).unwrap()
+}
+
+/// 016 c7: quem altera um trabalho recebido manda a versão que abriu, como a tela faz (`Api.qml`).
+fn conferida(b: &Banco, mut e: GuardarEntrada) -> GuardarEntrada {
+    e.resumo_esperado = Some(resumo_de(b, &e.id));
+    e
+}
+
+/// Um cliente com uma parcela de 100 em aberto, lançada em `b`.
+fn cliente_com_parcela(b: &Banco, usuario: &str) -> (String, String) {
+    use rustinho_nucleo::{pessoas, receber};
+    let mut ficha = pessoas::ficha_nova(&b.conn, "cliente").unwrap();
+    ficha.nome = "Cliente da parcela".into();
+    let cliente = pessoas::salvar(&b.conn, &b.dispositivo, usuario, &ficha).unwrap();
+    let parcelas = receber::lancar(
+        &b.conn,
+        &b.dispositivo,
+        usuario,
+        &receber::LancamentoEntrada {
+            cliente_id: cliente.clone(),
+            descricao: "Parcela de teste".into(),
+            valor: "100".into(),
+            parcelas: 1,
+            primeiro_vencimento: String::new(),
+        },
+    )
+    .unwrap();
+    (cliente, parcelas[0].clone())
+}
+
 fn conferir_uma_venda(b: &Banco, peca: &str) {
     use rustinho_nucleo::estoque;
     assert_eq!(contar(b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 1);
@@ -464,7 +515,7 @@ fn t092_venda_real_nao_se_repete_apos_troca_queda_limpeza_e_edicao_concorrente()
                 chave_operacao: "chave-venda-t092".into(),
                 ..Default::default()
             };
-            recuperacao::guardar(&b.conn, &b.dispositivo, &ana, edicao).unwrap();
+            recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, edicao)).unwrap();
         }
         let venda =
             concluir_documento(&mut a, &ana, &trabalho, &peca, "chave-venda-t092", "venda_concluir", false).unwrap();
@@ -802,7 +853,7 @@ fn t092_carrinho_antigo_exige_conferencia_para_venda_e_orcamento() {
             chave_operacao: chave.clone(),
             ..Default::default()
         };
-        recuperacao::guardar(&b.conn, &b.dispositivo, &ana, edicao).unwrap();
+        recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, edicao)).unwrap();
         trocar(&mut a, &mut b);
         assert!(marcado(&a));
         let chave_documento = if comando == "orcamento_salvar" { format!("{chave}-orc") } else { chave.clone() };
@@ -1104,8 +1155,10 @@ fn carrinho_remontado_conserva_origem_entre_venda_e_orcamento() {
         let chave_a = if primeiro == "venda_concluir" { "chave-a" } else { "chave-a-orc" };
         concluir_documento(&mut a, &ana, &origem, &peca, chave_a, primeiro, false).unwrap();
         chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": origem })).unwrap();
-        // B esvazia como a tela, antes de receber a conclusão de A.
-        chamar_trabalho(&mut b, &ana, "trabalho_concluir", json!({ "id": origem })).unwrap();
+        // B esvazia como a tela, antes de receber a conclusão de A (a tela manda a versão que abriu).
+        let aberta_em_b = resumo_de(&b, &origem);
+        chamar_trabalho(&mut b, &ana, "trabalho_concluir", json!({ "id": origem, "resumoEsperado": aberta_em_b }))
+            .unwrap();
         let remontado = recuperacao::guardar(
             &b.conn,
             &b.dispositivo,
@@ -1241,7 +1294,8 @@ fn c2_edicoes_offline_e_retiradas_guardam_copia_so_para_o_autor() {
         let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Original", true)).unwrap();
         trocar(&mut a, &mut b);
         // Só campos que já existiam: o teste também compila contra o código antigo.
-        recuperacao::guardar(&b.conn, &b.dispositivo, &ana, peca(&original.id, "", "Edição de B", true)).unwrap();
+        recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, peca(&original.id, "", "Edição de B", true)))
+            .unwrap();
         if acao == "editar" {
             recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&original.id, "", "Edição de A", true)).unwrap();
         } else {
@@ -1298,4 +1352,270 @@ fn sha256_de(texto: &str) -> String {
     let mut h = Sha256::new();
     h.update(texto.as_bytes());
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Revisão 11, 2.3.A: a cópia ("Outra versão") e o original são o mesmo recebimento. Concluído por um deles, o outro
+/// não recebe de novo em outro caixa, em qualquer ordem, mesmo com outra chave e com a versão certa. A parcela tem
+/// saldo para a segunda tentativa: quem impede é a trava, não a falta do que receber. A cópia concluída continua
+/// abrindo para conferência (3.1).
+#[test]
+fn c7_recebimento_da_copia_e_do_original_so_acontece_uma_vez() {
+    use rustinho_nucleo::caixa;
+    for copia_primeiro in [false, true] {
+        let (mut a, mut b, ana, _) = loja();
+        let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+        caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+        let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+        trocar(&mut a, &mut b);
+        // A cópia que o Api.qml guarda quando a versão mudou: outro id, com a identidade do original no retrato.
+        let copia = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "origemTrabalhoId": original, "clienteId": cliente, "marcadas": [parcela],
+                            "nota": "edição divergente" }),
+            ..Default::default()
+        })
+        .unwrap()
+        .id;
+        trocar(&mut a, &mut b);
+        let (primeiro, segundo) =
+            if copia_primeiro { (copia.clone(), original.clone()) } else { (original.clone(), copia.clone()) };
+        let entrada = |banco: &Banco, id: &str| {
+            json!({ "trabalhoId": id, "resumoEsperado": resumo_de(banco, id), "clienteId": cliente,
+                    "contas": [parcela], "valor": "30", "forma": "dinheiro" })
+        };
+        let dados = entrada(&a, &primeiro);
+        chamar_recebimento(&mut a, &ana, "c7-primeira", dados).unwrap();
+        let resumo = resumo_de(&a, &primeiro);
+        chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": primeiro, "resumoEsperado": resumo }))
+            .unwrap();
+        trocar(&mut a, &mut b);
+
+        let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &segundo, "", "").unwrap().unwrap();
+        assert!(aberto.resumo.ja_concluida, "copia_primeiro={copia_primeiro}");
+        if !copia_primeiro {
+            let resumo = serde_json::to_value(&aberto.resumo).unwrap();
+            assert_eq!(resumo["versaoPreservada"], true, "a cópia é reconhecida pela identidade");
+            assert_eq!(aberto.estado["nota"], "edição divergente", "a cópia concluída continua abrindo");
+        }
+        let dados = entrada(&b, &segundo);
+        let erro = chamar_recebimento(&mut b, &ana, "c7-outra", dados).unwrap_err();
+        assert!(erro.to_string().contains("já foi concluído"), "copia_primeiro={copia_primeiro}: {erro}");
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1, "copia_primeiro={copia_primeiro}");
+    }
+}
+
+/// Revisão 11, 2.2: o pedido sem o campo `trabalhoId` (contrato antigo) depois de a linha do rascunho ser retirada
+/// não recebe de novo às cegas: a recusa é clara e nada é gravado.
+#[test]
+fn c7_pedido_sem_trabalho_apos_retirada_recebe_recusa_clara() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    let trabalho = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    trocar(&mut a, &mut b);
+    let dados = json!({ "trabalhoId": trabalho, "clienteId": cliente, "contas": [parcela], "valor": "30",
+                        "forma": "dinheiro" });
+    chamar_recebimento(&mut a, &ana, "c7-inicial", dados).unwrap();
+    chamar_trabalho(&mut a, &ana, "trabalho_concluir", json!({ "id": trabalho })).unwrap();
+    trocar(&mut a, &mut b);
+    let antigo = json!({ "clienteId": cliente, "contas": [parcela], "valor": "30", "forma": "dinheiro" });
+    let erro = chamar_recebimento(&mut b, &ana, "c7-sem-trabalho", antigo).unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some("trabalhoId"), "{erro}");
+    assert!(erro.to_string().contains("Atualize o aplicativo"), "{erro}");
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1);
+}
+
+/// Revisão 11, 3.7: sem dizer qual versão viu, ninguém sobrescreve, retira nem conclui o trabalho que veio de outro
+/// caixa. O retrato recebido fica intacto; com a versão certa, segue normal.
+#[test]
+fn c7_sem_resumo_nao_mexe_no_trabalho_recebido() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "A", true)).unwrap();
+    trocar(&mut a, &mut b);
+    let pedidos = [
+        ("trabalho_guardar", json!({ "id": original.id, "tipo": "peca", "titulo": "B", "estado": { "nome": "B" } })),
+        ("trabalho_concluir", json!({ "id": original.id })),
+        ("trabalho_descartar", json!({ "id": original.id, "motivo": "Retirada às cegas" })),
+    ];
+    for (comando, dados) in pedidos {
+        let erro = chamar_trabalho(&mut b, &ana, comando, dados).unwrap_err();
+        assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{comando}: {erro}");
+        let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &original.id, "", "").unwrap().unwrap();
+        assert_eq!(aberto.estado["nome"], "A", "{comando}");
+    }
+    let resumo = resumo_de(&b, &original.id);
+    chamar_trabalho(&mut b, &ana, "trabalho_guardar", json!({
+        "id": original.id, "tipo": "peca", "titulo": "B", "estado": { "nome": "B" }, "resumoEsperado": resumo
+    }))
+    .unwrap();
+
+    // O recebimento real também: o trabalho de recebimento que veio de A só se conclui em B com a versão vista.
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    let trabalho = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    trocar(&mut a, &mut b);
+    let sem_resumo = json!({ "trabalhoId": trabalho, "clienteId": cliente, "contas": [parcela], "valor": "30",
+                             "forma": "dinheiro" });
+    let erro = chamar_recebimento(&mut b, &ana, "c7-cego", sem_resumo).unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{erro}");
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 0);
+    let com_resumo = json!({ "trabalhoId": trabalho, "resumoEsperado": resumo_de(&b, &trabalho),
+                             "clienteId": cliente, "contas": [parcela], "valor": "30", "forma": "dinheiro" });
+    chamar_recebimento(&mut b, &ana, "c7-visto", com_resumo).unwrap();
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM recebimento"), 1);
+}
+
+/// Revisão 12: o trabalho começado aqui e alterado em outro caixa também só muda dizendo qual versão a tela viu. A
+/// linha daqui continua com `pela_troca = 0`; quem mostra que ela passou por outro caixa é o log.
+#[test]
+fn c7_trabalho_daqui_alterado_no_outro_caixa_tambem_pede_a_versao() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "A", true)).unwrap();
+    trocar(&mut a, &mut b);
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, peca(&original.id, "", "B", true))).unwrap();
+    trocar(&mut a, &mut b);
+    let pela_troca: i64 =
+        a.conn.query_row("SELECT pela_troca FROM trabalho WHERE id = ?1", [&original.id], |l| l.get(0)).unwrap();
+    assert_eq!(pela_troca, 0, "o trabalho começado em A continua marcado como daqui");
+    let pedidos = [
+        ("trabalho_guardar", json!({ "id": original.id, "tipo": "peca", "titulo": "A2", "estado": { "nome": "A2" } })),
+        ("trabalho_concluir", json!({ "id": original.id })),
+        ("trabalho_descartar", json!({ "id": original.id, "motivo": "Retirada às cegas" })),
+    ];
+    for (comando, dados) in pedidos {
+        let erro = chamar_trabalho(&mut a, &ana, comando, dados).unwrap_err();
+        assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{comando}: {erro}");
+        let aberto = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &original.id, "", "").unwrap().unwrap();
+        assert_eq!(aberto.estado["nome"], "B", "{comando}: a edição de B continua");
+    }
+    let resumo = resumo_de(&a, &original.id);
+    chamar_trabalho(&mut a, &ana, "trabalho_guardar", json!({
+        "id": original.id, "tipo": "peca", "titulo": "A2", "estado": { "nome": "A2" }, "resumoEsperado": resumo
+    }))
+    .unwrap();
+
+    // O recebimento real: começado em A, alterado em B; em A só se conclui com a versão vista.
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    let trabalho = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, GuardarEntrada {
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [] }),
+        ..Default::default()
+    })
+    .unwrap()
+    .id;
+    trocar(&mut a, &mut b);
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, GuardarEntrada {
+        id: trabalho.clone(),
+        tipo: "receber".into(),
+        alvo_id: cliente.clone(),
+        estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+        ..Default::default()
+    }))
+    .unwrap();
+    trocar(&mut a, &mut b);
+    let sem_resumo = json!({ "trabalhoId": trabalho, "clienteId": cliente, "contas": [parcela], "valor": "30",
+                             "forma": "dinheiro" });
+    let erro = chamar_recebimento(&mut a, &ana, "c7-daqui-cego", sem_resumo).unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"), "{erro}");
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM recebimento"), 0);
+    let com_resumo = json!({ "trabalhoId": trabalho, "resumoEsperado": resumo_de(&a, &trabalho),
+                             "clienteId": cliente, "contas": [parcela], "valor": "30", "forma": "dinheiro" });
+    chamar_recebimento(&mut a, &ana, "c7-daqui-visto", com_resumo).unwrap();
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM recebimento"), 1);
+}
+
+/// Quantas versões deste trabalho ainda guardam conteúdo no log deste computador.
+fn versoes_com_conteudo(b: &Banco, id: &str) -> i64 {
+    b.conn
+        .query_row(
+            "SELECT COUNT(*) FROM alteracao WHERE tabela = 'trabalho' AND chave = json_array(?1) AND dados IS NOT NULL",
+            [id],
+            |l| l.get(0),
+        )
+        .unwrap()
+}
+
+/// 016 (revisão 11, 3.5): o rascunho guardado muitas vezes não faz o log crescer para sempre. Depois da compactação
+/// fica só a versão que vale (nenhuma, se ele saiu). A edição feita sem comunicação continua com a pessoa, como outra
+/// versão, mesmo com os dois computadores compactando antes e depois da troca.
+#[test]
+fn c7_versoes_velhas_do_trabalho_saem_do_log_sem_perder_a_edicao_concorrente() {
+    let (mut a, mut b, ana, _) = loja();
+    let retirado = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Retirado 0", true)).unwrap();
+    let aberto = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Aberto 0", true)).unwrap();
+    for i in 1..=40 {
+        recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&retirado.id, "", &format!("Retirado {i}"), true))
+            .unwrap();
+        recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&aberto.id, "", &format!("Aberto {i}"), true)).unwrap();
+    }
+    chamar_trabalho(&mut a, &ana, "trabalho_descartar", json!({ "id": retirado.id, "motivo": "Não precisa mais" }))
+        .unwrap();
+    sync::compactar(&a.conn).unwrap();
+    assert_eq!(versoes_com_conteudo(&a, &retirado.id), 0, "o rascunho que saiu não deixa conteúdo no log");
+    assert_eq!(versoes_com_conteudo(&a, &aberto.id), 1, "do rascunho aberto fica só a versão que vale");
+
+    // Os dois computadores partem da mesma versão e editam sem comunicação.
+    trocar(&mut a, &mut b);
+    recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&aberto.id, "", "Edição de A", true)).unwrap();
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, conferida(&b, peca(&aberto.id, "", "Edição de B", true)))
+        .unwrap();
+    sync::compactar(&a.conn).unwrap();
+    sync::compactar(&b.conn).unwrap();
+    trocar(&mut a, &mut b);
+    sync::compactar(&a.conn).unwrap();
+    sync::compactar(&b.conn).unwrap();
+    trocar(&mut a, &mut b);
+    sync::compactar(&a.conn).unwrap();
+    sync::compactar(&b.conn).unwrap();
+    for (nome, banco) in [("A", &a), ("B", &b)] {
+        let meus = painel(banco, &ana).meus;
+        let conteudos: Vec<String> = meus
+            .iter()
+            .map(|r| {
+                let aberto = recuperacao::abrir_meu(&banco.conn, &banco.dispositivo, &ana, &r.id, "", "")
+                    .unwrap()
+                    .unwrap();
+                aberto.estado["nome"].as_str().unwrap_or("").to_string()
+            })
+            .collect();
+        assert!(conteudos.iter().any(|c| c == "Edição de A"), "{nome}: {conteudos:?}");
+        assert!(conteudos.iter().any(|c| c == "Edição de B"), "{nome}: {conteudos:?}");
+        assert!(versoes_com_conteudo(banco, &aberto.id) <= 1, "{nome}: o log não guarda as versões velhas");
+        assert_eq!(versoes_com_conteudo(banco, &retirado.id), 0, "{nome}");
+    }
 }

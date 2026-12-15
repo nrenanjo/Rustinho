@@ -100,6 +100,9 @@ FocusScope {
         }
         venda = r.dados
         recalcular()
+        // Revisão 11, 2.2.B: o gerente conferindo a devolução de um usuário desativado parte do retrato aberto.
+        if (trabalhoDesativadoId !== "")
+            rascunho.fixarInicioDesativado()
     }
 
     function entrada() {
@@ -150,6 +153,8 @@ FocusScope {
             return
         }
         rascunho.concluir()
+        // Revisão 11, 3.3: a próxima devolução nesta tela é outro trabalho.
+        trabalhoDesativadoId = ""
         feita = r.dados
         feita.trocar = trocar
         if (trocar && feita.valeId) {

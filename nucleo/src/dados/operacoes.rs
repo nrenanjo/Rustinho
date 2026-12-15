@@ -30,6 +30,8 @@ pub struct Operacao {
     pub usuario_id: String,
     /// ID do trabalho enviado pela tela, independente da chave da operação.
     pub trabalho_id: String,
+    /// A tela mandou o campo `trabalhoId` (mesmo vazio). Sem ele, é o contrato antigo, que só associa pela chave.
+    pub trabalho_id_informado: bool,
     /// Versão vista pela tela; os atendentes conferem antes do COMMIT.
     pub resumo_esperado: Option<String>,
     /// SHA-256 dos dados do comando em forma canônica, sem a chave e sem senhas.
@@ -68,6 +70,7 @@ pub fn identificar(comando: &str, chave_da_tela: &str, usuario_id: &str, dados: 
         comando: comando.to_string(),
         usuario_id: usuario_id.to_string(),
         trabalho_id: dados["trabalhoId"].as_str().unwrap_or("").trim().to_string(),
+        trabalho_id_informado: dados.get("trabalhoId").is_some(),
         resumo_esperado: dados["resumoEsperado"].as_str().map(str::to_owned),
         pedido: pedido(dados),
         abertura: 0,
@@ -202,6 +205,24 @@ pub fn comandos_do_tipo(tipo: &str) -> &'static [&'static str] {
     TIPOS_E_COMANDOS.iter().find(|(t, _)| *t == tipo).map(|(_, c)| *c).unwrap_or(&[])
 }
 
+/// O trabalho existe aqui e passou por outro caixa: veio de lá (`pela_troca`) ou, começado aqui, recebeu de lá uma
+/// versão. O log conserva o computador de cada versão, mesmo depois de compactada (revisão 12: a linha começada aqui
+/// e editada em outro caixa continua com `pela_troca = 0`). Mora aqui, e não em `recuperacao`, porque a conclusão
+/// atômica abaixo também a usa: a camada de dados não chama a de cima (regra de modularização do dono, 15/12).
+pub fn trabalho_compartilhado(conn: &Connection, id: &str) -> Resultado<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(
+             SELECT 1 FROM trabalho t
+              WHERE t.id = ?1
+                AND (t.pela_troca <> 0
+                     OR EXISTS(SELECT 1 FROM alteracao a
+                                WHERE a.tabela = 'trabalho' AND a.chave = json_array(t.id)
+                                  AND a.dispositivo <> COALESCE((SELECT valor FROM config WHERE chave = 'dispositivo_id'), ''))))",
+        [id],
+        |l| l.get(0),
+    )?)
+}
+
 /// 016 T092 (análise 37, achado 1): a operação concluída marca, NA MESMA transação, o rascunho desta pessoa com a mesma
 /// chave (o resumo e a resposta da primeira vez). A `operacao_feita` é de cada computador; a marca viaja com o rascunho,
 /// e o outro computador da loja reconhece a operação já concluída em vez de deixar fazê-la de novo pelo "Continuar".
@@ -239,6 +260,15 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
         // O ID explícito continua válido depois de a tela retirar a linha do rascunho. Sem ele, preserva-se o
         // contrato dos clientes antigos, que associam pela chave.
         let candidatos: Vec<(String, bool)> = if atomica && !op.trabalho_id.is_empty() {
+            // Revisão 11, 3.7: um trabalho que passou por outro caixa só se conclui dizendo qual versão a tela viu.
+            if op.resumo_esperado.is_none() {
+                if trabalho_compartilhado(tx, &op.trabalho_id)? {
+                    return Err(crate::erro::Erro::campo(
+                        "resumoEsperado",
+                        "Este trabalho também foi alterado em outro caixa. Atualize o aplicativo e abra a versão guardada antes de confirmar.",
+                    ));
+                }
+            }
             let linha: Option<(String, String, bool)> = tx
                 .query_row(
                     "SELECT tipo, usuario_id, concluida_resultado IS NOT NULL FROM trabalho WHERE id = ?1",
@@ -286,6 +316,32 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                 .map(|(id, _, marcada)| (id, marcada))
                 .collect()
         };
+        // Revisão 11, 3.7: o contrato antigo (sem o campo trabalhoId) só se reconhece pela linha do rascunho. Retirada
+        // a linha, ele não pode confirmar de novo o que já foi concluído nem operar trabalho compartilhado às cegas.
+        if atomica && !op.trabalho_id_informado && candidatos.is_empty() {
+            let repetida: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operacao_hex = ?1)",
+                [&operacao_hex],
+                |l| l.get(0),
+            )?;
+            if repetida {
+                return Err(crate::erro::Erro::validacao(
+                    "Este trabalho já foi concluído. Confira o que foi gravado antes de repetir.",
+                ));
+            }
+            let compartilhado: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM trabalho WHERE usuario_id = ?1 AND tipo = ?2)
+                     OR EXISTS(SELECT 1 FROM trabalho_conclusao WHERE operador_id = ?1 AND comando = ?3)",
+                params![op.usuario_id, tipo, op.comando],
+                |l| l.get(0),
+            )?;
+            if compartilhado {
+                return Err(crate::erro::Erro::campo(
+                    "trabalhoId",
+                    "Este trabalho é compartilhado entre caixas. Atualize o aplicativo e abra o trabalho guardado antes de confirmar.",
+                ));
+            }
+        }
         for (id, ja_concluida) in candidatos {
             if atomica {
                 let origem = origem_do_carrinho(tx, &id)?;
@@ -305,7 +361,8 @@ pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Valu
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         crate::tempo::novo_id(),
-                        &id,
+                        // Revisão 11, 2.3.A: a identidade comum (a origem da cópia), para a trava valer nos dois sentidos.
+                        &origem,
                         &op.comando,
                         &operacao_hex,
                         &op.usuario_id,

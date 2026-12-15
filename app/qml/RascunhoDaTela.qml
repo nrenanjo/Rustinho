@@ -21,6 +21,15 @@ QtObject {
     property bool falhou: false
     // Aberto pelo gerente a partir do rascunho de outra pessoa (só conferência).
     property string desativadoId: ""
+    // Revisão 11, 2.2.B: o retrato com que o gerente abriu o trabalho do usuário desativado. Sem mudança, não há o que
+    // guardar; com mudança, ela não pode ser guardada, e a saída avisa da perda em vez de dizer que guardou.
+    property string retratoInicialDesativado: ""
+
+    // A tela chama depois de restaurar o trabalho do usuário desativado.
+    function fixarInicioDesativado() {
+        retratoInicialDesativado = JSON.stringify(retrato())
+        falhou = false
+    }
 
     property Timer espera: Timer {
         interval: 600
@@ -36,13 +45,25 @@ QtObject {
         rascunhoId = ""
         status = ""
         falhou = false
+        retratoInicialDesativado = ""
     }
 
-    // `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
+    // `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou. Devolve false sem
+    // `falhou` quando não havia o que guardar, e false com `falhou` quando havia e não foi guardado.
     function guardar(anotar) {
         espera.stop()
-        if (desativadoId !== "")
+        if (desativadoId !== "") {
+            const semMudanca = retratoInicialDesativado !== ""
+                    ? JSON.stringify(retrato()) === retratoInicialDesativado
+                    : !temOQueGuardar()
+            if (semMudanca) {
+                falhou = false
+                return false
+            }
+            status = "Alterações deste trabalho não podem ser guardadas"
+            falhou = true
             return false
+        }
         if (!temOQueGuardar()) {
             // A pessoa desfez tudo: o rascunho velho sai, para não reaparecer nos Rascunhos.
             if (rascunhoId !== "") {

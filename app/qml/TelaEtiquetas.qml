@@ -145,6 +145,9 @@ FocusScope {
                               ? "Rascunho retomado (" + rec.resumo.atualizadoTexto + ")" : "Rascunho retomado"
         }
         _pronta = true
+        // Revisão 11, 2.2.B: o gerente conferindo a lista de um usuário desativado parte do retrato aberto.
+        if (trabalhoDesativadoId !== "")
+            rascunho.fixarInicioDesativado()
     }
 
     function adicionar(id, quantidade) {

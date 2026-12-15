@@ -251,14 +251,30 @@ QtObject {
         return d
     }
 
+    // O núcleo devolve os campos em ordem alfabética: a comparação de dois retratos não depende da ordem.
+    function _canonico(v) {
+        if (Array.isArray(v))
+            return "[" + v.map(x => _canonico(x === undefined ? null : x)).join(",") + "]"
+        if (v !== null && typeof v === "object")
+            return "{" + Object.keys(v).filter(k => v[k] !== undefined && typeof v[k] !== "function").sort()
+                .map(k => JSON.stringify(k) + ":" + _canonico(v[k])).join(",") + "}"
+        return JSON.stringify(v === undefined ? null : v)
+    }
+
+    // Revisão 11, 3.4: os dados com a versão vista do trabalho. O pedido que o gerente autoriza precisa ser o mesmo
+    // que se repete depois da senha, então quem pede autorização já o monta completo.
+    function comResumo(comando, dados) {
+        const d = Object.assign({}, dados === undefined ? {} : dados)
+        const id = d.trabalhoId || (comando.startsWith("trabalho_") ? d.id : "")
+        if (id && d.resumoEsperado === undefined && _resumosTrabalho[id] !== undefined)
+            d.resumoEsperado = _resumosTrabalho[id]
+        return d
+    }
+
     function chamar(comando, dados) {
         let d = dados === undefined ? {} : dados
-        if (d && typeof d === "object" && !Array.isArray(d)) {
-            d = Object.assign({}, d)
-            const id = d.trabalhoId || (comando.startsWith("trabalho_") ? d.id : "")
-            if (id && d.resumoEsperado === undefined && _resumosTrabalho[id] !== undefined)
-                d.resumoEsperado = _resumosTrabalho[id]
-        }
+        if (d && typeof d === "object" && !Array.isArray(d))
+            d = comResumo(comando, d)
         const texto = Sistema.chamar(comando, JSON.stringify(d))
         const r = interpretar(comando, texto)
         if (!r.ok && r.campo === "resumoEsperado") {
@@ -266,10 +282,21 @@ QtObject {
             // recebida. Repetir a mesma tentativa não cria cópias.
             if (comando === "trabalho_guardar" && d.id && d.estado && d.tipo !== "pendencias_xml") {
                 const chave = d.id + "|" + JSON.stringify(d.estado)
+                const estado = Object.assign({}, d.estado, {
+                    origemTrabalhoId: d.estado.origemTrabalhoId || d.id
+                })
+                // Revisão 11, 2.2.A: a cópia lembrada só vale se ainda existe com este mesmo preenchimento; retirada
+                // ou alterada em outro lugar, guarda-se outra em vez de afirmar o que não está guardado.
+                const idDaCopia = _copiasTrabalho[chave]
+                if (idDaCopia) {
+                    const aberta = interpretar("trabalho_abrir",
+                                               Sistema.chamar("trabalho_abrir", JSON.stringify({ id: idDaCopia })))
+                    if (!aberta.ok || !aberta.dados || !aberta.dados.resumo
+                            || aberta.dados.resumo.id !== idDaCopia
+                            || _canonico(aberta.dados.estado) !== _canonico(estado))
+                        delete _copiasTrabalho[chave]
+                }
                 if (!_copiasTrabalho[chave]) {
-                    const estado = Object.assign({}, d.estado, {
-                        origemTrabalhoId: d.estado.origemTrabalhoId || d.id
-                    })
                     const copia = Object.assign({}, d, {
                         id: "", estado: estado, anotar: true,
                         titulo: "Outra versão · " + (d.titulo || "Rascunho")
@@ -299,8 +326,12 @@ QtObject {
             }
         }
         if (r.ok && (comando === "trabalho_concluir" || comando === "trabalho_descartar"
-                     || comando === "trabalho_gerente_concluir" || comando === "trabalho_gerente_descartar"))
+                     || comando === "trabalho_gerente_concluir" || comando === "trabalho_gerente_descartar")) {
             delete _resumosTrabalho[d.id]
+            for (const chaveDaCopia of Object.keys(_copiasTrabalho))
+                if (_copiasTrabalho[chaveDaCopia] === d.id)
+                    delete _copiasTrabalho[chaveDaCopia]
+        }
         if (r.ok && comando === "sair") {
             _resumosTrabalho = ({})
             _copiasTrabalho = ({})

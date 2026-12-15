@@ -270,7 +270,8 @@ fn telas_mandam_a_chave() {
     let main = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/qml/Main.qml")).unwrap();
     for f in ["function chamarGerente(", "function chamarGerenteDemorado("] {
         let c = corpo(&main, f);
-        assert!(c.contains("dados = Api.comChave(dados, chave)"), "{f} manda a chave: {c}");
+        // Revisão 11, 3.4: a versão vista do trabalho entra junto, antes da senha do gerente.
+        assert!(c.contains("dados = Api.comResumo(comando, Api.comChave(dados, chave))"), "{f} manda a chave: {c}");
     }
     let enc =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/qml/SecaoEncomendas.qml")).unwrap();

@@ -263,11 +263,24 @@ ApplicationWindow {
             Qt.callLater(() => lerCodigo(c => avisar("Código lido: " + c, "ok")))
     }
 
-    function trocarUsuario() {
-        if (!guardarRascunhosDaPilha()) {
-            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de trocar de usuário.", "erro")
+    // Revisão 11, 3.2: uma falha que não passa não prende a pessoa. Ela fica sabendo o que se perde e escolhe.
+    // Quando a própria tela já abriu a sua pergunta ao tentar guardar (o carrinho que mudou em outro caixa, com a
+    // edição guardada como outra versão), é ela que conduz: a pergunta geral não cobre a dela.
+    function guardarAntesDeSair(texto, textoBotao, seguirSemGuardar) {
+        const perguntaAntes = dialogo.visible
+        if (guardarRascunhosDaPilha())
+            return true
+        if (!perguntaAntes && dialogo.visible)
+            return false
+        confirmar("Alterações não guardadas", texto, textoBotao, seguirSemGuardar, "perigo")
+        return false
+    }
+
+    function trocarUsuario(aceitouPerda) {
+        if (aceitouPerda !== true
+                && !guardarAntesDeSair("Parte do preenchimento não pôde ser guardada e será perdida ao trocar de usuário.",
+                                       "Trocar sem guardar", () => janela.trocarUsuario(true)))
             return
-        }
         Tema.oculto = true
         Api.chamar("sair")
         atualizarEstado()
@@ -390,7 +403,8 @@ ApplicationWindow {
         if (!aberto || !aberto.resumo)
             return
         const res = aberto.resumo
-        if (res.jaConcluida && !res.titulo.startsWith("Outra versão · ")) {
+        // Revisão 11, 3.1: a versão preservada de outro caixa é reconhecida pela identidade (núcleo), não pelo título.
+        if (res.jaConcluida && !res.versaoPreservada) {
             confirmar(
                 "Operação já concluída",
                 "Esta operação já tinha sido confirmada e gravada antes da interrupção"
@@ -429,6 +443,8 @@ ApplicationWindow {
             )
             return
         }
+        if (res.jaConcluida && res.versaoPreservada)
+            avisar("Esta operação já foi concluída. Você pode conferir o que foi guardado; uma nova confirmação será recusada.", "info")
         // T081 F3: aberta pelos Rascunhos, a ficha volta para lá ao ser salva.
         const vemDosRascunhos = !!(pilha.currentItem && pilha.currentItem.objectName === "telaRascunhos")
         const mapaTelas = {
@@ -554,7 +570,8 @@ ApplicationWindow {
     function chamarGerenteDemorado(comando, dados, texto, depois, chave) {
         if (formaErradaGerente(comando, dados, depois))
             return
-        dados = Api.comChave(dados, chave)
+        // Revisão 11, 3.4: a versão vista do trabalho entra antes da senha; o que o gerente autoriza é o que se repete.
+        dados = Api.comResumo(comando, Api.comChave(dados, chave))
         Api.chamarDemorado(comando, dados, texto, r => {
             const pedeSenha = !r.ok && (r.campo === "gerente" || r.campo === "precos")
                               && !(estado.usuario && estado.usuario.gerente)
@@ -587,7 +604,7 @@ ApplicationWindow {
     function chamarGerente(comando, dados, depois, chave) {
         if (formaErradaGerente(comando, dados, depois))
             return
-        dados = Api.comChave(dados, chave)
+        dados = Api.comResumo(comando, Api.comChave(dados, chave))
         const r = Api.chamar(comando, dados)
         const pedeSenha = !r.ok && (r.campo === "gerente" || r.campo === "precos")
                           && !(estado.usuario && estado.usuario.gerente)
@@ -1299,14 +1316,14 @@ ApplicationWindow {
         return guardarRascunhosDaPilha()
     }
 
-    function abrirBuscaLivreF11() {
+    function abrirBuscaLivreF11(aceitouPerda) {
         const tela = pilha.currentItem
         if (!tela)
             return
-        if (!antesDeSairPorAtalho()) {
-            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de sair.", "erro")
+        if (aceitouPerda !== true
+                && !guardarAntesDeSair("Parte do preenchimento não pôde ser guardada e será perdida ao abrir a busca.",
+                                       "Abrir sem guardar", () => janela.abrirBuscaLivreF11(true)))
             return
-        }
         const foco = janela.activeFocusItem
         const snap = {
             tela: tela,
@@ -1997,11 +2014,13 @@ ApplicationWindow {
     property string comandoCriticoSimulado: ""
     property var avaliacaoFechamentoAtual: null
 
-    function fecharComBackup() {
-        if (!guardarRascunhosDaPilha()) {
-            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de fechar.", "erro")
+    // Revisão 11, 3.2: a pessoa aceitou fechar sem guardar o que não passou; vale só para este fechamento.
+    property bool perdaAceitaAoFechar: false
+    function fecharComBackup(aceitouPerda) {
+        if (aceitouPerda !== true
+                && !guardarAntesDeSair("Parte do preenchimento não pôde ser guardada e será perdida ao fechar.",
+                                       "Fechar sem guardar", () => janela.fecharComBackup(true)))
             return
-        }
         fechando.visible = true
         esperaFechar.start()
     }
@@ -2029,17 +2048,24 @@ ApplicationWindow {
             return true
         if (fechar)
             fechar.accepted = false
+        const aceitouPerda = perdaAceitaAoFechar
+        perdaAceitaAoFechar = false
         const cmdAtivo = Api.comandoAtivo() || comandoCriticoSimulado || (espera.visible ? "operacao_em_andamento" : "")
         const comRascunho = telaComRascunhoNaPilha()
         const temRascunho = comRascunho !== null
-        if (!guardarRascunhosDaPilha()) {
-            avisar("Não foi possível guardar todo o preenchimento. Confira a tela antes de fechar.", "erro")
+        if (!aceitouPerda
+                && !guardarAntesDeSair("Parte do preenchimento não pôde ser guardada e será perdida ao fechar.",
+                                       "Fechar sem guardar", () => {
+                                           janela.perdaAceitaAoFechar = true
+                                           janela.close()
+                                       }))
             return false
-        }
+        // Com a perda já aceita, o rascunho não entra de novo na pergunta: ela diria "já está guardado" sobre o que
+        // não pôde ser guardado. Uma gravação ainda em curso continua sendo perguntada.
         let r = Api.chamar("trabalho_fechamento_avaliar", {
             comandoAtivo: cmdAtivo,
-            telaAtiva: comRascunho && comRascunho.nomeNaNavegacao ? comRascunho.nomeNaNavegacao : "",
-            temRascunhoAberto: temRascunho
+            telaAtiva: !aceitouPerda && comRascunho && comRascunho.nomeNaNavegacao ? comRascunho.nomeNaNavegacao : "",
+            temRascunhoAberto: temRascunho && !aceitouPerda
         })
         if (!r.ok && (cmdAtivo !== "" || Sistema.ocupado()))
             r = { ok: true, dados: fechamentoComOperacaoRodando(cmdAtivo) }
@@ -2051,7 +2077,7 @@ ApplicationWindow {
                 r.dados.textoSair || "Sair mesmo assim",
                 () => {
                     janela.comandoCriticoSimulado = ""
-                    janela.fecharComBackup()
+                    janela.fecharComBackup(aceitouPerda)
                 },
                 "perigo"
             )
@@ -2060,10 +2086,10 @@ ApplicationWindow {
         if (temMudancaSemSalvarNaPilha()) {
             confirmar("Há mudanças sem salvar",
                       "O que foi mudado nesta tela e ainda não foi salvo se perde ao fechar. Sair mesmo assim?",
-                      "Sair sem salvar", () => janela.fecharComBackup(), "perigo")
+                      "Sair sem salvar", () => janela.fecharComBackup(aceitouPerda), "perigo")
             return false
         }
-        fecharComBackup()
+        fecharComBackup(aceitouPerda)
         return false
     }
 

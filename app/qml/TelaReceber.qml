@@ -25,6 +25,8 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     property string rascunhoId: ""
+    // Revisão 11, 2.3.A: a cópia de um trabalho guarda o ID da origem; o recebimento dela é o mesmo do original.
+    property string origemTrabalhoId: ""
     property string rascunhoStatus: ""
     property bool rascunhoFalhou: false
     // 016 T088: a situação do caixa deste computador, com a mesma regra da venda (TelaVender): o recebimento do
@@ -36,6 +38,7 @@ FocusScope {
 
     function coletarRetrato() {
         return {
+            origemTrabalhoId: origemTrabalhoId,
             clienteId: clienteId,
             marcadas: marcadas,
             todas: todas,
@@ -65,6 +68,7 @@ FocusScope {
     function restaurarRetrato(est) {
         if (!est || typeof est !== "object")
             return
+        origemTrabalhoId = typeof est.origemTrabalhoId === "string" ? est.origemTrabalhoId : ""
         todas = !!est.todas
         if (typeof est.busca === "string")
             busca.texto = est.busca
@@ -117,20 +121,14 @@ FocusScope {
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "")
             return false
+        // Revisão 11, 2.3.B: desmarcar todas as parcelas do cliente por um momento ainda é a mesma operação. Com o
+        // cliente aberto, o retrato vazio também se guarda (o ID e a chave continuam, e remarcar não cria outra
+        // operação). Sem cliente (a janelinha de lançar fechada vazia), N1: o rascunho obsoleto sai.
         if (!temRascunhoSignificativo()) {
-            // N1: quando a pessoa limpa as seleções ou fecha a janelinha sem nada preenchido,
-            // remove o rascunho obsoleto para não reaparecer no Início.
-            if (rascunhoId !== "") {
-                Api.chamar("trabalho_concluir", {
-                    id: rascunhoId,
-                    tipo: "receber",
-                    alvoId: clienteId || lancar.cliente || ""
-                })
-                rascunhoId = ""
-                rascunhoStatus = ""
-                rascunhoFalhou = false
-            }
-            return false
+            if (rascunhoId !== "" && clienteId === "")
+                encerrarRascunhoVazio()
+            if (rascunhoId === "" || clienteId === "")
+                return false
         }
         const nomeCli = conta && conta.nome ? conta.nome : (campoCliente.texto.trim() || "Cliente")
         const tituloRec = lancar.opened
@@ -158,6 +156,25 @@ FocusScope {
         return false
     }
 
+    // N1: a pessoa saiu da operação sem nada escolhido (fechou a janelinha vazia, voltou ou trocou de cliente): o
+    // rascunho obsoleto sai do Início, e a próxima operação começa com outro ID e outra chave.
+    function encerrarRascunhoVazio() {
+        timerRascunhoReceber.stop()
+        if (trabalhoDesativadoId !== "" || rascunhoId === "" || temRascunhoSignificativo())
+            return
+        Api.chamar("trabalho_concluir", {
+            id: rascunhoId,
+            tipo: "receber",
+            alvoId: clienteId || lancar.cliente || ""
+        })
+        rascunhoId = ""
+        origemTrabalhoId = ""
+        pagar.chave = ""
+        lancar.chave = ""
+        rascunhoStatus = ""
+        rascunhoFalhou = false
+    }
+
     function concluirRascunho() {
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "") {
@@ -173,7 +190,11 @@ FocusScope {
                 alvoId: clienteId || lancar.cliente || ""
             })
         }
+        // A operação terminou: a próxima começa com outro ID e outras chaves.
         rascunhoId = ""
+        origemTrabalhoId = ""
+        pagar.chave = ""
+        lancar.chave = ""
         rascunhoStatus = ""
         rascunhoFalhou = false
     }
@@ -185,6 +206,9 @@ FocusScope {
             janela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
                 trabalhoDesativadoId = ""
                 rascunhoId = ""
+                origemTrabalhoId = ""
+                pagar.chave = ""
+                lancar.chave = ""
                 rascunhoStatus = ""
                 rascunhoFalhou = false
                 if (depois)
@@ -202,6 +226,9 @@ FocusScope {
             })
         }
         rascunhoId = ""
+        origemTrabalhoId = ""
+        pagar.chave = ""
+        lancar.chave = ""
         rascunhoStatus = ""
         rascunhoFalhou = false
         if (depois)
@@ -227,6 +254,25 @@ FocusScope {
     }
 
     function abrirCliente(id) {
+        // Revisão 11, 2.3.B: outro cliente é outra operação. O que estava escolhido fica nos Rascunhos (nada se
+        // perde); a próxima começa com outro ID e outras chaves.
+        if (clienteId !== "" && id !== clienteId && trabalhoDesativadoId === "") {
+            if (temRascunhoSignificativo()) {
+                if (!guardarRascunhoAgora(true)) {
+                    janela.avisar("Não foi possível guardar o recebimento anterior. Confira a tela antes de trocar de cliente.", "erro")
+                    return
+                }
+            } else {
+                encerrarRascunhoVazio()
+            }
+            timerRascunhoReceber.stop()
+            rascunhoId = ""
+            origemTrabalhoId = ""
+            pagar.chave = ""
+            lancar.chave = ""
+            rascunhoStatus = ""
+            rascunhoFalhou = false
+        }
         clienteId = id
         marcadas = []
         carregarConta()
@@ -328,8 +374,8 @@ FocusScope {
                                              () => tela.descartarRascunho(() => janela.voltar()),
                                              () => tela.guardarRascunhoAgora(true))
         } else {
-            if (rascunhoId !== "")
-                guardarRascunhoAgora()
+            // N1: voltar sem nada escolhido encerra o rascunho vazio (a seleção vazia só se guarda com a tela aberta).
+            encerrarRascunhoVazio()
             janela.voltar()
         }
     }
@@ -773,7 +819,7 @@ FocusScope {
         property var calc: null
         property string forma: "dinheiro"
         property string erro: ""
-        // FALHA-04: chave deste recebimento (nova a cada vez que a janela abre).
+        // FALHA-04: chave deste recebimento (nova a cada operação; a mesma operação guardada a conserva).
         property string chave: ""
         width: Math.min(660, Tema.largura - 24)
 
@@ -783,7 +829,10 @@ FocusScope {
                      trabalhoId: tela.trabalhoDesativadoId || tela.rascunhoId }
         }
         function abrirCom() {
-            chave = Api.novaChave()
+            // Revisão 11, 2.3.B: reabrir o pagamento da mesma operação guardada mantém a chave; ela se renova quando
+            // a operação termina, é descartada ou a pessoa troca de cliente.
+            if (chave === "" || (tela.rascunhoId === "" && tela.origemTrabalhoId === ""))
+                chave = Api.novaChave()
             erro = ""
             if (opened)
                 janela.rolarSuave(rolagemPagar, 0)

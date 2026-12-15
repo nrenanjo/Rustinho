@@ -113,6 +113,10 @@ FocusScope {
             return
         }
         fechar.abrirCom(est)
+        // Revisão 11, 2.2.B: o gerente conferindo a contagem de um usuário desativado: o retrato aberto é o ponto de
+        // partida; só uma mudança dele conta como "não guardado" na saída.
+        if (trabalhoDesativadoId !== "")
+            rascunho.fixarInicioDesativado()
         rascunho.status = rec.resumo && rec.resumo.atualizadoTexto
                           ? "Rascunho retomado (" + rec.resumo.atualizadoTexto + ")" : "Rascunho retomado"
     }
@@ -736,6 +740,8 @@ FocusScope {
             }
             // T081 F1: fechado o caixa, a contagem sai dos Rascunhos (e os campos se esvaziam, para não voltar).
             rascunho.concluir()
+            // Revisão 11, 3.3: o próximo fechamento nesta tela é outro trabalho, não o do usuário desativado.
+            tela.trabalhoDesativadoId = ""
             contado.texto = ""
             obs.texto = ""
             fechar.close()
