@@ -3797,9 +3797,11 @@ mod testes {
         let an_id = an.resumo();
         let novos = [an, p1, q];
 
+        let mut ordens_visitadas = Vec::new();
         for (quando, ordem) in [("2026-12-03T01:10:29Z", Less), ("2026-12-03T01:00:00Z", Greater)] {
             let av2 = assinar_av2(quando);
-            assert_eq!(av2.resumo().cmp(&av1.resumo()), ordem, "ordem dos resumos");
+            let ordem_observada = av2.resumo().cmp(&av1.resumo());
+            assert_eq!(ordem_observada, ordem, "ordem dos resumos");
             let mut guardados = l.eventos.clone();
             guardados.push(av2.clone());
             let e = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &guardados, &[], &novos);
@@ -3807,7 +3809,9 @@ mod testes {
             assert!(e.conta(&x_id).is_some(), "X vale ({ordem:?})");
             assert!(e.conta(&bia_id).unwrap().nos.contains_key(&p2.resumo()), "P'' vale ({ordem:?})");
             assert_eq!(e.saldo(&davi_id, &av2.resumo()), Some(2 + 1), "A_v2 soma P'' ({ordem:?})");
+            ordens_visitadas.push(ordem_observada);
         }
+        assert_eq!(ordens_visitadas, [Less, Greater], "ordens de fecho visitadas");
     }
 
     /// 010 (T015, parecer 50, B-2): o aceitar que cita o id de uma criação (a da própria Bia) não fica segurado: a
