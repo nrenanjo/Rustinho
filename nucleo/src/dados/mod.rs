@@ -9,5 +9,6 @@ pub mod excecao;
 pub mod migracao;
 pub mod operacoes;
 pub mod portatil;
+pub mod protecao;
 pub mod registro;
 pub mod tempo;

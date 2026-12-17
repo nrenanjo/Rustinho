@@ -76,7 +76,7 @@ pub mod troca;
 pub use cadastros::{pessoas, usuarios};
 pub use catalogo::{busca, estoque, etiquetas, faixas, fiscal, produtos, unidades};
 pub use compras::{importar, nfe_xml, reposicao};
-pub use dados::{auditoria, banco, computador, config, migracao, operacoes, portatil, registro, tempo};
+pub use dados::{auditoria, banco, computador, config, migracao, operacoes, portatil, protecao, registro, tempo};
 pub use integracoes::{
     arquivos, backup, codigo, fiscal_descoberta, fiscal_porta, impressao, nfe_assinatura, nota_fiscal,
 };

@@ -22,7 +22,9 @@ pub fn iniciar(pasta_dados: &Path) {
     }
     *PASTA.lock().unwrap_or_else(|e| e.into_inner()) = Some(pasta.clone());
     // Depois de saber a pasta: se não der para proteger, fica anotado.
-    crate::arquivos::so_do_usuario(&pasta, "pasta do registro");
+    if let Err(texto) = crate::protecao::so_do_usuario(&pasta, "pasta do registro") {
+        anotar(&texto);
+    }
     // 016 T089: o desenho da janela chega antes de o banco abrir; fica anotado agora.
     let pendente = desenho_pendente_ao_iniciar(&mut DESENHO.lock().unwrap_or_else(|e| e.into_inner()));
     if let Some(texto) = pendente {
@@ -94,7 +96,9 @@ pub fn anotar(texto: &str) {
     let novo = !arquivo.exists();
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&arquivo) {
         if novo {
-            crate::arquivos::so_do_usuario(&arquivo, "registro");
+            if let Err(texto) = crate::protecao::so_do_usuario(&arquivo, "registro") {
+                anotar(&texto);
+            }
         }
         let _ = writeln!(f, "{} v{} {}", crate::tempo::agora(), crate::VERSAO, curto(texto));
     }

@@ -162,29 +162,12 @@ fn decodificar_url(t: &str) -> String {
 /// ter o nome do usuário), e segue: nada é apagado nem escondido. Devolve se
 /// ficou protegido.
 pub fn so_do_usuario(caminho: &Path, o_que: &str) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let Ok(antes) = std::fs::metadata(caminho) else {
-            crate::registro::anotar(&format!("permissões: {o_que} não existe para proteger"));
-            return false;
-        };
-        let modo = if antes.is_dir() { 0o700 } else { 0o600 };
-        if let Err(e) = std::fs::set_permissions(caminho, std::fs::Permissions::from_mode(modo)) {
-            crate::registro::anotar(&format!("permissões: não deu para proteger {o_que} ({:?})", e.kind()));
-            return false;
+    match crate::protecao::so_do_usuario(caminho, o_que) {
+        Ok(()) => true,
+        Err(texto) => {
+            crate::registro::anotar(&texto);
+            false
         }
-        let ficou = std::fs::metadata(caminho).map(|m| m.permissions().mode() & 0o777).unwrap_or(0);
-        if ficou != modo {
-            crate::registro::anotar(&format!("permissões: {o_que} ficou com {ficou:o} (a pasta não aceita)"));
-            return false;
-        }
-        true
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (caminho, o_que);
-        true
     }
 }
 

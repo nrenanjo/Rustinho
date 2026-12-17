@@ -44,7 +44,6 @@ use std::path::{Path, PathBuf};
 ///   `banco → loja`.
 #[rustfmt::skip]
 const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
-    ("arquivos", &["registro"]),
     ("backup", &["banco", "loja", "portatil", "sync"]),
     ("banco", &["backup", "faixas", "migracao", "portatil", "sync"]),
     ("caminhos", &["sync"]),
@@ -56,7 +55,6 @@ const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
     ("portatil", &["sync"]),
     ("produtos", &["faixas"]),
     ("receber", &["cheques"]),
-    ("registro", &["arquivos"]),
     ("sync", &["banco", "caminhos", "faixas", "loja", "portatil"]),
 ];
 
