@@ -219,11 +219,19 @@ FocusScope {
         return false
     }
     function trabalhoAcabou() { return restantes() === 0 && !decisoesForaDoFiltro() }
+    readonly property bool rascunhoFalhou: rascunho.falhou
+    function guardarRascunhoAgora() {
+        guardarAgora()
+        return !rascunhoFalhou
+    }
     function guardarAgora() {
-        if (tri && trabalhoAcabou())
+        if (tri && trabalhoAcabou()) {
+            rascunho.espera.stop()
+            rascunho.falhou = false
+            rascunho.status = ""
             return
-        if (rascunho.temOQueGuardar() || rascunho.rascunhoId !== "")
-            rascunho.guardar(false)
+        }
+        rascunho.guardar(false)
     }
     function restaurar(rec) {
         const e = rec.estado || {}
@@ -430,14 +438,22 @@ FocusScope {
         else
             tela.forceActiveFocus()
     }
+    function sairDoAssistente() {
+        guardarAgora()
+        if (rascunho.falhou)
+            janela.confirmar("Alterações não guardadas",
+                "Se sair agora, as últimas alterações serão perdidas.",
+                "Sair sem guardar", () => janela.voltar(), "perigo")
+        else
+            janela.voltar()
+    }
     function aoEsc(daSeta) {
         if (painelAcoes.opened || painelGrupo.opened || escolherPeca.opened)
             return true
         if (pagina === "lote" && loteAberto !== "") {
             // T039 M6: aberto pelo "Ver a lista" do Início, a seta e o Esc voltam ao Início de uma vez.
             if (abertoNoLote) {
-                guardarAgora()
-                janela.voltar()
+                sairDoAssistente()
                 return true
             }
             loteAberto = ""
@@ -445,15 +461,13 @@ FocusScope {
         }
         if (pagina !== "triagem" && !(pagina === "lote" && abertoNoLote)) {
             if (pagina === "fim" && restantes() === 0) {
-                guardarAgora()
-                janela.voltar()
+                sairDoAssistente()
                 return true
             }
             irPara("triagem")
             return true
         }
-        guardarAgora()
-        janela.voltar()
+        sairDoAssistente()
         return true
     }
     // As escolhas pelo teclado: 1, 2 e 3 marcam; o Enter avança. Pelo Keys da tela (e não por Shortcut), para o

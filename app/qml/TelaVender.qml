@@ -327,7 +327,11 @@ FocusScope {
                 }
                 rascunhoId = ""
                 rascunhoResumo = ""
-                // A venda continua com a mesma identidade: a conferência continua valendo para o que for montado.
+                if (!exigeConferencia && r.dados && r.dados.removido === true) {
+                    origemTrabalhoId = ""
+                    chaveVenda = Api.novaChave()
+                    chaveOrcamento = Api.novaChave()
+                }
                 conferenciaAceita = false
                 rascunhoStatus = ""
                 rascunhoFalhou = false

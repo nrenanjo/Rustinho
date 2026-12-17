@@ -119,6 +119,7 @@ pub const TABELAS: &[Tabela] = &[
     // começado aqui ou vindo pela troca: veja `troca::sync::registro::filtro_da_linha`).
     // 13/12 (T092, a37r): o `operacoes` marca, na transação da operação concluída, o rascunho dela como concluído.
     // A conclusão vem antes do trabalho: na primeira publicação, a proteção viaja primeiro.
+    t("trabalho_linhagem", Viaja, &["operacoes"]),
     t("trabalho_conclusao", Viaja, &["operacoes"]),
     t("trabalho", Viaja, &["operacoes", "recuperacao", "sync"]),
     // T079 (0.9.20, 15/12/2026): o que o corretor aprende com cada pessoa e as escolhas dela. Viajam (a pessoa
@@ -259,6 +260,7 @@ pub const COLUNAS: &[Coluna] = &[
     // 016 T081 F4: do rascunho, é de cada computador a marca de backup de outro computador (DR-6), a de que veio
     // pela troca e a hora do último guardar aqui (o "em andamento" e o aviso de queda).
     c("trabalho", "conflito_origem", ClasseDaColuna::Local),
+    c("trabalho", "editado_fora", ClasseDaColuna::Local),
     c("trabalho", "pela_troca", ClasseDaColuna::Local),
     c("trabalho", "guardado_aqui_ms", ClasseDaColuna::Local),
 ];
@@ -299,6 +301,7 @@ pub const PASSARAM_A_VIAJAR: &[&str] = &[
     "produto_gtin",
     "produto_juncao",
     "produto_apagado",
+    "trabalho_linhagem",
     "trabalho_conclusao",
     "trabalho",
     "vocabulario_uso",

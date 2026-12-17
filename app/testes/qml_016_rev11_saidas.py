@@ -41,6 +41,7 @@ QtObject {
     property var registro: []
     property var abrir: ({})
     property bool conflito: true
+    property bool discoCheio: false
     property string gerente: ""
     property int copias: 0
     property int pedidos: 0
@@ -60,6 +61,8 @@ QtObject {
         if (gerente !== "" && comando === gerente)
             return JSON.stringify({ ok: false, erro: "Peça ao gerente.", campo: "gerente" })
         if (comando === "trabalho_guardar") {
+            if (discoCheio)
+                return JSON.stringify({ok:false, erro:"Não há espaço para guardar o trabalho."})
             if (d.id && conflito)
                 return JSON.stringify({ ok: false, erro: "Este trabalho mudou em outro caixa.", campo: "resumoEsperado" })
             if (!d.id)
@@ -69,6 +72,8 @@ QtObject {
         }
         if (comando === "trabalho_abrir" || comando === "trabalho_gerente_abrir")
             return JSON.stringify({ ok: true, dados: abrir[d.id] === undefined ? null : abrir[d.id] })
+        if (comando === "trabalho_concluir")
+            return JSON.stringify({ok:true,dados:{removido:true}})
         if (comando === "caixa_fechar")
             return JSON.stringify({ ok: true, dados: { diferencaCentavos: 0, diferenca: "0,00", sessao: { id: "s1" } } })
         if (comando === "devolucao_gravar")
@@ -356,6 +361,203 @@ TestCase {
         }
     }
 
+    Item {
+        id: assistente
+
+        property string loteAberto: ""
+        property bool abertoNoLote: false
+        property string filtroFornecedor: ""
+        property var nomes: ({p:"Correia"})
+        property var desmarcadas: ({})
+        property var descartes: ({})
+        property var ligacoes: ({})
+        property var infoNovas: ({})
+        property var dic: ({p:{id:"p"}})
+        property var tri: null
+        property string pagina: "triagem"
+        property var painelAcoes: ({opened:false})
+        property var painelGrupo: ({opened:false})
+        property var escolherPeca: ({opened:false})
+
+        RascunhoDaTela {
+            id: retratoXml
+            tipo: "pendencias_xml"
+            temOQueGuardar: function() { return true }
+            retrato: function() { return {nomes:{p:"Correia"}} }
+        }
+%XML%
+    }
+
+
+    function saidaXml(pagina, seta, marca) {
+        assistente.pagina = pagina
+        assistente.tri = {
+            contagem: {
+                novas: pagina === "fim" ? 0 : 1,
+                escolhas: 0,
+                gerente: 0
+            }
+        }
+
+        assistente.filtroFornecedor = "fornecedor"
+        assistente.abertoNoLote = pagina === "lote"
+        assistente.loteAberto = pagina === "lote" ? "l1" : ""
+
+        Sistema.discoCheio = true
+        retratoXml.mudou()
+
+        const saiu = assistente.aoEsc(seta)
+        retratoXml.espera.stop()
+
+        verify(saiu && janela.voltas === 0, marca)
+        compare(Sistema.chamados("trabalho_guardar"), 1)
+        verify(retratoXml.falhou)
+        compare(janela.confirmacoes.length, 1)
+        compare(janela.confirmacoes[0].textoBotao, "Sair sem guardar")
+
+        janela.confirmacoes[0].funcao()
+
+        compare(janela.voltas, 1)
+        compare(Sistema.chamados("trabalho_guardar"), 1)
+
+        Sistema.discoCheio = false
+        Sistema.conflito = false
+
+        verify(assistente.aoEsc(seta))
+        compare(Sistema.chamados("trabalho_guardar"), 2)
+        verify(!retratoXml.falhou)
+        compare(janela.voltas, 2)
+        compare(janela.confirmacoes.length, 1)
+    }
+
+    function test_r15_lote() {
+        saidaXml("lote", false, "R15_lote")
+    }
+
+    function test_r15_fim() {
+        saidaXml("fim", false, "R15_fim")
+    }
+
+    function test_r15_seta() {
+        saidaXml("triagem", true, "R15_seta")
+    }
+
+
+    function test_r15_n1_cache() {
+        const p = janela.copiasDeTrabalho
+        const d = {id:"O",tipo:"venda",estado:{chaveVenda:"kv"}}
+        verify(p.preservar(d))
+        Sistema.abrir["copia-1"] = {resumo:{id:"copia-1"},
+            estado:{chaveVenda:"kv",origemTrabalhoId:"O",_linhagem16:{raiz:"O"}}}
+        verify(p.preservar(d))
+        verify(Sistema.chamados("trabalho_guardar") === 1, "R15_n1_cache")
+        compare(Sistema.chamados("trabalho_abrir"),1)
+        Sistema.abrir["copia-1"].estado.chaveVenda = "outra"
+        verify(p.preservar(d))
+        compare(Sistema.chamados("trabalho_guardar"),2)
+    }
+
+    function test_r15_n3_vazia() {
+        Sistema.conflito = false
+        for (const marcada of [true,false]) {
+            venda.rascunhoId = "O"
+            venda.rascunhoResumo = "visto"
+            venda.origemTrabalhoId = "O"
+            venda.exigeConferencia = marcada
+            venda.conferenciaAceita = true
+            venda.carrinho = []
+            venda.guardarRascunhoAgora()
+            compare(venda.rascunhoId,"")
+            verify(!venda.conferenciaAceita)
+            venda.carrinho = [{quantidade:"1"}]
+            verify(venda.guardarRascunhoAgora())
+            const g = Sistema.dadosDe("trabalho_guardar").pop()
+            verify(g.estado.origemTrabalhoId === (marcada ? "O" : ""), "R15_n3_vazia")
+            compare(g.exigeConferencia,marcada)
+            compare(g.chaveOperacao === "kv",marcada)
+            compare(g.estado.chaveOrcamento === "ko",marcada)
+        }
+        compare(Sistema.chamados("trabalho_concluir"),2)
+    }
+
+    function test_r15_n4_aviso() {
+        const p = janela.copiasDeTrabalho
+        const d = {id:"O",tipo:"receber",estado:{clienteId:"C"}}
+        const r = {ok:false,campo:"resumoEsperado"}
+        Sistema.discoCheio = true
+        const t = p.tratarResposta("trabalho_guardar",d,r)
+        verify(t.includes("Anote") && t.includes("Rascunhos") && !t.includes("Tente"),"R15_n4_aviso")
+        Sistema.discoCheio = false
+        verify(p.tratarResposta("trabalho_guardar",d,r).includes("Outra versão"))
+    }
+
+    function test_r15_n7_fim() {
+        assistente.tri = {contagem:{novas:0,escolhas:0,gerente:0}}
+        retratoXml.falhou = true
+        retratoXml.mudou()
+        assistente.guardarAgora()
+        const certo = !retratoXml.falhou && !retratoXml.espera.running
+        retratoXml.espera.stop()
+        verify(certo,"R15_n7_fim")
+        compare(Sistema.chamados("trabalho_guardar"),0)
+    }
+
+    function test_r15_n7_vazio() {
+        const antes = retratoXml.temOQueGuardar
+        retratoXml.temOQueGuardar = function() {return false}
+        retratoXml.falhou = true
+        retratoXml.guardar()
+        retratoXml.temOQueGuardar = antes
+        verify(!retratoXml.falhou,"R15_n7_vazio")
+    }
+
+    function test_r15_n7_local() {
+        retratoXml.rascunhoId = "sumiu"
+        verify(retratoXml.guardar(),"R15_n7_local")
+        const g = Sistema.dadosDe("trabalho_guardar")
+        compare(g.length,2)
+        compare(g[1].id,"")
+        compare(g[1].resumoEsperado,"")
+        compare(retratoXml.rascunhoId,"copia-1")
+        Sistema.abrir["copia-1"] = {resumo:{id:"copia-1"}}
+        verify(!retratoXml.guardar())
+        compare(Sistema.chamados("trabalho_guardar"),3)
+    }
+
+    function test_r15_pilha() {
+        retratoXml.zerar()
+        retratoXml.mudou()
+        Sistema.gerente = "trabalho_guardar"
+        pilha.itens = [assistente]
+
+        janela.trocarUsuario()
+        retratoXml.espera.stop()
+
+        verify(janela.trocas.length === 0, "R15_pilha")
+        compare(Sistema.chamados("trabalho_guardar"), 1)
+        compare(Sistema.chamados("sair"), 0)
+        compare(janela.confirmacoes[0].textoBotao, "Trocar sem guardar")
+
+        Sistema.gerente = ""
+        janela.trocarUsuario()
+
+        compare(Sistema.chamados("trabalho_guardar"), 2)
+        compare(Sistema.chamados("sair"), 1)
+    }
+
+    function test_r15_voltar() {
+        retratoXml.zerar()
+        Sistema.gerente = "trabalho_guardar"
+
+        assistente.aoEsc(true)
+
+        verify(janela.voltas === 0, "R15_voltar")
+        compare(janela.confirmacoes[0].textoBotao, "Sair sem guardar")
+
+        janela.confirmacoes[0].funcao()
+        compare(janela.voltas, 1)
+    }
+
     function test_r14_cache() {
         const p = janela.copiasDeTrabalho
         const id = "versao:O:123"
@@ -599,9 +801,18 @@ TestCase {
         property string osCarregada: ""
         property string encomendaCarregada: ""
         property string orcamentoCarregado: ""
+        property string origemTrabalhoId: ""
+        property string chaveOrcamento: "ko"
+        property var carrinho: []
+        property var calculo: null
         property string chaveVenda: "kv"
         property bool verLateral: false
-        function coletarRetrato() { return { carrinho: [{ quantidade:q }] } }
+        function coletarRetrato() {
+            if (carrinho.length)
+                return {carrinho:carrinho, origemTrabalhoId:origemTrabalhoId,
+                        chaveVenda:chaveVenda, chaveOrcamento:chaveOrcamento}
+            return {carrinho:[{quantidade:q}]}
+        }
         function restaurarRetrato(e) { q = e.carrinho[0].quantidade }
 %VENDA%
     }
@@ -658,12 +869,26 @@ TestCase {
             janela.copiasDeTrabalho.limpar()
         tela.inicioGerente = ""
         venda.trabalhoDesativadoId = ""
+        venda.rascunhoId = "v"
+        venda.origemTrabalhoId = ""
+        venda.rascunhoResumo = ""
+        venda.carrinho = []
+        venda.exigeConferencia = false
+        venda.chaveVenda = "kv"
+        venda.chaveOrcamento = "ko"
         venda.q = "5"
         receber.opened = false
         caixaOrcamento.opened = false
         venda.mudancaPendente = false
         venda.rascunhoFalhou = false
         venda.inicioGerente = ""
+        Sistema.discoCheio = false
+        assistente.tri = null
+        assistente.pagina = "triagem"
+        assistente.abertoNoLote = false
+        assistente.loteAberto = ""
+        assistente.filtroFornecedor = ""
+        retratoXml.zerar()
         Sistema.limpar()
         Tema.largura = 1000
         Tema.altura = 700
@@ -1463,6 +1688,18 @@ def main():
         .replace("guia.", "guiaTeste.")
     )
     teste = teste.replace("%TROCAR_PARA%", trocar_para)
+    xml = ler("app","qml","TelaPendenciasXml.qml")
+    partes = re.findall(r"^    readonly property bool rascunhoFalhou: .+$",xml,re.M)
+    partes += [funcao(xml,n,4,8,opcional=True) for n in
+               ("guardarRascunhoAgora","sairDoAssistente")]
+    partes += [funcao(xml,n,4,8) for n in ("guardarAgora","aoEsc")]
+    partes.append(funcao(xml,"decisoesForaDoFiltro",4,8))
+    for nome in ("contagem","restantes","trabalhoAcabou"):
+        linha = re.findall(r"^    function "+nome+r"\(\) \{ .+ \}$",xml,re.M)
+        if len(linha)!=1:
+            raise RuntimeError(nome)
+        partes.append("    "+linha[0].replace("contagem()", "contagemXml()"))
+    teste = teste.replace("%XML%", "\n".join(partes).replace("rascunho.", "retratoXml."))
     vender = ler("app", "qml", "TelaVender.qml")
     prop = re.findall(r"^    readonly property bool painelSemRetrato: .+$", vender, re.M)
     teste = teste.replace("%VENDA%", ("    " + prop[0] + "\n" if prop else "") + "%VENDA%")

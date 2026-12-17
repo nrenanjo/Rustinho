@@ -366,6 +366,7 @@ pub(super) fn nome_no_resumo(t: &str) -> &'static str {
         "sync_resolucao" => "Lista de decisões do gerente sobre diferenças entre caixas",
         "trabalho" => "Lista de rascunhos",
         "trabalho_conclusao" => "Lista de rascunhos concluídos",
+        "trabalho_linhagem" => "Lista de vínculos entre rascunhos",
         "vocabulario_uso" => "Lista de palavras aprendidas pelo corretor",
         "vocabulario_esquecido" => "Lista de palavras esquecidas pelo corretor",
         "usuario_preferencia" => "Lista de preferências dos usuários",

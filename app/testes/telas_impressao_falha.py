@@ -71,6 +71,13 @@ def pdfs(pasta):
     return set(glob.glob(os.path.join(pasta, "**", "*.pdf"), recursive=True))
 
 
+from pathlib import Path
+
+
+def pedidos_pdf():
+    return Path(PEDIDOS_ABRIR).read_text(encoding="utf-8").splitlines() if os.path.exists(PEDIDOS_ABRIR) else []
+
+
 def main():
     for p in ("Xvfb", "xdotool", "import", "cargo"):
         if not shutil.which(p):
@@ -114,11 +121,11 @@ def main():
             novos = pdfs(pasta) - antes
             info.append(f"textos com “imprimiu”/“impressora” na tela: {avisos}")
             info.append(f"PDFs novos: {sorted(os.path.basename(p) for p in novos)}")
-            pedidos = open(PEDIDOS_ABRIR, encoding="utf-8").read().split() if os.path.exists(PEDIDOS_ABRIR) else []
+            pedidos = pedidos_pdf()
             info.append(f"pedidos de abrir (xdg-open falso): {[os.path.basename(x) for x in pedidos]}")
             conferir("I1", "impressão direta ligada e sem impressora: a tela avisa que não imprimiu e abriu o PDF",
                      AVISO in [tx for _, _, tx in t], f"textos {avisos}")
-            conferir("I2", "o PDF foi criado", len(novos) == 1, f"{novos}")
+            conferir("I2", "o PDF foi criado", len(novos) == 1 and pedidos == [Path(x).as_uri() for x in novos], f"{novos} {pedidos}")
 
             # T051: o erro permanece até o toque. A segunda impressão
             # começa sem o aviso da primeira e com a tela já assentada.
@@ -149,10 +156,13 @@ def main():
             atualizados = [p for p in pdfs(pasta)
                            if os.stat(p).st_mtime_ns != antes.get(p)]
             conferir("I3", "impressão direta desligada: o PDF é o esperado, sem aviso de que não imprimiu",
-                     not avisos2 and len(atualizados) == 1,
+                     not avisos2 and len(atualizados) == 1
+                     and pedidos_pdf() == pedidos + [Path(x).as_uri() for x in atualizados],
                      f"textos {avisos2}; PDFs gravados {atualizados}")
         finally:
             rr.fechar()
+        if pedidos_pdf() != pedidos + [Path(x).as_uri() for x in atualizados]:
+            raise RuntimeError("Pedido extra ou ausente ao abrir o PDF")
         with open(rr.saida, errors="replace") as f:
             erros = [ln.strip() for ln in f if re.search(r"TypeError|ReferenceError", ln)]
         conferir("I4", "nenhum TypeError/ReferenceError no registro", not erros, f"{erros[:3]}")

@@ -68,11 +68,11 @@ QtObject {
             // A pessoa desfez tudo: o rascunho velho sai, para não reaparecer nos Rascunhos.
             if (rascunhoId !== "") {
                 Api.chamar("trabalho_concluir", { id: rascunhoId, tipo: tipo, alvoId: alvo() })
-                zerar()
             }
+            zerar()
             return false
         }
-        const x = Api.chamar("trabalho_guardar", {
+        const pedido = {
             id: rascunhoId,
             tipo: tipo,
             alvoId: alvo(),
@@ -81,14 +81,26 @@ QtObject {
             baseAtualizadoEm: "",
             chaveOperacao: chaveOperacao(),
             anotar: anotar === true
-        })
+        }
+        let x = Api.chamar("trabalho_guardar", pedido)
+        if (!x.ok && tipo === "pendencias_xml" && pedido.id
+                && (x.campo === "trabalhoId" || x.campo === "resumoEsperado")) {
+            const visto = Api.executarDireto("trabalho_abrir", {id: pedido.id})
+            if (visto && visto.ok && visto.dados === null) {
+                pedido.id = ""
+                pedido.resumoEsperado = ""
+                x = Api.chamar("trabalho_guardar", pedido)
+            }
+        }
         if (x.ok && x.dados) {
             rascunhoId = x.dados.id || rascunhoId
             status = "Guardado às " + (x.dados.guardadoHora || "")
             falhou = false
             return true
         }
-        status = "Não foi possível guardar"
+        status = (x.campo === "trabalhoId" || x.campo === "resumoEsperado")
+                ? "Anote as mudanças antes de sair. Confira a versão em Rascunhos."
+                : "Não foi possível guardar"
         falhou = true
         return false
     }

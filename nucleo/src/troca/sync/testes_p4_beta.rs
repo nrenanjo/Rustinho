@@ -3347,3 +3347,227 @@ mod t018 {
         assert_eq!(d.em_b(&caio), (true, true, marcador()), "a passada seguinte acerta a linha");
     }
 }
+
+#[test]
+fn r15_quatro_computadores() {
+    let (ca, a, u, mut ma, pa) = loja_beta_servindo("r16-a");
+
+    let (cb, sb, mut mb, _) = caixa_2_da_loja(&ca, &u, pa, "r16-b");
+    let (cc, sc, mut mc, _) = caixa_2_da_loja(&ca, &u, pa, "r16-c");
+    let (cd, sd, mut md, _) = caixa_2_da_loja(&ca, &u, pa, "r16-d");
+
+    let url = format!("127.0.0.1:{pa}");
+
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &u);
+
+    let mut f = crate::produtos::ficha_nova(&a.conn).unwrap();
+
+    f.nome = "Correia".into();
+    f.estoque_inicial = "5".into();
+
+    f.precos = vec![crate::produtos::PrecoFicha { tabela: 1, preco: "30".into(), ..Default::default() }];
+
+    let p = crate::produtos::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
+
+    ok(&mut s, "caixa_abrir", json!({"valor":"0"}));
+
+    let o = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"venda",
+            "chaveOperacao":"raiz",
+            "estado":{
+                "chaveVenda":"raiz",
+                "chaveOrcamento":"antigo"
+            }
+        }),
+    );
+
+    let c = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"venda",
+            "chaveOperacao":"copia",
+            "estado":{
+                "origemTrabalhoId":o["id"],
+                "chaveVenda":"copia",
+                "chaveOrcamento":"alternativo"
+            }
+        }),
+    );
+
+    assert_eq!(ok(&mut s, "trabalho_concluir", json!({"id":o["id"]}))["removido"], true);
+
+    compactar(&a.conn).unwrap();
+
+    let t = ok(&mut s, "trabalho_abrir", json!({"id":c["id"]}));
+
+    let pedido = |k: &str| {
+        json!({
+            "trabalhoId":"",
+            "chaveOperacao":k,
+            "conferido":true,
+            "itens":[{"produtoId":p,"quantidade":"1"}],
+            "tabela":1,
+            "pagamentos":[{"forma":"dinheiro","valor":"30"}]
+        })
+    };
+
+    let mut d = pedido("efetiva");
+
+    d["trabalhoId"] = c["id"].clone();
+    d["resumoEsperado"] = t["resumo"]["resumoSha256"].clone();
+
+    // A chamada direta preserva a chave escolhida pelo teste.
+    // O auxiliar chamar da Beta gera outra chave por padrão.
+    let v: Value = serde_json::from_str(&s.chamar("venda_concluir", &d.to_string())).unwrap();
+
+    assert_eq!(v["ok"], true, "{v}");
+
+    assert_eq!(ok(&mut s, "trabalho_concluir", json!({"id":c["id"]}))["removido"], true);
+
+    let raiz = guardado::raiz(&a.conn).unwrap().unwrap();
+
+    let qtd = |b: &Banco| guardado::registro(&b.conn, &raiz).unwrap().1.autorizadas().len();
+
+    assert_eq!(qtd(&a), 4);
+
+    let tem = |b: &Banco, cmd: &str, k: &str| {
+        let op = crate::operacoes::identificar(cmd, k, &u, &Value::Null);
+
+        b.conn
+            .query_row(
+                "SELECT count(*) FROM trabalho_conclusao
+              WHERE operacao_hex=lower(hex(?1))
+                AND documento_id=?2
+                AND json_extract(resultado,'$.id')=?2",
+                rusqlite::params![&op.chave[..], v["dados"]["id"].as_str().unwrap()],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 1
+    };
+
+    let b = Banco::abrir(&cb).unwrap();
+
+    for path in [&cb, &cc, &cd] {
+        puxar(path, &url, 0).unwrap();
+    }
+
+    let chaves = [
+        ("venda_concluir", "raiz"),
+        ("orcamento_salvar", "antigo"),
+        ("venda_concluir", "copia"),
+        ("orcamento_salvar", "alternativo"),
+    ];
+
+    for banco in [&a, &b] {
+        assert_eq!(qtd(banco), 4);
+        assert!(tem(banco, "venda_concluir", "efetiva"));
+    }
+
+    // Captura o estado anterior às retiradas. A asserção final
+    // permite observar a repetição financeira também na negativa.
+    let chegaram = [&a, &b].iter().all(|b| chaves.iter().all(|(cmd, k)| tem(b, cmd, k)));
+
+    for m in [&mut mb, &mut mc, &mut md] {
+        assert!(m.encerrar(Duration::from_secs(20)));
+    }
+
+    drop((sb, sc, sd));
+
+    let saem = [Banco::abrir(&cc).unwrap().dispositivo.clone(), Banco::abrir(&cd).unwrap().dispositivo.clone()];
+
+    for vez in 0..2 {
+        for id in &saem {
+            let r = chamar(
+                &mut s,
+                "caixa_retirar",
+                json!({
+                    "dispositivo":id,
+                    "motivo":"Mudança",
+                    "senha":"1234"
+                }),
+            );
+
+            if vez == 0 {
+                assert_eq!(r["ok"], true, "{r}");
+            } else {
+                assert_eq!(r["erro"], crate::troca::protocolo4::retirada::TEXTO_NADA_A_RETIRAR, "{r}");
+            }
+        }
+
+        puxar(&cb, &url, 0).unwrap();
+
+        for banco in [&a, &b] {
+            assert_eq!(qtd(banco), 2);
+
+            for id in &saem {
+                assert!(super::servidor::retirado(&banco.conn, id).unwrap());
+            }
+        }
+    }
+
+    assert!(ma.encerrar(Duration::from_secs(20)));
+
+    for banco in [&a, &b] {
+        compactar(&banco.conn).unwrap();
+    }
+
+    drop((s, a, b, ma, mb, mc, md));
+
+    // Reabre os dois computadores restantes, em arquivo.
+    for path in [&cb, &ca] {
+        let mut s = Servico::abrir_para_teste(path, false).unwrap();
+
+        entrar(&mut s, &u);
+
+        if path == &cb {
+            ok(&mut s, "caixa_abrir", json!({"valor":"0"}));
+        }
+
+        assert_eq!(qtd(s.banco_para_teste()), 2);
+
+        for (cmd, k) in chaves {
+            let mut d = pedido(k);
+
+            if cmd == "orcamento_salvar" {
+                d["pagamentos"] = json!([]);
+            }
+
+            let r: Value = serde_json::from_str(&s.chamar(cmd, &d.to_string())).unwrap();
+
+            assert!(r["ok"] == false, "R15_quatro_computadores");
+
+            assert!(r["erro"].as_str().unwrap().contains("já foi concluído"), "{r}");
+
+            assert!(tem(s.banco_para_teste(), cmd, k));
+        }
+
+        let banco = s.banco_para_teste();
+
+        for tabela in ["venda", "venda_pagamento"] {
+            assert_eq!(
+                banco.conn.query_row(&format!("SELECT count(*) FROM {tabela}"), [], |r| r.get::<_, i64>(0)).unwrap(),
+                1
+            );
+        }
+
+        assert_eq!(crate::estoque::saldo(&banco.conn, &p).unwrap(), 4000);
+    }
+
+    assert!(chegaram);
+}
+
+#[test]
+fn r15_nome_linhagem() {
+    assert!(TABELAS.contains(&"trabalho_linhagem"));
+    let nome = super::conflitos::nome_no_resumo("trabalho_linhagem");
+    if nome == "Registro" {
+        panic!("R15_nome_linhagem");
+    }
+    assert_eq!(nome, "Lista de vínculos entre rascunhos");
+}

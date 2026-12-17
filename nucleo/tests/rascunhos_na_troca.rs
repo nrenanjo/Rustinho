@@ -533,7 +533,7 @@ fn t092_venda_real_nao_se_repete_apos_troca_queda_limpeza_e_edicao_concorrente()
         assert_eq!(contar(&b, "SELECT COUNT(*) FROM operacao_feita"), 0);
         assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "chave-b", "venda_concluir", false).is_err());
         conferir_uma_venda(&b, &peca);
-        assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao"), 1);
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"), 1);
         if variante != "limpeza" {
             let aberto = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &trabalho, "", "").unwrap().unwrap();
             assert!(aberto.resumo.ja_concluida);
@@ -566,7 +566,7 @@ fn t092_contrato_antigo_publica_a_conclusao_do_carrinho() {
         "pagamentos": [{ "forma": "dinheiro", "valor": "30" }]
     });
     let venda = chamar_documento(&mut a, &ana, "chave-antiga", "venda_concluir", false, dados).unwrap();
-    assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao"), 1);
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"), 1);
     trocar(&mut a, &mut b);
     assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "outra-chave", "venda_concluir", false).is_err());
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 1);
@@ -639,6 +639,17 @@ fn t092_venda_antiga_sem_rascunho_impede_repetir_no_outro_computador() {
     trocar(&mut a, &mut b);
     assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "chave-restaurada", "venda_concluir", false).is_err());
     assert_eq!(contar(&b, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 0);
+    let g = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &trabalho, "", "").unwrap().unwrap();
+
+    assert!(
+        g.resumo.ja_concluida
+            && g.estado.is_null()
+            && !g.resumo.versao_preservada
+            && g.resultado_concluida == json!({"id":"v-antiga"}),
+        "R15_recuperar"
+    );
+
+    assert!(painel(&b, &ana).meus.iter().any(|x| x.id == trabalho && x.ja_concluida));
 }
 
 /// rev016-codigo-5 2.3: o gerente retoma o carrinho de Ana, desativada; a venda antiga dela continua valendo.
@@ -750,11 +761,14 @@ fn t092_duas_conclusoes_sem_rede_ficam_visiveis_sem_apagar_documentos() {
     let trabalho = guardar_venda(&a, &ana, &peca, "chave-base");
     trocar(&mut a, &mut b);
     let va = concluir_documento(&mut a, &ana, &trabalho, &peca, "sem-rede-a", "venda_concluir", false).unwrap();
-    let vb = concluir_documento(&mut b, &ana, &trabalho, &peca, "sem-rede-b", "venda_concluir", false).unwrap();
+    let mut pedido = pedido_r15(&peca);
+    pedido["trabalhoId"] = json!(trabalho);
+    pedido["resumoEsperado"] = json!(resumo_de(&b, &trabalho));
+    let vb = chamar_documento(&mut b, &ana, "sem-rede-b", "venda_concluir", false, pedido).unwrap();
     assert_ne!(va["id"], vb["id"]);
     trocar(&mut a, &mut b);
     for banco in [&a, &b] {
-        assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao"), 2);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"), 2);
         assert_eq!(contar(banco, "SELECT COUNT(*) FROM venda WHERE tipo = 'venda'"), 2);
         assert_eq!(contar(banco, "SELECT COUNT(*) FROM venda_pagamento"), 2);
         assert_eq!(contar(banco, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'venda'"), 2);
@@ -873,6 +887,7 @@ fn t092_carrinho_antigo_exige_conferencia_para_venda_e_orcamento() {
         let dados = json!({
             "trabalhoId": trabalho,
             "conferido": true,
+        "resumoEsperado": resumo_de(&b,&trabalho),
             "itens": [{ "produtoId": peca, "quantidade": "1" }],
             "tabela": 1,
             "pagamentos": pagamentos
@@ -3207,4 +3222,2781 @@ fn r14_original() {
     assert_eq!(g.estado["itens"][0]["produtoId"], peca);
     assert!(concluir_documento(&mut b, &ana, &trabalho, &peca, "outra", "venda_concluir", false).is_err());
     conferir_uma_venda(&b, &peca);
+}
+
+fn pedido_r15(p: &str) -> serde_json::Value {
+    json!({"itens":[{"produtoId":p,"quantidade":"1"}],"tabela":1,
+ "pagamentos":[{"forma":"dinheiro","valor":"30"}]})
+}
+
+#[test]
+fn r15_chave() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    let c = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: "outra".into(),
+            estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","chaveOrcamento":"orc-copia"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    concluir_documento(&mut a, &ana, &c.id, &peca, "outra", "venda_concluir", false).unwrap();
+    let r = chamar_documento(&mut a, &ana, "original", "venda_concluir", false, pedido_r15(&peca));
+    if r.is_ok() {
+        assert_eq!(contar(&a, "SELECT count(*) FROM venda_pagamento"), 2);
+    }
+    assert!(r.is_err(), "R15_chave");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    conferir_uma_venda(&a, &peca);
+}
+
+#[test]
+fn r15_origemorc() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    let c = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: "outra".into(),
+            estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","chaveOrcamento":"orc-copia"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    use rustinho_nucleo::operacoes;
+    let op = operacoes::identificar("orcamento_salvar", "orc-copia", &ana, &json!({}));
+    operacoes::marcar(&a.conn, &op, &json!({"id":"orc-historico"})).unwrap();
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    assert!(
+        a.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao
+                   WHERE trabalho_id=?1 AND id LIKE 'copia-%')",
+                [&o],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+        "R15_origemorc"
+    );
+
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &c.id, "", "").unwrap());
+    trocar(&mut a, &mut b);
+    let mut d = pedido_r15(&peca);
+    d["trabalhoId"] = json!(o);
+    d["resumoEsperado"] = json!(resumo_de(&b, &o));
+    d["conferido"] = json!(true);
+    let r = chamar_documento(&mut b, &ana, "renovada", "venda_concluir", false, d);
+    if r.is_ok() {
+        conferir_uma_venda(&b, &peca);
+    }
+    assert!(r.is_err(), "R15_origemorc");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao WHERE trabalho_id<>'' AND id LIKE 'copia-%'"), 1);
+}
+
+#[test]
+fn r15_legado() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bia) = loja();
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+
+    concluir_documento(&mut a, &bia, &o, &peca, "gerente", "venda_concluir", true).unwrap();
+
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &o, "Venda concluída").unwrap();
+
+    trocar(&mut a, &mut b);
+    usuarios::alterar(&b.conn, &ana, "Ana", true, None).unwrap();
+
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(
+        contar(&b, "SELECT count(DISTINCT operacao_hex) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"),
+        2
+    );
+    conferir_uma_venda(&b, &peca);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let mut d = pedido_r15(&peca);
+        if cmd == "orcamento_salvar" {
+            d["pagamentos"] = json!([]);
+        }
+        let r = chamar_documento(&mut b, &ana, "renovada", cmd, false, d);
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+            if cmd == "venda_concluir" {
+                assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+                assert_eq!(rustinho_nucleo::estoque::saldo(&b.conn, &peca).unwrap(), 3000);
+            }
+        }
+        assert!(r.is_err(), "R15_legado");
+        assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+        conferir_uma_venda(&b, &peca);
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+        assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"), 2);
+    }
+
+    let mut orc = pedido_r15(&peca);
+    orc["pagamentos"] = json!([]);
+    let r = chamar_documento(&mut b, &bia, "orc", "orcamento_salvar", true, orc);
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+
+    let mut nova = pedido_r15(&peca);
+    nova["trabalhoId"] = json!("");
+    chamar_documento(&mut b, &ana, "nova", "venda_concluir", false, nova).unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+}
+
+#[test]
+fn r15_semchave() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bia) = loja();
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    let o = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            estado: json!({"itens":[{"produtoId":peca,"quantidade":"1"}]}),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+
+    assert_eq!(
+        contar(
+            &a,
+            "SELECT count(*) FROM trabalho WHERE chave_operacao=''
+            AND json_type(estado_json,'$.chaveVenda') IS NULL
+            AND json_type(estado_json,'$.chaveOrcamento') IS NULL"
+        ),
+        1
+    );
+
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+
+    concluir_documento(&mut a, &bia, &o, &peca, "gerente", "venda_concluir", true).unwrap();
+    usuarios::alterar(&a.conn, &ana, "Ana", true, None).unwrap();
+
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &o, "", "").unwrap());
+    trocar(&mut a, &mut b);
+
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(
+        contar(&b, "SELECT count(DISTINCT operacao_hex) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"),
+        1
+    );
+    conferir_uma_venda(&b, &peca);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let mut d = pedido_r15(&peca);
+        if cmd == "orcamento_salvar" {
+            d["pagamentos"] = json!([]);
+        }
+        let r = chamar_documento(&mut b, &ana, "renovada", cmd, false, d);
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+            if cmd == "venda_concluir" {
+                assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+                assert_eq!(rustinho_nucleo::estoque::saldo(&b.conn, &peca).unwrap(), 3000);
+            }
+        }
+        assert!(r.is_err(), "R15_semchave");
+        assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+        conferir_uma_venda(&b, &peca);
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+        assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao WHERE id NOT LIKE '%-chave'"), 1);
+    }
+
+    let mut nova = pedido_r15(&peca);
+    nova["trabalhoId"] = json!("");
+    chamar_documento(&mut b, &ana, "nova", "venda_concluir", false, nova).unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+}
+
+#[test]
+fn r15_retro() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bia) = loja();
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    venda_historica(&mut a, &bia, &peca);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+
+    use rustinho_nucleo::operacoes;
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    usuarios::alterar(&a.conn, &ana, "Ana", true, None).unwrap();
+
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &o, "", "").unwrap());
+    trocar(&mut a, &mut b);
+
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT count(DISTINCT operacao_hex) FROM trabalho_conclusao"), 1);
+    conferir_uma_venda(&b, &peca);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let mut d = pedido_r15(&peca);
+        if cmd == "orcamento_salvar" {
+            d["pagamentos"] = json!([]);
+        }
+        let r = chamar_documento(&mut b, &ana, "renovada", cmd, false, d);
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+            if cmd == "venda_concluir" {
+                assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+                assert_eq!(rustinho_nucleo::estoque::saldo(&b.conn, &peca).unwrap(), 3000);
+            }
+        }
+        assert!(r.is_err(), "R15_retro");
+        assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+        conferir_uma_venda(&b, &peca);
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+        assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao"), 1);
+    }
+
+    let mut nova = pedido_r15(&peca);
+    nova["trabalhoId"] = json!("");
+    chamar_documento(&mut b, &ana, "nova", "venda_concluir", false, nova).unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+}
+
+#[test]
+fn r15_auditoria() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bia) = loja();
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    venda_historica(&mut a, &bia, &peca);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+
+    assert_eq!(
+        a.conn
+            .execute(
+                "INSERT INTO trabalho_conclusao
+ (id,trabalho_id,comando,operacao_hex,operador_id,documento_id,resumo,resultado,feita_em)
+ SELECT 'autor-anterior',?1,comando,lower(hex(chave)),usuario_id,
+ json_extract(resultado,'$.id'),resumo,resultado,feita_em
+ FROM operacao_feita WHERE comando='venda_concluir'",
+                [&o]
+            )
+            .unwrap(),
+        1
+    );
+
+    recuperacao::gerente_concluir_desativado(&a.conn, &a.dispositivo, &bia, &o, "Venda concluída").unwrap();
+    usuarios::alterar(&a.conn, &ana, "Ana", true, None).unwrap();
+    trocar(&mut a, &mut b);
+
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT count(DISTINCT operacao_hex) FROM trabalho_conclusao"), 1);
+    conferir_uma_venda(&b, &peca);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let mut d = pedido_r15(&peca);
+        if cmd == "orcamento_salvar" {
+            d["pagamentos"] = json!([]);
+        }
+        let r = chamar_documento(&mut b, &ana, "renovada", cmd, false, d);
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+            if cmd == "venda_concluir" {
+                assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+                assert_eq!(rustinho_nucleo::estoque::saldo(&b.conn, &peca).unwrap(), 3000);
+            }
+        }
+        assert!(r.is_err(), "R15_auditoria");
+        assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+        conferir_uma_venda(&b, &peca);
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+        assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao"), 1);
+    }
+
+    let mut nova = pedido_r15(&peca);
+    nova["trabalhoId"] = json!("");
+    chamar_documento(&mut b, &ana, "nova", "venda_concluir", false, nova).unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+}
+
+#[test]
+fn r15_publicada() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, bia) = loja();
+    usuarios::definir_gerente(&a.conn, &bia, true).unwrap();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &bia, "Caixa A", "0").unwrap();
+
+    venda_historica(&mut a, &bia, &peca);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    usuarios::alterar(&a.conn, &ana, "Ana", false, None).unwrap();
+
+    assert_eq!(
+        a.conn
+            .execute(
+                "INSERT INTO trabalho_conclusao
+ (id,trabalho_id,comando,operacao_hex,operador_id,documento_id,resumo,resultado,feita_em)
+ SELECT 'anterior',?1,comando,lower(hex(chave)),usuario_id,
+ json_extract(resultado,'$.id'),resumo,resultado,feita_em
+ FROM operacao_feita WHERE comando='venda_concluir'",
+                [&o]
+            )
+            .unwrap(),
+        1
+    );
+    usuarios::alterar(&a.conn, &ana, "Ana", true, None).unwrap();
+
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &o, "", "").unwrap());
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM auditoria WHERE acao='trabalho.gerente_concluir'"), 0);
+
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT count(DISTINCT operacao_hex) FROM trabalho_conclusao"), 1);
+    conferir_uma_venda(&b, &peca);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let mut d = pedido_r15(&peca);
+        if cmd == "orcamento_salvar" {
+            d["pagamentos"] = json!([]);
+        }
+        let r = chamar_documento(&mut b, &ana, "renovada", cmd, false, d);
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+            if cmd == "venda_concluir" {
+                assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+                assert_eq!(rustinho_nucleo::estoque::saldo(&b.conn, &peca).unwrap(), 3000);
+            }
+        }
+        assert!(r.is_err(), "R15_publicada");
+        assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+        conferir_uma_venda(&b, &peca);
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+        assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao"), 1);
+    }
+
+    let mut nova = pedido_r15(&peca);
+    nova["trabalhoId"] = json!("");
+    chamar_documento(&mut b, &ana, "nova", "venda_concluir", false, nova).unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+}
+
+#[test]
+fn r15_versao() {
+    use rustinho_nucleo::caixa;
+    for comando in ["venda_concluir", "orcamento_salvar"] {
+        let (mut a, mut b, ana, _) = loja();
+        let peca = peca_para_venda(&a, &ana);
+        caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+        let chave = format!("c2-fechar-{comando}");
+        let id = guardar_venda(&a, &ana, &peca, &chave);
+        let antiga: String =
+            a.conn.query_row("SELECT resumo_sha256 FROM trabalho WHERE id = ?1", [&id], |l| l.get(0)).unwrap();
+        trocar(&mut a, &mut b);
+        chamar_trabalho(
+            &mut b,
+            &ana,
+            "trabalho_guardar",
+            json!({
+                "id": id, "tipo": "venda", "titulo": "Editado no caixa B",
+                "estado": { "itens": [{ "produtoId": peca, "quantidade": "2" }],
+                            "chaveVenda": chave, "chaveOrcamento": format!("{chave}-orc") },
+                "chaveOperacao": chave, "resumoEsperado": antiga
+            }),
+        )
+        .unwrap();
+        trocar(&mut a, &mut b);
+        let documento_chave = if comando == "orcamento_salvar" { format!("{chave}-orc") } else { chave.clone() };
+        let dados = json!({
+            "trabalhoId": id,  "conferido": true,
+            "itens": [{ "produtoId": peca, "quantidade": "1" }], "tabela": 1,
+            "pagamentos": if comando == "venda_concluir" {
+                json!([{ "forma": "dinheiro", "valor": "30" }])
+            } else {
+                json!([])
+            }
+        });
+
+        let r = chamar_documento(&mut a, &ana, &documento_chave, comando, false, dados);
+        assert!(r.is_err(), "R15_versao");
+        assert_eq!(r.unwrap_err().nome_do_campo(), Some("resumoEsperado"));
+        assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+        assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    }
+}
+
+#[test]
+fn r15_heranca() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    a.conn.execute("UPDATE trabalho SET exige_conferencia=1 WHERE id=?1", [&o]).unwrap();
+
+    let e = GuardarEntrada {
+        tipo: "venda".into(),
+        chave_operacao: "outra".into(),
+        estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","itens":[{"produtoId":peca,"quantidade":"1"}]}),
+        ..Default::default()
+    };
+
+    let c = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, e).unwrap();
+
+    let aberta = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &c.id, "", "").unwrap().unwrap();
+    assert_eq!(aberta.estado["origemTrabalhoId"], o);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let r = concluir_documento(&mut a, &ana, &c.id, &peca, "outra", cmd, false);
+        if r.is_ok() {
+            assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 1);
+        }
+        assert!(r.is_err() && c.exige_conferencia && aberta.resumo.exige_conferencia, "R15_heranca");
+        assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+    }
+    assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    assert_eq!(rustinho_nucleo::estoque::saldo(&a.conn, &peca).unwrap(), 5000);
+}
+
+#[test]
+fn r15_regravada() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    a.conn.execute("UPDATE trabalho SET exige_conferencia=1 WHERE id=?1", [&o]).unwrap();
+    let id = guardar_venda(&a, &ana, &peca, "outra");
+
+    let mut e = GuardarEntrada {
+        tipo: "venda".into(),
+        chave_operacao: "outra".into(),
+        estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","itens":[{"produtoId":peca,"quantidade":"1"}]}),
+        ..Default::default()
+    };
+    e.id = id.clone();
+    e.resumo_esperado = Some(resumo_de(&a, &id));
+
+    let c = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, e).unwrap();
+    assert_eq!(id, c.id);
+
+    let aberta = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &c.id, "", "").unwrap().unwrap();
+    assert_eq!(aberta.estado["origemTrabalhoId"], o);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let r = concluir_documento(&mut a, &ana, &c.id, &peca, "outra", cmd, false);
+        if r.is_ok() {
+            assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 1);
+        }
+        assert!(r.is_err() && c.exige_conferencia && aberta.resumo.exige_conferencia, "R15_regravada");
+        assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+    }
+    assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    assert_eq!(rustinho_nucleo::estoque::saldo(&a.conn, &peca).unwrap(), 5000);
+}
+
+#[test]
+fn r15_tardia() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    let e = GuardarEntrada {
+        tipo: "venda".into(),
+        chave_operacao: "outra".into(),
+        estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","itens":[{"produtoId":peca,"quantidade":"1"}]}),
+        ..Default::default()
+    };
+
+    let c = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, e).unwrap();
+
+    assert!(!c.exige_conferencia);
+    let marcada = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            id: o.clone(),
+            tipo: "venda".into(),
+            exige_conferencia: true,
+            chave_operacao: "original".into(),
+            estado: json!({"chaveVenda":"original"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(marcada.exige_conferencia);
+
+    let aberta = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &c.id, "", "").unwrap().unwrap();
+    assert_eq!(aberta.estado["origemTrabalhoId"], o);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let r = concluir_documento(&mut a, &ana, &c.id, &peca, "outra", cmd, false);
+        if r.is_ok() {
+            assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 1);
+        }
+        assert!(r.is_err(), "R15_tardia");
+        assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+    }
+    assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    assert_eq!(rustinho_nucleo::estoque::saldo(&a.conn, &peca).unwrap(), 5000);
+}
+
+#[test]
+fn r15_ausente() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+    a.conn.execute("UPDATE trabalho SET exige_conferencia=1 WHERE id=?1", [&o]).unwrap();
+
+    let mut e = GuardarEntrada {
+        tipo: "venda".into(),
+        chave_operacao: "outra".into(),
+        estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","itens":[{"produtoId":peca,"quantidade":"1"}]}),
+        ..Default::default()
+    };
+
+    e.id = o.clone();
+    e.resumo_esperado = Some(resumo_de(&a, &o));
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &o, "", "").unwrap());
+    assert_eq!(
+        recuperacao::guardar(&a.conn, &a.dispositivo, &ana, e.clone()).unwrap_err().nome_do_campo(),
+        Some("resumoEsperado")
+    );
+    e.id.clear();
+    e.resumo_esperado = None;
+
+    let c = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, e).unwrap();
+
+    let aberta = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &c.id, "", "").unwrap().unwrap();
+    assert_eq!(aberta.estado["origemTrabalhoId"], o);
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let r = concluir_documento(&mut a, &ana, &c.id, &peca, "outra", cmd, false);
+        if r.is_ok() {
+            assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 1);
+        }
+        assert!(r.is_err() && c.exige_conferencia && aberta.resumo.exige_conferencia, "R15_ausente");
+        assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+    }
+    assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    assert_eq!(rustinho_nucleo::estoque::saldo(&a.conn, &peca).unwrap(), 5000);
+}
+
+#[test]
+fn r15_proprio() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            id: o.clone(),
+            tipo: "venda".into(),
+            chave_operacao: "original".into(),
+            estado: json!({"origemTrabalhoId":o,"chaveVenda":"original"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    concluir_documento(&mut a, &ana, &o, &peca, "original", "venda_concluir", false).unwrap();
+    let g = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &ana, &o, "", "").unwrap().unwrap();
+    assert!(g.resumo.ja_concluida);
+    assert!(!g.resumo.versao_preservada && g.estado.is_null(), "R15_proprio");
+    assert!(g.resultado_concluida["id"].is_string());
+}
+
+#[test]
+fn r15_venda() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+
+    let mut d = pedido_r15(&peca);
+    d["trabalhoId"] = json!("");
+    chamar_documento(&mut a, &ana, "rapida", "venda_concluir", false, d.clone()).unwrap();
+    trocar(&mut a, &mut b);
+    let r = chamar_documento(&mut b, &ana, "rapida", "venda_concluir", false, d);
+    assert!(r.is_err(), "R15_venda");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    conferir_uma_venda(&b, &peca);
+}
+
+#[test]
+fn r15_baixa() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let mut d = json!({"trabalhoId":"","clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+    chamar_recebimento(&mut a, &ana, "rapida", d.clone()).unwrap();
+    trocar(&mut a, &mut b);
+    let r = chamar_recebimento(&mut b, &ana, "rapida", d.clone());
+    if r.is_ok() {
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 6000);
+    }
+    assert!(r.is_err(), "R15_baixa");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 3000);
+    d["valor"] = json!("10");
+    chamar_recebimento(&mut b, &ana, "nova", d).unwrap();
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 4000);
+}
+
+#[test]
+fn r15_copia() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256, estado_json='{}',resumo_sha256=?1 WHERE id=?2",
+            rusqlite::params![sha256_de("{}"), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    let tela = recuperacao::abrir_meu(&b.conn, &b.dispositivo, &ana, &copia, "", "").unwrap().unwrap();
+    assert!(tela.estado.get("origemTrabalhoId").is_none());
+    let d = json!({"trabalhoId":copia,"resumoEsperado":resumo_de(&a,&copia),
+ "clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+    chamar_recebimento(&mut a, &ana, "primeira", d).unwrap();
+    recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &copia, "", "").unwrap();
+    trocar(&mut a, &mut b);
+    let mut g = GuardarEntrada {
+        id: copia.clone(),
+        tipo: "receber".into(),
+        resumo_esperado: Some(tela.resumo.resumo_sha256),
+        estado: json!({"clienteId":cliente}),
+        ..Default::default()
+    };
+    let erro = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, g.clone()).unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some("resumoEsperado"));
+    g.id.clear();
+    g.resumo_esperado = None;
+    g.estado["origemTrabalhoId"] = json!(copia);
+    let r = recuperacao::guardar(&b.conn, &b.dispositivo, &ana, g);
+    if let Ok(n) = &r {
+        let d = json!({"trabalhoId":n.id,"resumoEsperado":n.resumo_sha256,"clienteId":cliente,
+ "contas":[parcela],"valor":"30","forma":"dinheiro"});
+        chamar_recebimento(&mut b, &ana, "segunda", d).unwrap();
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 6000);
+    }
+    assert!(r.is_err(), "R15_copia");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 3000);
+}
+
+#[test]
+fn r15_historia() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256, estado_json='{}',resumo_sha256=?1 WHERE id=?2",
+            rusqlite::params![sha256_de("{}"), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    use rustinho_nucleo::operacoes;
+    a.conn.execute("UPDATE trabalho SET chave_operacao='antiga' WHERE id=?1", [&copia]).unwrap();
+    let op = operacoes::identificar("receber_baixar", "antiga", &ana, &json!({}));
+    operacoes::marcar(&a.conn, &op, &json!({"id":"recibo-antigo"})).unwrap();
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &copia, "", "").unwrap();
+    trocar(&mut a, &mut b);
+    let d = json!({"trabalhoId":original,"resumoEsperado":resumo_de(&b,&original),
+ "clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+    let r = chamar_recebimento(&mut b, &ana, "outra", d);
+    assert!(r.is_err(), "R15_historia");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    assert_eq!(contar(&b, "SELECT count(*) FROM recebimento"), 0);
+}
+
+#[test]
+fn r15_tipo() {
+    let (a, _, ana, _) = loja();
+    let gravar = |id: &str| {
+        recuperacao::guardar(
+            &a.conn,
+            &a.dispositivo,
+            &ana,
+            GuardarEntrada {
+                id: id.into(),
+                tipo: "pendencias_xml".into(),
+                estado: json!({"nomes":{"p":"privado"}}),
+                ..Default::default()
+            },
+        )
+    };
+
+    let g = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Correia", true)).unwrap();
+    let n = contar(&a, "SELECT count(*) FROM alteracao");
+    let r = gravar(&g.id);
+    assert!(r.is_err(), "R15_tipo");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(resumo_de(&a, &g.id), g.resumo_sha256);
+    assert_eq!(contar(&a, "SELECT count(*) FROM alteracao"), n);
+}
+
+#[test]
+fn r15_unico() {
+    let (a, _, ana, _) = loja();
+    let gravar = |id: &str| {
+        recuperacao::guardar(
+            &a.conn,
+            &a.dispositivo,
+            &ana,
+            GuardarEntrada {
+                id: id.into(),
+                tipo: "pendencias_xml".into(),
+                estado: json!({"nomes":{"p":"privado"}}),
+                ..Default::default()
+            },
+        )
+    };
+
+    let g = gravar("").unwrap();
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &g.id, "", "").unwrap());
+    let novo = gravar("").unwrap();
+    let r = gravar(&g.id);
+    assert!(r.is_err(), "R15_unico");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho"), 1);
+    assert_eq!(resumo_de(&a, &novo.id), novo.resumo_sha256);
+}
+
+#[test]
+fn r15_anterior() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    let c = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: "outra".into(),
+            estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","chaveOrcamento":"orc-copia"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let e = GuardarEntrada {
+        id: c.id.clone(),
+        tipo: "venda".into(),
+        chave_operacao: "outra".into(),
+        estado: json!({"chaveVenda":"outra","origemTrabalhoId":o}),
+        resumo_esperado: Some(resumo_de(&a, &c.id)),
+        ..Default::default()
+    };
+    recuperacao::guardar(&a.conn, &a.dispositivo, &ana, e).unwrap();
+    assert_eq!(
+        contar(
+            &a,
+            "SELECT count(*) FROM trabalho WHERE
+ json_extract(estado_anterior_json,'$.chaveOrcamento')='orc-copia'
+ AND json_extract(estado_json,'$.chaveOrcamento') IS NULL"
+        ),
+        1
+    );
+    use rustinho_nucleo::operacoes;
+    let op = operacoes::identificar("orcamento_salvar", "orc-copia", &ana, &json!({}));
+    operacoes::marcar(&a.conn, &op, &json!({"id":"orc-historico"})).unwrap();
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    assert!(
+        a.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao
+                   WHERE trabalho_id=?1 AND id LIKE 'copia-%')",
+                [&o],
+                |r| r.get::<_, bool>(0)
+            )
+            .unwrap(),
+        "R15_anterior"
+    );
+
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &c.id, "", "").unwrap());
+    trocar(&mut a, &mut b);
+    let mut d = pedido_r15(&peca);
+    d["trabalhoId"] = json!(o);
+    d["resumoEsperado"] = json!(resumo_de(&b, &o));
+    d["conferido"] = json!(true);
+    let r = chamar_documento(&mut b, &ana, "renovada", "venda_concluir", false, d);
+    if r.is_ok() {
+        conferir_uma_venda(&b, &peca);
+    }
+    assert!(r.is_err(), "R15_anterior");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao WHERE trabalho_id<>'' AND id LIKE 'copia-%'"), 1);
+}
+
+#[test]
+fn r15_orcsemid() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    let c = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: "outra".into(),
+            estado: json!({"origemTrabalhoId":o,"chaveVenda":"outra","chaveOrcamento":"orc-copia"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    concluir_documento(&mut a, &ana, &c.id, &peca, "outra", "venda_concluir", false).unwrap();
+    let mut d = pedido_r15(&peca);
+    d["pagamentos"] = json!([]);
+    d["trabalhoId"] = json!("");
+    let r = chamar_documento(&mut a, &ana, "original-orc", "orcamento_salvar", false, d);
+    if r.is_ok() {
+        assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 2);
+    }
+    assert!(r.is_err(), "R15_orcsemid");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+    assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 1);
+    conferir_uma_venda(&a, &peca);
+}
+
+#[test]
+fn r15_intermediaria() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    let c = guardar_venda(&a, &ana, &peca, "meio");
+    let meio = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            id: c.clone(),
+            tipo: "venda".into(),
+            chave_operacao: "meio".into(),
+            estado: json!({"origemTrabalhoId":o,"chaveVenda":"meio"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(!meio.exige_conferencia && meio.id == c && !c.starts_with("versao:"));
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &c, "", "").unwrap());
+    a.conn.execute("UPDATE trabalho SET exige_conferencia=1 WHERE id=?1", [&o]).unwrap();
+
+    let nova = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: "nova".into(),
+            estado: json!({"origemTrabalhoId":c,"chaveVenda":"nova"}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    for cmd in ["venda_concluir", "orcamento_salvar"] {
+        let r = concluir_documento(&mut a, &ana, &nova.id, &peca, "nova", cmd, false);
+        if r.is_ok() {
+            assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 1);
+        }
+        assert!(r.is_err() && nova.exige_conferencia, "R15_intermediaria");
+        assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+    }
+    assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+    assert_eq!(rustinho_nucleo::estoque::saldo(&a.conn, &peca).unwrap(), 5000);
+}
+
+#[test]
+fn r15_ponte() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256, estado_json='{}',resumo_sha256=?1 WHERE id=?2",
+            rusqlite::params![sha256_de("{}"), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    let ponte = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada { tipo: "receber".into(), estado: json!({"clienteId":cliente}), ..Default::default() },
+    )
+    .unwrap()
+    .id;
+    recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            id: ponte.clone(),
+            tipo: "receber".into(),
+            estado: json!({"origemTrabalhoId":copia,"clienteId":cliente}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let d = json!({"trabalhoId":copia,"resumoEsperado":resumo_de(&a,&copia),
+ "clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+    chamar_recebimento(&mut a, &ana, "primeira", d).unwrap();
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &copia, "", "").unwrap());
+    trocar(&mut a, &mut b);
+
+    let r = recuperacao::guardar(
+        &b.conn,
+        &b.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            estado: json!({"origemTrabalhoId":ponte,"clienteId":cliente}),
+            ..Default::default()
+        },
+    );
+    if let Ok(n) = &r {
+        let d = json!({"trabalhoId":n.id,"resumoEsperado":n.resumo_sha256,"clienteId":cliente,
+ "contas":[parcela],"valor":"30","forma":"dinheiro"});
+        chamar_recebimento(&mut b, &ana, "segunda", d).unwrap();
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 6000);
+    }
+    assert!(r.is_err(), "R15_ponte");
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 3000);
+}
+
+#[test]
+fn r15_direta() {
+    use rustinho_nucleo::caixa;
+
+    let (mut a, mut b, ana, _) = loja();
+    let (cliente, parcela) = cliente_com_parcela(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa B", "0").unwrap();
+
+    let original = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela] }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    let copia = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            tipo: "receber".into(),
+            alvo_id: cliente.clone(),
+            titulo: "Outra versão · Recebimento".into(),
+            estado: json!({ "clienteId": cliente, "marcadas": [parcela], "nota": "cópia" }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    assert!(!copia.starts_with("versao:"));
+    let salvo = json!({"clienteId":cliente,"marcadas":[parcela],"origemTrabalhoId":original}).to_string();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_json=?1,resumo_sha256=?2 WHERE id=?3",
+            rusqlite::params![salvo, sha256_de(&salvo), copia],
+        )
+        .unwrap();
+    a.conn
+        .execute(
+            "UPDATE trabalho SET estado_anterior_json=estado_json,
+        resumo_anterior_sha256=resumo_sha256, estado_json='{}',resumo_sha256=?1 WHERE id=?2",
+            rusqlite::params![sha256_de("{}"), copia],
+        )
+        .unwrap();
+    trocar(&mut a, &mut b);
+
+    let ponte = recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada { tipo: "receber".into(), estado: json!({"clienteId":cliente}), ..Default::default() },
+    )
+    .unwrap()
+    .id;
+    recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        &ana,
+        GuardarEntrada {
+            id: ponte.clone(),
+            tipo: "receber".into(),
+            estado: json!({"origemTrabalhoId":copia,"clienteId":cliente}),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let d = json!({"trabalhoId":copia,"resumoEsperado":resumo_de(&a,&copia),
+ "clienteId":cliente,"contas":[parcela],"valor":"30","forma":"dinheiro"});
+    chamar_recebimento(&mut a, &ana, "primeira", d).unwrap();
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &ana, &copia, "", "").unwrap());
+    trocar(&mut a, &mut b);
+
+    let d = json!({"trabalhoId":ponte,"resumoEsperado":resumo_de(&b,&ponte),"clienteId":cliente,
+ "contas":[parcela],"valor":"30","forma":"dinheiro"});
+    let r = chamar_recebimento(&mut b, &ana, "segunda", d);
+    if r.is_ok() {
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 6000);
+    }
+    assert!(r.is_err(), "R15_direta");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("trabalhoId"));
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 3000);
+}
+
+#[test]
+fn r15_orccomp() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, ana, _) = loja();
+    let peca = peca_para_venda(&a, &ana);
+    caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa 1", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &ana, "Caixa 2", "0").unwrap();
+    let o = guardar_venda(&a, &ana, &peca, "original");
+
+    trocar(&mut a, &mut b);
+    let mut d = pedido_r15(&peca);
+    d["pagamentos"] = json!([]);
+    d["trabalhoId"] = json!("");
+    let r = chamar_documento(&mut b, &ana, "original-orc", "orcamento_salvar", false, d.clone());
+    if r.is_ok() {
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+    }
+    assert!(r.is_err(), "R15_orccomp");
+    assert_eq!(r.unwrap_err().nome_do_campo(), Some("resumoEsperado"));
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao"), 0);
+    d["trabalhoId"] = json!(o);
+    d["resumoEsperado"] = json!(resumo_de(&b, &o));
+    chamar_documento(&mut b, &ana, "original-orc", "orcamento_salvar", false, d).unwrap();
+    assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 1);
+}
+
+// Banco anterior à publicação automática, com o efeito e a operação local.
+fn venda_historica(a: &mut Banco, u: &str, p: &str) {
+    use rustinho_nucleo::{operacoes, vendas};
+    let dados = pedido_r15(p);
+    let op = operacoes::identificar("venda_concluir", "original", u, &dados);
+    let tx = a.conn.transaction().unwrap();
+    let id = vendas::concluir(&tx, &a.dispositivo, u, &serde_json::from_value(dados).unwrap()).unwrap();
+    operacoes::marcar(&tx, &op, &json!(vendas::ficha(&tx, &id).unwrap())).unwrap();
+    tx.commit().unwrap();
+}
+
+fn marca_r45(b: &Banco, u: &str, cmd: &str, k: &str, doc: &str, origem: &str) {
+    let op = rustinho_nucleo::operacoes::identificar(cmd, k, u, &json!({}));
+    let n: i64 = b
+        .conn
+        .query_row(
+            "SELECT count(*) FROM trabalho_conclusao WHERE operacao_hex=lower(hex(?1))
+        AND documento_id=?2 AND trabalho_id=?3 AND json_extract(resultado,'$.id')=?2",
+            rusqlite::params![&op.chave[..], doc, origem],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(contar(b, "SELECT count(DISTINCT documento_id) FROM trabalho_conclusao"), 1);
+    assert_eq!(contar(b, "SELECT count(*) FROM trabalho_conclusao WHERE documento_id=''"), 0);
+    assert_eq!(contar(b, "SELECT count(*) FROM sync_conflito WHERE tipo='trabalho_conclusao'"), 0);
+    assert_eq!(contar(b, "SELECT count(*) FROM operacao_feita"), 0);
+}
+
+fn antiga16(cmd: &str, marca: &str) {
+    use rustinho_nucleo::caixa;
+    {
+        let (mut a, mut b, u, _) = loja();
+        let p = peca_para_venda(&a, &u);
+        caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa A", "0").unwrap();
+        trocar(&mut a, &mut b);
+        caixa::abrir(&b.conn, &b.dispositivo, &u, "Caixa B", "0").unwrap();
+
+        let mut d = pedido_r15(&p);
+        if cmd == "orcamento_salvar" {
+            d["pagamentos"] = json!([]);
+        }
+        assert!(d.get("trabalhoId").is_none());
+
+        let v = chamar_documento(&mut a, &u, "k", cmd, false, d.clone()).unwrap();
+        trocar(&mut a, &mut b);
+
+        assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+        assert_eq!(contar(&b, "SELECT count(*) FROM operacao_feita"), 0);
+
+        let r = chamar_documento(&mut b, &u, "k", cmd, false, d.clone());
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+        }
+
+        assert!(r.is_err(), "{marca}");
+        assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+
+        marca_r45(&b, &u, cmd, "k", v["id"].as_str().unwrap(), "");
+        efeito_r45(&b, &p, cmd);
+
+        // Uma operação legítima, com outra chave, continua possível.
+        chamar_documento(&mut b, &u, "nova", cmd, false, d).unwrap();
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+    }
+}
+
+#[test]
+fn r15_baixaantiga() {
+    use rustinho_nucleo::caixa;
+    let (mut a, mut b, u, _) = loja();
+    let (c, p) = cliente_com_parcela(&a, &u);
+    caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &u, "Caixa B", "0").unwrap();
+
+    let mut d = json!({"clienteId":c,"contas":[p],"valor":"30","forma":"dinheiro"});
+    assert!(d.get("trabalhoId").is_none());
+
+    let v = chamar_recebimento(&mut a, &u, "k", d.clone()).unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT count(*) FROM operacao_feita"), 0);
+
+    let r = chamar_recebimento(&mut b, &u, "k", d.clone());
+    if r.is_ok() {
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 6000);
+    }
+
+    assert!(r.is_err(), "R15_baixaantiga");
+    assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+
+    marca_r45(&b, &u, "receber_baixar", "k", v["id"].as_str().unwrap(), "");
+    assert_eq!(contar(&b, "SELECT count(*) FROM recebimento"), 1);
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 3000);
+
+    d["valor"] = json!("10");
+    chamar_recebimento(&mut b, &u, "nova", d).unwrap();
+    assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 4000);
+}
+
+fn efeito_r45(b: &Banco, p: &str, cmd: &str) {
+    assert_eq!(contar(b, "SELECT count(*) FROM venda"), 1);
+    if cmd == "venda_concluir" {
+        conferir_uma_venda(b, p);
+    } else {
+        assert_eq!(contar(b, "SELECT count(*) FROM venda WHERE tipo='orcamento'"), 1);
+        assert_eq!(contar(b, "SELECT count(*) FROM venda_pagamento"), 0);
+        assert_eq!(contar(b, "SELECT count(*) FROM estoque_movimento WHERE tipo='venda'"), 0);
+        assert_eq!(rustinho_nucleo::estoque::saldo(&b.conn, p).unwrap(), 5000);
+    }
+}
+
+fn retirada_r45(primeiro: &str, copia: bool, cmd: &str, k: &str, marca: &str) {
+    use rustinho_nucleo::caixa;
+
+    // Cobre o mesmo comando com chave renovada, o comando complementar,
+    // o carrinho original e a conclusão de uma cópia.
+    {
+        {
+            let (mut a, mut b, u, _) = loja();
+            let p = peca_para_venda(&a, &u);
+            caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa A", "0").unwrap();
+            trocar(&mut a, &mut b);
+            caixa::abrir(&b.conn, &b.dispositivo, &u, "Caixa B", "0").unwrap();
+
+            let o = guardar_venda(&a, &u, &p, "base");
+
+            let id = if copia {
+                recuperacao::guardar(
+                    &a.conn,
+                    &a.dispositivo,
+                    &u,
+                    GuardarEntrada {
+                        tipo: "venda".into(),
+                        chave_operacao: "copia".into(),
+                        estado: json!({
+                            "origemTrabalhoId":o,
+                            "chaveVenda":"copia",
+                            "chaveOrcamento":"copia-orc"
+                        }),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .id
+            } else {
+                o.clone()
+            };
+
+            let primeira = if primeiro == cmd || copia {
+                "renovada"
+            } else if primeiro == "venda_concluir" {
+                "base"
+            } else {
+                "base-orc"
+            };
+
+            let v = concluir_documento(&mut a, &u, &id, &p, primeira, primeiro, false).unwrap();
+
+            assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &u, &id, "", "").unwrap());
+
+            if copia {
+                assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &u, &o, "", "").unwrap());
+            }
+
+            // B recebe a conclusão depois da retirada e da compactação.
+            sync::compactar(&a.conn).unwrap();
+            trocar(&mut a, &mut b);
+
+            assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+            assert_eq!(contar(&b, "SELECT count(*) FROM operacao_feita"), 0);
+            efeito_r45(&b, &p, primeiro);
+
+            let mut d = pedido_r15(&p);
+            d["trabalhoId"] = json!("");
+            if cmd == "orcamento_salvar" {
+                d["pagamentos"] = json!([]);
+            }
+
+            let n = contar(&b, "SELECT count(*) FROM trabalho_conclusao");
+
+            let r = chamar_documento(&mut b, &u, k, cmd, false, d.clone());
+
+            if r.is_ok() {
+                assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+            }
+
+            assert!(r.is_err(), "{marca}");
+            assert!(r.unwrap_err().to_string().contains("já foi concluído"));
+
+            assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao"), n);
+            efeito_r45(&b, &p, primeiro);
+
+            let doc = v["id"].as_str().unwrap();
+            marca_r45(&b, &u, cmd, k, doc, &o);
+            marca_r45(&b, &u, primeiro, primeira, doc, &o);
+
+            // A trava não deve bloquear um carrinho realmente novo.
+            chamar_documento(&mut b, &u, "nova", cmd, false, d).unwrap();
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+        }
+    }
+}
+
+#[test]
+fn r15_vendaantiga() {
+    antiga16("venda_concluir", "R15_vendaantiga");
+}
+
+#[test]
+fn r15_retvenda() {
+    retirada_r45("venda_concluir", false, "venda_concluir", "base", "R15_retvenda");
+}
+
+#[test]
+fn r15_retvenda_v_true() {
+    retirada_r45("venda_concluir", true, "venda_concluir", "base", "R15_retvenda_v_true");
+}
+
+#[test]
+fn r15_retvenda_o_false() {
+    retirada_r45("orcamento_salvar", false, "venda_concluir", "base", "R15_retvenda_o_false");
+}
+
+#[test]
+fn r15_retvenda_o_true() {
+    retirada_r45("orcamento_salvar", true, "venda_concluir", "base", "R15_retvenda_o_true");
+}
+
+#[test]
+fn r15_orcantiga() {
+    antiga16("orcamento_salvar", "R15_orcantiga");
+}
+
+#[test]
+fn r15_retorc() {
+    retirada_r45("venda_concluir", false, "orcamento_salvar", "base-orc", "R15_retorc");
+}
+
+#[test]
+fn r15_retorc_v_true() {
+    retirada_r45("venda_concluir", true, "orcamento_salvar", "base-orc", "R15_retorc_v_true");
+}
+
+#[test]
+fn r15_retorc_o_false() {
+    retirada_r45("orcamento_salvar", false, "orcamento_salvar", "base-orc", "R15_retorc_o_false");
+}
+
+#[test]
+fn r15_retorc_o_true() {
+    retirada_r45("orcamento_salvar", true, "orcamento_salvar", "base-orc", "R15_retorc_o_true");
+}
+
+use rustinho_nucleo::{caixa, operacoes, receber};
+use serde_json::Value;
+
+fn par16() -> (Banco, Banco, String, String) {
+    let (mut a, mut b, u, _) = loja();
+    let p = peca_para_venda(&a, &u);
+
+    caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa A", "0").unwrap();
+    trocar(&mut a, &mut b);
+    caixa::abrir(&b.conn, &b.dispositivo, &u, "Caixa B", "0").unwrap();
+
+    (a, b, u, p)
+}
+
+fn copia16(a: &Banco, u: &str, o: &str, k: &str) -> String {
+    recuperacao::guardar(
+        &a.conn,
+        &a.dispositivo,
+        u,
+        GuardarEntrada {
+            tipo: "venda".into(),
+            chave_operacao: k.into(),
+            estado: json!({
+                "origemTrabalhoId":o,
+                "chaveVenda":k,
+                "chaveOrcamento":format!("{k}-orc")
+            }),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id
+}
+
+fn recusa16(r: rustinho_nucleo::erro::Resultado<Value>, m: &str) {
+    assert!(r.is_err(), "{m}");
+    let e = r.unwrap_err();
+    assert!(e.to_string().contains("já foi concluído"), "{e}");
+}
+
+fn dados16(p: &str, id: &str, cmd: &str) -> Value {
+    let mut d = pedido_r15(p);
+    d["trabalhoId"] = json!(id);
+    d["conferido"] = json!(true);
+
+    if cmd == "orcamento_salvar" {
+        d["pagamentos"] = json!([]);
+    }
+
+    d
+}
+
+#[test]
+fn r15_copia_com_venda_historica_na_raiz() {
+    let (mut a, mut b, u, p) = par16();
+
+    let o = guardar_venda(&b, &u, &p, "original");
+    let c = copia16(&b, &u, &o, "nova");
+
+    venda_historica(&mut a, &u, &p);
+
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 1);
+
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao WHERE trabalho_id=''"), 1);
+
+    let mut d = dados16(&p, &c, "venda_concluir");
+    d["resumoEsperado"] = json!(resumo_de(&b, &c));
+
+    let r = chamar_documento(&mut b, &u, "nova", "venda_concluir", false, d);
+
+    if r.is_ok() {
+        assert_eq!(contar(&b, "SELECT count(*) FROM venda_pagamento"), 2);
+    }
+
+    recusa16(r, "R15_copia_com_venda_historica_na_raiz");
+
+    conferir_uma_venda(&b, &p);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho_conclusao"), 1);
+}
+
+fn raiz16(comp: bool, inversa: bool, primeiro: &str, segundo: &str, m: &str) {
+    let (mut a, mut b, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "orig");
+    let x = copia16(&a, &u, &o, "x");
+    let y = copia16(&a, &u, &o, "y");
+
+    let (sai, fica, k) = if inversa { (&x, &o, "x") } else { (&o, &x, "orig") };
+
+    // Há duas cópias independentes. A segunda também sai
+    // antes da conclusão da versão que permanecerá.
+    for id in [sai, &y] {
+        assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &u, id, "", "").unwrap());
+    }
+
+    if comp {
+        sync::compactar(&a.conn).unwrap();
+
+        assert_eq!(versoes_com_conteudo(&a, sai), 0);
+        assert_eq!(versoes_com_conteudo(&a, &y), 0);
+    }
+
+    let mut d = dados16(&p, fica, primeiro);
+    d["resumoEsperado"] = json!(resumo_de(&a, fica));
+
+    let feito = chamar_documento(&mut a, &u, "renovada", primeiro, false, d).unwrap();
+
+    assert!(recuperacao::concluir_meu(&a.conn, &a.dispositivo, &u, fica, "", "").unwrap());
+
+    sync::compactar(&a.conn).unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+
+    efeito_r45(&b, &p, primeiro);
+
+    for base in [k, "y"] {
+        let chave = if segundo == "venda_concluir" { base.into() } else { format!("{base}-orc") };
+
+        let r = chamar_documento(&mut b, &u, &chave, segundo, false, dados16(&p, "", segundo));
+
+        if r.is_ok() {
+            assert_eq!(contar(&b, "SELECT count(*) FROM venda"), 2);
+        }
+
+        recusa16(r, m);
+
+        marca_r45(&b, &u, segundo, &chave, feito["id"].as_str().unwrap(), &o);
+
+        efeito_r45(&b, &p, primeiro);
+    }
+}
+
+fn outro16(b: &mut Banco, u: &str, cmd: &str, d: Value) -> rustinho_nucleo::erro::Resultado<Value> {
+    use rustinho_nucleo::{despacho::Pedido, devolucoes};
+
+    let f = match cmd {
+        "caixa_fechar" => caixa::COMANDOS.iter().find(|c| c.nome == cmd).unwrap().funcao,
+        "devolucao_gravar" => devolucoes::COMANDOS.iter().find(|c| c.nome == cmd).unwrap().funcao,
+        _ => receber::COMANDOS.iter().find(|c| c.nome == cmd).unwrap().funcao,
+    };
+
+    let mut acesso = AcessoVenda;
+    let op = operacoes::identificar(cmd, "k", u, &d);
+
+    let mut p = Pedido::novo(&mut b.conn, &b.dispositivo, u, true, false, None, &mut acesso).com_operacao(Some(op));
+
+    f(&mut p, d)
+}
+
+fn sem16(dev: bool, vazio: bool, m: &str) {
+    let (mut a, mut b, u, p) = par16();
+
+    let (cmd, mut d) = if dev {
+        let mut venda = dados16(&p, "", "venda_concluir");
+        venda["itens"][0]["quantidade"] = json!("3");
+        venda["pagamentos"][0]["valor"] = json!("90");
+
+        let v = chamar_documento(&mut a, &u, "v", "venda_concluir", false, venda).unwrap();
+
+        let it = rustinho_nucleo::devolucoes::da_venda(&a.conn, v["id"].as_str().unwrap()).unwrap();
+
+        (
+            "devolucao_gravar",
+            json!({
+                "vendaId":v["id"],
+                "itens":[{
+                    "vendaItemId":it.itens[0].venda_item_id,
+                    "quantidade":"1",
+                    "defeito":false
+                }],
+                "destino":"vale",
+                "resto":"",
+                "motivo":"Peça errada"
+            }),
+        )
+    } else {
+        ("caixa_fechar", json!({"valor":"0"}))
+    };
+
+    if vazio {
+        d["trabalhoId"] = json!("");
+    }
+
+    let v = outro16(&mut a, &u, cmd, d.clone()).unwrap();
+
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM trabalho"), 0);
+    assert_eq!(contar(&b, "SELECT count(*) FROM operacao_feita"), 0);
+
+    let r = outro16(&mut b, &u, cmd, d);
+
+    if r.is_ok() {
+        assert_eq!(
+            contar(
+                &b,
+                if dev {
+                    "SELECT count(*) FROM vale"
+                } else {
+                    "SELECT count(*) FROM caixa_sessao WHERE fechado_em IS NOT NULL"
+                }
+            ),
+            2
+        );
+    }
+
+    recusa16(r, m);
+    trocar(&mut a, &mut b);
+
+    for banco in [&a, &b] {
+        if dev {
+            assert!(v["valeId"].is_string());
+
+            assert_eq!(contar(banco, "SELECT count(*) FROM devolucao"), 1);
+            assert_eq!(contar(banco, "SELECT count(*) FROM devolucao_item"), 1);
+
+            assert_eq!(contar(banco, "SELECT sum(quantidade) FROM devolucao_item"), 1000);
+
+            assert_eq!(contar(banco, "SELECT count(*) FROM vale"), 1);
+            assert_eq!(contar(banco, "SELECT sum(valor) FROM vale"), 3000);
+
+            assert_eq!(rustinho_nucleo::estoque::saldo(&banco.conn, &p).unwrap(), 3000);
+        } else {
+            assert_eq!(contar(banco, "SELECT count(*) FROM caixa_sessao WHERE fechado_em IS NOT NULL"), 1);
+
+            assert_eq!(
+                banco
+                    .conn
+                    .query_row("SELECT dispositivo FROM caixa_sessao WHERE fechado_em IS NULL", [], |r| r
+                        .get::<_, String>(0))
+                    .unwrap(),
+                b.dispositivo
+            );
+        }
+
+        assert_eq!(
+            banco
+                .conn
+                .query_row(
+                    "SELECT count(*) FROM trabalho_conclusao
+                  WHERE comando=?1 AND trabalho_id=''",
+                    [cmd],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia() {
+    raiz16(true, false, "venda_concluir", "venda_concluir", "R15_raiz_compactada_antes_da_copia");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_false_vo() {
+    raiz16(true, false, "venda_concluir", "orcamento_salvar", "R15_raiz_compactada_antes_da_copia_false_vo");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_false_ov() {
+    raiz16(true, false, "orcamento_salvar", "venda_concluir", "R15_raiz_compactada_antes_da_copia_false_ov");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_false_oo() {
+    raiz16(true, false, "orcamento_salvar", "orcamento_salvar", "R15_raiz_compactada_antes_da_copia_false_oo");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_true_vv() {
+    raiz16(true, true, "venda_concluir", "venda_concluir", "R15_raiz_compactada_antes_da_copia_true_vv");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_true_vo() {
+    raiz16(true, true, "venda_concluir", "orcamento_salvar", "R15_raiz_compactada_antes_da_copia_true_vo");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_true_ov() {
+    raiz16(true, true, "orcamento_salvar", "venda_concluir", "R15_raiz_compactada_antes_da_copia_true_ov");
+}
+
+#[test]
+fn r15_raiz_compactada_antes_da_copia_true_oo() {
+    raiz16(true, true, "orcamento_salvar", "orcamento_salvar", "R15_raiz_compactada_antes_da_copia_true_oo");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia() {
+    raiz16(false, false, "venda_concluir", "venda_concluir", "R15_raiz_retirada_antes_da_copia");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_false_vo() {
+    raiz16(false, false, "venda_concluir", "orcamento_salvar", "R15_raiz_retirada_antes_da_copia_false_vo");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_false_ov() {
+    raiz16(false, false, "orcamento_salvar", "venda_concluir", "R15_raiz_retirada_antes_da_copia_false_ov");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_false_oo() {
+    raiz16(false, false, "orcamento_salvar", "orcamento_salvar", "R15_raiz_retirada_antes_da_copia_false_oo");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_true_vv() {
+    raiz16(false, true, "venda_concluir", "venda_concluir", "R15_raiz_retirada_antes_da_copia_true_vv");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_true_vo() {
+    raiz16(false, true, "venda_concluir", "orcamento_salvar", "R15_raiz_retirada_antes_da_copia_true_vo");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_true_ov() {
+    raiz16(false, true, "orcamento_salvar", "venda_concluir", "R15_raiz_retirada_antes_da_copia_true_ov");
+}
+
+#[test]
+fn r15_raiz_retirada_antes_da_copia_true_oo() {
+    raiz16(false, true, "orcamento_salvar", "orcamento_salvar", "R15_raiz_retirada_antes_da_copia_true_oo");
+}
+
+#[test]
+fn r15_devolucao_antiga_sem_trabalho_vazio() {
+    sem16(true, true, "R15_devolucao_antiga_sem_trabalho_vazio");
+}
+
+#[test]
+fn r15_devolucao_antiga_sem_trabalho() {
+    sem16(true, false, "R15_devolucao_antiga_sem_trabalho");
+}
+
+#[test]
+fn r15_fechamento_antigo_sem_trabalho_vazio() {
+    sem16(false, true, "R15_fechamento_antigo_sem_trabalho_vazio");
+}
+
+#[test]
+fn r15_fechamento_antigo_sem_trabalho() {
+    sem16(false, false, "R15_fechamento_antigo_sem_trabalho");
+}
+
+fn historica16(divida: bool, m: &str) {
+    let (mut a, mut b, u, _) = par16();
+    let (c, p) = cliente_com_parcela(&a, &u);
+
+    let (cmd, d) = if divida {
+        (
+            "receber_lancar",
+            json!({
+                "clienteId":c,
+                "descricao":"Histórica",
+                "parcelas":1,
+                "valor":"30"
+            }),
+        )
+    } else {
+        (
+            "receber_baixar",
+            json!({
+                "clienteId":c,
+                "contas":[p],
+                "valor":"30",
+                "forma":"dinheiro"
+            }),
+        )
+    };
+
+    let op = operacoes::identificar(cmd, "k", &u, &d);
+
+    // Banco antigo. Grava o efeito e a operação local sem atravessar
+    // a publicação nova que está sendo testada.
+    let tx = a.conn.transaction().unwrap();
+
+    let res = if divida {
+        receber::lancar(&tx, &a.dispositivo, &u, &serde_json::from_value(d.clone()).unwrap()).unwrap();
+
+        Value::Null
+    } else {
+        let id = receber::receber(&tx, &a.dispositivo, &u, &serde_json::from_value(d.clone()).unwrap()).unwrap();
+
+        json!(receber::recibo(&tx, &id).unwrap())
+    };
+
+    operacoes::marcar(&tx, &op, &res).unwrap();
+
+    tx.execute("UPDATE operacao_feita SET feita_em='2020-01-01',entregue=1", []).unwrap();
+
+    tx.commit().unwrap();
+
+    let n = operacoes::reconciliar_antigas(&a.conn).unwrap();
+
+    assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+    assert_eq!(operacoes::limpar_antigas(&a.conn, 30).unwrap(), 1);
+
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM operacao_feita"), 0);
+
+    let r = outro16(&mut b, &u, cmd, d);
+
+    let saldo = "SELECT sum(valor-pago) FROM conta_receber_saldo";
+
+    if r.is_ok() {
+        assert_eq!(contar(&b, saldo), if divida { 16000 } else { 4000 });
+    }
+
+    recusa16(r, m);
+
+    assert_eq!(n, 1);
+    assert_eq!(contar(&b, saldo), if divida { 13000 } else { 7000 });
+
+    if divida {
+        assert_eq!(
+            contar(
+                &b,
+                "SELECT count(*) FROM trabalho_conclusao
+                        WHERE resultado='null' AND documento_id=''"
+            ),
+            1
+        );
+
+        assert_eq!(
+            contar(
+                &b,
+                "SELECT count(*) FROM conta_receber
+                        WHERE descricao='Histórica'"
+            ),
+            1
+        );
+    } else {
+        marca_r45(&b, &u, cmd, "k", res["id"].as_str().unwrap(), "");
+
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 3000);
+    }
+}
+
+#[test]
+fn r15_baixa_historica_sem_rascunho() {
+    historica16(false, "R15_baixa_historica_sem_rascunho")
+}
+
+#[test]
+fn r15_divida_historica_sem_rascunho() {
+    historica16(true, "R15_divida_historica_sem_rascunho")
+}
+
+#[test]
+fn r15_primeiro_lote_do_recebimento_grande() {
+    let (mut a, mut b, u, _) = par16();
+
+    let mut f = rustinho_nucleo::pessoas::ficha_nova(&a.conn, "cliente").unwrap();
+
+    f.nome = "Cliente do lote".into();
+
+    let c = rustinho_nucleo::pessoas::salvar(&a.conn, &a.dispositivo, &u, &f).unwrap();
+
+    // Vinte lançamentos de vinte parcelas respeitam o limite público
+    // de parcelas por lançamento e produzem 400 parcelas de R$ 1.
+    for i in 0..20 {
+        receber::lancar(
+            &a.conn,
+            &a.dispositivo,
+            &u,
+            &receber::LancamentoEntrada {
+                cliente_id: c.clone(),
+                descricao: format!("Lote {i}"),
+                valor: "20".into(),
+                parcelas: 20,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+
+    trocar(&mut a, &mut b);
+
+    let saldo = "SELECT sum(valor-pago) FROM conta_receber_saldo";
+
+    assert_eq!(contar(&b, saldo), 40000);
+
+    let desde = contar(&a, "SELECT max(seq) FROM alteracao");
+
+    let d = json!({
+        "clienteId":c,
+        "contas":[],
+        "valor":"200",
+        "forma":"dinheiro",
+        "trabalhoId":""
+    });
+
+    let v = chamar_recebimento(&mut a, &u, "grande", d.clone()).unwrap();
+
+    sync::compactar(&a.conn).unwrap();
+
+    let (l, mais) = sync::alteracoes_desde(&a.conn, desde, 200).unwrap();
+
+    assert!(mais && l.len() == 200);
+
+    sync::aplicar(&mut b.conn, &l).unwrap();
+
+    assert_eq!(contar(&b, "SELECT count(*) FROM recebimento"), 1);
+
+    let n = contar(&b, "SELECT count(*) FROM recebimento_parcela");
+
+    assert!(n > 0 && n < 200);
+    assert_eq!(contar(&b, saldo), 40000 - n * 100);
+
+    // O pedido segue válido pelo saldo intermediário.
+    // Só a identidade publicada antes dos efeitos deve impedi-lo.
+    let r = chamar_recebimento(&mut b, &u, "grande", d);
+
+    if r.is_ok() {
+        assert_eq!(contar(&b, "SELECT sum(valor) FROM recebimento"), 40000);
+    }
+
+    recusa16(r, "R15_primeiro_lote_do_recebimento_grande");
+
+    assert_eq!(l[0].tabela, "trabalho_conclusao");
+
+    assert_eq!(
+        contar(
+            &b,
+            "SELECT count(*) FROM trabalho_conclusao
+                    WHERE documento_id='' AND resultado='null'"
+        ),
+        1
+    );
+
+    assert_eq!(contar(&b, saldo), 40000 - n * 100);
+
+    trocar(&mut a, &mut b);
+
+    marca_r45(&b, &u, "receber_baixar", "grande", v["id"].as_str().unwrap(), "");
+
+    for b in [&a, &b] {
+        assert_eq!(contar(b, saldo), 20000);
+        assert_eq!(contar(b, "SELECT count(*) FROM recebimento"), 1);
+        assert_eq!(contar(b, "SELECT count(*) FROM recebimento_parcela"), 200);
+    }
+}
+
+#[test]
+fn r15_atomica_produto_salvar() {
+    let (mut a, mut b, u, _) = loja();
+
+    let op = operacoes::identificar("produto_salvar", "k", &u, &json!({}));
+
+    let t = a.conn.transaction().unwrap();
+
+    rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"doc"})).unwrap();
+
+    t.commit().unwrap();
+
+    trocar(&mut a, &mut b);
+
+    let t = b.conn.transaction().unwrap();
+
+    let r = rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"novo"}));
+
+    recusa16(r.map(|_| Value::Null), "R15_atomica_produto_salvar");
+
+    t.rollback().unwrap();
+
+    marca_r45(&b, &u, "produto_salvar", "k", "doc", "");
+
+    if "produto_salvar" == "compra_lancar" {
+        let op = operacoes::identificar("compra_importar", "lote", &u, &json!({}));
+
+        let t = a.conn.transaction().unwrap();
+
+        rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"compras":[]})).unwrap();
+
+        t.commit().unwrap();
+
+        assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+
+        assert_eq!(
+            contar(
+                &a,
+                "SELECT count(*) FROM trabalho_conclusao
+                            WHERE comando='compra_importar'"
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn r15_atomica_pessoa_salvar() {
+    let (mut a, mut b, u, _) = loja();
+
+    let op = operacoes::identificar("pessoa_salvar", "k", &u, &json!({}));
+
+    let t = a.conn.transaction().unwrap();
+
+    rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"doc"})).unwrap();
+
+    t.commit().unwrap();
+
+    trocar(&mut a, &mut b);
+
+    let t = b.conn.transaction().unwrap();
+
+    let r = rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"novo"}));
+
+    recusa16(r.map(|_| Value::Null), "R15_atomica_pessoa_salvar");
+
+    t.rollback().unwrap();
+
+    marca_r45(&b, &u, "pessoa_salvar", "k", "doc", "");
+
+    if "pessoa_salvar" == "compra_lancar" {
+        let op = operacoes::identificar("compra_importar", "lote", &u, &json!({}));
+
+        let t = a.conn.transaction().unwrap();
+
+        rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"compras":[]})).unwrap();
+
+        t.commit().unwrap();
+
+        assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+
+        assert_eq!(
+            contar(
+                &a,
+                "SELECT count(*) FROM trabalho_conclusao
+                            WHERE comando='compra_importar'"
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn r15_atomica_os_salvar() {
+    let (mut a, mut b, u, _) = loja();
+
+    let op = operacoes::identificar("os_salvar", "k", &u, &json!({}));
+
+    let t = a.conn.transaction().unwrap();
+
+    rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"doc"})).unwrap();
+
+    t.commit().unwrap();
+
+    trocar(&mut a, &mut b);
+
+    let t = b.conn.transaction().unwrap();
+
+    let r = rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"novo"}));
+
+    recusa16(r.map(|_| Value::Null), "R15_atomica_os_salvar");
+
+    t.rollback().unwrap();
+
+    marca_r45(&b, &u, "os_salvar", "k", "doc", "");
+
+    if "os_salvar" == "compra_lancar" {
+        let op = operacoes::identificar("compra_importar", "lote", &u, &json!({}));
+
+        let t = a.conn.transaction().unwrap();
+
+        rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"compras":[]})).unwrap();
+
+        t.commit().unwrap();
+
+        assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+
+        assert_eq!(
+            contar(
+                &a,
+                "SELECT count(*) FROM trabalho_conclusao
+                            WHERE comando='compra_importar'"
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn r15_atomica_os_rascunho_salvar() {
+    let (mut a, mut b, u, _) = loja();
+
+    let op = operacoes::identificar("os_rascunho_salvar", "k", &u, &json!({}));
+
+    let t = a.conn.transaction().unwrap();
+
+    rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"doc"})).unwrap();
+
+    t.commit().unwrap();
+
+    trocar(&mut a, &mut b);
+
+    let t = b.conn.transaction().unwrap();
+
+    let r = rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"novo"}));
+
+    recusa16(r.map(|_| Value::Null), "R15_atomica_os_rascunho_salvar");
+
+    t.rollback().unwrap();
+
+    marca_r45(&b, &u, "os_rascunho_salvar", "k", "doc", "");
+
+    if "os_rascunho_salvar" == "compra_lancar" {
+        let op = operacoes::identificar("compra_importar", "lote", &u, &json!({}));
+
+        let t = a.conn.transaction().unwrap();
+
+        rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"compras":[]})).unwrap();
+
+        t.commit().unwrap();
+
+        assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+
+        assert_eq!(
+            contar(
+                &a,
+                "SELECT count(*) FROM trabalho_conclusao
+                            WHERE comando='compra_importar'"
+            ),
+            0
+        );
+    }
+}
+
+#[test]
+fn r15_atomica_compra_lancar() {
+    let (mut a, mut b, u, _) = loja();
+
+    let op = operacoes::identificar("compra_lancar", "k", &u, &json!({}));
+
+    let t = a.conn.transaction().unwrap();
+
+    rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"doc"})).unwrap();
+
+    t.commit().unwrap();
+
+    trocar(&mut a, &mut b);
+
+    let t = b.conn.transaction().unwrap();
+
+    let r = rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"id":"novo"}));
+
+    recusa16(r.map(|_| Value::Null), "R15_atomica_compra_lancar");
+
+    t.rollback().unwrap();
+
+    marca_r45(&b, &u, "compra_lancar", "k", "doc", "");
+
+    if "compra_lancar" == "compra_lancar" {
+        let op = operacoes::identificar("compra_importar", "lote", &u, &json!({}));
+
+        let t = a.conn.transaction().unwrap();
+
+        rustinho_nucleo::despacho::marcar_feita(&t, Some(&op), &json!({"compras":[]})).unwrap();
+
+        t.commit().unwrap();
+
+        assert_eq!(operacoes::reconciliar_antigas(&a.conn).unwrap(), 0);
+
+        assert_eq!(
+            contar(
+                &a,
+                "SELECT count(*) FROM trabalho_conclusao
+                            WHERE comando='compra_importar'"
+            ),
+            0
+        );
+    }
+}
+
+fn gravar17(b: &mut Banco, u: &str, d: Value) -> Value {
+    chamar_trabalho(b, u, "trabalho_guardar", d).unwrap()
+}
+
+fn tirar17(b: &mut Banco, u: &str, id: &str, cmd: &str) {
+    let d = json!({
+        "id":id,
+        "motivo":"Conferi as versões",
+        "resumoEsperado":resumo_de(b,id)
+    });
+    let v = chamar_trabalho(b, u, cmd, d).unwrap();
+    assert!(v["removido"] == true || v["descartado"] == true);
+}
+
+fn vender17(b: &mut Banco, u: &str, p: &str, id: &str, k: &str) -> rustinho_nucleo::erro::Resultado<Value> {
+    let mut d = dados16(p, id, "venda_concluir");
+    d["conferido"] = json!(false);
+    if !id.is_empty() {
+        d["resumoEsperado"] = json!(resumo_de(b, id));
+    }
+    chamar_documento(b, u, k, "venda_concluir", false, d)
+}
+
+#[test]
+fn r15_n1_retrato() {
+    let (mut a, _, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "v");
+    let e = json!({
+        "origemTrabalhoId":o,
+        "chaveVenda":"v",
+        "chaveOrcamento":"orc"
+    });
+
+    let mut sujo = e.clone();
+    sujo["_linhagem16"] = json!({"raiz":"injetada"});
+
+    let h = resumo_de(&a, &o);
+
+    let g = gravar17(
+        &mut a,
+        &u,
+        json!({
+            "id":o,
+            "tipo":"venda",
+            "estado":sujo,
+            "resumoEsperado":h,
+            "chaveOperacao":"v"
+        }),
+    );
+
+    let t = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &u, &o, "", "").unwrap().unwrap();
+
+    assert!(t.estado == e && g["resumoSha256"] == sha256_de(&e.to_string()), "R15_n1_retrato");
+
+    let c = copia16(&a, &u, &o, "c");
+
+    let t = recuperacao::abrir_meu(&a.conn, &a.dispositivo, &u, &c, "", "").unwrap().unwrap();
+
+    assert!(t.estado.get("_linhagem16").is_none());
+}
+
+#[test]
+fn r15_n2_irma() {
+    let (mut a, mut b, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "inicial");
+    let c = copia16(&a, &u, &o, "c");
+    let h = resumo_de(&a, &c);
+
+    trocar(&mut a, &mut b);
+
+    let ho = resumo_de(&b, &o);
+
+    gravar17(
+        &mut b,
+        &u,
+        json!({
+            "id":o,
+            "tipo":"venda",
+            "resumoEsperado":ho,
+            "chaveOperacao":"ultima",
+            "estado":{"chaveVenda":"ultima"}
+        }),
+    );
+
+    tirar17(&mut b, &u, &o, "trabalho_descartar");
+
+    sync::compactar(&b.conn).unwrap();
+    trocar(&mut a, &mut b);
+
+    assert_eq!(contar(&a, "SELECT count(*) FROM trabalho"), 1);
+
+    let salvo = chamar_trabalho(
+        &mut a,
+        &u,
+        "trabalho_guardar",
+        json!({
+            "id":c,
+            "tipo":"venda",
+            "resumoEsperado":h,
+            "chaveOperacao":"c",
+            "estado":{
+                "origemTrabalhoId":o,
+                "chaveVenda":"c",
+                "nota":"nova"
+            }
+        }),
+    );
+
+    assert!(salvo.is_ok(), "R15_n2_irma");
+
+    vender17(&mut a, &u, &p, &c, "confirmada").unwrap();
+
+    trocar(&mut a, &mut b);
+
+    recusa16(vender17(&mut b, &u, &p, "", "ultima"), "R15_n2_irma");
+
+    conferir_uma_venda(&b, &p);
+}
+
+#[test]
+fn r15_n3_montagem() {
+    for marca in [false, true] {
+        let (mut a, _, u, p) = par16();
+
+        let o = gravar17(
+            &mut a,
+            &u,
+            json!({
+                "tipo":"venda",
+                "chaveOperacao":"o",
+                "exigeConferencia":marca,
+                "estado":{"chaveVenda":"o"}
+            }),
+        );
+
+        let id = o["id"].as_str().unwrap();
+
+        tirar17(&mut a, &u, id, "trabalho_concluir");
+        sync::compactar(&a.conn).unwrap();
+
+        assert_eq!(versoes_com_conteudo(&a, id), 0);
+
+        // Compatibilidade com uma tela que ainda manda a origem.
+        let c = gravar17(
+            &mut a,
+            &u,
+            json!({
+                "tipo":"venda",
+                "chaveOperacao":"c",
+                "estado":{
+                    "origemTrabalhoId":id,
+                    "chaveVenda":"c"
+                }
+            }),
+        );
+
+        let r = vender17(&mut a, &u, &p, c["id"].as_str().unwrap(), "c");
+
+        assert!(c["exigeConferencia"] == marca && r.is_err() == marca, "R15_n3_montagem");
+
+        if marca {
+            assert!(r.unwrap_err().to_string().contains("Confira em Trocas"));
+            assert_eq!(contar(&a, "SELECT count(*) FROM venda"), 0);
+        } else {
+            conferir_uma_venda(&a, &p);
+        }
+    }
+
+    // Caminho da nova TelaVender depois de esvaziar.
+    let (mut a, _, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "antiga");
+    tirar17(&mut a, &u, &o, "trabalho_concluir");
+    sync::compactar(&a.conn).unwrap();
+
+    let g = gravar17(
+        &mut a,
+        &u,
+        json!({
+            "tipo":"venda",
+            "chaveOperacao":"nova",
+            "estado":{
+                "chaveVenda":"nova",
+                "origemTrabalhoId":""
+            }
+        }),
+    );
+
+    assert_eq!(g["exigeConferencia"], false);
+
+    vender17(&mut a, &u, &p, g["id"].as_str().unwrap(), "nova").unwrap();
+
+    conferir_uma_venda(&a, &p);
+}
+
+#[test]
+fn r15_n4_orfa() {
+    for tardia in [false, true] {
+        let (mut a, mut b, u, _) = par16();
+        let (cli, p) = cliente_com_parcela(&a, &u);
+
+        // A ausência sem prova jamais deve liberar uma operação.
+        let falsa = chamar_trabalho(
+            &mut a,
+            &u,
+            "trabalho_guardar",
+            json!({
+                "tipo":"receber",
+                "estado":{
+                    "clienteId":cli,
+                    "origemTrabalhoId":"nao-existe"
+                }
+            }),
+        );
+
+        assert!(falsa.is_err(), "R15_n4_orfa");
+
+        let g = gravar17(
+            &mut a,
+            &u,
+            json!({
+                "tipo":"receber",
+                "alvoId":cli,
+                "estado":{
+                    "clienteId":cli,
+                    "marcadas":[p]
+                }
+            }),
+        );
+
+        let o = g["id"].as_str().unwrap();
+
+        let mut d = json!({
+            "tipo":"receber",
+            "alvoId":cli,
+            "anotar":true,
+            "estado":{
+                "origemTrabalhoId":o,
+                "clienteId":cli,
+                "marcadas":[p],
+                "nota":"outra"
+            }
+        });
+
+        let c = if tardia { Value::Null } else { gravar17(&mut a, &u, d.clone()) };
+
+        trocar(&mut a, &mut b);
+
+        tirar17(&mut b, &u, o, "trabalho_descartar");
+        sync::compactar(&b.conn).unwrap();
+
+        trocar(&mut a, &mut b);
+
+        if !tardia {
+            d["id"] = c["id"].clone();
+            d["resumoEsperado"] = c["resumoSha256"].clone();
+            d["estado"]["nota"] = json!("editada");
+        } else {
+            // Outra estação retirou o original com a tela aberta.
+            let mut velha = d.clone();
+            velha["id"] = g["id"].clone();
+            velha["resumoEsperado"] = g["resumoSha256"].clone();
+
+            let e = chamar_trabalho(&mut a, &u, "trabalho_guardar", velha).unwrap_err();
+
+            assert_eq!(e.nome_do_campo(), Some("resumoEsperado"));
+        }
+
+        let r = chamar_trabalho(&mut a, &u, "trabalho_guardar", d);
+
+        assert!(r.is_ok(), "R15_n4_orfa");
+
+        let c = r.unwrap();
+
+        let pedido = json!({
+            "trabalhoId":c["id"],
+            "resumoEsperado":c["resumoSha256"],
+            "clienteId":cli,
+            "contas":[p],
+            "valor":"30",
+            "forma":"dinheiro"
+        });
+
+        let r = chamar_recebimento(&mut a, &u, "primeira", pedido.clone());
+
+        assert!(r.is_ok(), "R15_n4_orfa");
+
+        trocar(&mut a, &mut b);
+
+        recusa16(chamar_recebimento(&mut b, &u, "segunda", pedido), "R15_n4_orfa");
+
+        assert_eq!(contar(&b, "SELECT sum(valor-pago) FROM conta_receber_saldo"), 7000);
+
+        assert_eq!(contar(&b, "SELECT count(*) FROM recebimento"), 1);
+    }
+}
+
+#[test]
+fn r15_n5_bytes() {
+    let (mut a, mut b, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "v");
+
+    let v = vender17(&mut a, &u, &p, &o, "v").unwrap();
+
+    sync::compactar(&a.conn).unwrap();
+    trocar(&mut a, &mut b);
+
+    let minimo = json!({"id":v["id"]}).to_string();
+    let esperado = v.to_string().len() + 2 * minimo.len();
+
+    for banco in [&a, &b] {
+        let n = contar(banco, "SELECT count(*) FROM trabalho_conclusao");
+
+        let bytes = contar(banco, "SELECT sum(length(CAST(resultado AS BLOB))) FROM trabalho_conclusao");
+
+        let enxutas: i64 = banco
+            .conn
+            .query_row(
+                "SELECT count(*) FROM trabalho_conclusao
+              WHERE id LIKE '%-chave' AND resultado=?1",
+                [&minimo],
+                |r| r.get(0),
+            )
+            .unwrap();
+
+        println!("RESULTADO17 {n} {bytes} {esperado}");
+
+        assert!(n == 3 && enxutas == 2 && bytes == esperado as i64, "R15_n5_bytes");
+
+        assert_eq!(operacoes::conclusao_do_trabalho(&banco.conn, &o).unwrap().unwrap().1, v);
+    }
+}
+
+#[test]
+fn r15_n6_concorrente() {
+    let (mut a, mut b, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "o");
+
+    trocar(&mut a, &mut b);
+
+    for (banco, k) in [(&mut a, "perdida"), (&mut b, "outra")] {
+        let h = resumo_de(banco, &o);
+
+        gravar17(
+            banco,
+            &u,
+            json!({
+                "id":o,
+                "tipo":"venda",
+                "resumoEsperado":h,
+                "estado":{"chaveVenda":k},
+                "chaveOperacao":k
+            }),
+        );
+    }
+
+    tirar17(&mut a, &u, &o, "trabalho_descartar");
+
+    sync::compactar(&a.conn).unwrap();
+    sync::compactar(&b.conn).unwrap();
+
+    trocar(&mut a, &mut b);
+
+    // A própria troca cria a versão concorrente.
+    let c = painel(&b, &u).meus.into_iter().find(|x| x.id.starts_with("versao:")).unwrap();
+
+    assert!(c.exige_conferencia);
+
+    // Esta é a exceção deliberada. A cópia produzida pela troca
+    // é marcada pelo núcleo e precisa da conferência humana.
+    let mut d = dados16(&p, &c.id, "venda_concluir");
+
+    d["resumoEsperado"] = json!(c.resumo_sha256);
+
+    chamar_documento(&mut b, &u, "final", "venda_concluir", false, d).unwrap();
+
+    trocar(&mut a, &mut b);
+
+    recusa16(vender17(&mut a, &u, &p, "", "perdida"), "R15_n6_concorrente");
+
+    conferir_uma_venda(&a, &p);
+}
+
+#[test]
+fn r15_n7_texto() {
+    let (mut a, _, u, _) = loja();
+
+    for tipo in ["receber", "caixa", "devolucao", "compra"] {
+        let g = gravar17(&mut a, &u, json!({"tipo":tipo,"estado":{}}));
+
+        let c = gravar17(
+            &mut a,
+            &u,
+            json!({
+                "tipo":tipo,
+                "estado":{"origemTrabalhoId":g["id"]}
+            }),
+        );
+
+        tirar17(&mut a, &u, g["id"].as_str().unwrap(), "trabalho_descartar");
+
+        let s = chamar_trabalho(
+            &mut a,
+            &u,
+            "trabalho_guardar",
+            json!({
+                "tipo":tipo,
+                "id":c["id"],
+                "estado":{"nota":"nova"},
+                "resumoEsperado":c["resumoSha256"]
+            }),
+        );
+
+        assert!(s.is_ok(), "R15_n7_texto");
+
+        let r = chamar_trabalho(
+            &mut a,
+            &u,
+            "trabalho_guardar",
+            json!({
+                "tipo":tipo,
+                "estado":{"origemTrabalhoId":"ausente"}
+            }),
+        );
+
+        assert!(
+            r.is_err_and(|e| e.nome_do_campo() == Some("trabalhoId") && e.to_string().contains("Abra Rascunhos")),
+            "R15_n7_texto"
+        );
+    }
+}
+
+#[test]
+fn r15_n42_troca() {
+    let (mut a, _, u, p) = par16();
+
+    let o = guardar_venda(&a, &u, &p, "v");
+
+    tirar17(&mut a, &u, &o, "trabalho_descartar");
+    sync::compactar(&a.conn).unwrap();
+
+    let (lista, _) = sync::alteracoes_desde(&a.conn, 0, 5000).unwrap();
+
+    let alt = lista.iter().find(|x| {
+        x.tabela == "trabalho_linhagem"
+            && x.dados.as_ref().is_some_and(|s| serde_json::from_str::<Value>(s).unwrap()["retirada"] == 1)
+    });
+
+    assert!(
+        alt.is_some_and(|x| sync::incompatibilidade(36, x).is_some()
+            && sync::incompatibilidade(41, x).is_some()
+            && sync::incompatibilidade(42, x).is_none()),
+        "R15_n42_troca"
+    );
+
+    assert_eq!(contar(&a, "PRAGMA user_version"), 43);
+    assert_eq!(versoes_com_conteudo(&a, &o), 0);
 }

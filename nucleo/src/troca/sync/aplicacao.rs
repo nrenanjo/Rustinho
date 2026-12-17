@@ -240,6 +240,9 @@ pub(super) fn invalida(a: &Alteracao, chave_cols: &[String]) -> Option<String> {
 /// O que o caixa de estrutura `esquema` não consegue gravar (matriz de
 /// compatibilidade por versão). `None` = pode mandar.
 pub fn incompatibilidade(esquema: i64, a: &Alteracao) -> Option<String> {
+    if esquema < 42 && a.tabela == "trabalho_linhagem" {
+        return Some("Atualize o Rustinho neste caixa para receber os rascunhos.".into());
+    }
     if a.compactada {
         // Versão velha sem dados: só entra na cadeia de versões, nunca é aplicada.
         return None;
@@ -408,6 +411,7 @@ pub(super) fn aplicar_dentro(
     // Os derivados que as alterações aplicadas mudam (passo 5.2): refeitos
     // aqui, antes do COMMIT, a partir do que ficou gravado.
     let mut refazer: std::collections::BTreeSet<(Derivado, String)> = Default::default();
+    let mut recebidas = Vec::<String>::new();
     let mut tabelas_tocadas: std::collections::BTreeSet<String> = Default::default();
     let ja_guardadas: i64 = tx.query_row(
         "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente' AND origem = ?1",
@@ -559,6 +563,14 @@ pub(super) fn aplicar_dentro(
             marcar_resolvida(&tx, &a.id)?;
         }
         tabelas_tocadas.insert(a.tabela.clone());
+        if a.tabela == "trabalho" {
+            tx.execute(
+                "UPDATE trabalho SET editado_fora=1
+                WHERE id=json_extract(?1,'$[0]') AND editado_fora=0
+                  AND ?2<>coalesce((SELECT valor FROM config WHERE chave='dispositivo_id'),'')",
+                params![a.chave, a.dispositivo],
+            )?;
+        }
         if a.operacao == "gravar" && !a.compactada {
             gravados_no_lote.insert((a.tabela.clone(), a.chave.clone()));
         }
@@ -677,6 +689,11 @@ pub(super) fn aplicar_dentro(
             chave.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ")
         );
         tx.execute(&sql, params_from_iter(cols.iter().map(|c| para_sql(&dados[c.as_str()])))).map_err(falha)?;
+        if a.tabela == "trabalho_conclusao" {
+            if let Some(id) = dados["id"].as_str() {
+                recebidas.push(id.to_string());
+            }
+        }
         // 016 T081 F4: o rascunho de outro computador que chegou é da pessoa (não de backup: DR-6). O que volta para o
         // computador que o começou continua dele, sem a marca.
         if a.tabela == "trabalho" {
@@ -721,8 +738,8 @@ pub(super) fn aplicar_dentro(
         }
     }
     // 016 (B1): o aviso e o cursor do lote valem juntos, mesmo se o programa cair depois do COMMIT.
-    if tabelas_tocadas.contains("trabalho_conclusao") {
-        detectar_conclusoes_repetidas(&tx)?;
+    if !recebidas.is_empty() {
+        detectar_conclusoes_repetidas(&tx, Some(&recebidas))?;
     }
     let avancou = avancar_cursor(&tx, cursor)?;
     limpar_conflitos(&tx)?;
@@ -1122,7 +1139,7 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
         )?;
     }
     // 016 (B1): o mesmo carrinho concluído em dois caixas sem rede: avisa e preserva tudo.
-    detectar_conclusoes_repetidas(conn)?;
+    detectar_conclusoes_repetidas(conn, None)?;
     detectar_nota_repetida(conn)?;
     // R-03: parcela recebida (ou conta paga) mais de uma vez e vale-troca usado
     // além do valor, por caixas sem rede.
@@ -1135,22 +1152,32 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
 }
 
 /// 016 (B1): o mesmo carrinho concluído em dois caixas sem rede: avisa e preserva tudo.
-fn detectar_conclusoes_repetidas(conn: &Connection) -> Resultado<()> {
+fn detectar_conclusoes_repetidas(conn: &Connection, lote: Option<&[String]>) -> Resultado<()> {
     let conclusoes: Vec<(String, String)> = {
-        let mut c = conn.prepare(
+        let filtro = |col: &str| {
+            if lote.is_none() {
+                String::new()
+            } else {
+                format!(" AND {col} IN (SELECT {col} FROM trabalho_conclusao WHERE id IN (SELECT value FROM json_each(?1)))")
+            }
+        };
+        let (por_trabalho, por_operacao) = (filtro("trabalho_id"), filtro("operacao_hex"));
+        let sql=format!(
             "SELECT trabalho_id, group_concat(documento_id, ',') FROM
                (SELECT DISTINCT trabalho_id, documento_id FROM trabalho_conclusao
-                 WHERE documento_id <> '' AND trabalho_id <> '' ORDER BY trabalho_id, documento_id)
+                 WHERE documento_id <> '' AND trabalho_id <> '' {por_trabalho} ORDER BY trabalho_id, documento_id)
               GROUP BY trabalho_id HAVING COUNT(*) > 1
              UNION ALL
              -- A mesma operação (comando, chave e pessoa) com dois documentos, inclusive a antiga sem rascunho.
              SELECT CASE WHEN MAX(trabalho_id) = '' THEN operacao_hex ELSE MAX(trabalho_id) END,
                     group_concat(documento_id, ',') FROM
                (SELECT operacao_hex, documento_id, MAX(trabalho_id) AS trabalho_id FROM trabalho_conclusao
-                 WHERE documento_id <> '' GROUP BY operacao_hex, documento_id ORDER BY operacao_hex, documento_id)
+                 WHERE documento_id <> '' {por_operacao} GROUP BY operacao_hex, documento_id ORDER BY operacao_hex, documento_id)
               GROUP BY operacao_hex HAVING COUNT(*) > 1",
-        )?;
-        let l = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?;
+        );
+        let mut c = conn.prepare(&sql)?;
+        let ids = lote.map(serde_json::to_string).transpose()?;
+        let l = c.query_map(rusqlite::params_from_iter(ids.iter()), |l| Ok((l.get(0)?, l.get(1)?)))?;
         l.collect::<Result<_, _>>()?
     };
     let avisos: Vec<String> = conn

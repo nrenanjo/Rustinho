@@ -4359,6 +4359,11 @@ pub(crate) mod testes {
                  DROP TRIGGER sync_trabalho_i; DROP TRIGGER sync_trabalho_u; DROP TRIGGER sync_trabalho_d;
                  DELETE FROM alteracao WHERE tabela = 'trabalho';
                  DELETE FROM config WHERE chave = 'sync_inicio:trabalho';
+                 DROP TABLE trabalho_linhagem;
+                 DELETE FROM alteracao WHERE tabela='trabalho_linhagem';
+                 DELETE FROM config WHERE chave='sync_inicio:trabalho_linhagem';
+                 ALTER TABLE trabalho DROP COLUMN editado_fora;
+                 ALTER TABLE operacao_feita DROP COLUMN sem_efeito;
                  DROP TABLE trabalho_conclusao;
                  DELETE FROM alteracao WHERE tabela = 'trabalho_conclusao';
                  DELETE FROM config WHERE chave = 'sync_inicio:trabalho_conclusao';
@@ -4393,7 +4398,13 @@ pub(crate) mod testes {
         let mut depois = tabelas(&a.conn);
         // 016 (B1): a `trabalho_conclusao` nasce vazia na mesma migração, com a marca dela. T079 (0041): as três
         // tabelas do corretor também nascem vazias, com as marcas delas.
-        let nascem_vazias = ["trabalho_conclusao", "vocabulario_uso", "vocabulario_esquecido", "usuario_preferencia"];
+        let nascem_vazias = [
+            "trabalho_linhagem",
+            "trabalho_conclusao",
+            "vocabulario_uso",
+            "vocabulario_esquecido",
+            "usuario_preferencia",
+        ];
         for (t, l) in depois.iter_mut() {
             if t == "config" {
                 l.retain(|x| {

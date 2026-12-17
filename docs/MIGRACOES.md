@@ -66,6 +66,15 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 | 0038 | `0038_pendencias_e_recuperacao.sql` | 0.9.20 Beta (016, item 1, T030, decisão D3): as pendências da importação de XML resolvidas em lote, com Desfazer. **Recria** a `xml_pendencia_identificacao` (primeira linha `sem_chaves_estrangeiras`), porque o CHECK da `situacao` passa a aceitar `'descartada'`: as 39 colunas de antes, na mesma ordem e com os mesmos valores, e no fim as novas `resolvido_por`, `dispositivo`, `lote_id`, `acao_resolucao` e `motivo_descarte` (vazias); os dois índices da 0024 com o mesmo nome e a mesma definição. Cria a `xml_lote` (o lote: tipo, quem, onde, quando, feito ou desfeito, visto e o "antes") e a `xml_lote_item` (um item por pendência). Teste: `banco::testes::n37_migracao_das_pendencias_xml_refaz_a_tabela_sem_perder_nada` (N-37, 1.000 pendências) | **em desenvolvimento** (não publicada). Tudo local (não viaja, I-8) |
 | 0039 | `0039_indice_pendencias_resolvidas.sql` | 0.9.20 Beta (016, T035, D11): só o índice `xml_pendencia_resolvida` (fornecedor, situação, código e descrição compactos) das pendências resolvidas. Não muda nenhum dado | **em desenvolvimento** (não publicada). Local |
 | 0040 | `0040_rascunho_concluido.sql` | 0.9.20 Beta (016, T092; análise 37, achado 1): `concluida_resumo` (texto, vazio) e `concluida_resultado` (texto, NULL) na `trabalho`. Na mesma transação da operação, o rascunho com a mesma chave recebe o resumo e a resposta da primeira vez, e o outro computador da loja reconhece a operação já concluída. Teste: `rascunhos_na_troca::t092_venda_concluida_em_a_nao_se_repete_em_b` | **em desenvolvimento** (não publicada). As duas colunas viajam com o rascunho |
+| 0041 | 0041_corretor.sql | Vocabulário e preferências | Em desenvolvimento |
+| 0042 | 0042_linhagem.sql | Vínculos entre versões, hashes e marca de conferência viajam. editado_fora é local. | Aditiva |
+| 0043 | 0043_sem_efeito.sql | A coluna local `operacao_feita.sem_efeito` identifica a ficha de peça salva sem mudança e sem rascunho. | Aditiva |
+
+Os vínculos e a conclusão principal de cada trabalho ficam por tempo indeterminado.
+As chaves alternativas e as operações sem trabalho conservam só a identificação do
+documento no resultado. Sem documento histórico, conservam null. A limpeza local
+de operacao_feita continua aos 30 dias. O prazo de retorno de um caixa é desconhecido.
+A atualização não reconstrói retratos que já desapareceram antes da 0042.
 
 Um número publicado **nunca muda de conteúdo**. As 0029 a 0036, publicadas na `v0.9.19-dev.2`, estão presas pelas
 somas SHA-256 da etiqueta no teste `banco::testes::t023_as_migracoes_publicadas_na_dev2_nao_mudam`.
@@ -157,6 +166,8 @@ arquivo, linha em `MIGRACOES`, bloco em `conferir_estrutura`, sentinela e o test
 antes da publicação. A M-C e a M-E foram preparadas, cada uma, como 0025; na ordem de incorporação
 (folha de decisões v3, C-4) a 7.5 entrou primeiro e ficou com a 0025, e a 5.5 foi renumerada para a
 0026 (na integração de ensaio, `prod-integ`, 13/11, a ordem tinha sido a inversa).
+
+Na 0.9.20, a 0043 vem após a 0042 e não altera a versão do protocolo de troca.
 
 ## 6. Checklist de uma migração nova
 

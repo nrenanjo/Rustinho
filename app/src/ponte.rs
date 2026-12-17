@@ -770,10 +770,9 @@ impl qobject::Sistema {
                 std::process::Command::new("lp").arg(caminho).output().map(|s| s.status.success()).unwrap_or(false)
             }
         };
-        if !impresso {
-            qobject::rustinho_abrir_arquivo(&QString::from(caminho));
-        }
-        QString::from(&resposta_da_impressao(caminho, direto, impresso))
+        QString::from(&entregar_pdf(caminho, direto, impresso, || {
+            qobject::rustinho_abrir_arquivo(&QString::from(caminho))
+        }))
     }
 }
 
@@ -994,4 +993,51 @@ mod testes {
         assert!(!zerar_para_tentar(&mut g));
         assert!(matches!(g, Some(Ok(_))), "o banco aberto não sai");
     }
+}
+fn entregar_pdf(caminho: &str, direto: bool, impresso: bool, abrir: impl FnOnce() -> bool) -> String {
+    if !impresso && !abrir() {
+        let aviso = if direto { "Não consegui imprimir nem abrir o PDF." } else { "Não consegui abrir o PDF." };
+
+        return serde_json::json!({
+            "ok": false,
+            "erro": format!("{aviso} Salvei o arquivo em {caminho}"),
+            "campo": "impressora",
+            "dados": {
+                "caminho": caminho,
+                "impresso": false
+            }
+        })
+        .to_string();
+    }
+
+    resposta_da_impressao(caminho, direto, impresso)
+}
+
+#[cfg(test)]
+#[test]
+fn r15_abertura_recusada() {
+    let p = "/Loja Sul/Impressões/teste.pdf";
+
+    for direto in [false, true] {
+        let mut n = 0;
+
+        let s = entregar_pdf(p, direto, false, || {
+            n += 1;
+            false
+        });
+
+        let v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        assert_eq!(n, 1);
+
+        let msg = if direto { "Não consegui imprimir nem abrir o PDF." } else { "Não consegui abrir o PDF." };
+
+        assert!(v["ok"] == false && v["erro"] == format!("{msg} Salvei o arquivo em {p}"), "R15_abertura_recusada");
+
+        assert_eq!(v["dados"]["caminho"], p);
+        assert_eq!(v["dados"]["impresso"], false);
+
+        assert_eq!(entregar_pdf(p, direto, false, || true), resposta_da_impressao(p, direto, false));
+    }
+
+    assert_eq!(entregar_pdf(p, true, true, || panic!()), resposta_da_impressao(p, true, true));
 }

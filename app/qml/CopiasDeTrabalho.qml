@@ -39,6 +39,7 @@ QtObject {
             const estado = Object.assign({}, d.estado, {
                 origemTrabalhoId: d.estado.origemTrabalhoId || d.id
             })
+            delete estado._linhagem16
             const chave = canonico([d.id, d.tipo, d.alvoId || "", estado])
             const idDaCopia = copias[chave]
 
@@ -58,7 +59,9 @@ QtObject {
                     const raiz = dados.estado.origemTrabalhoId
                     const esperado = raiz && idDaCopia.startsWith("versao:" + raiz + ":")
                         ? Object.assign({}, estado, { origemTrabalhoId: raiz }) : estado
-                    if (canonico(dados.estado) === canonico(esperado))
+                    const lido = Object.assign({}, dados.estado)
+                    delete lido._linhagem16
+                    if (canonico(lido) === canonico(esperado))
                         return true
                 }
 
@@ -105,8 +108,8 @@ QtObject {
                 && comando === "trabalho_guardar"
                 && d.id && d.estado && d.tipo !== "pendencias_xml") {
             if (preservar(d))
-                return "Este trabalho mudou. Sua edição foi guardada como outro rascunho. Confira as duas versões."
-            return "Não foi possível conferir ou guardar sua cópia agora. O preenchimento continua nesta tela. Tente novamente."
+                return "Este trabalho mudou. Sua edição foi guardada como outro rascunho. Abra Rascunhos e continue em Outra versão."
+            return "Não consegui conferir ou guardar sua cópia. O preenchimento continua nesta tela. Anote as alterações antes de sair. Abra Rascunhos e confira se o trabalho já foi concluído."
         }
         return ""
     }

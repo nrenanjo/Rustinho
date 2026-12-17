@@ -151,7 +151,7 @@ pub fn sanitizar_estado(valor: &Value) -> Value {
         Value::Object(mapa) => {
             let mut limpo = serde_json::Map::new();
             for (k, v) in mapa {
-                if !eh_chave_sensivel(k) {
+                if k != "_linhagem16" && !eh_chave_sensivel(k) {
                     limpo.insert(k.clone(), sanitizar_estado(v));
                 }
             }
@@ -389,6 +389,9 @@ fn concluida_da_linha(conn: &Connection, l: &LinhaBruta) -> Resultado<Option<(St
     if let Some(achada) = crate::operacoes::conclusao_do_trabalho(conn, &l.id)? {
         return Ok(Some(achada));
     }
+    if let Some(r) = crate::operacoes::pela_chave(conn, &l.id)? {
+        return Ok(Some(r));
+    }
     if let Some(achada) = operacao_ja_concluida(conn, &l.tipo, &l.chave_operacao, &l.usuario_id)? {
         return Ok(Some(achada));
     }
@@ -411,9 +414,11 @@ fn operacao_ja_concluida(
     for cmd in crate::operacoes::comandos_do_tipo(tipo) {
         let op = crate::operacoes::identificar(cmd, chave_limpa, usuario_id, &Value::Null);
         let linha: Option<(String, String)> = conn
-            .query_row("SELECT resultado, resumo FROM operacao_feita WHERE chave = ?1", [&op.chave[..]], |l| {
-                Ok((l.get(0)?, l.get(1)?))
-            })
+            .query_row(
+                "SELECT resultado, resumo FROM operacao_feita WHERE chave = ?1 AND sem_efeito=0",
+                [&op.chave[..]],
+                |l| Ok((l.get(0)?, l.get(1)?)),
+            )
             .optional()?;
         if let Some((resultado_txt, resumo)) = linha {
             let val = serde_json::from_str(&resultado_txt).unwrap_or(Value::Null);
@@ -438,6 +443,16 @@ pub fn guardar(
     if !d.estado.is_object() {
         return Err(Erro::validacao("O retrato do trabalho precisa ser um objeto JSON válido."));
     }
+
+    if !d.id.trim().is_empty()
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trabalho WHERE id=?1 AND usuario_id=?2 AND tipo<>?3)",
+            params![d.id.trim(), usuario_id, tipo],
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        return Err(Erro::campo("trabalhoId", "Este rascunho pertence a outra tela."));
+    }
     let alvo_id = alvo_do_tipo(&tipo, &d.alvo_id);
     let formato_versao = d.formato_versao.unwrap_or(FORMATO_ATUAL);
     if formato_versao <= 0 || formato_versao > FORMATO_ATUAL {
@@ -449,6 +464,7 @@ pub fn guardar(
     let mut estado_limpo = sanitizar_estado(&d.estado);
     if d.id.trim().is_empty() {
         if let Some(pai) = estado_limpo["origemTrabalhoId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::operacoes::conferir_origens(conn, pai, usuario_id, &tipo)?;
             let raiz = crate::operacoes::origem_do_carrinho(conn, pai)?;
             estado_limpo["origemTrabalhoId"] = json!(raiz);
         }
@@ -525,7 +541,7 @@ pub fn guardar(
     // perder na recriação. Se a linha ainda existe, herda a marca dela; se sumiu, pede a conferência.
     if existente.is_none()
         && !d.id.trim().is_empty()
-        && matches!(tipo.as_str(), "receber" | "devolucao" | "caixa" | "compra")
+        && matches!(tipo.as_str(), "receber" | "devolucao" | "caixa" | "compra" | TIPO_PENDENCIAS_XML)
     {
         return Err(Erro::campo("trabalhoId", "Rascunho indisponível. Confira os registros antes de continuar."));
     }
@@ -562,6 +578,9 @@ pub fn guardar(
                     }
                     resumo_sha256 = sha256_hex(&estado_json);
                 }
+            }
+            if let Some(pai) = estado_limpo["origemTrabalhoId"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
+                crate::operacoes::conferir_origens(conn, pai, usuario_id, &tipo)?;
             }
             let base_final = if d.base_atualizado_em.trim().is_empty() && !base_ant.is_empty() {
                 base_ant
@@ -676,12 +695,24 @@ pub fn guardar(
         }
     };
 
-    if d.exige_conferencia && tipo == "venda" {
+    let mut herda = false;
+    if tipo == "venda" {
+        if d.id.trim().is_empty() {
+            if let Some(p) = d.estado["origemTrabalhoId"].as_str() {
+                herda = crate::operacoes::precisa_conferir(conn, p)?;
+            }
+        }
+        herda |= crate::operacoes::precisa_conferir(conn, &id)?;
+    }
+    if (d.exige_conferencia || herda) && tipo == "venda" {
         conn.execute("UPDATE trabalho SET exige_conferencia = 1 WHERE id = ?1 AND exige_conferencia = 0", [&id])?;
     }
     let guardado_hora = hora_local_curta(conn, &agora);
     let exige_conferencia: bool =
         conn.query_row("SELECT exige_conferencia FROM trabalho WHERE id = ?1", [&id], |l| l.get::<_, i64>(0))? != 0;
+    if tipo == "venda" {
+        crate::operacoes::registrar_vinculo(conn, &id, false)?;
+    }
     Ok(TrabalhoGuardado {
         id,
         exige_conferencia,
@@ -959,7 +990,7 @@ fn avaliar_linha(
         exige_conferencia: l.exige_conferencia,
         ja_concluida,
         versao_preservada: l.id.starts_with("versao:")
-            || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty())
+            || estado_val["origemTrabalhoId"].as_str().is_some_and(|id| !id.trim().is_empty() && id.trim()!=l.id.as_str())
             // A conclusão sobre a cópia não marcou o original divergente.
             || ((matches!(l.tipo.as_str(), "receber" | "peca" | "pessoa" | "os" | "compra" | "devolucao" | "caixa")
                 || (l.tipo == "venda" && conn.query_row(
@@ -1279,6 +1310,7 @@ pub fn concluir_meu(
                 ));
             }
         }
+        crate::operacoes::antes_de_retirar(conn, id.trim())?;
         conn.execute(
             "DELETE FROM trabalho WHERE id = ?1 AND usuario_id = ?2 AND (dispositivo_origem = ?3 OR pela_troca <> 0)",
             params![id.trim(), usuario_id, dispositivo_atual],
@@ -1321,6 +1353,7 @@ pub fn descartar_meu(
     }
     // Um rascunho que veio de outro computador na restauração não é descartado sozinho, mas quem o começou pode
     // descartá-lo (parecer 121 M-5: sem isso ele ficava no Início para sempre).
+    crate::operacoes::antes_de_retirar(conn, id_limpo)?;
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [id_limpo])?;
     let mut detalhes = vec![format!("{}: {}", nome_do_tipo(&l.tipo), l.titulo)];
     let m = texto::limpar(motivo);
@@ -1448,6 +1481,7 @@ pub fn gerente_concluir_desativado(
     } else {
         motivo_limpo
     };
+    crate::operacoes::antes_de_retirar(conn, &l.id)?;
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [&l.id])?;
     let detalhes = vec![
         format!("Autor original: {} ({})", l.usuario_nome, l.usuario_id),
@@ -1484,6 +1518,7 @@ pub fn gerente_descartar_desativado(
             "Informe o motivo do descarte (pelo menos 3 letras) para ficar no histórico.",
         ));
     }
+    crate::operacoes::antes_de_retirar(conn, &l.id)?;
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [&l.id])?;
     let detalhes = vec![
         format!("Autor original: {} ({})", l.usuario_nome, l.usuario_id),

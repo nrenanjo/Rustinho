@@ -593,6 +593,15 @@ pub fn definir_codigo(conn: &Connection, dispositivo: &str, id: &str, codigo: &s
 
 /// Salva a peça (nova ou alterada). Devolve o id.
 pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &ProdutoFicha) -> Resultado<String> {
+    salvar_com_mudanca(conn, dispositivo, usuario_id, ficha).map(|(id, _)| id)
+}
+
+fn salvar_com_mudanca(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    ficha: &ProdutoFicha,
+) -> Resultado<(String, bool)> {
     let novo = ficha.id.trim().is_empty();
     let antes = if novo { None } else { Some(carregar(conn, &ficha.id)?) };
     let (mut dados, estoque_inicial) = validar(ficha)?;
@@ -714,7 +723,7 @@ pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &Pr
             let mut d = diferencas(&tabelas, a, &dados);
             d.extend(trocas_fornecedor.iter().map(|t| t.detalhe()));
             if d.is_empty() {
-                return Ok(id); // nada mudou
+                return Ok((id, false)); // nada mudou
             }
             d
         }
@@ -883,7 +892,7 @@ pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &Pr
         &id,
         &detalhes,
     )?;
-    Ok(id)
+    Ok((id, true))
 }
 
 /// Preço e custo iguais aos de antes: o % de lucro gravado fica como está
@@ -2224,7 +2233,10 @@ mod comandos {
         }
         let ve = p.ve_custos()?;
         let tx = p.conn.transaction()?;
-        let id = produtos::salvar(&tx, p.disp, p.usuario_id, &ficha)?;
+        let (id, mudou) = super::salvar_com_mudanca(&tx, p.disp, p.usuario_id, &ficha)?;
+        if let Some(op) = p.operacao.as_mut() {
+            op.peca_sem_mudanca = !mudou;
+        }
         let resposta = peca_com_custos(produtos::ficha(&tx, &id)?, ve);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;

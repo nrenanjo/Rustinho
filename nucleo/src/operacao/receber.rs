@@ -1209,10 +1209,14 @@ mod comandos {
 
     fn receber_baixar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: receber::ReceberEntrada = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut operacao = p.operacao.clone();
+        if let Some(op) = operacao.as_mut() {
+            crate::operacoes::reservar_recebimento(&tx, op)?;
+        }
         let id = receber::receber(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(receber::recibo(&tx, &id)?);
-        marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        marcar_feita(&tx, operacao.as_ref(), &resposta)?;
         tx.commit()?;
         Ok(resposta)
     }
@@ -1235,13 +1239,17 @@ mod comandos {
 
     fn receber_lancar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: receber::LancamentoEntrada = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let mut operacao = p.operacao.clone();
+        if let Some(op) = operacao.as_mut() {
+            crate::operacoes::reservar_recebimento(&tx, op)?;
+        }
         let parcelas = receber::lancar(&tx, p.disp, p.usuario_id, &d)?;
-        if let Some(op) = p.operacao.as_mut() {
+        if let Some(op) = operacao.as_mut() {
             op.documento_id = parcelas.first().cloned();
         }
         let resposta = Value::Null;
-        marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        marcar_feita(&tx, operacao.as_ref(), &resposta)?;
         tx.commit()?;
         Ok(resposta)
     }

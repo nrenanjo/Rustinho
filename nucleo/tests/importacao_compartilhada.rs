@@ -1069,9 +1069,10 @@ fn opcao_c_h5_definir_codigo_interno_nao_quebra_limpeza_nem_d09() {
     let compra_id = r["compras"][0]["id"].as_str().unwrap().to_string();
     let pid0 = r["compras"][0]["itens"][0]["peca"]["id"].as_str().unwrap().to_string();
     // Simula peça que nasceu sem faixa (no passado) e recebeu código interno via `definir_codigo` depois,
-    // na mesma conexão sem janela de espera para a tarefa em segundo plano `sync-puxada` correr na frente.
+    // na mesma transação para que a manutenção de códigos não veja a peça entre as duas escritas.
     {
-        let c = l.conexao();
+        let mut conn = l.conexao();
+        let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
         c.execute(
             "UPDATE produto SET codigo = '', criado_em = '2026-01-01T00:00:00Z', atualizado_em = '2026-01-01T00:00:00Z' WHERE id = ?1",
             [&pid0],
@@ -1080,6 +1081,7 @@ fn opcao_c_h5_definir_codigo_interno_nao_quebra_limpeza_nem_d09() {
         let disp: String =
             c.query_row("SELECT valor FROM config WHERE chave = 'dispositivo_id'", [], |x| x.get(0)).unwrap();
         assert!(rustinho_nucleo::produtos::definir_codigo(&c, &disp, &pid0, "990001").unwrap());
+        c.commit().unwrap();
     }
     l.ok("compra_descartar", json!({ "id": compra_id }));
     assert_eq!(n(&l, "SELECT COUNT(*) FROM produto"), 0, "H5: definir_codigo travou a limpeza anti-órfão!");
@@ -1093,7 +1095,8 @@ fn opcao_c_h5_definir_codigo_interno_nao_quebra_limpeza_nem_d09() {
     let compra_id2 = r2["compras"][0]["id"].as_str().unwrap().to_string();
     let pid2 = r2["compras"][0]["itens"][0]["peca"]["id"].as_str().unwrap().to_string();
     {
-        let c = l2.conexao();
+        let mut conn = l2.conexao();
+        let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
         c.execute(
             "UPDATE produto SET codigo = '', criado_em = '2026-01-01T00:00:00Z', atualizado_em = '2026-01-01T00:00:00Z' WHERE id = ?1",
             [&pid2],
@@ -1102,6 +1105,7 @@ fn opcao_c_h5_definir_codigo_interno_nao_quebra_limpeza_nem_d09() {
         let disp: String =
             c.query_row("SELECT valor FROM config WHERE chave = 'dispositivo_id'", [], |x| x.get(0)).unwrap();
         assert!(rustinho_nucleo::produtos::definir_codigo(&c, &disp, &pid2, "990002").unwrap());
+        c.commit().unwrap();
     }
     conferir_autorizacao(&mut l2, &compra_id2, "135260000000001");
     let c2 = l2.ok("compra_abrir", json!({ "id": compra_id2 }));

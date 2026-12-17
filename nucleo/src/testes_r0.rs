@@ -701,3 +701,193 @@ fn rev_f12_hora_com_dia_quando_nao_e_hoje() {
     drop(s);
     let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
 }
+
+#[test]
+fn r15_queda_api() {
+    let db = temp("rev16");
+
+    let mut s = abrir_sem_rede(&db);
+    configurar(&mut s);
+
+    let p = preparar_venda(&mut s);
+
+    let o = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"venda",
+            "chaveOperacao":"antiga",
+            "estado":{"chaveVenda":"antiga"}
+        }),
+    );
+
+    let c = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"venda",
+            "chaveOperacao":"outra",
+            "estado":{
+                "origemTrabalhoId":o["id"],
+                "chaveVenda":"outra"
+            }
+        }),
+    );
+
+    assert_eq!(
+        ok(
+            &mut s,
+            "trabalho_concluir",
+            json!({
+                "id":o["id"],
+                "resumoEsperado":o["resumoSha256"]
+            })
+        )["removido"],
+        true
+    );
+
+    crate::sync::compactar(&s.banco_para_teste().conn).unwrap();
+
+    let t = ok(&mut s, "trabalho_abrir", json!({"id":c["id"]}));
+
+    let mut d = venda(&p, "confirmada", "1");
+    d["trabalhoId"] = c["id"].clone();
+    d["resumoEsperado"] = t["resumo"]["resumoSha256"].clone();
+    d["conferido"] = json!(true);
+
+    let v = ok(&mut s, "venda_concluir", d.clone());
+
+    // Nenhuma chamada posterior confirma a entrega ou tira a cópia.
+    // O mecanismo de queda do projeto ignora o Drop de Servico.
+    s.cair_para_teste();
+
+    let mut s = abrir_sem_rede(&db);
+
+    assert_eq!(contar(&mut s, "SELECT count(*) FROM trabalho"), 1);
+
+    assert_eq!(
+        contar(
+            &mut s,
+            "SELECT count(*) FROM operacao_feita
+              WHERE comando='venda_concluir' AND entregue=0"
+        ),
+        1
+    );
+
+    entrar(&mut s, "Ana", "12345678");
+
+    let antes = retrato(&mut s, &p);
+
+    let r = chamar(&mut s, "venda_concluir", d.clone());
+
+    assert_eq!(r["repetida"], true);
+    assert_eq!(r["dados"], v);
+
+    let id = &d["trabalhoId"];
+
+    let t = ok(&mut s, "trabalho_abrir", json!({"id":id}));
+
+    assert_eq!(t["resumo"]["jaConcluida"], true);
+    assert_eq!(t["resultadoConcluida"], v);
+
+    assert_eq!(
+        ok(
+            &mut s,
+            "trabalho_concluir",
+            json!({
+                "id":id,
+                "resumoEsperado":t["resumo"]["resumoSha256"]
+            })
+        )["removido"],
+        true
+    );
+
+    let mut d = venda(&p, "antiga", "1");
+    d["trabalhoId"] = json!("");
+
+    let r = chamar(&mut s, "venda_concluir", d);
+
+    assert!(r["ok"] == false, "R15_queda_api");
+    assert!(r["erro"].as_str().unwrap().contains("já foi concluído"));
+
+    assert_eq!(antes, retrato(&mut s, &p));
+    assert_eq!((antes.0, antes.1, antes.2, antes.3), (1, 1, 1, 9000));
+
+    drop(s);
+
+    let _ = std::fs::remove_dir_all(db.parent().unwrap());
+}
+
+#[test]
+fn r15_peca_igual() {
+    let mut s = crate::Servico::em_memoria().unwrap();
+    configurar(&mut s);
+    let mut f = ok(&mut s, "produto_novo", json!({}));
+    f["nome"] = json!("Conector");
+    f["custo"] = json!("10");
+    f["chaveOperacao"] = json!("criar");
+    let id = ok(&mut s, "produto_salvar", f)["id"].clone();
+    let mut ficha = ok(&mut s, "produto_abrir", json!({"id":id}));
+    let seq = "SELECT coalesce(max(seq),0) FROM alteracao";
+    let locais = "SELECT count(*) FROM operacao_feita WHERE comando='produto_salvar'";
+    let soltas = "SELECT count(*) FROM trabalho_conclusao WHERE comando='produto_salvar' AND trabalho_id=''";
+    assert_eq!(contar(&mut s, soltas), 1);
+    let inicio = contar(&mut s, seq);
+    for (i, k) in ["igual", "vazio"].into_iter().enumerate() {
+        ficha["chaveOperacao"] = json!(k);
+        if i == 1 {
+            ficha["trabalhoId"] = json!("");
+        }
+        let resposta = ok(&mut s, "produto_salvar", ficha.clone());
+        assert_eq!(resposta["id"], id);
+        assert_eq!(contar(&mut s, locais), 2 + i as i64);
+        let repetida = chamar(&mut s, "produto_salvar", ficha.clone());
+        assert_eq!(repetida["repetida"], true);
+        assert_eq!(repetida["dados"], resposta);
+        let mut outro = ficha.clone();
+        outro["nome"] = json!("Outro");
+        assert_eq!(chamar(&mut s, "produto_salvar", outro)["campo"], "chave");
+        let fim = contar(&mut s, seq);
+        if fim != inicio {
+            assert_eq!(fim, inicio + 1);
+            assert_eq!(contar(&mut s, soltas), 2);
+            assert_eq!(
+                contar(
+                    &mut s,
+                    "SELECT count(*) FROM alteracao
+                WHERE seq=(SELECT max(seq) FROM alteracao) AND tabela='trabalho_conclusao'
+                AND operacao='gravar' AND json_extract(dados,'$.comando')='produto_salvar'
+                AND json_extract(dados,'$.trabalho_id')=''"
+                ),
+                1
+            );
+            panic!("R15_peca_igual");
+        }
+        assert_eq!(contar(&mut s, soltas), 1);
+        assert_eq!(crate::operacoes::reconciliar_antigas(&s.banco_para_teste().conn).unwrap(), 0);
+        assert_eq!(contar(&mut s, seq), inicio);
+    }
+    ficha["trabalhoId"] = json!("inexistente");
+    ficha["chaveOperacao"] = json!("ausente");
+    assert_eq!(chamar(&mut s, "produto_salvar", ficha.clone())["campo"], "trabalhoId");
+    assert_eq!(contar(&mut s, locais), 3);
+
+    ficha.as_object_mut().unwrap().remove("trabalhoId");
+    ficha["chaveOperacao"] = json!("editar");
+    ficha["nome"] = json!("Conector azul");
+    ok(&mut s, "produto_salvar", ficha);
+    assert_eq!(contar(&mut s, soltas), 2);
+
+    let mut igual = ok(&mut s, "produto_abrir", json!({"id":id}));
+    let r = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({
+            "tipo":"peca", "alvoId":id, "estado":{"ficha":igual}, "chaveOperacao":"rascunho"
+        }),
+    );
+    igual["chaveOperacao"] = json!("rascunho");
+    ok(&mut s, "produto_salvar", igual);
+    let tid = r["id"].as_str().unwrap();
+    assert!(crate::operacoes::conclusao_do_trabalho(&s.banco_para_teste().conn, tid).unwrap().is_some());
+}

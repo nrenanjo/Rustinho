@@ -53,6 +53,8 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0039_indice_pendencias_resolvidas.sql"),
     include_str!("../migracoes/0040_rascunho_concluido.sql"),
     include_str!("../migracoes/0041_corretor.sql"),
+    include_str!("../migracoes/0042_linhagem.sql"),
+    include_str!("../migracoes/0043_sem_efeito.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
@@ -839,6 +841,9 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (41, "index", "vocabulario_esquecido_chave"),
         (41, "table", "usuario_preferencia"),
         (41, "index", "usuario_preferencia_chave"),
+        (42, "table", "trabalho_linhagem"),
+        (42, "index", "linhagem_id"),
+        (42, "index", "linhagem_raiz"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -863,6 +868,12 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
                 if *tipo == "table" { "a tabela" } else { "o índice" }
             )));
         }
+    }
+    if v >= 43 {
+        conn.prepare("SELECT sem_efeito FROM operacao_feita LIMIT 0")?;
+    }
+    if v >= 42 {
+        conn.prepare("SELECT editado_fora FROM trabalho LIMIT 0")?;
     }
     if v >= 29 {
         let tem_coluna: bool = conn.query_row(
@@ -1377,7 +1388,7 @@ mod testes {
         // pendências do XML com quem resolveu e os lotes que se desfazem) e a 0039 (T035, o índice das resolvidas).
         // A 0040 (T092, análise 37): o rascunho sabe que a operação dele foi concluída. A 0041 (T079): o vocabulário e
         // as escolhas do corretor.
-        assert_eq!(MIGRACOES.len(), 41);
+        assert_eq!(MIGRACOES.len(), 43);
     }
 
     /// 016 (T030, N-37, R1.32, D3): a migração das pendências da importação de XML. Com 1.000 pendências na estrutura
