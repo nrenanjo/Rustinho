@@ -380,7 +380,7 @@ const TENTA_SOZINHO: &str = " O Rustinho tenta de novo sozinho.";
 /// de rede ganham a promessa de que o Rustinho tenta de novo; o resto (as frases de validação, já em português) passa
 /// como está.
 fn texto_da_tela(e: &Erro, endereco: &str) -> String {
-    use crate::sync::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
+    use crate::rede_local::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
     if matches!(e, Erro::Interno(_) | Erro::Banco(_)) {
         crate::registro::anotar_limitado(&format!("troca:{endereco}"), &format!("troca de dados com {endereco}: {e}"));
         return TEXTO_TROCA_FALHOU.to_string();
@@ -429,16 +429,7 @@ fn marcar_falha(conn: &Connection, amb: &Ambiente, endereco: &str, e: &Erro, tel
 ///   vez dele; o que falhar entra em espera (8, 16, 30 s) e o próximo é
 ///   tentado no mesmo ciclo (até 3);
 /// - um caminho cuja interface sumiu deste computador nem é tentado.
-pub fn ciclo(
-    conn: &Connection,
-    amb: &Ambiente,
-    parar: &dyn Fn() -> bool,
-    puxar: &mut dyn FnMut(&str, Option<&Saida>) -> Resultado<Puxada>,
-) -> Resumo {
-    ciclo_com_trava(conn, amb, parar, crate::sync::travar, puxar)
-}
-
-fn ciclo_com_trava<G>(
+pub fn ciclo<G>(
     conn: &Connection,
     amb: &Ambiente,
     parar: &dyn Fn() -> bool,
@@ -570,7 +561,7 @@ mod testes {
             let dispositivo = linha(conn, e).unwrap().map(|l| l.dispositivo).unwrap_or_default();
             Ok(Puxada { dispositivo, total: 0, confirmacao: nada() })
         };
-        ciclo(conn, a, &|| false, &mut puxar)
+        ciclo(conn, a, &|| false, sync::travar, &mut puxar)
     }
 
     fn rodar(conn: &Connection, a: &Ambiente, vivos: &[&str]) -> Resumo {
@@ -717,7 +708,7 @@ mod testes {
             assert_ne!(e, CABO, "o caminho do cabo desconectado foi tentado");
             Ok(Puxada { dispositivo: "d1".into(), total: 0, confirmacao: nada() })
         };
-        let r = ciclo(&b.conn, &ambiente(T0 + 4_000, false), &|| false, &mut puxar);
+        let r = ciclo(&b.conn, &ambiente(T0 + 4_000, false), &|| false, sync::travar, &mut puxar);
         assert_eq!(tentados(&r), [WIFI]);
         assert!(inicio.elapsed() < Duration::from_millis(500), "{:?}", inicio.elapsed());
         // cabo plugado de novo: volta a ser o preferido
@@ -870,7 +861,7 @@ mod testes {
                 }
             };
             let inicio = Instant::now();
-            let r = ciclo(&b.conn, &a, &|| false, &mut puxar);
+            let r = ciclo(&b.conn, &a, &|| false, sync::travar, &mut puxar);
             (r, inicio.elapsed())
         };
         let (r, _) = rodada(T0, Duration::from_secs(60));
@@ -937,7 +928,7 @@ mod testes {
             };
             let mut a = Ambiente::novo("eu", T0);
             a.orcamento = Duration::from_secs(2);
-            let r = ciclo(&conn, &a, &|| false, &mut puxar);
+            let r = ciclo(&conn, &a, &|| false, sync::travar, &mut puxar);
             (r, presos)
         });
         thread::sleep(Duration::from_millis(100));
@@ -979,7 +970,7 @@ mod testes {
             thread::sleep(Duration::from_millis(120));
             Err(Erro::validacao("Falha na rede: tempo esgotado"))
         };
-        let r = ciclo_com_trava(&b.conn, &a, &|| false, || trava.read().unwrap(), &mut puxar);
+        let r = ciclo(&b.conn, &a, &|| false, || trava.read().unwrap(), &mut puxar);
         bloqueio.join().unwrap();
         assert!(
             !r.tentativas.is_empty(),
@@ -1172,7 +1163,7 @@ mod testes {
         a.interfaces = Some(ifs);
         let (caminho, porta) = (b.caminho.clone(), b.pt);
         let mut puxar = |e: &str, s: Option<&Saida>| sync::puxar_por(&caminho, e, porta, None, s);
-        ciclo(&conn, &a, &|| false, &mut puxar)
+        ciclo(&conn, &a, &|| false, sync::travar, &mut puxar)
     }
 
     /// T-07 (real), T-27 e T-28 no ciclo, CA-T1, CA-T4, CA-R3: pelo cabo (127.0.0.2)
@@ -1555,7 +1546,7 @@ mod testes {
     /// T15 (E-99, M-3): cada cópia de tela do ciclo (com a promessa de tentar de novo) tem no máximo 120 caracteres.
     #[test]
     fn t024a_as_copias_de_tela_do_ciclo_cabem_em_120() {
-        use crate::sync::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
+        use crate::rede_local::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
         let erros = [
             Erro::Interno("tls (teste de tamanho)".into()),
             Erro::Banco(rusqlite::Error::InvalidQuery),

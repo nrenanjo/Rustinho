@@ -76,9 +76,6 @@ pub use aplicacao::*;
 pub use base::*;
 pub use caixas::*;
 use cifra::*;
-// 010 (T024a, E-99 B-5): as frases do erro de rede, para o ciclo (`caminhos.rs`) reconhecer e completar. (A
-// `frase_da_rede` fica em `cifra`: ninguém de fora a usa, e a reexportação sem uso daria aviso.)
-pub(crate) use cifra::{TEXTO_REDE_CAIU, TEXTO_REDE_NAO_RESPONDEU, TEXTO_REDE_OUTRO, TEXTO_REDE_SEM_REDE};
 pub use cliente::*;
 pub use conflitos::*;
 use fio::*;

@@ -1568,10 +1568,10 @@ fn t024b_g3_frase_do_disco_e_da_pasta_dos_dados_por_tipo() {
     }
     // As frases da rede (a tabela por tipo é o T13 da T024a, no `sync::cifra`).
     for f in [
-        crate::sync::TEXTO_REDE_NAO_RESPONDEU,
-        crate::sync::TEXTO_REDE_CAIU,
-        crate::sync::TEXTO_REDE_SEM_REDE,
-        crate::sync::TEXTO_REDE_OUTRO,
+        crate::rede_local::TEXTO_REDE_NAO_RESPONDEU,
+        crate::rede_local::TEXTO_REDE_CAIU,
+        crate::rede_local::TEXTO_REDE_SEM_REDE,
+        crate::rede_local::TEXTO_REDE_OUTRO,
     ] {
         frase_limpa_g3("frase_da_rede", f);
     }

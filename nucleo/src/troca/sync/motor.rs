@@ -511,7 +511,7 @@ impl Motor {
                     let mut puxar = |endereco: &str, saida: Option<&Saida>| {
                         puxar_por(&caminho_banco, endereco, porta_tcp, Some(&parar_ciclo), saida)
                     };
-                    caminhos::ciclo(&conn, &ambiente, &|| parar.load(Ordering::SeqCst), &mut puxar);
+                    caminhos::ciclo(&conn, &ambiente, &|| parar.load(Ordering::SeqCst), travar, &mut puxar);
                 }
                 Ok(())
             }));

@@ -44,17 +44,17 @@ use std::path::{Path, PathBuf};
 ///   `banco → loja`.
 /// - T100, passo 2: as gravações das parcelas descem para o crediário; saem duas setas em ciclo.
 /// - T100, passo 3: as portas de sempre descem para o portátil; saem quatro setas em ciclo.
+/// - T100, passo 4: o ciclo recebe a trava e as frases descem para rede_local; saem duas setas em ciclo.
 #[rustfmt::skip]
 const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
     ("backup", &["banco", "loja", "sync"]),
     ("banco", &["backup", "faixas", "migracao", "sync"]),
-    ("caminhos", &["sync"]),
     ("faixas", &["pessoas", "produtos", "sync"]),
     ("loja", &["banco", "faixas", "sync"]),
     ("migracao", &["banco"]),
     ("pessoas", &["faixas"]),
     ("produtos", &["faixas"]),
-    ("sync", &["banco", "caminhos", "faixas", "loja"]),
+    ("sync", &["banco", "faixas", "loja"]),
 ];
 
 fn raiz() -> PathBuf {

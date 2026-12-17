@@ -18,6 +18,19 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
 use std::time::Duration;
 
+// 010 (T024a, V7 do 26a, com a emenda E-99): o erro de rede vira uma frase pelo tipo do erro. O texto do sistema
+// ("Connection refused (os error 111)") vai só ao registro.
+/// O outro caixa não atendeu (desligado, fora da rede, sem o Rustinho aberto).
+pub(crate) const TEXTO_REDE_NAO_RESPONDEU: &str =
+    "O outro computador não respondeu. Veja se ele está ligado e na mesma rede.";
+/// A conexão caiu no meio.
+pub(crate) const TEXTO_REDE_CAIU: &str = "A conexão com o outro computador caiu. Veja o cabo ou o Wi-Fi dos dois.";
+/// Este computador está sem rede.
+pub(crate) const TEXTO_REDE_SEM_REDE: &str = "Este computador está sem rede. Veja o cabo ou o Wi-Fi.";
+/// Outro erro de rede, sem causa que a pessoa resolva.
+pub(crate) const TEXTO_REDE_OUTRO: &str =
+    "Não deu para falar com o outro computador agora. Tente de novo; se continuar, avise o suporte.";
+
 /// Tipo de uma interface ou de um caminho. A ordem é a **prioridade**: o
 /// menor vem primeiro (cabo, depois o que não se sabe, depois Wi-Fi, e por
 /// último o virtual e o celular).
