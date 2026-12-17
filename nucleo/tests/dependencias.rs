@@ -43,18 +43,18 @@ use std::path::{Path, PathBuf};
 /// - 0.9.19 Beta (010, T005): saiu o `loja::garantir_ao_abrir` (não se cria loja sem senha), e com ele a seta
 ///   `banco → loja`.
 /// - T100, passo 2: as gravações das parcelas descem para o crediário; saem duas setas em ciclo.
+/// - T100, passo 3: as portas de sempre descem para o portátil; saem quatro setas em ciclo.
 #[rustfmt::skip]
 const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
-    ("backup", &["banco", "loja", "portatil", "sync"]),
-    ("banco", &["backup", "faixas", "migracao", "portatil", "sync"]),
+    ("backup", &["banco", "loja", "sync"]),
+    ("banco", &["backup", "faixas", "migracao", "sync"]),
     ("caminhos", &["sync"]),
     ("faixas", &["pessoas", "produtos", "sync"]),
     ("loja", &["banco", "faixas", "sync"]),
     ("migracao", &["banco"]),
     ("pessoas", &["faixas"]),
-    ("portatil", &["sync"]),
     ("produtos", &["faixas"]),
-    ("sync", &["banco", "caminhos", "faixas", "loja", "portatil"]),
+    ("sync", &["banco", "caminhos", "faixas", "loja"]),
 ];
 
 fn raiz() -> PathBuf {

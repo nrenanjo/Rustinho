@@ -90,12 +90,16 @@ pub fn dentro_de(raiz: &Path, caminho: &Path) -> bool {
     limpo(caminho).starts_with(limpo(raiz))
 }
 
+/// Portas da troca de dados do Rustinho instalado.
+pub const PORTA_TCP_DE_SEMPRE: u16 = 47810;
+pub const PORTA_UDP_DE_SEMPRE: u16 = 47811;
+
 /// Portas da troca de dados (TCP, UDP): as de sempre, ou as do portátil.
 pub fn portas() -> (u16, u16) {
     if ligado() {
         (PORTA_TCP, PORTA_UDP)
     } else {
-        (crate::sync::PORTA_TCP, crate::sync::PORTA_UDP)
+        (PORTA_TCP_DE_SEMPRE, PORTA_UDP_DE_SEMPRE)
     }
 }
 

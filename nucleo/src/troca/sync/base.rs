@@ -5,8 +5,8 @@
 
 use super::*;
 
-pub const PORTA_TCP: u16 = 47810;
-pub const PORTA_UDP: u16 = 47811;
+pub const PORTA_TCP: u16 = crate::portatil::PORTA_TCP_DE_SEMPRE;
+pub const PORTA_UDP: u16 = crate::portatil::PORTA_UDP_DE_SEMPRE;
 /// Alterações em cada resposta da troca. O caixa que recebe aplica cada
 /// resposta numa transação só (tudo ou nada), segurando a escrita do banco
 /// enquanto isso, e o balcão espera a vez por 5 s (`Banco::preparar`, D-05).
