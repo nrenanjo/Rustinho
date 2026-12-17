@@ -7467,7 +7467,7 @@ mod testes {
         const CONFERIDAS_ATE_A_3_5: &[&str] = &[
             "receber::receber",
             "receber::estornar",
-            "receber::cancelar_conta",
+            "crediario::cancelar_conta",
             "cheques::depositar",
             "cheques::repassar",
             "cheques::devolver",
@@ -7485,6 +7485,7 @@ mod testes {
         let fonte = |modulo: &str| -> &'static str {
             match modulo {
                 "receber" => include_str!("../operacao/receber.rs"),
+                "crediario" => include_str!("../operacao/crediario.rs"),
                 "cheques" => include_str!("../operacao/cheques.rs"),
                 "pagar" => include_str!("../operacao/pagar.rs"),
                 "compras" => include_str!("../compras/mod.rs"),
@@ -7519,8 +7520,9 @@ mod testes {
             );
             let (modulo, nome) = funcao.split_once("::").unwrap();
             let codigo = fonte(modulo);
+            let atendente = fonte(if modulo == "crediario" { "receber" } else { modulo });
             assert!(
-                corpo(codigo, &format!("fn {comando}(")).contains(&format!("{funcao}(")),
+                corpo(atendente, &format!("fn {comando}(")).contains(&format!("{funcao}(")),
                 "o atendente de {comando} não chama {funcao}"
             );
             let c = corpo(codigo, &format!("pub fn {nome}("));
@@ -7543,7 +7545,7 @@ mod testes {
             );
         }
         // Controle: uma função de leitura não precisa (e a varredura sabe diferenciar).
-        assert!(!corpo(include_str!("../operacao/receber.rs"), "pub fn previa(").contains("exigir_editavel"));
+        assert!(!corpo(fonte("crediario"), "pub fn previa(").contains("exigir_editavel"));
     }
 
     // ------------------------------------------------------------------

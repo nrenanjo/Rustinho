@@ -3,6 +3,7 @@
 pub mod caixa;
 pub mod cheques;
 pub mod comissoes;
+pub mod crediario;
 pub mod devolucoes;
 pub mod dre;
 pub mod encomendas;

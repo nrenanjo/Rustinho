@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::caixa::{self, FORMAS};
 use crate::cheques::{calcular_cheques, ChequesCalculo};
 use crate::erro::{Erro, Resultado};
-use crate::{auditoria, cheques, config, documento, encomendas, estoque, numeros, receber, tempo, texto};
+use crate::{auditoria, cheques, config, crediario, documento, encomendas, estoque, numeros, receber, tempo, texto};
 
 const MAX_ITENS: usize = 500;
 
@@ -168,7 +168,7 @@ pub struct Calculo {
 #[serde(rename_all = "camelCase")]
 pub struct Crediario {
     pub valor: String,
-    pub parcelas: Vec<receber::ParcelaPrevia>,
+    pub parcelas: Vec<crediario::ParcelaPrevia>,
     pub avisos: Vec<String>,
     pub erro: String,
     pub campo: String,
@@ -188,7 +188,7 @@ fn calcular_crediario(conn: &Connection, e: &VendaEntrada) -> Resultado<Crediari
         c.campo = "cliente".into();
         return Ok(c);
     }
-    match receber::previa(conn, &e.cliente_id, valor, e.parcelas, &e.primeiro_vencimento) {
+    match crediario::previa(conn, &e.cliente_id, valor, e.parcelas, &e.primeiro_vencimento) {
         Ok(p) => c.parcelas = p,
         Err(Erro::Validacao { campo, mensagem }) => {
             c.erro = mensagem;
@@ -196,7 +196,7 @@ fn calcular_crediario(conn: &Connection, e: &VendaEntrada) -> Resultado<Crediari
         }
         Err(outro) => return Err(outro),
     }
-    c.avisos = receber::avisos_venda(conn, &e.cliente_id, valor)?;
+    c.avisos = crediario::avisos_venda(conn, &e.cliente_id, valor)?;
     Ok(c)
 }
 
@@ -874,7 +874,7 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
         )?;
     }
     if c.crediario.v_valor > 0 {
-        receber::criar_da_venda(
+        crediario::criar_da_venda(
             conn,
             dispositivo,
             usuario_id,
@@ -1068,7 +1068,7 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
         cheques::cancelar_de(conn, usuario_id, "venda_id", id)?;
         encomendas::cancelar_da_venda(conn, dispositivo, usuario_id, id)?;
         crate::oficina::cancelar_da_venda(conn, dispositivo, usuario_id, id)?;
-        receber::cancelar_da_venda(conn, usuario_id, id, &motivo)?;
+        crediario::cancelar_da_venda(conn, usuario_id, id, &motivo)?;
         let itens: Vec<(String, i64)> = conn
             .prepare("SELECT produto_id, quantidade FROM venda_item WHERE venda_id = ?1 AND produto_id IS NOT NULL")?
             .query_map([id], |l| Ok((l.get(0)?, l.get(1)?)))?

@@ -87,7 +87,7 @@ pub const TABELAS: &[Tabela] = &[
     t("venda", Viaja, &["vendas"]),
     t("venda_item", Viaja, &["vendas"]),
     t("venda_pagamento", Viaja, &["vendas"]),
-    t("conta_receber", Viaja, &["receber"]),
+    t("conta_receber", Viaja, &["crediario"]),
     t("recebimento", Viaja, &["devolucoes", "receber"]),
     t("recebimento_parcela", Viaja, &["devolucoes", "receber"]),
     t("conta_loja", Viaja, &["financeiro"]),

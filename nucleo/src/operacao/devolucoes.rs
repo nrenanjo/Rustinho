@@ -698,11 +698,11 @@ pub fn acertar_vale(
         // M1 da revisão R6: o id da dívida é o do vale e do quanto já estava acertado: dois gerentes sem rede lançam a
         // mesma linha (a troca fica com uma só).
         let acertado: i64 = conn.query_row("SELECT acertado FROM vale WHERE id = ?1", [vale_id], |l| l.get(0))?;
-        crate::receber::lancar_com_id(
+        crate::crediario::lancar_com_id(
             conn,
             dispositivo,
             usuario_id,
-            &crate::receber::LancamentoEntrada {
+            &crate::crediario::LancamentoEntrada {
                 cliente_id: cliente,
                 descricao: format!("Vale-troca nº {numero} usado além do valor"),
                 valor: dinheiro(sobra),

@@ -53,7 +53,7 @@ use crate::erro::Resultado;
 pub const COMANDOS_DE_DINHEIRO: &[(&str, &str)] = &[
     ("receber_baixar", "receber::receber"),
     ("recebimento_estornar", "receber::estornar"),
-    ("conta_cancelar", "receber::cancelar_conta"),
+    ("conta_cancelar", "crediario::cancelar_conta"),
     ("cheque_depositar", "cheques::depositar"),
     ("cheque_repassar", "cheques::repassar"),
     ("cheque_devolver", "cheques::devolver"),

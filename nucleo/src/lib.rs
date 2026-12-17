@@ -81,7 +81,8 @@ pub use integracoes::{
     arquivos, backup, codigo, fiscal_descoberta, fiscal_porta, impressao, nfe_assinatura, nota_fiscal,
 };
 pub use operacao::{
-    caixa, cheques, comissoes, devolucoes, dre, encomendas, financeiro, oficina, pagar, painel, receber, vendas,
+    caixa, cheques, comissoes, crediario, devolucoes, dre, encomendas, financeiro, oficina, pagar, painel, receber,
+    vendas,
 };
 pub use servico::{api, avisos, consulta, despacho, loja_antiga, menu, requisitos, senhas, supervisao};
 pub use troca::{caminhos, loja, rede_local, sync};

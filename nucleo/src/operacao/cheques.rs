@@ -7,8 +7,8 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::crediario::{self, LancamentoEntrada};
 use crate::erro::{Erro, Resultado};
-use crate::receber::{self, LancamentoEntrada};
 use crate::tempo::{dias_entre, iso, ler_iso, mais_meses};
 use crate::{auditoria, fiscal, numeros, tempo, texto};
 
@@ -476,7 +476,7 @@ pub fn devolver(
             .cliente_id
             .clone()
             .ok_or_else(|| Erro::validacao("O cheque não tem cliente; não dá para lançar como dívida."))?;
-        receber::lancar(
+        crediario::lancar(
             conn,
             dispositivo,
             usuario_id,
@@ -600,7 +600,7 @@ fn desfazer_devolucao(conn: &Connection, dispositivo: &str, usuario_id: &str, id
     )?;
     let mut detalhes = vec![format!("Devolução do cheque nº {} desfeita", d.numero)];
     if let Some((conta, _)) = &divida {
-        receber::cancelar_conta(
+        crediario::cancelar_conta(
             conn,
             dispositivo,
             usuario_id,
