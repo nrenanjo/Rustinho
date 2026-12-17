@@ -319,7 +319,7 @@ def estatico(res):
                  f"{len(com_cabecalho)}: {com_cabecalho}")
     # 016 T061 (R5.6): a seta e o título moram juntos no TopoComSeta (a única casa da Seta). Cada lugar que
     # usa o topo diz para onde a seta leva, e só por um destes caminhos (o mesmo do Esc ou o do Painel).
-    voltar_ok = {"Cabecalho.qml": "ApplicationWindow.window.retornar(true)", "Painel.qml": "painel.retornar()",
+    voltar_ok = {"Cabecalho.qml": "ServicosDaTela.retornar(true)", "Painel.qml": "painel.retornar()",
                  "TelaVender.qml": "tela.janela.retornar(true)", "TelaJuntar.qml": "tela.janela.retornar(true)",
                  "Main.qml": "Api.desistirDoAperto()"}
     trata = sorted(f"{f}: {m.strip()}" for f, t in conteudo.items() for m in re.findall(r"onVoltar:\s*(.*)", t)

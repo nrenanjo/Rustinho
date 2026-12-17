@@ -13,8 +13,6 @@ app/qml/Botao.qml	membro	conferirToqueAgora	Button#botao/MouseArea[1]/onPressed	
 app/qml/Botao.qml	membro	descartandoCliqueNaLista	Button#botao/MouseArea[1]/onPressed	1
 app/qml/Botao.qml	membro	descartandoCliqueNaLista	Button#botao/MouseArea[1]/property:enabled	1
 app/qml/Botao.qml	membro	registrarToqueNoBotao	Button#botao/onPressed	2
-app/qml/Cabecalho.qml	estrutura	ApplicationWindow.window	TopoComSeta#cabecalho/onVoltar	1
-app/qml/Cabecalho.qml	membro	retornar	TopoComSeta#cabecalho/onVoltar	1
 app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/Connections[1]/property:target	1
 app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/Popup#lista/property:contentItem/Item[1]/MouseArea[1]/property:janela	1
 app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/TextField#entrada/Rectangle[1]/MouseArea#toqueCamera/onClicked	1
@@ -215,8 +213,6 @@ app/qml/SecaoEncomendas.qml	membro	destacarAlvo	FocusScope#secao/mostrarAlvo	1
 app/qml/SecaoEncomendas.qml	membro	rolarAteIndice	FocusScope#secao/mostrarAlvo	2
 app/qml/SecaoEncomendas.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["topo",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/topoNaLista	1
 app/qml/SecaoEncomendas.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["vazio",".","parent","=","topo"]]	FocusScope#secao/topoNaLista	1
-app/qml/SecaoFluxo.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
-app/qml/SecaoFluxo.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoFornecedores.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoFornecedores.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoFornecedores.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/RowLayout[1]/ColumnLayout[1]/RowLayout[1]/Text[1]/TapHandler[1]/onTapped	1

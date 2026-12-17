@@ -18,6 +18,7 @@ import sys
 DADOS = "app/testes/dados/t101_janela.tsv"
 PASTAS = ("app/qml", "app/base")
 MAIN = "app/qml/Main.qml"
+SERVICO = "app/base/ServicosDaTela.qml"
 ESCOLHER = "app/qml/EscolherPeca.qml"
 SEGUIR = "app/qml/SeguirFoco.qml"
 CABECALHO = "arquivo\tcategoria\tmembro\tcontexto\tcontagem"
@@ -706,19 +707,30 @@ def inventario_c0(s, arquivo, texto, contrato, dispensados):
     return achados
 
 
-def inventariar(ler, arquivos):
-    ts = [t for t, _ in tokens(ler(MAIN))]
-    contrato = set()
+def membros_da_raiz(texto):
+    ts = [t for t, _ in tokens(texto)]
     profundidade = 0
     for i, t in enumerate(ts):
         profundidade += (t == "{") - (t == "}")
         if profundidade == 1 and t in ("property", "signal", "function"):
-            contrato.add(ts[i + (2 if t == "property" else 1)])
+            yield t, ts[i + (2 if t == "property" else 1)]
+
+
+def inventariar(ler, arquivos):
+    arquivos = tuple(arquivos)
+    contrato = {nome for _, nome in membros_da_raiz(ler(MAIN))}
+    publicas = frozenset()
+    if SERVICO in arquivos:
+        publicas = frozenset(
+            nome for tipo, nome in membros_da_raiz(ler(SERVICO))
+            if tipo == "function" and not nome.startswith("_")
+            and nome not in RAIZES | {"registrar", "desregistrar", "Connections", "this"}
+        )
     atual = {}
     for arquivo in arquivos:
         if arquivo != MAIN:
             try:
-                atual.update(usos(arquivo, ler(arquivo), contrato))
+                atual.update(usos(arquivo, ler(arquivo), contrato, publicas))
             except ValueError as erro:
                 raise ValueError(f"{arquivo} — {erro}") from erro
     return atual
@@ -1251,7 +1263,7 @@ class Gramatica(Sintaxe):
                           ensure_ascii=True, separators=(",", ":"))
 
 
-def formas(arquivo, texto, contrato):
+def formas(arquivo, texto, contrato, publicas):
     s = Gramatica(texto, arquivo)
     s.propagar()
     ancoras = s.pais_ancorados()
@@ -1322,6 +1334,12 @@ def formas(arquivo, texto, contrato):
         if motivo:
             if CONTROLAR_FORMAS:
                 registrar(i, "nao_suportado", s.assinatura(i, origem, motivo))
+            continue
+
+        # As outras ocorrências da expressão, inclusive nos argumentos,
+        # passam pela gramática normalmente.
+        if (t == "ServicosDaTela" and a == i and origem == {"ServicosDaTela"}
+                and ts[b] == "." and nome in publicas and ts[fim] == "("):
             continue
 
         if nome:

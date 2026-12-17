@@ -237,6 +237,16 @@ TestCase {
         s.desregistrar(parcial)
     }
 
+    function test_05_declaracoes_do_main() {
+        const main = @DECLARACOES_MAIN@
+        const replica = @DECLARACOES_REPLICA@
+        for (let i = 0; i < main.length; i++) {
+            const mensagem = "T101_DECLARACAO_DIVERGENTE:" + main[i][0]
+            verify(main[i][1].length === 1 && replica[i][1].length === 1, mensagem)
+            compare(main[i][1][0], replica[i][1][0], mensagem)
+        }
+    }
+
     function test_04_main_e_gravacoes() {
         const s = ServicosDaTela
         const antes = s.geracao
@@ -299,6 +309,16 @@ def bloco(main, prefixo, obrigatorio):
     return encontrados[0] if encontrados else ""
 
 
+def declaracoes_do_main(texto):
+    declaracoes = []
+    for nome in ("rascunhosDaQueda", "quedaConferida", "focosAdiados", "ultimoFocoAdiado"):
+        padrao = (r"^[ \t]*((?:(?:readonly|required|default)[ \t]+)*"
+                  rf"property[ \t]+\w+[ \t]+{nome}\b[^\n]*)$")
+        linhas = [linha.strip() for linha in re.findall(padrao, texto, re.M)]
+        declaracoes.append((nome, linhas))
+    return declaracoes
+
+
 def main():
     raiz = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
     fonte = raiz / "app/base/ServicosDaTela.qml"
@@ -330,6 +350,8 @@ def main():
             for nome in [p[0] for p in PROPRIEDADES] + ROLAGENS
         ),
         "@MAIN@": "\n".join(blocos),
+        "@DECLARACOES_MAIN@": json.dumps(declaracoes_do_main(main_qml)),
+        "@DECLARACOES_REPLICA@": json.dumps(declaracoes_do_main(QML)),
     }.items():
         qml = qml.replace(marca, texto)
 

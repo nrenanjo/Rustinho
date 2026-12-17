@@ -7,7 +7,6 @@ import rustinho
 FocusScope {
     id: secao
     property string parte: "aconteceu"
-    readonly property var janela: ApplicationWindow.window
     property var fluxo: null
     property string periodo: "mes"
     property string erro: ""

@@ -27,7 +27,7 @@ TopoComSeta {
     // V-2/V-3 (0.9.18): a seta faz o mesmo que o Esc, pelo mesmo caminho
     // (janela.retornar): a tela decide com aoEsc, se tiver; senão, volta.
     // Nenhuma tela trata a seta à parte.
-    onVoltar: ApplicationWindow.window.retornar(true)
+    onVoltar: ServicosDaTela.retornar(true)
 
     // 016 T080 (pedido do dono, 09/12): o olho, só com o ícone, é o primeiro
     // dos botões da tela (na ficha da peça, ao lado da Etiqueta), e não mais
