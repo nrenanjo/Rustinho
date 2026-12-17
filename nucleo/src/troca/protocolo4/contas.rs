@@ -3618,47 +3618,102 @@ mod testes {
     ///   vale, e A a soma.
     #[test]
     fn t015_o_fecho_um_por_vez_pela_dependencia() {
-        let Cenario { l: base, ana, bia, caio } = cenario();
-        for ak_primeiro in [true, false] {
-            let mut l = base.clone();
-            let p = l.ponta(&ana);
-            let davi = l.criar_com(&ana, &usuario(4), p, 10, false);
-            let nunca =
-                evento(&caio, (60, [0x61; 32]), CorpoEvento::PassarVagas(PassarVagas { para: bia.conta, vagas: 1 }));
-            let (ak, p1, ak1) = (0..200)
-                .find_map(|i| {
-                    let quando = format!("2026-12-02T15:{:02}:{:02}Z", i / 60, i % 60);
-                    let ak = evento_em(&bia, l.ponta(&bia), aceitar_corpo(vec![nunca.resumo()]), &quando);
-                    let p1 = PassarVagas { para: davi.conta, vagas: 1 };
-                    let p1 = evento(&bia, (ak.posicao, ak.resumo()), CorpoEvento::PassarVagas(p1));
-                    let ak1 = aceitar_em(&davi, l.ponta(&davi), vec![p1.resumo()]);
-                    ((ak.resumo() < ak1.resumo()) == ak_primeiro).then_some((ak, p1, ak1))
-                })
-                .unwrap();
-            l.eventos.extend([nunca.clone(), ak, p1, ak1.clone()]);
-            l.criar_com(&davi, &usuario(5), (ak1.posicao, ak1.resumo()), 10, false);
-            let eva = l.criacoes.last().unwrap().id();
-            let e = l.estado();
-            assert_eq!(e.saldo(&davi.conta, &ak1.resumo()), Some(11), "A_{{k+1}} soma P' ({ak_primeiro})");
-            assert!(e.conta(&eva).is_some(), "a Eva vale ({ak_primeiro})");
+        use std::cmp::Ordering::{Greater, Less};
+
+        // As ordens abaixo são propriedades destes corpos assinados.
+        let par = |n| Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
+        let (loja, ana, bia, caio, davi, eva) = (par(1), par(2), par(3), par(86), par(5), par(6));
+        // O cálculo só confere o resumo dos cadeados. Estes bytes servem de entrada fixa.
+        let mut lacre = [0; loja::TAMANHO_CADEADO];
+        lacre[0] = loja::VERSAO_CADEADO;
+        let cadeados = Cadeados::novo(vec![(Finalidade::Senha, loja::Cadeado(lacre))]).unwrap();
+        let criar = |chave: &Ed25519KeyPair, criador: Option<Criador<'_>>, usuario: &str, vagas| {
+            let c = Criacao::assinar(
+                &loja,
+                chave,
+                criador.as_ref(),
+                LOJA,
+                usuario,
+                vagas,
+                false,
+                NENHUM,
+                cadeados.resumo(),
+                DATA,
+            );
+            let id = c.id();
+            let e = Evento::assinar(chave, id, (0, id), CorpoEvento::Cadeados(cadeados.clone()), DATA);
+            (c, e)
+        };
+        let ponta = |e: &Evento| (e.posicao, e.resumo());
+        let passar = |chave: &Ed25519KeyPair, conta, anterior, para, vagas| {
+            Evento::assinar(chave, conta, anterior, CorpoEvento::PassarVagas(PassarVagas { para, vagas }), DATA)
+        };
+        let aceitar = |chave: &Ed25519KeyPair, conta, anterior, passagem, quando: &str| {
+            Evento::assinar(chave, conta, anterior, aceitar_corpo(vec![passagem]), quando)
+        };
+
+        let (c, e) = criar(&ana, None, ANA, 0);
+        let ana_id = c.id();
+        let raiz = LinhaRaiz::assinar(&loja, LOJA, ana_id, [7; 32], DATA);
+        let mut ponta_ana = ponta(&e);
+        let mut base = Loja { raiz, criacoes: vec![c], eventos: vec![e] };
+        let [bia_id, caio_id] = [(&bia, BIA, 2), (&caio, CAIO, 30)].map(|(chave, usuario, vagas)| {
+            let criador = Criador { par: &ana, conta: ana_id, ponta: ponta_ana };
+            let (c, e) = criar(chave, Some(criador), usuario, vagas);
+            let id = c.id();
+            ponta_ana = (c.criador_posicao, id);
+            base.criacoes.push(c);
+            base.eventos.push(e);
+            id
+        });
+        let estado = base.estado();
+        let ponta_bia = estado.ponta(&bia_id).unwrap();
+        let mut ponta_caio = estado.ponta(&caio_id).unwrap();
+        // Como em encher(), o primeiro cadeado já ocupa uma das 20 mudanças.
+        for posicao in 1..MUDANCAS_COMUNS {
+            let falso = [200u8.wrapping_add(posicao as u8); 32];
+            let e = aceitar(&caio, caio_id, ponta_caio, falso, DATA);
+            ponta_caio = ponta(&e);
+            base.eventos.push(e);
         }
-        let q = evento(&ana, (70, [0x71; 32]), CorpoEvento::PassarVagas(PassarVagas { para: caio.conta, vagas: 1 }));
-        let b = aceitar_em(&caio, base.ponta(&caio), vec![q.resumo()]);
-        let pc =
-            evento(&caio, (b.posicao, b.resumo()), CorpoEvento::PassarVagas(PassarVagas { para: bia.conta, vagas: 3 }));
-        for a_primeiro in [true, false] {
+
+        let criador = Criador { par: &ana, conta: ana_id, ponta: ponta_ana };
+        let (c, e) = criar(&davi, Some(criador), &usuario(4), 10);
+        let (davi_id, ponta_davi) = (c.id(), ponta(&e));
+        let mut base_a3 = base.clone();
+        base_a3.criacoes.push(c);
+        base_a3.eventos.push(e);
+        let nunca = passar(&caio, caio_id, (60, [0x61; 32]), bia_id, 1);
+        for (quando, ordem) in [("2026-12-02T15:00:03Z", Less), ("2026-12-02T15:00:00Z", Greater)] {
+            let ak = aceitar(&bia, bia_id, ponta_bia, nunca.resumo(), quando);
+            let p1 = passar(&bia, bia_id, ponta(&ak), davi_id, 1);
+            let ak1 = aceitar(&davi, davi_id, ponta_davi, p1.resumo(), DATA);
+            assert_eq!(ak.resumo().cmp(&ak1.resumo()), ordem, "A3: ordem dos resumos");
+
+            let mut l = base_a3.clone();
+            l.eventos.extend([nunca.clone(), ak, p1, ak1.clone()]);
+            let criador = Criador { par: &davi, conta: davi_id, ponta: ponta(&ak1) };
+            let (c, e) = criar(&eva, Some(criador), &usuario(5), 10);
+            let eva_id = c.id();
+            l.criacoes.push(c);
+            l.eventos.push(e);
+            let estado = l.estado();
+            assert_eq!(estado.saldo(&davi_id, &ak1.resumo()), Some(11), "A_{{k+1}} soma P' ({ordem:?})");
+            assert!(estado.conta(&eva_id).is_some(), "a Eva vale ({ordem:?})");
+        }
+
+        let q = passar(&ana, ana_id, (70, [0x71; 32]), caio_id, 1);
+        let b = aceitar(&caio, caio_id, ponta_caio, q.resumo(), DATA);
+        let pc = passar(&caio, caio_id, ponta(&b), bia_id, 3);
+        for (quando, ordem) in [("2026-12-02T16:06:14Z", Less), ("2026-12-02T16:00:00Z", Greater)] {
+            let a = aceitar(&bia, bia_id, ponta_bia, pc.resumo(), quando);
+            assert_eq!(a.resumo().cmp(&b.resumo()), ordem, "R13: ordem dos resumos");
+
             let mut l = base.clone();
-            let a = (0..200)
-                .map(|i| {
-                    let quando = format!("2026-12-02T16:{:02}:{:02}Z", i / 60, i % 60);
-                    evento_em(&bia, l.ponta(&bia), aceitar_corpo(vec![pc.resumo()]), &quando)
-                })
-                .find(|a| (a.resumo() < b.resumo()) == a_primeiro)
-                .unwrap();
             l.eventos.extend([q.clone(), b.clone(), pc.clone(), a.clone()]);
-            let e = l.estado();
-            assert!(e.conta(&caio.conta).unwrap().nos.contains_key(&pc.resumo()), "P vale");
-            assert_eq!(e.saldo(&bia.conta, &a.resumo()), Some(2 + 3), "A soma P ({a_primeiro})");
+            let estado = l.estado();
+            assert!(estado.conta(&caio_id).unwrap().nos.contains_key(&pc.resumo()), "P vale ({ordem:?})");
+            assert_eq!(estado.saldo(&bia_id, &a.resumo()), Some(5), "A soma P ({ordem:?})");
         }
     }
 
