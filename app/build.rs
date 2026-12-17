@@ -17,10 +17,11 @@ fn arquivos(pasta: &str, extensoes: &[&str]) -> Vec<String> {
 }
 
 fn main() {
-    // Telas e componentes (pasta qml) + Tema e Api, que são únicos (pasta base).
+    // Telas e componentes (pasta qml) e singletons (pasta base).
     let mut qml: Vec<QmlFile> = arquivos("qml", &["qml"]).into_iter().map(QmlFile::from).collect();
     qml.push(QmlFile::from("base/Tema.qml").singleton(true));
     qml.push(QmlFile::from("base/Api.qml").singleton(true));
+    qml.push(QmlFile::from("base/ServicosDaTela.qml").singleton(true));
     // Só no celular: a câmera como leitor de código de barras (QtMultimedia).
     let android = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
     if android {

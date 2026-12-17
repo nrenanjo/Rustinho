@@ -232,6 +232,17 @@ ApplicationWindow {
     // queda desta entrada já foi conferida no núcleo (o aviso aparece uma vez só).
     property var rascunhosDaQueda: []
     property bool quedaConferida: false
+
+    function registrarQueda(ids) {
+        quedaConferida = true
+        rascunhosDaQueda = ids
+        return true
+    }
+
+    function limparAvisoQueda() {
+        rascunhosDaQueda = []
+    }
+
     property var versoesAvisadas: ({})
     readonly property CopiasDeTrabalho copiasDeTrabalho: CopiasDeTrabalho {
         executar: (comando, dados) => Api.executarDireto(comando, dados)
@@ -1569,6 +1580,12 @@ ApplicationWindow {
     property int focosAdiados: 0
     // E o nome do último campo adiado (revisão Sonnet da T088, item c): o teste do Esc só conta a volta se foi a busca.
     property string ultimoFocoAdiado: ""
+
+    function anotarFocoAdiado(nome) {
+        focosAdiados++
+        ultimoFocoAdiado = nome
+    }
+
     property bool fechandoParaGuia: false
     function registrarJanelinha(p, aberta) {
         // N-1 da re-revisão: a janelinha destruída não vale `null` no JavaScript do Qt; `janelinhaViva` a reconhece.
@@ -2897,7 +2914,12 @@ ApplicationWindow {
     }
     onApiDoDesenhoChanged: anotarDesenho()
 
+    Component.onDestruction: {
+        ServicosDaTela.desregistrar(janela)
+    }
+
     Component.onCompleted: {
+        ServicosDaTela.registrar(janela)
         Api.tratarRespostaTrabalho = (comando, dados, resposta) =>
             janela.copiasDeTrabalho.tratarResposta(comando, dados, resposta)
         if (textosDaTela && Qt.application.arguments.indexOf("--celular") >= 0)

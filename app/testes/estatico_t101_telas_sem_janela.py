@@ -961,6 +961,8 @@ class Gramatica(Sintaxe):
             if qualificado or z is not None and self.qml[z][0] == "Connections":
                 return frozenset({"Connections.target"})
             return frozenset()
+        if nome == "_atendente" and not qualificado and self.arquivo == "app/base/ServicosDaTela.qml":
+            return frozenset()
         if nome in RAIZES and (not qualificado or nome in SELETORES):
             return frozenset({nome})
         if nome in ("this", "Connections") and not qualificado:
