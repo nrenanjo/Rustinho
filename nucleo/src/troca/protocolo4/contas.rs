@@ -3725,35 +3725,88 @@ mod testes {
     ///   A_v1, pela criação X). Então o A_v1 fecha primeiro, P'' vale, e o A_v2 a soma, nas duas ordens dos resumos.
     #[test]
     fn t015_o_fecho_com_segurado_novo_e_criacao_no_caminho() {
-        let Cenario { l: base, ana, bia, caio } = cenario();
-        for v2_primeiro in [true, false] {
-            let mut l = base.clone();
-            let p = l.ponta(&ana);
-            let davi = l.criar_com(&ana, &usuario(4), p, 2, false);
-            let an = evento(&caio, l.ponta(&caio), aceitar_corpo(vec![[0xab; 32]]));
-            let p1 = PassarVagas { para: bia.conta, vagas: 1 };
-            let p1 = evento(&caio, (an.posicao, an.resumo()), CorpoEvento::PassarVagas(p1));
-            let av1 = aceitar_em(&bia, l.ponta(&bia), vec![p1.resumo()]);
-            l.eventos.push(av1.clone());
-            l.criar_com(&bia, &usuario(6), (av1.posicao, av1.resumo()), 0, false);
-            let x = l.criacoes.last().unwrap().clone();
-            let p2 = PassarVagas { para: davi.conta, vagas: 1 };
-            let p2 = evento(&bia, (x.criador_posicao, x.id()), CorpoEvento::PassarVagas(p2));
-            l.eventos.push(p2.clone());
-            let q =
-                evento(&ana, (90, [0x91; 32]), CorpoEvento::PassarVagas(PassarVagas { para: davi.conta, vagas: 1 }));
-            let av2 = (0..200)
-                .map(|i| {
-                    let quando = format!("2026-12-03T01:{:02}:{:02}Z", i / 60, i % 60);
-                    evento_em(&davi, l.ponta(&davi), aceitar_corpo(vec![p2.resumo(), q.resumo()]), &quando)
-                })
-                .find(|a| (a.resumo() < av1.resumo()) == v2_primeiro)
-                .unwrap();
-            l.eventos.push(av2.clone());
-            let novos = [an, p1, q];
-            let e = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &l.eventos, &[], &novos);
-            assert!(e.conta(&bia.conta).unwrap().nos.contains_key(&p2.resumo()), "P'' vale ({v2_primeiro})");
-            assert_eq!(e.saldo(&davi.conta, &av2.resumo()), Some(2 + 1), "A_v2 soma P'' ({v2_primeiro})");
+        use std::cmp::Ordering::{Greater, Less};
+
+        let par = |n| Ed25519KeyPair::from_seed_unchecked(&[n; 32]).unwrap();
+        let (loja, ana, bia, caio, davi, x) = (par(1), par(2), par(7), par(37), par(5), par(6));
+        // O cálculo usa o formato e o resumo dos cadeados. Estes bytes servem de entrada fixa.
+        let mut lacre = [0; loja::TAMANHO_CADEADO];
+        lacre[0] = loja::VERSAO_CADEADO;
+        let cadeados = Cadeados::novo(vec![(Finalidade::Senha, loja::Cadeado(lacre))]).unwrap();
+        let criar = |chave: &Ed25519KeyPair, criador: Option<Criador<'_>>, usuario: &str, vagas| {
+            let c = Criacao::assinar(
+                &loja,
+                chave,
+                criador.as_ref(),
+                LOJA,
+                usuario,
+                vagas,
+                false,
+                NENHUM,
+                cadeados.resumo(),
+                DATA,
+            );
+            let id = c.id();
+            let e = Evento::assinar(chave, id, (0, id), CorpoEvento::Cadeados(cadeados.clone()), DATA);
+            (c, e)
+        };
+        let ponta = |e: &Evento| (e.posicao, e.resumo());
+        let passar = |chave: &Ed25519KeyPair, conta, anterior, para| {
+            Evento::assinar(chave, conta, anterior, CorpoEvento::PassarVagas(PassarVagas { para, vagas: 1 }), DATA)
+        };
+
+        let (c, e) = criar(&ana, None, ANA, 0);
+        let ana_id = c.id();
+        let raiz = LinhaRaiz::assinar(&loja, LOJA, ana_id, [7; 32], DATA);
+        let mut ponta_ana = ponta(&e);
+        let mut l = Loja { raiz, criacoes: vec![c], eventos: vec![e] };
+        let [bia_id, caio_id, davi_id] =
+            [(&bia, BIA, 2), (&caio, CAIO, 30), (&davi, &usuario(4), 2)].map(|(chave, usuario, vagas)| {
+                let criador = Criador { par: &ana, conta: ana_id, ponta: ponta_ana };
+                let (c, e) = criar(chave, Some(criador), usuario, vagas);
+                let id = c.id();
+                ponta_ana = (c.criador_posicao, id);
+                l.criacoes.push(c);
+                l.eventos.push(e);
+                id
+            });
+        let estado = l.estado();
+        let ponta_bia = estado.ponta(&bia_id).unwrap();
+        let ponta_davi = estado.ponta(&davi_id).unwrap();
+        let mut ponta_caio = estado.ponta(&caio_id).unwrap();
+        for posicao in 1..MUDANCAS_COMUNS {
+            let falsa = [200u8.wrapping_add(posicao as u8); 32];
+            let e = Evento::assinar(&caio, caio_id, ponta_caio, aceitar_corpo(vec![falsa]), DATA);
+            ponta_caio = ponta(&e);
+            l.eventos.push(e);
+        }
+        assert_eq!(l.estado().mudancas_restantes(&caio_id), Some(0));
+
+        let an = Evento::assinar(&caio, caio_id, ponta_caio, aceitar_corpo(vec![[0xab; 32]]), DATA);
+        let p1 = passar(&caio, caio_id, ponta(&an), bia_id);
+        let av1 = Evento::assinar(&bia, bia_id, ponta_bia, aceitar_corpo(vec![p1.resumo()]), DATA);
+        let criador = Criador { par: &bia, conta: bia_id, ponta: ponta(&av1) };
+        let (c, e) = criar(&x, Some(criador), &usuario(6), 0);
+        let x_id = c.id();
+        let p2 = passar(&bia, bia_id, (c.criador_posicao, x_id), davi_id);
+        l.criacoes.push(c);
+        l.eventos.extend([av1.clone(), e, p2.clone()]);
+        let q = passar(&ana, ana_id, (90, [0x91; 32]), davi_id);
+        let corpo_av2 = aceitar_corpo(vec![p2.resumo(), q.resumo()]);
+        let assinar_av2 = |quando: &str| Evento::assinar(&davi, davi_id, ponta_davi, corpo_av2.clone(), quando);
+        let an_id = an.resumo();
+        let novos = [an, p1, q];
+
+        for (quando, ordem) in [("2026-12-03T01:10:29Z", Less), ("2026-12-03T01:00:00Z", Greater)] {
+            let av2 = assinar_av2(quando);
+            assert_eq!(av2.resumo().cmp(&av1.resumo()), ordem, "ordem dos resumos");
+            let mut guardados = l.eventos.clone();
+            guardados.push(av2.clone());
+            let e = EstadoDasContas::calcular_com_novos(&l.raiz, &l.criacoes, &guardados, &[], &novos);
+            assert_eq!(e.saldo(&caio_id, &an_id), None, "A_n continua segurado ({ordem:?})");
+            assert!(e.conta(&x_id).is_some(), "X vale ({ordem:?})");
+            assert!(e.conta(&bia_id).unwrap().nos.contains_key(&p2.resumo()), "P'' vale ({ordem:?})");
+            assert_eq!(e.saldo(&davi_id, &av2.resumo()), Some(2 + 1), "A_v2 soma P'' ({ordem:?})");
         }
     }
 
