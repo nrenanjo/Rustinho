@@ -45,16 +45,16 @@ use std::path::{Path, PathBuf};
 /// - T100, passo 2: as gravações das parcelas descem para o crediário; saem duas setas em ciclo.
 /// - T100, passo 3: as portas de sempre descem para o portátil; saem quatro setas em ciclo.
 /// - T100, passo 4: o ciclo recebe a trava e as frases descem para rede_local; saem duas setas em ciclo.
+/// - T100, passo 5: a desistência sobe para juncao; saem cinco setas em ciclo.
 #[rustfmt::skip]
 const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
-    ("backup", &["banco", "loja", "sync"]),
+    ("backup", &["banco", "sync"]),
     ("banco", &["backup", "faixas", "migracao", "sync"]),
     ("faixas", &["pessoas", "produtos", "sync"]),
-    ("loja", &["banco", "faixas", "sync"]),
     ("migracao", &["banco"]),
     ("pessoas", &["faixas"]),
     ("produtos", &["faixas"]),
-    ("sync", &["banco", "faixas", "loja"]),
+    ("sync", &["banco", "faixas"]),
 ];
 
 fn raiz() -> PathBuf {
@@ -1210,7 +1210,7 @@ const ABREM_PELA_REGRA: &[&str] = &["api", "banco"];
 /// regra. Cada um passa a receber a do comando quando for mexido na fase dele
 /// (6 a 8). Módulo novo abrindo a própria transação faz o teste falhar; um que
 /// deixou de abrir tem de sair daqui (para não voltar).
-const TRANSACAO_PROPRIA: &[&str] = &["backup", "faixas", "loja", "sync"];
+const TRANSACAO_PROPRIA: &[&str] = &["backup", "faixas", "juncao", "sync"];
 
 #[test]
 fn so_os_modulos_de_hoje_abrem_a_propria_transacao() {

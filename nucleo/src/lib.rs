@@ -85,7 +85,7 @@ pub use operacao::{
     vendas,
 };
 pub use servico::{api, avisos, consulta, despacho, loja_antiga, menu, requisitos, senhas, supervisao};
-pub use troca::{caminhos, loja, rede_local, sync};
+pub use troca::{caminhos, juncao, loja, rede_local, sync};
 
 // Da base (crate `rustinho-base`, etapa 1 da modularização), nos mesmos
 // caminhos de antes: `crate::erro::Erro`, `rustinho_nucleo::texto`...

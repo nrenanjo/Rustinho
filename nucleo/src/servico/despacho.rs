@@ -32,7 +32,7 @@
 //! - A leitura pesada da tela vai por conexão só de leitura (passo 7.6).
 //!
 //! Os módulos de domínio que ainda abrem a própria transação (backup, faixas,
-//! loja e sync) estão congelados em `tests/dependencias.rs`: módulo novo fora
+//! juncao e sync) estão congelados em `tests/dependencias.rs`: módulo novo fora
 //! da regra faz o teste falhar. Cada um passa a receber a transação do comando
 //! quando for mexido na fase dele.
 

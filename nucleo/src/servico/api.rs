@@ -1660,7 +1660,7 @@ impl Servico {
             // FALHA-01 (V01a): desistir de entrar numa loja. Sai tudo o que a
             // tentativa deixou; a rede de uma loja configurada não é tocada.
             "sync_desistir_juntar" => {
-                let n = crate::loja::desistir_da_juncao(&mut self.banco.conn)?;
+                let n = crate::juncao::desistir_da_juncao(&mut self.banco.conn)?;
                 self.aguardar_fechamento_portas_sync();
                 Ok(json!({ "saiu": n }))
             }

@@ -56,7 +56,7 @@ use Classe::{Derivada, Local, Viaja};
 #[rustfmt::skip]
 pub const TABELAS: &[Tabela] = &[
     // 010 (T009): o `protocolo4` apaga da `config` o número de desconhecidos de um caixa retirado.
-    t("config", Viaja, &["backup", "banco", "config", "faixas", "loja", "protocolo4", "sync"]),
+    t("config", Viaja, &["backup", "banco", "config", "faixas", "juncao", "loja", "protocolo4", "sync"]),
     // 010 (fase B): o `backup` não grava mais a `usuario` (o acesso das cópias saiu da linha do usuário).
     // 010 (T018; desenho A §8.2 e §9): o `sync` não grava mais a `usuario` por conta própria (o C-06 saiu; a troca
     // grava pelo nome da tabela, sem escritor fixo); o `protocolo4` grava as colunas derivadas (o passo único).
@@ -129,7 +129,7 @@ pub const TABELAS: &[Tabela] = &[
     t("usuario_preferencia", Viaja, &["corretor"]),
 
     // Só deste caixa.
-    t("alteracao", Local, &["loja", "sync"]),
+    t("alteracao", Local, &["juncao", "sync"]),
     // Registro assinado de caixas do protocolo 4 (etapa 2). Fica fora da
     // troca do protocolo 3: a replicação é das etapas 4 e 7 (5.5, DP-44).
     // T006b (P4): o registro da cadeia de antes (a raiz-caixa) saiu; as tabelas ficam na estrutura, sem escritor
@@ -171,7 +171,7 @@ pub const TABELAS: &[Tabela] = &[
     t("sync_conflito", Local, &["sync"]),
     t("sync_endereco", Local, &["backup", "caminhos"]),
     // 010 (T018; V7-B6): o `protocolo4` liga e devolve a marca `aplicando` (o `sem_registrar_mantendo`).
-    t("sync_estado", Local, &["backup", "loja", "protocolo4", "sync"]),
+    t("sync_estado", Local, &["backup", "juncao", "protocolo4", "sync"]),
     t("sync_par", Local, &["backup", "caminhos", "sync"]),
     t("sync_pendencia", Local, &["sync"]),
     t("sync_referencia", Local, &["sync"]),
@@ -331,7 +331,7 @@ pub const TEMPORARIAS: &[Tabela] = &[
 
 /// Módulos que gravam numa tabela de nome montado na hora (a troca aplica o
 /// que chegou de outro caixa em qualquer tabela que viaja).
-pub const GRAVAM_QUALQUER_TABELA: &[&str] = &["loja"];
+pub const GRAVAM_QUALQUER_TABELA: &[&str] = &["juncao"];
 
 /// As tabelas que viajam, na ordem de `TABELAS` (é a `sync::TABELAS`).
 pub const QUE_VIAJAM: [&str; contar(Viaja)] = nomes(Viaja);
@@ -555,7 +555,7 @@ mod testes {
     fn o_dono_e_o_escritor_unico() {
         let de = |n: &str| TABELAS.iter().find(|t| t.nome == n).unwrap();
         assert_eq!(de("venda").dono(), Some("vendas"));
-        assert_eq!(de("config").dono(), None, "config ainda tem 6 escritores (ARQ-01)");
+        assert_eq!(de("config").dono(), None, "config tem mais de um escritor (ARQ-01)");
         assert_eq!(de("vale_saldo").dono(), None);
     }
 }

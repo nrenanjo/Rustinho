@@ -1,6 +1,7 @@
 //! Troca de dados entre caixas: transporte, rede local, caminhos e identidade da loja.
 
 pub mod caminhos;
+pub mod juncao;
 pub mod loja;
 /// Protocolo 4 (D1/R-01/E5): identidade criptográfica de cada caixa (etapa
 /// 1), registro assinado de caixas aprovados e retirados (etapa 2) e anúncio

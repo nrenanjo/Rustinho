@@ -196,7 +196,7 @@ fn beta_juntando_soma_a_linha_raiz_e_as_marcas_antigas() {
     }
     let mut b = Banco::abrir(&c).unwrap();
     assert!(crate::loja::juntando(&b.conn).unwrap(), "o 0.9.18 meio-entrado continua entrando");
-    crate::loja::desistir_da_juncao(&mut b.conn).unwrap();
+    crate::juncao::desistir_da_juncao(&mut b.conn).unwrap();
     assert!(!crate::loja::juntando(&b.conn).unwrap());
 
     let loja = Banco::em_memoria().unwrap();
@@ -209,7 +209,7 @@ fn beta_juntando_soma_a_linha_raiz_e_as_marcas_antigas() {
     let de = format!("{}:caixa-a", crate::sync::CHAVE_P4_DESCONHECIDOS);
     config::gravar(&n.conn, "p4_registro_visto:caixa-a", &rotulo(3)).unwrap();
     config::gravar(&n.conn, &de, "4").unwrap();
-    crate::loja::desistir_da_juncao(&mut n.conn).unwrap();
+    crate::juncao::desistir_da_juncao(&mut n.conn).unwrap();
     assert_eq!(guardado::raiz(&n.conn).unwrap(), None, "a desistência tirou a linha-raiz");
     assert_eq!(config::ler(&n.conn, "p4_registro_visto:caixa-a").unwrap(), None);
     assert_eq!(config::ler(&n.conn, &de).unwrap(), None);
@@ -229,7 +229,7 @@ fn t020_a_desistencia_tira_o_livres() {
     ingresso::aplicar_entrada(&n.conn, &r).unwrap();
     let linhas = |b: &Banco| -> i64 { b.conn.query_row("SELECT COUNT(*) FROM loja_livres", [], |l| l.get(0)).unwrap() };
     assert_eq!(linhas(&n), 1, "a entrada guardou o item");
-    crate::loja::desistir_da_juncao(&mut n.conn).unwrap();
+    crate::juncao::desistir_da_juncao(&mut n.conn).unwrap();
     assert_eq!(guardado::raiz(&n.conn).unwrap(), None);
     assert_eq!(linhas(&n), 0, "a desistência tirou o item");
 }

@@ -114,7 +114,7 @@ fn t075_desistir_com_a_troca_no_meio_nao_traz_a_loja_de_volta() {
         sync::aplicar(&mut conn, &segundo).unwrap();
     });
     comecou.recv().unwrap();
-    crate::loja::desistir_da_juncao(&mut b.conn).unwrap();
+    crate::juncao::desistir_da_juncao(&mut b.conn).unwrap();
     puxada.join().unwrap();
     assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM produto"), 0, "a outra loja voltou depois da desistência");
     assert_eq!(
