@@ -538,7 +538,7 @@ mod testes_da_porta {
         let ocupado: Resultado<bool> =
             Err(Erro::Banco(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(5), None)));
         assert!(troca_continua_ligada(&ocupado, true));
-        let metade: Resultado<bool> = Err(Erro::validacao(banco::RESTAURACAO_PELA_METADE));
+        let metade: Resultado<bool> = Err(Erro::validacao(estrutura::RESTAURACAO_PELA_METADE));
         assert!(!troca_continua_ligada(&metade, true), "a restauração pela metade fecha");
         assert!(!troca_continua_ligada(&Ok(false), true), "a troca desligada fecha na hora");
         assert!(troca_continua_ligada(&Ok(true), false));

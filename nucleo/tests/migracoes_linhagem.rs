@@ -9,7 +9,7 @@
 //!
 //! - `estrutura_esperada(n)`: a estrutura que as migrações 0001..n deixam,
 //!   gerada aplicando os `.sql` de `nucleo/src/migracoes/` em ordem, como
-//!   `banco::aplicar_migracao` (a que recria tabelas roda sem chaves
+//!   `estrutura::aplicar_migracao` (a que recria tabelas roda sem chaves
 //!   estrangeiras e com `legacy_alter_table`). Os gatilhos ficam de fora:
 //!   nenhuma migração cria gatilho, o programa os cria ao abrir
 //!   (`sync::criar_gatilhos`).
@@ -21,7 +21,7 @@
 //!   da linha dev.3 a partir da 0025).
 //! - Recusas (eram caracterizações até o passo 2.4: falhavam em `4b253c6`):
 //!   bancos dev.3/24, dev.3/25 e de estrutura desconhecida são recusados SEM
-//!   GRAVAR (o SHA-256 do arquivo fica igual), por `banco::conferir_linhagem`,
+//!   GRAVAR (o SHA-256 do arquivo fica igual), por `estrutura::conferir_linhagem`,
 //!   que compara a estrutura pelo conteúdo (colunas e índices), não pelo texto.
 
 use std::collections::BTreeMap;
@@ -31,7 +31,7 @@ use rusqlite::Connection;
 use rustinho_nucleo::banco::{versao_da_estrutura, Banco};
 use sha2::{Digest, Sha256};
 
-/// Primeira linha da migração que recria tabelas (`banco::SEM_CHAVES_ESTRANGEIRAS`).
+/// Primeira linha da migração que recria tabelas (`estrutura::SEM_CHAVES_ESTRANGEIRAS`).
 const SEM_CHAVES_ESTRANGEIRAS: &str = "-- rustinho: sem_chaves_estrangeiras";
 
 /// Índices redefinidos com o mesmo nome antes da regra "nunca reaproveitar

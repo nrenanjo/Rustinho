@@ -47,14 +47,15 @@ use std::path::{Path, PathBuf};
 /// - T100, passo 4: o ciclo recebe a trava e as frases descem para rede_local; saem duas setas em ciclo.
 /// - T100, passo 5: a desistência sobe para juncao; saem cinco setas em ciclo.
 /// - T100, passo 6: a estrutura desce para um módulo próprio; saem duas setas em ciclo.
+/// - T100, passo 7: a troca usa a estrutura; saem quatro setas em ciclo.
 #[rustfmt::skip]
 const SETAS_EM_CICLO: &[(&str, &[&str])] = &[
-    ("backup", &["banco", "sync"]),
-    ("banco", &["backup", "faixas", "sync"]),
+    ("backup", &["banco"]),
+    ("banco", &["backup"]),
     ("faixas", &["pessoas", "produtos", "sync"]),
     ("pessoas", &["faixas"]),
     ("produtos", &["faixas"]),
-    ("sync", &["banco", "faixas"]),
+    ("sync", &["faixas"]),
 ];
 
 fn raiz() -> PathBuf {
@@ -1202,8 +1203,9 @@ fn escritores() -> Vec<(&'static str, &'static [&'static str])> {
 
 /// Dev.3.3, passo 3.5 (contrato C5; a regra está no cabeçalho de
 /// `servico/despacho.rs`): o comando abre a transação e o domínio recebe
-/// `&Transaction`. Abrem pela regra o serviço e o banco (as migrações); os
-/// atendentes dos comandos (o submódulo `comandos` de cada domínio) não contam.
+/// `&Transaction`. Abrem pela regra o serviço, o banco e a estrutura
+/// (migrações). Os atendentes dos comandos (o submódulo `comandos` de cada
+/// domínio) não contam.
 const ABREM_PELA_REGRA: &[&str] = &["api", "banco", "estrutura"];
 
 /// Os módulos que ainda abrem a própria transação, como estavam antes da

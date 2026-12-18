@@ -17,7 +17,7 @@ pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> R
     fluxo.set_write_timeout(Some(Duration::from_secs(30))).ok();
     let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
     // A3: banco com defeito (modo seguro): não entrega nada a ninguém.
-    if banco::defeito(caminho).is_some() {
+    if estrutura::defeito(caminho).is_some() {
         return Ok(());
     }
     let mut conn = abrir_conexao(caminho)?;
@@ -101,14 +101,14 @@ fn atender_p4(
     if pedido["raiz"].as_str() != Some(crate::troca::protocolo4::hex(&ctx.linha.resumo()).as_str()) {
         crate::loja::anotar_outra_loja(conn, pedido["nome"].as_str().unwrap_or(""), &origem)?;
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                                   "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                                   "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                    "recusado": crate::loja::TEXTO_COMPUTADOR_DE_OUTRA_LOJA }));
     }
     let disp = pedido["dispositivo"].as_str().unwrap_or_default().to_string();
     if ctx.chave_de(conn, &disp)? != Some(par) {
         p4::anotar_recusa_de_identidade(&disp, &par);
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                                   "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                                   "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                    "recusado": p4::TEXTO_CAIXA_NAO_CONFERE }));
     }
     atender_pedido(conn, a, &mut fio, pedido)
@@ -143,7 +143,7 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     // Caixa retirado da loja: não recebe nada até o gerente readmitir.
     if !quem.is_empty() && retirado(conn, &quem)? {
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                     "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                     "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                      "recusado": TEXTO_RETIRADO_LA }));
     }
     // 010 (T008): uma página do registro de caixas (quem pediu já foi conferido: o canal, a loja e a identidade).
@@ -158,7 +158,7 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
         }
         let (loja, novo) = crate::loja::campos(conn)?;
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
-                     "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                     "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                      "loja": loja, "novo": novo, "recusado": PROTOCOLO_DIFERENTE }));
     }
     let desde = pedido["desde"].as_i64().unwrap_or(0).max(0);
@@ -176,7 +176,7 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
             return fio.enviar(
                 &json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome, "alteracoes": [],
                          "temMais": false, "agoraMs": agora_ms(), "geracao": geracao, "seqMaxima": seq_maxima,
-                         "recomecar": true, "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                         "recomecar": true, "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                          "loja": minha_loja, "novo": sou_novo }),
             );
         }
@@ -187,7 +187,7 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     let (lista, tem_mais) = preparar_para(conn, &quem, &pedido, lista, tem_mais)?;
     let mut resposta = json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome, "alteracoes": lista,
                                "temMais": tem_mais, "agoraMs": agora_ms(), "geracao": geracao, "seqMaxima": seq_maxima,
-                               "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                               "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                "loja": minha_loja, "novo": sou_novo });
     // 010 (T006a, P7; H5): numa loja da Beta, a resposta leva o resumo da linha-raiz (quem pediu confere).
     if let Some(r) = crate::loja::resumo_da_raiz(conn)? {

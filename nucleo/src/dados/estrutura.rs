@@ -9,6 +9,24 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
 
+/// Arquivo ao lado do banco que diz "restauração pela metade" (D-08).
+pub fn marca_da_restauracao(caminho_db: &Path) -> PathBuf {
+    let mut nome = caminho_db.as_os_str().to_owned();
+    nome.push(".restaurando");
+    PathBuf::from(nome)
+}
+
+/// Uma restauração de backup trocou este banco e não terminou (a marca ao
+/// lado dele, D-08): até ela terminar ao abrir, a troca de dados não usa o
+/// banco e nada é gravado nele (0.9.18).
+pub fn restauracao_pela_metade(caminho: &Path) -> bool {
+    marca_da_restauracao(caminho).exists()
+}
+
+/// O motivo, para a tela e para a troca de dados.
+pub const RESTAURACAO_PELA_METADE: &str = "O backup foi copiado, mas a restauração não terminou. Feche e abra o \
+     Rustinho: ela termina ao abrir. Até lá nada é gravado e a troca de dados fica parada.";
+
 /// Cada arquivo SQL é uma versão da estrutura do banco. Novas versões entram
 /// no fim da lista; as antigas nunca mudam.
 pub(crate) const MIGRACOES: &[&str] = &[

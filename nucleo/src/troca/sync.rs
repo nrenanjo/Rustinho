@@ -49,10 +49,11 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::caminhos::{self, CaminhoPar, Puxada};
+use crate::dados::estrutura;
 use crate::erro::{Erro, Resultado};
 use crate::rede_local::{self, Interface, Saida};
 use crate::troca::historia::{linhagem, INCOMPLETA};
-use crate::{banco, config, tempo};
+use crate::{config, tempo};
 
 mod ajustes;
 mod aplicacao;

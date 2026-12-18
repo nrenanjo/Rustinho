@@ -316,7 +316,7 @@ pub(crate) fn puxar_por(
 ) -> Resultado<Puxada> {
     let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
     // A3: banco com defeito (modo seguro): não aplica nada de ninguém.
-    if banco::defeito(caminho).is_some() {
+    if estrutura::defeito(caminho).is_some() {
         return Err(Erro::validacao(TEXTO_MODO_SEGURO));
     }
     let mut conn = abrir_conexao(caminho)?;
@@ -384,7 +384,7 @@ pub(crate) fn puxar_por(
         let mut pedido = json!({ "tipo": "puxar", "protocolo": PROTOCOLO, "desde": if sonda { i64::MAX } else { cursor },
                                  "marca": if sonda { Some("sonda".to_string()) } else { marca },
                                  "dispositivo": a.dispositivo, "nome": a.nome, "porta": porta_local,
-                                 "esquema": banco::versao_da_estrutura() as i64, "recursos": RECURSOS,
+                                 "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                                  "loja": minha_loja, "novo": sou_novo });
         // 010 (T006a, P7; H5, I5): numa loja da Beta, o resumo da linha-raiz vai na 1ª mensagem.
         if let Some(r) = crate::loja::resumo_da_raiz(&conn)? {

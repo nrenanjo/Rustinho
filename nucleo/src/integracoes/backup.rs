@@ -46,6 +46,8 @@ use serde_json::{json, Value};
 use crate::erro::{Erro, Resultado};
 use crate::{banco, config, sync, tempo, texto};
 
+pub use crate::dados::estrutura::marca_da_restauracao;
+
 /// E7-2 a E7-4 (0.9.19, etapa 7): o cofre contínuo (lotes) e o estado da proteção.
 pub mod cofre;
 /// 010 (T005 P6): o cabeçalho das cópias tipo 4 (as da Beta).
@@ -2615,13 +2617,6 @@ pub(crate) mod queda_de_teste {
         PAUSADA_NA_TROCA.with(|p| p.set(Some(crate::sync::pausada_para_teste())));
         TROCA_EM.with(|t| t.set(Some(std::time::Instant::now())));
     }
-}
-
-/// Arquivo ao lado do banco que diz "restauração pela metade" (D-08).
-pub fn marca_da_restauracao(caminho_db: &Path) -> PathBuf {
-    let mut nome = caminho_db.as_os_str().to_owned();
-    nome.push(".restaurando");
-    PathBuf::from(nome)
 }
 
 /// Parecer 114, M-2 (T023): o ".parcial" de uma cópia que está sendo gravada. Sai sozinho se a gravação não chegar ao

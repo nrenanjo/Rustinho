@@ -6,18 +6,18 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 ## 1. Como funciona
 
 - Cada arquivo `nucleo/src/migracoes/NNNN_assunto.sql` é uma versão da estrutura. A lista
-  `MIGRACOES` (`nucleo/src/dados/banco.rs`) inclui os arquivos na ordem dos números.
+  `MIGRACOES` (`nucleo/src/dados/estrutura.rs`) inclui os arquivos na ordem dos números.
 - O banco guarda **só a contagem** de migrações aplicadas (`PRAGMA user_version`). Não guarda qual
   linha de versões as aplicou.
 - Ao abrir (`Banco::abrir`):
   1. um banco de estrutura anterior é conferido, copiado e atualizado; se algo der errado, volta da
      cópia (`migracao::atualizar_com_copia`);
-  2. `banco::migrar` aplica as migrações que faltam;
+  2. `estrutura::migrar` aplica as migrações que faltam;
   3. um número **maior** que o conhecido é recusado ("versão mais nova").
 - A migração que recria tabelas começa com a linha `-- rustinho: sem_chaves_estrangeiras` (hoje a
   0023 e a 0038). Ela roda com as chaves estrangeiras desligadas e `legacy_alter_table`, e confere
   contagens e referências antes do COMMIT.
-- `banco::conferir_estrutura` confere o que as migrações recentes deixam, depois de atualizar um
+- `estrutura::conferir_estrutura` confere o que as migrações recentes deixam, depois de atualizar um
   banco antigo.
 - **Nenhuma migração cria gatilho.** Os gatilhos `sync_*` são criados pelo programa ao abrir
   (`sync::criar_gatilhos`).
@@ -128,7 +128,7 @@ regra do §4.
    diagnóstico registra a recusa.
 4. Bancos desta linha, de qualquer número publicado, continuam abrindo e atualizando normalmente.
 
-**Situação: implementada no passo 2.4** (`banco::conferir_linhagem`, chamada no começo de
+**Situação: implementada no passo 2.4** (`estrutura::conferir_linhagem`, chamada no começo de
 `Banco::abrir`):
 - a conferência abre o arquivo **só para leitura**, antes da cópia, da migração e até do diário WAL;
 - ela compara a **forma** da estrutura, pelo conteúdo, não o texto do `CREATE` de `sqlite_master`,
@@ -181,7 +181,7 @@ Na 0.9.20, a 0043 vem após a 0042 e não altera a versão do protocolo de troca
 4. **Nunca usar nome da linha dev.3:** `produto_fornecedor_alternativo`,
    `produto_fornecedor_alternativo_produto`, `venda_cancelamento` (e qualquer objeto das amostras
    dev.3).
-5. Bloco em `banco::conferir_estrutura` para o que a migração deixa.
+5. Bloco em `estrutura::conferir_estrutura` para o que a migração deixa.
 6. Teste "não muda o que existia" (dados e contagens iguais) e teste de restaurar um backup antigo.
 7. Sentinela: `assert_eq!(MIGRACOES.len(), N)` no teste do `banco.rs`.
 8. Atualizar este documento: §2 (publicadas) e §5 (ordem prevista).
