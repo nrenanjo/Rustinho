@@ -51,6 +51,7 @@ use sha2::{Digest, Sha256};
 use crate::caminhos::{self, CaminhoPar, Puxada};
 use crate::erro::{Erro, Resultado};
 use crate::rede_local::{self, Interface, Saida};
+use crate::troca::historia::{linhagem, INCOMPLETA};
 use crate::{banco, config, tempo};
 
 mod ajustes;
@@ -92,6 +93,8 @@ pub use referencias::*;
 pub use registro::*;
 pub use servidor::*;
 pub use versoes::*;
+
+pub use crate::troca::historia::{historia_nova, HISTORIA_MAXIMA};
 
 #[cfg(test)]
 pub(crate) mod apoio_beta;

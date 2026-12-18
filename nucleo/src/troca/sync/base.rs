@@ -94,14 +94,6 @@ pub const PREFIXO_RETIRADO: &str = "caixa_retirado:";
 /// para todos os caixas: dois computadores na mesma série dariam o mesmo número de nota.
 pub const PREFIXO_ESTACAO_FISCAL: &str = "fiscal_estacao:";
 
-/// Quantas versões anteriores cada alteração leva na história. É só um
-/// atalho: a relação certa entre versões vem da cadeia de bases no log (as
-/// versões compactadas continuam lá). Pouca coisa para não pesar no banco
-/// (medido no teste `volume_do_historico`).
-pub const HISTORIA_MAXIMA: usize = 8;
-/// Marca no fim da história: ela não chega até o começo do registro.
-pub(super) const INCOMPLETA: &str = "+";
-
 /// Enquanto um backup é restaurado, a troca de dados espera (e vice-versa).
 pub(super) static TRAVA: RwLock<()> = RwLock::new(());
 

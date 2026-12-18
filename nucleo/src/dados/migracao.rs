@@ -6,7 +6,7 @@
 //! 1. tira uma cópia do banco (`VACUUM INTO`, que é uma foto consistente) e
 //!    guarda o SHA-256 dela;
 //! 2. confere a cópia (`quick_check`, `integrity_check`);
-//! 3. roda as migrações (cada uma numa transação, veja `banco::migrar`);
+//! 3. roda as migrações (cada uma numa transação, veja `estrutura::migrar`);
 //! 4. depois do COMMIT, abre o banco de novo numa conexão nova e confere:
 //!    integridade, versão, as mesmas quantidades de registros e as mesmas
 //!    referências que não batiam antes (nenhuma nova), e a estrutura que a
@@ -45,7 +45,10 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::dados::estrutura;
 use crate::erro::{Erro, Resultado};
+
+pub(crate) use crate::dados::estrutura::{contagens, referencias};
 
 static ANDAMENTO: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
@@ -197,28 +200,6 @@ fn versao(conn: &Connection) -> Resultado<i64> {
     Ok(conn.query_row("PRAGMA user_version", [], |l| l.get(0))?)
 }
 
-/// Quantos registros cada tabela tem (as tabelas do Rustinho).
-pub(crate) fn contagens(conn: &Connection) -> Resultado<Vec<(String, i64)>> {
-    let tabelas: Vec<String> = conn
-        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name")?
-        .query_map([], |l| l.get(0))?
-        .collect::<Result<_, _>>()?;
-    let mut lista = Vec::new();
-    for t in tabelas {
-        let n: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM \"{}\"", t.replace('"', "")), [], |l| l.get(0))?;
-        lista.push((t, n));
-    }
-    Ok(lista)
-}
-
-/// Referências que não batem, agrupadas por (tabela, tabela que falta).
-pub(crate) fn referencias(conn: &Connection) -> Resultado<Vec<(String, String, i64)>> {
-    Ok(conn
-        .prepare("SELECT \"table\", parent, COUNT(*) FROM pragma_foreign_key_check GROUP BY 1, 2 ORDER BY 1, 2")?
-        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
-        .collect::<Result<_, _>>()?)
-}
-
 fn conferir_integridade(conn: &Connection, o_que: &str) -> Resultado<()> {
     for pragma in ["quick_check", "integrity_check"] {
         let r: String = conn.query_row(&format!("PRAGMA {pragma}"), [], |l| l.get(0))?;
@@ -235,7 +216,7 @@ fn conferir_migrado(caminho_db: &Path, estado: &Estado) -> Resultado<()> {
         return Err(Erro::Interno("falha de teste na conferência".into()));
     }
     let conn = Connection::open_with_flags(caminho_db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    crate::banco::registrar_funcoes(&conn)?;
+    estrutura::registrar_funcoes(&conn)?;
     conferir_integridade(&conn, "banco atualizado")?;
     let v = versao(&conn)?;
     if v != estado.versao_alvo {
@@ -296,7 +277,7 @@ fn conferir_migrado(caminho_db: &Path, estado: &Estado) -> Resultado<()> {
         }
     }
     conn.execute("DETACH DATABASE antes", [])?;
-    crate::banco::conferir_estrutura(&conn)?;
+    estrutura::conferir_estrutura(&conn)?;
     Ok(())
 }
 
@@ -314,7 +295,7 @@ pub fn atualizar_com_copia(caminho_db: &Path) -> Resultado<Option<String>> {
 }
 
 fn atualizar_com_copia_dentro(caminho_db: &Path) -> Resultado<Option<String>> {
-    let alvo = crate::banco::versao_da_estrutura() as i64;
+    let alvo = estrutura::versao_da_estrutura() as i64;
     if let Some(estado) = ler_estado(caminho_db)? {
         return retomar(caminho_db, estado, alvo);
     }
@@ -332,7 +313,7 @@ fn atualizar_com_copia_dentro(caminho_db: &Path) -> Resultado<Option<String>> {
     // mexe em nada (A3: modo seguro na estrutura antiga; a saída é restaurar
     // um backup bom).
     dizer("Conferindo o banco antes de atualizar…");
-    if let Some(defeito) = crate::banco::conferir_arquivo(caminho_db, false) {
+    if let Some(defeito) = estrutura::conferir_arquivo(caminho_db, false) {
         crate::registro::anotar(&format!(
             "atualização da estrutura (de {atual} para {alvo}) não feita: o banco tem defeito ({defeito}); modo seguro"
         ));
@@ -423,7 +404,7 @@ fn falhou_a_copia(caminho_db: &Path, copia: &Path, motivo: &str) -> Resultado<Op
     crate::registro::anotar(&format!("atualização da estrutura: a cópia de antes não saiu ({motivo})"));
     let _ = std::fs::remove_file(copia);
     apagar_estado(caminho_db);
-    if let Some(defeito) = crate::banco::conferir_arquivo(caminho_db, true) {
+    if let Some(defeito) = estrutura::conferir_arquivo(caminho_db, true) {
         return Ok(Some(defeito));
     }
     Err(Erro::validacao(format!(
@@ -481,8 +462,8 @@ fn migrar_e_conferir(caminho_db: &Path, mut estado: Estado) -> Resultado<()> {
     let migrou = (|| -> Resultado<()> {
         let mut conn = Connection::open(caminho_db)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        crate::banco::registrar_funcoes(&conn)?;
-        crate::banco::migrar(&mut conn)?;
+        estrutura::registrar_funcoes(&conn)?;
+        estrutura::migrar(&mut conn)?;
         // O que ficou no -wal vai para o banco antes de conferir pela cópia.
         conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).ok();
         Ok(())

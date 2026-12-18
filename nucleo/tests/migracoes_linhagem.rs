@@ -17,7 +17,7 @@
 //! - Travas (passam hoje): a estrutura esperada é a do programa; a amostra
 //!   dev.3.2/24 é a 24 desta linha e abre; as amostras dev.3 não são; a
 //!   estrutura 23 atualiza; a numeração é contínua e igual à lista do
-//!   `banco.rs`; nenhuma migração reaproveita nome (índice redefinido, ou nome
+//!   `estrutura.rs`; nenhuma migração reaproveita nome (índice redefinido, ou nome
 //!   da linha dev.3 a partir da 0025).
 //! - Recusas (eram caracterizações até o passo 2.4: falhavam em `4b253c6`):
 //!   bancos dev.3/24, dev.3/25 e de estrutura desconhecida são recusados SEM
@@ -435,7 +435,7 @@ fn banco_na_estrutura_23_atualiza_para_a_atual() {
 }
 
 /// ARQ-15 / DP-47: números 0001..N sem buraco nem repetição; a lista
-/// `MIGRACOES` do `banco.rs` é a lista dos arquivos, na mesma ordem; a 0024 é
+/// `MIGRACOES` do `estrutura.rs` é a lista dos arquivos, na mesma ordem; a 0024 é
 /// a publicada desta linha; os arquivos da linha dev.3 nunca entram.
 #[test]
 fn numeracao_das_migracoes_continua_e_igual_a_lista_do_banco() {
@@ -444,10 +444,10 @@ fn numeracao_das_migracoes_continua_e_igual_a_lista_do_banco() {
         assert_eq!(*numero, i + 1, "numeração com buraco ou repetida em {nome}");
     }
     let arquivos: Vec<&str> = m.iter().map(|x| x.1.as_str()).collect();
-    let fonte = std::fs::read_to_string(raiz_do_nucleo().join("src/dados/banco.rs")).unwrap();
+    let fonte = std::fs::read_to_string(raiz_do_nucleo().join("src/dados/estrutura.rs")).unwrap();
     let lista: Vec<&str> =
         fonte.split("include_str!(\"../migracoes/").skip(1).map(|r| r.split('"').next().unwrap()).collect();
-    assert_eq!(lista, arquivos, "a lista MIGRACOES do banco.rs e os arquivos de nucleo/src/migracoes/");
+    assert_eq!(lista, arquivos, "a lista MIGRACOES do estrutura.rs e os arquivos de nucleo/src/migracoes/");
     assert_eq!(m.len(), versao_da_estrutura());
     assert_eq!(arquivos.get(23), Some(&"0024_gtins_e_pendencias_xml.sql"), "a 0024 publicada desta linha");
     for da_dev3 in ["0024_identificadores_produto.sql", "0025_cancelamento_idempotente.sql"] {
