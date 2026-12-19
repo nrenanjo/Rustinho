@@ -26,12 +26,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, por_fora  # noqa: E402
 
-TEMAS = {"de sempre": "", "AMOLED": "amoled", "roxo": "roxo"}
+TEMAS = {"de sempre": "", "AMOLED": "dely_noite", "Cerejeira": "cerejeira", "Cerejeira noite": "cerejeira_noite"}
 
 # A luz do Canvas antigo (`99d479d`), em níveis de 0 a 255 (a média dos três canais), medida com `--medir` em 28/11/2026
 # no Qt 6.12, desenho por processador: {tema: (acréscimo a 2 px, acréscimo a 8 px)}.
 # Medida em `saidas_bateria/luz_ref_canvas3` (8 fotos de véu cheio por tema, todas iguais).
-REFERENCIA = {"de sempre": (2.67, 2.33), "AMOLED": (2.33, 2.01), "roxo": (3.67, 3.0)}
+REFERENCIA = {"de sempre": (2.67, 2.33), "AMOLED": (2.33, 2.01), "Cerejeira": (3.67, 3.0), "Cerejeira noite": (3.67, 3.0)}
 
 DISTANCIAS = (2, 8)
 FUNDO_A = 34

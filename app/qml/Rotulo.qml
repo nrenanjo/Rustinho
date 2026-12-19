@@ -3,7 +3,7 @@ import rustinho
 
 // Rótulo pequeno em maiúsculas, como "POSITIVAS" no livro.
 Text {
-    color: Tema.roxo ? Tema.apagadoNo(palette.window) : Tema.apagado
+    color: Tema.apagadoNo(palette.window)
     // H10 (extensão): texto puro. Um dado com "<b>", "<img …>" ou "&amp;"
     // aparece como foi escrito, e não como formatação (o formato automático do
     // Qt lia como HTML). Quem precisa de formatação declara o seu e escapa os

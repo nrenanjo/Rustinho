@@ -247,7 +247,6 @@ FocusScope {
                     anchors.leftMargin: Tema.estreito ? 14 : 18
                     anchors.rightMargin: 12
                     spacing: Tema.estreito ? 10 : 14
-                    opacity: linha.aberta ? 1 : 0.7
                     Item {
                         visible: !Tema.estreito
                         Layout.preferredWidth: 100
@@ -305,7 +304,6 @@ FocusScope {
                 Row {
                     spacing: 4
                     id: acoesEnc
-                    opacity: conteudoEnc.opacity
                     layoutDirection: Tema.estreito ? Qt.LeftToRight : Qt.RightToLeft
                     x: Tema.estreito ? 14 : linha.width - 12 - width
                     y: Tema.estreito ? 66 : (66 - height) / 2

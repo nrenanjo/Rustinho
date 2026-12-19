@@ -281,12 +281,13 @@ def main():
                 shutil.copy(os.path.join(RAIZ, "app", "qml", f), os.path.join(mod, f))
                 tipos.append(f[:-4])
         shutil.copy(os.path.join(RAIZ, "app", "base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
+        shutil.copy(os.path.join(RAIZ, "app", "base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
         with open(os.path.join(mod, "Api.qml"), "w", encoding="utf-8") as f:
             f.write("pragma Singleton\nimport QtQuick\nQtObject {\n"
                     "    signal sessaoEncerrada(string motivo)\n    signal esperaComecou(string texto)\n"
                     "    signal esperaTerminou()\n    signal gravou()\n}\n")
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nsingleton Api 1.0 Api.qml\n")
+            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nsingleton Api 1.0 Api.qml\n")
             for t in tipos:
                 f.write(f"{t} 1.0 {t}.qml\n")
         with open(os.path.join(pasta, "tst_a4_erro_e_janelinha_016.qml"), "w", encoding="utf-8") as f:

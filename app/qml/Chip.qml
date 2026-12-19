@@ -25,7 +25,7 @@ Rectangle {
         anchors.centerIn: parent
         text: chip.texto
         textFormat: Text.PlainText
-        color: chip.corTexto
+        color: Tema.tintaNo(Tema.superficie(chip.color, Tema.roxo ? Tema.papel : chip.palette.window), chip.corTexto)
         font.family: Tema.texto
         font.weight: Font.DemiBold
         font.pixelSize: 12

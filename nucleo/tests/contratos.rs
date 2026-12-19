@@ -111,7 +111,7 @@ fn estado_e_entrar() {
             ("versao", "texto"),
             ("etapa", "numero"),
             ("validadeOrcamento", "numero"),
-            // 0.9.18: o tema da tela ("cinza", "amoled", "roxo") e o `escuro` de antes.
+            // 0.9.18: o tema da tela (Dely e Cerejeira, diurno e noturno) e o `escuro` de antes.
             ("tema", "texto"),
             ("escuro", "sim/nao"),
         ],

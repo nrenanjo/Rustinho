@@ -1510,7 +1510,7 @@ FocusScope {
                                 required property int index
                                 // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                                 readonly property bool par: (index + 1) % 2 === 0
-                                color: Tema.faixa(faixaDaLista.par, Tema.vela(0.4), "transparent")
+                                color: Tema.faixa(faixaDaLista.par)
                                 palette.window: Tema.superficie(color)
                                 radius: Tema.raioCampo
                                 implicitHeight: conteudoDaFaixa.implicitHeight + 8
@@ -1844,7 +1844,7 @@ FocusScope {
                                 required property int index
                                 // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                                 readonly property bool par: (index + 1) % 2 === 0
-                                color: Tema.faixa(faixaDaLista2.par, Tema.vela(0.4), "transparent")
+                                color: Tema.faixa(faixaDaLista2.par)
                                 palette.window: Tema.superficie(color)
                                 radius: Tema.raioCampo
                                 implicitHeight: conteudoDaFaixa2.implicitHeight + 8

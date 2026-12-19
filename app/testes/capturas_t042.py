@@ -23,7 +23,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ["RUSTINHO_TEMA_MODO"] = "capturas"
-os.environ.setdefault("RUSTINHO_TEMAS", "cinza,amoled,roxo")
+os.environ.setdefault("RUSTINHO_TEMAS", "dely,dely_noite,cerejeira,cerejeira_noite")
 import telas_tema_0918 as tema  # noqa: E402
 
 base = tema.base

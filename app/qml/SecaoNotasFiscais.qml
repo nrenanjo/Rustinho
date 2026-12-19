@@ -308,7 +308,7 @@ ColumnLayout {
                 Layout.fillWidth: true
                 implicitHeight: Math.max(48, colunaNota.implicitHeight + 16)
                 radius: Tema.raioCampo
-                color: sobreNota.hovered ? Tema.vela(0.6) : Tema.faixa(linhaNota.par, Tema.vela(0.35), "transparent")
+                color: sobreNota.hovered ? Tema.vela(0.6) : Tema.faixa(linhaNota.par)
                 palette.window: Tema.superficie(color)
                 ColumnLayout {
                     id: colunaNota
@@ -439,7 +439,7 @@ ColumnLayout {
                         Layout.fillWidth: true
                         implicitHeight: textoEvento.implicitHeight + 12
                         radius: Tema.raioCampo
-                        color: Tema.faixa(linhaEvento.par, Tema.vela(0.35), "transparent")
+                        color: Tema.faixa(linhaEvento.par)
                         palette.window: Tema.superficie(color)
                         Text {
                             id: textoEvento

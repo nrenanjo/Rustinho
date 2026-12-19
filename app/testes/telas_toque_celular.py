@@ -52,7 +52,7 @@ base.TELA = tema.TELA = TELA
 base.PROGRAMA = tema.PROGRAMA = PROGRAMA
 DENSIDADE = float(os.environ.get("RUSTINHO_DENSIDADE", "2"))
 LARGURA_DP, ALTURA_DP = (int(v) for v in os.environ.get("RUSTINHO_CELULAR_DP", "360x780").split("x"))
-TEMA = os.environ.get("RUSTINHO_TEMA", "cinza")
+TEMA = os.environ.get("RUSTINHO_TEMA", "dely")
 MINIMO = 48.0
 # Folga de arredondamento (as medidas vêm com uma casa decimal).
 FOLGA = 0.05
@@ -519,7 +519,7 @@ def main():
         base.montar_loja(modelo)
         compra_pendente(modelo)
         estados_da_c8(modelo)
-        if TEMA != "cinza":
+        if TEMA != "dely":
             chave, valor = tema.TEMA_NO_BANCO[TEMA]
             tema.gravar_tema(modelo, chave, valor)
         ids = ids_da_loja(modelo)

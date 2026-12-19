@@ -286,7 +286,6 @@ FocusScope {
                     readonly property bool par: (index + 1) % 2 === 0
                     color: aberto ? Tema.atual : Tema.faixa(linha.par)
                     palette.window: Tema.superficie(color)
-                    opacity: modelData.ativo ? 1 : 0.6
 
                     Text {
                         x: 16
@@ -405,8 +404,6 @@ FocusScope {
                 text: "Ativo (pode entrar no Rustinho)"
                 // 010 (T018; desenho A §8.2 e §8.4, B-8): um gerente da Beta (com conta) não é desativado pelo cadastro.
                 enabled: !tela.gerenteDaBeta
-                // O Marcar não muda de cara quando travado: esmaecido, não parece clicável.
-                opacity: enabled ? 1 : 0.5
             }
             Nota {
                 objectName: "notaGerenteTravado"

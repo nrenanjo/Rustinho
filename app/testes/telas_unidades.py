@@ -16,7 +16,7 @@ Confere:
   U2. Até 5 botões por linha no computador e 3 no celular (--celular); cada
       grupo começa numa linha nova (critério 19).
   U3. Descrição longa ("Metro quadrado quebrado") inteira, sem corte.
-  U4. No roxo, a unidade atual da peça fica em magenta (#D123AB).
+  U4. No roxo, a unidade atual da peça usa a cor atual do Tema.
   U5. Tocar numa unidade escolhe e fecha (o campo fica com a sigla).
   U6. Sigla repetida ("kg") é recusada com a mensagem do contrato, e a KG
       continua como estava.
@@ -50,7 +50,6 @@ import telas_tema_0918 as tema  # noqa: E402
 tema.TELA = base.TELA
 TELA = base.TELA
 PROGRAMA = base.PROGRAMA
-MAGENTA = "#D123AB"
 
 # Peças e vendas de teste. As vendas ficam "agora − 1 h" (dentro da janela)
 # ou "agora − 25 h" (fora), longe das bordas, qualquer que seja o T exato.
@@ -341,11 +340,11 @@ def rodada(modelo, fotos, res, nome, tema_nome, celular):
             for r in longa)
         res.conferir(f"{nome}: U3 \"Metro quadrado quebrado\" inteira, sem corte", certo, f"{longa} em {botao}")
         # U4: a unidade da peça em magenta (no roxo).
-        if tema_nome == "roxo":
+        if tema_nome == "cerejeira":
             r = g.get(f"unidade_{unidade_da_peca}")
             cor = tema.media(foto, *rr.ponto(r[0] + 5, r[1] + r[3] / 2)) if r else None
             res.conferir(f"{nome}: U4 a unidade da peça ({unidade_da_peca}) em magenta",
-                         bool(cor) and tema.perto(cor, MAGENTA), tema.hx(cor) if cor else "botão não achado")
+                         bool(cor) and tema.perto(cor, tema.cores_do_tema(tema_nome)["atual"]), tema.hx(cor) if cor else "botão não achado")
         # U5: tocar numa unidade escolhe e fecha.
         rr.clicar_em(g["unidade_MT"])
         time.sleep(1.2)
@@ -401,8 +400,8 @@ def main():
             sys.exit(f"o Xvfb não abriu na tela {TELA} (ocupada?)")
         base.montar_loja(modelo)
         tema.por_fora(modelo, DADOS)
-        for nome, tema_nome, celular in (("roxo-computador", "roxo", False), ("cinza-computador", "cinza", False),
-                                         ("roxo-celular", "roxo", True)):
+        for nome, tema_nome, celular in (("roxo-computador", "cerejeira", False), ("cinza-computador", "dely", False),
+                                         ("roxo-celular", "cerejeira", True)):
             rodada(modelo, fotos, res, nome, tema_nome, celular)
         erros = [f for f in os.listdir(fotos) if f.endswith(".log")
                  and any(e in open(os.path.join(fotos, f), errors="replace").read() for e in ("TypeError", "ReferenceError"))]

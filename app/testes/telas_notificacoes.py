@@ -247,24 +247,15 @@ def main():
             ok("arrasto curto não muda nada", marca(pasta, "minimizado", "conflitos") == antes
                and not r.tem(TEXTO_ATENCAO), f)
             # 12. P-NOTIF (0.9.19-dev.1): padrão visual FIXO (rosa/pêssego + triângulo escuro) nos 3 temas!
-            lua = r.achar("Tema escuro")
-            xdo("mousemove", str(lua[0]), str(lua[1]), "click", "1")
-            time.sleep(1.5)
-            f = r.foto("-12-escuro")
-            canto_escuro = canto_do_triangulo(f, r.achar(PAGAR))
-            ok("12: tema escuro mantém padrão fixo (triângulo escuro sobre fundo rosa/pêssego)",
-               min(canto_escuro) < 70, f"{f} brilho mínimo {min(canto_escuro)}")
-            roxo = r.achar("Planeta Roxo")
-            if roxo:
-                xdo("mousemove", str(roxo[0]), str(roxo[1]), "click", "1")
-                time.sleep(1.5)
-                f_roxo = r.foto("-12-roxo")
-                canto_roxo = canto_do_triangulo(f_roxo, r.achar(PAGAR))
-                ok("12: Planeta Roxo mantém padrão fixo (triângulo escuro sobre fundo rosa/pêssego)",
-                   min(canto_roxo) < 70, f"{f_roxo} brilho mínimo {min(canto_roxo)}")
-            sol = r.achar("Tema claro")
-            xdo("mousemove", str(sol[0]), str(sol[1]), "click", "1")
-            time.sleep(1)
+            for modo in ("dely_noite", "cerejeira", "cerejeira_noite", "dely"):
+                banco(pasta, "INSERT INTO config(chave, valor) VALUES ('tela_tema', ?) "
+                      "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", modo)
+                r.fechar()
+                r = Rustinho(pasta, "TelaInicio", {}, fotos, "12-" + modo)
+                r.entrar("Ana")
+                f = r.foto("-triangulo")
+                canto = canto_do_triangulo(f, r.achar(PAGAR))
+                ok(f"12: {modo} mantém o triângulo escuro", min(canto) < 70, f)
         finally:
             r.fechar()
 

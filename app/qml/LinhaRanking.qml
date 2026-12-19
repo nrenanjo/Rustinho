@@ -18,7 +18,7 @@ Rectangle {
     signal abrir()
 
     readonly property bool par: (indice + 1) % 2 === 0
-    color: Tema.faixa(par, Tema.vela(0.4), "transparent")
+    color: Tema.faixa(par)
     palette.window: Tema.superficie(color)
     radius: Tema.raioCampo
     implicitWidth: coluna.implicitWidth + 20
@@ -83,13 +83,12 @@ Rectangle {
                 Layout.fillWidth: true
                 implicitHeight: 8
                 radius: 4
-                color: Tema.roxo && linha.par ? Qt.rgba(1, 1, 1, 0.22) : Tema.vela(0.5)
+                color: Tema.vela(0.5)
                 Rectangle {
                     height: parent.height
                     radius: 4
                     width: Math.max(linha.item.parte > 0 ? 8 : 0, parent.width * (linha.item.parte || 0))
                     color: Tema.roxo && linha.par ? Qt.lighter(linha.cor, 2.2) : linha.cor
-                    opacity: 0.55
                     Behavior on width { NumberAnimation { duration: Tema.duracaoPosicao(260); easing.type: Easing.OutCubic } }
                 }
             }

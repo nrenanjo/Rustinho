@@ -45,11 +45,31 @@ QtObject {
         return 0.2126 * _linear(c.r) + 0.7152 * _linear(c.g) + 0.0722 * _linear(c.b)
     }
 
-    function tintaNo(modo, superficie) {
+    function comporSobre(cor, fundo) {
+        const c = typeof cor === "string" ? Qt.lighter(cor, 1) : cor
+        const f = typeof fundo === "string" ? Qt.lighter(fundo, 1) : fundo
+        if (c.a === 1)
+            return c
+        const restante = 1 - c.a
+        return Qt.rgba(c.r * c.a + f.r * restante,
+                       c.g * c.a + f.g * restante,
+                       c.b * c.a + f.b * restante, 1)
+    }
+
+    function contraste(a, b) {
+        const x = luminancia(a) + 0.05
+        const y = luminancia(b) + 0.05
+        return Math.max(x, y) / Math.min(x, y)
+    }
+
+    function tintaNo(modo, superficie, preferida) {
         const p = modos[modo]
-        const l = luminancia(superficie) + 0.05
-        const escura = l / (luminancia(p.tintaEscura) + 0.05)
-        const clara = (luminancia(p.tintaClara) + 0.05) / l
-        return escura >= clara ? p.tintaEscura : p.tintaClara
+        if (preferida !== undefined && contraste(comporSobre(preferida, superficie), superficie) >= 4.5)
+            return preferida
+        const escura = contraste(p.tintaEscura, superficie)
+        const clara = contraste(p.tintaClara, superficie)
+        if (Math.max(escura, clara) >= 4.5)
+            return escura >= clara ? p.tintaEscura : p.tintaClara
+        return luminancia(superficie) >= 0.179 ? "#000000" : "#FFFFFF"
     }
 }

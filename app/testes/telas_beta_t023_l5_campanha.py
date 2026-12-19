@@ -67,7 +67,7 @@ AMOSTRAS = os.path.join(RAIZ, "nucleo", "tests", "amostras_beta")
 TELA_VIRTUAL = (1940, 1110)
 LONGE = (TELA_VIRTUAL[0] - 3, TELA_VIRTUAL[1] - 3)   # o mouse fora da janela: nada "com o mouse em cima"
 
-TEMAS = ["cinza", "amoled", "roxo"]
+TEMAS = ['dely', 'dely_noite', 'cerejeira', 'cerejeira_noite']
 TAMANHOS = [(340, 480), (1366, 768), (1920, 1080)]
 CAMPO_MINIMO = 40
 CONTRASTE = 4.5

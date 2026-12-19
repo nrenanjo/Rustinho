@@ -29,7 +29,6 @@ Rectangle {
         anchors.leftMargin: Tema.estreito ? 12 : 18
         anchors.rightMargin: 14
         spacing: 14
-        opacity: linha.item.situacao === "cancelada" ? 0.55 : 1
 
         ColumnLayout {
             visible: !Tema.estreito

@@ -38,7 +38,7 @@ antes de qualquer clique, que ele está na tela virtual e sem Wayland
     RUSTINHO_TELA=:91 RUSTINHO_PROGRAMA=/caminho/rustinho \\
         python3 app/testes/telas_seta_esc.py [pasta das fotos]
     RUSTINHO_CASOS=ESTATICO,A6,A7,A8,A10,INICIO   (padrão: todos)
-    RUSTINHO_TEMAS=cinza,amoled,roxo              (A6, INICIO e a foto do A8)
+    RUSTINHO_TEMAS=dely,dely_noite,cerejeira,cerejeira_noite              (A6, INICIO e a foto do A8)
     RUSTINHO_TEMA_A7=cinza                        (tema das rodadas do A7)
 
 Precisa de: Xvfb, xdotool, ImageMagick (import) e Pillow. Sai com 0 se tudo
@@ -754,8 +754,8 @@ def inicio(res, fotos, modelo, nome_tema, cores):
                          f"copiar ({px}, {py})")
             res.conferir(f"INICIO {nome_tema}: F11 fora do campo, à direita, na mesma linha", fx > g[0] + g[2] and abs(fy - (g[1] + g[3] // 2)) <= 6,
                          f"F11 ({fx}, {fy})")
-            if nome_tema == "roxo":
-                tema.amostra(res, "INICIO roxo: fundo da busca (A3)", foto, px - 60, py, cores["buscaFundo"])
+            tema.amostra(res, f"INICIO {nome_tema}: fundo da busca (A3)", foto, px - 60, py,
+                         tema.cores_do_tema(nome_tema)["buscaFundo"])
             # Copiar e colar.
             r.clicar_geo(g)
             xdo("key", "ctrl+a")
@@ -804,8 +804,8 @@ def main():
         if not shutil.which(p):
             sys.exit(f"falta o programa {p}")
     casos = os.environ.get("RUSTINHO_CASOS", "ESTATICO,A6,A7,A8,A10,INICIO").split(",")
-    temas = os.environ.get("RUSTINHO_TEMAS", "cinza,amoled,roxo").split(",")
-    tema_a7 = os.environ.get("RUSTINHO_TEMA_A7", "cinza")
+    temas = os.environ.get("RUSTINHO_TEMAS", "dely,dely_noite,cerejeira,cerejeira_noite").split(",")
+    tema_a7 = os.environ.get("RUSTINHO_TEMA_A7", "dely")
     # RUSTINHO_SO_TELAS=TelaPecas,TelaPeca: só essas (rodadas curtas).
     so = [t for t in os.environ.get("RUSTINHO_SO_TELAS", "").split(",") if t]
     if so:

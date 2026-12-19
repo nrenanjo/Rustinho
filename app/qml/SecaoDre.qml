@@ -158,7 +158,7 @@ FocusScope {
                             // véu leve; no roxo, faixa clara e escura (o subtotal em negrito).
                             readonly property bool par: (index + 1) % 2 === 0
                             readonly property color base: modelData.subtotal && !Tema.roxo ? Tema.vela(0.28)
-                                                          : Tema.faixa(linhaDre.par, "transparent", Tema.vela(0.16))
+                                                          : Tema.faixa(linhaDre.par)
                             color: sobre.hovered && modelData.detalhavel ? (Tema.roxo ? Qt.darker(base, 1.06) : Tema.vela(0.5)) : base
                             palette.window: Tema.superficie(color)
                             RowLayout {
@@ -384,7 +384,7 @@ FocusScope {
                             readonly property bool compacto: width < 480 || Tema.estreito
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(mes.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(mes.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: (compacto ? conteudoCompacto.implicitHeight : conteudoDaFaixa.implicitHeight) + 8

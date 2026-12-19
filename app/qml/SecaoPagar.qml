@@ -656,7 +656,7 @@ FocusScope {
                     radius: Tema.raioCampo
                     // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                     readonly property bool par: (index + 1) % 2 === 0
-                    color: Tema.faixa(faixaDaLista.par, Tema.vela(0.5), "transparent")
+                    color: Tema.faixa(faixaDaLista.par)
                     palette.window: Tema.superficie(color)
                     implicitHeight: 46
                     RowLayout {
@@ -664,7 +664,6 @@ FocusScope {
                         anchors.leftMargin: 14
                         anchors.rightMargin: 8
                         spacing: 12
-                        opacity: modelData.estornado ? 0.55 : 1
                         Text {
                             text: [modelData.data, modelData.forma + (modelData.chequeNumero ? " nº " + modelData.chequeNumero : ""),
                                    modelData.origem, modelData.usuario,

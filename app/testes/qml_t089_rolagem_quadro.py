@@ -210,9 +210,10 @@ def main():
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
         shutil.copy(os.path.join(RAIZ, "app/base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
+        shutil.copy(os.path.join(RAIZ, "app/base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
         shutil.copy(os.path.join(RAIZ, "app/qml", "Movimento.qml"), os.path.join(mod, "Movimento.qml"))
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nMovimento 1.0 Movimento.qml\n")
+            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nMovimento 1.0 Movimento.qml\n")
         arquivo = os.path.join(pasta, "tst_t089.qml")
         with open(arquivo, "w", encoding="utf-8") as f:
             f.write(TESTE.replace("__EXPR_API__", expressao_api()))

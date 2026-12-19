@@ -146,7 +146,6 @@ FocusScope {
                             font.weight: Font.DemiBold
                             font.pixelSize: Tema.estreito ? 48 : 64
                             color: cartao.marcado ? Tema.tintaAtual : Tema.douradoDaFaixa(cartao.par)
-                            opacity: 0.85
                         }
                         Text {
                             id: nomeDoCartao

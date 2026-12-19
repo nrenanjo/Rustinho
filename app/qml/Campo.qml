@@ -58,13 +58,16 @@ ColumnLayout {
     readonly property real larguraCopiar: mostrarCopiar ? ladoBotaoInterno + (busca ? 8 : 4) : 0
     readonly property real larguraBotao: comBotao ? 44 : 0
     // 0.9.18: a superfície embaixo (o rótulo e o erro, fora do campo).
-    readonly property color superficie: Tema.roxo ? palette.window : Tema.fundo
-    readonly property color corDoCampo: busca ? Tema.buscaFundo : somenteLeitura ? Tema.campoFixo : Tema.papel
+    readonly property color superficie: palette.window
+    readonly property color corDoCampo: {
+        const base = busca ? Tema.buscaFundo : somenteLeitura ? Tema.campoFixo : Tema.papel
+        return enabled ? base : Tema.superficie(Qt.rgba(base.r, base.g, base.b, Tema.opacidadeDesabilitado), palette.window)
+    }
     // Na barra de pesquisa (escura nos três temas), erro, validado, prefixo e sufixo usam as cores claras (T042);
     // nos campos de formulário, as de sempre.
     readonly property color corDeErro: busca ? Tema.roxoVermelhoClaro : Tema.vermelhoNo(corDoCampo)
     readonly property color corDeValido: busca ? Tema.roxoVerdeClaro : Tema.verdeEscuroNo(corDoCampo)
-    readonly property color corApagadaDentro: busca ? Tema.buscaDica : Tema.apagadoNo(corDoCampo)
+    readonly property color corApagadaDentro: busca && enabled ? Tema.buscaDica : Tema.apagadoNo(corDoCampo)
     // O halo da barra de pesquisa: camadas de cápsulas magenta, cada uma um
     // pouco maior e mais transparente, que somadas fazem a luz cair aos poucos
     // do contorno até Tema.buscaAlcance, como a referência (Tema.buscaLuzEm).
@@ -104,7 +107,6 @@ ColumnLayout {
         : entrada.activeFocus ? "focado"
         : validoAgora ? "valido"
         : entrada.text !== "" ? "preenchido" : "normal"
-    opacity: enabled ? 1 : Tema.opacidadeDesabilitado
 
     function _limpo(t) { return String(t).replace(/[^0-9A-Za-z]/g, "").toUpperCase() }
     function _todosIguais(s) { return s.split("").every(c => c === s[0]) }
@@ -425,8 +427,8 @@ ColumnLayout {
         bottomInset: topInset
         font.family: Tema.texto
         font.pixelSize: campo.tamanhoFonte
-        color: campo.busca ? Tema.buscaTexto : Tema.tintaNo(campo.corDoCampo)
-        placeholderTextColor: campo.busca ? Tema.buscaDica : Tema.dica
+        color: !campo.enabled ? campo.corApagadaDentro : campo.busca ? Tema.buscaTexto : Tema.tintaNo(campo.corDoCampo)
+        placeholderTextColor: !campo.enabled ? campo.corApagadaDentro : campo.busca ? Tema.buscaDica : Tema.dica
         // O que fica dentro do campo (o atalho "F11") sabe a cor embaixo.
         palette.window: Tema.superficie(campo.corDoCampo)
         selectionColor: Tema.atual
@@ -620,7 +622,7 @@ ColumnLayout {
             visible: campo.atalho !== "" && !Tema.celular && !Tema.estreito
             text: campo.atalho
             // Na barra de pesquisa (escura nos três temas, T042), branco suavizado.
-            color: campo.busca ? Tema.buscaDica : Tema.roxo ? Tema.apagadoNo(palette.window) : Tema.apagado
+            color: campo.corApagadaDentro
             anchors.right: parent.right
             anchors.rightMargin: 16 + campo.larguraCopiar + campo.larguraBotao
             anchors.verticalCenter: parent.verticalCenter
@@ -772,7 +774,7 @@ ColumnLayout {
                         text: sugestao.text
                         textFormat: Text.PlainText
                         font: sugestao.font
-                        color: sugestao.highlighted ? sugestao.palette.highlightedText : sugestao.palette.text
+                        color: Tema.tintaNo(Tema.superficie(sugestao.background.color, lista.background.color), sugestao.highlighted ? undefined : sugestao.palette.text)
                         elide: Text.ElideRight
                         verticalAlignment: Text.AlignVCenter
                     }

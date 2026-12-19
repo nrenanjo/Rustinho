@@ -320,14 +320,6 @@ FocusScope {
                         text: tela.janela ? [tela.janela.estado.loja, tela.janela.estado.caixa].filter(x => !!x).join(" · ") : ""
                         Layout.alignment: Tema.fino ? Qt.AlignLeft : Qt.AlignRight
                     }
-                    RowLayout {
-                        spacing: 10
-                        Layout.alignment: Tema.fino ? Qt.AlignLeft : Qt.AlignRight
-                        Layout.topMargin: 4
-                        // R1 / D-AUD-3 (decisão do proprietário, 25/11/2026): o "Trocar usuário" saiu do
-                        // Início; quem sai da conta usa o "Sair" da tela de Usuários.
-                        Aparencia { Layout.alignment: Qt.AlignVCenter }
-                    }
                 }
             }
 

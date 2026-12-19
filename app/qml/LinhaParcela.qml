@@ -33,7 +33,6 @@ Rectangle {
         anchors.leftMargin: 12
         anchors.rightMargin: 14
         spacing: 12
-        opacity: linha.item.situacao === "cancelada" ? 0.55 : 1
 
         Marcar {
             visible: !linha.fechada

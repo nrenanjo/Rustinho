@@ -413,14 +413,14 @@ def cenario(placar, fotos, pasta, entrada, tema, tamanhos, referencia, reduzido=
         if reduzido:
             placar.ok(f"T-35 {rotulo}: o movimento reduzido está ligado",
                       any(tx == "TESTE_MOVIMENTO_REDUZIDO:1" for _, _, tx in r.textos()))
-        extras = TAMANHOS_EXTRA.get(rotulo, []) if tema == "cinza" and not reduzido else []
+        extras = TAMANHOS_EXTRA.get(rotulo, []) if tema == "dely" and not reduzido else []
         for largura, altura in list(tamanhos) + extras:
             redimensionar(r, largura, altura)
             chave = f"{rotulo}@{largura}x{altura}"
             foto = r.foto(f"-{largura}x{altura}")
             prefixo = "T-35 " if reduzido else ""
             medir(placar, r, f"{prefixo}{rotulo} {sufixo} {largura}×{altura}".strip(), caso, listas, pes, largura,
-                  altura, foto, referencia, chave, so_30_31=(tema != "cinza" or reduzido))
+                  altura, foto, referencia, chave, so_30_31=(tema != "dely" or reduzido))
             if rotulo == "OS com itens" and not reduzido:
                 medir_linha_da_os(placar, r, f"{rotulo} {sufixo} {largura}×{altura}", largura, altura)
         if rotulo == "OS com itens" and not reduzido:
@@ -629,9 +629,9 @@ def vazio_centrado(placar, r, rotulo, largura, altura):
 def teclado_e_vazio(placar, fotos, pasta):
     """T-33 e T-34 nos Clientes (TelaPessoas, caso A), no cinza, em 1366×768 e 340×480, sem e com o movimento
     reduzido (o T-34 só sem ele: não depende do movimento)."""
-    gravar_config(pasta, "cinza", False)
+    gravar_config(pasta, "dely", False)
     for reduzido in (False, True):
-        sufixo = "cinza" + ("-reduzido" if reduzido else "")
+        sufixo = "dely" + ("-reduzido" if reduzido else "")
         anterior = os.environ.get("RUSTINHO_ARGS_TESTE")
         extra = ["--medir-movimento"] + (["--movimento-reduzido-sistema"] if reduzido else [])
         os.environ["RUSTINHO_ARGS_TESTE"] = " ".join((anterior or "").split() + extra)
@@ -690,10 +690,11 @@ def main():
         nav.cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_MUITOS": str(MUITOS)}, "montar_loja_de_teste")
         if not so or any(e[0] in so and e[1] in TELAS_DA_LOJA_PENDENCIAS for e in TELAS):
             montar_loja_pendencias(pasta_pend)
-        rodadas = [("cinza", TAMANHOS_OUTROS if rapido else TAMANHOS_CINZA, False)]
+        rodadas = [("dely", TAMANHOS_OUTROS if rapido else TAMANHOS_CINZA, False)]
         if not rapido:
-            rodadas += [("amoled", TAMANHOS_OUTROS, False), ("roxo", TAMANHOS_OUTROS, False),
-                        ("cinza", TAMANHOS_OUTROS, True)]
+            rodadas += [("dely_noite", TAMANHOS_OUTROS, False), ("cerejeira", TAMANHOS_OUTROS, False),
+                        ("cerejeira_noite", TAMANHOS_OUTROS, False),
+                        ("dely", TAMANHOS_OUTROS, True)]
         for tema, tamanhos, reduzido in rodadas:
             gravar_config(pasta, tema, reduzido)
             gravar_config(pasta_pend, tema, reduzido)

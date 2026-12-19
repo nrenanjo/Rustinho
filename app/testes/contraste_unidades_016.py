@@ -15,10 +15,13 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from telas_tema_0918 import cores_do_tema
+
 RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 QML = os.path.join(RAIZ, "app", "qml")
 TEMA = os.path.join(RAIZ, "app", "base", "Tema.qml")
-TEMAS = ("cinza", "roxo", "amoled")
+TEMAS = ('dely', 'dely_noite', 'cerejeira', 'cerejeira_noite')
 CARTOES = (("EscolherUnidade.qml", "botaoUnidade"), ("EscolherUnidade.qml", "cartaoTroca"),
            ("EscolherOpcao.qml", "cartao"))
 
@@ -39,34 +42,8 @@ def contraste(a, b):
     return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
 
 
-def cor_do_tema(tema, nome, t=None):
-    """O valor de `nome` no Tema. Aceita o ternário de três cores, o de duas (escuro ? y : z), a cor fixa e o
-    apelido entre cores do próprio Tema (roxo ? papel : botao)."""
-    t = t or open(TEMA, encoding="utf-8").read()
-    m = re.search(r"readonly property color " + nome + r":\s*([^\n/]+)", t)
-    if not m:
-        raise RuntimeError(f"INSTRUMENTAÇÃO: não achei a cor {nome} no Tema")
-    expr = m.group(1).strip()
-    m3 = re.fullmatch(r'roxo(?: && roxoFiel)? \? "(#\w+)" : escuro \? "(#\w+)" : "(#\w+)"', expr)
-    if m3:
-        return hexa({"roxo": m3.group(1), "amoled": m3.group(2), "cinza": m3.group(3)}[tema])
-    m2 = re.fullmatch(r'escuro \? "(#\w+)" : "(#\w+)"', expr)
-    if m2:
-        return hexa(m2.group(1) if tema == "amoled" else m2.group(2))
-    # roxoFiel é falso (Tema.qml): "roxo && roxoFiel ? x : z" vale z em todos os temas.
-    mf = re.fullmatch(r'roxo && roxoFiel \? "#\w+" : "(#\w+)"', expr)
-    if mf:
-        return hexa(mf.group(1))
-    m1 = re.fullmatch(r'"(#\w+)"', expr)
-    if m1:
-        return hexa(m1.group(1))
-    ma = re.fullmatch(r"roxo \? (\w+) : escuro \? (\w+) : (\w+)", expr)
-    if ma:
-        return cor_do_tema(tema, {"roxo": ma.group(1), "amoled": ma.group(2), "cinza": ma.group(3)}[tema], t)
-    ma = re.fullmatch(r"roxo \? (\w+) : (\w+)", expr)
-    if ma:
-        return cor_do_tema(tema, ma.group(1) if tema == "roxo" else ma.group(2), t)
-    raise RuntimeError(f"INSTRUMENTAÇÃO: não sei ler a cor {nome} = {expr}")
+def cor_do_tema(tema, nome):
+    return hexa(cores_do_tema(tema)[nome])
 
 
 def conferir():

@@ -251,7 +251,7 @@ FocusScope {
                         radius: Tema.raioCampo
                         // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                         readonly property bool par: (index + 1) % 2 === 0
-                        color: Tema.faixa(faixaDaLista.par, Tema.vela(0.45), "transparent")
+                        color: Tema.faixa(faixaDaLista.par)
                         palette.window: Tema.superficie(color)
                         implicitHeight: 44
                         RowLayout {
@@ -259,7 +259,6 @@ FocusScope {
                             anchors.leftMargin: 14
                             anchors.rightMargin: 8
                             spacing: 12
-                            opacity: modelData.cancelado ? 0.5 : 1
                             Text {
                                 text: [modelData.nome, modelData.periodo, modelData.vendas + " vendas · R$ " + modelData.vendido,
                                        "fechada em " + modelData.criadoEm, modelData.cancelado ? "DESFEITA" : modelData.pago ? "paga" : "no A pagar"].join("  ·  ")

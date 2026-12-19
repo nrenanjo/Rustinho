@@ -32,7 +32,6 @@ Rectangle {
     readonly property bool mostraPino: cartao.item.fixo === true || (cartao.item.podeFixar !== false && sobre.hovered && !Tema.celular)
 
     radius: Tema.raio
-    opacity: item.disponivel ? 1 : 0.78
     color: sobre.hovered && item.disponivel ? Qt.darker(base, Tema.escuro || Tema.escura(base) ? 0.85 : 1.03) : base
     palette.window: Tema.superficie(base)
     // Ajuste visual de 15/11/2026: sem o contorno; só o foco do teclado continua desenhado (2 px).
@@ -129,8 +128,6 @@ Rectangle {
             Text {
                 visible: !cartao.item.disponivel
                 text: "em breve"
-                // O cartão inteiro já fica desbotado (0,78): com o "apagado" por cima, a letra não chegava a 4,5:1
-                // (BUG-20261208-L5CO).
                 color: Tema.tintaSuaveNo(cartao.base)
                 font.family: Tema.texto
                 font.italic: true

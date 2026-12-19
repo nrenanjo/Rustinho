@@ -31,16 +31,13 @@ Button {
     font.pixelSize: 15
     font.weight: Font.DemiBold
     focusPolicy: Qt.StrongFocus
-    opacity: enabled ? 1 : 0.45
 
     readonly property bool escuro: tipo === "principal" || tipo === "perigo"
-    // A superfície embaixo (0.9.18): no roxo, o discreto no fundo da tela tem
-    // texto claro e, num painel, escuro. Nos outros temas não importa.
-    readonly property color superficie: Tema.roxo ? palette.window : Tema.fundo
-    readonly property color corTexto: tipo === "principal" ? Tema.sobrePrincipal
-                                      : tipo === "perigo" ? Tema.claro
-                                      : tipo === "secundario" ? Tema.tintaBotao
-                                      : Tema.tintaNo(superficie)
+    readonly property color superficie: palette.window
+    readonly property color superficieDoTexto: Tema.superficie(background.color, superficie)
+    readonly property color corTexto: !enabled ? Tema.apagadoNo(superficieDoTexto) : Tema.tintaNo(
+        superficieDoTexto,
+        tipo === "secundario" ? Tema.tintaBotao : tipo === "discreto" ? undefined : Tema.claro)
 
     contentItem: Item {
         implicitWidth: linha.implicitWidth
@@ -72,8 +69,6 @@ Button {
                 font.pixelSize: 12
                 font.weight: Font.Bold
                 color: botao.corTexto
-                // No principal nem a letra cheia passa muito de 4,5:1: sem transparência (BUG-20261208-L5AT).
-                opacity: botao.tipo === "principal" ? 1 : 0.6
                 anchors.verticalCenter: parent.verticalCenter
             }
         }
@@ -82,6 +77,8 @@ Button {
     background: Rectangle {
         radius: 8
         color: {
+            if (!botao.enabled)
+                return botao.tipo === "discreto" ? "transparent" : Tema.campoFixo
             const baixo = botao.down
             const sobre = botao.hovered
             switch (botao.tipo) {

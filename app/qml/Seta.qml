@@ -17,7 +17,7 @@ Button {
     readonly property string nomeAcessivel: "Voltar"
     // A superfície embaixo: no roxo, clara no fundo da tela e escura num
     // painel claro. Nos outros temas não importa.
-    readonly property color superficie: Tema.roxo ? palette.window : Tema.fundo
+    readonly property color superficie: palette.window
     readonly property color cor: Tema.setaNo(superficie)
     readonly property real tamanhoIcone: 18
     // Ordem visual §9 (0.9.18): a seta fica no canto de cima, à esquerda, a

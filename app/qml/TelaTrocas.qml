@@ -183,7 +183,7 @@ FocusScope {
                 radius: Tema.raio
                 // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                 readonly property bool par: (index + 1) % 2 === 0
-                color: Tema.faixa(lv.par, Tema.verde, Tema.azul)
+                color: Tema.faixa(lv.par)
                 palette.window: Tema.superficie(color)
                 HoverHandler { id: sobreVale }
                 TapHandler { onTapped: tela.linhaEscolhida = "vale:" + lv.modelData.id }
@@ -326,7 +326,6 @@ FocusScope {
                     anchors.leftMargin: 18
                     anchors.rightMargin: 16
                     spacing: 14
-                    opacity: lf.modelData.cancelada ? 0.6 : 1
                     ColumnLayout {
                         spacing: 0
                         Layout.fillWidth: true

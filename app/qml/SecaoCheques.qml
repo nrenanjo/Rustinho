@@ -145,7 +145,6 @@ FocusScope {
                     anchors.leftMargin: Tema.estreito ? 14 : 18
                     anchors.rightMargin: 12
                     spacing: Tema.estreito ? 10 : 14
-                    opacity: linha.ch.situacao === "carteira" ? 1 : 0.75
                     ColumnLayout {
                         visible: !Tema.estreito
                         spacing: 0
@@ -218,7 +217,6 @@ FocusScope {
                 Row {
                     id: acoesCh
                     spacing: 4
-                    opacity: conteudoCh.opacity
                     layoutDirection: Tema.estreito ? Qt.LeftToRight : Qt.RightToLeft
                     x: Tema.estreito ? 14 : linha.width - 12 - width
                     y: Tema.estreito ? 62 : (64 - height) / 2

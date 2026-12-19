@@ -28,7 +28,6 @@ Rectangle {
         anchors.leftMargin: Tema.estreito ? 14 : 18
         anchors.rightMargin: Tema.estreito ? 14 : 20
         spacing: Tema.estreito ? 10 : 18
-        opacity: linha.item.ativo ? 1 : 0.6
 
         Text {
             text: (linha.item.codigo || "") + (linha.item.codigoPendente ? " (?)" : "")

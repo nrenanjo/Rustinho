@@ -34,7 +34,6 @@ Rectangle {
         spacing: Tema.estreito ? 10 : 16
         // A cancelada fica um pouco desbotada, mas legível nos três temas (4,5:1; com 0,55 caía a 2,5:1); o selo
         // "Cancelada" é o que diz (BUG-20261208-L5CO).
-        opacity: linha.apagada ? 0.85 : 1
 
         Text {
             text: linha.item.numero
@@ -84,7 +83,7 @@ Rectangle {
             visible: linha.apagada || linha.orcamento
             radius: height / 2
             // No roxo, o selo neutro é claro nas duas faixas (texto escuro).
-            color: linha.atual ? Tema.chipAtual : linha.apagada ? (Tema.roxo ? Tema.papel : Tema.sombra(0.08))
+            color: linha.atual ? Tema.chipAtual : linha.apagada ? (Tema.roxo ? Tema.papel : Tema.superficie(Tema.sombra(0.08), linha.color))
                    : linha.item.situacao === "vendido" ? Tema.verde : linha.item.vencido ? Tema.rosa : (Tema.roxo ? Tema.papel : Tema.vela(0.5))
             implicitWidth: chip.implicitWidth + 18
             implicitHeight: chip.implicitHeight + 6

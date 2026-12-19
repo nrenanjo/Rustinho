@@ -2007,7 +2007,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(faixaDaLista.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(faixaDaLista.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa.implicitHeight + 10
@@ -2075,7 +2075,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(linhaRef.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(linhaRef.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa2.implicitHeight + 10
@@ -2219,7 +2219,7 @@ FocusScope {
                     Rectangle {
                         visible: !!tela.conviteGerado
                         Layout.fillWidth: true
-                        color: Tema.vela(0.5)
+                        color: Tema.pergaminho
                         palette.window: Tema.superficie(color)
                         radius: Tema.raioCampo
                         implicitHeight: conteudoConvite.implicitHeight + 20
@@ -2280,7 +2280,7 @@ FocusScope {
                             required property int index
                             Layout.fillWidth: true
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(linhaConvite.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(linhaConvite.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoLinhaConvite.implicitHeight + 10
@@ -2444,7 +2444,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(linhaCaixa.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(linhaCaixa.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa3.implicitHeight + 10
@@ -2570,7 +2570,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(linhaPend.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(linhaPend.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa4.implicitHeight + 10
@@ -2629,8 +2629,6 @@ FocusScope {
                             checked: modelData.gerente
                             // 010 (T018; B-8): um gerente da Beta (com conta) não sai do cargo por aqui.
                             enabled: !modelData.travado
-                            // O Marcar não muda de cara quando travado: esmaecido, não parece clicável.
-                            opacity: enabled ? 1 : 0.5
                             onToggled: {
                                 tela.gerente.usuarios[index].gerente = checked
                                 tela.alterado = true
@@ -2966,7 +2964,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(faixaDaLista6.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(faixaDaLista6.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa6.implicitHeight + 10
@@ -3199,7 +3197,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(faixaDaLista7.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(faixaDaLista7.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa7.implicitHeight + 10
@@ -3364,7 +3362,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(linhaTroca.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(linhaTroca.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa8.implicitHeight + 10
@@ -3430,7 +3428,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(faixaDaLista9.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(faixaDaLista9.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa9.implicitHeight + 10
@@ -3515,7 +3513,7 @@ FocusScope {
                             required property int index
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                             readonly property bool par: (index + 1) % 2 === 0
-                            color: Tema.faixa(faixaDaLista10.par, Tema.vela(0.4), "transparent")
+                            color: Tema.faixa(faixaDaLista10.par)
                             palette.window: Tema.superficie(color)
                             radius: Tema.raioCampo
                             implicitHeight: conteudoDaFaixa10.implicitHeight + 10
@@ -3572,14 +3570,13 @@ FocusScope {
                     color: Tema.pergaminho
                     Layout.fillWidth: true
                     Rotulo { text: "Tema" }
-                    RowLayout {
-                        spacing: 14
+                    Aparencia {
                         Layout.fillWidth: true
-                        Aparencia {}
-                        Nota {
-                            text: "Escolha Claro, Escuro (AMOLED) ou Planeta Roxo. Vale só para este " + Tema.aparelho + "."
-                            Layout.fillWidth: true
-                        }
+                        onFalhou: mensagem => ServicosDaTela.avisar(mensagem, "erro")
+                    }
+                    Nota {
+                        text: "A escolha vale só para este " + Tema.aparelho + "."
+                        Layout.fillWidth: true
                     }
                     Rotulo { text: "Movimento reduzido"; Layout.topMargin: 10 }
                     Nota {

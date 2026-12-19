@@ -46,7 +46,7 @@ from telas_d09 import PROGRAMA, RAIZ, conferir, simples  # noqa: E402
 # ocupada (por exemplo, por outro teste rodando ao mesmo tempo).
 base.TELA = os.environ.get("RUSTINHO_TELA", ":83")
 TELA = base.TELA
-# Tema da loja de teste (0.9.18): vazio = o de sempre (cinza); "amoled" ou "roxo".
+# Tema da loja de teste (0.9.18): vazio = o de sempre (cinza); "dely_noite" ou "cerejeira".
 TEMA = os.environ.get("RUSTINHO_TEMA", "")
 CNPJ_BOM = "11.444.777/0001-61"
 CNPJ_RUIM = "11.444.777/0001-00"

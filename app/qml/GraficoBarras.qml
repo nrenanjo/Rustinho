@@ -75,9 +75,9 @@ Item {
                     height: grafico.alturaBarras
                     anchors.horizontalCenter: parent.horizontalCenter
                     radius: width / 2
-                    color: col.modelData.futuro ? (Tema.escuro ? Tema.vela(0.18) : Tema.sombra(0.05))
-                         : sobre.hovered ? (Tema.escuro ? Tema.vela(0.75) : Tema.sombra(0.2))
-                         : (Tema.escuro ? Tema.vela(0.45) : Tema.sombra(0.12))
+                    color: col.modelData.futuro ? (Tema.escuro ? Qt.rgba(1, 1, 1, 0.18 * 0.16) : Tema.sombra(0.05))
+                         : sobre.hovered ? (Tema.escuro ? Qt.rgba(1, 1, 1, 0.75 * 0.16) : Tema.sombra(0.2))
+                         : (Tema.escuro ? Qt.rgba(1, 1, 1, 0.45 * 0.16) : Tema.sombra(0.12))
                     Behavior on color { ColorAnimation { duration: 100 } }
 
                     Rectangle {

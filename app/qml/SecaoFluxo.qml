@@ -162,8 +162,7 @@ FocusScope {
                 // 016 T011: o cartão não é lista; guarda a margem de baixo para não parecer cortado na borda.
                 Layout.bottomMargin: Tema.margem
                 radius: Tema.raio
-                color: Tema.roxo ? Tema.pergaminho : Tema.vela(0.28)
-                // No roxo, um véu claro sobre o fundo roxo ficaria rosado: painel claro (0.9.18).
+                color: Tema.pergaminho
                 palette.window: Tema.superficie(color)
                 ColumnLayout {
                     anchors.fill: parent

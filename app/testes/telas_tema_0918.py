@@ -1,33 +1,7 @@
 #!/usr/bin/env python3
-"""Teste das telas dos três temas (0.9.18): cinza, preto AMOLED e Planeta Roxo.
-
-Abre o Rustinho de verdade numa tela virtual (Xvfb), no ambiente neutro dos
-outros testes das telas (`telas_d09.ambiente_neutro`: só X11, sem o tema do
-desktop), e confere pelos textos da tela, pelo banco e pela cor dos pixels.
-
-  A1.  Trocar o tema na Início (sol, lua, planeta) muda a tela na hora e a
-       escolha fica gravada só neste computador (`tela_tema`); fechar e abrir
-       de novo volta no mesmo tema. Um banco antigo com `tela_escura = "1"`
-       abre no AMOLED (A2, também no teste do núcleo).
-  A3.  No roxo, as cores medidas (média 5×5 px) na Início, em Peças e em
-       Configurações › Caixas ficam a ±12 por canal das cores do tema
-       (as do `Tema.qml`, conferidas no próprio arquivo).
-  A10. Início no roxo: os cartões em xadrez (claro/escuro por
-       (linha + coluna) % 2) com 4, 3, 2 e 1 colunas (quatro larguras).
-  A12. Nenhum TypeError/ReferenceError nos registros de todas as aberturas.
-
-Modo capturas (A4: comparar antes × depois no cinza e no AMOLED): abre as
-mesmas telas com o programa indicado e guarda as fotos da janela, sem
-conferir nada.
-
-    python3 app/testes/telas_tema_0918.py [pasta para as fotos]
-    RUSTINHO_TELA=:92 python3 app/testes/telas_tema_0918.py        (outra tela virtual)
-    RUSTINHO_PROGRAMA=/caminho/rustinho python3 app/testes/telas_tema_0918.py
-    RUSTINHO_TEMA_MODO=capturas RUSTINHO_TEMA_PREFIXO=antes RUSTINHO_TEMAS=cinza,amoled \\
-        python3 app/testes/telas_tema_0918.py pasta
-
-Precisa de: Xvfb, xdotool, ImageMagick (import) e Pillow (cores das fotos).
-Sai com 0 se tudo conferiu.
+"""Temas no Rustinho real. A1 troca e reabre, A3 amostra cores,
+A10 mede o xadrez nas quatro larguras, VOLTA visita as telas e A12 verifica erros QML.
+RUSTINHO_TEMA_MODO=capturas mantém a captura comparativa A4.
 """
 
 import os
@@ -78,101 +52,52 @@ def gravar_tema(pasta, chave, valor):
     por_fora(pasta, sql)
 
 
-# ---- Cores do tema, lidas do próprio Tema.qml ----
+MODOS = ("dely", "dely_noite", "cerejeira", "cerejeira_noite")
+OPCOES = dict(zip(MODOS, ("Dely", "Dely noite", "Cerejeira", "Cerejeira noite")))
+
+
+def cores_da_paleta(tema):
+    caminho = os.path.join(os.path.dirname(TEMA_QML), "Paleta019.qml")
+    with open(caminho, encoding="utf-8") as f:
+        texto = f.read()
+    nome = re.escape(tema.replace("_", "-"))
+    bloco = re.search(r'^\s*"?' + nome + r'"?: \{([^}]+)\}', texto, re.M)
+    return dict(re.findall(r'(\w+): "(#[0-9a-fA-F]{6})"', bloco[1]))
+
 
 def cores_do_tema(tema):
-    """{nome: "#RRGGBB"} das cores de um tema ("cinza", "amoled" ou "roxo")
-    no Tema.qml: cada `readonly property color nome: <expressão>` é avaliada
-    com roxo/escuro/roxoFiel do tema (o operador ?: do QML, &&, ||, !,
-    parênteses, cores "#..." e outros nomes de cor do próprio Tema). As que
-    dependem de funções (Qt.rgba, sombra...) ficam de fora."""
-    texto = open(TEMA_QML, encoding="utf-8").read()
-    exprs = dict(re.findall(r"readonly property color (\w+):\s*(.+?)\s*(?://.*)?$", texto, re.M))
-    roxo_fiel = re.search(r"readonly property bool roxoFiel:\s*(true|false)", texto).group(1) == "true"
-    valores = {"roxo": tema == "roxo", "escuro": tema == "amoled", "roxoFiel": roxo_fiel}
-    cores = {}
+    with open(TEMA_QML, encoding="utf-8") as f:
+        exprs = dict(re.findall(r"readonly property color (\w+): ([^\n/]+)", f.read()))
+    noite = tema.endswith("_noite")
+    familia = tema.split("_")[0]
+    bases = {"paleta": cores_da_paleta(tema), "paletaDiurna": cores_da_paleta(familia),
+             "paletaNoturna": cores_da_paleta(familia + "_noite")}
 
-    def valor(nome, pilha=()):
-        if nome in valores:
-            return valores[nome]
-        if nome in cores:
-            return cores[nome]
-        if nome not in exprs or nome in pilha:
-            raise ValueError(nome)
-        cores[nome] = avaliar(exprs[nome], pilha + (nome,))
-        return cores[nome]
+    def cor(expr):
+        expr = expr.strip()
+        if expr.startswith('"#'):
+            return expr.strip('"').upper()
+        if expr.startswith("escuro ? "):
+            a, b = expr[len("escuro ? "):].split(" : ", 1)
+            return cor(a if noite else b)
+        if expr in exprs:
+            return cor(exprs[expr])
+        m = re.fullmatch(r"(paleta\w*)\.(\w+)", expr)
+        if m:
+            return bases[m[1]][m[2]]
+        raise ValueError(expr)
 
-    def avaliar(expr, pilha):
-        fichas = re.findall(r'"#[0-9A-Fa-f]{6}"|&&|\|\||[?:()!]|\w+', expr)
-        if len("".join(fichas)) != len(re.sub(r"\s", "", expr)):
-            raise ValueError(expr)   # função (Qt.rgba, sombra...): fora
-        pos = [0]
-
-        def olhar():
-            return fichas[pos[0]] if pos[0] < len(fichas) else None
-
-        def comer():
-            pos[0] += 1
-            return fichas[pos[0] - 1]
-
-        def condicional():
-            c = ou()
-            if olhar() == "?":
-                comer()
-                a = condicional()
-                assert comer() == ":"
-                b = condicional()
-                return a if c else b
-            return c
-
-        def ou():
-            v = e()
-            while olhar() == "||":
-                comer()
-                w = e()
-                v = v or w
-            return v
-
-        def e():
-            v = nao()
-            while olhar() == "&&":
-                comer()
-                w = nao()
-                v = v and w
-            return v
-
-        def nao():
-            if olhar() == "!":
-                comer()
-                return not nao()
-            return atomo()
-
-        def atomo():
-            f = comer()
-            if f == "(":
-                v = condicional()
-                assert comer() == ")"
-                return v
-            if f.startswith('"#'):
-                return f.strip('"').upper()
-            return valor(f, pilha)
-
-        v = condicional()
-        if olhar() is not None:
-            raise ValueError(expr)
-        return v
-
+    resultado = {}
     for nome in exprs:
         try:
-            valor(nome)
-        except (ValueError, AssertionError, IndexError, TypeError):
-            cores.pop(nome, None)
-    return {k: v for k, v in cores.items() if isinstance(v, str)}
+            resultado[nome] = cor(nome)
+        except ValueError:
+            pass
+    return resultado
 
 
 def tokens_do_roxo():
-    """{nome: "#RRGGBB"} das cores do Planeta Roxo no Tema.qml."""
-    return cores_do_tema("roxo")
+    return cores_do_tema("cerejeira")
 
 
 def rgb(h):
@@ -328,18 +253,15 @@ TELAS_A4 = [
     ("painel-pecas", "TelaPainel", {"secao": "pecas"}),
 ]
 
-# Como deixar o banco em cada tema antes de abrir. O cinza e o AMOLED usam a
-# chave antiga (`tela_escura`), que a versão de antes e a de agora entendem.
-TEMA_NO_BANCO = {
-    "cinza": ("tela_escura", None),
-    "amoled": ("tela_escura", "1"),
-    "roxo": ("tela_tema", "roxo"),
-}
+TEMA_NO_BANCO = {modo: ("tela_tema", modo) for modo in MODOS}
+# A4 também captura a versão anterior.
+TEMA_NO_BANCO.update({"cinza": ("tela_escura", None), "amoled": ("tela_escura", "1"),
+                      "roxo": ("tela_tema", "roxo")})
 
 
 def modo_capturas(fotos, modelo):
     prefixo = os.environ.get("RUSTINHO_TEMA_PREFIXO", "captura")
-    temas = os.environ.get("RUSTINHO_TEMAS", "cinza,amoled").split(",")
+    temas = os.environ.get("RUSTINHO_TEMAS", ",".join(MODOS)).split(",")
     # RUSTINHO_TEMA_TELAS=painel-pecas,inicio: só essas.
     so = [t for t in os.environ.get("RUSTINHO_TEMA_TELAS", "").split(",") if t]
     erros = []
@@ -447,43 +369,65 @@ def onde(r, texto):
 
 
 def a1_trocar_e_persistir(res, fotos, modelo, cores):
-    """A1: sol/lua/planeta na Início mudam na hora e ficam gravados (só aqui)."""
     pasta = nova_loja(modelo)
-    # 0.9.18: o claro (sol, "cinza" no banco) e o escuro (lua, "amoled") na
-    # identidade roxa; as cores vêm do próprio Tema.qml.
-    fundo_cinza, fundo_amoled = cores_do_tema("cinza")["fundo"], cores_do_tema("amoled")["fundo"]
     try:
-        r = abrir(res, pasta, "Nenhuma", {}, fotos, "a1-inicio")
+        r = Rustinho(pasta, "Nenhuma", {}, fotos, "a1-inicio")
+        res.logs.append(r.saida)
         try:
-            foto = r.foto_janela("-1-cinza")
-            amostra(res, "A1 começa no claro (nada gravado)", foto, 640, 740, fundo_cinza)
-            for dica, tema, fundo in [("Planeta Roxo", "roxo", cores["fundo"]), ("Tema escuro", "amoled", fundo_amoled),
-                                      ("Tema claro", "cinza", fundo_cinza), ("Planeta Roxo", "roxo", cores["fundo"])]:
-                x, y = onde(r, dica)
+            r.entrar("Bia")
+            amostra(res, "A1 começa em Dely", r.foto_janela(), 640, 740, cores_do_tema("dely")["fundo"])
+            res.conferir("A1 seletor ausente no Início",
+                         all(r.posicao(nome) is None for nome in OPCOES.values()))
+            x, y = onde(r, "Configurações")
+            xdo("mousemove", str(x), str(y), "click", "1")
+            time.sleep(0.8)
+            x, y = onde(r, "Aparência")
+            xdo("mousemove", str(x), str(y), "click", "1")
+            time.sleep(0.8)
+            res.conferir("T019_OPCOES", all(r.posicao(nome) for nome in OPCOES.values())
+                         and all(r.posicao(nome) is None for nome in
+                                 ("Tema claro", "Tema escuro", "Planeta Roxo")))
+            for modo in (*MODOS[1:], MODOS[0], MODOS[-1]):
+                nome = OPCOES[modo]
+                x, y = onde(r, nome)
                 xdo("mousemove", str(x), str(y), "click", "1")
-                time.sleep(0.8)
-                foto = r.foto_janela(f"-2-{tema}")
-                amostra(res, f"A1 {dica}: a Início muda na hora", foto, 640, 740, fundo)
-                res.conferir(f"A1 {dica}: gravado tela_tema = {tema}", config(pasta, "tela_tema") == tema,
-                             f"no banco: {config(pasta, 'tela_tema')!r}")
-                res.conferir(f"A1 {dica}: chave antiga coerente (tela_escura)",
-                             config(pasta, "tela_escura") == ("1" if tema == "amoled" else "0"))
+                time.sleep(0.7)
+                fonte = "marca-dely" if modo.startswith("dely") else ("lua-cerejeira" if modo.endswith("_noite") else "ramo")
+                res.conferir(f"A1 {nome}: arte pronta",
+                             any(t == f"TESTE_ARTE:1|1|tema019-{fonte}-2x.png" for _, _, t in r.textos()))
+                fundo = cores_do_tema(modo)["fundo"]
+                amostra(res, f"A1 {nome}: fundo aplicado", r.foto_janela("-" + modo), 640, 740, fundo)
+                res.conferir(f"A1 {nome}: gravado sem senha", config(pasta, "tela_tema") == modo)
+                res.conferir(f"A1 {nome}: tela_escura coerente",
+                             config(pasta, "tela_escura") == ("1" if modo.endswith("_noite") else "0"))
+            r.redimensionar(340, 480)
+            res.conferir("A1 arte oculta em janela estreita",
+                         any(t.startswith("TESTE_ARTE:0|") for _, _, t in r.textos()))
+            r.redimensionar(1280, 760)
+            por_fora(pasta, "CREATE TRIGGER tema019_recusar BEFORE UPDATE ON config "
+                      "WHEN NEW.chave = 'tela_tema' BEGIN SELECT RAISE(ABORT, 'T019 teste'); END;")
+            x, y = onde(r, "Dely")
+            xdo("mousemove", str(x), str(y), "click", "1")
+            time.sleep(0.7)
+            res.conferir("T019_SEM_GRAVAR", config(pasta, "tela_tema") == "cerejeira_noite"
+                         and any(t.endswith("|cerejeira_noite") and t.startswith("TESTE_FUNDO:")
+                                 for _, _, t in r.textos()))
         finally:
             r.fechar()
-        # Fecha e abre: continua no roxo.
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a1-reaberto")
         try:
-            foto = r.foto_janela()
-            amostra(res, "A1 fechou e abriu: continua no roxo", foto, 640, 740, cores["fundo"])
+            amostra(res, "A1 reabertura", r.foto_janela(), 640, 740, cores_do_tema(MODOS[-1])["fundo"])
+            res.conferir("A1 modo exato ao reabrir", any(
+                texto.startswith("TESTE_FUNDO:") and texto.endswith("|" + MODOS[-1])
+                for _, _, texto in r.textos()))
         finally:
             r.fechar()
-        # A2 na tela: banco antigo com tela_escura = "1" abre no AMOLED.
         antiga = nova_loja(modelo, "escura1")
         try:
             r = abrir(res, antiga, "Nenhuma", {}, fotos, "a2-banco-antigo")
             try:
-                foto = r.foto_janela()
-                amostra(res, "A2 banco antigo (tela_escura = 1) abre no AMOLED", foto, 640, 740, fundo_amoled)
+                amostra(res, "A2 tela_escura = 1", r.foto_janela(), 640, 740,
+                        cores_do_tema("dely_noite")["fundo"])
             finally:
                 r.fechar()
         finally:
@@ -494,7 +438,7 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
 
 def a3_cores_do_roxo(res, fotos, modelo, cores):
     """A3: as cores na tela, nos mesmos elementos das imagens aprovadas."""
-    pasta = nova_loja(modelo, "roxo")
+    pasta = nova_loja(modelo, "cerejeira")
     try:
         # Início
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a3-roxo-inicio")
@@ -516,8 +460,13 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             # T042 (17/11/2026): o contorno da barra de pesquisa tem o fio claro
             # nos 2 px de fora e o magenta (buscaBorda) nos 2 px de dentro dele.
             amostra(res, "A3 Início: borda da busca", foto, x - 70, y + 25, cores["buscaBorda"], r=0)
-            x, y = onde(r, "Planeta Roxo")
-            amostra(res, "A3 Início: planeta escolhido (anel)", foto, x, y - 14, cores["seletorAtivo"], r=0)
+        finally:
+            r.fechar()
+        r = abrir(res, pasta, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "a3-aparencia")
+        try:
+            x, y = onde(r, "Cerejeira")
+            amostra(res, "A3 Aparência: tema escolhido", r.foto_janela(), x, y + 12,
+                    cores["seletorAtivo"], r=0)
         finally:
             r.fechar()
         # Peças
@@ -584,7 +533,7 @@ def agrupar(valores, tolerancia):
 
 def a10_xadrez(res, fotos, modelo, cores):
     """A10: cartões da Início em xadrez com 4, 3, 2 e 1 colunas."""
-    pasta = nova_loja(modelo, "roxo")
+    pasta = nova_loja(modelo, "cerejeira")
     try:
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a10-roxo-inicio")
         try:
@@ -661,7 +610,7 @@ TELAS_ROXO = [
 
 
 def volta_no_roxo(res, fotos, modelo):
-    pasta = nova_loja(modelo, "roxo")
+    pasta = nova_loja(modelo, "cerejeira")
     c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
     ids = {"FILTRO": c.execute("SELECT id FROM produto WHERE nome = 'Filtro de óleo'").fetchone()[0],
            "ZE": c.execute("SELECT id FROM pessoa WHERE nome = 'Zé da Oficina'").fetchone()[0]}

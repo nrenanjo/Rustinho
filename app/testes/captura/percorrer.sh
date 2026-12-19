@@ -1,7 +1,7 @@
 #!/bin/bash
 # Percorre as telas da revisão visual (L5) — dev.3.3, passo 1.7. Veja LEIA-ME.md.
 #
-#   percorrer.sh <tema: cinza|amoled|roxo> <pasta> [tudo|denso]
+#   percorrer.sh <tema: dely|dely_noite|cerejeira|cerejeira_noite> <pasta> [tudo|denso]
 #
 # Clica nos textos que o próprio Rustinho informa (modo de captura,
 # --textos-da-tela), sem coordenadas fixas: serve para 1920 × 1080, 1366 × 768
@@ -47,11 +47,13 @@ cap() { "$R" captura "$P" "$1" "${2:-1.5}" >/dev/null && echo "ok $1"; }
 
 inicio
 case $tema in
-    cinza) clicartexto "Tema claro" ;;
-    amoled) clicartexto "Tema escuro" ;;
-    roxo) clicartexto "Planeta Roxo" ;;
-    *) echo "tema: cinza, amoled ou roxo" >&2; exit 2 ;;
+    dely|cinza) opcao="Dely" ;;
+    dely_noite|amoled) opcao="Dely noite" ;;
+    cerejeira|roxo) opcao="Cerejeira" ;;
+    cerejeira_noite) opcao="Cerejeira noite" ;;
+    *) echo "tema: dely, dely_noite, cerejeira ou cerejeira_noite" >&2; exit 2 ;;
 esac
+clicartexto "Configurações" && clicartexto "Aparência" && clicartexto "$opcao" && inicio || exit 1
 cap 01_inicio
 clicartexto "Peças"; cap 02_pecas_lista
 clicartexto "Amortecedor dianteiro Onix"; clicartexto "Mostrar valores"; cap 03_peca_ficha; "$R" tecla Escape; sleep 1.2

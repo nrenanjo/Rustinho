@@ -52,7 +52,6 @@ Rectangle {
         width: parent.width - 28
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
-        opacity: linha.item.ativo ? 1 : 0.6
         RowLayout {
             spacing: 10
             Layout.fillWidth: true
@@ -137,7 +136,6 @@ Rectangle {
         anchors.leftMargin: 18
         anchors.rightMargin: 20
         spacing: 18
-        opacity: linha.item.ativo ? 1 : 0.6
 
         // Coluna 1: CÓD. FORNECEDOR em uma única linha, largura 84 px (idêntico à dev.2)
         Text {

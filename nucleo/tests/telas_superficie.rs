@@ -33,16 +33,43 @@ fn bloco_do_rotulo(qml: &str) -> &str {
     &qml[inicio..fim]
 }
 
-/// Cor "#RRGGBB" de uma propriedade do Tema.qml; `tema` escolhe o ramo
-/// (`roxo ? A : escuro ? B : C`) ou a constante sem ramo.
-fn cor(tema_qml: &str, nome: &str, ramo: usize) -> (u8, u8, u8) {
-    let chave = format!("readonly property color {nome}: ");
-    let linha =
-        tema_qml.lines().find(|l| l.trim_start().starts_with(&chave)).unwrap_or_else(|| panic!("{nome} no Tema"));
-    let cores: Vec<&str> = linha.split('"').filter(|p| p.starts_with('#') && p.len() == 7).collect();
-    let h = cores.get(ramo).or(cores.first()).unwrap_or_else(|| panic!("{nome} sem cor"));
+/// Resolve as cores da Cerejeira noite, inclusive aliases do Tema.qml.
+fn cor(tema_qml: &str, paleta_qml: &str, nome: &str) -> (u8, u8, u8) {
+    let paleta = paleta_qml
+        .split_once("\"cerejeira-noite\": {")
+        .and_then(|(_, modo)| modo.split_once('}'))
+        .expect("modo cerejeira-noite na Paleta019")
+        .0;
+    let mut chave = nome;
+    let mut visitadas = Vec::new();
+    let hex = loop {
+        assert!(!visitadas.contains(&chave), "alias circular no Tema: {chave}");
+        visitadas.push(chave);
+        let prefixo = format!("readonly property color {chave}: ");
+        let expr = tema_qml
+            .lines()
+            .find_map(|l| l.trim_start().strip_prefix(&prefixo))
+            .unwrap_or_else(|| panic!("{chave} no Tema"));
+        let expr = expr.split("//").next().unwrap().trim();
+        if expr.starts_with('"') {
+            break expr;
+        }
+        if let Some(papel) = expr.strip_prefix("paleta.").or_else(|| expr.strip_prefix("paletaNoturna.")) {
+            break paleta
+                .split(',')
+                .filter_map(|campo| campo.split_once(':'))
+                .find_map(|(k, valor)| (k.trim() == papel).then(|| valor.trim()))
+                .unwrap_or_else(|| panic!("{papel} na Paleta019"));
+        }
+        chave = expr;
+    };
+    let h = hex
+        .strip_prefix("\"#")
+        .and_then(|h| h.strip_suffix('"'))
+        .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+        .unwrap_or_else(|| panic!("{nome} sem cor #RRGGBB: {hex}"));
     let v = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).unwrap();
-    (v(1), v(3), v(5))
+    (v(0), v(2), v(4))
 }
 
 fn contraste(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
@@ -85,11 +112,12 @@ fn h05_rotulo_dos_campos_segue_a_superficie() {
 #[test]
 fn h05_contraste_do_rotulo_nas_superficies_escuras_do_roxo() {
     let tema = ler("app/base/Tema.qml");
-    let fundo_roxo = cor(&tema, "fundo", 0);
-    let faixa_escura = cor(&tema, "roxoFaixaEscura", 0);
-    let apagado_claro = cor(&tema, "roxoApagadoClaro", 0);
-    let vermelho_claro = cor(&tema, "roxoVermelhoClaro", 0);
-    let apagado_fixo = cor(&tema, "apagado", 0);
+    let paleta = ler("app/base/Paleta019.qml");
+    let fundo_roxo = cor(&tema, &paleta, "fundo");
+    let faixa_escura = cor(&tema, &paleta, "roxoFaixaEscura");
+    let apagado_claro = cor(&tema, &paleta, "roxoApagadoClaro");
+    let vermelho_claro = cor(&tema, &paleta, "roxoVermelhoClaro");
+    let apagado_fixo = (0x5A, 0x2D, 0x63); // Rótulo fixo do Planeta Roxo anterior.
     for (nome, sup) in [("fundo roxo", fundo_roxo), ("faixa escura", faixa_escura)] {
         for (qual, c) in [("apagado claro", apagado_claro), ("vermelho claro", vermelho_claro)] {
             let r = contraste(c, sup);

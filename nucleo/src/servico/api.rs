@@ -1107,6 +1107,11 @@ impl Servico {
         }
         let trava = travar(caminho)?;
         let mut s = Self::com_banco(Banco::abrir(caminho)?);
+        if !cfg!(target_os = "android") && !s.banco.em_modo_seguro() {
+            if let Err(e) = migrar_tema_da_tela(&s.banco.conn) {
+                crate::registro::anotar(&format!("Aparência: {e}"));
+            }
+        }
         // QT-1b: esta abertura do programa (e, se a anterior não fechou direito, o aviso de fechamento inesperado).
         if !s.banco.em_modo_seguro() {
             match crate::operacoes::abrir_sessao(&s.banco.conn) {
@@ -1685,7 +1690,7 @@ impl Servico {
                 self.reiniciar_motor_sync();
                 self.sync_ler()
             }
-            // Tema da tela (cinza, AMOLED ou Planeta Roxo) e preferência de movimento reduzido
+            // Tema local da tela e preferência de movimento reduzido
             // (P6 / MG-D1: "sistema" | "ligado" | "desligado"): valem só para este aparelho
             // (não vão para os outros caixas nem vêm do backup).
             "aparencia_salvar" => {
@@ -1695,24 +1700,17 @@ impl Servico {
                 if !tem_tema && !tem_mov {
                     return Err(Erro::validacao("Escolha um tema ou a preferência de movimento."));
                 }
-                let tema = if tem_tema {
-                    let t = d.tema()?;
-                    config::gravar(&self.banco.conn, "tela_tema", t)?;
-                    // A chave antiga continua certa para quem volta a uma versão
-                    // anterior (lá o roxo vira o cinza).
-                    config::gravar(&self.banco.conn, "tela_escura", if t == "amoled" { "1" } else { "0" })?;
-                    t
-                } else {
-                    tema_da_tela(&self.banco.conn)?
-                };
-                let movimento = if tem_mov {
-                    let m = d.movimento()?;
-                    config::gravar(&self.banco.conn, "movimento_reduzido", m)?;
-                    m
-                } else {
-                    movimento_reduzido_da_tela(&self.banco.conn)?
-                };
-                Ok(json!({ "tema": tema, "escuro": tema == "amoled", "movimentoReduzido": movimento }))
+                let tema = if tem_tema { d.tema()? } else { tema_da_tela(&self.banco.conn)? };
+                let movimento = if tem_mov { d.movimento()? } else { movimento_reduzido_da_tela(&self.banco.conn)? };
+                let tx = self.banco.conn.unchecked_transaction()?;
+                if tem_tema {
+                    gravar_tema_da_tela(&tx, tema)?;
+                }
+                if tem_mov {
+                    config::gravar(&tx, "movimento_reduzido", movimento)?;
+                }
+                tx.commit()?;
+                Ok(json!({ "tema": tema, "escuro": tema_escuro(tema), "movimentoReduzido": movimento }))
             }
             // Câmera do celular como leitor de código de barras.
             // F03 (dev.3.3, 2.3): o quadro fica num lugar só, o do núcleo;
@@ -3462,7 +3460,7 @@ impl Servico {
             "etapa": menu::ETAPA_ATUAL,
             "validadeOrcamento": config::validade_orcamento(conn)?,
             "tema": tema,
-            "escuro": tema == "amoled",
+            "escuro": tema_escuro(tema),
             "movimentoReduzido": movimento_reduzido,
             // A3: banco com defeito de integridade: modo seguro (o defeito; null = normal).
             "modoSeguro": self.banco.defeito,
@@ -4287,20 +4285,65 @@ fn acoes_livres(conn: &rusqlite::Connection) -> Resultado<Vec<String>> {
         .collect())
 }
 
-/// Os temas da tela (0.9.18): cinza claro, preto AMOLED e Planeta Roxo.
-const TEMAS: [&str; 3] = ["cinza", "amoled", "roxo"];
-/// Preferência de movimento reduzido (0.9.19-dev.1, P6 / MG-D1): padrão "sistema" (seguir o computador/aparelho).
 const MODOS_MOVIMENTO: [&str; 3] = ["sistema", "ligado", "desligado"];
 
-/// O tema deste aparelho: `tela_tema`; num banco de antes da 0.9.18, o
-/// `tela_escura` ("1" = AMOLED; "0" ou nada = cinza).
+fn tema_canonico(t: &str, android: bool) -> Option<&'static str> {
+    // A interface Android ainda abre e grava os três identificadores anteriores.
+    match (t, android) {
+        ("cinza" | "dely", true) => Some("cinza"),
+        ("roxo" | "cerejeira" | "cerejeira_noite", true) => Some("roxo"),
+        ("amoled" | "dely_noite", true) => Some("amoled"),
+        ("cinza" | "dely", false) => Some("dely"),
+        ("amoled" | "roxo" | "dely_noite", false) => Some("dely_noite"),
+        ("cerejeira", false) => Some("cerejeira"),
+        ("cerejeira_noite", false) => Some("cerejeira_noite"),
+        _ => None,
+    }
+}
+
+fn tema_da_flag(escuro: bool) -> &'static str {
+    match (cfg!(target_os = "android"), escuro) {
+        (true, true) => "amoled",
+        (true, false) => "cinza",
+        (false, true) => "dely_noite",
+        (false, false) => "dely",
+    }
+}
+
+fn tema_escuro(tema: &str) -> bool {
+    tema == "amoled" || tema.ends_with("_noite")
+}
+
 fn tema_da_tela(conn: &rusqlite::Connection) -> Resultado<&'static str> {
+    let android = cfg!(target_os = "android");
     if let Some(t) = config::ler(conn, "tela_tema")? {
-        if let Some(tema) = TEMAS.iter().find(|x| **x == t) {
+        if let Some(tema) = tema_canonico(&t, android) {
             return Ok(tema);
         }
+        if !android {
+            return Ok("dely");
+        }
     }
-    Ok(if config::ler(conn, "tela_escura")?.as_deref() == Some("1") { "amoled" } else { "cinza" })
+    Ok(tema_da_flag(config::ler(conn, "tela_escura")?.as_deref() == Some("1")))
+}
+
+fn gravar_tema_da_tela(conn: &rusqlite::Connection, tema: &str) -> Resultado<()> {
+    config::gravar(conn, "tela_tema", tema)?;
+    config::gravar(conn, "tela_escura", if tema_escuro(tema) { "1" } else { "0" })
+}
+
+fn migrar_tema_da_tela(conn: &rusqlite::Connection) -> Resultado<()> {
+    let antigo = config::ler(conn, "tela_tema")?;
+    if antigo.is_none() && config::ler(conn, "tela_escura")?.is_none() {
+        return Ok(());
+    }
+    let tema = tema_da_tela(conn)?;
+    if antigo.as_deref() != Some(tema) {
+        let tx = conn.unchecked_transaction()?;
+        gravar_tema_da_tela(&tx, tema)?;
+        tx.commit()?;
+    }
+    Ok(())
 }
 
 /// Preferência local de movimento reduzido deste computador/aparelho (`MG-D1`).
@@ -4329,12 +4372,10 @@ struct Aparencia {
 impl Aparencia {
     fn tema(&self) -> Resultado<&'static str> {
         match (&self.tema, self.escuro) {
-            (Some(t), _) => TEMAS
-                .iter()
-                .find(|x| **x == t.as_str())
-                .copied()
-                .ok_or_else(|| Erro::validacao("Tema desconhecido: escolha cinza, AMOLED ou Planeta Roxo.")),
-            (None, Some(escuro)) => Ok(if escuro { "amoled" } else { "cinza" }),
+            (Some(t), _) => {
+                tema_canonico(t, cfg!(target_os = "android")).ok_or_else(|| Erro::validacao("Tema desconhecido."))
+            }
+            (None, Some(escuro)) => Ok(tema_da_flag(escuro)),
             (None, None) => Err(Erro::validacao("Escolha um tema.")),
         }
     }
@@ -7981,9 +8022,9 @@ mod testes {
         assert_eq!(chamar(&mut s, "estado", "{}")["dados"]["movimentoReduzido"], "ligado");
 
         // Salvar somente tema preserva movimentoReduzido.
-        let r = chamar(&mut s, "aparencia_salvar", r#"{"tema":"roxo"}"#);
+        let r = chamar(&mut s, "aparencia_salvar", r#"{"tema":"cerejeira_noite"}"#);
         assert_eq!(r["ok"], true, "{r}");
-        assert_eq!(r["dados"]["tema"], "roxo");
+        assert_eq!(r["dados"]["tema"], "cerejeira_noite");
         assert_eq!(r["dados"]["movimentoReduzido"], "ligado");
 
         // Voltar para desligado e sistema.

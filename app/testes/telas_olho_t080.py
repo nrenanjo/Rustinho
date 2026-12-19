@@ -35,7 +35,7 @@ import telas_unidades as u  # noqa: E402  (fixa a TELA pela RUSTINHO_TELA)
 import telas_tema_0918 as tema  # noqa: E402
 
 TELA = base.TELA
-TEMAS = (("de sempre", None), ("AMOLED", "amoled"), ("roxo", "roxo"))
+TEMAS = (("de sempre", None), ("AMOLED", "dely_noite"), ("Cerejeira", "cerejeira"), ("Cerejeira noite", "cerejeira_noite"))
 JANELAS = ((1366, 768), (480, 340))
 
 

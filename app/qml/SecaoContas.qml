@@ -89,7 +89,6 @@ FocusScope {
                     radius: Tema.raio
                     color: escolhida ? Tema.atual : sobre.hovered ? Qt.darker(base, 1.04) : base
                     palette.window: Tema.superficie(color)
-                    opacity: modelData.ativo ? 1 : 0.6
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 20
@@ -160,8 +159,7 @@ FocusScope {
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Tema.raio
-            color: Tema.roxo ? Tema.pergaminho : Tema.vela(0.28)
-            // No roxo, um véu claro sobre o fundo roxo ficaria rosado: painel claro (0.9.18).
+            color: Tema.pergaminho
             palette.window: Tema.superficie(color)
 
             ColumnLayout {
@@ -235,16 +233,16 @@ FocusScope {
                         readonly property bool par: (index + 1) % 2 === 0
                         color: Tema.faixa(mov.par, modelData.futuro ? Tema.vela(0.25) : Tema.vela(0.5), "transparent")
                         palette.window: Tema.superficie(color)
+                        readonly property color tintaEstornada: Tema.apagadoNo(color)
                         RowLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 14
                             anchors.rightMargin: 8
                             spacing: 12
-                            opacity: mov.modelData.estornado ? 0.5 : 1
                             Text {
                                 text: mov.modelData.data
                                 textFormat: Text.PlainText
-                                color: Tema.tintaSuaveDaFaixa(mov.par)
+                                color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaSuaveDaFaixa(mov.par)
                                 font.family: Tema.texto
                                 font.weight: Font.DemiBold
                                 font.pixelSize: 14
@@ -256,7 +254,7 @@ FocusScope {
                                 Text {
                                     text: mov.modelData.descricao
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaDaFaixa(mov.par)
+                                    color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaDaFaixa(mov.par)
                                     font.family: Tema.texto
                                     font.weight: Font.DemiBold
                                     font.pixelSize: 15
@@ -267,7 +265,7 @@ FocusScope {
                                     text: [mov.modelData.tipo, mov.modelData.categoria, mov.modelData.futuro ? "ainda não saiu" : "",
                                            mov.modelData.estornado ? "ESTORNADO: " + mov.modelData.motivoEstorno : ""].filter(x => !!x).join("  ·  ")
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaSuaveDaFaixa(mov.par)
+                                    color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaSuaveDaFaixa(mov.par)
                                     font.family: Tema.serifa
                                     font.italic: true
                                     font.pixelSize: 12
@@ -278,7 +276,7 @@ FocusScope {
                             Text {
                                 text: (mov.modelData.entrada ? "+ " : "− ") + "R$ " + mov.modelData.valor
                                 textFormat: Text.PlainText
-                                color: mov.modelData.entrada ? Tema.verdeEscuroDaFaixa(mov.par) : Tema.vermelhoDaFaixa(mov.par)
+                                color: mov.modelData.estornado ? mov.tintaEstornada : mov.modelData.entrada ? Tema.verdeEscuroDaFaixa(mov.par) : Tema.vermelhoDaFaixa(mov.par)
                                 font.family: Tema.texto
                                 font.weight: Font.Bold
                                 font.pixelSize: 15
@@ -289,7 +287,7 @@ FocusScope {
                             Text {
                                 text: mov.modelData.estornado ? "" : "R$ " + Tema.valor(mov.modelData.saldo)
                                 textFormat: Text.PlainText
-                                color: Tema.tintaSuaveDaFaixa(mov.par)
+                                color: mov.modelData.estornado ? mov.tintaEstornada : Tema.tintaSuaveDaFaixa(mov.par)
                                 font.family: Tema.texto
                                 font.pixelSize: 13
                                 horizontalAlignment: Text.AlignRight

@@ -289,7 +289,7 @@ FocusScope {
                         readonly property bool par: (index + 1) % 2 === 0 && !escolhida
                         color: escolhida ? Tema.verde : Tema.faixa(linha.par)
                         palette.window: Tema.superficie(color)
-                        opacity: podeVoltar ? 1 : 0.55
+                        readonly property color tintaDevolvida: Tema.apagadoNo(color)
                         Behavior on color { ColorAnimation { duration: 120 } }
                         RowLayout {
                             anchors.fill: parent
@@ -302,7 +302,7 @@ FocusScope {
                                 Text {
                                     text: linha.it.descricao
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaDaFaixa(linha.par)
+                                    color: linha.podeVoltar ? Tema.tintaDaFaixa(linha.par) : linha.tintaDevolvida
                                     font.family: Tema.titulo
                                     font.weight: Font.Bold
                                     font.pixelSize: 20
@@ -314,7 +314,7 @@ FocusScope {
                                            linha.it.devolvido ? "já voltou " + linha.it.devolvido : "",
                                            "R$ " + linha.it.valorUnitario + " cada"].filter(x => !!x).join("  ·  ")
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaSuaveDaFaixa(linha.par)
+                                    color: linha.podeVoltar ? Tema.tintaSuaveDaFaixa(linha.par) : linha.tintaDevolvida
                                     font.family: Tema.serifa
                                     font.italic: true
                                     font.pixelSize: 13
@@ -331,7 +331,7 @@ FocusScope {
                             Text {
                                 visible: !linha.podeVoltar
                                 text: "já voltou tudo"
-                                color: Tema.apagadoDaFaixa(linha.par)
+                                color: linha.tintaDevolvida
                                 font.family: Tema.serifa
                                 font.italic: true
                                 font.pixelSize: 14

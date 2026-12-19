@@ -299,9 +299,12 @@ def main():
             mod = os.path.join(pasta, "rustinho")
             os.makedirs(mod)
             shutil.copy(os.path.join(RAIZ, base_dir, "Tema.qml"), os.path.join(mod, "Tema.qml"))
+            if copia == "app":
+                shutil.copy(os.path.join(RAIZ, base_dir, "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
             shutil.copy(os.path.join(RAIZ, qml_dir, "Movimento.qml"), os.path.join(mod, "Movimento.qml"))
             with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-                f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nMovimento 1.0 Movimento.qml\n")
+                f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nMovimento 1.0 Movimento.qml\n"
+                        + ("Paleta019 1.0 Paleta019.qml\n" if copia == "app" else ""))
             arquivo = os.path.join(pasta, f"tst_p6_{copia}.qml")
             with open(arquivo, "w", encoding="utf-8") as f:
                 f.write(TESTE.replace("%COPIA%", copia))

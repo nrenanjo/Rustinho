@@ -113,6 +113,28 @@ TestCase {
         return { x: Math.round(p.x), y: Math.round(p.y), w: c.width, h: c.height }
     }
 
+
+    function test_cerejeira_noite_queda_estrita() {
+        const antes = Tema.tema
+        try {
+            Tema.tema = "cerejeira_noite"
+            acender([campos.itemAt(1)])
+            const img = foto(), b = caixa(1), x = b.x + b.w / 2
+            const excesso = d => {
+                const y = b.y - d
+                return (img.red(x, y) + img.blue(x, y)) / 2 - img.green(x, y)
+            }
+            const base = excesso(56)
+            const a = excesso(2) - base, b8 = excesso(8) - base, c = excesso(16) - base
+            const msg = "T019_LUZ 2/8/16 px: " + [a, b8, c].join(" / ")
+            console.log(msg)
+            verify(a >= 25 && a > b8 && b8 > c && b8 >= 0.2 * a && c >= 2
+                   && Math.abs(excesso(40) - base) <= 4, msg)
+        } finally {
+            Tema.tema = antes
+        }
+    }
+
     function test_1_contorno_de_2_px() {
         acender([campos.itemAt(1)])
         const img = foto(), b = caixa(1), meioY = b.y + b.h / 2, meioX = b.x + b.w / 2

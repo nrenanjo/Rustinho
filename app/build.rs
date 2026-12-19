@@ -20,6 +20,7 @@ fn main() {
     // Telas e componentes (pasta qml) e singletons (pasta base).
     let mut qml: Vec<QmlFile> = arquivos("qml", &["qml"]).into_iter().map(QmlFile::from).collect();
     qml.push(QmlFile::from("base/Tema.qml").singleton(true));
+    qml.push(QmlFile::from("base/Paleta019.qml"));
     qml.push(QmlFile::from("base/Api.qml").singleton(true));
     qml.push(QmlFile::from("base/ServicosDaTela.qml").singleton(true));
     // Só no celular: a câmera como leitor de código de barras (QtMultimedia).

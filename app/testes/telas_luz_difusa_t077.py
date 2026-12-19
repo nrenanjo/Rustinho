@@ -99,12 +99,12 @@ def claro_por_dentro(im, rr, ret):
 # Os três temas: (nome, valor de `tela_tema`, o "papel" de dentro dos campos no Tema.qml). No de sempre a luz é medida
 # como acréscimo absoluto (o fundo é cinza, magenta 0); no AMOLED e no roxo, como acréscimo sobre o fundo do mesmo tema,
 # 56 px acima da caixa, onde a luz já acabou (Tema.buscaAlcance é 30).
-TEMAS = (("de sempre", None), ("AMOLED", "amoled"), ("roxo", "roxo"))
+TEMAS = (("de sempre", None), ("AMOLED", "dely_noite"), ("Cerejeira", "cerejeira"), ("Cerejeira noite", "cerejeira_noite"))
 LONGE = 56
 
 
 def papel(valor):
-    return tema.rgb(tema.cores_do_tema(valor or "cinza")["papel"])
+    return tema.rgb(tema.cores_do_tema(valor or "dely")["papel"])
 
 
 def main():
@@ -181,7 +181,7 @@ def rodar(res, fotos, nome_tema, valor_tema):
         res.conferir(T + "L4 a borda é difusa: cai aos poucos e some antes de 40 px",
                      # No roxo a curva da referência (Tema.buscaLuzEm, a mesma do halo da barra de pesquisa) fica cheia
                      # até uns 8 px e só depois cai: ali 2 px e 8 px podem empatar; nunca sobe.
-                     (m[2] >= m[8] if valor_tema == "roxo" else m[2] > m[8]) and m[8] > m[16]
+                     (m[2] >= m[8] if valor_tema == "cerejeira" else m[2] > m[8]) and m[8] > m[16]
                      and m[8] >= 0.2 * m[2] and m[16] >= 2 and abs(m[40]) <= 4,
                      f"medidas {m}, foto {foto}")
         dentro = claro_por_dentro(im, rr, luz_cnpj)

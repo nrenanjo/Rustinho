@@ -33,6 +33,7 @@ from collections import Counter
 from pathlib import Path
 
 from PIL import Image
+from telas_tema_0918 import MODOS, cores_da_paleta, rgb
 
 FUNDO_DA_BUSCA = (0x3F, 0x3B, 0x44)
 LUZ = (0xF8, 0x2E, 0xF2)  # Tema.buscaLuz
@@ -126,7 +127,10 @@ def estilo(pasta, prefixo):
             miolo = Counter(px[xx, yy] for xx in range(x + 12, x + bw - 12, 3) for yy in range(y + 10, y + bh - 10, 2)
                             if 0 <= xx < w and 0 <= yy < h)
             fundo = miolo.most_common(1)[0][0] if miolo else (0, 0, 0)
-            e1 = dist(fundo, FUNDO_DA_BUSCA) <= 10
+            modo = next((m for m in sorted(MODOS, key=len, reverse=True)
+                         if f"-{m}-" in foto.name), None)
+            esperado = rgb(cores_da_paleta(modo)["busca"]) if modo else FUNDO_DA_BUSCA
+            e1 = dist(fundo, esperado) <= 10
             cx, cy = x + round(bh * 0.15), y + round(bh * 0.15)
             canto = px[cx, cy] if 0 <= cx < w and 0 <= cy < h else (0, 0, 0)
             e2 = dist(canto, fundo) > 30

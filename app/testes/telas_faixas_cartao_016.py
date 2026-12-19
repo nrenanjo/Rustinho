@@ -176,7 +176,7 @@ def dentro(geo, largura, altura):
 def modo_seguro_temas(fotos):
     """Revisão 26 (achado 4): a faixa do modo seguro nos temas escuro e roxo (as cores do cartão são as mesmas) e
     na janela pequena de 340 × 480 (a faixa e o botão inteiros, dentro da largura)."""
-    for tema in ("amoled", "roxo"):
+    for tema in ("dely_noite", "cerejeira"):
         pasta = tempfile.mkdtemp(prefix=f"rustinho-faixas-{tema}-")
         try:
             montar_loja(pasta)
@@ -199,7 +199,7 @@ def modo_seguro_temas(fotos):
                 cor = linha(t, "COR:faixaModoSeguro:")
                 ok(f"modo seguro, tema {tema}: a faixa tem as cores do cartão", cor is not None
                    and cor.lower().endswith(PARADAS) and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
-                if tema != "roxo":
+                if tema != "cerejeira":
                     continue
                 ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "rustinho"],
                                      env=dict(os.environ, DISPLAY=TELA), capture_output=True, text=True).stdout.split()

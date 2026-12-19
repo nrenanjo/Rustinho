@@ -799,17 +799,19 @@ fn k_salvar_a_troca_de_dados_e_tudo_ou_nada() {
     assert_eq!(depois, antes, "as interfaces ficaram gravadas pela metade");
 }
 
-/// V-1 / A2 (0.9.18): um banco de antes dos três temas abre no tema certo:
-/// `tela_escura = "1"` no AMOLED; `"0"` ou nada, no cinza. Um `tela_tema`
-/// estranho (gravado à mão) também cai na chave antiga.
+/// T019: leitura e migração local na abertura.
 #[test]
 fn a2_tema_de_um_banco_antigo() {
     for (escura, tema_gravado, esperado) in [
-        (Some("1"), None, "amoled"),
-        (Some("0"), None, "cinza"),
-        (None, None, "cinza"),
-        (Some("1"), Some("azul"), "amoled"),
-        (Some("1"), Some("roxo"), "roxo"),
+        (Some("1"), None, "dely_noite"),
+        (Some("0"), None, "dely"),
+        (Some("?"), None, "dely"),
+        (None, None, "dely"),
+        (Some("1"), Some("azul"), "dely"),
+        (None, Some(""), "dely"),
+        (Some("1"), Some("cinza"), "dely"),
+        (Some("0"), Some("amoled"), "dely_noite"),
+        (Some("0"), Some("roxo"), "dely_noite"),
     ] {
         let db = temp("a2-tema-antigo");
         {
@@ -828,7 +830,24 @@ fn a2_tema_de_um_banco_antigo() {
         let e = chamar(&mut s, "estado", json!({}));
         assert_eq!(e["ok"], true, "{e}");
         assert_eq!(e["dados"]["tema"], esperado, "tela_escura={escura:?} tela_tema={tema_gravado:?}: {e}");
-        assert_eq!(e["dados"]["escuro"], esperado == "amoled", "o `escuro` de antes continua: {e}");
+        assert_eq!(e["dados"]["escuro"], esperado.ends_with("_noite"), "{e}");
+        let c = &s.banco_para_teste().conn;
+        if escura.is_some() || tema_gravado.is_some() {
+            assert_eq!(config::ler(c, "tela_tema").unwrap().as_deref(), Some(esperado), "T019_MIGRACAO");
+        }
+        drop(s);
+        let mut s = crate::Servico::abrir_para_teste(&db, false).unwrap();
+        assert_eq!(chamar(&mut s, "estado", json!({}))["dados"]["tema"], esperado);
+        let c = &s.banco_para_teste().conn;
+        if escura.is_some() || tema_gravado.is_some() {
+            assert_eq!(config::ler(c, "tela_tema").unwrap().as_deref(), Some(esperado));
+        }
+
+        let escolha = chamar(&mut s, "aparencia_salvar", json!({ "tema": "cerejeira_noite" }));
+        assert_eq!(escolha["dados"]["tema"], "cerejeira_noite", "{escolha}");
+        drop(s);
+        let mut s = crate::Servico::abrir_para_teste(&db, false).unwrap();
+        assert_eq!(chamar(&mut s, "estado", json!({}))["dados"]["tema"], "cerejeira_noite");
     }
 }
 
@@ -841,34 +860,38 @@ fn a1_tema_salvo_e_lido_de_novo() {
     {
         let mut s = crate::Servico::abrir_para_teste(&db, false).unwrap();
         for (pedido, tema, escura) in [
-            (json!({ "tema": "roxo" }), "roxo", "0"),
-            (json!({ "tema": "amoled" }), "amoled", "1"),
-            (json!({ "tema": "cinza" }), "cinza", "0"),
-            (json!({ "escuro": true }), "amoled", "1"),
-            (json!({ "escuro": false }), "cinza", "0"),
-            (json!({ "tema": "roxo", "escuro": true }), "roxo", "0"),
+            (json!({ "tema": "roxo" }), "dely_noite", "1"),
+            (json!({ "tema": "amoled" }), "dely_noite", "1"),
+            (json!({ "tema": "cinza" }), "dely", "0"),
+            (json!({ "tema": "dely" }), "dely", "0"),
+            (json!({ "tema": "dely_noite" }), "dely_noite", "1"),
+            (json!({ "tema": "cerejeira" }), "cerejeira", "0"),
+            (json!({ "tema": "cerejeira_noite" }), "cerejeira_noite", "1"),
+            (json!({ "escuro": true }), "dely_noite", "1"),
+            (json!({ "escuro": false }), "dely", "0"),
+            (json!({ "tema": "cerejeira", "escuro": true }), "cerejeira", "0"),
         ] {
             let r = chamar(&mut s, "aparencia_salvar", pedido.clone());
             assert_eq!(r["ok"], true, "{pedido}: {r}");
             assert_eq!(r["dados"]["tema"], tema, "{pedido}: {r}");
-            assert_eq!(r["dados"]["escuro"], tema == "amoled", "{pedido}: {r}");
+            assert_eq!(r["dados"]["escuro"], tema.ends_with("_noite"), "{pedido}: {r}");
             let e = chamar(&mut s, "estado", json!({}));
             assert_eq!(e["dados"]["tema"], tema, "{pedido}: {e}");
-            assert_eq!(e["dados"]["escuro"], tema == "amoled", "{pedido}: {e}");
+            assert_eq!(e["dados"]["escuro"], tema.ends_with("_noite"), "{pedido}: {e}");
             let c = &s.banco_para_teste().conn;
             assert_eq!(config::ler(c, "tela_tema").unwrap().as_deref(), Some(tema), "{pedido}");
             assert_eq!(config::ler(c, "tela_escura").unwrap().as_deref(), Some(escura), "{pedido}");
         }
-        assert_eq!(chamar(&mut s, "aparencia_salvar", json!({ "tema": "roxo" }))["ok"], true);
+        assert_eq!(chamar(&mut s, "aparencia_salvar", json!({ "tema": "cerejeira_noite" }))["ok"], true);
         for ruim in [json!({ "tema": "azul" }), json!({ "tema": "" }), json!({})] {
             let r = chamar(&mut s, "aparencia_salvar", ruim.clone());
             assert_eq!(r["ok"], false, "{ruim}: {r}");
-            assert_eq!(chamar(&mut s, "estado", json!({}))["dados"]["tema"], "roxo", "{ruim}: nada mudou");
+            assert_eq!(chamar(&mut s, "estado", json!({}))["dados"]["tema"], "cerejeira_noite", "{ruim}: nada mudou");
         }
     }
-    // Fechou e abriu: continua no roxo.
+    // Fechou e abriu: continua em Cerejeira noite.
     let mut s = crate::Servico::abrir_para_teste(&db, false).unwrap();
-    assert_eq!(chamar(&mut s, "estado", json!({}))["dados"]["tema"], "roxo");
+    assert_eq!(chamar(&mut s, "estado", json!({}))["dados"]["tema"], "cerejeira_noite");
 }
 
 /// V-1 (0.9.18): o tema é só deste computador, como o `tela_escura` de
@@ -879,7 +902,7 @@ fn tema_e_so_deste_computador() {
     assert!(!sync::chave_da_loja("tela_escura"));
     let mut s = loja_com_caixa_bia();
     let antes = sync::alteracoes_desde(&s.banco_para_teste().conn, 0, 10_000_000).unwrap().0.len();
-    assert_eq!(chamar(&mut s, "aparencia_salvar", json!({ "tema": "roxo" }))["ok"], true);
+    assert_eq!(chamar(&mut s, "aparencia_salvar", json!({ "tema": "cerejeira_noite" }))["ok"], true);
     let (lista, _) = sync::alteracoes_desde(&s.banco_para_teste().conn, 0, 10_000_000).unwrap();
     assert_eq!(lista.len(), antes, "escolher o tema não gerou alteração para os outros caixas");
     assert!(

@@ -1049,7 +1049,7 @@ FocusScope {
                                 radius: Tema.raioCampo
                                 // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                                 readonly property bool par: (index + 1) % 2 === 0
-                                color: atual ? Tema.atual : sobre.hovered ? (Tema.roxo ? Qt.darker(Tema.faixa(faixaDaLista.par), 1.05) : Tema.azul) : Tema.faixa(faixaDaLista.par, "transparent", Tema.vela(0.35))
+                                color: atual ? Tema.atual : sobre.hovered ? (Tema.roxo ? Qt.darker(Tema.faixa(faixaDaLista.par), 1.05) : Tema.azul) : Tema.faixa(faixaDaLista.par)
                                 palette.window: Tema.superficie(color)
                                 RowLayout {
                                     anchors.fill: parent

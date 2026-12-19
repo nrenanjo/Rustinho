@@ -21,6 +21,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from telas_tema_0918 import cores_do_tema
+
 RAIZ = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 QML = os.path.join(RAIZ, "app", "qml")
 TEMA = os.path.join(RAIZ, "app", "base", "Tema.qml")
@@ -51,16 +54,11 @@ def misturar(cima, alfa, baixo):
 
 
 def cor_do_tema(tema, nome):
-    """O valor de `nome` no Tema para 'roxo' ou 'cinza' (a 3ª opção do ternário roxo ? x : escuro ? y : z)."""
-    t = open(TEMA, encoding="utf-8").read()
-    m = re.search(r"readonly property color " + nome + r': roxo \? "(#\w+)" : escuro \? "#\w+" : "(#\w+)"', t)
-    if not m:
-        raise RuntimeError(f"INSTRUMENTAÇÃO: não achei a cor {nome} no Tema")
-    return hexa(m.group(1) if tema == "roxo" else m.group(2))
+    return hexa(cores_do_tema(tema)[nome])
 
 
 def sombra(tema, a):
-    return ([0.14, 0.1, 0.15] if tema == "roxo" else [0.16, 0.15, 0.13]), a
+    return ([0.14, 0.1, 0.15] if tema == "cerejeira" else [0.16, 0.15, 0.13]), a
 
 
 def main():
@@ -86,7 +84,7 @@ def main():
     funcao, alfa = m_claro.group(1), float(m_claro.group(2))
     opacidade = float(m_op.group(1))
 
-    for tema in ("cinza", "roxo"):
+    for tema in ("dely", "cerejeira"):
         fundo = cor_do_tema(tema, "fundo")
         destaque = cor_do_tema(tema, "azulEscuro")
         verde_escuro = cor_do_tema(tema, "verdeEscuro")
@@ -102,7 +100,7 @@ def main():
             cor_barra = verde_escuro if nome_cartao == "verde" else destaque
             c2 = contraste(misturar(cor_barra, opacidade, cor_trilho), cartao)
             ok(f"C2 {tema}/{nome_cartao}: barra cheia {c2:.2f}:1 do cartão (≥ 3)", c2 >= 3, f"opacidade {opacidade}")
-        if tema == "cinza":
+        if tema == "dely":
             borda = cor_do_tema(tema, "bordaCartao")
             for nome_cartao in ("pergaminho", "azul", "verde"):
                 cartao = cor_do_tema(tema, nome_cartao)

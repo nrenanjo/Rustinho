@@ -7,7 +7,7 @@ valores esperados lidos do próprio Tema.qml:
 
   E1. Normal: contorno fino e discreto (quase a cor do painel).
   E2. Preenchido: contorno mais forte que o normal.
-  E3. Focado: contorno magenta (Tema.foco) e brilho magenta em volta.
+  E3. Focado: contorno magenta (Tema.foco) e brilho de foco em volta.
   E4. Validado: código de barras com o dígito certo fica com contorno verde
       e a marca de conferido; com o dígito errado, não.
   E5. Inválido: o NCM incompleto é recusado ao salvar; o campo recebe a luz
@@ -42,7 +42,7 @@ import telas_unidades as u  # noqa: E402
 
 base, tema = u.base, u.tema
 TELA = u.TELA
-TEMAS = [t for t in os.environ.get("RUSTINHO_TEMAS", "roxo,cinza,amoled").split(",") if t]
+TEMAS = [t for t in os.environ.get("RUSTINHO_TEMAS", "dely,dely_noite,cerejeira,cerejeira_noite").split(",") if t]
 GTIN_CERTO, GTIN_ERRADO = "7891234567895", "7891234567890"
 
 
@@ -127,9 +127,9 @@ def ficha(modelo, fotos, res, nome_tema):
         time.sleep(0.6)
         _, borda_f, fora_f, painel_f, _, _ = medir(rr, campo, "-2-focado")
         brilho = mistura(cores["foco"], painel_f, 0.28)
-        res.conferir(f"E3 {nome_tema} focado: contorno magenta {cores['foco']}", perto(borda_f, cores["foco"]),
+        res.conferir(f"E3 {nome_tema} focado: contorno de foco {cores['foco']}", perto(borda_f, cores["foco"]),
                      tema.hx(borda_f))
-        res.conferir(f"E3 {nome_tema} focado: brilho magenta em volta", perto(fora_f, brilho, 30) and dist(fora_f, painel_f) > 20,
+        res.conferir(f"E3 {nome_tema} focado: brilho de foco em volta", perto(fora_f, brilho, 30) and dist(fora_f, painel_f) > 20,
                      f"fora {tema.hx(fora_f)}, esperado ≈ {tema.hx(brilho)} (painel {tema.hx(painel_f)})")
         # Preenchido: digita algo que não é código de barras completo e sai.
         base.xdo("type", "--delay", "40", "123")

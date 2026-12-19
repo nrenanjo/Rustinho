@@ -63,7 +63,7 @@ USUARIO, SENHA = "Ana", "12345678"
 CNPJ_BOM = "11.444.777/0001-61"
 # O escuro primeiro: a loja nova já abre no claro, e escolher o tema que já
 # está valendo não grava nada.
-TEMAS = [("Tema escuro", "escuro", "amoled"), ("Tema claro", "claro", "cinza"), ("Planeta Roxo", "roxo", "roxo")]
+TEMAS = [(n, m, m) for n, m in [('Dely', 'dely'), ('Dely noite', 'dely_noite'), ('Cerejeira', 'cerejeira'), ('Cerejeira noite', 'cerejeira_noite')]]
 # Os cartões da Início que abrem as telas de lista.
 TELAS = ["Peças", "Clientes", "Orçamentos", "Caixa", "Compras", "Estoque / Fornecedores", "Financeiro",
          "Ordens de serviço", "Painel", "Usuários", "Trocas e devoluções", "Vender / Receber"]
@@ -732,13 +732,18 @@ def temas(r, res, pasta):
     fundos = {}
     for dica, nome, chave in TEMAS:
         voltar_inicio(r, res, f"T {nome}")
-        ok = r.clicar(dica)
+        anterior = tema_gravado(pasta)
+        ok = r.clicar("Configurações") and r.esperar_pilha(2)
+        ok = ok and r.clicar("Aparência") and r.clicar(dica)
+        voltar_inicio(r, res, f"T {nome} aparência")
         time.sleep(1.0)
         foto = r.foto(f"T-{nome}-01-inicio")
         ox, oy, w, h = r.s.janela()
         fundos[nome] = Image.open(foto).convert("RGB").getpixel((ox + w - 12, oy + h - 12))
-        res.conferir(f"T {nome}: \"{dica}\" na Início troca o tema (gravado: {tema_gravado(pasta)!r})",
-                     ok and tema_gravado(pasta) == chave, foto, "fundo #%02X%02X%02X" % fundos[nome])
+        gravado = tema_gravado(pasta)
+        ativo = "dely" if gravado is None and anterior is None else gravado
+        res.conferir(f"T {nome}: \"{dica}\" em Aparência troca o tema (gravado: {gravado!r})",
+                     ok and ativo == chave, foto, "fundo #%02X%02X%02X" % fundos[nome])
         r.clicar("Configurações")
         r.senha_se_pedir()
         res.conferir(f"T {nome}: Configurações", r.esperar_pilha(2), r.foto(f"T-{nome}-02-configuracoes"))
@@ -771,7 +776,7 @@ def temas(r, res, pasta):
                 res.conferir(f"T {nome}: {rotulo} — linhas alternadas", estado == "alterna" and r.pilha(t) == 2, foto,
                              detalhe)
             voltar_inicio(r, res, f"T {nome} {rotulo}")
-    res.conferir("T: os três temas têm fundos diferentes", len(set(fundos.values())) == 3,
+    res.conferir("T: os quatro modos têm fundos diferentes", len(set(fundos.values())) == 4,
                  detalhe=", ".join(f"{k} #%02X%02X%02X" % v for k, v in fundos.items()))
 
 

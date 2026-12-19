@@ -174,6 +174,8 @@ def main():
             errados += 1
             print(f"✘ {nome} — {det}", flush=True)
 
+    import telas_tema_0918 as tema_teste
+
     modelo = tempfile.mkdtemp(prefix="rustinho-dev1a-modelo-")
     try:
         montar_loja_avisos(modelo)
@@ -190,11 +192,14 @@ def main():
             time.sleep(1.2)
             cores_exp = {}
             cores_min = {}
-            for tema_nome, btn in (("claro", "Tema claro"), ("escuro", "Tema escuro"), ("roxo", "Planeta Roxo")):
-                p = r.achar_txt(btn)
-                if p:
-                    xdo("mousemove", str(int(p[0])), str(int(p[1])), "click", "1")
-                    time.sleep(1.2)
+            for tema_nome in ("dely", "dely_noite", "cerejeira", "cerejeira_noite"):
+                tema_teste.por_fora(pasta, "INSERT INTO config(chave, valor) "
+                    f"VALUES ('tela_tema', '{tema_nome}') ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
+                r.fechar()
+                r = App(pasta, "TelaInicio", {}, fotos, "1-pnotif-" + tema_nome)
+                r.entrar("Ana")
+                r.redim(1280, 760)
+                time.sleep(1.2)
                 t = r.textos()
                 f = r.foto(f"-{tema_nome}")
                 cartoes = geos_de(t).get("cartaoNotificacao", [])
@@ -211,18 +216,20 @@ def main():
                     mx, my, mw, mh = mins[0]
                     cores_min[tema_nome] = cor_media(f, mx + 8, my + mh - 12, 14, 6)
             ok("P-NOTIF: expandida presente e com cores idênticas nos 3 temas (Claro, Escuro, Roxo)",
-               len(cores_exp) == 3
-               and dist_rgb(cores_exp["claro"][0], cores_exp["escuro"][0]) <= 3
-               and dist_rgb(cores_exp["claro"][0], cores_exp["roxo"][0]) <= 3
-               and dist_rgb(cores_exp["claro"][1], cores_exp["escuro"][1]) <= 3
-               and dist_rgb(cores_exp["claro"][1], cores_exp["roxo"][1]) <= 3
-               and cores_exp["claro"][0][0] > 215,
+               len(cores_exp) == 4
+               and dist_rgb(cores_exp["dely"][0], cores_exp["dely_noite"][0]) <= 3
+               and dist_rgb(cores_exp["dely"][0], cores_exp["cerejeira"][0]) <= 3
+               and dist_rgb(cores_exp["dely"][1], cores_exp["dely_noite"][1]) <= 3
+               and dist_rgb(cores_exp["dely"][1], cores_exp["cerejeira"][1]) <= 3
+               and all(dist_rgb(a, b) <= 3 for a, b in zip(cores_exp["dely"], cores_exp["cerejeira_noite"]))
+               and cores_exp["dely"][0][0] > 215,
                f"cores_exp={cores_exp}")
             ok("P-NOTIF: minimizada presente e com cores idênticas nos 3 temas (Claro, Escuro, Roxo)",
-               len(cores_min) == 3
-               and dist_rgb(cores_min["claro"], cores_min["escuro"]) <= 3
-               and dist_rgb(cores_min["claro"], cores_min["roxo"]) <= 3
-               and cores_min["claro"][0] > 215,
+               len(cores_min) == 4
+               and dist_rgb(cores_min["dely"], cores_min["dely_noite"]) <= 3
+               and dist_rgb(cores_min["dely"], cores_min["cerejeira"]) <= 3
+               and dist_rgb(cores_min["dely"], cores_min["cerejeira_noite"]) <= 3
+               and cores_min["dely"][0] > 215,
                f"cores_min={cores_min}")
         finally:
             r.fechar()

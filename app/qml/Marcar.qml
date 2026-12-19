@@ -48,7 +48,7 @@ CheckBox {
         text: caixa.text
         textFormat: Text.PlainText
         font: caixa.font
-        color: Tema.tintaNo(caixa.superficie)
+        color: caixa.enabled ? Tema.tintaNo(caixa.superficie) : Tema.apagadoNo(caixa.palette.window)
         verticalAlignment: Text.AlignVCenter
         wrapMode: Text.WordWrap
     }

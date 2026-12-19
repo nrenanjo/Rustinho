@@ -236,7 +236,7 @@ def main():
 
         # ---- M1 e M2: Etiquetas no AMOLED (1920 × 1080: a prévia à vista) ----
         if quer("M1", "M2"):
-            rr = abrir(nova(est, "amoled"), "TelaEtiquetas", {"produtoId": filtro}, fotos, "m1_m2_etiquetas_amoled",
+            rr = abrir(nova(est, "dely_noite"), "TelaEtiquetas", {"produtoId": filtro}, fotos, "m1_m2_etiquetas_amoled",
                        tamanho=(1920, 1080))
             logs.append(rr.saida)
             try:
@@ -272,7 +272,7 @@ def main():
 
         # ---- M3: rótulos dos cartões no celular ----
         if quer("M3"):
-            rr = abrir(nova(geo, "amoled"), "TelaPainel", {"secao": "resumo"}, fotos, "m3_painel_celular", celular=True)
+            rr = abrir(nova(geo, "dely_noite"), "TelaPainel", {"secao": "resumo"}, fotos, "m3_painel_celular", celular=True)
             logs.append(rr.saida)
             try:
                 rr.foto("")
@@ -298,7 +298,7 @@ def main():
 
         # ---- M4: estado vazio do A pagar no celular ----
         if quer("M4"):
-            rr = abrir(nova(geo, "roxo"), "TelaFinanceiro", {"secao": "pagar"}, fotos, "m4_pagar_celular", celular=True)
+            rr = abrir(nova(geo, "cerejeira"), "TelaFinanceiro", {"secao": "pagar"}, fotos, "m4_pagar_celular", celular=True)
             logs.append(rr.saida)
             try:
                 rr.foto("")
@@ -319,7 +319,7 @@ def main():
 
         # ---- M5 e M6: Vender em 1366 × 768 ----
         if quer("M5", "M6"):
-            rr = abrir(nova(est, "roxo"), "TelaVender", {}, fotos, "m5_m6_vender_1366", tamanho=(1366, 768))
+            rr = abrir(nova(est, "cerejeira"), "TelaVender", {}, fotos, "m5_m6_vender_1366", tamanho=(1366, 768))
             logs.append(rr.saida)
             try:
                 por_carrinho_uma_peca(rr)
@@ -354,7 +354,7 @@ def main():
 
         # ---- M7: Receber com crediário no celular ----
         if quer("M7"):
-            rr = abrir(nova(est, "roxo"), "TelaVender", {}, fotos, "m7_receber_celular", celular=True)
+            rr = abrir(nova(est, "cerejeira"), "TelaVender", {}, fotos, "m7_receber_celular", celular=True)
             logs.append(rr.saida)
             try:
                 por_carrinho_uma_peca(rr, celular=True)
@@ -381,7 +381,7 @@ def main():
         # linha), com as linhas alternando pergaminho e papel). Duas pendências com a MESMA descrição (códigos
         # diferentes: viram duas peças novas) dão o aviso da D29 nas duas linhas, uma em cada faixa.
         if quer("M8"):
-            pasta = nova(est, "roxo")
+            pasta = nova(est, "cerejeira")
             # Pelo núcleo (os gatilhos do banco usam funções dele).
             tema.por_fora(pasta, "".join(
                 "INSERT INTO xml_pendencia_identificacao (id, fornecedor_documento, fornecedor_nome, numero_nfe,"

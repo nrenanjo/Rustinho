@@ -34,6 +34,24 @@ ApplicationWindow {
     // O Qt acrescenta " — Rustinho" sozinho (nome do programa).
     title: estado.loja || ""
     color: Tema.fundo
+    background: Rectangle {
+        color: Tema.fundo
+
+        Image {
+            id: arteTema
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.margins: 32
+            width: 240
+            height: 200
+            visible: !Tema.estreito
+            enabled: false
+            opacity: 0.09
+            fillMode: Image.PreserveAspectFit
+            source: !visible ? "" : "qrc:/qt/qml/rustinho/icone/tema019-"
+                + (Tema.roxo ? (Tema.escuro ? "lua-cerejeira" : "ramo") : "marca-dely") + "-2x.png"
+        }
+    }
     font.family: Tema.texto
     font.pixelSize: 15
 
@@ -53,8 +71,8 @@ ApplicationWindow {
     palette.toolTipText: Tema.claro
     palette.light: Tema.papel
     palette.midlight: Tema.pergaminho
-    palette.mid: Tema.roxo ? "#C49BC0" : Tema.escuro ? "#4A3F4E" : "#C9B8CF"
-    palette.dark: Tema.roxo ? "#E2BEDD" : Tema.escuro ? "#6E5F74" : "#8E7A95"
+    palette.mid: Tema.bordaCartao
+    palette.dark: Tema.bordaCartao
     palette.shadow: Tema.tinta
     palette.link: Tema.azulEscuro
 
@@ -86,8 +104,7 @@ ApplicationWindow {
         const r = Api.chamar("estado")
         if (r.ok) {
             estado = r.dados
-            // 0.9.18: "tema" (cinza, amoled, roxo); um núcleo de antes só manda "escuro".
-            Tema.tema = r.dados.tema || (r.dados.escuro ? "amoled" : "cinza")
+            Tema.tema = Tema.normalizar(r.dados.tema || (r.dados.escuro ? "dely_noite" : "dely"))
             // 0.9.19-dev.1 (P6 / MG-8 / MG-D1): preferência de movimento reduzido (aparelho + OS).
             Tema.modoMovimento = r.dados.movimentoReduzido || "sistema"
             Tema.movimentoReduzidoSistema = Sistema.movimento_reduzido_sistema()
@@ -2347,6 +2364,9 @@ ApplicationWindow {
                 linhas.push("0\t0\tACESSIVEL:aviso:" + aviso.Accessible.role + "|"
                             + String(aviso.Accessible.name || "").replace(/\s+/g, " ").trim())
             linhas.push("0\t0\tTESTE_PAPEL_ALERTA:" + Accessible.AlertMessage)
+            linhas.push("0\t0\tTESTE_ARTE:" + (arteTema.visible ? 1 : 0) + "|"
+                        + (arteTema.status === Image.Ready ? 1 : 0) + "|"
+                        + String(arteTema.source).split("/").pop())
             linhas.push("0\t0\tTESTE_FUNDO:" + String(Tema.fundo) + "|" + Tema.tema)
         }
         linhas.push("0\t0\tTESTE_SETAS_VISIVEIS:" + janela.setasVisiveis())

@@ -38,8 +38,10 @@ AVISOS = "avisos e mensagens"
 
 # (arquivo, começo da expressão do model): (classe, o quê)
 CLASSES = {
+    ("MatrizQr.qml", "qr.escuros"): ("FORA", "módulos escuros do QR"),
+    ("TelaCompras.qml", "tela.errosImportacao"): ("FORA", AVISOS + " (erros da importação)"),
     ("AjusteEstoque.qml", '["Contagem"'): ("FORA", ESCOLHA),
-    ("Aparencia.qml", '[{ nome: "sol"'): ("FORA", ESCOLHA + " (os três temas)"),
+    ("Aparencia.qml", '[{ tema: "dely"'): ("FORA", ESCOLHA + " (os quatro temas)"),
     ("Campo.qml", "campo.filtradas"): ("FORA", MENU),
     ("ClassificarCategorias.qml", "janelinha.c ? janelinha.c.categorias"): ("LISTA", "categorias da DRE"),
     ("ConflitoCnpj.qml", "{ const c"): ("FORA", RESUMO + " (dados da nota)"),

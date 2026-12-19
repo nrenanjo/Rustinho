@@ -145,7 +145,6 @@ FocusScope {
                 readonly property bool par: (index + 1) % 2 === 0
                 color: sobre.hovered ? Qt.darker(Tema.faixa(linha.par), 1.04) : Tema.faixa(linha.par)
                 palette.window: Tema.superficie(color)
-                opacity: o.situacao === "cancelada" ? 0.6 : 1
                 HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: tela.janela.abrir("TelaOrdem", { osId: linha.o.id }) }
                 RowLayout {

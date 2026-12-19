@@ -15,7 +15,7 @@ TEXTO: e ICONE: dos itens com nome do cartão (cartaoDoAviso, tituloDoAviso, tex
   T-45  Os R$ do aviso com o olho fechado saem "R$ •••", e com o olho aberto, o valor (num lugar só, o avisar());
         o "Copiado: <texto>" não existe mais no Campo.qml (estático: a cópia pela tela fica para a T051).
   T-46  Um erro com "<b>x</b> & <i>" aparece literal, e o texto é PlainText.
-  T-48  Nos três temas: título e texto ≥ 4,5:1 sobre cada parada do degradê; o maior entre (borda × fundo do tema) e
+  T-48  Nos quatro temas: título e texto ≥ 4,5:1 sobre cada parada do degradê; o maior entre (borda × fundo do tema) e
         (preenchimento × fundo do tema) ≥ 3:1; as cores do cartão não mudam com o tema; a entrada sem deslizar (o y do
         cartão não muda durante a entrada).
   T-50  A chamada na forma errada: "Não deu para fazer isto agora. Nada foi feito." na tela, e o nome do comando só no
@@ -32,6 +32,8 @@ import re
 import shutil
 import subprocess
 import sys
+
+from telas_tema_0918 import cores_do_tema
 import tempfile
 import time
 
@@ -61,7 +63,7 @@ SEIS_LINHAS = ("Não deu para gravar a nota agora porque a pasta escolhida não 
                "Confira se o disco tem espaço livre, se a pasta ainda existe e se o computador deixa o Rustinho "
                "escrever nela. Depois tente de novo pelo mesmo botão, e se continuar, avise o suporte da loja para "
                "olhar com calma o que está acontecendo com essa pasta e com o disco do computador da loja.")
-TEMAS = ("cinza", "amoled", "roxo")
+TEMAS = ('dely', 'dely_noite', 'cerejeira', 'cerejeira_noite')
 # T-44 na tela (revisão 24, nota A5): o erro à vista e o Esc.
 ERRO_ESC = "Não deu para salvar a peça agora."
 
@@ -75,7 +77,7 @@ GRUPOS = (
     + [[[FORMA_ERRADA, "forma_errada"]]]
     + [[[SEIS_LINHAS, "erro"]]]
     + [[[t, "tema"], ["Configurações salvas.", "ok"]] for t in TEMAS]
-    + [[["cinza", "tema"]]]
+    + [[["dely", "tema"]]]
     + [[[ERRO_ESC, "erro"]]]
 )
 
@@ -173,12 +175,7 @@ def contraste(a, b):
 
 
 def fundo_do_tema(nome):
-    """O Tema.fundo de cada tema, lido do Tema.qml (roxo ? a : escuro ? b : c)."""
-    m = re.search(r'readonly property color fundo:\s*roxo \? "(#\w+)" : escuro \? "(#\w+)" : "(#\w+)"',
-                  open(TEMA, encoding="utf-8").read())
-    if not m:
-        raise RuntimeError("INSTRUMENTAÇÃO: não achei o Tema.fundo")
-    return norm({"roxo": m.group(1), "amoled": m.group(2), "cinza": m.group(3)}[nome])
+    return norm(cores_do_tema(nome)['fundo'])
 
 
 def redimensionar(r, largura, altura):
@@ -335,7 +332,7 @@ def cenario(placar, fotos, pasta, largura, altura):
         else:
             placar.nao_se_aplica(f"T-51 {rotulo0}", "o texto de 6 linhas é medido na janela estreita (340×480)")
         fechar_aviso(r)
-        # T-48: as cores fixas nos três temas, o contraste e a entrada sem deslizar.
+        # T-48: as cores fixas nos quatro temas, o contraste e a entrada sem deslizar.
         vistos = {}
         for tema in TEMAS:
             soltar(r)
@@ -368,8 +365,8 @@ def cenario(placar, fotos, pasta, largura, altura):
             fechar_aviso(r)
         soltar(r)  # de volta ao cinza
         valores = {json.dumps(v, sort_keys=True) for v in vistos.values() if all(v)}
-        placar.ok(f"T-48 {rotulo0}: as cores do cartão iguais nos três temas ({len(valores)} combinação(ões))",
-                  len(valores) == 1 and len(vistos) == 3, r.saida)
+        placar.ok(f"T-48 {rotulo0}: as cores do cartão iguais nos quatro temas ({len(valores)} combinação(ões))",
+                  len(valores) == 1 and len(vistos) == 4, r.saida)
         # T-44 na tela (revisão 24, nota A5): com o erro à vista, o Esc volta a tela, como a seta, e o erro vai junto
         # (ele é da tela que saiu). O Esc não fecha só o aviso.
         pilha0 = r.pilha() or 0

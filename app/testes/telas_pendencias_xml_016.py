@@ -1559,7 +1559,7 @@ def cen_contraste(placar, fotos, raiz):
             os.environ.pop(k, None)
         else:
             os.environ[k] = v
-    for nome_tema in ("cinza", "amoled", "roxo"):
+    for nome_tema in ('dely', 'dely_noite', 'cerejeira', 'cerejeira_noite'):
         pasta = loja(raiz, f"contraste-{nome_tema}")
         chave, valor = l5.tema.TEMA_NO_BANCO[nome_tema]
         l5.tema.gravar_tema(pasta, chave, valor)

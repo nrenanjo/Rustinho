@@ -74,7 +74,6 @@ Rectangle {
         anchors.topMargin: 11
         anchors.bottomMargin: 11
         spacing: 8
-        opacity: linha.item.situacao === "estornada" ? 0.55 : 1
 
         RowLayout {
             Layout.fillWidth: true
