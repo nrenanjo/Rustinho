@@ -130,6 +130,7 @@ FocusScope {
         }
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -162,6 +163,8 @@ FocusScope {
 
                 Nota {
                     visible: !!(tela.trabalhos && tela.trabalhos.relogioRecuado)
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     text: "Atenção: o relógio deste computador parece ter voltado para trás em relação às gravações anteriores. Nenhum rascunho foi rebaixado para abandonado."
                     color: Tema.vermelho
                     font.pixelSize: 13

@@ -163,6 +163,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaDePessoas"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.

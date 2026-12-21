@@ -546,6 +546,7 @@ FocusScope {
         }
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -645,6 +646,8 @@ FocusScope {
                         }
                         // Código a definir, caixa bloqueado ou código que também é de outra pessoa.
                         Text {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!tela.ficha && !!tela.ficha.codigoAviso
                             text: tela.ficha ? tela.ficha.codigoAviso : ""
                             textFormat: Text.PlainText

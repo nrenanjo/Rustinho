@@ -121,6 +121,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaDeOrdens"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -146,7 +147,8 @@ FocusScope {
                 color: sobre.hovered ? Qt.darker(Tema.faixa(linha.par), 1.04) : Tema.faixa(linha.par)
                 palette.window: Tema.superficie(color)
                 HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: tela.janela.abrir("TelaOrdem", { osId: linha.o.id }) }
+                PressaoLinha { id: pressaoLinha1 }
+                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.janela.abrir("TelaOrdem", { osId: linha.o.id }) } }
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: Tema.estreito ? 10 : 16

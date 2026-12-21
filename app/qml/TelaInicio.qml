@@ -356,6 +356,7 @@ FocusScope {
 
         // ---- Abaixo da busca: rola quando não cabe (notificações e pílulas) ----
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -375,6 +376,8 @@ FocusScope {
                 // aviso calmo depois de uma queda (com Continuar) e a nota do relógio.
                 Faixa {
                     id: faixaContinuarTrabalho
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: faixaContinuarTrabalho }
                     objectName: "faixaContinuarTrabalho"
                     visible: tela.avisoQueda.length > 0 || !!(tela.trabalhos && tela.trabalhos.relogioRecuado)
                     titulo: "Continuar de onde parou?"

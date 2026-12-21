@@ -173,9 +173,10 @@ Rectangle {
                             // peça) ocupa 48 dp de altura, com o texto no meio.
                             Layout.preferredHeight: Tema.celular && !!linha.peca ? Math.max(implicitHeight, Tema.toqueMinimo) : -1
                             verticalAlignment: Text.AlignVCenter
+                            PressaoLinha { id: pressaoLinha1 }
                             TapHandler {
                                 enabled: !!linha.peca
-                                onTapped: linha.abrirPeca(linha.peca.id)
+                                onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrirPeca(linha.peca.id) }
                             }
                             HoverHandler { cursorShape: linha.peca ? Qt.PointingHandCursor : Qt.ArrowCursor }
                         }

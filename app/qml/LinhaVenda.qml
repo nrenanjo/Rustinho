@@ -111,5 +111,6 @@ Rectangle {
     }
 
     HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-    TapHandler { onTapped: linha.abrir() }
+    PressaoLinha { id: pressaoLinha1 }
+    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
 }

@@ -93,6 +93,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaDeCheques"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -124,7 +125,8 @@ FocusScope {
                 readonly property color corChip: ch.situacao === "devolvido" || ch.atrasado ? Tema.rosa
                                                  : ch.podeDepositar || ch.situacao === "depositado" ? Tema.verde : Tema.papel
                 HoverHandler { id: sobreLinha }
-                TapHandler { onTapped: secao.linhaEscolhida = linha.ch.id }
+                PressaoLinha { id: pressaoLinha1 }
+                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.linhaEscolhida = linha.ch.id } }
                 // R11 (D-AUD-9) e decisão 5 do proprietário (25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
                 // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
                 activeFocusOnTab: true

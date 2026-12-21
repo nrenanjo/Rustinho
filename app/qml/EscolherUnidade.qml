@@ -132,6 +132,7 @@ Painel {
                         + " para a unidade escolhida, e a unidade " + apagarUnidade.sigla + " sai da lista."
             }
             Flickable {
+                ArrastoLista { id: arrastoLista1 }
                 id: rolagemTroca
                 objectName: "substitutas"
                 visible: apagarUnidade.pecas > 0
@@ -149,6 +150,7 @@ Painel {
                     Repeater {
                         model: apagarUnidade.outras
                         delegate: AbstractButton {
+                            PointHandler { onGrabChanged: (t, p) => arrastoLista1.observar(t, p) }
                             id: cartaoTroca
                             required property var modelData
                             readonly property bool ativa: modelData.sigla === apagarUnidade.substituta
@@ -217,6 +219,7 @@ Painel {
             Layout.fillWidth: true
         }
         Flickable {
+            ArrastoLista { id: arrastoLista2 }
             id: rolagem
             objectName: "unidadesGrupos"
             Layout.fillWidth: true
@@ -243,6 +246,7 @@ Painel {
                         Repeater {
                             model: grade.modelData
                             delegate: AbstractButton {
+                                PointHandler { onGrabChanged: (t, p) => arrastoLista2.observar(t, p) }
                                 id: botaoUnidade
                                 required property var modelData
                                 readonly property bool ativa: modelData.sigla === escolher.atual

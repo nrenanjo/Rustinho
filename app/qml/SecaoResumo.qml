@@ -32,6 +32,7 @@ FocusScope {
     }
 
     Flickable {
+        ArrastoLista {}
         id: rolagem
         objectName: "rolagemDoResumo"
         anchors.fill: parent
@@ -84,6 +85,9 @@ FocusScope {
                 // ver os resultados, ticket médio para os outros). Dois cartões
                 // trocando de "visible" ficavam um em cima do outro no Qt 6.4.
                 CartaoNumero {
+                    id: lucroMes
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: lucroMes.notaInferior; visible: lucroMes.lucro && secao.r.semCusto > 0 }
                     readonly property bool lucro: !!secao.r && secao.r.resultados
                     rotulo: lucro ? "Lucro bruto do mês" : "Ticket médio do mês"
                     sensivel: true
@@ -113,6 +117,9 @@ FocusScope {
                     notaEmbaixo: true
                 }
                 CartaoNumero {
+                    id: estimativaMes
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: estimativaMes.notaInferior; visible: !!secao.dre && secao.dre.estado === "incompleto" }
                     rotulo: "Resultado gerencial estimado"
                     sensivel: true
                     valor: secao.dre ? secao.dre.resultado : ""
@@ -134,6 +141,9 @@ FocusScope {
                 }
             }
             Faixa {
+                id: atencaoResumo
+                readonly property bool ehAviso: true
+                ProtecaoAviso { parent: atencaoResumo }
                 visible: !!secao.dre && secao.dre.avisos.length > 0
                 titulo: "Atenção"
                 color: Tema.amarelo
@@ -208,6 +218,8 @@ FocusScope {
                     }
 
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!secao.r && secao.r.semCusto > 0 && !Tema.oculto && !secao.dre
                         text: secao.r ? secao.r.semCusto + (secao.r.semCusto === 1 ? " peça vendida no mês está" : " peças vendidas no mês estão")
                                         + " sem custo no cadastro: o lucro do mês está incompleto (a venda "
@@ -274,7 +286,8 @@ FocusScope {
                                 Icone { nome: "direita"; tamanho: 18; cor: Tema.apagado }
                             }
                             HoverHandler { id: sobreConta; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: secao.abrir(conta.modelData.funcao, conta.modelData.props, conta.modelData.tela) }
+                            PressaoLinha { id: pressaoLinha1 }
+                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.abrir(conta.modelData.funcao, conta.modelData.props, conta.modelData.tela) } }
                         }
                     }
 

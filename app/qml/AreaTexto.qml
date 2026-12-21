@@ -58,6 +58,8 @@ ColumnLayout {
         }
     }
     Text {
+        readonly property bool ehAviso: true
+        ProtecaoAviso {}
         text: area.erro
         textFormat: Text.PlainText
         visible: text !== ""

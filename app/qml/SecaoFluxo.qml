@@ -114,6 +114,7 @@ FocusScope {
                 Layout.preferredWidth: Tema.estreito ? -1 : 1
                 Rotulo { text: "O que aconteceu"; Layout.topMargin: 2 }
                 ListView {
+                    ArrastoLista {}
                     id: realizado
                     objectName: "listaDoRealizado"
                     // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -181,6 +182,8 @@ FocusScope {
                         }
                     }
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!secao.fluxo && (secao.fluxo.atrasadoReceber !== "0,00" || secao.fluxo.atrasadoPagar !== "0,00")
                         // B7 da revisão: sob o olho, como o resto do fluxo.
                         text: secao.fluxo ? "Atrasado (fora da conta): a receber R$ " + Tema.valor(secao.fluxo.atrasadoReceber) + "  ·  a pagar R$ " + Tema.valor(secao.fluxo.atrasadoPagar) : ""
@@ -192,6 +195,7 @@ FocusScope {
                         Layout.fillWidth: true
                     }
                     ListView {
+                        ArrastoLista {}
                         id: previsto
                         objectName: "listaDoPrevisto"
                         // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.

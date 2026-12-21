@@ -1220,6 +1220,8 @@ FocusScope {
         // das páginas, para aparecer em qualquer uma, até a pessoa mexer de novo (mudou()).
         Nota {
             objectName: "avisoRestaurado"
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             visible: tela.avisoRestaurado !== ""
             Layout.leftMargin: Tema.margem
             Layout.rightMargin: Tema.margem
@@ -1322,6 +1324,7 @@ FocusScope {
     Component {
         id: paginaTriagem
         Flickable {
+            ArrastoLista {}
             id: rolagemTri
             objectName: "rolagemTriagem"
             // T039, parecer 2: o Tab que chega ao "Ver o que foi feito" (abaixo da lista dos fornecedores) rola até ele.
@@ -1535,6 +1538,8 @@ FocusScope {
                 // O gerente.
                 Faixa {
                     id: faixaGerente
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: faixaGerente }
                     objectName: "linhaGerente"
                     Layout.fillWidth: true
                     visible: tela.contagem().gerente > 0
@@ -1681,6 +1686,7 @@ FocusScope {
             }
 
             ListView {
+                ArrastoLista {}
                 id: lista
                 objectName: "listaNovas"
                 Layout.topMargin: 8
@@ -1710,7 +1716,7 @@ FocusScope {
                     width: ListView.view.width
                     height: grade.implicitHeight + 16
                     // V-6: a faixa do tema (no Planeta Roxo, as faixas roxas e o texto invertido pela palette.window).
-                    color: Tema.faixa(index % 2 === 1, Tema.papel, Tema.pergaminho)
+                    color: Tema.faixa(index % 2 === 1)
                     palette.window: color
 
                     GridLayout {
@@ -1771,10 +1777,14 @@ FocusScope {
                                 text: "no XML: " + (linha.info.noXml || "")
                             }
                             Nota {
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso {}
                                 visible: !!linha.info.valeConferir
                                 text: "nome abreviado: vale conferir"
                             }
                             Nota {
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso {}
                                 objectName: "problemaLinha" + linha.posicao
                                 visible: linha.problema !== ""
                                 Layout.fillWidth: true
@@ -1786,6 +1796,8 @@ FocusScope {
                                 visible: linha.descartada || !!linha.ligada
                                 Layout.fillWidth: true
                                 Nota {
+                                    readonly property bool ehAviso: true
+                                    ProtecaoAviso { visible: !!linha.descartada }
                                     Layout.fillWidth: true
                                     wrapMode: Text.WordWrap
                                     text: linha.descartada
@@ -1894,6 +1906,8 @@ FocusScope {
                     }
                     Nota {
                         objectName: "avisoDescarte"
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: barra.c.descartes > 0 && !(tela.janela.estado.usuario && tela.janela.estado.usuario.gerente)
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -1989,6 +2003,7 @@ FocusScope {
             readonly property var outros: tela.iguais()
 
             Flickable {
+                ArrastoLista { id: arrastoLista3 }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentHeight: colEsc.implicitHeight + Tema.margem
@@ -2091,7 +2106,10 @@ FocusScope {
                                 border.color: marcadaAqui ? Tema.principal : activeFocus ? Tema.tinta : Tema.bordaCartao
                                 activeFocusOnTab: true
                                 Keys.onSpacePressed: tela.marcarOpcao(index)
-                                MouseArea { anchors.fill: parent; onClicked: tela.marcarOpcao(opcao.index) }
+                                MouseArea {
+                                    PointHandler { onGrabChanged: (t, p) => arrastoLista3.observar(t, p) }
+                                    anchors.fill: parent; onClicked: tela.marcarOpcao(opcao.index)
+                                }
                                 ColumnLayout {
                                     id: colOp
                                     x: 12
@@ -2119,6 +2137,8 @@ FocusScope {
                         }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         objectName: "erroEscolha"
                         visible: tela.erroEscolha !== ""
                         Layout.fillWidth: true
@@ -2233,6 +2253,7 @@ FocusScope {
     Component {
         id: paginaFim
         Flickable {
+            ArrastoLista {}
             id: rolagemFim
             SeguirFoco { rolagem: rolagemFim }
             contentHeight: colFim.implicitHeight + 2 * Tema.margem
@@ -2312,6 +2333,8 @@ FocusScope {
                         text: tela.pl(faixaDestravou.prontas, "Estava parada esperando estas peças.", "Estavam paradas esperando estas peças.")
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: faixaDestravou.esperam > 0
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -2319,6 +2342,8 @@ FocusScope {
                                       faixaDestravou.esperam + " notas já têm todas as peças, mas esperam a conferência da autorização da nota para entrar no estoque.")
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: tela.descartadas > 0
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -2332,6 +2357,8 @@ FocusScope {
                         onClicked: { tela.guardarAgora(); tela.janela.abrir("TelaCompras", { filtro: "prontas" }) }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: tela.precoAberto > 0 }
                         visible: tela.cadastradas > 0
                         Layout.fillWidth: true
                         wrapMode: Text.WordWrap
@@ -2381,11 +2408,11 @@ FocusScope {
     Component {
         id: paginaLote
         ListView {
+            ArrastoLista {}
             objectName: "listaLotes"
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
-            model: tela.loteAberto === "" ? tela.lotes : tela.itensDoLote
             footer: FolgaDoFim { objectName: "fimDeListaLotes" }
             header: ColumnLayout {
                 width: ListView.view.width
@@ -2419,6 +2446,8 @@ FocusScope {
                 }
                 Nota {
                     objectName: "textoDoLote"
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: tela.loteAberto !== "" && text !== ""
                     Layout.leftMargin: Tema.margem
                     Layout.rightMargin: Tema.margem
@@ -2428,6 +2457,7 @@ FocusScope {
                     text: tela.textoLote(tela.loteAberto)
                 }
             }
+            model: tela.loteAberto === "" ? tela.lotes : tela.itensDoLote
             delegate: Rectangle {
                 id: linhaLote
                 required property var modelData
@@ -2435,7 +2465,7 @@ FocusScope {
                 width: ListView.view.width
                 height: colL.implicitHeight + 16
                 // V-6: a faixa do tema.
-                color: Tema.faixa(index % 2 === 1, Tema.papel, Tema.pergaminho)
+                color: Tema.faixa(index % 2 === 1)
                 palette.window: color
                 readonly property bool eLote: tela.loteAberto === ""
                 ColumnLayout {

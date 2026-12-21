@@ -84,6 +84,8 @@ FocusScope {
             radius: Tema.raioCampo
             color: tela.v && tela.v.situacao === "vendido" ? Tema.verde : Tema.rosa
             implicitHeight: aviso.implicitHeight + 20
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             Text {
                 id: aviso
                 x: 14
@@ -116,6 +118,7 @@ FocusScope {
             Layout.fillHeight: true
 
             ListView {
+                ArrastoLista {}
                 visible: !Tema.estreito || tela.parte === "itens"
                 id: lista
                 Layout.fillWidth: true

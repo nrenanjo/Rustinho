@@ -364,6 +364,7 @@ FocusScope {
                     onConfirmado: tela.confirmarBusca()
                 }
                 ListView {
+                    ArrastoLista {}
                     id: lista
                     objectName: "listaDeEtiquetas"
                     // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -474,6 +475,34 @@ FocusScope {
                 // resolver (opções; nada é liberado daqui).
                 Faixa {
                     visible: tela.bloqueadas.length > 0
+                    id: faixaBloqueadas
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: faixaBloqueadas.notaDoSubtitulo }
+                    // A faixa fica fixa. Só o título encaminha o arrasto
+                    // à lista de peças, sem cobrir a contagem nem os motivos.
+                    PointHandler {
+                        parent: faixaBloqueadas.rotuloDoTitulo
+                        enabled: lista.interactive && lista.contentHeight > lista.height
+                        property real inicio
+                        property bool rolando
+                        onActiveChanged: {
+                            if (active) {
+                                rolando = false
+                                lista.cancelFlick()
+                                inicio = lista.contentY
+                            }
+                        }
+                        onPointChanged: {
+                            if (!active) return
+                            const dy = point.scenePressPosition.y - point.scenePosition.y
+                            const dx = point.scenePosition.x - point.scenePressPosition.x
+                            if (!rolando && Math.abs(dy) <= Math.max(dragThreshold, Math.abs(dx)))
+                                return
+                            rolando = true
+                            const fim = lista.originY + lista.contentHeight - lista.height
+                            lista.contentY = Math.max(lista.originY, Math.min(fim, inicio + dy))
+                        }
+                    }
                     titulo: "Não saem agora"
                     subtitulo: tela.bloqueadas.length === 1 ? "1 peça" : tela.bloqueadas.length + " peças"
                     color: Tema.rosa
@@ -515,6 +544,8 @@ FocusScope {
                                 Layout.fillWidth: true
                             }
                             Text {
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso {}
                                 text: travada.modelData.etiqueta.bloqueio
                                 textFormat: Text.PlainText
                                 color: Tema.tintaSuaveDaFaixa(travada.par)
@@ -553,6 +584,7 @@ FocusScope {
 
             // ---------- Folha ----------
             Flickable {
+                ArrastoLista {}
                 objectName: "rolagemDaFolha"
                 visible: !Tema.estreito || tela.parte === "folha"
                 Layout.fillWidth: Tema.estreito
@@ -623,7 +655,8 @@ FocusScope {
                                                : vai ? Qt.rgba(Tema.verdeEscuro.r, Tema.verdeEscuro.g, Tema.verdeEscuro.b, 0.35)
                                                : usada ? Tema.sombra(0.08) : Qt.rgba(Tema.dourado.r, Tema.dourado.g, Tema.dourado.b, 0.28)
                                         HoverHandler { cursorShape: Qt.PointingHandCursor }
-                                        TapHandler { onTapped: tela.inicio = index + 1 }
+                                        PressaoLinha { id: pressaoLinha1 }
+                                        TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.inicio = index + 1 } }
                                     }
                                 }
                             }

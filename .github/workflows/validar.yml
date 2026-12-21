@@ -353,7 +353,13 @@ jobs:
           for t in app/testes/qml_*.py; do
             nome=$(basename "$t" .py)
             echo "=== $nome" | tee -a saida_telas/qml.txt
-            if timeout 600 /usr/bin/python3 -I "$t" "$PWD" 2>&1 | tee -a saida_telas/qml.txt; then
+            opcoes=()
+            limite=600
+            if [ "$nome" = qml_t019_min ]; then
+              limite=1800
+              opcoes=(--partes)
+            fi
+            if timeout "$limite" /usr/bin/python3 -I "$t" "$PWD" "${opcoes[@]}" 2>&1 | tee -a saida_telas/qml.txt; then
               printf '%s\tok\n' "$nome" >> saida_telas/qml-resultado.txt
             else
               printf '%s\tfalhou\n' "$nome" >> saida_telas/qml-resultado.txt

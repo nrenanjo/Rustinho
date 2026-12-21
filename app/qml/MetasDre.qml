@@ -57,6 +57,7 @@ Painel {
     contentItem: ColumnLayout {
         spacing: 12
         Flickable {
+            ArrastoLista {}
             id: rolagemDasMetas
             objectName: "rolagemDasMetas"
             Layout.fillWidth: true

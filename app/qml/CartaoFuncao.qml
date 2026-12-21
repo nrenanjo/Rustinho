@@ -169,9 +169,10 @@ Rectangle {
         id: sobre
         cursorShape: cartao.item.disponivel ? Qt.PointingHandCursor : Qt.ArrowCursor
     }
+    PressaoLinha { id: pressaoLinha1 }
     TapHandler {
-        onTapped: cartao.abrir()
+        onTapped: p => { if (pressaoLinha1.clique(p)) cartao.abrir() }
         // No celular: segurar o dedo fixa ou solta (se houver vaga).
-        onLongPressed: if (cartao.item.fixo || cartao.item.podeFixar !== false) cartao.fixar()
+        onLongPressed: if (!pressaoLinha1.arrastou && (cartao.item.fixo || cartao.item.podeFixar !== false)) cartao.fixar()
     }
 }

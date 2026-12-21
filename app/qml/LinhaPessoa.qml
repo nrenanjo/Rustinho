@@ -44,15 +44,30 @@ Rectangle {
         ColumnLayout {
             spacing: 1
             Layout.fillWidth: true
-            Text {
-                text: (linha.item.nome || "") + (linha.item.ativo ? "" : "  (inativo)")
-                textFormat: Text.PlainText
-                color: linha.corTexto
-                font.family: Tema.fonteLinha
-                font.weight: Font.Bold
-                font.pixelSize: Tema.estreito ? 20 : 22
-                elide: Text.ElideRight
+            RowLayout {
+                spacing: 8
                 Layout.fillWidth: true
+
+                Text {
+                    text: linha.item.nome || ""
+                    textFormat: Text.PlainText
+                    color: linha.corTexto
+                    font.family: Tema.fonteLinha
+                    font.weight: Font.Bold
+                    font.pixelSize: Tema.estreito ? 20 : 22
+                    elide: Text.ElideRight
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                }
+                Text {
+                    text: "(inativo)"
+                    textFormat: Text.PlainText
+                    visible: linha.item.ativo === false
+                    color: Tema.tintaSuaveNo(linha.color)
+                    font.family: Tema.texto
+                    font.weight: Font.DemiBold
+                    font.pixelSize: 14
+                }
             }
             Text {
                 text: {
@@ -103,5 +118,6 @@ Rectangle {
         id: sobre
         cursorShape: Qt.PointingHandCursor
     }
-    TapHandler { onTapped: linha.abrir() }
+    PressaoLinha { id: pressaoLinha1 }
+    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
 }

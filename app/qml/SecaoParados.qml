@@ -132,6 +132,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
             objectName: "listaDoEstoque"
@@ -185,7 +186,8 @@ FocusScope {
                             font.pixelSize: 20
                             elide: Text.ElideRight
                             Layout.fillWidth: true
-                            TapHandler { onTapped: secao.janela.abrir("TelaPeca", { produtoId: linha.p.produtoId }) }
+                            PressaoLinha { id: pressaoLinha1 }
+                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: linha.p.produtoId }) } }
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
                         }
                         Text {

@@ -73,7 +73,8 @@ Rectangle {
                     font.pixelSize: 20
                     elide: Text.ElideRight
                     Layout.fillWidth: true
-                    TapHandler { onTapped: linha.abrirPeca() }
+                    PressaoLinha { id: pressaoLinha1 }
+                    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrirPeca() } }
                     HoverHandler { cursorShape: linha.item.produtoId ? Qt.PointingHandCursor : Qt.ArrowCursor }
                 }
                 Flow {
@@ -137,7 +138,8 @@ Rectangle {
                             }
                         }
                         HoverHandler { id: sobreEnc; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: linha.encomendar() }
+                        PressaoLinha { id: pressaoLinha2 }
+                        TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) linha.encomendar() } }
                     }
                 }
             }
@@ -206,6 +208,8 @@ Rectangle {
             }
         }
         Text {
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             visible: !!linha.item.erro
             text: linha.item.erro || ""
             textFormat: Text.PlainText

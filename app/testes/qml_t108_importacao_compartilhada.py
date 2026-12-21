@@ -34,6 +34,7 @@ teste quebrado, que o qmltestrunner rejeitaria como "Incomplete binding" sem diz
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -622,13 +623,16 @@ TestCase {
 
 def runner():
     """O qmltestrunner do Qt 6 (o /usr/bin/qmltestrunner pode ser o do Qt 5)."""
+    indicado = os.environ.get("RUSTINHO_QMLTESTRUNNER")
+    if indicado:
+        return os.path.abspath(indicado)
     candidatos = []
     if os.environ.get("QT_ROOT_DIR"):
         candidatos.append(os.path.join(os.environ["QT_ROOT_DIR"], "bin", "qmltestrunner"))
     candidatos += ["/usr/lib/qt6/bin/qmltestrunner", shutil.which("qmltestrunner6") or "", shutil.which("qmltestrunner") or ""]
     for c in candidatos:
         if c and os.path.exists(c):
-            return c
+            return os.path.abspath(c)
     sys.exit("falta o qmltestrunner do Qt 6")
 
 
@@ -656,6 +660,30 @@ def resolver_por_item(qml):
             if marca in fonte:
                 achados.append(f"{nome}: {marca}")
     return achados
+
+
+def executar_qml(programa, pasta, arquivo, esperado=None):
+    print(f"T108 {arquivo} runner={programa} Qt esperado={esperado or '6.x'}", flush=True)
+    r = subprocess.run([programa, "-import", pasta, "-input", os.path.join(pasta, arquivo), "-o", "-,txt"],
+                       env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1"),
+                       capture_output=True, text=True, errors="replace")
+    rc = r.returncode
+    sinal = signal.Signals(-rc).name if rc < 0 else "nenhum"
+    m = re.search(r"^Config: Using QtTest library (6\.\d+\.\d+), Qt \1 ", r.stdout, re.M)
+    qt = m.group(1) if m else None
+    print(f"T108 {arquivo} retorno={rc} sinal={sinal} Qt={qt or 'desconhecido'}", flush=True)
+    if arquivo == "tst_t108.qml" or rc or not qt or (esperado and esperado != qt):
+        print(r.stdout, end="", flush=True)
+    if r.stderr:
+        print(r.stderr, file=sys.stderr, end="", flush=True)
+    if rc:
+        sys.exit(rc if rc > 0 else 128 - rc)
+    if not qt or (esperado and esperado != qt):
+        sys.exit("T108: versão ausente ou divergente")
+    if arquivo == "tst_t108.qml" and not re.search(
+            r"^Totals: 32 passed, 0 failed, 0 skipped, 0 blacklisted,", r.stdout, re.M):
+        sys.exit("T108: resultado incompleto")
+    return qt
 
 
 def main():
@@ -726,11 +754,11 @@ def main():
             f.write("module falsos\nsingleton Api 1.0 Api.qml\nsingleton Tema 1.0 Tema.qml\n")
         with open(os.path.join(pasta, "tst_t108.qml"), "w", encoding="utf-8") as f:
             f.write(teste)
-        r = subprocess.run([runner(), "-import", pasta, "-input", os.path.join(pasta, "tst_t108.qml")],
-                           env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), capture_output=True, text=True,
-                           errors="replace")
-        print(r.stdout + r.stderr)
-        sys.exit(r.returncode)
+        programa = runner()
+        with open(os.path.join(pasta, "tst_versao.qml"), "w", encoding="utf-8") as f:
+            f.write('import QtQuick\nimport QtTest\nTestCase { name: "Versao"; function test_qt() { verify(true) } }\n')
+        qt = executar_qml(programa, pasta, "tst_versao.qml", os.environ.get("RUSTINHO_QT_ESPERADO"))
+        executar_qml(programa, pasta, "tst_t108.qml", qt)
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
 

@@ -8,6 +8,8 @@ Rectangle {
     id: faixa
     property string titulo: ""
     property string subtitulo: ""
+    property alias rotuloDoTitulo: rotuloTitulo
+    property alias notaDoSubtitulo: notaSubtitulo
     property color corTitulo: Tema.apagadoNo(palette.window)
     property int preenchimento: Tema.estreito ? 16 : 22
     property alias espacamento: coluna.spacing

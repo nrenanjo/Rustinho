@@ -75,6 +75,7 @@ FocusScope {
     MetasDre { id: metas }
 
     Flickable {
+        ArrastoLista {}
         id: rolagem
         objectName: "rolagemDaDre"
         anchors.fill: parent
@@ -109,6 +110,8 @@ FocusScope {
                         Layout.fillWidth: true
                         Rotulo { text: secao.d ? secao.d.periodo.rotulo + (secao.d.vendedor ? " · " + secao.d.vendedor : "") : "" }
                         Text {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { visible: !!secao.d && (secao.d.estado === "incompleto" || secao.d.estado === "sem_dados") }
                             text: secao.d ? secao.d.estadoTexto : ""
                             textFormat: Text.PlainText
                             color: Tema.tinta
@@ -203,7 +206,8 @@ FocusScope {
                                 }
                             }
                             HoverHandler { id: sobre; cursorShape: linhaDre.modelData.detalhavel ? Qt.PointingHandCursor : Qt.ArrowCursor }
-                            TapHandler { enabled: linhaDre.modelData.detalhavel; onTapped: secao.abrirLinha(linhaDre.modelData.id) }
+                            PressaoLinha { id: pressaoLinha1 }
+                            TapHandler { enabled: linhaDre.modelData.detalhavel; onTapped: p => { if (pressaoLinha1.clique(p)) secao.abrirLinha(linhaDre.modelData.id) } }
                         }
                     }
                     Nota {
@@ -223,6 +227,9 @@ FocusScope {
                     Layout.alignment: Qt.AlignTop
 
                     Faixa {
+                        id: pendenciasDre
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: pendenciasDre }
                         visible: !!secao.d && secao.d.pendencias.length > 0
                         titulo: "Pendências"
                         subtitulo: "deixam o resultado incompleto"
@@ -244,7 +251,8 @@ FocusScope {
                                 wrapMode: Text.WordWrap
                                 Layout.fillWidth: true
                                 HoverHandler { enabled: pend.abre; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { enabled: pend.abre; onTapped: secao.abrirLinha(pend.modelData.codigo) }
+                                PressaoLinha { id: pressaoLinha2 }
+                                TapHandler { enabled: pend.abre; onTapped: p => { if (pressaoLinha2.clique(p)) secao.abrirLinha(pend.modelData.codigo) } }
                             }
                         }
                     }
@@ -305,6 +313,8 @@ FocusScope {
                             }
                         }
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!secao.d && !secao.d.resultadoComparavel
                             text: "Despesas e resultado não se comparam aqui: os períodos não têm as mesmas contas mensais."
                             font.pixelSize: 13
@@ -339,6 +349,9 @@ FocusScope {
                     }
 
                     Faixa {
+                        id: calculoDre
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: calculoDre }
                         visible: !!secao.d && secao.d.avisos.length > 0
                         titulo: "Como foi calculado"
                         color: Tema.pergaminho
@@ -481,7 +494,8 @@ FocusScope {
                             item: ({ nome: modelData.categoria, detalhe: modelData.grupo, valor: modelData.valor, parte: modelData.parte, percentual: "" })
                             cor: Tema.vermelho
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: secao.abrirCategoria(modelData.categoria, modelData.valor) }
+                            PressaoLinha { id: pressaoLinha3 }
+                            TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) secao.abrirCategoria(modelData.categoria, modelData.valor) } }
                         }
                     }
                     Nota {

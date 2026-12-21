@@ -40,6 +40,7 @@ FocusScope {
     readonly property bool telaMinima: Tema.baixo && Tema.largura < 420
 
     Flickable {
+        ArrastoLista {}
         id: rolagemDoFinanceiro
         objectName: "rolagemDoFinanceiro"
         anchors.fill: parent

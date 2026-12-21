@@ -77,8 +77,9 @@ Item {
                     }
                 }
                 HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
+                PressaoLinha { id: pressaoLinha1 }
                 TapHandler {
-                    onTapped: pilulas.escolhido(celula.modelData.id)
+                    onTapped: p => { if (pressaoLinha1.clique(p)) pilulas.escolhido(celula.modelData.id) }
                 }
             }
         }

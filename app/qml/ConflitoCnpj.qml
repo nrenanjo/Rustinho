@@ -35,6 +35,7 @@ Painel {
         spacing: 12
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -100,6 +101,9 @@ Painel {
                         Item { Layout.fillHeight: true }
                     }
                     Faixa {
+                        id: destinatarioXml
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: destinatarioXml }
                         titulo: "CNPJ no XML (destinatário)"
                         corTitulo: Tema.vermelho
                         color: Tema.rosa
@@ -125,6 +129,8 @@ Painel {
                 }
                 // D-IMG-3: avisa como revelar os CNPJs sem mudar a regra de sigilo ("Mostrar valores").
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: Tema.oculto
                     // 016 T080: o olho é só um ícone, junto dos botões do topo.
                     text: "Os CNPJs estão escondidos. Toque no olho, no topo da tela, para comparar."
@@ -182,6 +188,7 @@ Painel {
                     titulo: janelaConflito.conflito ? "Itens da nota (" + janelaConflito.conflito.itens.length + ")" : ""
                     Layout.fillWidth: true
                     ListView {
+                        ArrastoLista {}
                         id: itens
                         Layout.fillWidth: true
                         Layout.preferredHeight: Math.min(contentHeight, 240)
@@ -251,6 +258,8 @@ Painel {
 
                 // Aviso compacto (sem título de Faixa) para caber inteiro em 1280x760 sem cortar nem rolar.
                 Rectangle {
+                    MouseArea { anchors.fill: parent }
+                    ProtecaoAviso {}
                     color: Tema.atencao
                     palette.window: Tema.superficie(color)
                     radius: Tema.raio

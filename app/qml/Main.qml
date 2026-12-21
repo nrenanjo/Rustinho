@@ -794,6 +794,7 @@ ApplicationWindow {
             }
             // T022: na janela estreita, com o QR em cima, o miolo rola se não couber, e o "Anotei" fica sempre à vista.
             Flickable {
+                ArrastoLista {}
                 id: rolagemDoCodigo
                 implicitHeight: mioloDoCodigo.implicitHeight
                 contentHeight: mioloDoCodigo.implicitHeight

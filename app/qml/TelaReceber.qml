@@ -404,6 +404,7 @@ FocusScope {
     // parcelas tem altura mínima e o Receber tudo fica alcançável. Com altura de sobra, nada muda (a coluna enche a
     // tela e a rolagem não rola). Antes, no celular deitado, o Receber tudo ficava cortado e nenhuma parcela à vista.
     Flickable {
+        ArrastoLista {}
         id: rolagemDaTela
         // A geometria da rolagem da tela para os roteiros (GEO:rolagemDaTelaReceber).
         objectName: "rolagemDaTelaReceber"
@@ -438,6 +439,8 @@ FocusScope {
                 subtitulo: "Crediário e convênio: quem deve, quanto e quando vence"
                 Layout.fillWidth: true
                 Rotulo {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { visible: tela.rascunhoFalhou }
                     visible: tela.rascunhoStatus !== ""
                     text: tela.rascunhoStatus
                     color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -551,6 +554,7 @@ FocusScope {
                         }
                     }
                     ListView {
+                        ArrastoLista {}
                         id: lista
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -703,6 +707,7 @@ FocusScope {
                         }
 
                         ListView {
+                            ArrastoLista {}
                             id: listaParcelas
                             // A geometria da lista para os roteiros (GEO:listaDeParcelas): a parcela "à vista" é a que
                             // está dentro do recorte dela (R2 da revisão da T040).
@@ -737,6 +742,8 @@ FocusScope {
 
                             // Recebimentos (embaixo das parcelas)
                             footer: ColumnLayout {
+                                // O rodapé invisível também entra no contentHeight do ListView.
+                                height: visible ? implicitHeight : 0
                                 width: listaParcelas.width
                                 spacing: 5
                                 visible: !!tela.conta && tela.conta.recebimentos.length > 0
@@ -899,6 +906,7 @@ FocusScope {
             // Receber ficam sempre à vista, embaixo. Achado na validação da integ8 (16/11/2026; lacuna 14, caso 7 no
             // celular: o Receber cortado no pé da tela, sem como rolar).
             Flickable {
+                ArrastoLista {}
                 id: rolagemPagar
                 clip: true
                 contentWidth: width
@@ -1010,6 +1018,8 @@ FocusScope {
                         }
                     }
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: pagar.erro !== ""
                         text: pagar.erro
                         textFormat: Text.PlainText
@@ -1028,6 +1038,8 @@ FocusScope {
                 }
             }
             Text {
+                readonly property bool ehAviso: true
+                ProtecaoAviso { visible: !!pagar.calc && (!!pagar.calc.erro || parent.resta) }
                 readonly property bool sobra: !!pagar.calc && pagar.calc.troco !== "0,00"
                 readonly property bool resta: !!pagar.calc && pagar.calc.continuaDevendo !== "0,00"
                 text: !pagar.calc ? "" : pagar.calc.erro ? pagar.calc.erro
@@ -1181,6 +1193,7 @@ FocusScope {
             // não cabe na janela (celular, celular deitado, 12 parcelas na prévia); a mensagem e o botão Lançar ficam
             // sempre à vista, embaixo. Antes, o Lançar ficava abaixo da borda, sem rolagem que o trouxesse.
             Flickable {
+                ArrastoLista {}
                 id: rolagemLancar
                 // A geometria do miolo para os roteiros (GEO:rolagemDoLancar).
                 objectName: "rolagemDoLancar"
@@ -1254,7 +1267,8 @@ FocusScope {
                                 font.pixelSize: 15
                             }
                             HoverHandler { id: sobreCliente; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: parent.escolher() }
+                            PressaoLinha { id: pressaoLinha1 }
+                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) parent.escolher() } }
                         }
                     }
                     Campo {
@@ -1315,6 +1329,8 @@ FocusScope {
                 }
             }
             Text {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 visible: lancar.erro !== ""
                 text: lancar.erro
                 textFormat: Text.PlainText

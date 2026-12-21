@@ -42,6 +42,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaDeClientesDoPainel"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -102,7 +103,8 @@ FocusScope {
                             font.pixelSize: 20
                             elide: Text.ElideRight
                             Layout.fillWidth: true
-                            TapHandler { onTapped: secao.janela.abrir("TelaPessoa", { pessoaId: linha.c.clienteId, papel: "cliente" }) }
+                            PressaoLinha { id: pressaoLinha1 }
+                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.janela.abrir("TelaPessoa", { pessoaId: linha.c.clienteId, papel: "cliente" }) } }
                             HoverHandler { cursorShape: Qt.PointingHandCursor }
                         }
                         Item {

@@ -720,6 +720,8 @@ ColumnLayout {
     }
 
     Text {
+        readonly property bool ehAviso: true
+        ProtecaoAviso {}
         text: campo.erro
         textFormat: Text.PlainText
         visible: text !== ""
@@ -748,6 +750,7 @@ ColumnLayout {
         contentItem: Item {
             implicitHeight: vista.contentHeight
             ListView {
+                ArrastoLista { id: arrastoLista1 }
                 id: vista
                 anchors.fill: parent
                 implicitHeight: contentHeight
@@ -755,6 +758,7 @@ ColumnLayout {
                 currentIndex: -1
                 boundsBehavior: Flickable.StopAtBounds
                 delegate: ItemDelegate {
+                    PointHandler { onGrabChanged: (t, p) => arrastoLista1.observar(t, p) }
                     id: sugestao
                     required property var modelData
                     required property int index

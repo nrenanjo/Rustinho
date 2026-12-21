@@ -859,6 +859,8 @@ FocusScope {
             }
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool ehAviso: true
+                ProtecaoAviso { visible: tela.rascunhoFalhou }
                 visible: tela.alterado && tela.rascunhoStatus !== ""
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -866,6 +868,8 @@ FocusScope {
                 Layout.rightMargin: 6
             }
             Rotulo {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 visible: tela.alterado
                 text: "Não salvo"
                 color: Tema.vermelhoNo(palette.window)
@@ -903,6 +907,7 @@ FocusScope {
         }
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -940,6 +945,9 @@ FocusScope {
                         Layout.fillWidth: true
 
                         Nota {
+                            id: pecaApagada
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { parent: rolagem.contentItem; limite: pecaApagada }
                             objectName: "notaApagada"
                             visible: tela.apagada
                             text: "Esta peça foi apagada. Ela não aparece mais nas listas nem nas buscas, e nada nela "
@@ -951,6 +959,9 @@ FocusScope {
 
                         // R13 (DP-42): a peça juntada em outra (não volta a ser usada) e as juntadas nesta.
                         Nota {
+                            id: juncao
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { parent: rolagem.contentItem; limite: juncao }
                             objectName: "notaJuntada"
                             visible: !!tela.ficha && (!!tela.ficha.juntadaCom || (Array.isArray(tela.ficha.juntadas) && tela.ficha.juntadas.length > 0))
                             text: !tela.ficha ? ""
@@ -1016,6 +1027,9 @@ FocusScope {
                             // letras ou tamanho fora do padrão): fica guardado e a peça
                             // é achada por ele, mas não vai à nota como GTIN.
                             Balao {
+                                id: indicadorGtin
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso { parent: rolagem.contentItem; limite: indicadorGtin }
                                 objectName: "naoGtinFicha"
                                 readonly property bool manterLargura: true
                                 readonly property string limpo: codigoBarras.texto.replace(/\s+/g, "")
@@ -1039,6 +1053,9 @@ FocusScope {
                         }
                         // Código a definir, ou código que também leva a outra peça.
                         Text {
+                            id: codigoDaFicha
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { parent: rolagem.contentItem; limite: codigoDaFicha }
                             visible: !!tela.ficha && !!tela.ficha.codigoAviso
                             text: tela.ficha ? tela.ficha.codigoAviso : ""
                             textFormat: Text.PlainText
@@ -1133,7 +1150,8 @@ FocusScope {
                                                 font.pixelSize: 15
                                             }
                                             HoverHandler { id: sobreGrade; cursorShape: Qt.PointingHandCursor }
-                                            TapHandler { onTapped: tela.abrirOutro(itemGrade.modelData.id) }
+                                            PressaoLinha { id: pressaoLinha1 }
+                                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.abrirOutro(itemGrade.modelData.id) } }
                                         }
                                     }
                                 }
@@ -1402,6 +1420,9 @@ FocusScope {
                             }
                         }
                         Nota {
+                            id: prazoOferta
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { parent: rolagem.contentItem; limite: prazoOferta; visible: prazoOferta.visible && !!tela.ficha && tela.ficha.ofertaPreco !== '' && !tela.ficha.ofertaValendo && !tela.alterado }
                             visible: emOferta.checked
                             text: tela.ficha && tela.ficha.ofertaPreco !== "" && !tela.ficha.ofertaValendo && !tela.alterado
                                   ? "Esta oferta já venceu: a venda usa o preço normal."
@@ -1611,6 +1632,9 @@ FocusScope {
                                 }
                             }
                             Rectangle {
+                                id: quadroFiscal
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso { parent: rolagem.contentItem; limite: quadroFiscal; visible: quadroFiscal.visible && !!tela.tributacao && tela.tributacao.alerta !== '' }
                                 visible: !!tela.tributacao
                                 radius: Tema.raioCampo
                                 color: tela.tributacao && tela.tributacao.alerta !== "" ? Tema.rosa : Tema.vela(0.35)

@@ -56,9 +56,10 @@ Rectangle {
                 wrapMode: Tema.estreito ? Text.WordWrap : Text.NoWrap
                 maximumLineCount: 2
                 Layout.fillWidth: true
+                PressaoLinha { id: pressaoLinha1 }
                 TapHandler {
                     enabled: !linha.item.manual
-                    onTapped: linha.abrirVenda()
+                    onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrirVenda() }
                 }
                 HoverHandler { cursorShape: linha.item.manual ? Qt.ArrowCursor : Qt.PointingHandCursor }
             }

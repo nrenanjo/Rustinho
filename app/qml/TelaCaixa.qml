@@ -226,6 +226,7 @@ FocusScope {
 
             // ---------- Resumo ou abertura ----------
             Flickable {
+                ArrastoLista {}
                 id: rolagemDoResumo
                 visible: !Tema.estreito || tela.parte === "resumo" || !tela.aberto
                 Layout.fillWidth: Tema.estreito
@@ -249,6 +250,8 @@ FocusScope {
                         corTitulo: tela.estado && tela.estado.caixaDaLoja ? Tema.verdeEscuro : Tema.tinta
                         Layout.fillWidth: true
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { visible: tela.foraDaGaveta && !tela.estado.caixaDaLoja }
                             text: !tela.foraDaGaveta ? ""
                                   : tela.estado.caixaDaLoja
                                     ? "As vendas deste computador entram no caixa do " + tela.nomeDaGaveta + ", aberto "
@@ -510,6 +513,7 @@ FocusScope {
                 Layout.fillHeight: true
                 Rotulo { text: tela.aberto ? "Vendas deste caixa" : "" }
                 ListView {
+                    ArrastoLista {}
                     id: lista
                     Layout.fillWidth: true
                     Layout.fillHeight: true

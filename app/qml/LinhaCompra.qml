@@ -206,7 +206,8 @@ Rectangle {
         id: sobre
         cursorShape: Qt.PointingHandCursor
     }
-    TapHandler { onTapped: linha.abrir() }
+    PressaoLinha { id: pressaoLinha1 }
+    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
     // R11 (D-AUD-9) e decisão 5 do proprietário (25/11/2026): a compra é alcançável pelo teclado. O Tab chega na
     // linha (o contorno mostra o foco) e segue para o botão dela; o Enter (ou o espaço) abre a compra, como o clique.
     activeFocusOnTab: true

@@ -80,6 +80,7 @@ FocusScope {
     // tamanhos menores: com 5 usuários, todos os nomes, a senha e o Entrar
     // cabem ou ficam ao alcance da rolagem.
     Flickable {
+        ArrastoLista {}
         id: rolagem
         anchors.fill: parent
         contentHeight: Math.max(height, coluna.implicitHeight + 2 * Tema.margem)
@@ -169,7 +170,8 @@ FocusScope {
                             Keys.onEnterPressed: tela.escolher(cartao.index)
                             Keys.onSpacePressed: tela.escolher(cartao.index)
                         }
-                        TapHandler { onTapped: tela.escolher(cartao.index) }
+                        PressaoLinha { id: pressaoLinha1 }
+                        TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.escolher(cartao.index) } }
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                     }
                 }

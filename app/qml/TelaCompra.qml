@@ -460,6 +460,7 @@ FocusScope {
 
             // Itens
             ListView {
+                ArrastoLista {}
                 visible: !Tema.estreito || tela.parte === "itens"
                 id: lista
                 Layout.fillWidth: true
@@ -477,6 +478,8 @@ FocusScope {
                     // PEND-09: assinatura do emitente e autorização da SEFAZ (uma faixa só).
                     Rectangle {
                         id: avisoConferencia
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.compra && (tela.compra.assinaturaTexto !== "" || tela.compra.autorizacaoTexto !== "")
                         y: avisoTopo.visible ? avisoTopo.height + 10 : 0
                         width: parent.width
@@ -529,6 +532,8 @@ FocusScope {
                     }
                     Rectangle {
                         id: avisoTopo
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.compra && (tela.compra.avisoDestinatario !== "" || tela.compra.situacao === "estornada")
                         width: parent.width
                         height: textoAviso.implicitHeight + 20
@@ -573,6 +578,7 @@ FocusScope {
 
             // Resumo
             Flickable {
+                ArrastoLista {}
                 visible: !Tema.estreito || tela.parte === "nota"
                 Layout.preferredWidth: Tema.estreito ? -1 : 380
                 Layout.fillWidth: Tema.estreito
@@ -588,6 +594,8 @@ FocusScope {
 
                     Faixa {
                         id: paraLancar
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: paraLancar; visible: paraLancar.falta }
                         visible: tela.rascunho
                         // PEND-09: sem a autorização comprovada também falta algo.
                         readonly property bool falta: !!tela.compra && (tela.compra.pendentes > 0 || !tela.compra.podeLancar)
@@ -717,6 +725,8 @@ FocusScope {
                             }
                         }
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!tela.compra && tela.compra.duplicatas.length === 0
                             text: "A nota não traz parcelas. Se for a prazo, lance no Financeiro (A pagar)."
                             font.pixelSize: 13

@@ -471,12 +471,12 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
-        for nome in ("Aviso.qml", "Icone.qml"):
+        for nome in ("Aviso.qml", "Icone.qml", "ProtecaoAviso.qml", "TravaRolagem.qml"):
             shutil.copy(os.path.join(RAIZ, "app", "qml", nome), os.path.join(mod, nome))
         with open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8") as f:
             f.write(TEMA)
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nAviso 1.0 Aviso.qml\nIcone 1.0 Icone.qml\n")
+            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nAviso 1.0 Aviso.qml\nIcone 1.0 Icone.qml\nProtecaoAviso 1.0 ProtecaoAviso.qml\nTravaRolagem 1.0 TravaRolagem.qml\n")
         with open(os.path.join(pasta, "tst_aviso_estados_016.qml"), "w", encoding="utf-8") as f:
             f.write(TESTE)
         r = subprocess.run([qmltestrunner, "-import", pasta, "-input",

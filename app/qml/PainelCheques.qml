@@ -112,6 +112,8 @@ Rectangle {
             }
         }
         Text {
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             visible: text !== ""
             text: painel.calc && painel.calc.erro && painel.calc.campo !== "chequeNumero" ? painel.calc.erro : ""
             textFormat: Text.PlainText

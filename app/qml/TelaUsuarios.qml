@@ -262,6 +262,7 @@ FocusScope {
                 Layout.fillWidth: true
             }
             ListView {
+                ArrastoLista {}
                 id: lista
                 objectName: "listaDeUsuarios"
                 // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -339,7 +340,8 @@ FocusScope {
                         }
                     }
                     HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: tela.editar(linha.modelData) }
+                    PressaoLinha { id: pressaoLinha1 }
+                    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.editar(linha.modelData) } }
                 }
             }
         }
@@ -358,6 +360,7 @@ FocusScope {
             Layout.topMargin: Tema.estreito ? 0 : 92
             spacing: 6
         ScrollView {
+            ArrastoLista {}
             id: rolagemDaFicha
             objectName: "rolagemDaFicha"
             Layout.fillWidth: true
@@ -406,6 +409,8 @@ FocusScope {
                 enabled: !tela.gerenteDaBeta
             }
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 objectName: "notaGerenteTravado"
                 visible: tela.gerenteDaBeta
                 text: tela.editando && tela.editando.voce
@@ -416,6 +421,8 @@ FocusScope {
             }
             // 010 (T018; desenho A §8.2, R10b): mais de uma conta de gerente na mesma pessoa (só num ataque).
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 objectName: "notaDuasContas"
                 visible: !!(tela.editando && tela.editando.contasDeGerente > 1)
                 text: "Há duas contas de gerente para esta pessoa. Se uma delas não foi criada por ela, avise os outros gerentes."
@@ -451,6 +458,8 @@ FocusScope {
             // 010 (T021, P2; desenho A §5.5, PD1): quantos gerentes ainda dá para criar. Com 0, o texto do núcleo
             // com o porquê (`acao::pode_criar`: sem vagas, sem mudanças ou a loja no limite de contas).
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso { visible: tela.podeCriar === 0 }
                 objectName: "notaPodeCriar"
                 visible: tela.cabeTornarGerente && typeof tela.podeCriar === "number"
                 text: tela.podeCriar === 0
@@ -460,6 +469,8 @@ FocusScope {
                 Layout.fillWidth: true
             }
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 objectName: "notaUltimaMudanca"
                 visible: virarGerente.checked && tela.mudancasRestantes === 1
                 // T023 (§3.1): só o que a Beta faz (sair da loja é da fase C).

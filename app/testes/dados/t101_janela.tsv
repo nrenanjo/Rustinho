@@ -1,6 +1,28 @@
 arquivo	categoria	membro	contexto	contagem
 app/qml/AjusteEstoque.qml	estrutura	ApplicationWindow.window	Painel#ajuste/confirmar	1
 app/qml/AjusteEstoque.qml	membro	chamarGerente	Painel#ajuste/confirmar	1
+app/qml/ArrastoLista.qml	alcance	Hidden	PointHandler#gesto/property:retomada/Item#quadro/PointHandler#parada/property:visivel	1
+app/qml/ArrastoLista.qml	alcance	active	PointHandler#gesto/property:retomada/Item#quadro/PointHandler#parada/property:disponivel	1
+app/qml/ArrastoLista.qml	alcance	contentItem	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
+app/qml/ArrastoLista.qml	alcance	visibility	PointHandler#gesto/property:retomada/Item#quadro/PointHandler#parada/property:visivel	1
+app/qml/ArrastoLista.qml	estrutura	Window.window	PointHandler#gesto/property:retomada/Item#quadro/PointHandler#parada/property:janelaAtual	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["Window"],8,["gesto",".","area","?","gesto",".","area",".","Window",".","window",":","null"]]	PointHandler#gesto/property:retomada/Item#quadro/PointHandler#parada/property:janelaAtual	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","if","(","i","instanceof","Flickable","&&","i",".","contentHeight",">","i",".","height",")","return","gesto",".","area"]]	PointHandler#gesto/property:interna/TravaRolagem[1]/property:origem	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","{","if","(","i","instanceof","Flickable",")","return","i",".","contentItem","if","(","i",".","parent","&&","i",".","parent","===","gesto",".","area",".","T",".","Overlay",".","overlay",")","return","i","}"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","pai","=","item",".","parent",";","pai","&&","pai","!==","area",";","pai","=","pai",".","parent",")","if","(","pai",".","clip","&&","!","dentro","(","pai",",","p",")",")","return","false"]]	PointHandler#gesto/alcanca	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],13,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","if","(","i","instanceof","Flickable","&&","i",".","contentHeight",">","i",".","height",")","return","gesto",".","area"]]	PointHandler#gesto/property:interna/TravaRolagem[1]/property:origem	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],13,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","{","if","(","i","instanceof","Flickable",")","return","i",".","contentItem","if","(","i",".","parent","&&","i",".","parent","===","gesto",".","area",".","T",".","Overlay",".","overlay",")","return","i","}"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],15,["for","(","let","pai","=","item",".","parent",";","pai","&&","pai","!==","area",";","pai","=","pai",".","parent",")","if","(","pai",".","clip","&&","!","dentro","(","pai",",","p",")",")","return","false"]]	PointHandler#gesto/alcanca	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],17,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","if","(","i","instanceof","Flickable","&&","i",".","contentHeight",">","i",".","height",")","return","gesto",".","area"]]	PointHandler#gesto/property:interna/TravaRolagem[1]/property:origem	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],17,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","{","if","(","i","instanceof","Flickable",")","return","i",".","contentItem","if","(","i",".","parent","&&","i",".","parent","===","gesto",".","area",".","T",".","Overlay",".","overlay",")","return","i","}"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],19,["for","(","let","pai","=","item",".","parent",";","pai","&&","pai","!==","area",";","pai","=","pai",".","parent",")","if","(","pai",".","clip","&&","!","dentro","(","pai",",","p",")",")","return","false"]]	PointHandler#gesto/alcanca	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["if","(","i","instanceof","Flickable",")","return","i",".","contentItem"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],21,["for","(","let","i","=","gesto",".","area",".","parent",";","i",";","i","=","i",".","parent",")","if","(","i","instanceof","Flickable","&&","i",".","contentHeight",">","i",".","height",")","return","gesto",".","area"]]	PointHandler#gesto/property:interna/TravaRolagem[1]/property:origem	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],21,["if","(","i",".","parent","&&","i",".","parent","===","gesto",".","area",".","T",".","Overlay",".","overlay",")","return","i"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],30,["for","(","let","pai","=","item",".","parent",";","pai","&&","pai","!==","area",";","pai","=","pai",".","parent",")","if","(","pai",".","clip","&&","!","dentro","(","pai",",","p",")",")","return","false"]]	PointHandler#gesto/alcanca	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],34,["(","gesto",".","contato","||","parada",".","pressionada",")","&&","gesto",".","enabled","&&","gesto",".","area","&&","gesto",".","area",".","contentHeight",">","gesto",".","area",".","height","?","gesto",".","area",".","parent",":","null"]]	PointHandler#gesto/property:externas/TravaRolagem[2]/property:origem	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],6,["pronta","&&","parent","?","parent",".","parent",":","null"]]	PointHandler#gesto/property:area	1
+app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],8,["if","(","i",".","parent","&&","i",".","parent","===","gesto",".","area",".","T",".","Overlay",".","overlay",")","return","i"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
 app/qml/Botao.qml	estrutura	ApplicationWindow.window	Button#botao/MouseArea[1]/property:janela	1
 app/qml/Botao.qml	estrutura	ApplicationWindow.window	Button#botao/onPressed	1
 app/qml/Botao.qml	estrutura	alias:j	Button#botao/onPressed	3
@@ -122,6 +144,8 @@ app/qml/PerguntaMotivo.qml	estrutura	janela	Painel#motivo/terminar	1
 app/qml/PerguntaMotivo.qml	membro	oferecerReferencia	Painel#motivo/terminar	2
 app/qml/PrintDoCodigo.qml	membro	avisar	Item#printDoCodigo/salvar	4
 app/qml/PrintDoCodigo.qml	membro	confirmarComOutro	Item#printDoCodigo/salvar	1
+app/qml/ProtecaoAviso.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],12,["pressao",".","active","&&","parent",".","visible","&&","parent",".","enabled","?","parent",":","null"]]	Item[1]/TravaRolagem[1]/property:origem	1
+app/qml/ProtecaoAviso.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],17,["return","!","!","limite","&&","limite",".","visible","&&","limite",".","contains","(","limite",".","mapFromItem","(","parent",",","p",")",")"]]	Item[1]/QtObject#mascara/contains	1
 app/qml/RascunhoDaTela.qml	estrutura	janela	QtObject#r	1
 app/qml/RascunhoDaTela.qml	membro	chamarGerente	QtObject#r/concluir	1
 app/qml/RascunhoDaTela.qml	membro	confirmarDescarteOuAnotar	QtObject#r/sair	1
@@ -131,7 +155,7 @@ app/qml/RascunhoDaTela.qml	membro	voltar	QtObject#r/sair	3
 app/qml/SecaoBackup.qml	estrutura	ApplicationWindow.window	ColumnLayout#secao/property:janela	1
 app/qml/SecaoBackup.qml	estrutura	janela	ColumnLayout#secao	1
 app/qml/SecaoBackup.qml	membro	atualizarEstado	ColumnLayout#secao/Timer#esperaRestaurar/onTriggered	1
-app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/Faixa[5]/ColumnLayout[1]/RowLayout[1]/Botao[1]/onClicked	1
+app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/Faixa#faixaDrive/ColumnLayout[1]/RowLayout[1]/Botao[1]/onClicked	1
 app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/Timer#esperaRestaurar/onTriggered	3
 app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/agora	1
 app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/buscarNuvem	1
@@ -370,7 +394,7 @@ app/qml/TelaCompras.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaConfiguracoes.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaConfiguracoes.qml	estrutura	alias:j	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[8]/Repeater#listaReferencias/property:delegate/Rectangle#linhaRef/ColumnLayout#conteudoDaFaixa2/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela	1
-app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[20]/Text[1]/property:text	1
+app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[18]/Text[1]/property:text	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[2]/Nota[2]/property:visible	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[8]/Repeater#listaReferencias/property:delegate/Rectangle#linhaRef/ColumnLayout#conteudoDaFaixa2/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/Component.onCompleted	1
@@ -389,15 +413,15 @@ app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/recarregarReferen
 app/qml/TelaConfiguracoes.qml	estrutura	janelaAoSair	FocusScope#tela	1
 app/qml/TelaConfiguracoes.qml	estrutura	janelaAoSair	FocusScope#tela/Component.onCompleted	1
 app/qml/TelaConfiguracoes.qml	membro	abandonarGuia	FocusScope#tela/Component.onDestruction	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[16]/Repeater#listaRepetidos/property:delegate/Rectangle#grupo/ColumnLayout#colunaGrupo/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[16]/Repeater[1]/property:delegate/Rectangle#faixaDaLista6/RowLayout#conteudoDaFaixa6/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[16]/Repeater[3]/property:delegate/Rectangle#juntada/ColumnLayout#colunaJuntada/Linha[1]/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[16]/Repeater[4]/property:delegate/Rectangle#faixaDaLista7/RowLayout#conteudoDaFaixa7/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[16]/Repeater[5]/property:delegate/Rectangle#grupoPessoas/ColumnLayout#colunaPessoas/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater#listaRepetidos/property:delegate/Rectangle#grupo/ColumnLayout#colunaGrupo/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[1]/property:delegate/Rectangle#faixaDaLista6/RowLayout#conteudoDaFaixa6/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[3]/property:delegate/Rectangle#juntada/ColumnLayout#colunaJuntada/Linha[1]/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[4]/property:delegate/Rectangle#faixaDaLista7/RowLayout#conteudoDaFaixa7/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[5]/property:delegate/Rectangle#grupoPessoas/ColumnLayout#colunaPessoas/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	atualizarEstado	FocusScope#tela/salvar	1
 app/qml/TelaConfiguracoes.qml	membro	atualizarEstado	FocusScope#tela/salvarComputador	1
 app/qml/TelaConfiguracoes.qml	membro	atualizarEstado	FocusScope#tela/salvarGerente	1
-app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[15]/Botao[1]/onClicked	2
+app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaDiferencas/Botao[1]/onClicked	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/aprovarEsteComputador	1
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/cancelarConvite	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/carregar	1
@@ -426,7 +450,7 @@ app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/tentarSyncNovamente	
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/trocarSenha	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/usarConvite	1
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/verConvites	1
-app/qml/TelaConfiguracoes.qml	membro	chamarGerente	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[15]/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	chamarGerente	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaDiferencas/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	chamarGerente	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[8]/Repeater#listaReferencias/property:delegate/Rectangle#linhaRef/ColumnLayout#conteudoDaFaixa2/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	chamarGerente	FocusScope#tela/arquivarPendencia	1
 app/qml/TelaConfiguracoes.qml	membro	chamarGerente	FocusScope#tela/cancelarConvite	1
@@ -466,7 +490,7 @@ app/qml/TelaConfiguracoes.qml	membro	destacarAlvo	FocusScope#tela/gerarConvite	1
 app/qml/TelaConfiguracoes.qml	membro	encerrarValidacaoProgressiva	FocusScope#tela/onSecaoChanged	2
 app/qml/TelaConfiguracoes.qml	membro	encerrarValidacaoProgressiva	FocusScope#tela/salvar	1
 app/qml/TelaConfiguracoes.qml	membro	encerrarValidacaoProgressiva	FocusScope#tela/salvarComputador	1
-app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[20]/Text[1]/property:text	2
+app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[18]/Text[1]/property:text	2
 app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[2]/Nota[2]/property:visible	3
 app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/carregarCaixas	3
 app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/carregarMudancas	3
@@ -567,7 +591,7 @@ app/qml/TelaFiscal.qml	membro	confirmar	FocusScope#tela/desligarFiscal	1
 app/qml/TelaFiscal.qml	membro	confirmar	FocusScope#tela/encerrarRegra	1
 app/qml/TelaFiscal.qml	membro	confirmar	FocusScope#tela/excluirRegra	1
 app/qml/TelaFiscal.qml	membro	encerrarValidacaoProgressiva	FocusScope#tela/property:ListaPecas/ColumnLayout#listaPecas/Repeater[1]/property:delegate/Rectangle#faixaDaLista/TapHandler[1]/onTapped	1
-app/qml/TelaFiscal.qml	membro	guiar	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#tudo/Faixa[1]/Botao[1]/onClicked	1
+app/qml/TelaFiscal.qml	membro	guiar	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#tudo/Faixa#requisitoLoja/Botao[1]/onClicked	1
 app/qml/TelaFiscal.qml	membro	retornandoDeF11	FocusScope#tela/StackView.onActivated	1
 app/qml/TelaFiscal.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaFiscal.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],12,["if","(","tela",".","janela",")","tela",".","janela",".","encerrarValidacaoProgressiva","(","tela",")"]]	FocusScope#tela/property:ListaPecas/ColumnLayout#listaPecas/Repeater[1]/property:delegate/Rectangle#faixaDaLista/TapHandler[1]/onTapped	1
@@ -925,3 +949,4 @@ app/qml/TelaVender.qml	membro	substituir	FocusScope#tela/ColumnLayout[1]/Pilulas
 app/qml/TelaVender.qml	membro	temJanelinhaAberta	FocusScope#tela/abrirReceber	1
 app/qml/TelaVender.qml	membro	voltar	FocusScope#tela/aoEsc	2
 app/qml/TelaVender.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],4,["receber",".","completar","(","parent",")"]]	FocusScope#tela/Painel#receber/property:contentItem/ColumnLayout[1]/Flickable#rolagemReceber/ColumnLayout#mioloReceber/Repeater#repFormas/property:delegate/Linha[1]/Botao[1]/onClicked	1
+app/qml/TravaRolagem.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],15,["for","(","let","i","=","origem",";","i",";","i","=","ancestrais","?","i",".","parent",":","null",")","if","(","i","instanceof","Flickable",")","reter","(","i",")"]]	QtObject[1]/onOrigemChanged	1

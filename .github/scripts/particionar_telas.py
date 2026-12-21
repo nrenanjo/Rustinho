@@ -21,10 +21,12 @@ Garantias de rigor:
 import argparse
 import ast
 import concurrent.futures
+import contextlib
 import glob
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -324,6 +326,13 @@ def catalogo(raiz):
                     "peso": PESOS_SEGUNDOS.get(uid, 120),
                 })
 
+        elif stem == "telas_rodape_listas":
+            unidades.append({
+                "id": stem, "roteiro": stem, "arquivo": rel,
+                "env": {"RUSTINHO_RODAPE_SO_CINZA": "1"},
+                "peso": PESOS_SEGUNDOS.get(stem, 90),
+            })
+
         elif stem == "telas_voltar_android":
             unidades.append({
                 "id": "telas_voltar_android__computador", "roteiro": stem, "arquivo": rel,
@@ -479,8 +488,22 @@ def executar_unidades(
         estourou = False
         try:
             with open(log_u, "w", encoding="utf-8", errors="replace") as lf:
-                p = subprocess.run(cmd, cwd=raiz, env=env, stdout=lf, stderr=subprocess.STDOUT, timeout=timeout_unidade)
-                codigo = p.returncode
+                with subprocess.Popen(cmd, cwd=raiz, env=env, stdout=lf, stderr=subprocess.STDOUT,
+                                      start_new_session=True) as p:
+                    try:
+                        codigo = p.wait(timeout=timeout_unidade)
+                    except subprocess.TimeoutExpired:
+                        # O Xvfb precisa receber SIGTERM para liberar o socket e o lock.
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(p.pid, signal.SIGTERM)
+                            fim = time.monotonic() + 2
+                            while time.monotonic() < fim:
+                                p.poll()
+                                os.killpg(p.pid, 0)
+                                time.sleep(0.05)
+                            os.killpg(p.pid, signal.SIGKILL)
+                        p.wait()
+                        raise
         except subprocess.TimeoutExpired:
             estourou = True
             with open(log_u, "a", encoding="utf-8") as lf:

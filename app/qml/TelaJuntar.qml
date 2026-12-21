@@ -118,6 +118,7 @@ FocusScope {
     }
 
     Flickable {
+        ArrastoLista {}
         id: rolagem
         anchors.fill: parent
         // 016, item 5: a rolagem começa abaixo do topo (a seta e o título).
@@ -171,6 +172,8 @@ FocusScope {
                     Layout.fillWidth: true
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: tela.codigo !== "" && !tela.cofreSistema
                     text: "Este computador não tem o cofre de senhas do sistema. A identidade deste caixa fica "
                           + "protegida dentro da pasta do Rustinho: não copie essa pasta para outro computador."
@@ -178,6 +181,8 @@ FocusScope {
                     Layout.fillWidth: true
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: tela.erroDoCodigo !== ""
                     text: "Não deu para preparar o código deste " + Tema.aparelho + ": " + tela.erroDoCodigo
                     color: Tema.vermelho
@@ -255,6 +260,8 @@ FocusScope {
                         implicitWidth: conteudoDaFaixa.implicitWidth + 16
                         Text {
                             id: conteudoDaFaixa
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { visible: !!modelData.erro }
                             x: 8
                             y: 4
                             width: faixaDaLista.width - 16

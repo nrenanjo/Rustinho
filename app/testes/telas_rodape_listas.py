@@ -28,6 +28,9 @@ existir, não se aplica (dito e contado).
     RUSTINHO_RODAPE_TELAS=Peças,Vender      (só algumas telas, pelo rótulo; os mutantes)
     RUSTINHO_RODAPE_RAPIDO=1                (só o cinza em 1366×768 e 340×480)
 
+Sem os filtros acima, a execução avulsa cobre as cinco rodadas e o teclado.
+Na CI, as rodadas noturnas, Cerejeira e movimento reduzido têm entradas próprias.
+
 Sempre pelo executor confinado (rede isolada), nunca junto de outra bateria de telas.
 """
 import json
@@ -664,7 +667,16 @@ def teclado_e_vazio(placar, fotos, pasta):
             r.fechar()
 
 
-def main():
+RODADAS = [
+    ("dely", TAMANHOS_CINZA, False),
+    ("dely_noite", TAMANHOS_OUTROS, False),
+    ("cerejeira", TAMANHOS_OUTROS, False),
+    ("cerejeira_noite", TAMANHOS_OUTROS, False),
+    ("dely", TAMANHOS_OUTROS, True),
+]
+
+
+def main(rodadas=RODADAS, teclado=True):
     placar = Placar()
     estatico(placar)
     for p in ("Xvfb", "xdotool", "import"):
@@ -690,11 +702,8 @@ def main():
         nav.cargo_teste({"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_MUITOS": str(MUITOS)}, "montar_loja_de_teste")
         if not so or any(e[0] in so and e[1] in TELAS_DA_LOJA_PENDENCIAS for e in TELAS):
             montar_loja_pendencias(pasta_pend)
-        rodadas = [("dely", TAMANHOS_OUTROS if rapido else TAMANHOS_CINZA, False)]
-        if not rapido:
-            rodadas += [("dely_noite", TAMANHOS_OUTROS, False), ("cerejeira", TAMANHOS_OUTROS, False),
-                        ("cerejeira_noite", TAMANHOS_OUTROS, False),
-                        ("dely", TAMANHOS_OUTROS, True)]
+        if rapido and rodadas is RODADAS:
+            rodadas = [("dely", TAMANHOS_OUTROS, False)]
         for tema, tamanhos, reduzido in rodadas:
             gravar_config(pasta, tema, reduzido)
             gravar_config(pasta_pend, tema, reduzido)
@@ -710,7 +719,7 @@ def main():
                     cenario(placar, fotos, loja, entrada, tema, tamanhos, referencia, reduzido)
                 except Exception as e:
                     placar.ok(f"{entrada[0]} ({tema}) chegou ao fim ({e})", False)
-        if not so or "Clientes" in so:
+        if teclado and (not so or "Clientes" in so):
             try:
                 teclado_e_vazio(placar, fotos, pasta)
             except Exception as e:
@@ -740,4 +749,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    main(RODADAS[:1] if os.environ.get("RUSTINHO_RODAPE_SO_CINZA") else RODADAS)

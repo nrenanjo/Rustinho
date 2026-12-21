@@ -222,6 +222,7 @@ ColumnLayout {
         // Soma das autorizadas dos emitentes da pergunta (o resumo, B-2 da R10).
         readonly property int somaAutorizadas: !d ? 0 : d.candidatos.reduce((t, c) => t + c.notas, 0)
         contentItem: Flickable {
+            ArrastoLista {}
             implicitHeight: Math.min(colunaDescoberta.implicitHeight, painelDescoberta.alturaMaxima - 40)
             contentHeight: colunaDescoberta.implicitHeight
             clip: true
@@ -250,6 +251,8 @@ ColumnLayout {
                     Layout.fillWidth: true
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!painelDescoberta.d && painelDescoberta.d.lidas === 0 && painelDescoberta.d.candidatos.length === 0
                     text: "Não achei nota autorizada da loja nesta pasta."
                     Layout.fillWidth: true
@@ -260,6 +263,8 @@ ColumnLayout {
                     text: "Qual destes CNPJ é o da loja?"
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!painelDescoberta.d && painelDescoberta.d.candidatos.length > 0
                     text: "A pasta tem notas de mais de um emitente (pode ter notas de compra). Escolha o da loja; os outros ficam de lado."
                     Layout.fillWidth: true

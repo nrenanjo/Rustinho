@@ -124,6 +124,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaAPagar"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -245,6 +246,7 @@ FocusScope {
             // não cabe na janela (celular, celular deitado, muitas parcelas na prévia); a mensagem e o botão Lançar
             // ficam sempre à vista, embaixo. Antes, o Lançar ficava abaixo da borda, sem rolagem que o trouxesse.
             Flickable {
+                ArrastoLista {}
                 id: rolagemLancamento
                 // A geometria do miolo para os roteiros (GEO:rolagemDoLancamento).
                 objectName: "rolagemDoLancamento"
@@ -333,7 +335,8 @@ FocusScope {
                                 font.pixelSize: 15
                             }
                             HoverHandler { id: sobreF; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: parent.escolher() }
+                            PressaoLinha { id: pressaoLinha1 }
+                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) parent.escolher() } }
                         }
                     }
                     Linha {
@@ -854,6 +857,7 @@ FocusScope {
                 Layout.fillWidth: true
             }
             ListView {
+                ArrastoLista {}
                 id: listaCat
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(contentHeight, 380)

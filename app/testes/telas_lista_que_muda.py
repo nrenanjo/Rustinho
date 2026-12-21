@@ -110,6 +110,12 @@ def situacao(pasta, nome):
     return r[0][0] if r else None
 
 
+def content_y(t):
+    prefixo = "ROLAGEM:listaDoEstoque:"
+    return next((int(tx[len(prefixo):].split(",", 1)[0])
+                 for _, _, tx in t if tx.startswith(prefixo)), None)
+
+
 def contador(t):
     for _, _, tx in t:
         if tx.startswith("TESTE_LISTA_MUDOU:"):
@@ -290,6 +296,8 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             # O arrasto começa no nome de uma linha do meio (fora dos botões) e sobe 250 px.
             yi = max(yref, ALTURA[0] // 2)
             xi = 40
+            antes = content_y(t)
+            mudancas = contador(t)
             passos = []
             for k in range(1, 9):
                 passos += ["mousemove", str(xi), str(yi - 250 * k // 8), "sleep", "0.02"]
@@ -300,13 +308,20 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             f = r.foto("-4")
             depois = [(y, n) for y, _, n in linhas(t) if n == nref]
             ydepois = depois[0][0] if depois else None
-            rolou = ydepois is None or ydepois <= yref - 100
+            amostra = content_y(t)
+            esperar_parada(r)
+            t = r.textos()
+            depois_rolagem = content_y(t)
+            print(f"K2_CONTENT {JANELA} antes={antes} amostra={amostra} fim={depois_rolagem}", flush=True)
+            ok("K2: a lista mudou de novo", mudancas is not None and contador(t) == mudancas + 1, f)
+            ok("K2: medida original", antes is not None and amostra is not None and amostra >= antes + 100, f)
+            rolou = antes is not None and depois_rolagem is not None and depois_rolagem >= antes + 100
             print(f"MEDIDA K2 ({JANELA}): \"{nref}\" em y={yref} antes do arrasto; depois: "
                   f"{ydepois if ydepois is not None else 'fora da janela (rolou para cima)'}; B {situacao(pasta, 'B')}",
                   flush=True)
             ok("K2: \"Já pedi\" vale para B", situacao(pasta, "B") == "pedida", f)
             ok("K2: logo depois de a lista mudar, o arrasto na lista (fora dos botões) rola a lista", rolou,
-               f"{f} {nref}: {yref} → {ydepois}")
+               f"{f} {nref}: {yref} → {ydepois}; contentY: {antes} → {depois_rolagem}")
         finally:
             r.fechar()
     finally:

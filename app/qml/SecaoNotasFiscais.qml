@@ -177,6 +177,8 @@ ColumnLayout {
             spacing: 10
             Layout.fillWidth: true
             Rectangle {
+                readonly property bool ehAviso: true
+                ProtecaoAviso { visible: !!secao.painel && secao.painel.ambiente === 1 }
                 radius: Tema.raioCampo
                 color: secao.painel && secao.painel.ambiente === 1 ? Tema.rosa : Tema.papel
                 implicitWidth: textoAmbiente.implicitWidth + 28
@@ -230,6 +232,8 @@ ColumnLayout {
             }
         }
         Botao {
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             visible: !!secao.painel && secao.painel.semResposta > 0
             // K10 da R2: a consulta na SEFAZ chega com o emissor; até lá, o aviso só mostra quais são.
             text: !secao.painel ? "" : (secao.painel.semResposta === 1 ? "1 nota sem resposta da SEFAZ: ver qual é"
@@ -339,7 +343,8 @@ ColumnLayout {
                     }
                 }
                 HoverHandler { id: sobreNota; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: secao.abrir(linhaNota.modelData.id) }
+                PressaoLinha { id: pressaoLinha1 }
+                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.abrir(linhaNota.modelData.id) } }
             }
         }
     }
@@ -353,6 +358,7 @@ ColumnLayout {
         tamanhoTitulo: 26
         width: Math.min(680, Tema.largura - 24)
         contentItem: Flickable {
+            ArrastoLista {}
             implicitHeight: Math.min(colunaDetalhe.implicitHeight, painelDetalhe.alturaMaxima - 40)
             contentHeight: colunaDetalhe.implicitHeight
             clip: true
@@ -371,6 +377,8 @@ ColumnLayout {
                     Layout.fillWidth: true
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!secao.detalhe && secao.detalhe.pedeConsulta
                     text: "A consulta na SEFAZ chega junto com o emissor. Até lá, não emita esta nota de novo por outro sistema sem conferir no portal da SEFAZ."
                     font.pixelSize: 14
@@ -378,6 +386,8 @@ ColumnLayout {
                 }
                 Rotulo { visible: !!secao.detalhe && secao.detalhe.cstat !== ""; text: "Código e mensagem da SEFAZ" }
                 Rectangle {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!secao.detalhe && secao.detalhe.cstat !== ""
                     radius: Tema.raioCampo
                     color: Tema.papel

@@ -230,7 +230,6 @@ fn gerente_backup_e_caixas() {
 /// vazia e a tela é avisada.
 #[test]
 fn drv_beta_o_programa_sai_sem_o_google_drive() {
-    assert!(!rustinho_nucleo::backup::DRIVE_NESTA_VERSAO);
     assert!(!rustinho_nucleo::backup::drive_disponivel());
     let pasta = std::env::temp_dir().join(format!("rustinho-drv-beta-{}", std::process::id()));
     std::fs::create_dir_all(&pasta).unwrap();

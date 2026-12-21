@@ -33,6 +33,7 @@ Painel {
         }
         TextoErro { text: janelinha.erro }
         ListView {
+            ArrastoLista {}
             id: lista
             clip: true
             spacing: 2
@@ -63,7 +64,7 @@ Painel {
                         color: Tema.apagadoDaFaixa(registro.par)
                         font.family: Tema.texto
                         font.pixelSize: 13
-                        Layout.preferredWidth: 130
+                        Layout.preferredWidth: Tema.estreito ? 76 : 130
                     }
                     ColumnLayout {
                         spacing: 0
@@ -80,12 +81,15 @@ Painel {
                         Text {
                             readonly property var m: registro.modelData
                             visible: text !== ""
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { visible: !!registro.modelData.semCompetencia }
                             text: [m.categoria, m.fornecedor, m.semCompetencia ? "sem mês de referência (usado o vencimento)" : ""]
                                   .filter(x => !!x).join("  ·  ")
                             textFormat: Text.PlainText
                             color: m.semCompetencia ? Tema.vermelhoDaFaixa(registro.par) : Tema.apagadoDaFaixa(registro.par)
                             font.family: Tema.serifa
                             font.italic: true
+                            wrapMode: Text.Wrap
                             font.pixelSize: 12
                             Layout.fillWidth: true
                         }
@@ -98,7 +102,7 @@ Painel {
                         font.weight: Font.Bold
                         font.pixelSize: 14
                         horizontalAlignment: Text.AlignRight
-                        Layout.minimumWidth: 100
+                        Layout.minimumWidth: Tema.estreito ? 68 : 100
                     }
                 }
             }

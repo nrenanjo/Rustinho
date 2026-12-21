@@ -980,6 +980,7 @@ FocusScope {
                         }
 
                         ListView {
+                            ArrastoLista {}
                             id: listaCarrinho
                             objectName: "listaDoCarrinho"
                             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -1025,6 +1026,7 @@ FocusScope {
                         z: 10
 
                         ListView {
+                            ArrastoLista {}
                             id: listaResultados
                             objectName: "listaDeResultados"
                             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -1139,8 +1141,10 @@ FocusScope {
                                     }
                                 }
                                 HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
+                                PressaoLinha { id: pressaoLinha1 }
                                 TapHandler {
-                                    onTapped: {
+                                    onTapped: p => {
+                                        if (!pressaoLinha1.clique(p)) return
                                         tela.adicionar(modelData.id, tela.separarQuantidade(busca.texto).quantidade)
                                         tela.limparBusca()
                                     }
@@ -1156,6 +1160,7 @@ FocusScope {
             // 016 T011 (D20, caso F): o total é o pé e encosta na borda; a folga do fim fica por dentro dele. A coluna
             // rola quando não cabe na janela: em 1024 × 600 com peças no carrinho os botões ficavam fora da tela.
             Flickable {
+                ArrastoLista {}
                 id: rolagemDoTotal
                 objectName: "rolagemDoTotal"
                 visible: !Tema.estreito || tela.verLateral
@@ -1225,10 +1230,13 @@ FocusScope {
                                 }
                             }
                             HoverHandler { id: sobreCliente; cursorShape: Qt.PointingHandCursor }
-                            TapHandler { onTapped: tela.escolherCliente(modelData) }
+                            PressaoLinha { id: pressaoLinha2 }
+                            TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) tela.escolherCliente(modelData) } }
                         }
                     }
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.calculo && tela.calculo.erroEncomenda !== ""
                         text: "Para encomendar, escolha o cliente cadastrado."
                         color: Tema.vermelho
@@ -1352,7 +1360,8 @@ FocusScope {
                     // A15 (0.9.18): o total e o "Cliente e desconto ›" juntos
                     // abrem o cliente e o desconto (antes, só o texto de baixo:
                     // 20 dp de altura para o dedo).
-                    TapHandler { onTapped: tela.verLateral = true }
+                    PressaoLinha { id: pressaoLinha3 }
+                    TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) tela.verLateral = true } }
                     Text {
                         text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
                         textFormat: Text.PlainText
@@ -1500,6 +1509,7 @@ FocusScope {
             // (crediário em 1366 × 768, celular); o que falta, o erro e o
             // "Concluir venda" ficam sempre à vista, embaixo.
             Flickable {
+                ArrastoLista {}
                 id: rolagemReceber
                 clip: true
                 contentWidth: width
@@ -1685,6 +1695,8 @@ FocusScope {
                         Repeater {
                             model: painelCred.cred ? painelCred.cred.avisos : []
                             delegate: Text {
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso {}
                                 required property var modelData
                                 text: "⚠ " + modelData
                                 textFormat: Text.PlainText
@@ -1697,6 +1709,8 @@ FocusScope {
                             }
                         }
                         Text {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: text !== ""
                             text: painelCred.cred ? painelCred.cred.erro : ""
                             textFormat: Text.PlainText
@@ -1721,6 +1735,8 @@ FocusScope {
                 Layout.fillWidth: true
                 Layout.topMargin: 6
                 Text {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { visible: parent.falta }
                     readonly property bool falta: !!receber.calc && receber.calc.falta !== "0,00"
                     text: !receber.calc ? "" : falta ? "Falta R$ " + receber.calc.falta
                           : receber.calc.troco !== "0,00" ? "Troco R$ " + receber.calc.troco : "Valor certo"
@@ -1733,6 +1749,8 @@ FocusScope {
                 }
             }
             Text {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 visible: receber.erro !== ""
                 text: receber.erro
                 textFormat: Text.PlainText

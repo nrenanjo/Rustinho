@@ -51,6 +51,8 @@ Rectangle {
     Accessible.role: Accessible.AlertMessage
     Accessible.name: titulo !== "" && texto !== "" ? titulo + ": " + texto : titulo + texto
 
+    MouseArea { anchors.fill: parent }
+    ProtecaoAviso {}
     ColumnLayout {
         id: coluna
         x: cartao.folgaX

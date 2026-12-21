@@ -37,6 +37,7 @@ FocusScope {
     Timer { id: espera; interval: 250; onTriggered: secao.carregar() }
 
     Flickable {
+        ArrastoLista {}
         id: rolagem
         objectName: "rolagemDosIndicadores"
         anchors.fill: parent
@@ -208,6 +209,8 @@ FocusScope {
                     font.pixelSize: 14
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!secao.r && secao.r.vendedores.some(v => v.semCusto)
                     text: "* lucro incompleto: há peça vendida sem custo no cadastro (a venda dela entra no lucro sem o custo)."
                     font.pixelSize: 13

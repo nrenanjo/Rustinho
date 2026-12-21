@@ -239,8 +239,10 @@ FocusScope {
                     Icone { nome: "direita"; tamanho: 16; cor: Tema.apagadoDaFaixa(faixaDaLista.par) }
                 }
                 HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
+                PressaoLinha { id: pressaoLinha1 }
                 TapHandler {
-                    onTapped: {
+                    onTapped: p => {
+                        if (!pressaoLinha1.clique(p)) return
                         if (tela.janela)
                             tela.janela.encerrarValidacaoProgressiva(tela)
                         tela.janela.abrir("TelaPeca", { produtoId: modelData.id })
@@ -282,6 +284,7 @@ FocusScope {
         }
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -301,6 +304,9 @@ FocusScope {
             // CNPJ em Configurações › Loja e volta aqui quando o
             // núcleo confirmar os dois salvos.
             Faixa {
+                id: requisitoLoja
+                readonly property bool ehAviso: true
+                ProtecaoAviso { parent: requisitoLoja }
                 visible: !!tela.dados && !!tela.dadosDaLoja && !tela.dadosDaLoja.satisfeito
                 titulo: "Para continuar, informe a UF e o CNPJ da loja"
                 color: Tema.rosa
@@ -388,6 +394,8 @@ FocusScope {
 
                     Faixa {
                         id: faixaConflitos
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: faixaConflitos; anchors.bottomMargin: parent.height - pecasComConflito.y - pecasComConflito.parent.y; visible: faixaConflitos.n > 0 }
                         readonly property int n: tela.dados ? tela.dados.conflitos.length : 0
                         titulo: "CSOSN que não combina com a regra"
                         color: n > 0 ? Tema.rosa : Tema.verde
@@ -413,6 +421,7 @@ FocusScope {
                             Layout.fillWidth: true
                         }
                         ListaPecas {
+                            id: pecasComConflito
                             pecas: tela.dados ? tela.dados.conflitos : []
                             mostrarCsosn: true
                         }
@@ -429,11 +438,16 @@ FocusScope {
                     Faixa {
                         readonly property int n: tela.dados ? tela.dados.substituto.length : 0
                         visible: n > 0
+                        id: faixaSubstituto
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: faixaSubstituto.notaDoSubtitulo }
                         titulo: "Peças com CSOSN de substituto (201, 202, 203)"
                         subtitulo: "valem só na NF-e para empresa contribuinte"
                         color: Tema.pergaminho
                         Layout.fillWidth: true
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             text: "A SEFAZ recusa estas peças na NFC-e do balcão (rejeição 383) e na NF-e para quem não é contribuinte "
                                   + "do ICMS, por exemplo uma pessoa física (rejeição 600). Se a loja é substituta e vende para outras empresas, elas podem estar certas: "
                                   + "confirme com o contador."
@@ -445,6 +459,9 @@ FocusScope {
 
                     // C-M7 da R1: sem regra que decida e sem CSOSN escolhido à mão, o Rustinho não presume.
                     Faixa {
+                        id: faixaSt
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: faixaSt.notaDoSubtitulo }
                         readonly property int n: tela.dados ? tela.dados.aDefinir.length : 0
                         visible: n > 0
                         titulo: "Peças com o CSOSN a definir"
@@ -455,6 +472,9 @@ FocusScope {
                     }
 
                     Faixa {
+                        id: faixaNcm
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: faixaNcm.notaDoSubtitulo }
                         readonly property int n: tela.dados ? tela.dados.semNcm.length : 0
                         visible: n > 0
                         titulo: "Peças sem NCM"
@@ -467,6 +487,9 @@ FocusScope {
                     Faixa {
                         readonly property int n: tela.dados ? tela.dados.semCest.length : 0
                         visible: n > 0
+                        id: faixaCest
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { parent: faixaCest.notaDoSubtitulo }
                         titulo: "Peças sem CEST: a analisar"
                         subtitulo: "o NCM está na lista oficial de autopeças ou pneus"
                         color: Tema.azul
@@ -479,6 +502,8 @@ FocusScope {
                         color: Tema.pergaminho
                         Layout.fillWidth: true
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso { visible: !!tela.dados && !tela.dados.monofasicoVale }
                             text: !tela.dados ? "" : (tela.dados.monofasicas === 0 ? "Nenhuma peça marcada como monofásica."
                                   : tela.dados.monofasicas + (tela.dados.monofasicas === 1 ? " peça marcada" : " peças marcadas") + " como monofásica.")
                                   + " É uma informação do cadastro, não um erro: as vendas dessas peças saem separadas no relatório para o contador (PGDAS-D). "
@@ -520,6 +545,8 @@ FocusScope {
                         }
                         // C-M6 da R1: a regra do programa que não entrou (a loja tem regra própria) não some em silêncio.
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!tela.dados && tela.dados.regrasPuladas.length > 0
                             text: !tela.dados ? "" : "Regras que vêm com o programa e não entraram, porque a loja já tem regra própria no mesmo período: "
                                                      + tela.dados.regrasPuladas.join("; ") + ". Confira com o contador qual vale."
@@ -527,6 +554,8 @@ FocusScope {
                             Layout.fillWidth: true
                         }
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: tela.regrasDaUf.length === 0
                             text: "Nenhuma regra para " + tela.ufRegras + ". Sem regra, o Rustinho não presume se a peça tem ST: confirme com o contador."
                             font.pixelSize: 14

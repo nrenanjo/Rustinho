@@ -4,6 +4,8 @@ import rustinho
 
 // Mensagem de erro (some quando vazia).
 Text {
+    readonly property bool ehAviso: true
+    ProtecaoAviso {}
     visible: text !== ""
     color: Tema.roxo ? Tema.vermelhoNo(palette.window) : Tema.vermelho
     // H10 (extensão): texto puro. Um dado com "<b>", "<img …>" ou "&amp;"

@@ -244,6 +244,9 @@ ColumnLayout {
     // M6 da R1 da 008 (ES-3 (a), decisão do proprietário de 26/11/2026): os dois
     // caminhos, pela confirmação e pela senha de um gerente de sempre.
     Faixa {
+        id: restauracaoInterrompida
+        readonly property bool ehAviso: true
+        ProtecaoAviso { parent: restauracaoInterrompida }
         objectName: "faixaRestauracaoInterrompida"
         visible: !!secao.b && !!secao.b.interrompida
         titulo: "A restauração parou no meio"
@@ -283,6 +286,9 @@ ColumnLayout {
 
     // ---------------- Como está ----------------
     Faixa {
+        id: situacaoBackup
+        readonly property bool ehAviso: true
+        ProtecaoAviso { parent: situacaoBackup; visible: parent.comErro || !!(secao.b && secao.b.nuvem && (secao.b.situacao.nuvemErro || (secao.b.protecao && secao.b.protecao.nivel === 'critico'))) }
         readonly property bool comErro: !!secao.b && secao.b.situacao.erro !== ""
         color: comErro ? Tema.rosa : Tema.verde
         Layout.fillWidth: true
@@ -374,17 +380,24 @@ ColumnLayout {
 
     // ---------------- Proteção ----------------
     Faixa {
+        id: protecaoBackup
+        readonly property bool ehAviso: true
+        ProtecaoAviso { parent: protecaoBackup.notaDoSubtitulo; visible: !!secao.b && !secao.b.temSenha }
         titulo: "Proteção"
         subtitulo: secao.b && secao.b.temSenha ? "trancado · abre com a senha de um gerente" : "ainda sem trancar"
         color: secao.b && !secao.b.temSenha ? Tema.rosa : Tema.pergaminho
         Layout.fillWidth: true
         Nota {
+            readonly property bool ehAviso: true
+            ProtecaoAviso { visible: !!secao.b && !secao.b.temSenha }
             text: secao.b && secao.b.temSenha
                   ? "Os backups saem trancados. Para restaurar (aqui ou num computador novo), é pedida a senha de um gerente: a de agora ou a de quando o backup foi feito."
                   : "Os backups ficam trancados assim que um gerente entrar no Rustinho. Até lá, ficam só neste computador."
             Layout.fillWidth: true
         }
         Text {
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             text: "A proteção é a senha do gerente: com uma senha curta, quem copiar os dados descobre testando. Para proteger de verdade, o gerente deve usar 12 ou mais caracteres, de preferência uma frase. Sem nenhuma senha de gerente, o backup não abre — nem o Rustinho consegue."
             color: Tema.vermelho
             font.family: Tema.texto
@@ -414,6 +427,9 @@ ColumnLayout {
     Faixa {
         visible: !Tema.celular
         titulo: "Google Drive"
+        id: faixaDrive
+        readonly property bool ehAviso: true
+        ProtecaoAviso { parent: faixaDrive.notaDoSubtitulo; visible: !!secao.b && !secao.b.driveNaVersao }
         subtitulo: !secao.b ? "" : !secao.b.driveNaVersao ? "volta na versão 0.9.20"
                    : secao.b.drive ? "conectado · pasta “Rustinho Backup”" : "cópia fora da loja, de graça"
         color: Tema.azul
@@ -422,6 +438,8 @@ ColumnLayout {
 
         // 0. DRV-BETA (decisão do proprietário de 27/11/2026): a 0.9.19 Beta sai sem o Google Drive.
         Nota {
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
             objectName: "driveForaDaVersao"
             visible: !!secao.b && !secao.b.driveNaVersao
             text: "O Google Drive volta na versão 0.9.20. As cópias continuam neste computador e no pen drive."
@@ -434,6 +452,8 @@ ColumnLayout {
             spacing: 10
             Layout.fillWidth: true
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 text: Qt.platform.os === "windows"
                       ? "Falta o programa que leva os arquivos até o Drive. Ele vem com o instalador: instale o Rustinho de novo (os dados ficam)."
                       : "Falta um programa grátis que leva os arquivos até o Drive. Abra o terminal, cole a linha abaixo e digite a sua senha do computador:"
@@ -494,6 +514,8 @@ ColumnLayout {
                     onClicked: secao.conectar()
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!secao.b && !secao.b.temSenha
                     text: "Um gerente precisa entrar no Rustinho antes (para os backups saírem trancados)."
                     color: Tema.vermelho
@@ -508,6 +530,8 @@ ColumnLayout {
             spacing: 10
             Layout.fillWidth: true
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 text: "A conexão com o Google Drive venceu. Clique em reconectar: o navegador abre, você entra na conta "
                       + "do Google e clica em \"Permitir\". As vendas continuam normalmente enquanto isso."
                 Layout.fillWidth: true

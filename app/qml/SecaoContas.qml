@@ -68,6 +68,7 @@ FocusScope {
             Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : 400
             Layout.fillHeight: true
             ListView {
+                ArrastoLista {}
                 id: lista
                 objectName: "listaDeContas"
                 Layout.fillWidth: true
@@ -128,7 +129,8 @@ FocusScope {
                         }
                     }
                     HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: secao.abrir(cartao.modelData.id) }
+                    PressaoLinha { id: pressaoLinha1 }
+                    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.abrir(cartao.modelData.id) } }
                 }
                 footer: ColumnLayout {
                     width: lista.width
@@ -211,6 +213,7 @@ FocusScope {
                 }
 
                 ListView {
+                    ArrastoLista {}
                     id: listaExtrato
                     objectName: "listaDoExtrato"
                     // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.

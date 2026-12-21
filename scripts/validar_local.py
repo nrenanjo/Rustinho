@@ -299,7 +299,7 @@ def main():
                 r_build = rodar_cmd("L3:build-rustinho", ["cargo", "build", "-p", "rustinho"], raiz, env, lp_build)
                 etapas.append(r_build)
 
-                # 2) Testes QML em paralelo (offscreen, levam ~2s, independem do binário rustinho).
+                # 2) Testes QML em paralelo (offscreen, independem do binário rustinho).
                 qml_scripts = sorted(
                     os.path.join(raiz, "app", "testes", f"{n}.py")
                     for n in particionar_telas.listar_qml(raiz)
@@ -310,9 +310,9 @@ def main():
                         pool.submit(
                             rodar_cmd,
                             f"L3:{os.path.splitext(os.path.basename(q))[0]}",
-                            [sys.executable, "-I", q, raiz],
+                            [sys.executable, "-I", q, raiz] + (["--partes"] if os.path.basename(q) == "qml_t019_min.py" else []),
                             raiz, env_qml, os.path.join(logs, f"l3_{os.path.splitext(os.path.basename(q))[0]}.txt"),
-                            timeout=600,
+                            timeout=1800 if os.path.basename(q) == "qml_t019_min.py" else 600,
                         )
                         for q in qml_scripts
                     ]

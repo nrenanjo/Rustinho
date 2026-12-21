@@ -149,11 +149,24 @@ Item {
         }
         border.width: 1.5
         border.color: raiz.fixaBorda
-        opacity: 1 - Math.min(Math.abs(x) / (raiz.width * 0.6), 0.75)
         Behavior on height {
             enabled: !raiz.persistente
             NumberAnimation { duration: Tema.duracaoPosicao(140); easing.type: Easing.OutCubic }
         }
+
+        // A pressão fica no cartão, atrás dos botões de ação.
+        // O DragHandler continua recebendo o gesto para dispensar.
+        MouseArea {
+            anchors.fill: parent
+            TapHandler {
+                onTapped: {
+                    if (!raiz.critica && !raiz.persistente)
+                        raiz.minimizar(!raiz.minimizado)
+                }
+            }
+        }
+
+        ProtecaoAviso {}
 
         // ---- Minimizada: o ícone da função, no centro do quadrado ----
         IconeFuncao {
@@ -321,20 +334,6 @@ Item {
                 } else {
                     volta.start()
                 }
-            }
-        }
-        // Um clique no corpo alterna expandida/minimizada (o botão de ação
-        // fica com o próprio clique).
-        TapHandler {
-            onTapped: (ponto) => {
-                // O clique num botão de ação é só dele: não alterna.
-                for (const b of [acaoLarga, acaoEstreita, resolverLarga, resolverEstreita]) {
-                    if (b.visible && b.contains(b.mapFromItem(cartao, ponto.position.x, ponto.position.y)))
-                        return
-                }
-                // A crítica e a persistente ficam expandidas.
-                if (!raiz.critica && !raiz.persistente)
-                    raiz.minimizar(!raiz.minimizado)
             }
         }
         HoverHandler { cursorShape: raiz.persistente ? Qt.ArrowCursor : arrasto.active ? Qt.ClosedHandCursor : Qt.PointingHandCursor }

@@ -121,6 +121,7 @@ FocusScope {
 
         // ---------- Devolver: escolher a venda ----------
         ListView {
+            ArrastoLista {}
             id: listaVendas
             objectName: "listaDeVendasDaTroca"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -162,6 +163,7 @@ FocusScope {
 
         // ---------- Vales-troca em aberto ----------
         ListView {
+            ArrastoLista {}
             id: listaVales
             objectName: "listaDeVales"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -186,7 +188,8 @@ FocusScope {
                 color: Tema.faixa(lv.par)
                 palette.window: Tema.superficie(color)
                 HoverHandler { id: sobreVale }
-                TapHandler { onTapped: tela.linhaEscolhida = "vale:" + lv.modelData.id }
+                PressaoLinha { id: pressaoLinha1 }
+                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.linhaEscolhida = "vale:" + lv.modelData.id } }
                 // R11 (D-AUD-9, decisão do proprietário de 25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
                 // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
                 activeFocusOnTab: true
@@ -285,6 +288,7 @@ FocusScope {
 
         // ---------- Devoluções já feitas ----------
         ListView {
+            ArrastoLista {}
             id: listaFeitas
             objectName: "listaDeTrocasFeitas"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -309,7 +313,8 @@ FocusScope {
                 color: lf.modelData.cancelada ? (Tema.roxo ? Tema.campoFixo : Tema.vela(0.3)) : Tema.faixa(lf.par)
                 palette.window: Tema.superficie(color)
                 HoverHandler { id: sobreFeita }
-                TapHandler { onTapped: tela.linhaEscolhida = "troca:" + lf.modelData.id }
+                PressaoLinha { id: pressaoLinha2 }
+                TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) tela.linhaEscolhida = "troca:" + lf.modelData.id } }
                 // R11 (D-AUD-9, decisão do proprietário de 25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
                 // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
                 activeFocusOnTab: true

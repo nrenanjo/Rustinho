@@ -87,6 +87,7 @@ FocusScope {
     }
 
     Flickable {
+        ArrastoLista {}
         anchors.fill: parent
         contentHeight: Math.max(height, coluna.implicitHeight + 120)
         boundsBehavior: Flickable.StopAtBounds
@@ -212,6 +213,8 @@ FocusScope {
                     }
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     objectName: "recomendacaoSenhaGerente"
                     text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
                     Layout.fillWidth: true

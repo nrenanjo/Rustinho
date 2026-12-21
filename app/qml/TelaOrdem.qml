@@ -653,6 +653,7 @@ FocusScope {
 
             // ---------- Carro, cliente e o problema ----------
             Flickable {
+                ArrastoLista {}
                 id: rolagemCarro
                 objectName: "rolagemDoCarro"
                 visible: !Tema.estreito || tela.parte === "carro"
@@ -759,7 +760,8 @@ FocusScope {
                                     elide: Text.ElideRight
                                 }
                                 HoverHandler { id: sobreCli; cursorShape: Qt.PointingHandCursor }
-                                TapHandler { onTapped: tela.escolherCliente(modelData) }
+                                PressaoLinha { id: pressaoLinha1 }
+                                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.escolherCliente(modelData) } }
                             }
                         }
                         Campo {
@@ -845,8 +847,10 @@ FocusScope {
                                         }
                                     }
                                     HoverHandler { id: sobrePrev; cursorShape: Qt.PointingHandCursor }
+                                    PressaoLinha { id: pressaoLinha2 }
                                     TapHandler {
-                                        onTapped: {
+                                        onTapped: p => {
+                                            if (!pressaoLinha2.clique(p)) return
                                             const d = new Date()
                                             d.setDate(d.getDate() + modelData[1])
                                             previsao.texto = Qt.formatDate(d, "dd/MM/yyyy")
@@ -904,6 +908,7 @@ FocusScope {
                 }
 
                 ListView {
+                    ArrastoLista {}
                     id: listaItens
                     objectName: "listaDeItensDaOs"
                     // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -1119,7 +1124,8 @@ FocusScope {
                                         font.pixelSize: 13
                                     }
                                     HoverHandler { id: sobreServ; cursorShape: Qt.PointingHandCursor }
-                                    TapHandler { onTapped: tela.addServico(modelData) }
+                                    PressaoLinha { id: pressaoLinha3 }
+                                    TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) tela.addServico(modelData) } }
                                 }
                             }
                         }

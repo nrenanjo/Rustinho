@@ -66,6 +66,7 @@ Painel {
         }
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             Layout.fillWidth: true
             Layout.fillHeight: true

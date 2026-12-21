@@ -14,6 +14,7 @@ Rectangle {
     property color corNota: Tema.apagado
     // A nota vai embaixo do número (para notas compridas).
     property bool notaEmbaixo: false
+    readonly property alias notaInferior: textoInferior
     // No celular (cartões estreitos), a nota sempre vai embaixo.
     readonly property bool _embaixo: notaEmbaixo || Tema.estreito
     // Valor escondido enquanto o olho estiver fechado.
@@ -91,6 +92,7 @@ Rectangle {
             Layout.fillWidth: true
         }
         Text {
+            id: textoInferior
             visible: cartao._embaixo && cartao.nota !== ""
             text: cartao.nota
             textFormat: Text.PlainText

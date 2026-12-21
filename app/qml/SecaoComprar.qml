@@ -196,6 +196,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
             objectName: "listaDoEstoque"
@@ -330,7 +331,8 @@ FocusScope {
             color: Tema.verde
             palette.window: Tema.superficie(color)
             HoverHandler { id: sobreE }
-            TapHandler { onTapped: secao.linhaEscolhida = le.e.id }
+            PressaoLinha { id: pressaoLinha1 }
+            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.linhaEscolhida = le.e.id } }
             // M-1 da revisão do VIS2: no celular, a linha em três andares, como Encomendas e Parados já fazem. As colunas
             // de largura fixa do computador tomavam a largura toda do celular, e o nome ficava com largura zero.
             ColumnLayout {
@@ -470,7 +472,8 @@ FocusScope {
                     font.pixelSize: 18
                     elide: Text.ElideRight
                     Layout.fillWidth: true
-                    TapHandler { onTapped: secao.janela.abrir("TelaPeca", { produtoId: lp.p.produtoId }) }
+                    PressaoLinha { id: pressaoLinha2 }
+                    TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: lp.p.produtoId }) } }
                 }
                 Text {
                     text: ["cód. " + lp.p.codigo, lp.p.fornecedor ? lp.p.fornecedor + (lp.p.codigoFornecedor ? " (" + lp.p.codigoFornecedor + ")" : "") : "",
@@ -540,7 +543,8 @@ FocusScope {
                         font.pixelSize: 20
                         elide: Text.ElideRight
                         Layout.fillWidth: true
-                        TapHandler { onTapped: secao.janela.abrir("TelaPeca", { produtoId: lp.p.produtoId }) }
+                        PressaoLinha { id: pressaoLinha3 }
+                        TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: lp.p.produtoId }) } }
                         HoverHandler { cursorShape: Qt.PointingHandCursor }
                     }
                     Text {

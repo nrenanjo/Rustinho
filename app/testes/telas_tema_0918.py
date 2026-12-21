@@ -500,7 +500,9 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             x, y = onde(r, "Duplicatas")
             amostra(res, "A3 Config.: faixa das subpílulas", foto, x, y + 13, cores["faixaSubpilulas"])
             x, y = onde(r, "Caixas da loja")
-            amostra(res, "A3 Config.: painel", foto, x, y - 16, cores["pergaminho"])
+            amostra(res, "A3 Config.: painel Caixas", foto, x, y - 16, cores["verde"])
+            x, y = onde(r, "Segurança dos caixas")
+            amostra(res, "A3 Config.: painel Segurança", foto, x, y - 16, cores["pergaminho"])
             # A "Senha da rede da loja" saiu na Beta (010, T006b, fim do protocolo 3): o campo da amostra passa a ser o dos
             # endereços, o primeiro campo de texto da mesma seção.
             x, y = onde(r, "Endereço dos outros caixas")
@@ -555,15 +557,12 @@ def a10_xadrez(res, fotos, modelo, cores):
                     linha = min(range(len(ys)), key=lambda k: abs(ys[k] - y))
                     coluna = min(range(len(xs)), key=lambda k: abs(xs[k] - x))
                     esperado = cores["roxoFaixaEscura"] if (linha + coluna) % 2 == 0 else cores["roxoFaixaClara"]
-                    if t in INDISPONIVEIS:
-                        # Cartão "em breve": opacidade 0,78 sobre o fundo roxo.
-                        e, f = rgb(esperado), rgb(cores["fundo"])
-                        esperado = hx(tuple(round(0.78 * a + 0.22 * b) for a, b in zip(e, f)))
                     vistos += 1
                     # 16 px acima do centro do título: dentro do cartão também no
                     # celular (cartão de 64 px) e no "Notas fiscais" (título mais alto).
                     medida = media(foto, x, y - 16)
-                    if perto(medida, esperado):
+                    tol = 1 if t in INDISPONIVEIS else TOLERANCIA
+                    if perto(medida, esperado, tol):
                         certos += 1
                     else:
                         errados.append(f"{t}: {hx(medida)} × {esperado}")

@@ -90,6 +90,7 @@ Painel {
             }
         }
         ListView {
+            ArrastoLista {}
             id: lista
             Layout.fillWidth: true
             Layout.fillHeight: true

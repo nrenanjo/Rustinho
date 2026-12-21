@@ -13,6 +13,7 @@ Para cada caso e tamanho, confere pelo que o programa informa (--medir-toque):
     RUSTINHO_TELA=:68 python3 telas_janelinhas_altura.py [pasta das fotos]      (rodar da raiz da árvore testada)
     RUSTINHO_CASOS_CELULAR=1   (os tamanhos de celular; sem ela, os de computador)
 """
+from datetime import date, timedelta
 import json
 import os
 import shutil
@@ -31,13 +32,15 @@ TELA = nav.TELA
 xdo = nav.xdo
 TAMANHOS = [t for t in alt.TAMANHOS]
 
+VENCIMENTO = (date.today() + timedelta(days=30)).strftime("%d/%m/%Y")
+
 JANELINHAS = {
     "receber · Lançar dívida": dict(tela="TelaReceber", props={}, abrir="Lançar dívida",
                                     sinal="Para quem já devia antes do Rustinho",
-                                    campos=[("Valor", "1200"), ("Parcelas", "12"), ("1º vencimento", "15/12/2026")]),
+                                    campos=[("Valor", "1200"), ("Parcelas", "12"), ("1º vencimento", VENCIMENTO)]),
     "pagar · Lançar conta a pagar": dict(tela="TelaFinanceiro", props={"secao": "pagar"}, abrir="Lançar conta",
                                          sinal="Lançar conta a pagar",
-                                         campos=[("Valor total", "1200"), ("Parcelas", "12"), ("Vencimento", "15/12/2026")]),
+                                         campos=[("Valor total", "1200"), ("Parcelas", "12"), ("Vencimento", VENCIMENTO)]),
 }
 CASOS = ["vazia", "12 parcelas"]
 
@@ -189,7 +192,10 @@ def caso(placar, fotos, modelo, nome_j, j, nome_caso, nome_tam, celular, tamanho
                 preencher(r, rot, txt)
             time.sleep(1.0)
             # R6: o caso só vale se a prévia mostrou as 12 parcelas (senão a medida seria da janelinha quase vazia)
-            if not ok(f"{rotulo}: a prévia mostra as 12 parcelas (o caso aconteceu)", any(t.strip().startswith("12ª") for _x, _y, t in r.textos()), r.foto("-p")):
+            numeros = {int(t.split("ª", 1)[0]) for _, _, t in r.textos()
+                       if "ª" in t and t.split("ª", 1)[0].isdigit()}
+            if not ok(f"{rotulo}: a prévia mostra as 12 parcelas (o caso aconteceu)",
+                      set(range(1, 13)) <= numeros, r.foto("-p")):
                 return
         f = r.foto("-2")
         b = alt.botoes(r, "Lançar")

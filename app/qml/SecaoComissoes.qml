@@ -122,6 +122,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaDeComissoes"
             Layout.fillWidth: true

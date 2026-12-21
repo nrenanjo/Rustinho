@@ -163,10 +163,14 @@ Rectangle {
         }
     }
 
-    TapHandler {
-        onTapped: {
-            if (aviso.ativo)
-                aviso.sair("toque")
+    ProtecaoAviso {}
+    MouseArea {
+        anchors.fill: parent
+        TapHandler {
+            onTapped: {
+                if (aviso.ativo)
+                    aviso.sair("toque")
+            }
         }
     }
 

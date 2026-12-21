@@ -436,6 +436,7 @@ FocusScope {
                                                         : "Confira os arquivos e importe de novo.")
             Layout.fillWidth: true
             ListView {
+                ArrastoLista {}
                 id: listaNaoEntraram
                 objectName: "listaArquivosNaoEntraram"
                 Layout.fillWidth: true
@@ -513,6 +514,7 @@ FocusScope {
             // notas e empurrava o resto da tela para fora. Sem paginação nem
             // "carregar mais" (simplicidade funcional): a lista inteira rola.
             ListView {
+                ArrastoLista {}
                 id: listaNaoImportadas
                 // Os testes leem onde a lista fica (T054-R6 da revisão).
                 objectName: "listaNaoImportadas"
@@ -677,6 +679,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             objectName: "listaDeCompras"
             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.

@@ -293,6 +293,7 @@ Painel {
             spacing: 14
 
             Flickable {
+                ArrastoLista {}
                 id: rolagemDoImportar
                 // A geometria do miolo para os roteiros (GEO:rolagemDoImportar).
                 objectName: "rolagemDoImportar"
@@ -517,6 +518,8 @@ Painel {
                         // A03b e O-3 (com as opções marcadas): o que muda no que já existe
                         // e o que fica para identificar depois.
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!painel.previa && painel.previa.pecasQueMudam > 0
                             text: painel.previa ? "Peças que já existem e mudam (GTIN ou código do fornecedor): " + painel.previa.pecasQueMudam
                                   + (painel.previa.exemplosPecasQueMudam.length > 0
@@ -527,6 +530,8 @@ Painel {
                             Layout.fillWidth: true
                         }
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!painel.previa && painel.previa.vaoParaPendencias > 0
                             text: painel.previa ? "Vão para pendências: " + painel.previa.vaoParaPendencias + " — "
                                   + painel.previa.pendenciasPorMotivo.map(m => m.texto + ": " + m.quantidade).join("; ") : ""
@@ -534,6 +539,8 @@ Painel {
                             Layout.fillWidth: true
                         }
                         Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!painel.previa && painel.previa.pecasLojaNovas > 0 && painel.previa.pecasFornecedorNovas > 0
                             text: "Peça sem código de barras pode ficar repetida (uma com o código da loja, outra do fornecedor). Se for migrar de outro sistema, prefira só as notas da loja."
                             font.pixelSize: 13
@@ -542,6 +549,8 @@ Painel {
                         Repeater {
                             model: painel.previa ? painel.previa.avisos : []
                             delegate: Text {
+                                readonly property bool ehAviso: true
+                                ProtecaoAviso {}
                                 required property var modelData
                                 text: modelData
                                 textFormat: Text.PlainText
@@ -563,6 +572,8 @@ Painel {
             // resolvem no assistente TelaPendenciasXml.
             TextoErro { text: painel.erro; Layout.fillWidth: true }
             Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
                 visible: painel.naImportacao && painel.avisoArquivos !== ""
                 text: painel.avisoArquivos
                 color: Tema.vermelho

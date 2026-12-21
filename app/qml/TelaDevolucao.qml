@@ -246,6 +246,7 @@ FocusScope {
                 Layout.fillHeight: true
                 Rotulo { text: "Quais peças voltam? Digite a quantidade." }
                 ListView {
+                    ArrastoLista {}
                     id: lista
                     objectName: "listaDaDevolucao"
                     // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
@@ -357,6 +358,7 @@ FocusScope {
 
             // ---------- Valor e como devolver ----------
             Flickable {
+                ArrastoLista {}
                 objectName: "rolagemDoComo"
                 visible: !Tema.estreito || tela.parte === "como"
                 Layout.preferredWidth: Tema.estreito ? -1 : 430
@@ -480,8 +482,10 @@ FocusScope {
                                         font.pixelSize: 13
                                     }
                                     HoverHandler { id: sobreMotivo; cursorShape: Qt.PointingHandCursor }
+                                    PressaoLinha { id: pressaoLinha1 }
                                     TapHandler {
-                                        onTapped: {
+                                        onTapped: p => {
+                                            if (!pressaoLinha1.clique(p)) return
                                             motivo.texto = modelData
                                             if (modelData === "Veio com defeito") {
                                                 const e = Object.assign({}, tela.escolha)

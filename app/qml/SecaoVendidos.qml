@@ -125,6 +125,7 @@ FocusScope {
         }
 
         ListView {
+            ArrastoLista {}
             id: lista
             // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
             objectName: "listaDoEstoque"
@@ -159,7 +160,8 @@ FocusScope {
                 radius: Tema.raio
                 // A15 (0.9.18): a linha inteira (64 dp) abre a peça; antes, só o
                 // nome (25 dp de altura para o dedo).
-                TapHandler { onTapped: secao.janela.abrir("TelaPeca", { produtoId: linha.v.produtoId }) }
+                PressaoLinha { id: pressaoLinha1 }
+                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: linha.v.produtoId }) } }
                 // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                 readonly property bool par: (index + 1) % 2 === 0
                 color: Tema.faixa(linha.par)

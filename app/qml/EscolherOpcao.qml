@@ -47,6 +47,7 @@ Painel {
     onOpened: Qt.callLater(() => escolha.focarCartao(escolha.atual >= 0 ? escolha.atual : 0))
 
     contentItem: Flickable {
+        ArrastoLista { id: arrastoLista1 }
         id: rolagem
         objectName: "opcoesDaEscolha"
         implicitHeight: Math.min(grade.implicitHeight, Math.max(120, escolha.alturaMaxima - escolha.topPadding
@@ -64,6 +65,7 @@ Painel {
                 id: cartoes
                 model: escolha.opcoes
                 delegate: AbstractButton {
+                    PointHandler { onGrabChanged: (t, p) => arrastoLista1.observar(t, p) }
                     id: cartao
                     required property var modelData
                     required property int index

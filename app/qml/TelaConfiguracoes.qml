@@ -1508,6 +1508,7 @@ FocusScope {
         }
 
         Flickable {
+            ArrastoLista {}
             id: rolagem
             visible: tela.secao !== "fiscal"
             Layout.fillWidth: true
@@ -1614,6 +1615,8 @@ FocusScope {
                     Layout.fillWidth: true
                     // Revisão 31, M4 (T007): cada troca de senha gasta uma das mudanças da conta de gerente.
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: tela.mudancasRestantes <= 1 }
                         objectName: "mudancasRestantes"
                         visible: tela.mudancasRestantes >= 0
                         // T023 (§3.1): só o que a Beta faz (sair da loja é da fase C); a frase numa linha só.
@@ -1658,6 +1661,8 @@ FocusScope {
                         }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         objectName: "recomendacaoSenhaGerente"
                         visible: !!(janela && janela.estado && janela.estado.usuario && janela.estado.usuario.gerente)
                         text: "Recomendamos uma senha maior, como uma frase curta: ela protege a loja e as cópias de segurança."
@@ -1971,6 +1976,8 @@ FocusScope {
                     // O-3 / RVI-02 / RD-B: não mostra a troca como funcionando com uma
                     // tarefa parada ou esperando para tentar de novo (com o motivo, loja e caixa do outro Rustinho e botão "Tentar de novo").
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         readonly property var falhas: tela.sync && tela.sync.tarefasComFalha ? tela.sync.tarefasComFalha : []
                         visible: falhas.length > 0
                         text: "A troca de dados não está funcionando neste caixa: "
@@ -2026,6 +2033,8 @@ FocusScope {
                                     color: modelData.erro ? Tema.vermelhoDaFaixa(faixaDaLista.par) : modelData.sincronizadoEm ? Tema.verdeEscuroDaFaixa(faixaDaLista.par) : Tema.apagadoDaFaixa(faixaDaLista.par)
                                 }
                                 Text {
+                                    readonly property bool ehAviso: true
+                                    ProtecaoAviso { visible: !!modelData.erro }
                                     text: (modelData.nome || "Caixa") + " · " + (modelData.erro ? modelData.erro : "sincronizado " + tela.quandoFoi(modelData.sincronizadoEm) + (modelData.via ? " · via " + modelData.via : ""))
                                     textFormat: Text.PlainText
                                     color: modelData.erro ? Tema.vermelhoDaFaixa(faixaDaLista.par) : Tema.tintaDaFaixa(faixaDaLista.par)
@@ -2039,6 +2048,8 @@ FocusScope {
                     }
                     // Esperar dados de outro caixa é normal: uma linha discreta (e o atraso só se existir).
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: !!tela.sync && tela.sync.atrasadas > 0 }
                         visible: !!tela.sync && tela.sync.pendencias > 0
                         text: tela.sync ? tela.sync.pendencias + (tela.sync.pendencias === 1 ? " registro espera" : " registros esperam")
                                           + " dados de outro caixa e isso se resolve sozinho."
@@ -2048,6 +2059,8 @@ FocusScope {
                     }
                     // Só o que tem problema comprovado aparece em vermelho.
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.sync && tela.sync.quebradas > 0
                         text: tela.sync ? tela.sync.quebradas + (tela.sync.quebradas === 1 ? " registro com problema." : " registros com problema.")
                                           + " Só o dinheiro desses registros fica bloqueado até o gerente resolver; o resto da loja funciona normalmente." : ""
@@ -2087,6 +2100,8 @@ FocusScope {
                                 width: linhaRef.width - 20
                                 spacing: 6
                                 Text {
+                                    readonly property bool ehAviso: true
+                                    ProtecaoAviso {}
                                     // H10 (7.2): os dados vão escapados (o texto é formatado).
                                     text: "<b>" + Tema.escapar(linhaRef.modelData.oQue) + "</b> (desde " + Tema.escapar(linhaRef.modelData.desde) + ") aponta para "
                                           + Tema.escapar(linhaRef.modelData.oQueFalta.toLowerCase()) + " que "
@@ -2145,6 +2160,8 @@ FocusScope {
                 // (com a senha do gerente) e os caixas antigos. O que abre a identidade deste
                 // computador vai pelo caminho demorado (DT-P4-30).
                 Faixa {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: faixaSeguranca.notaDoSubtitulo; visible: !!faixaSeguranca.p4 && !faixaSeguranca.p4.aprovado }
                     id: faixaSeguranca
                     readonly property var p4: tela.sync && tela.sync.p4 ? tela.sync.p4 : null
                     visible: tela.secao === "caixas" && !!p4
@@ -2153,6 +2170,8 @@ FocusScope {
                     color: Tema.pergaminho
                     Layout.fillWidth: true
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: !!faixaSeguranca.p4 && !faixaSeguranca.p4.aprovado }
                         text: !faixaSeguranca.p4 ? ""
                               : faixaSeguranca.p4.retirado
                                 ? "Este caixa foi retirado da loja por um gerente: ele não troca dados com os outros caixas. "
@@ -2332,6 +2351,8 @@ FocusScope {
                         }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: tela.identidadeIlegivel !== ""
                         text: "A identidade deste computador não abriu: " + tela.identidadeIlegivel
                               + " Se o cofre de senhas voltar, tente de novo; se não voltar, gere uma identidade nova."
@@ -2377,6 +2398,8 @@ FocusScope {
                     // exemplo, depois de restaurar a cópia de segurança num computador novo), o gerente aprova este
                     // mesmo, com a senha dele.
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: botaoAprovarEste.visible
                         text: "Nenhum outro computador da loja funcionando para gerar o convite? O gerente pode aprovar "
                               + "este mesmo computador com a senha dele. Só dá certo quando nenhum outro computador da "
@@ -2476,6 +2499,8 @@ FocusScope {
                                         Layout.fillWidth: true
                                     }
                                     Text {
+                                        readonly property bool ehAviso: true
+                                        ProtecaoAviso { visible: !!linhaCaixa.modelData.bloqueia }
                                         text: linhaCaixa.modelData.texto
                                               + (linhaCaixa.modelData.compativelEmTexto ? " Última confirmação: " + linhaCaixa.modelData.compativelEmTexto + "." : "")
                                               + (linhaCaixa.modelData.naoEnviadas > 0 ? " A troca de dados com ele parou: " + linhaCaixa.modelData.naoEnviadas
@@ -2494,6 +2519,8 @@ FocusScope {
                                     }
                                     // C2R2-5: duas identidades aprovadas (o registro ambíguo não troca dados).
                                     Text {
+                                        readonly property bool ehAviso: true
+                                        ProtecaoAviso {}
                                         visible: (linhaCaixa.modelData.identidades || []).length > 1
                                         text: "Este caixa tem duas identidades aprovadas (aprovações feitas ao mesmo tempo em caixas "
                                               + "diferentes) e não troca dados até sobrar uma. Confira no próprio caixa o código dele "
@@ -2636,6 +2663,8 @@ FocusScope {
                         }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         objectName: "notaGerentesTravados"
                         visible: !!(tela.gerente && tela.gerente.usuarios.some(u => u.travado))
                         // T021 (P8; parecer 77, B-6): sem prometer o caminho da fase C.
@@ -2692,6 +2721,9 @@ FocusScope {
 
                 Faixa {
                     visible: tela.secao === "duplicatas"
+                    id: faixaDiferencas
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: faixaDiferencas.notaDoSubtitulo; visible: tela.conflitos.some(c => !c.resolvido) }
                     titulo: "Diferenças entre caixas"
                     subtitulo: tela.conflitos.filter(c => !c.resolvido).length > 0
                                ? tela.conflitos.filter(c => !c.resolvido).length + " para ver"
@@ -2699,6 +2731,8 @@ FocusScope {
                     color: tela.conflitos.some(c => !c.resolvido) ? Tema.rosa : Tema.pergaminho
                     Layout.fillWidth: true
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: tela.conflitos.some(c => !c.resolvido) }
                         text: "Quando dois caixas mexem na mesma coisa sem ver o do outro (ou não dá para saber qual veio depois), "
                               + "uma fica valendo e a outra aparece aqui, guardada. Escolha a que vale; a escolha vai para os outros caixas."
                         font.pixelSize: 14
@@ -2849,6 +2883,9 @@ FocusScope {
 
                 Faixa {
                     visible: tela.secao === "duplicatas" && !!tela.codigos
+                    id: faixaCodigos
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso { parent: faixaCodigos.notaDoSubtitulo; visible: tela.codigosParaVer > 0 }
                     titulo: "Códigos das peças"
                     subtitulo: tela.codigosParaVer > 0 ? tela.codigosParaVer + " para ver" : "nenhum repetido"
                     color: tela.codigosParaVer > 0 ? Tema.rosa : Tema.pergaminho
@@ -2862,6 +2899,8 @@ FocusScope {
                     }
                     // Banco copiado de outro computador (ou computador não confirmado).
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && !!tela.codigos.bloqueio
                         text: tela.codigos && tela.codigos.bloqueio ? tela.codigos.bloqueio.texto : ""
                         textFormat: Text.PlainText
@@ -2885,6 +2924,8 @@ FocusScope {
                         onClicked: tela.confirmarCaixaNovo = true
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: tela.confirmarCaixaNovo
                         text: "O caixa de onde veio esta cópia continua com as faixas dele. Este vira um caixa novo da loja: ganha identificador novo "
                               + "e pede uma faixa de códigos nova ao caixa que distribui (na próxima troca de dados). Até lá, as peças novas ficam com código a definir. "
@@ -2909,6 +2950,8 @@ FocusScope {
                         }
                     }
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: !!tela.codigos && !tela.codigos.minhas.some(f => f.restantes > 0) }
                         text: {
                             const c = tela.codigos
                             if (!c)
@@ -2929,6 +2972,8 @@ FocusScope {
                         Layout.fillWidth: true
                     }
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.pendentes > 0
                         text: tela.codigos ? tela.codigos.pendentes + (tela.codigos.pendentes === 1 ? " peça está" : " peças estão")
                                              + " com código a definir (" + tela.codigos.pendentesDeste + " deste caixa). Cada caixa dá o código das dele quando recebe a faixa." : ""
@@ -2948,6 +2993,8 @@ FocusScope {
                     // Códigos com letras escritos à mão: só valem depois de confirmados
                     // pelo caixa que distribui as faixas.
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.esperando.length > 0
                         text: "Códigos com letras esperando a confirmação do caixa que distribui as faixas. Enquanto esperam, a peça vende e é achada pelo nome, "
                               + "mas a etiqueta não sai e o leitor não acha a peça por esse código. Se outra peça já tem o código, só uma fica com ele: "
@@ -2976,6 +3023,8 @@ FocusScope {
                                 width: faixaDaLista6.width - 20
                                 spacing: 10
                                 Text {
+                                    readonly property bool ehAviso: true
+                                    ProtecaoAviso { visible: !!modelData.conflito }
                                     text: modelData.nome + " · código " + modelData.codigo + " (" + modelData.caixa + ")"
                                           + (modelData.conflito ? " · já é da peça “" + modelData.outraPeca + "”" : " · esperando a confirmação")
                                     textFormat: Text.PlainText
@@ -3004,6 +3053,8 @@ FocusScope {
                     Repeater {
                         model: tela.codigos ? tela.codigos.cruzadas : []
                         delegate: Text {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             required property var modelData
                             text: "Os códigos de " + tela.milhar(modelData.inicio) + " a " + tela.milhar(modelData.fim) + " são de dois caixas ("
                                   + modelData.caixas.join(" e ") + "). Nenhum caixa dá código novo nesse pedaço; as peças que já têm código dele ficam como estão."
@@ -3016,6 +3067,8 @@ FocusScope {
                         }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.repetidos.length > 0
                         text: "Códigos que levam a mais de uma peça. O leitor e a busca perguntam qual é, e a etiqueta dessas peças não sai. "
                               + "Para resolver, dê um código novo a uma delas: o código de antes fica guardado (a etiqueta velha ainda acha a peça e o leitor pergunta qual é). "
@@ -3095,6 +3148,8 @@ FocusScope {
                     }
                     // R13: peças juntadas que ainda pedem o gerente.
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.juntadas.length > 0
                         text: "Peças juntadas que ainda pedem o gerente: alguma coisa delas chegou de outro caixa depois da junção, "
                               + "ou dois caixas juntaram sem rede. Enquanto isso, a venda, a compra e o estoque já vão para a peça que ficou "
@@ -3130,6 +3185,8 @@ FocusScope {
                                     Layout.fillWidth: true
                                 }
                                 Text {
+                                    readonly property bool ehAviso: true
+                                    ProtecaoAviso {}
                                     text: juntada.modelData.disputa
                                           ? "Junção em disputa: dois caixas juntaram esta peça em peças diferentes. Escolha qual vale em “Diferenças entre caixas”, acima."
                                           : juntada.modelData.circulo
@@ -3169,6 +3226,8 @@ FocusScope {
                     }
                     // Clientes e fornecedores: o código sai da faixa do caixa, como o das peças.
                     Text {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.pessoasPendentes > 0
                         text: tela.codigos ? tela.codigos.pessoasPendentes + (tela.codigos.pessoasPendentes === 1 ? " cliente ou fornecedor está" : " clientes ou fornecedores estão")
                                              + " com código a definir. Cada caixa dá o código dos dele quando recebe a faixa." : ""
@@ -3181,6 +3240,8 @@ FocusScope {
                     }
                     // Clientes e fornecedores com código com letras: o mesmo princípio das peças.
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.pessoasEsperando.length > 0
                         text: "Clientes e fornecedores com código com letras esperando a confirmação do caixa que distribui as faixas. Enquanto esperam, "
                               + "o cadastro é achado pelo nome e funciona normalmente, mas o código ainda não vale como único. Se outro cadastro já tem o código, "
@@ -3209,6 +3270,8 @@ FocusScope {
                                 width: faixaDaLista7.width - 20
                                 spacing: 10
                                 Text {
+                                    readonly property bool ehAviso: true
+                                    ProtecaoAviso { visible: !!modelData.conflito }
                                     text: modelData.nome + " · código " + modelData.codigo + " (" + modelData.caixa + ")"
                                           + (modelData.conflito ? " · já é de “" + modelData.outraPessoa + "”" : " · esperando a confirmação")
                                     textFormat: Text.PlainText
@@ -3234,6 +3297,8 @@ FocusScope {
                         }
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: !!tela.codigos && tela.codigos.pessoasRepetidas.length > 0
                         text: "Códigos de clientes ou fornecedores que levam a mais de uma pessoa. Nada foi trocado: as vendas, os débitos e as notas "
                               + "usam o cadastro, não o código. Para resolver, dê um código novo a uma delas."
@@ -3323,6 +3388,8 @@ FocusScope {
                         onClicked: tela.confirmarAssumir = true
                     }
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
                         visible: tela.confirmarAssumir
                         text: "Só faça isso se o caixa que distribui as faixas não vai voltar (computador quebrado, trocado). "
                               + "Este caixa pula 20 faixas por segurança. Se o outro voltar, ele para de distribuir quando receber esta mudança."
@@ -3395,6 +3462,8 @@ FocusScope {
                                         Layout.fillWidth: true
                                     }
                                     Text {
+                                        readonly property bool ehAviso: true
+                                        ProtecaoAviso { visible: !!linhaTroca.modelData.erro }
                                         text: "Última troca: " + (linhaTroca.modelData.sincronizadoEm || "nunca")
                                               + " · visto na rede: " + (linhaTroca.modelData.vistoEm || "nunca")
                                               + (linhaTroca.modelData.erro ? " · último erro: " + linhaTroca.modelData.erro : "")
@@ -3463,6 +3532,8 @@ FocusScope {
                     Layout.fillWidth: true
                     // 9b (C8): veio de um conflito em Duplicatas.
                     Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso { visible: !tela.filtroRegistro && tela.avisoHistorico !== '' }
                         // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
                         z: 1
                         visible: !!tela.filtroRegistro || tela.avisoHistorico !== ""

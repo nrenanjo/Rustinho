@@ -3,8 +3,668 @@ import os
 import shutil
 import subprocess
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+
+import json
+import re
+
+# Ordem das declarações em cada fonte. Inclui também listas apenas informativas.
+INVENTARIO = """
+Campo:L ClassificarCategorias:F ConflitoCnpj:FL DetalheDre:L EmissaoFiscal:F
+EscolhaDoRascunho:F EscolherOpcao:F EscolherPeca:L EscolherUnidade:FF ImportarCadastros:F
+Main:F MetasDre:F SecaoCheques:L SecaoClientes:L SecaoComissoes:L SecaoComprar:L
+SecaoContas:LL SecaoDre:F SecaoEncomendas:L SecaoFluxo:LL SecaoFornecedores:L
+SecaoIndicadores:F SecaoNotasFiscais:F SecaoPagar:LFL SecaoParados:L SecaoResumo:F
+SecaoVendidos:L TelaBoasVindas:F TelaCaixa:FL TelaCompra:LF TelaCompras:LLL
+TelaConfiguracoes:F TelaDevolucao:LF TelaEntrar:F TelaEtiquetas:LF TelaFinanceiro:F
+TelaFiscal:F TelaInicio:F TelaJuntar:F TelaOrcamentos:L TelaOrdem:FL TelaOrdens:L
+TelaPeca:F TelaPecas:L TelaPendenciasXml:FLFFL TelaPessoa:F TelaPessoas:L
+TelaRascunhos:F TelaReceber:FLLFF TelaTrocas:LLL TelaUsuarios:LS TelaVenda:L TelaVender:LLFF
+"""
+
+LINHA = """Item {
+    width: bancada.width
+    height: 84
+    LinhaPessoa {
+        width: parent.width / 2
+        height: parent.height
+        item: ({nome: "Teste", ativo: true})
+        onAbrir: ++bancada.cliques
+    }
+    CartaoFuncao {
+        x: parent.width / 2
+        width: x
+        height: parent.height
+        item: ({titulo: "Teste", disponivel: true, podeFixar: false})
+        onAbrir: ++bancada.cliques
+        onFixar: ++bancada.cliques
+    }
+}"""
+
+
+ROLAVEIS = set("Flickable ListView GridView TableView TreeView ScrollView PathView SwipeView Tumbler HorizontalHeaderView VerticalHeaderView".split())
+AVISOS = {"Aviso", "Notificacao", "CartaoNotificacao"}
+USOS = {
+    "TelaInicio": ["Notificacao"] * 2, "Guia": ["Notificacao"],
+    "Main": ["CartaoNotificacao", "Aviso"], "TelaPecas": ["CartaoNotificacao"],
+    "ConflitoCnpj": ["CartaoNotificacao"], "TelaCompras": ["CartaoNotificacao"] * 5,
+}
+ACEITAM = set("AbstractButton Button CheckBox CheckDelegate ItemDelegate RadioButton RadioDelegate RoundButton Switch SwitchDelegate SwipeDelegate ToolButton MouseArea".split())
+OBJETO = re.compile(r"\b(?:\w+\s*\.\s*)*([A-Z]\w*)\s*\{")
+LITERAL = re.compile(r'''//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`''', re.S)
+TEMPLATE = re.compile(r"\\.|`|\$\{", re.S)
+INTERPOLACAO = re.compile(LITERAL.pattern + r"|[{}]|\w+", re.S)
+
+
+def fim_template(fonte, pos, nomes):
+    # A pilha alterna texto (zero) e expressão (profundidade das chaves).
+    # Aspas, comentários e escapes não encerram a interpolação.
+    pilha = [0]
+    while pilha:
+        padrao = INTERPOLACAO if pilha[-1] else TEMPLATE
+        m = padrao.search(fonte, pos)
+        if not m:
+            raise ValueError("Template incompleto")
+        pos = m.end()
+        if not pilha[-1]:
+            if m[0] == "`":
+                pilha.pop()
+            elif m[0] == "${":
+                pilha[-1] = 1
+        elif m[0] == "`":
+            pilha.append(0)
+        elif m[0] == "{":
+            pilha[-1] += 1
+        elif m[0] == "}":
+            pilha[-1] -= 1
+        elif m[0].isidentifier():
+            nomes.append(m[0])
+    return pos
+
+
+def tokens(fonte, inicio=0, fim=None):
+    while m := LITERAL.search(fonte, inicio, fim if fim is not None else len(fonte)):
+        nomes = []
+        inicio = fim_template(fonte, m.end(), nomes) if m[0] == "`" else m.end()
+        yield m.start(), inicio, nomes
+
+
+def limpar(fonte):
+    s = list(fonte)
+    for a, b, _ in tokens(fonte):
+        s[a:b] = re.sub(r"[^\n]", " ", fonte[a:b])
+    return "".join(s)
+
+
+from functools import lru_cache
+limpar = lru_cache(maxsize=256)(limpar)
+
+
+# Não interpretar JavaScript para adivinhar o tipo em tempo de execução.
+# Aceitar somente as fábricas e as expressões de Loader já inventariadas.
+CARREGADORES = {
+    "/app/qml_android/LeitorCamera": ["sourceComponent: Item {"],
+    "Guia": ["sourceComponent: Notificacao {"],
+    "Main": ['source: Tema.celular ? Qt.resolvedUrl("../qml_android/LeitorCamera.qml") : ""'],
+    "TelaConfiguracoes": ['source: "TelaFiscal.qml"', 'sourceComponent: SecaoBackup { width: corpo.width }'],
+    "SecaoComprar": ['sourceComponent: modelData.tipo === "titulo" ? cTitulo : modelData.tipo === "encomenda" ? cEncomenda : cPeca'],
+    "TelaPendenciasXml": ['sourceComponent: tela.pagina === "novas" ? paginaNovas : tela.pagina === "escolhas" ? paginaEscolhas : tela.pagina === "fim" ? paginaFim : tela.pagina === "lote" ? paginaLote : paginaTriagem'],
+}
+for tela, secoes in {
+    "TelaEstoque": "comprar:Comprar encomendas:Encomendas vendidos:Vendidos parados:Parados",
+    "TelaFinanceiro": "pagar:Pagar contas:Contas cheques:Cheques fluxo:Fluxo comissoes:Comissoes",
+    "TelaPainel": "resumo:Resumo dre:Dre pecas:Indicadores clientes:Clientes fornecedores:Fornecedores pagamentos:Pagamentos",
+}.items():
+    pares = [p.split(":") for p in secoes.split()]
+    CARREGADORES[tela] = ["source: ({ " + ", ".join(f'{k}: "Secao{v}.qml"' for k, v in pares) + " })[tela.secao]"]
+
+# Main.trocarPara cria a tela de navegação. Todas as telas são varridas abaixo.
+FABRICA = 'Qt.createComponent(Qt.resolvedUrl(tela + ".qml"), Component.PreferSynchronous)'
+NOME_AVISO = re.compile(r"aviso|notifica|alert|banner|toast|snackbar|lembrete|mensagem|recado|warning|notification|erro|falha|error|atencao|atenção", re.I)
+REVISADOS = {
+    "/app/base/Api": "Connections mensagem.QtObject",
+    "/app/base/Paleta019": "",
+    "/app/base/ServicosDaTela": "",
+    "/app/base/Tema": "cor.QtObject corLiteral*13",
+    "/app/qml_android/LeitorCamera": "Popup corLiteral id=aviso inicioAviso mensagem.Rectangle mensagem.Text",
+    "/instalador/appimage/DependenciasDoAppImage": "",
+    "AjusteEstoque": "Campo*2 Nota",
+    "Aparencia": "mensagem.ColumnLayout",
+    "AreaTexto": "TextArea cor.Rectangle cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
+    "ArrastoLista": "Binding*2 Connections*2",
+    "Aviso": "Image corLiteral*4 id=aviso id=textoDoAviso id=tituloDoAviso inicioAviso*2 mensagem.ColumnLayout mensagem.Rectangle mensagem.Text*4 objectName=cartaoDoAviso objectName=iconeDoAviso*2 objectName=tempoDoAviso objectName=textoDoAviso objectName=tituloDoAviso textoViaPropriedade*2",
+    "Balao": "",
+    "Botao": "cor.Rectangle",
+    "BotaoCartao": "corLiteral*9",
+    "Cabecalho": "Binding Popup",
+    "Campo": "Connections Popup cor.ColumnLayout cor.Rectangle cor.Rotulo cor.Text corLiteral diagnostico.Text mensagem.Text protegido.Text",
+    "CampoNumero": "Campo",
+    "CartaoFuncao": "Image",
+    "CartaoNotificacao": "Image corLiteral*7",
+    "CartaoNumero": "",
+    "Chip": "",
+    "ClassificarCategorias": "Nota*2 ScrollBar Selecao TextoErro diagnostico.TextoErro mensagem.Nota*2 protegido.Nota*2",
+    "ConflitoCnpj": "Faixa*4 Nota*6 ScrollBar*2 cor.Faixa cor.Rectangle id=avisoNadaGravado mensagem.Faixa mensagem.Nota*2 mensagem.Rectangle protegido.Faixa protegido.Nota",
+    "CopiasDeTrabalho": "",
+    "DetalheDre": "Nota*2 ScrollBar TextoErro cor.Text diagnostico.TextoErro mensagem.Text protegido.Text",
+    "Dialogo": "mensagem.Painel mensagem.Text",
+    "EmissaoFiscal": "Faixa*2 Nota*9 mensagem.Nota*2 protegido.Nota*2",
+    "EscolhaDoRascunho": "Faixa Nota*3 ScrollBar",
+    "EscolherOpcao": "",
+    "EscolherPeca": "Campo Nota*3 ScrollBar",
+    "EscolherUnidade": "Campo*2 Nota*2",
+    "Etapas": "",
+    "Faixa": "Nota",
+    "FolgaDoFim": "",
+    "GraficoBarras": "",
+    "Guia": "Connections*2 corLiteral*2 id=notificacao mensagem.Item*2 mensagem.Loader mensagem.Notificacao",
+    "Icone": "Connections",
+    "IconeFuncao": "corLiteral*4",
+    "ImportarCadastros": "Nota*7 ScrollBar TextoErro cor.Nota diagnostico.TextoErro mensagem.Nota*4 mensagem.Painel mensagem.Repeater mensagem.Text protegido.Nota*4 protegido.Text",
+    "Linha": "",
+    "LinhaAplicacao": "Campo*5",
+    "LinhaCarrinho": "Campo*3 cor.Rectangle*2 cor.Text*3 diagnostico.Text mensagem.Text protegido.Text",
+    "LinhaCompra": "cor.Rectangle",
+    "LinhaContaPagar": "cor.Chip cor.Rectangle cor.Text*3",
+    "LinhaDevedor": "cor.Text",
+    "LinhaEquivalente": "Campo*2",
+    "LinhaFluxo": "cor.Rectangle cor.Text*2",
+    "LinhaItemCompra": "Campo Nota*2 cor.Icone cor.Rectangle cor.Text*3",
+    "LinhaParcela": "cor.Rectangle cor.Text*3",
+    "LinhaPeca": "Balao*4 cor.Rectangle*2 cor.Text*2",
+    "LinhaPessoa": "cor.Text",
+    "LinhaPreco": "Campo*2",
+    "LinhaRanking": "cor.Text",
+    "LinhaRegraSt": "Campo*6 Selecao",
+    "LinhaVeiculo": "Campo*2",
+    "LinhaVenda": "cor.Rectangle cor.Text*2",
+    "Main": "Connections*7 Dialogo Image Nota*4 ScrollBar StackView diagnostico.Text*2 id=aviso inicioAviso*4 mensagem.ApplicationWindow",
+    "Marcar": "",
+    "MatrizQr": "",
+    "MetasDre": "Campo Nota*2 ScrollBar Selecao*3 TextoErro diagnostico.TextoErro",
+    "Movimento": "Connections",
+    "Nota": "",
+    "Notificacao": "DragHandler Image corLiteral*16 mensagem.BotaoNotificacao*4 mensagem.Item mensagem.Rectangle mensagem.Repeater mensagem.Text*3 objectName=cartaoNotificacao",
+    "Olho": "corLiteral",
+    "Painel": "Connections Popup",
+    "PainelCheques": "Campo*4 cor.Text diagnostico.Text mensagem.Text protegido.Text",
+    "PedirGerente": "Campo Nota Selecao mensagem.Nota mensagem.Painel",
+    "PerguntaMotivo": "Campo Nota mensagem.Nota mensagem.Painel",
+    "Pilulas": "",
+    "PressaoLinha": "",
+    "PrintDoCodigo": "",
+    "ProtecaoAviso": "",
+    "RascunhoDaTela": "",
+    "Rotulo": "",
+    "SecaoBackup": "Campo*4 Faixa*7 Nota*18 TextEdit cor.Chip cor.Faixa*3 cor.Nota cor.Rectangle*2 cor.Text*2 diagnostico.Nota diagnostico.Repeater id=restauracaoInterrompida mensagem.Faixa*4 mensagem.Nota*5 mensagem.Text objectName=faixaRestauracaoInterrompida protegido.Faixa*4 protegido.Nota*5 protegido.Text",
+    "SecaoCheques": "Campo*2 Nota*3 ScrollBar Selecao TextoErro*2 cor.CartaoNumero cor.Chip cor.Rectangle cor.Text diagnostico.TextoErro*2",
+    "SecaoClientes": "Nota*2 ScrollBar cor.Chip cor.Text",
+    "SecaoComissoes": "Campo*3 Nota*3 ScrollBar TextoErro*2 diagnostico.TextoErro*2",
+    "SecaoComprar": "Campo*2 Nota*2 ScrollBar cor.CartaoNumero cor.Chip*2",
+    "SecaoContas": "Campo*9 Nota*7 ScrollBar Selecao*3 TextoErro*4 cor.Text*3 diagnostico.TextoErro*4",
+    "SecaoDre": "Faixa*7 Nota*5 ScrollBar cor.Faixa*2 cor.FocusScope cor.LinhaRanking cor.Text*4 mensagem.Faixa*2 mensagem.Nota mensagem.Repeater mensagem.Text protegido.Faixa*2 protegido.Nota protegido.Text",
+    "SecaoEncomendas": "Campo*6 Nota*2 ScrollBar TextoErro cor.CartaoNumero cor.Chip*2 diagnostico.TextoErro mensagem.CartaoNumero mensagem.FocusScope",
+    "SecaoFluxo": "Campo*2 Nota*4 ScrollBar*2 TextoErro cor.CartaoNumero*2 cor.Text*2 diagnostico.TextoErro mensagem.Text protegido.Text",
+    "SecaoFornecedores": "Nota ScrollBar cor.CartaoNumero cor.Text",
+    "SecaoIndicadores": "Campo Faixa*2 Nota*5 ScrollBar mensagem.Nota protegido.Nota",
+    "SecaoNotasFiscais": "Campo*3 Faixa Nota*4 Selecao*3 TextEdit cor.Rectangle id=mensagemSefaz mensagem.Botao*2 mensagem.Nota mensagem.Rectangle*2 mensagem.TextEdit protegido.Botao protegido.Nota protegido.Rectangle*2",
+    "SecaoPagamentos": "Faixa Nota*2",
+    "SecaoPagar": "Campo*21 Nota*7 ScrollBar*3 Selecao*3 TextoErro*4 cor.CartaoNumero*2 cor.Nota diagnostico.TextoErro*4",
+    "SecaoParados": "Campo*2 Nota*2 ScrollBar cor.CartaoNumero",
+    "SecaoResumo": "Faixa*7 Nota*3 ScrollBar cor.CartaoNumero*3 cor.Faixa cor.Repeater cor.Text id=atencaoResumo inicioAviso mensagem.CartaoNumero*2 mensagem.Faixa mensagem.Nota mensagem.Repeater protegido.CartaoNumero*2 protegido.Faixa protegido.Nota",
+    "SecaoVendidos": "Campo Nota ScrollBar cor.Chip cor.Text",
+    "SeguirFoco": "Connections",
+    "Selecao": "ComboBox Popup cor.Rectangle cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
+    "Seta": "",
+    "TelaBoasVindas": "Campo*6 Faixa*3 Nota*5 ScrollBar mensagem.Nota protegido.Nota",
+    "TelaCaixa": "Campo*4 Connections*2 Faixa*8 Nota*9 ScrollBar Selecao*2 cor.Rotulo mensagem.Nota protegido.Nota",
+    "TelaCompra": "Campo*5 Faixa*5 Nota*8 ScrollBar Selecao TextEdit*2 cor.Faixa cor.Nota*2 cor.Rectangle cor.Rotulo cor.Text*2 id=avisoConferencia id=avisoTopo id=textoAviso inicioAviso*2 mensagem.Botao mensagem.Faixa mensagem.Item mensagem.Nota mensagem.Rectangle*2 mensagem.Text*2 protegido.Faixa protegido.Nota protegido.Rectangle*2",
+    "TelaCompras": "Campo Nota*3 ScrollBar*3 diagnostico.CartaoNotificacao inicioAviso mensagem.BotaoCartao mensagem.FocusScope mensagem.Text",
+    "TelaConfiguracoes": "Campo*25 Faixa*21 Image Nota*40 ScrollBar Selecao*2 TextEdit*2 cor.Faixa*2 cor.Nota*2 cor.Rectangle*3 cor.Rotulo cor.Text*11 diagnostico.Text inicioAviso*4 mensagem.Faixa*3 mensagem.FocusScope mensagem.Linha mensagem.Nota*17 mensagem.Text*14 protegido.Faixa*3 protegido.Nota*17 protegido.Text*14",
+    "TelaDevolucao": "Campo*2 Connections Faixa*3 Nota*5 ScrollBar TextoErro cor.Rectangle cor.Rotulo cor.Text diagnostico.TextoErro",
+    "TelaEntrar": "Campo Nota ScrollBar cor.Text",
+    "TelaEstoque": "",
+    "TelaEtiquetas": "Campo*4 Faixa*5 Nota*4 ScrollBar cor.Chip cor.Faixa cor.Rotulo corLiteral*6 mensagem.Faixa mensagem.Text protegido.Faixa protegido.Text",
+    "TelaFinanceiro": "Connections ScrollBar",
+    "TelaFiscal": "Campo Faixa*9 Nota*11 ScrollBar Selecao*2 cor.Faixa*2 cor.Text inicioAviso mensagem.Faixa*6 mensagem.FocusScope mensagem.Nota*4 protegido.Faixa*6 protegido.Nota*4",
+    "TelaInicio": "Campo Faixa Nota*5 ScrollBar cor.Nota id=aviso.id*3 inicioAviso mensagem.Faixa mensagem.FocusScope mensagem.Nota mensagem.RowLayout objectName=avisoQuedaRascunhos protegido.Faixa",
+    "TelaJuntar": "Campo*3 Faixa*3 Nota*5 ScrollBar cor.Nota cor.Text diagnostico.Nota diagnostico.Text inicioAviso mensagem.Nota*2 mensagem.Text protegido.Nota*2 protegido.Text",
+    "TelaOrcamentos": "Campo Nota ScrollBar",
+    "TelaOrdem": "Campo*11 Faixa*3 Nota ScrollBar Selecao TextoErro*2 cor.Rectangle*2 cor.Rotulo*2 cor.Text*4 diagnostico.TextoErro*2",
+    "TelaOrdens": "Campo Nota ScrollBar cor.FocusScope cor.Text*2",
+    "TelaPainel": "Campo*2 Selecao",
+    "TelaPeca": "Balao Campo*24 Faixa*8 Nota*14 ScrollBar Selecao*7 cor.Nota*2 cor.Rectangle cor.Rotulo*2 cor.Text*2 inicioAviso mensagem.Balao mensagem.FocusScope mensagem.Nota*4 mensagem.Rectangle mensagem.Rotulo*2 mensagem.Text protegido.Balao protegido.Nota*3 protegido.Rectangle protegido.Rotulo*2 protegido.Text",
+    "TelaPecas": "Campo Nota ScrollBar",
+    "TelaPendenciasXml": "Faixa*10 Nota*30 ScrollBar*5 Selecao cor.Nota*3 cor.Rectangle cor.Rotulo*2 diagnostico.Nota inicioAviso mensagem.Faixa mensagem.FocusScope mensagem.Nota*10 objectName=avisoDescarte objectName=avisoRestaurado objectName=erroEscolha protegido.Faixa protegido.Nota*10",
+    "TelaPessoa": "Campo*16 Faixa*7 Nota*2 ScrollBar Selecao cor.Rotulo*2 cor.Text inicioAviso*9 mensagem.FocusScope mensagem.Text protegido.Text",
+    "TelaPessoas": "Campo Nota ScrollBar",
+    "TelaRascunhos": "Faixa Nota*6 ScrollBar cor.Nota cor.Text*2 inicioAviso mensagem.Nota protegido.Nota",
+    "TelaReceber": "Campo*9 Nota*8 ScrollBar*5 cor.Repeater cor.Rotulo cor.Text*4 diagnostico.Text*3 mensagem.Rotulo mensagem.Text*3 protegido.Rotulo protegido.Text*3",
+    "TelaTrocas": "Campo Nota*2 ScrollBar*3 cor.Text",
+    "TelaUsuarios": "Campo*5 Connections Faixa Nota*8 ScrollBar cor.Text inicioAviso mensagem.Nota*4 protegido.Nota*4",
+    "TelaVenda": "Campo Faixa Nota*2 ScrollBar cor.Rectangle cor.Text*2 id=aviso mensagem.Rectangle mensagem.Text protegido.Rectangle",
+    "TelaVender": "Balao Campo*8 Faixa*2 Nota*6 ScrollBar*3 Selecao cor.Rectangle cor.Rotulo cor.Text*6 diagnostico.Text*2 inicioAviso mensagem.Repeater mensagem.Text*5 protegido.Text*5",
+    "TextoErro": "cor.Text",
+    "Titulo": "",
+    "TopoComSeta": "Nota",
+    "TravaRolagem": "Binding",
+}
+LOCAIS = {'AreaTexto': 1, 'Campo': 1, 'ClassificarCategorias': 2, 'DetalheDre': 1,
+          'ConflitoCnpj': 2, 'EmissaoFiscal': 2, 'ImportarCadastros': 5, 'LinhaCarrinho': 1, 'PainelCheques': 1,
+          'SecaoBackup': 10, 'SecaoDre': 4, 'SecaoFluxo': 1, 'SecaoIndicadores': 1, 'SecaoNotasFiscais': 4,
+          'SecaoResumo': 4, 'Selecao': 1, 'TelaBoasVindas': 1, 'TelaCaixa': 1, 'TelaCompra': 4,
+          'TelaConfiguracoes': 34, 'TelaEtiquetas': 2, 'TelaFiscal': 10, 'TelaInicio': 1,
+          'TelaJuntar': 3, 'TelaPeca': 8, 'TelaPendenciasXml': 11,
+          'TelaPessoa': 1, 'TelaRascunhos': 1, 'TelaReceber': 4,
+          'TelaUsuarios': 4, 'TelaVenda': 1, 'TelaVender': 5, 'TextoErro': 1}
+
+
+# Nota e Faixa também servem para instruções, títulos e seções de
+# formulário. Rosa pode ser seleção e vermelho pode ser saldo. Catalogar
+# essas ocorrências sem impedir o arrasto das linhas de dados comuns.
+from collections import Counter
+
+SUPERFICIES = set("""
+Faixa Nota TextoErro Balao Campo Selecao Image ComboBox Dialogo Popup ToolTip Instantiator
+TextArea TextEdit ScrollBar Slider SpinBox Switch Binding Connections
+DragHandler WheelHandler PinchHandler StackView
+""".split())
+COR_AVISO = re.compile(
+    r"\b(?:Tema|[pP]aleta\w*)\s*\.\s*(?:atencao|erro|rosa|vermelho|amarelo|dourado|perigo|"
+    r"critico|bordaAtencao|bordaCritico|roxoVermelho|roxoDourado|selecao|cabecalho)\w*")
+TEM_TEXTO = re.compile(r"\b(?:(?:text|texto|titulo|rotulo|subtitulo)\s*:|(?:Text|Label|Nota|Rotulo|Titulo)\s*\{)")
+
+
+# Compare os canais em vez de manter uma lista de hexadecimais.
+# Cobre inclusive os rosas muito claros e tons de vinho.
+def avermelhada(r, g, b):
+    return (r > g and r >= b) or (r == g and r > b)
+
+
+def cor_literal(valor):
+    if re.fullmatch(r"#[\da-f]+", valor, re.I):
+        rgb = valor[3:] if len(valor) == 9 else valor[1:]  # #AARRGGBB
+        if len(rgb) in (3, 6, 9, 12):
+            n = len(rgb) // 3
+            return avermelhada(*(int(rgb[i:i+n], 16) for i in range(0, len(rgb), n)))
+    return valor.lower() in {
+        "orange", "yellow", "red", "darkred", "indianred", "orangered", "palevioletred", "mediumvioletred",
+        "pink", "deeppink", "hotpink", "lightpink", "lightcoral", "coral", "crimson",
+        "tomato", "salmon", "lightsalmon", "darksalmon", "maroon", "firebrick", "brown",
+        "mistyrose", "lavenderblush", "rosybrown", "magenta", "fuchsia", "snow",
+    }
+
+
+# Declarações de texto/cor, incluindo ternários, chamadas e blocos JS.
+# Valores vindos apenas de dados (por exemplo tela.motivo) exigem revisão.
+TEXTO_AVISO = re.compile(
+    r"\b(?:aten[cç][aã]o|falhas?|falhou|erros?|avisos?|cuidado|preencha|imposs[ií]vel|"
+    r"proibid[oa]s?|recusad[oa]s?|negad[oa]s?|n[aã]o\s+(?:(?:foi|[eé])\s+poss[ií]vel|"
+    r"pode|deu|consegui(?:mos)?)|sem\s+permiss[aã]o)\b"
+    r"|\binv[aá]lid[oa]s?\b|[⚠❗]", re.I)
+CAMPO_TEXTO = re.compile(r"\b(?:text|texto|titulo|rotulo|subtitulo|nota|mensagem|displayText)\s*:")
+COR_TEMA = re.compile(r"\b(?:Tema|Theme|Paleta\w*|palette)\s*\.\s*\w*(?:erro|falha|aten[cç][aã]o|alert|"
+                      r"warning|danger|critico|perigo|vermelh|rosa|red\b|pink|cuidado|urgente|laranja|amarelo)\w*", re.I)
+RGB = re.compile(r"\bQt\s*\.\s*(rgba|hsla|hsva)\s*\(\s*(\d*\.?\d+)\s*,\s*(\d*\.?\d+)\s*,\s*(\d*\.?\d+)\s*,")
+ATRIBUTO_COR = re.compile(r"\b(?:\w*color|cor\w*|palette\s*\.\s*\w+|color\s+\w+)\s*:", re.I)
+FIM_EXPRESSAO = re.compile(r"\?\?|\?\.|[?:;{}]|\n[ \t]*(?:(?:readonly\s+)?property\b|function\b|[\w.]+\s*(?=[:{]))")
+
+
+def sem_console(fonte, s):
+    # Os delimitadores dentro de literais e comentários já estão ocultos.
+    for chamada in re.finditer(r"\bconsole\s*\.\s*\w+\s*\(", s):
+        nivel = 1
+        for m in re.compile(r"[()]").finditer(s, chamada.end()):
+            nivel += 1 if m[0] == "(" else -1
+            if not nivel:
+                a, b = chamada.start(), m.end()
+                branco = " " * (b - a)
+                fonte = fonte[:a] + branco + fonte[b:]
+                s = s[:a] + branco + s[b:]
+                break
+    return fonte, s
+
+
+def fim_valor(s, inicio):
+    bloco = re.compile(r"\s*\{").match(s, inicio)
+    if bloco:
+        return fim_bloco(s, bloco.end())
+    # Enquanto faltar o ramo falso, um identificador seguido de dois
+    # pontos pode ser o ramo verdadeiro, mesmo numa linha só dele.
+    pendentes = 0
+    for m in FIM_EXPRESSAO.finditer(s, inicio):
+        if m[0] == "?":
+            pendentes += 1
+        elif m[0] == ":":
+            pendentes = max(0, pendentes - 1)
+        elif m[0] in ("??", "?."):
+            continue
+        elif not pendentes or not m[0].startswith("\n"):
+            return m.start()
+    return len(s)
+
+
+def literais(fonte, s, sinais):
+    # Preserve a posição dos literais mesmo quando ocupam a linha toda.
+    codigo = list(s)
+    for a, b, _ in tokens(fonte):
+        if fonte[a] != "/":
+            codigo[a:b] = "@" * (b - a)
+    s = "".join(codigo)
+    propriedades = set()
+    for m in re.finditer(r"\bproperty\s+string\s+(\w+)\s*:", s):
+        fim = fim_valor(s, m.end())
+        if any(fonte[a] != "/" and TEXTO_AVISO.search(fonte[a+1:b-1])
+               for a, b, _ in tokens(fonte, m.end(), fim)):
+            propriedades.add(m[1])
+    for campo, chave, sinal in ((CAMPO_TEXTO, "inicioAviso", TEXTO_AVISO.search),
+                                (ATRIBUTO_COR, "corLiteral", cor_literal)):
+        for m in campo.finditer(s):
+            inicio = m.end()
+            fim = fim_valor(s, inicio)
+            nomes = re.findall(r"\b\w+\b", s[inicio:fim])
+            for a, b, interpolados in tokens(fonte, inicio, fim):
+                nomes.extend(interpolados)
+                if fonte[a] != "/" and sinal(fonte[a+1:b-1].strip()):
+                    sinais[chave] += 1
+            if campo is CAMPO_TEXTO:
+                for nome in nomes:
+                    if nome in propriedades:
+                        sinais["textoViaPropriedade"] += 1
+    for m in RGB.finditer(s):
+        x, y, z = map(float, m.groups()[1:])
+        if (avermelhada(x, y, z) if m[1] == "rgba" else (x <= 1/6 or x >= 5/6) and y > 0):
+            sinais["corLiteral"] += 1
+
+
+def catalogo(fonte, s):
+    fonte, s = sem_console(fonte, s)
+    sinais = Counter()
+    literais(fonte, s, sinais)
+    for m in re.finditer(r"\b(id|objectName)\s*:", s):
+        # Ler o literal original só na posição de uma declaração real.
+        valor = re.match(r"""(?:\s|//[^\n]*\n|/\*.*?\*/)*(?:(["'`])(.*?)\1|([\w.]+))""",
+                         fonte[m.end():], re.S)
+        if valor:
+            nome = valor[2] if valor[1] else valor[3]
+            if NOME_AVISO.search(nome):
+                sinais[m[1] + "=" + nome] += 1
+    # A cor pertence ao objeto mais interno. O texto pode estar em
+    # qualquer descendente, inclusive ao lado de botões ou dentro de layouts.
+    pilha = []
+    objetos = []
+    for m in OBJETO.finditer(s):
+        tipo = m[1]
+        if tipo in SUPERFICIES:
+            sinais[tipo] += 1
+        while pilha and m.start() >= pilha[-1][1]:
+            pilha.pop()
+        fim = fim_bloco(s, m.end())
+        if pilha:
+            pilha[-1][2].append((m.start(), fim + 1))
+        pilha.append((m, fim, []))
+        objetos.append(pilha[-1])
+    for m, fim, filhos in objetos:
+        bloco = s[m.end():fim]
+        inicio = m.end()
+        partes = []
+        for a, b in filhos:
+            partes.append(s[inicio:a])
+            inicio = b
+        direto = " ".join(partes + [s[inicio:fim]])
+        if COR_TEMA.search(direto) or (TEM_TEXTO.search(bloco) and COR_AVISO.search(direto)):
+            sinais["cor." + m[1]] += 1
+        if re.search(r"\b(?:text|texto|titulo|subtitulo)\s*:[^;\n{}]*\b\w*(?:erro|falha|atencao)\w*", direto, re.I):
+            sinais["diagnostico." + m[1]] += 1
+        if not TEM_TEXTO.search(bloco):
+            continue
+        if re.search(r"\b\w*(?:aviso|alerta|mensagem)\w*\b", direto, re.I):
+            sinais["mensagem." + m[1]] += 1
+        if re.search(r"\behAviso\s*:\s*true\b", direto):
+            sinais["protegido." + m[1]] += 1
+    return " ".join(k if n == 1 else f"{k}*{n}" for k, n in sorted(sinais.items()))
+MOUSE = {"ArrastoLista": 1, "Botao": 1, "Painel": 2, "SecaoBackup": 2, "Selecao": 1, "Campo": 3,
+         "TelaPendenciasXml": 1, "Main": 4, "ConflitoCnpj": 1, "CartaoNotificacao": 1, "Notificacao": 1, "Aviso": 1}
+TOQUES = {"Aviso": 1, "Notificacao": 1, "Painel": 2, "Olho": 1, "Main": 1}
+
+
+def fontes_produto(raiz):
+    fontes = {}
+    for p in raiz.rglob("*.qml"):
+        rel = p.relative_to(raiz)
+        if rel.parts[0] == "android":
+            continue
+        nome = rel.with_suffix("").as_posix()
+        if nome.startswith("app/qml/"):
+            nome = nome[len("app/qml/"):]
+        else:
+            nome = "/" + nome
+        fontes[nome] = p.read_text(encoding="utf-8")
+    return fontes
+
+
+def fim_bloco(s, inicio):
+    nivel = 1
+    for m in re.compile("[{}]").finditer(s, inicio):
+        nivel += 1 if m[0] == "{" else -1
+        if not nivel:
+            return m.start()
+    raise ValueError("Bloco incompleto")
+
+
+@lru_cache(maxsize=256)
+def conferir_cargas(nome, fonte, s):
+    fabricas = [fonte[m.start():m.start() + len(FABRICA)]
+                for m in re.finditer(r"\bQt\s*\.\s*create(?:Component|QmlObject)\b", s)]
+    if (fabricas != ([FABRICA] if nome == "Main" else [])
+            or re.search(r"\bQt\s*\[|\bsetSource\s*\(|\.\s*source(?:Component)?\s*=(?!=)", s)):
+        raise ValueError(f"Fábrica ou fonte dinâmica fora do inventário em {nome}")
+    cargas = []
+    for m in re.finditer(r"\bLoader\s*\{", s):
+        fim = fim_bloco(s, m.end())
+        props = list(re.compile(r"\bsource(?:Component)?\s*:").finditer(s, m.end(), fim))
+        if len(props) != 1:
+            raise ValueError(f"Loader sem origem única em {nome}")
+        ini = props[0].start()
+        # Nas tabelas, a expressão termina no índice. Nos ternários,
+        # as linhas de continuação começam por dois pontos.
+        linhas = fonte[ini:fim].splitlines()
+        expr = linhas[0]
+        for linha in linhas[1:]:
+            if not (linha.lstrip().startswith(":") or ("({" in expr and "})" not in expr)):
+                break
+            expr += " " + linha
+        cargas.append(" ".join(expr.split()))
+    if cargas != CARREGADORES.get(nome, []):
+        raise ValueError(f"Loader fora do inventário em {nome}: {cargas}")
+
+
+@lru_cache(maxsize=256)
+def conferir_sinais(nome, fonte, s):
+    sinais = catalogo(fonte, s)
+    if sinais != REVISADOS.get(nome):
+        raise ValueError(f"Rever avisos e controles em {nome}: {sinais}")
+    # O marcador comum de aviso local é 'readonly property bool ehAviso: true'.
+    # O papel acessível pode estar no contêiner e o alvo no cartão que se move.
+    tipo = nome.split("/")[-1]
+    if NOME_AVISO.search(tipo) and nome not in AVISOS | {"ProtecaoAviso", "TextoErro"}:
+        raise ValueError(f"Componente de aviso sem inventário: {nome}")
+    for filho in re.findall(r"\bcomponent\s+(\w+)\s*:", s):
+        if NOME_AVISO.search(filho) and (nome, filho) != ("Notificacao", "BotaoNotificacao"):
+            raise ValueError(f"Aviso local fora do inventário: {filho}")
+    locais = list(re.finditer(r"\b(?:ehAviso|eAviso|isAviso|isAlert|ehAlerta|avisoProtegido)\s*:", s))
+    if len(locais) != LOCAIS.get(nome, 0):
+        raise ValueError(f"Avisos locais divergentes em {nome}")
+    alertas = list(re.finditer(r"\bAccessible\s*\.\s*AlertMessage\b", s))
+    if len(alertas) != int(nome in AVISOS | {"Main"}):
+        raise ValueError(f"Papéis de alerta divergentes em {nome}")
+    if nome == "Main" and not re.search(r"linhas\.push\(\s*\+\s*Accessible\.AlertMessage\)", s):
+        raise ValueError("Esperada somente a constante de diagnóstico do Main")
+    atencao = list(re.finditer(r"\bcolor\s*:\s*Tema\.atencao\b", s))
+    if len(atencao) != int(nome == "ConflitoCnpj"):
+        raise ValueError(f"Faixa de atenção fora do inventário em {nome}")
+    protecoes = list(re.finditer(r"\bProtecaoAviso\s*\{", s))
+    if len(protecoes) != len(locais) + len(atencao) + int(nome in AVISOS):
+        raise ValueError(f"Proteção de aviso divergente em {nome}")
+    if protecoes:
+        def pai(pos):
+            nivel = 0
+            for i in range(pos - 1, -1, -1):
+                if s[i] == "}":
+                    nivel += 1
+                elif s[i] == "{":
+                    if not nivel:
+                        return i
+                    nivel -= 1
+            raise ValueError(f"Sem contêiner em {nome}")
+
+        sinais = locais + atencao
+        if nome in AVISOS:
+            if pai(alertas[0].start()) != OBJETO.search(s).end() - 1:
+                raise ValueError(f"Papel de alerta fora da raiz em {nome}")
+            if nome == "Notificacao":
+                sinais.append(re.search(r'\bobjectName\s*:\s*"cartaoNotificacao"', fonte))
+            else:
+                sinais.extend(alertas)
+        if not all(sinais) or sorted(pai(m.start()) for m in sinais) != [pai(p.start()) for p in protecoes]:
+            raise ValueError(f"ProtecaoAviso fora do alvo em {nome}")
+
+
+@lru_cache(maxsize=256)
+def conferir_pressoes(nome, s):
+    # A guarda da lista externa precisa existir. A trava local não deve
+    # atingir ancestrais por padrão. Um aviso inativo não retém o gesto.
+    obrigatorios = {
+        "ArrastoLista": (r"\bTravaRolagem\s+externas\s*:\s*TravaRolagem\s*\{\s*ancestrais\s*:\s*true\b",),
+        "TravaRolagem": (r"\bproperty\s+bool\s+ancestrais\s*:\s*false\b",),
+        "ProtecaoAviso": (r"\bz\s*:\s*1\b", r"\bpressao\.active\s*&&\s*parent\.visible\s*&&\s*parent\.enabled\b"),
+    }
+    if any(not re.search(padrao, s) for padrao in obrigatorios.get(nome, ())):
+        raise ValueError(f"Rever trava de rolagem em {nome}")
+    if len(re.findall(r"\bMouseArea\s*\{", s)) != MOUSE.get(nome, 0):
+        raise ValueError(f"MouseArea fora do inventário em {nome}")
+    sem_guarda = 0
+    for m in re.finditer(r"\bTapHandler\s*\{", s):
+        bloco = s[m.end():fim_bloco(s, m.end())]
+        pressao = re.search(r"PressaoLinha\s*\{\s*id\s*:\s*(\w+)\s*\}\s*$", s[max(0, m.start()-160):m.start()])
+        if not pressao or not re.search(r"\b" + pressao[1] + r"\.clique\s*\(", bloco):
+            sem_guarda += 1
+    if sem_guarda != TOQUES.get(nome, 0):
+        raise ValueError(f"TapHandler sem guarda em {nome}")
+    # Por id, função ou expressão, a raiz do delegado não fica explícita.
+    for m in re.finditer(r"\bdelegate\s*:", s):
+        if not re.match(r"\s*(?:\w+\s*\.\s*)*[A-Z]\w*\s*\{", s[m.end():]):
+            raise ValueError(f"Delegado indireto fora do inventário em {nome}")
+
+
+def conferir_tipos(fontes):
+    bases = {}
+    codigos = {nome: limpar(s) for nome, s in fontes.items()}
+    for nome, s in codigos.items():
+        raiz = OBJETO.search(s)
+        if raiz:
+            bases[nome.split("/")[-1]] = raiz[1]
+        for filho, base in re.findall(r"\bcomponent\s+(\w+)\s*:\s*(?:\w+\.)*(\w+)\s*\{", s):
+            bases[filho] = base
+
+    def deriva(tipo, grupo):
+        vistos = set()
+        while tipo and tipo not in vistos:
+            if tipo in grupo:
+                return True
+            vistos.add(tipo)
+            tipo = bases.get(tipo)
+        return False
+
+    for nome, s in codigos.items():
+        conferir_cargas(nome, fontes[nome], s)
+        conferir_sinais(nome, fontes[nome], s)
+        conferir_pressoes(nome, s)
+        avisos = []
+        for m in OBJETO.finditer(s):
+            tipo = m[1]
+            if deriva(tipo, {"Loader"}) and tipo != "Loader":
+                raise ValueError(f"Loader derivado em {nome}")
+            if deriva(tipo, {"TabBar", "Menu", "ComboBox", "HeaderView"}) and (nome, tipo) != ("Selecao", "ComboBox"):
+                raise ValueError(f"Controle rolável sem inventário em {nome}: {tipo}")
+            if deriva(tipo, ROLAVEIS) and tipo not in {"ListView", "Flickable", "ScrollView", "GridView"}:
+                raise ValueError(f"Rolável sem prova em {nome}: {tipo}")
+            if deriva(tipo, AVISOS) or (tipo not in {"ProtecaoAviso", "BotaoNotificacao", "TextoErro"}
+                    and NOME_AVISO.search(tipo)):
+                avisos.append(tipo)
+        if avisos != USOS.get(nome, []):
+            raise ValueError(f"Avisos divergentes em {nome}: {avisos}")
+        # Resolva também raízes de delegados em arquivos separados e tipos inline.
+        for m in re.finditer(r"\bdelegate\s*:\s*(?:Component\s*\{\s*)?(?:\w+\s*\.\s*)*(\w+)\s*\{", s):
+            tipo = m[1]
+            if tipo in {"Botao", "Marcar", "BotaoDecisao"}:
+                continue
+            permitidas = {"Item", "Rectangle", "Text", "GridLayout", "RowLayout", "ColumnLayout",
+                          "Row", "Loader", "AbstractButton", "ItemDelegate"}
+            if not deriva(tipo, permitidas) or (tipo not in permitidas and deriva(tipo, ACEITAM)):
+                raise ValueError(f"Raiz do delegado sem prova em {nome}: {tipo}")
+            raiz = codigos.get(tipo, "")
+            if tipo not in AVISOS and re.search(r"\bMouseArea\s*\{", raiz):
+                raise ValueError(f"Delegado contém MouseArea em {nome}: {tipo}")
+            if deriva(tipo, ACEITAM) and tipo not in {"ItemDelegate", "AbstractButton"}:
+                raise ValueError(f"Delegado aceita a pressão em {nome}: {tipo}")
+            if tipo in {"ItemDelegate", "AbstractButton"} and nome != "Selecao":
+                if not re.match(r"\s*PointHandler\s*\{\s*onGrabChanged:[^}]*\.observar\(", s[m.end():]):
+                    raise ValueError(f"Delegado sem observador em {nome}")
+    return codigos
+
+
+def inventario(fontes):
+    encontrados = {}
+    provas = []
+    for nome, codigo in sorted(conferir_tipos(fontes).items()):
+        tipos = list(re.finditer(r"\b(Flickable|ListView|GridView|ScrollView)\s*\{", codigo))
+        if not tipos:
+            continue
+        encontrados[nome] = "".join(m[1][0] for m in tipos)
+        for numero, m in enumerate(tipos, 1):
+            # Reutilize o tipo, a instalação do comportamento e as propriedades
+            # de rolagem da fonte. Substitua dados, dimensões e delegados.
+            ind = re.match(" *", codigo[codigo.rfind("\n", 0, m.start()) + 1:])[0]
+            corpo = codigo[m.end():].split("\n" + ind + "}", 1)[0]
+            bloco = re.match(r"\s*ArrastoLista\s*\{(?: id: \w+ )?\}", corpo)
+            if not bloco:
+                raise ValueError(f"Sem ArrastoLista em {nome} #{numero}")
+            fonte_qml = "import QtQuick\nimport QtQuick.Controls.Basic\nimport rustinho\n"
+            fonte_qml += m[0] + bloco[0] + "\nid: bancada\nproperty int cliques: 0\nwidth: parent.width\nheight: 360\n"
+            props = re.findall("^" + ind + r"    ((?:boundsBehavior|clip|contentWidth|interactive|spacing|ScrollBar.vertical): .+)$", corpo, re.M)
+            lista = m[1] == "ListView"
+            espaco = 6
+            for prop in props:
+                if prop.startswith("spacing:"):
+                    if lista and prop[9:].isdigit():
+                        espaco = int(prop[9:]) or 6
+                elif prop.endswith("{") or "rolagem." in prop or "tela.telaRolavel" in prop:
+                    continue
+                else:
+                    fonte_qml += prop + "\n"
+            linha = LINHA
+            corpo = re.sub(r"MouseArea \{ anchors.fill: parent \}\s+ProtecaoAviso \{\}", "", corpo)
+            opcao = re.search(r"(?:delegate: (AbstractButton|ItemDelegate)|(MouseArea)) \{\s*(PointHandler \{[^\n]+\})", corpo)
+            if re.search(r"delegate: (AbstractButton|ItemDelegate) \{|MouseArea \{", corpo) and not opcao:
+                raise ValueError(f"Pressão da opção sem observador em {nome}")
+            if opcao:
+                tipo = opcao[1] or opcao[2]
+                linha = linha.replace("CartaoFuncao {", tipo + " {\n        " + opcao[3])
+                linha = linha[:linha.index('item: ({titulo:')] + "onClicked: ++bancada.cliques\n    }\n}"
+            if lista:
+                fonte_qml += f"cacheBuffer: 0\nspacing: {espaco}\nmodel: 20\ndelegate: " + linha
+            else:
+                fonte_qml += "contentHeight: 1800\nColumn { spacing: 6; Repeater { model: 20; delegate: " + linha + " } }"
+            provas.append(dict(nome=nome + str(numero), fonte=fonte_qml + "\n}", espaco=espaco))
+    esperado = dict(par.split(":") for par in INVENTARIO.split())
+    if encontrados != esperado:
+        raise ValueError(f"Inventário divergente: {encontrados}")
+    return provas
+
 
 CENA = """
 import QtQuick
@@ -46,10 +706,1731 @@ Item {
     Painel { id: painel }
     Aparencia { id: seletor; y: 250; width: parent.width }
 
+    Component { id: suporte; Item {} }
+    Component {
+        id: aninhado
+        Flickable {
+            contentHeight: 1500
+            Flickable {
+                objectName: "dentro"
+                width: 320
+                height: 330
+                contentHeight: 1200
+                Notificacao { width: 310; objectName: "aviso" }
+            }
+        }
+    }
+    ApplicationWindow {
+        id: janelaK2
+        function voltar() {}
+        function rolarSuave(lista, y) { lista.contentY = y }
+        function podeGerente() { return true }
+        property var rascunhosDaQueda: []
+        property bool quedaConferida: true
+        property int retomadas: 0
+        property int confirmacoes: 0
+        property int validacoes: 0
+        property int guias: 0
+        function confirmar(titulo) { if (titulo === "Apagar Peça?") ++confirmacoes }
+        function iniciarValidacaoProgressiva(tela, obter) { ++validacoes; return true }
+        function guiar(destino) { if (destino === "requisito:loja.uf_cnpj") ++guias }
+        property string ultimaTela: ""
+        function retomarTrabalho(item) { ++retomadas }
+        function abrir(nome) { ultimaTela = nome || ""; ++aberturas }
+        property int aberturas: 0
+        function rolarAteIndice(l, i, como) { l.positionViewAtIndex(i, como) }
+        property var estado: ({})
+        function abrirFuncao(f) {}
+        function avisar() {}
+        width: Tema.largura
+        height: Tema.simularCelular ? 780 : 760
+        visible: k2.status === Loader.Ready
+        property bool descartandoCliqueNaLista: Api.pediu && trava
+        property bool trava: false
+        Loader {
+            id: k2
+            x: Tema.simularCelular ? 0 : 32
+            width: parent.width - 2 * x
+            height: parent.height - y
+        }
+        Guia { id: guiaK2; titulo: "Aviso de prova" }
+    }
+
     TestCase {
         name: "Tema019"
         when: windowShown
 
+        function casosReais(nomes) {
+            const casos = []
+            for (const nome of nomes)
+                for (const celular of [false, true])
+                    for (const toque of [false, true])
+                        casos.push({nome, toque, celular, tag: nome + (celular ? "Cel" : "Pc") + (toque ? "T" : "M")})
+            return casos
+        }
+        function montar(d, nome = "") {
+            Tema.simularCelular = !!d.celular
+            Tema.largura = d.celular ? 360 : 1280
+            Tema.altura = janelaK2.height
+            janelaK2.aberturas = 0
+            k2.y = 0
+            if (nome)
+                k2.source = "rustinho/" + nome + ".qml"
+            else
+                k2.sourceComponent = suporte
+            compare(k2.status, Loader.Ready)
+            return k2.item
+        }
+        function modal(d, nome) {
+            const base = montar(d)
+            const c = Qt.createComponent("rustinho/" + nome + ".qml")
+            compare(c.status, Component.Ready)
+            return createTemporaryObject(c, base)
+        }
+        function notaTeste() {
+            return {arquivo: "teste.xml", lojaNome: "Loja", lojaDocumento: "111", destinatarioNome: "Outra",
+                    destinatarioDocumento: "222", emitenteNome: "Teste", emitenteDocumento: "333", numero: "42",
+                    emissao: "Hoje", total: "10,00", itens: Array(5).fill({codigo: "1", descricao: "Peça",
+                    quantidade: "1", unidade: "un", total: "2,00"})}
+        }
+        function conflito(d, longa = false) {
+            const c = modal(d, "ConflitoCnpj")
+            Tema.altura = 440
+            const nota = notaTeste()
+            if (longa)
+                nota.itens = Array(40).fill(nota.itens[0])
+            c.mostrar(nota)
+            c.conferindo = true
+            tryCompare(c, "opened", true)
+            wait(150)
+            return c
+        }
+        function imovel(d, l, a, botao = false) {
+            verify(a && a.visible && a.width > 0 && a.height > 0)
+            const p = a.mapToItem(l, botao ? a.width / 2 : 12, botao ? a.height / 2 : Math.min(20, a.height / 2))
+            const w = l.Window.window.contentItem
+            verify(w.contains(l.mapToItem(w, p)))
+            const y = l.contentY
+            let mudou = 0, clicou = 0
+            l.contentYChanged.connect(() => ++mudou)
+            if (botao)
+                a.clicked.connect(() => ++clicou)
+            arrastar(l, l, p.x, p.y, d.toque, [30, 60, 90, 120])
+            console.log("AVISO_REAL", d.tag, a.objectName, l.contentY - y, mudou, clicou)
+            compare(l.contentY, y, "AVISO_REAL " + d.tag)
+            compare(mudou, 0)
+            compare(clicou, 0)
+            verify(l.interactive)
+        }
+        function test_cnpj_data() { return casosReais(["cnpj"]) }
+        function test_cnpj(d) {
+            const c = conflito(d)
+            const l = procurar(c.contentItem, i => i instanceof Flickable)
+            verify(l.contentHeight - l.height >= 120)
+            imovel(d, l, findChild(c.contentItem, "faixaConflitoCnpj"))
+            c.close()
+        }
+        function test_interna_data() { return casosReais(["nota", "clientes", "parcelas"]) }
+        function dados18(n) {
+            const it = []
+            for (let i = 0; i < n; ++i)
+                it.push({posicao: String(i + 1), nome: "Cliente " + i, compras: 3, ultima: "hoje", devendo: false, total: "10,00", devedor: false})
+            return {totalComCliente: "1", clientes: n, novos: 0, ticket: "1", parteComCliente: "", itens: it}
+        }
+        function test_p18_data() {
+            const r = []
+            for (const n of [1, 3, 30])
+                for (const toque of [false, true])
+                    for (const passos of [[31], [250], [40, 80, 120, 160]])
+                        r.push({tag: "n" + n + (toque ? "T" : "M") + passos.join("_"), n, toque, passos})
+            return r
+        }
+        function painel18(n) {
+            const f = Qt.createQmlObject(`import QtQuick
+import QtQuick.Layouts
+import rustinho
+Flickable {
+            id: fora
+            property alias conteudo: conteudo
+            width: 720; height: 700
+            clip: true
+            contentHeight: 1200
+            contentWidth: width
+            ArrastoLista {}
+            ColumnLayout {
+                id: corpo
+                width: fora.width - 20
+                height: 1200
+                Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 60; color: "#ddd" }
+                Loader {
+                    id: conteudo
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Layout.preferredHeight: Math.max(360, item ? item.implicitHeight : 360)
+                    source: "rustinho/SecaoClientes.qml"
+                }
+            }
+        }`, montar({celular: false}))
+            tryCompare(f.conteudo, "status", Loader.Ready)
+            const sec = f.conteudo.item
+            sec.dados = dados18(n)
+            const lista = findChild(sec, "listaDeClientesDoPainel")
+            esperarLista(lista)
+            return f
+        }
+        function test_p18(d) {
+            const f = painel18(d.n)
+            const lista = findChild(f, "listaDeClientesDoPainel")
+            const p = f.mapFromItem(lista, lista.width / 2, 20)
+            verify(f.contains(p))
+            const cabe = lista.contentHeight <= lista.height
+            compare(cabe, d.n < 30)
+            arrastar(f, f, p.x, p.y, d.toque, d.passos)
+            const esp = d.passos[d.passos.length - 1]
+            console.log("P18", d.tag, f.contentY, lista.contentY)
+            compare(lista.contentY, cabe ? 0 : esp)
+            compare(f.contentY, cabe ? esp : 0)
+        }
+        function test_retomada_data() {
+            const casos = [{tag: "H1", botao: true, ocultar: true}]
+            for (const d of test_parar_data()) {
+                for (const ms of [0, 20])
+                    casos.push({tag: d.tag + "_" + ms, botao: d.botao, toque: d.toque, ms})
+                if (d.botao) {
+                    casos.push({tag: "botao" + d.tag, botao: true, toque: d.toque, protegido: true, ms: 0})
+                    casos.push({tag: "aviso" + d.tag, botao: true, toque: d.toque, aviso: true})
+                }
+            }
+            return casos
+        }
+        function test_retomada(d) { test_parar(d) }
+        function test_st_data() { return casosReais(["ST", "tituloST", "pecaST"]) }
+        function test_st(d) { test_ncm(d) }
+        function test_parar_data() {
+            return [{tag: "N1M"}, {tag: "N1T", toque: true}, {tag: "B1M", botao: true},
+                    {tag: "B1T", botao: true, toque: true}]
+        }
+        function test_parar(d) {
+            const f = d.botao ? Qt.createQmlObject(`import QtQuick
+import QtQuick.Controls.Basic
+import rustinho
+Flickable {
+    id: fora
+    property int cliques: 0
+    property int toques: 0
+    property bool proteger: false
+    contentHeight: 1200
+    contentWidth: width
+    clip: true
+    ArrastoLista {}
+    ListView {
+        id: lista
+        objectName: "interna"
+        y: 60
+        width: fora.width
+        height: 500
+        clip: true
+        ArrastoLista {}
+        boundsBehavior: Flickable.StopAtBounds
+        model: 30
+        spacing: 6
+        delegate: Rectangle {
+            width: lista.width
+            height: 64
+            Rectangle {
+                x: 280
+                width: 150
+                height: 64
+                ProtecaoAviso {}
+            }
+            Button {
+                objectName: "bt"
+                ProtecaoAviso { visible: fora.proteger }
+                x: 100
+                y: 12
+                width: 120
+                height: 40
+                text: "Pagar"
+                onClicked: ++fora.cliques
+            }
+            TapHandler { onTapped: ++fora.toques }
+        }
+    }
+}`, montar(d)) : painel18(30)
+            f.width = 700
+            f.height = 600
+            if (d.protegido) f.proteger = true
+            const l = findChild(f, d.botao ? "interna" : "listaDeClientesDoPainel")
+            esperarLista(l)
+            wait(200)
+            function alvo() {
+                return procurar(l, i => {
+                    if (d.botao ? i.objectName !== "bt" : !String(i.text).startsWith("Cliente "))
+                        return false
+                    const p = i.mapToItem(l, i.width / 2, i.height / 2)
+                    return p.y > 12 && p.y < l.height - 12 && f.contains(l.mapToItem(f, p))
+                })
+            }
+            const campo = Qt.createQmlObject('import QtQuick; TextInput { text: "foco"; y: 350; width: 60 }', l.contentItem)
+            campo.forceActiveFocus()
+            campo.selectAll()
+            verify(campo.activeFocus)
+            compare(campo.selectedText, "foco")
+            l.contentY = 300
+            l.flick(0, -2400)
+            wait(40)
+            const a = alvo()
+            verify(l.flicking && a)
+            const p = a.mapToItem(f, a.width / 2, a.height / 2)
+            if (d.aviso) {
+                const inicio = l.contentY
+                let mudancas = 0
+                l.contentYChanged.connect(() => ++mudancas)
+                arrastar(l, f, 330, p.y, d.toque, [40, 80, 120, 160])
+                console.log("AVISO_K", d.tag, Math.round(l.contentY - inicio), f.contentY, mudancas)
+                compare(mudancas, 0)
+                compare(l.contentY, inicio)
+                compare(f.contentY, 0)
+                verify(l.interactive && f.interactive && !l.flicking)
+                compare(l.pressDelay, 0)
+                compare(f.cliques + f.toques, 0)
+                return
+            }
+            const seq = d.toque ? touchEvent(f) : null
+            if (seq) seq.press(0, f, p.x, p.y).commit()
+            else mousePress(f, p.x, p.y, Qt.LeftButton)
+            wait(60)
+            if (d.ocultar) {
+                janelaK2.hide()
+                wait(100)
+                const flags = janelaK2.flags
+                const anterior = janelaK2.transientParent
+                if (d.inativa) {
+                    janelaK2.transientParent = null
+                    const outra = Window.window
+                    outra.requestActivate()
+                    tryVerify(() => outra.active)
+                    janelaK2.flags = Qt.ToolTip
+                }
+                janelaK2.show()
+                if (!d.inativa) {
+                    janelaK2.requestActivate()
+                    tryVerify(() => janelaK2.active)
+                }
+                wait(100)
+                const ativa = janelaK2.active
+                const livre = f.interactive
+                const atraso = l.pressDelay
+                mousePress(f, p.x, p.y, Qt.LeftButton, Qt.NoModifier, 0)
+                mouseRelease(f, p.x, p.y, Qt.LeftButton, Qt.NoModifier, 0)
+                wait(100)
+                if (d.inativa) {
+                    janelaK2.flags = flags
+                    janelaK2.transientParent = anterior
+                    janelaK2.requestActivate()
+                    tryVerify(() => janelaK2.active)
+                }
+                compare(ativa, !d.inativa)
+                console.log(d.inativa ? "INATIVA_L" : "H1_K", livre, atraso, f.cliques)
+                verify(livre)
+                compare(atraso, 0)
+                compare(f.cliques, 1)
+                return
+            }
+            if (seq) seq.release(0, f, p.x, p.y).commit()
+            else mouseRelease(f, p.x, p.y, Qt.LeftButton)
+            // wait(0) também processa eventos. Para zero, não ceda ao laço.
+            const ms = d.ms === undefined ? 400 : d.ms
+            if (ms) wait(ms)
+            const cliques = d.botao ? f.cliques : janelaK2.aberturas
+            console.log("PARAR", d.tag, cliques, f.contentY, l.contentY, l.moving, l.flicking, f.interactive)
+            compare(cliques, 0)
+            if (d.botao) compare(f.toques, 0)
+            compare(f.contentY, 0)
+            verify(!l.moving && !l.flicking && f.interactive && l.interactive)
+            verify(campo.activeFocus)
+            compare(campo.selectedText, "foco")
+            compare(l.pressDelay, 0)
+            if (ms || seq) {
+                ativar(d, alvo())
+            } else {
+                mousePress(f, p.x, p.y, Qt.LeftButton, Qt.NoModifier, 0)
+                mouseRelease(f, p.x, p.y, Qt.LeftButton, Qt.NoModifier, 0)
+                wait(100)
+            }
+            console.log("SEGUINTE_K", d.tag, d.botao ? f.cliques : janelaK2.aberturas)
+            compare(d.botao ? f.cliques : janelaK2.aberturas, 1)
+        }
+        function medirFaixa(d, f, a, esperado, distancia = 160) {
+            verify(a && a.visible && a.width > 0 && a.height > 0, d.tag)
+            const y = a.mapToItem(f.contentItem, 0, 0).y
+            const fim = f.originY + f.contentHeight - f.height
+            const etiquetas = f.objectName === "listaDeEtiquetas"
+            if (!etiquetas)
+                f.contentY = Math.max(f.originY, Math.min(y - 200, fim - distancia))
+            wait(90)
+            const p = a.mapToItem(f, Math.min(12, a.width / 2), Math.min(8, a.height / 2))
+            verify(f.contentY + distancia <= fim + 0.01, d.tag)
+            // A faixa de Etiquetas fica abaixo da lista e recebe a
+            // pressão na janela, sem reposicionar o conteúdo.
+            if (!etiquetas)
+                verify(f.contains(p), d.tag + " " + p)
+            const inicio = f.contentY
+            let mudancas = 0
+            function contar() { ++mudancas }
+            f.contentYChanged.connect(contar)
+            const passos = [1, 2, 3, 4].map(n => n * distancia / 4)
+            // Em Etiquetas o status do rascunho pode mudar a posição
+            // da lista durante o gesto. Mantenha o percurso na janela.
+            const alvo = f.Window.window.contentItem
+            const ponto = f.mapToItem(alvo, p)
+            if (etiquetas) verify(alvo.contains(ponto), d.tag + " " + ponto)
+            arrastar(f, alvo, Math.round(ponto.x), Math.round(ponto.y), d.toque, passos)
+            f.contentYChanged.disconnect(contar)
+            console.log("FAIXA_J", d.tag, f.contentY - inicio, "mudancas", mudancas)
+            compare(f.contentY - inicio, esperado)
+            if (!esperado)
+                compare(mudancas, 0)
+        }
+        function test_backup_data() {
+            return casosReais(["titulo", "senha", "explicacao", "aberto", "semSenha", "provisorio"])
+        }
+        function test_backup(d) {
+            const t = montar(d, "TelaConfiguracoes")
+            t.secao = "backup"
+            t.verBackup = true
+            wait(250)
+            const b = procurar(t, i => i.pedirSenhaDe !== undefined && i.carregar !== undefined)
+            verify(b)
+            const trancado = ["titulo", "senha", "explicacao"].includes(d.nome)
+            b.b = {temSenha: trancado, lista: [], ocupado: false, nuvem: false, situacao: {erro: ""},
+                   drive: false, driveNaVersao: false, rclone: false, protecao: {nivel: "normal"}}
+            wait(250)
+            const f = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 160)
+            verify(f)
+            const inicio = {titulo: "Proteção", aberto: "Proteção", senha: "A proteção é a senha",
+                            explicacao: "Os backups saem", semSenha: "ainda sem trancar",
+                            provisorio: "Os backups ficam"}[d.nome]
+            const a = procurar(f, i => i.visible && String(i.text).startsWith(inicio))
+            medirFaixa(d, f, a, ["titulo", "aberto", "explicacao"].includes(d.nome) ? 160 : 0)
+        }
+        function test_ncm_data() { return casosReais(["NCM", "pecaNcm", "tituloNcm"]) }
+        function test_ncm(d) {
+            const t = montar(d, "TelaFiscal")
+            t.dadosDaLoja = {satisfeito: true, falta: ""}
+            t.dados = {uf: "SP", data: "2026-01-01", totalPecas: 50, regras: [], regrasPuladas: [],
+                       semNcm: Array(35).fill({id: "1", nome: "Peça para NCM", codigo: "A"}),
+                       semCest: [], substituto: [],
+                       aDefinir: d.nome.endsWith("ST") ? [{id: "2", nome: "Peça para ST", codigo: "B"}] : [],
+                       monofasicas: 0, monofasicoVale: true, conflitos: []}
+            wait(250)
+            const f = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 300)
+            verify(f)
+            const texto = {NCM: "pendência: a nota fiscal não sai sem NCM", pecaNcm: "Peça para NCM",
+                           tituloNcm: "Peças sem NCM", tituloST: "Peças com o CSOSN a definir", pecaST: "Peça para ST",
+                           ST: "sem regra de ST para elas (sem estado, sem CEST ou sem regra para o CEST): escolha com o contador"}[d.nome]
+            const a = procurar(f, i => i.text === texto && i.visible)
+            medirFaixa(d, f, a, ["NCM", "ST"].includes(d.nome) ? 0 : 160)
+        }
+        function test_lote_data() { return casosReais(["lote"]) }
+        function test_lote(d) {
+            const t = montar(d, "TelaPendenciasXml")
+            wait(300)
+            t.lotes = [{id: "L1", tipo: "importar", itens: 40, usuario: "Ana",
+                        quando: "2026-12-19T10:00:00", estado: "feito"}]
+            t.itensDoLote = Array(40).fill({descricao: "Item", fornecedor: "F", codigoFornecedor: "1",
+                                           acao: "descartar", caminho: [], resultado: ""})
+            t.textoDoLote = ({L1: "Não deu para desfazer este lote. Nada foi mudado."})
+            t.loteAberto = "L1"
+            t.pagina = "lote"
+            ++t.versao
+            wait(400)
+            const l = findChild(t, "listaLotes")
+            verify(l && l.headerItem)
+            const a = findChild(l.headerItem, "textoDoLote")
+            verify(a && a.text.startsWith("Não deu"))
+            medirFaixa(d, l, a, 0, 120)
+        }
+        function test_restricoes_data() {
+            return casosReais(["atraso", "gerente", "esgotada", "pecas", "pessoas", "autorizacao", "faixaLivre", "recente"])
+        }
+        function test_restricoes(d) {
+            const xml = d.nome === "autorizacao"
+            const t = montar(d, xml ? "TelaPendenciasXml" : "TelaConfiguracoes")
+            k2.y = janelaK2.height - (xml ? 600 : 450)
+            if (xml) {
+                t.estado = "pronto"
+                t.pagina = "fim"
+                t.destravadas = 2
+                t.destravadasProntas = 1
+                t.cadastradas = 8
+                t.precoAberto = 8
+                t.listaPrecoAberto = Array(8).fill({nome: "Peça", codigo: "A"})
+                t.verPrecoAberto = true
+            } else if (d.nome === "gerente") {
+                t.secao = "gerente"
+                t.gerente = {usuarios: [{nome: "Gerente", gerente: true, travado: true}],
+                             acoes: Array(20).fill({nome: "Ação", soGerente: true})}
+            } else if (d.nome === "atraso" || d.nome === "recente") {
+                t.secao = "caixas"
+                t.sync = {pendencias: 1, atrasadas: d.nome === "recente" ? 0 : 1, quebradas: 1, pares: [], interfacesIgnoradas: []}
+            } else {
+                const item = {nome: "Cadastro", codigo: "ABC", caixa: "1", conflito: false}
+                t.secao = "duplicatas"
+                t.codigos = {minhas: d.nome === "faixaLivre" ? [{inicio: 1, fim: 10, proximo: 1, restantes: 10}] : [],
+                             esperando: [item], pessoasEsperando: Array(12).fill(item), repetidos: [],
+                             pessoasRepetidas: [], cruzadas: [], juntadas: [], restantes: 10}
+            }
+            wait(300)
+            const inicio = {gerente: "Quem tem conta de gerente", esgotada: "Ainda não há caixa distribuindo",
+                            atraso: "1 registro espera", recente: "1 registro espera", pecas: "Códigos com letras esperando",
+                            pessoas: "Clientes e fornecedores com código com letras",
+                            autorizacao: "1 nota já tem todas as peças", faixaLivre: "Este caixa: 1 a 10"}[d.nome]
+            const a = procurar(t, i => i.visible && String(i.text).startsWith(inicio))
+            verify(a, d.tag)
+            let f = a.parent
+            while (f && !(f instanceof Flickable))
+                f = f.parent
+            verify(f && f.contentHeight > f.height + 160, d.tag)
+            medirFaixa(d, f, a, d.nome === "faixaLivre" || d.nome === "recente" ? 160 : 0)
+        }
+        function test_externa_data() {
+            const casos = []
+            for (const nome of ["clientes", "listaDeComissoes"])
+                for (const toque of [false, true])
+                    for (const ms of [0, 40, 150])
+                        casos.push({nome, toque, ms, celular: false, tag: nome + (toque ? "T" : "M") + ms})
+            return casos
+        }
+        function test_externa(d) {
+            if (d.nome !== "clientes") {
+                test_financeiro(d)
+                return
+            }
+            const f = painel18(30)
+            f.width = 700
+            f.height = 600
+            wait(200)
+            testarRetomada(d, f, findChild(f, "listaDeClientesDoPainel"))
+        }
+        function test_cliqueInterna_data() {
+            const casos = []
+            for (const d of test_externa_data().filter(x => x.ms === 0))
+                for (const espera of [1, 600, 2500])
+                    casos.push(Object.assign({}, d, {espera, tag: d.tag + "_" + espera}))
+            return casos
+        }
+        function test_cliqueInterna(d) { test_externa(d) }
+        function test_cnpjInercia_data() {
+            return test_externa_data().filter(d => d.nome === "clientes")
+                .map(d => Object.assign({}, d, {nome: "nota", tag: d.tag.replace("clientes", "nota")}))
+        }
+        function test_cnpjInercia(d) {
+            const par = montarInterna(d, true)
+            try {
+                esperarLista(par.dentro)
+                testarRetomada(d, par.fora, par.dentro, par.c)
+            } finally {
+                par.c.close()
+            }
+        }
+        function test_salto_data() {
+            return test_externa_data().concat(test_cliqueInterna_data(), test_cnpjInercia_data())
+                .map(d => Object.assign({}, d, {unico: true, tag: "salto_" + d.tag}))
+        }
+        function test_salto(d) {
+            if (d.nome === "nota") test_cnpjInercia(d)
+            else test_externa(d)
+        }
+        function test_receberInercia_data() {
+            const casos = []
+            for (const nome of ["clientes", "parcelas"])
+                for (const toque of [false, true])
+                    for (const unico of [false, true])
+                        for (const espera of [1, 60, 600, 2500])
+                            casos.push({nome, toque, espera, unico, ms: 0, receber: true,
+                                tag: nome + (toque ? "T" : "M") + (unico ? "1_" : "4_") + espera})
+            return casos
+        }
+        function test_receberInercia(d) {
+            const par = montarInterna(d, true)
+            k2.y = 330
+            esperarLista(par.dentro)
+            tryVerify(() => par.dentro.visible && par.dentro.itemAtIndex(1) !== null)
+            wait(200)
+            testarRetomada(d, par.fora, par.dentro)
+        }
+        function testarRetomada(d, f, l, dialogo = null) {
+            const nota = d.nome === "nota"
+            const pos = l.mapToItem(f.contentItem, 0, 0).y
+            f.contentY = Math.max(f.originY, Math.min(pos - 50, f.originY + f.contentHeight - f.height - (d.receber ? 60 : nota ? 185 : 260)))
+            wait(40)
+            f.flick(0, -800)
+            if (d.ms) wait(d.ms)
+            const linha = nota || d.receber ? l.itemAtIndex(d.nome === "parcelas" ? 0 : 1) : null
+            const p = linha ? linha.mapToItem(f, linha.width * 0.35, Math.min(30, linha.height / 2))
+                           : l.mapToItem(f, l.width * 0.35, d.nome === "clientes" ? 220 : 35)
+            verify(f.flicking && f.contains(p) && l.contains(f.mapToItem(l, p)), d.tag + " " + p)
+            const inicio = l.contentY
+            const seq = d.toque ? touchEvent(f) : null
+            if (seq) seq.press(0, f, p.x, p.y).commit()
+            else mousePress(f, p.x, p.y)
+            const antes = f.contentY
+            let mudou = 0
+            function contar() { ++mudou }
+            f.contentYChanged.connect(contar)
+            for (const dy of (d.unico ? [160] : [40, 80, 120, 160])) {
+                wait(20)
+                if (seq) seq.move(0, f, p.x, p.y - dy).commit()
+                else mouseMove(f, p.x, p.y - dy, 1, Qt.LeftButton)
+            }
+            wait(50)
+            const externa = f.contentY - antes
+            const interna = l.contentY - inicio
+            wait(130)
+            if (seq) seq.release(0, f, p.x, p.y - 160).commit()
+            else mouseRelease(f, p.x, p.y - 160)
+            const espera = d.espera === undefined ? 60 : d.espera
+            wait(espera)
+            f.contentYChanged.disconnect(contar)
+            console.log("EXTERNA_L", d.tag, externa, interna, mudou, f.contentY - antes, l.contentY - inicio, f.interactive)
+            verify(f.interactive && l.interactive)
+            compare(janelaK2.aberturas, 0)
+            function mascara(lista) {
+                for (const i of lista.contentItem.data)
+                    if (i && i.paradaDoMouse)
+                        return i.paradaDoMouse.visible
+                fail("Sem ArrastoLista")
+            }
+            const livre = !mascara(f) && !mascara(l) && !f.pressDelay && !l.pressDelay
+            const deslizando = l.flicking
+            const finalExterna = f.contentY
+            const finalInterna = l.contentY
+            let cliques = 0
+            if (nota || d.receber) {
+                // As linhas da nota são só para leitura. Conte a pressão e a
+                // soltura numa linha visível, sob a própria máscara da lista.
+                let alvo = null
+                for (let i = 0; i < l.count && !alvo; ++i) {
+                    const item = l.itemAtIndex(i)
+                    if (!item) continue
+                    const centro = item.mapToItem(l, item.width * 0.35, item.height / 2)
+                    if (centro.y > 10 && centro.y < l.height - 10 && f.contains(l.mapToItem(f, centro)))
+                        alvo = item
+                }
+                verify(alvo, d.tag)
+                if (nota) {
+                    const sonda = Qt.createQmlObject("import QtQuick; MouseArea { anchors.fill: parent }", alvo)
+                    sonda.clicked.connect(() => ++cliques)
+                } else if (d.nome === "clientes") {
+                    alvo.abrir.connect(() => ++cliques)
+                } else {
+                    alvo.abrirVenda.connect(() => ++cliques)
+                }
+                ativar(d, alvo, 0.35)
+            } else {
+                const cliente = d.nome === "clientes"
+                const alvo = procurar(l, i => {
+                    if (!i.visible || (cliente ? !String(i.text).startsWith("Cliente ")
+                                              : !(i instanceof Botao) || i.text !== "Fechar"))
+                        return false
+                    const centro = i.mapToItem(l, i.width / 2, i.height / 2)
+                    return l.contains(centro) && f.contains(l.mapToItem(f, centro))
+                })
+                verify(alvo, d.tag)
+                if (!cliente)
+                    alvo.clicked.connect(() => ++cliques)
+                ativar(d, alvo)
+                if (cliente) cliques = janelaK2.aberturas
+            }
+            console.log("CLIQUE_M", d.tag, espera, livre, deslizando, cliques)
+            compare(cliques, 1)
+            compare(externa, 0)
+            compare(interna, 160)
+            compare(mudou, 0)
+            compare(finalExterna, antes)
+            compare(finalInterna - inicio, 160)
+            verify(livre)
+            terminarCriacao(l)
+            if (nota) {
+                ativar(d, procurar(dialogo.contentItem, i => i instanceof Botao && i.text === "Esconder os itens"))
+                compare(dialogo.conferindo, false)
+            }
+        }
+        function test_inativa() {
+            test_parar({tag: "inativa", botao: true, ocultar: true, inativa: true})
+        }
+        function test_dreAvisos_data() {
+            return casosReais(["classificar", "mes", "comMes"])
+        }
+        function test_dreAvisos(d) {
+            const classificar = d.nome === "classificar"
+            const aviso = d.nome !== "comMes"
+            const c = modal(d, classificar ? "ClassificarCategorias" : "DetalheDre")
+            if (classificar) {
+                c.c = {nota: "", grupos: [], confirmada: false,
+                       categorias: Array.from({length: 30}, (_, i) => ({
+                           nome: "Categoria " + i, ativo: true, id: String(i), tipo: "receita"
+                       }))}
+            } else {
+                c.d = {nome: "Receitas", quantidade: 40, total: "40,00",
+                       itens: Array(40).fill({descricao: "Venda", categoria: "Peças",
+                           data: "Hoje", valor: "1,00", semCompetencia: aviso})}
+            }
+            c.open()
+            try {
+                tryCompare(c, "opened", true)
+                wait(200)
+                const f = procurar(c.contentItem, i => i instanceof Flickable)
+                const item = classificar ? f : f.itemAtIndex(1)
+                const a = procurar(item, i => i.visible && String(i.text).includes(
+                    classificar ? "resultado incompleto" : aviso ? "sem mês de referência" : "Peças"))
+                medirFaixa(d, f, a, aviso ? 0 : 160)
+                terminarCriacao(f)
+            } finally {
+                c.close()
+            }
+        }
+        function itensEtiquetas(n) {
+            return Array(n).fill({quantidade: 1, etiqueta: {
+                produtoId: "A", nome: "Peça A", codigo: "1", textoBarras: "1", preco: "10,00", barras: "101"}})
+        }
+        function lerBloqueada(tela) {
+            const busca = procurar(tela, i => i instanceof Campo && i.camera)
+            verify(busca)
+            busca.texto = "leitor019"
+            busca.confirmado()
+            compare(busca.texto, "")
+            compare(tela.bloqueadas.length, 1)
+            compare(tela.bloqueadas[0].etiqueta.produtoId, "bloqueada019")
+        }
+        function alturaVisivel(item) {
+            let y = item.mapToItem(null, 0, 0).y
+            let fim = y + item.height
+            for (let pai = item.parent; pai; pai = pai.parent) {
+                if (!pai.clip && pai.parent) continue
+                const topo = pai.mapToItem(null, 0, 0).y
+                y = Math.max(y, topo)
+                fim = Math.min(fim, topo + pai.height)
+            }
+            return Math.max(0, fim - y)
+        }
+        function conferirBloqueadas(d, tela, lista) {
+            const faixa = procurar(tela, i => i instanceof Faixa && i.titulo === "Não saem agora")
+            verify(faixa && faixa.visible && faixa.height > 0 && faixa.width > 0)
+            const visivel = alturaVisivel(faixa)
+            console.log("ETIQ_N", d.tag, lista.count, tela.bloqueadas.length, visivel, faixa.height, tela.height)
+            compare(visivel, faixa.height)
+            verify(faixa.height <= tela.height * 0.45)
+            verify(faixa.mapToItem(lista, 0, 0).y >= lista.height)
+            const titulo = procurar(faixa, i => i instanceof Rotulo && i.text === faixa.titulo)
+            verify(titulo && titulo.visible && alturaVisivel(titulo) === titulo.height)
+        }
+        function test_etiquetasLeitor_data() {
+            return [{tag: "pc"}, {tag: "cel", celular: true}]
+        }
+        function test_etiquetasLeitor(d) {
+            const t = montar(d, "TelaEtiquetas")
+            const l = findChild(t, "listaDeEtiquetas")
+            t.itens = itensEtiquetas(8)
+            esperarLista(l)
+            lerBloqueada(t)
+            wait(300)
+            conferirBloqueadas(d, t, l)
+            const motivo = procurar(t, i => i.text === "Código em disputa")
+            verify(motivo && motivo.visible && alturaVisivel(motivo) === motivo.height)
+            terminarCriacao(l)
+        }
+        function test_etiquetasVazia_data() { return test_etiquetasLeitor_data() }
+        function test_etiquetasVazia(d) {
+            const t = montar(d, "TelaEtiquetas")
+            const l = findChild(t, "listaDeEtiquetas")
+            lerBloqueada(t)
+            wait(300)
+            const pergunta = procurar(t, i => i.text === "Quais peças?")
+            console.log("PERGUNTA_N", d.tag, !!pergunta && pergunta.visible)
+            verify(pergunta && pergunta.visible && alturaVisivel(pergunta) === pergunta.height)
+            conferirBloqueadas(d, t, l)
+            t.itens = itensEtiquetas(48)
+            t.bloqueadas = Array(8).fill(t.bloqueadas[0])
+            wait(300)
+            conferirBloqueadas(d, t, l)
+            const antes = l.contentY
+            l.contentY += 400
+            wait(150)
+            compare(l.contentY - antes, 400)
+            conferirBloqueadas(d, t, l)
+            terminarCriacao(l)
+        }
+        function test_pendencia_data() {
+            return casosReais(["caixa", "tituloCaixa", "aprovado", "detalhe", "retirado", "aprovar",
+                               "diferencas", "tituloDiferencas", "escolha", "codigos", "tituloCodigos",
+                               "semFaixa", "bloqueio", "pecas", "pessoas", "juncao",
+                               "cest", "tituloCest", "mono", "tituloMono", "vigente",
+                               "etiquetas", "tituloEtiquetas", "motivo"])
+        }
+        function test_pendencia(d) {
+            const nome = d.nome
+            const titulo = nome.startsWith("titulo")
+            const esperado = titulo || nome === "aprovado" || nome === "vigente" ? 160 : 0
+            const fiscal = {cest: "o NCM está na lista oficial", tituloCest: "Peças sem CEST: a analisar",
+                            mono: "a marca fica só como histórico", vigente: "vale até 31/12/2026",
+                            tituloMono: "PIS/Cofins monofásico"}
+            const etiquetas = {etiquetas: "1 peça", tituloEtiquetas: "Não saem agora", motivo: "Código em disputa"}
+            const caixas = {caixa: "este caixa ainda não foi aprovado", tituloCaixa: "Segurança dos caixas",
+                            aprovado: "só os caixas aprovados", detalhe: "Para trocar dados com os caixas atualizados",
+                            retirado: "Este caixa foi retirado", aprovar: "Nenhum outro computador"}
+            const duplicatas = {diferencas: "6 para ver", tituloDiferencas: "Diferenças entre caixas",
+                                escolha: "Quando dois caixas mexem", codigos: "2 para ver", tituloCodigos: "Códigos das peças",
+                                semFaixa: "Ainda não há caixa distribuindo", bloqueio: "Caixa não confirmado",
+                                pecas: "1 peça está com código a definir", pessoas: "1 cliente ou fornecedor está",
+                                juncao: "Junção em disputa"}
+            let tela, lista
+            if (fiscal[nome]) {
+                tela = montar(d, "TelaFiscal")
+                tela.dadosDaLoja = {satisfeito: true, falta: ""}
+                const pecas = Array(35).fill({id: "1", nome: "Peça de teste", codigo: "A"})
+                tela.dados = {uf: "SP", data: "2026-01-01", totalPecas: 50, regras: [], regrasPuladas: [],
+                              semNcm: pecas, semCest: pecas, aDefinir: [], substituto: [],
+                              monofasicas: 1, monofasicoVale: nome === "vigente", conflitos: []}
+            } else if (etiquetas[nome]) {
+                tela = montar(d, "TelaEtiquetas")
+                lista = findChild(tela, "listaDeEtiquetas")
+                tela.itens = itensEtiquetas(48)
+                esperarLista(lista)
+                lerBloqueada(tela)
+            } else {
+                tela = montar(d, "TelaConfiguracoes")
+                tela.secao = caixas[nome] ? "caixas" : "duplicatas"
+                tela.sync = {pendencias: 0, atrasadas: 0, quebradas: 0, pares: [], interfacesIgnoradas: [],
+                             p4: {aprovado: nome === "aprovado", retirado: nome === "retirado",
+                                  temRaiz: true, antigos: [], caixas: []}}
+                if (!caixas[nome]) {
+                    tela.conflitos = Array(6).fill({oQue: "Peça", quando: "Ontem", texto: "Dados diferentes",
+                                                   resolvido: "", podeUsar: false, campos: []})
+                    tela.codigos = {minhas: [], repetidos: [], cruzadas: [], esperando: [], pessoasEsperando: [],
+                                    pessoasRepetidas: [], pendentes: 1, pendentesDeste: 1, pessoasPendentes: 1,
+                                    juntadas: [{nome: "X", paraNome: "Y", disputa: true, circulo: false}],
+                                    bloqueio: {texto: "Caixa não confirmado", podeConfirmar: false, podeRegistrar: false}}
+                }
+            }
+            wait(400)
+            const texto = fiscal[nome] || caixas[nome] || duplicatas[nome] || etiquetas[nome]
+            const a = procurar(tela, i => i.visible && (!titulo || i instanceof Rotulo) && typeof i.text === "string"
+                               && (nome === "mono" || nome === "vigente" ? i.text.includes(texto) : i.text.startsWith(texto)))
+            verify(a, texto)
+            if (!lista) {
+                lista = a.parent
+                while (lista && !(lista instanceof Flickable))
+                    lista = lista.parent
+            }
+            verify(lista && lista.interactive)
+            // Reserve curso após as notas no fim da página também na janela larga.
+            if (["mono", "vigente", "pessoas"].includes(nome))
+                lista.contentHeight += 320
+            const distancia = caixas[nome] && !esperado ? 80 : 160
+            if (etiquetas[nome]) {
+                compare(lista.count, 48)
+                verify(lista.contentHeight > lista.height + 2000)
+            }
+            medirFaixa(d, lista, a, esperado, distancia)
+            if (etiquetas[nome]) {
+                terminarCriacao(lista)
+                conferirBloqueadas(d, tela, lista)
+                // Fora da lista, só medir zero não detecta a remoção da proteção.
+                if (!titulo)
+                    verify(procurar(a, i => i instanceof ProtecaoAviso && i.visible), d.tag)
+            }
+        }
+        function test_painel_data() {
+            return casosReais(["lucro", "rotuloLucro", "resultado", "rotuloResultado", "normal",
+                               "incompleto", "semDados", "completo", "pendenciaDre", "substituto",
+                               "tituloSubstituto", "drive", "tituloDrive", "conectado"])
+                .filter(d => !d.celular || !["drive", "tituloDrive", "conectado"].includes(d.nome))
+        }
+        function test_painel(d) {
+            const n = d.nome
+            const alvos = {
+                lucro: "incompleto", rotuloLucro: "Lucro bruto do mês", resultado: "incompleto: veja as pendências",
+                rotuloResultado: "Resultado gerencial estimado", normal: "completo com os dados registrados",
+                incompleto: "Incompleto: 1 pendência(s). Resultado estimado.",
+                semDados: "Sem lançamentos no período: não é um resultado zero comprovado.",
+                completo: "Completo com os dados registrados (estimado; não é a DRE contábil).",
+                pendenciaDre: "deixam o resultado incompleto", substituto: "valem só na NF-e para empresa contribuinte",
+                tituloSubstituto: "Peças com CSOSN de substituto (201, 202, 203)",
+                drive: "volta na versão 0.9.20", tituloDrive: "Google Drive", conectado: "conectado · pasta “Rustinho Backup”"
+            }
+            let t
+            if (["lucro", "rotuloLucro", "resultado", "rotuloResultado", "normal"].includes(n)) {
+                t = montar(d, "SecaoResumo")
+                const soma = {total: "1,00", vendas: 1, ticket: "1,00"}
+                t.r = {resultados: true, hoje: soma, mes: soma, ano: soma, lucroMes: "1,00", semCusto: 1,
+                       formas: [], porDia: [], porHora: [], porMes: [], maisVendidos: [], vendedores: []}
+                t.dre = {estado: n === "normal" ? "completo" : "incompleto", avisos: [], despesas: "1,00",
+                         resultado: "1,00", ticket: "1,00", devolucoes: "0,00"}
+            } else if (["substituto", "tituloSubstituto"].includes(n)) {
+                t = montar(d, "TelaFiscal")
+                t.dadosDaLoja = {satisfeito: true, falta: ""}
+                t.dados = {uf: "SP", data: "2026-01-01", totalPecas: 1, regras: [], regrasPuladas: [],
+                           semNcm: [], semCest: [], substituto: [{id: "1", nome: "Freio", codigo: "A"}],
+                           aDefinir: [], monofasicas: 0, monofasicoVale: true, conflitos: []}
+            } else if (["drive", "tituloDrive", "conectado"].includes(n)) {
+                t = montar(d, "TelaConfiguracoes")
+                t.secao = "backup"
+                t.verBackup = true
+                wait(300)
+                const b = procurar(t, i => i.pedirSenhaDe !== undefined && i.carregar !== undefined)
+                verify(b)
+                b.b = {temSenha: true, lista: [], ocupado: false, nuvem: false, situacao: {erro: ""},
+                       drive: n === "conectado", driveNaVersao: n === "conectado", rclone: true, protecao: {nivel: "normal"}}
+            } else {
+                t = montar(d, "SecaoDre")
+                const estado = n === "semDados" ? "sem_dados" : n === "completo" ? "completo" : "incompleto"
+                t.d = {estado, estadoTexto: n === "pendenciaDre" ? alvos.incompleto : alvos[n],
+                       periodo: {rotulo: "Mês"}, base: "Lançamentos", linhas: [], comercial: {}, avisos: [],
+                       pendencias: estado === "incompleto" ? [{codigo: "sem_custo", texto: "Falta custo"}] : [],
+                       comparacao: {rotulo: "Mês passado"}, variacoes: [], margemBruta: "", resultadoComparavel: false}
+            }
+            wait(320)
+            const a = procurar(t, i => i.visible && i.text === alvos[n])
+            verify(a, n)
+            let f = a.parent
+            while (f && !(f instanceof Flickable))
+                f = f.parent
+            verify(f && f.interactive)
+            f.contentHeight = Math.max(f.contentHeight, f.height) + 340
+            const aviso = ["lucro", "resultado", "incompleto", "semDados", "pendenciaDre", "substituto", "drive"].includes(n)
+            medirFaixa(d, f, a, aviso ? 0 : 160)
+        }
+        function test_m13_data() { return [{tag: "mouse"}, {tag: "toque", toque: true}] }
+        function test_m13(d) {
+            const f = painel18(30)
+            const l = findChild(f, "listaDeClientesDoPainel")
+            f.width = 700
+            f.height = 600
+            wait(300)
+            const p = l.mapToItem(f, l.width / 2, 20)
+            verify(f.contains(p))
+            const seq = d.toque ? touchEvent(f) : null
+            function pressionar() {
+                if (seq) seq.press(0, f, p.x, p.y).commit()
+                else mousePress(f, p.x, p.y, Qt.LeftButton)
+            }
+            function mover(y, atraso) {
+                wait(atraso)
+                if (seq) seq.move(0, f, p.x, p.y - y).commit()
+                else mouseMove(f, p.x, p.y - y, 1, Qt.LeftButton)
+            }
+            function soltar(y) {
+                if (seq) seq.release(0, f, p.x, p.y - y).commit()
+                else mouseRelease(f, p.x, p.y - y, Qt.LeftButton)
+            }
+            // A velocidade inferida dos eventos de teste depende da última
+            // sequência de toque. Inicie o arremesso nativo do M13 com
+            // velocidade fixa e pressione novamente durante a inércia.
+            l.contentY = 300
+            l.flick(0, -2400)
+            wait(40)
+            const antes = l.contentY
+            console.log("ARREMESSO", d.tag, antes, l.flicking, f.contentY, p, l.contentHeight, l.height)
+            verify(l.flicking)
+            compare(f.contentY, 0)
+            let mudou = 0
+            f.contentYChanged.connect(() => ++mudou)
+            pressionar()
+            wait(30)
+            const livre = f.interactive
+            for (const y of [40, 80, 120, 160])
+                mover(y, 20)
+            wait(30)
+            const durante = l.contentY
+            soltar(160)
+            tryCompare(l, "moving", false)
+            tryCompare(f, "moving", false)
+            console.log("M13", d.tag, "externa", f.contentY, "livre", livre, "interna", antes, durante, l.contentY)
+            compare(f.contentY, 0)
+            compare(mudou, 0)
+            verify(f.interactive && l.interactive)
+            if (!d.toque)
+                verify(!livre)
+            fuzzyCompare(durante - antes, 160, 0.01)
+        }
+        function test_longa_data() {
+            const casos = []
+            for (const d of casosReais(["clientes", "parcelas", "nota"]))
+                for (const n of [4, 80, 20, 1])
+                    casos.push({nome: d.nome, toque: d.toque, celular: d.celular, n, tag: d.tag + n})
+            return casos
+        }
+        function testarExclusiva(d, fora, dentro, n, limite = false) {
+            tryVerify(() => dentro.visible && dentro.interactive && dentro.itemAtIndex(0) !== null)
+            wait(100)
+            const y = dentro.mapToItem(fora.contentItem, 0, 0).y
+            verify(fora.interactive && fora.contentHeight > fora.height && dentro.contentHeight > dentro.height + 250)
+            const maximo = fora.contentHeight - fora.height
+            // Deixe espaço para flagrar até um pequeno avanço da externa.
+            fora.contentY = Math.min(maximo - 20, y - (d.nome === "nota" ? 20 : 10))
+            const fim = dentro.originY + dentro.contentHeight - dentro.height
+            dentro.contentY = limite ? fim - 50 : dentro.originY
+            wait(60)
+            const antes = fora.contentY
+            const inicio = dentro.contentY
+            const p = dentro.mapToItem(fora, dentro.width * 0.35, limite ? 20 : dentro.itemAtIndex(0).height / 2)
+            verify(fora.contains(p) && dentro.contains(dentro.mapFromItem(fora, p)), d.tag + " " + p)
+            const esperado = n === 1 ? 250 : 160
+            const passos = Array.from({length: n}, (_, k) => (k + 1) * esperado / n)
+            let mudou = 0
+            function contar() { ++mudou }
+            fora.contentYChanged.connect(contar)
+            arrastar(dentro, fora, p.x, p.y, d.toque, passos)
+            fora.contentYChanged.disconnect(contar)
+            console.log("EXCLUSIVA", d.tag, "externa", fora.contentY - antes, "interna", dentro.contentY - inicio, "mudancas", mudou)
+            compare(dentro.contentY - inicio, limite ? 50 : esperado, d.tag)
+            compare(fora.contentY, antes, d.tag)
+            compare(mudou, 0)
+            verify(fora.interactive && dentro.interactive)
+            compare(janelaK2.aberturas, 0)
+            terminarCriacao(dentro)
+        }
+        function test_longa(d) {
+            const par = montarInterna(d, true)
+            testarExclusiva(d, par.fora, par.dentro, d.n)
+            if (par.c)
+                par.c.close()
+        }
+        function test_limite_data() { return casosReais(["clientes", "parcelas", "nota"]) }
+        function test_limite(d) {
+            const par = montarInterna(d, true)
+            testarExclusiva(d, par.fora, par.dentro, 4, true)
+            if (par.c)
+                par.c.close()
+        }
+        function test_financeiro_data() {
+            return casosReais(["listaAPagar", "listaDeContas", "listaDoExtrato", "listaDeCheques",
+                               "listaDoRealizado", "listaDoPrevisto", "listaDeComissoes"])
+        }
+        function test_financeiro(d) {
+            const tela = montar(d, "TelaFinanceiro")
+            // Em Fluxo os dois painéis só têm área útil simultaneamente na janela larga.
+            if (d.celular && (d.nome === "listaDoRealizado" || d.nome === "listaDoPrevisto"))
+                Tema.largura = 960
+            Tema.altura = 420
+            k2.y = janelaK2.height - 260
+            const fora = findChild(tela, "rolagemDoFinanceiro")
+            const secoes = {listaAPagar: "pagar", listaDeContas: "contas", listaDoExtrato: "contas",
+                            listaDeCheques: "cheques", listaDoRealizado: "fluxo", listaDoPrevisto: "fluxo",
+                            listaDeComissoes: "comissoes"}
+            tela.secao = secoes[d.nome]
+            const loader = procurar(fora, x => x instanceof Loader && x.source.toString().includes("Secao"))
+            tryCompare(loader, "status", Loader.Ready)
+            const secao = loader.item
+            if (d.nome === "listaDoExtrato")
+                secao.parte = "extrato"
+            if (d.nome === "listaDoPrevisto")
+                secao.parte = "frente"
+            if (d.ms !== undefined)
+                secao.dados = {podeFechar: true, fechamentos: [], vendedores: []}
+            const lista = findChild(secao, d.nome)
+            verify(lista)
+            lista.model = Array.from({length: 40}, (_, i) => ({
+                id: String(i), nome: "Teste", nomeSituacao: "Aberta", descricao: "Conta", pago: "0,00", parcela: "1", documento: "",
+                fornecedor: "", categoria: "", vencimento: "Hoje", saldo: "1,00", valor: "1,00", situacao: "aberta",
+                cliente: "Ana", numero: "1", banco: "", bomPara: "Hoje", emitente: "", observacoes: "", conta: "",
+                situacaoEm: "", data: "01/01", vendas: 1, vendido: "1,00", comissao: "1,00", diaSemana: "seg",
+                entradas: "0,00", saidas: "0,00", barraEntrada: 0, barraSaida: 0, estornavel: false, estornado: false
+            }))
+            esperarLista(lista)
+            if (d.ms !== undefined)
+                testarRetomada(d, fora, lista)
+            else
+                testarExclusiva(d, fora, lista, 4)
+        }
+        // A barra da lista de dentro move a lista no sentido do puxão, mesmo
+        // com a tela de fora ainda deslizando (reprovação da min5n).
+        function test_barraInterna_data() {
+            const casos = []
+            for (const nome of ["clientes", "parcelas", "nota", "sinteticaV", "sinteticaH"])
+                for (const inercia of [true, false])
+                    for (const toque of [false, true])
+                        for (const meio of [false, true])
+                            casos.push({nome, toque, inercia, meio, ms: 40, celular: false,
+                                        tag: nome + (toque ? "T" : "M") + (inercia ? "_inercia" : "_parada") + (meio ? "_meio" : "")})
+            return casos
+        }
+        function barraSintetica() {
+            return Qt.createQmlObject(`import QtQuick
+import QtQuick.Controls.Basic
+import rustinho
+Flickable {
+            id: fora
+            property alias dentro: dentro
+            width: 700; height: 500
+            clip: true
+            contentWidth: width
+            contentHeight: 1600
+            ArrastoLista {}
+            Flickable {
+                id: dentro
+                ArrastoLista {}
+                x: 20; y: 300
+                width: 500; height: 300
+                clip: true
+                contentWidth: 2000
+                contentHeight: 2000
+                ScrollBar.vertical: ScrollBar { policy: ScrollBar.AlwaysOn }
+                ScrollBar.horizontal: ScrollBar { policy: ScrollBar.AlwaysOn }
+                Grid {
+                    columns: 20
+                    Repeater {
+                        model: 400
+                        Rectangle { width: 100; height: 100; color: index % 2 ? "#ccc" : "#eee" }
+                    }
+                }
+            }
+        }`, montar({celular: false}))
+        }
+        function test_barraInterna(d) {
+            let f, l, par = null
+            const sintetica = d.nome.startsWith("sintetica")
+            if (sintetica) {
+                f = barraSintetica()
+                l = f.dentro
+                wait(200)
+            } else {
+                par = montarInterna(d, true)
+                f = par.fora
+                l = par.dentro
+                if (d.nome !== "nota") {
+                    k2.y = 330
+                    wait(100)
+                }
+                esperarLista(l)
+            }
+            wait(200)
+            const pos = l.mapToItem(f.contentItem, 0, 0).y
+            f.contentY = Math.max(f.originY, Math.min(pos - 50, f.originY + f.contentHeight - f.height - (!d.inercia ? 0 : d.nome === "nota" ? 185 : 260)))
+            if (d.meio)
+                l.contentY = l.originY + (l.contentHeight - l.height) / 3
+            if (sintetica)
+                l.contentX = 300
+            wait(300)
+            const barras = [d.nome === "sinteticaH" ? l.ScrollBar.horizontal : l.ScrollBar.vertical]
+            for (const barra of barras) {
+                const vertical = barra === l.ScrollBar.vertical
+                verify(barra && barra.visible && barra.width > 0 && barra.height > 0, d.tag + " barra")
+                if (d.inercia) {
+                    f.flick(0, -800)
+                    wait(d.ms)
+                    verify(f.flicking, d.tag + " inércia")
+                }
+                const ini = barra.position * (vertical ? barra.height : barra.width)
+                        + Math.min(10, barra.size * (vertical ? barra.height : barra.width) / 2)
+                const p = vertical ? barra.mapToItem(f, barra.width / 2, ini) : barra.mapToItem(f, ini, barra.height / 2)
+                verify(f.contains(p), d.tag + " fora " + p)
+                const y0 = l.contentY, x0 = l.contentX
+                function anda() { return vertical ? l.contentY - y0 : l.contentX - x0 }
+                function cruza() { return vertical ? l.contentX - x0 : l.contentY - y0 }
+                const seq = d.toque ? touchEvent(f) : null
+                if (seq) seq.press(0, f, p.x, p.y).commit()
+                else mousePress(f, p.x, p.y)
+                // Na horizontal o puxão tem também um componente vertical maior.
+                const passos = vertical ? [[0, 15], [0, 30], [0, 45]] : [[15, 20], [30, 40], [45, 60]]
+                const trilha = []
+                let ultimo = p
+                for (const s of passos) {
+                    wait(30)
+                    ultimo = Qt.point(p.x + s[0], p.y + s[1])
+                    if (seq) seq.move(0, f, ultimo.x, ultimo.y).commit()
+                    else mouseMove(f, ultimo.x, ultimo.y, 1, Qt.LeftButton)
+                    wait(30)
+                    trilha.push(Math.round(anda()))
+                }
+                wait(300)
+                const segurando = Math.round(anda())
+                const desvio = Math.round(cruza())
+                if (seq) seq.release(0, f, ultimo.x, ultimo.y).commit()
+                else mouseRelease(f, ultimo.x, ultimo.y)
+                wait(600)
+                const solto = Math.round(anda())
+                console.log("BARRA_INTERNA", d.tag, vertical ? "V" : "H", trilha, segurando, solto, "cruza", desvio, Math.round(cruza()))
+                for (let i = 0; i < trilha.length; ++i)
+                    verify(trilha[i] > 0 && (i === 0 || trilha[i] >= trilha[i - 1]), d.tag + " trilha " + trilha)
+                verify(segurando > 0 && Math.abs(solto - segurando) <= 1, d.tag + " " + segurando + " → " + solto)
+                verify(Math.abs(desvio) <= 1 && Math.abs(Math.round(cruza())) <= 1, d.tag + " eixo cruzado " + desvio)
+                wait(200)
+            }
+            if (par && par.c) par.c.close()
+            if (sintetica) f.destroy()
+        }
+        function esperarLista(l) {
+            tryVerify(() => l.itemAtIndex(0) !== null)
+            wait(100)
+        }
+        function montarInterna(d, longa) {
+            let fora, dentro, c
+            if (d.nome === "nota") {
+                c = conflito(d, longa)
+                fora = procurar(c.contentItem, i => i instanceof Flickable)
+                dentro = procurar(fora, i => i instanceof ListView)
+            } else {
+                const t = montar(d, "TelaReceber")
+                k2.y = janelaK2.height - 210
+                t.painel = {total: "1", vencido: "0", venceHoje: "1", vence7Dias: "1",
+                            clientes: [{clienteId: "A", nome: "Ana", vencido: "0,00", parcelas: 1, emAberto: "1,00"}]}
+                if (d.nome === "parcelas" || !d.celular)
+                    t.conta = {nome: "Ana", telefone: "123", documento: "", recebimentos: [],
+                               situacao: {limite: 0, vencido: "0,00", emAberto: "1,00"},
+                               parcelas: [{id: "1", situacao: "aberta", descricao: "Peça", parcela: "1",
+                                           manual: false, juros: "", vencimento: "Hoje", pago: "0,00", valor: "1,00", emAberto: "1,00"}]}
+                fora = findChild(t, "rolagemDaTelaReceber")
+                dentro = findChild(t, d.nome === "clientes" ? "listaDeClientes" : "listaDeParcelas")
+                if (longa) {
+                    esperarLista(dentro)
+                    verify(!dentro.interactive && dentro.contentHeight <= dentro.height)
+                    if (d.nome === "clientes")
+                        t.painel = Object.assign({}, t.painel, {clientes: Array(40).fill(t.painel.clientes[0])})
+                    else
+                        t.conta = Object.assign({}, t.conta, {parcelas: Array(40).fill(t.conta.parcelas[0])})
+                }
+            }
+            return {fora, dentro, c}
+        }
+        function test_interna(d) {
+            const par = montarInterna(d, false)
+            const fora = par.fora, dentro = par.dentro, c = par.c
+            tryVerify(() => dentro.visible && dentro.itemAtIndex(0) !== null)
+            wait(100)
+            const item = dentro.itemAtIndex(0)
+            let cliques = 0
+            if (item.abrir)
+                item.abrir.connect(() => ++cliques)
+            if (item.abrirVenda)
+                item.abrirVenda.connect(() => ++cliques)
+            console.log("GEO",d.tag,fora.height,fora.contentHeight,dentro.height,dentro.contentHeight,item.height,dentro.mapToItem(fora,0,0))
+            const fim = fora.contentHeight - fora.height
+            verify(fim >= 250 && fora.interactive)
+            for (const vao of (c ? [false, true] : [false])) {
+                for (const passos of [[31], [125], [250], [40, 80, 120, 160]]) {
+                    const inicio = Math.min(fim, item.mapToItem(fora.contentItem, 0, 0).y - 10)
+                    fora.contentY = inicio
+                    wait(30)
+                    const p = item.mapToItem(fora, item.width * 0.35, vao ? item.height + 2 : item.height / 2)
+                    verify(fora.contains(p), "ponto " + p)
+                    const x = dentro.contentY
+                    arrastar(fora, fora, p.x, p.y, d.toque, passos.map(n => -n))
+                    const esperado = passos[passos.length - 1]
+                    console.log("INTERNA", d.tag, vao, esperado, inicio - fora.contentY)
+                    compare(inicio - fora.contentY, esperado, "INTERNA " + d.tag)
+                    compare(dentro.contentY, x)
+                    verify(dentro.contentHeight <= dentro.height)
+                    compare(cliques + janelaK2.aberturas, 0)
+                }
+            }
+            if (c)
+                c.close()
+        }
+        function test_faixas_data() {
+            return casosReais(["faixaPendenciasXml", "faixaEsperandoImportar", "cartaoArquivosNaoEntraram",
+                               "cartaoResumoImportacao", "faixaNotasDeOutroCnpj", "faixaConferencia"])
+        }
+        function arrastarLinha(d, l, a) {
+            let cliques = 0
+            if (a.abrir)
+                a.abrir.connect(() => ++cliques)
+            if (a.clicked)
+                a.clicked.connect(() => ++cliques)
+            for (const passos of [[250], [40, 80, 120, 160]]) {
+                l.contentY = 0
+                wait(30)
+                const p = a.mapToItem(l, a.width / 4, a.height / 2)
+                verify(a.visible && l.contains(p) && l.contentHeight - l.height > 250)
+                arrastar(l, l, p.x, p.y, d.toque, passos)
+                compare(l.contentY, passos[passos.length - 1], d.tag)
+                compare(cliques + janelaK2.aberturas, 0)
+            }
+        }
+        function test_faixas(d) {
+            const pecas = d.nome === "faixaPendenciasXml"
+            const t = montar(d, pecas ? "TelaPecas" : "TelaCompras")
+            const l = findChild(t, pecas ? "listaDePecas" : "listaDeCompras")
+            if (pecas) {
+                for (let i = 0; i < 40; ++i)
+                    l.model.append({id: "p" + i, nome: "Peça", ativo: true})
+                t.pendenciasXml = 2
+            } else {
+                t.itens = Array(40).fill({id: "1", fornecedor: "Teste", itens: 3, situacao: "lancada"})
+                switch (d.nome) {
+                case "faixaEsperandoImportar": t.pendentes = ["um.xml"]; break
+                case "cartaoArquivosNaoEntraram": t.errosImportacao = Array(50).fill("um.xml"); break
+                case "cartaoResumoImportacao": t.resumoImportacao = "Teste"; break
+                case "faixaNotasDeOutroCnpj": t.naoImportadas = Array(25).fill(notaTeste()); break
+                case "faixaConferencia": t.filtro = "aguardando_autorizacao"; break
+                }
+            }
+            wait(180)
+            const a = findChild(t, d.nome)
+            verify(a && a.visible && l.visible && l.height > 0 && l.contentHeight - l.height >= 250)
+            imovel(d, l, a)
+            const botao = procurar(a, i => i instanceof BotaoCartao && i.visible)
+            verify(botao !== null)
+            imovel(d, l, botao, true)
+            const interna = procurar(a, i => i instanceof ListView)
+            if (interna) {
+                arrastarLinha(d, interna, interna.itemAtIndex(0))
+                compare(l.contentY, 0)
+            }
+            arrastarLinha(d, l, l.itemAtIndex(0))
+        }
+        function test_opcoes_data() { return casosReais(["opcoes"]) }
+        function test_opcoes(d) {
+            const c = modal(d, "EscolherOpcao")
+            let escolhas = 0
+            c.escolhida.connect(() => ++escolhas)
+            c.abrir(Array(180).fill("Uma opção"), 0)
+            tryCompare(c, "opened", true)
+            wait(150)
+            const a = findChild(c.contentItem, "opcao_0")
+            arrastarLinha(d, c.contentItem, a)
+            compare(escolhas, 0)
+            verify(c.opened)
+            c.close()
+        }
+        function test_principal_data() { return casosReais(["seguro"]) }
+        function test_principal(d) {
+            Tema.simularCelular = d.celular
+            const c = Qt.createComponent("rustinho/Main.qml")
+            compare(c.status, Component.Ready, c.errorString())
+            const w = createTemporaryObject(c, null)
+            verify(w)
+            w.showNormal()
+            wait(60)
+            w.width = d.celular ? 360 : 1280
+            w.height = d.celular ? 780 : 760
+            Api.esperaTerminou()
+            w.estado = {modoSeguro: true, usuario: {id: "1", nome: "Ana"}}
+            verify(w.trocarPara("TelaInicio"))
+            const t = findChild(w.contentItem, "telaInicio")
+            t.menu = {todos: Array(64).fill({id: "p", icone: "caixa", titulo: "Teste", disponivel: true})}
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.ScrollBar.vertical)
+            wait(300)
+            verify(l && l.visible && l.height > 0 && l.contentHeight > l.height + 250)
+            imovel(d, l, findChild(w.contentItem, "faixaModoSeguro"))
+            imovel(d, l, findChild(w.contentItem, "botaoRestaurarBackupModoSeguro"), true)
+            w.avisar("Mensagem", "erro")
+            wait(300)
+            const aviso = findChild(w.contentItem, "cartaoDoAviso")
+            imovel(d, l, aviso)
+            verify(aviso.ativo)
+            mouseClick(aviso, 12, 20)
+            tryCompare(aviso, "ativo", false)
+            w.visible = false
+            tela.Window.window.requestActivate()
+        }
+        function test_pressoes_data() {
+            return ["01", "10", "012", "021", "102", "120", "201", "210"].map(tag => ({tag}))
+        }
+        function test_pressoes(d) {
+            const t = montar(d, "TelaInicio")
+            t.menu = {todos: Array(64).fill({id: "f", titulo: "Teste", disponivel: true, icone: "caixa"})}
+            const ids = d.tag.split("").map(Number)
+            t.avisos = ids.map((_, i) => ({id: String(i), titulo: "Aviso " + i, funcao: "f", minimizado: i > 0}))
+            wait(250)
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.ScrollBar.vertical)
+            verify(l && l.interactive && l.contentHeight > l.height + 500)
+            const seq = touchEvent(l)
+            const pontos = ids.map((_, i) => {
+                const a = procurar(l, j => j instanceof Notificacao && j.aviso.id === String(i))
+                verify(a && a.visible)
+                const p = a.mapToItem(l, 12, 20)
+                verify(l.contains(p))
+                seq.press(i, l, p.x, p.y).commit()
+                return p
+            })
+            const estados = [l.interactive]
+            for (const i of ids) {
+                seq.release(i, l, pontos[i].x, pontos[i].y).commit()
+                wait(40)
+                estados.push(l.interactive)
+            }
+            compare(l.contentY, 0)
+            const pos = []
+            for (const toque of [true, false]) {
+                arrastar(l, l, 200, l.height - 35, toque, [40, 80, 120, 160])
+                pos.push(l.contentY)
+            }
+            mouseWheel(l, 200, 200, 0, -120)
+            wait(200)
+            console.log("PRESSOES", d.tag, estados, pos, l.contentY)
+            compare(estados, ids.map(() => false).concat(true), "PRESSOES " + d.tag)
+            compare(pos, [160, 320])
+            verify(l.contentY > 320)
+        }
+        function test_ciclo_data() {
+            return ["destruir", "ocultar", "desabilitar", "dispensar", "expressao", "falso"].map(tag => ({tag}))
+        }
+        function test_ciclo(d) {
+            const base = montar(d)
+            const l = Qt.createQmlObject('import QtQuick; Flickable { property bool ligar: true; interactive: ligar; width: 400; height: 450; contentHeight: 1800 }', base)
+            const c = Qt.createComponent("rustinho/Notificacao.qml")
+            const a = c.createObject(l.contentItem, {width: 380, aviso: {titulo: "A"}})
+            const b = c.createObject(l.contentItem, {width: 380, y: 150, aviso: {titulo: "B", minimizado: true}})
+            let saiu = 0
+            a.esconder.connect(() => ++saiu)
+            l.ligar = d.tag !== "falso"
+            wait(250)
+            const seq = touchEvent(l)
+            seq.press(0, l, 200, 20).commit()
+            seq.press(1, l, 12, 170).commit()
+            wait(30)
+            compare(l.interactive, false)
+            if (d.tag === "destruir")
+                a.destroy()
+            if (d.tag === "ocultar")
+                a.visible = false
+            if (d.tag === "desabilitar")
+                a.enabled = false
+            if (d.tag === "expressao")
+                l.ligar = false
+            const dx = d.tag === "dispensar" ? 220 : 0
+            if (dx)
+                for (const x of [160, 120, 80, 40, -20]) {
+                    seq.move(0, l, x, 20).commit()
+                    wait(30)
+                }
+            wait(80)
+            seq.release(0, l, 200 - dx, 20).commit()
+            wait(dx ? 550 : 50)
+            const durante = l.interactive
+            seq.release(1, l, 12, 170).commit()
+            wait(50)
+            compare(durante, false)
+            compare(saiu, dx ? 1 : 0)
+            compare(l.interactive, l.ligar)
+            l.ligar = !l.ligar
+            compare(l.interactive, l.ligar)
+            l.ligar = !l.ligar
+            compare(l.interactive, l.ligar)
+            compare(l.contentY, 0)
+        }
+        function test_pagamentosLista_data() { return casosReais(["pagamentos"]) }
+        function test_pagamentosLista(d) {
+            const t = montar(d, "TelaReceber")
+            k2.y = janelaK2.height - 320
+            const l = findChild(t, "listaDeParcelas")
+            const f = findChild(t, "rolagemDaTelaReceber")
+            t.conta = {nome: "Pessoa", telefone: "123", documento: "",
+                       situacao: {limite: 0, vencido: "0,00", emAberto: "1,00"},
+                       parcelas: Array(16).fill({id: "1", descricao: "Peça", situacao: "aberta", manual: false,
+                           juros: "", vencimento: "Hoje", parcela: "1", pago: "0,00", valor: "1,00", emAberto: "1,00"}),
+                       recebimentos: [{quando: "Hoje", forma: "Dinheiro", caixa: "A", numero: 2, valor: "1,00",
+                                       estornado: false, estornavel: true}]}
+            wait(150)
+            f.contentY = f.contentHeight - f.height
+            const y = f.contentY
+            verify(l.interactive && l.footerItem.visible && l.footerItem.height > 0)
+            const a = l.itemAtIndex(0)
+            verify(f.contains(a.mapToItem(f, 50, 24)))
+            arrastarLinha(d, l, a)
+            compare(f.contentY, y)
+            compare(t.marcadas.length, 0)
+        }
+        function test_campoReal() {
+            for (const tipo of ["Esc", "teclado", "mouse", "toque"]) {
+                campo.sugestoes = ["Marca de teste", "Marca dois"]
+                campo.entrada.forceActiveFocus()
+                campo.entrada.text = "Mar"
+                campo.filtrar()
+                wait(100)
+                const item = procurar(campo.Window.window.contentItem, i => i instanceof ItemDelegate && i.text === "Marca de teste")
+                verify(item && item.visible)
+                if (tipo === "mouse" || tipo === "toque") {
+                    if (tipo === "mouse")
+                        mouseClick(item, 24, 16)
+                    else {
+                        const seq = touchEvent(item)
+                        seq.press(0, item, 24, 16).commit()
+                        seq.release(0, item, 24, 16).commit()
+                    }
+                } else if (tipo === "teclado") {
+                    keyClick(Qt.Key_Down)
+                    keyClick(Qt.Key_Return)
+                } else {
+                    keyClick(Qt.Key_Escape)
+                }
+                tryVerify(() => !item.visible)
+                compare(campo.entrada.text, tipo === "Esc" ? "Mar" : "Marca de teste")
+            }
+        }
+        function test_ficha() {
+            const t = montar({celular: false}, "TelaUsuarios")
+            k2.y = 280
+            const u = {id: "2", nome: "Ana", ativo: true, gerente: false, comissao: "0,00"}
+            t.usuarios = Array(32).fill(u)
+            const lista = findChild(t, "listaDeUsuarios")
+            wait(100)
+            arrastarLinha({tag: "usuarios", toque: false}, lista, lista.itemAtIndex(0))
+            compare(t.editando, null)
+            t.editar(u)
+            wait(200)
+            const s = findChild(t, "rolagemDaFicha")
+            const l = s.contentItem
+            const nome = procurar(s, i => i instanceof Campo && i.rotulo === "Nome")
+            verify(nome && nome.entrada.activeFocus)
+            verify(l.contentHeight > l.height)
+            mouseWheel(s, s.width / 2, 30, 0, -120)
+            tryVerify(() => l.contentY > 0)
+            verify(nome.entrada.activeFocus)
+        }
+        function test_p4_data() { return casosReais(["linha", "vao", "fora"]) }
+        function test_p4(d) {
+            const base = montar(d)
+            const f = Qt.createQmlObject('import QtQuick; import rustinho; Flickable {'
+                + 'width: parent.width; height: 400; contentHeight: 1500; clip: true; property int cliques: 0;'
+                + 'id: externa; ArrastoLista {} ListView { y: 100; width: parent.width; height: contentHeight;'
+                + 'interactive: true; model: 6; spacing: 6; ArrastoLista {}'
+                + 'delegate: LinhaPessoa { width: ListView.view.width; height: 64;'
+                + 'item: ({nome: "Teste", ativo: true}); onAbrir: ++externa.cliques } } }', base)
+            wait(150)
+            const y = d.nome === "linha" ? 132 : d.nome === "vao" ? 167 : 50
+            for (const passos of [[31], [125], [187], [250], [40, 80, 120, 160]]) {
+                f.contentY = 0
+                wait(30)
+                arrastar(f, f, 150, y, d.toque, passos)
+                compare(f.contentY, passos[passos.length - 1], "P4 " + d.tag)
+                compare(f.cliques, 0)
+            }
+        }
+        function test_irma_data() { return casosReais(["CartaoNotificacao", "Aviso"]) }
+        function test_irma(d) {
+            const l = abrirLista({celular: d.celular, trava: false})
+            const base = k2.item
+            const c = Qt.createComponent("rustinho/" + d.nome + ".qml")
+            const a = createTemporaryObject(c, base, {z: 2000})
+            const y = l.mapToItem(base, 0, 50).y
+            if (d.nome === "Aviso") {
+                a.topo = y
+                a.mostrar("Mensagem", "erro")
+            } else {
+                a.width = 280
+                a.height = 80
+                a.x = (base.width - a.width) / 2
+                a.y = y
+                a.texto = "Mensagem"
+            }
+            wait(220)
+            verify(l.contains(a.mapToItem(l, 12, 20)))
+            imovel(d, l, a)
+        }
+        function test_compacto_data() { return casosReais(["compacto"]) }
+        function test_compacto(d) {
+            const c = conflito(d)
+            const l = procurar(c.contentItem, i => i instanceof Flickable)
+            const a = procurar(l, i => typeof i.text === "string" && i.text.startsWith("A nota não foi importada"))
+            verify(a)
+            l.contentY = l.contentHeight - l.height
+            wait(60)
+            const p = a.mapToItem(l, 20, 10)
+            verify(l.contains(p))
+            const y = l.contentY
+            let mudou = 0
+            l.contentYChanged.connect(() => ++mudou)
+            arrastar(l, l, p.x, p.y, d.toque, [-30, -60, -90, -120])
+            console.log("COMPACTO", d.tag, y - l.contentY)
+            compare(l.contentY, y, "COMPACTO " + d.tag)
+            compare(mudou, 0)
+            c.close()
+        }
+        function ativar(d, b, fracao = 0.5) {
+            verify(b && b.visible && b.enabled && b.width > 0 && b.height > 0)
+            const x = b.width * fracao, y = b.height / 2
+            if (d.toque) {
+                const seq = touchEvent(b)
+                seq.press(0, b, x, y).commit()
+                wait(50)
+                seq.release(0, b, x, y).commit()
+            } else {
+                mouseClick(b, x, y)
+            }
+            wait(100)
+        }
+        function test_queda_data() { return casosReais(["Continuar", "Agora não"]) }
+        function test_queda(d) {
+            janelaK2.rascunhosDaQueda = ["r1"]
+            janelaK2.retomadas = 0
+            const t = montar(d, "TelaInicio")
+            t.menu = {todos: Array(48).fill({id: "caixa", titulo: "Caixa", disponivel: true, icone: "caixa"})}
+            t.trabalhos = {meus: [{id: "r1", tipoNome: "Venda", titulo: "Ficha", atualizadoEm: "Hoje", situacao: "aberto"}]}
+            wait(300)
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 160)
+            const faixa = findChild(t, "faixaContinuarTrabalho")
+            const b = procurar(faixa, i => i.text === d.nome && i.clicked !== undefined)
+            verify(l && b && l.contains(b.mapToItem(l, b.width / 2, b.height / 2)))
+            imovel(d, l, b, true)
+            compare(janelaK2.retomadas, 0)
+            compare(JSON.stringify(janelaK2.rascunhosDaQueda), '["r1"]')
+            ativar(d, b)
+            compare(janelaK2.retomadas, d.nome === "Continuar" ? 1 : 0)
+            compare(janelaK2.rascunhosDaQueda.length, 0)
+            verify(l.interactive)
+        }
+        function test_pecaAvisada_data() {
+            return casosReais(["codigoAviso", "notaJuntada", "notaApagada", "fiscal", "oferta"])
+        }
+        function test_pecaAvisada(d) {
+            const t = montar(d, "TelaPeca")
+            k2.y = 80
+            const apagada = d.nome === "notaApagada"
+            t.ficha = {id: "1", nome: "Peça", codigo: "789", codigoAviso: "O código também leva a outra peça",
+                       juntadaCom: "Peça nova", apagada, unidade: "un", fornecedores: [],
+                       historico: Array(8).fill({quando: "2026-01-01", descricao: "Cadastro", detalhes: []}),
+                       ofertaPreco: "5", ofertaValendo: false}
+            t.tributacao = {alerta: "Conferir a tributação"}
+            if (d.nome === "oferta")
+                procurar(t, i => i.text === "Em oferta" && i.checked !== undefined).checked = true
+            t.carregando = false
+            wait(200)
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 160)
+            verify(l)
+            const a = d.nome === "codigoAviso" ? procurar(l, i => i.text === t.ficha.codigoAviso) :
+                      d.nome === "fiscal" ? procurar(l, i => i.text === t.tributacao.alerta) :
+                      d.nome === "oferta" ? procurar(l, i => String(i.text).startsWith("Esta oferta já venceu")) :
+                      findChild(t, d.nome)
+            verify(a && a.visible, d.nome)
+            const y = a.mapToItem(l.contentItem, 0, 0).y
+            l.contentY = Math.max(0, Math.min(y - 155, l.contentHeight - l.height - 120))
+            wait(40)
+            verify(l.contains(a.mapToItem(l, 12, 8)))
+            imovel(d, l, a)
+            compare(janelaK2.aberturas, 0)
+            if (apagada || d.nome === "codigoAviso") {
+                const inicio = l.contentY
+                arrastar(l, l, l.width - 22, 4, d.toque, [40, 80, 120, 160])
+                compare(l.contentY - inicio, 160)
+            }
+            // As notas são textos. O cabeçalho da peça apagada não oferece edição.
+            const etiqueta = procurar(t, i => i.text === "Etiqueta" && i.clicked !== undefined)
+            verify(etiqueta)
+            compare(etiqueta.visible, !apagada)
+            l.contentY = 0
+            if (!apagada) {
+                ativar(d, etiqueta)
+                compare(janelaK2.aberturas, 1)
+                compare(janelaK2.ultimaTela, "TelaEtiquetas")
+                janelaK2.confirmacoes = 0
+                ativar(d, findChild(t, "botaoApagarPeca"))
+                compare(janelaK2.confirmacoes, 1)
+                janelaK2.validacoes = 0
+                ativar(d, procurar(t, i => i.text === "Salvar" && i.clicked !== undefined))
+                compare(janelaK2.validacoes, 1)
+            } else {
+                verify(!findChild(t, "campoCodigoBarras").enabled)
+                if (!d.celular) {
+                    const topo = findChild(t, "cabecalhoDaTela")
+                    let voltou = 0
+                    topo.voltar.connect(() => ++voltou)
+                    ativar(d, findChild(topo, "setaDeRetorno"))
+                    compare(voltou, 1)
+                }
+            }
+            compare(l.contentY, 0)
+        }
+        function test_validacao_data() { return casosReais(["AreaTexto", "Campo", "Selecao", "TextoErro"]) }
+        function test_validacao(d) {
+            const f = Qt.createQmlObject("import QtQuick; import rustinho; Flickable {"
+                      + "width: parent.width; height: 420; clip: true; contentHeight: 1400; ArrastoLista {}"
+                      + d.nome + " { width: 280; y: 110; "
+                      + (d.nome === "TextoErro" ? "text" : "erro") + ": 'Confira o valor' } }", montar(d))
+            wait(150)
+            const a = procurar(f, i => i.text === "Confira o valor")
+            verify(a && f.contains(a.mapToItem(f, 12, 8)))
+            imovel(d, f, a)
+        }
+        function test_fiscalDados_data() { return casosReais(["fiscal"]) }
+        function test_fiscalDados(d) {
+            const t = montar(d, "TelaFiscal")
+            t.dadosDaLoja = {satisfeito: false, falta: "Falta o CNPJ"}
+            t.dados = {uf: "SP", data: "2026-01-01", totalPecas: 50, regras: [], regrasPuladas: [],
+                       semNcm: [], semCest: [], substituto: [], aDefinir: [], monofasicas: 0, monofasicoVale: true,
+                       conflitos: Array(30).fill({id: "1", nome: "Peça da lista", codigo: "A", csosn: "500", sugerido: "102"})}
+            wait(300)
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 300)
+            verify(l)
+            const b = procurar(l, i => i.text === "Ir para Loja" && i.clicked !== undefined)
+            janelaK2.guias = 0
+            imovel(d, l, b, true)
+            compare(janelaK2.guias, 0)
+            ativar(d, b)
+            compare(janelaK2.guias, 1)
+            const linha = procurar(l, i => i.text === "Peça da lista")
+            verify(linha)
+            l.contentY = linha.mapToItem(l.contentItem, 0, 0).y - 220
+            wait(60)
+            const y = l.contentY
+            const p = linha.mapToItem(l, 12, 8)
+            verify(l.contains(p) && y + 160 <= l.contentHeight - l.height)
+            arrastar(l, l, p.x, p.y, d.toque, [40, 80, 120, 160])
+            compare(l.contentY - y, 160)
+            compare(janelaK2.aberturas, 0)
+        }
+        function test_fixo_data() { return casosReais(["venda", "avisoRestaurado", "avisoDescarte"]) }
+        function test_fixo(d) {
+            const venda = d.nome === "venda"
+            const t = montar(d, venda ? "TelaVenda" : "TelaPendenciasXml")
+            if (venda) {
+                t.v = {situacao: "cancelada", numero: "1", vendedor: "Ana", tipo: "venda", criadoEm: "2025-04-01",
+                       subtotal: "1", desconto: "0,00", troco: "0,00", total: "1", pagamentos: [], parcelas: [], cheques: [], observacoes: "",
+                       itens: Array(40).fill({codigo: "1", descricao: "Peça", quantidade: "1", unidade: "un", preco: "1", total: "1"})}
+            } else {
+                tryCompare(t, "estado", "falha")
+                t.pagina = "novas"
+                t.estado = "pronto"
+                const ids = Array.from({length: 30}, (_, i) => "a" + i)
+                const nomes = {}
+                for (const id of ids)
+                    nomes[id] = "Peça " + id
+                t.ordemNovas = ids
+                t.nomes = nomes
+                t.descartes = {a0: true}
+                t.montarJanela(0)
+                t.avisoRestaurado = "Seu rascunho foi restaurado"
+            }
+            wait(300)
+            const l = venda ? procurar(t, i => i instanceof ListView && i.visible) : findChild(t, "listaNovas")
+            const a = venda ? procurar(t, i => i.ehAviso === true) : findChild(t, d.nome)
+            verify(a && a.visible && l && l.visible && l.height > 0 && l.contentHeight > l.height + 200)
+            imovel(d, l, a)
+            compare(janelaK2.aberturas, 0)
+        }
+        function test_faixaLocal_data() {
+            return casosReais(["TelaInicio", "TelaRascunhos", "avisoTopo", "avisoConferencia"])
+        }
+        function test_faixaLocal(d) {
+            const compra = d.nome.startsWith("aviso")
+            const t = montar(d, compra ? "TelaCompra" : d.nome)
+            if (compra) {
+                t.compra = {numero: "1", situacao: "lancada", avisoDestinatario: "Confira o documento",
+                            assinaturaTexto: "Assinatura", autorizacaoTexto: "Autorizada", autorizacao: "autorizada",
+                            chave: "", duplicatas: [], fornecedorDocumento: "", fornecedorCidade: "", natureza: "",
+                            totalProdutos: "1", frete: "0", ipi: "0", icmsSt: "0", desconto: "0", freteExtra: "0",
+                            observacoes: "", atualizarPrecos: false, gerarPagar: false, fornecedor: "Loja", total: "1", emissao: "Hoje", pendentes: 0,
+                            itens: Array(24).fill({descricao: "Teste", codigoFornecedor: "1", quantidade: "1",
+                                ordem: "1", fator: "1", unidade: "un", valor: "1", total: "1", nome: "Teste", acao: "ignorar"})}
+            } else {
+                const inicio = d.nome === "TelaInicio"
+                if (inicio)
+                    t.menu = {todos: Array(48).fill({id: "caixa", titulo: "Caixa", disponivel: true, icone: "caixa"})}
+                t.trabalhos = Object.assign({}, t.trabalhos, {relogioRecuado: true, meus: inicio ? [] :
+                    Array(20).fill({tipoNome: "Teste", titulo: "Ficha", atualizadoEm: "Hoje", situacao: "aberto"})})
+            }
+            wait(250)
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 160)
+            verify(l)
+            const a = compra ? l.headerItem.children[d.nome === "avisoTopo" ? 1 : 0] :
+                d.nome === "TelaInicio" ? findChild(t, "faixaContinuarTrabalho") :
+                procurar(l, i => typeof i.text === "string" && i.text.startsWith("Atenção:"))
+            verify(a && a.visible && l.contains(a.mapToItem(l, 12, 12)))
+            imovel(d, l, a)
+        }
         function test_cores_data() {
             return ["dely", "dely_noite", "cerejeira", "cerejeira_noite"].map(m => ({ tag: m }))
         }
@@ -187,7 +2568,470 @@ Item {
             verify(opcao !== null, "T019_OPCAO_DESTACADA")
             medir(opcao.contentItem.color, opcao.background.color, "T019_SUGESTAO")
         }
+        function test_inicio_data() {
+            let casos = []
+            for (const celular of [false, true])
+                for (const toque of [false, true])
+                    for (const alvo of ["faixa", "acao", "mini", "cartao", "guia"])
+                        casos.push({tag: alvo + (celular ? "Cel" : "Pc") + (toque ? "T" : "M"), celular, toque, alvo})
+            return casos
+        }
+        function test_inicio(d) {
+            Tema.simularCelular = d.celular
+            Tema.largura = d.celular ? 360 : 1280
+            k2.y = 0
+            k2.source = "rustinho/TelaInicio.qml"
+            compare(k2.status, Loader.Ready)
+            const t = k2.item
+            const l = procurar(t, i => i instanceof Flickable && i.clip && i.ScrollBar.vertical)
+            verify(l !== null)
+            const funcoes = []
+            for (let i = 0; i < 48; ++i)
+                funcoes.push({id: "f" + i, titulo: "Teste", disponivel: true, icone: "caixa"})
+            t.menu = {todos: funcoes}
+            t.avisos = [{id: "a", funcao: "f0", titulo: "Aviso", acao: "Ir", texto: "Corpo"},
+                        {id: "b", funcao: "f0", titulo: "Mini", minimizado: true}]
+            wait(300)
+            const card = d.alvo === "cartao"
+            const guia = d.alvo === "guia"
+            let alvo
+            if (guia) {
+                guiaK2.topo = l.mapToItem(guiaK2, 0, 0).y + 20
+                guiaK2.estado = "pendente"
+                wait(100)
+                alvo = procurar(l.Overlay.overlay, i => i instanceof Notificacao)
+            } else {
+                alvo = procurar(l, i => card ? i instanceof CartaoFuncao :
+                                i instanceof Notificacao && i.minimizado === (d.alvo === "mini"))
+            }
+            verify(alvo && alvo.visible)
+            let cliques = 0
+            alvo.abrir.connect(() => ++cliques)
+            if (card)
+                alvo.fixar.connect(() => ++cliques)
+            else {
+                alvo.minimizar.connect(() => ++cliques)
+                alvo.esconder.connect(() => ++cliques)
+            }
+            const botao = d.alvo === "acao"
+            if (botao)
+                alvo = procurar(alvo, i => i.visible && i.text === "Ir" && i.clicked !== undefined)
+            verify(alvo && alvo.visible)
+            const p = alvo.mapToItem(l, botao || card ? alvo.width / 2 : 12, alvo.height / 2)
+            verify(l.contains(p) && l.contentHeight - l.height > 200 && l.interactive)
+            compare(l.contentY, 0)
+            let mudou = 0
+            l.contentYChanged.connect(() => ++mudou)
+            const m = arrastar(l, l, p.x, p.y, d.toque, [40, 80, 120, 160])
+            console.log("INICIO", d.tag, l.contentY, m, mudou, cliques)
+            compare(l.contentY, card ? 160 : 0, "MIN5F_INICIO " + d.tag)
+            if (!card)
+                compare(mudou, 0)
+            compare(cliques, 0)
+            verify(l.interactive)
+        }
+
+        function test_aninhado_data() {
+            return test_inicio_data().filter(d => d.alvo !== "cartao" && d.alvo !== "guia")
+        }
+        function test_aninhado(d) {
+            Tema.simularCelular = d.celular
+            Tema.largura = d.celular ? 360 : 1280
+            k2.y = 300
+            k2.sourceComponent = aninhado
+            const fora = k2.item
+            const l = findChild(fora, "dentro")
+            const n = findChild(l, "aviso")
+            n.aviso = {titulo: "Teste", acao: "Ir", minimizado: d.alvo === "mini"}
+            wait(250)
+            const b = procurar(n, i => i.visible && i.text === "Ir" && i.clicked !== undefined)
+            const p = d.alvo === "acao" ? b.mapToItem(l, b.width / 2, b.height / 2) : Qt.point(12, 34)
+            let mudou = 0
+            let cliques = 0
+            fora.contentYChanged.connect(() => ++mudou)
+            l.contentYChanged.connect(() => ++mudou)
+            n.abrir.connect(() => ++cliques)
+            n.minimizar.connect(() => ++cliques)
+            for (const passos of [[40, 80, 120, 160], [250]]) {
+                arrastar(l, l, p.x, p.y, d.toque, passos)
+                compare(mudou, 0)
+                compare(cliques, 0)
+                verify(fora.interactive && l.interactive)
+            }
+            arrastar(l, l, p.x, p.y, d.toque, [])
+            compare(cliques, 1)
+        }
+
+        function test_listas_data() {
+            const casos = []
+            for (const lista of @LISTAS@)
+                for (const celular of [false, true])
+                    for (const toque of [false, true])
+                        casos.push({tag: lista.nome + (celular ? "Cel" : "Pc") + (toque ? "T" : "M"),
+                                    lista, celular, toque})
+            return casos
+        }
+        function test_listas(d) {
+            Tema.simularCelular = d.celular
+            Tema.largura = d.celular ? 360 : 1280
+            k2.y = 300
+            k2.sourceComponent = suporte
+            const b = Qt.createQmlObject(d.lista.fonte, k2.item, d.tag + ".qml")
+            const l = b instanceof Flickable ? b : b.contentItem
+            wait(20)
+            verify(l.visible && l.contentHeight - l.height >= 500)
+            compare(l.synchronousDrag, true)
+            terminarCriacao(l)
+            for (const o of ["linha", "cartao", "vao", "salto"]) {
+                l.contentY = 0
+                wait(5)
+                const x = l.width * (o === "cartao" || o === "salto" ? 0.75 : 0.25)
+                const y = o === "vao" ? 84 + Math.floor(d.lista.espaco / 2) : 35
+                const seq = d.toque ? touchEvent(l) : null
+                const passos = o === "cartao" ? [40, 80, 120, 160] : [250]
+                if (seq) {
+                    seq.press(0, l, x, y).commit()
+                    for (const dy of passos) {
+                        seq.move(0, l, x, y - dy).commit()
+                        wait(10)
+                    }
+                    wait(130)
+                    seq.release(0, l, x, y - passos[passos.length - 1]).commit()
+                } else {
+                    mousePress(l, x, y, Qt.LeftButton, Qt.NoModifier, 1)
+                    for (const dy of passos)
+                        mouseMove(l, x, y - dy, 10, Qt.LeftButton)
+                    mouseRelease(l, x, y - passos[passos.length - 1], Qt.LeftButton, Qt.NoModifier, 130)
+                }
+                wait(5)
+                tryCompare(l, "moving", false)
+                compare(l.contentY, o === "cartao" ? 160 : 250, "MIN5F_LISTA " + d.tag + " " + o)
+                compare(b.cliques, 0)
+            }
+            terminarCriacao(l)
+        }
+
+        function test_k2_data() {
+            const casos = []
+            for (const celular of [false, true])
+                for (const toque of [false, true])
+                    for (const primeiro of [1, 4, 6, 8])
+                        for (const trava of [false, true]) {
+                            const tag = (celular ? "cel" : "pc") + (toque ? "T" : "M") + primeiro + (trava ? "t" : "")
+                            casos.push({tag, celular, toque, primeiro, trava})
+                        }
+            return casos
+        }
+        function abrirLista(d = {celular: false, trava: false}) {
+            Tema.simularCelular = d.celular
+            Tema.largura = d.celular ? 360 : 1280
+            Api.pediu = false
+            janelaK2.trava = d.trava
+            k2.source = "rustinho/SecaoEncomendas.qml"
+            compare(k2.status, Loader.Ready)
+            const s = k2.item
+            const l = findChild(s, "listaDoEstoque")
+            tryCompare(l, "count", 16)
+            // Só na bancada. A troca do modelo pode cancelar a incubação
+            // de linhas fora da tela. Aguarde as linhas que já foram pedidas
+            // antes de redimensionar e não antecipe outras durante a troca.
+            terminarCriacao(l)
+            l.cacheBuffer = 0
+            l.forceLayout()
+            tryVerify(() => l.itemAtIndex(0) !== null)
+            wait(80)
+            k2.y = (d.celular ? 342 : 358) - l.y
+            wait(60)
+            if (d.celular) {
+                l.contentY = -36
+                wait(60)
+            }
+            compare(l.itemAtIndex(0).e.id, "B")
+            return l
+        }
+
+        function arrastar(l, alvo, x, y, toque, passos, horizontal = false, pressionou = null) {
+            const seq = toque ? touchEvent(alvo) : null
+            const inicio = l.contentY
+            const medidas = []
+            if (seq)
+                seq.press(0, alvo, x, y).commit()
+            else
+                mousePress(alvo, x, y, Qt.LeftButton)
+            if (pressionou)
+                pressionou()
+            let a = x
+            let b = y
+            for (const d of passos) {
+                a = horizontal ? x - d : x
+                b = horizontal ? y : y - d
+                if (seq) {
+                    wait(20)
+                    seq.move(0, alvo, a, b).commit()
+                } else {
+                    mouseMove(alvo, a, b, 20, Qt.LeftButton)
+                }
+                if (seq)
+                    wait(20)
+                medidas.push(l.contentY - inicio)
+            }
+            if (seq) {
+                wait(160)
+                seq.release(0, alvo, a, b).commit()
+            } else {
+                mouseRelease(alvo, a, b, Qt.LeftButton, Qt.NoModifier, 160)
+            }
+            wait(100)
+            tryCompare(l, "moving", false)
+            const distancia = l.contentY - inicio
+            wait(100)
+            compare(l.contentY - inicio, distancia)
+            return medidas
+        }
+
+        function sobrepor(l, nome, x, y) {
+            const c = Qt.createComponent("rustinho/" + nome + ".qml")
+            compare(c.status, Component.Ready)
+            const p = l.mapToItem(k2.item, x - 140, y - 30)
+            const alvo = createTemporaryObject(c, k2.item, {x: p.x, y: p.y, width: 280, height: 60, z: 5})
+            verify(alvo !== null)
+            if (nome === "CartaoFuncao")
+                alvo.item = {id: "notas", titulo: "Notas fiscais", disponivel: true}
+            if (nome === "Notificacao")
+                alvo.aviso = {titulo: "Aviso de prova"}
+            wait(100)
+            verify(alvo.visible && alvo.contains(Qt.point(140, 30)))
+            return alvo
+        }
+
+        function test_barra_data() {
+            const casos = []
+            for (const toque of [false, true])
+                for (const duplo of [false, true])
+                    for (const dy of [-80, 80])
+                        casos.push({tag: (dy < 0 ? "subir" : "descer") + (duplo ? "Duplo" : "Real")
+                                         + (toque ? "T" : "M"), toque, duplo, dy})
+            return casos
+        }
+        function test_barra(d) {
+            const l = abrirLista()
+            const b = l.ScrollBar.vertical
+            compare(l.contentY, 0)
+            verify(b.visible && b.interactive && b.size < 1)
+            // Teste também a entrega simultânea, sem substituir a barra real.
+            if (d.duplo)
+                l.contentItem.z = b.z + 1
+            const x = Math.floor(b.width / 2)
+            const y = Math.floor(b.topPadding + 30)
+            verify(y < b.topPadding + b.availableHeight * b.visualSize)
+            mouseMove(b, x, y)
+            wait(100)
+            const seq = d.toque ? touchEvent(b) : null
+            if (seq)
+                seq.press(0, b, x, y).commit()
+            else
+                mousePress(b, x, y, Qt.LeftButton)
+            verify(b.pressed)
+            if (seq)
+                seq.move(0, b, x, y + d.dy).commit()
+            else
+                mouseMove(b, x, y + d.dy, 40, Qt.LeftButton)
+            wait(60)
+            verify(b.pressed)
+            const antes = l.contentY
+            const esperado = Math.max(0, d.dy * l.contentHeight / b.availableHeight)
+            if (seq)
+                seq.release(0, b, x, y + d.dy).commit()
+            else
+                mouseRelease(b, x, y + d.dy, Qt.LeftButton)
+            verify(!b.pressed)
+            wait(120)
+            console.log("BARRA", d.tag, antes, l.contentY, esperado)
+            if (d.dy < 0)
+                compare(antes, 0)
+            else
+                verify(antes > 0 && Math.abs(antes - esperado) < 0.01)
+            compare(l.contentY, antes, "MIN5F_BARRA " + d.tag)
+        }
+
+        function test_aviso_data() {
+            const casos = []
+            for (const toque of [false, true])
+                for (const modo of ["vertical", "dispensar", "clique", "acao", "curto"])
+                    casos.push({tag: modo + (toque ? "T" : "M"), modo, toque})
+            return casos
+        }
+        function test_aviso(d) {
+            const l = abrirLista()
+            const linha = l.itemAtIndex(0)
+            const aviso = sobrepor(l, "Notificacao", 180, 30)
+            const sonda = Qt.createQmlObject('import QtQuick; PointHandler { property int n: 0; onActiveChanged: if (active) ++n }', linha)
+            let escondeu = 0
+            let minimizou = 0
+            let rolou = 0
+            aviso.esconder.connect(() => ++escondeu)
+            aviso.minimizar.connect(() => ++minimizou)
+            l.contentYChanged.connect(() => ++rolou)
+            if (d.modo === "acao") {
+                aviso.aviso = {titulo: "Teste", acao: "Abrir"}
+                let abriu = 0
+                aviso.abrir.connect(() => ++abriu)
+                wait(220)
+                const b = procurar(aviso, i => i.visible && i.text === "Abrir" && i.clicked !== undefined)
+                verify(b !== null)
+                arrastar(l, b, b.width / 2, b.height / 2, d.toque, [])
+                compare(abriu, 1)
+                compare(minimizou, 0)
+                compare(l.contentY, 0)
+                return
+            }
+            const passos = d.modo === "clique" ? [] : d.modo === "curto" ? [20] : [40, 80, 120, 160]
+            const m = arrastar(l, l, 180, 30, d.toque, passos, d.modo === "dispensar")
+            console.log("AVISO", d.tag, "pressoes", sonda.n, "fim", l.contentY, "passos", m)
+            if (d.modo === "dispensar")
+                tryCompare(aviso, "saindo", true)
+            compare(escondeu, d.modo === "dispensar" ? 1 : 0, "MIN5_ARRASTO")
+            compare(minimizou, d.modo === "clique" ? 1 : 0)
+            compare(sonda.n, 0, "MIN5F_AVISO " + d.tag)
+            compare(rolou, 0)
+            compare(l.contentY, 0)
+            compare(k2.item.linhaEscolhida, "")
+        }
+
+        function test_controles_data() {
+            const casos = []
+            for (const toque of [false, true])
+                for (const nome of ["clique", "retorno", "botao", "Campo", "Seta", "CartaoFuncao"])
+                    casos.push({tag: nome + (toque ? "T" : "M"), toque, nome})
+            return casos
+        }
+        function test_controles(d) {
+            const l = abrirLista()
+            compare(l.contentY, 0)
+            const linha = l.itemAtIndex(0)
+            const cartao = d.nome === "CartaoFuncao"
+            let p = Qt.point(180, 30)
+            let abriu = 0
+            if (d.nome === "botao") {
+                const b = procurar(linha, i => i.text === "Já pedi" && i.tipo !== undefined)
+                verify(b && b.visible)
+                p = b.mapToItem(l, b.width / 2, b.height / 2)
+            } else if (cartao || d.nome === "Campo" || d.nome === "Seta") {
+                const alvo = sobrepor(l, d.nome, p.x, p.y)
+                if (cartao)
+                    alvo.abrir.connect(() => ++abriu)
+            }
+            const passos = d.nome === "clique" ? [] : d.nome === "retorno" ? [160] : [40, 80, 120, 160]
+            const m = arrastar(l, l, p.x, p.y, d.toque, passos, false, () => {
+                if (d.nome === "retorno") {
+                    l.contentY = 40
+                    compare(l.contentY, 40)
+                    l.contentY = 0
+                }
+            })
+            console.log("CONTROLE", d.tag, l.contentY, m)
+            compare(l.contentY, cartao ? 160 : 0, "MIN5F_CONTROLE " + d.tag)
+            if (!cartao)
+                verify(m.every(y => y === 0))
+            compare(abriu, 0)
+            compare(Api.pediu, false)
+            compare(k2.item.linhaEscolhida, d.nome === "clique" ? "B" : "")
+        }
+
+        function test_guia() {
+            guiaK2.estado = "pendente"
+            try {
+                test_k2({tag: "guia", celular: false, trava: true, primeiro: 8})
+            } finally {
+                guiaK2.estado = ""
+            }
+        }
+        function test_vao_data() { return test_k2_data() }
+        function test_vao(d) { gestoK2(d, "vao") }
+        function test_cartao_data() { return test_k2_data() }
+        function test_cartao(d) { gestoK2(d, "cartao") }
+        function test_k2(d) { gestoK2(d, "linha") }
+        function gestoK2(d, origem) {
+            const l = abrirLista(d)
+            const botao = procurar(l.itemAtIndex(0), i => i.text === "Já pedi" && i.tipo !== undefined)
+            verify(botao !== null && botao.visible)
+            mouseClick(botao)
+            wait(180)
+            compare(l.itemAtIndex(0).e.id, "A")
+            compare(janelaK2.descartandoCliqueNaLista, d.trava)
+            compare(janelaK2.width, d.celular ? 360 : 1280)
+            compare(janelaK2.height, d.celular ? 780 : 760)
+            const x = origem === "cartao" ? 180 : d.celular ? 40 : 8
+            const vao = origem === "vao"
+            const y = l.itemAtIndex(2).y - l.contentY + (vao ? -l.spacing / 2 : 25)
+            const q = l.contentItem.mapFromItem(l, x, y)
+            compare(l.indexAt(q.x, q.y), vao ? -1 : 2)
+            if (vao)
+                compare(l.indexAt(q.x, q.y - l.spacing), 1)
+            let cliques = 0
+            if (origem === "cartao") {
+                const c = sobrepor(l, "CartaoFuncao", x, y)
+                c.abrir.connect(() => ++cliques)
+                c.fixar.connect(() => ++cliques)
+            }
+            const escolhida = k2.item.linhaEscolhida
+            const inicio = l.contentY
+            const passos = []
+            for (let i = d.primeiro; i <= 8; ++i)
+                passos.push(Math.floor(250 * i / 8))
+            const m = arrastar(l, l, x, y, d.toque, passos)
+            const distancia = l.contentY - inicio
+            console.log("K2_FINAL", origem, d.tag, distancia, "passos", m)
+            compare(distancia, 250, "MIN5F_K2 " + origem + " " + d.tag)
+            compare(cliques, 0)
+            compare(k2.item.linhaEscolhida, escolhida)
+        }
+
+        function terminarCriacao(l) {
+            // Nas cenas pequenas, espere antes de redimensionar ou descarregar.
+            // O ListView pode continuar incubando itens fora do recorte.
+            if (!(l instanceof ListView))
+                return
+            l.forceLayout()
+            if (l.cacheBuffer === 0) {
+                // Só há linhas no recorte. Dê ao Qt um ciclo para concluir o layout.
+                wait(20)
+                l.forceLayout()
+                return
+            }
+            l.cacheBuffer = Math.ceil(l.contentHeight + l.height)
+            l.forceLayout()
+            tryVerify(() => {
+                for (let i = 0; i < l.count; ++i)
+                    if (!l.itemAtIndex(i))
+                        return false
+                return true
+            })
+        }
+        function esperarListas(item) {
+            if (!item || !item.visible)
+                return
+            if (item instanceof ListView && item.count > 0 && item.height > 0)
+                terminarCriacao(item)
+            for (const filho of item.children)
+                esperarListas(filho)
+        }
         function cleanup() {
+            janelaK2.trava = false
+            janelaK2.rascunhosDaQueda = []
+            esperarListas(tela.item)
+            Tema.altura = 760
+            guiaK2.estado = ""
+            guiaK2.topo = 0
+            if (k2.item) {
+                esperarListas(k2.item)
+                k2.sourceComponent = null
+                k2.source = ""
+                tela.Window.window.requestActivate()
+                tryVerify(() => tela.Window.window.active)
+            }
+            Tema.simularCelular = false
+            Tema.largura = 1280
             tela.source = ""
             configuracoes.source = ""
             campo.sugestoes = []
@@ -332,7 +3176,7 @@ Item {
             const contas = abrir("SecaoContas")
             contas.contas = [{ id: "caixa-geral", nome: "Caixa", ativo: true, saldo: "12", saldoInicial: "2" }]
             const mov = { data: "19/12/2026", descricao: "Entrada", tipo: "Recebimento",
-                          entrada: true, estornavel: false, valor: "1,00", saldo: "12" }
+                          entrada: true, estornado: false, estornavel: false, valor: "1,00", saldo: "12" }
             contas.extrato = { linhas: [mov, Object.assign({}, mov, {estornado: true, motivoEstorno: "Teste"})] }
             const linha = linhaDaLista(contas, "listaDoExtrato", 1)
             for (const trecho of ["+ R$ 1,00", "19/12/2026", "Entrada", "ESTORNADO: Teste"])
@@ -366,6 +3210,102 @@ Item {
             for (const linha of [a, b])
                 for (const trecho of ["nº ", "Ana", "Caixa", "R$ 1,00"])
                     verificarTexto(textoEm(linha, t => t.includes(trecho)), "T019_VALES " + trecho)
+        }
+
+
+        function test_inativo_data() { return test_cores_data() }
+        function test_inativo(d) {
+            Tema.tema = d.tag
+            const linha = abrir("LinhaPessoa")
+            Tema.largura = 340
+            linha.width = 340
+            linha.item = {nome: "Nome de pessoa muito comprido ".repeat(8), ativo: false}
+            const estado = procurar(linha, i => i.text === "(inativo)")
+            verify(estado !== null, "MIN5_INATIVO: estado separado do nome elidido")
+            tryVerify(() => estado.visible && estado.width >= estado.implicitWidth)
+            verify(estado.mapToItem(linha, estado.width, 0).x <= linha.width)
+            for (const atual of [false, true]) {
+                linha.atual = atual
+                medir(estado.color, linha.color, "MIN5_INATIVO")
+            }
+            linha.item = {nome: linha.item.nome, ativo: true}
+            tryVerify(() => !estado.visible)
+        }
+
+        function test_notificacao_data() { return test_cores_data() }
+        function test_notificacao(d) {
+            Tema.tema = d.tag
+            const aviso = abrir("Notificacao")
+            aviso.width = 460
+            aviso.aviso = {titulo: "Título de prova", texto: "Corpo de prova"}
+            const cartao = findChild(aviso, "cartaoNotificacao")
+            verify(cartao !== null)
+            cartao.x = -aviso.width * 0.45
+            const titulo = textoEm(aviso, t => t === "Título de prova")
+            const corpo = textoEm(aviso, t => t === "Corpo de prova")
+            for (const fundo of [aviso.fixaFundoInicio, aviso.fixaFundoMeio, aviso.fixaFundoFim]) {
+                const camada = Qt.rgba(fundo.r, fundo.g, fundo.b, cartao.opacity)
+                const compostoFundo = composto(camada, Tema.fundo)
+                for (const tinta of [titulo.color, corpo.color, aviso.fixaAtraso]) {
+                    const camadaTinta = Qt.rgba(tinta.r, tinta.g, tinta.b, cartao.opacity)
+                    medir(composto(camadaTinta, Tema.fundo), compostoFundo, "MIN5_ARRASTO")
+                }
+            }
+            compare(cartao.opacity, 1, "MIN5_ARRASTO")
+        }
+
+        function test_pendencias_data() {
+            const casos = []
+            for (const d of test_cores_data())
+                for (const p of ["novas", "lote"])
+                    casos.push({tag: d.tag + "_" + p, modo: d.tag, pagina: p})
+            return casos
+        }
+        function test_pendencias(d) {
+            Tema.tema = d.modo
+            const xml = abrir("TelaPendenciasXml")
+            tryCompare(xml, "estado", "falha")
+            xml.pagina = d.pagina
+            xml.estado = "pronto"
+            if (d.pagina === "novas") {
+                xml.ordemNovas = ["a", "b"]
+                xml.nomes = {a: "Peça A", b: "Peça B"}
+                xml.montarJanela(0)
+            } else {
+                xml.lotes = [{id: "a", itens: 1}, {id: "b", itens: 2}]
+            }
+            const nome = d.pagina === "novas" ? "listaNovas" : "listaLotes"
+            const a = linhaDaLista(xml, nome, 0)
+            const b = linhaDaLista(xml, nome, 1)
+            verify(!Qt.colorEqual(a.color, b.color), "MIN5_ZEBRA " + nome)
+            for (const linha of [a, b]) {
+                compare(linha.color.a, 1)
+                const texto = d.pagina === "novas"
+                    ? findChild(linha, "nomeLinha" + linha.posicao)
+                    : findChild(linha, "lote" + linha.index)
+                verify(texto !== null, nome)
+                if (d.pagina === "novas")
+                    medir(texto.color, texto.background.color, "MIN5_ZEBRA " + nome)
+                else
+                    verificarTexto(texto, "MIN5_ZEBRA " + nome)
+            }
+        }
+
+        function test_cartao_indisponivel_data() { return test_cores_data() }
+        function test_cartao_indisponivel(d) {
+            Tema.tema = d.tag
+            const cartao = abrir("CartaoFuncao")
+            cartao.item = {id: "notas", titulo: "Notas fiscais", disponivel: false}
+            for (const i of [0, 1]) {
+                cartao.indice = i
+                compare(cartao.opacity, 1)
+                compare(cartao.color, cartao.base)
+                for (const texto of ["Notas fiscais", "em breve"]) {
+                    const legenda = textoEm(cartao, t => t === texto)
+                    verify(legenda.visible, "MIN5_CARTAO " + texto)
+                    verificarTexto(legenda, "MIN5_CARTAO " + texto)
+                }
+            }
         }
 
         function botoes(item) {
@@ -404,12 +3344,42 @@ QtObject {
     signal esperaComecou(string texto)
     signal esperaTerminou()
     signal gravou()
+    signal trabalhoMudou(string mensagem)
+    signal sessaoEncerrada(string motivo)
+    property var tratarRespostaTrabalho
+    property var painelDoAperto: null
+    function esquecer(canal) {}
+    function consultar() {}
     property bool recusar: false
     property string temaAoGravar
     property string comando
     property var vendaProva
     function novaChave() { return "prova" }
+    property bool pediu: false
+    function gravar(c, d) {
+        if (c !== "encomenda_pedir" || d.id !== "B")
+            return { ok: false }
+        pediu = true
+        gravou()
+        return { ok: true }
+    }
+    function encomendas() {
+        const a = []
+        for (let i = 0; i < 16; ++i) {
+            const id = i < 2 ? ((i === 0) !== pediu ? "B" : "A") : "P" + i
+            a.push({id: id, situacao: !pediu && i === 0 ? "aberta" : "pedida",
+                    quantidade: "1", descricao: "Encomenda " + id, nomeSituacao: "Pedido",
+                    nomePagamento: "Pendente", temWhatsapp: false, numero: i, cliente: "Cliente"})
+        }
+        return {ok: true, dados: {encomendas: a, aPedir: pediu ? 0 : 1, pedidas: pediu ? 16 : 15, chegaram: 0}}
+    }
     function chamar(cmd, dados) {
+        if (cmd === "produto_por_codigo" && dados.texto === "leitor019")
+            return {ok: true, dados: {id: "bloqueada019"}}
+        if (cmd === "etiqueta_previa" && dados.id === "bloqueada019")
+            return {ok: true, dados: {produtoId: dados.id, nome: "Peça X", bloqueio: "Código em disputa"}}
+        if (cmd === "encomendas_painel")
+            return encomendas()
         if (cmd === "devolucao_venda")
             return { ok: true, dados: vendaProva }
         if (cmd === "devolucao_calcular")
@@ -424,6 +3394,55 @@ QtObject {
     }
 }
 """
+
+SISTEMA = """pragma Singleton
+import QtQuick
+QtObject {
+    signal guardou(string erro, string pasta)
+    signal aberto(string erro)
+    function anotar_desenho(api) {}
+    function abrir_em_segundo_plano() {}
+    function fazendo() { return "" }
+}
+"""
+
+# Cada processo tem sua própria cena e janela. Não separe as quatro
+# combinações de uma lista nem repita casos para completar uma parte.
+PARTES = (
+    "pendencia etiquetasLeitor etiquetasVazia barraInterna",
+    "painel backup ncm lote st dreAvisos",
+    "externa cliqueInterna cnpjInercia salto inativa parar retomada m13 p18 inicio",
+    "longa limite interna cnpj receberInercia",
+    "faixas opcoes principal pressoes ciclo pagamentosLista campoReal ficha irma compacto queda",
+    "pecaAvisada validacao fiscalDados fixo faixaLocal restricoes",
+    "aninhado barra aviso controles guia vao k2",
+    "financeiro p4 cartao cores caixa receber gerente sugestao historico pagamentos extrato fluxo convite pares "
+    "extrato_estornado item_devolvido vales inativo notificacao pendencias cartao_indisponivel gravacao",
+)
+
+
+def partes(listas):
+    alocadas = [nome for grupo in PARTES for nome in grupo.split()]
+    funcoes = re.findall(r"function\s+test_(\w+)(?<!_data)\s*\(", CENA)
+    if sorted(alocadas + ["listas"]) != sorted(funcoes):
+        raise SystemExit("Rever a divisão dos testes de T019")
+    for i, grupo in enumerate(PARTES):
+        filtros = ["Tema019::test_" + nome for nome in grupo.split()]
+        yield (i + 1, filtros + ["Tema019::test_listas"], listas[i::len(PARTES)])
+
+
+def conferir_parte(log, filtros, selecao):
+    # O total do Qt inclui initTestCase e cleanupTestCase. Confira também
+    # cada função pedida e os quatro cenários de cada lista desta parte.
+    total = re.search(rb"^Totals: (\d+) passed, 0 failed, 0 skipped, 0 blacklisted,", log, re.M)
+    casos = re.findall(rb"^PASS\s+: .*::(test_\w+\(.*\))\r?$", log, re.M)
+    funcoes = {caso.split(b"(", 1)[0] for caso in casos}
+    matriz = {f"test_listas({lista['nome']}{modo}{entrada})".encode()
+              for lista in selecao for modo in ("Pc", "Cel") for entrada in "MT"}
+    return (total and int(total[1]) == len(casos) + 2
+            and funcoes == {f.split("::")[-1].encode() for f in filtros}
+            and matriz == {c for c in casos if c.startswith(b"test_listas(")})
+
 
 raiz = Path(sys.argv[1])
 with TemporaryDirectory(prefix="t019-qml-") as pasta:
@@ -440,11 +3459,55 @@ with TemporaryDirectory(prefix="t019-qml-") as pasta:
     for fonte in (raiz / "app/qml").glob("*.qml"):
         shutil.copyfile(fonte, mod / fonte.name)
         qmldir.append(f"{fonte.stem} 1.0 {fonte.name}")
+    (mod / "Sistema.qml").write_text(SISTEMA, encoding="utf-8")
+    qmldir.append("singleton Sistema 1.0 Sistema.qml")
     (mod / "qmldir").write_text("\n".join(qmldir) + "\n", encoding="utf-8")
     (mod / "Api.qml").write_text(API, encoding="utf-8")
-    teste = pasta / "tst_tema019.qml"
-    teste.write_text(CENA, encoding="utf-8")
-    r = subprocess.run([os.environ["RUSTINHO_QMLTESTRUNNER"], "-import", str(pasta),
-                        "-input", str(teste), *sys.argv[2:]],
-                       env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"))
-raise SystemExit(r.returncode)
+
+    def executar_parte(trabalho):
+        numero, filtros, selecao = trabalho
+        teste = pasta / f"tst_tema019_{numero}.qml"
+        teste.write_text(CENA.replace("@LISTAS@", json.dumps(selecao)), encoding="utf-8")
+        inicio = time.monotonic()
+        try:
+            r = subprocess.run([os.environ["RUSTINHO_QMLTESTRUNNER"], "-import", str(pasta),
+                                "-input", str(teste), *filtros],
+                               env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"),
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               timeout=600 if dividir else None)
+        except subprocess.TimeoutExpired as erro:
+            return 124, (erro.stdout or b"") + f"\nParte {numero} excedeu 600 s\n".encode()
+        log = r.stdout
+        if dividir:
+            log += f"\nParte {numero}/{len(PARTES)} em {time.monotonic() - inicio:.2f} s\n".encode()
+        if r.returncode:
+            return r.returncode, log
+        if (b"being created at engine destruction" in log or b"Binding loop detected" in log
+                or b"TypeError:" in log or b"Cannot find member data" in log or b"ReferenceError:" in log):
+            return 1, log + b"\nErro QML ou criacao pendente\n"
+        if dividir and not conferir_parte(log, filtros, selecao):
+            return 1, log + b"\nResultado incompleto\n"
+        return 0, log
+
+    dividir = sys.argv[2:] == ["--partes"]
+    listas = []
+    if dividir or not sys.argv[2:] or any("test_listas" in arg for arg in sys.argv[2:]):
+        listas = inventario(fontes_produto(raiz))
+    if dividir:
+        trabalhos = list(partes(listas))
+        with ThreadPoolExecutor(max_workers=len(trabalhos)) as pool:
+            resultados = list(pool.map(executar_parte, trabalhos))
+    else:
+        resultados = [executar_parte((1, sys.argv[2:], listas))]
+    codigo = 0
+    casos = []
+    for retorno, log in resultados:
+        sys.stdout.buffer.write(log)
+        codigo = codigo or retorno
+        if dividir:
+            casos.extend(re.findall(rb"^PASS\s+: .*::(test_\w+\(.*\))\r?$", log, re.M))
+    if dividir and not codigo:
+        print(f"T019 em {len(PARTES)} partes, {len(casos)} casos funcionais, {len(set(casos))} distintos")
+        if len(set(casos)) != len(casos):
+            raise SystemExit("Casos repetidos na divisão de T019")
+raise SystemExit(codigo)

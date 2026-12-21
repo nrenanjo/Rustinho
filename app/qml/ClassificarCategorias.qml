@@ -57,6 +57,7 @@ Painel {
     contentItem: ColumnLayout {
         spacing: 12
         Flickable {
+            ArrastoLista {}
             id: rolagemClassificar
             objectName: "rolagemClassificar"
             Layout.fillWidth: true
@@ -73,11 +74,15 @@ Painel {
                 spacing: 10
 
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     text: (janelinha.c ? janelinha.c.nota + " " : "") + "Categoria sem classificação conta como despesa e deixa o resultado incompleto."
                     font.pixelSize: 14
                     Layout.fillWidth: true
                 }
                 Nota {
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
                     visible: !!janelinha.c && janelinha.c.confirmada
                     text: "A classificação já foi confirmada. Mudanças ficam registradas na auditoria."
                     color: Tema.verdeEscuro
