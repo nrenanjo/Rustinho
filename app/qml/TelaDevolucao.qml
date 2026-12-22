@@ -30,14 +30,17 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     readonly property bool rascunhoFalhou: rascunho.falhou
+    RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
     readonly property bool alterado: {
         if (feita)
             return false
-        if (motivo.texto.trim() !== "")
+        if (motivo.texto.trim() !== "" || destino !== "vale" || resto !== "vale")
             return true
-        for (const id in escolha)
-            if (escolha[id].quantidade !== "" && escolha[id].quantidade !== "0")
+        for (const id in escolha) {
+            const item = escolha[id]
+            if (item.defeito || (item.quantidade.trim() !== "" && !comparacao.iguais(item.quantidade, "0", "quantidade")))
                 return true
+        }
         return false
     }
     function guardarRascunhoAgora(anotar) {
@@ -208,11 +211,11 @@ FocusScope {
             }
         }
 
-        Rectangle {
+        SuperficieCartao {
             visible: !!tela.venda && tela.venda.situacao !== "concluida"
             Layout.fillWidth: true
             radius: Tema.raioCampo
-            color: Tema.rosa
+            color: Tema.cartaoDestaque
             implicitHeight: 44
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -378,7 +381,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Volta para o cliente"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         Text {
                             text: "R$ " + (tela.calc ? tela.calc.valor : "0,00")
@@ -397,7 +399,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Como devolver"
-                        color: Tema.azul
                         Layout.fillWidth: true
                         Flow {
                             spacing: 6
@@ -451,7 +452,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Motivo"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
                         Campo {
@@ -547,7 +547,7 @@ FocusScope {
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Devolução feita"
         tamanhoTitulo: 34
-        cor: Tema.verde
+        cor: Tema.cartao
         width: Math.min(520, Tema.largura - 24)
         onClosed: tela.janela.voltar()
         contentItem: ColumnLayout {

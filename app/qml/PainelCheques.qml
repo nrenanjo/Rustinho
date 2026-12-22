@@ -4,7 +4,7 @@ import rustinho
 
 // Dados dos cheques (na venda e no Receber): quantos, bom para, banco e
 // número. Os seguintes vêm um mês depois do outro, com o número em sequência.
-Rectangle {
+SuperficieCartao {
     id: painel
     property var calc: null          // o "cheques" que volta do cálculo
     signal mudou()
@@ -12,6 +12,19 @@ Rectangle {
     function dados() {
         return { quantidade: parseInt(quantidade.texto) || 1, primeiroBomPara: bomPara.texto,
                  banco: banco.texto, numero: numero.texto, emitente: "" }
+    }
+    function retrato() {
+        return {quantidade: quantidade.texto, primeiroBomPara: bomPara.texto,
+                banco: banco.texto, numero: numero.texto, prazo: prazo}
+    }
+    function restaurar(est) {
+        if (!est || typeof est !== "object")
+            return
+        quantidade.texto = String(est.quantidade ?? "1")
+        bomPara.texto = est.primeiroBomPara ?? ""
+        banco.texto = est.banco ?? ""
+        numero.texto = est.numero ?? ""
+        prazo = est.prazo ?? ""
     }
     function limpar() {
         quantidade.texto = "1"
@@ -37,8 +50,6 @@ Rectangle {
 
     visible: !!calc && calc.valor !== "0,00"
     radius: Tema.raioCampo
-    color: Tema.azul
-    palette.window: Tema.superficie(color)
     implicitHeight: coluna.implicitHeight + 24
 
     ColumnLayout {

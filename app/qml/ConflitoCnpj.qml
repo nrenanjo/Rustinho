@@ -80,7 +80,6 @@ Painel {
                     Faixa {
                         titulo: "CNPJ da loja"
                         corTitulo: Tema.verdeEscuro
-                        color: Tema.verde
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.alignment: Qt.AlignTop
@@ -106,7 +105,7 @@ Painel {
                         ProtecaoAviso { parent: destinatarioXml }
                         titulo: "CNPJ no XML (destinatário)"
                         corTitulo: Tema.vermelho
-                        color: Tema.rosa
+                        color: Tema.cartaoDestaque
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         Layout.alignment: Qt.AlignTop
@@ -257,11 +256,11 @@ Painel {
                 }
 
                 // Aviso compacto (sem título de Faixa) para caber inteiro em 1280x760 sem cortar nem rolar.
-                Rectangle {
+                SuperficieCartao {
+                    readonly property bool ehAviso: true
                     MouseArea { anchors.fill: parent }
                     ProtecaoAviso {}
-                    color: Tema.atencao
-                    palette.window: Tema.superficie(color)
+                    color: Tema.cartaoDestaque
                     radius: Tema.raio
                     Layout.fillWidth: true
                     implicitHeight: avisoNadaGravado.implicitHeight + 16

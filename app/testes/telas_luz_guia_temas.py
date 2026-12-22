@@ -25,6 +25,7 @@ from PIL import Image
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, por_fora  # noqa: E402
+import tela_virtual  # noqa: E402
 
 TEMAS = {"de sempre": "", "AMOLED": "dely_noite", "Cerejeira": "cerejeira", "Cerejeira noite": "cerejeira_noite"}
 
@@ -155,7 +156,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = Placar()
     try:

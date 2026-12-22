@@ -13,6 +13,7 @@ Antes (o núcleo sem os tipos novos): nada fica guardado e o "Guardado às" não
 
     RUSTINHO_TELA=:95 python3 app/testes/telas_t081_guardar_mais.py [pasta para as fotos]
 """
+import json
 import os
 import shutil
 import signal
@@ -23,13 +24,14 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
+import tela_virtual  # noqa: E402
 
 TELA = nav.TELA
 CABECALHO = "Fichas guardadas para terminar depois"
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
 def matar(r):
@@ -64,7 +66,7 @@ def roteiro(placar, fotos):
                                   JOIN produto p ON p.id = i.produto_id
                                   WHERE p.nome = 'Pastilha de freio' AND v.situacao = 'concluida'""")[0][0]
         pastilha = nav.ler(pasta, "SELECT id FROM produto WHERE nome = 'Pastilha de freio'")[0][0]
-        codigo_filtro = nav.ler(pasta, "SELECT codigo FROM produto WHERE nome = 'Filtro de óleo'")[0][0]
+        filtro, codigo_filtro = nav.ler(pasta, "SELECT id, codigo FROM produto WHERE nome = 'Filtro de óleo'")[0]
         devolvidas_antes = nav.ler(pasta, "SELECT COUNT(*) FROM devolucao")[0][0]
 
         # A. Devolução.
@@ -107,7 +109,11 @@ def roteiro(placar, fotos):
             xdo("key", "Return")
             ok("B. somou o filtro", r.esperar(lambda: r.tem("Filtro de óleo"), 8), r.foto("-somou"))
             ok("B. ficou guardado sozinho ('Guardado às')", r.esperar(lambda: r.tem("Guardado às"), 10), r.foto("-guardado"))
-            ok("B. no banco, as duas peças", pastilha in estado(pasta, "etiquetas") and estado(pasta, "etiquetas").count("produtoId") == 2)
+            # Só a lista que vai para a impressão: o rascunho leva também a lista de partida (`baseEtiquetas`).
+            itens = json.loads(estado(pasta, "etiquetas") or "{}").get("itens", [])
+            ok("B. no banco, as duas peças, uma etiqueta de cada",
+               sorted((i["produtoId"], str(i["quantidade"])) for i in itens) == sorted([(pastilha, "1"), (filtro, "1")]),
+               repr(itens))
             matar(r)
         finally:
             r.fechar()
@@ -177,7 +183,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     print("BINÁRIO:", nav.PROGRAMA, flush=True)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = nav.Placar()
     try:

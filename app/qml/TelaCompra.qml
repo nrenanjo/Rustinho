@@ -25,21 +25,49 @@ FocusScope {
     // R2 (REC-1 / REC-2): retrato único da conferência de nota de compra em andamento.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
-    property string rascunhoId: ""
-    property string rascunhoStatus: ""
-    property bool rascunhoFalhou: false
+    property alias rascunhoId: comparacao.rascunhoId
+    property alias rascunhoStatus: comparacao.rascunhoStatus
+    property alias rascunhoFalhou: comparacao.rascunhoFalhou
+    property alias alterado: comparacao.alterado
+    RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
+
+    function dadosDaConferencia() {
+        const dados = entrada(-1, {})
+        delete dados.trabalhoId
+        return dados
+    }
+
+    function conferirAlteracao() {
+        if (!rascunho)
+            alterado = false
+        else
+            comparacao.conferir(dadosDaConferencia(), "compra", compra.id, trabalhoDesativadoId)
+    }
+
+    function editarConferencia() {
+        conferirAlteracao()
+        if (alterado)
+            timerRascunhoCompra.restart()
+        else
+            timerRascunhoCompra.stop()
+    }
 
     function carregar() {
         chaveLancar = Api.novaChave()
         const r = Api.chamar("compra_abrir", { id: compraId })
         if (r.ok) {
             compra = r.dados
+            if (rascunho && !comparacao.base)
+                comparacao.fixar(dadosDaConferencia())
             if (rascunhoRecuperado && rascunhoRecuperado.estado) {
                 const rec = rascunhoRecuperado
                 rascunhoRecuperado = null
                 rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
+                if (rec.estado.baseConferencia)
+                    comparacao.fixar(rec.estado.baseConferencia)
                 restaurarRetrato(rec.estado)
-                rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+                alterado = rascunho && comparacao.mudou(dadosDaConferencia())
+                rascunhoStatus = !alterado ? "" : rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
                 rascunhoFalhou = false
             }
         } else {
@@ -51,6 +79,7 @@ FocusScope {
     function coletarRetrato() {
         return {
             compraId: compraId,
+            baseConferencia: comparacao.base,
             parte: parte,
             freteExtra: freteExtra.texto,
             atualizarPrecos: atualizar.checked,
@@ -80,9 +109,10 @@ FocusScope {
             Qt.callLater(() => { lista.contentY = Math.max(0, Math.min(est.rolagemY, Math.max(0, lista.contentHeight - lista.height))) })
     }
 
-    function guardarRascunhoAgora() {
+    function guardarRascunhoAgora(anotar) {
         timerRascunhoCompra.stop()
-        if (!rascunho || !compra || trabalhoDesativadoId !== "")
+        conferirAlteracao()
+        if (!rascunho || !alterado || trabalhoDesativadoId !== "")
             return
         const r = Api.chamar("trabalho_guardar", {
             id: rascunhoId,
@@ -91,7 +121,8 @@ FocusScope {
             titulo: "NF " + compra.numero + " · " + compra.fornecedor,
             estado: coletarRetrato(),
             baseAtualizadoEm: compra.revisaoBase || "",
-            chaveOperacao: chaveLancar
+            chaveOperacao: chaveLancar,
+            anotar: anotar === true
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
@@ -101,6 +132,7 @@ FocusScope {
             rascunhoStatus = "Não foi possível guardar"
             rascunhoFalhou = true
         }
+        return r.ok && !!r.dados
     }
 
     function concluirRascunho() {
@@ -138,7 +170,11 @@ FocusScope {
             return
         }
         if (rascunhoId !== "") {
-            Api.chamar("trabalho_descartar", { id: rascunhoId, motivo: "Conferência de nota encerrada na tela" })
+            const r = Api.chamar("trabalho_descartar", { id: rascunhoId, motivo: "Conferência de nota encerrada na tela" })
+            if (!r.ok) {
+                ServicosDaTela.avisar(r.erro, "erro")
+                return
+            }
         }
         rascunhoId = ""
         rascunhoStatus = ""
@@ -177,10 +213,10 @@ FocusScope {
         const r = Api.chamar("compra_atualizar", entrada(indice, mudanca))
         if (r.ok) {
             compra = r.dados
-            timerRascunhoCompra.restart()
             Qt.callLater(() => lista.contentY = Math.min(y, Math.max(0, lista.contentHeight - lista.height)))
         } else
             mostrarErro(r)
+        editarConferencia()
         return r.ok
     }
 
@@ -357,17 +393,15 @@ FocusScope {
     }
 
     function aoEsc() {
+        conferirAlteracao()
         if (trabalhoDesativadoId !== "") {
             const desc = compra ? ("NF " + compra.numero + " · " + compra.fornecedor) : "Compra em conferência"
             janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
-        } else if (rascunho && rascunhoId !== "") {
-            janela.confirmar(
-                "Sair da conferência desta nota?",
-                "As decisões já feitas nos itens continuam salvas como rascunho em Compras. Deseja encerrar o lembrete deste rascunho no Início e voltar?",
-                "Encerrar e voltar",
+        } else if (rascunho && alterado) {
+            ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da conferência?",
+                "Anotar guarda o preenchimento nos Rascunhos para terminar depois.",
                 () => tela.descartarRascunho(() => janela.voltar()),
-                "perigo"
-            )
+                () => tela.guardarRascunhoAgora(true))
         } else {
             janela.voltar()
         }
@@ -448,8 +482,6 @@ FocusScope {
             atual: tela.parte
             onEscolhido: id => {
                 tela.parte = id
-                if (tela.rascunho)
-                    timerRascunhoCompra.restart()
             }
         }
 
@@ -476,7 +508,7 @@ FocusScope {
                     height: (avisoTopo.visible ? avisoTopo.height + 10 : 0) + (avisoConferencia.visible ? avisoConferencia.height + 10 : 0)
                     onHeightChanged: if (!tela.listaRolada) Qt.callLater(() => lista.positionViewAtBeginning())
                     // PEND-09: assinatura do emitente e autorização da SEFAZ (uma faixa só).
-                    Rectangle {
+                    SuperficieCartao {
                         id: avisoConferencia
                         readonly property bool ehAviso: true
                         ProtecaoAviso {}
@@ -485,8 +517,6 @@ FocusScope {
                         width: parent.width
                         height: faixaNota.implicitHeight + 20
                         radius: Tema.raioCampo
-                        color: Tema.pergaminho
-                        palette.window: Tema.superficie(color)
                         readonly property bool aguardando: !!tela.compra && tela.compra.autorizacao === "aguardando"
                         readonly property bool negada: !!tela.compra && tela.compra.autorizacao === "negada"
                         GridLayout {
@@ -530,7 +560,7 @@ FocusScope {
                             }
                         }
                     }
-                    Rectangle {
+                    SuperficieCartao {
                         id: avisoTopo
                         readonly property bool ehAviso: true
                         ProtecaoAviso {}
@@ -540,7 +570,7 @@ FocusScope {
                         radius: Tema.raioCampo
                         readonly property bool soLembrete: !!tela.compra && tela.compra.situacao !== "estornada"
                                                            && tela.compra.avisoDestinatario.indexOf("Preencha") === 0
-                        color: soLembrete ? Tema.pergaminho : Tema.rosa
+                        color: soLembrete ? Tema.cartao : Tema.cartaoDestaque
                         Text {
                             id: textoAviso
                             x: 14
@@ -600,7 +630,7 @@ FocusScope {
                         // PEND-09: sem a autorização comprovada também falta algo.
                         readonly property bool falta: !!tela.compra && (tela.compra.pendentes > 0 || !tela.compra.podeLancar)
                         titulo: "Para lançar"
-                        color: falta ? Tema.rosa : Tema.verde
+                        color: falta ? Tema.cartaoDestaque : Tema.cartao
                         corTitulo: falta ? Tema.vermelho : Tema.verdeEscuro
                         Layout.fillWidth: true
                         Text {
@@ -648,7 +678,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Custos"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         Campo {
                             id: freteExtra
@@ -659,9 +688,9 @@ FocusScope {
                             dica: "Ex.: conhecimento da transportadora"
                             somenteLeitura: !tela.rascunho
                             Layout.fillWidth: true
-                            onEditado: if (tela.rascunho) timerRascunhoCompra.restart()
+                            onEditado: if (tela.rascunho) tela.editarConferencia()
                             onConfirmado: tela.gravar(-1, {})
-                            onSaiu: if (tela.rascunho && texto !== (tela.compra ? tela.compra.freteExtra : "")) tela.gravar(-1, {})
+                            onSaiu: if (tela.rascunho && !comparacao.iguais(texto, tela.compra.freteExtra, "freteExtra")) tela.gravar(-1, {})
                         }
                         Nota {
                             text: "É dividido entre as peças pelo valor de cada uma, e entra no custo."
@@ -694,7 +723,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Pagamento"
-                        color: Tema.verde
                         espacamento: 6
                         Layout.fillWidth: true
                         Repeater {
@@ -757,7 +785,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "A nota"
-                        color: Tema.azul
                         espacamento: 6
                         Layout.fillWidth: true
                         Repeater {
@@ -806,13 +833,12 @@ FocusScope {
 
                     Faixa {
                         titulo: "Observações"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         AreaTexto {
                             id: observacoes
                             dica: "Ex.: faltou 1 jogo de pastilha, fornecedor vai mandar"
                             Layout.fillWidth: true
-                            onEditado: if (tela.rascunho) timerRascunhoCompra.restart()
+                            onEditado: if (tela.rascunho) tela.editarConferencia()
                         }
                         Botao {
                             visible: tela.rascunho

@@ -35,13 +35,14 @@ Painel {
     function focarCartao(i) {
         const c = cartoes.itemAt(Math.max(0, Math.min(opcoes.length - 1, i)))
         if (c) {
-            c.forceActiveFocus()
+            c.forceActiveFocus(Qt.TabFocusReason)
             // O cartão com o foco fica à vista (a lista longa rola).
             const y = c.mapToItem(grade, 0, 0).y
+            const fim = y + c.height + Tema.alturaSombraCartao
             if (y < rolagem.contentY)
                 rolagem.contentY = y
-            else if (y + c.height > rolagem.contentY + rolagem.height)
-                rolagem.contentY = y + c.height - rolagem.height
+            else if (fim > rolagem.contentY + rolagem.height)
+                rolagem.contentY = fim - rolagem.height
         }
     }
     onOpened: Qt.callLater(() => escolha.focarCartao(escolha.atual >= 0 ? escolha.atual : 0))
@@ -50,9 +51,9 @@ Painel {
         ArrastoLista { id: arrastoLista1 }
         id: rolagem
         objectName: "opcoesDaEscolha"
-        implicitHeight: Math.min(grade.implicitHeight, Math.max(120, escolha.alturaMaxima - escolha.topPadding
+        implicitHeight: Math.min(contentHeight, Math.max(120, escolha.alturaMaxima - escolha.topPadding
                                                                      - escolha.bottomPadding))
-        contentHeight: grade.implicitHeight
+        contentHeight: grade.implicitHeight + Tema.alturaSombraCartao
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         GridLayout {
@@ -60,7 +61,7 @@ Painel {
             width: rolagem.width
             columns: escolha.colunas
             columnSpacing: 6
-            rowSpacing: 6
+            rowSpacing: Tema.alturaSombraCartao + 3
             Repeater {
                 id: cartoes
                 model: escolha.opcoes
@@ -82,14 +83,12 @@ Painel {
                     hoverEnabled: true
                     Accessible.role: Accessible.Button
                     Accessible.name: text
-                    background: Rectangle {
+                    background: SuperficieCartao {
                         radius: Tema.raioCampo
                         color: cartao.ativa ? Tema.atual
-                             : cartao.down ? Tema.botaoBaixo
-                             : cartao.hovered ? Tema.botaoSobre : Tema.cartaoEscolha
-                        // T073: sem contorno; só o foco do teclado desenha a borda.
-                        border.width: cartao.visualFocus ? 2 : 0
-                        border.color: Tema.azulEscuro
+                             : cartao.down || cartao.hovered ? Tema.cartao : Tema.cartaoEscolha
+
+                        focoDoCartao: cartao.visualFocus
                     }
                     // O texto inteiro, sem cortar: quebra em quantas linhas precisar.
                     contentItem: Text {

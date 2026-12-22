@@ -74,7 +74,6 @@ ColumnLayout {
 
     Faixa {
         titulo: "Emissão fiscal"
-        color: Tema.verde
         corTitulo: Tema.apagado
         Layout.fillWidth: true
         Nota {
@@ -87,10 +86,10 @@ ColumnLayout {
             Layout.fillWidth: true
             Repeater {
                 model: ["NFC-e · modelo 65", "NF-e · modelo 55"]
-                delegate: Rectangle {
+                delegate: SuperficieCartao {
                     required property string modelData
                     radius: Tema.raioCampo
-                    color: Tema.papel
+                    color: Tema.cartaoDestaque
                     implicitWidth: linhaModelo.implicitWidth + 60
                     implicitHeight: 46
                     Row {
@@ -130,7 +129,6 @@ ColumnLayout {
     // com a situação de verdade. Sem botão que não leva a lugar nenhum.
     Faixa {
         titulo: "Para emitir notas pelo Rustinho"
-        color: Tema.azul
         Layout.fillWidth: true
         espacamento: 10
         Repeater {

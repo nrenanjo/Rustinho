@@ -30,7 +30,8 @@ sed -i '1i import ModuloQueNaoExisteDeProposito' "$COPIA/app/qml/Main.qml"
 (cd "$COPIA" && cargo build -q -p rustinho) || { echo "a cópia não montou"; exit 2; }
 PROGRAMA="${CARGO_TARGET_DIR:-$COPIA/target}/debug/rustinho"
 
-Xvfb "$TELA" -screen 0 1280x800x24 2> /dev/null &
+VIRTUAL="$(cd "$(dirname "$0")" && pwd)/tela_virtual.py"
+Xvfb "$TELA" -screen 0 1280x800x24 $(python3 "$VIRTUAL") 2> /dev/null &
 XVFB=$!
 sleep 1
 DISPLAY=$TELA RUSTINHO_DADOS=$DADOS QT_QUICK_BACKEND=software "$PROGRAMA" > "$FOTOS/saida.log" 2>&1 &
@@ -58,11 +59,13 @@ if [ -n "$JANELA" ]; then
     # Sem gerenciador de janelas, o teclado só chega depois de um clique: um
     # clique num canto vazio do aviso e o Esc.
     DISPLAY=$TELA xdotool mousemove $((X + 8)) $((Y + 8)) click 1 sleep 0.5 key Escape
+    DISPLAY=$TELA python3 "$VIRTUAL" conferir $((X + 8)) $((Y + 8)) || falhas=$((falhas + 1))
     for _ in $(seq 1 10); do kill -0 $P 2> /dev/null || break; sleep 0.5; done
     como="Esc"
     if kill -0 $P 2> /dev/null; then
         # O "Fechar" do aviso (560 × 220): à esquerda, logo abaixo do texto.
         DISPLAY=$TELA xdotool mousemove $((X + 52)) $((Y + 142)) click 1
+        DISPLAY=$TELA python3 "$VIRTUAL" conferir $((X + 52)) $((Y + 142)) || falhas=$((falhas + 1))
         for _ in $(seq 1 10); do kill -0 $P 2> /dev/null || break; sleep 0.5; done
         como="Fechar (o Esc não fechou)"
     fi

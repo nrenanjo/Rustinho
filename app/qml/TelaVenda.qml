@@ -78,11 +78,11 @@ FocusScope {
             }
         }
 
-        Rectangle {
+        SuperficieCartao {
             visible: !!tela.v && ["cancelada", "cancelado", "vendido"].includes(tela.v.situacao) || (!!tela.v && tela.v.vencido)
             Layout.fillWidth: true
             radius: Tema.raioCampo
-            color: tela.v && tela.v.situacao === "vendido" ? Tema.verde : Tema.rosa
+            color: tela.v && tela.v.situacao === "vendido" ? Tema.cartao : Tema.cartaoDestaque
             implicitHeight: aviso.implicitHeight + 20
             readonly property bool ehAviso: true
             ProtecaoAviso {}
@@ -204,7 +204,6 @@ FocusScope {
             Faixa {
                 visible: !Tema.estreito || tela.parte === "total"
                 titulo: "Total"
-                color: Tema.verde
                 corTitulo: Tema.verdeEscuro
                 espacamento: 8
                 Layout.preferredWidth: Tema.estreito ? -1 : 340

@@ -80,16 +80,15 @@ FocusScope {
             colunasEstreito: 2
             spacing: 12
             Layout.fillWidth: true
-            CartaoNumero { rotulo: "Entrou"; sensivel: true; valor: secao.fluxo ? secao.fluxo.entradas : ""; cor: Tema.verde; corValor: Tema.verdeEscuro }
-            CartaoNumero { rotulo: "Saiu"; sensivel: true; valor: secao.fluxo ? secao.fluxo.saidas : ""; cor: Tema.rosa }
+            CartaoNumero { rotulo: "Entrou"; sensivel: true; valor: secao.fluxo ? secao.fluxo.entradas : ""; corValor: Tema.verdeEscuro }
+            CartaoNumero { rotulo: "Saiu"; sensivel: true; valor: secao.fluxo ? secao.fluxo.saidas : ""; cor: Tema.cartaoDestaque }
             CartaoNumero {
                 rotulo: "Resultado"
                 sensivel: true
                 valor: secao.fluxo ? secao.fluxo.resultado : ""
-                cor: Tema.pergaminho
                 corValor: secao.fluxo && secao.fluxo.resultadoNegativo ? Tema.vermelho : Tema.tinta
             }
-            CartaoNumero { rotulo: "Nas contas hoje"; sensivel: true; valor: secao.fluxo ? secao.fluxo.saldoHoje : ""; cor: Tema.azul }
+            CartaoNumero { rotulo: "Nas contas hoje"; sensivel: true; valor: secao.fluxo ? secao.fluxo.saldoHoje : "" }
         }
 
         // Celular: uma parte de cada vez, escolhida nas pílulas.
@@ -155,7 +154,7 @@ FocusScope {
             }
 
             // O que vem pela frente
-            Rectangle {
+            SuperficieCartao {
                 visible: !Tema.estreito || secao.parte === "frente"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -163,8 +162,6 @@ FocusScope {
                 // 016 T011: o cartão não é lista; guarda a margem de baixo para não parecer cortado na borda.
                 Layout.bottomMargin: Tema.margem
                 radius: Tema.raio
-                color: Tema.pergaminho
-                palette.window: Tema.superficie(color)
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 16

@@ -169,7 +169,6 @@ ColumnLayout {
 
     Faixa {
         titulo: "Notas emitidas pelo Rustinho"
-        color: Tema.pergaminho
         Layout.fillWidth: true
         espacamento: 10
 
@@ -392,6 +391,8 @@ ColumnLayout {
                     radius: Tema.raioCampo
                     color: Tema.papel
                     Layout.fillWidth: true
+                    border.width: mensagemSefaz.activeFocus ? 2 : 1
+                    border.color: mensagemSefaz.activeFocus ? Tema.foco : Tema.bordaCampo
                     implicitHeight: mensagemSefaz.implicitHeight + 20
                     TextEdit {
                         id: mensagemSefaz

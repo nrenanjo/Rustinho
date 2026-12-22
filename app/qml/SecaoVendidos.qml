@@ -64,7 +64,7 @@ FocusScope {
                 Layout.fillWidth: true
                 // OLHO-1 e M4 da revisão: o valor vendido também some com o olho fechado ("mais vendidos" está na
                 // decisão); a quantidade e a curva ABC ficam.
-                CartaoNumero { rotulo: "Vendido"; sensivel: true; valor: secao.dados ? secao.dados.total : ""; cor: Tema.verde; corValor: Tema.verdeEscuro }
+                CartaoNumero { rotulo: "Vendido"; sensivel: true; valor: secao.dados ? secao.dados.total : ""; corValor: Tema.verdeEscuro }
                 // D-01: o lucro só para quem pode ver os resultados. O cartão fica
                 // sempre (trocar "visible" dentro da linha embaralha no Qt 6.4, D-10).
                 CartaoNumero {
@@ -80,14 +80,12 @@ FocusScope {
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.pecas) : ""
                     nota: "diferentes"
-                    cor: Tema.azul
                 }
                 CartaoNumero {
                     rotulo: "Curva A"
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.curvaA) : ""
                     nota: "fazem 80% do valor"
-                    cor: Tema.pergaminho
                 }
             }
 

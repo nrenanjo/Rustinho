@@ -45,6 +45,7 @@ tela_nossa() {
 }
 exigir_tela() { tela_nossa || falha "a tela virtual $TELA desta ferramenta não está aberta: nada foi enviado (rode 'iniciar')"; }
 x() { DISPLAY="$TELA" "$@"; }
+VIRTUAL="$(cd "$(dirname "$0")/.." && pwd)/tela_virtual.py"
 
 case "${1:-}" in
 preparar)
@@ -73,7 +74,7 @@ iniciar)
     DISPLAY="$TELA" xdpyinfo >/dev/null 2>&1 && falha "a tela $TELA já existe e não é desta ferramenta"
     mkdir -p "$CASA/.config" "$CASA/.local/share" "$CASA/.cache" "$CASA/run" "$DADOS" "$PIDS"
     chmod 700 "$CASA/run"
-    Xvfb "$TELA" -screen 0 "${tam}x24" -nolisten tcp >/dev/null 2>&1 &
+    Xvfb "$TELA" -screen 0 "${tam}x24" $(python3 "$VIRTUAL") -nolisten tcp >/dev/null 2>&1 &
     echo $! > "$PIDS/xvfb"
     for _ in $(seq 1 50); do DISPLAY="$TELA" xdpyinfo >/dev/null 2>&1 && break; sleep 0.1; done
     tela_nossa || falha "o Xvfb não abriu a tela $TELA"
@@ -138,11 +139,13 @@ texto)
 clique)
     exigir_tela
     x xdotool mousemove "$2" "$3" click 1
+    x python3 "$VIRTUAL" conferir "$2" "$3" || exit 1
     sleep 0.7
     ;;
 mouse)
     exigir_tela
     x xdotool mousemove "$2" "$3"
+    x python3 "$VIRTUAL" conferir "$2" "$3" || exit 1
     sleep 0.5
     ;;
 rolar)

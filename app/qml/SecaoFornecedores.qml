@@ -35,10 +35,10 @@ FocusScope {
                 prefixo: pode ? "R$ " : ""
                 valor: secao.dados ? (pode ? secao.dados.total : "—") : ""
                 nota: secao.dados && !pode ? "só o gerente" : "notas lançadas"
-                cor: Tema.rosa
+                cor: Tema.cartaoDestaque
             }
             CartaoNumero { rotulo: "Notas"; prefixo: ""; valor: secao.dados ? String(secao.dados.notas) : "" }
-            CartaoNumero { rotulo: "Fornecedores"; prefixo: ""; valor: secao.dados ? String(secao.dados.fornecedores) : ""; cor: Tema.azul }
+            CartaoNumero { rotulo: "Fornecedores"; prefixo: ""; valor: secao.dados ? String(secao.dados.fornecedores) : "" }
         }
 
         ListView {

@@ -171,7 +171,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
+          # tela_virtual.py: o passo que abre o AppImage na tela virtual usa este arquivo.
+          sparse-checkout: |
+            .github
+            /app/testes/tela_virtual.py
+          sparse-checkout-cone-mode: false
       - uses: ./.github/acoes/ambiente
         with:
           nome: verificar-linux
@@ -204,7 +208,7 @@ jobs:
           echo "modo de teste no programa: $n (deve ser 0)" | tee -a verificacao/relatorio.txt
           test "$n" = 0 || exit 1
           rm -rf squashfs-root
-          Xvfb :99 -screen 0 1440x900x24 &
+          Xvfb :99 -screen 0 1440x900x24 $(python3 app/testes/tela_virtual.py) &
           sleep 2
           export DISPLAY=:99
           # Direto, com o FUSE, como o usuário abre (sem --appimage-extract-and-run).
@@ -214,6 +218,7 @@ jobs:
           for i in $(seq 1 60); do xdotool search --onlyvisible --class rustinho > /dev/null 2>&1 && { ok=1; break; }; sleep 1; done
           sleep 6
           xdotool mousemove 700 450
+          python3 app/testes/tela_virtual.py conferir 700 450
           xdotool key ctrl+shift+F12
           sleep 2
           import -window root verificacao/janela.png

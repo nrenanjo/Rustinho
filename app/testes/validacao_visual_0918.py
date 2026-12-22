@@ -58,6 +58,9 @@ import tempfile
 import time
 import unicodedata
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import tela_virtual  # noqa: E402
+
 WINDOWS = os.name == "nt"
 USUARIO, SENHA = "Ana", "12345678"
 CNPJ_BOM = "11.444.777/0001-61"
@@ -92,7 +95,7 @@ class Linux:
             sys.exit(f"tela {self.tela} recusada: use uma tela virtual (:10 ou mais)")
         if os.path.exists(f"/tmp/.X{n}-lock") or os.path.exists(f"/tmp/.X11-unix/X{n}"):
             sys.exit(f"a tela {self.tela} já está em uso; escolha outra com RUSTINHO_TELA=:NN")
-        self.xvfb = subprocess.Popen(["Xvfb", self.tela, "-screen", "0", f"{self.LARGURA}x{self.ALTURA}x24"],
+        self.xvfb = subprocess.Popen(tela_virtual.xvfb(self.tela, f"{self.LARGURA}x{self.ALTURA}x24"),
                                      stderr=subprocess.DEVNULL)
         time.sleep(1.5)
         if self.xvfb.poll() is not None:
@@ -116,7 +119,7 @@ class Linux:
         return e
 
     def _x(self, *a, saida=False):
-        r = subprocess.run(["xdotool", *a], env=dict(os.environ, DISPLAY=self.tela),
+        r = tela_virtual.xdotool(a, env=dict(os.environ, DISPLAY=self.tela),
                            capture_output=saida, text=saida, check=not saida)
         return r.stdout if saida else None
 

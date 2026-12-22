@@ -19,7 +19,8 @@ valores esperados lidos do próprio Tema.qml:
       do nome só da peça que tem código não-GTIN.
   E6. Desabilitado: o lucro das tabelas, para quem não vê custos (Bia, caixa,
       em Configurações › Vendas), fica apagado perto do nome da tabela, que
-      está habilitado.
+      está habilitado: o fundo, o contorno e a letra mais perto do painel. No
+      cartão quase branco o fundo muda pouco; quem mostra é o contorno e a letra.
   E7. Nenhum TypeError/ReferenceError nos registros.
 
     python3 app/testes/telas_campos_estados.py [pasta para as fotos]
@@ -36,9 +37,12 @@ import sys
 import tempfile
 import time
 
+from PIL import Image
+
 os.environ.setdefault("RUSTINHO_TELA", ":76")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_unidades as u  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base, tema = u.base, u.tema
 TELA = u.TELA
@@ -287,6 +291,22 @@ def lista_nao_gtin(modelo, fotos, res, nome_tema):
         shutil.rmtree(pasta, ignore_errors=True)
 
 
+def medir_apagado(foto, ponto, caixa, painel):
+    """(fundo, contorno, letra): a distância de cada um até a cor do painel. A letra é o ponto mais distante do miolo."""
+    x, y, w, h = caixa
+    im = Image.open(foto).convert("RGB")
+    x0, y0 = ponto(x + 4, y + 5)
+    x1, y1 = ponto(x + w - 4, y + h - 5)
+    letra = max(dist(im.getpixel((px, py)), painel) for px in range(int(x0), int(x1)) for py in range(int(y0), int(y1)))
+    return (dist(tema.media(foto, *ponto(x + w / 2, y + 6), r=1), painel),
+            dist(tema.media(foto, *ponto(x + w * 0.75, y + 0.2), r=0), painel), letra)
+
+
+def fica_apagado(medida, habilitado):
+    """Os três mais perto do painel que no campo habilitado, o contorno e a letra com folga."""
+    return (medida[0] < habilitado[0] and medida[1] + 40 < habilitado[1] and medida[2] + 100 < habilitado[2])
+
+
 def desabilitado(modelo, fotos, res, nome_tema):
     pasta = tema.nova_loja(modelo, nome_tema)
     rr = u.Rustinho(pasta, "TelaConfiguracoes", {"secao": "vendas"}, fotos, f"{nome_tema}-desabilitado")
@@ -313,14 +333,12 @@ def desabilitado(modelo, fotos, res, nome_tema):
             res.conferir(f"E6 {nome_tema}: achei os campos das tabelas", False, rr.saida)
             return
         foto = rr.foto("-tabelas")
-        # Perto da borda esquerda, por dentro: longe do texto (o lucro é
-        # número, alinhado à direita, com o "%" no fim).
-        dentro_l = pixel(foto, rr, lucro[0] + 6, lucro[1] + lucro[3] / 2, r=1)
-        dentro_n = pixel(foto, rr, nome[0] + nome[2] - 8, nome[1] + nome[3] / 2, r=1)
         painel = pixel(foto, rr, lucro[0] + lucro[2] / 2, lucro[1] - 9, r=1)
+        medida_l = medir_apagado(foto, rr.ponto, lucro, painel)
+        medida_n = medir_apagado(foto, rr.ponto, nome, painel)
         res.conferir(f"E6 {nome_tema} desabilitado: o lucro (só o gerente) fica apagado, mais perto do painel",
-                     dist(dentro_l, painel) + 10 < dist(dentro_n, painel),
-                     f"lucro {tema.hx(dentro_l)} nome {tema.hx(dentro_n)} painel {tema.hx(painel)}; foto {foto}")
+                     fica_apagado(medida_l, medida_n),
+                     f"(fundo, contorno, letra) lucro {medida_l} nome {medida_n} painel {tema.hx(painel)}; foto {foto}")
     finally:
         rr.fechar()
         shutil.rmtree(pasta, ignore_errors=True)
@@ -337,7 +355,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-campos-")
     os.makedirs(fotos, exist_ok=True)
     modelo = tempfile.mkdtemp(prefix="rustinho-loja-campos-modelo-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     res = tema.Resultado()
     try:

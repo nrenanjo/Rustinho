@@ -15,6 +15,7 @@ import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_t081_rascunhos as t81  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base, RAIZ, TELA, xdo = t81.base, t81.RAIZ, t81.TELA, t81.xdo
 OUTRO_CAIXA = "Cliente do outro caixa 016"
@@ -78,7 +79,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-016m-")
     xvfb = subprocess.Popen(
-        ["Xvfb", TELA, "-screen", "0", "1440x1000x24"],
+        tela_virtual.xvfb(TELA, "1440x1000x24"),
         stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True

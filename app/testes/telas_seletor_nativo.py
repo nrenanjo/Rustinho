@@ -39,6 +39,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_navegacao_guiada as nav  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":81")
 nav.TELA = base.TELA
@@ -50,7 +51,7 @@ TITULO = "Escolha a pasta com os XMLs"
 
 
 def xd(*args):
-    return subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA),
+    return tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA),
                           capture_output=True, text=True).stdout
 
 
@@ -166,7 +167,7 @@ def main():
     tem_portal = os.path.exists(PORTAL) and os.path.exists(PORTAL_KDE)
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-seletor-")
     os.makedirs(fotos, exist_ok=True)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     if xvfb.poll() is not None:
         sys.exit(f"a tela virtual {TELA} já está em uso; escolha outra com RUSTINHO_TELA=:NN")

@@ -152,7 +152,6 @@ FocusScope {
             Faixa {
                 visible: !tela.procurando
                 titulo: "1. Mostre este código ao gerente"
-                color: Tema.pergaminho
                 Layout.fillWidth: true
                 Campo {
                     id: campoCodigo
@@ -199,7 +198,6 @@ FocusScope {
             Faixa {
                 visible: !tela.procurando
                 titulo: "2. Digite o convite"
-                color: Tema.pergaminho
                 Layout.fillWidth: true
                 Campo {
                     id: convite
@@ -236,7 +234,6 @@ FocusScope {
             Faixa {
                 visible: tela.procurando
                 titulo: "Recebendo os dados da loja"
-                color: Tema.azul
                 Layout.fillWidth: true
                 Nota {
                     text: !tela.sync || tela.sync.pares.length === 0

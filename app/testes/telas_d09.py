@@ -30,6 +30,7 @@ import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _aux_nucleo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PROGRAMA = os.environ.get("RUSTINHO_PROGRAMA", os.path.join(RAIZ, "target", "debug", "rustinho"))
@@ -161,7 +162,7 @@ def preco_gravado(pasta, peca):
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 class Rustinho:
@@ -346,7 +347,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-d09-")
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-d09-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     tudo_certo = True
     try:

@@ -59,6 +59,7 @@ os.environ["RUSTINHO_ARGS_TESTE"] = " ".join(
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_tema_0918 as tema  # noqa: E402
+import tela_virtual  # noqa: E402
 
 TELA = tema.TELA
 xdo = tema.xdo
@@ -576,7 +577,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         print(f"INCONCLUSIVO: a tela virtual {TELA} já está em uso")
         sys.exit(2)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", f"{TELA_VIRTUAL[0]}x{TELA_VIRTUAL[1]}x24"],
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, f"{TELA_VIRTUAL[0]}x{TELA_VIRTUAL[1]}x24"),
                             stderr=subprocess.DEVNULL)
     time.sleep(1)
     camp = Campanha(fotos)

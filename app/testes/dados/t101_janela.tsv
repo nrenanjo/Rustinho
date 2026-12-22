@@ -67,9 +67,6 @@ app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simpl
 app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],19,["for","(","let","x","=","campo",".","parent",";","x",";","x","=","x",".","parent",")","if","(","x","===","pp",".","contentItem",")","return","true"]]	ColumnLayout#campo/_janelinhaPorCima	1
 app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],9,["for","(","let","p","=","campo",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p","===","camada",")","{","naCamada","=","true","break","}"]]	ColumnLayout#campo/_janelinhaPorCima	1
 app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],9,["for","(","let","x","=","campo",".","parent",";","x",";","x","=","x",".","parent",")","if","(","x","===","pp",".","contentItem",")","return","true"]]	ColumnLayout#campo/_janelinhaPorCima	1
-app/qml/CartaoNumero.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","p","=","cartao",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p",".","cartoesComContorno","===","true",")","{","cartao",".","contorno","=","true","return","}"]]	Rectangle#cartao/procurarContorno	1
-app/qml/CartaoNumero.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],15,["for","(","let","p","=","cartao",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p",".","cartoesComContorno","===","true",")","{","cartao",".","contorno","=","true","return","}"]]	Rectangle#cartao/procurarContorno	1
-app/qml/CartaoNumero.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],9,["for","(","let","p","=","cartao",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p",".","cartoesComContorno","===","true",")","{","cartao",".","contorno","=","true","return","}"]]	Rectangle#cartao/procurarContorno	1
 app/qml/ClassificarCategorias.qml	estrutura	ApplicationWindow.window	Painel#janelinha/abrir	1
 app/qml/ClassificarCategorias.qml	estrutura	ApplicationWindow.window	Painel#janelinha/salvar	1
 app/qml/ClassificarCategorias.qml	membro	avisar	Painel#janelinha/abrir	1
@@ -87,9 +84,6 @@ app/qml/EscolherUnidade.qml	membro	avisar	Painel#escolher/criar	1
 app/qml/EscolherUnidade.qml	membro	avisar	Painel#escolher/pedirApagar	1
 app/qml/EscolherUnidade.qml	membro	chamarGerente	Painel#escolher/apagar	1
 app/qml/EscolherUnidade.qml	membro	chamarGerente	Painel#escolher/criar	1
-app/qml/Faixa.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","p","=","faixa",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p",".","cartoesComContorno","===","true",")","{","faixa",".","contorno","=","true","return","}"]]	Rectangle#faixa/procurarContorno	1
-app/qml/Faixa.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],15,["for","(","let","p","=","faixa",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p",".","cartoesComContorno","===","true",")","{","faixa",".","contorno","=","true","return","}"]]	Rectangle#faixa/procurarContorno	1
-app/qml/Faixa.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],9,["for","(","let","p","=","faixa",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p",".","cartoesComContorno","===","true",")","{","faixa",".","contorno","=","true","return","}"]]	Rectangle#faixa/procurarContorno	1
 app/qml/Guia.qml	estrutura	ApplicationWindow.window	Item#guia/property:janela	1
 app/qml/Guia.qml	estrutura	janela	Item#guia	1
 app/qml/Guia.qml	estrutura	janela	Item#guia/_logMov	1
@@ -216,7 +210,7 @@ app/qml/SecaoContas.qml	membro	chamarGerente	FocusScope#secao/Painel#cadastro/sa
 app/qml/SecaoContas.qml	membro	chamarGerente	FocusScope#secao/Painel#conferencia/salvar	1
 app/qml/SecaoContas.qml	membro	chamarGerente	FocusScope#secao/Painel#movimento/salvar	1
 app/qml/SecaoContas.qml	membro	chamarGerente	FocusScope#secao/Painel#transferencia/salvar	1
-app/qml/SecaoContas.qml	membro	chamarGerente	FocusScope#secao/RowLayout[1]/Rectangle[1]/ColumnLayout[1]/ListView#listaExtrato/property:delegate/Rectangle#mov/RowLayout[1]/Item[1]/Botao[1]/onClicked	1
+app/qml/SecaoContas.qml	membro	chamarGerente	FocusScope#secao/RowLayout[1]/SuperficieCartao[1]/ColumnLayout[1]/ListView#listaExtrato/property:delegate/Rectangle#mov/RowLayout[1]/Item[1]/Botao[1]/onClicked	1
 app/qml/SecaoDre.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoDre.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoDre.qml	membro	avisar	FocusScope#secao/abrirCategoria	1
@@ -361,7 +355,6 @@ app/qml/TelaCompra.qml	membro	avisar	FocusScope#tela/registrarConferencia	3
 app/qml/TelaCompra.qml	membro	chamarGerente	FocusScope#tela/Painel#caixaEstorno/property:contentItem/ColumnLayout[1]/RowLayout[1]/Botao#botaoEstornar/onClicked	1
 app/qml/TelaCompra.qml	membro	chamarGerente	FocusScope#tela/concluirRascunho	1
 app/qml/TelaCompra.qml	membro	chamarGerente	FocusScope#tela/lancar	1
-app/qml/TelaCompra.qml	membro	confirmar	FocusScope#tela/aoEsc	1
 app/qml/TelaCompra.qml	membro	confirmar	FocusScope#tela/descartar	1
 app/qml/TelaCompra.qml	membro	confirmar	FocusScope#tela/lancar	1
 app/qml/TelaCompra.qml	membro	confirmarSaidaTrabalhoDesativado	FocusScope#tela/aoEsc	1
@@ -479,7 +472,6 @@ app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/resolverConfli
 app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/retirarCaixa	1
 app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/sair	1
 app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/salvar	1
-app/qml/TelaConfiguracoes.qml	membro	confirmar	FocusScope#tela/aoEsc	1
 app/qml/TelaConfiguracoes.qml	membro	confirmar	FocusScope#tela/aprovarEsteComputador	1
 app/qml/TelaConfiguracoes.qml	membro	confirmar	FocusScope#tela/compensarConflito	1
 app/qml/TelaConfiguracoes.qml	membro	confirmar	FocusScope#tela/gerarIdentidadeNova	1
@@ -774,7 +766,7 @@ app/qml/TelaPendenciasXml.qml	membro	chamarGerente	FocusScope#tela/gravarEscolha
 app/qml/TelaPendenciasXml.qml	membro	chamarGerenteDemorado	FocusScope#tela/cadastrar	1
 app/qml/TelaPendenciasXml.qml	membro	confirmar	FocusScope#tela/sairDoAssistente	1
 app/qml/TelaPendenciasXml.qml	membro	confirmarComManter	FocusScope#tela/desfazer	1
-app/qml/TelaPendenciasXml.qml	membro	estado	FocusScope#tela/Component#paginaNovas/ColumnLayout#colNovas/Rectangle[1]/ColumnLayout#barra/Nota[2]/property:visible	2
+app/qml/TelaPendenciasXml.qml	membro	estado	FocusScope#tela/Component#paginaNovas/ColumnLayout#colNovas/Item[1]/SuperficieCartao[1]/ColumnLayout#barra/Nota[2]/property:visible	2
 app/qml/TelaPendenciasXml.qml	membro	guiar	FocusScope#tela/Component#paginaTriagem/Flickable#rolagemTri/ColumnLayout#colTri/Faixa#faixaGerente/Botao[1]/onClicked	1
 app/qml/TelaPendenciasXml.qml	membro	podeGerente	FocusScope#tela/Component#paginaTriagem/Flickable#rolagemTri/ColumnLayout#colTri/Faixa#faixaGerente/property:pode	1
 app/qml/TelaPendenciasXml.qml	membro	voltar	FocusScope#tela/sairDoAssistente	2
@@ -842,7 +834,7 @@ app/qml/TelaReceber.qml	estrutura	ApplicationWindow.window	FocusScope#tela/prope
 app/qml/TelaReceber.qml	estrutura	janela	FocusScope#tela	1
 app/qml/TelaReceber.qml	estrutura	janela	FocusScope#tela/Painel#pagar/property:contentItem/ColumnLayout[1]/Flickable#rolagemPagar/mostrarFim	1
 app/qml/TelaReceber.qml	estrutura	janela	FocusScope#tela/aoAtivar	1
-app/qml/TelaReceber.qml	membro	abrir	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/Rectangle[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/LinhaParcela[1]/onAbrirVenda	1
+app/qml/TelaReceber.qml	membro	abrir	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/LinhaParcela[1]/onAbrirVenda	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/Painel#lancar/salvar	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/abrirCliente	2
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/abrirPagamento	1
@@ -850,8 +842,8 @@ app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/carregarConta	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/carregarPainel	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/encerrarRascunhoVazio	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/imprimir	2
-app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/Rectangle[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/LinhaParcela[1]/onCancelar	1
-app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/Rectangle[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:footer/ColumnLayout[1]/Repeater[1]/property:delegate/Rectangle#faixaDaLista/RowLayout[1]/Botao[2]/onClicked	1
+app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/LinhaParcela[1]/onCancelar	1
+app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:footer/ColumnLayout[1]/Repeater[1]/property:delegate/Rectangle#faixaDaLista/RowLayout[1]/Botao[2]/onClicked	1
 app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/concluirRascunho	1
 app/qml/TelaReceber.qml	membro	confirmar	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/Pilulas[1]/onEscolhido	1
 app/qml/TelaReceber.qml	membro	confirmarDescarteOuAnotar	FocusScope#tela/aoEsc	1
@@ -932,7 +924,6 @@ app/qml/TelaVender.qml	membro	avisar	FocusScope#tela/tirarApagadas	1
 app/qml/TelaVender.qml	membro	chamarGerente	FocusScope#tela/concluirRascunho	1
 app/qml/TelaVender.qml	membro	chamarGerente	FocusScope#tela/resolverMudanca	1
 app/qml/TelaVender.qml	membro	confirmar	FocusScope#tela/ColumnLayout[1]/Pilulas[1]/onEscolhido	1
-app/qml/TelaVender.qml	membro	confirmar	FocusScope#tela/aoEsc	1
 app/qml/TelaVender.qml	membro	confirmarComManter	FocusScope#tela/confirmarCarrinhoAntigo	1
 app/qml/TelaVender.qml	membro	confirmarComManter	FocusScope#tela/resolverMudanca	2
 app/qml/TelaVender.qml	membro	confirmarSaidaTrabalhoDesativado	FocusScope#tela/aoEsc	1
@@ -943,7 +934,7 @@ app/qml/TelaVender.qml	membro	guiar	FocusScope#tela/abrirReceber	1
 app/qml/TelaVender.qml	membro	limparBuscaAntes	FocusScope#tela/aoEsc	1
 app/qml/TelaVender.qml	membro	retornandoDeF11	FocusScope#tela/StackView.onActivated	2
 app/qml/TelaVender.qml	membro	retornar	FocusScope#tela/ColumnLayout[1]/TopoComSeta#topoDaVenda/onVoltar	1
-app/qml/TelaVender.qml	membro	rolarAteIndice	FocusScope#tela/ColumnLayout[1]/RowLayout[1]/ColumnLayout[1]/Item[1]/Rectangle[1]/ListView#listaResultados/onCurrentIndexChanged	1
+app/qml/TelaVender.qml	membro	rolarAteIndice	FocusScope#tela/ColumnLayout[1]/RowLayout[1]/ColumnLayout[1]/Item[1]/SuperficieCartao[1]/ListView#listaResultados/onCurrentIndexChanged	1
 app/qml/TelaVender.qml	membro	rolarAteIndice	FocusScope#tela/adicionar	2
 app/qml/TelaVender.qml	membro	substituir	FocusScope#tela/ColumnLayout[1]/Pilulas[1]/onEscolhido	3
 app/qml/TelaVender.qml	membro	temJanelinhaAberta	FocusScope#tela/abrirReceber	1

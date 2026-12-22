@@ -194,10 +194,10 @@ FocusScope {
             }
         }
         temOQueGuardar: function () {
-            return Object.keys(tela.desmarcadas).length + Object.keys(tela.nomes).length
+            return Object.keys(tela.desmarcadas).length + Object.keys(tela.nomes).filter(tela.nomeMudado).length
                    + Object.keys(tela.descartes).length + Object.keys(tela.ligacoes).length
                    + Object.keys(tela.pulados).length + tela.associadas + tela.cadastradas + tela.escolhidas
-                   + tela.descartadas > 0 || (tela.pagina !== "triagem" && tela.pagina !== "lote")
+                   + tela.descartadas > 0
         }
         chaveOperacao: function () { return "" }
         Component.onCompleted: espera.interval = 2000
@@ -610,6 +610,12 @@ FocusScope {
         recalcularProblemas()
         mudou()
     }
+    // Espaço nas pontas não é nome mudado: não conta, não guarda rascunho e não vai no lote.
+    function nomeMudado(id) {
+        return nomes[id] !== undefined && (!infoNovas[id] || nomes[id].trim() !== infoNovas[id].nomeProposto.trim())
+    }
+    // O texto fica como a pessoa digitou: o campo mostra `nomeDe`, e tirar daqui o espaço do fim apagaria a tecla
+    // ("FILTRO A" virava "FILTROA").
     function mudarNome(id, texto) {
         if (infoNovas[id] && texto === infoNovas[id].nomeProposto)
             delete nomes[id]
@@ -678,7 +684,7 @@ FocusScope {
                 continue
             }
             marcadas++
-            if (nomes[id] !== undefined)
+            if (nomeMudado(id))
                 mudados++
             if (descartes[id])
                 desc++
@@ -725,7 +731,7 @@ FocusScope {
         for (const k of Object.keys(ligacoes).filter(vai))
             lig[k] = ligacoes[k].produtoId
         const nm = {}
-        for (const k of Object.keys(nomes).filter(doFiltro))
+        for (const k of Object.keys(nomes).filter(k => doFiltro(k) && nomeMudado(k)))
             nm[k] = nomes[k]
         // T039 parecer 2, M9: a linha desmarcada não foi cadastrada e continua pendente; a marca dela fica, para
         // que não volte marcada e o próximo Cadastrar não grave o que a pessoa decidiu deixar de fora.
@@ -1872,67 +1878,69 @@ FocusScope {
             }
 
             // A barra de baixo, presa.
-            Rectangle {
+            Item {
                 objectName: "barraNovas"
                 Layout.fillWidth: true
-                // 016 T038 (D20, caso F, T2-13): a barra encosta na borda, e a folga do fim fica por dentro dela.
                 implicitHeight: barra.implicitHeight + 10 + Tema.margem
-                color: Tema.pergaminho
-                palette.window: color
-                ColumnLayout {
-                    id: barra
-                    x: Tema.margem
-                    y: 10
-                    width: parent.width - 2 * Tema.margem
-                    spacing: 6
-                    readonly property var c: tela.contagemNovas()
-                    Rotulo {
-                        objectName: "contagemNovas"
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: {
-                            const c = barra.c
-                            const p = [tela.pl(c.marcadas, "1 marcada", c.marcadas + " marcadas")]
-                            if (c.mudados > 0)
-                                p.push(tela.pl(c.mudados, "1 nome mudado por você", c.mudados + " nomes mudados por você"))
-                            return p.join(" · ")
+                SuperficieCartao {
+                    objectName: "barraNovasCartao"
+                    anchors.fill: parent
+                    anchors.bottomMargin: Tema.alturaSombraCartao
+                    ColumnLayout {
+                        id: barra
+                        x: Tema.margem
+                        y: 10
+                        width: parent.width - 2 * Tema.margem
+                        spacing: 6
+                        readonly property var c: tela.contagemNovas()
+                        Rotulo {
+                            objectName: "contagemNovas"
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: {
+                                const c = barra.c
+                                const p = [tela.pl(c.marcadas, "1 marcada", c.marcadas + " marcadas")]
+                                if (c.mudados > 0)
+                                    p.push(tela.pl(c.mudados, "1 nome mudado por você", c.mudados + " nomes mudados por você"))
+                                return p.join(" · ")
+                            }
                         }
-                    }
-                    Nota {
-                        visible: !colNovas.baixa
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: "Cada peça nasce com o código do fornecedor ligado a ela. Na próxima nota, o Rustinho já reconhece sozinho."
-                    }
-                    Nota {
-                        objectName: "avisoDescarte"
-                        readonly property bool ehAviso: true
-                        ProtecaoAviso {}
-                        visible: barra.c.descartes > 0 && !(tela.janela.estado.usuario && tela.janela.estado.usuario.gerente)
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: tela.pl(barra.c.descartes, "Para descartar 1 item, um gerente precisa confirmar.",
-                                      "Para descartar " + barra.c.descartes + " itens, um gerente precisa confirmar.")
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        layoutDirection: Qt.RightToLeft
-                        Botao {
-                            id: cadastrarBotao
-                            objectName: "botaoCadastrar"
-                            visible: barra.c.marcadas > 0
-                            text: barra.c.problemas > 0
-                                  ? tela.pl(barra.c.problemas, "Falta conferir 1 linha", "Falta conferir " + barra.c.problemas + " linhas")
-                                  : tela.pl(barra.c.marcadas, "Cadastrar a peça", "Cadastrar as " + barra.c.marcadas + " peças")
-                            onClicked: tela.cadastrar()
+                        Nota {
+                            visible: !colNovas.baixa
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: "Cada peça nasce com o código do fornecedor ligado a ela. Na próxima nota, o Rustinho já reconhece sozinho."
                         }
-                        Botao {
-                            id: depoisBotao
-                            objectName: "botaoDepois"
-                            tipo: "secundario"
-                            text: "Deixar para depois"
-                            onClicked: tela.irPara("triagem")
+                        Nota {
+                            objectName: "avisoDescarte"
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
+                            visible: barra.c.descartes > 0 && !(tela.janela.estado.usuario && tela.janela.estado.usuario.gerente)
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: tela.pl(barra.c.descartes, "Para descartar 1 item, um gerente precisa confirmar.",
+                                          "Para descartar " + barra.c.descartes + " itens, um gerente precisa confirmar.")
+                        }
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            layoutDirection: Qt.RightToLeft
+                            Botao {
+                                id: cadastrarBotao
+                                objectName: "botaoCadastrar"
+                                visible: barra.c.marcadas > 0
+                                text: barra.c.problemas > 0
+                                      ? tela.pl(barra.c.problemas, "Falta conferir 1 linha", "Falta conferir " + barra.c.problemas + " linhas")
+                                      : tela.pl(barra.c.marcadas, "Cadastrar a peça", "Cadastrar as " + barra.c.marcadas + " peças")
+                                onClicked: tela.cadastrar()
+                            }
+                            Botao {
+                                id: depoisBotao
+                                objectName: "botaoDepois"
+                                tipo: "secundario"
+                                text: "Deixar para depois"
+                                onClicked: tela.irPara("triagem")
+                            }
                         }
                     }
                 }
@@ -2089,7 +2097,7 @@ FocusScope {
                         rowSpacing: 10
                         Repeater {
                             model: pagEsc.ops
-                            delegate: Rectangle {
+                            delegate: SuperficieCartao {
                                 id: opcao
                                 required property var modelData
                                 required property int index
@@ -2100,10 +2108,8 @@ FocusScope {
                                 Layout.preferredWidth: 1
                                 implicitHeight: colOp.implicitHeight + 24
                                 radius: Tema.raio
-                                color: Tema.pergaminho
-                                palette.window: color
-                                border.width: marcadaAqui || activeFocus ? 2 : 1
-                                border.color: marcadaAqui ? Tema.principal : activeFocus ? Tema.tinta : Tema.bordaCartao
+                                color: marcadaAqui ? Tema.cartaoDestaque : Tema.cartao
+                                focoDoCartao: activeFocus
                                 activeFocusOnTab: true
                                 Keys.onSpacePressed: tela.marcarOpcao(index)
                                 MouseArea {
@@ -2149,53 +2155,56 @@ FocusScope {
                 }
             }
 
-            Rectangle {
+            Item {
                 objectName: "barraEscolhas"
                 Layout.fillWidth: true
                 implicitHeight: barraE.implicitHeight + 20
-                color: Tema.pergaminho
-                palette.window: color
-                ColumnLayout {
-                    id: barraE
-                    x: Tema.margem
-                    y: 10
-                    width: parent.width - 2 * Tema.margem
-                    spacing: 6
-                    Nota {
-                        visible: pagEsc.outros.length === 0
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: "Teclas 1, 2 e 3 escolhem. Enter vai para a próxima. Nada é gravado antes de você avançar."
-                    }
-                    Marcar {
-                        objectName: "fazerNosIguais"
-                        visible: pagEsc.outros.length > 0
-                        readonly property int n: pagEsc.outros.length
-                        text: n === 1 ? "Fazer o mesmo no outro igual" : "Fazer o mesmo nos outros " + n + " iguais"
-                        checked: tela.fazerNosIguais
-                        onToggled: tela.fazerNosIguais = checked
-                    }
-                    Flow {
-                        Layout.fillWidth: true
-                        spacing: 8
-                        layoutDirection: Qt.RightToLeft
-                        Botao {
-                            objectName: "botaoProxima"
-                            text: tela.indiceEscolha >= tela.escolhas().length - 1 ? "Concluir →" : "Próxima →"
-                            onClicked: tela.proxima()
+                SuperficieCartao {
+                    objectName: "barraEscolhasCartao"
+                    anchors.fill: parent
+                    anchors.bottomMargin: Tema.alturaSombraCartao
+                    ColumnLayout {
+                        id: barraE
+                        x: Tema.margem
+                        y: 10
+                        width: parent.width - 2 * Tema.margem
+                        spacing: 6
+                        Nota {
+                            visible: pagEsc.outros.length === 0
+                            Layout.fillWidth: true
+                            wrapMode: Text.WordWrap
+                            text: "Teclas 1, 2 e 3 escolhem. Enter vai para a próxima. Nada é gravado antes de você avançar."
                         }
-                        Botao {
-                            objectName: "botaoPular"
-                            tipo: "secundario"
-                            text: "Pular por enquanto"
-                            onClicked: tela.pular()
+                        Marcar {
+                            objectName: "fazerNosIguais"
+                            visible: pagEsc.outros.length > 0
+                            readonly property int n: pagEsc.outros.length
+                            text: n === 1 ? "Fazer o mesmo no outro igual" : "Fazer o mesmo nos outros " + n + " iguais"
+                            checked: tela.fazerNosIguais
+                            onToggled: tela.fazerNosIguais = checked
                         }
-                        Botao {
-                            objectName: "botaoAnterior"
-                            visible: tela.indiceEscolha > 0
-                            tipo: "discreto"
-                            text: "Anterior"
-                            onClicked: tela.anterior()
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            layoutDirection: Qt.RightToLeft
+                            Botao {
+                                objectName: "botaoProxima"
+                                text: tela.indiceEscolha >= tela.escolhas().length - 1 ? "Concluir →" : "Próxima →"
+                                onClicked: tela.proxima()
+                            }
+                            Botao {
+                                objectName: "botaoPular"
+                                tipo: "secundario"
+                                text: "Pular por enquanto"
+                                onClicked: tela.pular()
+                            }
+                            Botao {
+                                objectName: "botaoAnterior"
+                                visible: tela.indiceEscolha > 0
+                                tipo: "discreto"
+                                text: "Anterior"
+                                onClicked: tela.anterior()
+                            }
                         }
                     }
                 }

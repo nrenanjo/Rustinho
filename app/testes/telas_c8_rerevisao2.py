@@ -35,6 +35,7 @@ import telas_navegacao_casos as nav  # noqa: E402
 import telas_c8_rerevisao as rr  # noqa: E402
 from telas_navegacao_casos import (Placar, montar_loja, por_fora, ler, xdo, TITULO_7, PEDIDO, SENHA,  # noqa: E402
                                    AGORA, DISPOSITIVO, TELA)
+import tela_virtual  # noqa: E402
 
 BINARIO = os.environ.get("RUSTINHO_CASOS_BINARIO", "")
 if BINARIO:
@@ -906,7 +907,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = Placar()
     try:

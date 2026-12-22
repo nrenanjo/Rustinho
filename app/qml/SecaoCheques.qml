@@ -54,18 +54,16 @@ FocusScope {
             CartaoNumero {
                 rotulo: "Pode depositar"
                 valor: secao.painel ? secao.painel.bonsAteHoje : ""
-                cor: Tema.verde
                 corValor: Tema.verdeEscuro
             }
             CartaoNumero {
                 rotulo: "Próximos 30 dias"
                 valor: secao.painel ? secao.painel.proximos30Dias : ""
-                cor: Tema.azul
             }
             CartaoNumero {
                 rotulo: "Devolvidos"
                 valor: secao.painel ? secao.painel.devolvidos : ""
-                cor: Tema.rosa
+                cor: Tema.cartaoDestaque
                 corValor: secao.painel && secao.painel.devolvidos !== "0,00" ? Tema.vermelho : Tema.tinta
             }
         }
@@ -128,7 +126,7 @@ FocusScope {
                 PressaoLinha { id: pressaoLinha1 }
                 TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.linhaEscolhida = linha.ch.id } }
                 // R11 (D-AUD-9) e decisão 5 do proprietário (25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
-                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
+                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); a marca lateral mostra onde está o foco.
                 activeFocusOnTab: true
                 onActiveFocusChanged: {
                     if (activeFocus) {
@@ -136,8 +134,16 @@ FocusScope {
                         ListView.view.positionViewAtIndex(linha.index, ListView.Contain)
                     }
                 }
-                border.width: activeFocus ? 2 : 0
-                border.color: Tema.foco
+                Rectangle {
+                    visible: parent.activeFocus
+                    anchors.left: parent.left
+                    anchors.leftMargin: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: 2
+                    width: 3
+                    height: parent.height * 0.6
+                    color: Tema.tintaNo(parent.color)
+                }
                 RowLayout {
                     id: conteudoCh
                     anchors.left: parent.left

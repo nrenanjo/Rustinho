@@ -16,6 +16,25 @@ FocusScope {
     readonly property var janela: ApplicationWindow.window
     property var config: null
     property bool alterado: false
+    RascunhoDaTela.ComparacaoDaFicha { id: baseLoja }
+    RascunhoDaTela.ComparacaoDaFicha { id: baseGerente }
+    RascunhoDaTela.ComparacaoDaFicha { id: baseSync }
+
+    function dadosSync() {
+        return {ligado: syncLigado.checked, enderecos: syncEnderecos.texto, interfaces: syncInterfaces.texto}
+    }
+
+    function preencherSync() {
+        syncLigado.checked = sync.ligado
+        syncEnderecos.texto = sync.enderecos
+        syncInterfaces.texto = sync.interfaces
+        baseSync.fixar(dadosSync())
+        conferirAlteracao()
+    }
+
+    function conferirAlteracao() {
+        alterado = baseLoja.mudou(dadosLoja()) || baseGerente.mudou(gerente) || baseSync.mudou(dadosSync())
+    }
     property string secao: "loja"
     readonly property var partesSimultaneidade: ["duplicatas", "historico", "caixas", "backup"]
     readonly property string grupo: partesSimultaneidade.includes(secao) ? "simultaneidade" : secao
@@ -362,7 +381,7 @@ FocusScope {
                + (e.extra !== "0,00" ? " (R$ " + e.extra + " de multa e juros)." : ".")
     }
 
-    function carregar() {
+    function carregar(preservarOutrasSecoes) {
         const r = Api.chamar("config_ler")
         if (!r.ok) {
             janela.avisar(r.erro, "erro")
@@ -383,15 +402,16 @@ FocusScope {
         rodapeOrcamento.texto = config.rodapeOrcamento
         rodapeOs.texto = config.rodapeOs
         imprimirLocal.checked = config.imprimirLocal
-        carregarSync()
+        carregarSync(preservarOutrasSecoes)
         ufLoja.modelo = [""].concat(config.ufs)
         ufLoja.indice = Math.max(0, ufLoja.modelo.indexOf(config.uf))
         tabelas.model = config.tabelas
-        if (verGerente)
+        if (verGerente && !preservarOutrasSecoes)
             carregarGerente()
         if (verSimultaneidade)
             carregarDuplicatas()
-        alterado = false
+        baseLoja.fixar(dadosLoja())
+        conferirAlteracao()
         return true
     }
 
@@ -483,6 +503,8 @@ FocusScope {
     function carregarGerente() {
         const r = Api.chamar("gerente_ler")
         gerente = r.ok ? r.dados : null
+        baseGerente.fixar(gerente)
+        conferirAlteracao()
     }
 
     // Simultaneidade › Duplicatas: diferenças entre caixas e códigos repetidos.
@@ -637,7 +659,8 @@ FocusScope {
         const terminou = r => {
             if (r.ok) {
                 gerente = r.dados
-                alterado = false
+                baseGerente.fixar(gerente)
+                conferirAlteracao()
                 janela.atualizarEstado()
                 janela.avisar("Salvo.", "ok")
             } else {
@@ -665,7 +688,7 @@ FocusScope {
         if (r.ok) {
             janela.encerrarValidacaoProgressiva(tela)
             janela.atualizarEstado()
-            carregar()
+            carregar(true)
             janela.avisar("Configurações salvas.", "ok")
         } else if (r.campo === "caixa") {
             secao = "loja"
@@ -692,7 +715,7 @@ FocusScope {
     }
 
     function marcarAlterado() {
-        alterado = true
+        conferirAlteracao()
         if (janela)
             janela.reavaliarValidacaoProgressiva(tela)
     }
@@ -736,19 +759,43 @@ FocusScope {
         return lista
     }
 
-    function salvar() {
-        if (secao === "gerente")
+    function dadosLoja() {
+        const lista = []
+        for (let i = 0; i < tabelas.count; i++) {
+            const t = tabelas.itemAt(i)
+            lista.push({ numero: t.numero, nome: t.nomeTexto, lucroPadrao: t.lucroTexto })
+        }
+        return { loja: loja.texto, caixa: caixa.texto, tabelas: lista,
+                cnpj: cnpjLoja.texto, uf: ufLoja.indice > 0 ? ufLoja.modelo[ufLoja.indice] : "",
+                endereco: enderecoLoja.texto, telefone: telefoneLoja.texto,
+                imprimirDireto: imprimirDireto.checked,
+                crediarioMulta: multa.texto, crediarioJuros: jurosMes.texto,
+                crediarioCarencia: carencia.texto, orcamentoValidade: validadeOrc.texto,
+                rodapeVenda: rodapeVenda.texto, rodapeOrcamento: rodapeOrcamento.texto, rodapeOs: rodapeOs.texto,
+                imprimirLocal: imprimirLocal.checked }
+    }
+
+    function salvarPendencia() {
+        if (baseLoja.mudou(dadosLoja()))
+            salvar(true)
+        else if (baseGerente.mudou(gerente))
+            salvarGerente()
+        else if (baseSync.mudou(dadosSync())) {
+            secao = "caixas"
+            salvarSync()
+        }
+    }
+
+    // `soLoja`: grava a loja mesmo com a seção do gerente aberta (salvarPendencia).
+    function salvar(soLoja) {
+        if (secao === "gerente" && soLoja !== true)
             return salvarGerente()
         if (!tela.guia && janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
             return
         if (!completo)
             return salvarComputador()
-        const lista = []
-        for (let i = 0; i < tabelas.count; i++) {
-            const t = tabelas.itemAt(i)
-            t.limparErros()
-            lista.push({ numero: t.numero, nome: t.nomeTexto, lucroPadrao: t.lucroTexto })
-        }
+        for (let i = 0; i < tabelas.count; i++)
+            tabelas.itemAt(i).limparErros()
         loja.erro = ""
         caixa.erro = ""
         cnpjLoja.erro = ""
@@ -760,18 +807,11 @@ FocusScope {
         rodapeVenda.erro = ""
         rodapeOrcamento.erro = ""
         rodapeOs.erro = ""
-        janela.chamarGerente("config_salvar", { loja: loja.texto, caixa: caixa.texto, tabelas: lista,
-                                                cnpj: cnpjLoja.texto, uf: ufLoja.indice > 0 ? ufLoja.modelo[ufLoja.indice] : "",
-                                                endereco: enderecoLoja.texto, telefone: telefoneLoja.texto,
-                                                imprimirDireto: imprimirDireto.checked,
-                                                crediarioMulta: multa.texto, crediarioJuros: jurosMes.texto,
-                                                crediarioCarencia: carencia.texto, orcamentoValidade: validadeOrc.texto,
-                                                rodapeVenda: rodapeVenda.texto, rodapeOrcamento: rodapeOrcamento.texto, rodapeOs: rodapeOs.texto,
-                                                imprimirLocal: imprimirLocal.checked }, r => {
+        janela.chamarGerente("config_salvar", dadosLoja(), r => {
             if (r.ok) {
                 janela.encerrarValidacaoProgressiva(tela)
                 janela.atualizarEstado()
-                carregar()
+                carregar(true)
                 janela.avisar("Configurações salvas.", "ok")
                 // Guia: volta à origem só se o núcleo confirmar o requisito.
                 if (tela.guia)
@@ -1215,7 +1255,7 @@ FocusScope {
         })
     }
 
-    function carregarSync() {
+    function carregarSync(preservar) {
         const acompanhar = !!janela && !!tela.guia && tela.guia.requisito.campos[0] === "referencia"
         if (acompanhar)
             janela.guiaIniciarRecargaLista()
@@ -1223,9 +1263,8 @@ FocusScope {
         const r = Api.chamar("sync_ler")
         if (r.ok) {
             sync = r.dados
-            syncLigado.checked = sync.ligado
-            syncEnderecos.texto = sync.enderecos
-            syncInterfaces.texto = sync.interfaces
+            if (!preservar || !baseSync.mudou(dadosSync()))
+                preencherSync()
         }
         if (acompanhar)
             _atualizarDestaqueDeLista()
@@ -1254,6 +1293,7 @@ FocusScope {
         janela.chamarGerente("sync_salvar", dados, r => {
             if (r.ok) {
                 sync = r.dados
+                preencherSync()
                 if (syncLigado.checked && sync.tarefasComFalha && sync.tarefasComFalha.length > 0)
                     janela.avisar("A troca de dados não pôde começar: " + sync.tarefasComFalha[0].motivo, "erro")
                 else
@@ -1354,9 +1394,10 @@ FocusScope {
         if (secao === "backup" && parteBackup.item && parteBackup.item.aoEsc())
             return
         // FIS-P5: as regras de ST mudam num painel à parte, uma de cada vez (nada fica pendente na saída).
+        conferirAlteracao()
         if (alterado)
-            janela.confirmar("Descartar alterações?", "As configurações mudadas ainda não foram salvas.",
-                             "Descartar", () => tela.descartarAlteracoesESair(), "perigo")
+            ServicosDaTela.confirmarComOutro("Descartar alterações?", "As configurações mudadas ainda não foram salvas.",
+                "Descartar", () => tela.descartarAlteracoesESair(), "Salvar", () => tela.salvarPendencia())
         else
             tela.sair()
     }
@@ -1534,7 +1575,6 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "loja"
                     titulo: tela.completo ? "A loja e este computador" : "Este computador"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Linha {
                         spacing: 12
@@ -1596,14 +1636,14 @@ FocusScope {
                             dica: "Rua, número, bairro, cidade"
                             maximo: 150
                             Layout.fillWidth: true
-                            onEditado: tela.alterado = true
+                            onEditado: tela.conferirAlteracao()
                         }
                         Campo {
                             id: telefoneLoja
                             rotulo: "Telefone / WhatsApp"
                             maximo: 40
                             Layout.preferredWidth: 220
-                            onEditado: tela.alterado = true
+                            onEditado: tela.conferirAlteracao()
                         }
                     }
                 }
@@ -1611,7 +1651,6 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "loja"
                     titulo: "Minha senha"
-                    color: Tema.azul
                     Layout.fillWidth: true
                     // Revisão 31, M4 (T007): cada troca de senha gasta uma das mudanças da conta de gerente.
                     Nota {
@@ -1680,7 +1719,6 @@ FocusScope {
                     visible: tela.secao === "vendas"
                     titulo: "Tabelas de preço"
                     subtitulo: "a Revenda é o preço principal"
-                    color: Tema.verde
                     corTitulo: Tema.verdeEscuro
                     Layout.fillWidth: true
 
@@ -1732,7 +1770,7 @@ FocusScope {
                                 texto: linhaTabela.modelData.nome
                                 maximo: 30
                                 Layout.fillWidth: true
-                                onEditado: tela.alterado = true
+                                onEditado: tela.conferirAlteracao()
                             }
                             // D-09: só quem vê os custos vê e muda o lucro sugerido. OLHO-1 (25/11/2026): com o
                             // olho fechado, o campo some com o título (o D-10 falava do Qt 6.4; a CI e os pacotes usam
@@ -1749,7 +1787,7 @@ FocusScope {
                                 maximo: 10
                                 dica: !!tela.config && tela.config.verLucro ? "—" : "só o gerente"
                                 Layout.preferredWidth: 150
-                                onEditado: tela.alterado = true
+                                onEditado: tela.conferirAlteracao()
                             }
                         }
                     }
@@ -1763,7 +1801,6 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "vendas"
                     titulo: "Orçamento"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Linha {
                         spacing: 16
@@ -1776,7 +1813,7 @@ FocusScope {
                             maximo: 3
                             dica: "7"
                             Layout.preferredWidth: 150
-                            onEditado: tela.alterado = true
+                            onEditado: tela.conferirAlteracao()
                         }
                         Nota {
                             text: "Já vem preenchido ao salvar um orçamento no Vender (dá para mudar na hora)."
@@ -1793,7 +1830,6 @@ FocusScope {
                     visible: tela.secao === "receber"
                     titulo: "Atraso no crediário"
                     subtitulo: "sugeridos na hora de receber; quem recebe pode mudar ou dar desconto"
-                    color: Tema.azul
                     Layout.fillWidth: true
                     Linha {
                         spacing: 12
@@ -1806,7 +1842,7 @@ FocusScope {
                             maximo: 6
                             dica: "0"
                             Layout.preferredWidth: 200
-                            onEditado: tela.alterado = true
+                            onEditado: tela.conferirAlteracao()
                         }
                         Campo {
                             id: jurosMes
@@ -1816,7 +1852,7 @@ FocusScope {
                             maximo: 6
                             dica: "0"
                             Layout.preferredWidth: 200
-                            onEditado: tela.alterado = true
+                            onEditado: tela.conferirAlteracao()
                         }
                         Campo {
                             id: carencia
@@ -1826,7 +1862,7 @@ FocusScope {
                             maximo: 2
                             dica: "0"
                             Layout.preferredWidth: 200
-                            onEditado: tela.alterado = true
+                            onEditado: tela.conferirAlteracao()
                         }
                         Item { Layout.fillWidth: true }
                     }
@@ -1835,12 +1871,12 @@ FocusScope {
                         font.pixelSize: 14
                         Layout.fillWidth: true
                     }
-                    Rectangle {
+                    SuperficieCartao {
                         visible: tela.exemploJuros !== ""
                         Layout.fillWidth: true
                         implicitHeight: exemplo.implicitHeight + 20
                         radius: Tema.raioCampo
-                        color: Tema.vela(0.45)
+                        color: Tema.cartaoDestaque
                         Text {
                             id: exemplo
                             anchors.verticalCenter: parent.verticalCenter
@@ -1860,18 +1896,17 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "impressao"
                     titulo: "Impressora"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Marcar {
                         id: imprimirDireto
                         text: "Imprimir direto na impressora padrão (sem abrir o PDF antes)"
-                        onToggled: tela.alterado = true
+                        onToggled: tela.conferirAlteracao()
                     }
                     Marcar {
                         id: imprimirLocal
                         visible: tela.completo
                         text: "Mostrar o local da peça (prateleira) no comprovante de venda"
-                        onToggled: tela.alterado = true
+                        onToggled: tela.conferirAlteracao()
                     }
                     Nota {
                         text: "Tudo sai em folha A4. Sem “imprimir direto”, o PDF abre no visualizador e se imprime com Ctrl+P."
@@ -1884,7 +1919,6 @@ FocusScope {
                     visible: tela.secao === "impressao" && tela.completo
                     titulo: "Recado no pé da folha"
                     subtitulo: "opcional"
-                    color: Tema.verde
                     corTitulo: Tema.verdeEscuro
                     Layout.fillWidth: true
                     AreaTexto {
@@ -1892,21 +1926,21 @@ FocusScope {
                         rotulo: "Comprovante de venda"
                         dica: "Ex.: Troca só com este comprovante, em até 7 dias. Peça elétrica não tem troca."
                         Layout.fillWidth: true
-                        onEditado: tela.alterado = true
+                        onEditado: tela.conferirAlteracao()
                     }
                     AreaTexto {
                         id: rodapeOrcamento
                         rotulo: "Orçamento"
                         dica: "Ex.: Pagamento à vista no Pix com desconto. Consulte prazo de entrega."
                         Layout.fillWidth: true
-                        onEditado: tela.alterado = true
+                        onEditado: tela.conferirAlteracao()
                     }
                     AreaTexto {
                         id: rodapeOs
                         rotulo: "Ordem de serviço"
                         dica: "Ex.: Garantia de 90 dias para a mão de obra. Peças trocadas ficam à disposição por 7 dias."
                         Layout.fillWidth: true
-                        onEditado: tela.alterado = true
+                        onEditado: tela.conferirAlteracao()
                     }
                 }
 
@@ -1915,12 +1949,12 @@ FocusScope {
                     visible: tela.secao === "caixas"
                     titulo: "Caixas da loja"
                     subtitulo: "sincronização pela rede da loja"
-                    color: Tema.verde
                     corTitulo: Tema.verdeEscuro
                     Layout.fillWidth: true
                     Marcar {
                         id: syncLigado
                         objectName: "syncLigado"
+                        onToggled: tela.conferirAlteracao()
                         text: "Trocar dados com os outros caixas"
                         Layout.fillWidth: true
                     }
@@ -1929,6 +1963,7 @@ FocusScope {
                         Layout.fillWidth: true
                         Campo {
                             id: syncEnderecos
+                            onEditado: tela.conferirAlteracao()
                             rotulo: "Endereço dos outros caixas"
                             dica: "Só se não se acharem sozinhos (ex.: 192.168.0.12 ou caixa2.loja.local)"
                             maximo: 300
@@ -1960,6 +1995,7 @@ FocusScope {
                     // diz quais interfaces também valem; o resto da loja nem vê o campo.
                     Campo {
                         id: syncInterfaces
+                        onEditado: tela.conferirAlteracao()
                         visible: tela.completo
                         rotulo: "Interfaces extras (VPN, rede virtual, dados móveis)"
                         dica: tela.sync && tela.sync.interfacesIgnoradas.length > 0
@@ -2167,7 +2203,6 @@ FocusScope {
                     visible: tela.secao === "caixas" && !!p4
                     titulo: "Segurança dos caixas"
                     subtitulo: p4 && p4.aprovado ? "só os caixas aprovados pelo gerente trocam dados" : "este caixa ainda não foi aprovado"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Nota {
                         readonly property bool ehAviso: true
@@ -2235,11 +2270,10 @@ FocusScope {
                         }
                     }
                     // O convite que acabou de ser gerado: o texto (com Copiar), o QR e a validade.
-                    Rectangle {
+                    SuperficieCartao {
                         visible: !!tela.conviteGerado
                         Layout.fillWidth: true
-                        color: Tema.pergaminho
-                        palette.window: Tema.superficie(color)
+                        color: Tema.cartaoDestaque
                         radius: Tema.raioCampo
                         implicitHeight: conteudoConvite.implicitHeight + 20
                         RowLayout {
@@ -2424,7 +2458,6 @@ FocusScope {
                     visible: tela.secao === "caixas" && tela.gerentesQueAprovaram.length > 0
                     titulo: "Computadores aprovados por gerente"
                     subtitulo: "se a senha de um gerente vazou, retire de uma vez os computadores que ele aprovou"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Repeater {
                         model: tela.gerentesQueAprovaram
@@ -2455,7 +2488,6 @@ FocusScope {
                     visible: tela.secao === "caixas" && tela.caixasConhecidos.length > 0
                     titulo: "Versão dos caixas"
                     subtitulo: "rascunho de OS novo só quando todos confirmam a versão nos últimos " + tela.prazoCompatibilidade + " dias"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Repeater {
                         id: versaoDosCaixas
@@ -2563,7 +2595,6 @@ FocusScope {
                     visible: tela.secao === "caixas"
                     titulo: "Pendências da troca de dados"
                     subtitulo: "alterações guardadas inteiras, sem aplicar"
-                    color: Tema.azul
                     corTitulo: Tema.azulEscuro
                     Layout.fillWidth: true
                     Nota {
@@ -2645,7 +2676,6 @@ FocusScope {
                     visible: tela.secao === "gerente"
                     titulo: "Quem é gerente"
                     subtitulo: "os outros usuários são caixa"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Repeater {
                         model: tela.gerente ? tela.gerente.usuarios : []
@@ -2658,7 +2688,7 @@ FocusScope {
                             enabled: !modelData.travado
                             onToggled: {
                                 tela.gerente.usuarios[index].gerente = checked
-                                tela.alterado = true
+                                tela.conferirAlteracao()
                             }
                         }
                     }
@@ -2682,7 +2712,6 @@ FocusScope {
                     visible: tela.secao === "gerente"
                     titulo: "Só o gerente pode"
                     subtitulo: "desmarque o que o caixa também pode fazer"
-                    color: Tema.azul
                     Layout.fillWidth: true
                     Repeater {
                         model: tela.gerente ? tela.gerente.acoes : []
@@ -2693,7 +2722,7 @@ FocusScope {
                             checked: modelData.soGerente
                             onToggled: {
                                 tela.gerente.acoes[index].soGerente = checked
-                                tela.alterado = true
+                                tela.conferirAlteracao()
                             }
                         }
                     }
@@ -2701,7 +2730,6 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "gerente"
                     titulo: "Senha do gerente"
-                    color: Tema.verde
                     corTitulo: Tema.verdeEscuro
                     Layout.fillWidth: true
                     Nota {
@@ -2728,7 +2756,7 @@ FocusScope {
                     subtitulo: tela.conflitos.filter(c => !c.resolvido).length > 0
                                ? tela.conflitos.filter(c => !c.resolvido).length + " para ver"
                                : "nenhuma para ver"
-                    color: tela.conflitos.some(c => !c.resolvido) ? Tema.rosa : Tema.pergaminho
+                    color: tela.conflitos.some(c => !c.resolvido) ? Tema.cartaoDestaque : Tema.cartao
                     Layout.fillWidth: true
                     Nota {
                         readonly property bool ehAviso: true
@@ -2888,7 +2916,7 @@ FocusScope {
                     ProtecaoAviso { parent: faixaCodigos.notaDoSubtitulo; visible: tela.codigosParaVer > 0 }
                     titulo: "Códigos das peças"
                     subtitulo: tela.codigosParaVer > 0 ? tela.codigosParaVer + " para ver" : "nenhum repetido"
-                    color: tela.codigosParaVer > 0 ? Tema.rosa : Tema.pergaminho
+                    color: tela.codigosParaVer > 0 ? Tema.cartaoDestaque : Tema.cartao
                     Layout.fillWidth: true
                     Nota {
                         text: "Cada caixa dá códigos só da faixa de números dele, e as faixas são dadas por um caixa só"
@@ -3411,7 +3439,6 @@ FocusScope {
                     visible: tela.secao === "historico"
                     titulo: "Troca de dados"
                     subtitulo: "como foi a última troca com cada caixa"
-                    color: Tema.verde
                     corTitulo: Tema.verdeEscuro
                     Layout.fillWidth: true
                     Nota {
@@ -3528,7 +3555,6 @@ FocusScope {
                     visible: tela.secao === "historico"
                     titulo: "Quem fez o quê"
                     subtitulo: "auditoria da loja: os " + tela.auditoria.length + " registros mais recentes"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     // 9b (C8): veio de um conflito em Duplicatas.
                     Nota {
@@ -3638,7 +3664,6 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "aparencia"
                     titulo: "Aparência deste " + Tema.aparelho
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Rotulo { text: "Tema" }
                     Aparencia {
@@ -3679,7 +3704,6 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "sobre"
                     titulo: "Sobre"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Text {
                         text: "Rustinho " + (tela.config ? tela.config.versao : "") + " · Etapa " + (tela.janela && tela.janela.estado.etapa ? tela.janela.estado.etapa : "")

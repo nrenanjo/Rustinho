@@ -131,7 +131,7 @@ FocusScope {
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.acabou) : ""
                     nota: "peças que vendem"
-                    cor: Tema.rosa
+                    cor: Tema.cartaoDestaque
                     corValor: secao.dados && secao.dados.acabou > 0 ? Tema.vermelho : Tema.tinta
                 }
                 CartaoNumero {
@@ -144,7 +144,6 @@ FocusScope {
                     rotulo: "Encomendas a pedir"
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.encomendas.length) : ""
-                    cor: Tema.verde
                     corValor: Tema.verdeEscuro
                 }
                 CartaoNumero {
@@ -157,7 +156,6 @@ FocusScope {
                     prefixo: pode ? "R$ " : ""
                     valor: secao.dados ? (pode ? secao.dados.custoTotal : "—") : ""
                     nota: secao.dados && !pode ? "só o gerente" : "sem as encomendas"
-                    cor: Tema.azul
                 }
             }
 
@@ -323,13 +321,11 @@ FocusScope {
 
     Component {
         id: cEncomenda
-        Rectangle {
+        SuperficieCartao {
             id: le
             readonly property var e: parent ? parent.dado.e : ({})
             implicitHeight: Tema.celular ? 98 : 62
             radius: Tema.raio
-            color: Tema.verde
-            palette.window: Tema.superficie(color)
             HoverHandler { id: sobreE }
             PressaoLinha { id: pressaoLinha1 }
             TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.linhaEscolhida = le.e.id } }

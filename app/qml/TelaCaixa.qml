@@ -28,6 +28,8 @@ FocusScope {
                 rascunho.titulo(), voltar, rascunho.falhou)
             return
         }
+        if (!alterado && rascunho.rascunhoId !== "")
+            rascunho.guardar()
         if (alterado) {
             rascunho.guardar()
             if (rascunho.falhou) {
@@ -246,7 +248,6 @@ FocusScope {
                         objectName: "caixaDaLojaFora"
                         visible: tela.foraDaGaveta
                         titulo: "Caixa da loja"
-                        color: tela.estado && tela.estado.caixaDaLoja ? Tema.verde : Tema.pergaminho
                         corTitulo: tela.estado && tela.estado.caixaDaLoja ? Tema.verdeEscuro : Tema.tinta
                         Layout.fillWidth: true
                         Nota {
@@ -266,7 +267,6 @@ FocusScope {
                     Faixa {
                         visible: !!tela.estado && !tela.aberto && !tela.foraDaGaveta
                         titulo: "Abrir o caixa"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
                         Nota {
@@ -304,7 +304,6 @@ FocusScope {
                     Faixa {
                         visible: tela.aberto
                         titulo: "Dinheiro na gaveta"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
                         Text {
@@ -327,7 +326,6 @@ FocusScope {
                     Faixa {
                         visible: tela.aberto
                         titulo: "Hoje neste caixa"
-                        color: Tema.pergaminho
                         espacamento: 7
                         Layout.fillWidth: true
                         Repeater {
@@ -370,7 +368,6 @@ FocusScope {
                         objectName: "vendasPorUsuario"
                         visible: tela.aberto && tela.r.porUsuario.length > 0
                         titulo: "Vendas por usuário"
-                        color: Tema.pergaminho
                         espacamento: 7
                         Layout.fillWidth: true
                         Repeater {
@@ -403,7 +400,6 @@ FocusScope {
                     Faixa {
                         visible: tela.aberto && tela.r.movimentos.length > 0
                         titulo: "Sangrias e suprimentos"
-                        color: Tema.azul
                         espacamento: 6
                         Layout.fillWidth: true
                         Repeater {
@@ -436,7 +432,6 @@ FocusScope {
                     Faixa {
                         visible: !!tela.estado && !tela.aberto && tela.estado.historico.length > 0
                         titulo: "Caixas anteriores"
-                        color: Tema.azul
                         espacamento: 6
                         Layout.fillWidth: true
                         Repeater {
@@ -483,7 +478,6 @@ FocusScope {
                         objectName: "caixaDaLojaToda"
                         visible: !!tela.estado
                         titulo: "Caixa da loja toda"
-                        color: Tema.pergaminho
                         espacamento: 8
                         Layout.fillWidth: true
                         Nota {

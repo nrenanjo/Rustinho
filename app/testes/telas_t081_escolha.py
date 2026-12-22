@@ -24,6 +24,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
+import tela_virtual  # noqa: E402
 
 TELA = nav.TELA
 CABECALHO = "Fichas guardadas para terminar depois"
@@ -31,7 +32,7 @@ TITULO = "O cadastro mudou"
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
 def a_vista(r, texto):
@@ -206,7 +207,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     print("BINÁRIO:", nav.PROGRAMA, flush=True)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = nav.Placar()
     try:

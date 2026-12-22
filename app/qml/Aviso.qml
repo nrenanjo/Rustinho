@@ -2,11 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import rustinho
 
-// 016, item 4 (DONO-3; T051): o aviso curto com o cartão das notificações do Início (degradê rosa, borda, título,
-// texto e ícone, as cores fixas iguais nos três temas). Fica NO ALTO, abaixo da faixa do modo seguro e da orientação
-// da guia, e reserva o próprio espaço: enquanto aparece, a janela desce as telas por `alturaNoAlto`, então ele não
-// cobre o cabeçalho, os campos nem os botões (regra do topo de 15/11).
-//
+// Aviso curto reservado acima do conteúdo da janela.
 // O comportamento é a proposta (a) da Decisão 4a, a máquina de estados do contrato §12:
 // - ok e info contam 4 s; o erro não conta tempo;
 // - o erro sai com o toque, com uma troca de tela DEPOIS do gesto que o criou (o erro de um gesto que avisa e volta
@@ -15,7 +11,7 @@ import rustinho
 // - um aviso diferente entra na fila (até 3; cheia, sai o mais antigo); a fila nunca troca o erro sozinha;
 // - o aviso igual (mesmo tipo e texto) não repete: só renova o tempo.
 // O aviso não pega o foco: o Esc continua voltando de tela.
-Rectangle {
+SuperficieCartao {
     id: aviso
     objectName: "cartaoDoAviso"
     property string tipo: "info"
@@ -31,12 +27,9 @@ Rectangle {
     property int janelinhas: 0
 
     readonly property string titulo: tipo === "erro" ? "Atenção" : tipo === "ok" ? "Pronto" : "Para saber"
-    readonly property color fixaFundoInicio: "#F6C2DC"
-    readonly property color fixaFundoMeio: "#F8CDD7"
-    readonly property color fixaFundoFim: "#FCDAC5"
-    readonly property color fixaBorda: "#B43C8A"
-    readonly property color fixaTitulo: "#1F1423"
-    readonly property color fixaTexto: "#2C1E31"
+    color: Tema.principal
+    readonly property color fixaTitulo: Tema.sobrePrincipal
+    readonly property color fixaTexto: Tema.sobrePrincipal
     readonly property real folgaX: Tema.estreito ? 16 : 22
     readonly property real ladoDoIcone: 18
 
@@ -45,14 +38,6 @@ Rectangle {
     // Acima do véu do destaque da guia (Guia.qml, z 1400): a regra do topo diz que nada o cobre (15/11/2026).
     z: 1500
     radius: 12
-    gradient: Gradient {
-        orientation: Gradient.Horizontal
-        GradientStop { position: 0.0; color: aviso.fixaFundoInicio }
-        GradientStop { position: 0.52; color: aviso.fixaFundoMeio }
-        GradientStop { position: 1.0; color: aviso.fixaFundoFim }
-    }
-    border.width: 1.5
-    border.color: fixaBorda
     // A largura do texto, até a da tela menos 80 px; na janela estreita, a largura toda menos 24 px.
     readonly property real larguraMaxima: Tema.estreito ? parent.width - 24 : parent.width - 80
     readonly property real sobraDoTexto: 2 * folgaX + ladoDoIcone + 8
@@ -126,7 +111,7 @@ Rectangle {
     Image {
         objectName: "iconeDoAviso"
         visible: aviso.tipo === "erro"
-        source: "qrc:/qt/qml/rustinho/icone/alerta-preto.png"
+        source: "qrc:/qt/qml/rustinho/icone/" + (!Tema.escuro ? "alerta-branco.png" : "alerta-preto.png")
         width: aviso.ladoDoIcone
         height: Math.round(aviso.ladoDoIcone * 1222 / 1287)
         sourceSize.width: 36

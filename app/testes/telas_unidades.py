@@ -46,6 +46,7 @@ import telas_d09 as base  # noqa: E402  (importar já deixa o ambiente neutro)
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":72")
 import telas_tema_0918 as tema  # noqa: E402
+import tela_virtual  # noqa: E402
 
 tema.TELA = base.TELA
 TELA = base.TELA
@@ -392,7 +393,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-unidades-")
     os.makedirs(fotos, exist_ok=True)
     modelo = tempfile.mkdtemp(prefix="rustinho-loja-unidades-modelo-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     res = tema.Resultado()
     try:

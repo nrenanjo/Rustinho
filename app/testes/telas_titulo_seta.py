@@ -37,6 +37,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
 QML = os.path.join(RAIZ, "app", "qml")
@@ -440,7 +441,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-titulo-")
     try:

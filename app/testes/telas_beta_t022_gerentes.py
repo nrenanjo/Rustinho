@@ -59,6 +59,7 @@ import telas_beta_t009 as t9  # noqa: E402  (a espera da linha-raiz)
 import telas_beta_t019_aperto as t19  # noqa: E402  (o pedido do Fiscal e o clique que rola até o botão)
 import telas_beta_t021_textos as t21  # noqa: E402  (a geometria dos itens com nome e o clique no meio deles)
 import telas_dev2_protocolo4 as d  # noqa: E402  (os auxiliares do roteiro da Beta e a loja criada pela tela)
+import tela_virtual  # noqa: E402
 
 u, tema = d.u, d.tema
 TELA = u.TELA
@@ -652,7 +653,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t022-")
     os.makedirs(fotos, exist_ok=True)
     d.base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []
 

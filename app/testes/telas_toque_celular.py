@@ -45,6 +45,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402  (importar já deixa o ambiente neutro)
 import telas_tema_0918 as tema  # noqa: E402  (o Rustinho que confere o ambiente)
+import tela_virtual  # noqa: E402
 
 TELA = os.environ.get("RUSTINHO_TELA", ":60")
 PROGRAMA = os.environ.get("RUSTINHO_PROGRAMA", base.PROGRAMA)
@@ -59,7 +60,7 @@ FOLGA = 0.05
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 XVFB = None
@@ -507,7 +508,7 @@ def main():
     # T039: o que o Xvfb diz vai para o xvfb.log, junto das fotos (antes ia para o nada, e o "could not connect to
     # display" da CI 46062652064 ficou sem motivo).
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", f"{lado[0]}x{lado[1]}x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, f"{lado[0]}x{lado[1]}x24"), stdout=xvfb_log, stderr=xvfb_log)
     global XVFB
     XVFB = xvfb
     time.sleep(1)

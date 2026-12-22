@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pacote 1 (0.9.19-dev.1 / dev.1-A): provas de interface, janelinhas confortáveis,
-bloqueio de toque sob janelinha, DP-27, P-ICO, P-NOTIF (6 combinações) e D-IMG.
+bloqueio de toque sob janelinha, DP-27, P-ICO, P-NOTIF (8 combinações) e D-IMG.
 
 Cobre no binário real:
   EFIP    Metas em 400 x 700: cabe na largura, campos >= 40 px e Salvar meta acessível;
@@ -10,7 +10,7 @@ Cobre no binário real:
   TJ8X    Janelinha modal sobre lista com TapHandler (Compras): toque na janelinha não abre a compra de trás;
   DP27    Usuários: chip "Gerente" visível no gerente e ausente no caixa;
   PICO    Sem lupa nas buscas; Colar/Copiar em campos editáveis largos; só Colar na senha da rede; nada em senha comum;
-  PNOTIF  Notificações nos 3 temas (Claro, Escuro, Planeta Roxo) × expandida e minimizada: RGB fixo idêntico;
+  PNOTIF  Notificações nos 4 temas × expandida e minimizada: o cartão de destaque do tema (Tema.cartaoDestaque), liso;
   DIMG    "Não importadas" com orientação, ordem fornecedor+nota, aviso Mostrar valores em ConflitoCnpj e cartões alinhados.
 
     python3 app/testes/telas_dev1a_interface.py [pasta para as fotos]
@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":88")
 nav.TELA = base.TELA
@@ -36,7 +37,7 @@ TELA = base.TELA
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
 def esperar_janela():
@@ -161,7 +162,7 @@ def main():
         sys.exit(f"compile antes: cargo build -p rustinho ({PROGRAMA})")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-dev1a-")
     os.makedirs(fotos, exist_ok=True)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certos = errados = 0
 
@@ -180,7 +181,7 @@ def main():
     try:
         montar_loja_avisos(modelo)
 
-        # ---- 1. P-NOTIF: 6 combinações (Claro, Escuro, Planeta Roxo × expandida e minimizada) ----
+        # ---- 1. P-NOTIF: 8 combinações (os 4 temas × expandida e minimizada) ----
         pasta = tempfile.mkdtemp(prefix="rustinho-dev1a-notif-")
         shutil.rmtree(pasta)
         shutil.copytree(modelo, pasta)
@@ -192,7 +193,9 @@ def main():
             time.sleep(1.2)
             cores_exp = {}
             cores_min = {}
+            destaque = {}
             for tema_nome in ("dely", "dely_noite", "cerejeira", "cerejeira_noite"):
+                destaque[tema_nome] = tema_teste.rgb(tema_teste.cores_do_tema(tema_nome)["cartaoDestaque"])
                 tema_teste.por_fora(pasta, "INSERT INTO config(chave, valor) "
                     f"VALUES ('tela_tema', '{tema_nome}') ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor")
                 r.fechar()
@@ -215,22 +218,13 @@ def main():
                 if mins:
                     mx, my, mw, mh = mins[0]
                     cores_min[tema_nome] = cor_media(f, mx + 8, my + mh - 12, 14, 6)
-            ok("P-NOTIF: expandida presente e com cores idênticas nos 3 temas (Claro, Escuro, Roxo)",
+            ok("P-NOTIF: expandida presente e com o cartão de destaque do tema, liso, nos 4 temas",
                len(cores_exp) == 4
-               and dist_rgb(cores_exp["dely"][0], cores_exp["dely_noite"][0]) <= 3
-               and dist_rgb(cores_exp["dely"][0], cores_exp["cerejeira"][0]) <= 3
-               and dist_rgb(cores_exp["dely"][1], cores_exp["dely_noite"][1]) <= 3
-               and dist_rgb(cores_exp["dely"][1], cores_exp["cerejeira"][1]) <= 3
-               and all(dist_rgb(a, b) <= 3 for a, b in zip(cores_exp["dely"], cores_exp["cerejeira_noite"]))
-               and cores_exp["dely"][0][0] > 215,
-               f"cores_exp={cores_exp}")
-            ok("P-NOTIF: minimizada presente e com cores idênticas nos 3 temas (Claro, Escuro, Roxo)",
-               len(cores_min) == 4
-               and dist_rgb(cores_min["dely"], cores_min["dely_noite"]) <= 3
-               and dist_rgb(cores_min["dely"], cores_min["cerejeira"]) <= 3
-               and dist_rgb(cores_min["dely"], cores_min["cerejeira_noite"]) <= 3
-               and cores_min["dely"][0] > 215,
-               f"cores_min={cores_min}")
+               and all(dist_rgb(c, destaque[t]) <= 3 for t, pontos in cores_exp.items() for c in pontos),
+               f"cores_exp={cores_exp} destaque={destaque}")
+            ok("P-NOTIF: minimizada presente e com o cartão de destaque do tema nos 4 temas",
+               len(cores_min) == 4 and all(dist_rgb(c, destaque[t]) <= 3 for t, c in cores_min.items()),
+               f"cores_min={cores_min} destaque={destaque}")
         finally:
             r.fechar()
             shutil.rmtree(pasta, ignore_errors=True)

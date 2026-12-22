@@ -4,15 +4,16 @@ import rustinho
 
 // Faixa de cor com cantos arredondados, como as combinações do livro.
 // O que for colocado dentro dela fica empilhado (ColumnLayout).
-Rectangle {
+SuperficieCartao {
     id: faixa
     property string titulo: ""
     property string subtitulo: ""
     property alias rotuloDoTitulo: rotuloTitulo
     property alias notaDoSubtitulo: notaSubtitulo
-    property color corTitulo: Tema.apagadoNo(palette.window)
+    property color corTitulo: Tema.apagadoNo(faixa.color)
     property int preenchimento: Tema.estreito ? 16 : 22
     property alias espacamento: coluna.spacing
+    property bool recortarConteudo: false
     default property alias conteudo: coluna.data
 
     // VIS-C8-01 (dev3.3): no estreito, o título e o subtítulo só dividem a
@@ -26,25 +27,6 @@ Rectangle {
                                         || medidaTitulo.advanceWidth + cabecalho.columnSpacing
                                            + medidaSubtitulo.advanceWidth + 2 <= coluna.width
 
-    color: Tema.pergaminho
-    // O texto de dentro sabe a cor embaixo dele (no roxo, a faixa é clara).
-    palette.window: Tema.superficie(color)
-    radius: Tema.raio
-    // 016 (proprietário, 09/12/2026: "Falta contraste nessa tela", o Painel no cinza): as faixas azul e verde ficavam
-    // 1,02:1 do fundo da tela e sumiam. Dentro do Painel (quem tem `cartoesComContorno`), nos temas claros sem o roxo,
-    // a faixa ganha um contorno fino. Fora do Painel, nada muda. As abas vêm por Loader: o pai só existe depois de
-    // criada, por isso a procura vai para o fim do evento (Qt.callLater).
-    property bool contorno: false
-    border.width: contorno && !Tema.roxo && !Tema.escuro ? 1 : 0
-    border.color: Tema.bordaCartao
-    function procurarContorno() {
-        for (let p = faixa.parent; p; p = p.parent)
-            if (p.cartoesComContorno === true) {
-                faixa.contorno = true
-                return
-            }
-    }
-    Component.onCompleted: Qt.callLater(procurarContorno)
     implicitHeight: coluna.implicitHeight + preenchimento * 2
     implicitWidth: coluna.implicitWidth + preenchimento * 2
 
@@ -54,6 +36,8 @@ Rectangle {
 
     ColumnLayout {
         id: coluna
+        clip: faixa.recortarConteudo
+        height: faixa.recortarConteudo ? Math.min(implicitHeight, Math.max(0, faixa.height - y)) : implicitHeight
         x: faixa.preenchimento
         y: faixa.preenchimento
         width: faixa.width - faixa.preenchimento * 2

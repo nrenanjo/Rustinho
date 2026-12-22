@@ -309,7 +309,7 @@ FocusScope {
                 ProtecaoAviso { parent: requisitoLoja }
                 visible: !!tela.dados && !!tela.dadosDaLoja && !tela.dadosDaLoja.satisfeito
                 titulo: "Para continuar, informe a UF e o CNPJ da loja"
-                color: Tema.rosa
+                color: Tema.cartaoDestaque
                 corTitulo: Tema.vermelho
                 Layout.fillWidth: true
                 Nota {
@@ -329,7 +329,6 @@ FocusScope {
                 id: faixaLiga
                 visible: !!tela.liga && tela.liga.podeMudar
                 titulo: "Certificado A3 e integração fiscal"
-                color: tela.liga && tela.liga.ligado ? Tema.verde : Tema.papel
                 corTitulo: tela.liga && tela.liga.ligado ? Tema.verdeEscuro : Tema.apagado
                 Layout.fillWidth: true
                 Text {
@@ -398,7 +397,7 @@ FocusScope {
                         ProtecaoAviso { parent: faixaConflitos; anchors.bottomMargin: parent.height - pecasComConflito.y - pecasComConflito.parent.y; visible: faixaConflitos.n > 0 }
                         readonly property int n: tela.dados ? tela.dados.conflitos.length : 0
                         titulo: "CSOSN que não combina com a regra"
-                        color: n > 0 ? Tema.rosa : Tema.verde
+                        color: n > 0 ? Tema.cartaoDestaque : Tema.cartao
                         corTitulo: n > 0 ? Tema.vermelho : Tema.verdeEscuro
                         Layout.fillWidth: true
                         Text {
@@ -443,7 +442,6 @@ FocusScope {
                         ProtecaoAviso { parent: faixaSubstituto.notaDoSubtitulo }
                         titulo: "Peças com CSOSN de substituto (201, 202, 203)"
                         subtitulo: "valem só na NF-e para empresa contribuinte"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         Nota {
                             readonly property bool ehAviso: true
@@ -466,7 +464,6 @@ FocusScope {
                         visible: n > 0
                         titulo: "Peças com o CSOSN a definir"
                         subtitulo: "sem regra de ST para elas (sem estado, sem CEST ou sem regra para o CEST): escolha com o contador"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         ListaPecas { pecas: tela.dados ? tela.dados.aDefinir : [] }
                     }
@@ -479,7 +476,6 @@ FocusScope {
                         visible: n > 0
                         titulo: "Peças sem NCM"
                         subtitulo: "pendência: a nota fiscal não sai sem NCM"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         ListaPecas { pecas: tela.dados ? tela.dados.semNcm : [] }
                     }
@@ -492,14 +488,12 @@ FocusScope {
                         ProtecaoAviso { parent: faixaCest.notaDoSubtitulo }
                         titulo: "Peças sem CEST: a analisar"
                         subtitulo: "o NCM está na lista oficial de autopeças ou pneus"
-                        color: Tema.azul
                         Layout.fillWidth: true
                         ListaPecas { pecas: tela.dados ? tela.dados.semCest : [] }
                     }
 
                     Faixa {
                         titulo: "PIS/Cofins monofásico"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         Nota {
                             readonly property bool ehAviso: true
@@ -528,7 +522,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Regras de substituição tributária"
-                        color: Tema.azul
                         Layout.fillWidth: true
                         Nota {
                             text: "Quando o CEST da peça começa com o número da regra, no estado e no período dela, a peça tem (ou não) ST. "
@@ -568,21 +561,18 @@ FocusScope {
                                 required property string modelData
                                 readonly property var lista: tela.regrasDaUf.filter(r => r.situacao === modelData)
                                 visible: lista.length > 0
-                                spacing: 4
+                                spacing: 10
                                 Layout.fillWidth: true
                                 Layout.topMargin: 6
                                 Rotulo { text: tela.nomeDaSituacao(grupoSituacao.modelData) }
                                 Repeater {
                                     model: grupoSituacao.lista
-                                    delegate: Rectangle {
+                                    delegate: SuperficieCartao {
                                         id: cartaoRegra
                                         required property var modelData
-                                        required property int index
-                                        readonly property bool par: (index + 1) % 2 === 0
                                         Layout.fillWidth: true
                                         radius: Tema.raioCampo
-                                        color: Tema.faixa(cartaoRegra.par)
-                                        palette.window: Tema.superficie(color)
+                                        color: Tema.cartaoDestaque
                                         implicitHeight: colunaRegra.implicitHeight + 20
                                         ColumnLayout {
                                             id: colunaRegra
@@ -594,7 +584,7 @@ FocusScope {
                                                 text: "CEST " + cartaoRegra.modelData.cestInicio + " · "
                                                       + (cartaoRegra.modelData.comSt ? "com ST" : "sem ST") + " · " + tela.periodo(cartaoRegra.modelData)
                                                 textFormat: Text.PlainText
-                                                color: Tema.tintaDaFaixa(cartaoRegra.par)
+                                                color: Tema.tintaNo(cartaoRegra.color)
                                                 font.family: Tema.texto
                                                 font.weight: Font.DemiBold
                                                 font.pixelSize: 15
@@ -605,7 +595,7 @@ FocusScope {
                                                 visible: cartaoRegra.modelData.descricao !== ""
                                                 text: cartaoRegra.modelData.descricao
                                                 textFormat: Text.PlainText
-                                                color: Tema.tintaDaFaixa(cartaoRegra.par)
+                                                color: Tema.tintaNo(cartaoRegra.color)
                                                 font.family: Tema.texto
                                                 font.pixelSize: 14
                                                 wrapMode: Text.WordWrap
@@ -618,7 +608,7 @@ FocusScope {
                                                         + (cartaoRegra.modelData.dispositivo ? " · " + cartaoRegra.modelData.dispositivo : "")
                                                         + (cartaoRegra.modelData.consultadaEm ? " · lida em " + cartaoRegra.modelData.consultadaEm : "")
                                                 textFormat: Text.PlainText
-                                                color: Tema.tintaSuaveDaFaixa(cartaoRegra.par)
+                                                color: Tema.tintaSuaveNo(cartaoRegra.color)
                                                 font.family: Tema.texto
                                                 font.pixelSize: 13
                                                 wrapMode: Text.WordWrap
@@ -628,7 +618,7 @@ FocusScope {
                                                 visible: cartaoRegra.modelData.origem === "loja"
                                                 text: "Mudada na loja"
                                                 textFormat: Text.PlainText
-                                                color: Tema.tintaSuaveDaFaixa(cartaoRegra.par)
+                                                color: Tema.tintaSuaveNo(cartaoRegra.color)
                                                 font.family: Tema.texto
                                                 font.italic: true
                                                 font.pixelSize: 13

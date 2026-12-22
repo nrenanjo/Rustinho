@@ -66,6 +66,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 os.environ.setdefault("RUSTINHO_TELA", ":87")
 from telas_navegacao_casos import PROGRAMA, SENHA, TELA, Placar, ler, montar_loja, por_fora, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
 QML = os.path.join(RAIZ, "app", "qml")
@@ -1611,7 +1612,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     raiz = tempfile.mkdtemp(prefix="rustinho-lojas-pendencias-")
     # RUSTINHO_CENARIOS=cen_a,cen_b roda só esses (as sabotagens); os ESPERADOS de fora deles não são cobrados.

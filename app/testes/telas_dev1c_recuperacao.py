@@ -29,13 +29,14 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":89")
 TELA = base.TELA
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
 def abrir_rascunhos(r):
@@ -78,6 +79,28 @@ class Rustinho(base.Rustinho):
             time.sleep(0.35)
         return condicao()
 
+    def botao_da_pergunta(self, texto):
+        """(x, y) do botão na janelinha da pergunta: o que está na mesma linha do "Anotar" (o cabeçalho da TelaCompra
+        tem outro "Descartar", que descarta a nota)."""
+        textos = self.textos_para_clicar()
+        anotar = [y for _, y, t in textos if simples(t) == simples("Anotar")]
+        achados = [(x, y) for x, y, t in textos if simples(t) == simples(texto) and any(abs(y - a) <= 12 for a in anotar)]
+        return achados[-1] if achados else None
+
+    def responder(self, texto):
+        p = self.botao_da_pergunta(texto)
+        if p:
+            xdo("mousemove", str(p[0]), str(p[1]), "click", "1")
+        return bool(p)
+
+
+def rascunhos_abertos(pasta, tipo, usuario):
+    c = conexao_db(pasta)
+    n = c.execute("SELECT COUNT(*) FROM trabalho WHERE tipo = ? AND situacao = 'aberto' AND usuario_id = ?",
+                  (tipo, usuario)).fetchone()[0]
+    c.close()
+    return n
+
 
 def main():
     for p in ("Xvfb", "xdotool", "import"):
@@ -89,7 +112,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-dev1c-")
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-dev1c-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True
     erros_js = []
@@ -343,10 +366,16 @@ def main():
                rc.foto("-guardado"))
             # Esc com rascunho salvo em TelaCompra pede confirmação (não apaga silenciosamente):
             xdo("key", "Escape")
-            ok("R2 (TelaCompra): Esc com rascunho pede confirmação antes de encerrar",
-               rc.esperar(lambda: rc.tem("Sair da conferência desta nota?")))
-            rc.clicar("Encerrar e voltar")
-            ok("R2 (TelaCompra): voltou após confirmação", rc.esperar(lambda: not rc.tem("Sair da conferência desta nota?")))
+            ok("R2 (TelaCompra): Esc com rascunho pergunta antes de encerrar (Anotar ou Descartar)",
+               rc.esperar(lambda: rc.tem("Descartar alterações da conferência?") and rc.botao_da_pergunta("Descartar")),
+               rc.foto("-pergunta"))
+            ok("R2 (TelaCompra): enquanto pergunta, o rascunho continua guardado",
+               rascunhos_abertos(pasta, "compra", ana_id) == 1)
+            rc.responder("Descartar")
+            ok("R2 (TelaCompra): o Descartar volta ao Início",
+               rc.esperar(lambda: rc.tem("Vender / Receber") and not rc.tem("Descartar alterações da conferência?")),
+               rc.foto("-voltou"))
+            ok("R2 (TelaCompra): e retira o rascunho do banco", rascunhos_abertos(pasta, "compra", ana_id) == 0)
         finally:
             rc.fechar()
             checar_log(rc.saida)
@@ -364,9 +393,19 @@ def main():
             ok("R2 (TelaReceber): indicador visual 'Guardado às' aparece no cabeçalho ao editar",
                rr.esperar(lambda: rr.tem("Guardado às"), 8),
                rr.foto("-guardado"))
-            # N1: fechar a janelinha Lançar dívida (sem parcelas marcadas) remove o rascunho obsoleto:
+            # N1: descartar a janelinha Lançar dívida (sem parcelas marcadas) remove o rascunho obsoleto. O Esc com algo
+            # digitado pergunta antes, e até a resposta nada sai:
             xdo("key", "Escape")
-            ok("N1 (TelaReceber): fechar janelinha limpa o indicador de rascunho obsoleto",
+            ok("N1 (TelaReceber): Esc com a dívida começada pergunta antes de fechar (Anotar ou Descartar)",
+               rr.esperar(lambda: rr.tem("Descartar alterações do preenchimento?") and rr.botao_da_pergunta("Descartar")),
+               rr.foto("-pergunta"))
+            ok("N1 (TelaReceber): enquanto pergunta, o rascunho continua guardado",
+               rascunhos_abertos(pasta, "receber", ana_id) == 1)
+            rr.responder("Descartar")
+            ok("N1 (TelaReceber): o Descartar fecha a janelinha",
+               rr.esperar(lambda: not rr.tem("Do que é") and not rr.tem("Descartar alterações do preenchimento?"), 6),
+               rr.foto("-descartou"))
+            ok("N1 (TelaReceber): descartar a janelinha limpa o indicador de rascunho obsoleto",
                rr.esperar(lambda: not rr.tem("Guardado às"), 6))
             c = conexao_db(pasta)
             orfaos_rec = c.execute("SELECT COUNT(*) FROM trabalho WHERE tipo = 'receber' AND usuario_id = ?", (ana_id,)).fetchone()[0]

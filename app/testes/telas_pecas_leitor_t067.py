@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_importar_cadastros as imp  # noqa: E402
 from telas_d09 import PROGRAMA  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":87")
 imp.TELA = base.TELA
@@ -55,7 +56,7 @@ NOMES = {nome for nome, _ in PECAS.values()}
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def ler_com_o_leitor(codigo):
@@ -152,7 +153,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     raiz = tempfile.mkdtemp(prefix="rustinho-leitor-")
     pasta = os.path.join(raiz, "loja")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True
 

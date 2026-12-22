@@ -31,7 +31,8 @@ import time
 import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_d09 import TELA, Rustinho, montar_loja, simples  # noqa: E402
+from telas_d09 import TELA, Rustinho, montar_loja, simples, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 FRASE_SEGURA = "Não deu certo agora. Tente de novo; se continuar, avise o suporte."
 FRASE_VERSAO_MAIS_NOVA = "Estes dados são de uma versão mais nova do Rustinho. Instale a versão mais nova."
@@ -82,6 +83,17 @@ def igual(tx, texto):
 
 def tela_de_erro(tx):
     return tem(tx, TITULO_DO_ERRO) or tem(tx, ENTRADA)
+
+
+def tocar_no_que_fecha(r, texto):
+    """Toca no botão que fecha o programa. Sem nenhum programa aberto, o Xvfb recomeça e leva o ponteiro ao centro: o
+    ponteiro é conferido na chamada do `mousemove`, antes do clique, e não depois dele."""
+    for x, y, t in r.textos_para_clicar():
+        if simples(t) == simples(texto):
+            xdo("mousemove", str(x), str(y))
+            xdo("click", "1")
+            return True
+    return False
 
 
 def loja(fotos, nome):
@@ -241,7 +253,7 @@ def caso_t3(fotos):
             conferir("T3", "a versão mais nova fecha sem gravar nada", REPROVA, "; ".join(falhas))
             return
         antes = fotografia(pasta)
-        if not r.clicar("Fechar o Rustinho"):
+        if not tocar_no_que_fecha(r, "Fechar o Rustinho"):
             falhas.append("não deu para tocar em 'Fechar o Rustinho'")
         else:
             try:
@@ -291,7 +303,7 @@ def main():
     import telas_d09
     telas_d09.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     try:
         if xvfb.poll() is not None:

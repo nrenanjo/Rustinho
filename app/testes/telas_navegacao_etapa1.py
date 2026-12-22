@@ -42,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_navegacao_guiada as nav  # noqa: E402
 from telas_d09 import PROGRAMA, conferir, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 # A tela virtual pode ser trocada (RUSTINHO_TELA=:88) quando a :84 estiver
 # ocupada por um Xvfb que ficou aberto.
@@ -55,7 +56,7 @@ banco, cnpj_gravado, pixel, brilho, casa_com_xmls = nav.banco, nav.cnpj_gravado,
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def por_fora(pasta, sql):
@@ -293,7 +294,7 @@ def main():
         os.environ.pop(v, None)
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-etapa1-")
     os.makedirs(fotos, exist_ok=True)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     if xvfb.poll() is not None:
         sys.exit(f"a tela virtual {TELA} já está em uso (um Xvfb ficou aberto?); "

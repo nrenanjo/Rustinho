@@ -2,16 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import rustinho
 
-// 016, item 4 (D40, D44; Decisão 4b; T052): o cartão das notificações do Início para as faixas das telas (pendências
-// XML em Peças, as faixas de Compras, o alerta do ConflitoCnpj e o modo seguro). As cores são fixas e iguais nos três
-// temas, como no `Aviso.qml` e na `Notificacao.qml`: fundo rosa em degradê, borda #B43C8A, título em negrito, texto e o
-// ícone escuro no canto de cima à direita.
-//
-// O cartão não minimiza, não some com o toque e não se arrasta: a faixa fica enquanto a condição existir (R4.6). O que
-// vai dentro (os botões e as listas) entra embaixo do texto, pelo `conteudo`. Os textos e os botões de dentro usam as
-// cores fixas (`BotaoCartao`, `cartao.fixaTexto`): os componentes do tema (Nota, Botao) ficariam claros sobre o rosa no
-// tema escuro.
-Rectangle {
+// Faixa persistente, com os botões e as listas depois da mensagem.
+SuperficieCartao {
     id: cartao
     property string titulo: ""
     property string texto: ""
@@ -20,30 +12,16 @@ Rectangle {
     property alias espacamento: coluna.spacing
     default property alias conteudo: dentro.data
 
-    readonly property color fixaFundoInicio: "#F6C2DC"
-    readonly property color fixaFundoMeio: "#F8CDD7"
-    readonly property color fixaFundoFim: "#FCDAC5"
-    readonly property color fixaBorda: "#B43C8A"
-    readonly property color fixaTitulo: "#1F1423"
-    readonly property color fixaTexto: "#2C1E31"
-    readonly property color fixaRotulo: "#5B3858"
-    readonly property color fixaErro: "#8E1B1B"
-    readonly property color fixaQuadroFundo: Qt.rgba(1, 1, 1, 0.45)
-    readonly property color fixaQuadroBorda: Qt.rgba(0.70, 0.24, 0.54, 0.24)
+    color: Tema.cartaoDestaque
+    readonly property color fixaTitulo: Tema.tintaNo(color)
+    readonly property color fixaTexto: Tema.tintaNo(color)
+    readonly property color fixaRotulo: Tema.tintaSuaveNo(color)
+    readonly property color fixaErro: Tema.vermelhoNo(color)
+    readonly property color fixaQuadroFundo: Tema.pergaminho
     readonly property real folgaX: Tema.estreito ? 16 : 22
     readonly property real ladoDoIcone: 18
 
     radius: 12
-    gradient: Gradient {
-        orientation: Gradient.Horizontal
-        GradientStop { position: 0.0; color: cartao.fixaFundoInicio }
-        GradientStop { position: 0.52; color: cartao.fixaFundoMeio }
-        GradientStop { position: 1.0; color: cartao.fixaFundoFim }
-    }
-    border.width: 1.5
-    border.color: fixaBorda
-    // Quem está dentro sabe a cor embaixo (o rosa claro), nos três temas.
-    palette.window: fixaFundoMeio
     implicitHeight: coluna.implicitHeight + 28
     implicitWidth: coluna.implicitWidth + 2 * folgaX + ladoDoIcone + 8
 
@@ -109,7 +87,7 @@ Rectangle {
     }
     Image {
         visible: cartao.icone === "alerta"
-        source: "qrc:/qt/qml/rustinho/icone/alerta-preto.png"
+        source: "qrc:/qt/qml/rustinho/icone/" + (Tema.escuro ? "alerta-branco.png" : "alerta-preto.png")
         width: cartao.ladoDoIcone
         height: Math.round(cartao.ladoDoIcone * 1222 / 1287)
         sourceSize.width: 36

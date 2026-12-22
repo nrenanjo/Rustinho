@@ -22,8 +22,16 @@ Rectangle {
     radius: Tema.raio
     color: item.erro ? Tema.rosa : atual ? Qt.darker(Tema.faixa(par), 1.05) : Tema.faixa(par)
     palette.window: Tema.superficie(color)
-    border.width: atual ? 2 : 0
-    border.color: Tema.azulEscuroDaFaixa(escura)
+    Rectangle {
+        visible: parent.atual
+        anchors.left: parent.left
+        anchors.leftMargin: 3
+        anchors.verticalCenter: parent.verticalCenter
+        radius: 2
+        width: 3
+        height: parent.height * 0.6
+        color: Tema.tintaNo(parent.color)
+    }
     implicitHeight: coluna.implicitHeight + 18
 
     function focarQuantidade() {

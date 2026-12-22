@@ -27,6 +27,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telas_d09 import PROGRAMA, TELA, Rustinho, conferir, montar_loja, simples, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 DINHEIRO = re.compile(r"r\$ ?-?[\d.]+,\d\d")
 
@@ -84,7 +85,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-f07-")
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-f07-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     tudo_certo = True
     try:

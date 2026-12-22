@@ -57,6 +57,7 @@ import time
 os.environ.setdefault("RUSTINHO_TELA", ":66")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_unidades as u  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base, tema = u.base, u.tema
 TELA = u.TELA
@@ -214,7 +215,7 @@ def main():
     so = [c for c in os.environ.get("RUSTINHO_72_SO", "").split(",") if c]
     est = tempfile.mkdtemp(prefix="rustinho-loja-72-est-")
     geo = tempfile.mkdtemp(prefix="rustinho-loja-72-geo-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados = {}
     logs = []

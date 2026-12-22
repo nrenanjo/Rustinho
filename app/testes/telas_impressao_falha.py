@@ -72,6 +72,7 @@ def pdfs(pasta):
 
 
 from pathlib import Path
+import tela_virtual  # noqa: E402
 
 
 def pedidos_pdf():
@@ -85,7 +86,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-impressao-")
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-dados-impressao-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados = {}
     info = [f"lp no sistema: {shutil.which('lp') or 'não há'}; CUPS_SERVER={os.environ['CUPS_SERVER']}"]

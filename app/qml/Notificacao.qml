@@ -56,99 +56,31 @@ Item {
         NumberAnimation { duration: Tema.duracaoPosicao(160); easing.type: Easing.OutCubic }
     }
 
-    // P-NOTIF (diretriz do proprietário, 18/11 e 20/11/2026): padrão visual FIXO
-    // extraído de `fofznotifiz.png`, completamente independente dos três temas
-    // (Claro, Escuro e Planeta Roxo), tanto expandido quanto minimizado.
-    // O aviso rápido (`Aviso.qml`) permanece fora desta regra (verde/vermelho).
-    readonly property color fixaFundoInicio: "#F6C2DC"
-    readonly property color fixaFundoMeio: "#F8CDD7"
-    readonly property color fixaFundoFim: "#FCDAC5"
-    readonly property color fixaBorda: "#B43C8A"
-    readonly property color fixaTitulo: "#1F1423"
-    readonly property color fixaTexto: "#2C1E31"
-    readonly property color fixaRotulo: "#5B3858"
-    readonly property color fixaAtraso: "#9E1F46"
-    readonly property color fixaQuadroFundo: Qt.rgba(1, 1, 1, 0.45)
-    readonly property color fixaQuadroBorda: Qt.rgba(0.70, 0.24, 0.54, 0.24)
-    readonly property color fixaBotaoPrincipal: "#D123AB"
-    readonly property color fixaBotaoPrincipalSobre: "#C21E9E"
-    readonly property color fixaBotaoPrincipalBaixo: "#A8198A"
-    readonly property color fixaBotaoSecundario: "#FCE6F3"
-    readonly property color fixaBotaoSecundarioSobre: "#F7D5EA"
-    readonly property color fixaBotaoSecundarioBaixo: "#EFC2DF"
-    readonly property color fixaBotaoSecundarioTexto: "#4A1142"
-
-    // Botão próprio de notificação com cores fixas independentes do tema.
-    component BotaoNotificacao: Button {
-        id: btnNotif
-        property bool principal: true
-        implicitWidth: Math.max(implicitContentWidth + 32, Tema.toqueMinimo)
-        implicitHeight: Math.max(40, Tema.toqueMinimo)
-        topInset: (implicitHeight - 40) / 2
-        bottomInset: topInset
-        font.family: Tema.texto
-        font.pixelSize: 15
-        font.weight: Font.DemiBold
-        focusPolicy: Qt.StrongFocus
-        contentItem: Text {
-            text: btnNotif.text
-            textFormat: Text.PlainText
-            font: btnNotif.font
-            color: btnNotif.principal ? "#FFFFFF" : raiz.fixaBotaoSecundarioTexto
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-        }
-        background: Item {
-            // Sombra discreta fixa sob o botão magenta (fofznotifiz.png).
-            Rectangle {
-                anchors.fill: fundoBtn
-                anchors.topMargin: 2
-                anchors.bottomMargin: -2
-                radius: 8
-                color: Qt.rgba(0.28, 0.04, 0.22, 0.18)
-                visible: btnNotif.principal
-            }
-            Rectangle {
-                id: fundoBtn
-                anchors.fill: parent
-                radius: 8
-                color: btnNotif.principal
-                       ? (btnNotif.down ? raiz.fixaBotaoPrincipalBaixo : btnNotif.hovered ? raiz.fixaBotaoPrincipalSobre : raiz.fixaBotaoPrincipal)
-                       : (btnNotif.down ? raiz.fixaBotaoSecundarioBaixo : btnNotif.hovered ? raiz.fixaBotaoSecundarioSobre : raiz.fixaBotaoSecundario)
-                border.width: btnNotif.visualFocus ? 2 : (btnNotif.principal ? 0 : 1)
-                border.color: btnNotif.visualFocus ? "#6A0F5C" : raiz.fixaBorda
-            }
-        }
-        Keys.onReturnPressed: btnNotif.clicked()
-        Keys.onEnterPressed: btnNotif.clicked()
-        HoverHandler { cursorShape: Qt.PointingHandCursor }
-    }
-
-    // Texto da informativa expandida: o que é e o atraso em vinho escuro fixo.
+    readonly property color fixaTitulo: Tema.tinta
+    readonly property color fixaTexto: Tema.tinta
+    readonly property color fixaRotulo: Tema.tintaSuave
+    readonly property color fixaAtraso: Tema.vermelho
+    // As sondas de opacidade durante o arrasto também leem as três posições.
+    readonly property color fixaFundoInicio: cartao.color
+    readonly property color fixaFundoMeio: cartao.color
+    readonly property color fixaFundoFim: cartao.color
     function linha() {
         const partes = []
         // H10 (7.2): os dados vão escapados (o texto é formatado).
         if (aviso.texto)
             partes.push(Tema.escapar(aviso.texto))
         if (aviso.atraso)
-            partes.push("<font color='#9E1F46'>" + Tema.escapar(aviso.atraso) + "</font>")
+            partes.push("<font color='" + String(fixaAtraso) + "'>" + Tema.escapar(aviso.atraso) + "</font>")
         return partes.join("  ·  ")
     }
 
-    Rectangle {
+    SuperficieCartao {
         id: cartao
         objectName: "cartaoNotificacao"
         width: raiz.width
         height: raiz.minimizado ? raiz.lado : conteudo.implicitHeight + 34
         radius: 12
-        gradient: Gradient {
-            orientation: Gradient.Horizontal
-            GradientStop { position: 0.0; color: raiz.fixaFundoInicio }
-            GradientStop { position: 0.52; color: raiz.fixaFundoMeio }
-            GradientStop { position: 1.0; color: raiz.fixaFundoFim }
-        }
-        border.width: 1.5
-        border.color: raiz.fixaBorda
+        color: Tema.cartaoDestaque
         Behavior on height {
             enabled: !raiz.persistente
             NumberAnimation { duration: Tema.duracaoPosicao(140); easing.type: Easing.OutCubic }
@@ -214,7 +146,7 @@ Item {
                         Layout.fillWidth: true
                     }
                 }
-                BotaoNotificacao {
+                BotaoCartao {
                     id: acaoLarga
                     visible: raiz.temAcao && !Tema.estreito
                     text: raiz.aviso.acao || ""
@@ -222,7 +154,7 @@ Item {
                     Layout.alignment: Qt.AlignVCenter
                     onClicked: raiz.abrir()
                 }
-                BotaoNotificacao {
+                BotaoCartao {
                     id: resolverLarga
                     visible: raiz.temResolver && !Tema.estreito
                     text: raiz.aviso.resolver || ""
@@ -236,9 +168,8 @@ Item {
             Rectangle {
                 visible: (raiz.aviso.detalhes || []).length > 0
                 radius: 7
-                color: raiz.fixaQuadroFundo
-                border.width: 1
-                border.color: raiz.fixaQuadroBorda
+                color: Tema.pergaminho
+                palette.window: color
                 implicitHeight: grade.implicitHeight + 16
                 Layout.fillWidth: true
                 Layout.topMargin: 4
@@ -271,14 +202,14 @@ Item {
                 visible: Tema.estreito && (raiz.temAcao || raiz.temResolver)
                 spacing: 8
                 Layout.topMargin: 4
-                BotaoNotificacao {
+                BotaoCartao {
                     id: acaoEstreita
                     visible: raiz.temAcao && Tema.estreito
                     text: raiz.aviso.acao || ""
                     principal: true
                     onClicked: raiz.abrir()
                 }
-                BotaoNotificacao {
+                BotaoCartao {
                     id: resolverEstreita
                     visible: raiz.temResolver && Tema.estreito
                     text: raiz.aviso.resolver || ""
@@ -288,10 +219,8 @@ Item {
             }
         }
 
-        // Triângulo de alerta: sempre escuro (sobre o fundo fixo rosa/pêssego),
-        // independente do tema ativo (P-NOTIF).
         Image {
-            source: "qrc:/qt/qml/rustinho/icone/alerta-preto.png"
+            source: "qrc:/qt/qml/rustinho/icone/" + (Tema.escuro ? "alerta-branco.png" : "alerta-preto.png")
             width: 18
             height: Math.round(18 * 1222 / 1287)
             sourceSize.width: 36

@@ -314,6 +314,8 @@ TestCase {
     QtObject {
         id: pagar
         property bool opened: false
+        // Como o Painel real: em uso aberta ou pausada pela guia (019, volta 2 da junção).
+        readonly property bool emUso: opened
         property string chave: ""
         property string erro: ""
         property string forma: "dinheiro"
@@ -322,11 +324,11 @@ TestCase {
         function open() { opened = true }
 %ABRIRCOM%
     }
-    QtObject { id: lancar; property bool opened: false; property string cliente: ""; property string clienteNome: ""; property string chave: "" }
+    QtObject { id: lancar; property bool opened: false; readonly property bool emUso: opened; property string cliente: ""; property string clienteNome: ""; property string chave: "" }
     QtObject { id: timerRascunhoReceber; function stop() {} }
     QtObject { id: lista; property int currentIndex: -1 }
     QtObject { id: rolagemPagar; property real contentY: 0 }
-    QtObject { id: chequesReceber; function limpar() {} }
+    QtObject { id: chequesReceber; function limpar() {} function retrato() { return {} } function restaurar(c) {} function dados() { return {} } }
     QtObject {
         id: busca
         property string texto: ""
@@ -588,6 +590,9 @@ TestCase {
         venda.inicioGerente = JSON.stringify(venda.coletarRetrato())
         pilha.itens = [venda]
         receber.opened = true
+        // 019 volta 4: o pagamento alterado entra no retrato (pagamentoEmEdicao); aqui a mudança aparece no retrato.
+        // A prova com o painel real está em qml_t019_alteracoes (test_v4_pagamento_f11 e test_v4_pagamento_seta).
+        venda.q = "6"
         janela.trocarUsuario()
         verify(janela.trocas.length === 0, "R14_painel")
         compare(janela.confirmacoes[0].textoBotao, "Trocar sem guardar")
@@ -814,6 +819,8 @@ TestCase {
             return {carrinho:[{quantidade:q}]}
         }
         function restaurarRetrato(e) { q = e.carrinho[0].quantidade }
+        // 019: a TelaVender pergunta se há o que guardar; sem origem, é o carrinho com itens.
+        function temRascunhoSignificativo() { return carrinho.length > 0 }
 %VENDA%
     }
     function escolher() {

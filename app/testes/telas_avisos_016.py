@@ -6,18 +6,12 @@ Os avisos com o texto escolhido vêm do gancho de teste do Main.qml (--avisos-de
 Ctrl+Shift+F10 solta o grupo seguinte. As medidas vêm das linhas do despejo (T2-16): AVISO:, ACESSIVEL:aviso:, COR:,
 TEXTO: e ICONE: dos itens com nome do cartão (cartaoDoAviso, tituloDoAviso, textoDoAviso e iconeDoAviso).
 
-  T-40  ok, erro e info, em 1366×768 e 340×480: o cartão com o degradê rosa (#F6C2DC, #F8CDD7, #FCDAC5) e a borda
-        #B43C8A; o título ("Pronto", "Atenção", "Para saber") em #1F1423 e o texto em #2C1E31; o ícone de 18 px no canto
-        de cima à direita ("check", o triângulo alerta-preto.png e o "info" novo); a largura (a do texto, até a janela
-        menos 80 px; na janela estreita, a largura toda menos 24 px); no alto, sem cobrir o cabeçalho (a seta de
-        retorno desce para baixo do cartão).
+  T-40  Fundo de ação, ícone, título e texto sem contorno nos dois tamanhos.
   T-43  Accessible.role = AlertMessage e o nome "<título>: <texto>" (linha ACESSIVEL:).
   T-45  Os R$ do aviso com o olho fechado saem "R$ •••", e com o olho aberto, o valor (num lugar só, o avisar());
         o "Copiado: <texto>" não existe mais no Campo.qml (estático: a cópia pela tela fica para a T051).
   T-46  Um erro com "<b>x</b> & <i>" aparece literal, e o texto é PlainText.
-  T-48  Nos quatro temas: título e texto ≥ 4,5:1 sobre cada parada do degradê; o maior entre (borda × fundo do tema) e
-        (preenchimento × fundo do tema) ≥ 3:1; as cores do cartão não mudam com o tema; a entrada sem deslizar (o y do
-        cartão não muda durante a entrada).
+  T-48  Quatro temas, título e texto ≥ 4,5 e cartão sobre fundo ≥ 3. Entrada sem deslizar.
   T-50  A chamada na forma errada: "Não deu para fazer isto agora. Nada foi feito." na tela, e o nome do comando só no
         registro.
   T-51  Um erro de 6 linhas em 340×480: o texto em até 4 linhas, cortado ("…"), o nome acessível com o texto inteiro,
@@ -40,20 +34,17 @@ import time
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
 QML = os.path.join(RAIZ, "app", "qml")
 TEMA = os.path.join(RAIZ, "app", "base", "Tema.qml")
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 
-DEGRADE = ["#f6c2dc", "#f8cdd7", "#fcdac5"]
-BORDA = "#b43c8a"
-COR_TITULO = "#1f1423"
-COR_TEXTO = "#2c1e31"
 TIPOS = [
     # tipo, texto, título, ícone (pedaço do nome ou da fonte)
     ("ok", "Configurações salvas.", "Pronto", "check"),
-    ("erro", "Não deu para salvar a peça.", "Atenção", "alerta-preto.png"),
+    ("erro", "Não deu para salvar a peça.", "Atenção", "alerta-branco.png"),
     ("info", "Notas fiscais chega na etapa 5.", "Para saber", "info"),
 ]
 LITERAL = "<b>x</b> & <i>"
@@ -226,13 +217,15 @@ def medir_cartao(placar, rotulo, t, largura, altura, tipo, texto, titulo, nome_i
         return
     x, y, w, h = a[:4]
     cartao = cor(t, "cartaoDoAviso")
-    ok(f"T-40 {rotulo}: o cartão com o degradê rosa {DEGRADE} (COR:cartaoDoAviso={cartao and cartao['degrade']})",
-       cartao and cartao["degrade"] == DEGRADE, foto)
-    ok(f"T-40 {rotulo}: a borda {BORDA} com pelo menos 1 px ({cartao and (cartao['borda'], cartao['largura'])})",
-       cartao and cartao["borda"] == BORDA and cartao["largura"] >= 1, foto)
+    modo = linha(t, "TESTE_FUNDO:")[-1].split("|")[-1]
+    cores = cores_do_tema(modo)
+    ok(f"T-40 {rotulo}: cartão de ação", cartao and cartao["cor"] == norm(cores["principal"])
+       and not cartao["degrade"], foto)
+    ok(f"T-40 {rotulo}: sem contorno", cartao and cartao["largura"] == 0, foto)
     ct, cx = cor(t, "tituloDoAviso"), cor(t, "textoDoAviso")
-    ok(f"T-40 {rotulo}: o título em {COR_TITULO} e o texto em {COR_TEXTO} ({ct and ct['cor']}, {cx and cx['cor']})",
-       ct and cx and ct["cor"] == COR_TITULO and cx["cor"] == COR_TEXTO, foto)
+    ok(f"T-40 {rotulo}: tinta do tema", ct and cx and ct["cor"] == cx["cor"] == norm(cores["sobrePrincipal"]), foto)
+    if modo.endswith("_noite"):
+        nome_icone = nome_icone.replace("branco","preto")
     gt = geo(t, "tituloDoAviso")
     ok(f"T-40 {rotulo}: o título \"{titulo}\" no cartão ({texto_no(t, gt)})", gt and titulo in texto_no(t, gt), foto)
     gx = geo(t, "textoDoAviso")
@@ -332,7 +325,7 @@ def cenario(placar, fotos, pasta, largura, altura):
         else:
             placar.nao_se_aplica(f"T-51 {rotulo0}", "o texto de 6 linhas é medido na janela estreita (340×480)")
         fechar_aviso(r)
-        # T-48: as cores fixas nos quatro temas, o contraste e a entrada sem deslizar.
+        # T-48: as cores nos quatro temas, o contraste e a entrada sem deslizar.
         vistos = {}
         for tema in TEMAS:
             soltar(r)
@@ -358,15 +351,15 @@ def cenario(placar, fotos, pasta, largura, altura):
             for nome_c, c in (("título", ct["cor"]), ("texto", cx["cor"])):
                 pior = min(contraste(c, p) for p in cartao["degrade"] or [cartao["cor"]])
                 placar.ok(f"T-48 {rotulo0} {tema}: o {nome_c} {pior:.2f}:1 sobre o cartão (≥ 4,5)", pior >= 4.5, foto)
-            cb = contraste(cartao["borda"], fb)
-            cp = min(contraste(p, fb) for p in cartao["degrade"] or [cartao["cor"]])
-            placar.ok(f"T-48 {rotulo0} {tema}: o maior entre borda {cb:.2f}:1 e preenchimento {cp:.2f}:1 sobre o "
-                      f"fundo {fb} (≥ 3)", max(cb, cp) >= 3, foto)
+            cp = contraste(cartao["cor"], fb)
+            placar.ok(f"T-48 {rotulo0} {tema}: cartão do tema sem borda, {cp:.2f} sobre o fundo",
+                      not cartao["degrade"] and cartao["largura"] == 0 and cp >= 3
+                      and cartao["cor"] == norm(cores_do_tema(tema)["principal"]), foto)
             fechar_aviso(r)
         soltar(r)  # de volta ao cinza
         valores = {json.dumps(v, sort_keys=True) for v in vistos.values() if all(v)}
-        placar.ok(f"T-48 {rotulo0}: as cores do cartão iguais nos quatro temas ({len(valores)} combinação(ões))",
-                  len(valores) == 1 and len(vistos) == 4, r.saida)
+        placar.ok(f"T-48 {rotulo0}: as cores do cartão distintas nos quatro temas ({len(valores)} combinação(ões))",
+                  len(valores) == 4 and len(vistos) == 4, r.saida)
         # T-44 na tela (revisão 24, nota A5): com o erro à vista, o Esc volta a tela, como a seta, e o erro vai junto
         # (ele é da tela que saiu). O Esc não fecha só o aviso.
         pilha0 = r.pilha() or 0
@@ -409,7 +402,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-avisos-")
     try:

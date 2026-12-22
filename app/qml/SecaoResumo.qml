@@ -58,7 +58,6 @@ FocusScope {
                     sensivel: true
                     valor: secao.r ? secao.r.hoje.total : ""
                     nota: secao.r ? secao.r.hoje.vendas + (secao.r.hoje.vendas === 1 ? " venda" : " vendas") : ""
-                    cor: Tema.verde
                     corValor: Tema.verdeEscuro
                     alturaDada: 96
                     notaEmbaixo: true
@@ -77,7 +76,6 @@ FocusScope {
                     sensivel: true
                     valor: secao.r ? secao.r.ano.total : ""
                     nota: secao.r ? secao.r.ano.vendas + " vendas" : ""
-                    cor: Tema.azul
                     alturaDada: 96
                     notaEmbaixo: true
                 }
@@ -96,7 +94,7 @@ FocusScope {
                                          : (secao.r.margemMes && !Tema.oculto ? "margem " + secao.r.margemMes : "")
                                            + (secao.r.semCusto > 0 ? (secao.r.margemMes && !Tema.oculto ? " · " : "") + "incompleto" : "")
                     corNota: lucro && secao.r.semCusto > 0 ? Tema.vermelho : Tema.apagado
-                    cor: Tema.rosa
+                    cor: Tema.cartaoDestaque
                     alturaDada: 96
                     notaEmbaixo: true
                 }
@@ -127,7 +125,7 @@ FocusScope {
                     nota: secao.dre ? (secao.dre.estado === "completo" ? "completo com os dados registrados"
                                        : secao.dre.estado === "incompleto" ? "incompleto: veja as pendências" : "sem dados") : ""
                     corNota: secao.dre && secao.dre.estado === "incompleto" ? Tema.vermelho : Tema.apagado
-                    cor: secao.dre && secao.dre.estado === "completo" ? Tema.verde : Tema.amarelo
+                    cor: secao.dre && secao.dre.estado === "completo" ? Tema.cartao : Tema.cartaoDestaque
                     alturaDada: 86
                     notaEmbaixo: true
                 }
@@ -146,7 +144,7 @@ FocusScope {
                 ProtecaoAviso { parent: atencaoResumo }
                 visible: !!secao.dre && secao.dre.avisos.length > 0
                 titulo: "Atenção"
-                color: Tema.amarelo
+                color: Tema.cartaoDestaque
                 corTitulo: Tema.tinta
                 espacamento: 6
                 Layout.fillWidth: true
@@ -177,7 +175,6 @@ FocusScope {
                     Faixa {
                         titulo: secao.r ? "Vendas por dia · " + secao.r.mesNome : "Vendas por dia"
                         subtitulo: secao.r && secao.r.mes.ticket ? "ticket médio R$ " + Tema.valor(secao.r.mes.ticket) : ""
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         GraficoBarras {
                             barras: secao.r ? secao.r.porDia : []
@@ -190,7 +187,6 @@ FocusScope {
                         Layout.fillWidth: true
                         Faixa {
                             titulo: "Últimos 12 meses"
-                            color: Tema.azul
                             Layout.fillWidth: true
                             Layout.preferredWidth: 3
                             GraficoBarras {
@@ -201,7 +197,6 @@ FocusScope {
                         Faixa {
                             titulo: "Movimento por hora"
                             subtitulo: "30 dias"
-                            color: Tema.verde
                             corTitulo: Tema.verdeEscuro
                             Layout.fillWidth: true
                             Layout.preferredWidth: 2
@@ -240,22 +235,18 @@ FocusScope {
                         // D-04: "A pagar" só para quem pode ver o financeiro.
                         model: secao.r ? [
                             { titulo: "A receber no crediário", valor: secao.r.aReceber, vencido: secao.r.receberVencido,
-                              cor: Tema.verde, funcao: "receber", tela: "TelaReceber", props: {} }
+                              cor: Tema.cartao, funcao: "receber", tela: "TelaReceber", props: {} }
                         ].concat(secao.r.financeiro ? [
                             { titulo: "A pagar em 7 dias", valor: secao.r.pagar7Dias, vencido: secao.r.pagarVencido,
-                              cor: Tema.rosa, funcao: "financeiro", tela: "TelaFinanceiro", props: { secao: "pagar" } }
+                              cor: Tema.cartaoDestaque, funcao: "financeiro", tela: "TelaFinanceiro", props: { secao: "pagar" } }
                         ] : []) : []
-                        delegate: Rectangle {
+                        delegate: SuperficieCartao {
                             id: conta
                             required property var modelData
                             Layout.fillWidth: true
                             implicitHeight: 64
                             radius: Tema.raio
-                            // 016 (contraste do Painel): o contorno fino dos cartões, nos temas claros sem o roxo.
-                            border.width: !Tema.roxo && !Tema.escuro ? 1 : 0
-                            border.color: Tema.bordaCartao
-                            color: sobreConta.hovered ? Qt.lighter(modelData.cor, 1.04) : modelData.cor
-                            palette.window: Tema.superficie(color)
+                            color: sobreConta.hovered ? Tema.cartaoSobre(modelData.cor) : modelData.cor
                             RowLayout {
                                 anchors.fill: parent
                                 anchors.leftMargin: 18
@@ -293,7 +284,6 @@ FocusScope {
 
                     Faixa {
                         titulo: secao.r ? "Como pagaram · " + secao.r.mesNome : "Como pagaram"
-                        color: Tema.pergaminho
                         espacamento: 12
                         Layout.fillWidth: true
                         Repeater {
@@ -314,7 +304,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Mais vendidos no mês"
-                        color: Tema.azul
                         espacamento: 12
                         Layout.fillWidth: true
                         Repeater {
@@ -347,7 +336,6 @@ FocusScope {
                     Faixa {
                         visible: !!secao.r && secao.r.vendedores.length > 0
                         titulo: "Vendedores no mês"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         espacamento: 12
                         Layout.fillWidth: true

@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_navegacao_guiada as nav  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":84")
 nav.TELA = base.TELA
@@ -88,7 +89,7 @@ def clicar_obj(r, nome):
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def por_fora(pasta, sql):
@@ -120,7 +121,7 @@ def main():
     pasta = os.path.join(raiz, "loja")
     modelo = os.path.join(raiz, "loja-modelo")
     os.makedirs(modelo)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True
 

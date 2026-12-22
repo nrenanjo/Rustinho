@@ -38,13 +38,15 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":84")
 TELA = base.TELA
+PRECO_NA_HORA = "Preço digitado na hora da venda"
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def sql(pasta, query, params=()):
@@ -193,7 +195,7 @@ def main():
     os.makedirs(modelo)
     pasta = os.path.join(raiz, "loja")
 
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True
     logs_erros = []
@@ -274,7 +276,7 @@ def main():
             # Preenche nome e marca preço aberto, depois coloca NCM inválido abaixo da dobra.
             xdo("type", "--delay", "25", "Peca Teste Movimento")
             time.sleep(0.3)
-            r.clicar("Preço digitado na hora da venda")
+            r.clicar(PRECO_NA_HORA)
             time.sleep(0.3)
             ok("P6: alcançou campo NCM na rolagem", r.clicar_campo_por_rotulo("NCM", altura_janela=520, dica="8 números"), r.foto("-antes-ncm"))
             xdo("type", "--delay", "25", "123")
@@ -355,7 +357,9 @@ def main():
             r.encolher(480, 340)
             xdo("type", "--delay", "25", "Peca Longa Distancia")
             time.sleep(0.2)
-            r.clicar("Preço digitado na hora da venda")
+            # A opção começa abaixo da borda da janela de 340: rola até ela antes de clicar.
+            ok("P6 A3/A13: alcançou o preço digitado na hora", r.clicar_campo_por_rotulo(
+                PRECO_NA_HORA, altura_janela=340, dica=PRECO_NA_HORA), r.foto("-preco-na-hora"))
             time.sleep(0.2)
             ok("P6 A3/A13: alcançou NCM em janela compacta 480x340",
                r.clicar_campo_por_rotulo("NCM", altura_janela=340, dica="8 números"))
@@ -372,7 +376,8 @@ def main():
             fim_l = [e for e in evs_l if e.get("fase") == "fim"]
             ok("P6 A3/MG-7 (real): grande distância usa fadeOut (<= 0.25) -> salto -> fadeIn e volta a opacity=1",
                chegou_longa and "inicio_longa" in fases_l and "salto" in fases_l and "fadeIn" in fases_l
-               and min_op_l <= 0.25 and bool(fim_l) and fim_l[-1].get("opacidadeArea", 0) == 1,
+               and min_op_l <= 0.25 and bool(fim_l) and fim_l[-1].get("opacidadeArea", 0) == 1
+               and r.tem("NCM incompleto"),
                f"min_op={min_op_l} fases={fases_l[:12]} {r.foto('-longa')}")
             logs_erros += r.erros_qml()
         finally:
@@ -387,9 +392,10 @@ def main():
             r.encolher(480, 340)
             xdo("type", "--delay", "25", "Peca Interrupcao Real")
             time.sleep(0.2)
-            r.clicar("Preço digitado na hora da venda")
+            ok("P6 A8/MG-6: alcançou o preço digitado na hora", r.clicar_campo_por_rotulo(
+                PRECO_NA_HORA, altura_janela=340, dica=PRECO_NA_HORA), r.foto("-preco-na-hora"))
             time.sleep(0.2)
-            r.clicar_campo_por_rotulo("NCM", altura_janela=340, dica="8 números")
+            ok("P6 A8/MG-6: alcançou o NCM", r.clicar_campo_por_rotulo("NCM", altura_janela=340, dica="8 números"))
             xdo("type", "--delay", "25", "123")
             time.sleep(0.2)
             r.rolar_roda(-45, x=240, y=220)
@@ -515,7 +521,7 @@ def main():
             r.encolher(900, 520)
             xdo("type", "--delay", "25", "Peca Teste Reduzido")
             time.sleep(0.2)
-            r.clicar("Preço digitado na hora da venda")
+            r.clicar(PRECO_NA_HORA)
             time.sleep(0.2)
             r.clicar_campo_por_rotulo("NCM", altura_janela=520, dica="8 números")
             xdo("type", "--delay", "25", "123")
@@ -642,11 +648,11 @@ def main():
                r.foto("-4-foco"))
             # Guarda de modal: abre diálogo de confirmação de saída e garante que F11 não abre Peças por trás.
             xdo("key", "Escape")
-            ok("NCG-3 (Modal): diálogo de confirmação aberto", r.esperar("Limpar esta venda?"))
+            ok("NCG-3 (Modal): diálogo de confirmação aberto", r.esperar("Descartar alterações da venda?"))
             xdo("key", "F11")
             time.sleep(0.4)
             ok("NCG-3 (Modal): F11 ignorado com diálogo modal aberto",
-               r.tem("Limpar esta venda?") and r.valor_teste("TESTE_F11_SUSPENSAS") == "0",
+               r.tem("Descartar alterações da venda?") and r.valor_teste("TESTE_F11_SUSPENSAS") == "0",
                r.foto("-5-modal"))
             logs_erros += r.erros_qml()
         finally:

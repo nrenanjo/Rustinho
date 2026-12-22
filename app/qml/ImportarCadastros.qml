@@ -392,13 +392,13 @@ Painel {
                             model: painel.previa ? [
                                 { chave: "qClientes", titulo: "Clientes", novos: painel.previa.clientesNovos, ja: painel.previa.clientesJa,
                                   // M1 da revisão: `mudam` contado com todas as opções (a caixa não some ao desmarcar).
-                                  mudam: painel.previa.clientesViram, exemplos: painel.previa.exemplosClientes, cor: Tema.verde,
+                                  mudam: painel.previa.clientesViram, exemplos: painel.previa.exemplosClientes,
                                   // FI-3 (R17): quem já está cadastrado (como fornecedor) passa a ser cliente.
                                   extra: painel.qClientes && painel.previa.clientesViram > 0
                                          ? painel.texto(painel.previa.clientesViram, "cadastro já existente passa", "cadastros já existentes passam")
                                            + " a ser cliente" : "" },
                                 { chave: "qFornecedores", titulo: "Fornecedores", novos: painel.previa.fornecedoresNovos, ja: painel.previa.fornecedoresJa,
-                                  mudam: painel.previa.fornecedoresViram, exemplos: painel.previa.exemplosFornecedores, cor: Tema.azul,
+                                  mudam: painel.previa.fornecedoresViram, exemplos: painel.previa.exemplosFornecedores,
                                   // FI-2: quem já está cadastrado (como cliente) passa a ser fornecedor.
                                   extra: painel.qFornecedores && painel.previa.fornecedoresViram > 0
                                          ? painel.texto(painel.previa.fornecedoresViram, "cadastro já existente passa", "cadastros já existentes passam")
@@ -409,10 +409,10 @@ Painel {
                                           ? "Marcada junto com \"Peças das notas de fornecedores\": as peças ficam ligadas ao fornecedor, que é cadastrado com elas."
                                           : "Marcada junto com \"Notas de compra em Compras\": cada compra é de um fornecedor." },
                                 { chave: "qPecasLoja", titulo: "Peças das notas da loja", novos: painel.previa.pecasLojaNovas, ja: -1,
-                                  mudam: painel.cat("loja.ja_gtin_novo"), exemplos: [], cor: Tema.papel },
+                                  mudam: painel.cat("loja.ja_gtin_novo"), exemplos: [] },
                                 { chave: "qPecasFornecedor", titulo: "Peças das notas de fornecedores", novos: painel.previa.pecasFornecedorNovas, ja: -1,
                                   mudam: painel.cat("forn.ja_pelo_gtin_liga") + painel.cat("forn.ja_pelo_vinculo_gtin_novo"),
-                                  exemplos: [], cor: Tema.papel },
+                                  exemplos: [] },
                                 // T108 (texto R): as notas de compra vão para Compras, em rascunho; as que já estão lá não
                                 // entram de novo.
                                 { chave: "qCompras", titulo: "Notas de compra em Compras", novos: painel.previa.comprasNovas,
@@ -427,17 +427,16 @@ Painel {
                                           ? painel.texto(painel.previa.comprasNaoServe, "nota de fornecedor não serve", "notas de fornecedor não servem")
                                             + " para Compras (sem a autorização da SEFAZ, para outro CNPJ, devolução, NFC-e ou outro motivo): só os cadastros." : ""]
                                          .filter(x => !!x).join(" "),
-                                  exemplos: [], cor: Tema.papel }
+                                  exemplos: [] }
                             ] : []
-                            delegate: Rectangle {
+                            delegate: SuperficieCartao {
                                 id: linha
                                 required property var modelData
                                 visible: modelData.novos > 0 || modelData.ja > 0 || (modelData.mudam || 0) > 0 || (modelData.naoServe || 0) > 0
                                 Layout.fillWidth: true
                                 implicitHeight: coluna.implicitHeight + 20
                                 radius: Tema.raio
-                                color: modelData.novos > 0 ? modelData.cor : Tema.vela(0.35)
-                                palette.window: Tema.superficie(color)
+                                color: modelData.novos > 0 ? Tema.cartaoDestaque : Tema.cartao
                                 ColumnLayout {
                                     id: coluna
                                     x: 14

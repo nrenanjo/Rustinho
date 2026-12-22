@@ -4,7 +4,7 @@ apenas as cores padrão fazendo diferença entre a área interna e a externa."
 
 Confere no código (sem abrir o programa), nos três temas (cinza, roxo e AMOLED), nos três cartões de escolha
 (o da unidade, o da troca de unidade e o da EscolherOpcao; revisão 12, B2):
-  U1  o cartão de unidade não tem contorno em repouso (só o foco do teclado desenha a borda de 2 px);
+  U1  o cartão de unidade não tem contorno em repouso (o teclado destaca a base por dentro);
   U2  a cor do cartão em repouso é uma cor do Tema e fica pelo menos 1,2:1 do fundo da janelinha (Painel: pergaminho);
   U3  o texto do cartão (tinta) fica pelo menos 4,5:1 do cartão, e o do cartão atual (tintaAtual) do "atual".
 
@@ -59,17 +59,14 @@ def conferir():
     # Revisão 12 (B2): os três cartões de escolha, não só o da unidade: o da troca de unidade e o da EscolherOpcao.
     for arquivo, ident in CARTOES:
         q = open(os.path.join(QML, arquivo), encoding="utf-8").read()
-        m = re.search(r"id: " + ident + r"\b.*?background: Rectangle \{(.*?)\n\s*\}", q, re.S)
+        m = re.search(r"id: " + ident + r"\b.*?background: SuperficieCartao \{(.*?)\n\s*\}", q, re.S)
         if not m:
             raise RuntimeError(f"INSTRUMENTAÇÃO: não achei o fundo do cartão {ident} em {arquivo}")
         fundo = m.group(1)
         quem = f"{arquivo} {ident}"
-        borda = re.search(r"border\.width:\s*([^\n]+)", fundo)
-        ok(f"U1 {quem}: o cartão não tem contorno em repouso (só o foco desenha a borda)",
-           borda is not None and re.fullmatch(ident + r"\.visualFocus \? 2 : 0", borda.group(1).strip()) is not None,
-           borda.group(1).strip() if borda else "sem border.width")
-        cor = re.search(r"color:\s*" + ident + r"\.ativa \? Tema\.atual\s*:.*?: " + ident
-                        + r"\.hovered \? Tema\.botaoSobre : Tema\.(\w+)", fundo, re.S)
+        ok(f"U1 {quem} sem contorno com indicação de foco",
+           "border." not in fundo and f"focoDoCartao: {ident}.visualFocus" in fundo)
+        cor = re.search(r"color:\s*" + ident + r"\.ativa \? Tema\.atual\s*:.*?Tema\.cartao : Tema\.(\w+)", fundo, re.S)
         if not cor:
             raise RuntimeError(f"INSTRUMENTAÇÃO: não achei a cor do cartão {ident} em repouso")
         repouso = cor.group(1)

@@ -28,6 +28,7 @@ import telas_d09 as base  # noqa: E402
 import telas_navegacao_guiada as nav  # noqa: E402
 import telas_importar_cadastros as imp  # noqa: E402
 from telas_d09 import PROGRAMA  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":87")
 nav.TELA = base.TELA
@@ -37,7 +38,7 @@ NOTAS = int(os.environ.get("RUSTINHO_T023_NOTAS", "9000"))
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
 def casa_com_muitas_notas(raiz):
@@ -63,7 +64,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t023-fechamento-")
     os.makedirs(fotos, exist_ok=True)
     raiz = tempfile.mkdtemp(prefix="rustinho-t023-fechamento-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo, inconclusivo = True, []
 

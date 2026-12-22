@@ -250,7 +250,7 @@ ColumnLayout {
         objectName: "faixaRestauracaoInterrompida"
         visible: !!secao.b && !!secao.b.interrompida
         titulo: "A restauração parou no meio"
-        color: Tema.rosa
+        color: Tema.cartaoDestaque
         Layout.fillWidth: true
         Nota {
             text: secao.b && secao.b.interrompida && secao.b.interrompida.terminouAgora
@@ -290,7 +290,7 @@ ColumnLayout {
         readonly property bool ehAviso: true
         ProtecaoAviso { parent: situacaoBackup; visible: parent.comErro || !!(secao.b && secao.b.nuvem && (secao.b.situacao.nuvemErro || (secao.b.protecao && secao.b.protecao.nivel === 'critico'))) }
         readonly property bool comErro: !!secao.b && secao.b.situacao.erro !== ""
-        color: comErro ? Tema.rosa : Tema.verde
+        color: comErro ? Tema.cartaoDestaque : Tema.cartao
         Layout.fillWidth: true
         Linha {
             spacing: 18
@@ -385,7 +385,7 @@ ColumnLayout {
         ProtecaoAviso { parent: protecaoBackup.notaDoSubtitulo; visible: !!secao.b && !secao.b.temSenha }
         titulo: "Proteção"
         subtitulo: secao.b && secao.b.temSenha ? "trancado · abre com a senha de um gerente" : "ainda sem trancar"
-        color: secao.b && !secao.b.temSenha ? Tema.rosa : Tema.pergaminho
+        color: secao.b && !secao.b.temSenha ? Tema.cartaoDestaque : Tema.cartao
         Layout.fillWidth: true
         Nota {
             readonly property bool ehAviso: true
@@ -413,7 +413,6 @@ ColumnLayout {
         visible: Tema.celular
         titulo: "Google Drive"
         subtitulo: "fica com os computadores da loja"
-        color: Tema.azul
         corTitulo: Tema.azulEscuro
         Layout.fillWidth: true
         Nota {
@@ -432,7 +431,6 @@ ColumnLayout {
         ProtecaoAviso { parent: faixaDrive.notaDoSubtitulo; visible: !!secao.b && !secao.b.driveNaVersao }
         subtitulo: !secao.b ? "" : !secao.b.driveNaVersao ? "volta na versão 0.9.20"
                    : secao.b.drive ? "conectado · pasta “Rustinho Backup”" : "cópia fora da loja, de graça"
-        color: Tema.azul
         corTitulo: Tema.azulEscuro
         Layout.fillWidth: true
 
@@ -574,7 +572,6 @@ ColumnLayout {
     Faixa {
         titulo: "Onde e quando"
         subtitulo: Tema.celular ? "neste aparelho" : "neste computador"
-        color: Tema.pergaminho
         Layout.fillWidth: true
         Linha {
             spacing: 12
@@ -650,7 +647,6 @@ ColumnLayout {
     Faixa {
         titulo: "Restaurar"
         subtitulo: "voltar os dados para uma data"
-        color: Tema.pergaminho
         Layout.fillWidth: true
 
         RowLayout {
@@ -676,10 +672,9 @@ ColumnLayout {
         }
 
         // Senha diferente (backup antigo ou de outra loja).
-        Rectangle {
+        SuperficieCartao {
             visible: secao.pedirSenhaDe !== null
-            color: Tema.rosa
-            palette.window: Tema.superficie(color)
+            color: Tema.cartaoDestaque
             radius: Tema.raio
             Layout.fillWidth: true
             implicitHeight: linhaSenha.implicitHeight + 28

@@ -36,6 +36,7 @@ import time
 os.environ.setdefault("RUSTINHO_TELA", ":79")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_unidades as u  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base = u.base
 TELA = u.TELA
@@ -118,7 +119,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-geometria-")
     os.makedirs(fotos, exist_ok=True)
     modelo = tempfile.mkdtemp(prefix="rustinho-dados-geometria-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados = {}
 

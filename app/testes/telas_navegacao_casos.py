@@ -62,6 +62,7 @@ import _aux_nucleo  # noqa: E402
 import telas_d09 as base  # noqa: E402
 import telas_modo_seguro as seguro  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":88")
 TELA = base.TELA
@@ -71,7 +72,7 @@ PEDIDO = "você só consulta"
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def tecla_voltar_android():
@@ -1762,7 +1763,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = Placar()
     try:

@@ -28,7 +28,7 @@ ColumnLayout {
     // Por padrão não estica; quem usar decide (Layout.fillWidth: true).
     Layout.fillWidth: false
     // A superfície embaixo (0.9.18; veja Tema.superficie), como no Campo.
-    readonly property color superficie: Tema.roxo ? palette.window : Tema.fundo
+    readonly property color superficie: palette.window
 
     function abrirEscolha() {
         // Revisão 35, achado 8: sem opções, não abre uma janelinha vazia.
@@ -77,8 +77,8 @@ ColumnLayout {
         background: Rectangle {
             radius: Tema.raioCampo
             color: Tema.papel
-            border.width: combo.visualFocus || selecao.erro !== "" ? 2 : 0
-            border.color: selecao.erro !== "" ? Tema.vermelho : Tema.azulEscuro
+            border.width: combo.visualFocus || selecao.erro !== "" ? 2 : 1
+            border.color: selecao.erro !== "" ? Tema.vermelho : combo.visualFocus ? Tema.foco : Tema.bordaCampo
         }
         contentItem: Text {
             leftPadding: 12

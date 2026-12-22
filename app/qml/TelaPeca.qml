@@ -20,7 +20,8 @@ FocusScope {
     property var precos: []
     property var sugestoes: ({ marcas: [], categorias: [], montadoras: [], modelos: [], locais: [], unidades: [], origens: [], csosns: [] })
     property var tributacao: null
-    property bool alterado: false
+    property alias alterado: comparacao.alterado
+    RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
     // 016 T085 (dono, 09/12): depois de salvar aqui, sem nada mudado, o botão "Salvar" vira "Nova peça": a peça já
     // está guardada, então abrir uma ficha em branco não perde nada. O F2 continua só salvando (dono, 10/12).
     property bool salvouAqui: false
@@ -39,9 +40,9 @@ FocusScope {
     property bool guiarAoAbrir: false
     property bool voltarAoConcluir: false
     property string trabalhoDesativadoId: ""
-    property string rascunhoId: ""
-    property string rascunhoStatus: ""
-    property bool rascunhoFalhou: false
+    property alias rascunhoId: comparacao.rascunhoId
+    property alias rascunhoStatus: comparacao.rascunhoStatus
+    property alias rascunhoFalhou: comparacao.rascunhoFalhou
     // 016 T080: na janela baixa e estreita (ex.: 480x340), o topo (seta, nome e botões, com o olho) rola junto
     // com a ficha, como no Financeiro: fixo, ele ocupava mais da metade da altura e a ficha não tinha onde rolar
     // (dev1d P6 A3/A13 e A8). O Esc continua voltando. Só na fina: deitada e larga (ex.: 900x520) o topo cabe numa
@@ -86,7 +87,6 @@ FocusScope {
             return
         }
         preencher(r.dados)
-        fichaBase = coletar()
         if (rascunhoRecuperado && rascunhoRecuperado.estado) {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
@@ -108,7 +108,7 @@ FocusScope {
                     for (const c of m.conflitos)
                         m.ficha[c.chave] = escolhas[c.chave] === "agora" ? c.agora : c.anotado
                     restaurarRetrato(Object.assign({}, est, { ficha: m.ficha }))
-                    rascunhoStatus = status
+                    rascunhoStatus = alterado ? status : ""
                     Qt.callLater(() => {
                         if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
                             nome.focarNoFim()
@@ -118,7 +118,7 @@ FocusScope {
             }
             restaurarRetrato(m ? Object.assign({}, est, { ficha: m.ficha }) : est)
             guiarAoAbrir = true
-            rascunhoStatus = status
+            rascunhoStatus = alterado ? status : ""
         }
         carregando = false
     }
@@ -162,6 +162,7 @@ FocusScope {
         return {
             ficha: coletar(),
             base: fichaBase,
+            emOferta: emOferta.checked,
             blocoFiscal: blocoFiscal,
             mostrarOutros: mostrarOutros,
             rolagemY: rolagem.contentY,
@@ -185,20 +186,17 @@ FocusScope {
             criadoEm: criadoOriginal,
             verCustos: verCustosOriginal
         })
-        preencher(mesclada)
-        if (Array.isArray(f.precos)) {
-            Qt.callLater(() => {
-                for (let i = 0; i < repPrecos.count && i < f.precos.length; i++) {
-                    const linha = repPrecos.itemAt(i)
-                    const p = f.precos[i]
-                    if (linha && p) {
-                        if (p.lucro !== undefined)
-                            linha.campoLucro.texto = p.lucro
-                        if (p.preco !== undefined)
-                            linha.campoPreco.texto = p.preco
-                    }
-                }
-            })
+        preencher(mesclada, true)
+        // Uma oferta recém-marcada ainda pode não ter preço.
+        if (est.emOferta === true && f.ofertaPreco === "" && (!est.base || !est.base.ofertaPreco))
+            emOferta.checked = true
+        if (Array.isArray(f.codigosFornecedor)) {
+            for (let i = 0; i < repFornecedores.count; i++) {
+                const linha = repFornecedores.itemAt(i)
+                const c = f.codigosFornecedor.find(x => x.fornecedorId === linha.modelData.fornecedorId)
+                if (c && typeof c.codigo === "string")
+                    linha.campoCodigo.texto = c.codigo
+            }
         }
         if (typeof est.blocoFiscal === "string" && est.blocoFiscal !== "")
             blocoFiscal = est.blocoFiscal
@@ -206,12 +204,13 @@ FocusScope {
             mostrarOutros = est.mostrarOutros
         if (typeof est.rolagemY === "number")
             Qt.callLater(() => { rolagem.contentY = Math.max(0, Math.min(est.rolagemY, Math.max(0, rolagem.contentHeight - rolagem.height))) })
-        alterado = true
+        alterado = comparacao.mudou(dadosDaFicha())
     }
 
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
     function guardarRascunhoAgora(anotar) {
         timerRascunho.stop()
+        conferirAlteracao()
         if (!alterado || carregando || trabalhoDesativadoId !== "")
             return false
         const tituloPeca = nome.texto.trim() !== "" ? nome.texto.trim()
@@ -287,7 +286,9 @@ FocusScope {
         onTriggered: tela.guardarRascunhoAgora()
     }
 
-    function preencher(f) {
+    function preencher(f, retomando) {
+        const emCarga = carregando
+        carregando = true
         ficha = f
         nome.texto = f.nome
         codigo.texto = f.codigo
@@ -330,14 +331,28 @@ FocusScope {
         for (const q of f.equivalentes)
             equivalentes.append({ marca: q.marca, codigo: q.codigo })
         limparErros()
-        alterado = false
+        if (!retomando) {
+            fichaBase = coletar()
+            comparacao.fixar(dadosDaFicha())
+            alterado = false
+        }
+        carregando = emCarga
+    }
+
+    function dadosDaFicha() {
+        return Object.assign(coletar(), {emOferta: emOferta.checked})
+    }
+
+    function conferirAlteracao() {
+        if (!carregando)
+            comparacao.conferir(dadosDaFicha(), "peca", ficha ? ficha.id : "", trabalhoDesativadoId)
     }
 
     function coletar() {
         const listaPrecos = []
         for (let i = 0; i < repPrecos.count; i++) {
             const linha = repPrecos.itemAt(i)
-            listaPrecos.push({ tabela: linha.tabela, nome: linha.nome || "", lucro: linha.lucroTexto, preco: linha.precoTexto })
+            listaPrecos.push({ tabela: linha.tabela, nome: linha.nome || "", lucro: linha.campoLucro.texto, preco: linha.campoPreco.texto })
         }
         const listaAplicacoes = []
         for (let i = 0; i < aplicacoes.count; i++) {
@@ -582,7 +597,6 @@ FocusScope {
                 if (s.ok)
                     sugestoes = s.dados
                 preencher(r.dados)
-                fichaBase = coletar()
                 produtoId = r.dados.id
                 tela.salvouAqui = true
                 guardaNovaPeca.restart()
@@ -715,8 +729,11 @@ FocusScope {
 
     function marcarAlterado() {
         if (!carregando) {
-            alterado = true
-            timerRascunho.restart()
+            conferirAlteracao()
+            if (alterado)
+                timerRascunho.restart()
+            else
+                timerRascunho.stop()
             if (janela)
                 janela.reavaliarValidacaoProgressiva(tela)
         }
@@ -747,6 +764,7 @@ FocusScope {
     }
 
     function aoEsc() {
+        conferirAlteracao()
         if (trabalhoDesativadoId !== "") {
             const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Peça")
             janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
@@ -941,7 +959,6 @@ FocusScope {
 
                     Faixa {
                         titulo: tela.servico ? "Serviço" : "Peça"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
 
                         Nota {
@@ -1191,7 +1208,6 @@ FocusScope {
                         visible: !tela.servico
                         titulo: "Aplicações"
                         subtitulo: "em quais carros esta peça serve"
-                        color: Tema.azul
                         Layout.fillWidth: true
 
                         RowLayout {
@@ -1239,7 +1255,6 @@ FocusScope {
                         visible: !tela.servico
                         titulo: "Equivalências"
                         subtitulo: "a mesma peça em outras marcas"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
 
                         Repeater {
@@ -1273,7 +1288,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Mais detalhes"
-                        color: Tema.azul
                         Layout.fillWidth: true
 
                         Linha {
@@ -1330,7 +1344,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Preços"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
 
@@ -1441,7 +1454,6 @@ FocusScope {
                     Faixa {
                         visible: !tela.servico
                         titulo: "Estoque"
-                        color: Tema.azul
                         Layout.fillWidth: true
 
                         RowLayout {
@@ -1572,7 +1584,6 @@ FocusScope {
                     Faixa {
                         titulo: "Fiscal"
                         subtitulo: "para a nota"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
 
                         Pilulas {
@@ -1631,14 +1642,13 @@ FocusScope {
                                     tela.atualizarTributacao()
                                 }
                             }
-                            Rectangle {
+                            SuperficieCartao {
                                 id: quadroFiscal
                                 readonly property bool ehAviso: true
                                 ProtecaoAviso { parent: rolagem.contentItem; limite: quadroFiscal; visible: quadroFiscal.visible && !!tela.tributacao && tela.tributacao.alerta !== '' }
                                 visible: !!tela.tributacao
                                 radius: Tema.raioCampo
-                                color: tela.tributacao && tela.tributacao.alerta !== "" ? Tema.rosa : Tema.vela(0.35)
-                                palette.window: Tema.superficie(color)
+                                color: Tema.cartaoDestaque
                                 implicitHeight: textoFiscal.implicitHeight + 22
                                 Layout.fillWidth: true
                                 ColumnLayout {
@@ -1855,7 +1865,6 @@ FocusScope {
                     Faixa {
                         visible: !tela.nova
                         titulo: "Histórico"
-                        color: Tema.azul
                         espacamento: 10
                         Layout.fillWidth: true
 

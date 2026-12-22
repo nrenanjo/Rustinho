@@ -85,17 +85,16 @@ Painel {
                     Layout.fillWidth: true
                     Repeater {
                         model: janelinha.metas
-                        delegate: Rectangle {
+                        delegate: SuperficieCartao {
                             id: meta
                             required property var modelData
                             required property int index
                             Layout.fillWidth: true
                             implicitHeight: col.implicitHeight + 20
                             radius: Tema.raio
-                            // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                            readonly property bool par: (index + 1) % 2 === 0 && !modelData.atingida
-                            color: modelData.atingida ? Tema.verde : Tema.faixa(meta.par)
-                            palette.window: Tema.superficie(color)
+
+                            readonly property bool par: (index + 1) % 2 === 0
+                            color: Tema.cartaoAlternado(meta.par)
                             ColumnLayout {
                                 id: col
                                 anchors.fill: parent
@@ -108,7 +107,7 @@ Painel {
                                     Text {
                                         text: meta.modelData.indicadorNome + " · " + meta.modelData.vendedor
                                         textFormat: Text.PlainText
-                                        color: Tema.tintaDaFaixa(meta.par)
+                                        color: Tema.tintaNo(meta.color)
                                         font.family: Tema.texto
                                         font.weight: Font.DemiBold
                                         font.pixelSize: 15
@@ -119,7 +118,7 @@ Painel {
                                     Text {
                                         text: meta.modelData.percentual || "—"
                                         textFormat: Text.PlainText
-                                        color: meta.modelData.atingida ? Tema.verdeEscuroDaFaixa(meta.par) : Tema.tintaDaFaixa(meta.par)
+                                        color: meta.modelData.atingida ? Tema.verdeEscuroNo(meta.color) : Tema.tintaNo(meta.color)
                                         font.family: Tema.titulo
                                         font.weight: Font.Bold
                                         font.pixelSize: janelinha.estreita ? 17 : 20
@@ -149,7 +148,7 @@ Painel {
                                           + " de " + (Tema.oculto && meta.modelData.unidade === "R$" ? "•••" : meta.modelData.meta)
                                           + (meta.modelData.diferenca && !Tema.oculto ? "  ·  diferença " + meta.modelData.diferenca : "")
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaSuaveDaFaixa(meta.par)
+                                    color: Tema.tintaSuaveNo(meta.color)
                                     font.family: Tema.serifa
                                     font.italic: true
                                     font.pixelSize: 13

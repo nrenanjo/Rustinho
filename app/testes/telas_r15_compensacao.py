@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 from telas_d09 import TELA, Rustinho, conferir, montar_loja, simples, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 AGORA = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
 DEPOIS = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '+1 second')"
@@ -53,7 +54,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="fotos-r15-")
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-r15-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     tudo_certo = True
     try:

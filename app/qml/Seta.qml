@@ -45,17 +45,13 @@ Button {
         }
     }
 
-    // Vidro roxo (ordem visual §9): um roxo translúcido redondo, com
-    // contorno fino e um brilho na metade de cima; claro sobre o fundo roxo
-    // ou escuro, roxo sobre um painel claro (Tema.vidroNo). Mouse em cima e
-    // apertado deixam o vidro mais denso; o foco do teclado, o contorno de
-    // destaque.
+    // O vidro fica mais denso com o foco do teclado.
     background: Rectangle {
         radius: height / 2
         color: seta.down ? Tema.vidroBaixoNo(seta.superficie)
-                         : seta.hovered ? Tema.vidroSobreNo(seta.superficie) : Tema.vidroNo(seta.superficie)
-        border.width: seta.visualFocus ? 2 : 1
-        border.color: seta.visualFocus ? Tema.azulEscuroNo(seta.superficie) : Tema.vidroBordaNo(seta.superficie)
+                         : seta.hovered || seta.visualFocus ? Tema.vidroSobreNo(seta.superficie) : Tema.vidroNo(seta.superficie)
+        border.width: seta.visualFocus ? 2 : 0
+        border.color: Tema.tintaNo(seta.superficie)
         Rectangle {
             anchors.left: parent.left
             anchors.right: parent.right

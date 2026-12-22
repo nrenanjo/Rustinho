@@ -10,9 +10,7 @@ Este roteiro confere, no código (sem abrir o programa), nos temas claros (cinza
 claro, que lá já aparece):
   C1  o trilho vazio fica pelo menos 1,2:1 de cada cartão do Painel (pergaminho, azul e verde);
   C2  a barra cheia (sem o mouse em cima) fica pelo menos 3:1 de cada cartão (gráfico: WCAG 1.4.11);
-  C3  no cinza, os cartões do Painel (Faixa e CartaoNumero dentro do TelaPainel, e as contas do Resumo) têm contorno,
-      e o contorno fica pelo menos 1,3:1 do fundo da tela e do cartão;
-  C4  o contorno só vale no Painel: fora dele (o padrão do Faixa e do CartaoNumero), nada muda.
+  C3  a superfície comum é opaca, sem contorno e tem sombra. Provado em qml_t019_min.py.
 
     python3 app/testes/contraste_painel_016.py
 """
@@ -88,7 +86,7 @@ def main():
         fundo = cor_do_tema(tema, "fundo")
         destaque = cor_do_tema(tema, "azulEscuro")
         verde_escuro = cor_do_tema(tema, "verdeEscuro")
-        for nome_cartao in ("pergaminho", "azul", "verde"):
+        for nome_cartao in ("pergaminho", "azul", "verde", "cartao", "cartaoDestaque"):
             cartao = cor_do_tema(tema, nome_cartao)
             if funcao == "vela":
                 cor_trilho = misturar([1, 1, 1], alfa, cartao)
@@ -97,28 +95,18 @@ def main():
                 cor_trilho = misturar(cima, a, cartao)
             c1 = contraste(cor_trilho, cartao)
             ok(f"C1 {tema}/{nome_cartao}: trilho vazio {c1:.2f}:1 do cartão (≥ 1,2)", c1 >= 1.2, f"{funcao}({alfa})")
-            cor_barra = verde_escuro if nome_cartao == "verde" else destaque
-            c2 = contraste(misturar(cor_barra, opacidade, cor_trilho), cartao)
-            ok(f"C2 {tema}/{nome_cartao}: barra cheia {c2:.2f}:1 do cartão (≥ 3)", c2 >= 3, f"opacidade {opacidade}")
-        if tema == "dely":
-            borda = cor_do_tema(tema, "bordaCartao")
-            for nome_cartao in ("pergaminho", "azul", "verde"):
-                cartao = cor_do_tema(tema, nome_cartao)
-                c3 = min(contraste(borda, fundo), contraste(borda, cartao))
-                ok(f"C3 cinza/{nome_cartao}: contorno {c3:.2f}:1 do fundo e do cartão (≥ 1,3)", c3 >= 1.3)
+            for cor_barra in (destaque, verde_escuro):
+                c2 = contraste(misturar(cor_barra, opacidade, cor_trilho), cartao)
+                ok(f"C2 {tema}/{nome_cartao} {cor_barra}: barra cheia {c2:.2f}:1 do cartão (≥ 3)", c2 >= 3)
 
-    painel = ler("TelaPainel.qml")
-    ok("C3: o TelaPainel marca os cartões de dentro para ter contorno",
-       re.search(r"readonly property bool cartoesComContorno: true", painel) is not None)
-    for nome in ("Faixa.qml", "CartaoNumero.qml"):
-        t = ler(nome)
-        ok(f"C3/C4: {nome} tem contorno só quando está no Painel (padrão: sem)",
-           "property bool contorno: false" in t and "cartoesComContorno" in t
-           and re.search(r"border\.width: contorno && !Tema\.roxo && !Tema\.escuro \? 1 : 0", t) is not None
-           and "border.color: Tema.bordaCartao" in t)
+    for nome in ("Faixa", "CartaoNumero", "CartaoFuncao", "CartaoNotificacao"):
+        q = ler(nome + ".qml")
+        ok("C3 " + nome, "SuperficieCartao {" in q and "border.width:" not in q)
     resumo = ler("SecaoResumo.qml")
-    ok("C3: as contas do Resumo (A receber, A pagar) têm contorno no cinza",
-       re.search(r"id: conta\n(?:.*\n){0,8}?\s*border\.width: !Tema\.roxo && !Tema\.escuro \? 1 : 0", resumo) is not None)
+    ok("C3 contas", re.search(r"delegate: SuperficieCartao \{\s*id: conta\b", resumo))
+    base = ler("SuperficieCartao.qml")
+    ok("C3 base", "border.width: 0" in base and "Tema.sombraCartao" in base)
+    ok("C4 sem exceção no Painel", "cartoesComContorno" not in ler("TelaPainel.qml"))
 
     print("\nRESULTADO: " + ("APROVADO" if certo else "REPROVADO"))
     sys.exit(0 if certo else 1)

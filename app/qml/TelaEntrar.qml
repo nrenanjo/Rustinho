@@ -119,7 +119,7 @@ FocusScope {
 
                 Repeater {
                     model: tela.usuarios
-                    delegate: Rectangle {
+                    delegate: SuperficieCartao {
                         id: cartao
                         required property var modelData
                         required property int index
@@ -128,12 +128,10 @@ FocusScope {
                         width: Tema.estreito ? Math.floor((cartoes.width - cartoes.spacing) / 2) : 210
                         height: Tema.estreito ? 96 : 128
                         radius: Tema.raio
-                        // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
+
                         readonly property bool par: (index + 1) % 2 === 0
-                        color: marcado ? Tema.atual : Tema.faixa(cartao.par)
-                        palette.window: Tema.superficie(color)
-                        border.width: foco.activeFocus ? 2 : 0
-                        border.color: Tema.azulEscuroDaFaixa(cartao.par && !marcado)
+                        color: marcado ? Tema.atual : Tema.cartaoAlternado(cartao.par)
+                        focoDoCartao: foco.activeFocus
 
                         Text {
                             x: 18
@@ -146,7 +144,7 @@ FocusScope {
                             font.italic: true
                             font.weight: Font.DemiBold
                             font.pixelSize: Tema.estreito ? 48 : 64
-                            color: cartao.marcado ? Tema.tintaAtual : Tema.douradoDaFaixa(cartao.par)
+                            color: cartao.marcado ? Tema.tintaAtual : Tema.douradoNo(cartao.color)
                         }
                         Text {
                             id: nomeDoCartao
@@ -159,7 +157,7 @@ FocusScope {
                             font.family: Tema.titulo
                             font.weight: Font.Bold
                             font.pixelSize: Tema.estreito ? 22 : 26
-                            color: cartao.marcado ? Tema.tintaAtual : Tema.tintaDaFaixa(cartao.par)
+                            color: cartao.marcado ? Tema.tintaAtual : Tema.tintaNo(cartao.color)
                             elide: Text.ElideRight
                         }
                         Item {

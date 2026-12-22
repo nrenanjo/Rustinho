@@ -87,16 +87,15 @@ FocusScope {
                 Layout.fillWidth: true
                 Repeater {
                     model: [
-                        { titulo: "Mais vendidas (quantidade)", lista: "porQuantidade", campo: "quantidade", cor: Tema.azul, dinheiro: false },
-                        { titulo: "Maior receita líquida", lista: "porReceita", campo: "receita", cor: Tema.pergaminho, dinheiro: true },
-                        { titulo: "Maior lucro bruto", lista: "porLucro", campo: "lucro", cor: Tema.verde, dinheiro: true },
-                        { titulo: "Maior margem", lista: "porMargem", campo: "margem", cor: Tema.azul, dinheiro: false }
+                        { titulo: "Mais vendidas (quantidade)", lista: "porQuantidade", campo: "quantidade", dinheiro: false },
+                        { titulo: "Maior receita líquida", lista: "porReceita", campo: "receita", dinheiro: true },
+                        { titulo: "Maior lucro bruto", lista: "porLucro", campo: "lucro", dinheiro: true },
+                        { titulo: "Maior margem", lista: "porMargem", campo: "margem", dinheiro: false }
                     ]
                     delegate: Faixa {
                         id: ranking
                         required property var modelData
                         titulo: modelData.titulo
-                        color: modelData.cor
                         espacamento: 10
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignTop
@@ -124,7 +123,6 @@ FocusScope {
             Faixa {
                 titulo: "Vendedores"
                 subtitulo: secao.r ? secao.r.criterioVendedor : ""
-                color: Tema.pergaminho
                 espacamento: 6
                 Layout.fillWidth: true
                 RowLayout {

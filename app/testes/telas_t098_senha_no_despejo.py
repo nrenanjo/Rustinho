@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 import telas_unidades as u  # noqa: E402
+import tela_virtual  # noqa: E402
 
 TELA = base.TELA
 
@@ -45,7 +46,7 @@ def main():
     # Letras e números sorteados, com letra nos dois tipos: não se confunde com nada da tela.
     sorteio = random.SystemRandom()
     falsa = "Zq" + "".join(sorteio.choice(string.ascii_letters + string.digits) for _ in range(10)) + "7w"
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     res = {}
     rr = None

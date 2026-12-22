@@ -77,19 +77,18 @@ FocusScope {
                 spacing: 8
                 model: secao.contas
                 boundsBehavior: Flickable.StopAtBounds
-                delegate: Rectangle {
+                delegate: SuperficieCartao {
                     id: cartao
                     required property var modelData
                     required property int index
                     readonly property bool escolhida: modelData.id === secao.contaId
-                    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
+
                     readonly property bool par: (index + 1) % 2 === 0
-                    readonly property color base: Tema.faixa(par)
+                    readonly property color base: Tema.cartaoAlternado(par)
                     width: lista.width
                     implicitHeight: 82
                     radius: Tema.raio
-                    color: escolhida ? Tema.atual : sobre.hovered ? Qt.darker(base, 1.04) : base
-                    palette.window: Tema.superficie(color)
+                    color: escolhida ? Tema.atual : sobre.hovered ? Tema.cartaoSobre(base) : base
                     ColumnLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 20
@@ -103,7 +102,7 @@ FocusScope {
                             Text {
                                 text: cartao.modelData.nome
                                 textFormat: Text.PlainText
-                                color: cartao.escolhida ? Tema.tintaAtual : Tema.tintaDaFaixa(cartao.par)
+                                color: cartao.escolhida ? Tema.tintaAtual : Tema.tintaNo(cartao.color)
                                 font.family: Tema.titulo
                                 font.weight: Font.Bold
                                 font.pixelSize: 22
@@ -112,7 +111,7 @@ FocusScope {
                             }
                             Text {
                                 text: cartao.modelData.ativo ? (cartao.modelData.tipo === "banco" ? "banco" : "dinheiro") : "desativada"
-                                color: cartao.escolhida ? Tema.claroSuave(0.7) : Tema.apagadoDaFaixa(cartao.par)
+                                color: cartao.escolhida ? Tema.claroSuave(0.7) : Tema.apagadoNo(cartao.color)
                                 font.family: Tema.serifa
                                 font.italic: true
                                 font.pixelSize: 13
@@ -122,7 +121,7 @@ FocusScope {
                             text: "R$ " + Tema.valor(cartao.modelData.saldo)
                             textFormat: Text.PlainText
                             color: cartao.escolhida ? (cartao.modelData.saldo.startsWith("-") ? Tema.vermelhoSobre : Tema.tintaAtual)
-                                                    : (cartao.modelData.saldo.startsWith("-") ? Tema.vermelhoDaFaixa(cartao.par) : Tema.tintaDaFaixa(cartao.par))
+                                                    : (cartao.modelData.saldo.startsWith("-") ? Tema.vermelhoNo(cartao.color) : Tema.tintaNo(cartao.color))
                             font.family: Tema.texto
                             font.weight: Font.Bold
                             font.pixelSize: 20
@@ -156,13 +155,11 @@ FocusScope {
         }
 
         // O extrato
-        Rectangle {
+        SuperficieCartao {
             visible: !Tema.estreito || secao.parte === "extrato"
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: Tema.raio
-            color: Tema.pergaminho
-            palette.window: Tema.superficie(color)
 
             ColumnLayout {
                 anchors.fill: parent

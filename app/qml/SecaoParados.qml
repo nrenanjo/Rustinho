@@ -87,13 +87,12 @@ FocusScope {
                     prefixo: pode ? "R$ " : ""
                     valor: secao.dados ? (pode ? secao.dados.valor : "—") : ""
                     nota: secao.dados && !pode ? "só o gerente" : "pelo custo"
-                    cor: Tema.rosa
+                    cor: Tema.cartaoDestaque
                 }
                 CartaoNumero {
                     rotulo: "Nunca venderam"
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.nuncaVenderam) : ""
-                    cor: Tema.azul
                 }
             }
 

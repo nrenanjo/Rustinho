@@ -135,19 +135,19 @@ REVISADOS = {
     "Aparencia": "mensagem.ColumnLayout",
     "AreaTexto": "TextArea cor.Rectangle cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
     "ArrastoLista": "Binding*2 Connections*2",
-    "Aviso": "Image corLiteral*4 id=aviso id=textoDoAviso id=tituloDoAviso inicioAviso*2 mensagem.ColumnLayout mensagem.Rectangle mensagem.Text*4 objectName=cartaoDoAviso objectName=iconeDoAviso*2 objectName=tempoDoAviso objectName=textoDoAviso objectName=tituloDoAviso textoViaPropriedade*2",
+    "Aviso": "Image id=aviso id=textoDoAviso id=tituloDoAviso inicioAviso*2 mensagem.ColumnLayout mensagem.SuperficieCartao mensagem.Text*4 objectName=cartaoDoAviso objectName=iconeDoAviso*2 objectName=tempoDoAviso objectName=textoDoAviso objectName=tituloDoAviso textoViaPropriedade*2",
     "Balao": "",
     "Botao": "cor.Rectangle",
-    "BotaoCartao": "corLiteral*9",
+    "BotaoCartao": "",
     "Cabecalho": "Binding Popup",
     "Campo": "Connections Popup cor.ColumnLayout cor.Rectangle cor.Rotulo cor.Text corLiteral diagnostico.Text mensagem.Text protegido.Text",
     "CampoNumero": "Campo",
     "CartaoFuncao": "Image",
-    "CartaoNotificacao": "Image corLiteral*7",
+    "CartaoNotificacao": "Image cor.SuperficieCartao",
     "CartaoNumero": "",
     "Chip": "",
     "ClassificarCategorias": "Nota*2 ScrollBar Selecao TextoErro diagnostico.TextoErro mensagem.Nota*2 protegido.Nota*2",
-    "ConflitoCnpj": "Faixa*4 Nota*6 ScrollBar*2 cor.Faixa cor.Rectangle id=avisoNadaGravado mensagem.Faixa mensagem.Nota*2 mensagem.Rectangle protegido.Faixa protegido.Nota",
+    "ConflitoCnpj": "Faixa*4 Nota*6 ScrollBar*2 cor.Faixa id=avisoNadaGravado mensagem.Faixa mensagem.Nota*2 mensagem.SuperficieCartao protegido.Faixa protegido.Nota protegido.SuperficieCartao",
     "CopiasDeTrabalho": "",
     "DetalheDre": "Nota*2 ScrollBar TextoErro cor.Text diagnostico.TextoErro mensagem.Text protegido.Text",
     "Dialogo": "mensagem.Painel mensagem.Text",
@@ -187,7 +187,7 @@ REVISADOS = {
     "MetasDre": "Campo Nota*2 ScrollBar Selecao*3 TextoErro diagnostico.TextoErro",
     "Movimento": "Connections",
     "Nota": "",
-    "Notificacao": "DragHandler Image corLiteral*16 mensagem.BotaoNotificacao*4 mensagem.Item mensagem.Rectangle mensagem.Repeater mensagem.Text*3 objectName=cartaoNotificacao",
+    "Notificacao": "DragHandler Image cor.Item mensagem.BotaoCartao*4 mensagem.Item mensagem.Rectangle mensagem.Repeater mensagem.Text*3 objectName=cartaoNotificacao",
     "Olho": "corLiteral",
     "Painel": "Connections Popup",
     "PainelCheques": "Campo*4 cor.Text diagnostico.Text mensagem.Text protegido.Text",
@@ -199,32 +199,32 @@ REVISADOS = {
     "ProtecaoAviso": "",
     "RascunhoDaTela": "",
     "Rotulo": "",
-    "SecaoBackup": "Campo*4 Faixa*7 Nota*18 TextEdit cor.Chip cor.Faixa*3 cor.Nota cor.Rectangle*2 cor.Text*2 diagnostico.Nota diagnostico.Repeater id=restauracaoInterrompida mensagem.Faixa*4 mensagem.Nota*5 mensagem.Text objectName=faixaRestauracaoInterrompida protegido.Faixa*4 protegido.Nota*5 protegido.Text",
+    "SecaoBackup": "Campo*4 Faixa*7 Nota*18 TextEdit cor.Chip cor.Nota cor.Rectangle cor.Text*2 diagnostico.Nota diagnostico.Repeater id=restauracaoInterrompida mensagem.Faixa*4 mensagem.Nota*5 mensagem.Text objectName=faixaRestauracaoInterrompida protegido.Faixa*4 protegido.Nota*5 protegido.Text",
     "SecaoCheques": "Campo*2 Nota*3 ScrollBar Selecao TextoErro*2 cor.CartaoNumero cor.Chip cor.Rectangle cor.Text diagnostico.TextoErro*2",
     "SecaoClientes": "Nota*2 ScrollBar cor.Chip cor.Text",
     "SecaoComissoes": "Campo*3 Nota*3 ScrollBar TextoErro*2 diagnostico.TextoErro*2",
     "SecaoComprar": "Campo*2 Nota*2 ScrollBar cor.CartaoNumero cor.Chip*2",
     "SecaoContas": "Campo*9 Nota*7 ScrollBar Selecao*3 TextoErro*4 cor.Text*3 diagnostico.TextoErro*4",
-    "SecaoDre": "Faixa*7 Nota*5 ScrollBar cor.Faixa*2 cor.FocusScope cor.LinhaRanking cor.Text*4 mensagem.Faixa*2 mensagem.Nota mensagem.Repeater mensagem.Text protegido.Faixa*2 protegido.Nota protegido.Text",
+    "SecaoDre": "Faixa*7 Nota*5 ScrollBar cor.LinhaRanking cor.Text*4 mensagem.Faixa*2 mensagem.Nota mensagem.Repeater mensagem.Text protegido.Faixa*2 protegido.Nota protegido.Text",
     "SecaoEncomendas": "Campo*6 Nota*2 ScrollBar TextoErro cor.CartaoNumero cor.Chip*2 diagnostico.TextoErro mensagem.CartaoNumero mensagem.FocusScope",
-    "SecaoFluxo": "Campo*2 Nota*4 ScrollBar*2 TextoErro cor.CartaoNumero*2 cor.Text*2 diagnostico.TextoErro mensagem.Text protegido.Text",
-    "SecaoFornecedores": "Nota ScrollBar cor.CartaoNumero cor.Text",
+    "SecaoFluxo": "Campo*2 Nota*4 ScrollBar*2 TextoErro cor.CartaoNumero cor.Text*2 diagnostico.TextoErro mensagem.Text protegido.Text",
+    "SecaoFornecedores": "Nota ScrollBar cor.Text",
     "SecaoIndicadores": "Campo Faixa*2 Nota*5 ScrollBar mensagem.Nota protegido.Nota",
     "SecaoNotasFiscais": "Campo*3 Faixa Nota*4 Selecao*3 TextEdit cor.Rectangle id=mensagemSefaz mensagem.Botao*2 mensagem.Nota mensagem.Rectangle*2 mensagem.TextEdit protegido.Botao protegido.Nota protegido.Rectangle*2",
     "SecaoPagamentos": "Faixa Nota*2",
     "SecaoPagar": "Campo*21 Nota*7 ScrollBar*3 Selecao*3 TextoErro*4 cor.CartaoNumero*2 cor.Nota diagnostico.TextoErro*4",
-    "SecaoParados": "Campo*2 Nota*2 ScrollBar cor.CartaoNumero",
-    "SecaoResumo": "Faixa*7 Nota*3 ScrollBar cor.CartaoNumero*3 cor.Faixa cor.Repeater cor.Text id=atencaoResumo inicioAviso mensagem.CartaoNumero*2 mensagem.Faixa mensagem.Nota mensagem.Repeater protegido.CartaoNumero*2 protegido.Faixa protegido.Nota",
+    "SecaoParados": "Campo*2 Nota*2 ScrollBar",
+    "SecaoResumo": "Faixa*7 Nota*3 ScrollBar cor.CartaoNumero*3 cor.Text id=atencaoResumo inicioAviso mensagem.CartaoNumero*2 mensagem.Faixa mensagem.Nota mensagem.Repeater protegido.CartaoNumero*2 protegido.Faixa protegido.Nota",
     "SecaoVendidos": "Campo Nota ScrollBar cor.Chip cor.Text",
     "SeguirFoco": "Connections",
     "Selecao": "ComboBox Popup cor.Rectangle cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
     "Seta": "",
     "TelaBoasVindas": "Campo*6 Faixa*3 Nota*5 ScrollBar mensagem.Nota protegido.Nota",
     "TelaCaixa": "Campo*4 Connections*2 Faixa*8 Nota*9 ScrollBar Selecao*2 cor.Rotulo mensagem.Nota protegido.Nota",
-    "TelaCompra": "Campo*5 Faixa*5 Nota*8 ScrollBar Selecao TextEdit*2 cor.Faixa cor.Nota*2 cor.Rectangle cor.Rotulo cor.Text*2 id=avisoConferencia id=avisoTopo id=textoAviso inicioAviso*2 mensagem.Botao mensagem.Faixa mensagem.Item mensagem.Nota mensagem.Rectangle*2 mensagem.Text*2 protegido.Faixa protegido.Nota protegido.Rectangle*2",
+    "TelaCompra": "Campo*5 Faixa*5 Nota*8 ScrollBar Selecao TextEdit*2 cor.Faixa cor.Nota*2 cor.Rotulo cor.Text*2 id=avisoConferencia id=avisoTopo id=textoAviso inicioAviso*2 mensagem.Botao mensagem.Faixa mensagem.Item mensagem.Nota mensagem.SuperficieCartao*2 mensagem.Text*2 protegido.Faixa protegido.Nota protegido.SuperficieCartao*2",
     "TelaCompras": "Campo Nota*3 ScrollBar*3 diagnostico.CartaoNotificacao inicioAviso mensagem.BotaoCartao mensagem.FocusScope mensagem.Text",
-    "TelaConfiguracoes": "Campo*25 Faixa*21 Image Nota*40 ScrollBar Selecao*2 TextEdit*2 cor.Faixa*2 cor.Nota*2 cor.Rectangle*3 cor.Rotulo cor.Text*11 diagnostico.Text inicioAviso*4 mensagem.Faixa*3 mensagem.FocusScope mensagem.Linha mensagem.Nota*17 mensagem.Text*14 protegido.Faixa*3 protegido.Nota*17 protegido.Text*14",
-    "TelaDevolucao": "Campo*2 Connections Faixa*3 Nota*5 ScrollBar TextoErro cor.Rectangle cor.Rotulo cor.Text diagnostico.TextoErro",
+    "TelaConfiguracoes": "Campo*25 Faixa*21 Image Nota*40 ScrollBar Selecao*2 TextEdit*2 cor.Nota*2 cor.Rectangle*3 cor.Rotulo cor.Text*11 diagnostico.Text inicioAviso*4 mensagem.Faixa*3 mensagem.FocusScope mensagem.Linha mensagem.Nota*17 mensagem.Text*14 protegido.Faixa*3 protegido.Nota*17 protegido.Text*14",
+    "TelaDevolucao": "Campo*2 Connections Faixa*3 Nota*5 ScrollBar TextoErro cor.Rotulo cor.Text diagnostico.TextoErro",
     "TelaEntrar": "Campo Nota ScrollBar cor.Text",
     "TelaEstoque": "",
     "TelaEtiquetas": "Campo*4 Faixa*5 Nota*4 ScrollBar cor.Chip cor.Faixa cor.Rotulo corLiteral*6 mensagem.Faixa mensagem.Text protegido.Faixa protegido.Text",
@@ -233,10 +233,10 @@ REVISADOS = {
     "TelaInicio": "Campo Faixa Nota*5 ScrollBar cor.Nota id=aviso.id*3 inicioAviso mensagem.Faixa mensagem.FocusScope mensagem.Nota mensagem.RowLayout objectName=avisoQuedaRascunhos protegido.Faixa",
     "TelaJuntar": "Campo*3 Faixa*3 Nota*5 ScrollBar cor.Nota cor.Text diagnostico.Nota diagnostico.Text inicioAviso mensagem.Nota*2 mensagem.Text protegido.Nota*2 protegido.Text",
     "TelaOrcamentos": "Campo Nota ScrollBar",
-    "TelaOrdem": "Campo*11 Faixa*3 Nota ScrollBar Selecao TextoErro*2 cor.Rectangle*2 cor.Rotulo*2 cor.Text*4 diagnostico.TextoErro*2",
+    "TelaOrdem": "Campo*11 Faixa*3 Nota ScrollBar Selecao TextoErro*2 cor.Rectangle cor.Rotulo*2 cor.Text*4 diagnostico.TextoErro*2",
     "TelaOrdens": "Campo Nota ScrollBar cor.FocusScope cor.Text*2",
     "TelaPainel": "Campo*2 Selecao",
-    "TelaPeca": "Balao Campo*24 Faixa*8 Nota*14 ScrollBar Selecao*7 cor.Nota*2 cor.Rectangle cor.Rotulo*2 cor.Text*2 inicioAviso mensagem.Balao mensagem.FocusScope mensagem.Nota*4 mensagem.Rectangle mensagem.Rotulo*2 mensagem.Text protegido.Balao protegido.Nota*3 protegido.Rectangle protegido.Rotulo*2 protegido.Text",
+    "TelaPeca": "Balao Campo*24 Faixa*8 Nota*14 ScrollBar Selecao*7 cor.Nota*2 cor.Rotulo*2 cor.Text*2 inicioAviso mensagem.Balao mensagem.FocusScope mensagem.Nota*4 mensagem.Rotulo*2 mensagem.SuperficieCartao mensagem.Text protegido.Balao protegido.Nota*3 protegido.Rotulo*2 protegido.SuperficieCartao protegido.Text",
     "TelaPecas": "Campo Nota ScrollBar",
     "TelaPendenciasXml": "Faixa*10 Nota*30 ScrollBar*5 Selecao cor.Nota*3 cor.Rectangle cor.Rotulo*2 diagnostico.Nota inicioAviso mensagem.Faixa mensagem.FocusScope mensagem.Nota*10 objectName=avisoDescarte objectName=avisoRestaurado objectName=erroEscolha protegido.Faixa protegido.Nota*10",
     "TelaPessoa": "Campo*16 Faixa*7 Nota*2 ScrollBar Selecao cor.Rotulo*2 cor.Text inicioAviso*9 mensagem.FocusScope mensagem.Text protegido.Text",
@@ -245,15 +245,16 @@ REVISADOS = {
     "TelaReceber": "Campo*9 Nota*8 ScrollBar*5 cor.Repeater cor.Rotulo cor.Text*4 diagnostico.Text*3 mensagem.Rotulo mensagem.Text*3 protegido.Rotulo protegido.Text*3",
     "TelaTrocas": "Campo Nota*2 ScrollBar*3 cor.Text",
     "TelaUsuarios": "Campo*5 Connections Faixa Nota*8 ScrollBar cor.Text inicioAviso mensagem.Nota*4 protegido.Nota*4",
-    "TelaVenda": "Campo Faixa Nota*2 ScrollBar cor.Rectangle cor.Text*2 id=aviso mensagem.Rectangle mensagem.Text protegido.Rectangle",
+    "TelaVenda": "Campo Faixa Nota*2 ScrollBar cor.Text*2 id=aviso mensagem.SuperficieCartao mensagem.Text protegido.SuperficieCartao",
     "TelaVender": "Balao Campo*8 Faixa*2 Nota*6 ScrollBar*3 Selecao cor.Rectangle cor.Rotulo cor.Text*6 diagnostico.Text*2 inicioAviso mensagem.Repeater mensagem.Text*5 protegido.Text*5",
     "TextoErro": "cor.Text",
     "Titulo": "",
     "TopoComSeta": "Nota",
     "TravaRolagem": "Binding",
+    "SuperficieCartao": "",
 }
 LOCAIS = {'AreaTexto': 1, 'Campo': 1, 'ClassificarCategorias': 2, 'DetalheDre': 1,
-          'ConflitoCnpj': 2, 'EmissaoFiscal': 2, 'ImportarCadastros': 5, 'LinhaCarrinho': 1, 'PainelCheques': 1,
+          'ConflitoCnpj': 3, 'EmissaoFiscal': 2, 'ImportarCadastros': 5, 'LinhaCarrinho': 1, 'PainelCheques': 1,
           'SecaoBackup': 10, 'SecaoDre': 4, 'SecaoFluxo': 1, 'SecaoIndicadores': 1, 'SecaoNotasFiscais': 4,
           'SecaoResumo': 4, 'Selecao': 1, 'TelaBoasVindas': 1, 'TelaCaixa': 1, 'TelaCompra': 4,
           'TelaConfiguracoes': 34, 'TelaEtiquetas': 2, 'TelaFiscal': 10, 'TelaInicio': 1,
@@ -504,7 +505,8 @@ def conferir_sinais(nome, fonte, s):
     if nome == "Main" and not re.search(r"linhas\.push\(\s*\+\s*Accessible\.AlertMessage\)", s):
         raise ValueError("Esperada somente a constante de diagnóstico do Main")
     atencao = list(re.finditer(r"\bcolor\s*:\s*Tema\.atencao\b", s))
-    if len(atencao) != int(nome == "ConflitoCnpj"):
+    # 019 contraste: o aviso do ConflitoCnpj virou cartão de destaque com ehAviso (conta em LOCAIS).
+    if atencao:
         raise ValueError(f"Faixa de atenção fora do inventário em {nome}")
     protecoes = list(re.finditer(r"\bProtecaoAviso\s*\{", s))
     if len(protecoes) != len(locais) + len(atencao) + int(nome in AVISOS):
@@ -678,6 +680,7 @@ Item {
     palette.window: Tema.fundo
     palette.highlight: Tema.azulEscuro
     palette.highlightedText: Tema.claro
+    Rectangle { anchors.fill: parent; z: -2; color: Tema.fundo }
     Loader { id: tela; width: parent.width; height: parent.height; z: -1 }
     ApplicationWindow {
         visible: false
@@ -688,6 +691,29 @@ Item {
         Loader { id: configuracoes; width: 1200; height: 760 }
     }
     Paleta019 { id: tabela }
+    EscolherOpcao { id: opcoes }
+    EscolherUnidade { id: unidades }
+    Rectangle {
+        id: rotulos
+        visible: false
+        palette.window: color
+        z: 25
+        width: 360
+        height: 365
+        Selecao { id: estadoTeste; width: 300; rotulo: "Estado" }
+        AreaTexto { id: anotacao; width: 300; y: 85; rotulo: "Observações" }
+        Selecao { id: mecanicoTeste; width: 300; y: 240; rotulo: "Mecânico" }
+    }
+    LinhaItemCompra { id: amostraCompra; width: parent.width; z: 20; visible: false }
+    Rectangle {
+        id: amostra
+        visible: false
+        z: 20
+        width: 140
+        height: 96
+        color: Tema.fundo
+        Faixa { id: corpo; x: 10; y: 10; width: 120; height: 70 }
+    }
     Rectangle {
         id: superficie
         width: parent.width
@@ -2495,6 +2521,483 @@ Flickable {
             const razao = Math.max(a, b) / Math.min(a, b)
             verify(razao >= 4.5, caso + " " + Tema.tema + " " + razao.toFixed(3) + ":1")
         }
+        function dadosFiscais() {
+            const regra = { uf:"SP", situacao:"vigente", inicioInformado:true, vigenteDe:"2026-01-01",
+                cestInicio:"01", comSt:true, descricao:"Autopeças", fonte:"Exemplo de conferência", origem:"loja" }
+            return {uf:"SP", data:"2026-12-20", totalPecas:2, conflitos:[], substituto:[], aDefinir:[],
+                    semNcm:[], semCest:[], monofasicas:0, monofasicoVale:true, regrasPuladas:[],
+                    regras:[regra, Object.assign({}, regra, {cestInicio:"02", comSt:false, descricao:"Acessórios"})]}
+        }
+
+        function itemCompra(ordem, acao) {
+            return {ordem:ordem, descricao:ordem === 1 ? "Filtro de óleo" : "Pastilha de freio",
+                    codigoFornecedor:"F00" + ordem, acao:acao, quantidade:2, unidade:"UN", quantidadePecas:2,
+                    fator:"1", valorUnitario:"24,00", valorProdutos:"48,00", custoUnitario:"24,00",
+                    peca:acao !== "ligar" ? null : {id:"1", codigo:"P002", nome:"Pastilha de freio", unidade:"UN",
+                         baixarPreco:false, custoBaixou:true, custoAtual:"26,00", precoAtual:"42,00", precoNovo:"42,00", precoSeBaixar:"39,00"}}
+        }
+
+        function test_cartoes_data() { return test_cores_data() }
+        function test_cartoes(d) {
+            Tema.tema = d.tag
+            const pal = tabela.modos[d.tag.replace("_", "-")]
+            verify(!!pal.cartao && !!pal.cartaoDestaque, "C019_PISO " + d.tag)
+            if (!Tema.escuro)
+                compare(String(Tema.cartao), Tema.roxo ? "#fffefe" : "#fdfdfd")
+            for (const base of [Tema.fundo, Tema.pergaminho]) {
+                amostra.color = base
+                amostra.visible = true
+                try {
+                    for (const c of [Tema.cartao, Tema.cartaoDestaque, Tema.cartaoEscolha]) {
+                        corpo.color = c
+                        wait(30)
+                        const foto = grabImage(amostra)
+                        const meio = foto.pixel(70,40)
+                        const fora = foto.pixel(70,92)
+                        const sombra = foto.pixel(70,80)
+                        const r = Math.max(tabela.contraste(meio,fora), tabela.contraste(meio,sombra))
+                        verify(Qt.colorEqual(meio,c) && Qt.colorEqual(fora,base) && r >= 1.20,
+                               "C019_PISO " + d.tag + " " + meio + "/" + fora + "/" + sombra + " " + r)
+                    }
+                } finally {
+                    amostra.visible = false
+                }
+            }
+        }
+
+        function test_sombra_data() { return test_cores_data() }
+        function test_sombra(d) {
+            Tema.tema = d.tag
+            amostra.visible = true
+            try {
+                amostra.color = Tema.fundo
+                corpo.color = Tema.cartao
+                wait(40)
+                const foto = grabImage(amostra)
+                const perfil = []
+                for (let y = 80; y <= 91; ++y)
+                    perfil.push(String(foto.pixel(70,y)))
+                console.log("SOMBRA", d.tag, perfil.join(" "))
+                verify(new Set(perfil).size >= 5 && perfil[0] !== perfil[4] && perfil[4] !== perfil[11]
+                       && Qt.colorEqual(foto.pixel(70,91),Tema.fundo), "C019_SOMBRA " + perfil)
+            } finally {
+                amostra.visible = false
+            }
+        }
+        // O piso usa pixels da superfície e da sombra que realmente chegou à tela.
+        function medirBordaExterna(cartao, fundo, caso) {
+            const janela = tela.Window.window.contentItem
+            const base = cartao.mapToItem(janela, cartao.width / 2, cartao.height)
+            const x = Math.floor(base.x), y = Math.ceil(base.y - 0.01)
+            const foto = grabImage(janela)
+            verify(x >= 0 && x < foto.width && y >= 8 && y + 8 < foto.height,
+                   "C019_FOLGA " + caso + " y=" + y + " janela=" + foto.height)
+            const dentro = foto.pixel(x, y - 8)
+            const perfil = []
+            for (let i = 0; i < 9; ++i)
+                perfil.push(foto.pixel(x, y + i))
+            const razao = Math.max(tabela.contraste(dentro, fundo), tabela.contraste(dentro, perfil[0]))
+            console.log("C019_BORDA", Tema.tema, caso, razao.toFixed(4), perfil.map(String).join(" "))
+            verify(Qt.colorEqual(dentro, cartao.color), "C019_SUPERFICIE " + caso)
+            verify(razao >= 1.20, "C019_PAI " + caso + " " + razao)
+            verify(new Set(perfil.map(String)).size >= 5 && tabela.contraste(perfil[8], fundo) <= 1.035,
+                   "C019_PENUMBRA " + caso + " " + perfil)
+        }
+
+        function test_sombraDosTotais_data() { return test_cores_data() }
+        function test_sombraDosTotais(d) {
+            Tema.tema = d.tag
+            const ordem = abrir("TelaOrdem")
+            tela.z = 15
+            try {
+                const pe = findChild(ordem, "peDaOs")
+                verify(!!pe && pe.visible)
+                const carta = findChild(pe, "cartaoDosTotaisDaOs") || pe
+                wait(100)
+                medirBordaExterna(carta, Tema.fundo, "Nova OS")
+            } finally {
+                tela.source = ""
+                tela.z = -1
+            }
+        }
+
+        function test_sombraOutrosRodapes_data() {
+            const casos = []
+            for (const d of test_cores_data())
+                for (const nome of ["peDaVenda", "peDaVendaEstreita", "barraNovas", "barraEscolhas"])
+                    casos.push({tag:d.tag+"_"+nome, modo:d.tag, nome:nome})
+            return casos
+        }
+        function test_sombraOutrosRodapes(d) {
+            const larguraAnterior = Tema.largura
+            const venda = d.nome.startsWith("peDaVenda")
+            Tema.tema = d.modo
+            Tema.largura = d.nome === "peDaVendaEstreita" ? 620 : 1200
+            tela.z = 15
+            Api.xmlVazio = true
+            try {
+                const item = abrir(venda ? "TelaVender" : "TelaPendenciasXml")
+                if (!venda) {
+                    tryCompare(item, "estado", "vazio")
+                    item.tri = {porFornecedor:{},itens:[{destino:"escolha",motivo:"codigo_original",pendenciaId:"1",candidatos:[]}],
+                                contagem:{certezas:0,novas:0,escolhas:1,gerente:0}}
+                    item.pagina = d.nome === "barraNovas" ? "novas" : "escolhas"
+                    item.estado = "pronto"
+                }
+                wait(100)
+                if (d.nome === "peDaVenda") {
+                    const rolagem = findChild(item,"rolagemDoTotal")
+                    rolagem.contentY = Math.max(0,rolagem.contentHeight-rolagem.height)
+                    wait(60)
+                }
+                const pe = findChild(item,d.nome)
+                verify(!!pe && pe.visible,"C019_RODAPE " + d.nome)
+                const carta = findChild(pe,d.nome+"Cartao") || pe
+                medirBordaExterna(carta,Tema.fundo,d.nome)
+            } finally {
+                Api.xmlVazio = false
+                tela.source = ""
+                tela.z = -1
+                Tema.largura = larguraAnterior
+            }
+        }
+
+        function test_sombraDosSeletores_data() {
+            const casos = []
+            for (const d of test_cores_data())
+                for (const tipo of ["opcao", "unidade", "substituta"])
+                    casos.push({tag:d.tag + "_" + tipo, modo:d.tag, tipo:tipo})
+            return casos
+        }
+        function test_sombraDosSeletores(d) {
+            Tema.tema = d.modo
+            const popupUnidade = d.tipo !== "opcao"
+            const janela = tela.Window.window.contentItem
+            let popup = opcoes
+            let botao
+            let pressionado = false
+            try {
+                if (popupUnidade) {
+                    unidades.lista = ["UN","KG","CX"].map(s => ({sigla:s,descricao:s,linha:1,fracionada:false}))
+                    unidades.atual = "UN"
+                    unidades.open()
+                    tryCompare(unidades, "opened", true)
+                    popup = unidades
+                    if (d.tipo === "substituta") {
+                        popup = findChild(unidades, "apagarUnidade")
+                        popup.abrirCom("CX", 1)
+                        popup.substituta = "UN"
+                    }
+                } else {
+                    opcoes.abrir(["SP","RJ"], 0)
+                }
+                tryCompare(popup, "opened", true)
+                const conteudo = popup.contentItem
+                const normal = {opcao:"opcao_1", unidade:"unidade_KG", substituta:"substituta_KG"}
+                const atual = {opcao:"opcao_0", unidade:"unidade_UN", substituta:"substituta_UN"}
+                botao = findChild(conteudo, normal[d.tipo])
+                const selecionado = findChild(conteudo, atual[d.tipo])
+                verify(!!botao && !!selecionado && selecionado.ativa)
+                conteudo.forceActiveFocus()
+                mouseMove(janela, 2, 2)
+                tryCompare(botao, "hovered", false)
+                wait(60)
+                mouseMove(botao, botao.width / 2, botao.height / 2)
+                tryCompare(botao, "hovered", true)
+                wait(60)
+                medirBordaExterna(botao.background, popup.cor, d.tipo + " hover")
+                mouseMove(janela, 2, 2)
+                tryCompare(botao, "hovered", false)
+                wait(60)
+                medirBordaExterna(botao.background, popup.cor, d.tipo + " repouso")
+                medirBordaExterna(selecionado.background, popup.cor, d.tipo + " selecionado")
+                mouseMove(botao, botao.width / 2, botao.height / 2)
+                mousePress(botao, botao.width / 2, botao.height / 2)
+                pressionado = true
+                tryCompare(botao, "down", true)
+                wait(60)
+                medirBordaExterna(botao.background, popup.cor, d.tipo + " pressionado")
+            } finally {
+                if (pressionado)
+                    mouseRelease(janela, 2, 2)
+                popup.close()
+                if (popupUnidade)
+                    unidades.close()
+                mouseMove(janela, 2, 2)
+                wait(140)
+            }
+        }
+
+        function test_semBorda_data() { return test_cores_data() }
+        function test_semBorda(d) {
+            Tema.tema = d.tag
+            const falhas = []
+            for (const nome of ["Faixa", "CartaoNumero", "CartaoFuncao", "CartaoNotificacao", "PainelCheques"]) {
+                const c = abrir(nome)
+                if (c.border.width !== 0 || c.gradient || c.color.a !== 1
+                        || Qt.colorEqual(c.color, Tema.azul) || Qt.colorEqual(c.color, Tema.verde)
+                        || c.focoDoCartao === undefined)
+                    falhas.push(nome)
+                tela.source = ""
+            }
+            const b = abrir("BotaoCartao")
+            for (const principal of [true, false]) {
+                b.principal = principal
+                if (b.background.border.width !== 0 || tabela.contraste(b.contentItem.color, b.background.color) < 4.5)
+                    falhas.push("BotaoCartao " + principal)
+            }
+            if (seta.background.border.width !== 0)
+                falhas.push("Seta")
+            verify(!falhas.length, "C019_GUARDA " + d.tag + " " + falhas.join(", "))
+        }
+
+        function test_rotulos_data() { return test_cores_data() }
+        function test_rotulos(d) {
+            Tema.tema = d.tag
+            for (const base of [Tema.cartao, Tema.rosa, Tema.azul, Tema.cartaoDestaque || Tema.amarelo]) {
+                rotulos.color = base
+                for (const nome of ["Estado", "Observações", "Mecânico"]) {
+                    const r = textoEm(rotulos, s => s === nome)
+                    const c = tabela.contraste(r.color,base)
+                    verify(Qt.colorEqual(r.parent.superficie,base) && c >= 4.5, "C019_ROTULO " + nome + " " + c)
+                }
+            }
+        }
+
+        function test_compra_data() { return test_cores_data() }
+        function test_compra(d) {
+            Tema.tema = d.tag
+            amostraCompra.visible = true
+            try {
+                for (const [n,acao] of [[1,""],[2,"ligar"],[3,"ligar"],[4,"ignorar"]]) {
+                    amostraCompra.item = itemCompra(n,acao)
+                    wait(35)
+                    const caixa = procurar(amostraCompra, p => p !== amostraCompra && p.implicitHeight > 30 && p.radius === Tema.raioCampo && p.color !== undefined)
+                    verify(!!caixa && caixa.visible, "decisão")
+                    const filho = procurar(caixa, p => p !== caixa && p.implicitHeight > 30 && p.radius === Tema.raioCampo && p.color !== undefined
+                                          && p.width > caixa.width * 0.6)
+                    const foto = grabImage(amostraCompra)
+                    function medirPar(p, q) {
+                        const pt = p.mapToItem(amostraCompra,6,14)
+                        const filho = foto.pixel(Math.round(pt.x),Math.round(pt.y))
+                        const pai = foto.pixel(Math.round(pt.x)-18,Math.round(pt.y))
+                        const r = tabela.contraste(filho,pai)
+                        console.log("COMPRA",d.tag,n,filho,pai,r.toFixed(4))
+                        verify(p.focoDoCartao !== undefined && Qt.colorEqual(p.color,filho)
+                               && String(q.color) === String(pai) && r >= 1.2, "C019_COMPRA " + n + " " + r)
+                    }
+                    medirPar(caixa,amostraCompra)
+                    if (acao === "ligar") {
+                        verify(!!filho && filho.visible,"preço")
+                        medirPar(filho,caixa)
+                    }
+                }
+            } finally {
+                amostraCompra.visible = false
+            }
+        }
+
+        function test_fiscal_data() { return test_cores_data() }
+        function test_fiscal(d) {
+            Tema.tema = d.tag
+            const fiscal = abrir("TelaFiscal")
+            fiscal.ufs = ["SP"]
+            fiscal.preencher(dadosFiscais())
+            wait(40)
+            for (const inicio of ["01","02"]) {
+                const reg = procurar(fiscal, i => i.modelData && i.modelData.cestInicio === inicio && i.color !== undefined)
+                verify(!!reg && reg.visible, "regra " + inicio)
+                let p = reg.parent
+                while (p && p.titulo !== "Regras de substituição tributária")
+                    p = p.parent
+                verify(p && reg.focoDoCartao !== undefined && !reg.border.width && tabela.contraste(reg.color,p.color) >= 1.2
+                       && Qt.colorEqual(reg.color,Tema.cartaoDestaque), "C019_FISCAL " + inicio)
+            }
+        }
+        function focoCampo(alvo, fundo, nome) {
+            wait(30)
+            verify(fundo.border.width === 1 && !alvo.activeFocus, "C019_CAMPO " + nome)
+            const janela = tela.Window.window.contentItem
+            const sem = grabImage(janela)
+            alvo.forceActiveFocus(Qt.TabFocusReason)
+            wait(40)
+            const com = grabImage(janela)
+            verify(alvo.activeFocus && fundo.border.width === 2, "C019_CAMPO " + nome)
+            let minimo = 100
+            // A segunda fileira de pixels pertence só à borda com foco.
+            for (let i=20; i<60; i++) {
+                const p = fundo.mapToItem(janela,i,1)
+                const x = Math.round(p.x), y = Math.round(p.y)
+                minimo = Math.min(minimo,tabela.contraste(sem.pixel(x,y),com.pixel(x,y)))
+            }
+            console.log("CAMPO", Tema.tema, nome, minimo.toFixed(3))
+            verify(minimo >= 3,"C019_CAMPO " + nome + " " + minimo)
+        }
+        function test_campos_data() { return test_cores_data() }
+        function test_campos(d) {
+            Tema.tema = d.tag
+            rotulos.visible = true
+            rotulos.color = Tema.cartao
+            try {
+                amostra.forceActiveFocus()
+                const obs = procurar(anotacao, i => i.placeholderText !== undefined && i.background !== undefined)
+                focoCampo(estadoTeste.combo,estadoTeste.combo.background,"Estado")
+                focoCampo(obs,obs.background,"Observações")
+                focoCampo(mecanicoTeste.combo,mecanicoTeste.combo.background,"Mecânico")
+            } finally {
+                rotulos.visible = false
+            }
+        }
+        function test_sefaz_data() { return test_cores_data() }
+        function test_sefaz(d) {
+            Tema.tema = d.tag
+            const notas = abrir("SecaoNotasFiscais")
+            notas.abrir("1")
+            try {
+                wait(120)
+                const campo = procurar(tela.Window.window.contentItem, i => i.readOnly && i.text === "100 - Uso autorizado")
+                verify(!!campo && campo.visible, "mensagem")
+                verify(campo.parent.border.width === 1 && Qt.colorEqual(campo.parent.border.color,Tema.bordaCampo),
+                       "C019_SEFAZ " + d.tag)
+                focoCampo(campo,campo.parent,"SEFAZ")
+            } finally {
+                tela.source = ""
+            }
+        }
+        function test_foco_data() {
+            const casos = []
+            for (const d of test_cores_data())
+                for (const nome of ["Seta","Opcao","Unidade","Substituta","LinhaCarrinho","LinhaCompra",
+                                    "SecaoCheques","SecaoEncomendas","Vales","Feitas","CartaoFuncao","TelaEntrar",
+                                    "TelaPendenciasXml","BotaoCartao"]) {
+                    casos.push({tag:d.tag+"_"+nome, modo:d.tag, nome:nome})
+                }
+            return casos
+        }
+        function test_foco(d) {
+            Tema.tema = d.modo
+            const nome = d.nome
+            const pedido = {id:"1", numero:1, situacao:"carteira", diasPara:2, nome:"Ana", cliente:"Ana",
+                            cancelada:false, como:"Dinheiro", bomPara:"Hoje", nomeSituacao:"Aberta", nomePagamento:"Pago", temWhatsapp:false,
+                            saldo:"1,00", valor:"1,00", descricao:"Filtro", caixa:"Loja", quantidade:1, unidade:"UN"}
+            let alvo, caixa, popup
+            let lado = false
+            const janela = tela.Window.window.contentItem
+            tela.source = ""
+            tela.z = 15
+            Api.xmlVazio = true
+            try {
+                if (nome === "Seta") {
+                    superficie.color = Tema.pergaminho
+                    alvo = seta
+                } else if (["Unidade","Substituta","Opcao"].includes(nome)) {
+                    if (nome === "Opcao") {
+                        popup = opcoes
+                        popup.abrir(["SP","RJ"],0)
+                    } else {
+                        unidades.lista = ["UN","KG","CX"].map(s => ({sigla:s,descricao:s,linha:1,fracionada:false}))
+                        popup = unidades
+                        if (nome === "Substituta") {
+                            unidades.open()
+                            tryCompare(unidades,"opened",true)
+                            popup = findChild(unidades,"apagarUnidade")
+                            popup.abrirCom("CX",1)
+                        } else {
+                            popup.open()
+                        }
+                    }
+                    tryCompare(popup,"opened",true)
+                    alvo = findChild(popup.contentItem, nome === "Opcao" ? "opcao_1" :
+                                     nome === "Unidade" ? "unidade_KG" : "substituta_KG")
+                } else {
+                    const x = abrir(["Vales","Feitas"].includes(nome) ? "TelaTrocas" : nome)
+                    if (nome === "LinhaCarrinho" || nome === "LinhaCompra") {
+                        x.item = pedido
+                        x.height = x.implicitHeight
+                        alvo = x
+                        lado = true
+                    } else if (nome === "SecaoCheques" || nome === "SecaoEncomendas") {
+                        x.painel = { cheques:[pedido], encomendas:[pedido], emCarteira:"0", bonsAteHoje:"0", proximos30Dias:"0", devolvidos:"0", aPedir:0, pedidas:0, chegaram:0 }
+                        alvo = linhaDaLista(x,nome === "SecaoCheques" ? "listaDeCheques" : "listaDoEstoque",0)
+                        lado = true
+                    } else if (nome === "Vales" || nome === "Feitas") {
+                        x.secao = nome.toLowerCase()
+                        x[x.secao] = [pedido]
+                        alvo = linhaDaLista(x,nome === "Vales" ? "listaDeVales" : "listaDeTrocasFeitas",0)
+                        lado = true
+                    } else if (nome === "TelaPendenciasXml") {
+                        tryCompare(x,"estado","vazio")
+                        wait(30)
+                        x.tri = {porFornecedor:{},itens:[{destino:"escolha",motivo:"codigo_original",pendenciaId:"1",candidatos:[]}],
+                                 contagem:{certezas:0,novas:0,escolhas:1,gerente:0}}
+                        x.pagina = "escolhas"
+                        x.estado = "pronto"
+                        wait(40)
+
+                        tryVerify(() => !!findChild(x,"opcao1"),1500)
+                        alvo = findChild(x,"opcao1")
+                        for (let p = alvo.parent; p; p = p.parent)
+                            if (p.contentY !== undefined) {
+                                p.contentY = Math.min(p.contentHeight-p.height, alvo.mapToItem(p.contentItem,0,alvo.height).y - p.height + 10)
+                                break
+                            }
+                    } else if (nome === "BotaoCartao") {
+                        x.width = 180
+                        x.height = 50
+                        alvo = x
+                    } else {
+                        if (nome === "TelaEntrar")
+                            x.usuarios = [pedido, Object.assign({},pedido,{id:"2"})]
+                        else {
+                            x.item = {id:"pecas", nome:"Peças", disponivel:true}
+                            x.width = 210
+                            x.height = 96
+                        }
+                        wait(40)
+                        caixa = nome === "TelaEntrar" ? procurar(x,p => p.marcado !== undefined) : x
+                        alvo = procurar(caixa,p => p.activeFocusOnTab && p.parent === caixa && p.width === caixa.width)
+                    }
+                }
+                verify(!!alvo && alvo.visible && alvo.enabled, "alvo " + nome)
+                caixa = caixa || alvo.background || alvo
+                const anel = nome === "Seta" || nome === "BotaoCartao"
+                if (popup) popup.contentItem.forceActiveFocus()
+                else amostra.forceActiveFocus()
+                wait(45)
+                verify(!alvo.activeFocus, "repouso")
+                const sem = grabImage(janela)
+                const repouso = caixa.border.width
+                if (nome === "LinhaCarrinho") alvo.atual = true
+                else if (nome === "Opcao") {
+                    findChild(popup.contentItem,"opcao_0").forceActiveFocus(Qt.TabFocusReason)
+                    keyClick(Qt.Key_Right)
+                } else alvo.forceActiveFocus(Qt.TabFocusReason)
+                wait(45)
+                verify(nome === "LinhaCarrinho" || alvo.activeFocus,"teclado")
+                const com = grabImage(janela)
+                const largura = Math.round(caixa.width)
+                const altura = Math.round(caixa.height)
+                const n = lado ? altura : largura
+                const inicio = Math.round(n * (anel ? 0.44 : 0.30))
+                let minimo = 100
+                for (let i=inicio; i < n-inicio; ++i) {
+                    const pt = caixa.mapToItem(janela,lado ? 4 : i, lado ? i : altura-(anel ? 1 : 4))
+                    const x = Math.floor(pt.x), y = Math.floor(pt.y)
+                    verify(x>=0 && y>=0 && x<sem.width && y<sem.height, nome+" "+x+","+y)
+                    minimo = Math.min(minimo,tabela.contraste(sem.pixel(x,y),com.pixel(x,y)))
+                }
+                console.log("FOCO",d.tag,largura,altura,minimo.toFixed(3))
+                verify(n-2*inicio >= 4 && minimo >= 3 && (lado || (repouso === 0 && caixa.border.width === (anel ? 2 : 0))),
+                       "C019_FOCO " + d.tag + " " + minimo)
+            } finally {
+                Api.xmlVazio = false
+                if (popup) popup.close()
+                unidades.close()
+                tela.z = -1
+                tela.source = ""
+            }
+        }
+
         function test_caixa_data() { return test_cores_data() }
         function test_caixa(d) {
             Tema.tema = d.tag
@@ -3354,6 +3857,8 @@ QtObject {
     property string temaAoGravar
     property string comando
     property var vendaProva
+    // 019 contraste: os testes de sombra e foco abrem Pendências XML vazias; os da rolagem esperam a falha.
+    property bool xmlVazio: false
     function novaChave() { return "prova" }
     property bool pediu: false
     function gravar(c, d) {
@@ -3380,6 +3885,15 @@ QtObject {
             return {ok: true, dados: {produtoId: dados.id, nome: "Peça X", bloqueio: "Código em disputa"}}
         if (cmd === "encomendas_painel")
             return encomendas()
+        if (xmlVazio && cmd === "xml_triagem")
+            return {ok:true,dados:{porFornecedor:{},itens:[],contagem:{novas:0,escolhas:0,certezas:0,gerente:0}}}
+        if (xmlVazio && (cmd === "xml_pendencias_listar" || cmd === "xml_lote_listar"))
+            return {ok:true,dados:[]}
+        if (xmlVazio && cmd === "xml_pendencias_pagina")
+            return {ok:true,dados:{itens:[]}}
+        if (cmd === "nota_detalhe")
+            return {ok:true,dados:{cstat:"100",motivo:"Uso autorizado",explicacao:"Nota",nota:{modelo:65,numero:1,estado:"autorizada"},
+                                    eventos:[], chave:"", protocolo:"", xmlNome:"", pedeConsulta:false, podeDescartar:false}}
         if (cmd === "devolucao_venda")
             return { ok: true, dados: vendaProva }
         if (cmd === "devolucao_calcular")
@@ -3418,6 +3932,8 @@ PARTES = (
     "aninhado barra aviso controles guia vao k2",
     "financeiro p4 cartao cores caixa receber gerente sugestao historico pagamentos extrato fluxo convite pares "
     "extrato_estornado item_devolvido vales inativo notificacao pendencias cartao_indisponivel gravacao",
+    # 019 contraste: os testes dos cartões e das sombras.
+    "campos cartoes compra fiscal foco rotulos sefaz semBorda sombra sombraDosSeletores sombraDosTotais sombraOutrosRodapes",
 )
 
 

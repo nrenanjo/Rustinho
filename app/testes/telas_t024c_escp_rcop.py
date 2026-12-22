@@ -187,6 +187,7 @@ os.environ.setdefault("RUSTINHO_TELA", ":69")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import telas_dev2_protocolo4 as d  # noqa: E402  (os auxiliares da Beta; a senha da Ana é 12345678)
+import tela_virtual  # noqa: E402
 
 u, base, tema = d.u, d.base, d.tema
 TELA = u.TELA
@@ -1297,7 +1298,7 @@ def main():
         sys.exit(2)
     d.base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     esperados = {"L1"}
     try:

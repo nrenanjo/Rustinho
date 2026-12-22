@@ -68,7 +68,7 @@ CLASSES = {
     ("GraficoBarras.qml", "grafico.barras"): ("FORA", "gráfico"),
     ("ImportarCadastros.qml", "painel.previa ? ["): ("FORA", PREVIA + " (contagem por tipo)"),
     ("ImportarCadastros.qml", "painel.previa ? painel.previa.avisos"): ("FORA", AVISOS),
-    ("MetasDre.qml", "janelinha.metas"): ("LISTA", "metas"),
+    ("MetasDre.qml", "janelinha.metas"): ("CARTOES", "metas"),
     ("Notificacao.qml", "(raiz.aviso.detalhes"): ("FORA", RESUMO + " (detalhes da notificação)"),
     ("PainelCheques.qml", "painel.calc ? painel.calc.cheques"): ("FORA", PREVIA + " (cheques da conta, em linha)"),
     ("Pilulas.qml", "pilulas.modelo"): ("FORA", ESCOLHA),
@@ -80,7 +80,7 @@ CLASSES = {
     ("SecaoComissoes.qml", "secao.dados ? secao.dados.vendedores"): ("LISTA", "comissões por vendedor"),
     ("SecaoComissoes.qml", "secao.dados ? secao.dados.fechamentos"): ("LISTA", "fechamentos de comissão"),
     ("SecaoComprar.qml", "secao.linhas"): ("LISTA", "peças a comprar (componente cPeca)"),
-    ("SecaoContas.qml", "secao.contas"): ("LISTA", "contas (dinheiro e banco)"),
+    ("SecaoContas.qml", "secao.contas"): ("CARTOES", "contas (dinheiro e banco)"),
     ("SecaoContas.qml", "secao.extrato ? secao.extrato.linhas"): ("LISTA", "extrato da conta"),
     ("SecaoDre.qml", "secao.d ? secao.d.linhas"): ("LISTA", "linhas da DRE"),
     ("SecaoDre.qml", "secao.d ? secao.d.pendencias"): ("FORA", AVISOS + " (pendências da DRE)"),
@@ -127,7 +127,7 @@ CLASSES = {
     ("TelaCompra.qml", "tela.compra ? ["): ("FORA", RESUMO),
     # 016 T052 (revisão 26, achado 1): a lista mora no cartão rosa de cores fixas (iguais nos três temas). Alterna
     # com o quadro do cartão (`fixaQuadroFundo` nas linhas pares), não com o Tema.faixa do tema.
-    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA_CARTAO", "notas de outro CNPJ (no cartão de cores fixas)"),
+    ("TelaCompras.qml", "tela.naoImportadas"): ("LISTA_CARTAO", "notas de outro CNPJ (no cartão temático)"),
     ("TelaCompras.qml", "tela.itens"): ("LISTA", "compras (LinhaCompra)"),
     ("TelaConfiguracoes.qml", ""): ("FORA", D_V5 + " (tabelas de preço)"),
     ("TelaConfiguracoes.qml", "tela.sync ? tela.sync.pares"): ("LISTA", "caixas da rede"),
@@ -159,14 +159,14 @@ CLASSES = {
     ("TelaDevolucao.qml", "tela.venda ? tela.venda.itens"): ("LISTA", "itens da venda"),
     ("TelaDevolucao.qml", "tela.calc && tela.calc.partes"): ("FORA", PREVIA),
     ("TelaDevolucao.qml", "tela.motivos"): ("FORA", ESCOLHA),
-    ("TelaEntrar.qml", "tela.usuarios"): ("LISTA", "usuários na entrada"),
+    ("TelaEntrar.qml", "tela.usuarios"): ("CARTOES", "usuários na entrada"),
     ("TelaEtiquetas.qml", "tela.itens"): ("LISTA", "peças das etiquetas"),
     ("TelaEtiquetas.qml", "tela.bloqueadas"): ("LISTA", "peças que não saem agora (caso 4 da navegação)"),
     ("TelaEtiquetas.qml", "tela.m ? tela.porFolha"): ("FORA", "prévia de impressão (papel branco)"),
     ("TelaEtiquetas.qml", "previa.e && tela.comBarras"): ("FORA", "prévia de impressão (papel branco)"),
     ("TelaFiscal.qml", "listaPecas.tudo ? listaPecas.pecas"): ("LISTA", "peças da conferência fiscal"),
     ("TelaFiscal.qml", "tela.ordemDasSituacoes"): ("FORA", "grupos das regras (vigentes, futuras e encerradas)"),
-    ("TelaFiscal.qml", "grupoSituacao.lista"): ("LISTA", "regras de ST do estado (FIS-P5)"),
+    ("TelaFiscal.qml", "grupoSituacao.lista"): ("REGRAS", "regras de ST do estado (FIS-P5)"),
     ("TelaInicio.qml", "tela.faixas"): ("FORA", "notificações"),
     ("TelaInicio.qml", "tela.quadrados"): ("FORA", "notificações"),
     ("TelaInicio.qml", "tela.menu.todos"): ("FORA", "cartões da Início: xadrez próprio (V-7)"),
@@ -202,7 +202,7 @@ CLASSES = {
     ("TelaReceber.qml", "tela.conta ? tela.conta.recebimentos"): ("LISTA", "recebimentos"),
     ("TelaReceber.qml", "tela.formas.filter("): ("FORA", ESCOLHA),
     ("TelaReceber.qml", "pagar.calc ? pagar.calc.abates"): ("FORA", PREVIA),
-    ("TelaReceber.qml", "lancar.cliente ? [] : lancar.achados"): ("FORA", MENU),
+    ("TelaReceber.qml", "lancar.achados"): ("FORA", MENU),
     ("TelaReceber.qml", "lancar.previa"): ("FORA", PREVIA),
     ("TelaTrocas.qml", "tela.vendas"): ("LISTA", "vendas (LinhaVenda)"),
     ("TelaTrocas.qml", "tela.vales"): ("LISTA", "vales-troca"),
@@ -313,13 +313,26 @@ def main():
         if tipo == "Loader":
             texto += open(os.path.join(QML, arq), encoding="utf-8").read()
         if c[0] == "LISTA_CARTAO":
-            # Dentro do cartão de cores fixas: alterna pelo índice, com o quadro do cartão numa das cores.
+            # Dentro do cartão temático: alterna pelo índice, com o quadro do cartão numa das cores.
             ok = (re.search(r"index\s*\+\s*1\)\s*%\s*2|index\s*%\s*2", texto) is not None
                   and re.search(r"\?\s*[\w.]+\.fixaQuadroFundo\s*:", texto) is not None)
             listas.append((arq, linha, c[1], ok))
             if not ok:
-                erros.append(f"{arq}:{linha} ({c[1]}) é lista no cartão de cores fixas e não alterna com o "
+                erros.append(f"{arq}:{linha} ({c[1]}) é lista no cartão temático e não alterna com o "
                              "fixaQuadroFundo do cartão")
+            continue
+        if c[0] == "REGRAS":
+            ok = tipo == "SuperficieCartao" and "color: Tema.cartaoDestaque" in bloco and "Tema.faixa(" not in bloco
+            listas.append((arq, linha, c[1], ok))
+            if not ok:
+                erros.append(f"{arq}:{linha} ({c[1]}) regra de ST sem cartão próprio")
+            continue
+        if c[0] == "CARTOES":
+            ok = tipo == "SuperficieCartao" and "Tema.cartaoAlternado(" in bloco and re.search(
+                r"\(index \+ 1\) % 2 === 0", bloco) is not None
+            listas.append((arq, linha, c[1], ok))
+            if not ok:
+                erros.append(f"{arq}:{linha} ({c[1]}) cartões sem alternância por índice")
             continue
         ok = "Tema.faixa(" in texto
         listas.append((arq, linha, c[1], ok))
@@ -338,7 +351,7 @@ def main():
         if c == "FORA" and usa:
             erros.append(f"{arq}: linha de formulário (D-V5) mudou sem a decisão")
 
-    print("LISTAS DE REGISTROS (alternam com Tema.faixa, ou com as cores fixas do cartão):")
+    print("LISTAS DE REGISTROS (alternam com Tema.faixa, ou com as cores do cartão):")
     for arq, linha, oque, ok in listas:
         print(f"  {'✔' if ok else '✘'} {arq}:{linha}  {oque}")
     print("COMPONENTES Linha*.qml:")

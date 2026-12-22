@@ -110,7 +110,7 @@ FocusScope {
     function recalcular() {
         if (carrinho.length === 0) {
             calculo = null
-            if (rascunhoId !== "" && trabalhoDesativadoId === "" && !mudancaPendente)
+            if ((rascunhoId !== "" || temRascunhoSignificativo()) && trabalhoDesativadoId === "" && !mudancaPendente)
                 timerRascunhoVenda.restart()
             return
         }
@@ -123,12 +123,35 @@ FocusScope {
             timerRascunhoVenda.restart()
     }
 
+    // Ao abrir uma OS, encomenda ou orçamento já existe uma origem persistida.
+    // O pagamento explícito ainda exige a gravação e a conferência da versão.
+    // Parcelas e vencimento pertencem ao painel de pagamento (pagamentoEmEdicao): abrir o painel não muda a venda.
+    RascunhoDaTela.ComparacaoDaFicha { id: origem }
+    function dadosDaVenda() {
+        return {carrinho: carrinho.map(i => Object.assign({}, i, {encomendar: !!i.encomendar})),
+                clienteId: clienteId, cliente: campoCliente.texto, desconto: descontoTotal.texto}
+    }
+    readonly property bool igualAOrigem: !!origem.base && !origem.mudou(dadosDaVenda())
+
+    function temRascunhoSignificativo() {
+        return caixaOrcamento.opened && caixaOrcamento.alterado
+               || receber.opened && receber.estaAlterado()
+               || (origem.base !== null ? !igualAOrigem : carrinho.length > 0)
+    }
+
     function coletarRetrato() {
         return {
             carrinho: carrinho,
             clienteId: clienteId,
             clienteNome: clienteNome,
             campoClienteTexto: campoCliente.texto,
+            baseVenda: origem.base,
+            orcamentoEmEdicao: caixaOrcamento.opened && caixaOrcamento.alterado
+                               ? Object.assign(caixaOrcamento.dados(), {base: inicioOrcamento.base}) : null,
+            // 019 volta 4: o pagamento em andamento (formas, vale, crediário e cheques) vai inteiro aos Rascunhos.
+            pagamentoEmEdicao: receber.opened && receber.estaAlterado()
+                               ? Object.assign(receber.dadosPagamento(),
+                                               {prazoCheque: painelCheque.prazo, base: inicioPagamento.base}) : null,
             desconto: descontoTotal.texto,
             parcelas: campoParcelas.texto,
             primeiroVencimento: campoVencimento.texto,
@@ -150,13 +173,16 @@ FocusScope {
     function restaurarRetrato(est) {
         if (!est || typeof est !== "object")
             return
+        origem.fixar(est.baseVenda || null)
         carrinho = Array.isArray(est.carrinho) ? est.carrinho : []
         clienteId = est.clienteId || ""
         clienteNome = est.clienteNome || ""
-        campoCliente.texto = est.campoClienteTexto !== undefined ? est.campoClienteTexto : (est.clienteNome || "")
+        campoCliente.texto = est.campoClienteTexto ?? clienteNome
+        if (campoCliente.texto.trim() !== clienteNome.trim())
+            atualizarClienteDigitado()
         descontoTotal.texto = est.desconto || ""
         if (est.parcelas !== undefined)
-            campoParcelas.texto = String(est.parcelas || "1")
+            campoParcelas.texto = String(est.parcelas ?? "")
         if (est.primeiroVencimento !== undefined)
             campoVencimento.texto = est.primeiroVencimento || ""
         orcamentoCarregado = est.orcamentoCarregado || ""
@@ -172,12 +198,20 @@ FocusScope {
         if (typeof est.chaveOrcamento === "string" && est.chaveOrcamento !== "")
             chaveOrcamento = est.chaveOrcamento
         origemTrabalhoId = est.origemTrabalhoId || rascunhoId || origemTrabalhoId
+        if (est.orcamentoEmEdicao)
+            caixaOrcamento.abrirCom(est.orcamentoEmEdicao)
+        else if (caixaOrcamento.opened)
+            caixaOrcamento.close()
         if (carrinho.length > 0) {
             const r = Api.chamar("venda_calcular", entrada())
             if (r.ok)
                 calculo = r.dados
             tirarApagadas()
         }
+        if (est.pagamentoEmEdicao && carrinho.length > 0 && calculo)
+            receber.abrirCom(calculo.total, est.pagamentoEmEdicao)
+        else if (receber.opened)
+            receber.close()
     }
 
     // 016 T094 (D-T094 do dono, 13/12): a peça apagada depois de o carrinho ser guardado sai dele, com um aviso
@@ -235,7 +269,9 @@ FocusScope {
                         receber.close()
                     restaurarRetrato(r.dados.estado)
                     if (pagamentoAberto)
-                        janela.avisar("Carrinho atualizado. Abra Receber de novo para conferir o total e os pagamentos.", "info")
+                        janela.avisar(receber.opened
+                                      ? "Carrinho atualizado. Confira o total e os pagamentos."
+                                      : "Carrinho atualizado. Abra Receber de novo para conferir o total e os pagamentos.", "info")
                     rascunhoId = r.dados.resumo.id
                     rascunhoResumo = r.dados.resumo.resumoSha256 || ""
                     exigeConferencia = !!r.dados.resumo.exigeConferencia
@@ -291,9 +327,7 @@ FocusScope {
             }, "principal", "Ficar nesta tela")
     }
 
-    readonly property bool painelSemRetrato: receber.opened || caixaOrcamento.opened
-
-    function guardarRascunhoAgora() {
+    function guardarRascunhoAgora(efetivar, anotar) {
         timerRascunhoVenda.stop()
         if (trabalhoDesativadoId !== "") {
             rascunhoFalhou = inicioGerente !== "" && JSON.stringify(coletarRetrato()) !== inicioGerente
@@ -307,8 +341,12 @@ FocusScope {
             resolverMudanca()
             return false
         }
-        if (carrinho.length === 0) {
-            // N1: quando o usuário esvazia o carrinho, remove o rascunho obsoleto para não reaparecer no Início.
+        if (!temRascunhoSignificativo() && !efetivar) {
+            // Apenas a igualdade com a origem retira a edição, inclusive com zero itens.
+            if (!rascunhoId) {
+                rascunhoStatus = ""
+                rascunhoFalhou = false
+            }
             if (rascunhoId !== "") {
                 if (origemTrabalhoId === "")
                     origemTrabalhoId = rascunhoId
@@ -321,8 +359,10 @@ FocusScope {
                 if (!r.ok) {
                     if (r.campo === "resumoEsperado")
                         resolverMudanca()
-                    else
+                    else {
+                        rascunhoFalhou = true
                         janela.avisar(r.erro, "erro")
+                    }
                     return false
                 }
                 rascunhoId = ""
@@ -350,7 +390,8 @@ FocusScope {
             titulo: "Carrinho (" + qtd + cli + tot + ")",
             estado: coletarRetrato(),
             chaveOperacao: chaveVenda,
-            exigeConferencia: exigeConferencia
+            exigeConferencia: exigeConferencia,
+            anotar: anotar === true
         }
         if (rascunhoId !== "")
             pedido.resumoEsperado = rascunhoResumo
@@ -590,6 +631,7 @@ FocusScope {
     }
 
     function limparCamposVenda() {
+        origem.fixar(null)
         exigeConferencia = false
         conferenciaAceita = false
         rascunhoResumo = ""
@@ -644,13 +686,16 @@ FocusScope {
         } else if (trabalhoDesativadoId !== "") {
             guardarRascunhoAgora()
             janela.confirmarSaidaTrabalhoDesativado(campoCliente.texto.trim() || "Venda em andamento", () => janela.voltar(), rascunhoFalhou)
-        } else if (carrinho.length > 0) {
-            janela.confirmar("Limpar esta venda?", "Os itens do carrinho serão tirados. Nada foi gravado ainda.",
-                             "Limpar", () => tela.descartarRascunho(() => tela.limparCamposVenda()), "perigo")
+        } else if (temRascunhoSignificativo()) {
+            ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da venda?",
+                "Anotar guarda a venda nos Rascunhos para terminar depois.",
+                () => tela.descartarRascunho(() => tela.limparCamposVenda()),
+                () => tela.guardarRascunhoAgora(false, true))
         } else {
             if (rascunhoId !== "")
                 guardarRascunhoAgora()
-            janela.voltar()
+            if (!mudancaPendente)
+                janela.voltar()
         }
     }
 
@@ -669,10 +714,16 @@ FocusScope {
 
     // ---------- Cliente ----------
 
+    function atualizarClienteDigitado() {
+        const t = campoCliente.texto.trim()
+        if (t !== clienteNome.trim())
+            clienteId = origem.base && t === origem.base.cliente.trim() ? origem.base.clienteId : ""
+        clienteNome = t
+        clientesAchados = []
+    }
+
     function buscarCliente() {
         const t = campoCliente.texto.trim()
-        clienteId = ""
-        clienteNome = t
         if (t.length < 2) {
             clientesAchados = []
             return
@@ -682,6 +733,7 @@ FocusScope {
     }
 
     function escolherCliente(c) {
+        esperaCliente.stop()
         clienteId = c.id
         clienteNome = c.nome
         campoCliente.texto = c.nome
@@ -758,7 +810,7 @@ FocusScope {
         if (confirmarCarrinhoAntigo(() => concluir(pagamentos)))
             return
         // B1: a venda vai ligada ao trabalho guardado; sem guardar, não conclui.
-        if (!guardarRascunhoAgora()) {
+        if (!guardarRascunhoAgora(true)) {
             receber.erro = "Não foi possível guardar o carrinho."
             return
         }
@@ -784,7 +836,7 @@ FocusScope {
     function salvarOrcamento(dias, observacoes) {
         if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
             return
-        if (!guardarRascunhoAgora())
+        if (!guardarRascunhoAgora(true))
             return
         if (confirmarCarrinhoAntigo(() => salvarOrcamento(dias, observacoes)))
             return
@@ -902,7 +954,7 @@ FocusScope {
                 // 016 T080: o olho, só com o ícone, junto dos botões (antes, no canto do topo).
                 Olho {}
                 Rotulo {
-                    visible: tela.rascunhoStatus !== ""
+                    visible: tela.rascunhoStatus !== "" && (!tela.igualAOrigem || tela.rascunhoFalhou)
                     text: tela.rascunhoStatus
                     color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
                     Layout.alignment: Qt.AlignVCenter
@@ -1013,16 +1065,13 @@ FocusScope {
                     }
 
                     // Resultados da busca (por cima do carrinho)
-                    Rectangle {
+                    SuperficieCartao {
                         visible: tela.resultados.length > 0 && busca.texto.trim() !== ""
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
                         height: Math.min(listaResultados.contentHeight + 12, parent.height)
                         radius: Tema.raio
-                        color: Tema.papel
-                        border.width: 1
-                        border.color: Tema.sombra(0.15)
                         z: 10
 
                         ListView {
@@ -1182,7 +1231,6 @@ FocusScope {
                 Faixa {
                     titulo: "Cliente"
                     subtitulo: tela.clienteId ? "cadastrado" : "opcional"
-                    color: Tema.pergaminho
                     preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
                     espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
                     Layout.fillWidth: true
@@ -1192,9 +1240,9 @@ FocusScope {
                         icone: "pessoa"
                         Layout.fillWidth: true
                         onEditado: {
+                            tela.atualizarClienteDigitado()
                             esperaCliente.restart()
-                            if (tela.carrinho.length > 0)
-                                timerRascunhoVenda.restart()
+                            timerRascunhoVenda.restart()
                         }
                     }
                     Repeater {
@@ -1248,148 +1296,155 @@ FocusScope {
                     }
                 }
 
-                Faixa {
-                    id: faixaDoTotal
+                Item {
                     objectName: "peDaVenda"
-                    titulo: "Total"
-                    color: Tema.verde
-                    corTitulo: Tema.verdeEscuro
-                    preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
-                    espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-
-                    Repeater {
-                        model: tela.calculo ? [
-                            [tela.textoQuantidade(), ""],
-                            ["Subtotal", "R$ " + tela.calculo.subtotal],
-                            ["Desconto nos itens", tela.calculo.descontoItens !== "0,00" ? "− R$ " + tela.calculo.descontoItens : ""]
-                        ].filter((l, i) => l[0] && (l[1] !== "" || i === 0)) : []
-                        delegate: RowLayout {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            Text {
-                                text: modelData[0]
-                                textFormat: Text.PlainText
-                                color: Tema.tintaSuave
-                                font.family: Tema.texto
-                                font.pixelSize: 15
+                    implicitHeight: faixaDoTotal.implicitHeight + Tema.alturaSombraCartao
+                    implicitWidth: faixaDoTotal.implicitWidth
+                    Faixa {
+                        objectName: "peDaVendaCartao"
+                        anchors.fill: parent
+                        anchors.bottomMargin: Tema.alturaSombraCartao
+                        id: faixaDoTotal
+                        titulo: "Total"
+                        corTitulo: Tema.verdeEscuro
+                        preenchimento: tela.baixa ? 12 : tela.compacta ? 16 : (Tema.estreito ? 16 : 22)
+                        espacamento: tela.baixa ? 6 : tela.compacta ? 8 : 14
+                        Repeater {
+                            model: tela.calculo ? [
+                                [tela.textoQuantidade(), ""],
+                                ["Subtotal", "R$ " + tela.calculo.subtotal],
+                                ["Desconto nos itens", tela.calculo.descontoItens !== "0,00" ? "− R$ " + tela.calculo.descontoItens : ""]
+                            ].filter((l, i) => l[0] && (l[1] !== "" || i === 0)) : []
+                            delegate: RowLayout {
+                                required property var modelData
                                 Layout.fillWidth: true
-                            }
-                            Text {
-                                text: modelData[1]
-                                textFormat: Text.PlainText
-                                color: Tema.tinta
-                                font.family: Tema.texto
-                                font.pixelSize: 15
+                                Text {
+                                    text: modelData[0]
+                                    textFormat: Text.PlainText
+                                    color: Tema.tintaSuave
+                                    font.family: Tema.texto
+                                    font.pixelSize: 15
+                                    Layout.fillWidth: true
+                                }
+                                Text {
+                                    text: modelData[1]
+                                    textFormat: Text.PlainText
+                                    color: Tema.tinta
+                                    font.family: Tema.texto
+                                    font.pixelSize: 15
+                                }
                             }
                         }
-                    }
-                    Campo {
-                        id: descontoTotal
-                        rotulo: "Desconto na venda"
-                        dica: "R$ ou %"
-                        numerico: true
-                        maximo: 10
-                        erro: tela.calculo ? tela.calculo.erroDesconto : ""
-                        Layout.fillWidth: true
-                        onEditado: if (tela.carrinho.length > 0) timerRascunhoVenda.restart()
-                        onConfirmado: tela.recalcular()
-                        onSaiu: tela.recalcular()
-                    }
-                    Item { Layout.fillHeight: true }
-                    Rotulo { text: "Total a pagar"; color: Tema.verdeEscuro }
-                    Text {
-                        text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
-                        textFormat: Text.PlainText
-                        color: Tema.tinta
-                        font.family: Tema.texto
-                        font.weight: Font.Bold
-                        font.pixelSize: tela.baixa ? 30 : tela.compacta ? 36 : 46
-                        fontSizeMode: Text.HorizontalFit
-                        minimumPixelSize: 24
-                        Layout.fillWidth: true
-                    }
-                    Botao {
-                        text: "Receber"
-                        icone: "check"
-                        atalho: "F2"
-                        altura: tela.baixa ? 42 : tela.compacta ? 46 : 52
-                        font.pixelSize: 18
-                        // 016 T086: com o caixa fechado também (leva a abri-lo).
-                        enabled: tela.carrinho.length > 0
-                        Layout.fillWidth: true
-                        onClicked: tela.abrirReceber()
-                    }
-                    Botao {
-                        text: "Salvar como orçamento"
-                        tipo: "secundario"
-                        atalho: "F6"
-                        enabled: tela.carrinho.length > 0
-                        Layout.fillWidth: true
-                        onClicked: caixaOrcamento.abrirCom()
-                    }
-                    // A folga do fim por dentro do pé: o último botão termina Tema.margem antes da borda.
-                    Item {
-                        Layout.preferredHeight: Math.max(0, Tema.margem - faixaDoTotal.preenchimento - faixaDoTotal.espacamento)
+                        Campo {
+                            id: descontoTotal
+                            rotulo: "Desconto na venda"
+                            dica: "R$ ou %"
+                            numerico: true
+                            maximo: 10
+                            erro: tela.calculo ? tela.calculo.erroDesconto : ""
+                            Layout.fillWidth: true
+                            onEditado: if (tela.carrinho.length > 0) timerRascunhoVenda.restart()
+                            onConfirmado: tela.recalcular()
+                            onSaiu: tela.recalcular()
+                        }
+                        Item { Layout.fillHeight: true }
+                        Rotulo { text: "Total a pagar"; color: Tema.verdeEscuro }
+                        Text {
+                            text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
+                            textFormat: Text.PlainText
+                            color: Tema.tinta
+                            font.family: Tema.texto
+                            font.weight: Font.Bold
+                            font.pixelSize: tela.baixa ? 30 : tela.compacta ? 36 : 46
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 24
+                            Layout.fillWidth: true
+                        }
+                        Botao {
+                            text: "Receber"
+                            icone: "check"
+                            atalho: "F2"
+                            altura: tela.baixa ? 42 : tela.compacta ? 46 : 52
+                            font.pixelSize: 18
+                            // 016 T086: com o caixa fechado também (leva a abri-lo).
+                            enabled: tela.carrinho.length > 0
+                            Layout.fillWidth: true
+                            onClicked: tela.abrirReceber()
+                        }
+                        Botao {
+                            text: "Salvar como orçamento"
+                            tipo: "secundario"
+                            atalho: "F6"
+                            enabled: tela.carrinho.length > 0
+                            Layout.fillWidth: true
+                            onClicked: caixaOrcamento.abrirCom()
+                        }
+                        // A folga do fim por dentro do pé: o último botão termina Tema.margem antes da borda.
+                        Item {
+                            Layout.preferredHeight: Math.max(0, Tema.margem - faixaDoTotal.preenchimento - faixaDoTotal.espacamento)
+                        }
                     }
                 }
             }
             }
         }
         // Celular: total sempre à vista, com o botão de receber.
-        Rectangle {
+        Item {
             objectName: "peDaVendaEstreita"
             visible: Tema.estreito && !tela.verLateral
-            color: Tema.verde
-            palette.window: Tema.superficie(color)
-            radius: Tema.raio
             Layout.fillWidth: true
-            // 016 T011 (D20, caso F): o pé encosta na borda, e a folga do fim fica por dentro dele.
             implicitHeight: rodapeLinha.implicitHeight + 20 + Tema.margem
-            RowLayout {
-                id: rodapeLinha
-                x: 12
-                width: parent.width - 24
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.verticalCenterOffset: -Tema.margem / 2
-                spacing: 10
-                ColumnLayout {
-                    spacing: 0
-                    Layout.fillWidth: true
-                    // A15 (0.9.18): o total e o "Cliente e desconto ›" juntos
-                    // abrem o cliente e o desconto (antes, só o texto de baixo:
-                    // 20 dp de altura para o dedo).
-                    PressaoLinha { id: pressaoLinha3 }
-                    TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) tela.verLateral = true } }
-                    Text {
-                        text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
-                        textFormat: Text.PlainText
-                        color: Tema.tinta
-                        font.family: Tema.texto
-                        font.weight: Font.Bold
-                        font.pixelSize: 26
-                        fontSizeMode: Text.HorizontalFit
-                        minimumPixelSize: 16
+            SuperficieCartao {
+                objectName: "peDaVendaEstreitaCartao"
+                anchors.fill: parent
+                anchors.bottomMargin: Tema.alturaSombraCartao
+                radius: Tema.raio
+                RowLayout {
+                    id: rodapeLinha
+                    x: 12
+                    width: parent.width - 24
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.verticalCenterOffset: (Tema.alturaSombraCartao - Tema.margem) / 2
+                    spacing: 10
+                    ColumnLayout {
+                        spacing: 0
                         Layout.fillWidth: true
+                        // A15 (0.9.18): o total e o "Cliente e desconto ›" juntos
+                        // abrem o cliente e o desconto (antes, só o texto de baixo:
+                        // 20 dp de altura para o dedo).
+                        PressaoLinha { id: pressaoLinha3 }
+                        TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) tela.verLateral = true } }
+                        Text {
+                            text: "R$ " + (tela.calculo ? tela.calculo.total : "0,00")
+                            textFormat: Text.PlainText
+                            color: Tema.tinta
+                            font.family: Tema.texto
+                            font.weight: Font.Bold
+                            font.pixelSize: 26
+                            fontSizeMode: Text.HorizontalFit
+                            minimumPixelSize: 16
+                            Layout.fillWidth: true
+                        }
+                        Text {
+                            text: (tela.clienteId || campoCliente.texto ? campoCliente.texto : "Cliente e desconto") + "  ›"
+                            textFormat: Text.PlainText
+                            color: Tema.verdeEscuro
+                            font.family: Tema.texto
+                            font.weight: Font.DemiBold
+                            font.pixelSize: 14
+                            elide: Text.ElideRight
+                            Layout.fillWidth: true
+                        }
                     }
-                    Text {
-                        text: (tela.clienteId || campoCliente.texto ? campoCliente.texto : "Cliente e desconto") + "  ›"
-                        textFormat: Text.PlainText
-                        color: Tema.verdeEscuro
-                        font.family: Tema.texto
-                        font.weight: Font.DemiBold
-                        font.pixelSize: 14
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
+                    Botao {
+                        text: "Receber"
+                        icone: "check"
+                        altura: 48
+                        enabled: tela.carrinho.length > 0
+                        onClicked: tela.abrirReceber()
                     }
-                }
-                Botao {
-                    text: "Receber"
-                    icone: "check"
-                    altura: 48
-                    enabled: tela.carrinho.length > 0
-                    onClicked: tela.abrirReceber()
                 }
             }
         }
@@ -1403,12 +1458,89 @@ FocusScope {
         tamanhoTitulo: 34
         property string total: "0,00"
         property string erro: ""
+        // O aviso do vale-troca sumido (restaurarPagamento) sai sozinho quando o pagamento fecha (nada falta).
+        property string erroVale: ""
         property var calc: null
         width: Math.min(660, Tema.largura - 24)
 
-        function abrirCom(total) {
+        RascunhoDaTela.ComparacaoDaFicha { id: inicioPagamento }
+        // A comparação usa as mesmas chaves do núcleo: "valor" é dinheiro, "parcelas" e "quantidade" são números.
+        function dadosPagamento() {
+            const formas = []
+            for (let i = 0; i < repFormas.count; i++) {
+                const l = repFormas.itemAt(i)
+                if (l)
+                    formas.push({forma: l.forma, valor: l.campo.texto})
+            }
+            const vale = tela.vales.length > 0 && tela.vales[escolhaVale.indice] ? tela.vales[escolhaVale.indice].id : ""
+            return {formas: formas, vale: {valor: campoVale.texto, valeId: vale},
+                    parcelas: campoParcelas.texto, primeiroVencimento: campoVencimento.texto,
+                    cheques: semPrazo(painelCheque.retrato())}
+        }
+        // As pílulas do prazo só resumem quantidade e "bom para": voltar os dois ao que era não deixa mudança.
+        function semPrazo(c) {
+            delete c.prazo
+            return c
+        }
+        function estaAlterado() {
+            return opened && inicioPagamento.mudou(dadosPagamento())
+        }
+        function restaurarPagamento(est) {
+            const formas = Array.isArray(est.formas) ? est.formas : []
+            for (let i = 0; i < repFormas.count; i++) {
+                const l = repFormas.itemAt(i)
+                const f = formas.find(x => x && x.forma === l.forma)
+                l.campo.texto = f ? String(f.valor ?? "") : ""
+            }
+            const vale = est.vale || {}
+            // Só o MESMO vale recebe o valor guardado; nunca outro vale (nem de outro cliente).
+            const valorVale = String(vale.valor ?? "").trim()
+            const iv = vale.valeId ? tela.vales.findIndex(v => v.id === vale.valeId) : -1
+            if (iv >= 0)
+                escolhaVale.indice = iv
+            campoVale.texto = iv >= 0 ? valorVale : ""
+            if (iv < 0 && valorVale !== "") {
+                // O aviso fica também dentro do Receber, junto do pagamento a refazer.
+                const msgVale = "O vale-troca guardado não está mais disponível. Escolha outra forma para o valor de R$ " + valorVale + "."
+                receber.erro = msgVale
+                receber.erroVale = msgVale
+                ServicosDaTela.avisar(msgVale, "info")
+            }
+            campoParcelas.texto = String(est.parcelas ?? "1")
+            campoVencimento.texto = est.primeiroVencimento ?? ""
+            painelCheque.restaurar(est.cheques)
+            painelCheque.prazo = est.prazoCheque ?? painelCheque.prazo
+            if (est.base)
+                inicioPagamento.fixar(est.base)
+        }
+        voltarUmPasso: () => {
+            if (!estaAlterado())
+                return false
+            const fechar = () => {
+                close()
+                if (tela.rascunhoId !== "" || tela.temRascunhoSignificativo())
+                    tela.guardarRascunhoAgora()
+            }
+            if (tela.trabalhoDesativadoId !== "") {
+                ServicosDaTela.confirmarComManter("Descartar o pagamento?",
+                    "O rascunho original será mantido.", "Descartar", fechar, "perigo", "Continuar editando")
+            } else {
+                ServicosDaTela.confirmarDescarteOuAnotar("Descartar o pagamento?",
+                    "Anotar guarda a venda e o pagamento nos Rascunhos para terminar depois.",
+                    fechar, () => {
+                        if (!tela.guardarRascunhoAgora(false, true))
+                            return false
+                        close()
+                        return true
+                    })
+            }
+            return true
+        }
+
+        function abrirCom(total, estado) {
             receber.total = total
             receber.erro = ""
+            receber.erroVale = ""
             for (let i = 0; i < repFormas.count; i++)
                 repFormas.itemAt(i).campo.texto = ""
             campoParcelas.texto = "1"
@@ -1432,6 +1564,9 @@ FocusScope {
             } else {
                 dinheiro.campo.texto = total
             }
+            inicioPagamento.fixar(dadosPagamento())
+            if (estado)
+                restaurarPagamento(estado)
             atualizar()
             dinheiro.campo.focar()
         }
@@ -1452,6 +1587,11 @@ FocusScope {
             const r = Api.chamar("venda_calcular", tela.entrada(pagamentos()))
             if (r.ok)
                 calc = r.dados
+            if (erroVale !== "" && r.ok && calc && calc.falta === "0,00") {
+                if (erro === erroVale)
+                    erro = ""
+                erroVale = ""
+            }
             if (tela.carrinho.length > 0)
                 timerRascunhoVenda.restart()
         }
@@ -1531,12 +1671,10 @@ FocusScope {
                     font.pixelSize: 14
                     Layout.fillWidth: true
                 }
-                Rectangle {
+                SuperficieCartao {
                     visible: !!tela.calculo && tela.calculo.encomendas > 0
                     Layout.fillWidth: true
                     radius: Tema.raioCampo
-                    color: Tema.verde
-                    palette.window: Tema.superficie(color)
                     implicitHeight: linhaSinal.implicitHeight + 16
                     RowLayout {
                         id: linhaSinal
@@ -1626,14 +1764,12 @@ FocusScope {
                     }
                 }
                 // Crediário: parcelas e vencimentos
-                Rectangle {
+                SuperficieCartao {
                     id: painelCred
                     readonly property var cred: receber.calc ? receber.calc.crediario : null
                     visible: !!cred && cred.valor !== "0,00"
                     Layout.fillWidth: true
                     radius: Tema.raioCampo
-                    color: Tema.azul
-                    palette.window: Tema.superficie(color)
                     implicitHeight: colunaCred.implicitHeight + 24
                     ColumnLayout {
                         id: colunaCred
@@ -1784,7 +1920,7 @@ FocusScope {
         tamanhoTitulo: 34
         width: Math.min(520, Tema.largura - 24)
         padding: 32
-        cor: Tema.verde
+        cor: Tema.cartao
         contentItem: ColumnLayout {
             spacing: 12
             Text {
@@ -1845,11 +1981,48 @@ FocusScope {
         tamanhoTitulo: 32
         width: Math.min(520, Tema.largura - 24)
 
-        function abrirCom() {
+        RascunhoDaTela.ComparacaoDaFicha { id: inicioOrcamento }
+        readonly property bool alterado: inicioOrcamento.mudou(dados())
+        function dados() {
+            return {validadeDias: String(parseInt(validade.texto) || 0), observacoes: obsOrcamento.texto}
+        }
+        function abrirCom(estado) {
+            if (opened && !estado)
+                return
             validade.texto = String(tela.janela.estado.validadeOrcamento || 7)
             obsOrcamento.texto = ""
-            caixaOrcamento.open()
+            inicioOrcamento.fixar(dados())
+            if (estado) {
+                validade.texto = String(estado.validadeDias)
+                obsOrcamento.texto = estado.observacoes
+                if (estado.base)
+                    inicioOrcamento.fixar(estado.base)
+            }
+            open()
             validade.focar()
+        }
+        voltarUmPasso: () => {
+            if (!alterado)
+                return false
+            const fechar = () => {
+                close()
+                if (tela.rascunhoId !== "" || tela.temRascunhoSignificativo())
+                    tela.guardarRascunhoAgora()
+            }
+            if (tela.trabalhoDesativadoId !== "") {
+                ServicosDaTela.confirmarComManter("Descartar alterações do orçamento?",
+                    "O rascunho original será mantido.", "Descartar", fechar, "perigo", "Continuar editando")
+            } else {
+                ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações do orçamento?",
+                    "Anotar guarda o orçamento nos Rascunhos para terminar depois.",
+                    fechar, () => {
+                        if (!tela.guardarRascunhoAgora(false, true))
+                            return false
+                        close()
+                        return true
+                    })
+            }
+            return true
         }
 
         contentItem: ColumnLayout {
@@ -1863,6 +2036,7 @@ FocusScope {
                 spacing: 10
                 Campo {
                     id: validade
+                    onEditado: timerRascunhoVenda.restart()
                     rotulo: "Válido por"
                     sufixo: "dias"
                     numerico: true
@@ -1872,6 +2046,7 @@ FocusScope {
             }
             AreaTexto {
                 id: obsOrcamento
+                onEditado: timerRascunhoVenda.restart()
                 rotulo: "Observações"
                 dica: "Ex.: prazo de entrega, peça sob encomenda"
                 Layout.fillWidth: true
@@ -1895,6 +2070,7 @@ FocusScope {
         const f = Api.chamar("formas_pagamento")
         if (f.ok)
             formas = f.dados
+        const abrindoOrigem = encomendaId || orcamentoId || osId
         if (encomendaId !== "") {
             const r = Api.chamar("encomenda_para_venda", { id: encomendaId })
             encomendaId = ""
@@ -1949,9 +2125,14 @@ FocusScope {
                 if (achou.clienteId && carrinho.length === 0) {
                     clienteId = achou.clienteId
                     clienteNome = achou.cliente
+                    campoCliente.texto = clienteNome
                 }
             }
         }
+        if (abrindoOrigem)
+            campoCliente.texto = clienteNome
+        if (abrindoOrigem && carrinho.length && !rascunhoId)
+            origem.fixar(dadosDaVenda())
         recalcular()
         if (rascunhoRecuperado && rascunhoRecuperado.estado) {
             const rec = rascunhoRecuperado
@@ -1964,10 +2145,6 @@ FocusScope {
             rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
             rascunhoFalhou = false
         }
-        if (clienteId && calculo)
-            campoCliente.texto = calculo.cliente
-        else if (clienteNome)
-            campoCliente.texto = clienteNome
         if (trabalhoDesativadoId !== "" && inicioGerente === "")
             inicioGerente = JSON.stringify(coletarRetrato())
         if (!janela || !janela.retornandoDeF11)

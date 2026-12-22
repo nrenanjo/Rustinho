@@ -48,7 +48,7 @@ TestCase {
     function test_contraste(d) {
         const m = d.modo
         const p = paleta.modos[m]
-        for (const sup of ["fundo", "painel", "campo", "zebra", "cabecalho", "selecao"]) {
+        for (const sup of ["fundo", "painel", "campo", "zebra", "cabecalho", "selecao", "cartao", "cartaoDestaque"]) {
             exigir(m, "texto/" + sup, paleta.tintaNo(m, p[sup]), p[sup], 4.5)
             for (const estado of ["erro", "atencao", "pronto", "info"])
                 exigir(m, estado + "/" + sup, p[estado], p[sup], 4.5)

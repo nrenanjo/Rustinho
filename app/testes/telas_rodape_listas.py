@@ -48,6 +48,7 @@ sys.path.insert(0, AQUI)
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, xdo  # noqa: E402
 import telas_pendencias_xml_016 as pend  # noqa: E402
+import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
 QML = os.path.join(RAIZ, "app", "qml")
@@ -692,7 +693,7 @@ def main(rodadas=RODADAS, teclado=True):
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "2000x1200x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "2000x1200x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     so = [n for n in os.environ.get("RUSTINHO_RODAPE_TELAS", "").split(",") if n]
     rapido = bool(os.environ.get("RUSTINHO_RODAPE_RAPIDO"))

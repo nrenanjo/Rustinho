@@ -382,7 +382,7 @@ FocusScope {
         }
 
         // Arquivos esperando o CNPJ da loja (navegação guiada).
-        // 016 T052 (R4.6, R4.7): as faixas de Compras no cartão rosa das notificações, com as cores fixas dentro.
+        // 016 T052 (R4.6, R4.7): as faixas de Compras no cartão de notificações.
         CartaoNotificacao {
             id: faixaEsperandoImportar
             objectName: "faixaEsperandoImportar"
@@ -535,10 +535,9 @@ FocusScope {
                     width: listaNaoImportadas.width
                            - (listaNaoImportadas.contentHeight > listaNaoImportadas.height ? barraNaoImportadas.width + 4 : 0)
                     required property int index
-                    // Faixas alternadas (V-6). 016 T052: no cartão rosa, com as cores fixas dele (iguais nos três temas).
                     readonly property bool par: (index + 1) % 2 === 0
                     color: faixaDaLista.par ? notasDeOutroCnpj.fixaQuadroFundo : "transparent"
-                    palette.window: notasDeOutroCnpj.fixaFundoMeio
+                    palette.window: Tema.superficie(color, notasDeOutroCnpj.color)
                     radius: Tema.raioCampo
                     implicitHeight: conteudoDaFaixa.implicitHeight + 10
                     implicitWidth: conteudoDaFaixa.implicitWidth + 16

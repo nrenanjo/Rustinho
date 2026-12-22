@@ -137,8 +137,8 @@ Painel {
                 objectName: "substitutas"
                 visible: apagarUnidade.pecas > 0
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(gradeTroca.implicitHeight, Tema.altura * 0.4)
-                contentHeight: gradeTroca.implicitHeight
+                Layout.preferredHeight: Math.min(contentHeight, Tema.altura * 0.4)
+                contentHeight: gradeTroca.implicitHeight + Tema.alturaSombraCartao
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 GridLayout {
@@ -146,7 +146,7 @@ Painel {
                     width: rolagemTroca.width
                     columns: escolher.colunas
                     columnSpacing: 6
-                    rowSpacing: 6
+                    rowSpacing: Tema.alturaSombraCartao + 3
                     Repeater {
                         model: apagarUnidade.outras
                         delegate: AbstractButton {
@@ -161,13 +161,11 @@ Painel {
                             hoverEnabled: true
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.sigla + ", " + modelData.descricao
-                            background: Rectangle {
+                            background: SuperficieCartao {
                                 radius: Tema.raioCampo
                                 color: cartaoTroca.ativa ? Tema.atual
-                                     : cartaoTroca.down ? Tema.botaoBaixo
-                                     : cartaoTroca.hovered ? Tema.botaoSobre : Tema.cartaoEscolha
-                                border.width: cartaoTroca.visualFocus ? 2 : 0
-                                border.color: Tema.azulEscuro
+                                     : cartaoTroca.down || cartaoTroca.hovered ? Tema.cartao : Tema.cartaoEscolha
+                                focoDoCartao: cartaoTroca.visualFocus
                             }
                             contentItem: Text {
                                 text: cartaoTroca.modelData.sigla
@@ -223,9 +221,9 @@ Painel {
             id: rolagem
             objectName: "unidadesGrupos"
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(grupos.implicitHeight, Tema.altura * 0.42,
+            Layout.preferredHeight: Math.min(contentHeight, Tema.altura * 0.42,
                                              Math.max(110, Tema.altura - coluna.alturaDoResto - 24))
-            contentHeight: grupos.implicitHeight
+            contentHeight: grupos.implicitHeight + Tema.alturaSombraCartao
             clip: true
             boundsBehavior: Flickable.StopAtBounds
             Column {
@@ -242,7 +240,7 @@ Painel {
                         visible: modelData.length > 0
                         columns: escolher.colunas
                         columnSpacing: 6
-                        rowSpacing: 6
+                        rowSpacing: Tema.alturaSombraCartao + 3
                         Repeater {
                             model: grade.modelData
                             delegate: AbstractButton {
@@ -260,14 +258,12 @@ Painel {
                                 Accessible.role: Accessible.Button
                                 Accessible.name: modelData.sigla + ", " + modelData.descricao
                                                  + (modelData.fracionada ? ", vende quebrado" : "")
-                                background: Rectangle {
+                                background: SuperficieCartao {
                                     radius: Tema.raioCampo
                                     color: botaoUnidade.ativa ? Tema.atual
-                                         : botaoUnidade.down ? Tema.botaoBaixo
-                                         : botaoUnidade.hovered ? Tema.botaoSobre : Tema.cartaoEscolha
-                                    // 016 T073: sem contorno; só o foco do teclado desenha a borda.
-                                    border.width: botaoUnidade.visualFocus ? 2 : 0
-                                    border.color: Tema.azulEscuro
+                                         : botaoUnidade.down || botaoUnidade.hovered ? Tema.cartao : Tema.cartaoEscolha
+
+                                    focoDoCartao: botaoUnidade.visualFocus
                                 }
                                 // A descrição inteira, sem cortar: quebra em quantas linhas precisar.
                                 contentItem: Column {

@@ -57,8 +57,13 @@ QtObject {
     readonly property color rosaSobre: paleta.selecao
     // Texto de exemplo nos campos: 4,5:1 também no campo cinza de só leitura (#E6E1E8) (BUG-20261208-L5CO).
     readonly property color dica: tintaSuave
-    // Pílulas da tela inicial e notificações (0.9.15).
-    readonly property color cartao: pergaminho
+    // "Minha senha", páginas 172 e 409. Nos claros a sombra separa o branco do fundo.
+    readonly property color cartao: paleta.cartao
+    readonly property color cartaoDestaque: paleta.cartaoDestaque
+    readonly property int alturaSombraCartao: 9
+    function sombraCartao(peso) { return Qt.rgba(0.055, 0.016, 0.078, peso * (escuro ? 0.6 : 0.24)) }
+    function cartaoAlternado(par) { return par ? cartaoDestaque : cartao }
+    function cartaoSobre(base) { return Qt.colorEqual(base, cartao) ? cartaoDestaque : cartao }
     readonly property color bordaCartao: paleta.borda
     readonly property color atencao: paleta.cabecalho
     readonly property color bordaAtencao: paleta.atencao
@@ -71,10 +76,7 @@ QtObject {
     readonly property color botao: paleta.zebra
     readonly property color botaoSobre: paleta.cabecalho
     readonly property color botaoBaixo: paleta.selecao
-    // 016 T073 (pedido do dono, 09/12/2026): o cartão de escolha (unidades e listas) sem contorno; só a cor separa o
-    // cartão do fundo da janelinha (pergaminho), pelo menos 1,2:1: no cinza, o fundo do seletor (1,24); no AMOLED, a
-    // cor do botão (1,32); no roxo, o papel (1,25; a cor do botão lá quase some, 1,04).
-    readonly property color cartaoEscolha: paleta.selecao
+    readonly property color cartaoEscolha: cartaoDestaque
     readonly property color tintaBotao: tinta
     // Botão principal (magenta, a cor da identidade, nos três temas) com
     // mouse em cima e apertado, e o texto dele.

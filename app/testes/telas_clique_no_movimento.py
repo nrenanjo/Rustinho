@@ -30,6 +30,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, por_fora, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 JANELA = "celular" if nav.CELULAR else "computador"
 AVISO = "marcada como pedida"
@@ -49,7 +50,8 @@ ATRASO_DO_CLIQUE = 0.2
 
 
 def escrito(tx):
-    return not tx.startswith(("GEO:", "TOQUE:", "RET:"))
+    # O nome acessível do aviso sai no despejo antes de o aviso aparecer: não é aviso à vista.
+    return not tx.startswith(("GEO:", "TOQUE:", "RET:", "ACESSIVEL:"))
 
 
 # A altura da janela (o desenho tem linhas fora dela, abaixo da borda: no celular, a lista começa abaixo de 780).
@@ -135,6 +137,21 @@ def esperar_textos(r, condicao, segundos):
     return None
 
 
+def esperar_parada(r, sem, segundos=2.0):
+    """A tela já parada com o aviso: ele à vista e o topo no mesmo lugar em duas leituras seguidas, fora de onde estava
+    sem o aviso (`sem`). None se não parou a tempo."""
+    fim = time.time() + segundos
+    antes = None
+    while time.time() < fim:
+        t = r.textos()
+        y = seta_y(t) if aviso_em(t) else None
+        if y is not None and y == antes and y != seta_y(sem):
+            return t
+        antes = y
+        time.sleep(0.05)
+    return None
+
+
 def cenario(placar, fotos):
     ok = placar.ok
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-clique-")
@@ -180,6 +197,9 @@ def cenario(placar, fotos):
             if not ok("J1: o aviso aparece e a 1ª encomenda fica pedida", com is not None and pedidas(pasta) == [primeira],
                       f"{r.foto('-2')} pedidas={pedidas(pasta)}"):
                 return
+            # A linha seguinte se escolhe com a tela parada: na leitura de antes da descida, o ponto dela é o de outra
+            # linha depois da descida (rodada r150: o alvo foi a linha 7 e o ponteiro caiu na 10).
+            com = esperar_parada(r, sem) or com
             ls2 = linhas(com)
             # A linha seguinte (a que a pessoa marcaria em seguida): a primeira abaixo de onde estava a 1ª.
             abaixo = [v for v in ls2 if v[2] != primeira and v[0] > ls[1][0] + 10]
@@ -378,7 +398,7 @@ def main():
     os.makedirs(fotos, exist_ok=True)
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     placar = Placar()
     print(f"janela: {'celular 360 × 780' if nav.CELULAR else 'computador'}", flush=True)

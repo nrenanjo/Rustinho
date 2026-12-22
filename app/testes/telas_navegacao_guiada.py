@@ -41,6 +41,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, conferir, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 # A tela virtual pode ser trocada (RUSTINHO_TELA=:88) quando a :83 estiver
 # ocupada (por exemplo, por outro teste rodando ao mesmo tempo).
@@ -54,7 +55,7 @@ EXEMPLO = os.path.join(RAIZ, "nucleo", "tests", "nfe_exemplo.xml")
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def tema_por_fora(pasta):
@@ -316,7 +317,7 @@ def main():
     pasta = os.path.join(raiz, "loja")
     modelo = os.path.join(raiz, "loja-modelo")
     os.makedirs(modelo)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True
 

@@ -30,6 +30,7 @@ os.environ.setdefault("RUSTINHO_TELA", ":69")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import telas_dev2_protocolo4 as d  # noqa: E402  (os auxiliares do roteiro da Beta e a loja criada pela tela)
+import tela_virtual  # noqa: E402
 
 u, base, tema = d.u, d.base, d.tema
 TELA = u.TELA
@@ -406,7 +407,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-t009-")
     os.makedirs(fotos, exist_ok=True)
     base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []
 

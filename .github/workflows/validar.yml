@@ -517,7 +517,7 @@ jobs:
           fechar_arvore() { for c in $(pgrep -P "$1"); do fechar_arvore "$c"; done; kill -TERM "$1" 2>/dev/null || true; }
           abrir() {
             rm -rf "$RUSTINHO_DADOS"
-            xvfb-run -a -s "-screen 0 1280x800x24" "$A" > abrir.log 2>&1 &
+            xvfb-run -a -s "-screen 0 1280x800x24 $(python3 "$GITHUB_WORKSPACE/app/testes/tela_virtual.py")" "$A" > abrir.log 2>&1 &
             pid=$!
             for i in $(seq 1 60); do [ -f "$RUSTINHO_DADOS/rustinho.db" ] && break; kill -0 $pid 2>/dev/null || break; sleep 1; done
             sleep 8

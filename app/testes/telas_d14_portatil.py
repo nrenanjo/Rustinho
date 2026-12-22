@@ -31,6 +31,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as t  # noqa: E402  (Rustinho, xdo, conferir, simples)
+import tela_virtual  # noqa: E402
 
 
 def montar_loja_d14(pasta):
@@ -170,7 +171,7 @@ def main():
         sys.exit(f"compile antes: cargo build -p rustinho ({t.PROGRAMA})")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-d14-")
     os.makedirs(fotos, exist_ok=True)
-    xvfb = subprocess.Popen(["Xvfb", t.TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(t.TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
         certo = d14(fotos)

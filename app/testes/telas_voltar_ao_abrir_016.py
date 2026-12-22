@@ -23,6 +23,7 @@ import time
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja  # noqa: E402
+import tela_virtual  # noqa: E402
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 
@@ -77,7 +78,7 @@ def main():
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-voltar-")
     try:

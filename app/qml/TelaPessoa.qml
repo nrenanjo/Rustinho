@@ -19,7 +19,8 @@ FocusScope {
     // próximo salvar já é uma alteração do mesmo cadastro).
     property string chave: Api.novaChave()
     property var ufs: []
-    property bool alterado: false
+    property alias alterado: comparacao.alterado
+    RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
     property bool carregando: true
     // R2 (REC-1 / REC-2): retrato único do cadastro de pessoa e indicador honesto de rascunho guardado.
     property var rascunhoRecuperado: null
@@ -29,9 +30,9 @@ FocusScope {
     property bool guiarAoAbrir: false
     property bool voltarAoConcluir: false
     property string trabalhoDesativadoId: ""
-    property string rascunhoId: ""
-    property string rascunhoStatus: ""
-    property bool rascunhoFalhou: false
+    property alias rascunhoId: comparacao.rascunhoId
+    property alias rascunhoStatus: comparacao.rascunhoStatus
+    property alias rascunhoFalhou: comparacao.rascunhoFalhou
     readonly property bool nova: !ficha || ficha.id === ""
     readonly property bool juridica: tipoJ.checked
 
@@ -50,7 +51,6 @@ FocusScope {
             return
         }
         preencher(r.dados)
-        fichaBase = coletar()
         if (rascunhoRecuperado && rascunhoRecuperado.estado) {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
@@ -71,7 +71,7 @@ FocusScope {
                     for (const c of m.conflitos)
                         m.ficha[c.chave] = escolhas[c.chave] === "agora" ? c.agora : c.anotado
                     restaurarRetrato(Object.assign({}, est, { ficha: m.ficha }))
-                    rascunhoStatus = status
+                    rascunhoStatus = alterado ? status : ""
                     Qt.callLater(() => {
                         if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
                             documento.focarNoFim()
@@ -81,7 +81,7 @@ FocusScope {
             }
             restaurarRetrato(m ? Object.assign({}, est, { ficha: m.ficha }) : est)
             guiarAoAbrir = true
-            rascunhoStatus = status
+            rascunhoStatus = alterado ? status : ""
         }
         carregando = false
     }
@@ -138,15 +138,16 @@ FocusScope {
             atualizadoEm: atualizadoOriginal,
             veiculos: Array.isArray(f.veiculos) ? f.veiculos : (ficha && Array.isArray(ficha.veiculos) ? ficha.veiculos : [])
         })
-        preencher(mesclada)
+        preencher(mesclada, true)
         if (typeof est.rolagemY === "number")
             Qt.callLater(() => { rolagem.contentY = Math.max(0, Math.min(est.rolagemY, Math.max(0, rolagem.contentHeight - rolagem.height))) })
-        alterado = true
+        alterado = comparacao.mudou(dadosDaFicha())
     }
 
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
     function guardarRascunhoAgora(anotar) {
         timerRascunho.stop()
+        conferirAlteracao()
         if (!alterado || carregando || trabalhoDesativadoId !== "")
             return false
         const tituloPessoa = nome.texto.trim() !== "" ? nome.texto.trim()
@@ -228,7 +229,9 @@ FocusScope {
         onTriggered: tela.guardarRascunhoAgora()
     }
 
-    function preencher(f) {
+    function preencher(f, retomando) {
+        const emCarga = carregando
+        carregando = true
         ficha = f
         codigo.texto = f.codigo
         cliente.checked = f.cliente
@@ -259,7 +262,21 @@ FocusScope {
             veiculos.append({ placa: v.placa, descricao: v.descricao })
         for (const c of todosCampos())
             c.erro = ""
-        alterado = false
+        if (!retomando) {
+            fichaBase = coletar()
+            comparacao.fixar(dadosDaFicha())
+            alterado = false
+        }
+        carregando = emCarga
+    }
+
+    function dadosDaFicha() {
+        return coletar()
+    }
+
+    function conferirAlteracao() {
+        if (!carregando)
+            comparacao.conferir(dadosDaFicha(), "pessoa", ficha ? ficha.id : "", trabalhoDesativadoId)
     }
 
     function todosCampos() {
@@ -417,7 +434,6 @@ FocusScope {
                 concluirRascunho()
                 chave = Api.novaChave()
                 preencher(r.dados)
-                fichaBase = coletar()
                 pessoaId = r.dados.id
                 janela.avisar(eraNova ? "Cadastro feito." : "Alterações salvas.", "ok")
                 if (tela.voltarAoConcluir) {
@@ -459,14 +475,18 @@ FocusScope {
 
     function marcarAlterado() {
         if (!carregando) {
-            alterado = true
-            timerRascunho.restart()
+            conferirAlteracao()
+            if (alterado)
+                timerRascunho.restart()
+            else
+                timerRascunho.stop()
             if (janela)
                 janela.reavaliarValidacaoProgressiva(tela)
         }
     }
 
     function aoEsc() {
+        conferirAlteracao()
         if (trabalhoDesativadoId !== "") {
             const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Cadastro")
             janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
@@ -569,7 +589,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Identificação"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
 
                         Linha {
@@ -615,12 +634,12 @@ FocusScope {
                                 maiusculas: true
                                 Layout.preferredWidth: 270
                                 onEditado: {
-                                    tela.marcarAlterado()
                                     const limpo = texto.replace(/[^0-9A-Z]/g, "")
                                     if (limpo.length === 14)
                                         tipoJ.checked = true
                                     else if (limpo.length === 11 && /^[0-9]+$/.test(limpo))
                                         tipoF.checked = true
+                                    tela.marcarAlterado()
                                 }
                             }
                             Campo {
@@ -675,9 +694,9 @@ FocusScope {
                                 maiusculas: true
                                 Layout.preferredWidth: 200
                                 onEditado: {
-                                    tela.marcarAlterado()
                                     if (texto !== "")
                                         isento.checked = false
+                                    tela.marcarAlterado()
                                 }
                             }
                             Marcar {
@@ -686,9 +705,9 @@ FocusScope {
                                 Layout.alignment: Qt.AlignBottom
                                 Layout.bottomMargin: 6
                                 onToggled: {
-                                    tela.marcarAlterado()
                                     if (checked)
                                         ie.texto = ""
+                                    tela.marcarAlterado()
                                 }
                             }
                         }
@@ -702,7 +721,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Endereço"
-                        color: Tema.azul
                         Layout.fillWidth: true
 
                         Linha {
@@ -772,7 +790,6 @@ FocusScope {
                         visible: cliente.checked
                         titulo: "Carros"
                         subtitulo: "a busca acha o cliente pela placa"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
 
                         Repeater {
@@ -807,7 +824,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Contato"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
 
@@ -841,7 +857,6 @@ FocusScope {
                     Faixa {
                         visible: cliente.checked
                         titulo: "Crediário"
-                        color: Tema.azul
                         Layout.fillWidth: true
                         Linha {
                             spacing: 12
@@ -881,7 +896,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Observações"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         AreaTexto {
                             id: observacoes
@@ -894,7 +908,6 @@ FocusScope {
                     Faixa {
                         visible: !tela.nova && tela.ficha && tela.ficha.historico.length > 0
                         titulo: "Histórico"
-                        color: Tema.azul
                         espacamento: 10
                         Layout.fillWidth: true
                         Repeater {

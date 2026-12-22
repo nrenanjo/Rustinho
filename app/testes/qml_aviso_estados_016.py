@@ -37,6 +37,14 @@ RAIZ = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.pat
 TEMA = """pragma Singleton
 import QtQuick
 QtObject {
+    property bool escuro: false
+    property color principal: vermelho
+    property color sobrePrincipal: claro
+    property color cartao: claro
+    readonly property int alturaSombraCartao: 9
+    function sombraCartao(peso) { return Qt.rgba(0,0,0,0.24*peso) }
+    property int raio: 11
+    function tintaNo(c) { return tinta }
     property bool oculto: false
     property bool estreito: false
     property bool movimentoReduzido: false
@@ -471,12 +479,12 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
-        for nome in ("Aviso.qml", "Icone.qml", "ProtecaoAviso.qml", "TravaRolagem.qml"):
+        for nome in ("Aviso.qml", "Icone.qml", "SuperficieCartao.qml", "ProtecaoAviso.qml", "TravaRolagem.qml"):
             shutil.copy(os.path.join(RAIZ, "app", "qml", nome), os.path.join(mod, nome))
         with open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8") as f:
             f.write(TEMA)
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nAviso 1.0 Aviso.qml\nIcone 1.0 Icone.qml\nProtecaoAviso 1.0 ProtecaoAviso.qml\nTravaRolagem 1.0 TravaRolagem.qml\n")
+            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nAviso 1.0 Aviso.qml\nIcone 1.0 Icone.qml\nSuperficieCartao 1.0 SuperficieCartao.qml\nProtecaoAviso 1.0 ProtecaoAviso.qml\nTravaRolagem 1.0 TravaRolagem.qml\n")
         with open(os.path.join(pasta, "tst_aviso_estados_016.qml"), "w", encoding="utf-8") as f:
             f.write(TESTE)
         r = subprocess.run([qmltestrunner, "-import", pasta, "-input",

@@ -46,17 +46,23 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     readonly property bool rascunhoFalhou: rascunho.falhou
-    property string _partida: ""
+    RascunhoDaTela.ComparacaoDaFicha { id: partida }
     property bool _pronta: false
     readonly property bool alterado: {
         versaoDasQuantidades
-        return _pronta && JSON.stringify(retratoDaLista()) !== _partida
+        return _pronta && partida.mudou(dadosDaLista())
+    }
+    function dadosDaLista() {
+        return Object.assign(retratoDaLista(), {
+            ajusteX: decimos(ajusteX.texto), ajusteY: decimos(ajusteY.texto)
+        })
     }
     function retratoDaLista() {
         const todas = itens.concat(bloqueadas)
         return {
             itens: todas.filter(i => (i.quantidade || 0) > 0).map(i => ({ produtoId: i.etiqueta.produtoId, quantidade: i.quantidade })),
-            modelo: modelo, inicio: inicio, barras: comBarras, loja: comLoja
+            modelo: modelo, inicio: inicio, barras: comBarras, loja: comLoja,
+            ajusteX: ajusteX.texto, ajusteY: ajusteY.texto
         }
     }
     function guardarRascunhoAgora(anotar) {
@@ -73,7 +79,9 @@ FocusScope {
             return n === 0 ? "Etiquetas" : (n === 1 ? "Etiquetas de " + (tela.itens.concat(tela.bloqueadas))[0].etiqueta.nome
                                                    : "Etiquetas de " + n + " peças")
         }
-        retrato: function () { return tela.retratoDaLista() }
+        retrato: function () {
+            return Object.assign(tela.retratoDaLista(), {baseEtiquetas: partida.base})
+        }
         temOQueGuardar: function () { return tela.alterado }
     }
     onItensChanged: if (_pronta) rascunho.mudou()
@@ -87,6 +95,12 @@ FocusScope {
     // A lista anotada volta: cada peça é conferida de novo (a que não sai agora fica à parte, com a causa de agora;
     // a que não existe mais sai).
     function retomar(est) {
+        if (est.baseEtiquetas && typeof est.baseEtiquetas === "object")
+            partida.fixar(est.baseEtiquetas)
+        if (est.ajusteX !== undefined)
+            ajusteX.texto = String(est.ajusteX)
+        if (est.ajusteY !== undefined)
+            ajusteY.texto = String(est.ajusteY)
         if (typeof est.modelo === "string" && opcoes && opcoes.modelos.some(x => x.id === est.modelo))
             modelo = est.modelo
         if (typeof est.inicio === "number" && est.inicio >= 1)
@@ -135,7 +149,7 @@ FocusScope {
                 bloqueadas = c.dados.filter(x => !!x.etiqueta.bloqueio)
             }
         }
-        _partida = JSON.stringify(retratoDaLista())
+        partida.fixar(dadosDaLista())
         if (rascunhoRecuperado && rascunhoRecuperado.estado) {
             const rec = rascunhoRecuperado
             rascunhoRecuperado = null
@@ -281,7 +295,7 @@ FocusScope {
             janela.avisar("Enviado para a impressora.", "ok")
             // T081 F1: impressa, a lista sai dos Rascunhos (o que mudar daqui em diante volta a ser guardado).
             rascunho.concluir()
-            _partida = JSON.stringify(retratoDaLista())
+            partida.fixar(dadosDaLista())
         }
     }
 
@@ -505,12 +519,12 @@ FocusScope {
                     }
                     titulo: "Não saem agora"
                     subtitulo: tela.bloqueadas.length === 1 ? "1 peça" : tela.bloqueadas.length + " peças"
-                    color: Tema.rosa
+                    color: Tema.cartaoDestaque
                     corTitulo: Tema.vermelho
                     espacamento: 10
                     Layout.fillWidth: true
                     Layout.maximumHeight: Math.max(160, tela.height * 0.45)
-                    clip: true
+                    recortarConteudo: true
                     Repeater {
                         model: tela.bloqueadas
                         // Linhas alternadas (V-6), como a lista de etiquetas acima.
@@ -604,7 +618,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Folha de etiquetas"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         Pilulas {
                             pequenas: true
@@ -624,7 +637,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Começar na etiqueta " + tela.inicio
-                        color: Tema.azul
                         Layout.fillWidth: true
                         // A folha em miniatura.
                         Item {
@@ -670,7 +682,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Na etiqueta"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
                         Marcar { text: "Código de barras"; checked: tela.comBarras; onToggled: tela.comBarras = checked }
@@ -781,13 +792,12 @@ FocusScope {
                     Faixa {
                         visible: tela.mostrarAjuste
                         titulo: "Ajuste fino da impressora"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         RowLayout {
                             spacing: 12
                             Layout.fillWidth: true
-                            Campo { id: ajusteX; rotulo: "Para a direita"; sufixo: "mm"; numerico: true; maximo: 5; dica: "0"; Layout.fillWidth: true }
-                            Campo { id: ajusteY; rotulo: "Para baixo"; sufixo: "mm"; numerico: true; maximo: 5; dica: "0"; Layout.fillWidth: true }
+                            Campo { id: ajusteX; onEditado: if (tela._pronta) rascunho.mudou(); rotulo: "Para a direita"; sufixo: "mm"; numerico: true; maximo: 5; dica: "0"; Layout.fillWidth: true }
+                            Campo { id: ajusteY; onEditado: if (tela._pronta) rascunho.mudou(); rotulo: "Para baixo"; sufixo: "mm"; numerico: true; maximo: 5; dica: "0"; Layout.fillWidth: true }
                         }
                         Nota {
                             text: "Imprima numa folha comum, ponha por cima da folha de etiquetas contra a luz e veja quanto precisa mover. Use menos (−) para o outro lado."

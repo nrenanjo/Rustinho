@@ -16,6 +16,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _aux_nucleo  # noqa: E402
 import telas_d09 as base  # noqa: E402  (importar já deixa o ambiente neutro)
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":91")
 TELA = base.TELA
@@ -26,7 +27,7 @@ TOLERANCIA = 12
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def por_fora(pasta, sql):
@@ -298,7 +299,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-tema-")
     os.makedirs(fotos, exist_ok=True)
     modelo = tempfile.mkdtemp(prefix="rustinho-loja-tema-modelo-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
         if xvfb.poll() is not None:
@@ -446,9 +447,9 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             foto = r.foto_janela()
             amostra(res, "A3 Início: fundo", foto, 640, 740, cores["fundo"])
             x, y = onde(r, "Vender / Receber")
-            amostra(res, "A3 Início: cartão escuro (linha 0, coluna 0)", foto, x, y - 22, cores["roxoFaixaEscura"])
+            amostra(res, "A3 Início: cartão escuro (linha 0, coluna 0)", foto, x, y - 22, cores["cartaoDestaque"])
             x, y = onde(r, "Peças")
-            amostra(res, "A3 Início: cartão claro (linha 0, coluna 1)", foto, x, y - 22, cores["roxoFaixaClara"])
+            amostra(res, "A3 Início: cartão claro (linha 0, coluna 1)", foto, x, y - 22, cores["cartao"])
             # 0.9.18 (D-V6): o F11 saiu do campo; o ponto de referência é o
             # botão de copiar, dentro da busca (o F11 no programa de antes).
             if r.posicao("Copiar a busca"):
@@ -500,9 +501,9 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             x, y = onde(r, "Duplicatas")
             amostra(res, "A3 Config.: faixa das subpílulas", foto, x, y + 13, cores["faixaSubpilulas"])
             x, y = onde(r, "Caixas da loja")
-            amostra(res, "A3 Config.: painel Caixas", foto, x, y - 16, cores["verde"])
+            amostra(res, "A3 Config.: painel Caixas", foto, x, y - 16, cores["cartao"])
             x, y = onde(r, "Segurança dos caixas")
-            amostra(res, "A3 Config.: painel Segurança", foto, x, y - 16, cores["pergaminho"])
+            amostra(res, "A3 Config.: painel Segurança", foto, x, y - 16, cores["cartao"])
             # A "Senha da rede da loja" saiu na Beta (010, T006b, fim do protocolo 3): o campo da amostra passa a ser o dos
             # endereços, o primeiro campo de texto da mesma seção.
             x, y = onde(r, "Endereço dos outros caixas")
@@ -556,7 +557,7 @@ def a10_xadrez(res, fotos, modelo, cores):
                         continue   # fora da parte visível (rolada)
                     linha = min(range(len(ys)), key=lambda k: abs(ys[k] - y))
                     coluna = min(range(len(xs)), key=lambda k: abs(xs[k] - x))
-                    esperado = cores["roxoFaixaEscura"] if (linha + coluna) % 2 == 0 else cores["roxoFaixaClara"]
+                    esperado = cores["cartaoDestaque"] if (linha + coluna) % 2 == 0 else cores["cartao"]
                     vistos += 1
                     # 16 px acima do centro do título: dentro do cartão também no
                     # celular (cartão de 64 px) e no "Notas fiscais" (título mais alto).

@@ -3,7 +3,7 @@
 
 Cada faixa (o modo seguro, as pendências XML de Peças, o "Esperando para importar", as notas de outro CNPJ e a
 conferência da autorização de Compras, e o alerta do ConflitoCnpj) tem de:
-  - vir com as cores fixas do cartão (degradê #F6C2DC/#F8CDD7/#FCDAC5 e borda #B43C8A), lidas do próprio item (COR:);
+  - usar o fundo de destaque do tema, sem contorno nem degradê
   - ser anunciada como alerta (ACESSIVEL:<faixa>:<papel AlertMessage>|<título>: …);
   - continuar à vista depois de um toque no corpo (não minimiza, não some);
   - ter o botão no Tab (TESTE_FOCO chega no nome dele).
@@ -27,9 +27,20 @@ import telas_d09 as base  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, TELA, Rustinho, montar_loja, xdo  # noqa: E402
 import telas_modo_seguro as seguro  # noqa: E402
 import _aux_nucleo  # noqa: E402
+import tela_virtual  # noqa: E402
 
-PARADAS = "#f6c2dc,#f8cdd7,#fcdac5"
-BORDA = "#b43c8a"
+from telas_tema_0918 import cores_do_tema
+
+
+def confere_cor(cor, textos):
+    modo = linha(textos, "TESTE_FUNDO:")
+    if not modo or not cor:
+        return False
+    c, _, largura, gradiente = cor.lower().split("|")
+    return (c == cores_do_tema(modo.split("|")[-1])["cartaoDestaque"].lower()
+            and float(largura) == 0 and not gradiente)
+
+
 certos = 0
 errados = 0
 inconclusivo = False
@@ -64,8 +75,7 @@ def conferir_cartao(r, nome, faixa, titulo, botao, sufixo):
     foto = r.foto(f"-{sufixo}")
     cor = linha(t, f"COR:{faixa}:")
     geo = linha(t, f"GEO:{faixa}:")
-    ok(f"{nome}: a faixa tem as cores do cartão", cor is not None and cor.lower().endswith(PARADAS)
-       and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
+    ok(f"{nome}: a faixa tem as cores do cartão", confere_cor(cor, t), f"COR {cor}", foto)
     ac = linha(t, f"ACESSIVEL:{faixa}:")
     alerta = papel_alerta(t)
     ok(f"{nome}: o leitor de tela anuncia a faixa como alerta, com o título",
@@ -197,8 +207,7 @@ def modo_seguro_temas(fotos):
                 ok(f"modo seguro, tema {tema}: o tema foi aplicado", fundo is not None and fundo.endswith("|" + tema),
                    f"TESTE_FUNDO {fundo}", foto)
                 cor = linha(t, "COR:faixaModoSeguro:")
-                ok(f"modo seguro, tema {tema}: a faixa tem as cores do cartão", cor is not None
-                   and cor.lower().endswith(PARADAS) and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
+                ok(f"modo seguro, tema {tema}: a faixa tem as cores do cartão", confere_cor(cor, t), f"COR {cor}", foto)
                 if tema != "cerejeira":
                     continue
                 ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--class", "rustinho"],
@@ -269,8 +278,7 @@ def compras(fotos):
                 t = r.textos()
                 foto = r.foto("-conflito")
                 cor = linha(t, "COR:faixaConflitoCnpj:")
-                ok("ConflitoCnpj: o alerta tem as cores do cartão", cor is not None
-                   and cor.lower().endswith(PARADAS) and cor.lower().split("|")[1] == BORDA, f"COR {cor}", foto)
+                ok("ConflitoCnpj: o alerta tem as cores do cartão", confere_cor(cor, t), f"COR {cor}", foto)
                 # Revisão 26 (5c): o alerta da janelinha também é anunciado como alerta.
                 ac = linha(t, "ACESSIVEL:faixaConflitoCnpj:")
                 alerta = papel_alerta(t)
@@ -310,7 +318,7 @@ def main():
     base.exigir_isolamento(TELA)
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-faixas-")
     os.makedirs(fotos, exist_ok=True)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
         for caso in (modo_seguro, modo_seguro_temas, pendencias_xml, compras):

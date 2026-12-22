@@ -126,12 +126,11 @@ Rectangle {
         }
 
         // A decisão
-        Rectangle {
+        SuperficieCartao {
             Layout.fillWidth: true
             Layout.leftMargin: Tema.estreito ? 0 : 44
             radius: Tema.raioCampo
-            color: Tema.vela(0.42)
-            palette.window: Tema.superficie(color)
+            color: linha.pendente && !Tema.escuro ? Tema.cartao : Tema.cartaoDestaque
             implicitHeight: decisao.implicitHeight + 20
 
             ColumnLayout {
@@ -310,13 +309,11 @@ Rectangle {
                 }
 
                 // O custo baixou: o preço baixa junto?
-                Rectangle {
+                SuperficieCartao {
                     visible: linha.editavel && !!linha.peca && linha.peca.custoBaixou && (linha.item.acao === "ligar" || linha.item.acao === "nova")
                     Layout.fillWidth: true
                     Layout.leftMargin: Tema.estreito ? 0 : 30
                     radius: Tema.raioCampo
-                    color: Tema.verde
-                    palette.window: Tema.superficie(color)
                     implicitHeight: perguntaPreco.implicitHeight + 16
                     Linha {
                         id: perguntaPreco

@@ -712,7 +712,7 @@ def main():
         "%DESCARTAR_NAO_IMPORTADA%": achar(r"^    function descartarNaoImportada\(c, daJanelinha\) \{\n.*?^    \}\n", compras, "descartarNaoImportada"),
         "%DESCARTAR%": achar(r"^    function descartar\(\) \{\n.*?^    \}\n", compra, "descartar"),
         "%NOTA_ITEM%": f"(function() {{\n{nota_bloco.replace('linha.', 'linhaItem.')}\n}})()",
-        "%VIS_BAIXOU%": achar(r"// O custo baixou: o preço baixa junto\?\n\s*Rectangle \{\n\s*visible: ([^\n]+)", linha_item, "visivel custoBaixou", 1).replace("linha.", "linhaItem."),
+        "%VIS_BAIXOU%": achar(r"// O custo baixou: o preço baixa junto\?\n\s*SuperficieCartao \{\n\s*visible: ([^\n]+)", linha_item, "visivel custoBaixou", 1).replace("linha.", "linhaItem."),
         # D22: o atalho agora passa a chave da nota (abrirPendencias(tela.compra ? tela.compra.chave : "")).
         "%TEM_ATALHO_PENDENCIAS%": "true" if ("pendenciasXml.abrirPendencias(" in compra and "Conferir pendências" in compra) else "false",
         "%VIS_CONFERIR_PENDENCIAS%": achar(r"visible: (tela\.rascunho && !!tela\.compra && tela\.compra\.pendentes > 0)\n\s*text: \"Conferir pendências",
@@ -729,7 +729,7 @@ def main():
         "%DEPOIS_IMPORTAR%": achar(r"^    function depoisDeImportar\(r\) \{\n.*?^    \}\n", cad, "depoisDeImportar"),
         "%ABRIR_PENDENCIAS%": achar(r"^    function abrirPendencias\(chaveNfe\) \{\n.*?^    \}\n", cad, "abrirPendencias"),
         "%MODELO%": achar(r"model: (painel\.previa \? \[.*?\] : \[\])\n", cad, "o modelo da prévia", 1),
-        "%VISIVEL%": achar(r"delegate: Rectangle \{\n\s*id: linha\n.*?\n\s*visible: ([^\n]*)\n", cad, "visible", 1),
+        "%VISIVEL%": achar(r"delegate: SuperficieCartao \{\n\s*id: linha\n.*?\n\s*visible: ([^\n]*)\n", cad, "visible", 1),
         "%TEXTOJA%": achar(r"text: (\[linha\.modelData\.ja > 0 \?.*?\.join\(\"  ·  \"\))", cad, "o texto do já", 1),
         "%ALTERNAR%": achar(r"onToggled: \{\n(.*?)\n\s*\}\n\s*leftPadding", cad, "onToggled", 1),
     }

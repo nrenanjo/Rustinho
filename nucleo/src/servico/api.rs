@@ -4423,6 +4423,7 @@ fn formatar(tipo: &str, texto: &str) -> String {
         "dinheiro" => numeros::ler_dinheiro(texto).map(|v| v.map(numeros::escrever_dinheiro)),
         "percentual" => numeros::ler_percentual(texto).map(|v| v.map(numeros::escrever_percentual)),
         "quantidade" => numeros::ler_quantidade(texto).map(|v| v.map(numeros::escrever_quantidade)),
+        "ano" => numeros::ler_ano(texto, crate::tempo::ano_atual()).map(|v| v.map(|ano| ano.to_string())),
         _ => Ok(None),
     };
     match resultado {
@@ -8039,5 +8040,20 @@ mod testes {
         assert_eq!(inv["ok"], false, "{inv}");
         let vazio = chamar(&mut s, "aparencia_salvar", "{}");
         assert_eq!(vazio["ok"], false, "{vazio}");
+    }
+}
+
+#[cfg(test)]
+mod testes_comparacao019 {
+    #[test]
+    fn normalizacao019_do_nucleo() {
+        for texto in ["14,09", "14.09", "14,090"] {
+            assert_eq!(super::formatar("dinheiro", texto), "14,09");
+        }
+        assert_eq!(super::formatar("dinheiro", "14.090"), "14.090,00");
+        assert_eq!(super::formatar("dinheiro", "14,x"), "14,x");
+        assert_eq!(super::formatar("ano", "2015"), "2015");
+        assert_eq!(super::formatar("ano", "15"), "2015");
+        assert_eq!(super::formatar("ano", "201"), "201");
     }
 }

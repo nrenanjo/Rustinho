@@ -52,8 +52,7 @@ FocusScope {
         else if (x.dados.impresso)
             janela.avisar("Enviado para a impressora.", "ok")
     }
-    readonly property color corEstado: !d ? Tema.pergaminho : d.estado === "completo" ? Tema.verde
-                                       : d.estado === "incompleto" ? Tema.amarelo : Tema.pergaminho
+    readonly property color corEstado: d && d.estado === "incompleto" ? Tema.cartaoDestaque : Tema.cartao
     readonly property var barrasSerie: {
         const maior = Math.max(1, ...serie.map(m => m.vVendas))
         return serie.map((m, i) => ({
@@ -93,12 +92,11 @@ FocusScope {
             spacing: 14
 
             // Estado: completo, incompleto ou sem dados.
-            Rectangle {
+            SuperficieCartao {
                 Layout.fillWidth: true
                 implicitHeight: estado.implicitHeight + 28
                 radius: Tema.raio
                 color: secao.corEstado
-                palette.window: Tema.superficie(color)
                 Linha {
                     id: estado
                     anchors.fill: parent
@@ -141,7 +139,6 @@ FocusScope {
                 Faixa {
                     titulo: "DRE gerencial"
                     subtitulo: "toque numa linha para ver de onde vem"
-                    color: Tema.pergaminho
                     espacamento: 2
                     Layout.fillWidth: true
                     Layout.preferredWidth: 3
@@ -233,7 +230,7 @@ FocusScope {
                         visible: !!secao.d && secao.d.pendencias.length > 0
                         titulo: "Pendências"
                         subtitulo: "deixam o resultado incompleto"
-                        color: Tema.amarelo
+                        color: Tema.cartaoDestaque
                         corTitulo: Tema.tinta
                         espacamento: 8
                         Layout.fillWidth: true
@@ -260,7 +257,6 @@ FocusScope {
                     Faixa {
                         titulo: "Comparação"
                         subtitulo: secao.d ? "com " + secao.d.comparacao.rotulo : ""
-                        color: Tema.azul
                         espacamento: 6
                         Layout.fillWidth: true
                         Repeater {
@@ -324,7 +320,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Vendas no período"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         espacamento: 4
                         Layout.fillWidth: true
@@ -354,7 +349,6 @@ FocusScope {
                         ProtecaoAviso { parent: calculoDre }
                         visible: !!secao.d && secao.d.avisos.length > 0
                         titulo: "Como foi calculado"
-                        color: Tema.pergaminho
                         espacamento: 6
                         Layout.fillWidth: true
                         Repeater {
@@ -377,7 +371,6 @@ FocusScope {
                 Faixa {
                     titulo: "Últimos 12 meses"
                     subtitulo: "vendas líquidas; passe o mouse para o resultado"
-                    color: Tema.azul
                     espacamento: 8
                     Layout.fillWidth: true
                     Layout.preferredWidth: 3
@@ -480,7 +473,7 @@ FocusScope {
                 Faixa {
                     titulo: "Despesas e tributos por categoria"
                     subtitulo: secao.desp ? "total R$ " + Tema.valor(secao.desp.total) : ""
-                    color: Tema.rosa
+                    color: Tema.cartaoDestaque
                     espacamento: 12
                     Layout.fillWidth: true
                     Layout.preferredWidth: 2

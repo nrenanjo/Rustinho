@@ -374,7 +374,6 @@ FocusScope {
         Faixa {
             width: rolagemDaFicha.availableWidth
             titulo: tela.editando ? "Alterar usuário" : "Novo usuário"
-            color: Tema.pergaminho
             Campo {
                 id: nome
                 rotulo: "Nome"
@@ -552,13 +551,11 @@ FocusScope {
             }
         }
         }
-        Rectangle {
+        SuperficieCartao {
             objectName: "peDaFicha"
             Layout.fillWidth: true
             // 016 T011 (revisão 16): o cartão termina Tema.margem antes da borda, como as listas.
             Layout.bottomMargin: Tema.margem
-            color: Tema.pergaminho
-            palette.window: Tema.superficie(color)
             radius: Tema.raio
             implicitHeight: barraDaFicha.implicitHeight + 24
             Linha {

@@ -29,6 +29,7 @@ import telas_importar_cadastros as imp  # noqa: E402
 import telas_navegacao_guiada as nav  # noqa: E402
 from telas_d09 import PROGRAMA, conferir  # noqa: E402
 from telas_fis_p5 import clicar_rolando  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", base.TELA)
 nav.TELA = base.TELA
@@ -59,7 +60,7 @@ def nfce(cnpj, numero, crt):
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def clicar_na_linha(r, texto_da_linha, botao):
@@ -112,7 +113,7 @@ def main():
     ]:
         with open(os.path.join(notas, nome), "w", encoding="utf-8") as f:
             f.write(conteudo)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     tudo_certo = True
     try:

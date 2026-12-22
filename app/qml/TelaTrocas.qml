@@ -191,7 +191,7 @@ FocusScope {
                 PressaoLinha { id: pressaoLinha1 }
                 TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) tela.linhaEscolhida = "vale:" + lv.modelData.id } }
                 // R11 (D-AUD-9, decisão do proprietário de 25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
-                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
+                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); a marca lateral mostra onde está o foco.
                 activeFocusOnTab: true
                 onActiveFocusChanged: {
                     if (activeFocus) {
@@ -199,8 +199,16 @@ FocusScope {
                         ListView.view.positionViewAtIndex(lv.index, ListView.Contain)
                     }
                 }
-                border.width: activeFocus ? 2 : 0
-                border.color: Tema.foco
+                Rectangle {
+                    visible: parent.activeFocus
+                    anchors.left: parent.left
+                    anchors.leftMargin: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: 2
+                    width: 3
+                    height: parent.height * 0.6
+                    color: Tema.tintaNo(parent.color)
+                }
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 18
@@ -316,7 +324,7 @@ FocusScope {
                 PressaoLinha { id: pressaoLinha2 }
                 TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) tela.linhaEscolhida = "troca:" + lf.modelData.id } }
                 // R11 (D-AUD-9, decisão do proprietário de 25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
-                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
+                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); a marca lateral mostra onde está o foco.
                 activeFocusOnTab: true
                 onActiveFocusChanged: {
                     if (activeFocus) {
@@ -324,8 +332,16 @@ FocusScope {
                         ListView.view.positionViewAtIndex(lf.index, ListView.Contain)
                     }
                 }
-                border.width: activeFocus ? 2 : 0
-                border.color: Tema.foco
+                Rectangle {
+                    visible: parent.activeFocus
+                    anchors.left: parent.left
+                    anchors.leftMargin: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: 2
+                    width: 3
+                    height: parent.height * 0.6
+                    color: Tema.tintaNo(parent.color)
+                }
                 RowLayout {
                     anchors.fill: parent
                     anchors.leftMargin: 18

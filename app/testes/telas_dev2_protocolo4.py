@@ -48,6 +48,7 @@ os.environ.setdefault("RUSTINHO_TELA", ":68")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_unidades as u  # noqa: E402  (traz o ambiente neutro e o Rustinho conferido)
 import _aux_nucleo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base, tema = u.base, u.tema
 base.SENHA["Ana"] = "12345678"
@@ -469,7 +470,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-p4-")
     os.makedirs(fotos, exist_ok=True)
     base.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     resultados, logs = {}, []
 

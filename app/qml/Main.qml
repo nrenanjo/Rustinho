@@ -371,7 +371,7 @@ ApplicationWindow {
                 continue
             if (item.alterado === true && item.travada !== true)
                 return item
-            if (Array.isArray(item.carrinho) && item.carrinho.length > 0)
+            if (Array.isArray(item.carrinho) && item.carrinho.length > 0 && item.igualAOrigem !== true)
                 return item
             try {
                 if (typeof item.temRascunhoSignificativo === "function"
@@ -382,7 +382,7 @@ ApplicationWindow {
                 console.warn("Rustinho: não foi possível conferir o rascunho da tela")
                 return undefined
             }
-            if (typeof item.rascunhoId === "string" && item.rascunhoId !== "" && item.rascunho === true)
+            if (typeof item.rascunhoId === "string" && item.rascunhoId !== "" && item.rascunho === true && item.alterado !== false)
                 return item
         }
         return null
@@ -1569,6 +1569,9 @@ ApplicationWindow {
             try {
                 for (let i = cadeia.length - 1; i >= 0; i--) {
                     try {
+                        // A janelinha com preenchimento guardado (TelaReceber) fica sabendo que só pausou.
+                        if (cadeia[i].pausadaPelaGuia === false)
+                            cadeia[i].pausadaPelaGuia = true
                         cadeia[i].close()
                     } catch (e) {
                         // Destruída entre a conferência e o fechamento: nada a fechar.
@@ -2415,10 +2418,11 @@ ApplicationWindow {
         function classe(o) {
             return String(o).split("(")[0].replace(/(_QMLTYPE_\d+|_QML_\d+)+$/, "")
         }
+        // O dono do texto. A SuperficieCartao é só o fundo do cartão (era um Rectangle): o dono é quem a usa.
         function componente(o) {
             for (let p = o; p; p = p.parent) {
                 const c = classe(p)
-                if (!c.startsWith("QQuick") && !c.startsWith("QObject"))
+                if (!c.startsWith("QQuick") && !c.startsWith("QObject") && c !== "SuperficieCartao")
                     return c
             }
             return classe(o)
@@ -2594,13 +2598,11 @@ ApplicationWindow {
             running: espera.visible
             onTriggered: espera.detalhe = Sistema.fazendo()
         }
-        Rectangle {
+        SuperficieCartao {
             anchors.centerIn: parent
             width: Math.min(460, parent.width - 40)
             height: colunaEspera.implicitHeight + 48
             radius: Tema.raio + 3
-            color: Tema.pergaminho
-            palette.window: Tema.superficie(color)
             ColumnLayout {
                 id: colunaEspera
                 x: 24

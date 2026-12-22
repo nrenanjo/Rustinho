@@ -7,7 +7,7 @@ import rustinho
 // cantos arredondados, ícone num quadrado de fundo pastel à esquerda e o
 // nome à direita. O alfinete fica no canto: nas fixadas sempre (para
 // soltar); nas outras só ao passar o mouse e enquanto houver vaga (até 4).
-Rectangle {
+SuperficieCartao {
     id: cartao
     property var item: ({})
     property int indice: 0
@@ -20,7 +20,7 @@ Rectangle {
     readonly property int colunaNaGrade: indice % Math.max(1, colunas)
     readonly property bool escuraNoXadrez: (linhaNaGrade + colunaNaGrade) % 2 === 0
     // No cinza e no AMOLED, a cor de sempre (nada de xadrez).
-    readonly property color base: Tema.roxo ? Tema.faixa(escuraNoXadrez) : Tema.cartao
+    readonly property color base: Tema.roxo ? Tema.cartaoAlternado(escuraNoXadrez) : Tema.cartao
 
     signal abrir()
     signal fixar()
@@ -31,12 +31,8 @@ Rectangle {
 
     readonly property bool mostraPino: cartao.item.fixo === true || (cartao.item.podeFixar !== false && sobre.hovered && !Tema.celular)
 
-    radius: Tema.raio
-    color: sobre.hovered && item.disponivel ? Qt.darker(base, Tema.escuro || Tema.escura(base) ? 0.85 : 1.03) : base
-    palette.window: Tema.superficie(base)
-    // Ajuste visual de 15/11/2026: sem o contorno; só o foco do teclado continua desenhado (2 px).
-    border.width: foco.activeFocus ? 2 : 0
-    border.color: Tema.azulEscuro
+    color: sobre.hovered && item.disponivel ? Tema.cartaoSobre(base) : base
+    focoDoCartao: foco.activeFocus
     implicitHeight: Tema.estreito ? 64 : 72
 
     RowLayout {

@@ -50,6 +50,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_t024c_escp_rcop as rc  # noqa: E402  (a loja pela tela, o QR da tela e o limpador)
+import tela_virtual  # noqa: E402
 
 d, u = rc.d, rc.u
 TELA = u.TELA
@@ -675,7 +676,7 @@ def main():
     d.base.exigir_isolamento(TELA)
     tmp = tempfile.mkdtemp(prefix="rustinho-t024-print-")
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1920x1080x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     esperados = {"P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P8r", "P9", "P10", "P11"}
     conferir_detector_da_matriz()

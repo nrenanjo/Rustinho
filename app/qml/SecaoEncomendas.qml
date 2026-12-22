@@ -143,7 +143,7 @@ FocusScope {
                     rotulo: "Falta pedir"
                     prefixo: ""
                     valor: secao.painel ? String(secao.painel.aPedir) : ""
-                    cor: Tema.rosa
+                    cor: Tema.cartaoDestaque
                     corValor: secao.painel && secao.painel.aPedir > 0 ? Tema.vermelho : Tema.tinta
                 }
                 CartaoNumero {
@@ -151,14 +151,12 @@ FocusScope {
                     prefixo: ""
                     valor: secao.painel ? String(secao.painel.pedidas) : ""
                     nota: "esperando chegar"
-                    cor: Tema.azul
                 }
                 CartaoNumero {
                     rotulo: "Chegaram"
                     prefixo: ""
                     valor: secao.painel ? String(secao.painel.chegaram) : ""
                     nota: secao.painel && secao.painel.semAviso > 0 ? secao.painel.semAviso + " sem avisar" : ""
-                    cor: Tema.verde
                     corValor: Tema.verdeEscuro
                 }
             }
@@ -230,7 +228,7 @@ FocusScope {
                 PressaoLinha { id: pressaoLinha1 }
                 TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.linhaEscolhida = linha.e.id } }
                 // R11 (D-AUD-9, decisão do proprietário de 25/11/2026): a linha é alcançável pelo teclado. Com o Tab,
-                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); o contorno mostra onde está o foco.
+                // ela fica escolhida e os botões dela aparecem (e seguem no Tab); a marca lateral mostra onde está o foco.
                 activeFocusOnTab: true
                 onActiveFocusChanged: {
                     if (activeFocus) {
@@ -238,8 +236,16 @@ FocusScope {
                         ListView.view.positionViewAtIndex(linha.index, ListView.Contain)
                     }
                 }
-                border.width: activeFocus ? 2 : 0
-                border.color: Tema.foco
+                Rectangle {
+                    visible: parent.activeFocus
+                    anchors.left: parent.left
+                    anchors.leftMargin: 3
+                    anchors.verticalCenter: parent.verticalCenter
+                    radius: 2
+                    width: 3
+                    height: parent.height * 0.6
+                    color: Tema.tintaNo(parent.color)
+                }
                 RowLayout {
                     id: conteudoEnc
                     anchors.left: parent.left

@@ -151,7 +151,6 @@ FocusScope {
                     visible: tela.carregou && tela.vazia
                     titulo: "Nenhum rascunho guardado"
                     subtitulo: "Aqui ficam as fichas que você deixou para terminar depois."
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
                     Nota {
                         text: "Ao sair de uma ficha sem terminar (peça, cliente, recebimento…), escolha “Anotar”: ela fica guardada aqui, do jeito que estava. Quando voltar, toque em “Continuar” e complete o que falta."

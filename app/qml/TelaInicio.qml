@@ -382,7 +382,6 @@ FocusScope {
                     visible: tela.avisoQueda.length > 0 || !!(tela.trabalhos && tela.trabalhos.relogioRecuado)
                     titulo: "Continuar de onde parou?"
                     subtitulo: "nada se perdeu · nada definitivo é concluído sozinho"
-                    color: Tema.pergaminho
                     Layout.fillWidth: true
 
                     // T081: o aviso calmo depois de uma queda, com Continuar.

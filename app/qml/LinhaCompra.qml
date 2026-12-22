@@ -209,7 +209,7 @@ Rectangle {
     PressaoLinha { id: pressaoLinha1 }
     TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
     // R11 (D-AUD-9) e decisão 5 do proprietário (25/11/2026): a compra é alcançável pelo teclado. O Tab chega na
-    // linha (o contorno mostra o foco) e segue para o botão dela; o Enter (ou o espaço) abre a compra, como o clique.
+    // linha (a marca lateral mostra o foco) e segue para o botão dela; o Enter (ou o espaço) abre a compra, como o clique.
     activeFocusOnTab: true
     // B4 da revisão R6: o destaque (setas e Enter da busca) acompanha a linha que recebeu o foco pelo Tab.
     onActiveFocusChanged: if (activeFocus && ListView.view) {
@@ -219,6 +219,14 @@ Rectangle {
     Keys.onReturnPressed: linha.abrir()
     Keys.onEnterPressed: linha.abrir()
     Keys.onSpacePressed: linha.abrir()
-    border.width: activeFocus ? 2 : 0
-    border.color: Tema.foco
+    Rectangle {
+        visible: parent.activeFocus
+        anchors.left: parent.left
+        anchors.leftMargin: 3
+        anchors.verticalCenter: parent.verticalCenter
+        radius: 2
+        width: 3
+        height: parent.height * 0.6
+        color: Tema.tintaNo(parent.color)
+    }
 }

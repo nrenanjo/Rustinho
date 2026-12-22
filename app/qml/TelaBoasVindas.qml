@@ -127,7 +127,6 @@ FocusScope {
             Faixa {
                 visible: tela.copias.length > 0
                 titulo: "Restaurar a loja"
-                color: Tema.verde
                 Layout.fillWidth: true
                 Layout.topMargin: 8
                 Nota {
@@ -155,7 +154,6 @@ FocusScope {
 
             Faixa {
                 titulo: "A loja"
-                color: Tema.pergaminho
                 Layout.fillWidth: true
                 Layout.topMargin: 8
                 Campo {
@@ -179,7 +177,6 @@ FocusScope {
             Faixa {
                 titulo: "Seu usuário"
                 subtitulo: "Depois você cadastra os outros."
-                color: Tema.azul
                 Layout.fillWidth: true
                 Campo {
                     id: nome

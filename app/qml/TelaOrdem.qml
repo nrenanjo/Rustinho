@@ -18,15 +18,26 @@ FocusScope {
     property string clienteId: ""
     property var achados: []
     property var mecanicos: []
-    property bool alterado: false
+    property alias alterado: comparacao.alterado
+    RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
+
+    function dadosDaOrdem() {
+        const dados = entrada()
+        delete dados.trabalhoId
+        return dados
+    }
+
+    function conferirAlteracao() {
+        comparacao.conferir(dadosDaOrdem(), "os", osId, trabalhoDesativadoId)
+    }
     property string erro: ""
     property string campoErro: ""
     // R2 (REC-1 / REC-2): retrato único da OS em andamento e indicador honesto de rascunho guardado.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
-    property string rascunhoId: ""
-    property string rascunhoStatus: ""
-    property bool rascunhoFalhou: false
+    property alias rascunhoId: comparacao.rascunhoId
+    property alias rascunhoStatus: comparacao.rascunhoStatus
+    property alias rascunhoFalhou: comparacao.rascunhoFalhou
 
     readonly property bool nova: osId === ""
     readonly property string situacao: ficha ? ficha.situacao : "orcamento"
@@ -50,12 +61,13 @@ FocusScope {
                 const i = mecanicos.findIndex(x => x.id === tela.janela.estado.usuario.id)
                 mecanico.indice = i + 1
             }
+            comparacao.fixar(dadosDaOrdem())
             if (rascunhoRecuperado && rascunhoRecuperado.estado) {
                 const rec = rascunhoRecuperado
                 rascunhoRecuperado = null
                 rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
                 restaurarRetrato(rec.estado)
-                rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+                rascunhoStatus = !alterado ? "" : rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
             }
             placa.focar()
             return
@@ -72,7 +84,7 @@ FocusScope {
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
             restaurarRetrato(rec.estado)
-            rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+            rascunhoStatus = !alterado ? "" : rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
         }
     }
 
@@ -104,15 +116,16 @@ FocusScope {
         observacoes.texto = e.observacoes || ""
         previsao.texto = e.previsao || ""
         desconto.texto = e.desconto || ""
-        if (e.mecanicoId)
+        if (e.mecanicoId !== undefined)
             mecanico.indice = Math.max(0, mecanicos.findIndex(x => x.id === e.mecanicoId) + 1)
         itens = Array.isArray(e.itens) ? e.itens : []
         recalcular()
-        alterado = true
+        alterado = comparacao.mudou(dadosDaOrdem())
     }
 
     function guardarRascunhoAgora() {
         timerRascunhoOs.stop()
+        conferirAlteracao()
         if (!alterado || travada || trabalhoDesativadoId !== "")
             return
         const carro = [veiculo.texto.trim(), placa.texto.trim()].filter(x => !!x).join(" · ")
@@ -211,6 +224,7 @@ FocusScope {
         itens = f.calculo.itens.map(i => ({ tipo: i.tipo, produtoId: i.produtoId, descricao: i.descricao,
                                             quantidade: i.quantidade, preco: i.preco, desconto: i.desconto }))
         calc = f.calculo
+        comparacao.fixar(dadosDaOrdem())
         alterado = false
     }
 
@@ -232,9 +246,12 @@ FocusScope {
     }
 
     function mudou() {
-        alterado = true
+        conferirAlteracao()
         espera.restart()
-        timerRascunhoOs.restart()
+        if (alterado)
+            timerRascunhoOs.restart()
+        else
+            timerRascunhoOs.stop()
         if (janela)
             janela.reavaliarValidacaoProgressiva(tela)
     }
@@ -433,7 +450,7 @@ FocusScope {
 
     function buscarCliente() {
         const t = cliente.texto.trim()
-        if (t.length < 2 || clienteId) {
+        if (t.length < 2) {
             achados = []
             return
         }
@@ -473,6 +490,7 @@ FocusScope {
     // volta ao formulário sem perder nada; "Sair sem salvar" descarta o que
     // não foi salvo.
     function aoEsc() {
+        conferirAlteracao()
         if (saida.opened)
             return
         if (trabalhoDesativadoId !== "") {
@@ -557,11 +575,10 @@ FocusScope {
         }
 
         // Caminho da OS e o próximo passo
-        Rectangle {
+        SuperficieCartao {
             Layout.fillWidth: true
             radius: Tema.raio
-            color: tela.situacao === "pronta" ? Tema.verde : tela.situacao === "cancelada" ? Tema.rosa : Tema.pergaminho
-            palette.window: Tema.superficie(color)
+            color: tela.situacao === "cancelada" || tela.situacao === "pronta" ? Tema.cartaoDestaque : Tema.cartao
             implicitHeight: Tema.estreito ? caminhoOs.implicitHeight + 20 : 58
             Linha {
                 id: caminhoOs
@@ -674,7 +691,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Carro e cliente"
-                        color: Tema.pergaminho
                         Layout.fillWidth: true
                         Linha {
                             spacing: 10
@@ -719,7 +735,8 @@ FocusScope {
                             erro: tela.campoErro === "cliente" ? " " : ""
                             Layout.fillWidth: true
                             onEditado: {
-                                tela.clienteId = ""
+                                // Redigitar o mesmo nome recupera o vínculo original.
+                                tela.clienteId = tela.ficha && texto.trim() === tela.ficha.cliente.trim() ? tela.ficha.clienteId : ""
                                 tela.mudou()
                                 esperaCli.restart()
                             }
@@ -777,7 +794,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "O que o cliente falou"
-                        color: Tema.azul
                         Layout.fillWidth: true
                         AreaTexto {
                             id: defeito
@@ -796,7 +812,6 @@ FocusScope {
 
                     Faixa {
                         titulo: "Serviço"
-                        color: Tema.verde
                         corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
                         Linha {
@@ -1132,52 +1147,55 @@ FocusScope {
                     }
                 }
 
-                // Totais
-                Rectangle {
+                // A caixa do pé chega à borda. Sua parte inferior acomoda a sombra.
+                Item {
+                    id: peDaOs
                     objectName: "peDaOs"
+                    readonly property int folga: Math.max(Tema.margem, Tema.alturaSombraCartao)
                     Layout.fillWidth: true
-                    radius: Tema.raio
-                    color: Tema.pergaminho
-                    palette.window: Tema.superficie(color)
-                    // 016 T011 (D20, caso F): o pé encosta na borda, e a folga do fim fica por dentro dele.
-                    implicitHeight: 76 + Tema.margem
-                    RowLayout {
+                    implicitHeight: 76 + folga
+                    SuperficieCartao {
+                        objectName: "cartaoDosTotaisDaOs"
                         anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
-                        anchors.bottomMargin: Tema.margem
-                        spacing: 22
-                        ColumnLayout {
-                            spacing: 0
-                            Rotulo { text: "Peças" }
-                            Text { text: "R$ " + (tela.calc ? tela.calc.pecas : "0,00"); textFormat: Text.PlainText; color: Tema.tinta; font.family: Tema.texto; font.weight: Font.DemiBold; font.pixelSize: 17 }
-                        }
-                        ColumnLayout {
-                            spacing: 0
-                            Rotulo { text: "Mão de obra" }
-                            Text { text: "R$ " + (tela.calc ? tela.calc.servicos : "0,00"); textFormat: Text.PlainText; color: Tema.tinta; font.family: Tema.texto; font.weight: Font.DemiBold; font.pixelSize: 17 }
-                        }
-                        Campo {
-                            id: desconto
-                            rotulo: "Desconto"
-                            dica: "R$ ou %"
-                            numerico: true
-                            maximo: 10
-                            somenteLeitura: tela.travada
-                            Layout.preferredWidth: 130
-                            onEditado: tela.mudou()
-                        }
-                        Item { Layout.fillWidth: true }
-                        ColumnLayout {
-                            spacing: 0
-                            Rotulo { text: "Total"; Layout.alignment: Qt.AlignRight }
-                            Text {
-                                text: "R$ " + (tela.calc ? tela.calc.total : "0,00")
-                                textFormat: Text.PlainText
-                                color: Tema.tinta
-                                font.family: Tema.titulo
-                                font.weight: Font.Bold
-                                font.pixelSize: 32
+                        anchors.bottomMargin: Tema.alturaSombraCartao
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 18
+                            anchors.rightMargin: 18
+                            anchors.bottomMargin: peDaOs.folga - Tema.alturaSombraCartao
+                            spacing: 22
+                            ColumnLayout {
+                                spacing: 0
+                                Rotulo { text: "Peças" }
+                                Text { text: "R$ " + (tela.calc ? tela.calc.pecas : "0,00"); textFormat: Text.PlainText; color: Tema.tinta; font.family: Tema.texto; font.weight: Font.DemiBold; font.pixelSize: 17 }
+                            }
+                            ColumnLayout {
+                                spacing: 0
+                                Rotulo { text: "Mão de obra" }
+                                Text { text: "R$ " + (tela.calc ? tela.calc.servicos : "0,00"); textFormat: Text.PlainText; color: Tema.tinta; font.family: Tema.texto; font.weight: Font.DemiBold; font.pixelSize: 17 }
+                            }
+                            Campo {
+                                id: desconto
+                                rotulo: "Desconto"
+                                dica: "R$ ou %"
+                                numerico: true
+                                maximo: 10
+                                somenteLeitura: tela.travada
+                                Layout.preferredWidth: 130
+                                onEditado: tela.mudou()
+                            }
+                            Item { Layout.fillWidth: true }
+                            ColumnLayout {
+                                spacing: 0
+                                Rotulo { text: "Total"; Layout.alignment: Qt.AlignRight }
+                                Text {
+                                    text: "R$ " + (tela.calc ? tela.calc.total : "0,00")
+                                    textFormat: Text.PlainText
+                                    color: Tema.tinta
+                                    font.family: Tema.titulo
+                                    font.weight: Font.Bold
+                                    font.pixelSize: 32
+                                }
                             }
                         }
                     }

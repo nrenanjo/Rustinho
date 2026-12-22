@@ -44,16 +44,17 @@ FocusScope {
             marcadas: marcadas,
             todas: todas,
             busca: busca.texto,
-            pagarAberto: pagar.opened,
-            pagar: pagar.opened ? {
+            pagarAberto: pagar.emUso,
+            pagar: pagar.emUso ? {
                 valor: valor.texto,
                 juros: juros.texto,
                 desconto: desconto.texto,
                 forma: pagar.forma,
-                chave: pagar.chave
+                chave: pagar.chave,
+                cheques: chequesReceber.retrato()
             } : null,
-            lancarAberto: lancar.opened,
-            lancar: lancar.opened ? {
+            lancarAberto: lancar.emUso,
+            lancar: lancar.emUso ? {
                 cliente: lancar.cliente,
                 clienteNome: lancar.clienteNome,
                 campoCliente: campoCliente.texto,
@@ -92,6 +93,8 @@ FocusScope {
                     valor.texto = est.pagar.valor
                 if (est.pagar.chave)
                     pagar.chave = est.pagar.chave
+                if (est.pagar.cheques)
+                    chequesReceber.restaurar(est.pagar.cheques)
                 pagar.atualizar()
             })
         } else if (est.lancarAberto && est.lancar) {
@@ -99,10 +102,10 @@ FocusScope {
                 lancar.abrirCom(conta)
                 lancar.cliente = est.lancar.cliente || ""
                 lancar.clienteNome = est.lancar.clienteNome || ""
-                campoCliente.texto = est.lancar.campoCliente || est.lancar.clienteNome || ""
+                campoCliente.texto = est.lancar.campoCliente ?? est.lancar.clienteNome ?? ""
                 descricao.texto = est.lancar.descricao || ""
                 valorDivida.texto = est.lancar.valor || ""
-                parcelas.texto = est.lancar.parcelas || "1"
+                parcelas.texto = est.lancar.parcelas ?? "1"
                 vencimento.texto = est.lancar.vencimento || ""
                 if (est.lancar.chave)
                     lancar.chave = est.lancar.chave
@@ -111,33 +114,52 @@ FocusScope {
         }
     }
 
+    RascunhoDaTela.ComparacaoDaFicha { id: inicioPagamento }
+    RascunhoDaTela.ComparacaoDaFicha { id: inicioDivida }
+
+    function dadosPagamento() {
+        return {valor: valor.texto, juros: juros.texto, desconto: desconto.texto, forma: pagar.forma,
+                cheques: chequesReceber.dados()}
+    }
+
+    function dadosDivida() {
+        return {cliente: lancar.cliente, campoCliente: campoCliente.texto, descricao: descricao.texto,
+                valor: valorDivida.texto, parcelas: parcelas.texto, vencimento: vencimento.texto}
+    }
+
     function temRascunhoSignificativo() {
-        return (pagar.opened && clienteId !== "")
-               || (lancar.opened && (descricao.texto.trim() !== "" || valorDivida.texto.trim() !== "" || campoCliente.texto.trim() !== ""))
+        return (pagar.emUso && clienteId !== "" && pagar.alterado)
+               || (lancar.emUso && lancar.alterado)
                || (clienteId !== "" && marcadas.length > 0)
     }
 
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
     function guardarRascunhoAgora(anotar) {
+        const pausaPendente = timerRascunhoReceber.running
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "") {
             rascunhoFalhou = inicioGerente !== "" && JSON.stringify(coletarRetrato()) !== inicioGerente
             return false
         }
+        // 019 (volta 3 da junção): a pessoa desfez tudo e, antes da pausa de 600 ms, veio o F11, a troca de usuário
+        // ou o fechamento do programa. Quem retira é o desfazer da pessoa (a mesma regra da pausa), nunca o guardar.
+        if (pausaPendente && anotar !== true && desfezTudo())
+            return encerrarRascunhoVazio() !== false
         // Revisão 11, 2.3.B: desmarcar todas as parcelas do cliente por um momento ainda é a mesma operação. Com o
-        // cliente aberto, o retrato vazio também se guarda (o ID e a chave continuam, e remarcar não cria outra
-        // operação). Sem cliente (a janelinha de lançar fechada vazia), N1: o rascunho obsoleto sai.
+        // cliente aberto e nenhuma janelinha em uso, o retrato vazio também se guarda (o ID e a chave continuam).
+        // 019 (volta 2 da junção): guardar nunca retira o rascunho. Ele só sai pelo Descartar ou quando a própria
+        // pessoa desfaz tudo (aoEditarRascunho e voltarDoPainel); o Anotar, o "Ver o registro", a guia, o F11 e a
+        // troca de usuário só guardam ou deixam o rascunho como está.
         if (!temRascunhoSignificativo()) {
-            if (rascunhoId !== "" && clienteId === "")
-                encerrarRascunhoVazio()
-            if (rascunhoId === "" || clienteId === "")
+            const listaComCliente = rascunhoId !== "" && clienteId !== "" && !pagar.emUso && !lancar.emUso
+            if (!listaComCliente)
                 return false
         }
         const nomeCli = conta && conta.nome ? conta.nome : (campoCliente.texto.trim() || "Cliente")
-        const tituloRec = lancar.opened
+        const tituloRec = lancar.emUso
                         ? ("Lançar dívida · " + nomeCli + (valorDivida.texto.trim() !== "" ? " · R$ " + valorDivida.texto.trim() : ""))
                         : ("Recebimento · " + nomeCli + (marcadas.length > 0 ? " (" + marcadas.length + (marcadas.length === 1 ? " parcela)" : " parcelas)") : ""))
-        const chaveOp = lancar.opened ? lancar.chave : (pagar.opened ? pagar.chave : "")
+        const chaveOp = lancar.emUso ? lancar.chave : (pagar.emUso ? pagar.chave : "")
         const r = Api.chamar("trabalho_guardar", {
             id: rascunhoId,
             tipo: "receber",
@@ -150,7 +172,7 @@ FocusScope {
         })
         if (r.ok && r.dados) {
             rascunhoId = r.dados.id || rascunhoId
-            rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
+            rascunhoStatus = temRascunhoSignificativo() ? "Guardado às " + (r.dados.guardadoHora || "") : ""
             rascunhoFalhou = false
             return true
         }
@@ -178,10 +200,27 @@ FocusScope {
         }
         rascunhoId = ""
         origemTrabalhoId = ""
-        pagar.chave = ""
-        lancar.chave = ""
+        // 019 (item 3 do parecer): com a janelinha ainda em uso, a chave da operação continua (a pessoa segue nela).
+        if (!pagar.emUso)
+            pagar.chave = ""
+        if (!lancar.emUso)
+            lancar.chave = ""
         rascunhoStatus = ""
         rascunhoFalhou = false
+    }
+
+    // 019 (volta 2 da junção): a pausa depois de uma edição. Se a pessoa desfez tudo o que mexeu na janelinha aberta,
+    // o rascunho sai (é ela quem desfez); senão, guarda.
+    function desfezTudo() {
+        const aberta = pagar.emUso ? pagar : (lancar.emUso ? lancar : null)
+        return aberta !== null && aberta.mexeu && !temRascunhoSignificativo()
+    }
+    function aoEditarRascunho() {
+        if (desfezTudo()) {
+            encerrarRascunhoVazio()
+            return
+        }
+        guardarRascunhoAgora()
     }
 
     function concluirRascunho() {
@@ -247,7 +286,7 @@ FocusScope {
     Timer {
         id: timerRascunhoReceber
         interval: 600
-        onTriggered: tela.guardarRascunhoAgora()
+        onTriggered: tela.aoEditarRascunho()
     }
 
     function carregarPainel() {
@@ -368,6 +407,53 @@ FocusScope {
     // O Esc e a seta fazem o mesmo (D-V3, decidida pelo dono em 07/11/2026:
     // com a busca preenchida, os dois voltam direto). limparBuscaAntes só
     // limparia a busca antes se a regra mudasse em Main.
+    function voltarDoPainel(painel) {
+        // Descartar a janelinha (escolha da pessoa): o que sobrar significativo (parcelas marcadas) se guarda; sem
+        // nada, o rascunho sai (a regra 2.3.B do retrato vazio vale só para desmarcar as parcelas).
+        const fechar = () => {
+            painel.close()
+            if (temRascunhoSignificativo())
+                guardarRascunhoAgora()
+            else
+                retirarSemGuardar()
+        }
+        if (!painel.alterado) {
+            // Fechar sem mudança: se a pessoa mexeu e desfez tudo, o rascunho sai; abrir e fechar sem mexer não
+            // apaga nada (nem o retrato vazio da 2.3.B).
+            // 019 (volta 3): a gravação pendente nunca se perde ao fechar; o que ficou (sem o que a pessoa tirou) se
+            // guarda na hora.
+            const desfez = painel.mexeu
+            painel.close()
+            if (desfez && !temRascunhoSignificativo())
+                encerrarRascunhoVazio()
+            else if (trabalhoDesativadoId === "")
+                guardarRascunhoAgora()
+            return true
+        }
+        if (trabalhoDesativadoId !== "") {
+            ServicosDaTela.confirmarComManter("Descartar alterações do preenchimento?",
+                "O rascunho original será mantido.", "Descartar", fechar, "perigo", "Continuar editando")
+        } else {
+            ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações do preenchimento?",
+                "Anotar guarda o preenchimento nos Rascunhos para terminar depois.",
+                fechar, () => {
+                    if (!tela.guardarRascunhoAgora(true))
+                        return false
+                    painel.close()
+                    return true
+                })
+        }
+        return true
+    }
+
+    // Descartar da janelinha: retira o rascunho mesmo que o retrato da lista esteja vazio.
+    function retirarSemGuardar() {
+        timerRascunhoReceber.stop()
+        if (trabalhoDesativadoId !== "")
+            return
+        encerrarRascunhoVazio()
+    }
+
     function aoEsc(daSeta) {
         // No celular, a ficha do cliente ocupa a tela: a seta e o Esc voltam
         // à lista (o botão "Voltar à lista" saiu na correção definitiva do
@@ -485,17 +571,16 @@ FocusScope {
                 Layout.fillWidth: true
                 Repeater {
                     model: [
-                        ["Total a receber", tela.painel ? tela.painel.total : "", Tema.pergaminho, Tema.tinta],
-                        ["Vencido", tela.painel ? tela.painel.vencido : "", Tema.rosa,
+                        ["Total a receber", tela.painel ? tela.painel.total : "", Tema.cartao, Tema.tinta],
+                        ["Vencido", tela.painel ? tela.painel.vencido : "", Tema.cartaoDestaque,
                          tela.painel && tela.painel.vencido !== "0,00" ? Tema.vermelho : Tema.tinta],
-                        ["Vence hoje", tela.painel ? tela.painel.venceHoje : "", Tema.azul, Tema.tinta],
-                        ["Próximos 7 dias", tela.painel ? tela.painel.vence7Dias : "", Tema.verde, Tema.verdeEscuro]
+                        ["Vence hoje", tela.painel ? tela.painel.venceHoje : "", Tema.cartao, Tema.tinta],
+                        ["Próximos 7 dias", tela.painel ? tela.painel.vence7Dias : "", Tema.cartao, Tema.verdeEscuro]
                     ]
-                    delegate: Rectangle {
+                    delegate: SuperficieCartao {
                         required property var modelData
                         radius: Tema.raio
                         color: modelData[2]
-                        palette.window: Tema.superficie(color)
                         implicitHeight: 72
                         Layout.fillWidth: true
                         ColumnLayout {
@@ -604,7 +689,7 @@ FocusScope {
                 }
 
                 // A conta do cliente
-                Rectangle {
+                SuperficieCartao {
                     visible: !Tema.estreito || !!tela.conta
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -612,8 +697,6 @@ FocusScope {
                     // em vez de cortar quando falta altura.
                     Layout.minimumHeight: tela.conta ? colunaDaConta.implicitHeight + 2 * colunaDaConta.anchors.margins : 0
                     radius: Tema.raio
-                    color: Tema.pergaminho
-                    palette.window: Tema.superficie(color)
 
                     ColumnLayout {
                         anchors.centerIn: parent
@@ -683,7 +766,10 @@ FocusScope {
                                 text: "Todas em aberto"
                                 visible: tela.abertas.length > 0
                                 checked: tela.todasMarcadas
-                                onToggled: tela.marcadas = checked ? tela.abertas.map(p => p.id) : []
+                                onToggled: {
+                                    tela.marcadas = checked ? tela.abertas.map(p => p.id) : []
+                                    timerRascunhoReceber.restart()
+                                }
                             }
                             Item { Layout.fillWidth: true }
                             Marcar {
@@ -834,6 +920,19 @@ FocusScope {
     // ---------- Receber ----------
     Painel {
         id: pagar
+        voltarUmPasso: () => tela.voltarDoPainel(pagar)
+        // Quem fecha pela guia liga (Main.oferecerReferencia); reabrir desliga.
+        property bool pausadaPelaGuia: false
+        readonly property bool emUso: opened || pausadaPelaGuia
+        // A pessoa mudou algo desde que abriu (para saber se o "voltou ao que era" foi um desfazer dela).
+        property bool mexeu: false
+        onAboutToShow: {
+            if (!pausadaPelaGuia) {
+                inicioPagamento.fixar(tela.dadosPagamento())
+                mexeu = false
+            }
+        }
+        readonly property bool alterado: inicioPagamento.mudou(tela.dadosPagamento())
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: pagar.calc ? "Receber de " + (tela.conta ? tela.conta.nome : "") : ""
         property var calc: null
@@ -1060,11 +1159,11 @@ FocusScope {
                 Botao { text: "Receber"; icone: "check"; atalho: "Enter"; onClicked: pagar.concluir() }
             }
         }
-        onClosed: {
-            if (tela.rascunhoId !== "" && !tela.temRascunhoSignificativo())
-                timerRascunhoReceber.restart()
-            busca.focar()
-        }
+        // 019 (volta 2 da junção): fechar não apaga nada; quem retira o rascunho é o Descartar ou o desfazer da pessoa.
+        // Fechada pela guia ("Ver o registro"), continua em uso até reabrir: o retrato e a chave seguem os mesmos.
+        onClosed: busca.focar()
+        onOpened: pausadaPelaGuia = false
+        onAlteradoChanged: if (alterado) mexeu = true
     }
 
     // ---------- Recebido ----------
@@ -1076,7 +1175,7 @@ FocusScope {
         property var recibo: null
         width: Math.min(520, Tema.largura - 24)
         padding: 32
-        cor: Tema.verde
+        cor: Tema.cartao
         contentItem: ColumnLayout {
             spacing: 12
             Text {
@@ -1117,6 +1216,12 @@ FocusScope {
     // ---------- Lançar dívida ----------
     Painel {
         id: lancar
+        voltarUmPasso: () => tela.voltarDoPainel(lancar)
+        // Quem fecha pela guia liga (Main.oferecerReferencia); reabrir desliga.
+        property bool pausadaPelaGuia: false
+        readonly property bool emUso: opened || pausadaPelaGuia
+        property bool mexeu: false
+        readonly property bool alterado: inicioDivida.mudou(tela.dadosDivida())
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Lançar dívida"
         tamanhoTitulo: 32
@@ -1141,6 +1246,8 @@ FocusScope {
             parcelas.texto = "1"
             vencimento.texto = ""
             previa = []
+            inicioDivida.fixar(tela.dadosDivida())
+            mexeu = false
             if (opened)
                 janela.rolarSuave(rolagemLancar, 0)
             else
@@ -1163,8 +1270,15 @@ FocusScope {
             timerRascunhoReceber.restart()
         }
         function buscarCliente() {
-            cliente = ""
             const t = campoCliente.texto.trim()
+            const inicial = inicioDivida.base
+            if (inicial && inicial.cliente && t === inicial.campoCliente.trim()) {
+                cliente = inicial.cliente
+                clienteNome = inicial.campoCliente
+                achados = []
+            } else {
+                cliente = ""
+            }
             if (t.length < 2) {
                 achados = []
                 return
@@ -1242,7 +1356,7 @@ FocusScope {
                     }
                     Repeater {
                         id: linhasCliente
-                        model: lancar.cliente ? [] : lancar.achados
+                        model: lancar.achados
                         delegate: Rectangle {
                             required property var modelData
                             function escolher() {
@@ -1347,11 +1461,11 @@ FocusScope {
                 Botao { text: "Lançar"; icone: "check"; enabled: lancar.cliente !== ""; onClicked: lancar.salvar() }
             }
         }
-        onClosed: {
-            if (tela.rascunhoId !== "" && !tela.temRascunhoSignificativo())
-                timerRascunhoReceber.restart()
-            busca.focar()
-        }
+        // 019 (volta 2 da junção): fechar não apaga nada; quem retira o rascunho é o Descartar ou o desfazer da pessoa.
+        // Fechada pela guia ("Ver o registro"), continua em uso até reabrir: o retrato e a chave seguem os mesmos.
+        onClosed: busca.focar()
+        onOpened: pausadaPelaGuia = false
+        onAlteradoChanged: if (alterado) mexeu = true
     }
 
     // ---------- Pergunta com motivo (estornar, tirar dívida) ----------

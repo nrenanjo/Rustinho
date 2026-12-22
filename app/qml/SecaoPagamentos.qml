@@ -39,7 +39,6 @@ FocusScope {
                 sensivel: true
                 valor: secao.dados ? secao.dados.naHora : ""
                 nota: secao.dados && secao.dados.naHoraParte ? secao.dados.naHoraParte + " · dinheiro, Pix e débito" : "dinheiro, Pix e débito"
-                cor: Tema.verde
                 corValor: Tema.verdeEscuro
             }
             CartaoNumero {
@@ -47,13 +46,11 @@ FocusScope {
                 sensivel: true
                 valor: secao.dados ? secao.dados.depois : ""
                 nota: secao.dados && secao.dados.depoisParte ? secao.dados.depoisParte + " · crédito, cheque e crediário" : "crédito, cheque e crediário"
-                cor: Tema.azul
             }
         }
 
         Faixa {
             titulo: "Formas de pagamento"
-            color: Tema.pergaminho
             espacamento: 16
             Layout.fillWidth: true
             Repeater {

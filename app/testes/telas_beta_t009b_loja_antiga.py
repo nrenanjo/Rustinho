@@ -35,6 +35,7 @@ import time
 os.environ.setdefault("RUSTINHO_TELA", ":92")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from telas_d09 import RAIZ, TELA, Rustinho, conferir, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 AMOSTRAS = os.path.join(RAIZ, "nucleo", "tests", "amostras_beta")
 TEXTO_BETA = "Esta loja é de uma versão anterior do Rustinho"
@@ -80,7 +81,7 @@ def main():
         sys.exit(f"a tela virtual {TELA} já está em uso")
     import telas_d09
     telas_d09.exigir_isolamento(TELA)  # T023 (parecer 115, B-1)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
         return roteiro(fotos)

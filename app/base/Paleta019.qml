@@ -4,6 +4,7 @@ QtObject {
     readonly property var modos: ({
         dely: {
             fundo: "#F2E9F6", painel: "#FFFFFF", campo: "#FFFFFF",
+            cartao: "#FDFDFD", cartaoDestaque: "#E5D2EB",
             zebra: "#F4EBF6", cabecalho: "#EAD7F0", selecao: "#EED7F1",
             busca: "#3F2748", iconeBusca: "#FFF5FF", dicaBusca: "#E6D6EB",
             acao: "#97117D", borda: "#79577F", foco: "#981170",
@@ -12,6 +13,7 @@ QtObject {
         },
         "dely-noite": {
             fundo: "#160C24", painel: "#261738", campo: "#21152D",
+            cartao: "#3E2851", cartaoDestaque: "#503A62",
             zebra: "#2A1A3D", cabecalho: "#38234B", selecao: "#482A52",
             busca: "#100A18", iconeBusca: "#FFF5FF", dicaBusca: "#D8C2E5",
             acao: "#F2A7ED", borda: "#B08ABA", foco: "#FFA7EA",
@@ -20,6 +22,7 @@ QtObject {
         },
         cerejeira: {
             fundo: "#FFF1EF", painel: "#FFFAF7", campo: "#FFFCFA",
+            cartao: "#FFFEFE", cartaoDestaque: "#EDCEDC",
             zebra: "#F8E7EB", cabecalho: "#F3D6E2", selecao: "#F6D9E6",
             busca: "#491C37", iconeBusca: "#FFF2F6", dicaBusca: "#F5D6E1",
             acao: "#A7125C", borda: "#87506A", foco: "#A7125C",
@@ -28,6 +31,7 @@ QtObject {
         },
         "cerejeira-noite": {
             fundo: "#151427", painel: "#211D35", campo: "#1B192D",
+            cartao: "#392942", cartaoDestaque: "#503D57",
             zebra: "#2B223C", cabecalho: "#392942", selecao: "#482D48",
             busca: "#110F20", iconeBusca: "#FFF2F6", dicaBusca: "#E6C9E4",
             acao: "#FFAECD", borda: "#BF91AC", foco: "#F8BF83",

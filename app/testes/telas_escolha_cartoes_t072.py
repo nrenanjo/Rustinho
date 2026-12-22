@@ -29,6 +29,7 @@ import telas_navegacao_guiada as nav  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ  # noqa: E402
 
 import telas_tema_0918 as tema  # noqa: E402
+import tela_virtual  # noqa: E402
 
 base.TELA = os.environ.get("RUSTINHO_TELA", ":97")
 nav.TELA = base.TELA
@@ -105,7 +106,7 @@ def main():
     raiz = tempfile.mkdtemp(prefix="rustinho-t072-")
     pasta = os.path.join(raiz, "loja")
     casa = tempfile.mkdtemp(prefix="casa-", dir=raiz)
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
         if xvfb.poll() is not None:

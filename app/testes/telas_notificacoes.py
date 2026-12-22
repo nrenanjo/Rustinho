@@ -27,6 +27,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ, simples  # noqa: E402
+import tela_virtual  # noqa: E402
 
 # A tela virtual pode ser trocada (RUSTINHO_TELA=:92) quando a :85 estiver ocupada.
 base.TELA = os.environ.get("RUSTINHO_TELA", ":85")
@@ -34,7 +35,7 @@ TELA = base.TELA
 
 
 def xdo(*args):
-    subprocess.run(["xdotool", *args], env=dict(os.environ, DISPLAY=TELA), check=True)
+    tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), check=True)
 
 
 def montar_loja(pasta):
@@ -160,7 +161,7 @@ def main():
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-notif-")
     os.makedirs(fotos, exist_ok=True)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-notif-")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stderr=subprocess.DEVNULL)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
     certo = True
 
@@ -246,7 +247,7 @@ def main():
             f = r.foto("-6d")
             ok("arrasto curto não muda nada", marca(pasta, "minimizado", "conflitos") == antes
                and not r.tem(TEXTO_ATENCAO), f)
-            # 12. P-NOTIF (0.9.19-dev.1): padrão visual FIXO (rosa/pêssego + triângulo escuro) nos 3 temas!
+            # 12. P-NOTIF (0.9.19-dev.1): triângulo de alerta nos quatro modos.
             for modo in ("dely_noite", "cerejeira", "cerejeira_noite", "dely"):
                 banco(pasta, "INSERT INTO config(chave, valor) VALUES ('tela_tema', ?) "
                       "ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor", modo)
@@ -255,7 +256,7 @@ def main():
                 r.entrar("Ana")
                 f = r.foto("-triangulo")
                 canto = canto_do_triangulo(f, r.achar(PAGAR))
-                ok(f"12: {modo} mantém o triângulo escuro", min(canto) < 70, f)
+                ok(f"12: {modo} mostra o triângulo", max(canto) > 200 if modo.endswith("_noite") else min(canto) < 70, f)
         finally:
             r.fechar()
 

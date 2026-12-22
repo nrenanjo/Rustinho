@@ -33,12 +33,11 @@ FocusScope {
                 sensivel: true
                 valor: secao.dados ? secao.dados.totalComCliente : ""
                 nota: secao.dados && secao.dados.parteComCliente ? secao.dados.parteComCliente + " das vendas" : ""
-                cor: Tema.verde
                 corValor: Tema.verdeEscuro
             }
             CartaoNumero { rotulo: "Clientes que compraram"; prefixo: ""; valor: secao.dados ? String(secao.dados.clientes) : "" }
-            CartaoNumero { rotulo: "Clientes novos"; prefixo: ""; valor: secao.dados ? String(secao.dados.novos) : ""; nota: "cadastrados"; cor: Tema.azul }
-            CartaoNumero { rotulo: "Ticket médio"; sensivel: true; valor: secao.dados ? secao.dados.ticket : ""; cor: Tema.pergaminho }
+            CartaoNumero { rotulo: "Clientes novos"; prefixo: ""; valor: secao.dados ? String(secao.dados.novos) : ""; nota: "cadastrados" }
+            CartaoNumero { rotulo: "Ticket médio"; sensivel: true; valor: secao.dados ? secao.dados.ticket : "" }
         }
 
         ListView {

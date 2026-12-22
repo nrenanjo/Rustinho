@@ -74,18 +74,16 @@ FocusScope {
             CartaoNumero {
                 rotulo: "Vencido"
                 valor: secao.painel ? secao.painel.vencido : ""
-                cor: Tema.rosa
+                cor: Tema.cartaoDestaque
                 corValor: secao.painel && secao.painel.vencido !== "0,00" ? Tema.vermelho : Tema.tinta
             }
             CartaoNumero {
                 rotulo: "Vence hoje"
                 valor: secao.painel ? secao.painel.venceHoje : ""
-                cor: Tema.azul
             }
             CartaoNumero {
                 rotulo: "Próximos 7 dias"
                 valor: secao.painel ? secao.painel.vence7Dias : ""
-                cor: Tema.verde
                 corValor: Tema.verdeEscuro
             }
         }
@@ -626,12 +624,12 @@ FocusScope {
             RowLayout {
                 spacing: 12
                 Layout.fillWidth: true
-                CartaoNumero { rotulo: "Vencimento"; prefixo: ""; valor: ficha.p ? ficha.p.vencimento : ""; cor: Tema.papel }
-                CartaoNumero { rotulo: "Valor"; valor: ficha.p ? ficha.p.valor : ""; cor: Tema.papel }
+                CartaoNumero { rotulo: "Vencimento"; prefixo: ""; valor: ficha.p ? ficha.p.vencimento : "" }
+                CartaoNumero { rotulo: "Valor"; valor: ficha.p ? ficha.p.valor : "" }
                 CartaoNumero {
                     rotulo: ficha.aberta ? "Falta" : "Pago"
                     valor: ficha.p ? (ficha.aberta ? ficha.p.saldo : ficha.p.pago) : ""
-                    cor: ficha.aberta ? Tema.rosa : Tema.verde
+                    cor: ficha.aberta ? Tema.cartaoDestaque : Tema.cartao
                     corValor: ficha.aberta ? Tema.vermelho : Tema.verdeEscuro
                 }
             }

@@ -31,6 +31,7 @@ AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 import telas_navegacao_casos as nav  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja, xdo  # noqa: E402
+import tela_virtual  # noqa: E402
 
 RAIZ = os.path.dirname(os.path.dirname(AQUI))
 # 016 R0.1-S (como a Beta em telas_seta_esc.py): ordem do dono, 06/12 e 08/12/2026, as cópias de android/rust não
@@ -261,7 +262,7 @@ def main():
     # não conectou à tela virtual no meio da unidade ("could not connect to display"), e sem isto não dá para saber se o
     # Xvfb morreu ou recusou.
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
-    xvfb = subprocess.Popen(["Xvfb", TELA, "-screen", "0", "1440x1000x24"], stdout=xvfb_log, stderr=xvfb_log)
+    xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-voltar-")
     try:

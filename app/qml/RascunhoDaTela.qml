@@ -6,6 +6,111 @@ import rustinho
 // do "tem o que guardar"; aqui ficam a espera, o guardar, o concluir e o descartar, iguais aos da ficha de peça.
 QtObject {
     id: r
+
+    // Compare apenas os dados editáveis. A tela decide o que entra na comparação.
+    // O retrato de recuperação continua com os textos originais e o contexto da tela.
+    component ComparacaoDaFicha: QtObject {
+        property var base: null
+
+        function fixar(dados) {
+            // A OS e as permissões incluem listas e objetos mutáveis.
+            base = JSON.parse(JSON.stringify(dados))
+        }
+
+        function mudou(dados) {
+            return base !== null && !iguais(base, dados, "")
+        }
+
+        function normalizar(chave, texto) {
+            const t = texto.trim()
+            if (t === "")
+                return ""
+            let tipo
+            switch (chave) {
+            case "custo": case "preco": case "ofertaPreco": case "limiteCredito":
+            case "freteExtra": case "ipiValor": case "pisValor": case "cofinsValor":
+            case "valorPartida": case "cide": case "juros": case "valor":
+                tipo = "dinheiro"
+                break
+            case "desconto":
+                // Na OS, 10% e R$ 10 são operações distintas.
+                tipo = t.endsWith("%") ? "percentual" : "dinheiro"
+                break
+            case "lucro": case "lucroPadrao": case "descontoMaximo": case "comissao":
+            case "crediarioMulta": case "crediarioJuros": case "ipiAliquota": case "pisAliquota":
+            case "cofinsAliquota": case "issAliquota": case "glp": case "gnNacional":
+            case "gnImportado": case "percentualOrigem": case "biodiesel":
+                tipo = "percentual"
+                break
+            case "estoqueInicial": case "estoqueMinimo": case "peso": case "temperatura":
+            case "quantidade": case "fator":
+                tipo = "quantidade"
+                break
+            case "anoInicio": case "anoFim":
+                tipo = "ano"
+                break
+            case "diaVencimento": case "crediarioCarencia": case "orcamentoValidade": case "parcelas":
+                return /^\d+$/.test(t) ? t.replace(/^0+(?=\d)/, "") : t
+            default:
+                return t
+            }
+            // Mesma regra do campo ao perder o foco, inclusive para milhar e texto inválido.
+            // A OS e a venda separam o sufixo antes de ler o percentual.
+            const numero = chave === "desconto" && tipo === "percentual" ? t.slice(0, -1).trim() : t
+            const r = Api.chamar("numero_formatar", {tipo: tipo, texto: numero})
+            const valor = r.ok && r.dados && typeof r.dados.texto === "string" ? r.dados.texto : t
+            return tipo + ":" + valor
+        }
+
+        function iguais(a, b, chave) {
+            if (a === b)
+                return true
+            // Os controles representam ausência de texto por vazio.
+            if ((a == null && typeof b === "string" && b.trim() === "")
+                    || (b == null && typeof a === "string" && a.trim() === ""))
+                return true
+            if (typeof a === "string" && typeof b === "string")
+                return normalizar(chave, a) === normalizar(chave, b)
+            if (!a || !b || typeof a !== "object" || typeof b !== "object")
+                return false
+            if (Array.isArray(a) || Array.isArray(b))
+                return Array.isArray(a) && Array.isArray(b) && a.length === b.length
+                    && a.every((v, i) => iguais(v, b[i], chave))
+            // O núcleo pode devolver as chaves em outra ordem.
+            const campos = Object.keys(a).filter(k => a[k] !== undefined)
+            return campos.length === Object.keys(b).filter(k => b[k] !== undefined).length
+                && campos.every(k => k in b && iguais(a[k], b[k], k))
+        }
+
+        // Só desfazer uma edição nesta tela pode retirar a cópia automática.
+        // Abrir, cancelar uma mescla ou conferir o trabalho de outra pessoa não o conclui.
+        property bool alterado: false
+        property string rascunhoId: ""
+        property string rascunhoStatus: ""
+        property bool rascunhoFalhou: false
+
+        function conferir(dados, tipo, alvo, desativadoId) {
+            const antes = alterado
+            alterado = mudou(dados)
+            if (alterado || desativadoId !== "")
+                return
+            if (rascunhoId !== "") {
+                if (!antes && !rascunhoFalhou)
+                    return
+                const r = Api.chamar("trabalho_concluir", {id: rascunhoId, tipo: tipo, alvoId: alvo})
+                if (!r.ok) {
+                    rascunhoFalhou = true
+                    rascunhoStatus = "Não foi possível retirar o rascunho anterior"
+                    ServicosDaTela.avisar(rascunhoStatus + ". Confira os Rascunhos.", "erro")
+                    return
+                }
+                rascunhoId = ""
+            }
+            rascunhoStatus = ""
+            rascunhoFalhou = false
+        }
+    }
+
     property var janela: null
     property string tipo: ""
     // Vai no motivo do descarte (registro).
@@ -67,7 +172,13 @@ QtObject {
         if (!temOQueGuardar()) {
             // A pessoa desfez tudo: o rascunho velho sai, para não reaparecer nos Rascunhos.
             if (rascunhoId !== "") {
-                Api.chamar("trabalho_concluir", { id: rascunhoId, tipo: tipo, alvoId: alvo() })
+                const fim = Api.chamar("trabalho_concluir", { id: rascunhoId, tipo: tipo, alvoId: alvo() })
+                if (!fim.ok) {
+                    status = "Não foi possível retirar o rascunho anterior"
+                    falhou = true
+                    ServicosDaTela.avisar(status + ". Confira os Rascunhos.", "erro")
+                    return false
+                }
             }
             zerar()
             return false
