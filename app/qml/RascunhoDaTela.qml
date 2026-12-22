@@ -59,6 +59,9 @@ QtObject {
             const numero = chave === "desconto" && tipo === "percentual" ? t.slice(0, -1).trim() : t
             const r = Api.chamar("numero_formatar", {tipo: tipo, texto: numero})
             const valor = r.ok && r.dados && typeof r.dados.texto === "string" ? r.dados.texto : t
+            // Na compra, frete zero é o mesmo que sem frete: o núcleo grava 0 e devolve vazio.
+            if (chave === "freteExtra" && valor === "0,00")
+                return ""
             return tipo + ":" + valor
         }
 

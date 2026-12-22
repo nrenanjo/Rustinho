@@ -39,6 +39,10 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     property string inicioGerente: ""
+    // Conferência do gerente: o que veio preenchido no pagamento e no orçamento abertos do rascunho. Abrir ou reabrir
+    // a janelinha traz sempre isso, nunca o total cheio no lugar; a mudança do gerente se mede a partir daí.
+    property var pagamentoDoRascunho: null
+    property var orcamentoDoRascunho: null
     property string rascunhoId: ""
     // Persiste no retrato quando o carrinho vazio sai dos Rascunhos e é remontado.
     property string origemTrabalhoId: ""
@@ -151,7 +155,8 @@ FocusScope {
             // 019 volta 4: o pagamento em andamento (formas, vale, crediário e cheques) vai inteiro aos Rascunhos.
             pagamentoEmEdicao: receber.opened && receber.estaAlterado()
                                ? Object.assign(receber.dadosPagamento(),
-                                               {prazoCheque: painelCheque.prazo, base: inicioPagamento.base}) : null,
+                                               {prazoCheque: painelCheque.prazo, base: inicioPagamento.base,
+                                                total: receber.totalConferido}) : null,
             desconto: descontoTotal.texto,
             parcelas: campoParcelas.texto,
             primeiroVencimento: campoVencimento.texto,
@@ -198,6 +203,10 @@ FocusScope {
         if (typeof est.chaveOrcamento === "string" && est.chaveOrcamento !== "")
             chaveOrcamento = est.chaveOrcamento
         origemTrabalhoId = est.origemTrabalhoId || rascunhoId || origemTrabalhoId
+        if (trabalhoDesativadoId !== "") {
+            pagamentoDoRascunho = est.pagamentoEmEdicao || null
+            orcamentoDoRascunho = est.orcamentoEmEdicao || null
+        }
         if (est.orcamentoEmEdicao)
             caixaOrcamento.abrirCom(est.orcamentoEmEdicao)
         else if (caixaOrcamento.opened)
@@ -330,7 +339,10 @@ FocusScope {
     function guardarRascunhoAgora(efetivar, anotar) {
         timerRascunhoVenda.stop()
         if (trabalhoDesativadoId !== "") {
-            rascunhoFalhou = inicioGerente !== "" && JSON.stringify(coletarRetrato()) !== inicioGerente
+            // Parcelas e vencimento são do painel de pagamento: abrir o painel os refaz, e a mudança neles já conta em
+            // pagamentoEmEdicao enquanto ele está aberto.
+            const semPainel = r => JSON.stringify(Object.assign(r, {parcelas: "", primeiroVencimento: ""}))
+            rascunhoFalhou = inicioGerente !== "" && semPainel(coletarRetrato()) !== semPainel(JSON.parse(inicioGerente))
             return true
         }
         if (mudancaPendente) {
@@ -674,8 +686,9 @@ FocusScope {
     // A seta e o Esc fazem o mesmo (D-V3: limparBuscaAntes só limparia a
     // busca antes se a regra mudasse em Main). No celular, com o cliente e
     // o total na tela, os dois voltam ao carrinho (o botão "Voltar ao
-    // carrinho" saiu na correção definitiva do botão de retorno). Com itens
-    // no carrinho, os dois perguntam antes de limpar a venda.
+    // carrinho" saiu na correção definitiva do botão de retorno). Com a
+    // venda alterada, os dois perguntam: Anotar guarda nos Rascunhos e volta;
+    // Descartar limpa a venda e continua nesta tela.
     function aoEsc(daSeta) {
         if (Tema.estreito && verLateral) {
             verLateral = false
@@ -1460,6 +1473,12 @@ FocusScope {
         property string erro: ""
         // O aviso do vale-troca sumido (restaurarPagamento) sai sozinho quando o pagamento fecha (nada falta).
         property string erroVale: ""
+        // O total para o qual os valores foram preenchidos ou conferidos (vai no rascunho). Se a venda mudou de total
+        // depois, o pagamento do rascunho volta com o aviso, que só sai quando os valores fecham com o total novo.
+        property string totalConferido: total
+        readonly property string avisoTotal: totalConferido === total ? ""
+            : "O total da venda mudou de R$ " + totalConferido + " para R$ " + total
+              + " depois que este pagamento foi preenchido. Confira o valor de cada forma."
         property var calc: null
         width: Math.min(660, Tema.largura - 24)
 
@@ -1486,6 +1505,7 @@ FocusScope {
             return opened && inicioPagamento.mudou(dadosPagamento())
         }
         function restaurarPagamento(est) {
+            totalConferido = est.total || total
             const formas = Array.isArray(est.formas) ? est.formas : []
             for (let i = 0; i < repFormas.count; i++) {
                 const l = repFormas.itemAt(i)
@@ -1510,7 +1530,9 @@ FocusScope {
             campoVencimento.texto = est.primeiroVencimento ?? ""
             painelCheque.restaurar(est.cheques)
             painelCheque.prazo = est.prazoCheque ?? painelCheque.prazo
-            if (est.base)
+            if (tela.trabalhoDesativadoId !== "")
+                inicioPagamento.fixar(dadosPagamento())
+            else if (est.base)
                 inicioPagamento.fixar(est.base)
         }
         voltarUmPasso: () => {
@@ -1539,6 +1561,7 @@ FocusScope {
 
         function abrirCom(total, estado) {
             receber.total = total
+            receber.totalConferido = total
             receber.erro = ""
             receber.erroVale = ""
             for (let i = 0; i < repFormas.count; i++)
@@ -1565,8 +1588,9 @@ FocusScope {
                 dinheiro.campo.texto = total
             }
             inicioPagamento.fixar(dadosPagamento())
-            if (estado)
-                restaurarPagamento(estado)
+            const veio = estado || (tela.trabalhoDesativadoId !== "" ? tela.pagamentoDoRascunho : null)
+            if (veio)
+                restaurarPagamento(veio)
             atualizar()
             dinheiro.campo.focar()
         }
@@ -1592,8 +1616,22 @@ FocusScope {
                     erro = ""
                 erroVale = ""
             }
+            if (r.ok && calc.falta === "0,00" && calc.troco === "0,00")
+                totalConferido = total
             if (tela.carrinho.length > 0)
                 timerRascunhoVenda.restart()
+        }
+
+        // Com o total mudado, o troco pode ser só a diferença para o total antigo: pergunta antes de o dinheiro sair.
+        function concluir() {
+            if (avisoTotal === "" || !calc || calc.troco === "0,00") {
+                tela.concluir(pagamentos())
+                return
+            }
+            ServicosDaTela.confirmarComManter("Dar R$ " + calc.troco + " de troco?", avisoTotal, "Concluir venda", () => {
+                totalConferido = total
+                tela.concluir(pagamentos())
+            }, "perigo", "Conferir o pagamento")
         }
 
         // Clicar no nome da forma põe nela o que falta. Se nada falta (o
@@ -1887,8 +1925,8 @@ FocusScope {
             Text {
                 readonly property bool ehAviso: true
                 ProtecaoAviso {}
-                visible: receber.erro !== ""
-                text: receber.erro
+                visible: text !== ""
+                text: [receber.avisoTotal, receber.erro].filter(t => t !== "").join("\n")
                 textFormat: Text.PlainText
                 color: Tema.vermelho
                 font.family: Tema.texto
@@ -1905,7 +1943,7 @@ FocusScope {
                     text: "Concluir venda"
                     icone: "check"
                     atalho: "Enter"
-                    onClicked: tela.concluir(receber.pagamentos())
+                    onClicked: receber.concluir()
                 }
             }
         }
@@ -1992,11 +2030,14 @@ FocusScope {
             validade.texto = String(tela.janela.estado.validadeOrcamento || 7)
             obsOrcamento.texto = ""
             inicioOrcamento.fixar(dados())
-            if (estado) {
-                validade.texto = String(estado.validadeDias)
-                obsOrcamento.texto = estado.observacoes
-                if (estado.base)
-                    inicioOrcamento.fixar(estado.base)
+            const veio = estado || (tela.trabalhoDesativadoId !== "" ? tela.orcamentoDoRascunho : null)
+            if (veio) {
+                validade.texto = String(veio.validadeDias)
+                obsOrcamento.texto = veio.observacoes
+                if (tela.trabalhoDesativadoId !== "")
+                    inicioOrcamento.fixar(dados())
+                else if (veio.base)
+                    inicioOrcamento.fixar(veio.base)
             }
             open()
             validade.focar()

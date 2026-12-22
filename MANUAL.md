@@ -114,10 +114,17 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
     **Usuários**: o Rustinho continua aberto e cada venda fica no nome de quem fez. Quem não é gerente abre a tela de
     Usuários sem senha, mas vê só o **Sair**; criar, mudar senha ou desativar usuários continua pedindo a senha do
     gerente (**Mexer nos usuários**).
-  - **Enter sem susto:** no Receber da venda, o Enter num valor não conclui a venda; ele vai para o botão
-    **Concluir venda**, e outro Enter conclui (um Enter a mais). No fechamento do caixa, o Enter no dinheiro contado
-    não fecha: **Fechar e imprimir** mostra o contado, o esperado e a diferença e pede a confirmação. Nas perguntas
-    de perigo ("Limpar esta venda?", "Descartar alterações?"), o Enter não confirma: use o botão (ou o Tab até ele).
+  - **Enter sem susto:** no Receber da venda, o Enter num valor não conclui a venda: ele passa para o próximo valor
+    já preenchido ou, depois do último, para o botão **Concluir venda**, e outro Enter conclui (um Enter a mais). No
+    fechamento do caixa, o Enter no dinheiro contado não fecha: **Fechar e imprimir** mostra o contado, o esperado e a
+    diferença e pede a confirmação.
+    - As perguntas de descartar com o botão **Anotar** ("Descartar alterações da venda?", "Descartar o pagamento?")
+      abrem com ele escolhido: o Enter guarda nos Rascunhos, para terminar depois. Nas Configurações, o botão escolhido
+      é o **Salvar**.
+    - Nas perguntas com o botão vermelho e outro para ficar (**Continuar editando**, **Ficar nesta tela**), o Enter
+      fica. Só com o botão vermelho, o Enter não faz nada.
+    - **Atenção:** o Enter aperta o botão em que você estiver. Se o Tab chegar ao **Descartar**, o Enter descarta. E nas
+      perguntas que pedem o **motivo** (estornar, cancelar, tirar), o Enter depois de escrever o motivo já confirma.
   - **Pelo teclado:** em Trocas e em Encomendas, o Tab chega a cada linha e mostra os botões dela (sem o mouse).
   - **Fechar o caixa:** o valor esperado na gaveta aparece antes da contagem, também com o olho fechado.
   - **Só o gerente**, com o registro no histórico:

@@ -25,6 +25,8 @@ FocusScope {
     // R2 (REC-1 / REC-2): retrato único da conferência de nota de compra em andamento.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
+    // Conferência do gerente: a observação que veio no rascunho continua nele.
+    property string observacaoDoRascunho: ""
     property alias rascunhoId: comparacao.rascunhoId
     property alias rascunhoStatus: comparacao.rascunhoStatus
     property alias rascunhoFalhou: comparacao.rascunhoFalhou
@@ -66,6 +68,7 @@ FocusScope {
                 if (rec.estado.baseConferencia)
                     comparacao.fixar(rec.estado.baseConferencia)
                 restaurarRetrato(rec.estado)
+                observacaoDoRascunho = observacoes.texto
                 alterado = rascunho && comparacao.mudou(dadosDaConferencia())
                 rascunhoStatus = !alterado ? "" : rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
                 rascunhoFalhou = false
@@ -392,14 +395,58 @@ FocusScope {
         }, "perigo")
     }
 
+    function freteMudou() {
+        return !comparacao.iguais(freteExtra.texto, compra.freteExtra, "freteExtra")
+    }
+
+    // A observação digitada só vai para a nota com o "Guardar observação" ou junto de outra gravação.
+    function observacaoFalta() {
+        return observacoes.texto.trim() !== compra.observacoes.trim()
+    }
+
+    // Sair do campo da quantidade de um item ou do frete grava (e leva a observação junto), e a pergunta do Esc tira o
+    // foco dele: grava antes, para a pergunta já dizer como ficou. Devolve false quando a tela fica: a quantidade foi
+    // recusada (o aviso diz por quê, e o campo volta ao que está na nota) ou a falha ofereceu o "Ver o registro".
+    function gravarOQueFoiDigitado() {
+        for (let i = 0; i < lista.count; i++) {
+            const linha = lista.itemAtIndex(i)
+            if (!linha || linha.fatorDigitado === linha.item.fator || gravar(i, {fator: linha.fatorDigitado}))
+                continue
+            linha.desfazerFator()
+            return false
+        }
+        const jaOferecida = referenciaOferecida
+        return !freteExtra.entrada.activeFocus || !freteMudou() || gravar(-1, {}) || referenciaOferecida === jaOferecida
+    }
+
+    // A pergunta de descartar diz o que já está na nota e o que se perde.
+    function textoDoDescarte() {
+        const partes = [
+            {nome: "escolhas"},
+            {nome: "frete", falta: freteMudou() ? "o frete digitado" : ""},
+            {nome: "observações", falta: observacaoFalta() ? "a observação digitada" : ""},
+            {nome: "demais opções", falta: atualizar.checked !== compra.atualizarPrecos || gerarPagar.checked !== compra.gerarPagar
+                                           ? "as opções marcadas" : ""}]
+        const juntar = l => l.length < 2 ? l.join("") : l.slice(0, -1).join(", ") + " e " + l[l.length - 1]
+        const falta = partes.filter(p => p.falta)
+        return "O que já foi gravado (" + juntar(partes.filter(p => !p.falta).map(p => p.nome)) + ") continua na nota, em Compras. "
+             + (falta.length > 0 ? "Descartar perde só o que falta gravar: " + juntar(falta.map(p => p.falta)) + ". "
+                                 : "Descartar só tira o lembrete dos Rascunhos. ")
+             + "Anotar guarda tudo num lembrete nos Rascunhos."
+    }
+
     function aoEsc() {
+        if (rascunho && !gravarOQueFoiDigitado())
+            return
         conferirAlteracao()
         if (trabalhoDesativadoId !== "") {
             const desc = compra ? ("NF " + compra.numero + " · " + compra.fornecedor) : "Compra em conferência"
-            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
+            // As outras escolhas do gerente já foram para a nota; só a observação espera o "Guardar observação".
+            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar(),
+                rascunho && observacaoFalta() && observacoes.texto.trim() !== observacaoDoRascunho.trim(),
+                "A observação que você digitou e não guardou será perdida. O que já foi gravado continua na nota, em Compras.")
         } else if (rascunho && alterado) {
-            ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da conferência?",
-                "Anotar guarda o preenchimento nos Rascunhos para terminar depois.",
+            ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da conferência?", textoDoDescarte(),
                 () => tela.descartarRascunho(() => janela.voltar()),
                 () => tela.guardarRascunhoAgora(true))
         } else {
@@ -690,7 +737,7 @@ FocusScope {
                             Layout.fillWidth: true
                             onEditado: if (tela.rascunho) tela.editarConferencia()
                             onConfirmado: tela.gravar(-1, {})
-                            onSaiu: if (tela.rascunho && !comparacao.iguais(texto, tela.compra.freteExtra, "freteExtra")) tela.gravar(-1, {})
+                            onSaiu: if (tela.rascunho && tela.freteMudou()) tela.gravar(-1, {})
                         }
                         Nota {
                             text: "É dividido entre as peças pelo valor de cada uma, e entra no custo."

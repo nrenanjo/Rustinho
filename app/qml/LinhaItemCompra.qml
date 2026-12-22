@@ -29,6 +29,12 @@ Rectangle {
         fator.focar()
     }
 
+    // A quantidade digitada só vai para a nota ao sair do campo ou com o Enter; até lá é diferente de `item.fator`.
+    readonly property string fatorDigitado: fator.texto
+    function desfazerFator() {
+        fator.texto = item.fator
+    }
+
     // PEND-17 (0.9.18): os botões da decisão. No computador ficam na linha
     // do "Que peça é esta?", à direita (como sempre); na tela estreita
     // (celular), numa linha própria embaixo do texto, quebrando a linha se

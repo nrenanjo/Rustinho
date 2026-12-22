@@ -101,7 +101,7 @@ TELAS_BUSCA = [("TelaPecas", {}), ("TelaPessoas", {"papel": "cliente"}), ("TelaC
 
 # Janelinhas que a seta ou o Esc de uma tela podem abrir.
 JANELINHAS = ["Descartar alterações?", "Descartar as regras alteradas?", "Sair da OS?", "Sair sem salvar?",
-              "Limpar esta venda?"]
+              "Limpar esta venda?", "Descartar alterações da venda?"]
 
 
 def ids_da_loja(pasta):

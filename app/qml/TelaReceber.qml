@@ -25,6 +25,10 @@ FocusScope {
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
     property string inicioGerente: ""
+    // Conferência do gerente: o preenchimento que veio na janelinha aberta do rascunho. Abrir ou reabrir a janelinha
+    // traz sempre ele, nunca o valor cheio no lugar; a mudança do gerente se mede a partir dele.
+    property var pagarDoRascunho: null
+    property var lancarDoRascunho: null
     property string rascunhoId: ""
     // Revisão 11, 2.3.A: a cópia de um trabalho guarda o ID da origem; o recebimento dela é o mesmo do original.
     property string origemTrabalhoId: ""
@@ -51,7 +55,8 @@ FocusScope {
                 desconto: desconto.texto,
                 forma: pagar.forma,
                 chave: pagar.chave,
-                cheques: chequesReceber.retrato()
+                cheques: chequesReceber.retrato(),
+                saldo: pagar.saldoConferido
             } : null,
             lancarAberto: lancar.emUso,
             lancar: lancar.emUso ? {
@@ -78,40 +83,86 @@ FocusScope {
         if (typeof est.clienteId === "string" && est.clienteId !== "") {
             abrirCliente(est.clienteId, true)
         }
+        const escolhidas = Array.isArray(est.marcadas) ? est.marcadas : []
         if (Array.isArray(est.marcadas))
             marcadas = est.marcadas
-        if (est.pagarAberto && est.pagar && conta) {
+        const pagamento = est.pagarAberto && est.pagar ? Object.assign({}, est.pagar, {marcadas: escolhidas}) : null
+        if (trabalhoDesativadoId !== "") {
+            pagarDoRascunho = pagamento
+            lancarDoRascunho = est.lancarAberto && est.lancar || null
+        }
+        if (pagamento && conta) {
             Qt.callLater(() => {
                 pagar.abrirCom()
-                if (est.pagar.forma)
-                    pagar.forma = est.pagar.forma
-                if (est.pagar.juros !== undefined)
-                    juros.texto = est.pagar.juros
-                if (est.pagar.desconto !== undefined)
-                    desconto.texto = est.pagar.desconto
-                if (est.pagar.valor !== undefined)
-                    valor.texto = est.pagar.valor
-                if (est.pagar.chave)
-                    pagar.chave = est.pagar.chave
-                if (est.pagar.cheques)
-                    chequesReceber.restaurar(est.pagar.cheques)
-                pagar.atualizar()
+                if (trabalhoDesativadoId === "")
+                    preencherPagamento(pagamento)
             })
-        } else if (est.lancarAberto && est.lancar) {
+            return
+        }
+        const sairam = parcelasQueSairam(escolhidas)
+        if (sairam !== "")
+            ServicosDaTela.avisar(sairam, "info")
+        if (est.lancarAberto && est.lancar) {
             Qt.callLater(() => {
                 lancar.abrirCom(conta)
-                lancar.cliente = est.lancar.cliente || ""
-                lancar.clienteNome = est.lancar.clienteNome || ""
-                campoCliente.texto = est.lancar.campoCliente ?? est.lancar.clienteNome ?? ""
-                descricao.texto = est.lancar.descricao || ""
-                valorDivida.texto = est.lancar.valor || ""
-                parcelas.texto = est.lancar.parcelas ?? "1"
-                vencimento.texto = est.lancar.vencimento || ""
-                if (est.lancar.chave)
-                    lancar.chave = est.lancar.chave
-                lancar.atualizar()
+                if (trabalhoDesativadoId === "")
+                    preencherDivida(est.lancar)
             })
         }
+    }
+
+    // As parcelas marcadas no rascunho que já foram pagas ou canceladas.
+    function parcelasQueSairam(ids) {
+        const n = !conta ? 0 : ids.filter(id => !conta.parcelas.some(p => p.id === id && p.situacao !== "paga"
+                                                                          && p.situacao !== "cancelada")).length
+        return n === 0 ? "" : n === 1 ? "1 parcela do rascunho já não está em aberto."
+                                      : n + " parcelas do rascunho já não estão em aberto."
+    }
+
+    // O desconto e o valor do rascunho valiam para as parcelas e a dívida de então. Se mudaram, o que veio pode dar
+    // troco indevido ou um desconto que não vale mais: a janelinha pede para conferir.
+    function avisoDoPagamento(p) {
+        const conferir = " Confira o desconto e o valor, que vieram do rascunho."
+        const sairam = parcelasQueSairam(p.marcadas)
+        if (sairam !== "")
+            return sairam + conferir
+        if (JSON.stringify(marcadas.slice().sort()) !== JSON.stringify(p.marcadas.slice().sort()))
+            return "As parcelas marcadas mudaram." + conferir
+        if (pagar.calc && pagar.saldoConferido !== pagar.calc.saldo)
+            return "A dívida mudou depois que o rascunho foi guardado." + conferir
+        return ""
+    }
+
+    function preencherPagamento(p) {
+        if (p.forma)
+            pagar.forma = p.forma
+        if (p.juros !== undefined)
+            juros.texto = p.juros
+        if (p.desconto !== undefined)
+            desconto.texto = p.desconto
+        if (p.valor !== undefined)
+            valor.texto = p.valor
+        if (p.chave)
+            pagar.chave = p.chave
+        if (p.cheques)
+            chequesReceber.restaurar(p.cheques)
+        if (p.saldo)
+            pagar.saldoConferido = p.saldo
+        pagar.atualizar()
+        pagar.erro = avisoDoPagamento(p)
+    }
+
+    function preencherDivida(d) {
+        lancar.cliente = d.cliente || ""
+        lancar.clienteNome = d.clienteNome || ""
+        campoCliente.texto = d.campoCliente ?? d.clienteNome ?? ""
+        descricao.texto = d.descricao || ""
+        valorDivida.texto = d.valor || ""
+        parcelas.texto = d.parcelas ?? "1"
+        vencimento.texto = d.vencimento || ""
+        if (d.chave)
+            lancar.chave = d.chave
+        lancar.atualizar()
     }
 
     RascunhoDaTela.ComparacaoDaFicha { id: inicioPagamento }
@@ -133,12 +184,24 @@ FocusScope {
                || (clienteId !== "" && marcadas.length > 0)
     }
 
+    // Conferência do gerente (rascunho de usuário desativado): nada se guarda; `inicioGerente` é o retrato da tela
+    // quando abriu. A janelinha aberta se compara com o que ela tinha ao abrir (`alterado`), e fechada não conta.
+    function retratoDaConferencia() {
+        const r = coletarRetrato()
+        return JSON.stringify(Object.assign(r, {marcadas: r.marcadas.slice().sort(), pagarAberto: false, pagar: null,
+                                                lancarAberto: false, lancar: null}))
+    }
+    function mudouNaConferencia() {
+        return inicioGerente !== "" && ((pagar.emUso && pagar.alterado) || (lancar.emUso && lancar.alterado)
+                                        || retratoDaConferencia() !== inicioGerente)
+    }
+
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
     function guardarRascunhoAgora(anotar) {
         const pausaPendente = timerRascunhoReceber.running
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "") {
-            rascunhoFalhou = inicioGerente !== "" && JSON.stringify(coletarRetrato()) !== inicioGerente
+            rascunhoFalhou = mudouNaConferencia()
             return false
         }
         // 019 (volta 3 da junção): a pessoa desfez tudo e, antes da pausa de 600 ms, veio o F11, a troca de usuário
@@ -223,8 +286,24 @@ FocusScope {
         guardarRascunhoAgora()
     }
 
-    function concluirRascunho() {
+    // Conferência do gerente: o rascunho é de uma operação só, a dívida que veio aberta ou o recebimento. Só ela leva
+    // o ID dele ao núcleo e o conclui; a outra, feita no meio da conferência, é uma operação à parte.
+    function trabalhoDa(operacao) {
+        if (trabalhoDesativadoId === "")
+            return rascunhoId
+        return operacao === (lancarDoRascunho ? "divida" : "recebimento") ? trabalhoDesativadoId : ""
+    }
+
+    function concluirRascunho(operacao) {
         timerRascunhoReceber.stop()
+        if (trabalhoDesativadoId !== "" && trabalhoDa(operacao) === "") {
+            // Só a operação feita terminou: a próxima dela começa com outra chave. O rascunho continua em conferência.
+            if (operacao === "divida")
+                lancar.chave = ""
+            else
+                pagar.chave = ""
+            return
+        }
         if (trabalhoDesativadoId !== "") {
             janela.chamarGerente("trabalho_gerente_concluir", {
                 id: trabalhoDesativadoId,
@@ -385,6 +464,16 @@ FocusScope {
         carregarConta()
     }
 
+    // Depois da outra operação (trabalhoDa), a conferência continua com a conta de agora. As parcelas que saíram da
+    // escolha por causa dela não são mudança do gerente; o que ele já tinha mudado antes de lançar a dívida é.
+    function seguirConferencia(operacao) {
+        const mudou = operacao === "divida" && retratoDaConferencia() !== inicioGerente
+        atualizarTudo()
+        if (!mudou)
+            inicioGerente = retratoDaConferencia()
+        rascunhoFalhou = mudou
+    }
+
     function marcar(id, sim) {
         const m = marcadas.filter(x => x !== id)
         if (sim)
@@ -412,7 +501,7 @@ FocusScope {
         // nada, o rascunho sai (a regra 2.3.B do retrato vazio vale só para desmarcar as parcelas).
         const fechar = () => {
             painel.close()
-            if (temRascunhoSignificativo())
+            if (trabalhoDesativadoId !== "" || temRascunhoSignificativo())
                 guardarRascunhoAgora()
             else
                 retirarSemGuardar()
@@ -424,9 +513,9 @@ FocusScope {
             // guarda na hora.
             const desfez = painel.mexeu
             painel.close()
-            if (desfez && !temRascunhoSignificativo())
+            if (trabalhoDesativadoId === "" && desfez && !temRascunhoSignificativo())
                 encerrarRascunhoVazio()
-            else if (trabalhoDesativadoId === "")
+            else
                 guardarRascunhoAgora()
             return true
         }
@@ -940,12 +1029,15 @@ FocusScope {
         property string erro: ""
         // FALHA-04: chave deste recebimento (nova a cada operação; a mesma operação guardada a conserva).
         property string chave: ""
+        // A dívida (sem os juros) para a qual o valor foi preenchido; vai no rascunho. Se ela baixou depois e o valor
+        // antigo dá troco, continua a de antes (e a janelinha avisa) até o valor caber na dívida de agora.
+        property string saldoConferido: ""
         width: Math.min(660, Tema.largura - 24)
 
         function entrada() {
             return { clienteId: tela.clienteId, contas: tela.marcadas, valor: valor.texto, juros: juros.texto,
                      desconto: desconto.texto, forma: forma, observacoes: "", cheques: chequesReceber.dados(),
-                     trabalhoId: tela.trabalhoDesativadoId || tela.rascunhoId }
+                     trabalhoId: tela.trabalhoDa("recebimento") }
         }
         function abrirCom() {
             // Revisão 11, 2.3.B: reabrir o pagamento da mesma operação guardada mantém a chave; ela se renova quando
@@ -967,7 +1059,11 @@ FocusScope {
                 juros.texto = calc.juros === "0,00" ? "" : calc.juros
                 valor.texto = calc.total
             }
-            atualizar()
+            const veio = tela.trabalhoDesativadoId !== "" ? tela.pagarDoRascunho : null
+            if (veio)
+                tela.preencherPagamento(veio)
+            else
+                atualizar()
             open()
             valor.focar()
             valor.entrada.selectAll()
@@ -976,8 +1072,11 @@ FocusScope {
             // A pessoa mexeu num campo ou na forma: o miolo não é mais levado sozinho até a mensagem.
             rolagemPagar.irAoFim = false
             const r = Api.chamar("receber_calcular", entrada())
-            if (r.ok)
+            if (r.ok) {
                 calc = r.dados
+                if (calc.troco === "0,00")
+                    saldoConferido = calc.saldo
+            }
             timerRascunhoReceber.restart()
         }
         function concluir() {
@@ -991,11 +1090,14 @@ FocusScope {
                 tela.janela.oferecerReferencia(r, pagar)
                 return
             }
-            tela.concluirRascunho()
+            tela.concluirRascunho("recebimento")
             close()
             feito.recibo = r.dados
             feito.open()
-            tela.atualizarTudo()
+            if (tela.trabalhoDesativadoId !== "")
+                tela.seguirConferencia("recebimento")
+            else
+                tela.atualizarTudo()
         }
 
         contentItem: ColumnLayout {
@@ -1246,6 +1348,8 @@ FocusScope {
             parcelas.texto = "1"
             vencimento.texto = ""
             previa = []
+            if (tela.trabalhoDesativadoId !== "" && tela.lancarDoRascunho)
+                tela.preencherDivida(tela.lancarDoRascunho)
             inicioDivida.fixar(tela.dadosDivida())
             mexeu = false
             if (opened)
@@ -1261,7 +1365,7 @@ FocusScope {
         function entrada() {
             return { clienteId: cliente, descricao: descricao.texto, valor: valorDivida.texto,
                      parcelas: parseInt(parcelas.texto) || 1, primeiroVencimento: vencimento.texto,
-                     trabalhoId: tela.trabalhoDesativadoId || tela.rascunhoId }
+                     trabalhoId: tela.trabalhoDa("divida") }
         }
         function atualizar() {
             const r = Api.chamar("receber_previa", entrada())
@@ -1292,9 +1396,13 @@ FocusScope {
                 erro = r.erro
                 return
             }
-            tela.concluirRascunho()
+            tela.concluirRascunho("divida")
             close()
             janela.avisar("Dívida lançada.", "ok")
+            if (tela.trabalhoDesativadoId !== "") {
+                tela.seguirConferencia("divida")
+                return
+            }
             tela.carregarPainel()
             tela.abrirCliente(cliente)
         }
@@ -1504,11 +1612,8 @@ FocusScope {
             rascunhoRecuperado = null
             rascunhoId = rec.resumo ? (rec.resumo.id || "") : ""
             restaurarRetrato(rec.estado)
-            if (trabalhoDesativadoId !== "") {
-                inicioGerente = JSON.stringify(coletarRetrato())
-                if (rec.estado.pagarAberto || rec.estado.lancarAberto)
-                    Qt.callLater(() => { inicioGerente = JSON.stringify(coletarRetrato()) })
-            }
+            if (trabalhoDesativadoId !== "")
+                inicioGerente = retratoDaConferencia()
             rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
             rascunhoFalhou = false
         }

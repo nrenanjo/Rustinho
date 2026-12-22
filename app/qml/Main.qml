@@ -429,11 +429,13 @@ ApplicationWindow {
 
     // 7b / G9 / B1: ao sair com Esc/seta de uma tela aberta sobre trabalho de usuário desativado,
     // permite voltar mantendo o trabalho guardado no Início (para conferência sem obrigar descarte).
-    function confirmarSaidaTrabalhoDesativado(descricao, aoVoltar, alterado) {
+    // `perda` (opcional): o que se perde, quando não são todas as alterações da tela.
+    function confirmarSaidaTrabalhoDesativado(descricao, aoVoltar, alterado, perda) {
         if (alterado === true) {
             confirmarComManter(
                 "Voltar sem guardar as alterações?",
-                "O trabalho original continuará guardado nos Rascunhos. As alterações que você fez nesta tela serão perdidas.",
+                "O trabalho original continuará guardado nos Rascunhos. "
+                + (perda || "As alterações que você fez nesta tela serão perdidas."),
                 "Descartar alterações e voltar",
                 aoVoltar,
                 "perigo",

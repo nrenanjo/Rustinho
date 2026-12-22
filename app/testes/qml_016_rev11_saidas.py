@@ -230,6 +230,8 @@ TestCase {
         property string trabalhoDesativadoId: ""
         property int impressos: 0
         property string inicioGerente: ""
+        property var pagarDoRascunho: null
+        property var lancarDoRascunho: null
         property int carregados: 0
         function imprimir(id) { impressos += 1 }
         function carregar() { carregados += 1 }
@@ -1654,8 +1656,10 @@ def main():
         [funcao(receber, n, 4, 8) for n in
          ("coletarRetrato", "temRascunhoSignificativo", "guardarRascunhoAgora",
           "abrirCliente", "restaurarRetrato", "aoEsc")]
-        + [funcao(receber, "encerrarRascunhoVazio", 4, 8, opcional=True),
-           ativacao])
+        + [funcao(receber, n, 4, 8, opcional=True) for n in
+           ("encerrarRascunhoVazio", "retratoDaConferencia", "mudouNaConferencia", "preencherPagamento",
+            "preencherDivida", "parcelasQueSairam", "avisoDoPagamento")]
+        + [ativacao])
 
     efetivar = funcao(caixa, "efetivar", 8, 8)
     # A saída da tela usa a instância verdadeira de RascunhoDaTela da contagem.
@@ -1716,12 +1720,13 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
-        shutil.copy(os.path.join(RAIZ, "app", "base", "Api.qml"), os.path.join(mod, "Api.qml"))
+        for nome in ("Api.qml", "ServicosDaTela.qml"):
+            shutil.copy(os.path.join(RAIZ, "app", "base", nome), os.path.join(mod, nome))
         open(os.path.join(mod, "Sistema.qml"), "w", encoding="utf-8").write(SISTEMA)
         open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8").write(TEMA)
         open(os.path.join(mod, "qmldir"), "w", encoding="utf-8").write(
             "module rustinho\nsingleton Sistema 1.0 Sistema.qml\nsingleton Api 1.0 Api.qml\n"
-            "singleton Tema 1.0 Tema.qml\n")
+            "singleton Tema 1.0 Tema.qml\nsingleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
         # O RascunhoDaTela de verdade, ao lado do teste (o QML acha os tipos da própria pasta).
         shutil.copy(os.path.join(RAIZ, "app", "qml", "RascunhoDaTela.qml"), os.path.join(pasta, "RascunhoDaTela.qml"))
         origem_copias = os.path.join(RAIZ, "app", "qml", "CopiasDeTrabalho.qml")

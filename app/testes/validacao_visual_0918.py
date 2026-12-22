@@ -584,7 +584,7 @@ def voltar_inicio(r, res, nome):
 
 
 JANELINHAS = ["Descartar alterações?", "Descartar as regras alteradas?", "Sair da OS?", "Sair sem salvar?",
-              "Limpar esta venda?"]
+              "Limpar esta venda?", "Descartar alterações da venda?"]
 
 
 def janelinha(r, t):
