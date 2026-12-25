@@ -36,17 +36,24 @@ FocusScope {
         id: rolagem
         objectName: "rolagemDoResumo"
         anchors.fill: parent
+        // 024: a área corta o que passa dela. A folga no alto e à esquerda (à direita já havia a da barra) deixa aparecer
+        // a sombra dos cartões da beirada, sem tirar nada do lugar.
+        readonly property int folga: 12
+        anchors.topMargin: -folga
+        anchors.leftMargin: -folga
         clip: true
         // 016 T011 (revisão 16, caso D): a folga do fim é a de todas as telas (Tema.margem), não 24 fixo.
-        contentHeight: corpo.implicitHeight + Tema.margem
+        contentHeight: corpo.y + corpo.implicitHeight + Tema.margem
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: ScrollBar {}
 
-        FolgaDoFim { objectName: "fimDeRolagemDoResumo"; y: corpo.implicitHeight }
+        FolgaDoFim { objectName: "fimDeRolagemDoResumo"; y: corpo.y + corpo.implicitHeight }
 
         ColumnLayout {
             id: corpo
-            width: rolagem.width - 14
+            x: rolagem.folga
+            y: rolagem.folga
+            width: rolagem.width - rolagem.folga - 14
             spacing: 14
 
             Linha {

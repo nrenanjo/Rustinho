@@ -29,6 +29,11 @@ ColumnLayout {
     Layout.fillWidth: false
     // A superfície embaixo (0.9.18; veja Tema.superficie), como no Campo.
     readonly property color superficie: palette.window
+    // Os estados do Campo, menos o validado: aqui não há o que conferir.
+    readonly property string estado: !enabled || !combo.enabled ? "desabilitado"
+        : erro !== "" ? "invalido"
+        : combo.activeFocus ? "focado"
+        : combo.displayText !== "" ? "preenchido" : "normal"
 
     function abrirEscolha() {
         // Revisão 35, achado 8: sem opções, não abre uma janelinha vazia.
@@ -56,12 +61,12 @@ ColumnLayout {
         Layout.fillWidth: true
         implicitWidth: 120
         // A15 (0.9.18): no celular, a área de toque tem pelo menos 48 dp de
-        // altura; o desenho da lista fica com 40, no meio. No computador, igual.
-        implicitHeight: Math.max(40, Tema.toqueMinimo)
-        topInset: (implicitHeight - 40) / 2
+        // altura; o desenho fica com a altura do Campo, no meio. No computador, igual.
+        implicitHeight: Math.max(Tema.medida.campo, Tema.toqueMinimo)
+        topInset: (implicitHeight - Tema.medida.campo) / 2
         bottomInset: topInset
         font.family: Tema.texto
-        font.pixelSize: 15
+        font.pixelSize: 16
         // T072: a roda do mouse não troca a escolha escondida (sem a lista à vista, mudaria sem a pessoa ver).
         wheelEnabled: false
         // T072 (revisão A1): a escolha pelo teclado do próprio ComboBox (uma letra, Home, End) também avisa a tela e
@@ -74,11 +79,11 @@ ColumnLayout {
             selecao.escolhido()
         }
 
-        background: Rectangle {
-            radius: Tema.raioCampo
-            color: Tema.papel
-            border.width: combo.visualFocus || selecao.erro !== "" ? 2 : 1
-            border.color: selecao.erro !== "" ? Tema.vermelho : combo.visualFocus ? Tema.foco : Tema.bordaCampo
+        background: MolduraCampo {
+            id: moldura
+            nome: selecao.objectName
+            estado: selecao.estado
+            superficie: selecao.superficie
         }
         contentItem: Text {
             leftPadding: 12
@@ -86,14 +91,14 @@ ColumnLayout {
             text: combo.displayText
             textFormat: Text.PlainText
             font: combo.font
-            color: Tema.tinta
+            color: selecao.estado === "desabilitado" ? Tema.apagadoNo(moldura.cor) : Tema.tintaNo(moldura.cor)
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
         indicator: Icone {
             nome: "baixo"
             tamanho: 16
-            cor: Tema.apagado
+            cor: Tema.apagadoNo(moldura.cor)
             x: combo.width - width - 12
             y: (combo.height - height) / 2
         }
@@ -125,7 +130,9 @@ ColumnLayout {
                          || e.key === Qt.Key_F4 || e.key === Qt.Key_Up || e.key === Qt.Key_Down
             if (abre && !(e.modifiers & (Qt.ControlModifier | Qt.ShiftModifier))) {
                 e.accepted = true
-                selecao.abrirEscolha()
+                // Tecla presa abre uma vez só: depois de escolher, a janelinha não reabre sozinha.
+                if (!e.isAutoRepeat)
+                    selecao.abrirEscolha()
             }
         }
         Keys.onReleased: (e) => {
@@ -138,9 +145,8 @@ ColumnLayout {
             cursorShape: Qt.PointingHandCursor
             enabled: combo.enabled
             // BUG-20261118-54N7: descarta o clique enquanto as telas se movem (N6), como a lista suspensa fazia.
-            readonly property var janela: ApplicationWindow.window
             onClicked: {
-                if (!!janela && janela.descartandoCliqueNoMovimento === true)
+                if (ServicosDaTela.descartandoCliqueNoMovimento === true)
                     return
                 combo.forceActiveFocus(Qt.MouseFocusReason)
                 selecao.abrirEscolha()
@@ -175,7 +181,7 @@ ColumnLayout {
         text: selecao.erro
         textFormat: Text.PlainText
         visible: text !== ""
-        color: Tema.vermelho
+        color: Tema.vermelhoNo(selecao.superficie)
         font.family: Tema.texto
         font.pixelSize: 14
         wrapMode: Text.WordWrap

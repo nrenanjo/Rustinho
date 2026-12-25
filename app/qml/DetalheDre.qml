@@ -7,13 +7,14 @@ import rustinho
 // cada valor. Uso: detalhe.abrir("dre_detalhe", { ...filtro, linha: "cmv" })
 Painel {
     id: janelinha
+    soInforma: true
     // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
     titulo: janelinha.d ? (janelinha.d.nome || "Lançamentos").replace(/^\(.\) |^= /, "") : "Lançamentos"
-    tamanhoTitulo: 28
     property var d: null
     property string erro: ""
-    width: Math.min(820, Tema.largura - 24)
-    height: Math.min(640, Tema.altura - 40)
+    width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 24)
+    // Do tamanho da lista, até 640: com poucos lançamentos, a janelinha é pequena.
+    height: Math.min(640, implicitHeight, alturaMaxima)
 
     function abrir(comando, dados) {
         const r = Api.chamar(comando, dados)
@@ -40,6 +41,7 @@ Painel {
             model: janelinha.d ? (janelinha.d.itens || janelinha.d.lancamentos || []) : []
             Layout.fillWidth: true
             Layout.fillHeight: true
+            Layout.preferredHeight: contentHeight
             ScrollBar.vertical: ScrollBar {}
             delegate: Rectangle {
                 id: registro

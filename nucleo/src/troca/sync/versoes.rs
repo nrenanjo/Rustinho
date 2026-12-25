@@ -14,20 +14,43 @@ pub(super) struct Versao {
     pub(super) dados: Option<String>,
     pub(super) ordem: i64,
     pub(super) historia: Option<String>,
+    /// Só no preço da peça (0 nas outras tabelas): veja [`precedencia`].
+    pub(super) precedencia: i64,
 }
 
 impl Versao {
-    /// Vale mais que `outra`? Maior ordem; empate, maior id. Não depende da
-    /// ordem de chegada: todos os caixas escolhem a mesma.
+    /// Vale mais que `outra`? Maior precedência (só o preço da peça tem);
+    /// empate, maior ordem; empate, maior id. Não depende da ordem de chegada:
+    /// todos os caixas escolhem a mesma.
     pub(super) fn vale_mais_que(&self, outra: &Versao) -> bool {
-        (self.ordem, self.id.as_str()) > (outra.ordem, outra.id.as_str())
+        (self.precedencia, self.ordem, self.id.as_str()) > (outra.precedencia, outra.ordem, outra.id.as_str())
+    }
+}
+
+/// 0.9.20 (projeto de peças e preços, §2): a conta, em SQL, da precedência de uma linha do preço da peça (`prefixo` =
+/// `NEW`, `OLD` ou o nome da tabela na consulta). O preço mudado à mão vale mais do que o que a tabela calculou, e a
+/// peça que voltou a acompanhar (geração maior) vale mais do que a proteção de antes. `None` nas outras tabelas.
+pub(super) fn precedencia(tabela: &str, prefixo: &str) -> Option<String> {
+    (tabela == "produto_preco").then(|| format!("{prefixo}.geracao * 2 + {prefixo}.protegido"))
+}
+
+/// O `ORDER BY` em que a primeira é a versão que vale: a mesma conta do [`Versao::vale_mais_que`], usada na chegada, na
+/// base de uma alteração nova, na consulta da que vale e na limpeza do registro. (Nas tabelas sem precedência, a de
+/// sempre, que usa o índice da ordem.)
+pub(super) fn ordem_das_versoes(tabela: &str, prefixo: &str) -> String {
+    let resto = format!("{prefixo}ordem DESC, {prefixo}id DESC");
+    match precedencia(tabela, "") {
+        Some(_) => format!("{prefixo}precedencia DESC, {resto}"),
+        None => resto,
     }
 }
 
 /// Colunas que mudam sozinhas (hora da última entrada, carimbo de
 /// alteração, cadeado do backup) e não contam como conflito.
 /// (`dispositivo` diz só quem mexeu por último; `busca` sai do nome.)
-pub(super) const SEM_CONFLITO: &[&str] = &["atualizado_em", "ultimo_acesso", "backup_acesso", "dispositivo", "busca"];
+/// (`geracao`, do preço da peça, conta quantas vezes ela voltou a acompanhar as tabelas.)
+pub(super) const SEM_CONFLITO: &[&str] =
+    &["atualizado_em", "ultimo_acesso", "backup_acesso", "dispositivo", "busca", "geracao"];
 
 /// Colunas que diferem entre duas versões (sem as que mudam sozinhas e sem
 /// as que não viajam: derivadas e locais do `dados::esquema`, passo 5.2).
@@ -128,22 +151,28 @@ pub(super) fn relacao(conn: &Connection, x: &Versao, y: &Versao) -> Resultado<Re
 
 /// A versão que vale agora de um registro, neste caixa.
 pub(super) fn versao_atual(conn: &Connection, tabela: &str, chave: &str) -> Resultado<Option<Versao>> {
+    // O nome da tabela vai escrito (é um dos nossos): só assim o índice do preço serve.
+    if !TABELAS.contains(&tabela) {
+        return Ok(None);
+    }
+    let sql = format!(
+        "SELECT id, dispositivo, base, dados, ordem, historia, precedencia FROM alteracao
+          WHERE tabela = '{tabela}' AND chave = ?1 AND compactada = 0 ORDER BY {} LIMIT 1",
+        ordem_das_versoes(tabela, "")
+    );
     Ok(conn
-        .query_row(
-            "SELECT id, dispositivo, base, dados, ordem, historia FROM alteracao
-              WHERE tabela = ?1 AND chave = ?2 AND compactada = 0 ORDER BY ordem DESC, id DESC LIMIT 1",
-            params![tabela, chave],
-            |l| {
-                Ok(Versao {
-                    id: l.get(0)?,
-                    dispositivo: l.get(1)?,
-                    base: l.get(2)?,
-                    dados: l.get(3)?,
-                    ordem: l.get(4)?,
-                    historia: l.get(5)?,
-                })
-            },
-        )
+        .prepare_cached(&sql)?
+        .query_row(params![chave], |l| {
+            Ok(Versao {
+                id: l.get(0)?,
+                dispositivo: l.get(1)?,
+                base: l.get(2)?,
+                dados: l.get(3)?,
+                ordem: l.get(4)?,
+                historia: l.get(5)?,
+                precedencia: l.get(6)?,
+            })
+        })
         .optional()?)
 }
 
@@ -204,14 +233,7 @@ pub(super) fn anotar_conflito(
             if certeza == Relacao::Incerta { "incerta" } else { "concorrente" }
         ],
     )?;
-    fechar_decididos(conn)?;
-    // Guarda os últimos 5000 já resolvidos, com a versão que perdeu (os
-    // abertos ficam sempre).
-    conn.execute(
-        "DELETE FROM sync_conflito WHERE resolvido_em IS NOT NULL
-            AND id <= (SELECT MAX(id) - 5000 FROM sync_conflito)",
-        [],
-    )?;
+    // (O que já foi decidido em outro caixa é fechado uma vez só, no fim do lote: veja `limpar_conflitos`.)
     Ok(())
 }
 
@@ -226,30 +248,35 @@ pub(super) fn anotar_conflito(
 /// contra ela. A divergência fica registrada num evento "aplicada", com o
 /// mesmo id em todos os caixas (feito a partir das decisões), e a tela diz
 /// quem decidiu o quê e qual versão vale agora.
+///
+/// Dois avisos podem falar das mesmas operações (as mesmas duas devoluções foram feitas de novo e passam das vendidas): a
+/// decisão diz de qual aviso ela é (`marca_do_aviso`) e só fecha esse. A de antes desta marca fecha todos, como sempre fez.
 pub(super) fn fechar_decididos(conn: &Connection) -> Resultado<()> {
     #[allow(clippy::type_complexity)]
-    let decisoes: Vec<(String, String, String, String, String, Option<String>, String)> = {
+    let decisoes: Vec<(String, String, String, String, String, Option<String>, String, String)> = {
         let mut c = conn.prepare(
-            "SELECT r.id, r.tabela, r.chave, r.perdeu, r.escolha, u.nome, r.quando FROM sync_resolucao r
-               LEFT JOIN usuario u ON u.id = r.usuario_id
-              WHERE r.escolha IN ('usar', 'manter') ORDER BY r.tabela, r.chave, r.perdeu, r.id",
+            "SELECT r.id, r.tabela, r.chave, r.perdeu, r.escolha, u.nome, r.quando,
+                    CASE WHEN substr(r.ficou, 1, 6) = 'aviso:' THEN substr(r.ficou, 7) ELSE '' END AS aviso
+               FROM sync_resolucao r LEFT JOIN usuario u ON u.id = r.usuario_id
+              WHERE r.escolha IN ('usar', 'manter') ORDER BY r.tabela, r.chave, r.perdeu, aviso, r.id",
         )?;
-        let l =
-            c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?)))?;
+        let l = c.query_map([], |l| {
+            Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?, l.get(7)?))
+        })?;
         l.collect::<Result<_, _>>()?
     };
-    // (tabela, chave, versão que perdeu) → decisões (id, escolha, quem, quando).
+    // (tabela, chave, versão que perdeu, aviso) → decisões (id, escolha, quem, quando).
     type Decisao = (String, String, String, String);
-    let mut grupos: Vec<((String, String, String), Vec<Decisao>)> = Vec::new();
-    for (id, tabela, chave, perdeu, escolha, nome, quando) in decisoes {
-        let k = (tabela, chave, perdeu);
+    let mut grupos: Vec<([String; 4], Vec<Decisao>)> = Vec::new();
+    for (id, tabela, chave, perdeu, escolha, nome, quando, aviso) in decisoes {
+        let k = [tabela, chave, perdeu, aviso];
         let d = (id, escolha, nome.unwrap_or_else(|| "um gerente".into()), quando);
         match grupos.last_mut() {
             Some((g, lista)) if *g == k => lista.push(d),
             _ => grupos.push((k, vec![d])),
         }
     }
-    for ((tabela, chave, perdeu), lista) in grupos {
+    for ([tabela, chave, perdeu, aviso], lista) in grupos {
         let usou = lista.iter().any(|d| d.1 == "usar");
         let manteve = lista.iter().any(|d| d.1 == "manter");
         let quem = |e: &str| lista.iter().filter(|d| d.1 == e).map(|d| d.2.clone()).collect::<Vec<_>>().join(", ");
@@ -278,19 +305,17 @@ pub(super) fn fechar_decididos(conn: &Connection) -> Resultado<()> {
             format!("ficou como está ({})", quem("manter"))
         };
         let primeiro = conn
-            .query_row(
-                "SELECT usuario_id FROM sync_resolucao WHERE tabela = ?1 AND chave = ?2 AND perdeu = ?3
-                    AND escolha IN ('usar', 'manter') ORDER BY id LIMIT 1",
-                params![tabela, chave, perdeu],
-                |l| l.get::<_, Option<String>>(0),
-            )
+            .query_row("SELECT usuario_id FROM sync_resolucao WHERE id = ?1", [&lista[0].0], |l| {
+                l.get::<_, Option<String>>(0)
+            })
             .optional()?
             .flatten();
         conn.execute(
             "UPDATE sync_conflito SET resolvido_em = COALESCE(resolvido_em, ?4), resolvido_por = COALESCE(resolvido_por, ?5),
                     resolucao = ?6
-              WHERE tabela = ?1 AND chave = ?2 AND perdeu = ?3 AND (resolucao IS NULL OR resolucao <> ?6)",
-            params![tabela, chave, perdeu, tempo::agora(), primeiro, texto],
+              WHERE tabela = ?1 AND chave = ?2 AND perdeu = ?3 AND (resolucao IS NULL OR resolucao <> ?6)
+                AND (?7 = '' OR tipo = ?7)",
+            params![tabela, chave, perdeu, tempo::agora(), primeiro, texto, aviso],
         )?;
     }
     Ok(())
@@ -315,19 +340,32 @@ pub(super) fn limpar_conflitos(conn: &Connection) -> Resultado<()> {
             c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?)))?;
         l.collect::<Result<_, _>>()?
     };
+    // Por registro: uma tabela de preço aplicada em dois caixas pode deixar uma diferença em cada peça.
+    let mut do_registro: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (i, o) in abertos.iter().enumerate() {
+        do_registro.entry((&o.1, &o.2)).or_default().push(i);
+    }
     for (id, tabela, chave, perdeu, dados, _, _) in &abertos {
         let Some(atual) = versao_atual(conn, tabela, chave)? else { continue };
         let partiu =
             |base: Option<&str>, historia: Option<&str>| linhagem(base, historia).ids.iter().any(|i| i == perdeu);
         // Outra que perdeu foi feita em cima desta (vale mesmo se o log já
         // não tem mais a versão: a história fica no conflito).
-        let outra_partiu = abertos
+        let outra_partiu = do_registro[&(tabela.as_str(), chave.as_str())]
             .iter()
-            .any(|o| o.0 != *id && o.1 == *tabela && o.2 == *chave && partiu(o.5.as_deref(), o.6.as_deref()));
+            .map(|&i| &abertos[i])
+            .any(|o| o.0 != *id && partiu(o.5.as_deref(), o.6.as_deref()));
         let sem_diferenca = atual.id != *perdeu && diferencas(atual.dados.as_deref(), dados.as_deref()).is_empty();
         if outra_partiu || sem_diferenca || alguem_partiu_de(conn, tabela, chave, perdeu)? {
             conn.execute("DELETE FROM sync_conflito WHERE id = ?1", [id])?;
         }
     }
+    // Guarda os últimos 5000 já resolvidos, com a versão que perdeu (os
+    // abertos ficam sempre).
+    conn.execute(
+        "DELETE FROM sync_conflito WHERE resolvido_em IS NOT NULL
+            AND id <= (SELECT MAX(id) - 5000 FROM sync_conflito)",
+        [],
+    )?;
     Ok(())
 }

@@ -1,0 +1,7 @@
+# O SQLite sem o contador de memória (o que o próprio SQLite recomenda): com ele, cada pedaço de memória passa por uma
+# trava única do programa, e os bancos abertos juntos esperam uns pelos outros. O Rustinho não usa o contador nem o limite
+# de memória do SQLite. Vale para quem monta de qualquer pasta daqui para dentro (raiz, app/, nucleo/), em todos os
+# sistemas, e vence o que estiver no ambiente (`force`). Conferido em `dados::banco` (o_sqlite_nao_conta_a_memoria) e, no
+# programa pronto, em `.github/scripts/conferir_sqlite.sh`.
+[env]
+LIBSQLITE3_FLAGS = { value = "-DSQLITE_DEFAULT_MEMSTATUS=0", force = true }

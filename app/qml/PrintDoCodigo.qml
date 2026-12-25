@@ -1,5 +1,7 @@
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Dialogs
+import QtQuick.Layouts
 import QtCore
 import rustinho
 
@@ -9,6 +11,8 @@ import rustinho
 // - Sugestão: a pasta Imagens e o nome `Rustinho-<AAAA-MM-DD>.png` (sem a loja e sem a palavra "código").
 // - O destino passa pelos avisos (D31): a pasta das cópias recusa e o diálogo abre de novo; nuvem ou rede pergunta,
 //   com "Escolher outro lugar" (principal) e "Salvar aqui mesmo assim".
+// - R2.8: a gravação roda fora da linha da janela. Enquanto isso a janelinha "Salvando a imagem…" fica à vista e segura
+//   os cliques (o "Anotei" fecharia o código antes de se saber se a imagem saiu); a resposta chega no sinal `salvou`.
 // - Os dados do cartão ficam aqui só até o fim da escolha (salvou, cancelou, deu erro ou a janelinha fechou).
 // - No build de teste, a opção dos destinos de teste responde no lugar do diálogo (S-13); no programa da loja a
 //   ponte devolve sempre "" e o diálogo de verdade abre.
@@ -20,6 +24,9 @@ Item {
     property string nome: "Rustinho.png"
     // Revisão 36, R1: o despejo dos testes diz se o diálogo de salvar está aberto (o P7 confere no programa da loja).
     readonly property bool dialogoAberto: dialogoSalvar.visible
+    // O pedido que está gravando (0 = nenhum) e o endereço dele, para a pergunta da nuvem.
+    property int pedido: 0
+    property string enderecoDoPedido: ""
 
     readonly property string fraseDasCopias: "Esta é a pasta das cópias de segurança. Guardar o código junto delas "
                                              + "tira a proteção das cópias. Escolha outro lugar."
@@ -29,6 +36,8 @@ Item {
 
     // `dadosDoCartao`: o JSON {codigo, matriz, loja, computador, geradoEm}.
     function comecar(dadosDoCartao, geradoEm) {
+        if (pedido !== 0)
+            return
         dados = dadosDoCartao
         nome = Sistema.nome_do_print(geradoEm)
         escolher()
@@ -57,16 +66,21 @@ Item {
         dialogoSalvar.open()
     }
 
-    function salvar(endereco, mesmoAssim) {
-        if (dados === "")
+    // `chegou`: a resposta de um "salvando", que veio pelo sinal; sem ela, pede a gravação.
+    function salvar(endereco, mesmoAssim, chegou) {
+        if (!chegou && (dados === "" || pedido !== 0))
             return
         let r
         try {
-            r = JSON.parse(Sistema.salvar_cartao_do_codigo(endereco, dados, mesmoAssim))
+            r = chegou || JSON.parse(Sistema.salvar_cartao_do_codigo(endereco, dados, mesmoAssim))
         } catch (e) {
             r = { situacao: "erro", erro: "Não deu para montar a imagem. O código continua na tela: anote no papel." }
         }
-        if (r.situacao === "salvo") {
+        if (r.situacao === "salvando") {
+            enderecoDoPedido = endereco
+            pedido = r.pedido
+            salvandoImagem.open()
+        } else if (r.situacao === "salvo") {
             limpar()
             janela.avisar(fraseSalvo, "ok")
         } else if (r.situacao === "copias") {
@@ -77,12 +91,88 @@ Item {
             janela.avisar(r.erro, "erro")
             escolher()
         } else if (r.situacao === "nuvem") {
+            // A janelinha do código fechou durante a conferência: não há mais o que gravar.
+            if (dados === "")
+                return
             janela.confirmarComOutro("Salvar nesta pasta?", fraseDaNuvem, "Salvar aqui mesmo assim",
                                      () => salvar(endereco, true), "Escolher outro lugar", () => escolher(),
                                      () => limpar())
         } else {
             limpar()
             janela.avisar(r.erro || "Não deu para montar a imagem. O código continua na tela: anote no papel.", "erro")
+        }
+    }
+
+    Connections {
+        target: Sistema
+        function onSalvou(numero, resposta) {
+            if (numero !== printDoCodigo.pedido)
+                return
+            printDoCodigo.pedido = 0
+            salvandoImagem.close()
+            printDoCodigo.salvar(printDoCodigo.enderecoDoPedido, false, JSON.parse(resposta))
+        }
+    }
+
+    // Como a espera das funções demoradas (Main.qml), por cima da janelinha do código. Ela e o véu aparecem aos poucos:
+    // num disco rápido nem chegam a piscar.
+    Painel {
+        id: salvandoImagem
+        soInforma: true
+        objectName: "salvandoImagem"
+        comSeta: false
+        closePolicy: Popup.NoAutoClose
+        width: Math.min(460, Tema.largura - 40)
+        titulo: "Salvando a imagem…"
+        tamanhoTitulo: 26
+        enter: Transition {
+            NumberAnimation {
+                property: "opacity"
+                from: 0
+                to: 1
+                duration: Tema.duracaoEsmaecer(220)
+                easing.type: Easing.InQuad
+            }
+        }
+        // O véu do Painel, com a entrada devagar. Os toques na tela de trás já param no véu da janelinha do código.
+        Overlay.modal: Rectangle {
+            color: Tema.veu
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: Tema.duracaoEsmaecer(220)
+                    easing.type: Easing.InQuad
+                }
+            }
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            Nota {
+                text: "Num pen drive ou numa pasta de rede pode demorar um pouco. Não feche o Rustinho até terminar."
+                Layout.fillWidth: true
+            }
+            // A barra andando mostra que o Rustinho não parou (o tempo que falta não é conhecido).
+            Rectangle {
+                implicitHeight: 8
+                radius: 4
+                color: Tema.sombra(0.1)
+                clip: true
+                Layout.fillWidth: true
+                Rectangle {
+                    id: faixaSalvando
+                    width: parent.width * (Tema.movimentoReduzido ? 0.45 : 0.32)
+                    x: Tema.movimentoReduzido ? (parent.width - width) / 2 : 0
+                    height: parent.height
+                    radius: 4
+                    color: Tema.azulEscuro
+                    NumberAnimation on x {
+                        running: salvandoImagem.visible && !Tema.movimentoReduzido
+                        loops: Animation.Infinite
+                        from: -faixaSalvando.width
+                        to: faixaSalvando.parent.width
+                        duration: 1300
+                    }
+                }
+            }
         }
     }
 

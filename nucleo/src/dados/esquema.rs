@@ -69,7 +69,8 @@ pub const TABELAS: &[Tabela] = &[
     // (o nome sem acento, o desempate da lista de Peças). As que não viajam
     // estão em `COLUNAS`, abaixo.
     t("produto", Viaja, &["codigos", "compras", "faixas", "fiscal", "produtos"]),
-    t("produto_preco", Viaja, &["compras", "produtos"]),
+    // 0.9.20: quem mexe no preço (a ficha, a compra, as tabelas) grava pelo `precos`.
+    t("produto_preco", Viaja, &["precos"]),
     t("produto_aplicacao", Viaja, &["produtos"]),
     t("produto_equivalente", Viaja, &["produtos"]),
     t("produto_fornecedor", Viaja, &["codigos"]),
@@ -127,9 +128,13 @@ pub const TABELAS: &[Tabela] = &[
     t("vocabulario_uso", Viaja, &["corretor"]),
     t("vocabulario_esquecido", Viaja, &["corretor"]),
     t("usuario_preferencia", Viaja, &["corretor"]),
+    // 0048 (0.9.20): os dias em que cada operador usou o Rustinho, os avisos e a saída por falta de uso. Só linhas novas, e
+    // tudo o que viaja é da chave: a mesma conta em dois computadores nunca abre diferença.
+    t("conta_uso", Viaja, &["sem_uso"]),
 
     // Só deste caixa.
-    t("alteracao", Local, &["juncao", "sync"]),
+    // (`operacao_inteira`, etapa B da 0.9.20: só a posição e o total de uma mudança que vai inteira, antes do COMMIT.)
+    t("alteracao", Local, &["juncao", "operacao_inteira", "sync"]),
     // Registro assinado de caixas do protocolo 4 (etapa 2). Fica fora da
     // troca do protocolo 3: a replicação é das etapas 4 e 7 (5.5, DP-44).
     // T006b (P4): o registro da cadeia de antes (a raiz-caixa) saiu; as tabelas ficam na estrutura, sem escritor
@@ -151,6 +156,11 @@ pub const TABELAS: &[Tabela] = &[
     // 016 T076 (0.9.20, 09/12/2026): as vendas que já estavam aqui quando o caixa fechou aqui (a que chega depois
     // aparece como "chegou depois"); não viaja.
     t("caixa_fechamento_venda", Local, &["caixa"]),
+    // 024 T002 (0.9.20): a busca, a vista e os filtros de cada tela, por pessoa; não viaja.
+    t("lembranca_tela", Local, &["recuperacao"]),
+    // 024 T004 e T005 (0.9.20): o aviso que a pessoa dispensou e o motivo do descarte ainda não confirmado; não viajam.
+    t("aviso_dispensado", Local, &["avisos"]),
+    t("trabalho_motivo", Local, &["recuperacao", "sync"]),
     t("menu_uso", Local, &["menu"]),
     // 0.9.19, etapa 3 (pacote E): as notas fiscais emitidas por este computador (a estação fiscal, DF-4) e o
     // histórico delas; não viajam (a numeração e o certificado são deste computador).
@@ -263,6 +273,8 @@ pub const COLUNAS: &[Coluna] = &[
     c("trabalho", "editado_fora", ClasseDaColuna::Local),
     c("trabalho", "pela_troca", ClasseDaColuna::Local),
     c("trabalho", "guardado_aqui_ms", ClasseDaColuna::Local),
+    // 0048: quando uma data adiantada demais apareceu aqui.
+    c("conta_uso", "visto_em", ClasseDaColuna::Local),
 ];
 
 /// Tabelas que viajam cujas linhas alimentam um derivado: (tabela, coluna com
@@ -307,6 +319,7 @@ pub const PASSARAM_A_VIAJAR: &[&str] = &[
     "vocabulario_uso",
     "vocabulario_esquecido",
     "usuario_preferencia",
+    "conta_uso",
 ];
 
 /// Chave natural de uma tabela que viaja e cuja chave primária é um id

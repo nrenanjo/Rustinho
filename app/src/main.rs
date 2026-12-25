@@ -84,6 +84,11 @@ fn main() {
     {
         std::env::set_var("QT_QPA_PLATFORMTHEME", tema);
     }
+    // O desenho por processador do Qt com linha própria pode travar ao fechar; sem a variável, ele usa a linha da janela.
+    if laco_de_desenho_que_trava(std::env::var_os("QT_QUICK_BACKEND").as_deref()) {
+        std::env::remove_var("QSG_RENDER_LOOP");
+    }
+    ponte::qobject::rustinho_preparar_coleta();
     let mut app = QGuiApplication::new();
     if let Some(mut app) = app.as_mut() {
         app.as_mut().set_application_name(&QString::from("rustinho"));
@@ -91,6 +96,12 @@ fn main() {
         app.as_mut().set_organization_name(&QString::from("rustinho"));
     }
     ponte::qobject::rustinho_preparar_janela();
+    if ponte::qobject::rustinho_desenhar_sem_placa() {
+        eprintln!("Rustinho: o OpenGL não abriu neste computador; a tela será desenhada pelo processador.");
+        if std::env::var_os("QSG_RENDER_LOOP").is_some() {
+            std::env::remove_var("QSG_RENDER_LOOP");
+        }
+    }
 
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
@@ -111,11 +122,30 @@ fn main() {
     }
 
     if let Some(app) = app.as_mut() {
-        let codigo = app.exec();
+        let codigo = codigo_de_saida(app.exec(), SEM_TELA.load(Ordering::SeqCst));
+        // R2.8 (016): o cartão do código que ainda está sendo gravado termina antes de o programa sair (senão ele se
+        // perderia, e num pen drive um pedaço do arquivo ficaria na pasta). Enquanto o aplicativo Qt existe: o desenho
+        // usa as fontes dele.
+        print::esperar_o_fim(print::ESPERA_AO_FECHAR);
         if codigo != 0 {
             std::process::exit(codigo);
         }
     }
+}
+
+/// O programa que não abriu a tela principal sai com erro, também quando o aviso é fechado pelo X da janela (o Qt sai
+/// com 0 quando a última janela fecha).
+fn codigo_de_saida(codigo: i32, sem_tela: bool) -> i32 {
+    if codigo == 0 && sem_tela {
+        1
+    } else {
+        codigo
+    }
+}
+
+/// O desenho por processador, quando pedido no ambiente: é o único que trava ao fechar com `QSG_RENDER_LOOP=threaded`.
+fn laco_de_desenho_que_trava(desenho: Option<&std::ffi::OsStr>) -> bool {
+    desenho == Some(std::ffi::OsStr::new("software"))
 }
 
 /// T-16: no Linux, as janelas de arquivo e de pasta do sistema (KDE, GNOME,
@@ -145,8 +175,23 @@ fn tema_do_portal(appimage: bool, atual: Option<&std::ffi::OsStr>) -> Option<&'s
 
 #[cfg(test)]
 mod testes {
-    use super::tema_do_portal;
+    use super::{codigo_de_saida, laco_de_desenho_que_trava, tema_do_portal};
     use std::ffi::OsStr;
+
+    #[test]
+    fn sem_a_tela_principal_sai_com_erro_por_qualquer_caminho() {
+        assert_eq!(codigo_de_saida(0, true), 1, "o aviso fechado pelo X");
+        assert_eq!(codigo_de_saida(1, true), 1, "o botão e o Esc");
+        assert_eq!(codigo_de_saida(0, false), 0, "o Rustinho fechado como sempre");
+        assert_eq!(codigo_de_saida(3, false), 3);
+    }
+
+    #[test]
+    fn so_o_desenho_por_processador_perde_a_linha_propria() {
+        assert!(laco_de_desenho_que_trava(Some(OsStr::new("software"))));
+        assert!(!laco_de_desenho_que_trava(None), "pela placa, a linha própria fica");
+        assert!(!laco_de_desenho_que_trava(Some(OsStr::new("rhi"))));
+    }
 
     #[test]
     #[cfg(target_os = "linux")]

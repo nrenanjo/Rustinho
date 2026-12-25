@@ -69,7 +69,7 @@ CNPJ_BOM = "11.444.777/0001-61"
 TEMAS = [(n, m, m) for n, m in [('Dely', 'dely'), ('Dely noite', 'dely_noite'), ('Cerejeira', 'cerejeira'), ('Cerejeira noite', 'cerejeira_noite')]]
 # Os cartões da Início que abrem as telas de lista.
 TELAS = ["Peças", "Clientes", "Orçamentos", "Caixa", "Compras", "Estoque / Fornecedores", "Financeiro",
-         "Ordens de serviço", "Painel", "Usuários", "Trocas e devoluções", "Vender / Receber"]
+         "Oficina", "Painel", "Usuários", "Trocas e devoluções", "Vender / Receber"]
 FORMULARIOS = [("Peças", "Nova peça", "peca-nova"), ("Clientes", "Novo cliente", "cliente-novo")]
 
 
@@ -920,7 +920,7 @@ MODULOS = TELAS + ["Configurações"]
 SUBTELAS = [("Peças", "Nova peça", "clicar"), ("Peças", "1ª peça da lista", "enter"), ("Peças", "Etiquetas", "clicar"),
             ("Clientes", "Novo cliente", "clicar"), ("Clientes", "1º cliente da lista", "enter"),
             ("Compras", "1ª nota de compra", "enter"), ("Orçamentos", "1º orçamento", "enter"),
-            ("Ordens de serviço", "Nova OS", "clicar")]
+            ("Oficina", "Nova OS", "clicar")]
 # Pílulas que trocam a tela (Vender / Receber, Estoque / Fornecedores).
 PILULAS = [("Vender / Receber", "Receber"), ("Estoque / Fornecedores", "Fornecedores")]
 

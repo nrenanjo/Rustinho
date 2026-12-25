@@ -99,9 +99,13 @@ def main():
                 c2 = contraste(misturar(cor_barra, opacidade, cor_trilho), cartao)
                 ok(f"C2 {tema}/{nome_cartao} {cor_barra}: barra cheia {c2:.2f}:1 do cartão (≥ 3)", c2 >= 3)
 
-    for nome in ("Faixa", "CartaoNumero", "CartaoFuncao", "CartaoNotificacao"):
+    for nome in ("Faixa", "CartaoNumero", "CartaoNotificacao"):
         q = ler(nome + ".qml")
         ok("C3 " + nome, "SuperficieCartao {" in q and "border.width:" not in q)
+    # 024 T103: as funções do Início viraram pílulas, sem contorno e com a sombra leve.
+    pilula = ler("PilulaInicio019.qml")
+    ok("C3 PilulaInicio019", "Sombra { jeito: Tema.sombraLeve }" in pilula
+       and re.findall(r"border\.width: *(\w+)", pilula) == ["0"])
     resumo = ler("SecaoResumo.qml")
     ok("C3 contas", re.search(r"delegate: SuperficieCartao \{\s*id: conta\b", resumo))
     base = ler("SuperficieCartao.qml")

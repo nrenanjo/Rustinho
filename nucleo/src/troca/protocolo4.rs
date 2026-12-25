@@ -41,7 +41,9 @@ pub mod acao;
 pub mod anuncio;
 pub mod aprovados;
 pub mod canal;
+pub mod codigo;
 pub mod cofre;
+pub mod conjuntos;
 pub mod contas;
 pub mod formato;
 pub mod guardado;
@@ -50,6 +52,7 @@ pub mod loja;
 pub mod recusas;
 pub mod registro_plano;
 pub mod retirada;
+pub mod substituta;
 
 /// Uma chave pública (Ed25519 ou X25519): 32 bytes.
 pub type Chave = [u8; 32];

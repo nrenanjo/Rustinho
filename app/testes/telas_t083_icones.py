@@ -162,7 +162,7 @@ def cenario_b(placar, fotos, pasta, peca):
         time.sleep(1.5)
 
         def limpo(foto, quando):
-            # O vão fica abaixo do olho (que vai até x≈711, y≈67) e à direita do subtítulo: só fundo.
+            # O vão fica abaixo do olho (que vai até x≈711, y≈72) e à direita do subtítulo: só fundo.
             topo = sobra_no_topo(foto)
             vao = escuros_na_area(foto, 720, 72, 800, 110)
             print(f"MEDIDA: B {quando}, pixels fora do fundo no topo = {topo}; traço escuro no vão = {vao}", flush=True)

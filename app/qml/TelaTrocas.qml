@@ -86,6 +86,7 @@ FocusScope {
         // referência): os três botões em cima e, embaixo deles, a busca na
         // largura toda da tela. Vales-troca continua sem busca.
         Pilulas {
+            nome: "O que mostrar"
             modelo: [
                 { id: "devolver", nome: "Devolver" },
                 { id: "vales", nome: "Vales-troca" },

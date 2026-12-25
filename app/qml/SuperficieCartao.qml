@@ -1,46 +1,44 @@
 import QtQuick
 import rustinho
 
-// A penumbra acompanha o raio da base. Só a região perto da borda
-// inferior precisa de pintura, mesmo se o cartão ocupar a página.
+// O cartão: quadro sem contorno, com a sombra nos quatro lados (024, 01 §2.4 e §7.1).
 Rectangle {
     id: superficieCartao
     property bool focoDoCartao: false
-    color: Tema.cartao
-    radius: Tema.raio
+    // O cartão em destaque de uma tela: a cor vai do começo ao fim do degradê. Quem só dá a cor continua chapado.
+    property bool emDestaque: false
+    // O quadro que mora numa linha de lista ou dentro de outro cartão.
+    property bool dentroDeLinha: false
+    color: emDestaque ? Tema.destaqueInicio : Tema.cartao
+    gradient: emDestaque ? degradeDoDestaque : null
+    radius: Tema.raioCartao
     border.width: 0
     palette.window: color
 
-    Rectangle {
-        id: penumbra
-        z: -1
-        visible: parent.height > 0
-        readonly property int alcance: Tema.alturaSombraCartao
-        x: -2
-        y: parent.height - height + alcance
-        width: parent.width + 4
-        height: Math.max(20, Math.min(parent.height + alcance, 2 * radius + 10))
-        radius: superficieCartao.radius + 3
-        gradient: Gradient {
-            GradientStop { position: 0; color: "transparent" }
-            GradientStop { position: 0.4; color: Tema.sombraCartao(0.18) }
-            GradientStop { position: 1 - penumbra.alcance / penumbra.height; color: Tema.sombraCartao(0.78) }
-            GradientStop { position: 1 - 6 / penumbra.height; color: Tema.sombraCartao(0.39) }
-            GradientStop { position: 1 - 3 / penumbra.height; color: Tema.sombraCartao(0.10) }
-            GradientStop { position: 1; color: "transparent" }
-        }
+    Gradient {
+        id: degradeDoDestaque
+        GradientStop { position: 0; color: Tema.destaqueInicio }
+        GradientStop { position: 1; color: Tema.destaqueFim }
     }
 
-    // Dentro da área útil, inclusive na última fileira de um Flickable.
+    // Quem pinta um fundo diz a cor dele em palette.window: a sombra depende do que está atrás do cartão.
+    readonly property var jeitoDaSombra: Tema.sombraDoCartao(color, parent ? parent.palette.window : Tema.fundo, dentroDeLinha)
+
+    Sombra {
+        visible: superficieCartao.jeitoDaSombra !== null
+        jeito: superficieCartao.jeitoDaSombra || Tema.sombraCartao
+    }
+
+    // O anel de foco fica do lado de dentro: aparece inteiro também na borda de uma lista que corta o que passa dela.
     Rectangle {
+        objectName: "anelDoCartao"
         z: 1
+        anchors.fill: parent
+        anchors.margins: 3
         visible: superficieCartao.focoDoCartao
-        anchors.horizontalCenter: parent.horizontalCenter
-        anchors.bottom: parent.bottom
-        anchors.bottomMargin: 2
-        width: parent.width * 0.72
-        height: 3
-        radius: 1
-        color: Tema.tintaNo(superficieCartao.color)
+        radius: Math.max(0, Math.min(superficieCartao.radius, superficieCartao.height / 2) - 3)
+        color: "transparent"
+        border.width: 2
+        border.color: Tema.paletas.contraste(Tema.foco, superficieCartao.color) >= 3 ? Tema.foco : Tema.tintaNo(superficieCartao.color)
     }
 }

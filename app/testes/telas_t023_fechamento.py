@@ -53,6 +53,11 @@ def casa_com_muitas_notas(raiz):
     return casa
 
 
+def na_leitura(r):
+    """A janelinha está no passo da leitura (024 T118: sem número até haver um de verdade)."""
+    return r.tem("Abrindo os arquivos") or r.tem("Lendo as notas")
+
+
 def main():
     for p in ("Xvfb", "xdotool", "import"):
         if not shutil.which(p):
@@ -100,7 +105,7 @@ def main():
             fim = time.monotonic() + 60
             while time.monotonic() < fim and not lendo:
                 try:
-                    lendo = r.tem("Lendo os arquivos")
+                    lendo = na_leitura(r)
                 except RuntimeError:
                     pass
                 time.sleep(0.2)
@@ -120,7 +125,7 @@ def main():
                        False, "o programa fechou sem perguntar")
                     ainda_lendo, foto = False, ""
                 else:
-                    ainda_lendo = r.tem("Lendo os arquivos")
+                    ainda_lendo = na_leitura(r)
                     foto = r.foto("-1-fechar-no-meio")
                 if vivo and not perguntou and not ainda_lendo:
                     inconclusivo.append("F1: a leitura terminou antes da tentativa de fechar (aumente RUSTINHO_T023_NOTAS)")

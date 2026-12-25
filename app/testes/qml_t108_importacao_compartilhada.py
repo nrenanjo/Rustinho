@@ -3,8 +3,8 @@
 
 Teste de QML (qmltestrunner, sem janela). As funções e as expressões saem do próprio QML:
 - de `app/qml/TelaCompras.qml`, o `importar`;
-- de `app/qml/ImportarCadastros.qml`, o `lerArquivos`, o `cat` e o `texto`, o modelo da prévia, a visibilidade da
-  linha, o texto do "já" e o `onToggled` do Marcar.
+- de `app/qml/ImportarCadastros.qml`, o `chegouAPrevia`, o `texto`, o `depoisDeImportar` e o trecho inteiro do que entra
+  e do que fica de fora (as linhas, a troca e as opções mandadas ao núcleo).
 O núcleo (`Api`), a janela e o tema são simulados. O programa dos roteiros de tela não chega a uma prévia com nota de
 verdade (PEND-09: ele só confia nas autoridades de verdade); por isso esta prova lê o QML.
 
@@ -16,9 +16,9 @@ Confere:
       Revisão 35, achado 1b: sem erro, uma parte só fica no aviso "ok"; duas ou mais (o pior caso, com as 4, cortava
       a 340 px e sumia em 4 s) vão ao cartão "Importação concluída" (`resumoImportacao`, uma parte por linha), e o
       aviso só diz onde está o resumo. A visibilidade do cartão e o "Fechar" saem da própria TelaCompras.
-  A3 (FI-1 da opção nova): "Notas de compra em Compras" prende "Fornecedores", na 1ª leitura e ao marcar, com o porquê.
+  A3 (FI-1 da opção nova): "Compras" prende "Fornecedores", na 1ª leitura e ao trazer de volta, com o porquê.
   A8  a linha das notas de compra aparece também só com as que não servem para Compras, e diz quantas.
-  N5  o singular: "1 já estava em Compras".
+  N5  o singular: "1 já existe" (as que já estavam em Compras).
   D22 (T038, porta única): a Compra com pendência mostra "Conferir pendências (N)" e o clique chama
       `abrirPendencias(chave da nota)`, que abre a TelaPendenciasXml com essa chave; sem compra, a chave vai vazia.
       A correção item a item (abrirPendencia/resolverComoNova e o comando xml_pendencia_resolver) não existe mais:
@@ -174,31 +174,57 @@ TestCase {
         property string chaveTela: ""
         property var previa: null
         property string erro: ""
-        property bool trabalhando: false
-        property var escolhas: null
-        property bool qClientes: false
-        property bool qFornecedores: false
-        property bool qPecasLoja: false
-        property bool qPecasFornecedor: false
-        property bool qCompras: false
+        property var leitura: null
+        property var linhas: []
+        property var fora: ({})
+        property int passo: 2
+        property string trabalho: ""
+        property var andamento: null
+        property string feito: ""
+        property int paraIdentificar: 0
+        property bool feitoNela: false
+        property var mudancas: ({})
+        property var identificar: ({})
+        property var seguras: ({})
+        property string _opcoesDaPrevia: ""
+        property var _troca: ({ chave: "", quando: 0, altura: 0 })
         property int refeitas: 0
-        property bool liberada: true
+        property int guardadas: 0
         property bool fechou: false
         signal importou()
         function close() { fechou = true }
-        function refazerPrevia(x) { refeitas += 1 }
-        function dadosDaPrevia(comOpcoes) { return {} }
-        function exigirSenhaDaTela(ok, cancel) {}
-        function cadastrarAgora() {}
-%CAT%
+        function irPara(n) { passo = n }
+        function focarNoPasso() {}
+        function largarAPrevia() {}
+        function esquecerArquivos() { arquivos = [] }
+        function irParaAba(qual) { aba = qual }
+        property string aba: "cadastros"
+        property string _guardado: ""
+        function guardarAgora() { guardadas += 1; return true }
+        function concluirRascunho() { rascunho.concluidos += 1 }
+        function pedirPrevia(oQue, completa) { refeitas += 1 }
+        function previaRecusada(r, oQue, opcoes) { erro = r.erro }
 %TEXTO%
-%LER%
+%CHEGOU%
+%ENTRA_E_FORA%
 %DEPOIS_IMPORTAR%
 %ABRIR_PENDENCIAS%
-        function linhas() { return %MODELO% }
-        function alternar(linha, checked) {
-%ALTERNAR%
-        }
+    }
+    QtObject {
+        id: lista
+        property real contentHeight: 100
+        function refazerNoLugar(f) { f() }
+    }
+    QtObject {
+        id: rascunho
+        property int concluidos: 0
+        property string desativadoId: ""
+    }
+    QtObject {
+        id: pendencias
+        property bool temTexto: false
+        property string recebido: ""
+        function receber(oQueFoiFeito) { recebido = oQueFoiFeito }
     }
 
     // D22: o botão "Conferir pendências" da Compra, com a expressão e o clique copiados da TelaCompra.qml.
@@ -217,19 +243,21 @@ TestCase {
     function cartaoResumoVisivel() { return %VIS_CARTAO_RESUMO% }
     function fecharResumo() { %FECHAR_CARTAO_RESUMO% }
 
-    function visivel(modelData) { return %VISIVEL% }
-    function textoJa(linha) { return %TEXTOJA% }
-
     function previa(campos) {
         const p = { clientesNovos: 0, clientesJa: 0, fornecedoresNovos: 0, fornecedoresJa: 0, pecasLojaNovas: 0,
                     clientesViram: 0, fornecedoresViram: 0,
                     pecasFornecedorNovas: 0, comprasNovas: 0, comprasJa: 0, comprasNaoServe: 0, categorias: [],
-                    exemplosClientes: [], exemplosFornecedores: [] }
+                    exemplosClientes: [], exemplosFornecedores: [], notas: 3, ignorados: 0, avisos: [],
+                    vaoParaPendencias: 0, pendenciasPorMotivo: [], pecasQueMudam: 0, exemplosPecasQueMudam: [],
+                    mudamPelaLoja: { quantas: 0, exemplos: [] }, mudamPeloFornecedor: { quantas: 0, exemplos: [] } }
         for (const k in campos)
             p[k] = campos[k]
         return p
     }
-    function linha(chave) { return painel.linhas().find(l => l.chave === chave) }
+    // A primeira leitura, com tudo dentro.
+    function ler(campos) { painel.chegouAPrevia({ ok: true, dados: previa(campos) }, "lendo", null) }
+    function naTela(chave) { return painel.linhas.some(l => l.chave === chave) }
+    function dizeres(chave) { return painel.daLinha(chave).detalhes.map(d => d.texto).join(" | ") }
 
     function init() {
         janelaFalsa.avisos = []
@@ -245,14 +273,21 @@ TestCase {
         conflitoCnpj.mostrados = []
         travaDescartar.running = false
         linhaCompraFalsa.item = ({})
-        painel.escolhas = null
         painel.fechou = false
         painel.erro = ""
-        painel.qClientes = false
-        painel.qFornecedores = false
-        painel.qPecasLoja = false
-        painel.qPecasFornecedor = false
-        painel.qCompras = false
+        painel.passo = 2
+        painel.leitura = null
+        painel.previa = null
+        painel.linhas = []
+        painel.mudancas = {}
+        painel.identificar = {}
+        painel.seguras = {}
+        painel.aba = "cadastros"
+        pendencias.temTexto = false
+        pendencias.recebido = ""
+        painel.fora = {}
+        painel.refeitas = 0
+        painel._troca = { chave: "", quando: 0, altura: 0 }
         telaCompraFalsa.compra = null
         linhaItem.item = ({})
         linhaItem.editavel = true
@@ -399,53 +434,59 @@ TestCase {
     }
 
     function test_a3_primeira_leitura_prende_fornecedores() {
-        Api.respostas = [{ ok: true, dados: previa({ comprasNovas: 2 }) }]
-        painel.lerArquivos()
-        verify(painel.qCompras, "as notas de compra marcadas")
-        verify(painel.qFornecedores, "Fornecedores marcada junto (FI-1)")
-        const f = linha("qFornecedores")
-        verify(f.presa, "Fornecedores travada")
-        verify(f.porque.indexOf("Notas de compra em Compras") >= 0, f.porque)
+        ler({ comprasNovas: 2, fornecedoresNovos: 1 })
+        compare(painel.passo, 3, "sem nada a dizer, a prévia abre")
+        verify(painel.entra("qCompras"), "as notas de compra entram")
+        verify(painel.entra("qFornecedores"), "Fornecedores entra junto (FI-1)")
+        verify(dizeres("qFornecedores").indexOf('Entra junto com "Compras"') >= 0, dizeres("qFornecedores"))
+        painel.trocar("qFornecedores")
+        verify(painel.entra("qFornecedores") && painel.fora.qFornecedores !== true, "Fornecedores travada")
+        compare(painel.refeitas, 0)
+        // Sem fornecedor novo não há linha dele, e mesmo assim ele vai junto ao núcleo.
+        ler({ comprasNovas: 2 })
+        verify(!naTela("qFornecedores"))
+        compare([painel.opcoesDaPrevia().compras, painel.opcoesDaPrevia().fornecedores], [true, true])
     }
 
     function test_a3_marcar_as_notas_marca_fornecedores() {
-        painel.previa = previa({ comprasNovas: 1 })
-        painel.alternar({ modelData: { chave: "qCompras" } }, true)
-        verify(painel.qCompras)
-        verify(painel.qFornecedores, "Fornecedores marcada junto (FI-1)")
-        verify(painel.escolhas.qCompras, "a escolha guardada")
+        painel.fora = { qCompras: true, qFornecedores: true }
+        ler({ comprasNovas: 1, fornecedoresNovos: 1 })
+        compare([painel.entra("qCompras"), painel.entra("qFornecedores")], [false, false])
+        painel.refeitas = 0
+        painel.trocar("qCompras")
+        verify(painel.entra("qCompras"))
+        verify(painel.entra("qFornecedores"), "Fornecedores entra junto (FI-1)")
+        compare(painel.opcoesDaPrevia().fornecedores, true)
+        verify(painel.fora.qFornecedores === true, "a escolha dela continua guardada, para quando as compras saírem")
+        compare([painel.refeitas, painel.guardadas > 0], [1, true])
     }
 
     function test_a8_linha_so_com_as_que_nao_servem() {
-        painel.previa = previa({ comprasNaoServe: 2 })
-        const l = linha("qCompras")
-        verify(visivel(l), "a linha aparece")
-        verify(l.extra.indexOf("2 notas de fornecedor não servem para Compras") >= 0, l.extra)
+        ler({ comprasNaoServe: 2 })
+        verify(naTela("qCompras"), "a linha aparece")
+        verify(dizeres("qCompras").indexOf("2 notas não servem para Compras") >= 0, dizeres("qCompras"))
+        verify(!painel.entra("qCompras"), "não há nota nenhuma para entrar")
     }
 
-    // R17 (FI-3) e M1 da revisão: só um fornecedor que aparece como cliente. A primeira leitura marca "Clientes" e
-    // diz que ele passa a ser cliente; desmarcada (a prévia refeita não conta mais), a linha continua com a caixa
-    // (o `mudam` vem contado com todas as opções) e sem o texto; marcada de novo, o texto volta.
+    // R17 (FI-3) e M1 da revisão: só um fornecedor que aparece como cliente. A primeira leitura traz "Clientes" e diz que
+    // ele passa a ser cliente; deixada de fora, a linha continua no quadro e sem o texto; trazida de volta, o texto volta.
     function test_r17_m1_clientes_que_viram_nao_somem_ao_desmarcar() {
-        Api.respostas = [{ ok: true, dados: previa({ clientesViram: 1 }) }]
-        painel.lerArquivos()
-        verify(painel.qClientes, "Clientes marcada na primeira leitura")
-        let l = linha("qClientes")
-        verify(l.extra.indexOf("1 cadastro já existente passa a ser cliente") >= 0, l.extra)
-        painel.qClientes = false
-        painel.previa = previa({ clientesViram: 1 })
-        l = linha("qClientes")
-        verify((l.mudam || 0) > 0, "a caixa de marcar continua: " + l.mudam)
-        compare(l.extra, "", "desmarcada, sem o texto")
-        painel.qClientes = true
-        l = linha("qClientes")
-        verify(l.extra.indexOf("passa a ser cliente") >= 0, l.extra)
+        ler({ clientesViram: 1 })
+        verify(painel.entra("qClientes"), "Clientes entra na primeira leitura")
+        verify(dizeres("qClientes").indexOf("1 cadastro já existente passa a ser cliente") >= 0, dizeres("qClientes"))
+        painel.trocar("qClientes")
+        painel.chegouAPrevia({ ok: true, dados: previa({ clientesViram: 1 }) }, "conferindo", painel.opcoesDaPrevia())
+        verify(naTela("qClientes") && painel.temOQueTrazer("qClientes"), "a linha sumiu ao ficar de fora")
+        compare(dizeres("qClientes"), "", "de fora, sem o texto")
+        wait(410)
+        painel.trocar("qClientes")
+        verify(dizeres("qClientes").indexOf("passa a ser cliente") >= 0, dizeres("qClientes"))
     }
 
     function test_n5_singular_do_ja() {
-        painel.previa = previa({ comprasJa: 1 })
-        const t = textoJa({ modelData: linha("qCompras") })
-        verify(t.indexOf("1 já estava em Compras") >= 0, t)
+        ler({ comprasNovas: 1, comprasJa: 1 })
+        compare(painel.daLinha("qCompras").contagem, "1 nova, 1 já existe")
+        compare(painel.daLinha("qCompras").ja, 1)
     }
 
     // D22 (T038): a correção item a item saiu de Importar cadastros. Os três testes antigos (corrigir nome, código,
@@ -454,7 +495,7 @@ TestCase {
     // e o problema aparece na linha (T-18; M8 de telas_layout_72). Aqui fica a prova de que o caminho antigo saiu.
     function test_d22_correcao_item_a_item_saiu() {
         verify(%SEM_RESOLVER_POR_ITEM%,
-               "D22: nenhum QML de app/qml pode chamar xml_pendencia_resolver nem guardar a pendência aberta: %ONDE_RESOLVER%")
+               "D22: fora da aba da importação (T119), nenhum QML pode chamar xml_pendencia_resolver nem guardar a pendência aberta: %ONDE_RESOLVER%")
     }
 
     function test_d22_compra_abre_o_assistente_com_a_chave_da_nota() {
@@ -608,6 +649,15 @@ TestCase {
         verify(txt.indexOf("Nada novo") < 0, "N5.1: não pode dizer Nada novo quando há compras: " + txt)
         verify(!txt.startsWith(" "), "T110-P3: não pode começar com espaço: '" + txt + "'")
         verify(txt.indexOf("abra em Compras") >= 0, "T110-P3: singular correto para 1 nota: " + txt)
+        compare([rascunho.concluidos, painel.fechou], [1, true], "cadastrado: o rascunho acaba e a janelinha fecha")
+    }
+    // 024 T119: com algo escrito nas pendências, o rascunho continua, e a janelinha passa para elas com a mesma frase.
+    function test_t119_depois_de_importar_com_algo_escrito() {
+        const antes = rascunho.concluidos
+        pendencias.temTexto = true
+        painel.depoisDeImportar({ ok: true, dados: { clientes: 1, fornecedores: 0, pecas: 0, codigosLigados: 0, compras: 0 } })
+        wait(20)
+        compare([rascunho.concluidos - antes, painel.fechou, painel.aba, pendencias.recebido], [0, false, "pendencias", "Cadastrados: 1 cliente."])
     }
 
     function test_t110_p4_aviso_erro_curto_sem_abra_cada_uma() {
@@ -649,15 +699,17 @@ def achar(padrao, texto, nome, grupo=0):
 
 
 def resolver_por_item(qml):
-    """D22: os arquivos de app/qml que ainda guardam a correção item a item (devem ser nenhum)."""
+    """Os arquivos de app/qml que guardam a correção item a item. Só a aba da importação pode (024 T119, decisão do dono de
+    19/12, que vence a D22), e só ela: a Compra continua abrindo o assistente."""
     achados = []
+    da_aba = ("PendenciasDaImportacao.qml", "DescartarPendencia.qml")
     for nome in sorted(os.listdir(qml)):
         if not nome.endswith(".qml"):
             continue
         fonte = open(os.path.join(qml, nome), encoding="utf-8").read()
         for marca in ("xml_pendencia_resolver", "function abrirPendencia(", "function resolverComoNova(",
                       "pendenciaAberta", "pecaDesativadaId"):
-            if marca in fonte:
+            if marca in fonte and not (marca == "xml_pendencia_resolver" and nome in da_aba):
                 achados.append(f"{nome}: {marca}")
     return achados
 
@@ -681,7 +733,7 @@ def executar_qml(programa, pasta, arquivo, esperado=None):
     if not qt or (esperado and esperado != qt):
         sys.exit("T108: versão ausente ou divergente")
     if arquivo == "tst_t108.qml" and not re.search(
-            r"^Totals: 32 passed, 0 failed, 0 skipped, 0 blacklisted,", r.stdout, re.M):
+            r"^Totals: 33 passed, 0 failed, 0 skipped, 0 blacklisted,", r.stdout, re.M):
         sys.exit("T108: resultado incompleto")
     return qt
 
@@ -723,15 +775,14 @@ def main():
         "%ONDE_RESOLVER%": ", ".join(resolver_antigo).replace('"', "'"),
         "%TEM_ATALHO_CONFERENCIA%": "true" if ("Conferir autorização…" in compra and "abrirConferenciaAoAbrir" in compra) else "false",
         "%TEM_COPIAR_CHAVE%": "true" if ("Copiar chave" in compra and "chaveSemEspacos.copy()" in compra) else "false",
-        "%CAT%": achar(r"^    function cat\(codigo\) \{\n.*?^    \}\n", cad, "cat"),
         "%TEXTO%": achar(r"^    function texto\(n, um, varios\) \{\n.*?^    \}\n", cad, "texto"),
-        "%LER%": achar(r"^    function lerArquivos\(\) \{\n.*?^    \}\n", cad, "lerArquivos"),
-        "%DEPOIS_IMPORTAR%": achar(r"^    function depoisDeImportar\(r\) \{\n.*?^    \}\n", cad, "depoisDeImportar"),
-        "%ABRIR_PENDENCIAS%": achar(r"^    function abrirPendencias\(chaveNfe\) \{\n.*?^    \}\n", cad, "abrirPendencias"),
-        "%MODELO%": achar(r"model: (painel\.previa \? \[.*?\] : \[\])\n", cad, "o modelo da prévia", 1),
-        "%VISIVEL%": achar(r"delegate: SuperficieCartao \{\n\s*id: linha\n.*?\n\s*visible: ([^\n]*)\n", cad, "visible", 1),
-        "%TEXTOJA%": achar(r"text: (\[linha\.modelData\.ja > 0 \?.*?\.join\(\"  ·  \"\))", cad, "o texto do já", 1),
-        "%ALTERNAR%": achar(r"onToggled: \{\n(.*?)\n\s*\}\n\s*leftPadding", cad, "onToggled", 1),
+        "%CHEGOU%": achar(r"^    function chegouAPrevia\(r, oQue, opcoes\) \{\n.*?^    \}\n", cad, "chegouAPrevia"),
+        "%ENTRA_E_FORA%": achar(r"^    // ---- O que entra e o que fica de fora ----\n.*?(?=^    // ---- Cadastrar ----\n)", cad,
+                                "o que entra e o que fica de fora"),
+        "%DEPOIS_IMPORTAR%": achar(r"^    function depoisDeImportar\(r\) \{\n.*?^    \}\n", cad, "depoisDeImportar")
+                             .replace("ServicosDaTela.", "janelaFalsa."),
+        "%ABRIR_PENDENCIAS%": achar(r"^    function abrirPendencias\(chaveNfe\) \{\n.*?^    \}\n", cad, "abrirPendencias")
+                              .replace("ServicosDaTela.", "janelaFalsa."),
     }
     if FALTANDO:
         sys.exit("T108: o QML mudou e estes trechos não foram achados (o teste não monta QML quebrado): "

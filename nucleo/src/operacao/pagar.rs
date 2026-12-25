@@ -336,6 +336,22 @@ pub fn cancelar_da_compra(conn: &Connection, usuario_id: &str, compra_id: &str) 
     Ok(())
 }
 
+/// A conta de uma compra já estornada em outro computador, que aqui ainda está em aberto: paga agora, o dinheiro sairia por
+/// uma compra que não vale mais; mudada ou tirada, os computadores ficariam com duas versões da mesma conta.
+const COMPRA_ESTORNADA: crate::sync::Desfeito = crate::sync::Desfeito {
+    comando: crate::operacoes::ESTORNAR_COMPRA,
+    fato: "A compra desta conta foi estornada",
+    em_instantes: "Em instantes a conta sai daqui.",
+    por_la: "Nos outros computadores a conta já saiu: confira por lá.",
+    aqui_tambem: "Estorne a compra aqui também, em Compras, e a conta sai daqui.",
+};
+
+fn exigir_compra_valendo(conn: &Connection, conta_id: &str) -> Resultado<()> {
+    let compra: Option<String> =
+        conn.query_row("SELECT compra_id FROM conta_pagar WHERE id = ?1", [conta_id], |l| l.get(0))?;
+    compra.map_or(Ok(()), |compra| COMPRA_ESTORNADA.exigir(conn, &compra))
+}
+
 /// Tira uma parcela (lançada errada, paga por fora...). Sem pagamento.
 pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str, motivo: &str) -> Resultado<()> {
     crate::sync::exigir_editavel(conn, "conta_pagar", id)?;
@@ -348,6 +364,7 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if cancelada.is_some() {
         return Err(Erro::validacao("Esta conta já foi tirada."));
     }
+    exigir_compra_valendo(conn, id)?;
     if pago > 0 {
         return Err(Erro::validacao("Esta conta já tem pagamento. Estorne o pagamento antes."));
     }
@@ -389,24 +406,29 @@ pub struct AlteracaoEntrada {
 pub fn alterar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &AlteracaoEntrada) -> Resultado<()> {
     crate::sync::exigir_editavel(conn, "conta_pagar", &e.id)?;
     #[allow(clippy::type_complexity)]
-    let (pago, cancelada, antes_valor, antes_venc, antes_desc, antes_comp): (
+    let (pago, cancelada, antes_valor, antes_venc, antes_desc, antes_comp, antes_cat, antes_doc, antes_obs): (
         i64,
         Option<String>,
         i64,
         String,
         String,
         Option<String>,
+        Option<String>,
+        String,
+        String,
     ) = conn
         .query_row(
-            "SELECT pago, cancelado_em, valor, vencimento, descricao, competencia FROM conta_pagar_saldo WHERE id = ?1",
+            "SELECT pago, cancelado_em, valor, vencimento, descricao, competencia, categoria_id, documento, observacoes
+               FROM conta_pagar_saldo WHERE id = ?1",
             [&e.id],
-            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?)),
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?, l.get(7)?, l.get(8)?)),
         )
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Conta".into()))?;
     if cancelada.is_some() {
         return Err(Erro::validacao("Esta conta foi tirada."));
     }
+    exigir_compra_valendo(conn, &e.id)?;
     let descricao = texto::limpar(&e.descricao);
     if descricao.is_empty() {
         return Err(Erro::campo("descricao", "Diga do que é a conta."));
@@ -429,23 +451,26 @@ pub fn alterar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Alter
         Some(t) => ler_competencia(t)?,
         None => antes_comp.clone(),
     };
+    let documento: String = texto::limpar(&e.documento).chars().take(40).collect();
+    let observacoes: String = texto::limpar(&e.observacoes).chars().take(300).collect();
     conn.execute("UPDATE conta_pagar SET competencia = ?2 WHERE id = ?1", params![e.id, competencia])?;
     conn.execute(
         "UPDATE conta_pagar SET descricao = ?2, categoria_id = ?3, documento = ?4, valor = ?5, vencimento = ?6, observacoes = ?7
           WHERE id = ?1",
-        params![
-            e.id,
-            descricao,
-            categoria,
-            texto::limpar(&e.documento).chars().take(40).collect::<String>(),
-            valor,
-            vencimento,
-            texto::limpar(&e.observacoes).chars().take(300).collect::<String>()
-        ],
+        params![e.id, descricao, categoria, documento, valor, vencimento, observacoes],
     )?;
     let mut detalhes = Vec::new();
     if antes_desc != descricao {
         detalhes.push(format!("Descrição: {antes_desc} → {descricao}"));
+    }
+    // A categoria decide em que linha da DRE o gasto entra.
+    if antes_cat != categoria {
+        let nome = |id: &Option<String>| -> Resultado<String> {
+            let n: Option<String> =
+                conn.query_row("SELECT nome FROM categoria WHERE id = ?1", [id], |l| l.get(0)).optional()?;
+            Ok(n.unwrap_or_else(|| "sem categoria".into()))
+        };
+        detalhes.push(format!("Categoria: {} → {}", nome(&antes_cat)?, nome(&categoria)?));
     }
     if antes_valor != valor {
         detalhes.push(format!(
@@ -460,6 +485,12 @@ pub fn alterar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Alter
     if antes_comp != competencia {
         let t = |c: &Option<String>| c.as_deref().map(escrever_competencia).unwrap_or_else(|| "pelo vencimento".into());
         detalhes.push(format!("Competência: {} → {}", t(&antes_comp), t(&competencia)));
+    }
+    let ou_vazio = |t: &str| if t.is_empty() { "em branco".to_string() } else { t.to_string() };
+    for (campo, antes, agora) in [("Documento", &antes_doc, &documento), ("Observações", &antes_obs, &observacoes)] {
+        if antes != agora {
+            detalhes.push(format!("{campo}: {} → {}", ou_vazio(antes), ou_vazio(agora)));
+        }
     }
     if !detalhes.is_empty() {
         auditoria::registrar(conn, dispositivo, Some(usuario_id), "pagar.alterar", "conta_pagar", &e.id, &detalhes)?;
@@ -733,6 +764,7 @@ pub fn pagar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Pagamen
     if cancelada.is_some() {
         return Err(Erro::validacao("Esta conta foi tirada."));
     }
+    exigir_compra_valendo(conn, &e.conta_id)?;
     let saldo = valor_conta - pago;
     if saldo <= 0 {
         return Err(Erro::validacao("Esta conta já está paga."));

@@ -11,6 +11,9 @@ use crate::erro::{Erro, Resultado};
 // de disco reaproveitarem.
 /// O disco (ou a cota) acabou.
 pub const TEXTO_DISCO_CHEIO: &str = "o disco está cheio";
+/// O disco não aceita um arquivo desse tamanho, mesmo com espaço livre (um pen drive no formato FAT32 para nos 4 GB).
+/// Curta de propósito: com o nome da pasta, a causa inteira cabe nos 90 caracteres do aviso do Início.
+pub const TEXTO_DISCO_ARQUIVO_GRANDE: &str = "o arquivo é grande demais";
 /// O sistema não deixou o Rustinho usar a pasta.
 pub const TEXTO_DISCO_SEM_PERMISSAO: &str = "sem permissão para usar a pasta";
 /// A pasta escolhida não existe (o pen drive ou o HD foi tirado?).
@@ -21,6 +24,10 @@ pub const TEXTO_DISCO_SO_LEITURA: &str = "o disco só deixa ler";
 pub const TEXTO_DISCO_ARQUIVO_NO_LUGAR: &str = "no lugar da pasta tem um arquivo";
 /// O conselho quando a causa não é uma das de cima.
 pub const TEXTO_DISCO_TENTE_DE_NOVO: &str = "Tente de novo; se continuar, avise o suporte.";
+/// O conselho do arquivo grande demais num lugar do próprio Rustinho: apagar coisas não resolve, e a pessoa não
+/// escolhe esse disco.
+pub const TEXTO_DISCO_GRANDE_NESTE_COMPUTADOR: &str =
+    "O disco deste computador não aceita um arquivo desse tamanho, mesmo com espaço livre. Avise o suporte.";
 
 /// A causa de um erro de disco, para a tela; `None` = uma causa que a pessoa não resolve (o ramo "outro").
 /// `interno` = a pasta é do próprio Rustinho (a pasta privada, a temporária, a marca da restauração): ali, "a pasta
@@ -28,7 +35,8 @@ pub const TEXTO_DISCO_TENTE_DE_NOVO: &str = "Tente de novo; se continuar, avise 
 pub fn frase_do_disco(k: std::io::ErrorKind, interno: bool) -> Option<&'static str> {
     use std::io::ErrorKind as K;
     match k {
-        K::StorageFull | K::QuotaExceeded | K::FileTooLarge => Some(TEXTO_DISCO_CHEIO),
+        K::StorageFull | K::QuotaExceeded => Some(TEXTO_DISCO_CHEIO),
+        K::FileTooLarge => Some(TEXTO_DISCO_ARQUIVO_GRANDE),
         K::PermissionDenied => Some(TEXTO_DISCO_SEM_PERMISSAO),
         K::NotFound if !interno => Some(TEXTO_DISCO_SUMIU),
         K::ReadOnlyFilesystem => Some(TEXTO_DISCO_SO_LEITURA),
@@ -555,16 +563,18 @@ fn declarar_utf8(texto: String) -> String {
 }
 
 /// Um XML achado. `texto` vazio = não deu para ler (o motivo em `erro`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Xml {
     /// "nota.xml" ou "pacote.zip › nota.xml"
     pub nome: String,
     pub texto: String,
     pub erro: String,
+    /// 024 T006: o arquivo do disco em que ele está (o pacote, se estiver dentro de um), escrito como o [`xmls`] o lê.
+    pub caminho: String,
 }
 
 fn ruim(nome: String, erro: &str) -> Xml {
-    Xml { nome, texto: String::new(), erro: erro.into() }
+    Xml { nome, erro: erro.into(), ..Xml::default() }
 }
 
 /// Todos os XMLs dos arquivos e pastas escolhidos, abrindo .zip e .rar
@@ -602,6 +612,7 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
         ));
     }
     for p in lista {
+        let antes = saida.len();
         let nome = nome_curto(&p);
         let Ok(meta) = std::fs::metadata(&p) else { continue };
         match extensao(&p).as_str() {
@@ -618,7 +629,7 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
                 // Lê no máximo o limite (o arquivo pode crescer depois de olhado).
                 let lido = std::fs::File::open(&p).map(|mut f| ler_ate(&mut f, MAX_TAMANHO));
                 match lido {
-                    Ok(Some(b)) => saida.push(Xml { nome, texto: texto_do_xml(&b), erro: String::new() }),
+                    Ok(Some(b)) => saida.push(Xml { nome, texto: texto_do_xml(&b), ..Xml::default() }),
                     Ok(None) => saida.push(ruim(nome, "grande demais para ser uma nota")),
                     Err(e) => saida.push(ruim(nome, &format!("não abriu ({e})"))),
                 }
@@ -631,6 +642,8 @@ fn xmls_com(entradas: &[String], mut orc: Orcamento, mut olhar: usize) -> Result
             "rar" => de_rar(&nome, &p, &mut saida, &mut orc),
             _ => {}
         }
+        let caminho = p.display().to_string().replace('%', "%25");
+        saida[antes..].iter_mut().for_each(|x| x.caminho.clone_from(&caminho));
         if saida.len() >= MAX_ARQUIVOS {
             break;
         }
@@ -690,7 +703,7 @@ fn de_zip<R: Read + std::io::Seek>(
             return;
         }
         if baixo.ends_with(".xml") {
-            saida.push(Xml { nome, texto: texto_do_xml(&b), erro: String::new() });
+            saida.push(Xml { nome, texto: texto_do_xml(&b), ..Xml::default() });
         } else {
             de_zip(&nome, std::io::Cursor::new(b), saida, false, orc);
         }
@@ -741,7 +754,7 @@ fn de_rar(pacote: &str, caminho: &Path, saida: &mut Vec<Xml>, orc: &mut Orcament
         opcoes.rar50_dictionary_size_limit = Some(limites::MAX_DICIONARIO_RAR as _);
         match arquivo.read_member_at_with_options(i, opcoes) {
             Ok(Some(b)) if b.len() as u64 <= MAX_TAMANHO => {
-                saida.push(Xml { nome, texto: texto_do_xml(&b), erro: String::new() })
+                saida.push(Xml { nome, texto: texto_do_xml(&b), ..Xml::default() })
             }
             Ok(Some(_)) => saida.push(ruim(nome, "grande demais para ser uma nota")),
             Ok(None) => {}
@@ -759,9 +772,11 @@ mod testes {
     fn t024a_frase_do_disco_por_tipo() {
         use std::io::ErrorKind as K;
         for interno in [false, true] {
-            for k in [K::StorageFull, K::QuotaExceeded, K::FileTooLarge] {
+            for k in [K::StorageFull, K::QuotaExceeded] {
                 assert_eq!(frase_do_disco(k, interno), Some("o disco está cheio"), "{k:?} {interno}");
             }
+            // Um arquivo maior do que o disco aceita não é disco cheio: liberar espaço não resolve.
+            assert_eq!(frase_do_disco(K::FileTooLarge, interno), Some("o arquivo é grande demais"));
             assert_eq!(frase_do_disco(K::PermissionDenied, interno), Some("sem permissão para usar a pasta"));
             assert_eq!(frase_do_disco(K::ReadOnlyFilesystem, interno), Some("o disco só deixa ler"));
             assert_eq!(frase_do_disco(K::NotADirectory, interno), Some("no lugar da pasta tem um arquivo"));

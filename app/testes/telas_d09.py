@@ -397,7 +397,7 @@ def main():
             xdo("key", "F2")
             time.sleep(2)
             tudo_certo &= conferir("caixa-muda-preco: pede o gerente", r.foto("-1"), r.textos(),
-                                   tem=["Liberar", "Só o gerente pode: mudar o preço de venda", "vale só para isto, uma vez"])
+                                   tem=["Liberar", "Autorize: mudar o preço de venda", "Vale só para isto, uma vez"])
             if preco_gravado(pasta, filtro) != antes:
                 print("✘ caixa-muda-preco: gravou sem a senha do gerente")
                 tudo_certo = False
@@ -466,7 +466,7 @@ def main():
                 raise RuntimeError(f"não achei o botão Senha do gerente (veja {r.saida})")
             time.sleep(1.5)
             tudo_certo &= conferir("caixa-configuracoes: a senha é só para consultar", r.foto("-1"), r.textos(),
-                                   tem=["Configurações da loja: só o gerente pode", "só consulta esta tela"])
+                                   tem=["Configurações da loja: autorize a consulta", "Para gravar, a senha é pedida de novo"])
             xdo("type", "--delay", "80", SENHA["Ana"])
             xdo("key", "Return")
             time.sleep(2)
@@ -474,14 +474,14 @@ def main():
                 raise RuntimeError(f"a pílula Gerente não apareceu (veja {r.saida})")
             time.sleep(1.5)
             tudo_certo &= conferir("caixa-configuracoes: a pílula Gerente pede a senha dela", r.foto("-3"), r.textos(),
-                                   tem=["Gerente: só o gerente pode", "Liberar"])
+                                   tem=["Gerente: autorize a consulta", "Liberar"])
             r.clicar_seta_de_cima()
             time.sleep(1)
             if not r.clicar("Simultaneidade"):
                 raise RuntimeError(f"a pílula Simultaneidade não apareceu (veja {r.saida})")
             time.sleep(1.5)
             tudo_certo &= conferir("caixa-configuracoes: Simultaneidade pede a senha", r.foto("-2"), r.textos(),
-                                   tem=["Simultaneidade: só o gerente pode", "estas telas", "Liberar"])
+                                   tem=["Simultaneidade: autorize a consulta", "Liberar"])
             xdo("type", "--delay", "80", SENHA["Ana"])
             xdo("key", "Return")
             time.sleep(2)
@@ -490,7 +490,7 @@ def main():
             time.sleep(1.5)
             tudo_certo &= conferir("caixa-configuracoes: o Backup abre sem pedir de novo", r.foto("-2b"), r.textos(),
                                    tem=["Duplicatas", "Histórico", "Caixas", "Fiscal", "Fazer backup agora"],
-                                   nao_tem=["Backup: só o gerente pode"])
+                                   nao_tem=["Backup: autorize", "Liberar"])
             # FALHA-05: com a mesma senha, Duplicatas e Histórico abrem sem
             # pedir de novo; a pílula Gerente continua pedindo a dela.
             for parte, texto in [("Duplicatas", "Diferenças entre caixas"), ("Histórico", "Histórico")]:
@@ -498,12 +498,12 @@ def main():
                     raise RuntimeError(f"a subpílula {parte} não apareceu (veja {r.saida})")
                 time.sleep(1.5)
                 tudo_certo &= conferir(f"caixa-configuracoes: {parte} abre sem pedir de novo", r.foto("-2" + parte[0]), r.textos(),
-                                       tem=[texto], nao_tem=["só o gerente pode", "Liberar"])
+                                       tem=[texto], nao_tem=["autorize a consulta", "Liberar"])
             if not r.clicar("Gerente"):
                 raise RuntimeError(f"a pílula Gerente não apareceu (veja {r.saida})")
             time.sleep(1.5)
             tudo_certo &= conferir("caixa-configuracoes: depois da Simultaneidade, a pílula Gerente ainda pede a senha dela",
-                                   r.foto("-4"), r.textos(), tem=["Gerente: só o gerente pode", "Liberar"])
+                                   r.foto("-4"), r.textos(), tem=["Gerente: autorize a consulta", "Liberar"])
         finally:
             r.fechar()
     finally:

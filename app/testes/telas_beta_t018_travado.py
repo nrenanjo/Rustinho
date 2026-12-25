@@ -2,7 +2,7 @@
 """0.9.19 Beta, fase A (010, T018; desenho A §8.2 e §8.4, B-8): o gerente da Beta não é desativado nem rebaixado pelas
 telas de cadastro.
 
-- T1: na ficha da própria gerente (Usuários), a nota "Nesta versão, um gerente continua ativo…" (T021) aparece
+- T1: na ficha da própria gerente (Usuários), a nota "Para deixar de ser gerente ou sair da loja…" (017) aparece
   antes de qualquer clique; clicar em "Ativo" e salvar mostra "Usuário alterado." (o "Ativo" está travado, então nada
   foi desmarcado), sem a recusa do núcleo; a linha continua ativa, gerente e com o marcador.
 - T2: no mapa "Quem é gerente" (Configurações), a nota "Quem tem conta de gerente não sai do cargo por aqui…" aparece;
@@ -39,8 +39,8 @@ import tela_virtual  # noqa: E402
 u, tema = d.u, d.tema
 TELA = u.TELA
 MARCADOR = "!conta-de-gerente"
-# T021 (P8; parecer 77, B-6): os textos não citam mais as telas da fase C.
-NOTA_FICHA = "Nesta versão, um gerente continua ativo: ele não sai da loja por este cadastro."
+# 017 (T011): as notas levam a "Minha conta", onde o próprio gerente sai.
+NOTA_FICHA = "Para deixar de ser gerente ou sair da loja, use 'Minha conta' em Configurações, na aba Loja."
 NOTA_MAPA = "Quem tem conta de gerente não sai do cargo por aqui"
 RECUSA_MAPA = "o cargo não muda por este cadastro"
 NOTA_SENHA = "Para trocar a sua senha, use 'Minha senha' em Configurações, na aba Loja."

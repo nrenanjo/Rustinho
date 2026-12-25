@@ -12,6 +12,12 @@ FocusScope {
     property int dias: 90
     property string ordem: "valor"
     property bool buscou: false
+    // O topo (cartões, busca e filtros) rola junto com a lista onde ele tomaria quase toda a altura: no celular e na janela
+    // estreita.
+    readonly property bool topoRola: Tema.celular || Tema.fino
+    property Item casaDoTopo: lugarDoTopo
+    readonly property bool vazia: buscou && lista.count === 0
+    readonly property string tituloDoVazio: busca.texto !== "" ? "Nada encontrado" : "Nenhuma venda no período"
 
     // A-1 da revisão do VIS2 (16/11/2026): no celular a busca fica dentro da lista (topoNaLista), e a lista, quando
     // troca o modelo, dá o foco à 1ª linha: a busca perdia o foco a cada recarga (200 ms depois da tecla), e só 1 ou 2
@@ -22,7 +28,8 @@ FocusScope {
         carregarDados()
         if (comFoco)
             Qt.callLater(() => {
-                if (busca.entrada.activeFocus)
+                // A tela pode ter fechado antes de a vez acabar: aí nada dela existe mais.
+                if (!busca || busca.entrada.activeFocus)
                     return
                 busca.entrada.forceActiveFocus()
                 busca.entrada.cursorPosition = Math.min(cursor, busca.entrada.text.length)
@@ -46,15 +53,28 @@ FocusScope {
     }
 
     Timer { id: espera; interval: 200; onTriggered: secao.carregar() }
+    TextMetrics { id: medidaDaDica; font: busca.entrada.font; text: busca.dica }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 12
 
+        // Onde o topo fica quando não rola com a lista (topoNaLista).
+        Item {
+            id: lugarDoTopo
+            // Pelo lugar, e não por `topoRola`: assim o topo só some depois de mudar (MudarDeLugar), com o foco junto.
+            visible: secao.casaDoTopo === lugarDoTopo
+            implicitHeight: topo.implicitHeight
+            Layout.fillWidth: true
+        }
         ColumnLayout {
             id: topo
+            // Fora do arranjo da seção, com a altura natural dele (B-1 da revisão do VIS2).
+            parent: secao.casaDoTopo
+            width: secao.topoRola ? lista.larguraUtil : lugarDoTopo.width
+            height: implicitHeight
+            y: secao.topoRola && lista.headerItem ? lista.headerItem.y : 0
             spacing: 12
-            Layout.fillWidth: true
 
             Linha {
                 // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
@@ -99,9 +119,13 @@ FocusScope {
                     tamanhoFonte: 16
                     dica: "Procurar peça na lista"
                     Layout.fillWidth: true
+                    // A dica cabe inteira: quando falta largura, quem cede são as pílulas, que passam para a linha de baixo.
+                    readonly property bool manterLargura: true
+                    Layout.minimumWidth: Tema.fino ? 0 : Math.ceil(medidaDaDica.advanceWidth) + entrada.leftPadding + entrada.rightPadding + 2
                     onEditado: espera.restart()
                 }
                 Pilulas {
+                    nome: "Período"
                     pequenas: true
                     modelo: [{ id: "30", nome: "30 dias" }, { id: "90", nome: "90 dias" }, { id: "365", nome: "12 meses" }]
                     atual: String(secao.dias)
@@ -111,6 +135,7 @@ FocusScope {
                     }
                 }
                 Pilulas {
+                    nome: "Ordem da lista"
                     pequenas: true
                     modelo: [{ id: "valor", nome: "Por valor" }, { id: "quantidade", nome: "Por quantidade" }]
                     atual: secao.ordem
@@ -119,6 +144,13 @@ FocusScope {
                         secao.carregar()
                     }
                 }
+            }
+
+            EstadoVazio {
+                visible: secao.vazia && secao.topoRola
+                titulo: secao.tituloDoVazio
+                Layout.fillWidth: true
+                Layout.topMargin: 20
             }
         }
 
@@ -130,7 +162,7 @@ FocusScope {
             // T042: no celular, o topo (cartões e barra de pesquisa) rola dentro desta lista, que recorta o que passa da
             // borda (o halo da barra era cortado). A lista começa Tema.buscaAlcance antes e acaba depois, com essa margem
             // por dentro: o conteúdo fica no mesmo lugar e com a mesma largura (larguraUtil). No computador, nada muda.
-            readonly property real folgaDoHalo: Tema.celular ? Tema.buscaAlcance : 0
+            readonly property real folgaDoHalo: secao.topoRola ? Tema.buscaAlcance : 0
             readonly property real larguraUtil: width - 2 * folgaDoHalo
             Layout.leftMargin: -folgaDoHalo
             Layout.rightMargin: -folgaDoHalo
@@ -138,7 +170,7 @@ FocusScope {
             rightMargin: folgaDoHalo
             // R11: se a folga muda com a seção aberta (girar o tablet, mudar o tamanho da janela), o conteúdo volta ao lugar.
             onFolgaDoHaloChanged: contentX = -folgaDoHalo
-            header: Tema.celular ? espacoDoTopo : null
+            header: secao.topoRola ? espacoDoTopo : null
             // 016 T011 (D20, caso C): no celular, o espaço do rodapé de sempre; no computador, a folga do fim.
             footer: Tema.celular ? espacoDoRodape : folgaDoFim
             Layout.fillWidth: true
@@ -148,6 +180,16 @@ FocusScope {
             model: secao.dados ? secao.dados.itens : []
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            LugarDaLista { id: lugar; lista: lista; comTab: false }
+            EmDia {
+                ativo: secao.visible
+                comando: "estoque_mais_vendidos"
+                dados: ({ dias: secao.dias, ordem: secao.ordem, texto: busca.texto })
+                mostrado: secao.dados
+                lista: lista
+                esperar: espera.running
+                onMudou: lugar.refazer(() => secao.carregar())
+            }
             delegate: Rectangle {
                 id: linha
                 required property var modelData
@@ -270,24 +312,18 @@ FocusScope {
                     }
                 }
             }
-            ColumnLayout {
-                // O estado vazio. I8: no celular, vai para o fim do topo (rola junto com ele; fixo na lista,
-                // ficava abaixo da borda, cortado e sem como rolar até ele).
-                id: vazio
-                anchors.centerIn: parent
-                width: Math.min(parent.width - 40, 600)
-                visible: secao.buscou && lista.count === 0
-                spacing: 8
-                Titulo {
-                    text: busca.texto !== "" ? "Nada encontrado" : "Nenhuma venda no período"
-                    font.pixelSize: 30
-                    horizontalAlignment: Text.AlignHCenter
-                    Layout.fillWidth: true
-                }
+            // Com o topo rolando junto, o estado vazio vem no fim dele.
+            VazioDaLista {
+                parent: lista
+                anchors.fill: parent
+                visible: secao.vazia && !secao.topoRola
+                titulo: secao.tituloDoVazio
             }
         }
         Nota {
             id: rodape
+            // Fala das peças da lista: sem nenhuma, ficaria por cima do estado vazio.
+            visible: !secao.vazia
             text: "Curva ABC pelo valor vendido: A = as peças que somam 80% do faturamento, B = os 15% seguintes, C = o resto."
             font.pixelSize: 12
             Layout.fillWidth: true
@@ -296,7 +332,7 @@ FocusScope {
 
     // I8 (VIS-C8-02, 15/11/2026): no celular, o cabeçalho fixo da tela tomava quase toda a altura e a lista ficava
     // com poucos dp (as linhas e o estado vazio escondidos). Lá, o topo desta seção (cartões, busca e filtros) rola
-    // junto com a lista: fica dentro dela, no lugar do cabeçalho (`espacoDoTopo`). No computador, nada muda. As
+    // junto com a lista: fica dentro dela, no lugar do cabeçalho (`espacoDoTopo`). Também na janela estreita. As
     // linhas continuam sob demanda (o ListView só cria as que aparecem), mesmo com milhares de peças.
     Component {
         id: espacoDoTopo
@@ -324,24 +360,20 @@ FocusScope {
         rodape.width = Qt.binding(() => lista.larguraUtil)
         rodape.y = Qt.binding(() => lista.footerItem ? lista.footerItem.y + 12 : 0)
     }
+    // Mudar de lugar tiraria o foco de quem está no topo (busca, pílula): ele fica onde estava, com o cursor.
+    MudarDeLugar { id: mudanca }
     function topoNaLista() {
-        topo.parent = lista.contentItem
-        topo.x = 0
-        topo.width = Qt.binding(() => lista.larguraUtil)
-        // B-1 da revisão do VIS2: dentro da lista, o topo seguia com a altura que o arranjo de fora lhe deu no começo,
-        // e não com a natural; os blocos se espalhavam e as pílulas passavam por cima da 1ª linha.
-        topo.height = Qt.binding(() => topo.implicitHeight)
-        topo.y = Qt.binding(() => lista.headerItem ? lista.headerItem.y : 0)
-        vazio.anchors.centerIn = undefined
-        vazio.parent = topo
-        vazio.Layout.fillWidth = true
-        vazio.Layout.topMargin = 20
+        mudanca.levar(topo, () => casaDoTopo = topoRola ? lista.contentItem : lugarDoTopo)
+    }
+    onTopoRolaChanged: {
+        topoNaLista()
+        // Pelo LugarDaLista, que com a largura nova seguraria a lista onde ela estava.
+        Qt.callLater(lugar.irAoComeco)
     }
 
     Component.onCompleted: {
         rodapeNaLista()
-        if (Tema.celular)
-            topoNaLista()
+        topoNaLista()
         carregar()
         busca.focar()
     }

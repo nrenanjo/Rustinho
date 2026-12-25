@@ -45,7 +45,7 @@ TIPOS = [
     # tipo, texto, título, ícone (pedaço do nome ou da fonte)
     ("ok", "Configurações salvas.", "Pronto", "check"),
     ("erro", "Não deu para salvar a peça.", "Atenção", "alerta-branco.png"),
-    ("info", "Notas fiscais chega na etapa 5.", "Para saber", "info"),
+    ("info", "A função Notas fiscais ainda não está pronta. Chega numa próxima versão.", "Para saber", "info"),
 ]
 LITERAL = "<b>x</b> & <i>"
 FORMA_ERRADA = "comando_de_teste_forma"

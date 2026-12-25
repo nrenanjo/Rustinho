@@ -5,8 +5,8 @@ Abre o Rustinho de verdade numa tela virtual (Xvfb), no ambiente neutro dos
 outros testes das telas, e mede as cores na tela (pixels da foto), com os
 valores esperados lidos do próprio Tema.qml:
 
-  E1. Normal: contorno fino e discreto (quase a cor do painel).
-  E2. Preenchido: contorno mais forte que o normal.
+  E1. Normal: contorno de 1 px na cor de contorno do tema, sem nada em volta.
+  E2. Preenchido: o mesmo contorno, com 2 px (024, T067: o fio engrossa, a cor não muda).
   E3. Focado: contorno magenta (Tema.foco) e brilho de foco em volta.
   E4. Validado: código de barras com o dígito certo fica com contorno verde
       e a marca de conferido; com o dígito errado, não.
@@ -69,7 +69,9 @@ def dist(a, b):
 
 def medir(rr, nome_campo, sufixo):
     """(foto, borda, fora, painel, caixa): o meio do contorno de cima, 2 px
-    fora dele (o brilho), o painel mais acima e o retângulo do campo."""
+    fora dele (o brilho), o painel mais acima e o retângulo do campo.
+    `medir.segunda` guarda a segunda linha do contorno: o miolo do campo no
+    contorno de 1 px, a mesma cor da primeira no de 2 px."""
     g = u.geos(rr.textos())
     caixa = g.get(nome_campo + "Caixa")
     if not caixa:
@@ -80,6 +82,7 @@ def medir(rr, nome_campo, sufixo):
     # A linha de cima do contorno é a primeira do retângulo (o contorno de
     # 1 px é só ela; o de 2 px, ela e a seguinte).
     borda = pixel(foto, rr, x + w * 0.75, y + 0.2)
+    medir.segunda = pixel(foto, rr, x + w * 0.75, y + 1.2)
     fora = pixel(foto, rr, x + w * 0.75, y - 2)
     painel = pixel(foto, rr, x + w * 0.75, y - 9)
     return foto, borda, fora, painel, caixa, g
@@ -124,8 +127,10 @@ def ficha(modelo, fotos, res, nome_tema):
             res.conferir(f"{nome_tema}: achei o código de barras", False, rr.saida)
             return
         foto, borda_n, fora_n, painel, caixa, g = m
-        res.conferir(f"E1 {nome_tema} normal: contorno discreto", 3 <= dist(borda_n, painel) <= 160 and dist(fora_n, painel) <= 24,
-                     f"borda {tema.hx(borda_n)} painel {tema.hx(painel)} fora {tema.hx(fora_n)}")
+        contorno, dentro_n = cores["contornoCampo"], medir.segunda
+        res.conferir(f"E1 {nome_tema} normal: contorno de 1 px {contorno}",
+                     perto(borda_n, contorno, 12) and not perto(dentro_n, contorno, 12) and dist(fora_n, painel) <= 24,
+                     f"borda {tema.hx(borda_n)} dentro {tema.hx(dentro_n)} painel {tema.hx(painel)} fora {tema.hx(fora_n)}")
         # Focado: clica no campo.
         rr.clicar_em(caixa)
         time.sleep(0.6)
@@ -140,10 +145,11 @@ def ficha(modelo, fotos, res, nome_tema):
         base.xdo("key", "Tab")
         time.sleep(0.6)
         _, borda_p, fora_p, painel_p, _, g = medir(rr, campo, "-3-preenchido")
-        res.conferir(f"E2 {nome_tema} preenchido: contorno mais forte que o normal",
-                     dist(borda_p, painel_p) > dist(borda_n, painel) + 10 and dist(fora_p, painel_p) <= 24
+        dentro_p = medir.segunda
+        res.conferir(f"E2 {nome_tema} preenchido: o mesmo contorno, com 2 px",
+                     perto(borda_p, contorno, 12) and perto(dentro_p, contorno, 12) and dist(fora_p, painel_p) <= 24
                      and campo + "Valido" not in g,
-                     f"preenchido {tema.hx(borda_p)} × normal {tema.hx(borda_n)} (painel {tema.hx(painel_p)})")
+                     f"preenchido {tema.hx(borda_p)} e {tema.hx(dentro_p)} × normal {tema.hx(borda_n)} (painel {tema.hx(painel_p)})")
         # Validado: o código de barras certo.
         rr.clicar_em(caixa)
         base.xdo("key", "ctrl+a")

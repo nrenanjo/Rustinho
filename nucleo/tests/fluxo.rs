@@ -248,6 +248,17 @@ fn fluxo_completo() {
     let mut cfg = ok(&mut s, "config_ler", json!({}));
     cfg["tabelas"][1]["nome"] = json!("Oficina");
     cfg["tabelas"][1]["lucroPadrao"] = json!("80");
+    // 0.9.20 (decisão de 20/12/2026): as peças já cadastradas ganham o preço da tabela; a prévia e a senha antes.
+    let previa = ok(&mut s, "precos_previa", json!({ "acao": "mudar", "tabelas": cfg["tabelas"] }));
+    assert_eq!(previa["precisaConfirmar"], true, "{previa}");
+    let (_, campo) = erro(&mut s, "config_salvar", cfg.clone());
+    assert_eq!(campo, "previaPrecos");
+    cfg["previaPrecos"] = previa["previa"].clone();
+    ok(
+        &mut s,
+        "gerente_liberar",
+        json!({ "senha": "balcao-azul-2026", "comando": "config_salvar", "dados": cfg.clone() }),
+    );
     let cfg = ok(&mut s, "config_salvar", cfg);
     assert_eq!(cfg["tabelas"][1]["nome"], "Oficina");
     let nova = ok(&mut s, "produto_novo", json!({}));

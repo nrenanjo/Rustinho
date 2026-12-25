@@ -4,6 +4,9 @@
 // Ícone do Rustinho na barra de tarefas e no alt+tab.
 void rustinho_preparar_janela();
 
+// Sem placa de vídeo que responda, a janela é desenhada pelo processador. true = trocou agora. Antes da primeira janela.
+bool rustinho_desenhar_sem_placa();
+
 #include <QtCore/QString>
 
 // Arquivo escolhido na janela de arquivos → caminho comum. No Android, os

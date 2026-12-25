@@ -18,6 +18,18 @@ FocusScope {
     property string chave: Api.novaChave()
     property string chaveVariacao: Api.novaChave()
     property var precos: []
+    // 0.9.20 ("Acompanhar tabela principal", decisão do proprietário de 20/12/2026). `acompanha`: o que a ficha mostra
+    // agora (digitar um preço ou um lucro desliga). `acompanhaGravado`, `precosGravados` e `custoGravado`: a peça como
+    // veio do cadastro. `estadoPrecos`: a referência a esses preços; o núcleo recusa mexer neles se já são outros.
+    property bool acompanha: true
+    property bool acompanhaGravado: true
+    // Desligou no interruptor, sem digitar preço nem lucro.
+    property bool desligou: false
+    property var precosGravados: []
+    property string custoGravado: ""
+    property string estadoPrecos: ""
+    // O que mudou no cadastro com a ficha aberta: [{ nome, antes, depois, custo, outro }]. Fica à vista até salvar.
+    property var precosQueMudaram: []
     property var sugestoes: ({ marcas: [], categorias: [], montadoras: [], modelos: [], locais: [], unidades: [], origens: [], csosns: [] })
     property var tributacao: null
     property alias alterado: comparacao.alterado
@@ -97,8 +109,10 @@ FocusScope {
             // T081 F5: com a base guardada, o que mudou só no cadastro fica; o que mudou nos dois, a pessoa escolhe.
             // Peça NOVA (sem produtoId) não tem cadastro para comparar: a ficha anotada volta como está (bateria
             // tel78a: o 2º Continuar mostrava "O cadastro mudou" com conflito falso nos preços sugeridos).
-            const m = produtoId && anotada && est.base && typeof est.base === "object"
-                    ? janela.mesclarRascunho(est.base, anotada, fichaBase) : null
+            const base = est.base && typeof est.base === "object" ? est.base : null
+            if (anotada)
+                juntarPrecos(anotada, base)
+            const m = produtoId && anotada && base ? janela.mesclarRascunho(base, anotada, fichaBase) : null
             if (m && m.conflitos.length > 0) {
                 carregando = false
                 janela.escolherDoRascunho(m.conflitos.map(c => ({
@@ -107,6 +121,8 @@ FocusScope {
                 })), escolhas => {
                     for (const c of m.conflitos)
                         m.ficha[c.chave] = escolhas[c.chave] === "agora" ? c.agora : c.anotado
+                    if (escolhas.precos === "agora")
+                        m.ficha.acompanha = acompanhaGravado
                     restaurarRetrato(Object.assign({}, est, { ficha: m.ficha }))
                     rascunhoStatus = alterado ? status : ""
                     Qt.callLater(() => {
@@ -121,6 +137,149 @@ FocusScope {
             rascunhoStatus = alterado ? status : ""
         }
         carregando = false
+    }
+
+    // 0.9.20: os preços de uma ficha preenchida (`anotada`, no formato do `coletar()`) sobre os de agora. Volta só o que
+    // a pessoa digitou; as outras linhas são as de agora (as gravadas ou, na peça nova, as sugeridas), e o custo da ficha
+    // as refaz depois. `base`: a ficha como estava quando ela começou a mexer. Muda `anotada` e `base`.
+    function juntarPrecos(anotada, base) {
+        const linha = (f, tabela) => (f && Array.isArray(f.precos) ? f.precos : []).find(p => p.tabela === tabela)
+        // Um rascunho que não anotou o que foi digitado: é o que está diferente (nada do que a pessoa escreveu se perde).
+        const digitado = (p, b) => typeof p.digitado === "string" ? p.digitado
+                                   : b && b.preco === p.preco && b.lucro === p.lucro ? "" : "preco"
+        precosQueMudaram = oQueMudou(base, fichaBase)
+        let digitou = false
+        anotada.precos = fichaBase.precos.map(p => {
+            const a = linha(anotada, p.tabela)
+            const d = a ? digitado(a, linha(base, p.tabela)) : ""
+            if (d === "")
+                return p
+            digitou = true
+            return Object.assign({}, p, { lucro: a.lucro, preco: a.preco, digitado: d })
+        })
+        const desligou = anotada.acompanha === false && (!base || base.acompanha !== false)
+        anotada.acompanha = digitou || desligou ? false : acompanhaGravado
+        anotada.estadoPrecos = estadoPrecos
+        if (base) {
+            base.acompanha = acompanhaGravado
+            base.estadoPrecos = estadoPrecos
+            // Sem isto, a anotação que falta no rascunho antigo pareceria uma mudança no cadastro.
+            if (Array.isArray(base.precos))
+                base.precos = base.precos.map(p => Object.assign({ digitado: "" }, p))
+        }
+    }
+
+    // O que mudou no cadastro entre duas fotos da ficha, para a pessoa ver. O que fala de custo ou de lucro leva a marca
+    // `custo` (só aparece para quem os vê, com o olho aberto).
+    function oQueMudou(antes, agora) {
+        const lista = []
+        if (!antes || !agora || !Array.isArray(antes.precos))
+            return lista
+        const reais = v => v ? "R$ " + v : "sem preço"
+        const porcento = v => v ? v + "%" : "sem sugestão"
+        if ((antes.custo || "") !== agora.custo && agora.id !== "")
+            lista.push({ nome: "Custo", antes: antes.custo ? "R$ " + antes.custo : "vazio",
+                         depois: agora.custo ? "R$ " + agora.custo : "vazio", custo: true })
+        for (const p of agora.precos) {
+            const a = antes.precos.find(x => x.tabela === p.tabela)
+            if (a && a.preco !== p.preco)
+                lista.push({ nome: p.nome, antes: reais(a.preco), depois: reais(p.preco), custo: false })
+            else if (a && agora.id === "" && a.lucro !== p.lucro)
+                lista.push({ nome: "Lucro sugerido, " + p.nome, antes: porcento(a.lucro), depois: porcento(p.lucro), custo: true })
+        }
+        return lista
+    }
+
+    // Os preços gravados mudaram com a ficha aberta (outra tela, outro caixa, uma compra ou a volta à tabela): traz a
+    // peça de agora e devolve à tela tudo o que a pessoa já tinha digitado.
+    function trazerDeAgora() {
+        const r = Api.chamar("produto_abrir", { id: ficha.id })
+        if (!r.ok) {
+            ServicosDaTela.avisar(r.erro, "erro")
+            return false
+        }
+        const antes = fichaBase
+        const retrato = coletarRetrato()
+        preencher(r.dados)
+        juntarPrecos(retrato.ficha, antes)
+        // Onde os dois lados mudaram fica o que a pessoa digitou: ela está vendo e ainda vai salvar.
+        const m = ServicosDaTela.mesclarRascunho(antes, retrato.ficha, fichaBase)
+        // Os preços e o custo já estão na lista; os outros campos em que os dois mexeram entram nela agora.
+        const texto = (k, v) => textoDoCampo(k, v).replace(/\n/g, "; ")
+        precosQueMudaram = precosQueMudaram.concat((m ? m.conflitos : [])
+            .filter(c => !["precos", "custo", "acompanha", "estadoPrecos"].includes(c.chave))
+            .map(c => ({ nome: rotuloDoCampo(c.chave), antes: texto(c.chave, antes[c.chave]), depois: texto(c.chave, c.agora),
+                         custo: false, outro: true })))
+        restaurarRetrato(m ? Object.assign(retrato, { ficha: m.ficha }) : retrato)
+        if (alterado)
+            timerRascunho.restart()
+        return true
+    }
+
+    // Peça nova: os preços vêm do lucro sugerido de quando a ficha abriu. Se as tabelas mudaram desde então, a pessoa vê
+    // os preços de agora antes de salvar. `true`: algum preço ou lucro da tela mudou de valor (a mesma quantia escrita de
+    // outro jeito não é mudança).
+    function sugestaoMudou() {
+        const r = Api.chamar("produto_novo")
+        if (!r.ok || !r.dados || !Array.isArray(r.dados.precos))
+            return false
+        const naTela = () => linhasDePreco().map(l => ({ lucro: l.lucroTexto, preco: l.precoTexto }))
+        const antes = naTela()
+        precosGravados = r.dados.precos
+        recalcularPrecos()
+        return !comparacao.iguais(naTela(), antes, "")
+    }
+
+    // O interruptor "Acompanhar tabela principal". Enquanto a peça ainda acompanha no cadastro, ligar só devolve os
+    // preços da tabela à ficha (desligar devolve o que foi digitado). Depois de salva sem acompanhar, ligar muda preços
+    // já gravados: tem a prévia e a senha do gerente, e o resto da ficha não é gravado.
+    function mudarAcompanha(ligar) {
+        const linhas = linhasDePreco()
+        if (!ligar) {
+            linhas.forEach(l => l.devolverDigitado())
+            desligou = !linhas.some(l => l.digitado !== "")
+        } else if (acompanhaGravado) {
+            linhas.forEach(l => l.acompanharTabela())
+            desligou = false
+        } else if (!verCustos) {
+            ServicosDaTela.avisar("Para voltar a acompanhar a tabela, peça para um gerente entrar e conferir os preços.", "info")
+            return
+        } else {
+            // O rascunho não espera a conferência, que ocupa o núcleo por um instante.
+            if (timerRascunho.running)
+                guardarRascunhoAgora()
+            const lembrar = []
+            if (linhas.some(l => l.digitado !== ""))
+                lembrar.push("O preço que você digitou nesta ficha e ainda não salvou dá lugar ao da tabela.")
+            // A prévia é feita com o custo gravado.
+            if (!comparacao.iguais(campoCusto.texto, custoGravado, "custo"))
+                lembrar.push("O custo que você digitou continua na ficha. Os preços vão mudar com ele, e você confere antes de salvar.")
+            conferirPrecos.acompanhar(ficha.id, lembrar.join("\n"), r => {
+                // "acompanha": outra pessoa já religou; a ficha mostra como está agora.
+                if (!r.ok && r.campo !== "acompanha") {
+                    ServicosDaTela.avisar(r.erro, "erro")
+                    return
+                }
+                linhas.forEach(l => l.acompanharTabela())
+                if (!tela.trazerDeAgora())
+                    return
+                tela.precosQueMudaram = tela.precosQueMudaram.filter(x => x.custo || x.outro)
+                ServicosDaTela.avisar("Pronto: os preços acompanham as tabelas.", "ok")
+            })
+            return
+        }
+        recalcularPrecos()
+        conferirAcompanha()
+        marcarAlterado()
+    }
+    function linhasDePreco() {
+        const linhas = []
+        for (let i = 0; i < repPrecos.count; i++)
+            linhas.push(repPrecos.itemAt(i))
+        return linhas
+    }
+    function conferirAcompanha() {
+        acompanha = acompanhaGravado && !desligou && !linhasDePreco().some(l => l.digitado !== "")
     }
 
     // T081 F5: o nome de cada campo do `coletar()` na escolha do rascunho, e o valor em texto.
@@ -187,6 +346,8 @@ FocusScope {
             verCustos: verCustosOriginal
         })
         preencher(mesclada, true)
+        // A linha de preço em que ninguém mexeu segue o custo que a pessoa escreveu.
+        recalcularPrecos()
         // Uma oferta recém-marcada ainda pode não ter preço.
         if (est.emOferta === true && f.ofertaPreco === "" && (!est.base || !est.base.ofertaPreco))
             emOferta.checked = true
@@ -307,6 +468,15 @@ FocusScope {
         preencherFiscal(f.fiscal || {})
         ativo.checked = f.ativo
         campoCusto.texto = f.custo
+        if (!retomando) {
+            precosGravados = f.precos
+            custoGravado = f.custo || ""
+            acompanhaGravado = f.acompanha !== false
+            precosQueMudaram = []
+        }
+        acompanha = f.acompanha !== false
+        desligou = acompanhaGravado && !acompanha && !f.precos.some(p => p.digitado)
+        estadoPrecos = f.estadoPrecos || ""
         precos = f.precos
         mostrarOutros = f.precos.some(p => p.tabela > 1 && p.preco !== "")
         estoqueInicial.texto = f.estoqueInicial
@@ -340,7 +510,12 @@ FocusScope {
     }
 
     function dadosDaFicha() {
-        return Object.assign(coletar(), {emOferta: emOferta.checked})
+        const f = coletar()
+        // Escrever o mesmo preço de novo só muda a peça que acompanhava as tabelas, e isso `acompanha` já diz. Na que já
+        // não acompanhava, nada fica por salvar.
+        for (const p of f.precos)
+            delete p.digitado
+        return Object.assign(f, {emOferta: emOferta.checked})
     }
 
     function conferirAlteracao() {
@@ -352,7 +527,8 @@ FocusScope {
         const listaPrecos = []
         for (let i = 0; i < repPrecos.count; i++) {
             const linha = repPrecos.itemAt(i)
-            listaPrecos.push({ tabela: linha.tabela, nome: linha.nome || "", lucro: linha.campoLucro.texto, preco: linha.campoPreco.texto })
+            listaPrecos.push({ tabela: linha.tabela, nome: linha.nome || "", lucro: linha.campoLucro.texto, preco: linha.campoPreco.texto,
+                              digitado: linha.digitado })
         }
         const listaAplicacoes = []
         for (let i = 0; i < aplicacoes.count; i++) {
@@ -389,6 +565,8 @@ FocusScope {
             ativo: ativo.checked,
             custo: campoCusto.texto,
             precos: listaPrecos,
+            acompanha: acompanha,
+            estadoPrecos: estadoPrecos,
             estoqueInicial: estoqueInicial.texto,
             estoqueMinimo: estoqueMinimo.texto,
             local: local.texto,
@@ -544,7 +722,7 @@ FocusScope {
             }
         }
         // T087 (dono, 10/12): o código que não é GTIN não é mais recusado;
-        // fica guardado, a busca acha a peça por ele e a pílula verde
+        // fica guardado, a busca acha a peça por ele e o selo
         // "Cód.não-GTIN" avisa. Na nota ele nunca sai como GTIN.
         codigoBarras.erro = ""
         if (!servico) {
@@ -583,10 +761,19 @@ FocusScope {
         if (janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
             return
         const eraNova = nova
+        if (eraNova && sugestaoMudou()) {
+            marcarAlterado()
+            ServicosDaTela.avisar("Os preços mudaram enquanto a ficha estava aberta. Confira e salve de novo.", "info")
+            return
+        }
         // D-09: mudar o preço de venda de uma peça cadastrada pede a senha
         // do gerente, para este salvar com estes dados (desconto na venda é
         // outra coisa).
         const pedido = coletar()
+        pedido.precos.forEach((p, i) => p.digitado = repPrecos.itemAt(i).digitadoAoSalvar())
+        const antes = fichaBase
+        const mexeuNosPrecos = pedido.acompanha !== acompanhaGravado || pedido.precos.some(p => p.digitado !== "")
+                               || !comparacao.iguais(pedido.custo, custoGravado, "custo")
         pedido.trabalhoId = trabalhoDesativadoId || rascunhoId
         janela.chamarGerente("produto_salvar", pedido, r => {
             if (r.ok) {
@@ -597,15 +784,24 @@ FocusScope {
                 if (s.ok)
                     sugestoes = s.dados
                 preencher(r.dados)
+                // Salvou outra coisa, e os preços que ficaram já não eram os que a ficha mostrava: a pessoa vê.
+                if (!eraNova && !mexeuNosPrecos)
+                    tela.precosQueMudaram = tela.oQueMudou(antes, fichaBase)
                 produtoId = r.dados.id
                 tela.salvouAqui = true
                 guardaNovaPeca.restart()
-                janela.avisar(eraNova ? (servico ? "Serviço cadastrado." : "Peça cadastrada.") : "Alterações salvas.", "ok")
+                janela.avisar(eraNova ? (servico ? "Serviço cadastrado." : "Peça cadastrada.")
+                              : tela.precosQueMudaram.length > 0
+                              ? "Alterações salvas. Os preços já tinham mudado no cadastro: confira." : "Alterações salvas.", "ok")
                 if (tela.voltarAoConcluir) {
                     // T081 F3: veio dos Rascunhos; concluída a ficha, volta para lá.
                     tela.voltarAoConcluir = false
                     janela.voltar()
                 }
+            } else if (r.campo === "estadoPrecos" && !eraNova) {
+                // Nada foi gravado: a ficha passa a mostrar os preços de agora, com tudo o que foi digitado.
+                if (tela.trazerDeAgora())
+                    ServicosDaTela.avisar(r.erro, "erro")
             } else {
                 mostrarErro(r.campo, r.erro)
             }
@@ -778,9 +974,13 @@ FocusScope {
     }
 
     function recalcularPrecos() {
-        const valor = campoCusto.texto
-        for (let i = 0; i < repPrecos.count; i++)
-            repPrecos.itemAt(i).recalcular("custo", valor)
+        for (const l of linhasDePreco())
+            l.seguirCusto(campoCusto.texto)
+    }
+    // O valor da tabela de uma linha: o gravado ou, na peça nova, o sugerido para o tipo escolhido.
+    function linhaGravada(tabela) {
+        const p = precosGravados.find(x => x.tabela === tabela) || {}
+        return { lucro: (nova && servico ? p.lucroSugeridoServico : p.lucro) || "", preco: p.preco || "" }
     }
 
     function formatarCampo(campo, tipo) {
@@ -818,6 +1018,8 @@ FocusScope {
             }
         })
     }
+
+    ConferirPrecos { id: conferirPrecos }
 
     Shortcut {
         sequence: "F2"
@@ -877,6 +1079,7 @@ FocusScope {
             }
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 readonly property bool ehAviso: true
                 ProtecaoAviso { visible: tela.rascunhoFalhou }
                 visible: tela.alterado && tela.rascunhoStatus !== ""
@@ -886,6 +1089,7 @@ FocusScope {
                 Layout.rightMargin: 6
             }
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 readonly property bool ehAviso: true
                 ProtecaoAviso {}
                 visible: tela.alterado
@@ -945,14 +1149,21 @@ FocusScope {
 
             Linha {
                 id: corpo
+                // Duas colunas só quando os campos das duas cabem inteiros (os códigos e a pílula na esquerda, o lucro e o
+                // preço na direita); senão, uma embaixo da outra.
+                readonly property real larguraDaDireita: Math.min(420, Math.max(340, width * 0.33))
+                readonly property bool duasColunas: width - columnSpacing - larguraDaDireita >= 500
                 // T075: na peça apagada os campos ficam só para ler (a rolagem continua).
                 enabled: !tela.apagada
                 width: rolagem.width - 14
                 y: tela.topoRola ? lugarDoTopoNaRolagem.height + 12 : 6
+                columns: duasColunas ? 2 : 1
                 spacing: 18
 
                 // ---------- Coluna da esquerda ----------
                 ColumnLayout {
+                    // As larguras das duas colunas são ditas aqui (Linha.ajustar não mexe nelas).
+                    readonly property bool manterLargura: true
                     spacing: 14
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignTop
@@ -992,6 +1203,7 @@ FocusScope {
                         }
 
                         Pilulas {
+                            nome: "Tipo do cadastro"
                             pequenas: true
                             modelo: [{ id: "produto", nome: "Produto" }, { id: "servico", nome: "Serviço (sem estoque)" }]
                             atual: tela.tipo
@@ -1000,11 +1212,16 @@ FocusScope {
                                     return
                                 tela.tipo = id
                                 tela.blocoFiscal = id === "servico" ? "servico" : "icms"
+                                // Peça e serviço têm cada um o seu lucro sugerido.
+                                if (tela.nova)
+                                    tela.recalcularPrecos()
                                 tela.marcarAlterado()
                             }
                         }
                         Campo {
                             id: nome
+                            corretor: "produto_salvar"
+                            valorEnviado: d => d.nome
                             rotulo: tela.servico ? "Nome do serviço" : "Nome da peça"
                             dica: tela.servico ? "Ex.: Troca de óleo, instalação" : "Ex.: Rolamento roda traseira"
                             maximo: 120
@@ -1014,6 +1231,11 @@ FocusScope {
                             onEditado: tela.marcarAlterado()
                         }
                         Linha {
+                            id: codigos
+                            // Sem lugar para os três códigos e a pílula com os títulos inteiros, o original vai para a
+                            // linha de baixo.
+                            readonly property bool apertado: !dobrar && width < 680
+                            columns: dobrar ? colunasEstreito : apertado ? 3 : 999
                             spacing: 12
                             Layout.fillWidth: true
                             Campo {
@@ -1065,6 +1287,7 @@ FocusScope {
                                 rotulo: "Código original / fabricante"
                                 maximo: 60
                                 Layout.fillWidth: true
+                                Layout.columnSpan: codigos.apertado ? 3 : 1
                                 onEditado: tela.marcarAlterado()
                             }
                         }
@@ -1096,6 +1319,8 @@ FocusScope {
                             Layout.fillWidth: true
                             Campo {
                                 id: marca
+                                corretor: "produto_salvar"
+                                valorEnviado: d => d.marca
                                 visible: !tela.servico
                                 rotulo: "Marca"
                                 maximo: 60
@@ -1117,6 +1342,8 @@ FocusScope {
                             }
                             Campo {
                                 id: categoria
+                                corretor: "produto_salvar"
+                                valorEnviado: d => d.categoria
                                 rotulo: "Categoria"
                                 dica: "Ex.: Freios, Suspensão"
                                 maximo: 60
@@ -1132,6 +1359,8 @@ FocusScope {
                             Layout.fillWidth: true
                             Campo {
                                 id: variacao
+                                corretor: "produto_salvar"
+                                valorEnviado: d => d.variacao
                                 rotulo: "Tamanho ou cor deste"
                                 maximo: 30
                                 Layout.preferredWidth: 170
@@ -1311,6 +1540,8 @@ FocusScope {
                                 numerico: true
                                 maximo: 8
                                 Layout.fillWidth: true
+                                // Os títulos dos três aparecem inteiros também na coluna mais estreita.
+                                Layout.minimumWidth: 140
                                 onEditado: tela.marcarAlterado()
                                 onSaiu: tela.formatarCampo(descontoMaximo, "percentual")
                             }
@@ -1321,12 +1552,15 @@ FocusScope {
                                 numerico: true
                                 maximo: 8
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 176
                                 onEditado: tela.marcarAlterado()
                                 onSaiu: tela.formatarCampo(comissao, "percentual")
                             }
                         }
                         AreaTexto {
                             id: observacoes
+                            corretor: "produto_salvar"
+                            valorEnviado: d => d.observacoes
                             rotulo: "Observações"
                             dica: "Ex.: vem em par; conferir lado antes de vender"
                             Layout.fillWidth: true
@@ -1337,9 +1571,13 @@ FocusScope {
 
                 // ---------- Coluna da direita ----------
                 ColumnLayout {
+                    readonly property bool manterLargura: true
                     spacing: 14
-                    Layout.preferredWidth: Math.min(420, Math.max(340, corpo.width * 0.33))
-                    Layout.maximumWidth: 420
+                    // Dita, e não deixada para a grade: um texto comprido na outra coluna encolhia esta, e o que não
+                    // encolhe aqui (as marcas, os preços) passava da borda do cartão.
+                    Layout.fillWidth: !corpo.duasColunas
+                    Layout.preferredWidth: corpo.duasColunas ? corpo.larguraDaDireita : -1
+                    Layout.maximumWidth: corpo.duasColunas ? corpo.larguraDaDireita : Number.POSITIVE_INFINITY
                     Layout.alignment: Qt.AlignTop
 
                     Faixa {
@@ -1374,12 +1612,21 @@ FocusScope {
                                 nome: modelData.nome
                                 lucroInicial: modelData.lucro
                                 precoInicial: modelData.preco
+                                readonly property var daTabela: tela.linhaGravada(modelData.tabela)
+                                lucroDaTabela: daTabela.lucro
+                                precoDaTabela: daTabela.preco
+                                custoDaTabela: tela.custoGravado
+                                gravada: !tela.nova
+                                digitado: modelData.digitado || ""
                                 custo: campoCusto.texto
                                 verLucro: tela.verCustos
                                 destaque: tabela === 1
                                 Layout.fillWidth: true
                                 Layout.topMargin: tabela === 2 ? 4 : 0
-                                onEditado: tela.marcarAlterado()
+                                onEditado: {
+                                    tela.conferirAcompanha()
+                                    tela.marcarAlterado()
+                                }
                             }
                         }
                         Nota {
@@ -1398,9 +1645,56 @@ FocusScope {
                             Layout.leftMargin: -10
                             onClicked: tela.mostrarOutros = !tela.mostrarOutros
                         }
+                        // 0.9.20 (dono, 20/12/2026): vem ligado na peça nova e desliga sozinho quando alguém digita um
+                        // preço ou um lucro.
+                        Marcar {
+                            id: marcaAcompanha
+                            objectName: "acompanharTabela"
+                            text: "Acompanhar tabela principal"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Tema.fino ? Number.POSITIVE_INFINITY : implicitWidth
+                            checked: tela.acompanha
+                            onToggled: {
+                                tela.mudarAcompanha(checked)
+                                // O clique soltou a ligação; a marca mostra sempre o que vale (a prévia pode ser fechada).
+                                checked = Qt.binding(() => tela.acompanha)
+                            }
+                        }
+                        Nota {
+                            objectName: "explicaAcompanhar"
+                            // Só para quem vê o lucro, e com o olho aberto.
+                            visible: tela.verCustos && !Tema.oculto
+                            text: tela.acompanha ? "Os preços seguem o lucro sugerido das tabelas."
+                                  : "As tabelas não mexem nestes preços. Ligue para eles voltarem a seguir as tabelas."
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                        }
+                        Nota {
+                            objectName: "desfazerPreco"
+                            // Quem não vê custos mudou um preço nesta ficha (também escrevendo o mesmo valor): salvar pede
+                            // a senha do gerente. A saída, sem senha, é a marca acima.
+                            visible: !tela.verCustos && !tela.nova && tela.acompanhaGravado && !tela.acompanha
+                            text: "Não quer mudar o preço? Toque em “Acompanhar tabela principal” e ele continua como estava."
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                        }
+                        Nota {
+                            id: notaPrecosMudaram
+                            readonly property bool ehAviso: true
+                            readonly property var linhas: tela.precosQueMudaram.filter(x => !x.custo || (tela.verCustos && !Tema.oculto))
+                            ProtecaoAviso { parent: rolagem.contentItem; limite: notaPrecosMudaram }
+                            objectName: "precosQueMudaram"
+                            visible: linhas.length > 0
+                            text: "Mudou no cadastro enquanto esta ficha estava aberta:\n"
+                                  + linhas.map(x => x.nome + (x.antes === x.depois ? "" : ": " + x.antes + " → " + x.depois)).join("\n")
+                            font.pixelSize: 14
+                            Layout.fillWidth: true
+                        }
                         Marcar {
                             id: emOferta
                             text: "Em oferta"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Tema.fino ? Number.POSITIVE_INFINITY : implicitWidth
                             onToggled: {
                                 tela.marcarAlterado()
                                 if (checked)
@@ -1447,6 +1741,8 @@ FocusScope {
                         Marcar {
                             id: precoAberto
                             text: "Preço digitado na hora da venda"
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: Tema.fino ? Number.POSITIVE_INFINITY : implicitWidth
                             onToggled: tela.marcarAlterado()
                         }
                     }
@@ -1470,10 +1766,15 @@ FocusScope {
                                     font.family: Tema.texto
                                     font.weight: Font.Bold
                                     font.pixelSize: 38
+                                    // Um número grande diminui a letra em vez de passar da borda do cartão.
+                                    fontSizeMode: Text.HorizontalFit
+                                    minimumPixelSize: 14
+                                    Layout.fillWidth: true
                                 }
                                 Nota {
                                     text: "na prateleira, pelo sistema"
                                     font.pixelSize: 14
+                                    Layout.fillWidth: true
                                 }
                             }
                             Botao {
@@ -1518,6 +1819,8 @@ FocusScope {
                         }
                         Campo {
                             id: local
+                            corretor: "produto_salvar"
+                            valorEnviado: d => d.local
                             rotulo: "Local na prateleira"
                             dica: "Ex.: Corredor B, prateleira 3"
                             maximo: 40
@@ -1587,6 +1890,7 @@ FocusScope {
                         Layout.fillWidth: true
 
                         Pilulas {
+                            nome: "Imposto"
                             pequenas: true
                             modelo: tela.servico
                                     ? [{ id: "servico", nome: "ISS" }, { id: "pis", nome: "PIS/Cofins" }]
@@ -1943,6 +2247,8 @@ FocusScope {
             }
             Campo {
                 id: varAtual
+                corretor: "produto_variacao_criar"
+                valorEnviado: d => d.atual
                 visible: !tela.temGrade
                 rotulo: "Este produto é"
                 dica: "Ex.: P, 38, Azul M"
@@ -1952,6 +2258,8 @@ FocusScope {
             }
             Campo {
                 id: varNova
+                corretor: "produto_variacao_criar"
+                valorEnviado: d => d.nova
                 rotulo: "Novo tamanho ou cor"
                 dica: "Ex.: M, 40, Azul G"
                 maximo: 30

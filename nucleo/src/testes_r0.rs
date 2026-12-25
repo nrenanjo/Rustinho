@@ -434,7 +434,7 @@ fn qt1b_depois_da_queda_o_aviso_mostra_o_que_foi_gravado() {
     // Nunca promete o que estava só na tela.
     let descricao = a["descricao"].as_str().unwrap();
     assert!(!descricao.contains("  "), "sem espaços sobrando (a quebra de linha do código): {descricao}");
-    assert!(descricao.contains("não foi guardado"), "{descricao}");
+    assert!(descricao.contains("O que ficou guardado está nos Rascunhos. Senhas nunca são guardadas."), "{descricao}");
     assert!(!descricao.to_lowercase().contains("rascunho salvo") && !descricao.contains("foi salv"), "{descricao}");
     // O aviso vem primeiro (é o que conferir antes de refazer qualquer coisa).
     assert!(ok(&mut s, "avisos_do_dia", json!({}))[0]["id"].as_str().unwrap().starts_with("fechamento_inesperado"));
@@ -890,4 +890,61 @@ fn r15_peca_igual() {
     ok(&mut s, "produto_salvar", igual);
     let tid = r["id"].as_str().unwrap();
     assert!(crate::operacoes::conclusao_do_trabalho(&s.banco_para_teste().conn, tid).unwrap().is_some());
+}
+
+/// Dois cliques e uma queda depois de gravar, na devolução e na compra: a mesma chave devolve o resultado da primeira
+/// vez, e a conclusão reservada antes de gravar fica uma só, completa.
+#[test]
+fn reserva_dois_cliques_e_uma_queda_na_devolucao_e_na_compra() {
+    let caminho = temp("reserva");
+    let mut s = abrir_sem_rede(&caminho);
+    configurar(&mut s);
+    let p = preparar_venda(&mut s);
+    let v = ok(&mut s, "venda_concluir", venda(&p, "venda-1", "3"));
+    let item = ok(&mut s, "devolucao_venda", json!({ "id": v["id"] }))["itens"][0]["vendaItemId"].clone();
+    s.banco_para_teste()
+        .conn
+        .execute_batch(&format!(
+            "INSERT INTO compra (id, situacao, criado_em, dispositivo) VALUES ('nota-1', 'rascunho', '2026-12-13', 'd');
+             INSERT INTO compra_item (id, compra_id, ordem, descricao, quantidade, valor_produtos, acao, produto_id)
+             VALUES ('item-1', 'nota-1', 1, 'Filtro', 2000, 2400, 'ligar', '{p}');"
+        ))
+        .unwrap();
+    let pedidos = [
+        (
+            "devolucao_gravar",
+            json!({ "vendaId": v["id"], "itens": [{ "vendaItemId": item, "quantidade": "1" }], "destino": "vale",
+                    "motivo": "Peça errada", "trabalhoId": "", "chaveOperacao": "devolver-1" }),
+        ),
+        ("compra_lancar", json!({ "id": "nota-1", "trabalhoId": "", "chaveOperacao": "lancar-1" })),
+    ];
+    let primeiras: Vec<Value> = pedidos
+        .iter()
+        .map(|(cmd, d)| {
+            let primeira = ok(&mut s, cmd, d.clone());
+            let segunda = chamar(&mut s, cmd, d.clone());
+            assert_eq!((&segunda["repetida"], &segunda["dados"]), (&json!(true), &primeira), "{cmd}");
+            primeira
+        })
+        .collect();
+    s.cair_para_teste();
+
+    let mut s = abrir_sem_rede(&caminho);
+    entrar(&mut s, "Ana", "12345678");
+    for ((cmd, d), primeira) in pedidos.iter().zip(&primeiras) {
+        let r = chamar(&mut s, cmd, d.clone());
+        assert_eq!((&r["repetida"], &r["dados"]), (&json!(true), primeira), "{cmd} depois da queda");
+        let documento = primeira["id"].as_str().or(primeira["compra"]["id"].as_str()).unwrap();
+        let inteira = format!(
+            "SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = '{cmd}' AND documento_id = '{documento}'
+                AND json_extract(resultado, '$.id') = documento_id"
+        );
+        assert_eq!(contar(&mut s, &inteira), 1, "{cmd}");
+        assert_eq!(contar(&mut s, &format!("SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = '{cmd}'")), 1);
+    }
+    // À mão: 10 no estoque, 3 vendidas, 1 devolvida e 2 compradas.
+    assert_eq!(crate::estoque::saldo(&s.banco_para_teste().conn, &p).unwrap(), 10_000);
+    assert_eq!(contar(&mut s, "SELECT COUNT(*) FROM vale"), 1);
+    drop(s);
+    let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
 }

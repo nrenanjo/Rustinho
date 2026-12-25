@@ -606,6 +606,48 @@ pub fn calcular(conn: &Connection, e: &ReceberEntrada) -> Resultado<ReceberCalcu
     })
 }
 
+/// A parcela de uma venda já cancelada em outro computador, que aqui ainda está em aberto.
+const VENDA_CANCELADA: crate::sync::Desfeito = crate::sync::Desfeito {
+    comando: crate::operacoes::CANCELAR_VENDA,
+    fato: "A venda desta parcela foi cancelada",
+    em_instantes: "Em instantes a parcela sai da conta do cliente.",
+    por_la: "Nos outros computadores a parcela já saiu da conta do cliente: confira por lá antes de receber.",
+    aqui_tambem: "Cancele a venda aqui também, e a parcela sai da conta do cliente.",
+};
+
+/// O que ainda não entrou aqui e muda o que o cliente deve desta venda: o cancelamento dela, e a devolução que abate o
+/// crediário (ou que ainda não se sabe, porque a parte que diz não chegou). A que devolve em vale, dinheiro ou Pix não muda.
+fn exigir_que_ainda_se_deve(conn: &Connection, venda_id: &str) -> Resultado<()> {
+    use crate::sync::Chegada;
+    VENDA_CANCELADA.exigir(conn, venda_id)?;
+    for feita in crate::sync::chegadas(conn, venda_id)?.into_iter().filter(|f| f.comando == "devolucao_gravar") {
+        let chegada = feita.chegada;
+        if matches!(chegada, Chegada::Nada | Chegada::Arquivada | Chegada::Entrou) {
+            continue;
+        }
+        let devolucoes = crate::sync::guardadas(conn, &feita.operacao, "devolucao")?;
+        if !devolucoes.is_empty() && devolucoes.iter().all(|d| d["crediario"].as_i64() == Some(0)) {
+            continue;
+        }
+        return Err(Erro::validacao(match chegada {
+            Chegada::Chegando => {
+                "Há uma devolução de uma compra deste cliente chegando do outro computador, e ela pode mudar o que ele \
+                 deve. Tente de novo em instantes. Se demorar, veja se o outro computador está ligado."
+            }
+            Chegada::NaoEntrou => {
+                "Uma devolução de uma compra deste cliente, feita em outro computador, não pôde entrar aqui, e ela muda o \
+                 que ele deve. Nos outros computadores ela vale: receba esta parcela por lá."
+            }
+            _ => {
+                "Uma devolução de uma compra deste cliente, feita em outro computador, ainda não entrou inteira aqui, e \
+                 ela pode mudar o que ele deve. O gerente vê o que fazer em Configurações › Caixas da loja, nas \
+                 pendências da troca de dados."
+            }
+        }));
+    }
+    Ok(())
+}
+
 /// Lança o recebimento no caixa aberto deste computador.
 pub fn receber(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &ReceberEntrada) -> Resultado<String> {
     // 016 T076: com o caixa da loja toda, fora da gaveta, recebe no caixa aberto da gaveta (D-T076-P2), com o nome
@@ -626,6 +668,14 @@ pub fn receber(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Receb
     // R-05: só as parcelas que seriam baixadas contam; as outras seguem.
     for a in &c.abates {
         crate::sync::exigir_editavel(conn, "conta_receber", &a.conta_id)?;
+        // BUG-20261224-D2VP: a devolução que ainda não entrou aqui pode já ter abatido esta parcela, e o cliente pagaria de
+        // novo. Se ela parou no meio, o gerente a arquiva, e o recebimento segue; se chegou inteira e não pôde entrar, ela
+        // vale nos outros computadores, e a parcela se recebe por lá.
+        let venda: String =
+            conn.query_row("SELECT COALESCE(venda_id, '') FROM conta_receber WHERE id = ?1", [&a.conta_id], |l| {
+                l.get(0)
+            })?;
+        exigir_que_ainda_se_deve(conn, &venda)?;
     }
     if c.v_troco > 0 && e.forma != "dinheiro" {
         return Err(Erro::campo("valor", "Pagamento a mais só em dinheiro (para dar troco)."));

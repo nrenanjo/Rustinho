@@ -41,15 +41,15 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::erro::Resultado;
+use crate::erro::{Erro, Resultado};
 
 /// Marca `dinheiro` (contrato C5, R-05; nome único no núcleo desde a RS-6, que
 /// o separou das colunas em centavos da troca de dados): os comandos que mexem no dinheiro ou
 /// no estoque de um registro que já existe, com a função de domínio que grava
 /// (`módulo::função`). O teste R-05 do serviço é gerado desta lista: o
 /// atendente chama a função, e a função chama o bloqueio de registro
-/// comprovadamente inconsistente, menos as lacunas conhecidas (E04), que
-/// ficam listadas no teste para a 6.3. Comando novo assim entra aqui.
+/// comprovadamente inconsistente. As poucas que não chamam estão no teste, cada uma com o
+/// porquê e o teste que o prova. Comando novo assim entra aqui.
 pub const COMANDOS_DE_DINHEIRO: &[(&str, &str)] = &[
     ("receber_baixar", "receber::receber"),
     ("recebimento_estornar", "receber::estornar"),
@@ -67,12 +67,14 @@ pub const COMANDOS_DE_DINHEIRO: &[(&str, &str)] = &[
     ("compra_estornar", "compras::estornar"),
     ("devolucao_desfazer", "devolucoes::desfazer"),
     ("movimento_estornar", "financeiro::estornar_movimento"),
-    // Lacunas conhecidas (E04, para a 6.3): ainda não chamam o bloqueio.
+    // R14: conferem antes tudo o que a operação muda junto (`exigir_filhos_prontos`).
     ("venda_cancelar", "vendas::cancelar"),
     ("devolucao_gravar", "devolucoes::devolver"),
+    // Confere que as vendas e as devoluções do período chegaram inteiras (`exigir_vendas_inteiras`).
+    ("comissao_fechar", "comissoes::fechar"),
+    // Sem o bloqueio, de propósito (o porquê de cada uma está no teste).
     ("caixa_movimentar", "caixa::movimentar_com_conta"),
     ("caixa_fechar", "caixa::fechar"),
-    ("comissao_fechar", "comissoes::fechar"),
     ("comissao_reabrir", "comissoes::reabrir"),
 ];
 
@@ -153,6 +155,27 @@ pub trait Acesso {
     /// Esta chamada pode fazer esta ação do gerente? Se não, o erro que pede
     /// a senha do gerente.
     fn exigir(&mut self, conn: &Connection, acao: &str) -> Resultado<()>;
+    /// A senha de um gerente foi digitada para esta chamada, com estes dados?
+    /// Se não, o erro que a pede. Nem o gerente conectado passa sem ela (mudar
+    /// de uma vez os preços já cadastrados). Quem não sabe da senha recusa.
+    fn exigir_senha(&mut self, _conn: &Connection, acao: &str) -> Resultado<()> {
+        Err(erro_confirme_com_a_senha(acao))
+    }
+}
+
+/// O campo do erro que pede a senha do gerente para esta ação. "precos" tem campo próprio: a tela sabe que é o preço
+/// que pede a senha.
+pub(crate) fn campo_da_senha(acao: &str) -> &'static str {
+    if acao == "precos" {
+        "precos"
+    } else {
+        "gerente"
+    }
+}
+
+/// O erro de uma confirmação com a senha de um gerente, também para o gerente conectado.
+pub(crate) fn erro_confirme_com_a_senha(acao: &str) -> Erro {
+    Erro::campo(campo_da_senha(acao), "Para confirmar, digite a senha de um gerente.")
 }
 
 /// Uma chamada de um comando: o banco, este caixa, quem está conectado e as
@@ -206,6 +229,11 @@ impl<'a> Pedido<'a> {
     /// Veja [`Acesso::exigir`].
     pub fn exigir(&mut self, acao: &str) -> Resultado<()> {
         self.acesso.exigir(self.conn, acao)
+    }
+
+    /// Veja [`Acesso::exigir_senha`].
+    pub fn exigir_senha(&mut self, acao: &str) -> Resultado<()> {
+        self.acesso.exigir_senha(self.conn, acao)
     }
 
     /// Pode ver custo e % de lucro das peças (D-09): quem vê os resultados

@@ -334,8 +334,7 @@ fn copia_registrada_e_banco_restaurado_continuam_na_loja() {
             let c = Banco::abrir(&cc).unwrap();
             config::gravar(&c.conn, "computador_id", &crate::computador::impressao("outro-pc")).unwrap();
             crate::faixas::conferir_computador(&c.conn, crate::computador::atual().as_deref()).unwrap();
-            crate::faixas::registrar_caixa_novo(&c.conn, crate::computador::atual().as_deref(), Some("Caixa C"))
-                .unwrap();
+            crate::sync::registrar_caixa_novo(&c.conn, crate::computador::atual().as_deref(), Some("Caixa C")).unwrap();
         }
         // A cópia é aprovada pelo convite (a identidade do computador novo).
         let mut sc = crate::Servico::abrir_para_teste(&cc, false).unwrap();

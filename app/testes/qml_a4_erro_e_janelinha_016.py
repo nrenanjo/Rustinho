@@ -40,6 +40,8 @@ Item {
 
     ApplicationWindow {
         id: j
+        Component.onCompleted: ServicosDaTela.registrar(j)
+        Component.onDestruction: ServicosDaTela.desregistrar(j)
         width: 900
         height: 700
         visible: true
@@ -47,6 +49,10 @@ Item {
         property var janelinhasAbertas: []
         property int focosAdiados: 0
         property string ultimoFocoAdiado: ""
+        function anotarFocoAdiado(nome) {
+            focosAdiados++
+            ultimoFocoAdiado = nome
+        }
         function registrarJanelinha(p, aberta) {
             const lista = janelinhasAbertas.filter(x => x !== p && janelinhaViva(x))
             if (aberta)
@@ -124,6 +130,17 @@ Item {
         name: "A4ErroEJanelinha016"
         when: windowShown
 
+        // As pausas do programa contam no relógio da janela, que atrasa quando o computador está ocupado: esta espera conta nos
+        // dois relógios. O que o programa faz no tempo dele já aconteceu quando ela acaba; o que ele atrasa, não.
+        Timer { id: relogio }
+        function passar(ms) {
+            const de = Date.now()
+            relogio.interval = ms
+            relogio.restart()
+            tryVerify(() => !relogio.running, 60000, "o relógio da janela parou")
+            if (Date.now() - de < ms)
+                wait(ms - (Date.now() - de))
+        }
         function abrir(p) {
             p.open()
             tryVerify(() => p.opened, 3000, "a janelinha não abriu")
@@ -167,7 +184,7 @@ Item {
             aviso.mostrar("Não deu para salvar.", "erro")
             wait(200)
             fechar(lenta)
-            wait(300)
+            passar(300)
             verify(!aviso.ativo, "o erro ficou depois de a janelinha em que nasceu fechar")
             compare(aviso.fechadoPor, "janelinha")
         }
@@ -256,14 +273,14 @@ def funcao(texto, nome):
 def registro_igual_ao_main():
     """O teste copia o registro do Main.qml; se o Main mudar, o teste avisa."""
     main_qml = open(os.path.join(RAIZ, "app", "qml", "Main.qml"), encoding="utf-8").read()
-    for nome in ("registrarJanelinha", "janelinhaViva", "marcarFechando", "janelinhaFechando"):
+    for nome in ("anotarFocoAdiado", "registrarJanelinha", "janelinhaViva", "marcarFechando", "janelinhaFechando"):
         if f"function {nome}(" not in main_qml:
             print(f"✘ o Main.qml não tem a função {nome}")
             return False
         if funcao(main_qml, nome) != funcao(TESTE, nome):
             print(f"✘ {nome} do teste difere do Main.qml: copie de novo a função para o teste")
             return False
-    print("✔ registrarJanelinha, janelinhaViva, marcarFechando e janelinhaFechando iguais às do Main.qml")
+    print("✔ anotarFocoAdiado, registrarJanelinha, janelinhaViva, marcarFechando e janelinhaFechando iguais às do Main.qml")
     return True
 
 
@@ -275,19 +292,26 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
+        from pathlib import Path
         tipos = []
         for f in sorted(os.listdir(os.path.join(RAIZ, "app", "qml"))):
             if f.endswith(".qml") and f != "Main.qml":
                 shutil.copy(os.path.join(RAIZ, "app", "qml", f), os.path.join(mod, f))
                 tipos.append(f[:-4])
         shutil.copy(os.path.join(RAIZ, "app", "base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
+        shutil.copy(os.path.join(RAIZ, "app", "base", "ServicosDaTela.qml"), os.path.join(mod, "ServicosDaTela.qml"))
         shutil.copy(os.path.join(RAIZ, "app", "base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
+        # O runner não embute o qrc da aplicação. Resolva os recursos nas cópias.
+        for nome in ("Tema.qml", "Aviso.qml"):
+            arq = Path(mod) / nome
+            url = (Path(RAIZ) / "app").as_uri() + "/"
+            arq.write_text(arq.read_text(encoding="utf-8").replace("qrc:/qt/qml/rustinho/", url), encoding="utf-8")
         with open(os.path.join(mod, "Api.qml"), "w", encoding="utf-8") as f:
             f.write("pragma Singleton\nimport QtQuick\nQtObject {\n"
                     "    signal sessaoEncerrada(string motivo)\n    signal esperaComecou(string texto)\n"
                     "    signal esperaTerminou()\n    signal gravou()\n}\n")
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nsingleton Api 1.0 Api.qml\n")
+            f.write("module rustinho\nsingleton ServicosDaTela 1.0 ServicosDaTela.qml\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nsingleton Api 1.0 Api.qml\n")
             for t in tipos:
                 f.write(f"{t} 1.0 {t}.qml\n")
         with open(os.path.join(pasta, "tst_a4_erro_e_janelinha_016.qml"), "w", encoding="utf-8") as f:

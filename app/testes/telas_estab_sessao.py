@@ -35,7 +35,7 @@ base.TELA = os.environ.get("RUSTINHO_TELA", ":65")
 TELA = base.TELA
 
 # O pedido da senha do gerente no modo consulta (o texto da nota dele).
-PEDIDO = "você só consulta"
+PEDIDO = "autorize a consulta"
 ENTRADA = "Quem está usando?"
 
 

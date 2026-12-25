@@ -81,6 +81,7 @@ FocusScope {
             spacing: 12
             Layout.fillWidth: true
             Pilulas {
+                nome: "Período"
                 pequenas: true
                 modelo: [{ id: "mes", nome: "Este mês" }, { id: "quinzena", nome: "Esta quinzena" }, { id: "passado", nome: "Mês passado" }]
                 atual: secao.periodo
@@ -89,10 +90,11 @@ FocusScope {
             Item { Layout.fillWidth: true }
             RowLayout {
                 spacing: 8
-                Campo { id: de; dica: "de"; maximo: 10; Layout.preferredWidth: Tema.estreito ? -1 : 140; Layout.fillWidth: Tema.estreito; onConfirmado: { secao.periodo = ""; secao.carregar() } }
+                // A data mudou: nenhum período pronto fica aceso.
+                Campo { id: de; dica: "de"; maximo: 10; Layout.preferredWidth: Tema.estreito ? -1 : 140; Layout.fillWidth: Tema.estreito; onEditado: secao.periodo = ""; onConfirmado: { secao.periodo = ""; secao.carregar() } }
                 // Direto sobre o fundo da página: no roxo, a cor clara, como na Nota (BUG-20261208-L5SA).
                 Text { text: "a"; color: Tema.roxo ? Tema.tintaSuaveNo(palette.window) : Tema.tintaSuave; font.family: Tema.serifa; font.italic: true; font.pixelSize: 15 }
-                Campo { id: ate; dica: "até"; maximo: 10; Layout.preferredWidth: Tema.estreito ? -1 : 140; Layout.fillWidth: Tema.estreito; onConfirmado: { secao.periodo = ""; secao.carregar() } }
+                Campo { id: ate; dica: "até"; maximo: 10; Layout.preferredWidth: Tema.estreito ? -1 : 140; Layout.fillWidth: Tema.estreito; onEditado: secao.periodo = ""; onConfirmado: { secao.periodo = ""; secao.carregar() } }
                 Botao { text: "Ver"; tipo: "secundario"; onClicked: { secao.periodo = ""; secao.carregar() } }
             }
         }

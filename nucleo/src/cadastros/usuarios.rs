@@ -8,6 +8,8 @@
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use argon2::Argon2;
+use std::collections::BTreeSet;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
@@ -21,6 +23,11 @@ const SENHA_MINIMA: usize = 4;
 /// com ele) e diz que a linha é de um gerente cuja senha está só no cadeado da conta. O resumo da senha de um gerente
 /// nunca vai para a `usuario`, o log `alteracao` nem as cópias (doc 23 §4.3).
 pub const MARCADOR_DE_GERENTE: &str = "!conta-de-gerente";
+
+/// 017 (T003; desenho v2 §1.3.3): o que a linha de quem deixou de ser gerente guarda no `senha_hash` quando não há uma
+/// senha de operador para ela: não abre com senha nenhuma, e um gerente define a senha em Usuários. Nunca o vazio nem o
+/// [`MARCADOR_DE_GERENTE`] (a linha não é mais de um gerente).
+pub const SEM_SENHA_DEFINIDA: &str = "!sem-senha-definida";
 
 /// Argon2id com os parâmetros escritos aqui (os mesmos de sempre, o padrão
 /// da biblioteca: 19 MiB de memória, 2 passadas, 1 linha). Escritos para
@@ -63,6 +70,16 @@ fn de_linha(l: &rusqlite::Row) -> rusqlite::Result<Usuario> {
 
 const COLUNAS: &str = "id, nome, ativo, criado_em, ultimo_acesso, comissao, gerente";
 
+/// 017 (T008; desenho v2.1, N-1 e N-7): o que as contas dos gerentes mudam na regra dos nomes, por id do cadastro. Quem sabe
+/// é o `protocolo4`, de que este módulo não depende: quem chama traz.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NomesDasContas {
+    /// Quem saiu da loja: o nome fica livre para outro cadastro.
+    pub sairam: BTreeSet<String>,
+    /// O cadastro de uma conta que outra substituiu: chama-se "Nome (antiga)", e o nome fica com o novo.
+    pub antigas: BTreeSet<String>,
+}
+
 /// Lista os usuários em ordem alfabética.
 pub fn listar(conn: &Connection, apenas_ativos: bool) -> Resultado<Vec<Usuario>> {
     let sql = format!(
@@ -88,7 +105,19 @@ pub fn quantidade(conn: &Connection) -> Resultado<i64> {
 
 /// Cria um usuário.
 pub fn criar(conn: &Connection, dispositivo: &str, nome: &str, senha: &str, ativo: bool) -> Resultado<Usuario> {
-    let nome = validar_nome(conn, nome, None)?;
+    criar_com(conn, dispositivo, nome, senha, ativo, &NomesDasContas::default())
+}
+
+/// 017 (T008; N-7): o [`criar`] de quem sabe que nomes estão livres pelas contas dos gerentes.
+pub fn criar_com(
+    conn: &Connection,
+    dispositivo: &str,
+    nome: &str,
+    senha: &str,
+    ativo: bool,
+    nomes: &NomesDasContas,
+) -> Resultado<Usuario> {
+    let nome = validar_nome(conn, nome, None, nomes)?;
     validar_senha(senha)?;
     let id = tempo::novo_id();
     let agora = tempo::agora();
@@ -109,8 +138,9 @@ pub fn criar_gerente_da_beta(
     nome: &str,
     senha: &str,
     ativo: bool,
+    nomes: &NomesDasContas,
 ) -> Resultado<Usuario> {
-    let nome = validar_nome(conn, nome, None)?;
+    let nome = validar_nome(conn, nome, None, nomes)?;
     validar_senha(senha)?;
     let id = tempo::novo_id();
     let agora = tempo::agora();
@@ -123,13 +153,47 @@ pub fn criar_gerente_da_beta(
 }
 
 /// 010 (T017, DA7): na promoção de um operador numa loja da Beta, o resumo de operador dá lugar ao marcador, na mesma
-/// transação da conta nova.
+/// transação da conta nova. 017 (T003; v2.1, N-2, passo 2): vai ao log como qualquer mudança da linha, e por isso vem antes
+/// do passo único (que escreve fora do log). Sem isso, a versão da linha que vale no log ficaria com a senha de operador
+/// de antes da promoção, e ela voltaria a valer se a pessoa deixasse de ser gerente. A linha já marcada não muda.
 pub fn marcar_gerente(conn: &Connection, id: &str) -> Resultado<()> {
     conn.execute(
-        "UPDATE usuario SET senha_hash = ?2, atualizado_em = ?3 WHERE id = ?1",
+        "UPDATE usuario SET senha_hash = ?2, atualizado_em = ?3 WHERE id = ?1 AND senha_hash IS NOT ?2",
         params![id, MARCADOR_DE_GERENTE, tempo::agora()],
     )?;
     Ok(())
+}
+
+/// 017 (T005; desenho v2.2, A4): a linha guarda uma senha de operador que se lê? Não para o marcador de gerente, para o
+/// aviso de que a senha falta definir e para um valor que não se lê: aí o login explica o que fazer, em vez de um erro
+/// técnico.
+pub fn tem_senha_de_operador(conn: &Connection, id: &str) -> Resultado<bool> {
+    let guardada = conn
+        .query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [id], |l| {
+            Ok(match l.get_ref(0)? {
+                rusqlite::types::ValueRef::Text(t) => std::str::from_utf8(t).ok().map(str::to_string),
+                _ => None,
+            })
+        })
+        .optional()?
+        .ok_or_else(|| Erro::NaoEncontrado("Usuário".into()))?;
+    Ok(guardada.is_some_and(|h| PasswordHash::new(&h).is_ok()))
+}
+
+/// 017 (T004; desenho v2.1, N-2, passo 4b): a linha de quem deixou de ser gerente, com a senha de operador que a pessoa
+/// criou na saída. Vai ao log (diferente do passo único): depois dela, vale nos outros computadores como qualquer
+/// redefinição de senha, e uma mudança mais antiga da linha não volta.
+pub fn voltar_a_operador(conn: &Connection, id: &str, senha_hash: &str) -> Resultado<()> {
+    conn.execute(
+        "UPDATE usuario SET senha_hash = ?2, gerente = 0, ativo = 1, atualizado_em = ?3 WHERE id = ?1",
+        params![id, senha_hash, tempo::agora()],
+    )?;
+    Ok(())
+}
+
+/// 017 (T004): o resumo de uma senha de operador, com os parâmetros fixos (a saída de um gerente o leva no evento).
+pub fn resumo_da_senha(senha: &str) -> Resultado<String> {
+    gerar_hash(senha)
 }
 
 /// 010 (T017, B-25): a senha confere com o resumo de operador da linha? Sem resumo (o marcador) ou com um resumo que não
@@ -144,10 +208,25 @@ pub fn senha_igual_a_de_operador(conn: &Connection, id: &str, senha: &str) -> Re
 
 /// Altera nome, situação (ativo) e, se informada, a senha.
 pub fn alterar(conn: &Connection, id: &str, nome: &str, ativo: bool, nova_senha: Option<&str>) -> Resultado<Usuario> {
+    let de_gerente = tem_conta_de_gerente(conn, id)?;
+    alterar_com(conn, id, nome, ativo, nova_senha, de_gerente, &NomesDasContas::default())
+}
+
+/// 017 (T004; desenho v2.1, N-1): o [`alterar`] de quem sabe, pelo estado das contas, se a linha é de um gerente
+/// (`de_gerente`). Um marcador sem conta não impede um gerente de definir a senha da pessoa.
+pub fn alterar_com(
+    conn: &Connection,
+    id: &str,
+    nome: &str,
+    ativo: bool,
+    nova_senha: Option<&str>,
+    de_gerente: bool,
+    nomes: &NomesDasContas,
+) -> Resultado<Usuario> {
     let atual = buscar(conn, id)?;
-    // 010 (T018; desenho A §8.1 e §8.2, M-17): a linha de um gerente da Beta (com conta, o marcador no `senha_hash`)
-    // não é desativada nem tem a senha redefinida por aqui (a A não tem saída; a senha do gerente é a do cadeado).
-    if tem_conta_de_gerente(conn, id)? {
+    // 010 (T018; desenho A §8.1 e §8.2, M-17): a linha de um gerente da Beta (com conta) não é desativada nem tem a senha
+    // redefinida por aqui (a saída tem a ação dela; a senha do gerente é a do cadeado).
+    if de_gerente {
         if atual.ativo && !ativo {
             return Err(Erro::campo("ativo", TEXTO_NAO_DESATIVA_GERENTE));
         }
@@ -155,7 +234,7 @@ pub fn alterar(conn: &Connection, id: &str, nome: &str, ativo: bool, nova_senha:
             return Err(Erro::campo("senha", TEXTO_NAO_REDEFINE_GERENTE));
         }
     }
-    let nome = validar_nome(conn, nome, Some(id))?;
+    let nome = validar_nome(conn, nome, Some(id), nomes)?;
     if atual.ativo && !ativo {
         let outros_ativos: i64 =
             conn.query_row("SELECT COUNT(*) FROM usuario WHERE ativo = 1 AND id <> ?1", [id], |l| l.get(0))?;
@@ -290,16 +369,99 @@ pub(crate) fn conferir_gerente_com_hash(conn: &Connection, senha: &str) -> Resul
     Ok(None)
 }
 
+/// O máximo de letras de um nome.
+const NOME_MAXIMO: usize = 40;
+/// O fim do nome do cadastro que outro substituiu.
+const ANTIGA: &str = " (antiga)";
+
+/// O `nome` com o `fim`, cortado para caber no máximo.
+fn com_fim(nome: &str, fim: &str) -> String {
+    let base: String = nome.chars().take(NOME_MAXIMO - fim.chars().count()).collect();
+    format!("{}{fim}", base.trim_end())
+}
+
+/// O nome digitado para um cadastro que outro substituiu não cabe com o "(antiga)" no fim.
+pub const TEXTO_NOME_DE_ANTIGA: &str =
+    "Esta conta tem outra no lugar dela, e o nome termina com '(antiga)'. Use no máximo 31 letras antes disso.";
+
+/// O nome sem o "(antiga)" do fim, se ele tem (com ou sem o número de um repetido: "Bia (antiga) (2)"; e como a pessoa o
+/// digitar: "Bia (Antiga)").
+fn sem_antiga(nome: &str) -> Option<&str> {
+    let sem_numero = nome
+        .strip_suffix(')')
+        .and_then(|n| n.trim_end_matches(|c: char| c.is_ascii_digit()).strip_suffix(" ("))
+        .unwrap_or(nome);
+    let corte = sem_numero.len().checked_sub(ANTIGA.len())?;
+    sem_numero.get(corte..).filter(|fim| fim.eq_ignore_ascii_case(ANTIGA)).map(|_| &sem_numero[..corte])
+}
+
+/// O nome que uma pessoa digitou para o cadastro que outro substituiu: ganha o "(antiga)" já na gravação, e a troca de dados não
+/// tem o que mudar depois. O que não cabe é recusado, nunca cortado.
+fn nome_digitado_para_antiga(nome: String) -> Resultado<String> {
+    let com_antiga = match sem_antiga(&nome) {
+        Some(_) => return Ok(nome),
+        None => format!("{nome}{ANTIGA}"),
+    };
+    if texto::tamanho(&com_antiga) > NOME_MAXIMO {
+        return Err(Erro::campo("nome", TEXTO_NOME_DE_ANTIGA));
+    }
+    Ok(com_antiga)
+}
+
+/// 017 (T008; v2.1, N-8; v2.2, A11): o nome do cadastro que outro substituiu: "Bia (antiga)" e, se já houver um assim, "Bia
+/// (antiga) (2)". O que já tem o "(antiga)" e não repete nenhum fica como está.
+fn nome_de_antiga(nome: &str, usado: impl Fn(&str) -> bool) -> String {
+    let base = match sem_antiga(nome) {
+        Some(_) if !usado(nome) => return nome.to_string(),
+        Some(base) => base,
+        None => nome,
+    };
+    let mut final_ = com_fim(base, ANTIGA);
+    let mut n = 2;
+    while usado(&final_) {
+        final_ = com_fim(base, &format!("{ANTIGA} ({n})"));
+        n += 1;
+    }
+    final_
+}
+
+fn renomear(conn: &Connection, id: &str, nome: &str) -> Resultado<()> {
+    conn.execute("UPDATE usuario SET nome = ?2, atualizado_em = ?3 WHERE id = ?1", params![id, nome, tempo::agora()])?;
+    Ok(())
+}
+
+/// 017 (T008; v2.1, N-8): o cadastro `id` passa a ser o antigo, e o nome dele fica livre para o novo. Vai ao registro das
+/// alterações, e assim chega a todos os computadores.
+pub fn marcar_antiga(conn: &Connection, id: &str, nomes: &NomesDasContas) -> Resultado<Usuario> {
+    let atual = buscar(conn, id)?;
+    let outros: BTreeSet<String> = listar(conn, false)?
+        .into_iter()
+        .filter(|u| u.id != id && !nomes.sairam.contains(&u.id))
+        .map(|u| texto::normalizar(&u.nome))
+        .collect();
+    let nome = nome_de_antiga(&atual.nome, |n| outros.contains(&texto::normalizar(n)));
+    if nome != atual.nome {
+        renomear(conn, id, &nome)?;
+    }
+    buscar(conn, id)
+}
+
 /// Depois de juntar os dados dos caixas, dois usuários podem ter ficado com o
 /// mesmo nome (criados ao mesmo tempo em caixas diferentes). O mais novo
 /// ganha um número no fim: "Maria (2)". Todos os caixas escolhem o mesmo
 /// usuário e o mesmo nome, então o resultado é igual em todos.
-pub fn resolver_nomes_repetidos(conn: &Connection) -> Resultado<usize> {
+///
+/// 017 (T008; N-7, N-8 e v2.2, A2): quem saiu da loja fica de fora (o nome dele está livre); e o cadastro que outro substituiu
+/// vem por último: é ele que muda, para "Nome (antiga)", nunca o novo, seja qual for o mais velho. Com ou sem repetição: se o
+/// "(antiga)" perdeu para outra mudança da mesma linha, volta.
+pub fn resolver_nomes_repetidos(conn: &Connection, nomes: &NomesDasContas) -> Resultado<usize> {
     let mut c = conn.prepare("SELECT id, nome FROM usuario ORDER BY criado_em, id")?;
     let todos: Vec<(String, String)> = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
+    let todos = todos.into_iter().filter(|(id, _)| !nomes.sairam.contains(id));
+    let (antigas, outros): (Vec<_>, Vec<_>) = todos.partition(|(id, _)| nomes.antigas.contains(id));
     let mut usados: Vec<String> = Vec::new();
     let mut mudados = 0;
-    for (id, nome) in todos {
+    for (id, nome) in outros {
         let mut final_ = nome.clone();
         let mut n = 2;
         while usados.contains(&texto::normalizar(&final_)) {
@@ -309,17 +471,22 @@ pub fn resolver_nomes_repetidos(conn: &Connection) -> Resultado<usize> {
         }
         usados.push(texto::normalizar(&final_));
         if final_ != nome {
-            conn.execute(
-                "UPDATE usuario SET nome = ?2, atualizado_em = ?3 WHERE id = ?1",
-                params![id, final_, tempo::agora()],
-            )?;
+            renomear(conn, &id, &final_)?;
+            mudados += 1;
+        }
+    }
+    for (id, nome) in antigas {
+        let final_ = nome_de_antiga(&nome, |n| usados.contains(&texto::normalizar(n)));
+        usados.push(texto::normalizar(&final_));
+        if final_ != nome {
+            renomear(conn, &id, &final_)?;
             mudados += 1;
         }
     }
     Ok(mudados)
 }
 
-fn segundos_agora() -> i64 {
+pub(crate) fn segundos_agora() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
@@ -351,16 +518,33 @@ pub fn limpar_falhas(conn: &Connection, id: &str) -> Resultado<()> {
     Ok(())
 }
 
-fn validar_nome(conn: &Connection, nome: &str, id_atual: Option<&str>) -> Resultado<String> {
-    let nome = texto::limpar(nome);
-    if texto::tamanho(&nome) < 2 {
+fn validar_nome(conn: &Connection, nome: &str, id_atual: Option<&str>, nomes: &NomesDasContas) -> Resultado<String> {
+    let mut nome = texto::limpar(nome);
+    let antiga = id_atual.is_some_and(|id| nomes.antigas.contains(id));
+    // Só o "(antiga)", sem um nome antes, também não é um nome.
+    let com_espaco = format!(" {nome}");
+    let so_o_nome = sem_antiga(&com_espaco).filter(|_| antiga).unwrap_or(&nome);
+    if texto::tamanho(so_o_nome.trim()) < 2 {
         return Err(Erro::campo("nome", "Digite o nome (pelo menos 2 letras)."));
     }
-    if texto::tamanho(&nome) > 40 {
+    if antiga {
+        nome = nome_digitado_para_antiga(nome)?;
+    }
+    if texto::tamanho(&nome) > NOME_MAXIMO {
         return Err(Erro::campo("nome", "Use no máximo 40 letras no nome."));
     }
     let normalizado = texto::normalizar(&nome);
+    // 017 (T008; N-7): o nome de quem saiu da loja está livre, e quem saiu continua com o dele, mesmo que outra pessoa já o
+    // use. Para mudar, vale a regra de todos: não pode ser o de outra pessoa.
+    if let Some(id) = id_atual.filter(|id| nomes.sairam.contains(*id)) {
+        if texto::normalizar(&buscar(conn, id)?.nome) == normalizado {
+            return Ok(nome);
+        }
+    }
     for outro in listar(conn, false)? {
+        if nomes.sairam.contains(&outro.id) {
+            continue;
+        }
         if Some(outro.id.as_str()) != id_atual && texto::normalizar(&outro.nome) == normalizado {
             return Err(Erro::campo("nome", "Já existe um usuário com esse nome."));
         }
@@ -476,6 +660,41 @@ fn gerar_hash(senha: &str) -> Resultado<String> {
 mod testes {
     use super::*;
 
+    /// 017 (ressalva 4 da fase C): marcar de novo a linha que já tem o marcador não muda nada: nem a data, nem o log (cada
+    /// versão nova viajaria para todos os computadores e passaria na frente de uma mudança de verdade).
+    #[test]
+    fn f017_marcar_gerente_de_novo_nao_grava_outra_versao() {
+        let b = Banco::em_memoria().unwrap();
+        let id = criar(&b.conn, &b.dispositivo, "Ana", "caixa-1111", true).unwrap().id;
+        b.conn.execute("UPDATE usuario SET atualizado_em = '2026-01-01T00:00:00Z' WHERE id = ?1", [&id]).unwrap();
+        let retrato = || -> (String, String, i64) {
+            let sql = "SELECT senha_hash, atualizado_em, (SELECT COUNT(*) FROM alteracao) FROM usuario WHERE id = ?1";
+            b.conn.query_row(sql, [&id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).unwrap()
+        };
+        let antes = retrato();
+        marcar_gerente(&b.conn, &id).unwrap();
+        let marcada = retrato();
+        assert_eq!((marcada.0.as_str(), marcada.2), (MARCADOR_DE_GERENTE, antes.2 + 1), "a primeira grava uma versão");
+        assert_ne!(marcada.1, antes.1);
+        b.conn.execute("UPDATE usuario SET atualizado_em = '2026-01-02T00:00:00Z' WHERE id = ?1", [&id]).unwrap();
+        let antes = retrato();
+        marcar_gerente(&b.conn, &id).unwrap();
+        assert_eq!(retrato(), antes, "a segunda não grava nada");
+    }
+
+    /// 017 (T005; desenho v2.2, A4): só uma senha que se lê é uma senha de operador; e um usuário que não existe é dito.
+    #[test]
+    fn f017_a_linha_tem_uma_senha_de_operador() {
+        let b = Banco::em_memoria().unwrap();
+        let id = criar(&b.conn, &b.dispositivo, "Ana", "caixa-1111", true).unwrap().id;
+        assert!(tem_senha_de_operador(&b.conn, &id).unwrap());
+        for ruim in [MARCADOR_DE_GERENTE, SEM_SENHA_DEFINIDA, "", "$argon2id$estragado"] {
+            b.conn.execute("UPDATE usuario SET senha_hash = ?2 WHERE id = ?1", [&id, ruim]).unwrap();
+            assert!(!tem_senha_de_operador(&b.conn, &id).unwrap(), "{ruim:?}");
+        }
+        assert!(matches!(tem_senha_de_operador(&b.conn, "ninguem"), Err(Erro::NaoEncontrado(_))));
+    }
+
     /// F-02: os parâmetros escritos dão a mesma chave de antes (a rede e os
     /// backups de versões anteriores continuam abrindo).
     #[test]
@@ -560,6 +779,38 @@ mod testes {
         assert!(definir_gerente(&b.conn, &g.id, false).unwrap());
     }
 
+    /// 017 (T008): a regra dos nomes com o que as contas dos gerentes dizem. O cadastro antigo vem por último, seja qual for o
+    /// mais velho; dois antigos nunca ficam iguais; e quem saiu da loja não entra na conta.
+    #[test]
+    fn os_nomes_dos_cadastros_antigos() {
+        let por = |linhas: &[(&str, &str)], antigas: &[&str], sairam: &[&str]| -> Vec<String> {
+            let b = Banco::em_memoria().unwrap();
+            for (i, (id, nome)) in linhas.iter().enumerate() {
+                let sql = "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
+                           VALUES (?1, ?2, 'x', 1, ?3, ?3, 'outro')";
+                b.conn.execute(sql, params![id, nome, format!("2026-01-0{}", i + 1)]).unwrap();
+            }
+            let conjunto = |ids: &[&str]| ids.iter().map(|i| i.to_string()).collect::<BTreeSet<_>>();
+            let nomes = NomesDasContas { antigas: conjunto(antigas), sairam: conjunto(sairam) };
+            resolver_nomes_repetidos(&b.conn, &nomes).unwrap();
+            assert_eq!(resolver_nomes_repetidos(&b.conn, &nomes).unwrap(), 0, "a segunda vez não muda nada");
+            linhas.iter().map(|(id, _)| buscar(&b.conn, id).unwrap().nome).collect()
+        };
+        let bias = [("a", "Bia"), ("b", "Bia"), ("c", "BIA")];
+        assert_eq!(por(&bias, &["a"], &[]), ["Bia (antiga)", "Bia", "BIA (2)"], "o mais velho é que muda");
+        assert_eq!(por(&bias, &["a", "b"], &[]), ["Bia (antiga)", "Bia (antiga) (2)", "BIA"]);
+        assert_eq!(por(&bias, &["b"], &["a"]), ["Bia", "Bia (antiga)", "BIA"], "o nome de quem saiu está livre");
+        let iguais = [("a", "Bia (antiga)"), ("b", "Bia (antiga)"), ("c", "Bia")];
+        assert_eq!(por(&iguais, &["a", "b"], &[]), ["Bia (antiga)", "Bia (antiga) (2)", "Bia"]);
+        assert_eq!(
+            por(&iguais, &["a"], &[]),
+            ["Bia (antiga) (2)", "Bia (antiga)", "Bia"],
+            "o de um cadastro comum fica"
+        );
+        // Sem repetir, o cadastro antigo recebe o "(antiga)" assim mesmo.
+        assert_eq!(por(&[("a", "Bia"), ("b", "Ana")], &["a"], &[]), ["Bia (antiga)", "Ana"]);
+    }
+
     #[test]
     fn nomes_repetidos_depois_de_juntar() {
         let b = Banco::em_memoria().unwrap();
@@ -572,10 +823,10 @@ mod testes {
                 [&a.id],
             )
             .unwrap();
-        assert_eq!(resolver_nomes_repetidos(&b.conn).unwrap(), 1);
+        assert_eq!(resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap(), 1);
         assert_eq!(buscar(&b.conn, &a.id).unwrap().nome, "Maria");
         assert_eq!(buscar(&b.conn, "zzz").unwrap().nome, "MARIA (2)");
-        assert_eq!(resolver_nomes_repetidos(&b.conn).unwrap(), 0);
+        assert_eq!(resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap(), 0);
     }
 
     #[test]

@@ -23,11 +23,18 @@ QtObject {
         copias = ({})
     }
 
+    // Só as cópias que ficam, num objeto novo: o mesmo objeto não aguenta muitas chaves saindo com `delete` (no Qt 6.8.3,
+    // o programa cai).
+    function soAsQue(fica) {
+        const novas = {}
+        for (const chave of Object.keys(copias))
+            if (fica(chave))
+                novas[chave] = copias[chave]
+        copias = novas
+    }
+
     function esquecer(id) {
-        for (const chave of Object.keys(copias)) {
-            if (copias[chave] === id)
-                delete copias[chave]
-        }
+        soAsQue(chave => copias[chave] !== id)
     }
 
     function preservar(d) {
@@ -66,7 +73,7 @@ QtObject {
                 }
 
                 // A leitura comprovou que a cópia saiu ou foi modificada.
-                delete copias[chave]
+                soAsQue(k => k !== chave)
             }
 
             const copia = Object.assign({}, d, {

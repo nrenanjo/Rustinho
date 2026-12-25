@@ -31,6 +31,8 @@ Linha {
 
     Campo {
         id: campoMontadora
+        corretor: "produto_salvar"
+        valorEnviado: d => d.aplicacoes[linha.index].montadora
         dica: "Montadora"
         maximo: 40
         sugestoes: linha.sugestoesMontadora
@@ -39,6 +41,8 @@ Linha {
     }
     Campo {
         id: campoModelo
+        corretor: "produto_salvar"
+        valorEnviado: d => d.aplicacoes[linha.index].modelo
         dica: "Modelo (ex.: Gol G5)"
         maximo: 40
         sugestoes: linha.sugestoesModelo
@@ -47,6 +51,8 @@ Linha {
     }
     Campo {
         id: campoMotor
+        corretor: "produto_salvar"
+        valorEnviado: d => d.aplicacoes[linha.index].motor
         dica: "Motor"
         maximo: 30
         Layout.preferredWidth: 104

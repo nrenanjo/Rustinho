@@ -532,6 +532,7 @@ FocusScope {
                           tela.ficha.vendaNumero ? "venda " + tela.ficha.vendaNumero : ""].filter(x => !!x).join(" · ")
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado && tela.rascunhoStatus !== ""
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -539,6 +540,7 @@ FocusScope {
                 Layout.rightMargin: 6
             }
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado
                 text: "Não salvo"
                 color: Tema.vermelhoNo(palette.window)
@@ -657,6 +659,7 @@ FocusScope {
 
         // Celular: uma parte de cada vez, escolhida nas pílulas.
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito && (true)
             modelo: [{ id: "carro", nome: "Carro e cliente" }, { id: "pecas", nome: "Peças e serviços" }]
             atual: tela.parte
@@ -709,6 +712,9 @@ FocusScope {
                             }
                             Campo {
                                 id: veiculo
+                                corretor: "os_salvar"
+                                valorEnviado: d => d.id === tela.osId && d.veiculo
+                                participa: tela.visible
                                 rotulo: "Carro"
                                 dica: "Gol G5 1.6 2012"
                                 maximo: 60
@@ -797,6 +803,9 @@ FocusScope {
                         Layout.fillWidth: true
                         AreaTexto {
                             id: defeito
+                            corretor: "os_salvar"
+                            valorEnviado: d => d.id === tela.osId && d.defeito
+                            participa: tela.visible
                             dica: "Ex.: barulho ao frear, luz da injeção acesa"
                             Layout.fillWidth: true
                             onEditado: tela.mudou()
@@ -804,6 +813,9 @@ FocusScope {
                         Rotulo { text: "Diagnóstico (o que o mecânico achou)" }
                         AreaTexto {
                             id: diagnostico
+                            corretor: "os_salvar"
+                            valorEnviado: d => d.id === tela.osId && d.diagnostico
+                            participa: tela.visible
                             dica: "Ex.: pastilhas no fim e disco riscado"
                             Layout.fillWidth: true
                             onEditado: tela.mudou()
@@ -878,6 +890,9 @@ FocusScope {
                         Rotulo { text: "Observações (saem na OS impressa)" }
                         AreaTexto {
                             id: observacoes
+                            corretor: "os_salvar"
+                            valorEnviado: d => d.id === tela.osId && d.observacoes
+                            participa: tela.visible
                             dica: "Ex.: cliente pediu para guardar as peças velhas"
                             Layout.fillWidth: true
                             onEditado: tela.mudou()
@@ -1013,6 +1028,9 @@ FocusScope {
                             }
                             Campo {
                                 id: descricaoServico
+                                corretor: "os_salvar"
+                                valorEnviado: d => d.id === tela.osId && d.itens[li.index].tipo === "servico" && d.itens[li.index].descricao
+                                participa: tela.visible
                                 objectName: "descricaoDoItemDaOs"
                                 visible: li.servico
                                 texto: li.e.descricao || ""
@@ -1200,7 +1218,8 @@ FocusScope {
                         }
                     }
                 }
-                TextoErro { text: tela.calc && tela.calc.erro && tela.alterado ? tela.calc.erro : ""; Layout.fillWidth: true; Layout.topMargin: 10 }
+                // Também na ordem que só abriu: a antiga, salva antes de uma regra, já diz o que corrigir.
+                TextoErro { text: tela.calc && !tela.travada ? tela.calc.erro || "" : ""; Layout.fillWidth: true; Layout.topMargin: 10 }
 
                 // Outras vezes que o carro veio
                 Text {

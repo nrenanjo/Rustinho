@@ -84,10 +84,16 @@ def main():
             xdo("key", "Return")
             time.sleep(1.5)
             textos = r.textos()
-            ok = caixas_abertos(pasta) == 1 and tem(textos, "Fechar o caixa?")
-            print(("✔ " if ok else "✘ ") + "caixa: o Enter não confirma a pergunta (o caixa continua aberto)"
+            # A pergunta nasce com a seta escolhida (024, 05 §8): o Enter volta, sem fechar o caixa nem apagar o contado.
+            ok = caixas_abertos(pasta) == 1 and not tem(textos, "Fechar o caixa?") and tem(textos, "Fechar e imprimir")
+            print(("✔ " if ok else "✘ ") + "caixa: o Enter não confirma a pergunta (volta, e o caixa continua aberto)"
                   + ("" if ok else f" (foto: {r.foto('-3')})"))
             tudo_certo &= ok
+            if not r.clicar("Fechar e imprimir"):
+                raise RuntimeError(f"não achei o botão Fechar e imprimir depois do Enter (veja {r.saida})")
+            time.sleep(1.5)
+            tudo_certo &= conferir("caixa: a pergunta volta com o mesmo contado", r.foto("-4"), r.textos(),
+                                   tem=["Fechar o caixa?", "Contado: R$ 150,00"])
             xdo("key", "Escape")
             time.sleep(1)
             ok = caixas_abertos(pasta) == 1
@@ -272,7 +278,7 @@ def main():
             r.fechar()
 
         # ---- A3. Fechar o caixa de verdade pelo teclado (B-N3 da revisão R2): na pergunta, o Tab chega ao botão
-        # (o primeiro Tab para na seta de desistir) e o Enter ali confirma; o caixa fecha. Por último, porque fecha. ----
+        # (o foco nasce na seta de desistir) e o Enter ali confirma; o caixa fecha. Por último, porque fecha. ----
         r = Rustinho(pasta, "TelaCaixa", {}, fotos, "r8-fechar-de-verdade")
         try:
             r.entrar("Ana")
@@ -284,8 +290,6 @@ def main():
             if not r.clicar("Fechar e imprimir"):
                 raise RuntimeError(f"não achei o botão Fechar e imprimir (veja {r.saida})")
             time.sleep(1.5)
-            xdo("key", "Tab")
-            time.sleep(0.3)
             xdo("key", "Tab")
             time.sleep(0.3)
             xdo("key", "Return")

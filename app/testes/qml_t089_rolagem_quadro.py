@@ -12,6 +12,10 @@ Roda no `qmltestrunner` do Qt 6 (offscreen), com o `Movimento.qml` real da cópi
   6. A expressão `apiDoDesenho` do Main.qml lê a api de verdade (no 6.8.3, lida direto na janela, vem indefinida).
   7. Pelo quadro, a rolagem leva o tempo planejado (o tempo do quadro vem em segundos).
   8. A escolha automática com cada api, trocada no teste (o offscreen é sempre Software).
+  9. A janela que fecha antes do aviso de que a rolagem acabou: ninguém procura mais nada nela.
+
+Sem a linha de desenho própria (`QSG_RENDER_LOOP=threaded`): com ela, o desenho pelo processador do Qt trava ao fechar a
+janela do caso 6 (20 de 30 no 6.12, com o computador ocupado; sem ela, 0 de 100), e nenhum caso daqui precisa dela.
 
 Uso:
     python3 app/testes/qml_t089_rolagem_quadro.py [raiz do projeto]
@@ -41,16 +45,25 @@ TestCase {
         height: 400
         contentWidth: 400
         contentHeight: 3200
-        Item { width: 400; height: 3200 }
+        Item {
+            width: 400; height: 3200
+            property Item visivel: Item { parent: area.contentItem; y: 100; width: 400; height: 40 }
+        }
     }
+    ListView { id: linhas; width: 400; height: 100; model: 60; delegate: Item { width: 400; height: 40 } }
 
     Movimento { id: mov }
+    // Os quadros que a janela deu enquanto a rolagem andava: o computador ocupado dá menos quadros, e a rolagem também.
+    FrameAnimation { id: quadros; running: mov.ativo && mov.porQuadro; property int vistos: 0; onTriggered: ++vistos }
+    // E as marcas de um relógio igual ao do programa, no mesmo tempo.
+    Timer { id: compasso; interval: 16; repeat: true; running: mov.ativo; property int marcas: 0; onTriggered: ++marcas }
 
     function init() {
         failOnWarning(/TypeError|ReferenceError/)
         mov.cancelar(true)
         mov.pulsoForcado = ""
         mov.passosPorQuadro = 0
+        quadros.vistos = compasso.marcas = 0
         Tema.modoMovimento = "desligado"
         Tema.movimentoReduzidoSistema = false
         area.contentY = 0
@@ -64,12 +77,20 @@ TestCase {
     }
 
     function rolar(destino) {
-        const r = { terminou: false, interrompido: true, passos: 0 }
+        const r = { terminou: false, interrompido: true, passos: 0, horas: [], esmaeceu: 1 }
+        // Anotada a cada mudança: olhar de tempos em tempos perdia o esmaecimento, que dura menos de 100 ms.
+        const anotar = () => r.esmaeceu = Math.min(r.esmaeceu, area.opacity)
+        area.opacityChanged.connect(anotar)
         mov.rolarSuave(area, destino, {
-            aoAtualizar: () => { r.passos++ },
-            aoTerminar: (i) => { r.terminou = true; r.interrompido = i }
+            aoAtualizar: () => { r.passos++; r.horas.push(Date.now()) },
+            aoTerminar: (i) => { r.terminou = true; r.interrompido = i; area.opacityChanged.disconnect(anotar) }
         })
         return r
+    }
+
+    function umPassoPorQuadro() {
+        verify(mov.passosPorQuadro >= 2 && Math.abs(mov.passosPorQuadro - quadros.vistos) <= 1,
+               mov.passosPorQuadro + " passos em " + quadros.vistos + " quadros")
     }
 
     function test_1_pelo_quadro() {
@@ -79,7 +100,7 @@ TestCase {
         tryVerify(() => r.terminou, 4000, "a rolagem pelo quadro não terminou")
         verify(!r.interrompido)
         verify(Math.abs(area.contentY - 500) <= 1, "destino errado: " + area.contentY)
-        verify(mov.passosPorQuadro >= 5, "poucos passos pelo quadro: " + mov.passosPorQuadro)
+        umPassoPorQuadro()
         // Cada passo de tela veio de um quadro: o relógio não andou junto.
         compare(r.passos, mov.passosPorQuadro, "passos de tela (" + r.passos + ") diferentes dos passos do quadro")
         compare(area.opacity, 1)
@@ -92,13 +113,13 @@ TestCase {
         tryVerify(() => r.terminou, 4000, "a rolagem pelo relógio não terminou")
         verify(Math.abs(area.contentY - 500) <= 1, "destino errado: " + area.contentY)
         compare(mov.passosPorQuadro, 0, "no software nenhum passo vem do quadro")
-        verify(r.passos >= 5, "poucos passos pelo relógio: " + r.passos)
+        verify(r.passos >= 2 && Math.abs(r.passos - compasso.marcas) <= 1, r.passos + " passos em " + compasso.marcas + " marcas do relógio")
     }
 
     function test_3_o_quadro_rapido_anda_no_tempo_dele() {
         mov.pulsoForcado = "quadro"
         const r = rolar(500)
-        tryVerify(() => mov.passosPorQuadro >= 1, 2000, "o primeiro quadro não chegou")
+        mov._passo(16)  // o primeiro passo, sem devolver a vez à janela: nenhum quadro de verdade entra no meio da conta
         verify(mov.ativo)
         const antes = mov.decorridoMs
         mov._passo(7)
@@ -109,18 +130,13 @@ TestCase {
 
     function test_4_grande_distancia_pelo_quadro() {
         mov.pulsoForcado = "quadro"
-        let viuFade = false
         const r = rolar(2400)
         compare(mov.estado, "fadeOut")
-        tryVerify(() => {
-            if (area.opacity <= 0.2)
-                viuFade = true
-            return r.terminou
-        }, 5000, "a rolagem longa pelo quadro não terminou")
-        verify(viuFade, "não esmaeceu")
+        tryVerify(() => r.terminou, 5000, "a rolagem longa pelo quadro não terminou")
+        verify(r.esmaeceu <= 0.2, "não esmaeceu: " + r.esmaeceu)
         verify(Math.abs(area.contentY - 2400) <= 1, "destino errado: " + area.contentY)
         compare(area.opacity, 1)
-        verify(mov.passosPorQuadro >= 5)
+        umPassoPorQuadro()
     }
 
     function test_5_modo_automatico() {
@@ -141,8 +157,31 @@ TestCase {
         tryVerify(() => r.terminou, 6000, "a rolagem pelo quadro não terminou")
         const levou = Date.now() - inicio
         console.info("T089_TEMPO: planejado " + planejado + " ms, levou " + levou + " ms")
-        verify(levou >= 0.5 * planejado && levou <= 3 * planejado,
-               "planejado " + planejado + " ms, levou " + levou + " ms")
+        verify(levou >= 0.5 * planejado, "planejado " + planejado + " ms, levou " + levou + " ms")
+        // Com o computador ocupado o último quadro pode demorar, mas nenhum outro passa do tempo planejado.
+        const antes = r.horas.length > 1 ? r.horas[r.horas.length - 2] - r.horas[0] : 0
+        verify(antes <= planejado + 20, "planejado " + planejado + " ms, e em " + antes + " ms ainda andava")
+    }
+
+    // O aviso de que a rolagem acabou sai no fim da vez. Se a janela fechou antes, ele não procura mais nada nela.
+    function test_9_fechar_antes_do_aviso() {
+        Tema.modoMovimento = "ligado"  // sem movimento, os três caminhos avisam na hora
+        const c = Qt.createComponent("rustinho/Movimento.qml")
+        compare(c.status, Component.Ready, c.errorString())
+        const pedidos = {
+            "já à vista": m => m.rolarAteItem(area, area.contentItem.children[0].visivel, 24, () => {}),
+            "rolar": m => m.rolarSuave(area, 500, { aoTerminar: () => {} }),
+            "na lista": m => m.rolarAteIndice(linhas, 30, ListView.Beginning, () => {})
+        }
+        for (const qual in pedidos) {
+            const m = c.createObject(area)
+            let pediu = false
+            const t = Qt.createQmlObject("import QtQml; Timer { interval: 1; running: true }", area)
+            t.triggered.connect(() => { pediu = true; m.destroy(); pedidos[qual](m) })
+            tryVerify(() => pediu, 5000, qual)
+            t.destroy()
+            wait(20)
+        }
     }
 
     // Revisão T089 (m1): a escolha automática com cada desenho. O offscreen é sempre Software, então a api é trocada.
@@ -156,7 +195,7 @@ TestCase {
         mov.apiDoDesenho = GraphicsInfo.OpenGL
         const r = rolar(300)
         tryVerify(() => r.terminou, 4000, "a rolagem com a api OpenGL não terminou")
-        verify(mov.passosPorQuadro >= 5, "com a api OpenGL não andou pelo quadro: " + mov.passosPorQuadro)
+        umPassoPorQuadro()
         compare(r.passos, mov.passosPorQuadro)
         mov.apiDoDesenho = Qt.binding(() => mov.GraphicsInfo.api)
     }
@@ -219,7 +258,7 @@ def main():
             f.write(TESTE.replace("__EXPR_API__", expressao_api()))
         r = subprocess.run(
             [qmltestrunner, "-import", pasta, "-input", arquivo],
-            env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QSG_RENDER_LOOP="threaded"),
+            env=dict({k: v for k, v in os.environ.items() if k != "QSG_RENDER_LOOP"}, QT_QPA_PLATFORM="offscreen"),
             capture_output=True, text=True, errors="replace",
         )
         print(r.stdout + r.stderr)

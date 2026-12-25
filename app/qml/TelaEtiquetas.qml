@@ -13,7 +13,8 @@ FocusScope {
     // Vindo da peça ou da compra.
     property string produtoId: ""
     property string compraId: ""
-    // [{ etiqueta: {...}, quantidade: n }]
+    // [{ etiqueta: {...}, quantidade: n, edicao: "texto" }]. `edicao` só existe enquanto o que está escrito no campo
+    // não é uma quantidade que dê para imprimir (vazio, "2.50", acima do limite): fica guardado como a pessoa deixou.
     property var itens: []
     // Caso 4 da navegação contextual (0.9.18): as peças que a pessoa quis e
     // que não saem agora (código a definir ou que leva a outra peça), com a
@@ -35,10 +36,27 @@ FocusScope {
     // A quantidade digitada muda o item no lugar (mudarQuantidade) e soma 1
     // aqui, para o total refazer a conta sem trocar a lista.
     property int versaoDasQuantidades: 0
-    readonly property int total: {
+    // O limite de cada impressão, somando as peças (o mesmo de `montar`, em nucleo/src/catalogo/etiquetas.rs).
+    readonly property int maximoPorImpressao: 5000
+    readonly property double soma: {
         versaoDasQuantidades
-        return itens.reduce((s, i) => s + (i.quantidade || 0), 0)
+        return itens.reduce((s, i) => s + i.quantidade, 0)
     }
+    // O que falta acertar antes de imprimir: primeiro a quantidade pela metade, depois o que passa do limite.
+    readonly property var pelaMetade: {
+        versaoDasQuantidades
+        return itens.find(i => i.edicao !== undefined && lerQuantidade(i.edicao) === null)
+    }
+    readonly property bool passouDoLimite: {
+        versaoDasQuantidades
+        return !pelaMetade && (soma > maximoPorImpressao || itens.some(i => i.edicao !== undefined))
+    }
+    readonly property string acerto: pelaMetade
+        ? "Complete a quantidade de " + pelaMetade.etiqueta.nome + ", como 12 ou 2.500. Se não for imprimir, digite 0."
+        : passouDoLimite ? "Cada impressão leva até " + milhar(maximoPorImpressao)
+                           + " etiquetas. Diminua a quantidade agora e imprima o restante depois." : ""
+    // As etiquetas que saem agora: o topo, o botão, a folha em miniatura e o pedido usam este mesmo número.
+    readonly property int total: acerto === "" ? soma : 0
     readonly property int folhas: total > 0 ? Math.ceil((inicio - 1 + total) / porFolha) : 0
 
     // 016 T081 F1 (dono, 09/12, "nada se perde"): a lista montada fica guardada nos Rascunhos. O ponto de partida é
@@ -60,7 +78,8 @@ FocusScope {
     function retratoDaLista() {
         const todas = itens.concat(bloqueadas)
         return {
-            itens: todas.filter(i => (i.quantidade || 0) > 0).map(i => ({ produtoId: i.etiqueta.produtoId, quantidade: i.quantidade })),
+            itens: todas.map(i => Object.assign({ produtoId: i.etiqueta.produtoId, quantidade: i.quantidade },
+                                                i.edicao === undefined ? {} : { edicao: i.edicao })),
             modelo: modelo, inicio: inicio, barras: comBarras, loja: comLoja,
             ajusteX: ajusteX.texto, ajusteY: ajusteY.texto
         }
@@ -112,14 +131,18 @@ FocusScope {
         const lista = []
         const fora = []
         for (const i of (Array.isArray(est.itens) ? est.itens : [])) {
-            const q = Math.max(1, Math.min(999, parseInt(i.quantidade) || 1))
             const r = Api.chamar("etiqueta_previa", { id: String(i.produtoId || "") })
             if (!r.ok)
                 continue
+            // A quantidade volta inteira. Se não der para ler, o campo volta vazio, para a pessoa completar.
+            const certa = Number.isSafeInteger(i.quantidade) && i.quantidade >= 0
+            const item = { etiqueta: r.dados, quantidade: certa ? i.quantidade : 0 }
+            if (typeof i.edicao === "string" || !certa)
+                item.edicao = String(i.edicao ?? "")
             if (r.dados.bloqueio)
-                fora.push({ etiqueta: r.dados, quantidade: q })
+                fora.push(item)
             else
-                lista.push({ etiqueta: r.dados, quantidade: q })
+                lista.push(item)
         }
         itens = lista
         bloqueadas = fora
@@ -164,9 +187,14 @@ FocusScope {
             rascunho.fixarInicioDesativado()
     }
 
+    // A linha onde somar. A que está com a quantidade por acertar fica como a pessoa deixou: a soma vai para outra linha.
+    function linhaDaPeca(lista, id) {
+        return lista.findIndex(x => x.etiqueta.produtoId === id && x.edicao === undefined)
+    }
+
     function adicionar(id, quantidade) {
         const lista = itens.slice()
-        const i = lista.findIndex(x => x.etiqueta.produtoId === id)
+        const i = linhaDaPeca(lista, id)
         if (i >= 0) {
             lista[i] = { etiqueta: lista[i].etiqueta, quantidade: lista[i].quantidade + quantidade }
         } else {
@@ -188,7 +216,7 @@ FocusScope {
     // Guarda à parte a peça que não sai agora (somando, se já estava).
     function bloquear(etiqueta, quantidade) {
         const lista = bloqueadas.slice()
-        const i = lista.findIndex(x => x.etiqueta.produtoId === etiqueta.produtoId)
+        const i = linhaDaPeca(lista, etiqueta.produtoId)
         if (i >= 0)
             lista[i] = { etiqueta: etiqueta, quantidade: lista[i].quantidade + quantidade }
         else
@@ -216,14 +244,14 @@ FocusScope {
             if (!r.ok)
                 continue        // a peça não existe mais: sai da lista
             if (r.dados.bloqueio) {
-                ficam.push({ etiqueta: r.dados, quantidade: b.quantidade })
+                ficam.push(Object.assign({}, b, { etiqueta: r.dados }))
                 continue
             }
-            const i = lista.findIndex(x => x.etiqueta.produtoId === r.dados.produtoId)
+            const i = b.edicao === undefined ? linhaDaPeca(lista, r.dados.produtoId) : -1
             if (i >= 0)
                 lista[i] = { etiqueta: r.dados, quantidade: lista[i].quantidade + b.quantidade }
             else
-                lista.push({ etiqueta: r.dados, quantidade: b.quantidade })
+                lista.push(Object.assign({}, b, { etiqueta: r.dados }))
             voltaram.push(r.dados.nome)
         }
         itens = lista
@@ -250,8 +278,30 @@ FocusScope {
     function mudarQuantidade(indice, texto) {
         if (indice < 0 || indice >= itens.length)
             return
-        itens[indice].quantidade = Math.max(0, Math.min(999, parseInt(texto) || 0))
+        const item = itens[indice]
+        const n = lerQuantidade(texto)
+        if (n !== null && n <= maximoPorImpressao) {
+            item.quantidade = n
+            // Uma chave só, sempre a mesma: este `delete` aguenta (qml_chaves_que_saem.py).
+            delete item.edicao
+        } else {
+            item.edicao = texto
+        }
         versaoDasQuantidades++
+    }
+    // "2.500" vale 2.500 (o ponto separa os milhares). Vazio, letra ou número pela metade não é quantidade: null.
+    function lerQuantidade(texto) {
+        const t = texto.trim()
+        return /^(\d+|[1-9]\d{0,2}(\.\d{3})+)$/.test(t) ? Number(t.replace(/\./g, "")) : null
+    }
+    function milhar(n) {
+        return String(n).replace(/\B(?=(\d{3})+$)/g, ".")
+    }
+    // Na peça que não sai agora: a quantidade como a pessoa pediu, mesmo acima do limite de uma impressão.
+    function quantidadeDaPresa(i) {
+        if (i.edicao === undefined)
+            return milhar(i.quantidade) + (i.quantidade === 1 ? " etiqueta" : " etiquetas")
+        return lerQuantidade(i.edicao) === null ? "quantidade por completar" : i.edicao.trim() + " etiquetas"
     }
 
     function tirar(indice) {
@@ -283,24 +333,45 @@ FocusScope {
     }
 
     function imprimir() {
+        if (total === 0)
+            return
         const pedido = {
-            itens: itens.map(i => ({ produtoId: i.etiqueta.produtoId, quantidade: i.quantidade })),
+            itens: itens.filter(i => i.quantidade > 0).map(i => ({ produtoId: i.etiqueta.produtoId, quantidade: i.quantidade })),
             modelo: modelo, inicio: inicio, barras: comBarras, loja: comLoja,
             ajusteX: decimos(ajusteX.texto), ajusteY: decimos(ajusteY.texto)
         }
         const r = JSON.parse(Sistema.imprimir("etiquetas", JSON.stringify(pedido)))
         if (!r.ok)
             janela.avisar(r.erro, "erro")
-        else if (r.dados.impresso) {
-            janela.avisar("Enviado para a impressora.", "ok")
-            // T081 F1: impressa, a lista sai dos Rascunhos (o que mudar daqui em diante volta a ser guardado).
+        else if (r.dados.impresso)
+            janela.avisar("Enviado para a impressora." + depoisDeImprimir(), "ok")
+    }
+    // T081 F1: impressa, a lista sai dos Rascunhos (o que mudar daqui em diante volta a ser guardado). As que não saem
+    // agora não foram impressas: continuam na tela e nos Rascunhos, e a saída ainda pergunta por elas. As enviadas saem
+    // da lista, para não irem de novo com a que for resolvida, e o aviso conta isso.
+    function depoisDeImprimir() {
+        if (bloqueadas.length === 0) {
             rascunho.concluir()
             partida.fixar(dadosDaLista())
+            return ""
         }
+        // O trabalho de um usuário desativado não é regravado: continua inteiro nos Rascunhos, como estava.
+        if (rascunho.desativadoId !== "")
+            return " A lista continua nos Rascunhos, por causa das peças que não saem agora."
+        partida.fixar(Object.assign(dadosDaLista(), { itens: [] }))
+        itens = itens.filter(i => i.quantidade === 0)
+        const guardou = rascunho.guardar()
+        // Sem conseguir guardar agora, tenta de novo logo depois: o rascunho velho ainda tem as que já foram impressas.
+        if (!guardou)
+            rascunho.mudou()
+        return " As peças enviadas saíram da lista. As que não saem agora continuam "
+               + (guardou ? "guardadas." : "nesta tela, ainda fora dos Rascunhos.")
     }
 
     function aoEsc() {
-        rascunho.sair("Descartar as etiquetas?", "A lista de etiquetas ainda não foi impressa.")
+        rascunho.sair("Descartar as etiquetas?", itens.length === 0 && bloqueadas.length > 0
+                                                 ? "As peças que não saem agora ainda não foram impressas."
+                                                 : "A lista de etiquetas ainda não foi impressa.")
     }
     function focarBusca() {
         busca.focar()
@@ -327,6 +398,7 @@ FocusScope {
             subtitulo: "Preço e código de barras em folha A4 de etiquetas adesivas"
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado && rascunho.status !== ""
                 text: rascunho.status
                 color: rascunho.falhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -334,13 +406,29 @@ FocusScope {
                 Layout.rightMargin: 6
             }
             Rotulo {
-                visible: tela.total > 0
-                text: tela.total + (tela.total === 1 ? " etiqueta" : " etiquetas") + " · " + tela.folhas + (tela.folhas === 1 ? " folha" : " folhas")
+                readonly property bool estadoDoTopo: true
+                id: resumoDoTopo
+                objectName: "totalDeEtiquetas"
+                visible: text !== ""
+                // A frase inteira fica no fim da lista, que pode estar fora da vista: aqui vai o resumo dela.
+                text: tela.acerto !== "" ? (tela.passouDoLimite ? "Até " + tela.milhar(tela.maximoPorImpressao) + " por vez" : "Complete a quantidade")
+                      : tela.total === 0 ? ""
+                      : tela.milhar(tela.total) + (tela.total === 1 ? " etiqueta" : " etiquetas") + " · " + tela.folhas + (tela.folhas === 1 ? " folha" : " folhas")
+                // O lugar da frase mais comprida, sempre: enquanto a pessoa digita a quantidade, nada na tela sai do lugar.
+                Layout.preferredWidth: Tema.fino ? -1 : Math.max(implicitWidth, Math.ceil(maiorResumo.advanceWidth))
+                horizontalAlignment: Text.AlignRight
                 Layout.alignment: Qt.AlignVCenter
                 Layout.rightMargin: 6
+                TextMetrics {
+                    id: maiorResumo
+                    font: resumoDoTopo.font
+                    text: tela.milhar(tela.maximoPorImpressao) + " etiquetas · "
+                          + tela.milhar(Math.ceil(tela.maximoPorImpressao / tela.porFolha) + 1) + " folhas"
+                }
             }
             Botao {
-                text: "Imprimir"
+                objectName: "imprimirEtiquetas"
+                text: tela.total > 0 ? "Imprimir (" + tela.milhar(tela.total) + ")" : "Imprimir"
                 icone: "impressora"
                 atalho: "F2"
                 enabled: tela.total > 0
@@ -350,6 +438,7 @@ FocusScope {
 
         // Celular: peças e folha em pílulas (uma parte de cada vez).
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito
             modelo: [{ id: "pecas", nome: "Peças (" + tela.itens.length + ")" }, { id: "folha", nome: "Folha e ajuste" }]
             atual: tela.parte
@@ -382,7 +471,25 @@ FocusScope {
                     id: lista
                     objectName: "listaDeEtiquetas"
                     // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-                    footer: FolgaDoFim { objectName: "fimDeListaDeEtiquetas" }
+                    // O que falta acertar vem logo depois da última peça: a linha em que a pessoa digita não sai do lugar.
+                    footer: Column {
+                        width: lista.width
+                        Rotulo {
+                            objectName: "acertoDaQuantidade"
+                            visible: text !== ""
+                            text: tela.acerto
+                            font.pixelSize: 14
+                            font.letterSpacing: 0
+                            font.capitalization: Font.MixedCase
+                            elide: Text.ElideNone
+                            wrapMode: Text.WordWrap
+                            width: parent.width
+                            topPadding: 10
+                            leftPadding: Tema.estreito ? 12 : 18
+                            rightPadding: leftPadding
+                        }
+                        FolgaDoFim { objectName: "fimDeListaDeEtiquetas" }
+                    }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     clip: true
@@ -395,6 +502,9 @@ FocusScope {
                         required property var modelData
                         required property int index
                         readonly property var e: modelData.etiqueta
+                        // `modelData` é uma cópia de quando a lista foi montada e não acompanha o que a pessoa digita. Ao
+                        // rolar, a linha sai da vista e é feita de novo: a quantidade vem do item de verdade.
+                        readonly property var item: tela.itens[index] ?? modelData
                         width: lista.width
                         implicitHeight: 62
                         radius: Tema.raio
@@ -449,9 +559,10 @@ FocusScope {
                             Campo {
                                 objectName: "campoQuantidadeEtiqueta"
                                 numerico: true
-                                maximo: 3
-                                sufixo: "etiq."
-                                texto: String(linha.modelData.quantidade)
+                                // Na janela estreita, o nome da peça fica com o espaço de sempre e "2.500" cabe inteiro:
+                                // o campo não cresce, e o "etiq." sai (o topo já diz quantas etiquetas são).
+                                sufixo: Tema.estreito ? "" : "etiq."
+                                texto: linha.item.edicao ?? String(linha.item.quantidade)
                                 Layout.preferredWidth: Tema.estreito ? 84 : 120
                                 Layout.alignment: Qt.AlignVCenter
                                 onEditado: tela.mudarQuantidade(linha.index, texto)
@@ -547,8 +658,7 @@ FocusScope {
                             anchors.rightMargin: 12
                             spacing: 4
                             Text {
-                                text: travada.modelData.etiqueta.nome + " · " + travada.modelData.quantidade
-                                      + (travada.modelData.quantidade === 1 ? " etiqueta" : " etiquetas")
+                                text: travada.modelData.etiqueta.nome + " · " + tela.quantidadeDaPresa(travada.modelData)
                                 textFormat: Text.PlainText
                                 color: Tema.tintaDaFaixa(travada.par)
                                 font.family: Tema.texto
@@ -599,10 +709,16 @@ FocusScope {
             // ---------- Folha ----------
             Flickable {
                 ArrastoLista {}
+                id: rolagemDaFolha
                 objectName: "rolagemDaFolha"
+                // A área que rola corta o que passa dela: vai até onde chega a sombra dos cartões, dos dois lados.
+                readonly property real folga: Math.min(Tema.margem, Tema.sombraCartao.desfoque)
+                Layout.leftMargin: -folga
+                Layout.rightMargin: -folga
+                z: -1
                 visible: !Tema.estreito || tela.parte === "folha"
                 Layout.fillWidth: Tema.estreito
-                Layout.preferredWidth: Tema.estreito ? -1 : 420
+                Layout.preferredWidth: Tema.estreito ? -1 : 420 + 2 * folga
                 Layout.fillHeight: true
                 // 016 T011 (D20, caso D): a folga do fim depois do conteúdo.
                 contentHeight: lado.implicitHeight + Tema.margem
@@ -613,13 +729,15 @@ FocusScope {
 
                 ColumnLayout {
                     id: lado
-                    width: parent.width
+                    x: rolagemDaFolha.folga
+                    width: rolagemDaFolha.width - 2 * rolagemDaFolha.folga
                     spacing: 14
 
                     Faixa {
                         titulo: "Folha de etiquetas"
                         Layout.fillWidth: true
                         Pilulas {
+                            nome: "Modelo da folha"
                             pequenas: true
                             modelo: tela.opcoes ? tela.opcoes.modelos.map(x => ({ id: x.id, nome: x.nome })) : []
                             atual: tela.modelo

@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls.Basic
-import QtQuick.Templates as T
 import QtQuick.Layouts
 import rustinho
 
@@ -9,7 +8,6 @@ Painel {
     id: janela
     // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
     titulo: "Qual é a peça?"
-    tamanhoTitulo: 34
     property string referencia: ""
     property var itens: []
     // Texto da lista que está na tela: Enter só escolhe se a lista é deste texto.
@@ -17,11 +15,8 @@ Painel {
 
     signal escolhida(string produtoId)
 
-    width: Math.min(1000, (T.Overlay.overlay ? T.Overlay.overlay.width : 1200) - 80)
-    height: Math.min(640, (T.Overlay.overlay ? T.Overlay.overlay.height : 800) - 80)
-    padding: 28
-
-    cor: Tema.fundo
+    width: Math.min(Tema.medida.janelinhaMaxima, Tema.largura - 24)
+    height: Math.min(640, alturaMaxima)
 
     function abrirCom(referencia, textoInicial) {
         janela.referencia = referencia
@@ -59,10 +54,11 @@ Painel {
 
         Nota {
             z: 1
+            objectName: "nomeNaNota"
             text: "Na nota: " + janela.referencia
+            // Nome de peça sem nenhum espaço também quebra: antes ele saía da janelinha.
+            wrapMode: Text.Wrap
             font.pixelSize: 15
-            elide: Text.ElideRight
-            wrapMode: Text.NoWrap
             Layout.fillWidth: true
         }
         Campo {

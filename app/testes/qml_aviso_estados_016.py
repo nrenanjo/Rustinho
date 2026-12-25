@@ -41,8 +41,14 @@ QtObject {
     property color principal: vermelho
     property color sobrePrincipal: claro
     property color cartao: claro
-    readonly property int alturaSombraCartao: 9
-    function sombraCartao(peso) { return Qt.rgba(0,0,0,0.24*peso) }
+    property bool roxo: false
+    property color destaqueInicio: "#ead9f1"
+    property color destaqueFim: "#e2d0ed"
+    property color foco: "#ab0988"
+    property int raioCartao: 24
+    readonly property var sombraCartao: ({nome: "cartao", desce: 6, desfoque: 22, dentro: 30, forca: 0.17})
+    readonly property QtObject paletas: QtObject { function contraste(a, b) { return 21 } }
+    function sombraDoCartao(cor, atras, curta) { return sombraCartao }
     property int raio: 11
     function tintaNo(c) { return tinta }
     property bool oculto: false
@@ -124,6 +130,11 @@ Item {
         wait(20)
     }
 
+    // O texto só ganha a largura e as linhas dele no quadro seguinte ao mostrar(), e num computador ocupado o quadro demora.
+    function arrumado() {
+        verify(waitForPolish(palco.Window.window, 20000), "o aviso não terminou de se arrumar")
+    }
+
     function esperarSair(limite) {
         const t0 = Date.now()
         tryVerify(function() { return !aviso.ativo }, limite)
@@ -141,6 +152,7 @@ Item {
             aviso.ativo = false
             aviso.mostrar(textos[i], "ok")
             wait(30)
+            arrumado()
             compare(texto.lineCount, 1, "'" + textos[i] + "' quebrou: " + texto.lineCount + " linhas, o texto com "
                     + texto.width + " px e precisa de " + texto.implicitWidth)
         }
@@ -165,6 +177,7 @@ Item {
                     aviso.ativo = false
                     aviso.mostrar(textos[i], "erro")
                     wait(30)
+                    arrumado()
                     verify(!texto.truncated, "'" + textos[i] + "' cortou com " + casos[c][1] + " px: "
                            + texto.lineCount + " linhas")
                     compare(texto.text, textos[i])
@@ -187,6 +200,7 @@ Item {
                     aviso.ativo = false
                     aviso.mostrar(oks[i], "ok")
                     wait(30)
+                    arrumado()
                     verify(!texto.truncated, "'" + oks[i] + "' cortou com " + casos[c][1] + " px: "
                            + texto.lineCount + " linhas")
                     compare(texto.text, oks[i])
@@ -297,21 +311,40 @@ Item {
     }
 
     // ---- T-48 (revisão 24, A1): a entrada sem deslizar, medida a cada quadro do esmaecer ----
+    // O prazo de 400 ms conta no relógio da janela, o mesmo do esmaecer: o computador ocupado atrasa os dois juntos.
+    Timer { id: relogio }
     function test_48_entrada_sem_deslizar_quadro_a_quadro() {
-        wait(400)
-        verify(!aviso.visible, "o aviso do caso anterior ainda está na tela")
-        palco.ysDoAviso = []
         const ys = []
-        const meios = []
-        aviso.mostrar("Configurações salvas.", "ok")
-        const t0 = Date.now()
-        while (Date.now() - t0 < 400) {
-            ys.push(aviso.y)
-            if (aviso.opacity > 0 && aviso.opacity < 1)
-                meios.push(aviso.opacity)
-            wait(5)
+        let meios = 0, parada = 0
+        palco.ysDoAviso = []
+        // O esmaecer dura 160 ms. Se o computador parou por boa parte disso, não houve quadros no meio para medir: mede-se
+        // a entrada seguinte. O que decide é a parada, nunca o resultado, e todo y já visto continua valendo.
+        for (let vez = 0; vez < 20; ++vez) {
+            aviso.fila = []
+            aviso.ativo = false
+            relogio.interval = 400
+            relogio.restart()
+            tryVerify(() => !relogio.running, 60000, "o relógio da janela parou")
+            verify(!aviso.visible, "o aviso do caso anterior ainda está na tela")
+            aviso.mostrar("Configurações salvas.", "ok")
+            let antes = Date.now()
+            meios = 0
+            parada = 0
+            relogio.restart()
+            while (relogio.running) {
+                ys.push(aviso.y)
+                if (aviso.opacity > 0 && aviso.opacity < 1)
+                    ++meios
+                wait(5)
+                if (aviso.opacity < 1 || meios === 0)
+                    parada = Math.max(parada, Date.now() - antes)
+                antes = Date.now()
+            }
+            compare(aviso.opacity, 1, "o aviso não chegou a aparecer inteiro")
+            if (meios >= 2 || parada < 60)
+                break
         }
-        verify(meios.length >= 2, "a medida não pegou o esmaecer (quadros no meio: " + meios.length + ")")
+        verify(meios >= 2, "a medida não pegou o esmaecer (quadros no meio: " + meios + ", parada de " + parada + " ms)")
         compare(palco.ysDoAviso.length, 0, "o y mudou durante a entrada: " + JSON.stringify(palco.ysDoAviso))
         const unicos = ys.filter(function(v, i) { return ys.indexOf(v) === i })
         compare(unicos.length, 1, "o y variou na entrada: " + JSON.stringify(unicos))
@@ -479,12 +512,13 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
-        for nome in ("Aviso.qml", "Icone.qml", "SuperficieCartao.qml", "ProtecaoAviso.qml", "TravaRolagem.qml"):
-            shutil.copy(os.path.join(RAIZ, "app", "qml", nome), os.path.join(mod, nome))
+        for nome in ("Aviso.qml", "Icone.qml", "SuperficieCartao.qml", "Sombra.qml", "ProtecaoAviso.qml", "TravaRolagem.qml"):
+            with open(os.path.join(RAIZ, "app", "qml", nome), encoding="utf-8") as f, open(os.path.join(mod, nome), "w", encoding="utf-8") as g:
+                g.write(f.read().replace("qrc:/qt/qml/rustinho/", "file://" + os.path.join(RAIZ, "app") + "/"))
         with open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8") as f:
             f.write(TEMA)
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nAviso 1.0 Aviso.qml\nIcone 1.0 Icone.qml\nSuperficieCartao 1.0 SuperficieCartao.qml\nProtecaoAviso 1.0 ProtecaoAviso.qml\nTravaRolagem 1.0 TravaRolagem.qml\n")
+            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nAviso 1.0 Aviso.qml\nIcone 1.0 Icone.qml\nSuperficieCartao 1.0 SuperficieCartao.qml\nSombra 1.0 Sombra.qml\nProtecaoAviso 1.0 ProtecaoAviso.qml\nTravaRolagem 1.0 TravaRolagem.qml\n")
         with open(os.path.join(pasta, "tst_aviso_estados_016.qml"), "w", encoding="utf-8") as f:
             f.write(TESTE)
         r = subprocess.run([qmltestrunner, "-import", pasta, "-input",

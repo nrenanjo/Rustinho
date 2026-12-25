@@ -39,6 +39,8 @@ Item {
 
     ApplicationWindow {
         id: j
+        Component.onCompleted: ServicosDaTela.registrar(j)
+        Component.onDestruction: ServicosDaTela.desregistrar(j)
         width: 900
         height: 700
         visible: true
@@ -46,6 +48,10 @@ Item {
         property var janelinhasAbertas: []
         property int focosAdiados: 0
         property string ultimoFocoAdiado: ""
+        function anotarFocoAdiado(nome) {
+            focosAdiados++
+            ultimoFocoAdiado = nome
+        }
         function registrarJanelinha(p, aberta) {
             const lista = janelinhasAbertas.filter(x => x !== p && janelinhaViva(x))
             if (aberta)
@@ -182,6 +188,174 @@ Item {
 """
 
 
+C3 = """import QtQuick
+import QtQuick.Controls.Basic
+import QtTest
+import rustinho
+
+Item {
+    id: raiz
+    width: 800
+    height: 600
+    QtObject {
+        id: j
+        property var janelinhasAbertas: []
+        property string passos: ""
+        property string nome: ""
+        property int focos: 0
+        property bool descartandoCliqueNaLista: false
+        property bool descartandoCliqueNoMovimento: false
+        property int toques: 0
+        property string aviso: ""
+        property var oferta: null
+        function registrarJanelinha(p, aberta) {
+            passos += aberta ? "A" : "R"
+            janelinhasAbertas = aberta ? [p] : []
+        }
+        function marcarFechando(p, sim) { passos += sim ? "F" : "L" }
+        function anotarFocoAdiado(n) { focos++; nome = n }
+        function anotarToqueNoBotao() { toques++ }
+        function oferecerReferencia(r, p) { oferta = [r, p]; return false }
+        function avisar(t, tipo) { aviso = t }
+        function lerCodigo(depois) { depois("123") }
+    }
+    QtObject {
+        id: outro
+        property int erros: 0
+        function registrarJanelinha(p, aberta) { erros++ }
+        function marcarFechando(p, sim) { erros++ }
+    }
+    Campo { id: campo; objectName: "busca"; width: 350; camera: true; sugestoes: ["banana"] }
+    Painel { id: painel; comSeta: false; width: 300; height: 160 }
+    Component { id: fabrica; Painel { comSeta: false; width: 300; height: 160 } }
+    Botao { id: botao; y: 200; text: "Provar"; property int vezes: 0; onClicked: vezes++ }
+    Selecao { id: sel; y: 300; width: 250; modelo: ["Um", "Dois"] }
+    PerguntaMotivo { id: motivo; property int feitos: 0; onFeito: feitos++ }
+
+    TestCase {
+        name: "C3"
+        when: windowShown
+        function init() {
+            verify(!campo.ApplicationWindow.window)
+            verify(ServicosDaTela.registrar(j))
+            j.passos = ""
+            j.focos = 0
+        }
+        function cleanup() {
+            campo._focoAdiado = ""
+            painel.close()
+            j.janelinhasAbertas = []
+            j.descartandoCliqueNaLista = false
+            j.descartandoCliqueNoMovimento = false
+            Tema.simularCelular = false
+            ServicosDaTela.desregistrar(j)
+            ServicosDaTela.desregistrar(outro)
+            wait(30)
+        }
+        function abrir(p) {
+            p.open()
+            tryCompare(p, "opened", true)
+        }
+        function test_registro() {
+            abrir(painel)
+            verify(j.janelinhasAbertas[0] === painel, "C3_registro")
+            painel.close()
+            tryCompare(painel, "visible", false)
+            compare(j.passos, "ALFRRL", "C3_ordem")
+        }
+        function test_foco() {
+            abrir(painel)
+            j.janelinhasAbertas = [painel]
+            campo.focarSempre()
+            compare(j.focos, 1, "C3_adiar")
+            compare(j.nome, "busca")
+            compare(campo._focoAdiado, "sempre")
+            verify(!campo.entrada.activeFocus)
+            painel.close()
+            tryCompare(campo, "_focoAdiado", "", 2000, "C3_alvo")
+            tryCompare(campo.entrada, "activeFocus", true)
+        }
+        function test_geracao() {
+            abrir(painel)
+            ServicosDaTela.desregistrar(j)
+            verify(ServicosDaTela.registrar(outro))
+            painel.close()
+            tryCompare(painel, "visible", false)
+            compare(outro.erros, 0, "C3_geracao")
+        }
+        function test_destruicao() {
+            const p = fabrica.createObject(raiz)
+            abrir(p)
+            p.destroy()
+            tryVerify(() => j.passos.endsWith("RL"), 2000, "C3_destruicao")
+            compare(j.janelinhasAbertas.length, 0)
+        }
+        function test_botao() {
+            j.descartandoCliqueNaLista = true
+            mouseClick(botao)
+            compare(botao.vezes, 0, "C3_botao")
+            compare(j.toques, 1)
+            j.descartandoCliqueNaLista = false
+            mouseClick(botao)
+            compare(botao.vezes, 1)
+            compare(j.toques, 2)
+        }
+        function test_motivo() {
+            const r = {ok: false, erro: "recusa"}
+            motivo.terminar(r)
+            verify(j.oferta && j.oferta[0] === r && j.oferta[1] === motivo, "C3_oferta")
+            compare(motivo.erro, r.erro)
+            compare(motivo.feitos, 0)
+        }
+        SignalSpy { id: cliques; signalName: "clicked" }
+        function test_camera_sem_atendente() {
+            ServicosDaTela.desregistrar(j)
+            verify(!ServicosDaTela.disponivel)
+            campo.texto = "intacto"
+            Tema.simularCelular = true
+            tryCompare(campo, "comCamera", true)
+            const botaoCamera = findChild(campo, "buscaAcao")
+            verify(botaoCamera && botaoCamera.visible)
+            cliques.target = botaoCamera.children.find(f => f instanceof MouseArea)
+            verify(cliques.valid)
+            cliques.clear()
+            failOnWarning(/TypeError.*lerCodigo/)
+            mouseClick(botaoCamera)
+            compare(cliques.count, 1)
+            compare(campo.texto, "intacto")
+        }
+        function test_campo() {
+            campo.texto = ""
+            campo.copiar()
+            compare(j.aviso, "Nada para copiar.", "C3_aviso")
+            Tema.simularCelular = true
+            wait(50)
+            mouseClick(findChild(campo, "buscaAcao"))
+            compare(campo.texto, "123")
+            campo.texto = "ban"
+            campo.filtrar()
+            wait(100)
+            j.descartandoCliqueNoMovimento = true
+            mouseClick(campo, 40, campo.height + 28)
+            compare(campo.texto, "ban")
+            j.descartandoCliqueNoMovimento = false
+            mouseClick(campo, 40, campo.height + 28)
+            compare(campo.texto, "banana")
+        }
+        function test_selecao() {
+            j.descartandoCliqueNoMovimento = true
+            mouseClick(sel.combo)
+            compare(j.passos, "")
+            j.descartandoCliqueNoMovimento = false
+            mouseClick(sel.combo)
+            tryCompare(j, "passos", "AL", 2000, "C3_selecao")
+            j.janelinhasAbertas[0].close()
+        }
+    }
+}
+"""
+
+
 def runner():
     candidatos = [os.environ.get("RUSTINHO_QMLTESTRUNNER", "")]
     if os.environ.get("QT_ROOT_DIR"):
@@ -210,11 +384,11 @@ def funcao(texto, nome):
 def registro_igual_ao_main():
     """Revisão do Sonnet (nota 3): o teste copia o registro do Main.qml; se o Main mudar, o teste avisa."""
     main_qml = open(os.path.join(RAIZ, "app", "qml", "Main.qml"), encoding="utf-8").read()
-    for nome in ("registrarJanelinha", "janelinhaViva"):
+    for nome in ("anotarFocoAdiado", "registrarJanelinha", "janelinhaViva"):
         if funcao(main_qml, nome) != funcao(TESTE, nome):
             print(f"✘ {nome} do teste difere do Main.qml: copie de novo a função para o teste")
             return False
-    print("✔ registrarJanelinha e janelinhaViva iguais às do Main.qml")
+    print("✔ anotarFocoAdiado, registrarJanelinha e janelinhaViva iguais às do Main.qml")
     return True
 
 
@@ -226,32 +400,39 @@ def main():
     try:
         mod = os.path.join(pasta, "rustinho")
         os.makedirs(mod)
+        from pathlib import Path
         tipos = []
         for f in sorted(os.listdir(os.path.join(RAIZ, "app", "qml"))):
             if f.endswith(".qml") and f != "Main.qml":
                 shutil.copy(os.path.join(RAIZ, "app", "qml", f), os.path.join(mod, f))
                 tipos.append(f[:-4])
         shutil.copy(os.path.join(RAIZ, "app", "base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
+        shutil.copy(os.path.join(RAIZ, "app", "base", "ServicosDaTela.qml"), os.path.join(mod, "ServicosDaTela.qml"))
         shutil.copy(os.path.join(RAIZ, "app", "base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
         # A Api de verdade fala com o núcleo em Rust; aqui ela é um objeto vazio (o Campo e o Painel não a chamam
         # nestes casos).
+        # O runner não embute o qrc da aplicação. Resolva os recursos nas cópias.
+        for nome in ("Tema.qml", "Aviso.qml"):
+            arq = Path(mod) / nome
+            url = (Path(RAIZ) / "app").as_uri() + "/"
+            arq.write_text(arq.read_text(encoding="utf-8").replace("qrc:/qt/qml/rustinho/", url), encoding="utf-8")
         with open(os.path.join(mod, "Api.qml"), "w", encoding="utf-8") as f:
             f.write("pragma Singleton\nimport QtQuick\nQtObject {\n"
                     "    signal sessaoEncerrada(string motivo)\n    signal esperaComecou(string texto)\n"
                     "    signal esperaTerminou()\n    signal gravou()\n}\n")
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
-            f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nsingleton Api 1.0 Api.qml\n")
+            f.write("module rustinho\nsingleton ServicosDaTela 1.0 ServicosDaTela.qml\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nsingleton Api 1.0 Api.qml\n")
             for t in tipos:
                 f.write(f"{t} 1.0 {t}.qml\n")
         arquivo = os.path.join(pasta, "tst_b3.qml")
         with open(arquivo, "w", encoding="utf-8") as f:
-            f.write(TESTE)
+            f.write(C3 if sys.argv[2:] == ["--c3"] else TESTE)
         r = subprocess.run([runner(), "-import", pasta, "-input", arquivo],
                            env=dict(os.environ, QT_QPA_PLATFORM="offscreen"),
                            capture_output=True, text=True, errors="replace", timeout=180)
         print(r.stdout + r.stderr)
         passou = r.returncode == 0 and "Totals:" in r.stdout and " 0 failed" in r.stdout
-        print("RESULTADO:", "B3 provado (7 casos)" if passou else "REPROVOU")
+        print("RESULTADO:", ("C3 provado" if sys.argv[2:] == ["--c3"] else "B3 provado (7 casos)") if passou else "REPROVOU")
         return 0 if passou else 1
     finally:
         shutil.rmtree(pasta, ignore_errors=True)

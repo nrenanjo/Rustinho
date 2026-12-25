@@ -15,6 +15,17 @@ FocusScope {
     property int total: 0
     property bool buscou: false
     readonly property bool fornecedores: papel === "fornecedor"
+    // 024 T118: o "Continuar" dos Rascunhos volta à importação aberta aqui. O preenchimento mora na janelinha.
+    property var rascunhoRecuperado: null
+    property string trabalhoDesativadoId: ""
+    readonly property bool rascunhoFalhou: !!importador.item && importador.item.rascunhoFalhou
+    function guardarRascunhoAgora() { return !importador.item || importador.item.guardarAgora() }
+    function temRascunhoSignificativo() { return !!importador.item && importador.item.temTrabalho }
+    // A janelinha só é montada quando alguém a chama: a tela abre leve.
+    function importacao() {
+        importador.active = true
+        return importador.item
+    }
 
     function buscar(manterSelecao) {
         const anterior = manterSelecao && lista.currentIndex >= 0 && lista.currentIndex < itens.length
@@ -98,7 +109,7 @@ FocusScope {
             Botao {
                 text: "Importar XML"
                 tipo: "secundario"
-                onClicked: importador.abrirCom()
+                onClicked: tela.importacao().abrirCom()
             }
             Botao {
                 text: tela.fornecedores ? "Novo fornecedor" : "Novo cliente"
@@ -110,6 +121,7 @@ FocusScope {
 
         // Fornecedores faz parte da pílula unida "Estoque / Fornecedores".
         Pilulas {
+            nome: "Estoque ou Fornecedores"
             visible: tela.fornecedores
             modelo: [{ id: "estoque", nome: "Estoque" }, { id: "fornecedores", nome: "Fornecedores" }]
             atual: "fornecedores"
@@ -226,11 +238,21 @@ FocusScope {
         if (janela && janela.retornandoDeF11)
             return
         buscar(true)
+        if (rascunhoRecuperado) {
+            const guardado = rascunhoRecuperado
+            rascunhoRecuperado = null
+            importacao().continuar(guardado, trabalhoDesativadoId)
+            return
+        }
         busca.focarCursor()
     }
 
-    ImportarCadastros {
+    Loader {
         id: importador
-        onImportou: tela.buscar()
+        active: false
+        sourceComponent: ImportarCadastros {
+            origem: tela.fornecedores ? "fornecedores" : "clientes"
+            onImportou: tela.buscar()
+        }
     }
 }

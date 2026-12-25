@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::erro::{Erro, Resultado};
-use crate::{auditoria, config, documento, estoque, fiscal, numeros, tempo, texto};
+use crate::{auditoria, config, documento, estoque, fiscal, numeros, tempo, texto, unidades};
 
 pub const SITUACOES: &[(&str, &str)] = &[
     ("rascunho", "Rascunho"),
@@ -132,6 +132,12 @@ fn ler_desconto(texto: &str, base: i64) -> Result<i64, String> {
 
 /// Confere e soma os itens. Não grava nada.
 pub fn calcular(conn: &Connection, e: &Entrada) -> Resultado<Calculo> {
+    conferir(conn, e, true)
+}
+
+/// `inteiras`: recusa a quantidade com vírgula da peça que se vende inteira, como a venda. O rascunho guarda o que foi
+/// digitado, e a ordem que já terminou mostra o que foi feito: nos dois, ela passa.
+fn conferir(conn: &Connection, e: &Entrada, inteiras: bool) -> Resultado<Calculo> {
     let mut itens = Vec::new();
     let mut falha: Option<(String, String)> = None;
     let mut falhou = |c: String, m: String| {
@@ -182,6 +188,15 @@ pub fn calcular(conn: &Connection, e: &Entrada) -> Resultado<Calculo> {
                 0
             }
         };
+        if peca && inteiras && erro.is_empty() {
+            // Como na venda, vale a unidade da peça que ficou depois de uma junção.
+            let vendida = estoque::raiz(conn, &it.produto_id)?;
+            let sigla: Option<String> =
+                conn.query_row("SELECT unidade FROM produto WHERE id = ?1", [&vendida], |l| l.get(0)).optional()?;
+            let sigla = sigla.unwrap_or_else(|| unidade.clone());
+            let recusa = unidades::recusa_quebrada(&sigla, unidades::fracionada(conn, &sigla)?, quantidade);
+            erro = recusa.unwrap_or_default();
+        }
         let preco = match numeros::ler_dinheiro(&it.preco) {
             Ok(Some(v)) if v > 100_000_000_000 => {
                 erro = "Preço grande demais.".into();
@@ -470,7 +485,7 @@ fn placa_do_rascunho(texto: &str) -> String {
 /// Guarda o que foi preenchido como rascunho (novo ou o mesmo rascunho de
 /// antes). Não pede cliente nem carro. Devolve o id.
 pub fn salvar_rascunho(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Entrada) -> Resultado<String> {
-    let c = calcular(conn, e)?;
+    let c = conferir(conn, e, false)?;
     if !c.erro.is_empty() {
         return Err(Erro::campo(&c.campo, c.erro));
     }
@@ -761,7 +776,8 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<Ficha> {
         desconto: if b.7 > 0 { numeros::escrever_dinheiro(b.7) } else { String::new() },
         ..Default::default()
     };
-    let mut calculo = calcular(conn, &entrada)?;
+    // A ordem ainda aberta diz o que falta corrigir; a entregue e a cancelada não têm mais o que corrigir.
+    let mut calculo = conferir(conn, &entrada, !matches!(a.2.as_str(), "entregue" | "cancelada"))?;
     // E14 (6.5): a OS salva mostra (e reimprime) cada peça como foi GRAVADA
     // nela (código, nome e unidade), não como está no cadastro hoje; o preço
     // já era o gravado. As colunas existem desde a 0008: sem migração.
@@ -1047,6 +1063,7 @@ mod comandos {
 
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Estorno, Filtro, Id, Pedido};
     use crate::erro::Resultado;
+    use crate::operacoes::{self, Operacao};
     use crate::{oficina, sync};
 
     pub const COMANDOS: &[Comando] = &[
@@ -1080,11 +1097,29 @@ mod comandos {
         Ok(json!(oficina::calcular(p.conn, &d)?))
     }
 
+    /// Reserva a conclusão antes de gravar. A OS que já existe, salva sem rascunho, pode não ter mudado: ela não reserva,
+    /// e volta como estava, para o [`sem_mudanca`] dizer no fim se há o que concluir.
+    fn reservar(tx: &rusqlite::Connection, op: Option<&mut Operacao>, id: &str) -> Resultado<Option<Value>> {
+        if !id.is_empty() && op.as_ref().is_some_and(|op| op.trabalho_id.is_empty()) {
+            return Ok(Some(json!(oficina::ficha(tx, id)?)));
+        }
+        operacoes::reservar_antes_de_gravar(tx, op)?;
+        Ok(None)
+    }
+
+    fn sem_mudanca(op: Option<&mut Operacao>, antes: Option<Value>, depois: &Value) {
+        if let Some(op) = op {
+            op.sem_mudanca = antes.as_ref() == Some(depois);
+        }
+    }
+
     fn os_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: oficina::Entrada = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let antes = reservar(&tx, p.operacao.as_mut(), &d.id)?;
         let id = oficina::salvar(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(oficina::ficha(&tx, &id)?);
+        sem_mudanca(p.operacao.as_mut(), antes, &resposta);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
         Ok(resposta)
@@ -1092,9 +1127,11 @@ mod comandos {
 
     fn os_rascunho_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: oficina::Entrada = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let antes = reservar(&tx, p.operacao.as_mut(), &d.id)?;
         let id = oficina::salvar_rascunho(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(oficina::ficha(&tx, &id)?);
+        sem_mudanca(p.operacao.as_mut(), antes, &resposta);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
         Ok(resposta)
@@ -1229,7 +1266,7 @@ mod testes {
         assert_eq!(crate::estoque::saldo(c, &pastilha).unwrap(), 4_000);
         assert_eq!(listar(c, "prontas", "").unwrap().len(), 1);
         let avisos = crate::avisos::do_dia(c).unwrap();
-        assert!(avisos.iter().any(|a| a.id == "oficina" && a.texto == "1 carro pronto para entregar"));
+        assert!(avisos.iter().any(|a| a.id == "oficina_prontas" && a.texto == "1 carro pronto para entregar"));
         assert_eq!(listar(c, "todas", "abc1").unwrap().len(), 1);
         assert_eq!(listar(c, "todas", "carlos").unwrap().len(), 1);
 

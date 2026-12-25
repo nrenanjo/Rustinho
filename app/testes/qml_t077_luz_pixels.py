@@ -206,8 +206,9 @@ TestCase {
             verify(!magenta(img, b.x - 2, y), "a luz da esquerda passou para cima do cabeçalho em y " + y)
         }
         confere(img, meioX, 103, rgb(caso.papel), "a parte do campo à vista continua clara")
-        confere(img, b.x, 110, rgb(Tema.buscaBorda), "o contorno da parte à vista")
-        verify(magenta(img, b.x - 2, 110), "a luz da parte à vista")
+        // Em y 104, fora da curva do canto (024, T067: o canto do campo tem 14).
+        confere(img, b.x, 104, rgb(Tema.buscaBorda), "o contorno da parte à vista")
+        verify(magenta(img, b.x - 2, 104), "a luz da parte à vista")
     }
 }
 """

@@ -355,6 +355,16 @@ pub fn muda_limite(conn: &Connection, ficha: &PessoaFicha) -> Resultado<bool> {
 }
 
 pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &PessoaFicha) -> Resultado<String> {
+    salvar_com_mudanca(conn, dispositivo, usuario_id, ficha).map(|(id, _)| id)
+}
+
+/// O id e se alguma coisa foi gravada.
+fn salvar_com_mudanca(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    ficha: &PessoaFicha,
+) -> Resultado<(String, bool)> {
     let novo = ficha.id.trim().is_empty();
     let antes = if novo { None } else { Some(carregar(conn, &ficha.id)?.1) };
     let dados = validar(ficha)?;
@@ -419,7 +429,7 @@ pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &Pe
                 ));
             }
             if d.is_empty() {
-                return Ok(id);
+                return Ok((id, false));
             }
             d
         }
@@ -435,7 +445,7 @@ pub fn salvar(conn: &Connection, dispositivo: &str, usuario_id: &str, ficha: &Pe
         &id,
         &detalhes,
     )?;
-    Ok(id)
+    Ok((id, true))
 }
 
 /// O código que vai para o cadastro e se ele já vale (`pessoa.codigo_validado`).
@@ -1042,7 +1052,10 @@ mod comandos {
             p.exigir("limite_credito")?;
         }
         let tx = p.conn.transaction()?;
-        let id = pessoas::salvar(&tx, p.disp, p.usuario_id, &ficha)?;
+        let (id, mudou) = super::salvar_com_mudanca(&tx, p.disp, p.usuario_id, &ficha)?;
+        if let Some(op) = p.operacao.as_mut() {
+            op.sem_mudanca = !mudou;
+        }
         let resposta = json!(pessoas::ficha(&tx, &id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;

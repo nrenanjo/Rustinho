@@ -215,6 +215,7 @@ FocusScope {
 
         // Celular: resumo e vendas em pílulas (uma parte de cada vez).
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito && tela.aberto
             modelo: [{ id: "resumo", nome: "Resumo" }, { id: "vendas", nome: "Vendas (" + tela.vendas.length + ")" }]
             atual: tela.parte
@@ -232,15 +233,21 @@ FocusScope {
                 id: rolagemDoResumo
                 visible: !Tema.estreito || tela.parte === "resumo" || !tela.aberto
                 Layout.fillWidth: Tema.estreito
-                Layout.preferredWidth: Tema.estreito ? -1 : 400
+                Layout.preferredWidth: Tema.estreito ? -1 : 400 + 2 * folga
                 Layout.fillHeight: true
+                // A área que rola corta o que passa dela: vai até onde chega a sombra dos cartões, dos dois lados.
+                readonly property real folga: Math.min(Tema.margem, Tema.sombraCartao.desfoque)
+                Layout.leftMargin: -folga
+                Layout.rightMargin: -folga
+                z: -1
                 clip: true
                 contentHeight: lado.implicitHeight + 20
                 boundsBehavior: Flickable.StopAtBounds
 
                 ColumnLayout {
                     id: lado
-                    width: parent.width
+                    x: rolagemDoResumo.folga
+                    width: rolagemDoResumo.width - 2 * rolagemDoResumo.folga
                     spacing: 14
 
                     // 016 T076: fora da gaveta, no lugar de "Abrir o caixa", o caixa da loja (aberto ou ainda não).
@@ -569,7 +576,7 @@ FocusScope {
                 Layout.fillWidth: true
             }
             Campo { id: valorMov; rotulo: "Valor"; prefixo: "R$"; numerico: true; Layout.fillWidth: true; onConfirmado: motivoMov.focar() }
-            Campo { id: motivoMov; rotulo: "Motivo"; maximo: 120; Layout.fillWidth: true; onConfirmado: botaoMov.clicked() }
+            Campo { id: motivoMov; corretor: "caixa_movimentar"; valorEnviado: d => d.motivo; rotulo: "Motivo"; maximo: 120; Layout.fillWidth: true; onConfirmado: botaoMov.clicked() }
             Selecao {
                 id: contaMov
                 rotulo: movimento.tipo === "sangria" ? "O dinheiro vai para" : "O dinheiro vem de"
@@ -725,7 +732,7 @@ FocusScope {
             }
             // R8 (D-AUD-8): o Enter no valor passa para as observações; não fecha o caixa.
             Campo { id: contado; rotulo: "Dinheiro contado"; prefixo: "R$"; numerico: true; Layout.fillWidth: true; onConfirmado: obs.focar() }
-            AreaTexto { id: obs; rotulo: "Observações"; Layout.fillWidth: true }
+            AreaTexto { id: obs; corretor: "caixa_fechar"; valorEnviado: d => d.motivo; rotulo: "Observações"; Layout.fillWidth: true }
             RowLayout {
                 Layout.fillWidth: true
                 Rotulo {

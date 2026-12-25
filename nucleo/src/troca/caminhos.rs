@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
+use crate::config;
 use crate::erro::{Erro, Resultado};
 use crate::rede_local::{self, Caminho, Confirmacao, Interface, Saida};
 
@@ -89,6 +90,37 @@ pub fn dono_do_endereco(conn: &Connection, endereco: &str) -> Resultado<Option<S
             l.get(0)
         })
         .optional()?)
+}
+
+/// Vale a pena preparar algo demorado para mandar por este endereço? Não, se a última tentativa por ele falhou, ou se ele
+/// nunca funcionou e outro endereço do mesmo caixa funciona. O que não se conhece vale.
+pub(crate) fn sem_falha(conn: &Connection, endereco: &str) -> Resultado<bool> {
+    Ok(conn.query_row(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM sync_endereco e
+             WHERE e.endereco = ?1
+               AND (e.falhas > 0
+                    OR (e.ultimo_ok_ms = 0 AND e.dispositivo <> ''
+                        AND EXISTS (SELECT 1 FROM sync_endereco o
+                                     WHERE o.dispositivo = e.dispositivo AND o.falhas = 0 AND o.ultimo_ok_ms > 0))))",
+        [endereco],
+        |l| l.get(0),
+    )?)
+}
+
+/// Nome de um caixa para a tela ("este caixa" para o próprio).
+pub(crate) fn nome_do_caixa(conn: &Connection, dispositivo: &str) -> Resultado<String> {
+    if dispositivo.is_empty() {
+        return Ok(String::new());
+    }
+    if config::ler(conn, "dispositivo_id")?.as_deref() == Some(dispositivo) {
+        return Ok(format!("{} (este caixa)", config::nome_caixa(conn)?));
+    }
+    Ok(conn
+        .query_row("SELECT nome FROM sync_par WHERE dispositivo = ?1", [dispositivo], |l| l.get::<_, String>(0))
+        .optional()?
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "outro caixa".into()))
 }
 
 /// O que a tela mostra de um caminho.

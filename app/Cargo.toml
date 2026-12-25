@@ -19,4 +19,6 @@ serde_json = "1.0.154"
 
 [build-dependencies]
 cxx-qt-build = { version = "0.10", features = ["link_qt_object_files"] }
+# As pastas dos cabeçalhos do Qt que o cxx-qt-build usa (a mesma versão, já trazida por ele).
+qt-build-utils = "0.10"
 winresource = "0.1"

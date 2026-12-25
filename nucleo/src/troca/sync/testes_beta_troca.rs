@@ -300,8 +300,10 @@ fn beta_o_motor_manda_so_o_anuncio_assinado() {
         assert_eq!(lido.raiz, Some(lr.resumo()), "a versão 2");
         assert!(p4::pacotes_de_anuncio(None, 4242).is_empty(), "sem o contexto do P4, nenhum");
         let chave = std::fs::canonicalize(&ca).unwrap_or(ca.clone());
-        p4::anuncios_mandados().lock().unwrap_or_else(|e| e.into_inner()).clear();
-        let (mut m, _pt) = motor(&ca);
+        // A porta já escolhida, como no programa. (A escolhida pelo sistema está no teste seguinte.)
+        let porta = crate::testes_supervisao::portas_so_deste_teste().0.local_addr().unwrap().port();
+        let mut m = Motor::iniciar(ca.clone(), porta, 0);
+        m.portas(Duration::from_secs(10)).expect("as portas do motor abriram");
         thread::sleep(Duration::from_secs(3));
         assert!(m.encerrar(PRAZO));
         let anotados = p4::anuncios_mandados().lock().unwrap_or_else(|e| e.into_inner());
@@ -310,6 +312,80 @@ fn beta_o_motor_manda_so_o_anuncio_assinado() {
     })
     .join()
     .unwrap();
+}
+
+/// Parecer 119, N-6: o computador que entra pelo convite nunca mostra "a loja está sem gerente", nem quando a busca do
+/// registro da loja falha e os usuários chegam assim mesmo: a conta de quem convidou veio junto com a entrada, na mesma
+/// gravação.
+#[test]
+fn quem_entra_pelo_convite_nao_ve_a_loja_sem_gerente() {
+    let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("bt-sem-gerente-a");
+    let cb = temp("bt-sem-gerente-b");
+    let mut sb = caixa_novo(&cb);
+    let codigo = ok(&mut sb, "p4_identidade", json!({}))["codigoPedido"].as_str().unwrap().to_string();
+    let texto = convite_da_loja(&ca, &ua, &codigo);
+    let sem_gerente = |b: &Banco| crate::servico::avisos::loja_sem_gerente(&b.conn).unwrap();
+    let contas = |b: &Banco| -> i64 {
+        b.conn.query_row("SELECT COUNT(*) FROM conta_evento WHERE tipo = 'criacao'", [], |l| l.get(0)).unwrap()
+    };
+    assert!(!sem_gerente(&Banco::abrir(&cb).unwrap()), "antes de entrar");
+    let r = ok(&mut sb, "p4_juntar_com_convite", json!({ "convite": texto, "enderecos": format!("127.0.0.1:{pt_a}") }));
+    assert_eq!(r["p4"]["aprovado"], true, "{r}");
+    let b = Banco::abrir(&cb).unwrap();
+    assert_eq!((tem_usuarios(&b), contas(&b)), (0, 1), "a conta da Ana chega na entrada, antes de qualquer usuário");
+    assert!(!sem_gerente(&b), "acabou de entrar");
+
+    // Na loja, um computador a mais: o registro dela fica diferente do daqui, e a troca vai buscar. A busca falha (aqui, o
+    // limite de itens); a troca segue e traz os usuários.
+    aprovar_de_mentira(&a, &ua, [77; 32], "disp-77", "Caixa 77");
+    ingresso::ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(Some(0)));
+    let puxada = puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0);
+    ingresso::ITENS_MAXIMOS_DE_TESTE.with(|x| x.set(None));
+    puxada.expect("a falha do registro não para a troca");
+    let raiz = guardado::raiz(&b.conn).unwrap().unwrap();
+    let tem_o_77 = |b: &Banco| guardado::registro(&b.conn, &raiz).unwrap().1.autorizada(&[77; 32]);
+    assert!(!tem_o_77(&b), "a busca do registro falhou de verdade");
+    assert!(tem_usuarios(&b) > 0, "os usuários chegaram");
+    assert!(!sem_gerente(&b), "os usuários chegaram sem o registro, e a loja tem gerente");
+    assert!(ma.encerrar(PRAZO));
+}
+
+/// O anúncio leva a porta em que este caixa atende: ele espera essa porta abrir, e sai logo depois. Aqui o servidor demora
+/// de propósito, com a porta escolhida pelo sistema e com a porta fixa da loja. Antes, a tarefa do anúncio podia passar na
+/// frente: sem a porta, nada saía e o seguinte só vinha 10 s depois; com a porta fixa, o anúncio chamava os outros caixas
+/// para uma porta ainda fechada.
+#[test]
+fn o_anuncio_espera_a_porta_abrir() {
+    let lentos = &super::motor::ganchos_de_teste::LENTOS;
+    let fixa = crate::testes_supervisao::portas_so_deste_teste().0.local_addr().unwrap().port();
+    for porta in [0, fixa] {
+        let ca = temp("bt-anuncio-porta");
+        drop(loja_beta_em_arquivo(&ca, "Caixa 1"));
+        let mandados = || {
+            let todos = p4::anuncios_mandados().lock().unwrap_or_else(|e| e.into_inner());
+            todos.get(&ca).cloned().unwrap_or_default()
+        };
+        // Sobra tempo para a tarefa do anúncio passar na frente (ela só lê o banco e abre a porta dela).
+        lentos.lock().unwrap_or_else(|e| e.into_inner()).push((ca.clone(), Duration::from_secs(2)));
+        let mut m = Motor::iniciar(ca.clone(), porta, 0);
+        let (tcp, _) = loop {
+            let antes = mandados();
+            if let Some(abertas) = m.portas(Duration::ZERO) {
+                break abertas;
+            }
+            assert!(antes.is_empty(), "porta {porta}: anunciou antes de a porta abrir: {antes:?}");
+            assert!(m.problemas().is_empty(), "porta {porta}: {:?}", m.problemas());
+            thread::sleep(Duration::from_millis(5));
+        };
+        lentos.lock().unwrap_or_else(|e| e.into_inner()).retain(|(c, _)| *c != ca);
+        assert!(tcp != 0 && (porta == 0 || tcp == porta));
+        let aberta = Instant::now();
+        while mandados().is_empty() {
+            assert!(aberta.elapsed() < Duration::from_secs(5), "porta {porta}: a porta abriu e o anúncio não saiu");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(m.encerrar(PRAZO));
+    }
 }
 
 /// (de `p4_procura_a_loja_pelos_anuncios`) Sem endereço, o caixa novo acha a loja pelo anúncio assinado que chega na
@@ -558,10 +634,12 @@ fn t022_resumos_comparaveis_pelo_registro() {
 /// 010 (T022, P4; B-4 do parecer 77, emenda do 87 A-1/M-4): o registro de contas muda num caixa e a `usuario` muda junto
 /// pelo passo único (sem log: a seq não anda). Na troca seguinte, quem puxa tira o resumo **antes** de a viagem trazer o
 /// registro novo e compara **depois**: sem o registro no resumo, a `usuario` diferente vira um conflito "resumo" falso.
-/// Pelo caminho real: o operador Carlos (que viajou pela troca) vira gerente na loja pelo núcleo, só nela.
+/// Pelo caminho real: o operador Carlos (que viajou pela troca) vira gerente na loja pelo núcleo, e depois deixa de ser, só
+/// nela. 017 (v2.1, N-2): a promoção passou a ir ao log (o marcador); o registro que muda sem a seq andar é o da saída.
 #[test]
 fn t022_o_resumo_nao_acusa_quando_o_registro_muda_na_troca() {
     use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::contas::{CorpoEvento, DeixarDeSerGerente, Evento};
     thread::spawn(|| {
         let (ca, a, ua, cb, b) = loja_e_caixa_2("bt-t022-resumo");
         let carlos = {
@@ -599,28 +677,44 @@ fn t022_o_resumo_nao_acusa_quando_o_registro_muda_na_troca() {
         let carlos_na_b: i64 =
             b.conn.query_row("SELECT COUNT(*) FROM usuario WHERE id = ?1", [&carlos], |l| l.get(0)).unwrap();
         assert_eq!(carlos_na_b, 1, "o Carlos viajou");
-        // Na loja, só nela: o Carlos vira gerente pelo núcleo (a criação e o passo único, que não grava no log).
-        let seq_antes = caixas::seq_maxima(&a.conn).unwrap();
+        let linha = |x: &Banco| -> (bool, bool, String) {
+            let sql = "SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1";
+            x.conn.query_row(sql, [&carlos], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).unwrap()
+        };
+        // O Carlos vira gerente pelo núcleo, na loja, e as trocas levam a conta dele ao caixa 2.
         let ac = acao::abrir(&a.conn, "1234", Quem::SoDoUsuario(&ua)).unwrap();
         acao::criar_conta(&a.conn, &ac, &carlos, "carlos-gerente-1").unwrap();
+        for _ in 0..2 {
+            puxar(&cb, &end_a, pt_b).unwrap();
+            puxar(&ca, &end_b, pt_a).unwrap();
+        }
+        assert!(linha(&a).0 && linha(&b).0, "gerente nos dois");
+        assert_eq!((resumos(&a), resumos(&b)), ((0, String::new()), (0, String::new())), "a promoção não acusa nada");
+        // Na loja, só nela: o Carlos deixa de ser gerente (o registro e o passo único, que não grava no log).
+        let seq_antes = caixas::seq_maxima(&a.conn).unwrap();
         let lr = guardado::raiz(&a.conn).unwrap().unwrap();
-        guardado::refazer_usuarios(&a.conn, &guardado::contas(&a.conn, &lr).unwrap()).unwrap();
-        let gerente_na_a: bool =
-            a.conn.query_row("SELECT gerente FROM usuario WHERE id = ?1", [&carlos], |l| l.get(0)).unwrap();
-        assert!(gerente_na_a, "o passo único mudou a usuario na loja");
+        let ac = acao::abrir(&a.conn, "carlos-gerente-1", Quem::SoDoUsuario(&carlos)).unwrap();
+        let ponta = guardado::contas(&a.conn, &lr).unwrap().ponta(&ac.conta).unwrap();
+        let senha_operador = crate::usuarios::argon2_hash_para_teste("balcao-2026");
+        let corpo = CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador });
+        let saida = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, &crate::tempo::agora());
+        guardado::aplicar(&a.conn, &lr, &[], &[saida], &[], &[]).unwrap();
+        assert!(!linha(&a).0, "o passo único mudou a usuario na loja");
         assert_eq!(
             caixas::seq_maxima(&a.conn).unwrap(),
             seq_antes,
             "a seq não andou: os resumos continuam comparáveis"
         );
-        // O caixa 2 puxa: a viagem traz o registro novo no meio da troca, e o passo único muda a usuario dele também.
-        puxar(&cb, &end_a, pt_b).unwrap();
-        puxar(&ca, &end_b, pt_a).unwrap();
-        let gerente_na_b: bool =
-            b.conn.query_row("SELECT gerente FROM usuario WHERE id = ?1", [&carlos], |l| l.get(0)).unwrap();
+        // O caixa 2 puxa: a viagem traz o registro novo no meio da troca, e o passo único muda a usuario dele também. As
+        // seguintes, já com o mesmo registro, comparam as linhas.
+        for _ in 0..2 {
+            puxar(&cb, &end_a, pt_b).unwrap();
+            puxar(&ca, &end_b, pt_a).unwrap();
+        }
         assert!(ma.encerrar(PRAZO));
         assert!(mb.encerrar(PRAZO));
-        assert!(gerente_na_b, "o registro chegou ao caixa 2 pela viagem");
+        assert!(!linha(&b).0, "o registro chegou ao caixa 2 pela viagem");
+        assert_eq!(linha(&a), linha(&b), "a mesma linha nos dois");
         assert_eq!(
             (resumos(&a).0, resumos(&b).0),
             (0, 0),

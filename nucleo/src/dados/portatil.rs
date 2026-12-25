@@ -96,12 +96,21 @@ pub const PORTA_UDP_DE_SEMPRE: u16 = 47811;
 
 /// Portas da troca de dados (TCP, UDP): as de sempre, ou as do portátil.
 pub fn portas() -> (u16, u16) {
+    #[cfg(test)]
+    if let Some(p) = PORTAS_DE_TESTE.get() {
+        return p;
+    }
     if ligado() {
         (PORTA_TCP, PORTA_UDP)
     } else {
         (PORTA_TCP_DE_SEMPRE, PORTA_UDP_DE_SEMPRE)
     }
 }
+
+// Só nos testes: as portas do programa para esta linha de execução (as de sempre são uma só por computador, e dois
+// testes ao mesmo tempo disputariam a mesma).
+#[cfg(test)]
+thread_local!(pub(crate) static PORTAS_DE_TESTE: std::cell::Cell<Option<(u16, u16)>> = const { std::cell::Cell::new(None) });
 
 /// Portas do portátil.
 pub const PORTA_TCP: u16 = 47820;

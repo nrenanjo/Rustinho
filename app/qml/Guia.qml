@@ -502,7 +502,7 @@ Item {
                     y: -pedaco.pr.y
                     width: pedaco.base.width
                     height: pedaco.base.height
-                    readonly property real raio: Math.min(Tema.raioCampo, Math.min(width, height) / 2)
+                    readonly property real raio: Math.min(Tema.medida.raioCampo, Math.min(width, height) / 2)
                     Repeater {
                         model: pedaco.visible ? guia.aneisLuz : 0
                         Rectangle {
@@ -536,7 +536,7 @@ Item {
                 width: r.width
                 height: r.height
                 visible: width > 0 && height > 0
-                readonly property real raio: Math.min(Tema.raioCampo, Math.min(width, height) / 2)
+                readonly property real raio: Math.min(Tema.medida.raioCampo, Math.min(width, height) / 2)
 
                 Rectangle {   // o contorno do campo aceso
                     anchors.fill: parent

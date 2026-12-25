@@ -19,7 +19,7 @@ proprietário (dossiê dev.3.3, Categoria A, itens 1, 2 e 5):
   L8  o campo de busca está na tela;
   L9  o botão Colar está na busca;
   L10 o botão Copiar está na busca;
-  L11 Copiar e F11 não ficam um sobre o outro (H01);
+  L11 Copiar e F11 à vista, sem ficar um sobre o outro (H01);
   L12 a busca por texto filtra (FILTRO);
   L13 a busca pelo código do fornecedor (FAG-32206) acha a peça e mostra o
       código na primeira coluna, e o balão mostra "… · FAG-32206 · …";
@@ -206,7 +206,7 @@ def main():
             conferir("L10", "o botão Copiar está na busca", bool(copiar), f"{copiar[:1]}")
             f11 = [(x, y, tx) for x, y, tx in t if tx == "F11"]
             sobre = [(c, f) for c in copiar for f in f11 if abs(c[0] - f[0]) < 24 and abs(c[1] - f[1]) < 12]
-            conferir("L11", "Copiar e F11 não ficam um sobre o outro", not sobre,
+            conferir("L11", "Copiar e F11 à vista, sem ficar um sobre o outro", copiar and f11 and not sobre,
                      f"Copiar {copiar[:1]} × F11 {f11[:1]}")
             aviso_antes = aviso_xml(t)
             cab_1920 = cabecalho_1a_coluna(t)

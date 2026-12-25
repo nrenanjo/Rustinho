@@ -37,7 +37,12 @@ pub(super) const PROTOCOLO_DIFERENTE: &str =
 /// "loja-v1" (FALHA-01): o caixa manda a identidade da loja e confere a do
 /// outro antes de entregar ou aplicar qualquer coisa (veja `loja`).
 /// "classes-v1" (passo 5.2): veja [`RECURSO_CLASSES`].
-pub const RECURSOS: &[&str] = &["pendencias-v1", crate::loja::RECURSO, RECURSO_CLASSES];
+/// "saidas_com_efeito" (017): veja [`RECURSO_SAIDAS`].
+pub const RECURSOS: &[&str] = &["pendencias-v1", crate::loja::RECURSO, RECURSO_CLASSES, RECURSO_SAIDAS];
+/// 017 (T009; desenho v2 §1.3.5): neste computador, a saída de um gerente tem efeito. Um da versão anterior guarda a saída
+/// e a repassa, mas a pessoa ainda entra nele como gerente: a lista de computadores pede para atualizá-lo. Só informa: a
+/// troca de dados não muda.
+pub const RECURSO_SAIDAS: &str = "saidas_com_efeito";
 pub const RECURSO_PENDENCIAS: &str = "pendencias-v1";
 /// Passo 5.2 da dev.3.3 (DP-15): o caixa troca dados com as classes do
 /// `dados::esquema` — o `produto_gtin` viaja; o índice de busca da peça
@@ -57,6 +62,32 @@ pub const RECURSO_CLASSES: &str = "classes-v1";
 /// [`RECURSO_CLASSES`])?
 pub fn mesmas_classes(mensagem: &Value) -> bool {
     mensagem["recursos"].as_array().is_some_and(|l| l.iter().any(|v| v.as_str() == Some(RECURSO_CLASSES)))
+}
+
+/// 0.9.20 (projeto de peças e preços, etapa B): o outro computador usa a mesma estrutura do banco que este? Sem isso não
+/// há troca de dados em nenhum sentido, nem pedido de códigos: o preço mudado à mão e a mudança que só entra inteira
+/// dependem de os dois gravarem as mesmas coisas. A numeração não anda e nada se perde: o registro de cada caixa espera
+/// guardado e vai inteiro quando os dois tiverem a mesma versão.
+pub fn mesma_estrutura(mensagem: &Value) -> bool {
+    mensagem["esquema"].as_i64() == Some(estrutura::versao_da_estrutura() as i64)
+}
+
+/// Quem lê isto está no computador que tem a versão mais antiga.
+pub const TEXTO_ATUALIZAR_ESTE: &str =
+    "O outro computador está com uma versão mais nova do Rustinho, e a troca de dados \
+     espera os dois ficarem iguais. Nada se perdeu: atualize o Rustinho neste computador, e ela continua sozinha.";
+/// Quem lê isto está no computador que tem a versão mais nova.
+pub const TEXTO_ATUALIZAR_O_OUTRO: &str = "O outro computador está com uma versão mais antiga do Rustinho, e a troca de \
+     dados espera os dois ficarem iguais. Nada se perdeu: atualize o Rustinho no outro computador, e ela continua sozinha.";
+
+/// O que dizer a quem está no computador de estrutura `de_quem_le` sobre o outro, de estrutura `do_outro` (quem não
+/// informa a estrutura é de uma versão antiga).
+pub(super) fn texto_da_estrutura(de_quem_le: Option<i64>, do_outro: Option<i64>) -> &'static str {
+    if de_quem_le.unwrap_or(0) < do_outro.unwrap_or(0) {
+        TEXTO_ATUALIZAR_ESTE
+    } else {
+        TEXTO_ATUALIZAR_O_OUTRO
+    }
 }
 /// Estrutura do banco (user_version) que entende o rascunho de OS (0.9.15).
 pub const ESQUEMA_RASCUNHO: i64 = 23;
@@ -78,6 +109,8 @@ pub const ESQUEMA_CAIXA_DA_LOJA: i64 = 37;
 /// Estrutura que tem o vocabulário e as escolhas do corretor (`vocabulario_uso`, `vocabulario_esquecido`,
 /// `usuario_preferencia`; 0041, 0.9.20; T079). Antes dela as tabelas não existem.
 pub const ESQUEMA_CORRETOR: i64 = 41;
+/// Estrutura que tem o uso das contas de operador (`conta_uso`, 0048, 0.9.20). Antes dela a tabela não existe.
+pub const ESQUEMA_USO_DAS_CONTAS: i64 = 48;
 /// Caixa que não informa a estrutura é de antes da 0.9.15: tratado como a
 /// 0.9.14 (estrutura 22).
 pub const ESQUEMA_LEGADO: i64 = 22;

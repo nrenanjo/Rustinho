@@ -21,9 +21,10 @@ Rectangle {
     radius: Tema.raio
     color: atual ? Tema.atual : sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
     palette.window: Tema.superficie(color)
-    implicitHeight: 64
+    implicitHeight: Math.max(64, conteudoDevedor.implicitHeight + 14)
 
     RowLayout {
+        id: conteudoDevedor
         anchors.fill: parent
         anchors.leftMargin: Tema.estreito ? 12 : 18
         anchors.rightMargin: Tema.estreito ? 12 : 18
@@ -42,16 +43,15 @@ Rectangle {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Text {
-                text: [linha.item.parcelas + (linha.item.parcelas === 1 ? " parcela" : " parcelas"),
-                       (linha.atrasado ? "venceu " : "vence ") + linha.item.proximoVencimento,
-                       linha.item.telefone].filter(x => !!x).join("  ·  ")
-                textFormat: Text.PlainText
+            // Quando falta largura, a linha quebra em vez de cortar a data ou o telefone.
+            TextoEmPedacos {
+                pedacos: [linha.item.parcelas + (linha.item.parcelas === 1 ? " parcela" : " parcelas"),
+                          (linha.atrasado ? "venceu " : "vence ") + linha.item.proximoVencimento, linha.item.telefone]
                 color: linha.corSuave
                 font.family: Tema.serifa
                 font.italic: true
                 font.pixelSize: 13
-                elide: Text.ElideRight
+                maximumLineCount: 3
                 Layout.fillWidth: true
             }
         }

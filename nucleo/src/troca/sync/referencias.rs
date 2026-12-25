@@ -4,6 +4,7 @@
 //! fora a visibilidade `pub(super)`, que tem o mesmo alcance de antes).
 
 use super::*;
+use crate::dados::vez::Balcao;
 
 /// Quantos registros apontam para outro que ainda não chegou (ou foi
 /// apagado). Normalmente é zero depois de trocar tudo com os outros caixas.
@@ -195,7 +196,7 @@ pub fn registrar_referencias(conn: &Connection) -> Resultado<Referencias> {
             AND NOT EXISTS (SELECT 1 FROM sync_par p
                              WHERE p.completo_em IS NULL OR p.completo_em <= sync_referencia.desde)
             AND NOT EXISTS (SELECT 1 FROM sync_pendencia g
-                             WHERE g.lado = 'recebida' AND g.estado = 'pendente'
+                             WHERE g.lado = 'recebida' AND g.estado IN ('pendente', 'esperando')
                                AND g.tabela = sync_referencia.pai
                                AND json_valid(g.chave) AND json_valid(sync_referencia.falta)
                                AND json(g.chave) = json(sync_referencia.falta))",
@@ -400,6 +401,121 @@ pub fn exigir_filhos_prontos(conn: &Connection, filha: &str, coluna: &str, id: &
     }
 }
 
+/// A venda `v` ainda está pela metade neste computador. Uma venda com mais mudanças do que cabem numa resposta da troca vem
+/// em partes (D54-2), na ordem em que foi gravada: a venda, os itens, o estoque e, no fim, os pagamentos. Toda venda gravada
+/// fecha a conta (os pagamentos somam o total mais o troco); enquanto não fecha, falta chegar alguma parte.
+pub const VENDA_PELA_METADE: &str = "v.total + v.troco <> (SELECT COALESCE(SUM(chegou.valor), 0)
+                                         FROM venda_pagamento chegou WHERE chegou.venda_id = v.id)";
+
+/// As devoluções (os ids) que ainda estão pela metade neste computador: a devolução vem antes dos itens, e toda devolução
+/// gravada vale a soma deles. Enquanto não vale, falta chegar algum. (Somadas de uma vez só: os itens não têm índice pela
+/// devolução.)
+pub const DEVOLUCOES_PELA_METADE: &str = "SELECT e.id FROM devolucao e
+      LEFT JOIN (SELECT devolucao_id, SUM(valor) AS valor FROM devolucao_item GROUP BY devolucao_id) chegou
+        ON chegou.devolucao_id = e.id
+     WHERE e.valor <> COALESCE(chegou.valor, 0)";
+
+/// A venda de outro computador que ainda não está toda aqui, para quem a cancela ou devolve peças dela.
+pub const TEXTO_VENDA_CHEGANDO: &str =
+    "Esta venda ainda está chegando do outro computador. Nada do que você preencheu se perdeu: tente de novo em \
+     instantes. Se demorar, veja se o outro computador está ligado.";
+/// A que tem uma parte que não pôde entrar aqui.
+pub const TEXTO_VENDA_FALTA_PARTE: &str =
+    "Uma parte desta venda, feita em outro computador, não pôde entrar aqui. O gerente vê o que fazer em Configurações › \
+     Caixas da loja, nas pendências da troca de dados. Nos outros computadores ela está inteira: se não puder esperar, \
+     faça por lá.";
+
+/// O que viaja com a venda e não mexe nela: o rascunho de onde ela saiu, a reserva, as contas de quem usa.
+const NAO_MEXEM_NA_VENDA: &str = "'config', 'usuario', 'trabalho', 'trabalho_linhagem', 'trabalho_conclusao'";
+
+/// O que dizer a quem cancela a venda, ou devolve peças dela, antes de ela estar inteira neste computador
+/// (BUG-20261225-CNVP): as peças que faltam não voltariam ao estoque, o que o cliente pagou contaria como nada, e a parcela
+/// ou o cheque que chegasse depois ficaria valendo numa venda cancelada. `None`: ela está inteira.
+///
+/// Toda venda começa por uma reserva, que a última parte dela completa: enquanto não se completa, falta alguma parte, mesmo
+/// com os pagamentos já aqui (as parcelas, os cheques, as encomendas e a OS vêm depois deles). A venda que não tem a
+/// reserva está inteira quando os pagamentos fecham a conta.
+pub fn venda_que_falta(conn: &Connection, venda_id: &str) -> Resultado<Option<&'static str>> {
+    // (`CROSS JOIN`: primeiro as poucas alterações desta venda, e delas a operação que a fez.)
+    let sem_fim: Option<String> = conn
+        .prepare_cached(
+            "SELECT a.operacao_id
+               FROM alteracao a CROSS JOIN alteracao r CROSS JOIN trabalho_conclusao c
+              WHERE a.tabela = 'venda' AND a.chave = json_array(?1) AND r.operacao_id = a.operacao_id
+                AND r.tabela = 'trabalho_conclusao' AND c.id = json_extract(r.chave, '$[0]') AND c.documento_id = ''
+              LIMIT 1",
+        )?
+        .query_row([venda_id], |l| l.get(0))
+        .optional()?;
+    if let Some(operacao) = sem_fim {
+        // Uma parte que não pode entrar segura as que vêm depois dela, até o fim. O rascunho e a própria reserva não mexem
+        // na venda: se só eles ficaram de fora, e o fim já veio, ela está inteira.
+        let (parou, o_fim_veio): (bool, bool) = conn
+            .prepare_cached(&format!(
+                "SELECT COALESCE(MAX(tabela NOT IN ({NAO_MEXEM_NA_VENDA})), 0),
+                        COALESCE(MAX(tabela = 'trabalho_conclusao'), 0)
+                   FROM sync_pendencia
+                  WHERE lado = 'recebida' AND operacao_id = ?1 AND estado <> 'resolvida'"
+            ))?
+            .query_row([operacao], |l| Ok((l.get(0)?, l.get(1)?)))?;
+        if parou {
+            return Ok(Some(TEXTO_VENDA_FALTA_PARTE));
+        }
+        if !o_fim_veio {
+            return Ok(Some(TEXTO_VENDA_CHEGANDO));
+        }
+    }
+    // Uma parte dela que mudou depois (o cheque depositado, a encomenda que chegou) vem só na versão que vale, mais adiante.
+    let falta_a_versao_que_vale = conn
+        .prepare_cached(&format!(
+            "SELECT 1 FROM alteracao a CROSS JOIN alteracao r
+              WHERE a.tabela = 'venda' AND a.chave = json_array(?1) AND r.operacao_id = a.operacao_id
+                AND r.compactada = 1 AND r.tabela NOT IN ({NAO_MEXEM_NA_VENDA})
+                AND NOT EXISTS (SELECT 1 FROM alteracao n
+                                 WHERE n.tabela = r.tabela AND n.chave = r.chave AND n.compactada = 0)
+              LIMIT 1"
+        ))?
+        .exists([venda_id])?;
+    let pela_metade = conn
+        .prepare_cached(&format!(
+            "SELECT 1 FROM venda v
+              WHERE v.id = ?1 AND v.dispositivo IS NOT (SELECT valor FROM config WHERE chave = 'dispositivo_id')
+                AND {VENDA_PELA_METADE}"
+        ))?
+        .exists([venda_id])?;
+    Ok((falta_a_versao_que_vale || pela_metade).then_some(TEXTO_VENDA_CHEGANDO))
+}
+
+/// Antes de fechar a comissão: as vendas do vendedor no período, feitas em outro computador, chegaram inteiras. Com uma
+/// pela metade, a comissão sairia da parte que chegou e ficaria gravada numa conta a pagar.
+pub fn exigir_vendas_inteiras(
+    conn: &Connection,
+    dispositivo: &str,
+    vendedor_id: &str,
+    de: &str,
+    ate: &str,
+) -> Resultado<()> {
+    let achada: Option<(i64, String, String)> = conn
+        .query_row(
+            &format!(
+                "SELECT v.numero, date(v.criado_em, 'localtime'), v.caixa_nome FROM venda v
+                  WHERE v.tipo = 'venda' AND v.situacao = 'concluida' AND v.vendedor_id = ?2 AND v.dispositivo <> ?1
+                    AND date(v.criado_em, 'localtime') BETWEEN ?3 AND ?4 AND {VENDA_PELA_METADE}
+                  ORDER BY v.criado_em LIMIT 1"
+            ),
+            params![dispositivo, vendedor_id, de, ate],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+        )
+        .optional()?;
+    let Some((numero, dia, caixa)) = achada else { return Ok(()) };
+    Err(Erro::validacao(format!(
+        "A venda {numero}, de {} ({caixa}), ainda está chegando de outro computador, e a comissão sairia errada. Nada foi \
+         fechado. Deixe os computadores ligados na mesma rede e tente de novo daqui a pouco, ou feche um período sem \
+         esse dia.",
+        crate::fiscal::data_br(&dia)
+    )))
+}
+
 /// B6 da revisão R2: o registro da cascata dito do jeito que a pessoa reconhece ("O cheque nº 000301", "A parcela 1/3
 /// de caderno", "A conta Frete").
 fn qual_registro(conn: &Connection, tabela: &str, id: &str) -> Resultado<String> {
@@ -461,29 +577,42 @@ pub(super) fn exigir_sem_inconsistencia(
 /// A versão velha continua no log, sem dados: id, base e ordem bastam para
 /// os caixas seguirem a cadeia de versões (R-08). Devolve quantas apagou. Pode rodar a qualquer hora: quem
 /// pedir depois recebe só a versão que vale.
+///
+/// O registro tem centenas de milhares de linhas, e procurar as velhas demora: a procura não segura a gravação de ninguém
+/// (o balcão não espera por ela). Só as achadas, aos poucos, são conferidas de novo e limpas.
 pub fn compactar(conn: &Connection) -> Resultado<usize> {
-    let mut total = 0;
+    const DE_CADA_VEZ: usize = 5000;
+    // Fica a versão que vale (a do `Versao::vale_mais_que`) e as que
+    // perderam um conflito ainda aberto (para irem aos outros caixas).
+    // Etapa B da 0.9.20: as de uma mudança numerada (de preços, ou uma nota de compra) também ficam. Sem o conteúdo de
+    // uma delas, o caixa que ainda vai recebê-la mostraria parte dos preços novos e parte dos de antes.
+    const VELHA: &str = "a.compactada = 0 AND a.grupo_total = 0
+               -- 016 (B1): a reserva da conclusão precisa chegar com dados, antes dos efeitos da venda grande.
+               AND a.tabela <> 'trabalho_conclusao'
+               -- 016 (rev. 11, 3.5): o `trabalho` volta a ser compactado. A edição feita sem comunicação sobre
+               -- uma versão antiga vira outra versão do autor na hora em que a troca a recebe (`preservar_versao_do_autor`),
+               -- comparando só a versão que vale aqui com a que chegou; nenhuma versão velha do log é lida.
+               AND EXISTS (SELECT 1 FROM alteracao b
+                            WHERE b.tabela = a.tabela AND b.chave = a.chave AND b.compactada = 0
+                              AND (b.precedencia, b.ordem, b.id) > (a.precedencia, a.ordem, a.id))
+               AND a.id NOT IN (SELECT perdeu FROM sync_conflito WHERE resolvido_em IS NULL)";
+    let mut procurar =
+        conn.prepare(&format!("SELECT a.seq FROM alteracao a WHERE a.seq > ?1 AND {VELHA} ORDER BY a.seq LIMIT ?2"))?;
+    let mut limpar = conn.prepare(&format!(
+        "UPDATE alteracao SET dados = NULL, historia = NULL, compactada = 1 WHERE seq IN (
+            SELECT a.seq FROM json_each(?1) j CROSS JOIN alteracao a ON a.seq = j.value WHERE {VELHA})"
+    ))?;
+    let (mut total, mut depois_de) = (0, 0);
     loop {
-        // Fica a versão que vale (maior ordem, depois maior id) e as que
-        // perderam um conflito ainda aberto (para irem aos outros caixas).
-        let n = conn.execute(
-            "UPDATE alteracao SET dados = NULL, historia = NULL, compactada = 1 WHERE seq IN (
-                SELECT a.seq FROM alteracao a
-                 WHERE a.compactada = 0
-                   -- 016 (B1): a reserva da conclusão precisa chegar com dados, antes dos efeitos da venda grande.
-                   AND a.tabela <> 'trabalho_conclusao'
-                   -- 016 (rev. 11, 3.5): o `trabalho` volta a ser compactado. A edição feita sem comunicação sobre
-                   -- uma versão antiga vira outra versão do autor na hora em que a troca a recebe (`preservar_versao_do_autor`),
-                   -- comparando só a versão que vale aqui com a que chegou; nenhuma versão velha do log é lida.
-                   AND EXISTS (SELECT 1 FROM alteracao b
-                                WHERE b.tabela = a.tabela AND b.chave = a.chave AND b.compactada = 0
-                                  AND (b.ordem > a.ordem OR (b.ordem = a.ordem AND b.id > a.id)))
-                   AND a.id NOT IN (SELECT perdeu FROM sync_conflito WHERE resolvido_em IS NULL)
-                 LIMIT 5000)",
-            [],
-        )?;
-        total += n;
-        if n < 5000 {
+        let achadas: Vec<i64> =
+            procurar.query_map(params![depois_de, DE_CADA_VEZ as i64], |l| l.get(0))?.collect::<Result<_, _>>()?;
+        let Some(ultima) = achadas.last() else { return Ok(total) };
+        depois_de = *ultima;
+        if let Some(balcao) = Balcao::de(conn).filter(|_| conn.is_autocommit()) {
+            balcao.deixar_passar();
+        }
+        total += limpar.execute([serde_json::to_string(&achadas)?])?;
+        if achadas.len() < DE_CADA_VEZ {
             return Ok(total);
         }
     }

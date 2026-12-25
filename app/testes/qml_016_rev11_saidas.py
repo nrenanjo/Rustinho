@@ -132,6 +132,8 @@ TestCase {
         property string comandoCriticoSimulado: ""
         property var avaliacaoFechamentoAtual: null
         property bool perdaAceitaAoFechar: false
+        property var perguntaDeFechar: null
+        property bool fecharDepoisDaPergunta: false
         property var fechamentos: []
         function confirmar(titulo, mensagem, textoBotao, funcao, tipo) {
             confirmacoes.push({ titulo: titulo, mensagem: mensagem, textoBotao: textoBotao, funcao: funcao, tipo: tipo })
@@ -167,6 +169,7 @@ TestCase {
     QtObject {
         id: pilha
         property var itens: []
+        property var currentItem: null
         readonly property int depth: itens.length
         function get(i, modo) { return itens[i] }
     }
@@ -320,6 +323,7 @@ TestCase {
         readonly property bool emUso: opened
         property string chave: ""
         property string erro: ""
+        property string avisoRascunho: ""
         property string forma: "dinheiro"
         property var calc: null
         function atualizar() {}
@@ -375,6 +379,7 @@ TestCase {
         property var desmarcadas: ({})
         property var descartes: ({})
         property var ligacoes: ({})
+        property var emAndamento: ({})
         property var infoNovas: ({})
         property var dic: ({p:{id:"p"}})
         property var tri: null
@@ -1379,6 +1384,17 @@ TestCase {
         compare(janela.trocas[0], "TelaEntrar")
         compare(telaQueFalha.vezes, 1, "a perda aceita não tenta guardar de novo")
     }
+    // Abrir a busca não desfaz a tela: a pergunta não diz que o preenchimento se perde ao abri-la.
+    function test_32_a_a_busca_pergunta_sem_assustar() {
+        pilha.currentItem = telaQueFalha
+        pilha.itens = [telaQueFalha]
+        janela.abrirBuscaLivreF11()
+        compare(janela.confirmacoes.length, 1)
+        compare(janela.confirmacoes[0].titulo, "Alterações não guardadas")
+        compare(janela.confirmacoes[0].mensagem, "Parte do preenchimento não pôde ser guardada nos Rascunhos. Ela continua nesta tela "
+                + "enquanto você busca, e só se perde se o computador desligar antes.")
+        compare(janela.confirmacoes[0].textoBotao, "Abrir sem guardar")
+    }
     function test_32_b_fechar_pergunta_e_segue_com_a_perda_aceita() {
         pilha.itens = [telaQueFalha]
         janela.fecharComBackup()
@@ -1635,7 +1651,7 @@ def main():
         [funcao(main_qml, "guardarAntesDeSair", 4, 8, opcional=True)]
         + [funcao(main_qml, n, 4, 8) for n in
            ("trocarUsuario", "guardarRascunhosDaPilha", "telaComRascunhoNaPilha", "temMudancaSemSalvarNaPilha",
-            "fechamentoComOperacaoRodando", "fecharComBackup", "tentarFecharJanela", "formaErradaGerente",
+            "fechamentoComOperacaoRodando", "fecharComBackup", "abrirBuscaLivreF11", "tentarFecharJanela", "formaErradaGerente",
             "chamarGerente", "chamarGerenteDemorado", "avisar",
             "confirmarSaidaTrabalhoDesativado")])
 

@@ -796,6 +796,43 @@ fn a_compra_que_veio_por_pecas_se_lanca_nas_mesmas_pecas() {
     assert!(n(&l, "SELECT COUNT(*) FROM conta_pagar") >= 1, "o A pagar nasce no lançar");
 }
 
+/// 0.9.20 (peças e preços): a peça cadastrada pela nota da loja entra com o preço da nota, como um preço digitado. Cada
+/// peça é uma mudança com os preços dela: a troca os leva juntos, e outro caixa não a vende por outro preço enquanto o
+/// resto não chega. E uma mudança só dela: nenhum cadastro da nota espera pelos outros.
+#[test]
+fn a_peca_da_nota_da_loja_vai_inteira_para_os_outros_caixas() {
+    let mut l = loja("precos-nota-da-loja", LOJA_CNPJ);
+    let nota = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao/vendas/nf13.xml");
+    let antes = n(&l, "SELECT COALESCE(MAX(seq), 0) FROM alteracao");
+    let r = cadastrar(&mut l, &nota.display().to_string(), false);
+    let novas = r["pecas"].as_i64().unwrap();
+    assert!(novas > 0, "{r}");
+    assert_eq!(n(&l, "SELECT COUNT(*) FROM produto_preco WHERE tabela = 1 AND protegido = 1 AND preco > 0"), novas);
+    let desta = format!("FROM alteracao WHERE seq > {antes} AND tabela NOT IN ('config', 'usuario')");
+    let das_pecas = format!("{desta} AND tabela IN ('produto', 'produto_preco', 'produto_gtin')");
+    let partes = n(&l, &format!("SELECT COUNT(*) {das_pecas}"));
+    assert!(partes > novas * 2, "a peça e os preços dela: {partes}");
+    assert_eq!(n(&l, &format!("SELECT COUNT(DISTINCT operacao_id) {das_pecas}")), novas, "uma mudança por peça");
+    // Em cada mudança: uma peça só, os preços e o registro só dela (nem o cliente da nota, nem o que mais ela trouxe), e
+    // todas as partes, da primeira à última, cada uma na sua posição.
+    let de_quem = "CASE WHEN tabela = 'produto' THEN json_extract(chave, '$[0]')
+                        WHEN tabela IN ('produto_preco', 'produto_gtin') THEN json_extract(dados, '$.produto_id')
+                        WHEN tabela = 'auditoria' THEN json_extract(dados, '$.entidade_id')
+                        ELSE tabela || chave END";
+    let inteiras = format!(
+        "SELECT COUNT(*) FROM (SELECT operacao_id {desta} AND operacao_id IN (SELECT operacao_id {das_pecas})
+          GROUP BY operacao_id
+         HAVING COUNT(DISTINCT {de_quem}) = 1 AND SUM(tabela = 'produto_preco') > 0
+            AND COUNT(DISTINCT grupo_posicao) = COUNT(*) AND MIN(grupo_posicao) = 1 AND MAX(grupo_posicao) = COUNT(*)
+            AND MIN(grupo_total) = COUNT(*) AND MAX(grupo_total) = COUNT(*))"
+    );
+    assert_eq!(n(&l, &inteiras), novas);
+    // E só as peças: os outros cadastros da nota chegam um a um, sem esperar ninguém.
+    let grupos = format!("SELECT COUNT(DISTINCT operacao_id) {desta} AND grupo_total > 0");
+    assert_eq!(n(&l, &grupos), novas);
+    assert!(n(&l, &format!("SELECT COUNT(*) {desta} AND tabela = 'pessoa' AND grupo_total = 0")) > 0);
+}
+
 /// A3 da revisão da T108 (FI-1): "Notas de compra em Compras" exige "Fornecedores"; sem ela, nada é gravado.
 #[test]
 fn compras_sem_fornecedores_e_recusada() {

@@ -203,14 +203,39 @@ def foto_coberta(rr, sufixo, retangulo):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# As duas regiões que saem cobertas de toda foto da janelinha do código (AL-4, T022): o código e o QR dele.
+REGIOES_DO_CODIGO = (("do código", "codigoDeRecuperacaoMostrado"), ("do QR", "qrDoCodigoDeRecuperacao"))
+
+
+def regioes_ausentes(t):
+    """R2.8 (R5): as regiões do código que o despejo não traz, ou traz sem tamanho."""
+    geos = u.geos(t)
+    return [nome for nome, chave in REGIOES_DO_CODIGO if chave not in geos or min(geos[chave][2:4]) <= 0]
+
+
+def foto_do_codigo(rr, sufixo, t):
+    """R2.8 (R5): (foto, regiões à mostra). A foto da janelinha do código só fica na pasta das fotos com as duas regiões
+    no despejo e pretas na foto: faltando uma, nada é fotografado; aparecendo uma, a foto é apagada."""
+    faltam = regioes_ausentes(t)
+    if faltam:
+        return None, [f"{nome} (ausente do despejo)" for nome in faltam]
+    foto = foto_coberta(rr, sufixo, area_do_codigo(t))
+    a_mostra = regioes_nao_pretas(rr, foto, t) if foto else []
+    if a_mostra:
+        os.remove(foto)
+        return None, a_mostra
+    return foto, []
+
+
 def area_do_codigo(t):
     """AN-6 (parecer 104): o retângulo do código mais a área do texto dele (o `RET:` da máscara), para o bloco preto
-    cobrir também o texto que passar do item. Sem o GEO, nada. T022: com o QR do mesmo código na janelinha
-    (`qrDoCodigoDeRecuperacao`), o retângulo cobre também o QR."""
-    geos = u.geos(t)
-    geo = geos.get("codigoDeRecuperacaoMostrado")
-    if geo is None:
+    cobrir também o texto que passar do item. T022: o retângulo cobre também o QR do mesmo código
+    (`qrDoCodigoDeRecuperacao`). R2.8 (R5): sem uma das duas regiões, nada (antes, sem o QR no despejo, a foto saía
+    cobrindo só o texto)."""
+    if regioes_ausentes(t):
         return None
+    geos = u.geos(t)
+    geo = geos["codigoDeRecuperacaoMostrado"]
     x, y, w, h = geo
     area = geo
     for rx, ry, rw, rh, cw, ch, texto in u.rets(t):
@@ -219,12 +244,10 @@ def area_do_codigo(t):
             bx, by = max(x + w, rx + max(rw, cw)), max(y + h, ry + max(rh, ch))
             area = ax, ay, bx - ax, by - ay
             break
-    qr = geos.get("qrDoCodigoDeRecuperacao")
-    if qr is not None:
-        ax, ay = min(area[0], qr[0]), min(area[1], qr[1])
-        bx, by = max(area[0] + area[2], qr[0] + qr[2]), max(area[1] + area[3], qr[1] + qr[3])
-        area = ax, ay, bx - ax, by - ay
-    return area
+    qr = geos["qrDoCodigoDeRecuperacao"]
+    ax, ay = min(area[0], qr[0]), min(area[1], qr[1])
+    bx, by = max(area[0] + area[2], qr[0] + qr[2]), max(area[1] + area[3], qr[1] + qr[3])
+    return ax, ay, bx - ax, by - ay
 
 
 def regioes_nao_pretas(rr, caminho, t):
@@ -236,7 +259,7 @@ def regioes_nao_pretas(rr, caminho, t):
     from PIL import Image
     geos = u.geos(t)
     regioes, falhas = [], []
-    for nome, chave in (("do código", "codigoDeRecuperacaoMostrado"), ("do QR", "qrDoCodigoDeRecuperacao")):
+    for nome, chave in REGIOES_DO_CODIGO:
         if chave in geos:
             regioes.append((nome, geos[chave]))
         else:
@@ -284,7 +307,7 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         rr.clicar("Começar")
         t = d.esperar(rr, lambda x: d.tem_texto(x, "Código de recuperação"), 30)
         # T024c (AL-4): a foto sai com o retângulo do código coberto de preto; sem o retângulo, nenhuma foto.
-        foto_coberta(rr, "-1-codigo", area_do_codigo(t))
+        foto_do_codigo(rr, "-1-codigo", t)
         apareceu = d.tem_texto(t, "Código de recuperação") and d.tem_texto(t, "Ele não aparece outra vez")
         # T024c (RCOP): o despejo mascara o código; confere a máscara em 5 grupos de 4, nunca o valor.
         codigo = [x for x in d.textos_limpos(t) if re.fullmatch(r"•{4}(-•{4}){4}", x)]
@@ -298,22 +321,22 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         perguntou = d.tem_texto(t, "Você anotou o código de recuperação?") and rr.p.poll() is None
         # T022 (revisão 30, achado 1): a pergunta (480 px) fica por cima de uma janelinha mais larga, com o QR e o
         # fim do código à mostra; a foto sai com os dois cobertos, e o zbarimg não pode ler nada nela.
-        foto = foto_coberta(rr, "-1b-fechar-sem-anotar", area_do_codigo(t))
-        if foto is None:
-            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", None,
-                     "sem a foto (sem o Pillow ou sem o retângulo do código no despejo)")
+        # R2.8 (R5): a foto sem prova da cobertura não fica na pasta.
+        foto, descobertas = foto_do_codigo(rr, "-1b-fechar-sem-anotar", t)
+        if descobertas:
+            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", False,
+                     "sem cobertura (nenhuma foto guardada): a região " + " e a região ".join(descobertas))
+        elif foto is None:
+            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", None, "sem a foto (sem o Pillow)")
         else:
             legivel = qr_legivel_na_foto(foto)
-            descobertas = regioes_nao_pretas(rr, foto, t)
-            if descobertas:
-                conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", False,
-                         "à mostra na foto: a região " + " e a região ".join(descobertas))
-            else:
-                conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos",
-                         None if legivel is None else not legivel,
-                         "sem o zbarimg ou o zbarimg não abriu a foto" if legivel is None
-                         else "o zbarimg leu um código na foto" if legivel
-                         else "o zbarimg não leu nada na foto, e o código e o QR estão pretos")
+            if legivel:
+                os.remove(foto)
+            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos",
+                     None if legivel is None else not legivel,
+                     "sem o zbarimg ou o zbarimg não abriu a foto" if legivel is None
+                     else "o zbarimg leu um código na foto (apagada)" if legivel
+                     else "o zbarimg não leu nada na foto, e o código e o QR estão pretos")
         base.xdo("key", "Escape")
         time.sleep(0.8)
         t = rr.textos()

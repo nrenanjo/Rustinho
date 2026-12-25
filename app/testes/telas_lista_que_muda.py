@@ -117,6 +117,21 @@ def content_y(t):
                  for _, _, tx in t if tx.startswith(prefixo)), None)
 
 
+
+def partida_k2(r, xi, yi):
+    import json
+    with open(r.saida, errors="replace") as f:
+        es = [json.loads(s.split("K2@", 1)[1]) for s in f if "K2@" in s]
+    b, = [e["n"] for e in es if e["t"] == "B"]
+    e, = [v for v in es if v["t"] == "aperta" and v["n"] > b]
+    x, y, w, h = e["geo"]
+    if (e["a"], e["b"]) != (xi, yi) or not (x <= xi < x+w and y <= yi < y+h):
+        raise RuntimeError("K2 inconclusivo por geometria")
+    if e["n6"]:
+        raise RuntimeError("N6 NA PRESSÃO")
+    return round(e["y"])
+
+
 def contador(t):
     for _, _, tx in t:
         if tx.startswith("TESTE_LISTA_MUDOU:"):
@@ -176,6 +191,9 @@ def abrir(placar, fotos, pasta, nome, mostrar, atraso=0):
     antes = os.environ.pop("RUSTINHO_ARGS_TESTE", None)
     if atraso:
         os.environ["RUSTINHO_ARGS_TESTE"] = f"--atraso-conferencia-lista={atraso}"
+    if nome == "K1":
+        os.environ["RUSTINHO_ARGS_TESTE"] = (os.environ.get("RUSTINHO_ARGS_TESTE","") +
+                                           " --diagnostico-lista=natural").strip()
     try:
         r = placar.abrir(pasta, "TelaEstoque", {"secao": "encomendas"}, fotos, f"{nome}-{JANELA}")
     finally:
@@ -297,7 +315,7 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             # O arrasto começa no nome de uma linha do meio (fora dos botões) e sobe 250 px.
             yi = max(yref, ALTURA[0] // 2)
             xi = 40
-            antes = content_y(t)
+            antes_do_toque = content_y(t)
             mudancas = contador(t)
             passos = []
             for k in range(1, 9):
@@ -312,10 +330,14 @@ def cenario_k12(placar, fotos, rot="K1", atraso=0, com_k2=True):
             amostra = content_y(t)
             esperar_parada(r)
             t = r.textos()
+            # A partida é a posição da lista no instante da pressão, depois de "Já pedi" já ter mudado a lista.
+            antes = partida_k2(r, xi, yi)
             depois_rolagem = content_y(t)
-            print(f"K2_CONTENT {JANELA} antes={antes} amostra={amostra} fim={depois_rolagem}", flush=True)
+            print(f"K2_CONTENT {JANELA} antes_do_toque={antes_do_toque} antes={antes} amostra={amostra} "
+                  f"fim={depois_rolagem}", flush=True)
             ok("K2: a lista mudou de novo", mudancas is not None and contador(t) == mudancas + 1, f)
-            ok("K2: medida original", antes is not None and amostra is not None and amostra >= antes + 100, f)
+            ok("K2: medida original", antes_do_toque is not None and amostra is not None
+               and amostra >= antes_do_toque + 100, f)
             rolou = antes is not None and depois_rolagem is not None and depois_rolagem >= antes + 100
             print(f"MEDIDA K2 ({JANELA}): \"{nref}\" em y={yref} antes do arrasto; depois: "
                   f"{ydepois if ydepois is not None else 'fora da janela (rolou para cima)'}; B {situacao(pasta, 'B')}",

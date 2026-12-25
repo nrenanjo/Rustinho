@@ -197,6 +197,7 @@ FocusScope {
             subtitulo: !tela.venda ? "" : [tela.venda.quando, tela.venda.caixa, tela.venda.cliente || "Consumidor", "total R$ " + tela.venda.total].join(" · ")
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado && rascunho.status !== ""
                 text: rascunho.status
                 color: rascunho.falhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -230,6 +231,7 @@ FocusScope {
 
         // Celular: uma parte de cada vez, escolhida nas pílulas.
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito && (true)
             modelo: [{ id: "pecas", nome: "Peças" }, { id: "como", nome: "Como devolver" }]
             atual: tela.parte
@@ -404,6 +406,7 @@ FocusScope {
                             spacing: 6
                             Layout.fillWidth: true
                             Pilulas {
+                                nome: "Como devolver o dinheiro"
                                 pequenas: true
                                 modelo: [{ id: "vale", nome: "Vale-troca" }, { id: "dinheiro", nome: "Dinheiro" }, { id: "pix", nome: "Pix ou cartão" }]
                                         .concat(tela.venda && tela.venda.crediarioAberto !== "0,00" ? [{ id: "crediario", nome: "Abater do crediário" }] : [])
@@ -430,6 +433,7 @@ FocusScope {
                             Layout.fillWidth: true
                             Rotulo { text: "E o que o cliente já tinha pago?" }
                             Pilulas {
+                                nome: "Como devolver o que o cliente já tinha pago"
                                 pequenas: true
                                 modelo: [{ id: "vale", nome: "Vale-troca" }, { id: "dinheiro", nome: "Dinheiro" }, { id: "pix", nome: "Pix ou cartão" }]
                                 atual: tela.resto
@@ -456,6 +460,8 @@ FocusScope {
                         Layout.fillWidth: true
                         Campo {
                             id: motivo
+                            corretor: "devolucao_gravar"
+                            valorEnviado: d => d.motivo
                             dica: "Ex.: peça errada, não serviu no carro"
                             maximo: 200
                             sugestoes: tela.motivos
@@ -544,6 +550,7 @@ FocusScope {
     // da operação; antes, o "Fechar" fazia isso e o Esc só fechava).
     Painel {
         id: pronto
+        soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Devolução feita"
         tamanhoTitulo: 34

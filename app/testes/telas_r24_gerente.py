@@ -2,7 +2,7 @@
 """R24 / DP-23 (decisão do proprietário, 25/11/2026): o limite de crédito é do gerente.
 
 A Bia (caixa, não é gerente) abre o cadastro de um cliente sem limite e digita um limite:
-- ao salvar, a tela pede a senha do gerente ("Só o gerente pode: mudar o limite de crédito
+- ao salvar, a tela pede a senha do gerente ("Autorize: mudar o limite de crédito
   do cliente") e nada é gravado antes dela;
 - com a senha da Ana (gerente), o limite é gravado;
 - salvar de novo sem mexer no limite não pede a senha.
@@ -60,7 +60,7 @@ def main():
             xdo("key", "F2")
             time.sleep(2)
             tudo_certo &= conferir("limite: a caixa muda o limite e a tela pede o gerente", r.foto("-1"), r.textos(),
-                                   tem=["Liberar", "Só o gerente pode: mudar o limite de crédito do cliente"])
+                                   tem=["Liberar", "Autorize: mudar o limite de crédito do cliente"])
             sem_senha = limite_gravado(pasta, cliente)
             print(("✔ " if sem_senha is None else "✘ ") + "limite: nada gravado antes da senha"
                   + ("" if sem_senha is None else f" (gravou {sem_senha})"))
@@ -81,7 +81,7 @@ def main():
             xdo("key", "F2")
             time.sleep(2)
             tudo_certo &= conferir("limite: salvar sem mexer no limite não pede o gerente", r.foto("-3"), r.textos(),
-                                   tem=["Alterações salvas"], nao_tem=["Só o gerente pode"])
+                                   tem=["Alterações salvas"], nao_tem=["Só o gerente pode", "Autorize: ", "Liberar"])
         finally:
             r.fechar()
     finally:

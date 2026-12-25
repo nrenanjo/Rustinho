@@ -61,8 +61,11 @@ mod base;
 mod caixas;
 mod cifra;
 mod cliente;
+mod conferencia;
 mod conflitos;
+mod espera;
 mod fio;
+mod grupo;
 mod motor;
 mod p4;
 pub(crate) use p4::identidade_deste_caixa;
@@ -80,7 +83,14 @@ pub use caixas::*;
 use cifra::*;
 pub use cliente::*;
 pub use conflitos::*;
+pub use espera::{
+    chegada, chegadas, guardadas, Chegada, Desfeito, Feita, TEXTO_ARQUIVAR_PECA, TEXTO_ARQUIVAR_PRECOS,
+    TEXTO_DEPENDE_DE_ARQUIVADA, TEXTO_MUDANCA_CHEGOU, TEXTO_NOTA_ESPERA_ARQUIVADA, TEXTO_NOTA_ESPERA_OUTRA,
+    TEXTO_PRECOS_COM_A_ARQUIVADA, TEXTO_PRECOS_ESPERAM_OUTRA, TEXTO_SE_O_RESTO_CHEGAR, TEXTO_VALE_NOS_OUTROS,
+    TEXTO_VOLTOU_SEM_UM_PRECO,
+};
 use fio::*;
+use grupo::UMA_POR_MUDANCA;
 pub use motor::*;
 pub use p4::{
     aprovar_este_caixa_com_convite, aprovar_este_computador, convites_ativos, erro_da_identidade, gerar_convite,
@@ -104,7 +114,19 @@ pub mod para_testes_beta;
 #[cfg(test)]
 mod testes_beta_troca;
 #[cfg(test)]
+mod testes_conexao;
+#[cfg(test)]
+mod testes_lote_xml_na_troca;
+#[cfg(test)]
 mod testes_p4_beta;
+#[cfg(test)]
+mod testes_precos_acabamento;
+#[cfg(test)]
+mod testes_precos_arquivadas;
+#[cfg(test)]
+mod testes_precos_na_troca;
+#[cfg(test)]
+mod testes_precos_sobras;
 #[cfg(test)]
 mod testes {
     use super::*;
@@ -145,6 +167,7 @@ mod testes {
             historia: None,
             compactada: false,
             operacao_id: None,
+            marca: Default::default(),
             incompativel: None,
         };
         let lista = [
@@ -208,18 +231,22 @@ mod testes {
                 let (para_a, u) = (para_a.clone(), u.clone());
                 tarefas.push(thread::spawn(move || {
                     let b = Banco::abrir(&c).unwrap();
+                    // A peça de antes da faixa fica com código a definir e recebe o código na própria troca de dados.
+                    let antes = crate::faixas::para_testes::peca(&b, &u, "Peça de antes");
+                    assert_eq!(crate::faixas::para_testes::codigo(&b, &antes), "");
                     puxar(&c, &para_a, 48220 + i as u16).unwrap();
+                    let antes = crate::faixas::para_testes::codigo(&b, &antes);
                     let p = crate::faixas::para_testes::peca(&b, &u, "Peça nova");
-                    (crate::faixas::para_testes::minhas(&b), crate::faixas::para_testes::codigo(&b, &p))
+                    (crate::faixas::para_testes::minhas(&b), antes, crate::faixas::para_testes::codigo(&b, &p))
                 }));
             }
-            let mut r: Vec<(Vec<(i64, i64)>, String)> = tarefas.into_iter().map(|t| t.join().unwrap()).collect();
+            let mut r: Vec<_> = tarefas.into_iter().map(|t| t.join().unwrap()).collect();
             r.sort();
             assert_eq!(
                 r,
                 vec![
-                    (vec![(100_000, 199_999)], "100000".to_string()),
-                    (vec![(200_000, 299_999)], "200000".to_string())
+                    (vec![(100_000, 199_999)], "100000".to_string(), "100001".to_string()),
+                    (vec![(200_000, 299_999)], "200000".to_string(), "200001".to_string())
                 ]
             );
             assert!(crate::faixas::cruzadas(&a.conn).unwrap().is_empty());
@@ -279,7 +306,7 @@ mod testes {
                 "{r:?}"
             );
             // Registrada como caixa nova, deixa de ser cópia.
-            crate::faixas::registrar_caixa_novo(&a.conn, crate::computador::atual().as_deref(), Some("Caixa A2"))
+            registrar_caixa_novo(&a.conn, crate::computador::atual().as_deref(), Some("Caixa A2"))
                 .unwrap();
             assert!(!crate::faixas::copia_detectada(&a.conn).unwrap());
             assert!(ma.encerrar(Duration::from_secs(20)));
@@ -1354,6 +1381,54 @@ mod testes {
         l.collect::<Result<_, _>>().unwrap()
     }
 
+    /// 0.9.20 (peças e preços): a disputa de um preço diz se a peça acompanha a tabela com as palavras da ficha, e a
+    /// contagem interna do religar não aparece. Os lucros sugeridos também têm nome e percentual.
+    #[test]
+    fn disputa_de_preco_fala_como_a_ficha() {
+        let (mut a, mut b, _, p) = dois_caixas();
+        for (x, sql) in [
+            (&a, "UPDATE produto_preco SET preco = 9000, lucro = 12500, protegido = 1 WHERE produto_id = ?1"),
+            (&b, "UPDATE produto_preco SET preco = 7200, lucro = 8000, geracao = 3 WHERE produto_id = ?1"),
+        ] {
+            assert_eq!(x.conn.execute(sql, [&p]).unwrap(), 1);
+        }
+        trocar(&mut a, &mut b);
+        let k = conflitos(&a.conn).unwrap();
+        let mut campos: Vec<(String, Vec<String>)> = k[0]
+            .campos
+            .iter()
+            .map(|c| {
+                let t = |x: &str| c[x].as_str().unwrap().to_string();
+                let mut valores = vec![t("ficou"), t("perdeu")];
+                valores.sort();
+                (t("nome"), valores)
+            })
+            .collect();
+        campos.sort();
+        let par = |x: &str, y: &str| vec![x.to_string(), y.to_string()];
+        assert_eq!(
+            campos,
+            [
+                ("Acompanhar tabela principal".to_string(), par("não", "sim")),
+                ("Lucro".to_string(), par("125%", "80%")),
+                ("Preço".to_string(), par("R$ 72,00", "R$ 90,00")),
+            ]
+        );
+        for (x, sql) in [
+            (&a, "UPDATE tabela_preco SET lucro_padrao = 9000 WHERE numero = 1"),
+            (&b, "UPDATE tabela_preco SET lucro_servico = 5000 WHERE numero = 1"),
+        ] {
+            assert_eq!(x.conn.execute(sql, []).unwrap(), 1);
+        }
+        trocar(&mut a, &mut b);
+        let k = conflitos(&a.conn).unwrap();
+        let textos: String =
+            k.iter().flat_map(|k| k.campos.iter()).map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+        for esperado in ["\"Lucro peça\"", "\"Lucro serviço\"", "\"90%\"", "\"50%\""] {
+            assert!(textos.contains(esperado), "{esperado}: {textos}");
+        }
+    }
+
     /// Relógios diferentes em minutos, 25 horas e vários dias (para frente e
     /// para trás): duas alterações feitas sem uma ver a outra são sempre
     /// conflito, nos dois caixas; a que perdeu fica guardada; os dois ficam
@@ -1660,6 +1735,7 @@ mod testes {
             historia: None,
             compactada: false,
             operacao_id: None,
+            marca: Default::default(),
             incompativel: None,
         };
         aplicar(&mut a.conn, std::slice::from_ref(&estranha)).unwrap();
@@ -1893,6 +1969,7 @@ mod testes {
             historia: Some("[]".into()),
             compactada: false,
             operacao_id: None,
+            marca: Default::default(),
             incompativel: None,
         };
         aplicar(&mut b.conn, std::slice::from_ref(&velha)).unwrap();

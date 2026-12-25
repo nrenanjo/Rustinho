@@ -351,6 +351,7 @@ ColumnLayout {
     // FIS-P2: o detalhe da nota.
     Painel {
         id: painelDetalhe
+        soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: !secao.detalhe ? "" : (secao.detalhe.nota.modelo === 65 ? "NFC-e " : "NF-e ") + secao.numero(secao.detalhe.nota.numero)
                                       + " · " + secao.nomeDoEstado(secao.detalhe.nota.estado)

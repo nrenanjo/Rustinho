@@ -121,6 +121,8 @@ TestCase {
     function refazOuNao(mudar, esperaRefazer, oque) {
         caso.refeitos = 0
         mudar()
+        // Os cartões de baixo só vão para o lugar no quadro seguinte.
+        verify(waitForPolish(area.Window.window, 20000), "a tela não terminou de se arrumar")
         area.contentY = area.contentY + 1
         const conta = guia._pedacosDasLuzes(guia.luzes, Tema.buscaAlcance)
         if (esperaRefazer) {

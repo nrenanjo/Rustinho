@@ -17,6 +17,9 @@ FocusScope {
     // (trocar de pessoa no caixa não depende do gerente). O resto continua pedindo a senha.
     property bool soSair: false
     property var editando: null      // usuário aberto à direita (null = novo)
+    // 017 (T011): a janelinha da saída leva aqui para cadastrar quem vai cuidar da loja, ou para definir a senha de alguém.
+    property bool comecarNovo: false
+    property string pessoaParaAbrir: ""
     // Celular: a lista e a ficha aparecem uma de cada vez.
     property bool mostrarFicha: false
 
@@ -51,12 +54,16 @@ FocusScope {
     // Quem está na tela é gerente, e a pessoa aberta ainda não é: dá para torná-la gerente.
     readonly property bool cabeTornarGerente: !!(janela && janela.estado && janela.estado.usuario
                                                  && janela.estado.usuario.gerente)
-                                              && !(editando && editando.gerente)
+                                              && !(editando && editando.gerente) && !saiu
 
     // FALHA-04: chave do salvar (nova ao começar um usuário novo ou editar um).
     property string chave: Api.novaChave()
     // 010 (T018): a pessoa em edição é um gerente da Beta (tem conta de gerente): "Ativo" fica travado.
     readonly property bool gerenteDaBeta: !!(editando && editando.contasDeGerente > 0)
+    // 017 (N-1): quem saiu da loja (por vontade, ou por falta de uso) volta com um cadastro novo: neste, o núcleo recusa
+    // ativar, tornar gerente e dar senha.
+    readonly property bool saiu: !!(editando && editando.saiuDaLoja)
+    readonly property bool semCamposDeSenha: gerenteDaBeta || saiu
 
     property bool rolarAteConfirmacao: false
     Timer {
@@ -141,7 +148,15 @@ FocusScope {
         senhaGerente.erro = ""
     }
 
-    function salvar() {
+    readonly property var daLoja: ServicosDaTela.estado
+    // `criarESair`: a pessoa já viu que a saída dela passa a valer com este gerente.
+    function salvar(criarESair) {
+        if (virarGerente.checked && daLoja.saidaEsperando && criarESair !== true) {
+            // 017 (desenho v2 §2.1; V14-B6).
+            ServicosDaTela.confirmarComManter("Criar este gerente?", "Sua saída vai valer quando este gerente for criado.",
+                                              "Criar e sair", () => tela.salvar(true), "perigo", "Cancelar")
+            return
+        }
         limparErros()
         // T023 (parecer 116, M-4): "Tornar gerente" cria a conta de gerente (o cadeado leva alguns segundos): a gravação
         // roda fora da linha da janela, com a espera na tela.
@@ -160,6 +175,14 @@ FocusScope {
                 janela.avisar(editando ? "Usuário alterado." : "Usuário criado.", "ok")
                 carregar()
                 janela.atualizarEstado()
+                // 017: a saída que esperava valeu. Quem saiu da loja já está voltando para a entrada, com o motivo; quem
+                // deixou de ser gerente continua, no Início.
+                const eu = daLoja.usuario
+                if (criarESair === true && !(eu && eu.gerente)) {
+                    if (eu && ServicosDaTela.trocarPara("TelaInicio"))
+                        ServicosDaTela.avisar("Pronto: a loja tem outro gerente, e agora você é operador.", "ok")
+                    return
+                }
                 const salvo = usuarios.find(u => u.id === r.dados.id)
                 if (salvo)
                     editar(salvo)
@@ -310,7 +333,9 @@ FocusScope {
                             spacing: 8
                             Layout.fillWidth: true
                             Text {
-                                text: linha.modelData.nome + (linha.modelData.voce ? "  (você)" : "") + (linha.modelData.ativo ? "" : "  · desativado")
+                                // 017 (A-5): quem saiu da loja já vem do núcleo com "(saiu)" no nome.
+                                text: (linha.modelData.nomeNaLista || linha.modelData.nome) + (linha.modelData.voce ? "  (você)" : "")
+                                      + (linha.modelData.ativo || linha.modelData.saiuDaLoja ? "" : "  · desativado")
                                 textFormat: Text.PlainText
                                 color: linha.aberto ? Tema.tintaAtual : Tema.tintaDaFaixa(linha.par)
                                 font.family: Tema.titulo
@@ -330,6 +355,7 @@ FocusScope {
                         }
                         Text {
                             text: tela.quando(linha.modelData.ultimoAcesso) + (linha.modelData.senhaFraca ? "  ·  senha curta" : "")
+                                  + (linha.modelData.semSenha ? "  ·  ainda sem senha" : "")
                                   + (linha.modelData.contasDeGerente > 1 ? "  ·  duas contas de gerente" : "")
                             textFormat: Text.PlainText
                             color: linha.aberto ? Tema.claroSuave(0.75) : Tema.tintaSuaveDaFaixa(linha.par)
@@ -376,13 +402,15 @@ FocusScope {
             titulo: tela.editando ? "Alterar usuário" : "Novo usuário"
             Campo {
                 id: nome
+                corretor: "usuario_salvar"
+                valorEnviado: d => d.nome
                 rotulo: "Nome"
                 dica: "Como aparece na tela de entrada"
                 maximo: 40
                 Layout.fillWidth: true
                 // T023 (parecer 116, B-2): no gerente da Beta os campos de senha não aparecem; o Enter segue para a
                 // comissão, e dela salva.
-                onConfirmado: tela.gerenteDaBeta ? comissao.focar() : senha.focar()
+                onConfirmado: tela.semCamposDeSenha ? comissao.focar() : senha.focar()
             }
             Campo {
                 id: comissao
@@ -394,7 +422,7 @@ FocusScope {
                 maximo: 6
                 Layout.preferredWidth: 200
                 onConfirmado: {
-                    if (tela.gerenteDaBeta)
+                    if (tela.semCamposDeSenha)
                         tela.salvar()
                     else
                         senha.focar()
@@ -406,6 +434,23 @@ FocusScope {
                 text: "Ativo (pode entrar no Rustinho)"
                 // 010 (T018; desenho A §8.2 e §8.4, B-8): um gerente da Beta (com conta) não é desativado pelo cadastro.
                 enabled: !tela.gerenteDaBeta
+                visible: !tela.saiu
+            }
+            Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
+                objectName: "notaSaiuDaLoja"
+                visible: tela.saiu
+                text: "Esta pessoa saiu da loja. Para ela voltar, crie um usuário novo."
+                Layout.fillWidth: true
+            }
+            Nota {
+                readonly property bool ehAviso: true
+                ProtecaoAviso {}
+                objectName: "notaSemSenha"
+                visible: !!(tela.editando && tela.editando.semSenha)
+                text: "Esta pessoa ainda não tem senha. Crie a senha dela aqui embaixo."
+                Layout.fillWidth: true
             }
             Nota {
                 readonly property bool ehAviso: true
@@ -413,8 +458,7 @@ FocusScope {
                 objectName: "notaGerenteTravado"
                 visible: tela.gerenteDaBeta
                 text: tela.editando && tela.editando.voce
-                      // T021 (P8; parecer 77, B-6): sem citar as telas da fase C, que ainda não existem.
-                      ? "Nesta versão, um gerente continua ativo: ele não sai da loja por este cadastro."
+                      ? "Para deixar de ser gerente ou sair da loja, use 'Minha conta' em Configurações, na aba Loja."
                       : "Um gerente não desativa outro gerente."
                 Layout.fillWidth: true
             }
@@ -472,7 +516,6 @@ FocusScope {
                 ProtecaoAviso {}
                 objectName: "notaUltimaMudanca"
                 visible: virarGerente.checked && tela.mudancasRestantes === 1
-                // T023 (§3.1): só o que a Beta faz (sair da loja é da fase C).
                 text: "Esta é a última mudança desta conta. Depois dela, não dará mais para trocar a senha nem criar gerentes com ela, mas a conta continua entrando normalmente."
                 Layout.fillWidth: true
             }
@@ -497,7 +540,7 @@ FocusScope {
                 Layout.fillWidth: true
             }
             Rotulo {
-                visible: !tela.gerenteDaBeta
+                visible: !tela.semCamposDeSenha
                 text: virarGerente.checked ? "Senha de gerente dela"
                       : tela.editando ? "Trocar a senha (deixe em branco para manter)" : "Senha"
                 wrapMode: Text.WordWrap
@@ -507,7 +550,7 @@ FocusScope {
             }
             Campo {
                 id: senha
-                visible: !tela.gerenteDaBeta
+                visible: !tela.semCamposDeSenha
                 senha: true
                 // M-28 (010, T013): o mínimo de gerente é 4, como o de operador.
                 dica: virarGerente.checked ? "Senha de gerente (pelo menos 4 caracteres)"
@@ -521,7 +564,7 @@ FocusScope {
             Campo {
                 id: senha2
                 objectName: "repitaASenha"
-                visible: !tela.gerenteDaBeta
+                visible: !tela.semCamposDeSenha
                 senha: true
                 dica: "Repita a senha"
                 maximo: 256
@@ -588,7 +631,14 @@ FocusScope {
         if (!soSair)
             carregar()
         novo()
-        mostrarFicha = false
+        mostrarFicha = comecarNovo
+        const pessoa = pessoaParaAbrir !== "" ? usuarios.find(u => u.id === pessoaParaAbrir) : undefined
+        if (pessoa) {
+            editar(pessoa)
+            // O que falta nela é a senha.
+            if (pessoa.semSenha)
+                Qt.callLater(senha.focar)
+        }
     }
     StackView.onActivated: if ((!janela || !janela.retornandoDeF11) && !Tema.estreito) nome.focar()
 }

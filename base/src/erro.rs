@@ -59,6 +59,14 @@ pub const TEXTO_ERRO_DO_BANCO: &str = "Não deu certo agora. Tente de novo; se c
 /// recebe esta frase. 010 (T024b): a frase segura.
 pub const TEXTO_ERRO_INTERNO: &str = "Não deu certo agora. Tente de novo; se continuar, avise o suporte.";
 
+/// O disco encheu enquanto o Rustinho gravava. A gravação foi desfeita inteira, e "tente de novo", sozinho, não resolve:
+/// a pessoa precisa saber que falta espaço. A causa e o conselho são os das outras frases de disco (`arquivos` e `api`).
+pub const TEXTO_SEM_ESPACO_PARA_GRAVAR: &str =
+    "Não deu para gravar: o disco está cheio. Libere espaço neste computador e tente de novo.";
+
+/// O `SQLITE_FULL`: o banco precisou crescer e não havia espaço. Fica o número porque a base só cita o tipo do erro.
+const SEM_ESPACO: i32 = 13;
+
 /// 010 (T024b, V4): um comando parou no meio (pânico) e pode ter gravado ou não: a pessoa confere antes de repetir e
 /// reabre o Rustinho (até lá, nada mais é gravado).
 pub const TEXTO_PELA_METADE: &str = "Não deu certo agora. Confira se a operação foi gravada antes de repetir e reabra \
@@ -66,9 +74,12 @@ pub const TEXTO_PELA_METADE: &str = "Não deu certo agora. Confira se a operaç�
 
 impl Erro {
     /// A mensagem para a tela: a de sempre, menos no erro do banco e no
-    /// erro interno (curtas, sem o texto técnico).
+    /// erro interno (curtas, sem o texto técnico). O disco cheio, a pessoa resolve: tem frase própria.
     pub fn para_a_tela(&self) -> String {
         match self {
+            Erro::Banco(e) if e.sqlite_error().is_some_and(|f| f.extended_code & 0xff == SEM_ESPACO) => {
+                TEXTO_SEM_ESPACO_PARA_GRAVAR.to_string()
+            }
             Erro::Banco(_) => TEXTO_ERRO_DO_BANCO.to_string(),
             Erro::Interno(_) => TEXTO_ERRO_INTERNO.to_string(),
             outro => outro.to_string(),

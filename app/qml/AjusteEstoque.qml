@@ -71,6 +71,8 @@ Painel {
         }
         Campo {
             id: motivo
+            corretor: "estoque_ajustar"
+            valorEnviado: d => d.motivo
             rotulo: "Motivo"
             dica: "Ex.: contagem do mês"
             maximo: 120
@@ -86,8 +88,7 @@ Painel {
                     required property string modelData
                     text: modelData
                     tipo: "secundario"
-                    implicitHeight: 32
-                    font.pixelSize: 14
+                    pequeno: true
                     onClicked: {
                         motivo.texto = modelData
                         motivo.erro = ""

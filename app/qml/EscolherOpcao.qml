@@ -7,7 +7,8 @@ import rustinho
 // unidades de medida". A janelinha de cartões que a Selecao abre no lugar da lista suspensa: o título é o rótulo da
 // lista; cada opção é um cartão (sem contorno, T073: só a cor separa o cartão do fundo); o cartão da opção atual fica
 // em destaque. Clicar (ou Enter/Espaço no cartão) escolhe e fecha; o Esc e a seta fecham sem mudar nada. As setas do
-// teclado andam entre os cartões. As colunas dependem do tamanho dos textos (siglas curtas, como as UFs, em 5).
+// teclado andam entre os cartões; Início e Fim vão ao primeiro e ao último. As colunas dependem do tamanho dos textos
+// (siglas curtas, como as UFs, em 5).
 Painel {
     id: escolha
     objectName: "escolherOpcao"
@@ -24,8 +25,11 @@ Painel {
     readonly property int colunas: maiorTexto <= 6 ? (Tema.celular ? 3 : 5)
                                  : maiorTexto <= 22 ? (Tema.celular ? 2 : 3)
                                  : (Tema.celular || maiorTexto > 48 ? 1 : 2)
-    width: Math.min(colunas >= 3 ? 620 : 680, Tema.largura - 24)
-    readonly property real larguraCartao: Math.floor((rolagem.width - 6 * (colunas - 1)) / colunas)
+    readonly property real larguraCartao: Math.floor((grade.width - 6 * (colunas - 1)) / colunas)
+    // A lista entra na folga da janelinha, dos dois lados: rolando, a sombra dos cartões não é cortada.
+    readonly property real beiradaDaLista: Tema.estreito ? 14 : 24
+    leftPadding: padding - beiradaDaLista
+    rightPadding: padding - beiradaDaLista
 
     function abrir(lista, indice) {
         opcoes = lista || []
@@ -54,11 +58,13 @@ Painel {
         implicitHeight: Math.min(contentHeight, Math.max(120, escolha.alturaMaxima - escolha.topPadding
                                                                      - escolha.bottomPadding))
         contentHeight: grade.implicitHeight + Tema.alturaSombraCartao
-        clip: true
+        // Só corta quando rola: cabendo tudo, a sombra dos cartões e o anel de foco aparecem inteiros.
+        clip: contentHeight > height + 0.5
         boundsBehavior: Flickable.StopAtBounds
         GridLayout {
             id: grade
-            width: rolagem.width
+            x: escolha.beiradaDaLista
+            width: rolagem.width - 2 * escolha.beiradaDaLista
             columns: escolha.colunas
             columnSpacing: 6
             rowSpacing: Tema.alturaSombraCartao + 3
@@ -83,6 +89,15 @@ Painel {
                     hoverEnabled: true
                     Accessible.role: Accessible.Button
                     Accessible.name: text
+                    // O leitor de tela diz qual é a escolha de agora. A marca é a do próprio botão: com um leitor ligado, o Qt
+                    // copia esta por cima do que se escrever em Accessible.checked.
+                    checkable: true
+                    checked: ativa
+                    // Escolher não vira a marca: quem diz a escolha é a tela, que pode recusar.
+                    onCheckedChanged: {
+                        if (checked !== ativa)
+                            checked = Qt.binding(() => cartao.ativa)
+                    }
                     background: SuperficieCartao {
                         radius: Tema.raioCampo
                         color: cartao.ativa ? Tema.atual
@@ -107,8 +122,19 @@ Painel {
                         escolha.escolhida(index)
                         escolha.close()
                     }
-                    Keys.onReturnPressed: clicked()
-                    Keys.onEnterPressed: clicked()
+                    // Tecla presa não escolhe: o Enter (ou o Espaço) que abriu a janelinha precisa ser solto antes.
+                    Keys.onPressed: e => {
+                        const enter = e.key === Qt.Key_Return || e.key === Qt.Key_Enter
+                        if (e.key === Qt.Key_Home || e.key === Qt.Key_End) {
+                            e.accepted = true
+                            escolha.focarCartao(e.key === Qt.Key_Home ? 0 : escolha.opcoes.length - 1)
+                        } else if (enter || e.key === Qt.Key_Space) {
+                            e.accepted = enter || e.isAutoRepeat
+                            if (enter && !e.isAutoRepeat)
+                                clicked()
+                        }
+                    }
+                    Keys.onReleased: e => { e.accepted = e.key === Qt.Key_Space && e.isAutoRepeat }
                     Keys.onLeftPressed: escolha.focarCartao(index - 1)
                     Keys.onRightPressed: escolha.focarCartao(index + 1)
                     Keys.onUpPressed: escolha.focarCartao(index - escolha.colunas)

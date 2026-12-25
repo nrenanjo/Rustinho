@@ -149,7 +149,8 @@ FocusScope {
         if (p.saldo)
             pagar.saldoConferido = p.saldo
         pagar.atualizar()
-        pagar.erro = avisoDoPagamento(p)
+        pagar.descontoDoRascunho = pagar.calc ? pagar.calc.desconto : ""
+        pagar.avisoRascunho = avisoDoPagamento(p)
     }
 
     function preencherDivida(d) {
@@ -420,9 +421,16 @@ FocusScope {
         }
         const r = Api.chamar("receber_cliente", { id: clienteId, todas: todas })
         if (r.ok) {
-            conta = r.dados
+            // A lista continua onde a pessoa estava; a conta de outro cliente começa do alto.
+            if (conta && conta.clienteId === r.dados.clienteId)
+                lugarNaConta.refazer(() => conta = r.dados)
+            else {
+                conta = r.dados
+                lugarNaConta.irAoComeco()
+            }
             // Tira da escolha o que não está mais em aberto.
-            marcadas = marcadas.filter(id => conta.parcelas.some(p => p.id === id && p.situacao !== "paga" && p.situacao !== "cancelada"))
+            const emAberto = new Set(abertas.map(p => p.id))
+            marcadas = marcadas.filter(id => emAberto.has(id))
         } else {
             janela.avisar(r.erro, "erro")
         }
@@ -440,6 +448,7 @@ FocusScope {
     function abrirPagamento() {
         if (janela.temJanelinhaAberta)
             return
+        pagamentoEsperando = false
         carregarCaixa()
         if (caixaEstado && !caixaAberto) {
             if (vendeNaGaveta) {
@@ -451,12 +460,29 @@ FocusScope {
             janela.guiar("requisito:caixa.aberto", "", satisfeito => {
                 // A situação do caixa é lida de novo aqui, sem depender da ordem da volta da tela.
                 tela.carregarCaixa()
-                if (satisfeito && tela.caixaAberto && tela.abertas.length > 0)
-                    tela.abrirPagamento()
+                tela.pagamentoEsperando = satisfeito && tela.caixaAberto
             }, "Caixa aberto. Confira o recebimento e conclua.")
             return
         }
         pagar.abrirCom()
+    }
+
+    // A guia voltou do Caixa: o pagamento prometido abre. Se uma janelinha estiver aberta (uma pergunta, a senha do gerente),
+    // abre assim que ela fechar. Trocar de cliente ou sair desta tela desiste dele.
+    property bool pagamentoEsperando: false
+    onClienteIdChanged: pagamentoEsperando = false
+    StackView.onDeactivating: pagamentoEsperando = false
+    Timer {
+        interval: 150
+        repeat: true
+        triggeredOnStart: true
+        running: tela.pagamentoEsperando
+        onTriggered: {
+            if (tela.abertas.length > 0)
+                tela.abrirPagamento()
+            else
+                tela.pagamentoEsperando = false
+        }
     }
 
     function atualizarTudo() {
@@ -482,8 +508,25 @@ FocusScope {
         timerRascunhoReceber.restart()
     }
 
+    // As linhas da conta aberta: as parcelas, o título dos pagamentos e eles.
+    readonly property var linhasDaConta: !conta ? [] : conta.recebimentos.length === 0 ? conta.parcelas
+        : (conta.parcelas.length > 0 ? conta.parcelas : [{ recado: true }]).concat([{ recado: true, titulo: true }], conta.recebimentos)
     readonly property var abertas: conta ? conta.parcelas.filter(p => p.situacao !== "paga" && p.situacao !== "cancelada") : []
-    readonly property bool todasMarcadas: abertas.length > 0 && abertas.every(p => marcadas.includes(p.id))
+    readonly property bool todasMarcadas: {
+        const escolhidas = new Set(marcadas)
+        return abertas.length > 0 && abertas.every(p => escolhidas.has(p.id))
+    }
+
+    // As perguntas sobre uma linha da conta nascem aqui, e não na linha: ela pode deixar de existir (a janela mudou de tamanho,
+    // a lista rolou) antes da resposta, e a resposta tem de valer do mesmo jeito.
+    function tirarDivida(p) {
+        motivo.perguntar("Tirar esta dívida?", Tema.sigiloTexto(p.descricao + " · R$ " + p.valor), "Tirar",
+                         (m, pronto) => janela.chamarGerente("conta_cancelar", { id: p.id, motivo: m }, pronto))
+    }
+    function estornarPagamento(r) {
+        motivo.perguntar("Estornar o pagamento?", Tema.sigiloTexto("R$ " + r.valor + " de " + r.quando + ". As parcelas voltam a ficar em aberto."), "Estornar",
+                         (m, pronto) => janela.chamarGerente("recebimento_estornar", { id: r.id, motivo: m }, pronto))
+    }
 
     function imprimir(tipo, id) {
         const r = JSON.parse(Sistema.imprimir(tipo, id))
@@ -614,6 +657,7 @@ FocusScope {
                 subtitulo: "Crediário e convênio: quem deve, quanto e quando vence"
                 Layout.fillWidth: true
                 Rotulo {
+                    readonly property bool estadoDoTopo: true
                     readonly property bool ehAviso: true
                     ProtecaoAviso { visible: tela.rascunhoFalhou }
                     visible: tela.rascunhoStatus !== ""
@@ -632,6 +676,7 @@ FocusScope {
 
             // Pílula unida "Vender / Receber" (0.9.15).
             Pilulas {
+                nome: "Vender ou Receber"
                 modelo: [{ id: "vender", nome: "Vender" }, { id: "receber", nome: "Receber" }]
                 atual: "receber"
                 onEscolhido: id => {
@@ -675,6 +720,7 @@ FocusScope {
                         ColumnLayout {
                             anchors.fill: parent
                             anchors.leftMargin: 18
+                            anchors.rightMargin: 12
                             anchors.topMargin: 10
                             anchors.bottomMargin: 10
                             spacing: 0
@@ -686,6 +732,11 @@ FocusScope {
                                 font.family: Tema.titulo
                                 font.weight: Font.Bold
                                 font.pixelSize: 28
+                                fontSizeMode: Text.HorizontalFit
+                                minimumPixelSize: 14
+                                verticalAlignment: Text.AlignVCenter
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                             }
                         }
                     }
@@ -701,7 +752,8 @@ FocusScope {
                 ColumnLayout {
                     visible: !Tema.estreito || !tela.conta
                     spacing: 10
-                    Layout.preferredWidth: Tema.estreito ? -1 : 400
+                    // Na janela média, cede lugar à conta aberta ao lado.
+                    Layout.preferredWidth: Tema.estreito ? -1 : Math.min(400, corpoDaTela.width * 0.42)
                     Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : 460
                     Layout.fillWidth: Tema.estreito
                     Layout.fillHeight: true
@@ -824,16 +876,26 @@ FocusScope {
                                     elide: Text.ElideRight
                                     Layout.fillWidth: true
                                 }
-                                Nota {
-                                    text: !tela.conta ? "" : [tela.conta.telefone, Tema.sigilo(tela.conta.documento),
+                                // Quebra entre os dados, e nunca entre o "R$" e o valor.
+                                TextoEmPedacos {
+                                    pedacos: !tela.conta ? [] : [tela.conta.telefone, Tema.sigilo(tela.conta.documento),
                                           tela.conta.situacao.limite ? Tema.sigiloTexto("limite R$ " + tela.conta.situacao.limite + " (livre R$ " + tela.conta.situacao.disponivel + ")") : "sem limite de crédito",
-                                          tela.conta.situacao.diaVencimento ? "convênio: vence dia " + tela.conta.situacao.diaVencimento : ""].filter(x => !!x).join("  ·  ")
+                                          tela.conta.situacao.diaVencimento ? "convênio: vence dia " + tela.conta.situacao.diaVencimento : ""]
+                                    color: Tema.tintaSuaveNo(palette.window)
+                                    font.family: Tema.serifa
+                                    font.italic: true
                                     font.pixelSize: 14
+                                    lineHeight: 1.12
                                     Layout.fillWidth: true
                                 }
                             }
                             ColumnLayout {
                                 spacing: 0
+                                // O valor tem a largura dele, e quem cede é o nome. A Linha devolvia, ao alargar a janela, a
+                                // largura de quando a conta ainda não tinha carregado, e o valor saía da borda.
+                                readonly property bool manterLargura: true
+                                Layout.fillWidth: Tema.fino
+                                Layout.maximumWidth: Tema.fino ? Number.POSITIVE_INFINITY : -1
                                 Rotulo { text: "Deve"; Layout.alignment: Qt.AlignRight }
                                 Text {
                                     text: tela.conta ? Tema.sigiloTexto("R$ " + tela.conta.situacao.emAberto) : ""
@@ -848,10 +910,17 @@ FocusScope {
                         }
 
                         Linha {
+                            id: opcoesDaConta
                             colunasEstreito: 2
                             spacing: 10
+                            // Na janela média, as opções não cabem lado a lado e alargavam a conta para além da borda: vão
+                            // duas a duas, como na estreita.
+                            readonly property bool apertada: [todasEmAberto, mostrarPagas, extratoDaConta, lancarDivida]
+                                .reduce((t, c) => t + c.implicitWidth + spacing, 0) > colunaDaConta.width
+                            columns: dobrar || apertada ? 2 : 999
                             Layout.fillWidth: true
                             Marcar {
+                                id: todasEmAberto
                                 text: "Todas em aberto"
                                 visible: tela.abertas.length > 0
                                 checked: tela.todasMarcadas
@@ -860,8 +929,13 @@ FocusScope {
                                     timerRascunhoReceber.restart()
                                 }
                             }
-                            Item { Layout.fillWidth: true }
+                            Item {
+                                readonly property bool manterLargura: true
+                                visible: opcoesDaConta.columns > 2
+                                Layout.fillWidth: true
+                            }
                             Marcar {
+                                id: mostrarPagas
                                 text: "Mostrar pagas"
                                 checked: tela.todas
                                 onToggled: {
@@ -870,11 +944,13 @@ FocusScope {
                                 }
                             }
                             Botao {
+                                id: extratoDaConta
                                 text: "Extrato"
                                 tipo: "discreto"
                                 onClicked: tela.imprimir("extrato", tela.clienteId)
                             }
                             Botao {
+                                id: lancarDivida
                                 text: "Lançar dívida"
                                 tipo: "discreto"
                                 onClicked: lancar.abrirCom(tela.conta)
@@ -889,24 +965,68 @@ FocusScope {
                             objectName: "listaDeParcelas"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            // T040: pelo menos uma parcela inteira à vista (58 px) e o começo da seguinte.
-                            Layout.minimumHeight: tela.conta && tela.conta.parcelas.length > 0 ? 90 : 0
+                            // T040: pelo menos uma parcela inteira à vista (58 px) e o começo da seguinte. Com pagamentos, o
+                            // último deles inteiro no fim da lista (73 px, na linha estreita) e a folga embaixo.
+                            Layout.minimumHeight: !tela.conta ? 0 : tela.conta.recebimentos.length > 0 ? 110 : tela.conta.parcelas.length > 0 ? 90 : 40
                             clip: true
                             spacing: 5
-                            model: tela.conta ? tela.conta.parcelas : []
+                            // As parcelas e, embaixo delas, os pagamentos: numa lista só, que cria as linhas à vista e mais
+                            // um pouco, com 30 parcelas ou com 1.500.
+                            model: tela.linhasDaConta
+                            // Nenhuma linha é a "atual". A cada conta nova, o Qt escolhe a primeira: ela existiria sempre, e a
+                            // lista que recebesse o cursor voltaria a ela.
+                            currentIndex: -1
+                            onModelChanged: currentIndex = -1
+                            highlightFollowsCurrentItem: false
                             boundsBehavior: Flickable.StopAtBounds
                             ScrollBar.vertical: ScrollBar {}
-                            delegate: LinhaParcela {
+                            LugarDaLista { id: lugarNaConta; lista: listaParcelas }
+                            Keys.onPressed: e => lugarNaConta.tecla(e)
+                            delegate: Loader {
+                                id: linhaDaConta
                                 required property var modelData
                                 required property int index
                                 width: listaParcelas.width
-                                item: modelData
-                                indice: index
-                                marcada: tela.marcadas.includes(modelData.id)
-                                onMarcar: sim => tela.marcar(modelData.id, sim)
-                                onAbrirVenda: tela.janela.abrir("TelaVenda", { vendaId: modelData.vendaId })
-                                onCancelar: motivo.perguntar("Tirar esta dívida?", Tema.sigiloTexto(modelData.descricao + " · R$ " + modelData.valor),
-                                                             "Tirar", (m, pronto) => tela.janela.chamarGerente("conta_cancelar", { id: modelData.id, motivo: m }, pronto))
+                                sourceComponent: modelData.recado ? textoDaConta : modelData.quando !== undefined ? umPagamento : umaParcela
+                                Component {
+                                    id: umaParcela
+                                    LinhaParcela {
+                                        item: linhaDaConta.modelData
+                                        indice: linhaDaConta.index
+                                        marcada: tela.marcadas.includes(item.id)
+                                        onMarcar: sim => tela.marcar(item.id, sim)
+                                        onAbrirVenda: tela.janela.abrir("TelaVenda", { vendaId: item.vendaId })
+                                        onCancelar: tela.tirarDivida(item)
+                                    }
+                                }
+                                Component {
+                                    id: umPagamento
+                                    LinhaPagamento {
+                                        item: linhaDaConta.modelData
+                                        indice: linhaDaConta.index - tela.linhasDaConta.length + (tela.conta ? tela.conta.recebimentos.length : 0)
+                                        onRecibo: tela.imprimir("recibo", item.id)
+                                        onEstornar: tela.estornarPagamento(item)
+                                    }
+                                }
+                                Component {
+                                    id: textoDaConta
+                                    Item {
+                                        implicitHeight: linhaDaConta.modelData.titulo ? 11 + tituloDosPagamentos.implicitHeight : nadaEmAberto.implicitHeight + 16
+                                        Rotulo {
+                                            id: tituloDosPagamentos
+                                            y: 11
+                                            visible: !!linhaDaConta.modelData.titulo
+                                            text: "Pagamentos"
+                                        }
+                                        Nota {
+                                            id: nadaEmAberto
+                                            anchors.centerIn: parent
+                                            visible: !linhaDaConta.modelData.titulo
+                                            text: "Nada em aberto."
+                                            font.pixelSize: 16
+                                        }
+                                    }
+                                }
                             }
                             Nota {
                                 anchors.centerIn: parent
@@ -915,72 +1035,10 @@ FocusScope {
                                 font.pixelSize: 16
                             }
 
-                            // Recebimentos (embaixo das parcelas)
-                            footer: ColumnLayout {
-                                // O rodapé invisível também entra no contentHeight do ListView.
-                                height: visible ? implicitHeight : 0
-                                width: listaParcelas.width
-                                spacing: 5
-                                visible: !!tela.conta && tela.conta.recebimentos.length > 0
-                                Rotulo { text: "Pagamentos"; Layout.topMargin: 16 }
-                                Repeater {
-                                    model: tela.conta ? tela.conta.recebimentos : []
-                                    delegate: Rectangle {
-                                        id: faixaDaLista
-                                        required property int index
-                                        required property var modelData
-                                        Layout.fillWidth: true
-                                        radius: Tema.raioCampo
-                                        // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                                        readonly property bool par: (index + 1) % 2 === 0
-                                        color: Tema.faixa(faixaDaLista.par)
-                                        palette.window: Tema.superficie(color)
-                                        implicitHeight: 46
-                                        RowLayout {
-                                            anchors.fill: parent
-                                            anchors.leftMargin: 14
-                                            anchors.rightMargin: 10
-                                            spacing: 12
-                                            Text {
-                                                text: modelData.quando + "  ·  " + modelData.forma + "  ·  " + modelData.caixa + " nº " + modelData.numero
-                                                      + (modelData.estornado ? "  ·  ESTORNADO: " + modelData.motivoEstorno : "")
-                                                textFormat: Text.PlainText
-                                                color: Tema.tintaSuaveDaFaixa(faixaDaLista.par)
-                                                font.family: Tema.texto
-                                                font.pixelSize: 13
-                                                elide: Text.ElideRight
-                                                Layout.fillWidth: true
-                                            }
-                                            Text {
-                                                text: Tema.sigiloTexto("R$ " + modelData.valor)
-                                                textFormat: Text.PlainText
-                                                color: Tema.tintaDaFaixa(faixaDaLista.par)
-                                                font.family: Tema.texto
-                                                font.weight: Font.Bold
-                                                font.pixelSize: 15
-                                                font.strikeout: modelData.estornado
-                                            }
-                                            Botao {
-                                                text: "Recibo"
-                                                tipo: "discreto"
-                                                altura: 32
-                                                onClicked: tela.imprimir("recibo", modelData.id)
-                                            }
-                                            Botao {
-                                                // T070: o abatimento de uma devolução se desfaz em Trocas e devoluções
-                                                visible: modelData.estornavel
-                                                text: "Estornar"
-                                                tipo: "discreto"
-                                                altura: 32
-                                                onClicked: motivo.perguntar("Estornar o pagamento?",
-                                                    Tema.sigiloTexto("R$ " + modelData.valor + " de " + modelData.quando + ". As parcelas voltam a ficar em aberto."),
-                                                    "Estornar", (m, pronto) => tela.janela.chamarGerente("recebimento_estornar", { id: modelData.id, motivo: m }, pronto))
-                                            }
-                                        }
-                                    }
-                                }
-                                // 016 T011 (D20, caso B): a folga do fim, depois do conteúdo do rodapé.
-                                FolgaDoFim { objectName: "fimDeListaDeParcelas"; Layout.fillWidth: true; Layout.preferredHeight: Tema.margem }
+                            // 016 T011 (D20, caso B): a folga do fim, depois dos pagamentos.
+                            footer: FolgaDoFim {
+                                objectName: "fimDeListaDeParcelas"
+                                height: tela.conta && tela.conta.recebimentos.length > 0 ? Tema.margem : 0
                             }
                         }
 
@@ -1027,6 +1085,13 @@ FocusScope {
         property var calc: null
         property string forma: "dinheiro"
         property string erro: ""
+        // O que mudou depois que o rascunho foi guardado (avisoDoPagamento). Fica à parte do erro: escolher a forma de
+        // pagamento limpa o erro, e este só sai quando a pessoa acerta os valores (editou).
+        property string avisoRascunho: ""
+        // O desconto que veio no rascunho, como o núcleo o lê.
+        property string descontoDoRascunho: ""
+        onErroChanged: levarAte(erro)
+        onAvisoRascunhoChanged: levarAte(avisoRascunho)
         // FALHA-04: chave deste recebimento (nova a cada operação; a mesma operação guardada a conserva).
         property string chave: ""
         // A dívida (sem os juros) para a qual o valor foi preenchido; vai no rascunho. Se ela baixou depois e o valor
@@ -1045,6 +1110,7 @@ FocusScope {
             if (chave === "" || (tela.rascunhoId === "" && tela.origemTrabalhoId === ""))
                 chave = Api.novaChave()
             erro = ""
+            avisoRascunho = ""
             if (opened)
                 janela.rolarSuave(rolagemPagar, 0)
             else
@@ -1074,12 +1140,41 @@ FocusScope {
             const r = Api.chamar("receber_calcular", entrada())
             if (r.ok) {
                 calc = r.dados
-                if (calc.troco === "0,00")
+                if (calc.troco === "0,00" && avisoRascunho === "")
                     saldoConferido = calc.saldo
             }
             timerRascunhoReceber.restart()
+            return r.ok
         }
-        function concluir() {
+        // Apagar o valor não confere nada enquanto o desconto do rascunho continua no campo: em branco vale o total, que
+        // já desconta o que veio.
+        function faltaConferirDesconto() {
+            return valor.texto.replace(/R\$|%|\s/g, "") === "" && calc.desconto !== "0,00" && calc.desconto === descontoDoRascunho
+        }
+        // A pessoa mudou os juros, o desconto ou o valor. Quando eles fecham com a dívida de agora, o rascunho está
+        // conferido e o aviso sai.
+        function editou() {
+            if (atualizar() && avisoRascunho !== "" && !calc.erro && calc.troco === "0,00" && calc.continuaDevendo === "0,00"
+                    && !faltaConferirDesconto()) {
+                avisoRascunho = ""
+                saldoConferido = calc.saldo
+            }
+        }
+        // A mensagem que chega leva o miolo até ela; a que sai, não.
+        function levarAte(mensagem) {
+            rolagemPagar.irAoFim = mensagem !== ""
+            if (mensagem !== "")
+                Qt.callLater(rolagemPagar.mostrarFim)
+        }
+        // Como na venda: com o aviso do rascunho na janelinha, o troco pode ser só a diferença para a dívida de antes, e
+        // pergunta antes de o dinheiro sair. A resposta vale só para esta tentativa: se o recebimento não passar, o aviso
+        // continua, e a próxima pergunta de novo.
+        function concluir(comTroco) {
+            if (comTroco !== true && avisoRascunho !== "" && calc && !calc.erro && calc.troco !== "0,00") {
+                ServicosDaTela.confirmarComManter(Tema.sigiloTexto("Dar R$ " + calc.troco + " de troco?"), avisoRascunho,
+                                                  "Receber", () => concluir(true), "perigo", "Conferir o pagamento")
+                return
+            }
             const r = Api.gravar("receber_baixar", entrada(), chave)
             if (!r.ok) {
                 erro = r.erro
@@ -1109,10 +1204,14 @@ FocusScope {
             Flickable {
                 ArrastoLista {}
                 id: rolagemPagar
+                // A área que rola corta o que passa dela: vai até onde chegam o anel dos campos e a sombra das pílulas.
+                readonly property real folga: Tema.sombraLeve.desfoque
+                Layout.leftMargin: -folga
+                Layout.rightMargin: -folga
                 clip: true
                 contentWidth: width
                 contentHeight: mioloPagar.implicitHeight
-                implicitWidth: mioloPagar.implicitWidth
+                implicitWidth: mioloPagar.implicitWidth + 2 * folga
                 implicitHeight: mioloPagar.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
@@ -1138,7 +1237,8 @@ FocusScope {
 
                 ColumnLayout {
                     id: mioloPagar
-                    width: rolagemPagar.width
+                    x: rolagemPagar.folga
+                    width: rolagemPagar.width - 2 * rolagemPagar.folga
                     spacing: 12
                     Nota {
                         text: pagar.calc ? Tema.sigiloTexto("Deve R$ " + pagar.calc.saldo + (pagar.calc.jurosSugerido !== "0,00" ? " · juros e multa até hoje R$ " + pagar.calc.jurosSugerido : "")) : ""
@@ -1155,7 +1255,7 @@ FocusScope {
                             numerico: true
                             maximo: 12
                             Layout.fillWidth: true
-                            onEditado: pagar.atualizar()
+                            onEditado: pagar.editou()
                         }
                         Campo {
                             id: desconto
@@ -1164,7 +1264,7 @@ FocusScope {
                             numerico: true
                             maximo: 12
                             Layout.fillWidth: true
-                            onEditado: pagar.atualizar()
+                            onEditado: pagar.editou()
                         }
                     }
                     Campo {
@@ -1176,7 +1276,7 @@ FocusScope {
                         altura: 52
                         tamanhoFonte: 22
                         Layout.fillWidth: true
-                        onEditado: pagar.atualizar()
+                        onEditado: pagar.editou()
                         onConfirmado: pagar.concluir()
                     }
                     Flow {
@@ -1188,7 +1288,7 @@ FocusScope {
                                 required property var modelData
                                 text: modelData.nome
                                 tipo: pagar.forma === modelData.forma ? "principal" : "secundario"
-                                implicitHeight: 36
+                                pequeno: true
                                 onClicked: {
                                     pagar.forma = modelData.forma
                                     pagar.erro = ""
@@ -1204,8 +1304,10 @@ FocusScope {
                         onMudou: pagar.atualizar()
                     }
                     // Para onde vai o dinheiro
-                    Repeater {
-                        model: pagar.calc ? pagar.calc.abates : []
+                    LinhasDaPagina {
+                        modelo: pagar.calc ? pagar.calc.abates : []
+                        spacing: 12
+                        Layout.fillWidth: true
                         delegate: Text {
                             required property var modelData
                             text: Tema.sigiloTexto(modelData.descricao + " · " + modelData.parcela + " (vence " + modelData.vencimento + "): R$ " + modelData.valor
@@ -1221,8 +1323,8 @@ FocusScope {
                     Text {
                         readonly property bool ehAviso: true
                         ProtecaoAviso {}
-                        visible: pagar.erro !== ""
-                        text: pagar.erro
+                        visible: text !== ""
+                        text: [pagar.avisoRascunho, pagar.erro].filter(t => t !== "").join("\n")
                         textFormat: Text.PlainText
                         color: Tema.vermelho
                         font.family: Tema.texto
@@ -1230,11 +1332,6 @@ FocusScope {
                         font.pixelSize: 15
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
-                        onTextChanged: {
-                            rolagemPagar.irAoFim = text !== ""
-                            if (text !== "")
-                                Qt.callLater(rolagemPagar.mostrarFim)
-                        }
                     }
                 }
             }
@@ -1271,6 +1368,7 @@ FocusScope {
     // ---------- Recebido ----------
     Painel {
         id: feito
+        soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: feito.recibo ? Tema.sigiloTexto("Recebido R$ " + feito.recibo.valor) : ""
         tamanhoTitulo: 34
@@ -1417,12 +1515,16 @@ FocusScope {
             Flickable {
                 ArrastoLista {}
                 id: rolagemLancar
+                // A área que rola corta o que passa dela: vai até onde chegam o anel dos campos e a sombra das pílulas.
+                readonly property real folga: Tema.sombraLeve.desfoque
+                Layout.leftMargin: -folga
+                Layout.rightMargin: -folga
                 // A geometria do miolo para os roteiros (GEO:rolagemDoLancar).
                 objectName: "rolagemDoLancar"
                 clip: true
                 contentWidth: width
                 contentHeight: mioloLancar.implicitHeight
-                implicitWidth: mioloLancar.implicitWidth
+                implicitWidth: mioloLancar.implicitWidth + 2 * folga
                 implicitHeight: mioloLancar.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
@@ -1432,7 +1534,8 @@ FocusScope {
 
                 ColumnLayout {
                     id: mioloLancar
-                    width: rolagemLancar.width
+                    x: rolagemLancar.folga
+                    width: rolagemLancar.width - 2 * rolagemLancar.folga
                     spacing: 12
                     Nota {
                         text: "Para quem já devia antes do Rustinho (caderninho, sistema antigo). Venda nova no crediário se faz na tela Vender."
@@ -1495,6 +1598,8 @@ FocusScope {
                     }
                     Campo {
                         id: descricao
+                        corretor: "receber_lancar"
+                        valorEnviado: d => d.descricao
                         rotulo: "Do que é"
                         dica: "Ex.: caderno de setembro"
                         maximo: 80

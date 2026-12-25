@@ -11,7 +11,6 @@ Painel {
     id: escolha
     objectName: "escolhaDoRascunho"
     titulo: "O cadastro mudou"
-    tamanhoTitulo: Tema.estreito ? 24 : 28
     // [{ chave, rotulo, agora, anotado }] (os textos já prontos para mostrar)
     property var conflitos: []
     property var escolhas: ({})
@@ -29,10 +28,7 @@ Painel {
     // aberta sobre os Rascunhos. Com voltarUmPasso, o Esc é o atalho do Painel, que vale com o foco em qualquer lugar
     // (só quando esta é a janelinha de cima); sem passo para voltar, ele fecha como a seta.
     voltarUmPasso: function () { return false }
-    width: Math.min(680, Tema.largura - 24)
-    height: Math.min(implicitHeight, Tema.altura - 24)
-    padding: Tema.estreito ? 16 : 20
-    bottomPadding: Tema.estreito ? 14 : 18
+    width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 24)
 
     function mostrar(lista, aoEscolherFn, aoDesistirFn) {
         conflitos = lista
@@ -65,80 +61,64 @@ Painel {
             Layout.fillWidth: true
         }
 
-        Flickable {
-            ArrastoLista {}
-            id: rolagem
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            Layout.preferredHeight: corpo.implicitHeight
-            contentHeight: corpo.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {
-                policy: rolagem.contentHeight > rolagem.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
-            }
+        MioloDaJanelinha {
+            espacoDoMiolo: 10
 
-            ColumnLayout {
-                id: corpo
-                width: rolagem.width
-                spacing: 10
-
-                Repeater {
-                    model: escolha.conflitos
-                    delegate: Faixa {
-                        id: faixaCampo
-                        required property var modelData
-                        readonly property string lado: escolha.escolhas[modelData.chave] || ""
-                        titulo: modelData.rotulo
+            Repeater {
+                model: escolha.conflitos
+                delegate: Faixa {
+                    id: faixaCampo
+                    required property var modelData
+                    readonly property string lado: escolha.escolhas[modelData.chave] || ""
+                    titulo: modelData.rotulo
+                    Layout.fillWidth: true
+                    GridLayout {
+                        columns: Tema.estreito ? 1 : 2
+                        columnSpacing: 14
+                        rowSpacing: 8
                         Layout.fillWidth: true
-                        GridLayout {
-                            columns: Tema.estreito ? 1 : 2
-                            columnSpacing: 14
-                            rowSpacing: 8
+                        ColumnLayout {
+                            spacing: 6
                             Layout.fillWidth: true
-                            ColumnLayout {
-                                spacing: 6
+                            Layout.preferredWidth: 1
+                            Layout.alignment: Qt.AlignTop
+                            Nota { text: "Agora no cadastro"; font.pixelSize: 13 }
+                            Text {
+                                text: faixaCampo.modelData.agora
+                                textFormat: Text.PlainText
+                                color: Tema.tinta
+                                font.family: Tema.texto
+                                font.pixelSize: 15
+                                wrapMode: Text.Wrap
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                Layout.alignment: Qt.AlignTop
-                                Nota { text: "Agora no cadastro"; font.pixelSize: 13 }
-                                Text {
-                                    text: faixaCampo.modelData.agora
-                                    textFormat: Text.PlainText
-                                    color: Tema.tinta
-                                    font.family: Tema.texto
-                                    font.pixelSize: 15
-                                    wrapMode: Text.Wrap
-                                    Layout.fillWidth: true
-                                }
-                                Botao {
-                                    text: "Ficar com o de agora"
-                                    tipo: faixaCampo.lado === "agora" ? "principal" : "secundario"
-                                    icone: faixaCampo.lado === "agora" ? "check" : ""
-                                    onClicked: escolha.marcar(faixaCampo.modelData.chave, "agora")
-                                }
                             }
-                            ColumnLayout {
-                                spacing: 6
+                            Botao {
+                                text: "Ficar com o de agora"
+                                tipo: faixaCampo.lado === "agora" ? "principal" : "secundario"
+                                icone: faixaCampo.lado === "agora" ? "check" : ""
+                                onClicked: escolha.marcar(faixaCampo.modelData.chave, "agora")
+                            }
+                        }
+                        ColumnLayout {
+                            spacing: 6
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 1
+                            Layout.alignment: Qt.AlignTop
+                            Nota { text: "Anotado no rascunho"; font.pixelSize: 13 }
+                            Text {
+                                text: faixaCampo.modelData.anotado
+                                textFormat: Text.PlainText
+                                color: Tema.tinta
+                                font.family: Tema.texto
+                                font.pixelSize: 15
+                                wrapMode: Text.Wrap
                                 Layout.fillWidth: true
-                                Layout.preferredWidth: 1
-                                Layout.alignment: Qt.AlignTop
-                                Nota { text: "Anotado no rascunho"; font.pixelSize: 13 }
-                                Text {
-                                    text: faixaCampo.modelData.anotado
-                                    textFormat: Text.PlainText
-                                    color: Tema.tinta
-                                    font.family: Tema.texto
-                                    font.pixelSize: 15
-                                    wrapMode: Text.Wrap
-                                    Layout.fillWidth: true
-                                }
-                                Botao {
-                                    text: "Usar o anotado"
-                                    tipo: faixaCampo.lado === "anotado" ? "principal" : "secundario"
-                                    icone: faixaCampo.lado === "anotado" ? "check" : ""
-                                    onClicked: escolha.marcar(faixaCampo.modelData.chave, "anotado")
-                                }
+                            }
+                            Botao {
+                                text: "Usar o anotado"
+                                tipo: faixaCampo.lado === "anotado" ? "principal" : "secundario"
+                                icone: faixaCampo.lado === "anotado" ? "check" : ""
+                                onClicked: escolha.marcar(faixaCampo.modelData.chave, "anotado")
                             }
                         }
                     }

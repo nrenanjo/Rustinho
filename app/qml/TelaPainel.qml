@@ -59,6 +59,7 @@ FocusScope {
             spacing: 14
             Layout.fillWidth: true
             Pilulas {
+                nome: "Parte do Painel"
                 modelo: [
                     { id: "resumo", nome: "Resumo" },
                     { id: "dre", nome: "Resultado (DRE)" },
@@ -72,6 +73,7 @@ FocusScope {
             }
             Item { Layout.fillWidth: true }
             Pilulas {
+                nome: "Período"
                 visible: tela.secao !== "resumo" && !tela.comPeriodo
                 pequenas: true
                 modelo: [{ id: "30", nome: "30 dias" }, { id: "90", nome: "90 dias" }, { id: "365", nome: "12 meses" }]
@@ -86,6 +88,7 @@ FocusScope {
             spacing: 12
             Layout.fillWidth: true
             Pilulas {
+                nome: "Período"
                 pequenas: true
                 modelo: [
                     { id: "hoje", nome: "Hoje" },
@@ -95,16 +98,21 @@ FocusScope {
                     { id: "ano", nome: "Ano" },
                     { id: "personalizado", nome: "Escolher datas" }
                 ]
+                // A acesa é a dos números que estão na tela: com as datas abertas e ainda não vistas, continua a do período de
+                // antes. "Escolher datas" abre as datas e, tocada de novo, fecha sem apagar o que foi escrito; outro período
+                // fecha as datas e mostra os números dele.
                 atual: tela.filtro.periodo
                 onEscolhido: id => {
                     if (id === "personalizado") {
-                        escolhaDatas.visible = true
+                        escolhaDatas.abertas = !escolhaDatas.abertas
+                        if (!escolhaDatas.abertas)
+                            return
                         Qt.callLater(de.focar)
                         if (de.texto && ate.texto)
                             tela.mudarFiltro({ periodo: id, de: de.texto, ate: ate.texto })
                         return
                     }
-                    escolhaDatas.visible = false
+                    escolhaDatas.abertas = false
                     tela.mudarFiltro({ periodo: id })
                 }
             }
@@ -119,7 +127,8 @@ FocusScope {
         }
         Linha {
             id: escolhaDatas
-            visible: false
+            property bool abertas: false
+            visible: abertas || tela.filtro.periodo === "personalizado"
             spacing: 12
             Layout.fillWidth: true
             Campo { id: de; rotulo: "De"; dica: "dd/mm/aaaa"; maximo: 10; Layout.preferredWidth: 160; onConfirmado: ate.focar() }

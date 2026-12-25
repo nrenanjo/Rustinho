@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Roteiro de tela da T060 (bug 21, BUG-20261121-K7QX): "Trazer cadastros pelo XML" que não cabe na janela.
+"""Roteiro de tela da T060 (bug 21, BUG-20261121-K7QX): "Importar cadastros por XML" que não cabe na janela.
 
 O proprietário viu (21/11/2026, Windows, 0.9.18-dev.3.3.1): com 475 notas, a prévia passava da altura da janelinha, o
 botão Cadastrar ficava fora de alcance e cada aviso saía cortado no meio da frase. Causa (ImportarCadastros.qml): o
@@ -8,20 +8,22 @@ fim) e os avisos usavam elide: Text.ElideMiddle.
 
 Abre o Rustinho de verdade numa tela virtual (Xvfb) de 1920 × 1080, com notas em Downloads, lê a prévia numa janela
 baixa e, com a janelinha aberta, muda o tamanho da janela por uma lista de tamanhos (o item 13 do §4 do briefing M).
-Por tamanho, pelas medidas do programa (--medir-toque):
+Desde a 024 (T118) são três passos: os avisos ficam no passo da leitura, e o botão que leva adiante ali é o "Ver prévia"
+(ou, sem nota nenhuma que sirva, o "Escolher outros arquivos"); o Cadastrar fica no passo da prévia, que só existe com
+notas aceitas (RUSTINHO_XMLS). Por tamanho, pelas medidas do programa (--medir-toque):
 
   R1  o caso: a prévia leu as notas e mostra avisos (só no primeiro tamanho);
-  R2  o Cadastrar fica INTEIRO dentro da janelinha e da janela (o retângulo de toque, não só o centro);
+  R2  o botão que leva adiante fica INTEIRO dentro da janelinha e da janela (o retângulo de toque, não só o centro); com
+      notas aceitas, o Cadastrar também, no passo da prévia;
   R3  os avisos mais largos que a linha vêm quebrados em mais linhas, e não cortados;
   R4  quando a janelinha está na altura máxima (o conteúdo não cabe), rolar o miolo leva ao último aviso e o
-      Cadastrar continua inteiro à vista; quando cabe, todos os avisos já estão dentro da janelinha;
-  R5  no alto (antes de rolar), o título e o Escolher arquivos estão dentro da janelinha.
+      botão continua inteiro à vista; quando cabe, todos os avisos já estão dentro da janelinha;
+  R5  no alto (antes de rolar), o título está dentro da janelinha.
   R6  (no código, T077/AUD-X-1) o erro do Cadastrar e o aviso dos arquivos EXISTEM e ficam FORA do miolo que rola,
       entre ele e o Cadastrar: quem rolou até o fim e apertou o Cadastrar vê a recusa;
-  R6b (no código, T038 da 016, D22) o botão "Abrir a peça" da pendência com peça desativada não existe mais na
-      janelinha: as pendências saíram dela para o assistente TelaPendenciasXml; lá, escolher uma peça desativada
-      é recusado na própria linha ("Reative a peça ou escolha outra") e a outra opção grava (caso 6 de
-      telas_importar_cadastros.py).
+  R6b (no código, T038 da 016) o botão "Abrir a peça" da pendência com peça desativada não existe mais na
+      janelinha, nem na aba das pendências que voltou a ela (024 T119): escolher uma peça desativada é recusado ali
+      mesmo ("Reative a peça ou escolha outra"; no assistente, caso 6 de telas_importar_cadastros.py).
 
 Os tamanhos são lógicos. No Qt, a escala de 125% e de 150% desenha a mesma tela numa janela lógica menor (ex.: 1366 ×
 768 a 150% são 911 × 512 lógicos); por isso, os tamanhos de 125% e 150% entram como janelas lógicas desse tamanho. Não
@@ -75,13 +77,13 @@ QML_DO_IMPORTAR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..",
 
 def dentro_da_rolagem(caminho=QML_DO_IMPORTAR):
     """R6 e R6b, no texto do QML. Devolve (dentro, faltando_fora, abrir_a_peca):
-    - dentro: o que devia ficar fora do Flickable do miolo e está dentro dele;
-    - faltando_fora: o que devia existir entre o fim do Flickable e o Cadastrar e não está lá (T038 da 016: antes o
+    - dentro: o que devia ficar fora do miolo que rola (MioloDaJanelinha) e está dentro dele;
+    - faltando_fora: o que devia existir entre o fim do miolo e o Cadastrar e não está lá (T038 da 016: antes o
       caso só olhava se NÃO estava dentro, e passaria em silêncio com o erro ou o aviso apagados da janelinha);
     - abrir_a_peca: o botão "Abrir a peça" (text: "Abrir a peça") ainda na janelinha, que a D22 tirou."""
     texto = open(caminho, encoding="utf-8").read()
     marca = texto.index('objectName: "rolagemDoImportar"')
-    inicio = texto.rindex("Flickable {", 0, marca)
+    inicio = texto.rindex("MioloDaJanelinha {", 0, marca)
     prof, fim = 0, inicio
     for i in range(inicio, len(texto)):
         prof += {"{": 1, "}": -1}.get(texto[i], 0)
@@ -95,7 +97,8 @@ def dentro_da_rolagem(caminho=QML_DO_IMPORTAR):
     faltando_fora = [nome for nome in ("TextoErro {", "text: painel.avisoArquivos") if nome not in depois]
     if cadastrar < 0:
         faltando_fora.append('text: "Cadastrar" (depois do miolo)')
-    abrir_a_peca = 'text: "Abrir a peça"' in texto
+    aba = open(os.path.join(os.path.dirname(caminho), "PendenciasDaImportacao.qml"), encoding="utf-8").read()
+    abrir_a_peca = 'text: "Abrir a peça"' in texto + aba
     return dentro, faltando_fora, abrir_a_peca
 
 
@@ -205,8 +208,8 @@ def main():
     dentro, faltando_fora, abrir_a_peca = dentro_da_rolagem()
     ok("R6: o erro e o aviso dos arquivos existem e ficam fora do miolo que rola (acima do Cadastrar)",
        not dentro and not faltando_fora, f"dentro da rolagem: {dentro}; faltando entre o miolo e o Cadastrar: {faltando_fora}")
-    ok("R6b: o \"Abrir a peça\" das pendências não existe mais na janelinha (D22: as pendências vão ao assistente)",
-       not abrir_a_peca, "o botão text: \"Abrir a peça\" ainda está no ImportarCadastros.qml")
+    ok("R6b: o \"Abrir a peça\" das pendências não existe mais na janelinha, nem na aba das pendências",
+       not abrir_a_peca, "o botão text: \"Abrir a peça\" ainda está na janelinha")
     antes = os.environ.get("RUSTINHO_ARGS_TESTE")
     os.environ["RUSTINHO_ARGS_TESTE"] = ((antes or "") + " --medir-toque").strip()
     try:
@@ -226,6 +229,7 @@ def main():
             r.escolher_pasta()
             leu = r.esperar("arquivos ignorados", 600 if XMLS else 90) or r.esperar("notas lidas", 30)
             time.sleep(2.0)
+            principal = "Ver prévia" if r.tem("Ver prévia") else "Escolher outros arquivos"
             for i, (rotulo, largura, altura) in enumerate(TAMANHOS):
                 redimensionar(largura, altura)
                 time.sleep(1.0)
@@ -241,19 +245,17 @@ def main():
                 if fundo is None:
                     ok(f"{rotulo}: a janelinha continua aberta", False, f"foto {f}")
                     continue
-                c = toque(t, "Cadastrar")
-                ok(f"{rotulo}: R2 o Cadastrar fica inteiro dentro da janelinha e da janela",
+                c = toque(t, principal)
+                ok(f"{rotulo}: R2 o {principal} fica inteiro dentro da janelinha e da janela",
                    c is not None and inteiro_dentro(c, fundo) and inteiro_dentro(c, janela),
-                   f"Cadastrar {c}; janelinha {fundo}; janela {largura} × {altura}; foto {f}")
+                   f"{principal} {c}; janelinha {fundo}; janela {largura} × {altura}; foto {f}")
                 largos = [a for a in lista if a[4] > a[2] + 1]
                 cortados = [a for a in largos if a[5] < 24]   # uma linha de 12 px tem uns 15 px
                 ok(f"{rotulo}: R3 os avisos mais largos que a linha vêm quebrados ({len(largos)} largos)",
                    not cortados, f"{len(cortados)} numa linha só; exemplo {cortados[:1]}; foto {f}")
-                titulo = ret_texto(t, "Trazer cadastros pelo XML")
-                escolher = toque(t, "Escolher arquivos")
-                ok(f"{rotulo}: R5 no alto, o título e o Escolher arquivos ficam dentro da janelinha",
-                   titulo is not None and escolher is not None and inteiro_dentro(titulo, fundo)
-                   and inteiro_dentro(escolher, fundo), f"título {titulo}; Escolher {escolher}; foto {f}")
+                titulo = ret_texto(t, "Importar cadastros por XML")
+                ok(f"{rotulo}: R5 no alto, o título fica dentro da janelinha",
+                   titulo is not None and inteiro_dentro(titulo, fundo), f"título {titulo}; foto {f}")
                 maxima = altura - 2 * (8 if largura < 700 else 16)
                 no_maximo = fundo[3] >= maxima - 2
                 miolo = geo(t, "rolagemDoImportar")
@@ -278,17 +280,30 @@ def main():
                 fim = max(lista2, key=lambda a: a[1]) if lista2 else None
                 visto = (fim is not None and miolo2 is not None and fim[1] >= miolo2[1] - 0.5
                          and fim[1] + fim[3] <= miolo2[1] + miolo2[3] + 0.5)
-                c2 = toque(t2, "Cadastrar")
+                c2 = toque(t2, principal)
                 fundo2 = geo(t2, "fundoDaJanelinha")
                 f2 = r.foto(nome_foto + "-rolado")
-                ok(f"{rotulo}: R4 o conteúdo não cabe: rolar o miolo leva ao último aviso, e o Cadastrar continua inteiro",
+                ok(f"{rotulo}: R4 o conteúdo não cabe: rolar o miolo leva ao último aviso, e o {principal} continua inteiro",
                    visto and c2 is not None and fundo2 is not None and inteiro_dentro(c2, fundo2),
-                   f"último aviso {fim}; miolo {miolo2}; Cadastrar {c2}; foto {f2}")
+                   f"último aviso {fim}; miolo {miolo2}; {principal} {c2}; foto {f2}")
                 # de volta ao alto, para o próximo tamanho começar igual
                 for _ in range(120):
                     xdo("click", "4")
                     time.sleep(0.03)
                 time.sleep(0.8)
+            if principal == "Ver prévia":
+                r.clicar(principal)
+                ok("a prévia abre no quadro", r.esperar("Toque numa linha para deixá-la de fora."), r.foto("-20-previa"))
+                for rotulo, largura, altura in TAMANHOS:
+                    redimensionar(largura, altura)
+                    time.sleep(1.0)
+                    t = r.textos()
+                    fundo, c = geo(t, "fundoDaJanelinha"), toque(t, "Cadastrar")
+                    ok(f"{rotulo}: R2 o Cadastrar fica inteiro dentro da janelinha e da janela",
+                       fundo is not None and c is not None and inteiro_dentro(c, fundo)
+                       and inteiro_dentro(c, (0, 0, largura, altura)), f"Cadastrar {c}; janelinha {fundo}")
+            elif XMLS:
+                ok("com notas de verdade, a prévia tem o que mostrar", False, "nenhuma nota aceita em RUSTINHO_XMLS")
             if CADASTRAR:
                 # A comparação do que fica gravado (§4 do briefing M): aperta o Cadastrar e conta o que entrou no banco
                 # da loja descartável. Quem compara as duas versões é quem roda (as contagens saem com o prefixo

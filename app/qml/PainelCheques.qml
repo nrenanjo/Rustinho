@@ -24,27 +24,31 @@ SuperficieCartao {
         bomPara.texto = est.primeiroBomPara ?? ""
         banco.texto = est.banco ?? ""
         numero.texto = est.numero ?? ""
-        prazo = est.prazo ?? ""
     }
     function limpar() {
         quantidade.texto = "1"
         bomPara.texto = ""
         banco.texto = ""
         numero.texto = ""
-        prazo = "vista"
     }
-    property string prazo: "vista"
+    function daqui30() {
+        const d = new Date()
+        d.setDate(d.getDate() + 30)
+        return Qt.formatDate(d, "dd/MM/yyyy")
+    }
+    // A pílula acesa sai do que está nos campos, para nunca dizer um prazo diferente da data que vai ser gravada: com outra
+    // data ou outra quantidade (digitadas, ou de um rascunho de outro dia), nenhuma fica acesa.
+    readonly property string prazo: {
+        void calc  // refaz a conta do dia a cada cálculo
+        const n = dados().quantidade, data = bomPara.texto.trim()
+        if (data === "")
+            return n === 1 ? "vista" : ""
+        return data === daqui30() && n <= 3 ? String(30 * n) : ""
+    }
     function usarPrazo(id) {
-        prazo = id
         const n = { vista: 1, "30": 1, "60": 2, "90": 3 }[id]
         quantidade.texto = String(n)
-        if (id === "vista") {
-            bomPara.texto = ""
-        } else {
-            const d = new Date()
-            d.setDate(d.getDate() + 30)
-            bomPara.texto = Qt.formatDate(d, "dd/MM/yyyy")
-        }
+        bomPara.texto = id === "vista" ? "" : daqui30()
         mudou()
     }
 
@@ -63,6 +67,8 @@ SuperficieCartao {
             Layout.fillWidth: true
             Rotulo { text: "Cheque"; Layout.fillWidth: true }
             Pilulas {
+                nome: "Prazo dos cheques"
+                numeroPara: numero
                 pequenas: true
                 modelo: [{ id: "vista", nome: "À vista" }, { id: "30", nome: "30" }, { id: "60", nome: "30/60" }, { id: "90", nome: "30/60/90" }]
                 atual: painel.prazo
@@ -81,6 +87,8 @@ SuperficieCartao {
             }
             Campo {
                 id: banco
+                corretor: "venda_concluir receber_baixar"
+                valorEnviado: d => d.cheques.banco
                 rotulo: "Banco"
                 dica: "opcional"
                 maximo: 40
@@ -95,7 +103,7 @@ SuperficieCartao {
                 maximo: 2
                 texto: "1"
                 Layout.preferredWidth: 90
-                onEditado: { painel.prazo = ""; painel.mudou() }
+                onEditado: painel.mudou()
             }
             Campo {
                 id: bomPara
@@ -103,7 +111,7 @@ SuperficieCartao {
                 dica: "hoje"
                 maximo: 10
                 Layout.preferredWidth: 130
-                onEditado: { painel.prazo = ""; painel.mudou() }
+                onEditado: painel.mudou()
             }
         }
         Flow {

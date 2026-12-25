@@ -22,9 +22,10 @@ Rectangle {
     // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
     readonly property bool par: (indice + 1) % 2 === 0
     readonly property color corBase: Tema.faixa(par)
-    implicitHeight: 64
+    implicitHeight: Math.max(64, conteudoConta.implicitHeight + 14)
 
     RowLayout {
+        id: conteudoConta
         anchors.fill: parent
         anchors.leftMargin: Tema.estreito ? 12 : 18
         anchors.rightMargin: 14
@@ -65,17 +66,20 @@ Rectangle {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Text {
-                text: [Tema.estreito ? "vence " + (linha.item.vencimento || "") + (linha.item.diasAtraso > 0 ? " (" + linha.item.diasAtraso + (linha.item.diasAtraso === 1 ? " dia" : " dias") + " atrasada)" : "") : "",
-                       linha.item.fornecedor && linha.item.descricao.indexOf(linha.item.fornecedor) < 0 ? linha.item.fornecedor : "",
-                       linha.item.categoria, linha.item.documento].filter(x => !!x).join("  ·  ")
-                textFormat: Text.PlainText
+            // Quando falta largura, a linha quebra em vez de cortar a data.
+            TextoEmPedacos {
+                pedacos: [Tema.estreito ? "vence " + (linha.item.vencimento || "") + (linha.item.diasAtraso > 0 ? " (" + linha.item.diasAtraso + (linha.item.diasAtraso === 1 ? " dia" : " dias") + " atrasada)" : "") : "",
+                          linha.item.fornecedor && linha.item.descricao.indexOf(linha.item.fornecedor) < 0 ? linha.item.fornecedor : "",
+                          linha.item.categoria, linha.item.documento]
                 visible: text !== ""
+                // Sem nada para mostrar, o Layout não lhe dá largura, e ela seguia o texto, que depende dela: quando a janela
+                // estreitava e o vencimento vinha para cá, um esperava pelo outro.
+                width: 300
                 color: Tema.estreito && linha.item.situacao === "vencida" ? Tema.vermelhoDaFaixa(linha.par) : Tema.tintaSuaveDaFaixa(linha.par)
                 font.family: Tema.serifa
                 font.italic: true
                 font.pixelSize: 13
-                elide: Text.ElideRight
+                maximumLineCount: 3
                 Layout.fillWidth: true
             }
         }
@@ -111,9 +115,10 @@ Rectangle {
         }
 
         Item {
-            Layout.preferredWidth: Tema.estreito ? 64 : 84
+            Layout.preferredWidth: Math.max(pagar.implicitWidth, Tema.estreito ? 64 : 84)
             implicitHeight: 36
             Botao {
+                id: pagar
                 anchors.fill: parent
                 visible: !linha.fechada
                 text: "Pagar"

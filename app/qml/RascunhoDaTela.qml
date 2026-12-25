@@ -36,7 +36,7 @@ QtObject {
                 // Na OS, 10% e R$ 10 são operações distintas.
                 tipo = t.endsWith("%") ? "percentual" : "dinheiro"
                 break
-            case "lucro": case "lucroPadrao": case "descontoMaximo": case "comissao":
+            case "lucro": case "lucroPadrao": case "lucroServico": case "descontoMaximo": case "comissao":
             case "crediarioMulta": case "crediarioJuros": case "ipiAliquota": case "pisAliquota":
             case "cofinsAliquota": case "issAliquota": case "glp": case "gnNacional":
             case "gnImportado": case "percentualOrigem": case "biodiesel":

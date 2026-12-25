@@ -5,11 +5,13 @@ R3. A tolerância de NAO_SUPORTADO limita a quantidade máxima por arquivo,
 contexto e assinatura. Remover uma ocorrência tolerada é permitido e
 não gera AUSENTE. A assinatura usa motivo, origens, posição relativa e
 tokens da instrução. Comentários e espaços entre tokens ficam fora dela.
+
+Também reprova um `delete` novo nas telas (DELETES).
 """
 
 import argparse
 from bisect import bisect_right
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 import json
 import re
@@ -716,11 +718,24 @@ def membros_da_raiz(texto):
             yield t, ts[i + (2 if t == "property" else 1)]
 
 
+def propriedades_de_leitura(texto):
+    ts = [t for t, _ in tokens(texto)]
+    nivel = 0
+    for i, t in enumerate(ts):
+        nivel += (t == "{") - (t == "}")
+        if nivel == 1 and t == "property" and ts[i-1] == "readonly":
+            nome = ts[i+2]
+            if not nome.startswith("_") and nome not in RAIZES | SELETORES:
+                yield nome
+
+
 def inventariar(ler, arquivos):
     arquivos = tuple(arquivos)
     contrato = {nome for _, nome in membros_da_raiz(ler(MAIN))}
     publicas = frozenset()
+    leituras = frozenset()
     if SERVICO in arquivos:
+        leituras = frozenset(propriedades_de_leitura(ler(SERVICO)))
         publicas = frozenset(
             nome for tipo, nome in membros_da_raiz(ler(SERVICO))
             if tipo == "function" and not nome.startswith("_")
@@ -730,7 +745,7 @@ def inventariar(ler, arquivos):
     for arquivo in arquivos:
         if arquivo != MAIN:
             try:
-                atual.update(usos(arquivo, ler(arquivo), contrato, publicas))
+                atual.update(usos(arquivo, ler(arquivo), contrato, publicas, leituras))
             except ValueError as erro:
                 raise ValueError(f"{arquivo} — {erro}") from erro
     return atual
@@ -776,6 +791,45 @@ def comparar_c0(esperado, atual):
     return erros
 
 
+# Um objeto que perde muitas chaves com `delete` (umas 255 ao todo) passa a errar: algumas continuam nele e, no Qt 6.8.3,
+# o programa cai (qml_chaves_que_saem.py). Só ficam os que aguentam: uma chave de uma cópia acabada de fazer (ou sempre a
+# mesma chave, na etiqueta) e, no Api, o número de um pedido, que nunca volta. O resto monta um objeto novo com o que fica.
+DELETES = Counter({
+    ("app/base/Api.qml", "novo[chave]"): 1,
+    ("app/base/Api.qml", "_apertos[pedido]"): 1,
+    ("app/base/Api.qml", "_apertos[n]"): 1,
+    ("app/base/Api.qml", "_pendentes[pedido]"): 1,
+    ("app/qml/CopiasDeTrabalho.qml", "copia.resumoEsperado"): 1,
+    ("app/qml/CopiasDeTrabalho.qml", "estado._linhagem16"): 1,
+    ("app/qml/CopiasDeTrabalho.qml", "lido._linhagem16"): 1,
+    ("app/qml/TelaCompra.qml", "dados.trabalhoId"): 1,
+    ("app/qml/TelaCompra.qml", "q[it.id]"): 1,
+    ("app/qml/TelaCompra.qml", "r[it.id]"): 1,
+    ("app/qml/TelaEtiquetas.qml", "item.edicao"): 1,
+    ("app/qml/TelaOrdem.qml", "dados.trabalhoId"): 1,
+    ("app/qml/TelaPeca.qml", "p.digitado"): 1,
+    ("app/qml/TelaVender.qml", "c.prazo"): 1,
+})
+
+
+def deletes_novos(ler, arquivos):
+    achados = defaultdict(list)
+    for arquivo in arquivos:
+        texto = ler(arquivo)
+        ts = tokens(texto) + [("", 0)] * 2
+        pares = delimitadores([t for t, _ in ts])
+        for i, (t, pos) in enumerate(ts):
+            if t != "delete" or ts[i - 1][0] in (".", "?."):
+                continue
+            a = b = i + 1
+            while ts[b][0] in ("(", "[") or ts[b][0] in (".", "?.") or b == a:
+                b = pares[b] + 1 if ts[b][0] in ("(", "[") else b + (1 if b == a else 2)
+            alvo = "".join(t for t, _ in ts[a:b])
+            achados[arquivo, alvo].append(texto.count("\n", 0, pos) + 1)
+    return [f"DELETE NOVO {arquivo}:{linha} delete {alvo}: monte um objeto novo só com o que fica (soAsQue)"
+            for (arquivo, alvo), linhas in sorted(achados.items()) for linha in linhas[DELETES[arquivo, alvo]:]]
+
+
 def executar(ler, arquivos):
     try:
         linhas = ler(DADOS).splitlines()
@@ -789,11 +843,12 @@ def executar(ler, arquivos):
                 raise ValueError(f"linha inválida ou repetida — {linha}")
             esperado[k] = int(n)
         atual = inventariar(ler, arquivos)
+        apagam = deletes_novos(ler, arquivos)
     except (OSError, ValueError) as erro:
         print(f"INCONCLUSIVO T101 — {erro}", file=sys.stderr)
         return 2
 
-    erros = comparar(esperado, atual)
+    erros = comparar(esperado, atual) + apagam
     for erro in erros:
         print(erro)
     print("RESULTADO:", "REPROVADO" if erros else "APROVADO")
@@ -1263,10 +1318,65 @@ class Gramatica(Sintaxe):
                           ensure_ascii=True, separators=(",", ":"))
 
 
-def formas(arquivo, texto, contrato, publicas):
+def alvos_do_servico(s):
+    ts = s.ts
+    for a, rotulo in s.rotulos_qml.items():
+        pai = s.pais[a-1]
+        if rotulo != "target" or pai not in s.qml or s.qml[pai][0] != "Connections":
+            continue
+        b = s.fim_expr(a)
+        if ts[b] in (",", ":"):
+            continue
+        if ts[a:b] == ["ServicosDaTela"]:
+            yield a
+            continue
+        j = a
+        while j < b and ts[j] not in ("?", "=", "=>"):
+            j = s.proximo(j)
+        if (a < j and j + 4 == b and ts[j] == "?" and ts[j+2] == ":"
+                and {ts[j+1], ts[j+3]} == {"ServicosDaTela", "null"}):
+            yield j+1 if ts[j+1] == "ServicosDaTela" else j+3
+
+
+def destino(s, a, fim):
+    # Suba apenas por valores do padrão, sem atravessar chave calculada ou RHS.
+    ts = s.ts
+    inicio = a
+    while True:
+        p = s.pais[a]
+        if a != inicio and ts[fim] == "=":
+            return True
+        if ts[fim] in ("of", "in"):
+            return p is not None and ts[p] == "(" and ts[p-1] == "for" and a == p+1
+        if p is None or ts[p] not in ("{", "[") or ts[fim] not in (",", "}", "]"):
+            return False
+        if ts[a-1] not in ("[", ",", ":", "..."):
+            return False
+        if ts[a-1] == ":" and s.e_ternario(a-1):
+            return False
+        a, fim = s.envolver(p, s.ds[p]+1)
+
+
+def leitura_direta(s, a, fim):
+    ts = s.ts
+    a, fim = s.envolver(a, fim)
+    if ts[a-1] in ("++", "--", "delete") or ts[fim] in (".", "?.", "[", "(", "=", "++", "--"):
+        return False
+    if destino(s, a, fim):
+        return False
+    # O tokenizador conserva ++ e -- mas separa os operadores de atribuição.
+    op = ts[fim]
+    if op in ("+", "-", "*", "/", "%", "&", "|", "^", "&&", "||", "??") and ts[fim+1] == "=":
+        return False
+    return not (ts[fim:fim+3] in (["*", "*", "="], ["<", "<", "="], [">", ">", "="])
+                or ts[fim:fim+4] == [">", ">", ">", "="])
+
+
+def formas(arquivo, texto, contrato, publicas, leituras=frozenset()):
     s = Gramatica(texto, arquivo)
     s.propagar()
     ancoras = s.pais_ancorados()
+    alvos = set(alvos_do_servico(s)) if leituras else set()
     ts = s.ts
     legado = inventario_c0(s, arquivo, texto, contrato, s.dispensados)
     achados = defaultdict(list, legado)
@@ -1326,6 +1436,8 @@ def formas(arquivo, texto, contrato, publicas):
                         motivo = "chave não literal na cadeia sensível"
                         break
                     j = k
+        elif i in alvos and t == "ServicosDaTela" and a == i and origem == {"ServicosDaTela"}:
+            continue
         elif i in s.copias or s.existencia(a, b) or (i in ancoras and origem == {"parent"}):
             continue
         else:
@@ -1340,6 +1452,10 @@ def formas(arquivo, texto, contrato, publicas):
         # passam pela gramática normalmente.
         if (t == "ServicosDaTela" and a == i and origem == {"ServicosDaTela"}
                 and ts[b] == "." and nome in publicas and ts[fim] == "("):
+            continue
+
+        if (t == "ServicosDaTela" and a == i and origem == {"ServicosDaTela"}
+                and ts[b] == "." and nome in leituras and leitura_direta(s, a, fim)):
             continue
 
         if nome:

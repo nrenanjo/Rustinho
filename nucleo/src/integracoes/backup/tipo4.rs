@@ -79,7 +79,8 @@ impl Cabecalho {
     }
 }
 
-/// As contas dos gerentes ativos deste banco, com os cadeados vigentes, em ordem do id (no máximo 80).
+/// As contas dos gerentes ativos deste banco, com os cadeados vigentes, em ordem do id (no máximo 80). 017 (S14): a conta
+/// que saiu não entra, mesmo que a pessoa tenha voltado a ser gerente com outra.
 pub fn contas_dos_gerentes(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<Vec<ContaNoCabecalho>> {
     let estado = guardado::contas(conn, raiz)?;
     let mut st = conn.prepare("SELECT id FROM usuario WHERE gerente = 1 AND ativo = 1")?;
@@ -87,7 +88,7 @@ pub fn contas_dos_gerentes(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<Vec
     Ok(estado
         .contas
         .values()
-        .filter(|c| gerentes.contains(&c.usuario_id))
+        .filter(|c| gerentes.contains(&c.usuario_id) && estado.conta_pode_entrar(&c.id))
         .filter_map(|c| {
             c.cadeados.as_ref().map(|(_, _, cad)| ContaNoCabecalho {
                 id: c.id,
@@ -215,6 +216,36 @@ mod testes {
             })
             .collect();
         Cabecalho { versao: VERSAO, estrutura: 35, raiz, contas }
+    }
+
+    /// 017 (T003; desenho v2, S14): a conta de quem deixou de ser gerente não abre as cópias novas, nem quando a pessoa volta
+    /// a ser gerente com uma conta nova.
+    #[test]
+    fn f017_a_conta_que_saiu_nao_abre_as_copias_novas() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::contas::{CorpoEvento, DeixarDeSerGerente, Evento};
+        let b = crate::banco::Banco::em_memoria().unwrap();
+        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+        let bia = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "caixa-1", true).unwrap().id;
+        let da_ana = acao::abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let antiga = acao::criar_conta(&b.conn, &da_ana, &bia, "gerente-2222").unwrap();
+        let no_cabecalho = || -> std::collections::BTreeSet<_> {
+            contas_dos_gerentes(&b.conn, &da_ana.raiz).unwrap().iter().map(|c| c.id).collect()
+        };
+        assert_eq!(no_cabecalho(), [da_ana.conta, antiga].into());
+        let da_bia = acao::abrir(&b.conn, "gerente-2222", Quem::SoDoUsuario(&bia)).unwrap();
+        let senha_operador = crate::usuarios::argon2_hash_para_teste("balcao-1");
+        let saida = Evento::assinar(
+            &da_bia.par_conta().unwrap(),
+            antiga,
+            guardado::contas(&b.conn, &da_ana.raiz).unwrap().ponta(&antiga).unwrap(),
+            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador }),
+            &crate::tempo::agora(),
+        );
+        guardado::aplicar(&b.conn, &da_ana.raiz, &[], &[saida], &[], &[]).unwrap();
+        assert_eq!(no_cabecalho(), [da_ana.conta].into(), "deixou de ser gerente");
+        let nova = acao::criar_conta(&b.conn, &da_ana, &bia, "gerente-3333").unwrap();
+        assert_eq!(no_cabecalho(), [da_ana.conta, nova].into(), "de novo gerente: só a conta nova abre");
     }
 
     /// B5 da revisão intermediária: o pior caso (80 contas, cada uma com o cadeado da senha e o do código) cabe no teto

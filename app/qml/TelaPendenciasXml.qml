@@ -44,6 +44,288 @@ FocusScope {
 
     // A sessão (o Fim e a barra "M de N resolvidas").
     property int totalInicial: -1
+    // Quanto leva cada decisão das Escolhas. Este número só existe aqui (02f §8.2).
+    readonly property int segundosPorDecisao: 20
+
+    property var fornecedoresIniciais: ({})
+    function atualizarTotais(leitura) {
+        const totais = Object.assign({}, fornecedoresIniciais)
+        for (const doc of Object.keys(leitura.porFornecedor)) {
+            const c = leitura.porFornecedor[doc]
+            const n = c.novas + c.escolhas + c.gerente + c.certezas
+            totais[doc] = Math.max(totais[doc] || 0, n)
+        }
+        fornecedoresIniciais = totais
+        if (totalInicial < 0)
+            totalInicial = leitura.itens.length
+    }
+    function fornecedores() {
+        const atuais = tri ? tri.porFornecedor : {}
+        return Object.keys(Object.assign({}, fornecedoresIniciais, atuais)).map(doc => {
+            const c = atuais[doc]
+            const saldo = c ? c.novas + c.escolhas + c.gerente : 0
+            return {id: doc, saldo, n: Math.max(fornecedoresIniciais[doc] || 0, saldo)}
+        }).sort((a,b) => b.n - a.n || nomeDoFornecedor(a.id).localeCompare(nomeDoFornecedor(b.id)))
+    }
+    readonly property int totalBarra: {
+        const doc = chaveDoc(filtroFornecedor)
+        let total = 0
+        for (const k of Object.keys(fornecedoresIniciais))
+            if (!doc || chaveDoc(k) === doc)
+                total += fornecedoresIniciais[k]
+        return Math.max(restantes(), total)
+    }
+    function limitar(n) { return Math.max(0, Math.min(totalBarra, n)) }
+    readonly property int feitas: limitar(totalBarra - restantes())
+    readonly property int novasTri: limitar(contagem().novas)
+    readonly property int terceiro: limitar(contagem().escolhas + contagem().gerente)
+    // A largura de cada trecho da barra: na proporção, e nunca menor que 6. O zerado some.
+    function trechosDaBarra(largura, vao) {
+        const ns = [feitas, novasTri, terceiro], total = Math.max(1, feitas + novasTri + terceiro)
+        const util = Math.max(0, largura - vao * (ns.filter(n => n > 0).length - 1))
+        const pequenos = ns.filter(n => n > 0 && util * n / total < 6)
+        const resto = util - 6 * pequenos.length, soma = Math.max(1, total - pequenos.reduce((a, b) => a + b, 0))
+        return ns.map(n => n === 0 ? 0 : Math.max(6, util * n / total < 6 ? 6 : resto * n / soma))
+    }
+    readonly property var textosDoMotivo: ({
+        possivel_duplicata_descricao: ["Já existe peça com a mesma descrição", "é a mesma ou é nova?"],
+        fornecedor_ambiguo: ["O código do fornecedor está ligado a mais de uma peça", "qual delas?"],
+        conflito_gtin_fornecedor: ["O código de barras aponta para uma peça e o código do fornecedor para outra", "qual vale?"],
+        peca_desativada: ["A peça achada está desativada", "reativar ou escolher outra"],
+        peca_juntada: ["A ligação da peça precisa de confirmação", "confira qual peça usar"],
+        codigo_fraco_sem_gtin: ["Código do fornecedor curto demais e sem código de barras", "conferir antes"],
+        gtin_ambiguo: ["O código de barras está em mais de uma peça", "qual delas?"],
+        codigo_ambiguo: ["O código do fornecedor é o código original de mais de uma peça", "qual delas?"],
+        codigo_original: ["O código do fornecedor é o código original de uma peça", "é ela?"],
+        codigo_repetido: ["O fornecedor usou o mesmo código em peças diferentes", "qual é esta?"],
+        codigo_de_outra_peca: ["O código já é de outra peça da loja", "é a mesma?"],
+        peca_pelo_gtin: ["O código de barras achou uma peça", "é ela?"],
+        certeza_desfeita: ["A associação automática foi desfeita", "qual é a peça?"],
+        outro: ["Precisa da sua escolha", "qual é a peça?"]
+    })
+    function grupoDoMotivo(m) { return m === "codigo_so_de_simbolos" ? "codigo_fraco_sem_gtin" : textosDoMotivo[m] ? m : "outro" }
+    // Em que linha de "As escolhas, por motivo" a escolha está. No motivo da peça desativada, a triagem também manda a que
+    // foi juntada a outra: aí a peça não está desativada, e a pergunta é outra.
+    function motivoDe(x) {
+        if (x.motivo !== "peca_desativada")
+            return grupoDoMotivo(x.motivo)
+        const f = ficha(idDe((x.candidatos || [])[0]))
+        return f && f.ativo === false && !f.juntadaCom && !f.apagada ? "peca_desativada" : "peca_juntada"
+    }
+    // Quantas de cada motivo: a conta é a do núcleo. Só a da peça desativada se abre em duas, olhando cada item dela.
+    function motivos() {
+        const n = {}
+        for (const m of Object.keys(tri ? tri.porMotivo : {})) {
+            if (m !== "peca_desativada")
+                n[grupoDoMotivo(m)] = (n[grupoDoMotivo(m)] || 0) + tri.porMotivo[m]
+            else
+                for (const x of escolhas().filter(e => e.motivo === m))
+                    n[motivoDe(x)] = (n[motivoDe(x)] || 0) + 1
+        }
+        return Object.keys(n).map(k => ({id: k, nome: textosDoMotivo[k][0], dica: textosDoMotivo[k][1], n: n[k]}))
+                             .sort((a,b) => b.n - a.n || a.nome.localeCompare(b.nome))
+    }
+    // As escolhas iguais se resolvem juntas ("Fazer o mesmo nos outros"): são uma decisão só, e é ela que toma tempo.
+    function tempoDasEscolhas() {
+        const lista = escolhas()
+        const decisoes = new Set(lista.map(chaveDaDecisao)).size
+        if (decisoes === 0)
+            return ""
+        const minutos = Math.ceil(decisoes * segundosPorDecisao / 60)
+        return pl(minutos, "Perto de 1 minuto", "Perto de " + minutos + " minutos")
+               + (decisoes < lista.length ? ", com as escolhas repetidas agrupadas" : "")
+    }
+
+    component Letra: Text {
+        textFormat: Text.PlainText
+        font: Tema.letra.corpo
+        wrapMode: Text.Wrap
+        color: Tema.tintaNo(palette.window)
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+    }
+    // Um dos três montes. Os botões entram pela propriedade padrão e ficam na base do cartão.
+    component Monte: SuperficieCartao {
+        id: monte
+        required property int n
+        required property color tom
+        required property color fundo
+        required property string desenho
+        required property string chamada
+        required property string nome
+        required property string explicacao
+        property string detalhe: ""
+        default property alias botoes: base.data
+        readonly property int folga: Tema.estreito ? 18 : 22
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.minimumWidth: 0
+        Layout.preferredWidth: 1
+        implicitHeight: coluna.implicitHeight + 2 * folga
+        ColumnLayout {
+            id: coluna
+            x: monte.folga
+            y: monte.folga
+            width: monte.width - 2 * monte.folga
+            height: monte.height - 2 * monte.folga
+            spacing: 0
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tema.e3
+                IconeCirculo {
+                    objectName: "chip" + monte.objectName
+                    nome: monte.desenho
+                    tamanho: 36
+                    cor: monte.tom
+                    corDoCirculo: monte.fundo
+                }
+                Letra {
+                    objectName: "tag" + monte.objectName
+                    text: monte.chamada
+                    font: Tema.letra.rotulo
+                    color: !monte.n ? Tema.apagadoNo(monte.color) : monte.emDestaque ? Tema.azulEscuroNo(monte.color) : monte.tom
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: Tema.e2
+                spacing: Tema.e3
+                Text {
+                    objectName: "num" + monte.objectName
+                    text: String(monte.n)
+                    textFormat: Text.PlainText
+                    font: Tema.letra.titulo
+                    color: monte.n ? monte.tom : Tema.apagadoNo(monte.color)
+                    Layout.alignment: Qt.AlignBaseline
+                }
+                Letra {
+                    objectName: "nome" + monte.objectName
+                    text: monte.nome
+                    font: Qt.font({family: Tema.texto, weight: Font.DemiBold, pixelSize: 18})
+                    Layout.alignment: Qt.AlignBaseline
+                }
+            }
+            Letra {
+                objectName: "nota" + monte.objectName
+                Layout.topMargin: Tema.e2
+                text: monte.n ? monte.explicacao : "Nada aqui por enquanto."
+            }
+            Item { Layout.fillHeight: true }
+            Letra {
+                objectName: "apoio" + monte.objectName
+                visible: monte.n > 0 && text !== ""
+                Layout.topMargin: Tema.e4
+                text: monte.detalhe
+                font: Tema.letra.rotulo
+                color: Tema.tintaSuaveNo(monte.color)
+            }
+            Flow {
+                id: base
+                visible: monte.n > 0
+                Layout.fillWidth: true
+                Layout.topMargin: Tema.e3
+                spacing: Tema.e2
+            }
+        }
+    }
+    // Um cartão com o título e uma lista embaixo, de um lado ao outro dele.
+    component QuadroDeLista: SuperficieCartao {
+        id: quadro
+        property string titulo: ""
+        property string nomeDoTitulo: ""
+        property string desenho: ""
+        property string apoio: ""
+        default property alias conteudo: pilha.data
+        implicitHeight: pilha.implicitHeight + radius
+        ColumnLayout {
+            id: pilha
+            width: quadro.width
+            spacing: 0
+            GridLayout {
+                Layout.fillWidth: true
+                Layout.margins: Tema.estreito ? 14 : Tema.medida.folgaLinha
+                Layout.bottomMargin: Tema.e3
+                columns: Tema.estreito ? 1 : 2
+                columnSpacing: Tema.e3
+                rowSpacing: 2
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Tema.e2
+                    Icone { nome: quadro.desenho; tamanho: 22; cor: Tema.azulEscuroNo(quadro.color) }
+                    Letra { objectName: quadro.nomeDoTitulo; text: quadro.titulo; font: Tema.letra.tituloCartao }
+                }
+                Letra {
+                    visible: text !== ""
+                    text: quadro.apoio
+                    font: Tema.letra.apoio
+                    color: Tema.tintaSuaveNo(quadro.color)
+                    Layout.fillWidth: Tema.estreito
+                }
+            }
+        }
+    }
+    // A lista inteira, sem rolagem própria: quem rola é a página, e o SeguirFoco dela mostra a linha do cursor.
+    component ListaInteira: ListaBase {
+        // A função que lê as linhas. A lista só se refaz quando a triagem muda, e no mesmo lugar: com o modelo ligado aos
+        // nomes, o olho aberto ou fechado refaria tudo e tiraria o cursor dela.
+        required property var ler
+        // Da maior conta: os números ficam numa coluna só, e o que vem antes deles também. A primeira linha é a que tem mais.
+        readonly property real larguraDaConta: Math.ceil(medidaDaConta.advanceWidth)
+        readonly property font letraDaConta: Qt.font({family: Tema.texto, weight: Font.DemiBold, pixelSize: 17})
+        TextMetrics { id: medidaDaConta; font: letraDaConta; text: count > 0 ? String(model[0].n) : "" }
+        Layout.fillWidth: true
+        Layout.preferredHeight: contentHeight
+        interactive: false
+        footer: null
+        // Ao receber o modelo, o Qt escolhe a primeira linha; aqui, nenhuma está escolhida até a pessoa andar na lista.
+        Component.onCompleted: { model = ler(); currentIndex = -1; pronta = true }
+        property bool pronta: false
+        readonly property var triagem: tela.tri
+        onTriagemChanged: if (pronta) refazerNoLugar(() => { model = ler() })
+    }
+    // A barra de ações de Peças novas e de Escolhas (02f §8.1): a explicação à esquerda e os botões à direita; na janela
+    // estreita, um embaixo do outro.
+    component BarraDeAcoes: Item {
+        id: barraDeAcoes
+        default property alias explicacao: ladoDoTexto.data
+        property alias acoes: ladoDosBotoes.data
+        property alias nomeDoCartao: cartaoDaBarra.objectName
+        Layout.fillWidth: true
+        implicitHeight: cartaoDaBarra.y + cartaoDaBarra.height + (Tema.baixo ? 8 : Tema.margem)
+        SuperficieCartao {
+            id: cartaoDaBarra
+            x: Tema.margem
+            y: Tema.baixo ? 0 : 8
+            width: barraDeAcoes.width - 2 * x
+            height: Math.max(Tema.baixo ? 0 : 86, conteudoDaBarra.implicitHeight + 2 * conteudoDaBarra.y)
+            GridLayout {
+                id: conteudoDaBarra
+                x: Tema.estreito ? 14 : Tema.medida.folgaLinha
+                y: Tema.baixo ? 6 : 14
+                width: parent.width - 2 * x
+                height: parent.height - 2 * y
+                columns: Tema.estreito ? 1 : 2
+                columnSpacing: Tema.medida.vaoLinha
+                rowSpacing: 6
+                ColumnLayout {
+                    id: ladoDoTexto
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 6
+                }
+                Flow {
+                    id: ladoDosBotoes
+                    // O Flow não diz a largura de que precisa: é a soma dos botões à vista.
+                    readonly property real soma: Array.from(children).reduce((t, b) => b.visible ? t + b.implicitWidth + spacing : t, -spacing)
+                    Layout.fillWidth: Tema.estreito
+                    Layout.preferredWidth: Tema.estreito ? -1 : Math.max(0, soma)
+                    Layout.alignment: Qt.AlignVCenter
+                    spacing: 8
+                    layoutDirection: Qt.RightToLeft
+                }
+            }
+        }
+    }
     property int associadas: 0
     property int cadastradas: 0
     property int escolhidas: 0
@@ -59,6 +341,19 @@ FocusScope {
     property var ordemNovas: []
     property var infoNovas: ({})
     property bool soOlhar: false
+    // Quantas linhas cada filtro já mostrou ("Mostrar mais", de 100 em 100) e a linha em que o cursor esteve.
+    readonly property int porVez: 100
+    property var quantas: ({})
+    property string linhaNovas: ""
+    property string campoNovas: "caixa"
+    // As que já apareceram: as 100 com que a lista abre, cada "Mostrar mais" e, depois de um pulo para longe, só as que
+    // passaram pela tela. "Cadastrar" pergunta antes de levar uma que ainda não apareceu.
+    property var vistas: ({})
+    // As de cada fornecedor, sem o filtro: com um deles escolhido, os outros continuam à vista.
+    property var novasPorFornecedor: ({})
+    readonly property string chaveDoFiltro: (soOlhar ? "olhar|" : "|") + filtroFornecedor
+    readonly property var linhasDoFiltro: soOlhar ? ordemNovas.filter(id => infoNovas[id] && infoNovas[id].valeConferir) : ordemNovas
+    readonly property int mostradas: Math.min(linhasDoFiltro.length, quantas[chaveDoFiltro] || porVez)
     property var desmarcadas: ({})
     property var nomes: ({})
     property var descartes: ({})
@@ -76,6 +371,12 @@ FocusScope {
     property var buscada: null
     property string erroEscolha: ""
     property bool fazerNosIguais: false
+    // O que a pessoa marcou e ainda não gravou, em cada escolha (pelo id do item): a opção, a peça da busca e o "Fazer o
+    // mesmo". Volta com ela ao trocar de página, na seta, no Esc, no F11 e depois de uma queda.
+    property var emAndamento: ({})
+    // O id do item da escolha que está (ou esteve) na tela, e o motivo por que ela começou.
+    property string escolhaAtual: ""
+    property string motivoPrimeiro: ""
     property var fichas: ({})
     property string chaveEscolhas: Api.novaChave()
 
@@ -134,6 +435,11 @@ FocusScope {
             f.fornecedorDocumento = filtroFornecedor
         return f
     }
+    // "a nota 1234", ou "esta nota" quando o número não veio.
+    function nomeDaNota() {
+        const k = Object.keys(dic).find(i => dic[i].chaveNfe === chaveNfe && dic[i].numeroNfe)
+        return k ? "a nota " + dic[k].numeroNfe : "esta nota"
+    }
     // `mapa` deixa explícito, em quem desenha, que o texto depende dos nomes (o vínculo refaz quando eles chegam).
     // ESCP (T024c da Beta): a janelinha "Qual é a peça?" mostra "Na nota: <descrição>  ·  cód. <código do fornecedor>".
     function referenciaDe(id) {
@@ -148,7 +454,19 @@ FocusScope {
         const p = String(texto || "").split(" ").filter(x => x.length > 2)
         return p.length > 0 ? p[0].toLowerCase() : ""
     }
-    function nomeDoFornecedor(doc, mapa) { return (mapa || nomesFornecedor)[chaveDoc(doc)] || doc || "" }
+    function lembrarNomes(lista) {
+        const nf = Object.assign({}, nomesFornecedor)
+        for (const p of lista) {
+            const k = chaveDoc(p.fornecedorDocumento)
+            if (k && p.fornecedorNome && fornecedoresIniciais[k] && chaveDoc(p.fornecedorNome) !== k)
+                nf[k] = p.fornecedorNome
+        }
+        nomesFornecedor = nf
+    }
+    function nomeDoFornecedor(doc, mapa) {
+        const nome = (mapa || nomesFornecedor)[chaveDoc(doc)]
+        return nome && chaveDoc(nome) !== chaveDoc(doc) ? nome : Tema.sigilo(doc)
+    }
     // A lista das pendências traz o documento escrito ("11.222.333/0001-81") e a triagem, só os caracteres
     // ("11222333000181"): a chave dos nomes fica só com letras e números (o CNPJ pode ter letras).
     function chaveDoc(doc) { return String(doc || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase() }
@@ -160,10 +478,26 @@ FocusScope {
         const e = String(r.erro || "")
         return e === "" || e.indexOf("Não deu certo agora") === 0 || e.indexOf("suporte") >= 0
     }
+    // Um lote já entrou e só faltou ler de novo: aí não se diz que nada foi gravado.
+    property bool acabouDeGravar: false
     function mostrarFalha(r, depois) {
         console.warn("Rustinho: pendências de identificação: " + (r && r.erro ? r.erro : "sem resposta"))
         refazer = depois
         estado = "falha"
+        Qt.callLater(focarInicio)
+    }
+    // Trabalho parado (04 §3.5): a frase com o botão fica na tela até conferir de novo, e o aviso diz o mesmo.
+    readonly property string fraseVelha: "Os cadastros mudaram desde a conferência."
+    function mudaramOsCadastros() {
+        estado = "velha"
+        ServicosDaTela.avisar(fraseVelha, "acao", {botao: "Conferir de novo", acao: () => conferirDeNovo(),
+                                                   assunto: "cadastros_mudaram", parado: true})
+        Qt.callLater(focarInicio)
+    }
+    // O aviso fica parado, e o botão dele pode ser apertado depois de a pessoa já ter conferido pela frase da tela.
+    function conferirDeNovo() {
+        if (!telaSaiu && estado === "velha")
+            carregar(pagina)
     }
     function contagem() { return tri ? tri.contagem : { certezas: 0, novas: 0, escolhas: 0, gerente: 0 } }
     function restantes() { const c = contagem(); return c.novas + c.escolhas + c.gerente }
@@ -185,8 +519,12 @@ FocusScope {
                 // O fornecedor filtrado que já acabou não volta como filtro: na volta, o trabalho é o dos outros.
                 filtroFornecedor: tela.tri && tela.restantes() === 0 ? "" : tela.filtroFornecedor,
                 chaveNfe: tela.chaveNfe,
+                soOlhar: tela.soOlhar, quantas: tela.quantas, linhaNovas: tela.linhaNovas, campoNovas: tela.campoNovas,
+                vistas: Object.keys(tela.vistas), marcasDeAntes: tela.marcasDeAntes,
                 desmarcadas: tela.desmarcadas, nomes: tela.nomes, descartes: tela.descartes,
                 ligacoes: tela.ligacoes, pulados: tela.pulados, indiceEscolha: tela.indiceEscolha,
+                emAndamento: tela.emAndamento, escolhaAtual: tela.escolhaAtual, motivoPrimeiro: tela.motivoPrimeiro,
+                fornecedoresIniciais: tela.fornecedoresIniciais, nomesFornecedor: tela.nomesFornecedor,
                 totalInicial: tela.totalInicial, associadas: tela.associadas, cadastradas: tela.cadastradas,
                 escolhidas: tela.escolhidas, descartadas: tela.descartadas, destravadas: tela.destravadas,
                 destravadasProntas: tela.destravadasProntas, precoAberto: tela.precoAberto,
@@ -195,12 +533,16 @@ FocusScope {
         }
         temOQueGuardar: function () {
             return Object.keys(tela.desmarcadas).length + Object.keys(tela.nomes).filter(tela.nomeMudado).length
-                   + Object.keys(tela.descartes).length + Object.keys(tela.ligacoes).length
-                   + Object.keys(tela.pulados).length + tela.associadas + tela.cadastradas + tela.escolhidas
-                   + tela.descartadas > 0
+                   + Object.keys(tela.descartes).length + Object.keys(tela.ligacoes).length + Object.keys(tela.marcasDeAntes).length
+                   + Object.keys(tela.pulados).length + Object.keys(tela.emAndamento).length + tela.associadas + tela.cadastradas + tela.escolhidas
+                   + tela.descartadas + tela.lugarNasNovas() > 0
         }
         chaveOperacao: function () { return "" }
         Component.onCompleted: espera.interval = 2000
+    }
+    // Quem confere nome por nome, sem mudar nenhum, também trabalhou: o lugar em que parou volta com ele.
+    function lugarNasNovas() {
+        return (soOlhar ? 1 : 0) + Object.keys(quantas).length + Math.max(0, linhasDoFiltro.indexOf(linhaNovas))
     }
     function mudou() {
         versao++
@@ -212,7 +554,7 @@ FocusScope {
     function decisoesForaDoFiltro() {
         if (filtroFornecedor === "")
             return false
-        for (const dicio of [desmarcadas, nomes, descartes, ligacoes])
+        for (const dicio of [desmarcadas, nomes, descartes, ligacoes, emAndamento])
             for (const k of Object.keys(dicio))
                 if (!infoNovas[k] && dic[k])
                     return true
@@ -240,12 +582,23 @@ FocusScope {
         filtroFornecedor = e.filtroFornecedor || filtroFornecedor
         if (e.chaveNfe)
             chaveNfe = e.chaveNfe
+        soOlhar = !!e.soOlhar
+        quantas = e.quantas || {}
+        linhaNovas = e.linhaNovas || ""
+        campoNovas = e.campoNovas || "caixa"
+        vistas = (e.vistas || []).reduce((n, id) => { n[id] = true; return n }, {})
+        marcasDeAntes = e.marcasDeAntes || {}
         desmarcadas = e.desmarcadas || {}
         nomes = e.nomes || {}
         descartes = e.descartes || {}
         ligacoes = e.ligacoes || {}
         pulados = e.pulados || {}
         indiceEscolha = e.indiceEscolha || 0
+        emAndamento = e.emAndamento || {}
+        escolhaAtual = e.escolhaAtual || ""
+        motivoPrimeiro = e.motivoPrimeiro || ""
+        fornecedoresIniciais = e.fornecedoresIniciais || {}
+        nomesFornecedor = e.nomesFornecedor || {}
         totalInicial = e.totalInicial !== undefined ? e.totalInicial : -1
         associadas = e.associadas || 0
         cadastradas = e.cadastradas || 0
@@ -257,7 +610,7 @@ FocusScope {
         pecasCriadas = e.pecasCriadas || []
         lotesDaSessao = e.lotesDaSessao || {}
         const hora = String((rec.resumo && rec.resumo.atualizadoTexto) || "").match(/(\d{1,2}:\d{2})(?!.*\d{1,2}:\d{2})/)
-        avisoRestaurado = "Você tinha um trabalho em andamento aqui, guardado às " + (hora ? hora[1] : "")
+        avisoRestaurado = "Você tinha um trabalho em andamento aqui" + (hora ? ", guardado às " + hora[1] : "")
                           + ". Ele continua de onde parou."
         return e.pagina || "triagem"
     }
@@ -275,6 +628,12 @@ FocusScope {
         // As certezas: o Rustinho associa sozinho, num lote que pode ser desfeito (R1.3). Só com certezas.
         if (r.dados.contagem.certezas > 0) {
             const t0 = r.dados
+
+            const antes = Api.chamar("xml_pendencias_listar")
+            if (!antes.ok)
+                return mostrarFalha(antes, () => carregar(paginaDepois))
+            atualizarTotais(t0)
+            lembrarNomes(antes.dados)
             let feito = null
             janela.chamarGerente("xml_lote_aplicar", { tipo: "certezas", filtro: filtro(), desmarcadas: [],
                                                       impressao: t0.impressao }, rc => { feito = rc }, Api.novaChave())
@@ -285,8 +644,6 @@ FocusScope {
             } else if (feito && !feito.ok && !falhaDoSistema(feito)) {
                 console.warn("Rustinho: certezas: " + feito.erro)
             }
-            if (totalInicial < 0)
-                totalInicial = t0.itens.length
             r = Api.chamar("xml_triagem", filtro())
             if (!r.ok)
                 return mostrarFalha(r, () => carregar(paginaDepois))
@@ -297,24 +654,24 @@ FocusScope {
         if (!l.ok)
             return mostrarFalha(l, () => carregar(paginaDepois))
         const d = {}
-        const nf = Object.assign({}, nomesFornecedor)
-        for (const p of l.dados) {
-            d[p.id] = p
-            if (p.fornecedorDocumento)
-                nf[chaveDoc(p.fornecedorDocumento)] = p.fornecedorNome || p.fornecedorDocumento
-        }
-        dic = d
-        nomesFornecedor = nf
 
+        for (const p of l.dados)
+            d[p.id] = p
+        dic = d
+        // Só o que ainda espera: a escolha que outra pessoa já resolveu não segura o trabalho guardado.
+        emAndamento = Object.keys(emAndamento).filter(k => d[k]).reduce((n, k) => { n[k] = emAndamento[k]; return n }, {})
+        // Os totais e os nomes antes da triagem: as listas da Visão geral se refazem quando ela chega.
+        atualizarTotais(r.dados)
+        lembrarNomes(l.dados)
         tri = r.dados
-        if (totalInicial < 0)
-            totalInicial = tri.itens.length
+        lerNovasPorFornecedor(r.dados.porFornecedor)
         totalInicial = Math.max(totalInicial, restantes())
 
         if (!carregarNovas())
             return
         carregarCertezas()
         variosCaixas = (() => { const s = Api.chamar("sync_ler"); return s.ok && s.dados && (s.dados.pares || []).length > 0 })()
+        acabouDeGravar = false
         estado = tri.itens.length === 0 && !certezasLote ? "vazio" : "pronto"
         if (trabalhoAcabou() && rascunho.rascunhoId !== "")
             rascunho.concluir()
@@ -322,11 +679,29 @@ FocusScope {
             paginaDepois = restantes() === 0 && resolvidas() > 0 ? "fim" : "triagem"
         if (paginaDepois === "escolhas" && escolhas().length === 0)
             paginaDepois = restantes() === 0 && resolvidas() > 0 ? "fim" : "triagem"
+        // A mesma escolha, e não a mesma posição: outra pessoa pode ter resolvido uma de antes dela.
+        const onde = escolhas().findIndex(x => x.pendenciaId === escolhaAtual)
+        if (onde >= 0)
+            indiceEscolha = onde
         if (paginaDepois === "escolhas" && indiceEscolha >= escolhas().length)
             indiceEscolha = Math.max(0, escolhas().length - 1)
         irPara(paginaDepois, true)
         recalcularProblemas()
         versao++
+    }
+    // Com um fornecedor escolhido, a triagem só traz ele: os outros ficam como na última leitura de todos. Quem já abre com um
+    // escolhido pede os outros uma vez.
+    function lerNovasPorFornecedor(lidos) {
+        let todos = {}
+        if (filtroFornecedor !== "") {
+            todos = Object.assign({}, novasPorFornecedor)
+            if (Object.keys(todos).length === 0) {
+                const r = Api.chamar("xml_triagem", chaveNfe !== "" ? { chaveNfe: chaveNfe } : {})
+                todos = r.ok ? r.dados.porFornecedor : {}
+            }
+            todos[filtroFornecedor] = { novas: 0 }
+        }
+        novasPorFornecedor = Object.assign(todos, lidos)
     }
     function carregarNovas() {
         const ordem = []
@@ -352,12 +727,22 @@ FocusScope {
         // A sobra de uma linha que já não existe (outra pessoa resolveu) sai das decisões. Uma linha só fora do
         // filtro de fornecedor continua pendente (está no `dic`): a decisão dela fica guardada para quando o
         // filtro voltar (T039 C1).
-        for (const dicio of [desmarcadas, nomes, descartes, ligacoes])
-            for (const k of Object.keys(dicio))
-                if (!info[k] && !dic[k])
-                    delete dicio[k]
+        const fica = k => !!info[k] || !!dic[k]
+        desmarcadas = soAsQue(desmarcadas, fica)
+        nomes = soAsQue(nomes, fica)
+        descartes = soAsQue(descartes, fica)
+        ligacoes = soAsQue(ligacoes, fica)
+        vistas = soAsQue(vistas, fica)
+        const antes = {}
+        for (const k of Object.keys(marcasDeAntes)) {
+            const ficaram = marcasDeAntes[k].filter(fica)
+            if (ficaram.length > 0)
+                antes[k] = ficaram
+        }
+        marcasDeAntes = antes
         problemasServidor = {}
-        montarJanela(Math.min(inicioJanela, Math.max(0, vistaNovas().length - tamanhoJanela)))
+        soOlhar = soOlhar && valeConferir() > 0
+        montarJanela(linhasDoFiltro.indexOf(linhaNovas) - tamanhoJanela / 2)
         return true
     }
     function carregarCertezas() {
@@ -386,6 +771,7 @@ FocusScope {
     // 016 T039 (M4, D-T039-fim): o que cada lote desta sessão somou nos números do Fim, para o "Desfazer" descontar.
     // Sem isso, o Fim afirmava "7 cadastradas" quando 5 tinham sido desfeitas na mesma sessão.
     function anotarLote(d, conta) {
+        acabouDeGravar = true
         if (!d || !d.loteId)
             return
         const l = Object.assign({ associadas: 0, cadastradas: 0, escolhidas: 0, descartadas: 0 }, conta)
@@ -398,6 +784,7 @@ FocusScope {
         lotesDaSessao = n
     }
     function descontarLote(id) {
+        acabouDeGravar = true
         const l = lotesDaSessao[id]
         if (!l)
             return
@@ -410,20 +797,15 @@ FocusScope {
         destravadas = menos(destravadas, l.destravadas)
         destravadasProntas = menos(destravadasProntas, l.destravadasProntas)
         pecasCriadas = pecasCriadas.filter(p => l.pecas.indexOf(p) < 0)
-        const n = Object.assign({}, lotesDaSessao)
-        delete n[id]
-        lotesDaSessao = n
+        lotesDaSessao = sem(lotesDaSessao, id)
     }
 
     // ------------------------------------------------------------------ navegação
 
     function irPara(p, semGuardar) {
         if (p === "escolhas") {
-            opcaoMarcada = -1
-            buscada = null
-            erroEscolha = ""
-            fazerNosIguais = false
             prepararEscolha()
+            retomarEscolha()
         }
         if (p === "lote")
             abrirLotes()
@@ -432,11 +814,61 @@ FocusScope {
             guardarAgora()
         Qt.callLater(() => focarInicio())
     }
+    // O pedido do cursor fica para a volta seguinte, e pode chegar depois de a tela sair, já sem as funções.
+    property bool telaSaiu: false
     function focarInicio() {
-        if (pagina === "novas" && modeloNovas.count > 0)
-            focarLinha(inicioJanela, "caixa")
+        if (telaSaiu)
+            return
+        const inicial = estado === "velha" || estado === "falha" ? botaoEstado
+                      : pagina === "triagem" && estado === "pronto" && paginas.item ? paginas.item.inicial : null
+        if (inicial) {
+            // Na janela estreita o botão fica mais embaixo: quem abre vê primeiro a frase e os montes, e a página só
+            // rola quando a pessoa andar.
+            const pag = paginas.item, y = pag && pag.contentY !== undefined ? pag.contentY : 0
+            inicial.forceActiveFocus()
+            if (inicial !== botaoEstado && pag)
+                pag.contentY = y
+        } else if (pagina === "novas" && modeloNovas.count > 0)
+            voltarALinha()
+        else if (pagina === "triagem")
+            chao.forceActiveFocus()
         else
             tela.forceActiveFocus()
+    }
+    // Onde o cursor fica quando a Visão geral não tem botão para ele. A própria tela o devolveria à lista em que ele esteve.
+    Item { id: chao }
+    function verFeito() {
+        loteAberto = ""
+        abertoNoLote = false
+        irPara("lote")
+    }
+    // Da Visão geral: um fornecedor (ou todos) e as escolhas. O segundo clique de um duplo clique já acha a tela
+    // carregando, ou em outra página, e não faz nada.
+    function naTriagem() { return pagina === "triagem" && estado !== "carregando" && estado !== "gravando" }
+    function trabalharSoNele(doc) {
+        if (!naTriagem())
+            return
+        filtroFornecedor = doc
+        carregar("triagem")
+    }
+    function verTodos() {
+        if (!naTriagem())
+            return
+        chaveNfe = ""
+        trabalharSoNele("")
+    }
+    // Sem motivo ("Começar"), volta à escolha que ficou pela metade; sem nenhuma, à primeira. Com ele, começa por ele.
+    function comecarEscolhas(motivo) {
+        if (!naTriagem())
+            return
+        const parada = motivo === undefined && emAndamento[escolhaAtual] !== undefined
+        if (!parada) {
+            motivoPrimeiro = motivo || ""
+            indiceEscolha = 0
+        } else {
+            indiceEscolha = Math.max(0, escolhas().findIndex(x => x.pendenciaId === escolhaAtual))
+        }
+        irPara("escolhas")
     }
     function sairDoAssistente() {
         guardarAgora()
@@ -507,6 +939,7 @@ FocusScope {
         carregar(inicio)
     }
     Component.onDestruction: {
+        telaSaiu = true
         if (rascunho.espera.running)
             rascunho.guardar(false)
     }
@@ -515,81 +948,184 @@ FocusScope {
 
     ListModel { id: modeloNovas }
 
-    function vistaNovas() {
-        void versao
-        if (!soOlhar)
-            return ordemNovas
-        return ordemNovas.filter(id => infoNovas[id] && infoNovas[id].valeConferir)
+    function vistaNovas() { return linhasDoFiltro }
+    // As 100 que a pessoa pediu para ver, ao abrir a lista ou no "Mostrar mais".
+    function apareceram(de) {
+        for (const id of linhasDoFiltro.slice(de, Math.min(mostradas, de + porVez)))
+            vistas[id] = true
+    }
+    // As que estão na frente da pessoa agora: um pulo passa por cima de centenas, e essas só contam quando passam por aqui.
+    function marcarAVista() {
+        const l = listaNovas
+        if (telaSaiu || !l || !l.noLugar)
+            return
+        for (let i = Math.max(0, l.indexAt(1, l.contentY + 1)); i < l.count; i++) {
+            const linha = l.itemAtIndex(i)
+            if (!linha || linha.y + 40 > l.contentY + l.height)
+                break
+            if (linha.y + 10 >= l.contentY)
+                vistas[linhasDoFiltro[inicioJanela + i]] = true
+        }
+    }
+    function linhasDaJanela(de, ate) { return linhasDoFiltro.slice(de, ate).map(id => ({ chave: id })) }
+    // Sempre um começo par: a cor alternada de cada linha não muda quando a janela anda.
+    function inicioQueCabe(inicio) { return 2 * Math.floor(Math.max(0, Math.min(inicio, mostradas - tamanhoJanela + 1)) / 2) }
+    function mudarParado(mudar) {
+        if (listaNovas)
+            listaNovas.semRolar(mudar)
+        else
+            mudar()
     }
     function montarJanela(inicio) {
-        const v = vistaNovas()
-        inicio = Math.max(0, Math.min(inicio, Math.max(0, v.length - tamanhoJanela)))
-        inicioJanela = inicio
-        modeloNovas.clear()
-        const fim = Math.min(v.length, inicio + tamanhoJanela)
-        for (let i = inicio; i < fim; i++)
-            modeloNovas.append({ pid: v[i], posicao: i })
+        mudarParado(() => {
+            if (listaNovas)
+                listaNovas.currentIndex = -1
+            modeloNovas.clear()
+            inicioJanela = inicioQueCabe(inicio)
+            modeloNovas.append(linhasDaJanela(inicioJanela, Math.min(mostradas, inicioJanela + tamanhoJanela)))
+        })
     }
-    // Desliza a janela de 200 em 200 quando a rolagem chega perto da borda (rolagem direta, sem animação).
-    function deslizar(paraFrente) {
-        const v = vistaNovas()
-        const visivel = listaNovas.indexAt(10, listaNovas.contentY + 10)
-        const absoluto = inicioJanela + Math.max(0, visivel)
-        if (paraFrente && inicioJanela + modeloNovas.count < v.length)
-            montarJanela(inicioJanela + 200)
-        else if (!paraFrente && inicioJanela > 0)
-            montarJanela(inicioJanela - 200)
-        else
+    // Só entram e saem linhas longe da vista: o que a pessoa está vendo fica parado no lugar.
+    function moverJanela(inicio) {
+        const l = listaNovas, novo = inicioQueCabe(inicio), passo = novo - inicioJanela
+        if (!l || passo === 0)
             return
-        listaNovas.positionViewAtIndex(Math.max(0, absoluto - inicioJanela), ListView.Beginning)
+        const alto = Math.max(0, l.indexAt(1, l.contentY + 1)), linha = l.itemAtIndex(alto)
+        const lugar = linha ? linha.y - l.contentY : 0, posicao = inicioJanela + alto
+        const cursor = l.currentIndex < 0 ? -1 : inicioJanela + l.currentIndex
+        mudarParado(() => {
+            if (cursor < novo || cursor >= novo + tamanhoJanela)
+                l.currentIndex = -1
+            const fica = tamanhoJanela - Math.abs(passo)
+            if (fica <= 0)
+                modeloNovas.clear()
+            else if (passo > 0)
+                modeloNovas.remove(0, Math.min(passo, modeloNovas.count))
+            else if (modeloNovas.count > fica)
+                modeloNovas.remove(fica, modeloNovas.count - fica)
+            inicioJanela = novo
+            if (passo < 0)
+                modeloNovas.insert(0, linhasDaJanela(novo, Math.min(novo - passo, novo + tamanhoJanela)))
+            modeloNovas.append(linhasDaJanela(novo + modeloNovas.count, Math.min(mostradas, novo + tamanhoJanela)))
+        })
+        if (posicao >= novo && posicao < novo + modeloNovas.count) {
+            l.positionViewAtIndex(posicao - novo, ListView.Beginning)
+            const depois = l.itemAtIndex(posicao - novo)
+            if (depois)
+                l.contentY = depois.y - lugar
+        }
+    }
+    // Pedido para a volta seguinte: a página pode já ter fechado.
+    function deslizar(paraFrente) {
+        if (telaSaiu || !listaNovas)
+            return
+        if (paraFrente ? listaNovas.atYEnd && inicioJanela + modeloNovas.count < mostradas : listaNovas.atYBeginning && inicioJanela > 0)
+            moverJanela(inicioJanela + (paraFrente ? 200 : -200))
     }
     // O filtro das Peças novas, pelas pílulas ou pela lista de escolha (D-T039-filtros).
-    function escolherFiltroNovas(id) {
-        if (id === "olhar") {
-            soOlhar = !soOlhar
-            versao++
-            montarJanela(0)
-            return
-        }
-        soOlhar = false
-        const doc = id.indexOf("f:") === 0 ? id.slice(2) : ""
+    function escolherFiltroNovas(id, pulo) {
+        const doc = id === "olhar" ? filtroFornecedor : id.slice(2)
+        soOlhar = id === "olhar"
+        linhaNovas = ""
+        rascunho.mudou()
         if (doc !== filtroFornecedor) {
             filtroFornecedor = doc
-            inicioJanela = 0
             carregar("novas")
-        } else {
-            montarJanela(0)
+            return
         }
+        if (!pulo)
+            apareceram(0)
+        montarJanela(0)
+        if (listaNovas)
+            listaNovas.positionViewAtBeginning()
+    }
+    // "Mostrar mais": o que falta aparece de 100 em 100. A `posicao` é a de uma linha que precisa aparecer.
+    function mostrarAte(posicao) {
+        if (posicao < mostradas || posicao >= linhasDoFiltro.length)
+            return
+        const n = Object.assign({}, quantas)
+        n[chaveDoFiltro] = Math.ceil((posicao + 1) / porVez) * porVez
+        quantas = n
+        modeloNovas.append(linhasDaJanela(inicioJanela + modeloNovas.count, Math.min(mostradas, inicioJanela + tamanhoJanela)))
+        rascunho.mudou()
+    }
+    property double mostrouEm: 0
+    function mostrarMais() {
+        const primeira = mostradas
+        if (primeira >= linhasDoFiltro.length)
+            return
+        mostrarAte(primeira)
+        apareceram(primeira)
+        mostrouEm = Date.now()
+        focarLinha(primeira, campoNovas)
     }
     function focarLinha(posicao, onde) {
-        const v = vistaNovas()
-        if (posicao >= v.length) {
-            if (botaoCadastrar.visible) {
-                botaoCadastrar.forceActiveFocus()
-                return
-            }
-            // T039 M5: sem nenhuma marcada, o Cadastrar some. O foco vai ao "Deixar para depois", que continua à
-            // vista (parecer 2, M2: ficar na última linha prendia o Tab antes dele).
-            if (botaoDepois !== tela && botaoDepois.visible) {
-                botaoDepois.forceActiveFocus()
-                return
-            }
-            posicao = v.length - 1
+        const l = listaNovas
+        if (telaSaiu || !l)
+            return
+        if (posicao < 0 || mostradas === 0) {
+            l.marcarTodas.forceActiveFocus(Qt.BacktabFocusReason)
+            return
         }
-        if (posicao < 0) {
-            filtrosNovas.forceActiveFocus()
+        if (posicao >= mostradas) {
+            const fim = [l.mostrarMais, botaoCadastrar, botaoDepois].find(b => b && b.visible && b.enabled)
+            // Quem vem de longe: só com as últimas linhas criadas se sabe onde o "Mostrar mais" fica.
+            if (fim === l.mostrarMais) {
+                l.positionViewAtIndex(l.count - 1, ListView.End)
+                l.forceLayout()
+            }
+            if (fim)
+                fim.forceActiveFocus(Qt.TabFocusReason)
             return
         }
         if (posicao < inicioJanela || posicao >= inicioJanela + modeloNovas.count)
-            montarJanela(posicao - 100)
+            moverJanela(posicao - tamanhoJanela / 2)
         const i = posicao - inicioJanela
-        listaNovas.positionViewAtIndex(i, ListView.Contain)
-        listaNovas.currentIndex = i
-        const d = listaNovas.itemAtIndex(i)
-        if (d)
-            (onde === "nome" ? d.campoNome : d.caixa).forceActiveFocus()
-        else
-            Qt.callLater(() => { const e = listaNovas ? listaNovas.itemAtIndex(i) : null; if (e) (onde === "nome" ? e.campoNome : e.caixa).forceActiveFocus() })
+        // Na primeira, o alto da lista aparece junto, se couber.
+        if (posicao === 0 && l.headerItem.height + 80 < l.height)
+            l.positionViewAtBeginning()
+        else if (!l.itemAtIndex(i))
+            l.positionViewAtIndex(i, ListView.Center)
+        l.irParaLinha(i, true)
+        if (l.currentItem)
+            l.currentItem.receberCursor(onde)
+        l.noLugar = true
+        Qt.callLater(marcarAVista)
+    }
+    // Uma linha pelo id dela, mesmo fora do que o filtro mostra agora.
+    function irALinha(id, onde) {
+        if (telaSaiu)
+            return
+        if (soOlhar && linhasDoFiltro.indexOf(id) < 0 && infoNovas[id])
+            escolherFiltroNovas(filtroFornecedor === "" ? "" : "f:" + filtroFornecedor, true)
+        const i = linhasDoFiltro.indexOf(id)
+        mostrarAte(i)
+        if (i >= 0)
+            focarLinha(i, onde)
+    }
+    // Quem volta à página volta à linha em que estava; na primeira vez, à primeira. Só quem abre a lista pelo começo vê as
+    // 100 de cima: as mais novas chegam no alto, e quem volta a uma linha (mesmo entre as 100 primeiras) não as viu.
+    function voltarALinha() {
+        const i = linhasDoFiltro.indexOf(linhaNovas)
+        mostrarAte(i)
+        if (i < 0)
+            apareceram(0)
+        focarLinha(Math.max(0, i), i < 0 ? "caixa" : campoNovas)
+    }
+    function anotarLinha(id, onde) {
+        vistas[id] = true
+        if (linhaNovas === id && campoNovas === onde)
+            return
+        linhaNovas = id
+        campoNovas = onde
+        rascunho.mudou()
+    }
+    // O Enter: o próximo nome, sem parar nas já decididas.
+    function proximoNome(posicao) {
+        let i = posicao + 1
+        while (i < mostradas && decidida(linhasDoFiltro[i]))
+            i++
+        focarLinha(i, "nome")
     }
 
     function nomeDe(id) {
@@ -599,14 +1135,44 @@ FocusScope {
         return infoNovas[id] ? infoNovas[id].nomeProposto : ""
     }
     function marcada(id) { void versao; return !desmarcadas[id] }
+    function decidida(id) { void versao; return !!descartes[id] || !!ligacoes[id] }
     function estaDescartada(id) { void versao; return !!descartes[id] }
     function ligacaoDe(id) { void versao; return ligacoes[id] || null }
     function textoLote(id) { void versao; return textoDoLote[id] || "" }
+    // Só as decisões que ficam, numa cópia. Tirar chaves de um objeto com `delete` muitas vezes não é seguro: algumas
+    // continuam nele (nos dois Qt) e, no Qt 6.8.3, o programa cai.
+    function soAsQue(decisoes, fica) {
+        const novo = {}
+        for (const id of Object.keys(decisoes))
+            if (fica(id))
+                novo[id] = decisoes[id]
+        return novo
+    }
+    function sem(decisoes, id) { return decisoes[id] === undefined ? decisoes : soAsQue(decisoes, k => k !== id) }
     function alternar(id) {
         if (desmarcadas[id])
-            delete desmarcadas[id]
+            desmarcadas = sem(desmarcadas, id)
         else
             desmarcadas[id] = true
+        marcasDeAntes = sem(marcasDeAntes, chaveDoFiltro)
+        recalcularProblemas()
+        mudou()
+    }
+    // Todas as deste filtro, também as que ainda não apareceram: umas marcadas → todas → nenhuma → as de antes. O que foi
+    // desmarcado uma por uma não se perde num clique.
+    property var marcasDeAntes: ({})
+    function marcarTodas() {
+        const l = linhasDoFiltro, deste = new Set(l), fora = l.filter(id => desmarcadas[id])
+        const outras = soAsQue(desmarcadas, id => !deste.has(id)), chave = chaveDoFiltro
+        const antes = (marcasDeAntes[chave] || []).filter(id => deste.has(id))
+        const nenhuma = fora.length === l.length
+        for (const id of fora.length === 0 ? l : nenhuma && antes.length < l.length ? antes : [])
+            outras[id] = true
+        if (nenhuma)
+            marcasDeAntes = sem(marcasDeAntes, chave)
+        else if (fora.length > 0)
+            marcasDeAntes = Object.assign({}, marcasDeAntes, { [chave]: fora })
+        desmarcadas = outras
         recalcularProblemas()
         mudou()
     }
@@ -618,53 +1184,57 @@ FocusScope {
     // ("FILTRO A" virava "FILTROA").
     function mudarNome(id, texto) {
         if (infoNovas[id] && texto === infoNovas[id].nomeProposto)
-            delete nomes[id]
+            nomes = sem(nomes, id)
         else
             nomes[id] = texto
-        delete problemasServidor[id]
+        problemasServidor = sem(problemasServidor, id)
         recalcularProblemas()
         mudou()
     }
     function descartar(id) {
-        delete ligacoes[id]
+        ligacoes = sem(ligacoes, id)
         descartes[id] = true
         recalcularProblemas()
         mudou()
     }
     function ligar(id, produtoId) {
         const r = Api.chamar("produto_abrir", { id: produtoId })
-        delete descartes[id]
+        if (!r.ok && !falhaDoSistema(r))
+            return ServicosDaTela.avisar("Essa peça não existe mais. Escolha outra.", "erro")
+        descartes = sem(descartes, id)
         ligacoes[id] = { produtoId: produtoId, codigo: r.ok ? r.dados.codigo : "", nome: r.ok ? r.dados.nome : "" }
-        delete problemasServidor[id]
+        problemasServidor = sem(problemasServidor, id)
         recalcularProblemas()
         mudou()
     }
     function voltarAtras(id) {
-        delete descartes[id]
-        delete ligacoes[id]
+        descartes = sem(descartes, id)
+        ligacoes = sem(ligacoes, id)
         recalcularProblemas()
         mudou()
     }
     // D29: o nome vazio e duas marcadas com o mesmo nome, antes de gravar (o núcleo confere de novo).
+    // O nome proposto de cada uma, já sem espaços e sinais: a cada letra digitada, só o nome mudado é refeito. As listas ficam
+    // em variáveis daqui, porque ler uma propriedade da tela milhares de vezes por letra atrasava quem digita.
+    property var nomesCompactos: ({})
+    onInfoNovasChanged: nomesCompactos = {}
     function recalcularProblemas() {
-        const p = {}
-        const porNome = {}
+        const p = {}, porNome = {}
+        const fora = desmarcadas, desc = descartes, lig = ligacoes, meus = nomes, info = infoNovas, prontos = nomesCompactos
         for (const id of ordemNovas) {
-            if (desmarcadas[id] || descartes[id] || ligacoes[id])
+            if (fora[id] || desc[id] || lig[id])
                 continue
-            const n = String(nomes[id] !== undefined ? nomes[id] : (infoNovas[id] ? infoNovas[id].nomeProposto : "")).trim()
+            const meu = meus[id], n = String(meu !== undefined ? meu : info[id] ? info[id].nomeProposto : "").trim()
             if (n === "") {
                 p[id] = "Escreva um nome para esta peça."
                 continue
             }
-            const k = compacto(n)
-            if (porNome[k] !== undefined) {
-                const outro = porNome[k]
-                p[id] = "Esta linha e a de " + n + " parecem a mesma peça. Desmarque uma ou escolha 'Já existe'."
-                p[outro] = "Esta linha e a de " + n + " parecem a mesma peça. Desmarque uma ou escolha 'Já existe'."
-            } else {
+            const k = meu !== undefined ? compacto(n) : prontos[id] || (prontos[id] = compacto(n))
+            const outro = porNome[k]
+            if (outro !== undefined)
+                p[id] = p[outro] = "Esta linha e a de " + n + " parecem a mesma peça. Desmarque uma ou escolha 'Já existe'."
+            else
                 porNome[k] = id
-            }
         }
         problemasLocais = p
     }
@@ -676,26 +1246,29 @@ FocusScope {
     }
     function contagemNovas() {
         void versao
-        let marcadas = 0, mudados = 0, desm = 0, desc = 0, problemas = 0, primeiro = -1
-        for (let i = 0; i < ordemNovas.length; i++) {
-            const id = ordemNovas[i]
-            if (desmarcadas[id]) {
+        const ids = ordemNovas, fora = desmarcadas, meus = nomes, descartar = descartes, ligar = ligacoes, doNucleo = problemasServidor, daqui = problemasLocais
+        let marcadas = 0, mudados = 0, desm = 0, desc = 0, lig = 0, problemas = 0, primeiro = -1
+        for (let i = 0; i < ids.length; i++) {
+            const id = ids[i]
+            if (fora[id]) {
                 desm++
                 continue
             }
             marcadas++
-            if (nomeMudado(id))
+            if (meus[id] !== undefined && nomeMudado(id))
                 mudados++
-            if (descartes[id])
+            if (descartar[id])
                 desc++
-            if (problemasServidor[id] || problemasLocais[id]) {
+            else if (ligar[id])
+                lig++
+            if (doNucleo[id] || daqui[id]) {
                 problemas++
                 if (primeiro < 0)
                     primeiro = i
             }
         }
-        return { marcadas: marcadas, mudados: mudados, desmarcadas: desm, descartes: desc, problemas: problemas,
-                 primeiro: primeiro }
+        return { marcadas: marcadas, mudados: mudados, desmarcadas: desm, descartes: desc, ligadas: lig,
+                 criar: marcadas - desc - lig, problemas: problemas, primeiro: primeiro }
     }
     function valeConferir() {
         let n = 0
@@ -706,15 +1279,11 @@ FocusScope {
     }
     function irAoPrimeiroProblema() {
         const c = contagemNovas()
-        if (c.primeiro < 0)
-            return
-        if (soOlhar) {
-            soOlhar = false
-            versao++
-        }
-        focarLinha(c.primeiro, "nome")
+        if (c.primeiro >= 0)
+            irALinha(ordemNovas[c.primeiro], "nome")
     }
 
+    // Vale para todas as marcadas, mostradas ou não. Mas nenhuma entra sem a pessoa ter visto ou ter dito que sim.
     function cadastrar() {
         if (estado === "gravando" || pagina !== "novas")
             return
@@ -723,6 +1292,22 @@ FocusScope {
             return irAoPrimeiroProblema()
         if (c.marcadas === 0)
             return
+        marcarAVista()
+        const fora = ordemNovas.filter(id => !vistas[id] && !desmarcadas[id] && !decidida(id) && !nomeMudado(id))
+        if (fora.length === 0)
+            return gravarNovas([])
+        const vao = c.marcadas - fora.length
+        ServicosDaTela.confirmarComOutro("Cadastrar também o que não apareceu?",
+            pl(fora.length, "1 peça marcada ainda não apareceu na lista. Ela vai com o nome que veio no XML.",
+               fora.length + " peças marcadas ainda não apareceram na lista. Elas vão com o nome que veio no XML.")
+            + " O que ficar de fora continua nas pendências.",
+            c.criar === 1 ? "Cadastrar a peça" : "Cadastrar as " + c.criar + " peças", () => gravarNovas([]),
+            vao > 0 ? pl(vao, "Só a que apareceu", "Só as " + vao + " que apareceram") : "Ver antes",
+            () => vao > 0 ? gravarNovas(fora) : irALinha(fora[0], "nome"))
+    }
+    // `fora`: as que ainda não apareceram e que a pessoa preferiu deixar. Elas continuam marcadas, à espera.
+    function gravarNovas(fora) {
+        const c = contagemNovas(), ficam = new Set(fora)
         // Só as decisões das linhas deste filtro vão no lote; as de outro fornecedor ficam guardadas (T039 C1).
         const doFiltro = k => !!infoNovas[k]
         // Linha desmarcada não vai: o descarte dela pediria a senha do gerente sem descartar nada (T039 M7).
@@ -735,14 +1320,14 @@ FocusScope {
             nm[k] = nomes[k]
         // T039 parecer 2, M9: a linha desmarcada não foi cadastrada e continua pendente; a marca dela fica, para
         // que não volte marcada e o próximo Cadastrar não grave o que a pessoa decidiu deixar de fora.
-        const enviadas = Object.keys(infoNovas).filter(k => !desmarcadas[k])
+        const enviadas = Object.keys(infoNovas).filter(k => !desmarcadas[k] && !ficam.has(k))
         const pedido = {
-            tipo: "novas", filtro: filtro(), desmarcadas: Object.keys(desmarcadas).filter(doFiltro), nomes: nm,
+            tipo: "novas", filtro: filtro(), desmarcadas: Object.keys(desmarcadas).filter(doFiltro).concat(fora), nomes: nm,
             descartes: Object.keys(descartes).filter(vai), ligacoes: lig, novas: [], reativar: [], impressao: tri.impressao
         }
-        const n = c.marcadas - c.descartes - Object.keys(lig).length
+        const n = c.criar - fora.length
         estado = "gravando"
-        textoGravando = pl(n, "Cadastrando 1 peça…", "Cadastrando " + n + " peças…")
+        textoGravando = n === 0 ? "Gravando as decisões…" : pl(n, "Cadastrando 1 peça…", "Cadastrando " + n + " peças…")
         const chave = chaveNovas
         janela.chamarGerenteDemorado("xml_lote_aplicar", pedido, textoGravando, r => {
             // T039 M1: na falha do sistema a chave fica, e o "Tentar de novo" é reconhecido como o mesmo pedido (I-3).
@@ -750,7 +1335,7 @@ FocusScope {
                 chaveNovas = Api.novaChave()
             estado = "pronto"
             if (!r.ok)
-                return tratarErroDoLote(r, () => cadastrar())
+                return tratarErroDoLote(r, () => gravarNovas(fora))
             cadastradas += r.dados.criadas
             escolhidas += r.dados.ligadas
             descartadas += r.dados.descartadas
@@ -759,11 +1344,13 @@ FocusScope {
             somarDestravadas(r.dados)
             anotarLote(r.dados, { cadastradas: r.dados.criadas, escolhidas: r.dados.ligadas,
                                   descartadas: r.dados.descartadas })
-            const tirar = d => { const n = Object.assign({}, d); for (const k of enviadas) delete n[k]; return n }
-            desmarcadas = tirar(desmarcadas)
-            nomes = tirar(nomes)
-            descartes = tirar(descartes)
-            ligacoes = tirar(ligacoes)
+            const gravadas = new Set(enviadas), fica = k => !gravadas.has(k)
+            desmarcadas = soAsQue(desmarcadas, fica)
+            nomes = soAsQue(nomes, fica)
+            descartes = soAsQue(descartes, fica)
+            ligacoes = soAsQue(ligacoes, fica)
+            quantas = {}
+            linhaNovas = ""
             carregar("novas")
         }, chave)
     }
@@ -774,18 +1361,14 @@ FocusScope {
             if (pagina === "novas") {
                 problemasServidor[id] = r.erro
                 versao++
-                const i = vistaNovas().indexOf(id)
-                if (i >= 0)
-                    focarLinha(i, "nome")
+                irALinha(id, "nome")
             } else {
                 erroEscolha = r.erro
             }
             return
         }
-        if (campo === "impressao") {
-            estado = "velha"
-            return
-        }
+        if (campo === "impressao")
+            return mudaramOsCadastros()
         if (campo === "gerente")
             return  // a pessoa fechou o pedido da senha: nada foi gravado, o trabalho continua na tela
         if (falhaDoSistema(r))
@@ -802,7 +1385,10 @@ FocusScope {
         void versao
         if (!tri)
             return []
-        return tri.itens.filter(x => x.destino === "escolha")
+        const lista = tri.itens.filter(x => x.destino === "escolha")
+        // Quem começou por um motivo vê os dele primeiro; os outros vêm depois.
+        return motivoPrimeiro === "" ? lista : lista.filter(x => motivoDe(x) === motivoPrimeiro)
+                                                    .concat(lista.filter(x => motivoDe(x) !== motivoPrimeiro))
     }
     function itemEscolha() {
         const e = escolhas()
@@ -839,6 +1425,43 @@ FocusScope {
         if (it && it.motivo === "peca_desativada" && it.candidatos && it.candidatos.length > 0)
             ficha(idDe(it.candidatos[0]))
     }
+    // A peça que a busca achou, ou null quando ela não existe mais. Se só não deu para ler agora, vale o que ela mostrava.
+    function pecaBuscada(id, antes) {
+        const r = Api.chamar("produto_abrir", { id: id })
+        if (r.ok ? r.dados.apagada : !falhaDoSistema(r))
+            return null
+        const f = r.ok ? r.dados : antes || ({})
+        return { produtoId: id, codigo: f.codigo || "", nome: f.nome || "" }
+    }
+    // Sem passar por mudou(): ele refaria os cartões das opções, e o cursor sairia deles.
+    function anotarEscolha() {
+        const it = itemEscolha()
+        if (!it)
+            return
+        const op = opcoesDe(it)[opcaoMarcada]
+        const n = Object.assign({}, sem(emAndamento, it.pendenciaId))
+        if (op || fazerNosIguais)
+            n[it.pendenciaId] = { opcao: opcaoMarcada, acao: op ? op.acao : "", produtoId: op ? op.produtoId || "" : "",
+                                  buscada: buscada ? buscada.produtoId : "", codigo: buscada ? buscada.codigo : "",
+                                  nome: buscada ? buscada.nome : "", iguais: fazerNosIguais }
+        emAndamento = n
+        avisoRestaurado = ""
+        rascunho.mudou()
+    }
+    // A opção volta pelo que ela faz, e não pela posição: as candidatas podem ter mudado.
+    function retomarEscolha() {
+        const it = itemEscolha()
+        const a = it ? emAndamento[it.pendenciaId] : undefined
+        const ops = a ? opcoesDe(it) : []
+        const serve = o => !!o && o.acao === a.acao && (o.produtoId || "") === a.produtoId
+        escolhaAtual = it ? it.pendenciaId : ""
+        opcaoMarcada = !a ? -1 : serve(ops[a.opcao]) ? a.opcao : ops.findIndex(serve)
+        buscada = a && a.buscada !== "" ? pecaBuscada(a.buscada, a) : null
+        fazerNosIguais = !!a && a.iguais
+        erroEscolha = a && a.acao !== "" && opcaoMarcada < 0 ? "Os cadastros mudaram, e a opção marcada não vale mais. Escolha de novo."
+                    : a && a.buscada !== "" && !buscada ? pecaQueSumiu : ""
+    }
+    readonly property string pecaQueSumiu: "A peça que você escolheu não existe mais. Escolha de novo."
     function pergunta(motivo, juntada) {
         switch (motivo) {
         case "possivel_duplicata_descricao": return "Já existe uma peça com a mesma descrição. É a mesma?"
@@ -954,6 +1577,7 @@ FocusScope {
             return
         opcaoMarcada = i
         erroEscolha = ""
+        anotarEscolha()
         if (ops[i].acao === "buscar") {
             const it = itemEscolha()
             const p = dic[it.pendenciaId] || {}
@@ -962,21 +1586,17 @@ FocusScope {
             escolherPeca.abrirCom(referenciaDe(it.pendenciaId), primeiraPalavra(p.descricao))
         }
     }
-    // Os iguais: o mesmo motivo, o mesmo fornecedor, as mesmas candidatas e as mesmas ações, ainda sem decisão
-    // (R1.9, D13). Sem o fornecedor na chave, "Fazer nos N" ligava o código de outro fornecedor sem ele ser visto
-    // (T039 I1).
+    // Os iguais: o mesmo motivo, o mesmo fornecedor e as mesmas candidatas, na mesma ordem (as opções saem daí), ainda sem
+    // decisão (R1.9, D13). Sem o fornecedor na chave, "Fazer nos N" ligava o código de outro fornecedor sem ele ser visto
+    // (T039 I1). A Visão geral conta as decisões por esta mesma chave.
     function fornecedorDe(x) { return chaveDoc((dic[x.pendenciaId] || {}).fornecedorDocumento || "") }
+    function chaveDaDecisao(x) { return JSON.stringify([x.motivo, fornecedorDe(x), (x.candidatos || []).map(c => idDe(c))]) }
     function iguais() {
         const it = itemEscolha()
         if (!it)
             return []
-        const chave = c => (c.candidatos || []).map(x => idDe(x)).sort().join(",")
-        const acoes = c => opcoesDe(c).map(o => o.acao + ":" + (o.produtoId || "")).join(",")
-        const k = chave(it)
-        const f = fornecedorDe(it)
-        const a = acoes(it)
-        return escolhas().filter(x => x.pendenciaId !== it.pendenciaId && x.motivo === it.motivo && chave(x) === k
-                                      && fornecedorDe(x) === f && acoes(x) === a && !pulados[x.pendenciaId])
+        const chave = chaveDaDecisao(it)
+        return escolhas().filter(x => x.pendenciaId !== it.pendenciaId && chaveDaDecisao(x) === chave && !pulados[x.pendenciaId])
     }
     function proxima() {
         const it = itemEscolha()
@@ -1021,6 +1641,8 @@ FocusScope {
             estado = "pronto"
             if (!r.ok)
                 return tratarErroDoLote(r, () => gravarEscolha(ids))
+            for (const id of ids)
+                emAndamento = sem(emAndamento, id)
             escolhidas += r.dados.ligadas + r.dados.criadas + r.dados.irmas
             descartadas += r.dados.descartadas
             precoAberto += r.dados.precoAberto
@@ -1028,8 +1650,7 @@ FocusScope {
             somarDestravadas(r.dados)
             anotarLote(r.dados, { escolhidas: r.dados.ligadas + r.dados.criadas + r.dados.irmas,
                                   descartadas: r.dados.descartadas })
-            for (const id of ids)
-                delete pulados[id]
+            pulados = soAsQue(pulados, k => !ids.includes(k))
             const ultima = indiceEscolha >= escolhas().length - 1
             carregar("escolhas")
             Qt.callLater(() => {
@@ -1147,7 +1768,7 @@ FocusScope {
                     abrirLotes()
                     return
                 }
-                janela.avisar("Lote desfeito. Os itens voltaram para as pendências.", "sucesso")
+                janela.avisar("Lote desfeito. Os itens voltaram para as pendências.", "ok")
                 textoDoLote[id] = ""
                 abrirLotes()
                 carregar(pagina)
@@ -1158,11 +1779,12 @@ FocusScope {
     function abrirPrecoAberto() {
         const l = []
         for (const id of pecasCriadas) {
-            // T039 M3: a ficha é lida de novo a cada vez; a peça pode ter ganhado preço na ficha dela.
-            delete fichas[id]
+            // T039 M3: a ficha é lida de novo a cada vez; a peça pode ter ganhado preço na ficha dela. A chave fica, sem
+            // valor (é assim que `ficha` sabe que tem de ler): com `delete`, a ficha velha às vezes continuava.
+            fichas[id] = undefined
             const f = ficha(id)
-            // A marca da própria peça (o núcleo a liga quando o XML veio sem custo): o custo da ficha não serve,
-            // porque a peça recém-criada volta com o custo vazio (o custo nasce das compras) e todas entravam aqui.
+            // A marca da própria peça: o núcleo a liga na peça nova que ficou sem preço (sem lucro sugerido na tabela, ou
+            // sem custo na nota), e ela sai quando a loja dá o preço.
             if (f && f.precoAberto)
                 l.push({ id: id, codigo: f.codigo, nome: f.nome })
         }
@@ -1186,8 +1808,6 @@ FocusScope {
 
     // ------------------------------------------------------------------ o desenho
 
-    Rectangle { anchors.fill: parent; color: Tema.fundo }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -1196,12 +1816,22 @@ FocusScope {
             id: cabecalho
             Layout.fillWidth: true
             sensivel: true
+
+            Layout.leftMargin: Tema.medida.margem
+            Layout.rightMargin: Tema.medida.margem
+            nomeDoSobretitulo: "rotuloDaPagina"
+            sobretitulo: tela.pagina === "triagem" ? "Peças"
+                : tela.pagina === "escolhas" ? "Pendências de identificação · escolha " + (tela.indiceEscolha + 1) + " de " + tela.escolhas().length
+                : "Pendências de identificação"
             titulo: tela.pagina === "novas" ? tela.pl(tela.contagem().novas, "1 peça nova", tela.contagem().novas + " peças novas")
                   : tela.pagina === "lote" ? "O que foi feito neste computador"
                   : "Pendências de identificação"
+            // Na janela estreita ou baixa, a frase vai no alto da lista e rola com ela: o lugar é das linhas.
+            subtitulo: tela.pagina === "novas" && !Tema.estreito && !Tema.baixo ? tela.fraseDasNovas : ""
             // A seta vai pelo caminho do Cabecalho (janela.retornar(true) → tela.aoEsc(true)), o mesmo do Esc. Um
             // onVoltar aqui somaria ao dele: a seta voltava duas páginas (D-T038-seta).
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 objectName: "guardadoAs"
                 visible: rascunho.status !== ""
                 text: rascunho.status
@@ -1211,17 +1841,6 @@ FocusScope {
             }
         }
 
-        Rotulo {
-            objectName: "rotuloDaPagina"
-            Layout.leftMargin: Tema.margem
-            Layout.rightMargin: Tema.margem
-            Layout.fillWidth: true
-            text: tela.pagina === "triagem" ? "PEÇAS"
-                : tela.pagina === "escolhas" ? "PENDÊNCIAS DE IDENTIFICAÇÃO · ESCOLHA " + (tela.indiceEscolha + 1) + " DE " + tela.escolhas().length
-                : "PENDÊNCIAS DE IDENTIFICAÇÃO"
-            wrapMode: Text.WordWrap
-        }
-
         // O trabalho guardado volta na página em que parou (a triagem, as novas ou as escolhas): a frase fica acima
         // das páginas, para aparecer em qualquer uma, até a pessoa mexer de novo (mudou()).
         Nota {
@@ -1229,27 +1848,35 @@ FocusScope {
             readonly property bool ehAviso: true
             ProtecaoAviso {}
             visible: tela.avisoRestaurado !== ""
-            Layout.leftMargin: Tema.margem
-            Layout.rightMargin: Tema.margem
+            Layout.leftMargin: Tema.medida.margem
+            Layout.rightMargin: Tema.medida.margem
             Layout.topMargin: 6
             Layout.fillWidth: true
             wrapMode: Text.WordWrap
             text: tela.avisoRestaurado
         }
 
-        // Estados que valem para a tela toda (§7).
-        Faixa {
+        // Estados que valem para a tela toda (§7): a frase e o botão, e o que já estava na tela continua embaixo.
+        GridLayout {
             objectName: "faixaEstado"
             Layout.fillWidth: true
-            Layout.margins: Tema.margem
+            Layout.leftMargin: Tema.medida.margem
+            Layout.rightMargin: Tema.medida.margem
+            Layout.topMargin: Tema.e2
+            Layout.bottomMargin: Tema.e2
             visible: tela.estado === "velha" || tela.estado === "falha"
-            Nota {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: tela.estado === "velha" ? "Os cadastros mudaram desde a conferência. Confira de novo."
-                                              : "Não deu para terminar agora. Nada foi gravado. Tente de novo em instantes."
+            columns: Tema.estreito ? 1 : 2
+            columnSpacing: Tema.e4
+            rowSpacing: Tema.e2
+            Letra {
+                objectName: "textoEstado"
+                Layout.fillWidth: Tema.estreito
+                text: tela.estado === "velha" ? tela.fraseVelha
+                    : tela.acabouDeGravar ? "Não deu para terminar agora. O que já foi feito está salvo."
+                    : "Não deu para terminar agora. Nada foi gravado."
             }
             Botao {
+                id: botaoEstado
                 objectName: "botaoEstado"
                 text: tela.estado === "velha" ? "Conferir de novo" : "Tentar de novo"
                 onClicked: {
@@ -1270,51 +1897,48 @@ FocusScope {
             Layout.fillHeight: true
 
             // Carregando (a triagem e o gravar): a seta continua viva.
-            ColumnLayout {
+            Progresso {
+                objectName: "textoCarregando"
                 anchors.centerIn: parent
+                width: Math.min(420, parent.width - 2 * Tema.medida.margem)
                 visible: tela.estado === "carregando" || tela.estado === "gravando"
-                BusyIndicator {
-                    Layout.alignment: Qt.AlignHCenter
-                    running: !Tema.movimentoReduzido && parent.visible
-                    visible: !Tema.movimentoReduzido
-                }
-                Nota {
-                    objectName: "textoCarregando"
-                    Layout.alignment: Qt.AlignHCenter
-                    text: tela.estado === "gravando" && tela.textoGravando !== "" ? tela.textoGravando : "Separando os itens…"
-                }
+                texto: tela.estado === "gravando" && tela.textoGravando !== "" ? tela.textoGravando : "Separando os itens…"
             }
 
-            // Vazio: centrado na área toda.
+            // Vazio: no meio da área toda. Sem botão de texto para voltar (D-V1 e V-5: só a seta volta).
             ColumnLayout {
                 objectName: "estadoVazio"
                 anchors.centerIn: parent
-                width: Math.min(parent.width - 2 * Tema.margem, 520)
+                width: Math.min(parent.width - 2 * Tema.medida.margem, 520)
                 visible: tela.estado === "vazio" && tela.pagina === "triagem"
-                spacing: 14
-                Titulo {
+                spacing: Tema.e2
+                EstadoVazio {
                     Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    text: tela.filtroFornecedor !== "" ? "Nenhum item deste fornecedor neste monte."
-                                                       : "Nenhum item de XML esperando. Tudo organizado."
+                    icone: "vistoCirculo"
+                    titulo: tela.chaveNfe !== "" ? "Nenhum item desta nota esperando."
+                          : tela.filtroFornecedor !== "" ? "Nenhum item deste fornecedor esperando."
+                          : "Nenhum item de XML esperando. Tudo organizado."
+                    acao: tela.chaveNfe !== "" || tela.filtroFornecedor !== "" ? "Ver todos" : ""
+                    onAcionado: tela.verTodos()
                 }
-                // Sem botão de texto para voltar (D-V1 e V-5: só a seta volta); no filtro, "Ver todos" (D-T038-vazio).
-                Botao {
-                    objectName: "botaoVazio"
+                LinkAcao {
                     Layout.alignment: Qt.AlignHCenter
-                    visible: tela.filtroFornecedor !== ""
-                    text: "Ver todos"
-                    onClicked: {
-                        tela.filtroFornecedor = ""
-                        tela.carregar("triagem")
-                    }
+                    visible: tela.lotes.length > 0
+                    text: "Ver o que foi feito"
+                    onClicked: tela.verFeito()
                 }
             }
 
             Loader {
+                id: paginas
                 anchors.fill: parent
-                active: tela.estado !== "carregando" && !(tela.estado === "vazio" && tela.pagina === "triagem")
+                // A Visão geral cuida da margem dela. As outras páginas ainda têm a de antes: o que falta entra aqui, para
+                // tudo começar na mesma linha da seta.
+                readonly property real recuo: tela.pagina === "triagem" ? 0 : Tema.medida.margem - Tema.margem
+                anchors.leftMargin: recuo
+                anchors.rightMargin: recuo
+                // Sem a triagem lida, a Visão geral não tem o que contar: um zero ali seria mentira.
+                active: tela.estado !== "carregando" && !(tela.pagina === "triagem" && (tela.estado === "vazio" || !tela.tri))
                 visible: active && tela.estado !== "gravando"
                 sourceComponent: tela.pagina === "novas" ? paginaNovas
                                : tela.pagina === "escolhas" ? paginaEscolhas
@@ -1333,7 +1957,13 @@ FocusScope {
             ArrastoLista {}
             id: rolagemTri
             objectName: "rolagemTriagem"
-            // T039, parecer 2: o Tab que chega ao "Ver o que foi feito" (abaixo da lista dos fornecedores) rola até ele.
+            // Onde o cursor fica ao abrir: o botão do monte que ainda tem trabalho.
+            readonly property Item inicial: botaoNovas.visible ? botaoNovas : botaoComecar.visible ? botaoComecar
+                                          : botaoLista.visible ? botaoLista : null
+            // Três montes lado a lado só quando os textos cabem; senão, um embaixo do outro.
+            readonly property bool ladoALado: !Tema.estreito && colTri.width >= 900
+            readonly property int vao: Tema.medida.entreCartoes
+            // O Tab e as setas chegam a um botão ou a uma linha fora da vista: a página rola até lá.
             SeguirFoco { rolagem: rolagemTri }
             // 016 T038 (D20, caso D): depois do conteúdo, só a folga do fim (antes sobrava margem e meia).
             contentHeight: colTri.y + colTri.implicitHeight + Tema.margem
@@ -1343,611 +1973,1199 @@ FocusScope {
             FolgaDoFim { objectName: "fimDeRolagemTriagem"; y: colTri.y + colTri.implicitHeight }
             ColumnLayout {
                 id: colTri
-                x: Tema.margem
-                y: Tema.margem / 2
-                width: parent.width - 2 * Tema.margem
-                spacing: 14
+                x: Tema.medida.margem
+                y: Tema.e2
+                width: parent.width - 2 * x
+                spacing: rolagemTri.vao
 
-                Titulo {
+                Nota {
                     objectName: "fraseTriagem"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    readonly property int n: tela.totalInicial
-                    text: tela.chaveNfe !== ""
-                          ? tela.pl(n, "1 item desta nota esperando virar peça.", n + " itens desta nota esperando virar peça.")
-                          : tela.pl(n, "1 item de XML esperando virar peça. O Rustinho já separou tudo em três montes.",
-                                    n + " itens de XML esperando virar peça. O Rustinho já separou tudo em três montes.")
+                    font: Tema.letra.subtitulo
+                    wrapMode: Text.Wrap
+                    readonly property int n: tela.restantes()
+                    readonly property string quais: tela.chaveNfe !== "" ? "desta nota" : tela.filtroFornecedor !== "" ? "deste fornecedor" : "de XML"
+                    text: n === 0 ? "Nenhum item " + quais + " esperando. Tudo organizado."
+                        : tela.pl(n, "1 item ", n + " itens ") + quais + " para conferir. O Rustinho já separou tudo em três montes."
                 }
-                ColumnLayout {
+
+                // Aberta por uma nota, ou com um fornecedor escolhido: o que está filtrado e como ver o resto.
+                GridLayout {
+                    visible: tela.filtroFornecedor !== "" || tela.chaveNfe !== ""
                     Layout.fillWidth: true
-                    spacing: 4
-                    ProgressBar {
-                        Layout.fillWidth: true
-                        from: 0
-                        to: Math.max(1, tela.totalInicial)
-                        value: tela.resolvidas()
+                    columns: Tema.estreito ? 1 : 3
+                    columnSpacing: Tema.e3
+                    rowSpacing: Tema.e2
+                    Rectangle {
+                        objectName: "filtroFornecedorAtivo"
+                        Layout.fillWidth: Tema.estreito
+                        Layout.maximumWidth: colTri.width - (Tema.estreito ? 0 : botaoTodos.implicitWidth + Tema.e3)
+                        implicitWidth: textoDoFiltro.implicitWidth + 2 * textoDoFiltro.x
+                        implicitHeight: Math.max(Tema.medida.alvo, textoDoFiltro.implicitHeight + 16)
+                        radius: Math.min(20, height / 2)
+                        color: Tema.circulo
+                        palette.window: color
+                        Letra {
+                            id: textoDoFiltro
+                            objectName: "textoDoFiltro"
+                            x: Tema.e4
+                            width: parent.width - 2 * x
+                            anchors.verticalCenter: parent.verticalCenter
+                            font: Tema.letra.rotulo
+                            color: Tema.azulEscuroNo(parent.color)
+                            text: {
+                                const forn = tela.filtroFornecedor !== "" ? tela.nomeDoFornecedor(tela.filtroFornecedor, tela.nomesFornecedor) : ""
+                                const nota = tela.chaveNfe === "" ? "" : tela.nomeDaNota()
+                                return "Só " + (forn !== "" && nota !== "" ? forn + ", n" + nota : forn || nota)
+                            }
+                        }
                     }
-                    Rotulo {
-                        objectName: "barraResolvidas"
-                        text: tela.resolvidas() + " de " + tela.totalInicial + " resolvidas"
+                    Botao {
+                        id: botaoTodos
+                        objectName: "botaoVerTodos"
+                        tipo: "secundario"
+                        text: "Ver todos"
+                        onClicked: tela.verTodos()
                     }
+                    Item { visible: !Tema.estreito; Layout.fillWidth: true }
                 }
-                Botao {
-                    objectName: "filtroFornecedorAtivo"
-                    visible: tela.filtroFornecedor !== ""
-                    tipo: "secundario"
-                    text: "Só " + tela.nomeDoFornecedor(tela.filtroFornecedor, tela.nomesFornecedor) + " ✕"
-                    onClicked: { tela.filtroFornecedor = ""; tela.carregar("triagem") }
+
+                GridLayout {
+                    Layout.fillWidth: true
+                    columns: Tema.estreito ? 1 : 2
+                    columnSpacing: Tema.e5
+                    rowSpacing: Tema.e1
+                    Row {
+                        id: barra
+                        objectName: "barraXml"
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 0
+                        Layout.minimumWidth: 0
+                        spacing: 4
+                        readonly property var trechos: tela.trechosDaBarra(width, spacing)
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: tela.pl(tela.feitas, "1 já resolvida", tela.feitas + " já resolvidas") + ", "
+                                         + tela.pl(tela.novasTri, "1 peça nova", tela.novasTri + " peças novas") + " e "
+                                         + tela.pl(tela.terceiro, "1 escolha", tela.terceiro + " escolhas")
+                                         + ", de " + tela.pl(tela.totalBarra, "1 item", tela.totalBarra + " itens")
+                        Rectangle { objectName: "barraFeitas"; visible: tela.feitas > 0; width: barra.trechos[0]; height: 11; radius: 5.5; color: Tema.barraFeito }
+                        Rectangle { objectName: "barraNovas"; visible: tela.novasTri > 0; width: barra.trechos[1]; height: 11; radius: 5.5; color: Tema.barraNovas }
+                        Rectangle { objectName: "barraEscolhas"; visible: tela.terceiro > 0; width: barra.trechos[2]; height: 11; radius: 5.5; color: Tema.barraEscolhas }
+                    }
+                    Letra {
+                        objectName: "barraResolvidas"
+                        Layout.fillWidth: Tema.estreito
+                        text: tela.feitas + " de " + tela.totalBarra + " resolvidas"
+                        font: Qt.font({family: Tema.texto, weight: Font.DemiBold, pixelSize: 16})
+                        color: Tema.tintaNo(Tema.fundo)
+                    }
                 }
 
                 GridLayout {
                     objectName: "cartoes"
                     Layout.fillWidth: true
-                    columns: Tema.estreito ? 1 : 3
-                    columnSpacing: 14
-                    rowSpacing: 14
-
-                    Faixa {
+                    columns: rolagemTri.ladoALado ? 3 : 1
+                    columnSpacing: rolagemTri.vao
+                    rowSpacing: rolagemTri.vao
+                    Monte {
                         objectName: "cartaoCertezas"
-                        visible: !!tela.certezasLote && tela.certezasLote.total > 0
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: 1
-                        titulo: "FEITO PELO RUSTINHO"
-                        Titulo {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            readonly property int n: tela.certezasLote ? tela.certezasLote.total : 0
-                            text: tela.pl(n, "1 já associada", n + " já associadas")
-                        }
-                        Nota {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: "O código de barras ou o código do fornecedor batia com uma peça só. Não havia outra escolha, então o Rustinho associou."
-                        }
-                        Rotulo {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: {
-                                const c = tela.certezasLote
-                                if (!c) return ""
-                                const p = []
-                                if (c.gtin > 0) p.push(c.gtin + " pelo código de barras")
-                                if (c.codigo > 0) p.push(c.codigo + " pelo código do fornecedor")
-                                return p.join(" · ")
-                            }
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            Botao {
-                                objectName: "botaoVerCertezas"
-                                tipo: "secundario"
-                                text: "Ver a lista"
-                                onClicked: { tela.loteAberto = tela.certezasLote.id; tela.abertoNoLote = false; tela.irPara("lote") }
-                            }
-                            Botao {
-                                objectName: "botaoDesfazerCertezas"
-                                tipo: "discreto"
-                                text: "Desfazer"
-                                onClicked: tela.desfazer(tela.certezasLote.id)
-                            }
-                        }
-                    }
-
-                    Faixa {
-                        objectName: "cartaoNovas"
-                        visible: tela.contagem().novas > 0
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: 1
-                        titulo: "SEU PRÓXIMO PASSO"
-                        Titulo {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            readonly property int n: tela.contagem().novas
-                            text: tela.pl(n, "1 peça nova", n + " peças novas")
-                        }
-                        Nota {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: "Não existem no cadastro. NCM, CEST, origem e custo já vêm do XML. Você só confere os nomes numa tabela e cadastra todas de uma vez."
-                        }
-                        Rotulo {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: {
-                                void tela.versao
-                                const v = tela.valeConferir()
-                                const ok = tela.ordemNovas.length - v
-                                const p = []
-                                if (v > 0) p.push(tela.pl(v, "1 nome merece um olhar", v + " nomes merecem um olhar"))
-                                if (ok > 0) p.push(tela.pl(ok, "1 parece pronto", ok + " parecem prontos"))
-                                return p.join(" · ")
-                            }
+                        n: tela.certezasLote ? tela.certezasLote.total : 0
+                        desenho: "vistoCirculo"
+                        fundo: Tema.chipFeito
+                        tom: Tema.verdeEscuroNo(color)
+                        chamada: "Feito pelo Rustinho"
+                        nome: n === 1 ? "já associada" : "já associadas"
+                        explicacao: "O código de barras ou o código do fornecedor batia com uma peça só. Não havia outra escolha, então o Rustinho associou."
+                        detalhe: {
+                            const c = tela.certezasLote
+                            if (!c) return ""
+                            const p = []
+                            if (c.gtin > 0) p.push(c.gtin + " pelo código de barras")
+                            if (c.codigo > 0) p.push(c.codigo + " pelo código do fornecedor")
+                            return p.join(" · ")
                         }
                         Botao {
+                            id: botaoLista
+                            objectName: "botaoVerCertezas"
+                            tipo: "secundario"
+                            icone: "lista"
+                            text: "Ver a lista"
+                            onClicked: { tela.loteAberto = tela.certezasLote.id; tela.abertoNoLote = false; tela.irPara("lote") }
+                        }
+                        Botao {
+                            objectName: "botaoDesfazerCertezas"
+                            tipo: "discreto"
+                            icone: "desfazer"
+                            text: "Desfazer"
+                            onClicked: tela.desfazer(tela.certezasLote.id)
+                        }
+                    }
+                    Monte {
+                        objectName: "cartaoNovas"
+                        n: tela.novasTri
+                        desenho: "tabela"
+                        fundo: Tema.chipNovas
+                        tom: Tema.azulEscuroNo(color)
+                        emDestaque: n > 0
+                        chamada: n ? "Seu próximo passo" : "Peças novas"
+                        nome: n === 1 ? "peça nova" : "peças novas"
+                        explicacao: "Não existem no cadastro. NCM, CEST, origem e custo já vêm do XML. Você só confere os nomes numa tabela e cadastra todas de uma vez."
+                        detalhe: {
+                            void tela.versao
+                            const v = tela.valeConferir()
+                            const ok = tela.ordemNovas.length - v
+                            const p = []
+                            if (v > 0) p.push(tela.pl(v, "1 nome merece um olhar", v + " nomes merecem um olhar"))
+                            if (ok > 0) p.push(tela.pl(ok, "1 parece pronto", ok + " parecem prontos"))
+                            return p.join(" · ")
+                        }
+                        Botao {
+                            id: botaoNovas
                             objectName: "botaoRevisarNovas"
-                            text: "Revisar e cadastrar →"
+                            iconeNoFim: "seguir"
+                            text: "Revisar e cadastrar"
                             onClicked: tela.irPara("novas")
                         }
                     }
-
-                    Faixa {
+                    Monte {
                         objectName: "cartaoEscolhas"
-                        visible: tela.contagem().escolhas > 0
-                        Layout.fillWidth: true
-                        Layout.alignment: Qt.AlignTop
-                        Layout.preferredWidth: 1
-                        titulo: tela.contagem().novas > 0 ? "DEPOIS" : "SEU PRÓXIMO PASSO"
-                        Titulo {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            readonly property int n: tela.contagem().escolhas
-                            text: tela.pl(n, "1 precisa da sua escolha", n + " precisam da sua escolha")
-                        }
-                        Nota {
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: "Aqui há mais de um caminho. O Rustinho não decide por você: mostra as opções lado a lado e diz o que acontece em cada uma."
-                        }
+                        n: tela.terceiro
+                        desenho: "cruzar"
+                        fundo: Tema.chipEscolhas
+                        tom: Tema.douradoNo(color)
+                        emDestaque: tela.contagem().escolhas > 0 && tela.novasTri === 0
+                        chamada: !n ? "Escolhas" : emDestaque ? "Seu próximo passo" : "Depois"
+                        nome: n && !tela.contagem().escolhas ? tela.pl(n, "espera o gerente", "esperam o gerente")
+                              : tela.pl(n, "precisa da sua escolha", "precisam da sua escolha")
+                        explicacao: tela.contagem().escolhas > 0
+                            ? "Aqui há mais de um caminho. O Rustinho não decide por você. Mostra as opções lado a lado e diz o que acontece em cada uma."
+                            : "Dois caixas ligaram o mesmo código a peças diferentes. O gerente resolve em Diferenças entre caixas."
+                        detalhe: tela.tempoDasEscolhas()
                         Botao {
+                            id: botaoComecar
                             objectName: "botaoComecarEscolhas"
-                            text: "Começar →"
-                            onClicked: { tela.indiceEscolha = 0; tela.irPara("escolhas") }
+                            visible: tela.contagem().escolhas > 0
+                            tipo: tela.novasTri ? "secundario" : "principal"
+                            iconeNoFim: "seguir"
+                            text: "Começar"
+                            onClicked: tela.comecarEscolhas()
                         }
                     }
                 }
 
-                // Por fornecedor.
-                Faixa {
-                    objectName: "porFornecedor"
+                // Lado a lado: os fornecedores e o pé à esquerda, os motivos à direita. Um embaixo do outro: o pé no fim.
+                Item {
+                    id: baseXml
                     Layout.fillWidth: true
-                    visible: tela.filtroFornecedor === "" && Object.keys(tela.tri ? tela.tri.porFornecedor : {}).length > 1
-                    titulo: "POR FORNECEDOR · TOQUE PARA TRABALHAR SÓ NELE"
-                    Repeater {
-                        model: Object.keys(tela.tri ? tela.tri.porFornecedor : {})
-                        delegate: Botao {
-                            required property var modelData
-                            required property int index
-                            objectName: "fornecedor" + index
-                            tipo: "discreto"
-                            readonly property var c: tela.tri.porFornecedor[modelData]
-                            text: tela.nomeDoFornecedor(modelData, tela.nomesFornecedor) + " · " + (c.novas + c.escolhas + c.gerente)
-                            onClicked: { tela.filtroFornecedor = modelData; tela.carregar("triagem") }
+                    readonly property bool dupla: rolagemTri.ladoALado && forn.visible && mot.visible
+                    readonly property real esquerda: dupla ? Math.round((width - rolagemTri.vao) * 0.4) : width
+                    readonly property real fimForn: forn.visible ? forn.height + rolagemTri.vao : 0
+                    implicitHeight: Math.max(pe.y + pe.height, mot.visible ? mot.y + mot.height : 0)
+                    QuadroDeLista {
+                        id: forn
+                        objectName: "porFornecedor"
+                        width: baseXml.esquerda
+                        visible: tela.filtroFornecedor === "" && listaForn.count > 1
+                        desenho: "loja"
+                        titulo: "Por fornecedor"
+                        nomeDoTitulo: "tituloFornecedor"
+                        apoio: "Clique para trabalhar só nele"
+                        ListaInteira {
+                            id: listaForn
+                            objectName: "listaFornecedores"
+                            ler: () => tela.fornecedores()
+                            delegate: LinhaBase {
+                                id: f
+                                required property int index
+                                required property var modelData
+                                readonly property string quem: tela.nomeDoFornecedor(modelData.id, tela.nomesFornecedor)
+                                objectName: "linhaFornecedor" + index
+                                ordemDaLinha: index
+                                // O fornecedor que já não tem nada esperando fica na conta, mas não abre.
+                                recebeTrave: modelData.saldo > 0
+                                nomeDaLinha: quem + ", " + tela.pl(modelData.n, "1 item", modelData.n + " itens")
+                                             + (modelData.saldo > 0 ? "" : ", tudo resolvido")
+                                onAbriuLinha: tela.trabalharSoNele(modelData.id)
+                                Letra {
+                                    objectName: "nomeFornecedor" + f.index
+                                    text: f.quem
+                                    font: f.letraDoNome
+                                    color: f.corDoNome
+                                }
+                                Rectangle {
+                                    objectName: "trilho" + f.index
+                                    color: Tema.trilho
+                                    implicitWidth: Math.round(f.width / 4)
+                                    implicitHeight: 8
+                                    radius: 4
+                                    Rectangle {
+                                        objectName: "regua" + f.index
+                                        width: Math.max(8, parent.width * f.modelData.n / Math.max(1, listaForn.model[0].n))
+                                        height: parent.height
+                                        radius: 4
+                                        color: Tema.barraNovas
+                                    }
+                                }
+                                Letra {
+                                    objectName: "totalFornecedor" + f.index
+                                    Layout.fillWidth: false
+                                    Layout.preferredWidth: listaForn.larguraDaConta
+                                    horizontalAlignment: Text.AlignRight
+                                    text: String(f.modelData.n)
+                                    font: listaForn.letraDaConta
+                                    color: f.corDoNome
+                                }
+                            }
                         }
                     }
-                }
-
-                // Por motivo.
-                Faixa {
-                    objectName: "porMotivo"
-                    Layout.fillWidth: true
-                    visible: tela.contagem().escolhas > 0
-                    titulo: "AS " + tela.contagem().escolhas + " ESCOLHAS, POR MOTIVO"
-                    Repeater {
-                        model: {
-                            const m = {}
-                            for (const x of tela.escolhas())
-                                m[x.motivo] = (m[x.motivo] || 0) + 1
-                            return Object.keys(m).map(k => ({ motivo: k, n: m[k] }))
+                    SuperficieCartao {
+                        id: pe
+                        objectName: "podeParar"
+                        width: baseXml.esquerda
+                        y: !baseXml.dupla && mot.visible ? mot.y + mot.height + rolagemTri.vao : baseXml.fimForn
+                        height: colPe.implicitHeight + 2 * colPe.y
+                        GridLayout {
+                            id: colPe
+                            x: Tema.estreito ? 14 : Tema.medida.folgaLinha
+                            y: Tema.e4
+                            width: parent.width - 2 * x
+                            columns: 2
+                            columnSpacing: Tema.e3
+                            rowSpacing: 0
+                            IconeCirculo { nome: "disquete" }
+                            Nota {
+                                objectName: "rodapeTriagem"
+                                Layout.fillWidth: true
+                                wrapMode: Text.Wrap
+                                text: "Pode parar quando quiser. O que já foi feito fica salvo. Nada aqui mexe em estoque, preço de peça que já existe ou nota de compra já lançada."
+                            }
+                            LinkAcao {
+                                objectName: "botaoVerFeito"
+                                visible: tela.lotes.length > 0
+                                Layout.column: 1
+                                Layout.row: 1
+                                Layout.leftMargin: -leftPadding
+                                text: "Ver o que foi feito"
+                                onClicked: tela.verFeito()
+                            }
                         }
-                        delegate: Nota {
-                            required property var modelData
+                    }
+                    QuadroDeLista {
+                        id: mot
+                        objectName: "porMotivo"
+                        visible: tela.terceiro > 0
+                        x: baseXml.dupla ? baseXml.esquerda + rolagemTri.vao : 0
+                        y: baseXml.dupla ? 0 : baseXml.fimForn
+                        width: baseXml.width - x
+                        desenho: "cruzar"
+                        nomeDoTitulo: "tituloMotivo"
+                        titulo: !tela.contagem().escolhas ? "Com o gerente"
+                              : tela.terceiro === 1 ? "1 escolha, por motivo" : "As " + tela.terceiro + " escolhas, por motivo"
+                        ListaInteira {
+                            id: listaMot
+                            objectName: "listaMotivos"
+                            visible: count > 0
+                            ler: () => tela.motivos()
+                            delegate: LinhaBase {
+                                id: m
+                                required property int index
+                                required property var modelData
+                                objectName: "motivo" + index
+                                ordemDaLinha: index
+                                nomeDaLinha: modelData.nome + ", " + modelData.dica + ", " + modelData.n
+                                onAbriuLinha: tela.comecarEscolhas(modelData.id)
+                                GridLayout {
+                                    columns: Tema.estreito ? 1 : 2
+                                    columnSpacing: Tema.medida.vaoLinha
+                                    rowSpacing: 0
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Letra {
+                                        objectName: "nomeMotivo" + m.index
+                                        text: m.modelData.nome
+                                        font: m.letraDoNome
+                                        color: m.corDoNome
+                                    }
+                                    Letra {
+                                        objectName: "dicaMotivo" + m.index
+                                        Layout.fillWidth: Tema.estreito
+                                        text: m.modelData.dica
+                                        font: Tema.letra.apoio
+                                        color: m.corDoApoio
+                                    }
+                                }
+                                Letra {
+                                    objectName: "totalMotivo" + m.index
+                                    Layout.fillWidth: false
+                                    Layout.preferredWidth: listaMot.larguraDaConta
+                                    horizontalAlignment: Text.AlignRight
+                                    text: String(m.modelData.n)
+                                    font: listaMot.letraDaConta
+                                    color: Tema.azulEscuroNo(m.corDoFundo)
+                                }
+                            }
+                        }
+                        // O que não é escolha da pessoa: dois caixas ligaram o mesmo código a peças diferentes.
+                        Item {
+                            id: linhaGerente
+                            objectName: "linhaGerente"
+                            readonly property bool ehAviso: true
+                            readonly property bool pode: ServicosDaTela.podeGerente("simultaneidade", true) === true
+                            readonly property int n: tela.contagem().gerente
+                            ProtecaoAviso {}
+                            visible: n > 0
                             Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: modelData.n + " · " + tela.pergunta(modelData.motivo, false)
+                            Layout.leftMargin: Tema.estreito ? 14 : Tema.medida.folgaLinha
+                            Layout.rightMargin: Layout.leftMargin
+                            Layout.topMargin: Tema.e4
+                            implicitHeight: colGerente.implicitHeight
+                            GridLayout {
+                                id: colGerente
+                                width: parent.width
+                                columns: Tema.estreito || !linhaGerente.pode ? 1 : 2
+                                columnSpacing: Tema.e3
+                                rowSpacing: Tema.e2
+                                Letra {
+                                    objectName: "textoGerente"
+                                    text: tela.pl(linhaGerente.n, "1 espera o gerente, em Diferenças entre caixas.",
+                                                  linhaGerente.n + " esperam o gerente, em Diferenças entre caixas.")
+                                }
+                                Botao {
+                                    objectName: "botaoDiferencas"
+                                    visible: linhaGerente.pode
+                                    tipo: "secundario"
+                                    text: "Abrir Diferenças entre caixas"
+                                    Layout.maximumWidth: linhaGerente.width
+                                    onClicked: ServicosDaTela.guiar("requisito:pecas.disputa", "", () => tela.carregar("triagem"))
+                                }
+                                Letra {
+                                    objectName: "chameGerente"
+                                    visible: !linhaGerente.pode
+                                    text: "Para isto, chame um gerente."
+                                    font: Tema.letra.apoio
+                                    color: Tema.tintaSuaveNo(mot.color)
+                                }
+                            }
                         }
                     }
-                }
-
-                // O gerente.
-                Faixa {
-                    id: faixaGerente
-                    readonly property bool ehAviso: true
-                    ProtecaoAviso { parent: faixaGerente }
-                    objectName: "linhaGerente"
-                    Layout.fillWidth: true
-                    visible: tela.contagem().gerente > 0
-                    readonly property int n: tela.contagem().gerente
-                    readonly property bool pode: visible && tela.janela.podeGerente("simultaneidade", true)
-                    Nota {
-                        Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: faixaGerente.n === 1 ? "1 espera o gerente, em Diferenças entre caixas."
-                                                   : faixaGerente.n + " esperam o gerente, em Diferenças entre caixas."
-                    }
-                    Botao {
-                        objectName: "botaoDiferencas"
-                        visible: faixaGerente.pode
-                        tipo: "secundario"
-                        text: "Abrir Diferenças entre caixas →"
-                        onClicked: tela.janela.guiar("requisito:pecas.disputa", "", () => tela.carregar("triagem"))
-                    }
-                    Rotulo {
-                        visible: !faixaGerente.pode
-                        text: "Para isto, chame um gerente."
-                    }
-                }
-
-                Botao {
-                    objectName: "botaoVerFeito"
-                    visible: tela.lotes.length > 0
-                    tipo: "discreto"
-                    text: "Ver o que foi feito"
-                    onClicked: { tela.loteAberto = ""; tela.abertoNoLote = false; tela.irPara("lote") }
-                }
-
-                Nota {
-                    objectName: "rodapeTriagem"
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    text: "Pode parar quando quiser: o que você já fez fica guardado. Nada aqui mexe em estoque, preço de peça que já existe ou nota de compra."
                 }
             }
         }
     }
 
+
+    component DadoXml: Rotulo {
+        elide: Text.ElideNone
+        wrapMode: Text.Wrap
+        Layout.minimumWidth: 0
+    }
+    component TituloXml: Titulo {
+        elide: Text.ElideNone
+        wrapMode: Text.Wrap
+        Layout.minimumWidth: 0
+    }
+
     // ================================================================== Peças novas
 
-    property Item filtrosNovas: tela
     property Item listaNovas: null
-    property Item botaoCadastrar: tela
-    property Item botaoDepois: tela
+    property Item botaoCadastrar: null
+    property Item botaoDepois: null
+    readonly property string fraseDasNovas: "Confira só os nomes. NCM, CEST, origem e custo já vêm do XML. Enter pula para o próximo nome."
+
+    // Um dado que vem do XML, na linha de uma peça.
+    component DadoDaPeca: Text {
+        textFormat: Text.PlainText
+        font: Tema.letra.apoio
+        wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+        verticalAlignment: Text.AlignVCenter
+    }
+    // Não couberam as colunas: um embaixo do outro, na largura da linha.
+    component DadoEmbaixo: DadoDaPeca {
+        width: Math.min(implicitWidth, parent.width)
+        rightPadding: 12
+    }
+    // "Só os 17 que merecem um olhar": liga e desliga. As pílulas ao lado escolhem o fornecedor.
+    component PilulaDoOlhar: AbstractButton {
+        id: olhar
+        readonly property bool ligada: tela.soOlhar
+        readonly property color superficie: palette.window
+        readonly property color corDaLetra: Tema.tintaNo(background.color, ligada ? Tema.selo.atencao.fundo : Tema.selo.atencao.texto)
+        implicitHeight: Math.max(Tema.medida.aba, Tema.toqueMinimo)
+        implicitWidth: miolo.implicitWidth + 36
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.CheckBox
+        Accessible.name: text
+        Accessible.checkable: true
+        Accessible.checked: ligada
+        Keys.onReturnPressed: click()
+        Keys.onEnterPressed: click()
+        contentItem: Item {
+            Row {
+                id: miolo
+                anchors.centerIn: parent
+                spacing: Tema.e2
+                Icone { anchors.verticalCenter: parent.verticalCenter; nome: olhar.ligada ? "check" : "filtro"; tamanho: 17; cor: olhar.corDaLetra }
+                Text { text: olhar.text; textFormat: Text.PlainText; font: Tema.letra.rotulo; color: olhar.corDaLetra }
+            }
+        }
+        background: Rectangle {
+            radius: height / 2
+            color: Tema.selo.atencao[olhar.ligada ? "texto" : "fundo"]
+            Sombra { jeito: Tema.sombraLeve }
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: -3
+                radius: height / 2
+                color: "transparent"
+                visible: olhar.visualFocus
+                border.width: 2
+                border.color: Tema.paletas.contraste(Tema.foco, olhar.superficie) >= 3 ? Tema.foco : Tema.tintaNo(olhar.superficie)
+            }
+        }
+        HoverHandler { cursorShape: Qt.PointingHandCursor }
+    }
+    // Vale para todas as deste filtro, também as que ainda não apareceram.
+    component MarcarTodas: Marcar {
+        id: marcarTodas
+        readonly property int fora: { void tela.versao; const fora = tela.desmarcadas; return tela.linhasDoFiltro.filter(id => fora[id]).length }
+        readonly property bool algumas: fora > 0 && fora < tela.linhasDoFiltro.length
+        checked: fora === 0
+        Accessible.name: "Marcar todas as peças desta lista"
+        Accessible.description: algumas ? "Algumas estão marcadas" : ""
+        onToggled: {
+            tela.marcarTodas()
+            checked = Qt.binding(() => fora === 0)
+        }
+        Keys.onTabPressed: tela.voltarALinha()
+        Keys.onDownPressed: tela.voltarALinha()
+        Rectangle {
+            parent: marcarTodas.indicator
+            anchors.centerIn: parent
+            visible: marcarTodas.algumas
+            width: 11
+            height: 2.5
+            radius: 1
+            color: Tema.tintaNo(Tema.campo)
+        }
+    }
 
     Component {
         id: paginaNovas
         ColumnLayout {
             id: colNovas
-            // 016 T038 (D20, caso F; D-T038-rodape): a lista encosta na barra presa, sem o espaço entre as duas; o
-            // espaço de 8 entre as outras partes vem do Layout.topMargin de cada uma.
             spacing: 0
-            // 016 T038 (D-T038-baixa): na janela mais baixa (340 × 480) o topo, as pílulas e a barra tomavam a altura
-            // toda: a lista ficava com altura zero e o botão de cadastrar saía cortado (t038j). Ali as duas notas de
-            // ajuda saem, e a lista e os botões cabem.
-            readonly property bool baixa: Tema.altura < 500
-            // As pílulas numa linha só (a soma das larguras, que não depende da largura do Flow) cabem?
-            readonly property bool filtrosApertados: pilulas._soma > width - 2 * Tema.margem
+            readonly property bool gerente: tela.janela?.estado.usuario?.gerente === true
+            // O nome precisa de 340 para se ler inteiro: sem isso, os outros dados vão para baixo dele.
+            readonly property var larguras: [130, 200, 130, 44, 96]
+            readonly property bool compacta: Tema.estreito
+                || quadro.width - 16 - 2 * Tema.medida.folgaLinha - Tema.medida.alvo - 6 * Tema.medida.vaoLinha - larguras.reduce((a, b) => a + b, 0) < 340
+            readonly property var c: tela.contagemNovas()
+            readonly property string explicacao: c.desmarcadas > 0
+                ? tela.pl(c.desmarcadas, "1 desmarcada continua nas pendências.", c.desmarcadas + " desmarcadas continuam nas pendências.")
+                : "Cada peça nasce com o código do fornecedor ligado a ela. Na próxima nota, o Rustinho já reconhece sozinho."
+            readonly property string oQueMudou: {
+                const p = []
+                if (c.ligadas > 0)
+                    p.push(tela.pl(c.ligadas, "1 ligada a uma peça", c.ligadas + " ligadas a uma peça"))
+                if (c.descartes > 0)
+                    p.push(tela.pl(c.descartes, "1 descartada", c.descartes + " descartadas"))
+                p.push(tela.pl(c.mudados, "1 nome mudado por você", c.mudados + " nomes mudados por você"))
+                return p.join(" · ")
+            }
+            readonly property var opcoes: {
+                const l = []
+                let total = 0
+                for (const d of Object.keys(tela.novasPorFornecedor)) {
+                    const n = tela.novasPorFornecedor[d].novas
+                    total += n
+                    if (n > 0)
+                        l.push({ id: "f:" + d, nome: tela.nomeDoFornecedor(d, tela.nomesFornecedor) + " · " + n })
+                }
+                return [{ id: "", nome: "Todos · " + total }].concat(l)
+            }
+            readonly property int paraOlhar: tela.valeConferir()
+            readonly property string fraseDoOlhar: paraOlhar === 0 ? "" : tela.pl(paraOlhar, "Só o que merece um olhar", "Só os " + paraOlhar + " que merecem um olhar")
+            readonly property string filtroAtual: tela.filtroFornecedor !== "" ? "f:" + tela.filtroFornecedor : tela.soOlhar ? "olhar" : ""
             Component.onCompleted: {
                 tela.listaNovas = lista
                 tela.botaoCadastrar = cadastrarBotao
-                tela.botaoDepois = depoisBotao
-                tela.filtrosNovas = Qt.binding(() => colNovas.filtrosApertados ? seletorFiltro.combo : pilulas)
+                tela.botaoDepois = Qt.binding(() => Tema.estreito ? depoisEstreito : depoisLargo)
             }
             Component.onDestruction: tela.listaNovas = null
 
-            Nota {
-                visible: !colNovas.baixa
-                Layout.fillWidth: true
-                Layout.leftMargin: Tema.margem
-                Layout.rightMargin: Tema.margem
-                wrapMode: Text.WordWrap
-                text: "Confira só os nomes. NCM, CEST, origem e custo vêm do XML e já estão preenchidos. A tecla Tab passa pela caixa de marcar e pelo nome de cada linha; o Espaço marca ou desmarca."
-            }
-            // 016 T039 (I4, D-T039-filtros): quando as pílulas não cabem numa linha (muitos fornecedores ou a janela
-            // estreita), elas empilhavam e a tabela ficava sem altura. Aí o mesmo filtro vira uma lista de escolha
-            // (a Selecao, a janelinha de cartões das listas comuns, T072): uma linha só, nada cortado.
-            Selecao {
-                id: seletorFiltro
-                objectName: "seletorFiltrosNovas"
-                visible: colNovas.filtrosApertados
-                rotulo: "Mostrar"
-                tituloDaEscolha: "Mostrar quais peças"
-                Layout.topMargin: 8
-                Layout.leftMargin: Tema.margem
-                Layout.rightMargin: Tema.margem
-                Layout.fillWidth: true
-                modelo: pilulas.modelo.map(o => o.nome)
-                indice: seletorFiltro.doAtual()
-                function doAtual() { return Math.max(0, pilulas.modelo.findIndex(o => o.id === pilulas.atual)) }
-                onEscolhido: {
-                    const id = pilulas.modelo[indice] ? pilulas.modelo[indice].id : ""
-                    // Na lista, escolher de novo o "olhar" já escolhido não o desliga (a pílula alterna; a lista, não).
-                    if (!(id === "olhar" && tela.soOlhar))
-                        tela.escolherFiltroNovas(id)
-                    // A escolha do ComboBox desfaz a ligação do índice; ela volta a seguir o filtro da tela.
-                    indice = Qt.binding(() => seletorFiltro.doAtual())
-                }
-            }
-            Pilulas {
-                id: pilulas
-                objectName: "filtrosNovas"
-                visible: !colNovas.filtrosApertados
-                Layout.topMargin: 8
-                Layout.leftMargin: Tema.margem
-                Layout.rightMargin: Tema.margem
-                Layout.fillWidth: true
-                pequenas: true
-                modelo: {
-                    void tela.versao
-                    const m = [{ id: "", nome: "Todos" }]
-                    if (tela.tri)
-                        for (const d of Object.keys(tela.tri.porFornecedor))
-                            if (tela.tri.porFornecedor[d].novas > 0)
-                                m.push({ id: "f:" + d, nome: tela.nomeDoFornecedor(d, tela.nomesFornecedor) })
-                    const v = tela.valeConferir()
-                    if (v > 0)
-                        m.push({ id: "olhar", nome: tela.pl(v, "Só o que merece um olhar", "Só os " + v + " que merecem um olhar") })
-                    return m
-                }
-                atual: tela.soOlhar ? "olhar" : tela.filtroFornecedor !== "" ? "f:" + tela.filtroFornecedor : ""
-                onEscolhido: id => tela.escolherFiltroNovas(id)
-            }
-
-            // O cabeçalho da tabela (só na janela larga; na estreita, cada linha é um cartão).
+            // Os fornecedores numa linha só ou, se não couberem, numa lista de escolha (I4, D-T039-filtros). Na janela estreita,
+            // "que merecem um olhar" é mais uma opção dela.
             RowLayout {
-                visible: !Tema.estreito
-                Layout.topMargin: 8
-                Layout.leftMargin: Tema.margem + 40
-                Layout.rightMargin: Tema.margem + 48
-                Layout.fillWidth: true
-                spacing: 8
-                Rotulo { text: "Nome da peça"; Layout.fillWidth: true }
-                Rotulo { text: "Código original"; Layout.preferredWidth: 110 }
-                Rotulo { text: "Fornecedor · código dele"; Layout.preferredWidth: 170 }
-                Rotulo { text: "NCM"; Layout.preferredWidth: 80 }
-                Rotulo { text: "CEST"; Layout.preferredWidth: 70 }
-                Rotulo { text: "Un."; Layout.preferredWidth: 40 }
-                Rotulo { text: "Custo"; Layout.preferredWidth: 80 }
+                id: linhaDosFiltros
+                readonly property bool cabe: !Tema.estreito && pilulas._soma + (olho.visible ? olho.implicitWidth + spacing : 0) <= colNovas.width - 2 * Tema.margem
+                Layout.topMargin: Tema.baixo ? 6 : 10
+                Layout.leftMargin: Tema.margem
+                Layout.rightMargin: Tema.margem
+                spacing: Tema.e4
+                Pilulas {
+                    id: pilulas
+                    objectName: "filtrosNovas"
+                    visible: linhaDosFiltros.cabe
+                    nome: "Quais peças mostrar"
+                    modelo: colNovas.opcoes
+                    atual: colNovas.filtroAtual
+                    onEscolhido: id => tela.escolherFiltroNovas(id)
+                }
+                Selecao {
+                    id: seletorFiltro
+                    objectName: "seletorFiltrosNovas"
+                    readonly property var todas: Tema.estreito && colNovas.fraseDoOlhar !== "" ? colNovas.opcoes.concat([{ id: "olhar", nome: colNovas.fraseDoOlhar }]) : colNovas.opcoes
+                    visible: !linhaDosFiltros.cabe
+                    tituloDaEscolha: "Mostrar quais peças"
+                    Layout.fillWidth: true
+                    modelo: todas.map(o => o.nome)
+                    indice: doAtual()
+                    function doAtual() { return Math.max(0, todas.findIndex(o => o.id === colNovas.filtroAtual)) }
+                    onEscolhido: {
+                        const o = todas[indice]
+                        // A escolha do ComboBox desfaz a ligação do índice; ela volta a seguir o filtro da tela.
+                        indice = Qt.binding(() => seletorFiltro.doAtual())
+                        if (o && o.id !== colNovas.filtroAtual)
+                            tela.escolherFiltroNovas(o.id)
+                    }
+                    combo.contentItem: Text {
+                        text: seletorFiltro.combo.displayText
+                        textFormat: Text.PlainText
+                        font: seletorFiltro.combo.font
+                        color: Tema.tinta
+                        leftPadding: 12
+                        rightPadding: 34
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                    }
+                    combo.implicitHeight: Math.max(40, Tema.toqueMinimo, combo.contentItem.implicitHeight + 12)
+                    combo.topInset: 0
+                }
+                PilulaDoOlhar {
+                    id: olho
+                    objectName: "soOlhar"
+                    visible: !Tema.estreito && colNovas.fraseDoOlhar !== ""
+                    text: colNovas.fraseDoOlhar
+                    onClicked: tela.escolherFiltroNovas(!tela.soOlhar ? "olhar" : tela.filtroFornecedor === "" ? "" : "f:" + tela.filtroFornecedor)
+                }
             }
 
-            ListView {
-                ArrastoLista {}
-                id: lista
-                objectName: "listaNovas"
-                Layout.topMargin: 8
+            SuperficieCartao {
+                id: quadro
+                Layout.topMargin: Tema.baixo ? 8 : 12
+                Layout.leftMargin: Tema.margem
+                Layout.rightMargin: Tema.margem
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                clip: true
-                model: modeloNovas
-                boundsBehavior: Flickable.StopAtBounds
-                highlightMoveDuration: Tema.duracaoPosicao(120)
-                ScrollBar.vertical: ScrollBar {}
-                onAtYEndChanged: if (atYEnd && count > 0) Qt.callLater(() => tela.deslizar(true))
-                onAtYBeginningChanged: if (atYBeginning && tela.inicioJanela > 0) Qt.callLater(() => tela.deslizar(false))
-                footer: FolgaDoFim { objectName: "fimDeListaNovas" }
-                delegate: Rectangle {
-                    id: linha
-                    required property string pid
-                    required property int posicao
-                    required property int index
-                    readonly property var info: tela.infoNovas[pid] || ({})
-                    readonly property var p: tela.dic[pid] || ({})
-                    readonly property bool marcadaAqui: tela.marcada(pid)
-                    readonly property bool descartada: tela.estaDescartada(pid)
-                    readonly property var ligada: tela.ligacaoDe(pid)
-                    readonly property string problema: tela.problemaDe(pid)
-                    property alias caixa: caixa
-                    property alias campoNome: campoNome
-                    width: ListView.view.width
-                    height: grade.implicitHeight + 16
-                    // V-6: a faixa do tema (no Planeta Roxo, as faixas roxas e o texto invertido pela palette.window).
-                    color: Tema.faixa(index % 2 === 1)
-                    palette.window: color
+                Layout.minimumHeight: 0
 
-                    GridLayout {
-                        id: grade
-                        x: Tema.margem
-                        y: 8
-                        width: parent.width - 2 * Tema.margem
-                        columns: Tema.estreito ? 2 : 3
-                        columnSpacing: 8
-                        rowSpacing: 4
+                CabecalhoLista {
+                    id: titulos
+                    visible: !colNovas.compacta
+                    x: 8
+                    y: 8
+                    width: quadro.width - 16
+                    raioDoQuadro: 16
+                    colunasDaLista: [{ largura: Tema.medida.alvo }, { titulo: "Nome da peça" }].concat(
+                        ["Código original", "Fornecedor · código dele", "NCM · CEST", "Un.", "Custo"].map((t, i) => ({ titulo: t, largura: colNovas.larguras[i], direita: i === 4 })))
+                    MarcarTodas {
+                        id: todasLarga
+                        objectName: titulos.visible ? "marcarTodas" : ""
+                        x: Tema.medida.folgaLinha
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                ListaBase {
+                    id: lista
+                    objectName: "listaNovas"
+                    // De onde se sai pelo começo e pelo fim da lista.
+                    readonly property Item marcarTodas: !colNovas.compacta ? todasLarga : headerItem ? headerItem.marcar : null
+                    readonly property Item mostrarMais: footerItem ? footerItem.botao : null
+                    readonly property bool noComeco: tela.inicioJanela === 0
+                    // Pela janela, e não pelo `count`: quando ela anda, saem e entram as mesmas 200 linhas, e o Qt não avisa.
+                    readonly property bool noFim: tela.inicioJanela + tela.tamanhoJanela >= tela.mostradas
+                    readonly property int faltam: tela.linhasDoFiltro.length - tela.mostradas
+                    x: 8
+                    y: titulos.visible ? titulos.y + titulos.height : 8
+                    width: quadro.width - 16
+                    height: Math.max(0, quadro.height - 8 - y)
+                    seguirMouse: false
+                    onAtYEndChanged: if (atYEnd && !noFim) Qt.callLater(tela.deslizar, true)
+                    onAtYBeginningChanged: if (atYBeginning && !noComeco) Qt.callLater(tela.deslizar, false)
+                    // Falso até a lista ir à linha em que a pessoa estava: antes disso, o alto dela não chega a ser visto.
+                    property bool noLugar: false
+                    onContentYChanged: Qt.callLater(tela.marcarAVista)
+                    onHeightChanged: Qt.callLater(tela.marcarAVista)
+                    Keys.forwardTo: [trazDeVolta, naLinhaQueVoltou]
 
-                        Marcar {
-                            id: caixa
-                            objectName: "caixaLinha" + linha.posicao
-                            Layout.alignment: Qt.AlignTop
-                            checked: linha.marcadaAqui
-                            onToggled: tela.alternar(linha.pid)
-                            Keys.onTabPressed: event => { campoNome.forceActiveFocus(); event.accepted = true }
-                            Keys.onBacktabPressed: event => { tela.focarLinha(linha.posicao - 1, "nome"); event.accepted = true }
-                            Keys.onReturnPressed: event => { tela.abrirAcoes(linha.pid); event.accepted = true }
-                            Keys.onEnterPressed: event => { tela.abrirAcoes(linha.pid); event.accepted = true }
-                            // Ao trocar a linha atual, a ListView dá o foco à raiz da linha (um Rectangle) e o tira
-                            // da caixa clicada; o foco volta para ela (sem isso o clique de mouse deixava o foco perdido).
-                            onActiveFocusChanged: if (activeFocus && lista.currentIndex !== linha.index) { lista.currentIndex = linha.index; caixa.forceActiveFocus() }
+                    // ---- A linha aberta ----
+                    // O cursor saiu da linha pelo mouse, ou foi para uma janelinha: ela continua aberta, para nada fugir de
+                    // baixo do ponteiro. Fecha quando se anda pelo teclado ou quando o ponteiro sai da lista.
+                    function continuaAberta() {
+                        const dono = ServicosDaTela.activeFocusItem
+                        return !tela.activeFocus || dono.focusReason === Qt.MouseFocusReason
+                    }
+                    function fecharAsOutras() {
+                        if (tela.activeFocus)
+                            for (const l of contentItem.children)
+                                if (l.aberta === true && !l.cursorNoNome)
+                                    l.aberta = false
+                    }
+                    HoverHandler {
+                        id: ponteiro
+                        onHoveredChanged: if (!hovered) lista.fecharAsOutras()
+                    }
+                    // Com o dedo não há ponteiro para sair da lista: as outras fecham logo depois do toque.
+                    Timer {
+                        id: depoisDoToque
+                        interval: 400
+                        onTriggered: if (!ponteiro.hovered) lista.fecharAsOutras()
+                    }
+
+                    header: Column {
+                        property alias marcar: todasEstreita
+                        readonly property bool aberto: colNovas.compacta && lista.noComeco
+                        width: lista.width
+                        visible: aberto
+                        height: aberto ? implicitHeight : 0
+                        // A frase ganha linhas quando a página recebe a largura dela: quem está no alto continua no alto.
+                        property real eraDe: 0
+                        onHeightChanged: {
+                            if (Math.abs(lista.contentY + eraDe) < 1)
+                                lista.contentY = -height
+                            eraDe = height
                         }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-                            TextField {
-                                id: campoNome
-                                objectName: "nomeLinha" + linha.posicao
-                                Layout.fillWidth: true
-                                text: tela.nomeDe(linha.pid)
-                                enabled: !linha.descartada && !linha.ligada
-                                font.strikeout: linha.descartada
-                                font.family: Tema.texto
-                                color: Tema.tinta
-                                selectByMouse: true
-                                background: Rectangle {
-                                    color: Tema.papel
-                                    radius: Tema.raioCampo
-                                    border.width: campoNome.activeFocus ? 2 : 1
-                                    border.color: linha.problema !== "" ? Tema.vermelho : campoNome.activeFocus ? Tema.principal : Tema.bordaCartao
-                                }
-                                onTextEdited: tela.mudarNome(linha.pid, text)
-                                Keys.onTabPressed: event => { tela.focarLinha(linha.posicao + 1, "caixa"); event.accepted = true }
-                                Keys.onBacktabPressed: event => { caixa.forceActiveFocus(); event.accepted = true }
-                                Keys.onReturnPressed: event => { tela.abrirAcoes(linha.pid); event.accepted = true }
-                                Keys.onEnterPressed: event => { tela.abrirAcoes(linha.pid); event.accepted = true }
-                                // O mesmo da caixa: o nome clicado fica com o foco depois de virar a linha atual.
-                                onActiveFocusChanged: if (activeFocus && lista.currentIndex !== linha.index) { lista.currentIndex = linha.index; campoNome.forceActiveFocus() }
-                            }
-                            Nota {
-                                visible: !!linha.info.noXml && linha.info.noXml !== tela.nomeDe(linha.pid)
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                text: "no XML: " + (linha.info.noXml || "")
-                            }
-                            Nota {
-                                readonly property bool ehAviso: true
-                                ProtecaoAviso {}
-                                visible: !!linha.info.valeConferir
-                                text: "nome abreviado: vale conferir"
-                            }
-                            Nota {
-                                readonly property bool ehAviso: true
-                                ProtecaoAviso {}
-                                objectName: "problemaLinha" + linha.posicao
-                                visible: linha.problema !== ""
-                                Layout.fillWidth: true
-                                wrapMode: Text.WordWrap
-                                color: Tema.vermelhoNo(linha.color)
-                                text: linha.problema
-                            }
-                            RowLayout {
-                                visible: linha.descartada || !!linha.ligada
-                                Layout.fillWidth: true
-                                Nota {
-                                    readonly property bool ehAviso: true
-                                    ProtecaoAviso { visible: !!linha.descartada }
-                                    Layout.fillWidth: true
-                                    wrapMode: Text.WordWrap
-                                    text: linha.descartada
-                                          ? "Será descartada. Ela não vira peça; na nota de compra, marque 'Não lançar' em Compras."
-                                          : linha.ligada ? "Será ligada a " + linha.ligada.codigo + " · " + linha.ligada.nome : ""
-                                }
-                                Botao {
-                                    tipo: "discreto"
-                                    text: "Voltar atrás"
-                                    onClicked: tela.voltarAtras(linha.pid)
-                                }
-                            }
-                            // Na janela estreita, os dados vão por baixo do nome, sem rolar para o lado.
-                            // Cada texto fica na largura da linha e quebra quando não cabe (um nome de fornecedor
-                            // comprido saía cortado na borda em 340 × 480; T039, parecer 2, I3).
-                            Flow {
-                                id: dadosEstreitos
-                                visible: Tema.estreito
-                                Layout.fillWidth: true
-                                spacing: 10
-                                Rotulo {
-                                    width: Math.min(implicitWidth, dadosEstreitos.width); wrapMode: Text.WrapAnywhere
-                                    text: "Código original: " + (linha.info.codigoOriginal || "—")
-                                }
-                                Rotulo {
-                                    objectName: Tema.estreito ? "fornecedorLinha" + linha.posicao : ""
-                                    width: Math.min(implicitWidth, dadosEstreitos.width); wrapMode: Text.Wrap
-                                    text: tela.nomeDoFornecedor(linha.p.fornecedorDocumento) + " · " + (linha.p.codigoFornecedor || "—")
-                                }
-                                Rotulo {
-                                    width: Math.min(implicitWidth, dadosEstreitos.width); wrapMode: Text.Wrap
-                                    text: "NCM " + (linha.p.ncm || "—") + " · CEST " + (linha.p.cest || "—")
-                                }
-                                Rotulo { text: "Un. " + (linha.p.unidade || "—") }
-                                Rotulo { objectName: "custoLinha" + linha.posicao; text: "Custo " + tela.dinheiro(linha.p.valorUnitario) }
-                            }
+                        Text {
+                            visible: Tema.estreito || Tema.baixo
+                            x: 14
+                            width: parent.width - 28
+                            topPadding: 6
+                            text: tela.fraseDasNovas
+                            textFormat: Text.PlainText
+                            font: Tema.letra.apoio
+                            wrapMode: Text.Wrap
+                            color: Tema.tintaSuaveNo(quadro.color)
                         }
-
-                        RowLayout {
-                            visible: !Tema.estreito
-                            Layout.alignment: Qt.AlignTop
-                            spacing: 8
-                            Rotulo { text: linha.info.codigoOriginal || "—"; Layout.preferredWidth: 110; elide: Text.ElideRight }
-                            Rotulo {
-                                text: tela.nomeDoFornecedor(linha.p.fornecedorDocumento) + " · " + (linha.p.codigoFornecedor || "—")
-                                Layout.preferredWidth: 170
-                                wrapMode: Text.WrapAnywhere
-                            }
-                            Rotulo { text: linha.p.ncm || "—"; Layout.preferredWidth: 80 }
-                            Rotulo { text: linha.p.cest || "—"; Layout.preferredWidth: 70 }
-                            Rotulo { text: linha.p.unidade || "—"; Layout.preferredWidth: 40 }
-                            Rotulo {
-                                objectName: Tema.estreito ? "" : "custoLinha" + linha.posicao
-                                text: tela.dinheiro(linha.p.valorUnitario)
-                                Layout.preferredWidth: 80
-                            }
-                            Botao {
-                                tipo: "discreto"
-                                text: "…"
-                                onClicked: tela.abrirAcoes(linha.pid)
-                            }
-                        }
-                        Botao {
-                            visible: Tema.estreito
-                            Layout.columnSpan: 2
-                            tipo: "discreto"
-                            text: "…"
-                            onClicked: tela.abrirAcoes(linha.pid)
+                        MarcarTodas {
+                            id: todasEstreita
+                            objectName: titulos.visible ? "" : "marcarTodas"
+                            x: 14
+                            width: parent.width - 28
+                            text: "Marcar todas"
                         }
                     }
+                    footer: Column {
+                        property alias botao: maisBotao
+                        width: lista.width
+                        topPadding: maisBotao.visible ? 6 : 0
+                        Botao {
+                            id: maisBotao
+                            objectName: "botaoMostrarMais"
+                            visible: lista.noFim && lista.faltam > 0
+                            x: 8
+                            tipo: "discreto"
+                            iconeNoFim: "baixo"
+                            text: "Mostrar mais (faltam " + lista.faltam + ")"
+                            onClicked: tela.mostrarMais()
+                            Keys.onTabPressed: (cadastrarBotao.enabled ? cadastrarBotao : tela.botaoDepois).forceActiveFocus(Qt.TabFocusReason)
+                            Keys.onBacktabPressed: tela.focarLinha(tela.mostradas - 1, "nome")
+                            Keys.onUpPressed: tela.focarLinha(tela.mostradas - 1, tela.campoNovas)
+                        }
+                        Text {
+                            visible: Tema.estreito && lista.noFim
+                            x: 14
+                            width: parent.width - 28
+                            topPadding: 8
+                            text: colNovas.oQueMudou + ". " + colNovas.explicacao
+                            textFormat: Text.PlainText
+                            font: Tema.letra.apoio
+                            wrapMode: Text.Wrap
+                            color: Tema.tintaSuaveNo(quadro.color)
+                        }
+                        // A última linha termina a uma margem da barra, contando a beirada do quadro.
+                        FolgaDoFim { objectName: "fimDeListaNovas"; height: Tema.margem - 8 }
+                    }
+
+                    model: modeloNovas
+                    delegate: LinhaBase {
+                        id: linha
+                        required property int index
+                        required property string chave
+                        // Quem confere se o clique caiu na linha que subiu lê o registro daqui.
+                        readonly property var modelData: ({ chave: chave })
+                        readonly property string pid: chave
+                        readonly property int posicao: tela.inicioJanela + index
+                        readonly property var info: tela.infoNovas[pid] || ({})
+                        readonly property var p: tela.dic[pid] || ({})
+                        readonly property bool marcadaAqui: tela.marcada(pid)
+                        readonly property bool descartada: tela.estaDescartada(pid)
+                        readonly property var ligada: tela.ligacaoDe(pid)
+                        readonly property bool decidida: descartada || !!ligada
+                        readonly property string problema: tela.problemaDe(pid)
+                        readonly property string nome: tela.nomeDe(pid)
+                        readonly property bool outroNoXml: !!info.noXml && info.noXml !== nome
+                        readonly property string deQuem: tela.nomeDoFornecedor(p.fornecedorDocumento, tela.nomesFornecedor) + " · " + (p.codigoFornecedor || "—")
+                        readonly property bool semCusto: !(Number(p.valorUnitario) > 0)
+                        readonly property string custo: semCusto ? "preço na hora" : tela.dinheiro(p.valorUnitario)
+                        property alias caixa: caixa
+                        property alias campoNome: campoNome
+                        ordemDaLinha: index
+                        nomeDaLinha: "Peça " + nome + ", de " + deQuem + ", " + custo
+                        onAbriuLinha: receberCursor("nome")
+
+                        // Cresce com o cursor no nome ou nos botões dela; com o mouse por cima, nunca.
+                        readonly property bool cursorNoNome: campoNome.activeFocus || acoes.activeFocus
+                        property bool aberta: false
+                        property double abriuPeloMouse: 0
+                        onCursorNoNomeChanged: {
+                            depoisDoToque.restart()
+                            if (!cursorNoNome) {
+                                aberta = aberta && lista.continuaAberta()
+                                return
+                            }
+                            const dono = ServicosDaTela.activeFocusItem
+                            if (!dono || dono.focusReason !== Qt.MouseFocusReason)
+                                lista.fecharAsOutras()
+                            else if (!aberta)
+                                abriuPeloMouse = Date.now()
+                            aberta = true
+                        }
+                        readonly property bool crescida: aberta && !decidida && !Tema.estreito
+                        property real extra: crescida ? 44 : 0
+                        Behavior on extra {
+                            enabled: !Tema.movimentoReduzido
+                            NumberAnimation { duration: Tema.duracaoPosicao(160); easing.type: Easing.OutCubic }
+                        }
+                        // Perto da borda de baixo, a lista acompanha: os botões aparecem inteiros.
+                        onExtraChanged: {
+                            const falta = y + base + extra - lista.contentY - lista.height
+                            if (cursorNoNome && crescida && falta > 0)
+                                lista.contentY += Math.min(falta, Math.max(0, y - lista.contentY))
+                        }
+                        // Uma peça sem nada para dizer embaixo do nome: ele fica no meio da linha, ao lado dos outros dados. Vale o que
+                        // veio do XML, e não o que se digita: o campo não sai do lugar no meio de uma letra.
+                        readonly property real folga: decidida || colNovas.compacta || info.valeConferir || info.noXml !== info.nomeProposto ? 0 : 14
+                        readonly property real base: Math.max(decidida ? 56 : 72, coluna.height + 10 + folga, dados.item ? dados.item.alto + 10 : 0)
+                        implicitHeight: base + extra
+
+                        function receberCursor(onde) {
+                            const c = onde === "nome" && !decidida ? campoNome : caixa
+                            if (c === campoNome && c.cursorPosition === 0)
+                                c.cursorPosition = c.length
+                            c.forceActiveFocus(Qt.TabFocusReason)
+                            // O cursor que sai da lista e volta no mesmo instante cai na linha: a segunda vez o põe no lugar pedido.
+                            if (!c.activeFocus)
+                                c.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        // A linha já nasce com a altura dela. Se só crescesse no quadro seguinte, quem pula para longe perderia de vista o
+                        // lugar pedido.
+                        Component.onCompleted: {
+                            embaixoDoNome.forceLayout()
+                            if (dadosEmbaixo.item)
+                                dadosEmbaixo.item.forceLayout()
+                            coluna.forceLayout()
+                        }
+                        // O Tab: a caixa, o nome, os botões da linha e a linha seguinte.
+                        function depoisDoNome() {
+                            const b = acoes.item ? acoes.item.primeiro : mais.item || decisao.item
+                            if (b)
+                                b.forceActiveFocus(Qt.TabFocusReason)
+                            else
+                                tela.focarLinha(posicao + 1, "caixa")
+                        }
+                        function andar(passo, onde) {
+                            const i = posicao + passo
+                            if (i >= 0 && (i < tela.mostradas || lista.faltam > 0))
+                                tela.focarLinha(Math.min(i, tela.mostradas), onde)
+                        }
+                        Keys.onPressed: e => {
+                            const tudo = tela.mostradas + 1
+                            const passo = {[Qt.Key_Down]: 1, [Qt.Key_Up]: -1, [Qt.Key_PageDown]: 8, [Qt.Key_PageUp]: -8,
+                                           [Qt.Key_End]: tudo, [Qt.Key_Home]: -tudo}[e.key]
+                            if (passo === undefined || e.modifiers & ~Qt.KeypadModifier || campoNome.activeFocus)
+                                return
+                            e.accepted = true
+                            if (Math.abs(passo) === 1)
+                                andar(passo, caixa.activeFocus || cursorNaLinha ? "caixa" : "nome")
+                            else
+                                tela.focarLinha(Math.max(0, Math.min(tela.mostradas - 1, posicao + passo)), "caixa")
+                        }
+
+                        Item {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            Marcar {
+                                id: caixa
+                                objectName: "caixaLinha" + linha.posicao
+                                y: linha.decidida ? (linha.base - height) / 2 : 2 + linha.folga
+                                width: Math.max(Tema.medida.alvo, Tema.toqueMinimo)
+                                checked: linha.marcadaAqui
+                                activeFocusOnTab: linha.entraNoTab
+                                Accessible.name: "Cadastrar " + linha.nome
+                                onToggled: {
+                                    // O segundo clique de um duplo clique em "Mostrar mais" cai na linha que apareceu ali.
+                                    if (Date.now() - tela.mostrouEm > 400)
+                                        tela.alternar(linha.pid)
+                                    checked = Qt.binding(() => linha.marcadaAqui)
+                                }
+                                onActiveFocusChanged: if (activeFocus) {
+                                    lista.irParaLinha(linha.index, true)
+                                    tela.anotarLinha(linha.pid, "caixa")
+                                }
+                                Keys.onTabPressed: linha.decidida ? linha.depoisDoNome() : linha.receberCursor("nome")
+                                Keys.onBacktabPressed: tela.focarLinha(linha.posicao - 1, "nome")
+                                Keys.onReturnPressed: e => linha.enter(e)
+                                Keys.onEnterPressed: e => linha.enter(e)
+                            }
+                            Column {
+                                id: coluna
+                                x: caixa.width + (Tema.estreito ? 4 : Tema.medida.vaoLinha)
+                                y: 5 + linha.folga
+                                width: parent.width - x - (dados.item ? dados.width + Tema.medida.vaoLinha : 0) - (mais.item ? mais.width + 4 : 0)
+                                       - (decisao.item ? decisao.width + 8 : 0)
+                                spacing: 2
+                                TextArea {
+                                    id: campoNome
+                                    objectName: "nomeLinha" + linha.posicao
+                                    visible: !linha.decidida
+                                    width: parent.width
+                                    leftPadding: 11
+                                    rightPadding: 11
+                                    topPadding: 6
+                                    bottomPadding: 6
+                                    textFormat: TextEdit.PlainText
+                                    wrapMode: TextEdit.Wrap
+                                    font: Tema.letra.corpo
+                                    color: Tema.tinta
+                                    selectByMouse: true
+                                    activeFocusOnTab: linha.entraNoTab
+                                    text: linha.nome
+                                    Accessible.name: "Nome da peça"
+                                    Accessible.description: linha.problema
+                                    background: MolduraCampo {
+                                        superficie: linha.corDoFundo
+                                        estado: linha.problema !== "" ? "invalido" : campoNome.activeFocus ? "focado" : "normal"
+                                    }
+                                    // Pelo menu do botão direito o campo muda sem foco (como em AreaTexto.qml).
+                                    onTextChanged: if ((activeFocus || canUndo || canRedo) && text !== tela.nomeDe(linha.pid))
+                                        tela.mudarNome(linha.pid, text)
+                                    onActiveFocusChanged: if (activeFocus) {
+                                        lista.irParaLinha(linha.index, true)
+                                        tela.anotarLinha(linha.pid, "nome")
+                                    }
+                                    Keys.priority: Keys.BeforeItem
+                                    Keys.onTabPressed: linha.depoisDoNome()
+                                    Keys.onBacktabPressed: linha.receberCursor("caixa")
+                                    Keys.onReturnPressed: e => linha.enter(e)
+                                    Keys.onEnterPressed: e => linha.enter(e)
+                                    // Dentro de um nome de duas linhas, as setas andam no texto; na borda dele, vão à outra peça.
+                                    Keys.onPressed: e => {
+                                        const desce = e.key === Qt.Key_Down
+                                        if ((!desce && e.key !== Qt.Key_Up) || e.modifiers & ~Qt.KeypadModifier
+                                                || positionToRectangle(desce ? length : 0).y !== cursorRectangle.y)
+                                            return
+                                        e.accepted = true
+                                        linha.andar(desce ? 1 : -1, "nome")
+                                    }
+                                }
+                                Flow {
+                                    id: embaixoDoNome
+                                    visible: !linha.decidida && (!!linha.info.valeConferir || linha.outroNoXml)
+                                    width: parent.width
+                                    spacing: 8
+                                    Chip {
+                                        objectName: "abreviadoLinha" + linha.posicao
+                                        texto: linha.info.valeConferir ? "nome abreviado: vale conferir" : ""
+                                        funcao: "atencao"
+                                    }
+                                    DadoEmbaixo {
+                                        objectName: "noXmlLinha" + linha.posicao
+                                        visible: linha.outroNoXml
+                                        text: "no XML: " + (linha.info.noXml || "")
+                                        color: linha.corDoApoio
+                                    }
+                                }
+                                Loader {
+                                    active: linha.problema !== ""
+                                    visible: active
+                                    width: parent.width
+                                    sourceComponent: DadoDaPeca {
+                                        readonly property bool ehAviso: true
+                                        ProtecaoAviso {}
+                                        objectName: "problemaLinha" + linha.posicao
+                                        text: linha.problema
+                                        color: Tema.vermelhoNo(linha.corDoFundo)
+                                    }
+                                }
+                                // Já decidida: a linha recolhe, e o que vai acontecer com a peça fica escrito.
+                                Loader {
+                                    active: linha.decidida
+                                    visible: active
+                                    width: parent.width
+                                    sourceComponent: Column {
+                                        DadoDaPeca {
+                                            objectName: "nomeDecidida" + linha.posicao
+                                            width: parent.width
+                                            text: linha.nome
+                                            font: Tema.letra.corpo
+                                            color: linha.corDoTexto
+                                        }
+                                        DadoDaPeca {
+                                            objectName: "decisaoLinha" + linha.posicao
+                                            width: parent.width
+                                            text: linha.descartada ? "Descartada. Na nota de compra, marque 'Não lançar' em Compras."
+                                                : linha.ligada ? "Ligada à peça " + linha.ligada.codigo + " · " + linha.ligada.nome : ""
+                                            color: linha.corDoApoio
+                                        }
+                                    }
+                                }
+                                Loader {
+                                    id: dadosEmbaixo
+                                    active: colNovas.compacta && !linha.decidida
+                                    visible: active
+                                    width: parent.width
+                                    sourceComponent: Flow {
+                                        DadoEmbaixo { text: "Código original: " + (linha.info.codigoOriginal || "—"); color: linha.corDoTexto }
+                                        DadoEmbaixo { objectName: "fornecedorLinha" + linha.posicao; text: linha.deQuem; color: linha.corDoTexto }
+                                        DadoEmbaixo { text: "NCM " + (linha.p.ncm || "—") + " · CEST " + (linha.p.cest || "—"); color: linha.corDoTexto }
+                                        DadoEmbaixo { text: "Un. " + (linha.p.unidade || "—"); color: linha.corDoTexto }
+                                        DadoEmbaixo { objectName: "custoLinha" + linha.posicao; text: linha.semCusto ? linha.custo : "Custo " + linha.custo; color: linha.corDoTexto }
+                                    }
+                                }
+                            }
+                            // Os dados do XML, nas colunas do cabeçalho.
+                            Loader {
+                                id: dados
+                                active: !colNovas.compacta && !linha.decidida
+                                anchors.right: parent.right
+                                height: linha.base
+                                sourceComponent: Row {
+                                    readonly property real alto: Math.max(original.implicitHeight, quem.implicitHeight, fiscal.implicitHeight, quanto.implicitHeight)
+                                    spacing: Tema.medida.vaoLinha
+                                    DadoDaPeca { id: original; width: colNovas.larguras[0]; height: parent.height; text: linha.info.codigoOriginal || "—"; color: linha.corDoTexto }
+                                    DadoDaPeca { id: quem; objectName: "fornecedorLinha" + linha.posicao; width: colNovas.larguras[1]; height: parent.height; text: linha.deQuem; color: linha.corDoTexto }
+                                    DadoDaPeca { id: fiscal; width: colNovas.larguras[2]; height: parent.height; text: (linha.p.ncm || "—") + " · " + (linha.p.cest || "—"); color: linha.corDoTexto }
+                                    DadoDaPeca { width: colNovas.larguras[3]; height: parent.height; text: linha.p.unidade || "—"; color: linha.corDoTexto }
+                                    DadoDaPeca {
+                                        id: quanto
+                                        objectName: "custoLinha" + linha.posicao
+                                        width: colNovas.larguras[4]
+                                        height: parent.height
+                                        text: linha.custo
+                                        font: linha.semCusto ? Tema.letra.apoio : Tema.letra.rotulo
+                                        horizontalAlignment: Text.AlignRight
+                                        color: linha.corDoTexto
+                                    }
+                                }
+                            }
+                            // Na janela estreita a linha não cresce: os dois botões ficam numa janelinha.
+                            Loader {
+                                id: mais
+                                active: Tema.estreito && !linha.decidida
+                                anchors.right: parent.right
+                                y: 2
+                                sourceComponent: Botao {
+                                    objectName: "maisLinha" + linha.posicao
+                                    tipo: "discreto"
+                                    pequeno: true
+                                    text: "…"
+                                    Accessible.name: "Não é peça nova?"
+                                    activeFocusOnTab: linha.entraNoTab
+                                    onClicked: tela.abrirAcoes(linha.pid)
+                                    Keys.onTabPressed: tela.focarLinha(linha.posicao + 1, "caixa")
+                                    Keys.onBacktabPressed: linha.receberCursor("nome")
+                                }
+                            }
+                            Loader {
+                                id: decisao
+                                active: linha.decidida
+                                anchors.right: parent.right
+                                y: (linha.base - height) / 2
+                                sourceComponent: Botao {
+                                    objectName: "voltarAtrasLinha" + linha.posicao
+                                    tipo: "discreto"
+                                    pequeno: true
+                                    text: "Voltar atrás"
+                                    activeFocusOnTab: linha.entraNoTab
+                                    onClicked: {
+                                        tela.voltarAtras(linha.pid)
+                                        linha.receberCursor("nome")
+                                    }
+                                    Keys.onTabPressed: tela.focarLinha(linha.posicao + 1, "caixa")
+                                    Keys.onBacktabPressed: linha.receberCursor("caixa")
+                                }
+                            }
+                            // A linha aberta: o que fazer quando não é peça nova.
+                            Loader {
+                                id: acoes
+                                active: linha.crescida || linha.extra > 0
+                                x: coluna.x
+                                y: linha.base - 2
+                                width: parent.width - x
+                                height: linha.extra
+                                clip: linha.extra < 44
+                                sourceComponent: Row {
+                                    readonly property Item primeiro: jaExiste
+                                    // O segundo clique de um duplo clique no nome de cima cai aqui, depois de a linha crescer.
+                                    function deProposito() { return Date.now() - linha.abriuPeloMouse > 400 }
+                                    spacing: Tema.e2
+                                    DadoDaPeca { anchors.verticalCenter: parent.verticalCenter; text: "Não é peça nova?"; color: linha.corDoApoio; rightPadding: 4 }
+                                    Botao {
+                                        id: jaExiste
+                                        objectName: "jaExisteLinha" + linha.posicao
+                                        tipo: "secundario"
+                                        pequeno: true
+                                        text: "Já existe: escolher a peça"
+                                        activeFocusOnTab: linha.entraNoTab
+                                        onClicked: if (parent.deProposito()) tela.escolherExistente(linha.pid)
+                                        Keys.onTabPressed: descartarBotao.forceActiveFocus(Qt.TabFocusReason)
+                                        Keys.onBacktabPressed: linha.receberCursor("nome")
+                                    }
+                                    Botao {
+                                        id: descartarBotao
+                                        objectName: "descartarLinha" + linha.posicao
+                                        tipo: "secundario"
+                                        pequeno: true
+                                        text: "Não é peça de revenda: descartar"
+                                        activeFocusOnTab: linha.entraNoTab
+                                        onClicked: if (parent.deProposito()) {
+                                            linha.receberCursor("caixa")
+                                            tela.descartar(linha.pid)
+                                        }
+                                        Keys.onTabPressed: tela.focarLinha(linha.posicao + 1, "caixa")
+                                        Keys.onBacktabPressed: jaExiste.forceActiveFocus(Qt.BacktabFocusReason)
+                                    }
+                                }
+                            }
+                        }
+                        // Na caixa, o Enter vai ao nome dela; no nome, ao próximo. Tecla presa vale uma vez.
+                        function enter(e) {
+                            e.accepted = true
+                            if (e.isAutoRepeat)
+                                return
+                            if (caixa.activeFocus && !decidida)
+                                receberCursor("nome")
+                            else
+                                tela.proximoNome(posicao)
+                        }
+                    }
+                }
+                // Quem digitava rolou para tão longe que a linha saiu da lista: a tecla traz a linha e o cursor de volta e chega a
+                // eles inteira, como se nunca tivessem saído (uma letra, o Apagar, o Tab, colar). O Esc é da página, e as que só
+                // acompanham outra tecla não trazem nada.
+                Item {
+                    id: trazDeVolta
+                    readonly property var naoTrazem: [Qt.Key_Escape, Qt.Key_Back, Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_AltGr,
+                                                      Qt.Key_Meta, Qt.Key_CapsLock, Qt.Key_NumLock]
+                    Keys.onPressed: e => {
+                        e.accepted = false
+                        naLinhaQueVoltou.aQuem = []
+                        if (lista.currentItem || tela.linhaNovas === "" || ServicosDaTela.activeFocusItem !== lista || naoTrazem.includes(e.key))
+                            return
+                        tela.voltarALinha()
+                        if (lista.currentItem) {
+                            naLinhaQueVoltou.aQuem = [ServicosDaTela.activeFocusItem, lista.currentItem]
+                            Qt.callLater(naLinhaQueVoltou.pronto)
+                        }
+                    }
+                }
+                Item {
+                    id: naLinhaQueVoltou
+                    property var aQuem: []
+                    function pronto() { aQuem = [] }
+                    Keys.forwardTo: aQuem
                 }
             }
 
             // A barra de baixo, presa.
-            Item {
+            BarraDeAcoes {
+                id: barra
                 objectName: "barraNovas"
-                Layout.fillWidth: true
-                implicitHeight: barra.implicitHeight + 10 + Tema.margem
-                SuperficieCartao {
-                    objectName: "barraNovasCartao"
-                    anchors.fill: parent
-                    anchors.bottomMargin: Tema.alturaSombraCartao
-                    ColumnLayout {
-                        id: barra
-                        x: Tema.margem
-                        y: 10
-                        width: parent.width - 2 * Tema.margem
-                        spacing: 6
-                        readonly property var c: tela.contagemNovas()
-                        Rotulo {
-                            objectName: "contagemNovas"
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: {
-                                const c = barra.c
-                                const p = [tela.pl(c.marcadas, "1 marcada", c.marcadas + " marcadas")]
-                                if (c.mudados > 0)
-                                    p.push(tela.pl(c.mudados, "1 nome mudado por você", c.mudados + " nomes mudados por você"))
-                                return p.join(" · ")
-                            }
-                        }
-                        Nota {
-                            visible: !colNovas.baixa
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: "Cada peça nasce com o código do fornecedor ligado a ela. Na próxima nota, o Rustinho já reconhece sozinho."
-                        }
-                        Nota {
-                            objectName: "avisoDescarte"
-                            readonly property bool ehAviso: true
-                            ProtecaoAviso {}
-                            visible: barra.c.descartes > 0 && !(tela.janela.estado.usuario && tela.janela.estado.usuario.gerente)
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: tela.pl(barra.c.descartes, "Para descartar 1 item, um gerente precisa confirmar.",
-                                          "Para descartar " + barra.c.descartes + " itens, um gerente precisa confirmar.")
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            layoutDirection: Qt.RightToLeft
-                            Botao {
-                                id: cadastrarBotao
-                                objectName: "botaoCadastrar"
-                                visible: barra.c.marcadas > 0
-                                text: barra.c.problemas > 0
-                                      ? tela.pl(barra.c.problemas, "Falta conferir 1 linha", "Falta conferir " + barra.c.problemas + " linhas")
-                                      : tela.pl(barra.c.marcadas, "Cadastrar a peça", "Cadastrar as " + barra.c.marcadas + " peças")
-                                onClicked: tela.cadastrar()
-                            }
-                            Botao {
-                                id: depoisBotao
-                                objectName: "botaoDepois"
-                                tipo: "secundario"
-                                text: "Deixar para depois"
-                                onClicked: tela.irPara("triagem")
-                            }
+                nomeDoCartao: "barraNovasCartao"
+                readonly property var c: colNovas.c
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Text {
+                        objectName: "contagemNovas"
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.family: Tema.texto
+                        font.pixelSize: Tema.letra.corpo.pixelSize
+                        font.weight: Font.DemiBold
+                        color: Tema.tintaNo(palette.window)
+                        text: {
+                            const m = tela.pl(barra.c.marcadas, "1 marcada", barra.c.marcadas + " marcadas")
+                            return Tema.estreito ? m : m + " · " + colNovas.oQueMudou
                         }
                     }
+                    Botao {
+                        id: depoisEstreito
+                        visible: Tema.estreito
+                        objectName: visible ? "botaoDepois" : ""
+                        tipo: "discreto"
+                        text: "Deixar para depois"
+                        onClicked: tela.irPara("triagem")
+                    }
                 }
+                Nota {
+                    visible: !Tema.estreito
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: colNovas.explicacao
+                }
+                Nota {
+                    objectName: "avisoDescarte"
+                    readonly property bool ehAviso: true
+                    ProtecaoAviso {}
+                    visible: barra.c.descartes > 0 && !colNovas.gerente
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: tela.pl(barra.c.descartes, "Para descartar 1 item, um gerente precisa confirmar.",
+                                  "Para descartar " + barra.c.descartes + " itens, um gerente precisa confirmar.")
+                }
+                acoes: [
+                    Botao {
+                        id: cadastrarBotao
+                        objectName: "botaoCadastrar"
+                        enabled: barra.c.marcadas > 0
+                        motivoDesabilitado: "Marque pelo menos uma peça."
+                        icone: barra.c.problemas > 0 ? "" : "check"
+                        text: barra.c.problemas > 0 ? tela.pl(barra.c.problemas, "Falta conferir 1 linha", "Falta conferir " + barra.c.problemas + " linhas")
+                            : barra.c.marcadas === 0 ? "Cadastrar as peças"
+                            : barra.c.criar === 0 ? tela.pl(barra.c.marcadas, "Gravar a decisão", "Gravar as " + barra.c.marcadas + " decisões")
+                            : tela.pl(barra.c.criar, "Cadastrar a peça", "Cadastrar as " + barra.c.criar + " peças")
+                        onClicked: tela.cadastrar()
+                        Keys.onBacktabPressed: tela.focarFimDaLista()
+                    },
+                    Botao {
+                        id: depoisLargo
+                        visible: !Tema.estreito
+                        objectName: visible ? "botaoDepois" : ""
+                        tipo: "discreto"
+                        text: "Deixar para depois"
+                        onClicked: tela.irPara("triagem")
+                    }
+                ]
             }
         }
     }
 
+    // De volta da barra: ao "Mostrar mais" ou, sem ele, à última linha.
+    function focarFimDaLista() {
+        if (mostradas < linhasDoFiltro.length)
+            focarLinha(mostradas, "caixa")
+        else
+            focarLinha(mostradas - 1, "nome")
+    }
+    function escolherExistente(id) {
+        const p = dic[id] || {}
+        escolherPeca.paraEscolha = false
+        escolherPeca.pid = id
+        escolherPeca.abrirCom(referenciaDe(id), primeiraPalavra(p.descricao || (infoNovas[id] ? infoNovas[id].noXml : "")))
+    }
     function abrirAcoes(pid) {
         painelAcoes.pid = pid
         painelAcoes.open()
@@ -1964,13 +3182,8 @@ FocusScope {
                 tipo: "secundario"
                 text: "Já existe: escolher a peça"
                 onClicked: {
-                    const id = painelAcoes.pid
-                    const p = tela.dic[id] || {}
                     painelAcoes.close()
-                    escolherPeca.paraEscolha = false
-                    escolherPeca.pid = id
-                    escolherPeca.abrirCom(tela.referenciaDe(id),
-                                          tela.primeiraPalavra(p.descricao || (tela.infoNovas[id] ? tela.infoNovas[id].noXml : "")))
+                    tela.escolherExistente(painelAcoes.pid)
                 }
             }
             Botao {
@@ -1978,7 +3191,11 @@ FocusScope {
                 Layout.fillWidth: true
                 tipo: "perigo"
                 text: "Não é peça de revenda: descartar"
-                onClicked: { tela.descartar(painelAcoes.pid); painelAcoes.close() }
+                onClicked: {
+                    tela.descartar(painelAcoes.pid)
+                    painelAcoes.close()
+                    Qt.callLater(tela.irALinha, painelAcoes.pid, "caixa")
+                }
             }
         }
     }
@@ -1989,12 +3206,15 @@ FocusScope {
         property string pid: ""
         onEscolhida: produtoId => {
             if (paraEscolha) {
-                const f = tela.ficha(produtoId)
-                tela.buscada = { produtoId: produtoId, codigo: f ? f.codigo : "", nome: f ? f.nome : "" }
+                tela.buscada = tela.pecaBuscada(produtoId)
+                tela.erroEscolha = tela.buscada ? "" : tela.pecaQueSumiu
+                tela.anotarEscolha()
             } else {
                 tela.ligar(pid, produtoId)
             }
             close()
+            if (!paraEscolha)
+                Qt.callLater(tela.irALinha, pid, "caixa")
         }
     }
 
@@ -2029,10 +3249,10 @@ FocusScope {
                         to: Math.max(1, tela.escolhas().length)
                         value: tela.indiceEscolha + 1
                     }
-                    Titulo {
+                    TituloXml {
                         objectName: "perguntaEscolha"
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: {
                             const i = pagEsc.it
                             if (!i) return ""
@@ -2045,16 +3265,22 @@ FocusScope {
                         Layout.fillWidth: true
                         titulo: "O QUE VEIO NO XML"
                         readonly property var p: pagEsc.p
-                        Titulo { Layout.fillWidth: true; wrapMode: Text.WordWrap; text: pagEsc.p.descricao || "" }
-                        Flow {
+                        TituloXml { Layout.fillWidth: true; wrapMode: Text.Wrap; text: pagEsc.p.descricao || "" }
+                        ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 14
-                            Rotulo { text: "Fornecedor: " + tela.nomeDoFornecedor(pagEsc.p.fornecedorDocumento) }
-                            Rotulo { text: "Nota: " + (pagEsc.p.numeroNfe || "—") }
-                            Rotulo { text: "Código no fornecedor: " + (pagEsc.p.codigoFornecedor || "—") }
-                            Rotulo { text: "Código de barras: " + (tela.codigosDeBarras(pagEsc.p.gtins).join(", ") || "—") }
-                            Rotulo { text: "NCM · CEST: " + (pagEsc.p.ncm || "—") + " · " + (pagEsc.p.cest || "—") }
-                            Rotulo {
+                            DadoXml { Layout.fillWidth: true; text: "Fornecedor: " + tela.nomeDoFornecedor(pagEsc.p.fornecedorDocumento) }
+                            DadoXml { Layout.fillWidth: true;
+                                objectName: "chaveDaNota"
+                                readonly property string chave: pagEsc.p.chaveNfe || tela.chaveNfe
+                                visible: chave !== ""
+                                text: "Chave da nota: " + Tema.sigilo(chave)
+                            }
+                            DadoXml { Layout.fillWidth: true; text: "Nota: " + (pagEsc.p.numeroNfe || "—") }
+                            DadoXml { Layout.fillWidth: true; text: "Código no fornecedor: " + (pagEsc.p.codigoFornecedor || "—") }
+                            DadoXml { Layout.fillWidth: true; text: "Código de barras: " + (tela.codigosDeBarras(pagEsc.p.gtins).join(", ") || "—") }
+                            DadoXml { Layout.fillWidth: true; text: "NCM · CEST: " + (pagEsc.p.ncm || "—") + " · " + (pagEsc.p.cest || "—") }
+                            DadoXml { Layout.fillWidth: true;
                                 objectName: "valorEscolha"
                                 text: "Quantidade · valor: " + (pagEsc.p.quantidade || "—") + " · " + tela.dinheiro(pagEsc.p.valorUnitario)
                             }
@@ -2069,7 +3295,7 @@ FocusScope {
                             Layout.fillWidth: true
                             readonly property var f: tela.ficha(modelData.id)
                             readonly property var px: tela.dic[tela.itemEscolha() ? tela.itemEscolha().pendenciaId : ""] || ({})
-                            titulo: modelData.codigo !== "" ? modelData.codigo + " · " + modelData.nome : "Peça não encontrada"
+                            DadoXml { Layout.fillWidth: true; text: modelData.codigo !== "" ? modelData.codigo + " · " + modelData.nome : "Peça não encontrada" }
                             Flow {
                                 Layout.fillWidth: true
                                 spacing: 14
@@ -2079,7 +3305,7 @@ FocusScope {
                                         { r: "NCM", v: tela.compara(cand.px.ncm, cand.f ? cand.f.ncm : "") },
                                         { r: "Unidade", v: tela.compara(cand.px.unidade, cand.f ? cand.f.unidade : "") }
                                     ]
-                                    delegate: Rotulo {
+                                    delegate: DadoXml {
                                         required property var modelData
                                         text: modelData.r + ": " + modelData.v
                                         color: modelData.v === "igual" ? Tema.verdeEscuroNo(palette.window)
@@ -2122,20 +3348,20 @@ FocusScope {
                                     y: 12
                                     width: parent.width - 24
                                     spacing: 6
-                                    Titulo {
+                                    TituloXml {
                                         Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
+                                        wrapMode: Text.Wrap
                                         text: (opcao.index + 1) + "  " + opcao.modelData.titulo + (opcao.marcadaAqui ? "  ✓" : "")
                                     }
                                     Nota {
                                         Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
+                                        wrapMode: Text.Wrap
                                         text: opcao.modelData.consequencia
                                     }
-                                    Rotulo {
+                                    DadoXml {
                                         visible: opcao.modelData.acao === "buscar" && opcao.marcadaAqui && !!tela.buscada
                                         Layout.fillWidth: true
-                                        wrapMode: Text.WordWrap
+                                        wrapMode: Text.Wrap
                                         text: tela.buscada ? "→ " + tela.buscada.codigo + " · " + tela.buscada.nome : ""
                                     }
                                 }
@@ -2148,66 +3374,50 @@ FocusScope {
                         objectName: "erroEscolha"
                         visible: tela.erroEscolha !== ""
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         color: Tema.vermelhoNo(Tema.fundo)
                         text: tela.erroEscolha
                     }
                 }
             }
 
-            Item {
+            BarraDeAcoes {
                 objectName: "barraEscolhas"
-                Layout.fillWidth: true
-                implicitHeight: barraE.implicitHeight + 20
-                SuperficieCartao {
-                    objectName: "barraEscolhasCartao"
-                    anchors.fill: parent
-                    anchors.bottomMargin: Tema.alturaSombraCartao
-                    ColumnLayout {
-                        id: barraE
-                        x: Tema.margem
-                        y: 10
-                        width: parent.width - 2 * Tema.margem
-                        spacing: 6
-                        Nota {
-                            visible: pagEsc.outros.length === 0
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                            text: "Teclas 1, 2 e 3 escolhem. Enter vai para a próxima. Nada é gravado antes de você avançar."
-                        }
-                        Marcar {
-                            objectName: "fazerNosIguais"
-                            visible: pagEsc.outros.length > 0
-                            readonly property int n: pagEsc.outros.length
-                            text: n === 1 ? "Fazer o mesmo no outro igual" : "Fazer o mesmo nos outros " + n + " iguais"
-                            checked: tela.fazerNosIguais
-                            onToggled: tela.fazerNosIguais = checked
-                        }
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 8
-                            layoutDirection: Qt.RightToLeft
-                            Botao {
-                                objectName: "botaoProxima"
-                                text: tela.indiceEscolha >= tela.escolhas().length - 1 ? "Concluir →" : "Próxima →"
-                                onClicked: tela.proxima()
-                            }
-                            Botao {
-                                objectName: "botaoPular"
-                                tipo: "secundario"
-                                text: "Pular por enquanto"
-                                onClicked: tela.pular()
-                            }
-                            Botao {
-                                objectName: "botaoAnterior"
-                                visible: tela.indiceEscolha > 0
-                                tipo: "discreto"
-                                text: "Anterior"
-                                onClicked: tela.anterior()
-                            }
-                        }
-                    }
+                nomeDoCartao: "barraEscolhasCartao"
+                Nota {
+                    visible: pagEsc.outros.length === 0
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: "Teclas 1, 2 e 3 escolhem. Enter vai para a próxima. Nada é gravado antes de você avançar."
                 }
+                Marcar {
+                    objectName: "fazerNosIguais"
+                    visible: pagEsc.outros.length > 0
+                    readonly property int n: pagEsc.outros.length
+                    text: n === 1 ? "Fazer o mesmo no outro igual" : "Fazer o mesmo nos outros " + n + " iguais"
+                    checked: tela.fazerNosIguais
+                    onToggled: { tela.fazerNosIguais = checked; tela.anotarEscolha() }
+                }
+                acoes: [
+                    Botao {
+                        objectName: "botaoProxima"
+                        text: tela.indiceEscolha >= tela.escolhas().length - 1 ? "Concluir →" : "Próxima →"
+                        onClicked: tela.proxima()
+                    },
+                    Botao {
+                        objectName: "botaoPular"
+                        tipo: "secundario"
+                        text: "Pular por enquanto"
+                        onClicked: tela.pular()
+                    },
+                    Botao {
+                        objectName: "botaoAnterior"
+                        visible: tela.indiceEscolha > 0
+                        tipo: "discreto"
+                        text: "Anterior"
+                        onClicked: tela.anterior()
+                    }
+                ]
             }
         }
     }
@@ -2218,19 +3428,34 @@ FocusScope {
         titulo: outros.length === 1 ? "Fazer o mesmo neste?" : "Fazer o mesmo nestes " + outros.length + "?"
         contentItem: ColumnLayout {
             spacing: 10
-            Repeater {
-                model: painelGrupo.outros.slice(0, 30)
-                delegate: Nota {
-                    required property var modelData
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    readonly property var p: tela.dic[modelData.pendenciaId] || ({})
-                    text: (p.descricao || "") + " · " + tela.nomeDoFornecedor(p.fornecedorDocumento) + " · " + (p.codigoFornecedor || "")
+            Flickable {
+                ArrastoLista {}
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                implicitHeight: Math.min(grupo.implicitHeight, painelGrupo.alturaMaxima * 0.45)
+                contentHeight: grupo.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                ColumnLayout {
+                    id: grupo
+                    width: parent.width - 10
+                    spacing: 10
+                    Repeater {
+                        model: painelGrupo.outros.slice(0, 30)
+                        delegate: Nota {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            readonly property var p: tela.dic[modelData.pendenciaId] || ({})
+                            text: (p.descricao || "") + " · " + tela.nomeDoFornecedor(p.fornecedorDocumento) + " · " + (p.codigoFornecedor || "")
+                        }
+                    }
+                    Nota {
+                        visible: painelGrupo.outros.length > 30
+                        text: "e mais " + (painelGrupo.outros.length - 30)
+                    }
                 }
-            }
-            Nota {
-                visible: painelGrupo.outros.length > 30
-                text: "e mais " + (painelGrupo.outros.length - 30)
             }
             Flow {
                 Layout.fillWidth: true
@@ -2280,17 +3505,17 @@ FocusScope {
                 readonly property int gerente: tela.contagem().gerente
                 readonly property int puladas: Object.keys(tela.pulados).length
 
-                Titulo {
+                TituloXml {
                     objectName: "tituloFim"
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     text: colFim.feitas >= colFim.total
                           ? tela.pl(colFim.total, "Pronto: a pendência foi resolvida.", "Pronto: as " + colFim.total + " pendências foram resolvidas.")
                           : "Pronto: " + colFim.feitas + " das " + colFim.total + " pendências " + tela.pl(colFim.feitas, "foi resolvida.", "foram resolvidas.")
                 }
                 Nota {
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     text: {
                         let t = "Nada aqui mexeu em estoque, preço de peça que já existia ou nota de compra."
                         if (colFim.gerente > 0)
@@ -2315,10 +3540,10 @@ FocusScope {
                             { n: colFim.gerente, um: " espera o gerente", varios: " esperam o gerente" },
                             { n: tela.descartadas, um: " descartada", varios: " descartadas" }
                         ].filter(x => x.n > 0)
-                        delegate: Titulo {
+                        delegate: TituloXml {
                             required property var modelData
                             Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
+                            wrapMode: Text.Wrap
                             text: modelData.n + (modelData.n === 1 ? modelData.um : modelData.varios)
                         }
                     }
@@ -2331,10 +3556,10 @@ FocusScope {
                     titulo: "O QUE ISSO DESTRAVOU"
                     readonly property int prontas: tela.destravadasProntas
                     readonly property int esperam: Math.max(0, tela.destravadas - tela.destravadasProntas)
-                    Titulo {
+                    TituloXml {
                         visible: faixaDestravou.prontas > 0
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: tela.pl(faixaDestravou.prontas, "1 nota de compra já pode entrar no estoque.", faixaDestravou.prontas + " notas de compra já podem entrar no estoque.")
                     }
                     Nota {
@@ -2346,7 +3571,7 @@ FocusScope {
                         ProtecaoAviso {}
                         visible: faixaDestravou.esperam > 0
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: tela.pl(faixaDestravou.esperam, "1 nota já tem todas as peças, mas espera a conferência da autorização da nota para entrar no estoque.",
                                       faixaDestravou.esperam + " notas já têm todas as peças, mas esperam a conferência da autorização da nota para entrar no estoque.")
                     }
@@ -2355,7 +3580,7 @@ FocusScope {
                         ProtecaoAviso {}
                         visible: tela.descartadas > 0
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: "Os itens descartados continuam na nota de compra. Marque-os como 'Não lançar' em Compras."
                     }
                     Botao {
@@ -2366,22 +3591,21 @@ FocusScope {
                         onClicked: { tela.guardarAgora(); tela.janela.abrir("TelaCompras", { filtro: "prontas" }) }
                     }
                     Nota {
+                        objectName: "novasSemPreco"
                         readonly property bool ehAviso: true
-                        ProtecaoAviso { visible: tela.precoAberto > 0 }
-                        visible: tela.cadastradas > 0
+                        ProtecaoAviso {}
+                        visible: tela.precoAberto > 0
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
-                        text: "As peças novas já nasceram com preço: o custo do XML mais o lucro padrão da tabela Revenda."
-                              + (tela.precoAberto > 0
-                                 ? tela.pl(tela.precoAberto, " 1 delas veio sem custo e ficou com preço aberto: o preço é dado na hora da venda.",
-                                           " " + tela.precoAberto + " delas vieram sem custo e ficaram com preço aberto: o preço é dado na hora da venda.")
-                                 : "")
+                        wrapMode: Text.Wrap
+                        text: tela.pl(tela.precoAberto, "1 peça nova ainda não tem preço de revenda.",
+                                      tela.precoAberto + " peças novas ainda não têm preço de revenda.")
+                              + " O custo veio do XML. O preço é decisão sua: até lá, ele é digitado na hora da venda."
                     }
                     Botao {
                         objectName: "botaoPrecoAberto"
                         visible: tela.precoAberto > 0
                         tipo: "discreto"
-                        text: "Ver as peças com preço aberto →"
+                        text: "Ver as peças sem preço →"
                         onClicked: tela.abrirPrecoAberto()
                     }
                     Repeater {
@@ -2390,14 +3614,25 @@ FocusScope {
                             required property var modelData
                             tipo: "discreto"
                             text: modelData.codigo + " · " + modelData.nome
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: parent.width
+                            altura: Math.max(42, implicitContentHeight + 16)
+                            contentItem: Text {
+                                text: parent.text
+                                textFormat: Text.PlainText
+                                font: parent.font
+                                color: parent.corTexto
+                                wrapMode: Text.Wrap
+                                verticalAlignment: Text.AlignVCenter
+                            }
                             onClicked: { tela.guardarAgora(); tela.janela.abrir("TelaPeca", { produtoId: modelData.id }) }
                         }
                     }
-                    Titulo { visible: tela.lotes.length > 0; text: "Mudou de ideia?" }
+                    TituloXml { visible: tela.lotes.length > 0; text: "Mudou de ideia?" }
                     Nota {
                         visible: tela.lotes.length > 0
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: "Cada lote pode ser desfeito neste computador enquanto nenhuma peça dele for vendida, comprada ou alterada."
                     }
                     Botao {
@@ -2437,9 +3672,9 @@ FocusScope {
                     Layout.rightMargin: Tema.margem
                     Layout.fillWidth: true
                     readonly property var l: tela.lotes.find(x => x.id === tela.loteAberto) || null
-                    Titulo {
+                    TituloXml {
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: cabLote.l ? tela.nomeDoTipo(cabLote.l.tipo) + " · " + tela.pl(cabLote.l.itens, "1 item", cabLote.l.itens + " itens")
                                          + " · " + cabLote.l.usuario + " · " + tela.horaDe(cabLote.l.quando)
                                          // Como na lista: depois do "Desfazer", o cabeçalho diz que o lote foi desfeito.
@@ -2461,7 +3696,7 @@ FocusScope {
                     Layout.leftMargin: Tema.margem
                     Layout.rightMargin: Tema.margem
                     Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                     color: Tema.vermelhoNo(Tema.fundo)
                     text: tela.textoLote(tela.loteAberto)
                 }
@@ -2487,6 +3722,17 @@ FocusScope {
                         Layout.fillWidth: true
                         Botao {
                             objectName: "lote" + linhaLote.index
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: parent.width
+                            altura: Math.max(42, implicitContentHeight + 16)
+                            contentItem: Text {
+                                text: parent.text
+                                textFormat: Text.PlainText
+                                font: parent.font
+                                color: parent.corTexto
+                                wrapMode: Text.Wrap
+                                verticalAlignment: Text.AlignVCenter
+                            }
                             Layout.fillWidth: true
                             tipo: "discreto"
                             text: !linhaLote.eLote ? "" : tela.nomeDoTipo(linhaLote.modelData.tipo) + " · "
@@ -2499,7 +3745,7 @@ FocusScope {
                     Nota {
                         visible: !linhaLote.eLote
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: {
                             if (linhaLote.eLote)
                                 return ""
@@ -2510,10 +3756,10 @@ FocusScope {
                                    + " · " + tela.caminhoTexto(x.caminho)
                         }
                     }
-                    Rotulo {
+                    DadoXml {
                         visible: !linhaLote.eLote && text !== ""
                         Layout.fillWidth: true
-                        wrapMode: Text.WordWrap
+                        wrapMode: Text.Wrap
                         text: linhaLote.eLote ? "" : tela.excecaoTexto(linhaLote.modelData.resultado)
                     }
                 }

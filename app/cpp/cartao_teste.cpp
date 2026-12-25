@@ -10,7 +10,6 @@
 #endif
 
 #include "rustinho/cpp/cartao.h"
-#include "rustinho/cpp/print.h"
 
 #include <cstdio>
 
@@ -86,24 +85,4 @@ extern "C" int rustinho_teste_cartao(const char* entrada, const char* png, const
         return 5;
     }
     return 0;
-}
-
-// T024 (016, N-54): `rustinho --teste-salvar-cartao <entrada.json> <destino>` grava o cartão pela mesma função do
-// "Print" (`rustinho_salvar_cartao`) e sai com o resultado dela (0 a 4, print.h); 3 + 10 = 13 se não abriu a entrada.
-// O roteiro `app/testes/t024_gravacao.py` confere a permissão, a troca de uma vez, a falha no meio
-// (RUSTINHO_TESTE_PRINT_FALHA=meio) e o teto (RUSTINHO_TESTE_PRINT_TETO), que só o build de teste lê.
-extern "C" int rustinho_teste_salvar_cartao(const char* entrada, const char* destino)
-{
-    if (qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM"))
-        qputenv("QT_QPA_PLATFORM", "offscreen");
-    static int argc = 1;
-    static char nome[] = "rustinho";
-    static char* argv[] = {nome, nullptr};
-    QGuiApplication app(argc, argv);
-    QFile arquivo(QString::fromUtf8(entrada));
-    if (!arquivo.open(QIODevice::ReadOnly)) {
-        std::fprintf(stderr, "teste do Print: não abri a entrada\n");
-        return 13;
-    }
-    return rustinho_salvar_cartao(QString::fromUtf8(destino), QString::fromUtf8(arquivo.readAll()));
 }

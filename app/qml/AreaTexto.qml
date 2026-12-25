@@ -11,6 +11,23 @@ ColumnLayout {
     property alias dica: entrada.placeholderText
     property string erro: ""
 
+    property string corretor: ""
+    property alias moduloCorretor: modulo
+    function _teclaDoCorretor(evento, sondar) {
+        try {
+            return !!(modulo.item && modulo.item.tecla(evento.key, evento.modifiers, sondar))
+        } catch (e) { return false }
+    }
+    property var valorEnviado: null
+    property bool participa: visible
+    property alias entrada: entrada
+    // O corretor troca a palavra em dois passos, como no Campo: a tela só é avisada no fim, com o texto pronto.
+    property bool trocandoPalavra: false
+    function concluirSugestao() {
+        erro = ""
+        editado()
+    }
+
     signal editado()
 
     spacing: 5
@@ -19,6 +36,11 @@ ColumnLayout {
     Layout.fillWidth: false
     // A superfície embaixo (0.9.18; veja Tema.superficie), como no Campo.
     readonly property color superficie: palette.window
+    // Os estados do Campo, menos o validado: aqui não há o que conferir.
+    readonly property string estado: !enabled ? "desabilitado"
+        : erro !== "" ? "invalido"
+        : entrada.activeFocus ? "focado"
+        : entrada.text !== "" ? "preenchido" : "normal"
 
     function focar() {
         if (!Tema.celular || Qt.inputMethod.visible)
@@ -40,19 +62,53 @@ ColumnLayout {
         wrapMode: TextEdit.Wrap
         font.family: Tema.texto
         font.pixelSize: 16
-        color: Tema.tinta
+        color: area.enabled ? Tema.tintaNo(moldura.cor) : Tema.apagadoNo(moldura.cor)
         placeholderTextColor: Tema.dica
         selectionColor: Tema.azulEscuro
         selectedTextColor: Tema.claro
         padding: 12
         selectByMouse: true
-        background: Rectangle {
-            radius: Tema.raioCampo
-            color: Tema.papel
-            border.width: area.erro !== "" || entrada.activeFocus ? 2 : 1
-            border.color: area.erro !== "" ? Tema.vermelho : entrada.activeFocus ? Tema.foco : Tema.bordaCampo
+        background: MolduraCampo {
+            id: moldura
+            nome: area.objectName
+            estado: area.estado
+            fixo: entrada.readOnly
+            superficie: area.superficie
         }
-        onTextChanged: if (activeFocus) {
+        Loader {
+            id: modulo
+            anchors.fill: parent
+            readonly property bool usar: area.corretor.trim() !== "" && !entrada.readOnly
+            property bool pronto: false
+            function ajustar() {
+                if (!pronto)
+                    return
+                if (!usar)
+                    source = ""
+                else
+                    setSource("Corretor.qml", {alvo: area})
+            }
+            onUsarChanged: ajustar()
+            Component.onCompleted: { pronto = true; ajustar() }
+        }
+        Keys.onShortcutOverride: evento => {
+            if (evento.key === Qt.Key_Escape && area._teclaDoCorretor(evento, true))
+                evento.accepted = true
+        }
+        textFormat: TextEdit.PlainText
+        Keys.onPressed: evento => {
+            evento.accepted = area._teclaDoCorretor(evento, false)
+            if (!evento.accepted && evento.key === Qt.Key_Tab && evento.modifiers === Qt.NoModifier) {
+                const proximo = entrada.nextItemInFocusChain(true)
+                if (proximo && proximo !== entrada) {
+                    proximo.forceActiveFocus(Qt.TabFocusReason)
+                    evento.accepted = true
+                }
+            }
+        }
+        // O menu do botão direito tira o foco daqui antes de colar, recortar, apagar ou desfazer. O que a pessoa muda
+        // deixa rastro no desfazer; o que a tela preenche limpa esse rastro.
+        onTextChanged: if (!area.trocandoPalavra && (activeFocus || canUndo || canRedo)) {
             area.erro = ""
             area.editado()
         }
@@ -63,7 +119,7 @@ ColumnLayout {
         text: area.erro
         textFormat: Text.PlainText
         visible: text !== ""
-        color: Tema.vermelho
+        color: Tema.vermelhoNo(area.superficie)
         font.family: Tema.texto
         font.pixelSize: 14
         wrapMode: Text.WordWrap

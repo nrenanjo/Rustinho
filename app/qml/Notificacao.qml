@@ -13,7 +13,8 @@ import rustinho
 //
 // Um clique no corpo alterna entre expandida e minimizada (na crítica, não
 // faz nada). Arrastar para a direita minimiza (não na crítica). Arrastar para
-// a esquerda: a informativa some até a meia-noite; a de atenção só minimiza;
+// a esquerda esconde a informativa: a notícia não volta (outro acontecimento
+// aparece), e o lembrete volta depois da meia-noite. A de atenção só minimiza;
 // a crítica não sai. Nada disso resolve o problema: a notificação some
 // quando a condição real acaba.
 Item {
@@ -79,7 +80,7 @@ Item {
         objectName: "cartaoNotificacao"
         width: raiz.width
         height: raiz.minimizado ? raiz.lado : conteudo.implicitHeight + 34
-        radius: 12
+        radius: raiz.minimizado ? Tema.medida.raioNumero : Tema.raioCartao
         color: Tema.cartaoDestaque
         Behavior on height {
             enabled: !raiz.persistente
@@ -106,7 +107,6 @@ Item {
             anchors.centerIn: parent
             funcao: raiz.funcao
             nome: raiz.icone
-            claroFixo: true
         }
 
         // ---- Expandida ----

@@ -97,6 +97,7 @@ FocusScope {
             spacing: Tema.largura < 420 ? 8 : 14
             Layout.fillWidth: true
             Pilulas {
+                nome: "Quais contas mostrar"
                 pequenas: true
                 modelo: [{ id: "abertas", nome: "Em aberto" }, { id: "pagas", nome: "Pagas" }, { id: "todas", nome: "Todas" }]
                 atual: secao.quais
@@ -129,12 +130,24 @@ FocusScope {
             footer: FolgaDoFim { objectName: "fimDeListaAPagar" }
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: Tema.baixo ? 160 : 0
+            // Pelo menos uma conta inteira à vista (97) e o começo da seguinte: faltando altura, quem rola é a tela (TelaFinanceiro).
+            Layout.minimumHeight: Tema.baixo ? 160 : 110
             clip: true
             spacing: 6
             model: secao.painel ? secao.painel.parcelas : []
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            LugarDaLista { id: lugar; lista: lista; comTab: false }
+            EmDia {
+                ativo: secao.visible
+                comando: "pagar_painel"
+                acao: "financeiro"
+                dados: ({ texto: busca.texto, quais: secao.quais })
+                mostrado: secao.painel
+                lista: lista
+                esperar: espera.running
+                onMudou: lugar.refazer(() => secao.carregar())
+            }
             delegate: LinhaContaPagar {
                 required property var modelData
                 required property int index
@@ -246,12 +259,16 @@ FocusScope {
             Flickable {
                 ArrastoLista {}
                 id: rolagemLancamento
+                // A área que rola corta o que passa dela: vai até onde chegam o anel dos campos e a sombra das pílulas.
+                readonly property real folga: Tema.sombraLeve.desfoque
+                Layout.leftMargin: -folga
+                Layout.rightMargin: -folga
                 // A geometria do miolo para os roteiros (GEO:rolagemDoLancamento).
                 objectName: "rolagemDoLancamento"
                 clip: true
                 contentWidth: width
                 contentHeight: mioloLancamento.implicitHeight
-                implicitWidth: mioloLancamento.implicitWidth
+                implicitWidth: mioloLancamento.implicitWidth + 2 * folga
                 implicitHeight: mioloLancamento.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
@@ -261,10 +278,13 @@ FocusScope {
 
                 ColumnLayout {
                     id: mioloLancamento
-                    width: rolagemLancamento.width
+                    x: rolagemLancamento.folga
+                    width: rolagemLancamento.width - 2 * rolagemLancamento.folga
                     spacing: 12
                     Campo {
                         id: lDescricao
+                        corretor: "pagar_lancar"
+                        valorEnviado: d => d.descricao
                         rotulo: "Do que é"
                         dica: "Ex.: aluguel de outubro, energia, boleto da distribuidora"
                         maximo: 80
@@ -504,7 +524,7 @@ FocusScope {
                         required property var modelData
                         text: modelData.nome
                         tipo: pagamento.forma === modelData.forma ? "principal" : "secundario"
-                        implicitHeight: 36
+                        pequeno: true
                         onClicked: pagamento.escolherForma(modelData.forma)
                     }
                 }
@@ -589,6 +609,7 @@ FocusScope {
     // ---------- Ficha da conta ----------
     Painel {
         id: ficha
+        soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: ficha.p ? ficha.p.descricao : ""
         property string contaId: ""
@@ -786,7 +807,7 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Campo { id: cDescricao; rotulo: "Do que é"; maximo: 80; Layout.fillWidth: true }
+            Campo { id: cDescricao; corretor: "pagar_alterar"; valorEnviado: d => d.descricao; rotulo: "Do que é"; maximo: 80; Layout.fillWidth: true }
             RowLayout {
                 spacing: 12
                 Layout.fillWidth: true
@@ -800,7 +821,7 @@ FocusScope {
                 Campo { id: cVencimento; rotulo: "Vencimento"; maximo: 10; Layout.preferredWidth: 160; onConfirmado: correcao.salvar() }
                 Campo { id: cCompetencia; rotulo: "Mês de referência"; dica: "mm/aaaa"; maximo: 7; Layout.preferredWidth: 150; onConfirmado: correcao.salvar() }
             }
-            Campo { id: cObs; rotulo: "Observações"; maximo: 300; Layout.fillWidth: true }
+            Campo { id: cObs; corretor: "pagar_alterar"; valorEnviado: d => d.observacoes; rotulo: "Observações"; maximo: 300; Layout.fillWidth: true }
             TextoErro { text: correcao.erro }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
@@ -874,6 +895,8 @@ FocusScope {
                     }
                     Campo {
                         id: nomeCat
+                        corretor: "categoria_salvar"
+                        valorEnviado: d => d.id === modelData.id && d.nome
                         texto: modelData.nome
                         maximo: 40
                         altura: 36
@@ -888,6 +911,8 @@ FocusScope {
                 Layout.fillWidth: true
                 Campo {
                     id: nova
+                    corretor: "categoria_salvar"
+                    valorEnviado: d => d.id === "" && d.nome
                     dica: "Nova categoria"
                     maximo: 40
                     Layout.fillWidth: true

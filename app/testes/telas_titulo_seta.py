@@ -7,7 +7,8 @@ celular não há seta e o título fica como sempre.
         seta.x + seta.largura, e o centro da 1ª linha do título (linha TITULO: do despejo) a ±4 px do centro da seta.
   T-61  Nos 4 tamanhos: o título começa à direita da seta (nenhuma linha por baixo dela), título.y ≥ 0 e o título
         nunca cortado com "…" (truncated falso).
-  T-62  A seta fica a ±1 px do lugar gravado antes da mudança (app/testes/dados/seta_referencia_016.json), tela por
+  T-62  A seta fica a ±1 px do lugar gravado (app/testes/dados/seta_referencia_016.json; nas telas, com os 48 px e o
+        mesmo centro de antes, desde a 024, T069), tela por
         tela e tamanho por tamanho. Com --gravar-referencia, o roteiro grava esse arquivo (só no código de antes).
         Na janelinha (centrada, fica mais baixa com o título ao lado da seta): o mesmo x, nunca mais alta que antes e
         a seta no canto de cima dela (D-T062-centro).
@@ -150,16 +151,16 @@ def medir(placar, rotulo, t, foto, referencia, chave, janelinha=False):
         # T-62 nas janelinhas (decisoes.md, D-T062-centro, 09/12/2026): a janelinha fica no centro da janela; com o
         # título subindo para o lado da seta, ela fica mais baixa, e o centro a desce por inteiro. Por isso o
         # vertical não pode ser igual ao de antes. Vale: o mesmo x (±1), o mesmo tamanho, nunca mais alta que antes,
-        # e a seta no canto de cima da janelinha (no máximo 20 px da borda de cima).
+        # e a seta no canto de cima da janelinha. 024 T071: a largura foi de 480 a 590, e o x gravado foi refeito por ela.
         rx, ry, rw, rh = referencia[chave]
         f = geos(t, "fundoDaJanelinha")[-1]
         # Revisão do Sonnet de 09/12 (achado 5): a distância exata da borda de cima da janelinha, e não uma faixa de
-        # 0 a 20. O Painel.qml põe o topo a 12 px (8 na janela estreita), e o TopoComSeta desce a seta pelo _ajuste
+        # 0 a 20. O Painel.qml põe o topo a 20 px (8 na janela estreita), e o TopoComSeta desce a seta pelo _ajuste
         # quando a meia linha do título passa do meio da seta.
         # A regra é a do Tema.estreito (largura < 760, ou altura < 560 com largura < 1100): a 800×520 é estreita.
         largura_janela, altura_janela = (int(v) for v in chave.rsplit("@", 1)[1].split("x")[:2])
         estreita = largura_janela < 760 or (altura_janela < 560 and largura_janela < 1100)
-        base_seta = 8 if estreita else 12
+        base_seta = 8 if estreita else 20
         esperado = base_seta + max(0, (meio - y) - sh / 2)
         # 016 (bateria tel78a, 10/12): o "nunca mais alta que antes" supunha o mesmo texto; a frase M2 da T084
         # ("Anotar guarda nos Rascunhos...") alongou o "Descartar alterações?" e a janelinha cresceu, subindo pelo

@@ -10,6 +10,12 @@
 #include <QtCore/QSysInfo>
 #include <QtCore/QTextStream>
 #include <QtCore/QUrl>
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+#include <QtGui/QOffscreenSurface>
+#include <QtGui/QOpenGLContext>
+#include <QtGui/QOpenGLFunctions>
+#include <QtQuick/QQuickWindow>
+#endif
 #ifdef Q_OS_WIN
 #include <windows.h>
 #endif
@@ -18,10 +24,109 @@
 #include <QtCore/qcoreapplication_platform.h>
 #endif
 
+
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+#include <QtCore/QPointer>
+#include <QtCore/QVariant>
+#include <QtGui/QMouseEvent>
+#include <QtGui/QPointingDevice>
+
+// Diagnóstico da lista de encomendas (telas_lista_que_muda). Vê todos os eventos do programa, por isso só existe com as
+// duas opções de teste; no uso comum, nada é instalado.
+class RegistroK2 final : public QObject {
+    QString modo;
+    QPointer<QObject> tela;
+    QPointer<QPointingDevice> mouse;
+    static QString nome(QObject *o) {
+        return QString::fromLatin1(o->metaObject()->className()) + ":" + o->objectName();
+    }
+    void log(QString t, QVariant a = {}, QVariant b = {}) {
+        if (tela)
+            QMetaObject::invokeMethod(tela.data(), "eventoK2", Qt::DirectConnection,
+                Q_ARG(QVariant, QVariant(t)), Q_ARG(QVariant, a), Q_ARG(QVariant, b));
+    }
+public:
+    RegistroK2(QString m) : QObject(qApp), modo(m) {}
+    bool eventFilter(QObject *o, QEvent *e) override {
+        const auto t = e->type();
+        if (t == QEvent::Show && o->inherits("QQuickWindow")
+                && o->metaObject()->indexOfProperty("modoK2") >= 0) {
+            tela = o;
+            o->setProperty("modoK2", modo);
+        }
+        if (!tela) return false;
+        if ((t == QEvent::FocusIn || t == QEvent::FocusOut) && o->inherits("QQuickItem"))
+            log(t == QEvent::FocusIn ? "entra" : "sai", nome(o), int(static_cast<QFocusEvent*>(e)->reason()));
+        if (t == QEvent::KeyPress && o == tela)
+            log("tecla", static_cast<QKeyEvent*>(e)->key());
+        if (t != QEvent::MouseMove && t != QEvent::MouseButtonPress
+                && t != QEvent::MouseButtonDblClick && t != QEvent::MouseButtonRelease) return false;
+        auto m = static_cast<QMouseEvent*>(e);
+        if (o != tela) {
+            if (o->inherits("QQuickItem")) {
+                const bool dono = m->exclusiveGrabber(m->point(0)) == o;
+                log(t == QEvent::MouseMove ? "recebe" : "item", QVariant::fromValue(o),
+                    QVariantList{nome(o), dono, m->scenePosition().y(), int(t)});
+            }
+            return false;
+        }
+        auto d = const_cast<QPointingDevice*>(m->pointingDevice());
+        if (d && mouse != d) {
+            mouse = d;
+            connect(d, &QPointingDevice::grabChanged, this,
+                [this](QObject *g, QPointingDevice::GrabTransition tr,
+                       const QPointerEvent *, const QEventPoint &p) {
+                    if (g) log("captura", QVariant::fromValue(g), QVariantList{nome(g), int(tr), p.id()});
+                });
+        }
+        log(t == QEvent::MouseMove ? "move" : t == QEvent::MouseButtonRelease ? "solta" : "aperta",
+            m->position().x(), m->position().y());
+        return false;
+    }
+};
+#endif
 void rustinho_preparar_janela()
 {
+
+#if !defined(Q_OS_ANDROID) && !defined(Q_OS_IOS)
+    const auto args = QCoreApplication::arguments();
+    QString modo;
+    for (const auto &arg : args)
+        if (arg.startsWith("--diagnostico-lista=")) modo = arg.section('=', 1);
+    if (args.contains("--textos-da-tela") && !modo.isEmpty())
+        qApp->installEventFilter(new RegistroK2(modo));
+#endif
     QGuiApplication::setWindowIcon(QIcon(QStringLiteral(":/qt/qml/rustinho/icone/rustinho.png")));
     QGuiApplication::setDesktopFileName(QStringLiteral("rustinho"));
+}
+
+// No Linux o Qt desenha pelo OpenGL e, se ele não abre (sem o programa da placa, placa trocada ou atualizada sem reiniciar
+// o computador, acesso remoto sem OpenGL), não troca sozinho: a janela fica toda preta e nada na tela avisa. Aqui o
+// OpenGL é experimentado antes. No Windows não precisa: o próprio Qt tenta a placa e, sem ela, o desenho por processador
+// do Windows (qsgrhisupport.cpp, attemptReinitWithSwRastUponFail).
+bool rustinho_desenhar_sem_placa()
+{
+#if defined(Q_OS_LINUX) && !defined(Q_OS_ANDROID)
+    // Quem já pediu o processador, ou outro desenho (Vulkan), fica com ele.
+    if (qgetenv("QT_QUICK_BACKEND") == "software" || QQuickWindow::graphicsApi() != QSGRendererInterface::OpenGL)
+        return false;
+    QOpenGLContext contexto;
+    if (contexto.create()) {
+        QOffscreenSurface lugar;
+        lugar.setFormat(contexto.format());
+        lugar.create();
+        if (contexto.makeCurrent(&lugar)) {
+            const bool serve = contexto.functions()->hasOpenGLFeature(QOpenGLFunctions::Shaders);
+            contexto.doneCurrent();
+            if (serve)
+                return false;
+        }
+    }
+    QQuickWindow::setGraphicsApi(QSGRendererInterface::Software);
+    return true;
+#else
+    return false;
+#endif
 }
 
 QString rustinho_arquivo_local(const QString& endereco)

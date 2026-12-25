@@ -25,17 +25,7 @@ const PROIBIDOS: &[&str] = &[
     "assinatura",
     "linha-raiz",
     "token",
-    // T021 (P8; parecer 77, B-6): telas da fase C que ainda não existem. Sai daqui quando a C as entregar.
-    "minha conta",
-    "'sair da loja'",
-    "'deixar de ser gerente'",
-    "pela própria conta",
-    // T023 (plano §3.2; pareceres 108 M-5, 112 M-1, 115 M-5): as ações da fase C, que a Beta não tem. "anular" solto não
-    // entra (o botão "Anular" do convite é legítimo).
-    "só pode sair",
-    "pode sair da loja",
-    "deixar essa permissão",
-    "deixar de ser gerente",
+    // T023 (plano §3.2) mantém as expressões sobre anulação. O convite tem um botão "Anular".
     "anular a conta",
     "anulação da conta",
     "anular uma ação",
@@ -48,10 +38,8 @@ const PROIBIDOS: &[&str] = &[
 /// Constantes que não chegam à tela, com o motivo (parecer 81, B-6: o `TEXTO_SO_ACRESCIMO` não usa termo da lista).
 /// A guarda `t023_as_constantes_fora_da_tela_nao_chegam_a_tela` confere que nenhuma é usada pelo serviço, pela ponte
 /// ou pelo QML.
-const FORA_DA_TELA: &[(&str, &str)] = &[(
-    "TEXTO_SEM_SUCESSORES",
-    "não chega à tela na Beta: fase C (o `criar_sucessor` só é chamado pelos testes; T023, plano §3.2)",
-)];
+const FORA_DA_TELA: &[(&str, &str)] =
+    &[("TEXTO_TETO_SAIDAS", "só vai ao registro técnico quando o limite defensivo do cálculo dispara")];
 
 fn arquivos_rs(pasta: &Path, saida: &mut Vec<PathBuf>) {
     for e in std::fs::read_dir(pasta).expect("a pasta do código abre") {
@@ -347,8 +335,10 @@ fn t023_a_guarda_de_fora_da_tela_acha_o_uso() {
 
 /// Parecer 113, M-1, e 117, M-1 (T023): nesta Beta o código de recuperação só abre (restaura) uma cópia de
 /// segurança. Um texto do núcleo que o cita fora disso promete um caminho que não existe (por exemplo, "se ele esqueceu,
-/// ele usa o código de recuperação"). Só as constantes da cópia podem citá-lo.
-const CODIGO_SO_NA_COPIA: &[&str] = &["TEXTO_SENHA_DA_COPIA_ERRADA", "TEXTO_DIGITE_A_SENHA_DA_COPIA"];
+/// ele usa o código de recuperação"). Só as constantes da cópia podem citá-lo. 017 (T007): e a que aparece junto do
+/// primeiro código de um gerente, porque agora ele também deixa entrar (`entrar_com_codigo`).
+const CODIGO_SO_NA_COPIA: &[&str] =
+    &["TEXTO_SENHA_DA_COPIA_ERRADA", "TEXTO_DIGITE_A_SENHA_DA_COPIA", "TEXTO_PRIMEIRO_CODIGO"];
 
 #[test]
 fn t023_o_codigo_de_recuperacao_so_nos_textos_da_copia() {
@@ -451,16 +441,11 @@ fn t021_o_erro_interno_chega_a_tela_como_frase_simples() {
 /// chave de um computador: a retirada é "por um gerente". Lista própria, só desses termos (a lista `PROIBIDOS` inteira
 /// não serve ao QML, ver o topo). Compara em minúsculas e ignora as linhas de comentário (`//`).
 ///
-/// T023 (plano §3.2; pareceres 108 M-5, 109 B-2, 110 A-2, 112 M-1, 113 M-1, 115 M-5 e 117 M-1): também as ações da fase
-/// C que a Beta não tem, os restos do "primeiro caixa" (a raiz que saiu) e a promessa do código de recuperação fora da
-/// cópia de segurança (`EXCECOES_NO_QML`). "anular" solto não entra (o botão "Anular" do convite é legítimo).
+/// T023 (plano §3.2) também cobre os restos do "primeiro caixa" e os usos de "código de recuperação" fora de
+/// `EXCECOES_NO_QML`. "anular" solto não entra (o botão "Anular" do convite é legítimo).
 const PROIBIDOS_NO_QML: &[&str] = &[
     "pela chave",
     "chave dele",
-    "só pode sair",
-    "pode sair da loja",
-    "deixar essa permissão",
-    "deixar de ser gerente",
     "anular a conta",
     "anulação da conta",
     "anular uma ação",
@@ -471,6 +456,10 @@ const PROIBIDOS_NO_QML: &[&str] = &[
 
 /// T023 (parecer 117, M-1): onde um termo de `PROIBIDOS_NO_QML` é legítimo, por arquivo: (arquivo, termo, quantas
 /// vezes, motivo). Um uso a mais (ou a menos) no arquivo reprova: a lista acompanha o QML.
+///
+/// 017 (T000, v2.2, item 9). A T012 inclui as exceções de "código de recuperação" com as contagens do QML pronto.
+/// - `JanelaEsqueciASenha.qml` pede o código para o gerente definir uma senha nova.
+/// - `TelaConfiguracoes.qml` oferece "Gerar código novo" em "Minha senha" para o gerente renovar o próprio código.
 const EXCECOES_NO_QML: &[(&str, &str, usize, &str)] = &[
     (
         "Main.qml",
@@ -489,8 +478,8 @@ const EXCECOES_NO_QML: &[(&str, &str, usize, &str)] = &[
 ];
 
 /// O texto do QML com as linhas de comentário (`//`) em branco e as concatenações de literais (`"…" + "…"`, também
-/// partidas em linhas) juntas, em minúsculas, com a linha de origem de cada caractere. Sem a junção, "só " + "pode
-/// sair" escaparia (plano §3.2, item 3).
+/// partidas em linhas) juntas, em minúsculas, com a linha de origem de cada caractere. Sem a junção, "pela " + "chave"
+/// escaparia (plano §3.2, item 3).
 fn qml_juntado(texto: &str) -> (Vec<char>, Vec<usize>) {
     let (mut c, mut l) = (vec![], vec![]);
     for (n, linha) in texto.lines().enumerate() {
@@ -597,14 +586,69 @@ fn t022_a_varredura_do_qml_acha_o_termo() {
     assert!(achados[0].ends_with(":1: pela chave"), "{achados:?}");
 }
 
-/// T023 (plano §3.2, item 3): o texto partido em duas linhas por `+` é pego, na linha onde o termo começa ("só pode
-/// sair" atravessa a junção).
+/// 017 (T011; M-7): palavras do núcleo que a pessoa não precisa conhecer também não aparecem nas telas do computador: lá, são
+/// "permissões de criar gerentes" e "quem vai cuidar da loja". Só ficam os nomes dos comandos (`vagas_passar`…).
+fn palavras_do_nucleo_no_qml(texto: &str) -> Vec<(usize, String)> {
+    const COMANDOS: &[&str] = &["vagas_ofertas", "vagas_passar", "vagas_aceitar"];
+    let (s, linhas) = qml_juntado(texto);
+    let mut achados = vec![];
+    let mut i = 0;
+    while i < s.len() {
+        let mut j = i;
+        while j < s.len() && (s[j].is_alphanumeric() || s[j] == '_') {
+            j += 1;
+        }
+        let palavra: String = s[i..j].iter().collect();
+        if (palavra.starts_with("vaga") || palavra.starts_with("sucessor")) && !COMANDOS.contains(&palavra.as_str()) {
+            achados.push((linhas[i], palavra));
+        }
+        i = j.max(i + 1);
+    }
+    achados
+}
+
+#[test]
+fn t017_o_qml_nao_fala_em_vagas_nem_em_sucessor() {
+    assert_eq!(
+        palavras_do_nucleo_no_qml("// vagas\nText { text: \"5 vagas\" }\nx(\"vagas_passar\", \"o sucessor\")"),
+        vec![(2, "vagas".to_string()), (3, "sucessor".to_string())]
+    );
+    let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    for pasta in ["app/qml", "app/base"] {
+        for e in std::fs::read_dir(raiz.join(pasta)).expect("a pasta do QML abre") {
+            let p = e.unwrap().path();
+            if p.extension().is_some_and(|x| x == "qml") {
+                let achados = palavras_do_nucleo_no_qml(&std::fs::read_to_string(&p).unwrap());
+                assert!(achados.is_empty(), "{}: {achados:?}", p.display());
+            }
+        }
+    }
+}
+
+/// 017 (T011; desenho v2 §1.3.7): os textos que mandam a pessoa a "Minha conta" apontam para um lugar que existe, com os dois
+/// botões que eles citam, e nenhum diz que "nesta versão" não dá para sair.
+#[test]
+fn t017_os_textos_levam_a_minha_conta_que_existe() {
+    use crate::servico::api::{TEXTO_DESATIVAR_A_SI, TEXTO_REBAIXAR_A_SI};
+    use crate::troca::protocolo4::contas::TEXTO_SEM_MUDANCAS;
+    for texto in [TEXTO_REBAIXAR_A_SI, TEXTO_DESATIVAR_A_SI, TEXTO_SEM_MUDANCAS] {
+        assert!(texto.contains("\"Minha conta\"") && !texto.to_lowercase().contains("nesta versão"), "{texto}");
+    }
+    assert!(TEXTO_SEM_MUDANCAS.contains("deixar de ser gerente ou sair da loja"));
+    let qml = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/qml/TelaConfiguracoes.qml");
+    let qml = std::fs::read_to_string(qml).unwrap();
+    for trecho in ["titulo: \"Minha conta\"", "text: \"Deixar de ser gerente\"", "text: \"Sair da loja\""] {
+        assert_eq!(qml.matches(trecho).count(), 1, "{trecho}");
+    }
+}
+
+/// T023 (plano §3.2, item 3) confere a linha onde cada termo começa. Só "pela chave" atravessa a junção.
 #[test]
 fn t023_a_varredura_do_qml_junta_as_concatenacoes() {
-    let qml = "Item {\n    Text { text: \"A senha não pode mais ser trocada. Ela só \" +\n        \"pode sair da loja.\" }\n}\n";
-    assert_eq!(termos_no_qml(qml), vec![(2, "só pode sair"), (3, "pode sair da loja")]);
+    let qml = "Item {\n    Text { text: \"Retirado pela \" +\n        \"chave dele.\" }\n}\n";
+    assert_eq!(termos_no_qml(qml), vec![(2, "pela chave"), (3, "chave dele")]);
     // Sem o `+` entre os dois, não é uma frase só.
-    assert!(termos_no_qml("Text { text: \"só \"; x: \"pode sair\" }").is_empty());
+    assert!(termos_no_qml("Text { text: \"pela \"; x: \"chave\" }").is_empty());
 }
 
 /// T023 (parecer 117, M-1): a exceção vale por arquivo e pela contagem; um uso novo no mesmo arquivo reprova, e o
@@ -1398,10 +1442,11 @@ fn frase_limpa_g3(onde: &str, frase: &str) {
 }
 
 fn erro_do_banco_g3() -> crate::Erro {
-    crate::Erro::Banco(rusqlite::Error::SqliteFailure(
-        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT),
-        Some(SISTEMA_G3.into()),
-    ))
+    erro_do_sqlite_g3(rusqlite::ffi::SQLITE_CORRUPT)
+}
+
+fn erro_do_sqlite_g3(codigo: i32) -> crate::Erro {
+    crate::Erro::Banco(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(codigo), Some(SISTEMA_G3.into())))
 }
 
 /// 016 (foto do mut12a: "Venda não encontrado."): a frase do `Erro::NaoEncontrado` concorda com o gênero. Lê o
@@ -1468,6 +1513,13 @@ fn t024b_g3_para_a_tela_por_variante() {
         (Erro::SemSessao, "Entre com seu usuário para continuar."),
         (Erro::NaoEncontrado("Peça".into()), "Peça não encontrada."),
         (erro_do_banco_g3(), FRASE_SEGURA_G3),
+        (erro_do_sqlite_g3(rusqlite::ffi::SQLITE_BUSY), FRASE_SEGURA_G3),
+        (erro_do_sqlite_g3(rusqlite::ffi::SQLITE_READONLY), FRASE_SEGURA_G3),
+        // O disco cheio, a pessoa resolve: a causa e o conselho das outras frases de disco.
+        (
+            erro_do_sqlite_g3(rusqlite::ffi::SQLITE_FULL),
+            "Não deu para gravar: o disco está cheio. Libere espaço neste computador e tente de novo.",
+        ),
         (Erro::Interno(SISTEMA_G3.into()), FRASE_SEGURA_G3),
     ];
     let mut vistas = std::collections::BTreeSet::new();
@@ -1528,15 +1580,16 @@ fn t024b_g3_frase_da_abertura_por_tipo() {
 #[test]
 fn t024b_g3_frase_do_disco_e_da_pasta_dos_dados_por_tipo() {
     use crate::arquivos::{
-        frase_do_disco, TEXTO_DISCO_ARQUIVO_NO_LUGAR as LUGAR, TEXTO_DISCO_CHEIO as CHEIO,
-        TEXTO_DISCO_SEM_PERMISSAO as PERMISSAO, TEXTO_DISCO_SO_LEITURA as LEITURA, TEXTO_DISCO_SUMIU as SUMIU,
+        frase_do_disco, TEXTO_DISCO_ARQUIVO_GRANDE as GRANDE, TEXTO_DISCO_ARQUIVO_NO_LUGAR as LUGAR,
+        TEXTO_DISCO_CHEIO as CHEIO, TEXTO_DISCO_SEM_PERMISSAO as PERMISSAO, TEXTO_DISCO_SO_LEITURA as LEITURA,
+        TEXTO_DISCO_SUMIU as SUMIU,
     };
     use std::io::ErrorKind as K;
     // (tipo, a causa fora das pastas do Rustinho, a causa numa pasta do próprio Rustinho).
     let tabela = [
         (K::StorageFull, Some(CHEIO), Some(CHEIO)),
         (K::QuotaExceeded, Some(CHEIO), Some(CHEIO)),
-        (K::FileTooLarge, Some(CHEIO), Some(CHEIO)),
+        (K::FileTooLarge, Some(GRANDE), Some(GRANDE)),
         (K::PermissionDenied, Some(PERMISSAO), Some(PERMISSAO)),
         (K::NotFound, Some(SUMIU), None),
         (K::ReadOnlyFilesystem, Some(LEITURA), Some(LEITURA)),
@@ -1558,6 +1611,9 @@ fn t024b_g3_frase_do_disco_e_da_pasta_dos_dados_por_tipo() {
             Some(c) if c == CHEIO => {
                 format!("Não deu para usar a pasta dos dados: {c}. Libere espaço neste computador e tente de novo.")
             }
+            Some(c) if c == GRANDE => "Não deu para usar a pasta dos dados: o arquivo é grande demais. O disco deste \
+                 computador não aceita um arquivo desse tamanho, mesmo com espaço livre. Avise o suporte."
+                .to_string(),
             Some(c) => {
                 format!("Não deu para usar a pasta dos dados: {c}. Tente de novo; se continuar, avise o suporte.")
             }

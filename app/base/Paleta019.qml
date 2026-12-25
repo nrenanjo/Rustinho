@@ -1,44 +1,134 @@
 import QtQuick
 
 QtObject {
-    readonly property var modos: ({
+    // As cores de cada tema, pelo nome da função (024, 01 §2.1). Os nomes de antes saem todos daqui de baixo.
+    readonly property var modos: _comApelidos({
         dely: {
-            fundo: "#F2E9F6", painel: "#FFFFFF", campo: "#FFFFFF",
-            cartao: "#FDFDFD", cartaoDestaque: "#E5D2EB",
-            zebra: "#F4EBF6", cabecalho: "#EAD7F0", selecao: "#EED7F1",
-            busca: "#3F2748", iconeBusca: "#FFF5FF", dicaBusca: "#E6D6EB",
-            acao: "#97117D", borda: "#79577F", foco: "#981170",
-            erro: "#8F2749", atencao: "#6C4B0C", pronto: "#285C43", info: "#52427C",
-            tintaEscura: "#26142D", tintaClara: "#FFF5FF"
+            fundo: "#EDE8EF", fundoAlto: "#F9E6F0", fundoBaixo: "#E4D8F0",
+            cartao: "#FDFDFD", janelinhaFim: "#F7F1FB",
+            destaqueInicio: "#EAD9F1", destaqueFim: "#E2D0ED", destaqueNaLinha: "#E5D2EB",
+            zebra: "#F4EBF6", selecao: "#EED7F1", circulo: "#F0E4F6",
+            cabecalhoInicio: "#EAD7F0", cabecalhoFim: "#E4D6F3",
+            campo: "#FFFFFF", contornoCampo: "#886F90", contornoLeve: "#DFCDE6",
+            secundario: "#FFFFFF", secundarioSobre: "#F5ECF9",
+            tintaEscura: "#26142D", tintaClara: "#FFF5FF", tintaSuave: "#5F5068",
+            acao: "#AB0988", acaoInicio: "#D21CAA", acaoFim: "#BB179E",
+            sobreAcao: "#FFFFFF", acaoViva: "#D41CAC", foco: "#981170",
+            erro: "#8F2749", atencao: "#6C4B0C", certo: "#285C43", info: "#52427C",
+            buscaFundo: "#3C3643", buscaFundoFim: "#3C3643", buscaContorno: "#E15DC8",
+            iconeBusca: "#FFF5FF", dicaBusca: "#E6D6EB",
+            estrela: "#C93FB0", nomeSaudacao: "#CE1EAA",
+            chipFeito: "#E7F6EF", chipNovas: "#F2E5F8", chipEscolhas: "#FFF3DA",
+            barraFeito: "#4F9B82", barraNovas: "#DB66C1", barraEscolhas: "#E4B558",
+            trilho: "#E1D1EC",
+            selo: _selosDeDia("#F0E4F6", "#5A3A66")
         },
         "dely-noite": {
-            fundo: "#160C24", painel: "#261738", campo: "#21152D",
-            cartao: "#3E2851", cartaoDestaque: "#503A62",
-            zebra: "#2A1A3D", cabecalho: "#38234B", selecao: "#482A52",
-            busca: "#100A18", iconeBusca: "#FFF5FF", dicaBusca: "#D8C2E5",
-            acao: "#F2A7ED", borda: "#B08ABA", foco: "#FFA7EA",
-            erro: "#FFAFBD", atencao: "#F9CB7D", pronto: "#A7DEB4", info: "#CBBFFF",
-            tintaEscura: "#26142D", tintaClara: "#FFF5FF"
+            fundo: "#160C24", fundoAlto: "#23113A", fundoBaixo: "#1B1030",
+            cartao: "#3E2851", janelinhaFim: "#352246",
+            destaqueInicio: "#5A3F6E", destaqueFim: "#4B3566", destaqueNaLinha: "#5A3F6E",
+            zebra: "#2F1D43", selecao: "#5A3463", circulo: "#523A66",
+            cabecalhoInicio: "#523A66", cabecalhoFim: "#4A3563",
+            campo: "#21152D", contornoCampo: "#AF91BB", contornoLeve: "#6E5482",
+            secundario: "#4A3260", secundarioSobre: "#523A66",
+            tintaEscura: "#26142D", tintaClara: "#FFF5FF", tintaSuave: "#D8C2E5",
+            acao: "#F2A7ED", acaoInicio: "#F6B9F1", acaoFim: "#E796E1",
+            sobreAcao: "#26142D", acaoViva: "#EE5FD6", foco: "#FFA7EA",
+            erro: "#FFAFBD", atencao: "#F9CB7D", certo: "#A7DEB4", info: "#CBBFFF",
+            buscaFundo: "#100A18", buscaFundoFim: "#100A18", buscaContorno: "#EE5FD6",
+            iconeBusca: "#FFF5FF", dicaBusca: "#D8C2E5",
+            estrela: "#D99BD4", nomeSaudacao: "#F2A7ED",
+            chipFeito: "#193E36", chipNovas: "#472654", chipEscolhas: "#49331D",
+            barraFeito: "#6DC7A6", barraNovas: "#EC91DC", barraEscolhas: "#F0BF66",
+            trilho: "#574064",
+            selo: _selosDeNoite("#523A66", "#FFF5FF")
         },
         cerejeira: {
-            fundo: "#FFF1EF", painel: "#FFFAF7", campo: "#FFFCFA",
-            cartao: "#FFFEFE", cartaoDestaque: "#EDCEDC",
-            zebra: "#F8E7EB", cabecalho: "#F3D6E2", selecao: "#F6D9E6",
-            busca: "#491C37", iconeBusca: "#FFF2F6", dicaBusca: "#F5D6E1",
-            acao: "#A7125C", borda: "#87506A", foco: "#A7125C",
-            erro: "#8C274A", atencao: "#6A470C", pronto: "#2D5C39", info: "#553E78",
-            tintaEscura: "#311529", tintaClara: "#FFF5F8"
+            fundo: "#FBE8EA", fundoAlto: "#FBDCE3", fundoBaixo: "#F1DFF1",
+            cartao: "#FFFEFE", janelinhaFim: "#FFF5F4",
+            destaqueInicio: "#F8D8E3", destaqueFim: "#EFD5EA", destaqueNaLinha: "#EDCEDC",
+            zebra: "#F8E7EB", selecao: "#F6D9E6", circulo: "#FFE3EC",
+            cabecalhoInicio: "#F3D6E2", cabecalhoFim: "#EDD6EC",
+            campo: "#FFFCFA", contornoCampo: "#9A6B81", contornoLeve: "#EFCBD8",
+            secundario: "#FFFEFE", secundarioSobre: "#FFF0F4",
+            tintaEscura: "#311529", tintaClara: "#FFF5F8", tintaSuave: "#6B4A5C",
+            acao: "#BD075A", acaoInicio: "#E0106A", acaoFim: "#CC0457",
+            sobreAcao: "#FFFFFF", acaoViva: "#F81E7C", foco: "#A7125C",
+            erro: "#8C274A", atencao: "#6A470C", certo: "#2D5C39", info: "#553E78",
+            buscaFundo: "#5B1B3C", buscaFundoFim: "#47102D", buscaContorno: "#FF689E",
+            iconeBusca: "#FFF2F6", dicaBusca: "#F5D6E1",
+            estrela: "#B9749F", nomeSaudacao: "#CF065B",
+            chipFeito: "#E7F6EF", chipNovas: "#FFE4EE", chipEscolhas: "#FFF3DA",
+            barraFeito: "#4F9B82", barraNovas: "#F56296", barraEscolhas: "#E4B558",
+            trilho: "#F3CEDC",
+            selo: _selosDeDia("#FFE3EC", "#7A2A4A")
         },
         "cerejeira-noite": {
-            fundo: "#151427", painel: "#211D35", campo: "#1B192D",
-            cartao: "#392942", cartaoDestaque: "#503D57",
-            zebra: "#2B223C", cabecalho: "#392942", selecao: "#482D48",
-            busca: "#110F20", iconeBusca: "#FFF2F6", dicaBusca: "#E6C9E4",
-            acao: "#FFAECD", borda: "#BF91AC", foco: "#F8BF83",
-            erro: "#FFABB9", atencao: "#FBCE86", pronto: "#AEE0B4", info: "#CEC3FA",
-            tintaEscura: "#311529", tintaClara: "#FFF5F8"
+            fundo: "#151427", fundoAlto: "#241630", fundoBaixo: "#1B1A38",
+            cartao: "#392942", janelinhaFim: "#312339",
+            destaqueInicio: "#5A4060", destaqueFim: "#4B3A62", destaqueNaLinha: "#5A4060",
+            zebra: "#2B223C", selecao: "#5A3553", circulo: "#4F3A58",
+            cabecalhoInicio: "#4F3A58", cabecalhoFim: "#483A5C",
+            campo: "#1B192D", contornoCampo: "#B391A3", contornoLeve: "#6E5470",
+            secundario: "#46324F", secundarioSobre: "#4F3A58",
+            tintaEscura: "#311529", tintaClara: "#FFF5F8", tintaSuave: "#E6C9E4",
+            acao: "#FFAECD", acaoInicio: "#FFBDD6", acaoFim: "#F79BC0",
+            sobreAcao: "#311529", acaoViva: "#FF5C9E", foco: "#F8BF83",
+            erro: "#FFABB9", atencao: "#FBCE86", certo: "#AEE0B4", info: "#CEC3FA",
+            buscaFundo: "#110F20", buscaFundoFim: "#110F20", buscaContorno: "#FF5C9E",
+            iconeBusca: "#FFF2F6", dicaBusca: "#E6C9E4",
+            estrela: "#E59AB8", nomeSaudacao: "#FFAECD",
+            chipFeito: "#1A3D38", chipNovas: "#50243F", chipEscolhas: "#49331D",
+            barraFeito: "#6DC7A6", barraNovas: "#FA8DB6", barraEscolhas: "#F0BF66",
+            trilho: "#604055",
+            selo: _selosDeNoite("#4F3A58", "#FFF5F8")
         }
     })
+
+    // Selos e avisos de cor (01 §2.3): o mesmo par nos dois temas, menos o neutro.
+    function _selosDeDia(fundo, texto) {
+        return {certo: {fundo: "#E3F5EE", texto: "#184735"}, atencao: {fundo: "#FDF3DA", texto: "#6C4B0C"},
+                erro: {fundo: "#FFE6EA", texto: "#8F2749"}, perigo: {fundo: "#FCE9ED", texto: "#8F2749"},
+                neutro: {fundo: fundo, texto: texto}}
+    }
+    function _selosDeNoite(fundo, texto) {
+        return {certo: {fundo: "#1E3A2E", texto: "#A7DEB4"}, atencao: {fundo: "#443318", texto: "#F9CB7D"},
+                erro: {fundo: "#4C2234", texto: "#FFB5C1"}, perigo: {fundo: "#4C2234", texto: "#FFB5C1"},
+                neutro: {fundo: fundo, texto: texto}}
+    }
+
+    // O olho (01 §2.5), igual de dia e de noite. alto, meio e baixo: o degradê da pílula; sobre*: com o mouse em cima.
+    readonly property var olhos: ({
+        dely: {
+            fechado: {alto: "#7C339E", meio: "#52217A", baixo: "#4A1974",
+                      sobreAlto: "#8A3DAE", sobreMeio: "#5C2786", sobreBaixo: "#542080",
+                      fio: "#C860EB", desenho: "#DAB0FC", risco: "#FECFFD", brilhoDoRisco: "#80E85EF1"},
+            aberto: {alto: "#BF80EC", meio: "#B97BE8", baixo: "#AE6DE1",
+                     sobreAlto: "#C68BF0", sobreMeio: "#C285EE", sobreBaixo: "#B676E6",
+                     fio: "#F4D2FF", desenho: "#4D1582", pupila: "#4D1582", luz: "#F0C8F8"}
+        },
+        cerejeira: {
+            fechado: {alto: "#C1175D", meio: "#8C1343", baixo: "#4F1128",
+                      sobreAlto: "#CC2A6D", sobreMeio: "#9B1D50", sobreBaixo: "#5E1A34",
+                      fio: "#DD1364", desenho: "#FDCED9", risco: "#FDCED9", brilhoDoRisco: "#DD1364"},
+            aberto: {alto: "#FDCADB", meio: "#FBBFD3", baixo: "#F894B5",
+                     sobreAlto: "#FED6E3", sobreMeio: "#FCCBDC", sobreBaixo: "#F9A3C0",
+                     fio: "#FFE4EE", desenho: "#5D0F29", pupila: "#DF1F69", luz: "#FFE4EE"}
+        }
+    })
+
+    // Nomes de antes da 024: ficam até ninguém mais usar (T170).
+    function _comApelidos(temas) {
+        for (const p of Object.values(temas)) {
+            p.painel = p.cartao
+            p.borda = p.contornoCampo
+            p.cabecalho = p.cabecalhoInicio
+            p.cartaoDestaque = p.destaqueInicio
+            p.busca = p.buscaFundo
+            p.pronto = p.certo
+        }
+        return temas
+    }
 
     function _linear(c) {
         return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4)

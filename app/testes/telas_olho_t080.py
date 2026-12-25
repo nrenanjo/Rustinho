@@ -129,7 +129,7 @@ def main():
     sys.exit(0 if not res.falhas else 1)
 
 
-def conferir_peca(res, rr, T, rotulo):
+def conferir_peca(res, rr, T, rotulo, modo):
     """O1–O4 na ficha da peça, na janela de agora. Deixa o olho fechado de novo no fim."""
     t = esperar(rr, lambda t: "olho" in u.geos(t) and texto_em(t, "Etiqueta") is not None, 10)
     g = u.geos(t)
@@ -151,13 +151,17 @@ def conferir_peca(res, rr, T, rotulo):
                  ox + ow <= etiqueta[0] and etiqueta[0] - (ox + ow) <= 90 and abs(meio_y - etiqueta[1]) <= 6,
                  f"olho {olho}, Etiqueta em {etiqueta}, foto {foto}")
     textos = [s for _, _, s in t]
-    res.conferir(T + f"O2 [{rotulo}] só o ícone: estreito e sem texto à vista",
-                 ow <= 60 and not any(s in ("Ocultar valores", "Mostrar", "Esconder") for s in textos),
+    res.conferir(T + f"O2 [{rotulo}] só o ícone, 88 × 44 (024, 01 §2.5), sem texto à vista",
+                 (ow, oh) == (88, 44) and not any(s in ("Ocultar valores", "Mostrar", "Esconder") for s in textos),
                  f"olho {olho}, foto {foto}")
+    # 024 (T069): no Cerejeira, o olho tem as cores dele; no Dely, as da imagem do dono.
+    cores = tema.cores_do_olho(modo) if modo and modo.startswith("cerejeira") else None
+    cor_oculto = tema.rgb(cores["fechado"]["meio"]) if cores else COR_OCULTO
+    cor_visto = tema.rgb(cores["aberto"]["meio"]) if cores else COR_VISTO
     escura = cor_da_pilula(foto, rr, olho)
-    res.conferir(T + f"O3 [{rotulo}] olho fechado: pílula roxa escura da imagem do dono, nome \"Mostrar valores\"",
-                 perto(escura, COR_OCULTO) and "Mostrar valores" in textos,
-                 f"cor {hexa(escura)} (esperada perto de {hexa(COR_OCULTO)}), foto {foto}")
+    res.conferir(T + f"O3 [{rotulo}] olho fechado: pílula do tema, nome \"Mostrar valores\"",
+                 perto(escura, cor_oculto) and "Mostrar valores" in textos,
+                 f"cor {hexa(escura)} (esperada perto de {hexa(cor_oculto)}), foto {foto}")
     res.conferir(T + f"O3 [{rotulo}] olho fechado: sem o título \"Preço de revenda\"; o valor 100,00 fica",
                  "Preço de revenda" not in textos and any("100,00" in s for s in textos), f"foto {foto}")
     rr.clicar_em(olho)
@@ -169,9 +173,9 @@ def conferir_peca(res, rr, T, rotulo):
     textos = [s for _, _, s in t]
     aberto = g.get("olho", olho)
     clara = cor_da_pilula(foto, rr, aberto)
-    res.conferir(T + f"O4 [{rotulo}] um clique abre: nome \"Esconder valores\", pílula lilás da imagem do dono, \"Preço de revenda\" volta",
-                 "Esconder valores" in textos and perto(clara, COR_VISTO) and "Preço de revenda" in textos,
-                 f"cor {hexa(clara)} (esperada perto de {hexa(COR_VISTO)}), foto {foto}")
+    res.conferir(T + f"O4 [{rotulo}] um clique abre: nome \"Esconder valores\", pílula do tema, \"Preço de revenda\" volta",
+                 "Esconder valores" in textos and perto(clara, cor_visto) and "Preço de revenda" in textos,
+                 f"cor {hexa(clara)} (esperada perto de {hexa(cor_visto)}), foto {foto}")
     rr.clicar_em(aberto)
     esperar(rr, lambda t: any(s == "Mostrar valores" for _, _, s in t), 5)
     time.sleep(0.4)
@@ -192,7 +196,7 @@ def rodar(res, fotos, nome_tema, valor_tema):
         completo = True
         for largura, altura in JANELAS:
             redimensionar(rr, largura, altura)
-            completo = conferir_peca(res, rr, T, f"{largura}x{altura}") and completo
+            completo = conferir_peca(res, rr, T, f"{largura}x{altura}", valor_tema) and completo
         rr.fechar()
         rr = None
         # O5: a tela de vender (TopoComSeta) também leva o olho na linha dos botões.

@@ -763,6 +763,36 @@ impl Achada {
     }
 }
 
+/// 024 T011: a regra da busca de peças para outra lista (as pendências do XML): cada termo tem de casar em algum lugar
+/// do texto ou dos códigos, em qualquer ordem, ou o texto digitado é o começo de um código.
+pub(crate) struct Busca {
+    termos: Vec<Termo>,
+    compacto: String,
+    texto: TextoDaPeca,
+}
+
+impl Busca {
+    /// `None`: sem nenhuma letra nem número, não há o que buscar (a lista fica inteira).
+    pub(crate) fn nova(texto_busca: &str) -> Option<Busca> {
+        let compacto = texto::compactar(texto_busca);
+        let normalizado = texto::normalizar(texto_busca);
+        let termos: Vec<Termo> =
+            normalizado.split(' ').map(Termo::novo).filter(|t| !t.compacto.is_empty()).take(MAX_TERMOS).collect();
+        (!termos.is_empty()).then(|| Busca { termos, compacto, texto: TextoDaPeca::default() })
+    }
+
+    /// `texto`: como a pessoa o lê. `codigos`: compactos, cada um à parte. `documento`: o CPF ou CNPJ, só números e
+    /// letras; casa pelo começo e a partir de 4 (todo CNPJ de matriz tem "0001").
+    pub(crate) fn acha(&mut self, texto: &str, codigos: &[String], documento: &str) -> bool {
+        self.texto.preencher(&texto::normalizar(texto), codigos);
+        let documento = documento.to_lowercase();
+        let do_documento = |c: &str| c.len() >= 4 && documento.starts_with(c);
+        codigos.iter().any(|c| c.starts_with(&self.compacto))
+            || do_documento(&self.compacto)
+            || self.termos.iter().all(|t| self.texto.casar(t).lugar().is_some() || do_documento(&t.compacto))
+    }
+}
+
 /// O filtro fino: onde cada termo casou, e em que grupo da ordem a peça fica.
 /// None = não serve (algum termo não casou, e o texto inteiro não é o começo
 /// de um código dela).

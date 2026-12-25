@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::erro::{Erro, Resultado};
+use crate::precos::{self, Digitado, Edicao, LinhaDaFicha, Preco};
 use crate::{auditoria, config, estoque, faixas, fiscal, gtin, numeros, tempo, texto, unidades};
 
 /// O GTIN da peça mora em `catalogo::codigos` (dev.3.3, passo 3.3), no caminho de antes.
@@ -22,7 +23,6 @@ pub const ORIGENS: &[&str] = &[
     "8 · Nacional, mais de 70% importado",
 ];
 
-const MAX_PRECO: i64 = 10_000_000_000; // R$ 100 milhões
 const MAX_LINHAS: usize = 300;
 
 // ---------------------------------------------------------------------------
@@ -46,6 +46,16 @@ pub struct ProdutoFicha {
     pub ativo: bool,
     pub custo: String,
     pub precos: Vec<PrecoFicha>,
+    /// "Acompanhar tabela principal" (0.9.20): a peça segue o lucro sugerido das tabelas. Digitar um preço ou um lucro
+    /// desliga. Desligar por aqui só marca; ligar de novo muda preços e tem comando próprio, com prévia e senha
+    /// (`precos_aplicar`). Vazio = a tela não mostra: fica como está.
+    pub acompanha: Option<bool>,
+    /// A referência aos preços que a ficha mostrou (vai e volta sem mudar). Se eles mudaram desde então, a gravação que
+    /// mexe em preço é recusada; a que não mexe segue, e os preços de agora ficam. Vazio = a tela não mandou.
+    pub estado_precos: String,
+    /// A mesma referência para quem não vê custos (veja `esconder_custos`).
+    #[serde(skip)]
+    estado_sem_custos: String,
     /// Só para peça nova: quantidade que já existe na prateleira.
     pub estoque_inicial: String,
     pub estoque_minimo: String,
@@ -165,6 +175,15 @@ pub struct PrecoFicha {
     pub nome: String,
     pub lucro: String,
     pub preco: String,
+    /// O que a pessoa digitou nesta linha: "preco", "lucro" (também o mesmo valor de novo) ou "" (nada). Sem o campo,
+    /// é visto pela diferença com o que está gravado.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digitado: Option<String>,
+    /// O lucro sugerido desta tabela para peças e para serviços (só leitura; some para quem não vê custos).
+    #[serde(skip_deserializing)]
+    pub lucro_sugerido: String,
+    #[serde(skip_deserializing)]
+    pub lucro_sugerido_servico: String,
 }
 
 /// Um carro em que a peça serve.
@@ -202,8 +221,7 @@ struct Dados {
     categoria: String,
     ativo: bool,
     custo: i64,
-    /// (tabela, preço, lucro sobre o custo)
-    precos: Vec<(i64, i64, Option<i64>)>,
+    precos: Vec<Preco>,
     estoque_minimo: i64,
     local: String,
     ncm: String,
@@ -262,7 +280,53 @@ fn so_digitos(valor: &str) -> String {
     valor.chars().filter(|c| c.is_ascii_digit()).collect()
 }
 
-fn validar(f: &ProdutoFicha) -> Resultado<(Dados, i64)> {
+/// Os preços da ficha, conferidos contra os gravados (`antes` = a peça como está; vazio = peça nova).
+fn conferir_precos(
+    conn: &Connection,
+    f: &ProdutoFicha,
+    antes: Option<&Dados>,
+    custo: i64,
+    servico: bool,
+) -> Resultado<Vec<Preco>> {
+    let mut linhas = Vec::new();
+    for p in &f.precos {
+        let preco = numeros::ler_dinheiro(&p.preco).map_err(|m| Erro::campo(&format!("preco{}", p.tabela), m))?;
+        let lucro = numeros::ler_percentual(&p.lucro).map_err(|m| Erro::campo(&format!("lucro{}", p.tabela), m))?;
+        let digitado = match p.digitado.as_deref() {
+            None => None,
+            Some("") => Some(Digitado::Nada),
+            Some("preco") => Some(Digitado::Preco),
+            Some("lucro") => Some(Digitado::Lucro),
+            Some(outro) => return Err(Erro::Interno(format!("campo de preço desconhecido: {outro}"))),
+        };
+        linhas.push(LinhaDaFicha { tabela: p.tabela, preco, lucro, digitado });
+    }
+    let tabelas = config::tabelas_preco(conn)?;
+    let sugestoes = |servico: bool| tabelas.iter().filter_map(|t| t.sugestao(servico).map(|l| (t.numero, l))).collect();
+    let estado_confere = antes.filter(|_| !f.estado_precos.is_empty()).map(|a| {
+        let com_custos = precos::estado_com_custos(&f.estado_precos);
+        precos::estado(a.custo, &a.tipo, a.preco_aberto, &a.precos, com_custos) == f.estado_precos
+    });
+    let precos = Edicao {
+        nova: antes.is_none(),
+        servico,
+        custo_antes: antes.map_or(0, |a| a.custo),
+        custo,
+        gravados: antes.map(|a| a.precos.clone()).unwrap_or_default(),
+        linhas,
+        sugestoes: sugestoes(servico),
+        sugestoes_do_outro_tipo: sugestoes(!servico),
+        acompanha: f.acompanha,
+        estado_confere,
+    }
+    .resolver()?;
+    if !f.preco_aberto && !precos.iter().any(|p| p.tabela == 1 && p.preco.is_some()) {
+        return Err(Erro::campo("preco1", "Informe o preço de revenda (ou marque \"preço na hora da venda\")."));
+    }
+    Ok(precos)
+}
+
+fn validar(conn: &Connection, f: &ProdutoFicha, antes: Option<&Dados>) -> Resultado<(Dados, i64)> {
     let nome = texto_curto(&f.nome, "nome", "Nome", 120)?;
     if nome.is_empty() {
         return Err(Erro::campo("nome", "Digite o nome da peça."));
@@ -298,40 +362,11 @@ fn validar(f: &ProdutoFicha) -> Resultado<(Dados, i64)> {
     if custo < 0 {
         return Err(Erro::campo("custo", "O custo não pode ser negativo."));
     }
-    if custo > MAX_PRECO {
+    if custo > precos::MAX_PRECO {
         return Err(Erro::campo("custo", "Custo alto demais."));
     }
 
-    let mut precos = Vec::new();
-    for tabela in 1..=5_i64 {
-        let vazio = PrecoFicha::default();
-        let p = f.precos.iter().find(|p| p.tabela == tabela).unwrap_or(&vazio);
-        let campo_preco = format!("preco{tabela}");
-        let campo_lucro = format!("lucro{tabela}");
-        let preco = numeros::ler_dinheiro(&p.preco).map_err(|m| Erro::campo(&campo_preco, m))?;
-        let lucro = numeros::ler_percentual(&p.lucro).map_err(|m| Erro::campo(&campo_lucro, m))?;
-        let preco = match (preco, lucro) {
-            (Some(valor), _) => Some(valor),
-            (None, Some(l)) if custo > 0 => Some(numeros::preco_por_lucro(custo, l)),
-            _ => None,
-        };
-        match preco {
-            Some(valor) if valor <= 0 => {
-                return Err(Erro::campo(&campo_preco, "O preço precisa ser maior que zero."));
-            }
-            Some(valor) if valor > MAX_PRECO => {
-                return Err(Erro::campo(&campo_preco, "Preço alto demais."));
-            }
-            Some(valor) => precos.push((tabela, valor, numeros::lucro_por_preco(custo, valor))),
-            None if tabela == 1 && !f.preco_aberto => {
-                return Err(Erro::campo(
-                    "preco1",
-                    "Informe o preço de revenda (ou marque \"preço na hora da venda\").",
-                ));
-            }
-            None => {}
-        }
-    }
+    let precos = conferir_precos(conn, f, antes, custo, tipo == "servico")?;
 
     let estoque_inicial =
         numeros::ler_quantidade(&f.estoque_inicial).map_err(|m| Erro::campo("estoqueInicial", m))?.unwrap_or(0);
@@ -389,7 +424,7 @@ fn validar(f: &ProdutoFicha) -> Resultado<(Dados, i64)> {
         if v <= 0 {
             return Err(Erro::campo("ofertaPreco", "O preço da oferta precisa ser maior que zero."));
         }
-        if v > MAX_PRECO {
+        if v > precos::MAX_PRECO {
             return Err(Erro::campo("ofertaPreco", "Preço alto demais."));
         }
     }
@@ -604,7 +639,7 @@ fn salvar_com_mudanca(
 ) -> Resultado<(String, bool)> {
     let novo = ficha.id.trim().is_empty();
     let antes = if novo { None } else { Some(carregar(conn, &ficha.id)?) };
-    let (mut dados, estoque_inicial) = validar(ficha)?;
+    let (mut dados, estoque_inicial) = validar(conn, ficha, antes.as_ref())?;
     let id = if novo { tempo::novo_id() } else { ficha.id.clone() };
     if !novo {
         exigir_nao_apagada(conn, &id)?;
@@ -630,7 +665,6 @@ fn salvar_com_mudanca(
                 ));
             }
         }
-        manter_lucros(a, &mut dados);
         dados.grade = a.grade.clone();
         for g in &a.gtins {
             if !dados.gtins.iter().any(|x| x.gtin == g.gtin && x.tipo == g.tipo && x.origem == g.origem) {
@@ -729,8 +763,8 @@ fn salvar_com_mudanca(
         }
         None => {
             let mut d = Vec::new();
-            if let Some((_, preco, _)) = dados.precos.iter().find(|p| p.0 == 1) {
-                d.push(format!("{}: {}", nome_tabela(&tabelas, 1), numeros::escrever_dinheiro(*preco)));
+            if let Some(preco) = dados.precos.iter().find(|p| p.tabela == 1).and_then(|p| p.preco) {
+                d.push(format!("{}: {}", nome_tabela(&tabelas, 1), numeros::escrever_dinheiro(preco)));
             }
             if estoque_inicial != 0 {
                 d.push(format!("Estoque inicial: {}", numeros::escrever_quantidade(estoque_inicial)));
@@ -845,7 +879,6 @@ fn salvar_com_mudanca(
                 nome_normalizado,
             ],
         )?;
-        conn.execute("DELETE FROM produto_preco WHERE produto_id = ?1", [&id])?;
         conn.execute("DELETE FROM produto_aplicacao WHERE produto_id = ?1", [&id])?;
         conn.execute("DELETE FROM produto_equivalente WHERE produto_id = ?1", [&id])?;
         // O código de antes fica guardado: etiquetas velhas ainda o têm, e ele
@@ -855,12 +888,7 @@ fn salvar_com_mudanca(
         }
     }
 
-    for (tabela, preco, lucro) in &dados.precos {
-        conn.execute(
-            "INSERT INTO produto_preco (produto_id, tabela, preco, lucro) VALUES (?1, ?2, ?3, ?4)",
-            params![id, tabela, preco, lucro],
-        )?;
-    }
+    precos::gravar(conn, &id, antes.as_ref().map(|a| a.precos.as_slice()).unwrap_or_default(), &dados.precos)?;
     for (ordem, a) in dados.aplicacoes.iter().enumerate() {
         conn.execute(
             "INSERT INTO produto_aplicacao (id, produto_id, ordem, montadora, modelo, motor, ano_inicio, ano_fim, observacao)
@@ -893,19 +921,6 @@ fn salvar_com_mudanca(
         &detalhes,
     )?;
     Ok((id, true))
-}
-
-/// Preço e custo iguais aos de antes: o % de lucro gravado fica como está
-/// (não muda por arredondamento ao salvar outra coisa da peça).
-fn manter_lucros(antes: &Dados, dados: &mut Dados) {
-    if antes.custo != dados.custo {
-        return;
-    }
-    for p in &mut dados.precos {
-        if let Some(a) = antes.precos.iter().find(|a| a.0 == p.0 && a.1 == p.1) {
-            p.2 = a.2;
-        }
-    }
 }
 
 /// 016 T074 (pedido do proprietário de 09/12/2026; D-T074): apaga a unidade. Em uso, as peças passam para a
@@ -1245,15 +1260,19 @@ pub(crate) fn tirar_peca_provisoria(
 }
 
 /// D-09: a ficha para quem não vê custos (o caixa): sem o custo, sem o %
-/// de lucro e sem as linhas do histórico que mostram o custo.
+/// de lucro (o gravado e o sugerido) e sem as linhas do histórico que
+/// mostram o custo ou o lucro.
 pub fn esconder_custos(f: &mut ProdutoFicha) {
     f.custo = String::new();
     for p in &mut f.precos {
         p.lucro = String::new();
+        p.lucro_sugerido = String::new();
+        p.lucro_sugerido_servico = String::new();
     }
     for r in &mut f.historico {
-        r.detalhes.retain(|d| !d.starts_with("Custo"));
+        r.detalhes.retain(|d| !d.starts_with("Custo") && !d.starts_with("Lucro"));
     }
+    f.estado_precos = std::mem::take(&mut f.estado_sem_custos);
     f.ver_custos = false;
 }
 
@@ -1272,13 +1291,16 @@ pub fn tirar_custos_da_entrada(conn: &Connection, f: &mut ProdutoFicha) -> Resul
     };
     for p in &mut f.precos {
         p.lucro = String::new();
+        if p.digitado.as_deref() == Some("lucro") {
+            p.digitado = Some(String::new());
+        }
     }
     Ok(())
 }
 
 /// Salvar esta ficha muda o preço de venda da peça (o preço de alguma
 /// tabela, a oferta, o "preço na hora da venda") ou a regra de preço (o %
-/// de lucro)? Isso é do gerente, com custo ou sem (D-09). Peça nova não
+/// de lucro, ou se a peça acompanha as tabelas)? Isso é do gerente, com custo ou sem (D-09). Peça nova não
 /// conta (o caixa cadastra com o preço). Desconto na venda é outra coisa
 /// (tem as permissões dele). Ficha com erro: não (o `salvar` recusa com a
 /// mensagem certa).
@@ -1287,8 +1309,7 @@ pub fn muda_preco(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
         return Ok(false);
     }
     let antes = carregar(conn, &f.id)?;
-    let Ok((mut dados, _)) = validar(f) else { return Ok(false) };
-    manter_lucros(&antes, &mut dados);
+    let Ok((dados, _)) = validar(conn, f, Some(&antes)) else { return Ok(false) };
     Ok(antes.precos != dados.precos
         || antes.oferta_preco != dados.oferta_preco
         || antes.oferta_ate != dados.oferta_ate
@@ -1300,13 +1321,9 @@ pub fn muda_preco(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
 /// preencher qualquer um dos dois (de fábrica, ficam vazios). Com dados
 /// inválidos responde "não": a gravação recusa pelo campo, como sempre.
 pub fn muda_desconto_ou_comissao(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
-    let Ok((dados, _)) = validar(f) else { return Ok(false) };
-    let (desconto, comissao) = if f.id.trim().is_empty() {
-        (None, None)
-    } else {
-        let antes = carregar(conn, &f.id)?;
-        (antes.desconto_maximo, antes.comissao)
-    };
+    let antes = if f.id.trim().is_empty() { None } else { Some(carregar(conn, &f.id)?) };
+    let Ok((dados, _)) = validar(conn, f, antes.as_ref()) else { return Ok(false) };
+    let (desconto, comissao) = antes.map_or((None, None), |a| (a.desconto_maximo, a.comissao));
     Ok(desconto != dados.desconto_maximo || comissao != dados.comissao)
 }
 
@@ -1314,9 +1331,9 @@ pub fn muda_desconto_ou_comissao(conn: &Connection, f: &ProdutoFicha) -> Resulta
 /// CSOSN da peça? Na peça nova, conta como mudança escolher um CSOSN em vez
 /// do automático (o de fábrica).
 pub fn muda_csosn(conn: &Connection, f: &ProdutoFicha) -> Resultado<bool> {
-    let Ok((dados, _)) = validar(f) else { return Ok(false) };
-    let antes = if f.id.trim().is_empty() { String::new() } else { carregar(conn, &f.id)?.csosn };
-    Ok(antes != dados.csosn)
+    let antes = if f.id.trim().is_empty() { None } else { Some(carregar(conn, &f.id)?) };
+    let Ok((dados, _)) = validar(conn, f, antes.as_ref()) else { return Ok(false) };
+    Ok(antes.map(|a| a.csosn).unwrap_or_default() != dados.csosn)
 }
 
 /// Lê os dados gravados de uma peça.
@@ -1367,9 +1384,7 @@ fn carregar(conn: &Connection, id: &str) -> Resultado<Dados> {
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Peça".into()))?;
 
-    let mut consulta =
-        conn.prepare_cached("SELECT tabela, preco, lucro FROM produto_preco WHERE produto_id = ?1 ORDER BY tabela")?;
-    d.precos = consulta.query_map([id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?.collect::<Result<_, _>>()?;
+    d.precos = precos::gravados(conn, id)?;
 
     let mut consulta = conn.prepare_cached(
         "SELECT montadora, modelo, motor, ano_inicio, ano_fim, observacao
@@ -1441,15 +1456,21 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<ProdutoFicha> {
         })?
         .collect::<Result<_, _>>()?;
 
+    let estado = |com_custos: bool| precos::estado(d.custo, &d.tipo, d.preco_aberto, &d.precos, com_custos);
+    let (estado_precos, estado_sem_custos) = (estado(true), estado(false));
+    let acompanha = Some(!precos::protegida(&d.precos));
     let precos = tabelas
         .iter()
         .map(|t| {
-            let p = d.precos.iter().find(|p| p.0 == t.numero);
+            let p = d.precos.iter().find(|p| p.tabela == t.numero);
             PrecoFicha {
                 tabela: t.numero,
                 nome: t.nome.clone(),
-                lucro: p.and_then(|p| p.2).map(numeros::escrever_percentual).unwrap_or_default(),
-                preco: p.map(|p| numeros::escrever_dinheiro(p.1)).unwrap_or_default(),
+                lucro: p.and_then(|p| p.lucro).map(numeros::escrever_percentual).unwrap_or_default(),
+                preco: p.and_then(|p| p.preco).map(numeros::escrever_dinheiro).unwrap_or_default(),
+                digitado: None,
+                lucro_sugerido: t.lucro_padrao.clone(),
+                lucro_sugerido_servico: t.lucro_servico.clone(),
             }
         })
         .collect();
@@ -1501,6 +1522,9 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<ProdutoFicha> {
         ativo: d.ativo,
         custo: if d.custo > 0 { numeros::escrever_dinheiro(d.custo) } else { String::new() },
         precos,
+        acompanha,
+        estado_precos,
+        estado_sem_custos,
         estoque_inicial: String::new(),
         estoque_minimo: if d.estoque_minimo > 0 {
             numeros::escrever_quantidade(d.estoque_minimo)
@@ -1591,7 +1615,7 @@ fn itens_grade(conn: &Connection, grade: &str) -> Resultado<Vec<ItemGrade>> {
 }
 
 /// Cria mais um tamanho ou cor a partir deste produto: copia tudo (preços,
-/// fiscal, carros) com código novo e estoque zero. `atual` = o tamanho ou cor
+/// fiscal, carros, e se acompanha as tabelas de preço) com código novo e estoque zero. `atual` = o tamanho ou cor
 /// deste, se ainda não tiver. Devolve o id do novo.
 pub fn criar_variacao(
     conn: &Connection,
@@ -1641,6 +1665,7 @@ pub fn criar_variacao(
     novo.nome = format!("{raiz} {nova}").chars().take(120).collect();
     novo.variacao = nova;
     let novo_id = salvar(conn, dispositivo, usuario_id, &novo)?;
+    precos::copiar(conn, id, &novo_id)?;
     conn.execute("UPDATE produto SET grade = ?1 WHERE id = ?2", params![grade, novo_id])?;
     Ok(novo_id)
 }
@@ -1649,7 +1674,14 @@ pub fn criar_variacao(
 pub fn ficha_nova(conn: &Connection) -> Resultado<ProdutoFicha> {
     let precos = config::tabelas_preco(conn)?
         .into_iter()
-        .map(|t| PrecoFicha { tabela: t.numero, nome: t.nome, lucro: t.lucro_padrao, preco: String::new() })
+        .map(|t| PrecoFicha {
+            tabela: t.numero,
+            nome: t.nome,
+            lucro: t.lucro_padrao.clone(),
+            lucro_sugerido: t.lucro_padrao,
+            lucro_sugerido_servico: t.lucro_servico,
+            ..Default::default()
+        })
         .collect();
     let codigo_previsto = faixas::previsto(conn)?.unwrap_or_default();
     let codigo_aviso = if let Some(m) = faixas::bloqueio(conn)? {
@@ -1669,11 +1701,29 @@ pub fn ficha_nova(conn: &Connection) -> Resultado<ProdutoFicha> {
         tipo: "produto".into(),
         ativo: true,
         precos,
+        acompanha: Some(true),
         estoque: "0".into(),
         ver_custos: true,
         tributacao: Some(fiscal::tributacao(conn, &fiscal::uf_loja(conn)?, "", "", &fiscal::hoje(conn)?)?),
         ..Default::default()
     })
+}
+
+/// A peça que vem de uma nota de compra: o custo da nota, com o lucro sugerido de cada tabela. Ninguém digitou preço: ela
+/// acompanha as tabelas. Sem lucro sugerido na primeira, ela não tem preço de revenda, e nenhum é inventado: ele é
+/// digitado na hora da venda, até a loja decidir.
+pub fn custo_da_nota(f: &mut ProdutoFicha, custo: i64) {
+    f.custo = numeros::escrever_dinheiro(custo);
+    f.preco_aberto = true;
+    for p in &mut f.precos {
+        let sugestao = numeros::ler_percentual(&p.lucro).ok().flatten();
+        if precos::da_nota(custo, sugestao).is_none() {
+            p.lucro.clear();
+        } else if p.tabela == 1 {
+            f.preco_aberto = false;
+        }
+        p.digitado = Some(String::new());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1951,7 +2001,7 @@ pub fn conferir_juncao(conn: &Connection, d: &str, k: &str) -> Resultado<(String
     let precos = |id: &str| -> Resultado<String> {
         Ok(conn.query_row(
             "SELECT COALESCE(group_concat(tabela || ':' || COALESCE(preco, ''), ' '), '') FROM
-               (SELECT tabela, preco FROM produto_preco WHERE produto_id = ?1 ORDER BY tabela)",
+               (SELECT tabela, preco FROM produto_preco WHERE produto_id = ?1 AND preco IS NOT NULL ORDER BY tabela)",
             [id],
             |l| l.get(0),
         )?)
@@ -2073,10 +2123,23 @@ fn diferencas(tabelas: &[config::TabelaPreco], a: &Dados, b: &Dados) -> Vec<Stri
     campo("Custo", dinheiro(a.custo), dinheiro(b.custo));
     for t in tabelas {
         let preco = |d: &Dados| {
-            d.precos.iter().find(|p| p.0 == t.numero).map(|p| numeros::escrever_dinheiro(p.1)).unwrap_or_default()
+            let p = d.precos.iter().find(|p| p.tabela == t.numero).and_then(|p| p.preco);
+            p.map(numeros::escrever_dinheiro).unwrap_or_default()
         };
         campo(&nome_tabela(tabelas, t.numero), preco(a), preco(b));
+        // O lucro só entra quando o preço e o custo não contam a mudança (o mesmo preço por outro percentual).
+        let lucro = |d: &Dados| d.precos.iter().find(|p| p.tabela == t.numero).and_then(|p| p.lucro);
+        if a.custo == b.custo && preco(a) == preco(b) && lucro(a) != lucro(b) {
+            let escrito = |v: Option<i64>| v.map(|v| format!("{}%", numeros::escrever_percentual(v)));
+            campo(
+                &format!("Lucro {}", t.nome),
+                escrito(lucro(a)).unwrap_or_default(),
+                escrito(lucro(b)).unwrap_or_default(),
+            );
+        }
     }
+    let acompanha = |d: &Dados| if precos::protegida(&d.precos) { "não".to_string() } else { "sim".to_string() };
+    campo("Acompanhar tabela principal", acompanha(a), acompanha(b));
     campo("Estoque mínimo", quantidade(a.estoque_minimo), quantidade(b.estoque_minimo));
     campo("Local", a.local.clone(), b.local.clone());
     campo("NCM", a.ncm.clone(), b.ncm.clone());
@@ -2137,8 +2200,8 @@ mod comandos {
     use serde_json::{json, Value};
 
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Id, Pedido};
-    use crate::erro::Resultado;
-    use crate::{estoque, fiscal, produtos};
+    use crate::erro::{Erro, Resultado};
+    use crate::{estoque, fiscal, precos, produtos};
 
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "produto_novo", classe: Classe::Leitura, funcao: produto_novo },
@@ -2220,7 +2283,8 @@ mod comandos {
         // Mudar o preço de venda (com custo ou sem) ou o % de lucro
         // de uma peça cadastrada: só com o gerente, para esta
         // gravação com estes dados (D-09).
-        if produtos::muda_preco(p.conn, &ficha)? {
+        let muda_preco = produtos::muda_preco(p.conn, &ficha)?;
+        if muda_preco {
             p.exigir("precos")?;
         }
         // R4 e R24 (decisões do proprietário de 25/11/2026): o desconto
@@ -2232,13 +2296,18 @@ mod comandos {
             p.exigir("csosn")?;
         }
         let ve = p.ve_custos()?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Os preços gravados podem ter mudado depois da pergunta acima (a troca de dados grava por outra conexão).
+        if !muda_preco && produtos::muda_preco(&tx, &ficha)? {
+            return Err(Erro::campo(precos::CAMPO_ESTADO, precos::TEXTO_PRECOS_MUDARAM));
+        }
         let (id, mudou) = super::salvar_com_mudanca(&tx, p.disp, p.usuario_id, &ficha)?;
         if let Some(op) = p.operacao.as_mut() {
-            op.peca_sem_mudanca = !mudou;
+            op.sem_mudanca = !mudou;
         }
         let resposta = peca_com_custos(produtos::ficha(&tx, &id)?, ve);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        crate::dados::operacao_inteira::numerar(&tx)?;
         tx.commit()?;
         Ok(resposta)
     }
@@ -2262,6 +2331,7 @@ mod comandos {
         let id = produtos::criar_variacao(&tx, p.disp, p.usuario_id, &d.id, &d.atual, &d.nova)?;
         let resposta = peca_com_custos(produtos::ficha(&tx, &id)?, ve);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        crate::dados::operacao_inteira::numerar(&tx)?;
         tx.commit()?;
         Ok(resposta)
     }

@@ -2,8 +2,8 @@
 //!
 //! Uma grade só, na ordem fixa de `FUNCOES` (sem "Mais usados" nem "Todas as
 //! funções"). Fixar muda a ordem: a 1ª fixada fica na 1ª posição, a 2ª na
-//! 2ª, até 4; depois de 4 fixadas, as outras não mostram mais o alfinete e
-//! só as fixadas têm o de soltar. A ordem não depende de quantas vezes cada
+//! 2ª, até 4; depois de 4 fixadas, as outras não mostram mais a estrelinha e
+//! só as fixadas têm a de soltar. A ordem não depende de quantas vezes cada
 //! função é aberta.
 //!
 //! "Vender / Receber" e "Estoque / Fornecedores" são uma pílula cada (com
@@ -83,7 +83,7 @@ pub const FUNCOES: &[Funcao] = &[
         icone: "clientes",
         etapa: 2,
     },
-    Funcao { id: "compras", titulo: "Compras", descricao: "Notas de entrada pelo XML", icone: "cesta", etapa: 2 },
+    Funcao { id: "compras", titulo: "Compras", descricao: "Notas de entrada pelo XML", icone: "sacola", etapa: 2 },
     Funcao {
         id: "estoque",
         titulo: "Estoque / Fornecedores",
@@ -100,13 +100,18 @@ pub const FUNCOES: &[Funcao] = &[
     },
     Funcao {
         id: "oficina",
-        titulo: "Ordens de serviço",
+        titulo: "Oficina",
         descricao: "Oficina: carro, peças e mão de obra",
-        // A prancheta com o visto (0.9.18, como nas imagens aprovadas).
-        icone: "prancheta",
+        icone: "carro",
         etapa: 4,
     },
-    Funcao { id: "painel", titulo: "Painel", descricao: "Vendas do dia, do mês e do ano", icone: "pizza", etapa: 4 },
+    Funcao {
+        id: "painel",
+        titulo: "Painel",
+        descricao: "Vendas do dia, do mês e do ano",
+        icone: "velocimetro",
+        etapa: 4,
+    },
     Funcao { id: "usuarios", titulo: "Usuários", descricao: "Quem usa o Rustinho", icone: "pessoa", etapa: 1 },
     Funcao {
         id: "configuracoes",
@@ -139,7 +144,7 @@ pub struct ItemMenu {
     pub disponivel: bool,
     pub etapa: u8,
     pub fixo: bool,
-    /// Pode mostrar o alfinete de fixar (menos de 4 fixadas).
+    /// Pode mostrar a estrelinha de fixar (menos de 4 fixadas).
     pub pode_fixar: bool,
     /// Contador de pendências (Fase 4.D: pendências de identificação XML na pílula Peças).
     pub pendencias: i64,
@@ -361,7 +366,7 @@ mod testes {
         let titulos: Vec<&str> = m.todos.iter().map(|i| i.titulo.as_str()).collect();
         assert_eq!(titulos[0], "Vender / Receber");
         assert_eq!(titulos[8], "Estoque / Fornecedores");
-        assert_eq!(titulos[10], "Ordens de serviço");
+        assert_eq!(titulos[10], "Oficina", "024 T036: a função chama-se Oficina; o papel continua OS");
         assert!(!titulos.contains(&"Fiscal"), "a conferência fiscal foi para Configurações");
         for _ in 0..5 {
             registrar_uso(&b.conn, &u.id, "usuarios").unwrap();

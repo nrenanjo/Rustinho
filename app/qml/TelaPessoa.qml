@@ -544,6 +544,7 @@ FocusScope {
             }
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado && tela.rascunhoStatus !== ""
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -551,6 +552,7 @@ FocusScope {
                 Layout.rightMargin: 6
             }
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado
                 text: "Não salvo"
                 color: Tema.vermelhoNo(palette.window)
@@ -644,6 +646,8 @@ FocusScope {
                             }
                             Campo {
                                 id: nome
+                                corretor: "pessoa_salvar"
+                                valorEnviado: d => d.nome
                                 rotulo: tela.juridica ? "Razão social" : "Nome"
                                 maximo: 100
                                 tamanhoFonte: 18
@@ -682,6 +686,8 @@ FocusScope {
                             Layout.fillWidth: true
                             Campo {
                                 id: fantasia
+                                corretor: "pessoa_salvar"
+                                valorEnviado: d => d.fantasia
                                 rotulo: "Nome fantasia"
                                 maximo: 60
                                 Layout.fillWidth: true
@@ -735,6 +741,8 @@ FocusScope {
                             }
                             Campo {
                                 id: logradouro
+                                corretor: "pessoa_salvar"
+                                valorEnviado: d => d.logradouro
                                 rotulo: "Rua"
                                 maximo: 80
                                 Layout.fillWidth: true
@@ -753,6 +761,8 @@ FocusScope {
                             Layout.fillWidth: true
                             Campo {
                                 id: complemento
+                                corretor: "pessoa_salvar"
+                                valorEnviado: d => d.complemento
                                 rotulo: "Complemento"
                                 maximo: 60
                                 Layout.fillWidth: true
@@ -760,6 +770,8 @@ FocusScope {
                             }
                             Campo {
                                 id: bairro
+                                corretor: "pessoa_salvar"
+                                valorEnviado: d => d.bairro
                                 rotulo: "Bairro"
                                 maximo: 60
                                 Layout.fillWidth: true
@@ -771,6 +783,8 @@ FocusScope {
                             Layout.fillWidth: true
                             Campo {
                                 id: municipio
+                                corretor: "pessoa_salvar"
+                                valorEnviado: d => d.municipio
                                 rotulo: "Cidade"
                                 maximo: 60
                                 Layout.fillWidth: true
@@ -899,6 +913,8 @@ FocusScope {
                         Layout.fillWidth: true
                         AreaTexto {
                             id: observacoes
+                            corretor: "pessoa_salvar"
+                            valorEnviado: d => d.observacoes
                             dica: tela.papel === "fornecedor" ? "Ex.: vendedor João, entrega às terças" : "Ex.: mecânico, prefere peça original"
                             Layout.fillWidth: true
                             onEditado: tela.marcarAlterado()

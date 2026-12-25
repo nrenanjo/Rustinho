@@ -652,7 +652,7 @@ def casos_pendencias(modelo, fotos):
                  f"modelo {m}, cartaoNovas {tem_obj(t, 'cartaoNovas')}, peça atrás {peca_atras(t)}")
         # P2: a janela com as pílulas acabou (D22). O que o caso protegia (trocar de vista não mexe em Peças nem
         # empilha telas) passa a valer para as páginas do assistente: triagem ⇄ Peças novas, 4 vezes.
-        sem_pilulas = not pilulas_antigas(t) and not igual(t, "Trazer cadastros pelo XML")
+        sem_pilulas = not pilulas_antigas(t) and not igual(t, "Importar cadastros por XML")
         problemas = []
         for volta in range(4):
             if not clicar_obj(rr, "botaoRevisarNovas"):
@@ -688,13 +688,13 @@ def casos_pendencias(modelo, fotos):
                  pagina(t) == "triagem" and pilha(t) == no_assistente and not peca_atras(t),
                  f"página {pagina(t)}, pilha {pilha(t)} (era {no_assistente}), peça atrás {peca_atras(t)}")
         # P6: o Esc na janelinha de cima (Qual é a peça?) fecha só ela. No assistente ela abre pelo "Já existe:
-        # escolher a peça" do painel "Não é peça nova?" de uma linha de Peças novas.
+        # escolher a peça" de uma linha de Peças novas ("Não é peça nova?").
         clicar_obj(rr, "botaoRevisarNovas")
         esperar_pagina(rr, "novas", 6)
         clicar_obj(rr, "nomeLinha0")
-        xdo("key", "Return")
+        # T157: o botão fica na própria linha, que abre com o cursor no nome.
         time.sleep(1.0)
-        clicar_obj(rr, "acaoJaExiste")
+        clicar_obj(rr, "jaExisteLinha0")
         time.sleep(0.5)
         t = rr.textos()
         abriu_escolher = bool(achar(t, "Qual é a peça?"))
@@ -736,14 +736,13 @@ def caso_senha_por_cima(modelo, fotos):
         rr.entrar("Bia")
         t = esperar_pagina(rr, "triagem")
         abriu_sem_senha = pagina(t) == "triagem" and not achar(t, PEDIDO_SENHA) \
-            and not achar(t, "Trazer cadastros: só o gerente pode")
+            and not achar(t, "Importar cadastros: autorize o acesso")
         clicar_obj(rr, "botaoRevisarNovas")
         t = esperar_pagina(rr, "novas", 6)
         no_assistente = pilha(t)
         clicar_obj(rr, "nomeLinha0")
-        xdo("key", "Return")
         time.sleep(1.0)
-        clicar_obj(rr, "acaoDescartar")
+        clicar_obj(rr, "descartarLinha0")
         time.sleep(0.8)
         t = rr.textos()
         aviso = bool(achar(t, "Para descartar 1 item, um gerente precisa confirmar."))

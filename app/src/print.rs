@@ -1,8 +1,15 @@
 //! T024 (016, D17, D31): o que o "Print" do código de recuperação decide antes de gravar, sem Qt (testável aqui):
 //! o endereço escolhido no diálogo vira caminho, o nome sugerido e os avisos do destino.
+//!
+//! R2.8 (016): o destino é resolvido uma vez só, e o cartão vai para o lugar que foi conferido (`conferir_destino` e
+//! `Lugar`); a conferência e a gravação rodam fora da linha da janela (`fora_da_janela`).
 
 use std::ffi::OsString;
+use std::fs::File;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{mpsc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 /// O nome sugerido no diálogo (D17, S-14 refeito por S2-f): `Rustinho-<AAAA-MM-DD>.png`, sem o nome da loja e sem a
 /// palavra "código". A data vem do `geradoEm` do núcleo ("AAAA-MM-DD HH:MM"); fora do formato, só `Rustinho.png`.
@@ -35,6 +42,16 @@ pub fn caminho_do_endereco(endereco: &str) -> Option<String> {
         return None;
     }
     Some(format!("//{decodificado}"))
+}
+
+/// O caminho serve para gravar: local e absoluto. No Windows, um caminho de rede (`\\servidor\pasta`) também serve: o
+/// aviso de rede (D31) vem depois. Fora do Windows, "//servidor/…" vem de um endereço de rede (`file://servidor/…`) e
+/// não é um caminho deste computador.
+pub fn caminho_aceito(caminho: &str) -> bool {
+    if caminho.starts_with("//") || caminho.starts_with("\\\\") {
+        return cfg!(windows);
+    }
+    Path::new(caminho).is_absolute()
 }
 
 /// O "%20" e os outros escapes da URL. None se o escape estiver quebrado, se o resultado não for UTF-8 ou se
@@ -113,43 +130,149 @@ const SISTEMAS_DE_REDE: &[&str] =
 /// Quantos links seguidos o `classificar` segue (o mesmo teto do Linux para o caminho); um laço de links para nele.
 const MAX_SALTOS_DE_LINK: usize = 40;
 
-/// Classifica o destino. `copias`: a pasta das cópias configurada e a padrão. `ambiente`: as variáveis do sistema.
-/// `montagens`: o conteúdo de `/proc/self/mountinfo` (None fora do Linux ou se não deu para ler).
-///
-/// Revisão 32, achados 7 e 11: o nome dado pode passar por links. A pasta pode ser um link para dentro da nuvem
-/// ("Imagens" → "OneDrive/Fotos"), e o próprio arquivo pode ser um link (o QSaveFile grava no alvo). Por isso também
-/// é classificado o caminho real (a pasta resolvida com o nome, e o alvo do link do arquivo), e vale o mais restrito:
-/// cópias, depois nuvem ou rede, depois comum.
-pub fn classificar(
+/// O lugar conferido, onde o cartão é gravado (R2.8, ressalva R7 do código): a pasta real, segura desde a conferência,
+/// e o nome do arquivo, já sem links. Trocar um link ou uma pasta do caminho depois da conferência não muda para onde o
+/// cartão vai.
+pub struct Lugar {
+    /// A pasta aberta. No Linux, a gravação passa por ela, e não pelo nome. No Windows, enquanto ela fica aberta (sem
+    /// partilhar a troca de nome), o sistema não deixa mudar o nome dela nem o das pastas de cima.
+    pasta: File,
+    pasta_real: PathBuf,
+    nome: OsString,
+}
+
+impl Lugar {
+    /// Segura a pasta do `arquivo` (um caminho já sem link no fim). None se ela não abre ou não é uma pasta.
+    fn segurar(arquivo: &Path) -> Option<Lugar> {
+        let nome = arquivo.file_name()?.to_os_string();
+        let (pasta, pasta_real) = segurar_pasta(arquivo.parent()?)?;
+        Some(Lugar { pasta, pasta_real, nome })
+    }
+
+    /// O caminho real do arquivo (o que foi conferido). Nunca vai para a tela nem para o registro.
+    pub fn real(&self) -> PathBuf {
+        self.pasta_real.join(&self.nome)
+    }
+
+    /// O caminho para gravar, dentro da pasta segura. None se a pasta mudou de lugar depois da conferência, ou se o
+    /// nome não é um texto comum: aí não se grava.
+    pub fn para_gravar(&self) -> Option<String> {
+        let pasta = caminho_da_pasta_segura(&self.pasta, &self.pasta_real)?;
+        Some(format!("{pasta}/{}", self.nome.to_str()?))
+    }
+}
+
+/// Abre a pasta só para segurá-la (`O_PATH`: não pede permissão de leitura) e pergunta ao sistema onde ela está.
+#[cfg(unix)]
+fn segurar_pasta(pasta: &Path) -> Option<(File, PathBuf)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_PATH: i32 = 0o10_000_000;
+    let aberta = std::fs::OpenOptions::new().read(true).custom_flags(O_PATH).open(pasta).ok()?;
+    if !aberta.metadata().ok()?.is_dir() {
+        return None;
+    }
+    let real = std::fs::read_link(pelo_numero(&aberta)).ok()?;
+    Some((aberta, real))
+}
+
+/// O endereço de uma pasta aberta pelo número dela: vale mesmo que o nome da pasta mude.
+#[cfg(unix)]
+fn pelo_numero(aberta: &File) -> String {
+    use std::os::fd::AsRawFd;
+    format!("/proc/self/fd/{}", aberta.as_raw_fd())
+}
+
+#[cfg(unix)]
+fn caminho_da_pasta_segura(aberta: &File, conferida: &Path) -> Option<String> {
+    let numero = pelo_numero(aberta);
+    (std::fs::read_link(&numero).ok()? == conferida).then_some(numero)
+}
+
+/// No Windows: o caminho real (sem links), a pasta dele aberta sem `FILE_SHARE_DELETE` e a conferência de que, já
+/// segura, ela continua no mesmo lugar. Há volumes em que o Windows não diz o caminho real (alguns discos virtuais):
+/// ali vale o caminho dado, com a pasta segura do mesmo jeito.
+#[cfg(windows)]
+fn segurar_pasta(pasta: &Path) -> Option<(File, PathBuf)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_LIST_DIRECTORY_E_READ_ATTRIBUTES: u32 = 0x1 | 0x80;
+    const FILE_SHARE_READ_E_WRITE: u32 = 0x1 | 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let real = pasta.canonicalize().unwrap_or_else(|_| pasta.to_path_buf());
+    let aberta = std::fs::OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY_E_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ_E_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(&real)
+        .ok()?;
+    (aberta.metadata().ok()?.is_dir() && continua_no_lugar(&real)).then_some((aberta, real))
+}
+
+#[cfg(windows)]
+fn caminho_da_pasta_segura(_aberta: &File, conferida: &Path) -> Option<String> {
+    if !continua_no_lugar(conferida) {
+        return None;
+    }
+    Some(sem_prefixo_estendido(conferida.to_str()?))
+}
+
+#[cfg(windows)]
+fn continua_no_lugar(conferida: &Path) -> bool {
+    conferida.canonicalize().map_or(true, |agora| agora == conferida)
+}
+
+/// Resolve o destino uma vez e o classifica. O `Lugar` é onde se grava (R7: a mesma resolução nas duas etapas); None se
+/// a pasta não abre (não existe, um laço de links): nada é gravado.
+pub fn conferir_destino(
     caminho: &Path,
     copias: &[PathBuf],
     ambiente: &dyn Fn(&str) -> Option<OsString>,
     montagens: Option<&str>,
-) -> Destino {
-    let mut candidatos = vec![caminho.to_path_buf()];
-    if let (Some(pasta), Some(nome)) = (caminho.parent(), caminho.file_name()) {
-        if let Ok(real) = pasta.canonicalize() {
-            candidatos.push(real.join(nome));
-        }
-    }
-    // Revisão 36, m1: o arquivo pode ser um link para outro link. O caminho real inteiro (quando o fim da cadeia
-    // existe) e cada salto da cadeia (quando o fim ainda não existe: o QSaveFile o cria) entram.
-    if let Ok(real) = caminho.canonicalize() {
-        candidatos.push(real);
-    }
-    let mut atual = caminho.to_path_buf();
-    for _ in 0..MAX_SALTOS_DE_LINK {
-        let Ok(alvo) = std::fs::read_link(&atual) else { break };
+) -> (Destino, Option<Lugar>) {
+    // Os links do próprio arquivo, um por um, até o fim da cadeia (que pode ainda não existir).
+    let mut saltos = vec![caminho.to_path_buf()];
+    let mut fim = None;
+    while saltos.len() <= MAX_SALTOS_DE_LINK {
+        let atual = &saltos[saltos.len() - 1];
+        let Ok(alvo) = std::fs::read_link(atual) else {
+            fim = Some(atual.clone());
+            break;
+        };
         // Um link relativo é relativo à pasta dele.
         let alvo = match atual.parent() {
             Some(pasta) if !alvo.is_absolute() => pasta.join(alvo),
             _ => alvo,
         };
-        if let (Some(pa), Some(na)) = (alvo.parent(), alvo.file_name()) {
-            candidatos.push(pa.canonicalize().map(|r| r.join(na)).unwrap_or_else(|_| alvo.clone()));
+        saltos.push(alvo);
+    }
+    let lugar = fim.as_deref().and_then(Lugar::segurar);
+    let real = lugar.as_ref().map(Lugar::real);
+    (classificar(&saltos, real, copias, ambiente, montagens), lugar)
+}
+
+/// Classifica o destino. `saltos`: o caminho escolhido e cada link do arquivo; `real`: onde o cartão será gravado.
+/// `copias`: a pasta das cópias configurada e a padrão. `ambiente`: as variáveis do sistema. `montagens`: o conteúdo de
+/// `/proc/self/mountinfo` (None fora do Linux ou se não deu para ler).
+///
+/// Revisão 32, achados 7 e 11: o nome dado pode passar por links. A pasta pode ser um link para dentro da nuvem
+/// ("Imagens" → "OneDrive/Fotos"), e o próprio arquivo pode ser um link (o QSaveFile grava no alvo). Por isso também
+/// é classificado o caminho real (a pasta resolvida com o nome, e o alvo do link do arquivo), e vale o mais restrito:
+/// cópias, depois nuvem ou rede, depois comum.
+fn classificar(
+    saltos: &[PathBuf],
+    real: Option<PathBuf>,
+    copias: &[PathBuf],
+    ambiente: &dyn Fn(&str) -> Option<OsString>,
+    montagens: Option<&str>,
+) -> Destino {
+    // O lugar da gravação e, revisão 36, m1, cada salto da cadeia de links: o caminho dado e a pasta dele resolvida.
+    let mut candidatos: Vec<PathBuf> = saltos.to_vec();
+    candidatos.extend(real);
+    for salto in saltos {
+        if let (Some(pasta), Some(nome)) = (salto.parent(), salto.file_name()) {
+            if let Ok(pasta) = pasta.canonicalize() {
+                candidatos.push(pasta.join(nome));
+            }
         }
-        candidatos.push(alvo.clone());
-        atual = alvo;
     }
     let peso = |d: Destino| match d {
         Destino::DasCopias => 2,
@@ -257,12 +380,115 @@ fn sistema_de_arquivos(mountinfo: &str, pasta: &Path) -> Option<String> {
     melhor.map(|(_, t)| t)
 }
 
+/// Por quanto tempo a janela espera pela conferência do destino. Quase sempre ela sai na hora, e a recusa ou a pergunta
+/// aparece no mesmo gesto; num disco parado, a janela segue e a resposta chega depois.
+pub const ESPERA_DA_CONFERENCIA: Duration = Duration::from_millis(250);
+
+/// Quanto o programa espera, ao fechar, por um cartão que ainda está sendo gravado.
+pub const ESPERA_AO_FECHAR: Duration = Duration::from_secs(60);
+
+/// Quantos cartões estão sendo conferidos ou gravados agora.
+static EM_ANDAMENTO: (Mutex<u32>, Condvar) = (Mutex::new(0), Condvar::new());
+
+/// Um cartão em andamento; sai da conta quando a tarefa acaba, também por um erro inesperado.
+struct Andamento;
+
+impl Andamento {
+    fn comecar() -> Andamento {
+        *EM_ANDAMENTO.0.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        Andamento
+    }
+}
+
+impl Drop for Andamento {
+    fn drop(&mut self) {
+        *EM_ANDAMENTO.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
+        EM_ANDAMENTO.1.notify_all();
+    }
+}
+
+/// Ao fechar o programa: espera o cartão que está sendo gravado. Sem isso, o programa acabaria no meio da gravação e o
+/// cartão se perderia (nos discos em que o Qt dá um nome ao irmão, sobraria um pedaço dele). `false` = passou do limite.
+pub fn esperar_o_fim(limite: Duration) -> bool {
+    let fim = Instant::now() + limite;
+    let mut quantos = EM_ANDAMENTO.0.lock().unwrap_or_else(|e| e.into_inner());
+    while *quantos > 0 {
+        let falta = fim.saturating_duration_since(Instant::now());
+        if falta.is_zero() {
+            return false;
+        }
+        quantos = EM_ANDAMENTO.1.wait_timeout(quantos, falta).unwrap_or_else(|e| e.into_inner()).0;
+    }
+    true
+}
+
+/// R2.8 (achado 10 da revisão 32): confere e grava fora da linha da janela. `conferir` devolve o que gravar ou a resposta
+/// da recusa; `gravar` devolve a resposta da gravação.
+///
+/// Devolve a resposta só se ela saiu da conferência dentro do `prazo` (a janela não espera mais que isso). Senão devolve
+/// None, e a resposta chega uma vez só em `responder`, da outra linha. Um erro inesperado responde `inesperado`.
+pub fn fora_da_janela<T>(
+    prazo: Duration,
+    inesperado: String,
+    conferir: impl FnOnce() -> Result<T, String> + Send + 'static,
+    gravar: impl FnOnce(T) -> String + Send + 'static,
+    responder: impl FnOnce(String) + Send + 'static,
+) -> Option<String> {
+    // Sem fila: ou a janela ainda espera e recebe a resposta, ou o envio falha e ela vai pelo `responder`.
+    let (envia, recebe) = mpsc::sync_channel::<String>(0);
+    let andamento = Andamento::comecar();
+    let falhou = inesperado.clone();
+    let tarefa = move || {
+        let _andamento = andamento;
+        let recusa = match catch_unwind(AssertUnwindSafe(conferir)) {
+            Ok(Ok(lugar)) => {
+                // Vai gravar: a janela para de esperar agora.
+                drop(envia);
+                return responder(catch_unwind(AssertUnwindSafe(|| gravar(lugar))).unwrap_or(inesperado));
+            }
+            Ok(Err(recusa)) => recusa,
+            Err(_) => inesperado,
+        };
+        if let Err(mpsc::SendError(recusa)) = envia.send(recusa) {
+            responder(recusa);
+        }
+    };
+    if std::thread::Builder::new().name("print-do-codigo".into()).spawn(tarefa).is_err() {
+        return Some(falhou);
+    }
+    recebe.recv_timeout(prazo).ok()
+}
+
+/// Só no build de teste: para entre a conferência e a gravação (R7). Com `RUSTINHO_TESTE_PRINT_PAUSA=<pasta>`, avisa
+/// criando `<pasta>/conferido` e espera `<pasta>/siga` (até 30 s): o roteiro troca o destino nesse meio-tempo.
+#[cfg(feature = "build-de-teste")]
+pub fn pausa_de_teste() {
+    let Some(sinais) = std::env::var_os("RUSTINHO_TESTE_PRINT_PAUSA").map(PathBuf::from) else { return };
+    let _ = std::fs::write(sinais.join("conferido"), b"");
+    for _ in 0..3000 {
+        if sinais.join("siga").exists() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[cfg(test)]
 mod testes {
     use super::*;
 
     fn sem_variaveis(_: &str) -> Option<OsString> {
         None
+    }
+
+    /// Só o aviso do destino, como a ponte o pede (a mesma resolução).
+    fn classificar(
+        caminho: &Path,
+        copias: &[PathBuf],
+        ambiente: &dyn Fn(&str) -> Option<OsString>,
+        montagens: Option<&str>,
+    ) -> Destino {
+        conferir_destino(caminho, copias, ambiente, montagens).0
     }
 
     // N-55: o nome sugerido não leva o nome da loja nem a palavra "código".
@@ -399,6 +625,118 @@ mod testes {
         assert_eq!(para_copias, Destino::DasCopias, "dois links até as cópias");
         assert_eq!(para_nuvem, Destino::NuvemOuRede, "dois links até a nuvem");
         assert_eq!(laco, Destino::Comum, "o laço de links para e não trava");
+    }
+
+    // R2.8 (R7): a pasta e o arquivo trocados por links depois da conferência não mudam para onde o cartão vai: ele fica
+    // na pasta conferida. A troca é feita entre as duas etapas; a gravação usa o caminho do `Lugar`.
+    #[cfg(unix)]
+    #[test]
+    fn r7_o_lugar_gravado_e_o_conferido() {
+        use std::os::unix::fs::symlink;
+        let raiz = std::env::temp_dir().join(format!("rustinho-print-r7-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        let (comum, nuvem) = (raiz.join("Comum"), raiz.join("OneDrive"));
+        for p in [&comum, &nuvem] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let atalho = raiz.join("Imagens");
+        symlink(&comum, &atalho).unwrap();
+        let (destino, lugar) = conferir_destino(&atalho.join("a.png"), &[], &sem_variaveis, None);
+        let lugar = lugar.expect("a pasta abre");
+        assert_eq!((destino, lugar.real()), (Destino::Comum, comum.canonicalize().unwrap().join("a.png")));
+        std::fs::remove_file(&atalho).unwrap();
+        symlink(&nuvem, &atalho).unwrap();
+        std::fs::write(lugar.para_gravar().unwrap(), b"cartao").unwrap();
+        let (na_comum, na_nuvem) = (comum.join("a.png").is_file(), nuvem.join("a.png").exists());
+
+        // A própria pasta conferida mudou de lugar: não grava (o caminho conferido já não é o dela).
+        std::fs::rename(&comum, nuvem.join("Comum")).unwrap();
+        let mudou = lugar.para_gravar();
+
+        // O arquivo escolhido é um link: o lugar é o alvo dele, e o link continua.
+        let alvo = nuvem.join("alvo.png");
+        symlink(&alvo, raiz.join("link.png")).unwrap();
+        let (destino_link, lugar_link) = conferir_destino(&raiz.join("link.png"), &[], &sem_variaveis, None);
+        let real_link = lugar_link.map(|l| l.real());
+        // A pasta que não existe e o laço de links não têm lugar.
+        symlink("laco.png", raiz.join("laco.png")).unwrap();
+        let sem_pasta = conferir_destino(&raiz.join("nao-existe/a.png"), &[], &sem_variaveis, None).1.is_none();
+        let laco = conferir_destino(&raiz.join("laco.png"), &[], &sem_variaveis, None).1.is_none();
+        let alvo_real = nuvem.canonicalize().unwrap().join("alvo.png");
+        let _ = std::fs::remove_dir_all(&raiz);
+        assert!(na_comum && !na_nuvem, "gravou no destino trocado (na conferida: {na_comum}; na trocada: {na_nuvem})");
+        assert_eq!(mudou, None, "a pasta conferida saiu do lugar");
+        assert_eq!((destino_link, real_link), (Destino::NuvemOuRede, Some(alvo_real)));
+        assert!(sem_pasta && laco);
+    }
+
+    #[test]
+    fn r7_caminho_aceito() {
+        for ruim in ["", "Rustinho.png", "../a.png"] {
+            assert!(!caminho_aceito(ruim), "{ruim}");
+        }
+        assert_eq!(caminho_aceito("//servidor/pasta/a.png"), cfg!(windows));
+        assert_eq!(caminho_aceito(r"\\servidor\pasta\a.png"), cfg!(windows));
+        assert!(caminho_aceito(if cfg!(windows) { "C:/Users/Ana/a.png" } else { "/home/ana/a.png" }));
+    }
+
+    // R2.8 (achado 10): a gravação lenta não segura quem pediu; a recusa rápida volta na hora; a conferência lenta e os
+    // erros inesperados respondem uma vez só, da outra linha. `esperar_o_fim` só volta com tudo gravado.
+    #[test]
+    fn r28_a10_fora_da_janela() {
+        let espera = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let prazo = Duration::from_millis(250);
+        let (envia, chegou) = mpsc::channel::<String>();
+        let responder = || {
+            let envia = envia.clone();
+            move |r: String| envia.send(r).unwrap()
+        };
+        let uma_so = |esperada: &str| {
+            assert_eq!(chegou.recv_timeout(Duration::from_secs(10)).as_deref(), Ok(esperada));
+            assert!(chegou.recv_timeout(Duration::from_millis(100)).is_err(), "respondeu duas vezes");
+        };
+        let ruim = || "inesperado".to_string();
+
+        let antes = Instant::now();
+        let na_hora = fora_da_janela(
+            prazo,
+            ruim(),
+            || Ok(7),
+            move |n| {
+                espera(1200);
+                format!("gravou {n}")
+            },
+            responder(),
+        );
+        assert_eq!(na_hora, None);
+        assert!(antes.elapsed() < Duration::from_millis(600), "segurou a janela por {:?}", antes.elapsed());
+        assert!(chegou.try_recv().is_err(), "respondeu antes de gravar");
+        assert!(!esperar_o_fim(Duration::from_millis(50)), "ainda está gravando");
+        assert!(esperar_o_fim(Duration::from_secs(10)));
+        uma_so("gravou 7");
+
+        let recusa = || Err::<(), _>("recusa".to_string());
+        let nunca = |_| panic!("não era para gravar");
+        assert_eq!(
+            fora_da_janela(Duration::from_secs(5), ruim(), recusa, nunca, responder()).as_deref(),
+            Some("recusa")
+        );
+        assert!(chegou.recv_timeout(Duration::from_millis(100)).is_err(), "respondeu duas vezes");
+
+        let lenta = move || {
+            espera(700);
+            recusa()
+        };
+        assert_eq!(fora_da_janela(prazo, ruim(), lenta, nunca, responder()), None, "a conferência parada não segura");
+        uma_so("recusa");
+
+        let quebra = || -> Result<(), String> { panic!("de propósito (esperado no teste)") };
+        let r = fora_da_janela(Duration::from_secs(5), ruim(), quebra, nunca, responder());
+        assert_eq!(r.as_deref(), Some("inesperado"));
+        let quebra = |_| -> String { panic!("de propósito (esperado no teste)") };
+        assert_eq!(fora_da_janela(prazo, ruim(), || Ok(()), quebra, responder()), None);
+        uma_so("inesperado");
+        assert!(esperar_o_fim(Duration::from_secs(10)));
     }
 
     // Revisão 36, R3: o caminho estendido do Windows (`\\?\C:\...`, que o canonicalize devolve) é pasta comum; o

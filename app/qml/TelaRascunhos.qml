@@ -100,6 +100,32 @@ FocusScope {
         )
     }
 
+    // 024 T001: o desenho de cada tipo de trabalho, o mesmo da função no menu, para achar o rascunho num olhar. Quem
+    // dá o nome (tipoNome) é o núcleo; um tipo que esta tela não conhece ainda usa o desenho dos Rascunhos.
+    readonly property var icones: ({
+        "peca": "chave",
+        "pessoa": "clientes",
+        "venda": "carrinho",
+        "receber": "barras",
+        "os": "prancheta",
+        "compra": "cesta",
+        "guia": "nota",
+        "devolucao": "trocas",
+        "etiquetas": "impressora",
+        "caixa": "registradora",
+        "pendencias_xml": "tabela",
+        "importacao": "documento",
+        "janelinha": "lapis",
+        "encomenda": "caixa",
+        "financeiro": "pizza",
+        "usuario": "pessoa",
+        "configuracoes": "engrenagem"
+    })
+
+    function iconeDoTipo(tipo) {
+        return icones[tipo] || "rascunho"
+    }
+
     function situacaoTexto(m) {
         return "Guardado em " + m.atualizadoTexto
                + (m.situacao === "abandonado" ? " · Guardado há mais de 30 dias (abandonado)" : "")
@@ -172,8 +198,10 @@ FocusScope {
                 }
 
                 // Os meus.
-                Repeater {
-                    model: tela.trabalhos && tela.trabalhos.meus ? tela.trabalhos.meus : []
+                LinhasDaPagina {
+                    modelo: tela.trabalhos && tela.trabalhos.meus ? tela.trabalhos.meus : []
+                    spacing: 10
+                    Layout.fillWidth: true
                     delegate: Rectangle {
                         id: linhaMeuTrabalho
                         required property var modelData
@@ -184,11 +212,19 @@ FocusScope {
                         color: Tema.faixa(par, Tema.vela(0.45), Tema.vela(0.25))
                         palette.window: Tema.superficie(color)
                         implicitHeight: mioloMeuTrabalho.implicitHeight + 16
+                        Icone {
+                            objectName: "iconeDoRascunho"
+                            x: 12
+                            y: 10
+                            nome: tela.iconeDoTipo(modelData.tipo)
+                            tamanho: 24
+                            cor: Tema.tintaDaFaixa(linhaMeuTrabalho.par)
+                        }
                         GridLayout {
                             id: mioloMeuTrabalho
-                            x: 12
+                            x: 48
                             y: 8
-                            width: linhaMeuTrabalho.width - 24
+                            width: linhaMeuTrabalho.width - 60
                             columns: Tema.estreito ? 1 : 2
                             columnSpacing: 12
                             rowSpacing: 8
@@ -252,8 +288,10 @@ FocusScope {
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
-                    Repeater {
-                        model: tela.trabalhos && tela.trabalhos.deOutroCaixa ? tela.trabalhos.deOutroCaixa : []
+                    LinhasDaPagina {
+                        modelo: tela.trabalhos && tela.trabalhos.deOutroCaixa ? tela.trabalhos.deOutroCaixa : []
+                        spacing: 6
+                        Layout.fillWidth: true
                         delegate: RowLayout {
                             required property var modelData
                             spacing: 8
@@ -302,8 +340,10 @@ FocusScope {
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
-                    Repeater {
-                        model: tela.trabalhos && tela.trabalhos.deUsuariosDesativados ? tela.trabalhos.deUsuariosDesativados : []
+                    LinhasDaPagina {
+                        modelo: tela.trabalhos && tela.trabalhos.deUsuariosDesativados ? tela.trabalhos.deUsuariosDesativados : []
+                        spacing: 6
+                        Layout.fillWidth: true
                         delegate: Rectangle {
                             id: linhaDesativado
                             required property var modelData
@@ -314,11 +354,19 @@ FocusScope {
                             color: Tema.faixa(par, Tema.vela(0.45), Tema.vela(0.25))
                             palette.window: Tema.superficie(color)
                             implicitHeight: mioloDesativado.implicitHeight + 14
+                            Icone {
+                                objectName: "iconeDoRascunho"
+                                x: 12
+                                y: 9
+                                nome: tela.iconeDoTipo(modelData.tipo)
+                                tamanho: 24
+                                cor: Tema.tintaDaFaixa(linhaDesativado.par)
+                            }
                             GridLayout {
                                 id: mioloDesativado
-                                x: 12
+                                x: 48
                                 y: 7
-                                width: linhaDesativado.width - 24
+                                width: linhaDesativado.width - 60
                                 columns: Tema.estreito ? 1 : 2
                                 columnSpacing: 12
                                 rowSpacing: 6

@@ -15,12 +15,17 @@ SuperficieCartao {
     // A nota vai embaixo do número (para notas compridas).
     property bool notaEmbaixo: false
     readonly property alias notaInferior: textoInferior
-    // No celular (cartões estreitos), a nota sempre vai embaixo.
+    // No celular (cartões estreitos), a nota sempre vai embaixo; no computador, quando não cabe ao lado do rótulo (o
+    // cartão de altura dada não cresce, e nele ela continua ao lado).
     readonly property bool _embaixo: notaEmbaixo || Tema.estreito
+        || (nota !== "" && alturaDada === 0 && larguraDoRotulo.advanceWidth + larguraDaNota.advanceWidth + 12 > width - 32)
+    TextMetrics { id: larguraDoRotulo; font: rotuloDoCartao.font; text: cartao.rotulo }
+    TextMetrics { id: larguraDaNota; font: textoInferior.font; text: cartao.nota }
     // Valor escondido enquanto o olho estiver fechado.
     property bool sensivel: false
 
     color: cor
+    radius: Tema.medida.raioNumero
     // VIS33-08 (7.2): cresce se o rótulo quebrar em duas linhas no celular.
     // I8 (VIS-C8-02, 15/11/2026): quem quer o cartão mais alto dá a altura mínima (e não fixa o `implicitHeight`):
     // fixar impedia o cartão de crescer, e a nota passava da borda de baixo quando o rótulo quebrava.
@@ -29,8 +34,21 @@ SuperficieCartao {
     // para o cartão crescer quando o rótulo quebra (o I8).
     property real alturaDada: 0
     property real alturaMinima: alturaDada > 0 ? alturaDada : (Tema.estreito && nota !== "" && !notaEmbaixo ? 88 : 72)
-    implicitHeight: !Tema.celular && alturaDada > 0 ? alturaDada : Math.max(alturaMinima, conteudoCartao.implicitHeight + 20)
+    readonly property real alturaPropria: !Tema.celular && alturaDada > 0 ? alturaDada : Math.max(alturaMinima, conteudoCartao.implicitHeight + 20)
+    implicitHeight: alturaPropria
     Layout.fillWidth: true
+    // Todos da mesma linha ficam da altura do mais alto deles (024): um com nota embaixo não deixa os outros menores.
+    // Cresce até aí e não mais: a sobra da tela é da lista de baixo. Quem dá a altura continua com a dela.
+    Layout.fillHeight: true
+    Layout.maximumHeight: {
+        if (!parent || (!Tema.celular && alturaDada > 0))
+            return alturaPropria
+        let maior = alturaPropria
+        for (const c of parent.children)
+            if (c.visible && c.alturaPropria > maior)
+                maior = c.alturaPropria
+        return maior
+    }
 
     ColumnLayout {
         id: conteudoCartao
@@ -46,6 +64,7 @@ SuperficieCartao {
             // VIS33-08 (7.2): o rótulo nunca alarga o cartão: ocupa o espaço que
             // sobra e, no celular, quebra em até duas linhas, com reticências.
             Rotulo {
+                id: rotuloDoCartao
                 text: cartao.rotulo
                 wrapMode: Tema.estreito ? Text.WordWrap : Text.NoWrap
                 maximumLineCount: Tema.estreito ? 2 : 1
@@ -59,7 +78,7 @@ SuperficieCartao {
                 color: cartao.corNota
                 font.family: Tema.serifa
                 font.italic: true
-                font.pixelSize: 12
+                font.pixelSize: 13
                 elide: Text.ElideRight
                 Layout.maximumWidth: cartao.width * 0.6
             }
@@ -68,9 +87,9 @@ SuperficieCartao {
             text: cartao.prefixo + (cartao.sensivel ? Tema.valor(cartao.valor) : cartao.valor)
             textFormat: Text.PlainText
             color: cartao.corValor
-            font.family: Tema.titulo
-            font.weight: Font.Bold
-            font.pixelSize: Tema.estreito ? 24 : 28
+            font.family: Tema.letra.numero.family
+            font.weight: Tema.letra.numero.weight
+            font.pixelSize: Tema.estreito ? 24 : Tema.letra.numero.pixelSize
             fontSizeMode: Text.HorizontalFit
             minimumPixelSize: 16
             Layout.fillWidth: true

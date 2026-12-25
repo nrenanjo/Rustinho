@@ -2,16 +2,15 @@ import QtQuick
 import QtQuick.Layouts
 import rustinho
 
-// Faixa de cor com cantos arredondados, como as combinações do livro.
-// O que for colocado dentro dela fica empilhado (ColumnLayout).
+// Cartão com título; o que for colocado dentro dele fica empilhado (ColumnLayout).
 SuperficieCartao {
     id: faixa
     property string titulo: ""
     property string subtitulo: ""
     property alias rotuloDoTitulo: rotuloTitulo
     property alias notaDoSubtitulo: notaSubtitulo
-    property color corTitulo: Tema.apagadoNo(faixa.color)
-    property int preenchimento: Tema.estreito ? 16 : 22
+    property color corTitulo: Tema.tintaNo(faixa.color)
+    property int preenchimento: Tema.estreito ? 16 : Tema.e6
     property alias espacamento: coluna.spacing
     property bool recortarConteudo: false
     default property alias conteudo: coluna.data
@@ -56,6 +55,12 @@ SuperficieCartao {
                 id: rotuloTitulo
                 text: faixa.titulo
                 color: faixa.corTitulo
+                // O título do cartão (024, 01 §3), e não o rótulo pequeno em maiúsculas.
+                font.family: Tema.letra.tituloCartao.family
+                font.pixelSize: Tema.letra.tituloCartao.pixelSize
+                font.weight: Tema.letra.tituloCartao.weight
+                font.letterSpacing: Tema.letra.tituloCartao.letterSpacing
+                font.capitalization: Tema.letra.tituloCartao.capitalization
                 // H21 (7.2): no celular, o título comprido quebra a linha em
                 // vez de alargar a faixa além da tela (no computador, igual a
                 // antes). VIS-C8-01: quebra também dentro de uma palavra que,

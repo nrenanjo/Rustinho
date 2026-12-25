@@ -24,18 +24,26 @@ Painel {
     property string mensagem: ""
     property var depois: null
     property var desistiu: null
-    // 010 (T021, P5; parecer 73, N-10): acima de 8 gerentes ativos, o núcleo pede o nome (o erro do campo
-    // "gerente"); a lista aparece, e a senha vai com o gerente escolhido.
-    property var gerentes: []
-    width: Math.min(460, Tema.largura - 24)
+    width: Math.min(Tema.medida.janelinhaSenha, Tema.largura - 24)
+    // O que vai abrir e até quando (024, 02e §15.7). O núcleo diz a ação assim: "Só o gerente pode: apagar uma peça. Peça
+    // para o gerente digitar a senha."; outra frase dele fica como veio.
+    readonly property string fraseDoPedido: {
+        const comeco = pedido.oQue !== "" ? pedido.oQue + ": autorize" : "Autorize"
+        if (pedido.tela !== "")
+            return comeco + " o acesso. Vale até sair desta tela."
+        if (pedido.comando === "")
+            return comeco + " a consulta. Para gravar, a senha é pedida de novo."
+        const m = (pedido.mensagem || "Só o gerente pode.").replace(/ Peça para o gerente digitar a senha\.$/, "")
+        const acaoPedida = m.match(/^Só o gerente pode: (.+)\.$/)
+        return acaoPedida ? "Autorize: " + acaoPedida[1] + ". Vale só para isto, uma vez."
+                          : m + " A senha vale só para isto, uma vez."
+    }
 
     function abrirPedido() {
         pedido.cancelarAperto()
-        senha.texto = ""
-        senha.erro = ""
-        pedido.gerentes = []
+        bloco.comecarSenha()
         open()
-        senha.focar()
+        bloco.focarSenha()
     }
     // Várias ações de uma vez (Configurações › Simultaneidade): uma senha
     // abre a consulta de todas; gravar continua pedindo a senha.
@@ -85,24 +93,14 @@ Painel {
     // 010 (T019; desenho A §10.2): a senha abre o cadeado de um dos gerentes, o que pode levar alguns segundos; a
     // conferência roda à parte, com a espera na tela.
     function liberar() {
-        const dados = pedido.tela !== ""
-                      ? { senha: senha.texto, tela: pedido.tela, chave: pedido.chaveTela }
-                      : pedido.comando !== ""
-                      ? { senha: senha.texto, comando: pedido.comando, dados: pedido.dados }
-                      : pedido.acoes.length > 0 ? { senha: senha.texto, acoes: pedido.acoes }
-                      : { senha: senha.texto, acao: pedido.acao }
-        if (pedido.gerentes.length > 0 && escolha.indice >= 0)
-            dados.gerente = pedido.gerentes[escolha.indice].id
-        senha.texto = ""
+        const dados = bloco.tomarSenha(pedido.tela !== "" ? { tela: pedido.tela, chave: pedido.chaveTela }
+                                       : pedido.comando !== "" ? { comando: pedido.comando, dados: pedido.dados }
+                                       : pedido.acoes.length > 0 ? { acoes: pedido.acoes } : { acao: pedido.acao })
+        if (!dados)
+            return
         Api.chamarAperto(pedido, "gerente_liberar", dados, r => {
             if (!r.ok) {
-                if (r.campo === "gerente") {
-                    const l = Api.chamar("gerentes_para_escolher")
-                    pedido.gerentes = l.ok ? l.dados : []
-                    escolha.indice = -1
-                }
-                senha.erro = r.erro
-                senha.focar()
+                bloco.recusarSenha(r)
                 return
             }
             const f = pedido.depois
@@ -114,7 +112,6 @@ Painel {
         })
     }
     onClosed: {
-        senha.texto = ""
         const f = desistiu
         desistiu = null
         depois = null
@@ -123,37 +120,27 @@ Painel {
     }
 
     contentItem: ColumnLayout {
-        spacing: 14
-        Nota {
-            text: pedido.tela !== ""
-                  ? (pedido.oQue || "Esta tela") + ": só o gerente pode. Com a senha, você usa esta tela até fechá-la; o cadastro não pede a senha de novo."
-                  : pedido.comando !== ""
-                  ? (pedido.mensagem || "Só o gerente pode.") + " A senha vale só para isto, uma vez; você continua no seu usuário."
-                  : (pedido.oQue ? pedido.oQue + ": s" : "S") + "ó o gerente pode. Com a senha você só consulta "
-                    + (pedido.acoes.length > 0 ? "estas telas" : "esta tela") + "; para gravar, ela é pedida de novo."
-            font.pixelSize: 15
-            Layout.fillWidth: true
+        spacing: 18
+        MioloDaJanelinha {
+            Text {
+                text: pedido.fraseDoPedido
+                textFormat: Text.PlainText
+                color: Tema.tinta
+                font: Tema.letra.corpo
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
+            BlocoDaSenha {
+                id: bloco
+                Layout.fillWidth: true
+                onSenhaConfirmada: pedido.liberar()
+            }
         }
-        Selecao {
-            id: escolha
-            objectName: "gerenteEscolhido"
-            visible: pedido.gerentes.length > 0
-            rotulo: "Seu nome"
-            modelo: pedido.gerentes.map(g => g.nome)
-            Layout.fillWidth: true
-        }
-        Campo {
-            id: senha
-            rotulo: "Senha do gerente"
-            senha: true
-            maximo: 256
-            Layout.fillWidth: true
-            onConfirmado: pedido.liberar()
-        }
-        RowLayout {
+        Botao {
+            text: "Liberar"
+            icone: "check"
             Layout.alignment: Qt.AlignRight
-            spacing: 10
-            Botao { text: "Liberar"; icone: "check"; onClicked: pedido.liberar() }
+            onClicked: pedido.liberar()
         }
     }
 }

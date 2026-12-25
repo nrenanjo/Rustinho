@@ -9,6 +9,11 @@ import rustinho
 ColumnLayout {
     id: campo
     property string rotulo: ""
+    // O título que não cabe na largura do campo quebra a linha, em vez de ser cortado. Numa linha com dois campos, cada
+    // um guarda a altura que o título do outro pede (`alturaDoTitulo`), e as caixas ficam na mesma altura.
+    property bool tituloInteiro: false
+    property real alturaDoTitulo: 0
+    readonly property real tituloPede: titulo.implicitHeight
     property alias texto: entrada.text
     property alias dica: entrada.placeholderText
     property alias entrada: entrada
@@ -27,8 +32,9 @@ ColumnLayout {
     property string sufixo: ""
     property int maximo: 200
     property int tamanhoFonte: 16
-    property real altura: 40
+    property real altura: busca ? Tema.medida.busca : Tema.medida.campo
     property string icone: ""
+    // O selo dentro do campo, à direita ("F11" na busca do Início e de Peças). Sem nada, não aparece.
     property string atalho: ""
     // Celular: botão de câmera no fim do campo, para ler código de barras.
     property bool camera: false
@@ -44,6 +50,13 @@ ColumnLayout {
     // - Campos sensíveis: `podeColar: true` só nos campos de convite e de código do caixa novo; em senhas/PIN, nem colar nem copiar.
     property bool colarCopiar: icone === "busca"
     property bool podeColar: false
+    // Colar e Copiar também param no Tab (024, 05 §13.2: a busca do Início). Nos outros campos, só as teclas de sempre.
+    property bool botoesNoTab: false
+    // Ao restaurar (024, RF-70), a pessoa vê a senha ou o código que digita: `podeVer` põe no campo o botão de esconder, e
+    // o texto nasce à vista. À vista ou escondida, a senha não se copia nem se cola.
+    property bool podeVer: false
+    property bool aVista: podeVer
+    readonly property bool senhaAberta: senha && podeVer && aVista
     property bool semAcoesTexto: false
     readonly property bool busca: icone === "busca" || colarCopiar
     readonly property bool cabeAcoesFormulario: !busca && !semAcoesTexto && !numerico
@@ -56,38 +69,12 @@ ColumnLayout {
     // atalho (F11) e o sufixo.
     readonly property real larguraColar: mostrarColar ? ladoBotaoInterno + (busca ? 8 : 4) : 0
     readonly property real larguraCopiar: mostrarCopiar ? ladoBotaoInterno + (busca ? 8 : 4) : 0
-    readonly property real larguraBotao: comBotao ? 44 : 0
+    readonly property real larguraBotao: (comBotao ? 44 : 0) + (mostrarVer ? ladoBotaoInterno + 4 : 0)
+    readonly property bool mostrarVer: senha && podeVer
     // 0.9.18: a superfície embaixo (o rótulo e o erro, fora do campo).
     readonly property color superficie: palette.window
-    readonly property color corDoCampo: {
-        const base = busca ? Tema.buscaFundo : somenteLeitura ? Tema.campoFixo : Tema.papel
-        return enabled ? base : Tema.superficie(Qt.rgba(base.r, base.g, base.b, Tema.opacidadeDesabilitado), palette.window)
-    }
-    // Na barra de pesquisa (escura nos três temas), erro, validado, prefixo e sufixo usam as cores claras (T042);
-    // nos campos de formulário, as de sempre.
-    readonly property color corDeErro: busca ? Tema.roxoVermelhoClaro : Tema.vermelhoNo(corDoCampo)
-    readonly property color corDeValido: busca ? Tema.roxoVerdeClaro : Tema.verdeEscuroNo(corDoCampo)
+    readonly property color corDoCampo: moldura.cor
     readonly property color corApagadaDentro: busca && enabled ? Tema.buscaDica : Tema.apagadoNo(corDoCampo)
-    // O halo da barra de pesquisa: camadas de cápsulas magenta, cada uma um
-    // pouco maior e mais transparente, que somadas fazem a luz cair aos poucos
-    // do contorno até Tema.buscaAlcance, como a referência (Tema.buscaLuzEm).
-    // Sem efeito do Qt (QtQuick.Effects): o mesmo desenho no computador, no
-    // celular e nos testes.
-    readonly property int camadasDoHalo: 30
-    // Com o foco, o halo fica mais forte (o foco continua visível).
-    readonly property real forcaDoHalo: estado === "focado" ? 1 : 0.8
-    readonly property color corDoHalo: estado === "invalido" ? corDeErro : Tema.buscaLuz
-    // A luz por dentro do contorno é a do próprio contorno.
-    readonly property color corDoContorno: estado === "invalido" ? corDeErro : Tema.buscaBorda
-    function _haloAlvo(d) { return Math.min(0.97, forcaDoHalo * Tema.buscaLuzEm(d)) }
-    // Transparência da camada i (0 = a de fora): a soma das camadas que cobrem
-    // a faixa da camada i dá _haloAlvo no meio da faixa.
-    function _haloAlfa(i) {
-        const passo = Tema.buscaAlcance / camadasDoHalo
-        const dentro = _haloAlvo((camadasDoHalo - i) * passo - passo / 2)
-        const fora = i === 0 ? 0 : _haloAlvo((camadasDoHalo - i + 1) * passo - passo / 2)
-        return Math.max(0, 1 - (1 - dentro) / (1 - fora))
-    }
 
     // ---- Os seis estados do campo (0.9.18, ordem visual §6) ----
     // normal, focado, preenchido, inválido, desabilitado e validado. Validado:
@@ -165,6 +152,9 @@ ColumnLayout {
         property real lado: 40
         property bool modoBusca: true
         property color corSuperficie: Tema.papel
+        property real tamanhoIcone: modoBusca ? 22 : 16
+        // Colar e copiar têm as teclas de sempre; o botão que só existe aqui entra no Tab.
+        property bool noTab: false
         // Para leitores de tela e para os testes das telas (--textos-da-tela).
         readonly property string nomeAcessivel: dica
         signal acionado()
@@ -178,7 +168,7 @@ ColumnLayout {
         Icone {
             anchors.centerIn: parent
             nome: botaoInterno.nome
-            tamanho: botaoInterno.modoBusca ? 22 : 16
+            tamanho: botaoInterno.tamanhoIcone
             cor: botaoInterno.modoBusca ? Tema.buscaIcone : Tema.apagadoNo(botaoInterno.corSuperficie)
         }
         // A15 (0.9.18): no celular, a área de toque de cada botão interno tem pelo menos 48 × 48 dp,
@@ -195,11 +185,48 @@ ColumnLayout {
             cursorShape: Qt.PointingHandCursor
             onClicked: botaoInterno.acionado()
         }
+        activeFocusOnTab: noTab && visible
+        border.width: activeFocus ? 2 : 0
+        // Na barra de busca, escura, o anel é claro.
+        border.color: modoBusca ? Tema.buscaIcone : Tema.foco
+        Keys.onPressed: evento => {
+            if (evento.key !== Qt.Key_Space && evento.key !== Qt.Key_Return && evento.key !== Qt.Key_Enter)
+                return
+            evento.accepted = true
+            if (!evento.isAutoRepeat)
+                botaoInterno.acionado()
+        }
         ToolTip.visible: toque.containsMouse && !Tema.celular
         ToolTip.delay: 600
         ToolTip.text: dica
         Accessible.role: Accessible.Button
         Accessible.name: dica
+    }
+
+    property string corretor: ""
+    property alias moduloCorretor: modulo
+    function _teclaDoCorretor(evento, sondar) {
+        try {
+            return !!(modulo.item && modulo.item.tecla(evento.key, evento.modifiers, sondar))
+        } catch (e) { return false }
+    }
+    property var valorEnviado: null
+    property bool participa: visible
+    // O corretor troca a palavra em dois passos (apagar e escrever). Enquanto isso a tela não é avisada: quem avisa,
+    // com o texto pronto, é o concluirSugestao().
+    property bool trocandoPalavra: false
+    function concluirSugestao() {
+        lista.close()
+        _avisarEditado()
+    }
+    function _avisarEditado() {
+        if (campo.maiusculas && entrada.text !== entrada.text.toUpperCase()) {
+            const posicao = entrada.cursorPosition
+            entrada.text = entrada.text.toUpperCase()
+            entrada.cursorPosition = posicao
+        }
+        campo.erro = ""
+        campo.editado()
     }
 
     signal editado()
@@ -230,13 +257,13 @@ ColumnLayout {
             campo._focoAdiado = ""
     }
     function _janelinhaPorCima() {
-        const j = campo.ApplicationWindow.window
+        const fechando = ServicosDaTela.janelinhasFechando
         // Revisão 28 (achado 1): uma janelinha ainda na saída animada (fora do registro desde o `aboutToHide`, guarda
         // A4) também segura o foco: no Qt 6.12, o foco dado durante a saída se perde quando ela termina.
-        if (j && j.janelinhasFechando && typeof j.janelinhaFechando === "function"
-                && j.janelinhasFechando.some(p => j.janelinhaFechando(p)))
+        if (fechando.some(p => ServicosDaTela.janelinhaFechando(p)))
             return true
-        if (!j || !j.janelinhasAbertas || !j.janelinhasAbertas.some(p => p && p.opened))
+        const abertas = ServicosDaTela.janelinhasAbertas
+        if (!abertas.some(p => p && p.opened))
             return false
         const camada = T.Overlay.overlay
         let naCamada = false
@@ -248,7 +275,6 @@ ColumnLayout {
         if (!naCamada)
             return true
         // B3 (10/12): dentro de uma janelinha, o campo espera se outra janelinha abriu depois dela, por cima.
-        const lista = j.janelinhasAbertas
         const ehMinha = (pp) => {
             if (!pp || !pp.contentItem)
                 return false
@@ -257,23 +283,20 @@ ColumnLayout {
                     return true
             return false
         }
-        const minha = lista.findIndex(ehMinha)
-        return minha >= 0 && lista.slice(minha + 1).some(p => p && p.opened)
+        const minha = abertas.findIndex(ehMinha)
+        return minha >= 0 && abertas.some((p, i) => i > minha && p && p.opened)
     }
     function _adiar(modo) {
         if (!_janelinhaPorCima())
             return false
         _focoAdiado = modo
         // Revisão Sonnet (B4): os testes contam os adiamentos (TESTE_FOCO_ADIADO) para provar que a guarda agiu.
-        const j = campo.ApplicationWindow.window
-        if (j && j.focosAdiados !== undefined) {
-            j.focosAdiados++
-            j.ultimoFocoAdiado = entrada.objectName !== "" ? entrada.objectName : campo.objectName
-        }
+        const nome = entrada.objectName !== "" ? entrada.objectName : campo.objectName
+        ServicosDaTela.anotarFocoAdiado(nome)
         return true
     }
     Connections {
-        target: campo._focoAdiado !== "" ? campo.ApplicationWindow.window : null
+        target: campo._focoAdiado !== "" ? ServicosDaTela : null
         // Revisão 28: não precisa ouvir a lista das que estão saindo. O `closed` tira a janelinha do registro de
         // novo (a lista muda), e nessa hora ela já não está visível, então não segura mais o foco.
         function onJanelinhasAbertasChanged() {
@@ -315,15 +338,29 @@ ColumnLayout {
         entrada.cursorPosition = entrada.length
     }
 
+    // O número digitado nas pílulas dos prazos, que a tela manda para cá (Pilulas.numeroPara). No campo de número, entra no
+    // lugar do que havia, como quando se chega pelo Tab; nos outros (o número do 1º cheque), só quando ainda está vazio: um
+    // número já escrito não ganha, sem a pessoa ver, um algarismo a mais. Se não couber ou o campo não puder receber, nada
+    // muda: nem o texto, nem o lugar do cursor, nem a tela é avisada.
+    function receberNumero(n) {
+        if (!visible || !enabled || somenteLeitura || _janelinhaPorCima() || (!numerico && entrada.length > 0) || n.length > maximo)
+            return false
+        entrada.forceActiveFocus()
+        if (numerico)
+            entrada.clear()
+        // O próprio campo avisa a tela, como quando a pessoa escreve nele.
+        entrada.insert(entrada.length, n)
+        entrada.cursorPosition = entrada.length
+        return true
+    }
+
     // P-ICO: reutiliza a mesma função real de colar e copiar na busca e nos campos editáveis.
     function colar() {
         if (campo.somenteLeitura || (campo.senha && !campo.podeColar))
             return
         // T023 (parecer 122 M-5): sem nada copiado, o campo fica como está (selecionar tudo e colar nada o apagaria).
         if (!entrada.canPaste) {
-            const janela = ApplicationWindow.window
-            if (janela)
-                janela.avisar("Não há nada copiado.", "info")
+            ServicosDaTela.avisar("Não há nada copiado.", "info")
             return
         }
         entrada.forceActiveFocus()
@@ -337,10 +374,8 @@ ColumnLayout {
     function copiar() {
         if (campo.senha || campo.escondido)
             return
-        const janela = ApplicationWindow.window
         if (entrada.text === "") {
-            if (janela)
-                janela.avisar(campo.busca ? "A busca está vazia: nada para copiar." : "Nada para copiar.", "info")
+            ServicosDaTela.avisar(campo.busca ? "A busca está vazia: nada para copiar." : "Nada para copiar.", "info")
             return
         }
         const de = entrada.selectionStart
@@ -348,8 +383,15 @@ ColumnLayout {
         entrada.selectAll()
         entrada.copy()
         entrada.select(de, ate)
-        if (janela)
-            janela.avisar("Copiado.", "ok")
+        ServicosDaTela.avisar("Copiado.", "ok")
+    }
+
+    // As teclas de apagar a linha, na senha: do ponto `de` até o fim.
+    function _apagarSemCopiar(de) {
+        if (entrada.readOnly || de >= entrada.length)
+            return
+        entrada.deselect()
+        entrada.remove(de, entrada.length)
     }
 
     function semAcento(s) {
@@ -399,18 +441,15 @@ ColumnLayout {
     }
 
     Rotulo {
+        id: titulo
         text: campo.rotulo
         visible: text !== ""
         color: campo.erro !== "" ? Tema.vermelhoNo(campo.superficie) : Tema.apagadoNo(campo.superficie)
-        // No roxo, o rótulo da busca fica sobre a parte mais viva do halo, onde nenhuma cor sozinha chega a 4,5:1
-        // (a letra clara dá 2,6:1): um contorno fino escuro separa a letra da luz (BUG-20261208-L5CO).
-        style: campo.busca && Tema.roxo ? Text.Outline : Text.Normal
-        styleColor: "#2B0A2A"
-        // T042: o halo da barra de pesquisa fica ATRÁS do rótulo, como na
-        // referência (sem isto, o halo, desenhado depois, pintava por cima).
-        z: 1
+        wrapMode: campo.tituloInteiro ? Text.Wrap : Text.NoWrap
+        verticalAlignment: Text.AlignBottom
         Layout.fillWidth: true
         Layout.preferredWidth: 1
+        Layout.preferredHeight: Math.max(implicitHeight, campo.alturaDoTitulo)
     }
 
     TextField {
@@ -433,7 +472,9 @@ ColumnLayout {
         palette.window: Tema.superficie(campo.corDoCampo)
         selectionColor: Tema.atual
         selectedTextColor: Tema.tintaAtual
-        echoMode: campo.senha || campo.escondido ? TextInput.Password : TextInput.Normal
+        echoMode: (campo.senha && !campo.senhaAberta) || campo.escondido ? TextInput.Password : TextInput.Normal
+        // A senha à vista continua sendo segredo: não vai para o despejo dos textos da tela.
+        readonly property bool segredoNoDespejo: campo.senhaAberta
         passwordCharacter: "•"
         horizontalAlignment: campo.numerico ? TextInput.AlignRight : TextInput.AlignLeft
         verticalAlignment: TextInput.AlignVCenter
@@ -449,88 +490,27 @@ ColumnLayout {
                       + campo.larguraBotao
                       + campo.larguraCopiar
                       + (marcaValido.visible ? 26 : 0)
-        selectByMouse: true
+        // A senha à vista não se seleciona com o mouse: no Linux, só selecionar já copia.
+        selectByMouse: !campo.senhaAberta
+        // E soltar o botão do mouse copia o que estiver selecionado, mesmo pelo teclado: à vista, nada fica selecionado.
+        onReleased: {
+            if (campo.senhaAberta)
+                deselect()
+        }
         // Celular: sem "texto previsto" (o teclado manda cada letra direto;
         // evita letras trocadas de lugar). Números quando o campo é de número.
         inputMethodHints: Qt.ImhNoPredictiveText
                           | (campo.numerico ? Qt.ImhPreferNumbers : Qt.ImhNone)
                           | (campo.maiusculas ? Qt.ImhPreferUppercase : Qt.ImhNone)
+                          | (campo.senha ? Qt.ImhSensitiveData | Qt.ImhNoAutoUppercase : Qt.ImhNone)
 
-        background: Item {
-            // Barra de pesquisa (T042): o halo magenta, sempre aceso, fora do
-            // contorno; da camada de fora (a maior e mais transparente) para
-            // a de dentro.
-            Repeater {
-                model: campo.busca ? campo.camadasDoHalo : 0
-                Rectangle {
-                    required property int index
-                    anchors.fill: parent
-                    anchors.margins: -Tema.buscaAlcance * (campo.camadasDoHalo - index) / campo.camadasDoHalo
-                    radius: height / 2
-                    color: Qt.rgba(campo.corDoHalo.r, campo.corDoHalo.g, campo.corDoHalo.b, campo._haloAlfa(index))
-                }
-            }
-            // O brilho em volta (foco magenta, erro vermelho), como na
-            // referência aprovada do CNPJ: fora do campo, sem cobrir o texto.
-            // Na barra de pesquisa, o halo faz esse papel.
-            Rectangle {
-                objectName: campo.objectName !== "" ? campo.objectName + "Brilho" : ""
-                anchors.fill: parent
-                anchors.margins: -4
-                radius: Tema.raioCampo + 4
-                color: "transparent"
-                border.width: 4
-                border.color: campo.estado === "invalido" ? Tema.erroBrilhoNo(campo.corDoCampo) : Tema.focoBrilho
-                visible: !campo.busca && (campo.estado === "invalido" || campo.estado === "focado")
-            }
-            Rectangle {
-                // Para os testes: o desenho do campo (na barra de pesquisa, a cápsula). No celular, a área de toque
-                // (a entrada) pode ser mais alta que o desenho (48 dp de toque); o halo é em volta do desenho.
-                objectName: campo.objectName !== "" ? campo.objectName + "Caixa"
-                            : entrada.objectName !== "" ? entrada.objectName + "Caixa" : ""
-                anchors.fill: parent
-                // A barra de pesquisa é uma cápsula (as pontas inteiras redondas).
-                radius: campo.busca ? height / 2 : Tema.raioCampo
-                color: campo.corDoCampo
-                // Na barra de pesquisa: o fio claro por fora (2 px, abaixo) e
-                // 2 px magenta por dentro dele, como na referência.
-                border.width: campo.busca ? 4
-                              : campo.estado === "normal" || campo.estado === "preenchido" || campo.estado === "desabilitado" ? 1 : 2
-                border.color: {
-                    switch (campo.estado) {
-                    case "invalido": return campo.corDeErro
-                    case "focado": return campo.busca ? Tema.buscaBorda : Tema.foco
-                    case "valido": return campo.corDeValido
-                    }
-                    if (campo.busca)
-                        return Tema.buscaBorda
-                    return campo.estado === "preenchido" ? Tema.bordaPreenchido : Tema.bordaCampo
-                }
-            }
-            // Barra de pesquisa (T042): o fio claro do contorno, entre o halo e
-            // o magenta, e a luz magenta por dentro, que some em 8 px, como na
-            // referência.
-            Rectangle {
-                visible: campo.busca
-                anchors.fill: parent
-                radius: height / 2
-                color: "transparent"
-                border.width: 2
-                border.color: Tema.buscaFio
-            }
-            Repeater {
-                model: campo.busca ? 4 : 0
-                Rectangle {
-                    required property int index
-                    anchors.fill: parent
-                    anchors.margins: 4 + 2 * index
-                    radius: height / 2
-                    color: "transparent"
-                    border.width: 2
-                    border.color: Qt.rgba(campo.corDoContorno.r, campo.corDoContorno.g, campo.corDoContorno.b,
-                                          [0.45, 0.25, 0.13, 0.06][index])
-                }
-            }
+        background: MolduraCampo {
+            id: moldura
+            nome: campo.objectName !== "" ? campo.objectName : entrada.objectName
+            estado: campo.estado
+            busca: campo.busca
+            fixo: campo.somenteLeitura
+            superficie: campo.superficie
         }
         // Validado: a marca verde no fim do campo (onde não tem outro botão).
         Icone {
@@ -540,9 +520,9 @@ ColumnLayout {
                      && !campo.busca
             nome: "check"
             tamanho: 18
-            cor: campo.corDeValido
+            cor: moldura.corDeValido
             anchors.right: parent.right
-            anchors.rightMargin: 12 + campo.larguraCopiar
+            anchors.rightMargin: 12 + campo.larguraCopiar + campo.larguraBotao
             anchors.verticalCenter: parent.verticalCenter
         }
 
@@ -561,6 +541,7 @@ ColumnLayout {
             visible: campo.mostrarColar
             nome: "colar"
             dica: campo.busca ? "Colar na busca" : "Colar"
+            noTab: campo.botoesNoTab
             lado: campo.ladoBotaoInterno
             modoBusca: campo.busca
             corSuperficie: campo.corDoCampo
@@ -572,12 +553,40 @@ ColumnLayout {
             visible: campo.mostrarCopiar
             nome: "copiar"
             dica: campo.busca ? "Copiar a busca" : "Copiar"
+            noTab: campo.botoesNoTab
             lado: campo.ladoBotaoInterno
             modoBusca: campo.busca
             corSuperficie: campo.corDoCampo
             anchors.right: parent.right
             anchors.rightMargin: campo.busca ? 6 : 4
             onAcionado: campo.copiar()
+        }
+        BotaoInterno {
+            objectName: campo.objectName !== "" ? campo.objectName + "Ver" : ""
+            visible: campo.mostrarVer
+            noTab: true
+            nome: campo.aVista ? "olhoRiscado" : "olho"
+            dica: campo.aVista ? "Esconder o que digito" : "Ver o que digito"
+            lado: campo.ladoBotaoInterno
+            modoBusca: false
+            tamanhoIcone: 20
+            corSuperficie: campo.corDoCampo
+            anchors.right: parent.right
+            anchors.rightMargin: 6 + campo.larguraCopiar + (campo.comBotao ? 44 : 0)
+            onAcionado: campo.aVista = !campo.aVista
+        }
+        // A senha não recebe o texto copiado nem pelo botão do meio do mouse, nem pelo menu do botão direito (Qt 6.9 ou
+        // mais novo; por isso ele é procurado aqui, e não declarado).
+        MouseArea {
+            anchors.fill: parent
+            enabled: campo.senha && !campo.podeColar
+            acceptedButtons: Qt.MiddleButton
+        }
+        Component.onCompleted: {
+            const doQt = campo.senha && !campo.podeColar ? entrada.ContextMenu : undefined
+            // Ler antes de tirar: o menu só nasce quando alguém o lê, e tirar o que ainda não nasceu não vale.
+            if (doQt && doQt.menu)
+                doQt.menu = null
         }
         Rectangle {
             // Para os testes das telas acharem o botão (GEO:), quando o campo tem nome.
@@ -609,7 +618,7 @@ ColumnLayout {
                         campo.acionado()
                         return
                     }
-                    ApplicationWindow.window.lerCodigo(codigo => {
+                    ServicosDaTela.lerCodigo(codigo => {
                         entrada.text = codigo
                         campo.editado()
                         campo.confirmado()
@@ -621,8 +630,9 @@ ColumnLayout {
             id: textoAtalho
             visible: campo.atalho !== "" && !Tema.celular && !Tema.estreito
             text: campo.atalho
-            // Na barra de pesquisa (escura nos três temas, T042), branco suavizado.
             color: campo.corApagadaDentro
+            font.pixelSize: Tema.letra.selo.pixelSize
+            font.letterSpacing: 1
             anchors.right: parent.right
             anchors.rightMargin: 16 + campo.larguraCopiar + campo.larguraBotao
             anchors.verticalCenter: parent.verticalCenter
@@ -654,13 +664,9 @@ ColumnLayout {
         }
 
         onTextEdited: {
-            if (campo.maiusculas && text !== text.toUpperCase()) {
-                const posicao = cursorPosition
-                text = text.toUpperCase()
-                cursorPosition = posicao
-            }
-            campo.erro = ""
-            campo.editado()
+            if (campo.trocandoPalavra)
+                return
+            campo._avisarEditado()
             if (campo.sugestoes && campo.sugestoes.length > 0)
                 campo.filtrar()
         }
@@ -680,7 +686,32 @@ ColumnLayout {
                 campo.saiu()
             }
         }
+        Loader {
+            id: modulo
+            anchors.fill: parent
+            readonly property bool usar: campo.corretor.trim() !== "" && !entrada.readOnly && !campo.numerico && !campo.senha && !campo.sensivel
+                && !campo.busca && !campo.conferir
+            property bool pronto: false
+            function ajustar() {
+                if (!pronto)
+                    return
+                if (!usar)
+                    source = ""
+                else
+                    setSource("Corretor.qml", {alvo: campo})
+            }
+            onUsarChanged: ajustar()
+            Component.onCompleted: { pronto = true; ajustar() }
+        }
+        Keys.onShortcutOverride: evento => {
+            if (evento.key === Qt.Key_Escape && campo._teclaDoCorretor(evento, true))
+                evento.accepted = true
+        }
         Keys.onPressed: (evento) => {
+            if (campo._teclaDoCorretor(evento, false)) {
+                evento.accepted = true
+                return
+            }
             // P-ICO: em senhas e PINs, bloqueia também atalhos de teclado (copiar/recortar sempre;
             // colar bloqueado salvo onde `podeColar` é verdadeiro: convite e código do caixa novo).
             if (campo.senha && (evento.matches(StandardKey.Copy) || evento.matches(StandardKey.Cut))) {
@@ -691,9 +722,24 @@ ColumnLayout {
                 evento.accepted = true
                 return
             }
+            // No Linux, o Ctrl+U apaga a linha e, antes, a copia; à vista, a senha iria inteira para a área de transferência.
+            // Aqui ele e o Ctrl+K (apagar até o fim) só apagam.
+            if (campo.senha) {
+                const comCtrl = tecla => Qt.platform.os === "linux" && evento.key === tecla && evento.modifiers === Qt.ControlModifier
+                const tudo = evento.matches(StandardKey.DeleteCompleteLine) || comCtrl(Qt.Key_U)
+                if (tudo || evento.matches(StandardKey.DeleteEndOfLine) || comCtrl(Qt.Key_K)) {
+                    evento.accepted = true
+                    campo._apagarSemCopiar(tudo ? 0 : entrada.cursorPosition)
+                    return
+                }
+            }
             evento.accepted = false
         }
         Keys.onDownPressed: (evento) => {
+            if (campo._teclaDoCorretor(evento, false)) {
+                evento.accepted = true
+                return
+            }
             if (lista.visible) {
                 vista.currentIndex = Math.min(vista.currentIndex + 1, vista.count - 1)
                 evento.accepted = true
@@ -702,6 +748,10 @@ ColumnLayout {
             }
         }
         Keys.onUpPressed: (evento) => {
+            if (campo._teclaDoCorretor(evento, false)) {
+                evento.accepted = true
+                return
+            }
             if (lista.visible) {
                 vista.currentIndex = Math.max(vista.currentIndex - 1, -1)
                 evento.accepted = true
@@ -710,6 +760,10 @@ ColumnLayout {
             }
         }
         Keys.onEscapePressed: (evento) => {
+            if (campo._teclaDoCorretor(evento, false)) {
+                evento.accepted = true
+                return
+            }
             if (lista.visible) {
                 lista.close()
                 evento.accepted = true
@@ -793,8 +847,7 @@ ColumnLayout {
             MouseArea {
                 anchors.fill: parent
                 z: 1000
-                readonly property var janela: ApplicationWindow.window
-                enabled: !!janela && janela.descartandoCliqueNoMovimento === true
+                enabled: ServicosDaTela.descartandoCliqueNoMovimento === true
                 acceptedButtons: Qt.AllButtons
             }
         }

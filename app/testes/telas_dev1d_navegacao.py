@@ -229,7 +229,7 @@ def main():
         try:
             r.entrar("Bia")  # caixa (não gerente!)
             ok("MG-D1: caixa abre Aparência sem pedir senha do gerente",
-               r.esperar("Movimento reduzido") and not r.tem("só o gerente pode"), r.foto("-caixa"))
+               r.esperar("Movimento reduzido") and not r.tem("autorize a consulta"), r.foto("-caixa"))
             ok("MG-D1: padrão inicial é seguir o computador",
                r.valor_teste("TESTE_MODO_MOVIMENTO") == "sistema"
                and r.valor_teste("TESTE_MOVIMENTO_REDUZIDO") == "0",

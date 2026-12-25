@@ -199,6 +199,13 @@ QtObject {
         return undefined
     }
 
+    function pedirSaida(tipo) {
+        const a = _atendente
+        if (a && typeof a.pedirSaida === "function")
+            return a.pedirSaida.apply(a, arguments)
+        return undefined
+    }
+
     function avisar(texto, tipo) {
         const a = _atendente
         if (a && typeof a.avisar === "function")
@@ -301,6 +308,13 @@ QtObject {
         const a = _atendente
         if (a && typeof a.confirmarDescarteOuAnotar === "function")
             return a.confirmarDescarteOuAnotar.apply(a, arguments)
+        return undefined
+    }
+
+    function confirmarDescarteOuAnotarNaJanelinha(titulo, mensagem, janelinha, aoDescartar, anotar, noRascunhoDaTela) {
+        const a = _atendente
+        if (a && typeof a.confirmarDescarteOuAnotarNaJanelinha === "function")
+            return a.confirmarDescarteOuAnotarNaJanelinha.apply(a, arguments)
         return undefined
     }
 

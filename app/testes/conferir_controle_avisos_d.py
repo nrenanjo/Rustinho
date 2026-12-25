@@ -12,7 +12,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_avisos_topo import controle_valido  # noqa: E402
+from telas_avisos_topo import cartao, controle_valido, pe  # noqa: E402
 
 
 def criterio_de_antes(natural, _como):
@@ -54,6 +54,14 @@ def main():
     erros = []
     if not ligacao_no_cenario():
         erros.append("o controle do D no roteiro não usa controle_valido(natural, como_controle)")
+    # O cartão que conta é o que está em volta do texto, com o tamanho que o programa diz.
+    textos = [(0, 0, "GEO:cartaoDoAviso:100,20,300,70"), (0, 0, "GEO:cartaoNotificacao:40,300,500,80"), (0, 0, "GEO:cartaoNotificacao:40,20,500,60")]
+    for nome, ponto, certo in [("cartaoDoAviso", (250, 66), (100, 20, 300, 70)), ("cartaoNotificacao", (200, 50), (40, 20, 500, 60)),
+                               ("cartaoNotificacao", (200, 200), None), ("cartaoDoAviso", (90, 60), None)]:
+        if cartao(textos, nome, ponto) != certo:
+            erros.append(f"o cartão {nome} em volta de {ponto}: esperado {certo}")
+    if pe((100, 20, 300, 70)) != 90:
+        erros.append("onde o cartão acaba")
     for natural, como, antes, novo in CASOS:
         if criterio_de_antes(natural, como) != antes:
             erros.append(f"critério de antes com {natural}/{como!r}: esperado {antes}")

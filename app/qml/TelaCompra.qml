@@ -25,8 +25,16 @@ FocusScope {
     // R2 (REC-1 / REC-2): retrato único da conferência de nota de compra em andamento.
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
-    // Conferência do gerente: a observação que veio no rascunho continua nele.
-    property string observacaoDoRascunho: ""
+    // Conferência do gerente: o que veio no rascunho continua nele; só o que o gerente digitou por cima pode se perder.
+    property var retratoDoRascunho: null
+    // As quantidades digitadas que a nota ainda não recebeu, pelo id do item: a que está sendo digitada e a que ficou de
+    // fora porque a nota recusou outra coisa. Vão junto da próxima gravação e do rascunho.
+    property var quantidades: ({})
+    // As que a nota recusou e continuam no campo, pelo id do item: o motivo da recusa. Qualquer outra gravação que passe, ou a
+    // saída da tela, devolve o campo ao que está na nota.
+    property var recusadas: ({})
+    // O item cuja quantidade a última gravação recusou.
+    property int itemRecusado: -1
     property alias rascunhoId: comparacao.rascunhoId
     property alias rascunhoStatus: comparacao.rascunhoStatus
     property alias rascunhoFalhou: comparacao.rascunhoFalhou
@@ -48,17 +56,35 @@ FocusScope {
 
     function editarConferencia() {
         conferirAlteracao()
-        if (alterado)
+        if (alterado || trabalhoDesativadoId !== "")
             timerRascunhoCompra.restart()
         else
             timerRascunhoCompra.stop()
+    }
+
+    // A nota lida de novo (na volta de outra tela, com a peça apagada) mostra o que está gravado, menos o frete e as
+    // opções que a pessoa mudou e a nota ainda não recebeu: esses continuam na tela.
+    function trocarCompra(dados) {
+        const frete = rascunho && freteMudou() ? freteExtra.texto : null
+        const precos = rascunho && atualizar.checked !== compra.atualizarPrecos ? atualizar.checked : null
+        const parcelas = rascunho && gerarPagar.checked !== compra.gerarPagar ? gerarPagar.checked : null
+        compra = dados
+        devolverRecusadas()
+        if (!rascunho)
+            return
+        if (frete !== null)
+            freteExtra.texto = frete
+        if (precos !== null)
+            atualizar.checked = precos
+        if (parcelas !== null)
+            gerarPagar.checked = parcelas
     }
 
     function carregar() {
         chaveLancar = Api.novaChave()
         const r = Api.chamar("compra_abrir", { id: compraId })
         if (r.ok) {
-            compra = r.dados
+            trocarCompra(r.dados)
             if (rascunho && !comparacao.base)
                 comparacao.fixar(dadosDaConferencia())
             if (rascunhoRecuperado && rascunhoRecuperado.estado) {
@@ -68,7 +94,7 @@ FocusScope {
                 if (rec.estado.baseConferencia)
                     comparacao.fixar(rec.estado.baseConferencia)
                 restaurarRetrato(rec.estado)
-                observacaoDoRascunho = observacoes.texto
+                retratoDoRascunho = coletarRetrato()
                 alterado = rascunho && comparacao.mudou(dadosDaConferencia())
                 rascunhoStatus = !alterado ? "" : rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
                 rascunhoFalhou = false
@@ -88,6 +114,7 @@ FocusScope {
             atualizarPrecos: atualizar.checked,
             observacoes: observacoes.texto,
             gerarPagar: gerarPagar.checked,
+            quantidades: quantidades,
             rolagemY: lista.contentY,
             chaveLancar: chaveLancar
         }
@@ -108,6 +135,14 @@ FocusScope {
             observacoes.texto = est.observacoes
         if (typeof est.gerarPagar === "boolean")
             gerarPagar.checked = est.gerarPagar
+        if (rascunho && est.quantidades && typeof est.quantidades === "object") {
+            const q = {}
+            for (const it of compra.itens)
+                if (typeof est.quantidades[it.id] === "string" && !quantidadeEmBranco(est.quantidades[it.id])
+                        && est.quantidades[it.id] !== it.fator)
+                    q[it.id] = est.quantidades[it.id]
+            quantidades = q
+        }
         if (typeof est.rolagemY === "number")
             Qt.callLater(() => { lista.contentY = Math.max(0, Math.min(est.rolagemY, Math.max(0, lista.contentHeight - lista.height))) })
     }
@@ -115,7 +150,18 @@ FocusScope {
     function guardarRascunhoAgora(anotar) {
         timerRascunhoCompra.stop()
         conferirAlteracao()
-        if (!rascunho || !alterado || trabalhoDesativadoId !== "")
+        if (trabalhoDesativadoId !== "") {
+            // A conferência do gerente não guarda rascunho. O que está com o cursor vai para a nota, como ao sair do campo;
+            // do que faltar ou for recusado, a troca de usuário, o F11 e o fechar avisam.
+            const ficou = !rascunho || gravarOQueFoiDigitado()
+            conferirPerdaDoGerente()
+            if (!ficou) {
+                rascunhoStatus = ""
+                rascunhoFalhou = true
+            }
+            return
+        }
+        if (!rascunho || !alterado)
             return
         const r = Api.chamar("trabalho_guardar", {
             id: rascunhoId,
@@ -189,14 +235,20 @@ FocusScope {
     Timer {
         id: timerRascunhoCompra
         interval: 600
-        onTriggered: tela.guardarRascunhoAgora()
+        // Na conferência do gerente, a pausa só confere: gravar aqui levaria para a nota o que ainda está sendo digitado.
+        onTriggered: {
+            if (tela.trabalhoDesativadoId !== "")
+                tela.conferirPerdaDoGerente()
+            else
+                tela.guardarRascunhoAgora()
+        }
     }
 
     // Monta o que a tela decidiu, com uma mudança opcional num item.
     function entrada(indice, mudanca) {
         const itens = compra.itens.map((it, i) => {
-            const base = { id: it.id, acao: it.acao, produtoId: it.peca ? it.peca.id : "", fator: it.fator,
-                           baixarPreco: it.peca ? it.peca.baixarPreco : false }
+            const base = { id: it.id, acao: it.acao, produtoId: it.peca ? it.peca.id : "",
+                           fator: quantidades[it.id] ?? it.fator, baixarPreco: it.peca ? it.peca.baixarPreco : false }
             return i === indice ? Object.assign(base, mudanca) : base
         })
         return {
@@ -210,15 +262,102 @@ FocusScope {
         }
     }
 
-    // Grava o rascunho (cada escolha já fica salva).
-    function gravar(indice, mudanca) {
+    // O campo em branco (para o núcleo, "R$" e "%" sozinhos também são) não é uma quantidade: vale a que está na nota.
+    function quantidadeEmBranco(valor) {
+        return valor.replace(/R\$|%|\s/g, "") === ""
+    }
+
+    // A quantidade digitada fica guardada até a nota receber. A que a própria nota recusou não acompanha as outras
+    // gravações (elas seriam recusadas também).
+    function guardarQuantidade(indice, valor) {
+        const it = compra.itens[indice], q = Object.assign({}, quantidades)
+        if (recusadas[it.id] !== undefined) {
+            // A recusa sai numa cópia: no Qt 6.8.3, a mesma chave que sai e volta muitas vezes ao mesmo objeto derruba o programa.
+            const r = Object.assign({}, recusadas)
+            delete r[it.id]
+            recusadas = r
+        }
+        if (valor === undefined || valor === it.fator || quantidadeEmBranco(valor))
+            delete q[it.id]
+        else
+            q[it.id] = valor
+        quantidades = q
+    }
+
+    // O Enter ou a saída do campo da quantidade. Em branco, o campo volta ao que está na nota, e a pessoa fica sabendo.
+    function gravarQuantidade(indice, valor) {
+        if (!quantidadeEmBranco(valor)) {
+            gravar(indice, { fator: valor })
+            return
+        }
+        devolverQuantidade(indice)
+        editarConferencia()
+        ServicosDaTela.avisar("A quantidade ficou em branco e continua como está na nota: " + compra.itens[indice].fator + ".", "info")
+    }
+
+    // O campo volta à quantidade que está na nota, e a digitada deixa de esperar.
+    function devolverQuantidade(indice) {
+        guardarQuantidade(indice, undefined)
+        const linha = lista.itemAtIndex(indice)
+        if (linha)
+            linha.desfazerFator()
+    }
+    function devolverRecusadas() {
+        compra.itens.forEach((it, i) => { if (recusadas[it.id] !== undefined) devolverQuantidade(i) })
+    }
+
+    // As quantidades que não valeram dão um aviso só: a fila guarda 3, e o texto igual (duas linhas com a mesma descrição)
+    // não repete. De uma, o aviso é a frase dela; de várias, diz quantas e o nome da primeira da nota.
+    function avisarSemQuantidade(quais) {
+        if (quais.length === 0)
+            return
+        const primeira = quais.reduce((a, b) => b.linha < a.linha ? b : a)
+        ServicosDaTela.avisar(quais.length === 1 ? primeira.frase
+                              : quais.length + " peças ficaram sem a quantidade digitada: vale a da nota. A primeira é " + primeira.nome + ".",
+                              quais.some(q => q.recusada) ? "erro" : "info")
+    }
+
+    // Grava o rascunho (cada escolha já fica salva). `semQuantidade`: a saída da tela junta aqui as quantidades que não
+    // valeram, para dizer todas num aviso só.
+    function gravar(indice, mudanca, explicita, semQuantidade) {
+        const devolvidas = semQuantidade || []
         const y = lista.contentY
-        const r = Api.chamar("compra_atualizar", entrada(indice, mudanca))
+        const daQuantidade = mudanca.fator !== undefined ? indice : -1
+        let r, recusado
+        for (;;) {
+            r = Api.chamar("compra_atualizar", entrada(indice, mudanca))
+            recusado = r.ok ? null : /^itens\.(\d+)\.fator$/.exec(r.campo || "")
+            itemRecusado = recusado ? parseInt(recusado[1]) : -1
+            const it = compra.itens[itemRecusado], espera = it ? quantidades[it.id] : undefined
+            // A nota recusou uma quantidade que só esperava no campo (veio de um lembrete), e a pessoa fazia outra coisa: o
+            // campo volta ao que está na nota, com o aviso, e a ação segue. O Lançar para, para a pessoa conferir.
+            if (explicita || itemRecusado === daQuantidade || espera === undefined)
+                break
+            devolverQuantidade(itemRecusado)
+            devolvidas.push({linha: itemRecusado, nome: it.descricao, recusada: false,
+                             frase: it.descricao + ": a quantidade digitada (" + espera + ") não pode ser usada e continua como está na nota: "
+                                    + it.fator + "."})
+        }
+        if (!semQuantidade)
+            avisarSemQuantidade(devolvidas)
         if (r.ok) {
+            quantidades = ({})
             compra = r.dados
+            devolverRecusadas()
             Qt.callLater(() => lista.contentY = Math.min(y, Math.max(0, lista.contentHeight - lista.height)))
-        } else
-            mostrarErro(r)
+        } else {
+            if (recusado) {
+                guardarQuantidade(itemRecusado, undefined)
+                // Numa nota com vários itens, a recusa diz de qual peça é: a linha pode estar fora da vista.
+                if (compra.itens.length > 1)
+                    r.erro = compra.itens[itemRecusado].descricao + ": " + r.erro
+                recusadas[compra.itens[itemRecusado].id] = r.erro
+            }
+            if (mudanca.fator !== undefined && itemRecusado !== indice)
+                guardarQuantidade(indice, mudanca.fator)
+            if (!recusado || !semQuantidade)
+                mostrarErro(r, explicita)
+        }
         editarConferencia()
         return r.ok
     }
@@ -233,7 +372,7 @@ FocusScope {
         if (r.campo === "pecaApagada") {
             const atual = Api.chamar("compra_abrir", { id: compra.id })
             if (atual.ok) {
-                compra = atual.dados
+                trocarCompra(atual.dados)
                 const i = compra.itens.findIndex(it => it.acao === ""
                     && it.motivoPendencia.indexOf("foi apagada") >= 0)
                 if (i >= 0)
@@ -257,6 +396,28 @@ FocusScope {
             janela.avisar(r.erro, "erro")
     }
 
+    // O Lançar confirma o que a pessoa vê: a quantidade do campo que ainda não está na nota vai para ela antes da pergunta,
+    // e a linha passa a dizer quantas peças entram. Devolve os itens que mudaram e entram, ou null se a nota recusou.
+    function levarQuantidades() {
+        for (let i = 0; i < lista.count; i++) {
+            const linha = lista.itemAtIndex(i), it = compra.itens[i]
+            if (!linha || linha.fatorNoCampo === it.fator)
+                continue
+            if (quantidadeEmBranco(linha.fatorNoCampo))
+                gravarQuantidade(i, linha.fatorNoCampo)
+            else if (quantidades[it.id] === undefined)
+                guardarQuantidade(i, linha.fatorNoCampo)
+        }
+        const ids = Object.keys(quantidades)
+        if (ids.length === 0)
+            return []
+        if (!gravar(-1, {}, true)) {
+            devolverRecusadas()
+            return null
+        }
+        return compra.itens.filter(it => ids.includes(it.id) && it.acao !== "ignorar")
+    }
+
     function lancar() {
         if (!rascunho)
             return
@@ -276,6 +437,9 @@ FocusScope {
             }
             return
         }
+        const mudaram = levarQuantidades()
+        if (!mudaram)
+            return
         const partes = []
         const entram = compra.itens.length - compra.ignorados
         partes.push(entram + (entram === 1 ? " item entra" : " itens entram") + " no estoque")
@@ -285,7 +449,20 @@ FocusScope {
             partes.push(novasPorCadastrar + (novasPorCadastrar === 1 ? " peça nova será cadastrada" : " peças novas serão cadastradas"))
         if (novasImportacao > 0)
             partes.push(novasImportacao + (novasImportacao === 1 ? " peça nova da importação será confirmada" : " peças novas da importação serão confirmadas"))
-        partes.push(atualizar.checked ? "os preços de revenda seguem o % de lucro de cada peça" : "os preços de revenda não mudam")
+        if (mudaram.length > 3)
+            partes.push("as " + mudaram.length + " quantidades que você digitou já estão na nota")
+        else
+            for (const it of mudaram)
+                partes.push(it.descricao + ": " + it.fator + (it.fator === "1" ? " peça" : " peças") + " em cada " + it.unidade
+                            + ", " + it.quantidadePecas + " no estoque")
+        // A peça nova nasce com o preço do lucro sugerido, venha por onde vier; sem lucro na tabela (ou sem custo), fica
+        // sem preço, e a confirmação diz quantas ficam assim.
+        const entramComPeca = compra.itens.filter(it => it.acao === "ligar" || it.acao === "nova")
+        const semPreco = entramComPeca.filter(it => it.peca ? !it.peca.precoNovo : it.novaSemPreco === true).length
+        if (entramComPeca.length > semPreco)
+            partes.push(atualizar.checked ? "os preços de revenda seguem o % de lucro de cada peça" : "os preços de revenda não mudam")
+        if (semPreco > 0)
+            partes.push(semPreco === 1 ? "1 peça fica sem preço de revenda" : semPreco + " peças ficam sem preço de revenda")
         janela.confirmar("Lançar a NF " + compra.numero + "?", partes.join("; ") + ".", "Lançar no estoque", () => {
             // 0915-N / D-09: se a compra muda o preço de venda de uma peça
             // cadastrada, pede a senha do gerente (com estes dados).
@@ -329,7 +506,7 @@ FocusScope {
         senhaConferencia.texto = ""
         Api.chamarAperto(conferencia, "compra_conferir_autorizacao", dados, r => {
             if (r.ok) {
-                compra = r.dados
+                trocarCompra(r.dados)
                 conferencia.close()
                 janela.avisar(conferencia.situacao === "autorizada" ? "Conferência registrada. A compra já pode ser lançada."
                                                                     : "Conferência registrada: esta nota não pode ser lançada.", "ok")
@@ -406,27 +583,77 @@ FocusScope {
 
     // Sair do campo da quantidade de um item ou do frete grava (e leva a observação junto), e a pergunta do Esc tira o
     // foco dele: grava antes, para a pergunta já dizer como ficou. Devolve false quando a tela fica: a quantidade foi
-    // recusada (o aviso diz por quê, e o campo volta ao que está na nota) ou a falha ofereceu o "Ver o registro".
+    // recusada (o aviso diz por quê, e o campo volta ao que está na nota) ou a falha ofereceu o "Ver o registro". Se a
+    // nota recusou outra coisa, a quantidade continua no campo e a pergunta diz que ela falta.
+    // O clique na seta tira o cursor do campo antes de chegar aqui: a quantidade que a nota já recusou e ficou no campo vale
+    // como a que está com o cursor, para a seta e o Esc fazerem o mesmo.
     function gravarOQueFoiDigitado() {
-        for (let i = 0; i < lista.count; i++) {
+        let indice = -1
+        for (let i = 0; i < lista.count && indice < 0; i++) {
             const linha = lista.itemAtIndex(i)
-            if (!linha || linha.fatorDigitado === linha.item.fator || gravar(i, {fator: linha.fatorDigitado}))
+            if (!linha || !linha.digitandoFator)
                 continue
-            linha.desfazerFator()
-            return false
+            if (quantidadeEmBranco(linha.fatorNoCampo))
+                linha.desfazerFator()
+            else
+                indice = i
         }
         const jaOferecida = referenciaOferecida
-        return !freteExtra.entrada.activeFocus || !freteMudou() || gravar(-1, {}) || referenciaOferecida === jaOferecida
+        const comCursor = indice >= 0 || (freteExtra.entrada.activeFocus && freteMudou())
+        const semQuantidade = []
+        const gravou = comCursor && gravar(indice, indice < 0 ? {} : {fator: lista.itemAtIndex(indice).fatorNoCampo}, false, semQuantidade)
+        const devolvidas = semQuantidade.length
+        if (!gravou)
+            compra.itens.forEach((it, i) => {
+                if (recusadas[it.id] !== undefined)
+                    semQuantidade.push({linha: i, nome: it.descricao, frase: recusadas[it.id], recusada: true})
+            })
+        avisarSemQuantidade(semQuantidade)
+        if (gravou)
+            return true
+        if (semQuantidade.length === devolvidas)
+            return referenciaOferecida === jaOferecida
+        // Todas voltam ao que está na nota.
+        devolverRecusadas()
+        return false
+    }
+
+    // O que vai para a nota e o que ainda falta. Na conferência do gerente, só falta o que ele mudou: o que veio no
+    // rascunho continua guardado nele. `perda` é a frase da saída do gerente.
+    function partesDaNota() {
+        const r = trabalhoDesativadoId !== "" ? retratoDoRascunho : null
+        const quantas = Object.keys(quantidades).filter(id => !r || quantidades[id] !== r.quantidades[id]).length
+        const frete = freteMudou() && !(r && comparacao.iguais(freteExtra.texto, r.freteExtra, "freteExtra"))
+        const observacao = observacaoFalta() && !(r && observacoes.texto.trim() === r.observacoes.trim())
+        const opcoes = (atualizar.checked !== compra.atualizarPrecos && !(r && atualizar.checked === r.atualizarPrecos))
+                       || (gerarPagar.checked !== compra.gerarPagar && !(r && gerarPagar.checked === r.gerarPagar))
+        const partes = [{nome: "escolhas"}]
+        if (quantas === 1)
+            partes.push({falta: "a quantidade digitada",
+                         perda: "A quantidade que você digitou e ainda não está na nota será perdida."})
+        else if (quantas > 1)
+            partes.push({falta: "as quantidades digitadas",
+                         perda: "As quantidades que você digitou e ainda não estão na nota serão perdidas."})
+        partes.push({nome: "frete", falta: frete ? "o frete digitado" : "",
+                     perda: "O frete que você digitou e ainda não está na nota será perdido."},
+                    {nome: "observações", falta: observacao ? "a observação digitada" : "",
+                     perda: "A observação que você digitou e não guardou será perdida."},
+                    {nome: "demais opções", falta: opcoes ? "as opções marcadas" : "",
+                     perda: "As opções que você marcou e ainda não estão na nota serão perdidas."})
+        return partes
+    }
+
+    // A troca de usuário, o F11 e o fechar perguntam antes quando o que o gerente digitou não está guardado em lugar nenhum.
+    function conferirPerdaDoGerente() {
+        const falta = rascunho && partesDaNota().some(p => p.falta)
+        if (falta !== rascunhoFalhou)
+            rascunhoStatus = falta ? "Há mudanças que ainda não estão na nota" : ""
+        rascunhoFalhou = falta
     }
 
     // A pergunta de descartar diz o que já está na nota e o que se perde.
     function textoDoDescarte() {
-        const partes = [
-            {nome: "escolhas"},
-            {nome: "frete", falta: freteMudou() ? "o frete digitado" : ""},
-            {nome: "observações", falta: observacaoFalta() ? "a observação digitada" : ""},
-            {nome: "demais opções", falta: atualizar.checked !== compra.atualizarPrecos || gerarPagar.checked !== compra.gerarPagar
-                                           ? "as opções marcadas" : ""}]
+        const partes = partesDaNota()
         const juntar = l => l.length < 2 ? l.join("") : l.slice(0, -1).join(", ") + " e " + l[l.length - 1]
         const falta = partes.filter(p => p.falta)
         return "O que já foi gravado (" + juntar(partes.filter(p => !p.falta).map(p => p.nome)) + ") continua na nota, em Compras. "
@@ -441,10 +668,10 @@ FocusScope {
         conferirAlteracao()
         if (trabalhoDesativadoId !== "") {
             const desc = compra ? ("NF " + compra.numero + " · " + compra.fornecedor) : "Compra em conferência"
-            // As outras escolhas do gerente já foram para a nota; só a observação espera o "Guardar observação".
-            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar(),
-                rascunho && observacaoFalta() && observacoes.texto.trim() !== observacaoDoRascunho.trim(),
-                "A observação que você digitou e não guardou será perdida. O que já foi gravado continua na nota, em Compras.")
+            // As escolhas do gerente já foram para a nota; a observação espera o "Guardar observação".
+            const perdas = rascunho ? partesDaNota().filter(p => p.falta).map(p => p.perda) : []
+            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar(), perdas.length > 0,
+                perdas.concat("O que já foi gravado continua na nota, em Compras.").join(" "))
         } else if (rascunho && alterado) {
             ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da conferência?", textoDoDescarte(),
                 () => tela.descartarRascunho(() => janela.voltar()),
@@ -488,6 +715,7 @@ FocusScope {
             }
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.rascunho && tela.rascunhoStatus !== ""
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
@@ -524,6 +752,7 @@ FocusScope {
 
         // Celular: uma parte de cada vez, escolhida nas pílulas.
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito && (true)
             modelo: [{ id: "itens", nome: "Itens" }, { id: "nota", nome: "Nota e custos" }]
             atual: tela.parte
@@ -640,14 +869,22 @@ FocusScope {
                     required property int index
                     width: lista.width
                     item: modelData
+                    fatorDigitado: tela.quantidades[modelData.id]
                     editavel: tela.rascunho
+                    precosFicam: !atualizar.checked
                     onEscolherPeca: {
                         tela.itemEscolhendo = index
                         escolher.abrirCom(modelData.descricao + "  ·  cód. " + modelData.codigoFornecedor, tela.primeiraPalavra(modelData.descricao))
                     }
                     onCadastrarNova: tela.gravar(index, { acao: "nova", produtoId: "" })
                     onNaoLancar: tela.gravar(index, { acao: "ignorar", produtoId: "" })
-                    onFatorMudou: (valor) => tela.gravar(index, { fator: valor })
+                    onFatorEditado: (valor) => {
+                        if (tela.rascunho) {
+                            tela.guardarQuantidade(index, valor)
+                            tela.editarConferencia()
+                        }
+                    }
+                    onFatorMudou: (valor) => tela.gravarQuantidade(index, valor)
                     onBaixarPrecoMudou: (baixar) => tela.gravar(index, { baixarPreco: baixar })
                     onAbrirPeca: (produtoId) => tela.janela.abrir("TelaPeca", { produtoId: produtoId })
                 }
@@ -883,6 +1120,8 @@ FocusScope {
                         Layout.fillWidth: true
                         AreaTexto {
                             id: observacoes
+                            corretor: "compra_lancar"
+                            valorEnviado: d => d.observacoes
                             dica: "Ex.: faltou 1 jogo de pastilha, fornecedor vai mandar"
                             Layout.fillWidth: true
                             onEditado: if (tela.rascunho) tela.editarConferencia()
@@ -977,6 +1216,7 @@ FocusScope {
                 }
             }
             Pilulas {
+                nome: "Situação da nota"
                 modelo: [{ id: "autorizada", nome: "Autorizada" }, { id: "rejeitada", nome: "Rejeitada" },
                          { id: "cancelada", nome: "Cancelada" }, { id: "denegada", nome: "Denegada" }]
                 atual: conferencia.situacao
@@ -1052,6 +1292,8 @@ FocusScope {
             }
             Campo {
                 id: motivoEstorno
+                corretor: "compra_estornar"
+                valorEnviado: d => d.motivo
                 rotulo: "Motivo"
                 dica: "Ex.: nota devolvida ao fornecedor"
                 maximo: 120
@@ -1086,8 +1328,10 @@ FocusScope {
     onCompraChanged: {
         if (!compra)
             return
-        if (compra.situacao !== "rascunho")
+        if (compra.situacao !== "rascunho") {
+            quantidades = ({})
             Qt.callLater(() => janela.rolarSuave(lista, lista.originY))
+        }
         if (!freteExtra.entrada.activeFocus)
             freteExtra.texto = compra.freteExtra
         atualizar.checked = compra.atualizarPrecos

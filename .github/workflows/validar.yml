@@ -348,7 +348,7 @@ jobs:
           mkdir -p saida_telas
           echo "commit: $GITHUB_SHA" > saida_telas/qml.txt
           : > saida_telas/qml-resultado.txt
-          export QT_QPA_PLATFORM=offscreen RUSTINHO_QMLTESTRUNNER="$QT_ROOT_DIR/bin/qmltestrunner"
+          export QT_QPA_PLATFORM=offscreen RUSTINHO_QMLTESTRUNNER="$QT_ROOT_DIR/bin/qmltestrunner" QMAKE="$QT_ROOT_DIR/bin/qmake"
           falhou=""
           for t in app/testes/qml_*.py; do
             nome=$(basename "$t" .py)
@@ -358,6 +358,16 @@ jobs:
             if [ "$nome" = qml_t019_min ]; then
               limite=1800
               opcoes=(--partes)
+            fi
+            # O maior dos que rodam inteiros: com o computador ocupado, passou de 600 s sem ter falhado (829 s medidos).
+            if [ "$nome" = qml_t019_alteracoes ]; then
+              limite=1800
+            fi
+            # A coleta de memória aos poucos do Qt 6.8 derruba o programa: o Rustinho a desliga sozinho (app/cpp/coleta.cpp),
+            # e aqui, onde quem abre as telas é o qmltestrunner, vale a mesma proteção. O qml_coleta_do_qt prova justamente ela.
+            export QV4_GC_TIMELIMIT=3600000
+            if [ "$nome" = qml_coleta_do_qt ]; then
+              unset QV4_GC_TIMELIMIT
             fi
             if timeout "$limite" /usr/bin/python3 -I "$t" "$PWD" "${opcoes[@]}" 2>&1 | tee -a saida_telas/qml.txt; then
               printf '%s\tok\n' "$nome" >> saida_telas/qml-resultado.txt
@@ -456,6 +466,7 @@ jobs:
         run: |
           export QMAKE="$QT_ROOT_DIR/bin/qmake"
           cargo build --release -p rustinho
+          bash .github/scripts/conferir_sqlite.sh target/release/rustinho
       - name: AppImage
         id: appimage
         shell: bash
@@ -596,6 +607,7 @@ jobs:
         run: |
           export QMAKE="$QT_ROOT_DIR/bin/qmake.exe"
           cargo build --release -p rustinho
+          bash .github/scripts/conferir_sqlite.sh target/release/rustinho.exe
       - name: Juntar os arquivos (Qt, rclone, runtime do Visual C++)
         shell: pwsh
         run: |

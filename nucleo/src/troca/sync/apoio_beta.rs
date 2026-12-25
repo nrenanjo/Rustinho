@@ -15,52 +15,95 @@ pub(crate) fn temp(nome: &str) -> PathBuf {
     p.join("rustinho.db")
 }
 
-/// C2R5-7 (R5 da 2C): as pastas destes testes ficam numa pasta desta execução
-/// (`rustinho-seg-execucoes/<processo>`); a primeira chamada apaga as das execuções que já
-/// terminaram, para o `/tmp` não encher de rodada em rodada. Fora do Linux não apaga nada.
+/// C2R5-7 (R5 da 2C): as pastas destes testes ficam numa pasta desta execução (`rustinho-seg-execucoes/<processo>-<id>`);
+/// a primeira chamada apaga as das execuções que já terminaram, para o `/tmp` não encher de rodada em rodada.
 fn pasta_desta_execucao() -> PathBuf {
-    static PASTA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    PASTA
-        .get_or_init(|| {
-            let base = std::env::temp_dir().join("rustinho-seg-execucoes");
-            let eu = std::process::id();
-            apagar_execucoes_terminadas(&base, eu);
-            let p = base.join(eu.to_string());
-            std::fs::create_dir_all(&p).unwrap();
-            p
-        })
-        .clone()
+    static EXECUCAO: std::sync::OnceLock<Execucao> = std::sync::OnceLock::new();
+    EXECUCAO.get_or_init(|| Execucao::nova(&std::env::temp_dir().join("rustinho-seg-execucoes"))).pasta.clone()
 }
 
-/// C2R5-7: apaga em `base` as pastas de execuções (o nome é o número do processo) que já
-/// terminaram; a desta (`eu`) e as de execuções vivas ficam. Fora do Linux não apaga nada.
-fn apagar_execucoes_terminadas(base: &Path, eu: u32) {
+/// A pasta de uma execução dos testes, com a trava que diz às outras que ela ainda está rodando. O número do processo não
+/// serve para isso: duas execuções isoladas uma da outra (cada uma com os números dela) não se veem no `/proc`, e a que
+/// começava apagava a pasta da que estava no meio. O banco dos testes sumia, era criado de novo vazio, e o teste reprovava
+/// com "Usuário não encontrado".
+struct Execucao {
+    pasta: PathBuf,
+    _trava: std::fs::File,
+}
+
+/// O final do nome do arquivo da trava, ao lado da pasta (`<pasta>.trava`).
+const TRAVA_DA_EXECUCAO: &str = ".trava";
+/// Quanto espera uma pasta sem trava (de antes da trava) para ser apagada: nenhuma rodada dura tanto.
+const SEM_TRAVA_ESPERA: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl Execucao {
+    fn nova(base: &Path) -> Execucao {
+        std::fs::create_dir_all(base).unwrap();
+        apagar_execucoes_terminadas(base);
+        let nome = format!("{}-{}", std::process::id(), crate::tempo::novo_id());
+        // A trava antes da pasta: pasta sem trava é de outro tempo, nunca de quem está começando.
+        let trava = std::fs::File::create(base.join(format!("{nome}{TRAVA_DA_EXECUCAO}"))).unwrap();
+        trava.lock().unwrap();
+        let pasta = base.join(nome);
+        std::fs::create_dir_all(&pasta).unwrap();
+        Execucao { pasta, _trava: trava }
+    }
+}
+
+/// C2R5-7: apaga em `base` as pastas das execuções que já terminaram: ninguém segura mais a trava delas. A pasta sem trava
+/// (o nome é só o número do processo) sai quando ninguém mexe nela há um dia. O que não é de execução fica.
+fn apagar_execucoes_terminadas(base: &Path) {
     let Ok(lista) = std::fs::read_dir(base) else { return };
     for e in lista.flatten() {
-        let Some(outro) = e.file_name().to_str().and_then(|n| n.parse::<u32>().ok()) else { continue };
-        let vivo = !cfg!(target_os = "linux") || Path::new(&format!("/proc/{outro}")).exists();
-        if outro != eu && !vivo {
-            let _ = std::fs::remove_dir_all(e.path());
+        let nome = e.file_name().to_string_lossy().to_string();
+        if let Some(da_pasta) = nome.strip_suffix(TRAVA_DA_EXECUCAO) {
+            let terminou = std::fs::File::open(e.path()).is_ok_and(|t| t.try_lock().is_ok());
+            if terminou {
+                let _ = std::fs::remove_dir_all(base.join(da_pasta));
+                let _ = std::fs::remove_file(e.path());
+            }
+        } else if nome.parse::<u32>().is_ok() {
+            let mexida = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok());
+            if mexida.is_some_and(|ha| ha > SEM_TRAVA_ESPERA) {
+                let _ = std::fs::remove_dir_all(e.path());
+            }
         }
     }
 }
 
-/// C2R5-7: a pasta de uma execução que terminou sai; a desta e a de outra viva ficam.
+/// C2R5-7: a pasta de uma execução que terminou sai; a desta e a de outra viva ficam, mesmo quando o processo da outra não
+/// se vê daqui (as rodadas isoladas têm cada uma os números de processo dela).
 #[test]
-#[cfg(target_os = "linux")]
 fn c2r5_7_pastas_de_execucoes_terminadas_saem() {
     let base = std::env::temp_dir().join(format!("rustinho-c2r5-7-{}", crate::tempo::novo_id()));
-    let eu = std::process::id();
-    let terminada = u32::MAX - 7; // número de processo que não existe
-    for n in [eu, 1, terminada] {
-        std::fs::create_dir_all(base.join(n.to_string()).join("dentro")).unwrap();
-    }
+    let nova = || {
+        let e = Execucao::nova(&base);
+        std::fs::write(e.pasta.join("dentro"), "x").unwrap();
+        e
+    };
+    let (viva, terminada) = (nova(), nova());
+    let da_terminada = terminada.pasta.clone();
+    drop(terminada);
+    // As de antes da trava: a de hoje pode ser de uma rodada que está no meio; a de anteontem, não.
+    let (hoje, antiga) = (base.join("4294967288"), base.join("4294967287"));
+    std::fs::create_dir_all(hoje.join("dentro")).unwrap();
+    std::fs::create_dir_all(antiga.join("dentro")).unwrap();
+    let anteontem = std::time::SystemTime::now() - 2 * SEM_TRAVA_ESPERA;
+    #[cfg(unix)]
+    std::fs::File::open(&antiga).unwrap().set_modified(anteontem).unwrap();
+    #[cfg(not(unix))]
+    let _ = anteontem;
     std::fs::create_dir_all(base.join("outra-coisa")).unwrap();
-    apagar_execucoes_terminadas(&base, eu);
-    assert!(base.join(eu.to_string()).exists(), "a desta execução fica");
-    assert!(base.join("1").exists(), "a de um processo vivo fica");
-    assert!(!base.join(terminada.to_string()).exists(), "a de uma execução terminada sai");
+
+    let desta = nova();
+    assert!(desta.pasta.join("dentro").exists(), "a desta execução fica");
+    assert!(viva.pasta.join("dentro").exists(), "a de uma execução viva fica");
+    assert!(!da_terminada.exists(), "a de uma execução terminada sai");
+    assert!(hoje.exists(), "sem trava e mexida hoje: pode ser de quem está rodando");
+    #[cfg(unix)]
+    assert!(!antiga.exists(), "sem trava e parada há dois dias: sai");
     assert!(base.join("outra-coisa").exists(), "o que não é de execução fica");
+    drop((viva, desta));
     std::fs::remove_dir_all(&base).unwrap();
 }
 
@@ -129,6 +172,16 @@ pub(crate) fn loja_beta_em_arquivo(caminho: &Path, caixa: &str) -> (Banco, Strin
     (Banco::abrir(caminho).unwrap(), u)
 }
 
+/// Este caixa da loja passa a ter outra identidade, que ninguém aprovou, e ouve outro caixa dela na rede.
+pub(crate) fn ficar_por_aprovar(caminho: &Path, b: &Banco) {
+    use crate::troca::protocolo4::{anuncio, guardado, hex, Identidade};
+    config::gravar(&b.conn, "p4_chave_publica", &hex(&Identidade::gerar().unwrap().publica())).unwrap();
+    let raiz = guardado::raiz(&b.conn).unwrap().unwrap();
+    let outro = Identidade::gerar().unwrap();
+    let ouvido = anuncio::montar_beta(&outro, &raiz.loja_id, &raiz.resumo(), 4242, agora_ms()).unwrap();
+    p4::guardar_ouvido(caminho, "10.0.0.3".parse().unwrap(), &ouvido);
+}
+
 /// Uma loja da Beta servindo pelo motor: (o caminho, o banco, a Ana, o motor, a porta).
 pub(crate) fn loja_beta_servindo(nome: &str) -> (PathBuf, Banco, String, Motor, u16) {
     let c = temp(nome);
@@ -182,6 +235,13 @@ pub(crate) fn aprovacao_com_senha(
 pub(crate) fn aprovar_de_mentira(b: &Banco, ana: &str, chave: [u8; 32], dispositivo: &str, nome: &str) {
     let a = aprovacao_de_mentira(b, ana, chave, dispositivo, nome);
     assert!(guardado::guardar_aprovacao(&b.conn, &a).unwrap());
+}
+
+/// Puxa saindo do endereço 127.0.0.`fim`: como na loja, em que cada caixa tem o seu. Sem isto, a puxada do teste divide
+/// com os motores dos outros caixas o limite por endereço do servidor (`VAGAS_POR_ORIGEM`).
+pub(crate) fn puxar_de(fim: u8, caminho: &Path, url: &str) -> Resultado<Puxada> {
+    let saida = Saida { ip: std::net::Ipv4Addr::new(127, 0, 0, fim), nome: None };
+    puxar_por(caminho, url, 0, None, Some(&saida))
 }
 
 /// O caixa 2 entra na loja `ca` (servindo na porta `pt_a`) pelo convite da Beta, puxa os dados (fica com os usuários)

@@ -22,12 +22,17 @@ de salvar por `--teste-destino-salvar=<a>|<b>|…` (S-13): cada abertura do diá
 - P8 (T-24, M-62): o programa roda com HOME, TMPDIR e XDG próprios. Do abrir ao "Anotei", nenhum PNG e nenhum
   arquivo com o código (com e sem hífens, lido no QR da tela) aparece neles, e o TMPDIR não muda do código na tela
   ao "Anotei" (um PNG criado lá e movido para o destino muda a data da pasta). Sem o código lido: INCONCLUSIVO.
+  R2.8 (R4): os arquivos são lidos até o fim, contra a situação de antes de abrir, e de novo com o programa fechado; o
+  que não deu para percorrer ou ler é INCONCLUSIVO (a prova da varredura está no `estatico_print_do_codigo.py`).
 - P9 (revisão 32, achado 1; N-52): depois do Print, nem a saída do programa nem o registro da loja têm o código (com e
   sem hífens) ou a matriz do QR em texto. Sem o código lido ou com um arquivo ilegível: INCONCLUSIVO.
 - P10 (revisão 32, achado 5; contrato §9): a gravação que falha (o destino dentro de um arquivo comum) mostra "Não deu
   para salvar a imagem aí. Escolha outro lugar.", nada é gravado, e o diálogo abre de novo; o Print seguinte grava.
 - P11 (revisão 36, m4): o Esc na pergunta da nuvem desiste: nada gravado, a imagem sai da memória e a janelinha do
   código continua aberta.
+- P12 (R2.8, achado 10): com o disco lento, a janela continua respondendo e mostra "Salvando a imagem…"; no fim, a frase
+  de salvo.
+- P13 (R2.8): fechar o Rustinho no meio da gravação espera o cartão acabar: o PNG fica inteiro, sem pedaço ao lado.
 
 Nada imprime o código: só formas e tamanhos. Os PNG salvos ficam numa pasta temporária apagada no fim.
 
@@ -60,6 +65,7 @@ FRASE_COPIAS = ("Esta é a pasta das cópias de segurança. Guardar o código ju
                 "Escolha outro lugar.")
 FRASE_NUVEM = "Esta pasta é copiada para a internet (ou para outro computador). Quem entrar lá vê o código."
 FRASE_SALVO = "Imagem salva. Leve este arquivo para fora deste computador."
+FRASE_SALVANDO = "Salvando a imagem…"
 FRASE_GRAVAR = "Não deu para salvar a imagem aí. Escolha outro lugar."
 TITULO_DIALOGO = "Salvar a imagem"  # PrintDoCodigo.qml (dialogoSalvar) e contrato §9
 
@@ -123,16 +129,28 @@ def guardado(t):
     return None
 
 
+# R2.8 (R4): o que a varredura não conseguiu percorrer, consultar ou ler (só o caminho). Com algo aqui, o P8 fica
+# inconclusivo: antes, uma pasta ilegível só sumia da conta.
+nao_lidos = set()
+
+
+def anotar_nao_lido(erro):
+    # O arquivo que sumiu no meio da varredura (o -journal do banco, por exemplo) não é uma falha de leitura.
+    if not isinstance(erro, FileNotFoundError):
+        nao_lidos.add(f"{erro.filename} ({type(erro).__name__})")
+
+
 def arquivos(pastas):
-    """Todos os arquivos (caminho → (tamanho, mtime)) debaixo das pastas vigiadas."""
+    """Todos os arquivos (caminho → (tamanho, mtime)) debaixo das pastas vigiadas. O que falha vai a `nao_lidos`."""
     vistos = {}
     for p in pastas:
-        for raiz, _, nomes in os.walk(p):
+        for raiz, _, nomes in os.walk(p, onerror=anotar_nao_lido):
             for n in nomes:
                 c = os.path.join(raiz, n)
                 try:
                     s = os.stat(c)
-                except OSError:
+                except OSError as erro:
+                    anotar_nao_lido(erro)
                     continue
                 vistos[c] = (s.st_size, s.st_mtime_ns)
     return vistos
@@ -151,22 +169,41 @@ def e_png(caminho):
     try:
         with open(caminho, "rb") as f:
             return f.read(8) == b"\x89PNG\r\n\x1a\n"
-    except OSError:
+    except OSError as erro:
+        anotar_nao_lido(erro)
         return False
+
+
+BLOCO = 8 * 1024 * 1024
+# O que passa de um bloco para o outro: cabe uma linha inteira da matriz (até 185 módulos) e o código em UTF-16, para o
+# que cai na emenda de dois blocos também ser achado.
+EMENDA = 4096
+
+
+def blocos(caminho):
+    """R2.8 (R4): o arquivo inteiro, em blocos com emenda (antes só os primeiros 64 MiB eram lidos)."""
+    resto = b""
+    with open(caminho, "rb") as f:
+        while pedaco := f.read(BLOCO):
+            dados = resto + pedaco
+            yield dados
+            resto = dados[-EMENDA:]
+
+
+def codigo_nos_bytes(dados, codigo):
+    formas = {codigo, codigo.replace("-", "")}
+    return any(forma.encode(c) in dados for forma in formas for c in ("utf-8", "utf-16-le"))
 
 
 def tem_o_codigo(caminho, codigo):
     """O código (com e sem hífens; UTF-8 e UTF-16) ou a matriz do QR em texto no conteúdo do arquivo. None se não deu
     para ler (revisão 32, achado 9: ilegível não conta como limpo). Nada é impresso."""
     try:
-        with open(caminho, "rb") as f:
-            dados = f.read(64 * 1024 * 1024)
+        return any(codigo_nos_bytes(b, codigo) or parece_matriz(b.decode("latin-1")) for b in blocos(caminho))
+    except FileNotFoundError:
+        return False  # apagado no meio da varredura
     except OSError:
         return None
-    formas = {codigo, codigo.replace("-", "")}
-    if any(forma.encode(c) in dados for forma in formas for c in ("utf-8", "utf-16-le")):
-        return True
-    return parece_matriz(dados.decode("latin-1"))
 
 
 # A linha de cima (e a de baixo, e a primeira coluna) de toda matriz de QR tem os dois localizadores: 7 módulos
@@ -193,6 +230,38 @@ def conferir_detector_da_matriz():
     conferir("P8r", "o detector da matriz do P8 funciona", REPROVA if problemas else OK, "; ".join(problemas))
 
 
+def varrer(inicio, inicio_da_loja, pessoais, loja, tmp, codigo):
+    """P8: (problemas, inconclusivos, quantos arquivos) da situação de agora contra a de antes de o programa abrir. Os
+    arquivos novos ou mudados no HOME/TMPDIR/cache, e a pasta da loja inteira, sem PNG e sem o código. Sem o `codigo` (o
+    QR não foi lido na tela), só os PNG são conferidos, e o resultado é inconclusivo."""
+    nao_lidos.clear()
+    problemas, inconclusivo = [], []
+    mudados = novos(inicio, arquivos(pessoais))
+    pngs = [c for c in mudados if e_png(c)]
+    if pngs:
+        problemas.append(f"{len(pngs)} PNG no HOME/TMPDIR/cache do programa")
+    da_loja = arquivos([loja])
+    pngs_loja = [c for c in novos(inicio_da_loja, da_loja) if e_png(c)]
+    if pngs_loja:
+        problemas.append(f"{len(pngs_loja)} PNG novo(s) ou mudado(s) na pasta da loja")
+    if codigo:
+        # Revisão 32, achado 9: também a pasta de dados da loja (o banco e o registro), e o ilegível é inconclusivo.
+        vistos = {c: tem_o_codigo(c, codigo) for c in mudados + sorted(da_loja)}
+        com_codigo = [c for c, v in vistos.items() if v]
+        ilegiveis = [c for c, v in vistos.items() if v is None]
+        for c in com_codigo:  # o caminho e a forma achada, nunca o conteúdo
+            print(f"MEDIDA P8 achado: {os.path.relpath(c, tmp)} ({os.path.getsize(c)} bytes): {qual_forma(c, codigo)}",
+                  flush=True)
+        if com_codigo:
+            problemas.append(f"{len(com_codigo)} arquivo(s) com o código ou a matriz no HOME/TMPDIR/cache do programa "
+                             "ou na pasta da loja")
+        if ilegiveis:
+            inconclusivo.append(f"{len(ilegiveis)} arquivo(s) que não deu para ler")
+    if nao_lidos:
+        inconclusivo.append(f"{len(nao_lidos)} pasta(s) ou arquivo(s) que não deu para percorrer")
+    return problemas, inconclusivo, len(mudados)
+
+
 def texto_do_aviso(tx):
     """O texto como a tela o mostra; na linha ACESSIVEL:aviso:papel|título: texto, só o texto depois do título."""
     if tx.startswith("ACESSIVEL:"):
@@ -203,15 +272,14 @@ def texto_do_aviso(tx):
 
 def qual_forma(caminho, codigo):
     """Para o diagnóstico do P8, sem imprimir o conteúdo: 'código' ou 'matriz' (o tamanho da maior sequência de 0/1)."""
+    seqs = []
     try:
-        with open(caminho, "rb") as f:
-            dados = f.read(64 * 1024 * 1024)
+        for dados in blocos(caminho):
+            if codigo_nos_bytes(dados, codigo):
+                return "código"
+            seqs += rc.MATRIZ_EM_TEXTO.findall(dados.decode("latin-1"))
     except OSError:
         return "ilegível"
-    formas = {codigo, codigo.replace("-", "")}
-    if any(forma.encode(c) in dados for forma in formas for c in ("utf-8", "utf-16-le")):
-        return "código"
-    seqs = rc.MATRIZ_EM_TEXTO.findall(dados.decode("latin-1"))
     com_loc = sum(bool(LOCALIZADORES.search(s)) for s in seqs)
     partes = ", ".join(f"{len(s)} ({s.count('1')} uns)" for s in seqs[:8])
     return (f"sequências de 0/1: {len(seqs)} [{partes}]; com os localizadores do QR: {com_loc}"
@@ -288,7 +356,9 @@ def caso_teste(fotos, tmp):
                 "XDG_CONFIG_HOME": os.path.join(casa, ".config"),
                 "XDG_DATA_HOME": os.path.join(casa, ".local", "share")}
     pessoais = [casa, tmp_prog]
-    inicio = arquivos(pessoais)
+    # R2.8 (R4): a situação de antes de o programa abrir, também na pasta da loja (um PNG feito enquanto o código nascia
+    # entrava na fotografia inicial e passava).
+    inicio, loja_inicio = arquivos(pessoais), arquivos([loja])
     # Vigiadas: os destinos (a pasta da loja muda sozinha, com o banco e o registro).
     vigiadas = [comum, os.path.join(tmp, "OneDrive"), copias, casa]
     destinos = "|".join(["cancelar",
@@ -298,6 +368,7 @@ def caso_teste(fotos, tmp):
                          endereco(os.path.join(nuvem, "Rustinho-n2.png"))])
     rr = None
     saida_do_programa, lido_tela = None, ""
+    p8 = None
     try:
         rr = abrir_com_destinos(tmp, u.PROGRAMA, destinos, loja, fotos, "t024_print", ambiente)
         saida_do_programa = rr.saida
@@ -310,7 +381,6 @@ def caso_teste(fotos, tmp):
         # Do código na tela ao "Anotei" só o Print grava: o TMPDIR do programa não pode nem mudar (um arquivo criado
         # e depois movido para o destino muda a data da pasta).
         tmp_estado = estado_da_pasta(tmp_prog)
-        loja_inicio = arquivos([loja])  # revisão 36, R2: um PNG do cartão na pasta da loja também reprova o P8
         t = rr.textos()
         qr = u.geos(t).get(rc.NOME_DO_QR)
         estado_tela, lido_tela = rc.ler_qr(rr, qr) if qr else ("sem o QR na tela", "")
@@ -434,39 +504,26 @@ def caso_teste(fotos, tmp):
 
         # P8 (T-24, M-62): no HOME, no TMPDIR e nos XDG do programa, nenhum PNG e nenhum arquivo com o código; o
         # TMPDIR igual do código na tela ao "Anotei".
-        problemas, inconclusivo = [], []
+        codigo = lido_tela if estado_tela == "ok" else ""
+        p8 = [], []
         if estado_da_pasta(tmp_prog) != tmp_estado:
-            problemas.append("o TMPDIR do programa mudou durante o Print (um arquivo passou por lá)")
-        mudados = novos(inicio, arquivos(pessoais))
-        pngs = [c for c in mudados if e_png(c)]
-        if pngs:
-            problemas.append(f"{len(pngs)} PNG no HOME/TMPDIR/cache do programa")
-        pngs_loja = [c for c in novos(loja_inicio, arquivos([loja])) if e_png(c)]
-        if pngs_loja:
-            problemas.append(f"{len(pngs_loja)} PNG novo(s) ou mudado(s) na pasta da loja")
-        if estado_tela != "ok" or not lido_tela:
-            inconclusivo.append(f"sem o código lido no QR da tela ({estado_tela}) para varrer o conteúdo")
-        else:
-            # Revisão 32, achado 9: também a pasta de dados da loja (o banco e o registro), e o ilegível é inconclusivo.
-            da_loja = [os.path.join(r, n) for r, _, ns in os.walk(loja) for n in ns]
-            vistos = {c: tem_o_codigo(c, lido_tela) for c in mudados + da_loja}
-            com_codigo = [c for c, v in vistos.items() if v]
-            ilegiveis = [c for c, v in vistos.items() if v is None]
-            for c in com_codigo:  # o caminho e a forma achada, nunca o conteúdo
-                print(f"MEDIDA P8 achado: {os.path.relpath(c, tmp)} ({os.path.getsize(c)} bytes): "
-                      f"{qual_forma(c, lido_tela)}", flush=True)
-            if com_codigo:
-                problemas.append(f"{len(com_codigo)} arquivo(s) com o código ou a matriz no HOME/TMPDIR/cache do "
-                                 "programa ou na pasta da loja")
-            if ilegiveis:
-                inconclusivo.append(f"{len(ilegiveis)} arquivo(s) que não deu para ler")
-        print(f"MEDIDA P8: {len(mudados)} arquivo(s) novo(s) ou mudado(s) no HOME/TMPDIR/cache do programa", flush=True)
-        conferir("P8", "nada do código nem do PNG fora do destino (HOME, TMPDIR e cache do programa)",
-                 REPROVA if problemas else INCONCLUSIVO if inconclusivo else OK,
-                 "; ".join(problemas + inconclusivo) or f"{len(mudados)} arquivo(s) varrido(s)")
+            p8[0].append("o TMPDIR do programa mudou durante o Print (um arquivo passou por lá)")
+        if not codigo:
+            p8[1].append(f"sem o código lido no QR da tela ({estado_tela}) para varrer o conteúdo")
+        for lista, achados in zip(p8, varrer(inicio, loja_inicio, pessoais, loja, tmp, codigo)):
+            lista += achados
     finally:
         if rr is not None:
             rr.fechar()
+        if p8 is not None:
+            # R2.8 (R4): de novo com o programa fechado (o que ele grava ao sair também conta).
+            *depois, quantos = varrer(inicio, loja_inicio, pessoais, loja, tmp, codigo)
+            for lista, achados in zip(p8, depois):
+                lista += [a + ", depois de fechar" for a in achados if a not in lista]
+            print(f"MEDIDA P8: {quantos} arquivo(s) novo(s) ou mudado(s) no HOME/TMPDIR/cache do programa", flush=True)
+            conferir("P8", "nada do código nem do PNG fora do destino (HOME, TMPDIR e cache do programa)",
+                     REPROVA if p8[0] else INCONCLUSIVO if p8[1] else OK,
+                     "; ".join(p8[0] + p8[1]) or f"{quantos} arquivo(s) varrido(s)")
         if saida_do_programa is not None:
             registro_sem_codigo(saida_do_programa, loja, lido_tela)
 
@@ -624,6 +681,67 @@ def caso_esc_na_nuvem(fotos, tmp):
             rr.fechar()
 
 
+def caso_disco_lento(fotos, tmp):
+    """P12 e P13 (R2.8, achado 10 da revisão 32): cada gravação do cartão leva 5 s a mais, com o arquivo já aberto. No
+    primeiro Print a janela responde e mostra a espera; no segundo, o Rustinho é fechado no meio e o PNG sai inteiro."""
+    loja = os.path.join(tmp, "loja5")
+    lento = os.path.join(tmp, "Lento")
+    os.makedirs(loja)
+    os.makedirs(lento)
+    png, png2 = os.path.join(lento, "Rustinho-1.png"), os.path.join(lento, "Rustinho-2.png")
+    rr = None
+    try:
+        rr = abrir_com_destinos(tmp, u.PROGRAMA, "|".join([endereco(png), endereco(png2)]), loja, fotos,
+                                "t024_print_lento", {"RUSTINHO_TESTE_PRINT_LENTA": "5000"})
+        if not criar_loja(rr):
+            conferir("P12", "a janela responde durante a gravação", REPROVA, "a janelinha do código não apareceu")
+            return
+        rr.redimensionar(1920, 1080)
+        time.sleep(1.0)
+        problemas = []
+        rr.clicar("Print")
+        tocou = time.time()
+        viu = esperar_texto(rr, FRASE_SALVANDO, 3)
+        respondeu = time.time() - tocou
+        if not viu:
+            problemas.append("a janela não mostrou a espera durante a gravação (travou?)")
+        elif os.path.exists(png):
+            problemas.append("a gravação não foi lenta: o caso não prova nada")
+        if not esperar_texto(rr, FRASE_SALVO, 15):
+            problemas.append("sem a frase de salvo no fim")
+        t = rr.textos()
+        if d.tem_texto(t, FRASE_SALVANDO):
+            problemas.append("a espera ficou na tela depois de salvar")
+        if tamanho_do_png(png) not in (None, (2400, 1500)) or os.listdir(lento) != ["Rustinho-1.png"]:
+            problemas.append(f"a pasta não ficou só com o PNG inteiro ({len(os.listdir(lento))} arquivo(s))")
+        print(f"MEDIDA P12: a espera apareceu {respondeu:.1f} s depois do Print", flush=True)
+        conferir("P12", "com o disco lento, a janela responde e mostra que está salvando", REPROVA if problemas else OK,
+                 "; ".join(problemas))
+
+        problemas = []
+        time.sleep(5)  # o aviso de salvo sai
+        rr.clicar("Print")
+        if not esperar_texto(rr, FRASE_SALVANDO, 3):
+            problemas.append("o segundo Print não começou")
+        d.base.xdo("key", "ctrl+shift+F11")
+        if not esperar_texto(rr, "Fechar mesmo assim", 3):
+            problemas.append("fechar não perguntou pelo código")
+        rr.clicar("Fechar mesmo assim")
+        try:
+            rr.p.wait(20)
+        except subprocess.TimeoutExpired:
+            problemas.append("o programa não fechou")
+        if sorted(os.listdir(lento)) != ["Rustinho-1.png", "Rustinho-2.png"]:
+            problemas.append(f"sobrou um pedaço ou faltou o cartão ({len(os.listdir(lento))} arquivo(s) na pasta)")
+        elif tamanho_do_png(png2) not in (None, (2400, 1500)) or stat.S_IMODE(os.stat(png2).st_mode) != 0o600:
+            problemas.append("o PNG não saiu inteiro e com 0600")
+        conferir("P13", "fechar no meio da gravação espera o cartão acabar", REPROVA if problemas else OK,
+                 "; ".join(problemas))
+    finally:
+        if rr is not None:
+            rr.fechar()
+
+
 def caso_loja(fotos, tmp):
     """P7 (T-29): o programa da loja ignora o `--teste-destino-salvar`."""
     loja_prog = os.environ.get("RUSTINHO_PROGRAMA_LOJA", "")
@@ -678,13 +796,13 @@ def main():
     xvfb_log = open(os.path.join(fotos, "xvfb.log"), "w")
     xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1920x1080x24"), stdout=xvfb_log, stderr=xvfb_log)
     time.sleep(1)
-    esperados = {"P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P8r", "P9", "P10", "P11"}
+    esperados = {"P1", "P2", "P3", "P4", "P5", "P6", "P7", "P8", "P8r", "P9", "P10", "P11", "P12", "P13"}
     conferir_detector_da_matriz()
     try:
         if xvfb.poll() is not None:
             print(f"INCONCLUSIVO: o Xvfb não abriu na tela {TELA}")
             sys.exit(2)
-        for caso in (caso_teste, caso_erro, caso_esc_na_nuvem, caso_loja):
+        for caso in (caso_teste, caso_erro, caso_esc_na_nuvem, caso_disco_lento, caso_loja):
             try:
                 caso(fotos, tmp)
             except Exception as e:  # noqa: BLE001  (a falha conta e o roteiro segue)

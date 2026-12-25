@@ -476,8 +476,8 @@ class CoberturaShardsT112(unittest.TestCase):
         self.assertEqual(sorted(uniao), sorted(ids))
 
     def test_roteiros_so_locais_da_t023_fora_do_catalogo(self):
-        # Parecer 120 A-1: a campanha L5 (~30 min por Qt) e os dados da dev.2 (precisam da loja montada pela
-        # etiqueta v0.9.19-dev.2; sem ela saem com 2) rodam só pelo executor, fora da CI.
+        # Parecer 120 A-1: a campanha L5 (~30 min por Qt) roda só pelo executor, fora da CI. Os dados da dev.2 estão
+        # aposentados (saem sempre com 2).
         roteiros = {os.path.basename(r) for r in self.pt.listar_roteiros(self.RAIZ_REAL)}
         for so_local in ("telas_beta_t023_l5_campanha.py", "telas_beta_t023_dados_dev2.py", "telas_t023_fechamento.py"):
             self.assertTrue(os.path.isfile(os.path.join(self.RAIZ_REAL, "app", "testes", so_local)), so_local)

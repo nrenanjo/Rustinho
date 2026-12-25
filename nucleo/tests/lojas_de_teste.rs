@@ -475,3 +475,83 @@ fn montar_loja_p4() {
     l.para_o_programa();
     l.fechar();
 }
+
+// ---------------------------------------------------------------------------
+// 017 (T011): o núcleo de verdade para as telas do `app/testes/qml_017_saida_nucleo.py`. A tela de verdade (Main.qml e
+// Api.qml) manda cada comando por aqui, em vez da ponte do programa.
+// ---------------------------------------------------------------------------
+
+/// Um pedido: a rota (o nome do comando) e o corpo (os dados, em JSON).
+fn pedido_da_tela(ligacao: &mut std::net::TcpStream) -> Option<(String, String)> {
+    use std::io::{BufRead, BufReader, Read};
+    let mut leitor = BufReader::new(ligacao);
+    let mut linha = String::new();
+    leitor.read_line(&mut linha).ok()?;
+    let rota = linha.split_whitespace().nth(1)?.trim_start_matches('/').to_string();
+    let mut tamanho = 0;
+    loop {
+        let mut cabecalho = String::new();
+        if leitor.read_line(&mut cabecalho).ok()? == 0 || cabecalho.trim().is_empty() {
+            break;
+        }
+        if let Some(n) = cabecalho.to_lowercase().strip_prefix("content-length:") {
+            tamanho = n.trim().parse().ok()?;
+        }
+    }
+    let mut corpo = vec![0; tamanho];
+    leitor.read_exact(&mut corpo).ok()?;
+    Some((rota, String::from_utf8(corpo).ok()?))
+}
+
+/// Responde aos comandos das telas em `127.0.0.1:RUSTINHO_PORTA`, com as lojas em `RUSTINHO_LOJA_TESTE`. Só para o teste:
+/// - `_loja`: abre (ou cria) a loja da pasta com o nome dado;
+/// - `_cair`: o próximo comando derruba o programa depois dos milissegundos dados, onde quer que esteja (a queda no meio);
+/// - `_sql`: um número lido do banco (ou o que outro computador teria mudado nele), por uma conexão à parte.
+#[test]
+#[ignore = "só à mão: o núcleo de verdade para as telas da saída de um gerente (017)"]
+fn servir_as_telas() {
+    use std::io::Write;
+    let (Some(pasta), Ok(porta)) = (std::env::var_os("RUSTINHO_LOJA_TESTE"), std::env::var("RUSTINHO_PORTA")) else {
+        return;
+    };
+    let pasta = std::path::PathBuf::from(pasta);
+    let ouvinte = std::net::TcpListener::bind(("127.0.0.1", porta.parse::<u16>().unwrap())).unwrap();
+    let mut loja: Option<Loja> = None;
+    let mut cair: Option<u64> = None;
+    for ligacao in ouvinte.incoming() {
+        let Ok(mut ligacao) = ligacao else { continue };
+        let Some((rota, corpo)) = pedido_da_tela(&mut ligacao) else { continue };
+        let resposta = match rota.as_str() {
+            "_loja" => {
+                drop(loja.take());
+                let dela = pasta.join(corpo.trim());
+                std::fs::create_dir_all(&dela).unwrap();
+                loja = Some(Loja::abrir_em(&dela, false));
+                "ok".to_string()
+            }
+            "_cair" => {
+                cair = corpo.trim().parse().ok();
+                "ok".to_string()
+            }
+            "_sql" if corpo.starts_with("SELECT") => loja.as_ref().expect("a loja aberta").numero(&corpo).to_string(),
+            "_sql" => {
+                loja.as_ref().expect("a loja aberta").executar(&corpo);
+                "ok".to_string()
+            }
+            comando => {
+                if let Some(ms) = cair.take() {
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(ms));
+                        std::process::abort();
+                    });
+                }
+                loja.as_mut().expect("a loja aberta").servico().chamar(comando, &corpo)
+            }
+        };
+        let _ = write!(
+            ligacao,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resposta}",
+            resposta.len()
+        );
+    }
+}

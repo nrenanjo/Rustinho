@@ -69,6 +69,11 @@ fn beta_caixa_novo_entra_pelo_convite_com_a_senha_do_gerente() {
             "G11: o ingresso continua gravando a chave"
         );
         assert_eq!(ok(&mut sa, "p4_convites", json!({})).as_array().unwrap().len(), 0, "o convite foi usado");
+        // 024 T005 (N10): quem gerou o convite fica sabendo, em qualquer tela.
+        let avisos = ok(&mut sa, "avisos_do_dia", json!({}));
+        let id = format!("caixa_entrou.{disp_b}");
+        let entrou = avisos.as_array().unwrap().iter().find(|a| a["id"] == id).expect("o recado do caixa que entrou");
+        assert_eq!(entrou["frase"], "Caixa Novo entrou na loja.");
         assert!(ma.encerrar(Duration::from_secs(20)));
     })
     .join()
@@ -374,6 +379,7 @@ fn beta_o_que_chega_pela_troca_e_e_descartado() {
         historia: None,
         compactada: false,
         operacao_id: None,
+        marca: Default::default(),
         incompativel: None,
     };
     crate::sync::aplicar(&mut b.conn, std::slice::from_ref(&injetada)).unwrap();
@@ -490,6 +496,44 @@ fn beta_anuncio_com_outra_linha_raiz() {
     assert_eq!(p4::ler_anuncio(&a.conn, &ctx, &meu, &mut rep), None, "o próprio anúncio");
 }
 
+/// 024 T003 (`04` §3.1): o caixa da loja que ainda não foi aprovado e ouve outro caixa dela na rede. O aviso diz o que
+/// falta e o botão leva ao campo do convite. Sem ouvir ninguém, com a troca desligada ou já aprovado, não aparece.
+#[test]
+fn t003_o_aviso_do_caixa_que_precisa_do_convite() {
+    use crate::servico::avisos;
+    use crate::troca::protocolo4::{anuncio, hex, Identidade};
+    let caminho = temp("024-aprovar");
+    let (b, _) = loja_beta_em_arquivo(&caminho, "Caixa 2");
+    let aviso = || avisos::do_dia(&b.conn).unwrap().into_iter().find(|a| a.id == "p4.aprovar_este_caixa");
+    // A identidade deste caixa é outra, que o gerente ainda não aprovou.
+    let aprovada = config::ler(&b.conn, "p4_chave_publica").unwrap().unwrap();
+    let nova = Identidade::gerar().unwrap();
+    config::gravar(&b.conn, "p4_chave_publica", &hex(&nova.publica())).unwrap();
+    assert!(aviso().is_none(), "nenhum caixa da loja por perto");
+    let lr = guardado::raiz(&b.conn).unwrap().unwrap();
+    let outro = Identidade::gerar().unwrap();
+    let anuncio = anuncio::montar_beta(&outro, &lr.loja_id, &lr.resumo(), 4242, agora_ms()).unwrap();
+    p4::guardar_ouvido(&caminho, "10.0.0.3".parse().unwrap(), &anuncio);
+
+    let a = aviso().expect("ouviu um caixa da loja e não está aprovado");
+    assert_eq!(a.frase, "Este caixa precisa do convite de um gerente.");
+    assert_eq!((a.classe.as_str(), a.grave, a.parado), (avisos::ACAO, false, true));
+    let botoes: Vec<_> = a
+        .botoes
+        .iter()
+        .map(|b| [&b.nome, &b.acao, &b.funcao, &b.secao, &b.vista, &b.alvo].map(String::as_str))
+        .collect();
+    assert_eq!(botoes, [["Usar o convite", "abrir", "configuracoes", "caixas", "aprovacao_pendente", "convite"]]);
+    assert_eq!((a.assunto.as_str(), a.juntos.is_none(), a.marca.as_str()), ("p4.aprovar_este_caixa", true, ""));
+
+    salvar_ajustes(&b.conn, false, "").unwrap();
+    assert!(aviso().is_none(), "com a troca desligada, ninguém precisa do convite");
+    salvar_ajustes(&b.conn, true, "").unwrap();
+    assert!(aviso().is_some());
+    config::gravar(&b.conn, "p4_chave_publica", &aprovada).unwrap();
+    assert!(aviso().is_none(), "aprovado, o aviso sai sozinho");
+}
+
 /// P9 (§6): dois computadores da Beta trocam dados pelo canal autenticado, nos dois sentidos.
 #[test]
 fn beta_dois_computadores_trocam_dados() {
@@ -513,6 +557,168 @@ fn beta_dois_computadores_trocam_dados() {
         assert!(tem_cliente(&a, "Cliente do Caixa 2"), "o caixa 1 recebeu");
         assert!(ma.encerrar(Duration::from_secs(20)));
         assert!(mb.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// 017 (T008) pela rede: a conta nova que substitui a da Bia chega ao outro computador, com o nome; a de antes chega como
+/// "Bia (antiga)". E, se o nome de antes voltar ao cadastro antigo depois disso, a troca seguinte põe o "(antiga)" de volta,
+/// mesmo quando ela não traz nenhuma mudança.
+#[test]
+fn f017_a_conta_que_substitui_pela_rede() {
+    thread::spawn(|| {
+        let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("f017-subst-a");
+        let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut sa, &ua);
+        let bia = json!({ "nome": "Bia", "senha": "vitrine-77", "senha2": "vitrine-77", "ativo": true, "gerente": true,
+                          "senha_gerente": "1234" });
+        let bia = ok(&mut sa, "usuario_salvar", bia)["id"].as_str().unwrap().to_string();
+        drop(sa);
+        let (cb, _sb, mut mb, _) = caixa_2_da_loja(&ca, &ua, pt_a, "f017-subst-b");
+        let b = Banco::abrir(&cb).unwrap();
+        let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut sa, &ua);
+        let nome = |b: &Banco, id: &str| crate::usuarios::buscar(&b.conn, id).unwrap().nome;
+        assert_eq!(nome(&b, &bia), "Bia", "a pré-condição");
+        let lista = ok(&mut sa, "usuarios_listar", json!({}));
+        let conta = lista.as_array().unwrap().iter().find(|u| u["id"] == *bia).unwrap()["contaParaSubstituir"].clone();
+        let d = json!({ "contaAntiga": conta, "nome": "Bia", "senhaNova": "porteira-31", "senhaNova2": "porteira-31",
+                        "senha": "1234" });
+        let nova = ok(&mut sa, "gerente_criar_substituta", d)["id"].as_str().unwrap().to_string();
+        puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("o computador 2 recebe");
+        for x in [&a, &b] {
+            assert_eq!([&nova, &bia].map(|id| nome(x, id)), ["Bia", "Bia (antiga)"]);
+        }
+        // Um computador que ainda não sabia da substituta mexeu por último na ficha da antiga.
+        b.conn.execute("UPDATE usuario SET nome = 'Bia' WHERE id = ?1", [&bia]).unwrap();
+        puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("a troca seguinte");
+        assert_eq!([&nova, &bia].map(|id| nome(&b, id)), ["Bia", "Bia (antiga)"], "quem muda é a antiga");
+        assert_eq!(b.conn.query_row("SELECT COUNT(*) FROM sync_conflito", [], |l| l.get::<_, i64>(0)).unwrap(), 0);
+        assert!(ma.encerrar(Duration::from_secs(20)));
+        assert!(mb.encerrar(Duration::from_secs(20)));
+    })
+    .join()
+    .unwrap();
+}
+
+/// A saída por falta de uso pela rede: ela chega ao outro computador, que tira a conta também; e a conta que tinha sido usada
+/// lá, sem que este soubesse, fica nos dois.
+#[test]
+fn a_saida_por_falta_de_uso_pela_rede() {
+    use crate::cadastros::sem_uso::{self, Marca, HOJE_DE_TESTE};
+    thread::spawn(|| {
+        let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo("sem-uso-a");
+        // O dia 180 é o de hoje: o motor de cada computador, que troca dados sozinho, olha o relógio de verdade.
+        let dia = |n: i64| -> String {
+            let sql = "SELECT date('now', 'localtime', ?1)";
+            a.conn.query_row(sql, [format!("-{} days", 180 - n)], |l| l.get(0)).unwrap()
+        };
+        let no_dia = |n: i64| HOJE_DE_TESTE.with(|h| *h.borrow_mut() = Some(dia(n)));
+        no_dia(0);
+        let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut sa, &ua);
+        let [bia, caio] = ["Bia", "Caio"].map(|nome| {
+            let d =
+                json!({ "nome": nome, "senha": "vitrine-77", "senha2": "vitrine-77", "ativo": true, "gerente": false });
+            ok(&mut sa, "usuario_salvar", d)["id"].as_str().unwrap().to_string()
+        });
+        drop(sa);
+        let (cb, _sb, mut mb, pt_b) = caixa_2_da_loja(&ca, &ua, pt_a, "sem-uso-b");
+        let b = Banco::abrir(&cb).unwrap();
+        puxar(&ca, &format!("127.0.0.1:{pt_b}"), pt_a).expect("o computador 1 recebe do 2");
+        // Os dois ficam sem se falar até a hora de cada troca.
+        assert!(ma.encerrar(Duration::from_secs(20)) && mb.encerrar(Duration::from_secs(20)));
+        let mut sa = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut sa, &ua);
+        let ativo = |x: &Banco, id: &str| crate::usuarios::buscar(&x.conn, id).unwrap().ativo;
+
+        for n in 165..=180 {
+            no_dia(n);
+            let em = format!("{}T15:00:00Z", dia(n));
+            assert_eq!(a.conn.execute("UPDATE sync_par SET sincronizado_em = ?1, completo_em = ?1", [em]).unwrap(), 1);
+            assert!(ativo(&a, &bia) && ativo(&a, &caio), "dia {n}");
+            ok(&mut sa, "backup_automatico", json!({}));
+        }
+        assert_eq!([&bia, &caio].map(|id| ativo(&a, id)), [false, false], "ninguém usou nenhuma das duas");
+        assert_eq!([&bia, &caio].map(|id| ativo(&b, id)), [true, true], "a pré-condição");
+
+        // No 2, que ainda não sabe da saída, a ficha dela mudou: chega a mudança, e ela não volta.
+        crate::usuarios::definir_comissao(&b.conn, &bia, "5").unwrap();
+        let (mut mb, pt_b) = motor(&cb);
+        puxar(&ca, &format!("127.0.0.1:{pt_b}"), 0).expect("o computador 1 recebe a ficha");
+        assert!(mb.encerrar(Duration::from_secs(20)));
+        let dela = crate::usuarios::buscar(&a.conn, &bia).unwrap();
+        assert_eq!((dela.comissao.as_str(), dela.ativo), ("5", false));
+
+        // O Caio tinha entrado no computador 2, e o 1 não sabia.
+        no_dia(178);
+        sem_uso::marcar(&b.conn, &caio, Marca::Uso).unwrap();
+        no_dia(180);
+        let (mut ma, pt_a) = motor(&ca);
+        puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("o computador 2 recebe a saída");
+        assert!(ma.encerrar(Duration::from_secs(20)));
+        assert_eq!([&bia, &caio].map(|id| ativo(&b, id)), [false, true], "no 2 só sai quem não foi usado em nenhum");
+        let (mut mb, pt_b) = motor(&cb);
+        puxar(&ca, &format!("127.0.0.1:{pt_b}"), 0).expect("o computador 1 recebe o uso");
+        assert!(mb.encerrar(Duration::from_secs(20)));
+        assert_eq!([&bia, &caio].map(|id| ativo(&a, id)), [false, true], "o uso que chegou depois desfaz a saída");
+        for x in [&a, &b] {
+            assert_eq!(x.conn.query_row("SELECT COUNT(*) FROM sync_conflito", [], |l| l.get::<_, i64>(0)).unwrap(), 0);
+        }
+    })
+    .join()
+    .unwrap();
+}
+
+/// A diferença entre os relógios fica guardada a cada troca, com o sinal (a mais: o outro está adiantado), e volta a zero
+/// quando o relógio dele é acertado. É ela que segura as saídas por falta de uso.
+#[test]
+fn a_diferenca_do_relogio_do_outro_computador_fica_guardada() {
+    use crate::troca::protocolo4::{hex, Identidade};
+    thread::spawn(|| {
+        let ca = temp("relogio-do-outro");
+        let (a, u) = loja_beta_em_arquivo(&ca, "Caixa 1");
+        let outro = Identidade::gerar().unwrap();
+        aprovar_de_mentira(&a, &u, outro.publica(), "dv", "Caixa 2");
+        let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+        let so_a: std::collections::HashSet<_> =
+            [p4::identidade_deste_caixa(&ca).unwrap().identidade.publica()].into_iter().collect();
+        for dias in [3, -3, 0] {
+            let ouvinte = TcpListener::bind("127.0.0.1:0").unwrap();
+            let porta = ouvinte.local_addr().unwrap().port();
+            let fim = AtomicBool::new(false);
+            thread::scope(|e| {
+                let servidor = e.spawn(|| loop {
+                    let Ok((s, _)) = ouvinte.accept() else { return };
+                    if fim.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    let Ok(mut c) = canal::aceitar_autorizado(s, &outro, &so_a, Duration::from_secs(30), None) else {
+                        continue;
+                    };
+                    while c.receber_json(TAMANHO_PEDIDO, Duration::from_secs(30), None).is_ok() {
+                        let agora = agora_ms() + dias * 86_400_000;
+                        let resposta = json!({ "protocolo": PROTOCOLO, "dispositivo": "dv", "nome": "Caixa 2",
+                                               "alteracoes": [], "temMais": false, "agoraMs": agora, "geracao": "g",
+                                               "seqMaxima": 0, "esquema": estrutura::versao_da_estrutura(),
+                                               "recursos": RECURSOS, "loja": lr.loja_id, "novo": false,
+                                               "raiz": hex(&lr.resumo()) });
+                        if c.enviar_json(&resposta, Duration::from_secs(30), None).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let r = puxar(&ca, &format!("127.0.0.1:{porta}"), 0);
+                fim.store(true, Ordering::SeqCst);
+                let _ = TcpStream::connect(("127.0.0.1", porta));
+                servidor.join().unwrap();
+                r.expect("a troca com o outro computador");
+            });
+            let sql = "SELECT relogio_ms FROM sync_par WHERE dispositivo = 'dv'";
+            let guardada: i64 = a.conn.query_row(sql, [], |l| l.get(0)).unwrap();
+            assert!((guardada - dias * 86_400_000).abs() < 60_000, "{dias} dias de diferença: guardou {guardada}");
+        }
     })
     .join()
     .unwrap();
@@ -1028,6 +1234,7 @@ fn alteracao_de_config(dispositivo: &str, chave: &str, valor: &str) -> crate::sy
         historia: None,
         compactada: false,
         operacao_id: None,
+        marca: Default::default(),
         incompativel: None,
     }
 }
@@ -1318,6 +1525,72 @@ fn t023_o_lixo_ilegivel_nao_expulsa_as_recusas_uteis() {
     let _ = super::viagem::aplicar_itens(&mut b.conn, &lr, &lixo, "caixa-lixo", "copia-lixo");
     let ficaram = uteis.iter().filter(|u| recusas::recusado(&da, u)).count();
     assert_eq!(ficaram, 10, "as recusas úteis continuam na memória");
+}
+
+/// T023 (parecer 112, B-1): um item ilegível de cada tipo, e um de tipo que este Rustinho não conhece, no meio dos
+/// bons: os ilegíveis ficam fora (nem viram recusa lembrada), e os bons entram todos.
+#[test]
+fn t023_o_ilegivel_de_cada_tipo_fica_fora_e_os_bons_entram() {
+    use crate::troca::protocolo4::acao::{self, Quem};
+    use crate::troca::protocolo4::recusas;
+    use crate::troca::protocolo4::registro_plano::{Livres, RetiradaLoja};
+    let origem = temp("t023-tipos-a");
+    let (a, ana) = loja_beta_em_arquivo(&origem, "Caixa 1");
+    drop(a);
+    let outra = temp("t023-tipos-b");
+    std::fs::copy(&origem, &outra).unwrap();
+    // Na origem, uma novidade de cada tipo: outra gerente, a senha nova dela, aprovações, uma retirada e as ações livres.
+    let a = Banco::abrir(&origem).unwrap();
+    let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+    let da_ana = acao::abrir(&a.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+    let bia = crate::usuarios::criar(&a.conn, &a.dispositivo, "Bia", "balcao-bia-1", true).unwrap().id;
+    acao::segunda_conta(&a.conn, &da_ana, &bia, "balcao-bia-1");
+    let da_bia = acao::abrir(&a.conn, "balcao-bia-1", Quem::SoDoUsuario(&bia)).unwrap();
+    acao::trocar_senha(&a.conn, &da_bia, "balcao-bia-2").unwrap();
+    aprovar_de_mentira(&a, &ana, [41; 32], "disp-41", "Caixa 41");
+    aprovar_de_mentira(&a, &ana, [42; 32], "disp-42", "Caixa 42");
+    let (par_loja, par_conta, agora) = (da_ana.par_loja().unwrap(), da_ana.par_conta().unwrap(), crate::tempo::agora());
+    let retirada = RetiradaLoja::assinar(
+        &par_loja,
+        &par_conta,
+        da_ana.conta,
+        &lr.loja_id,
+        &[[42; 32]],
+        "perdido",
+        &agora,
+        &[0xEE; 32],
+    )
+    .unwrap();
+    guardado::aplicar(&a.conn, &lr, &[], &[], &[], &[retirada]).unwrap();
+    let livres = Livres::assinar(&par_loja, &par_conta, da_ana.conta, &lr.loja_id, 7, vec!["backup".into()], &agora);
+    let estado = guardado::contas(&a.conn, &lr).unwrap();
+    guardado::aplicar_livres(&a.conn, &lr, &estado, &[livres]).unwrap();
+    let (copia, bons) = itens_da_copia(&a);
+    let de_antes = itens_da_copia(&Banco::abrir(&outra).unwrap()).1;
+    let novidades: std::collections::BTreeSet<&str> =
+        bons.iter().filter(|i| !de_antes.contains(i)).map(|(tipo, _)| tipo.as_str()).collect();
+    assert_eq!(novidades.into_iter().collect::<String>(), "acelx", "uma novidade de cada tipo");
+    let mut itens: Vec<(String, String)> = vec![];
+    for (i, bom) in bons.iter().enumerate() {
+        itens.push((["c", "e", "a", "x", "l", "z"][i % 6].into(), format!("lixo {i}")));
+        itens.push(bom.clone());
+    }
+    for tipo in ["c", "e", "a", "x", "l", "z"] {
+        itens.push((tipo.into(), format!("{{\"tipo\":\"{tipo}\"}}")));
+    }
+    let mut b = Banco::abrir(&outra).unwrap();
+    super::viagem::aplicar_itens(&mut b.conn, &lr, &itens, "caixa-a", &copia).unwrap();
+    let registro = guardado::registro(&b.conn, &lr).unwrap().1;
+    assert!(registro.autorizada(&[41; 32]) && !registro.autorizada(&[42; 32]), "as aprovações e a retirada entraram");
+    // A ordem não conta: cada banco devolve os itens na ordem em que os gravou, e a cópia é a mesma.
+    let em_ordem = |(copia, mut itens): (String, Vec<(String, String)>)| {
+        itens.sort();
+        (copia, itens)
+    };
+    assert_eq!(em_ordem(itens_da_copia(&b)), em_ordem((copia, bons)), "igual à da origem, sem nada do lixo");
+    for (_, json) in itens.iter().filter(|(_, j)| j.starts_with("lixo") || j.starts_with("{\"tipo\"")) {
+        assert!(!recusas::recusado(&lr.resumo(), json), "o ilegível não vai à memória de recusas: {json}");
+    }
 }
 
 /// 010 (T008, P2; a mutação do plano "a página de outra cópia aceita"): quem pede confere cada página: a de outra
@@ -2130,12 +2403,12 @@ mod t015_p4 {
         let bia_id = guardado::contas(&l.b.conn, &l.lr).unwrap().conta(&l.bia.conta).unwrap().usuario_id.clone();
         let pela_tela = acao::abrir(&l.b.conn, "senha-da-bia", Quem::DaTela(&bia_id)).unwrap();
         assert!(!pela_tela.titular());
-        assert_eq!(erro(acao::aceitar_vagas(&l.b.conn, &pela_tela)), acao::TEXTO_SO_O_TITULAR);
+        assert_eq!(erro(acao::aceitar_vagas(&l.b.conn, &pela_tela, None)), acao::TEXTO_SO_O_TITULAR);
         // O titular: as 8 maiores (10 a 3), depois as 2 que sobraram (2 e 1).
-        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), (3..=10).sum::<u32>());
-        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), 3);
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia, None).unwrap(), (3..=10).sum::<u32>());
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia, None).unwrap(), 3);
         assert_eq!(l.saldo(&l.bia), Some(2 + 55));
-        assert_eq!(erro(acao::aceitar_vagas(&l.b.conn, &l.bia)), acao::TEXTO_SEM_OFERTAS);
+        assert_eq!(erro(acao::aceitar_vagas(&l.b.conn, &l.bia, None)), acao::TEXTO_SEM_OFERTAS);
     }
 
     /// 010 (T015, P6; §5.6 item 18; B-12): abre a ação; chega pela troca um evento novo da mesma conta; a gravação cita a
@@ -2179,7 +2452,7 @@ mod t015_p4 {
         assert_eq!(criacao(id).criador_anterior, novo, "criar_sucessor cita a ponta nova");
         // Aceitar (a Bia tem as passagens da Ana; chega um evento da própria Bia).
         let novo = chega(bia, ana.conta, "2026-12-02T13:00:02Z");
-        acao::aceitar_vagas(&l.b.conn, bia).unwrap();
+        acao::aceitar_vagas(&l.b.conn, bia, None).unwrap();
         assert_eq!(l.ponta(bia).0, 3, "um nó depois do que chegou");
         let (_, eventos, _) = guardado::criacoes_e_eventos(&l.b.conn).unwrap();
         let aceite = eventos.iter().find(|e| e.conta == bia.conta && matches!(e.corpo, CorpoEvento::AceitarVagas(_)));
@@ -2206,7 +2479,7 @@ mod t015_p4 {
         let caio_id = pessoa("Caio");
         acao::criar_conta(&l.b.conn, &l.bia, &caio_id, "senha-do-caio").unwrap();
         acao::passar_vagas(&l.b.conn, &l.ana, l.bia.conta, 10).unwrap();
-        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), 10);
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia, None).unwrap(), 10);
         let davi_id = pessoa("Davi");
         let davi = acao::criar_conta(&l.b.conn, &l.bia, &davi_id, "senha-do-davi").unwrap();
         aprovar_de_mentira(&l.b, &l.ana.usuario_id, [61; 32], "disp-roubado", "Caixa Roubado");
@@ -2434,8 +2707,11 @@ mod t015_p4 {
         let comum = acao::criar_conta(&l.b.conn, &bia, "0193a1b2-c3d4-7e5f-8a9b-00000000d0d0", "senha-nova");
         assert_eq!(erro(comum), TEXTO_LIMITE_DE_CONTAS, "a criação comum");
         let sucessora = acao::criar_sucessor(&l.b.conn, &bia, "0193a1b2-c3d4-7e5f-8a9b-00000000d0d1", "senha-nova");
-        assert_eq!(erro(sucessora), TEXTO_LIMITE_DE_CONTAS, "a sucessora");
+        assert_eq!(erro(sucessora), acao::TEXTO_SAIDA_LIMITE_DE_CONTAS, "a sucessora (017: diz o que fazer para sair)");
         assert_eq!(linhas(&l.b), antes, "nada foi gravado");
+        // 017 (T011): a prévia da saída já diz isso, antes de a pessoa preencher qualquer coisa.
+        let previa = acao::previa_da_saida(&l.b.conn, &bia.conta).unwrap().unwrap();
+        assert_eq!((previa.loja_cheia, previa.sem_escolha), (true, acao::TEXTO_SAIDA_LIMITE_DE_CONTAS));
     }
 
     /// 010 (T015, parecer 48, B-2): duas passagens da Ana em dois ramos (a mesma ponta) dão à Bia mais de 63. A origem
@@ -2449,7 +2725,7 @@ mod t015_p4 {
         let ramo_b = l.evento(&l.ana, ponta, passar_para(l.bia.conta, 40), "2026-12-02T12:00:01Z");
         l.guardar(&ramo_a);
         l.guardar(&ramo_b);
-        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia).unwrap(), 80);
+        assert_eq!(acao::aceitar_vagas(&l.b.conn, &l.bia, None).unwrap(), 80);
         assert_eq!(l.saldo(&l.bia), Some(82));
         assert_eq!(erro(acao::passar_vagas(&l.b.conn, &l.bia, l.ana.conta, 70)), acao::TEXTO_PASSAR_QUANTAS);
         let id = acao::criar_sucessor(&l.b.conn, &l.bia, "0193a1b2-c3d4-7e5f-8a9b-00000000e0e0", "senha-nova").unwrap();
@@ -2780,12 +3056,7 @@ mod t018 {
 
         /// (gerente, ativo, senha_hash) da linha em B.
         fn em_b(&self, id: &str) -> (bool, bool, String) {
-            self.b
-                .conn
-                .query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [id], |l| {
-                    Ok((l.get(0)?, l.get(1)?, l.get(2)?))
-                })
-                .unwrap()
+            linha_em(&self.b.conn, id)
         }
 
         fn pendentes_em_b(&self) -> i64 {
@@ -2794,6 +3065,13 @@ mod t018 {
                 .query_row("SELECT COUNT(*) FROM sync_pendencia WHERE estado = 'pendente'", [], |l| l.get(0))
                 .unwrap()
         }
+    }
+
+    fn linha_em(conn: &Connection, id: &str) -> (bool, bool, String) {
+        conn.query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [id], |l| {
+            Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+        })
+        .unwrap()
     }
 
     /// A versão `a` com `campo` trocado (no mesmo tipo do JSON que veio: número ou verdadeiro/falso).
@@ -3253,6 +3531,357 @@ mod t018 {
         }
     }
 
+    /// 017: em A, o Caio (promovido, senha "gerente-2222") sai, e o registro de A passa a ter a saída.
+    fn sai_em_a(d: &mut Duas, caio: &str, corpo: crate::troca::protocolo4::contas::CorpoEvento) {
+        use crate::troca::protocolo4::acao;
+        let ac = acao::abrir(d.a(), "gerente-2222", acao::Quem::SoDoUsuario(caio)).unwrap();
+        let ponta = guardado::contas(d.a(), &ac.raiz).unwrap().ponta(&ac.conta).unwrap();
+        let e = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, &crate::tempo::agora());
+        guardado::aplicar(d.a(), &ac.raiz, &[], &[e], &[], &[]).unwrap();
+    }
+
+    /// 017 (T003): a saída de uma gerente vale em todos os computadores: no que a gravou, no que já tinha a gerente e no que
+    /// a recebe junto com o resto. A lista de Usuários também não conta mais a conta dela, e nada viaja nem vira conflito
+    /// por causa da linha refeita.
+    #[test]
+    fn f017_a_saida_vale_em_todos_os_computadores() {
+        use crate::troca::protocolo4::contas::{CorpoEvento, DeixarDeSerGerente, SairDaLoja};
+        let resumo = crate::usuarios::argon2_hash_para_teste("balcao-2026");
+        let mut d = duas("f017-todos");
+        let (caio, davi) = (d.operador("Caio"), d.operador("Davi"));
+        d.promover(&caio, "Caio", "1234");
+        d.promover(&davi, "Davi", "1234");
+        let linhas = [d.de_a(&caio), d.de_a(&davi)].concat();
+        d.levar(&linhas);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        for id in [&caio, &davi] {
+            assert_eq!(d.em_b(id), (true, true, marcador()), "gerente nos dois");
+        }
+        let log = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap() };
+        let (n_a, n_b) = (log(d.a()), log(&d.b.conn));
+        let deixar = DeixarDeSerGerente { vistas: vec![], senha_operador: resumo.clone() };
+        sai_em_a(&mut d, &caio, CorpoEvento::DeixarDeSerGerente(deixar));
+        sai_em_a(&mut d, &davi, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }));
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        let mut c = Banco::em_memoria().unwrap();
+        guardado::fixar_raiz(&c.conn, &reg.0).unwrap();
+        juntar(&c.conn, &reg);
+        super::super::registro::aplicar_de(&mut c.conn, &linhas, &d.disp_a, None).unwrap();
+        let sem_senha = crate::usuarios::SEM_SENHA_DEFINIDA.to_string();
+        for (id, esperado) in [(&caio, (false, true, resumo)), (&davi, (false, false, sem_senha))] {
+            assert_eq!(linha_em(d.a(), id), esperado, "onde saiu");
+            assert_eq!(d.em_b(id), esperado, "no outro computador");
+            assert_eq!(linha_em(&c.conn, id), esperado, "no computador novo");
+        }
+        assert_eq!((log(d.a()), log(&d.b.conn)), (n_a, n_b), "a linha refeita não vira alteração");
+        for conn in [&d.b.conn, &c.conn] {
+            let e = crate::troca::protocolo4::acao::estado_em_memoria(conn).unwrap().unwrap();
+            assert_eq!([&caio, &davi, &d.ana].map(|id| e.contas_ativas_na_linha(id)), [0, 0, 1]);
+        }
+        let lista = ok(&mut d.s, "usuarios_listar", json!({}));
+        for id in [&caio, &davi] {
+            let u = lista.as_array().unwrap().iter().find(|u| u["id"] == json!(id)).unwrap();
+            assert_eq!((&u["gerente"], &u["contasDeGerente"]), (&json!(false), &json!(0)), "{u}");
+        }
+    }
+
+    /// 017 (desenho v2 §1.3.5; a convivência): um computador na versão de antes guarda a saída sem dar efeito a ela (a linha
+    /// continua de gerente). Quando ele é atualizado, abrir o banco basta para chegar ao mesmo resultado dos outros. O que
+    /// ele não tem como saber: ele gravou no log dele, como "ativa", a linha que os outros já tinham desativado.
+    #[test]
+    fn f017_o_computador_atualizado_chega_ao_mesmo_resultado() {
+        use crate::troca::protocolo4::contas::{CorpoEvento, DeixarDeSerGerente};
+        let mut d = duas("f017-atualizado");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let linhas = d.de_a(&caio);
+        d.levar(&linhas);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        let resumo = crate::usuarios::argon2_hash_para_teste("balcao-2026");
+        let corpo = DeixarDeSerGerente { vistas: vec![], senha_operador: resumo.clone() };
+        sai_em_a(&mut d, &caio, CorpoEvento::DeixarDeSerGerente(corpo));
+        // Como a versão de antes: o evento guardado, e a linha de gerente.
+        let reg = d.registro_de_a();
+        for e in &reg.2 {
+            guardado::guardar_evento(&d.b.conn, e).unwrap();
+        }
+        assert_eq!(d.em_b(&caio), (true, true, marcador()));
+        let Duas { b, cb, .. } = d;
+        drop(b);
+        let b = Banco::abrir(&cb).unwrap();
+        assert_eq!(linha_em(&b.conn, &caio), (false, true, resumo));
+    }
+
+    /// A senha entra neste computador, como na tela de entrar?
+    fn entra(conn: &Connection, id: &str, senha: &str) -> bool {
+        use crate::troca::protocolo4::acao::{conferir_login, Login};
+        match conferir_login(conn, id, senha).unwrap() {
+            Login::Abriu { .. } => true,
+            Login::PeloResumo => crate::usuarios::conferir_senha(conn, id, senha).is_ok(),
+            _ => false,
+        }
+    }
+
+    /// 017 (T004 e T005): a pessoa sai pela tela, em A. Depois da troca, ela não entra em computador nenhum, chegue antes o
+    /// registro da loja ou a mudança da linha; quem só deixou de ser gerente entra em todos, com a senha que criou ao sair.
+    #[test]
+    fn f017_quem_saiu_nao_entra_em_nenhum_computador() {
+        use crate::troca::protocolo4::acao::{conferir_login, Login};
+        let mut d = duas("f017-nenhum");
+        let (caio, davi) = (d.operador("Caio"), d.operador("Davi"));
+        d.promover(&caio, "Caio", "1234");
+        d.promover(&davi, "Davi", "1234");
+        let linhas = [d.de_a(&caio), d.de_a(&davi)].concat();
+        d.levar(&linhas);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        for id in [&caio, &davi] {
+            assert!(entra(&d.b.conn, id, "gerente-2222"), "a pré-condição: entrava em B");
+        }
+        for (id, comando) in [(&caio, "conta_deixar_de_ser_gerente"), (&davi, "conta_sair_da_loja")] {
+            ok(&mut d.s, "entrar", json!({ "id": id, "senha": "gerente-2222" }));
+            let saida =
+                json!({ "senha": "gerente-2222", "senhaOperador": "balcao-2026", "senhaOperador2": "balcao-2026" });
+            ok(&mut d.s, comando, saida);
+        }
+        let reg = d.registro_de_a();
+        let linhas = [d.de_a(&caio), d.de_a(&davi)].concat();
+        let em_a = [&caio, &davi].map(|id| linha_em(d.a(), id));
+        let mut c = Banco::em_memoria().unwrap();
+        guardado::fixar_raiz(&c.conn, &reg.0).unwrap();
+        // B: o registro primeiro. O computador novo: a linha primeiro.
+        juntar(&d.b.conn, &reg);
+        d.levar(&linhas);
+        super::super::registro::aplicar_de(&mut c.conn, &linhas, &d.disp_a, None).unwrap();
+        juntar(&c.conn, &reg);
+        d.a();
+        for conn in [&d.s.banco_para_teste().conn, &d.b.conn, &c.conn] {
+            assert_eq!([&caio, &davi].map(|id| linha_em(conn, id)), em_a);
+            for senha in ["gerente-2222", "caixa-1111", "balcao-2026"] {
+                assert_eq!(entra(conn, &caio, senha), senha == "balcao-2026", "Caio, {senha}");
+                assert!(matches!(conferir_login(conn, &davi, senha).unwrap(), Login::SaiuDaLoja), "Davi, {senha}");
+            }
+        }
+        assert_eq!(d.pendentes_em_b(), 0, "nada pendente");
+    }
+
+    /// 017 (T004; desenho v2.1, N-2, passo 4b; ressalva 3, N-16): a vida de quem deixa de ser gerente, volta a ser e deixa de
+    /// novo, com o que um gerente muda depois na ficha, e um "desativado" forjado enquanto ela era gerente. Todo computador
+    /// chega ao mesmo resultado de A, em qualquer ordem de chegada das mudanças e dos retratos do registro.
+    #[test]
+    fn f017_a_ordem_de_chegada_nao_muda_quem_deixou_de_ser_gerente() {
+        let mut d = duas("f017-ordem");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let mut retratos = vec![d.registro_de_a()];
+        let deixar = |d: &mut Duas, nova: &str| {
+            ok(&mut d.s, "entrar", json!({ "id": caio, "senha": "gerente-2222" }));
+            let saida = json!({ "senha": "gerente-2222", "senhaOperador": nova, "senhaOperador2": nova });
+            ok(&mut d.s, "conta_deixar_de_ser_gerente", saida);
+            let ana = d.ana.clone();
+            entrar(&mut d.s, &ana);
+        };
+        let ficha = |d: &mut Duas, ativo: bool, senha: &str| {
+            let v = json!({ "id": caio, "nome": "Caio", "ativo": ativo, "gerente": false, "senha": senha, "senha2": senha });
+            ok(&mut d.s, "usuario_salvar", v);
+        };
+        // Um programa estragado desativa a linha enquanto ela é de um gerente (o log guarda como chegou).
+        let forjar = |d: &mut Duas| {
+            let agora = crate::tempo::agora();
+            d.a().execute("UPDATE usuario SET ativo = 0, atualizado_em = ?2 WHERE id = ?1", [&caio, &agora]).unwrap();
+            let c = d.a();
+            guardado::refazer_usuarios(c, &guardado::contas(c, &guardado::raiz(c).unwrap().unwrap()).unwrap()).unwrap();
+        };
+        forjar(&mut d);
+        deixar(&mut d, "balcao-2026");
+        retratos.push(d.registro_de_a());
+        assert!(entra(d.a(), &caio, "balcao-2026"), "o desativado forjado não vale");
+        ficha(&mut d, false, "");
+        ficha(&mut d, true, "outra-4444");
+        assert!(entra(d.a(), &caio, "outra-4444"));
+        d.promover(&caio, "Caio", "1234");
+        deixar(&mut d, "balcao-2027");
+        retratos.push(d.registro_de_a());
+        assert!(entra(d.a(), &caio, "balcao-2027"));
+        let mudancas = d.de_a(&caio);
+        let em_a = linha_em(d.a(), &caio);
+        let n = mudancas.len();
+        assert!(n >= 7, "{n}");
+        let mut c = Banco::em_memoria().unwrap();
+        guardado::fixar_raiz(&c.conn, &retratos[0].0).unwrap();
+        let mut vazio = rusqlite::Connection::open_in_memory().unwrap();
+        let copiar = |de: &Connection, para: &mut Connection| {
+            let b = rusqlite::backup::Backup::new(de, para).unwrap();
+            b.run_to_completion(1000, std::time::Duration::ZERO, None).unwrap();
+        };
+        copiar(&c.conn, &mut vazio);
+        let mut casos = 0;
+        for p0 in 0..=n {
+            for p1 in p0..=n {
+                for p2 in p1..=n {
+                    copiar(&vazio, &mut c.conn);
+                    for i in 0..=n {
+                        for (p, r) in [p0, p1, p2].iter().zip(&retratos) {
+                            if *p == i {
+                                juntar(&c.conn, r);
+                            }
+                        }
+                        if i < n {
+                            super::super::registro::aplicar_de(&mut c.conn, &mudancas[i..=i], &d.disp_a, None).unwrap();
+                        }
+                    }
+                    assert_eq!(linha_em(&c.conn, &caio), em_a, "o registro nas posições {p0}, {p1} e {p2} de {n}");
+                    casos += 1;
+                }
+            }
+        }
+        assert!(casos >= 120, "{casos}");
+    }
+
+    /// 017 (T004; ressalva 3, N-16): enquanto B ainda não sabe da saída, um programa estragado em B manda um "desativado" da
+    /// linha, mais novo que a saída. Ele é da linha de um gerente (leva o marcador), e um gerente está sempre ativo: não
+    /// desativa quem deixou de ser. Já o gerente que desativa a pessoa depois, sabendo da saída, vale em todos.
+    #[test]
+    fn f017_o_desativado_que_chega_da_linha_de_gerente_nao_vale_depois_da_saida() {
+        let mut d = duas("f017-forjado");
+        let caio = d.operador("Caio");
+        d.promover(&caio, "Caio", "1234");
+        let linhas = d.de_a(&caio);
+        d.levar(&linhas);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        ok(&mut d.s, "entrar", json!({ "id": caio, "senha": "gerente-2222" }));
+        let saida = json!({ "senha": "gerente-2222", "senhaOperador": "balcao-2026", "senhaOperador2": "balcao-2026" });
+        ok(&mut d.s, "conta_deixar_de_ser_gerente", saida);
+        // Várias versões: a última de B é mais nova que a da saída em A.
+        for ativo in [0, 1, 0, 1, 0] {
+            let sql = "UPDATE usuario SET ativo = ?2, atualizado_em = ?3 WHERE id = ?1";
+            d.b.conn.execute(sql, rusqlite::params![caio, ativo, crate::tempo::agora()]).unwrap();
+        }
+        let de_b = |d: &Duas| -> Vec<Alteracao> {
+            let (todas, _) = super::super::registro::alteracoes_desde(&d.b.conn, 0, 100_000).unwrap();
+            todas.into_iter().filter(|x| x.tabela == "usuario" && x.chave.contains(&caio)).collect()
+        };
+        let forjada = de_b(&d);
+        let ultima: Value = serde_json::from_str(forjada.last().unwrap().dados.as_deref().unwrap()).unwrap();
+        assert!(!ligado(&ultima["ativo"]) && ultima["senha_hash"] == json!(marcador()), "a pré-condição: {ultima}");
+        let disp_b = d.b.dispositivo.clone();
+        let trocar = |d: &mut Duas| {
+            let (reg, de_a, de_b) = (d.registro_de_a(), d.de_a(&caio), de_b(d));
+            super::super::registro::aplicar_de(&mut d.s.banco_para_teste().conn, &de_b, &disp_b, None).unwrap();
+            d.levar(&de_a);
+            juntar(&d.b.conn, &reg);
+            juntar(d.a(), &reg);
+            (reg, [de_a, de_b].concat())
+        };
+        let (reg, todas) = trocar(&mut d);
+        for registro_antes in [true, false] {
+            let mut c = Banco::em_memoria().unwrap();
+            guardado::fixar_raiz(&c.conn, &reg.0).unwrap();
+            if registro_antes {
+                juntar(&c.conn, &reg);
+            }
+            super::super::registro::aplicar_de(&mut c.conn, &todas, &d.disp_a, None).unwrap();
+            juntar(&c.conn, &reg);
+            assert_eq!(linha_em(&c.conn, &caio), linha_em(d.a(), &caio), "registro_antes={registro_antes}");
+        }
+        assert_eq!(d.em_b(&caio), linha_em(d.a(), &caio));
+        for conn in [&d.s.banco_para_teste().conn, &d.b.conn] {
+            assert!(entra(conn, &caio, "balcao-2026"), "continua entrando como operador");
+        }
+        // Agora B sabe da saída: um gerente desativa a pessoa lá, e vale nos dois.
+        let da_ana = d.de_a(&d.ana.clone());
+        d.levar(&da_ana);
+        crate::usuarios::alterar(&d.b.conn, &caio, "Caio", false, None).unwrap();
+        trocar(&mut d);
+        assert_eq!((linha_em(d.a(), &caio).1, d.em_b(&caio).1), (false, false));
+    }
+
+    /// 017 (T004): os dois computadores mudam a linha de quem deixou de ser gerente ao mesmo tempo (B sabendo ou não da
+    /// saída). Eles terminam iguais, e a pessoa nunca volta a ser gerente por isso.
+    #[test]
+    fn f017_as_mudancas_dos_dois_lados_terminam_iguais() {
+        for (caso, b_sabe, b_muda, a_muda) in [
+            (0, true, "senha", "nome"),
+            (1, true, "desativa", "senha"),
+            (2, true, "nome", "desativa"),
+            (3, false, "nome", "senha"),
+            (4, false, "desativa", "nada"),
+            (5, false, "nome", "nada"),
+        ] {
+            let mut d = duas(&format!("f017-dois-lados-{caso}"));
+            let caio = d.operador("Caio");
+            d.promover(&caio, "Caio", "1234");
+            let linhas = d.de_a(&caio);
+            d.levar(&linhas);
+            let reg = d.registro_de_a();
+            juntar(&d.b.conn, &reg);
+            ok(&mut d.s, "entrar", json!({ "id": caio, "senha": "gerente-2222" }));
+            let saida =
+                json!({ "senha": "gerente-2222", "senhaOperador": "balcao-2026", "senhaOperador2": "balcao-2026" });
+            ok(&mut d.s, "conta_deixar_de_ser_gerente", saida);
+            let depois = d.registro_de_a();
+            let ate_a_saida = d.de_a(&caio);
+            if b_sabe {
+                juntar(&d.b.conn, &depois);
+                d.levar(&ate_a_saida);
+            }
+            let muda = |c: &Connection, o: &str| match o {
+                "nome" => drop(crate::usuarios::alterar(c, &caio, "Caio Novo", true, None).unwrap()),
+                "senha" => drop(crate::usuarios::alterar(c, &caio, "Caio", true, Some("outra-5555")).unwrap()),
+                "desativa" => {
+                    let sql = "UPDATE usuario SET ativo = 0, atualizado_em = ?2 WHERE id = ?1";
+                    c.execute(sql, [&caio, &crate::tempo::agora()]).unwrap();
+                }
+                _ => {}
+            };
+            muda(d.a(), a_muda);
+            muda(&d.b.conn, b_muda);
+            let disp_b = d.b.dispositivo.clone();
+            let (todas, _) = super::super::registro::alteracoes_desde(&d.b.conn, 0, 100_000).unwrap();
+            let de_b: Vec<_> = todas.into_iter().filter(|x| x.tabela == "usuario" && x.chave.contains(&caio)).collect();
+            let de_a = d.de_a(&caio);
+            super::super::registro::aplicar_de(&mut d.s.banco_para_teste().conn, &de_b, &disp_b, None).unwrap();
+            d.levar(&de_a);
+            juntar(&d.b.conn, &depois);
+            juntar(d.a(), &depois);
+            let (a, b) = (linha_em(d.a(), &caio), d.em_b(&caio));
+            assert_eq!(a, b, "caso {caso}");
+            assert!(!a.0, "caso {caso}");
+            // Entre duas mudanças ao mesmo tempo, vale uma delas inteira; um "desativado", só o de quem sabe da saída.
+            let podia_desativar = b_sabe && [a_muda, b_muda].contains(&"desativa");
+            assert!(a.1 || podia_desativar, "caso {caso}");
+        }
+    }
+
+    /// 017 (T009; desenho v2 §1.3.5): o computador numa versão antiga guarda a saída, mas ainda deixa a pessoa entrar como
+    /// gerente. A lista de computadores pede para atualizá-lo; o que já anuncia que a saída vale, não.
+    #[test]
+    fn f017_a_lista_de_computadores_pede_para_atualizar_o_que_nao_conhece_a_saida() {
+        use super::super::base::{RECURSOS, RECURSO_SAIDAS};
+        use super::super::caixas::TEXTO_SAIDAS_SEM_EFEITO;
+        assert!(RECURSOS.contains(&RECURSO_SAIDAS), "este computador anuncia");
+        let mut d = duas("f017-lista");
+        let antigo: Vec<&str> = RECURSOS.iter().copied().filter(|r| *r != RECURSO_SAIDAS).collect();
+        for (disp, recursos) in [("antigo", antigo.join(",")), ("novo", RECURSOS.join(",")), ("sem", String::new())] {
+            let sql = "INSERT INTO sync_par (dispositivo, nome, esquema, recursos) VALUES (?1, ?1, 99, ?2)";
+            d.a().execute(sql, [disp, &recursos]).unwrap();
+        }
+        let r = ok(&mut d.s, "caixas_conhecidos", json!({}));
+        let r = r.to_string();
+        assert_eq!(r.matches(TEXTO_SAIDAS_SEM_EFEITO).count(), 2, "{r}");
+        let lista = caixas_conhecidos(d.a()).unwrap();
+        let aviso = |id: &str| lista.iter().find(|c| c.dispositivo == id).unwrap().aviso_saidas.clone();
+        assert_eq!([aviso("antigo"), aviso("sem")], [TEXTO_SAIDAS_SEM_EFEITO; 2]);
+        assert_eq!(aviso("novo"), "");
+        // Quem nunca conversou direto com este computador não é acusado de nada (o B, aqui).
+        let b = d.b.dispositivo.clone();
+        assert!(lista.iter().filter(|c| c.dispositivo == b).all(|c| c.aviso_saidas.is_empty()));
+    }
+
     /// §9.5, teste 2 (B-9, B-23): uma loja da Beta montada sem conta (só a linha-raiz) e com usuários mostra o aviso
     /// "A loja está sem gerente"; ele some quando a conta nasce (a junção traz a conta da Ana).
     #[test]
@@ -3274,7 +3903,9 @@ mod t018 {
 
     /// Parecer 77, B-3: uma linha forjada contra um gerente que já tem conta (a Ana): tenta rebaixar, desativar e
     /// trocar o `senha_hash` por um resumo de uma senha conhecida. A tabela fica gerente, ativa e com o marcador; o log
-    /// guarda `gerente` e `ativo` corrigidos e o `senha_hash` como chegou (M-3); a senha forjada não abre a conta.
+    /// guarda o `gerente` corrigido, e o `ativo` e o `senha_hash` como chegaram (M-3; 017, v2.2 A1: é do log que a linha é
+    /// refeita se a pessoa deixar de ser gerente); a senha forjada não abre a conta. Repassada a outro computador, a
+    /// linha forjada também não tira nada de ninguém.
     #[test]
     fn a_linha_forjada_contra_um_gerente_com_conta() {
         let mut d = duas("contra-gerente");
@@ -3293,8 +3924,26 @@ mod t018 {
         let log: String =
             d.b.conn.query_row("SELECT dados FROM alteracao WHERE id = ?1", [&ultima.id], |l| l.get(0)).unwrap();
         let log: Value = serde_json::from_str(&log).unwrap();
-        assert!(ligado(&log["gerente"]) && ligado(&log["ativo"]), "o log leva o corrigido: {log}");
+        assert!(ligado(&log["gerente"]), "o log leva o gerente corrigido: {log}");
+        assert_eq!(guardado::como_01(&log["ativo"]), Some(false), "o ativo vai ao log como chegou: {log}");
         assert_eq!(log["senha_hash"], json!(forjado), "o senha_hash vai ao log como chegou");
+        // O que B repassa (a linha antes ou depois do registro) deixa a Ana gerente também em outro computador.
+        let reg = d.registro_de_a();
+        let (todas, _) = super::super::registro::alteracoes_desde(&d.b.conn, 0, 100_000).unwrap();
+        let repassadas: Vec<_> =
+            todas.into_iter().filter(|x| x.tabela == "usuario" && x.chave.contains(&ana)).collect();
+        for registro_antes in [true, false] {
+            let mut c = Banco::em_memoria().unwrap();
+            guardado::fixar_raiz(&c.conn, &reg.0).unwrap();
+            if registro_antes {
+                juntar(&c.conn, &reg);
+            }
+            super::super::registro::aplicar_de(&mut c.conn, &repassadas, &d.b.dispositivo, None).unwrap();
+            if !registro_antes {
+                juntar(&c.conn, &reg);
+            }
+            assert_eq!(linha_em(&c.conn, &ana), (true, true, marcador()), "registro antes: {registro_antes}");
+        }
         let r = crate::troca::protocolo4::acao::conferir_login(&d.b.conn, &ana, "forjada-2026").unwrap();
         assert!(!matches!(r, crate::troca::protocolo4::acao::Login::Abriu { .. }), "a forjada não abre: {r:?}");
         assert_eq!(d.pendentes_em_b(), 0, "nada pendente");
@@ -3454,7 +4103,7 @@ fn r15_quatro_computadores() {
     let b = Banco::abrir(&cb).unwrap();
 
     for path in [&cb, &cc, &cd] {
-        puxar(path, &url, 0).unwrap();
+        puxar_de(9, path, &url).unwrap();
     }
 
     let chaves = [
@@ -3500,7 +4149,7 @@ fn r15_quatro_computadores() {
             }
         }
 
-        puxar(&cb, &url, 0).unwrap();
+        puxar_de(9, &cb, &url).unwrap();
 
         for banco in [&a, &b] {
             assert_eq!(qtd(banco), 2);

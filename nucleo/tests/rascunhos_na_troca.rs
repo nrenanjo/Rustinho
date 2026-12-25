@@ -135,6 +135,111 @@ fn t081_f4_descartar_no_outro_computador_tira_dos_dois() {
     assert!(painel(&a, &ana).meus.is_empty(), "descartado em B, sai de A");
 }
 
+/// O motivo do descarte que a pessoa escreveu neste computador, sem confirmar, e o rascunho de cada um.
+fn motivos(b: &Banco, usuario: &str) -> Vec<(String, String)> {
+    painel(b, usuario).meus.into_iter().map(|r| (r.titulo, r.motivo_descarte)).collect()
+}
+
+/// Depois da troca, nenhum motivo sem rascunho, nenhum registro incompleto e nenhum aviso para o gerente.
+fn nada_incompleto(b: &Banco, caso: &str) {
+    let soltos = "SELECT COUNT(*) FROM trabalho_motivo WHERE trabalho_id NOT IN (SELECT id FROM trabalho)";
+    assert_eq!(contar(b, soltos), 0, "{caso}: o motivo saiu com o rascunho");
+    sync::registrar_referencias(&b.conn).unwrap();
+    assert_eq!(sync::pendencias(&b.conn).unwrap(), 0, "{caso}");
+    assert_eq!(sync::referencias(&b.conn).unwrap().len(), 0, "{caso}: nada a corrigir");
+    let avisos = rustinho_nucleo::avisos::do_dia(&b.conn).unwrap();
+    assert!(avisos.iter().all(|a| a.id != "referencias"), "{caso}: nenhum registro incompleto");
+}
+
+/// 024 T005: o motivo por confirmar é só deste computador. Quando o rascunho sai pelo outro, ele sai junto, também com a
+/// troca, que grava com as chaves estrangeiras desligadas.
+#[test]
+fn t005_o_motivo_sai_com_o_rascunho_retirado_no_outro_computador() {
+    for acao in ["trabalho_descartar", "trabalho_concluir"] {
+        let (mut a, mut b, ana, _) = loja();
+        let sai = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Correia", true)).unwrap();
+        let fica = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Vela", true)).unwrap();
+        trocar(&mut a, &mut b);
+        passo();
+        recuperacao::motivo::guardar(&b.conn, &b.dispositivo, &ana, &sai.id, "A cliente desistiu").unwrap();
+        recuperacao::motivo::guardar(&b.conn, &b.dispositivo, &ana, &fica.id, "Vela repetida").unwrap();
+        trocar(&mut a, &mut b);
+        assert!(motivos(&a, &ana).iter().all(|(_, m)| m.is_empty()), "não vai para o outro computador");
+
+        // O que fica muda em A: em B, o motivo dele continua lá.
+        recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca(&fica.id, "", "Vela de ignição", true)).unwrap();
+        chamar_trabalho(&mut a, &ana, acao, json!({ "id": sai.id, "motivo": "Cliente desistiu" })).unwrap();
+        trocar(&mut a, &mut b);
+        assert_eq!(motivos(&b, &ana), [("Vela de ignição".to_string(), "Vela repetida".to_string())], "{acao}");
+        assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_motivo"), 1, "{acao}");
+        for banco in [&a, &b] {
+            nada_incompleto(banco, acao);
+        }
+    }
+}
+
+/// O rascunho saiu em A enquanto era mudado em B: o que B escreveu fica como outra versão, com o motivo escrito lá.
+#[test]
+fn t005_o_motivo_acompanha_a_versao_que_sobrou() {
+    let (mut a, mut b, ana, _) = loja();
+    let original = recuperacao::guardar(&a.conn, &a.dispositivo, &ana, peca("", "", "Correia", true)).unwrap();
+    trocar(&mut a, &mut b);
+    passo();
+    let em_b = conferida(&b, peca(&original.id, "", "Correia de B", true));
+    recuperacao::guardar(&b.conn, &b.dispositivo, &ana, em_b).unwrap();
+    recuperacao::motivo::guardar(&b.conn, &b.dispositivo, &ana, &original.id, "A cliente desistiu").unwrap();
+    passo();
+    chamar_trabalho(&mut a, &ana, "trabalho_descartar", json!({ "id": original.id, "motivo": "Não precisa" })).unwrap();
+    trocar(&mut a, &mut b);
+    let em_b = motivos(&b, &ana);
+    let copia = em_b.iter().find(|(titulo, _)| titulo.starts_with("Outra versão · "));
+    assert_eq!(copia.map(|(_, m)| m.as_str()), Some("A cliente desistiu"), "{em_b:?}");
+    for banco in [&a, &b] {
+        nada_incompleto(banco, "outra versão");
+    }
+}
+
+/// 024 T005 (N14): a anotação do gerente só leva junto a versão do original que ele viu. O Bruno escreveu outra versão no
+/// computador B antes de ser desativado, e ela chegou a A depois da anotação: ao concluir ou descartar a anotação, essa
+/// versão fica nos dois computadores. Sem versão nova, o original sai dos dois.
+#[test]
+fn t005_a_versao_que_chega_depois_da_anotacao_fica() {
+    for acao in ["trabalho_concluir", "trabalho_descartar"] {
+        for chega_outra in [true, false] {
+            let caso = format!("{acao}, chega outra versão: {chega_outra}");
+            let (mut a, mut b, ana, _) = loja();
+            let bruno = usuarios::criar(&a.conn, &a.dispositivo, "Bruno", "balcao-cinza-2026", true).unwrap().id;
+            a.conn.execute("UPDATE usuario SET gerente = 1 WHERE id = ?1", [&ana]).unwrap();
+            trocar(&mut a, &mut b);
+            let x = recuperacao::guardar(&b.conn, &b.dispositivo, &bruno, peca("", "", "Versao 1", true)).unwrap();
+            trocar(&mut a, &mut b);
+            if chega_outra {
+                // O Bruno continua digitando no computador B, que ainda não mandou nada.
+                passo();
+                let e = conferida(&b, peca(&x.id, "", "Versao 2 escrita pelo Bruno", true));
+                recuperacao::guardar(&b.conn, &b.dispositivo, &bruno, e).unwrap();
+            }
+            passo();
+            usuarios::alterar(&a.conn, &bruno, "Bruno", false, None).unwrap();
+            let anotar = json!({ "tipo": "peca", "titulo": "Nota da Ana", "estado": { "nome": "Ana mexeu na versao 1" },
+                                 "anotacaoDe": x.id, "anotar": true });
+            let nota = chamar_trabalho(&mut a, &ana, "trabalho_guardar", anotar).unwrap();
+            trocar(&mut a, &mut b); // a versão 2 chega agora, e a Ana não a viu
+            let fim = json!({ "id": nota["id"], "tipo": "peca", "concluido": true, "motivo": "Resolvido" });
+            chamar_trabalho(&mut a, &ana, acao, fim).unwrap();
+            trocar(&mut a, &mut b);
+            for (nome, banco) in [("A", &a), ("B", &b)] {
+                let ficou = "SELECT COUNT(*) FROM trabalho WHERE instr(estado_json, 'escrita pelo Bruno')";
+                assert_eq!(contar(banco, ficou), i64::from(chega_outra), "{caso}: a versão que a Ana não viu ({nome})");
+                let do_bruno = format!("SELECT COUNT(*) FROM trabalho WHERE usuario_id = '{bruno}'");
+                assert_eq!(contar(banco, &do_bruno), i64::from(chega_outra), "{caso}: o original ({nome})");
+                let da_ana = format!("SELECT COUNT(*) FROM trabalho WHERE usuario_id = '{ana}'");
+                assert_eq!(contar(banco, &da_ana), 0, "{caso}: a anotação saiu ({nome})");
+            }
+        }
+    }
+}
+
 #[test]
 fn t081_f4_em_andamento_e_queda_sao_de_cada_computador() {
     let (mut a, mut b, ana, _) = loja();
@@ -5997,6 +6102,577 @@ fn r15_n42_troca() {
         "R15_n42_troca"
     );
 
-    assert_eq!(contar(&a, "PRAGMA user_version"), 43);
+    assert_eq!(contar(&a, "PRAGMA user_version"), 48);
     assert_eq!(versoes_com_conteudo(&a, &o), 0);
+}
+
+// ------------------------------------------------------------- a reserva vem antes de gravar, em toda operação grande
+//
+// Quem recebe aplica a troca em lotes de 200 alterações. Uma operação maior que isso chega em pedaços, e entre um
+// pedaço e outro só a reserva, que viaja na frente, diz que ela já foi feita. Aqui, cada operação grande é interrompida
+// depois do primeiro lote, e o outro computador tenta concluir o mesmo rascunho.
+
+/// O comando real, com a chave da tela.
+fn comandar(b: &mut Banco, u: &str, cmd: &str, k: &str, d: Value) -> rustinho_nucleo::erro::Resultado<Value> {
+    use rustinho_nucleo::{compras, despacho::Pedido, devolucoes, oficina, pessoas};
+    let atender = [compras::COMANDOS, devolucoes::COMANDOS, oficina::COMANDOS, pessoas::COMANDOS, caixa::COMANDOS]
+        .into_iter()
+        .flatten()
+        .find(|c| c.nome == cmd)
+        .unwrap()
+        .funcao;
+    let op = operacoes::identificar(cmd, k, u, &d);
+    let mut acesso = AcessoVenda;
+    let mut p = Pedido::novo(&mut b.conn, &b.dispositivo, u, true, false, None, &mut acesso).com_operacao(Some(op));
+    atender(&mut p, d)
+}
+
+fn ultima(b: &Banco) -> i64 {
+    contar(b, "SELECT COALESCE(MAX(seq), 0) FROM alteracao")
+}
+
+/// Leva só o primeiro lote do que foi feito em `a` depois de `desde`, já compactado, e confere que faltou uma parte.
+fn levar_so_o_primeiro_lote(a: &Banco, b: &mut Banco, desde: i64) {
+    sync::compactar(&a.conn).unwrap();
+    let (lote, mais) = sync::alteracoes_desde(&a.conn, desde, 200).unwrap();
+    assert!(mais && lote.len() == 200, "a operação precisa passar de um lote: {} alterações", ultima(a) - desde);
+    sync::aplicar(&mut b.conn, &lote).unwrap();
+}
+
+/// O rascunho da pessoa, já conhecido nos dois computadores.
+fn rascunho_nos_dois(a: &mut Banco, b: &mut Banco, u: &str, tipo: &str, alvo: &str, k: &str, estado: Value) -> String {
+    let g = GuardarEntrada {
+        tipo: tipo.into(),
+        alvo_id: alvo.into(),
+        chave_operacao: k.into(),
+        estado,
+        ..Default::default()
+    };
+    let id = recuperacao::guardar(&a.conn, &a.dispositivo, u, g).unwrap().id;
+    trocar(a, b);
+    id
+}
+
+/// O que foi digitado continua no rascunho de quem recebeu a recusa.
+fn digitado(b: &Banco, u: &str, id: &str) -> Value {
+    recuperacao::abrir_meu(&b.conn, &b.dispositivo, u, id, "", "").unwrap().expect("o rascunho continua lá").estado
+}
+
+/// Uma venda à vista, em A, de `cada` unidades de cada uma das `n` peças de R$ 30,00 com 5 no estoque.
+fn venda_de_muitas_pecas(a: &mut Banco, u: &str, n: usize, cada: i64) -> (String, Vec<String>) {
+    let pecas: Vec<String> = (0..n).map(|_| peca_para_venda(a, u)).collect();
+    let itens: Vec<Value> = pecas.iter().map(|p| json!({ "produtoId": p, "quantidade": cada.to_string() })).collect();
+    let total = (n as i64 * cada * 30).to_string();
+    let d = json!({
+        "trabalhoId": "", "itens": itens, "tabela": 1, "pagamentos": [{ "forma": "dinheiro", "valor": total }]
+    });
+    let v = chamar_documento(a, u, "venda-grande", "venda_concluir", false, d).unwrap();
+    (v["id"].as_str().unwrap().to_string(), pecas)
+}
+
+/// O pedido da tela que devolve uma unidade de cada item da venda.
+fn devolver_uma_de_cada(a: &Banco, venda: &str, trabalho: &str) -> Value {
+    let itens: Vec<Value> = rustinho_nucleo::devolucoes::da_venda(&a.conn, venda)
+        .unwrap()
+        .itens
+        .iter()
+        .map(|i| json!({ "vendaItemId": i.venda_item_id, "quantidade": "1", "defeito": false }))
+        .collect();
+    json!({
+        "vendaId": venda, "itens": itens, "destino": "vale", "resto": "", "motivo": "Peça errada", "trabalhoId": trabalho
+    })
+}
+
+#[test]
+fn reserva_a_devolucao_grande_so_grava_uma_vez() {
+    use rustinho_nucleo::estoque;
+    let (mut a, mut b, u, _) = par16();
+    let (venda, pecas) = venda_de_muitas_pecas(&mut a, &u, 110, 3);
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "devolucao", &venda, "devolver", json!({ "motivo": "Peça errada" }));
+    let mut d = devolver_uma_de_cada(&a, &venda, &g);
+    d["resumoEsperado"] = json!(resumo_de(&a, &g));
+    let desde = ultima(&a);
+    let feita = comandar(&mut a, &u, "devolucao_gravar", "devolver", d.clone()).unwrap();
+    levar_so_o_primeiro_lote(&a, &mut b, desde);
+
+    // Em B só chegou uma parte. A Ana conclui lá o mesmo rascunho: pela mesma tela e, depois, por uma tela reaberta.
+    for chave in ["devolver", "outra-chave"] {
+        let r = comandar(&mut b, &u, "devolucao_gravar", chave, d.clone());
+        if r.is_ok() {
+            trocar(&mut a, &mut b);
+            panic!(
+                "gravou duas vezes: {} devoluções, {} em vales",
+                contar(&a, "SELECT COUNT(*) FROM devolucao"),
+                contar(&a, "SELECT SUM(valor) FROM vale")
+            );
+        }
+        recusa16(r, "a segunda devolução");
+    }
+    assert_eq!(digitado(&b, &u, &g)["motivo"], "Peça errada", "a recusa não perde o que foi digitado");
+
+    trocar(&mut a, &mut b);
+    for banco in [&a, &b] {
+        // À mão: 110 peças de R$ 30,00 devolvidas uma vez = R$ 3.300,00; de cada uma, 5 - 3 vendidas + 1 = 3.
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM devolucao"), 1);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM devolucao_item"), 110);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM vale"), 1);
+        assert_eq!(contar(banco, "SELECT SUM(valor) FROM vale"), 330_000);
+        for p in &pecas {
+            assert_eq!(estoque::saldo(&banco.conn, p).unwrap(), 3_000);
+        }
+        let feitas = "SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = 'devolucao_gravar'";
+        assert_eq!(contar(banco, feitas), 1);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM sync_conflito WHERE tipo = 'trabalho_conclusao'"), 0);
+    }
+    // O fim que B mostra é o da devolução de A.
+    let (_, fim) = operacoes::conclusao_do_trabalho(&b.conn, &g).unwrap().unwrap();
+    assert_eq!(fim["id"], feita["id"]);
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM trabalho_conclusao WHERE documento_id = ''"), 0);
+}
+
+#[test]
+fn reserva_a_queda_no_meio_da_devolucao_nao_prende_o_rascunho() {
+    let (mut a, mut b, u, _) = par16();
+    let (venda, _) = venda_de_muitas_pecas(&mut a, &u, 3, 3);
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "devolucao", &venda, "devolver", json!({ "motivo": "Peça errada" }));
+    let mut d = devolver_uma_de_cada(&a, &venda, &g);
+    d["resumoEsperado"] = json!(resumo_de(&a, &g));
+    let desde = ultima(&a);
+    // A gravação cai no estoque, depois da reserva: o banco desfaz tudo, como numa queda de energia.
+    a.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER queda BEFORE INSERT ON estoque_movimento
+             BEGIN SELECT RAISE(ROLLBACK, 'queda'); END",
+        )
+        .unwrap();
+    assert!(comandar(&mut a, &u, "devolucao_gravar", "devolver", d.clone()).is_err());
+    a.conn.execute_batch("DROP TRIGGER queda").unwrap();
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = 'devolucao_gravar'"), 0);
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM devolucao"), 0);
+    assert_eq!(ultima(&a), desde, "nada para mandar aos outros computadores");
+    assert_eq!(digitado(&a, &u, &g)["motivo"], "Peça errada");
+
+    // De novo, com a mesma chave: agora grava, e uma vez só, aqui e no outro computador.
+    comandar(&mut a, &u, "devolucao_gravar", "devolver", d.clone()).unwrap();
+    assert!(comandar(&mut a, &u, "devolucao_gravar", "devolver", d.clone()).is_err(), "o segundo clique");
+    trocar(&mut a, &mut b);
+    recusa16(comandar(&mut b, &u, "devolucao_gravar", "devolver", d), "o outro computador");
+    for banco in [&a, &b] {
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM devolucao"), 1);
+        assert_eq!(contar(banco, "SELECT SUM(valor) FROM vale"), 9_000);
+    }
+}
+
+/// A reserva do outro computador chega pela troca no mesmo instante em que a pessoa confirma aqui: quem confirma espera
+/// a troca acabar de gravar e recebe a recusa simples, e não um erro do banco.
+#[test]
+fn reserva_que_chega_no_mesmo_instante_vira_a_recusa_simples() {
+    let casos = [
+        ("devolucao", "devolucao_gravar"),
+        ("compra", "compra_lancar"),
+        ("os", "os_salvar"),
+        ("os", "os_rascunho_salvar"),
+    ];
+    for (tipo, cmd) in casos {
+        let pasta = std::env::temp_dir().join(format!("rustinho-reserva-{}", rustinho_nucleo::tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("rustinho.db");
+        let mut b = Banco::abrir(&caminho).unwrap();
+        let u = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
+        let g = gravar17(&mut b, &u, json!({ "tipo": tipo, "estado": { "nota": "digitada" }, "chaveOperacao": "k" }));
+        let g = g["id"].as_str().unwrap().to_string();
+
+        let (gravando, esperar) = std::sync::mpsc::channel();
+        let (arquivo, trabalho) = (caminho.clone(), g.clone());
+        let troca = std::thread::spawn(move || {
+            let mut outra = Banco::abrir(&arquivo).unwrap();
+            let tx = outra.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).unwrap();
+            tx.execute(
+                "INSERT INTO trabalho_conclusao
+                 (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+                 VALUES ('de-a', ?1, ?2, 'de-a', 'ana', '', '', 'null', '2026-12-24')",
+                rusqlite::params![trabalho, cmd],
+            )
+            .unwrap();
+            gravando.send(()).unwrap();
+            sleep(Duration::from_millis(300));
+            tx.commit().unwrap();
+        });
+        esperar.recv().unwrap();
+        let r = comandar(&mut b, &u, cmd, "k", json!({ "id": "", "trabalhoId": g }));
+        troca.join().unwrap();
+        recusa16(r, cmd);
+        assert_eq!(digitado(&b, &u, &g)["nota"], "digitada");
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+}
+
+/// Uma nota de R$ 1.100,50 em duas parcelas no A pagar, com `n` itens de 2 unidades a R$ 12,00, cada um ligado a uma peça
+/// que já tem 5 no estoque.
+fn compra_de_muitos_itens(a: &Banco, u: &str, n: usize) -> Vec<String> {
+    let mut f = rustinho_nucleo::pessoas::ficha_nova(&a.conn, "fornecedor").unwrap();
+    f.nome = "Distribuidora Exemplo".into();
+    let fornecedor = rustinho_nucleo::pessoas::salvar(&a.conn, &a.dispositivo, u, &f).unwrap();
+    a.conn
+        .execute(
+            "INSERT INTO compra (id, fornecedor_id, numero, xml, autorizacao, situacao, criado_em, dispositivo)
+             VALUES ('nota-1', ?1, '101', ?2, 'confirmada_gerente', 'rascunho', '2026-12-13T10:00:00Z', ?3)",
+            rusqlite::params![fornecedor, include_str!("nfe_exemplo.xml"), a.dispositivo],
+        )
+        .unwrap();
+    (0..n)
+        .map(|i| {
+            let p = peca_para_venda(a, u);
+            a.conn
+                .execute(
+                    "INSERT INTO compra_item (id, compra_id, ordem, codigo_fornecedor, descricao, quantidade,
+                            valor_produtos, acao, produto_id)
+                     VALUES (?1, 'nota-1', ?2, ?3, 'Correia', 2000, 2400, 'ligar', ?4)",
+                    rusqlite::params![format!("item-{i:03}"), i as i64, format!("COD-{i:03}"), p],
+                )
+                .unwrap();
+            p
+        })
+        .collect()
+}
+
+fn lancar_nota(trabalho: &str) -> Value {
+    json!({ "id": "nota-1", "gerarPagar": true, "atualizarPrecos": false, "itens": [], "trabalhoId": trabalho })
+}
+
+/// À mão, nos dois computadores: cada peça com 5 + 2 = 7, e o A pagar com as duas parcelas de R$ 550,25.
+fn conferir_uma_compra(a: &Banco, b: &Banco, pecas: &[String]) {
+    for banco in [a, b] {
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM compra WHERE situacao = 'lancada'"), 1);
+        let entradas = "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'compra'";
+        assert_eq!(contar(banco, entradas), pecas.len() as i64);
+        for p in pecas {
+            assert_eq!(rustinho_nucleo::estoque::saldo(&banco.conn, p).unwrap(), 7_000);
+        }
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM conta_pagar WHERE cancelado_em IS NULL"), 2);
+        assert_eq!(contar(banco, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 110_050);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = 'compra_lancar'"), 1);
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao WHERE documento_id = ''"), 0);
+    }
+}
+
+fn a_compra_dobrou(a: &mut Banco, b: &mut Banco) -> ! {
+    trocar(a, b);
+    panic!(
+        "gravou duas vezes: {} entradas no estoque, {} no A pagar",
+        contar(a, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'compra'"),
+        contar(a, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL")
+    )
+}
+
+#[test]
+fn reserva_a_compra_grande_so_entra_uma_vez() {
+    let (mut a, mut b, u, _) = par16();
+    let pecas = compra_de_muitos_itens(&a, &u, 70);
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "compra", "nota-1", "lancar", json!({ "observacoes": "Conferida" }));
+    let mut d = lancar_nota(&g);
+    d["resumoEsperado"] = json!(resumo_de(&a, &g));
+    let desde = ultima(&a);
+    comandar(&mut a, &u, "compra_lancar", "lancar", d.clone()).unwrap();
+    levar_so_o_primeiro_lote(&a, &mut b, desde);
+
+    let em_b = contar(&b, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'compra'");
+    // BUG-20261224-D2VP: o que chegou espera o resto, e o estoque de B não anda pela metade.
+    assert_eq!(em_b, 0, "nada da nota entrou pela metade");
+    let esperando = contar(&b, "SELECT COUNT(*) FROM sync_pendencia WHERE estado = 'esperando'");
+    let partes = contar(&a, "SELECT MAX(grupo_total) FROM alteracao");
+    assert!(esperando > 0 && esperando < partes, "parte da nota já chegou: {esperando} de {partes}");
+    for chave in ["lancar", "outra-chave"] {
+        let r = comandar(&mut b, &u, "compra_lancar", chave, d.clone());
+        if r.is_ok() {
+            a_compra_dobrou(&mut a, &mut b);
+        }
+        recusa16(r, "o segundo lançamento");
+    }
+    assert_eq!(digitado(&b, &u, &g)["observacoes"], "Conferida", "a recusa não perde o que foi digitado");
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM estoque_movimento WHERE tipo = 'compra'"), em_b);
+    trocar(&mut a, &mut b);
+    conferir_uma_compra(&a, &b, &pecas);
+    // O fim que os dois mostram é o desta compra, já completo.
+    for banco in [&a, &b] {
+        let (_, fim) = operacoes::conclusao_do_trabalho(&banco.conn, &g).unwrap().unwrap();
+        assert_eq!(fim["compra"]["id"], "nota-1");
+    }
+}
+
+/// A mesma compra está na lista de todos: no outro computador, outra pessoa a lança sem o rascunho de quem começou.
+#[test]
+fn reserva_a_compra_grande_vale_para_outra_pessoa() {
+    let (mut a, mut b, u, _) = par16();
+    let bia = b.conn.query_row("SELECT id FROM usuario WHERE nome = 'Bia'", [], |l| l.get::<_, String>(0)).unwrap();
+    let pecas = compra_de_muitos_itens(&a, &u, 70);
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "compra", "nota-1", "lancar", json!({}));
+    let desde = ultima(&a);
+    comandar(&mut a, &u, "compra_lancar", "lancar", lancar_nota(&g)).unwrap();
+    levar_so_o_primeiro_lote(&a, &mut b, desde);
+
+    let dela = GuardarEntrada {
+        tipo: "compra".into(),
+        alvo_id: "nota-1".into(),
+        chave_operacao: "da-bia".into(),
+        estado: json!({ "observacoes": "Da Bia" }),
+        ..Default::default()
+    };
+    let dela = recuperacao::guardar(&b.conn, &b.dispositivo, &bia, dela).unwrap().id;
+    for trabalho in ["", dela.as_str()] {
+        match comandar(&mut b, &bia, "compra_lancar", "da-bia", lancar_nota(trabalho)) {
+            Ok(_) => a_compra_dobrou(&mut a, &mut b),
+            Err(e) => assert_eq!(e.to_string(), "Esta compra já foi lançada."),
+        }
+    }
+    assert_eq!(digitado(&b, &bia, &dela)["observacoes"], "Da Bia");
+    trocar(&mut a, &mut b);
+    conferir_uma_compra(&a, &b, &pecas);
+}
+
+#[test]
+fn reserva_a_queda_no_meio_da_compra_deixa_lancar_de_novo() {
+    let (mut a, mut b, u, _) = par16();
+    let pecas = compra_de_muitos_itens(&a, &u, 3);
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "compra", "nota-1", "lancar", json!({}));
+    a.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER queda BEFORE INSERT ON conta_pagar
+             BEGIN SELECT RAISE(ROLLBACK, 'queda'); END",
+        )
+        .unwrap();
+    let mut d = lancar_nota(&g);
+    d["resumoEsperado"] = json!(resumo_de(&a, &g));
+    let desde = ultima(&a);
+    assert!(comandar(&mut a, &u, "compra_lancar", "lancar", d.clone()).is_err());
+    a.conn.execute_batch("DROP TRIGGER queda").unwrap();
+    assert_eq!(ultima(&a), desde, "nada ficou gravado");
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM trabalho_conclusao WHERE comando = 'compra_lancar'"), 0);
+
+    comandar(&mut a, &u, "compra_lancar", "lancar", d.clone()).unwrap();
+    assert!(comandar(&mut a, &u, "compra_lancar", "lancar", d.clone()).is_err(), "o segundo clique");
+    trocar(&mut a, &mut b);
+    recusa16(comandar(&mut b, &u, "compra_lancar", "lancar", d), "o outro computador");
+    conferir_uma_compra(&a, &b, &pecas);
+}
+
+/// O fechamento do caixa não tem essa janela: as vendas que ele guarda são só deste computador, e ele manda sempre as
+/// mesmas poucas alterações, que cabem num lote e nunca são cortadas.
+#[test]
+fn reserva_o_fechamento_do_caixa_viaja_inteiro_com_qualquer_movimento() {
+    let mut mandadas = Vec::new();
+    for vendas in [1, 230] {
+        let (mut a, mut b, u, p) = par16();
+        a.conn.execute("UPDATE estoque_movimento SET quantidade = 300000 WHERE produto_id = ?1", [&p]).unwrap();
+        for i in 0..vendas {
+            let d = json!({
+                "trabalhoId": "", "itens": [{ "produtoId": p, "quantidade": "1" }], "tabela": 1,
+                "pagamentos": [{ "forma": "dinheiro", "valor": "30" }]
+            });
+            chamar_documento(&mut a, &u, &format!("v{i}"), "venda_concluir", false, d).unwrap();
+        }
+        let contado = (vendas * 30).to_string();
+        let g = rascunho_nos_dois(&mut a, &mut b, &u, "caixa", "", "fechar", json!({ "contado": contado }));
+        let d = json!({ "valor": contado, "trabalhoId": g, "resumoEsperado": resumo_de(&a, &g) });
+
+        let desde = ultima(&a);
+        // Outra alteração na frente: o corte de um lote cairia no meio do fechamento.
+        a.conn.execute("UPDATE produto SET local = 'A1' WHERE id = ?1", [&p]).unwrap();
+        let antes = ultima(&a);
+        comandar(&mut a, &u, "caixa_fechar", "fechar", d.clone()).unwrap();
+        mandadas.push(ultima(&a) - antes);
+        for limite in antes - desde + 1..antes - desde + ultima(&a) - antes {
+            let (lote, mais) = sync::alteracoes_desde(&a.conn, desde, limite).unwrap();
+            assert!(mais && lote.last().unwrap().seq == antes, "o fechamento não vai pela metade (lote de {limite})");
+        }
+        let (lote, mais) = sync::alteracoes_desde(&a.conn, desde, 200).unwrap();
+        assert!(!mais, "o fechamento cabe no primeiro lote");
+        sync::aplicar(&mut b.conn, &lote).unwrap();
+        for chave in ["fechar", "outra-chave"] {
+            recusa16(comandar(&mut b, &u, "caixa_fechar", chave, d.clone()), "o segundo fechamento");
+        }
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            assert_eq!(contar(banco, "SELECT COUNT(*) FROM caixa_sessao WHERE fechado_em IS NOT NULL"), 1);
+            let conta = "SELECT contado FROM caixa_sessao WHERE fechado_em IS NOT NULL AND contado = esperado";
+            assert_eq!(contar(banco, conta), vendas * 3_000);
+        }
+    }
+    assert_eq!(mandadas[0], mandadas[1], "o número de vendas não aumenta o que o fechamento manda");
+}
+
+fn os_de_muitos_itens(id: &str, itens: usize, trabalho: &str) -> Value {
+    let itens: Vec<Value> = (0..itens)
+        .map(|i| json!({ "tipo": "servico", "descricao": format!("Serviço {i}"), "quantidade": "1", "preco": "10" }))
+        .collect();
+    json!({
+        "id": id, "clienteNome": "João do Uno", "veiculo": "Uno", "defeito": "Revisão", "itens": itens,
+        "trabalhoId": trabalho
+    })
+}
+
+/// O outro computador da loja, já com a versão que entende o rascunho de OS.
+fn em_dia_com(a: &Banco, b: &Banco) {
+    a.conn
+        .execute(
+            "INSERT INTO sync_par (dispositivo, nome, esquema, compativel_em) VALUES (?1, 'Caixa B', ?2, datetime('now'))",
+            rusqlite::params![b.dispositivo, contar(a, "PRAGMA user_version")],
+        )
+        .unwrap();
+}
+
+/// A OS aberta duas vezes seria cobrada, e tiraria as peças do estoque, duas vezes.
+#[test]
+fn reserva_a_os_grande_so_e_aberta_uma_vez() {
+    for cmd in ["os_salvar", "os_rascunho_salvar"] {
+        let (mut a, mut b, u, _) = par16();
+        em_dia_com(&a, &b);
+        em_dia_com(&b, &a);
+        let g = rascunho_nos_dois(&mut a, &mut b, &u, "os", "", "abrir-os", json!({ "defeito": "Revisão" }));
+        let mut d = os_de_muitos_itens("", 200, &g);
+        d["resumoEsperado"] = json!(resumo_de(&a, &g));
+        let desde = ultima(&a);
+        comandar(&mut a, &u, cmd, "abrir-os", d.clone()).unwrap();
+        levar_so_o_primeiro_lote(&a, &mut b, desde);
+        let r = comandar(&mut b, &u, cmd, "outra-chave", d);
+        if r.is_ok() {
+            trocar(&mut a, &mut b);
+            panic!("{cmd} gravou duas vezes: {} OS", contar(&a, "SELECT COUNT(*) FROM ordem_servico"));
+        }
+        recusa16(r, cmd);
+        assert_eq!(digitado(&b, &u, &g)["defeito"], "Revisão");
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            assert_eq!(contar(banco, "SELECT COUNT(*) FROM ordem_servico"), 1);
+            assert_eq!(contar(banco, "SELECT COUNT(*) FROM ordem_servico_item"), 200);
+            assert_eq!(contar(banco, "SELECT COUNT(*) FROM trabalho_conclusao"), 1);
+        }
+    }
+}
+
+/// A OS que já existe, mudada pelo rascunho: a segunda gravação somaria os itens das duas.
+#[test]
+fn reserva_a_mudanca_grande_da_os_nao_repete_os_itens() {
+    let (mut a, mut b, u, _) = par16();
+    let os = comandar(&mut a, &u, "os_salvar", "abrir", os_de_muitos_itens("", 120, "")).unwrap();
+    let os = os["id"].as_str().unwrap().to_string();
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "os", &os, "mudar-os", json!({ "defeito": "Revisão" }));
+    let mut d = os_de_muitos_itens(&os, 121, &g);
+    d["resumoEsperado"] = json!(resumo_de(&a, &g));
+    let desde = ultima(&a);
+    comandar(&mut a, &u, "os_salvar", "mudar-os", d.clone()).unwrap();
+    levar_so_o_primeiro_lote(&a, &mut b, desde);
+    let r = comandar(&mut b, &u, "os_salvar", "outra-chave", d);
+    if r.is_ok() {
+        trocar(&mut a, &mut b);
+        panic!("a OS de 121 itens ficou com {}", contar(&a, "SELECT COUNT(*) FROM ordem_servico_item"));
+    }
+    recusa16(r, "a segunda mudança da OS");
+    trocar(&mut a, &mut b);
+    for banco in [&a, &b] {
+        assert_eq!(contar(banco, "SELECT COUNT(*) FROM ordem_servico_item"), 121);
+    }
+}
+
+fn conclusoes(b: &Banco) -> i64 {
+    // A abertura do banco reconstrói as conclusões que faltam: a gravação sem mudança não pode voltar por ali.
+    operacoes::reconciliar_antigas(&b.conn).unwrap();
+    contar(b, "SELECT COUNT(*) FROM trabalho_conclusao")
+}
+
+#[test]
+fn salvar_a_pessoa_sem_mudar_nada_nao_cria_conclusao() {
+    let (mut a, mut b, u, _) = par16();
+    let mut ficha = serde_json::to_value(rustinho_nucleo::pessoas::ficha_nova(&a.conn, "cliente").unwrap()).unwrap();
+    ficha["nome"] = json!("João do Uno");
+    ficha["trabalhoId"] = json!("");
+    let salva = comandar(&mut a, &u, "pessoa_salvar", "criar", ficha).unwrap();
+    assert_eq!(conclusoes(&a), 1, "o cadastro novo é uma conclusão");
+
+    let mut igual = salva.clone();
+    igual["trabalhoId"] = json!("");
+    let desde = ultima(&a);
+    for k in ["igual-1", "igual-2"] {
+        assert_eq!(comandar(&mut a, &u, "pessoa_salvar", k, igual.clone()).unwrap()["id"], salva["id"]);
+    }
+    assert_eq!(conclusoes(&a), 1, "salvar sem mudar nada não aumenta a lista");
+    assert_eq!(ultima(&a), desde, "nem manda nada aos outros computadores");
+    assert_eq!(contar(&a, "SELECT COUNT(*) FROM operacao_feita WHERE sem_efeito = 1"), 2, "a chave continua guardada");
+
+    let mut mudada = igual.clone();
+    mudada["telefone"] = json!("(11) 4002-8922");
+    comandar(&mut a, &u, "pessoa_salvar", "mudar", mudada).unwrap();
+    assert_eq!(conclusoes(&a), 2, "com mudança, conclui");
+
+    // Com um rascunho, a conclusão existe: é ela que diz ao outro computador que o rascunho acabou.
+    let id = salva["id"].as_str().unwrap();
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "pessoa", id, "do-rascunho", json!({ "nome": "João do Uno" }));
+    let mut do_rascunho = rustinho_nucleo::pessoas::ficha(&a.conn, id).map(|f| json!(f)).unwrap();
+    do_rascunho["trabalhoId"] = json!(g);
+    do_rascunho["resumoEsperado"] = json!(resumo_de(&a, &g));
+    comandar(&mut a, &u, "pessoa_salvar", "do-rascunho", do_rascunho.clone()).unwrap();
+    assert_eq!(conclusoes(&a), 3);
+    trocar(&mut a, &mut b);
+    recusa16(comandar(&mut b, &u, "pessoa_salvar", "outra-chave", do_rascunho), "o rascunho já concluído");
+}
+
+#[test]
+fn salvar_a_os_sem_mudar_nada_nao_cria_conclusao() {
+    let (mut a, mut b, u, _) = par16();
+    // O rascunho de OS, a mesma regra.
+    em_dia_com(&a, &b);
+    let r = comandar(&mut a, &u, "os_rascunho_salvar", "guardar", os_de_muitos_itens("", 2, "")).unwrap();
+    let r = r["id"].as_str().unwrap().to_string();
+    assert_eq!(conclusoes(&a), 1);
+    comandar(&mut a, &u, "os_rascunho_salvar", "guardar-igual", os_de_muitos_itens(&r, 2, "")).unwrap();
+    assert_eq!(conclusoes(&a), 1, "guardar o rascunho sem mudar nada não aumenta a lista");
+    comandar(&mut a, &u, "os_rascunho_salvar", "guardar-outro", os_de_muitos_itens(&r, 1, "")).unwrap();
+    assert_eq!(conclusoes(&a), 2);
+    a.conn.execute("DELETE FROM trabalho_conclusao", []).unwrap();
+    a.conn.execute("DELETE FROM operacao_feita", []).unwrap();
+
+    let os = comandar(&mut a, &u, "os_salvar", "abrir", os_de_muitos_itens("", 2, "")).unwrap();
+    let id = os["id"].as_str().unwrap().to_string();
+    assert_eq!(conclusoes(&a), 1, "a OS nova é uma conclusão");
+
+    let igual = os_de_muitos_itens(&id, 2, "");
+    for k in ["igual-1", "igual-2"] {
+        assert_eq!(comandar(&mut a, &u, "os_salvar", k, igual.clone()).unwrap()["numero"], os["numero"]);
+    }
+    assert_eq!(conclusoes(&a), 1, "salvar sem mudar nada não aumenta a lista");
+    let itens = format!("SELECT COUNT(*) FROM ordem_servico_item WHERE ordem_id = '{id}'");
+    assert_eq!(contar(&a, &itens), 2);
+
+    // Cada mudança conta: um campo, a quantidade, o preço e o desconto de um item, e um item a mais.
+    let mut feitas = 1;
+    for (campo, valor) in [("defeito", "Barulho na frente"), ("desconto", "1"), ("previsao", "24/12/2027")] {
+        let mut d = igual.clone();
+        d[campo] = json!(valor);
+        comandar(&mut a, &u, "os_salvar", &format!("muda-{campo}"), d).unwrap();
+        feitas += 1;
+        assert_eq!(conclusoes(&a), feitas, "{campo}");
+        comandar(&mut a, &u, "os_salvar", &format!("volta-{campo}"), igual.clone()).unwrap();
+        feitas += 1;
+        assert_eq!(conclusoes(&a), feitas, "a volta também é mudança: {campo}");
+    }
+    for (campo, valor) in [("quantidade", "2"), ("preco", "11"), ("desconto", "1"), ("descricao", "Outro serviço")] {
+        let mut d = igual.clone();
+        d["itens"][1][campo] = json!(valor);
+        comandar(&mut a, &u, "os_salvar", &format!("item-{campo}"), d).unwrap();
+        comandar(&mut a, &u, "os_salvar", &format!("item-volta-{campo}"), igual.clone()).unwrap();
+        feitas += 2;
+        assert_eq!(conclusoes(&a), feitas, "{campo} do item");
+    }
+    comandar(&mut a, &u, "os_salvar", "mais-um", os_de_muitos_itens(&id, 3, "")).unwrap();
+    assert_eq!(conclusoes(&a), feitas + 1);
+
+    // Com um rascunho, a conclusão existe mesmo sem mudança.
+    let g = rascunho_nos_dois(&mut a, &mut b, &u, "os", &id, "do-rascunho", json!({ "defeito": "Revisão" }));
+    let mut d = os_de_muitos_itens(&id, 3, &g);
+    d["resumoEsperado"] = json!(resumo_de(&a, &g));
+    comandar(&mut a, &u, "os_salvar", "do-rascunho", d.clone()).unwrap();
+    assert_eq!(conclusoes(&a), feitas + 2);
+    trocar(&mut a, &mut b);
+    recusa16(comandar(&mut b, &u, "os_salvar", "outra-chave", d), "o rascunho já concluído");
 }

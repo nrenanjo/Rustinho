@@ -5,9 +5,9 @@ Confere, com o Rustinho de verdade numa tela virtual:
   - as 14 pílulas, com os mesmos nomes, na janela larga e na estreita (uma coluna);
   - cada pílula abre a sua tela (uma por cima do Início) e o Esc volta; "Notas fiscais" (em breve) só avisa e fica
     no Início;
-  - o F11 leva à busca (o texto digitado depois dele cai na busca);
+  - o F11 abre Peças (024 T103): o que estava na busca do Início vai junto, e o que se digita depois cai na busca de lá;
   - nenhum TypeError/ReferenceError e nenhum ícone que não carregou.
-E tira as fotos: larga, larga com o foco do teclado numa pílula (Tab) e estreita (uma coluna).
+E tira as fotos: larga, larga com o foco do teclado numa pílula (Tab: Colar, Copiar e a primeira) e estreita (uma coluna).
 
     RUSTINHO_TELA=:88 python3 app/testes/telas_inicio_visual.py [pasta das fotos]
     (RUSTINHO_PROGRAMA=<outro binário> tira as mesmas fotos de outra versão, para comparar)
@@ -26,7 +26,7 @@ from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja, xdo  # no
 import tela_virtual  # noqa: E402
 
 PILULAS = ["Vender / Receber", "Peças", "Orçamentos", "Caixa", "Trocas e devoluções", "Notas fiscais", "Clientes",
-           "Compras", "Estoque / Fornecedores", "Financeiro", "Ordens de serviço", "Painel", "Usuários", "Configurações"]
+           "Compras", "Estoque / Fornecedores", "Financeiro", "Oficina", "Painel", "Usuários", "Configurações"]
 
 
 def janela(largura, altura):
@@ -81,11 +81,11 @@ def roteiro(placar, fotos):
                 r.clicar(p)
                 if p == "Notas fiscais":
                     ok("Notas fiscais (em breve): só avisa e fica no Início",
-                       r.esperar(lambda: r.tem("chega na etapa")) and r.pilha() == inicio)
+                       r.esperar(lambda: r.tem("ainda não está pronta")) and r.pilha() == inicio)
                     # N6 (decisão 1a do proprietário, 18/11/2026): quando o aviso some, a tela volta ao lugar, e um
                     # clique nesse instante é descartado (validação da N6: o clique em "Compras" caiu nele). O
                     # roteiro espera o aviso sumir e a tela parar antes da próxima pílula (o programa não muda).
-                    r.esperar(lambda: not r.tem("chega na etapa"), 10)
+                    r.esperar(lambda: not r.tem("ainda não está pronta"), 10)
                     time.sleep(0.6)
                     continue
                 abriu = r.esperar(lambda: r.pilha() == inicio + 1, 10)
@@ -96,11 +96,22 @@ def roteiro(placar, fotos):
             xdo("key", "Tab")
             time.sleep(0.6)
             r.foto("-foco")
+            # 024 T103 (05 §3): do Início, o F11 abre Peças. O texto digitado depois dele cai na busca, como antes.
             xdo("key", "F11")
+            ok("F11 abre Peças", r.esperar(lambda: r.pilha() == inicio + 1, 10))
             time.sleep(0.5)
             xdo("type", "--delay", "60", "filtro")
             f = r.foto("-f11")
             ok("F11 leva à busca (o texto digitado cai nela)", r.esperar(lambda: r.tem_igual("filtro")), f)
+            ok("de Peças, o Esc volta ao Início", voltar_ao_inicio(r, inicio))
+            time.sleep(0.6)
+            xdo("type", "--delay", "60", "vela")
+            ok("no Início, o cursor está na busca", r.esperar(lambda: r.tem_igual("vela")), r.foto("-busca"))
+            xdo("key", "F11")
+            ok("F11 leva junto o que está na busca", r.esperar(lambda: r.pilha() == inicio + 1 and r.tem_igual("vela"), 10),
+               r.foto("-f11-texto"))
+            ok("de Peças com o texto, o Esc volta ao Início", voltar_ao_inicio(r, inicio))
+            time.sleep(0.6)
             janela(700, 1000)
             r._altura = 1000
             r.esperar(lambda: r.tem("Configurações"))
@@ -134,7 +145,7 @@ def main():
         for log in placar.logs:
             with open(log, errors="replace") as fh:
                 erros += [ln.strip() for ln in fh if "TypeError" in ln or "ReferenceError" in ln
-                          or ("inicio-" in ln and ".png" in ln)]
+                          or "QML Image" in ln]
         placar.ok("nenhum TypeError/ReferenceError nem ícone que não carregou", not erros, "; ".join(erros[:3]))
     finally:
         xvfb.terminate()

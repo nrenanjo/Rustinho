@@ -14,13 +14,18 @@
 //! Aceita arquivos .xml, .zip e .rar com XMLs dentro e pastas (com
 //! subpastas).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::catalogo::codigos::{peca_por_fornecedor_inequivoco, BuscaId};
-use crate::compras::pendencias::{registrar_pendencia_xml, resolver_pendencias_do_item};
+use crate::compras::pendencias::{
+    marcar_resolvida_no_lote, registrar_pendencia_xml, resolver_irmas_no_lote, resolver_pendencias_do_item,
+};
+use crate::dados::operacao_inteira;
 use crate::erro::{Erro, Resultado};
 use crate::nfe_xml::{self, ItemXml, NotaXml};
 use crate::pessoas::{self, Emitente};
@@ -140,6 +145,69 @@ struct Lido {
     compras_ja: i64,
     /// A8 da revisão da T108: as notas de fornecedor que não servem para a entrada de compra (só os cadastros).
     compras_nao_serve: i64,
+    /// 024 T011: o andamento fica em "lidos de tantos" até a prévia ou a importação acabar.
+    andamento: Option<Leitura>,
+}
+
+/// 024 T011: quantos arquivos já foram lidos, e de quantos. Enquanto as pastas e os pacotes ainda estão sendo abertos,
+/// ninguém sabe quantos são: `total` é `None`, e a tela não mostra número.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Andamento {
+    pub lidos: usize,
+    pub total: Option<usize>,
+}
+
+/// O andamento da leitura de agora. O programa faz uma por vez.
+static LEITURA: Mutex<Option<Andamento>> = Mutex::new(None);
+
+/// O andamento da leitura dos XMLs da importação (`None`: nenhuma). Não espera a leitura nem usa o banco.
+pub fn andamento() -> Option<Andamento> {
+    *LEITURA.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 024 T118: ninguém mais espera pela prévia que está sendo lida.
+static LARGADA: AtomicBool = AtomicBool::new(false);
+
+/// A pessoa mudou uma escolha, voltou um passo ou fechou: a prévia que está sendo lida para no arquivo em que está, e o
+/// programa, livre, guarda logo o que ela mudou. A leitura de quem cadastra nunca para. Não espera nem usa o banco.
+pub fn largar_a_previa() {
+    LARGADA.store(true, Ordering::SeqCst);
+}
+
+/// Uma leitura em andamento. O andamento some quando ela acaba, também por um erro no meio.
+struct Leitura {
+    /// É de uma prévia: pode ser largada no meio.
+    da_previa: bool,
+}
+
+impl Leitura {
+    fn comecar(da_previa: bool) -> Leitura {
+        // O pedido de largar é da leitura de antes: esta começa agora.
+        LARGADA.store(false, Ordering::SeqCst);
+        Leitura::dizer(Some(Andamento { lidos: 0, total: None }));
+        Leitura { da_previa }
+    }
+
+    fn continua(&self) -> Resultado<()> {
+        if self.da_previa && LARGADA.load(Ordering::SeqCst) {
+            return Err(Erro::validacao("A leitura dos arquivos parou, porque a escolha mudou."));
+        }
+        Ok(())
+    }
+
+    fn dizer(andamento: Option<Andamento>) {
+        *LEITURA.lock().unwrap_or_else(|e| e.into_inner()) = andamento;
+    }
+
+    fn lidos(&self, lidos: usize, total: usize) {
+        Leitura::dizer(Some(Andamento { lidos, total: Some(total) }));
+    }
+}
+
+impl Drop for Leitura {
+    fn drop(&mut self) {
+        Leitura::dizer(None);
+    }
 }
 
 /// T108 (texto R do proprietário, 21/11/2026): o que a nota de fornecedor é para Compras.
@@ -229,13 +297,22 @@ fn descricao_chave(it: &ItemXml) -> String {
 
 /// Chama `cada` com (nome do arquivo, conteúdo, erro de leitura) de todos os XMLs achados. O erro de leitura (não
 /// vazio) é o motivo de quem leu os arquivos: o pacote estragado, grande demais, o lote cortado (T080).
-fn cada_xml(entradas: &[String], mut cada: impl FnMut(&str, &str, &str)) -> Resultado<i64> {
+fn cada_xml(entradas: &[String], leitura: &Leitura, mut cada: impl FnMut(&str, &str, &str)) -> Resultado<i64> {
     let lista = arquivos::xmls(entradas)?;
-    let lidos = lista.len() as i64;
+    let quantos = lista.len() as i64;
+    // Os avisos sobre a pasta inteira vêm na lista, mas não são arquivos: não têm caminho.
+    let total = lista.iter().filter(|x| !x.caminho.is_empty()).count();
+    let mut lidos = 0;
+    leitura.lidos(lidos, total);
     for x in lista {
+        leitura.continua()?;
         cada(&x.nome, &x.texto, &x.erro);
+        if !x.caminho.is_empty() {
+            lidos += 1;
+            leitura.lidos(lidos, total);
+        }
     }
-    Ok(lidos)
+    Ok(quantos)
 }
 
 /// Vazio ou inválido: recusa com o requisito (a tela leva a Configurações › Loja).
@@ -314,11 +391,17 @@ fn acumular(lido: &mut Lido, chaves: &mut HashSet<String>, loja: &str, nota: &No
     true
 }
 
-fn ler_tudo(conn: &Connection, arquivos: &[String], compras: Option<&GanchoCompras>) -> Resultado<Lido> {
+fn ler_tudo(
+    conn: &Connection,
+    arquivos: &[String],
+    compras: Option<&GanchoCompras>,
+    da_previa: bool,
+) -> Resultado<Lido> {
     if arquivos.is_empty() {
         return Err(Erro::validacao("Escolha os arquivos XML, um .zip, um .rar ou uma pasta."));
     }
     let loja = cnpj_loja(conn)?;
+    let leitura = Leitura::comecar(da_previa);
     let mut lido = Lido::default();
     let mut chaves: HashSet<String> = HashSet::new();
     let mut falha: Option<Erro> = None;
@@ -328,7 +411,7 @@ fn ler_tudo(conn: &Connection, arquivos: &[String], compras: Option<&GanchoCompr
         use sha2::Digest;
         sha2::Sha256::new()
     };
-    let total = cada_xml(arquivos, |nome, xml, erro_de_leitura| {
+    let total = cada_xml(arquivos, &leitura, |nome, xml, erro_de_leitura| {
         {
             use sha2::Digest;
             assinatura.update(nome.as_bytes());
@@ -406,6 +489,7 @@ fn ler_tudo(conn: &Connection, arquivos: &[String], compras: Option<&GanchoCompr
         return Err(e);
     }
     lido.arquivos = total;
+    lido.andamento = Some(leitura);
     lido.assinatura = {
         use sha2::Digest;
         assinatura.finalize().into()
@@ -599,7 +683,7 @@ pub fn previa_com(conn: &Connection, e: &Entrada) -> Resultado<Previa> {
 
 /// T108: a prévia com as notas de compra que vão para Compras (o gancho é do módulo de Compras).
 pub fn previa_com_compras(conn: &Connection, e: &Entrada, compras: Option<&GanchoCompras>) -> Resultado<Previa> {
-    let lido = ler_tudo(conn, &e.arquivos, compras)?;
+    let lido = ler_tudo(conn, &e.arquivos, compras, true)?;
     previa_do_lido(conn, e, &lido)
 }
 
@@ -766,7 +850,7 @@ pub fn importar_com_compras(
     e: &Entrada,
     compras: Option<&GanchoCompras>,
 ) -> Resultado<Importado> {
-    let lido = ler_tudo(conn, &e.arquivos, compras)?;
+    let lido = ler_tudo(conn, &e.arquivos, compras, false)?;
     gravar_com(conn, dispositivo, usuario_id, e, &lido, compras)
 }
 
@@ -804,6 +888,9 @@ fn gravar_com(
                 }
                 outro => outro,
             })?;
+            // Nos outros caixas, a nota só aparece com todos os itens: faltando um, ela seria lançada sem ele, e a peça
+            // nunca entraria no estoque. Se a peça de um item ainda não pôde entrar lá, a nota espera por ela.
+            operacao_inteira::separar(conn)?;
             r.compras += 1;
         }
     }
@@ -855,6 +942,8 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
             reais.0.insert(plano.clone(), id);
             r.clientes += 1;
         }
+        // Para os outros caixas, cada cadastro é uma mudança: um que não possa entrar lá não segura os outros.
+        operacao_inteira::separar(conn)?;
     }
 
     // Etapa 2: os fornecedores que faltam; FI-2: quem já existe e passa a ser
@@ -877,6 +966,7 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
             reais.0.insert(plano.clone(), id);
             r.fornecedores += 1;
         }
+        operacao_inteira::separar(conn)?;
     }
 
     // Etapa 3: as peças das notas da loja.
@@ -968,6 +1058,8 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                 r.pecas += 1;
             }
         }
+        // A peça entra com o preço da nota: os outros caixas só a recebem com todos os preços dela.
+        operacao_inteira::separar(conn)?;
     }
 
     // Etapa 4: as peças das notas de fornecedor.
@@ -1034,24 +1126,13 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                 let mut f = ficha_do_item(conn, it, barras)?;
                 let custo = valor_unitario(it, true);
                 if custo > 0 {
-                    f.custo = numeros::escrever_dinheiro(custo);
-                    if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
-                        if p.lucro.is_empty() {
-                            p.lucro = "100".into();
-                        }
-                    }
+                    produtos::custo_da_nota(&mut f, custo);
                 } else {
                     f.preco_aberto = true;
                 }
                 let id = salvar_peca(conn, dispositivo, usuario_id, f)?;
                 reais.0.insert(plano.clone(), id.clone());
                 produtos::registrar_gtins_xml(conn, &id, &gtins_ficha)?;
-                if *ligar {
-                    if let Some(fid) = &fornecedor_id {
-                        ligar_fornecedor(conn, fid, codigo, &id)?;
-                        resolver_pendencias_do_item(conn, fid, codigo, &it.descricao, &id)?;
-                    }
-                }
                 auditoria::registrar(
                     conn,
                     dispositivo,
@@ -1061,10 +1142,19 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                     &id,
                     &["Cadastrada pelo XML de uma nota de compra".into()],
                 )?;
+                // Nos outros caixas, a peça e os preços dela não esperam pelo cadastro do fornecedor.
+                operacao_inteira::separar(conn)?;
+                if *ligar {
+                    if let Some(fid) = &fornecedor_id {
+                        ligar_fornecedor(conn, fid, codigo, &id)?;
+                        resolver_pendencias_do_item(conn, fid, codigo, &it.descricao, &id)?;
+                    }
+                }
                 r.pecas += 1;
             }
             DecisaoForn::Nada => {}
         }
+        operacao_inteira::separar(conn)?;
     }
     // A03b (lote 2, item 04): uma linha de auditoria por peça que JÁ existia e
     // recebeu GTIN novo, com os GTINs e as notas. Antes não ficava rastro.
@@ -1848,6 +1938,14 @@ pub struct MotivoPendencia {
     pub ja_abertas: i64,
 }
 
+/// Quantas peças que já existiam uma origem muda, e até 6 nomes (024 T118).
+#[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PecasQueMudam {
+    pub quantas: i64,
+    pub exemplos: Vec<String>,
+}
+
 /// O resumo das decisões: o mesmo na prévia e no resultado da importação.
 #[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -1858,6 +1956,10 @@ pub struct Resumo {
     /// Peças que JÁ existiam e recebem GTIN novo ou o código do fornecedor (A03b).
     pub pecas_que_mudam: i64,
     pub exemplos_pecas_que_mudam: Vec<String>,
+    /// 024 T118: as mesmas peças, pela origem que as muda: cada linha da prévia diz as dela. A que as duas mudam está
+    /// nas duas.
+    pub mudam_pela_loja: PecasQueMudam,
+    pub mudam_pelo_fornecedor: PecasQueMudam,
     /// Peças desativadas que a importação acha (pelo GTIN, pelo vínculo ou pela
     /// descrição). N06 (a): nada é gravado nelas; os itens vão para pendências
     /// (`peca_desativada`).
@@ -1952,7 +2054,7 @@ fn resumir(conn: &Connection, lido: &Lido, d: &Decisoes) -> Resultado<Resumo> {
             None => conta("fornecedor.nao_cadastrado", nome_pessoa(em)),
         }
     }
-    let mut que_mudam: Vec<String> = Vec::new();
+    let (mut pela_loja, mut pelo_fornecedor): (Vec<String>, Vec<String>) = Default::default();
     let mut desativadas: Vec<String> = Vec::new();
     let muda = |pid: &str, que_mudam: &mut Vec<String>| {
         if !pid.starts_with(PLANEJADO) && !que_mudam.iter().any(|p| p == pid) {
@@ -1986,7 +2088,7 @@ fn resumir(conn: &Connection, lido: &Lido, d: &Decisoes) -> Resultado<Resumo> {
                     conta("loja.ja", String::new());
                 } else {
                     conta("loja.ja_gtin_novo", desc);
-                    muda(pid, &mut que_mudam);
+                    muda(pid, &mut pela_loja);
                 }
             }
             DecisaoLoja::Existente { pid: None, .. } => conta("loja.ja", String::new()),
@@ -2013,7 +2115,7 @@ fn resumir(conn: &Connection, lido: &Lido, d: &Decisoes) -> Resultado<Resumo> {
             DecisaoForn::PeloGtin { pid, ligar, gtins_novos } => {
                 conta(if *ligar { "forn.ja_pelo_gtin_liga" } else { "forn.ja_pelo_gtin" }, desc);
                 if *ligar || !gtins_novos.is_empty() {
-                    muda(pid, &mut que_mudam);
+                    muda(pid, &mut pelo_fornecedor);
                 }
             }
             DecisaoForn::PeloVinculo { pid, gtins_novos, .. } => {
@@ -2021,13 +2123,13 @@ fn resumir(conn: &Connection, lido: &Lido, d: &Decisoes) -> Resultado<Resumo> {
                     conta("forn.ja_pelo_vinculo", String::new());
                 } else {
                     conta("forn.ja_pelo_vinculo_gtin_novo", desc);
-                    muda(pid, &mut que_mudam);
+                    muda(pid, &mut pelo_fornecedor);
                 }
             }
             DecisaoForn::MesmaDescricao { pid, gtins_novos } => {
                 conta("forn.mesma_descricao", desc);
                 if !gtins_novos.is_empty() {
-                    muda(pid, &mut que_mudam);
+                    muda(pid, &mut pelo_fornecedor);
                 }
             }
             DecisaoForn::Nova { ligar, .. } => {
@@ -2056,6 +2158,12 @@ fn resumir(conn: &Connection, lido: &Lido, d: &Decisoes) -> Resultado<Resumo> {
         }
         Ok(v)
     };
+    let da_origem = |ids: &[String]| -> Resultado<PecasQueMudam> {
+        Ok(PecasQueMudam { quantas: ids.len() as i64, exemplos: nomes(ids)? })
+    };
+    let (mudam_pela_loja, mudam_pelo_fornecedor) = (da_origem(&pela_loja)?, da_origem(&pelo_fornecedor)?);
+    let mut que_mudam = pela_loja;
+    pelo_fornecedor.iter().for_each(|pid| muda(pid, &mut que_mudam));
     let categorias = CATEGORIAS
         .iter()
         .filter_map(|(c, t)| {
@@ -2082,6 +2190,8 @@ fn resumir(conn: &Connection, lido: &Lido, d: &Decisoes) -> Resultado<Resumo> {
         pendencias_por_motivo,
         pecas_que_mudam: que_mudam.len() as i64,
         exemplos_pecas_que_mudam: nomes(&que_mudam)?,
+        mudam_pela_loja,
+        mudam_pelo_fornecedor,
         pecas_desativadas: desativadas.len() as i64,
         exemplos_pecas_desativadas: nomes(&desativadas)?,
     })
@@ -2201,6 +2311,9 @@ pub struct ResolverPendencia {
     pub unidade: String,
     /// R6: o motivo de "descartar".
     pub motivo: String,
+    /// 024 T119: a impressão da pendência que a pessoa viu (`xml_pendencia_abrir`). Se os cadastros mudaram desde então, nada
+    /// é gravado. Vazia: não confere.
+    pub impressao: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -2208,6 +2321,15 @@ pub struct ResolverPendencia {
 pub struct PendenciaResolvida {
     pub produto_id: String,
     pub pendentes: i64,
+    /// 024 T011: o lote de um item desta resolução, para o "Desfazer" (`xml_lote_desfazer`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub lote_id: String,
+    /// 024 T119: o que foi feito do código do fornecedor ("ligado", "codigo_nao_ligado"…), como no item do lote.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ligacao: String,
+    /// 024 T119: a peça que tinha o código, quando ele passou dela para a escolhida.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub saiu_de: String,
 }
 
 /// Quantas pendências de identificação estão abertas; 0 se a leitura falhar
@@ -2246,19 +2368,39 @@ pub(crate) fn motivo_legivel(motivo: &str) -> &'static str {
         }
         // 016 T031 (D1 e R1): os motivos que só a triagem dá.
         "codigo_original" => "O código do fornecedor é o código original de uma peça cadastrada: confira se é ela",
-        "certeza_desfeita" => "A ligação automática desta peça foi desfeita: confira antes de ligar de novo",
+        "certeza_desfeita" => "A ligação desta peça foi desfeita: confira antes de ligar de novo",
         _ => "Peça ainda não identificada no cadastro para este fornecedor",
     }
 }
 
 pub fn listar_pendencias(conn: &Connection) -> Resultado<Vec<PendenciaXml>> {
+    pendencias_abertas(conn, None)
+}
+
+/// Uma peça parecida, como a tela a mostra. `None`: não existe mais.
+pub(crate) fn candidata(conn: &Connection, id: &str) -> Resultado<Option<CandidatoPendencia>> {
+    Ok(conn
+        .query_row("SELECT codigo, nome, marca, codigo_barras FROM produto WHERE id = ?1", [id], |l| {
+            Ok(CandidatoPendencia {
+                id: id.to_string(),
+                codigo: l.get(0)?,
+                nome: l.get(1)?,
+                marca: l.get(2)?,
+                codigo_barras: l.get(3)?,
+            })
+        })
+        .optional()?)
+}
+
+/// As pendências que esperam uma decisão, com os dados do XML: todas ou só a `so_esta`.
+pub(crate) fn pendencias_abertas(conn: &Connection, so_esta: Option<&str>) -> Resultado<Vec<PendenciaXml>> {
     let mut stmt = conn.prepare(
         "SELECT id, COALESCE(fornecedor_id, ''), fornecedor_documento, fornecedor_nome, chave_nfe, numero_nfe,
                 emissao_nfe, codigo_fornecedor, gtin_comercial, origem_comercial, gtin_tributavel, origem_tributavel,
                 gtins_json, descricao, ncm, cest, cfop, unidade, quantidade, valor_unitario, motivo, candidatos_json,
                 criado_em
            FROM xml_pendencia_identificacao
-          WHERE situacao = 'pendente'
+          WHERE situacao = 'pendente' AND (?1 IS NULL OR id = ?1)
           ORDER BY criado_em DESC, id ASC",
     )?;
     /// A linha da pendência como a lista lê (A16: no lugar da tupla de 23 campos).
@@ -2288,7 +2430,7 @@ pub fn listar_pendencias(conn: &Connection) -> Resultado<Vec<PendenciaXml>> {
         criado_em: String,
     }
     let rows: Vec<LinhaPendente> = stmt
-        .query_map([], |l| {
+        .query_map([so_esta], |l| {
             Ok(LinhaPendente {
                 id: l.get(0)?,
                 fornecedor_id: l.get(1)?,
@@ -2350,14 +2492,7 @@ pub fn listar_pendencias(conn: &Connection) -> Resultado<Vec<PendenciaXml>> {
         let ids_cand: Vec<String> = serde_json::from_str(&candidatos_json).unwrap_or_default();
         let mut candidatos = Vec::new();
         for cid in ids_cand {
-            if let Some((codigo, nome, marca, codigo_barras)) = conn
-                .query_row("SELECT codigo, nome, marca, codigo_barras FROM produto WHERE id = ?1", [&cid], |l| {
-                    Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
-                })
-                .optional()?
-            {
-                candidatos.push(CandidatoPendencia { id: cid, codigo, nome, marca, codigo_barras });
-            }
+            candidatos.extend(candidata(conn, &cid)?);
         }
         lista.push(PendenciaXml {
             id,
@@ -2401,8 +2536,7 @@ pub(crate) struct DadosDoXml<'a> {
 
 /// A ficha da peça nova a partir do item do XML (a pendência resolvida como "nova" e o lote de peças novas, T032): o
 /// nome (120 caracteres; vazio vira "Peça sem nome"), a unidade, o NCM e o CEST válidos, a origem, o monofásico, e o
-/// custo do XML com o lucro padrão da tabela 1 (D8). Custo 0 nasce com o preço na hora da venda. O estoque é o da
-/// ficha nova (0). Os códigos de barras ficam com quem chama.
+/// custo do XML, com o lucro sugerido de cada tabela. Estoque zero. Quem chama cuida dos códigos de barras.
 pub(crate) fn ficha_do_xml(conn: &Connection, nome: &str, x: &DadosDoXml) -> Resultado<produtos::ProdutoFicha> {
     let mut f = produtos::ficha_nova(conn)?;
     f.nome = texto::limpar(nome).chars().take(120).collect();
@@ -2421,12 +2555,7 @@ pub(crate) fn ficha_do_xml(conn: &Connection, nome: &str, x: &DadosDoXml) -> Res
     }
     f.monofasico = x.cst_pis == "04";
     if x.valor_unitario > 0 {
-        f.custo = numeros::escrever_dinheiro(x.valor_unitario);
-        if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
-            if p.lucro.is_empty() {
-                p.lucro = "100".into();
-            }
-        }
+        produtos::custo_da_nota(&mut f, x.valor_unitario);
     } else {
         // Achado 1 (Crítico): item sem custo (bonificação/brinde) nasce com preço na hora da venda.
         f.preco_aberto = true;
@@ -2434,32 +2563,105 @@ pub(crate) fn ficha_do_xml(conn: &Connection, nome: &str, x: &DadosDoXml) -> Res
     Ok(f)
 }
 
-/// 016 T032: a peça salva pelo mesmo caminho da importação (o código ou o código de barras recusados saem).
+/// O código de barras com que a peça nova nasce: o do XML, se for um GTIN e nenhuma outra peça o tiver.
+pub(crate) fn barras_propostas(conn: &Connection, do_xml: &str) -> Resultado<String> {
+    let serve = gtin::gtin_valido(do_xml) && matches!(peca_por_gtins_inequivoco(conn, &[], do_xml)?, BuscaId::Nenhum);
+    Ok(if serve { do_xml.to_string() } else { String::new() })
+}
+
+/// Alguma peça, que não `id`, já tem este código, no código de barras ou num GTIN?
+fn de_outra_peca(conn: &Connection, id: &str, codigo: &str) -> Resultado<bool> {
+    Ok(conn
+        .query_row(crate::catalogo::codigos::SQL_GTIN_DE_OUTRA_PECA, params![id, codigo], |_| Ok(true))
+        .optional()?
+        .unwrap_or(false))
+}
+
+/// 024 T119: os GTINs da nota que já são de outra peça não entram na ficha (um código, uma peça), como no
+/// `registrar_gtins_xml`. Aqui só há os da nota: o código de barras que a pessoa escreveu, o salvar da ficha confere e diz
+/// de que peça é.
+fn sem_os_de_outras_pecas(conn: &Connection, f: &mut produtos::ProdutoFicha) -> Resultado<()> {
+    let mut ficam = Vec::with_capacity(f.gtins.len());
+    for g in std::mem::take(&mut f.gtins) {
+        // Na forma em que a ficha o grava.
+        let limpo = gtin::limpar_codigo_barras(&g.gtin);
+        if limpo.is_empty() || !de_outra_peca(conn, &f.id, &limpo)? {
+            ficam.push(g);
+        }
+    }
+    f.gtins = ficam;
+    Ok(())
+}
+
+/// 016 T032: a peça salva pelo mesmo caminho da importação (o código ou o código de barras recusados saem). 024 T119: os
+/// GTINs da nota que já são de outra peça não entram.
 pub(crate) fn salvar_peca_do_xml(
     conn: &Connection,
     dispositivo: &str,
     usuario_id: &str,
-    f: produtos::ProdutoFicha,
+    mut f: produtos::ProdutoFicha,
 ) -> Resultado<String> {
+    sem_os_de_outras_pecas(conn, &mut f)?;
     salvar_peca(conn, dispositivo, usuario_id, f)
 }
 
+/// O código do fornecedor que a resolução liga à peça: o corrigido por quem usa, ou o da nota.
+pub(crate) fn codigo_para_ligar(d: &ResolverPendencia, da_nota: &str) -> String {
+    let corrigido = texto::limpar(&d.codigo_fornecedor);
+    if d.corrigir || !corrigido.is_empty() {
+        corrigido
+    } else {
+        da_nota.trim().to_string()
+    }
+}
+
+/// Resolve a pendência sem lote, e por isso sem "Desfazer". As telas usam o `lote::resolver_uma`.
 pub fn resolver_pendencia(
     conn: &Connection,
     dispositivo: &str,
     usuario_id: &str,
     d: &ResolverPendencia,
 ) -> Resultado<PendenciaResolvida> {
+    resolver_no_lote(conn, dispositivo, usuario_id, d, None)
+}
+
+/// O lote de uma resolução. `codigo`: o que fazer do código do fornecedor (024 T119), pela mesma regra do assistente. Sem ela
+/// (quem pediu não viu a triagem de agora), a peça escolhida fica com o código, e a nova não toma o de outra.
+pub(crate) struct NoLote<'a> {
+    pub id: &'a str,
+    pub codigo: Option<RegraDoCodigo>,
+}
+#[derive(Clone, Copy)]
+pub(crate) struct RegraDoCodigo {
+    /// Falso: o código da nota serve a mais de uma peça e fica sem ligar.
+    pub liga: bool,
+    pub ja_ligado: crate::catalogo::codigos::JaLigado,
+    /// O código que já é de outra peça impede a peça nova (a pessoa o escreveu); senão, ele fica com a outra.
+    pub recusa_o_de_outra: bool,
+}
+
+/// A resolução de uma pendência. Com `lote`, ela e as iguais de outras notas ficam com o número do lote.
+pub(crate) fn resolver_no_lote(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    d: &ResolverPendencia,
+    lote: Option<&NoLote>,
+) -> Resultado<PendenciaResolvida> {
+    let lote_id = lote.map(|l| l.id);
     if d.id.trim().is_empty() {
         return Err(Erro::validacao("Escolha a pendência de identificação."));
     }
     // R6 (D-AUD-5): descartar, com o motivo (a permissão do gerente é conferida no comando).
     if d.acao == "descartar" {
-        crate::compras::pendencias::descartar(conn, dispositivo, usuario_id, &d.id, &d.motivo)?;
+        crate::compras::pendencias::descartar_no_lote(conn, dispositivo, usuario_id, &d.id, &d.motivo, lote_id)?;
         // 016 (R1.33): o mesmo número do aviso e do selo (sem as disputas).
         return Ok(PendenciaResolvida {
             produto_id: String::new(),
             pendentes: crate::compras::pendencias::contar_para_assistente(conn)?,
+            lote_id: lote_id.unwrap_or_default().to_string(),
+            ligacao: String::new(),
+            saiu_de: String::new(),
         });
     }
     /// A pendência como a resolução lê (A16: no lugar da tupla de 16 campos).
@@ -2568,13 +2770,11 @@ pub fn resolver_pendencia(
             return Err(Erro::campo("codigoFornecedor", "O código no fornecedor precisa ter letras ou números."));
         }
     }
-    let cod_para_vincular = if d.corrigir || !cod_forn_corrigido.is_empty() {
-        cod_forn_corrigido.as_str()
-    } else {
-        codigo_fornecedor.trim()
-    };
+    let cod_para_vincular = codigo_para_ligar(d, &codigo_fornecedor);
+    let cod_para_vincular = cod_para_vincular.as_str();
     // V2-4: nunca transferir vínculo de outra peça em silêncio ao criar nova peça (com ou sem `corrigir`).
-    if acao == "nova" && !cod_para_vincular.is_empty() {
+    let regra = lote.and_then(|l| l.codigo);
+    if acao == "nova" && regra.is_none_or(|r| r.recusa_o_de_outra) && !cod_para_vincular.is_empty() {
         if let Some(fid_ref) = &fid {
             let comp = texto::compactar(cod_para_vincular);
             if let Some((outra_id, _)) = crate::catalogo::codigos::vinculo_do_fornecedor(conn, fid_ref, &comp)? {
@@ -2594,9 +2794,16 @@ pub fn resolver_pendencia(
     }
 
     let orig_barras = gtin::limpar_codigo_barras(&gtin_comercial);
+    let proposto = gtin::limpar_codigo_barras(&barras_propostas(conn, fallback)?);
     // T087 (revisão): a mesma limpeza da ficha; o traço do código que não é GTIN ("ABC-12345") fica.
     let barras_corrigido = gtin::limpar_codigo_barras(&d.codigo_barras);
-    let barras_alterado = d.corrigir && barras_corrigido != orig_barras;
+    // 024 T119: quem mandou a impressão viu o proposto. Se o deixou como estava, não mudou nada, e os outros GTINs do XML ficam.
+    // Com a impressão, "alterado" é diferente do que ela viu no campo: apagar o proposto é alterar, mesmo quando ele veio
+    // do GTIN tributável (sem o comercial na nota), e nenhum código da nota volta por trás.
+    let viu_o_proposto = !d.impressao.is_empty() && barras_corrigido == proposto;
+    let barras_alterado =
+        d.corrigir && barras_corrigido != if d.impressao.is_empty() { orig_barras.as_str() } else { proposto.as_str() };
+    let unidade_corrigida = texto::limpar(&d.unidade);
     if d.corrigir && acao == "nova" {
         // Achado 3b + V2-3: só descarta GTINs adicionais/tributáveis do XML se o usuário
         // efetivamente alterou ou limpou o código de barras; se manteve o mesmo GTIN
@@ -2604,12 +2811,13 @@ pub fn resolver_pendencia(
         if barras_alterado {
             gtins_ficha.clear();
         }
+        // 024 T119: quem viu a proposta e apagou a unidade não quis a do XML de volta.
+        if unidade_corrigida.is_empty() && !d.impressao.is_empty() {
+            return Err(Erro::campo("unidade", "Escolha a unidade."));
+        }
         if !barras_corrigido.is_empty() {
             // T087 (D-T087): o código que não é GTIN é aceito (a peça nova o guarda e o marca "Cód.não-GTIN"); o
-            // repetido em outra peça, mesmo escrito diferente, o salvar da ficha recusa.
-            if peca_por_barras(conn, &barras_corrigido)?.is_some() {
-                return Err(Erro::campo("codigoBarras", "Este código de barras já está cadastrado em outra peça."));
-            }
+            // repetido em outra peça, mesmo escrito diferente, o salvar da ficha recusa e diz de que peça ele é.
             if barras_alterado || !gtins_ficha.iter().any(|g| g.gtin == barras_corrigido) {
                 gtins_ficha.insert(
                     0,
@@ -2645,7 +2853,6 @@ pub fn resolver_pendencia(
             );
         }
     }
-    let unidade_corrigida = texto::limpar(&d.unidade);
     let houve_correcao = d.corrigir
         || !nome_corrigido.is_empty()
         || !cod_forn_corrigido.is_empty()
@@ -2678,9 +2885,8 @@ pub fn resolver_pendencia(
         }
         "nova" => {
             let nome_base = if !nome_corrigido.is_empty() { &nome_corrigido } else { &descricao };
-            let unidade_xml = if !unidade_corrigida.is_empty() { &unidade_corrigida } else { &unidade };
             let dados = DadosDoXml {
-                unidade: unidade_xml,
+                unidade: &unidade,
                 ncm: &ncm,
                 cest: &cest,
                 origem_fiscal,
@@ -2688,14 +2894,26 @@ pub fn resolver_pendencia(
                 valor_unitario,
             };
             let mut f = ficha_do_xml(conn, nome_base, &dados)?;
-            if d.corrigir || !barras_corrigido.is_empty() {
-                f.codigo_barras = barras_corrigido.clone();
-            } else if !fallback.is_empty() && gtin::gtin_valido(fallback) && peca_por_barras(conn, fallback)?.is_none()
-            {
-                f.codigo_barras = fallback.to_string();
+            // 024 T119: a unidade e o código de barras que a pessoa escreveu entram como na ficha: valem como estão ou são
+            // recusados no campo, e nada é gravado. Nunca mudam nem saem sem ela saber.
+            if !unidade_corrigida.is_empty() {
+                f.unidade = unidade_corrigida;
+            }
+            if let Some(g) = crate::compras::nome_proposto::separar_codigo_grudado(&descricao) {
+                f.codigo_original = g.codigo.to_string();
             }
             f.gtins = gtins_ficha.clone();
-            salvar_peca(conn, dispositivo, usuario_id, f)?
+            if viu_o_proposto || !(d.corrigir || !barras_corrigido.is_empty()) {
+                // Ninguém escreveu o código: o da nota entra se puder, como no lote do assistente.
+                if gtin::gtin_valido(fallback) && peca_por_barras(conn, fallback)?.is_none() {
+                    f.codigo_barras = fallback.clone();
+                }
+                salvar_peca_do_xml(conn, dispositivo, usuario_id, f)?
+            } else {
+                f.codigo_barras = barras_corrigido.clone();
+                sem_os_de_outras_pecas(conn, &mut f)?;
+                produtos::salvar(conn, dispositivo, usuario_id, &f)?
+            }
         }
         _ => {
             return Err(Erro::validacao("Escolha se quer associar a uma peça existente ou cadastrar como peça nova."));
@@ -2705,17 +2923,20 @@ pub fn resolver_pendencia(
     // Garante o vínculo do fornecedor (se houver fornecedor identificado e código válido) e os GTINs.
     if let Some(fid) = &fid {
         let compacto = texto::compactar(cod_para_vincular);
-        if !compacto.is_empty() {
-            let ja_ligado = if acao == "nova" {
-                crate::catalogo::codigos::JaLigado::Manter
-            } else {
-                crate::catalogo::codigos::JaLigado::PassarPeca
+        if regra.is_none_or(|r| r.liga) && !compacto.is_empty() {
+            let ja_ligado = match regra {
+                Some(r) => r.ja_ligado,
+                None if acao == "nova" => crate::catalogo::codigos::JaLigado::Manter,
+                None => crate::catalogo::codigos::JaLigado::PassarPeca,
             };
             crate::catalogo::codigos::vincular_fornecedor(conn, fid, cod_para_vincular, &produto_id, 1000, ja_ligado)?;
             produtos::atualizar_indice_busca(conn, &produto_id)?;
         }
     }
-    if !(d.corrigir && acao == "nova" && barras_alterado) {
+    // 024 T119: na peça nova da aba (com a impressão), os GTINs da nota já entraram pela ficha, como no lote do assistente;
+    // o `registrar_gtins_xml` ainda faria de um deles o código de barras, que a pessoa não viu no campo.
+    let gtins_pela_ficha = acao == "nova" && (!d.impressao.is_empty() || (d.corrigir && barras_alterado));
+    if !gtins_pela_ficha {
         produtos::registrar_gtins_xml(conn, &produto_id, &gtins_ficha)?;
     }
 
@@ -2744,8 +2965,28 @@ pub fn resolver_pendencia(
     } else {
         crate::compras::pendencias::marcar_resolvida(conn, &d.id, &produto_id, &agora)?;
     }
+    if let Some(lote) = lote_id {
+        let como = if acao == "nova" { "criar" } else { "ligar" };
+        marcar_resolvida_no_lote(conn, &d.id, &produto_id, lote, como, usuario_id, dispositivo)?;
+    }
     if let Some(fid) = &fid {
-        resolver_pendencias_do_item(conn, fid, &codigo_fornecedor, &descricao, &produto_id)?;
+        match lote_id {
+            Some(lote) => {
+                let esta = BTreeSet::from([d.id.as_str()]);
+                resolver_irmas_no_lote(
+                    conn,
+                    fid,
+                    &codigo_fornecedor,
+                    &descricao,
+                    &produto_id,
+                    lote,
+                    usuario_id,
+                    dispositivo,
+                    &esta,
+                )?;
+            }
+            None => resolver_pendencias_do_item(conn, fid, &codigo_fornecedor, &descricao, &produto_id)?,
+        }
     }
 
     auditoria::registrar(
@@ -2770,11 +3011,16 @@ pub fn resolver_pendencia(
             if cod_para_vincular.is_empty() { "—" } else { cod_para_vincular }
         )],
     )?;
+    // Nos outros caixas, a peça só aparece com os preços e a ligação dela. (Daqui em diante, só muda o que é deste caixa.)
+    operacao_inteira::separar_inteira(conn)?;
 
     // 016 (R1.33): o mesmo número do aviso e do selo (sem as disputas).
     Ok(PendenciaResolvida {
         produto_id,
         pendentes: crate::compras::pendencias::contar_para_assistente(conn).unwrap_or(0),
+        lote_id: lote_id.unwrap_or_default().to_string(),
+        ligacao: String::new(),
+        saiu_de: String::new(),
     })
 }
 
@@ -2787,17 +3033,17 @@ pub use comandos::COMANDOS;
 mod comandos {
     use serde_json::{json, Value};
 
-    use crate::despacho::{ler, marcar_feita, Classe, Comando, Pedido};
+    use crate::despacho::{ler, Classe, Comando, Pedido};
     use crate::erro::Resultado;
     use crate::{importar, requisitos};
 
     // T108 (texto R): o `importar_previa` e o `importar_cadastros` foram para os comandos de Compras (`compras::
     // comandos`), com o mesmo nome, entrada, resposta e permissão: eles também levam as notas de compra a Compras,
     // e só o módulo de Compras conhece as regras dele (este módulo não depende dele).
+    // 024 T011: o `xml_pendencia_resolver` foi para os comandos do lote, do mesmo jeito e pelo mesmo motivo.
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "arquivos_conferir", classe: Classe::Leitura, funcao: arquivos_conferir },
         Comando { nome: "xml_pendencias_listar", classe: Classe::Leitura, funcao: xml_pendencias_listar },
-        Comando { nome: "xml_pendencia_resolver", classe: Classe::Caixa, funcao: xml_pendencia_resolver },
     ];
 
     fn arquivos_conferir(_p: &mut Pedido, dados: Value) -> Resultado<Value> {
@@ -2807,29 +3053,6 @@ mod comandos {
 
     fn xml_pendencias_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
         Ok(json!(importar::listar_pendencias(p.conn)?))
-    }
-
-    fn xml_pendencia_resolver(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: importar::ResolverPendencia = ler(dados)?;
-        // R6 (D-AUD-5) e DP-13 (alternativa recomendada): descartar a pendência é do gerente, com motivo. O motivo
-        // vazio é recusado antes de pedir a senha (B-N1 da revisão R2: o gerente não digita a senha à toa).
-        if d.acao == "descartar" {
-            let motivo = crate::texto::limpar(&d.motivo);
-            if motivo.is_empty() {
-                return Err(crate::erro::Erro::campo("motivo", "Diga por que descartar esta pendência."));
-            }
-            // B-R3-3 da revisão R3: o motivo comprido também é recusado antes da senha.
-            if crate::texto::tamanho(&motivo) > 200 {
-                return Err(crate::erro::Erro::campo("motivo", "Use no máximo 200 letras."));
-            }
-            p.exigir("pendencia_xml")?;
-        }
-        let tx = p.conn.transaction()?;
-        let r = importar::resolver_pendencia(&tx, p.disp, p.usuario_id, &d)?;
-        let resposta = json!(r);
-        marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
-        tx.commit()?;
-        Ok(resposta)
     }
 }
 
@@ -3071,6 +3294,128 @@ mod testes {
             .map(|x| x.unwrap())
             .collect();
         assert_eq!(nomes, ["PECA AAA", "PECA BBB", "PECA CCC"], "uma peça por descrição, sem a AAA repetida");
+    }
+
+    /// 024 T118 (B1 da volta 1): nenhuma peça que já existe muda sem a prévia dizer qual, e por qual das duas origens. O
+    /// que cada origem anuncia é conferido no banco: também a peça já ligada que ganha outro código de barras, e a do
+    /// código repetido, achada pela descrição.
+    #[test]
+    fn t118_a_previa_diz_por_origem_cada_peca_que_muda() {
+        const FORN: &str = "11222333000181";
+        let g: Vec<String> = (1..=6).map(|n| ean13(789_100_000_000 + n)).collect();
+        let item = |codigo: &str, descricao: &str, gtins: &[&String]| ItemXml {
+            codigo: codigo.into(),
+            descricao: descricao.into(),
+            gtins: gtins
+                .iter()
+                .map(|g| nfe_xml::GtinXml { codigo: g.to_string(), tipo: "comercial".into(), origem: "cEAN".into() })
+                .collect(),
+            quantidade: 1000,
+            valor_produtos: 5000,
+            ..Default::default()
+        };
+        let do_fornecedor = [
+            // Código repetido: entram nas peças de mesma descrição; só a primeira traz um GTIN.
+            item("R1", "CORREIA", &[&g[2]]),
+            item("R1", "TENSOR", &[]),
+            // Já ligada ao X1: o segundo código de barras é novo.
+            item("X1", "FILTRO DE OLEO", &[&g[0], &g[1]]),
+            // Achada pelo GTIN que a nota da loja traz: só o código do fornecedor é novo.
+            item("X3", "VELA DO FORNECEDOR", &[&g[3]]),
+            // O mesmo GTIN novo nas duas origens: vale uma vez, pela loja; sem ela, pelo fornecedor.
+            item("X4", "PASTILHA", &[&g[4]]),
+            // Nada muda.
+            item("X5", "AMORTECEDOR", &[&g[5]]),
+        ];
+        let da_loja = [item("LJ1", "VELA", &[&g[3]]), item("LJ2", "PASTILHA", &[&g[4]])];
+        // As peças que mudaram no banco com estas opções, e o que a prévia tinha dito: (mudaram, loja, fornecedor).
+        let caso = |pecas_loja: bool, pecas_fornecedor: bool, codigos: &[&str]| {
+            let b = Banco::em_memoria().unwrap();
+            let (c, d) = (&b.conn, b.dispositivo.as_str());
+            let u = usuarios::criar(c, d, "Maria", "1234", true).unwrap().id;
+            crate::faixas::comecar_loja(c).unwrap();
+            config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
+            let em = Emitente { documento: FORN.into(), nome: "FORNECEDOR DE TESTE".into(), ..Default::default() };
+            let (fid, _) = crate::pessoas::garantir_pela_nota(c, d, &u, &em, false, "teste").unwrap();
+            let mut pecas = Vec::new();
+            for (nome, codigo, barras, ligada) in [
+                ("CORREIA", "", "", ""),
+                ("TENSOR", "", "", ""),
+                ("FILTRO DE OLEO", "", g[0].as_str(), "X1"),
+                ("VELA", "LJ1", "", ""),
+                ("PASTILHA", "LJ2", "", "X4"),
+                ("AMORTECEDOR", "", g[5].as_str(), "X5"),
+            ] {
+                let mut f = produtos::ficha_nova(c).unwrap();
+                f.nome = nome.into();
+                f.codigo_barras = barras.into();
+                if !codigo.is_empty() {
+                    f.codigo = codigo.into();
+                }
+                f.precos[0].preco = "10,00".into();
+                let id = produtos::salvar(c, d, &u, &f).unwrap();
+                if !ligada.is_empty() {
+                    let ja = crate::catalogo::codigos::JaLigado::Manter;
+                    crate::catalogo::codigos::vincular_fornecedor(c, &fid, ligada, &id, 1000, ja).unwrap();
+                }
+                pecas.push((id, nome.to_string()));
+            }
+            let mut lido = Lido::default();
+            lido.fornecedores.insert(FORN.into(), (em, "2026-11-01".into()));
+            let entra = |it: &&ItemXml| codigos.is_empty() || codigos.contains(&it.codigo.as_str());
+            for it in do_fornecedor.iter().filter(entra) {
+                let chave = (FORN.to_string(), it.codigo.clone(), descricao_chave(it));
+                lido.pecas_fornecedor.insert(chave, (it.clone(), "2026-11-01".into()));
+            }
+            for it in da_loja.iter().filter(entra) {
+                lido.pecas_loja.insert((it.codigo.clone(), descricao_chave(it)), (it.clone(), "2026-11-01".into()));
+            }
+            let e = Entrada { fornecedores: true, pecas_loja, pecas_fornecedor, ..Default::default() };
+            // Os códigos que já eram dela (o de barras da ficha também) e quantos fornecedores ela tem.
+            let foto = |id: &str| -> (BTreeSet<String>, i64) {
+                let sql = "SELECT gtin FROM produto_gtin WHERE produto_id = ?1 AND gtin <> ''
+                           UNION SELECT codigo_barras FROM produto WHERE id = ?1 AND codigo_barras <> ''";
+                let mut q = c.prepare(sql).unwrap();
+                let codigos = q.query_map([id], |l| l.get(0)).unwrap().map(|x| x.unwrap()).collect();
+                let vinculos = "SELECT COUNT(*) FROM produto_fornecedor WHERE produto_id = ?1";
+                (codigos, c.query_row(vinculos, [id], |l| l.get(0)).unwrap())
+            };
+            let antes: Vec<_> = pecas.iter().map(|(id, _)| foto(id)).collect();
+            let p = previa_do_lido(c, &e, &lido).unwrap();
+            let r = gravar(c, d, &u, &e, &lido).unwrap();
+            assert_eq!(p.resumo, r.resumo);
+            let mudaram: BTreeSet<String> = pecas
+                .iter()
+                .zip(antes)
+                .filter(|((id, _), era)| foto(id) != *era)
+                .map(|((_, n), _)| n.clone())
+                .collect();
+            let ditas = |o: &PecasQueMudam| {
+                assert_eq!(o.quantas, o.exemplos.len() as i64);
+                o.exemplos.iter().cloned().collect::<BTreeSet<_>>()
+            };
+            let (loja, fornecedor) = (ditas(&p.resumo.mudam_pela_loja), ditas(&p.resumo.mudam_pelo_fornecedor));
+            let todas: BTreeSet<String> = loja.union(&fornecedor).cloned().collect();
+            assert_eq!(todas, mudaram, "loja {pecas_loja}, fornecedor {pecas_fornecedor}: o dito e o feito");
+            assert_eq!(p.resumo.pecas_que_mudam, todas.len() as i64, "a que muda pelas duas origens é uma só");
+            (p, loja.into_iter().collect::<Vec<_>>(), fornecedor.into_iter().collect::<Vec<_>>())
+        };
+        // A prova do parecer: só a peça já ligada, sem nenhuma nova. A tela recebe o nome dela.
+        let (p, loja, fornecedor) = caso(true, true, &["X1"]);
+        assert_eq!((p.pecas_fornecedor_novas, loja.len(), fornecedor), (0, 0, vec!["FILTRO DE OLEO".to_string()]));
+        let json = serde_json::to_value(&p).unwrap();
+        assert_eq!(json["mudamPeloFornecedor"], serde_json::json!({ "quantas": 1, "exemplos": ["FILTRO DE OLEO"] }));
+        assert_eq!(json["mudamPelaLoja"], serde_json::json!({ "quantas": 0, "exemplos": [] }));
+
+        let ditas = |l: bool, f: bool| {
+            let (_, loja, fornecedor) = caso(l, f, &[]);
+            (loja.join(", "), fornecedor.join(", "))
+        };
+        let esperado = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(ditas(true, true), esperado("PASTILHA, VELA", "CORREIA, FILTRO DE OLEO, VELA"));
+        assert_eq!(ditas(true, false), esperado("PASTILHA, VELA", ""));
+        assert_eq!(ditas(false, true), esperado("", "CORREIA, FILTRO DE OLEO, PASTILHA"));
+        assert_eq!(ditas(false, false), esperado("", ""));
     }
 
     /// EAN-13 com o dígito certo.

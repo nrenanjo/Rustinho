@@ -3,6 +3,7 @@
 //! Parte do `troca::sync` (passo 5.1: o texto veio do sync.rs sem mudança,
 //! fora a visibilidade `pub(super)`, que tem o mesmo alcance de antes).
 
+use super::grupo::{self, TEXTO_MUDANCA_INVALIDA, TEXTO_PENDENCIA_DE_ANTES, TEXTO_PENDENCIA_RENOVADA};
 use super::*;
 use crate::dados::esquema::Derivado;
 
@@ -107,7 +108,7 @@ pub(super) fn frase_do_lote(e: &rusqlite::Error) -> &'static str {
 
 /// O que está pendente agora: registros, operações e motivos (para decidir
 /// se uma alteração que chega depende de algo pendente).
-#[derive(Default)]
+#[derive(Default, Clone, PartialEq, Eq)]
 pub(super) struct Pendentes {
     pub(super) registros: std::collections::HashSet<(String, String)>,
     pub(super) operacoes: std::collections::HashSet<String>,
@@ -138,6 +139,19 @@ impl Pendentes {
         }
     }
 
+    /// Os registros de uma mudança inteira que ficou pendente (veja `grupo`).
+    pub(super) fn juntar_operacao(&mut self, conn: &Connection, op: &str) -> Resultado<()> {
+        self.operacoes.insert(op.to_string());
+        let mut c = conn.prepare_cached(
+            "SELECT tabela, chave FROM sync_pendencia
+              WHERE operacao_id = ?1 AND grupo_total > 0 AND lado = 'recebida' AND estado IN ('pendente', 'esperando')",
+        )?;
+        for l in c.query_map([op], |l| Ok((l.get(0)?, l.get(1)?)))? {
+            self.registros.insert(l?);
+        }
+        Ok(())
+    }
+
     pub(super) fn vazio(&self) -> bool {
         self.registros.is_empty() && self.operacoes.is_empty()
     }
@@ -148,20 +162,163 @@ impl Pendentes {
 pub(super) type Ligacoes = Vec<(String, Vec<String>)>;
 
 pub(super) fn ligacoes(conn: &Connection, tabela: &str) -> Resultado<Ligacoes> {
+    Ok(ligacoes_do_banco(conn, tabela)?.into_iter().map(|l| (l.pai, l.de)).collect())
+}
+
+/// Uma ligação, como o banco a conhece: a tabela pai, as colunas daqui e as de lá (`None`: a chave do pai), na mesma
+/// ordem, e se apagar o pai apaga também a linha daqui (`ON DELETE CASCADE`).
+struct Ligacao {
+    pai: String,
+    de: Vec<String>,
+    para: Vec<Option<String>>,
+    cascata: bool,
+}
+
+/// Uma linha de `PRAGMA foreign_key_list`: a ligação, a posição da coluna nela, a tabela pai, a coluna daqui, a de lá e
+/// o que o banco faz ao apagar o pai.
+type LinhaDaLigacao = (i64, i64, String, String, Option<String>, String);
+
+/// As colunas de uma ligação: a posição, a daqui e a de lá.
+type ColunasDaLigacao = Vec<(i64, String, Option<String>)>;
+
+/// As ligações da tabela, na ordem em que o banco as numera.
+fn ligacoes_do_banco(conn: &Connection, tabela: &str) -> Resultado<Vec<Ligacao>> {
     let mut c = conn.prepare(&format!("PRAGMA foreign_key_list(\"{tabela}\")"))?;
-    let linhas: Vec<(i64, i64, String, String)> =
-        c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
-    let mut por_id: std::collections::BTreeMap<i64, (String, Vec<(i64, String)>)> = Default::default();
-    for (id, seq, pai, de) in linhas {
-        por_id.entry(id).or_insert_with(|| (pai, Vec::new())).1.push((seq, de));
+    let linhas: Vec<LinhaDaLigacao> = c
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(6)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut por_id: std::collections::BTreeMap<i64, (String, bool, ColunasDaLigacao)> = Default::default();
+    for (id, seq, pai, de, para, ao_apagar) in linhas {
+        por_id
+            .entry(id)
+            .or_insert_with(|| (pai, ao_apagar.eq_ignore_ascii_case("CASCADE"), Vec::new()))
+            .2
+            .push((seq, de, para));
     }
     Ok(por_id
         .into_values()
-        .map(|(pai, mut cols)| {
+        .map(|(pai, cascata, mut cols)| {
             cols.sort();
-            (pai, cols.into_iter().map(|c| c.1).collect())
+            let (de, para) = cols.into_iter().map(|(_, de, para)| (de, para)).unzip();
+            Ligacao { pai, de, para, cascata }
         })
         .collect())
+}
+
+/// Um registro pai de uma tabela, para saber se ele existe aqui: as colunas daqui que apontam para a chave dele, e a
+/// condição que o acha pela chave (`?1`, no formato da chave do registro).
+struct Pai {
+    tabela: String,
+    de: Vec<String>,
+    onde: String,
+    cascata: bool,
+}
+
+/// Os pais das ligações que apontam para a chave de uma tabela que viaja (só esses chegam pela troca).
+fn pais(conn: &Connection, ligacoes: Vec<Ligacao>) -> Resultado<Vec<Pai>> {
+    let mut pais = Vec::new();
+    for l in ligacoes {
+        if !TABELAS.contains(&l.pai.as_str()) {
+            continue;
+        }
+        let chave = colunas(conn, &l.pai)?.1;
+        let para: Vec<String> = if l.para.iter().all(Option::is_none) {
+            chave.clone()
+        } else {
+            l.para.iter().map(|c| c.clone().unwrap_or_default()).collect()
+        };
+        if chave.is_empty() || para != chave || para.len() != l.de.len() {
+            continue;
+        }
+        let onde = chave
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("\"{c}\" = json_extract(?1, '$[{i}]')"))
+            .collect::<Vec<_>>()
+            .join(" AND ");
+        pais.push(Pai { tabela: l.pai, de: l.de, onde, cascata: l.cascata });
+    }
+    Ok(pais)
+}
+
+/// Os registros recebidos que o gerente arquivou nas pendências: não entraram aqui. Lidos no máximo uma vez por lote, e só
+/// quando falta aqui o registro de que uma alteração depende: nenhum índice acha uma arquivada pela tabela e pela chave.
+#[derive(Default)]
+pub(super) struct Arquivadas {
+    alguma: Option<bool>,
+    chaves: HashMap<String, std::collections::HashSet<String>>,
+}
+
+impl Arquivadas {
+    fn alguma(&mut self, conn: &Connection) -> Resultado<bool> {
+        if let Some(sim) = self.alguma {
+            return Ok(sim);
+        }
+        let sim = conn
+            .prepare_cached(
+                "SELECT 1 FROM sync_pendencia INDEXED BY sync_pendencia_estado
+                  WHERE estado = 'arquivada_manual' AND lado = 'recebida' LIMIT 1",
+            )?
+            .exists([])?;
+        self.alguma = Some(sim);
+        Ok(sim)
+    }
+
+    /// O registro desta tabela e desta chave chegou e foi arquivado (a gravação dele).
+    fn tem(&mut self, conn: &Connection, tabela: &str, chave: &str) -> Resultado<bool> {
+        if !self.chaves.contains_key(tabela) {
+            let lidas = conn
+                .prepare_cached(
+                    "SELECT chave FROM sync_pendencia INDEXED BY sync_pendencia_estado
+                      WHERE estado = 'arquivada_manual' AND lado = 'recebida' AND tabela = ?1 AND operacao = 'gravar'",
+                )?
+                .query_map([tabela], |l| l.get(0))?
+                .collect::<Result<_, _>>()?;
+            self.chaves.insert(tabela.to_string(), lidas);
+        }
+        Ok(self.chaves.get(tabela).is_some_and(|c| c.contains(chave)))
+    }
+
+    /// Mais uma arquivada neste lote (a parte que chegou de uma mudança que o gerente já tinha arquivado).
+    pub(super) fn juntar(&mut self, a: &Alteracao) {
+        if a.operacao == "gravar" {
+            if let Some(c) = self.chaves.get_mut(&a.tabela) {
+                c.insert(a.chave.clone());
+            }
+        }
+    }
+}
+
+/// O que fazer com uma alteração que aponta para um registro que o gerente arquivou.
+enum DeArquivada {
+    /// Não aponta para nenhum: entra.
+    Nao,
+    /// É o preço de uma peça arquivada: só ele fica de fora, guardado com ela (veja `Lote::trazer_a_peca`).
+    PrecoDaPeca,
+    /// Espera que o registro chegue de novo.
+    Espera,
+}
+
+/// O que ficou arquivado da peça `peca` (`chave`: a dela no registro), na ordem em que chegou: a mudança em que ela veio
+/// (menos o que se vê que é de outra peça; uma nota de compra nunca vem na mesma mudança de uma peça) e os preços dela, de
+/// qualquer mudança. A cópia de outra estrutura do banco não é aplicada.
+fn arquivadas_da_peca(conn: &Connection, peca: &str, chave: &str) -> Resultado<Vec<Alteracao>> {
+    let mut c = conn.prepare(&format!(
+        "SELECT alteracao_id, {COPIA_GUARDADA} FROM sync_pendencia INDEXED BY sync_pendencia_estado
+          WHERE estado = 'arquivada_manual' AND lado = 'recebida' AND esquema = ?3
+            AND ((tabela = 'produto' AND chave = ?2)
+                 OR (tabela = 'produto_preco' AND chave IN (SELECT json_array(?1, numero) FROM tabela_preco))
+                 OR (grupo_total > 0 AND tabela <> 'produto'
+                     AND operacao_id IN (
+                         SELECT operacao_id FROM sync_pendencia p INDEXED BY sync_pendencia_estado
+                          WHERE p.estado = 'arquivada_manual' AND p.lado = 'recebida' AND p.grupo_total > 0
+                            AND p.tabela = 'produto' AND p.chave = ?2)
+                     AND COALESCE(CASE WHEN json_valid(dados) THEN json_extract(dados, '$.produto_id') END, ?1) = ?1))
+          ORDER BY criado_em, seq"
+    ))?;
+    let l =
+        c.query_map(params![peca, chave, estrutura::versao_da_estrutura() as i64], |l| ler_guardada(l).map(|g| g.1))?;
+    Ok(l.collect::<Result<_, _>>()?)
 }
 
 /// A alteração depende de algo pendente? (o mesmo registro, a mesma
@@ -274,6 +431,10 @@ pub fn incompatibilidade(esquema: i64, a: &Alteracao) -> Option<String> {
     {
         return Some("corretor: o caixa precisa da versão 0.9.20 ou mais nova".into());
     }
+    // 0.9.20 (estrutura 48): o uso das contas de operador.
+    if esquema < ESQUEMA_USO_DAS_CONTAS && a.tabela == "conta_uso" {
+        return Some("uso das contas: o caixa precisa da versão 0.9.20 ou mais nova".into());
+    }
     // 0.9.19 (estrutura 30): o acerto do vale usado além do valor. Um caixa sem a coluna gravaria o vale sem ele
     // (o conflito e a compensação voltariam depois de atualizar): fica guardado até ele atualizar (B2 da revisão R6).
     if esquema < ESQUEMA_VALE_ACERTADO && a.tabela == "vale" && a.operacao == "gravar" {
@@ -302,6 +463,11 @@ pub fn incompatibilidade(esquema: i64, a: &Alteracao) -> Option<String> {
     None
 }
 
+/// As colunas da cópia guardada de uma alteração recebida, na ordem do [`ler_guardada`].
+pub(super) const COPIA_GUARDADA: &str =
+    "origem, seq, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, \
+     historia, compactada, operacao_id, precedencia, grupo_posicao, grupo_total, esquema";
+
 /// Guarda (ou atualiza) uma alteração recebida em `sync_pendencia`, inteira.
 pub(super) fn guardar_pendencia(
     conn: &Connection,
@@ -313,8 +479,10 @@ pub(super) fn guardar_pendencia(
     let agora = tempo::agora();
     conn.execute(
         "INSERT INTO sync_pendencia (lado, par, alteracao_id, origem, seq, tabela, chave, operacao, dados, dispositivo, quando,
-                                     base, ordem, historia, compactada, operacao_id, motivo, detalhe, estado, criado_em, atualizado_em)
-         VALUES ('recebida', '', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'pendente', ?17, ?17)
+                                     base, ordem, historia, compactada, operacao_id, motivo, detalhe, estado, criado_em, atualizado_em,
+                                     precedencia, grupo_posicao, grupo_total, esquema)
+         VALUES ('recebida', '', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, 'pendente', ?17, ?17,
+                 ?18, ?19, ?20, ?21)
          ON CONFLICT (lado, par, alteracao_id) DO UPDATE SET
              motivo = excluded.motivo, detalhe = excluded.detalhe, atualizado_em = excluded.atualizado_em,
              tentativas = sync_pendencia.tentativas + (sync_pendencia.estado = 'pendente')
@@ -336,21 +504,128 @@ pub(super) fn guardar_pendencia(
             a.operacao_id,
             motivo,
             detalhe,
-            agora
+            agora,
+            a.marca.precedencia,
+            a.marca.posicao,
+            a.marca.total,
+            estrutura::versao_da_estrutura() as i64
         ],
     )?;
     Ok(())
 }
 
+/// A pendência que chegou quando este computador ainda tinha outra estrutura do banco chega de novo (veja
+/// [`receber_de_novo`]): a cópia guardada passa a ser a de agora, inteira. A que já é da estrutura de agora fica como está.
+/// O outro caixa pode já ter tirado o conteúdo dela (`compactar`: outra versão mais nova vale lá, e também vem): então a
+/// marca de compactada é a dele, para o registro seguir a cadeia de versões, mas o conteúdo guardado aqui não se perde.
+fn renovar_copia(conn: &Connection, a: &Alteracao) -> Resultado<()> {
+    conn.prepare_cached(
+        "UPDATE sync_pendencia SET dados = COALESCE(?2, dados), base = ?3, ordem = ?4, historia = COALESCE(?5, historia),
+                compactada = ?6, operacao_id = ?7,
+                precedencia = ?8, grupo_posicao = ?9, grupo_total = ?10, esquema = ?11, detalhe = ?12, atualizado_em = ?13
+          WHERE lado = 'recebida' AND par = '' AND alteracao_id = ?1 AND estado = 'pendente' AND esquema <> ?11",
+    )?
+    .execute(params![
+        a.id,
+        a.dados,
+        a.base,
+        a.ordem,
+        a.historia,
+        a.compactada as i64,
+        a.operacao_id,
+        a.marca.precedencia,
+        a.marca.posicao,
+        a.marca.total,
+        estrutura::versao_da_estrutura() as i64,
+        TEXTO_PENDENCIA_RENOVADA,
+        tempo::agora()
+    ])?;
+    Ok(())
+}
+
+/// Etapa B da 0.9.20: o que ficou guardado com outra estrutura do banco (antes de atualizar o Rustinho) não é aplicado da
+/// cópia velha, porque pode faltar nela o que a versão de agora pede: é recebido de novo dos outros computadores. Os
+/// contadores voltam ao começo uma vez (o texto da pendência diz que já foi pedido); o que já entrou é reconhecido pelo
+/// número e não muda nada. Chamado ao abrir o banco: no comum, só lê. Devolve se havia o que receber de novo.
+pub fn receber_de_novo(conn: &mut Connection) -> Resultado<bool> {
+    let esquema = estrutura::versao_da_estrutura() as i64;
+    let ha: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_pendencia WHERE lado = 'recebida' AND estado IN ('pendente', 'esperando')
+                           AND esquema <> ?1 AND detalhe <> ?2)",
+        params![esquema, TEXTO_PENDENCIA_DE_ANTES],
+        |l| l.get(0),
+    )?;
+    if ha {
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE sync_pendencia SET detalhe = ?2, atualizado_em = ?3
+              WHERE lado = 'recebida' AND estado IN ('pendente', 'esperando') AND esquema <> ?1",
+            params![esquema, TEXTO_PENDENCIA_DE_ANTES, tempo::agora()],
+        )?;
+        tx.execute("UPDATE sync_par SET cursor = 0, marca = NULL, geracao = NULL, completo_em = NULL", [])?;
+        tx.commit()?;
+    }
+    Ok(ha)
+}
+
+/// Roda com as chaves estrangeiras desligadas (na ordem em que chegam, um item pode vir antes da peça; elas são conferidas
+/// no fim) e as religa em qualquer caminho: deu certo, deu erro ou pânico.
+pub(super) fn sem_chaves_estrangeiras<T>(
+    conn: &mut Connection,
+    uso: impl FnOnce(&mut Connection) -> Resultado<T>,
+) -> Resultado<T> {
+    conn.pragma_update(None, "foreign_keys", false)?;
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| uso(conn)));
+    if !conn.is_autocommit() {
+        let _ = conn.execute_batch("ROLLBACK");
+    }
+    let religou = conn.pragma_update(None, "foreign_keys", true);
+    let r = match r {
+        Ok(r) => r,
+        Err(p) => std::panic::resume_unwind(p),
+    };
+    religou?;
+    r
+}
+
+/// A alteração já está no registro deste caixa?
+pub(super) fn ja_vista(conn: &Connection, id: &str) -> Resultado<bool> {
+    Ok(conn.prepare_cached("SELECT 1 FROM alteracao WHERE id = ?1")?.exists([id])?)
+}
+
+/// Uma linha guardada: a origem, a alteração e a estrutura do banco em que ela chegou (as colunas: o id e o
+/// [`COPIA_GUARDADA`]).
+pub(super) fn ler_guardada(l: &rusqlite::Row) -> rusqlite::Result<(String, Alteracao, i64)> {
+    Ok((
+        l.get(1)?,
+        Alteracao {
+            id: l.get(0)?,
+            seq: l.get(2)?,
+            tabela: l.get(3)?,
+            chave: l.get(4)?,
+            operacao: l.get(5)?,
+            dados: l.get(6)?,
+            dispositivo: l.get(7)?,
+            quando: l.get(8)?,
+            base: l.get(9)?,
+            ordem: l.get(10)?,
+            historia: l.get(11)?,
+            compactada: l.get::<_, i64>(12)? != 0,
+            operacao_id: l.get(13)?,
+            marca: Marca { precedencia: l.get(14)?, posicao: l.get(15)?, total: l.get(16)? },
+            incompativel: None,
+        },
+        l.get(17)?,
+    ))
+}
+
 pub(super) fn ja_pendente(conn: &Connection, id: &str) -> Resultado<bool> {
     Ok(conn
-        .query_row(
-            "SELECT 1 FROM sync_pendencia WHERE lado = 'recebida' AND alteracao_id = ?1 AND estado IN ('pendente', 'arquivada_manual')",
-            [id],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false))
+        .prepare_cached(
+            "SELECT 1 FROM sync_pendencia
+              WHERE lado = 'recebida' AND par = '' AND alteracao_id = ?1 AND estado IN ('pendente', 'arquivada_manual')",
+        )?
+        .exists([id])?)
 }
 
 pub(super) fn avancar_cursor(tx: &Connection, cursor: Option<&AvancoCursor>) -> Resultado<bool> {
@@ -369,6 +644,153 @@ pub(super) fn avancar_cursor(tx: &Connection, cursor: Option<&AvancoCursor>) -> 
     )? > 0)
 }
 
+/// O que as alterações gravadas mudaram, para acertar no fim do lote, antes do COMMIT.
+#[derive(Default)]
+pub(super) struct Mudou {
+    pub(super) novas: usize,
+    gravados: std::collections::HashSet<(String, String)>,
+    /// Os derivados que as alterações aplicadas mudam (passo 5.2): refeitos a partir do que ficou gravado.
+    refazer: std::collections::BTreeSet<(Derivado, String)>,
+    conclusoes: Vec<String>,
+    tabelas: std::collections::BTreeSet<String>,
+    usuarios: bool,
+}
+
+impl Mudou {
+    pub(super) fn juntar(&mut self, outro: Mudou) {
+        self.novas += outro.novas;
+        self.gravados.extend(outro.gravados);
+        self.refazer.extend(outro.refazer);
+        self.conclusoes.extend(outro.conclusoes);
+        self.tabelas.extend(outro.tabelas);
+        self.usuarios |= outro.usuarios;
+    }
+}
+
+/// Por que uma alteração de uma mudança inteira não pode entrar (veja `grupo`).
+pub(super) struct Recusa {
+    pub(super) id: String,
+    pub(super) motivo: &'static str,
+    pub(super) detalhe: String,
+}
+
+/// As colunas (todas, da chave), as ligações de uma tabela e os pais dela que viajam.
+struct Tabela {
+    todas: Vec<String>,
+    chave: Vec<String>,
+    lig: Ligacoes,
+    pais: Vec<Pai>,
+}
+
+/// Uma alteração que passou na conferência.
+pub(super) struct Pronta<'a> {
+    a: std::borrow::Cow<'a, Alteracao>,
+    dados: Option<serde_json::Map<String, Value>>,
+    tabela: Arc<Tabela>,
+    de_gerente: bool,
+    refazer_usuarios: bool,
+    /// O preço de uma peça que o gerente arquivou: vai só para o registro (veja `Lote::gravar`).
+    da_arquivada: bool,
+}
+
+impl Pronta<'_> {
+    pub(super) fn id(&self) -> &str {
+        &self.a.id
+    }
+
+    pub(super) fn tabela(&self) -> &str {
+        &self.a.tabela
+    }
+
+    /// A mesma, com a alteração dela (para guardar na memória).
+    pub(super) fn dona(self) -> Pronta<'static> {
+        Pronta { a: std::borrow::Cow::Owned(self.a.into_owned()), ..self }
+    }
+}
+
+/// O erro de uma gravação: se é dos dados, foi a alteração `indice` do lote que não pôde entrar.
+fn falha_ao_gravar(e: rusqlite::Error, indice: usize) -> Falha {
+    if erro_dos_dados(&e) {
+        Falha::Lote { indice, erro: e.to_string(), tela: frase_do_lote(&e) }
+    } else {
+        Falha::Outra(e.into())
+    }
+}
+
+/// Um lote sendo aplicado, dentro da transação dele.
+pub(super) struct Lote<'t> {
+    pub(super) tx: &'t Connection,
+    pub(super) origem: &'t str,
+    pub(super) modo: Modo,
+    beta: bool,
+    contas: Option<&'t crate::troca::protocolo4::contas::EstadoDasContas>,
+    tabelas: HashMap<String, Arc<Tabela>>,
+    /// No lote novo, o que já está pendente; ao reaplicar, começa vazio (as próprias pendências estão sendo tentadas, na
+    /// ordem em que chegaram).
+    pub(super) pend: Pendentes,
+    pub(super) mudou: Mudou,
+    ja_guardadas: i64,
+    pendentes: usize,
+    /// Conferindo ou gravando uma mudança inteira: a recusa de uma parte é da mudança toda, e fica aqui.
+    pub(super) em_grupo: bool,
+    pub(super) recusa: Option<Recusa>,
+    /// As mudanças grandes que chegaram inteiras: entram depois deste lote, cada uma na sua vez.
+    pub(super) grandes: Vec<grupo::Grande>,
+    /// As mudanças que ficaram pendentes e ainda têm partes por guardar: vão depois deste lote, aos poucos.
+    pub(super) a_guardar: Vec<String>,
+    /// O que o gerente arquivou e nunca entrou aqui: o que aponta para isso espera (veja `depende_de_arquivada`).
+    pub(super) arquivadas: Arquivadas,
+}
+
+impl<'t> Lote<'t> {
+    /// Só para uma mudança inteira, fora de um lote. (Ela nunca traz `usuario` nem `config`: nem o estado das contas nem
+    /// o que a Beta descarta contam aqui.)
+    pub(super) fn da_mudanca(tx: &'t Connection, pend: Pendentes) -> Lote<'t> {
+        Lote {
+            tx,
+            origem: "",
+            modo: Modo::Normal,
+            beta: false,
+            contas: None,
+            tabelas: HashMap::new(),
+            pend,
+            mudou: Mudou::default(),
+            ja_guardadas: 0,
+            pendentes: 0,
+            em_grupo: true,
+            recusa: None,
+            grandes: Vec::new(),
+            a_guardar: Vec::new(),
+            arquivadas: Arquivadas::default(),
+        }
+    }
+
+    /// Mais uma pendência deste caixa (uma mudança inteira conta como uma), se ainda cabe.
+    pub(super) fn contar_pendencia(&mut self) -> Result<(), Falha> {
+        if self.modo == Modo::Normal && self.ja_guardadas + self.pendentes as i64 >= PENDENCIAS_MAXIMAS {
+            return Err(Falha::Outra(Erro::validacao(format!(
+                "Há {PENDENCIAS_MAXIMAS} alterações deste caixa guardadas sem conseguir aplicar. A troca com ele parou até \
+                 o gerente olhar as pendências em Configurações › Caixas da loja."
+            ))));
+        }
+        self.pendentes += 1;
+        Ok(())
+    }
+}
+
+/// A alteração não pode entrar agora: fica guardada, e as que dependem dela também. Numa mudança inteira, quem guarda
+/// (todas as partes) é o `grupo`.
+fn guardar(lote: &mut Lote, a: &Alteracao, motivo: &'static str, detalhe: &str) -> Result<(), Falha> {
+    if lote.em_grupo {
+        lote.recusa = Some(Recusa { id: a.id.clone(), motivo, detalhe: detalhe.to_string() });
+        return Ok(());
+    }
+    lote.contar_pendencia()?;
+    guardar_pendencia(lote.tx, lote.origem, a, motivo, detalhe)?;
+    lote.pend.juntar(a);
+    Ok(())
+}
+
 pub(super) fn aplicar_dentro(
     conn: &mut Connection,
     lista: &[Alteracao],
@@ -382,6 +804,9 @@ pub(super) fn aplicar_dentro(
     let contas = crate::troca::protocolo4::acao::estado_e_resumo(conn)?;
     #[cfg(test)]
     ganchos_de_teste::rodar(&ganchos_de_teste::ANTES_DO_LOTE, conn);
+    if let Some(balcao) = crate::dados::vez::Balcao::de(conn) {
+        balcao.deixar_passar();
+    }
     let tx = conn.transaction()?;
     tx.execute("UPDATE sync_estado SET aplicando = 1 WHERE id = 1", [])?;
     // 010 (T006a, P8): numa loja da Beta, o que chega e é descartado.
@@ -400,346 +825,53 @@ pub(super) fn aplicar_dentro(
         Some((_, usado)) => crate::troca::protocolo4::guardado::resumo_do_registro(&tx)? != *usado,
         None => false,
     };
-    let mut novas = 0;
-    let mut pendentes_agora = 0;
-    let mut colunas_cache: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
-    let mut ligacoes_cache: HashMap<String, Ligacoes> = HashMap::new();
-    // No lote novo, o que já está pendente; ao reaplicar, começa vazio (as
-    // próprias pendências estão sendo tentadas, na ordem em que chegaram).
-    let mut pend = if modo == Modo::Normal { Pendentes::carregar(&tx)? } else { Pendentes::default() };
-    let mut gravados_no_lote: std::collections::HashSet<(String, String)> = Default::default();
-    // Os derivados que as alterações aplicadas mudam (passo 5.2): refeitos
-    // aqui, antes do COMMIT, a partir do que ficou gravado.
-    let mut refazer: std::collections::BTreeSet<(Derivado, String)> = Default::default();
-    let mut recebidas = Vec::<String>::new();
-    let mut tabelas_tocadas: std::collections::BTreeSet<String> = Default::default();
-    let ja_guardadas: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente' AND origem = ?1",
-        [origem],
-        |l| l.get(0),
-    )?;
-    let mut guardar = |tx: &Connection, a: &Alteracao, motivo: &str, detalhe: &str| -> Result<(), Falha> {
-        if modo == Modo::Normal && ja_guardadas + pendentes_agora as i64 >= PENDENCIAS_MAXIMAS {
-            return Err(Falha::Outra(Erro::validacao(format!(
-                "Há {PENDENCIAS_MAXIMAS} alterações deste caixa guardadas sem conseguir aplicar. A troca com ele parou até \
-                 o gerente olhar as pendências em Configurações › Caixas da loja."
-            ))));
-        }
-        guardar_pendencia(tx, origem, a, motivo, detalhe)?;
-        pendentes_agora += 1;
-        Ok(())
+    let mut lote = Lote {
+        tx: &tx,
+        origem,
+        modo,
+        beta,
+        contas: contas.as_ref().map(|(estado, _)| &**estado),
+        tabelas: HashMap::new(),
+        pend: if modo == Modo::Normal { Pendentes::carregar(&tx)? } else { Pendentes::default() },
+        mudou: Mudou::default(),
+        ja_guardadas: tx.query_row(
+            &format!(
+                "SELECT {UMA_POR_MUDANCA} FROM sync_pendencia
+                  WHERE lado = 'recebida' AND estado = 'pendente' AND origem = ?1"
+            ),
+            [origem],
+            |l| l.get(0),
+        )?,
+        pendentes: 0,
+        em_grupo: false,
+        recusa: None,
+        grandes: Vec::new(),
+        a_guardar: Vec::new(),
+        arquivadas: Arquivadas::default(),
     };
+    let ultimas = grupo::ultimas_do_lote(lista);
     for (indice, a) in lista.iter().enumerate() {
-        if !TABELAS.contains(&a.tabela.as_str()) {
-            guardar(
-                &tx,
-                a,
-                "incompativel_esquema",
-                &format!("a tabela {} não existe nesta versão do Rustinho", a.tabela),
-            )?;
-            pend.juntar(a);
-            continue;
-        }
-        // D-16: da tabela de configurações só chegam as da loja (as mesmas
-        // que os gatilhos mandam); as deste computador nunca vêm da rede.
-        // Descarte de propósito: não vira pendência.
-        // 010 (T008, P5): na reaplicação, a pendência do que é descartado sai da fila (resolvida): senão ficaria
-        // pendente para sempre (achado pelo teste `t008_reaplicar_o_que_a_beta_descarta`).
-        if a.tabela == "config" && !config_da_loja(&a.chave) {
-            if modo == Modo::Reaplicar {
-                marcar_resolvida(&tx, &a.id)?;
-            }
-            continue;
-        }
-        if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
-            if modo == Modo::Reaplicar {
-                marcar_resolvida(&tx, &a.id)?;
-            }
-            continue;
-        }
-        // 010 (T018; desenho A §8.1 e §8.2): o gancho da `usuario`, antes de "já vista" e também na reaplicação, antes
-        // do log: `gerente` e `ativo` corrigidos pelo estado das contas (o log já os guarda corrigidos, para não
-        // repassar o forjado); na linha com conta a tabela recebe o marcador, e o `senha_hash` vai ao log como chegou
-        // (M-3). O `apagar` de uma linha com conta é descartado (na reaplicação, a pendência sai resolvida).
-        let corrigida;
-        let mut marcador_na_tabela = false;
-        let a = match &contas {
-            Some((estado, _)) if a.tabela == "usuario" => match gancho_da_usuario(estado, a) {
-                GanchoDaUsuario::Igual => a,
-                GanchoDaUsuario::Descartar => {
-                    if modo == Modo::Reaplicar {
-                        marcar_resolvida(&tx, &a.id)?;
-                    }
-                    continue;
-                }
-                GanchoDaUsuario::Corrigida { alteracao, marcador } => {
-                    marcador_na_tabela = marcador;
-                    match alteracao {
-                        Some(c) => {
-                            corrigida = c;
-                            &corrigida
-                        }
-                        None => a,
-                    }
-                }
-            },
-            _ => a,
-        };
-        // Já vista (reenvio, a própria alteração voltando, backup restaurado
-        // em outro caixa): nada a fazer, nem aviso. Pelo id, não pela data
-        // (o log guarda o id de toda versão, mesmo compactada). Uma alteração
-        // deste caixa que ele não tem mais (perdeu ao restaurar um backup)
-        // volta dos outros e é aplicada.
-        let ja: bool =
-            tx.query_row("SELECT 1 FROM alteracao WHERE id = ?1", [&a.id], |_| Ok(true)).optional()?.unwrap_or(false);
-        if ja {
-            if modo == Modo::Reaplicar {
-                marcar_resolvida(&tx, &a.id)?;
-            }
-            continue;
-        }
-        // Já guardada como pendência (o mesmo lote chegando de novo).
-        if modo == Modo::Normal && ja_pendente(&tx, &a.id)? {
-            continue;
-        }
-        if let Some(m) = &a.incompativel {
-            guardar(&tx, a, "incompativel_esquema", m)?;
-            pend.juntar(a);
-            continue;
-        }
-        if !colunas_cache.iter().any(|c| c.0 == a.tabela) {
-            let (todas, chave) = colunas(&tx, &a.tabela)?;
-            colunas_cache.push((a.tabela.clone(), todas, chave));
-        }
-        let Some((_, todas, chave)) = colunas_cache.iter().find(|c| c.0 == a.tabela) else { continue };
-        if let Some(m) = invalida(a, chave) {
-            guardar(&tx, a, "invalida", &m)?;
-            pend.juntar(a);
-            continue;
-        }
-        let dados: Option<serde_json::Map<String, Value>> = if a.operacao == "gravar" && !a.compactada {
-            match a.dados.as_deref().map(serde_json::from_str::<Value>) {
-                Some(Ok(Value::Object(m))) => Some(m),
-                _ => None,
-            }
-        } else {
-            None
-        };
-        if !ligacoes_cache.contains_key(&a.tabela) {
-            let l = ligacoes(&tx, &a.tabela)?;
-            ligacoes_cache.insert(a.tabela.clone(), l);
-        }
-        if let Some(m) = depende_de_pendente(&pend, a, dados.as_ref(), &ligacoes_cache[&a.tabela]) {
-            guardar(&tx, a, "dependencia_suspensa", &m)?;
-            pend.juntar(a);
-            continue;
-        }
-        // A versão que vale agora deste registro, neste caixa (a compactada só entra para a cadeia).
-        let ultima = if a.compactada { None } else { versao_atual(&tx, &a.tabela, &a.chave)? };
-        // Revisão 12, §4: o retrato ilegível (o recebido ou o deste caixa) não entra no log nem desfaz o lote. Fica
-        // guardado como pendência para conferência; o cursor avança e o resto do lote segue.
-        if a.tabela == "trabalho" && !a.compactada {
-            let retrato_valido = |texto: &str| -> bool {
-                serde_json::from_str::<Value>(texto)
-                    .ok()
-                    .and_then(|linha| linha["estado_json"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
-                    .is_some_and(|estado| estado.is_object())
-            };
-            let recebido_ruim = a.operacao == "gravar" && !a.dados.as_deref().is_some_and(retrato_valido);
-            let local_ruim =
-                ultima.as_ref().and_then(|v| v.dados.as_deref()).is_some_and(|texto| !retrato_valido(texto));
-            if recebido_ruim || local_ruim {
-                let motivo = if recebido_ruim {
-                    "Não foi possível ler o rascunho recebido. Ele ficou guardado para conferência."
-                } else {
-                    "Não foi possível conferir o rascunho deste computador. A outra versão ficou guardada."
-                };
-                guardar(&tx, a, "invalida", motivo)?;
-                pend.juntar(a);
-                continue;
-            }
-        }
-        if modo == Modo::Reaplicar {
-            marcar_resolvida(&tx, &a.id)?;
-        }
-        tabelas_tocadas.insert(a.tabela.clone());
-        if a.tabela == "trabalho" {
-            tx.execute(
-                "UPDATE trabalho SET editado_fora=1
-                WHERE id=json_extract(?1,'$[0]') AND editado_fora=0
-                  AND ?2<>coalesce((SELECT valor FROM config WHERE chave='dispositivo_id'),'')",
-                params![a.chave, a.dispositivo],
-            )?;
-        }
-        if a.operacao == "gravar" && !a.compactada {
-            gravados_no_lote.insert((a.tabela.clone(), a.chave.clone()));
-        }
-        // Versão velha sem dados (o outro caixa compactou): entra só para a
-        // cadeia de versões. Já perdeu lá para outra, que também vem.
-        if a.compactada {
-            tx.execute(
-                "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, compactada, operacao_id)
-                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, NULL, 1, ?9)",
-                params![a.id, a.tabela, a.chave, a.operacao, a.dispositivo, a.quando, a.base, a.ordem, a.operacao_id],
-            )?;
-            novas += 1;
-            continue;
-        }
-        // A versão atual já foi lida antes da conferência e da entrada no log.
-        tx.execute(
-            "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, operacao_id)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![a.id, a.tabela, a.chave, a.operacao, a.dados, a.dispositivo, a.quando, a.base, a.ordem, a.historia, a.operacao_id],
-        )?;
-        novas += 1;
-        let chegou = Versao {
-            id: a.id.clone(),
-            dispositivo: a.dispositivo.clone(),
-            base: a.base.clone(),
-            dados: a.dados.clone(),
-            ordem: a.ordem,
-            historia: a.historia.clone(),
-        };
-        if let Some(u) = &ultima {
-            let ganhou = chegou.vale_mais_que(u);
-            // Feitas sem uma ver a outra, ou sem como saber: fica anotado para
-            // o gerente, com as duas guardadas. Uma feita depois da outra
-            // (mesmo com o relógio atrasado) não é conflito.
-            let r = relacao(&tx, &chegou, u)?;
-            // 016 T081 F4: o trabalho é da pessoa. Uma edição concorrente vira outro rascunho dela, sem abrir um
-            // conflito de conteúdo para o gerente.
-            if a.tabela == "trabalho" && matches!(r, Relacao::Concorrente | Relacao::Incerta) {
-                let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
-                let guardar = if ficou.dados.is_none() || perdeu.dados.is_some() { perdeu } else { ficou };
-                if guardar.dados.is_some()
-                    && (ficou.dados.is_none()
-                        || perdeu.dados.is_none()
-                        || !diferencas(ficou.dados.as_deref(), perdeu.dados.as_deref()).is_empty())
-                {
-                    preservar_versao_do_autor(&tx, &a.chave, guardar)?;
-                }
-            }
-            if matches!(r, Relacao::Concorrente | Relacao::Incerta) && a.tabela != "auditoria" && a.tabela != "trabalho"
-            {
-                let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
-                if !diferencas(ficou.dados.as_deref(), perdeu.dados.as_deref()).is_empty() {
-                    anotar_conflito(&tx, &a.tabela, &a.chave, ficou, perdeu, r)?;
-                }
-            }
-            if !ganhou {
-                continue;
-            }
-        }
-        let valores_chave: Vec<Value> = serde_json::from_str(&a.chave).map_err(Erro::from)?;
-        if let Some((coluna, derivado)) = crate::dados::esquema::alimenta(&a.tabela) {
-            for id in donos_do_derivado(&tx, &a.tabela, chave, &valores_chave, coluna, dados.as_ref())? {
-                refazer.insert((derivado, id));
-            }
-        }
-        let falha = |e: rusqlite::Error| -> Falha {
-            if erro_dos_dados(&e) {
-                Falha::Lote { indice, erro: e.to_string(), tela: frase_do_lote(&e) }
-            } else {
-                Falha::Outra(e.into())
-            }
-        };
-        if a.operacao == "apagar" {
-            let onde = chave
-                .iter()
-                .enumerate()
-                .map(|(i, c)| format!("\"{c}\" = ?{}", i + 1))
-                .collect::<Vec<_>>()
-                .join(" AND ");
-            tx.execute(
-                &format!("DELETE FROM \"{}\" WHERE {onde}", a.tabela),
-                params_from_iter(valores_chave.iter().map(para_sql)),
-            )
-            .map_err(falha)?;
-            continue;
-        }
-        let Some(mut dados) = dados else { continue };
-        // 010 (T018; §8.2): só a tabela recebe o marcador (o log ficou com o que chegou).
-        if marcador_na_tabela {
-            dados.insert("senha_hash".to_string(), Value::String(crate::usuarios::MARCADOR_DE_GERENTE.to_string()));
-        }
-        // Só as colunas que existem aqui (um caixa com versão mais nova pode ter
-        // mais) e que viajam: a derivada e a local que vierem (de um log de
-        // antes da 5.2) são ignoradas; a derivada é refeita aqui.
-        let cols: Vec<&String> = todas
-            .iter()
-            .filter(|c| dados.contains_key(c.as_str()) && crate::dados::esquema::coluna_viaja(&a.tabela, c))
-            .filter(|c| !(beta && coluna_descartada_na_beta(&a.tabela, c)))
-            .collect();
-        let nomes = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
-        let marcas = (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
-        let atualizar: Vec<String> =
-            cols.iter().filter(|c| !chave.contains(c)).map(|c| format!("\"{c}\" = excluded.\"{c}\"")).collect();
-        let conflito = if atualizar.is_empty() {
-            "DO NOTHING".to_string()
-        } else {
-            format!("DO UPDATE SET {}", atualizar.join(", "))
-        };
-        // A mesma linha (pela chave natural) já gravada aqui com outro id: fica
-        // a daqui; a que chegou fica só no log (passo 5.2, PEND-35).
-        let repetida =
-            if crate::dados::esquema::chave_natural(&a.tabela).is_some() { " ON CONFLICT DO NOTHING" } else { "" };
-        let sql = format!(
-            "INSERT INTO \"{}\" ({nomes}) VALUES ({marcas}) ON CONFLICT ({}) {conflito}{repetida}",
-            a.tabela,
-            chave.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ")
-        );
-        tx.execute(&sql, params_from_iter(cols.iter().map(|c| para_sql(&dados[c.as_str()])))).map_err(falha)?;
-        if a.tabela == "trabalho_conclusao" {
-            if let Some(id) = dados["id"].as_str() {
-                recebidas.push(id.to_string());
-            }
-        }
-        // 016 T081 F4: o rascunho de outro computador que chegou é da pessoa (não de backup: DR-6). O que volta para o
-        // computador que o começou continua dele, sem a marca.
-        if a.tabela == "trabalho" {
-            tx.execute(
-                "UPDATE trabalho SET pela_troca = 1
-                  WHERE id = ?1 AND pela_troca = 0
-                    AND dispositivo_origem <> COALESCE((SELECT valor FROM config WHERE chave = 'dispositivo_id'), '')",
-                params_from_iter(valores_chave.iter().map(para_sql)),
-            )
-            .map_err(falha)?;
+        if a.marca.do_grupo() {
+            grupo::receber(&mut lote, a, ultimas.contains(&indice), indice)?;
+        } else if let Some(pronta) = lote.conferir(a)? {
+            lote.gravar(&pronta, indice)?;
         }
     }
-    for (derivado, id) in &refazer {
-        refazer_derivado(&tx, *derivado, id)?;
+    let Lote { mudou, pendentes, grandes, a_guardar, .. } = lote;
+    if let Some((tabela, erro)) = acertar_derivados_e_ligacoes(&tx, &mudou)? {
+        let indice = lista.iter().position(|a| a.tabela == tabela).unwrap_or(0);
+        return Err(Falha::Lote { indice, erro, tela: TEXTO_LOTE_FALTA_DEPENDENCIA });
     }
-    // Antes do COMMIT: um registro que aponta para outro gravado neste mesmo
-    // lote tem de encontrá-lo (o pai que ainda não chegou é normal: R-05).
-    for tabela in &tabelas_tocadas {
-        let mut c = tx.prepare(&format!("PRAGMA foreign_key_check(\"{tabela}\")"))?;
-        let violacoes: Vec<(String, Option<i64>, String, i64)> =
-            c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
-        drop(c);
-        for (_, linha, pai, fk) in violacoes {
-            let Some(linha) = linha else { continue };
-            let lig = ligacoes(&tx, tabela)?;
-            let Some((_, cols)) = lig.get(fk as usize).or_else(|| lig.iter().find(|(p, _)| *p == pai)) else {
-                continue;
-            };
-            let sel = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
-            let falta: String =
-                tx.query_row(&format!("SELECT json_array({sel}) FROM \"{tabela}\" WHERE rowid = ?1"), [linha], |l| {
-                    l.get(0)
-                })?;
-            if gravados_no_lote.contains(&(pai.clone(), falta.clone())) {
-                let indice = lista.iter().position(|a| a.tabela == *tabela).unwrap_or(0);
-                return Err(Falha::Lote {
-                    indice,
-                    erro: format!("{tabela} aponta para {pai} {falta}, gravado neste lote, e não o encontra"),
-                    tela: TEXTO_LOTE_FALTA_DEPENDENCIA,
-                });
-            }
-        }
+    // 017 (T003): chegou a linha de alguém que deixou de ser gerente ou saiu: o passo único a acerta, com o log já gravado,
+    // na mesma transação (se o registro mudou no meio, ele roda de novo depois do commit, com o estado novo).
+    // 0.9.20: também quando chega o uso de uma conta, ou a linha dela: a saída por falta de uso vale ou é desfeita aqui.
+    let refazer = mudou.usuarios || ["usuario", "conta_uso"].iter().any(|t| mudou.tabelas.contains(*t));
+    if let Some((estado, _)) = contas.as_ref().filter(|_| refazer) {
+        crate::troca::protocolo4::guardado::refazer_usuarios(&tx, estado)?;
     }
     // 016 (B1): o aviso e o cursor do lote valem juntos, mesmo se o programa cair depois do COMMIT.
-    if !recebidas.is_empty() {
-        detectar_conclusoes_repetidas(&tx, Some(&recebidas))?;
+    if !mudou.conclusoes.is_empty() {
+        detectar_conclusoes_repetidas(&tx, Some(&mudou.conclusoes))?;
     }
     let avancou = avancar_cursor(&tx, cursor)?;
     limpar_conflitos(&tx)?;
@@ -759,7 +891,565 @@ pub(super) fn aplicar_dentro(
             ));
         }
     }
-    Ok(Aplicacao { novas, pendentes: pendentes_agora, avancou, suspenso: false })
+    terminar_de_guardar_as(conn, &a_guardar);
+    // Só agora, com o lote já confirmado: cada mudança grande entra numa transação só dela, que dá a vez ao balcão.
+    let mut feito = Aplicacao { novas: mudou.novas, pendentes, avancou, ..Aplicacao::default() };
+    for grande in grandes {
+        match grupo::entrar(conn, grande) {
+            Ok(grupo::Entrada::Entrou(n)) => {
+                feito.novas += n;
+                feito.grandes += 1;
+            }
+            Ok(grupo::Entrada::Guardada) => feito.pendentes += 1,
+            Ok(grupo::Entrada::Depois) => {}
+            // O lote já valeu, e ela continua guardada inteira: a próxima volta tenta de novo.
+            Err(e) => crate::registro::anotar_limitado(
+                "mudanca_grande",
+                &format!("troca de dados: a mudança grande de preços não entrou agora: {e}"),
+            ),
+        }
+    }
+    Ok(feito)
+}
+
+/// O resto das mudanças grandes que o lote deixou pendentes, com o lote já confirmado. Uma falha aqui não desfaz nada: a
+/// próxima volta da troca continua (veja `grupo::entrar_as_que_chegaram`).
+fn terminar_de_guardar_as(conn: &Connection, ops: &[String]) {
+    for op in ops {
+        if let Err(e) = grupo::terminar_de_guardar(conn, op) {
+            crate::registro::anotar_limitado(
+                "mudanca_grande",
+                &format!("troca de dados: a mudança pendente ainda tem partes por guardar: {e}"),
+            );
+        }
+    }
+}
+
+/// No fim do que foi gravado, antes do COMMIT: refaz os derivados e confere que um registro que aponta para outro gravado
+/// junto o encontra (o pai que ainda não chegou é normal: R-05). Devolve a tabela que não encontra o pai, e o erro.
+pub(super) fn acertar_derivados_e_ligacoes(tx: &Connection, mudou: &Mudou) -> Resultado<Option<(String, String)>> {
+    for (derivado, id) in &mudou.refazer {
+        refazer_derivado(tx, *derivado, id)?;
+    }
+    for tabela in &mudou.tabelas {
+        let mut c = tx.prepare(&format!("PRAGMA foreign_key_check(\"{tabela}\")"))?;
+        let violacoes: Vec<(String, Option<i64>, String, i64)> =
+            c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
+        drop(c);
+        for (_, linha, pai, fk) in violacoes {
+            let Some(linha) = linha else { continue };
+            let lig = ligacoes(tx, tabela)?;
+            let Some((_, cols)) = lig.get(fk as usize).or_else(|| lig.iter().find(|(p, _)| *p == pai)) else {
+                continue;
+            };
+            let sel = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+            let falta: String =
+                tx.query_row(&format!("SELECT json_array({sel}) FROM \"{tabela}\" WHERE rowid = ?1"), [linha], |l| {
+                    l.get(0)
+                })?;
+            if mudou.gravados.contains(&(pai.clone(), falta.clone())) {
+                let erro = format!("{tabela} aponta para {pai} {falta}, gravado neste lote, e não o encontra");
+                return Ok(Some((tabela.clone(), erro)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+impl Lote<'_> {
+    /// As colunas e as ligações da tabela (lidas uma vez por lote).
+    fn tabela(&mut self, nome: &str) -> Resultado<Arc<Tabela>> {
+        if let Some(t) = self.tabelas.get(nome) {
+            return Ok(t.clone());
+        }
+        let (todas, chave) = colunas(self.tx, nome)?;
+        let ligacoes = ligacoes_do_banco(self.tx, nome)?;
+        let lig = ligacoes.iter().map(|l| (l.pai.clone(), l.de.clone())).collect();
+        let t = Arc::new(Tabela { todas, chave, lig, pais: pais(self.tx, ligacoes)? });
+        self.tabelas.insert(nome.to_string(), t.clone());
+        Ok(t)
+    }
+
+    /// A alteração aponta para um registro que não existe aqui, nunca existiu (não está no registro) e cuja chegada o
+    /// gerente arquivou? Então ela não entra: entraria pela metade (uma nota sem a peça de um item, a ligação de uma peça
+    /// que não há), e nada mais a completaria. Fica pendente, e entra sozinha se esse registro chegar de novo.
+    ///
+    /// Numa mudança inteira valem todas as ligações dela. Fora de uma, só as que o banco desfaz junto com o pai (`ON
+    /// DELETE CASCADE`), que só existem por ele: uma venda que só lembra a peça entra.
+    ///
+    /// O preço não segura ninguém: as tabelas valem para todas as peças (dono, 20/12/2026), e a mudança delas entra sem as
+    /// linhas da peça arquivada. A nota de compra espera inteira: é o item dela que aponta para a peça.
+    fn depende_de_arquivada(
+        &mut self,
+        a: &Alteracao,
+        dados: Option<&serde_json::Map<String, Value>>,
+        tabela: &Tabela,
+    ) -> Resultado<DeArquivada> {
+        let Some(d) = dados else { return Ok(DeArquivada::Nao) };
+        if tabela.pais.is_empty() || !self.arquivadas.alguma(self.tx)? {
+            return Ok(DeArquivada::Nao);
+        }
+        let mut depende = DeArquivada::Nao;
+        for pai in tabela.pais.iter().filter(|p| self.em_grupo || p.cascata) {
+            let valores: Option<Vec<Value>> =
+                pai.de.iter().map(|c| d.get(c).filter(|v| !v.is_null()).cloned()).collect();
+            let Some(valores) = valores else { continue };
+            let chave = serde_json::to_string(&valores)?;
+            // O que existe aqui, que é quase tudo, se acha pela chave: só pelo que falta se leem as arquivadas.
+            if self
+                .tx
+                .prepare_cached(&format!("SELECT 1 FROM \"{}\" WHERE {}", pai.tabela, pai.onde))?
+                .exists([&chave])?
+                || !self.arquivadas.tem(self.tx, &pai.tabela, &chave)?
+                || self
+                    .tx
+                    .prepare_cached("SELECT 1 FROM alteracao WHERE tabela = ?1 AND chave = ?2 LIMIT 1")?
+                    .exists(params![pai.tabela, chave])?
+                || self.vem_junto(a, &pai.tabela, &chave)?
+            {
+                continue;
+            }
+            if (a.tabela.as_str(), pai.tabela.as_str()) != ("produto_preco", "produto") {
+                return Ok(DeArquivada::Espera);
+            }
+            depende = DeArquivada::PrecoDaPeca;
+        }
+        Ok(depende)
+    }
+
+    /// Numa mudança inteira, o registro pode vir nela mesma (o gerente arquivou uma versão anterior).
+    fn vem_junto(&self, a: &Alteracao, tabela: &str, chave: &str) -> Resultado<bool> {
+        let Some(op) = a.operacao_id.as_deref().filter(|_| self.em_grupo) else { return Ok(false) };
+        Ok(self
+            .tx
+            .prepare_cached(
+                "SELECT 1 FROM sync_pendencia INDEXED BY sync_pendencia_grupo_estado
+                  WHERE operacao_id = ?1 AND estado IN ('pendente', 'esperando') AND grupo_total > 0
+                    AND lado = 'recebida' AND tabela = ?2 AND chave = ?3 AND operacao = 'gravar' LIMIT 1",
+            )?
+            .exists(params![op, tabela, chave])?)
+    }
+
+    /// Só a conferência: `None` quando não há o que gravar (descartada de propósito, já vista) ou quando ela ficou guardada.
+    pub(super) fn conferir<'a>(&mut self, a: &'a Alteracao) -> Result<Option<Pronta<'a>>, Falha> {
+        let (tx, modo) = (self.tx, self.modo);
+        if !TABELAS.contains(&a.tabela.as_str()) {
+            guardar(
+                self,
+                a,
+                "incompativel_esquema",
+                &format!("a tabela {} não existe nesta versão do Rustinho", a.tabela),
+            )?;
+            return Ok(None);
+        }
+        // Etapa B da 0.9.20: a numeração estragada não deixa juntar as partes, e a alteração não entra sozinha.
+        if !self.em_grupo && a.marca.do_grupo() {
+            guardar(self, a, "invalida", TEXTO_MUDANCA_INVALIDA)?;
+            return Ok(None);
+        }
+        // D-16: da tabela de configurações só chegam as da loja (as mesmas
+        // que os gatilhos mandam); as deste computador nunca vêm da rede.
+        // Descarte de propósito: não vira pendência.
+        // 010 (T008, P5): na reaplicação, a pendência do que é descartado sai da fila (resolvida): senão ficaria
+        // pendente para sempre (achado pelo teste `t008_reaplicar_o_que_a_beta_descarta`).
+        if a.tabela == "config" && !config_da_loja(&a.chave) {
+            if modo == Modo::Reaplicar {
+                marcar_resolvida(tx, &a.id)?;
+            }
+            return Ok(None);
+        }
+        if self.beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
+            if modo == Modo::Reaplicar {
+                marcar_resolvida(tx, &a.id)?;
+            }
+            return Ok(None);
+        }
+        // 010 (T018; desenho A §8.1 e §8.2): o gancho da `usuario`, antes de "já vista" e também na reaplicação, antes
+        // do log: o `gerente` corrigido pelo estado das contas (o log já o guarda corrigido, para não repassar o
+        // forjado); na linha de um gerente a tabela fica ativa e com o marcador. O `ativo` e o `senha_hash` vão ao log
+        // como chegaram (M-3; 017, v2.2 A1): se a pessoa deixar de ser gerente, é deles que a linha é refeita. O `apagar`
+        // de uma linha com conta é descartado (na reaplicação, a pendência sai resolvida).
+        let mut de_gerente = false;
+        let mut refazer_usuarios = false;
+        let a = match self.contas {
+            Some(estado) if a.tabela == "usuario" => match gancho_da_usuario(estado, a) {
+                GanchoDaUsuario::Igual => std::borrow::Cow::Borrowed(a),
+                GanchoDaUsuario::Descartar => {
+                    if modo == Modo::Reaplicar {
+                        marcar_resolvida(tx, &a.id)?;
+                    }
+                    return Ok(None);
+                }
+                GanchoDaUsuario::Corrigida { alteracao, linha } => {
+                    de_gerente = linha == LinhaDaTabela::Gerente;
+                    refazer_usuarios = linha == LinhaDaTabela::Refazer;
+                    alteracao.map_or(std::borrow::Cow::Borrowed(a), std::borrow::Cow::Owned)
+                }
+            },
+            _ => std::borrow::Cow::Borrowed(a),
+        };
+        // Já vista (reenvio, a própria alteração voltando, backup restaurado
+        // em outro caixa): nada a fazer, nem aviso. Pelo id, não pela data
+        // (o log guarda o id de toda versão, mesmo compactada). Uma alteração
+        // deste caixa que ele não tem mais (perdeu ao restaurar um backup)
+        // volta dos outros e é aplicada.
+        if ja_vista(tx, &a.id)? {
+            // (A parte de uma mudança inteira só se resolve com ela: veja `grupo::encerrar`.)
+            if modo == Modo::Reaplicar && !self.em_grupo {
+                marcar_resolvida(tx, &a.id)?;
+            }
+            return Ok(None);
+        }
+        // Já guardada como pendência (o mesmo lote chegando de novo).
+        if !self.em_grupo && modo == Modo::Normal && ja_pendente(tx, &a.id)? {
+            renovar_copia(tx, &a)?;
+            return Ok(None);
+        }
+        if let Some(m) = &a.incompativel {
+            guardar(self, &a, "incompativel_esquema", m)?;
+            return Ok(None);
+        }
+        let tabela = self.tabela(&a.tabela)?;
+        if let Some(m) = invalida(&a, &tabela.chave) {
+            guardar(self, &a, "invalida", &m)?;
+            return Ok(None);
+        }
+        let dados: Option<serde_json::Map<String, Value>> = if a.operacao == "gravar" && !a.compactada {
+            match a.dados.as_deref().map(serde_json::from_str::<Value>) {
+                Some(Ok(Value::Object(m))) => Some(m),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(m) = depende_de_pendente(&self.pend, &a, dados.as_ref(), &tabela.lig) {
+            guardar(self, &a, "dependencia_suspensa", &m)?;
+            return Ok(None);
+        }
+        let depende = self.depende_de_arquivada(&a, dados.as_ref(), &tabela)?;
+        if matches!(depende, DeArquivada::Espera) {
+            guardar(self, &a, "dependencia_suspensa", espera::TEXTO_DEPENDE_DE_ARQUIVADA)?;
+            return Ok(None);
+        }
+        let da_arquivada = matches!(depende, DeArquivada::PrecoDaPeca);
+        // Revisão 12, §4: o retrato ilegível (o recebido ou o deste caixa) não entra no log nem desfaz o lote. Fica
+        // guardado como pendência para conferência; o cursor avança e o resto do lote segue.
+        if a.tabela == "trabalho" && !a.compactada {
+            let retrato_valido = |texto: &str| -> bool {
+                serde_json::from_str::<Value>(texto)
+                    .ok()
+                    .and_then(|linha| linha["estado_json"].as_str().and_then(|s| serde_json::from_str::<Value>(s).ok()))
+                    .is_some_and(|estado| estado.is_object())
+            };
+            let ultima = versao_atual(tx, &a.tabela, &a.chave)?;
+            let recebido_ruim = a.operacao == "gravar" && !a.dados.as_deref().is_some_and(retrato_valido);
+            let local_ruim =
+                ultima.as_ref().and_then(|v| v.dados.as_deref()).is_some_and(|texto| !retrato_valido(texto));
+            if recebido_ruim || local_ruim {
+                let motivo = if recebido_ruim {
+                    "Não foi possível ler o rascunho recebido. Ele ficou guardado para conferência."
+                } else {
+                    "Não foi possível conferir o rascunho deste computador. A outra versão ficou guardada."
+                };
+                guardar(self, &a, "invalida", motivo)?;
+                return Ok(None);
+            }
+        }
+        Ok(Some(Pronta { a, dados, tabela, de_gerente, refazer_usuarios, da_arquivada }))
+    }
+
+    /// Grava uma alteração conferida: no registro e, se for a versão que vale, na tabela dela. O preço da peça que o gerente
+    /// arquivou vai só para o registro: os outros caixas o recebem daqui, e ele vem com a peça, se ela voltar.
+    pub(super) fn gravar(&mut self, pronta: &Pronta, indice: usize) -> Result<(), Falha> {
+        #[cfg(test)]
+        std::thread::sleep(ganchos_de_teste::DEMORA.with(|d| d.get()));
+        let tx = self.tx;
+        let a: &Alteracao = &pronta.a;
+        let chave = &pronta.tabela.chave;
+        let dados = pronta.dados.as_ref();
+        self.mudou.usuarios |= pronta.refazer_usuarios;
+        // A versão que vale agora deste registro, neste caixa (a compactada só entra para a cadeia).
+        let ultima = if a.compactada { None } else { versao_atual(tx, &a.tabela, &a.chave)? };
+        if self.modo == Modo::Reaplicar {
+            marcar_resolvida(tx, &a.id)?;
+        }
+        // (Entre a conferência de uma mudança grande e a gravação dela, a peça pode ter voltado.)
+        let de_fora = pronta.da_arquivada && !self.tem_a_peca(dados.and_then(|d| d["produto_id"].as_str()))?;
+        self.mudou.tabelas.insert(a.tabela.clone());
+        if a.tabela == "trabalho" {
+            tx.execute(
+                "UPDATE trabalho SET editado_fora=1
+                WHERE id=json_extract(?1,'$[0]') AND editado_fora=0
+                  AND ?2<>coalesce((SELECT valor FROM config WHERE chave='dispositivo_id'),'')",
+                params![a.chave, a.dispositivo],
+            )?;
+        }
+        if a.operacao == "gravar" && !a.compactada {
+            self.mudou.gravados.insert((a.tabela.clone(), a.chave.clone()));
+        }
+        // Versão velha sem dados (o outro caixa compactou): entra só para a
+        // cadeia de versões. Já perdeu lá para outra, que também vem.
+        if a.compactada {
+            tx.execute(
+                "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, compactada, operacao_id,
+                                        precedencia)
+                 VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, NULL, 1, ?9, ?10)",
+                params![a.id, a.tabela, a.chave, a.operacao, a.dispositivo, a.quando, a.base, a.ordem, a.operacao_id,
+                        a.marca.precedencia],
+            )?;
+            self.mudou.novas += 1;
+            return Ok(());
+        }
+        // A versão atual já foi lida antes da conferência e da entrada no log.
+        tx.prepare_cached(
+            "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, operacao_id,
+                                    precedencia, grupo_posicao, grupo_total)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        )?
+        .execute(params![
+            a.id,
+            a.tabela,
+            a.chave,
+            a.operacao,
+            a.dados,
+            a.dispositivo,
+            a.quando,
+            a.base,
+            a.ordem,
+            a.historia,
+            a.operacao_id,
+            a.marca.precedencia,
+            a.marca.posicao,
+            a.marca.total
+        ])?;
+        self.mudou.novas += 1;
+        if de_fora {
+            return Ok(());
+        }
+        let chegou = Versao {
+            id: a.id.clone(),
+            dispositivo: a.dispositivo.clone(),
+            base: a.base.clone(),
+            dados: a.dados.clone(),
+            ordem: a.ordem,
+            historia: a.historia.clone(),
+            precedencia: a.marca.precedencia,
+        };
+        if let Some(u) = &ultima {
+            let ganhou = chegou.vale_mais_que(u);
+            // Feitas sem uma ver a outra, ou sem como saber: fica anotado para
+            // o gerente, com as duas guardadas. Uma feita depois da outra
+            // (mesmo com o relógio atrasado) não é conflito.
+            let r = relacao(tx, &chegou, u)?;
+            // 016 T081 F4: o trabalho é da pessoa. Uma edição concorrente vira outro rascunho dela, sem abrir um
+            // conflito de conteúdo para o gerente.
+            if a.tabela == "trabalho" && matches!(r, Relacao::Concorrente | Relacao::Incerta) {
+                let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
+                let guardar = if ficou.dados.is_none() || perdeu.dados.is_some() { perdeu } else { ficou };
+                if guardar.dados.is_some()
+                    && (ficou.dados.is_none()
+                        || perdeu.dados.is_none()
+                        || !diferencas(ficou.dados.as_deref(), perdeu.dados.as_deref()).is_empty())
+                {
+                    preservar_versao_do_autor(tx, &a.chave, guardar)?;
+                }
+            }
+            if matches!(r, Relacao::Concorrente | Relacao::Incerta) && a.tabela != "auditoria" && a.tabela != "trabalho"
+            {
+                let (ficou, perdeu) = if ganhou { (&chegou, u) } else { (u, &chegou) };
+                if !diferencas(ficou.dados.as_deref(), perdeu.dados.as_deref()).is_empty() {
+                    anotar_conflito(tx, &a.tabela, &a.chave, ficou, perdeu, r)?;
+                }
+            }
+            if !ganhou {
+                return Ok(());
+            }
+        }
+        let valores_chave: Vec<Value> = serde_json::from_str(&a.chave).map_err(Erro::from)?;
+        if let Some((coluna, derivado)) = crate::dados::esquema::alimenta(&a.tabela) {
+            for id in donos_do_derivado(tx, &a.tabela, chave, &valores_chave, coluna, dados)? {
+                self.mudou.refazer.insert((derivado, id));
+            }
+        }
+        let falha = |e: rusqlite::Error| falha_ao_gravar(e, indice);
+        if a.operacao == "apagar" {
+            let onde = chave
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("\"{c}\" = ?{}", i + 1))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            tx.execute(
+                &format!("DELETE FROM \"{}\" WHERE {onde}", a.tabela),
+                params_from_iter(valores_chave.iter().map(para_sql)),
+            )
+            .map_err(falha)?;
+            return Ok(());
+        }
+        let Some(dados) = dados else { return Ok(()) };
+        let mut dados = std::borrow::Cow::Borrowed(dados);
+        // 010 (T018; §8.2): só a tabela recebe o marcador e o `ativo` do gerente (o log ficou com o que chegou).
+        if pronta.de_gerente {
+            let dados = dados.to_mut();
+            dados.insert("ativo".to_string(), json!(1));
+            dados.insert("senha_hash".to_string(), Value::String(crate::usuarios::MARCADOR_DE_GERENTE.to_string()));
+        }
+        // A peça que o gerente tinha arquivado: agora ela existe aqui, e o que ficou guardado vem com ela.
+        let peca = valores_chave.first().and_then(|v| v.as_str()).filter(|_| a.tabela == "produto");
+        let voltou = peca.is_some()
+            && self.arquivadas.alguma(tx)?
+            && !self.tem_a_peca(peca)?
+            && self.arquivadas.tem(tx, &a.tabela, &a.chave)?;
+        self.por_na_tabela(&a.tabela, &pronta.tabela, &dados).map_err(falha)?;
+        if let Some(peca) = peca.filter(|_| voltou) {
+            self.trazer_a_peca(peca, &a.chave)?;
+        }
+        if a.tabela == "trabalho_conclusao" {
+            if let Some(id) = dados["id"].as_str() {
+                self.mudou.conclusoes.push(id.to_string());
+            }
+        }
+        // 016 T081 F4: o rascunho de outro computador que chegou é da pessoa (não de backup: DR-6). O que volta para o
+        // computador que o começou continua dele, sem a marca.
+        if a.tabela == "trabalho" {
+            tx.execute(
+                "UPDATE trabalho SET pela_troca = 1
+                  WHERE id = ?1 AND pela_troca = 0
+                    AND dispositivo_origem <> COALESCE((SELECT valor FROM config WHERE chave = 'dispositivo_id'), '')",
+                params_from_iter(valores_chave.iter().map(para_sql)),
+            )
+            .map_err(falha)?;
+        }
+        Ok(())
+    }
+
+    /// Põe na tabela dela a linha de uma versão que vale.
+    fn por_na_tabela(
+        &self,
+        nome: &str,
+        tabela: &Tabela,
+        dados: &serde_json::Map<String, Value>,
+    ) -> Result<(), rusqlite::Error> {
+        // Só as colunas que existem aqui (um caixa com versão mais nova pode ter
+        // mais) e que viajam: a derivada e a local que vierem (de um log de
+        // antes da 5.2) são ignoradas; a derivada é refeita aqui.
+        let (todas, chave) = (&tabela.todas, &tabela.chave);
+        let cols: Vec<&String> = todas
+            .iter()
+            .filter(|c| dados.contains_key(c.as_str()) && crate::dados::esquema::coluna_viaja(nome, c))
+            .filter(|c| !(self.beta && coluna_descartada_na_beta(nome, c)))
+            .collect();
+        let nomes = cols.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ");
+        let marcas = (1..=cols.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(", ");
+        let atualizar: Vec<String> =
+            cols.iter().filter(|c| !chave.contains(c)).map(|c| format!("\"{c}\" = excluded.\"{c}\"")).collect();
+        let conflito = if atualizar.is_empty() {
+            "DO NOTHING".to_string()
+        } else {
+            format!("DO UPDATE SET {}", atualizar.join(", "))
+        };
+        // A mesma linha (pela chave natural) já gravada aqui com outro id: fica
+        // a daqui; a que chegou fica só no log (passo 5.2, PEND-35).
+        let repetida =
+            if crate::dados::esquema::chave_natural(nome).is_some() { " ON CONFLICT DO NOTHING" } else { "" };
+        let sql = format!(
+            "INSERT INTO \"{nome}\" ({nomes}) VALUES ({marcas}) ON CONFLICT ({}) {conflito}{repetida}",
+            chave.iter().map(|c| format!("\"{c}\"")).collect::<Vec<_>>().join(", ")
+        );
+        self.tx.prepare_cached(&sql)?.execute(params_from_iter(cols.iter().map(|c| para_sql(&dados[c.as_str()]))))?;
+        Ok(())
+    }
+
+    fn tem_a_peca(&self, id: Option<&str>) -> Resultado<bool> {
+        Ok(self.tx.prepare_cached("SELECT 1 FROM produto WHERE id = ?1")?.exists([id])?)
+    }
+
+    /// A peça que o gerente tinha arquivado chegou de novo e entrou: vem com ela o que ficou guardado, para ela não ficar
+    /// aqui sem preço, sem código ou com o estoque errado. Primeiro o que está arquivado, parte por parte: a que não pode
+    /// entrar continua arquivada, e não segura a peça. Depois, os preços que mudaram enquanto ela não estava aqui, e que só
+    /// foram para o registro. Para cada um vale a versão de sempre.
+    fn trazer_a_peca(&mut self, peca: &str, chave: &str) -> Result<(), Falha> {
+        for a in arquivadas_da_peca(self.tx, peca, chave)? {
+            // (A mudança que cria um tamanho ou uma cor mexe em duas peças, e a que apaga não diz de quem era.)
+            let dela = a.operacao != "apagar" || self.e_da_peca(&a, peca)?;
+            if dela && self.entra_sozinha(&a)? {
+                self.tx.execute(
+                    "UPDATE sync_pendencia SET estado = 'resolvida', resolvido_em = ?2, atualizado_em = ?2
+                      WHERE lado = 'recebida' AND par = '' AND alteracao_id = ?1 AND estado = 'arquivada_manual'",
+                    params![a.id, tempo::agora()],
+                )?;
+            }
+        }
+        let tabela = self.tabela("produto_preco")?;
+        let precos: Vec<String> = self
+            .tx
+            .prepare_cached("SELECT json_array(?1, numero) FROM tabela_preco")?
+            .query_map([peca], |l| l.get(0))?
+            .collect::<Result<_, _>>()?;
+        for chave in precos {
+            let vale = versao_atual(self.tx, "produto_preco", &chave)?.and_then(|v| v.dados);
+            let Some(Ok(Value::Object(dados))) = vale.as_deref().map(serde_json::from_str) else { continue };
+            self.sem_parar(|lote| {
+                lote.por_na_tabela("produto_preco", &tabela, &dados).map_err(|e| falha_ao_gravar(e, 0))
+            })?;
+        }
+        Ok(())
+    }
+
+    /// O registro de que a alteração fala está aqui, e é desta peça?
+    fn e_da_peca(&mut self, a: &Alteracao, peca: &str) -> Resultado<bool> {
+        let tabela = self.tabela(&a.tabela)?;
+        if !tabela.todas.iter().any(|c| c == "produto_id") {
+            return Ok(false);
+        }
+        let onde: String = (tabela.chave.iter().enumerate())
+            .map(|(i, c)| format!(" AND \"{c}\" = json_extract(?2, '$[{i}]')"))
+            .collect();
+        Ok(self
+            .tx
+            .prepare_cached(&format!("SELECT 1 FROM \"{}\" WHERE produto_id = ?1{onde}", a.tabela))?
+            .exists([peca, &a.chave])?)
+    }
+
+    /// Uma alteração arquivada, fora da mudança em que veio. `false`: ainda não pode entrar.
+    fn entra_sozinha(&mut self, a: &Alteracao) -> Result<bool, Falha> {
+        if ja_vista(self.tx, &a.id)? {
+            return Ok(true);
+        }
+        // (Conferida como parte de uma mudança: a recusa não vira uma pendência nova.)
+        let em_grupo = std::mem::replace(&mut self.em_grupo, true);
+        let conferida = self.conferir(a);
+        self.em_grupo = em_grupo;
+        match conferida? {
+            Some(pronta) => self.sem_parar(|lote| lote.gravar(&pronta, 0)),
+            None => Ok(false),
+        }
+    }
+
+    /// Faz uma gravação que não pode segurar o que está em volta: se uma regra do banco a recusar, só ela é desfeita
+    /// (`false`).
+    fn sem_parar(&mut self, gravar: impl FnOnce(&mut Self) -> Result<(), Falha>) -> Result<bool, Falha> {
+        self.tx.execute_batch("SAVEPOINT uma_so")?;
+        let antes = std::mem::take(&mut self.mudou);
+        let r = gravar(self);
+        let feito = std::mem::replace(&mut self.mudou, antes);
+        match r {
+            Ok(()) => {
+                self.tx.execute_batch("RELEASE uma_so")?;
+                self.mudou.juntar(feito);
+                Ok(true)
+            }
+            Err(Falha::Lote { erro, .. }) => {
+                self.tx.execute_batch("ROLLBACK TO uma_so; RELEASE uma_so")?;
+                crate::registro::anotar_limitado(
+                    "peca_que_voltou",
+                    &format!("troca de dados: a peça voltou sem uma parte: {erro}"),
+                );
+                Ok(false)
+            }
+            Err(outra) => Err(outra),
+        }
+    }
 }
 
 /// 010 (T018; desenho A §8.1 e §8.2): o que o gancho faz com uma alteração da `usuario` que chegou.
@@ -768,9 +1458,20 @@ enum GanchoDaUsuario {
     Igual,
     /// O `apagar` de uma linha ligada a uma conta: descartado (doc 23 §4.3).
     Descartar,
-    /// A alteração com `gerente` e `ativo` corrigidos pelo estado (`None`: já estavam certos), e se a tabela recebe o
-    /// marcador no `senha_hash` (a linha tem conta). O `senha_hash` vai ao log como chegou (M-3).
-    Corrigida { alteracao: Option<Alteracao>, marcador: bool },
+    /// A alteração com o `gerente` corrigido pelo estado (`None`: já estava certo), e o que a tabela recebe. O `ativo`
+    /// legível e o `senha_hash` vão ao log como chegaram (M-3; 017, v2.2 A1).
+    Corrigida { alteracao: Option<Alteracao>, linha: LinhaDaTabela },
+}
+
+/// 017 (T003): o que a tabela `usuario` recebe de uma alteração que passou pelo gancho.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinhaDaTabela {
+    /// A linha não tem conta: o que chegou.
+    ComoChegou,
+    /// A linha é de um gerente: ativa e com o marcador no `senha_hash`.
+    Gerente,
+    /// As contas da linha saíram: o que chegou, e o passo único acerta antes do commit.
+    Refazer,
 }
 
 /// 010 (T018; §8.2): o gancho da `usuario`. Só consulta o mapa `usuario_id → contas` do estado já calculado (nenhuma
@@ -804,27 +1505,27 @@ fn gancho_da_usuario(estado: &crate::troca::protocolo4::contas::EstadoDasContas,
         }
     };
     match derivadas {
-        Some(d) => {
-            por(&mut m, "gerente", d.gerente);
-            por(&mut m, "ativo", d.ativo);
-        }
-        None => {
-            // Sem conta, nunca gerente (M-16 a M-24).
-            if m.contains_key("gerente") {
-                por(&mut m, "gerente", false);
-            }
-            // Sem conta, o `ativo` legível fica como veio; o ilegível vira 0 (inativo), com anotação.
-            if m.get("ativo").is_some_and(|v| canonico(v).is_none()) {
-                crate::registro::anotar("T023: um usuário chegou com o 'ativo' ilegível; fica inativo");
-                por(&mut m, "ativo", false);
-            }
-        }
+        Some(d) => por(&mut m, "gerente", d.gerente),
+        // Sem conta, nunca gerente (M-16 a M-24).
+        None if m.contains_key("gerente") => por(&mut m, "gerente", false),
+        None => {}
+    }
+    // O `ativo` legível fica como veio; o ilegível vira 0 (inativo), com anotação. 017 (v2.2, A1): também na linha com conta
+    // (a tabela de um gerente fica ativa de qualquer jeito).
+    if m.get("ativo").is_some_and(|v| canonico(v).is_none()) {
+        crate::registro::anotar("T023: um usuário chegou com o 'ativo' ilegível; no registro, fica inativo");
+        por(&mut m, "ativo", false);
     }
     let alteracao = mudou.then(|| Alteracao { dados: Some(Value::Object(m).to_string()), ..a.clone() });
     if alteracao.is_none() && derivadas.is_none() {
         return GanchoDaUsuario::Igual;
     }
-    GanchoDaUsuario::Corrigida { alteracao, marcador: derivadas.is_some() }
+    let linha = match derivadas {
+        None => LinhaDaTabela::ComoChegou,
+        Some(d) if d.gerente => LinhaDaTabela::Gerente,
+        Some(_) => LinhaDaTabela::Refazer,
+    };
+    GanchoDaUsuario::Corrigida { alteracao, linha }
 }
 
 /// 010 (T018; desenho A §8.2, B-30 e B-37): o passo único depois do commit do lote, com o estado do resumo novo
@@ -858,12 +1559,29 @@ pub(crate) mod ganchos_de_teste {
     use std::cell::RefCell;
 
     pub(crate) type Gancho = Box<dyn FnMut(&mut rusqlite::Connection)>;
+    /// O que roda várias vezes, e só olha.
+    pub(crate) type Olhar = Box<dyn FnMut(&rusqlite::Connection)>;
 
     thread_local! {
         /// Depois de o lote obter o estado e antes de a transação dele começar (B-30).
         pub(crate) static ANTES_DO_LOTE: RefCell<Option<Gancho>> = RefCell::new(None);
         /// Depois de o passo único (depois do commit) obter o estado e antes da transação curta dele (B-37).
         pub(crate) static ANTES_DA_CURTA: RefCell<Option<Gancho>> = RefCell::new(None);
+        /// Depois de a mudança grande ser conferida e antes de ela começar a gravar.
+        pub(crate) static ANTES_DE_GRAVAR_A_GRANDE: RefCell<Option<Gancho>> = RefCell::new(None);
+        /// Quanto cada alteração demora a mais para gravar (um computador muito mais lento).
+        pub(crate) static DEMORA: std::cell::Cell<std::time::Duration> =
+            const { std::cell::Cell::new(std::time::Duration::ZERO) };
+        /// Quantas vezes o banco olhou para o balcão enquanto gravava uma mudança grande: conta as operações dele.
+        pub(crate) static OLHADAS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+        /// Quantas partes guardadas foram lidas para pôr as mudanças inteiras.
+        pub(crate) static PARTES_LIDAS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Antes de cada tanto de partes de uma mudança grande que ficou pendente (veja `grupo::terminar_de_guardar`).
+        pub(crate) static ENTRE_PEDACOS: RefCell<Option<Olhar>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) fn entre_pedacos(conn: &rusqlite::Connection) {
+        ENTRE_PEDACOS.with(|g| g.borrow_mut().iter_mut().for_each(|g| g(conn)));
     }
 
     pub(crate) fn rodar(
@@ -951,7 +1669,7 @@ pub(super) fn donos_do_derivado(
 pub(super) fn marcar_resolvida(conn: &Connection, id: &str) -> Resultado<()> {
     conn.execute(
         "UPDATE sync_pendencia SET estado = 'resolvida', resolvido_em = ?2, atualizado_em = ?2
-          WHERE lado = 'recebida' AND alteracao_id = ?1 AND estado = 'pendente'",
+          WHERE lado = 'recebida' AND par = '' AND alteracao_id = ?1 AND estado = 'pendente'",
         params![id, tempo::agora()],
     )?;
     Ok(())
@@ -982,9 +1700,12 @@ pub(super) fn suspender_lote(
         if beta && a.tabela == "config" && config_descartada_na_beta(&a.chave) {
             continue;
         }
-        let ja: bool =
-            tx.query_row("SELECT 1 FROM alteracao WHERE id = ?1", [&a.id], |_| Ok(true)).optional()?.unwrap_or(false);
-        if ja || ja_pendente(&tx, &a.id)? {
+        if ja_vista(&tx, &a.id)? || ja_pendente(&tx, &a.id)? {
+            continue;
+        }
+        // Etapa B da 0.9.20: a parte de uma mudança inteira espera as outras (as que já se completaram vêm logo abaixo).
+        if a.marca.do_grupo() && a.operacao_id.is_some() {
+            grupo::esperar_do_lote_suspenso(&tx, origem, a)?;
             continue;
         }
         if i == indice {
@@ -1004,6 +1725,9 @@ pub(super) fn suspender_lote(
         }
         pendentes += 1;
     }
+    let culpada = lista.get(indice).filter(|a| a.marca.do_grupo());
+    let mut a_guardar = Vec::new();
+    pendentes += grupo::suspender_as_do_lote(&tx, lista, culpada, tela, &mut a_guardar)?;
     let avancou = avancar_cursor(&tx, cursor)?;
     if !origem.is_empty() {
         tx.execute(
@@ -1013,7 +1737,8 @@ pub(super) fn suspender_lote(
         )?;
     }
     tx.commit()?;
-    Ok(Aplicacao { novas: 0, pendentes, avancou, suspenso: true })
+    terminar_de_guardar_as(conn, &a_guardar);
+    Ok(Aplicacao { pendentes, avancou, suspenso: true, ..Aplicacao::default() })
 }
 
 /// Tenta de novo, a partir da cópia guardada, as pendências recebidas (na
@@ -1021,74 +1746,61 @@ pub(super) fn suspender_lote(
 /// recusar alguma, nada muda e cada uma ganha uma tentativa a mais. As que
 /// continuam sem poder (dados estragados, dependência) seguem pendentes.
 /// Devolve quantas foram aplicadas.
+///
+/// 0.9.20 (etapa B): uma mudança de preços inteira é uma só na lista (a
+/// primeira parte dela representa todas; veja `grupo`), e a que não pode
+/// entrar não segura as outras. As que chegaram em outra estrutura do banco
+/// não são aplicadas da cópia guardada (veja [`receber_de_novo`]).
 pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
-    let lista: Vec<(String, Alteracao)> = {
-        let mut c = conn.prepare(
-            "SELECT origem, seq, alteracao_id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia,
-                    compactada, operacao_id
-               FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente' ORDER BY criado_em, seq",
-        )?;
-        let l = c.query_map([], |l| {
-            Ok((
-                l.get::<_, String>(0)?,
-                Alteracao {
-                    seq: l.get(1)?,
-                    id: l.get(2)?,
-                    tabela: l.get(3)?,
-                    chave: l.get(4)?,
-                    operacao: l.get(5)?,
-                    dados: l.get(6)?,
-                    dispositivo: l.get(7)?,
-                    quando: l.get(8)?,
-                    base: l.get(9)?,
-                    ordem: l.get(10)?,
-                    historia: l.get(11)?,
-                    compactada: l.get::<_, i64>(12)? != 0,
-                    operacao_id: l.get(13)?,
-                    incompativel: None,
-                },
-            ))
-        })?;
+    let mut resolvidas = 0;
+    loop {
+        let (n, grandes) = reaplicar_uma_vez(conn)?;
+        resolvidas += n;
+        // A mudança grande entra depois das outras: as que dependiam dela têm de ser tentadas de novo.
+        if grandes == 0 {
+            return Ok(resolvidas);
+        }
+    }
+}
+
+/// Quantas pendências deixaram de ser, e quantas eram mudanças grandes de preços.
+fn reaplicar_uma_vez(conn: &mut Connection) -> Resultado<(usize, usize)> {
+    let alteracoes: Vec<Alteracao> = {
+        let mut c = conn.prepare(&format!(
+            "SELECT alteracao_id, {COPIA_GUARDADA}
+               FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY CASE WHEN grupo_total > 0 AND operacao_id <> ''
+                                                                    THEN operacao_id ELSE alteracao_id END
+                                                  ORDER BY criado_em, seq) AS n
+                       FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente' AND esquema = ?1)
+              WHERE n = 1 ORDER BY criado_em, seq"
+        ))?;
+        let l = c.query_map([estrutura::versao_da_estrutura() as i64], |l| ler_guardada(l).map(|g| g.1))?;
         l.collect::<Result<_, _>>()?
     };
-    if lista.is_empty() {
-        return Ok(0);
+    if alteracoes.is_empty() {
+        return Ok((0, 0));
     }
-    let antes: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente'",
-        [],
-        |l| l.get(0),
-    )?;
-    let alteracoes: Vec<Alteracao> = lista.iter().map(|(_, a)| a.clone()).collect();
-    conn.pragma_update(None, "foreign_keys", false)?;
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        aplicar_dentro(conn, &alteracoes, "", None, Modo::Reaplicar)
-    }));
-    if !conn.is_autocommit() {
-        let _ = conn.execute_batch("ROLLBACK");
-    }
-    let religou = conn.pragma_update(None, "foreign_keys", true);
-    let r = match r {
-        Ok(r) => r,
-        Err(p) => std::panic::resume_unwind(p),
+    let contar = |conn: &Connection| {
+        conn.query_row(
+            &format!("SELECT {UMA_POR_MUDANCA} FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente'"),
+            [],
+            |l| l.get::<_, i64>(0),
+        )
     };
-    religou?;
+    let antes = contar(conn)?;
+    let r = sem_chaves_estrangeiras(conn, |conn| Ok(aplicar_dentro(conn, &alteracoes, "", None, Modo::Reaplicar)))?;
     match r {
-        Ok(_) => {
-            let depois: i64 = conn.query_row(
-                "SELECT COUNT(*) FROM sync_pendencia WHERE lado = 'recebida' AND estado = 'pendente'",
-                [],
-                |l| l.get(0),
-            )?;
-            Ok((antes - depois).max(0) as usize)
-        }
+        Ok(feito) => Ok(((antes - contar(conn)?).max(0) as usize, feito.grandes)),
         Err(Falha::Lote { indice, erro, tela }) => {
             let agora = tempo::agora();
             let tx = conn.transaction()?;
             tx.execute(
+                // (Numa mudança inteira, só a parte que tem o motivo.)
+                // (As de outra estrutura não foram tentadas: esperam ser recebidas de novo.)
                 "UPDATE sync_pendencia SET tentativas = tentativas + 1, atualizado_em = ?1
-                  WHERE lado = 'recebida' AND estado = 'pendente'",
-                [&agora],
+                  WHERE lado = 'recebida' AND estado = 'pendente' AND (grupo_total = 0 OR motivo <> 'dependencia_suspensa')
+                    AND esquema = ?2",
+                params![agora, estrutura::versao_da_estrutura() as i64],
             )?;
             if let Some(a) = alteracoes.get(indice) {
                 // 010 (T024a): o detalhe vai ao registro (uma linha enquanto ele não muda; E-99, M-4); a tela, a frase.
@@ -1102,7 +1814,7 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
                 )?;
             }
             tx.commit()?;
-            Ok(0)
+            Ok((0, 0))
         }
         Err(Falha::Outra(e)) => Err(e),
     }
@@ -1117,6 +1829,15 @@ pub fn reaplicar_pendencias(conn: &mut Connection) -> Resultado<usize> {
 /// - (010, T018) a loja sem gerente já não promove ninguém (o C-06 saiu): o
 ///   aviso `p4.loja_sem_gerente` mostra.
 pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
+    let situacao = |conn: &Connection| -> Resultado<(i64, String)> {
+        Ok(conn.query_row(
+            "SELECT COALESCE(MAX(id), 0), COALESCE(group_concat(CASE WHEN resolvido_em IS NULL AND tipo <> 'registro' THEN perdeu END), '')
+               FROM sync_conflito",
+            [],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )?)
+    };
+    let antes = situacao(conn)?;
     let repetidos: Vec<(String, String)> = {
         let mut c = conn.prepare(
             "SELECT orcamento_id, group_concat(id, ',') FROM
@@ -1141,13 +1862,21 @@ pub fn verificar_depois(conn: &Connection) -> Resultado<()> {
     // 016 (B1): o mesmo carrinho concluído em dois caixas sem rede: avisa e preserva tudo.
     detectar_conclusoes_repetidas(conn, None)?;
     detectar_nota_repetida(conn)?;
+    detectar_feitas_de_novo(conn)?;
+    detectar_devolucao_de_novo(conn)?;
     // R-03: parcela recebida (ou conta paga) mais de uma vez e vale-troca usado
-    // além do valor, por caixas sem rede.
+    // além do valor, por caixas sem rede. (Por último: também encerra os avisos, dela e da devolução feita de novo, do que
+    // já foi corrigido.)
     detectar_pago_a_mais(conn)?;
     // 010 (T018; desenho A §9): o C-06 saiu. Ele punha o usuário mais antigo como gerente quando a loja ficava sem
     // gerente, o que criaria um gerente sem conta, num vaivém com o validador da `usuario`. No lugar, o aviso
     // `p4.loja_sem_gerente` (servico/avisos.rs). Os itens `gerente` já gravados em `sync_conflito` ficam (histórico);
     // nenhum novo é gravado.
+    // O aviso anotado agora pode já ter sido entendido pelo gerente em outro caixa: quem entra na loja depois recebe a
+    // decisão antes de ter o que decidir.
+    if situacao(conn)? != antes {
+        fechar_decididos(conn)?;
+    }
     Ok(())
 }
 
@@ -1249,17 +1978,103 @@ pub(super) fn detectar_nota_repetida(conn: &Connection) -> Resultado<()> {
     Ok(())
 }
 
+/// BUG-20261224-D2VP: o que só se faz uma vez com cada documento (lançar uma compra ou estorná-la, desfazer uma devolução,
+/// cancelar uma venda), feito mais de uma vez por caixas sem rede (ou porque voltou o caixa cuja operação tinha parado no
+/// meio, e outro já a tinha feito de novo). Cada vez mexeu no estoque e nas contas. Vira um item para o gerente, como a
+/// nota repetida: nada é desfeito sozinho, e o mesmo conjunto de operações não volta a ser anotado.
+fn detectar_feitas_de_novo(conn: &Connection) -> Resultado<()> {
+    let comandos: Vec<&str> = FEITAS_DE_NOVO.iter().map(|f| f.0).collect();
+    let repetidas: Vec<(String, String, String)> = conn
+        .prepare_cached(&format!(
+            "WITH reserva (id, comando, documento) AS MATERIALIZED (
+                 SELECT id, comando, documento_id FROM trabalho_conclusao
+                  WHERE id >= 'doc-' AND id < 'doc-~' AND comando IN (SELECT value FROM json_each(?1)))
+             SELECT comando, documento, group_concat(op, ',') FROM (
+                 SELECT DISTINCT r.comando, r.documento, a.operacao_id AS op
+                   FROM reserva r CROSS JOIN alteracao a
+                  WHERE (r.comando, r.documento) IN
+                        (SELECT comando, documento FROM reserva GROUP BY comando, documento HAVING COUNT(*) > 1)
+                    AND a.tabela = 'trabalho_conclusao' AND a.chave = json_array(r.id) AND {}
+                  ORDER BY r.comando, r.documento, a.operacao_id)
+              GROUP BY comando, documento HAVING COUNT(*) > 1",
+            espera::ENTROU
+        ))?
+        .query_map([serde_json::to_string(&comandos)?], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (comando, documento, operacoes) in repetidas {
+        let Some((_, tabela, tipo, _)) = FEITAS_DE_NOVO.iter().find(|f| f.0 == comando) else { continue };
+        conn.execute(
+            "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)
+             SELECT ?1, ?2, '', ?3, '', ?4, ?5
+              WHERE NOT EXISTS (SELECT 1 FROM sync_conflito WHERE tipo = ?5 AND chave = ?2 AND perdeu = ?3)",
+            params![tabela, documento, operacoes, tempo::agora(), tipo],
+        )?;
+    }
+    Ok(())
+}
+
+/// BUG-20261224-D2VP: a devolução que parou no meio, foi arquivada num computador e ali foi feita outra devolução da mesma
+/// venda; depois o resto da primeira chegou, e as duas valem. Se as peças devolvidas passam das vendidas, o aviso é o
+/// `devolvido_a_mais`; se não passam (a parcial feita de novo), só a devolução feita por cima diz que pode ser a mesma (o
+/// Histórico dela leva as que estavam arquivadas ali, `devolucoes::anotar_por_cima`). Vira um item para o gerente em todos os
+/// computadores, quando as duas chegam; nada é desfeito sozinho, e o mesmo par não volta a ser anotado.
+///
+/// O que cada computador mostra só depende do que aconteceu, e não de qual notícia chegou primeiro: se uma das duas já foi
+/// desfeita, ou a venda já tem outro aviso, o item é anotado assim mesmo (o do par desfeito é logo dado por corrigido, em
+/// [`detectar_pago_a_mais`]). Só o par que sozinho passa das vendidas fica com o `devolvido_a_mais`.
+fn detectar_devolucao_de_novo(conn: &Connection) -> Resultado<()> {
+    // Parte das linhas do Histórico (`devolucoes::anotar_por_cima`), que são raras, e não de todas as vendas: cada uma é
+    // da mesma operação que a devolução feita por cima, e a entidade dela é a operação da que estava arquivada. (`CROSS
+    // JOIN`: nessa ordem, cada passo é uma procura pelo índice. Sem ele, o SQLite começaria por todas as devoluções da
+    // loja, e para cada uma voltaria a todas: a conferência, que roda no fim de toda troca de dados, ficaria mais lenta a
+    // cada devolução, com o quadrado delas.)
+    let pares: Vec<(String, String)> = conn
+        .prepare_cached(
+            "SELECT DISTINCT d.venda_id, x.id || ',' || d.id
+               FROM auditoria au INDEXED BY auditoria_entidade
+              CROSS JOIN alteracao a1 CROSS JOIN alteracao a2 CROSS JOIN devolucao d
+              CROSS JOIN alteracao a3 CROSS JOIN devolucao x
+              WHERE au.entidade = 'operacao' AND au.acao = 'venda.devolucao_por_cima'
+                AND a1.tabela = 'auditoria' AND a1.chave = json_array(au.id)
+                AND a2.operacao_id = a1.operacao_id AND a2.tabela = 'devolucao'
+                AND d.id = json_extract(a2.chave, '$[0]')
+                AND a3.operacao_id = au.entidade_id AND a3.tabela = 'devolucao'
+                AND x.id = json_extract(a3.chave, '$[0]')
+                AND x.venda_id = d.venda_id AND x.id <> d.id
+                AND NOT EXISTS (SELECT 1 FROM sync_conflito k WHERE k.tipo = 'devolucao_de_novo'
+                                   AND k.chave = d.venda_id AND k.perdeu = x.id || ',' || d.id)
+                AND NOT EXISTS (SELECT 1 FROM venda_item i CROSS JOIN devolucao_item di
+                                 WHERE i.venda_id = d.venda_id AND di.venda_item_id = i.id
+                                   AND di.devolucao_id IN (x.id, d.id)
+                                 GROUP BY i.id HAVING SUM(di.quantidade) > i.quantidade)",
+        )?
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    for (venda, par) in pares {
+        conn.execute(
+            "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)
+             SELECT 'venda', ?1, '', ?2, '', ?3, 'devolucao_de_novo'
+              WHERE NOT EXISTS (SELECT 1 FROM sync_conflito
+                                 WHERE tipo = 'devolucao_de_novo' AND chave = ?1 AND perdeu = ?2)",
+            params![venda, par, tempo::agora()],
+        )?;
+    }
+    Ok(())
+}
+
 /// R-03: o que só aparece depois de juntar os dados de caixas que ficaram sem
 /// rede — cada um conferiu o saldo com o que sabia:
 /// - parcela a receber recebida mais de uma vez (o pago passa do valor);
 /// - conta a pagar paga mais de uma vez;
-/// - vale-troca usado além do valor.
+/// - vale-troca usado além do valor;
+/// - a mesma peça devolvida mais vezes do que foi vendida (ou devolvida numa venda que outro caixa cancelou).
 ///
 /// Vira um conflito para o gerente, com as operações envolvidas (nada é
 /// apagado nem estornado sozinho: os pagamentos de cada caixa ficam). O
 /// gerente corrige pela tela de cada coisa (estorno no Receber ou no Pagar,
 /// cancelamento da venda), o que já fica no histórico; quando a conta deixa
-/// de passar do valor, o conflito é dado por corrigido.
+/// de passar do valor, o conflito é dado por corrigido. O que ele deu por
+/// entendido não volta enquanto as operações forem as mesmas.
 pub(super) fn detectar_pago_a_mais(conn: &Connection) -> Resultado<()> {
     let agora = tempo::agora();
     for (tabela, tipo, achar, operacoes) in CONTAS_A_MAIS {
@@ -1268,25 +2083,40 @@ pub(super) fn detectar_pago_a_mais(conn: &Connection) -> Resultado<()> {
             // Numa gravação só (RC3-1, como a N-F54-2): duas conferências ao
             // mesmo tempo no mesmo banco não anotam a mesma conta duas vezes.
             let ops: String = conn.query_row(operacoes, [&id], |l| l.get::<_, Option<String>>(0))?.unwrap_or_default();
+            // O item já aberto passa a falar das operações de agora: elas chegam uma a uma, em cada caixa numa ordem, e a
+            // decisão do gerente num deles só fecha o item dos outros se ele fala das mesmas.
+            conn.execute(
+                "UPDATE sync_conflito SET perdeu = ?3
+                  WHERE tipo = ?4 AND tabela = ?1 AND chave = ?2 AND resolvido_em IS NULL AND perdeu <> ?3",
+                params![tabela, id, ops, tipo],
+            )?;
             conn.execute(
                 "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)
                  SELECT ?1, ?2, '', ?3, '', ?4, ?5
-                  WHERE NOT EXISTS (SELECT 1 FROM sync_conflito
-                                     WHERE tipo = ?5 AND tabela = ?1 AND chave = ?2 AND resolvido_em IS NULL)",
+                  WHERE NOT EXISTS (SELECT 1 FROM sync_conflito k
+                                     WHERE tipo = ?5 AND tabela = ?1 AND chave = ?2
+                                       AND (resolvido_em IS NULL
+                                            OR (perdeu = ?3 AND EXISTS (
+                                                    SELECT 1 FROM sync_resolucao r
+                                                     WHERE r.perdeu = ?3 AND r.tabela = ?1 AND r.chave = ?2
+                                                       AND r.escolha = 'manter' AND r.ficou IN ('', 'aviso:' || ?5)))))",
                 params![tabela, id, ops, agora, tipo],
             )?;
         }
     }
     // Os que o gerente já corrigiu (a conta não passa mais do valor).
-    let abertos: Vec<(i64, String, String, String)> = conn
-        .prepare("SELECT id, tipo, tabela, chave FROM sync_conflito WHERE tipo IN ('pago_a_mais', 'vale_a_mais') AND resolvido_em IS NULL")?
-        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
+    let abertos: Vec<(i64, String, String, String, String)> = conn
+        .prepare(&format!(
+            "SELECT id, tipo, tabela, chave, perdeu FROM sync_conflito
+              WHERE tipo IN ({TIPOS_A_MAIS}) AND resolvido_em IS NULL"
+        ))?
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)))?
         .collect::<Result<_, _>>()?;
-    for (id, tipo, tabela, chave) in abertos {
-        if !ainda_a_mais(conn, &tipo, &tabela, &chave)? {
+    for (id, tipo, tabela, chave, perdeu) in abertos {
+        if !ainda_a_mais(conn, &tipo, &tabela, &chave, &perdeu)? {
             conn.execute(
                 "UPDATE sync_conflito SET resolvido_em = ?2, resolvido_por = NULL, resolucao = ?3 WHERE id = ?1",
-                params![id, agora, TEXTO_CORRIGIDO],
+                params![id, agora, texto_corrigido(&tipo)],
             )?;
         }
     }
@@ -1303,38 +2133,11 @@ pub(super) fn detectar_pago_a_mais(conn: &Connection) -> Resultado<()> {
 /// versão anterior) simplesmente não compara (não troca menos dados).
 pub const RESUMO_VERSAO: &str = "resumo-v1";
 
-/// De quanto em quanto tempo um caixa compara o resumo com cada outro (o
-/// cálculo lê inteiras as tabelas que viajam: medido em 0,37 s na loja de 20
-/// mil peças, em release, sem segurar a escrita; frente F54).
-pub(super) const RESUMO_INTERVALO: Duration = Duration::from_secs(10 * 60);
-
 /// Linhas que cada banco cria sozinho ao nascer (pela estrutura, sem passar
 /// pela troca), com o mesmo id em todos e a hora de cada computador: (tabela,
 /// chave como no log). Só entram no resumo depois de viajar uma vez (alguém
 /// mexeu nelas); antes, a diferença é só a hora em que cada banco nasceu.
 pub(super) const NASCEM_EM_CADA_BANCO: &[(&str, &str)] = &[("conta_loja", "[\"caixa-geral\"]")];
-
-/// Quando este caixa comparou o resumo com cada outro (banco, outro caixa).
-static ULTIMO_RESUMO: Mutex<Vec<(PathBuf, String, Instant)>> = Mutex::new(Vec::new());
-
-/// Está na hora de comparar o resumo com este outro caixa? (Uma vez a cada
-/// [`RESUMO_INTERVALO`]; só nos testes, `sync_resumo_teste` = "sempre".)
-pub(super) fn hora_do_resumo(conn: &Connection, caminho: &Path, outro: &str) -> bool {
-    #[cfg(any(test, feature = "ancoras-de-teste"))]
-    if config::ler(conn, "sync_resumo_teste").ok().flatten().as_deref() == Some("sempre") {
-        return true;
-    }
-    let _ = conn;
-    let lista = ULTIMO_RESUMO.lock().unwrap_or_else(|e| e.into_inner());
-    !lista.iter().any(|(c, o, quando)| c == caminho && o == outro && quando.elapsed() < RESUMO_INTERVALO)
-}
-
-/// Anota que o resumo foi comparado agora com este outro caixa.
-pub(super) fn resumo_comparado(caminho: &Path, outro: &str) {
-    let mut lista = ULTIMO_RESUMO.lock().unwrap_or_else(|e| e.into_inner());
-    lista.retain(|(c, o, _)| !(c == caminho && o == outro));
-    lista.push((caminho.to_path_buf(), outro.to_string(), Instant::now()));
-}
 
 /// Contagem e soma de verificação de cada tabela que viaja: as colunas que
 /// viajam em JSON (na ordem da tabela; na `config`, só as da loja), SHA-256 de
@@ -1423,6 +2226,8 @@ pub(super) fn resumo_agora(conn: &Connection, outro: &str) -> Resultado<Value> {
             [],
             |l| l.get(0),
         )?;
+        // Etapa B da 0.9.20: a mudança de preços que ainda chega aos poucos também é uma diferença conhecida.
+        let pendentes = pendentes + espera::esperando(conn, None)?;
         // 010 (T022, P4; B-4 do parecer 77): o resumo do registro de contas e de caixas. O passo único muda a `usuario`
         // pelo registro, sem log; com registros diferentes, a `usuario` pode diferir sem nenhuma alteração perdida.
         let registro = crate::troca::protocolo4::hex(&crate::troca::protocolo4::guardado::resumo_do_registro(conn)?);
@@ -1513,6 +2318,7 @@ fn preservar_versao_do_autor(conn: &Connection, chave: &str, versao: &Versao) ->
     let estado_json = serde_json::to_string(&estado).map_err(Erro::from)?;
     let resumo = Sha256::digest(estado_json.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
     let tipo = campo("tipo");
+    let id_da_copia = format!("versao:{id_origem}:{}", versao.id);
     conn.execute(
         "INSERT OR IGNORE INTO trabalho
          (id, usuario_id, dispositivo_origem, tipo, alvo_id, titulo, formato_versao,
@@ -1522,7 +2328,7 @@ fn preservar_versao_do_autor(conn: &Connection, chave: &str, versao: &Versao) ->
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
                  'aberto', 0, ?13, ?14, ?15, 0, 1, 1, ?16)",
         params![
-            format!("versao:{id_origem}:{}", versao.id),
+            id_da_copia,
             campo("usuario_id"),
             campo("dispositivo_origem"),
             tipo,
@@ -1539,6 +2345,12 @@ fn preservar_versao_do_autor(conn: &Connection, chave: &str, versao: &Versao) ->
             m.get("atualizado_ms").and_then(Value::as_i64).unwrap_or(0),
             if campo("tipo") == "venda" { 1 } else { m.get("exige_conferencia").and_then(Value::as_i64).unwrap_or(0) }
         ],
+    )?;
+    // 024 T005: o motivo do descarte escrito neste computador vai junto: se o original sair, é a cópia que sobra.
+    conn.execute(
+        "INSERT OR IGNORE INTO trabalho_motivo (trabalho_id, usuario_id, motivo, atualizado_em)
+         SELECT ?1, usuario_id, motivo, atualizado_em FROM trabalho_motivo WHERE trabalho_id = ?2",
+        [&id_da_copia, id_origem],
     )?;
     Ok(())
 }

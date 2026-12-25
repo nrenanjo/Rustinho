@@ -18,9 +18,8 @@ Abre o Rustinho de verdade numa tela virtual, como Ana (gerente), na tela Recebe
   G6  nenhum TypeError/ReferenceError no registro;
   G7  com uma parcela marcada ("Receber escolhidas"), a guia volta com o pagamento só dela.
   Não há caso "tocar no Receber com outra janelinha aberta": o escudo do Main barra o clique na tela de trás, e a
-  janelinha é modal e prende o foco, então o Enter não chega ao botão. Fica sem teste um caminho raro: se alguma
-  janelinha estiver aberta quando a guia volta do Caixa, a guarda do abrirPagamento() não abre o pagamento (revisão
-  Sonnet da T088, registrado na ficha).
+  janelinha é modal e prende o foco, então o Enter não chega ao botão. O caminho raro da janelinha aberta quando a guia
+  volta do Caixa (o pagamento abre assim que ela fechar) está em qml_t019_alteracoes (test_receber_volta_do_caixa).
 
     python3 app/testes/telas_receber_guia_t088.py [pasta para as fotos]
 """
@@ -124,9 +123,10 @@ def abrir_o_caixa(rr):
 
 def marcar_parcela(rr, t, texto):
     """Toca na caixinha de marcar da linha de parcela cujo título é `texto` (ela fica à esquerda do título, 12 de
-    espaço + 30 de largura). Devolve se achou a linha."""
+    espaço + 30 de largura). Devolve se achou a linha. O título é um TextoComFim ("Caderno  ·  1/1", com o número da
+    parcela sempre inteiro), que só a linha da parcela usa (qml_receber_muitas, test_titulo_para_quem_le)."""
     for *_, s in t:
-        if s.startswith("RET:") and s.endswith("|LinhaParcela|" + texto):
+        if s.startswith("RET:") and s.endswith("|TextoComFim|" + texto):
             x, y, w, h = (float(v) for v in s[4:].split("|")[0].split(",")[:4])
             rr.clicar_em((x - 12 - 30, y + h / 2 - 15, 30, 30))
             return True

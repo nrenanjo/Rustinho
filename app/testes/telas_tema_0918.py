@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Temas no Rustinho real. A1 troca e reabre, A3 amostra cores,
-A10 mede o xadrez nas quatro larguras, VOLTA visita as telas e A12 verifica erros QML.
+A10 mede as pílulas do Início nas quatro larguras, VOLTA visita as telas e A12 verifica erros QML.
 RUSTINHO_TEMA_MODO=capturas mantém a captura comparativa A4.
 """
 
@@ -66,6 +66,16 @@ def cores_da_paleta(tema):
     return dict(re.findall(r'(\w+): "(#[0-9a-fA-F]{6})"', bloco[1]))
 
 
+def cores_do_olho(tema):
+    """As cores do olho (024, 01 §2.5), do Paleta019: {"fechado": {alto, meio, baixo, desenho...}, "aberto": {...}}."""
+    with open(os.path.join(os.path.dirname(TEMA_QML), "Paleta019.qml"), encoding="utf-8") as f:
+        texto = f.read()
+    texto = texto[texto.index("readonly property var olhos:"):]
+    texto = texto[texto.index(tema.split("_")[0] + ": {"):]
+    return {estado: dict(re.findall(r'(\w+): "(#[0-9a-fA-F]{6})"', re.search(estado + r": \{([^}]+)\}", texto)[1]))
+            for estado in ("fechado", "aberto")}
+
+
 def cores_do_tema(tema):
     with open(TEMA_QML, encoding="utf-8") as f:
         exprs = dict(re.findall(r"readonly property color (\w+): ([^\n/]+)", f.read()))
@@ -119,6 +129,15 @@ def hx(c):
 
 def perto(medida, alvo, tol=TOLERANCIA):
     return all(abs(a - b) <= tol for a, b in zip(medida, rgb(alvo)))
+
+
+def no_degrade(medida, a, b, tol=TOLERANCIA):
+    """A cor medida está entre as duas pontas do degradê (024: a pílula de destaque do Início)?"""
+    a, b = rgb(a), rgb(b)
+    v = [q - p for p, q in zip(a, b)]
+    parte = sum((m - p) * d for m, p, d in zip(medida, a, v)) / max(1, sum(d * d for d in v))
+    parte = min(1, max(0, parte))
+    return all(abs(m - (p + d * parte)) <= tol for m, p, d in zip(medida, a, v))
 
 
 # ---- O programa numa tela virtual ----
@@ -362,6 +381,37 @@ def amostra(res, nome, foto, x, y, alvo, r=2):
     return res.conferir(f"{nome}: {hx(m)} perto de {alvo}", perto(m, alvo), f"em ({x}, {y}), ±{TOLERANCIA}")
 
 
+def amostra_da_acao(res, nome, foto, x, y, cores):
+    """024 (T064 e T066): o botão principal e a pílula escolhida têm o degradê deitado de `acaoInicio` a `acaoFim`."""
+    m = media(foto, x, y)
+    return res.conferir(f"{nome}: {hx(m)} no degradê de {cores['acaoInicio']} a {cores['acaoFim']}",
+                        no_degrade(m, cores["acaoInicio"], cores["acaoFim"]), f"em ({x}, {y}), ±{TOLERANCIA}")
+
+
+def papel(cores, x, y, largura=1280, altura=760):
+    """A cor do papel de parede (024) no ponto: um degradê deitado e, por cima, um em pé a 50% (PapelDeParede.qml)."""
+    tres = [rgb(cores[n]) for n in ("fundoAlto", "fundo", "fundoBaixo")]
+
+    def em(t):
+        a, b, f = (tres[0], tres[1], t * 2) if t < 0.5 else (tres[1], tres[2], t * 2 - 1)
+        return [p + (q - p) * f for p, q in zip(a, b)]
+    return hx(tuple(round((p + q) / 2) for p, q in zip(em(x / largura), em(y / altura))))
+
+
+def barra_de_busca(cores, textos, x):
+    """A cor da barra de busca (024, T068) na coluna x: ela vai de `buscaFundo`, no começo, a `buscaFundoFim`, no fim
+    (MolduraCampo.qml). Onde a barra está, o próprio programa diz (GEO:)."""
+    for _, _, t in textos:
+        if t.startswith(("GEO:buscaDaInicio:", "GEO:campoDeBusca:")):
+            inicio, _, largura, _ = (float(v) for v in t.rsplit(":", 1)[1].split(","))
+            if not inicio <= x <= inicio + largura:
+                raise RuntimeError(f"o ponto {x} está fora da barra de busca ({t})")
+            parte = (x - inicio) / largura
+            return hx(tuple(round(a + (b - a) * parte)
+                            for a, b in zip(rgb(cores["buscaFundo"]), rgb(cores["buscaFundoFim"]))))
+    raise RuntimeError("não achei a barra de busca na tela")
+
+
 def onde(r, texto):
     p = r.posicao(texto)
     if not p:
@@ -376,7 +426,7 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
         res.logs.append(r.saida)
         try:
             r.entrar("Bia")
-            amostra(res, "A1 começa em Dely", r.foto_janela(), 640, 740, cores_do_tema("dely")["fundo"])
+            amostra(res, "A1 começa em Dely", r.foto_janela(), 640, 740, papel(cores_do_tema("dely"), 640, 740))
             res.conferir("A1 seletor ausente no Início",
                          all(r.posicao(nome) is None for nome in OPCOES.values()))
             x, y = onde(r, "Configurações")
@@ -393,17 +443,18 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
                 x, y = onde(r, nome)
                 xdo("mousemove", str(x), str(y), "click", "1")
                 time.sleep(0.7)
-                fonte = "marca-dely" if modo.startswith("dely") else ("lua-cerejeira" if modo.endswith("_noite") else "ramo")
-                res.conferir(f"A1 {nome}: arte pronta",
-                             any(t == f"TESTE_ARTE:1|1|tema019-{fonte}-2x.png" for _, _, t in r.textos()))
-                fundo = cores_do_tema(modo)["fundo"]
+                # 024: a figura é do Início; aqui, nas Configurações, ela já está pronta e fora da vista.
+                fonte = "marca-dely" if modo.startswith("dely") else "lua-florida"
+                res.conferir(f"A1 {nome}: arte pronta e fora desta tela",
+                             any(t == f"TESTE_ARTE:0|1|tema019-{fonte}-2x.png" for _, _, t in r.textos()))
+                fundo = papel(cores_do_tema(modo), 640, 740)
                 amostra(res, f"A1 {nome}: fundo aplicado", r.foto_janela("-" + modo), 640, 740, fundo)
                 res.conferir(f"A1 {nome}: gravado sem senha", config(pasta, "tela_tema") == modo)
                 res.conferir(f"A1 {nome}: tela_escura coerente",
                              config(pasta, "tela_escura") == ("1" if modo.endswith("_noite") else "0"))
             r.redimensionar(340, 480)
             res.conferir("A1 arte oculta em janela estreita",
-                         any(t.startswith("TESTE_ARTE:0|") for _, _, t in r.textos()))
+                         any(t.startswith("TESTE_ARTE:0|0|") for _, _, t in r.textos()))
             r.redimensionar(1280, 760)
             por_fora(pasta, "CREATE TRIGGER tema019_recusar BEFORE UPDATE ON config "
                       "WHEN NEW.chave = 'tela_tema' BEGIN SELECT RAISE(ABORT, 'T019 teste'); END;")
@@ -417,7 +468,7 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
             r.fechar()
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a1-reaberto")
         try:
-            amostra(res, "A1 reabertura", r.foto_janela(), 640, 740, cores_do_tema(MODOS[-1])["fundo"])
+            amostra(res, "A1 reabertura", r.foto_janela(), 640, 740, papel(cores_do_tema(MODOS[-1]), 640, 740))
             res.conferir("A1 modo exato ao reabrir", any(
                 texto.startswith("TESTE_FUNDO:") and texto.endswith("|" + MODOS[-1])
                 for _, _, texto in r.textos()))
@@ -428,7 +479,7 @@ def a1_trocar_e_persistir(res, fotos, modelo, cores):
             r = abrir(res, antiga, "Nenhuma", {}, fotos, "a2-banco-antigo")
             try:
                 amostra(res, "A2 tela_escura = 1", r.foto_janela(), 640, 740,
-                        cores_do_tema("dely_noite")["fundo"])
+                        papel(cores_do_tema("dely_noite"), 640, 740))
             finally:
                 r.fechar()
         finally:
@@ -445,22 +496,26 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a3-roxo-inicio")
         try:
             foto = r.foto_janela()
-            amostra(res, "A3 Início: fundo", foto, 640, 740, cores["fundo"])
+            amostra(res, "A3 Início: fundo", foto, 640, 740, papel(cores, 640, 740))
+            # 024 T103 (`02a` §2.1): no lugar dos cartões em xadrez, pílulas da cor do cartão; só "Vender / Receber" é a
+            # de destaque, no degradê de `acao`, igual nos quatro modos (as cores do dia).
+            dia = cores_da_paleta("cerejeira")
             x, y = onde(r, "Vender / Receber")
-            amostra(res, "A3 Início: cartão escuro (linha 0, coluna 0)", foto, x, y - 22, cores["cartaoDestaque"])
+            m = media(foto, x, y - 22)
+            res.conferir(f"A3 Início: a pílula de destaque: {hx(m)} no degradê de {dia['acaoInicio']} a {dia['acaoFim']}",
+                         no_degrade(m, dia["acaoInicio"], dia["acaoFim"]), f"em ({x}, {y - 22}), ±{TOLERANCIA}")
             x, y = onde(r, "Peças")
-            amostra(res, "A3 Início: cartão claro (linha 0, coluna 1)", foto, x, y - 22, cores["cartao"])
-            # 0.9.18 (D-V6): o F11 saiu do campo; o ponto de referência é o
-            # botão de copiar, dentro da busca (o F11 no programa de antes).
+            amostra(res, "A3 Início: as outras pílulas (Peças)", foto, x, y - 22, cores["cartao"])
+            # O ponto de referência é o botão de copiar, no fim da busca. O "F11", 38 a 61 px antes do centro dele,
+            # fica fora da amostra.
             if r.posicao("Copiar a busca"):
                 x, y = onde(r, "Copiar a busca")
                 x += 10
             else:
                 x, y = onde(r, "F11")
-            amostra(res, "A3 Início: fundo da busca", foto, x - 70, y, cores["buscaFundo"])
-            # T042 (17/11/2026): o contorno da barra de pesquisa tem o fio claro
-            # nos 2 px de fora e o magenta (buscaBorda) nos 2 px de dentro dele.
-            amostra(res, "A3 Início: borda da busca", foto, x - 70, y + 25, cores["buscaBorda"], r=0)
+            amostra(res, "A3 Início: fundo da busca", foto, x - 100, y, barra_de_busca(cores, r.textos(), x - 100))
+            # 024 (T068): a barra tem 56 de altura e um contorno só (buscaBorda), de 2 px, ou 3 com o foco.
+            amostra(res, "A3 Início: borda da busca", foto, x - 100, y + 26, cores["buscaBorda"], r=0)
         finally:
             r.fechar()
         r = abrir(res, pasta, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "a3-aparencia")
@@ -474,7 +529,7 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
         r = abrir(res, pasta, "TelaPecas", {}, fotos, "a3-roxo-pecas")
         try:
             foto = r.foto_janela()
-            amostra(res, "A3 Peças: fundo", foto, 640, 752, cores["fundo"])
+            amostra(res, "A3 Peças: fundo", foto, 640, 752, papel(cores, 640, 752))
             precos = sorted((y, x) for x, y, t in r.textos() if t.startswith("R$ ") and x > 1000)
             if len(precos) < 3:
                 raise RuntimeError(f"Peças: menos de 3 linhas (veja {r.saida})")
@@ -482,24 +537,24 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             amostra(res, "A3 Peças: faixa escura (2ª)", foto, 40, precos[1][0], cores["roxoFaixaEscura"])
             amostra(res, "A3 Peças: faixa clara (3ª)", foto, 40, precos[2][0], cores["roxoFaixaClara"])
             x, y = onde(r, "Nova peça")
-            amostra(res, "A3 Peças: botão principal (Nova peça)", foto, x, y + 14, cores["principal"])
+            amostra_da_acao(res, "A3 Peças: botão principal (Nova peça)", foto, x, y + 14, cores)
             x, y = onde(r, "Importar XML")
-            amostra(res, "A3 Peças: botão secundário (Importar XML)", foto, x, y + 14, cores["botao"])
+            amostra(res, "A3 Peças: botão secundário (Importar XML)", foto, x, y + 14, cores["secundario"])
             x, y = onde(r, "F11")
-            amostra(res, "A3 Peças: fundo da busca", foto, x - 70, y, cores["buscaFundo"])
+            amostra(res, "A3 Peças: fundo da busca", foto, x - 70, y, barra_de_busca(cores, r.textos(), x - 70))
         finally:
             r.fechar()
         # Configurações › Caixas
         r = abrir(res, pasta, "TelaConfiguracoes", {"secao": "caixas"}, fotos, "a3-roxo-configuracoes-caixas")
         try:
             foto = r.foto_janela()
-            amostra(res, "A3 Config.: fundo", foto, 1150, 450, cores["fundo"])
+            amostra(res, "A3 Config.: fundo", foto, 1150, 450, papel(cores, 1150, 450))
             x, y = onde(r, "Simultaneidade")
-            amostra(res, "A3 Config.: pílula ativa (Simultaneidade)", foto, x, y + 13, cores["pilulaAtiva"])
+            amostra_da_acao(res, "A3 Config.: pílula ativa (Simultaneidade)", foto, x, y + 13, cores)
             x, y = onde(r, "Caixas")
-            amostra(res, "A3 Config.: subpílula ativa (Caixas)", foto, x, y + 11, cores["subpilulaAtiva"])
+            amostra_da_acao(res, "A3 Config.: subpílula ativa (Caixas)", foto, x, y + 11, cores)
             x, y = onde(r, "Duplicatas")
-            amostra(res, "A3 Config.: faixa das subpílulas", foto, x, y + 13, cores["faixaSubpilulas"])
+            amostra(res, "A3 Config.: subpílula parada (Duplicatas)", foto, x, y + 13, cores["secundario"])
             x, y = onde(r, "Caixas da loja")
             amostra(res, "A3 Config.: painel Caixas", foto, x, y - 16, cores["cartao"])
             x, y = onde(r, "Segurança dos caixas")
@@ -509,7 +564,7 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
             x, y = onde(r, "Endereço dos outros caixas")
             amostra(res, "A3 Config.: campo", foto, x + 200, y + 32, cores["papel"])
             x, y = onde(r, "Salvar sincronização")
-            amostra(res, "A3 Config.: botão Salvar (secundário)", foto, x, y + 14, cores["botao"])
+            amostra(res, "A3 Config.: botão Salvar (secundário)", foto, x, y + 14, cores["secundario"])
         finally:
             r.fechar()
     finally:
@@ -517,7 +572,7 @@ def a3_cores_do_roxo(res, fotos, modelo, cores):
 
 
 CARTOES = ["Vender / Receber", "Peças", "Orçamentos", "Caixa", "Trocas e devoluções", "Notas fiscais", "Clientes",
-           "Compras", "Estoque / Fornecedores", "Financeiro", "Ordens de serviço", "Painel", "Usuários", "Configurações"]
+           "Compras", "Estoque / Fornecedores", "Financeiro", "Oficina", "Painel", "Usuários", "Configurações"]
 
 
 INDISPONIVEIS = {"Notas fiscais"}
@@ -534,8 +589,10 @@ def agrupar(valores, tolerancia):
     return [sum(g) / len(g) for g in grupos]
 
 
-def a10_xadrez(res, fotos, modelo, cores):
-    """A10: cartões da Início em xadrez com 4, 3, 2 e 1 colunas."""
+def a10_pilulas(res, fotos, modelo, cores):
+    """A10: as pílulas do Início com 4, 3, 2 e 1 colunas, todas da cor do cartão (024 T103: sem xadrez), e só
+    "Vender / Receber" no degradê de destaque."""
+    dia = cores_da_paleta("cerejeira")
     pasta = nova_loja(modelo, "cerejeira")
     try:
         r = abrir(res, pasta, "Nenhuma", {}, fotos, "a10-roxo-inicio")
@@ -545,29 +602,28 @@ def a10_xadrez(res, fotos, modelo, cores):
                 time.sleep(1)
                 foto = r.foto_janela(f"-{colunas}-colunas")
                 pos = [(x, y, t) for x, y, t in r.textos() if t in CARTOES]
-                # Linhas e colunas da grade: agrupa as posições próximas (o
-                # título de "Notas fiscais" fica mais alto, por causa do
-                # "em breve" embaixo dele).
+                # Colunas da grade: agrupa as posições próximas.
                 xs = agrupar([x for x, _, _ in pos], 60)
-                ys = agrupar([y for _, y, _ in pos], 30)
                 res.conferir(f"A10 {colunas} coluna(s) na largura {w}", len(xs) == colunas, f"achei {len(xs)}")
                 certos, vistos, errados = 0, 0, []
                 for x, y, t in pos:
                     if y - 20 < 0 or y > h - 10:
                         continue   # fora da parte visível (rolada)
-                    linha = min(range(len(ys)), key=lambda k: abs(ys[k] - y))
-                    coluna = min(range(len(xs)), key=lambda k: abs(xs[k] - x))
-                    esperado = cores["cartaoDestaque"] if (linha + coluna) % 2 == 0 else cores["cartao"]
                     vistos += 1
-                    # 16 px acima do centro do título: dentro do cartão também no
-                    # celular (cartão de 64 px) e no "Notas fiscais" (título mais alto).
+                    # 16 px acima do centro do título: dentro da pílula também na janela
+                    # estreita (64 px) e no "Notas fiscais" (título mais alto, com o "em breve" embaixo).
                     medida = media(foto, x, y - 16)
-                    tol = 1 if t in INDISPONIVEIS else TOLERANCIA
-                    if perto(medida, esperado, tol):
+                    if t == "Vender / Receber":
+                        esperado = f"degradê de {dia['acaoInicio']} a {dia['acaoFim']}"
+                        certo = no_degrade(medida, dia["acaoInicio"], dia["acaoFim"])
+                    else:
+                        esperado = cores["cartao"]
+                        certo = perto(medida, esperado, 1 if t in INDISPONIVEIS else TOLERANCIA)
+                    if certo:
                         certos += 1
                     else:
                         errados.append(f"{t}: {hx(medida)} × {esperado}")
-                res.conferir(f"A10 {colunas} coluna(s): xadrez (linha + coluna) % 2 nos {vistos} cartões visíveis",
+                res.conferir(f"A10 {colunas} coluna(s): a cor das {vistos} pílulas visíveis",
                              vistos > 0 and certos == vistos, f"{certos} de {vistos} certos" + (f"; {errados}" if errados else ""))
         finally:
             r.fechar()
@@ -629,15 +685,15 @@ def volta_no_roxo(res, fotos, modelo):
 
 def testar(fotos, modelo):
     cores = tokens_do_roxo()
-    faltam = [n for n in ("fundo", "roxoFaixaClara", "roxoFaixaEscura", "atual", "principal", "botao", "buscaFundo",
-                          "buscaBorda", "seletorAtivo", "pilulaAtiva", "faixaSubpilulas", "subpilulaAtiva",
+    faltam = [n for n in ("fundo", "roxoFaixaClara", "roxoFaixaEscura", "atual", "acaoInicio", "acaoFim", "secundario", "buscaFundo",
+                          "buscaBorda", "seletorAtivo",
                           "pergaminho", "papel") if n not in cores]
     if faltam:
         sys.exit(f"não achei no Tema.qml as cores do roxo: {faltam}")
     print("cores do roxo (Tema.qml):", ", ".join(f"{k} {v}" for k, v in sorted(cores.items())))
     res = Resultado()
     casos = os.environ.get("RUSTINHO_CASOS", "A1,A3,A10,VOLTA").split(",")
-    for caso, funcao in [("A1", a1_trocar_e_persistir), ("A3", a3_cores_do_roxo), ("A10", a10_xadrez)]:
+    for caso, funcao in [("A1", a1_trocar_e_persistir), ("A3", a3_cores_do_roxo), ("A10", a10_pilulas)]:
         if caso in casos:
             try:
                 funcao(res, fotos, modelo, cores)

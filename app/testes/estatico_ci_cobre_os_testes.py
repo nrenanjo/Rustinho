@@ -13,6 +13,8 @@ Revisão 13 (ressalva 3): comentário no `validar.yml` não conta como chamada; 
 `particionar_telas.py` põe no EXCLUIDOS não roda na CI, então precisa estar em FERRAMENTAS com o motivo; motivo vazio
 não vale; os `.sh` de `app/testes` entram na conferência como os `.py`.
 
+O passo "Testes de QML" também precisa do Qt certo e da proteção da coleta de memória (PASSO_DE_QML).
+
 Uso: python3 -I app/testes/estatico_ci_cobre_os_testes.py [raiz]   (código 0 = tudo coberto; 1 = algum de fora)
 """
 
@@ -24,20 +26,30 @@ import sys
 # Não são testes da CI. Cada um com o motivo; um arquivo novo nunca entra aqui sem motivo.
 FERRAMENTAS = {
     "_aux_nucleo.py": "módulo auxiliar dos roteiros de tela (importado, não roda sozinho)",
+    "_abismo_piloto.py": "módulo auxiliar dos telas_abismo_*.py (importado, não roda sozinho)",
     "capturas_t042.py": "só tira fotos para a conferência manual da T042",
     "conferir_t042.py": "confere as fotos do capturas_t042.py (precisa delas)",
     "medir_quadros_t089.py": "bancada de medida da rolagem (mede, não aprova nem reprova)",
+    "medir_quadros_abismo.py": "bancada de medida do abismo (o tempo é o da máquina; vale na tela de verdade)",
     "validacao_visual_0918.py": "roda no programa MONTADO antes de publicar, não na árvore",
     # Os do EXCLUIDOS do particionar_telas.py (só pelo executor, com o motivo escrito lá também).
     "telas_seletor_nativo.py": "precisa do portal do KDE numa sessão própria; só pelo executor, à mão",
     "telas_beta_t023_l5_campanha.py": "a campanha L5 leva ~30 min por Qt e estoura a unidade da CI; só pelo executor",
-    "telas_beta_t023_dados_dev2.py": "precisa da loja montada pela etiqueta v0.9.19-dev.2; só pelo executor",
+    "telas_beta_t023_dados_dev2.py": "aposentado na 0.9.20: a loja da 0.9.19-dev.2 não abre mais (decisão do proprietário)",
     "telas_t023_fechamento.py": "monta 9000 notas e pode sair inconclusivo (2) pelo tempo; só pelo executor",
     "telas_t023_cartao.py": "precisa do build de teste (--teste-cartao-codigo) e da entrada do núcleo; só pelo executor",
     "telas_t024_print.py": "precisa do build de teste (--teste-destino-salvar) e do programa da loja; só pelo executor",
     "t024_gravacao.py": "precisa do build de teste (--teste-salvar-cartao); só pelo executor",
     "telas_luz_guia_temas.py": "aposentado na T077 (mede a luz antiga); o qml_luz_escolher.py usa funções dele",
     "janela_que_nao_carrega.sh": "monta uma cópia do programa com erro de propósito no Main.qml; só pelo executor",
+}
+
+# O que o passo "Testes de QML" precisa para medir o Rustinho, e não o Qt da máquina da CI.
+PASSO_DE_QML = {
+    'QMAKE="$QT_ROOT_DIR/bin/qmake"': "os testes que compilam ajuda em C++ usariam o Qt do sistema",
+    "export QV4_GC_TIMELIMIT=3600000": "sem a proteção do coleta.cpp, a coleta do Qt 6.8 derruba um teste de vez em quando",
+    'if [ "$nome" = qml_coleta_do_qt ]; then\n              unset QV4_GC_TIMELIMIT':
+        "o qml_coleta_do_qt prova a proteção do programa, e não pode recebê-la pronta",
 }
 
 MOTIVO_MINIMO = 10  # letras: um motivo de verdade, não "" nem "x"
@@ -89,6 +101,11 @@ def main():
     for nome in sem_motivo:
         print(f"FALHA: FERRAMENTAS tem {nome} sem motivo de verdade")
     fora += sem_motivo
+    passo = re.search(r"- name: Testes de QML.*?(?=\n      - |\Z)", ci, re.S)
+    for trecho, motivo in PASSO_DE_QML.items():
+        if not passo or trecho not in passo.group(0):
+            print(f"FALHA: o passo Testes de QML não tem {trecho.split(chr(10))[0]!r}: {motivo}")
+            fora.append(trecho)
     sumidas = [n for n in FERRAMENTAS if not os.path.exists(os.path.join(raiz, "app", "testes", n))]
     for nome in sumidas:
         print(f"FALHA: FERRAMENTAS cita {nome}, que não existe mais")

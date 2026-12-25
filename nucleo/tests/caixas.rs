@@ -279,7 +279,7 @@ fn tres_usuarios_com_o_mesmo_nome() {
         trocar(&mut b, &mut c);
         trocar(&mut a, &mut c);
         for x in [&a, &b, &c] {
-            usuarios::resolver_nomes_repetidos(&x.conn).unwrap();
+            usuarios::resolver_nomes_repetidos(&x.conn, &usuarios::NomesDasContas::default()).unwrap();
         }
     }
     let nomes = |x: &Banco| -> Vec<String> {

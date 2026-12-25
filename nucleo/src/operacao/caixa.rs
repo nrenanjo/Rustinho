@@ -464,6 +464,9 @@ pub struct Resumo {
     /// 016 T097: recebimentos do crediário que chegaram depois do fechamento feito aqui (fora da conferência).
     pub recebido_depois: i64,
     pub recebido_depois_total: String,
+    /// Vendas de outro computador que ainda estão chegando (`chegou_inteira`): fora de todas as contas daqui.
+    pub chegando: i64,
+    pub chegando_total: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -477,13 +480,25 @@ pub struct PorUsuario {
     pub total_centavos: i64,
 }
 
+/// No caixa da loja toda, a venda grande de outro computador pode chegar em partes, com os pagamentos por último. Enquanto
+/// está pela metade ela ainda não conta no caixa, como a que não chegou: com o troco e sem os pagamentos, o fechamento
+/// gravaria um esperado errado. Chegando depois de fechar, aparece como "chegou depois" (D-T076-P3). `v` é a venda.
+fn chegou_inteira() -> String {
+    format!(
+        "NOT (v.dispositivo IS NOT (SELECT g.dispositivo FROM caixa_sessao g WHERE g.id = v.sessao_id) AND {})",
+        crate::sync::VENDA_PELA_METADE
+    )
+}
+
 fn por_usuario_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<Vec<PorUsuario>> {
-    let mut c = conn.prepare_cached(
+    let mut c = conn.prepare_cached(&format!(
         "SELECT COALESCE(u.nome, ''), v.caixa_nome, COUNT(*), COALESCE(SUM(v.total), 0)
            FROM venda v LEFT JOIN usuario u ON u.id = v.vendedor_id
           WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
+            AND {}
           GROUP BY v.vendedor_id, v.caixa_nome ORDER BY 4 DESC, 1",
-    )?;
+        chegou_inteira()
+    ))?;
     let linhas = c.query_map([sessao_id], |l| {
         let total: i64 = l.get(3)?;
         Ok(PorUsuario {
@@ -502,10 +517,29 @@ fn por_usuario_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<Vec<Po
 /// (quantidade, total). Sem a marca: nada (o fechamento foi em outro computador).
 fn chegou_depois_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<(i64, i64)> {
     Ok(conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(v.total), 0) FROM venda v
-          WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
-            AND EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = '')
-            AND NOT EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = v.id)",
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(v.total), 0) FROM venda v
+              WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
+                AND {}
+                AND EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = '')
+                AND NOT EXISTS (SELECT 1 FROM caixa_fechamento_venda f WHERE f.sessao_id = ?1 AND f.venda_id = v.id)",
+            chegou_inteira()
+        ),
+        [sessao_id],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?)
+}
+
+/// As vendas da sessão que ainda estão chegando de outro computador: (quantidade, total). Quem conta o dinheiro precisa
+/// saber delas, porque ele pode já estar na gaveta.
+fn chegando_na_sessao(conn: &Connection, sessao_id: &str) -> Resultado<(i64, i64)> {
+    Ok(conn.query_row(
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(v.total), 0) FROM venda v
+              WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
+                AND NOT ({})",
+            chegou_inteira()
+        ),
         [sessao_id],
         |l| Ok((l.get(0)?, l.get(1)?)),
     )?)
@@ -544,9 +578,13 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
         [sessao_id],
         |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
     )?;
+    let inteira = chegou_inteira();
     let (vendas, total_vendido, troco): (i64, i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(total), 0), COALESCE(SUM(troco), 0) FROM venda
-          WHERE sessao_id = ?1 AND tipo = 'venda' AND (situacao = 'concluida' OR cancelado_apos_fechar = 1)",
+        &format!(
+            "SELECT COUNT(*), COALESCE(SUM(v.total), 0), COALESCE(SUM(v.troco), 0) FROM venda v
+              WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
+                AND {inteira}"
+        ),
         [sessao_id],
         |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
     )?;
@@ -566,11 +604,12 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
         [sessao_id],
         |l| l.get(0),
     )?;
-    let mut c = conn.prepare_cached(
+    let mut c = conn.prepare_cached(&format!(
         "SELECT p.forma, SUM(p.valor) FROM venda_pagamento p JOIN venda v ON v.id = p.venda_id
           WHERE v.sessao_id = ?1 AND v.tipo = 'venda' AND (v.situacao = 'concluida' OR v.cancelado_apos_fechar = 1)
-          GROUP BY p.forma",
-    )?;
+            AND {inteira}
+          GROUP BY p.forma"
+    ))?;
     let somas: Vec<(String, i64)> =
         c.query_map([sessao_id], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
     let mut por_forma = Vec::new();
@@ -622,6 +661,7 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
     let esperado = esperado_guardado.unwrap_or(esperado_agora);
     let (chegou_depois, chegou_depois_total) = chegou_depois_na_sessao(conn, sessao_id)?;
     let (recebido_depois, recebido_depois_total) = recebido_depois_na_sessao(conn, sessao_id)?;
+    let (chegando, chegando_total) = chegando_na_sessao(conn, sessao_id)?;
     let diferenca = match contado {
         Some(c) => numeros::somar([c, -esperado]).ok_or_else(numeros::grande_demais)?,
         None => 0,
@@ -662,6 +702,8 @@ pub fn resumo(conn: &Connection, sessao_id: &str) -> Resultado<Resumo> {
         chegou_depois_total: numeros::escrever_dinheiro(chegou_depois_total),
         recebido_depois,
         recebido_depois_total: numeros::escrever_dinheiro(recebido_depois_total),
+        chegando,
+        chegando_total: numeros::escrever_dinheiro(chegando_total),
     })
 }
 
@@ -715,6 +757,9 @@ pub struct PreviaFechamento {
     pub esperado: String,
     pub diferenca: String,
     pub diferenca_centavos: i64,
+    /// As vendas de outro computador que ainda estão chegando e não contam no esperado (como no `Resumo`).
+    pub chegando: i64,
+    pub chegando_total: String,
 }
 
 pub fn previa_fechar(conn: &Connection, dispositivo: &str, contado: &str) -> Resultado<PreviaFechamento> {
@@ -728,6 +773,8 @@ pub fn previa_fechar(conn: &Connection, dispositivo: &str, contado: &str) -> Res
         esperado: r.esperado,
         diferenca: numeros::escrever_dinheiro(diferenca),
         diferenca_centavos: diferenca,
+        chegando: r.chegando,
+        chegando_total: r.chegando_total,
     })
 }
 
@@ -748,11 +795,15 @@ pub fn fechar(
         params![sessao.id, tempo::agora(), usuario_id, contado, r.esperado_dinheiro, observacoes],
     )?;
     // D-T076-P3: guarda as vendas que já estavam aqui (e a marca de que fechou aqui, `venda_id` vazio): a que chegar
-    // depois (vendida em outro computador antes de a troca de dados trazê-la) aparece como "chegou depois".
+    // depois (vendida em outro computador antes de a troca de dados trazê-la) aparece como "chegou depois". A que está pela
+    // metade ainda não chegou.
     conn.execute("INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id) VALUES (?1, '')", [&sessao.id])?;
     conn.execute(
-        "INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id)
-         SELECT ?1, id FROM venda WHERE sessao_id = ?1",
+        &format!(
+            "INSERT OR IGNORE INTO caixa_fechamento_venda (sessao_id, venda_id)
+             SELECT ?1, v.id FROM venda v WHERE v.sessao_id = ?1 AND {}",
+            chegou_inteira()
+        ),
         [&sessao.id],
     )?;
     // 016 T097 (análise 37, achado 7): os recebimentos do crediário que já estavam aqui também (o id do recebimento
@@ -763,19 +814,21 @@ pub fn fechar(
         [&sessao.id],
     )?;
     let diferenca = contado - r.esperado_dinheiro;
-    auditoria::registrar(
-        conn,
-        dispositivo,
-        Some(usuario_id),
-        "caixa.fechar",
-        "caixa",
-        &sessao.id,
-        &[
-            format!("Esperado em dinheiro: {}", r.esperado),
-            format!("Contado: {}", numeros::escrever_dinheiro(contado)),
-            format!("Diferença: {}", numeros::escrever_dinheiro(diferenca)),
-        ],
-    )?;
+    let mut detalhes = vec![
+        format!("Esperado em dinheiro: {}", r.esperado),
+        format!("Contado: {}", numeros::escrever_dinheiro(contado)),
+        format!("Diferença: {}", numeros::escrever_dinheiro(diferenca)),
+    ];
+    if r.chegando > 0 {
+        // O fechamento fica gravado sem elas: o histórico diz por quê.
+        detalhes.push(format!(
+            "Ainda chegando de outro computador, fora do esperado: {} {} (R$ {})",
+            r.chegando,
+            if r.chegando == 1 { "venda" } else { "vendas" },
+            r.chegando_total
+        ));
+    }
+    auditoria::registrar(conn, dispositivo, Some(usuario_id), "caixa.fechar", "caixa", &sessao.id, &detalhes)?;
     Ok(sessao.id)
 }
 

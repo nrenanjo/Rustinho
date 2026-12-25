@@ -36,7 +36,11 @@ FocusScope {
     // inteira rola verticalmente para que os filtros, Categorias, busca e lista
     // nunca fiquem inacessíveis abaixo da borda. Em janelas normais, o layout
     // fixo permanece idêntico.
-    readonly property bool telaRolavel: Tema.baixo
+    // Também rola quando o que há na tela não cabe na janela estreita, por exemplo 340 × 580: os cartões de total ficavam
+    // espremidos, um por cima do outro.
+    readonly property bool faltaAltura: !Tema.baixo && corpoFinanceiro.y + cabecalho.implicitHeight + partes.implicitHeight
+        + 2 * corpoFinanceiro.spacing + (conteudo.item ? conteudo.item.implicitHeight : 0) > rolagemDoFinanceiro.height
+    readonly property bool telaRolavel: Tema.baixo || faltaAltura
     readonly property bool telaMinima: Tema.baixo && Tema.largura < 420
 
     Flickable {
@@ -59,12 +63,13 @@ FocusScope {
             id: corpoFinanceiro
             x: Tema.margem
             y: Tema.margem - 12
-            width: rolagemDoFinanceiro.width - 2 * Tema.margem - (tela.telaRolavel ? 10 : 0)
+            width: rolagemDoFinanceiro.width - 2 * Tema.margem - (Tema.baixo ? 10 : 0)
             height: tela.telaRolavel ? Math.max(rolagemDoFinanceiro.height - y, implicitHeight)
                                      : rolagemDoFinanceiro.height - y
             spacing: tela.telaMinima ? 8 : 14
 
             Cabecalho {
+                id: cabecalho
                 sensivel: true
                 titulo: "Financeiro"
                 subtitulo: tela.telaMinima ? "" : "O que a loja deve, onde está o dinheiro e o que vem pela frente"
@@ -86,6 +91,8 @@ FocusScope {
             }
 
             Pilulas {
+                id: partes
+                nome: "Parte do Financeiro"
                 modelo: [
                     { id: "pagar", nome: "A pagar" },
                     { id: "contas", nome: "Contas da loja" },

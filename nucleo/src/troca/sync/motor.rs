@@ -53,7 +53,7 @@ pub(super) fn troca_continua_ligada(estado: &Resultado<bool>, antes: bool) -> bo
     }
 }
 
-fn erro_passageiro(e: &Erro) -> bool {
+pub(super) fn erro_passageiro(e: &Erro) -> bool {
     matches!(
         e,
         Erro::Banco(rusqlite::Error::SqliteFailure(f, _))
@@ -63,6 +63,13 @@ fn erro_passageiro(e: &Erro) -> bool {
             )
     )
 }
+
+/// Por que o servidor desligou alguém antes de atender (só o registro técnico; o mesmo texto, uma vez a cada 10 min).
+pub(super) const DERRUBADA_PELO_ENDERECO: &str =
+    "troca de dados: conexão desligada: já havia outras do mesmo endereço esperando a vez";
+pub(super) const DERRUBADA_PELA_FILA: &str =
+    "troca de dados: conexão desligada: a fila de espera do servidor estava cheia";
+pub(super) const DERRUBADA_CALADA: &str = "troca de dados: conexão desligada: não mandou o pedido no prazo";
 
 impl Motor {
     /// Pede para parar e espera as tarefas até o prazo. true = todas
@@ -169,7 +176,8 @@ impl Motor {
                     crate::supervisao::ponto_de_queda(&caminho, "servidor");
                     atendendo.retain(|a| !a.tarefa.is_finished());
                     if ouvinte.is_none() || ultima_checagem.elapsed() >= Duration::from_millis(200) {
-                        ultima_checagem = Instant::now();
+                        #[cfg(test)]
+                        ganchos_de_teste::demorar_na_conferencia(&caminho);
                         let estado = abrir_conexao(&caminho).and_then(|c| p4::troca_ativa_lida(&c, &ajustes(&c)?));
                         // BUG-20261129-PFEC: um erro passageiro da leitura não fecha a porta; os outros erros, sim,
                         // com o motivo no registro técnico.
@@ -181,6 +189,9 @@ impl Motor {
                             }
                         }
                         troca_ligada = troca_continua_ligada(&estado, troca_ligada);
+                        // Conta do fim da conferência: num computador lento ela passa dos 200 ms, e o servidor não faria
+                        // outra coisa (aceitaria um caixa só entre uma conferência e outra).
+                        ultima_checagem = Instant::now();
                     }
                     if !troca_ligada {
                         if let Some(o) = ouvinte.take() {
@@ -221,22 +232,29 @@ impl Motor {
                     }
                     let Some(ref o) = ouvinte else { continue };
                     let mut mexeu = false;
-                    // 1. Aceita quem chegou.
-                    while let Ok((fluxo, origem)) = o.accept() {
+                    #[cfg(test)]
+                    ganchos_de_teste::esperar_para_aceitar(&caminho);
+                    // 1. Aceita quem chegou, um por volta: quem já mandou o pedido pega a vaga dele (passo 2) antes de o
+                    // seguinte ser contado. Aceitando todos de uma vez, o terceiro do mesmo endereço era derrubado com as
+                    // vagas livres.
+                    if let Ok((fluxo, origem)) = o.accept() {
                         mexeu = true;
                         let ip = origem.ip();
                         // Um endereço não tem mais que `VAGAS_POR_ORIGEM` na fila.
                         if fila.iter().filter(|f| f.ip == ip).count() >= VAGAS_POR_ORIGEM {
-                            continue;
+                            p4::anotar_sem_repetir(DERRUBADA_PELO_ENDERECO);
+                        } else if fluxo.set_nonblocking(true).is_ok() {
+                            // Fila cheia: sai a mais antiga (está muda há mais tempo).
+                            if fila.len() >= NA_FILA_MAXIMO {
+                                fila.remove(0);
+                                p4::anotar_sem_repetir(DERRUBADA_PELA_FILA);
+                            }
+                            fila.push(NaFila { fluxo, ip, desde: Instant::now() });
                         }
-                        if fluxo.set_nonblocking(true).is_err() {
-                            continue;
-                        }
-                        // Fila cheia: sai a mais antiga (está muda há mais tempo).
-                        if fila.len() >= NA_FILA_MAXIMO {
-                            fila.remove(0);
-                        }
-                        fila.push(NaFila { fluxo, ip, desde: Instant::now() });
+                    }
+                    #[cfg(test)]
+                    if mexeu {
+                        ganchos_de_teste::uma_chegou(&caminho);
                     }
                     // 2. Quem já mandou alguma coisa passa para o atendimento (se
                     // houver vaga, e no máximo `VAGAS_POR_ORIGEM` por endereço);
@@ -281,7 +299,11 @@ impl Motor {
                                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
                                 ) =>
                             {
-                                fila[i].desde.elapsed() > PRAZO_DO_PEDIDO
+                                let calada = fila[i].desde.elapsed() > PRAZO_DO_PEDIDO;
+                                if calada {
+                                    p4::anotar_sem_repetir(DERRUBADA_CALADA);
+                                }
+                                calada
                             }
                             Err(_) => true,
                         };
@@ -321,6 +343,10 @@ impl Motor {
                 let mut socket: Option<UdpSocket> = None;
                 let mut porta_aberta: u16 = 0;
                 let mut ultimo_anuncio = Instant::now() - Duration::from_secs(60);
+                // Está na hora de anunciar. O anúncio leva a porta TCP, que outra tarefa abre: ele espera a porta estar
+                // aberta, e sai assim que ela abrir (antes, um anúncio sem porta não saía e o seguinte só vinha 10 s
+                // depois).
+                let mut anunciar = false;
                 let mut ultima_lista = Instant::now() - Duration::from_secs(60);
                 // As interfaces são lidas de novo a cada segundo; uma mudança
                 // (cabo plugado, Wi-Fi que caiu, IP novo) anuncia na hora.
@@ -394,12 +420,14 @@ impl Motor {
                     } else {
                         false
                     };
-                    if mudou || ultimo_anuncio.elapsed() > Duration::from_secs(10) {
+                    anunciar |= mudou || ultimo_anuncio.elapsed() > Duration::from_secs(10);
+                    let tcp_aberta = portas.0.load(Ordering::SeqCst);
+                    if anunciar && tcp_aberta != 0 {
                         // Um anúncio por interface apropriada (um broadcast só sai por
                         // uma), mais o limitado de sempre. Se o sistema não soube
                         // listar, só o limitado. Quais anúncios: `p4::pacotes_de_anuncio`
                         // (só o `RSA4` de quem fala o P4; T006b, D15: o `RST3` saiu com o P3).
-                        for (qual, pacote) in p4::pacotes_de_anuncio(ctx_p4.as_ref(), porta_tcp_de(&escolhidas)) {
+                        for (qual, pacote) in p4::pacotes_de_anuncio(ctx_p4.as_ref(), tcp_aberta) {
                             #[cfg(test)]
                             p4::anuncios_mandados()
                                 .lock()
@@ -415,6 +443,7 @@ impl Motor {
                             }
                         }
                         ultimo_anuncio = Instant::now();
+                        anunciar = false;
                     }
                     if let Ok((n, origem)) = s_udp.recv_from(&mut buf) {
                         // DT-P4-17: anúncio assinado do protocolo 4.
@@ -471,7 +500,7 @@ impl Motor {
                     // com código a definir recebem código.
                     {
                         let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
-                        if let Err(e) = crate::faixas::manter(&mut conn) {
+                        if let Err(e) = crate::atribuicao::manter(&mut conn) {
                             if matches!(e, Erro::Banco(_) | Erro::Interno(_)) {
                                 crate::registro::anotar(&format!("códigos das peças: {e}"));
                             }
@@ -485,6 +514,17 @@ impl Motor {
                             crate::registro::anotar(&format!("troca de dados: pendências: {e}"));
                         }
                         ultima_reaplicacao = Instant::now();
+                    }
+                    // A mudança de preços grande que já chegou inteira e deu a vez ao balcão (ou ficou para depois de o
+                    // Rustinho reabrir): entra agora.
+                    {
+                        let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
+                        if let Err(e) = super::grupo::entrar_as_que_chegaram(&mut conn) {
+                            crate::registro::anotar_limitado(
+                                "mudanca_grande",
+                                &format!("troca de dados: mudança de preços: {e}"),
+                            );
+                        }
                     }
                     let Ok(a) = ajustes(&conn) else { continue };
                     if !p4::troca_ativa(&conn, &a) {
@@ -518,6 +558,57 @@ impl Motor {
         }
 
         Motor { parar, tarefas, portas, problemas, encerrado: false }
+    }
+}
+
+#[cfg(test)]
+pub(super) mod ganchos_de_teste {
+    use super::*;
+
+    /// O servidor destes bancos espera antes de aceitar, para as conexões chegarem juntas.
+    pub(in crate::troca::sync) static SEGURADOS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// Quanto a conferência do banco demora a mais no servidor de cada um destes (um computador lento).
+    pub(in crate::troca::sync) static LENTOS: Mutex<Vec<(PathBuf, Duration)>> = Mutex::new(Vec::new());
+
+    pub(super) fn demorar_na_conferencia(caminho: &Path) {
+        let lentos = LENTOS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((_, quanto)) = lentos.iter().find(|(c, _)| c == caminho) {
+            thread::sleep(*quanto);
+        }
+    }
+
+    /// Os servidores que já estão à espera (veja [`SEGURADOS`]).
+    static PARADOS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+    /// Quantas conexões cada servidor recebeu, com o destino delas já decidido (na fila, ou derrubada).
+    static CHEGADAS: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+
+    pub(super) fn esperar_para_aceitar(caminho: &Path) {
+        let segurado = || SEGURADOS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| c == caminho);
+        if !segurado() {
+            return;
+        }
+        PARADOS.lock().unwrap_or_else(|e| e.into_inner()).push(caminho.to_path_buf());
+        while segurado() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        PARADOS.lock().unwrap_or_else(|e| e.into_inner()).retain(|c| c != caminho);
+    }
+
+    pub(in crate::troca::sync) fn parado(caminho: &Path) -> bool {
+        PARADOS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|c| c == caminho)
+    }
+
+    pub(super) fn uma_chegou(caminho: &Path) {
+        let mut lista = CHEGADAS.lock().unwrap_or_else(|e| e.into_inner());
+        match lista.iter_mut().find(|(c, _)| c == caminho) {
+            Some((_, quantas)) => *quantas += 1,
+            None => lista.push((caminho.to_path_buf(), 1)),
+        }
+    }
+
+    pub(in crate::troca::sync) fn chegaram(caminho: &Path) -> usize {
+        let lista = CHEGADAS.lock().unwrap_or_else(|e| e.into_inner());
+        lista.iter().find(|(c, _)| c == caminho).map_or(0, |(_, quantas)| *quantas)
     }
 }
 

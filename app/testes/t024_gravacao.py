@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""016 T024 (N-54, S2-b, T5-2; M-69l): a gravação do PNG do "Print", pela mesma função do botão
-(`rustinho_salvar_cartao`), no modo `rustinho --teste-salvar-cartao <entrada.json> <destino>` do build de teste.
+"""016 T024 (N-54, S2-b, T5-2; M-69l): a gravação do PNG do "Print", pelo mesmo caminho do botão (a conferência do
+destino, depois `gravar_o_cartao`, fora da linha principal), no modo `rustinho --teste-salvar-cartao <entrada.json>
+<destino>` do build de teste.
 
 - G1: caminho relativo ou de rede (`//servidor/…`): sai com 1 e nada aparece.
 - G2: arquivo novo: sai com 0; PNG de 2400 × 1500; permissão 0600; nenhum irmão sobrando na pasta.
@@ -14,6 +15,14 @@
 - G9 (revisão 36, m7): o destino é uma pasta: sai com 4 e a pasta fica igual.
 - G10 (m7): o destino é um link: grava no alvo (0600) e o link continua.
 - G11 (m7): sobrescrever um PNG 0444: grava com 0600 ou recusa com 4 sem mexer; nenhum irmão sobra.
+- G12 a G14 (R2.8, R7): o destino trocado entre a conferência e a gravação (`RUSTINHO_TESTE_PRINT_PAUSA`):
+  - G12: a pasta escolhida era um atalho e passou a levar a outra pasta: grava na conferida, nada na outra;
+  - G13: o nome escolhido virou um link para outra pasta: sai com 4, nada na outra, o link fica e nenhum irmão sobra;
+  - G14: a pasta conferida saiu do lugar e outra tomou o nome dela: sai com 4 e nada é gravado em nenhuma.
+- G15: o cartão sem o QR (matriz vazia): sai com 2 e nada é gravado.
+- G16: o cartão gravado é igual, ponto a ponto, ao desenhado na linha principal (`--teste-cartao-codigo`).
+- G17 (R2.8; M-62, M-P8a, M-R32a): em todas as gravações acima, o código e a matriz não saem na saída do programa nem em
+  arquivo da pasta pessoal (HOME e XDG), e nada passa pela pasta temporária dele.
 
 Uso:
     RUSTINHO_PROGRAMA=<rustinho do build de teste> RUSTINHO_T023_ENTRADA=<entrada.json do núcleo> \\
@@ -28,9 +37,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+import zlib
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09  # noqa: E402  (a conferência da rede isolada)
+import telas_t024_print as print_na_tela  # noqa: E402  (a varredura do P8)
 
 PNG = b"\x89PNG\r\n\x1a\n"
 certos, errados = 0, 0
@@ -46,21 +58,65 @@ def conferir(nome, ok, detalhe=""):
         print(f"✘ {nome} ({detalhe})")
 
 
+SAIDAS = []  # tudo o que o programa escreveu na saída, em cada gravação (G17)
 PESSOAL = {}  # HOME, TMPDIR e XDG do programa, dentro da pasta temporária do roteiro (revisão 32, achado 6)
 
 
-def rodar(programa, entrada, destino, cwd, extra=None):
+def ambiente(extra=None):
     amb = {k: v for k, v in os.environ.items() if not k.startswith("RUSTINHO_TESTE_PRINT_")}
     amb["QT_QPA_PLATFORM"] = "offscreen"
     amb.update(PESSOAL)
     amb.update(extra or {})
-    p = subprocess.run([programa, "--teste-salvar-cartao", entrada, destino], cwd=cwd, env=amb,
+    return amb
+
+
+def rodar(programa, entrada, destino, cwd, extra=None):
+    p = subprocess.run([programa, "--teste-salvar-cartao", entrada, destino], cwd=cwd, env=ambiente(extra),
                        capture_output=True, text=True, timeout=120)
+    SAIDAS.append(p.stdout + p.stderr)
     return p.returncode, (p.stderr or "").strip()[-300:]
+
+
+def rodar_com_troca(programa, entrada, destino, cwd, sinais, trocar):
+    """Grava em `destino` e chama `trocar()` entre a conferência e a gravação. Devolve (saída ou None, detalhe); None
+    é o programa que não parou no meio (a troca não foi feita ali e o caso não provaria nada)."""
+    os.makedirs(sinais)
+    p = subprocess.Popen([programa, "--teste-salvar-cartao", entrada, destino], cwd=cwd,
+                         env=ambiente({"RUSTINHO_TESTE_PRINT_PAUSA": sinais}),
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    try:
+        limite = time.monotonic() + 60
+        while not os.path.exists(os.path.join(sinais, "conferido")):
+            if p.poll() is not None or time.monotonic() > limite:
+                return None, "o programa não parou entre a conferência e a gravação"
+            time.sleep(0.02)
+        trocar()
+        with open(os.path.join(sinais, "siga"), "w"):
+            pass
+        saida, _ = p.communicate(timeout=60)
+        SAIDAS.append(saida)
+        return p.returncode, saida.strip()[-300:]
+    finally:
+        if p.poll() is None:
+            p.kill()
+        p.wait()
 
 
 def modo(caminho):
     return stat.S_IMODE(os.stat(caminho).st_mode)
+
+
+def conteudo(caminho):
+    """O desenho do PNG (os blocos IDAT, já descomprimidos), sem o que o cerca."""
+    with open(caminho, "rb") as f:
+        b = f.read()
+    i, dados = len(PNG), b""
+    while i + 8 <= len(b):
+        n, tipo = int.from_bytes(b[i:i + 4], "big"), b[i + 4:i + 8]
+        if tipo == b"IDAT":
+            dados += b[i + 8:i + 8 + n]
+        i += 12 + n
+    return b[16:29], zlib.decompress(dados)
 
 
 def tamanho_png(caminho):
@@ -96,6 +152,7 @@ def conferencias(programa, entrada, raiz):
                     "XDG_CONFIG_HOME": os.path.join(casa, ".config"),
                     "XDG_DATA_HOME": os.path.join(casa, ".local", "share")})
     os.makedirs(PESSOAL["TMPDIR"])
+    temporaria = print_na_tela.estado_da_pasta(PESSOAL["TMPDIR"])
     # Revisão 32, achado 6: a guarda do build de teste. O programa da loja não conhece o `--teste-salvar-cartao` e
     # abriria a janela; o de teste, com uma entrada que não existe, sai na hora com 13.
     try:
@@ -232,6 +289,95 @@ def conferencias(programa, entrada, raiz):
     print(f"MEDIDA G11: rc={rc}, gravou={gravou}, recusou={recusou}")
     conferir("G11: o PNG 0444: grava com 0600 ou recusa sem mexer", (gravou or recusou) and os.listdir(p) == ["Rustinho.png"],
              f"rc={rc} {len(depois)} bytes {oct(modo(alvo))} {os.listdir(p)} {err}")
+
+    # G12 (R7): o atalho da pasta trocado no meio. O cartão vai para a pasta que foi conferida.
+    p = pasta("g12")
+    conferida, outra, atalho = (os.path.join(p, n) for n in ("conferida", "outra", "atalho"))
+    os.makedirs(conferida)
+    os.makedirs(outra)
+    os.symlink("conferida", atalho)
+
+    def trocar_o_atalho():
+        os.remove(atalho)
+        os.symlink("outra", atalho)
+
+    rc, err = rodar_com_troca(programa, entrada, os.path.join(atalho, "Rustinho.png"), p, os.path.join(raiz, "s12"),
+                              trocar_o_atalho)
+    conferir("G12: o atalho da pasta trocado no meio: grava na pasta conferida e nada na outra",
+             rc == 0 and os.listdir(conferida) == ["Rustinho.png"] and os.listdir(outra) == []
+             and modo(os.path.join(conferida, "Rustinho.png")) == 0o600,
+             f"rc={rc} conferida={os.listdir(conferida)} outra={os.listdir(outra)} {err}")
+
+    # G13 (R7): o nome escolhido virou um link para outra pasta no meio. Nada é gravado, em lugar nenhum. O link com o
+    # endereço inteiro é o perigoso: o relativo já não abre, visto pela pasta segura.
+    for tipo in ("relativo", "inteiro"):
+        p = pasta("g13-" + tipo)
+        conferida, outra = os.path.join(p, "conferida"), os.path.join(p, "outra")
+        os.makedirs(conferida)
+        os.makedirs(outra)
+        alvo = os.path.join(conferida, "Rustinho.png")
+        para = os.path.join("../outra" if tipo == "relativo" else outra, "Rustinho.png")
+        rc, err = rodar_com_troca(programa, entrada, alvo, p, os.path.join(raiz, "s13-" + tipo),
+                                  lambda alvo=alvo, para=para: os.symlink(para, alvo))
+        conferir(f"G13: o nome virou um link ({tipo}) para outra pasta no meio: sai com 4 e nada é gravado",
+                 rc == 4 and os.path.islink(alvo) and os.listdir(conferida) == ["Rustinho.png"]
+                 and os.listdir(outra) == [],
+                 f"rc={rc} conferida={os.listdir(conferida)} outra={os.listdir(outra)} {err}")
+
+    # G14 (R7): a própria pasta conferida saiu do lugar e outra tomou o nome dela. A pessoa escolheu um lugar que já
+    # não é o mesmo: nada é gravado, em nenhuma das duas.
+    p = pasta("g14")
+    conferida, saiu = os.path.join(p, "conferida"), os.path.join(p, "saiu")
+    os.makedirs(conferida)
+
+    def trocar_a_pasta():
+        os.rename(conferida, saiu)
+        os.makedirs(conferida)
+
+    rc, err = rodar_com_troca(programa, entrada, os.path.join(conferida, "Rustinho.png"), p, os.path.join(raiz, "s14"),
+                              trocar_a_pasta)
+    conferir("G14: a pasta conferida saiu do lugar no meio: sai com 4 e nada é gravado",
+             rc == 4 and os.listdir(conferida) == [] and os.listdir(saiu) == [],
+             f"rc={rc} no nome={os.listdir(conferida)} a que saiu={os.listdir(saiu)} {err}")
+
+    # G15: o QR que não saiu (a matriz vem vazia do núcleo).
+    p = pasta("g15")
+    with open(entrada, encoding="utf-8") as f:
+        dados = json.load(f)
+    dados["matriz"] = []
+    sem_qr = os.path.join(raiz, "entrada_sem_qr.json")
+    with open(sem_qr, "w", encoding="utf-8") as f:
+        json.dump(dados, f)
+    rc, err = rodar(programa, sem_qr, os.path.join(p, "Rustinho.png"), p)
+    conferir("G15: o cartão sem o QR: sai com 2 e nada é gravado", rc == 2 and os.listdir(p) == [],
+             f"rc={rc} {os.listdir(p)} {err}")
+
+    # G16 (R2.8): o cartão desenhado fora da linha principal é o mesmo.
+    p = pasta("g16")
+    rc, err = rodar(programa, entrada, os.path.join(p, "gravado.png"), p)
+    d = subprocess.run([programa, "--teste-cartao-codigo", entrada, os.path.join(p, "desenhado.png"),
+                        os.path.join(p, "plano.json")], cwd=p, env=ambiente(), capture_output=True, text=True,
+                       timeout=120)
+    iguais = rc == 0 and d.returncode == 0 and conteudo(os.path.join(p, "gravado.png")) == conteudo(
+        os.path.join(p, "desenhado.png"))
+    conferir("G16: o cartão gravado é igual ao desenhado na linha principal", iguais,
+             f"rc={rc} e {d.returncode} {err} {(d.stderr or '').strip()[-300:]}")
+
+    # G17: o código em nenhum outro lugar. A pasta temporária não pode nem mudar (um arquivo feito ali e movido depois
+    # muda a data dela).
+    with open(entrada, encoding="utf-8") as f:
+        dados = json.load(f)
+    saida = "\n".join(SAIDAS)
+    na_saida = [n for n, trechos in (("código", [dados["codigo"], dados["codigo"].replace("-", "")]), ("matriz", dados["matriz"]))
+                if any(x in saida for x in trechos)]
+    conferir("G17: a saída do programa sem o código e sem a matriz", SAIDAS and not na_saida, f"tem: {na_saida}")
+    print_na_tela.nao_lidos.clear()
+    pessoais = list(print_na_tela.arquivos([PESSOAL["HOME"]]))
+    com_codigo = [os.path.relpath(c, raiz) for c in pessoais if print_na_tela.tem_o_codigo(c, dados["codigo"]) is not False]
+    conferir("G17: a pasta pessoal do programa sem o código e sem a matriz",
+             not com_codigo and not print_na_tela.nao_lidos, f"{com_codigo} {print_na_tela.nao_lidos}")
+    conferir("G17: nada passou pela pasta temporária do programa",
+             print_na_tela.estado_da_pasta(PESSOAL["TMPDIR"]) == temporaria, f"{os.listdir(PESSOAL['TMPDIR'])}")
 
     print(f"RESULTADO: {certos} certos, {errados} errados")
     return 1 if errados else 0

@@ -53,7 +53,7 @@ FocusScope {
         senha.erro = ""
         Api.chamarAperto(tela, "entrar", { id: usuarios[escolhido].id, senha: senha.texto }, r => {
             if (r.ok) {
-                janela.entrou()
+                janela.entrou(r.dados)
             } else {
                 senha.erro = r.erro
                 senha.focarSempre()

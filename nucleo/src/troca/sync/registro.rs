@@ -4,6 +4,7 @@
 //! fora a visibilidade `pub(super)`, que tem o mesmo alcance de antes).
 
 use super::*;
+use crate::dados::gatilhos::{self, Gatilho};
 
 /// Tabelas que os caixas compartilham: as de classe `Viaja` do `dados::esquema`,
 /// na ordem de lá (a mesma de antes; dev.3.3, passo 3.2).
@@ -112,12 +113,30 @@ pub fn sem_registrar<T>(tx: &Connection, uso: impl FnOnce(&Connection) -> Result
     Ok(r)
 }
 
+/// O [`sem_registrar`], que diz também se há o que confirmar. Sem nada gravado por `uso`, só a marca foi e voltou:
+/// quem chama pode desfazer a transação em vez de confirmar, e a abertura não espera o disco à toa. Uma marca que
+/// estava ligada antes conta como gravação (ela sai desligada daqui); ela é vista por uma gravação, e não por uma
+/// leitura: quem lê primeiro não espera a vez quando outra conexão está gravando.
+pub fn sem_registrar_dizendo<T>(
+    tx: &Connection,
+    uso: impl FnOnce(&Connection) -> Resultado<T>,
+) -> Resultado<(T, bool)> {
+    let ligada = tx.execute("UPDATE sync_estado SET aplicando = 0 WHERE id = 1 AND aplicando <> 0", [])? > 0;
+    sem_registrar(tx, |tx| {
+        let antes = tx.total_changes();
+        let r = uso(tx)?;
+        Ok((r, ligada || tx.total_changes() != antes))
+    })
+}
+
 /// A configuração é da loja (vai para todos os caixas)?
 pub fn chave_da_loja(chave: &str) -> bool {
     CONFIG_DA_LOJA.contains(&chave) || chave.starts_with(PREFIXO_RETIRADO) || chave.starts_with(PREFIXO_ESTACAO_FISCAL)
 }
 
-/// (Re)cria os gatilhos que registram as alterações. Roda ao abrir o banco.
+/// Deixa em dia os gatilhos que registram as alterações e os do registro da loja. Roda ao abrir o banco e depois de
+/// toda restauração. Só o que falta ou está diferente é gravado, tudo numa transação só (`dados::gatilhos`): na
+/// abertura comum, nada.
 ///
 /// Gerados do `dados::esquema` (passo 5.2, ARQ-10): as tabelas que viajam e,
 /// de cada uma, só as colunas que viajam. Numa tabela com coluna que não
@@ -135,6 +154,12 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
         [],
         |l| l.get(0),
     )?;
+    let com_precedencia: bool = conn.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('alteracao') WHERE name = 'precedencia'",
+        [],
+        |l| l.get(0),
+    )?;
+    let mut certos: Vec<Gatilho> = Vec::new();
     let (col_op, val_op) = if com_operacao { (", operacao_id", ", rustinho_operacao()") } else { ("", "") };
     for tabela in TABELAS {
         let (todas, chave) = colunas(conn, tabela)?;
@@ -155,14 +180,15 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
         };
         let quando = "WHEN (SELECT aplicando FROM sync_estado WHERE id = 1) = 0";
         let disp = "(SELECT valor FROM config WHERE chave = 'dispositivo_id')";
+        let preco = com_precedencia && precedencia(tabela, "NEW").is_some();
+        let vale = if preco { ordem_das_versoes(tabela, "b.") } else { ordem_das_versoes("", "b.") };
         // A versão que vale agora deste registro (a base da nova).
         let ultima = |k: &str, coluna: &str| {
             format!(
                 "(SELECT b.{coluna} FROM alteracao b WHERE b.tabela = '{tabela}' AND b.chave = {k} AND b.compactada = 0
-                   ORDER BY b.ordem DESC, b.id DESC LIMIT 1)"
+                   ORDER BY {vale} LIMIT 1)"
             )
         };
-        let mut sql = String::new();
         for (sufixo, evento, prefixo, operacao) in
             [("i", "INSERT", "NEW", "gravar"), ("u", "UPDATE", "NEW", "gravar"), ("d", "DELETE", "OLD", "apagar")]
         {
@@ -178,22 +204,49 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
             let extra = if *tabela == "config" { filtro_config(prefixo) } else { filtro_da_linha(tabela, prefixo) };
             let (base, ordem, historia, base_da_base) =
                 (ultima(&k, "id"), ultima(&k, "ordem"), ultima(&k, "historia"), ultima(&k, "base"));
-            sql.push_str(&format!(
-                "DROP TRIGGER IF EXISTS sync_{tabela}_{sufixo};
-                 CREATE TRIGGER sync_{tabela}_{sufixo} AFTER {evento} ON \"{tabela}\" {quando}{extra}{mudou}
+            // O preço da peça leva a precedência dele, nunca menor do que a da versão de que partiu: uma mudança feita
+            // depois sempre vale mais do que a que ela viu.
+            let (col_pre, val_pre) = match precedencia(tabela, prefixo).filter(|_| preco) {
+                Some(p) => (", precedencia", format!(", MAX({p}, COALESCE({}, 0))", ultima(&k, "precedencia"))),
+                None => ("", String::new()),
+            };
+            let nome = format!("sync_{tabela}_{sufixo}");
+            let sql = format!(
+                "CREATE TRIGGER {nome} AFTER {evento} ON \"{tabela}\" {quando}{extra}{mudou}
                  BEGIN
-                   INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia{col_op})
+                   INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia{col_op}{col_pre})
                    VALUES (rustinho_id(), '{tabela}', {k}, '{operacao}', {dados}, {disp}, rustinho_agora(),
-                           {base}, COALESCE({ordem}, 0) + 1, rustinho_historia({base}, {historia}, {base_da_base}){val_op});
-                 END;"
-            ));
+                           {base}, COALESCE({ordem}, 0) + 1, rustinho_historia({base}, {historia}, {base_da_base}){val_op}{val_pre});
+                 END"
+            );
+            certos.push(Gatilho { nome, sql });
         }
-        conn.execute_batch(&sql)?;
     }
-    // 010 (T005, F11): as 5 tabelas da 0035 só aceitam acréscimos (recriados aqui, como os outros: no `Banco::preparar`
+    // 010 (T005, F11): as 5 tabelas da 0035 só aceitam acréscimos (em dia aqui, como os outros: no `Banco::preparar`
     // e depois de toda restauração).
-    crate::troca::protocolo4::guardado::criar_gatilhos(conn)?;
-    Ok(())
+    certos.extend(crate::troca::protocolo4::guardado::gatilhos(conn)?);
+    // 024 T005: o motivo do descarte ainda não confirmado sai com o rascunho, também quando ele sai pela troca.
+    if !colunas(conn, "trabalho_motivo")?.0.is_empty() {
+        let nome = "trabalho_motivo_sai_junto".to_string();
+        let sql = format!(
+            "CREATE TRIGGER {nome} AFTER DELETE ON \"trabalho\"
+             BEGIN DELETE FROM trabalho_motivo WHERE trabalho_id = OLD.id; END"
+        );
+        certos.push(Gatilho { nome, sql });
+    }
+    let mudar = gatilhos::a_mudar(conn, &certos)?;
+    if mudar.is_empty() {
+        return Ok(());
+    }
+    if !conn.is_autocommit() {
+        return gatilhos::trocar(conn, &mudar);
+    }
+    // Sem uma transação de quem chamou, abre a sua, que já começa reservando a gravação: se outra conexão estiver
+    // gravando, espera a vez (D-05). Uma que começasse lendo não esperaria: o `DROP` de um gatilho que falta só lê, e o
+    // `CREATE` logo depois falharia na hora, com "database is locked".
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    gatilhos::trocar(&tx, &mudar)?;
+    Ok(tx.commit()?)
 }
 
 /// RC2-5: a restauração de um banco de antes da 5.2 já refez os derivados de
@@ -241,11 +294,15 @@ fn registrar_linhas(conn: &Connection, tabela: &str) -> Resultado<()> {
     } else {
         format!(" WHERE 1 = 1{}", filtro_da_linha(tabela, "t"))
     };
+    let (col_pre, val_pre) = match precedencia(tabela, "t") {
+        Some(p) => (", precedencia", format!(", {p}")),
+        None => ("", String::new()),
+    };
     conn.execute(
         &format!(
-            "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando)
+            "INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando{col_pre})
              SELECT rustinho_id(), '{tabela}', {k}, 'gravar', {d},
-                    (SELECT valor FROM config WHERE chave = 'dispositivo_id'), rustinho_agora()
+                    (SELECT valor FROM config WHERE chave = 'dispositivo_id'), rustinho_agora(){val_pre}
                FROM \"{tabela}\" t{filtro}"
         ),
         [],
@@ -307,6 +364,29 @@ fn registrar_as_que_passaram_a_viajar(conn: &Connection) -> Resultado<()> {
 // Ler e aplicar alterações.
 // ---------------------------------------------------------------------------
 
+/// 0.9.20 (etapa B): o que a alteração de um preço leva a mais. Vai e volta igual em qualquer caixa por onde ela passe.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Marca {
+    /// Qual versão do preço vale mais, antes da ordem: `geracao * 2 + protegido` (0 nas outras tabelas).
+    pub precedencia: i64,
+    /// A posição (de 1 ao total) numa mudança de preços que só entra inteira; as da mesma mudança têm o mesmo
+    /// `operacao_id`. Total 0 = não faz parte de nenhuma.
+    pub posicao: i64,
+    pub total: i64,
+}
+
+impl Marca {
+    fn vazia(&self) -> bool {
+        *self == Marca::default()
+    }
+
+    /// Faz parte de uma mudança que só entra inteira (veja `grupo`)?
+    pub(super) fn do_grupo(&self) -> bool {
+        self.posicao != 0 || self.total != 0
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Alteracao {
     pub seq: i64,
@@ -337,6 +417,8 @@ pub struct Alteracao {
     /// antes da 0.9.15. Caixa antigo ignora o campo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operacao_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Marca::vazia")]
+    pub marca: Marca,
     /// Posto por quem manda: o caixa que vai receber não consegue gravar
     /// esta alteração (versão antiga). Ele a guarda em `sync_pendencia`, sem
     /// aplicar. Nunca vem de um caixa antigo.
@@ -345,7 +427,8 @@ pub struct Alteracao {
 }
 
 pub(super) const COLUNAS_ALTERACAO: &str =
-    "seq, id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, compactada, operacao_id";
+    "seq, id, tabela, chave, operacao, dados, dispositivo, quando, base, ordem, historia, compactada, operacao_id,
+     precedencia, grupo_posicao, grupo_total";
 
 pub(super) fn ler_alteracao(l: &rusqlite::Row) -> rusqlite::Result<Alteracao> {
     Ok(Alteracao {
@@ -362,6 +445,7 @@ pub(super) fn ler_alteracao(l: &rusqlite::Row) -> rusqlite::Result<Alteracao> {
         historia: l.get(10)?,
         compactada: l.get::<_, i64>(11)? != 0,
         operacao_id: l.get(12)?,
+        marca: Marca { precedencia: l.get(13)?, posicao: l.get(14)?, total: l.get(15)? },
         incompativel: None,
     })
 }
@@ -432,6 +516,12 @@ pub(super) fn sem_operacao_pela_metade(conn: &Connection, lista: &[Alteracao]) -
 /// da recusa.
 pub fn responder_faixa(conn: &mut Connection, pedido: &Value) -> Resultado<Value> {
     let eu = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
+    let esquema = estrutura::versao_da_estrutura() as i64;
+    // Etapa B: antes de dar qualquer código, os dois têm de estar na mesma estrutura.
+    if !mesma_estrutura(pedido) {
+        return Ok(json!({ "protocolo": PROTOCOLO, "dispositivo": eu, "esquema": esquema,
+                          "recusado": texto_da_estrutura(pedido["esquema"].as_i64(), Some(esquema)) }));
+    }
     let dono = pedido["dispositivo"].as_str().unwrap_or_default();
     let geracao_dono = pedido["geracao"].as_str().unwrap_or_default();
     let nome_dono = pedido["nome"].as_str().unwrap_or_default();
@@ -440,10 +530,10 @@ pub fn responder_faixa(conn: &mut Connection, pedido: &Value) -> Resultado<Value
         .map(|l| l.iter().filter_map(|v| v.as_i64()).take(10_000).collect())
         .unwrap_or_default();
     Ok(match crate::faixas::atender_pedido(conn, dono, geracao_dono, nome_dono, &tenho) {
-        Ok(chaves) => json!({ "protocolo": PROTOCOLO, "dispositivo": eu,
+        Ok(chaves) => json!({ "protocolo": PROTOCOLO, "dispositivo": eu, "esquema": esquema,
                               "alteracoes": alteracoes_das_faixas(conn, &chaves)? }),
         Err(Erro::Validacao { mensagem, .. }) => {
-            json!({ "protocolo": PROTOCOLO, "dispositivo": eu, "recusado": mensagem })
+            json!({ "protocolo": PROTOCOLO, "dispositivo": eu, "esquema": esquema, "recusado": mensagem })
         }
         Err(e) => return Err(e),
     })
@@ -457,6 +547,12 @@ pub fn gravar_faixa_recebida(conn: &mut Connection, resposta: &Value) -> Resulta
     }
     if let Some(m) = resposta["recusado"].as_str() {
         return Err(Erro::validacao(m));
+    }
+    if !mesma_estrutura(resposta) {
+        return Err(Erro::validacao(texto_da_estrutura(
+            Some(estrutura::versao_da_estrutura() as i64),
+            resposta["esquema"].as_i64(),
+        )));
     }
     let lista: Vec<Alteracao> = serde_json::from_value(resposta["alteracoes"].clone())?;
     let lista: Vec<Alteracao> = lista.into_iter().filter(|x| x.tabela == "faixa_codigo").collect();
@@ -519,6 +615,8 @@ pub struct Aplicacao {
     pub avancou: bool,
     /// O lote todo foi desfeito e guardado como pendência (erro ao aplicar).
     pub suspenso: bool,
+    /// Mudanças de preços grandes que entraram depois do lote, cada uma na sua vez (veja `grupo`).
+    pub grandes: usize,
 }
 
 /// Aplica um lote vindo do caixa `origem`. Regras (0.9.15):
@@ -534,7 +632,10 @@ pub struct Aplicacao {
 ///   avança. A troca continua com os lotes seguintes (os que dependem do
 ///   suspenso ficam pendentes também). Nada é aplicado pela metade.
 /// - registro cujo pai ainda não chegou continua gravado e acompanhado como
-///   antes (R-05).
+///   antes (R-05);
+/// - (0.9.20, etapa B) as alterações de uma mudança de preços numerada esperam
+///   em `sync_pendencia` até chegarem todas, de um caixa ou de vários, e entram
+///   juntas; se uma delas não puder entrar, nenhuma entra (veja `grupo`).
 pub fn aplicar_de(
     conn: &mut Connection,
     lista: &[Alteracao],
@@ -544,25 +645,11 @@ pub fn aplicar_de(
     // Na ordem em que chegam, um item pode vir antes da peça (ou a peça ter
     // sido apagada depois). As chaves estrangeiras ficam desligadas aqui e
     // são conferidas no fim da troca (veja `pendencias`).
-    conn.pragma_update(None, "foreign_keys", false)?;
-    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        match aplicar_dentro(conn, lista, origem, cursor.as_ref(), Modo::Normal) {
-            Ok(a) => Ok(a),
-            Err(Falha::Lote { indice, erro, tela }) => {
-                suspender_lote(conn, lista, origem, indice, &erro, tela, cursor.as_ref())
-            }
-            Err(Falha::Outra(e)) => Err(e),
+    sem_chaves_estrangeiras(conn, |conn| match aplicar_dentro(conn, lista, origem, cursor.as_ref(), Modo::Normal) {
+        Ok(a) => Ok(a),
+        Err(Falha::Lote { indice, erro, tela }) => {
+            suspender_lote(conn, lista, origem, indice, &erro, tela, cursor.as_ref())
         }
-    }));
-    // Religa em qualquer caminho (deu certo, deu erro ou pânico).
-    if !conn.is_autocommit() {
-        let _ = conn.execute_batch("ROLLBACK");
-    }
-    let religou = conn.pragma_update(None, "foreign_keys", true);
-    let r = match r {
-        Ok(r) => r,
-        Err(p) => std::panic::resume_unwind(p),
-    };
-    religou?;
-    r
+        Err(Falha::Outra(e)) => Err(e),
+    })
 }

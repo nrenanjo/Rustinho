@@ -54,7 +54,7 @@ def conferir_ambiente(pid, programa=None):
 
 # O pedido da senha do gerente (PedirGerente, modo consulta). "Senha do
 # gerente" sozinho não serve: é também um botão do cabeçalho para o caixa.
-PEDIDO = "você só consulta"
+PEDIDO = "autorize a consulta"
 
 
 class Rustinho(base.Rustinho):

@@ -1,4 +1,4 @@
-//! "Trazer cadastros": o que a tela usa do núcleo e a regra da FI-1 na tela.
+//! "Importar cadastros por XML": o que a tela usa do núcleo e a regra da FI-1 na tela.
 //!
 //! O roteiro de tela não chega à prévia com notas de verdade: as notas de teste
 //! são assinadas pela PKI de teste, e o programa de tela recusa abrir com as
@@ -40,10 +40,10 @@ fn as_categorias_que_a_tela_usa_existem_no_nucleo() {
     assert!(faltam.is_empty(), "categorias da tela que o núcleo não tem: {faltam:?}");
 }
 
-/// FI-1 (a), decisão do proprietário de 12/11: "Peças das notas de
-/// fornecedores" leva "Fornecedores" junto (ao marcar e na primeira leitura), e
-/// "Fornecedores" fica travada enquanto as peças estiverem marcadas, com o
-/// porquê à vista. (O núcleo também recusa a combinação; veja
+/// FI-1 (a), decisão do proprietário de 12/11: "Peças de fornecedores" leva
+/// "Fornecedores" junto (na primeira leitura e ao trazê-las de volta), e
+/// "Fornecedores" não fica de fora enquanto as peças entrarem, com o porquê à
+/// vista. (O núcleo também recusa a combinação; veja
 /// `importar::testes::fi1_as_16_combinacoes_das_opcoes`.)
 #[test]
 fn fi1_a_tela_prende_fornecedores_as_pecas_do_fornecedor() {
@@ -51,16 +51,15 @@ fn fi1_a_tela_prende_fornecedores_as_pecas_do_fornecedor() {
     let sem_espaco = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
     let q = sem_espaco(&qml);
     for trecho in [
-        // a primeira leitura
-        "if (painel.qPecasFornecedor) painel.qFornecedores = true",
-        // ao marcar as peças do fornecedor
-        "if (linha.modelData.chave === \"qPecasFornecedor\" && checked) painel.qFornecedores = true",
-        // a opção dos fornecedores travada, e à vista, enquanto as peças estiverem marcadas
-        "presa: painel.qPecasFornecedor",
-        "enabled: !linha.modelData.presa",
-        "|| !!linha.modelData.presa",
+        // enquanto as peças entrarem, o fornecedor está preso a elas
+        "presoPor: entra(\"qPecasFornecedor\") ? \"qPecasFornecedor\"",
+        // a linha dele mostra que entra, e o núcleo recebe o mesmo
+        "(fora[chave] !== true || (chave === \"qFornecedores\" && presoPor !== \"\"))",
+        "const fornecedores = vai(\"qFornecedores\") || presoPor !== \"\"",
+        // o toque nele não o deixa de fora
+        "(chave === \"qFornecedores\" && presoPor !== \"\")) return",
         // o porquê
-        "linha.modelData.presa ? linha.modelData.porque",
+        "Entra junto com \\\"Peças de fornecedores\\\"",
     ] {
         assert!(q.contains(trecho), "falta na tela: {trecho}");
     }

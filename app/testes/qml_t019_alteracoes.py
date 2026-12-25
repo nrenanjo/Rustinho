@@ -13,16 +13,24 @@ QtObject {
     signal esperaTerminou()
     signal gravou()
     property var guardas: []
+    property var horaDaGuarda: []
     property var concluidos: []
     property var descartados: []
     property var compraGravada: null
+    // A OS que o núcleo devolve, com o que o teste pedir de diferente; `erroDaOs`: a recusa do cálculo e do salvar.
+    property var ordemTeste: ({})
+    property string erroDaOs: ""
     property bool recusar: false
     property bool recusarGuarda: false
     property var valesTeste: []
     property bool calcularFalta: false
     property var guardadoTeste: null
     property bool caixaVenda: false
+    // O caixa deste computador fechado, até alguém tocar em "Abrir caixa".
+    property bool caixaFechado: false
     property bool ofertaTeste: false
+    // A peça segue as tabelas de preço? Nela, escrever de novo o mesmo preço ou lucro já é uma mudança.
+    property bool acompanhaTeste: true
     property bool empresaTeste: false
     property var pendenciaTeste: null
     property int buscas: 0
@@ -34,6 +42,12 @@ QtObject {
     property bool aceitaBaixa: false
     property var gravados: []
     property bool recusarCompra: false
+    property var fretesRecusados: []
+    property var fatoresEnviados: []
+    // O campo da recusa da compra: outro que não a quantidade do item.
+    property string campoRecusado: "freteExtra"
+    // Como no núcleo: o pagamento a mais só passa em dinheiro.
+    property bool regraDoTroco: false
     property string totalVenda: "10,00"
     property string saldoTeste: "10,00"
     property var parcelasTeste: []
@@ -45,7 +59,18 @@ QtObject {
     function reais(c) { return (Math.max(0, c) / 100).toFixed(2).replace(".", ",") }
     function gravar(cmd, d, chave) {
         gravados.push({cmd: cmd, chave: chave, dados: JSON.parse(JSON.stringify(d))})
-        if (aceitaBaixa) return {ok:true, dados:{id:"r", valor:"9,00", troco:"0,00", cliente:"Ana", emAberto:"0,00"}}
+        if (cmd === "caixa_abrir") { caixaFechado = false; caixaVenda = true; return {ok:true, dados:{}} }
+        if (regraDoTroco) {
+            const soma = l => l.reduce((t, p) => t + centavos(p.valor), 0)
+            const dinheiro = cmd === "receber_baixar" ? (d.forma === "dinheiro" ? centavos(d.valor) : 0)
+                                                      : soma(d.pagamentos.filter(p => p.forma === "dinheiro"))
+            const troco = cmd === "receber_baixar" ? centavos(d.valor) + centavos(d.desconto) - centavos(saldoTeste)
+                                                   : soma(d.pagamentos) - centavos(totalVenda)
+            if (troco > dinheiro)
+                return {ok:false, campo:"pagamentos", erro:"Pagamento a mais só em dinheiro (para dar troco)."}
+        }
+        if (aceitaBaixa) return {ok:true, dados:{id:"r", numero:"1", valor:"9,00", total:"9,00", troco:"0,00", cliente:"Ana", emAberto:"0,00",
+                                                   itens:[], pagamentos:[], parcelas:[]}}
         return {ok:false, erro:"Sem resposta"}
     }
     function chamar(cmd, d) {
@@ -55,14 +80,18 @@ QtObject {
             return ok({modelo:"33",barras:true,loja:false,ajusteX:0,ajusteY:0,modelos:[{id:"33",colunas:3,linhas:11},{id:"21",colunas:3,linhas:7}]})
         if (cmd === "etiqueta_previa") return ok({produtoId:d.id,nome:"Peça",preco:"10,00",codigo:"1",barras:"1"})
         if (cmd === "receber_calcular") {
-            const troco = saldoTeste === "10,00" ? "0,00" : reais(centavos(d.valor) + centavos(d.desconto) - centavos(saldoTeste))
-            return ok({saldo:saldoTeste,total:saldoTeste,juros:"0,00",jurosSugerido:"0,00",troco:troco,continuaDevendo:"0,00",
+            // como no núcleo: em branco, o valor é o total de agora, já com o desconto; o que falta continua devendo
+            const total = Math.max(0, centavos(saldoTeste) - centavos(d.desconto)), semConta = saldoTeste === "10,00"
+            const falta = total - (String(d.valor).replace(/R\$|%|\s/g, "") === "" ? total : centavos(d.valor))
+            return ok({saldo:saldoTeste,total:saldoTeste,juros:"0,00",jurosSugerido:"0,00",desconto:reais(centavos(d.desconto)),
+                       troco:semConta ? "0,00" : reais(-falta),continuaDevendo:semConta ? "0,00" : reais(falta),
                        abates:[],cheques:{valor:"10,00",cheques:[],erro:""}})
         }
         if (cmd === "trabalho_guardar") {
             if (recusarGuarda)
                 return {ok:false, erro:"Guarda recusada"}
             guardas.push(JSON.parse(JSON.stringify(d)))
+            horaDaGuarda.push(Date.now())
             return ok({id: "auto", resumoSha256: "resumo", guardadoHora: "18:26"})
         }
         if (cmd === "trabalho_concluir") {
@@ -95,7 +124,7 @@ QtObject {
         if (cmd === "produto_abrir" || cmd === "produto_novo")
             return ok({id:d ? d.id : "", tipo:tipo, nome:d ? nome : "", codigo:"6625", codigoAviso:"", marca:"", unidade:"PC",
                        codigoBarras:"", codigoOriginal:"", categoria:"", ativo:true, verCustos:true, custo:"14,09",
-                       precos:[{tabela:1, nome:"Revenda", preco:"28,18", lucro:"100"}], estoqueInicial:"",
+                       precos:[{tabela:1, nome:"Revenda", preco:"28,18", lucro:"100"}], acompanha:acompanhaTeste, estoqueInicial:"",
                        estoqueMinimo:"", local:"", ncm:"", cest:"", origem:0, csosn:"102", monofasico:false,
                        anpCodigo:"", anpDescricao:"", variacao:"", precoAberto:false, ofertaPreco:ofertaTeste ? "30,00" : "", ofertaAte:"",
                        fiscal:{issAliquota:"2,5"}, peso:"", descontoMaximo:"", comissao:"", observacoes:"",
@@ -117,20 +146,30 @@ QtObject {
         if (cmd === "mecanicos")
             return ok([{id:"u", nome:"Ana"}])
         if (cmd === "os_abrir")
-            return ok({id:d.id, situacao:"orcamento", atrasada:false, historico:[], numero:"12", clienteId:"c", cliente:"Ana", telefone:"",
+            return ok(Object.assign({id:d.id, situacao:"orcamento", atrasada:false, historico:[], numero:"12", clienteId:"c", cliente:"Ana", telefone:"",
                        placa:"ABC1234", veiculo:"Fiat", km:"", defeito:"", diagnostico:"", observacoes:"",
-                       previsao:"", descontoTexto:"10%", mecanicoId:"u", calculo:{itens:[], total:"0,00"}})
+                       previsao:"", descontoTexto:"10%", mecanicoId:"u", calculo:{itens:[], total:"0,00"}}, ordemTeste))
+        if (erroDaOs !== "" && cmd === "os_calcular")
+            return ok({itens:d.itens.map(it => Object.assign({}, it, {erro:it.quantidade.includes(",") ? erroDaOs : ""})), total:"0,00",
+                       erro:d.itens.some(it => it.quantidade.includes(",")) ? erroDaOs : ""})
+        if (erroDaOs !== "" && cmd === "os_salvar" && d.itens.some(it => it.quantidade.includes(",")))
+            return {ok:false, campo:"itens", erro:erroDaOs}
         if (cmd === "compra_atualizar") {
             // como no núcleo: cada gravação leva as decisões dos itens, o frete, as observações e as opções
-            if (recusarCompra)
+            fatoresEnviados = fatoresEnviados.concat(d.itens.map(it => it.fator))
+            if (fretesRecusados.includes(d.freteExtra))
                 return {ok: false, campo: "freteExtra", erro: "Frete recusado"}
-            if (d.itens.some(it => it.fator === "0"))
-                return {ok: false, campo: "itens.0.fator", erro: "Quantas peças vêm em cada unidade da nota? (1 ou mais)"}
+            if (recusarCompra)
+                return {ok: false, campo: campoRecusado, erro: campoRecusado === "freteExtra" ? "Frete recusado" : "Outra recusa"}
+            const semQuantidade = d.itens.findIndex(it => it.fator === "0" || it.fator.trim() === "")
+            if (semQuantidade >= 0)
+                return {ok: false, campo: "itens." + semQuantidade + ".fator", erro: "Quantas peças vêm em cada unidade da nota? (1 ou mais)"}
             const antes = chamar("compra_abrir",{id:d.id}).dados
             // o frete zero volta vazio, como no núcleo
             compraGravada = JSON.parse(JSON.stringify({freteExtra:["0", "0,00"].includes(d.freteExtra) ? "" : d.freteExtra, observacoes:d.observacoes,
                 atualizarPrecos:d.atualizarPrecos, gerarPagar:d.gerarPagar,
-                itens:d.itens.map((it, i) => Object.assign({}, antes.itens[i], {acao:it.acao, fator:it.fator}))}))
+                itens:d.itens.map((it, i) => Object.assign({}, antes.itens[i], {acao:it.acao, fator:it.fator},
+                    antes.itens[i].quantidade ? {quantidadePecas:String(Number(it.fator) * Number(antes.itens[i].quantidade))} : {}))}))
             return ok(Object.assign({}, antes, compraGravada))
         }
         if (cmd === "compra_abrir")
@@ -152,17 +191,23 @@ QtObject {
         if (cmd === "formas_pagamento")
             return ok([{forma:"dinheiro",nome:"Dinheiro",disponivel:true},{forma:"pix",nome:"Pix",disponivel:true},
                        {forma:"cheque",nome:"Cheque",disponivel:true},{forma:"crediario",nome:"Crediário",disponivel:true}])
+        if (cmd === "caixa_estado" && caixaFechado)
+            return ok({aberto:false, caixa:"Caixa 1", historico:[]})
         if (cmd === "caixa_estado" && caixaVenda)
-            return ok({aberto:true})
+            return ok({aberto:true, caixa:"Caixa 1", historico:[], resumo:{sessao:{id:"s", abertoEm:"2026-12-22T10:00:00Z", usuario:"Ana"},
+                       esperado:"0,00", valorInicial:"0,00", vendas:0, totalVendido:"0,00", porForma:[], recebimentos:0, recebidoPorForma:[],
+                       suprimentos:"0,00", sangrias:"0,00", devolvido:"0,00", canceladas:0, desfeitasFora:0, porUsuario:[], movimentos:[]}})
+        if (cmd === "requisito_conferir")
+            return ok({satisfeito:!caixaFechado, falta:"Abra o caixa."})
         if (cmd === "venda_calcular")
         {
             const pago = (d.pagamentos || []).reduce((t, p) => t + Math.round(parseFloat(String(p.valor).replace(",", ".")) * 100 || 0), 0)
             const total = centavos(totalVenda)
-            return ok({itens:[], total:totalVenda, cliente:"Ana", erroDesconto:"", erroEncomenda:"",
+            return ok({itens:[], total:totalVenda, cliente:"Ana", erroDesconto:"", erroEncomenda:"", encomendas:0,
                        falta: calcularFalta ? reais(total - pago) : undefined, troco: calcularFalta ? reais(pago - total) : undefined})
         }
         if (cmd === "xml_triagem")
-            return ok({itens:pendenciaTeste ? [{id:pendenciaTeste.pendenciaId, destino:"nova"}] : [], porFornecedor:{},
+            return ok({itens:pendenciaTeste ? [{id:pendenciaTeste.pendenciaId, destino:"nova"}] : [], porFornecedor:{}, porMotivo:{},
                        contagem:{novas:1, escolhas:0, certezas:0, gerente:0}, impressao:"i"})
         if (cmd === "xml_pendencias_listar")
             return ok(pendenciaTeste ? [{id:pendenciaTeste.pendenciaId, descricao:pendenciaTeste.noXml, fornecedorDocumento:""}] : [])
@@ -196,8 +241,29 @@ Item {
         property bool fechandoParaGuia: false
         property var guiaAtiva: null
         property var voltaDaGuia
-        readonly property var dialogo: ({ perguntar: (t, m, b, acao) => acao() })
-        function guiar(campo, erro, aoVoltar) { voltaDaGuia = aoVoltar; return true }
+        property int ofertas: 0
+        readonly property var dialogo: ({ perguntar: (t, m, b, acao) => { ofertas++; acao() } })
+        // Com `guiaReal`, a ida e a volta são as do Main (extraídas pela `cena`), com as telas de verdade na pilha.
+        property bool guiaReal: false
+        property var requisitos: ({REQUISITO_DO_CAIXA})
+        property var origemDaFaixa: null
+        property bool voltandoParaEntrada: false
+        QtObject {
+            id: guia
+            property var faixas: []
+            function mostrar(tipo, titulo) { faixas = faixas.concat([[tipo, titulo]]) }
+            function semDestaque() {}
+            function esconder() {}
+        }
+        function abrir(tela, props) { return pilha.push("rustinho/" + tela + ".qml", props || {}) }
+        function guiaDestacar() { return false }
+        function guiar(campo, erro, aoVoltar, textoSatisfeito) {
+            if (guiaReal)
+                return guiarDeVerdade(campo, erro, aoVoltar, textoSatisfeito)
+            voltaDaGuia = aoVoltar
+            return true
+        }
+        readonly property bool temJanelinhaAberta: janelinhasAbertas.length > 0
         property var lote
         function chamarGerenteDemorado(cmd, dados) { lote = { cmd: cmd, dados: dados } }
         property var janelinhasAbertas: []
@@ -211,7 +277,8 @@ Item {
         function voltar() { voltas++ }
         property string titulo: ""
         property string mensagem: ""
-        function confirmar(t, m) { perguntas++; titulo = t }
+        property string textoConfirmar: ""
+        function confirmar(t, m) { perguntas++; titulo = t; textoConfirmar = m }
         // Com `perguntaReal`, a pergunta é a do Main (extraída pela `cena`) na janelinha de verdade.
         property bool perguntaReal: false
         Dialogo { id: dialogoReal }
@@ -232,7 +299,8 @@ Item {
                 fim({ok:true, dados:Object.assign(Api.chamar("produto_abrir",{id:"salva"}).dados, {nome:dados.nome})})
         }
         property var avisos: []
-        function avisar(m) { avisos.push(m) }
+        property string tipoDoAviso: ""
+        function avisar(m, tipo) { avisos.push(m); tipoDoAviso = tipo || "" }
         property int perguntasManter: 0
         // A resposta é sempre sim; com `seguraManter`, o teste responde por `aoManter`.
         property bool seguraManter: false
@@ -276,18 +344,33 @@ Item {
             compare(janela.voltas, 0)
             return pagina.item
         }
+        // As pausas do programa (a de 600 ms, que guarda o rascunho) contam no relógio da janela, que atrasa quando o
+        // computador está ocupado: ali, uma espera de 700 ms no relógio da parede acabava antes delas. Esta espera conta no
+        // mesmo relógio: a pausa que começou antes dela, e é mais curta, já acabou quando ela acaba.
+        Timer { id: relogio }
+        function passar(ms) {
+            if (ms <= 0)
+                return
+            relogio.interval = ms
+            relogio.restart()
+            tryVerify(() => !relogio.running, 60000, "o relógio da janela parou")
+        }
         function init() {
+            Api.horaDaGuarda=[]
             Api.guardas=[]; Api.concluidos=[]; Api.recusar=false
             janela.perguntas = janela.voltas = 0
             janela.anotar = janela.descartar = janela.outro = janela.lote = janela.voltaDaGuia = null
             janela.perguntasManter = 0
             Api.recusarGuarda = false; Api.calcularFalta = false; Api.pendenciaTeste = null
+            Api.ordemTeste = ({}); Api.erroDaOs = ""
             Api.descartados = []; Api.compraGravada = null; Api.gravados = []; Api.recusarCompra = false
+            Api.campoRecusado = "freteExtra"; Api.regraDoTroco = false; Api.fatoresEnviados = []; Api.fretesRecusados = []
             janela.titulo = janela.mensagem = ""; janela.perguntaReal = false; janela.avisos = []
             Api.totalVenda = Api.saldoTeste = "10,00"; Api.parcelasTeste = []
             janela.seguraManter = false; janela.aoManter = null; janela.gerenteConcluiu = []
+            Api.caixaFechado = janela.guiaReal = false; janela.guiaAtiva = null; guia.faixas = []
         }
-        function cleanup() { Api.aceitaBaixa=false; Api.caixaVenda=false; Api.ofertaTeste=false; Api.empresaTeste=false; Api.cfg=({}); dialogoReal.close(); pilha.clear(StackView.Immediate); pagina.source = ""; wait(1) }
+        function cleanup() { Api.aceitaBaixa=false; Api.caixaVenda=false; Api.ofertaTeste=false; Api.acompanhaTeste=true; Api.empresaTeste=false; Api.cfg=({}); dialogoReal.close(); pilha.clear(StackView.Immediate); pagina.source = ""; wait(1) }
         function procurar(i, predicado) {
             if (predicado(i))
                 return i
@@ -365,7 +448,7 @@ Item {
             if (d.acao === "mudar")
                 tryCompare(t, "rascunhoId", "auto", 5000)
             else if (d.acao === "ativa")
-                wait(710)
+                passar(710)
             else
                 t.guardarRascunhoAgora()
             const suja = d.acao === "mudar"
@@ -395,6 +478,7 @@ Item {
         }
         function test_numeros_e_caixas() {
             Api.tipo = "servico"
+            Api.acompanhaTeste = false
             const t = abrir("Peca",{produtoId:"p"})
             editar(campo("Custo"),"14.09")
             editar(campo("ISS"),"2.50")
@@ -413,6 +497,36 @@ Item {
             verify(procurar(outra, i => i.text === "Em oferta" && i.checked === true) !== null)
             editar(campo("Custo"),"14,x")
             estado(true)
+        }
+        // 0.9.20 (dono, 20/12/2026): digitar um preço ou um lucro, mesmo repetindo o valor, protege a peça que acompanhava
+        // as tabelas. É uma mudança por salvar, e quem a desfaz é o interruptor. Na peça que já não acompanhava, repetir o
+        // valor continua sendo desfazer (test_campo e test_numeros_e_caixas).
+        function test_preco_repetido_na_peca_que_acompanha_data() {
+            const casos = []
+            for (const tipo of ["produto", "servico"])
+                for (const nome of ["% sobre o custo", "Preço de revenda"])
+                    casos.push({tag:tipo + "-" + nome, tipo:tipo, nome:nome})
+            return casos
+        }
+        function test_preco_repetido_na_peca_que_acompanha(d) {
+            Api.tipo = d.tipo
+            const t = abrir("Peca",{produtoId:"p"})
+            estado(false)
+            const c = campo(d.nome)
+            const original = c.texto
+            editar(c, original + "7")
+            estado(true)
+            editar(c, original)
+            estado(true)
+            t.guardarRascunhoAgora()
+            compare(Api.guardas[0].estado.ficha.acompanha, false)
+            const marca = findChild(t, "acompanharTabela")
+            compare(marca.checked, false)
+            marca.click()
+            compare(marca.checked, true)
+            estado(false)
+            seta(false)
+            compare(Api.concluidos,["auto"])
         }
         function test_cadastros_data() { return [{tag:"cliente"},{tag:"fornecedor"}] }
         function test_cadastros(d) {
@@ -493,7 +607,7 @@ Item {
             const t = abrir("Peca",{produtoId:"p"})
             campo("Nome do serviço").editado()
             pilula("servico")
-            wait(710)
+            passar(710)
             estado(false)
             seta(false)
             compare(Api.guardas.length,0)
@@ -650,7 +764,7 @@ Item {
             voltarDoPopup(t)
             compare(janela.perguntas, 1)
             janela.descartar()
-            wait(900)
+            passar(900)
             console.log("REV descartar: guardas=" + Api.guardas.length + " concluidos=" + JSON.stringify(Api.concluidos)
                         + " ultimo=" + JSON.stringify(Api.guardas[Api.guardas.length - 1].estado)
                         + " titulo=" + Api.guardas[Api.guardas.length - 1].titulo)
@@ -667,10 +781,42 @@ Item {
             editar(c, antes)
             voltarDoPopup(t)
             compare(janela.perguntas, 0)
-            wait(900)
+            passar(900)
             console.log("REV original: guardas=" + Api.guardas.length + " concluidos=" + JSON.stringify(Api.concluidos))
             compare(Api.concluidos, ["auto"], "voltou ao original: o rascunho sai")
             compare(Api.guardas.length, 1)
+        }
+
+        // A pausa que guarda, em cada tela: sai só depois de 600 ms sem mexer, uma vez, e com o que ficou escrito por último.
+        // As horas são as de verdade: o computador ocupado só atrasa a gravação, nunca a adianta.
+        function test_pausa_que_guarda_data() {
+            return [{tag:"receber", campo:() => { rev_abrirDivida(); return localizar("Do que é", pagina.item.Overlay.overlay) }},
+                    {tag:"peca", campo:() => { Api.tipo = "produto"; abrir("Peca", {produtoId:"p"}); return campo("Nome da peça") }},
+                    {tag:"pessoa", campo:() => { abrir("Pessoa", {pessoaId:"cliente", papel:"cliente"}); return campo("Nome") }},
+                    {tag:"ordem", campo:() => { abrir("Ordem", {osId:"o"}); return campo("Cliente (cadastrado)") }},
+                    {tag:"compra", campo:() => { abrir("Compra", {compraId:"n"}).parte = "nota"; return campo("Frete pago à parte") }}]
+        }
+        function test_pausa_que_guarda(d) {
+            const c = d.campo()
+            verify(!!c)
+            passar(700)
+            compare(Api.guardas.length, 0, "abrir não guarda")
+            const teclas = []
+            for (const texto of ["1", "12", "123"]) {
+                editar(c, texto)
+                teclas.push(Date.now())
+                passar(200)
+            }
+            passar(1400)
+            const horas = Api.horaDaGuarda
+            verify(horas.length > 0, "a pausa não guardou")
+            // Cada gravação vem 600 ms depois da última tecla antes dela (o Qt pode adiantar o relógio em até 50 ms).
+            const daTecla = horas.map(h => teclas.filter(x => x <= h).pop())
+            for (let i = 0; i < horas.length; ++i)
+                verify(horas[i] - daTecla[i] >= 540, "guardou " + (horas[i] - daTecla[i]) + " ms depois da tecla")
+            compare(daTecla.filter((x, i) => daTecla.indexOf(x) !== i), [], "a mesma pausa guardou duas vezes")
+            compare(daTecla[daTecla.length - 1], teclas[2], "a última tecla ficou sem guardar")
+            verify(JSON.stringify(Api.guardas[Api.guardas.length - 1].estado).indexOf('"123"') >= 0, "guardou outro texto")
         }
 
         // ---- volta 2 da junção: cada caminho de fechamento das janelinhas do Receber ----
@@ -687,7 +833,7 @@ Item {
             botoes[botoes.length - 1].clicked()
             tryVerify(() => t.coletarRetrato().lancarAberto)
             editar(localizar("Do que é", t.Overlay.overlay), "Freio")
-            wait(700)
+            passar(700)
             compare(Api.guardas.length, 1, "a pausa guardou")
             return t
         }
@@ -696,9 +842,9 @@ Item {
             t.abrirCliente("c")
             t.abrirPagamento()
             tryVerify(() => t.coletarRetrato().pagarAberto)
-            wait(700)
+            passar(700)
             editar(localizar("Desconto", t.Overlay.overlay), "1,00")
-            wait(700)
+            passar(700)
             compare(Api.guardas.length, 1, "a pausa guardou")
             return t
         }
@@ -714,7 +860,7 @@ Item {
             verify(janela.anotar())
             const r = Api.guardas[Api.guardas.length - 1]
             compare(r.anotar, true)
-            wait(900)
+            passar(900)
             compare(Api.concluidos, [], "o Anotar nunca retira o rascunho")
             compare(t.rascunhoId, "auto")
             compare(Api.guardas[Api.guardas.length - 1], r, "nada regravou por cima do anotado")
@@ -733,7 +879,7 @@ Item {
             const n = Api.guardas.length
             verify(janela.oferecerReferencia({ok:false, campo:"requisito:caixas.referencia|x", erro:"Falta decidir."}, p))
             tryVerify(() => !p.opened)
-            wait(900)
+            passar(900)
             // durante a guia: F11/troca de usuário (guardarRascunhosDaPilha chama guardarRascunhoAgora de cada tela)
             // guardam o que estava na janelinha, sem retirar nada
             verify(t.guardarRascunhoAgora())
@@ -743,7 +889,7 @@ Item {
                                        : g.estado.pagarAberto && g.estado.pagar.desconto === "1,00", JSON.stringify(g.estado))
             janela.voltaDaGuia(true)
             tryVerify(() => p.opened)
-            wait(900)
+            passar(900)
             compare(Api.concluidos, [], "a guia não retira o rascunho")
             compare(p.chave, chave, "a chave continua")
             compare(t.rascunhoId, "auto")
@@ -775,7 +921,7 @@ Item {
                 compare(Api.guardas.length, 2)
                 compare(t.rascunhoId, "auto")
             }
-            wait(900)
+            passar(900)
             compare(Api.concluidos, d.desfazer ? ["auto"] : [])
         }
 
@@ -796,13 +942,13 @@ Item {
             t.abrirCliente("c")
             let marcadasEsperadas = ["p"]
             if (d.tag === "desconto-desfeito-com-parcela") {
-                t.marcar("p", true); wait(700)
-                t.abrirPagamento(); tryVerify(() => t.coletarRetrato().pagarAberto); wait(700)
-                editar(localizar("Desconto", t.Overlay.overlay), "1,00"); wait(700)
+                t.marcar("p", true); passar(700)
+                t.abrirPagamento(); tryVerify(() => t.coletarRetrato().pagarAberto); passar(700)
+                editar(localizar("Desconto", t.Overlay.overlay), "1,00"); passar(700)
                 compare(r3_ultimo().pagar.desconto, "1,00")
                 editar(localizar("Desconto", t.Overlay.overlay), "")
             } else if (d.tag === "desmarca-abre-pagamento-fecha") {
-                t.marcar("p", true); wait(700)
+                t.marcar("p", true); passar(700)
                 t.marcar("p", false)
                 t.abrirPagamento(); tryVerify(() => t.coletarRetrato().pagarAberto)
                 marcadasEsperadas = []
@@ -816,7 +962,7 @@ Item {
             // fecha pela seta antes dos 600 ms
             voltarDoPopup(t)
             compare(janela.perguntas, 0)
-            wait(900)
+            passar(900)
             verify(Api.guardas.length > 0, "a gravação pendente não se perde")
             const e = r3_ultimo()
             compare(e.marcadas, marcadasEsperadas, JSON.stringify(e))
@@ -838,10 +984,10 @@ Item {
                 editar(localizar("Do que é", t.Overlay.overlay), "Freio")
             } else {
                 t.abrirCliente("c")
-                t.abrirPagamento(); tryVerify(() => t.coletarRetrato().pagarAberto); wait(700)
+                t.abrirPagamento(); tryVerify(() => t.coletarRetrato().pagarAberto); passar(700)
                 editar(localizar("Desconto", t.Overlay.overlay), "1,00")
             }
-            wait(700)
+            passar(700)
             compare(Api.guardas.length, 1, "a pausa guardou")
             const campo = localizar(d.tipo === "divida" ? "Do que é" : "Desconto", t.Overlay.overlay)
             editar(campo, d.desfazer ? "" : (d.tipo === "divida" ? "Freio dianteiro" : "2,00"))
@@ -870,7 +1016,7 @@ Item {
             if (d.tipo === "divida") p.salvar(); else p.concluir()
             Api.aceitaBaixa = false
             tryVerify(() => !p.opened)
-            wait(900)
+            passar(900)
             compare(Api.concluidos, ["auto"], "concluído: o rascunho sai")
             compare(t.rascunhoId, "")
             compare(Api.guardas.length, 1, "nada se regrava depois de concluir")
@@ -881,7 +1027,7 @@ Item {
             const p = r2_janelinha("pagar")
             const chave = p.chave
             editar(localizar("Desconto", t.Overlay.overlay), "")
-            wait(900)
+            passar(900)
             compare(Api.concluidos, ["auto"], "a pessoa desfez tudo: o rascunho sai")
             verify(p.opened)
             compare(p.chave, chave, "a chave não se apaga com a janelinha aberta")
@@ -890,16 +1036,16 @@ Item {
             const t = abrir("Receber")
             t.abrirCliente("c")
             t.marcar("p", true)
-            wait(700)
+            passar(700)
             t.marcar("p", false)
-            wait(700)
+            passar(700)
             compare(Api.guardas.length, 2, "2.3.B: o retrato vazio se guarda")
             t.abrirPagamento()
             tryVerify(() => t.coletarRetrato().pagarAberto)
-            wait(700)
+            passar(700)
             voltarDoPopup(t)
             compare(janela.perguntas, 0)
-            wait(900)
+            passar(900)
             compare(Api.concluidos, [], "abrir e fechar sem mexer não apaga")
             compare(t.rascunhoId, "auto")
         }
@@ -908,7 +1054,7 @@ Item {
             voltarDoPopup(t)
             compare(janela.perguntas, 1)
             janela.descartar()
-            wait(900)
+            passar(900)
             compare(Api.concluidos, ["auto"], "o Descartar retira")
             compare(Api.guardas.length, 1)
         }
@@ -951,7 +1097,7 @@ Item {
                     "Lançar as parcelas no A pagar","Ex.: faltou 1 jogo de pastilha, fornecedor vai mandar"]],
                 ["Configuracoes","",["Nome da loja","Nome deste computador","CNPJ da loja","Estado",
                     "Endereço (sai no comprovante e no orçamento)","Telefone / WhatsApp","campoNomeTabela",
-                    "campoLucroTabela","Vale por","Multa (uma vez)","Juros ao mês","Tolerância",
+                    "campoLucroTabela","campoLucroServico","Vale por","Multa (uma vez)","Juros ao mês","Tolerância",
                     "Imprimir direto na impressora padrão (sem abrir o PDF antes)",
                     "Mostrar o local da peça (prateleira) no comprovante de venda","Comprovante de venda",
                     "Orçamento","Ordem de serviço","Trocar dados com os outros caixas","Endereço dos outros caixas",
@@ -966,6 +1112,7 @@ Item {
         function test_campo(d) {
             Api.tipo=d.tipo || "produto"
             Api.ofertaTeste=true
+            Api.acompanhaTeste=!["% sobre o custo","Preço de revenda"].includes(d.nome)
             Api.empresaTeste=d.tela==="Pessoa" && ["Nome fantasia","Inscrição estadual","Isento de IE"].includes(d.nome)
             const props={Peca:{produtoId:"p"},Pessoa:{pessoaId:d.tipo,papel:d.tipo},Ordem:{osId:"o"},Compra:{compraId:"n"}}[d.tela] || {}
             const t=abrir(d.tela,props)
@@ -1148,8 +1295,8 @@ Item {
             const sync=findChild(t,"syncLigado")
             sync.click()
             t.salvar()
-            compare(Api.cfg.loja,"Loja Nova","atalho mantém contrato")
-            compare(t.alterado,true,"rede ainda tem botão próprio")
+            compare(Api.cfg.loja,"Loja Nova","a gravação da loja")
+            compare(t.alterado,true,"os Caixas são outra gravação")
         }
 
         function test_linhas_data() {
@@ -1267,6 +1414,11 @@ Item {
             compare(Api.guardas[0].estado[d.c],t[d.c])
             t[d.c]=({});t.mudou();t.guardarRascunhoAgora();compare(Api.concluidos,["auto"])
         }
+        // Sem a janela ativa a tecla se perde; o menu do botão direito a deixa inativa por um instante.
+        function comTeclado() {
+            janela.requestActivate()
+            tryCompare(janela, "active", true)
+        }
         // Rodada r150: o campo do nome é refeito pelo `nomeDe`, e tirar o espaço do fim apagava a tecla.
         function test_xml_nome_com_espaco() {
             Api.pendenciaTeste = {pendenciaId:"i", nomeProposto:"FILTRO DE AR", noXml:"FILTRO DE AR"}
@@ -1274,10 +1426,18 @@ Item {
             tryCompare(t, "estado", "pronto")
             t.irPara("novas")
             tryVerify(() => !!findChild(t, "nomeLinha0"))
+            comTeclado()
+            tryCompare(findChild(t, "caixaLinha0"), "activeFocus", true)  // a tela ainda ia levar o foco à primeira linha
             const c = findChild(t, "nomeLinha0")
-            // como o teclado: muda o texto sem desfazer a ligação do campo (`c.text = …` a desfaria) e avisa
-            const teclar = letra => { c.insert(c.length, letra); c.textEdited() }
-            const apagar = () => { c.remove(c.length - 1, c.length); c.textEdited() }
+            // Teclas de verdade, no fim do nome: `c.text = …` desfaria a ligação do campo.
+            const tecla = k => {
+                c.forceActiveFocus()
+                tryCompare(c, "activeFocus", true)
+                c.cursorPosition = c.length
+                keyClick(k)
+            }
+            const teclar = letra => tecla(letra === " " ? Qt.Key_Space : letra)
+            const apagar = () => tecla(Qt.Key_Backspace)
             teclar(" ")
             compare(c.text, "FILTRO DE AR ", "o espaço digitado fica no campo")
             compare(t.contagemNovas().mudados, 0, "espaço no fim não é nome mudado")
@@ -1300,6 +1460,192 @@ Item {
             compare(c.text, "FILTRO DE AR")
             compare(t.nomes, {}, "o nome original de volta sai das decisões")
         }
+        // O menu do botão direito (Qt 6.9 ou mais novo) tira o foco do campo antes de mexer no texto: o que mudou por
+        // ele também é trabalho da pessoa. Sem o menu, a mesma ação é feita com o campo sem foco.
+        function copiar(texto) {
+            const aux = createTemporaryQmlObject("import QtQuick; TextInput {}", pagina)
+            aux.text = texto
+            aux.selectAll()
+            aux.copy()
+        }
+        function doMenu(c, acao) {
+            const nomes = {paste:/^(Paste|Colar)$/i, cut:/^(Cut|Recortar)$/i, remove:/^(Delete|Apagar|Excluir)$/i,
+                           undo:/^(Undo|Desfazer)$/i, redo:/^(Redo|Refazer)$/i}
+            const doQt = c.ContextMenu
+            if (!doQt) {
+                const de = c.selectionStart, ate = c.selectionEnd
+                createTemporaryQmlObject("import QtQuick; TextInput {}", janela.contentItem).forceActiveFocus()
+                compare(c.activeFocus, false)
+                c.select(de, ate)
+                if (acao === "remove")
+                    c.remove(de, ate)
+                else
+                    c[acao]()
+                return
+            }
+            mouseClick(c, Math.min(c.width - 4, 250), Math.min(c.height / 2, 20), Qt.RightButton)
+            const m = doQt.menu
+            tryVerify(() => m.opened)
+            tryCompare(c, "activeFocus", false)
+            let item = null
+            for (let i = 0; i < m.count; ++i)
+                if (m.itemAt(i) && nomes[acao].test((m.itemAt(i).text || "").replace("&", "")))
+                    item = m.itemAt(i)
+            verify(!!item && item.enabled, "o menu oferece " + acao)
+            mouseClick(item)
+            tryVerify(() => !m.visible)
+        }
+        function test_xml_nome_pelo_menu_data() {
+            return [{tag:"colar", acao:"paste", antes:"FILTRO", depois:"FILTRO DE AR"},
+                    {tag:"recortar", acao:"cut", antes:"FILTRO DE AR", depois:"FILTRO"},
+                    {tag:"apagar", acao:"remove", antes:"FILTRO DE AR", depois:"FILTRO"}]
+        }
+        function test_xml_nome_pelo_menu(d) {
+            Api.pendenciaTeste = {pendenciaId:"i", nomeProposto:d.antes, noXml:d.antes}
+            const t = abrir("PendenciasXml")
+            tryCompare(t, "estado", "pronto")
+            t.irPara("novas")
+            tryVerify(() => !!findChild(t, "nomeLinha0"))
+            comTeclado()
+            tryCompare(findChild(t, "caixaLinha0"), "activeFocus", true)  // a tela ainda ia levar o foco à primeira linha
+            const c = findChild(t, "nomeLinha0")
+            copiar(" DE AR")
+            c.forceActiveFocus()
+            tryCompare(c, "activeFocus", true)
+            c.cursorPosition = c.length
+            if (d.acao !== "paste")
+                c.select(6, 12)
+            doMenu(c, d.acao)
+            compare(c.text, d.depois)
+            compare(t.nomes, {i:d.depois}, "o nome da tela é o nome guardado")
+            compare(t.contagemNovas().mudados, 1)
+            t.alternar("i"); t.alternar("i")
+            compare(c.text, d.depois, "desmarcar e marcar a linha não desfaz o nome")
+            t.guardarRascunhoAgora()
+            compare(Api.guardas[Api.guardas.length - 1].estado.nomes, {i:d.depois})
+            t.cadastrar()
+            compare(janela.lote.dados.nomes, {i:d.depois}, "e é ele que vai para o cadastro")
+            t.estado = "pronto"
+            doMenu(c, "undo")
+            compare(c.text, d.antes)
+            compare(t.nomes, {}, "desfazer pelo menu tira o nome das decisões")
+            doMenu(c, "redo")
+            compare(t.nomes, {i:d.depois})
+        }
+        // No Qt 6.8.3 (o dos pacotes), a mesma chave que sai e volta muitas vezes num objeto derruba o programa.
+        function test_xml_decisoes_muitas_vezes_data() {
+            return ["marcar","nome","descartar","ligar"].map(n => ({tag:n}))
+        }
+        function test_xml_decisoes_muitas_vezes(d) {
+            const t = abrir("PendenciasXml")
+            const ids = Array.from({length:60}, (_, i) => "p" + i)
+            const info = {}
+            for (const id of ids)
+                info[id] = {nomeProposto:"PECA " + id, noXml:"PECA " + id}
+            t.infoNovas = info
+            t.ordemNovas = ids
+            const fazer = {
+                "marcar": id => { t.alternar(id); compare(t.marcada(id), false); t.alternar(id); compare(t.marcada(id), true) },
+                "nome": id => { t.mudarNome(id, "OUTRA " + id); compare(t.nomeDe(id), "OUTRA " + id)
+                                t.mudarNome(id, info[id].nomeProposto); compare(t.nomes, {}) },
+                "descartar": id => { t.descartar(id); verify(t.descartes[id]); t.voltarAtras(id); compare(t.descartes, {}) },
+                "ligar": id => { t.ligar(id, "peca"); compare(t.ligacoes[id].produtoId, "peca"); t.voltarAtras(id); compare(t.ligacoes, {}) }
+            }[d.tag]
+            for (const id of ids)
+                fazer(id)
+            for (let i = 0; i < 200; ++i)
+                fazer("p50")
+        }
+        // O campo troca o espaço especial do XML por um comum ao mostrar: isso não é a pessoa mudando o nome.
+        function test_xml_nome_so_mostrado() {
+            Api.pendenciaTeste = {pendenciaId:"i", nomeProposto:"FILTRO\u00a0DE AR", noXml:"FILTRO\u00a0DE AR"}
+            const t = abrir("PendenciasXml")
+            tryCompare(t, "estado", "pronto")
+            t.irPara("novas")
+            tryVerify(() => !!findChild(t, "nomeLinha0"))
+            compare(findChild(t, "nomeLinha0").text, "FILTRO DE AR")
+            compare(t.nomes, {})
+            t.guardarRascunhoAgora()
+            compare(Api.guardas.length, 0)
+        }
+        function test_area_de_texto_pelo_menu() {
+            const t = abrir("Ordem", {osId:"o"})
+            const area = localizar("Ex.: barulho ao frear, luz da injeção acesa")
+            verify(!!area)
+            area.texto = "Barulho"
+            passar(700)
+            compare(t.alterado, false, "o que a tela preenche não é trabalho da pessoa")
+            compare(Api.guardas.length, 0)
+            const c = area.entrada
+            comTeclado()
+            copiar(" ao frear")
+            c.forceActiveFocus()
+            tryCompare(c, "activeFocus", true)
+            c.cursorPosition = c.length
+            area.erro = "Escreva o defeito."
+            doMenu(c, "paste")
+            compare(area.texto, "Barulho ao frear")
+            compare(area.erro, "", "o aviso sai quando a pessoa escreve")
+            compare(t.alterado, true, "colar pelo menu é trabalho da pessoa")
+            t.guardarRascunhoAgora()
+            compare(Api.guardas.length, 1)
+            verify(JSON.stringify(Api.guardas[0].estado).indexOf("Barulho ao frear") > 0)
+            // O campo já mexido e sem foco: a ficha que a tela lê de novo entra calada.
+            let avisos = 0
+            const contar = () => ++avisos
+            area.editado.connect(contar)
+            createTemporaryQmlObject("import QtQuick; TextInput {}", janela.contentItem).forceActiveFocus()
+            compare(c.activeFocus, false)
+            verify(c.canUndo)
+            area.texto = "Luz acesa"
+            area.texto = ""
+            area.editado.disconnect(contar)
+            compare(avisos, 0, "o que a tela troca não é trabalho da pessoa")
+        }
+        // As quatro ações do menu, com o campo sem foco: cada uma avisa a tela e chega ao rascunho.
+        function test_area_de_texto_cada_acao_do_menu_data() {
+            return [{tag:"colar", acao:"paste", antes:"Barulho", depois:"Barulho ao frear"},
+                    {tag:"recortar", acao:"cut", antes:"Barulho ao frear", depois:"Barulho"},
+                    {tag:"apagar", acao:"remove", antes:"Barulho ao frear", depois:"Barulho"}]
+        }
+        function test_area_de_texto_cada_acao_do_menu(d) {
+            const t = abrir("Ordem", {osId:"o"})
+            const area = localizar("Ex.: barulho ao frear, luz da injeção acesa")
+            const c = area.entrada
+            area.texto = d.antes
+            comTeclado()
+            copiar(" ao frear")
+            c.forceActiveFocus()
+            tryCompare(c, "activeFocus", true)
+            passar(700)
+            compare(t.alterado, false, "o que a tela preenche não é trabalho da pessoa")
+            compare(Api.guardas.length, 0)
+            const naTela = []
+            const anotar = () => naTela.push(area.texto)
+            area.editado.connect(anotar)
+            try {
+                const conferir = (acao, texto) => {
+                    const n = naTela.length
+                    doMenu(c, acao)
+                    compare(area.texto, texto, acao)
+                    verify(naTela.length > n, "T019_MENU_NAO_AVISA " + acao)
+                    compare(naTela[naTela.length - 1], texto, "T019_MENU_NAO_AVISA " + acao)
+                    t.guardarRascunhoAgora()
+                }
+                c.cursorPosition = c.length
+                if (d.acao !== "paste")
+                    c.select(7, 16)
+                conferir(d.acao, d.depois)
+                compare(t.alterado, true, "é trabalho da pessoa")
+                compare(Api.guardas.length, 1)
+                compare(Api.guardas[0].estado.entrada.defeito, d.depois, "e vai para o rascunho")
+                conferir("undo", d.antes)
+                conferir("redo", d.depois)
+                compare(Api.guardas[Api.guardas.length - 1].estado.entrada.defeito, d.depois)
+            } finally {
+                area.editado.disconnect(anotar)
+            }
+        }
         // A conferência do gerente não guarda nada: abrir a janelinha recuperada e fechar sem mudar não é perda.
         function test_receber_conferencia_do_gerente_data() {
             return [{tag:"sem-mudar", valor:""}, {tag:"mudou", valor:"2,00"}]
@@ -1309,7 +1655,7 @@ Item {
                 estado:{clienteId:"c", marcadas:[], busca:"", todas:false, pagarAberto:true,
                         pagar:{forma:"dinheiro", desconto:"", juros:"", valor:"10,00", chave:"k"}}}}, StackView.Immediate)
             tryVerify(() => t.coletarRetrato().pagarAberto)
-            wait(700)
+            passar(700)
             compare(t.rascunhoFalhou, false)
             const p = r2_janelinha("pagar")
             verify(!!p)
@@ -1320,7 +1666,7 @@ Item {
             tryVerify(() => !p.opened)
             compare(janela.perguntas, 0, "nunca oferece Anotar na conferência")
             compare(janela.perguntasManter, d.valor === "" ? 0 : 1)
-            wait(700)
+            passar(700)
             compare(t.rascunhoFalhou, false, "nada se perdeu")
             compare(Api.guardas, [])
             compare(Api.concluidos, [], "o original continua")
@@ -1356,10 +1702,10 @@ Item {
             compare(t.marcadas, ["p1","p2"])
             if (d.parcela)
                 t.marcar("p2", false)
-            const passar = () => {
+            const caminho = () => {
                 const p = r2_janelinha(divida ? "Lançar dívida" : "pagar")
                 verify(!!p && p.opened)
-                wait(d.antes)
+                passar(d.antes)
                 if (!d.parcela)
                     compare(t.rascunhoFalhou, false, "só abrir não é mudança")
                 if (d.editar) {
@@ -1372,15 +1718,15 @@ Item {
                 compare(janela.perguntasManter, d.editar ? 1 : 0)
                 if (!d.parcela)
                     compare(t.rascunhoFalhou, false, "logo depois de fechar")
-                wait(d.depois)
+                passar(d.depois)
                 compare(t.rascunhoFalhou, !!d.parcela, "depois de fechar")
             }
             if (d.abrir)
                 t.abrirPagamento()
-            passar()
+            caminho()
             if (d.reabrir) {
                 t.abrirPagamento()
-                passar()
+                caminho()
             }
             if (d.parcelaDepois)
                 t.marcar("p2", false)
@@ -1438,7 +1784,7 @@ Item {
                 return aberta()
             }
             let p = aberta()
-            wait(700)
+            passar(700)
             verify(janela.guardarRascunhosDaPilha(), "nada a perder")
             fechar(p)
             compare(janela.perguntasManter, 0, "fechar sem tocar não pergunta")
@@ -1494,7 +1840,7 @@ Item {
             const t = conferenciaPreenchida({pagar:pagarVeio({desconto:"2,00", valor:"8,00"})})
             tryVerify(() => t.coletarRetrato().pagarAberto)
             const p = r2_janelinha("pagar")
-            compare(p.erro, "")
+            compare([p.avisoRascunho, p.erro], ["", ""])
             voltarDoPopup(t)
             tryVerify(() => !p.opened)
             t.marcar("p1", false)
@@ -1547,7 +1893,7 @@ Item {
             }
             tryVerify(() => t.coletarRetrato().pagarAberto)
             const p = r2_janelinha("pagar")
-            compare(p.erro, conferir)
+            compare([p.avisoRascunho, p.erro], [conferir, ""])
             compare(!!naJanelinha(t), conferir !== "")
             compare(t.coletarRetrato().pagar.valor, "10,00", "nada do que veio se perde")
             if (d.gerente) {
@@ -1555,24 +1901,267 @@ Item {
                 tryVerify(() => !p.opened)
                 t.abrirPagamento()
                 tryVerify(() => p.opened)
-                compare(p.erro, conferir, "reabrir avisa de novo")
+                compare(p.avisoRascunho, conferir, "reabrir avisa de novo")
                 return
             }
             // Guardado de novo sem acertar o valor, o rascunho avisa outra vez.
-            wait(700)
+            passar(700)
             verify(Api.guardas.length > 0)
             const guardado = Api.guardas[Api.guardas.length - 1].estado
             pilha.clear(StackView.Immediate)
             wait(50)
             t = abrirTela(guardado)
             tryVerify(() => t.coletarRetrato().pagarAberto)
-            compare(r2_janelinha("pagar").erro, conferir)
+            compare(r2_janelinha("pagar").avisoRascunho, conferir)
             // Com o valor acertado, o próximo rascunho já vale para a dívida de agora.
             if (d.tag === "tudo-baixou") {
                 const c = procurar(t.Overlay.overlay, i => typeof i.rotulo === "string" && i.rotulo.indexOf("Valor pago") === 0)
                 editar(c, "5,00")
                 compare(t.coletarRetrato().pagar.saldo, "5,00")
+                compare(r2_janelinha("pagar").avisoRascunho, "", "conferido")
             }
+        }
+        // O valor do rascunho já não fecha: o Enter (que já nasce no campo do valor) e o botão perguntam antes de dar troco.
+        // O aviso não sai ao escolher a forma, nem quando o recebimento é recusado depois da resposta.
+        function test_receber_troco_do_rascunho_data() {
+            const casos = [{tag:"paga", marcadas:["p1","p2"]}, {tag:"divida-menor", marcadas:[]}]
+            return [].concat(...casos.map(c => [].concat(...[false, true].map(g => ["", "Pix", "Dinheiro"].map(f =>
+                Object.assign({}, c, {gerente:g, forma:f, tag:c.tag + (g ? "-gerente" : "") + (f ? "-" + f : "")}))))))
+        }
+        function test_receber_troco_do_rascunho(d) {
+            Api.parcelasTeste = [Api.parcela("p2")]
+            Api.saldoTeste = "5,00"
+            Api.regraDoTroco = true
+            janela.seguraManter = true
+            const t = pilha.push("rustinho/TelaReceber.qml", {trabalhoDesativadoId:d.gerente ? "td" : "", rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{clienteId:"c", marcadas:d.marcadas, busca:"", todas:false, pagarAberto:true, pagar:pagarVeio({}),
+                        lancarAberto:false, lancar:null}}}, StackView.Immediate)
+            tryVerify(() => t.coletarRetrato().pagarAberto)
+            const p = r2_janelinha("pagar")
+            tryVerify(() => p.opened)
+            wait(50)
+            const texto = (d.marcadas.length ? "1 parcela do rascunho já não está em aberto."
+                                             : "A dívida mudou depois que o rascunho foi guardado.")
+                        + " Confira o desconto e o valor, que vieram do rascunho."
+            const avisos = () => {
+                const a = procurar(t.Overlay.overlay, i => i.ehAviso === true && i.visible && typeof i.text === "string" && i.text.indexOf(texto) === 0)
+                return a ? a.text.split("\n") : []
+            }
+            const botao = nome => procurar(t.Overlay.overlay, i => i.text === nome && typeof i.clicked === "function" && i.visible)
+            const enter = () => {
+                janela.requestActivate()
+                tryCompare(janela, "active", true)
+                // O caso que roda primeiro acabou de ativar a janela: o foco chega ao campo um instante depois.
+                valorPago(t).focar()
+                tryCompare(valorPago(t).entrada, "activeFocus", true)
+                keyClick(Qt.Key_Return)
+            }
+            const perguntou = () => {
+                compare([janela.titulo, janela.mensagem], ["Dar R$ 5,00 de troco?", texto])
+                janela.titulo = janela.mensagem = ""
+            }
+            compare(avisos(), [texto])
+            if (d.forma) {
+                botao(d.forma).clicked()
+                compare(p.forma, d.forma === "Pix" ? "pix" : "dinheiro")
+                compare(avisos(), [texto], "escolher a forma não apaga o aviso")
+            }
+            enter()
+            compare(Api.gravados, [], "nada sai sem a resposta")
+            perguntou()
+            // Quem não responde continua na janelinha, e o botão pergunta de novo.
+            botao("Receber").clicked()
+            compare(Api.gravados, [])
+            perguntou()
+            // Recusado depois da resposta, o aviso continua junto do motivo e a próxima vez pergunta de novo.
+            Api.aceitaBaixa = d.forma === "Pix"
+            janela.aoManter()
+            compare(Api.gravados.length, 1)
+            verify(p.opened)
+            compare(avisos(), [texto, d.forma === "Pix" ? "Pagamento a mais só em dinheiro (para dar troco)." : "Sem resposta"])
+            botao("Dinheiro").clicked()
+            compare(avisos(), [texto], "o motivo da recusa sai; o aviso fica")
+            enter()
+            compare(Api.gravados.length, 1)
+            perguntou()
+            Api.aceitaBaixa = true
+            janela.aoManter()
+            compare(Api.gravados.length, 2)
+            compare([Api.gravados[1].cmd, Api.gravados[1].dados.valor, Api.gravados[1].dados.forma], ["receber_baixar", "10,00", "dinheiro"])
+            tryVerify(() => !p.opened)
+        }
+        function valorPago(t) {
+            const c = procurar(t.Overlay.overlay, i => typeof i.rotulo === "string" && i.rotulo.indexOf("Valor pago") === 0)
+            verify(!!c)
+            return c
+        }
+        // Acertado o valor, o aviso sai e o Enter recebe; o troco que a pessoa digita depois é o de sempre, sem pergunta.
+        function test_receber_troco_do_rascunho_acertado_data() { return [{tag:"certo", valor:"5,00"}, {tag:"nota-de-vinte", valor:"5,00", depois:"20,00"}] }
+        function test_receber_troco_do_rascunho_acertado(d) {
+            Api.parcelasTeste = [Api.parcela("p2")]
+            Api.saldoTeste = "5,00"
+            Api.aceitaBaixa = true
+            janela.seguraManter = true
+            const t = pilha.push("rustinho/TelaReceber.qml", {rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{clienteId:"c", marcadas:["p1","p2"], busca:"", todas:false, pagarAberto:true, pagar:pagarVeio({}),
+                        lancarAberto:false, lancar:null}}}, StackView.Immediate)
+            tryVerify(() => t.coletarRetrato().pagarAberto)
+            const p = r2_janelinha("pagar")
+            verify(p.avisoRascunho !== "")
+            editar(valorPago(t), "7,00")
+            verify(p.avisoRascunho !== "", "ainda não fecha")
+            editar(valorPago(t), "3,00")
+            verify(p.avisoRascunho !== "", "continua devendo: ainda não fecha")
+            editar(valorPago(t), d.valor)
+            compare(p.avisoRascunho, "")
+            if (d.depois)
+                editar(valorPago(t), d.depois)
+            p.concluir()
+            compare(janela.perguntasManter, 0)
+            compare(Api.gravados.length, 1)
+        }
+        function receberComDividaMenor(pagar) {
+            Api.parcelasTeste = [Api.parcela("p2")]
+            Api.saldoTeste = "5,00"
+            const t = pilha.push("rustinho/TelaReceber.qml", {rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{clienteId:"c", marcadas:[], busca:"", todas:false, pagarAberto:true, pagar:pagarVeio(pagar), lancarAberto:false, lancar:null}}},
+                StackView.Immediate)
+            tryVerify(() => t.coletarRetrato().pagarAberto)
+            tryVerify(() => r2_janelinha("pagar").opened)
+            compare(r2_janelinha("pagar").avisoRascunho, dividaMudou)
+            return t
+        }
+        readonly property string dividaMudou: "A dívida mudou depois que o rascunho foi guardado. Confira o desconto e o valor, que vieram do rascunho."
+        // O aviso é daquele preenchimento: descartado, o pagamento aberto de novo começa sem ele e recebe sem pergunta.
+        function test_receber_aviso_nao_passa_para_o_proximo() {
+            const t = receberComDividaMenor({}), p = r2_janelinha("pagar")
+            voltarDoPopup(t)
+            janela.descartar()
+            tryVerify(() => !p.opened)
+            t.abrirPagamento()
+            tryVerify(() => p.opened)
+            compare([p.avisoRascunho, t.coletarRetrato().pagar.valor], ["", "5,00"])
+            verify(!procurar(t.Overlay.overlay, i => i.ehAviso === true && i.visible && i.text === dividaMudou))
+            Api.aceitaBaixa = true
+            editar(valorPago(t), "20,00")
+            p.concluir()
+            compare([janela.perguntasManter, Api.gravados.length], [0, 1], "a nota de vinte não vira pergunta")
+        }
+        // A pessoa passa por um valor menor que a dívida e volta a um que dá troco: o rascunho guardado ainda é o da dívida de
+        // antes e, retomado, avisa de novo.
+        function test_receber_saldo_antigo_continua_com_o_aviso() {
+            let t = receberComDividaMenor({})
+            editar(valorPago(t), "3,00")
+            compare([r2_janelinha("pagar").avisoRascunho, t.coletarRetrato().pagar.saldo], [dividaMudou, "10,00"])
+            editar(valorPago(t), "9,00")
+            Api.guardas = []
+            tryVerify(() => Api.guardas.length > 0)
+            const guardado = Api.guardas[Api.guardas.length - 1].estado
+            pilha.clear(StackView.Immediate)
+            wait(50)
+            t = pilha.push("rustinho/TelaReceber.qml", {rascunhoRecuperado:{resumo:{id:"orig"}, estado:guardado}}, StackView.Immediate)
+            tryVerify(() => t.coletarRetrato().pagarAberto)
+            compare([valorPago(t).texto, r2_janelinha("pagar").avisoRascunho], ["9,00", dividaMudou])
+        }
+        // Apagar o valor para digitar outro não confere o desconto do rascunho: o aviso fica até o valor novo fechar, ou até a
+        // pessoa mexer no desconto. Sem desconto, em branco é a dívida de agora, e nada do rascunho sobra.
+        function test_receber_apagar_o_valor_data() {
+            return [{tag:"valor-novo", desconto:"2,00", valor:"3,00"}, {tag:"tira-o-desconto", desconto:"2,00", semDesconto:""},
+                    {tag:"outro-desconto", desconto:"2,00", semDesconto:"1,00"}, {tag:"espacos", desconto:"2", branco:"  ", valor:"3,00"},
+                    {tag:"so-o-simbolo", desconto:"2,00", branco:"R$ ", valor:"3,00"},
+                    {tag:"sem-desconto", desconto:"", sai:true}, {tag:"desconto-zero", desconto:"0,00", sai:true}]
+        }
+        function test_receber_apagar_o_valor(d) {
+            const t = receberComDividaMenor({desconto:d.desconto, valor:"8,00"}), p = r2_janelinha("pagar")
+            editar(valorPago(t), d.branco || "")
+            compare(p.avisoRascunho, d.sai ? "" : dividaMudou)
+            compare(t.coletarRetrato().pagar.saldo, d.sai ? "5,00" : "10,00")
+            if (d.sai)
+                return
+            editar(valorPago(t), "4,00")
+            compare(p.avisoRascunho, dividaMudou, "com o desconto, dá troco")
+            editar(valorPago(t), "")
+            if (d.valor)
+                editar(valorPago(t), d.valor)
+            else
+                editar(localizar("Desconto", t.Overlay.overlay), d.semDesconto)
+            compare([p.avisoRascunho, t.coletarRetrato().pagar.saldo], ["", "5,00"], "conferido")
+        }
+        // 016 T088: com o caixa fechado, o Receber leva ao Caixa pela guia e, aberto o caixa, volta com o pagamento aberto. Se
+        // uma janelinha estiver aberta na volta (uma pergunta, a senha do gerente), ele abre assim que ela fechar.
+        function test_receber_volta_do_caixa_data() {
+            return [{tag:"sem-nada"}, {tag:"pergunta", janelinhas:1}, {tag:"pergunta-atras-de-pergunta", janelinhas:2},
+                    {tag:"outro-cliente", janelinhas:1, desiste:"cliente"}, {tag:"foi-para-outra-tela", janelinhas:1, desiste:"tela"},
+                    {tag:"desistiu-do-caixa", janelinhas:1, desiste:"seta"}, {tag:"tudo-pago-no-caminho", desiste:"pago"},
+                    // As duas condições valem cada uma por si: quem desistiu não recebe, mesmo com o caixa já aberto por outro
+                    // caminho; e o caixa que fechou de novo no meio da volta não leva a pessoa outra vez para lá.
+                    {tag:"desistiu-com-o-caixa-aberto", desiste:"seta", caixaAbriu:true},
+                    {tag:"caixa-fechou-de-novo", desiste:"fechou"}]
+        }
+        function test_receber_volta_do_caixa(d) {
+            Api.parcelasTeste = [Api.parcela("p1"), Api.parcela("p2")]
+            Api.caixaFechado = janela.guiaReal = true
+            const t = pilha.push("rustinho/TelaReceber.qml", {clienteInicial:"c"}, StackView.Immediate)
+            wait(50)
+            t.marcar("p1", true)
+            mouseClick(procurar(t, i => i.text === "Receber escolhidas" && i.visible && typeof i.clicked === "function"))
+            tryVerify(() => pilha.currentItem !== t && !pilha.busy)
+            const caixa = pilha.currentItem
+            compare([caixa.nomeNaNavegacao, guia.faixas], ["Caixa", [["pendente", "Abra o caixa para receber"]]])
+            verify(!r2_janelinha("pagar"))
+            if (d.desiste === "pago")
+                Api.parcelasTeste = []
+            if (d.caixaAbriu)
+                Api.gravar("caixa_abrir", {})
+            if (d.desiste === "seta")
+                caixa.aoEsc()
+            else
+                mouseClick(procurar(caixa, i => i.text === "Abrir caixa" && i.visible && typeof i.clicked === "function"))
+            if (d.desiste === "fechou") {
+                compare(guia.faixas.length, 1, "o Receber ainda não voltou")
+                Api.caixaFechado = true
+            }
+            // A pergunta aparece no meio da volta.
+            if (d.janelinhas) {
+                dialogoReal.perguntar("Fechar o Rustinho?", "", "Fechar", () => {})
+                tryVerify(() => dialogoReal.opened)
+            }
+            tryVerify(() => pilha.currentItem === t && !pilha.busy)
+            tryVerify(() => guia.faixas.length === 2)
+            compare(guia.faixas[1], d.desiste === "seta" ? ["pendente", "A operação ainda não foi concluída"]
+                                                         : ["satisfeito", "Caixa aberto. Confira o recebimento e conclua."])
+            wait(50)
+            const abriu = () => !!r2_janelinha("pagar") && r2_janelinha("pagar").opened
+            if (d.janelinhas) {
+                compare(abriu(), false, "nada abre por cima da pergunta")
+                if (d.desiste === "cliente")
+                    t.abrirCliente("outro")
+                if (d.desiste === "tela")
+                    pilha.push(Qt.createQmlObject("import QtQuick; Item {}", janela), {}, StackView.Immediate)
+                dialogoReal.close()
+                if (d.janelinhas > 1) {
+                    motivoReal.perguntar("Motivo?", "", "Guardar", () => {})
+                    tryVerify(() => motivoReal.opened)
+                    passar(400)
+                    compare(abriu(), false)
+                    motivoReal.close()
+                }
+            }
+            if (d.desiste) {
+                passar(500)
+                if (d.desiste === "tela") {
+                    pilha.pop(StackView.Immediate)
+                    passar(300)
+                }
+                compare(abriu(), false, "o pagamento não aparece do nada")
+                compare(pilha.currentItem, t, "nem o Caixa de novo")
+                return
+            }
+            tryVerify(abriu)
+            compare([t.marcadas, t.coletarRetrato().pagar.valor, janela.janelinhasAbertas.length], [["p1"], "10,00", 1])
+            r2_janelinha("pagar").close()
+            passar(400)
+            compare(abriu(), false, "fechado pela pessoa, não volta sozinho")
         }
         // O gerente confere um rascunho e, no meio, faz a outra operação do Receber para o mesmo cliente: ela não leva
         // o ID do rascunho nem o conclui. A operação do rascunho, sim.
@@ -1636,7 +2225,7 @@ Item {
             compare(t.rascunhoFalhou, !!d.desmarcar)
             tryVerify(() => !p.opened)
             fecharTudo()
-            wait(700)
+            passar(700)
             compare(t.rascunhoFalhou, !!d.desmarcar)
             t.aoEsc()
             compare(janela.titulo, d.desmarcar ? "Voltar sem guardar as alterações?" : "Manter trabalho guardado e voltar?",
@@ -1680,6 +2269,35 @@ Item {
             t.mudarItem(0,d.c,antes);verify(!t.temRascunhoSignificativo())
         }
 
+        // BUG-20261224-Q7RD: a OS salva antes da regra, com 1,5 de uma peça que se vende inteira, abre e já diz o que
+        // corrigir, sem a pessoa mexer em nada. A entregue e a cancelada não têm mais o que corrigir.
+        function test_os_antiga_diz_o_que_corrigir_data() {
+            return [{tag:"orcamento", diz:true}, {tag:"rascunho", diz:true}, {tag:"pronta", diz:true}, {tag:"entregue"}, {tag:"cancelada"},
+                    {tag:"certa", s:"orcamento", certa:true}]
+        }
+        function test_os_antiga_diz_o_que_corrigir(d) {
+            const recusa = "UN é vendido inteiro (sem vírgula)."
+            const item = {tipo:"peca", produtoId:"p", descricao:"Peça", quantidade:"1,5", preco:"10,00", desconto:"", erro:d.certa ? "" : recusa}
+            Api.ordemTeste = {situacao:d.s || d.tag, calculo:{itens:[item], total:"15,00", erro:d.certa ? "" : recusa}}
+            const t = abrir("Ordem", {osId:"o"})
+            compare([t.alterado, t.itens[0].quantidade], [false, "1,5"], "a ordem abre como foi salva")
+            const frase = procurar(t, i => i.ehAviso === true && i.text === recusa && i.visible)
+            compare(!!frase, !!d.diz, "a frase do que corrigir")
+        }
+        // A recusa não apaga o que a pessoa digitou: ela corrige no próprio item.
+        function test_os_recusa_guarda_o_digitado() {
+            const recusa = "UN é vendido inteiro (sem vírgula)."
+            Api.erroDaOs = recusa
+            Api.ordemTeste = {calculo:{itens:[{tipo:"peca", produtoId:"p", descricao:"Peça", quantidade:"1", preco:"10,00", desconto:""}], total:"10,00", erro:""}}
+            const t = abrir("Ordem", {osId:"o"})
+            verify(!procurar(t, i => i.ehAviso === true && i.text === recusa && i.visible))
+            t.mudarItem(0, "quantidade", "1,5")
+            tryVerify(() => !!procurar(t, i => i.ehAviso === true && i.text === recusa && i.visible))
+            compare(t.salvar(), false)
+            compare([t.itens[0].quantidade, t.alterado, janela.voltas], ["1,5", true, 0], "o digitado continua na tela")
+            t.mudarItem(0, "quantidade", "2")
+            tryVerify(() => !procurar(t, i => i.ehAviso === true && i.text === recusa && i.visible))
+        }
         function test_os_itens_data() {
             return ["descricao","quantidade","preco","desconto"].map(c=>({tag:c,c:c}))
         }
@@ -2022,6 +2640,647 @@ Item {
                     : "O que já foi gravado (escolhas, frete, observações e demais opções) continua na nota, em Compras. "
                       + "Descartar só tira o lembrete dos Rascunhos. Anotar guarda tudo num lembrete nos Rascunhos.")
         }
+        // A nota recusou outra coisa (o frete, uma peça apagada): a quantidade digitada continua no campo, a pergunta diz que
+        // ela falta, e o lembrete dos Rascunhos volta com ela.
+        function linhaDaNota(t) {
+            const l = procurar(t, i => typeof i.desfazerFator === "function")
+            verify(!!l)
+            return procurar(l, i => i.maximo === 8 && i.texto !== undefined && !!i.entrada)
+        }
+        function test_compra_outra_recusa_guarda_a_quantidade_data() {
+            return [{tag:"frete", campo:"freteExtra", erro:"Frete recusado"}, {tag:"peca-apagada", campo:"pecaApagada", erro:"Outra recusa"},
+                    {tag:"outro-item", campo:"itens.0.produto", erro:"Outra recusa"}, {tag:"sem-campo", campo:"", erro:"Outra recusa"}]
+        }
+        function test_compra_outra_recusa_guarda_a_quantidade(d) {
+            const {t, c} = compraComQuantidade()
+            Api.recusarCompra = true
+            Api.campoRecusado = d.campo
+            cursorEm(c)
+            editar(c, "12")
+            t.aoEsc()
+            compare(janela.avisos[0], d.erro)
+            compare(linhaDaNota(t).texto, "12", "a quantidade não some por causa de outra recusa")
+            compare(janela.titulo, "Descartar alterações da conferência?", "a falha não prende a pessoa na tela")
+            compare(janela.mensagem, "O que já foi gravado (escolhas, frete, observações e demais opções) continua na nota, em Compras. "
+                    + "Descartar perde só o que falta gravar: a quantidade digitada. Anotar guarda tudo num lembrete nos Rascunhos.")
+            compare(janela.voltas, 0)
+            verify(janela.anotar())
+            const estado = JSON.parse(JSON.stringify(Api.guardas[Api.guardas.length - 1].estado))
+            pagina.source = ""
+            Api.recusarCompra = false
+            const nova = abrir("Compra", {compraId:"n", rascunhoRecuperado:{estado:estado, resumo:{id:"auto"}}})
+            compare(linhaDaNota(nova).texto, "12", "volta do lembrete")
+            verify(nova.alterado)
+            verify(nova.gravar(-1, {}))
+            compare(Api.compraGravada.itens[0].fator, "12", "vai com a próxima gravação")
+            compare(nova.quantidades, {})
+        }
+        // Acertado o frete, a quantidade que ficou de fora entra junto; antes, ela voltava calada ao que estava na nota.
+        function test_compra_frete_acertado_leva_a_quantidade() {
+            const {t, c} = compraComQuantidade()
+            const frete = localizar("Frete pago à parte")
+            Api.recusarCompra = true
+            cursorEm(frete)
+            editar(frete, "9")
+            cursorEm(c)
+            editar(c, "12")
+            cursorEm(frete)
+            compare(c.texto, "12")
+            compare(Api.compraGravada.itens[0].fator, "1", "a nota ainda não recebeu")
+            Api.recusarCompra = false
+            editar(frete, "35")
+            frete.confirmado()
+            compare([Api.compraGravada.freteExtra, Api.compraGravada.itens[0].fator], ["35", "12"])
+            tryVerify(() => linhaDaNota(t).texto === "12")
+        }
+        // Com a peça apagada, a nota é lida de novo; o frete digitado e a opção marcada continuam na tela.
+        function test_compra_peca_apagada_mantem_o_digitado() {
+            const {t} = compraComQuantidade()
+            const frete = localizar("Frete pago à parte"), precos = localizar("Atualizar o preço de revenda pelo % de lucro de cada peça")
+            Api.recusarCompra = true
+            Api.campoRecusado = "pecaApagada"
+            cursorEm(frete)
+            editar(frete, "35")
+            cursorEm(linhaDaNota(t))
+            compare(janela.avisos.length, 1)
+            compare(frete.texto, "35")
+            const parcelas = localizar("Lançar as parcelas no A pagar")
+            precos.click()
+            parcelas.click()
+            compare([frete.texto, precos.checked, parcelas.checked], ["35", false, true])
+            t.aoEsc()
+            verify(janela.mensagem.indexOf("falta gravar: o frete digitado e as opções marcadas. ") >= 0, janela.mensagem)
+        }
+        // Abrir outra tela (a peça, o F11) e voltar lê a nota de novo; o que ela não recebeu continua na tela.
+        function test_compra_volta_de_outra_tela_mantem_o_digitado() {
+            Api.compraGravada = {itens:[{id:"i", acao:"nova", peca:null, fator:"1", motivoPendencia:"", unidade:"CX", quantidade:"1",
+                                         quantidadePecas:"1", ordem:1, descricao:"Peça", codigoFornecedor:"1"}]}
+            const t = pilha.push("rustinho/TelaCompra.qml", {compraId:"n"}, StackView.Immediate)
+            wait(50)
+            const frete = localizar("Frete pago à parte", t), precos = localizar("Atualizar o preço de revenda pelo % de lucro de cada peça", t)
+            Api.recusarCompra = true
+            cursorEm(frete)
+            editar(frete, "35")
+            const parcelas = localizar("Lançar as parcelas no A pagar", t)
+            precos.click()
+            parcelas.click()
+            cursorEm(linhaDaNota(t))
+            editar(linhaDaNota(t), "12")
+            frete.entrada.forceActiveFocus()
+            pilha.push(Qt.createQmlObject("import QtQuick; Item {}", janela), {}, StackView.Immediate)
+            Api.recusarCompra = false
+            pilha.pop(StackView.Immediate)
+            tryVerify(() => pilha.currentItem === t)
+            wait(50)
+            compare([frete.texto, precos.checked, parcelas.checked, linhaDaNota(t).texto], ["35", false, true, "12"])
+            verify(t.gravar(-1, {}))
+            compare([Api.compraGravada.freteExtra, Api.compraGravada.atualizarPrecos, Api.compraGravada.gerarPagar,
+                     Api.compraGravada.itens[0].fator], ["35", false, true, "12"])
+        }
+        // O campo da quantidade em branco não é uma quantidade: a nota continua com a que tem, e nada em branco vai para ela
+        // nem para os Rascunhos. Para o núcleo, o branco era 1: a caixa com 12 peças entrava como uma só, 12 vezes mais cara.
+        function notaComDoze(props, acao) {
+            Api.compraGravada = {podeLancar:true, ignorados:acao === "ignorar" ? 1 : 0, itens:[{id:"i", acao:acao || "nova", peca:null, fator:"12", motivoPendencia:"",
+                                 unidade:"CX", quantidade:"2", quantidadePecas:"24", ordem:1, descricao:"Peça", codigoFornecedor:"1"}]}
+            const t = pilha.push("rustinho/TelaCompra.qml", Object.assign({compraId:"n"}, props || {}), StackView.Immediate)
+            wait(50)
+            return t
+        }
+        function continuaComDoze(t) {
+            const nota = Api.compraGravada.itens[0].fator
+            compare([nota, t.entrada(-1, {}).itens[0].fator, t.quantidades], ["12", "12", {}])
+            verify(!Api.fatoresEnviados.some(f => f.trim() === ""), "nada em branco vai para a nota")
+            for (const g of Api.guardas)
+                compare(g.estado.quantidades, {}, "nem para os Rascunhos")
+        }
+        function test_compra_quantidade_em_branco_gerente_data() { return [{tag:"vazio", digita:""}, {tag:"espacos", digita:"  "}] }
+        function test_compra_quantidade_em_branco_gerente(d) {
+            const t = notaComDoze({trabalhoDesativadoId:"td", rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{freteExtra:"10,00", observacoes:"Entrega", atualizarPrecos:true}}})
+            cursorEm(linhaDaNota(t))
+            editar(linhaDaNota(t), d.digita)
+            verify(janela.guardarRascunhosDaPilha(), "não há nada a perder")
+            continuaComDoze(t)
+            compare([linhaDaNota(t).texto, janela.avisos], ["12", []])
+        }
+        // A queda depois da pausa: o lembrete guarda o resto do preenchimento e volta com a quantidade da nota.
+        function test_compra_quantidade_em_branco_queda() {
+            const t = notaComDoze()
+            editar(localizar(dicaObs, t), "Nova")
+            cursorEm(linhaDaNota(t))
+            editar(linhaDaNota(t), "")
+            tryCompare(t, "rascunhoId", "auto")
+            continuaComDoze(t)
+            const estado = JSON.parse(JSON.stringify(Api.guardas[Api.guardas.length - 1].estado))
+            pilha.clear(StackView.Immediate)
+            const nova = notaComDoze({rascunhoRecuperado:{resumo:{id:"auto"}, estado:estado}})
+            compare(localizar(dicaObs, nova).texto, "Nova")
+            compare(linhaDaNota(nova).texto, "12")
+            continuaComDoze(nova)
+        }
+        // O lembrete guardado antes desta correção pode trazer a quantidade em branco: ela não conta.
+        function test_compra_quantidade_em_branco_no_lembrete_data() {
+            return [{tag:"vazio", guardada:""}, {tag:"espaco", guardada:" "}, {tag:"so-o-simbolo", guardada:"R$ "}, {tag:"so-o-por-cento", guardada:"%"}]
+        }
+        function test_compra_quantidade_em_branco_no_lembrete(d) {
+            const t = notaComDoze({rascunhoRecuperado:{resumo:{id:"auto"}, estado:{freteExtra:"10,00", observacoes:"Entrega",
+                atualizarPrecos:true, quantidades:{i:d.guardada}}}})
+            compare([linhaDaNota(t).texto, t.alterado], ["12", false])
+            continuaComDoze(t)
+        }
+        // A nota recusa o frete; a pessoa digita a quantidade, apaga e acerta o frete: a nota recebe só o frete.
+        function test_compra_quantidade_em_branco_com_outra_recusa_data() { return [{tag:"apagou"}, {tag:"digitou-e-apagou", antes:"30"}] }
+        function test_compra_quantidade_em_branco_com_outra_recusa(d) {
+            const t = notaComDoze(), frete = localizar("Frete pago à parte", t)
+            Api.recusarCompra = true
+            cursorEm(frete)
+            editar(frete, "9")
+            if (d.antes) {
+                cursorEm(linhaDaNota(t))
+                editar(linhaDaNota(t), d.antes)
+                cursorEm(frete)
+                compare([linhaDaNota(t).texto, t.quantidades], [d.antes, {i:d.antes}])
+            }
+            cursorEm(linhaDaNota(t))
+            editar(linhaDaNota(t), "")
+            cursorEm(frete)
+            compare(linhaDaNota(t).texto, "12")
+            Api.recusarCompra = false
+            editar(frete, "35")
+            frete.confirmado()
+            compare(Api.compraGravada.freteExtra, "35")
+            continuaComDoze(t)
+        }
+        // O Enter e a saída do campo em branco: ele volta ao que está na nota, e a pessoa fica sabendo (uma vez).
+        function test_compra_quantidade_em_branco_no_campo_data() { return [{tag:"enter", enter:true}, {tag:"saiu"}, {tag:"esc", esc:true}] }
+        function test_compra_quantidade_em_branco_no_campo(d) {
+            const t = notaComDoze()
+            cursorEm(linhaDaNota(t))
+            editar(linhaDaNota(t), "")
+            if (d.esc)
+                t.aoEsc()
+            else if (d.enter)
+                linhaDaNota(t).confirmado()
+            cursorEm(localizar("Frete pago à parte", t))
+            compare(linhaDaNota(t).texto, "12")
+            compare(janela.avisos, d.esc ? [] : ["A quantidade ficou em branco e continua como está na nota: 12."])
+            compare([janela.perguntas, janela.voltas], [0, d.esc ? 1 : 0], "sem mudança, a saída não pergunta")
+            continuaComDoze(t)
+        }
+        // O Lançar leva para a nota a quantidade que está no campo antes de perguntar: a linha e a pergunta dizem o que entra.
+        function test_compra_lancar_mostra_a_quantidade_data() {
+            const levou = "1 item entra no estoque; 1 peça nova será cadastrada; Peça: 30 peças em cada CX, 60 no estoque; os preços de revenda seguem o % de lucro de cada peça."
+            const igual = "1 item entra no estoque; 1 peça nova será cadastrada; os preços de revenda seguem o % de lucro de cada peça."
+            const recusa = "Quantas peças vêm em cada unidade da nota? (1 ou mais)"
+            const ficouEmBranco = "A quantidade ficou em branco e continua como está na nota: 12."
+            return [
+                {tag:"nada-mudou", pergunta:igual, nota:"12", campo:"12", enviados:[]},
+                {tag:"do-lembrete", lembrete:"30", pergunta:levou, nota:"30", campo:"30"},
+                {tag:"item-que-nao-entra", acao:"ignorar", lembrete:"30", nota:"30", campo:"30",
+                 pergunta:"0 itens entram no estoque."},
+                {tag:"com-o-cursor", digita:"30", pergunta:levou, nota:"30", campo:"30"},
+                {tag:"em-branco", digita:"", avisos:[ficouEmBranco], pergunta:igual, nota:"12", campo:"12", enviados:[]},
+                {tag:"em-branco-f2", digita:"", tecla:true, avisos:[ficouEmBranco], pergunta:igual, nota:"12", campo:"12", enviados:[]},
+                {tag:"espacos-f2", digita:"  ", tecla:true, avisos:[ficouEmBranco], pergunta:igual, nota:"12", campo:"12", enviados:[]},
+                {tag:"do-lembrete-invalida", lembrete:"0", avisos:[recusa], nota:"12", campo:"12"},
+                {tag:"recusada", digita:"0", avisos:[recusa], nota:"12", campo:"12"},
+                {tag:"recusada-antes", digita:"0", enter:true, avisos:[recusa, recusa], nota:"12", campo:"12"},
+                {tag:"outra-recusa", lembrete:"30", recusar:true, avisos:["Frete recusado"], nota:"12", campo:"30"}
+            ]
+        }
+        function test_compra_lancar_mostra_a_quantidade(d) {
+            const t = notaComDoze(d.lembrete ? {rascunhoRecuperado:{resumo:{id:"auto"}, estado:{freteExtra:"10,00", observacoes:"Entrega",
+                atualizarPrecos:true, quantidades:{i:d.lembrete}}}} : {}, d.acao)
+            Api.recusarCompra = !!d.recusar
+            if (d.digita !== undefined) {
+                cursorEm(linhaDaNota(t))
+                editar(linhaDaNota(t), d.digita)
+                if (d.enter)
+                    linhaDaNota(t).confirmado()
+            }
+            if (d.tecla)
+                keyClick(Qt.Key_F2)
+            else
+                t.lancar()
+            compare(janela.avisos, d.avisos || [])
+            compare(janela.perguntas, d.pergunta ? 1 : 0, "recusada, a nota não é lançada")
+            if (d.pergunta)
+                compare(janela.textoConfirmar, d.pergunta)
+            compare([Api.compraGravada.itens[0].fator, linhaDaNota(t).texto], [d.nota, d.campo])
+            compare(t.compra.itens[0].quantidadePecas, d.nota === "30" ? "60" : "24", "a linha diz o que entra")
+            if (d.enviados)
+                compare(Api.fatoresEnviados, d.enviados)
+            if (d.avisos && !d.recusar && !d.pergunta) {
+                t.lancar()
+                compare([janela.perguntas, janela.textoConfirmar], [1, test_compra_lancar_mostra_a_quantidade_data()[0].pergunta])
+            }
+        }
+        // A quantidade digitada junto com a peça que fica sem preço: a confirmação diz as duas coisas.
+        function test_compra_lancar_quantidade_e_sem_preco_data() {
+            const levou = "Peça a: 30 peças em cada CX, 60 no estoque; "
+            return [{tag:"no-mesmo-item", ids:["a"], pergunta:"1 item entra no estoque; 1 peça nova será cadastrada; " + levou
+                                                               + "1 peça fica sem preço de revenda."},
+                    {tag:"com-outra-peca", ids:["a", "b"], pergunta:"2 itens entram no estoque; 2 peças novas serão cadastradas; " + levou
+                                                                    + "os preços de revenda seguem o % de lucro de cada peça; 1 peça fica sem preço de revenda."}]
+        }
+        function test_compra_lancar_quantidade_e_sem_preco(d) {
+            const t = duasLinhas({}, d.ids)
+            Api.compraGravada.itens[0].novaSemPreco = true
+            t.trocarCompra(Api.chamar("compra_abrir", {id:"n"}).dados)
+            cursorEm(linhaDe(t, "a"))
+            editar(linhaDe(t, "a"), "30")
+            keyClick(Qt.Key_F2)
+            compare([janela.avisos, janela.perguntas, janela.textoConfirmar], [[], 1, d.pergunta])
+            compare(Api.compraGravada.itens[0].fator, "30", "a quantidade foi para a nota antes da pergunta")
+        }
+        // A seta e o Esc com a quantidade recusada: os dois ficam na tela, com o aviso, e o campo volta ao que está na nota; na
+        // vez seguinte, saem. O clique na seta tira o cursor do campo antes (e grava): o teste clica nela de verdade.
+        function duasLinhas(props, ids) {
+            Api.compraGravada = {podeLancar:true, ignorados:0, itens:(ids || ["a", "b"]).map((id, i) => ({id:id, acao:"nova", peca:null, fator:"12",
+                motivoPendencia:"", unidade:"CX", quantidade:"2", quantidadePecas:"24", ordem:i + 1, descricao:"Peça " + id, codigoFornecedor:id}))}
+            const t = pilha.push("rustinho/TelaCompra.qml", Object.assign({compraId:"n"}, props || {}), StackView.Immediate)
+            wait(50)
+            return t
+        }
+        function linhaDe(t, id) {
+            const l = procurar(t, i => typeof i.desfazerFator === "function" && !!i.item && i.item.id === id)
+            verify(!!l, id)
+            return procurar(l, i => i.maximo === 8 && i.texto !== undefined && !!i.entrada)
+        }
+        function sairDaCompra(t, esc) {
+            if (esc) {
+                t.aoEsc()
+                return
+            }
+            const s = findChild(t, "setaDeRetorno")
+            verify(!!s && s.visible)
+            mouseClick(s)
+        }
+        // Do gerente: o lembrete dele, com as quantidades dadas.
+        function lembreteCom(quantidades, gerente) {
+            return {trabalhoDesativadoId:gerente ? "td" : "", rascunhoRecuperado:{resumo:{id:"auto"}, estado:{freteExtra:"10,00", observacoes:"Entrega",
+                atualizarPrecos:true, quantidades:quantidades}}}
+        }
+        // As quantidades que não valeram, num aviso só: a frase da peça, se foi uma, ou quantas foram e o nome da primeira da nota.
+        function variasSemQuantidade(quantas, primeira) {
+            return quantas + " peças ficaram sem a quantidade digitada: vale a da nota. A primeira é " + primeira + "."
+        }
+        function comSetaEEsc(casos) {
+            return [].concat(...casos.map(c => ["seta", "esc", "seta-gerente", "esc-gerente"].map(s =>
+                Object.assign({}, c, {esc:s.indexOf("esc") === 0, gerente:s.indexOf("gerente") > 0, tag:c.tag + "-" + s}))))
+        }
+        function test_compra_recusada_seta_igual_ao_esc_data() {
+            return comSetaEEsc([{tag:"com-o-cursor", a:"0"}, {tag:"recusada-antes", a:"0", sai:true}, {tag:"enter-antes", a:"0", enter:true},
+                                {tag:"duas", a:"0", b:"0"}, {tag:"do-lembrete-com-o-cursor", lembrete:{a:"0"}, cursor:true}])
+        }
+        function test_compra_recusada_seta_igual_ao_esc(d) {
+            const t = duasLinhas(d.lembrete ? lembreteCom(d.lembrete, d.gerente) : d.gerente ? lembreteCom({}, true) : {})
+            for (const id of ["a", "b"])
+                if (d[id]) {
+                    cursorEm(linhaDe(t, id))
+                    editar(linhaDe(t, id), d[id])
+                }
+            if (d.cursor) {
+                cursorEm(linhaDe(t, "a"))
+                compare(linhaDe(t, "a").texto, "0")
+            }
+            if (d.enter)
+                linhaDe(t, "a").confirmado()
+            if (d.sai) {
+                cursorEm(localizar("Frete pago à parte", t))
+                compare(linhaDe(t, "a").texto, "0", "a pessoa ainda vê o que digitou")
+            }
+            janela.avisos = []
+            sairDaCompra(t, d.esc)
+            compare([janela.voltas, janela.perguntas], [0, 0], "a pessoa vê a recusa antes de sair")
+            // O clique na seta tira o cursor do campo antes, e a nota recusa a linha dele ali: essa frase é a do digitar, e a da
+            // saída vem depois. Com uma recusada, as duas são iguais, e o aviso igual não repete.
+            const daLinha = id => "Peça " + id + ": Quantas peças vêm em cada unidade da nota? (1 ou mais)"
+            const doDigitar = d.esc || d.sai ? [] : [daLinha(d.b ? "b" : "a")]
+            compare(janela.avisos, doDigitar.concat([d.b ? variasSemQuantidade(2, "Peça a") : daLinha("a")]), "a saída dá um aviso só")
+            compare([linhaDe(t, "a").texto, linhaDe(t, "b").texto], ["12", "12"], "o campo mostra o que está na nota")
+            compare(Api.compraGravada.itens.map(it => it.fator), ["12", "12"])
+            compare(t.quantidades, {})
+            janela.avisos = []
+            sairDaCompra(t, d.esc)
+            compare(janela.avisos, [])
+            compare([janela.voltas, janela.titulo], d.gerente ? [0, "Manter trabalho guardado e voltar?"] : [1, ""], "na vez seguinte, sai")
+        }
+        // Uma linha recusada e outra mudança com o cursor: a seta e o Esc terminam igual. Se a mudança entra na nota, a linha
+        // recusada volta junto e a pessoa sai; se a nota recusa também o frete, ela fica, e a vez seguinte pergunta por ele.
+        function test_compra_recusada_com_outra_mudanca_data() {
+            return comSetaEEsc([{tag:"outra-linha-certa", b:"30", ficam:["12", "30"], sai:true}, {tag:"frete-certo", frete:"35", ficam:["12", "12"], sai:true},
+                                {tag:"frete-recusado", frete:"9", recusar:true, ficam:["12", "12"]},
+                                {tag:"do-lembrete", lembrete:{a:"0"}, frete:"35", ficam:["12", "12"], sai:true}])
+        }
+        function test_compra_recusada_com_outra_mudanca(d) {
+            const t = duasLinhas(d.gerente || d.lembrete ? lembreteCom(d.lembrete || {}, d.gerente) : {}), frete = localizar("Frete pago à parte", t)
+            if (!d.lembrete) {
+                cursorEm(linhaDe(t, "a"))
+                editar(linhaDe(t, "a"), "0")
+            }
+            cursorEm(d.b ? linhaDe(t, "b") : frete)
+            editar(d.b ? linhaDe(t, "b") : frete, d.b || d.frete)
+            Api.fretesRecusados = d.recusar ? ["9"] : []
+            sairDaCompra(t, d.esc)
+            compare(janela.voltas + janela.perguntas, d.sai ? 1 : 0)
+            const invalida = "Peça a: a quantidade digitada (0) não pode ser usada e continua como está na nota: 12."
+            compare(janela.avisos.filter(a => a === invalida).length, d.lembrete ? 1 : 0)
+            tryVerify(() => linhaDe(t, "a").texto === d.ficam[0] && linhaDe(t, "b").texto === d.ficam[1])
+            compare(Api.compraGravada.itens.map(it => it.fator), d.ficam)
+            if (d.frete)
+                compare([frete.texto, Api.compraGravada.freteExtra], d.recusar ? ["9", undefined] : ["35", "35"], "o frete não some")
+            if (d.sai)
+                return
+            verify(janela.avisos.includes("Frete recusado"), "a recusa do frete também é dita")
+            verify(janela.avisos.indexOf("Peça a: Quantas peças vêm em cada unidade da nota? (1 ou mais)", 1) > 0, "a recusa da quantidade aparece de novo")
+            compare(janela.perguntasManter, 0)
+            sairDaCompra(t, d.esc)
+            compare(d.gerente ? janela.perguntasManter : janela.perguntas, 1)
+            verify(janela.mensagem.indexOf(d.gerente ? "O frete que você digitou e ainda não está na nota será perdido." : "o frete digitado") >= 0, janela.mensagem)
+        }
+        // Nota longa: a linha recusada já rolou para fora da vista. A seta e o Esc ainda param uma vez, e o aviso diz de que
+        // peça é; com várias recusadas, um aviso só, com quantas são e o nome da primeira da nota.
+        function test_compra_recusada_fora_da_vista_data() {
+            return comSetaEEsc([{tag:"uma", recusadas:["p1"]}, {tag:"duas", recusadas:["p1", "p2"]},
+                                {tag:"seis", recusadas:["p5", "p3", "p1", "p2", "p6", "p4"]}])
+        }
+        function test_compra_recusada_fora_da_vista(d) {
+            const t = duasLinhas(d.gerente ? lembreteCom({}, true) : {}, Array.from({length:60}, (_, i) => "p" + i))
+            const invalida = id => "Peça " + id + ": Quantas peças vêm em cada unidade da nota? (1 ou mais)"
+            const itens = procurar(t, i => i.count === 60 && typeof i.positionViewAtEnd === "function")
+            for (const id of d.recusadas) {
+                itens.positionViewAtIndex(Number(id.slice(1)), ListView.Contain)
+                tryVerify(() => !!itens.itemAtIndex(Number(id.slice(1))))
+                cursorEm(linhaDe(t, id))
+                editar(linhaDe(t, id), "0")
+                linhaDe(t, id).confirmado()
+            }
+            compare([...new Set(janela.avisos)], d.recusadas.map(invalida), "a recusa já diz a peça")
+            cursorEm(localizar("Frete pago à parte", t))
+            itens.positionViewAtEnd()
+            tryVerify(() => d.recusadas.every(id => !itens.itemAtIndex(Number(id.slice(1)))), 5000, "as linhas saíram da vista")
+            janela.avisos = []
+            sairDaCompra(t, d.esc)
+            compare([janela.voltas, janela.perguntas, janela.avisos],
+                    [0, 0, [d.recusadas.length > 1 ? variasSemQuantidade(d.recusadas.length, "Peça p1") : invalida("p1")]])
+            janela.avisos = []
+            sairDaCompra(t, d.esc)
+            compare(janela.avisos, [])
+            compare([janela.voltas, janela.titulo], d.gerente ? [0, "Manter trabalho guardado e voltar?"] : [1, ""], "na vez seguinte, sai")
+        }
+        // Duas linhas com a mesma descrição: o aviso igual não repete, e a pessoa saberia de uma só. O aviso conta as duas, também
+        // com uma parte vinda do lembrete.
+        function test_compra_recusadas_com_o_mesmo_nome_data() {
+            return comSetaEEsc([{tag:"digitadas"}, {tag:"lembrete-e-digitada", lembrete:{a:"0", b:"0"}}])
+        }
+        function test_compra_recusadas_com_o_mesmo_nome(d) {
+            const t = duasLinhas(d.lembrete || d.gerente ? lembreteCom(d.lembrete || {}, d.gerente) : {}, ["a", "b", "c"])
+            const nota = Api.chamar("compra_abrir", {id:"n"}).dados
+            nota.itens.forEach(it => it.descricao = "Filtro de óleo")
+            Api.compraGravada.itens = nota.itens
+            t.trocarCompra(nota)
+            tryVerify(() => linhaDe(t, "b").texto === (d.lembrete ? "0" : "12"))
+            for (const id of d.lembrete ? ["c"] : ["a", "c"]) {
+                cursorEm(linhaDe(t, id))
+                editar(linhaDe(t, id), "0")
+            }
+            if (!d.lembrete)
+                cursorEm(localizar("Frete pago à parte", t))
+            janela.avisos = []
+            sairDaCompra(t, d.esc)
+            compare([janela.voltas, janela.perguntas], [0, 0], "a pessoa vê a recusa antes de sair")
+            // Com o cursor na linha digitada, o clique na seta grava antes (as duas do lembrete voltam, a dela é recusada), e
+            // a saída repete a frase dela, que o aviso não mostra de novo.
+            const daLinha = "Filtro de óleo: Quantas peças vêm em cada unidade da nota? (1 ou mais)"
+            compare(janela.avisos, !d.lembrete ? [variasSemQuantidade(2, "Filtro de óleo")]
+                                   : d.esc ? [variasSemQuantidade(3, "Filtro de óleo")]
+                                   : [variasSemQuantidade(2, "Filtro de óleo"), daLinha, daLinha])
+            compare(Api.compraGravada.itens.map(it => it.fator), ["12", "12", "12"])
+            compare(janela.tipoDoAviso, "erro", "com uma recusada agora, o aviso espera o clique")
+            for (const id of ["a", "b", "c"])
+                compare(linhaDe(t, id).texto, "12")
+        }
+        // A primeira é a da nota, e não a que a nota recusou primeiro.
+        function test_compra_recusadas_diz_a_primeira_da_nota() {
+            const t = duasLinhas(lembreteCom({b:"0"}), ["a", "b", "c"])
+            for (const id of ["a", "c"]) {
+                cursorEm(linhaDe(t, id))
+                editar(linhaDe(t, id), "0")
+            }
+            janela.avisos = []
+            sairDaCompra(t, true)
+            compare([janela.voltas, janela.avisos], [0, [variasSemQuantidade(3, "Peça a")]])
+        }
+        // O lembrete com muitas quantidades que a nota não aceita: outra ação vale, com um aviso só.
+        function test_compra_lembrete_com_muitas_invalidas() {
+            const t = duasLinhas(lembreteCom({p7:"0", p2:"0", p3:"0", p9:"0", p5:"0", p4:"0"}), Array.from({length:12}, (_, i) => "p" + i))
+            t.gravar(0, {acao:"ignorar"})
+            compare(Api.compraGravada.itens[0].acao, "ignorar", "a ação vale na primeira vez")
+            compare([janela.avisos, janela.tipoDoAviso], [[variasSemQuantidade(6, "Peça p2")], "info"])
+            compare(t.quantidades, {})
+        }
+        // O lembrete trouxe uma quantidade que a nota não aceita, numa linha que a pessoa nem vê: o Lançar para e diz a peça.
+        function test_compra_lancar_nota_longa_diz_a_peca() {
+            const t = duasLinhas(lembreteCom({p50:"0"}), Array.from({length:60}, (_, i) => "p" + i))
+            t.lancar()
+            compare([janela.perguntas, janela.avisos], [0, ["Peça p50: Quantas peças vêm em cada unidade da nota? (1 ou mais)"]])
+            t.lancar()
+            compare(janela.perguntas, 1, "a quantidade voltou ao que está na nota, e o Lançar segue")
+        }
+        // No Qt 6.8.3 (o dos pacotes), a mesma chave que sai e volta muitas vezes ao mesmo objeto derruba o programa.
+        function test_compra_recusa_muitas_vezes() {
+            const t = duasLinhas({}, Array.from({length:60}, (_, i) => "p" + i))
+            const recusarECorrigir = i => {
+                t.gravar(i, {fator:"0"})
+                verify(t.recusadas["p" + i] !== undefined, "a tela sabe que a quantidade foi recusada")
+                t.guardarQuantidade(i, "12")
+                compare(t.recusadas, {}, "corrigida, a recusa sai")
+            }
+            for (let i = 0; i < 60; ++i)
+                recusarECorrigir(i)
+            for (let i = 0; i < 600; ++i)
+                recusarECorrigir(50)
+        }
+        // Corrigida depois da recusa, ou relida a nota na volta de outra tela, a recusa já passou: a pessoa sai na primeira vez.
+        function test_compra_recusada_que_passou_data() { return comSetaEEsc([{tag:"corrigida"}, {tag:"outra-tela", tela:true}]) }
+        function test_compra_recusada_que_passou(d) {
+            const t = duasLinhas(d.gerente ? lembreteCom({}, true) : {})
+            cursorEm(linhaDe(t, "a"))
+            editar(linhaDe(t, "a"), "0")
+            linhaDe(t, "a").confirmado()
+            compare([linhaDe(t, "a").texto, janela.avisos.length], ["0", 1])
+            if (d.tela) {
+                pilha.push(Qt.createQmlObject("import QtQuick; Item {}", janela), {}, StackView.Immediate)
+                Api.compraGravada.itens[1].quantidadePecas = "25"
+                pilha.pop(StackView.Immediate)
+                tryVerify(() => pilha.currentItem === t)
+                wait(50)
+            } else {
+                editar(linhaDe(t, "a"), "12")
+            }
+            compare(linhaDe(t, "a").texto, "12")
+            janela.avisos = []
+            sairDaCompra(t, d.esc)
+            compare(janela.avisos, [])
+            compare([janela.voltas, janela.titulo], d.gerente ? [0, "Manter trabalho guardado e voltar?"] : [1, ""])
+        }
+        // O lembrete guardou uma quantidade que a nota não aceita (a queda veio antes de sair do campo). Ela não trava outra
+        // ação: o campo volta ao que está na nota, a pessoa fica sabendo, e a ação vale.
+        function test_compra_lembrete_invalido_data() {
+            const casos = [{tag:"nao-lancar", botao:"Não lançar", acao:"ignorar"}, {tag:"cadastrar-nova", botao:"Cadastrar nova", acao:"nova"},
+                           {tag:"frete", frete:"35"}, {tag:"opcao", opcao:true}, {tag:"outra-quantidade", outra:"30"},
+                           {tag:"duas-invalidas", botao:"Não lançar", acao:"ignorar", tambem:true},
+                           {tag:"no-mesmo-item", botao:"Não lançar", acao:"ignorar", mesmo:true}]
+            return [].concat(...casos.map(c => [Object.assign({}, c), Object.assign({}, c, {gerente:true, tag:c.tag + "-gerente"})]))
+        }
+        function test_compra_lembrete_invalido(d) {
+            const t = duasLinhas(lembreteCom(d.tambem ? {a:"0", b:"0"} : {a:"0"}, d.gerente))
+            Api.compraGravada.itens[1].acao = d.acao === "nova" ? "ignorar" : "nova"
+            t.trocarCompra(Api.chamar("compra_abrir", {id:"n"}).dados)
+            tryVerify(() => linhaDe(t, "a").texto === "0")
+            const alvo = d.mesmo ? "a" : "b"
+            if (d.botao) {
+                const l = procurar(t, i => typeof i.desfazerFator === "function" && !!i.item && i.item.id === alvo)
+                mouseClick(procurar(l, i => i.text === d.botao && i.visible && typeof i.clicked === "function"))
+            } else if (d.outra) {
+                cursorEm(linhaDe(t, "b"))
+                editar(linhaDe(t, "b"), d.outra)
+                linhaDe(t, "b").confirmado()
+            } else if (d.opcao) {
+                localizar("Atualizar o preço de revenda pelo % de lucro de cada peça", t).click()
+            } else {
+                const frete = localizar("Frete pago à parte", t)
+                cursorEm(frete)
+                editar(frete, d.frete)
+                frete.confirmado()
+            }
+            const nota = Api.compraGravada.itens
+            if (d.acao)
+                compare(nota.find(it => it.id === alvo).acao, d.acao, "a ação vale na primeira vez")
+            if (d.frete)
+                compare(Api.compraGravada.freteExtra, d.frete)
+            if (d.opcao)
+                compare(Api.compraGravada.atualizarPrecos, false)
+            const naNota = ["12", d.outra || "12"]
+            compare(nota.map(it => it.fator), naNota)
+            tryVerify(() => linhaDe(t, "a").texto === naNota[0] && linhaDe(t, "b").texto === naNota[1], 5000, "o campo e a nota mostram o mesmo")
+            compare(t.quantidades, {})
+            compare(janela.avisos, [d.tambem ? variasSemQuantidade(2, "Peça a")
+                                             : "Peça a: a quantidade digitada (0) não pode ser usada e continua como está na nota: 12."])
+        }
+        // Falta uma decisão do gerente: campo a campo, a oferta do "Ver o registro" aparece uma vez; o Lançar oferece sempre.
+        function test_compra_lancar_oferece_o_registro() {
+            const t = notaComDoze({rascunhoRecuperado:{resumo:{id:"auto"}, estado:{freteExtra:"10,00", observacoes:"Entrega",
+                atualizarPrecos:true, quantidades:{i:"30"}}}})
+            Api.recusarCompra = true
+            Api.campoRecusado = "requisito:caixas.referencia|x"
+            janela.ofertas = 0
+            t.gravar(-1, {})
+            t.gravar(-1, {})
+            compare([janela.ofertas, janela.avisos], [1, ["Outra recusa"]])
+            t.lancar()
+            compare([janela.ofertas, janela.perguntas, janela.avisos.length], [2, 0, 1], "nada é lançado")
+            compare([linhaDaNota(t).texto, Api.compraGravada.itens[0].fator], ["30", "12"])
+        }
+        function test_compra_lancar_muitas_quantidades() {
+            const ids = ["a", "b", "c", "d"], quantidades = {}
+            for (const id of ids)
+                quantidades[id] = "30"
+            Api.compraGravada = {podeLancar:true, ignorados:0, itens:ids.map((id, i) => ({id:id, acao:"nova", peca:null, fator:"12", motivoPendencia:"",
+                unidade:"CX", quantidade:"1", quantidadePecas:"12", ordem:i + 1, descricao:"Peça " + id, codigoFornecedor:id}))}
+            const t = pilha.push("rustinho/TelaCompra.qml", {compraId:"n", rascunhoRecuperado:{resumo:{id:"auto"}, estado:{freteExtra:"10,00",
+                observacoes:"Entrega", atualizarPrecos:true, quantidades:quantidades}}}, StackView.Immediate)
+            wait(50)
+            t.lancar()
+            compare(janela.textoConfirmar, "4 itens entram no estoque; 4 peças novas serão cadastradas; as 4 quantidades que você digitou já estão na nota; "
+                    + "os preços de revenda seguem o % de lucro de cada peça.")
+            compare(Api.compraGravada.itens.map(it => it.fator), ["30", "30", "30", "30"])
+        }
+        // A quantidade que está sendo digitada também fica nos Rascunhos (a pausa, o F11, a troca de usuário e a queda).
+        function test_compra_quantidade_nos_rascunhos() {
+            const {t, c} = compraComQuantidade()
+            cursorEm(c)
+            editar(c, "12")
+            tryCompare(t, "rascunhoId", "auto")
+            compare(Api.guardas[0].estado.quantidades, {i:"12"})
+            compare(Api.compraGravada.itens[0].fator, "1", "a pausa não grava o que ainda está sendo digitado")
+            editar(c, "1")
+            compare(t.alterado, false)
+            compare(Api.concluidos, ["auto"], "desfeita, o lembrete sai")
+            verify(janela.guardarRascunhosDaPilha())
+        }
+        // O gerente troca de usuário (ou F11, ou fecha) no meio da conferência: o que está com o cursor vai para a nota, e do
+        // que falta a tela avisa em vez de perder calada. O que veio no rascunho continua nele.
+        function test_compra_conferencia_troca_de_usuario_data() {
+            return [
+                {tag:"so-abriu", guardou:true},
+                {tag:"a-do-rascunho", rascunho:"De quem saiu", guardou:true},
+                {tag:"observacao", obs:"Do gerente", guardou:false},
+                {tag:"sobre-a-do-rascunho", rascunho:"De quem saiu", obs:"De quem saiu e mais isto", guardou:false},
+                {tag:"desfez", rascunho:"De quem saiu", obs:"De quem saiu ", guardou:true},
+                {tag:"observacao-guardada", obs:"Do gerente", guardar:true, guardou:true},
+                {tag:"quantidade-com-o-cursor", fator:"12", guardou:true, nota:{fator:"12"}},
+                {tag:"quantidade-recusada", fator:"0", guardou:false, nota:{fator:"1"}},
+                {tag:"quantidade-outra-recusa", fator:"12", recusar:true, guardou:false, nota:{fator:"1"}},
+                {tag:"frete-com-o-cursor", frete:"40", guardou:true, nota:{frete:"40"}},
+                {tag:"frete-recusado", frete:"40", recusar:true, guardou:false}
+            ]
+        }
+        function test_compra_conferencia_troca_de_usuario(d) {
+            Api.compraGravada = {itens:[{id:"i", acao:"nova", peca:null, fator:"1", motivoPendencia:"", unidade:"CX", quantidade:"1",
+                                         quantidadePecas:"1", ordem:1, descricao:"Peça", codigoFornecedor:"1"}]}
+            // Na pilha, como no programa: guardarRascunhosDaPilha percorre a pilha.
+            const t = pilha.push("rustinho/TelaCompra.qml", {compraId:"n", trabalhoDesativadoId:"td", rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{freteExtra:"35", observacoes:d.rascunho || "Entrega", atualizarPrecos:false}}}, StackView.Immediate)
+            wait(50)
+            if (d.obs)
+                editar(localizar(dicaObs, t), d.obs)
+            if (d.guardar)
+                procurar(t, i => i.text === "Guardar observação" && typeof i.clicked === "function").clicked()
+            Api.recusarCompra = !!d.recusar
+            const c = d.fator ? linhaDaNota(t) : d.frete ? localizar("Frete pago à parte", t) : null
+            if (c) {
+                cursorEm(c)
+                editar(c, d.fator || d.frete)
+            }
+            compare(janela.guardarRascunhosDaPilha(), d.guardou)
+            compare(Api.guardas, [], "o gerente não guarda por cima do rascunho de quem saiu")
+            if (d.nota && d.nota.fator)
+                compare(Api.compraGravada.itens[0].fator, d.nota.fator)
+            if (d.nota && d.nota.frete)
+                compare(Api.compraGravada.freteExtra, d.nota.frete)
+            if (d.recusar)
+                compare(c.texto, d.fator || d.frete, "continua na tela")
+        }
+        // Na pausa, a tela diz que o que o gerente digitou ainda não está na nota; desfeito, o aviso sai.
+        function test_compra_conferencia_avisa_na_pausa() {
+            const {t, c} = compraComQuantidade({trabalhoDesativadoId:"td", rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{freteExtra:"10,00", observacoes:"Entrega", atualizarPrecos:true}}})
+            cursorEm(c)
+            editar(c, "12")
+            tryCompare(t, "rascunhoStatus", "Há mudanças que ainda não estão na nota")
+            compare([Api.compraGravada.itens[0].fator, Api.guardas.length], ["1", 0], "a pausa não grava o que ainda está sendo digitado")
+            editar(c, "1")
+            tryCompare(t, "rascunhoStatus", "")
+            compare(t.rascunhoFalhou, false)
+        }
+        // A saída pelo Esc diz tudo o que o gerente digitou e a nota não tem.
+        function test_compra_conferencia_diz_o_que_se_perde() {
+            const {t, c} = compraComQuantidade({trabalhoDesativadoId:"td", rascunhoRecuperado:{resumo:{id:"orig"},
+                estado:{freteExtra:"10,00", observacoes:"Entrega", atualizarPrecos:true}}})
+            editar(localizar(dicaObs), "Do gerente")
+            Api.recusarCompra = true
+            cursorEm(c)
+            editar(c, "12")
+            janela.seguraManter = true
+            t.aoEsc()
+            compare(janela.titulo, "Voltar sem guardar as alterações?")
+            compare(janela.mensagem, "O trabalho original continuará guardado nos Rascunhos. A quantidade que você digitou e ainda não está "
+                    + "na nota será perdida. A observação que você digitou e não guardou será perdida. O que já foi gravado continua na nota, "
+                    + "em Compras.")
+            compare(c.texto, "12")
+        }
         // Conferência do gerente: as escolhas vão direto para a nota; a observação digitada e não guardada se perde.
         function test_compra_conferencia_observacao_data() {
             return [
@@ -2107,19 +3366,22 @@ Item {
                     {tag:"ficar", outro:"Continuar editando", tecla:0, fez:"outro"}, {tag:"so-vermelho", outro:"", tecla:0, fez:""}]
         }
         function test_enter_nas_perguntas(d) {
-            let fez = ""
+            let fez = "", desistiu = false
             janela.requestActivate()
             tryCompare(janela, "active", true)
             dialogoReal.prepararPergunta("Descartar?", "", "Descartar", () => { fez = "descartar" }, "perigo")
             dialogoReal.textoOutro = d.outro
             dialogoReal.aoOutro = () => { fez = "outro" }
+            dialogoReal.aoDesistir = () => { desistiu = true }
             dialogoReal.open()
             tryVerify(() => dialogoReal.opened)
             if (d.tecla)
                 keyClick(d.tecla)
             keyClick(Qt.Key_Return)
             compare(fez, d.fez)
-            compare(dialogoReal.opened, d.fez === "")
+            // Só com o vermelho, a pergunta nasce na seta (024, 05 §8): o Enter volta, sem fazer nada.
+            tryVerify(() => !dialogoReal.opened)
+            compare(desistiu, d.fez === "")
         }
         function test_enter_no_motivo_confirma() {
             let motivo = ""
@@ -2219,7 +3481,7 @@ Item {
             compare(localizar("Nome, CPF, telefone ou placa", t).texto, "")
             compare(localizar("Desconto na venda", t).texto, "")
             compare(janela.voltas, 0, "a venda limpa continua na tela")
-            wait(700)
+            passar(700)
             compare(Api.guardas.length, n, "a venda descartada não volta aos Rascunhos")
             janela.perguntas = 0
             seta(false)
@@ -2429,7 +3691,7 @@ Item {
             }
             p = painel()
             veio()
-            wait(700)
+            passar(700)
             verify(janela.guardarRascunhosDaPilha(), "nada a perder com o painel aberto")
             fechar(t, p)
             compare(janela.perguntasManter, 0, "fechar sem tocar não pergunta")
@@ -2515,7 +3777,7 @@ Item {
                 voltar(estado)
                 compare(aviso(t), muda)
                 // Guardado de novo sem acertar os valores, o rascunho avisa outra vez.
-                wait(700)
+                passar(700)
                 if (muda)
                     verify(Api.guardas.length > 0)
                 voltar(Api.guardas.length ? Api.guardas[Api.guardas.length - 1].estado : estado)
@@ -2530,13 +3792,74 @@ Item {
                 compare(janela.mensagem, texto)
                 compare(Api.gravados.length, n, "não conclui sem a resposta")
                 janela.aoManter()
-                verify(!aviso(t), "conferido")
+                // O núcleo de mentira recusou: a venda não foi concluída, e o aviso continua valendo.
+                verify(aviso(t), "a venda não saiu, o aviso fica")
+                if (!d.gerente)
+                    compare(t.coletarRetrato().pagamentoEmEdicao.total, "10,00", "e o rascunho avisa de novo")
             } else {
                 compare(janela.titulo, "", "sem troco, não pergunta: se falta, o núcleo recusa")
                 compare(aviso(t), muda)
             }
             compare(Api.gravados.length, n + 1)
             compare(Api.gravados[n].cmd, "venda_concluir")
+        }
+        // A venda que não foi concluída depois da resposta (o carrinho não pôde ser guardado, o Pix a mais recusado) pergunta
+        // de novo na próxima vez, e o rascunho continua avisando.
+        function test_venda_troco_pergunta_de_novo_data() {
+            const falhas = [{tag:"nucleo-recusa", dinheiro:"4", pix:"6"}, {tag:"nao-guardou", dinheiro:"4", pix:"6", semGuardar:true},
+                            {tag:"pix-a-mais", dinheiro:"", pix:"10"}]
+            return [].concat(...falhas.map(f => [false, true].map(g => Object.assign({}, f, {gerente:g, tag:f.tag + (g ? "-gerente" : "")}))))
+                     .filter(d => !(d.semGuardar && d.gerente))
+        }
+        function test_venda_troco_pergunta_de_novo(d) {
+            const texto = "O total da venda mudou de R$ 10,00 para R$ 6,00 depois que este pagamento foi preenchido. Confira o valor de cada forma."
+            const avisos = t => {
+                const a = procurar(t.Overlay.overlay, i => i.ehAviso === true && i.visible && typeof i.text === "string" && i.text.indexOf(texto) === 0)
+                return a ? a.text.split("\n") : []
+            }
+            Api.calcularFalta = true
+            let t = vendaComPagamento()
+            abrirPagamento(t)
+            editar(campoForma(t.Overlay.overlay, "Dinheiro"), d.dinheiro)
+            editar(campoForma(t.Overlay.overlay, "Pix"), d.pix)
+            verify(janela.guardarRascunhosDaPilha())
+            const estado = JSON.parse(JSON.stringify(Api.guardas[Api.guardas.length - 1].estado))
+            pilha.clear(StackView.Immediate)
+            wait(50)
+            Api.guardas = []
+            Api.totalVenda = "6,00"
+            Api.regraDoTroco = true
+            janela.seguraManter = true
+            t = vendaComPagamento({trabalhoDesativadoId:d.gerente ? "td" : "", rascunhoRecuperado:{resumo:{id:"orig", resumoSha256:"r"}, estado:estado}})
+            tryVerify(() => !!campoForma(t.Overlay.overlay, "Dinheiro"))
+            const concluir = () => procurar(t.Overlay.overlay, i => i.text === "Concluir venda" && typeof i.clicked === "function").clicked()
+            for (let vez = 1; vez <= 2; vez++) {
+                const antes = Api.gravados.length
+                janela.titulo = ""
+                concluir()
+                compare(janela.titulo, "Dar R$ 4,00 de troco?", "pergunta " + vez)
+                compare(Api.gravados.length, antes, "nada sai sem a resposta")
+                Api.recusarGuarda = !!d.semGuardar
+                janela.aoManter()
+                Api.recusarGuarda = false
+                compare(Api.gravados.length, antes + (d.semGuardar ? 0 : 1))
+                compare(avisos(t), [texto, d.semGuardar ? "Não foi possível guardar o carrinho."
+                                           : d.dinheiro ? "Sem resposta" : "Pagamento a mais só em dinheiro (para dar troco)."])
+                if (!d.gerente)
+                    compare(t.coletarRetrato().pagamentoEmEdicao.total, "10,00", "o rascunho avisa de novo")
+            }
+            // Quando passa, conclui uma vez só.
+            Api.aceitaBaixa = true
+            if (!d.dinheiro)
+                campoForma(t.Overlay.overlay, "Dinheiro").parent.children[0].clicked()
+            const antes = Api.gravados.length
+            janela.titulo = ""
+            concluir()
+            compare(janela.titulo, d.dinheiro ? "Dar R$ 4,00 de troco?" : "", "com o valor acertado não pergunta")
+            if (d.dinheiro)
+                janela.aoManter()
+            compare(Api.gravados.length, antes + 1)
+            compare(t.carrinho, [])
         }
         // Acertados os valores, o aviso sai e a venda conclui sem pergunta. O troco de sempre também não pergunta.
         function test_venda_pagamento_de_outro_total_acertado() {
@@ -2596,22 +3919,28 @@ Item {
 }
 '''
 
+def trecho(main, comeco):
+    """Do começo dado até a chave que fecha a primeira que ele abre."""
+    inicio=main.index(comeco)
+    nivel=1
+    fim=main.index("{",inicio)+1
+    while nivel:
+        nivel += (main[fim]=="{") - (main[fim]=="}")
+        fim+=1
+    return main[inicio:fim]
+
 def cena(main):
     funcs=[]
     for nome in ("guardarRascunhosDaPilha","telaComRascunhoNaPilha","ehReferenciaInconsistente","oferecerReferencia",
-                 "janelinhaViva","classe","componente","confirmarSaidaTrabalhoDesativado","confirmarDescarteOuAnotar"):
-        inicio=main.index("    function "+nome+"(")
-        abre=main.index("{",inicio)
-        nivel=1
-        fim=abre+1
-        while nivel:
-            nivel += (main[fim]=="{") - (main[fim]=="}")
-            fim+=1
-        func = main[inicio:fim]
+                 "janelinhaViva","classe","componente","confirmarSaidaTrabalhoDesativado","confirmarDescarteOuAnotar",
+                 "guiar","concluirGuia","finalizarRetornoGuia","depoisDaTroca","abandonarGuia"):
+        func = trecho(main, "    function "+nome+"(")
         if nome == "confirmarDescarteOuAnotar":  # a cena tem a de mentira; esta abre a janelinha de verdade
             func = func.replace("function " + nome, "function perguntarDeVerdade").replace("dialogo.", "dialogoReal.")
+        if nome == "guiar":
+            func = func.replace("function guiar(", "function guiarDeVerdade(")
         funcs.append(func)
-    return CENA.replace("        function retornar()", "\n".join(funcs)+"\n        function retornar()")
+    return CENA.replace("REQUISITO_DO_CAIXA", trecho(main, '        "caixa.aberto": {')).replace("        function retornar()", "\n".join(funcs)+"\n        function retornar()")
 
 def suite(raiz):
     fontes = {p.name: p.read_text(encoding="utf-8") for p in (raiz / "app/qml").glob("*.qml")}

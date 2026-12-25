@@ -398,7 +398,7 @@ fn prazo_de_sete_dias_e_caixa_antigo_bloqueiam_rascunho_novo() {
     assert_eq!(a.secao, "caixas");
     // 0.9.16: informativa e atenção começam minimizadas (o quadrado).
     assert!(a.minimizado, "atenção começa minimizada");
-    assert!(avisos::esconder(c, &lista, &a.id).is_err(), "atenção não se esconde");
+    assert!(avisos::esconder(c, "d1", "ana", &lista, &a.id, None).is_err(), "atenção não se esconde");
     avisos::minimizar(c, &lista, &a.id, false).unwrap();
     assert!(!avisos::do_dia(c).unwrap().iter().find(|x| x.id == a.id).unwrap().minimizado, "expandir persiste");
     avisos::minimizar(c, &lista, &a.id, true).unwrap();
@@ -534,6 +534,7 @@ fn matriz_bate_com_a_estrutura_22_real() {
             historia: None,
             compactada: false,
             operacao_id: None,
+            marca: Default::default(),
             incompativel: None,
         };
         assert_eq!(existe, sync::incompatibilidade(22, &a).is_none(), "{t}: existe na 22 x matriz");
@@ -592,6 +593,7 @@ fn alteracao(id: &str, seq: i64, tabela: &str, chave: Value, dados: Option<Value
         historia: None,
         compactada: false,
         operacao_id: op.map(str::to_string),
+        marca: Default::default(),
         incompativel: None,
     }
 }
@@ -1293,6 +1295,7 @@ fn r6_b2_matriz_segura_o_vale_acertado_e_a_juncao() {
         historia: None,
         compactada: false,
         operacao_id: None,
+        marca: Default::default(),
         incompativel: None,
     };
     let acertado = alteracao("vale", r#"{"id":"v","valor":3000,"acertado":3000}"#);

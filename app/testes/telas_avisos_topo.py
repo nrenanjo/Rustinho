@@ -44,15 +44,30 @@ JANELA = os.environ.get("RUSTINHO_AVISOS_JANELA", "larga")
 VAZIA = "nada para copiar"
 BACKUP = "Backup feito e conferido."
 GUIA = "Para continuar, informe a UF e o CNPJ da loja"
-MEIO_AVISO = 23  # metade da altura do aviso de uma linha (texto + 26 px)
-# E: o botão tem 42 px de desenho (Botao.qml; no celular, 48 de toque) com o texto no meio; 14 px abaixo do meio do
-# texto ainda é o botão. A faixa fixa das abas termina 38 px abaixo do texto da aba "Backup" (janela larga: 237 → 275).
-ABAIXO_DO_MEIO = 14
-FAIXA_ABAIXO_DA_ABA = 38
+# 024 (24/12/2026): nada de medida fixa do botão, do aviso ou das abas. O lugar e o tamanho deles vêm do programa (GEO:).
+AVISO = "cartaoDoAviso"
+CARTAO_DA_GUIA = "cartaoNotificacao"
+BOTAO_DO_BACKUP = "fazerBackupAgora"
+CONTEUDO = "rolagemDasConfiguracoes"
 
 
 def geo(r, nome):
     return geo_em(r.textos(), nome)
+
+
+def cartao(textos, nome, ponto):
+    """(x, y, largura, altura) do cartão `nome` que contém o texto no ponto (x, y); None se nenhum contém."""
+    for _, _, t in textos:
+        if t.startswith(f"GEO:{nome}:"):
+            x, y, l, a = (int(v) for v in t.rsplit(":", 1)[1].split(","))
+            if x <= ponto[0] <= x + l and y <= ponto[1] <= y + a:
+                return x, y, l, a
+    return None
+
+
+def pe(lugar):
+    """Onde o cartão acaba."""
+    return lugar[1] + lugar[3]
 
 
 def onde(r, pedaco, textos=None):
@@ -158,12 +173,14 @@ def cenario_a(placar, fotos, pasta):
         f = r.foto("-com-aviso")
         if not ok("A: o aviso rápido aparece", apareceu, f):
             return
-        t = onde(r, VAZIA)[0]
-        busca1 = geo(r, "buscaDaInicio")
+        lido = r.textos()
+        t = onde(r, VAZIA, lido)[0]
+        av = cartao(lido, AVISO, t)
+        busca1 = geo_em(lido, "buscaDaInicio")
         ok("A: o aviso fica no alto (acima da busca, no terço de cima da janela)",
            t[1] < busca1[1] and t[1] < r.altura() * 0.35, f"{f} aviso y={t[1]} busca y={busca1[1]} altura={r.altura()}")
         ok("A: reserva o próprio espaço: a tela desce e nada fica coberto",
-           busca1[1] >= busca0[1] + 20 and t[1] + MEIO_AVISO <= busca1[1], f"{f} busca {busca0[1]} → {busca1[1]}; aviso y={t[1]}")
+           busca1[1] >= busca0[1] + 20 and av is not None and pe(av) <= busca1[1], f"{f} busca {busca0[1]} → {busca1[1]}; aviso {av}")
         # A notificação Fiscal (minimizada: o quadrado com o nome "Fiscal"; aberta: o título "Fiscal").
         pers = [(x, y) for x, y, t in r.textos() if t == "Fiscal"]
         ok("A: as notificações persistentes continuam abaixo da busca", bool(pers) and pers[0][1] > busca1[1],
@@ -192,10 +209,11 @@ def cenario_b(placar, fotos, pasta):
         f = r.foto("-com-aviso")
         if not ok("B: o aviso do backup aparece", apareceu, f):
             return
-        t = onde(r, BACKUP)[0]
-        seta1 = geo(r, TOPO)
-        ok("B: o aviso fica acima da seta de retorno, sem cobri-la", t[1] + MEIO_AVISO <= seta1[1],
-           f"{f} aviso y={t[1]} seta y={seta1[1]}")
+        lido = r.textos()
+        av = cartao(lido, AVISO, onde(r, BACKUP, lido)[0])
+        seta1 = geo_em(lido, TOPO)
+        ok("B: o aviso fica acima da seta de retorno, sem cobri-la", av is not None and pe(av) <= seta1[1],
+           f"{f} aviso {av} seta y={seta1[1]}")
         ok("B: a tela desceu pelo espaço do aviso", seta1[1] >= seta0[1] + 20, f"{f} seta {seta0[1]} → {seta1[1]}")
     finally:
         r.fechar()
@@ -497,9 +515,10 @@ def cenario_d(placar, fotos, pasta):
         else:
             g, a2, seta = onde(r, GUIA, retrato)[0], onde(r, SENHA_TROCADA, retrato)[0], geo_em(retrato, TOPO)
             print(f"MEDIDA D: posições por {modo}: guia y={g[1]} aviso y={a2[1]} seta y={seta[1]}", flush=True)
+            cg, ca = cartao(retrato, CARTAO_DA_GUIA, g), cartao(retrato, AVISO, a2)
             ok("D: a orientação em cima, o aviso abaixo dela, a tela abaixo dos dois (nada sobreposto)",
-               g[1] + 30 <= a2[1] - MEIO_AVISO and a2[1] + MEIO_AVISO <= seta[1],
-               f"{f} guia y={g[1]} aviso y={a2[1]} seta y={seta[1]} ({modo})")
+               cg is not None and ca is not None and pe(cg) <= ca[1] and pe(ca) <= seta[1],
+               f"{f} guia {cg} aviso {ca} seta y={seta[1]} ({modo})")
         sumiu, depois = ate_sumir(visto)
         natural = None if sumiu is None else sumiu - visto
         # INT9-R7 (19/11/2026): o programa diz como o aviso fechou (TESTE_AVISO_FECHADO). No controle, "tempo": prova que a
@@ -598,32 +617,25 @@ def cenario_e(placar, fotos, pasta):
         p0 = parado(r, "Fazer backup agora")
         b0 = p0[1] if p0 else onde(r, "Fazer backup agora")[0][1]
         f = r.foto("-antes")
-        # A lista de textos dá a posição mesmo do que está escondido sob a faixa fixa das abas. Na janela larga, uma
-        # volta da roda (72 px) leva o botão de 346 a 274, com a metade de cima sob a faixa (que vai até 275: o texto
-        # da aba "Backup" + 38 px, medido na foto), e o clique no meio do texto caía na faixa (integ7, 16/11/2026). O
-        # clique vai na parte de baixo do botão (ABAIXO_DO_MEIO), e é ela que tem de estar à vista.
-        # OR-1 da re-revisão 3: no celular as abas rolam com o conteúdo (a conta pela aba ficava sempre verdadeira); o
-        # que fica fixo é o cabeçalho com a seta de retorno. No computador, a faixa fixa das abas.
-        # T047 (18/11/2026): no celular não há mais a seta; o que fica fixo é o cabeçalho inteiro (a linha do olho, o
-        # título e os botões), e o corte é o fim dele. Um programa de antes da T047 não dá o nome do cabeçalho: vale a
-        # seta, como antes (geo_em).
+        # A lista de textos dá a posição mesmo do que está escondido sob o que fica fixo no alto (no computador, as abas;
+        # no celular, o cabeçalho). Na janela larga, uma volta da roda (72 px) deixa a metade de cima do botão escondida,
+        # e o clique no meio do texto caía nas abas (integ7, 16/11/2026). O clique vai na parte de baixo do botão, a um
+        # terço da altura dele abaixo do meio, e é ela que tem de estar à vista: abaixo de onde o conteúdo começa.
         tx = r.textos()
-        if nav.CELULAR:
-            cab = geo_em(tx, TOPO)
-            corte = cab[1] + cab[3] + 4 if cab else None
-        else:
-            abas = [y for _, y, t in tx if t == "Backup"]
-            corte = min(abas) + FAIXA_ABAIXO_DA_ABA if abas else None
-        clique = b0 + ABAIXO_DO_MEIO
+        lugar_do_botao, conteudo = geo_em(tx, BOTAO_DO_BACKUP), geo_em(tx, CONTEUDO)
+        corte = conteudo[1] if conteudo else None
+        abaixo = lugar_do_botao[3] // 3 if lugar_do_botao else 0
+        clique = b0 + abaixo
         if not ok("E: a página rolou antes de medir (o botão subiu pelo menos 40 px e o ponto do clique, na parte de "
                   "baixo dele, está à vista, abaixo da faixa fixa das abas)",
-                  b_topo - b0 >= 40 and corte is not None and max(corte + 4, 60) <= clique < r.altura() - 30,
-                  f"{f} botão {b_topo} → {b0}; a faixa vai até {corte}; o clique em {clique}"):
+                  b_topo - b0 >= 40 and corte is not None and max(corte + 4, 60) <= clique < r.altura() - 30
+                  and lugar_do_botao is not None and lugar_do_botao[1] < clique < pe(lugar_do_botao),
+                  f"{f} botão {b_topo} → {b0}, no lugar {lugar_do_botao}; o conteúdo começa em {corte}; o clique em {clique}"):
             return
         for jeito in ("sozinho", "toque"):
             botao = parado(r, "Fazer backup agora")  # o clique na posição de agora, parada
             if botao:
-                r.clicar_em(botao[0], botao[1] + ABAIXO_DO_MEIO)
+                r.clicar_em(botao[0], botao[1] + abaixo)
             apareceu = r.esperar(lambda: onde(r, BACKUP), 20)
             time.sleep(0.4)
             f = r.foto(f"-{jeito}-com-aviso")

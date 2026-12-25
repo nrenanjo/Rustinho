@@ -4,19 +4,19 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::dados::estrutura::conferir_ao_abrir;
+use crate::dados::estrutura::{conferir_ao_abrir, conferir_linhagem};
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
 
 #[cfg(any(test, feature = "ancoras-de-teste"))]
 pub use crate::dados::estrutura::estruturas_antigas_neste_teste;
+pub(crate) use crate::dados::estrutura::migrar;
 #[cfg(test)]
 pub(crate) use crate::dados::estrutura::{conferir_estrutura, migrar_ate};
 pub use crate::dados::estrutura::{
     conferir_integridade, defeito, e_de_antes_da_beta, registrar_funcoes, versao_da_estrutura, CAMPO_ANTES_DA_BETA,
     CAMPO_VERSAO_MAIS_NOVA, PRIMEIRA_ESTRUTURA_DA_BETA, TEXTO_ANTES_DA_BETA, TEXTO_OUTRA_LINHA, TEXTO_VERSAO_MAIS_NOVA,
 };
-pub(crate) use crate::dados::estrutura::{conferir_linhagem, estruturas_antigas_no_teste, migrar};
 pub use crate::dados::estrutura::{restauracao_pela_metade, RESTAURACAO_PELA_METADE};
 
 /// Conexão com o banco mais a identidade deste computador.
@@ -126,8 +126,10 @@ impl Banco {
         // do catálogo é gravado (a transação se desfaz) e a próxima abertura tenta de novo.
         {
             let tx = conn.transaction()?;
-            match crate::sync::sem_registrar(&tx, crate::fiscal::carregar_regras_do_programa) {
-                Ok(_) => tx.commit()?,
+            match crate::sync::sem_registrar_dizendo(&tx, crate::fiscal::carregar_regras_do_programa) {
+                Ok((_, true)) => tx.commit()?,
+                // O comum: as regras desta versão já estão no banco. Nada a confirmar no disco.
+                Ok((_, false)) => tx.rollback()?,
                 Err(e) => {
                     drop(tx);
                     crate::registro::anotar(&format!("regras de ST do programa: não aplicadas nesta abertura: {e}"));
@@ -136,8 +138,8 @@ impl Banco {
         }
         crate::backup::limpar_chave_antiga(&conn)?;
         // Códigos das peças: arquivo ao lado do banco, distribuidor e
-        // peças com código a definir (veja `faixas`).
-        crate::faixas::preparar(&mut conn, computador.as_deref())?;
+        // peças com código a definir (veja `atribuicao`).
+        crate::atribuicao::preparar(&mut conn, computador.as_deref())?;
         // 010 (T018; desenho A §8.2, B-17): o passo único ao abrir (a `usuario` fica igual ao estado das contas; o
         // banco que veio da B ganha o marcador no lugar do resumo da senha do gerente).
         // O estado vem da memória (presa ao resumo do registro, B-4); a gravação, numa transação só (regra C5: quem
@@ -147,6 +149,8 @@ impl Banco {
             crate::troca::protocolo4::guardado::refazer_usuarios(&tx, &estado)?;
             tx.commit()?;
         }
+        // 0.9.20 (peças e preços, etapa B): as alterações guardadas antes de atualizar o Rustinho são recebidas de novo.
+        crate::sync::receber_de_novo(&mut conn)?;
         // 010 (T005 P3, E7): o `loja::garantir_ao_abrir` saiu: não se cria loja sem senha. A loja nasce só na criação
         // (`loja::criar_da_beta`), com a chave dela.
         Ok(Banco { conn, dispositivo, caminho, defeito: None })
@@ -242,6 +246,17 @@ mod testes {
         }
     }
 
+    /// O SQLite é montado sem o contador de memória (`.cargo/config.toml`). Com ele, cada pedaço de memória passa por uma
+    /// trava única do programa: os bancos abertos ao mesmo tempo esperavam uns pelos outros, e a conexão entre caixas
+    /// vencia o prazo só abrindo o banco. Reprova se a opção se perder em algum jeito de montar (também no Windows).
+    #[test]
+    fn o_sqlite_nao_conta_a_memoria() {
+        let conn = Connection::open_in_memory().unwrap();
+        let mut c = conn.prepare("SELECT compile_options FROM pragma_compile_options").unwrap();
+        let opcoes: Vec<String> = c.query_map([], |l| l.get(0)).unwrap().map(|o| o.unwrap()).collect();
+        assert!(opcoes.iter().any(|o| o.strip_prefix("DEFAULT_MEMSTATUS=") == Some("0")), "{opcoes:?}");
+    }
+
     fn arquivo_n01(nome: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rustinho-n01-{nome}-{}", tempo::novo_id()));
         std::fs::create_dir_all(&p).unwrap();
@@ -308,7 +323,8 @@ mod testes {
     fn beta_recusa_o_banco_antigo_com_dados_e_migra_o_sem_dados() {
         let usuario = "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
              VALUES ('u1', 'Dona', 'x', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', 'caixa-antigo');";
-        for k in [27usize, 28, 34] {
+        // A 43 é a da 0.9.20-dev.2: desde a 44 ela também é de antes (veja `PRIMEIRA_ESTRUTURA_DA_BETA`).
+        for k in [27usize, 28, 34, 35, 43] {
             for caso in ["com dados", "sem dados", "sem a tabela de usuários"] {
                 let pasta = std::env::temp_dir().join(format!("rustinho-beta-{k}-{}", tempo::novo_id()));
                 std::fs::create_dir_all(&pasta).unwrap();
@@ -625,8 +641,106 @@ mod testes {
         // A 0.9.20 (016): a 0037 (T075, a peça apagada; a T076 acrescenta o caixa da loja na mesma) e a 0038 (T030, as
         // pendências do XML com quem resolveu e os lotes que se desfazem) e a 0039 (T035, o índice das resolvidas).
         // A 0040 (T092, análise 37): o rascunho sabe que a operação dele foi concluída. A 0041 (T079): o vocabulário e
-        // as escolhas do corretor.
-        assert_eq!(MIGRACOES.len(), 43);
+        // as escolhas do corretor. A 0044: a peça que acompanha as tabelas de preço e o lucro dos serviços.
+        // A 0045: a lembrança da tela (024 T002). A 0046: os preços na troca entre os caixas. A 0047: os avisos
+        // dispensados e o motivo do descarte ainda não confirmado (024 T004 e T005). A 0048: o uso das contas de operador.
+        assert_eq!(MIGRACOES.len(), 48);
+    }
+
+    /// 0.9.20 (peças e preços): a 0044 refaz a `produto_preco` sem perder nem mudar nenhum preço. Acompanha as tabelas
+    /// só a peça em que todo lucro gravado é o sugerido; na dúvida, fica protegida. O preço passa a poder ficar vazio,
+    /// e apagar a peça continua apagando os preços dela.
+    #[test]
+    fn migracao_0044_conserva_os_precos_e_protege_na_duvida() {
+        let mut c = Connection::open_in_memory().unwrap();
+        c.pragma_update(None, "foreign_keys", true).unwrap();
+        registrar_funcoes(&c).unwrap();
+        migrar_ate(&mut c, 43).unwrap();
+        c.execute_batch(
+            "UPDATE tabela_preco SET lucro_padrao = 6000 WHERE numero = 2;
+             INSERT INTO produto (id, codigo, nome, custo, criado_em, atualizado_em, dispositivo)
+             VALUES ('segue', '1', 'A', 1000, '', '', 'd'), ('uma', '2', 'B', 1000, '', '', 'd'), ('sem', '3', 'C', 0, '', '', 'd');
+             INSERT INTO produto_preco (produto_id, tabela, preco, lucro)
+             VALUES ('segue', 1, 2000, 10000), ('segue', 2, 1600, 6000), ('uma', 1, 2000, 10000), ('uma', 2, 1599, 5990),
+                    ('sem', 1, 3000, NULL);",
+        )
+        .unwrap();
+        let ler = |c: &Connection, colunas: &str| -> Vec<String> {
+            c.prepare(&format!("SELECT {colunas} FROM produto_preco ORDER BY produto_id, tabela"))
+                .unwrap()
+                .query_map([], |l| l.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        let valores = "produto_id || tabela || ':' || preco || ':' || ifnull(lucro, '-')";
+        let antes = ler(&c, valores);
+        migrar(&mut c).unwrap();
+        assert_eq!(ler(&c, valores), antes, "nenhum preço mudou");
+        assert_eq!(
+            ler(&c, "produto_id || tabela || protegido || geracao"),
+            ["segue100", "segue200", "sem110", "uma110", "uma210"],
+            "protegidas: a de um lucro diferente (as duas linhas) e a sem lucro"
+        );
+        crate::dados::estrutura::conferir_estrutura(&c).unwrap();
+        let servico: Option<i64> =
+            c.query_row("SELECT max(lucro_servico) FROM tabela_preco", [], |l| l.get(0)).unwrap();
+        assert_eq!(servico, None, "o lucro dos serviços começa vazio");
+        c.execute("INSERT INTO produto_preco (produto_id, tabela, preco) VALUES ('sem', 2, NULL)", []).unwrap();
+        c.execute("DELETE FROM produto WHERE id = 'sem'", []).unwrap();
+        let sobrou: i64 =
+            c.query_row("SELECT COUNT(*) FROM produto_preco WHERE produto_id = 'sem'", [], |l| l.get(0)).unwrap();
+        assert_eq!(sobrou, 0);
+        let ligadas: i64 = c.query_row("PRAGMA foreign_keys", [], |l| l.get(0)).unwrap();
+        assert_eq!(ligadas, 1, "as chaves estrangeiras voltaram a valer");
+    }
+
+    /// 0.9.20 (etapa B): a 0046 não muda qual versão de cada preço vale (nem se a que valia não é a protegida), e o que
+    /// estava guardado sem aplicar continua igual, na mesma ordem, para ser recebido de novo.
+    #[test]
+    fn migracao_0046_conserva_a_versao_que_vale_e_o_que_esta_guardado() {
+        let mut c = Connection::open_in_memory().unwrap();
+        registrar_funcoes(&c).unwrap();
+        migrar_ate(&mut c, 45).unwrap();
+        c.execute_batch(
+            r#"INSERT INTO alteracao (id, tabela, chave, operacao, dados, dispositivo, quando, ordem, compactada) VALUES
+             ('a1', 'produto_preco', '["p",1]', 'gravar', '{"geracao":0,"protegido":1}', 'd', '', 1, 0),
+             ('a2', 'produto_preco', '["p",1]', 'gravar', '{"geracao":0,"protegido":0}', 'd', '', 2, 0),
+             ('b1', 'produto_preco', '["p",2]', 'gravar', '{"geracao":3,"protegido":0}', 'd', '', 1, 0),
+             ('b2', 'produto_preco', '["p",2]', 'apagar', NULL, 'd', '', 2, 0),
+             ('c1', 'produto_preco', '["p",3]', 'gravar', '{"preco":100}', 'd', '', 1, 0),
+             ('d1', 'produto', '["p"]', 'gravar', '{"geracao":9,"protegido":1}', 'd', '', 1, 0);
+             INSERT INTO sync_pendencia (lado, par, alteracao_id, tabela, dados, motivo, detalhe, estado, tentativas, criado_em, atualizado_em)
+             VALUES ('recebida', '', 'z', 'produto', '{}', 'invalida', 'texto', 'pendente', 4, '2', '2'),
+                    ('nao_enviada', 'x', 'a', 'produto', NULL, 'incompativel_esquema', '', 'arquivada_manual', 0, '1', '1');"#,
+        )
+        .unwrap();
+        let ler = |c: &Connection, sql: &str| -> Vec<String> {
+            c.prepare(sql).unwrap().query_map([], |l| l.get(0)).unwrap().collect::<Result<_, _>>().unwrap()
+        };
+        let guardadas =
+            "SELECT concat_ws('|', lado, par, alteracao_id, tabela, dados, motivo, detalhe, estado, tentativas,
+                                criado_em) FROM sync_pendencia ORDER BY rowid";
+        let antes = ler(&c, guardadas);
+        migrar(&mut c).unwrap();
+        crate::dados::estrutura::conferir_estrutura(&c).unwrap();
+        assert_eq!((ler(&c, guardadas), antes.len()), (antes, 2));
+        assert_eq!(ler(&c, "SELECT DISTINCT CAST(esquema AS TEXT) FROM sync_pendencia"), ["0"]);
+        assert_eq!(
+            ler(&c, "SELECT id || ':' || precedencia FROM alteracao ORDER BY id"),
+            ["a1:1", "a2:1", "b1:6", "b2:6", "c1:0", "d1:0"]
+        );
+        assert_eq!(
+            ler(
+                &c,
+                "SELECT id FROM (SELECT id, chave, ROW_NUMBER() OVER (PARTITION BY chave
+                                 ORDER BY precedencia DESC, ordem DESC, id DESC) AS n
+                                   FROM alteracao WHERE tabela = 'produto_preco') WHERE n = 1 ORDER BY chave"
+            ),
+            ["a2", "b2", "c1"],
+            "a versão que valia continua valendo"
+        );
+        c.execute("UPDATE sync_pendencia SET estado = 'esperando'", []).unwrap();
     }
 
     /// 016 (T030, N-37, R1.32, D3): a migração das pendências da importação de XML. Com 1.000 pendências na estrutura
@@ -1118,6 +1232,59 @@ mod testes {
         assert!(falta("DROP TABLE operacao_em_curso;"), "0027");
     }
 
+    /// O mesmo, com as duas tabelas da 0047, uma de cada vez: a do que cada pessoa dispensou e a do motivo por confirmar.
+    #[test]
+    fn a_conferencia_acusa_a_falta_das_tabelas_da_0047() {
+        for tabela in ["aviso_dispensado", "trabalho_motivo"] {
+            let b = Banco::em_memoria().unwrap();
+            conferir_estrutura(&b.conn).expect("banco novo completo passa");
+            b.conn.execute_batch(&format!("DROP TABLE {tabela};")).unwrap();
+            let e = conferir_estrutura(&b.conn).expect_err(tabela).to_string();
+            assert!(e.contains(tabela), "o motivo diz qual falta: {e}");
+        }
+    }
+
+    #[test]
+    fn a_conferencia_acusa_a_falta_do_que_a_0048_criou() {
+        let conta_uso = ("DROP TABLE conta_uso", "conta_uso");
+        for (sql, o_que) in [conta_uso, ("ALTER TABLE sync_par DROP COLUMN relogio_ms", "relogio_ms")] {
+            let b = Banco::em_memoria().unwrap();
+            conferir_estrutura(&b.conn).expect("banco novo completo passa");
+            b.conn.execute_batch(sql).unwrap();
+            let e = conferir_estrutura(&b.conn).expect_err(o_que).to_string();
+            assert!(e.contains(o_que), "o motivo diz qual falta: {e}");
+        }
+    }
+
+    /// 0048: a loja que já existe começa a contar no dia em que atualiza. Cada cadastro ganha um começo, com a data de hoje, e
+    /// ele vai uma vez só para os outros caixas; abrir de novo não grava nada.
+    #[test]
+    fn a_0048_comeca_a_contar_no_dia_da_atualizacao() {
+        let _antigas = crate::dados::banco::estruturas_antigas_neste_teste();
+        let pasta = pasta_75("uso");
+        let db = loja_v24(&pasta);
+        let ha_anos = "UPDATE usuario SET ultimo_acesso = '2020-01-01 08:00:00'";
+        Connection::open(&db).unwrap().execute(ha_anos, []).unwrap();
+        let fotografar = || {
+            let b = Banco::abrir(&db).unwrap();
+            assert!(!b.em_modo_seguro(), "{:?}", b.defeito);
+            let ler = |sql: &str| -> i64 { b.conn.query_row(sql, [], |l| l.get(0)).unwrap() };
+            let hoje = "tipo = 'inicio' AND dia = date('now', 'localtime') AND conhecido = ''";
+            [
+                ler("SELECT COUNT(*) FROM usuario"),
+                ler("SELECT COUNT(*) FROM conta_uso"),
+                ler(&format!("SELECT COUNT(DISTINCT usuario_id) FROM conta_uso WHERE {hoje}")),
+                ler("SELECT COUNT(*) FROM alteracao WHERE tabela = 'conta_uso'"),
+                ler("SELECT COUNT(*) FROM usuario WHERE ativo = 1"),
+            ]
+        };
+        let primeira = fotografar();
+        assert!(primeira[0] > 0, "a loja de teste tem cadastros");
+        assert_eq!(primeira[1..4], [primeira[0]; 3], "um começo por cadastro, com a data de hoje, que vai uma vez");
+        assert_eq!(fotografar(), primeira, "abrir de novo não grava nada");
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     fn pasta_75(nome: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rustinho-m25-{nome}-{}", tempo::novo_id()));
         std::fs::create_dir_all(&p).unwrap();
@@ -1155,7 +1322,12 @@ mod testes {
         // A estrutura final é a da última migração (integração: a 0027 do QT-1 veio depois da 0026).
         assert_eq!(v, MIGRACOES.len() as i64);
         conferir_estrutura(&b.conn).unwrap();
-        let depois = conteudo(&b.conn, &colunas);
+        let mut depois = conteudo(&b.conn, &colunas);
+        // 0048: cada cadastro começa a contar os dias sem uso, e só isso vai para os outros caixas.
+        let log = depois.get_mut("alteracao").unwrap();
+        let (do_uso, resto): (Vec<_>, Vec<_>) = log.drain(..).partition(|l| l.contains("|'conta_uso'|"));
+        assert_eq!(do_uso.len(), antes["usuario"].len(), "um começo por cadastro: {do_uso:?}");
+        *log = resto;
         for t in TABELAS_DA_LOJA {
             assert_eq!(antes[*t], depois[*t], "a tabela {t} mudou com a 0025");
         }

@@ -8,32 +8,36 @@ import rustinho
 // 016 T080 (pedido do dono, 09/12): só o ícone, sem texto, junto dos botões
 // da tela. O ícone mostra o estado de agora: pílula escura com o olho
 // (egípcio) riscado = valores ocultos; pílula clara com o olho aberto =
-// valores à mostra. As cores são as mesmas nos três temas, para o estado
-// se ler igual em qualquer um. O efeito é o de sempre (clique e F12).
-// A15 (0.9.18): o item é a área de toque; no celular, tem pelo menos 48 dp
-// (Tema.toqueMinimo). A altura do item é a dos botões (42), com a pílula de
-// 34 no meio, para ficar alinhada com eles na linha do topo.
+// valores à mostra. O efeito é o de sempre (clique e F12).
+// 024 (01 §2.5 e §7.1): 88 × 44, com Tab, Espaço e Enter. As cores são do Tema (Tema.olho): no Dely, as da imagem que o
+// dono enviou; no Cerejeira, as do tema. De dia e de noite, as mesmas.
 Item {
     id: olho
     // Os testes acham o olho por este nome (linha GEO: do despejo).
     objectName: "olho"
-    implicitHeight: Math.max(42, Tema.toqueMinimo)
-    implicitWidth: Math.max(56, Tema.toqueMinimo)
+    implicitHeight: Math.max(44, Tema.toqueMinimo)
+    implicitWidth: 88
 
     // O que o despejo dos testes e o leitor de tela leem (sem texto à vista):
     // o que o clique faz.
     readonly property string nomeAcessivel: Tema.oculto ? "Mostrar valores" : "Esconder valores"
-    // 016 T080 (dono, 09/12 noite): as cores são exatamente as da imagem que
-    // o dono enviou, medidas nela. Oculto: pílula roxa escura em degradê, borda
-    // magenta, olho lilás e o risco rosa-claro com brilho magenta, de cima à
-    // direita para baixo à esquerda. À mostra: pílula lilás, borda clara, um
-    // halo claro atrás do olho e o olho roxo escuro.
-    readonly property var _degradeOculto: sobre.hovered ? ["#8A3DAE", "#5C2786", "#542080"] : ["#7C339E", "#52217A", "#4A1974"]
-    readonly property var _degradeVisto: sobre.hovered ? ["#C68BF0", "#C285EE", "#B676E6"] : ["#BF80EC", "#B97BE8", "#AE6DE1"]
+    readonly property var cores: Tema.oculto ? Tema.olho.fechado : Tema.olho.aberto
 
+    function trocar() { Tema.oculto = !Tema.oculto }
+
+    activeFocusOnTab: true
     Accessible.role: Accessible.Button
     Accessible.name: nomeAcessivel
-    Accessible.onPressAction: Tema.oculto = !Tema.oculto
+    Accessible.focusable: true
+    Accessible.onPressAction: trocar()
+    // Tecla presa vale uma vez só: o valor não fica piscando à vista de quem está no balcão.
+    Keys.onPressed: e => {
+        if (![Qt.Key_Space, Qt.Key_Return, Qt.Key_Enter].includes(e.key))
+            return
+        e.accepted = true
+        if (!e.isAutoRepeat)
+            trocar()
+    }
 
     Rectangle {
         id: pilula
@@ -41,16 +45,33 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        height: 34
+        height: 44
         radius: height / 2
-        readonly property var degrade: Tema.oculto ? olho._degradeOculto : olho._degradeVisto
-        gradient: Gradient {
-            GradientStop { position: 0.0; color: pilula.degrade[0] }
-            GradientStop { position: 0.55; color: pilula.degrade[1] }
-            GradientStop { position: 1.0; color: pilula.degrade[2] }
+        // O fio em volta: a cor cheia por baixo e o degradê um píxel para dentro. Sem placa de vídeo, um contorno por cima
+        // do degradê sai pontilhado.
+        color: olho.cores.fio
+        readonly property var degrade: sobre.hovered ? [olho.cores.sobreAlto, olho.cores.sobreMeio, olho.cores.sobreBaixo]
+                                                     : [olho.cores.alto, olho.cores.meio, olho.cores.baixo]
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: height / 2
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: pilula.degrade[0] }
+                GradientStop { position: 0.55; color: pilula.degrade[1] }
+                GradientStop { position: 1.0; color: pilula.degrade[2] }
+            }
         }
-        border.width: 1
-        border.color: Tema.oculto ? "#C860EB" : "#F4D2FF"
+        Rectangle {
+            objectName: "anelDoOlho"
+            anchors.fill: parent
+            anchors.margins: -4
+            radius: height / 2
+            color: "transparent"
+            visible: olho.activeFocus
+            border.width: 2
+            border.color: Tema.paletas.contraste(Tema.foco, olho.palette.window) >= 3 ? Tema.foco : Tema.tintaNo(olho.palette.window)
+        }
     }
 
     // O halo claro atrás do olho aberto (como na imagem).
@@ -59,10 +80,12 @@ Item {
     // T078): dentro de uma lista rolada, o halo aparecia fora dela. Nesse
     // desenho, o mesmo halo sai num Canvas, que vira imagem e é recortado.
     readonly property bool porProcessador: GraphicsInfo.api === GraphicsInfo.Software
+    readonly property color _luz: Tema.olho.aberto.luz
+    on_LuzChanged: haloPorProcessador.requestPaint()
     Canvas {
         id: haloPorProcessador
         anchors.centerIn: parent
-        width: 40; height: 30
+        width: 52; height: 39
         visible: !Tema.oculto && olho.porProcessador
         enabled: false
         onVisibleChanged: if (visible) requestPaint()
@@ -71,65 +94,77 @@ Item {
             c.reset()
             if (!visible)
                 return
-            // O mesmo que o ShapePath: a elipse 40×30, com o degradê redondo de raio 18 no meio.
-            var g = c.createRadialGradient(20, 15, 0, 20, 15, 18)
-            g.addColorStop(0.0, "#F0C8F8")
-            g.addColorStop(0.6, "rgba(224, 184, 248, 0.5)")
-            g.addColorStop(1.0, "rgba(224, 184, 248, 0)")
+            // O mesmo que o ShapePath: a elipse 52×39, com o degradê redondo de raio 23,4 no meio.
+            var g = c.createRadialGradient(26, 19.5, 0, 26, 19.5, 23.4)
+            g.addColorStop(0.0, olho._luz)
+            g.addColorStop(0.6, Qt.alpha(olho._luz, 0.5))
+            g.addColorStop(1.0, Qt.alpha(olho._luz, 0))
             c.fillStyle = g
             c.beginPath()
-            c.ellipse(0, 0, 40, 30)
+            c.ellipse(0, 0, 52, 39)
             c.fill()
         }
     }
     Shape {
         anchors.centerIn: parent
-        width: 40; height: 30
+        width: 52; height: 39
         visible: !Tema.oculto && !olho.porProcessador
         preferredRendererType: Shape.CurveRenderer
         ShapePath {
             strokeWidth: -1
             fillGradient: RadialGradient {
-                centerX: 20; centerY: 15; centerRadius: 18
-                focalX: 20; focalY: 15
-                GradientStop { position: 0.0; color: "#F0C8F8" }
-                GradientStop { position: 0.6; color: "#80E0B8F8" }
-                GradientStop { position: 1.0; color: "#00E0B8F8" }
+                centerX: 26; centerY: 19.5; centerRadius: 23.4
+                focalX: 26; focalY: 19.5
+                GradientStop { position: 0.0; color: olho._luz }
+                GradientStop { position: 0.6; color: Qt.alpha(olho._luz, 0.5) }
+                GradientStop { position: 1.0; color: Qt.alpha(olho._luz, 0) }
             }
-            PathAngleArc { centerX: 20; centerY: 15; radiusX: 20; radiusY: 15; startAngle: 0; sweepAngle: 360 }
+            PathAngleArc { centerX: 26; centerY: 19.5; radiusX: 26; radiusY: 19.5; startAngle: 0; sweepAngle: 360 }
         }
     }
 
     Icone {
+        objectName: "desenhoDoOlho"
         anchors.centerIn: parent
         nome: "olho"
-        tamanho: 24
-        espessura: 1.7
-        cor: Tema.oculto ? "#DAB0FC" : "#4D1582"
+        tamanho: 32
+        espessura: 2.2
+        cor: olho.cores.desenho
+    }
+    // A pupila do olho aberto, onde ela tem cor própria (no Dely é a do desenho, e nada muda).
+    Rectangle {
+        objectName: "pupilaDoOlho"
+        visible: !Tema.oculto && !Qt.colorEqual(Tema.olho.aberto.pupila, Tema.olho.aberto.desenho)
+        anchors.centerIn: parent
+        anchors.horizontalCenterOffset: -1.9
+        anchors.verticalCenterOffset: -1.5
+        width: 6.4
+        height: 6.4
+        radius: 3.2
+        color: Tema.olho.aberto.pupila
     }
 
-    // O risco do olho oculto: um brilho magenta largo e, por cima, o risco
-    // rosa-claro, como na imagem.
+    // O risco do olho oculto: um brilho largo e, por cima, o risco claro, como na imagem.
     Icone {
         anchors.centerIn: parent
         visible: Tema.oculto
         nome: "riscoDoOlho"
-        tamanho: 24
-        espessura: 3.6
-        cor: "#80E85EF1"
+        tamanho: 32
+        espessura: 4.8
+        cor: Tema.olho.fechado.brilhoDoRisco
     }
     Icone {
         objectName: "riscoDoOlho"
         anchors.centerIn: parent
         visible: Tema.oculto
         nome: "riscoDoOlho"
-        tamanho: 24
-        espessura: 1.5
-        cor: "#FECFFD"
+        tamanho: 32
+        espessura: 2
+        cor: Tema.olho.fechado.risco
     }
 
     HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-    TapHandler { onTapped: Tema.oculto = !Tema.oculto }
+    TapHandler { onTapped: olho.trocar() }
 
     ToolTip.visible: sobre.hovered
     ToolTip.delay: 600

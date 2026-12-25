@@ -303,7 +303,7 @@ fn abrir_cliente(
     let nome = ServerName::try_from("rustinho-caixa").map_err(|_| Erro::Interno("nome TLS inválido".into()))?;
     let conn = ClientConnection::new(cfg, nome)
         .map_err(|e| Erro::Interno(format!("falha ao iniciar cliente TLS 1.3: {e}")))?;
-    finalizar_abertura(fluxo, conn, prazo, parar)
+    finalizar_abertura(fluxo, conn, &Passo::novo("ao abrir a conexão segura com o outro caixa", prazo, parar))
 }
 
 fn abrir_servidor(
@@ -316,7 +316,7 @@ fn abrir_servidor(
     let cfg = config_servidor(eu, politica)?;
     let conn =
         ServerConnection::new(cfg).map_err(|e| Erro::Interno(format!("falha ao iniciar servidor TLS 1.3: {e}")))?;
-    finalizar_abertura(fluxo, conn, prazo, parar)
+    finalizar_abertura(fluxo, conn, &Passo::novo("ao atender a conexão segura de outro caixa", prazo, parar))
 }
 
 /// Canal TLS 1.3 em que o outro lado provou, no aperto de mão, a posse de uma chave
@@ -673,40 +673,62 @@ fn erro_tls(e: TlsError) -> Erro {
     Erro::validacao(TEXTO_RECUSA)
 }
 
-/// N-11: o texto do sistema vai só para o registro técnico; a tela recebe um texto simples.
-fn erro_rede(e: std::io::Error) -> Erro {
-    crate::registro::anotar(&format!("troca de dados (protocolo 4): falha na rede: {e}"));
-    Erro::validacao(TEXTO_CONEXAO_NAO_TERMINOU)
+/// Um passo da conexão segura: o que se está fazendo (para o registro técnico), desde quando e até quando.
+struct Passo<'a> {
+    fazendo: &'static str,
+    comecou: Instant,
+    fim: Instant,
+    parar: Option<&'a AtomicBool>,
 }
 
-fn checar_parada_e_prazo(fim: Instant, parar: Option<&AtomicBool>) -> Resultado<()> {
-    if parar.is_some_and(|p| p.load(Ordering::SeqCst)) {
-        return Err(Erro::validacao(TEXTO_TROCA_PAROU));
+impl<'a> Passo<'a> {
+    fn novo(fazendo: &'static str, prazo: Duration, parar: Option<&'a AtomicBool>) -> Passo<'a> {
+        let comecou = Instant::now();
+        Passo { fazendo, comecou, fim: comecou + prazo, parar }
     }
-    if Instant::now() >= fim {
-        return Err(erro_rede(std::io::ErrorKind::TimedOut.into()));
+
+    /// N-11: o motivo (o que se fazia, há quanto tempo e o que aconteceu) vai só para o registro técnico; a tela recebe
+    /// um texto simples.
+    fn erro_rede(&self, motivo: impl std::fmt::Display) -> Erro {
+        crate::registro::anotar(&format!(
+            "troca de dados (protocolo 4): falha na rede {} ({} ms): {motivo}",
+            self.fazendo,
+            self.comecou.elapsed().as_millis()
+        ));
+        Erro::validacao(TEXTO_CONEXAO_NAO_TERMINOU)
     }
-    Ok(())
+
+    fn checar_parada_e_prazo(&self) -> Resultado<()> {
+        if self.parar.is_some_and(|p| p.load(Ordering::SeqCst)) {
+            return Err(Erro::validacao(TEXTO_TROCA_PAROU));
+        }
+        if Instant::now() >= self.fim {
+            return Err(self.erro_rede("o prazo venceu"));
+        }
+        Ok(())
+    }
 }
+
+/// O motivo técnico quando o outro lado fecha a conexão no meio.
+const FECHOU: &str = "o outro lado fechou a conexão";
 
 /// Drena todo o buffer de saída do `rustls` para o `TcpStream`, respeitando prazo e parada.
 fn descarregar_tls<Data: SideData>(
     fluxo: &mut TcpStream,
     conn: &mut ConnectionCommon<Data>,
-    fim: Instant,
-    parar: Option<&AtomicBool>,
+    passo: &Passo,
 ) -> Resultado<()> {
     while conn.wants_write() {
-        checar_parada_e_prazo(fim, parar)?;
+        passo.checar_parada_e_prazo()?;
         match conn.write_tls(fluxo) {
-            Ok(0) => return Err(erro_rede(std::io::ErrorKind::WriteZero.into())),
+            Ok(0) => return Err(passo.erro_rede("a conexão não aceitou mais dados")),
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(erro_rede(e)),
+            Err(e) => return Err(passo.erro_rede(e)),
         }
     }
     let _ = fluxo.flush();
@@ -717,13 +739,12 @@ fn descarregar_tls<Data: SideData>(
 fn ler_um_passo_tls<Data: SideData>(
     fluxo: &mut TcpStream,
     conn: &mut ConnectionCommon<Data>,
-    fim: Instant,
-    parar: Option<&AtomicBool>,
+    passo: &Passo,
 ) -> Resultado<()> {
     loop {
-        checar_parada_e_prazo(fim, parar)?;
+        passo.checar_parada_e_prazo()?;
         match conn.read_tls(fluxo) {
-            Ok(0) => return Err(erro_rede(std::io::ErrorKind::UnexpectedEof.into())),
+            Ok(0) => return Err(passo.erro_rede(FECHOU)),
             Ok(_) => {
                 if let Err(e) = conn.process_new_packets() {
                     // Tenta enviar o alerta TLS de recusa antes de encerrar.
@@ -737,22 +758,17 @@ fn ler_um_passo_tls<Data: SideData>(
             }
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(erro_rede(e)),
+            Err(e) => return Err(passo.erro_rede(e)),
         }
     }
 }
 
-fn finalizar_abertura<C, Data>(
-    mut fluxo: TcpStream,
-    mut conn: C,
-    prazo: Duration,
-    parar: Option<&AtomicBool>,
-) -> Resultado<CanalTls<C>>
+fn finalizar_abertura<C, Data>(mut fluxo: TcpStream, mut conn: C, passo: &Passo) -> Resultado<CanalTls<C>>
 where
     Data: SideData,
     C: std::ops::DerefMut<Target = ConnectionCommon<Data>>,
 {
-    let fim = Instant::now() + prazo;
+    let prazo = passo.fim.saturating_duration_since(passo.comecou);
     fluxo.set_nonblocking(false).ok();
     let passo_leitura = prazo.min(Duration::from_millis(200)).max(Duration::from_millis(1));
     let passo_escrita = prazo.min(Duration::from_millis(500)).max(Duration::from_millis(1));
@@ -760,16 +776,16 @@ where
     fluxo.set_write_timeout(Some(passo_escrita)).ok();
 
     while conn.is_handshaking() {
-        checar_parada_e_prazo(fim, parar)?;
+        passo.checar_parada_e_prazo()?;
         let escreveu = conn.wants_write();
         if escreveu {
-            descarregar_tls(&mut fluxo, &mut conn, fim, parar)?;
+            descarregar_tls(&mut fluxo, &mut conn, passo)?;
         }
         if !conn.is_handshaking() {
             break;
         }
         if conn.wants_read() {
-            ler_um_passo_tls(&mut fluxo, &mut conn, fim, parar)?;
+            ler_um_passo_tls(&mut fluxo, &mut conn, passo)?;
         } else if !escreveu {
             crate::registro::anotar(
                 "troca de dados (protocolo 4): aperto de mão TLS interrompido em estado inconsistente",
@@ -778,7 +794,7 @@ where
         }
     }
     // Envia o último voo do aperto de mão (ex.: Certificate + CertificateVerify + Finished do cliente).
-    descarregar_tls(&mut fluxo, &mut conn, fim, parar)?;
+    descarregar_tls(&mut fluxo, &mut conn, passo)?;
 
     if conn.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
         crate::registro::anotar("troca de dados (protocolo 4): o outro lado não negociou TLS 1.3");
@@ -809,15 +825,14 @@ where
         let mut quadro = Vec::with_capacity(4 + bytes.len());
         quadro.extend_from_slice(&tam.to_be_bytes());
         quadro.extend_from_slice(&bytes);
-        let fim = Instant::now() + prazo;
-        self.escrever_tudo(&quadro, fim, parar)
+        self.escrever_tudo(&quadro, &Passo::novo("ao mandar uma mensagem", prazo, parar))
     }
 
     /// Recebe um quadro JSON enquadrado respeitando estritamente `limite` bytes (rejeita antes de alocar).
     pub fn receber_json(&mut self, limite: usize, prazo: Duration, parar: Option<&AtomicBool>) -> Resultado<Value> {
-        let fim = Instant::now() + prazo;
+        let passo = Passo::novo("ao esperar uma mensagem", prazo, parar);
         let mut cab = [0u8; 4];
-        self.ler_exato(&mut cab, fim, parar)?;
+        self.ler_exato(&mut cab, &passo)?;
         let tam = u32::from_be_bytes(cab) as usize;
         if tam == 0 {
             return Err(Erro::validacao("Mensagem vazia recebida pela troca de dados."));
@@ -826,39 +841,39 @@ where
             return Err(Erro::validacao("Mensagem grande demais."));
         }
         let mut corpo = vec![0u8; tam];
-        self.ler_exato(&mut corpo, fim, parar)?;
+        self.ler_exato(&mut corpo, &passo)?;
         Ok(serde_json::from_slice(&corpo)?)
     }
 
     /// Fecha graciosamente o canal TLS enviando `close_notify`.
     pub fn encerrar(mut self) {
         self.conn.send_close_notify();
-        let fim = Instant::now() + Duration::from_millis(500);
-        let _ = descarregar_tls(&mut self.fluxo, &mut self.conn, fim, None);
+        let passo = Passo::novo("ao encerrar a conexão", Duration::from_millis(500), None);
+        let _ = descarregar_tls(&mut self.fluxo, &mut self.conn, &passo);
     }
 
-    fn escrever_tudo(&mut self, mut dados: &[u8], fim: Instant, parar: Option<&AtomicBool>) -> Resultado<()> {
+    fn escrever_tudo(&mut self, mut dados: &[u8], passo: &Passo) -> Resultado<()> {
         while !dados.is_empty() {
-            checar_parada_e_prazo(fim, parar)?;
-            let n = self.conn.writer().write(dados).map_err(erro_rede)?;
+            passo.checar_parada_e_prazo()?;
+            let n = self.conn.writer().write(dados).map_err(|e| passo.erro_rede(e))?;
             dados = &dados[n..];
-            descarregar_tls(&mut self.fluxo, &mut self.conn, fim, parar)?;
+            descarregar_tls(&mut self.fluxo, &mut self.conn, passo)?;
         }
         Ok(())
     }
 
-    fn ler_exato(&mut self, buf: &mut [u8], fim: Instant, parar: Option<&AtomicBool>) -> Resultado<()> {
+    fn ler_exato(&mut self, buf: &mut [u8], passo: &Passo) -> Resultado<()> {
         let mut lido = 0;
         while lido < buf.len() {
-            checar_parada_e_prazo(fim, parar)?;
+            passo.checar_parada_e_prazo()?;
             match self.conn.reader().read(&mut buf[lido..]) {
-                Ok(0) => return Err(erro_rede(std::io::ErrorKind::UnexpectedEof.into())),
+                Ok(0) => return Err(passo.erro_rede(FECHOU)),
                 Ok(n) => lido += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    ler_um_passo_tls(&mut self.fluxo, &mut self.conn, fim, parar)?;
+                    ler_um_passo_tls(&mut self.fluxo, &mut self.conn, passo)?;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(erro_rede(e)),
+                Err(e) => return Err(passo.erro_rede(e)),
             }
         }
         Ok(())
@@ -1385,7 +1400,7 @@ mod testes {
         let (cli_tcp, srv_tcp) = par_tcp();
         let h_srv = thread::spawn(move || aceitar_autorizado(srv_tcp, &srv_id, &conjunto(&[vitima_pub]), PRAZO, None));
         let conn_forjada = ClientConnection::new(cfg_forjado, ServerName::try_from("rustinho-caixa").unwrap()).unwrap();
-        let _ = finalizar_abertura(cli_tcp, conn_forjada, PRAZO, None);
+        let _ = finalizar_abertura(cli_tcp, conn_forjada, &Passo::novo("no teste", PRAZO, None));
         assert!(h_srv.join().unwrap().is_err(), "chave pública sem a privada correspondente deve falhar no TLS 1.3");
     }
 
@@ -1685,7 +1700,8 @@ mod testes {
     /// F-12: os textos que vão para a tela não trazem jargão nem o inglês da biblioteca.
     #[test]
     fn f12_textos_da_tela_sem_jargao() {
-        let rede = erro_rede(std::io::ErrorKind::ConnectionReset.into());
+        let rede =
+            Passo::novo("no teste", PRAZO, None).erro_rede(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
         assert!(matches!(rede, Erro::Validacao { ref mensagem, .. } if mensagem == TEXTO_CONEXAO_NAO_TERMINOU));
         for t in [TEXTO_RECUSA, TEXTO_MENSAGEM_INVALIDA, TEXTO_CONEXAO_NAO_TERMINOU] {
             for proibido in ["TLS", "rustls", "handshake", "Aperto de mão", "I3", "Ed25519"] {
@@ -1694,6 +1710,36 @@ mod testes {
         }
         let e = erro_tls(TlsError::General("chave do caixa não autorizada nesta loja".into()));
         assert!(matches!(e, Erro::Validacao { ref mensagem, .. } if mensagem == TEXTO_RECUSA));
+    }
+
+    /// O motivo técnico de a conexão não terminar vai ao registro (o que se fazia, há quanto tempo e o que aconteceu); a
+    /// frase para a pessoa é a mesma nos dois casos.
+    #[test]
+    fn o_motivo_de_a_conexao_nao_terminar_vai_ao_registro() {
+        let id = Identidade::gerar().unwrap();
+        let abrir = |fazendo: &'static str, prazo: Duration, cli: TcpStream| -> String {
+            let conn = ClientConnection::new(
+                config_cliente(&id, PoliticaChaves::SomenteAutorizadas(conjunto(&[id.publica()]))).unwrap(),
+                ServerName::try_from("rustinho-caixa").unwrap(),
+            )
+            .unwrap();
+            let e = finalizar_abertura(cli, conn, &Passo::novo(fazendo, prazo, None)).err().expect("não podia abrir");
+            assert_eq!(e.to_string(), TEXTO_CONEXAO_NAO_TERMINOU);
+            let inicio = format!("troca de dados (protocolo 4): falha na rede {fazendo} (");
+            let l: Vec<String> =
+                crate::registro::textos_anotados_de_teste().into_iter().filter(|t| t.starts_with(&inicio)).collect();
+            assert_eq!(l.len(), 1, "{l:?}");
+            l[0].clone()
+        };
+        let (cli, mudo) = par_tcp();
+        let l = abrir("no teste do outro lado mudo", Duration::from_millis(300), cli);
+        assert!(l.ends_with("o prazo venceu"), "{l}");
+        drop(mudo);
+        let (cli, fechado) = par_tcp();
+        fechado.shutdown(std::net::Shutdown::Write).unwrap();
+        let l = abrir("no teste do outro lado que fecha", PRAZO, cli);
+        assert!(l.ends_with(FECHOU), "{l}");
+        drop(fechado);
     }
 
     /// 6. Limite de quadro (recusa antes de alocar mensagem gigante) e cancelamento cooperativo.

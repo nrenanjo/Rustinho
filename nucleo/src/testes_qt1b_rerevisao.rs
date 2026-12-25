@@ -285,7 +285,8 @@ fn s2_queda_sem_pendencia_mostra_a_linha_informativa() {
     assert!(a["detalhes"].as_array().unwrap().is_empty());
     let d = a["descricao"].as_str().unwrap();
     assert!(d.contains("Nenhuma venda, recebimento ou pagamento ficou para conferir"), "{d}");
-    assert!(d.contains("não foi guardado"), "S2 não pode dizer que o que estava só na tela foi salvo: {d}");
+    // 024 T003: não diz que algo se perdeu; diz onde está o que ficou guardado, sem prometer o resto (as senhas).
+    assert!(d.contains("O que ficou guardado está nos Rascunhos. Senhas nunca são guardadas."), "{d}");
     fim(s, &caminho);
 }
 

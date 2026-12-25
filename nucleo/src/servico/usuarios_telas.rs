@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 
 use crate::despacho::{Classe, Comando, Pedido};
 use crate::erro::Resultado;
-use crate::troca::protocolo4::acao;
+use crate::troca::protocolo4::{acao, contas::SituacaoDaLinha, hex, substituta};
 use crate::usuarios;
 
 pub const COMANDOS: &[Comando] = &[
@@ -99,6 +99,10 @@ fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
     let estado = acao::estado_em_memoria(p.conn).map_err(|e| {
         crate::registro::anotar(&format!("usuarios_listar: o estado das contas não se lê ({e}); a lista sai sem ele"));
     });
+    // 0.9.20: quem saiu por falta de uso aparece como quem saiu da loja.
+    let sem_uso =
+        estado.as_ref().ok().and_then(Option::as_ref).map(|e| acao::quem_saiu_sem_uso(p.conn, e)).transpose()?;
+    let sem_uso = sem_uso.unwrap_or_default();
     Ok(json!(lista
         .into_iter()
         .map(|u| {
@@ -112,6 +116,22 @@ fn usuarios_listar(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
                 Ok(e) => e.as_ref().map_or(0, |e| e.contas_ativas_na_linha(&u.id)),
                 Err(()) => usize::from(u.gerente),
             });
+            // 017 (T004; desenho v2.1, N-1 e N-13): quem saiu da loja não volta por esta ficha (o núcleo recusa); e um
+            // operador sem senha que se leia espera um gerente definir uma.
+            let situacao = estado.as_ref().ok().and_then(Option::as_ref).map(|e| e.situacao_da_linha(&u.id));
+            let saiu = situacao == Some(SituacaoDaLinha::SaiuDaLoja) || sem_uso.contains(&u.id);
+            v["saiuDaLoja"] = json!(saiu);
+            // 017 (T008; v2.1, N-7 e N-8): o nome de quem saiu pode estar com outro cadastro: a lista diz qual é qual. A
+            // conta que outro gerente pode substituir, só para um gerente e nunca a dele.
+            v["nomeNaLista"] = json!(substituta::nome_na_lista(&u.nome, saiu));
+            let contas = estado.as_ref().ok().and_then(Option::as_ref);
+            v["antiga"] = json!(contas.is_some_and(|e| substituta::cadastro_antigo(e, &u.id)));
+            v["contaParaSubstituir"] = json!(contas
+                .filter(|_| p.gerente && !voce)
+                .and_then(|e| substituta::conta_a_substituir(e, &u.id))
+                .map(|id| hex(&id)));
+            v["semSenha"] =
+                json!(!saiu && !u.gerente && matches!(usuarios::tem_senha_de_operador(p.conn, &u.id), Ok(false)));
             v
         })
         .collect::<Vec<_>>()))

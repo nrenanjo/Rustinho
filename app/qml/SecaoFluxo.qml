@@ -44,6 +44,7 @@ FocusScope {
             spacing: 12
             Layout.fillWidth: true
             Pilulas {
+                nome: "Período"
                 pequenas: true
                 modelo: [{ id: "mes", nome: "Este mês" }, { id: "passado", nome: "Mês passado" }, { id: "semana", nome: "7 dias" }]
                 atual: secao.periodo
@@ -59,6 +60,8 @@ FocusScope {
                     maximo: 10
                     Layout.preferredWidth: Tema.estreito ? -1 : 140
                     Layout.fillWidth: Tema.estreito
+                    // A data mudou: nenhum período pronto fica aceso.
+                    onEditado: secao.periodo = ""
                     onConfirmado: { secao.periodo = ""; secao.carregar() }
                 }
                 // Direto sobre o fundo da página: no roxo, a cor clara, como na Nota (BUG-20261208-L5SA).
@@ -69,6 +72,7 @@ FocusScope {
                     maximo: 10
                     Layout.preferredWidth: Tema.estreito ? -1 : 140
                     Layout.fillWidth: Tema.estreito
+                    onEditado: secao.periodo = ""
                     onConfirmado: { secao.periodo = ""; secao.carregar() }
                 }
                 Botao { text: "Ver"; tipo: "secundario"; onClicked: { secao.periodo = ""; secao.carregar() } }
@@ -93,6 +97,7 @@ FocusScope {
 
         // Celular: uma parte de cada vez, escolhida nas pílulas.
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito && (true)
             modelo: [{ id: "aconteceu", nome: "O que aconteceu" }, { id: "frente", nome: "Pela frente" }]
             atual: secao.parte

@@ -497,14 +497,14 @@ def main():
             try:
                 r.entrar("Bia")
                 r.escolher_xml_de_compra()
-                ok("E: pede a senha do gerente", r.esperar("Configurações da loja: só o gerente pode"), r.foto("-1"))
+                ok("E: pede a senha do gerente", r.esperar("Configurações da loja: autorize a consulta"), r.foto("-1"))
                 xdo("type", "--delay", "80", base.SENHA["Ana"])
                 xdo("key", "Return")
                 time.sleep(2.5)
                 certo &= conferir("E: com a senha, a orientação do CNPJ", r.foto("-2"), r.textos(),
                                   tem=["Falta o CNPJ da loja", "volta para Compras"])
                 r.digitar_cnpj(CNPJ_BOM)
-                ok("E: salvar pede a senha de novo", r.esperar("Só o gerente pode: configurações da loja"), r.foto("-3"))
+                ok("E: salvar pede a senha de novo", r.esperar("Autorize: configurações da loja"), r.foto("-3"))
                 xdo("type", "--delay", "80", base.SENHA["Ana"])
                 xdo("key", "Return")
                 ok("E: voltou a Compras", r.esperar("Esperando para importar"), r.foto("-4"))

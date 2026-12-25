@@ -34,6 +34,8 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("aparencia_salvar", "caixa", &["sem_sessao"]),
     ("arquivos_conferir", "leitura", &["leitura"]),
     ("auditoria_listar", "simultaneidade", &["leitura"]),
+    // 024 T004: só some para quem dispensou, neste computador; não resolve nem libera nada.
+    ("aviso_dispensar", "caixa", &["do_caixa"]),
     ("aviso_esconder", "caixa", &["do_caixa"]),
     ("aviso_minimizar", "caixa", &["do_caixa"]),
     ("aviso_resolver", "caixa", &["do_caixa"]),
@@ -71,6 +73,10 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("cheques_previa", "leitura", &["leitura"]),
     // dev.3.3, passo 2.3 (F03): o lugar do quadro da câmera é do núcleo; sem sessão, como o codigo_ler_foto.
     ("codigo_caminho_foto", "leitura", &["leitura", "sem_sessao"]),
+    // 017 (T007): o código de recuperação trocado, com a senha do próprio gerente, e o "Anotei".
+    ("codigo_de_recuperacao_anotado", "caixa", &["do_caixa"]),
+    ("codigo_de_recuperacao_gerar", "caixa", &["do_caixa", "nao_repetir"]),
+    ("codigo_de_recuperacao_previa", "leitura", &["leitura"]),
     ("codigo_de_recuperacao_ver", "leitura", &["leitura"]),
     ("codigo_ler_foto", "leitura", &["leitura", "sem_sessao"]),
     ("codigos_assumir", "gerente", &[]),
@@ -91,6 +97,10 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("compra_importar", "caixa", &["do_caixa", "nao_repetir"]),
     ("compra_lancar", "caixa", &["do_caixa", "nao_repetir"]),
     ("compras_contagem", "leitura", &["leitura"]),
+    // 024 T006: o que está esperando em Compras.
+    ("compras_espera", "leitura", &["leitura"]),
+    ("compras_espera_nota", "leitura", &["leitura"]),
+    ("compras_espera_tirar", "caixa", &["do_caixa"]),
     ("compras_listar", "leitura", &["leitura"]),
     ("computador_salvar", "caixa", &["do_caixa"]),
     ("config_ler", "leitura", &["leitura"]),
@@ -101,9 +111,13 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("conflitos_listar", "simultaneidade", &["leitura"]),
     ("conflitos_manter_todos", "gerente", &[]),
     ("conta_cancelar", "estornar", &["nao_repetir"]),
+    // 017 (T009): a saída de um gerente e as permissões de criar gerentes, com a senha do próprio gerente.
+    ("conta_deixar_de_ser_gerente", "caixa", &["do_caixa", "nao_repetir"]),
     ("conta_loja_conferir", "financeiro", &[]),
     ("conta_loja_extrato", "financeiro", &["leitura"]),
     ("conta_loja_salvar", "financeiro", &["nao_repetir"]),
+    ("conta_saida_previa", "leitura", &["leitura"]),
+    ("conta_sair_da_loja", "caixa", &["do_caixa", "nao_repetir"]),
     ("contas_loja", "leitura", &["leitura"]),
     // 016 T079: o corretor (aprende, esquece e guarda as escolhas de cada pessoa; sugere e lê sem gravar).
     ("corretor_aprender", "caixa", &["do_caixa"]),
@@ -137,6 +151,8 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("encomenda_whatsapp", "caixa", &["do_caixa"]),
     ("encomendas_painel", "leitura", &["leitura"]),
     ("entrar", "caixa", &["sem_sessao"]),
+    // 017 (T007): quem esqueceu a senha entra com o nome e o código de recuperação, e cria outra.
+    ("entrar_com_codigo", "caixa", &["sem_sessao"]),
     ("estado", "leitura", &["leitura", "sem_sessao"]),
     ("estoque_ajustar", "ajustar_estoque", &["nao_repetir"]),
     ("estoque_dias", "caixa", &["do_caixa"]),
@@ -166,6 +182,7 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("fiscal_tributacao", "leitura", &["leitura"]),
     ("fluxo_caixa", "financeiro", &["leitura"]),
     ("formas_pagamento", "leitura", &["leitura"]),
+    ("gerente_criar_substituta", "caixa", &["do_caixa", "nao_repetir"]),
     ("gerente_encerrar", "caixa", &["do_caixa"]),
     ("gerente_ler", "gerente", &["leitura"]),
     ("gerente_liberar", "caixa", &["do_caixa"]),
@@ -182,6 +199,9 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     // E7-7 (PEND-30 (a), 26/11/2026): a primeira tela oferece restaurar uma cópia da pasta deste computador.
     ("inicio_copias", "leitura", &["leitura", "sem_sessao"]),
     ("inicio_restaurar", "caixa", &["sem_sessao"]),
+    // 024 T002: a lembrança da tela (vale também nas telas de antes de entrar).
+    ("lembranca_guardar", "caixa", &["sem_sessao"]),
+    ("lembranca_ler", "leitura", &["leitura", "sem_sessao"]),
     ("mecanicos", "leitura", &["leitura"]),
     ("menu", "leitura", &["leitura"]),
     ("menu_fixar", "caixa", &["do_caixa"]),
@@ -241,6 +261,9 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("pessoa_salvar", "caixa", &["do_caixa", "nao_repetir"]),
     ("pessoas_buscar", "leitura", &["leitura"]),
     ("preco_calcular", "leitura", &["leitura", "sem_sessao"]),
+    // 0.9.20 (peças e preços): a prévia só lê; aplicar é sempre do gerente ("precos").
+    ("precos_aplicar", "precos", &[]),
+    ("precos_previa", "leitura", &["leitura"]),
     ("produto_abrir", "leitura", &["leitura"]),
     // 016 T075 (09/12/2026): apagar uma peça, com a senha do gerente.
     ("produto_apagar", "apagar_peca", &[]),
@@ -281,6 +304,8 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("trabalho_guardar", "caixa", &["do_caixa"]),
     ("trabalho_listar", "leitura", &["leitura"]),
     // 016 T081 (09/12/2026): o aviso da queda ("Você tinha N rascunho(s) em andamento") já foi mostrado.
+    // 024 T005: o motivo do descarte ainda não confirmado, preso ao rascunho.
+    ("trabalho_motivo_guardar", "caixa", &["do_caixa"]),
     ("trabalho_queda_vista", "caixa", &["do_caixa"]),
     ("transferir", "financeiro", &["nao_repetir"]),
     ("troca_historico", "simultaneidade", &["leitura"]),
@@ -292,6 +317,9 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("usuario_salvar", "usuarios", &["nao_repetir"]),
     ("usuarios_entrada", "leitura", &["leitura", "sem_sessao"]),
     ("usuarios_listar", "leitura", &["leitura"]),
+    ("vagas_aceitar", "caixa", &["do_caixa", "nao_repetir"]),
+    ("vagas_ofertas", "leitura", &["leitura"]),
+    ("vagas_passar", "caixa", &["do_caixa", "nao_repetir"]),
     ("vales_abertos", "leitura", &["leitura"]),
     ("venda_abrir", "leitura", &["leitura"]),
     ("venda_calcular", "leitura", &["leitura"]),
@@ -302,6 +330,7 @@ const CONGELADA: &[(&str, &str, &[&str])] = &[
     ("xml_lote_desfazer", "caixa", &["do_caixa", "nao_repetir"]),
     ("xml_lote_itens", "leitura", &["leitura"]),
     ("xml_lote_listar", "leitura", &["leitura"]),
+    ("xml_pendencia_abrir", "leitura", &["leitura"]),
     ("xml_pendencia_resolver", "caixa", &["do_caixa", "nao_repetir"]),
     ("xml_pendencias_listar", "leitura", &["leitura"]),
     ("xml_pendencias_pagina", "leitura", &["leitura"]),

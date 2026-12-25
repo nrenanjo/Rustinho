@@ -22,6 +22,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::catalogo::busca::Busca;
 use crate::catalogo::codigos::{self, BuscaId};
 use crate::erro::Resultado;
 use crate::nfe_xml::GtinXml;
@@ -31,6 +32,9 @@ use crate::{gtin, texto};
 pub const MOTIVO_CODIGO_ORIGINAL: &str = "codigo_original";
 /// R1: a pendência já foi ligada por um lote de certezas que quem usa desfez. Não volta a ser certeza sozinha.
 pub const MOTIVO_CERTEZA_DESFEITA: &str = "certeza_desfeita";
+/// 024 T011: o `detalhe` do item do lote de quem resolveu uma pendência sozinha, fora do assistente. Nos lotes do
+/// assistente, ali vai o motivo da triagem.
+pub(crate) const SOZINHA: &str = "sozinha";
 /// D2: o caso X/Y. Outra pendência do mesmo fornecedor e do mesmo código (ou do mesmo GTIN) tem outra descrição.
 const MOTIVO_OUTRA_DESCRICAO: &str = "codigo_repetido";
 
@@ -64,11 +68,12 @@ pub struct PendenciaLida {
     pub numero_nfe: String,
     pub lote_id: Option<String>,
     pub criado_em: String,
+    pub fornecedor_nome: String,
 }
 
 const SQL_PENDENCIA: &str = "SELECT id, situacao, motivo, fornecedor_id, fornecedor_documento, codigo_fornecedor,
         codigo_compacto, descricao, descricao_compacta, gtin_comercial, gtin_tributavel, gtins_json, chave_nfe,
-        numero_nfe, lote_id, criado_em
+        numero_nfe, lote_id, criado_em, fornecedor_nome
    FROM xml_pendencia_identificacao";
 
 fn da_linha(l: &Row) -> rusqlite::Result<PendenciaLida> {
@@ -90,6 +95,7 @@ fn da_linha(l: &Row) -> rusqlite::Result<PendenciaLida> {
         numero_nfe: l.get(13)?,
         lote_id: l.get(14)?,
         criado_em: l.get(15)?,
+        fornecedor_nome: l.get(16)?,
     })
 }
 
@@ -170,7 +176,7 @@ impl Destino {
     }
 
     /// As peças que o destino cita.
-    fn pecas(&self) -> Vec<String> {
+    pub fn pecas(&self) -> Vec<String> {
         match self {
             Destino::Certeza { produto_id, .. } => vec![produto_id.clone()],
             Destino::Nova => Vec::new(),
@@ -190,6 +196,8 @@ pub struct Contexto {
     /// B1 (T033, D-T033-B1): as pendências que passaram por um lote de **certezas** desfeito, pelo retrato do lote
     /// (`pendencias_json`) ou pelo `lote_id` da pendência: a certeza desfeita não volta sozinha. Um lote de peças
     /// novas desfeito não conta (a peça que ele criou foi apagada ou desativada e não volta como candidata).
+    /// 024 T011: a pendência que a pessoa resolveu sozinha e desfez conta: abrir o assistente a ligaria de novo, ou à peça
+    /// que ela tinha dito que não era. Só o descarte desfeito não conta.
     desfeitas: HashSet<String>,
 }
 
@@ -211,13 +219,17 @@ impl Contexto {
                 ctx.por_gtin.entry(c).or_default().push((p.id.clone(), desc.clone()));
             }
         }
-        let mut stmt = conn.prepare(
-            "SELECT j.value FROM xml_lote l, json_each(l.pendencias_json) j
-              WHERE l.estado = 'desfeito' AND l.tipo = 'certezas' AND json_valid(l.pendencias_json)
+        let mut stmt = conn.prepare(&format!(
+            "WITH ligou AS (
+                SELECT l.id, l.pendencias_json FROM xml_lote l
+                 WHERE l.estado = 'desfeito'
+                   AND (l.tipo = 'certezas'
+                        OR EXISTS (SELECT 1 FROM xml_lote_item i
+                                    WHERE i.lote_id = l.id AND i.acao <> 'descartar' AND i.detalhe = '{SOZINHA}')))
+             SELECT j.value FROM ligou l, json_each(l.pendencias_json) j WHERE json_valid(l.pendencias_json)
              UNION
-             SELECT p.id FROM xml_pendencia_identificacao p JOIN xml_lote l ON l.id = p.lote_id
-              WHERE l.estado = 'desfeito' AND l.tipo = 'certezas'",
-        )?;
+             SELECT p.id FROM xml_pendencia_identificacao p JOIN ligou l ON l.id = p.lote_id"
+        ))?;
         ctx.desfeitas = stmt.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
         Ok(ctx)
     }
@@ -477,6 +489,13 @@ fn impressao_da_pendencia(conn: &Connection, p: &PendenciaLida, destino: &Destin
     Ok(hex(h))
 }
 
+/// 024 T119: o destino de agora de uma pendência só, com a impressão dela (a mesma que a triagem dá). Só lê.
+pub fn de_agora(conn: &Connection, p: &PendenciaLida) -> Resultado<(Destino, String)> {
+    let destino = classificar_pendencia(conn, &Contexto::ler(conn)?, p)?;
+    let impressao = impressao_da_pendencia(conn, p, &destino)?;
+    Ok((destino, impressao))
+}
+
 /// D1: a triagem das pendências pendentes (pelo filtro). Só lê.
 pub fn triagem(conn: &Connection, filtro: &Filtro) -> Resultado<Triagem> {
     let ctx = Contexto::ler(conn)?;
@@ -543,6 +562,8 @@ pub struct PedidoPagina {
     pub filtro: Filtro,
     /// "certeza", "nova", "escolha" ou "gerente".
     pub destino: Option<String>,
+    /// 024 T011: o texto digitado, em todas as pendências pendentes do filtro, e não só nas já carregadas.
+    pub busca: Option<String>,
     pub depois_de: Option<Cursor>,
     /// Até `PAGINA_MAX`; vazio ou maior: `PAGINA_MAX`.
     pub quantidade: Option<usize>,
@@ -557,6 +578,7 @@ pub struct LinhaDaPagina {
     pub criado_em: String,
     pub motivo_gravado: String,
     pub fornecedor_documento: String,
+    pub fornecedor_nome: String,
     pub codigo_fornecedor: String,
     pub numero_nfe: String,
     #[serde(flatten)]
@@ -574,9 +596,12 @@ pub struct LinhaDaPagina {
 pub struct Pagina {
     pub itens: Vec<LinhaDaPagina>,
     pub depois_de: Option<Cursor>,
+    /// 024 T119: quantas a pessoa resolve (as do aviso e do selo) e quantas esperam o gerente, no cadastro inteiro.
+    pub total: i64,
+    pub com_gerente: i64,
 }
 
-fn nome_do_destino(d: &Destino) -> &'static str {
+pub fn nome_do_destino(d: &Destino) -> &'static str {
     match d {
         Destino::Certeza { .. } => "certeza",
         Destino::Nova => "nova",
@@ -595,9 +620,22 @@ pub(crate) fn sql_pagina() -> String {
     )
 }
 
-/// R1.31: uma página das pendências pendentes, em ordem estável. Com o filtro de monte, varre (de `PAGINA_MAX` em
-/// `PAGINA_MAX`) até juntar a página ou acabar; o cursor devolvido é o da última pendência olhada, mesmo que ela
-/// não tenha entrado, para a próxima página não olhar de novo. Só lê.
+/// 024 T011: a pendência casa com o texto digitado? No que a linha mostra (a descrição, o fornecedor, o código dele e a
+/// nota), nos códigos de barras e no documento do fornecedor.
+fn casa_com(busca: &mut Busca, p: &PendenciaLida) -> bool {
+    let texto = format!("{} {} {} nf {}", p.descricao, p.fornecedor_nome, p.codigo_fornecedor, p.numero_nfe);
+    let codigos: Vec<String> = [&p.codigo_fornecedor, &p.gtin_comercial, &p.gtin_tributavel]
+        .into_iter()
+        .chain(p.gtins.iter().map(|g| &g.codigo))
+        .map(|c| texto::compactar(c))
+        .filter(|c| !c.is_empty())
+        .collect();
+    busca.acha(&texto, &codigos, &p.fornecedor_documento)
+}
+
+/// R1.31: uma página das pendências pendentes, em ordem estável. Com o filtro de monte ou a busca, varre (de
+/// `PAGINA_MAX` em `PAGINA_MAX`) até juntar a página ou acabar; o cursor devolvido é o da última pendência olhada,
+/// mesmo que ela não tenha entrado, para a próxima página não olhar de novo. Só lê.
 pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
     // Revisão 20 (N-4): o contrato diz "destino vazio = todos"; o monte vazio vale como nenhum filtro.
     let monte = pedido.destino.as_deref().filter(|d| !d.is_empty());
@@ -611,8 +649,13 @@ pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
         None | Some(0) => PAGINA_MAX,
         Some(q) => q.min(PAGINA_MAX),
     };
+    let mut busca = pedido.busca.as_deref().and_then(Busca::nova);
+    let com_gerente = crate::compras::pendencias::contar_em_disputa(conn)?;
+    let total = crate::importar::contar_pendencias_ou_erro(conn)? - com_gerente;
     let ctx = Contexto::ler(conn)?;
     let mut stmt = conn.prepare_cached(&sql_pagina())?;
+    // Uma a mais: a página cheia já sabe se sobrou alguma.
+    let por_vez = PAGINA_MAX + 1;
     let mut cursor = pedido.depois_de.clone();
     let mut itens = Vec::with_capacity(quantidade);
     loop {
@@ -622,13 +665,20 @@ pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
         };
         let lote: Vec<PendenciaLida> = stmt
             .query_map(
-                params![pedido.filtro.fornecedor_documento, pedido.filtro.chave_nfe, c_em, c_id, PAGINA_MAX as i64],
+                params![pedido.filtro.fornecedor_documento, pedido.filtro.chave_nfe, c_em, c_id, por_vez as i64],
                 da_linha,
             )?
             .collect::<Result<_, _>>()?;
-        let acabou = lote.len() < PAGINA_MAX;
+        let acabou = lote.len() < por_vez;
         for p in lote {
+            let serve = busca.as_mut().is_none_or(|b| casa_com(b, &p));
+            if serve && itens.len() == quantidade {
+                return Ok(Pagina { itens, depois_de: cursor, total, com_gerente });
+            }
             cursor = Some(Cursor { criado_em: p.criado_em.clone(), id: p.id.clone() });
+            if !serve {
+                continue;
+            }
             let destino = classificar_pendencia(conn, &ctx, &p)?;
             if monte.is_some_and(|d| d != nome_do_destino(&destino)) {
                 continue;
@@ -643,6 +693,7 @@ pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
                 criado_em: p.criado_em,
                 motivo_gravado: p.motivo,
                 fornecedor_documento: p.fornecedor_documento,
+                fornecedor_nome: p.fornecedor_nome,
                 codigo_fornecedor: p.codigo_fornecedor,
                 numero_nfe: p.numero_nfe,
                 destino,
@@ -650,28 +701,9 @@ pub fn pagina(conn: &Connection, pedido: &PedidoPagina) -> Resultado<Pagina> {
                 codigo_original,
                 no_xml: p.descricao,
             });
-            if itens.len() == quantidade {
-                // Parou cheia: só acabou se não sobrou nada depois desta.
-                let sobra = conn
-                    .query_row(
-                        "SELECT 1 FROM xml_pendencia_identificacao WHERE situacao = 'pendente'
-                            AND (?1 IS NULL OR fornecedor_documento = ?1) AND (?2 IS NULL OR chave_nfe = ?2)
-                            AND (criado_em < ?3 OR (criado_em = ?3 AND id > ?4)) LIMIT 1",
-                        params![
-                            pedido.filtro.fornecedor_documento,
-                            pedido.filtro.chave_nfe,
-                            cursor.as_ref().map(|c| c.criado_em.as_str()),
-                            cursor.as_ref().map(|c| c.id.as_str())
-                        ],
-                        |_| Ok(()),
-                    )
-                    .optional()?
-                    .is_some();
-                return Ok(Pagina { itens, depois_de: if sobra { cursor } else { None } });
-            }
         }
         if acabou {
-            return Ok(Pagina { itens, depois_de: None });
+            return Ok(Pagina { itens, depois_de: None, total, com_gerente });
         }
     }
 }

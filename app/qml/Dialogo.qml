@@ -12,9 +12,11 @@ Painel {
     property string textoConfirmar: "Confirmar"
     property string tipoConfirmar: "principal"
     property var aoConfirmar: null
+    // "perigo" (desfaz ou tira) aparece sempre no tom suave (024 T071; 01 §7.1).
+    readonly property bool perguntaDePerigo: tipoConfirmar === "perigo" || tipoConfirmar === "perigoSuave"
     // R8 (D-AUD-8, decisão do proprietário de 25/11/2026): nas perguntas de perigo (e onde a tela pedir), o botão
-    // de confirmar não abre com o foco, então o Enter (às vezes o do leitor de código de barras) não confirma. O Tab
-    // chega até ele, e o clique continua valendo.
+    // de confirmar não abre com o foco, então o Enter (às vezes o do leitor de código de barras) não confirma: ele nasce
+    // na seta, que não perde nada (024, 05 §8). O Tab chega ao botão, e o clique continua valendo.
     property bool enterConfirma: true
     // T081 F2 (dono, 09/12): na janelinha de descartar, um segundo caminho que guarda nos Rascunhos ("Anotar").
     // Vazio, o botão não aparece; toda pergunta nova começa sem ele.
@@ -34,31 +36,35 @@ Painel {
             funcao()
     }
 
-    width: Math.min(480, Tema.largura - 24)
-
     contentItem: ColumnLayout {
-        spacing: 16
-        Text {
-            text: dialogo.mensagem
-            textFormat: Text.PlainText
-            visible: text !== ""
-            color: Tema.tinta
-            font.family: Tema.serifa
-            font.pixelSize: 16
-            wrapMode: Text.WordWrap
-            lineHeight: 1.15
-            Layout.fillWidth: true
+        spacing: 22
+        Keys.onUpPressed: miolo.andar(-48)
+        Keys.onDownPressed: miolo.andar(48)
+        MioloDaJanelinha {
+            id: miolo
+            visible: dialogo.mensagem !== ""
+            Text {
+                text: dialogo.mensagem
+                textFormat: Text.PlainText
+                color: Tema.tinta
+                font: Tema.letra.corpo
+                wrapMode: Text.WordWrap
+                lineHeight: 1.15
+                Layout.fillWidth: true
+            }
         }
-        RowLayout {
+        // O principal fica por último, no canto; se os dois não couberem lado a lado, ele fica em cima.
+        Flow {
             spacing: 10
-            Layout.alignment: Qt.AlignRight
-            Layout.topMargin: 6
+            layoutDirection: Qt.RightToLeft
+            Layout.fillWidth: true
             Botao {
                 id: outro
                 objectName: "dialogoOutro"
                 text: dialogo.textoOutro
                 tipo: "principal"
                 visible: dialogo.textoOutro !== ""
+                width: Math.min(implicitWidth, parent.width)
                 onClicked: {
                     const funcao = dialogo.aoOutro
                     dialogo.aoDesistir = null
@@ -70,7 +76,8 @@ Painel {
             Botao {
                 id: confirmar
                 text: dialogo.textoConfirmar
-                tipo: dialogo.tipoConfirmar
+                tipo: dialogo.perguntaDePerigo ? "perigoSuave" : dialogo.tipoConfirmar
+                width: Math.min(implicitWidth, parent.width)
                 onClicked: {
                     const funcao = dialogo.aoConfirmar
                     dialogo.aoDesistir = null
@@ -82,13 +89,26 @@ Painel {
         }
     }
 
-    onOpened: {
+    // Cada pergunta nova escolhe o foco outra vez, também a que chega com a janelinha já aberta (o onOpened não volta): o
+    // foco da pergunta que saiu não pode ficar no botão, ou o Enter confirmaria uma de perigo.
+    onOpened: dialogo.escolherFoco()
+    // Com outra janelinha por cima (a senha do gerente), o foco é dela: o desta espera ele voltar.
+    property bool focoEspera: false
+    onActiveFocusChanged: if (dialogo.focoEspera && dialogo.activeFocus) dialogo.refazerFoco()
+    function refazerFoco() {
+        dialogo.focoEspera = dialogo.visible && !dialogo.activeFocus
+        if (dialogo.visible && !dialogo.focoEspera)
+            dialogo.escolherFoco()
+    }
+    function escolherFoco() {
+        dialogo.focoEspera = false
+        miolo.contentY = 0
         if (dialogo.textoOutro !== "")
             outro.forceActiveFocus()
-        else if (dialogo.enterConfirma)
+        else if (dialogo.enterConfirma && !dialogo.perguntaDePerigo)
             confirmar.forceActiveFocus()
         else
-            dialogo.contentItem.forceActiveFocus()
+            dialogo.focarNaSeta()
     }
 
     function perguntar(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma) {
@@ -96,13 +116,25 @@ Painel {
         dialogo.open()
     }
 
+    // Uma pergunta nova toma o lugar desta ainda aberta (o fim de uma operação que pergunta algo). `anterior` é a
+    // resposta da que sai: quem não pode perdê-la fica sabendo (Main.qml, a pergunta de fechar).
+    signal perguntaTrocada(var anterior)
+
     function prepararPergunta(titulo, mensagem, textoBotao, funcao, tipo, enterConfirma) {
+        if (dialogo.opened) {
+            dialogo.perguntaTrocada(dialogo.aoConfirmar)
+            // Quem chama ainda completa a pergunta (o "Manter", o "Anotar"): até lá, o foco fica fora dos botões.
+            confirmar.focus = outro.focus = false
+            Qt.callLater(dialogo.refazerFoco)
+        }
+        // Pergunta nova, sem nada feito nela (aberta, ela não passa de novo pelo onOpened do Painel).
+        dialogo.feitoNela = false
         dialogo.titulo = titulo
         dialogo.mensagem = mensagem
         dialogo.textoConfirmar = textoBotao
         dialogo.aoConfirmar = funcao
         dialogo.tipoConfirmar = tipo || "principal"
-        dialogo.enterConfirma = enterConfirma !== undefined ? !!enterConfirma : dialogo.tipoConfirmar !== "perigo"
+        dialogo.enterConfirma = enterConfirma !== undefined ? !!enterConfirma : !dialogo.perguntaDePerigo
         dialogo.textoOutro = ""
         dialogo.aoOutro = null
         dialogo.aoDesistir = null

@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import rustinho
 
-// Topo das telas: a seta de retorno (só a seta, no vidro roxo), o título grande à direita dela, na mesma faixa
+// Topo das telas: a seta de retorno (só a seta, no vidro do tema), o título grande à direita dela, na mesma faixa
 // (016, item 5: pedido do dono), e, à direita, os botões e o olho. O desenho é o do TopoComSeta, comum às telas e
 // às janelinhas.
 TopoComSeta {

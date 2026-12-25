@@ -155,7 +155,7 @@ FocusScope {
             // 019 volta 4: o pagamento em andamento (formas, vale, crediário e cheques) vai inteiro aos Rascunhos.
             pagamentoEmEdicao: receber.opened && receber.estaAlterado()
                                ? Object.assign(receber.dadosPagamento(),
-                                               {prazoCheque: painelCheque.prazo, base: inicioPagamento.base,
+                                               {base: inicioPagamento.base,
                                                 total: receber.totalConferido}) : null,
             desconto: descontoTotal.texto,
             parcelas: campoParcelas.texto,
@@ -962,20 +962,18 @@ FocusScope {
                     font.pixelSize: 14
                 }
             }
-            RowLayout {
-                spacing: 12
-                // 016 T080: o olho, só com o ícone, junto dos botões (antes, no canto do topo).
-                Olho {}
-                Rotulo {
-                    visible: tela.rascunhoStatus !== "" && (!tela.igualAOrigem || tela.rascunhoFalhou)
-                    text: tela.rascunhoStatus
-                    color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
-                    Layout.alignment: Qt.AlignVCenter
-                }
+            Rotulo {
+                readonly property bool estadoDoTopo: true
+                visible: tela.rascunhoStatus !== "" && (!tela.igualAOrigem || tela.rascunhoFalhou)
+                text: tela.rascunhoStatus
+                color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
             }
+            // 016 T080: o olho, só com o ícone, junto dos botões (antes, no canto do topo).
+            Olho {}
         }
 
         Pilulas {
+            nome: "Vender ou Receber"
             visible: !tela.osCarregada && !tela.encomendaCarregada && !tela.orcamentoCarregado
             modelo: [{ id: "vender", nome: "Vender" }, { id: "receber", nome: "Receber" }]
             atual: "vender"
@@ -1010,7 +1008,6 @@ FocusScope {
                 Campo {
                     id: busca
                     icone: "busca"
-                    atalho: "F11"
                     camera: true
                     altura: 56
                     tamanhoFonte: 20
@@ -1030,7 +1027,7 @@ FocusScope {
                         spacing: 6
 
                         RowLayout {
-                            visible: tela.carrinho.length > 0 && !Tema.estreito
+                            visible: tela.carrinho.length > 0 && !listaCarrinho.estreita
                             spacing: 12
                             Layout.fillWidth: true
                             Layout.leftMargin: 16
@@ -1048,6 +1045,8 @@ FocusScope {
                             ArrastoLista {}
                             id: listaCarrinho
                             objectName: "listaDoCarrinho"
+                            // Ao lado do total, na janela média, sobra pouco: as colunas tomariam o lugar do nome.
+                            readonly property bool estreita: Tema.estreito || width < 740
                             // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
                             footer: FolgaDoFim { objectName: "fimDeListaDoCarrinho" }
                             Layout.fillWidth: true
@@ -1061,6 +1060,7 @@ FocusScope {
                                 required property var modelData
                                 required property int index
                                 width: listaCarrinho.width
+                                estreita: listaCarrinho.estreita
                                 item: modelData
                                 entrada: tela.carrinho[index] || ({})
                                 indice: index
@@ -1108,6 +1108,7 @@ FocusScope {
                                 required property var modelData
                                 required property int index
                                 readonly property bool atual: listaResultados.currentIndex === index
+                                readonly property bool estreita: Tema.estreito || width < 600
                                 width: listaResultados.width
                                 height: 54
                                 radius: Tema.raioCampo
@@ -1119,7 +1120,7 @@ FocusScope {
                                     anchors.fill: parent
                                     anchors.leftMargin: 12
                                     anchors.rightMargin: 12
-                                    spacing: Tema.estreito ? 8 : 14
+                                    spacing: faixaDaLista.estreita ? 8 : 14
                                     Text {
                                         text: modelData.codigo
                                         textFormat: Text.PlainText
@@ -1127,7 +1128,7 @@ FocusScope {
                                         font.family: Tema.texto
                                         font.weight: Font.DemiBold
                                         font.pixelSize: 14
-                                        visible: !Tema.estreito
+                                        visible: !faixaDaLista.estreita
                                         Layout.preferredWidth: 64
                                     }
                                     ColumnLayout {
@@ -1156,7 +1157,8 @@ FocusScope {
                                             }
                                         }
                                         Text {
-                                            text: [Tema.estreito ? modelData.codigo : "", Tema.estreito ? modelData.local : "", modelData.marca, modelData.codigoOriginal, modelData.aplicacoes].filter(x => !!x).join("  ·  ")
+                                            // Na estreita, o "oferta" vem aqui: ao lado do preço, tomava o lugar do nome.
+                                            text: [faixaDaLista.estreita && modelData.oferta ? "oferta" : "", faixaDaLista.estreita ? modelData.codigo : "", faixaDaLista.estreita ? modelData.local : "", modelData.marca, modelData.codigoOriginal, modelData.aplicacoes].filter(x => !!x).join("  ·  ")
                                             textFormat: Text.PlainText
                                             color: atual ? Tema.claroSuave(0.75) : Tema.tintaSuaveDaFaixa(faixaDaLista.par)
                                             font.family: Tema.serifa
@@ -1172,13 +1174,14 @@ FocusScope {
                                         color: atual ? Tema.tintaAtual : Tema.tintaSuaveDaFaixa(faixaDaLista.par)
                                         font.family: Tema.texto
                                         font.pixelSize: 14
-                                        visible: !Tema.estreito
-                                        Layout.preferredWidth: 60
+                                        elide: Text.ElideRight
+                                        visible: !faixaDaLista.estreita
+                                        Layout.preferredWidth: 90
                                     }
                                     Rectangle {
                                         radius: height / 2
                                         color: modelData.estoqueBaixo && !atual ? Tema.rosa : "transparent"
-                                        implicitWidth: Math.max(Tema.estreito ? 0 : 80, txtEst.implicitWidth + 16)
+                                        implicitWidth: Math.max(faixaDaLista.estreita ? 0 : 80, txtEst.implicitWidth + 16)
                                         implicitHeight: txtEst.implicitHeight + 6
                                         Text {
                                             id: txtEst
@@ -1192,14 +1195,15 @@ FocusScope {
                                         }
                                     }
                                     Text {
-                                        text: (modelData.oferta ? "oferta  " : "") + (modelData.preco ? "R$ " + modelData.preco : "—")
+                                        text: (modelData.oferta && !faixaDaLista.estreita ? "oferta  " : "") + (modelData.preco ? "R$ " + modelData.preco : "—")
                                         textFormat: Text.PlainText
                                         color: atual ? Tema.tintaAtual : Tema.tintaDaFaixa(faixaDaLista.par)
                                         font.family: Tema.texto
                                         font.weight: Font.Bold
-                                        font.pixelSize: Tema.estreito ? 16 : 18
+                                        font.pixelSize: faixaDaLista.estreita ? 16 : 18
                                         horizontalAlignment: Text.AlignRight
-                                        Layout.preferredWidth: Tema.estreito ? -1 : 110
+                                        // O preço alto em oferta alarga a coluna; não passa por cima do estoque.
+                                        Layout.preferredWidth: faixaDaLista.estreita ? -1 : Math.max(110, implicitWidth)
                                     }
                                 }
                                 HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
@@ -1473,8 +1477,8 @@ FocusScope {
         property string erro: ""
         // O aviso do vale-troca sumido (restaurarPagamento) sai sozinho quando o pagamento fecha (nada falta).
         property string erroVale: ""
-        // O total para o qual os valores foram preenchidos ou conferidos (vai no rascunho). Se a venda mudou de total
-        // depois, o pagamento do rascunho volta com o aviso, que só sai quando os valores fecham com o total novo.
+        // O total para o qual os valores foram preenchidos (vai no rascunho). Se a venda mudou de total depois, o
+        // pagamento do rascunho volta com o aviso, que só sai quando os valores fecham com o total novo.
         property string totalConferido: total
         readonly property string avisoTotal: totalConferido === total ? ""
             : "O total da venda mudou de R$ " + totalConferido + " para R$ " + total
@@ -1529,7 +1533,6 @@ FocusScope {
             campoParcelas.texto = String(est.parcelas ?? "1")
             campoVencimento.texto = est.primeiroVencimento ?? ""
             painelCheque.restaurar(est.cheques)
-            painelCheque.prazo = est.prazoCheque ?? painelCheque.prazo
             if (tela.trabalhoDesativadoId !== "")
                 inicioPagamento.fixar(dadosPagamento())
             else if (est.base)
@@ -1622,16 +1625,16 @@ FocusScope {
                 timerRascunhoVenda.restart()
         }
 
-        // Com o total mudado, o troco pode ser só a diferença para o total antigo: pergunta antes de o dinheiro sair.
+        // Com o total mudado, o troco pode ser só a diferença para o total antigo: pergunta antes de o dinheiro sair. A
+        // resposta vale só para esta tentativa: se a venda não for concluída (o carrinho não pôde ser guardado, o Pix a
+        // mais recusado), o aviso continua na janelinha e no rascunho, e a próxima tentativa pergunta de novo.
         function concluir() {
             if (avisoTotal === "" || !calc || calc.troco === "0,00") {
                 tela.concluir(pagamentos())
                 return
             }
-            ServicosDaTela.confirmarComManter("Dar R$ " + calc.troco + " de troco?", avisoTotal, "Concluir venda", () => {
-                totalConferido = total
-                tela.concluir(pagamentos())
-            }, "perigo", "Conferir o pagamento")
+            ServicosDaTela.confirmarComManter("Dar R$ " + calc.troco + " de troco?", avisoTotal, "Concluir venda",
+                                              () => tela.concluir(pagamentos()), "perigo", "Conferir o pagamento")
         }
 
         // Clicar no nome da forma põe nela o que falta. Se nada falta (o
@@ -1689,10 +1692,14 @@ FocusScope {
             Flickable {
                 ArrastoLista {}
                 id: rolagemReceber
+                // A área que rola corta o que passa dela: vai até onde chegam o anel dos campos e a sombra das pílulas.
+                readonly property real folga: Tema.sombraLeve.desfoque
+                Layout.leftMargin: -folga
+                Layout.rightMargin: -folga
                 clip: true
                 contentWidth: width
                 contentHeight: mioloReceber.implicitHeight
-                implicitWidth: mioloReceber.implicitWidth
+                implicitWidth: mioloReceber.implicitWidth + 2 * folga
                 implicitHeight: mioloReceber.implicitHeight
                 boundsBehavior: Flickable.StopAtBounds
                 ScrollBar.vertical: ScrollBar {}
@@ -1702,7 +1709,8 @@ FocusScope {
 
                 ColumnLayout {
                     id: mioloReceber
-                    width: rolagemReceber.width
+                    x: rolagemReceber.folga
+                    width: rolagemReceber.width - 2 * rolagemReceber.folga
                     spacing: 12
                 Nota {
                     text: "Clique no nome da forma para pôr nela o que falta. Dá para dividir entre várias."
@@ -1820,9 +1828,16 @@ FocusScope {
                             Layout.fillWidth: true
                             Rotulo { text: "Crediário"; Layout.fillWidth: true }
                             Pilulas {
+                                nome: "Prazo do crediário"
+                                numeroPara: campoParcelas
                                 pequenas: true
                                 modelo: [{ id: "1", nome: "30" }, { id: "2", nome: "30/60" }, { id: "3", nome: "30/60/90" }]
-                                atual: campoVencimento.texto === "" ? campoParcelas.texto : ""
+                                // Só fica acesa a que diz a verdade: com a data digitada, ou no dia do convênio do cliente, nenhuma.
+                                atual: {
+                                    const p = painelCred.cred ? painelCred.cred.parcelas[0] : null
+                                    return campoVencimento.texto !== "" || (p && p.vencimento !== painelCheque.daqui30())
+                                           ? "" : campoParcelas.texto
+                                }
                                 onEscolhido: id => {
                                     campoParcelas.texto = id
                                     campoVencimento.texto = ""
@@ -1953,6 +1968,7 @@ FocusScope {
     // ---------- Venda concluída ----------
     Painel {
         id: concluida
+        soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: tela.ultimaVenda ? "Venda " + tela.ultimaVenda.numero + " concluída" : ""
         tamanhoTitulo: 34
@@ -2087,6 +2103,8 @@ FocusScope {
             }
             AreaTexto {
                 id: obsOrcamento
+                corretor: "orcamento_salvar"
+                valorEnviado: d => d.observacoes
                 onEditado: timerRascunhoVenda.restart()
                 rotulo: "Observações"
                 dica: "Ex.: prazo de entrega, peça sob encomenda"

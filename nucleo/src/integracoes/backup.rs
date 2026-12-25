@@ -43,8 +43,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::dados::estrutura;
 use crate::erro::{Erro, Resultado};
-use crate::{banco, config, sync, tempo, texto};
+use crate::{config, sync, tempo, texto};
 
 pub use crate::dados::estrutura::marca_da_restauracao;
 
@@ -698,7 +699,7 @@ fn contas_daqui(conn: &Connection) -> Resultado<Vec<tipo4::ContaNoCabecalho>> {
 /// 010 (T005 P6, F3): a cópia é da Beta (tipo 4, com o banco de estrutura da Beta), lida pelo cabeçalho, sem a senha.
 /// As boas-vindas listam só estas.
 pub fn da_beta(arquivo: &Path) -> bool {
-    tipo4::do_arquivo(arquivo).is_some_and(|c| c.estrutura >= banco::PRIMEIRA_ESTRUTURA_DA_BETA as i64)
+    tipo4::do_arquivo(arquivo).is_some_and(|c| c.estrutura >= estrutura::PRIMEIRA_ESTRUTURA_DA_BETA as i64)
 }
 
 /// O arquivo pede senha?
@@ -919,7 +920,7 @@ fn abrir_conexao(caminho_db: &Path) -> Resultado<Connection> {
     conn.busy_timeout(Duration::from_secs(20))?;
     // D-05: espera a vez de gravar em vez de falhar (veja `Banco::preparar`).
     conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
-    banco::registrar_funcoes(&conn)?;
+    estrutura::registrar_funcoes(&conn)?;
     Ok(conn)
 }
 
@@ -1029,6 +1030,9 @@ enum Onde<'a> {
 
 /// O conselho do erro na pasta do backup (e ao gravar o arquivo nela).
 const TEXTO_CONSELHO_PASTA: &str = "Confira o pen drive ou o disco, ou escolha outra pasta em Configurações › Backup.";
+/// O conselho quando o disco da pasta do backup não aceita um arquivo desse tamanho: não falta espaço, falta outro disco.
+const TEXTO_CONSELHO_PASTA_GRANDE: &str = "Este disco não aceita um arquivo desse tamanho, mesmo com espaço livre. \
+     Use outro pen drive ou disco, ou escolha outra pasta em Configurações › Backup.";
 /// O conselho do erro ao ler um backup.
 const TEXTO_CONSELHO_LER: &str = "Confira se o pen drive ou o disco com o backup está ligado.";
 /// Quantos caracteres do nome da pasta a frase mostra, no máximo (o "…" conta). E-99 (M-3) pedia 20; com 20, a causa
@@ -1066,8 +1070,15 @@ impl Onde<'_> {
     }
 
     /// O conselho depois da `causa`. Parecer 101 (AJ-7): o disco cheio num lugar do próprio Rustinho pede para liberar
-    /// espaço neste computador.
+    /// espaço neste computador. O arquivo grande demais tem conselho próprio: liberar espaço não resolve.
     fn conselho(&self, causa: &str) -> &'static str {
+        if causa == crate::arquivos::TEXTO_DISCO_ARQUIVO_GRANDE {
+            return match self {
+                Onde::Pasta(_) | Onde::Gravar => TEXTO_CONSELHO_PASTA_GRANDE,
+                Onde::Computador | Onde::Restauracao => crate::arquivos::TEXTO_DISCO_GRANDE_NESTE_COMPUTADOR,
+                Onde::Ler => crate::arquivos::TEXTO_DISCO_TENTE_DE_NOVO,
+            };
+        }
         match self {
             Onde::Pasta(_) | Onde::Gravar => TEXTO_CONSELHO_PASTA,
             Onde::Ler => TEXTO_CONSELHO_LER,
@@ -1195,7 +1206,7 @@ pub fn fazer(caminho_db: &Path, antes: bool) -> Resultado<Feito> {
     let conn = abrir_conexao(caminho_db)?;
     let r = fazer_com(&conn, caminho_db, antes);
     // A3: no banco com defeito nada é gravado (nem a situação do backup).
-    if banco::defeito(caminho_db).is_none() {
+    if estrutura::defeito(caminho_db).is_none() {
         anotar(&conn, &r)?;
     }
     r
@@ -1298,7 +1309,7 @@ fn fazer_com_reserva(
     // FALHA-06: o banco de origem também é conferido. Com defeito, o backup
     // é feito assim mesmo (pode ser o que sobrou de bom), mas sai como erro
     // ("não íntegro") e os backups antigos não são apagados.
-    let defeito_na_origem = banco::conferir_integridade(conn).err().map(|e| e.to_string());
+    let defeito_na_origem = estrutura::conferir_integridade(conn).err().map(|e| e.to_string());
 
     // 1. Foto do banco.
     let foto = tmp.0.join("rustinho.db");
@@ -1344,19 +1355,19 @@ fn fazer_com_reserva(
     // depois do zip: o que entrasse no meio contaria como coberto sem estar na cópia).
     // A cópia de um banco com defeito é só para o suporte: nunca conta como proteção, e nada é gravado nele (A3).
     // B1 da R2: também o banco marcado com defeito por outra conferência (o modo seguro), mesmo com o `quick_check` bom.
-    let seq_da_foto: Option<i64> = if copia_bruta || defeito_na_origem.is_some() || banco::defeito(caminho_db).is_some()
-    {
-        None
-    } else {
-        Connection::open_with_flags(&foto, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok().and_then(|f| {
-            f.query_row(
-                "SELECT COALESCE(MAX(seq), 0) FROM alteracao WHERE dispositivo = ?1",
-                [config::ler(conn, "dispositivo_id").ok().flatten().unwrap_or_default()],
-                |l| l.get(0),
-            )
-            .ok()
-        })
-    };
+    let seq_da_foto: Option<i64> =
+        if copia_bruta || defeito_na_origem.is_some() || estrutura::defeito(caminho_db).is_some() {
+            None
+        } else {
+            Connection::open_with_flags(&foto, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok().and_then(|f| {
+                f.query_row(
+                    "SELECT COALESCE(MAX(seq), 0) FROM alteracao WHERE dispositivo = ?1",
+                    [config::ler(conn, "dispositivo_id").ok().flatten().unwrap_or_default()],
+                    |l| l.get(0),
+                )
+                .ok()
+            })
+        };
     let estrutura: i64 = conn.query_row("PRAGMA user_version", [], |l| l.get(0))?;
     let info = Info {
         versao: crate::VERSAO.into(),
@@ -1584,15 +1595,15 @@ fn abrir(arquivo: &Path, como: &Como, tmp: &Temporaria) -> Resultado<(PathBuf, I
     // T071 (AUD-A-1): a mesma conferência da abertura (N01), pelo conteúdo, antes de qualquer troca. Um backup
     // de outra linha de versões (como a 0.9.18-dev.3) passava, trocava o banco e na abertura seguinte o Rustinho
     // não abria mais. O de uma versão mais nova continua com a recusa própria, em quem restaura.
-    if usize::try_from(estrutura).is_ok_and(|v| v <= banco::versao_da_estrutura()) {
-        match banco::conferir_linhagem(&db) {
+    if usize::try_from(estrutura).is_ok_and(|v| v <= estrutura::versao_da_estrutura()) {
+        match estrutura::conferir_linhagem(&db) {
             Ok(()) => {}
             // 010 (T002, D8): uma cópia de antes da Beta (com dados) tem o texto próprio, e não o de "outra linha".
-            Err(Erro::Validacao { campo: Some(c), .. }) if c == banco::CAMPO_ANTES_DA_BETA => {
+            Err(Erro::Validacao { campo: Some(c), .. }) if c == estrutura::CAMPO_ANTES_DA_BETA => {
                 crate::registro::anotar(&format!(
                     "backup recusado, sem nada mudado: a estrutura {estrutura} é de antes da Beta"
                 ));
-                return Err(Erro::campo(banco::CAMPO_ANTES_DA_BETA, TEXTO_COPIA_ANTES_DA_BETA));
+                return Err(Erro::campo(estrutura::CAMPO_ANTES_DA_BETA, TEXTO_COPIA_ANTES_DA_BETA));
             }
             Err(_) => {
                 crate::registro::anotar(&format!(
@@ -1709,7 +1720,7 @@ pub fn esta_na_hora(conn: &Connection, caminho_db: Option<&Path>) -> Resultado<b
 pub fn automatico(caminho_db: PathBuf) {
     // A3: banco com defeito (modo seguro): nada automático. Nem com o banco
     // trocado por uma restauração que não terminou (0.9.18).
-    if banco::defeito(&caminho_db).is_some() || banco::restauracao_pela_metade(&caminho_db) {
+    if estrutura::defeito(&caminho_db).is_some() || estrutura::restauracao_pela_metade(&caminho_db) {
         return;
     }
     std::thread::spawn(move || {
@@ -1730,12 +1741,12 @@ pub fn automatico(caminho_db: PathBuf) {
 /// dele: o backup do dia (a cópia e o envio dela) não o segura. Depois de uma falha, espera mais a cada vez (até 15
 /// min). O erro fica anotado no cofre.
 pub fn cofre_automatico(caminho_db: PathBuf) {
-    if banco::defeito(&caminho_db).is_some() || banco::restauracao_pela_metade(&caminho_db) {
+    if estrutura::defeito(&caminho_db).is_some() || estrutura::restauracao_pela_metade(&caminho_db) {
         return;
     }
     std::thread::spawn(move || {
         let Some(_vez) = VezDoCofre::pegar() else { return };
-        if banco::restauracao_pela_metade(&caminho_db) {
+        if estrutura::restauracao_pela_metade(&caminho_db) {
             return;
         }
         let Ok(conn) = abrir_conexao(&caminho_db) else { return };
@@ -1777,7 +1788,7 @@ pub fn agora(caminho_db: PathBuf) -> Resultado<()> {
         let Ok(conn) = abrir_conexao(&caminho_db) else { return };
         let r = fazer_com(&conn, &caminho_db, false);
         // A3: no banco com defeito, só a cópia para o suporte; nada gravado nele.
-        if banco::defeito(&caminho_db).is_none() {
+        if estrutura::defeito(&caminho_db).is_none() {
             let _ = anotar(&conn, &r);
         }
         if r.is_ok() {
@@ -1793,7 +1804,7 @@ pub fn ao_fechar(caminho_db: &Path) -> Resultado<bool> {
     // A3: banco com defeito (modo seguro): não faz cópia ao fechar. Nem do
     // banco trocado por uma restauração que não terminou (0.9.18): ela
     // termina ao abrir, e só então o banco é o da loja de novo.
-    if banco::defeito(caminho_db).is_some() || banco::restauracao_pela_metade(caminho_db) {
+    if estrutura::defeito(caminho_db).is_some() || estrutura::restauracao_pela_metade(caminho_db) {
         return Ok(false);
     }
     // O cofre antes da cópia: o último minuto de vendas vai para o Drive.
@@ -2407,9 +2418,9 @@ pub fn restaurar_por(
         (None, _)
             if beta_ou_vazio
                 && tipo_do_arquivo(&local).is_some_and(|t| t < 4)
-                && !banco::estruturas_antigas_no_teste() =>
+                && !estrutura::estruturas_antigas_no_teste() =>
         {
-            return Err(Erro::campo(banco::CAMPO_ANTES_DA_BETA, TEXTO_COPIA_ANTES_DA_BETA));
+            return Err(Erro::campo(estrutura::CAMPO_ANTES_DA_BETA, TEXTO_COPIA_ANTES_DA_BETA));
         }
         (Some(c), Some(r)) if c.raiz.chave_loja != r.chave_loja => {
             return Err(Erro::validacao(TEXTO_COPIA_DE_OUTRA_LOJA));
@@ -2443,7 +2454,7 @@ pub fn restaurar_por(
         // B4 da revisão intermediária (G5 na leitura): cada conta do cabeçalho é uma conta do banco de dentro, com a
         // mesma chave própria.
         let dentro = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        banco::registrar_funcoes(&dentro)?;
+        estrutura::registrar_funcoes(&dentro)?;
         let contas_de_dentro = crate::troca::protocolo4::guardado::contas(&dentro, &c.raiz)?;
         drop(dentro);
         let bate =
@@ -2452,7 +2463,7 @@ pub fn restaurar_por(
             return Err(Erro::validacao(TEXTO_COPIA_ESTRAGADA));
         }
     }
-    if info.estrutura as usize > banco::versao_da_estrutura() {
+    if info.estrutura as usize > estrutura::versao_da_estrutura() {
         return Err(Erro::validacao("Esse backup é de uma versão mais nova do Rustinho. Atualize o Rustinho antes."));
     }
 
@@ -2472,7 +2483,7 @@ pub fn restaurar_por(
         // nesses dois casos).
         let sem_contas = !raiz_ilegivel && tipo4::montar(conn)?.is_some_and(|c| c.contas.is_empty());
         let r = fazer_com_reserva(conn, c, true, if raiz_ilegivel || sem_contas { cabecalho.as_ref() } else { None });
-        if banco::defeito(c).is_none() {
+        if estrutura::defeito(c).is_none() {
             anotar(conn, &r)?;
         }
         // 010 (T024a, ponto n; E-99, B-2): a tela recebe a frase simples. O detalhe do erro do programa e do banco vai
@@ -2539,7 +2550,7 @@ pub fn restaurar_por(
         if queda_de_teste::agora("falhar_ao_terminar") {
             return Err(Erro::Interno("falha simulada ao terminar (teste)".into()));
         }
-        banco::migrar(conn)?;
+        estrutura::migrar(conn)?;
         let tx = conn.transaction()?;
         crate::operacoes::reconciliar_antigas(&tx)?;
         tx.commit()?;
@@ -2551,10 +2562,10 @@ pub fn restaurar_por(
         // O banco já é o do backup, mas o que é deste computador (nome,
         // identidade, contadores da troca de dados) ainda não voltou. A marca
         // fica: ao abrir de novo, a restauração termina (D-08). Até lá a troca
-        // de dados não usa este banco (`banco::restauracao_pela_metade`).
+        // de dados não usa este banco (`estrutura::restauracao_pela_metade`).
         crate::registro::anotar(&format!("restauração: o banco foi trocado, mas não deu para terminar: {e}"));
         // 010 (T024a, ponto o): a frase pura (o detalhe já foi ao registro, logo acima).
-        return Err(Erro::validacao(banco::RESTAURACAO_PELA_METADE));
+        return Err(Erro::validacao(estrutura::RESTAURACAO_PELA_METADE));
     }
     #[cfg(test)]
     if queda_de_teste::agora("antes_de_tirar_a_marca") {
@@ -2577,7 +2588,7 @@ const CHAVE_DA_TROCA: &str = "restauracao_troca";
 /// antiga, os gatilhos ficam parados enquanto grava).
 fn marcar_banco_que_entra(db: &Path, troca: &str) -> Resultado<()> {
     let c = Connection::open(db)?;
-    banco::registrar_funcoes(&c)?;
+    estrutura::registrar_funcoes(&c)?;
     let tem_estado: bool = c.query_row(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sync_estado')",
         [],
@@ -3165,7 +3176,7 @@ pub(crate) mod testes {
         assert!(!chaves.contains(&crate::fiscal::CHAVE_CATALOGO), "{chaves:?}");
         assert!(!chaves.contains(&crate::fiscal::CHAVE_PULADAS), "{chaves:?}");
     }
-    use crate::banco::Banco;
+    use crate::banco::{self, Banco};
 
     /// Restaurar usa a vez única do backup: um teste desses de cada vez.
     pub(super) static UM_POR_VEZ: Mutex<()> = Mutex::new(());
@@ -4000,6 +4011,49 @@ pub(crate) mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    /// 017 (T007; desenho v2 §4.4): a cópia de segurança continua abrindo com o código da época dela, mesmo depois de o
+    /// gerente trocar o código; a de depois, só com o novo. As marcas do computador que fez a cópia não vão junto.
+    #[test]
+    fn codigo_antigo_ainda_abre_copia_antiga() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        use crate::troca::protocolo4::codigo;
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("beta-codigo-trocado");
+        let (ca, a, ana, velho) = beta_loja(&pasta, "a");
+        let de_antes = fazer(&ca, false).unwrap().arquivo;
+        let aberta = acao::abrir(&a.conn, "1111", Quem::SoDoUsuario(&ana)).unwrap();
+        let novo = codigo::preparar(&a.conn, &aberta, None).unwrap();
+        assert!(codigo::gravar(&a.conn, &novo).unwrap());
+        codigo::anotar_erro(&a.conn, "Ana").unwrap();
+        drop(aberta);
+        let marcas = |b: &Banco| -> i64 {
+            let sql =
+                "SELECT COUNT(*) FROM config WHERE chave LIKE 'codigo_erros:%' OR chave LIKE 'codigo_mostrado:%' \
+                       OR chave LIKE 'meu_codigo:%'";
+            b.conn.query_row(sql, [], |l| l.get(0)).unwrap()
+        };
+        assert_eq!(marcas(&a), 3);
+        // Duas cópias no mesmo segundo teriam o mesmo nome.
+        let guardada = pasta.join("de-antes.rbk");
+        std::fs::copy(&de_antes, &guardada).unwrap();
+        let de_antes = guardada.display().to_string();
+        let de_depois = fazer(&ca, false).unwrap().arquivo;
+        let novo = novo.para_mostrar();
+        for (nome, copia, abre, nao_abre) in
+            [("antes", &de_antes, &velho, &novo), ("depois", &de_depois, &novo, &velho)]
+        {
+            let (cb, mut b) = beta_vazio(&pasta, nome);
+            let e = restaurar(&mut b.conn, Some(&cb), copia, false, nao_abre).unwrap_err();
+            assert_eq!(e.para_a_tela().as_str(), TEXTO_SENHA_DA_COPIA_ERRADA, "{nome}");
+            restaurar(&mut b.conn, Some(&cb), copia, false, abre).unwrap_or_else(|e| panic!("{nome}: {e}"));
+            let b = Banco::abrir(&cb).unwrap();
+            assert_eq!(marcas(&b), 0, "{nome}: as marcas são do computador que fez a cópia");
+            assert!(codigo::abrir(&b.conn, "Ana", abre).unwrap().is_some(), "{nome}: e entra com o código da época");
+        }
+        drop(a);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// 010 (T005 P6, §7): uma cópia de segurança de verdade da 0.9.18 (gerada pela versão publicada; veja
     /// `tests/amostras_beta/LEIA-ME.md`) é recusada sem abrir o corpo, num computador vazio e num da Beta, com o texto
     /// das cópias; nada muda, e as boas-vindas não a listam.
@@ -4022,7 +4076,7 @@ pub(crate) mod testes {
         for (nome, conn, caminho) in [("vazio", &mut v.conn, &cv), ("da Beta", &mut a.conn, &ca)] {
             // Sem abrir o corpo: a senha nem é conferida (com a certa ou a errada, a recusa é a mesma).
             let e = restaurar(conn, Some(caminho), &copia.display().to_string(), false, "senha errada").unwrap_err();
-            assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{nome}: {e}");
+            assert_eq!(e.nome_do_campo(), Some(estrutura::CAMPO_ANTES_DA_BETA), "{nome}: {e}");
             assert_eq!(e.to_string(), TEXTO_COPIA_ANTES_DA_BETA, "{nome}");
         }
         assert_eq!(crate::usuarios::quantidade(&v.conn).unwrap(), 0, "o vazio continua vazio");
@@ -4053,7 +4107,7 @@ pub(crate) mod testes {
         for (nome, conn, caminho) in [("vazio", &mut v.conn, &cv), ("da Beta", &mut a.conn, &ca)] {
             for senha in ["1234", "senha errada"] {
                 let e = restaurar(conn, Some(caminho), &copia.display().to_string(), false, senha).unwrap_err();
-                assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{nome}, {senha}: {e}");
+                assert_eq!(e.nome_do_campo(), Some(estrutura::CAMPO_ANTES_DA_BETA), "{nome}, {senha}: {e}");
                 assert_eq!(e.to_string(), TEXTO_COPIA_ANTES_DA_BETA, "{nome}, {senha}");
             }
         }
@@ -4250,10 +4304,90 @@ pub(crate) mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    /// A cópia que a versão de antes fez (esta versão não faz: a conferência recusa a estrutura).
+    fn copia_de_antes(caminho: &Path) -> String {
+        let _antigas = banco::estruturas_antigas_neste_teste();
+        fazer(caminho, false).unwrap().arquivo
+    }
+
+    /// 0.9.20 (peças e preços; decisão do proprietário de 19/12/2026): a loja em `caminho` e a `copia` dela são de antes
+    /// da estrutura 44. Fora da guarda dos testes (o caminho de produção), as duas são recusadas com o texto próprio, e
+    /// nada muda: nem o arquivo da loja, nem o computador vazio que ia receber a cópia.
+    fn recusadas_por_serem_de_antes(pasta: &Path, caminho: &Path, copia: &str) {
+        let bytes = std::fs::read(caminho).unwrap();
+        let Err(e) = Banco::abrir(caminho) else { panic!("a loja de antes abriu") };
+        assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{e}");
+        assert!(std::fs::read(caminho).unwrap() == bytes, "a loja de antes continua igual, byte a byte");
+        assert!(!da_beta(Path::new(copia)), "as boas-vindas não a listam");
+        let (cv, mut v) = beta_vazio(pasta, "vazio-que-recusa");
+        let e = restaurar(&mut v.conn, Some(&cv), copia, false, "1111").unwrap_err();
+        assert_eq!(
+            (e.nome_do_campo(), e.to_string().as_str()),
+            (Some(banco::CAMPO_ANTES_DA_BETA), TEXTO_COPIA_ANTES_DA_BETA)
+        );
+        assert_eq!(crate::usuarios::quantidade(&v.conn).unwrap(), 0, "o vazio continua vazio");
+    }
+
+    /// 0.9.20 (peças e preços): a loja e a cópia da estrutura 43 (a da 0.9.20-dev.2) não abrem nesta versão, com o texto
+    /// próprio e sem mudar nada. A cópia desta versão leva e devolve os preços, a proteção e o lucro dos serviços.
+    #[test]
+    fn a_copia_de_antes_da_44_e_recusada_e_a_da_44_devolve_os_precos() {
+        let _trava = um_por_vez();
+        let pasta = pasta_teste("precos-44");
+        let antiga = pasta.join("antiga").join("rustinho.db");
+        std::fs::create_dir_all(antiga.parent().unwrap()).unwrap();
+        let mut conn = Connection::open(&antiga).unwrap();
+        banco::registrar_funcoes(&conn).unwrap();
+        banco::migrar_ate(&mut conn, 43).unwrap();
+        config::gravar(&conn, "dispositivo_id", "caixa-43").unwrap();
+        let b = Banco { conn, dispositivo: "caixa-43".into(), caminho: Some(antiga.clone()), defeito: None };
+        crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 43", "1111");
+        let copia = copia_de_antes(&antiga);
+        drop(b);
+        recusadas_por_serem_de_antes(&pasta, &antiga, &copia);
+
+        let (ca, a, ana, _) = beta_loja(&pasta, "a");
+        a.conn.execute("UPDATE tabela_preco SET lucro_servico = 5000 WHERE numero = 1", []).unwrap();
+        for (nome, preco) in [("Filtro", ""), ("Pastilha", "15,00")] {
+            let mut f = crate::produtos::ficha_nova(&a.conn).unwrap();
+            f.nome = nome.into();
+            f.custo = "10,00".into();
+            f.precos[0].preco = preco.into();
+            crate::produtos::salvar(&a.conn, &a.dispositivo, &ana, &f).unwrap();
+        }
+        a.conn.execute("UPDATE produto_preco SET geracao = 2 WHERE protegido = 1", []).unwrap();
+        let ler = |c: &Connection| -> Vec<String> {
+            c.prepare(
+                "SELECT p.nome || ' ' || tabela || ' ' || ifnull(preco, '-') || ' ' || ifnull(lucro, '-') || ' ' || protegido
+                        || ' ' || geracao || ' ' || t.lucro_servico
+                   FROM produto_preco JOIN produto p ON p.id = produto_id JOIN tabela_preco t ON t.numero = 1
+                  ORDER BY p.nome, tabela",
+            )
+            .unwrap()
+            .query_map([], |l| l.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let antes = ler(&a.conn);
+        assert_eq!(
+            antes[..3],
+            ["Filtro 1 2000 10000 0 0 5000", "Pastilha 1 1500 5000 1 2 5000", "Pastilha 2 - - 1 2 5000"]
+        );
+        assert_eq!(antes.len(), 6);
+        let copia = fazer(&ca, false).unwrap().arquivo;
+        drop(a);
+        let (cv, mut v) = beta_vazio(&pasta, "vazio");
+        restaurar(&mut v.conn, Some(&cv), &copia, false, "1111").unwrap();
+        drop(v);
+        assert_eq!(ler(&Banco::abrir(&cv).unwrap().conn), antes);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
     /// 010 (T020, §10.6 item 14c; B-18): uma loja da estrutura 35 (sem a `loja_livres`), com dados, sobe para a 36 sem
     /// mudar nada do que existia (as tabelas de antes ficam iguais, linha a linha), e uma cópia feita na 35 restaura
     /// num computador da 36: a cópia migra e abre, e a `loja_livres` nasce vazia (nenhuma ação livre até um gerente
-    /// salvar).
+    /// salvar). 0.9.20: desde a 44 a loja de antes é recusada fora dos testes; a subida é conferida sob a guarda deles.
     #[test]
     fn t020_a_0036_e_a_copia_da_estrutura_35() {
         let _trava = um_por_vez();
@@ -4290,8 +4424,21 @@ pub(crate) mod testes {
                         .collect::<Result<_, _>>()
                         .unwrap();
                     assert!(!colunas.is_empty(), "a tabela {t} tem colunas");
+                    // As colunas que nascem depois da 35 (0043 e 0044) ficam fora da foto.
                     if t == "trabalho" {
                         colunas.retain(|c| c != "exige_conferencia");
+                    }
+                    if t == "tabela_preco" {
+                        colunas.retain(|c| c != "lucro_servico");
+                    }
+                    if t == "produto_preco" {
+                        colunas.retain(|c| c != "protegido" && c != "geracao");
+                    }
+                    // 0046 (os preços na troca): o que cada alteração, feita ou guardada, leva a mais.
+                    if t == "alteracao" || t == "sync_pendencia" {
+                        colunas.retain(|c| {
+                            !["precedencia", "grupo_posicao", "grupo_total", "esquema"].contains(&c.as_str())
+                        });
                     }
                     let expr =
                         colunas.iter().map(|k| format!("quote(\"{k}\")")).collect::<Vec<_>>().join(" || ',' || ");
@@ -4313,23 +4460,33 @@ pub(crate) mod testes {
         // `trabalho.anotado`).
         // 016 T030: e a 0038 sai (as `xml_lote*` e a pendência volta ao texto da 0024, com as 39 colunas de antes e
         // os dois índices), pelo texto que a estrutura 35 tem de fato.
-        let textos_35: Vec<String> = {
+        // 0.9.20 (0044): a `produto_preco` volta ao texto da 0001 e a `tabela_preco` perde o lucro dos serviços.
+        // 0.9.20 (0046): a `sync_pendencia` volta ao texto da 0023, e a `alteracao` perde as três colunas novas.
+        let (textos_35, precos_35, guardadas_35): (Vec<String>, String, Vec<String>) = {
             let mut c35 = Connection::open_in_memory().unwrap();
             c35.pragma_update(None, "foreign_keys", true).unwrap();
-            crate::banco::registrar_funcoes(&c35).unwrap();
-            crate::banco::migrar_ate(&mut c35, 35).unwrap();
-            let textos: Vec<String> = c35
-                .prepare(
-                    "SELECT sql FROM sqlite_master WHERE tbl_name = 'xml_pendencia_identificacao' AND sql IS NOT NULL
-                      ORDER BY type = 'index', name",
+            estrutura::registrar_funcoes(&c35).unwrap();
+            estrutura::migrar_ate(&mut c35, 35).unwrap();
+            let textos_de = |tabela: &str| -> Vec<String> {
+                c35.prepare(
+                    "SELECT sql FROM sqlite_master WHERE tbl_name = ?1 AND sql IS NOT NULL ORDER BY type = 'index', name",
                 )
                 .unwrap()
-                .query_map([], |l| l.get(0))
+                .query_map([tabela], |l| l.get(0))
                 .unwrap()
                 .collect::<Result<_, _>>()
+                .unwrap()
+            };
+            let textos = textos_de("xml_pendencia_identificacao");
+            let guardadas = textos_de("sync_pendencia");
+            let precos: String = c35
+                .query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'produto_preco'", [], |l| {
+                    l.get(0)
+                })
                 .unwrap();
-            textos
+            (textos, precos, guardadas)
         };
+        assert_eq!(guardadas_35.len(), 2, "a alteração guardada da 35: a tabela e o índice");
         assert_eq!(textos_35.len(), 3, "a pendência da 35: a tabela e os dois índices");
         let colunas_35 = "id, fornecedor_documento, fornecedor_nome, fornecedor_id, chave_nfe, numero_nfe, \
              emissao_nfe, codigo_fornecedor, codigo_compacto, gtin_comercial, origem_comercial, gtin_tributavel, \
@@ -4349,9 +4506,33 @@ pub(crate) mod testes {
             ))
             .unwrap();
         a.conn
+            .execute_batch(&format!(
+                "CREATE TABLE precos_de_volta AS SELECT produto_id, tabela, preco, lucro FROM produto_preco;
+                 DROP TABLE produto_preco;
+                 {precos_35};
+                 INSERT INTO produto_preco SELECT * FROM precos_de_volta;
+                 DROP TABLE precos_de_volta;
+                 DROP INDEX alteracao_preco;
+                 ALTER TABLE alteracao DROP COLUMN precedencia;
+                 ALTER TABLE alteracao DROP COLUMN grupo_posicao;
+                 ALTER TABLE alteracao DROP COLUMN grupo_total;
+                 DROP TABLE sync_pendencia;
+                 {guardadas_35};
+                 DROP TRIGGER sync_tabela_preco_i; DROP TRIGGER sync_tabela_preco_u; DROP TRIGGER sync_tabela_preco_d;
+                 ALTER TABLE tabela_preco DROP COLUMN lucro_servico;",
+                guardadas_35 = guardadas_35.join(";\n")
+            ))
+            .unwrap();
+        a.conn
             .execute_batch(
                 "DROP TABLE loja_livres; DROP TABLE produto_apagado; DROP TABLE caixa_fechamento_venda;
+                 DROP TABLE lembranca_tela; DROP TABLE aviso_dispensado; DROP TABLE trabalho_motivo;
+                 DROP TABLE conta_uso;
+                 DELETE FROM alteracao WHERE tabela = 'conta_uso';
+                 DELETE FROM config WHERE chave = 'sync_inicio:conta_uso';
                  DROP TRIGGER sync_trabalho_i; DROP TRIGGER sync_trabalho_u; DROP TRIGGER sync_trabalho_d;
+                 DROP TRIGGER trabalho_motivo_sai_junto;
+                 ALTER TABLE sync_par DROP COLUMN relogio_ms;
                  DELETE FROM alteracao WHERE tabela = 'trabalho';
                  DELETE FROM config WHERE chave = 'sync_inicio:trabalho';
                  DROP TABLE trabalho_linhagem;
@@ -4380,20 +4561,44 @@ pub(crate) mod testes {
             )
             .unwrap();
         // A cópia antes da foto (ela pode gravar registros dela; a foto é do banco que a 0036 vai encontrar).
-        let copia_35 = fazer(&ca, false).unwrap().arquivo;
+        let copia_35 = copia_de_antes(&ca);
         let antes = tabelas(&a.conn);
         assert!(antes.iter().any(|(t, l)| t == "usuario" && !l.is_empty()), "a comparação tem linhas de verdade");
         drop(a);
+        recusadas_por_serem_de_antes(&pasta, &ca, &copia_35);
+        let _antigas = banco::estruturas_antigas_neste_teste();
         // Abrir migra para a 36: o que existia fica igual, e a `loja_livres` nasce vazia.
         let a = Banco::abrir(&ca).unwrap();
         let v: i64 = a.conn.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
-        assert_eq!(v as usize, crate::banco::versao_da_estrutura());
+        assert_eq!(v as usize, estrutura::versao_da_estrutura());
         // 016 T081 F4: a abertura grava a marca `sync_inicio:trabalho` (a `trabalho` passou a viajar, e as linhas
         // dela viram alteração uma vez); é a única linha nova esperada.
         let mut depois = tabelas(&a.conn);
         // 016 (B1): a `trabalho_conclusao` nasce vazia na mesma migração, com a marca dela. T079 (0041): as três
-        // tabelas do corretor também nascem vazias, com as marcas delas.
+        // tabelas do corretor também nascem vazias, com as marcas delas. 024 (0045 e 0047): as três primeiras também, sem
+        // marca (são só deste computador). A `conta_uso` (0048) nasce com uma linha para cada cadastro, conferida à parte.
+        let uso = depois.iter().position(|(t, _)| t == "conta_uso").map(|i| depois.remove(i).1).unwrap();
+        let cadastros = &antes.iter().find(|(t, _)| t == "usuario").unwrap().1;
+        assert_eq!(uso.len(), cadastros.len(), "a contagem dos dias sem uso começa para todos: {uso:?}");
+        assert!(uso.iter().all(|l| l.contains("'inicio'")), "{uso:?}");
+        for (t, linhas) in depois.iter_mut().filter(|(t, _)| t == "alteracao" || t == "config") {
+            let marca = if t == "config" { "'sync_inicio:conta_uso'," } else { "'conta_uso'" };
+            let quantas = linhas.len();
+            linhas.retain(|l| !l.contains(marca));
+            let esperadas = if t == "config" { 1 } else { uso.len() };
+            assert_eq!(quantas - linhas.len(), esperadas, "{t}: cada linha vai uma vez para os outros caixas");
+        }
+        // A numeração das alterações andou só por essas linhas.
+        let numeros = depois.iter_mut().filter(|(t, _)| t == "sqlite_sequence").flat_map(|(_, linhas)| linhas);
+        for linha in numeros {
+            if let Some(n) = linha.strip_prefix("'alteracao',") {
+                *linha = format!("'alteracao',{}", n.parse::<usize>().unwrap() - uso.len());
+            }
+        }
         let nascem_vazias = [
+            "aviso_dispensado",
+            "trabalho_motivo",
+            "lembranca_tela",
             "trabalho_linhagem",
             "trabalho_conclusao",
             "vocabulario_uso",
@@ -4429,8 +4634,8 @@ pub(crate) mod testes {
         let pasta = pasta_teste("t092-b2-36");
         let caminho = pasta.join("rustinho.db");
         let mut antiga = Connection::open(&caminho).unwrap();
-        banco::registrar_funcoes(&antiga).unwrap();
-        banco::migrar_ate(&mut antiga, 36).unwrap();
+        estrutura::registrar_funcoes(&antiga).unwrap();
+        estrutura::migrar_ate(&mut antiga, 36).unwrap();
         config::gravar(&antiga, "dispositivo_id", "caixa-b2").unwrap();
         let mut b =
             Banco { conn: antiga, dispositivo: "caixa-b2".into(), caminho: Some(caminho.clone()), defeito: None };
@@ -4486,8 +4691,11 @@ pub(crate) mod testes {
         }
         tx.commit().unwrap();
         let contar = |c: &Connection, sql: &str| c.query_row(sql, [], |l| l.get::<_, i64>(0)).unwrap();
-        let copia = fazer(&caminho, false).unwrap().arquivo;
+        let copia = copia_de_antes(&caminho);
         drop(b);
+        // 0.9.20: desde a 44 esta loja é recusada fora dos testes; a subida é conferida sob a guarda deles.
+        recusadas_por_serem_de_antes(&pasta, &caminho, &copia);
+        let _antigas = banco::estruturas_antigas_neste_teste();
 
         let mut b = Banco::abrir(&caminho).unwrap();
         assert_eq!(contar(&b.conn, "SELECT COUNT(*) FROM operacao_feita"), 0, "a limpeza veio depois");
@@ -4749,7 +4957,7 @@ pub(crate) mod testes {
         drop(a);
         let mut a = Banco::abrir(&ca).unwrap();
         let e = restaurar(&mut a.conn, Some(&ca), &velha.display().to_string(), false, "senha errada").unwrap_err();
-        assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA), "{e}");
+        assert_eq!(e.nome_do_campo(), Some(estrutura::CAMPO_ANTES_DA_BETA), "{e}");
         drop(a);
         let mut a = Banco::abrir(&ca).unwrap();
         restaurar(&mut a.conn, Some(&ca), &copia, false, "1111").expect("a restauração é o remédio");
@@ -4861,7 +5069,7 @@ pub(crate) mod testes {
         std::fs::write(&db_tmp, &partes.iter().find(|(n, _)| n == "rustinho.db").unwrap().1).unwrap();
         {
             let c = Connection::open(&db_tmp).unwrap();
-            banco::registrar_funcoes(&c).unwrap();
+            estrutura::registrar_funcoes(&c).unwrap();
             crate::dados::excecao::com_excecao(&c, || Ok(c.execute(sql, [])?)).unwrap();
             c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;").unwrap();
         }
@@ -4972,7 +5180,7 @@ pub(crate) mod testes {
         assert_eq!(tipo_do_arquivo(&copia_o), Some(3));
         let copia_o = copia_o.display().to_string();
         let e = restaurar(&mut a.conn, Some(&ca), &copia_o, false, "1234").unwrap_err();
-        assert_eq!(e.nome_do_campo(), Some(banco::CAMPO_ANTES_DA_BETA));
+        assert_eq!(e.nome_do_campo(), Some(estrutura::CAMPO_ANTES_DA_BETA));
         assert_eq!(e.to_string(), TEXTO_COPIA_ANTES_DA_BETA);
         let _ = std::fs::remove_dir_all(&pasta);
     }
@@ -5846,7 +6054,13 @@ pub(crate) mod testes {
         let casos: Vec<(K, String)> = vec![
             (K::StorageFull, com("o disco está cheio")),
             (K::QuotaExceeded, com("o disco está cheio")),
-            (K::FileTooLarge, com("o disco está cheio")),
+            (
+                K::FileTooLarge,
+                "Não deu para gravar o backup na pasta “backups”: o arquivo é grande demais. Este disco não aceita um \
+                 arquivo desse tamanho, mesmo com espaço livre. Use outro pen drive ou disco, ou escolha outra pasta em \
+                 Configurações › Backup."
+                    .into(),
+            ),
             (K::PermissionDenied, com("sem permissão para usar a pasta")),
             (K::NotFound, com("a pasta não foi encontrada")),
             (K::ReadOnlyFilesystem, com("o disco só deixa ler")),
@@ -6362,9 +6576,17 @@ pub(crate) mod testes {
                 "Libere espaço neste computador e tente de novo.",
             ),
         ] {
-            for k in [K::StorageFull, K::QuotaExceeded, K::FileTooLarge] {
+            for k in [K::StorageFull, K::QuotaExceeded] {
                 assert_eq!(frase_de_disco(&onde, k).to_string(), format!("{inicio}: o disco está cheio. {libere}"));
             }
+            // O arquivo grande demais não pede para liberar espaço (não resolve): o conselho é avisar o suporte.
+            assert_eq!(
+                frase_de_disco(&onde, K::FileTooLarge).to_string(),
+                format!(
+                    "{inicio}: o arquivo é grande demais. O disco deste computador não aceita um arquivo desse tamanho, \
+                     mesmo com espaço livre. Avise o suporte."
+                )
+            );
             assert_eq!(
                 frase_de_disco(&onde, K::PermissionDenied).to_string(),
                 format!("{inicio}: sem permissão para usar a pasta. {T024A_TENTE}")

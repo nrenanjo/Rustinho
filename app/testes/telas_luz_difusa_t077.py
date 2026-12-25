@@ -13,8 +13,9 @@ o fundo do próprio tema, e "claro por dentro" é a cor do papel do tema). Confe
       Estado, ao lado (antes: uma luz só, em volta da linha inteira);
   L2  a luz abraça a caixa do campo, sem o rótulo (altura de uma caixa, ≤ 48 px);
   L3  a luz é magenta (a cor do Rustinho), forte junto ao contorno;
-  L4  a borda é difusa: a luz cai aos poucos (2 px > 8 px > 16 px, ainda visível a 8 e a 16 px) e some antes de 40 px;
-      no roxo a curva da referência fica cheia até uns 8 px (2 px >= 8 px > 16 px);
+  L4  a borda é difusa: a luz cai aos poucos (2 px > 8 px > 16 px, ainda visível a 8 e a 16 px) e some antes de 40 px
+      (de 31 a 35 px o fundo fica igual, e dentro do campo de cima, a 44 px, não há luz); no roxo a curva da referência
+      fica cheia até uns 8 px (2 px >= 8 px > 16 px);
   L5  o campo aceso continua claro por dentro (sem o véu);
   L6  escolhendo o Estado, a luz dele apaga e a do CNPJ continua;
   L7  nenhum TypeError/ReferenceError no registro;
@@ -24,6 +25,7 @@ o fundo do próprio tema, e "claro por dentro" é a cor do papel do tema). Confe
 """
 
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -77,12 +79,24 @@ def faixa(im, rr, ret, d):
     return valores[len(valores) // 2]
 
 
+def raio_do_campo():
+    """O canto da caixa dos campos (Tema.medida.raioCampo no Tema.qml): 14 desde a 024 T067 (era 7)."""
+    with open(tema.TEMA_QML, encoding="utf-8") as f:
+        achado = re.search(r"readonly property int raioCampo:\s*(\d+)", f.read())
+    if not achado:
+        sys.exit("não achei no Tema.qml o canto dos campos (medida.raioCampo)")
+    return int(achado.group(1))
+
+
 def magenta_por_dentro(im, rr, ret, x0, x1):
-    """O maior "magenta" dentro da caixa `ret`, nas colunas x0..x1 (relativas à caixa), longe dos cantos arredondados."""
+    """O maior "magenta" dentro da caixa `ret`, nas colunas x0..x1 (relativas à caixa), longe dos cantos arredondados:
+    as linhas começam e acabam a um canto (`raio_do_campo`) das bordas de cima e de baixo. Mais perto, a coluna junto à
+    borda cai na curva do canto, onde fica o contorno magenta do próprio campo."""
     x, y, w, h = ret
+    folga = max(8, raio_do_campo())
     v = []
     for xx in range(int(x + x0), int(x + x1) + 1):
-        for yy in range(int(y + 8), int(y + h - 8) + 1, 3):
+        for yy in range(int(y + folga), int(y + h - folga) + 1, 3):
             v.append(magenta(im.getpixel(rr.ponto(xx, yy))))
     return max(v)
 
@@ -102,6 +116,13 @@ def claro_por_dentro(im, rr, ret):
 # 56 px acima da caixa, onde a luz já acabou (Tema.buscaAlcance é 30).
 TEMAS = (("de sempre", None), ("AMOLED", "dely_noite"), ("Cerejeira", "cerejeira"), ("Cerejeira noite", "cerejeira_noite"))
 LONGE = 56
+# Acima da caixa do CNPJ fica o campo "Nome da loja", com o contorno a 40 e 41 px da caixa (024 T067, campos de 44 px;
+# antes o contorno ficava a 38). A luz acaba a Tema.buscaAlcance (30 px): de 31 a 35 px, entre ela e o campo de cima,
+# o fundo fica igual (FIM_DA_LUZ); dentro do campo de cima, depois do contorno (DENTRO_DE_CIMA), não há luz, contra o
+# mesmo campo mais acima (LONGE). As medidas partem da luz, que pode ficar até 2,5 px acima da caixa (L1): por isso a
+# faixa para em 35 px, longe do contorno.
+FIM_DA_LUZ = tuple(range(31, 36))
+DENTRO_DE_CIMA = 44
 
 
 def papel(valor):
@@ -174,17 +195,19 @@ def rodar(res, fotos, nome_tema, valor_tema):
         if luz_cnpj is None:
             return False
         im = Image.open(foto).convert("RGB")
-        bruto = {d: faixa(im, rr, luz_cnpj, d) for d in (2, 8, 16, 40, LONGE)}
+        bruto = {d: faixa(im, rr, luz_cnpj, d) for d in (2, 8, 16, *FIM_DA_LUZ, DENTRO_DE_CIMA, LONGE)}
         fundo = 0 if valor_tema is None else bruto[LONGE]
-        m = {d: bruto[d] - fundo for d in (2, 8, 16, 40)}
-        print(f"{T}magenta acima do CNPJ (sobre o fundo {fundo}): {m}", flush=True)
+        m = {d: bruto[d] - fundo for d in (2, 8, 16, DENTRO_DE_CIMA)}
+        depois = [bruto[d] for d in FIM_DA_LUZ]
+        print(f"{T}magenta acima do CNPJ (sobre o fundo {fundo}): {m}; de 31 a 35 px: {depois}", flush=True)
         res.conferir(T + "L3 a luz é magenta, forte junto ao contorno", m[2] >= 25, f"medidas {m}, foto {foto}")
         res.conferir(T + "L4 a borda é difusa: cai aos poucos e some antes de 40 px",
                      # No roxo a curva da referência (Tema.buscaLuzEm, a mesma do halo da barra de pesquisa) fica cheia
                      # até uns 8 px e só depois cai: ali 2 px e 8 px podem empatar; nunca sobe.
                      (m[2] >= m[8] if valor_tema == "cerejeira" else m[2] > m[8]) and m[8] > m[16]
-                     and m[8] >= 0.2 * m[2] and m[16] >= 2 and abs(m[40]) <= 4,
-                     f"medidas {m}, foto {foto}")
+                     and m[8] >= 0.2 * m[2] and m[16] >= 2 and abs(m[DENTRO_DE_CIMA]) <= 4
+                     and max(depois) - min(depois) <= 2,
+                     f"medidas {m}, de 31 a 35 px {depois}, foto {foto}")
         dentro = claro_por_dentro(im, rr, luz_cnpj)
         # Claro por dentro = a cor do papel do tema, sem o véu (o véu do AMOLED tira 55%: de 20 para 9).
         alvo = sum(papel(valor_tema)) / 3

@@ -359,18 +359,17 @@ pub(super) fn aplicar_itens(
     let (mut criacoes, mut eventos, mut aprovacoes, mut retiradas) = (vec![], vec![], vec![], vec![]);
     let mut livres = vec![];
     for (tipo, json) in itens {
-        let lido = match tipo.as_str() {
-            "c" => Criacao::de_json(json).map(|c| criacoes.push(c)),
-            "e" => Evento::de_json(json).map(|e| eventos.push(e)),
-            "a" => Aprovacao::de_json(json).map(|x| aprovacoes.push(x)),
-            "x" => RetiradaLoja::de_json(json).map(|x| retiradas.push(x)),
-            "l" => Livres::de_json(json).map(|x| livres.push(x)),
-            _ => None,
-        };
-        // T023 (parecer 112, B-1): o item ilegível (formato ou tamanho) só fica fora; **não** vai à memória de recusas.
-        // Ninguém consulta a marca dele (a leitura recusa de novo, e barato), e milhares de itens de lixo expulsariam
-        // da memória as recusas úteis.
-        let _ = lido;
+        // T023 (parecer 112, B-1): o item ilegível (formato, tamanho ou tipo) só fica fora (o `de_json` devolve `None`, e
+        // o `extend` não põe nada); **não** vai à memória de recusas. Ninguém consulta a marca dele (a leitura recusa de
+        // novo, e barato), e milhares de itens de lixo expulsariam da memória as recusas úteis.
+        match tipo.as_str() {
+            "c" => criacoes.extend(Criacao::de_json(json)),
+            "e" => eventos.extend(Evento::de_json(json)),
+            "a" => aprovacoes.extend(Aprovacao::de_json(json)),
+            "x" => retiradas.extend(RetiradaLoja::de_json(json)),
+            "l" => livres.extend(Livres::de_json(json)),
+            _ => {}
+        }
     }
     // Fora da reserva, cada livres conhecido passa pelas assinaturas da loja e da conta.
     // A gravação confirma a vinculação da chave à conta válida. Se uma conta até então

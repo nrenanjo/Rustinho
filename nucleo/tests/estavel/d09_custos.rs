@@ -191,11 +191,23 @@ fn d09_3_compra_mostra_custo_sem_margem() {
         assert_ne!(peca["custoAtual"], "", "o custo da peça nova aparece na compra: {it}");
         assert!(peca.get("lucro").is_none() && peca.get("margem").is_none());
         // Regra: lucro sugerido de 100% → preço = 2 × custo, gravado com o %.
-        let (custo, preco, lucro) = gravado(&l, peca["id"].as_str().unwrap());
+        let id = peca["id"].as_str().unwrap();
+        let (custo, preco, lucro) = gravado(&l, id);
         assert!(custo > 0);
+        assert_eq!(custo, centavos(peca["custoAtual"].as_str().unwrap()));
         assert_eq!(lucro, Some(10_000));
-        assert_eq!(preco, crate::comum::centavos(peca["precoAtual"].as_str().unwrap()));
-        assert!((preco - 2 * custo).abs() <= 1, "preço {preco} para custo {custo}");
+        assert_eq!(preco, centavos(peca["precoAtual"].as_str().unwrap()));
+        assert_eq!(preco, 2 * custo);
+        let (aberto, a_mao): (bool, i64) = l
+            .conexao()
+            .query_row(
+                "SELECT preco_aberto, (SELECT count(*) FROM produto_preco WHERE produto_id = ?1 AND protegido)
+                 FROM produto WHERE id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((aberto, a_mao), (false, 0), "tem preço, e ninguém o digitou");
         // No cadastro, a mesma peça não mostra o custo ao caixa.
         sem_custos(&l.ok("produto_abrir", json!({ "id": peca["id"] })), "peça nova da compra");
     }
@@ -269,9 +281,20 @@ fn d09_4_regras_de_preco_pedem_o_gerente() {
     l.ok("config_salvar", cfg.clone());
     assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 10_000);
 
-    // O gerente muda: grava e fica na auditoria.
+    // O gerente muda. 0.9.20 (decisão de 20/12/2026): o lucro sugerido também refaz os preços das peças já
+    // cadastradas; por isso ele confere a prévia e digita a senha. Sem as duas, nada muda.
     l.entrar("Ana", SENHA_ANA);
+    let pecas = "SELECT COUNT(*) FROM produto_preco WHERE lucro = 30000";
+    assert_eq!(l.chamar("config_salvar", cfg.clone())["campo"], "previaPrecos");
+    let previa = l.ok("precos_previa", json!({ "acao": "mudar", "tabelas": cfg["tabelas"] }));
+    assert_eq!(previa["precisaConfirmar"], true, "{previa}");
+    cfg["previaPrecos"] = previa["previa"].clone();
+    assert_eq!(l.chamar("config_salvar", cfg.clone())["campo"], "precos");
+    assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 10_000);
+    assert_eq!(l.numero(pecas), 0);
+    liberar(&mut l, "config_salvar", &cfg);
     l.ok("config_salvar", cfg);
+    assert_eq!(l.numero(pecas), previa["alcancadas"].as_i64().unwrap() * 5, "as cinco tabelas de cada peça");
     assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 30_000);
     assert_eq!(l.numero("SELECT COUNT(*) FROM auditoria WHERE acao = 'precos.regras'"), 1);
     assert_eq!(l.ok("produto_novo", json!({}))["precos"][0]["lucro"], "300");
@@ -625,6 +648,15 @@ fn d09_6_relatorios_de_custo_continuam_fechados() {
 /// nova (já conferida pelo gerente), os itens para lançar e as peças.
 fn segunda_compra_das_mesmas_pecas(l: &mut Loja) -> (String, Vec<Value>, Vec<String>) {
     let primeira = crate::comum::lancar_compra_de_exemplo(l);
+    // As peças da primeira compra nasceram com o preço do lucro sugerido: é ele que a segunda compra mudaria.
+    let nota = l.ok("compra_abrir", json!({ "id": primeira }));
+    assert_eq!(nota["itens"].as_array().unwrap().len(), 3);
+    for item in nota["itens"].as_array().unwrap() {
+        let f = l.ok("produto_abrir", json!({ "id": item["peca"]["id"] }));
+        let preco = centavos(f["precos"][0]["preco"].as_str().unwrap());
+        assert!(preco > 0 && preco == 2 * centavos(f["custo"].as_str().unwrap()), "{f}");
+        assert_eq!((&f["precoAberto"], &f["precos"][0]["lucro"]), (&json!(false), &json!("100")));
+    }
     l.ok("compra_estornar", json!({ "id": primeira, "motivo": "teste" }));
     l.usuario_caixa("Bia", SENHA_BIA);
     l.entrar("Bia", SENHA_BIA);

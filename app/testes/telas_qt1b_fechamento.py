@@ -80,7 +80,8 @@ def roteiro(placar, fotos):
                rotulos.count("Gravada:") == 1 and rotulos.count("Não concluída:") == 1, f)
             ok("4: com o recebimento não concluído (nada gravado)", r.tem("Recebimento") and r.tem("nada foi gravado"), f)
             ok("4: oferece Ver vendas do caixa", r.tem_igual("Ver vendas do caixa"), f)
-            ok("4: diz que o que estava só na tela não foi guardado", r.tem("não foi guardado"), f)
+            ok("4: diz onde ficou o que foi guardado, sem prometer senha",
+               r.tem("está nos Rascunhos") and r.tem("Senhas nunca são guardadas"), f)
             # F-05 da revisão: minimizar pega (vira o quadrado), e abre de novo pelo quadrado.
             time.sleep(1.2)
             r.clicar(TITULO)  # um clique no corpo alterna aberta/minimizada

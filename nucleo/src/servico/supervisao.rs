@@ -52,6 +52,8 @@ const AVISO_DA_QUEDA: Duration = Duration::from_secs(30 * 60);
 pub struct Tarefa {
     pub quedas: usize,
     pub ultima_queda: Option<Instant>,
+    /// A hora dela no relógio: é o que distingue uma queda da outra, também depois de fechar e abrir.
+    pub ultima_queda_em: String,
     /// Parou de vez (quedas demais).
     pub parada: bool,
     /// Quantas cópias dela estão rodando agora (nunca mais que uma).
@@ -135,6 +137,12 @@ pub fn nome_para_tela(nome: &str) -> &'static str {
 pub(crate) fn provocar_queda(banco: &Path, nome: &'static str, vezes: usize) {
     let mut m = provocadas().lock().unwrap_or_else(|e| e.into_inner());
     *m.entry((banco.to_path_buf(), nome)).or_default() += vezes;
+}
+
+/// Só nos testes: deixa a tarefa `nome` deste banco numa situação, sem rodar nada.
+#[cfg(test)]
+pub(crate) fn fingir(banco: &Path, nome: &'static str, situacao: impl FnOnce(&mut Tarefa)) {
+    mexer(banco, nome, situacao)
 }
 
 #[cfg(test)]
@@ -286,6 +294,7 @@ pub fn supervisionar(
                 let total = mexer(&banco, nome, |t| {
                     t.quedas += 1;
                     t.ultima_queda = Some(agora);
+                    t.ultima_queda_em = crate::tempo::agora();
                     t.motivo = Some(motivo.clone());
                     t.quedas
                 });

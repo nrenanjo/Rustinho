@@ -37,50 +37,105 @@ QtObject {
     function duracaoEsmaecer(ms) { return movimentoReduzido ? Math.min(ms, 80) : ms }
     function duracaoPosicao(ms) { return movimentoReduzido ? 0 : ms }
     // Cores da interface
+    readonly property color chipFeito: paleta.chipFeito
+    readonly property color chipNovas: paleta.chipNovas
+    readonly property color chipEscolhas: paleta.chipEscolhas
+    readonly property color barraFeito: paleta.barraFeito
+    readonly property color barraNovas: paleta.barraNovas
+    readonly property color barraEscolhas: paleta.barraEscolhas
+    readonly property color trilho: paleta.trilho
+    // ---- As cores, pelo nome da função (024, 01 §2.1). Tela nenhuma escolhe cor pelo nome do tema. ----
+    // Papel de parede: canto alto-esquerdo, meio (a base dos cálculos) e canto baixo-direito.
+    readonly property color fundoAlto: paleta.fundoAlto
     readonly property color fundo: paleta.fundo
-    readonly property color pergaminho: paleta.painel
-    readonly property color azul: paleta.zebra
-    readonly property color verde: paleta.zebra
-    readonly property color rosa: paleta.selecao
-    readonly property color amarelo: paleta.cabecalho
-    readonly property color papel: paleta.campo
+    readonly property color fundoBaixo: paleta.fundoBaixo
+    // Cartão, quadro, linha clara e janelinha (janelinhaFim: o fim do degradê dela).
+    readonly property color cartao: paleta.cartao
+    readonly property color janelinhaFim: paleta.janelinhaFim
+    // Cartão em destaque, do começo ao fim do degradê.
+    readonly property color destaqueInicio: paleta.destaqueInicio
+    readonly property color destaqueFim: paleta.destaqueFim
+    // O destaque dentro de uma linha de lista: de dia é mais forte, para se separar também da linha alternada.
+    readonly property color destaqueNaLinha: paleta.destaqueNaLinha
+    // Lista: linha alternada, cabeçalho (começo e fim) e linha atual.
+    readonly property color zebra: paleta.zebra
+    readonly property color cabecalhoInicio: paleta.cabecalhoInicio
+    readonly property color cabecalhoFim: paleta.cabecalhoFim
+    readonly property color selecao: paleta.selecao
+    // O círculo atrás do ícone; a subaba ativa.
+    readonly property color circulo: paleta.circulo
+    // Campo de preencher e o contorno dele; o fio leve do botão e da pílula claros.
+    readonly property color campo: paleta.campo
+    readonly property color contornoCampo: paleta.contornoCampo
+    readonly property color contornoLeve: paleta.contornoLeve
+    // Botão claro, parado e com o mouse em cima.
+    readonly property color secundario: paleta.secundario
+    readonly property color secundarioSobre: paleta.secundarioSobre
+    // Texto, e texto de apoio (rótulo, dica).
     readonly property color tinta: escuro ? paleta.tintaClara : paleta.tintaEscura
-    readonly property color tintaSuave: escuro ? paleta.dicaBusca : paleta.tintaEscura
+    readonly property color tintaSuave: paleta.tintaSuave
+    // Link, ícone, trave e aba ativa; o degradê do botão principal e o texto dele.
+    readonly property color acao: paleta.acao
+    readonly property color acaoInicio: paleta.acaoInicio
+    readonly property color acaoFim: paleta.acaoFim
+    readonly property color sobreAcao: paleta.sobreAcao
+    // A cor mais viva: borda do abismo, luz da guia e brilho da busca. Nunca em texto.
+    readonly property color acaoViva: paleta.acaoViva
+    readonly property color foco: paleta.foco
+    // Recado de erro ou perigo; vence hoje ou no mínimo; pago, válido ou conferido.
+    readonly property color erro: paleta.erro
+    readonly property color atencao: paleta.atencao
+    readonly property color certo: paleta.certo
+    // A estrelinha de fixar e o nome da pessoa no Início.
+    readonly property color estrela: paleta.estrela
+    readonly property color nomeSaudacao: paleta.nomeSaudacao
+    // Selos e avisos de cor, em pares: selo.certo.fundo e selo.certo.texto (certo, atencao, erro, neutro e perigo, o
+    // botão de perigo suave). "Em aberto" é sempre neutro.
+    readonly property var selo: paleta.selo
+    // As cores do olho, por tema: olho.fechado e olho.aberto.
+    readonly property var olho: paletas.olhos[roxo ? "cerejeira" : "dely"]
+
+    // ---- Apelidos: os nomes de antes da 024, até ninguém mais usar (T170) ----
+    readonly property color pergaminho: cartao
+    readonly property color azul: zebra
+    readonly property color verde: zebra
+    readonly property color rosa: selecao
+    readonly property color amarelo: cabecalhoInicio
+    readonly property color papel: campo
     readonly property color apagado: tintaSuave
-    readonly property color dourado: paleta.atencao
-    readonly property color verdeEscuro: paleta.pronto
-    readonly property color vermelho: paleta.erro
-    readonly property color azulEscuro: paleta.acao
-    readonly property color claro: escuro ? paleta.tintaEscura : paleta.tintaClara
-    // Vermelho sobre a linha escolhida (magenta nos três temas: branco).
+    readonly property color dourado: atencao
+    readonly property color verdeEscuro: certo
+    readonly property color vermelho: erro
+    readonly property color azulEscuro: acao
+    readonly property color claro: sobreAcao
+    // Vermelho sobre a linha escolhida.
     readonly property color vermelhoSobre: tintaAtual
     readonly property color rosaSobre: paleta.selecao
     // Texto de exemplo nos campos: 4,5:1 também no campo cinza de só leitura (#E6E1E8) (BUG-20261208-L5CO).
     readonly property color dica: tintaSuave
-    // "Minha senha", páginas 172 e 409. Nos claros a sombra separa o branco do fundo.
-    readonly property color cartao: paleta.cartao
-    readonly property color cartaoDestaque: paleta.cartaoDestaque
+    readonly property color cartaoDestaque: destaqueInicio
+    // A folga que as telas deixam embaixo do último cartão, para a sombra aparecer.
     readonly property int alturaSombraCartao: 9
-    function sombraCartao(peso) { return Qt.rgba(0.055, 0.016, 0.078, peso * (escuro ? 0.6 : 0.24)) }
     function cartaoAlternado(par) { return par ? cartaoDestaque : cartao }
     function cartaoSobre(base) { return Qt.colorEqual(base, cartao) ? cartaoDestaque : cartao }
-    readonly property color bordaCartao: paleta.borda
-    readonly property color atencao: paleta.cabecalho
-    readonly property color bordaAtencao: paleta.atencao
-    readonly property color critico: paleta.selecao
-    readonly property color bordaCritico: paleta.erro
-    readonly property color informativo: paleta.zebra
+    readonly property color bordaCartao: contornoCampo
+    // Nome temporário do fundo que se chamava "atencao" (que agora é o texto): o lugar dele é selo.atencao.fundo.
+    readonly property color atencaoFundo: selo.atencao.fundo
+    readonly property color bordaAtencao: atencao
+    readonly property color critico: selecao
+    readonly property color bordaCritico: erro
+    readonly property color informativo: zebra
     readonly property color bordaInformativo: paleta.info
 
     // Botão secundário (normal, mouse em cima, apertado) e o texto dele.
-    readonly property color botao: paleta.zebra
-    readonly property color botaoSobre: paleta.cabecalho
-    readonly property color botaoBaixo: paleta.selecao
+    readonly property color botao: zebra
+    readonly property color botaoSobre: cabecalhoInicio
+    readonly property color botaoBaixo: selecao
     readonly property color cartaoEscolha: cartaoDestaque
     readonly property color tintaBotao: tinta
     // Botão principal (magenta, a cor da identidade, nos três temas) com
     // mouse em cima e apertado, e o texto dele.
-    readonly property color principal: paleta.acao
+    readonly property color principal: acao
     readonly property color sobrePrincipal: claro
     readonly property color principalSobre: escuro ? Qt.lighter(principal, 1.08) : Qt.darker(principal, 1.08)
     readonly property color principalBaixo: escuro ? Qt.lighter(principal, 1.16) : Qt.darker(principal, 1.16)
@@ -93,21 +148,17 @@ QtObject {
     // Selo (chip) dentro da linha escolhida: um véu escuro deixa o texto
     // branco legível sobre o magenta.
     readonly property color chipAtual: superficie(sombraNo(0.07, atual), atual)
-    // Pílulas: a escolhida no fundo da tela e a escolhida dentro de uma faixa
-    // (subpílulas, pílulas num painel), com o texto de cada uma.
-    readonly property color pilulaAtiva: principal
-    readonly property color sobrePilulaAtiva: sobrePrincipal
-    readonly property color subpilulaAtiva: principal
-    readonly property color sobreSubpilulaAtiva: sobrePrincipal
     // A faixa das subpílulas (Configurações › Simultaneidade).
-    readonly property color faixaSubpilulas: paleta.cabecalho
+    readonly property color faixaSubpilulas: cabecalhoInicio
     // Barras de pesquisa (campo com a lupa e a busca da Início). T042
     // (17/11/2026), a referência definitiva do dono: a mesma cápsula nos três
     // temas, cinza-escura (a cor medida na imagem), com o texto, o texto
     // indicativo e os ícones brancos, o contorno magenta com o fio claro no
     // meio e o halo magenta difuso e amplo em volta (Campo.qml).
-    readonly property color buscaFundo: paleta.busca
-    readonly property color buscaBorda: paleta.acao
+    readonly property color buscaFundo: paleta.buscaFundo
+    readonly property color buscaFundoFim: paleta.buscaFundoFim
+    readonly property color buscaContorno: paleta.buscaContorno
+    readonly property color buscaBorda: buscaContorno
     readonly property color buscaTexto: paleta.iconeBusca
     readonly property color buscaDica: paleta.dicaBusca
     readonly property color buscaIcone: buscaTexto
@@ -115,7 +166,7 @@ QtObject {
     // O halo: a luz magenta da referência (mais viva que o contorno), até
     // buscaAlcance px do contorno. Na tela estreita (celular), o halo cabe na
     // margem da tela (Tema.margem), para não ser cortado na borda.
-    readonly property color buscaLuz: "#F82EF2"
+    readonly property color buscaLuz: acaoViva
     readonly property real buscaAlcance: estreito ? 14 : 30
     // Quanto da luz (0 a 1) chega a d px do contorno, como medido na
     // referência em cada tema: no claro, mais curta; no escuro e no Planeta
@@ -131,43 +182,47 @@ QtObject {
         return Math.min(1, luz) * fim
     }
     // Pílula do olho ("Mostrar valores") e do tema (sol, lua, planeta).
-    readonly property color pilulaClara: paleta.cabecalho
-    readonly property color pilulaClaraSobre: paleta.selecao
-    readonly property color seletorFundo: paleta.cabecalho
+    readonly property color pilulaClara: cabecalhoInicio
+    readonly property color pilulaClaraSobre: selecao
+    readonly property color seletorFundo: cabecalhoInicio
     readonly property color seletorAtivo: principal
     // Campo só de leitura.
-    readonly property color campoFixo: paleta.zebra
+    readonly property color campoFixo: zebra
 
     // ---- Estados dos campos (0.9.18, ordem visual §6) ----
     // Normal (contorno fino), focado (contorno magenta com brilho), preenchido
     // (contorno um pouco mais forte), inválido (vermelho com brilho),
     // desabilitado (apagado) e validado (verde). Contraste das bordas: 3:1.
-    readonly property color foco: paleta.foco
     readonly property color focoBrilho: Qt.rgba(foco.r, foco.g, foco.b, 0.28)
-    function erroBrilhoNo(sup) { const c = vermelhoNo(sup); return Qt.rgba(c.r, c.g, c.b, 0.24) }
-    readonly property color bordaCampo: sombra(0.16)
-    readonly property color bordaPreenchido: sombra(0.34)
+    function erroBrilhoNo(sup) { const c = Qt.lighter(vermelhoNo(sup), 1); return Qt.rgba(c.r, c.g, c.b, 0.24) }
+    readonly property color bordaCampo: contornoCampo
+    // Mais forte que o contorno normal, até o campo novo engrossar o fio (T067).
+    readonly property color bordaPreenchido: tintaSuave
     readonly property real opacidadeDesabilitado: 0.5
 
     // ---- Vidro roxo (0.9.18, ordem visual §9: a seta de retorno) ----
-    // Um roxo translúcido, com contorno fino claro e um brilho em cima: sobre o
-    // fundo roxo ou escuro, um vidro claro; sobre um painel claro, um vidro
-    // roxo. A cor da seta continua a de maior contraste (setaNo).
+    // Um vidro da cor do tema (024: a cor da ação, e não mais um magenta fixo),
+    // com contorno fino e um brilho em cima: claro sobre o fundo escuro, colorido
+    // sobre o claro. Na seta, ele fica por cima do cartão (Seta.qml).
     function _vidroEscuro(sup) { return luminancia(sup) < 0.18 }
-    function vidroNo(sup) { return _vidroEscuro(sup) ? Qt.rgba(0.98, 0.78, 0.96, 0.16) : Qt.rgba(0.47, 0.01, 0.45, 0.10) }
-    function vidroSobreNo(sup) { return _vidroEscuro(sup) ? Qt.rgba(0.98, 0.78, 0.96, 0.26) : Qt.rgba(0.47, 0.01, 0.45, 0.17) }
-    function vidroBaixoNo(sup) { return _vidroEscuro(sup) ? Qt.rgba(0.98, 0.78, 0.96, 0.34) : Qt.rgba(0.47, 0.01, 0.45, 0.24) }
-    function vidroBordaNo(sup) { return _vidroEscuro(sup) ? Qt.rgba(1, 0.86, 0.98, 0.42) : Qt.rgba(0.47, 0.01, 0.45, 0.32) }
+    function _vidro(sup, noEscuro, noClaro) {
+        const c = Qt.lighter(azulEscuroNo(sup), 1)  // de texto para cor
+        return Qt.rgba(c.r, c.g, c.b, _vidroEscuro(sup) ? noEscuro : noClaro)
+    }
+    function vidroNo(sup) { return _vidro(sup, 0.16, 0.10) }
+    function vidroSobreNo(sup) { return _vidro(sup, 0.26, 0.17) }
+    function vidroBaixoNo(sup) { return _vidro(sup, 0.34, 0.24) }
+    function vidroBordaNo(sup) { return _vidro(sup, 0.42, 0.32) }
     function vidroBrilhoNo(sup) { return _vidroEscuro(sup) ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.55) }
 
     // ---- Planeta Roxo: as faixas das listas e o texto claro ----
     readonly property color roxoFaixaClara: pergaminho
     readonly property color roxoFaixaEscura: azul
     readonly property color roxoTintaClara: paletaNoturna.tintaClara
-    readonly property color roxoTintaSuaveClara: paletaNoturna.dicaBusca
-    readonly property color roxoApagadoClaro: paletaNoturna.borda
+    readonly property color roxoTintaSuaveClara: paletaNoturna.tintaSuave
+    readonly property color roxoApagadoClaro: paletaNoturna.contornoCampo
     readonly property color roxoVermelhoClaro: paletaNoturna.erro
-    readonly property color roxoVerdeClaro: paletaNoturna.pronto
+    readonly property color roxoVerdeClaro: paletaNoturna.certo
     readonly property color roxoAzulClaro: paletaNoturna.acao
     readonly property color roxoDouradoClaro: paletaNoturna.atencao
 
@@ -180,8 +235,31 @@ QtObject {
     // transparência fica abaixo de 4,5:1; o fundo leve (a < 0,5) continua
     // transparente.
     function claroSuave(a) { return a >= 0.5 ? tintaAtual : Qt.rgba(tintaAtual.r, tintaAtual.g, tintaAtual.b, a) }
+    // ---- Sombras (024, 01 §2.4), desenhadas por Sombra.qml ----
+    // Em píxeis: desce, desfoque (até onde vai) e dentro (quanto da imagem fica embaixo do cartão), os mesmos de
+    // identidade/gerar_sombras.py. forca é a da sombra inteira; junto da borda sobra: no cartão, 12% embaixo, 8% dos
+    // lados e 5% no alto (de noite, 45% embaixo); na leve, 10% embaixo (40%); na janelinha, 28% (60%); na do destaque,
+    // de 20% no alto a 27% embaixo, e de 28% a 38% sobre o branco.
+    readonly property color corSombra: escuro ? "#000000" : roxo ? "#7A1E46" : "#3A1446"
+    readonly property var sombraLeve: ({nome: "leve", desce: 2, desfoque: 8, dentro: 20, forca: escuro ? 0.57 : 0.14})
+    readonly property var sombraCartao: ({nome: "cartao", desce: 6, desfoque: 22, dentro: 30, forca: escuro ? 0.63 : 0.17})
+    readonly property var sombraDestaque: ({nome: "destaque", desce: 1, desfoque: 12, dentro: 30, forca: 0.5})
+    readonly property var sombraDestaqueNoBranco: ({nome: "destaque", desce: 1, desfoque: 12, dentro: 30, forca: 0.72})
+    readonly property var sombraJanelinha: ({nome: "janelinha", desce: 18, desfoque: 48, dentro: 42, forca: escuro ? 0.78 : 0.36})
+    // A sombra só escurece o que está em volta: separa o cartão mais claro que o fundo e apaga o mais escuro (o destaque,
+    // de dia). Esse leva a do destaque, que passa da cor dele nos quatro lados, e mais forte sobre o branco. `curta`: o
+    // quadro que mora numa linha ou dentro de outro cartão; mais escuro que ela, já se separa pela cor, e não leva sombra
+    // (null). Onde ninguém disse a cor de trás, vem a do sistema, que pode ser clara de noite: vale o papel de parede.
+    function sombraDoCartao(cor, atras, curta) {
+        const base = escura(atras) === escuro ? atras : fundo
+        if (luminancia(cor) >= luminancia(base))
+            return curta ? sombraLeve : sombraCartao
+        if (paletas.contraste(cor, base) < 1.2)
+            return sombraDestaque
+        return curta ? null : sombraDestaqueNoBranco
+    }
     // Véu atrás das janelas que abrem por cima.
-    readonly property color veu: roxo ? Qt.rgba(0.12, 0, 0.12, 0.55) : escuro ? Qt.rgba(0, 0, 0, 0.7) : Qt.rgba(0.16, 0.04, 0.18, 0.35)
+    readonly property color veu: escuro ? Qt.rgba(0, 0, 0, 0.62) : Qt.rgba(tinta.r, tinta.g, tinta.b, 0.34)
 
     function luminancia(c) { return paletas.luminancia(c) }
     function escura(sup) { return luminancia(sup) < 0.18 }
@@ -191,15 +269,15 @@ QtObject {
     function comporSobre(cor, base) { return paletas.comporSobre(cor, base) }
     function tintaNo(sup, preferida) { return paletas.tintaNo(modo.replace("_", "-"), superficie(sup), preferida) }
     function tintaSuaveNo(sup) {
-        return tintaNo(sup, escura(sup) ? paletaNoturna.dicaBusca : paletaDiurna.tintaEscura)
+        return tintaNo(sup, (escura(sup) ? paletaNoturna : paletaDiurna).tintaSuave)
     }
     function apagadoNo(sup) {
-        const cor = escura(sup) ? paletaNoturna.borda : paletaDiurna.borda
+        const cor = escura(sup) ? paletaNoturna.contornoCampo : paletaDiurna.contornoCampo
         const a = luminancia(cor) + 0.05, b = luminancia(sup) + 0.05
         return Math.max(a, b) / Math.min(a, b) >= 4.5 ? cor : tintaSuaveNo(sup)
     }
     function vermelhoNo(sup) { return escura(sup) ? paletaNoturna.erro : paletaDiurna.erro }
-    function verdeEscuroNo(sup) { return escura(sup) ? paletaNoturna.pronto : paletaDiurna.pronto }
+    function verdeEscuroNo(sup) { return escura(sup) ? paletaNoturna.certo : paletaDiurna.certo }
     function azulEscuroNo(sup) { return escura(sup) ? paletaNoturna.acao : paletaDiurna.acao }
     function douradoNo(sup) { return escura(sup) ? paletaNoturna.atencao : paletaDiurna.atencao }
     function sombraNo(a, sup) { return escura(sup) ? Qt.rgba(1, 1, 1, a * 1.4) : sombra(a) }
@@ -220,12 +298,10 @@ QtObject {
     function douradoDaFaixa(par) { return douradoNo(faixa(par)) }
 
     // ---- Seta de retorno (V-2 e V-4, 0.9.18; componente Seta.qml) ----
-    // Área de toque: 40 × 40 px no computador, 48 × 48 dp no celular.
-    readonly property int toqueSeta: celular ? 48 : 40
     // D-V1, decidida pelo dono na correção definitiva do botão de retorno
     // (07/11/2026): só a seta, como em comoficará.png, sem texto, legenda ou
-    // nome de destino ao lado (Seta.qml).
-    function setaNo(sup) { return tintaNo(sup) }
+    // nome de destino ao lado (Seta.qml). Na cor da ação (024, 01 §7.1).
+    function setaNo(sup) { return azulEscuroNo(sup) }
 
     // ---- Olho: esconde CPF/CNPJ, custo, lucro, comissões e saldos ----
     // Começa sempre escondido e vale para todas as telas.
@@ -262,6 +338,8 @@ QtObject {
     // só, que rola como um feed.
     property real largura: 1280
     property real altura: 760
+    // Até onde vai a saudação do Início com o nome no tamanho cheio (TelaInicio): o enfeite começa depois dela.
+    property real fimDaSaudacao: 0
     // Celular em pé (estreito) ou deitado (baixo): telas em uma coluna, com pílulas.
     readonly property bool baixo: altura < 560
     readonly property bool estreito: largura < 760 || (baixo && largura < 1100)
@@ -273,8 +351,65 @@ QtObject {
     // dos testes (--textos-da-tela --celular); no uso normal é sempre false.
     property bool simularCelular: false
 
-    // ---- Medidas ----
-    readonly property real raio: 11                 // cantos das faixas (3 mm no livro)
+    // ---- Medidas (024, 01 §4) ----
+    // Folgas: e1 entre o ícone e o texto, e6 dentro do cartão.
+    readonly property int e1: 4
+    readonly property int e2: 8
+    readonly property int e3: 12
+    readonly property int e4: 16
+    readonly property int e5: 20
+    readonly property int e6: 26
+    readonly property real raioCartao: 24
+    readonly property real raioJanelinha: 28
+    // Janela de altura média (1366 × 768 cai aqui): cabeçalho, abas e cartões de número mais juntos.
+    readonly property bool medio: altura >= 560 && altura < 820
+    // O resto das medidas dos modelos do dono. "margem" e "raioCampo" daqui são os novos; os de fora do grupo valem
+    // até a última tela mudar.
+    component Medidas: QtObject {
+        readonly property int margem: raizDoTema.estreito ? 14 : raizDoTema.largura < 1100 ? 32 : 56
+        readonly property int entreCartoes: 18
+        readonly property int entreNumeros: 14
+        readonly property int raioNumero: 20
+        readonly property int raioCampo: 14
+        readonly property int raioMarcar: 6
+        readonly property int botao: 44
+        readonly property int botaoPequeno: 34
+        readonly property int aba: 40
+        readonly property int subaba: 32
+        readonly property int campo: 44
+        readonly property int busca: raizDoTema.medio ? 44 : 52
+        readonly property int buscaInicio: 56
+        readonly property int linha: 56
+        readonly property int linhaDupla: 72
+        readonly property int folgaLinha: 22    // dos lados da linha e do cabeçalho da lista
+        readonly property int vaoLinha: 18      // entre as colunas dela
+        readonly property int trave: 4
+        readonly property int rotuloValor: 48
+        readonly property int cabecalhoLista: 44
+        readonly property int numero: raizDoTema.medio ? 72 : 86
+        readonly property int selo: 26
+        readonly property int seta: 48
+        readonly property int setaJanelinha: 40
+        readonly property int marcar: 22
+        readonly property int alvo: 40          // o menor lugar de clicar, mesmo que o desenho seja menor
+        readonly property int pilulaInicio: raizDoTema.estreito ? 64 : 68
+        // O ramo da Cerejeira no alto do Início (PapelDeParede): começa depois da saudação e acaba antes do nome da loja.
+        // A saudação e o nome da loja usam os mesmos números: nenhum texto passa por cima dele (01 §5). O nome da pessoa
+        // vale mais que o enfeite: com um nome comprido o ramo encolhe e, sem lugar para o mínimo dele, some.
+        readonly property real ramoDe: Math.max(raizDoTema.largura * 0.36, margem + 450, raizDoTema.fimDaSaudacao + 16)
+        readonly property real ramoAte: Math.min(ramoDe + Math.min(raizDoTema.largura * 0.41, 620), raizDoTema.largura - margem - 200)
+        readonly property int folgaJanelinha: 34
+        readonly property int janelinhaSenha: 460
+        readonly property int janelinha: 590
+        readonly property int janelinhaLista: 720
+        readonly property int janelinhaMaxima: 840
+        readonly property int ficha: 1500       // ficha e formulário param aqui, no meio da janela larga
+    }
+    readonly property Medidas medida: Medidas {}
+    // O ramo só existe na Cerejeira e quando sobra lugar para ele entre a saudação e o nome da loja.
+    readonly property bool cabeRamo: roxo && !estreito && !baixo && medida.ramoAte - medida.ramoDe >= 250
+    // Cantos das faixas (3 mm no livro): as linhas de lista, até a LinhaBase. Cartão usa raioCartao.
+    readonly property real raio: 11
     readonly property real raioCampo: 7
     readonly property int margem: estreito ? 14 : 32
     readonly property int espaco: 16
@@ -319,4 +454,24 @@ QtObject {
     // douradas: nº da venda, posição no carrinho e no ranking) continuam com
     // a fonte dos títulos.
     readonly property string fonteLinha: texto
+
+    // ---- Letras, pelo papel de cada uma (024, 01 §3): font: Tema.letra.titulo ----
+    // Nada abaixo de 13. Rótulo em caixa normal.
+    component Letras: QtObject {
+        readonly property int _titulo: raizDoTema.estreito ? 34 : raizDoTema.baixo ? 30 : 44
+        readonly property int _saudacao: raizDoTema.estreito ? 34 : 50
+        readonly property font saudacao: Qt.font({family: raizDoTema.titulo, weight: Font.DemiBold, pixelSize: _saudacao})
+        readonly property font nome: Qt.font({family: raizDoTema.titulo, weight: Font.DemiBold, italic: true, pixelSize: _saudacao})
+        readonly property font titulo: Qt.font({family: raizDoTema.titulo, weight: Font.DemiBold, pixelSize: _titulo})
+        readonly property font tituloJanelinha: Qt.font({family: raizDoTema.titulo, weight: Font.DemiBold, pixelSize: 34})
+        readonly property font subtitulo: Qt.font({family: raizDoTema.serifa, italic: true, pixelSize: 17})
+        readonly property font tituloCartao: Qt.font({family: raizDoTema.texto, weight: Font.DemiBold, pixelSize: 20})
+        readonly property font numero: Qt.font({family: raizDoTema.texto, weight: Font.Bold, pixelSize: 28})
+        readonly property font corpo: Qt.font({family: raizDoTema.texto, pixelSize: 16})
+        readonly property font lista: Qt.font({family: raizDoTema.texto, pixelSize: 17})
+        readonly property font apoio: Qt.font({family: raizDoTema.texto, pixelSize: 14})
+        readonly property font rotulo: Qt.font({family: raizDoTema.texto, weight: Font.DemiBold, pixelSize: 14})
+        readonly property font selo: Qt.font({family: raizDoTema.texto, weight: Font.DemiBold, pixelSize: 13})
+    }
+    readonly property Letras letra: Letras {}
 }

@@ -452,7 +452,7 @@ def r5_a2_seguranca(placar, fotos):
             xdo("key", "Escape")  # desiste da guia
             ok("r5: desistir volta ao Financeiro", r.esperar(lambda: r.pilha() == base, 10), r.foto("-3"))
             time.sleep(1.5)
-            ok("r5: na volta, sem \"Só o gerente pode\" (a consulta do Financeiro continua)", not r.tem("Só o gerente"), r.foto("-4"))
+            ok("r5: na volta, sem pedir a senha (a consulta do Financeiro continua)", not r.tem("Só o gerente") and not r.tem("utorize"), r.foto("-4"))
             # 2ª ida, sem sair do Financeiro: a consulta da Simultaneidade (aberta na 1ª ida) tem de ter acabado
             # quando Configurações saiu; o destino pede a senha do gerente de novo.
             xdo("key", "Return")

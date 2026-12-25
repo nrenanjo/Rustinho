@@ -43,6 +43,7 @@ fn alteracao(id: &str, dados: Value) -> Alteracao {
         historia: None,
         compactada: false,
         operacao_id: None,
+        marca: Default::default(),
         incompativel: None,
     }
 }

@@ -2,7 +2,7 @@
 //! das 5 tabelas da 0035 (`loja_raiz`, `conta_evento`, `caixa_aprovacao`, `caixa_retirada`, `caixa_retirada_chave`) e
 //! da `loja_livres` da 0036 (T020): 6 tabelas.
 //!
-//! - **Só acréscimos:** os gatilhos ([`criar_gatilhos`], chamados pelo `sync::criar_gatilhos` no `Banco::preparar` e
+//! - **Só acréscimos:** os gatilhos ([`gatilhos`], postos em dia pelo `sync::criar_gatilhos` no `Banco::preparar` e
 //!   depois de toda restauração) barram `UPDATE` e `DELETE` nas 6 tabelas, a não ser durante uma **exceção** do núcleo.
 //!   São quatro, mais as limpezas:
 //!   - a saída da retirada que deixou de ser canônica;
@@ -28,6 +28,7 @@ use super::formato::Resumo;
 use super::hex;
 use super::loja::{comparar_raiz, ComparacaoRaiz, LinhaRaiz};
 use super::registro_plano::{Aprovacao, EscolhaLivres, Livres, RegistroPlano, RetiradaLoja};
+use crate::dados::gatilhos::Gatilho;
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
 
@@ -43,9 +44,11 @@ pub const CHAVE_DESCONHECIDOS: &str = "p4_assinado_por_desconhecida";
 /// O texto do gatilho (vai ao registro do programa; a tela nunca chega aqui pelo caminho normal).
 pub const TEXTO_SO_ACRESCIMO: &str = "o registro da loja só aceita acréscimos";
 
-/// Cria (de novo) os gatilhos das 6 tabelas. Uma tabela que ainda não existe (um banco de estrutura antiga, só nos
-/// testes da maquinaria de migração) fica sem gatilho.
-pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
+/// Os gatilhos das 6 tabelas, como devem estar no banco (quem os grava é o `sync::criar_gatilhos`, junto com os da
+/// troca). Uma tabela que ainda não existe (um banco de estrutura antiga, só nos testes da maquinaria de migração)
+/// fica sem gatilho.
+pub(crate) fn gatilhos(conn: &Connection) -> Resultado<Vec<Gatilho>> {
+    let mut v = Vec::new();
     for tabela in TABELAS_SO_ACRESCIMO {
         let existe: bool = conn.query_row(
             "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -57,11 +60,11 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
         }
         for evento in ["UPDATE", "DELETE"] {
             let nome = format!("beta_{tabela}_sem_{}", evento.to_lowercase());
-            conn.execute_batch(&format!(
-                "DROP TRIGGER IF EXISTS {nome};
-                 CREATE TRIGGER {nome} BEFORE {evento} ON \"{tabela}\" WHEN rustinho_excecao_do_registro() = 0
-                 BEGIN SELECT RAISE(ABORT, '{TEXTO_SO_ACRESCIMO}'); END;"
-            ))?;
+            let sql = format!(
+                "CREATE TRIGGER {nome} BEFORE {evento} ON \"{tabela}\" WHEN rustinho_excecao_do_registro() = 0
+                 BEGIN SELECT RAISE(ABORT, '{TEXTO_SO_ACRESCIMO}'); END"
+            );
+            v.push(Gatilho { nome, sql });
         }
         // B7 da revisão intermediária: o `INSERT OR REPLACE` apaga a linha que conflita sem disparar o gatilho de
         // `DELETE` (o SQLite só o dispara com `recursive_triggers`). Aqui, uma linha nova que conflita com uma que já
@@ -73,14 +76,14 @@ pub fn criar_gatilhos(conn: &Connection) -> Resultado<()> {
             _ => "resumo = NEW.resumo",
         };
         let nome = format!("beta_{tabela}_sem_troca");
-        conn.execute_batch(&format!(
-            "DROP TRIGGER IF EXISTS {nome};
-             CREATE TRIGGER {nome} BEFORE INSERT ON \"{tabela}\"
+        let sql = format!(
+            "CREATE TRIGGER {nome} BEFORE INSERT ON \"{tabela}\"
              WHEN rustinho_excecao_do_registro() = 0 AND EXISTS (SELECT 1 FROM \"{tabela}\" WHERE {conflito})
-             BEGIN SELECT RAISE(IGNORE); END;"
-        ))?;
+             BEGIN SELECT RAISE(IGNORE); END"
+        );
+        v.push(Gatilho { nome, sql });
     }
-    Ok(())
+    Ok(v)
 }
 
 // ---------------------------------------------------------------------------
@@ -657,59 +660,117 @@ pub(crate) fn sem_registrar_mantendo<T>(
     r
 }
 
-/// 010 (T018; desenho A §8.2): o passo único "refazer as colunas derivadas" da `usuario` pelo `estado` das contas:
-/// a linha com conta fica gerente, ativa e com o marcador no `senha_hash`; a linha sem conta deixa de ser gerente.
+/// 010 (T018; desenho A §8.2): o passo único "refazer as colunas derivadas" da `usuario` pelo `estado` das contas: a linha
+/// de um gerente fica gerente, ativa e com o marcador no `senha_hash`; a linha sem conta deixa de ser gerente.
+/// 017 (T003; desenho v2, S13): a linha em que todas as contas saíram deixa de ser gerente e perde o marcador. Quem saiu
+/// da loja fica inativo; quem só deixou de ser gerente é um operador comum, com o `ativo` e a senha da versão da linha
+/// que vale no log ([`versao_que_vale`]).
+/// 0.9.20: o operador que saiu por falta de uso também fica inativo aqui; se a saída foi desfeita (um uso mais novo chegou, um
+/// gerente manteve a conta), ele volta ao `ativo` do log. Gerente nunca sai assim.
 /// Idempotente: compara antes e só escreve o que mudou, sem gravar alteração no log (nada disto viaja: cada caixa
-/// refaz igual a partir do mesmo estado). Devolve quantas linhas mudou.
+/// refaz igual a partir do mesmo estado e do mesmo log). Devolve quantas linhas mudou.
 pub fn refazer_usuarios(conn: &Connection, estado: &EstadoDasContas) -> Resultado<usize> {
+    use super::contas::SituacaoDaLinha;
     use rusqlite::types::ValueRef;
-    let marcador = crate::usuarios::MARCADOR_DE_GERENTE;
     // Parecer 109, A-2 (T023): `gerente` e `ativo` são lidos sem tipo (`como_01_sql`): um valor não canônico já
     // gravado (texto, fração, 2) nunca impede a abertura; ele é curado aqui. O `senha_hash` que não é texto conta
     // como "não é o marcador".
-    let linhas: Vec<(String, Option<bool>, Option<bool>, bool)> = conn
+    type Linha = (String, Option<bool>, Option<bool>, Option<String>);
+    let linhas: Vec<Linha> = conn
         .prepare("SELECT id, gerente, ativo, senha_hash FROM usuario")?
         .query_map([], |l| {
-            let marcado = matches!(l.get_ref(3)?, ValueRef::Text(t) if t == marcador.as_bytes());
-            Ok((l.get(0)?, como_01_sql(l.get_ref(1)?), como_01_sql(l.get_ref(2)?), marcado))
+            let senha = match l.get_ref(3)? {
+                ValueRef::Text(t) => std::str::from_utf8(t).ok().map(str::to_string),
+                _ => None,
+            };
+            Ok((l.get(0)?, como_01_sql(l.get_ref(1)?), como_01_sql(l.get_ref(2)?), senha))
         })?
         .collect::<Result<_, _>>()?;
-    // (id, gerente, ativo, trocar o `senha_hash` pelo marcador)
-    let mut mudar: Vec<(String, bool, bool, bool)> = Vec::new();
-    for (id, gerente, ativo, marcado) in linhas {
-        match estado.derivadas_da_linha(&id) {
-            Some(d) => {
-                if (gerente, ativo, marcado) != (Some(d.gerente), Some(d.ativo), true) {
-                    mudar.push((id, d.gerente, d.ativo, true));
+    let por_falta_de_uso = crate::cadastros::sem_uso::saidas(conn, &estado.deixaram_de_ser_gerente())?;
+    // (id, gerente, ativo, o `senha_hash` novo, se muda)
+    let mut mudar: Vec<(String, bool, bool, Option<String>)> = Vec::new();
+    for (id, gerente, ativo, senha) in linhas {
+        // O que a linha tem de ser; a senha `None` fica como está.
+        let (g, a, s) = match estado.situacao_da_linha(&id) {
+            SituacaoDaLinha::Gerente => (true, true, Some(crate::usuarios::MARCADOR_DE_GERENTE.to_string())),
+            SituacaoDaLinha::OperadorPorSaida { senha_inicial } => {
+                let versao = versao_que_vale(conn, &id)?;
+                let a = versao.as_ref().map_or(ativo, |v| v.ativo);
+                if a.is_none() && ativo != Some(false) {
+                    crate::registro::anotar("T023: um usuário estava com o 'ativo' ilegível; fica inativo");
                 }
+                (false, a.unwrap_or(false), Some(versao.and_then(|v| v.senha).unwrap_or(senha_inicial)))
             }
-            None => {
+            SituacaoDaLinha::SaiuDaLoja => {
+                let senha = versao_que_vale(conn, &id)?.and_then(|v| v.senha);
+                (false, false, Some(senha.unwrap_or_else(|| crate::usuarios::SEM_SENHA_DEFINIDA.to_string())))
+            }
+            SituacaoDaLinha::SemConta => {
                 if ativo.is_none() {
                     crate::registro::anotar("T023: um usuário estava com o 'ativo' ilegível; fica inativo");
                 }
-                if gerente != Some(false) || ativo.is_none() {
-                    mudar.push((id, false, ativo.unwrap_or(false), false));
+                let mut a = ativo.unwrap_or(false);
+                if !a && por_falta_de_uso.get(&id) == Some(&false) {
+                    a = versao_que_vale(conn, &id)?.and_then(|v| v.ativo).unwrap_or(false);
                 }
+                (false, a, None)
             }
+        };
+        let a = a && (g || por_falta_de_uso.get(&id) != Some(&true));
+        let s = s.filter(|s| senha.as_ref() != Some(s));
+        if gerente != Some(g) || ativo != Some(a) || s.is_some() {
+            mudar.push((id, g, a, s));
         }
     }
     if mudar.is_empty() {
         return Ok(0);
     }
     sem_registrar_mantendo(conn, |c| {
-        for (id, gerente, ativo, com_marcador) in &mudar {
-            if *com_marcador {
-                c.execute(
-                    "UPDATE usuario SET gerente = ?2, ativo = ?3, senha_hash = ?4 WHERE id = ?1",
-                    params![id, gerente, ativo, marcador],
-                )?;
-            } else {
-                c.execute("UPDATE usuario SET gerente = ?2, ativo = ?3 WHERE id = ?1", params![id, gerente, ativo])?;
-            }
+        for (id, gerente, ativo, senha) in &mudar {
+            c.execute(
+                "UPDATE usuario SET gerente = ?2, ativo = ?3, senha_hash = COALESCE(?4, senha_hash) WHERE id = ?1",
+                params![id, gerente, ativo, senha],
+            )?;
         }
         Ok(())
     })?;
     Ok(mudar.len())
+}
+
+/// 017 (T003): o que a versão da linha da `usuario` que vale no log traz para quem não é mais gerente.
+struct VersaoDaLinha {
+    /// `None`: ausente ou ilegível.
+    ativo: Option<bool>,
+    /// Uma senha de operador: nunca o marcador nem o aviso de que falta definir (v2.1, N-2 (a)).
+    senha: Option<String>,
+}
+
+/// 017 (T003; desenho v2 §1.3.3; v2.1, N-2; v2.2, A1): a versão que vale da linha `id` no log (a de maior ordem e, no
+/// empate, a de maior id: a mesma da troca, dos gatilhos e da compactação). O log guarda o `ativo` e o `senha_hash` como
+/// chegaram, e a tabela, enquanto a pessoa era gerente, não: por isso quem deixou de ser gerente é lido daqui. Assim o
+/// resultado depende só dos registros e das alterações que o computador tem, e nunca de qual chegou primeiro.
+fn versao_que_vale(conn: &Connection, id: &str) -> Resultado<Option<VersaoDaLinha>> {
+    let dados: Option<Option<String>> = conn
+        .query_row(
+            "SELECT dados FROM alteracao WHERE tabela = 'usuario' AND chave = json_array(?1) AND compactada = 0
+              ORDER BY ordem DESC, id DESC LIMIT 1",
+            [id],
+            |l| l.get(0),
+        )
+        .optional()?;
+    let Some(Ok(serde_json::Value::Object(m))) = dados.flatten().map(|d| serde_json::from_str(&d)) else {
+        return Ok(None);
+    };
+    let guardada = m.get("senha_hash").and_then(|v| v.as_str());
+    let senha = guardada.filter(|s| {
+        !s.is_empty() && *s != crate::usuarios::MARCADOR_DE_GERENTE && *s != crate::usuarios::SEM_SENHA_DEFINIDA
+    });
+    // 017 (T004; N-16): a versão com o marcador foi gravada quando a pessoa era gerente, e um gerente está sempre ativo:
+    // um "desativado" nela é de um programa estragado ou forjado, e não vale depois da saída. O marcador vai ao log como
+    // chegou (o `gerente`, não: cada computador o corrige pelo estado que tem), então a decisão é a mesma em todos.
+    let de_gerente = guardada == Some(crate::usuarios::MARCADOR_DE_GERENTE);
+    let ativo = if de_gerente { Some(true) } else { m.get("ativo").and_then(como_01) };
+    Ok(Some(VersaoDaLinha { ativo, senha: senha.map(str::to_string) }))
 }
 
 /// Parecer 109, A-1 (T023): o valor de `gerente` ou `ativo` que chegou pela troca, se for canônico (verdadeiro ou

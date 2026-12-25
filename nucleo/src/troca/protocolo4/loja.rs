@@ -224,6 +224,8 @@ impl Pacote {
 /// A versão do cadeado (o primeiro byte). A versão diz os parâmetros da derivação e da cifra.
 pub const VERSAO_CADEADO: u8 = 1;
 const TAMANHO_SAL: usize = 16;
+/// O sal da derivação de um cadeado.
+pub(super) type Sal = [u8; TAMANHO_SAL];
 const TAMANHO_NONCE: usize = 12;
 /// A versão (1), o sal (16), o nonce (12) e o pacote cifrado com a marca da cifra (96 + 16).
 pub const TAMANHO_CADEADO: usize = 1 + TAMANHO_SAL + TAMANHO_NONCE + TAMANHO_PACOTE + 16;
@@ -276,6 +278,13 @@ impl std::fmt::Debug for Cadeado {
     }
 }
 
+impl Cadeado {
+    /// O sal (em claro: não é segredo).
+    pub(super) fn sal(&self) -> &[u8] {
+        &self.0[1..1 + TAMANHO_SAL]
+    }
+}
+
 /// O dado associado da cifra (H9): `"rustinho/cadeado\0" || u8(versão) || campo(loja_id) || chave_nova ||
 /// campo(finalidade)`. Um cadeado de outra loja, de outra conta ou de outra finalidade não abre.
 pub fn dado_associado(versao: u8, loja_id: &str, chave_nova: &Chave, finalidade: Finalidade) -> Vec<u8> {
@@ -315,7 +324,20 @@ pub fn fechar(
     loja_id: &str,
     chave_nova: &Chave,
 ) -> Resultado<Cadeado> {
-    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_EM_USO)
+    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_EM_USO, None)
+}
+
+/// 017 (T007): o [`fechar`] que aceita um `sal` já feito: o de um código de recuperação novo diz o que ele substituiu
+/// ([`super::conjuntos`]). Sem ele, um sorteado.
+pub(super) fn fechar_com_sal(
+    pacote: &Pacote,
+    texto: &str,
+    finalidade: Finalidade,
+    loja_id: &str,
+    chave_nova: &Chave,
+    sal: Option<Sal>,
+) -> Resultado<Cadeado> {
+    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_EM_USO, sal)
 }
 
 /// 010 (T019): o [`fechar`] com os parâmetros do programa, mesmo nos testes. Só para a loja que os testes montam e o
@@ -328,7 +350,7 @@ pub fn fechar_para_o_programa(
     loja_id: &str,
     chave_nova: &Chave,
 ) -> Resultado<Cadeado> {
-    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_DO_CADEADO)
+    fechar_com(pacote, texto, finalidade, loja_id, chave_nova, PARAMETROS_DO_CADEADO, None)
 }
 
 /// 010 (T019): o [`abrir`] com os parâmetros do programa, mesmo nos testes (o teste do [`fechar_para_o_programa`]).
@@ -350,8 +372,9 @@ fn fechar_com(
     loja_id: &str,
     chave_nova: &Chave,
     parametros: ParametrosArgon,
+    sal: Option<Sal>,
 ) -> Resultado<Cadeado> {
-    let sal = aleatorio::<TAMANHO_SAL>()?;
+    let sal = sal.map_or_else(aleatorio::<TAMANHO_SAL>, Ok)?;
     let nonce = aleatorio::<TAMANHO_NONCE>()?;
     let mut segredo = segredo_de(texto, finalidade);
     let chave = derivar_com(&segredo, &sal, parametros);
@@ -433,6 +456,16 @@ fn abrir_com(
         return Err(Erro::Interno("o cadeado abriu, mas as chaves dele não são as desta loja".into()));
     }
     Ok(p)
+}
+
+/// 017 (T007; desenho v2 §4.1): o mesmo trabalho de tentar abrir um cadeado, quando não há nenhum para tentar. Assim o tempo
+/// da resposta não diz que o nome digitado não existe.
+pub(super) fn tentar_sem_cadeado(texto: &str, finalidade: Finalidade) -> Resultado<()> {
+    let mut segredo = segredo_de(texto, finalidade);
+    let chave = derivar_com(&segredo, &aleatorio::<TAMANHO_SAL>()?, PARAMETROS_EM_USO);
+    apagar(&mut segredo);
+    apagar(&mut chave?);
+    Ok(())
 }
 
 /// O máximo de cadeados num conjunto (o da senha e o do código).

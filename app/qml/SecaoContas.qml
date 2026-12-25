@@ -46,6 +46,7 @@ FocusScope {
 
     // Celular: uma parte de cada vez, escolhida nas pílulas.
     Pilulas {
+        nome: "O que mostrar"
         id: pilulasContas
         visible: Tema.estreito
         width: parent.width
@@ -373,7 +374,7 @@ FocusScope {
         }
         contentItem: ColumnLayout {
             spacing: 12
-            Campo { id: cNome; rotulo: "Nome"; dica: "Ex.: Sicoob, Banco do Brasil, Cofre"; maximo: 40; Layout.fillWidth: true }
+            Campo { id: cNome; corretor: "conta_loja_salvar"; valorEnviado: d => d.nome; rotulo: "Nome"; dica: "Ex.: Sicoob, Banco do Brasil, Cofre"; maximo: 40; Layout.fillWidth: true }
             Linha {
                 spacing: 12
                 Layout.fillWidth: true
@@ -445,7 +446,7 @@ FocusScope {
                 font.pixelSize: 14
                 Layout.fillWidth: true
             }
-            Campo { id: mDescricao; rotulo: "Do que é"; maximo: 80; Layout.fillWidth: true; onConfirmado: mValor.focar() }
+            Campo { id: mDescricao; corretor: "movimento_lancar"; valorEnviado: d => d.descricao; rotulo: "Do que é"; maximo: 80; Layout.fillWidth: true; onConfirmado: mValor.focar() }
             RowLayout {
                 spacing: 12
                 Layout.fillWidth: true
@@ -531,7 +532,7 @@ FocusScope {
                 Campo { id: tValor; rotulo: "Valor"; prefixo: "R$"; numerico: true; maximo: 14; Layout.fillWidth: true; onConfirmado: transferencia.salvar() }
                 Campo { id: tData; rotulo: "Data"; maximo: 10; Layout.preferredWidth: 150 }
             }
-            Campo { id: tDescricao; rotulo: "Observação (opcional)"; maximo: 60; Layout.fillWidth: true }
+            Campo { id: tDescricao; corretor: "transferir"; valorEnviado: d => d.descricao; rotulo: "Observação (opcional)"; maximo: 60; Layout.fillWidth: true }
             TextoErro { text: transferencia.erro }
             RowLayout {
                 Layout.alignment: Qt.AlignRight

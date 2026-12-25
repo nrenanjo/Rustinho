@@ -31,12 +31,16 @@ pub mod qobject {
 
         include!("rustinho/cpp/janela.h");
         fn rustinho_preparar_janela();
+        fn rustinho_desenhar_sem_placa() -> bool;
         fn rustinho_arquivo_local(endereco: &QString) -> QString;
         fn rustinho_identidade_do_computador() -> QString;
         fn rustinho_movimento_reduzido_sistema() -> bool;
 
+        include!("rustinho/cpp/coleta.h");
+        fn rustinho_preparar_coleta();
+
         include!("rustinho/cpp/print.h");
-        fn rustinho_salvar_cartao(caminho: &QString, dados: &QString) -> i32;
+        fn rustinho_salvar_cartao(caminho: &QString, dados: &[u8]) -> i32;
         fn rustinho_excluir_da_captura(ligar: bool) -> bool;
     }
 
@@ -91,6 +95,16 @@ pub mod qobject {
         /// O que está sendo feito agora (para a tela de espera).
         #[qinvokable]
         fn fazendo(self: &Self) -> QString;
+
+        /// 024 T011: quantos XMLs da importação já foram lidos, em JSON: `{"lidos":36,"total":48}`. `total` nulo: ainda
+        /// não se sabe quantos são. Vazio: nenhuma leitura. Responde também com o programa ocupado lendo.
+        #[qinvokable]
+        fn leitura_dos_xmls(self: &Self) -> QString;
+
+        /// 024 T118: ninguém mais espera pela prévia que está sendo lida (a pessoa mudou uma escolha ou voltou). Ela para
+        /// no arquivo em que está; o cadastro em andamento nunca para.
+        #[qinvokable]
+        fn largar_previa_dos_xmls(self: &Self);
 
         /// Abre o banco numa tarefa à parte (pode atualizar a estrutura de um
         /// banco antigo, com cópia e conferência). Avisa em `aberto`.
@@ -149,8 +163,19 @@ pub mod qobject {
         /// a pasta das cópias recusa; nuvem ou rede pedem `mesmo_assim`. Devolve JSON {situacao: "salvo" | "copias" |
         /// "nuvem" | "outro_lugar" | "erro", erro}; o erro é uma frase simples, sem caminho. Em "outro_lugar" o
         /// diálogo abre de novo; em "erro" (desenho que não saiu, serviço ocupado) a escolha acaba.
+        /// R2.8: a conferência e a gravação rodam fora da linha da janela. Aqui volta a recusa ou a pergunta que saiu
+        /// na hora, ou {situacao: "salvando", pedido}: a resposta desse pedido chega no sinal `salvou`.
         #[qinvokable]
-        fn salvar_cartao_do_codigo(self: &Self, endereco: &QString, dados: &QString, mesmo_assim: bool) -> QString;
+        fn salvar_cartao_do_codigo(
+            self: Pin<&mut Self>,
+            endereco: &QString,
+            dados: &QString,
+            mesmo_assim: bool,
+        ) -> QString;
+
+        /// A resposta de um "salvando" do `salvar_cartao_do_codigo` (o mesmo JSON), uma vez por pedido.
+        #[qsignal]
+        fn salvou(self: Pin<&mut Self>, pedido: i32, resposta: QString);
 
         /// 016 T024 (D18, S-17): no Windows, tira (ou devolve) a janela das capturas enquanto o código está à vista.
         #[qinvokable]
@@ -190,6 +215,8 @@ pub struct SistemaRust {
     pedido_aperto: Option<i32>,
     aperto_pronto: Option<(i32, Result<rustinho_nucleo::api::ConclusaoDeAperto, String>, Liberacao)>,
     pedidos: i32,
+    /// R2.8 (R7): o lugar da última pergunta da nuvem ou da rede. O "Salvar aqui mesmo assim" só vale para ele.
+    print_perguntado: Arc<Mutex<Option<std::path::PathBuf>>>,
     /// 016 T024: quantos destinos de teste do Print já foram entregues (só no build de teste).
     #[cfg(feature = "build-de-teste")]
     print_destinos_usados: usize,
@@ -197,6 +224,9 @@ pub struct SistemaRust {
 
 /// 016 T024 (T-21): os desenhos do cartão para gravar, contados só no build de teste.
 static DESENHOS_DO_PRINT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// O caminho não serve para gravar (relativo ou de rede): o cartão nem é desenhado. Os outros resultados são do print.h.
+pub const PRINT_CAMINHO_INVALIDO: i32 = 1;
 
 /// 016 T024 (D17, D31): as frases do Print para a tela (sem caminho nem detalhe técnico).
 const PRINT_ERRO_GRAVAR: &str = "Não deu para salvar a imagem aí. Escolha outro lugar.";
@@ -231,6 +261,76 @@ fn ler_sem_esperar<T, R>(m: &Mutex<T>, tentativas: u32, ler: impl Fn(&T) -> R) -
     None
 }
 
+/// O texto com o código (o JSON do cartão) que passa para a outra linha: apagado da memória ao sair de cena (D18, S-15).
+struct Segredo(Vec<u8>);
+
+impl Drop for Segredo {
+    fn drop(&mut self) {
+        self.0.fill(0);
+        std::hint::black_box(&mut self.0);
+    }
+}
+
+/// O que o Print recebe da tela, para conferir e gravar fora da linha da janela.
+struct PedidoDoPrint {
+    endereco: String,
+    dados: Segredo,
+    mesmo_assim: bool,
+    perguntado: Arc<Mutex<Option<std::path::PathBuf>>>,
+    guardado: Guardado,
+}
+
+impl PedidoDoPrint {
+    /// D31 e R7: o destino, resolvido uma vez. Devolve o lugar conferido (None se a pasta não abre) e os dados, ou a
+    /// resposta para a tela quando não é para gravar.
+    fn conferir(self) -> Result<(Option<crate::print::Lugar>, Segredo), String> {
+        use crate::print::Destino;
+        let Some(caminho) =
+            crate::print::caminho_do_endereco(&self.endereco).filter(|c| crate::print::caminho_aceito(c))
+        else {
+            return Err(resposta_do_print("outro_lugar", PRINT_ERRO_LUGAR));
+        };
+        // A pasta das cópias vem do núcleo. Tenta por até ~200 ms e, com o serviço ainda ocupado por outra operação,
+        // recusa e pede para tentar de novo. Na dúvida, não grava (revisão 32, achado 4: a pasta das cópias é "não
+        // grava", D31). T099 (Astra #10, rev36 m6): sem serviço aberto, ou com o ajuste das cópias que não se lê,
+        // também não grava (antes a escolha seguia sem saber nem a pasta padrão).
+        let Some(Some(copias)) = ler_sem_esperar(&self.guardado, 20, pastas_para_o_print) else {
+            return Err(resposta_do_print("erro", PRINT_ERRO_OCUPADO));
+        };
+        let montagens = std::fs::read_to_string("/proc/self/mountinfo").ok();
+        let ambiente = |v: &str| std::env::var_os(v);
+        let caminho = std::path::PathBuf::from(caminho);
+        let (destino, lugar) = crate::print::conferir_destino(&caminho, &copias, &ambiente, montagens.as_deref());
+        // A pessoa aceitou o lugar da pergunta: se o endereço agora leva a outro, pergunta de novo.
+        let real = lugar.as_ref().map_or(caminho, |l| l.real());
+        let mut perguntado = self.perguntado.lock().unwrap_or_else(|e| e.into_inner());
+        let mesmo_assim = self.mesmo_assim && perguntado.as_ref() == Some(&real);
+        match destino {
+            Destino::DasCopias => Err(resposta_do_print("copias", "")),
+            Destino::NuvemOuRede if !mesmo_assim => {
+                *perguntado = Some(real);
+                Err(resposta_do_print("nuvem", ""))
+            }
+            _ => {
+                *perguntado = None;
+                Ok((lugar, self.dados))
+            }
+        }
+    }
+}
+
+/// Desenha e grava o cartão no lugar conferido (sem lugar, a pasta não abre e nada é gravado). Devolve o resultado do
+/// `rustinho_salvar_cartao` (print.h).
+pub fn gravar_o_cartao(lugar: Option<&crate::print::Lugar>, dados: &[u8]) -> i32 {
+    #[cfg(feature = "build-de-teste")]
+    crate::print::pausa_de_teste();
+    if cfg!(feature = "build-de-teste") {
+        DESENHOS_DO_PRINT.fetch_add(1, Ordering::SeqCst);
+    }
+    let caminho = lugar.and_then(crate::print::Lugar::para_gravar).unwrap_or_default();
+    qobject::rustinho_salvar_cartao(&QString::from(&caminho), dados)
+}
+
 /// 016 T024: o resultado do Print para a tela.
 fn resposta_do_print(situacao: &str, erro: &str) -> String {
     serde_json::json!({ "situacao": situacao, "erro": erro }).to_string()
@@ -241,7 +341,7 @@ fn resposta_do_print(situacao: &str, erro: &str) -> String {
 /// o desenho que não saiu (e o teto) é "erro": o código continua na tela, para anotar no papel.
 fn resultado_do_print(codigo: i32) -> (&'static str, &'static str) {
     match codigo {
-        1 => ("outro_lugar", PRINT_ERRO_LUGAR),
+        PRINT_CAMINHO_INVALIDO => ("outro_lugar", PRINT_ERRO_LUGAR),
         2 | 3 => ("erro", PRINT_ERRO_DESENHO),
         _ => ("outro_lugar", PRINT_ERRO_GRAVAR),
     }
@@ -421,43 +521,47 @@ impl qobject::Sistema {
         QString::from(&crate::print::nome_sugerido(&gerado_em.to_string()))
     }
 
-    pub fn salvar_cartao_do_codigo(&self, endereco: &QString, dados: &QString, mesmo_assim: bool) -> QString {
-        use crate::print::Destino;
-        let Some(caminho) = crate::print::caminho_do_endereco(&endereco.to_string()) else {
-            return QString::from(&resposta_do_print("outro_lugar", PRINT_ERRO_LUGAR));
+    pub fn salvar_cartao_do_codigo(
+        mut self: Pin<&mut Self>,
+        endereco: &QString,
+        dados: &QString,
+        mesmo_assim: bool,
+    ) -> QString {
+        let pedido = {
+            let mut r = self.as_mut().rust_mut();
+            r.pedidos = r.pedidos.wrapping_add(1).max(1);
+            r.pedidos
         };
-        // A pasta das cópias vem do núcleo. A linha da janela não fica presa à trava: tenta por até ~200 ms e, com o
-        // serviço ainda ocupado por outra operação (ou a trava envenenada), recusa e pede para tentar de novo. Na
-        // dúvida, não grava (revisão 32, achado 4: a pasta das cópias é "não grava", D31). T099 (Astra #10, rev36 m6):
-        // sem serviço aberto, ou com o ajuste das cópias que não se lê, também não grava (antes a escolha seguia sem
-        // saber nem a pasta padrão).
-        let g = self.guardado();
-        let Some(Some(copias)) = ler_sem_esperar(&g, 20, pastas_para_o_print) else {
-            return QString::from(&resposta_do_print("erro", PRINT_ERRO_OCUPADO));
+        let dados = PedidoDoPrint {
+            endereco: endereco.to_string(),
+            dados: Segredo(String::from(dados).into_bytes()),
+            mesmo_assim,
+            perguntado: self.rust().print_perguntado.clone(),
+            guardado: self.guardado(),
         };
-        let montagens = std::fs::read_to_string("/proc/self/mountinfo").ok();
-        let destino = crate::print::classificar(
-            std::path::Path::new(&caminho),
-            &copias,
-            &|v| std::env::var_os(v),
-            montagens.as_deref(),
-        );
-        match destino {
-            Destino::DasCopias => return QString::from(&resposta_do_print("copias", "")),
-            Destino::NuvemOuRede if !mesmo_assim => return QString::from(&resposta_do_print("nuvem", "")),
-            _ => {}
-        }
-        if cfg!(feature = "build-de-teste") {
-            DESENHOS_DO_PRINT.fetch_add(1, Ordering::SeqCst);
-        }
-        let codigo = qobject::rustinho_salvar_cartao(&QString::from(&caminho), dados);
-        if codigo == 0 {
-            QString::from(&resposta_do_print("salvo", ""))
-        } else {
+        let gravar = |(lugar, dados): (Option<crate::print::Lugar>, Segredo)| {
+            let codigo = gravar_o_cartao(lugar.as_ref(), &dados.0);
+            if codigo == 0 {
+                return resposta_do_print("salvo", "");
+            }
             rustinho_nucleo::registro::anotar(&format!("Print do código: não gravou (resultado {codigo})."));
             let (situacao, frase) = resultado_do_print(codigo);
-            QString::from(&resposta_do_print(situacao, frase))
-        }
+            resposta_do_print(situacao, frase)
+        };
+        let linha = self.qt_thread();
+        let responder = move |resposta: String| {
+            let _ = linha.queue(move |obj| obj.salvou(pedido, QString::from(&resposta)));
+        };
+        let na_hora = crate::print::fora_da_janela(
+            crate::print::ESPERA_DA_CONFERENCIA,
+            resposta_do_print("erro", PRINT_ERRO_DESENHO),
+            move || dados.conferir(),
+            gravar,
+            responder,
+        );
+        QString::from(
+            &na_hora.unwrap_or_else(|| serde_json::json!({ "situacao": "salvando", "pedido": pedido }).to_string()),
+        )
     }
 
     pub fn excluir_da_captura(&self, ligar: bool) -> bool {
@@ -496,6 +600,15 @@ impl qobject::Sistema {
     pub fn fazendo(&self) -> QString {
         let m = rustinho_nucleo::migracao::andamento();
         QString::from(&if m.is_empty() { rustinho_nucleo::backup::fazendo() } else { m })
+    }
+
+    pub fn leitura_dos_xmls(&self) -> QString {
+        let leitura = rustinho_nucleo::importar::andamento().and_then(|a| serde_json::to_string(&a).ok());
+        QString::from(&leitura.unwrap_or_default())
+    }
+
+    pub fn largar_previa_dos_xmls(&self) {
+        rustinho_nucleo::importar::largar_a_previa();
     }
 
     pub fn chamar(self: Pin<&mut Self>, comando: &QString, dados: &QString) -> QString {
@@ -841,6 +954,60 @@ mod testes {
         assert!(!pastas.is_empty(), "ao menos a padrão");
         assert_eq!(pastas_para_o_print(&None), None, "sem serviço: não grava");
         assert_eq!(pastas_para_o_print(&Some(Err("não abriu".into()))), None, "serviço com erro: não grava");
+    }
+
+    // Revisão 32, achado 5: a gravação que falha pede outro lugar (o diálogo abre de novo); o desenho que não saiu acaba.
+    #[test]
+    fn r28_o_resultado_do_print_para_a_tela() {
+        for codigo in [4, 5] {
+            assert_eq!(resultado_do_print(codigo), ("outro_lugar", PRINT_ERRO_GRAVAR), "{codigo}");
+        }
+        assert_eq!(resultado_do_print(PRINT_CAMINHO_INVALIDO), ("outro_lugar", PRINT_ERRO_LUGAR));
+        for codigo in [2, 3] {
+            assert_eq!(resultado_do_print(codigo), ("erro", PRINT_ERRO_DESENHO), "{codigo}");
+        }
+    }
+
+    // R2.8 (R7): o "Salvar aqui mesmo assim" vale para o lugar da pergunta. O mesmo endereço, com o atalho trocado para
+    // outra nuvem entre a pergunta e a resposta, pergunta de novo.
+    #[cfg(unix)]
+    #[test]
+    fn r28_o_aceite_da_nuvem_vale_para_o_lugar_perguntado() {
+        use std::os::unix::fs::symlink;
+        let raiz = std::env::temp_dir().join(format!("rustinho-print-aceite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&raiz);
+        for p in ["OneDrive", "Dropbox"] {
+            std::fs::create_dir_all(raiz.join(p)).unwrap();
+        }
+        let atalho = raiz.join("Imagens");
+        symlink("OneDrive", &atalho).unwrap();
+        let guardado: Guardado = Arc::new(Mutex::new(Some(Ok(Servico::em_memoria().unwrap()))));
+        let perguntado = Arc::new(Mutex::new(None));
+        let pedir = |mesmo_assim| {
+            let pedido = PedidoDoPrint {
+                endereco: format!("file://{}", atalho.join("a.png").display()),
+                dados: Segredo(b"{}".to_vec()),
+                mesmo_assim,
+                perguntado: perguntado.clone(),
+                guardado: guardado.clone(),
+            };
+            pedido.conferir().map(|(lugar, _)| lugar.map(|l| l.real()))
+        };
+        let pergunta = resposta_do_print("nuvem", "");
+        let direto = pedir(true);
+        let primeira = pedir(false);
+        std::fs::remove_file(&atalho).unwrap();
+        symlink("Dropbox", &atalho).unwrap();
+        let trocada = pedir(true);
+        let aceita = pedir(true);
+        let depois = pedir(true);
+        let real = raiz.canonicalize().unwrap().join("Dropbox/a.png");
+        let _ = std::fs::remove_dir_all(&raiz);
+        assert_eq!(direto, Err(pergunta.clone()), "sem pergunta antes, pergunta");
+        assert_eq!(primeira, Err(pergunta.clone()));
+        assert_eq!(trocada, Err(pergunta.clone()), "o aceite era do outro lugar");
+        assert_eq!(aceita, Ok(Some(real)), "agora a pergunta foi deste lugar");
+        assert_eq!(depois, Err(pergunta), "o aceite vale uma vez");
     }
 
     #[test]

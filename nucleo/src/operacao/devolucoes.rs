@@ -16,7 +16,50 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::erro::{Erro, Resultado};
-use crate::{auditoria, caixa, estoque, numeros, tempo, texto};
+use crate::sync::Desfeito;
+use crate::{auditoria, caixa, estoque, numeros, operacoes, tempo, texto};
+
+/// A devolução que o outro computador mandou e ainda não está toda aqui: até lá, a venda parece sem ela.
+const TEXTO_CHEGANDO: &str =
+    "Há uma devolução desta venda chegando do outro computador. Nada do que você preencheu se perdeu: tente de novo em \
+     instantes. Se demorar, veja se o outro computador está ligado.";
+/// A que parou no meio, ou não pôde entrar: a saída está nas pendências (`sync::espera`).
+const TEXTO_COM_O_GERENTE: &str =
+    "Uma devolução desta venda, feita em outro computador, ainda não entrou inteira aqui. O gerente vê o que fazer em \
+     Configurações › Caixas da loja, nas pendências da troca de dados.";
+/// A que chegou inteira e não pôde entrar, e o gerente arquivou: nos outros computadores ela vale.
+const TEXTO_NAO_ENTROU: &str =
+    "Uma devolução desta venda, feita em outro computador, não pôde entrar aqui. Nos outros computadores ela vale: o que \
+     mais for preciso nesta venda, faça por lá.";
+
+/// A devolução já desfeita em outro computador, para quem a desfaz de novo aqui.
+const JA_DESFEITA: Desfeito = Desfeito {
+    comando: operacoes::DESFAZER_DEVOLUCAO,
+    fato: "Esta devolução já foi desfeita",
+    em_instantes: "Em instantes ela aparece desfeita aqui.",
+    por_la: "Nos outros computadores ela já está desfeita: o que mais for preciso, faça por lá.",
+    aqui_tambem: "",
+};
+/// A mesma, para quem mexe na venda dela, que aqui ainda parece devolvida.
+const DESFEITA_DA_VENDA: Desfeito = Desfeito {
+    fato: "Uma devolução desta venda foi desfeita",
+    em_instantes: "Tente de novo em instantes.",
+    por_la: "Nos outros computadores a venda já está sem ela: o que mais for preciso, faça por lá.",
+    aqui_tambem: "Desfaça-a aqui também, em Trocas e devoluções.",
+    ..JA_DESFEITA
+};
+/// A venda já cancelada em outro computador, para quem a cancela de novo aqui.
+pub const JA_CANCELADA: Desfeito = Desfeito {
+    comando: operacoes::CANCELAR_VENDA,
+    fato: "Esta venda já foi cancelada",
+    em_instantes: "Em instantes ela aparece cancelada aqui.",
+    por_la: "Nos outros computadores ela já está cancelada: o que mais for preciso, faça por lá.",
+    aqui_tambem: "",
+};
+/// O vale-troca de uma devolução desfeita em outro computador não vale mais em nenhum, ainda que aqui pareça valer.
+const TEXTO_VALE_DESFEITO: &str =
+    "A devolução que deu este vale-troca foi desfeita em outro computador, e ele não pode mais ser usado. Escolha outra \
+     forma de pagamento. Nada do que você preencheu se perdeu.";
 
 pub const DESTINOS: &[(&str, &str)] =
     &[("vale", "Vale-troca"), ("dinheiro", "Dinheiro"), ("pix", "Pix ou cartão"), ("crediario", "Abater do crediário")];
@@ -123,6 +166,9 @@ fn itens_da_venda(conn: &Connection, venda_id: &str) -> Resultado<Vec<ItemVenda>
     let total_venda: i64 = conn.query_row("SELECT total FROM venda WHERE id = ?1", [venda_id], |l| l.get(0))?;
     let soma_itens: i64 =
         conn.query_row("SELECT COALESCE(SUM(total), 0) FROM venda_item WHERE venda_id = ?1", [venda_id], |l| l.get(0))?;
+    // O desconto só diminui: a venda nunca vale mais do que a soma dos itens dela. Quando vale, é porque nem todos os itens
+    // chegaram do outro computador, e a parte de cada um, vista agora na tela, não pode crescer por isso.
+    let soma_itens = soma_itens.max(total_venda);
     let mut c = conn.prepare(
         "SELECT i.id, COALESCE(i.produto_id, ''), i.codigo, i.descricao, i.unidade, i.quantidade, i.total, i.custo,
                 COALESCE((SELECT SUM(di.quantidade) FROM devolucao_item di JOIN devolucao d ON d.id = di.devolucao_id
@@ -263,6 +309,111 @@ fn nome_destino(d: &str) -> &'static str {
     DESTINOS.iter().find(|x| x.0 == d).map(|x| x.1).unwrap_or("")
 }
 
+/// O que dizer a quem devolve uma venda que ainda não chegou inteira de outro computador, que já foi cancelada em outro ou
+/// que tem uma devolução que ainda não entrou aqui.
+fn venda_mexida_em_outro(conn: &Connection, venda_id: &str) -> Resultado<Option<String>> {
+    if let Some(aviso) = crate::sync::venda_que_falta(conn, venda_id)? {
+        return Ok(Some(aviso.into()));
+    }
+    let cancelada =
+        Desfeito { aqui_tambem: "Cancele a venda aqui também: as peças voltam ao estoque.", ..JA_CANCELADA };
+    match cancelada.aviso(conn, venda_id)? {
+        None => Ok(em_outro_computador(conn, venda_id)?.map(str::to_string)),
+        aviso => Ok(aviso),
+    }
+}
+
+/// O que dizer a quem mexe numa venda com uma devolução já desfeita em outro computador, que aqui ainda aparece.
+pub fn desfeita_em_outro(conn: &Connection, venda_id: &str) -> Resultado<Option<String>> {
+    let ativas: Vec<String> = conn
+        .prepare_cached("SELECT id FROM devolucao WHERE venda_id = ?1 AND cancelado_em IS NULL ORDER BY criado_em, id")?
+        .query_map([venda_id], |l| l.get(0))?
+        .collect::<Result<_, _>>()?;
+    for id in ativas {
+        if let Some(aviso) = DESFEITA_DA_VENDA.aviso(conn, &id)? {
+            return Ok(Some(aviso));
+        }
+    }
+    Ok(None)
+}
+
+/// Por que este vale-troca não pode ser usado, se a devolução que o deu já foi desfeita em outro computador e isso ainda
+/// não entrou aqui: usado agora, a loja daria duas vezes o mesmo valor. (Também depois que o gerente arquiva a notícia que
+/// parou no meio: aqui a devolução se desfaz, e o vale sai com ela.)
+pub fn vale_desfeito_em_outro(conn: &Connection, vale_id: &str) -> Resultado<Option<&'static str>> {
+    use crate::sync::Chegada;
+    let Some(id): Option<String> =
+        conn.query_row("SELECT id FROM devolucao WHERE vale_id = ?1", [vale_id], |l| l.get(0)).optional()?
+    else {
+        return Ok(None);
+    };
+    Ok(match crate::sync::chegada(conn, &id, operacoes::DESFAZER_DEVOLUCAO)? {
+        Chegada::Nada | Chegada::Entrou => None,
+        _ => Some(TEXTO_VALE_DESFEITO),
+    })
+}
+
+/// O que dizer a quem mexe numa venda com uma devolução que ainda não entrou aqui (BUG-20261224-D2VP): devolvida ou
+/// cancelada agora, o cliente receberia duas vezes.
+pub fn em_outro_computador(conn: &Connection, venda_id: &str) -> Resultado<Option<&'static str>> {
+    use crate::sync::Chegada;
+    Ok(match crate::sync::chegada(conn, venda_id, "devolucao_gravar")? {
+        // (A arquivada no meio solta a venda. A devolução feita aqui anota no Histórico por cima de qual foi, e, se a
+        // arquivada voltar depois, o gerente é avisado: `anotar_por_cima`.)
+        Chegada::Nada | Chegada::Arquivada | Chegada::Entrou => None,
+        Chegada::Chegando => Some(TEXTO_CHEGANDO),
+        Chegada::ComOGerente => Some(TEXTO_COM_O_GERENTE),
+        Chegada::NaoEntrou => Some(TEXTO_NAO_ENTROU),
+    })
+}
+
+/// As devoluções desta venda que pararam no meio e o gerente arquivou aqui: a que se faz agora pode ser a mesma, feita de
+/// novo (BUG-20261224-D2VP).
+pub fn arquivadas_no_meio(conn: &Connection, venda_id: &str) -> Resultado<Vec<String>> {
+    Ok(crate::sync::chegadas(conn, venda_id)?
+        .into_iter()
+        .filter(|f| f.comando == "devolucao_gravar" && f.chegada == crate::sync::Chegada::Arquivada)
+        .map(|f| f.operacao)
+        .collect())
+}
+
+/// Anota no Histórico, dentro da mesma operação da devolução `id`, cada devolução da venda que estava arquivada no meio:
+/// a entidade é a operação arquivada, e a devolução nova é a da mesma operação que a linha. A linha viaja junto com a
+/// devolução, e quem tem as duas avisa o gerente (`sync::aplicacao`, o aviso `devolucao_de_novo`).
+pub fn anotar_por_cima(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    venda_id: &str,
+    id: &str,
+) -> Resultado<()> {
+    let arquivadas = arquivadas_no_meio(conn, venda_id)?;
+    if arquivadas.is_empty() {
+        return Ok(());
+    }
+    let (numero, venda): (i64, i64) = conn.query_row(
+        "SELECT d.numero, v.numero FROM devolucao d JOIN venda v ON v.id = d.venda_id WHERE d.id = ?1",
+        [id],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?;
+    let frase = format!(
+        "Devolução nº {numero} da venda Nº {venda}, feita enquanto outra devolução da mesma venda tinha parado no meio \
+         do caminho e estava arquivada"
+    );
+    for operacao in arquivadas {
+        auditoria::registrar(
+            conn,
+            dispositivo,
+            Some(usuario_id),
+            "venda.devolucao_por_cima",
+            "operacao",
+            &operacao,
+            std::slice::from_ref(&frase),
+        )?;
+    }
+    Ok(())
+}
+
 pub fn calcular(conn: &Connection, e: &Entrada) -> Resultado<Calculo> {
     let mut c = Calculo::default();
     let situacao: Option<(String, String)> = conn
@@ -293,7 +444,9 @@ pub fn calcular(conn: &Connection, e: &Entrada) -> Resultado<Calculo> {
         };
         let pode = v.v_quantidade - v.v_devolvido_q;
         if q > pode {
-            c.erro = if pode <= 0 {
+            c.erro = if let Some(aviso) = desfeita_em_outro(conn, &e.venda_id)? {
+                aviso
+            } else if pode <= 0 {
                 format!("{}: já foi devolvido todo.", v.descricao)
             } else {
                 format!(
@@ -336,6 +489,11 @@ pub fn calcular(conn: &Connection, e: &Entrada) -> Resultado<Calculo> {
     c.v_valor = total;
     c.valor = dinheiro(total);
     c.itens = c.linhas.len() as i64;
+    // Depois da conta: com os itens escolhidos à vista, o botão Devolver continua ali para a pessoa tentar de novo.
+    if let Some(aviso) = venda_mexida_em_outro(conn, &e.venda_id)? {
+        c.erro = aviso;
+        return Ok(c);
+    }
     let aberto = crediario_aberto(conn, &e.venda_id)?;
     c.crediario_aberto = dinheiro(aberto);
     if c.linhas.is_empty() {
@@ -597,6 +755,7 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if d.0.is_some() {
         return Err(Erro::validacao("Esta devolução já foi desfeita."));
     }
+    JA_DESFEITA.exigir(conn, id)?;
     let motivo = texto::limpar(motivo);
     if motivo.is_empty() {
         return Err(Erro::campo("motivo", "Diga por que está desfazendo."));
@@ -964,21 +1123,26 @@ mod comandos {
 
     fn devolucao_gravar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: devolucoes::Entrada = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::operacoes::reservar_sobre(&tx, p.operacao.as_mut(), &d.venda_id)?;
         let id = devolucoes::devolver(&tx, p.disp, p.usuario_id, &d)?;
         let vale: Option<String> = tx.query_row("SELECT vale_id FROM devolucao WHERE id = ?1", [&id], |l| l.get(0))?;
+        devolucoes::anotar_por_cima(&tx, p.disp, p.usuario_id, &d.venda_id, &id)?;
         let resposta = json!({ "id": id, "valeId": vale, "venda": devolucoes::da_venda(&tx, &d.venda_id)? });
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        crate::dados::operacao_inteira::numerar_com_a_reserva(&tx)?;
         tx.commit()?;
         Ok(resposta)
     }
 
     fn devolucao_desfazer(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Estorno = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::operacoes::reservar_desfazer(&tx, p.operacao.as_ref(), &d.id)?;
         devolucoes::desfazer(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        crate::dados::operacao_inteira::numerar_com_a_reserva(&tx)?;
         tx.commit()?;
         Ok(resposta)
     }

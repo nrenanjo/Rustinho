@@ -6,7 +6,7 @@ conferências são estritas (✔/✘), para FALHAR na versão congelada e passar
   A-1  caso 7 a partir da ficha do A pagar: no destino, a ficha não fica por cima; na volta, a ficha e a pergunta
        reabrem com o motivo digitado; nada estornado.
   M-4  10b: o período escolhido em Comissões volta igual.
-  A-2  caso 7 com o caixa dentro do Financeiro: na volta e depois de pagar, sem "Só o gerente pode"; paga só com o
+  A-2  caso 7 com o caixa dentro do Financeiro: na volta e depois de pagar, sem pedir a senha à toa; paga só com o
        clique.
   M-2  9c pelo clique real: a linha do caixa destacado fica à vista (o botão dela aparece sem rolar).
   M-5  9b: o Esc no Histórico aberto por "Ver no histórico" volta às Duplicatas.
@@ -190,7 +190,7 @@ def a2(placar, fotos):
             time.sleep(2)
             f = r.foto("-3")
             ok("A-2: na volta, o A pagar continua mostrando a conta", r.tem("Conta teste revisão"), f)
-            ok("A-2: na volta, sem \"Só o gerente pode\"", not r.tem("Só o gerente"), f)
+            ok("A-2: na volta, sem pedir a senha", not r.tem("Só o gerente") and not r.tem("utorize"), f)
             ok("A-2: nada pago sozinho", pagos() == 0)
             xdo("key", "Return")
             time.sleep(1)
@@ -201,7 +201,7 @@ def a2(placar, fotos):
             ok("A-2: com o clique, paga", r.esperar(lambda: pagos() == 1, 8), f)
             time.sleep(1.5)
             f = r.foto("-5")
-            ok("A-2: depois de pagar, sem \"Só o gerente pode\"", not r.tem("Só o gerente"), f)
+            ok("A-2: depois de pagar, sem pedir a senha", not r.tem("Só o gerente") and not r.tem("utorize"), f)
         finally:
             r.fechar()
     finally:

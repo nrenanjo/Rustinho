@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 use crate::caixa::{self, FORMAS};
 use crate::cheques::{calcular_cheques, ChequesCalculo};
 use crate::erro::{Erro, Resultado};
-use crate::{auditoria, cheques, config, crediario, documento, encomendas, estoque, numeros, receber, tempo, texto};
+use crate::{
+    auditoria, cheques, config, crediario, documento, encomendas, estoque, numeros, receber, tempo, texto, unidades,
+};
 
 const MAX_ITENS: usize = 500;
 
@@ -79,7 +81,7 @@ pub struct VendaEntrada {
 // O que volta para a tela.
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemCalculado {
     pub produto_id: String,
@@ -106,7 +108,8 @@ pub struct ItemCalculado {
     /// Problema neste item (desconto acima do máximo, quantidade inválida...).
     pub erro: String,
     /// 016 T094 (análise 37, achado 3; D-T094 do dono, 13/12): a peça foi apagada depois de entrar no carrinho
-    /// (carrinho guardado nos Rascunhos). A tela avisa e tira o item; a venda nunca a grava.
+    /// (carrinho guardado nos Rascunhos). A tela avisa e tira o item; a venda nunca a grava. Vale também para a peça
+    /// que saiu do banco de vez (veja [`item_sem_peca`]).
     pub apagada: bool,
     #[serde(skip)]
     pub v_quantidade: i64,
@@ -295,6 +298,49 @@ fn peca(conn: &Connection, id: &str, tabela: i64) -> Resultado<Option<Peca>> {
     })
 }
 
+/// 016 T094: o que o item com a peça apagada diz (o mesmo aviso para a que ficou marcada e para a que saiu do banco).
+const PECA_APAGADA: &str = "Esta peça foi apagada. Tire-a do carrinho.";
+
+/// 016 T094 (ressalva R2 da revisão do código): o item do carrinho cuja peça não está no banco. O cálculo dos outros
+/// itens continua; este não conta em nada (quantidade, total, desconto) e o erro trava o concluir.
+/// - A peça que saiu do cadastro (a provisória da nota de compra descartada, ou a nunca usada, apagada de vez) vem
+///   marcada como a apagada: a tela tira o item e avisa.
+/// - A que ainda não chegou de outro computador (o carrinho viaja pela troca e pode chegar antes dela) não vem
+///   marcada: o item fica no carrinho até ela chegar ou a pessoa tirá-lo. Quem diz é o registro de alterações, como nas
+///   referências da troca (`troca/sync/referencias.rs`): sem a prova de que foi apagada, nada sai do carrinho sozinho.
+///
+/// O que a pessoa digitou volta como estava. O nome é o que o carrinho guardou; sem ele, um texto simples.
+fn item_sem_peca(conn: &Connection, it: &ItemEntrada) -> Resultado<ItemCalculado> {
+    let ultima: Option<String> = conn
+        .query_row(
+            "SELECT operacao FROM alteracao WHERE tabela = 'produto' AND chave = json_array(?1) AND compactada = 0
+              ORDER BY ordem DESC, id DESC LIMIT 1",
+            [&it.produto_id],
+            |l| l.get(0),
+        )
+        .optional()?;
+    let apagada = ultima.as_deref() == Some("apagar");
+    let nome: String = texto::limpar(&it.descricao).chars().take(120).collect();
+    Ok(ItemCalculado {
+        produto_id: it.produto_id.clone(),
+        descricao: if nome.is_empty() { "Peça fora do cadastro".into() } else { nome },
+        quantidade: it.quantidade.clone(),
+        preco: it.preco.clone(),
+        preco_tabela: numeros::escrever_dinheiro(0),
+        desconto: it.desconto.clone(),
+        total: numeros::escrever_dinheiro(0),
+        estoque: numeros::escrever_quantidade(0),
+        falta: numeros::escrever_quantidade(0),
+        erro: if apagada {
+            PECA_APAGADA.into()
+        } else {
+            "Esta peça ainda não chegou a este computador. Espere um pouco ou tire-a do carrinho.".into()
+        },
+        apagada,
+        ..Default::default()
+    })
+}
+
 /// R4: com a parte dele no desconto da venda (`desconto_venda`, repartido pela proporção do total do item em `soma`,
 /// a soma dos totais dos itens), o item passa do desconto máximo da peça? A conta é exata (em i128, sem arredondar):
 /// dado = cheio − (total − parte), e passa quando dado × 10000 > cheio × máximo.
@@ -478,8 +524,14 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
                 preco_aberto: true,
                 fracionada: true,
             }
+        } else if let Some(p) = peca(conn, &it.produto_id, tabela)? {
+            p
         } else {
-            peca(conn, &it.produto_id, tabela)?.ok_or_else(|| Erro::NaoEncontrado("Peça".into()))?
+            // 016 T094 (R2): uma peça que não está no banco não para a conta do carrinho inteiro.
+            itens.push(item_sem_peca(conn, it)?);
+            // Uma posição por linha, para a cota do orçamento logo abaixo continuar casada com os itens.
+            depende_da_garantia.push(false);
+            continue;
         };
         let servico = p.servico;
         let mut erro = String::new();
@@ -501,8 +553,8 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
                 0
             }
         };
-        if quantidade % 1000 != 0 && !p.fracionada && erro.is_empty() {
-            erro = format!("{} é vendido inteiro (sem vírgula).", p.unidade);
+        if erro.is_empty() {
+            erro = unidades::recusa_quebrada(&p.unidade, p.fracionada, quantidade).unwrap_or_default();
         }
         let preco_tabela = if p.preco_aberto { 0 } else { p.preco.unwrap_or(0) };
         let preco = match numeros::ler_dinheiro(&it.preco) {
@@ -596,7 +648,7 @@ pub fn calcular(conn: &Connection, e: &VendaEntrada) -> Resultado<Calculo> {
         // 016 T094: a peça apagada não sai do estoque nem entra na venda (o erro trava o concluir).
         let apagada = !avulso && crate::produtos::apagada(conn, &it.produto_id)?;
         if apagada {
-            erro = "Esta peça foi apagada. Tire-a do carrinho.".into();
+            erro = PECA_APAGADA.into();
         }
         itens.push(ItemCalculado {
             produto_id: it.produto_id.clone(),
@@ -788,6 +840,9 @@ pub fn concluir(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Vend
             }
             let usado =
                 numeros::soma(pagamentos.iter().filter(|x| x.2.as_deref() == Some(p.vale_id.as_str())).map(|x| x.1))?;
+            if let Some(aviso) = crate::devolucoes::vale_desfeito_em_outro(conn, &p.vale_id)? {
+                return Err(Erro::campo(&format!("pagamentos.{i}"), aviso));
+            }
             let saldo = crate::devolucoes::saldo_vale(conn, &p.vale_id)?;
             if numeros::soma([usado, valor])? > saldo {
                 return Err(Erro::campo(
@@ -1044,8 +1099,19 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
         if situacao != "concluida" {
             return Err(Erro::validacao("Esta venda já foi cancelada."));
         }
+        // Só a venda inteira se cancela: a que ainda chega de outro computador espera (BUG-20261225-CNVP).
+        if let Some(aviso) = crate::sync::venda_que_falta(conn, id)? {
+            return Err(Erro::validacao(aviso));
+        }
         if motivo.is_empty() {
             return Err(Erro::campo("motivo", "Diga o motivo do cancelamento."));
+        }
+        crate::devolucoes::JA_CANCELADA.exigir(conn, id)?;
+        if let Some(aviso) = crate::devolucoes::em_outro_computador(conn, id)? {
+            return Err(Erro::validacao(aviso));
+        }
+        if let Some(aviso) = crate::devolucoes::desfeita_em_outro(conn, id)? {
+            return Err(Erro::validacao(aviso));
         }
         if crate::devolucoes::tem_devolucao(conn, id)? {
             return Err(Erro::validacao(
@@ -1597,10 +1663,18 @@ mod comandos {
 
     fn venda_cancelar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Estorno = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // (O orçamento não tem peças nem dinheiro a acertar: cancelado, ele viaja como sempre.)
+        let venda = tx.prepare("SELECT 1 FROM venda WHERE id = ?1 AND tipo = 'venda'")?.exists([&d.id])?;
+        if venda {
+            crate::operacoes::reservar_desfazer(&tx, p.operacao.as_ref(), &d.id)?;
+        }
         vendas::cancelar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = json!(vendas::ficha(&tx, &d.id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        if venda {
+            crate::dados::operacao_inteira::numerar_com_a_reserva(&tx)?;
+        }
         tx.commit()?;
         Ok(resposta)
     }

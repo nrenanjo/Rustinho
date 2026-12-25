@@ -1,7 +1,7 @@
 import QtQuick
 import rustinho
 
-// Rótulo pequeno em maiúsculas, como "POSITIVAS" no livro.
+// Rótulo de campo, de coluna e de grupo: 14, em caixa normal (024, 01 §3).
 Text {
     color: Tema.apagadoNo(palette.window)
     // H10 (extensão): texto puro. Um dado com "<b>", "<img …>" ou "&amp;"
@@ -10,9 +10,7 @@ Text {
     // dados (Tema.escapar).
     textFormat: Text.PlainText
     font.family: Tema.texto
-    font.pixelSize: 12
-    font.weight: Font.Bold
-    font.letterSpacing: 1.8
-    font.capitalization: Font.AllUppercase
+    font.pixelSize: Tema.letra.rotulo.pixelSize
+    font.weight: Tema.letra.rotulo.weight
     elide: Text.ElideRight
 }

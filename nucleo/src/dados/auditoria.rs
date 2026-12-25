@@ -17,20 +17,21 @@ pub fn registrar(
     entidade_id: &str,
     detalhes: &[String],
 ) -> Resultado<()> {
-    conn.execute(
+    // Guardado: mudar uma tabela de preço grava uma linha destas para cada peça.
+    conn.prepare_cached(
         "INSERT INTO auditoria (id, quando, usuario_id, dispositivo, acao, entidade, entidade_id, detalhes)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            tempo::novo_id(),
-            tempo::agora(),
-            usuario_id,
-            dispositivo,
-            acao,
-            entidade,
-            entidade_id,
-            serde_json::to_string(detalhes).unwrap_or_default(),
-        ],
-    )?;
+    )?
+    .execute(params![
+        tempo::novo_id(),
+        tempo::agora(),
+        usuario_id,
+        dispositivo,
+        acao,
+        entidade,
+        entidade_id,
+        serde_json::to_string(detalhes).unwrap_or_default(),
+    ])?;
     Ok(())
 }
 
@@ -226,6 +227,10 @@ fn descrever(acao: &str) -> &'static str {
         "pendencia.arquivar" => "arquivou uma pendência da troca de dados",
         "pessoa.codigo" => "deu código novo ao cadastro",
         "precos.regras" => "mudou a regra de preço",
+        // 0.9.20: as tabelas de preço valem para as peças já cadastradas, menos as de preço mudado à mão.
+        "precos.reaplicar" => "reaplicou a tabela de preço",
+        "precos.tabela" => "mudou o preço pela tabela",
+        "precos.acompanhar" => "voltou a acompanhar a tabela de preço",
         "produto.codigo" => "deu código novo à peça",
         "produto.defeito" => "registrou peça com defeito",
         "produto.importar" => "importou cadastros",
@@ -239,10 +244,13 @@ fn descrever(acao: &str) -> &'static str {
         "referencia.aceitar" => "aceitou um registro incompleto como está",
         "trabalho.descartar" => "descartou rascunho de trabalho",
         "trabalho.gerente_abrir" => "abriu trabalho guardado de usuário desativado",
+        "trabalho.gerente_anotar" => "anotou mudanças no trabalho guardado de usuário desativado",
         "trabalho.gerente_concluir" => "concluiu trabalho guardado de usuário desativado",
         "trabalho.gerente_descartar" => "descartou trabalho guardado de usuário desativado",
         "venda.devolucao" => "registrou troca ou devolução",
         "venda.devolucao_desfeita" => "desfez a troca ou devolução",
+        // BUG-20261224-D2VP: a devolução feita enquanto outra da mesma venda estava arquivada no meio do caminho.
+        "venda.devolucao_por_cima" => "registrou devolução enquanto outra da mesma venda estava arquivada",
         "entrar" => "entrou",
         "sair" => "saiu",
         _ => "registrou",

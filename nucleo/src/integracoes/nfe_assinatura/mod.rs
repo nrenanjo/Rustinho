@@ -95,6 +95,19 @@ pub struct Recusa {
     pub texto: String,
 }
 
+impl Recusa {
+    /// O detalhe que só o suporte entende (o nome do erro da biblioteca, uma parte do certificado ou do XML): vai só ao
+    /// registro do programa, nunca à tela. `None` = não há detalhe, ou ele já está na frase.
+    pub fn detalhe_tecnico(&self) -> Option<&str> {
+        let tecnico = matches!(
+            self.motivo,
+            Motivo::Estrutura | Motivo::Algoritmo | Motivo::Certificado | Motivo::Uso | Motivo::Tipo | Motivo::Cadeia
+        );
+        (tecnico && !self.texto.is_empty()).then_some(self.texto.as_str())
+    }
+}
+
+/// A frase da tela (sem o detalhe técnico: [`Recusa::detalhe_tecnico`]).
 impl fmt::Display for Recusa {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let inicio = match self.motivo {
@@ -104,7 +117,7 @@ impl fmt::Display for Recusa {
             Motivo::Resumo => "O conteúdo da nota não é o que foi assinado: ela foi alterada depois da assinatura",
             Motivo::Assinatura => "A assinatura digital não confere com o certificado do emitente",
             Motivo::Certificado => "O certificado digital do emitente não pôde ser aceito",
-            Motivo::Uso => "O certificado do emitente não é de assinatura de NF-e (uso fora do perfil ICP-Brasil)",
+            Motivo::Uso => "O certificado do emitente não é de assinatura de nota fiscal",
             Motivo::Tipo => "O tipo de certificado do emitente não é aceito para NF-e (precisa ser A1 ou A3)",
             Motivo::Cadeia => {
                 "O certificado do emitente não é de uma autoridade certificadora da ICP-Brasil reconhecida"
@@ -113,7 +126,7 @@ impl fmt::Display for Recusa {
             Motivo::Titular => "O certificado da assinatura não é do emitente da nota",
             Motivo::Homologacao => "Esta nota é de homologação (teste da SEFAZ), sem valor fiscal",
         };
-        if self.texto.is_empty() {
+        if self.texto.is_empty() || self.detalhe_tecnico().is_some() {
             write!(f, "{inicio}.")
         } else {
             write!(f, "{inicio} ({}).", self.texto)

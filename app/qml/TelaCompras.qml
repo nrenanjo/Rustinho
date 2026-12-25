@@ -589,6 +589,7 @@ FocusScope {
         }
 
         Pilulas {
+            nome: "Quais compras mostrar"
             visible: tela.naoImportadas.length === 0
                      && (tela.aguardandoAutorizacao > 0 || tela.negadasAutorizacao > 0 || tela.filtro !== "")
             modelo: {

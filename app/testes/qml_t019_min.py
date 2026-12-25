@@ -13,16 +13,17 @@ import re
 
 # Ordem das declarações em cada fonte. Inclui também listas apenas informativas.
 INVENTARIO = """
-Campo:L ClassificarCategorias:F ConflitoCnpj:FL DetalheDre:L EmissaoFiscal:F
-EscolhaDoRascunho:F EscolherOpcao:F EscolherPeca:L EscolherUnidade:FF ImportarCadastros:F
-Main:F MetasDre:F SecaoCheques:L SecaoClientes:L SecaoComissoes:L SecaoComprar:L
+Campo:L CartaoAviso019:F ClassificarCategorias:F ConferirPrecos:F ConflitoCnpj:L DetalheDre:L EmissaoFiscal:F
+EscolherOpcao:F EscolherPeca:L EscolherUnidade:F ListaBase:L
+Main:F MetasDre:F MioloDaJanelinha:F SecaoCheques:L SecaoClientes:L SecaoComissoes:L SecaoComprar:L
 SecaoContas:LL SecaoDre:F SecaoEncomendas:L SecaoFluxo:LL SecaoFornecedores:L
 SecaoIndicadores:F SecaoNotasFiscais:F SecaoPagar:LFL SecaoParados:L SecaoResumo:F
 SecaoVendidos:L TelaBoasVindas:F TelaCaixa:FL TelaCompra:LF TelaCompras:LLL
 TelaConfiguracoes:F TelaDevolucao:LF TelaEntrar:F TelaEtiquetas:LF TelaFinanceiro:F
 TelaFiscal:F TelaInicio:F TelaJuntar:F TelaOrcamentos:L TelaOrdem:FL TelaOrdens:L
-TelaPeca:F TelaPecas:L TelaPendenciasXml:FLFFL TelaPessoa:F TelaPessoas:L
+TelaPeca:F TelaPecas:L TelaPendenciasXml:FFFFL TelaPessoa:F TelaPessoas:L
 TelaRascunhos:F TelaReceber:FLLFF TelaTrocas:LLL TelaUsuarios:LS TelaVenda:L TelaVender:LLFF
+VazioDaLista:F
 """
 
 LINHA = """Item {
@@ -34,20 +35,21 @@ LINHA = """Item {
         item: ({nome: "Teste", ativo: true})
         onAbrir: ++bancada.cliques
     }
-    CartaoFuncao {
+    LinhaContaPagar {
         x: parent.width / 2
         width: x
         height: parent.height
-        item: ({titulo: "Teste", disponivel: true, podeFixar: false})
+        item: ({descricao: "Teste", situacao: "paga", vencimento: "", parcela: "1/1", valor: "1,00", saldo: "0,00", pago: "1,00"})
         onAbrir: ++bancada.cliques
-        onFixar: ++bancada.cliques
+        onPagar: ++bancada.cliques
     }
 }"""
 
 
 ROLAVEIS = set("Flickable ListView GridView TableView TreeView ScrollView PathView SwipeView Tumbler HorizontalHeaderView VerticalHeaderView".split())
-AVISOS = {"Aviso", "Notificacao", "CartaoNotificacao"}
+AVISOS = {"Aviso", "Notificacao", "CartaoNotificacao", "CartaoAviso019"}
 USOS = {
+    "AvisosInicio019": ["CartaoAviso019"], "ContinuarInicio019": ["CartaoAviso019"], "RodapeTema019": ["CartaoAviso019"],
     "TelaInicio": ["Notificacao"] * 2, "Guia": ["Notificacao"],
     "Main": ["CartaoNotificacao", "Aviso"], "TelaPecas": ["CartaoNotificacao"],
     "ConflitoCnpj": ["CartaoNotificacao"], "TelaCompras": ["CartaoNotificacao"] * 5,
@@ -105,13 +107,34 @@ limpar = lru_cache(maxsize=256)(limpar)
 
 # Não interpretar JavaScript para adivinhar o tipo em tempo de execução.
 # Aceitar somente as fábricas e as expressões de Loader já inventariadas.
+# O corretor (T079) carrega à parte: se o arquivo faltar ou quebrar, o campo continua aceitando o texto.
+CORRETOR = {nome: f'setSource("Corretor.qml", {{alvo: {alvo}}})' for nome, alvo in (("AreaTexto", "area"), ("Campo", "campo"))}
 CARREGADORES = {
+    **{nome: [chamada] for nome, chamada in CORRETOR.items()},
     "/app/qml_android/LeitorCamera": ["sourceComponent: Item {"],
+    # O motivo do botão desabilitado: a dica só existe com o mouse em cima dele.
+    "Botao": ["sourceComponent: ToolTip {"],
     "Guia": ["sourceComponent: Notificacao {"],
-    "Main": ['source: Tema.celular ? Qt.resolvedUrl("../qml_android/LeitorCamera.qml") : ""'],
-    "TelaConfiguracoes": ['source: "TelaFiscal.qml"', 'sourceComponent: SecaoBackup { width: corpo.width }'],
+    # A TelaPartida (o abismo, 0.9.20) só é criada com a opção de teste; ela não tem aviso nem controle rolável.
+    "Main": ['source: Tema.celular ? Qt.resolvedUrl("../qml_android/LeitorCamera.qml") : ""',
+             "sourceComponent: TelaPartida {"],
+    "TelaPartida": ["sourceComponent: partida.GraphicsInfo.api === GraphicsInfo.Software ? porProcessador : comPlaca"],
+    "TelaConfiguracoes": ['source: "TelaFiscal.qml"', 'sourceComponent: SecaoBackup { width: corpo.width }', 'source: "SecaoCorretor.qml"'],
+    # Um bloco de linhas da página: quem usa dá o delegate, e é lá que ele é conferido.
+    "LinhasDaPagina": ["sourceComponent: ColumnLayout {"],
+    "TelaReceber": ['sourceComponent: modelData.recado ? textoDaConta : modelData.quando !== undefined ? umPagamento : umaParcela'],
     "SecaoComprar": ['sourceComponent: modelData.tipo === "titulo" ? cTitulo : modelData.tipo === "encomenda" ? cEncomenda : cPeca'],
-    "TelaPendenciasXml": ['sourceComponent: tela.pagina === "novas" ? paginaNovas : tela.pagina === "escolhas" ? paginaEscolhas : tela.pagina === "fim" ? paginaFim : tela.pagina === "lote" ? paginaLote : paginaTriagem'],
+    # 024 T118: a janelinha da importação só é montada quando alguém a chama; ela é varrida como as outras.
+    "TelaPecas": ["sourceComponent: ImportarCadastros {"],
+    "TelaPessoas": ["sourceComponent: ImportarCadastros {"],
+    # 024 T119: as janelinhas da aba das pendências, e o recado em cima da lista (ou dentro dela, na janela pequena).
+    "PendenciasDaImportacao": ["sourceComponent: DescartarPendencia {", "sourceComponent: EscolherPeca {", "sourceComponent: EscolherUnidade {",
+                               "sourceComponent: recados", "sourceComponent: recados", "sourceComponent: recados"],
+    "TelaPendenciasXml": ['sourceComponent: tela.pagina === "novas" ? paginaNovas : tela.pagina === "escolhas" ? paginaEscolhas : tela.pagina === "fim" ? paginaFim : tela.pagina === "lote" ? paginaLote : paginaTriagem',
+                          # A linha das Peças novas (T157): o problema, a decisão, os dados do XML nas duas formas, os botões dela e o
+                          # rodapé só são criados na linha que os mostra.
+                          "sourceComponent: DadoDaPeca {", "sourceComponent: Column {", "sourceComponent: Flow {", "sourceComponent: Row {",
+                          "sourceComponent: Botao {", "sourceComponent: Botao {", "sourceComponent: Row {"],
 }
 for tela, secoes in {
     "TelaEstoque": "comprar:Comprar encomendas:Encomendas vendidos:Vendidos parados:Parados",
@@ -127,53 +150,77 @@ NOME_AVISO = re.compile(r"aviso|notifica|alert|banner|toast|snackbar|lembrete|me
 REVISADOS = {
     "/app/base/Api": "Connections mensagem.QtObject",
     "/app/base/Paleta019": "",
+    "/app/base/PreferenciasCorretor": "Connections",
     "/app/base/ServicosDaTela": "",
-    "/app/base/Tema": "cor.QtObject corLiteral*13",
+    "/app/base/Tema": "cor.QtObject corLiteral*4",
     "/app/qml_android/LeitorCamera": "Popup corLiteral id=aviso inicioAviso mensagem.Rectangle mensagem.Text",
     "/instalador/appimage/DependenciasDoAppImage": "",
+    "AcaoInicio019": "",
     "AjusteEstoque": "Campo*2 Nota",
     "Aparencia": "mensagem.ColumnLayout",
-    "AreaTexto": "TextArea cor.Rectangle cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
+    "AreaTexto": "TextArea cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
     "ArrastoLista": "Binding*2 Connections*2",
     "Aviso": "Image id=aviso id=textoDoAviso id=tituloDoAviso inicioAviso*2 mensagem.ColumnLayout mensagem.SuperficieCartao mensagem.Text*4 objectName=cartaoDoAviso objectName=iconeDoAviso*2 objectName=tempoDoAviso objectName=textoDoAviso objectName=tituloDoAviso textoViaPropriedade*2",
+    "AvisosInicio019": "",
     "Balao": "",
-    "Botao": "cor.Rectangle",
+    "Botao": "ToolTip cor.Rectangle",
     "BotaoCartao": "",
     "Cabecalho": "Binding Popup",
-    "Campo": "Connections Popup cor.ColumnLayout cor.Rectangle cor.Rotulo cor.Text corLiteral diagnostico.Text mensagem.Text protegido.Text",
+    "CabecalhoLista": "cor.Rectangle",
+    "Campo": "Connections Popup cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
     "CampoNumero": "Campo",
-    "CartaoFuncao": "Image",
+    "CartaoAviso019": "cor.Rectangle corLiteral*2",
     "CartaoNotificacao": "Image cor.SuperficieCartao",
     "CartaoNumero": "",
     "Chip": "",
     "ClassificarCategorias": "Nota*2 ScrollBar Selecao TextoErro diagnostico.TextoErro mensagem.Nota*2 protegido.Nota*2",
-    "ConflitoCnpj": "Faixa*4 Nota*6 ScrollBar*2 cor.Faixa id=avisoNadaGravado mensagem.Faixa mensagem.Nota*2 mensagem.SuperficieCartao protegido.Faixa protegido.Nota protegido.SuperficieCartao",
+    "ConferirPrecos": "Connections Nota*4 ScrollBar TextoErro mensagem.Painel mensagem.TextoErro",
+    "BlocoDaSenha": "Campo Selecao",
+    "ConflitoCnpj": "Faixa*4 Nota*6 ScrollBar cor.Faixa id=avisoNadaGravado mensagem.Faixa mensagem.Nota*2 mensagem.SuperficieCartao protegido.Faixa protegido.Nota protegido.SuperficieCartao",
+    "ContinuarInicio019": "",
     "CopiasDeTrabalho": "",
+    "Corretor": "Connections*3 Popup cor.Canvas corLiteral*4",
+    "DescartarPendencia": "Campo Nota TextoErro diagnostico.TextoErro objectName=erroDoDescarte",
     "DetalheDre": "Nota*2 ScrollBar TextoErro cor.Text diagnostico.TextoErro mensagem.Text protegido.Text",
-    "Dialogo": "mensagem.Painel mensagem.Text",
+    "Dialogo": "mensagem.MioloDaJanelinha mensagem.Painel mensagem.Text",
+    "EmDia": "",
     "EmissaoFiscal": "Faixa*2 Nota*9 mensagem.Nota*2 protegido.Nota*2",
-    "EscolhaDoRascunho": "Faixa Nota*3 ScrollBar",
+    "EscolhaDoRascunho": "Faixa Nota*3",
     "EscolherOpcao": "",
     "EscolherPeca": "Campo Nota*3 ScrollBar",
     "EscolherUnidade": "Campo*2 Nota*2",
-    "Etapas": "",
+    "EstadoVazio": "",
+    "Etapas": "cor.Rectangle",
     "Faixa": "Nota",
     "FolgaDoFim": "",
+    "GradeInicio019": "Connections",
     "GraficoBarras": "",
     "Guia": "Connections*2 corLiteral*2 id=notificacao mensagem.Item*2 mensagem.Loader mensagem.Notificacao",
     "Icone": "Connections",
-    "IconeFuncao": "corLiteral*4",
-    "ImportarCadastros": "Nota*7 ScrollBar TextoErro cor.Nota diagnostico.TextoErro mensagem.Nota*4 mensagem.Painel mensagem.Repeater mensagem.Text protegido.Nota*4 protegido.Text",
+    "IconeCirculo": "",
+    "IconeFuncao": "",
+    "ImportarCadastros": "Connections Nota*2 TextoErro cor.Nota diagnostico.TextoErro mensagem.Nota mensagem.Painel mensagem.Repeater mensagem.Text objectName=erroDaImportacao protegido.Nota protegido.Text",
+    "JanelaDaSaida": "Campo*6 Nota*6 Selecao*2 TextoErro diagnostico.TextoErro mensagem.Nota*2 objectName=erroDaSaida protegido.Nota*2",
+    "JanelaOfertasDePermissoes": "Campo TextoErro diagnostico.TextoErro objectName=erroDaOferta",
+    "LembrancaDaTela": "Connections*2",
     "Linha": "",
     "LinhaAplicacao": "Campo*5",
+    "LinhaBase": "cor.FocusScope",
+    "LinhaCandidata": "",
     "LinhaCarrinho": "Campo*3 cor.Rectangle*2 cor.Text*3 diagnostico.Text mensagem.Text protegido.Text",
     "LinhaCompra": "cor.Rectangle",
-    "LinhaContaPagar": "cor.Chip cor.Rectangle cor.Text*3",
+    "LinhaContaPagar": "cor.Chip cor.Rectangle cor.Text*2 cor.TextoEmPedacos",
     "LinhaDevedor": "cor.Text",
     "LinhaEquivalente": "Campo*2",
     "LinhaFluxo": "cor.Rectangle cor.Text*2",
+    "LinhaImportar": "",
     "LinhaItemCompra": "Campo Nota*2 cor.Icone cor.Rectangle cor.Text*3",
-    "LinhaParcela": "cor.Rectangle cor.Text*3",
+    "LinhaPagamento": "",
+    "LinhasDaPagina": "Connections",
+    "LugarDaLista": "Connections*4",
+    "TextoComFim": "",
+    "LinhaParcela": "cor.Rectangle cor.Text*2 cor.TextoEmPedacos",
+    "LinhaPendencia": "",
     "LinhaPeca": "Balao*4 cor.Rectangle*2 cor.Text*2",
     "LinhaPessoa": "cor.Text",
     "LinhaPreco": "Campo*2",
@@ -181,86 +228,105 @@ REVISADOS = {
     "LinhaRegraSt": "Campo*6 Selecao",
     "LinhaVeiculo": "Campo*2",
     "LinhaVenda": "cor.Rectangle cor.Text*2",
-    "Main": "Connections*7 Dialogo Image Nota*4 ScrollBar StackView diagnostico.Text*2 id=aviso inicioAviso*4 mensagem.ApplicationWindow",
+    "LinhaRotuloValor": "",
+    "LinkAcao": "",
+    "ListaBase": "Connections ScrollBar",
+    "Main": "Connections*7 Dialogo Nota*4 ScrollBar StackView diagnostico.Text*2 id=aviso inicioAviso*4 mensagem.ApplicationWindow",
     "Marcar": "",
     "MatrizQr": "",
     "MetasDre": "Campo Nota*2 ScrollBar Selecao*3 TextoErro diagnostico.TextoErro",
+    "MenuDaLinha": "Instantiator cor.MenuItem",
+    "MolduraCampo": "cor.Rectangle*2",
     "Movimento": "Connections",
     "Nota": "",
     "Notificacao": "DragHandler Image cor.Item mensagem.BotaoCartao*4 mensagem.Item mensagem.Rectangle mensagem.Repeater mensagem.Text*3 objectName=cartaoNotificacao",
-    "Olho": "corLiteral",
+    "Olho": "",
     "Painel": "Connections Popup",
     "PainelCheques": "Campo*4 cor.Text diagnostico.Text mensagem.Text protegido.Text",
-    "PedirGerente": "Campo Nota Selecao mensagem.Nota mensagem.Painel",
+    "PapelDeParede": "Image",
+    "MioloDaJanelinha": "ScrollBar",
+    "PedirGerente": "mensagem.Painel",
+    "PendenciasDaImportacao": "Campo*5 Connections Nota TextoErro diagnostico.TextoErro id=recados objectName=erroDasPendencias objectName=recadoDasPendencias",
     "PerguntaMotivo": "Campo Nota mensagem.Nota mensagem.Painel",
+    "PilulaInicio019": "",
     "Pilulas": "",
+    "Progresso": "",
     "PressaoLinha": "",
-    "PrintDoCodigo": "",
+    "PrintDoCodigo": "Connections Nota",
     "ProtecaoAviso": "",
     "RascunhoDaTela": "",
+    "RodapeTema019": "mensagem.CartaoAviso019",
     "Rotulo": "",
     "SecaoBackup": "Campo*4 Faixa*7 Nota*18 TextEdit cor.Chip cor.Nota cor.Rectangle cor.Text*2 diagnostico.Nota diagnostico.Repeater id=restauracaoInterrompida mensagem.Faixa*4 mensagem.Nota*5 mensagem.Text objectName=faixaRestauracaoInterrompida protegido.Faixa*4 protegido.Nota*5 protegido.Text",
     "SecaoCheques": "Campo*2 Nota*3 ScrollBar Selecao TextoErro*2 cor.CartaoNumero cor.Chip cor.Rectangle cor.Text diagnostico.TextoErro*2",
     "SecaoClientes": "Nota*2 ScrollBar cor.Chip cor.Text",
     "SecaoComissoes": "Campo*3 Nota*3 ScrollBar TextoErro*2 diagnostico.TextoErro*2",
-    "SecaoComprar": "Campo*2 Nota*2 ScrollBar cor.CartaoNumero cor.Chip*2",
+    "SecaoComprar": "Campo*2 Nota ScrollBar cor.CartaoNumero cor.Chip*2",
     "SecaoContas": "Campo*9 Nota*7 ScrollBar Selecao*3 TextoErro*4 cor.Text*3 diagnostico.TextoErro*4",
+    "SecaoCorretor": "Connections Faixa*2 Nota*2 mensagem.GridLayout mensagem.Nota protegido.Nota",
     "SecaoDre": "Faixa*7 Nota*5 ScrollBar cor.LinhaRanking cor.Text*4 mensagem.Faixa*2 mensagem.Nota mensagem.Repeater mensagem.Text protegido.Faixa*2 protegido.Nota protegido.Text",
-    "SecaoEncomendas": "Campo*6 Nota*2 ScrollBar TextoErro cor.CartaoNumero cor.Chip*2 diagnostico.TextoErro mensagem.CartaoNumero mensagem.FocusScope",
+    "SecaoEncomendas": "Campo*6 Nota ScrollBar TextoErro cor.CartaoNumero cor.Chip*2 diagnostico.TextoErro mensagem.CartaoNumero mensagem.FocusScope",
     "SecaoFluxo": "Campo*2 Nota*4 ScrollBar*2 TextoErro cor.CartaoNumero cor.Text*2 diagnostico.TextoErro mensagem.Text protegido.Text",
     "SecaoFornecedores": "Nota ScrollBar cor.Text",
     "SecaoIndicadores": "Campo Faixa*2 Nota*5 ScrollBar mensagem.Nota protegido.Nota",
     "SecaoNotasFiscais": "Campo*3 Faixa Nota*4 Selecao*3 TextEdit cor.Rectangle id=mensagemSefaz mensagem.Botao*2 mensagem.Nota mensagem.Rectangle*2 mensagem.TextEdit protegido.Botao protegido.Nota protegido.Rectangle*2",
     "SecaoPagamentos": "Faixa Nota*2",
     "SecaoPagar": "Campo*21 Nota*7 ScrollBar*3 Selecao*3 TextoErro*4 cor.CartaoNumero*2 cor.Nota diagnostico.TextoErro*4",
-    "SecaoParados": "Campo*2 Nota*2 ScrollBar",
+    "SecaoParados": "Campo*2 Nota ScrollBar",
     "SecaoResumo": "Faixa*7 Nota*3 ScrollBar cor.CartaoNumero*3 cor.Text id=atencaoResumo inicioAviso mensagem.CartaoNumero*2 mensagem.Faixa mensagem.Nota mensagem.Repeater protegido.CartaoNumero*2 protegido.Faixa protegido.Nota",
     "SecaoVendidos": "Campo Nota ScrollBar cor.Chip cor.Text",
     "SeguirFoco": "Connections",
-    "Selecao": "ComboBox Popup cor.Rectangle cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
+    "Selecao": "ComboBox Popup cor.Rotulo cor.Text diagnostico.Text mensagem.Text protegido.Text",
+    "SeparadorDeBloco": "",
     "Seta": "",
     "TelaBoasVindas": "Campo*6 Faixa*3 Nota*5 ScrollBar mensagem.Nota protegido.Nota",
     "TelaCaixa": "Campo*4 Connections*2 Faixa*8 Nota*9 ScrollBar Selecao*2 cor.Rotulo mensagem.Nota protegido.Nota",
     "TelaCompra": "Campo*5 Faixa*5 Nota*8 ScrollBar Selecao TextEdit*2 cor.Faixa cor.Nota*2 cor.Rotulo cor.Text*2 id=avisoConferencia id=avisoTopo id=textoAviso inicioAviso*2 mensagem.Botao mensagem.Faixa mensagem.Item mensagem.Nota mensagem.SuperficieCartao*2 mensagem.Text*2 protegido.Faixa protegido.Nota protegido.SuperficieCartao*2",
     "TelaCompras": "Campo Nota*3 ScrollBar*3 diagnostico.CartaoNotificacao inicioAviso mensagem.BotaoCartao mensagem.FocusScope mensagem.Text",
-    "TelaConfiguracoes": "Campo*25 Faixa*21 Image Nota*40 ScrollBar Selecao*2 TextEdit*2 cor.Nota*2 cor.Rectangle*3 cor.Rotulo cor.Text*11 diagnostico.Text inicioAviso*4 mensagem.Faixa*3 mensagem.FocusScope mensagem.Linha mensagem.Nota*17 mensagem.Text*14 protegido.Faixa*3 protegido.Nota*17 protegido.Text*14",
+    "SaidasDeGerente": "",
+    "TelaConfiguracoes": "Campo*26 Faixa*22 Image Nota*42 ScrollBar Selecao*2 TextEdit*2 cor.Nota*2 cor.Rectangle*3 cor.Rotulo cor.Text*12 diagnostico.Text inicioAviso*4 mensagem.Faixa*3 mensagem.FocusScope mensagem.Linha mensagem.Nota*17 mensagem.Text*15 objectName=avisoSaidas protegido.Faixa*3 protegido.Nota*17 protegido.Text*15",
     "TelaDevolucao": "Campo*2 Connections Faixa*3 Nota*5 ScrollBar TextoErro cor.Rotulo cor.Text diagnostico.TextoErro",
     "TelaEntrar": "Campo Nota ScrollBar cor.Text",
     "TelaEstoque": "",
     "TelaEtiquetas": "Campo*4 Faixa*5 Nota*4 ScrollBar cor.Chip cor.Faixa cor.Rotulo corLiteral*6 mensagem.Faixa mensagem.Text protegido.Faixa protegido.Text",
     "TelaFinanceiro": "Connections ScrollBar",
     "TelaFiscal": "Campo Faixa*9 Nota*11 ScrollBar Selecao*2 cor.Faixa*2 cor.Text inicioAviso mensagem.Faixa*6 mensagem.FocusScope mensagem.Nota*4 protegido.Faixa*6 protegido.Nota*4",
-    "TelaInicio": "Campo Faixa Nota*5 ScrollBar cor.Nota id=aviso.id*3 inicioAviso mensagem.Faixa mensagem.FocusScope mensagem.Nota mensagem.RowLayout objectName=avisoQuedaRascunhos protegido.Faixa",
+    "TelaInicio": "Binding Campo Faixa Nota*5 ScrollBar ToolTip cor.Nota id=aviso.id*3 inicioAviso*2 mensagem.Faixa mensagem.FocusScope mensagem.Nota mensagem.RowLayout objectName=avisoQuedaRascunhos protegido.Faixa",
     "TelaJuntar": "Campo*3 Faixa*3 Nota*5 ScrollBar cor.Nota cor.Text diagnostico.Nota diagnostico.Text inicioAviso mensagem.Nota*2 mensagem.Text protegido.Nota*2 protegido.Text",
     "TelaOrcamentos": "Campo Nota ScrollBar",
     "TelaOrdem": "Campo*11 Faixa*3 Nota ScrollBar Selecao TextoErro*2 cor.Rectangle cor.Rotulo*2 cor.Text*4 diagnostico.TextoErro*2",
     "TelaOrdens": "Campo Nota ScrollBar cor.FocusScope cor.Text*2",
     "TelaPainel": "Campo*2 Selecao",
-    "TelaPeca": "Balao Campo*24 Faixa*8 Nota*14 ScrollBar Selecao*7 cor.Nota*2 cor.Rotulo*2 cor.Text*2 inicioAviso mensagem.Balao mensagem.FocusScope mensagem.Nota*4 mensagem.Rotulo*2 mensagem.SuperficieCartao mensagem.Text protegido.Balao protegido.Nota*3 protegido.Rotulo*2 protegido.SuperficieCartao protegido.Text",
+    "TelaPeca": "Balao Campo*24 Faixa*8 Nota*17 ScrollBar Selecao*7 cor.Nota*2 cor.Rotulo*2 cor.Text*2 inicioAviso mensagem.Balao mensagem.FocusScope mensagem.Nota*5 mensagem.Rotulo*2 mensagem.SuperficieCartao mensagem.Text protegido.Balao protegido.Nota*4 protegido.Rotulo*2 protegido.SuperficieCartao protegido.Text",
+    "TelaPartida": "Connections",
     "TelaPecas": "Campo Nota ScrollBar",
-    "TelaPendenciasXml": "Faixa*10 Nota*30 ScrollBar*5 Selecao cor.Nota*3 cor.Rectangle cor.Rotulo*2 diagnostico.Nota inicioAviso mensagem.Faixa mensagem.FocusScope mensagem.Nota*10 objectName=avisoDescarte objectName=avisoRestaurado objectName=erroEscolha protegido.Faixa protegido.Nota*10",
+    "TelaPendenciasXml": "Faixa*3 Nota*19 ScrollBar*5 Selecao TextArea cor.DadoDaPeca cor.DadoXml cor.Monte cor.Nota*2 cor.Rotulo diagnostico.Nota inicioAviso*2 mensagem.DadoDaPeca mensagem.FocusScope mensagem.Item mensagem.Nota*7 objectName=avisoDescarte objectName=avisoRestaurado objectName=erroEscolha protegido.DadoDaPeca protegido.Item protegido.Nota*7",
     "TelaPessoa": "Campo*16 Faixa*7 Nota*2 ScrollBar Selecao cor.Rotulo*2 cor.Text inicioAviso*9 mensagem.FocusScope mensagem.Text protegido.Text",
     "TelaPessoas": "Campo Nota ScrollBar",
     "TelaRascunhos": "Faixa Nota*6 ScrollBar cor.Nota cor.Text*2 inicioAviso mensagem.Nota protegido.Nota",
-    "TelaReceber": "Campo*9 Nota*8 ScrollBar*5 cor.Repeater cor.Rotulo cor.Text*4 diagnostico.Text*3 mensagem.FocusScope mensagem.Rotulo mensagem.Text*3 protegido.Rotulo protegido.Text*3",
+    "TelaReceber": "Campo*9 Nota*8 ScrollBar*5 cor.Repeater cor.Rotulo cor.Text*4 diagnostico.Text*3 mensagem.FocusScope mensagem.Painel mensagem.Rotulo mensagem.Text*3 protegido.Rotulo protegido.Text*3",
     "TelaTrocas": "Campo Nota*2 ScrollBar*3 cor.Text",
-    "TelaUsuarios": "Campo*5 Connections Faixa Nota*8 ScrollBar cor.Text inicioAviso mensagem.Nota*4 protegido.Nota*4",
+    "TelaUsuarios": "Campo*5 Connections Faixa Nota*10 ScrollBar cor.Text inicioAviso mensagem.Nota*6 protegido.Nota*6",
     "TelaVenda": "Campo Faixa Nota*2 ScrollBar cor.Text*2 id=aviso mensagem.SuperficieCartao mensagem.Text protegido.SuperficieCartao",
     "TelaVender": "Balao Campo*8 Faixa*2 Nota*6 ScrollBar*3 Selecao cor.Rectangle cor.Rotulo cor.Text*6 diagnostico.Text*2 inicioAviso mensagem.Painel mensagem.Repeater mensagem.Text*5 protegido.Text*5",
     "TextoErro": "cor.Text",
     "Titulo": "",
     "TopoComSeta": "Nota",
     "TravaRolagem": "Binding",
+    "Sombra": "",
     "SuperficieCartao": "",
+    "VazioDaLista": "",
+    "MudarDeLugar": "",
+    "TextoEmPedacos": "",
 }
 LOCAIS = {'AreaTexto': 1, 'Campo': 1, 'ClassificarCategorias': 2, 'DetalheDre': 1,
-          'ConflitoCnpj': 3, 'EmissaoFiscal': 2, 'ImportarCadastros': 5, 'LinhaCarrinho': 1, 'PainelCheques': 1,
-          'SecaoBackup': 10, 'SecaoDre': 4, 'SecaoFluxo': 1, 'SecaoIndicadores': 1, 'SecaoNotasFiscais': 4,
+          'ConflitoCnpj': 3, 'EmissaoFiscal': 2, 'ImportarCadastros': 2, 'JanelaDaSaida': 2, 'LinhaCarrinho': 1, 'PainelCheques': 1,
+          'SecaoBackup': 10, 'SecaoCorretor': 1, 'SecaoDre': 4, 'SecaoFluxo': 1, 'SecaoIndicadores': 1, 'SecaoNotasFiscais': 4,
           'SecaoResumo': 4, 'Selecao': 1, 'TelaBoasVindas': 1, 'TelaCaixa': 1, 'TelaCompra': 4,
-          'TelaConfiguracoes': 34, 'TelaEtiquetas': 2, 'TelaFiscal': 10, 'TelaInicio': 1,
-          'TelaJuntar': 3, 'TelaPeca': 8, 'TelaPendenciasXml': 11,
+          'TelaConfiguracoes': 35, 'TelaEtiquetas': 2, 'TelaFiscal': 10, 'TelaInicio': 1,
+          'TelaJuntar': 3, 'TelaPeca': 9, 'TelaPendenciasXml': 9,
           'TelaPessoa': 1, 'TelaRascunhos': 1, 'TelaReceber': 4,
-          'TelaUsuarios': 4, 'TelaVenda': 1, 'TelaVender': 5, 'TextoErro': 1}
+          'TelaUsuarios': 6, 'TelaVenda': 1, 'TelaVender': 5, 'TextoErro': 1}
 
 
 # Nota e Faixa também servem para instruções, títulos e seções de
@@ -276,7 +342,7 @@ DragHandler WheelHandler PinchHandler StackView
 COR_AVISO = re.compile(
     r"\b(?:Tema|[pP]aleta\w*)\s*\.\s*(?:atencao|erro|rosa|vermelho|amarelo|dourado|perigo|"
     r"critico|bordaAtencao|bordaCritico|roxoVermelho|roxoDourado|selecao|cabecalho)\w*")
-TEM_TEXTO = re.compile(r"\b(?:(?:text|texto|titulo|rotulo|subtitulo)\s*:|(?:Text|Label|Nota|Rotulo|Titulo)\s*\{)")
+TEM_TEXTO = re.compile(r"\b(?:(?:text|texto|titulo|rotulo|subtitulo)\s*:|(?:Text|TextoEmPedacos|Label|Nota|Rotulo|Titulo)\s*\{)")
 
 
 # Compare os canais em vez de manter uma lista de hexadecimais.
@@ -427,9 +493,14 @@ def catalogo(fonte, s):
         if re.search(r"\behAviso\s*:\s*true\b", direto):
             sinais["protegido." + m[1]] += 1
     return " ".join(k if n == 1 else f"{k}*{n}" for k, n in sorted(sinais.items()))
-MOUSE = {"ArrastoLista": 1, "Botao": 1, "Painel": 2, "SecaoBackup": 2, "Selecao": 1, "Campo": 3,
-         "TelaPendenciasXml": 1, "Main": 4, "ConflitoCnpj": 1, "CartaoNotificacao": 1, "Notificacao": 1, "Aviso": 1}
-TOQUES = {"Aviso": 1, "Notificacao": 1, "Painel": 2, "Olho": 1, "Main": 1}
+MOUSE = {"ArrastoLista": 1, "CartaoAviso019": 1, "Corretor": 1, "AcaoInicio019": 1, "PilulaInicio019": 1, "Botao": 1, "Painel": 2, "SecaoBackup": 2, "Selecao": 1, "Campo": 4,
+         "TelaPendenciasXml": 1, "Main": 4, "ConflitoCnpj": 1, "CartaoNotificacao": 1, "Notificacao": 1, "Aviso": 1,
+         "TelaPartida": 1, "MenuDaLinha": 1, "EmDia": 1}
+# EmDia: a que segura por 0,4 s o clique na lista que acabou de se pôr em dia; a roda passa (qml_listas_em_dia, test_em_dia).
+# MenuDaLinha: a que segura o segundo clique depois de uma ação dele; a roda e o arrasto da lista passam (qml_024_listas,
+# test_rolar_logo_depois_do_menu).
+# LinhaBase: o botão direito, que abre o menu da linha; ele não arrasta a lista.
+TOQUES = {"Aviso": 1, "Notificacao": 1, "Painel": 2, "Olho": 1, "Main": 1, "LinhaBase": 1}
 
 
 def fontes_produto(raiz):
@@ -461,11 +532,20 @@ def conferir_cargas(nome, fonte, s):
     fabricas = [fonte[m.start():m.start() + len(FABRICA)]
                 for m in re.finditer(r"\bQt\s*\.\s*create(?:Component|QmlObject)\b", s)]
     if (fabricas != ([FABRICA] if nome == "Main" else [])
-            or re.search(r"\bQt\s*\[|\bsetSource\s*\(|\.\s*source(?:Component)?\s*=(?!=)", s)):
+            or re.search(r"\bQt\s*\[|\.\s*source(?:Component)?\s*=(?!=)", s)):
+        raise ValueError(f"Fábrica ou fonte dinâmica fora do inventário em {nome}")
+    corretor = CORRETOR.get(nome)
+    chamadas = [fonte[m.start():m.start() + len(corretor or "")] for m in re.finditer(r"\bsetSource\s*\(", s)]
+    if chamadas != ([corretor] if corretor else []):
         raise ValueError(f"Fábrica ou fonte dinâmica fora do inventário em {nome}")
     cargas = []
     for m in re.finditer(r"\bLoader\s*\{", s):
         fim = fim_bloco(s, m.end())
+        if corretor and corretor in fonte[m.end():fim]:
+            if re.findall(r"\bsource(?:Component)?\s*[:=]\s*(\S*)", fonte[m.end():fim]) != ['""']:
+                raise ValueError(f"Fonte dinâmica fora do inventário em {nome}")
+            cargas.append(corretor)
+            continue
         props = list(re.compile(r"\bsource(?:Component)?\s*:").finditer(s, m.end(), fim))
         if len(props) != 1:
             raise ValueError(f"Loader sem origem única em {nome}")
@@ -491,7 +571,7 @@ def conferir_sinais(nome, fonte, s):
     # O marcador comum de aviso local é 'readonly property bool ehAviso: true'.
     # O papel acessível pode estar no contêiner e o alvo no cartão que se move.
     tipo = nome.split("/")[-1]
-    if NOME_AVISO.search(tipo) and nome not in AVISOS | {"ProtecaoAviso", "TextoErro"}:
+    if NOME_AVISO.search(tipo) and nome not in AVISOS | {"ProtecaoAviso", "TextoErro", "AvisosInicio019"}:
         raise ValueError(f"Componente de aviso sem inventário: {nome}")
     for filho in re.findall(r"\bcomponent\s+(\w+)\s*:", s):
         if NOME_AVISO.search(filho) and (nome, filho) != ("Notificacao", "BotaoNotificacao"):
@@ -557,8 +637,12 @@ def conferir_pressoes(nome, s):
     if sem_guarda != TOQUES.get(nome, 0):
         raise ValueError(f"TapHandler sem guarda em {nome}")
     # Por id, função ou expressão, a raiz do delegado não fica explícita.
+    # As LinhasDaPagina só repassam o delegate de quem usa, que é conferido na tela dele.
+    repassa = [r"\s*null\b", r"\s*lista\.delegate\b"] if nome == "LinhasDaPagina" else []
     for m in re.finditer(r"\bdelegate\s*:", s):
-        if not re.match(r"\s*(?:\w+\s*\.\s*)*[A-Z]\w*\s*\{", s[m.end():]):
+        if repassa and re.match(repassa[0], s[m.end():]):
+            repassa.pop(0)
+        elif not re.match(r"\s*(?:\w+\s*\.\s*)*[A-Z]\w*\s*\{", s[m.end():]):
             raise ValueError(f"Delegado indireto fora do inventário em {nome}")
 
 
@@ -590,11 +674,18 @@ def conferir_tipos(fontes):
             tipo = m[1]
             if deriva(tipo, {"Loader"}) and tipo != "Loader":
                 raise ValueError(f"Loader derivado em {nome}")
-            if deriva(tipo, {"TabBar", "Menu", "ComboBox", "HeaderView"}) and (nome, tipo) != ("Selecao", "ComboBox"):
+            # O menu da linha (024) tem a altura das ações e nunca rola (qml_024_listas, test_menu).
+            if (deriva(tipo, {"TabBar", "Menu", "ComboBox", "HeaderView"})
+                    and (nome, tipo) not in {("Selecao", "ComboBox"), ("MenuDaLinha", "Menu"), ("ListaBase", "MenuDaLinha")}):
                 raise ValueError(f"Controle rolável sem inventário em {nome}: {tipo}")
-            if deriva(tipo, ROLAVEIS) and tipo not in {"ListView", "Flickable", "ScrollView", "GridView"}:
+            # O miolo das janelinhas (024) rola com o ArrastoLista dele, provado no próprio arquivo (INVENTARIO). A ListaBase
+            # (024) também já o traz: a prova é a dela, no inventário. A ListaInteira do assistente de XML não rola: quem rola é a
+            # página, também com o dedo e a roda em cima dela (qml_024_assistente, test_arrastar_em_cima_da_lista).
+            if (deriva(tipo, ROLAVEIS)
+                    and tipo not in {"ListView", "Flickable", "ScrollView", "GridView", "MioloDaJanelinha", "ListaBase"}
+                    and (nome, tipo) != ("TelaPendenciasXml", "ListaInteira")):
                 raise ValueError(f"Rolável sem prova em {nome}: {tipo}")
-            if deriva(tipo, AVISOS) or (tipo not in {"ProtecaoAviso", "BotaoNotificacao", "TextoErro"}
+            if deriva(tipo, AVISOS) or (tipo not in {"ProtecaoAviso", "BotaoNotificacao", "TextoErro", "AvisosInicio019"}
                     and NOME_AVISO.search(tipo)):
                 avisos.append(tipo)
         if avisos != USOS.get(nome, []):
@@ -602,14 +693,24 @@ def conferir_tipos(fontes):
         # Resolva também raízes de delegados em arquivos separados e tipos inline.
         for m in re.finditer(r"\bdelegate\s*:\s*(?:Component\s*\{\s*)?(?:\w+\s*\.\s*)*(\w+)\s*\{", s):
             tipo = m[1]
-            if tipo in {"Botao", "Marcar", "BotaoDecisao"}:
+            if tipo in {"Botao", "Marcar", "BotaoDecisao"} or (nome, tipo) == ("MenuDaLinha", "MenuItem"):
                 continue
             permitidas = {"Item", "Rectangle", "Text", "GridLayout", "RowLayout", "ColumnLayout",
-                          "Row", "Loader", "AbstractButton", "ItemDelegate"}
+                          "Row", "Loader", "AbstractButton", "ItemDelegate", "LinhaBase"}
+            # A linha das encomendas é um Control: só ele diz por que o foco chegou (qml_k2_encomendas). O mouse e o toque
+            # ficam no conteúdo dele: com um TapHandler ou HoverHandler próprio, o Control segura a pressão. O test_k2
+            # arrasta a lista pela própria linha, com o mouse e com o toque.
+            if nome == "SecaoEncomendas":
+                permitidas.add("Control")
             if not deriva(tipo, permitidas) or (tipo not in permitidas and deriva(tipo, ACEITAM)):
                 raise ValueError(f"Raiz do delegado sem prova em {nome}: {tipo}")
             raiz = codigos.get(tipo, "")
-            if tipo not in AVISOS and re.search(r"\bMouseArea\s*\{", raiz):
+            # A pílula do Início (019) guarda a pressão na MouseArea; cada uma avisa a lista, como nas opções.
+            observada = tipo == "PilulaInicio019" and all(
+                len(re.findall(r"\bMouseArea\s*\{", codigos[n])) == 1
+                and re.search(r"\bMouseArea\s*\{\s*PointHandler\s*\{\s*onGrabChanged:[^}]*\.observar\(", codigos[n])
+                for n in (tipo, "AcaoInicio019"))
+            if tipo not in AVISOS and not observada and re.search(r"\bMouseArea\s*\{", raiz):
                 raise ValueError(f"Delegado contém MouseArea em {nome}: {tipo}")
             if deriva(tipo, ACEITAM) and tipo not in {"ItemDelegate", "AbstractButton"}:
                 raise ValueError(f"Delegado aceita a pressão em {nome}: {tipo}")
@@ -655,8 +756,8 @@ def inventario(fontes):
                 raise ValueError(f"Pressão da opção sem observador em {nome}")
             if opcao:
                 tipo = opcao[1] or opcao[2]
-                linha = linha.replace("CartaoFuncao {", tipo + " {\n        " + opcao[3])
-                linha = linha[:linha.index('item: ({titulo:')] + "onClicked: ++bancada.cliques\n    }\n}"
+                linha = linha.replace("LinhaContaPagar {", tipo + " {\n        " + opcao[3])
+                linha = linha[:linha.index('item: ({descricao:')] + "onClicked: ++bancada.cliques\n    }\n}"
             if lista:
                 fonte_qml += f"cacheBuffer: 0\nspacing: {espaco}\nmodel: 20\ndelegate: " + linha
             else:
@@ -710,7 +811,7 @@ Item {
         visible: false
         z: 20
         width: 140
-        height: 96
+        height: 124
         color: Tema.fundo
         Faixa { id: corpo; x: 10; y: 10; width: 120; height: 70 }
     }
@@ -724,7 +825,7 @@ Item {
         Nota { id: nota; y: 28; text: "Nota" }
         Rotulo { id: rotulo; y: 50; text: "Rótulo" }
         Botao { id: primario; y: 70; text: "Principal" }
-        Seta { id: seta; x: 150; y: 70 }
+        Seta { id: seta; x: 290; y: 50 }
         Campo { id: campo; objectName: "campo"; y: 115; width: 260; dica: "Exemplo" }
         Campo { id: fixo; objectName: "fixo"; x: 280; y: 115; width: 260; somenteLeitura: true; dica: "Exemplo" }
         Campo { id: busca; objectName: "busca"; y: 170; width: 260; icone: "busca"; dica: "Buscar" }
@@ -794,6 +895,51 @@ Item {
                         casos.push({nome, toque, celular, tag: nome + (celular ? "Cel" : "Pc") + (toque ? "T" : "M")})
             return casos
         }
+        // O Qt junta os movimentos do dedo e só os entrega no quadro seguinte. Com o computador ocupado o quadro demora, e quem
+        // lia depois de um tempo certo lia o lugar de antes do último movimento.
+        function quadro(item) {
+            item.Window.window.update()
+            verify(waitForRendering(item, 20000), "a janela não desenhou")
+        }
+        // Larguras, quebras de linha e o lugar da lista também só ficam prontos no quadro seguinte à mudança. Quem mede ou
+        // começa o gesto antes disso pega a tela pela metade: o cabeçalho já alto, e a lista ainda no lugar antigo.
+        function arrumada(item) {
+            verify(waitForPolish(item.Window.window, 20000), "a tela não terminou de se arrumar")
+        }
+        // A lista volta ao alto dela, e os botões da linha vão para o lugar, um quadro depois da arrumação: só está pronta
+        // para o gesto quando fica igual por três quadros seguidos. Leva 4 quadros; a que ainda anda depois de 12 está errada.
+        function assentada(l) {
+            let antes = "", iguais = 0
+            for (let i = 0; i < 12 && iguais < 3; ++i) {
+                quadro(l)
+                arrumada(l)
+                const agora = [l.contentY, l.originY, l.contentHeight, l.width, l.height].join()
+                iguais = agora === antes ? iguais + 1 : 0
+                antes = agora
+            }
+            compare(iguais, 3, "a lista não parou de se arrumar")
+        }
+        // Arremessa a lista e deixa correr `ms`, no mesmo relógio do arremesso (o da janela). O gesto do teste começa com ela
+        // ainda correndo (e com o alvo à vista): se o computador parou por tempo bastante para o arremesso acabar, ele
+        // recomeça do mesmo lugar, antes de o gesto existir.
+        Timer { id: relogio }
+        function arremessar(l, velocidade, ms, aVista = null) {
+            const de = l.contentY
+            for (let i = 0; i < 30; ++i) {
+                l.cancelFlick()
+                l.contentY = de
+                l.flick(0, velocidade)
+                if (!ms)
+                    return
+                relogio.interval = ms
+                relogio.restart()
+                while (l.flicking && (relogio.running || l.contentY === de || (aVista && !aVista())))
+                    wait(1)
+                if (l.flicking)
+                    return
+            }
+            fail("a lista não corre, ou o alvo não chega à vista")
+        }
         function montar(d, nome = "") {
             Tema.simularCelular = !!d.celular
             Tema.largura = d.celular ? 360 : 1280
@@ -822,6 +968,8 @@ Item {
         function conflito(d, longa = false) {
             const c = modal(d, "ConflitoCnpj")
             Tema.altura = 440
+            // A janelinha pergunta a altura ao Painel (024 T071), e não mais ao Tema.
+            c.alturaLivre = 440
             const nota = notaTeste()
             if (longa)
                 nota.itens = Array(40).fill(nota.itens[0])
@@ -1003,8 +1151,7 @@ Flickable {
             verify(campo.activeFocus)
             compare(campo.selectedText, "foco")
             l.contentY = 300
-            l.flick(0, -2400)
-            wait(40)
+            arremessar(l, -2400, 40)
             const a = alvo()
             verify(l.flicking && a)
             const p = a.mapToItem(f, a.width / 2, a.height / 2)
@@ -1291,11 +1438,11 @@ Flickable {
             const pos = l.mapToItem(f.contentItem, 0, 0).y
             f.contentY = Math.max(f.originY, Math.min(pos - 50, f.originY + f.contentHeight - f.height - (d.receber ? 60 : nota ? 185 : 260)))
             wait(40)
-            f.flick(0, -800)
-            if (d.ms) wait(d.ms)
             const linha = nota || d.receber ? l.itemAtIndex(d.nome === "parcelas" ? 0 : 1) : null
-            const p = linha ? linha.mapToItem(f, linha.width * 0.35, Math.min(30, linha.height / 2))
-                           : l.mapToItem(f, l.width * 0.35, d.nome === "clientes" ? 220 : 35)
+            const ponto = () => linha ? linha.mapToItem(f, linha.width * 0.35, Math.min(30, linha.height / 2))
+                                      : l.mapToItem(f, l.width * 0.35, d.nome === "clientes" ? 220 : 35)
+            arremessar(f, -800, d.ms, () => f.contains(ponto()))
+            const p = ponto()
             verify(f.flicking && f.contains(p) && l.contains(f.mapToItem(l, p)), d.tag + " " + p)
             const inicio = l.contentY
             const seq = d.toque ? touchEvent(f) : null
@@ -1311,6 +1458,7 @@ Flickable {
                 else mouseMove(f, p.x, p.y - dy, 1, Qt.LeftButton)
             }
             wait(50)
+            quadro(f)
             const externa = f.contentY - antes
             const interna = l.contentY - inicio
             wait(130)
@@ -1351,7 +1499,9 @@ Flickable {
                 } else if (d.nome === "clientes") {
                     alvo.abrir.connect(() => ++cliques)
                 } else {
-                    alvo.abrirVenda.connect(() => ++cliques)
+                    // A linha da conta vem num Loader: a de uma parcela, e não a de um pagamento.
+                    verify(alvo.item.abrirVenda, "a linha não é a parcela")
+                    alvo.item.abrirVenda.connect(() => ++cliques)
                 }
                 ativar(d, alvo, 0.35)
             } else {
@@ -1646,6 +1796,8 @@ Flickable {
                 wait(atraso)
                 if (seq) seq.move(0, f, p.x, p.y - y).commit()
                 else mouseMove(f, p.x, p.y - y, 1, Qt.LeftButton)
+                // Um movimento por quadro: juntos, o arrasto começaria já no fim, sem andar nada.
+                if (seq) quadro(f)
             }
             function soltar(y) {
                 if (seq) seq.release(0, f, p.x, p.y - y).commit()
@@ -1655,8 +1807,8 @@ Flickable {
             // sequência de toque. Inicie o arremesso nativo do M13 com
             // velocidade fixa e pressione novamente durante a inércia.
             l.contentY = 300
-            l.flick(0, -2400)
-            wait(40)
+            // O gesto anda 160: perto do fim da lista ele não teria para onde ir.
+            arremessar(l, -2400, 40, () => l.contentY + 160 < l.contentHeight - l.height)
             const antes = l.contentY
             console.log("ARREMESSO", d.tag, antes, l.flicking, f.contentY, p, l.contentHeight, l.height)
             verify(l.flicking)
@@ -1669,6 +1821,7 @@ Flickable {
             for (const y of [40, 80, 120, 160])
                 mover(y, 20)
             wait(30)
+            quadro(f)
             const durante = l.contentY
             soltar(160)
             tryCompare(l, "moving", false)
@@ -1844,14 +1997,14 @@ Flickable {
             for (const barra of barras) {
                 const vertical = barra === l.ScrollBar.vertical
                 verify(barra && barra.visible && barra.width > 0 && barra.height > 0, d.tag + " barra")
-                if (d.inercia) {
-                    f.flick(0, -800)
-                    wait(d.ms)
-                    verify(f.flicking, d.tag + " inércia")
-                }
                 const ini = barra.position * (vertical ? barra.height : barra.width)
                         + Math.min(10, barra.size * (vertical ? barra.height : barra.width) / 2)
-                const p = vertical ? barra.mapToItem(f, barra.width / 2, ini) : barra.mapToItem(f, ini, barra.height / 2)
+                const ponto = () => vertical ? barra.mapToItem(f, barra.width / 2, ini) : barra.mapToItem(f, ini, barra.height / 2)
+                if (d.inercia) {
+                    arremessar(f, -800, d.ms, () => f.contains(ponto()))
+                    verify(f.flicking, d.tag + " inércia")
+                }
+                const p = ponto()
                 verify(f.contains(p), d.tag + " fora " + p)
                 const y0 = l.contentY, x0 = l.contentX
                 function anda() { return vertical ? l.contentY - y0 : l.contentX - x0 }
@@ -1869,6 +2022,7 @@ Flickable {
                     if (seq) seq.move(0, f, ultimo.x, ultimo.y).commit()
                     else mouseMove(f, ultimo.x, ultimo.y, 1, Qt.LeftButton)
                     wait(30)
+                    quadro(f)
                     trilha.push(Math.round(anda()))
                 }
                 wait(300)
@@ -1928,10 +2082,13 @@ Flickable {
             wait(100)
             const item = dentro.itemAtIndex(0)
             let cliques = 0
-            if (item.abrir)
-                item.abrir.connect(() => ++cliques)
-            if (item.abrirVenda)
-                item.abrirVenda.connect(() => ++cliques)
+            // No Receber, a linha da conta vem num Loader (parcela ou pagamento).
+            const linha = item instanceof Loader ? item.item : item
+            verify(d.nome !== "parcelas" || linha.abrirVenda, "a linha não é a parcela")
+            if (linha.abrir)
+                linha.abrir.connect(() => ++cliques)
+            if (linha.abrirVenda)
+                linha.abrirVenda.connect(() => ++cliques)
             console.log("GEO",d.tag,fora.height,fora.contentHeight,dentro.height,dentro.contentHeight,item.height,dentro.mapToItem(fora,0,0))
             const fim = fora.contentHeight - fora.height
             verify(fim >= 250 && fora.interactive)
@@ -2026,6 +2183,8 @@ Flickable {
             Tema.simularCelular = d.celular
             const c = Qt.createComponent("rustinho/Main.qml")
             compare(c.status, Component.Ready, c.errorString())
+            // O menu abre: sem isto, o Início avisa que as funções não abriram (024) e o aviso entra na fila deste teste.
+            Api.menuAbre = true
             const w = createTemporaryObject(c, null)
             verify(w)
             w.showNormal()
@@ -2050,6 +2209,7 @@ Flickable {
             mouseClick(aviso, 12, 20)
             tryCompare(aviso, "ativo", false)
             w.visible = false
+            Api.menuAbre = false
             tela.Window.window.requestActivate()
         }
         function test_pressoes_data() {
@@ -2154,6 +2314,9 @@ Flickable {
             f.contentY = f.contentHeight - f.height
             const y = f.contentY
             verify(l.interactive && l.footerItem.visible && l.footerItem.height > 0)
+            // As parcelas, o título e o pagamento, que é a última linha.
+            compare(l.count, 18)
+            compare(l.model[17].forma, "Dinheiro")
             const a = l.itemAtIndex(0)
             verify(f.contains(a.mapToItem(f, 50, 24)))
             arrastarLinha(d, l, a)
@@ -2449,8 +2612,10 @@ Flickable {
                     Array(20).fill({tipoNome: "Teste", titulo: "Ficha", atualizadoEm: "Hoje", situacao: "aberto"})})
             }
             wait(250)
+            arrumada(t)
             const l = procurar(t, i => i instanceof Flickable && i.clip && i.contentHeight > i.height + 160)
             verify(l)
+            assentada(l)
             const a = compra ? l.headerItem.children[d.nome === "avisoTopo" ? 1 : 0] :
                 d.nome === "TelaInicio" ? findChild(t, "faixaContinuarTrabalho") :
                 procurar(l, i => typeof i.text === "string" && i.text.startsWith("Atenção:"))
@@ -2553,7 +2718,7 @@ Flickable {
                         wait(30)
                         const foto = grabImage(amostra)
                         const meio = foto.pixel(70,40)
-                        const fora = foto.pixel(70,92)
+                        const fora = foto.pixel(70,116)
                         const sombra = foto.pixel(70,80)
                         const r = Math.max(tabela.contraste(meio,fora), tabela.contraste(meio,sombra))
                         verify(Qt.colorEqual(meio,c) && Qt.colorEqual(fora,base) && r >= 1.20,
@@ -2575,14 +2740,28 @@ Flickable {
                 wait(40)
                 const foto = grabImage(amostra)
                 const perfil = []
-                for (let y = 80; y <= 91; ++y)
+                // 024: a sombra larga termina 28 abaixo do cartão (desce 6, desfoque 22).
+                for (let y = 80; y <= 108; ++y)
                     perfil.push(String(foto.pixel(70,y)))
                 console.log("SOMBRA", d.tag, perfil.join(" "))
                 verify(new Set(perfil).size >= 5 && perfil[0] !== perfil[4] && perfil[4] !== perfil[11]
-                       && Qt.colorEqual(foto.pixel(70,91),Tema.fundo), "C019_SOMBRA " + perfil)
+                       && Qt.colorEqual(foto.pixel(70,108),Tema.fundo), "C019_SOMBRA " + perfil)
             } finally {
                 amostra.visible = false
             }
+        }
+        // A tela pinta em 256 níveis por cor. Na Cerejeira clara, a sombra roxa que se apaga sobre o creme arredonda cada canal
+        // num ponto diferente, e perto do fim da barra das Peças novas e da barra das Escolhas uma cor volta 1 nível (de
+        // #f8e4e6 para #f8e3e6, medido nos dois Qt). É a única folga, e só nesses dois rodapés: em todos os outros, e nos
+        // outros três modos, a sombra só enfraquece.
+        function folgaDaPenumbra(caso) {
+            return Tema.tema === "cerejeira" && (caso === "barraNovas" || caso === "barraEscolhas") ? 1.01 : 0
+        }
+        function soEnfraquece(perfil, fundo, caso) {
+            const resto = perfil.map(c => tabela.contraste(c, fundo)), folga = folgaDaPenumbra(caso)
+            const longe = perfil.map(c => ["r", "g", "b"].map(k => Math.abs(c[k] - Qt.color(fundo)[k]) * 255))
+            const arredondou = i => folga > 0 && [0, 1, 2].every(k => longe[i][k] <= Math.min(...longe.slice(0, i).map(l => l[k])) + folga)
+            return resto.every((r, i) => !i || r <= resto[i - 1] + 0.006 || arredondou(i))
         }
         // O piso usa pixels da superfície e da sombra que realmente chegou à tela.
         function medirBordaExterna(cartao, fundo, caso) {
@@ -2593,17 +2772,39 @@ Flickable {
             verify(x >= 0 && x < foto.width && y >= 8 && y + 8 < foto.height,
                    "C019_FOLGA " + caso + " y=" + y + " janela=" + foto.height)
             const dentro = foto.pixel(x, y - 8)
+            // 024: a sombra larga termina 28 abaixo do cartão; mede-se até onde ela se apaga no fundo.
+            const alcance = Tema.sombraCartao.desce + Tema.sombraCartao.desfoque
             const perfil = []
-            for (let i = 0; i < 9; ++i)
+            for (let i = 0; i <= alcance && y + i < foto.height; ++i)
                 perfil.push(foto.pixel(x, y + i))
             const razao = Math.max(tabela.contraste(dentro, fundo), tabela.contraste(dentro, perfil[0]))
             console.log("C019_BORDA", Tema.tema, caso, razao.toFixed(4), perfil.map(String).join(" "))
             verify(Qt.colorEqual(dentro, cartao.color), "C019_SUPERFICIE " + caso)
             verify(razao >= 1.20, "C019_PAI " + caso + " " + razao)
-            verify(new Set(perfil.map(String)).size >= 5 && tabela.contraste(perfil[8], fundo) <= 1.035,
+            // Ela só enfraquece, e no fim já não se distingue do fundo. No rodapé, quem a corta é o fim da janela.
+            const resto = perfil.map(c => tabela.contraste(c, fundo))
+            verify(new Set(perfil.map(String)).size >= 5 && soEnfraquece(perfil, fundo, caso)
+                   && resto[8] < resto[0]
+                   && (perfil.length > alcance ? resto[alcance] <= 1.035 : y + perfil.length === foto.height),
                    "C019_PENUMBRA " + caso + " " + perfil)
         }
 
+        // A sombra medida na barra das Peças novas da Cerejeira: só ali, e só por 1 nível, uma cor pode voltar.
+        function test_penumbra() {
+            const medida = ("#ecd1d7 #ecd2d8 #edd2d8 #eed4da #efd6db #efd7dc #f1d8de #f1d9de #f2dbdf #f3dce0 #f4dde1 #f4dde1 #f5dfe3 "
+                + "#f6e0e4 #f6e1e4 #f7e2e5 #f8e4e6 #f9e4e6 #f8e3e6 #f9e4e7 #f9e5e8 #fae6e9 #fae6e8 #fbe7e9 #fae7e9 #fbe8ea").split(" ")
+            const doisNiveis = medida.map((c, i) => i === 18 ? "#f7e2e5" : c)
+            const serve = (cores, caso) => soEnfraquece(cores.map(c => Qt.color(c)), "#fbe8ea", caso)
+            for (const d of test_cores_data()) {
+                Tema.tema = d.tag
+                for (const caso of ["barraNovas", "barraEscolhas"]) {
+                    compare(serve(medida, caso), d.tag === "cerejeira", "C019_FOLGA_SO_ALI " + d.tag + " " + caso)
+                    verify(!serve(doisNiveis, caso), "C019_FOLGA_DE_1 " + d.tag + " " + caso)
+                }
+                for (const caso of ["Nova OS", "peDaVenda", "peDaVendaEstreita", "opcao repouso"])
+                    verify(!serve(medida, caso), "C019_FOLGA_SO_ALI " + d.tag + " " + caso)
+            }
+        }
         function test_sombraDosTotais_data() { return test_cores_data() }
         function test_sombraDosTotais(d) {
             Tema.tema = d.tag
@@ -2639,7 +2840,7 @@ Flickable {
                 const item = abrir(venda ? "TelaVender" : "TelaPendenciasXml")
                 if (!venda) {
                     tryCompare(item, "estado", "vazio")
-                    item.tri = {porFornecedor:{},itens:[{destino:"escolha",motivo:"codigo_original",pendenciaId:"1",candidatos:[]}],
+                    item.tri = {porFornecedor:{},porMotivo:{codigo_original:1},itens:[{destino:"escolha",motivo:"codigo_original",pendenciaId:"1",candidatos:[]}],
                                 contagem:{certezas:0,novas:0,escolhas:1,gerente:0}}
                     item.pagina = d.nome === "barraNovas" ? "novas" : "escolhas"
                     item.estado = "pronto"
@@ -2732,18 +2933,19 @@ Flickable {
         function test_semBorda(d) {
             Tema.tema = d.tag
             const falhas = []
-            for (const nome of ["Faixa", "CartaoNumero", "CartaoFuncao", "CartaoNotificacao", "PainelCheques"]) {
-                const c = abrir(nome)
+            for (const nome of ["Faixa", "CartaoNumero", "PilulaInicio019", "CartaoNotificacao", "PainelCheques"]) {
+                // Na pílula do Início o anel de foco fica por fora (test_foco confere os dois).
+                const pilula = nome === "PilulaInicio019", c = pilula ? abrir(nome).superficie : abrir(nome)
                 if (c.border.width !== 0 || c.gradient || c.color.a !== 1
                         || Qt.colorEqual(c.color, Tema.azul) || Qt.colorEqual(c.color, Tema.verde)
-                        || c.focoDoCartao === undefined)
+                        || !pilula && c.focoDoCartao === undefined)
                     falhas.push(nome)
                 tela.source = ""
             }
             const b = abrir("BotaoCartao")
             for (const principal of [true, false]) {
                 b.principal = principal
-                if (b.background.border.width !== 0 || tabela.contraste(b.contentItem.color, b.background.color) < 4.5)
+                if (b.background.border.width !== 0 || tabela.contraste(b.corTexto, b.background.color) < 4.5)
                     falhas.push("BotaoCartao " + principal)
             }
             if (seta.background.border.width !== 0)
@@ -2868,7 +3070,7 @@ Flickable {
             const casos = []
             for (const d of test_cores_data())
                 for (const nome of ["Seta","Opcao","Unidade","Substituta","LinhaCarrinho","LinhaCompra",
-                                    "SecaoCheques","SecaoEncomendas","Vales","Feitas","CartaoFuncao","TelaEntrar",
+                                    "SecaoCheques","SecaoEncomendas","Vales","Feitas","PilulaInicio019","TelaEntrar",
                                     "TelaPendenciasXml","BotaoCartao"]) {
                     casos.push({tag:d.tag+"_"+nome, modo:d.tag, nome:nome})
                 }
@@ -2928,13 +3130,14 @@ Flickable {
                     } else if (nome === "TelaPendenciasXml") {
                         tryCompare(x,"estado","vazio")
                         wait(30)
-                        x.tri = {porFornecedor:{},itens:[{destino:"escolha",motivo:"codigo_original",pendenciaId:"1",candidatos:[]}],
+                        x.tri = {porFornecedor:{},porMotivo:{codigo_original:1},itens:[{destino:"escolha",motivo:"codigo_original",pendenciaId:"1",candidatos:[]}],
                                  contagem:{certezas:0,novas:0,escolhas:1,gerente:0}}
                         x.pagina = "escolhas"
                         x.estado = "pronto"
                         wait(40)
 
                         tryVerify(() => !!findChild(x,"opcao1"),1500)
+                        arrumada(x)
                         alvo = findChild(x,"opcao1")
                         for (let p = alvo.parent; p; p = p.parent)
                             if (p.contentY !== undefined) {
@@ -2945,22 +3148,25 @@ Flickable {
                         x.width = 180
                         x.height = 50
                         alvo = x
-                    } else {
-                        if (nome === "TelaEntrar")
-                            x.usuarios = [pedido, Object.assign({},pedido,{id:"2"})]
-                        else {
-                            x.item = {id:"pecas", nome:"Peças", disponivel:true}
-                            x.width = 210
-                            x.height = 96
-                        }
+                    } else if (nome === "PilulaInicio019") {
+                        x.item = {id:"pecas", titulo:"Peças", disponivel:true}
+                        x.width = 210
+                        x.height = x.implicitHeight
                         wait(40)
-                        caixa = nome === "TelaEntrar" ? procurar(x,p => p.marcado !== undefined) : x
+                        caixa = x.superficie
+                        alvo = x
+                    } else {
+                        x.usuarios = [pedido, Object.assign({},pedido,{id:"2"})]
+                        wait(40)
+                        caixa = procurar(x,p => p.marcado !== undefined)
                         alvo = procurar(caixa,p => p.activeFocusOnTab && p.parent === caixa && p.width === caixa.width)
                     }
                 }
                 verify(!!alvo && alvo.visible && alvo.enabled, "alvo " + nome)
                 caixa = caixa || alvo.background || alvo
                 const anel = nome === "Seta" || nome === "BotaoCartao"
+                // O anel da seta e o do botão também ficam por fora (024, T064 e T069): por dentro, na cor cheia, sumiria.
+                const porFora = nome === "PilulaInicio019" || anel
                 if (popup) popup.contentItem.forceActiveFocus()
                 else amostra.forceActiveFocus()
                 wait(45)
@@ -2981,14 +3187,18 @@ Flickable {
                 const inicio = Math.round(n * (anel ? 0.44 : 0.30))
                 let minimo = 100
                 for (let i=inicio; i < n-inicio; ++i) {
-                    const pt = caixa.mapToItem(janela,lado ? 4 : i, lado ? i : altura-(anel ? 1 : 4))
+                    const pt = caixa.mapToItem(janela,lado ? 4 : i, lado ? i : altura+(porFora ? 1 : -4))
                     const x = Math.floor(pt.x), y = Math.floor(pt.y)
                     verify(x>=0 && y>=0 && x<sem.width && y<sem.height, nome+" "+x+","+y)
                     minimo = Math.min(minimo,tabela.contraste(sem.pixel(x,y),com.pixel(x,y)))
                 }
                 console.log("FOCO",d.tag,largura,altura,minimo.toFixed(3))
-                verify(n-2*inicio >= 4 && minimo >= 3 && (lado || (repouso === 0 && caixa.border.width === (anel ? 2 : 0))),
+                verify(n-2*inicio >= 4 && minimo >= 3 && (lado || (repouso === 0 && caixa.border.width === 0)),
                        "C019_FOCO " + d.tag + " " + minimo)
+                if (anel) {
+                    const volta = findChild(caixa, nome === "Seta" ? "anelDaSeta" : "anelDoBotao")
+                    verify(volta && volta.visible && volta.border.width === 2, "C019_ANEL " + d.tag)
+                }
             } finally {
                 Api.xmlVazio = false
                 if (popup) popup.close()
@@ -3104,15 +3314,16 @@ Flickable {
                 wait(100)
                 alvo = procurar(l.Overlay.overlay, i => i instanceof Notificacao)
             } else {
-                alvo = procurar(l, i => card ? i instanceof CartaoFuncao :
+                alvo = procurar(l, i => card ? i instanceof PilulaInicio019 :
                                 i instanceof Notificacao && i.minimizado === (d.alvo === "mini"))
             }
             verify(alvo && alvo.visible)
             let cliques = 0
-            alvo.abrir.connect(() => ++cliques)
-            if (card)
-                alvo.fixar.connect(() => ++cliques)
-            else {
+            if (card) {
+                alvo.abrirPedido.connect(() => ++cliques)
+                alvo.fixarPedido.connect(() => ++cliques)
+            } else {
+                alvo.abrir.connect(() => ++cliques)
                 alvo.minimizar.connect(() => ++cliques)
                 alvo.esconder.connect(() => ++cliques)
             }
@@ -3274,8 +3485,10 @@ Flickable {
                 } else {
                     mouseMove(alvo, a, b, 20, Qt.LeftButton)
                 }
-                if (seq)
+                if (seq) {
                     wait(20)
+                    quadro(alvo)
+                }
                 medidas.push(l.contentY - inicio)
             }
             if (seq) {
@@ -3298,8 +3511,8 @@ Flickable {
             const p = l.mapToItem(k2.item, x - 140, y - 30)
             const alvo = createTemporaryObject(c, k2.item, {x: p.x, y: p.y, width: 280, height: 60, z: 5})
             verify(alvo !== null)
-            if (nome === "CartaoFuncao")
-                alvo.item = {id: "notas", titulo: "Notas fiscais", disponivel: true}
+            if (nome === "LinhaContaPagar")
+                alvo.item = {descricao: "Conta de prova", situacao: "paga", vencimento: "", parcela: "1/1", valor: "1,00", saldo: "0,00", pago: "1,00"}
             if (nome === "Notificacao")
                 alvo.aviso = {titulo: "Aviso de prova"}
             wait(100)
@@ -3329,6 +3542,7 @@ Flickable {
             verify(y < b.topPadding + b.availableHeight * b.visualSize)
             mouseMove(b, x, y)
             wait(100)
+            assentada(l)
             const seq = d.toque ? touchEvent(b) : null
             if (seq)
                 seq.press(0, b, x, y).commit()
@@ -3340,6 +3554,7 @@ Flickable {
             else
                 mouseMove(b, x, y + d.dy, 40, Qt.LeftButton)
             wait(60)
+            quadro(l)
             verify(b.pressed)
             const antes = l.contentY
             const esperado = Math.max(0, d.dy * l.contentHeight / b.availableHeight)
@@ -3404,7 +3619,7 @@ Flickable {
         function test_controles_data() {
             const casos = []
             for (const toque of [false, true])
-                for (const nome of ["clique", "retorno", "botao", "Campo", "Seta", "CartaoFuncao"])
+                for (const nome of ["clique", "retorno", "botao", "Campo", "Seta", "LinhaContaPagar"])
                     casos.push({tag: nome + (toque ? "T" : "M"), toque, nome})
             return casos
         }
@@ -3412,7 +3627,7 @@ Flickable {
             const l = abrirLista()
             compare(l.contentY, 0)
             const linha = l.itemAtIndex(0)
-            const cartao = d.nome === "CartaoFuncao"
+            const cartao = d.nome === "LinhaContaPagar"
             let p = Qt.point(180, 30)
             let abriu = 0
             if (d.nome === "botao") {
@@ -3473,9 +3688,9 @@ Flickable {
                 compare(l.indexAt(q.x, q.y - l.spacing), 1)
             let cliques = 0
             if (origem === "cartao") {
-                const c = sobrepor(l, "CartaoFuncao", x, y)
+                const c = sobrepor(l, "LinhaContaPagar", x, y)
                 c.abrir.connect(() => ++cliques)
-                c.fixar.connect(() => ++cliques)
+                c.pagar.connect(() => ++cliques)
             }
             const escolhida = k2.item.linhaEscolhida
             const inicio = l.contentY
@@ -3591,6 +3806,10 @@ Flickable {
             receber.conta = { nome: "Ana", telefone: "", documento: "", parcelas: [],
                               recebimentos: [pago, Object.assign({}, pago, {estornado: true})],
                               situacao: { limite: 0, vencido: "0,00", emAberto: "1,00" } }
+            // Os pagamentos são as últimas linhas da lista da conta, criadas quando ela se arruma na tela.
+            const l = findChild(receber, "listaDeParcelas")
+            compare(l.count, 4)
+            tryVerify(() => l.itemAtIndex(3) !== null)
             const itens = botoes(receber).filter(b => b.text === "Recibo" && b.visible)
             compare(itens.length, 2)
             for (const btn of itens)
@@ -3627,6 +3846,207 @@ Flickable {
             verificarTexto(textoEm(config, t => t.startsWith("Vale até")), "Convite")
         }
 
+
+        function test_xml1_data() { return test_cores_data() }
+        function test_xml1(d) {
+            Tema.tema = d.tag
+            const p = tabela.modos[d.tag.replace("_", "-")]
+            const chips = {chipFeito: p.pronto, chipNovas: p.acao, chipEscolhas: p.atencao}
+            const barras = ["barraFeito", "barraNovas", "barraEscolhas", "trilho"]
+            for (const k of Object.keys(chips).concat(barras)) {
+                compare(Tema[k].a, 1)
+                verify(Qt.colorEqual(Tema[k], p[k]))
+                if (chips[k]) verify(tabela.contraste(chips[k], p[k]) >= 3, k)
+            }
+            for (const f of [Tema.fundo, Tema.cartao, Tema.faixa(false), Tema.faixa(true)]) {
+                for (const c of [Tema.tintaNo(f), Tema.tintaSuaveNo(f), Tema.apagadoNo(f), Tema.azulEscuroNo(f)])
+                    medir(c, f, "XML1")
+            }
+            for (const c of [p.pronto, p.atencao])
+                medir(c, p.painel, "XML1")
+            const xml = abrir("TelaPendenciasXml")
+            tryCompare(xml, "estado", "falha")
+            xml.totalInicial = 1
+            xml.fichas = {d:{ativo:false}, j:{ativo:true}, a:{ativo:false,juntadaCom:"j"}}
+            xml.tri = {itens:["d","j","a"].map(id=>({destino:"escolha",motivo:"peca_desativada",candidatos:[id]})),
+                       contagem:{novas:0,certezas:0,escolhas:3,gerente:0},porFornecedor:{},porMotivo:{peca_desativada:3}}
+            xml.estado = "pronto"
+            const frase = findChild(xml, "fraseTriagem")
+            verify(frase.font.italic && frase.font.family === Tema.serifa)
+            const conta = findChild(xml, "barraResolvidas")
+            verify(conta.font.bold && conta.font.capitalization === Font.MixedCase)
+            verify(Qt.colorEqual(conta.color, Tema.tintaNo(Tema.fundo)))
+            tryVerify(() => findChild(xml,"motivo1"),2000)
+            const motivos = xml.motivos()
+            compare(motivos.length,2)
+            compare(motivos[0].n,2)
+            compare(motivos[0].dica,"confira qual peça usar")
+            compare(motivos[1].dica,"reativar ou escolher outra")
+            for (let i=0;i<2;i++) {
+                const linha = findChild(xml,"motivo"+i)
+                compare(linha.opacity,1)
+                compare(linha.corDoFundo.a,1)
+                compare(linha.corDoFundo,i===1 ? Tema.zebra : Tema.cartao)
+                for (const k of ["nomeMotivo","dicaMotivo","totalMotivo"]) {
+                    const txt=findChild(linha,k+i)
+                    compare(txt.opacity,1)
+                    medir(txt.color,linha.corDoFundo,k)
+                }
+            }
+            Tema.oculto=true
+            compare(xml.nomeDoFornecedor("12.34"),"••.••")
+            Tema.oculto=false
+            compare(xml.nomeDoFornecedor("12.34"),"12.34")
+            // T156: a figura fica só no Início (01 §5); aqui, só o papel de parede de todas as telas.
+            verify(!findChild(xml,"orbeDoTopo"))
+        }
+
+        function test_xml1_inteiro_data() {
+            const dados = []
+            for (const modo of test_cores_data())
+                for (const [w,h] of [[340,480],[1280,800],[360,780]])
+                    dados.push({tag:modo.tag+"-"+w+"x"+h, modo:modo.tag,w,h})
+            return dados
+        }
+        function test_xml1_inteiro(d) {
+            const w = Tema.largura, h = Tema.altura, oculto = Tema.oculto, modo = Tema.tema
+            try {
+                Tema.tema = d.modo
+                Tema.largura = tela.width = d.w
+                Tema.altura = tela.height = d.h
+                const xml = abrir("TelaPendenciasXml")
+                tryCompare(xml,"estado","falha")
+                const nomes = ["A","DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA".padEnd(40,"X"),"W".repeat(80)]
+                xml.nomesFornecedor = {"11":nomes[0],"22":nomes[1],"33":nomes[2]}
+                xml.fornecedoresIniciais = {"11":3,"22":2,"33":1}
+                xml.tri = {contagem:{novas:5,escolhas:1,gerente:0,certezas:0},
+                           porFornecedor:{"11":{novas:3,escolhas:0,gerente:0},"22":{novas:2,escolhas:0,gerente:0},"33":{novas:1,escolhas:0,gerente:0}},
+                           porMotivo:{fornecedor_ambiguo:1},
+                           itens:[{destino:"escolha",pendenciaId:"p",motivo:"fornecedor_ambiguo",candidatos:["a"]}]}
+                xml.totalInicial = 6
+                xml.estado = "pronto"
+                wait(100)
+                arrumada(xml)
+                compare(xml.width,d.w)
+                compare(xml.height,d.h)
+                const item = k => findChild(xml,k)
+                const painel = item("porFornecedor")
+                verify(painel.visible)
+                let fim = 0, altura = 0, cortes = []
+                for (let i=0;i<3;i++) {
+                    const l = item("linhaFornecedor"+i), t = item("nomeFornecedor"+i)
+                    const r = item("trilho"+i), n = item("totalFornecedor"+i)
+                    verify(l.visible && t.visible && n.visible && r.visible)
+                    compare(t.text,nomes[i])
+                    compare(n.text,String(3-i))
+                    // A linha inteira abre, e não um botão dentro dela.
+                    compare(l.width,item("listaFornecedores").width)
+                    compare(t.text.length,[1,40,80][i])
+                    const p = t.mapToItem(l,0,0), a = r.mapToItem(l,0,0), b = n.mapToItem(l,0,0)
+                    verify(p.x>=0 && p.x+t.width<=a.x && a.x+r.width<=b.x && b.x+n.width<=l.width)
+                    verify(l.y>=fim && l.mapToItem(painel,0,0).y+l.height<=painel.height+1)
+                    fim=l.y+l.height
+                    if (!i) { altura=l.height; compare(t.lineCount,1); verify(!t.truncated) }
+                    console.log("XML1_MEDIDA",d.tag,i,t.width,t.implicitWidth,t.lineCount,l.height,t.truncated)
+                    if (t.truncated) cortes.push(i)
+                }
+                verify(!cortes.length,"XML1_RETICENCIAS")
+                for (let i=0;i<3;i++) {
+                    const l=item("linhaFornecedor"+i), t=item("nomeFornecedor"+i)
+                    compare(t.elide,Text.ElideNone)
+                    verify(t.width>0 && t.contentWidth<=t.width+1 && t.contentHeight<=t.height+1)
+                    verify(t.mapToItem(l,0,0).y>=0 && t.height+16<=l.height)
+                    if (t.implicitWidth>t.width+1) verify(t.lineCount>1 && l.height>altura)
+                    compare(l.corDoFundo,l.linhaAtual ? Tema.selecao : i%2===1 ? Tema.zebra : Tema.cartao)
+                    if (i) compare(l.y,item("linhaFornecedor"+(i-1)).y+item("linhaFornecedor"+(i-1)).height)
+                }
+                for (const k of ["porFornecedor","porMotivo"]) compare(item(k).border.width,0)
+                verify(item("tituloFornecedor").visible && item("tituloMotivo").visible)
+                verify(item("olho").visible && !item("textoDoOlho"))
+                medirDados(painel,nomes)
+                xml.filtroFornecedor="33"
+                wait(70)
+                arrumada(xml)
+                const filtro=item("filtroFornecedorAtivo")
+                compare(item("textoDoFiltro").text,"Só "+nomes[2])
+                verify(filtro.visible && filtro.width<=d.w && item("textoDoFiltro").contentHeight<=filtro.height)
+                const todosOsItens=item("botaoVerTodos")
+                verify(todosOsItens.visible && todosOsItens.mapToItem(xml,todosOsItens.width,0).x<=d.w)
+                medirDados(filtro,[nomes[2]])
+                const desc="D".repeat(80), nome="P".repeat(80), chave="7".repeat(44)
+                xml.fichas={a:{nome,codigo:"ABC",ativo:true}}
+                xml.dic={p:{descricao:desc,fornecedorDocumento:"33",codigoFornecedor:"Z".repeat(40),chaveNfe:chave}}
+                xml.infoNovas={p:{nomeProposto:nome,noXml:desc,codigoOriginal:"C".repeat(40)}}
+                xml.ordemNovas=["p"]
+                xml.novasPorFornecedor=xml.tri.porFornecedor
+                xml.montarJanela(0)
+                Tema.oculto=false
+                function medirDados(alvo,esperados) {
+                    let textos=[],caixas=[]
+                    function visitar(t) {
+                        if (!t.visible) return
+                        if (t.text && t.contentWidth!==undefined && t.font!==undefined && t.wrapMode!==undefined) {
+                            const p=t.mapToItem(xml,0,0)
+                            const v=[p.x,p.y,p.x+t.width,p.y+t.height]
+                            verify(!t.truncated && t.contentWidth<=t.width+1 && t.contentHeight<=t.height+1 &&
+                                   v[0]>=-1 && v[2]<=d.w+1,"XML1_DADOS "+t.text+" "+v+" "+t.contentWidth+"x"+t.contentHeight)
+                            for (const u of caixas)
+                                verify(u[2]<=v[0]+1 || v[2]<=u[0]+1 || u[3]<=v[1]+1 || v[3]<=u[1]+1,"XML1_COLISAO "+t.text+" "+u+" "+v)
+                            caixas.push(v)
+                            textos.push(t.text)
+                        }
+                        for (const f of t.children) visitar(f)
+                    }
+                    visitar(alvo)
+                    for (const s of esperados) verify(textos.some(t=>t.includes(s)),"XML1_AUSENTE "+s)
+                }
+                xml.pagina="escolhas"
+                wait(100)
+                medirDados(item("veioNoXml").parent,[desc,nome,nomes[2],chave])
+                Tema.oculto=true
+                verify(!item("chaveDaNota").text.includes(chave))
+                xml.pagina="novas"
+                wait(140)
+                const lista=item("listaNovas")
+                const seletor=item("seletorFiltrosNovas")
+                if (seletor.visible) medirDados(seletor,[nomes[2]])
+                verify(lista.height>=100)
+                medirDados(lista.itemAtIndex(0),[nome,desc,nomes[2],"C".repeat(40)])
+                const campoNome=item("nomeLinha0")
+                verify(campoNome.background.border.width>0)
+                verify(campoNome.contentHeight+campoNome.topPadding+campoNome.bottomPadding<=campoNome.height+1)
+                xml.loteAberto="abc"
+                xml.itensDoLote=[{descricao:desc,fornecedor:nomes[2],codigoFornecedor:"C",produtoNome:nome}]
+                xml.pagina="lote"
+                wait(80)
+                medirDados(item("listaLotes").itemAtIndex(0),[desc,nomes[2],nome])
+                xml.precoAberto=1
+                xml.verPrecoAberto=true
+                xml.listaPrecoAberto=[{codigo:"X",nome}]
+                xml.pagina="fim"
+                wait(80)
+                medirDados(item("destravou"),[nome])
+                // A peça nova que ficou sem preço (sem lucro sugerido, ou sem custo): a tela não promete preço pronto.
+                for (const n of [1, 8]) {
+                    xml.cadastradas=xml.precoAberto=n
+                    const nota=item("novasSemPreco"), dito=nota ? nota.text : ""
+                    verify(nota && nota.visible && dito.startsWith(n===1 ? "1 peça nova ainda não tem preço de revenda."
+                                                                         : "8 peças novas ainda não têm preço de revenda."),
+                           "XML5A_TEXTO "+dito)
+                    compare(item("botaoPrecoAberto").text,"Ver as peças sem preço →")
+                }
+                xml.precoAberto=0
+                verify(!item("novasSemPreco").visible && !item("botaoPrecoAberto").visible,"XML5A_SEM_NOVAS")
+            } finally {
+                tela.source=""
+                Tema.oculto=oculto
+                Tema.tema=modo
+                Tema.largura=w
+                Tema.altura=h
+                tela.width=Qt.binding(()=>tela.parent.width)
+                tela.height=Qt.binding(()=>tela.parent.height)
+            }
+        }
         function test_pares_data() { return test_cores_data() }
         function test_pares(d) {
             Tema.tema = d.tag
@@ -3780,9 +4200,11 @@ Flickable {
             const nome = d.pagina === "novas" ? "listaNovas" : "listaLotes"
             const a = linhaDaLista(xml, nome, 0)
             const b = linhaDaLista(xml, nome, 1)
-            verify(!Qt.colorEqual(a.color, b.color), "MIN5_ZEBRA " + nome)
+            // A linha das Peças novas é a LinhaBase (024): quem a pinta é a tinta dela.
+            const cor = linha => d.pagina === "novas" ? linha.corDoFundo : linha.color
+            verify(!Qt.colorEqual(cor(a), cor(b)), "MIN5_ZEBRA " + nome)
             for (const linha of [a, b]) {
-                compare(linha.color.a, 1)
+                compare(cor(linha).a, 1)
                 const texto = d.pagina === "novas"
                     ? findChild(linha, "nomeLinha" + linha.posicao)
                     : findChild(linha, "lote" + linha.index)
@@ -3797,12 +4219,13 @@ Flickable {
         function test_cartao_indisponivel_data() { return test_cores_data() }
         function test_cartao_indisponivel(d) {
             Tema.tema = d.tag
-            const cartao = abrir("CartaoFuncao")
+            const cartao = abrir("PilulaInicio019")
             cartao.item = {id: "notas", titulo: "Notas fiscais", disponivel: false}
             for (const i of [0, 1]) {
-                cartao.indice = i
+                cartao.cheia = i === 1
                 compare(cartao.opacity, 1)
-                compare(cartao.color, cartao.base)
+                if (!cartao.cheia)
+                    compare(cartao.superficie.color, Tema.cartao)
                 for (const texto of ["Notas fiscais", "em breve"]) {
                     const legenda = textoEm(cartao, t => t === texto)
                     verify(legenda.visible, "MIN5_CARTAO " + texto)
@@ -3859,6 +4282,7 @@ QtObject {
     property var vendaProva
     // 019 contraste: os testes de sombra e foco abrem Pendências XML vazias; os da rolagem esperam a falha.
     property bool xmlVazio: false
+    property bool menuAbre: false
     function novaChave() { return "prova" }
     property bool pediu: false
     function gravar(c, d) {
@@ -3883,10 +4307,12 @@ QtObject {
             return {ok: true, dados: {id: "bloqueada019"}}
         if (cmd === "etiqueta_previa" && dados.id === "bloqueada019")
             return {ok: true, dados: {produtoId: dados.id, nome: "Peça X", bloqueio: "Código em disputa"}}
+        if (menuAbre && cmd === "menu")
+            return {ok: true, dados: {todos: []}}
         if (cmd === "encomendas_painel")
             return encomendas()
         if (xmlVazio && cmd === "xml_triagem")
-            return {ok:true,dados:{porFornecedor:{},itens:[],contagem:{novas:0,escolhas:0,certezas:0,gerente:0}}}
+            return {ok:true,dados:{porFornecedor:{},porMotivo:{},itens:[],contagem:{novas:0,escolhas:0,certezas:0,gerente:0}}}
         if (xmlVazio && (cmd === "xml_pendencias_listar" || cmd === "xml_lote_listar"))
             return {ok:true,dados:[]}
         if (xmlVazio && cmd === "xml_pendencias_pagina")
@@ -3922,6 +4348,27 @@ QtObject {
 
 # Cada processo tem sua própria cena e janela. Não separe as quatro
 # combinações de uma lista nem repita casos para completar uma parte.
+# Os tipos feitos em C++ (app/cpp/tela_partida.h) que a TelaPartida usa: aqui só existem para o Main carregar, e nenhum é
+# criado, porque o abismo pede a opção de teste do programa.
+TIPOS_DO_CPP = {
+    "EntradaPartida": """import QtQuick
+QtObject {
+    property var alvo
+    property bool ligada
+    property real corte
+    property real vao
+    property bool descartar
+    property bool gesto
+    property real densidade: 1
+    signal rodaNoAbismo(point angulo, point pontos)
+}
+""",
+    "TelaRemontada": """import QtQuick
+Item { property real vao }
+""",
+}
+
+
 PARTES = (
     "pendencia etiquetasLeitor etiquetasVazia barraInterna",
     "painel backup ncm lote st dreAvisos",
@@ -3933,7 +4380,9 @@ PARTES = (
     "financeiro p4 cartao cores caixa receber gerente sugestao historico pagamentos extrato fluxo convite pares "
     "extrato_estornado item_devolvido vales inativo notificacao pendencias cartao_indisponivel gravacao",
     # 019 contraste: os testes dos cartões e das sombras.
-    "campos cartoes compra fiscal foco rotulos sefaz semBorda sombra sombraDosSeletores sombraDosTotais sombraOutrosRodapes",
+    "campos cartoes compra fiscal foco rotulos sefaz semBorda penumbra sombra sombraDosSeletores sombraDosTotais sombraOutrosRodapes",
+    # O assistente de XML nos quatro modos, com nomes longos.
+    "xml1 xml1_inteiro",
 )
 
 
@@ -3973,10 +4422,15 @@ with TemporaryDirectory(prefix="t019-qml-") as pasta:
     shutil.copyfile(raiz / "app/base/ServicosDaTela.qml", mod / "ServicosDaTela.qml")
     qmldir.append("singleton ServicosDaTela 1.0 ServicosDaTela.qml")
     for fonte in (raiz / "app/qml").glob("*.qml"):
-        shutil.copyfile(fonte, mod / fonte.name)
+        # As imagens (a marca do cabeçalho e a sombra dos cartões) vêm da pasta do projeto.
+        (mod / fonte.name).write_text(fonte.read_text(encoding="utf-8").replace(
+            "qrc:/qt/qml/rustinho/", (raiz / "app").resolve().as_uri() + "/"), encoding="utf-8")
         qmldir.append(f"{fonte.stem} 1.0 {fonte.name}")
     (mod / "Sistema.qml").write_text(SISTEMA, encoding="utf-8")
     qmldir.append("singleton Sistema 1.0 Sistema.qml")
+    for nome, codigo in TIPOS_DO_CPP.items():
+        (mod / f"{nome}.qml").write_text(codigo, encoding="utf-8")
+        qmldir.append(f"{nome} 1.0 {nome}.qml")
     (mod / "qmldir").write_text("\n".join(qmldir) + "\n", encoding="utf-8")
     (mod / "Api.qml").write_text(API, encoding="utf-8")
 

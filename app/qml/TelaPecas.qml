@@ -16,6 +16,17 @@ FocusScope {
     readonly property string abertaEm: new Date().toISOString()
     property string buscaInicial: ""
     property bool abrirPendenciasXml: false
+    // 024 T118: o "Continuar" dos Rascunhos volta à importação aberta aqui. O preenchimento mora na janelinha.
+    property var rascunhoRecuperado: null
+    property string trabalhoDesativadoId: ""
+    readonly property bool rascunhoFalhou: !!importador.item && importador.item.rascunhoFalhou
+    function guardarRascunhoAgora() { return !importador.item || importador.item.guardarAgora() }
+    function temRascunhoSignificativo() { return !!importador.item && importador.item.temTrabalho }
+    // A janelinha só é montada quando alguém a chama: a tela abre leve.
+    function importacao() {
+        importador.active = true
+        return importador.item
+    }
     // N04 (dev.3.3, passo 7.5): a lista é contínua, sem páginas. As peças vêm do
     // núcleo em partes, na ordem da lista inteira, e a próxima parte vem sozinha
     // quando a rolagem (ou o teclado) chega perto do fim. Nenhum botão de página
@@ -299,7 +310,7 @@ FocusScope {
             Botao {
                 text: "Importar XML"
                 tipo: "secundario"
-                onClicked: importador.abrirCom()
+                onClicked: tela.importacao().abrirCom()
             }
             Botao {
                 text: "Nova peça"
@@ -464,6 +475,10 @@ FocusScope {
         if (abrirPendenciasXml) {
             abrirPendenciasXml = false
             Qt.callLater(() => tela.abrirAssistente())
+        } else if (rascunhoRecuperado) {
+            const guardado = rascunhoRecuperado
+            rascunhoRecuperado = null
+            importacao().continuar(guardado, trabalhoDesativadoId)
         } else {
             // T067: de volta de uma ficha, o texto da busca fica selecionado:
             // uma leitura nova (ou o que se digitar) troca o texto de antes, em
@@ -476,17 +491,20 @@ FocusScope {
     }
     Component.onDestruction: Api.esquecer(canal)
 
-    ImportarCadastros {
+    Loader {
         id: importador
-        onImportou: {
-            tela.atualizarPendenciasXml()
-            tela.buscar()
-        }
-        onClosed: {
-            tela.atualizarPendenciasXml()
-            // T083 (OPUS-E-12): como ao voltar da ficha (T067), o texto fica selecionado e a leitura seguinte o troca.
-            if (tela.StackView.status === StackView.Active)
-                busca.focar()
+        active: false
+        sourceComponent: ImportarCadastros {
+            onImportou: {
+                tela.atualizarPendenciasXml()
+                tela.buscar()
+            }
+            onClosed: {
+                tela.atualizarPendenciasXml()
+                // T083 (OPUS-E-12): como ao voltar da ficha (T067), o texto fica selecionado e a leitura seguinte o troca.
+                if (tela.StackView.status === StackView.Active)
+                    busca.focar()
+            }
         }
     }
 }

@@ -24,10 +24,10 @@
        efeito (continua alterada, nada gravado); "Descartar" descarta. Mais
        três: senha do gerente (Painel), ajuste de estoque e sangria (eram
        Popup direto).
-  A10  Início no roxo: xadrez com 4, 3, 2 e 1 colunas (o caso do roteiro do
-       tema, telas_tema_0918.a10_xadrez).
-  INICIO Em cada tema: colar à esquerda e copiar à direita dentro da busca, F11
-       fora do campo; copiar e colar funcionam.
+  A10  Início no roxo: as pílulas com 4, 3, 2 e 1 colunas (o caso do roteiro do
+       tema, telas_tema_0918.a10_pilulas).
+  INICIO Em cada tema: colar à esquerda e, à direita, o F11 e copiar, tudo
+       dentro da busca (024 T103); copiar e colar funcionam.
   A12  Nenhum TypeError/ReferenceError nos registros.
 
 Abre o Rustinho de verdade numa tela virtual (Xvfb), com o ambiente neutro de
@@ -355,7 +355,9 @@ def estatico(res):
                  "Text {" not in seta_qml and not re.search(r"^\s*text:", seta_qml, re.M)
                  and "property string destino" not in seta_qml and not com_destino
                  and "setaComTexto" not in tema_qml and "function setaNo(sup)" in tema_qml
-                 and "readonly property int toqueSeta: celular ? 48 : 40" in tema_qml, str(com_destino))
+                 # 024, T069: 48 nas telas e 40 nas janelinhas; no celular, nunca menos que o toque mínimo (48).
+                 and "readonly property int seta: 48" in tema_qml and "readonly property int setaJanelinha: 40" in tema_qml
+                 and "implicitWidth: Math.max(tamanho, Tema.toqueMinimo)" in seta_qml, str(com_destino))
 
     # Janelinhas: todas pelo Painel (que tem a seta); Popup só nas bases e menus.
     # T054 a T058 (20/11/2026): a única exceção é a camada do olho do Cabecalho (camadaDoOlho), que põe o
@@ -400,17 +402,19 @@ def estatico(res):
 
     # Início (D-V6) e ícones.
     inicio = conteudo["TelaInicio.qml"]
-    res.conferir("ESTÁTICO: Início com colar/copiar dentro da busca e F11 fora",
-                 "colarCopiar: true" in inicio and "atalho: \"F11\"" not in inicio and "text: \"F11\"" in inicio)
+    # 024 T103 (`02a` §2.1): o F11 foi para dentro da barra, como o atalho do próprio campo.
+    res.conferir("ESTÁTICO: Início com colar/copiar e F11 dentro da busca",
+                 "colarCopiar: true" in inicio and "atalho: \"F11\"" in inicio and "text: \"F11\"" not in inicio)
     icone = conteudo["Icone.qml"]
     res.conferir("ESTÁTICO: ícones novos no Icone.qml (colar, copiar, prancheta; chave inglesa = chave)",
                  all(f"\"{n}\":" in icone for n in ("colar", "copiar", "prancheta", "chave")))
     menu = open(os.path.join(RAIZ, "nucleo", "src", "servico", "menu.rs"), encoding="utf-8").read()
     pecas = re.search(r"id: \"pecas\",.*?icone: \"(\w+)\"", menu, re.S)
     oficina = re.search(r"id: \"oficina\",.*?icone: \"(\w+)\"", menu, re.S)
-    res.conferir("ESTÁTICO: menu.rs: Peças = chave (inglesa), Ordens = prancheta",
-                 pecas and pecas.group(1) == "chave" and oficina and oficina.group(1) == "prancheta",
-                 f"Peças {pecas and pecas.group(1)}, Ordens {oficina and oficina.group(1)}")
+    # 024 T103 (`01` §6): a Oficina passa a ser o carro.
+    res.conferir("ESTÁTICO: menu.rs: Peças = chave (inglesa), Oficina = carro",
+                 pecas and pecas.group(1) == "chave" and oficina and oficina.group(1) == "carro" and "\"carro\":" in icone,
+                 f"Peças {pecas and pecas.group(1)}, Oficina {oficina and oficina.group(1)}")
 
     # Cópias do Android: suspensas com o Android (ordem do dono, 06/12 e 08/12/2026). As cópias de `android/rust` não
     # acompanham a Beta, como no `copias_android` da lib (ignorado, dívida no `actions.md`). Quando o Android voltar,
@@ -715,7 +719,7 @@ def a8_outras(res, fotos, modelo, ids, nome_tema):
     filtro = ids["FILTRO"]
     try:
         a8_janelinha(res, fotos, pasta, "senha-do-gerente", "TelaConfiguracoes", {}, "Bia", "Senha do gerente",
-                     "você só consulta", lambda: consulta(pasta, "SELECT count(*) FROM config")[0][0])
+                     "autorize a consulta", lambda: consulta(pasta, "SELECT count(*) FROM config")[0][0])
         a8_janelinha(res, fotos, pasta, "ajuste-de-estoque", "TelaPeca", {"produtoId": filtro}, "Ana", "Ajustar",
                      "Quantidade contada agora",
                      lambda: consulta(pasta, "SELECT count(*), coalesce(sum(quantidade), 0) FROM estoque_movimento "
@@ -753,10 +757,12 @@ def inicio(res, fotos, modelo, nome_tema, cores):
                          f"colar ({cx}, {cy}); busca {g}")
             res.conferir(f"INICIO {nome_tema}: copiar dentro da busca, à direita", dentro((px, py), g) and px > g[0] + g[2] - 60,
                          f"copiar ({px}, {py})")
-            res.conferir(f"INICIO {nome_tema}: F11 fora do campo, à direita, na mesma linha", fx > g[0] + g[2] and abs(fy - (g[1] + g[3] // 2)) <= 6,
-                         f"F11 ({fx}, {fy})")
-            tema.amostra(res, f"INICIO {nome_tema}: fundo da busca (A3)", foto, px - 60, py,
-                         tema.cores_do_tema(nome_tema)["buscaFundo"])
+            # 024 T103 (`02a` §2.1): o "F11" foi para dentro da barra, logo antes do Copiar.
+            res.conferir(f"INICIO {nome_tema}: F11 dentro da busca, logo antes do copiar, na mesma linha",
+                         dentro((fx, fy), g) and px - 70 < fx < px - 20 and abs(fy - (g[1] + g[3] // 2)) <= 6,
+                         f"F11 ({fx}, {fy}); copiar ({px}, {py}); busca {g}")
+            tema.amostra(res, f"INICIO {nome_tema}: fundo da busca (A3)", foto, px - 90, py,
+                         tema.barra_de_busca(tema.cores_do_tema(nome_tema), textos, px - 90))
             # Copiar e colar.
             r.clicar_geo(g)
             xdo("key", "ctrl+a")
@@ -839,7 +845,7 @@ def main():
                 ("A7DV3", lambda: a7_dv3_busca(res, fotos, modelo, ids, tema_a7)),
                 ("A8", lambda: ([a8_peca(res, fotos, modelo, ids, t, completo=(t == tema_a7)) for t in temas],
                                 a8_outras(res, fotos, modelo, ids, tema_a7))),
-                ("A10", lambda: tema.a10_xadrez(res, fotos, modelo, cores)),
+                ("A10", lambda: tema.a10_pilulas(res, fotos, modelo, cores)),
                 ("INICIO", lambda: [inicio(res, fotos, modelo, t, cores) for t in temas]),
             ]:
                 if caso in casos:

@@ -32,6 +32,8 @@ RowLayout {
     }
     Campo {
         id: campoDescricao
+        corretor: "pessoa_salvar"
+        valorEnviado: d => d.veiculos[linha.index].descricao
         dica: "Carro (ex.: Gol G5 1.6 2012 prata)"
         maximo: 60
         Layout.fillWidth: true

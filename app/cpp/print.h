@@ -2,11 +2,14 @@
 // que a pessoa escolheu o destino no diálogo nativo de salvar e o destino passou pelos avisos (D31).
 #pragma once
 
+#include <cstdint>
+
 #include <QtCore/QString>
 
-// Os resultados de `rustinho_salvar_cartao`.
+#include "rust/cxx.h"
+
+// Os resultados de `rustinho_salvar_cartao`. O 1 é da ponte: o caminho não serve (relativo ou de rede), nada foi gerado.
 constexpr int PRINT_GRAVOU = 0;
-constexpr int PRINT_CAMINHO_INVALIDO = 1; // vazio, relativo ou de rede: nada foi gerado
 constexpr int PRINT_DESENHO_RECUSADO = 2; // dados fora do formato ou fonte/marca faltando: nada foi gravado
 constexpr int PRINT_GRANDE_DEMAIS = 3;    // o PNG passou do teto de 8 MiB (T5-2): nada foi gravado
 constexpr int PRINT_NAO_GRAVOU = 4;       // o sistema recusou a gravação: nenhum arquivo novo, o antigo fica igual
@@ -14,14 +17,16 @@ constexpr int PRINT_NAO_GRAVOU = 4;       // o sistema recusou a gravação: nen
 // O teto do PNG (T5-2): o cartão de 2400 × 1500 do mockup tem perto de 2,6 MB.
 constexpr qint64 PRINT_TETO_DO_PNG = 8 * 1024 * 1024;
 
-// Desenha o cartão com os dados (o JSON do `codigo_de_recuperacao_ver`: {codigo, matriz, loja, computador, geradoEm})
-// e grava o PNG em `caminho` (caminho local absoluto, já convertido da URL do diálogo):
+// Desenha o cartão com os dados (o JSON do `codigo_de_recuperacao_ver`: {codigo, matriz, loja, computador, geradoEm},
+// em UTF-8; quem chama os guarda e os apaga) e grava o PNG em `caminho`, o do `Lugar` conferido (print.rs): a pasta
+// segura e o nome, já sem links. Vazio = a pasta escolhida não abriu: nada é gravado.
+// - R7: se, na hora de gravar, o nome virou um link para outro lugar, nada é gravado (PRINT_NAO_GRAVOU);
 // - o PNG é gerado na memória e gravado por QSaveFile (um irmão na mesma pasta, trocado de uma vez pelo nome final);
 //   numa falha, o irmão é apagado e um arquivo antigo de mesmo nome fica intacto;
 // - fora do Windows, a permissão é 0600 (só o dono), posta de forma explícita, também ao sobrescrever um PNG 0644;
 // - a imagem e os bytes são zerados no fim, deu certo ou não.
-// Precisa do QGuiApplication já criado.
-int rustinho_salvar_cartao(const QString& caminho, const QString& dados);
+// Precisa do QGuiApplication já criado. Roda fora da linha da janela (R2.8): só desenha em QImage.
+int rustinho_salvar_cartao(const QString& caminho, rust::Slice<const std::uint8_t> dados);
 
 // D18 (S-17): no Windows, liga ou desliga a marca WDA_EXCLUDEFROMCAPTURE nas janelas do programa (as capturas que
 // respeitam a marca veem a janela preta). Liga quando a janelinha do código abre e desliga quando ela fecha. Nos

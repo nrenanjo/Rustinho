@@ -5,6 +5,7 @@
 //! Resposta de erro:    `{"ok": false, "erro": "mensagem", "campo": "nome"}`
 
 use crate::troca::protocolo4::acao::VerificacaoDoAperto;
+use crate::troca::protocolo4::codigo::{self as codigo_da_conta, CodigoNovo};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,13 +14,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::banco::Banco;
-use crate::despacho::{ler, Acesso, Classe, Comando, Estorno, Id, Pedido};
+use crate::cadastros::sem_uso;
+use crate::despacho::{campo_da_senha, erro_confirme_com_a_senha, ler, Acesso, Classe, Comando, Estorno, Id, Pedido};
 use crate::erro::{Erro, Resultado};
 use crate::{
-    arquivos, auditoria, avisos, backup, busca, caixa, cheques, codigo, comissoes, compras, config, consulta,
-    devolucoes, documento, dre, encomendas, etiquetas, faixas, financeiro, fiscal, fiscal_descoberta, fiscal_porta,
-    importar, impressao, menu, nota_fiscal, numeros, oficina, pagar, painel, pessoas, produtos, receber, reposicao,
-    requisitos, sync, texto, unidades, usuarios, vendas,
+    arquivos, atribuicao, auditoria, avisos, backup, busca, caixa, cheques, codigo, comissoes, compras, config,
+    consulta, devolucoes, documento, dre, encomendas, etiquetas, faixas, financeiro, fiscal, fiscal_descoberta,
+    fiscal_porta, importar, impressao, menu, nota_fiscal, numeros, oficina, pagar, painel, pessoas, precos, produtos,
+    receber, reposicao, requisitos, sync, texto, unidades, usuarios, vendas,
 };
 
 /// Versão do Rustinho. Mora na base (`rustinho_base::VERSAO`) para quem grava
@@ -33,16 +35,28 @@ const ESPERA_APOS_ERROS: i64 = 30;
 pub const TEXTO_SENHA_IGUAL_A_DE_CAIXA: &str =
     "A senha de gerente precisa ser diferente da senha de caixa desta pessoa.";
 /// 010 (T018; desenho A §8.2, B-8): as recusas de mexer na linha de um gerente da Beta pelo cadastro ou pelo mapa.
-/// T021 (P8; parecer 77, B-6): "Deixar de ser gerente" e "Sair da loja" são telas da fase C; até lá, o texto não as
-/// cita (o teste `testes_textos::t021_os_textos_da_tela_sem_termos_tecnicos` recusa a citação).
-pub const TEXTO_REBAIXAR_A_SI: &str = "Nesta versão, um gerente continua gerente: o cargo não muda por este cadastro.";
+/// 017 (T011; desenho v2 §1.3.7): os "a si" conduzem a "Minha conta", onde ficam as duas saídas.
+pub const TEXTO_REBAIXAR_A_SI: &str =
+    "Você é gerente, e o cargo não muda por este cadastro. Para deixar de ser gerente, use \"Minha conta\", em \
+     Configurações, na aba Loja.";
 pub const TEXTO_DESATIVAR_A_SI: &str =
-    "Nesta versão, um gerente continua ativo: ele não sai da loja por este cadastro.";
+    "Você é gerente, e por este cadastro não sai da loja. Para sair, use \"Minha conta\", em Configurações, na aba \
+     Loja.";
 pub const TEXTO_REBAIXAR_OUTRO: &str = "Um gerente não tira outro gerente do cargo.";
 pub const TEXTO_DESATIVAR_OUTRO: &str = "Um gerente não desativa outro gerente.";
 /// 010 (T018, parecer 77, B-8): criar ou promover um gerente com "Ativo" desmarcado.
 pub const TEXTO_GERENTE_SEMPRE_ATIVO: &str =
     "Um gerente fica sempre ativo. Marque \"Ativo\", ou deixe a pessoa como caixa.";
+/// D-07: a sessão (ou a entrada) de uma pessoa desativada em Usuários.
+pub const TEXTO_SESSAO_DE_DESATIVADO: &str = "Seu usuário foi desativado. Fale com o gerente.";
+/// 017 (T007): a troca do código de recuperação no histórico (o código nunca vai para lá).
+const CODIGO_NOVO: &str = "Código de recuperação novo";
+/// 017 (T009): um comando só de gerente (sair, deixar ou receber permissões) numa sessão que não é de um.
+pub const TEXTO_SO_PARA_GERENTES: &str = "Isto é só para os gerentes da loja, cada um com a senha dele.";
+/// 017 (T009; desenho v2.2, A3, com a ressalva da revisão 04): o que a janela de sair diz antes de a pessoa confirmar.
+pub const TEXTO_O_QUE_FICA_DE_QUEM_SAI: &str =
+    "O que você deixou preenchendo fica guardado. Na maior parte dos casos, \
+     um gerente da loja pode recuperar.";
 /// Quanto tempo vale a senha do gerente digitada no "aperto": a consulta de
 /// uma tela do gerente renova a cada leitura; a de uma gravação acaba depois
 /// de poucos minutos (ou antes, quando a gravação dá certo).
@@ -261,6 +275,8 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "backup_conectar_drive",
     "backup_desligar_drive",
     "backup_salvar",
+    // 017 (T007): o "Anotei" do código de recuperação (repetir não muda nada).
+    "codigo_de_recuperacao_anotado",
     "codigos_assumir",
     "codigos_confirmar_computador",
     "codigos_dar_novo",
@@ -270,6 +286,7 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "compra_atualizar",
     "compra_conferir_autorizacao",
     "compra_descartar",
+    "compras_espera_tirar",
     "computador_salvar",
     "config_salvar",
     "configurar_inicio",
@@ -284,6 +301,8 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "dre_classificacao_salvar",
     "dre_meta_salvar",
     "encomenda_whatsapp",
+    // 017 (T007): entrar com o código troca a senha e o código (repetido, o código já é outro e não confere).
+    "entrar_com_codigo",
     "estoque_dias",
     "fiscal_ambiente_trocar",
     "fiscal_descoberta_usar",
@@ -317,6 +336,7 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "trabalho_gerente_concluir",
     "trabalho_gerente_descartar",
     "trabalho_guardar",
+    "trabalho_motivo_guardar",
     // 016 T081: o aviso da queda já foi mostrado (não volta).
     "trabalho_queda_vista",
     // 016 T074: apagar uma unidade de medida (as peças passam para a que fica no lugar).
@@ -330,6 +350,8 @@ const GRAVAM_TAMBEM: &[&str] = &[
     "corretor_aprender",
     "corretor_esquecer",
     "corretor_salvar",
+    // Mudar os preços conferidos na prévia (repetir é recusado: a prévia mudou).
+    "precos_aplicar",
 ];
 
 /// A3: no modo seguro só passam consultas, entrar/sair, a senha do gerente,
@@ -413,6 +435,15 @@ pub const NAO_REPETIR: &[&str] = &[
     "comissao_fechar",
     "comissao_reabrir",
     "usuario_salvar",
+    // 017 (T009): sair e deixar permissões são itens assinados do registro da loja (a mesma chave não repete).
+    "conta_deixar_de_ser_gerente",
+    "conta_sair_da_loja",
+    // 017 (T007): cada código novo gasta uma mudança da conta e tira o anterior.
+    "codigo_de_recuperacao_gerar",
+    "vagas_passar",
+    "vagas_aceitar",
+    // 017 (T008): cada conta de gerente nova é um item assinado do registro da loja.
+    "gerente_criar_substituta",
     "backup_restaurar",
     "importar_cadastros",
     "caixa_retirar",
@@ -446,6 +477,8 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("inicio_restaurar", Classe::SemSessao),
     ("usuarios_entrada", Classe::LeituraSemSessao),
     ("entrar", Classe::SemSessao),
+    // 017 (T007): quem esqueceu a senha entra com o nome e o código de recuperação, e cria outra.
+    ("entrar_com_codigo", Classe::SemSessao),
     ("sync_desistir_juntar", Classe::SemSessao),
     ("sync_ler", Classe::LeituraSemSessao),
     // T012 (protocolo 4, DT-P4-31/33): o código deste caixa e a entrada do caixa
@@ -453,6 +486,10 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("p4_identidade", Classe::LeituraSemSessao),
     ("p4_juntar_com_convite", Classe::SemSessao),
     ("aparencia_salvar", Classe::SemSessao),
+    // 024 T002: a lembrança da tela. As telas de antes de entrar também têm a delas, por isso valem sem sessão; de quem é
+    // a linha, quem diz é a sessão. No modo seguro, guardar não grava e não dá erro (fora de `GRAVAM_TAMBEM`).
+    ("lembranca_guardar", Classe::SemSessao),
+    ("lembranca_ler", Classe::LeituraSemSessao),
     ("codigo_ler_foto", Classe::LeituraSemSessao),
     // F03 (dev.3.3, 2.3): o lugar do quadro da câmera é do núcleo.
     ("codigo_caminho_foto", Classe::LeituraSemSessao),
@@ -501,7 +538,21 @@ const DO_SERVICO: &[(&str, Classe)] = &[
     ("conflitos_manter_todos", Classe::Gerente("gerente")),
     ("caixas_conhecidos", Classe::Leitura),
     ("codigo_de_recuperacao_ver", Classe::Leitura),
+    // 017 (T007): a senha é a do próprio gerente, conferida no comando (por isso `Caixa`).
+    ("codigo_de_recuperacao_gerar", Classe::Caixa),
+    ("codigo_de_recuperacao_anotado", Classe::Caixa),
+    ("codigo_de_recuperacao_previa", Classe::Leitura),
     ("p4_mudancas_restantes", Classe::Leitura),
+    // 017 (T009): a saída de um gerente e as permissões de criar gerentes. A senha é a do próprio gerente, conferida no
+    // comando (por isso `Caixa`, como a troca da própria senha).
+    ("conta_saida_previa", Classe::Leitura),
+    ("conta_deixar_de_ser_gerente", Classe::Caixa),
+    ("conta_sair_da_loja", Classe::Caixa),
+    ("vagas_ofertas", Classe::Leitura),
+    ("vagas_passar", Classe::Caixa),
+    ("vagas_aceitar", Classe::Caixa),
+    // 017 (T008): a conta nova no lugar da que se perdeu, com a senha do próprio gerente que a cria.
+    ("gerente_criar_substituta", Classe::Caixa),
     ("caixa_retirar", Classe::Gerente("gerente")),
     // T012 (protocolo 4): aprovar caixa novo por convite (DT-P4-32), o caixa que já
     // é da loja recebe a aprovação (DT-P4-33) e a convivência com os caixas antigos
@@ -564,6 +615,7 @@ const TABELAS: &[&[Comando]] = &[
     pagar::COMANDOS,
     painel::COMANDOS,
     pessoas::COMANDOS,
+    precos::COMANDOS,
     produtos::COMANDOS,
     receber::COMANDOS,
     crate::recuperacao::COMANDOS,
@@ -734,6 +786,8 @@ pub struct TrabalhoDeAperto {
     /// 010 (T021, P5; parecer 73, N-10): o gerente escolhido pelo nome na tela (acima de 8 gerentes ativos, o
     /// núcleo pede o nome em vez de tentar todos).
     gerente: Option<String>,
+    /// 017 (T007): no `entrar`, a tela sabe mostrar um código de recuperação.
+    mostra_codigo: bool,
 }
 
 pub struct ConclusaoDeAperto {
@@ -748,19 +802,88 @@ struct LoginConferido {
     id: String,
     senha: String,
     login: crate::troca::protocolo4::acao::Login,
+    /// 017 (T007): o código de recuperação que esta entrada vai mostrar (já fechado no cadeado dele).
+    novo: Option<CodigoNovo>,
 }
 
 /// 010 (T017): o login de `id` pelo cadeado, com a recusa do usuário desativado antes de derivar. Serve ao caminho
-/// direto (`entrar`) e ao demorado (numa conexão só de leitura, fora da linha da tela).
+/// direto (`entrar`) e ao demorado (numa conexão só de leitura, fora da linha da tela). 017 (T007): com `mostra_codigo`,
+/// quem precisa de um código de recuperação já sai daqui com ele pronto para gravar.
 fn conferir_login_em(
     conn: &rusqlite::Connection,
     id: &str,
     senha: &str,
-) -> Resultado<crate::troca::protocolo4::acao::Login> {
-    if !usuarios::buscar(conn, id)?.ativo {
-        return Err(Erro::campo("senha", "Este usuário está desativado."));
+    mostra_codigo: bool,
+) -> Resultado<(crate::troca::protocolo4::acao::Login, Option<CodigoNovo>)> {
+    recusar_quem_nao_entra(conn, id)?;
+    if mostra_codigo {
+        return codigo_da_conta::conferir_login(conn, id, senha);
     }
-    crate::troca::protocolo4::acao::conferir_login(conn, id, senha)
+    Ok((crate::troca::protocolo4::acao::conferir_login(conn, id, senha)?, None))
+}
+
+/// Quem está inativo não entra. 017 (T005; revisão 04, A13): quem saiu da loja recebe a explicação dele, e não a de quem
+/// foi desativado. Não conta como senha errada.
+fn recusar_quem_nao_entra(conn: &rusqlite::Connection, id: &str) -> Resultado<()> {
+    use crate::troca::protocolo4::acao;
+    if usuarios::buscar(conn, id)?.ativo {
+        return Ok(());
+    }
+    // A frase é um acréscimo: se o estado das contas não se lê, fica a de sempre.
+    let texto = if acao::saiu_da_loja(conn, id).unwrap_or(false) {
+        acao::TEXTO_CONTA_SAIU_DA_LOJA
+    } else if acao::saiu_sem_uso(conn, id).unwrap_or(false) {
+        acao::TEXTO_CONTA_SAIU_SEM_USO
+    } else {
+        "Este usuário está desativado."
+    };
+    Err(Erro::campo("senha", texto))
+}
+
+/// 017 (T005; desenho v2.2, A7): por que a sessão de quem está inativo acabou. Um lugar só para os três do D-07.
+/// `esperava`: a saída desta pessoa estava esperando, e passou a valer com ela aqui dentro.
+fn sessao_que_acabou(conn: &rusqlite::Connection, id: &str, esperava: bool) -> Erro {
+    use crate::troca::protocolo4::acao;
+    let texto = match acao::saiu_da_loja(conn, id).unwrap_or(false) {
+        true if esperava => acao::TEXTO_SAIDA_DA_LOJA_VALEU,
+        true => acao::TEXTO_SESSAO_DE_QUEM_SAIU,
+        false => TEXTO_SESSAO_DE_DESATIVADO,
+    };
+    Erro::campo("sessao", texto)
+}
+
+/// 017 (T004; desenho v2.1, N-1): a linha é de um gerente com conta? Pelo estado das contas; fora da Beta, pelo marcador.
+fn linha_de_gerente(conn: &rusqlite::Connection, id: &str) -> Resultado<bool> {
+    use crate::troca::protocolo4::{contas::SituacaoDaLinha, guardado};
+    match guardado::raiz(conn)? {
+        None => usuarios::tem_conta_de_gerente(conn, id),
+        Some(raiz) => Ok(guardado::contas(conn, &raiz)?.situacao_da_linha(id) == SituacaoDaLinha::Gerente),
+    }
+}
+
+/// 017 (T008; v2.1, N-7): o que as contas dos gerentes mudam na regra dos nomes (o de quem saiu da loja está livre). Sem o
+/// estado das contas, nada muda.
+fn nomes_das_contas(conn: &rusqlite::Connection) -> usuarios::NomesDasContas {
+    crate::troca::protocolo4::substituta::nomes_das_contas(conn).unwrap_or_else(|e| {
+        crate::registro::anotar(&format!("os nomes livres dos usuários: {e}"));
+        usuarios::NomesDasContas::default()
+    })
+}
+
+/// 017 (T004): a saída de um gerente no histórico, e a de quem passou a cuidar da loja.
+fn anotar_saida(
+    conn: &rusqlite::Connection,
+    disp: &str,
+    sessao: &Sessao,
+    o_que: &str,
+    feita: &crate::troca::protocolo4::acao::SaidaFeita,
+) -> Resultado<()> {
+    let quem = Some(sessao.usuario_id.as_str());
+    if let Some(cuida) = &feita.quem_cuida {
+        let detalhes = ["Senha de gerente criada".to_string(), "Agora é gerente".to_string()];
+        auditoria::registrar(conn, disp, quem, "usuario.alterar", "usuario", cuida, &detalhes)?;
+    }
+    auditoria::registrar(conn, disp, quem, "usuario.alterar", "usuario", &sessao.usuario_id, &[o_que.to_string()])
 }
 
 impl TrabalhoDeAperto {
@@ -774,10 +897,10 @@ impl TrabalhoDeAperto {
     /// O executor chama sem deter o serviço. A conexão só de leitura termina antes da resposta.
     pub fn conferir(self) -> Result<ConclusaoDeAperto, String> {
         if let Some(id) = &self.entrar {
-            let login = crate::banco::conexao_de_leitura(&self.caminho)
-                .and_then(|conn| conferir_login_em(&conn, id, &self.senha))
+            let (login, novo) = crate::banco::conexao_de_leitura(&self.caminho)
+                .and_then(|conn| conferir_login_em(&conn, id, &self.senha, self.mostra_codigo))
                 .map_err(|e| envelope(&self.chamada.comando, Err(e)).to_string())?;
-            let login = Some(LoginConferido { id: id.clone(), senha: self.senha, login });
+            let login = Some(LoginConferido { id: id.clone(), senha: self.senha, login, novo });
             return Ok(ConclusaoDeAperto { pedido: self.chamada, verificacao: VerificacaoDoAperto::Dispensada, login });
         }
         let conferir = || -> Resultado<VerificacaoDoAperto> {
@@ -803,6 +926,14 @@ pub struct Servico {
     leitor: Option<consulta::Leitor>,
     banco: Banco,
     sessao: Option<Sessao>,
+    /// 017 (T005, "nada se perde"): de quem era a sessão que acabou sozinha (a pessoa saiu da loja ou foi desativada). A
+    /// tela dela ainda pode guardar o que estava preenchido (só isso: `trabalho_guardar`), até alguém entrar.
+    despedida: Option<Sessao>,
+    /// 017 (T005; desenho v2.1, N-5): quem está usando deixou de ser gerente com a sessão aberta e ainda não soube.
+    deixou_de_ser_gerente: bool,
+    /// 017 (T006): na última conferência, a saída de quem está usando esperava a loja ter outro gerente. Se ela passar a
+    /// valer com a sessão aberta, é isso que a pessoa lê, e não a frase de quem saiu por outro computador.
+    saida_esperava: bool,
     identidade_sessao: Arc<()>,
     aperto_verificado: Option<VerificacaoDoAperto>,
     /// 010 (T017): o login conferido fora da linha da tela, entregue ao `entrar` pelo `concluir_aperto`.
@@ -813,6 +944,10 @@ pub struct Servico {
     /// 010 (revisão 31, A1): o código de recuperação da loja recém-criada, só na memória, até a tela mostrá-lo uma vez
     /// (`codigo_de_recuperacao_ver` o entrega e apaga). Nunca vai para o disco.
     codigo_a_mostrar: Option<String>,
+    /// 017 (T007): por que o código de `codigo_a_mostrar` apareceu (a janela diz antes dele).
+    texto_do_codigo: &'static str,
+    /// 017 (T007, N-17): de que conta é o último código entregue à tela, até o "Anotei".
+    conta_do_codigo: Option<crate::troca::protocolo4::formato::Resumo>,
     /// O comando que está rodando e o resumo dos dados dele.
     chamada: Option<(String, [u8; 32], String)>,
     /// Sincronização com os outros caixas (só com banco em arquivo).
@@ -929,6 +1064,10 @@ pub fn erro_da_pasta_dos_dados(e: &std::io::Error) -> Erro {
     let frase = match crate::arquivos::frase_do_disco(e.kind(), true) {
         Some(causa) if causa == crate::arquivos::TEXTO_DISCO_CHEIO => {
             format!("{TEXTO_PASTA_DOS_DADOS}: {causa}. {TEXTO_LIBERE_ESPACO_NESTE_COMPUTADOR}")
+        }
+        // O disco não aceita um arquivo desse tamanho: liberar espaço não resolve.
+        Some(causa) if causa == crate::arquivos::TEXTO_DISCO_ARQUIVO_GRANDE => {
+            format!("{TEXTO_PASTA_DOS_DADOS}: {causa}. {}", crate::arquivos::TEXTO_DISCO_GRANDE_NESTE_COMPUTADOR)
         }
         Some(causa) => format!("{TEXTO_PASTA_DOS_DADOS}: {causa}. {}", crate::arquivos::TEXTO_DISCO_TENTE_DE_NOVO),
         None => format!("{TEXTO_PASTA_DOS_DADOS}. {}", crate::arquivos::TEXTO_DISCO_TENTE_DE_NOVO),
@@ -1175,8 +1314,13 @@ impl Servico {
             leitor: None,
             banco,
             sessao: None,
+            despedida: None,
+            deixou_de_ser_gerente: false,
+            saida_esperava: false,
             liberacoes: Vec::new(),
             codigo_a_mostrar: None,
+            texto_do_codigo: "",
+            conta_do_codigo: None,
             chamada: None,
             _motor: None,
             comprometido: false,
@@ -1212,6 +1356,7 @@ impl Servico {
                     _ => return Err(Erro::campo("senha", "A senha precisa ser um texto.")),
                 };
                 let id = d["id"].as_str().ok_or_else(|| Erro::campo("id", "Escolha quem vai entrar."))?.to_string();
+                let mostra_codigo = d["mostraCodigo"].as_bool().unwrap_or(false) && !self.banco.em_modo_seguro();
                 self.esperar_se_errou(&id)?;
                 return Ok(TrabalhoDeAperto {
                     chamada: ChamadaDeAperto {
@@ -1224,6 +1369,7 @@ impl Servico {
                     precisa: true,
                     entrar: Some(id),
                     gerente: None,
+                    mostra_codigo,
                 });
             }
             self.atualizar_sessao()?;
@@ -1264,6 +1410,7 @@ impl Servico {
                 precisa,
                 entrar: None,
                 gerente: d.get("gerente").and_then(Value::as_str).filter(|g| !g.is_empty()).map(str::to_string),
+                mostra_codigo: false,
             })
         };
         preparar().map_err(|e| envelope(comando, Err(e)).to_string())
@@ -1339,6 +1486,8 @@ impl Servico {
     /// errado. (Isto vale porque o perfil de compilação usa `panic = unwind`,
     /// o padrão; com `abort` o programa fecharia na hora.)
     pub fn chamar(&mut self, comando: &str, dados: &str) -> String {
+        // Enquanto este pedido não acaba, o que chega dos outros caixas dá passagem a ele (veja `dados::vez`).
+        let _no_balcao = crate::dados::vez::no_balcao(&self.banco.conn);
         // QT-1b, N-01 da re-revisão (parte 2): a operação gravada só fica "entregue" quando a TELA confirma que já
         // desenhou o resultado (`entrega_confirmar`, mandado pelo Api.qml depois de um quadro desenhado). Antes,
         // qualquer chamada seguinte valia como prova, e as telas chamam de novo antes de mostrar (recarregar o caixa,
@@ -1355,8 +1504,11 @@ impl Servico {
         // comando acabar; depois, a próxima consulta abre uma nova.
         let _pausa = if TROCAM_O_BANCO.contains(&comando) { self.leitor.as_ref().map(|l| l.pausar()) } else { None };
         let quem_antes = self.quem();
-        if TROCAM_O_BANCO.contains(&comando) || matches!(comando, "entrar" | "sair") {
+        if TROCAM_O_BANCO.contains(&comando) || matches!(comando, "entrar" | "entrar_com_codigo" | "sair") {
             self.identidade_sessao = Arc::new(());
+        }
+        if TROCAM_O_BANCO.contains(&comando) || comando == "sair" {
+            self.despedida = None;
         }
         // RVI-01: depois de um pânico, uma consulta roda com o banco só para
         // leitura (`query_only`): se algum comando da lista de leituras
@@ -1493,6 +1645,16 @@ impl Servico {
     pub(crate) fn leitor_para_teste(&self) -> Option<&consulta::Leitor> {
         self.leitor.as_ref()
     }
+
+    /// Só nos testes: as senhas do gerente digitadas no aperto ficam `d` mais velhas, como se o tempo tivesse passado.
+    #[cfg(test)]
+    pub(crate) fn envelhecer_liberacoes_para_teste(&mut self, d: Duration) {
+        for l in self.liberacoes.iter_mut() {
+            match l {
+                Liberacao::Consulta { ate, .. } | Liberacao::Uma { ate, .. } | Liberacao::Tela { ate, .. } => *ate -= d,
+            }
+        }
+    }
 }
 
 /// Só nos testes: as regras de permissão da consulta de fora para quem está
@@ -1562,10 +1724,26 @@ impl Servico {
         }
     }
 
+    /// 024 T002: quem guarda e lê a lembrança da tela. A pessoa sai da sessão, nunca do pedido.
+    fn da_lembranca(&self) -> crate::recuperacao::lembranca::Atendente<'_> {
+        crate::recuperacao::lembranca::Atendente {
+            conn: &self.banco.conn,
+            dispositivo: &self.banco.dispositivo,
+            usuario: self.sessao.as_ref().map(|s| s.usuario_id.as_str()),
+            modo_seguro: self.banco.em_modo_seguro(),
+        }
+    }
+
     fn executar_livre(&mut self, comando: &str, dados: Value) -> Resultado<Value> {
         // Só com alguém conectado: o que a classe do comando não diz que
         // funciona sem sessão (inclusive um comando desconhecido).
         if !sem_sessao(comando) {
+            // 017 (T005): o rascunho de quem perdeu a sessão ainda é guardado, em nome dele.
+            if comando == "trabalho_guardar" {
+                if let Some(quem) = self.quem_so_guarda()? {
+                    return self.executar_conectado(comando, dados, &quem);
+                }
+            }
             self.sessao()?;
             // O papel pode ter mudado em outro caixa.
             self.atualizar_sessao()?;
@@ -1576,6 +1754,7 @@ impl Servico {
             // Sem precisar estar conectado.
             "estado" => self.estado(),
             "configurar_inicio" => self.configurar_inicio(ler(dados)?),
+            "entrar_com_codigo" => self.entrar_com_codigo(&ler(dados)?),
             "inicio_copias" => {
                 if usuarios::quantidade(&self.banco.conn)? > 0 {
                     return Ok(json!([]));
@@ -1712,6 +1891,8 @@ impl Servico {
                 tx.commit()?;
                 Ok(json!({ "tema": tema, "escuro": tema_escuro(tema), "movimentoReduzido": movimento }))
             }
+            "lembranca_guardar" => self.da_lembranca().guardar(&ler(dados)?),
+            "lembranca_ler" => self.da_lembranca().ler(&ler(dados)?),
             // Câmera do celular como leitor de código de barras.
             // F03 (dev.3.3, 2.3): o quadro fica num lugar só, o do núcleo;
             // outro caminho mandado pela tela é recusado e nada é apagado.
@@ -1726,6 +1907,8 @@ impl Servico {
             }
             // Backup automático e ao fechar: rodam mesmo sem ninguém conectado.
             "backup_automatico" => {
+                // 0.9.20: a tela chama de cinco em cinco minutos, com ou sem alguém conectado.
+                self.conferir_contas_paradas();
                 if let Some(c) = &self.banco.caminho {
                     if usuarios::quantidade(&self.banco.conn)? > 0 {
                         backup::automatico(c.clone());
@@ -1831,7 +2014,13 @@ impl Servico {
     /// As permissões desta chamada (as senhas do gerente digitadas e o
     /// comando em curso) e o banco, para as perguntas de permissão.
     fn permissoes<'a>(&'a mut self, sessao: &'a Sessao) -> (Permissoes<'a>, &'a rusqlite::Connection) {
-        (Permissoes { liberacoes: &mut self.liberacoes, chamada: self.chamada.as_ref(), sessao }, &self.banco.conn)
+        let p = Permissoes {
+            liberacoes: &mut self.liberacoes,
+            deixou_de_ser_gerente: &mut self.deixou_de_ser_gerente,
+            chamada: self.chamada.as_ref(),
+            sessao,
+        };
+        (p, &self.banco.conn)
     }
 
     /// Veja `Permissoes::pode_ler`.
@@ -1849,6 +2038,12 @@ impl Servico {
     fn exigir(&mut self, acao: &str, sessao: &Sessao) -> Resultado<()> {
         let (mut p, conn) = self.permissoes(sessao);
         p.exigir(conn, acao)
+    }
+
+    /// Veja `Permissoes::exigir_senha`.
+    fn exigir_senha(&mut self, acao: &str, sessao: &Sessao) -> Resultado<()> {
+        let (mut p, conn) = self.permissoes(sessao);
+        p.exigir_senha(conn, acao)
     }
 
     /// Roda o comando. Se deu certo, a senha do gerente digitada para ele
@@ -1990,7 +2185,12 @@ impl Servico {
         // Os comandos dos domínios: a função da tabela do domínio.
         if let Some(c) = do_dominio(comando) {
             let modo_seguro = self.banco.em_modo_seguro();
-            let mut acesso = Permissoes { liberacoes: &mut self.liberacoes, chamada: self.chamada.as_ref(), sessao };
+            let mut acesso = Permissoes {
+                liberacoes: &mut self.liberacoes,
+                deixou_de_ser_gerente: &mut self.deixou_de_ser_gerente,
+                chamada: self.chamada.as_ref(),
+                sessao,
+            };
             let mut pedido = Pedido::novo(
                 &mut self.banco.conn,
                 &disp,
@@ -2079,7 +2279,7 @@ impl Servico {
                         };
                         prova.aplicar(&self.banco.conn)?;
                         if !usuarios::buscar(&self.banco.conn, &sessao.usuario_id)?.ativo {
-                            return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
+                            return Err(sessao_que_acabou(&self.banco.conn, &sessao.usuario_id, self.saida_esperava));
                         }
                         let g = ap.usuario;
                         let mut liberacoes = self.liberacoes.clone();
@@ -2441,13 +2641,13 @@ impl Servico {
                     &["Este caixa passou a distribuir as faixas de códigos".into()],
                 )?;
                 tx.commit()?;
-                faixas::manter(&mut self.banco.conn)?;
+                atribuicao::manter(&mut self.banco.conn)?;
                 faixas::situacao(&self.banco.conn)
             }
             "codigos_definir_pendentes" => {
                 let tx = self.banco.conn.transaction()?;
-                let n = faixas::definir_todos_pendentes(&tx)?;
-                let p = faixas::definir_todas_pessoas_pendentes(&tx)?;
+                let n = atribuicao::definir_todos_pendentes(&tx)?;
+                let p = atribuicao::definir_todas_pessoas_pendentes(&tx)?;
                 auditoria::registrar(
                     &tx,
                     &disp,
@@ -2475,7 +2675,7 @@ impl Servico {
                     &["O gerente confirmou que este é o computador de sempre deste caixa".into()],
                 )?;
                 tx.commit()?;
-                faixas::manter(&mut self.banco.conn)?;
+                atribuicao::manter(&mut self.banco.conn)?;
                 faixas::situacao(&self.banco.conn)
             }
             "codigos_registrar_caixa_novo" => {
@@ -2486,7 +2686,7 @@ impl Servico {
                 }
                 let d: Nome = ler(dados)?;
                 let tx = self.banco.conn.transaction()?;
-                let novo = faixas::registrar_caixa_novo(&tx, crate::computador::atual().as_deref(), Some(&d.nome))?;
+                let novo = sync::registrar_caixa_novo(&tx, crate::computador::atual().as_deref(), Some(&d.nome))?;
                 auditoria::registrar(
                     &tx,
                     &novo,
@@ -2498,7 +2698,7 @@ impl Servico {
                 )?;
                 tx.commit()?;
                 self.banco.dispositivo = novo;
-                faixas::manter(&mut self.banco.conn)?;
+                atribuicao::manter(&mut self.banco.conn)?;
                 faixas::situacao(&self.banco.conn)
             }
             "codigos_pessoa_dar_novo" => {
@@ -2687,18 +2887,16 @@ impl Servico {
                     config::gravar(&tx, "gerente_livres", &livres.join(","))?;
                 }
                 if !detalhes.is_empty() {
-                    auditoria::registrar(
-                        &tx,
-                        &disp,
-                        Some(&sessao.usuario_id),
-                        "gerente.salvar",
-                        "config",
-                        "gerente",
-                        &detalhes,
-                    )?;
+                    // Parecer 119, N-8 (H8): quem age é o gerente cuja senha abriu a ação, não quem estava no caixa; o
+                    // nome de quem pediu vai junto no histórico.
+                    let quem = acao_livres.as_ref().map_or(&sessao.usuario_id, |a| &a.usuario_id);
+                    if *quem != sessao.usuario_id {
+                        detalhes.push(format!("Pedido por: {}", sessao.nome));
+                    }
+                    auditoria::registrar(&tx, &disp, Some(quem), "gerente.salvar", "config", "gerente", &detalhes)?;
                 }
                 tx.commit()?;
-                self.atualizar_sessao()?;
+                self.acertar_sessao_depois_de_gravar();
                 self.gerente_ler()
             }
             // Configurações deste computador, para qualquer um.
@@ -2745,7 +2943,10 @@ impl Servico {
                 };
                 let tx = self.banco.conn.transaction()?;
                 if acao.is_none() {
-                    usuarios::alterar(&tx, &u.id, &u.nome, u.ativo, Some(&d.nova))
+                    // 017 (T008): quem voltou à loja pode ter o mesmo nome do cadastro que saiu.
+                    let de_gerente = usuarios::tem_conta_de_gerente(&tx, &u.id)?;
+                    let nomes = nomes_das_contas(&tx);
+                    usuarios::alterar_com(&tx, &u.id, &u.nome, u.ativo, Some(&d.nova), de_gerente, &nomes)
                         .map_err(renomear_campo("senha", "nova"))?;
                 }
                 if let Some(a) = &acao {
@@ -2808,7 +3009,7 @@ impl Servico {
                 let tx = self.banco.conn.transaction()?;
                 prova.atual(&tx)?;
                 if !usuarios::buscar(&tx, &sessao.usuario_id)?.ativo {
-                    return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
+                    return Err(sessao_que_acabou(&tx, &sessao.usuario_id, self.saida_esperava));
                 }
                 compras::registrar_conferencia(&tx, &disp, &g.id, &d.conferencia)?;
                 tx.commit()?;
@@ -2824,15 +3025,178 @@ impl Servico {
                     None => None,
                     Some(raiz) => {
                         let estado = crate::troca::protocolo4::guardado::contas(conn, &raiz)?;
+                        // 017 (S14): a conta que saiu não muda mais nada.
                         estado
-                            .contas
-                            .values()
-                            .filter(|c| c.usuario_id == sessao.usuario_id)
+                            .contas_que_entram(&sessao.usuario_id)
                             .filter_map(|c| estado.mudancas_restantes(&c.id))
                             .max()
                     }
                 };
                 Ok(json!({ "restantes": restantes }))
+            }
+            // 017 (T009; desenho v2 §1.3.6): o que a tela mostra antes de o gerente sair. Nada para quem não é gerente.
+            "conta_saida_previa" => {
+                use crate::troca::protocolo4::{acao, hex};
+                let Some(conta) = sessao.conta.filter(|_| sessao.gerente) else { return Ok(Value::Null) };
+                let Some(p) = acao::previa_da_saida(&self.banco.conn, &conta)? else { return Ok(Value::Null) };
+                let gerentes: Vec<Value> =
+                    p.gerentes.iter().map(|(conta, nome)| json!({ "conta": hex(conta), "nome": nome })).collect();
+                let candidatos: Vec<Value> = p
+                    .candidatos
+                    .iter()
+                    .map(|c| json!({ "id": c.usuario_id, "nome": c.nome, "temSenha": c.tem_senha }))
+                    .collect();
+                Ok(json!({
+                    "ultimoGerente": p.ultimo_gerente,
+                    "permissoesParaDeixar": p.permissoes_para_deixar,
+                    "gerentes": gerentes,
+                    "candidatos": candidatos,
+                    "escolhasRestantes": p.escolhas_restantes,
+                    "outraConta": p.outra_conta,
+                    // 017: qual das duas saídas a pessoa pediu e está esperando (o tipo dela), ou nada.
+                    "esperando": p.esperando,
+                    "texto": p.texto,
+                    // 017: com a outra conta deste cadastro, a pessoa já saiu da loja: com esta, só "Sair da loja".
+                    "textoSoSairDaLoja": if p.so_sair_da_loja { acao::TEXTO_JA_SAIU_COM_A_OUTRA } else { "" },
+                    "textoOutraConta": if p.outra_conta { acao::TEXTO_OUTRA_CONTA_NA_LINHA } else { "" },
+                    "textoRascunhos": TEXTO_O_QUE_FICA_DE_QUEM_SAI,
+                    // 017 (T011): por que não dá para escolher ninguém agora, e o que dizer de quem não tem senha.
+                    "textoSemEscolha": p.sem_escolha,
+                    "lojaCheia": p.loja_cheia,
+                    "textoSemSenha": acao::TEXTO_QUEM_CUIDA_SEM_SENHA,
+                }))
+            }
+            // 017 (T004): o gerente continua na loja como operador, com a senha que cria aqui.
+            "conta_deixar_de_ser_gerente" => {
+                use crate::troca::protocolo4::acao;
+                let d: SaidaEntrada = ler(dados)?;
+                if d.senha_operador != d.senha_operador2 {
+                    return Err(Erro::campo("senhaOperador2", "As duas senhas não são iguais."));
+                }
+                let pedido = acao::PedidoDeSaida::DeixarDeSerGerente { senha_de_operador: &d.senha_operador };
+                for _ in 0..2 {
+                    let (aberta, conferida) = self.preparar_saida(&d, pedido)?;
+                    #[cfg(test)]
+                    antes_de_gravar_a_saida();
+                    let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    // N-14: algo do que foi conferido mudou no meio: confere de novo, uma vez.
+                    let Some(feita) = acao::concluir_saida(&tx, &aberta, &conferida)? else { continue };
+                    anotar_saida(&tx, &disp, sessao, "Deixou de ser gerente", &feita)?;
+                    let texto = if feita.outra_conta {
+                        acao::TEXTO_OUTRA_CONTA_NA_LINHA
+                    } else {
+                        acao::TEXTO_DEIXOU_DE_SER_GERENTE
+                    };
+                    let resposta = json!({ "outraConta": feita.outra_conta, "texto": texto });
+                    crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
+                    tx.commit()?;
+                    // A saída já está gravada: a sessão se acerta agora ou, se não der, no próximo comando.
+                    let _ = self.atualizar_sessao();
+                    return Ok(resposta);
+                }
+                Err(Erro::validacao(acao::TEXTO_OUTRA_MUDANCA))
+            }
+            // 017 (T004): o gerente não entra mais; a sessão acaba aqui.
+            "conta_sair_da_loja" => {
+                use crate::troca::protocolo4::acao;
+                let d: SaidaEntrada = ler(dados)?;
+                for _ in 0..2 {
+                    let (aberta, conferida) = self.preparar_saida(&d, acao::PedidoDeSaida::SairDaLoja)?;
+                    #[cfg(test)]
+                    antes_de_gravar_a_saida();
+                    let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    let Some(feita) = acao::concluir_saida(&tx, &aberta, &conferida)? else { continue };
+                    anotar_saida(&tx, &disp, sessao, "Saiu da loja", &feita)?;
+                    let texto = if feita.outra_conta { acao::TEXTO_OUTRA_CONTA_NA_LINHA } else { "" };
+                    let resposta = json!({ "outraConta": feita.outra_conta, "texto": texto });
+                    crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
+                    tx.commit()?;
+                    // Como no "sair" (a saída não é uma queda), e o que estava preenchido ainda pode ser guardado.
+                    let _ = crate::recuperacao::encerrar_sessao(&self.banco.conn, &disp);
+                    self.despedir();
+                    return Ok(resposta);
+                }
+                Err(Erro::validacao(acao::TEXTO_OUTRA_MUDANCA))
+            }
+            // 017 (T009; desenho v2.1, N-6): as permissões de criar gerentes que outros deixaram para esta conta.
+            "vagas_ofertas" => {
+                use crate::troca::protocolo4::{acao, hex};
+                let ofertas = match sessao.conta.filter(|_| sessao.gerente) {
+                    Some(conta) => acao::ofertas_de(&self.banco.conn, &conta)?,
+                    None => Vec::new(),
+                };
+                Ok(json!(ofertas
+                    .iter()
+                    .map(|(de, nome, quantas)| json!({ "de": hex(de), "nome": nome, "quantas": quantas }))
+                    .collect::<Vec<_>>()))
+            }
+            "vagas_passar" => {
+                use crate::troca::protocolo4::{acao, de_hex};
+                let d: VagasPassar = ler(dados)?;
+                self.conta_da_sessao()?;
+                let para = de_hex::<32>(&d.para).ok_or_else(|| Erro::campo("para", acao::TEXTO_PASSAR_PARA_QUEM))?;
+                let quem = acao::Quem::SoDoUsuario(&sessao.usuario_id);
+                let aberta = self.abrir_acao_de_gerente(&d.senha, quem, "senha")?;
+                let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                acao::passar_vagas(&tx, &aberta, para, d.quantas).map_err(renomear_campo("vagas", "quantas"))?;
+                let detalhes = [format!("Permissões de criar gerentes deixadas com outro gerente: {}", d.quantas)];
+                let eu = sessao.usuario_id.as_str();
+                auditoria::registrar(&tx, &disp, Some(eu), "usuario.alterar", "usuario", eu, &detalhes)?;
+                let resposta = json!({ "quantas": d.quantas });
+                crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
+                tx.commit()?;
+                Ok(resposta)
+            }
+            "vagas_aceitar" => {
+                use crate::troca::protocolo4::{acao, de_hex};
+                let d: VagasAceitar = ler(dados)?;
+                self.conta_da_sessao()?;
+                let de = de_hex::<32>(&d.de).ok_or_else(|| Erro::campo("de", acao::TEXTO_SEM_OFERTAS))?;
+                let quem = acao::Quem::SoDoUsuario(&sessao.usuario_id);
+                let aberta = self.abrir_acao_de_gerente(&d.senha, quem, "senha")?;
+                let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let quantas = acao::aceitar_vagas(&tx, &aberta, Some(de))?;
+                let detalhes = [format!("Permissões de criar gerentes recebidas de outro gerente: {quantas}")];
+                let eu = sessao.usuario_id.as_str();
+                auditoria::registrar(&tx, &disp, Some(eu), "usuario.alterar", "usuario", eu, &detalhes)?;
+                let resposta = json!({ "quantas": quantas });
+                crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
+                tx.commit()?;
+                Ok(resposta)
+            }
+            // 017 (T008; desenho v2 §3.2): a conta de gerente que entra no lugar da que se perdeu. A senha é a do próprio gerente
+            // que cria (`senha`); a `senhaNova` é a que a pessoa da conta digita.
+            "gerente_criar_substituta" => {
+                use crate::troca::protocolo4::{acao, de_hex, substituta};
+                let d: SubstitutaEntrada = ler(dados)?;
+                self.conta_da_sessao()?;
+                let antiga = de_hex::<32>(&d.conta_antiga)
+                    .ok_or_else(|| Erro::campo("contaAntiga", substituta::TEXTO_SUBSTITUIR_QUEM))?;
+                if d.senha_nova != d.senha_nova2 {
+                    return Err(Erro::campo("senhaNova2", "As duas senhas não são iguais."));
+                }
+                usuarios::exigir_politica(&self.banco.conn, &d.senha_nova, &d.nome, true, "senhaNova")?;
+                let eu = sessao.usuario_id.as_str();
+                // Fora da transação: a senha é uma derivação, que leva um tempo.
+                let aberta = self.abrir_acao_de_gerente(&d.senha, acao::Quem::SoDoUsuario(eu), "senha")?;
+                let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let feita = substituta::criar_substituta(&tx, &aberta, &disp, &antiga, &d.nome, &d.senha_nova)?;
+                let (nova, antes, antiga) = (&feita.nova, &feita.antes, &feita.antiga);
+                let detalhes = ["Gerente".to_string(), format!("No lugar de: {}", antiga.nome)];
+                auditoria::registrar(&tx, &disp, Some(eu), "usuario.criar", "usuario", &nova.id, &detalhes)?;
+                let mut detalhes = vec![format!("Conta nova no lugar desta: {}", nova.nome)];
+                if antes.nome != antiga.nome {
+                    detalhes.push(format!("Nome: {} → {}", antes.nome, antiga.nome));
+                }
+                auditoria::registrar(&tx, &disp, Some(eu), "usuario.alterar", "usuario", &antiga.id, &detalhes)?;
+                let resposta = json!({
+                    "id": nova.id,
+                    "nome": nova.nome,
+                    "antiga": { "id": antiga.id, "nome": antiga.nome },
+                });
+                crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
+                tx.commit()?;
+                Ok(resposta)
             }
             // 010 (revisão 31, A1): o código de recuperação da loja recém-criada, uma vez só, ao gerente na tela.
             // T022 (016, D16, T5-1): no mesmo `take()`, o código, os módulos do QR (nível Q), a loja, o computador (o
@@ -2840,7 +3204,9 @@ impl Servico {
             // a 2ª chamada, ou uma sessão que não é de gerente, recebe tudo nulo.
             "codigo_de_recuperacao_ver" => {
                 if !sessao.gerente || self.codigo_a_mostrar.is_none() {
-                    Ok(json!({ "codigo": null, "matriz": null, "loja": null, "computador": null, "geradoEm": null }))
+                    Ok(json!({
+                        "codigo": null, "matriz": null, "loja": null, "computador": null, "geradoEm": null, "texto": null,
+                    }))
                 } else {
                     // O código sai SEMPRE (revisão 30, achados 5 e 7): a tela não chama o `ver` de novo, e o `sair`
                     // apaga o que ficou na memória. Por isso nada aqui devolve erro: a loja, o computador e o
@@ -2865,8 +3231,67 @@ impl Servico {
                         "loja": loja,
                         "computador": computador,
                         "geradoEm": gerado_em,
+                        // 017 (T007): por que ele aparece agora (o primeiro, o que entra no lugar do que não valeu...).
+                        "texto": self.texto_do_codigo,
                     }))
                 }
+            }
+            // 017 (T007, K2; decisão do proprietário de 22/12/2026): "Ver o código" gera sempre um código novo, com a
+            // senha do gerente, e o anterior deixa de valer. A resposta não leva o código (ela fica guardada com a
+            // operação): ele sai uma vez só, pelo `codigo_de_recuperacao_ver`.
+            "codigo_de_recuperacao_gerar" => {
+                use crate::troca::protocolo4::{acao, hex};
+                let d: SenhaDoGerente = ler(dados)?;
+                let eu = sessao.usuario_id.as_str();
+                for _ in 0..2 {
+                    // Na segunda volta, a própria sessão pode ter mudado.
+                    self.atualizar_sessao()?;
+                    self.conta_da_sessao()?;
+                    let aberta = self.abrir_acao_de_gerente(&d.senha, acao::Quem::SoDoUsuario(eu), "senha")?;
+                    let novo = codigo_da_conta::preparar(&self.banco.conn, &aberta, None)?;
+                    drop(aberta);
+                    #[cfg(test)]
+                    antes_de_gravar_a_saida();
+                    let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                    // N-14: a conta mudou no meio: confere de novo, uma vez.
+                    if !codigo_da_conta::gravar(&tx, &novo)? {
+                        continue;
+                    }
+                    auditoria::registrar(
+                        &tx,
+                        &disp,
+                        Some(eu),
+                        "usuario.alterar",
+                        "usuario",
+                        eu,
+                        &[CODIGO_NOVO.into()],
+                    )?;
+                    let resposta = json!({ "codigoPendente": true });
+                    crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
+                    tx.commit()?;
+                    self.vai_mostrar(&novo);
+                    // A senha é a mesma, num conjunto de cadeados novo: a avaliação dela (F-17) acompanha.
+                    if let Ok(u) = usuarios::buscar(&self.banco.conn, eu) {
+                        let _ =
+                            usuarios::avaliar_no_login(&self.banco.conn, &u, &d.senha, Some(&hex(&novo.cadeados())));
+                    }
+                    return Ok(resposta);
+                }
+                Err(Erro::validacao(acao::TEXTO_OUTRA_MUDANCA))
+            }
+            // 017 (T007, R3): o que a tela diz antes de pedir a senha para gerar um código novo.
+            "codigo_de_recuperacao_previa" => {
+                let conta = self.conta_da_sessao()?;
+                let (texto, outro) = codigo_da_conta::antes_de_gerar(&self.banco.conn, &conta)?;
+                Ok(json!({ "texto": texto, "outroCodigo": outro }))
+            }
+            // 017 (T007, N-17): o "Anotei" do código que a tela recebeu. Até ele, o código não conta como guardado.
+            "codigo_de_recuperacao_anotado" => {
+                if let Some(conta) = self.conta_do_codigo.filter(|_| self.codigo_a_mostrar.is_none()) {
+                    codigo_da_conta::anotado(&self.banco.conn, &conta)?;
+                    self.conta_do_codigo = None;
+                }
+                Ok(Value::Null)
             }
             "caixas_conhecidos" => Ok(json!({
                 "caixas": sync::caixas_conhecidos(&self.banco.conn)?,
@@ -3276,24 +3701,29 @@ impl Servico {
                 if !ve {
                     config::manter_lucro(&self.banco.conn, &mut d)?;
                 }
-                let regras = config::mudancas_no_lucro(&self.banco.conn, &d)?;
-                if !regras.is_empty() {
-                    self.exigir("precos", sessao)?;
+                // 0.9.20 (dono, 20/12/2026): o lucro sugerido vale também para as peças já cadastradas, menos as de
+                // preço mudado à mão. Para mudá-lo, a pessoa conferiu a prévia (também quando ela diz que nenhum preço
+                // muda) e um gerente digita a senha para isto; o plano é refeito na transação e tem de ser o mesmo.
+                let comecou = Instant::now();
+                let regras = config::mudancas_nos_lucros(&self.banco.conn, &d.tabelas)?;
+                let plano = precos::Plano::mudar(&self.banco.conn, regras)?;
+                if plano.precisa_confirmar() {
+                    plano.conferir_previa(&d.previa_precos)?;
+                    self.exigir_senha("precos", sessao)?;
                 }
-                let tx = self.banco.conn.transaction()?;
+                let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                let regras = config::mudancas_nos_lucros(&tx, &d.tabelas)?;
+                let mudou_a_regra = !regras.is_empty();
+                let agora = precos::Plano::mudar(&tx, regras)?;
+                if agora.carimbo() != plano.carimbo() {
+                    return Err(Erro::campo(precos::CAMPO_PREVIA, precos::TEXTO_PREVIA_MUDOU));
+                }
                 config::salvar(&tx, &d)?;
                 receber::salvar_taxas(&tx, &d.crediario_multa, &d.crediario_juros, &d.crediario_carencia)?;
-                if !regras.is_empty() {
-                    auditoria::registrar(
-                        &tx,
-                        &disp,
-                        Some(&sessao.usuario_id),
-                        "precos.regras",
-                        "config",
-                        "tabela_preco",
-                        &regras,
-                    )?;
+                if mudou_a_regra {
+                    agora.gravar(&tx, &disp, &sessao.usuario_id, comecou, precos::PRAZO)?;
                 }
+                crate::dados::operacao_inteira::numerar(&tx)?;
                 tx.commit()?;
                 self.config_ler(ve)
             }
@@ -3449,6 +3879,15 @@ impl Servico {
             }
             _ => None,
         };
+        // 017 (T007, M-6): o mesmo aviso para o código de recuperação trocado aqui.
+        let codigo_nao_valeu = match self.sessao.as_ref().and_then(|s| s.conta.as_ref()) {
+            Some(conta) => codigo_da_conta::aviso(conn, conta)?,
+            None => None,
+        };
+        let saida_esperando = match self.sessao.as_ref().and_then(|s| s.conta.as_ref()) {
+            Some(conta) => crate::troca::protocolo4::acao::aviso_de_espera(conn, conta)?,
+            None => None,
+        };
         Ok(json!({
             "primeiraVez": usuarios::quantidade(conn)? == 0,
             // FALHA-01: no meio de uma entrada numa loja (a tela volta para ela).
@@ -3465,6 +3904,11 @@ impl Servico {
             // A3: banco com defeito de integridade: modo seguro (o defeito; null = normal).
             "modoSeguro": self.banco.defeito,
             "senhaNovaNaoValeu": senha_nova_nao_valeu,
+            "codigoNaoValeu": codigo_nao_valeu,
+            // 017 (T007): há um código de recuperação para mostrar agora (ele mesmo só sai pelo `ver`).
+            "codigoPendente": self.codigo_a_mostrar.is_some(),
+            // 017 (T006; desenho v2 §2.1): a saída que a pessoa pediu espera a loja ter outro gerente.
+            "saidaEsperando": saida_esperando,
         }))
     }
 
@@ -3508,7 +3952,8 @@ impl Servico {
         // Quem configura a loja é gerente; a regra é a mesma para todos (pelo menos 4 caracteres).
         usuarios::exigir_politica(&tx, &d.senha, &d.nome, true, "senha")?;
         // 010 (T017, DA7): a linha nasce com o marcador; a senha só tranca o cadeado da conta (abaixo).
-        let u = usuarios::criar_gerente_da_beta(&tx, &disp, &d.nome, &d.senha, true)?;
+        let nomes = usuarios::NomesDasContas::default();
+        let u = usuarios::criar_gerente_da_beta(&tx, &disp, &d.nome, &d.senha, true, &nomes)?;
         // Quem configura a loja é o gerente.
         usuarios::definir_gerente(&tx, &u.id, true)?;
         // Loja nova: este caixa distribui as faixas de códigos das peças e
@@ -3522,16 +3967,25 @@ impl Servico {
             &d.senha,
             identidade.as_deref().map(|i| (i, disp.as_str(), caixa.as_str())),
         )?;
+        // 017 (T007, N-17): com uma tela que confirma o "Anotei", o código da criação segue a regra dos outros.
+        if d.mostra_codigo {
+            codigo_da_conta::vai_mostrar_o_da_criacao(&tx, &criada.conta)?;
+        }
         auditoria::registrar(&tx, &disp, Some(&u.id), "usuario.criar", "usuario", &u.id, &[])?;
         usuarios::registrar_acesso(&tx, &u.id)?;
         tx.commit()?;
         self.liberacoes.clear();
         self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente: true, conta: Some(criada.conta) });
+        self.despedida = None;
+        self.deixou_de_ser_gerente = false;
+        self.saida_esperava = false;
         // O código de recuperação aparece uma vez, só para o primeiro gerente (doc 23 §4.5). T024c (RCOP): ele não vai
         // na resposta da criação; só sai pelo `codigo_de_recuperacao_ver`, que a janela principal chama logo depois da
         // entrada (revisão 31, A1) e que o entrega uma vez.
         // Parecer 113, M-3 (T023): o código fica guardado antes do `estado()`: se ele falhar, o código não se perde.
         self.codigo_a_mostrar = Some(crate::troca::protocolo4::loja::formatar_codigo(&criada.codigo));
+        self.texto_do_codigo = codigo_da_conta::TEXTO_PRIMEIRO_CODIGO;
+        self.conta_do_codigo = Some(criada.conta);
         #[cfg(test)]
         if FALHAR_O_ESTADO_DA_CRIACAO.with(|f| f.replace(false)) {
             return Err(Erro::Interno("estado: falha de teste".into()));
@@ -3558,24 +4012,39 @@ impl Servico {
         self.esperar_se_errou(&d.id)?;
         // 010 (T017; §7.2): pelo caminho demorado, a derivação já rodou fora da linha da tela (`concluir_aperto`); aqui
         // só se grava (o `concluir_login` confere de novo, sem derivar, que nada mudou). Pelo direto, deriva aqui.
-        let login = match self.login_conferido.take() {
+        let (login, novo) = match self.login_conferido.take() {
             Some(c) if c.id == d.id => {
                 d.senha = c.senha;
-                c.login
+                (c.login, c.novo)
             }
             Some(_) => return Err(Erro::campo("senha", "Digite a senha de novo.")),
-            None => conferir_login_em(&self.banco.conn, &d.id, &d.senha)?,
+            None => {
+                let mostra_codigo = d.mostra_codigo && !self.banco.em_modo_seguro();
+                conferir_login_em(&self.banco.conn, &d.id, &d.senha, mostra_codigo)?
+            }
         };
-        self.entrar_com(d, login)
+        self.entrar_com(d, login, novo)
     }
 
     /// 010 (T017; §7.2): a parte do login que grava. Uma linha com conta nunca usa o `senha_hash`; a conta que ainda não
     /// chegou não sobe o contador.
-    fn entrar_com(&mut self, d: Entrada, login: crate::troca::protocolo4::acao::Login) -> Resultado<Value> {
+    fn entrar_com(
+        &mut self,
+        d: Entrada,
+        login: crate::troca::protocolo4::acao::Login,
+        novo: Option<CodigoNovo>,
+    ) -> Resultado<Value> {
         use crate::troca::protocolo4::acao::{self as acao, Login};
+        // 017 (T005): a senha foi conferida fora da linha da tela; a pessoa pode ter saído ou sido desativada no meio.
+        recusar_quem_nao_entra(&self.banco.conn, &d.id)?;
         let conferido = match login {
-            Login::PeloResumo => usuarios::conferir_senha(&self.banco.conn, &d.id, &d.senha).map(|u| (u, None, None)),
+            Login::PeloResumo => {
+                usuarios::conferir_senha(&self.banco.conn, &d.id, &d.senha).map(|u| (u, None, None, None))
+            }
             Login::AindaNaoChegou => return Err(Erro::campo("senha", acao::TEXTO_AINDA_NAO_CHEGOU)),
+            // 017 (T005; revisão 04, A4): nenhuma das duas conta como senha errada.
+            Login::SenhaAindaNaoVale => return Err(Erro::campo("senha", acao::TEXTO_SENHA_AINDA_NAO_VALE)),
+            Login::SaiuDaLoja => return Err(Erro::campo("senha", acao::TEXTO_CONTA_SAIU_DA_LOJA)),
             Login::Errada { contas_demais } => {
                 let mut texto = String::from("Senha errada.");
                 // B-5: quem digitou a senha da troca que perdeu fica sabendo por quê.
@@ -3590,48 +4059,20 @@ impl Servico {
             Login::Abriu { conta, raiz, evento, .. } => {
                 // No modo seguro a conferência vale e a lembrada e o B-5 não se gravam (como o acesso, abaixo).
                 self.gravar_se_der(acao::concluir_login(&self.banco.conn, &d.id, &conta, &raiz, &evento))?;
-                let cadeados = crate::troca::protocolo4::hex(&evento);
-                usuarios::buscar(&self.banco.conn, &d.id).map(|u| (u, Some(conta), Some(cadeados)))
+                let novo = novo.filter(|n| self.gravou_o_codigo_da_entrada(n));
+                // 017 (T007, R1): o aviso de que vale o código de outro computador fica nesta entrada, e não na próxima. Numa
+                // tela que não o mostra, ele não conta como lido.
+                if d.mostra_codigo {
+                    if let Err(e) = codigo_da_conta::entrou(&self.banco.conn, &conta) {
+                        crate::registro::anotar(&format!("código de recuperação na entrada: {e}"));
+                    }
+                }
+                let cadeados = novo.as_ref().map_or(evento, CodigoNovo::cadeados);
+                usuarios::buscar(&self.banco.conn, &d.id).map(|u| (u, Some(conta), Some(cadeados), novo))
             }
         };
         match conferido {
-            Ok((u, conta, cadeados)) => {
-                self.gravar_se_der(usuarios::limpar_falhas(&self.banco.conn, &d.id))?;
-                self.gravar_se_der(usuarios::registrar_acesso(&self.banco.conn, &u.id))?;
-                // F-17: senha antiga fora da política só gera aviso e marcador;
-                // nunca impede a entrada nem muda nada na senha ou nos backups.
-                if let Ok(a) = usuarios::avaliar_no_login(&self.banco.conn, &u, &d.senha, cadeados.as_deref()) {
-                    if let (true, Some(p)) = (a.nova, a.problema) {
-                        let _ = auditoria::registrar(
-                            &self.banco.conn,
-                            &self.banco.dispositivo,
-                            Some(&u.id),
-                            "usuario.senha_fora_da_politica",
-                            "usuario",
-                            &u.id,
-                            &[format!("Senha fora da política: {}", p.resumo())],
-                        );
-                    }
-                }
-                self.gravar_se_der(auditoria::registrar(
-                    &self.banco.conn,
-                    &self.banco.dispositivo,
-                    Some(&u.id),
-                    "entrar",
-                    "usuario",
-                    &u.id,
-                    &[],
-                ))?;
-                let _ = self.gravar_se_der(
-                    crate::recuperacao::registrar_entrada(&self.banco.conn, &self.banco.dispositivo, &u.id).map(|_| ()),
-                );
-                self.liberacoes.clear();
-                // Parecer 113, M-3 (T023): o código de recuperação de quem criou a loja não passa para outra entrada.
-                self.codigo_a_mostrar = None;
-                let gerente = self.gerente_na_sessao(u.gerente, conta.is_some())?;
-                self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente, conta });
-                self.estado()
-            }
+            Ok((u, conta, cadeados, novo)) => self.abrir_sessao(u, conta, &d.senha, cadeados, novo.as_ref()),
             Err(e) => {
                 if e.nome_do_campo() == Some("senha") {
                     self.gravar_se_der(usuarios::anotar_falha(&self.banco.conn, &d.id, ESPERA_APOS_ERROS))?;
@@ -3641,24 +4082,318 @@ impl Servico {
         }
     }
 
+    /// 017 (T007): o código `novo`, já gravado, fica na memória até a tela pedir (uma vez) e até o "Anotei".
+    fn vai_mostrar(&mut self, novo: &CodigoNovo) {
+        self.codigo_a_mostrar = Some(novo.para_mostrar());
+        self.texto_do_codigo = novo.texto();
+        self.conta_do_codigo = Some(novo.conta);
+    }
+
+    /// 017 (T007): grava o código que a entrada vai mostrar. Nunca impede a entrada: se não der, a pessoa o recebe na
+    /// próxima vez.
+    fn gravou_o_codigo_da_entrada(&mut self, novo: &CodigoNovo) -> bool {
+        let disp = self.banco.dispositivo.clone();
+        let mut gravar = || -> Resultado<bool> {
+            let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !codigo_da_conta::gravar(&tx, novo)? {
+                return Ok(false);
+            }
+            let eu = novo.usuario_id.as_str();
+            auditoria::registrar(&tx, &disp, Some(eu), "usuario.alterar", "usuario", eu, &[CODIGO_NOVO.into()])?;
+            tx.commit()?;
+            Ok(true)
+        };
+        gravar().unwrap_or_else(|e| {
+            crate::registro::anotar(&format!("código de recuperação na entrada: {e}"));
+            false
+        })
+    }
+
+    /// 017 (T007, K3 e K9; decisão M-13): quem esqueceu a senha entra com o nome e o código de recuperação, e cria uma
+    /// senha. O código usado deixa de valer, e o novo aparece em seguida. O nome que não existe, o código errado, quem
+    /// saiu, quem está inativo e o operador recebem a mesma resposta; os erros seguidos com o mesmo nome fazem esperar.
+    fn entrar_com_codigo(&mut self, d: &EntradaComCodigo) -> Resultado<Value> {
+        use crate::troca::protocolo4::{acao, contas};
+        if d.senha_nova != d.senha_nova2 {
+            return Err(Erro::campo("senhaNova2", "As duas senhas não são iguais."));
+        }
+        usuarios::exigir_politica(&self.banco.conn, &d.senha_nova, &d.nome, true, "senhaNova")?;
+        let falta = codigo_da_conta::falta_esperar(&self.banco.conn, &d.nome)?;
+        if falta > 0 {
+            return Err(Erro::campo("codigo", codigo_da_conta::texto_da_espera(falta)));
+        }
+        let disp = self.banco.dispositivo.clone();
+        for _ in 0..2 {
+            // N-14: tudo o que deriva vem antes da transação.
+            let Some(aberta) = codigo_da_conta::abrir(&self.banco.conn, &d.nome, &d.codigo)? else {
+                codigo_da_conta::anotar_erro(&self.banco.conn, &d.nome)?;
+                return Err(Erro::campo("codigo", codigo_da_conta::TEXTO_NOME_E_CODIGO));
+            };
+            let novo = match codigo_da_conta::preparar(&self.banco.conn, &aberta, Some(&d.senha_nova)) {
+                Err(e) if e.to_string() == contas::TEXTO_SEM_MUDANCAS => {
+                    return Err(Erro::campo("codigo", codigo_da_conta::TEXTO_CODIGO_SEM_MUDANCAS));
+                }
+                outro => outro?,
+            };
+            drop(aberta);
+            #[cfg(test)]
+            antes_de_gravar_a_saida();
+            let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if !codigo_da_conta::gravar(&tx, &novo)? {
+                continue;
+            }
+            codigo_da_conta::limpar_erros(&tx, &d.nome)?;
+            let eu = novo.usuario_id.as_str();
+            let detalhes = ["Senha trocada com o código de recuperação".to_string(), CODIGO_NOVO.to_string()];
+            auditoria::registrar(&tx, &disp, Some(eu), "usuario.alterar", "usuario", eu, &detalhes)?;
+            tx.commit()?;
+            // A senha nova já vale. Daqui em diante nada vira erro: se a entrada não terminar, a pessoa entra com ela.
+            return Ok(match self.entrar_depois_do_codigo(&novo, &d.senha_nova) {
+                Ok(mut estado) => {
+                    estado["entrou"] = json!(true);
+                    estado
+                }
+                Err(e) => {
+                    crate::registro::anotar(&format!("entrada com o código de recuperação: {e}"));
+                    self.sessao = None;
+                    self.codigo_a_mostrar = None;
+                    json!({ "entrou": false, "texto": codigo_da_conta::TEXTO_ENTRE_COM_A_SENHA_NOVA })
+                }
+            });
+        }
+        Err(Erro::validacao(acao::TEXTO_OUTRA_MUDANCA))
+    }
+
+    fn entrar_depois_do_codigo(&mut self, novo: &CodigoNovo, senha: &str) -> Resultado<Value> {
+        use crate::troca::protocolo4::{acao, guardado};
+        #[cfg(test)]
+        if FALHAR_O_ESTADO_DA_CRIACAO.with(|f| f.replace(false)) {
+            return Err(Erro::Interno("entrada: falha de teste".into()));
+        }
+        if let Some(raiz) = guardado::raiz(&self.banco.conn)? {
+            acao::concluir_login(&self.banco.conn, &novo.usuario_id, &novo.conta, &raiz, &novo.cadeados())?;
+        }
+        let u = usuarios::buscar(&self.banco.conn, &novo.usuario_id)?;
+        self.abrir_sessao(u, Some(novo.conta), senha, Some(novo.cadeados()), Some(novo))
+    }
+
+    /// A sessão de quem acabou de provar quem é: a entrada registrada e o estado para a tela. `cadeados` é o conjunto que
+    /// vale na conta, e `novo` é o código de recuperação já gravado, que a tela vai mostrar.
+    fn abrir_sessao(
+        &mut self,
+        u: usuarios::Usuario,
+        conta: Option<crate::troca::protocolo4::formato::Resumo>,
+        senha: &str,
+        cadeados: Option<crate::troca::protocolo4::formato::Resumo>,
+        novo: Option<&CodigoNovo>,
+    ) -> Resultado<Value> {
+        use crate::troca::protocolo4::acao;
+        self.gravar_se_der(usuarios::limpar_falhas(&self.banco.conn, &u.id))?;
+        self.gravar_se_der(usuarios::registrar_acesso(&self.banco.conn, &u.id))?;
+        // F-17: senha antiga fora da política só gera aviso e marcador;
+        // nunca impede a entrada nem muda nada na senha ou nos backups.
+        let cadeados = cadeados.map(|c| crate::troca::protocolo4::hex(&c));
+        if let Ok(a) = usuarios::avaliar_no_login(&self.banco.conn, &u, senha, cadeados.as_deref()) {
+            if let (true, Some(p)) = (a.nova, a.problema) {
+                let _ = auditoria::registrar(
+                    &self.banco.conn,
+                    &self.banco.dispositivo,
+                    Some(&u.id),
+                    "usuario.senha_fora_da_politica",
+                    "usuario",
+                    &u.id,
+                    &[format!("Senha fora da política: {}", p.resumo())],
+                );
+            }
+        }
+        self.gravar_se_der(auditoria::registrar(
+            &self.banco.conn,
+            &self.banco.dispositivo,
+            Some(&u.id),
+            "entrar",
+            "usuario",
+            &u.id,
+            &[],
+        ))?;
+        let _ = self.gravar_se_der(
+            crate::recuperacao::registrar_entrada(&self.banco.conn, &self.banco.dispositivo, &u.id).map(|_| ()),
+        );
+        self.liberacoes.clear();
+        // Parecer 113, M-3 (T023): o código de recuperação de quem criou a loja não passa para outra entrada.
+        self.codigo_a_mostrar = None;
+        self.conta_do_codigo = None;
+        let gerente = self.gerente_na_sessao(u.gerente, conta.is_some())?;
+        self.despedida = None;
+        self.deixou_de_ser_gerente = false;
+        let saida = conta.as_ref().map(|c| acao::saida_da_conta(&self.banco.conn, c));
+        self.saida_esperava = matches!(saida, Some(Ok(acao::SaidaDaConta::Esperando)));
+        if let Some(novo) = novo {
+            self.vai_mostrar(novo);
+        }
+        // 017 (T006; desenho v2 §2.1): a saída que esperava passou a valer. O aviso não impede a entrada.
+        let saida_valeu = acao::aviso_na_entrada(&self.banco.conn, &u.id, conta.as_ref()).unwrap_or(None);
+        // 017 (T008; desenho v2 §3.4): outro gerente criou uma conta no lugar desta. Também não impede a entrada.
+        let substituida = conta.as_ref().and_then(|c| {
+            crate::troca::protocolo4::substituta::aviso_na_entrada(&self.banco.conn, c).unwrap_or_else(|e| {
+                crate::registro::anotar(&format!("a conta que substitui, na entrada: {e}"));
+                None
+            })
+        });
+        self.sessao = Some(Sessao { usuario_id: u.id, nome: u.nome, gerente, conta });
+        self.conferir_contas_paradas();
+        let mut estado = self.estado()?;
+        estado["saidaValeu"] = json!(saida_valeu);
+        estado["contaSubstituida"] = json!(substituida);
+        Ok(estado)
+    }
+
+    /// 0.9.20: a conferência dos operadores sem uso ([`contas_paradas`](crate::servico::contas_paradas)), na entrada e de tempos
+    /// em tempos. Um erro só vai ao registro: a próxima vez tenta de novo.
+    fn conferir_contas_paradas(&mut self) {
+        if self.comprometido || self.banco.em_modo_seguro() {
+            return;
+        }
+        let sessao = self.sessao.as_ref().map(|s| (s.usuario_id.as_str(), s.gerente));
+        let mut conferir = || -> Resultado<()> {
+            let tx = self.banco.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            crate::servico::contas_paradas::conferir(&tx, &self.banco.dispositivo, sessao)?;
+            Ok(tx.commit()?)
+        };
+        if let Err(e) = conferir() {
+            crate::registro::anotar(&format!("contas sem uso: {e}"));
+        }
+    }
+
     /// Nome e papel podem ter mudado (por este ou por outro caixa).
     fn atualizar_sessao(&mut self) -> Resultado<()> {
-        let Some((id, tem_conta)) = self.sessao.as_ref().map(|s| (s.usuario_id.clone(), s.conta.is_some())) else {
+        use crate::troca::protocolo4::acao::{saida_da_conta, SaidaDaConta};
+        let Some((id, conta)) = self.sessao.as_ref().map(|s| (s.usuario_id.clone(), s.conta)) else {
             return Ok(());
         };
         let u = usuarios::buscar(&self.banco.conn, &id)?;
-        // D-07: desativado (aqui ou em outro caixa): a sessão acaba na hora.
-        if !u.ativo {
-            self.sessao = None;
-            self.liberacoes.clear();
-            return Err(Erro::campo("sessao", "Seu usuário foi desativado. Fale com o gerente."));
+        // 0.9.20: quem está aqui dentro está usando a conta. Se outro computador, sem saber disso, a deu por parada, ela volta;
+        // se não der para gravar agora, a pessoa continua do mesmo jeito.
+        let em_uso = !u.ativo && crate::troca::protocolo4::acao::saiu_sem_uso(&self.banco.conn, &id).unwrap_or(false);
+        if em_uso {
+            self.conferir_contas_paradas();
         }
-        let gerente = self.gerente_na_sessao(u.gerente, tem_conta)?;
+        // D-07: desativado (aqui ou em outro caixa): a sessão acaba na hora.
+        if !u.ativo && !em_uso {
+            let erro = sessao_que_acabou(&self.banco.conn, &id, self.saida_esperava);
+            self.despedir();
+            return Err(erro);
+        }
+        // 017 (T005; S14): a conta de gerente que entrou saiu (aqui ou em outro computador). A pessoa segue como operador;
+        // para agir com outra conta de gerente (promovida de novo, por exemplo), ela entra de novo.
+        let saida = match &conta {
+            Some(c) => saida_da_conta(&self.banco.conn, c)?,
+            None => SaidaDaConta::Nenhuma,
+        };
+        self.saida_esperava = saida == SaidaDaConta::Esperando;
+        let conta_saiu = saida == SaidaDaConta::Valeu;
+        let conta = conta.filter(|_| !conta_saiu);
+        let gerente = self.gerente_na_sessao(u.gerente, conta.is_some())?;
         if let Some(s) = self.sessao.as_mut() {
             s.nome = u.nome;
             s.gerente = gerente;
+            s.conta = conta;
+        }
+        if conta_saiu {
+            self.deixou_de_ser_gerente = true;
+            self.codigo_a_mostrar = None;
         }
         Ok(())
+    }
+
+    /// 017: a sessão depois de uma gravação que já terminou. Nada aqui vira erro: o que a pessoa pediu está gravado, e a
+    /// resposta diz isso. Se ela mesma não entra mais (a saída que esperava passou a valer com o gerente novo, ou ela se
+    /// desativou), o próximo comando encerra a sessão e explica.
+    fn acertar_sessao_depois_de_gravar(&mut self) {
+        let Some(eu) = self.quem() else { return };
+        let r = match usuarios::buscar(&self.banco.conn, &eu) {
+            Ok(u) if !u.ativo => Ok(()),
+            Ok(_) => self.atualizar_sessao(),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = r {
+            crate::registro::anotar(&format!("a sessão depois de gravar: {e}"));
+        }
+    }
+
+    /// 017 (T005): a sessão acaba sem a pessoa pedir "sair" (saiu da loja ou foi desativada). A tela dela ainda guarda o
+    /// que estava preenchido ([`Self::quem_so_guarda`]).
+    fn despedir(&mut self) {
+        self.identidade_sessao = Arc::new(());
+        self.liberacoes.clear();
+        self.codigo_a_mostrar = None;
+        self.deixou_de_ser_gerente = false;
+        self.saida_esperava = false;
+        self.despedida = self.sessao.take().map(|s| Sessao { gerente: false, conta: None, ..s });
+    }
+
+    /// 017 (T005, "nada se perde"; desenho v2.2, A3 b): quem só pode guardar o rascunho do que estava preenchendo: a
+    /// pessoa da sessão que acabou de acabar, ou a da sessão aberta que já está inativa. A tela guarda sozinha 600 ms
+    /// depois da última tecla: esse guardar chega antes ou depois do comando que encerra a sessão, e nos dois casos o
+    /// rascunho fica no nome da pessoa (um gerente o abre em Rascunhos).
+    fn quem_so_guarda(&self) -> Resultado<Option<Sessao>> {
+        match &self.sessao {
+            None => Ok(self.despedida.clone()),
+            Some(s) if !usuarios::buscar(&self.banco.conn, &s.usuario_id)?.ativo => {
+                Ok(Some(Sessao { gerente: false, conta: None, ..s.clone() }))
+            }
+            Some(_) => Ok(None),
+        }
+    }
+
+    /// 017 (T009): a conta de gerente da sessão de agora, para as ações do próprio gerente.
+    fn conta_da_sessao(&mut self) -> Resultado<crate::troca::protocolo4::formato::Resumo> {
+        if let Some(conta) = self.sessao.as_ref().filter(|s| s.gerente).and_then(|s| s.conta) {
+            return Ok(conta);
+        }
+        Err(Erro::validacao(if std::mem::take(&mut self.deixou_de_ser_gerente) {
+            crate::troca::protocolo4::acao::TEXTO_DEIXOU_DE_SER_GERENTE
+        } else {
+            TEXTO_SO_PARA_GERENTES
+        }))
+    }
+
+    /// 017 (T004; desenho v2.1, N-14): abre a ação com a senha do próprio gerente e confere as outras senhas da saída. Fora
+    /// de qualquer transação: cada senha é uma derivação.
+    fn preparar_saida(
+        &mut self,
+        d: &SaidaEntrada,
+        pedido: crate::troca::protocolo4::acao::PedidoDeSaida,
+    ) -> Resultado<(crate::troca::protocolo4::acao::AcaoDeGerente, crate::troca::protocolo4::acao::SaidaConferida)>
+    {
+        use crate::troca::protocolo4::acao;
+        // Na segunda volta, a própria sessão pode ter mudado.
+        self.atualizar_sessao()?;
+        self.conta_da_sessao()?;
+        let eu = self.sessao()?.usuario_id.clone();
+        let quem_cuida = match &d.quem_cuida {
+            Some(q) if q.senha_nova != q.senha_nova2 => {
+                return Err(Erro::campo("quemCuidaSenhaNova2", "As duas senhas não são iguais."));
+            }
+            Some(q) => {
+                self.esperar_se_errou(&q.usuario).map_err(renomear_campo("senha", "quemCuidaSenha"))?;
+                Some(acao::QuemCuida {
+                    usuario_id: &q.usuario,
+                    senha_de_operador: &q.senha,
+                    senha_de_gerente: &q.senha_nova,
+                })
+            }
+            None => None,
+        };
+        let aberta = self.abrir_acao_de_gerente(&d.senha, acao::Quem::SoDoUsuario(&eu), "senha")?;
+        match acao::conferir_saida(&self.banco.conn, &aberta, pedido, quem_cuida) {
+            Ok(conferida) => Ok((aberta, conferida)),
+            Err(e) => {
+                if let (Some("quemCuidaSenha"), Some(q)) = (e.nome_do_campo(), &d.quem_cuida) {
+                    self.gravar_se_der(usuarios::anotar_falha(&self.banco.conn, &q.usuario, ESPERA_APOS_ERROS))?;
+                }
+                Err(e)
+            }
+        }
     }
 
     /// Parecer 113, M-2 (T023): numa loja da Beta (com a linha-raiz), só quem entrou pela conta de gerente (o cadeado)
@@ -3720,14 +4455,30 @@ impl Servico {
         sessao: &Sessao,
         tem_senha: bool,
     ) -> Resultado<Option<crate::troca::protocolo4::acao::AcaoDeGerente>> {
-        use crate::troca::protocolo4::{acao, guardado};
+        use crate::troca::protocolo4::{acao, contas::SituacaoDaLinha, guardado};
         let conn = &self.banco.conn;
-        if guardado::raiz(conn)?.is_none() {
-            return Ok(None);
-        }
+        let Some(raiz) = guardado::raiz(conn)? else { return Ok(None) };
         let antes = if d.id.is_empty() { None } else { Some(usuarios::buscar(conn, &d.id)?) };
         if let Some(antes) = &antes {
-            if antes.gerente && tem_senha {
+            let situacao = guardado::contas(conn, &raiz)?.situacao_da_linha(&d.id);
+            // 017 (T004; desenho v2.1, N-1): quem saiu da loja volta com um cadastro novo. Aceitar aqui seria desfeito em
+            // silêncio pela próxima troca de dados. O nome ainda se corrige.
+            if situacao == SituacaoDaLinha::SaiuDaLoja {
+                for (campo, muda) in [("gerente", d.gerente == Some(true)), ("ativo", d.ativo), ("senha", tem_senha)] {
+                    if muda {
+                        return Err(Erro::campo(campo, acao::TEXTO_PESSOA_SAIU_DA_LOJA));
+                    }
+                }
+            }
+            // 0.9.20: o mesmo para quem saiu por falta de uso, com a ficha inteira: gravada agora, ela iria para os outros
+            // computadores como desativada, e um uso que ainda não chegou não traria a pessoa de volta.
+            if !antes.ativo && acao::saiu_sem_uso(conn, &d.id)? {
+                let campo = if d.ativo { "ativo" } else { "nome" };
+                return Err(Erro::campo(campo, acao::TEXTO_PESSOA_SAIU_DA_LOJA));
+            }
+            // N-1: quem decide é a conta, e não o marcador da linha.
+            let de_gerente = situacao == SituacaoDaLinha::Gerente;
+            if de_gerente && tem_senha {
                 return Err(Erro::campo(
                     "senha",
                     if d.id == sessao.usuario_id {
@@ -3739,7 +4490,7 @@ impl Servico {
             }
             // 010 (T018; desenho A §8.2, B-8): a linha de um gerente da Beta não é rebaixada nem desativada pelo
             // cadastro. Recusado antes de abrir a transação (nada é gravado).
-            if usuarios::tem_conta_de_gerente(conn, &d.id)? {
+            if de_gerente {
                 let a_si = d.id == sessao.usuario_id;
                 if d.gerente == Some(false) {
                     return Err(Erro::campo("gerente", if a_si { TEXTO_REBAIXAR_A_SI } else { TEXTO_REBAIXAR_OUTRO }));
@@ -3791,6 +4542,7 @@ impl Servico {
         // transação (a derivação leva um tempo).
         let acao = self.acao_para_usuario_salvar(&d, sessao, tem_senha)?;
         let tx = self.banco.conn.transaction()?;
+        let nomes = nomes_das_contas(&tx);
         let u = if d.id.is_empty() {
             if !tem_senha {
                 return Err(Erro::campo("senha", "Crie uma senha para o novo usuário."));
@@ -3803,10 +4555,12 @@ impl Servico {
             }
             // 010 (T017, DA7): o gerente da Beta nasce com o marcador (a conta abaixo guarda a senha no cadeado).
             let u = if d.gerente == Some(true) && acao.is_some() {
-                usuarios::criar_gerente_da_beta(&tx, &disp, &d.nome, &d.senha, d.ativo)?
+                usuarios::criar_gerente_da_beta(&tx, &disp, &d.nome, &d.senha, d.ativo, &nomes)?
             } else {
-                usuarios::criar(&tx, &disp, &d.nome, &d.senha, d.ativo)?
+                usuarios::criar_com(&tx, &disp, &d.nome, &d.senha, d.ativo, &nomes)?
             };
+            // 0.9.20: a contagem dos dias sem uso começa no cadastro.
+            sem_uso::marcar(&tx, &u.id, sem_uso::Marca::Inicio)?;
             usuarios::definir_comissao(&tx, &u.id, &d.comissao)?;
             if d.gerente == Some(true) {
                 // 010 (T015, P6; B-8): a conta antes da marca de gerente, como na edição.
@@ -3834,12 +4588,17 @@ impl Servico {
                 let sera_gerente = d.gerente.unwrap_or(antes.gerente);
                 usuarios::exigir_politica(&tx, &d.senha, &d.nome, sera_gerente, "senha")?;
             }
-            let u = usuarios::alterar(&tx, &d.id, &d.nome, d.ativo, senha)?;
+            let de_gerente = linha_de_gerente(&tx, &d.id)?;
+            let u = usuarios::alterar_com(&tx, &d.id, &d.nome, d.ativo, senha, de_gerente, &nomes)?;
             let mut detalhes = Vec::new();
             if antes.nome != u.nome {
                 detalhes.push(format!("Nome: {} → {}", antes.nome, u.nome));
             }
             if antes.ativo != u.ativo {
+                // 0.9.20: quem um gerente traz de volta recomeça a contagem dos dias sem uso.
+                if u.ativo {
+                    sem_uso::marcar(&tx, &u.id, sem_uso::Marca::Manter)?;
+                }
                 detalhes.push(if u.ativo { "Reativado".into() } else { "Desativado".into() });
             }
             // 010 (T018, parecer 77, M-1): numa promoção da Beta, a senha digitada é a de gerente nova (vai ao cadeado da
@@ -3884,7 +4643,7 @@ impl Servico {
         let resposta = json!(usuarios::buscar(&tx, &u.id)?);
         crate::despacho::marcar_feita(&tx, self.operacao_atual.as_ref(), &resposta)?;
         tx.commit()?;
-        self.atualizar_sessao()?;
+        self.acertar_sessao_depois_de_gravar();
         Ok(resposta)
     }
 
@@ -3900,10 +4659,7 @@ impl Servico {
         let taxas = receber::taxas_texto(conn)?;
         let mut tabelas = config::tabelas_preco(conn)?;
         if !ve_custos {
-            for t in &mut tabelas {
-                t.lucro_padrao = String::new();
-                t.lucro_padrao_valor = None;
-            }
+            tabelas = tabelas.into_iter().map(config::TabelaPreco::sem_lucros).collect();
         }
         Ok(json!({
             "loja": config::nome_loja(conn)?,
@@ -4113,6 +4869,8 @@ fn pode_sem_senha(conn: &rusqlite::Connection, acao: &str, sessao: &Sessao) -> R
 /// regra de sempre; os comandos dos domínios a usam pelo `despacho::Acesso`.
 struct Permissoes<'a> {
     liberacoes: &'a mut Vec<Liberacao>,
+    /// Veja `Servico::deixou_de_ser_gerente`.
+    deixou_de_ser_gerente: &'a mut bool,
     chamada: Option<&'a (String, [u8; 32], String)>,
     sessao: &'a Sessao,
 }
@@ -4193,15 +4951,36 @@ impl Acesso for Permissoes<'_> {
         if leitura && self.consulta_aberta(acao) {
             return Ok(());
         }
+        // 017 (T005; desenho v2.1, N-5): na primeira ação de gerente depois de deixar de ser, a explicação.
+        if std::mem::take(self.deixou_de_ser_gerente) {
+            let texto = crate::troca::protocolo4::acao::TEXTO_DEIXOU_DE_SER_GERENTE;
+            return Err(Erro::campo(campo_da_senha(acao), texto));
+        }
         Err(erro_so_do_gerente(acao))
+    }
+
+    /// A senha digitada para esta chamada e estes dados; a do gerente conectado (ao entrar) não basta.
+    fn exigir_senha(&mut self, _conn: &rusqlite::Connection, acao: &str) -> Resultado<()> {
+        if self.liberada_esta_chamada() {
+            return Ok(());
+        }
+        Err(erro_confirme_com_a_senha(acao))
     }
 }
 
-/// O erro de uma ação do gerente sem a senha. "precos" tem campo próprio: a
-/// tela sabe que é o preço da peça que pede a senha.
+#[cfg(test)]
+fn antes_de_gravar_a_saida() {
+    ANTES_DA_SAIDA.with(|f| {
+        if let Some(f) = f.borrow_mut().as_mut() {
+            f();
+        }
+    });
+}
+
+/// O erro de uma ação do gerente sem a senha.
 fn erro_so_do_gerente(acao: &str) -> Erro {
     Erro::campo(
-        if acao == "precos" { "precos" } else { "gerente" },
+        campo_da_senha(acao),
         format!("Só o gerente pode: {}. Peça para o gerente digitar a senha.", nome_da_acao(acao)),
     )
 }
@@ -4210,6 +4989,8 @@ fn erro_so_do_gerente(acao: &str) -> Erro {
 thread_local! {
     /// Parecer 113, M-3 (T023): só nos testes, o `estado()` do fim da criação da loja falha uma vez.
     static FALHAR_O_ESTADO_DA_CRIACAO: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// 017 (T004, N-14): só nos testes, o que acontece entre a conferência das senhas da saída e a gravação dela.
+    static ANTES_DA_SAIDA: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
     static ANTES_DA_RESERVA_LIVRES: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
     static ASSINATURAS_NA_LEITURA_RESERVADA: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -4477,6 +5258,8 @@ struct Inicio {
     nome: String,
     senha: String,
     senha2: String,
+    #[serde(rename = "mostraCodigo")]
+    mostra_codigo: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -4484,6 +5267,20 @@ struct Inicio {
 struct Entrada {
     id: String,
     senha: String,
+    /// 017 (T007): a tela sabe mostrar um código de recuperação e confirmar o "Anotei". Sem isso, a entrada não cria
+    /// nenhum: ele se perderia, e cada entrada gastaria mais uma mudança da conta.
+    #[serde(rename = "mostraCodigo")]
+    mostra_codigo: bool,
+}
+
+/// 017 (T007): `entrar_com_codigo`.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct EntradaComCodigo {
+    nome: String,
+    codigo: String,
+    senha_nova: String,
+    senha_nova2: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -4535,6 +5332,59 @@ struct TrocaSenha {
     atual: String,
     nova: String,
     nova2: String,
+}
+
+/// 017 (T009): a saída de um gerente. `quemCuida` vem quando ele escolhe quem passa a cuidar da loja.
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SaidaEntrada {
+    /// A senha de gerente de quem sai.
+    senha: String,
+    /// "Deixar de ser gerente": a senha de operador que a pessoa cria.
+    senha_operador: String,
+    senha_operador2: String,
+    quem_cuida: Option<QuemCuidaEntrada>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct QuemCuidaEntrada {
+    usuario: String,
+    /// A senha de operador que a pessoa usa hoje.
+    senha: String,
+    /// A senha de gerente que ela cria.
+    senha_nova: String,
+    senha_nova2: String,
+}
+
+/// 017 (T009): deixar permissões de criar gerentes com a conta `para` (uma das `gerentes` da prévia).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct VagasPassar {
+    para: String,
+    quantas: u32,
+    senha: String,
+}
+
+/// 017 (T009): receber as permissões que a conta `de` deixou (uma das `vagas_ofertas`).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct VagasAceitar {
+    de: String,
+    senha: String,
+}
+
+/// 017 (T008): a conta nova no lugar da `contaAntiga` (o `contaParaSubstituir` da lista de usuários).
+#[derive(Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct SubstitutaEntrada {
+    conta_antiga: String,
+    nome: String,
+    /// A senha de gerente que a pessoa da conta cria.
+    senha_nova: String,
+    senha_nova2: String,
+    /// A senha de gerente de quem cria a conta.
+    senha: String,
 }
 
 #[derive(Deserialize)]
@@ -4740,6 +5590,22 @@ pub fn resposta_de_erro(mensagem: &str) -> String {
 }
 
 #[cfg(test)]
+#[path = "testes_codigo.rs"]
+mod testes_codigo;
+
+#[cfg(test)]
+#[path = "testes_saida.rs"]
+mod testes_saida;
+
+#[cfg(test)]
+#[path = "testes_substituta.rs"]
+mod testes_substituta;
+
+#[cfg(test)]
+#[path = "testes_contas_paradas.rs"]
+mod testes_contas_paradas;
+
+#[cfg(test)]
 mod testes {
     use super::*;
     use crate::senhas::Problema;
@@ -4935,6 +5801,23 @@ mod testes {
         // Escolhida pelo nome (a lista acima de 8): a senha é conferida só na conta dessa pessoa.
         let ana: String =
             s.banco.conn.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
+        // Parecer 119, N-8 (H8): o histórico diz que foi a Ana (a senha é dela), a pedido do Caio.
+        let historico = |s: &Servico| -> Vec<(String, String)> {
+            let mut p = s
+                .banco
+                .conn
+                .prepare(
+                    "SELECT COALESCE(usuario_id, ''), detalhes FROM auditoria WHERE acao = 'gerente.salvar'
+                      ORDER BY quando, rowid",
+                )
+                .unwrap();
+            let r = p.query_map([], |l| Ok((l.get(0)?, l.get(1)?))).unwrap();
+            r.map(|x| x.unwrap()).collect()
+        };
+        let linhas = historico(&s);
+        assert_eq!(linhas.len(), 1, "{linhas:?}");
+        assert_eq!(linhas[0].0, ana, "quem mudou foi a dona da senha, não o Caio ({caio}): {linhas:?}");
+        assert!(linhas[0].1.contains("Pedido por: Caio"), "o histórico diz quem pediu: {linhas:?}");
         let r = beta_chamar(
             &mut s,
             "gerente_salvar",
@@ -4947,6 +5830,23 @@ mod testes {
             json!({ "acoes": {}, "gerentes": {}, "senha": "balcao-azul-2026", "gerente": caio }),
         );
         assert_eq!(r["ok"], false, "o Caio não é gerente: {r}");
+        // A própria Ana no caixa dela: a linha é dela, sem "Pedido por".
+        beta_chamar(&mut s, "sair", json!({}));
+        let r = beta_chamar(&mut s, "entrar", json!({ "id": ana, "senha": "balcao-azul-2026" }));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = beta_chamar(
+            &mut s,
+            "gerente_salvar",
+            json!({ "acoes": { "backup": true, "usuarios": false }, "gerentes": {}, "senha": "balcao-azul-2026" }),
+        );
+        assert_eq!(r["ok"], true, "{r}");
+        let linhas = historico(&s);
+        assert!(linhas.iter().all(|(q, _)| *q == ana), "{linhas:?}");
+        let (_, da_ana) = linhas.last().unwrap();
+        assert!(da_ana.contains("todos") && !da_ana.contains("Pedido por"), "{linhas:?}");
+        beta_chamar(&mut s, "sair", json!({}));
+        let r = beta_chamar(&mut s, "entrar", json!({ "id": caio, "senha": "caio-caixa-11" }));
+        assert_eq!(r["ok"], true, "{r}");
         // Fora da lista: o `exigir` continua barrando, mesmo com a senha no pedido.
         let r = beta_chamar(&mut s, "p4_cancelar_convite", json!({ "id": "x", "senha": "balcao-azul-2026" }));
         assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!("gerente")), "{r}");
@@ -5046,7 +5946,8 @@ mod testes {
     /// A matriz, desenhada numa imagem cinza e lida pelo leitor do Rustinho (rxing), é igual ao código, e o nível do QR
     /// é Q (lido dos bits de formato da própria matriz; a leitura é conferida antes em QRs L, M e H, e a matriz é a
     /// mesma que o rxing gera em Q). O `computador` é o nome do caixa; o `geradoEm` vem do núcleo, em hora local. A 2ª
-    /// chamada e uma sessão que não é de gerente recebem tudo nulo (M-57).
+    /// chamada e uma sessão que não é de gerente recebem tudo nulo (M-57). 017 (T007): e o `texto`, a frase que vem antes
+    /// do código na janela.
     #[test]
     fn t022_n50_codigo_de_recuperacao_ver_traz_o_qr_em_nivel_q() {
         let mut s = beta_sem_ler_o_codigo();
@@ -5055,7 +5956,7 @@ mod testes {
         s.sessao = Some(Sessao { gerente: false, conta: None, ..ana.clone() });
         let v: Value = serde_json::from_str(&s.chamar("codigo_de_recuperacao_ver", "")).unwrap();
         assert_eq!(v["ok"], true, "{v}");
-        let chaves = ["codigo", "computador", "geradoEm", "loja", "matriz"];
+        let chaves = ["codigo", "computador", "geradoEm", "loja", "matriz", "texto"];
         for k in chaves {
             assert!(v["dados"][k].is_null(), "o operador recebeu {k}");
         }
@@ -5445,7 +6346,7 @@ mod testes {
         match conferir_login(&s.banco.conn, id, senha).unwrap() {
             Login::Abriu { .. } => true,
             Login::PeloResumo => usuarios::conferir_senha(&s.banco.conn, id, senha).is_ok(),
-            Login::AindaNaoChegou | Login::Errada { .. } => false,
+            _ => false,
         }
     }
 
@@ -6817,6 +7718,64 @@ mod testes {
         assert_eq!(r["ok"], true);
     }
 
+    /// g) Registrar como caixa novo recomeça a troca do zero com cada caixa conhecido: o que veio de cada um é pedido de
+    /// novo, os outros também recomeçam com este, e a numeração das alterações não volta para trás. Os caixas
+    /// conhecidos ficam na lista. Um registro recusado não mexe na troca.
+    #[test]
+    fn registrar_como_caixa_novo_recomeca_a_troca_com_cada_caixa() {
+        fn pares(s: &Servico) -> Value {
+            let sql =
+                "SELECT json_group_array(json_array(dispositivo, nome, endereco, cursor, marca, geracao, completo_em))
+                         FROM (SELECT * FROM sync_par ORDER BY dispositivo)";
+            serde_json::from_str(&s.banco.conn.query_row(sql, [], |l| l.get::<_, String>(0)).unwrap()).unwrap()
+        }
+        fn um(s: &Servico, sql: &str) -> i64 {
+            s.banco.conn.query_row(sql, [], |l| l.get(0)).unwrap()
+        }
+        let mut s = conectado();
+        let antigo = s.banco.dispositivo.clone();
+        s.banco
+            .conn
+            .execute_batch(
+                "INSERT INTO sync_par (dispositivo, nome, endereco, cursor, marca, geracao, completo_em) VALUES
+                    ('caixa-2', 'Caixa 2', '10.0.0.2:47810', 41, 'marca-2', 'geracao-2', '2026-12-01T10:00:00.000Z'),
+                    ('caixa-3', 'Caixa 3', '', 7, 'marca-3', 'geracao-3', NULL)",
+            )
+            .unwrap();
+        let como_estava = pares(&s);
+        let geracao_da_troca = crate::sync::geracao(&s.banco.conn).unwrap();
+        let geracao_dos_codigos = faixas::geracao(&s.banco.conn).unwrap();
+        let ultima = um(&s, "SELECT MAX(seq) FROM alteracao");
+        assert!(ultima > 0);
+
+        // Sem bloqueio, o registro é recusado e a troca continua de onde estava.
+        let r = chamar(&mut s, "codigos_registrar_caixa_novo", r#"{"nome":"Caixa 7"}"#);
+        assert_eq!(r["ok"], false, "{r}");
+        assert_eq!(pares(&s), como_estava);
+        assert_eq!(crate::sync::geracao(&s.banco.conn).unwrap(), geracao_da_troca);
+
+        // Uma cópia, registrada como caixa novo.
+        config::gravar(&s.banco.conn, "computador_id", &crate::computador::impressao("outro-pc")).unwrap();
+        faixas::conferir_computador(&s.banco.conn, crate::computador::atual().as_deref()).unwrap();
+        let r = chamar(&mut s, "codigos_registrar_caixa_novo", r#"{"nome":"Caixa 7"}"#);
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(
+            pares(&s),
+            json!([
+                ["caixa-2", "Caixa 2", "10.0.0.2:47810", 0, null, null, null],
+                ["caixa-3", "Caixa 3", "", 0, null, null, null]
+            ])
+        );
+        assert_ne!(crate::sync::geracao(&s.banco.conn).unwrap(), geracao_da_troca);
+        assert!(um(&s, "SELECT seq FROM sqlite_sequence WHERE name = 'alteracao'") >= ultima);
+        // As faixas também recomeçam, e o distribuidor continua sendo quem era (não vira um banco de antes das faixas).
+        assert_ne!(faixas::geracao(&s.banco.conn).unwrap(), geracao_dos_codigos);
+        assert_eq!(faixas::distribuidor(&s.banco.conn).unwrap(), Some(antigo));
+        assert_eq!(config::ler(&s.banco.conn, "codigos_legado").unwrap(), None);
+        assert_eq!(config::ler(&s.banco.conn, "computador_id").unwrap(), crate::computador::atual());
+        assert!(!faixas::copia_detectada(&s.banco.conn).unwrap());
+    }
+
     /// g) Banco de antes da conferência do computador: o gerente confirma que
     /// este é o computador de sempre e o caixa volta a dar códigos.
     #[test]
@@ -6832,6 +7791,82 @@ mod testes {
         assert!(r["dados"]["bloqueio"].is_null());
         let ficha = chamar(&mut s, "produto_novo", "{}");
         assert_ne!(ficha["dados"]["codigoPrevisto"], "");
+    }
+
+    /// Peça e cliente que ficaram com código a definir recebem o código assim que o gerente resolve o motivo, em cada um
+    /// dos comandos dos códigos, sem esperar a próxima manutenção (T100, passo 10: quem dá os códigos mudou de módulo).
+    #[test]
+    fn comandos_dos_codigos_dao_na_hora_os_codigos_que_faltavam() {
+        /// Uma peça e um cliente novos; devolve os códigos que os dois têm depois.
+        fn cadastrar(s: &Servico, nome: &str) -> [String; 2] {
+            let c = &s.banco.conn;
+            let ana: String = c.query_row("SELECT id FROM usuario WHERE nome = 'Ana'", [], |l| l.get(0)).unwrap();
+            faixas::para_testes::peca(&s.banco, &ana, nome);
+            let mut f = pessoas::ficha_nova(c, "cliente").unwrap();
+            f.nome = nome.into();
+            pessoas::salvar(c, &s.banco.dispositivo, &ana, &f).unwrap();
+            codigos(s, nome)
+        }
+        fn codigos(s: &Servico, nome: &str) -> [String; 2] {
+            ["produto", "pessoa"].map(|t| {
+                let sql = format!("SELECT codigo FROM {t} WHERE nome = ?1");
+                s.banco.conn.query_row(&sql, [nome], |l| l.get(0)).unwrap()
+            })
+        }
+        fn conferir_computador(s: &Servico) {
+            faixas::conferir_computador(&s.banco.conn, crate::computador::atual().as_deref()).unwrap();
+        }
+        let sem_codigo = [String::new(), String::new()];
+        let mut s = conectado();
+        assert_eq!(cadastrar(&s, "Um"), ["1", "1"]);
+
+        // O gerente confirma que este é o computador de sempre. O banco é de antes das faixas: na mesma hora o caixa
+        // passa a distribuir, ganha uma faixa e dá os códigos.
+        let sql = "DELETE FROM config WHERE chave IN ('computador_id', 'codigos_distribuidor')";
+        s.banco.conn.execute(sql, []).unwrap();
+        config::gravar(&s.banco.conn, "codigos_legado", "1").unwrap();
+        faixas::nova_geracao(&s.banco.conn, "teste").unwrap();
+        conferir_computador(&s);
+        assert_eq!(cadastrar(&s, "Dois"), sem_codigo);
+        let r = chamar(&mut s, "codigos_confirmar_computador", "{}");
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(codigos(&s, "Dois").iter().all(|c| !c.is_empty() && c != "1"), "{:?}", codigos(&s, "Dois"));
+
+        // Outro caixa distribuía as faixas e este ficou sem nenhuma: ele passa a distribuir.
+        config::gravar(&s.banco.conn, "codigos_distribuidor", "outro-caixa").unwrap();
+        faixas::nova_geracao(&s.banco.conn, "teste").unwrap();
+        assert_eq!(cadastrar(&s, "Três"), sem_codigo);
+        let r = chamar(&mut s, "codigos_assumir", "{}");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(faixas::distribuidor(&s.banco.conn).unwrap(), Some(s.banco.dispositivo.clone()));
+        let tres = codigos(&s, "Três");
+        assert!(tres.iter().all(|c| !c.is_empty()) && tres != codigos(&s, "Dois"), "{tres:?}");
+
+        // O que outro caixa deixou a definir só recebe código quando o gerente pede.
+        assert!(cadastrar(&s, "Quatro").iter().all(|c| !c.is_empty()));
+        for t in ["produto", "pessoa"] {
+            let sql = format!("UPDATE {t} SET codigo = '', dispositivo = 'outro-caixa' WHERE nome = 'Quatro'");
+            assert_eq!(s.banco.conn.execute(&sql, []).unwrap(), 1);
+        }
+        let r = chamar(&mut s, "codigos_assumir", "{}");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(codigos(&s, "Quatro"), sem_codigo);
+        let r = chamar(&mut s, "codigos_definir_pendentes", "{}");
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(codigos(&s, "Quatro").iter().all(|c| !c.is_empty()), "{:?}", codigos(&s, "Quatro"));
+        let sql = "SELECT detalhes FROM auditoria WHERE acao = 'codigos.definir'";
+        let anotado: String = s.banco.conn.query_row(sql, [], |l| l.get(0)).unwrap();
+        assert!(anotado.contains("1 peças e 1 clientes ou fornecedores"), "{anotado}");
+
+        // A cópia de um banco de antes das faixas, sozinha na loja: registrada como caixa novo, já passa a distribuir.
+        s.banco.conn.execute("DELETE FROM config WHERE chave = 'codigos_distribuidor'", []).unwrap();
+        config::gravar(&s.banco.conn, "codigos_legado", "1").unwrap();
+        config::gravar(&s.banco.conn, "computador_id", &crate::computador::impressao("outro-pc")).unwrap();
+        conferir_computador(&s);
+        let r = chamar(&mut s, "codigos_registrar_caixa_novo", "{}");
+        assert_eq!(r["ok"], true, "{r}");
+        assert_eq!(faixas::distribuidor(&s.banco.conn).unwrap(), Some(s.banco.dispositivo.clone()));
+        assert!(cadastrar(&s, "Cinco").iter().all(|c| !c.is_empty()));
     }
 
     /// PEND-01 pela API: a ficha nova de cliente mostra o código previsto; o
@@ -7073,6 +8108,37 @@ mod testes {
         contradicoes.sort();
         contradicoes.dedup();
         assert!(contradicoes.is_empty(), "comandos que gravam e estão em SO_LEITURA: {contradicoes:?}");
+    }
+
+    /// A3: todo comando que grava é recusado no modo seguro, com o motivo, ou está aqui com a razão de passar. (O
+    /// `precos_aplicar` ficou fora das duas listas: no modo seguro, o banco só de leitura é que recusava, sem dizer o
+    /// motivo.) Comando novo que grava entra em `NAO_REPETIR` ou em `GRAVAM_TAMBEM`.
+    #[test]
+    fn a3_todo_comando_que_grava_e_recusado_no_modo_seguro() {
+        const PASSAM: &[(&str, &str)] = &[
+            ("entrar", "entrar para consultar"),
+            ("sair", "sair"),
+            ("gerente_liberar", "a senha do gerente para ver uma tela dele"),
+            ("gerente_encerrar", "guardar a senha do gerente"),
+            ("aviso_dispensar", "no modo seguro não grava e diz que não dispensou"),
+            ("lembranca_guardar", "guarda num arquivo ao lado do banco, nunca no banco"),
+            ("backup_agora", "a cópia para o suporte"),
+            ("backup_restaurar", "restaurar é a saída do modo seguro"),
+            ("backup_automatico", "o backup decide o que fazer com o banco com defeito"),
+            ("backup_cofre", "o backup decide o que fazer com o banco com defeito"),
+            ("backup_ao_fechar", "o backup decide o que fazer com o banco com defeito"),
+            ("inicio_restaurar", "restaurar a loja num computador ainda sem loja"),
+        ];
+        let grava = |c: &str| matches!(classe(c), Some(Classe::Caixa | Classe::Gerente(_) | Classe::SemSessao));
+        let mut soltos: Vec<&str> = comandos()
+            .into_iter()
+            .filter(|c| grava(c) && !bloqueado_no_modo_seguro(c) && !PASSAM.iter().any(|(p, _)| p == c))
+            .collect();
+        soltos.sort_unstable();
+        assert!(soltos.is_empty(), "gravam e não são recusados no modo seguro: {soltos:?}");
+        for (c, porque) in PASSAM {
+            assert!(grava(c) && !bloqueado_no_modo_seguro(c), "{c} não precisa mais da exceção ({porque})");
+        }
     }
 
     /// Uma falha de gravação de propósito (gatilho temporário, só nesta
@@ -7495,17 +8561,35 @@ mod testes {
     /// R5-T9 · R5-10 (gerado da marca `dinheiro`, dev.3.3 passo 3.5; E04):
     /// cada comando de `despacho::COMANDOS_DE_DINHEIRO` existe, o atendente
     /// dele chama a função de domínio marcada, e a função chama o bloqueio de registro
-    /// inconsistente, menos as lacunas conhecidas, que ficam aqui até a 6.3
-    /// (quando uma passar a chamar, tem de sair da lista). As 16 operações que
+    /// inconsistente, menos as de `SEM_O_BLOQUEIO`, cada uma com o porquê e o teste que
+    /// o prova (quando uma passar a chamar, tem de sair da lista). As 16 operações que
     /// a varredura conferia à mão até a 3.5 continuam marcadas: tirar a marca
     /// de uma delas faz o teste falhar.
     #[test]
     fn r5_t9_varredura_toda_operacao_de_dinheiro_chama_o_bloqueio() {
         use crate::despacho::COMANDOS_DE_DINHEIRO;
-        // R14 (0915-L, 25/11/2026): `vendas::cancelar` e `devolucoes::devolver` passaram a conferir os filhos da
-        // cascata (`exigir_filhos_prontos`) e saíram das lacunas.
-        const LACUNAS: &[&str] =
-            &["caixa::movimentar_com_conta", "caixa::fechar", "comissoes::fechar", "comissoes::reabrir"];
+        // R14 (0915-L, 25/11/2026): `vendas::cancelar` e `devolucoes::devolver` conferem os filhos da cascata
+        // (`exigir_filhos_prontos`); a `comissoes::fechar`, que as vendas chegaram inteiras.
+        // As que não chamam o bloqueio, de propósito: a função, o porquê e o teste que o prova.
+        const SEM_O_BLOQUEIO: &[(&str, &str, &str)] = &[
+            (
+                "caixa::movimentar_com_conta",
+                "grava só o valor digitado, no caixa deste computador: nada do que veio da troca entra na conta",
+                "a_sangria_e_o_suprimento_gravam_so_o_valor_digitado",
+            ),
+            (
+                "caixa::fechar",
+                "o caixa tem de fechar todo dia; a venda que está pela metade não conta, e depois aparece como a que \
+                 chegou depois",
+                "a_venda_pela_metade_nao_entra_no_fechamento",
+            ),
+            (
+                "comissoes::reabrir",
+                "o `pagar::cancelar`, que ela chama, já recusa a conta inconsistente; a que não chegou é recusada sem \
+                 gravar nada",
+                "a_comissao_sem_a_conta_a_pagar_nao_reabre_nem_da_erro_tecnico",
+            ),
+        ];
         const CONFERIDAS_ATE_A_3_5: &[&str] = &[
             "receber::receber",
             "receber::estornar",
@@ -7555,6 +8639,7 @@ mod testes {
             }
             resto[..fim].to_string()
         };
+        let provas = include_str!("../../tests/caixa_da_loja.rs");
         for (comando, funcao) in COMANDOS_DE_DINHEIRO {
             assert!(
                 super::do_dominio(comando).is_some(),
@@ -7570,9 +8655,14 @@ mod testes {
             let c = corpo(codigo, &format!("pub fn {nome}("));
             let chama = c.contains("exigir_editavel")
                 || c.contains("exigir_filhos_editaveis")
-                || c.contains("exigir_filhos_prontos");
-            if LACUNAS.contains(funcao) {
-                assert!(!chama, "{funcao} já chama o bloqueio: tire-a das LACUNAS (E04)");
+                || c.contains("exigir_filhos_prontos")
+                || c.contains("exigir_vendas_inteiras");
+            if let Some((_, porque, teste)) = SEM_O_BLOQUEIO.iter().find(|(f, _, _)| f == funcao) {
+                assert!(!chama, "{funcao} já chama o bloqueio: tire-a de SEM_O_BLOQUEIO ({porque})");
+                assert!(
+                    provas.contains(&format!("fn {teste}()")),
+                    "{funcao}: falta o teste {teste}, que prova o porquê"
+                );
             } else {
                 assert!(
                     chama,
@@ -7580,7 +8670,7 @@ mod testes {
                 );
             }
         }
-        for f in CONFERIDAS_ATE_A_3_5.iter().chain(LACUNAS) {
+        for f in CONFERIDAS_ATE_A_3_5.iter().chain(SEM_O_BLOQUEIO.iter().map(|(f, _, _)| f)) {
             assert!(
                 COMANDOS_DE_DINHEIRO.iter().any(|(_, x)| x == f),
                 "{f} perdeu a marca dinheiro em despacho::COMANDOS_DE_DINHEIRO"

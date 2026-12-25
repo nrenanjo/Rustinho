@@ -38,6 +38,10 @@
 //!   andamento, distingue o que pode ser cancelado com segurança do que convém esperar terminar, e nunca prende o
 //!   usuário indefinidamente.
 
+mod anotacao;
+pub mod lembranca;
+pub mod motivo;
+
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -57,7 +61,10 @@ const TOLERANCIA_RELOGIO_MS: i64 = 60_000;
 
 /// Tipos de trabalho aceitos pelo motor (`R1`: `peca`; `R2`: `pessoa`, `venda`, `receber`, `os`, `compra`, `guia`;
 /// 016 T081 F1: `devolucao`, `etiquetas` e `caixa`, a contagem do fechamento; 016 T036: `pendencias_xml`, o
-/// assistente de pendências do XML).
+/// assistente de pendências do XML; 024 T001: `importacao`, `janelinha`, `encomenda`, `financeiro`, `usuario` e
+/// `configuracoes`, para o que se digita nas telas que ainda não guardavam nada).
+///
+/// Nenhum deles muda a regra de quem vê o quê: cada pessoa lista e abre só os seus (`DR-3`), o do financeiro também.
 pub const TIPOS_VALIDOS: &[&str] = &[
     "peca",
     "pessoa",
@@ -70,6 +77,15 @@ pub const TIPOS_VALIDOS: &[&str] = &[
     "etiquetas",
     "caixa",
     TIPO_PENDENCIAS_XML,
+    // A importação de cadastros e a fila de notas de Compras.
+    "importacao",
+    // O que se escreve numa janelinha antes de confirmar (o motivo, o valor), com a operação como alvo.
+    "janelinha",
+    "encomenda",
+    "financeiro",
+    // O cadastro de quem usa o Rustinho. As senhas nunca entram (`sanitizar_estado`).
+    "usuario",
+    "configuracoes",
 ];
 
 /// 016 T036 (R1.28, D6): o trabalho do assistente de pendências do XML. É um retrato só por pessoa neste computador,
@@ -98,9 +114,85 @@ pub fn sha256_hex(texto: &str) -> String {
     Sha256::digest(texto.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Remove recursivamente campos sensíveis (senhas, PIN, tokens, segredos, chaves privadas e chave da rede)
-/// antes de persistir.
+/// 024 T001 (RF-67): esta palavra é o convite de um computador novo ou o código de recuperação, na forma em que o
+/// Rustinho os mostra? O convite é uma senha de uso único ("ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-3") e o código tem cinco
+/// grupos de quatro. As duas formas são conferidas com quem as gera no teste `t001_segredos_colados_no_campo_errado`.
+fn parece_convite_ou_codigo(palavra: &str) -> bool {
+    // Quem chama já separou: a palavra só tem letras, números e hífens.
+    let tamanhos: Vec<usize> = palavra.split('-').map(str::len).collect();
+    let tem_letra = palavra.bytes().any(|b| b.is_ascii_alphabetic());
+    tem_letra && (tamanhos == [5, 5, 5, 5, 5, 1] || tamanhos == [4; 5])
+}
+
+/// 024 T001 (RF-67): o convite ou o código colado por engano num campo qualquer (a busca, o endereço, um motivo) sai do
+/// texto; o resto do que a pessoa escreveu fica como estava.
+fn sem_convite_nem_codigo(texto: &str) -> String {
+    // O QR do convite, lido pela câmera ou colado: `RUST4|convite|loja|...` até o próximo espaço.
+    const QR: &str = "RUST4|";
+    fn soltar(saida: &mut String, palavra: &mut String) {
+        let miolo = palavra.trim_matches('-');
+        if parece_convite_ou_codigo(miolo) {
+            *palavra = palavra.replacen(miolo, "", 1);
+        }
+        saida.push_str(palavra);
+        palavra.clear();
+    }
+    let mut saida = String::with_capacity(texto.len());
+    let mut palavra = String::new();
+    let mut resto = texto;
+    while let Some(c) = resto.chars().next() {
+        if palavra.is_empty() && resto.get(..QR.len()).is_some_and(|p| p.eq_ignore_ascii_case(QR)) {
+            let fim = resto.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'')).unwrap_or(resto.len());
+            resto = &resto[fim..];
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == '-' {
+            palavra.push(c);
+        } else {
+            soltar(&mut saida, &mut palavra);
+            saida.push(c);
+        }
+        resto = &resto[c.len_utf8()..];
+    }
+    soltar(&mut saida, &mut palavra);
+    saida
+}
+
+/// Remove recursivamente campos sensíveis (senhas, PIN, tokens, segredos, chaves privadas, chave da rede, convite de
+/// computador novo e código de recuperação) antes de persistir. Vale para o rascunho e para a lembrança da tela.
 pub fn sanitizar_estado(valor: &Value) -> Value {
+    sanitizar_dizendo(valor, "", &mut Vec::new())
+}
+
+/// 024 T006: o tipo e o alvo da fila de Compras (`compras::espera`): os caminhos dos arquivos escolhidos e o resumo das
+/// notas. Quem a escreve é o núcleo, e nada nela é digitado: ela não passa pelo filtro, porque um nome de arquivo pode ter
+/// a forma de um código ("DANF-2026-0012-3456-7890.xml"), e sem ele o arquivo não seria mais achado.
+pub(crate) const FILA_DE_COMPRAS: (&str, &str) = ("importacao", "compras");
+
+/// 024 T118: o filtro no retrato inteiro. Na importação de cadastros, os caminhos de `arquivos` ficam como estão: quem os
+/// dá é a janela do sistema, e não a digitação. Um nome com a forma de um código ("DANF-2026-0012-3456-7890.xml") sairia
+/// do filtro mudado, e ao continuar o Rustinho diria que o arquivo sumiu. O que não é um caminho completo é filtrado.
+fn filtrar_retrato(tipo: &str, retrato: &Value, retirados: &mut Vec<String>) -> Value {
+    let mut limpo = sanitizar_dizendo(retrato, "", retirados);
+    if tipo == FILA_DE_COMPRAS.0 {
+        let filtrados = limpo.get_mut("arquivos").and_then(Value::as_array_mut);
+        if let (Some(antes), Some(depois)) = (retrato["arquivos"].as_array(), filtrados) {
+            for (i, (caminho, fica)) in antes.iter().zip(depois).enumerate() {
+                if caminho.as_str().is_some_and(|c| std::path::Path::new(c).is_absolute()) {
+                    *fica = caminho.clone();
+                    retirados.retain(|campo| *campo != format!("arquivos.{i}"));
+                }
+            }
+        }
+    }
+    limpo
+}
+
+/// 024: o mesmo filtro, dizendo de quais campos saiu um pedaço do texto ("itens.1.serie"), sem repetir o texto. O número
+/// de série de uma peça pode ter a forma de um convite: ele também sai (na dúvida, é segredo), mas a tela precisa poder
+/// avisar a pessoa. O campo de senha não entra na lista: ele nunca faz parte do retrato, e a tela já sabe disso.
+/// `onde`: o caminho deste valor dentro do retrato.
+fn sanitizar_dizendo(valor: &Value, onde: &str, retirados: &mut Vec<String>) -> Value {
     fn tokens_da_chave(chave: &str) -> Vec<String> {
         let chars: Vec<char> = chave.trim().chars().collect();
         let mut lista = Vec::new();
@@ -135,6 +227,17 @@ pub fn sanitizar_estado(valor: &Value) -> Value {
     fn eh_chave_sensivel(chave: &str) -> bool {
         let k = chave.trim().to_ascii_lowercase();
         let palavras = tokens_da_chave(chave);
+        // "codigoDeRecuperacao", "codigo_recuperacao", "Código de recuperação": a mesma palavra.
+        let corrida: String = palavras
+            .concat()
+            .chars()
+            .map(|c| match c {
+                'ó' => 'o',
+                'ç' => 'c',
+                'ã' => 'a',
+                c => c,
+            })
+            .collect();
         k.contains("senha")
             || k.contains("password")
             || k.contains("segredo")
@@ -145,19 +248,31 @@ pub fn sanitizar_estado(valor: &Value) -> Value {
             || k.contains("chave_privada")
             || k.contains("chaverede")
             || k.contains("chave_rede")
+            || k.contains("convite")
+            || (corrida.contains("codigo") && corrida.contains("recuperacao"))
             || palavras.iter().any(|p| p == "pin")
     }
+    let dentro = |campo: &str| if onde.is_empty() { campo.to_string() } else { format!("{onde}.{campo}") };
     match valor {
         Value::Object(mapa) => {
             let mut limpo = serde_json::Map::new();
             for (k, v) in mapa {
                 if k != "_linhagem16" && !eh_chave_sensivel(k) {
-                    limpo.insert(k.clone(), sanitizar_estado(v));
+                    limpo.insert(k.clone(), sanitizar_dizendo(v, &dentro(k), retirados));
                 }
             }
             Value::Object(limpo)
         }
-        Value::Array(lista) => Value::Array(lista.iter().map(sanitizar_estado).collect()),
+        Value::Array(lista) => Value::Array(
+            lista.iter().enumerate().map(|(i, v)| sanitizar_dizendo(v, &dentro(&i.to_string()), retirados)).collect(),
+        ),
+        Value::String(t) => {
+            let fica = sem_convite_nem_codigo(t);
+            if fica != *t {
+                retirados.push(onde.to_string());
+            }
+            Value::String(fica)
+        }
         outro => outro.clone(),
     }
 }
@@ -292,6 +407,16 @@ pub struct GuardarEntrada {
     /// 016: a tela conserva a identidade de um carrinho que pedia conferência (esvaziado e montado de novo).
     /// Só liga a marca; nunca a tira.
     pub exige_conferencia: bool,
+    /// 024 T005 (N14): o "Anotar" do gerente sobre o trabalho de um usuário desativado: o id do original. O rascunho nasce
+    /// dele, ligado ao original, que fica como estava. Só vale ao nascer: depois a ligação é do rascunho.
+    pub anotacao_de: String,
+    /// 024 T005 (N14): junto do `anotacaoDe`, a versão do original que a tela abriu (o `resumoSha256` que o
+    /// `trabalho_gerente_abrir` devolveu). Concluir ou descartar a anotação só leva junto o original que ainda está nessa
+    /// versão. Sem ela, vale a versão guardada neste computador na hora de anotar.
+    pub anotacao_resumo: String,
+    /// 024 T006: a [`FILA_DE_COMPRAS`], que só o núcleo escreve, vai inteira. Uma tela não consegue pedir isto.
+    #[serde(skip)]
+    pub e_a_fila_de_compras: bool,
 }
 
 /// Resposta confirmada ao guardar um trabalho (`REC-1`).
@@ -307,6 +432,9 @@ pub struct TrabalhoGuardado {
     pub resumo_sha256: String,
     pub relogio_recuado: bool,
     pub exige_conferencia: bool,
+    /// 024: os campos de onde saiu um texto com a forma de um convite ou de um código de recuperação, sem o texto. Vazio
+    /// quase sempre. A tela diz à pessoa: aquele pedaço não volta com o rascunho.
+    pub retirados: Vec<String>,
 }
 
 /// Nome amigável do tipo de trabalho para exibição na tela.
@@ -323,7 +451,29 @@ pub fn nome_do_tipo(tipo: &str) -> &'static str {
         "etiquetas" => "Impressão de etiquetas",
         "caixa" => "Fechamento do caixa",
         TIPO_PENDENCIAS_XML => "Pendências de identificação",
+        "importacao" => "Importação de arquivos",
+        "janelinha" => "Anotação",
+        "encomenda" => "Encomenda",
+        "financeiro" => "Financeiro",
+        "usuario" => "Cadastro de usuário",
+        "configuracoes" => "Configurações",
         _ => "Trabalho guardado",
+    }
+}
+
+/// O próximo passo de quem tenta guardar um trabalho deste tipo que já acabou.
+fn o_que_fazer_depois(tipo: &str) -> &'static str {
+    match tipo {
+        "venda" => "Comece um carrinho novo.",
+        "devolucao" => "Comece uma devolução nova.",
+        "receber" => "Comece um recebimento novo.",
+        "compra" => "Abra a compra de novo em Compras.",
+        "os" => "Abra a ordem de serviço de novo.",
+        "caixa" => "Confira o fechamento em Caixa.",
+        "peca" => "Abra a peça de novo em Peças.",
+        "pessoa" => "Abra o cadastro de novo.",
+        "importacao" => "Comece uma importação nova.",
+        _ => "Comece um trabalho novo.",
     }
 }
 
@@ -461,8 +611,35 @@ pub fn guardar(
         )));
     }
     // Mutáveis só pela origem guardada do trabalho (revisão 12, 2.3.A.2), que volta ao retrato ao regravar.
-    let mut estado_limpo = sanitizar_estado(&d.estado);
-    if d.id.trim().is_empty() {
+    let mut retirados = Vec::new();
+    let mut estado_limpo =
+        if d.e_a_fila_de_compras { d.estado.clone() } else { filtrar_retrato(&tipo, &d.estado, &mut retirados) };
+    // 024 T005: a versão do original que o gerente viu é só do núcleo (`anotacao::VISTA`); a da tela não vale.
+    if let Some(retrato) = estado_limpo.as_object_mut() {
+        retrato.remove(anotacao::VISTA);
+    }
+    // De onde este rascunho parte: o que a tela diz ou, na anotação do gerente, o trabalho do usuário desativado.
+    let mut parte_de = d.estado["origemTrabalhoId"].as_str().unwrap_or_default().to_string();
+    let mut base_do_original = String::new();
+    let nova = d.id.trim().is_empty();
+    if nova && !d.anotacao_de.trim().is_empty() {
+        parte_de = d.anotacao_de.trim().to_string();
+        let original = anotacao::nova(conn, dispositivo_id, usuario_id, &parte_de, &tipo)?;
+        // As origens do original são do usuário que o escreveu.
+        crate::operacoes::conferir_origens(conn, &parte_de, &original.dono, &tipo)?;
+        estado_limpo["origemTrabalhoId"] = json!(parte_de);
+        let pedida = d.anotacao_resumo.trim();
+        // Uma versão que não é um resumo nunca é igual à do original: ele fica.
+        let vista = if pedida.is_empty() {
+            original.resumo
+        } else if pedida.len() == 64 && pedida.bytes().all(|b| b.is_ascii_hexdigit()) {
+            pedida.to_ascii_lowercase()
+        } else {
+            "desconhecida".to_string()
+        };
+        estado_limpo[anotacao::VISTA] = json!(vista);
+        base_do_original = original.base_atualizado_em;
+    } else if nova {
         if let Some(pai) = estado_limpo["origemTrabalhoId"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
             crate::operacoes::conferir_origens(conn, pai, usuario_id, &tipo)?;
             let raiz = crate::operacoes::origem_do_carrinho(conn, pai)?;
@@ -485,10 +662,15 @@ pub fn guardar(
     }
     let mut resumo_sha256 = sha256_hex(&estado_json);
 
-    let percurso_limpo = if d.percurso.is_array() { sanitizar_estado(&d.percurso) } else { json!([]) };
+    let percurso_limpo =
+        if d.percurso.is_array() { sanitizar_dizendo(&d.percurso, "percurso", &mut retirados) } else { json!([]) };
     let percurso_json = serde_json::to_string(&percurso_limpo)?;
 
-    let titulo_limpo = texto::limpar(&d.titulo);
+    let titulo_limpo = sem_convite_nem_codigo(&d.titulo);
+    if titulo_limpo != d.titulo {
+        retirados.push("titulo".into());
+    }
+    let titulo_limpo = texto::limpar(&titulo_limpo);
     let titulo = if titulo_limpo.is_empty() {
         nome_do_tipo(&tipo).to_string()
     } else {
@@ -497,6 +679,8 @@ pub fn guardar(
 
     let base_atualizado_em = if !d.base_atualizado_em.trim().is_empty() {
         d.base_atualizado_em.trim().to_string()
+    } else if !base_do_original.is_empty() {
+        base_do_original
     } else {
         estado_base_no_banco(conn, &tipo, &alvo_id)?.1
     };
@@ -511,7 +695,7 @@ pub fn guardar(
     // 016 T096 (B8 da rev016-codigo-1): sem id, a ficha começa outro trabalho; o anterior continua nos Rascunhos.
     // Só o assistente das pendências (um retrato por pessoa) continua a ser achado pela chave.
     if !d.id.trim().is_empty() && crate::operacoes::conclusao_do_trabalho(conn, d.id.trim())?.is_some() {
-        return Err(Erro::validacao("Este trabalho já foi concluído. Comece um carrinho novo."));
+        return Err(Erro::validacao(format!("Este trabalho já foi concluído. {}", o_que_fazer_depois(&tipo))));
     }
     let existente: Option<(String, String, String, String)> = conn
         .query_row(
@@ -560,6 +744,7 @@ pub fn guardar(
             // Revisão 12, 2.3.A.2: a origem é do trabalho, não da tela. A tela que remonta o formulário regrava só os
             // campos que conhece; a origem guardada volta ao retrato (sem o campo, vazia ou trocada) e o resumo é o do
             // que foi gravado. Sem nada legível, segue sem origem: nunca recusa por isso.
+            let mut voltou = false;
             if let Some(origem) = crate::operacoes::origem_guardada(conn, &id_atual)? {
                 if crate::operacoes::conclusao_do_trabalho(conn, &origem)?.is_some() {
                     return Err(Erro::validacao(
@@ -569,18 +754,35 @@ pub fn guardar(
                 if estado_limpo["origemTrabalhoId"].as_str() != Some(origem.as_str()) {
                     if let Some(retrato) = estado_limpo.as_object_mut() {
                         retrato.insert("origemTrabalhoId".into(), json!(origem));
+                        voltou = true;
                     }
-                    estado_json = serde_json::to_string(&estado_limpo)?;
-                    if tipo == TIPO_PENDENCIAS_XML && estado_json.len() > RETRATO_PENDENCIAS_MAX {
-                        return Err(Erro::validacao(
-                            "O trabalho ficou grande demais para guardar de uma vez. O que já estava guardado continua guardado.",
-                        ));
-                    }
-                    resumo_sha256 = sha256_hex(&estado_json);
                 }
             }
+            // 024 T005: na anotação do gerente, a versão do original que ele viu também volta (a do retrato guardado).
+            if let Some(vista) = ant_integra.then(|| anotacao::vista_no_retrato(&est_ant)).flatten() {
+                if let Some(retrato) = estado_limpo.as_object_mut() {
+                    retrato.insert(anotacao::VISTA.into(), json!(vista));
+                    voltou = true;
+                }
+            }
+            if voltou {
+                estado_json = serde_json::to_string(&estado_limpo)?;
+                if tipo == TIPO_PENDENCIAS_XML && estado_json.len() > RETRATO_PENDENCIAS_MAX {
+                    return Err(Erro::validacao(
+                        "O trabalho ficou grande demais para guardar de uma vez. O que já estava guardado continua guardado.",
+                    ));
+                }
+                resumo_sha256 = sha256_hex(&estado_json);
+            }
             if let Some(pai) = estado_limpo["origemTrabalhoId"].as_str().map(str::trim).filter(|p| !p.is_empty()) {
-                crate::operacoes::conferir_origens(conn, pai, usuario_id, &tipo)?;
+                // 024 T005 (N14): a anotação do gerente confere desde ela mesma. É só por ela que a origem no trabalho do
+                // usuário desativado vale (`operacoes::conferir_origens`).
+                let desde = if crate::operacoes::dono_do_que_o_gerente_anotou(conn, pai, usuario_id)?.is_some() {
+                    id_atual.as_str()
+                } else {
+                    pai
+                };
+                crate::operacoes::conferir_origens(conn, desde, usuario_id, &tipo)?;
             }
             let base_final = if d.base_atualizado_em.trim().is_empty() && !base_ant.is_empty() {
                 base_ant
@@ -697,10 +899,8 @@ pub fn guardar(
 
     let mut herda = false;
     if tipo == "venda" {
-        if d.id.trim().is_empty() {
-            if let Some(p) = d.estado["origemTrabalhoId"].as_str() {
-                herda = crate::operacoes::precisa_conferir(conn, p)?;
-            }
+        if nova && !parte_de.is_empty() {
+            herda = crate::operacoes::precisa_conferir(conn, &parte_de)?;
         }
         herda |= crate::operacoes::precisa_conferir(conn, &id)?;
     }
@@ -723,6 +923,7 @@ pub fn guardar(
         guardado_hora,
         resumo_sha256,
         relogio_recuado: recuado,
+        retirados,
     })
 }
 
@@ -769,6 +970,15 @@ pub struct ResumoTrabalho {
     /// (onde quer que tenha sido). Só então a contagem anotada deixa de servir; aberta em outro computador, na gaveta
     /// da loja ou ainda não chegada pela troca, a contagem fica nos Rascunhos.
     pub caixa_fechado: bool,
+    /// 024 T005: o motivo do descarte que quem está vendo escreveu e ainda não confirmou. Só o `listar` preenche.
+    pub motivo_descarte: String,
+    /// 024 T005 (N14): este rascunho é a anotação de um gerente: o id do trabalho do usuário desativado. Vazio nos outros.
+    pub anotacao_de: String,
+    /// 024 T005 (N14): no trabalho de um usuário desativado, a anotação mais nova do gerente que está vendo, se há.
+    pub anotacao_id: String,
+    /// 024: os campos de onde o filtro dos segredos tirou um texto ao abrir este rascunho (o de uma versão que ainda não
+    /// tinha o filtro). O mesmo de `TrabalhoGuardado::retirados`.
+    pub retirados: Vec<String>,
 }
 
 /// 016 T095: a sessão de caixa do rascunho de fechamento existe aqui e já foi fechada.
@@ -879,11 +1089,19 @@ fn avaliar_linha(
     let mut usou_versao_anterior = false;
     let mut sem_conserto = l.situacao == "sem_conserto";
     let mut estado_val = Value::Null;
+    let mut retirados = Vec::new();
+    let mut limpar = |v: Value| {
+        if (&*l.tipo, &*l.alvo_id) == FILA_DE_COMPRAS {
+            v
+        } else {
+            filtrar_retrato(&l.tipo, &v, &mut retirados)
+        }
+    };
 
     if !formato_incompativel {
         if sha256_hex(&l.estado_json) == l.resumo_sha256 {
             if let Ok(v) = serde_json::from_str::<Value>(&l.estado_json) {
-                estado_val = sanitizar_estado(&v);
+                estado_val = limpar(v);
                 sem_conserto = false;
             } else {
                 sem_conserto = true;
@@ -896,7 +1114,7 @@ fn avaliar_linha(
             if let (Some(ant_json), Some(ant_sha)) = (&l.estado_anterior_json, &l.resumo_anterior_sha256) {
                 if sha256_hex(ant_json) == *ant_sha {
                     if let Ok(v) = serde_json::from_str::<Value>(ant_json) {
-                        estado_val = sanitizar_estado(&v);
+                        estado_val = limpar(v);
                         sem_conserto = false;
                         usou_versao_anterior = true;
                         registro::anotar(&format!(
@@ -1006,6 +1224,15 @@ fn avaliar_linha(
         anotado: l.anotado,
         em_andamento: false,
         caixa_fechado: l.tipo == "caixa" && caixa_do_rascunho_fechado(conn, &l.alvo_id)?,
+        motivo_descarte: String::new(),
+        // Só a cópia tem origem, e a origem está no próprio id.
+        anotacao_de: if l.id.starts_with("versao:") {
+            anotacao::original_de(conn, &l.id, &l.usuario_id)?.unwrap_or_default()
+        } else {
+            String::new()
+        },
+        anotacao_id: String::new(),
+        retirados,
     };
     let _ = resultado_concluida;
     Ok((resumo, estado_val, percurso_val))
@@ -1063,6 +1290,33 @@ fn carregar_linhas(
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(linhas)
+}
+
+/// 7b: os trabalhos deixados por usuários **desativados** (`u.ativo = 0`) neste computador, para um gerente.
+/// 024 T005 (N7): é a mesma conta do aviso.
+pub fn dos_desativados(conn: &Connection, dispositivo_atual: &str, gerente_id: &str) -> Resultado<Vec<ResumoTrabalho>> {
+    let linhas = carregar_linhas(
+        conn,
+        "t.usuario_id <> ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.conflito_origem = 0 AND COALESCE(u.ativo, 0) = 0 AND t.tipo <> 'pendencias_xml'",
+        &[&gerente_id, &dispositivo_atual],
+    )?;
+    if linhas.is_empty() {
+        return Ok(Vec::new());
+    }
+    let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
+    let mut lista = Vec::new();
+    for l in &linhas {
+        let (mut resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
+        resumo.anotacao_id = anotacao_do_gerente(conn, &l.id, gerente_id)?;
+        lista.push(resumo);
+    }
+    Ok(lista)
+}
+
+/// A anotação mais nova deste gerente sobre este trabalho; vazio quando não há.
+fn anotacao_do_gerente(conn: &Connection, original: &str, gerente_id: &str) -> Resultado<String> {
+    let ligadas = anotacao::deste(conn, original)?;
+    Ok(ligadas.into_iter().find(|(_, autor)| autor == gerente_id).map(|(id, _)| id).unwrap_or_default())
 }
 
 /// Lista os trabalhos disponíveis para quem está conectado (`REC-1` a `REC-5`).
@@ -1129,16 +1383,7 @@ pub fn listar(
             de_outro_caixa.push(resumo);
         }
 
-        // 7b: trabalhos locais deixados por usuários DESATIVADOS (`u.ativo = 0`).
-        let desativados = carregar_linhas(
-            conn,
-            "t.usuario_id <> ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.conflito_origem = 0 AND COALESCE(u.ativo, 0) = 0 AND t.tipo <> 'pendencias_xml'",
-            &[&usuario_id, &dispositivo_atual],
-        )?;
-        for l in &desativados {
-            let (resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
-            de_usuarios_desativados.push(resumo);
-        }
+        de_usuarios_desativados = dos_desativados(conn, dispositivo_atual, usuario_id)?;
 
         // DR-3: para usuários ATIVOS diferentes do gerente atual (locais ou de backup),
         // só a contagem/existência, sem abrir nem listar títulos/conteúdo. 016 T036 (D6): o retrato do assistente de
@@ -1152,6 +1397,16 @@ pub fn listar(
             |l| Ok((l.get(0)?, l.get(1)?)),
         )?;
         outros_ativos = ResumoOutrosAtivos { usuarios_com_trabalho: usuarios_cnt, total_trabalhos: total_cnt };
+    }
+
+    // 024 T005: o motivo por confirmar de cada um. Se não der para ler (um banco com defeito, de antes da 0047), a lista
+    // aparece sem ele.
+    let motivos = motivo::desta_pessoa(conn, usuario_id).unwrap_or_else(|e| {
+        registro::anotar(&format!("motivos por confirmar: {e}"));
+        Default::default()
+    });
+    for r in meus.iter_mut().chain(&mut de_outro_caixa).chain(&mut de_usuarios_desativados) {
+        r.motivo_descarte = motivos.get(&r.id).cloned().unwrap_or_default();
     }
 
     // Houve interrupção na sessão ou abertura IMEDIATAMENTE anterior deste dispositivo?
@@ -1283,6 +1538,29 @@ pub fn exigir_resumo_se_compartilhado(conn: &Connection, id: &str, esperado: Opt
     Ok(())
 }
 
+/// O trabalho do próprio usuário sai dos Rascunhos: a operação dele foi concluída, ou a pessoa desfez tudo e não sobrou
+/// nada para guardar. 024 T005 (N14): se este é a anotação de um gerente e a operação foi mesmo concluída, o trabalho do
+/// usuário desativado sai junto, com o registro. O núcleo sabe quando a operação grava a conclusão (venda, recebimento,
+/// cadastro, OS, compra, devolução e caixa); nos outros tipos, a tela diz (`concluido`).
+pub fn concluir(
+    conn: &Connection,
+    dispositivo_atual: &str,
+    usuario_id: &str,
+    id: &str,
+    tipo: &str,
+    alvo_id: &str,
+    concluido: bool,
+) -> Resultado<bool> {
+    let concluiu = concluido || crate::operacoes::conclusao_do_trabalho(conn, id.trim())?.is_some();
+    let junto = if concluiu { anotacao::encerra_junto(conn, dispositivo_atual, usuario_id, id.trim())? } else { None };
+    let saiu = concluir_meu(conn, dispositivo_atual, usuario_id, id, tipo, alvo_id)?;
+    if let Some(original) = junto.filter(|_| saiu) {
+        let motivo = "Concluído pela anotação do gerente";
+        gerente_concluir_desativado(conn, dispositivo_atual, usuario_id, &original, motivo)?;
+    }
+    Ok(saiu)
+}
+
 /// Remove o trabalho do próprio usuário quando a operação dele é concluída normalmente (`REC-1`).
 pub fn concluir_meu(
     conn: &Connection,
@@ -1351,12 +1629,20 @@ pub fn descartar_meu(
             "Este trabalho pertence a outro usuário. Pelo sigilo do trabalho em andamento, só quem começou pode descartar.",
         ));
     }
+    let m = texto::limpar(motivo);
+    // 024 T005 (N14): a anotação do gerente e o trabalho do usuário desativado saem juntos.
+    let junto = anotacao::encerra_junto(conn, dispositivo_atual, usuario_id, id_limpo)?;
+    if junto.is_some() && m.chars().count() < 3 {
+        return Err(Erro::campo(
+            "motivo",
+            "Este rascunho está ligado ao trabalho de um usuário desativado, e os dois saem juntos. Escreva o motivo (pelo menos 3 letras) para ficar no histórico.",
+        ));
+    }
     // Um rascunho que veio de outro computador na restauração não é descartado sozinho, mas quem o começou pode
     // descartá-lo (parecer 121 M-5: sem isso ele ficava no Início para sempre).
     crate::operacoes::antes_de_retirar(conn, id_limpo)?;
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [id_limpo])?;
     let mut detalhes = vec![format!("{}: {}", nome_do_tipo(&l.tipo), l.titulo)];
-    let m = texto::limpar(motivo);
     if !m.is_empty() {
         detalhes.push(format!("Motivo: {m}"));
     }
@@ -1369,6 +1655,9 @@ pub fn descartar_meu(
         id_limpo,
         &detalhes,
     )?;
+    if let Some(original) = junto {
+        gerente_descartar_desativado(conn, dispositivo_atual, usuario_id, &original, &m)?;
+    }
     Ok(())
 }
 
@@ -1433,7 +1722,7 @@ pub fn gerente_abrir_desativado(
         motivo_limpo
     };
     let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
-    let (resumo, estado_val, percurso_val) = avaliar_linha(conn, dispositivo_atual, recuado, &l)?;
+    let (mut resumo, estado_val, percurso_val) = avaliar_linha(conn, dispositivo_atual, recuado, &l)?;
     let detalhes = vec![
         format!("Autor original: {} ({})", l.usuario_nome, l.usuario_id),
         format!("Gerente responsável: {nome_gerente} ({gerente_id})"),
@@ -1449,6 +1738,7 @@ pub fn gerente_abrir_desativado(
         &l.id,
         &detalhes,
     )?;
+    resumo.anotacao_id = anotacao_do_gerente(conn, &l.id, gerente_id)?;
     let resultado_concluida = concluida_da_linha(conn, &l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     let estado = if resumo.situacao == "sem_conserto"
         || resumo.formato_incompativel
@@ -1481,6 +1771,7 @@ pub fn gerente_concluir_desativado(
     } else {
         motivo_limpo
     };
+    let anotacoes = anotacao::deste(conn, &l.id)?;
     crate::operacoes::antes_de_retirar(conn, &l.id)?;
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [&l.id])?;
     let detalhes = vec![
@@ -1498,7 +1789,8 @@ pub fn gerente_concluir_desativado(
         &l.id,
         &detalhes,
     )?;
-    Ok(())
+    let motivo = "O trabalho ligado a esta anotação foi concluído";
+    anotacao::encerrar_as_minhas(conn, dispositivo_atual, gerente_id, &anotacoes, motivo)
 }
 
 /// `7b` (`REC-2`): o gerente descarta o trabalho deixado por um usuário **desativado**, com motivo obrigatório
@@ -1518,6 +1810,12 @@ pub fn gerente_descartar_desativado(
             "Informe o motivo do descarte (pelo menos 3 letras) para ficar no histórico.",
         ));
     }
+    let anotacoes = anotacao::deste(conn, &l.id)?;
+    if anotacoes.iter().any(|(_, autor)| autor != gerente_id) {
+        return Err(Erro::validacao(
+            "Há uma anotação de outro gerente ligada a este trabalho. Ela precisa ser concluída ou descartada antes, para nada do que ele escreveu se perder.",
+        ));
+    }
     crate::operacoes::antes_de_retirar(conn, &l.id)?;
     conn.execute("DELETE FROM trabalho WHERE id = ?1", [&l.id])?;
     let detalhes = vec![
@@ -1535,7 +1833,7 @@ pub fn gerente_descartar_desativado(
         &l.id,
         &detalhes,
     )?;
-    Ok(())
+    anotacao::encerrar_as_minhas(conn, dispositivo_atual, gerente_id, &anotacoes, &motivo_limpo)
 }
 
 // ---------------------------------------------------------------------------
@@ -1727,8 +2025,18 @@ mod comandos {
         },
         Comando { nome: "trabalho_guardar", classe: Classe::Caixa, funcao: trabalho_guardar },
         Comando { nome: "trabalho_listar", classe: Classe::Leitura, funcao: trabalho_listar },
+        Comando { nome: "trabalho_motivo_guardar", classe: Classe::Caixa, funcao: trabalho_motivo_guardar },
         Comando { nome: "trabalho_queda_vista", classe: Classe::Caixa, funcao: trabalho_queda_vista },
     ];
+
+    /// 024 T005: o motivo do descarte, enquanto a pessoa escreve. `retirados`, como no `trabalho_guardar`.
+    fn trabalho_motivo_guardar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: AcaoTrabalhoEntrada = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        let retirou = recuperacao::motivo::guardar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
+        tx.commit()?;
+        Ok(json!({ "guardado": true, "retirados": if retirou { vec!["motivo"] } else { vec![] } }))
+    }
 
     fn trabalho_queda_vista(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
         let n = recuperacao::queda_vista(p.conn, p.disp, p.usuario_id)?;
@@ -1759,7 +2067,7 @@ mod comandos {
         if let Some(esperado) = d.resumo_esperado.as_deref() {
             recuperacao::conferir_resumo(&tx, &d.id, esperado)?;
         }
-        let removido = recuperacao::concluir_meu(&tx, p.disp, p.usuario_id, &d.id, &d.tipo, &d.alvo_id)?;
+        let removido = recuperacao::concluir(&tx, p.disp, p.usuario_id, &d.id, &d.tipo, &d.alvo_id, d.concluido)?;
         tx.commit()?;
         Ok(json!({ "removido": removido }))
     }
@@ -1815,6 +2123,8 @@ mod comandos {
         tipo: String,
         alvo_id: String,
         resumo_esperado: Option<String>,
+        /// 024 T005 (N14), só no `trabalho_concluir`: a operação foi mesmo concluída (veja [`recuperacao::concluir`]).
+        concluido: bool,
     }
 
     #[derive(Deserialize, Default)]

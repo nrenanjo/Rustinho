@@ -631,3 +631,77 @@ fn fable_a2_gerente_encerrar_com_acoes_fecha_so_as_pedidas() {
     drop(s);
     let _ = std::fs::remove_dir_all(&pasta);
 }
+
+/// As listas que se põem em dia sozinhas (app/qml/EmDia.qml; B1 da revisão da volta 2 da frente receber-muitas-parcelas).
+/// Com a tela parada, elas não podem deixar a senha do gerente valendo para sempre: a de consultar acaba 15 minutos depois
+/// da última leitura, e cada leitura dá mais 15. Antes de cada conferência, a lista pergunta `permissao` SEM "consulta",
+/// e só confere quem lê sem a senha. Aqui, o contrato de que ela depende:
+/// - essa pergunta diz "não" a quem só tem a senha digitada, e não a renova: com ela de 20 em 20 segundos, a consulta acaba;
+/// - a leitura da lista (e a `permissao` COM "consulta") renova: conferindo sozinha, a consulta não acabaria nunca;
+/// - o gerente, e quem a loja deixou, leem sem a senha, e a resposta é "sim".
+#[test]
+fn em_dia_nao_renova_a_consulta_do_gerente() {
+    let (pasta, _db, mut s) = loja("em-dia-gerente", 1);
+    entrar(&mut s, "Bia", "1111");
+    let partes = [
+        ("financeiro", json!({ "acao": "financeiro" }), "pagar_painel", json!({ "texto": "", "quais": "abertas" })),
+        ("financeiro", json!({ "acao": "financeiro" }), "cheques_painel", json!({ "texto": "", "quais": "carteira" })),
+        (
+            "simultaneidade",
+            json!({ "acoes": ["configuracoes", "backup", "simultaneidade"] }),
+            "auditoria_listar",
+            json!({}),
+        ),
+        (
+            "simultaneidade",
+            json!({ "acoes": ["configuracoes", "backup", "simultaneidade"] }),
+            "troca_historico",
+            json!({}),
+        ),
+    ];
+    let vinte = Duration::from_secs(20);
+    let senha = |s: &mut Servico, liberar: &Value| {
+        let mut d = liberar.clone();
+        d["senha"] = json!("12345678");
+        ok(s, "gerente_liberar", d);
+    };
+    for (acao, liberar, comando, dados) in &partes {
+        // A tela parada: só a pergunta da lista, de 20 em 20 segundos, por 16 minutos.
+        senha(&mut s, liberar);
+        assert_eq!(chamar(&mut s, comando, dados.clone())["ok"], true, "{comando}: com a senha do gerente");
+        for volta in 0..48 {
+            s.envelhecer_liberacoes_para_teste(vinte);
+            let r = ok(&mut s, "permissao", json!({ "acao": acao }));
+            assert_eq!(
+                r["pode"], false,
+                "{comando}, volta {volta}: a senha digitada para consultar não é ler sem a senha"
+            );
+        }
+        let r = chamar(&mut s, comando, dados.clone());
+        assert_eq!(
+            r["ok"], false,
+            "{comando}: com a tela parada 16 minutos, a senha do gerente continuou valendo: {r}"
+        );
+        // Conferindo pela leitura da lista, ou pela `permissao` com "consulta", a consulta não acaba nunca.
+        for consulta in [false, true] {
+            senha(&mut s, liberar);
+            for volta in 0..48 {
+                s.envelhecer_liberacoes_para_teste(vinte);
+                let leu = if consulta {
+                    ok(&mut s, "permissao", json!({ "acao": acao, "consulta": true }))["pode"] == true
+                } else {
+                    chamar(&mut s, comando, dados.clone())["ok"] == true
+                };
+                assert!(leu, "{comando} (consulta: {consulta}), volta {volta}: a leitura renova a senha do gerente");
+            }
+            ok(&mut s, "gerente_encerrar", json!({}));
+        }
+    }
+    // O gerente lê sem a senha; o caixa também, no que a loja deixou para todos (o Financeiro; a Simultaneidade nunca).
+    entrar(&mut s, "Ana", "12345678");
+    for (acao, _, _, _) in &partes {
+        assert_eq!(ok(&mut s, "permissao", json!({ "acao": acao }))["pode"], true, "{acao}: o gerente");
+    }
+    drop(s);
+    let _ = std::fs::remove_dir_all(&pasta);
+}

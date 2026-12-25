@@ -20,7 +20,8 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 - `estrutura::conferir_estrutura` confere o que as migrações recentes deixam, depois de atualizar um
   banco antigo.
 - **Nenhuma migração cria gatilho.** Os gatilhos `sync_*` são criados pelo programa ao abrir
-  (`sync::criar_gatilhos`).
+  (`sync::criar_gatilhos`). A abertura compara os que estão no banco com os que o programa geraria e grava só o que
+  falta ou mudou, numa transação só (`dados::gatilhos`); quando nada mudou, não grava nada.
 
 ## 2. Migrações publicadas desta linha
 
@@ -68,7 +69,12 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 | 0040 | `0040_rascunho_concluido.sql` | 0.9.20 Beta (016, T092; análise 37, achado 1): `concluida_resumo` (texto, vazio) e `concluida_resultado` (texto, NULL) na `trabalho`. Na mesma transação da operação, o rascunho com a mesma chave recebe o resumo e a resposta da primeira vez, e o outro computador da loja reconhece a operação já concluída. Teste: `rascunhos_na_troca::t092_venda_concluida_em_a_nao_se_repete_em_b` | **em desenvolvimento** (não publicada). As duas colunas viajam com o rascunho |
 | 0041 | 0041_corretor.sql | Vocabulário e preferências | Em desenvolvimento |
 | 0042 | 0042_linhagem.sql | Vínculos entre versões, hashes e marca de conferência viajam. editado_fora é local. | Aditiva |
-| 0043 | 0043_sem_efeito.sql | A coluna local `operacao_feita.sem_efeito` identifica a ficha de peça salva sem mudança e sem rascunho. | Aditiva |
+| 0043 | 0043_sem_efeito.sql | A coluna local `operacao_feita.sem_efeito` identifica a ficha de peça ou de pessoa, ou a OS, salva sem mudança e sem rascunho. | Aditiva |
+| 0044 | `0044_precos_e_tabelas.sql` | 0.9.20 Beta (peças e preços; decisão do proprietário de 20/12/2026): o lucro sugerido das tabelas vale para as peças e os serviços já cadastrados e para os novos, menos os de preço mudado à mão. **Recria** a `produto_preco` (primeira linha `sem_chaves_estrangeiras`), porque o `preco` passa a aceitar ficar vazio (sem preço nesta tabela), e acrescenta `protegido` (preço ou lucro mudado à mão) e `geracao` (sobe quando o gerente religa o acompanhamento). Os valores de antes ficam iguais; acompanha as tabelas só a peça em que todo lucro gravado é o sugerido (na dúvida, fica protegida). A `tabela_preco` ganha `lucro_servico`, vazio. Teste: `banco::testes::migracao_0044_conserva_os_precos_e_protege_na_duvida` | **em desenvolvimento** (não publicada). As colunas novas viajam |
+| 0045 | 0045_lembranca_da_tela.sql | 024 T002: a tabela `lembranca_tela` (a busca, a vista e os filtros de cada tela, por computador e pessoa). | Aditiva; local, não viaja |
+| 0046 | `0046_precos_na_troca.sql` | 0.9.20 Beta (peças e preços, etapa B): a `alteracao` ganha `precedencia` (qual versão do preço de uma peça vale mais: `geracao * 2 + protegido`, nunca menor do que a da versão anterior; 0 nas outras tabelas), `grupo_posicao` e `grupo_total` (a mudança de preços que os outros caixas só aplicam inteira). **Recria** a `sync_pendencia` (primeira linha `sem_chaves_estrangeiras`), porque o `estado` passa a aceitar `esperando`, e acrescenta as três colunas e o `esquema` em que a alteração chegou. O que já estava guardado fica igual, com `esquema` 0: ao abrir, o Rustinho pede de novo aos outros caixas, porque a cópia de antes não tem as colunas novas. A partir dela, a troca de dados só acontece entre computadores com a mesma estrutura do banco. Teste: `troca::sync::testes_precos_na_troca`. | Recria uma tabela, sem perder linhas |
+| 0047 | 0047_avisos_e_rascunhos.sql | 024 T004 e T005: `aviso_dispensado` (o aviso que cada pessoa dispensou, por computador, com a ocorrência, o grau e a hora) e `trabalho_motivo` (o motivo do descarte escrito e ainda não confirmado, preso ao rascunho e a quem escreveu; sai junto com o rascunho por um gatilho do `sync::criar_gatilhos`, sem chave estrangeira, porque a troca grava com elas desligadas). Os caixas que já tinham entrado na loja contam como vistos. Teste: `nucleo/tests/avisos_024_t004.rs` e `rascunhos_024_t005.rs` | **em desenvolvimento** (não publicada). Aditiva; locais, não viajam |
+| 0048 | `0048_uso_das_contas.sql` | 0.9.20: o operador que fica 180 dias sem usar o Rustinho em nenhum caixa sai da loja, com 15 dias de aviso ao gerente. Cria a `conta_uso` (`usuario_id`, `tipo`, `dia`, `conhecido`), só de acréscimo, com no máximo um registro de uso por conta e por dia: `inicio`, `uso`, `manter`, `aviso`, `saida` e `desfeito` (o aviso ou a saída com a data além de amanhã, de um relógio adiantado, que nunca mais vale, nem quando a data chegar). O `usuario.ultimo_acesso` continua só deste computador. Cada cadastro que já existe ganha um `inicio` com a data da atualização, e nunca de antes. O `visto_em` da `conta_uso` (carimbo do futuro) e o `relogio_ms` da `sync_par` (diferença do relógio do outro caixa) são locais. Testes: `servico/testes_contas_paradas.rs` e `banco::testes::a_0048_comeca_a_contar_no_dia_da_atualizacao` | **em desenvolvimento** (não publicada). Aditiva; a `conta_uso` viaja, menos o `visto_em` |
 
 Os vínculos e a conclusão principal de cada trabalho ficam por tempo indeterminado.
 As chaves alternativas e as operações sem trabalho conservam só a identificação do
@@ -81,11 +87,13 @@ somas SHA-256 da etiqueta no teste `banco::testes::t023_as_migracoes_publicadas_
 
 **As estruturas da Beta são a 35 (a fase B) e a 36 (a fase A).** Uma loja da 35 com dados sobe para a 36 sem mudar o que
 existia, e uma cópia feita na 35 restaura num computador da 36 (a `loja_livres` nasce vazia: nenhuma ação livre até um
-gerente salvar; `backup::testes::t020_a_0036_e_a_copia_da_estrutura_35`). A recusa "antes da Beta" continua olhando
-só as estruturas de 1 a 34.
+gerente salvar; `backup::testes::t020_a_0036_e_a_copia_da_estrutura_35`). A recusa "antes da Beta" olhava
+então só as estruturas de 1 a 34 (hoje, de 1 a 43: veja abaixo).
 
-**A Beta não converte lojas antigas (M-30).** `banco::PRIMEIRA_ESTRUTURA_DA_BETA` = 35: ao abrir, **antes de qualquer
-migração**, um banco de estrutura 1 a 34 **com dados** (alguma linha em `usuario`; se a `usuario` não puder ser lida,
+**A Beta não converte lojas antigas (M-30).** `banco::PRIMEIRA_ESTRUTURA_DA_BETA` = 44 (era 35 até a 0.9.20-dev.2;
+decisão do proprietário de 19/12/2026: enquanto o Rustinho é experimental, os bancos antigos não são convertidos, e num
+banco anterior à 0044 não dá para saber quais preços foram mudados à mão): ao abrir, **antes de qualquer
+migração**, um banco de estrutura 1 a 43 **com dados** (alguma linha em `usuario`; se a `usuario` não puder ser lida,
 conta como "com dados") é recusado com o erro de validação de campo `antes_da_beta` e o texto
 `banco::TEXTO_ANTES_DA_BETA`, sem gravar nada. Sem dados (um banco novo da Beta interrompido na primeira abertura), ele
 continua migrando. Uma cópia de segurança com um banco assim dentro tem o texto próprio
@@ -126,7 +134,9 @@ regra do §4.
 3. **Divergiu: recusar sem gravar.** O SHA-256 do arquivo tem de ficar igual. A mensagem diz que o
    banco é de outra linha de versões ou de estrutura desconhecida (não "versão mais nova"), e o
    diagnóstico registra a recusa.
-4. Bancos desta linha, de qualquer número publicado, continuam abrindo e atualizando normalmente.
+4. Hoje, para abrir e migrar um banco existente, a estrutura precisa corresponder à versão reconhecida.
+   Nas estruturas 1 a 34, a Beta exige também que a tabela `usuario` esteja legível e vazia (§2).
+   Se houver usuários ou a leitura falhar, a Beta recusa a abertura antes de migrar e preserva o arquivo `.db` intacto.
 
 **Situação: implementada no passo 2.4** (`estrutura::conferir_linhagem`, chamada no começo de
 `Banco::abrir`):
@@ -167,7 +177,9 @@ antes da publicação. A M-C e a M-E foram preparadas, cada uma, como 0025; na o
 (folha de decisões v3, C-4) a 7.5 entrou primeiro e ficou com a 0025, e a 5.5 foi renumerada para a
 0026 (na integração de ensaio, `prod-integ`, 13/11, a ordem tinha sido a inversa).
 
-Na 0.9.20, a 0043 vem após a 0042 e não altera a versão do protocolo de troca.
+Na 0.9.20, a 0043 vem após a 0042 e não altera a versão do protocolo de troca. A 0044 vem após a 0043, e a 0046 após a 0045. A 0046 também não altera a versão do protocolo, mas os
+caixas da loja só trocam dados quando todos têm a mesma estrutura do banco (cada um diz em qual falta atualizar). A 0048 também não
+altera a versão do protocolo: um caixa que ainda não atualizou não conhece a `conta_uso`, não a apaga e não troca até atualizar.
 
 ## 6. Checklist de uma migração nova
 

@@ -137,6 +137,7 @@ jobs:
         run: |
           export QMAKE="$QT_ROOT_DIR/bin/qmake.exe"
           cargo build --release -p rustinho
+          bash .github/scripts/conferir_sqlite.sh target/release/rustinho.exe
       - name: Juntar os arquivos (Qt, rclone, runtime do Visual C++)
         shell: pwsh
         run: |

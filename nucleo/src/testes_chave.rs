@@ -150,13 +150,14 @@ const CRIAM: &[&str] = &[
 /// Comandos de `NAO_REPETIR` que ainda não têm tela: o núcleo chegou antes. 016: o lote de pendências do XML
 /// (T032) e o desfazer dele (T033); as telas são a T035 e a T038, que tiram os comandos daqui. Fora desta lista, todo
 /// comando tem de aparecer numa tela.
-const SEM_TELA_AINDA: &[&str] = &[];
+/// 017 (T007 e T008): o código de recuperação novo e a conta que substitui a perdida; as telas são da
+/// fase-c-telas-codigo.
+const SEM_TELA_AINDA: &[&str] = &["codigo_de_recuperacao_gerar", "gerente_criar_substituta"];
 
-/// Comandos de `NAO_REPETIR` que saíram das telas DE PROPÓSITO e não devem voltar. 016 (D22, a porta única, T038): as
-/// pendências de identificação do XML só se resolvem no assistente, pelo lote (`xml_lote_aplicar`); o resolver de uma
-/// pendência por vez continua no núcleo (com as regras R7 e R8 e os testes dele), mas nenhuma tela o chama.
-/// Para uma tela voltar a chamá-lo, é preciso uma decisão nova registrada, e o comando sai daqui.
-const SEM_TELA_DE_PROPOSITO: &[&str] = &["xml_pendencia_resolver"];
+/// Comandos de `NAO_REPETIR` que saíram das telas DE PROPÓSITO e não devem voltar sem uma decisão nova registrada. Nenhum hoje:
+/// 024 T119 (decisão de 19/12, que vence a D22 da 016): a pendência de identificação do XML também se resolve sozinha, na aba
+/// da importação, pelo `xml_pendencia_resolver`. Os lotes continuam só no assistente.
+const SEM_TELA_DE_PROPOSITO: &[&str] = &[];
 
 /// Os caminhos que levam a chave ao núcleo.
 const CAMINHOS: &[&str] =
@@ -230,7 +231,7 @@ fn telas_mandam_a_chave() {
         }
     }
     assert!(problemas.is_empty(), "telas sem chave:\n{}", problemas.join("\n"));
-    assert!(achados >= NAO_REPETIR.len(), "só {achados} chamadas achadas");
+    assert!(achados + SEM_TELA_AINDA.len() >= NAO_REPETIR.len(), "só {achados} chamadas achadas");
     // Todos os comandos têm ao menos um caminho com chave nas telas.
     let tudo: String = telas().into_iter().map(|(_, t)| t).collect();
     for c in NAO_REPETIR {

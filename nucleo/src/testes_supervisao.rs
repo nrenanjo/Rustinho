@@ -54,7 +54,9 @@ fn tarefa_da_troca_volta_depois_de_cair_e_para_se_cair_demais() {
             let t = tarefa(&ca, "puxada");
             t.quedas >= 1 && t.inicios >= 2
         });
-        assert!(avisos::do_dia(&a.conn).unwrap().iter().any(|v| v.id == "troca_voltou"), "aviso no Início");
+        let voltou = avisos::do_dia(&a.conn).unwrap().into_iter().find(|v| v.id == "troca_voltou");
+        let marca = voltou.expect("aviso no Início").marca;
+        assert!(marca.starts_with("20"), "a hora da queda distingue uma da outra: {marca:?}");
         assert!(supervisao::situacao(&ca).paradas.is_empty(), "não ficou parada");
         // A troca continua: A recebe o que B fez depois da queda.
         esperar(Duration::from_secs(40), "A recebeu a peça de B pela puxada", || {
@@ -91,7 +93,7 @@ fn tarefa_da_troca_volta_depois_de_cair_e_para_se_cair_demais() {
 // ---------------------------------------------------------------------------
 
 use std::net::{TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Um caixa com a troca de dados ligada (T006b, D15: da Beta, com a linha-raiz; sem a senha da rede).
@@ -298,15 +300,29 @@ fn rvi02_falha_chega_a_api_das_telas() {
     assert!(parada["resumo"].as_str().unwrap().contains("ocupada"), "{parada}");
 }
 
+/// Uma porta TCP e uma UDP livres, fora da faixa em que o sistema escolhe portas (no Linux, a partir da 32768; no
+/// Windows, da 49152): enquanto o teste solta uma e o motor a abre, nenhum outro programa a recebe por acaso. Cada
+/// chamada começa de onde a anterior parou: dois testes deste programa nunca recebem a mesma.
+pub(crate) fn portas_so_deste_teste() -> (TcpListener, UdpSocket) {
+    static PROXIMA: AtomicU32 = AtomicU32::new(0);
+    let deste_programa = std::process::id() % 5_000;
+    (0..5_000)
+        .map(|_| 20_000 + (((deste_programa + PROXIMA.fetch_add(1, Ordering::SeqCst)) % 5_000) * 2) as u16)
+        .find_map(|p| Some((TcpListener::bind(("0.0.0.0", p)).ok()?, UdpSocket::bind(("0.0.0.0", p + 1)).ok()?)))
+        .expect("nenhuma porta livre entre 20000 e 30000")
+}
+
 /// T023 (parecer 121 M-4): depois que a porta é liberada, o "Tentar de novo"
 /// da tela religa o motor do serviço, e a troca volta a funcionar sem fechar
 /// o programa.
 #[test]
 fn t023_tentar_de_novo_religa_o_motor_do_servico() {
-    // No binário de teste o portátil está desligado: são as portas do instalado (47810/47811). Este teste só roda no
-    // grupo serial isolado (TESTES_DE_REDE, `unshare -rn`), como os demais `testes_supervisao::` (parecer 124 B-1).
-    let (pt, pu) = crate::portatil::portas();
-    let ocupada = TcpListener::bind(("0.0.0.0", pt)).expect("porta da troca livre no ambiente de teste");
+    // O motor do serviço abre as portas do programa. Aqui elas são só deste teste: com as de sempre (47810/47811), ele
+    // reprovava quando outro teste, ou um Rustinho aberto neste computador, já estava nelas.
+    let (ocupada, reservada) = portas_so_deste_teste();
+    let (pt, pu) = (ocupada.local_addr().unwrap().port(), reservada.local_addr().unwrap().port());
+    drop(reservada);
+    crate::portatil::PORTAS_DE_TESTE.set(Some((pt, pu)));
     let db = temp("tentar-de-novo");
     let mut s = crate::Servico::abrir_para_teste(&db, true).unwrap();
     chamar_ok(

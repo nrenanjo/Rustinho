@@ -1,6 +1,6 @@
 //! 016 T032 (D3, D4, D23, D25, D26, D27, D29, D30): o lote das pendências de identificação do XML (`compras::lote`).
 //!
-//! - N-11: as peças novas nascem com estoque 0, o custo do XML e o preço da tabela 1; custo 0 dá preço aberto;
+//! - N-11: as peças novas nascem com estoque 0, o custo do XML e o preço do lucro sugerido; custo 0 dá preço aberto;
 //! - N-12: depois do lote, a nota nova do mesmo fornecedor+código liga sozinha;
 //! - N-13: as exceções e1, e2, e3, e5, e6 e e7;
 //! - N-14 (parte do lote): ligar não mexe no estoque, no preço nem no custo das peças antigas;
@@ -18,7 +18,7 @@
 //!   do lote voltam com o caminho e a exceção.
 
 use rusqlite::{params, Connection};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::banco::Banco;
 use crate::catalogo::codigos::{vincular_fornecedor, JaLigado};
@@ -263,13 +263,16 @@ fn n11_pecas_novas_estoque_zero_custo_do_xml_e_preco_aberto_sem_custo() {
     assert_eq!(fa.nome, "Amortecedor dianteiro", "o nome do pedido");
     assert_eq!(fa.custo, "25,00", "o custo do XML");
     assert!(!fa.preco_aberto);
-    let t1 = fa.precos.iter().find(|x| x.tabela == 1).unwrap();
-    assert!(!t1.lucro.is_empty() && !t1.preco.is_empty() && t1.preco != "0,00", "o preço da tabela 1: {t1:?}");
+    let precos: Vec<_> = fa.precos.iter().map(|p| (p.lucro.as_str(), p.preco.as_str())).collect();
+    assert_eq!(precos, [("100", "50,00"), ("", ""), ("", ""), ("", ""), ("", "")], "o preço do lucro sugerido");
+    assert_eq!(fa.acompanha, Some(true), "ninguém digitou preço");
     let pb: String = base
         .c()
         .query_row("SELECT produto_id FROM xml_pendencia_identificacao WHERE id = ?1", [&b], |l| l.get(0))
         .unwrap();
-    assert!(produtos::ficha(base.c(), &pb).unwrap().preco_aberto, "custo 0: preço na hora da venda");
+    let fb = produtos::ficha(base.c(), &pb).unwrap();
+    assert!(fb.preco_aberto, "custo 0: preço na hora da venda");
+    assert!(fb.precos.iter().all(|p| p.lucro.is_empty() && p.preco.is_empty()), "nenhum preço inventado");
     assert_eq!(conta(base.c(), "SELECT COUNT(*) FROM estoque_movimento"), 0, "estoque 0: nenhum movimento");
     assert_eq!(dono_do_codigo(&base, "AB-100").as_deref(), Some(pa.as_str()), "a peça nova liga o código");
     assert_eq!(situacao(base.c(), &a), "resolvida");
@@ -1546,6 +1549,382 @@ fn t099_registro_do_lote_danificado_recusa_o_desfazer_sem_mudar_nada() {
         assert_eq!(conta(base.c(), &format!("SELECT count(*) FROM produto WHERE id = '{peca_criada}'")), 1, "{coluna}");
         assert!(!lote::pode_desfazer(base.c(), &lote_id).unwrap(), "{coluna}: sem o botão de desfazer");
     }
+}
+
+/// O pedido de desfazer numa transação que nunca se confirma: a resposta e se ela mudou o banco.
+fn tentar_desfazer(base: &mut Base, lote_id: &str) -> (Result<lote::LoteDesfeito, Erro>, bool) {
+    let (d, u) = (base.b.dispositivo.clone(), base.u.clone());
+    let antes = foto(base.c());
+    let tx = base.b.conn.transaction().unwrap();
+    let r = lote::desfazer(&tx, &d, &u, lote_id);
+    let mudou = foto(&tx) != antes;
+    (r, mudou)
+}
+
+const REGISTRO_INCOMPLETO: &str =
+    "Não dá para desfazer este lote: o registro dele neste computador está incompleto. Nada foi mudado.";
+
+#[test]
+fn t099_a_lista_vazia_de_pendencias_nao_da_o_lote_como_desfeito() {
+    // R3 da T099: a lista vazia se lê bem. Antes, o desfazer não reabria nada e dizia que desfez, com a pendência
+    // ainda resolvida.
+    let mut base = base();
+    let (lote_id, _, n) = lote_de_uma_nova(&mut base, "DN-2", "Lote incompleto");
+    base.c().execute("UPDATE xml_lote SET pendencias_json = '[]' WHERE id = ?1", [&lote_id]).unwrap();
+    let antes = foto(base.c());
+    let r = desfazer(&mut base, &lote_id);
+    assert_eq!(situacao(base.c(), &n), "resolvida");
+    let (_, msg) = erro_campo(r.expect_err("disse que desfez, com a pendência ainda resolvida"));
+    assert_eq!(msg, REGISTRO_INCOMPLETO);
+    assert_eq!(foto(base.c()), antes, "nada muda");
+    assert!(!lote::pode_desfazer(base.c(), &lote_id).unwrap(), "sem o botão de desfazer");
+}
+
+#[test]
+fn t099_o_registro_que_nao_bate_com_o_banco_recusa_o_desfazer() {
+    // R3 da T099: cada pedaço que falta no registro é algo que o desfazer deixaria para trás (a pendência resolvida, a
+    // peça criada, o código na peça errada) ou apagaria sem ser do lote (os GTINs e o código de barras de antes).
+    let mut base = base();
+    let (p, q) = (base.p.clone(), base.q.clone());
+    // As escolhas: o código da Q passa para a P.
+    let g = ean("789100000444");
+    dar_gtin(base.c(), &p, &g);
+    ligar(&base, "CF-1", &q);
+    let a = pend("cf", "CF-1", "Amortecedor dianteiro").gtin(&g).gravar(&base);
+    let mut escolhas = pedido(base.c(), "escolhas");
+    escolhas.ligacoes.insert(a.clone(), p.clone());
+    let escolhas = aplicar(&mut base, &escolhas).unwrap().lote_id;
+    // As novas: a peça criada com a irmã de outra nota, uma "Já existe" na Q e um descarte.
+    let n1 = pend("n1", "IR-1", "Coxim do motor").gravar(&base);
+    let n2 = pend("n2", "IR-1", "Coxim do motor").gravar(&base);
+    let j = pend("j", "JE-1", "Rolamento de outra marca").gtin(&ean("789100000466")).gravar(&base);
+    let d = pend("d", "BR-1", "Brinde caneta").gravar(&base);
+    base.c().execute("UPDATE xml_pendencia_identificacao SET chave_nfe = 'OUTRA-NOTA' WHERE id = ?1", [&n2]).unwrap();
+    let filtro =
+        Filtro { chave_nfe: Some("35260000000000000000550010000000011000000011".into()), ..Default::default() };
+    let impressao = triagem::triagem(base.c(), &filtro).unwrap().impressao;
+    let mut novas = PedidoLote { tipo: "novas".into(), impressao, filtro, ..Default::default() };
+    novas.ligacoes.insert(j.clone(), q.clone());
+    novas.descartes.push(d.clone());
+    let r = aplicar(&mut base, &novas).unwrap();
+    assert_eq!((r.criadas, r.ligadas, r.descartadas, r.irmas), (1, 1, 1, 1), "{r:?}");
+    let (novas, criada) = (r.lote_id, r.pecas_criadas[0].clone());
+
+    type Estrago = Box<dyn Fn(&mut Value)>;
+    let mut casos: Vec<(String, &str, &str, Estrago)> = Vec::new();
+    let sem = |campo: &str| -> Estrago {
+        let campo = campo.to_string();
+        Box::new(move |v| drop(v.as_object_mut().unwrap().remove(&campo).unwrap()))
+    };
+    casos.push(("nenhuma pendência".into(), &novas, "pendencias_json", Box::new(|v| *v = json!([]))));
+    for id in [&n1, &n2, &j, &d] {
+        let id = id.clone();
+        let nome = format!("sem a pendência {id}");
+        let tirar: Estrago = Box::new(move |v| v.as_array_mut().unwrap().retain(|x| *x != id.as_str()));
+        casos.push((nome, &novas, "pendencias_json", tirar));
+    }
+    casos.push(("nenhuma peça criada".into(), &novas, "pecas_criadas_json", Box::new(|v| *v = json!([]))));
+    for (lote_id, nome) in [(&novas, "novas"), (&escolhas, "escolhas")] {
+        casos.push((format!("{nome}: antes vazio"), lote_id, "antes_json", Box::new(|v| *v = json!({}))));
+        for campo in ["pecas", "vinculos", "depoisPecas", "depoisVinculos"] {
+            casos.push((format!("{nome}: sem {campo}"), lote_id, "antes_json", sem(campo)));
+            let vazio: Estrago = Box::new(move |v| v[campo] = json!({}));
+            casos.push((format!("{nome}: {campo} vazio"), lote_id, "antes_json", vazio));
+        }
+        let ligacoes: Estrago = Box::new(|v| {
+            v["vinculos"] = json!({});
+            v["depoisVinculos"] = json!({});
+        });
+        casos.push((format!("{nome}: nenhuma ligação"), lote_id, "antes_json", ligacoes));
+    }
+    for campo in ["ativo", "codigoBarras", "atualizadoEm", "gtins"] {
+        for (mapa, pid) in [("pecas", &q), ("depoisPecas", &q), ("depoisPecas", &criada)] {
+            let (pid, tirar) = (pid.clone(), sem(campo));
+            let nome = format!("{mapa}: a peça sem {campo}");
+            casos.push((nome, &novas, "antes_json", Box::new(move |v| tirar(&mut v[mapa][pid.as_str()]))));
+        }
+    }
+    let pid = q.clone();
+    let gtins: Estrago = Box::new(move |v| v["pecas"][pid.as_str()]["gtins"] = json!([1]));
+    casos.push(("um GTIN que não é texto".into(), &novas, "antes_json", gtins));
+    for campo in ["codigo", "produtoId", "fator"] {
+        for mapa in ["vinculos", "depoisVinculos"] {
+            let (chave, tirar) = (format!("{}\t{}", base.f, texto::compactar("CF-1")), sem(campo));
+            let nome = format!("{mapa}: a ligação sem {campo}");
+            casos.push((nome, &escolhas, "antes_json", Box::new(move |v| tirar(&mut v[mapa][chave.as_str()]))));
+        }
+    }
+
+    let mut furos = Vec::new();
+    let mut conferir = |base: &mut Base, caso: &str, lote_id: &str| {
+        let botao = lote::pode_desfazer(base.c(), lote_id).unwrap();
+        let (r, mudou) = tentar_desfazer(base, lote_id);
+        let resposta = r.map(|_| "disse que desfez".to_string()).unwrap_or_else(|e| erro_campo(e).1);
+        if resposta != REGISTRO_INCOMPLETO || mudou || botao {
+            furos.push(format!("{caso}: {resposta} (mudou: {mudou}, botão: {botao})"));
+        }
+    };
+    for (caso, lote_id, coluna, estragar) in &casos {
+        let bom: String = base
+            .c()
+            .query_row(&format!("SELECT {coluna} FROM xml_lote WHERE id = ?1"), [lote_id], |l| l.get(0))
+            .unwrap();
+        let mut ruim: Value = serde_json::from_str(&bom).unwrap();
+        estragar(&mut ruim);
+        let trocar = |base: &Base, v: &str| {
+            base.c().execute(&format!("UPDATE xml_lote SET {coluna} = ?2 WHERE id = ?1"), [lote_id, v]).unwrap();
+        };
+        trocar(&base, &ruim.to_string());
+        conferir(&mut base, caso, lote_id);
+        trocar(&base, &bom);
+    }
+    // O item do lote que sumiu (sem o do descarte, desfazer nem pediria o gerente).
+    for id in [&n1, &d] {
+        let tirar = format!(
+            "CREATE TEMP TABLE item AS SELECT * FROM xml_lote_item WHERE pendencia_id = '{id}';
+             DELETE FROM xml_lote_item WHERE pendencia_id = '{id}';"
+        );
+        base.c().execute_batch(&tirar).unwrap();
+        conferir(&mut base, &format!("sem o item {id}"), &novas);
+        base.c().execute_batch("INSERT INTO xml_lote_item SELECT * FROM item; DROP TABLE item;").unwrap();
+    }
+    assert!(furos.is_empty(), "{} de {}: {furos:#?}", furos.len(), casos.len() + 2);
+
+    // Com o registro inteiro, os dois se desfazem.
+    let r = desfazer(&mut base, &novas).unwrap();
+    assert_eq!((r.pendencias, r.pecas_apagadas), (4, 1), "{r:?}");
+    let r = desfazer(&mut base, &escolhas).unwrap();
+    assert_eq!((r.pendencias, r.ligacoes), (1, 1), "{r:?}");
+    for id in [&a, &n1, &n2, &j, &d] {
+        assert_eq!(situacao(base.c(), id), "pendente", "{id}");
+    }
+    assert_eq!(dono_do_codigo(&base, "CF-1").as_deref(), Some(q.as_str()), "o código volta para a Q");
+}
+
+/// Troca o registro do lote pelo estragado, pede para desfazer e devolve o registro ao lugar. A resposta, e se mudou algo.
+fn desfazer_com(base: &mut Base, lote_id: &str, estragar: impl Fn(&mut Value)) -> (String, bool) {
+    let trocar = |base: &Base, v: &str| {
+        base.c().execute("UPDATE xml_lote SET antes_json = ?2 WHERE id = ?1", [lote_id, v]).unwrap();
+    };
+    let bom: String =
+        base.c().query_row("SELECT antes_json FROM xml_lote WHERE id = ?1", [lote_id], |l| l.get(0)).unwrap();
+    let mut ruim: Value = serde_json::from_str(&bom).unwrap();
+    estragar(&mut ruim);
+    trocar(base, &ruim.to_string());
+    let (r, mudou) = tentar_desfazer(base, lote_id);
+    trocar(base, &bom);
+    (r.map(|_| "disse que desfez".to_string()).unwrap_or_else(|e| erro_campo(e).1), mudou)
+}
+
+fn outro_fornecedor(base: &Base) -> String {
+    let mut ff = pessoas::ficha_nova(base.c(), "fornecedor").unwrap();
+    ff.nome = "Outra Distribuidora".into();
+    pessoas::salvar(base.c(), base.d(), &base.u, &ff).unwrap()
+}
+
+/// O CNPJ sai do cadastro da F e passa para o outro (vazio: não fica em nenhum).
+fn passar_o_documento(base: &Base, para: &str) {
+    let documento: String =
+        base.c().query_row("SELECT documento FROM pessoa WHERE id = ?1", [&base.f], |l| l.get(0)).unwrap();
+    base.c().execute("UPDATE pessoa SET documento = '' WHERE id = ?1", [&base.f]).unwrap();
+    base.c().execute("UPDATE pessoa SET documento = ?2 WHERE id = ?1", [para, &documento]).unwrap();
+}
+
+/// Um lote que liga duas pendências, com o mesmo código e de dois fornecedores, à P e à Q.
+fn lote_de_dois_fornecedores(base: &mut Base) -> (String, String, String) {
+    let q = base.q.clone();
+    lote_de_dois_fornecedores_em(base, &q)
+}
+
+fn lote_de_dois_fornecedores_em(base: &mut Base, segunda: &str) -> (String, String, String) {
+    let f2 = outro_fornecedor(base);
+    let a = pend("a", "7890", "Pastilha de freio").gravar(base);
+    let b = pend("b", "7890", "Filtro de ar").gravar_em(base.c(), &f2);
+    let mut p = pedido(base.c(), "novas");
+    p.ligacoes.insert(a, base.p.clone());
+    p.ligacoes.insert(b, segunda.to_string());
+    let lote_id = aplicar(base, &p).unwrap().lote_id;
+    (lote_id, format!("{}\t7890", base.f), format!("{f2}\t7890"))
+}
+
+#[test]
+fn t099_a_ligacao_e_do_fornecedor_com_o_codigo() {
+    // 024 T011 (a sobra da volta anterior): a conferência olhava só o código. Sem a ligação do 1º fornecedor no
+    // registro, a do 2º, com o mesmo código, passava por ela: o lote ficava "desfeito" com o código na peça.
+    let mut base = base();
+    let (lote_id, do_1, do_2) = lote_de_dois_fornecedores(&mut base);
+    for chave in [&do_1, &do_2] {
+        let (r, mudou) = desfazer_com(&mut base, &lote_id, |v| {
+            for mapa in ["vinculos", "depoisVinculos"] {
+                v[mapa].as_object_mut().unwrap().remove(chave).unwrap();
+            }
+        });
+        assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "sem {chave:?}");
+    }
+    let r = desfazer(&mut base, &lote_id).unwrap();
+    assert_eq!((r.pendencias, r.ligacoes), (2, 2), "com o registro inteiro: {r:?}");
+
+    // As duas na mesma peça, e a do 1º mudou depois do lote: a do 2º também não passa por ela.
+    let mut base = self::base();
+    let segunda = base.p.clone();
+    let (lote_id, do_1, _) = lote_de_dois_fornecedores_em(&mut base, &segunda);
+    let sql = "UPDATE produto_fornecedor SET produto_id = ?1 WHERE fornecedor_id = ?2";
+    base.c().execute(sql, [&base.q, &base.f]).unwrap();
+    let (r, mudou) = desfazer_com(&mut base, &lote_id, |v| {
+        for mapa in ["vinculos", "depoisVinculos"] {
+            v[mapa].as_object_mut().unwrap().remove(&do_1).unwrap();
+        }
+    });
+    assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "com a ligação do 1º mudada");
+}
+
+#[test]
+fn t099_o_cadastro_do_fornecedor_que_mudou_nao_impede_o_desfazer() {
+    // A pendência sem o fornecedor gravado o acha pelo documento. Se o documento saiu do cadastro dele depois, ou
+    // passou para outro, a conferência fica com o código e a peça: o registro não está incompleto.
+    for passou in [false, true] {
+        let mut base = base();
+        let a = pend("a", "7890", "Pastilha de freio").gravar(&base);
+        base.c().execute("UPDATE xml_pendencia_identificacao SET fornecedor_id = NULL WHERE id = ?1", [&a]).unwrap();
+        let b = pend("b", "1234", "Filtro de ar").gravar(&base);
+        let mut p = pedido(base.c(), "novas");
+        p.ligacoes.insert(a, base.p.clone());
+        p.ligacoes.insert(b, base.p.clone());
+        let lote_id = aplicar(&mut base, &p).unwrap().lote_id;
+        assert_eq!(dono_do_codigo(&base, "7890").as_ref(), Some(&base.p));
+        let outro = if passou { outro_fornecedor(&base) } else { String::new() };
+        passar_o_documento(&base, &outro);
+        // Fica a do outro código, na mesma peça.
+        let chave = format!("{}\t7890", base.f);
+        let (r, mudou) = desfazer_com(&mut base, &lote_id, |v| {
+            for mapa in ["vinculos", "depoisVinculos"] {
+                v[mapa].as_object_mut().unwrap().remove(&chave).unwrap();
+            }
+        });
+        assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "passou para outro: {passou}");
+        let r = desfazer(&mut base, &lote_id).unwrap();
+        assert_eq!((r.pendencias, r.ligacoes), (2, 2), "passou para outro: {passou}: {r:?}");
+        assert_eq!(dono_do_codigo(&base, "7890"), None);
+    }
+}
+
+#[test]
+fn t099_a_ligacao_do_fornecedor_achado_pelo_documento_tambem_e_do_par() {
+    // Como no teste do par, com a pendência do 1º fornecedor sem ele gravado. Na mesma peça ou em outra, a ligação do 2º
+    // não passa pela do 1º, nem quando o CNPJ do 1º passa para o cadastro do 2º.
+    for na_mesma_peca in [false, true] {
+        let mut base = base();
+        let segunda = if na_mesma_peca { base.p.clone() } else { base.q.clone() };
+        let (lote_id, do_1, do_2) = lote_de_dois_fornecedores_em(&mut base, &segunda);
+        base.c().execute("UPDATE xml_pendencia_identificacao SET fornecedor_id = NULL WHERE id = 'a'", []).unwrap();
+        let sem_a_do_1 = |v: &mut Value| {
+            for mapa in ["vinculos", "depoisVinculos"] {
+                v[mapa].as_object_mut().unwrap().remove(&do_1).unwrap();
+            }
+        };
+        let (r, mudou) = desfazer_com(&mut base, &lote_id, sem_a_do_1);
+        assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "na mesma peça: {na_mesma_peca}");
+        if !na_mesma_peca {
+            passar_o_documento(&base, do_2.split_once('\t').unwrap().0);
+            let (r, mudou) = desfazer_com(&mut base, &lote_id, sem_a_do_1);
+            assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "com o CNPJ no 2º");
+        }
+        let r = desfazer(&mut base, &lote_id).unwrap();
+        assert_eq!((r.pendencias, r.ligacoes), (2, 2), "com o registro inteiro: {r:?}");
+        assert_eq!(dono_do_codigo(&base, "7890"), None);
+    }
+}
+
+#[test]
+fn t099_o_antes_e_o_depois_tem_as_mesmas_ligacoes() {
+    let mut base = base();
+    // O código já era da P: o lote o conferiu e não o mudou. Falta no "antes" e está no "depois".
+    ligar(&base, "JL-1", &base.p.clone());
+    pend("jl", "JL-1", "Rolamento da roda").gtin(&ean("789100000455")).gravar(&base);
+    let p = pedido(base.c(), "certezas");
+    let certezas = aplicar(&mut base, &p).unwrap().lote_id;
+    assert_eq!(resultado_do_item(&base, "jl"), "ja_ligado");
+    let (r, mudou) = desfazer_com(&mut base, &certezas, |v| v["vinculos"] = json!({}));
+    assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "uma ligação a menos no antes");
+    desfazer(&mut base, &certezas).unwrap();
+    // A mesma quantidade, mas o "depois" é de outra ligação: a deste lote voltaria sem ninguém ver se ela mudou.
+    let (escolhas, do_1, _) = lote_de_dois_fornecedores(&mut base);
+    let (r, mudou) = desfazer_com(&mut base, &escolhas, |v| {
+        let depois = v["depoisVinculos"].as_object_mut().unwrap();
+        depois.remove(&do_1).unwrap();
+        depois.insert(format!("{do_1}x"), Value::Null);
+    });
+    assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "o depois de outra ligação");
+    desfazer(&mut base, &escolhas).unwrap();
+}
+
+#[test]
+fn t011_o_lote_que_nao_mudou_a_ligacao_acompanha_a_volta_dela() {
+    // Dois lotes de certezas conferiram a ligação, sem mudá-la. Depois, o código passou para a outra peça e voltou.
+    let mut base = base();
+    ligar(&base, "JL-1", &base.p.clone());
+    base.c().execute("UPDATE produto_fornecedor SET atualizado_em = '2026-12-01T09:00:00Z'", []).unwrap();
+    let mut certezas = Vec::new();
+    for id in ["jl-1", "jl-2"] {
+        pend(id, "JL-1", "Rolamento da roda").gtin(&ean("789100000455")).gravar(&base);
+        let p = pedido(base.c(), "certezas");
+        certezas.push(aplicar(&mut base, &p).unwrap().lote_id);
+        assert_eq!(resultado_do_item(&base, id), "ja_ligado");
+    }
+    let outra = importar::ResolverPendencia {
+        id: pend("outra", "JL-1", "Correia dentada").gravar(&base),
+        acao: "ligar".into(),
+        produto_id: base.q.clone(),
+        ..Default::default()
+    };
+    let outra = lote::resolver_uma(base.c(), base.d(), &base.u, &outra).unwrap().lote_id;
+    assert_eq!(dono_do_codigo(&base, "JL-1").as_ref(), Some(&base.q));
+    assert!(!lote::pode_desfazer(base.c(), &certezas[1]).unwrap(), "o código está na outra peça");
+    assert_eq!(desfazer(&mut base, &outra).unwrap().ligacoes, 1);
+    for lote_id in certezas.iter().rev() {
+        let r = desfazer(&mut base, lote_id).unwrap();
+        assert_eq!((r.pendencias, r.ligacoes), (1, 0), "{r:?}");
+    }
+    assert_eq!(dono_do_codigo(&base, "JL-1").as_ref(), Some(&base.p));
+}
+
+#[test]
+fn t011_o_registro_da_pendencia_resolvida_sozinha_e_conferido() {
+    let mut base = base();
+    let a = pend("a", "ERR-1", "Bomba de agua").gtin(&ean("789100000477")).gravar(&base);
+    let pedido = importar::ResolverPendencia {
+        id: a.clone(),
+        acao: "nova".into(),
+        nome: "Bomba d'água".into(),
+        codigo_fornecedor: "CERTO-1".into(),
+        corrigir: true,
+        ..Default::default()
+    };
+    let feita = lote::resolver_uma(base.c(), base.d(), &base.u, &pedido).unwrap();
+    let (lote_id, criada) = (feita.lote_id, feita.produto_id);
+    assert_eq!(dono_do_codigo(&base, "CERTO-1").as_ref(), Some(&criada));
+    let sem = |campo: &'static str| move |v: &mut Value| drop(v.as_object_mut().unwrap().remove(campo).unwrap());
+    type Estrago = Box<dyn Fn(&mut Value)>;
+    let mut casos: Vec<(&str, Estrago)> = vec![
+        ("sem a parte da nota", Box::new(sem("daNota"))),
+        ("sem a pendência", Box::new(|v| v["daNota"] = json!({}))),
+        (
+            "sem a ligação do código corrigido",
+            Box::new(|v| {
+                v["vinculos"] = json!({});
+                v["depoisVinculos"] = json!({});
+            }),
+        ),
+    ];
+    for campo in ["codigo", "gtins", "ligado"] {
+        casos.push((campo, Box::new(move |v| sem(campo)(&mut v["daNota"]["a"]))));
+    }
+    for (caso, estragar) in &casos {
+        let (r, mudou) = desfazer_com(&mut base, &lote_id, estragar);
+        assert_eq!((r.as_str(), mudou), (REGISTRO_INCOMPLETO, false), "{caso}");
+    }
+    let r = desfazer(&mut base, &lote_id).unwrap();
+    assert_eq!((r.pendencias, r.pecas_apagadas, r.ligacoes), (1, 1, 1), "{r:?}");
 }
 
 fn destino_de(c: &Connection, id: &str) -> Destino {

@@ -203,10 +203,10 @@ jobs:
           "$A" --appimage-extract > /dev/null 2>&1
           B=$(find squashfs-root -type f -name rustinho | head -1)
           test -n "$B" || { echo "o rustinho não está dentro do AppImage" | tee -a verificacao/relatorio.txt; exit 1; }
-          # (grep -c sai com 1 quando conta 0: o "|| true" evita que o bash -e da CI pare aqui.)
-          n=$(strings -a "$B" | grep -c -E 'teste-cartao-codigo|teste-destino-salvar|RUSTINHO_TESTE_PRINT' || true)
-          echo "modo de teste no programa: $n (deve ser 0)" | tee -a verificacao/relatorio.txt
-          test "$n" = 0 || exit 1
+          # R2.8 (R6): a guarda só aprova depois de ler o programa inteiro (o roteiro explica). Sem "| tee": ele
+          # esconderia a saída dela.
+          bash .github/scripts/guarda_modo_de_teste.sh "$B" >> verificacao/relatorio.txt || { tail -n 1 verificacao/relatorio.txt; exit 1; }
+          tail -n 1 verificacao/relatorio.txt
           rm -rf squashfs-root
           Xvfb :99 -screen 0 1440x900x24 $(python3 app/testes/tela_virtual.py) &
           sleep 2

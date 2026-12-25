@@ -111,16 +111,7 @@ pub fn contar_em_disputa(conn: &Connection) -> Resultado<i64> {
 /// motivo. A pendência sai da lista (importar um ano de notas não deixa milhares dela para sempre), e o que ela
 /// dizia (fornecedor, código, descrição, nota) fica no registro, com o motivo e quem descartou. Quem pode: o
 /// gerente (DP-13, alternativa recomendada; a permissão é conferida no comando).
-pub(crate) fn descartar(
-    conn: &Connection,
-    dispositivo: &str,
-    usuario_id: &str,
-    id: &str,
-    motivo: &str,
-) -> Resultado<()> {
-    descartar_no_lote(conn, dispositivo, usuario_id, id, motivo, None)
-}
-
+///
 /// 016 T032 (D27): o descarte não apaga mais a pendência: ela fica `'descartada'`, LEMBRADA (a mesma não volta na
 /// próxima nota, veja [`registrar_pendencia_xml`]), com quem, onde, o motivo e o lote (o desfazer a traz de volta). O
 /// item da compra não é decidido (T2-5). A auditoria é a de sempre.
@@ -367,6 +358,31 @@ pub(crate) fn reabrir_do_lote(conn: &Connection, id: &str, lote_id: &str, dispos
           WHERE id = ?1 AND lote_id = ?2",
         params![id, lote_id, dispositivo],
     )?)
+}
+
+/// 024 T011: as pendências que têm o número deste lote.
+pub(crate) fn do_lote(conn: &Connection, lote_id: &str) -> Resultado<Vec<String>> {
+    let mut stmt = conn.prepare_cached("SELECT id FROM xml_pendencia_identificacao WHERE lote_id = ?1 ORDER BY id")?;
+    let ids = stmt.query_map([lote_id], |l| l.get(0))?.collect::<Result<_, _>>()?;
+    Ok(ids)
+}
+
+/// 024 T011: o código do fornecedor e os GTINs como estão gravados na pendência: a peça nova com a identificação corrigida
+/// troca os dois ([`marcar_resolvida_com_correcao`]), e o desfazer os devolve.
+pub(crate) fn identificacao(conn: &Connection, id: &str) -> Resultado<Option<(String, String)>> {
+    Ok(conn
+        .query_row("SELECT codigo_fornecedor, gtins_json FROM xml_pendencia_identificacao WHERE id = ?1", [id], |l| {
+            Ok((l.get(0)?, l.get(1)?))
+        })
+        .optional()?)
+}
+
+pub(crate) fn voltar_identificacao(conn: &Connection, id: &str, codigo: &str, gtins_json: &str) -> Resultado<()> {
+    conn.execute(
+        "UPDATE xml_pendencia_identificacao SET codigo_fornecedor = ?2, gtins_json = ?3 WHERE id = ?1",
+        params![id, codigo, gtins_json],
+    )?;
+    Ok(())
 }
 
 /// 016 T032 (D5): as irmãs (as pendentes do mesmo fornecedor, código e descrição) fechadas pelo lote, com o lote. O

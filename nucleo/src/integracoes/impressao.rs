@@ -394,6 +394,15 @@ pub fn caixa(conn: &Connection, sessao_id: &str) -> Resultado<String> {
             r.recebido_depois_total
         ));
     }
+    if r.chegando > 0 {
+        h.push_str(&format!(
+            "<p class=\"nota\" style=\"margin-top:8pt\">Ainda chegando de outro computador: {} {} (R$ {}), fora da \
+             conferência do dinheiro.</p>",
+            r.chegando,
+            if r.chegando == 1 { "venda" } else { "vendas" },
+            r.chegando_total
+        ));
+    }
     if !depois.is_empty() {
         h.push_str(&format!(
             "<p class=\"nota\" style=\"margin-top:8pt\">Chegou depois do fechamento: {}, fora da conferência do dinheiro.</p>",

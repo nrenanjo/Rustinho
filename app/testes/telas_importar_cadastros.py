@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Roteiro de tela do lote 2 da fase 4: "Trazer cadastros".
+"""Roteiro de tela do lote 2 da fase 4: "Importar cadastros por XML".
 
 Abre o Rustinho de verdade numa tela virtual (Xvfb), com uma pasta pessoal
 temporária (a nota de compra de exemplo e a nota de venda da loja em Downloads),
@@ -11,8 +11,12 @@ e confere pelos textos da tela e pelo banco:
     3. com a senha, escolhe e a prévia lê (a chamada protegida passa) sem uma
        segunda senha;
     4. o gerente não vê o pedido;
-    5. as pendências abrem sem senha, agora no assistente (TelaPendenciasXml):
-       a aba de pendências da janelinha não existe mais (T038 da 016, D22).
+    5. pela faixa de Peças, as pendências abrem sem senha, no assistente
+       (TelaPendenciasXml), e a janelinha da importação não abre junto.
+  024 T119 (decisão do dono de 19/12, que vence a D22)
+    7. pelo Importar XML, a janelinha tem a aba "Pendências de identificação ·
+       1": o mesmo item, com as peças parecidas; o Enter na candidata resolve,
+       num lote de uma pendência só, que o assistente também desfaz.
   A07 (item 06), migrado na T038 da 016 para o assistente
     6. ligar o item à peça desativada ("Vale o código do fornecedor", sem
        "Reativar") é recusado com a mensagem "está desativada. Reative a peça ou
@@ -53,7 +57,7 @@ base.TELA = os.environ.get("RUSTINHO_TELA", ":84")
 nav.TELA = base.TELA
 TELA = base.TELA
 NOTA_LOJA = os.path.join(RAIZ, "nucleo", "tests", "pki", "xml", "venda_da_loja_sem_protocolo.xml")
-PEDIDO_DA_TELA = "Trazer cadastros: só o gerente pode"
+PEDIDO_DA_TELA = "Importar cadastros: autorize o acesso"
 PEDIDO_SENHA = "Senha do gerente"
 
 
@@ -161,7 +165,7 @@ def main():
             xdo("key", "Escape")
             time.sleep(1.5)
             f = r.foto("-2")
-            ok("2: desistindo, a tela fecha", not r.tem("Trazer cadastros pelo XML") and not r.tem(PEDIDO_DA_TELA), f)
+            ok("2: desistindo, a tela fecha", not r.tem("Importar cadastros por XML") and not r.tem(PEDIDO_DA_TELA), f)
             ok("2: nada foi lido nem gravado", um(pasta, "SELECT COUNT(*) FROM auditoria WHERE acao = 'gerente.liberar'") == 0, f)
         finally:
             r.fechar()
@@ -177,6 +181,10 @@ def main():
             # A prévia (consulta do gerente, T-2) passou com a senha da tela: mostra o
             # que leu (as notas de teste aparecem como ignoradas; veja a nota acima).
             ok("3: a prévia leu com a senha da tela", r.esperar("arquivos ignorados"), r.foto("-2"))
+            # 024 T118: sem nota nenhuma, ela para no passo da leitura, diz isso e não oferece cadastrar.
+            ok("3: sem nota que sirva, diz e oferece escolher outros arquivos",
+               r.tem("Não encontrei nenhuma nota nestes arquivos.") and r.tem("Escolher outros arquivos")
+               and not r.tem("Ver prévia"), r.foto("-2a"))
             ok("3: sem uma segunda senha", not r.tem("Senha do gerente"), r.foto("-2b"))
             ok("3: uma liberação só, a da tela",
                um(pasta, "SELECT COUNT(*) FROM auditoria WHERE acao = 'gerente.liberar' AND detalhes LIKE '%nesta tela%'") == 1)
@@ -200,7 +208,7 @@ def main():
         rolamento = um(pasta, "SELECT id FROM produto WHERE nome = 'ROLAMENTO RODA TRASEIRA 32206'")
         pastilha = um(pasta, "SELECT id FROM produto WHERE nome = 'Pastilha de freio'")
         fornecedor = um(pasta, "SELECT id FROM pessoa WHERE documento = '11222333000181'")
-        por_fora(pasta, "INSERT INTO xml_pendencia_identificacao (id, fornecedor_id, fornecedor_documento, fornecedor_nome,"
+        pendencia = ("INSERT INTO xml_pendencia_identificacao (id, fornecedor_id, fornecedor_documento, fornecedor_nome,"
                         " chave_nfe, numero_nfe, emissao_nfe, codigo_fornecedor, codigo_compacto, gtin_comercial,"
                         " origem_comercial, gtin_tributavel, origem_tributavel, gtins_json, descricao, descricao_compacta,"
                         " ncm, cest, cfop, unidade, origem_fiscal, cst_icms, cst_pis, quantidade, valor_unitario, motivo,"
@@ -208,8 +216,8 @@ def main():
                         f"'{fornecedor}', '11222333000181', 'DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA', '', '1', '2026-11-01',"
                         " 'FAG-32206', 'fag32206', '7891234567895', 'cEAN', '', '', '[]', 'ROLAMENTO RODA TRASEIRA 32206',"
                         " 'rolamentorodatraseira32206', '84822010', '', '5102', 'PC', 0, '00', '01', 1000, 5000,"
-                        f" 'conflito_gtin_fornecedor', '[\"{rolamento}\",\"{pastilha}\"]', 'pendente', '2026-11-12T00:00:00Z');"
-                        " UPDATE produto SET ativo = 0 WHERE nome = 'Pastilha de freio';")
+                        f" 'conflito_gtin_fornecedor', '[\"{rolamento}\",\"{pastilha}\"]', 'pendente', '2026-11-12T00:00:00Z');")
+        por_fora(pasta, pendencia + " UPDATE produto SET ativo = 0 WHERE nome = 'Pastilha de freio';")
         r = nav.Rustinho(pasta, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "5-6-pendencias", casa)
         try:
             r.entrar("Bia")
@@ -218,8 +226,8 @@ def main():
             f = r.foto("-1")
             ok("5: as pendências abrem sem senha, no assistente", abriu and not r.tem(PEDIDO_DA_TELA)
                and not r.tem(PEDIDO_SENHA), f)
-            ok("5: a aba \"Pendências de identificação XML\" da janelinha não existe mais",
-               not r.tem("Trazer cadastros pelo XML") and linha_do_despejo(r, "GEO:abaPendencias:") is None, f)
+            ok("5: a faixa abre o assistente, e não a janelinha da importação",
+               not r.tem("Importar cadastros por XML") and linha_do_despejo(r, "GEO:abaPendencias:") is None, f)
             # 6: o conflito (o GTIN aponta o rolamento; o FAG-32206, a Pastilha desativada) vira uma escolha.
             ok("6: o conflito aparece como 1 escolha", r.tem("1 precisa da sua escolha"), f)
             clicar_obj(r, "botaoComecarEscolhas")
@@ -255,6 +263,35 @@ def main():
             ok("6: o FAG-32206 passou para o rolamento",
                [x[0] for x in nav.banco(pasta, "SELECT produto_id FROM produto_fornecedor WHERE codigo = 'FAG-32206'")]
                == [rolamento])
+        finally:
+            r.fechar()
+
+        # -------- 7 (024 T119): a mesma pendência, pela aba da importação --------
+        loja_nova(cenario_p)
+        por_fora(pasta, pendencia)
+        r = nav.Rustinho(pasta, "TelaPecas", {}, fotos, "7-aba", casa)
+        try:
+            r.entrar("Ana")
+            ok("7: Importar XML", r.clicar("Importar XML"), r.foto("-0"))
+            na_aba = r.esperar("Pendências de identificação · 1") and r.clicar("Pendências de identificação · 1")
+            mostrou = na_aba and r.esperar("Abrir pendência")
+            f = r.foto("-1")
+            ok("7: a aba mostra o item que espera", mostrou and r.tem("ROLAMENTO RODA TRASEIRA 32206"), f)
+            time.sleep(0.6)
+            xdo("key", "Return")
+            abriu = r.esperar("Peças candidatas no cadastro")
+            f = r.foto("-2")
+            ok("7: aberto, com as peças parecidas e os outros caminhos",
+               abriu and r.tem("Usar dados do XML") and r.tem("Descartar") and r.tem("Escolher peça existente"), f)
+            ok("7: abrir não decide nada", um(pasta, "SELECT COUNT(*) FROM xml_lote") == 0)
+            time.sleep(0.6)
+            xdo("key", "Return")
+            resolveu = esperar_ate(lambda: um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao"
+                                                     " WHERE situacao = 'pendente'") == 0, 10)
+            f = r.foto("-3")
+            ok("7: associar resolve, num lote só dela, sem senha",
+               resolveu and um(pasta, "SELECT COUNT(*) FROM xml_lote") == 1 and not r.tem(PEDIDO_SENHA), f)
+            ok("7: e a aba fica vazia", r.esperar("Nenhuma pendência"), f)
         finally:
             r.fechar()
     finally:

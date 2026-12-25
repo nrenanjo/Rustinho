@@ -21,6 +21,42 @@ ColumnLayout {
     property bool restaurando: false
     property bool conectando: false
 
+    // Os três ajustes como estão gravados. O que a pessoa mudou e ainda não salvou fica no campo.
+    RascunhoDaTela.ComparacaoDaFicha { id: gravados }
+    readonly property var campos: ({ pasta: pasta, hora: hora, dias: dias })
+    readonly property bool mudou: gravados.mudou({ pasta: pasta.texto, hora: hora.texto, dias: dias.texto })
+
+    // Põe nos campos o que está gravado. A releitura (de 1,5 em 1,5 s durante um backup) não toca no que a pessoa mudou;
+    // `todos`: também esses, depois de salvar ou de descartar.
+    function mostrarAjustes(todos) {
+        const agora = { pasta: b.pasta, hora: b.hora, dias: b.dias }
+        const antes = gravados.base
+        for (const k in campos) {
+            if (todos === true || !antes || (agora[k] !== antes[k] && gravados.iguais(antes[k], campos[k].texto, k)))
+                campos[k].texto = agora[k]
+        }
+        gravados.fixar(agora)
+    }
+    function descartar() {
+        pasta.erro = ""; hora.erro = ""; dias.erro = ""
+        if (b)
+            mostrarAjustes(true)
+    }
+
+    // Com ajuste por salvar, esta parte continua montada enquanto a pessoa olha outra; ao voltar, a situação é relida.
+    property bool saiuDeVista: false
+    onVisibleChanged: {
+        if (!visible) {
+            saiuDeVista = b !== null
+        } else if (saiuDeVista) {
+            saiuDeVista = false
+            // A lista do Google Drive é a de antes, e buscá-la segura a janela (sem internet, por até um minuto): volta a mostrar
+            // os deste computador, que estão em dia, e tocar no Google Drive busca de novo.
+            onde = "computador"
+            carregar()
+        }
+    }
+
     function carregar() {
         const r = Api.chamar("backup_ler")
         if (!r.ok) {
@@ -41,27 +77,30 @@ ColumnLayout {
                 janela.avisar("O backup não deu certo: " + b.situacao.erro, "erro")
             else if (b.nuvem && b.situacao.nuvemErro)
                 janela.avisar("Backup feito no computador, mas não foi para o Google Drive: " + b.situacao.nuvemErro, "erro")
-            else
+            else {
                 janela.avisar("Backup feito e conferido.", "ok")
+                if (onde === "nuvem" && b.nuvem)
+                    buscarNuvem(true)
+            }
         }
-        pasta.texto = b.pasta
-        hora.texto = b.hora
-        dias.texto = b.dias
+        mostrarAjustes()
     }
 
-    function salvar() {
+    // O "Salvar" daqui: quem mostra esta parte grava (chama salvar) e diz o que falta nas outras.
+    signal querSalvar()
+    // `depois(salvou)`: opcional, para quem está salvando mais de uma parte.
+    function salvar(depois) {
         pasta.erro = ""; hora.erro = ""; dias.erro = ""
         janela.chamarGerente("backup_salvar", { pasta: pasta.texto, hora: hora.texto, dias: dias.texto }, r => {
             if (r.ok) {
                 b = r.dados
+                mostrarAjustes(true)
                 janela.avisar("Ajustes do backup salvos.", "ok")
-                return
-            }
-            const campos = { pasta: pasta, hora: hora, dias: dias }
-            if (campos[r.campo])
+            } else if (campos[r.campo]) {
                 campos[r.campo].erro = r.erro
-            else
-                janela.avisar(r.erro, "erro")
+            }
+            // Quem não é gerente e fechou a senha: a recusa é a do gerente. O erro que não é de um campo, quem salva diz.
+            depois(r.ok, r.campo === "gerente" || r.campo === "precos", campos[r.campo] ? "" : r.erro)
         })
     }
 
@@ -98,7 +137,9 @@ ColumnLayout {
                          }), "perigo")
     }
 
-    function buscarNuvem() {
+    // `deNovo`: a lista já está à vista e se põe em dia sozinha, porque um backup daqui acabou de ir para lá. Sem resposta,
+    // fica a que estava. De tempos em tempos, ou ao voltar a esta parte, não: a busca segura a janela enquanto dura.
+    function buscarNuvem(deNovo) {
         onde = "nuvem"
         buscandoNuvem = true
         Qt.callLater(() => {
@@ -106,8 +147,10 @@ ColumnLayout {
             buscandoNuvem = false
             if (r.ok)
                 nuvem = r.dados
-            else {
+            else if (deNovo !== true) {
+                // Sem a lista, volta a mostrar os deste computador: tocar de novo no Google Drive tenta outra vez.
                 nuvem = []
+                onde = "computador"
                 janela.avisar(r.erro, "erro")
             }
         })
@@ -369,6 +412,8 @@ ColumnLayout {
                 }
             }
             Botao {
+                // O lugar dele para os roteiros (GEO:).
+                objectName: "fazerBackupAgora"
                 text: secao.b && secao.b.ocupado ? "Aguarde…" : "Fazer backup agora"
                 icone: "check"
                 enabled: !!secao.b && !secao.b.ocupado
@@ -629,7 +674,7 @@ ColumnLayout {
                 tipo: "secundario"
                 icone: "check"
                 Layout.alignment: Qt.AlignBottom
-                onClicked: secao.salvar()
+                onClicked: secao.querSalvar()
             }
         }
         Nota {
@@ -653,6 +698,7 @@ ColumnLayout {
             spacing: 12
             Layout.fillWidth: true
             Pilulas {
+                nome: "Onde o backup está guardado"
                 modelo: [{ id: "computador", nome: "Neste computador" }, { id: "nuvem", nome: "No Google Drive" }]
                 atual: secao.onde
                 visible: !!secao.b && secao.b.drive
@@ -718,8 +764,10 @@ ColumnLayout {
             Layout.fillWidth: true
         }
 
-        Repeater {
-            model: {
+        LinhasDaPagina {
+            spacing: secao.spacing
+            Layout.fillWidth: true
+            modelo: {
                 const lista = secao.onde === "nuvem" ? secao.nuvem : (secao.b ? secao.b.lista : [])
                 return secao.todas ? lista : lista.slice(0, 6)
             }

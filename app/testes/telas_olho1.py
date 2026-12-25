@@ -198,7 +198,7 @@ def main():
         casos = [
             ("compra", "TelaCompra", {"compraId": _compra}, "Custo das peças"),
             ("estoque", "TelaEstoque", {"secao": "comprar"}, "Custo estimado"),
-            ("configuracoes", "TelaConfiguracoes", {"secao": "vendas"}, "Lucro sugerido"),
+            ("configuracoes", "TelaConfiguracoes", {"secao": "vendas"}, "Lucro peça"),
         ]
         for nome, tela, props, titulo in casos:
             r = Rustinho(pasta, tela, props, fotos, f"olho1-{nome}")

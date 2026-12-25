@@ -152,7 +152,9 @@ fn a3_banco_com_defeito_entra_em_modo_seguro_e_nao_grava() {
         ("caixa_fechar", json!({ "contado": "100" })),
         ("pagar_lancar", json!({ "descricao": "Aluguel", "valor": "100", "parcelas": 1, "primeiroVencimento": "" })),
         ("aviso_esconder", json!({ "id": "banco_defeito" })),
+        ("trabalho_motivo_guardar", json!({ "id": "t1", "motivo": "O cliente desistiu" })),
         ("computador_salvar", json!({ "caixa": "Caixa 9" })),
+        ("precos_aplicar", json!({ "acao": "reaplicar", "tabela": 1 })),
     ];
     for (cmd, d) in tentativas {
         let r = chamar(&mut s, cmd, d);
@@ -186,8 +188,7 @@ fn a3_sem_troca_de_dados_com_banco_com_defeito() {
             let g = Banco::abrir(&gdb).unwrap();
             config::gravar(&g.conn, "computador_id", &crate::computador::impressao("outro-pc")).unwrap();
             crate::faixas::conferir_computador(&g.conn, crate::computador::atual().as_deref()).unwrap();
-            crate::faixas::registrar_caixa_novo(&g.conn, crate::computador::atual().as_deref(), Some("Caixa 2"))
-                .unwrap();
+            crate::sync::registrar_caixa_novo(&g.conn, crate::computador::atual().as_deref(), Some("Caixa 2")).unwrap();
             // T006b (D15): na Beta, a cópia troca só depois de aprovada (a identidade do computador novo). Sem isso, a
             // parte "nem entrega" passava porque a cópia nem pedia (o pedido nem saía dela).
             let a = Banco::abrir(&l.db).unwrap();

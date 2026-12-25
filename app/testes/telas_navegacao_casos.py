@@ -37,7 +37,7 @@ mais) e, quando há dinheiro ou dados, que nada é gravado sem um clique.
   9. conferência (9a, 9c, 9d, já feitos na 0.9.17): do Início, "Ver
      duplicatas", "Ver caixas" e "Ver backup" levam à parte certa da
      Simultaneidade, e o "voltar" (Esc) devolve ao Início; o caixa que
-     desiste da senha volta ao Início, sem o "Só o gerente pode" espúrio do
+     desiste da senha volta ao Início, sem o recado espúrio do
      Backup por trás do pedido da senha.
 
 Abre o Rustinho com o ambiente neutro de telas_d09.py (só X11, sem Wayland,
@@ -68,7 +68,7 @@ base.TELA = os.environ.get("RUSTINHO_TELA", ":88")
 TELA = base.TELA
 SENHA = base.SENHA
 # O pedido da senha do gerente para consultar (PedirGerente).
-PEDIDO = "você só consulta"
+PEDIDO = "autorize a consulta"
 
 
 def xdo(*args):
@@ -1112,8 +1112,8 @@ def caso9(placar, fotos):
             r.clicar("Ver backup")
             f = r.foto("-1")
             ok("9d (caixa): pede a senha do gerente", r.esperar(lambda: r.tem(PEDIDO)), f)
-            ok("9d (caixa): sem o \"Só o gerente pode: backup\" por trás da senha",
-               not r.tem("Só o gerente pode: backup"), f)
+            ok("9d (caixa): sem o recado do backup por trás da senha",
+               not r.tem("Só o gerente pode: backup") and not r.tem("Autorize: "), f)
             xdo("key", "Escape")
             ok("9d (caixa): desistir volta ao Início", r.esperar(lambda: r.pilha() == inicio), r.foto("-2"))
         finally:

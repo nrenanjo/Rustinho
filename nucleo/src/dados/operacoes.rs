@@ -41,13 +41,16 @@ pub struct Operacao {
     pub abertura: i64,
     /// Registro efetivamente criado quando a resposta pública não contém o ID.
     pub documento_id: Option<String>,
+    /// O documento que já existia e que a operação reserva: a compra lançada, a venda devolvida.
+    reserva_de: Option<String>,
     pub cliente_id: Option<String>,
     /// QT-1b: o que identifica a operação no aviso quando a resposta não diz (tipo e valor: "Sangria · R$ 5,00").
     pub resumo: String,
     /// F-09 (revisão): o pedido tem um campo de senha preenchido. A senha não entra no resumo do pedido; por isso a
     /// mesma chave com um pedido assim nunca é tomada como "a mesma operação" (seria "ok" sem trocar a senha).
     pub tem_senha: bool,
-    pub(crate) peca_sem_mudanca: bool,
+    /// A ficha foi salva sem mudar nada (peça, pessoa e OS): sem rascunho, não há o que concluir.
+    pub(crate) sem_mudanca: bool,
     reservas: Option<Vec<(String, String)>>,
 }
 
@@ -84,10 +87,11 @@ pub fn identificar(comando: &str, chave_da_tela: &str, usuario_id: &str, dados: 
         pedido: pedido(dados),
         abertura: 0,
         documento_id: None,
+        reserva_de: None,
         cliente_id: dados["clienteId"].as_str().map(str::to_owned),
         resumo: resumo(comando, dados),
         tem_senha: tem_senha(dados),
-        peca_sem_mudanca: false,
+        sem_mudanca: false,
         reservas: None,
     }
 }
@@ -197,10 +201,14 @@ const TIPOS_E_COMANDOS: &[(&str, &[&str])] = &[
     ("compra", &["compra_lancar", "compra_importar"]),
     ("devolucao", &["devolucao_gravar"]),
     ("caixa", &["caixa_fechar"]),
+    // 024 T118: a queda logo depois do Cadastrar não oferece continuar o que já foi feito.
+    ("importacao", &["importar_cadastros"]),
 ];
 
 // Estes atendentes confirmam o efeito e chamam `marcar_feita` na mesma transação. Venda e orçamento já reservam a
-// conclusão no próprio atendente. `compra_importar` confirma cada nota separadamente (fica para a próxima fatia).
+// conclusão no próprio atendente. Os que podem passar de um lote da troca (recebimento, devolução, compra e OS)
+// reservam antes de gravar; o fechamento do caixa manda sempre as mesmas poucas alterações. `compra_importar` confirma
+// cada nota separadamente (fica para a próxima fatia).
 const CONCLUSOES_ATOMICAS: &[&str] = &[
     "produto_salvar",
     "pessoa_salvar",
@@ -216,6 +224,11 @@ const CONCLUSOES_ATOMICAS: &[&str] = &[
 /// Os comandos que concluem o rascunho do tipo (vazio para um tipo desconhecido).
 pub fn comandos_do_tipo(tipo: &str) -> &'static [&'static str] {
     TIPOS_E_COMANDOS.iter().find(|(t, _)| *t == tipo).map(|(_, c)| *c).unwrap_or(&[])
+}
+
+/// Os tipos de rascunho que um comando conclui.
+pub fn tipos_que_se_concluem() -> impl Iterator<Item = &'static str> {
+    TIPOS_E_COMANDOS.iter().map(|(tipo, _)| *tipo)
 }
 
 pub fn trabalho_compartilhado(conn: &Connection, id: &str) -> Resultado<bool> {
@@ -234,7 +247,7 @@ pub fn trabalho_compartilhado(conn: &Connection, id: &str) -> Resultado<bool> {
 /// e o outro computador da loja reconhece a operação já concluída em vez de deixar fazê-la de novo pelo "Continuar".
 /// Chamada por `despacho::marcar_feita`; um comando que não conclui rascunho nenhum não acha linha e não muda nada.
 pub fn marcar_rascunho_concluido(tx: &Connection, op: &Operacao, resposta: &Value) -> Resultado<()> {
-    // O recebimento já passou por todos os controles antes do efeito.
+    // O recebimento, a devolução, a compra e a OS já passaram por todos os controles antes do efeito.
     // Completa exatamente as linhas reservadas por esta transação.
     if let Some(linhas) = &op.reservas {
         let doc =
@@ -267,6 +280,77 @@ pub(crate) fn reservar_recebimento(tx: &Connection, op: &mut Operacao) -> Result
     let mut linhas = vec![];
     publicar(tx, op, &Value::Null, Some(&mut linhas))?;
     op.reservas = Some(linhas);
+    Ok(())
+}
+
+/// A mesma reserva do recebimento, para a devolução, a compra e a OS: chamar antes da primeira gravação da operação.
+/// A troca de dados leva uma operação grande em mais de um lote, e a reserva vai no primeiro: o computador que só
+/// recebeu uma parte já recusa concluir o mesmo rascunho. O `marcar_feita` completa a reserva no fim; se a operação
+/// falhar no meio, a transação desfaz a reserva junto. Sem operação (comando sem chave), não faz nada.
+pub(crate) fn reservar_antes_de_gravar(tx: &Connection, op: Option<&mut Operacao>) -> Resultado<()> {
+    op.map_or(Ok(()), |op| reservar_recebimento(tx, op))
+}
+
+/// O id da reserva de um documento que já existe antes da operação começa por ele, para a procura ser pela chave da
+/// tabela (que só cresce).
+pub(crate) fn inicio_da_reserva(documento_id: &str) -> String {
+    format!("doc-{documento_id}-")
+}
+
+/// A chave, no registro das alterações, é a da reserva de um documento?
+pub(crate) fn chave_de_reserva(chave: &str) -> bool {
+    chave.starts_with("[\"doc-")
+}
+
+/// O documento de uma reserva, pelo id dela (o começo, o documento e um id novo).
+pub(crate) fn documento_da_reserva(id: &str) -> Option<&str> {
+    let (documento, novo) = id.strip_prefix("doc-")?.split_at_checked(id.len().checked_sub(4 + 1 + ID_NOVO)?)?;
+    novo.starts_with('-').then_some(documento)
+}
+
+/// O tamanho de um id novo (`tempo::novo_id`).
+const ID_NOVO: usize = 36;
+
+/// A mesma reserva, para o documento que está na lista de todos e só se conclui uma vez (a compra): outra pessoa, no
+/// outro computador, não tem o rascunho de quem começou. Quem chama confere depois se outra operação já o reservou
+/// (`sync::chegada`).
+pub(crate) fn reservar_documento(tx: &Connection, op: Option<&mut Operacao>, documento_id: &str) -> Resultado<()> {
+    let Some(op) = op else { return Ok(()) };
+    op.documento_id = Some(documento_id.to_string());
+    reservar_sobre(tx, Some(op), documento_id)
+}
+
+/// A mesma reserva, da operação que cria outro documento a partir deste (a devolução de uma venda): o outro computador
+/// sabe de qual venda é a devolução que ainda está chegando.
+pub(crate) fn reservar_sobre(tx: &Connection, op: Option<&mut Operacao>, documento_id: &str) -> Resultado<()> {
+    let Some(op) = op else { return Ok(()) };
+    op.reserva_de = Some(documento_id.to_string());
+    reservar_recebimento(tx, op)
+}
+
+/// Os comandos que desfazem, uma vez só, um documento que está na lista de todos: a devolução, a venda, a compra.
+pub(crate) const DESFAZER_DEVOLUCAO: &str = "devolucao_desfazer";
+pub(crate) const CANCELAR_VENDA: &str = "venda_cancelar";
+pub(crate) const ESTORNAR_COMPRA: &str = "compra_estornar";
+
+/// A reserva da operação que desfaz um documento, com o mesmo começo das outras (veja [`inicio_da_reserva`]): chamar antes
+/// da primeira gravação. Não há rascunho a concluir, então ela já nasce completa, e o `marcar_feita` não mexe nela.
+pub(crate) fn reservar_desfazer(tx: &Connection, op: Option<&Operacao>, documento_id: &str) -> Resultado<()> {
+    let Some(op) = op else { return Ok(()) };
+    tx.execute(
+        "INSERT INTO trabalho_conclusao
+             (id, trabalho_id, comando, operacao_hex, operador_id, documento_id, resumo, resultado, feita_em)
+         VALUES (?1, '', ?2, ?3, ?4, ?5, ?6, json_object('id', ?5), ?7)",
+        params![
+            format!("{}{}", inicio_da_reserva(documento_id), crate::tempo::novo_id()),
+            op.comando,
+            hex_da_operacao(op),
+            op.usuario_id,
+            documento_id,
+            op.resumo,
+            crate::tempo::agora()
+        ],
+    )?;
     Ok(())
 }
 
@@ -309,6 +393,11 @@ fn publicar(
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
         .unwrap_or_else(|| if previas.is_some() { String::new() } else { crate::tempo::novo_id() });
+    let id_da_linha = |reservando: bool| {
+        let documento = op.reserva_de.as_deref().unwrap_or(&efeito_id);
+        let inicio = if reservando && !documento.is_empty() { inicio_da_reserva(documento) } else { String::new() };
+        format!("{inicio}{}", crate::tempo::novo_id())
+    };
     for tipo in tipos {
         // Uma identidade explícita retirada nunca autoriza uma conclusão nova.
         // Sem o campo, a compatibilidade antiga usa a chave.
@@ -490,12 +579,12 @@ fn publicar(
         }
 
         if atomica && candidatos.is_empty() {
-            if tipo == "peca" && op.peca_sem_mudanca {
+            if op.sem_mudanca {
                 // A resposta e a chave continuam disponíveis para repetições locais.
                 tx.execute("UPDATE operacao_feita SET sem_efeito=1 WHERE chave=?1", [&op.chave[..]])?;
                 continue;
             }
-            let reserva = crate::tempo::novo_id();
+            let reserva = id_da_linha(previas.is_some());
             if let Some(v) = previas.as_mut() {
                 v.push((reserva.clone(), String::new()));
             }
@@ -546,7 +635,7 @@ fn publicar(
                 if op.trabalho_id.is_empty() && trabalho_compartilhado(tx, &id)? {
                     return Err(crate::erro::Erro::campo("resumoEsperado", "Abra a versão guardada para confirmar."));
                 }
-                let reserva = crate::tempo::novo_id();
+                let reserva = id_da_linha(previas.is_some());
                 if let Some(v) = previas.as_mut() {
                     v.push((reserva.clone(), id.clone()));
                 }
@@ -800,8 +889,19 @@ pub(crate) fn conferir_origens(tx: &Connection, inicio: &str, autor: &str, tipo:
         return Ok(());
     }
     let mut id = inicio.trim().to_owned();
+    let mut autor = autor.to_owned();
     let mut vistos = std::collections::HashSet::new();
+    let mut primeiro = true;
     loop {
+        // 024 T005 (N14): a anotação do gerente parte do trabalho de um usuário desativado, conferido quando ela nasceu
+        // (o histórico diz). Dali para trás, as origens são do usuário. Só no passo que sai de um rascunho do gerente: um
+        // trabalho novo que aponta direto para o original não é a anotação e é recusado.
+        if !primeiro {
+            if let Some(outro) = dono_do_que_o_gerente_anotou(tx, &id, &autor)? {
+                autor = outro;
+            }
+        }
+        primeiro = false;
         if !vistos.insert(id.clone()) {
             return Err(Erro::campo(
                 "trabalhoId",
@@ -839,6 +939,20 @@ pub(crate) fn conferir_origens(tx: &Connection, inicio: &str, autor: &str, tipo:
         id = pai;
     }
     Ok(())
+}
+
+/// 024 T005 (N14): de quem é o trabalho `id`, se este gerente o anotou (o histórico diz).
+pub(crate) fn dono_do_que_o_gerente_anotou(tx: &Connection, id: &str, gerente: &str) -> Resultado<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT CASE WHEN EXISTS(SELECT 1 FROM auditoria
+                                  WHERE entidade='trabalho' AND entidade_id=?1 AND usuario_id=?2
+                                    AND acao='trabalho.gerente_anotar')
+                THEN COALESCE((SELECT usuario_id FROM trabalho WHERE id=?1),
+                              (SELECT usuario_id FROM trabalho_linhagem WHERE trabalho_id=?1 AND retirada=1 LIMIT 1))
+                END",
+        params![id, gerente],
+        |l| l.get(0),
+    )?)
 }
 
 pub(crate) fn origem_do_carrinho(conn: &Connection, trabalho_id: &str) -> Resultado<String> {
@@ -1161,8 +1275,8 @@ pub fn iniciar(conn: &Connection, op: &Operacao) -> Resultado<()> {
     Ok(())
 }
 
-/// O comando devolveu um erro (a transação dele foi desfeita): não fica "em curso". Na importação de compras, as
-/// notas gravadas antes do erro ficam (cada uma na sua transação); a tela mostrou o erro e a lista.
+/// O comando devolveu um erro (a transação dele foi desfeita): não fica "em curso". A importação de compras só devolve
+/// erro se nenhuma nota entrou; com alguma em Compras, a resposta diz quais.
 pub fn desistir(conn: &Connection, op: &Operacao) -> Resultado<()> {
     conn.execute("DELETE FROM operacao_em_curso WHERE chave = ?1", [&op.chave[..]])?;
     Ok(())

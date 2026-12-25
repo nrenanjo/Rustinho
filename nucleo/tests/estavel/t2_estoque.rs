@@ -93,7 +93,8 @@ fn t2_2_compra_e_estorno() {
     }
     // Vende 2 do primeiro e estorna a compra: fica -2 (vendeu o que não existe mais) e avisa.
     l.abrir_caixa();
-    l.vender(&[(&pecas[0].0, "2")], &[("dinheiro", "500")]);
+    let itens = json!([{ "produtoId": pecas[0].0, "quantidade": "2", "preco": "112,10" }]);
+    l.vender_com(&[], &[("dinheiro", "500")], json!({ "itens": itens }));
     l.ok("compra_estornar", json!({ "id": compra, "motivo": "nota devolvida ao fornecedor" }));
     confere(&mut l, &pecas[0].0, -2, "estornou depois de vender 2");
     confere(&mut l, &pecas[1].0, 0, "estornou");

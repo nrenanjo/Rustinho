@@ -83,6 +83,8 @@ pub fn anotar(texto: &str) {
     #[cfg(test)]
     {
         *contagem_de_teste().lock().unwrap_or_else(|e| e.into_inner()).entry(texto.to_string()).or_default() += 1;
+        // O motivo técnico aparece junto da falha do teste (a saída de quem passa não é mostrada).
+        eprintln!("registro: {texto}");
     }
     let Some(pasta) = PASTA.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
     let arquivo = pasta.join("rustinho.log");

@@ -16,12 +16,15 @@
 //! quantidade de peças. O Simples Nacional não aproveita crédito de IPI nem
 //! de ICMS-ST, por isso eles entram no custo.
 
+pub mod espera;
 pub mod importar;
 pub mod lote;
 pub mod nfe_xml;
 pub mod nome_proposto;
 pub mod pendencias;
 pub mod reposicao;
+#[cfg(test)]
+mod testes_xml5a;
 pub mod triagem;
 
 use std::collections::{HashMap, HashSet};
@@ -29,9 +32,10 @@ use std::collections::{HashMap, HashSet};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+use crate::dados::operacao_inteira;
 use crate::erro::{Erro, Resultado};
 use crate::nfe_xml::{ItemXml, NotaXml};
-use crate::{auditoria, config, documento, estoque, fiscal, gtin, numeros, pessoas, produtos, tempo, texto};
+use crate::{auditoria, config, documento, estoque, fiscal, gtin, numeros, pessoas, precos, produtos, tempo, texto};
 
 // ---------------------------------------------------------------------------
 // Importar.
@@ -334,26 +338,12 @@ pub(crate) fn criar_compra_com_opcoes(
     let nota = &verificada.nota;
     let prova = &verificada.prova;
     let (fornecedor_id, _) = pessoas::garantir_fornecedor(conn, dispositivo, usuario_id, &nota.emitente)?;
-    let id = tempo::novo_id();
+    // Para os outros caixas, cada cadastro é uma mudança: o fornecedor, cada peça (com os preços e a ligação dela) e, por
+    // último, a nota com todos os itens. Assim ela só aparece inteira, e uma peça que não possa entrar lá não segura as
+    // outras.
+    operacao_inteira::separar(conn)?;
     let NotaXml { itens, .. } = nota.clone();
     let itens = ratear_do_cabecalho(nota, itens)?;
-
-    conn.execute(
-        "INSERT INTO compra (id, fornecedor_id, chave, numero, serie, emissao, natureza, total_produtos, frete, seguro,
-                             desconto, outras, ipi, icms_st, total, destinatario, xml, criado_em, criado_por, dispositivo,
-                             xml_verificacao, xml_prova, autorizacao)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
-                 'verificada', ?21, 'aguardando')",
-        params![
-            id, fornecedor_id, nota.chave, nota.numero, nota.serie, nota.emissao, nota.natureza, nota.total_produtos,
-            nota.frete, nota.seguro, nota.desconto, nota.outras, nota.ipi, nota.icms_st, nota.total,
-            nota.destinatario, xml, tempo::agora(), usuario_id, dispositivo,
-            serde_json::json!({
-                "titular": prova.titular, "sujeito": prova.sujeito, "tipo": prova.tipo, "algoritmo": prova.algoritmo,
-                "cadeia": prova.cadeia, "raiz": prova.raiz, "avisos": prova.avisos,
-            }).to_string()
-        ],
-    )?;
     let ambiguos = codigos_ambiguos(itens.iter().map(|i| (i.codigo.as_str(), i.descricao.as_str())));
     let gtins_amb = gtins_ambiguos(&itens);
     let forn_doc = documento::limpar(&nota.emitente.documento);
@@ -361,8 +351,9 @@ pub(crate) fn criar_compra_com_opcoes(
         if nota.emitente.fantasia.is_empty() { nota.emitente.nome.as_str() } else { nota.emitente.fantasia.as_str() };
     let mut pecas_cadastradas = 0i64;
     let mut pendencias_identificacao = 0i64;
+    let mut ligacoes = Vec::with_capacity(itens.len());
 
-    for (ordem, item) in itens.iter().enumerate() {
+    for item in &itens {
         let compacto = texto::compactar(&item.codigo);
         let gtins_ficha = crate::importar::gtins_para_ficha(&item.gtins, &item.gtin);
         let ambiguo = ambiguos.contains(&compacto)
@@ -414,6 +405,7 @@ pub(crate) fn criar_compra_com_opcoes(
                         &item.descricao,
                         &pid,
                     )?;
+                    operacao_inteira::separar(conn)?;
                     lig = LigacaoAutomatica {
                         acao: "nova".into(),
                         produto_id: Some(pid),
@@ -431,6 +423,43 @@ pub(crate) fn criar_compra_com_opcoes(
         if let Some(p) = lig.produto_id.take() {
             lig.produto_id = Some(crate::estoque::raiz(conn, &p)?);
         }
+        if lig.acao.is_empty() {
+            crate::compras::pendencias::registrar_pendencia_xml(
+                conn,
+                Some(&fornecedor_id),
+                &nota.emitente.documento,
+                forn_nome,
+                &nota.chave,
+                &nota.numero,
+                &nota.emissao,
+                item,
+                crate::importar::valor_unitario(item, true),
+                &lig.motivo_pendencia,
+                &lig.candidatos,
+            )?;
+            pendencias_identificacao += 1;
+        }
+        ligacoes.push(lig);
+    }
+
+    let id = tempo::novo_id();
+    conn.execute(
+        "INSERT INTO compra (id, fornecedor_id, chave, numero, serie, emissao, natureza, total_produtos, frete, seguro,
+                             desconto, outras, ipi, icms_st, total, destinatario, xml, criado_em, criado_por, dispositivo,
+                             xml_verificacao, xml_prova, autorizacao)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20,
+                 'verificada', ?21, 'aguardando')",
+        params![
+            id, fornecedor_id, nota.chave, nota.numero, nota.serie, nota.emissao, nota.natureza, nota.total_produtos,
+            nota.frete, nota.seguro, nota.desconto, nota.outras, nota.ipi, nota.icms_st, nota.total,
+            nota.destinatario, xml, tempo::agora(), usuario_id, dispositivo,
+            serde_json::json!({
+                "titular": prova.titular, "sujeito": prova.sujeito, "tipo": prova.tipo, "algoritmo": prova.algoritmo,
+                "cadeia": prova.cadeia, "raiz": prova.raiz, "avisos": prova.avisos,
+            }).to_string()
+        ],
+    )?;
+    for (ordem, (item, lig)) in itens.iter().zip(&ligacoes).enumerate() {
         let gtins_json = serde_json::to_string(&item.gtins).unwrap_or_else(|_| "[]".to_string());
         conn.execute(
             "INSERT INTO compra_item (id, compra_id, ordem, codigo_fornecedor, gtin, gtin_tributavel, origem_gtin,
@@ -471,22 +500,6 @@ pub(crate) fn criar_compra_com_opcoes(
                 lig.fator
             ],
         )?;
-        if lig.acao.is_empty() {
-            crate::compras::pendencias::registrar_pendencia_xml(
-                conn,
-                Some(&fornecedor_id),
-                &nota.emitente.documento,
-                forn_nome,
-                &nota.chave,
-                &nota.numero,
-                &nota.emissao,
-                item,
-                crate::importar::valor_unitario(item, true),
-                &lig.motivo_pendencia,
-                &lig.candidatos,
-            )?;
-            pendencias_identificacao += 1;
-        }
     }
     auditoria::registrar(
         conn,
@@ -497,6 +510,7 @@ pub(crate) fn criar_compra_com_opcoes(
         &id,
         &[format!("NF {} · {} itens · {}", nota.numero, itens.len(), numeros::escrever_dinheiro(nota.total))],
     )?;
+    operacao_inteira::separar(conn)?;
     Ok(CompraCriada { id, numero: nota.numero.clone(), pecas_cadastradas, pendencias_identificacao })
 }
 
@@ -563,12 +577,7 @@ fn cadastrar_peca_da_importacao(
     }
     f.monofasico = item.cst_pis == "04";
     if custo > 0 {
-        f.custo = numeros::escrever_dinheiro(custo);
-        if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
-            if p.lucro.is_empty() {
-                p.lucro = "100".into();
-            }
-        }
+        produtos::custo_da_nota(&mut f, custo);
     } else {
         // Achado 1 (Crítico): bonificação/brinde (custo 0) nasce com preço na hora da venda.
         f.preco_aberto = true;
@@ -1232,6 +1241,9 @@ pub struct ItemFicha {
     pub custo_unitario: String,
     pub monofasico: bool,
     pub peca: Option<PecaLigada>,
+    /// "Cadastrar nova" que ainda vai ser cadastrada ao lançar: ela fica sem preço de revenda (a primeira tabela não tem
+    /// lucro sugerido, ou o item não tem custo)?
+    pub nova_sem_preco: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1460,6 +1472,42 @@ struct Cabecalho {
     frete_extra: i64,
     atualizar_precos: bool,
     numero: String,
+}
+
+/// A compra que outro computador já lançou não se muda nem se descarta aqui enquanto o lançamento não entra
+/// (BUG-20261224-D2VP): as peças, os preços e o A pagar já são os que ele tinha na tela. Também não depois que o gerente
+/// arquiva o lançamento que parou no meio: se o resto chegar, ele entra, e a compra mudada ou descartada aqui ficaria
+/// diferente da dos outros computadores. Lançar, ela pode (`compra_lancar`), e o gerente é avisado se os dois lançamentos
+/// chegarem.
+fn exigir_sem_lancamento_a_caminho(conn: &Connection, id: &str) -> Resultado<()> {
+    match crate::sync::chegada(conn, id, "compra_lancar")? {
+        crate::sync::Chegada::Nada | crate::sync::Chegada::Entrou => Ok(()),
+        crate::sync::Chegada::Arquivada => Err(Erro::validacao(
+            "Esta compra foi lançada em outro computador, mas o lançamento parou no meio do caminho e foi arquivado. Para \
+             ela não ficar diferente nos outros computadores, aqui ela não pode ser mudada nem descartada, só lançada, em \
+             Compras. Se você não quer ficar com ela, lance a compra aqui e depois a estorne: as peças e as contas dela \
+             saem. Se o resto do outro lançamento chegar, o gerente é avisado.",
+        )),
+        outra => Err(lancamento_a_caminho(outra)),
+    }
+}
+
+/// A recusa para a compra cujo lançamento, de outro computador, ainda não entrou aqui.
+fn lancamento_a_caminho(chegada: crate::sync::Chegada) -> Erro {
+    Erro::validacao(match chegada {
+        crate::sync::Chegada::Chegando => {
+            "Esta compra já foi lançada em outro computador, e o lançamento está chegando aqui. Em instantes ela aparece \
+             lançada. Se demorar, veja se o outro computador está ligado."
+        }
+        crate::sync::Chegada::NaoEntrou => {
+            "Esta compra foi lançada em outro computador, mas o lançamento não pôde entrar aqui. Nos outros computadores ela \
+             vale: o que mais for preciso com ela, faça por lá."
+        }
+        _ => {
+            "Esta compra foi lançada em outro computador, e o lançamento ainda não entrou inteiro aqui. O gerente vê o que \
+             fazer em Configurações › Caixas da loja, nas pendências da troca de dados."
+        }
+    })
 }
 
 fn cabecalho(conn: &Connection, id: &str) -> Resultado<Cabecalho> {
@@ -1715,6 +1763,7 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<CompraFicha> {
 
     let itens = itens_banco(conn, id)?;
     let extras = frete_extra_por_item(&itens, frete_extra);
+    let sugestao = config::tabelas_preco(conn)?.iter().find(|t| t.numero == 1).and_then(|t| t.sugestao(false));
     let mut lista = Vec::new();
     let (mut pendentes, mut novas, mut ignorados, mut custo_total) = (0, 0, 0, 0_i64);
     let mut tem_provisorias_descartaveis = false;
@@ -1740,8 +1789,7 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<CompraFicha> {
                     peca_ligada(conn, pid, cu, atualizar_precos, it.baixar_preco)?
                 } else {
                     // V2-1: peça provisória virgem ainda não foi consolidada nem editada;
-                    // o preço inicial acompanha sempre o custo real unitário (com fator e frete) +
-                    // lucro padrão, sem exibir um falso "antes R$ ..." / "O custo baixou" / "era R$ ...".
+                    // sem lucro gravado (a tabela não tem lucro sugerido), a prévia também fica sem revenda.
                     peca_ligada(conn, pid, cu, true, true)?.map(|mut p| {
                         p.custo_atual.clear();
                         p.variacao_custo.clear();
@@ -1792,6 +1840,7 @@ pub fn ficha(conn: &Connection, id: &str) -> Resultado<CompraFicha> {
             quantidade_pecas: numeros::escrever_quantidade(pecas),
             custo_unitario: numeros::escrever_dinheiro(cu),
             monofasico: it.cst_pis == "04",
+            nova_sem_preco: it.acao == "nova" && peca.is_none() && precos::da_nota(cu, sugestao).is_none(),
             peca,
         });
     }
@@ -1885,15 +1934,14 @@ fn peca_ligada(
         })
         .optional()?;
     let Some((codigo, nome, marca, unidade, custo)) = p else { return Ok(None) };
-    let preco: Option<(i64, Option<i64>)> = conn
-        .query_row("SELECT preco, lucro FROM produto_preco WHERE produto_id = ?1 AND tabela = 1", [produto_id], |l| {
-            Ok((l.get(0)?, l.get(1)?))
-        })
-        .optional()?;
-    let preco_atual = preco.map(|p| p.0).unwrap_or(0);
+    let preco = precos::gravados(conn, produto_id)?.into_iter().find(|p| p.tabela == 1);
+    let preco_atual = preco.and_then(|p| p.preco).unwrap_or(0);
     let custo_baixou = custo > 0 && custo_novo > 0 && custo_novo < custo;
-    let pelo_lucro = match preco {
-        Some((_, Some(lucro))) if custo_novo > 0 => numeros::preco_por_lucro(custo_novo, lucro),
+    let pelo_lucro = match preco.and_then(|p| p.lucro) {
+        // Com o mesmo custo o preço que já existe não é refeito (veja `atualizar_custo`).
+        Some(lucro) if custo_novo > 0 && (custo_novo != custo || preco_atual == 0) => {
+            precos::preco_do_lucro(custo_novo, lucro).unwrap_or(preco_atual)
+        }
         _ => preco_atual,
     };
     let preco_novo = if !atualizar_precos || (custo_baixou && !baixar_preco) { preco_atual } else { pelo_lucro };
@@ -1989,10 +2037,29 @@ pub(crate) fn limpar_provisorios_removidos(
 pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
     crate::sync::exigir_editavel(conn, "compra", &e.id)?;
     crate::sync::exigir_filhos_editaveis(conn, "compra_item", "compra_id", &e.id)?;
-    let cab = cabecalho(conn, &e.id)?;
-    if cab.situacao != "rascunho" {
+    exigir_rascunho(conn, &e.id)?;
+    exigir_sem_lancamento_a_caminho(conn, &e.id)?;
+    gravar_escolhas(conn, e)
+}
+
+/// O mesmo, no lançamento, que já conferiu o que chegou de outro computador (`compra_lancar`): a compra cujo lançamento
+/// de outro computador foi arquivado não se muda aqui, mas pode ser lançada.
+pub fn atualizar_para_lancar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
+    crate::sync::exigir_editavel(conn, "compra", &e.id)?;
+    crate::sync::exigir_filhos_editaveis(conn, "compra_item", "compra_id", &e.id)?;
+    exigir_rascunho(conn, &e.id)?;
+    gravar_escolhas(conn, e)
+}
+
+fn exigir_rascunho(conn: &Connection, id: &str) -> Resultado<()> {
+    if cabecalho(conn, id)?.situacao != "rascunho" {
         return Err(Erro::validacao("Esta compra já foi lançada e não pode mais ser mudada."));
     }
+    Ok(())
+}
+
+/// As escolhas da tela, gravadas depois das conferências de `atualizar` ou de `atualizar_para_lancar`.
+fn gravar_escolhas(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
     let frete_extra = numeros::ler_dinheiro(&e.frete_extra).map_err(|m| Erro::campo("freteExtra", m))?.unwrap_or(0);
     if frete_extra < 0 {
         return Err(Erro::campo("freteExtra", "O frete não pode ser negativo."));
@@ -2010,9 +2077,9 @@ pub fn atualizar(conn: &Connection, e: &CompraEntrada) -> Resultado<()> {
         if !["", "ligar", "nova", "ignorar"].contains(&acao) {
             return Err(Erro::Interno(format!("ação desconhecida: {acao}")));
         }
-        let fator = numeros::ler_quantidade(&it.fator)
-            .map_err(|m| Erro::campo(&format!("itens.{i}.fator"), m))?
-            .unwrap_or(1000);
+        // Em branco não é 1: a caixa com 12 peças entraria como uma só, com o custo 12 vezes maior.
+        let fator =
+            numeros::ler_quantidade(&it.fator).map_err(|m| Erro::campo(&format!("itens.{i}.fator"), m))?.unwrap_or(0);
         if fator <= 0 || fator > 10_000_000 {
             return Err(Erro::campo(
                 &format!("itens.{i}.fator"),
@@ -2395,42 +2462,38 @@ fn atualizar_custo(
         ));
     }
     let mut mudou_preco = false;
-    if atualizar_precos && custo > 0 {
-        let precos: Vec<(i64, i64, Option<i64>)> = conn
-            .prepare_cached("SELECT tabela, preco, lucro FROM produto_preco WHERE produto_id = ?1 ORDER BY tabela")?
-            .query_map([produto_id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (tabela, preco, lucro) in precos {
-            let Some(lucro) = lucro else { continue };
-            let novo = numeros::preco_por_lucro(custo, lucro);
-            if novo != preco {
-                conn.execute(
-                    "UPDATE produto_preco SET preco = ?3 WHERE produto_id = ?1 AND tabela = ?2",
-                    params![produto_id, tabela, novo],
-                )?;
-                let nome = tabelas.iter().find(|t| t.numero == tabela).map(|t| t.nome.clone()).unwrap_or_default();
-                detalhes.push(format!(
-                    "Preço {nome}: {} → {}",
-                    numeros::escrever_dinheiro(preco),
-                    numeros::escrever_dinheiro(novo)
-                ));
-                mudou_preco = true;
-            }
+    if custo == antes {
+        // O mesmo custo não refaz o preço: o lucro gravado tem duas casas, e a conta mudaria em centavos, em silêncio,
+        // um preço escrito à mão (custo 1.000,00 e preço 1.333,33 virariam 1.333,30). A tabela com lucro e ainda sem
+        // preço ganha o dela.
+        if atualizar_precos && custo > 0 {
+            let frases = precos::completar_sem_preco(conn, produto_id, custo, tabelas)?;
+            mudou_preco = !frases.is_empty();
+            detalhes.extend(frases);
+        }
+    } else if atualizar_precos && custo > 0 {
+        let sem_preco = |conn| -> Resultado<bool> {
+            Ok(!precos::gravados(conn, produto_id)?.iter().any(|l| l.tabela == 1 && l.valor().is_some()))
+        };
+        let faltava = sem_preco(conn)?;
+        let frases = precos::refazer_pelo_custo(conn, produto_id, custo, tabelas)?;
+        mudou_preco = !frases.is_empty();
+        detalhes.extend(frases);
+        // A peça sem preço pede o valor na hora da venda. Quem respondeu "passa a ser R$ x" escolheu o preço, e a venda
+        // passa a usar o escolhido. Com o preço já gravado, a marca é da pessoa e fica.
+        if baixou
+            && faltava
+            && !sem_preco(conn)?
+            && conn.execute("UPDATE produto SET preco_aberto = 0 WHERE id = ?1 AND preco_aberto <> 0", [produto_id])?
+                > 0
+        {
+            detalhes.push("Preço na hora da venda: sim → não".into());
         }
     } else if custo > 0 {
         // Sem atualizar o preço, o % de lucro muda (o preço fica). D-15: a
         // mesma conta do cadastro (`numeros::lucro_por_preco`), que arredonda
         // certo também com o preço abaixo do custo.
-        let precos: Vec<(i64, Option<i64>)> = conn
-            .prepare_cached("SELECT tabela, preco FROM produto_preco WHERE produto_id = ?1 ORDER BY tabela")?
-            .query_map([produto_id], |l| Ok((l.get(0)?, l.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        for (tabela, preco) in precos {
-            conn.execute(
-                "UPDATE produto_preco SET lucro = ?3 WHERE produto_id = ?1 AND tabela = ?2",
-                params![produto_id, tabela, preco.and_then(|p| numeros::lucro_por_preco(custo, p))],
-            )?;
-        }
+        precos::manter_com_custo_novo(conn, produto_id, custo)?;
     }
     if !detalhes.is_empty() {
         conn.execute(
@@ -2443,8 +2506,7 @@ fn atualizar_custo(
 
 /// T111 (Opção C): finaliza a peça recém-criada na importação ao lançar sua
 /// primeira compra (sem movimentos nem edição manual): aplica unidade UN se
-/// houve fator > 1, custo real com frete/rateio e preço inicial pela regra
-/// padrão (% de lucro), sem acionar D-09 de peça já consolidada.
+/// houve fator > 1 e o custo real. Só recalcula preços com margem já gravada.
 fn finalizar_peca_importada(
     conn: &Connection,
     dispositivo: &str,
@@ -2468,26 +2530,7 @@ fn finalizar_peca_importada(
         ));
     }
     if custo > 0 {
-        let precos: Vec<(i64, i64, Option<i64>)> = conn
-            .prepare_cached("SELECT tabela, preco, lucro FROM produto_preco WHERE produto_id = ?1 ORDER BY tabela")?
-            .query_map([produto_id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
-            .collect::<Result<_, _>>()?;
-        for (tabela, preco, lucro) in precos {
-            let Some(lucro) = lucro else { continue };
-            let novo = numeros::preco_por_lucro(custo, lucro);
-            if novo != preco {
-                conn.execute(
-                    "UPDATE produto_preco SET preco = ?3 WHERE produto_id = ?1 AND tabela = ?2",
-                    params![produto_id, tabela, novo],
-                )?;
-                let nome = tabelas.iter().find(|t| t.numero == tabela).map(|t| t.nome.clone()).unwrap_or_default();
-                detalhes.push(format!(
-                    "Preço {nome}: {} → {}",
-                    numeros::escrever_dinheiro(preco),
-                    numeros::escrever_dinheiro(novo)
-                ));
-            }
-        }
+        detalhes.extend(precos::refazer_pelo_custo(conn, produto_id, custo, tabelas)?);
     }
     if mudar_unidade || antes != custo || !detalhes.is_empty() {
         conn.execute(
@@ -2532,12 +2575,7 @@ fn cadastrar_peca(
     }
     f.monofasico = it.cst_pis == "04";
     if custo > 0 {
-        f.custo = numeros::escrever_dinheiro(custo);
-        if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
-            if p.lucro.is_empty() {
-                p.lucro = "100".into();
-            }
-        }
+        produtos::custo_da_nota(&mut f, custo);
     } else {
         // Achado 1 (Crítico): bonificação/brinde (custo 0) nasce com preço na hora da venda.
         f.preco_aberto = true;
@@ -2557,15 +2595,39 @@ pub fn passar_para_juncao(conn: &Connection, d: &str, k: &str) -> Resultado<usiz
     )?)
 }
 
-/// 016 T033 (D5): o desfazer do lote de pendências do XML solta os itens das compras em rascunho que apontavam para a
-/// peça criada pelo lote (voltam a "sem decisão"). A compra lançada ou estornada nunca é tocada.
-pub(crate) fn soltar_peca_dos_rascunhos(conn: &Connection, produto_id: &str) -> Resultado<usize> {
-    Ok(conn.execute(
-        "UPDATE compra_item SET acao = '', produto_id = NULL, achado_por = ''
-          WHERE produto_id = ?1 AND compra_id IN (SELECT id FROM compra WHERE situacao = 'rascunho')",
-        [produto_id],
-    )?)
+/// 016 T033 (D5): o desfazer do lote de pendências do XML solta os itens das compras em rascunho que apontavam para as
+/// peças criadas pelo lote (voltam a "sem decisão"). A compra lançada ou estornada nunca é tocada. Para os outros caixas,
+/// cada nota é uma mudança: os itens dela voltam juntos.
+pub(crate) fn soltar_pecas_dos_rascunhos(conn: &Connection, pecas: &[String]) -> Resultado<usize> {
+    let pecas = serde_json::to_string(pecas)?;
+    let notas: Vec<String> = conn
+        .prepare(
+            "SELECT id FROM compra WHERE situacao = 'rascunho' AND id IN (
+                SELECT compra_id FROM compra_item WHERE produto_id IN (SELECT value FROM json_each(?1))) ORDER BY id",
+        )?
+        .query_map([&pecas], |l| l.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut soltos = 0;
+    for nota in &notas {
+        soltos += conn.execute(
+            "UPDATE compra_item SET acao = '', produto_id = NULL, achado_por = ''
+              WHERE compra_id = ?1 AND produto_id IN (SELECT value FROM json_each(?2))",
+            [nota, &pecas],
+        )?;
+        operacao_inteira::separar_inteira(conn)?;
+    }
+    Ok(soltos)
 }
+
+/// A compra já estornada em outro computador, que aqui ainda aparece lançada: estornada de novo, as peças sairiam duas vezes
+/// do estoque.
+const JA_ESTORNADA: crate::sync::Desfeito = crate::sync::Desfeito {
+    comando: crate::operacoes::ESTORNAR_COMPRA,
+    fato: "Esta compra já foi estornada",
+    em_instantes: "Em instantes ela aparece estornada aqui.",
+    por_la: "Nos outros computadores ela já está estornada: o que mais for preciso, faça por lá.",
+    aqui_tambem: "",
+};
 
 /// Desfaz a entrada no estoque. O custo e os preços não voltam (podem ter
 /// mudado de novo depois).
@@ -2576,6 +2638,7 @@ pub fn estornar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if cab.situacao != "lancada" {
         return Err(Erro::validacao("Só dá para estornar uma compra lançada."));
     }
+    JA_ESTORNADA.exigir(conn, id)?;
     let motivo = texto::limpar(motivo);
     if motivo.is_empty() {
         return Err(Erro::campo("motivo", "Diga o motivo do estorno."));
@@ -2639,6 +2702,7 @@ pub fn excluir_rascunho(conn: &Connection, dispositivo: &str, usuario_id: &str, 
     if cab.situacao != "rascunho" {
         return Err(Erro::validacao("Só dá para descartar uma compra que ainda não foi lançada."));
     }
+    exigir_sem_lancamento_a_caminho(conn, id)?;
     // T111 (A5): coleta antes do DELETE as peças ligadas neste rascunho; após
     // apagar a compra, remove somente as que nasceram de importação de compra e
     // ficaram órfãs (sem outros rascunhos, movimentos, vendas ou edições).
@@ -2782,6 +2846,7 @@ pub use comandos::COMANDOS;
 mod comandos {
     use serde_json::{json, Value};
 
+    use crate::compras::espera;
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Estorno, Id, Pedido};
     use crate::erro::{Erro, Resultado};
     use crate::nfe_xml;
@@ -2800,12 +2865,17 @@ mod comandos {
     struct EntradaCompraImportar {
         caminho: String,
         caminhos: Vec<String>,
+        /// 024 T006: a tela mostra o que está esperando (`compras_espera`); sem isto, nada fica guardado.
+        guardar_espera: bool,
     }
 
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "compras_contagem", classe: Classe::Leitura, funcao: compras_contagem },
         Comando { nome: "compras_listar", classe: Classe::Leitura, funcao: compras_listar },
         Comando { nome: "compra_importar", classe: Classe::Caixa, funcao: compra_importar },
+        Comando { nome: "compras_espera", classe: Classe::Leitura, funcao: compras_espera },
+        Comando { nome: "compras_espera_nota", classe: Classe::Leitura, funcao: compras_espera_nota },
+        Comando { nome: "compras_espera_tirar", classe: Classe::Caixa, funcao: compras_espera_tirar },
         Comando { nome: "compra_abrir", classe: Classe::Leitura, funcao: compra_abrir },
         Comando { nome: "compra_atualizar", classe: Classe::Caixa, funcao: compra_atualizar },
         Comando { nome: "compra_lancar", classe: Classe::Caixa, funcao: compra_lancar },
@@ -2860,7 +2930,13 @@ mod comandos {
         }
         // 0.9.17: sem o CNPJ da loja (ou com um inválido) não importa:
         // a tela leva a Configurações › Loja e volta com os arquivos.
-        let loja_cnpj = crate::requisitos::exigir_cnpj_da_loja(p.conn, crate::requisitos::PARA_COMPRAS)?;
+        let loja_cnpj = crate::requisitos::exigir_cnpj_da_loja(p.conn, crate::requisitos::PARA_COMPRAS);
+        if loja_cnpj.is_err() && d.guardar_espera {
+            let tx = p.conn.transaction()?;
+            espera::esperar_o_cnpj(&tx, p.disp, p.usuario_id, &entradas)?;
+            tx.commit()?;
+        }
+        let loja_cnpj = loja_cnpj?;
         let lista = arquivos::xmls(&entradas)?;
         // T111 (A4): pré-analisa o pacote inteiro para detectar códigos e GTINs ambíguos entre notas.
         let lote =
@@ -2876,6 +2952,7 @@ mod comandos {
         // Notas emitidas para outro CNPJ: não entram; a tela mostra a
         // janela de conflito para conferir ou descartar.
         let mut conflitos = Vec::new();
+        let mut de_outro_cnpj = Vec::new();
         let mut ja_em_compras = 0i64;
         let mut pecas_cadastradas = 0i64;
         let mut pendencias_identificacao = 0i64;
@@ -2884,26 +2961,12 @@ mod comandos {
                 erros.push(format!("{}: {}", x.nome, x.erro));
                 continue;
             }
-            let tx = p.conn.transaction()?;
-            let criada = compras::verificar_para_compra(&tx, &x.texto).and_then(|v| {
-                match compras::ja_importada(&tx, &v.nota)? {
-                    Some(e) => Err(e),
-                    None => compras::criar_compra_com_opcoes(&tx, p.disp, p.usuario_id, &x.texto, &v, true, &lote),
-                }
-            });
-            match criada {
-                Ok(c) => {
-                    tx.commit()?;
+            // As notas de antes já estão confirmadas: daqui em diante, o que falhar não vira erro do comando inteiro.
+            match importar_nota(p, &x.texto, &lote, pacote) {
+                Ok((c, ficha)) => {
                     pecas_cadastradas += c.pecas_cadastradas;
                     pendencias_identificacao += c.pendencias_identificacao;
-                    // T110-N8: em pacote (pasta, .zip/.rar ou seleção múltipla), devolve só o resumo
-                    // enxuto (`id` + `numero`) para evitar carregar centenas/milhares de fichas completas
-                    // na memória de uma só vez.
-                    if pacote {
-                        fichas.push(json!({ "id": c.id, "numero": c.numero }));
-                    } else {
-                        fichas.push(json!(compras::ficha(p.conn, &c.id)?));
-                    }
+                    fichas.push(ficha);
                 }
                 // Dentro de um pacote, eventos (cancelamento, carta de
                 // correção) e outros XMLs que não são nota são pulados. T081
@@ -2915,22 +2978,39 @@ mod comandos {
                             .iter()
                             .any(|t| e.to_string().contains(t)) => {}
                 Err(e) if e.nome_do_campo() == Some(compras::CAMPO_OUTRO_CNPJ) => {
-                    conflitos.push(compras::conflito_cnpj(&tx, &x.nome, &x.texto)?);
+                    let conflito = compras::conflito_cnpj(p.conn, &x.nome, &x.texto).map(|c| json!(c));
+                    match conflito.and_then(|c| Ok((espera::Nota::nova(c.clone(), &x)?, c))) {
+                        Ok((nota, conflito)) => {
+                            de_outro_cnpj.push(nota);
+                            conflitos.push(conflito);
+                        }
+                        Err(e) => erros.push(nao_entrou(&x.nome, &e)),
+                    }
                 }
                 // T108: a nota que já está em Compras, num pacote, é contada (não é erro).
                 Err(e) if pacote && e.nome_do_campo() == Some(compras::CAMPO_JA_IMPORTADA) => ja_em_compras += 1,
-                // O-2 (7.3): como no "Trazer cadastros", o erro do banco vai curto
-                // para a tela; o detalhe (o texto do SQLite) fica no registro técnico.
-                Err(e) => {
-                    if matches!(e, crate::erro::Erro::Banco(_) | crate::erro::Erro::Interno(_)) {
-                        crate::registro::anotar(&format!("compra_importar: {e}"));
-                    }
-                    erros.push(format!("{}: {}", x.nome, e.para_a_tela()));
-                }
+                Err(e) => erros.push(nao_entrou(&x.nome, &e)),
             }
         }
         if fichas.is_empty() && erros.is_empty() && conflitos.is_empty() && ja_em_compras == 0 {
             return Err(Erro::validacao("Não achei nenhuma NF-e nesse arquivo."));
+        }
+        // Com alguma nota em Compras, a resposta tem de dizer que ela entrou, mesmo que não dê para gravar mais nada (o
+        // disco encheu): "não deu para gravar" seria mentira, e a falha das duas gravações abaixo fica no registro
+        // técnico. O que a espera guardaria vai na resposta, e repetir não duplica (a chave de acesso de cada nota).
+        let entrou = !fichas.is_empty();
+        if d.guardar_espera {
+            let guardar = || -> Resultado<()> {
+                let tx = p.conn.transaction()?;
+                espera::depois_de_importar(&tx, p.disp, p.usuario_id, &entradas, de_outro_cnpj, &erros)?;
+                Ok(tx.commit()?)
+            };
+            match guardar() {
+                Err(e) if entrou => {
+                    crate::registro::anotar(&format!("compra_importar: a espera não foi guardada: {e}"))
+                }
+                r => r?,
+            }
         }
         let mut resposta = json!({ "compras": fichas, "erros": erros, "conflitos": conflitos });
         // T108 / T111: só quando > 0 (a resposta de antes fica igual).
@@ -2948,14 +3028,81 @@ mod comandos {
         // T059-R9: notas recusadas por outro CNPJ nunca são gravadas no banco, nem por 30 dias em
         // `operacao_feita` (se só houve conflitos/erros, não cria linha; em lote misto, grava sem o
         // payload de `conflitos`), honrando literalmente "A nota não foi importada e nada foi gravado".
-        if !fichas.is_empty() || pecas_cadastradas > 0 || pendencias_identificacao > 0 {
+        if entrou {
             let mut resposta_registro = resposta.clone();
             resposta_registro["conflitos"] = json!([]);
-            let tx = p.conn.transaction()?;
-            marcar_feita(&tx, p.operacao.as_ref(), &resposta_registro)?;
-            tx.commit()?;
+            let mut marcar = || -> Resultado<()> {
+                let tx = p.conn.transaction()?;
+                marcar_feita(&tx, p.operacao.as_ref(), &resposta_registro)?;
+                Ok(tx.commit()?)
+            };
+            if let Err(e) = marcar() {
+                crate::registro::anotar(&format!("compra_importar: a operação não foi marcada: {e}"));
+            }
         }
         Ok(resposta)
+    }
+
+    /// Uma nota, na transação dela: a compra e o que a resposta mostra dela. Se falhar, até na confirmação (é onde o disco
+    /// cheio aparece), nada dela fica em Compras.
+    fn importar_nota(
+        p: &mut Pedido,
+        xml: &str,
+        lote: &compras::AmbiguidadesLote,
+        pacote: bool,
+    ) -> Resultado<(compras::CompraCriada, Value)> {
+        let tx = p.conn.transaction()?;
+        let v = compras::verificar_para_compra(&tx, xml)?;
+        if let Some(e) = compras::ja_importada(&tx, &v.nota)? {
+            return Err(e);
+        }
+        let c = compras::criar_compra_com_opcoes(&tx, p.disp, p.usuario_id, xml, &v, true, lote)?;
+        // T110-N8: em pacote (pasta, .zip/.rar ou seleção múltipla), devolve só o resumo enxuto (`id` + `numero`) para
+        // evitar carregar centenas/milhares de fichas completas na memória de uma só vez.
+        let ficha = if pacote { json!({ "id": c.id, "numero": c.numero }) } else { json!(compras::ficha(&tx, &c.id)?) };
+        tx.commit()?;
+        Ok((c, ficha))
+    }
+
+    /// O arquivo que não entrou e o motivo. O-2 (7.3): como no "Trazer cadastros", o erro do banco vai curto para a tela; o
+    /// detalhe (o texto do SQLite) fica no registro técnico.
+    fn nao_entrou(arquivo: &str, e: &Erro) -> String {
+        if matches!(e, Erro::Banco(_) | Erro::Interno(_)) {
+            crate::registro::anotar(&format!("compra_importar: {e}"));
+        }
+        format!("{arquivo}: {}", e.para_a_tela())
+    }
+
+    // 024 T006: o que está esperando em Compras. Nada é importado por aqui.
+    fn compras_espera(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
+        espera::para_a_tela(p.conn, p.disp, p.usuario_id)
+    }
+
+    // Uma nota de outro CNPJ com os itens, relidos do arquivo. Se ele sumiu, o resumo e o `aviso` com o nome dele.
+    fn compras_espera_nota(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: Id = ler(dados)?;
+        let nota = espera::nota(p.conn, p.disp, p.usuario_id, &d.id)?;
+        let mut resposta = nota.para_a_tela();
+        let (itens, aviso) = match nota.reler() {
+            Some(x) => {
+                let lida = json!(compras::conflito_cnpj(p.conn, &x.nome, &x.texto)?);
+                resposta["lojaNome"] = lida["lojaNome"].clone();
+                resposta["lojaDocumento"] = lida["lojaDocumento"].clone();
+                (lida["itens"].clone(), String::new())
+            }
+            None => (json!([]), nota.aviso_dos_arquivos()),
+        };
+        resposta["itens"] = itens;
+        resposta["aviso"] = json!(aviso);
+        Ok(resposta)
+    }
+
+    fn compras_espera_tirar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: espera::Tirar = ler(dados)?;
+        let tx = p.conn.transaction()?;
+        espera::tirar(&tx, p.disp, p.usuario_id, &d)?;
+        tx.commit()?;
+        espera::para_a_tela(p.conn, p.disp, p.usuario_id)
     }
 
     // T108 (texto R): o "Trazer cadastros pelo XML" (Peças), aqui porque também leva as notas de compra a Compras
@@ -3017,9 +3164,19 @@ mod comandos {
         // decide depois de saber se algum preço mudou: sem a senha,
         // nada é lançado (a transação volta inteira).
         let sem_precos = p.exigir("precos").err();
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::operacoes::reservar_documento(&tx, p.operacao.as_mut(), &d.id)?;
+        // Lançada (ou estornada) por outra operação, mesmo que o resto dela ainda esteja chegando. A que parou no meio é
+        // com o gerente; depois que ele a arquiva, a compra pode ser lançada aqui.
+        match crate::sync::chegada(&tx, &d.id, "compra_lancar")? {
+            crate::sync::Chegada::Nada | crate::sync::Chegada::Arquivada => {}
+            crate::sync::Chegada::Entrou | crate::sync::Chegada::Chegando => {
+                return Err(Erro::validacao("Esta compra já foi lançada."))
+            }
+            outra => return Err(compras::lancamento_a_caminho(outra)),
+        }
         let ligadas_antes = compras::ligados_no_rascunho(&tx, &d.id)?;
-        compras::atualizar(&tx, &d)?;
+        compras::atualizar_para_lancar(&tx, &d)?;
         compras::limpar_provisorios_removidos(&tx, p.disp, p.usuario_id, &d.id, &ligadas_antes)?;
         let r = compras::lancar(&tx, p.disp, p.usuario_id, &d.id)?;
         if r.precos_atualizados > 0 {
@@ -3029,16 +3186,19 @@ mod comandos {
         }
         let resposta = json!({ "resumo": r, "compra": compras::ficha(&tx, &d.id)? });
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        crate::dados::operacao_inteira::numerar_com_a_reserva(&tx)?;
         tx.commit()?;
         Ok(resposta)
     }
 
     fn compra_estornar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Estorno = ler(dados)?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::operacoes::reservar_desfazer(&tx, p.operacao.as_ref(), &d.id)?;
         compras::estornar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = json!(compras::ficha(&tx, &d.id)?);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        crate::dados::operacao_inteira::numerar_com_a_reserva(&tx)?;
         tx.commit()?;
         Ok(resposta)
     }
@@ -3057,6 +3217,7 @@ mod testes {
     use super::*;
     use crate::banco::Banco;
     use crate::usuarios;
+    use crate::vendas;
 
     /// R-10: pesos enormes no rateio não estouram e não perdem centavo.
     #[test]
@@ -3677,6 +3838,229 @@ mod testes {
         }
     }
 
+    /// 0.9.20 (peças e preços): a compra que atualiza os preços usa o lucro gravado, também na peça de preço mudado à
+    /// mão (custo de 10 para 12, a Revenda de 15 vai a 18). Sem atualizar, o preço fica e o lucro passa a ser o do
+    /// custo novo. A tabela sem preço continua sem, e o lucro escrito nela não se perde. A proteção nunca muda.
+    #[test]
+    fn a_compra_usa_o_lucro_gravado_e_conserva_a_protecao() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Peça de teste".into();
+        f.custo = "10,00".into();
+        f.precos[0].lucro = "50".into();
+        f.precos[0].preco = "15,00".into();
+        let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+        c.execute("UPDATE produto_preco SET lucro = 2000 WHERE produto_id = ?1 AND tabela = 3", [&pid]).unwrap();
+        let tabelas = config::tabelas_preco(c).unwrap();
+        let ler = || -> Vec<(Option<i64>, Option<i64>, bool)> {
+            precos::gravados(c, &pid).unwrap().iter().map(|l| (l.preco, l.lucro, l.protegido)).collect()
+        };
+        let vazia = (None, None, true);
+        assert_eq!(ler(), [(Some(1500), Some(5000), true), vazia, (None, Some(2000), true), vazia, vazia]);
+        // Sem atualizar os preços.
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 1200, false, false, &tabelas).unwrap();
+        assert_eq!((d.len(), mudou), (1, false), "{d:?}");
+        assert_eq!(ler(), [(Some(1500), Some(2500), true), vazia, (None, Some(2000), true), vazia, vazia]);
+        // O custo baixou e a pessoa não pediu para baixar o preço: fica, com o lucro do custo novo.
+        atualizar_custo(c, &b.dispositivo, &u, &pid, 1000, true, false, &tabelas).unwrap();
+        assert_eq!(ler()[0], (Some(1500), Some(5000), true));
+        // Atualizando.
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 1200, true, false, &tabelas).unwrap();
+        assert!(mudou && d.contains(&"Preço Revenda: 15,00 → 18,00".to_string()), "{d:?}");
+        assert_eq!(ler(), [(Some(1800), Some(5000), true), vazia, (Some(1440), Some(2000), true), vazia, vazia]);
+        // A bonificação não mexe em nada.
+        let antes = ler();
+        atualizar_custo(c, &b.dispositivo, &u, &pid, 0, true, true, &tabelas).unwrap();
+        assert_eq!(ler(), antes);
+    }
+
+    /// 0.9.20: comprar de novo pelo mesmo custo não muda em centavos um preço escrito à mão (o lucro gravado tem duas
+    /// casas: 33,33% de 1.000,00 daria 1.333,30). A tela da compra diz o mesmo.
+    #[test]
+    fn a_compra_pelo_mesmo_custo_nao_arredonda_o_preco() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Motor".into();
+        f.custo = "1.000,00".into();
+        f.precos[0].preco = "1.333,33".into();
+        let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+        let tabelas = config::tabelas_preco(c).unwrap();
+        let l = peca_ligada(c, &pid, 100_000, true, false).unwrap().unwrap();
+        assert_eq!((l.preco_atual.as_str(), l.preco_novo.as_str()), ("1.333,33", "1.333,33"));
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 100_000, true, false, &tabelas).unwrap();
+        assert_eq!((d, mudou), (Vec::new(), false));
+        assert_eq!(precos::gravados(c, &pid).unwrap()[0].preco, Some(133_333));
+    }
+
+    /// 0.9.20 (ressalva da revisão dos preços): o lucro escrito numa tabela sem preço, numa peça ainda sem custo, vira
+    /// preço na primeira compra que atualiza os preços, também quando o custo já tinha entrado, igual, numa compra que
+    /// não atualizou. O preço que já existe não é refeito em centavos. Sem atualizar os preços, nada muda.
+    #[test]
+    fn o_lucro_sem_preco_vira_preco_na_compra_pelo_mesmo_custo() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Correia".into();
+        f.precos[0].preco = "1.333,33".into();
+        f.precos[1].lucro = "60".into();
+        let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+        let tabelas = config::tabelas_preco(c).unwrap();
+        let ler = || -> Vec<(Option<i64>, Option<i64>)> {
+            precos::gravados(c, &pid).unwrap().iter().take(3).map(|l| (l.preco, l.lucro)).collect()
+        };
+        for _ in 0..2 {
+            atualizar_custo(c, &b.dispositivo, &u, &pid, 100_000, false, false, &tabelas).unwrap();
+            assert_eq!(ler(), [(Some(133_333), Some(3333)), (None, Some(6000)), (None, None)]);
+        }
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 100_000, true, false, &tabelas).unwrap();
+        assert_eq!(ler(), [(Some(133_333), Some(3333)), (Some(160_000), Some(6000)), (None, None)]);
+        assert_eq!((d, mudou), (vec!["Preço Tabela 2: — → 1.600,00".to_string()], true));
+        // A Revenda sem preço (preço na hora da venda): a tela da compra diz o preço que vai entrar.
+        c.execute("UPDATE produto_preco SET preco = NULL, lucro = 5000 WHERE produto_id = ?1 AND tabela = 1", [&pid])
+            .unwrap();
+        let l = peca_ligada(c, &pid, 100_000, true, false).unwrap().unwrap();
+        assert_eq!((l.preco_atual.as_str(), l.preco_novo.as_str()), ("", "1.500,00"));
+        let l = peca_ligada(c, &pid, 100_000, false, false).unwrap().unwrap();
+        assert_eq!(l.preco_novo.as_str(), "");
+    }
+
+    /// O custo baixou e a peça tem lucro, mas ainda não tem preço: a compra oferece o preço dele, e a peça só o ganha se a
+    /// pessoa escolher. A peça com preço e sem lucro não tem o que oferecer além do próprio preço.
+    #[test]
+    fn o_custo_baixou_e_a_peca_so_tem_o_lucro() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Correia".into();
+        f.custo = "100,00".into();
+        let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+        c.execute("UPDATE produto_preco SET preco = NULL, lucro = 5000 WHERE produto_id = ?1 AND tabela = 1", [&pid])
+            .unwrap();
+        let tabelas = config::tabelas_preco(c).unwrap();
+        let ver = |baixar| {
+            let l = peca_ligada(c, &pid, 8_000, true, baixar).unwrap().unwrap();
+            assert!(l.custo_baixou);
+            (l.preco_atual, l.preco_novo, l.preco_se_baixar)
+        };
+        let escrito = |a: &str, n: &str, s: &str| (a.to_string(), n.to_string(), s.to_string());
+        assert_eq!(ver(false), escrito("", "", "120,00"));
+        assert_eq!(ver(true), escrito("", "120,00", "120,00"));
+        // A peça sem preço pede o valor na hora da venda (o cadastro exige a marca).
+        c.execute("UPDATE produto SET preco_aberto = 1 WHERE id = ?1", [&pid]).unwrap();
+        let na_venda = || {
+            let item = vendas::ItemEntrada { produto_id: pid.clone(), quantidade: "1".into(), ..Default::default() };
+            let e = vendas::VendaEntrada { itens: vec![item], tabela: 1, ..Default::default() };
+            let i = vendas::calcular(c, &e).unwrap().itens.remove(0);
+            (i.preco, i.erro)
+        };
+        let frase = "Preço na hora da venda: sim → não".to_string();
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 9_000, true, false, &tabelas).unwrap();
+        assert_eq!((mudou, precos::gravados(c, &pid).unwrap()[0].preco), (false, None), "ninguém escolheu");
+        assert!(!d.contains(&frase) && na_venda().1.contains("Digite o preço"), "sem escolha, a venda pede o valor");
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 8_000, true, true, &tabelas).unwrap();
+        assert_eq!((mudou, precos::gravados(c, &pid).unwrap()[0].preco), (true, Some(12_000)));
+        assert!(d.contains(&frase), "a troca fica no histórico: {d:?}");
+        assert_eq!(na_venda(), ("120,00".to_string(), String::new()), "a venda usa o preço escolhido");
+        // Com o preço já gravado, "Preço digitado na hora da venda" é escolha da pessoa, e baixar o preço não a desfaz.
+        c.execute("UPDATE produto SET preco_aberto = 1 WHERE id = ?1", [&pid]).unwrap();
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 7_500, true, true, &tabelas).unwrap();
+        assert_eq!((mudou, precos::gravados(c, &pid).unwrap()[0].preco), (true, Some(11_250)));
+        assert!(!d.contains(&frase) && na_venda().1.contains("Digite o preço"), "a marca da pessoa continua");
+        // O custo subiu: ninguém perguntou nada, e a marca também não muda em silêncio.
+        c.execute("UPDATE produto_preco SET preco = NULL WHERE produto_id = ?1 AND tabela = 1", [&pid]).unwrap();
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 7_600, true, false, &tabelas).unwrap();
+        assert_eq!((mudou, precos::gravados(c, &pid).unwrap()[0].preco), (true, Some(11_400)));
+        assert!(!d.contains(&frase) && na_venda().1.contains("Digite o preço"), "sem pergunta, a marca fica");
+        // Só o preço, sem lucro: o "se baixar" é o próprio preço, e nunca um valor vazio ou inventado.
+        c.execute("UPDATE produto_preco SET preco = 15000, lucro = NULL WHERE produto_id = ?1 AND tabela = 1", [&pid])
+            .unwrap();
+        let l = peca_ligada(c, &pid, 7_000, true, true).unwrap().unwrap();
+        assert_eq!((l.preco_atual, l.preco_novo, l.preco_se_baixar), escrito("150,00", "150,00", "150,00"));
+    }
+
+    /// O preço zero de um cadastro antigo é o mesmo que não ter preço: a compra faz o que a tela dela disse, a venda
+    /// passa a usar o preço escolhido, e quem escolhe continuar sem preço não perde o lucro da peça.
+    #[test]
+    fn o_preco_zero_conta_como_sem_preco() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let tabelas = config::tabelas_preco(c).unwrap();
+        // (o custo da nota, a pessoa escolheu "passa a ser")
+        for (custo, baixar) in [(8_000, true), (8_000, false), (10_000, false), (12_000, false)] {
+            let mut resultados = Vec::new();
+            for preco in [Some(0), None] {
+                let mut f = produtos::ficha_nova(c).unwrap();
+                f.nome = "Correia".into();
+                f.custo = "100,00".into();
+                let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+                c.execute(
+                    "UPDATE produto_preco SET preco = ?2, lucro = 5000 WHERE produto_id = ?1 AND tabela = 1",
+                    params![pid, preco],
+                )
+                .unwrap();
+                c.execute("UPDATE produto SET preco_aberto = 1 WHERE id = ?1", [&pid]).unwrap();
+                let tela = peca_ligada(c, &pid, custo, true, baixar).unwrap().unwrap().preco_novo;
+                let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, custo, true, baixar, &tabelas).unwrap();
+                let l = precos::gravados(c, &pid).unwrap()[0];
+                let gravado = l.preco.filter(|p| *p > 0);
+                let caso = format!("custo {custo}, escolheu {baixar}, preço {preco:?}: {d:?}");
+                assert_eq!(gravado.map(numeros::escrever_dinheiro).unwrap_or_default(), tela, "a tela disse; {caso}");
+                assert_eq!((mudou, l.lucro), (gravado.is_some(), Some(5000)), "{caso}");
+                let marca: bool =
+                    c.query_row("SELECT preco_aberto FROM produto WHERE id = ?1", [&pid], |l| l.get(0)).unwrap();
+                let item = vendas::ItemEntrada { produto_id: pid, quantidade: "1".into(), ..Default::default() };
+                let e = vendas::VendaEntrada { itens: vec![item], tabela: 1, ..Default::default() };
+                let i = vendas::calcular(c, &e).unwrap().itens.remove(0);
+                assert_eq!((marca, i.erro.is_empty()), (!baixar, baixar), "a venda; {caso}");
+                resultados.push((gravado, marca, i.preco, i.erro, d));
+            }
+            assert_eq!(resultados[0], resultados[1], "zero e vazio, com custo {custo}");
+        }
+    }
+
+    /// A marca "Preço digitado na hora da venda" só sai se a peça ganhou o preço da venda. A que só tem lucro noutra
+    /// tabela continua pedindo o valor.
+    #[test]
+    fn a_marca_so_sai_quando_a_peca_ganha_o_preco_de_revenda() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Correia".into();
+        f.custo = "100,00".into();
+        let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+        c.execute("UPDATE produto_preco SET preco = NULL, lucro = NULL WHERE produto_id = ?1", [&pid]).unwrap();
+        c.execute("INSERT INTO produto_preco (produto_id, tabela, lucro) VALUES (?1, 2, 5000)", [&pid]).unwrap();
+        c.execute("UPDATE produto SET preco_aberto = 1 WHERE id = ?1", [&pid]).unwrap();
+        let tabelas = config::tabelas_preco(c).unwrap();
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 8_000, true, true, &tabelas).unwrap();
+        let precos: Vec<Option<i64>> = precos::gravados(c, &pid).unwrap().iter().take(2).map(|l| l.preco).collect();
+        assert_eq!((mudou, precos), (true, vec![None, Some(12_000)]));
+        let marca: bool = c.query_row("SELECT preco_aberto FROM produto WHERE id = ?1", [&pid], |l| l.get(0)).unwrap();
+        assert!(marca && !d.iter().any(|x| x.starts_with("Preço na hora da venda")), "a marca saiu: {d:?}");
+    }
+
+    /// 0.9.20: o lucro negativo de um preço muito abaixo do custo daria zero com o custo novo. Preço zero nunca é
+    /// gravado: o preço fica como está, com o lucro do custo novo, e a tela da compra diz o mesmo.
+    #[test]
+    fn a_compra_nunca_grava_preco_zero() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Brinde".into();
+        f.custo = "100,00".into();
+        f.precos[0].preco = "0,10".into();
+        let pid = produtos::salvar(c, &b.dispositivo, &u, &f).unwrap();
+        let tabelas = config::tabelas_preco(c).unwrap();
+        let l = peca_ligada(c, &pid, 100, true, true).unwrap().unwrap();
+        assert_eq!((l.preco_novo.as_str(), l.preco_se_baixar.as_str()), ("0,10", "0,10"));
+        let (d, mudou) = atualizar_custo(c, &b.dispositivo, &u, &pid, 100, true, true, &tabelas).unwrap();
+        assert_eq!((d.len(), mudou), (1, false), "só o custo mudou: {d:?}");
+        let l = precos::gravados(c, &pid).unwrap()[0];
+        assert_eq!((l.preco, l.lucro), (Some(10), Some(-9_000)));
+    }
+
     /// O-4 (R-12 da 0.9.14): descartar um rascunho de compra guarda a
     /// auditoria dele (e mais uma linha dizendo que foi descartado), e o
     /// descartado não conta como compra lançada.
@@ -3706,6 +4090,38 @@ mod testes {
         assert_eq!(lancadas, 0, "nada virou compra lançada");
         assert_eq!(c.query_row("SELECT COUNT(*) FROM estoque_movimento", [], |l| l.get::<_, i64>(0)).unwrap(), 0);
         assert_eq!(c.query_row("SELECT COUNT(*) FROM conta_pagar", [], |l| l.get::<_, i64>(0)).unwrap(), 0);
+    }
+
+    /// O campo da quantidade em branco não vira 1: a nota continua com as peças que cada caixa tem.
+    #[test]
+    fn quantidade_em_branco_nao_vira_uma_peca() {
+        let (b, u) = base();
+        let c = &b.conn;
+        let pastilha = peca(&b, &u, "Pastilha dianteira Cobreq", "", "N-1100", "38,00");
+        let id = importar_xml(c, &b.dispositivo, &u, nfe_xml::EXEMPLO).unwrap();
+        let item = ficha(c, &id).unwrap().itens[1].id.clone();
+        let gravar = |fator: &str| {
+            let ligar = ItemEntrada {
+                id: item.clone(),
+                acao: "ligar".into(),
+                produto_id: pastilha.clone(),
+                fator: fator.into(),
+                baixar_preco: false,
+            };
+            atualizar(c, &CompraEntrada { id: id.clone(), itens: vec![ligar], ..Default::default() })
+        };
+        gravar("12").unwrap();
+        let antes = ficha(c, &id).unwrap();
+        assert_eq!((antes.itens[1].fator.as_str(), antes.itens[1].quantidade_pecas.as_str()), ("12", "48"));
+        for vazio in ["", "  ", "R$", "%"] {
+            let e = gravar(vazio).expect_err(vazio);
+            assert!(e.to_string().contains("Quantas peças vêm em cada unidade da nota?"), "{vazio:?}: {e}");
+            let f = ficha(c, &id).unwrap();
+            assert_eq!(f.itens[1].quantidade_pecas, "48", "{vazio:?}");
+            assert_eq!(f.itens[1].custo_unitario, antes.itens[1].custo_unitario, "{vazio:?}");
+        }
+        gravar("1").unwrap();
+        assert_eq!(ficha(c, &id).unwrap().itens[1].quantidade_pecas, "4");
     }
 
     #[test]

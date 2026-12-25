@@ -106,6 +106,7 @@ FocusScope {
 
         // Celular: uma parte de cada vez, escolhida nas pílulas.
         Pilulas {
+            nome: "O que mostrar"
             visible: Tema.estreito && (true)
             modelo: [{ id: "itens", nome: "Peças" }, { id: "total", nome: "Total e pagamento" }]
             atual: tela.parte
@@ -340,6 +341,8 @@ FocusScope {
             }
             Campo {
                 id: motivo
+                corretor: "venda_cancelar"
+                valorEnviado: d => d.motivo
                 rotulo: "Motivo"
                 dica: "Ex.: cliente desistiu, peça errada"
                 maximo: 120

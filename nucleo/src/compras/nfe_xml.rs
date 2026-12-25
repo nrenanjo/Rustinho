@@ -269,12 +269,22 @@ fn verificada(xml: &str, ancoras: &Ancoras, aceita_nfce: bool) -> Result<NotaVer
             if matches!(r.motivo, nfe_assinatura::Motivo::Estrutura | nfe_assinatura::Motivo::Malformado) {
                 ler_nota(xml, aceita_nfce)?;
             }
-            return Err(format!("{r} Peça ao fornecedor o XML original ou baixe-o no portal da SEFAZ."));
+            let (frase, detalhe) = frase_da_recusa(&r);
+            if let Some(d) = detalhe {
+                anotar_recusa(&d);
+            }
+            return Err(frase);
         }
     };
     let inf = v.doc.get_node(v.inf).ok_or("nota verificada sem o nó infNFe")?;
     let nota = nota_do_no(v.doc.root_element(), inf, aceita_nfce)?;
     Ok(NotaVerificada { nota, prova: v.prova })
+}
+
+/// A recusa da assinatura: a frase da tela (simples, com o que fazer) e, à parte, o detalhe técnico para o registro.
+fn frase_da_recusa(r: &nfe_assinatura::Recusa) -> (String, Option<String>) {
+    let frase = format!("{r} Peça ao fornecedor o XML original ou baixe-o no portal da SEFAZ.");
+    (frase, r.detalhe_tecnico().map(|d| format!("{:?}: {d}", r.motivo)))
 }
 
 /// BUG-20261128-XMSG (B-3 da revisão): a frase única de "não há nota que dê para ler", com o que fazer.
@@ -651,6 +661,38 @@ mod testes {
         assert!(ler(&com_alerta).unwrap().autorizada);
         let recusada = EXEMPLO.replace("<cStat>100</cStat>", "<cStat>225</cStat>");
         assert!(!ler(&recusada).unwrap().autorizada);
+    }
+
+    /// O certificado recusado na conferência da nota de compra: a tela diz o que houve e o que fazer; o nome técnico do
+    /// motivo ("UnknownIssuer", "keyCertSign") vai só ao registro.
+    #[test]
+    fn a_recusa_do_certificado_nao_mostra_o_nome_tecnico() {
+        let ancoras = crate::nfe_assinatura::Ancoras::de_teste();
+        let cadeia = "O certificado do emitente não é de uma autoridade certificadora da ICP-Brasil reconhecida.";
+        let uso = "O certificado do emitente não é de assinatura de nota fiscal.";
+        let certificado = "O certificado digital do emitente não pôde ser aceito.";
+        for (arquivo, inicio, no_registro) in [
+            ("autoassinado.xml", cadeia, "Cadeia: "),
+            ("adulterada_reassinada_propria.xml", cadeia, "Cadeia: "),
+            ("raiz_falsa_mesmo_nome.xml", cadeia, "Cadeia: "),
+            ("ac_sem_keycertsign.xml", cadeia, "Cadeia: AC sem keyCertSign"),
+            ("folha_ca.xml", uso, "Uso: "),
+            ("rsa1024.xml", certificado, "Certificado: "),
+        ] {
+            let caminho = format!("{}/tests/pki/xml/{arquivo}", env!("CARGO_MANIFEST_DIR"));
+            let xml = std::fs::read_to_string(caminho).unwrap();
+            let frase = ler_verificada(&xml, ancoras).err().expect(arquivo);
+            assert_eq!(
+                frase,
+                format!("{inicio} Peça ao fornecedor o XML original ou baixe-o no portal da SEFAZ."),
+                "{arquivo}"
+            );
+            let recusa = nfe_assinatura::verificar(&xml, ancoras).err().expect(arquivo);
+            let (na_tela, detalhe) = frase_da_recusa(&recusa);
+            assert_eq!(na_tela, frase, "{arquivo}");
+            let detalhe = detalhe.unwrap_or_default();
+            assert!(detalhe.starts_with(no_registro) && detalhe.len() > "Cadeia: ".len(), "{arquivo}: {detalhe}");
+        }
     }
 
     #[test]

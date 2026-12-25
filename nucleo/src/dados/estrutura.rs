@@ -73,12 +73,22 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0041_corretor.sql"),
     include_str!("../migracoes/0042_linhagem.sql"),
     include_str!("../migracoes/0043_sem_efeito.sql"),
+    include_str!("../migracoes/0044_precos_e_tabelas.sql"),
+    include_str!("../migracoes/0045_lembranca_da_tela.sql"),
+    include_str!("../migracoes/0046_precos_na_troca.sql"),
+    include_str!("../migracoes/0047_avisos_e_rascunhos.sql"),
+    include_str!("../migracoes/0048_uso_das_contas.sql"),
 ];
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
 /// usuário) é recusado antes de qualquer migração: a Beta é só para lojas novas e não converte lojas antigas. Sem dados
 /// (um banco novo da Beta interrompido na primeira abertura), ele continua migrando (F7 do desenho da fase B).
-pub const PRIMEIRA_ESTRUTURA_DA_BETA: usize = 35;
+///
+/// 0.9.20 (projeto de peças e preços; decisão do proprietário de 19/12/2026: enquanto o Rustinho é experimental, os
+/// bancos antigos não são convertidos): era a 35 e passou a ser a 44, a primeira em que a peça guarda se acompanha as
+/// tabelas de preço. Num banco anterior não dá para saber quais preços foram mudados à mão. A loja antiga continua
+/// intacta: ela é guardada ao lado, sem mudança (`servico::loja_antiga`).
+pub const PRIMEIRA_ESTRUTURA_DA_BETA: usize = 44;
 
 /// O campo do erro "antes da Beta": o marcador estável que o núcleo, as cópias e a tela reconhecem (I7 do desenho).
 pub const CAMPO_ANTES_DA_BETA: &str = "antes_da_beta";
@@ -432,6 +442,12 @@ pub fn registrar_funcoes(conn: &Connection) -> Resultado<()> {
         let mut o = atual.lock().unwrap_or_else(|e| e.into_inner());
         Ok(o.get_or_insert_with(tempo::novo_id).clone())
     })?;
+    // Numa transação com muitos cadastros que não dependem uns dos outros, cada um é uma operação (`operacao_inteira`).
+    let acabou = operacao.clone();
+    conn.create_scalar_function("rustinho_operacao_acabou", 0, FunctionFlags::SQLITE_UTF8, move |_| {
+        *acabou.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        Ok(1)
+    })?;
     let ao_confirmar = operacao.clone();
     conn.commit_hook(Some(move || {
         *ao_confirmar.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -696,6 +712,13 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (42, "table", "trabalho_linhagem"),
         (42, "index", "linhagem_id"),
         (42, "index", "linhagem_raiz"),
+        // 0045 (024 T002): a lembrança da tela.
+        (45, "table", "lembranca_tela"),
+        // 0047 (024 T004 e T005): o que cada pessoa dispensou e o motivo do descarte ainda não confirmado.
+        (47, "table", "aviso_dispensado"),
+        (47, "table", "trabalho_motivo"),
+        // 0048: o uso das contas de operador.
+        (48, "table", "conta_uso"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -720,6 +743,58 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
                 if *tipo == "table" { "a tabela" } else { "o índice" }
             )));
         }
+    }
+    // 0044 (0.9.20, projeto de peças e preços): o preço pode ficar vazio, a peça guarda se acompanha as tabelas e a
+    // tabela tem o lucro dos serviços; a de passagem não fica para trás.
+    if v >= 44 {
+        conn.prepare("SELECT protegido, geracao FROM produto_preco LIMIT 0")?;
+        conn.prepare("SELECT lucro_servico FROM tabela_preco LIMIT 0")?;
+        let obrigatorio: bool = conn.query_row(
+            "SELECT \"notnull\" FROM pragma_table_info('produto_preco') WHERE name = 'preco'",
+            [],
+            |l| l.get(0),
+        )?;
+        if obrigatorio {
+            return Err(Erro::Interno("produto_preco.preco não aceita ficar vazio".into()));
+        }
+        let ao_apagar: Option<String> = conn
+            .query_row(
+                "SELECT on_delete FROM pragma_foreign_key_list('produto_preco') WHERE \"table\" = 'produto'",
+                [],
+                |l| l.get(0),
+            )
+            .optional()?;
+        if ao_apagar.as_deref() != Some("CASCADE") {
+            return Err(Erro::Interno("produto_preco perdeu a ligação com produto".into()));
+        }
+        let sobrou: bool =
+            conn.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE name = 'produto_preco_nova'", [], |l| {
+                l.get(0)
+            })?;
+        if sobrou {
+            return Err(Erro::Interno("sobrou a tabela produto_preco_nova".into()));
+        }
+    }
+    // 0046 (etapa B): a versão do preço e a parte da mudança inteira, no registro e no que espera; a de passagem não fica.
+    if v >= 46 {
+        conn.prepare("SELECT precedencia, grupo_posicao, grupo_total FROM alteracao LIMIT 0")?;
+        conn.prepare("SELECT precedencia, grupo_posicao, grupo_total, esquema FROM sync_pendencia LIMIT 0")?;
+        for (nome, existe) in
+            [("alteracao_preco", true), ("sync_pendencia_grupo", true), ("sync_pendencia_nova", false)]
+        {
+            let tem: bool =
+                conn.query_row("SELECT COUNT(*) > 0 FROM sqlite_master WHERE name = ?1", [nome], |l| l.get(0))?;
+            if tem != existe {
+                return Err(Erro::Interno(format!(
+                    "{} {nome}",
+                    if existe { "falta o índice" } else { "sobrou a tabela" }
+                )));
+            }
+        }
+    }
+    if v >= 48 {
+        conn.prepare("SELECT visto_em FROM conta_uso LIMIT 0")?;
+        conn.prepare("SELECT relogio_ms FROM sync_par LIMIT 0")?;
     }
     if v >= 43 {
         conn.prepare("SELECT sem_efeito FROM operacao_feita LIMIT 0")?;

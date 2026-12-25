@@ -334,8 +334,8 @@ pub(crate) fn puxar_por(
     let mut lotes = 0usize;
     let mut confirmacao: Option<rede_local::Confirmacao>;
     // Passo 5.4: o resumo das tabelas deste caixa, mandado no primeiro pedido
-    // da troca (de tempos em tempos; veja `hora_do_resumo`).
-    let mut resumo_mandado = false;
+    // da troca (de tempos em tempos; veja `conferencia`).
+    let mut primeiro_pedido = true;
     loop {
         // Contador, marca e geração guardados deste outro caixa. Na primeira
         // volta o caixa só se conhece pelo endereço: pelo caminho já aprendido
@@ -377,9 +377,6 @@ pub(crate) fn puxar_por(
             let existe: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_par)", [], |l| l.get(0))?;
             existe
         };
-        let (mut fio, conf) = abrir_fio(&conn, &alvo, saida, ctx.as_ref(), &dono, parar)?;
-        confirmacao = Some(conf);
-        let saiu = agora_ms();
         let (minha_loja, sou_novo) = crate::loja::campos(&conn)?;
         let mut pedido = json!({ "tipo": "puxar", "protocolo": PROTOCOLO, "desde": if sonda { i64::MAX } else { cursor },
                                  "marca": if sonda { Some("sonda".to_string()) } else { marca },
@@ -394,29 +391,29 @@ pub(crate) fn puxar_por(
         // completa — de tempos em tempos, o primeiro pedido leva o resumo das
         // tabelas daqui. Se ele também estiver em dia, devolve o dele e os dois
         // comparam (nenhuma conexão a mais; erro aqui não atrapalha a troca).
-        let meu_resumo = if !resumo_mandado
+        // Só por um caminho que não falhou: a conferência conta como tentada antes de a conexão abrir, e um endereço que
+        // não responde gastaria a vez do que funciona.
+        let meu_resumo = if primeiro_pedido
             && !sonda
             && !dono.is_empty()
             && completo_antes(&conn, &dono)?
-            && hora_do_resumo(&conn, caminho, &dono)
+            && caminhos::sem_falha(&conn, &alvo.to_string())?
         {
-            resumo_mandado = true;
-            resumo_comparado(caminho, &dono);
-            match resumo_agora(&conn, &dono) {
-                Ok(r) => Some(r),
-                Err(e) => {
-                    crate::registro::anotar(&format!("troca de dados: resumo das tabelas: {e}"));
-                    None
-                }
-            }
+            conferencia::resumo_do_pedido(&conn, caminho, &dono)
         } else {
             None
         };
+        primeiro_pedido = primeiro_pedido && (sonda || dono.is_empty());
         if let Some(r) = &meu_resumo {
             pedido["resumo"] = r.clone();
         }
         // 010 (T008): o resumo do registro de caixas daqui e o último deste outro caixa já aplicado.
         super::viagem::campos_do_pedido(&conn, &dono, &mut pedido)?;
+        // A conexão só abre com o pedido pronto: o outro caixa desliga quem não manda o pedido em `PRAZO_DO_PEDIDO`, e o
+        // resumo das tabelas de uma loja grande, num computador lento, passa disso.
+        let (mut fio, conf) = abrir_fio(&conn, &alvo, saida, ctx.as_ref(), &dono, parar)?;
+        confirmacao = Some(conf);
+        let saiu = agora_ms();
         fio.enviar(&pedido)?;
         let resposta = fio.receber(TAMANHO_MAXIMO, Duration::from_secs(30), parar)?;
         // Outro protocolo: recusa antes de ler qualquer alteração.
@@ -496,6 +493,14 @@ pub(crate) fn puxar_por(
         if !mesmas_classes(&resposta) {
             return Err(Erro::validacao(PROTOCOLO_DIFERENTE));
         }
+        // Etapa B da 0.9.20: nem de um de outra estrutura do banco (veja `mesma_estrutura`): nada é aplicado, e a
+        // numeração não anda.
+        if !mesma_estrutura(&resposta) {
+            return Err(Erro::validacao(texto_da_estrutura(
+                Some(estrutura::versao_da_estrutura() as i64),
+                resposta["esquema"].as_i64(),
+            )));
+        }
         if sonda {
             // Só queria saber quem é; a resposta (sem alterações) não se aplica.
             sondou = true;
@@ -529,6 +534,7 @@ pub(crate) fn puxar_por(
                 "UPDATE sync_par SET cursor = 0, marca = NULL, geracao = ?2, completo_em = NULL WHERE dispositivo = ?1",
                 params![dispositivo, geracao_dele],
             )?;
+            super::grupo::recomecou(&conn, &dispositivo)?;
             recomecos += 1;
             if recomecos > 3 {
                 return Err(Erro::validacao("A troca de dados não conseguiu recomeçar com este caixa."));
@@ -558,23 +564,26 @@ pub(crate) fn puxar_por(
         // Passo 5.4: o outro caixa devolveu o resumo dele (estava em dia).
         if let Some(meu) = &meu_resumo {
             if dono == dispositivo {
-                if let Err(e) = comparar_resumos(&conn, &dispositivo, meu, &resposta["resumo"]) {
-                    crate::registro::anotar(&format!("troca de dados: resumo das tabelas: {e}"));
-                }
+                conferencia::conferir(&conn, caminho, &dispositivo, meu, &resposta["resumo"]);
             }
         }
         // Troca COMPLETA com este caixa (R-05): não há mais nada a receber e o
         // contador chegou ao máximo dele. É a prova de que ele já entregou tudo.
-        if avancou && !resposta["temMais"].as_bool().unwrap_or(false) && novo_cursor >= seq_dele {
+        // (Etapa B da 0.9.20: não enquanto uma mudança de preços dele espera as partes que faltam.)
+        if avancou
+            && !resposta["temMais"].as_bool().unwrap_or(false)
+            && novo_cursor >= seq_dele
+            && super::espera::esperando(&conn, Some(&dispositivo))? == 0
+        {
             conn.execute(
                 "UPDATE sync_par SET completo_em = ?2 WHERE dispositivo = ?1",
                 params![dispositivo, tempo::agora()],
             )?;
         }
         // Relógio do outro caixa (descontando o tempo da viagem pela rede).
-        let aviso = match resposta["agoraMs"].as_i64() {
-            Some(dele) => {
-                let diferenca = dele - (saiu + voltou) / 2;
+        let diferenca = resposta["agoraMs"].as_i64().map(|dele| dele - (saiu + voltou) / 2);
+        let aviso = match diferenca {
+            Some(diferenca) => {
                 if diferenca.abs() > RELOGIO_TOLERANCIA_MS {
                     let minutos = (diferenca.abs() + 30_000) / 60_000;
                     format!(
@@ -588,9 +597,10 @@ pub(crate) fn puxar_por(
             None => String::new(),
         };
         conn.execute(
-            "UPDATE sync_par SET sincronizado_em = ?2, erro = ?3 WHERE dispositivo = ?1",
-            params![dispositivo, tempo::agora(), aviso],
+            "UPDATE sync_par SET sincronizado_em = ?2, erro = ?3, relogio_ms = ?4 WHERE dispositivo = ?1",
+            params![dispositivo, tempo::agora(), aviso, diferenca.unwrap_or(0)],
         )?;
+        conferencia::trocou(caminho, &dispositivo, conferencia::relogio());
         lotes += 1;
         if !resposta["temMais"].as_bool().unwrap_or(false)
             || parar.is_some_and(|p| p.load(Ordering::SeqCst))
@@ -621,13 +631,19 @@ pub(crate) fn puxar_por(
     }
     // Depois de tudo: algum registro ficou apontando para outro que não veio?
     registrar_referencias(&conn)?;
-    if total > 0 {
-        crate::usuarios::resolver_nomes_repetidos(&conn)?;
+    // 017 (T008): a conta que substitui outra pode chegar sem nenhuma linha nova. Sem o estado das contas, os nomes ficam para
+    // a próxima troca (a regra poderia mudar o nome errado).
+    match crate::troca::protocolo4::substituta::nomes_das_contas(&conn) {
+        Ok(nomes) if total > 0 || !nomes.antigas.is_empty() => {
+            crate::usuarios::resolver_nomes_repetidos(&conn, &nomes)?;
+        }
+        Ok(_) => {}
+        Err(e) => crate::registro::anotar(&format!("troca de dados: os nomes dos usuários: {e}")),
     }
     // Também refaz avisos de uma passada que caiu depois de avançar o cursor.
     verificar_depois(&conn)?;
     // Peças deste caixa com código a definir recebem código da faixa.
-    if let Err(e) = crate::faixas::manter(&mut conn) {
+    if let Err(e) = crate::atribuicao::manter(&mut conn) {
         crate::registro::anotar(&format!("códigos das peças: {e}"));
     }
     let confirmacao =

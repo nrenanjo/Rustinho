@@ -238,7 +238,7 @@ Item {
         // C5 (revisão 12): os detalhes da lixeira.
         function muitas() {
             const l = ["UN", "MWMWMW"]
-            for (let i = 0; i < 40; i++)
+            for (let i = 0; i < 60; i++)
                 l.push("U" + i)
             return l
         }
@@ -290,22 +290,22 @@ Item {
             const rol = findChild(esc.contentItem, "unidadesGrupos")
             verify(rol !== null, "INSTRUMENTAÇÃO: não achei a rolagem das unidades")
             // A última unidade da lista: longe do topo, para o corte embaixo pedir rolagem.
-            const lix = findChild(findChild(esc.contentItem, "unidade_U39"), "apagarUnidade_U39")
+            const lix = findChild(findChild(esc.contentItem, "unidade_U59"), "apagarUnidade_U59")
             tryVerify(() => rol.contentHeight > rol.height + 200, 3000, "INSTRUMENTAÇÃO: a lista não rola")
             const y = lix.mapToItem(rol.contentItem, 0, 0).y
             rol.contentY = y + lix.height - 10 - rol.height
-            verify(rol.contentY > 0, "INSTRUMENTAÇÃO: a U39 está perto demais do topo para cortar embaixo")
+            verify(rol.contentY > 0, "INSTRUMENTAÇÃO: a U59 está perto demais do topo para cortar embaixo")
             wait(50)
             compare(lix.mapToItem(rol, 0, 0).y + lix.height, rol.height + 10, "a lixeira passa 10 px da área que rola")
             verify(!lix.enabled, "a lixeira cortada embaixo fica desligada")
-            const icone = findChild(lix, "iconeLixeira_U39")
+            const icone = findChild(lix, "iconeLixeira_U59")
             verify(icone !== null && !icone.visible, "o ícone da lixeira cortada embaixo não aparece")
             const antes = chamadasDe("unidade_uso").length
             mouseClick(lix, 14, 6)
             wait(100)
             compare(chamadasDe("unidade_uso").length, antes, "a lixeira cortada embaixo apagou")
             compare(espia.count, 1, "o clique no cartão escolheu a unidade")
-            compare(espia.signalArguments[0][0], "U39")
+            compare(espia.signalArguments[0][0], "U59")
         }
         function test_7_a_lixeira_diz_que_o_delete_faz_o_mesmo() {
             // A lixeira não recebe o foco do teclado (o Tab anda de cartão em cartão); quem usa o teclado apaga com o

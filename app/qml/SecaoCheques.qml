@@ -25,6 +25,29 @@ FocusScope {
             contas = c.dados
         buscou = true
     }
+    // As perguntas sobre um cheque nascem aqui, e não na linha: a linha pode sair da tela (a lista se pôs em dia, a janela mudou
+    // de tamanho) antes da resposta, e a resposta tem de valer do mesmo jeito.
+    function repassar(ch) {
+        motivo.perguntar("Repassar o cheque nº " + ch.numero + "?", "R$ " + ch.valor + ". Ex.: pagou o fornecedor com ele.", "Repassar",
+                         (m, pronto) => janela.chamarGerente("cheque_repassar", { id: ch.id, motivo: m }, pronto), "Para quem", "principal")
+    }
+    // D-09: a senha da consulta do Financeiro não vale para desfazer.
+    // R19 (DP-18): no cheque devolvido, desfaz a devolução; é sempre do gerente (o núcleo confere).
+    function desfazer(ch) {
+        const devolvido = ch.situacao === "devolvido"
+        janela.confirmar(devolvido ? "Desfazer a devolução do cheque?" : "Devolver o cheque à carteira?",
+                         devolvido ? "O cheque nº " + ch.numero
+                                     + (ch.conta !== "" ? " volta a ficar depositado em " + ch.conta + ", e a saída da conta é estornada."
+                                                        : " volta a ficar em carteira.")
+                                     + " Se a devolução lançou uma dívida no Receber, ela é cancelada. Só o gerente pode."
+                                   : "O cheque nº " + ch.numero + " volta a ficar em carteira.",
+                         devolvido ? "Desfazer a devolução" : "Devolver à carteira", () => janela.chamarGerente("cheque_desfazer", { id: ch.id }, r => {
+                             // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
+                             if (!r.ok && !janela.oferecerReferencia(r, null))
+                                 janela.avisar(r.erro, "erro")
+                             carregar()
+                         }))
+    }
     function aoEsc() {
         if (busca.texto !== "") {
             busca.texto = ""
@@ -72,6 +95,7 @@ FocusScope {
         // referência): os filtros numa linha própria; embaixo, a busca na
         // largura toda.
         Pilulas {
+            nome: "Quais cheques mostrar"
             pequenas: true
             modelo: [{ id: "carteira", nome: "Em carteira" }, { id: "todos", nome: "Todos" }]
             atual: secao.quais
@@ -103,6 +127,17 @@ FocusScope {
             model: secao.painel ? secao.painel.cheques : []
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            LugarDaLista { id: lugar; lista: lista; comTab: false }
+            EmDia {
+                ativo: secao.visible
+                comando: "cheques_painel"
+                acao: "financeiro"
+                dados: ({ texto: busca.texto, quais: secao.quais })
+                mostrado: secao.painel
+                lista: lista
+                esperar: espera.running
+                onMudou: lugar.refazer(() => secao.carregar())
+            }
             delegate: Rectangle {
                 id: linha
                 required property var modelData
@@ -247,30 +282,14 @@ FocusScope {
                             text: "Repassar"
                             tipo: "discreto"
                             altura: 36
-                            onClicked: motivo.perguntar("Repassar o cheque nº " + linha.ch.numero + "?",
-                                                        "R$ " + linha.ch.valor + ". Ex.: pagou o fornecedor com ele.", "Repassar",
-                                                        (m, pronto) => secao.janela.chamarGerente("cheque_repassar", { id: linha.ch.id, motivo: m }, pronto), "Para quem", "principal")
+                            onClicked: secao.repassar(linha.ch)
                         }
                         Botao {
                             visible: (linha.ch.situacao === "depositado" || linha.ch.situacao === "repassado" || linha.ch.situacao === "devolvido") && (sobreLinha.hovered || Tema.celular || secao.linhaEscolhida === linha.ch.id)
                             text: "Desfazer"
                             tipo: "discreto"
                             altura: 36
-                            // D-09: a senha da consulta do Financeiro não vale para desfazer.
-                            // R19 (DP-18): no cheque devolvido, desfaz a devolução; é sempre do gerente (o núcleo confere).
-                            readonly property bool devolvido: linha.ch.situacao === "devolvido"
-                            onClicked: janela.confirmar(devolvido ? "Desfazer a devolução do cheque?" : "Devolver o cheque à carteira?",
-                                                        devolvido ? "O cheque nº " + linha.ch.numero
-                                                                    + (linha.ch.conta !== "" ? " volta a ficar depositado em " + linha.ch.conta + ", e a saída da conta é estornada."
-                                                                                             : " volta a ficar em carteira.")
-                                                                    + " Se a devolução lançou uma dívida no Receber, ela é cancelada. Só o gerente pode."
-                                                                  : "O cheque nº " + linha.ch.numero + " volta a ficar em carteira.",
-                                                        devolvido ? "Desfazer a devolução" : "Devolver à carteira", () => janela.chamarGerente("cheque_desfazer", { id: linha.ch.id }, r => {
-                                                            // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
-                                                            if (!r.ok && !janela.oferecerReferencia(r, null))
-                                                                janela.avisar(r.erro, "erro")
-                                                            secao.carregar()
-                                                        }))
+                            onClicked: secao.desfazer(linha.ch)
                         }
                 }
             }
@@ -378,7 +397,7 @@ FocusScope {
                 font.pixelSize: 15
                 Layout.fillWidth: true
             }
-            Campo { id: dMotivo; rotulo: "Motivo"; dica: "Ex.: sem fundos"; maximo: 120; Layout.fillWidth: true; onConfirmado: devolucao.salvar() }
+            Campo { id: dMotivo; corretor: "cheque_devolver"; valorEnviado: d => d.motivo; rotulo: "Motivo"; dica: "Ex.: sem fundos"; maximo: 120; Layout.fillWidth: true; onConfirmado: devolucao.salvar() }
             Marcar {
                 id: divida
                 visible: !!devolucao.cheque && devolucao.cheque.clienteId !== ""

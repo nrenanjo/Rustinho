@@ -212,7 +212,7 @@ class Rustinho(base.Rustinho):
         # gerente ao abrir a importação, antes de escolher os arquivos.
         senha = getattr(self, "senha_da_tela", None)
         if senha:
-            self.pediu_senha_da_tela = self.esperar("Trazer cadastros: só o gerente pode")
+            self.pediu_senha_da_tela = self.esperar("Importar cadastros: autorize o acesso")
             xdo("type", "--delay", "80", senha)
             xdo("key", "Return")
             time.sleep(1.5)
@@ -366,19 +366,26 @@ def main():
             ok("A: inválido não foi gravado", cnpj_gravado(pasta) == "")
             # CNPJ válido: volta a Peças, reabre a importação, lê de novo.
             r.digitar_cnpj(CNPJ_BOM)
-            ok("A: voltou a Peças", r.esperar("Trazer cadastros pelo XML"), r.foto("-3"))
+            ok("A: voltou a Peças", r.esperar("Importar cadastros por XML"), r.foto("-3"))
             time.sleep(2)
             f = r.foto("-3-voltou")
             t = r.textos()
             certo &= conferir("A: requisito satisfeito e importação restaurada", f, t,
-                              tem=["Requisito satisfeito — conclua a operação.", "Trazer cadastros pelo XML",
-                                   "notas lidas"],
+                              tem=["Requisito satisfeito — conclua a operação.", "Importar cadastros por XML",
+                                   "Não encontrei nenhuma nota nestes arquivos.", "1 arquivo ignorado"],
                               igual=["Peças"], nao_tem=["Falta o CNPJ da loja", "Cadastrados:", "Aguarde"])
             ok("A: o CNPJ válido foi gravado", cnpj_gravado(pasta) == "11444777000161")
             ok("A: nada cadastrado sozinho", banco(pasta, "SELECT COUNT(*) FROM pessoa")[0][0] == pessoas_antes)
-            # Sem telas a mais na pilha: Esc fecha a importação e o próximo
-            # volta ao Início (não a outra Configurações).
+            # Sem telas a mais na pilha: o Esc volta um passo, depois pergunta
+            # o que fazer com os arquivos escolhidos (024 T118: nada se perde
+            # sem perguntar) e o próximo volta ao Início (não a outra
+            # Configurações).
             xdo("key", "Escape")
+            time.sleep(1)
+            ok("A: o Esc volta à escolha, com o arquivo ainda lá", r.tem("1 arquivo escolhido: a-nota.xml"), r.foto("-3b"))
+            xdo("key", "Escape")
+            ok("A: sair pergunta pelos arquivos escolhidos", r.esperar("Sair da importação?"), r.foto("-3c"))
+            r.clicar("Descartar")
             time.sleep(1)
             xdo("key", "Escape")
             time.sleep(1.5)
@@ -396,7 +403,7 @@ def main():
             r.escolher_arquivo()
             ok("B: abriu Configurações", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
             xdo("key", "Escape")
-            ok("B: voltou a Peças", r.esperar("Trazer cadastros pelo XML"), r.foto("-2"))
+            ok("B: voltou a Peças", r.esperar("Importar cadastros por XML"), r.foto("-2"))
             time.sleep(1)
             f = r.foto("-2-voltou")
             certo &= conferir("B: arquivos mantidos, requisito não marcado", f, r.textos(),
@@ -424,7 +431,7 @@ def main():
             ok("C: abriu Configurações", r.esperar("Falta o CNPJ da loja"), r.foto("-1"))
             os.rename(os.path.join(casa, "Downloads"), os.path.join(casa, "Downloads-movida"))
             r.digitar_cnpj(CNPJ_BOM)
-            ok("C: voltou a Peças", r.esperar("Trazer cadastros pelo XML"), r.foto("-2"))
+            ok("C: voltou a Peças", r.esperar("Importar cadastros por XML"), r.foto("-2"))
             time.sleep(2)
             certo &= conferir("C: avisa que a pasta sumiu, sem ler nada sozinho", r.foto("-2-voltou"), r.textos(),
                               tem=["não estão mais no lugar (Downloads)", "Escolha de novo", "Requisito satisfeito"],
@@ -452,7 +459,7 @@ def main():
             r.senha_da_tela = base.SENHA["Ana"]
             r.escolher_arquivo()
             ok("E: pediu a senha ao abrir a importação (lote 2)", getattr(r, "pediu_senha_da_tela", False), r.foto("-0"))
-            ok("E: pede a senha do gerente", r.esperar("Configurações da loja: só o gerente pode"), r.foto("-1"))
+            ok("E: pede a senha do gerente", r.esperar("Configurações da loja: autorize a consulta"), r.foto("-1"))
             # D-V1 (dono, 07/11/2026): a seta é só o desenho. A Configurações guiada
             # fica por cima de Peças (Início › Peças › Configurações): a seta volta para lá.
             certo &= conferir("E: orientação da senha", r.foto("-1b"), r.textos(),
@@ -469,7 +476,7 @@ def main():
             r.digitar_cnpj(CNPJ_BOM)
             # D-09: cada gravação do caixa pede a senha do gerente (a guia não
             # pula isso).
-            ok("E: salvar pede a senha do gerente de novo", r.esperar("Só o gerente pode: configurações da loja"),
+            ok("E: salvar pede a senha do gerente de novo", r.esperar("Autorize: configurações da loja"),
                r.foto("-3a"))
             ok("E: sem a senha, nada gravado", cnpj_gravado(pasta) == "")
             xdo("type", "--delay", "80", base.SENHA["Ana"])

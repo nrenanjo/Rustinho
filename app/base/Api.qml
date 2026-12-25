@@ -16,6 +16,41 @@ QtObject {
     // (a lista da tela pode mudar no lugar). O Main descarta o clique nas
     // telas por 0,4 s.
     signal gravou()
+    signal gravouRegistro(string comando, string documento)
+    signal assuntoMudou(string assunto)
+
+    // Uma tarefa secundária não interfere no resultado, na entrega ou na sessão.
+    function chamarEmSeguida(comando, dados) {
+        try {
+            const r = JSON.parse(Sistema.chamar(comando, JSON.stringify(dados || {})))
+            if (r && r.ok === true)
+                return r
+        } catch (e) {}
+        return {ok: false}
+    }
+    // No Qt 6.8.3 (o dos pacotes), a mesma chave que sai com `delete` e volta muitas vezes ao mesmo objeto derruba o
+    // programa. Nos objetos que duram a sessão, a chave sai numa cópia.
+    function semChave(objeto, chave) {
+        if (objeto[chave] === undefined)
+            return objeto
+        const novo = Object.assign({}, objeto)
+        delete novo[chave]
+        return novo
+    }
+    property var _fontes: ({})
+    property var confirmados: ({})
+    function _capturar(comando, json) {
+        const d = JSON.parse(json)
+        const itens = {}
+        for (const chave of Object.keys(_fontes)) {
+            try {
+                const item = _fontes[chave](comando, d)
+                if (item)
+                    itens[chave] = item
+            } catch (e) {}
+        }
+        return {id: d.id, chaveOperacao: d.chaveOperacao, itens: itens}
+    }
     // 016 (2.2): a versão guardada de um trabalho mudou em outro caixa.
     signal trabalhoMudou(string mensagem)
     property var _resumosTrabalho: ({})
@@ -31,12 +66,13 @@ QtObject {
             _resumosTrabalho[item.id] = item.resumoSha256
     }
 
-    // Pedidos demorados em andamento: número → { comando, depois }.
+    // Pedidos demorados em andamento: número → { comando, depois, texto, naJanelinha }. Aqui e nos apertos, o `delete` é
+    // seguro: a chave é um número que nunca volta (qml_chaves_que_saem.py).
     property var _pendentes: ({})
     property var _apertos: ({})
     property var painelDoAperto: null
     function atualizarEspera() {
-        const restantes = Object.keys(_pendentes)
+        const restantes = Object.keys(_pendentes).filter(n => !_pendentes[n].naJanelinha)
         if (restantes.length)
             esperaComecou(_pendentes[restantes[restantes.length - 1]].texto)
         else if (painelDoAperto)
@@ -87,7 +123,7 @@ QtObject {
             const r = interpretar(p.comando, resposta)
             // T-01/T-05 da 2ª re-revisão: a gravação com a chave da operação, venha de onde vier.
             if (p.comChave)
-                _depoisDeGravar(r)
+                _depoisDeGravar(r, p.comando, p.ids)
             if (p.depois)
                 p.depois(r)
         }
@@ -97,7 +133,7 @@ QtObject {
             // do canal (ou de um canal esquecido) não chega à tela.
             if (!p || p.pedido !== pedido)
                 return
-            delete _consultas[canal]
+            _consultas = semChave(_consultas, canal)
             if (p.depois)
                 p.depois(interpretar(p.comando, resposta))
         }
@@ -117,21 +153,40 @@ QtObject {
     // A tela não quer mais a resposta do canal (fechou, ou leu de novo pelo
     // caminho de sempre).
     function esquecer(canal) {
-        delete _consultas[canal]
+        _consultas = semChave(_consultas, canal)
+    }
+
+    // 024 T118: a janelinha que mostrava a própria espera fechou com o pedido ainda rodando. O Rustinho continua ocupado:
+    // a espera passa a ser a da janela, com este texto.
+    function esperarNaJanela(comando, texto) {
+        for (const n of Object.keys(_pendentes)) {
+            const p = _pendentes[n]
+            if (p.naJanelinha && p.comando === comando) {
+                p.naJanelinha = false
+                p.texto = texto
+            }
+        }
+        atualizarEspera()
     }
 
     // Roda um comando demorado (restaurar backup, importar planilhas e XML)
     // numa tarefa à parte; depois(r) recebe a resposta. Enquanto roda, a
     // janela mostra "texto" com a barra andando.
-    function chamarDemorado(comando, dados, texto, depois) {
-        const n = Sistema.chamar_demorado(comando, JSON.stringify(dados === undefined ? {} : dados))
+    // `naJanelinha` (024 T118): quem pediu mostra a espera na própria janelinha. A da janela ficaria atrás dela e tomaria o
+    // cursor: nem a seta nem o Esc responderiam durante a leitura.
+    function chamarDemorado(comando, dados, texto, depois, naJanelinha) {
+        const json = JSON.stringify(dados === undefined ? {} : dados)
+        const ids = dados && dados.chaveOperacao ? _capturar(comando, json) : null
+        const n = Sistema.chamar_demorado(comando, json)
         if (n === 0) {
             if (depois)
                 depois({ ok: false, erro: "Aguarde: o Rustinho ainda está terminando a operação anterior.", campo: "ocupado" })
             return
         }
-        _pendentes[n] = { comando: comando, depois: depois, texto: texto || "Espere um pouco…", comChave: !!(dados && dados.chaveOperacao) }
-        esperaComecou(texto || "Espere um pouco…")
+        _pendentes[n] = { comando: comando, depois: depois, texto: texto || "Espere um pouco…", comChave: !!(dados && dados.chaveOperacao),
+                          ids: ids, naJanelinha: naJanelinha === true }
+        if (naJanelinha !== true)
+            esperaComecou(texto || "Espere um pouco…")
     }
 
     // A comparação pertence à abertura deste painel. O resultado já cancelado não chega à tela.
@@ -206,20 +261,29 @@ QtObject {
     }
 
     // O mesmo, para um comando demorado.
-    function gravarDemorado(comando, dados, texto, depois, chave) {
-        chamarDemorado(comando, comChave(dados, chave), texto, depois)
+    function gravarDemorado(comando, dados, texto, depois, chave, naJanelinha) {
+        chamarDemorado(comando, comChave(dados, chave), texto, depois, naJanelinha)
     }
 
     // T-01 e T-05 da 2ª re-revisão do QT-1 (16/11/2026): a confirmação de entrega (S1) e a marca da repetição (I6)
     // num lugar só, por onde passa toda chamada com a chave da operação: o gravar, o gravarDemorado, o
     // chamarGerente e a repetição com a senha do gerente (antes, só o gravar e o gravarDemorado; 27 comandos do
     // gerente ficavam sem confirmação e viravam "Gravada" no aviso depois de uma queda).
-    function _depoisDeGravar(r) {
+    function _depoisDeGravar(r, comando, ids) {
         if (r.ok)
             _entregaPendente = true
         _marcarRepetida(r)
-        if (r.ok)
+        if (r.ok) {
             gravou()
+            if (ids && comando !== "trabalho_guardar" && !r.repetida) {
+                const id = ids.id || (r.dados && r.dados.id) || ids.chaveOperacao
+                const anteriores = confirmados
+                try {
+                    confirmados = ids.itens
+                    gravouRegistro(comando, comando + ":" + id)
+                } catch (e) {} finally { confirmados = anteriores }
+            }
+        }
     }
 
     // I6 (decisão de 15/11/2026): a mesma operação repetida (duplo clique, Enter repetido) volta "ok" com a marca
@@ -270,7 +334,9 @@ QtObject {
         let d = dados === undefined ? {} : dados
         if (d && typeof d === "object" && !Array.isArray(d))
             d = comResumo(comando, d)
-        const texto = Sistema.chamar(comando, JSON.stringify(d))
+        const json = JSON.stringify(d)
+        const ids = d && d.chaveOperacao ? _capturar(comando, json) : null
+        const texto = Sistema.chamar(comando, json)
         const r = interpretar(comando, texto)
         if (typeof tratarRespostaTrabalho === "function"
                 && (comando.startsWith("trabalho_") || comando === "sair")) {
@@ -298,12 +364,12 @@ QtObject {
         }
         if (r.ok && (comando === "trabalho_concluir" || comando === "trabalho_descartar"
                      || comando === "trabalho_gerente_concluir" || comando === "trabalho_gerente_descartar")) {
-            delete _resumosTrabalho[d.id]
+            _resumosTrabalho = semChave(_resumosTrabalho, d.id)
         }
         if (r.ok && comando === "sair")
             _resumosTrabalho = ({})
         if (dados && dados.chaveOperacao && comando !== "trabalho_guardar")
-            _depoisDeGravar(r)
+            _depoisDeGravar(r, comando, ids)
         return r
     }
 
@@ -327,6 +393,8 @@ QtObject {
         }
         if (!r.ok && typeof r.erro !== "string")
             r.erro = textoFraseSegura
+        if (r.ok && ["entrar", "sair", "configurar_inicio"].includes(comando))
+            assuntoMudou(comando)
         if (r.ok && r.dados === undefined)
             r.dados = null
         if (!r.ok && r.campo === "sessao" && comando !== "entrar")

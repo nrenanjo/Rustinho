@@ -64,12 +64,14 @@ FocusScope {
 
         // Pílula unida "Estoque / Fornecedores": a linha de cima troca entre as duas.
         Pilulas {
+            nome: "Estoque ou Fornecedores"
             modelo: [{ id: "estoque", nome: "Estoque" }, { id: "fornecedores", nome: "Fornecedores" }]
             atual: "estoque"
             onEscolhido: id => { if (id === "fornecedores") tela.janela.substituir("TelaPessoas", { papel: "fornecedor" }) }
         }
 
         Pilulas {
+            nome: "Parte do Estoque"
             pequenas: true
             modelo: [
                 { id: "comprar", nome: "O que comprar" },

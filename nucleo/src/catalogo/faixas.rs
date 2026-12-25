@@ -120,7 +120,7 @@ fn tamanho(conn: &Connection) -> Resultado<i64> {
 // Dono, geração e o arquivo ao lado do banco.
 // ---------------------------------------------------------------------------
 
-fn dispositivo(conn: &Connection) -> Resultado<String> {
+pub(crate) fn dispositivo(conn: &Connection) -> Resultado<String> {
     config::ler(conn, "dispositivo_id")?
         .filter(|d| !d.is_empty())
         .ok_or_else(|| Erro::Interno("sem dispositivo".into()))
@@ -220,7 +220,7 @@ fn escrever_arquivo(conn: &Connection) -> Resultado<()> {
 /// - O arquivo diz que este caixa já foi mais longe (cópia antiga por cima):
 ///   continua depois do que o arquivo diz. Se a geração do arquivo é outra,
 ///   a deste banco já tinha sido trocada: geração nova.
-fn conferir_arquivo(conn: &Connection) -> Resultado<()> {
+pub(super) fn conferir_arquivo(conn: &Connection) -> Resultado<()> {
     let Some(caminho) = caminho_do_arquivo(conn)? else { return Ok(()) };
     let marca = config::ler(conn, "codigos_arquivo")?;
     let lido: Option<Arquivo> = std::fs::read(&caminho).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -375,39 +375,18 @@ pub fn confirmar_computador(conn: &Connection, atual: Option<&str>) -> Resultado
     Ok(())
 }
 
-/// O gerente registra este banco como um caixa novo (é uma cópia, ou o
-/// computador não pôde ser confirmado): identificador novo do caixa, geração
-/// de códigos nova e troca de dados do zero com os outros caixas. As faixas
-/// de antes (do caixa de onde veio a cópia) nunca são usadas por este caixa;
-/// ele pede uma faixa nova ao distribuidor. Devolve o identificador novo.
-pub fn registrar_caixa_novo(conn: &Connection, atual: Option<&str>, nome: Option<&str>) -> Resultado<String> {
-    if bloqueio(conn)?.is_none() {
-        return Err(Erro::validacao("Este caixa não precisa ser registrado de novo."));
-    }
-    let Some(atual) = atual else {
-        return Err(Erro::validacao(
-            "Este computador não informa a própria identidade, então não dá para registrá-lo como caixa novo aqui.",
-        ));
-    };
-    let velho = dispositivo(conn)?;
-    let novo = tempo::novo_id();
-    // A troca de dados recomeça do zero com cada caixa (o banco continua
-    // com tudo o que já tinha) e com um identificador de troca novo.
-    let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM alteracao", [], |l| l.get(0))?;
-    config::gravar(conn, "dispositivo_id", &novo)?;
-    if let Some(n) = nome.map(str::trim).filter(|n| !n.is_empty()) {
-        config::gravar(conn, "caixa_nome", &n.chars().take(60).collect::<String>())?;
-    }
-    crate::sync::depois_de_restaurar(conn, seq)?;
+/// A parte das faixas em `sync::registrar_caixa_novo`, depois de a troca recomeçar: `velho` é o identificador que o
+/// banco tinha, e `atual`, a identidade deste computador.
+pub(crate) fn depois_de_registrar_caixa_novo(conn: &Connection, velho: &str, atual: &str) -> Resultado<()> {
     crate::registro::anotar(&format!("códigos das peças: banco registrado como caixa novo (antes {velho})"));
     // `depois_de_restaurar` marcou o banco como "de antes das faixas" se não
     // havia distribuidor; aqui o distribuidor continua sendo quem era.
     nova_geracao(conn, "registrado como caixa novo")?;
-    // Por último (a restauração acima também mexe nisto): a identidade deste
+    // Por último (`depois_de_restaurar` também mexe nisto): a identidade deste
     // computador fica registrada e o bloqueio sai.
     config::gravar(conn, "computador_id", atual)?;
     conn.execute("DELETE FROM config WHERE chave = 'codigos_bloqueio'", [])?;
-    Ok(novo)
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -471,7 +450,7 @@ fn minhas_livres(conn: &Connection) -> Resultado<Vec<Faixa>> {
 
 /// Nome do caixa dono de uma faixa, para a tela.
 fn nome_do_dono(conn: &Connection, f: &Faixa) -> Resultado<String> {
-    let nome = crate::sync::nome_do_caixa(conn, &f.dispositivo)?;
+    let nome = crate::caminhos::nome_do_caixa(conn, &f.dispositivo)?;
     if nome == "outro caixa" && !f.caixa.is_empty() {
         return Ok(f.caixa.clone());
     }
@@ -842,13 +821,15 @@ pub fn pedido(conn: &Connection) -> Resultado<Value> {
         .prepare_cached("SELECT inicio FROM faixa_codigo WHERE dispositivo = ?1 AND geracao = ?2")?
         .query_map(params![eu, g], |l| l.get(0))?
         .collect::<Result<_, _>>()?;
-    Ok(json!({ "dispositivo": eu, "geracao": g, "tenho": tenho, "nome": config::nome_caixa(conn)? }))
+    // Etapa B da 0.9.20: quem dá a faixa confere se os dois têm a mesma estrutura.
+    Ok(json!({ "dispositivo": eu, "geracao": g, "tenho": tenho, "nome": config::nome_caixa(conn)?,
+               "esquema": crate::dados::estrutura::versao_da_estrutura() as i64 }))
 }
 
-/// Manutenção (a cada poucos segundos e depois de cada troca de dados): o
-/// distribuidor cria a própria faixa quando falta, e as peças deste caixa
-/// com código a definir recebem código. Devolve quantas receberam.
-pub fn manter(conn: &mut Connection) -> Resultado<usize> {
+/// A parte das faixas na manutenção (veja `atribuicao::manter`): o
+/// distribuidor cria a própria faixa quando falta, e os códigos que esperam
+/// a confirmação dele são confirmados.
+pub(super) fn manter_faixas(conn: &mut Connection) -> Resultado<()> {
     // Só trava o banco para escrever quando há o que fazer (a manutenção
     // roda a cada poucos segundos, junto com o uso normal do caixa).
     let legado = config::ler(conn, "codigos_legado")?.as_deref() == Some("1");
@@ -864,103 +845,6 @@ pub fn manter(conn: &mut Connection) -> Resultado<usize> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         confirmar_esperando(&tx)?;
         tx.commit()?;
-    }
-    atribuir_pendentes(conn)
-}
-
-/// As peças, clientes e fornecedores deste caixa que estão com código a
-/// definir recebem código da faixa (os dos outros caixas, eles mesmos dão).
-/// Devolve quantos receberam.
-pub fn atribuir_pendentes(conn: &mut Connection) -> Resultado<usize> {
-    if bloqueio(conn)?.is_some() {
-        return Ok(0);
-    }
-    let eu = dispositivo(conn)?;
-    let ids: Vec<String> = conn
-        .prepare_cached(
-            "SELECT id FROM produto WHERE codigo = '' AND dispositivo = ?1 ORDER BY criado_em, id LIMIT 2000",
-        )?
-        .query_map([&eu], |l| l.get(0))?
-        .collect::<Result<_, _>>()?;
-    let pessoas: Vec<String> = conn
-        .prepare_cached(
-            "SELECT id FROM pessoa WHERE codigo = '' AND dispositivo = ?1 ORDER BY criado_em, id LIMIT 2000",
-        )?
-        .query_map([&eu], |l| l.get(0))?
-        .collect::<Result<_, _>>()?;
-    if ids.is_empty() && pessoas.is_empty() {
-        return Ok(0);
-    }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut n = 0;
-    for id in ids {
-        let Some(c) = gerar_para_peca(&tx)? else { break };
-        if crate::produtos::definir_codigo(&tx, &eu, &id, &c)? {
-            n += 1;
-        }
-    }
-    for id in pessoas {
-        let Some(c) = gerar_para_pessoa(&tx)? else { break };
-        if crate::pessoas::definir_codigo(&tx, &eu, &id, &c)? {
-            n += 1;
-        }
-    }
-    tx.commit()?;
-    Ok(n)
-}
-
-/// O gerente dá código a todas as peças com código a definir, de qualquer
-/// caixa, pela faixa deste (quando o caixa que criou não volta mais).
-pub fn definir_todos_pendentes(conn: &Connection) -> Resultado<usize> {
-    let eu = dispositivo(conn)?;
-    let ids: Vec<String> = conn
-        .prepare_cached("SELECT id FROM produto WHERE codigo = '' ORDER BY criado_em, id")?
-        .query_map([], |l| l.get(0))?
-        .collect::<Result<_, _>>()?;
-    let mut n = 0;
-    for id in ids {
-        let Some(c) = gerar_para_peca(conn)? else {
-            return Err(Erro::validacao(texto_sem_poder_dar(conn)?));
-        };
-        if crate::produtos::definir_codigo(conn, &eu, &id, &c)? {
-            n += 1;
-        }
-    }
-    Ok(n)
-}
-
-/// O mesmo para clientes e fornecedores com código a definir.
-pub fn definir_todas_pessoas_pendentes(conn: &Connection) -> Resultado<usize> {
-    let eu = dispositivo(conn)?;
-    let ids: Vec<String> = conn
-        .prepare_cached("SELECT id FROM pessoa WHERE codigo = '' ORDER BY criado_em, id")?
-        .query_map([], |l| l.get(0))?
-        .collect::<Result<_, _>>()?;
-    let mut n = 0;
-    for id in ids {
-        let Some(c) = gerar_para_pessoa(conn)? else {
-            return Err(Erro::validacao(texto_sem_poder_dar(conn)?));
-        };
-        if crate::pessoas::definir_codigo(conn, &eu, &id, &c)? {
-            n += 1;
-        }
-    }
-    Ok(n)
-}
-
-/// Ao abrir o banco: confere o arquivo, escolhe o distribuidor (loja de
-/// antes das faixas) e faz a manutenção.
-pub fn preparar(conn: &mut Connection, computador: Option<&str>) -> Resultado<()> {
-    // Nada disto impede o banco de abrir: o que falhar fica no registro e a
-    // manutenção roda de novo a cada poucos segundos.
-    if let Err(e) = conferir_computador(conn, computador) {
-        crate::registro::anotar(&format!("códigos das peças: identidade do computador: {e}"));
-    }
-    if let Err(e) = conferir_arquivo(conn) {
-        crate::registro::anotar(&format!("códigos das peças: arquivo ao lado do banco: {e}"));
-    }
-    if let Err(e) = manter(conn) {
-        crate::registro::anotar(&format!("códigos das peças: {e}"));
     }
     Ok(())
 }
@@ -1208,7 +1092,7 @@ pub fn esperando_pessoas(conn: &Connection) -> Resultado<Vec<Value>> {
     for (id, nome, codigo, disp, outra) in linhas {
         r.push(json!({
             "id": id, "nome": nome, "codigo": codigo,
-            "caixa": crate::sync::nome_do_caixa(conn, &disp)?,
+            "caixa": crate::caminhos::nome_do_caixa(conn, &disp)?,
             "conflito": outra.is_some(),
             "outraPessoa": outra.unwrap_or_default(),
         }));
@@ -1251,7 +1135,7 @@ pub fn esperando(conn: &Connection) -> Resultado<Vec<Value>> {
     for (id, nome, codigo, disp, outra) in linhas {
         r.push(json!({
             "id": id, "nome": nome, "codigo": codigo,
-            "caixa": crate::sync::nome_do_caixa(conn, &disp)?,
+            "caixa": crate::caminhos::nome_do_caixa(conn, &disp)?,
             "conflito": outra.is_some(),
             "outraPeca": outra.unwrap_or_default(),
         }));
@@ -1508,7 +1392,8 @@ pub fn repetidos_pessoas(conn: &Connection) -> Resultado<Vec<PessoasRepetidas>> 
             (false, true) => "fornecedor",
             _ => "cliente",
         };
-        let p = PessoaRepetida { id, nome, papel: papel.to_string(), caixa: crate::sync::nome_do_caixa(conn, &disp)? };
+        let p =
+            PessoaRepetida { id, nome, papel: papel.to_string(), caixa: crate::caminhos::nome_do_caixa(conn, &disp)? };
         match grupos.last_mut() {
             Some(g) if g.codigo == codigo => g.pessoas.push(p),
             _ => grupos.push(PessoasRepetidas { codigo, pessoas: vec![p] }),
@@ -1612,7 +1497,7 @@ pub fn situacao(conn: &Connection) -> Resultado<Value> {
     Ok(json!({
         "bloqueio": bloqueio_json,
         "distribuidor": match &dist {
-            Some(d) => json!({ "nome": crate::sync::nome_do_caixa(conn, d)?, "esteCaixa": *d == eu }),
+            Some(d) => json!({ "nome": crate::caminhos::nome_do_caixa(conn, d)?, "esteCaixa": *d == eu }),
             None => Value::Null,
         },
         "minhas": minhas,
@@ -1750,6 +1635,7 @@ pub(crate) fn tamanho_de_teste(conn: &Connection, t: i64) {
 #[cfg(test)]
 pub(crate) mod para_testes {
     use super::*;
+    use crate::atribuicao::manter;
     use crate::banco::Banco;
     use crate::{produtos, sync, usuarios};
 
@@ -1880,7 +1766,9 @@ pub(crate) mod para_testes {
 mod testes {
     use super::para_testes::*;
     use super::*;
+    use crate::atribuicao::manter;
     use crate::banco::Banco;
+    use crate::sync::registrar_caixa_novo;
     use crate::{busca, etiquetas, produtos};
 
     fn temp(nome: &str) -> PathBuf {
@@ -2347,6 +2235,26 @@ mod testes {
             let n: i64 = c.parse().unwrap();
             assert!(dele.iter().any(|f| f.contem(n)), "{n} é de uma faixa do distribuidor");
         }
+    }
+
+    /// Com o Rustinho aberto, a peça com código a definir recebe o código sozinha, mesmo com a troca de dados desligada:
+    /// quem cuida disso é a tarefa de fundo da troca, a cada poucos segundos.
+    #[test]
+    fn com_o_rustinho_aberto_o_codigo_que_faltava_sai_sozinho() {
+        let caminho = temp("sozinho");
+        let b = Banco::abrir(&caminho).unwrap();
+        let u = configurar(&b, "Caixa A", 0);
+        config::gravar(&b.conn, "codigos_bloqueio", BLOQUEIO_COPIA).unwrap();
+        let p = peca(&b, &u, "Sem código");
+        assert_eq!(codigo(&b, &p), "");
+        b.conn.execute("DELETE FROM config WHERE chave = 'codigos_bloqueio'", []).unwrap();
+        let mut motor = crate::sync::Motor::iniciar(caminho, 0, 0);
+        let limite = Instant::now() + Duration::from_secs(60);
+        while codigo(&b, &p).is_empty() && Instant::now() < limite {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        motor.encerrar(Duration::from_secs(45));
+        assert_eq!(codigo(&b, &p), "1");
     }
 
     /// Tentativas de usar uma faixa já usada: o distribuidor que volta para
@@ -2961,7 +2869,9 @@ mod testes {
 mod testes_pessoas {
     use super::para_testes::*;
     use super::*;
+    use crate::atribuicao::{atribuir_pendentes, definir_todas_pessoas_pendentes, definir_todos_pendentes, manter};
     use crate::banco::Banco;
+    use crate::sync::registrar_caixa_novo;
     use crate::{pessoas, produtos};
     use std::path::PathBuf;
 

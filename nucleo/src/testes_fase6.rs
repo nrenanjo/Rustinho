@@ -1236,7 +1236,11 @@ fn r8_previa_do_fechamento_e_o_enter_que_nao_conclui() {
     let caixa = include_str!("../../app/qml/TelaCaixa.qml");
     assert!(caixa.contains("onConfirmado: obs.focar()") && caixa.contains("Api.chamar(\"caixa_fechar_previa\""));
     let dialogo = include_str!("../../app/qml/Dialogo.qml");
-    assert!(dialogo.contains("dialogo.tipoConfirmar !== \"perigo\""), "a pergunta de perigo confirma com o Enter");
+    assert!(
+        dialogo.contains("perguntaDePerigo: tipoConfirmar === \"perigo\" || tipoConfirmar === \"perigoSuave\"")
+            && dialogo.contains("else if (dialogo.enterConfirma && !dialogo.perguntaDePerigo)"),
+        "a pergunta de perigo confirma com o Enter"
+    );
 }
 
 /// A recusa que pede a senha do gerente, com o nome do que é dele na mensagem.

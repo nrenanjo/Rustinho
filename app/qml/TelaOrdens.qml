@@ -87,6 +87,7 @@ FocusScope {
         // referência): os filtros numa linha própria; embaixo, a busca na
         // largura toda.
         Pilulas {
+            nome: "Quais ordens mostrar"
             modelo: [
                 { id: "abertas", nome: "Abertas" + (tela.contagem.abertas ? " · " + tela.contagem.abertas : "") },
                 { id: "prontas", nome: "Prontas" + (tela.contagem.prontas ? " · " + tela.contagem.prontas : "") },

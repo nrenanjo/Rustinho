@@ -471,8 +471,8 @@ def main():
                 rr.foto("")
                 t = rr.textos()
                 rs = rets_completos(t)
-                pecas = [r for r in rs if r[6] == "CartaoFuncao" and r[7] == "Peças"]
-                selos = [r for r in rs if pecas and r[6] == "CartaoFuncao" and r[7].strip().isdigit()
+                pecas = [r for r in rs if r[6] == "PilulaInicio019" and r[7] == "Peças"]
+                selos = [r for r in rs if pecas and r[6] == "PilulaInicio019" and r[7].strip().isdigit()
                          and abs((r[1] + r[3] / 2) - (pecas[0][1] + pecas[0][3] / 2)) < 20
                          and 0 < r[0] - pecas[0][0] < 400]
                 # Desde a T035 (73268a36) o aviso da Início se chama "Pendências de

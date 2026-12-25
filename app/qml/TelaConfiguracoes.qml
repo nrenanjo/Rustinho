@@ -33,7 +33,49 @@ FocusScope {
     }
 
     function conferirAlteracao() {
-        alterado = baseLoja.mudou(dadosLoja()) || baseGerente.mudou(gerente) || baseSync.mudou(dadosSync())
+        alterado = baseLoja.mudou(dadosLoja()) || baseGerente.mudou(gerente) || baseSync.mudou(dadosSync()) || backupMudou
+    }
+
+    // O que ainda não foi salvo, pela pílula onde a pessoa mudou, na ordem em que se grava.
+    readonly property var camposDaLoja: ({
+        loja: ["loja", "caixa", "cnpj", "uf", "endereco", "telefone"],
+        vendas: ["tabelas", "orcamentoValidade"],
+        receber: ["crediarioMulta", "crediarioJuros", "crediarioCarencia"],
+        impressao: ["imprimirDireto", "imprimirLocal", "rodapeVenda", "rodapeOrcamento", "rodapeOs"]
+    })
+    function secoesMudadas() {
+        const lista = [], agora = dadosLoja()
+        if (baseLoja.mudou(agora))
+            lista.push(...Object.keys(camposDaLoja).filter(s => camposDaLoja[s].some(k => !baseLoja.iguais(baseLoja.base[k], agora[k], k))))
+        if (baseGerente.mudou(gerente))
+            lista.push("gerente")
+        if (baseSync.mudou(dadosSync()))
+            lista.push("caixas")
+        if (backupMudou)
+            lista.push("backup")
+        return lista
+    }
+    // Loja, Vendas, Crediário e Impressão se gravam de uma vez só. "" = a seção não tem o que salvar.
+    function parteQueGrava(s) {
+        return camposDaLoja[s] ? "loja" : ["gerente", "caixas", "backup"].includes(s) ? s : ""
+    }
+    // `erro`: por que parou, quando não foi num campo. Vai no mesmo aviso: em dois, o segundo ficaria na fila, atrás do erro.
+    function dizerOQueFalta(secoes, erro) {
+        const nomes = secoes.map(s => ({ loja: completo ? "Loja" : "Este computador", vendas: "Vendas", receber: "Crediário",
+                                         impressao: "Impressão", gerente: "Gerente", caixas: "Caixas", backup: "Backup" })[s])
+        const ultimo = nomes.pop()
+        ServicosDaTela.avisar("Falta salvar: " + (nomes.length > 0 ? nomes.join(", ") + " e " : "") + ultimo
+                              + ". Confira e toque em Salvar (F2)." + (erro ? "\n" + erro : ""), erro ? "erro" : "info")
+    }
+
+    // O Backup só fica montado enquanto está à vista ou depois de a pessoa mudar algum ajuste nele: trocar de pílula não
+    // perde o digitado.
+    readonly property bool backupMudou: !!parteBackup.item && parteBackup.item.mudou
+    property bool manterBackup: false
+    onBackupMudouChanged: {
+        if (backupMudou)
+            manterBackup = true
+        conferirAlteracao()
     }
     property string secao: "loja"
     readonly property var partesSimultaneidade: ["duplicatas", "historico", "caixas", "backup"]
@@ -48,6 +90,14 @@ FocusScope {
             avisoHistorico = ""
             historicoVeioDeDuplicatas = false
         }
+        if (secao !== "backup" && parteBackup) {
+            // A senha digitada para restaurar não fica guardada fora de vista.
+            if (parteBackup.item)
+                parteBackup.item.aoEsc()
+            if (!backupMudou)
+                manterBackup = false
+        }
+        Qt.callLater(soltarTeclado)
         // NCG-1: encerra eventual validação progressiva da aba que saiu de vista.
         if (janela && janela.validacaoAtiva) {
             if (secao !== "fiscal" && fiscal.item && janela.validacaoAtiva.tela === fiscal.item)
@@ -55,6 +105,12 @@ FocusScope {
             else if (secao !== "loja" && janela.validacaoAtiva.tela === tela)
                 janela.encerrarValidacaoProgressiva(tela)
         }
+    }
+    // O campo que saiu de vista larga o teclado: o que a pessoa tecla depois não entra num campo que ela não vê.
+    function soltarTeclado() {
+        const item = ServicosDaTela.activeFocusItem
+        if (tela.activeFocus && item && !item.visible)
+            rolagem.forceActiveFocus()
     }
     // 9b (C8, dev3.3): "Ver no histórico" de um conflito em Duplicatas.
     // Auto só quando a ligação é inequívoca (o registro tem um id só e há
@@ -139,7 +195,14 @@ FocusScope {
                   uf_cnpj: [linhaDocumentos, "loja"],
                   crediarioMulta: [multa, "receber"], crediarioJuros: [jurosMes, "receber"], crediarioCarencia: [carencia, "receber"],
                   orcamentoValidade: [validadeOrc, "vendas"], rodapeVenda: [rodapeVenda, "impressao"],
-                  rodapeOrcamento: [rodapeOrcamento, "impressao"], rodapeOs: [rodapeOs, "impressao"] })[nome] || null
+                  rodapeOrcamento: [rodapeOrcamento, "impressao"], rodapeOs: [rodapeOs, "impressao"],
+                  disputa: [disputaDaGuia(), "duplicatas"] })[nome] || null
+    }
+    // A primeira ligação de código do fornecedor que ainda espera o gerente (o nome vem do núcleo, conflitos.rs). Sem
+    // nenhuma na lista, o cartão das diferenças.
+    function disputaDaGuia() {
+        const i = conflitos.findIndex(c => !c.resolvido && c.oQue === "Código do fornecedor em disputa")
+        return (i >= 0 ? listaConflitos.itemAt(i) : null) || faixaDiferencas
     }
     // O que a guia destaca: um campo, ou (caso 6, 0.9.18) a linha do primeiro
     // caixa que bloqueia o rascunho de OS, em Simultaneidade › Caixas, ou
@@ -238,8 +301,7 @@ FocusScope {
             janela.guiaDestacar(botaoSenhaGerente, null)
             janela.guiaOrientar("Esta parte das configurações pede a senha do gerente.")
             janela.comGerente("configuracoes", () => {
-                tela.completo = true
-                carregar()
+                tela.abrirCompleto()
                 janela.guiaOrientar("")
                 Qt.callLater(tela.mostrarCampoDaGuia)
             })
@@ -304,6 +366,9 @@ FocusScope {
     // preenche apaga, e o outro continua aceso.
     property Item campoAcesoDaGuia: null
     function acesosDaGuia(campo) {
+        // Na diferença entre caixas, a rolagem mostra a linha inteira e a luz fica nos botões dela.
+        if (campo.botoesDaDiferenca)
+            return [campo.botoesDaDiferenca]
         if (campo !== linhaDocumentos)
             return [campo]
         const l = []
@@ -361,6 +426,8 @@ FocusScope {
     function descartarAlteracoesESair() {
         if (guia && secaoAntesDaGuia === "fiscal" && !carregar())
             return
+        if (parteBackup.item)
+            parteBackup.item.descartar()
         sair()
     }
 
@@ -415,13 +482,29 @@ FocusScope {
         return true
     }
 
+    // A senha do gerente abriu mais uma parte, que é lida agora. O que a pessoa já tinha mudado nas outras fica.
+    function abrirCompleto() {
+        if (completo) {
+            carregarDuplicatas()
+            carregarSync(true)
+            return
+        }
+        const antes = secoesMudadas().length > 0 ? { caixa: caixa.texto, direto: imprimirDireto.checked } : null
+        completo = true
+        carregar(true)
+        if (antes) {
+            caixa.texto = antes.caixa
+            imprimirDireto.checked = antes.direto
+            conferirAlteracao()
+        }
+    }
+
     // D-09: a senha do gerente abre as Configurações só para consultar;
     // Backup e a pílula Gerente pedem a senha deles; cada gravação pede a
     // senha para ela (veja janela.chamarGerente).
     function liberar() {
         janela.comGerente("configuracoes", () => {
-            tela.completo = true
-            carregar()
+            tela.abrirCompleto()
         })
     }
     // Simultaneidade: uma senha do gerente abre a consulta das partes que
@@ -432,11 +515,10 @@ FocusScope {
     function entrarSimultaneidade(destino, desistiu, depois) {
         janela.comGerenteVarias(["configuracoes", "backup", "simultaneidade"], "Simultaneidade", () => {
             const recarregar = !tela.completo || !tela.verSimultaneidade
-            tela.completo = true
             tela.verBackup = true
             tela.verSimultaneidade = true
             if (recarregar)
-                carregar()
+                abrirCompleto()
             carregarHistorico()
             tela.secao = destino
             if (depois)
@@ -476,8 +558,7 @@ FocusScope {
         // consulta com a senha do gerente (a mesma consulta de antes).
         if (id === "fiscal" && !completo) {
             janela.comGerente("configuracoes", () => {
-                tela.completo = true
-                carregar()
+                tela.abrirCompleto()
                 tela.secao = id
             }, desistiu)
             return
@@ -569,6 +650,7 @@ FocusScope {
     function juntarTodas(ds, k, fiscal, i) {
         if (i >= ds.length) {
             carregarDuplicatas()
+            seguirGuiaDaDisputa()
             janela.avisar("Juntadas em “" + k.nome + "”. O que foi feito está no histórico da peça.", "ok")
             return
         }
@@ -604,11 +686,47 @@ FocusScope {
             if (r.ok) {
                 conflitos = r.dados
                 carregarDuplicatas()
+                seguirGuiaDaDisputa()
                 janela.avisar("Fica em “" + o.nome + "”. O estoque foi junto.", "ok")
             } else {
                 janela.avisar(r.erro, "erro")
             }
         })
+    }
+
+    function guiaResolvida() {
+        const q = Api.chamar("requisito_conferir", { id: guia.id })
+        return q.ok && q.dados.satisfeito
+    }
+    // A volta da guia tira esta tela da pilha (menos quando a origem é ela mesma). Antes dela, aparece o que a pessoa mudou
+    // aqui e ainda não salvou, e a volta espera o Salvar (depoisDeSalvar).
+    function voltaEsperaOSalvar() {
+        const falta = secaoAntesDaGuia === "" ? secoesMudadas() : []
+        if (falta.length === 0)
+            return false
+        secao = falta[0]
+        dizerOQueFalta(falta)
+        return true
+    }
+    // Resolvido o que a guia pediu, volta; senão, acende o próximo a resolver.
+    function seguirGuia() {
+        if (!guiaResolvida())
+            Qt.callLater(mostrarCampoDaGuia)
+        else if (!voltaEsperaOSalvar())
+            Qt.callLater(() => ServicosDaTela.concluirGuia(true))
+    }
+    // 016 T038 (T-12): a tela veio do assistente de pendências pela guia. Resolvida a última disputa, de qualquer jeito
+    // (usar, deixar, juntar ou "Fica em…"), volta para ele; enquanto houver outra, acende os botões da próxima.
+    function seguirGuiaDaDisputa() {
+        if (guia && guia.id === "pecas.disputa")
+            seguirGuia()
+    }
+    // Casos 6 e 7 (o caixa retirado, o registro aceito): igual, e a própria guia diz o que ainda falta.
+    function voltarPelaGuia() {
+        if (guiaResolvida() && voltaEsperaOSalvar())
+            return
+        if (!ServicosDaTela.concluirGuia(true))
+            Qt.callLater(mostrarCampoDaGuia)
     }
 
     // Conflito entre caixas: usar a versão que perdeu, ou deixar como está.
@@ -617,12 +735,7 @@ FocusScope {
             if (r.ok) {
                 conflitos = r.dados
                 janela.avisar(usar ? "Voltou a versão que tinha perdido. Ela vai para os outros caixas." : "Ficou como está.", "ok")
-                // 016 T038 (T-12): veio do assistente de pendências pela guia; sem mais disputa, volta para ele.
-                if (janela.guiaAtiva && janela.guiaAtiva.id === "pecas.disputa") {
-                    const q = Api.chamar("requisito_conferir", { id: "pecas.disputa" })
-                    if (q.ok && q.dados.satisfeito)
-                        Qt.callLater(() => janela.concluirGuia(true))
-                }
+                seguirGuiaDaDisputa()
             } else {
                 janela.avisar(r.erro, "erro")
             }
@@ -649,7 +762,10 @@ FocusScope {
                          }))
     }
 
-    function salvarGerente() {
+    // As quatro gravações desta tela aceitam `depois(salvou, desistiu, erro)`, chamado uma vez em qualquer desfecho: quem está
+    // salvando mais de uma parte segue dali; sem ele, só o erro é dito. `desistiu`: nada foi gravado, e nenhum erro diz por quê
+    // (a pessoa fechou a senha ou a prévia dos preços, ou precisa conferir antes).
+    function salvarGerente(depois = dizerErro) {
         const acoes = {}
         for (const a of gerente.acoes)
             acoes[a.id] = a.soGerente
@@ -663,10 +779,9 @@ FocusScope {
                 conferirAlteracao()
                 janela.atualizarEstado()
                 janela.avisar("Salvo.", "ok")
-            } else {
-                janela.avisar(r.erro, "erro")
-                carregarGerente()
             }
+            // Recusado, o que a pessoa marcou fica na tela, para ela tentar de novo.
+            depois(r.ok, false, r.erro)
         }
         // 010 (T020): numa loja da Beta, mudar o que só o gerente pode fazer pede a senha de um gerente.
         // T023 (parecer 116, M-2): com um operador na tela, a senha é pedida uma vez só, aqui (antes, o pedido do gerente
@@ -675,14 +790,14 @@ FocusScope {
         const r = Api.chamar("gerente_salvar", Api.comChave(dados))
         const operador = !(janela.estado.usuario && janela.estado.usuario.gerente)
         if (!r.ok && (r.campo === "senha" || (r.campo === "gerente" && operador))) {
-            senhaGerenteDaAcao.solicitar("gerente_salvar", dados, "Salvando…", terminou)
+            senhaGerenteDaAcao.solicitar("gerente_salvar", dados, "Salvando…", terminou, () => depois(false, true))
             return
         }
         terminou(r)
     }
 
     // Caixa: só o nome deste computador e a impressora.
-    function salvarComputador() {
+    function salvarComputador(depois = dizerErro) {
         caixa.erro = ""
         const r = Api.chamar("computador_salvar", { caixa: caixa.texto, imprimirDireto: imprimirDireto.checked })
         if (r.ok) {
@@ -694,9 +809,8 @@ FocusScope {
             secao = "loja"
             caixa.erro = r.erro
             janela.rolarAteItem(rolagem, caixa, 24, () => caixa.focar())
-        } else {
-            janela.avisar(r.erro, "erro")
         }
+        depois(r.ok, false, r.campo === "caixa" ? "" : r.erro)
     }
 
     // P6 / MG-D1 (0.9.19-dev.1): preferência local de movimento reduzido deste computador/aparelho.
@@ -763,7 +877,7 @@ FocusScope {
         const lista = []
         for (let i = 0; i < tabelas.count; i++) {
             const t = tabelas.itemAt(i)
-            lista.push({ numero: t.numero, nome: t.nomeTexto, lucroPadrao: t.lucroTexto })
+            lista.push({ numero: t.numero, nome: t.nomeTexto, lucroPadrao: t.lucroTexto, lucroServico: t.lucroServicoTexto })
         }
         return { loja: loja.texto, caixa: caixa.texto, tabelas: lista,
                 cnpj: cnpjLoja.texto, uf: ufLoja.indice > 0 ? ufLoja.modelo[ufLoja.indice] : "",
@@ -775,25 +889,178 @@ FocusScope {
                 imprimirLocal: imprimirLocal.checked }
     }
 
-    function salvarPendencia() {
-        if (baseLoja.mudou(dadosLoja()))
-            salvar(true)
-        else if (baseGerente.mudou(gerente))
-            salvarGerente()
-        else if (baseSync.mudou(dadosSync())) {
-            secao = "caixas"
-            salvarSync()
+    // 0.9.20 (dono, 20/12/2026): o lucro sugerido vale também para o que já está cadastrado. Mudá-lo pede a prévia dos
+    // preços e a senha do gerente (ConferirPrecos).
+    ConferirPrecos {
+        id: conferirPrecos
+        lugarDaEscolha: rolagem
+    }
+    readonly property var camposDeLucro: ["lucroPadrao", "lucroServico"]
+    function mudouLucro() {
+        return !!config && !!config.verLucro && dadosLoja().tabelas.some(t => {
+            const c = config.tabelas.find(x => x.numero === t.numero)
+            return !!c && camposDeLucro.some(k => !baseLoja.iguais(t[k], c[k], k))
+        })
+    }
+    // Outro caixa pode ter mudado as tabelas com esta tela aberta. O campo em que a pessoa não mexeu passa a mostrar o
+    // de agora (salvar não desfaz, sem ela ver, a mudança do outro); o que ela digitou fica. `true`: algum campo mudou.
+    function trazerLucrosDeAgora() {
+        const r = Api.chamar("config_ler")
+        if (!r.ok || !r.dados || !r.dados.verLucro)
+            return false
+        let mudou = false
+        for (let i = 0; i < tabelas.count; i++) {
+            const linha = tabelas.itemAt(i)
+            const antes = config.tabelas.find(x => x.numero === linha.numero)
+            const agora = r.dados.tabelas.find(x => x.numero === linha.numero)
+            const base = baseLoja.base.tabelas.find(x => x.numero === linha.numero)
+            if (!antes || !agora || !base)
+                continue
+            for (const k of camposDeLucro) {
+                if (baseLoja.iguais(antes[k], agora[k], k))
+                    continue
+                const campo = linha.campoDoLucro(k)
+                if (baseLoja.iguais(campo.texto, antes[k], k)) {
+                    campo.texto = agora[k]
+                    mudou = true
+                }
+                antes[k] = agora[k]
+                base[k] = agora[k]
+            }
+        }
+        conferirAlteracao()
+        if (mudou)
+            ServicosDaTela.avisar("As tabelas de preço mudaram em outro caixa. Confira e salve de novo.", "info")
+        return mudou
+    }
+
+    // false: a gravação nem começou, porque falta preencher algo, já à vista e com o erro aceso.
+    function gravarParte(parte, depois) {
+        if (parte === "loja") {
+            const completa = !!guia || pendenciasDeValidacao().length === 0
+            salvar(true, depois)
+            return completa
+        }
+        if (parte === "gerente")
+            salvarGerente(depois)
+        else if (parte === "caixas")
+            salvarSync(depois)
+        else if (parteBackup.item)
+            parteBackup.item.salvar(depois)
+    }
+
+    // Em Caixas e no Backup, o campo recusado pode estar longe do que a pessoa vê: a rolagem vai até ele. (A loja já vai.)
+    function mostrarRecusado(parte) {
+        const campos = parte === "caixas" ? [syncEnderecos, syncInterfaces]
+                     : parte === "backup" && parteBackup.item ? Object.values(parteBackup.item.campos) : []
+        esperaDoRecusado.campo = campos.find(c => c.erro !== "") || null
+        esperaDoRecusado.alturaAntes = -1
+        esperaDoRecusado.restart()
+    }
+    // As partes só tomam o lugar delas no próximo quadro, e num computador lento ele demora: aqui elas se arrumam já. Primeiro
+    // de fora para dentro (as larguras), depois de dentro para fora (as alturas).
+    function arrumarAgora(item) {
+        item.ensurePolished()
+        for (const parte of item.children)
+            if (parte.visible)
+                arrumarAgora(parte)
+        item.ensurePolished()
+    }
+    // A parte pode ter acabado de abrir: rola quando a altura dela assenta.
+    Timer {
+        id: esperaDoRecusado
+        interval: 35
+        repeat: true
+        property Item campo: null
+        property real alturaAntes: -1
+        onTriggered: {
+            if (campo)
+                tela.arrumarAgora(corpo)
+            if (campo && rolagem.contentHeight !== alturaAntes) {
+                alturaAntes = rolagem.contentHeight
+                return
+            }
+            stop()
+            if (campo)
+                ServicosDaTela.rolarAteItem(rolagem, campo, 24, () => campo.focar())
         }
     }
 
-    // `soLoja`: grava a loja mesmo com a seção do gerente aberta (salvarPendencia).
-    function salvar(soLoja) {
+    // Uma parte não foi salva: ela aparece, no campo recusado, e nada do que falta se perde. Diz o que falta quando há mais
+    // de uma parte por salvar, ou quando a pessoa desistiu (aí nenhum erro diz).
+    function naoSalvou(parte, desistiu, erro) {
+        const falta = secoesMudadas()
+        if (parteQueGrava(secao) !== parte)
+            secao = falta.find(s => parteQueGrava(s) === parte) || secao
+        mostrarRecusado(parte)
+        if (falta.length > 0 && (desistiu || falta.some(s => parteQueGrava(s) !== parte)))
+            dizerOQueFalta(falta, erro)
+        else if (erro)
+            ServicosDaTela.avisar(erro, "erro")
+    }
+    // A recusa pede o gerente: quem está na tela não é, e fechou a senha pedida.
+    function fechouASenha(r) {
+        return r.campo === "gerente" || r.campo === "precos"
+    }
+    // Grava uma parte e segue: `salva()` se ela foi gravada; senão, naoSalvou.
+    function salvarParte(parte, salva) {
+        if (gravarParte(parte, (salvou, desistiu, erro) => salvou ? salva() : naoSalvou(parte, desistiu, erro)) === false)
+            naoSalvou(parte)
+    }
+
+    // O F2 e o "Salvar" do alto gravam a parte à vista, e só ela. O que falta em outra parte é dito. Sem nada por salvar,
+    // regravam só onde o botão aparece (em Caixas e no Backup ele só aparece com o que salvar).
+    function salvarAVista() {
+        const mudadas = secoesMudadas(), parte = parteQueGrava(secao)
+        if (mudadas.length === 0 ? temSalvar : mudadas.some(s => parteQueGrava(s) === parte) || (guia && parte === "loja")) {
+            salvarParte(parte, depoisDeSalvar)
+        } else if (mudadas.length > 0) {
+            // Nada daqui para salvar: abre a parte que falta, para a pessoa ver o que vai salvar. O Fiscal e o Corretor
+            // perdem o que está sendo escrito ao sair da vista: neles, só o recado.
+            if (secao !== "fiscal" && secao !== "corretor")
+                secao = mudadas[0]
+            dizerOQueFalta(mudadas)
+        }
+    }
+
+    // O "Salvar" da pergunta de saída grava todas as partes mudadas, uma de cada vez. Se uma for recusada, para nela, à
+    // vista e com o erro; as já gravadas ficam.
+    // `aoFim` (opcional): o que continuar depois de tudo gravado.
+    function salvarPendencia(aoFim) {
+        const partes = secoesMudadas().map(parteQueGrava).filter((p, i, todas) => todas.indexOf(p) === i)
+        const fim = typeof aoFim === "function" ? aoFim : depoisDeSalvar
+        const gravar = i => i === partes.length ? fim() : salvarParte(partes[i], () => gravar(i + 1))
+        gravar(0)
+    }
+
+    // Uma parte foi salva: diz o que falta nas outras. A volta da guia tira esta tela da pilha (menos quando a origem é
+    // ela mesma): só volta sem nada por salvar.
+    function depoisDeSalvar() {
+        const falta = secoesMudadas()
+        if (falta.length > 0)
+            dizerOQueFalta(falta)
+        if (!guia || (falta.length > 0 && secaoAntesDaGuia === ""))
+            return
+        if (parteQueGrava(guia.requisito.propriedades.secao) === "loja")
+            ServicosDaTela.concluirGuia(true)
+        else if (guia.id === "pecas.disputa" || guiaResolvida())
+            seguirGuia()
+    }
+
+    function dizerErro(salvou, desistiu, erro) {
+        if (erro)
+            janela.avisar(erro, "erro")
+    }
+    // `soLoja`: grava a loja mesmo com a seção do gerente aberta (gravarParte).
+    function salvar(soLoja, depois) {
+        const sozinha = !depois
+        const seguir = depois || dizerErro
         if (secao === "gerente" && soLoja !== true)
-            return salvarGerente()
+            return salvarGerente(seguir)
         if (!tela.guia && janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
             return
         if (!completo)
-            return salvarComputador()
+            return salvarComputador(seguir)
         for (let i = 0; i < tabelas.count; i++)
             tabelas.itemAt(i).limparErros()
         loja.erro = ""
@@ -807,16 +1074,19 @@ FocusScope {
         rodapeVenda.erro = ""
         rodapeOrcamento.erro = ""
         rodapeOs.erro = ""
-        janela.chamarGerente("config_salvar", dadosLoja(), r => {
+        const dados = dadosLoja()
+        let conferir = null
+        // Devolve o erro que não coube num campo.
+        const mostrar = r => {
             if (r.ok) {
                 janela.encerrarValidacaoProgressiva(tela)
                 janela.atualizarEstado()
                 carregar(true)
                 janela.avisar("Configurações salvas.", "ok")
                 // Guia: volta à origem só se o núcleo confirmar o requisito.
-                if (tela.guia)
+                if (tela.guia && sozinha)
                     janela.concluirGuia(true)
-                return
+                return ""
             }
             if (tela.guia)
                 janela.guiaFalhou(r.erro)
@@ -829,20 +1099,39 @@ FocusScope {
                     if (typeof alvo.focar === "function")
                         alvo.focar()
                 })
+                return ""
+            }
+            const m = r.campo ? r.campo.match(/^tabela(\d)(Nome|LucroServico|Lucro)$/) : null
+            if (!m)
+                return r.erro
+            secao = "vendas"
+            for (let i = 0; i < tabelas.count; i++) {
+                const t = tabelas.itemAt(i)
+                if (t.numero === parseInt(m[1]))
+                    t.mostrarErro(m[2], r.erro)
+            }
+            return ""
+        }
+        const terminou = r => {
+            // O lucro sugerido gravado não é mais o que a tela mostrava: nada foi gravado, e a pessoa confere.
+            if (r.campo === "previaPrecos") {
+                conferir()
                 return
             }
-            const m = r.campo ? r.campo.match(/^tabela(\d)(Nome|Lucro)$/) : null
-            if (m) {
-                secao = "vendas"
-                for (let i = 0; i < tabelas.count; i++) {
-                    const t = tabelas.itemAt(i)
-                    if (t.numero === parseInt(m[1]))
-                        t.mostrarErro(m[2], r.erro)
-                }
-            } else {
-                janela.avisar(r.erro, "erro")
-            }
-        })
+            seguir(r.ok, fechouASenha(r), mostrar(r))
+        }
+        const gravar = () => janela.chamarGerente("config_salvar", dados, terminou)
+        const desistiu = () => seguir(false, true)
+        conferir = () => {
+            if (trazerLucrosDeAgora())
+                desistiu()
+            else
+                conferirPrecos.mudar(dados, gravar, terminou, desistiu)
+        }
+        if (mudouLucro())
+            conferir()
+        else
+            gravar()
     }
 
     property var sync: null
@@ -1081,8 +1370,8 @@ FocusScope {
                     janela.avisar(c.nome + " foi retirado da loja: não troca mais dados com nenhum caixa.", "ok")
                     // Caso 6: a guia volta à OS só se o núcleo confirmar que
                     // nenhum caixa bloqueia mais; senão destaca o próximo.
-                    if (tela.guia && !janela.concluirGuia(true))
-                        Qt.callLater(tela.mostrarCampoDaGuia)
+                    if (tela.guia)
+                        tela.voltarPelaGuia()
                 }
             }),
             "Motivo (por que sai da loja?)", "perigo")
@@ -1113,7 +1402,7 @@ FocusScope {
     function retirarIdentidade(c, ident) {
         motivoReferencia.perguntar(
             "Retirar a identidade " + ident.codigo + " de " + c.nome + "?",
-            "Use para a identidade que não vale mais (a que não aparece no próprio caixa, em Configurações › Caixas da loja). "
+            "Use para a identidade que não vale mais (a que não aparece no próprio caixa, em Configurações › Simultaneidade › Caixas). "
             + "Ela sai da loja para sempre; o caixa continua com a outra."
             + " Fica no histórico com o nome do gerente e o motivo.",
             "Retirar a identidade", (m, pronto) => senhaGerenteDaAcao.solicitar("caixa_retirar",
@@ -1138,16 +1427,19 @@ FocusScope {
         property var dados: null
         property string textoEspera: ""
         property var depois: null
+        // Opcional: chamada se a pessoa fechar a janelinha sem confirmar.
+        property var desistiu: null
         width: Math.min(460, Tema.largura - 24)
 
         // T023 (parecer 116, M-3): os gerentes para escolher (só quando o núcleo pede o nome, acima de 8).
         property var gerentes: []
 
-        function solicitar(comando, dados, textoEspera, depois) {
+        function solicitar(comando, dados, textoEspera, depois, desistiu) {
             senhaGerenteDaAcao.comando = comando
             senhaGerenteDaAcao.dados = Api.comChave(dados)
             senhaGerenteDaAcao.textoEspera = textoEspera
             senhaGerenteDaAcao.depois = depois
+            senhaGerenteDaAcao.desistiu = desistiu || null
             senhaGerenteDaAcao.gerentes = []
             campoSenhaGerente.texto = ""
             campoSenhaGerente.erro = ""
@@ -1167,9 +1459,12 @@ FocusScope {
                                                         gerentes, escolhaDoGerenteDaAcao.indice)
             const textoPedido = textoEspera
             const retorno = depois
+            const seDesistir = desistiu
             const lista = gerentes
             const indice = escolhaDoGerenteDaAcao.indice
             campoSenhaGerente.texto = ""
+            // Confirmada: fechar, agora, não é desistir.
+            desistiu = null
             close()
             Api.chamarDemorado(comandoPedido, dadosPedido, textoPedido, r => {
                 // A senha errada e o pedido do nome (parecer 116, M-2 e M-3) voltam para esta mesma janelinha, com o
@@ -1179,6 +1474,7 @@ FocusScope {
                     senhaGerenteDaAcao.dados = dadosBase
                     senhaGerenteDaAcao.textoEspera = textoPedido
                     senhaGerenteDaAcao.depois = retorno
+                    senhaGerenteDaAcao.desistiu = seDesistir
                     senhaGerenteDaAcao.gerentes = r.campo === "gerente" || lista.length > 0 ? Api.gerentesParaEscolher() : []
                     escolhaDoGerenteDaAcao.indice = r.campo === "gerente" ? -1 : indice
                     campoSenhaGerente.erro = r.erro
@@ -1198,6 +1494,10 @@ FocusScope {
             dados = null
             textoEspera = ""
             depois = null
+            const f = desistiu
+            desistiu = null
+            if (f)
+                f()
         }
 
         contentItem: ColumnLayout {
@@ -1270,6 +1570,10 @@ FocusScope {
             _atualizarDestaqueDeLista()
     }
 
+    function referenciaParaVer(r) {
+        return r.estado !== "esperando" || r.atrasada
+    }
+
     // Só a situação e a lista de referências (não mexe no que está sendo digitado).
     // MG-5: preserva o destaque preso ao registro durante recarga da lista.
     function recarregarReferencias() {
@@ -1283,7 +1587,7 @@ FocusScope {
             _atualizarDestaqueDeLista(true)
     }
 
-    function salvarSync() {
+    function salvarSync(depois = dizerErro) {
         syncEnderecos.erro = ""
         syncInterfaces.erro = ""
         // O campo das interfaces só existe no modo completo; no simples não se manda nada.
@@ -1302,9 +1606,8 @@ FocusScope {
                 syncEnderecos.erro = r.erro
             } else if (r.campo === "interfaces") {
                 syncInterfaces.erro = r.erro
-            } else {
-                janela.avisar(r.erro, "erro")
             }
+            depois(r.ok, fechouASenha(r), ["enderecos", "interfaces"].includes(r.campo) ? "" : r.erro)
         })
     }
 
@@ -1346,6 +1649,27 @@ FocusScope {
         }
         const r = Api.chamar("p4_mudancas_restantes")
         mudancasRestantes = r.ok && r.dados.restantes !== null && r.dados.restantes !== undefined ? r.dados.restantes : -1
+    }
+
+    // 017 (T011; desenho v2 §1.1): a prévia da saída de quem está na tela. Nula para quem não tem conta de gerente: o
+    // bloco "Minha conta" não aparece.
+    property var minhaSaida: null
+    function carregarMinhaSaida() {
+        const daLoja = ServicosDaTela.estado
+        const usuario = daLoja.usuario
+        const r = usuario && usuario.gerente ? Api.chamar("conta_saida_previa") : null
+        minhaSaida = r && r.ok && r.dados ? r.dados : null
+    }
+    // As configurações mudadas não têm rascunho: a pessoa decide sobre elas antes de abrir a saída.
+    function pedirSaida(tipo) {
+        const abrir = () => ServicosDaTela.pedirSaida(tipo)
+        conferirAlteracao()
+        if (alterado)
+            ServicosDaTela.confirmarComOutro("Salvar antes de continuar?",
+                "As configurações mudadas ainda não foram salvas. Se você sair sem salvar, elas se perdem.",
+                "Continuar sem salvar", abrir, "Salvar", () => tela.salvarPendencia(abrir))
+        else
+            abrir()
     }
 
     function trocarSenha() {
@@ -1405,7 +1729,7 @@ FocusScope {
     Shortcut {
         sequence: "F2"
         enabled: tela.StackView.status === StackView.Active
-        onActivated: tela.salvar()
+        onActivated: tela.salvarAVista()
     }
 
     // I8: no celular, as pílulas rolam junto com o conteúdo (menos na parte Fiscal, que tem a rolagem dela).
@@ -1433,10 +1757,12 @@ FocusScope {
                 caixas: "Os computadores da loja trocando dados pela rede",
                 fiscal: "Emissão fiscal, CSOSN, regras de ST, NCM e PIS/Cofins das peças",
                 aparencia: "Tema visual e preferência de movimento deste " + Tema.aparelho,
+                corretor: "Suas palavras e seus idiomas",
                 sobre: "Versão e onde ficam os dados"
             })[tela.secao]
             Layout.fillWidth: true
             Rotulo {
+                readonly property bool estadoDoTopo: true
                 visible: tela.alterado
                 text: "Não salvo"
                 color: Tema.vermelhoNo(palette.window)
@@ -1456,7 +1782,7 @@ FocusScope {
                 text: "Salvar"
                 icone: "check"
                 atalho: "F2"
-                onClicked: tela.salvar()
+                onClicked: tela.salvarAVista()
             }
         }
 
@@ -1480,6 +1806,7 @@ FocusScope {
                 spacing: 14
 
                 Pilulas {
+                    nome: "Partes das Configurações"
                     modelo: tela.completo ? [
                         { id: "loja", nome: "Loja" },
                         { id: "vendas", nome: "Vendas" },
@@ -1489,6 +1816,7 @@ FocusScope {
                         { id: "fiscal", nome: "Fiscal" },
                         { id: "gerente", nome: "Gerente" },
                         { id: "aparencia", nome: "Aparência" },
+                        { id: "corretor", nome: "Corretor" },
                         { id: "sobre", nome: "Sobre" }
                     ] : [
                         { id: "loja", nome: "Este computador" },
@@ -1496,6 +1824,7 @@ FocusScope {
                         { id: "simultaneidade", nome: "Simultaneidade" },
                         { id: "fiscal", nome: "Fiscal" },
                         { id: "aparencia", nome: "Aparência" },
+                        { id: "corretor", nome: "Corretor" },
                         { id: "sobre", nome: "Sobre" }
                     ]
                     atual: tela.grupo
@@ -1512,6 +1841,7 @@ FocusScope {
                     implicitHeight: subpilulas.implicitHeight + 8
                     Layout.topMargin: -6
                     Pilulas {
+                        nome: "Partes de Simultaneidade"
                         id: subpilulas
                         x: 4
                         y: 4
@@ -1551,6 +1881,8 @@ FocusScope {
         Flickable {
             ArrastoLista {}
             id: rolagem
+            // Onde o conteúdo começa a aparecer, para os roteiros (GEO:).
+            objectName: "rolagemDasConfiguracoes"
             visible: tela.secao !== "fiscal"
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -1581,6 +1913,8 @@ FocusScope {
                         Layout.fillWidth: true
                         Campo {
                             id: loja
+                            corretor: "config_salvar"
+                            valorEnviado: d => d.loja
                             visible: tela.completo
                             rotulo: "Nome da loja"
                             maximo: 80
@@ -1589,6 +1923,8 @@ FocusScope {
                         }
                         Campo {
                             id: caixa
+                            corretor: "config_salvar"
+                            valorEnviado: d => d.caixa
                             rotulo: "Nome deste computador"
                             maximo: 30
                             Layout.preferredWidth: 220
@@ -1632,6 +1968,8 @@ FocusScope {
                         Layout.fillWidth: true
                         Campo {
                             id: enderecoLoja
+                            corretor: "config_salvar"
+                            valorEnviado: d => d.endereco
                             rotulo: "Endereço (sai no comprovante e no orçamento)"
                             dica: "Rua, número, bairro, cidade"
                             maximo: 150
@@ -1658,9 +1996,9 @@ FocusScope {
                         ProtecaoAviso { visible: tela.mudancasRestantes <= 1 }
                         objectName: "mudancasRestantes"
                         visible: tela.mudancasRestantes >= 0
-                        // T023 (§3.1): só o que a Beta faz (sair da loja é da fase C); a frase numa linha só.
+                        // T023 (§3.1) e 017 (T011): diz o que a conta ainda faz; a frase numa linha só.
                         text: tela.mudancasRestantes === 0
-                              ? "Esta conta de gerente já usou todas as mudanças: a senha não pode mais ser trocada nem dá para criar gerentes com ela. A conta continua entrando normalmente."
+                              ? "Esta conta de gerente já usou todas as mudanças: a senha não pode mais ser trocada nem dá para criar gerentes com ela. A conta continua entrando normalmente, e você ainda pode deixar de ser gerente ou sair da loja."
                               // 010 (T021, P4; desenho A §5.5, R10i): o aviso antes da última.
                               : tela.mudancasRestantes === 1
                               ? "Esta é a última mudança desta conta. Depois dela, não dará mais para trocar a senha nem criar gerentes com ela, mas a conta continua entrando normalmente."
@@ -1714,6 +2052,45 @@ FocusScope {
                     }
                 }
 
+                // 017 (T011; M-16, M-31): as duas saídas de um gerente. Cada uma abre a janelinha dela.
+                Faixa {
+                    id: minhaConta
+                    objectName: "minhaConta"
+                    visible: tela.secao === "loja" && tela.minhaSaida !== null
+                    titulo: "Minha conta"
+                    Layout.fillWidth: true
+                    Nota {
+                        objectName: "notaDaMinhaConta"
+                        text: tela.minhaSaida && tela.minhaSaida.esperando ? tela.minhaSaida.texto
+                              : "Você pode continuar na loja como operador ou sair de vez. Nada muda antes de você confirmar com a sua senha."
+                        Layout.fillWidth: true
+                    }
+                    Flow {
+                        spacing: 12
+                        Layout.fillWidth: true
+                        Botao {
+                            objectName: "deixarDeSerGerente"
+                            visible: !!tela.minhaSaida && !tela.minhaSaida.esperando
+                            text: "Deixar de ser gerente"
+                            tipo: "secundario"
+                            onClicked: tela.pedirSaida("deixar_de_ser_gerente")
+                        }
+                        Botao {
+                            objectName: "sairDaLoja"
+                            visible: !!tela.minhaSaida && !tela.minhaSaida.esperando
+                            text: "Sair da loja"
+                            tipo: "secundario"
+                            onClicked: tela.pedirSaida("sair_da_loja")
+                        }
+                        Botao {
+                            objectName: "escolherAgora"
+                            visible: !!tela.minhaSaida && !!tela.minhaSaida.esperando
+                            text: "Escolher agora"
+                            onClicked: tela.pedirSaida("")
+                        }
+                    }
+                }
+
                 // ---------------- Vendas ----------------
                 Faixa {
                     visible: tela.secao === "vendas"
@@ -1729,7 +2106,9 @@ FocusScope {
                         Rotulo { text: "Nº"; Layout.preferredWidth: 30 }
                         Rotulo { text: "Nome da tabela"; Layout.fillWidth: true }
                         // OLHO-1: o lucro sugerido some com o título com o olho fechado.
-                        Rotulo { visible: !Tema.oculto; text: "Lucro sugerido"; Layout.preferredWidth: 150 }
+                        // Peça e serviço lado a lado, sem abas (modelo aprovado pelo dono em 20/12/2026).
+                        Rotulo { visible: !Tema.oculto; text: "Lucro peça"; Layout.preferredWidth: 130 }
+                        Rotulo { visible: !Tema.oculto; text: "Lucro serviço"; Layout.preferredWidth: 130 }
                     }
                     Repeater {
                         id: tabelas
@@ -1739,16 +2118,21 @@ FocusScope {
                             readonly property int numero: modelData.numero
                             readonly property string nomeTexto: nomeTabela.texto
                             readonly property string lucroTexto: lucroTabela.texto
-                            colunasEstreito: 3
+                            readonly property string lucroServicoTexto: lucroServico.texto
+                            colunasEstreito: 2
                             spacing: 12
                             Layout.fillWidth: true
 
                             function limparErros() {
                                 nomeTabela.erro = ""
                                 lucroTabela.erro = ""
+                                lucroServico.erro = ""
+                            }
+                            function campoDoLucro(qual) {
+                                return qual === "lucroServico" ? lucroServico : lucroTabela
                             }
                             function mostrarErro(qual, mensagem) {
-                                const alvo = qual === "Nome" ? nomeTabela : lucroTabela
+                                const alvo = qual === "Nome" ? nomeTabela : qual === "LucroServico" ? lucroServico : lucroTabela
                                 alvo.erro = mensagem
                                 janela.rolarAteItem(rolagem, alvo, 24, () => alvo.focar())
                             }
@@ -1766,6 +2150,8 @@ FocusScope {
                             }
                             Campo {
                                 id: nomeTabela
+                                corretor: "config_salvar"
+                                valorEnviado: d => d.tabelas.find(t => t.numero === linhaTabela.numero).nome
                                 objectName: "campoNomeTabela"
                                 texto: linhaTabela.modelData.nome
                                 maximo: 30
@@ -1775,26 +2161,63 @@ FocusScope {
                             // D-09: só quem vê os custos vê e muda o lucro sugerido. OLHO-1 (25/11/2026): com o
                             // olho fechado, o campo some com o título (o D-10 falava do Qt 6.4; a CI e os pacotes usam
                             // o 6.8.3, onde trocar "visible" dentro da linha não embaralha; B5 da revisão).
-                            Campo {
-                                id: lucroTabela
-                                objectName: "campoLucroTabela"
+                            RowLayout {
                                 visible: !Tema.oculto
-                                texto: linhaTabela.modelData.lucroPadrao
-                                enabled: !!tela.config && tela.config.verLucro
-                                sufixo: "%"
-                                numerico: true
-                                sensivel: true
-                                maximo: 10
-                                dica: !!tela.config && tela.config.verLucro ? "—" : "só o gerente"
-                                Layout.preferredWidth: 150
-                                onEditado: tela.conferirAlteracao()
+                                spacing: 12
+                                Layout.fillWidth: false
+                                Layout.columnSpan: linhaTabela.dobrar ? 2 : 1
+                                Campo {
+                                    id: lucroTabela
+                                    objectName: "campoLucroTabela"
+                                    // Na tela estreita não há o cabeçalho das colunas.
+                                    rotulo: Tema.estreito ? "Lucro peça" : ""
+                                    texto: linhaTabela.modelData.lucroPadrao
+                                    enabled: !!tela.config && tela.config.verLucro
+                                    sufixo: "%"
+                                    numerico: true
+                                    sensivel: true
+                                    maximo: 10
+                                    dica: !!tela.config && tela.config.verLucro ? "—" : "só o gerente"
+                                    Layout.preferredWidth: 130
+                                    Layout.fillWidth: linhaTabela.dobrar
+                                    onEditado: tela.conferirAlteracao()
+                                }
+                                Campo {
+                                    id: lucroServico
+                                    objectName: "campoLucroServico"
+                                    rotulo: Tema.estreito ? "Lucro serviço" : ""
+                                    texto: linhaTabela.modelData.lucroServico || ""
+                                    enabled: lucroTabela.enabled
+                                    sufixo: "%"
+                                    numerico: true
+                                    sensivel: true
+                                    maximo: 10
+                                    dica: lucroTabela.dica
+                                    Layout.preferredWidth: 130
+                                    Layout.fillWidth: linhaTabela.dobrar
+                                    onEditado: tela.conferirAlteracao()
+                                }
                             }
                         }
                     }
                     Nota {
-                        text: "O lucro sugerido já vem preenchido quando se cadastra uma peça nova. As tabelas 2 a 5 aparecem em “Outros preços” no cadastro da peça. Mudar o lucro sugerido pede a senha do gerente."
+                        // O olho fechado não fala de lucro.
+                        text: (Tema.oculto ? "" : "O lucro sugerido vale para o que é novo e para o que já está cadastrado. Onde alguém mudou o preço à mão, nada muda. ")
+                              + "As tabelas 2 a 5 aparecem em “Outros preços”, na ficha."
+                              + (Tema.oculto ? "" : " Antes de os preços mudarem, você confere tudo e um gerente digita a senha.")
                         font.pixelSize: 14
                         Layout.fillWidth: true
+                    }
+                    // Para quem acompanha a tabela e ficou com outro lucro (uma compra que não atualizou os preços).
+                    Botao {
+                        objectName: "reaplicarTabela"
+                        visible: !Tema.oculto && !!tela.config && !!tela.config.verLucro
+                                 && tela.config.tabelas.some(t => t.lucroPadrao || t.lucroServico)
+                        text: "Reaplicar uma tabela"
+                        tipo: "discreto"
+                        Layout.leftMargin: -10
+                        onClicked: conferirPrecos.reaplicar(tela.config.tabelas, r =>
+                            ServicosDaTela.avisar(r.ok ? "Preços atualizados." : r.erro, r.ok ? "ok" : "erro"))
                     }
                 }
 
@@ -1923,6 +2346,8 @@ FocusScope {
                     Layout.fillWidth: true
                     AreaTexto {
                         id: rodapeVenda
+                        corretor: "config_salvar"
+                        valorEnviado: d => d.rodapeVenda
                         rotulo: "Comprovante de venda"
                         dica: "Ex.: Troca só com este comprovante, em até 7 dias. Peça elétrica não tem troca."
                         Layout.fillWidth: true
@@ -1930,6 +2355,8 @@ FocusScope {
                     }
                     AreaTexto {
                         id: rodapeOrcamento
+                        corretor: "config_salvar"
+                        valorEnviado: d => d.rodapeOrcamento
                         rotulo: "Orçamento"
                         dica: "Ex.: Pagamento à vista no Pix com desconto. Consulte prazo de entrega."
                         Layout.fillWidth: true
@@ -1937,6 +2364,8 @@ FocusScope {
                     }
                     AreaTexto {
                         id: rodapeOs
+                        corretor: "config_salvar"
+                        valorEnviado: d => d.rodapeOs
                         rotulo: "Ordem de serviço"
                         dica: "Ex.: Garantia de 90 dias para a mão de obra. Peças trocadas ficam à disposição por 7 dias."
                         Layout.fillWidth: true
@@ -2032,7 +2461,7 @@ FocusScope {
                             objectName: "salvarSync"
                             text: "Salvar sincronização"
                             tipo: "secundario"
-                            onClicked: tela.salvarSync()
+                            onClicked: tela.salvarParte("caixas", tela.depoisDeSalvar)
                         }
                         Botao {
                             text: "Tentar de novo"
@@ -2112,10 +2541,12 @@ FocusScope {
                         id: listaReferencias
                         // Caso 7: o registro que a guia procura vem primeiro (mesmo depois dos 20).
                         model: {
-                            const todas = tela.sync && tela.sync.referencias ? tela.sync.referencias.filter(r => r.estado !== "esperando" || r.atrasada) : []
+                            const todas = tela.sync && tela.sync.referencias ? tela.sync.referencias.filter(tela.referenciaParaVer) : []
                             const alvo = tela.guia ? tela.guia.alvo : null
                             const daGuia = alvo ? todas.filter(r => r.tabela === alvo.tabela && r.chave === alvo.chave) : []
-                            return daGuia.concat(todas.filter(r => daGuia.indexOf(r) < 0)).slice(0, 20)
+                            // Os já aceitos ficam por último: resolver os de cima traz os que faltam para a lista.
+                            const outros = todas.filter(r => daGuia.indexOf(r) < 0)
+                            return daGuia.concat(outros.filter(r => r.estado !== "aceito"), outros.filter(r => r.estado === "aceito")).slice(0, 20)
                         }
                         delegate: Rectangle {
                             id: linhaRef
@@ -2170,15 +2601,15 @@ FocusScope {
                                             // que o registro dela deixou de bloquear; a operação não é refeita.
                                             // Decide ANTES do pronto(r): ele recarrega a lista e esta linha
                                             // (o contexto desta função) é destruída.
-                                            const t = tela, j = janela
+                                            const t = tela
                                             // B-2 da revisão: só volta se o aceito foi o registro da guia (outro
                                             // registro aceito não é "continua inconsistente").
                                             const daGuia = !!t.guia && !!t.guia.alvo && t.guia.alvo.tabela === tabelaAceita
                                                            && t.guia.alvo.chave === chaveAceita
                                             const comGuia = r.ok && daGuia
                                             pronto(r)
-                                            if (comGuia && !j.concluirGuia(true))
-                                                Qt.callLater(t.mostrarCampoDaGuia)
+                                            if (comGuia)
+                                                t.voltarPelaGuia()
                                             // N-7 + MG-5: quando outro registro é aceito com a guia aberta,
                                             // `motivoReferencia.onFeito` -> `recarregarReferencias()` congela e
                                             // desliza suavemente o destaque até a nova posição do registro da guia.
@@ -2188,6 +2619,22 @@ FocusScope {
                                 }
                             }
                         }
+                    }
+                    // A lista mostra 20 de cada vez, e o núcleo manda até 100.
+                    Nota {
+                        objectName: "maisReferencias"
+                        readonly property var todas: tela.sync && tela.sync.referencias ? tela.sync.referencias.filter(tela.referenciaParaVer) : []
+                        readonly property int outros: todas.length - listaReferencias.count
+                        readonly property int porResolver: todas.filter(r => r.estado !== "aceito").length
+                        readonly property bool cortada: outros > 0 && tela.sync.referencias.length >= 100
+                        visible: outros > 0
+                        // Cortada, a conta não sabe se os de fora já foram aceitos: não diz que foram.
+                        text: !visible ? "" : (cortada ? "E pelo menos mais " : "E mais ") + outros
+                              + (cortada && porResolver === 0 ? "."
+                                 : !cortada && porResolver <= listaReferencias.count ? (outros === 1 ? ", já aceito pelo gerente." : ", já aceitos pelo gerente.")
+                                        : outros === 1 ? ". Resolva estes e o outro aparece." : ". Resolva estes e os outros aparecem.")
+                        font.pixelSize: 13
+                        Layout.fillWidth: true
                     }
                 }
 
@@ -2549,6 +2996,20 @@ FocusScope {
                                         wrapMode: Text.WordWrap
                                         Layout.fillWidth: true
                                     }
+                                    // 017 (T009): neste caixa, quem já saiu da loja ainda entraria.
+                                    Text {
+                                        readonly property bool ehAviso: true
+                                        ProtecaoAviso {}
+                                        objectName: "avisoSaidas"
+                                        visible: text !== ""
+                                        text: linhaCaixa.modelData.avisoSaidas || ""
+                                        textFormat: Text.PlainText
+                                        color: Tema.vermelhoDaFaixa(linhaCaixa.par)
+                                        font.family: Tema.texto
+                                        font.pixelSize: 13
+                                        wrapMode: Text.WordWrap
+                                        Layout.fillWidth: true
+                                    }
                                     // C2R2-5: duas identidades aprovadas (o registro ambíguo não troca dados).
                                     Text {
                                         readonly property bool ehAviso: true
@@ -2556,7 +3017,7 @@ FocusScope {
                                         visible: (linhaCaixa.modelData.identidades || []).length > 1
                                         text: "Este caixa tem duas identidades aprovadas (aprovações feitas ao mesmo tempo em caixas "
                                               + "diferentes) e não troca dados até sobrar uma. Confira no próprio caixa o código dele "
-                                              + "(Configurações › Caixas da loja) e retire a outra."
+                                              + "(Configurações › Simultaneidade › Caixas) e retire a outra."
                                         textFormat: Text.PlainText
                                         color: Tema.vermelhoDaFaixa(linhaCaixa.par)
                                         font.family: Tema.texto
@@ -2594,7 +3055,7 @@ FocusScope {
                 Faixa {
                     visible: tela.secao === "caixas"
                     titulo: "Pendências da troca de dados"
-                    subtitulo: "alterações guardadas inteiras, sem aplicar"
+                    subtitulo: "alterações guardadas, ainda sem aplicar"
                     corTitulo: Tema.azulEscuro
                     Layout.fillWidth: true
                     Nota {
@@ -2697,8 +3158,8 @@ FocusScope {
                         ProtecaoAviso {}
                         objectName: "notaGerentesTravados"
                         visible: !!(tela.gerente && tela.gerente.usuarios.some(u => u.travado))
-                        // T021 (P8; parecer 77, B-6): sem prometer o caminho da fase C.
-                        text: "Quem tem conta de gerente não sai do cargo por aqui: nesta versão, um gerente continua gerente."
+                        // 017 (T011): cada um sai pela própria conta.
+                        text: "Quem tem conta de gerente não sai do cargo por aqui. Só a própria pessoa pode sair, em \"Minha conta\", na aba Loja."
                         font.pixelSize: 14
                         Layout.fillWidth: true
                     }
@@ -2773,6 +3234,7 @@ FocusScope {
                         onClicked: janela.chamarGerente("conflitos_manter_todos", {}, r => {
                             if (r.ok) {
                                 tela.conflitos = r.dados
+                                tela.seguirGuiaDaDisputa()
                                 // B4 da R7: as disputas (junção e código do fornecedor) não fecham assim: o aviso diz.
                                 const ficaram = tela.conflitos.filter(c => !c.resolvido).length
                                 janela.avisar(ficaram > 0
@@ -2789,6 +3251,7 @@ FocusScope {
                         model: tela.conflitos
                         delegate: Rectangle {
                             id: faixaDaLista5
+                            readonly property Item botoesDaDiferenca: linhaDosBotoes
                             required property int index
                             required property var modelData
                             // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
@@ -2863,6 +3326,7 @@ FocusScope {
                                     Layout.fillWidth: true
                                 }
                                 Linha {
+                                    id: linhaDosBotoes
                                     visible: !modelData.resolvido
                                     spacing: 12
                                     Layout.fillWidth: true
@@ -3185,8 +3649,10 @@ FocusScope {
                         font.pixelSize: 14
                         Layout.fillWidth: true
                     }
-                    Repeater {
-                        model: tela.codigos ? tela.codigos.juntadas : []
+                    LinhasDaPagina {
+                        modelo: tela.codigos ? tela.codigos.juntadas : []
+                        spacing: parent.spacing
+                        Layout.fillWidth: true
                         delegate: Rectangle {
                             id: juntada
                             required property int index
@@ -3556,6 +4022,21 @@ FocusScope {
                     titulo: "Quem fez o quê"
                     subtitulo: "auditoria da loja: os " + tela.auditoria.length + " registros mais recentes"
                     Layout.fillWidth: true
+                    // O Histórico em dia: o que a loja faz, aqui ou em outro caixa, aparece sem precisar sair e voltar.
+                    EmDia {
+                        ativo: tela.visible && tela.secao === "historico"
+                        comando: "auditoria_listar"
+                        acao: "simultaneidade"
+                        mostrado: tela.auditoria
+                        onMudou: tela.carregarHistorico()
+                    }
+                    EmDia {
+                        ativo: tela.visible && tela.secao === "historico"
+                        comando: "troca_historico"
+                        acao: "simultaneidade"
+                        mostrado: tela.historicoTroca
+                        onMudou: tela.carregarHistorico()
+                    }
                     // 9b (C8): veio de um conflito em Duplicatas.
                     Nota {
                         readonly property bool ehAviso: true
@@ -3593,8 +4074,10 @@ FocusScope {
                         font.pixelSize: 14
                         Layout.fillWidth: true
                     }
-                    Repeater {
-                        model: {
+                    LinhasDaPagina {
+                        spacing: parent.spacing
+                        Layout.fillWidth: true
+                        modelo: {
                             const g = tela.filtroRegistro
                             if (g)
                                 return tela.auditoria.filter(r => r.entidade === g.entidade && r.entidadeId === g.id)
@@ -3654,10 +4137,11 @@ FocusScope {
                     // (pela faixa do modo seguro ou por uma notificação), a
                     // parte não carrega antes da senha (antes, o caixa via um
                     // "Só o gerente pode" por trás do pedido da senha).
-                    active: tela.secao === "backup" && tela.verBackup
-                    visible: active
+                    active: tela.verBackup && (tela.secao === "backup" || tela.manterBackup)
+                    visible: active && tela.secao === "backup"
                     Layout.fillWidth: true
                     sourceComponent: SecaoBackup { width: corpo.width }
+                    onLoaded: item.querSalvar.connect(() => tela.salvarParte("backup", tela.depoisDeSalvar))
                 }
 
                 // ---------------- Aparência (P6 / MG-D1) ----------------
@@ -3681,6 +4165,7 @@ FocusScope {
                         Layout.fillWidth: true
                     }
                     Pilulas {
+                        nome: "Movimento da tela"
                         id: pilulasMovimento
                         objectName: "pilulasMovimentoReduzido"
                         pequenas: true
@@ -3698,6 +4183,13 @@ FocusScope {
                               : "Ativo agora: movimento normal (rolagem suave)."
                         Layout.fillWidth: true
                     }
+                }
+
+                Loader {
+                    Layout.fillWidth: true
+                    active: tela.secao === "corretor"
+                    visible: active
+                    source: "SecaoCorretor.qml"
                 }
 
                 // ---------------- Sobre ----------------
@@ -3757,6 +4249,9 @@ FocusScope {
 
     PerguntaMotivo { id: motivoReferencia; onFeito: tela.recarregarReferencias() }
 
+    // Também na volta de Usuários, aonde a janelinha da saída pode ter levado.
+    StackView.onActivated: carregarMinhaSaida()
+
     Component.onCompleted: {
         carregarMudancas()
         janelaAoSair = janela
@@ -3768,7 +4263,7 @@ FocusScope {
         // Aberta por uma notificação numa parte que só aparece com a senha do
         // gerente: pede a senha ali mesmo, sem trocar de usuário.
         // Desistir da senha aqui volta para a tela de antes (NOTIF-03).
-        const soComGerente = !["loja", "impressao", "aparencia", "sobre"].includes(secao)
+        const soComGerente = !["loja", "impressao", "aparencia", "corretor", "sobre"].includes(secao)
         if (partesSimultaneidade.includes(secao)) {
             const destino = secao
             secao = "loja"
@@ -3786,8 +4281,7 @@ FocusScope {
             const destino = secao
             secao = "loja"
             janela.comGerente("configuracoes", () => {
-                tela.completo = true
-                carregar()
+                tela.abrirCompleto()
                 tela.escolherSecao(destino, sairSemGerente)
             }, sairSemGerente)
         } else if (secao === "backup" || secao === "gerente") {

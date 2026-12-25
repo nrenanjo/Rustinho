@@ -308,6 +308,11 @@ pub fn fracionada(conn: &Connection, sigla: &str) -> Resultado<bool> {
         .unwrap_or(false))
 }
 
+/// A venda e a ordem de serviço recusam a quantidade com vírgula de uma peça que se vende inteira, com a mesma frase.
+pub fn recusa_quebrada(sigla: &str, fracionada: bool, quantidade: i64) -> Option<String> {
+    (quantidade % 1000 != 0 && !fracionada).then(|| format!("{sigla} é vendido inteiro (sem vírgula)."))
+}
+
 /// Junta os nomes repetidos que vêm de outros sistemas (PCS, PEC → PC).
 pub fn normalizar(sigla: &str) -> String {
     let s = sigla.trim().to_uppercase();

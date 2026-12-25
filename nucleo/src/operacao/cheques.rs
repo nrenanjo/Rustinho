@@ -379,6 +379,22 @@ fn mudar(
     Ok(())
 }
 
+/// O cheque de uma venda já cancelada em outro computador, que aqui ainda está em carteira: depositado ou repassado agora, a
+/// loja ficaria com o dinheiro de uma venda que não vale mais.
+const VENDA_CANCELADA: crate::sync::Desfeito = crate::sync::Desfeito {
+    comando: crate::operacoes::CANCELAR_VENDA,
+    fato: "A venda deste cheque foi cancelada",
+    em_instantes: "Em instantes ele aparece cancelado aqui.",
+    por_la: "Nos outros computadores ele já está cancelado: confira por lá.",
+    aqui_tambem: "Cancele a venda aqui também, e o cheque sai da carteira.",
+};
+
+fn exigir_venda_valendo(conn: &Connection, cheque_id: &str) -> Resultado<()> {
+    let venda: Option<String> =
+        conn.query_row("SELECT venda_id FROM cheque WHERE id = ?1", [cheque_id], |l| l.get(0))?;
+    venda.map_or(Ok(()), |venda| VENDA_CANCELADA.exigir(conn, &venda))
+}
+
 /// Deposita o cheque numa conta da loja (o valor entra nela).
 pub fn depositar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str, conta: &str) -> Resultado<()> {
     crate::sync::exigir_editavel(conn, "cheque", id)?;
@@ -386,6 +402,7 @@ pub fn depositar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &st
     if d.situacao != "carteira" {
         return Err(Erro::validacao("Só dá para depositar cheque em carteira."));
     }
+    exigir_venda_valendo(conn, id)?;
     let ativa: Option<bool> =
         conn.query_row("SELECT ativo FROM conta_loja WHERE id = ?1", [conta], |l| l.get(0)).optional()?;
     if ativa != Some(true) {
@@ -421,6 +438,7 @@ pub fn repassar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if d.situacao != "carteira" {
         return Err(Erro::validacao("Só dá para repassar cheque em carteira."));
     }
+    exigir_venda_valendo(conn, id)?;
     let para_quem = texto::limpar(para_quem);
     if para_quem.is_empty() {
         return Err(Erro::campo("motivo", "Diga para quem foi o cheque."));
@@ -453,6 +471,7 @@ pub fn devolver(
     if d.situacao != "carteira" && d.situacao != "depositado" {
         return Err(Erro::validacao("Este cheque não está em carteira nem depositado."));
     }
+    exigir_venda_valendo(conn, id)?;
     let motivo = texto::limpar(motivo);
     if motivo.is_empty() {
         return Err(Erro::campo("motivo", "Diga o motivo (ex.: sem fundos)."));

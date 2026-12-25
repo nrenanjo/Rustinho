@@ -576,6 +576,16 @@ const EXCECOES: &[(&str, &str, &str)] = &[
         "dica do botão Copiar/Colar do próprio Campo: só recebe texto fixo (\"Colar na busca\", \"Copiar a busca\")",
     ),
     ("app/qml/GraficoBarras.qml", "Tema.valor(col.modelData.valor)", "dica da barra: só número e unidade"),
+    (
+        "app/qml/IconeCirculo.qml",
+        "rotulo",
+        "dica do botão redondo: só recebe uma frase fixa, como o componente manda; nada da loja entra nela",
+    ),
+    (
+        "app/qml/AcaoInicio019.qml",
+        "dica",
+        "dica da pílula do Início: só recebe a frase da estrelinha ou a descrição da função, fixas no menu.rs",
+    ),
 ];
 
 /// Os controles do Qt que, sem `contentItem` próprio, desenham o texto com o

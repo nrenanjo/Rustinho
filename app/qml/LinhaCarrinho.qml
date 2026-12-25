@@ -9,6 +9,8 @@ Rectangle {
     property var entrada: ({})
     property int indice: 0
     property bool atual: false
+    // Em dois andares: na janela estreita e onde as colunas não deixariam lugar para o nome da peça.
+    property bool estreita: Tema.estreito
 
     signal mudou(string campo, string valor)
     signal remover()
@@ -45,11 +47,12 @@ Rectangle {
         width: parent.width - 28
         spacing: 2
 
-        // Computador: tudo numa linha. Celular: peça e total em cima;
-        // quantidade, preço, desconto e lixeira embaixo.
+        // Larga: tudo numa linha. Estreita: peça e total em cima; quantidade, preço, desconto e lixeira embaixo.
         GridLayout {
-            readonly property bool e: Tema.estreito
-            columns: e ? 4 : 7
+            readonly property bool e: linha.estreita
+            // Muito estreita: em três andares, com a lixeira no alto e o total embaixo. Em dois, o desconto não cabia.
+            readonly property bool tres: e && linha.width < 370
+            columns: tres ? 3 : e ? 5 : 7
             columnSpacing: e ? 8 : 12
             rowSpacing: 6
             Layout.fillWidth: true
@@ -71,7 +74,7 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.row: 0
                 Layout.column: parent.e ? 0 : 1
-                Layout.columnSpan: parent.e ? 3 : 1
+                Layout.columnSpan: parent.tres ? 2 : parent.e ? 3 : 1
                 Text {
                     text: linha.item.descricao || ""
                     textFormat: Text.PlainText
@@ -89,7 +92,7 @@ Rectangle {
                     spacing: 8
                     Layout.fillWidth: true
                     Text {
-                        width: Math.min(implicitWidth, Tema.estreito ? parent.width : 320)
+                        width: Math.min(implicitWidth, linha.estreita ? parent.width : 320)
                         text: [linha.item.codigo, linha.item.marca, linha.item.local ? "local " + linha.item.local : ""].filter(x => !!x).join("  ·  ")
                         textFormat: Text.PlainText
                         color: Tema.tintaSuaveDaFaixa(linha.escura)
@@ -186,8 +189,10 @@ Rectangle {
                 altura: 36
                 Layout.preferredWidth: parent.e ? -1 : 92
                 Layout.fillWidth: parent.e
+                // Em dois andares, vai por baixo do total até a lixeira; em três, até a borda. O que se digita aparece inteiro.
                 Layout.row: parent.e ? 1 : 0
                 Layout.column: parent.e ? 2 : 4
+                Layout.columnSpan: parent.e && !parent.tres ? 2 : 1
                 onConfirmado: linha.mudou("desconto", texto)
                 onSaiu: if (texto !== (linha.entrada.desconto || "")) linha.mudou("desconto", texto)
             }
@@ -201,8 +206,9 @@ Rectangle {
                 horizontalAlignment: Text.AlignRight
                 Layout.preferredWidth: parent.e ? -1 : 116
                 Layout.alignment: parent.e ? Qt.AlignRight | Qt.AlignTop : Qt.AlignVCenter
-                Layout.row: 0
-                Layout.column: parent.e ? 3 : 5
+                Layout.row: parent.tres ? 2 : 0
+                Layout.column: parent.tres ? 0 : parent.e ? 3 : 5
+                Layout.columnSpan: parent.tres ? 3 : parent.e ? 2 : 1
             }
             Botao {
                 tipo: "discreto"
@@ -210,8 +216,9 @@ Rectangle {
                 largura: 36
                 leftPadding: 0
                 rightPadding: 0
-                Layout.row: parent.e ? 1 : 0
-                Layout.column: parent.e ? 3 : 6
+                Layout.row: parent.e && !parent.tres ? 1 : 0
+                Layout.column: parent.tres ? 2 : parent.e ? 4 : 6
+                Layout.alignment: parent.tres ? Qt.AlignRight | Qt.AlignTop : Qt.AlignVCenter
                 onClicked: linha.remover()
             }
         }
@@ -227,7 +234,7 @@ Rectangle {
             font.pixelSize: 13
             wrapMode: Text.WordWrap
             Layout.fillWidth: true
-            Layout.leftMargin: Tema.estreito ? 0 : 38
+            Layout.leftMargin: linha.estreita ? 0 : 38
         }
     }
 }

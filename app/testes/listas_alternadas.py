@@ -38,12 +38,19 @@ AVISOS = "avisos e mensagens"
 
 # (arquivo, começo da expressão do model): (classe, o quê)
 CLASSES = {
+    ("LinhasDaPagina.qml", "Math.ceil(lista.modelo.length"): ("FORA", "os blocos de linhas; quem alterna é o delegate de quem usa"),
+    ("LinhasDaPagina.qml", "lista.modelo.slice("): ("FORA", "as linhas de um bloco; quem alterna é o delegate de quem usa"),
+    ("Corretor.qml", "c.lista"): ("FORA", MENU + " (sugestões)"),
+    ("SecaoCorretor.qml", "secao.dados ? secao.dados.aprendidas"): ("FORA", ESCOLHA + " (esquecer palavras)"),
+    ("AvisosInicio019.qml", "lista.avisos"): ("FORA", AVISOS + " (avisos do Início)"),
     ("MatrizQr.qml", "qr.escuros"): ("FORA", "módulos escuros do QR"),
     ("TelaCompras.qml", "tela.errosImportacao"): ("FORA", AVISOS + " (erros da importação)"),
     ("AjusteEstoque.qml", '["Contagem"'): ("FORA", ESCOLHA),
     ("Aparencia.qml", '[{ tema: "dely"'): ("FORA", ESCOLHA + " (os quatro temas)"),
     ("Campo.qml", "campo.filtradas"): ("FORA", MENU),
+    ("MenuDaLinha.qml", "menu.acoesEmOrdem"): ("FORA", MENU + " (ações da linha, 024 T070)"),
     ("ClassificarCategorias.qml", "janelinha.c ? janelinha.c.categorias"): ("LISTA", "categorias da DRE"),
+    ("ConferirPrecos.qml", "conferir.previa ? conferir.previa.mudancas"): ("LISTA", "preços que mudam"),
     ("ConflitoCnpj.qml", "{ const c"): ("FORA", RESUMO + " (dados da nota)"),
     ("ConflitoCnpj.qml", "janelaConflito.conflito ? janelaConflito.conflito.itens"): ("LISTA", "itens da nota em conflito"),
     ("DetalheDre.qml", "janelinha.d ? (janelinha.d.itens"): ("LISTA", "lançamentos de uma linha da DRE"),
@@ -66,11 +73,13 @@ CLASSES = {
     ("EscolherOpcao.qml", "escolha.opcoes"): ("FORA", ESCOLHA),
     ("Etapas.qml", "etapas.modelo"): ("FORA", ESCOLHA + " (etapas da ordem)"),
     ("GraficoBarras.qml", "grafico.barras"): ("FORA", "gráfico"),
-    ("ImportarCadastros.qml", "painel.previa ? ["): ("FORA", PREVIA + " (contagem por tipo)"),
+    ("ImportarCadastros.qml", "painel.linhas"): ("LISTA", "o que a importação traz (LinhaImportar)"),
     ("ImportarCadastros.qml", "painel.previa ? painel.previa.avisos"): ("FORA", AVISOS),
     ("MetasDre.qml", "janelinha.metas"): ("CARTOES", "metas"),
     ("Notificacao.qml", "(raiz.aviso.detalhes"): ("FORA", RESUMO + " (detalhes da notificação)"),
     ("PainelCheques.qml", "painel.calc ? painel.calc.cheques"): ("FORA", PREVIA + " (cheques da conta, em linha)"),
+    ("PendenciasDaImportacao.qml", "aba.linhas"): ("LISTA", "itens que precisam de identificação (LinhaPendencia)"),
+    ("PendenciasDaImportacao.qml", "aba.aberta ? aba.aberta.candidatos"): ("LISTA", "peças candidatas (LinhaCandidata)"),
     ("Pilulas.qml", "pilulas.modelo"): ("FORA", ESCOLHA),
     ("LinhaItemCompra.qml", "linha.botoesDecisao"): ("FORA", ESCOLHA + " (botões da decisão do item da compra, PEND-17)"),
     ("SecaoBackup.qml", "!secao.b ? [] : ["): ("FORA", RESUMO + " (situação do backup)"),
@@ -169,7 +178,6 @@ CLASSES = {
     ("TelaFiscal.qml", "grupoSituacao.lista"): ("REGRAS", "regras de ST do estado (FIS-P5)"),
     ("TelaInicio.qml", "tela.faixas"): ("FORA", "notificações"),
     ("TelaInicio.qml", "tela.quadrados"): ("FORA", "notificações"),
-    ("TelaInicio.qml", "tela.menu.todos"): ("FORA", "cartões da Início: xadrez próprio (V-7)"),
     # T081 F3: a lista dos rascunhos mudou do Início para a tela Rascunhos.
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.meus"): ("LISTA", "trabalhos guardados deste usuário"),
     ("TelaRascunhos.qml", "tela.trabalhos && tela.trabalhos.deOutroCaixa"): ("FORA", AVISOS + " (trabalhos de outro caixa, só o aviso)"),
@@ -198,8 +206,7 @@ CLASSES = {
     ("TelaPessoas.qml", "tela.itens"): ("LISTA", "pessoas (LinhaPessoa)"),
     ("TelaReceber.qml", "["): ("FORA", "cartões de resumo"),
     ("TelaReceber.qml", "tela.painel ? tela.painel.clientes"): ("LISTA", "quem deve (LinhaDevedor)"),
-    ("TelaReceber.qml", "tela.conta ? tela.conta.parcelas"): ("LISTA", "parcelas (LinhaParcela)"),
-    ("TelaReceber.qml", "tela.conta ? tela.conta.recebimentos"): ("LISTA", "recebimentos"),
+    ("TelaReceber.qml", "tela.linhasDaConta"): ("LISTA", "a conta: as parcelas (LinhaParcela) e, embaixo, os pagamentos (LinhaPagamento)"),
     ("TelaReceber.qml", "tela.formas.filter("): ("FORA", ESCOLHA),
     ("TelaReceber.qml", "pagar.calc ? pagar.calc.abates"): ("FORA", PREVIA),
     ("TelaReceber.qml", "lancar.achados"): ("FORA", MENU),
@@ -214,9 +221,10 @@ CLASSES = {
     ("TelaVenda.qml", "tela.v ? tela.v.cheques"): ("LISTA", "cheques da venda"),
     ("TelaVender.qml", "tela.calculo ? tela.calculo.itens"): ("LISTA", "carrinho (LinhaCarrinho)"),
     ("TelaVender.qml", "tela.resultados"): ("LISTA", "peças achadas na busca"),
+    ("GradeInicio019.qml", ""): ("FORA", ESCOLHA + " (grade de atalhos da E1)"),
     # 016 T038: o assistente das pendências de XML.
-    ("TelaPendenciasXml.qml", "Object.keys(tela.tri ? tela.tri.porFornecedor"): ("FORA", ESCOLHA + " (filtro por fornecedor)"),
-    ("TelaPendenciasXml.qml", "{ const m = {}"): ("FORA", RESUMO + " (contagem por motivo)"),
+    ("TelaPendenciasXml.qml", "() => tela.fornecedores()"): ("LISTA", "totais por fornecedor"),
+    ("TelaPendenciasXml.qml", "() => tela.motivos()"): ("LISTA", "motivos das escolhas"),
     ("TelaPendenciasXml.qml", "modeloNovas"): ("LISTA", "peças novas a cadastrar"),
     ("TelaPendenciasXml.qml", "pagEsc.it ? tela.candidatas("): ("FORA", ESCOLHA + " (as peças candidatas da escolha)"),
     ("TelaPendenciasXml.qml", '[ { r: "Código de barras"'): ("FORA", RESUMO + " (o XML comparado com a peça)"),
@@ -241,12 +249,17 @@ REPETIDAS = {
 
 # Os componentes de linha (Linha*.qml): os de lista alternam; os de formulário esperam a D-V5.
 LINHAS = {
+    "LinhaBase.qml": "LISTA",
     "LinhaCarrinho.qml": "LISTA", "LinhaCompra.qml": "LISTA", "LinhaContaPagar.qml": "LISTA",
     "LinhaDevedor.qml": "LISTA", "LinhaFluxo.qml": "LISTA", "LinhaParcela.qml": "LISTA",
-    "LinhaPeca.qml": "LISTA", "LinhaPessoa.qml": "LISTA", "LinhaRanking.qml": "LISTA", "LinhaVenda.qml": "LISTA",
+    "LinhaPagamento.qml": "LISTA", "LinhaPeca.qml": "LISTA", "LinhaPessoa.qml": "LISTA", "LinhaRanking.qml": "LISTA", "LinhaVenda.qml": "LISTA",
     "LinhaAplicacao.qml": "FORA", "LinhaEquivalente.qml": "FORA", "LinhaItemCompra.qml": "FORA",
     "LinhaPreco.qml": "FORA", "LinhaRegraSt.qml": "FORA", "LinhaVeiculo.qml": "FORA",
 }
+
+
+# A LinhaBase (024) alterna por si, com a cor alternada do tema novo; quem a usa não repete a regra.
+ALTERNA = re.compile(r"Tema\.faixa\(|ordemDaLinha % 2 === 1 \? Tema\.zebra : Tema\.cartao")
 
 
 def delegados():
@@ -261,9 +274,14 @@ def delegados():
             if not m:
                 continue
             modelo = ""
+            # As LinhasDaPagina dizem `modelo:`; o bloco em que o delegate está é o primeiro `{` com menos recuo acima dele.
+            recuo = len(l) - len(l.lstrip())
+            quem = next(x for x in reversed(linhas[:i]) if x.rstrip().endswith("{") and len(x) - len(x.lstrip()) < recuo)
+            palavra = r"\bmodelo:\s*(.*)" if quem.strip() == "LinhasDaPagina {" else r"\b(?:model|ler):\s*(.*)"
             # T014: 45 linhas (a prévia da importação de cadastros tem o model 40 linhas acima do delegate).
             for j in range(i - 1, max(-1, i - 45), -1):
-                mm = re.search(r"\bmodel:\s*(.*)", linhas[j])
+                # A ListaInteira do assistente de XML põe o model pela função que lê as linhas (`ler`).
+                mm = re.search(palavra, linhas[j])
                 if mm:
                     modelo = mm.group(1).strip()
                     # model em várias linhas ("{" ou "["): junta a linha seguinte,
@@ -310,8 +328,16 @@ def main():
         texto = bloco
         if os.path.exists(os.path.join(QML, tipo + ".qml")):
             texto += open(os.path.join(QML, tipo + ".qml"), encoding="utf-8").read()
+            # A linha feita sobre a LinhaBase alterna por ela (024 T118: a LinhaImportar).
+            if re.search(r"^LinhaBase \{", texto, re.M):
+                texto += open(os.path.join(QML, "LinhaBase.qml"), encoding="utf-8").read()
         if tipo == "Loader":
             texto += open(os.path.join(QML, arq), encoding="utf-8").read()
+            # O Loader que escolhe entre linhas de vários tipos: todos eles alternam.
+            tipos = sorted(set(re.findall(r"\b(Linha\w+)\s*\{", bloco)))
+            if tipos and all(ALTERNA.search(open(os.path.join(QML, x + ".qml"), encoding="utf-8").read()) for x in tipos):
+                listas.append((arq, linha, c[1], True))
+                continue
         if c[0] == "LISTA_CARTAO":
             # Dentro do cartão temático: alterna pelo índice, com o quadro do cartão numa das cores.
             ok = (re.search(r"index\s*\+\s*1\)\s*%\s*2|index\s*%\s*2", texto) is not None
@@ -334,7 +360,7 @@ def main():
             if not ok:
                 erros.append(f"{arq}:{linha} ({c[1]}) cartões sem alternância por índice")
             continue
-        ok = "Tema.faixa(" in texto
+        ok = ALTERNA.search(texto) is not None
         listas.append((arq, linha, c[1], ok))
         if not ok:
             erros.append(f"{arq}:{linha} ({c[1]}) é lista de registros e não usa Tema.faixa(")
@@ -344,7 +370,7 @@ def main():
     linhas_ok = []
     for arq, c in sorted(LINHAS.items()):
         texto = open(os.path.join(QML, arq), encoding="utf-8").read()
-        usa = "Tema.faixa(" in texto
+        usa = ALTERNA.search(texto) is not None
         linhas_ok.append((arq, c, usa))
         if c == "LISTA" and not usa:
             erros.append(f"{arq}: componente de lista sem Tema.faixa(")

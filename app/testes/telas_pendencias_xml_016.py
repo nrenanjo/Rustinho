@@ -12,17 +12,19 @@ TESTE_FOCO: (quem tem o foco do teclado), TESTE_PILHA:, TESTE_MOVIMENTO_REDUZIDO
 entram pelo núcleo (`por_fora`, com os gatilhos), como no telas_importar_cadastros.py (caso 5).
 
   T-01  A faixa de Peças abre o assistente (a pilha cresce); dentro dele não há a aba "Pendências"; o Esc volta.
-  T-02  Triagem: os três cartões com os textos do contrato §2; o cartão com 0 não aparece; o filtro por fornecedor;
+  T-02  Triagem: os três cartões com os textos do contrato §2; o cartão com 0 fica sem ação; o filtro por fornecedor;
         o "Desfazer" do cartão de certezas ("Manter" não muda nada; "Desfazer" desfaz o lote).
-  T-03  Tab: caixa de marcar e depois o nome, em cada linha; Espaço na caixa marca e desmarca; Espaço no nome digita;
-        nenhum Ctrl+Espaço; Ctrl+Enter cadastra; "Falta conferir N linhas" leva o foco a uma linha com problema.
+  T-03  Tab: caixa de marcar, o nome e, com a linha aberta, os dois botões dela (T157); Espaço na caixa marca e
+        desmarca; Espaço no nome digita; nenhum Ctrl+Espaço; Ctrl+Enter cadastra; "Falta conferir N linhas" leva o foco a uma linha com problema.
   T-03b 2.000 linhas marcadas, 30 nomes mudados espalhados por 10 páginas: o Cadastrar grava as 2.000 com os nomes
-        certos (M-27d: a tela que mandasse só a página visível reprova).
+        certos (M-27d: a tela que mandasse só a página visível reprova). T157: aparecem 100, e "Mostrar mais" traz de
+        100 em 100; com alguma que ainda não apareceu, o Cadastrar pergunta antes, e desistir não grava nada.
   T-04  "Não é peça nova?" > "Já existe: escolher a peça" abre a busca com a descrição do item.
   T-05  Descartar 2 e cadastrar (operadora): a senha do gerente é pedida uma vez; sem a senha, nada muda.
   T-06  Escolhas: Enter sem opção pede a opção; 1/2/3 marcam; nada gravado antes de avançar; "Pular" e "Anterior".
   T-07  "Fazer o mesmo nos outros N iguais": a pergunta com "Fazer nos N" e "Só neste"; "Só neste" grava um só.
-  T-08  Fim: o título, os números (com "2 descartadas" e a frase do "Não lançar"), o preço aberto só com custo 0 e o
+  T-08  Fim: o título, os números (com "2 descartadas" e a frase do "Não lançar"), a peça nova sem preço (só a
+        de custo 0: as outras nascem com o lucro sugerido) e o
         "Abrir Compras" com a pílula "Prontas para lançar".
   T-09  "Ver o que foi feito": o lote, os itens e o Desfazer.
   T-09b No Início, a notificação `xml_certezas`: sem "Entendi"; "Desfazer" pergunta "Desfazer este lote?" e "Manter"
@@ -31,7 +33,7 @@ entram pelo núcleo (`por_fora`, com os gatilhos), como no telas_importar_cadast
   T-11  Queda: 20 nomes mudados e 5 desmarcadas, "Guardado às", o processo morto, reabrir: tudo de volta; outro
         usuário não vê o trabalho.
   T-11b A mesma queda, de volta pelo Início: "Pendências de identificação" com "Continuar" abre o assistente onde parou.
-  T-12  Quem não pode resolver a disputa vê "Para isto, chame um gerente." (precisa de uma disputa entre caixas).
+  T-12  Quem não pode resolver a disputa vê "chame um gerente" (precisa de uma disputa entre caixas).
   T-13  Três temas (cinza, AMOLED e roxo): na triagem e na página das novas, cada texto à vista com contraste ≥ 4,5:1
         (3:1 na letra grande), medido nos pixels da foto pela regra C4 da campanha L5
         (telas_beta_t023_l5_campanha.py); e o foco do teclado à vista em cada botão da triagem alcançado pelo Tab (o
@@ -78,8 +80,8 @@ NOME_FORN = "DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA"
 DOC_OUTRO = "44555666000172"
 NOME_OUTRO = "OUTRA DISTRIBUIDORA TESTE LTDA"
 AGORA = "2026-12-01T00:00:00Z"
-TEXTO_VELHA = "Os cadastros mudaram desde a conferência. Confira de novo."
-FRASE_GERENTE = "Para isto, chame um gerente."
+TEXTO_VELHA = "Os cadastros mudaram desde a conferência."
+FRASE_GERENTE = "chame um gerente"
 PEDIDO_SENHA = "Senha do gerente"
 AVISO_NOME_VAZIO = "Escreva um nome para esta peça."
 ACAO_AVISO = "Resolver com o assistente"
@@ -317,13 +319,14 @@ def estatico(placar, *_):
         fonte = open(caminho, encoding="utf-8").read()
         placar.ok("T-03: nenhum atalho com Ctrl+Espaço no assistente",
                   not re.search(r"Ctrl\s*\+\s*Space|Qt\.Key_Space[^\n]*ControlModifier", fonte))
-        # T-14: o giro só existe no "Separando os itens…" e no gravar, curtos demais para a foto; por isso a regra é
-        # conferida no arquivo: todo BusyIndicator para e some com o movimento reduzido.
-        giros = re.findall(r"BusyIndicator\s*\{(.*?)\n\s*\}", fonte, re.S)
-        placar.ok("T-14: todo giro da tela para e some com o movimento reduzido",
-                  bool(giros) and all(re.search(r"running:\s*!Tema\.movimentoReduzido", g)
-                                      and re.search(r"visible:\s*!Tema\.movimentoReduzido", g) for g in giros),
-                  f"{len(giros)} giro(s)")
+        # T-14: a espera só existe no "Separando os itens…" e no gravar, curtos demais para a foto; por isso a regra é
+        # conferida no arquivo. Desde a T156 ela é a barra de espera de todas as telas (Progresso), que diz o que está
+        # acontecendo e fica parada com o movimento reduzido; giro, nenhum.
+        espera = open(os.path.join(QML, "Progresso.qml"), encoding="utf-8").read()
+        placar.ok("T-14: a espera da tela é a barra com texto, parada no movimento reduzido, e não há giro",
+                  "BusyIndicator" not in fonte and re.search(r"\bProgresso\s*\{", fonte) is not None
+                  and re.search(r"running:[^\n]*!Tema\.movimentoReduzido", espera) is not None,
+                  f"{fonte.count('BusyIndicator')} giro(s)")
         # T039 M1: a chave de operação só é trocada quando a resposta é definitiva (na falha do sistema, o "Tentar de
         # novo" repete o mesmo pedido, com a mesma chave). M2: todo atalho da tela só age com a tela pronta.
         trocas = re.findall(r"\n([^\n]*)\n\s*chave(?:Novas|Escolhas) = Api\.novaChave\(\)", fonte)
@@ -343,6 +346,25 @@ def estatico(placar, *_):
 
 
 # ---------------------------------------------------------------------------------------------------- cenários
+
+def texto_em(t, nome):
+    caixa = geo(t, nome)
+    if caixa:
+        x, y, w, h = caixa
+        return [s for a, b, s in t if x <= a <= x+w and y <= b <= y+h and not re.match(r"^[A-Z_]+:", s)]
+    return []
+
+
+def monte(t, tipo, valor, nome):
+    return str(valor) in texto_em(t, "numcartao" + tipo) and nome in texto_em(t, "nomecartao" + tipo)
+
+
+def vazio(t, tipo):
+    botoes = ["VerCertezas", "DesfazerCertezas"] if tipo == "Certezas" else ["ComecarEscolhas"]
+    return ("0" in texto_em(t, "numcartao" + tipo) and "Nada aqui por enquanto." in texto_em(t, "notacartao" + tipo)
+            and all(not geo(t, "botao" + b) for b in botoes))
+
+
 def cen_triagem(placar, fotos, raiz):
     """T-01, T-02, T-14 e T-16."""
     pasta = loja(raiz, "triagem")
@@ -365,10 +387,10 @@ def cen_triagem(placar, fotos, raiz):
                   not tem_texto(t, "Pendências de identificação XML"))
         # T-02: os cartões (a certeza já foi associada sozinha ao abrir).
         placar.ok("T-02: o cartão das certezas diz \"1 já associada\"",
-                  geo(t, "cartaoCertezas") and tem_texto(t, "1 já associada"), r.foto("-cartoes"))
-        placar.ok("T-02: o cartão das novas diz \"4 peças novas\"", geo(t, "cartaoNovas") and tem_texto(t, "4 peças novas"))
+                  geo(t, "cartaoCertezas") and monte(t, "Certezas", 1, "já associada"), r.foto("-cartoes"))
+        placar.ok("T-02: o cartão das novas diz \"4 peças novas\"", geo(t, "cartaoNovas") and monte(t, "Novas", 4, "peças novas"))
         placar.ok("T-02: o cartão das escolhas diz \"2 precisam da sua escolha\"",
-                  geo(t, "cartaoEscolhas") and tem_texto(t, "2 precisam da sua escolha"))
+                  geo(t, "cartaoEscolhas") and monte(t, "Escolhas", 2, "precisam da sua escolha"))
         placar.ok("T-02: a certeza virou um lote de certezas no banco",
                   um(pasta, "SELECT COUNT(*) FROM xml_lote WHERE tipo = 'certezas' AND estado = 'feito'") == 1)
         placar.ok("T-02: os dois fornecedores na lista \"Por fornecedor\"",
@@ -387,15 +409,15 @@ def cen_triagem(placar, fotos, raiz):
         clicar_ao_lado_de(r, "Desfazer")
         placar.ok("T-02: o \"Desfazer\" desfaz o lote",
                   esperar(lambda: lotes(pasta, "desfeito") == 1, 8), r.foto("-desfeito"))
-        # T039 M12: o lote desfeito não volta (B1): a tela recarrega sem refazer a certeza nem mostrar o cartão.
+        # T039 M12: o lote desfeito não volta (B1): a tela recarrega sem refazer a certeza nem oferecer Desfazer.
         time.sleep(1.5)
         pronto(r)
         t = r.textos()
-        conferir(placar, "M12", "o lote desfeito não volta: nenhum lote novo de certezas e o cartão some",
+        conferir(placar, "M12", "o lote desfeito não volta: nenhum lote novo de certezas e o cartão zera",
                  um(pasta, "SELECT COUNT(*) FROM xml_lote WHERE tipo = 'certezas'") == 1
                  and um(pasta, "SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE id = 'c1'"
                         " AND situacao = 'pendente'") == 1
-                 and modelo(t) and not geo(t, "cartaoCertezas"), r.foto("-naovolta"))
+                 and modelo(t) and vazio(t, "Certezas"), r.foto("-naovolta"))
         # T-16: o olho fechado na tabela das novas.
         pronto(r)
         clicar_obj(r, "botaoRevisarNovas")
@@ -419,7 +441,7 @@ def cen_triagem(placar, fotos, raiz):
         placar.ok("T-01: o Esc volta a Peças", esperar(lambda: pilha(r.textos()) == antes, 6), r.foto("-volta"))
     finally:
         r.fechar()
-    # T-02: o filtro por fornecedor (a compra abre filtrada); o cartão com 0 não aparece.
+    # T-02: o filtro por fornecedor (a compra abre filtrada); o cartão com 0 fica sem ação.
     r = abrir(placar, pasta, TELA_ASSISTENTE, {"fornecedorDocumento": DOC_OUTRO}, fotos, "t038-filtro")
     try:
         r.entrar("Ana")
@@ -427,8 +449,8 @@ def cen_triagem(placar, fotos, raiz):
         t = r.textos()
         placar.ok("T-02: o filtro por fornecedor aparece com o nome dele",
                   geo(t, "filtroFornecedorAtivo") and tem_texto(t, NOME_OUTRO), r.foto("-filtro"))
-        placar.ok("T-02: filtrado, só a nova do outro fornecedor (\"1 peça nova\")", tem_texto(t, "1 peça nova"))
-        placar.ok("T-02: o cartão com 0 (escolhas) não aparece", not geo(t, "cartaoEscolhas"))
+        placar.ok("T-02: filtrado, só a nova do outro fornecedor (\"1 peça nova\")", monte(t, "Novas", 1, "peça nova"))
+        placar.ok("T-02: escolhas zeradas sem ação", vazio(t, "Escolhas"))
     finally:
         r.fechar()
 
@@ -445,7 +467,7 @@ def cen_novas(placar, fotos, raiz):
     try:
         r.entrar("Ana")
         placar.ok("T-03: o assistente abre", pronto(r), r.foto("-triagem"))
-        placar.ok("T-02: sem escolhas, o cartão das escolhas não aparece", not geo(r.textos(), "cartaoEscolhas"))
+        placar.ok("T-02: escolhas zeradas sem ação", vazio(r.textos(), "Escolhas"))
         clicar_obj(r, "botaoRevisarNovas")
         m = esperar(lambda: (lambda x: x if x and x["pagina"] == "novas" else None)(modelo(r.textos())), 6)
         placar.ok("T-03: a página das novas, com as 6 marcadas", m and m["marcadas"] == 6, r.foto("-novas"))
@@ -458,7 +480,12 @@ def cen_novas(placar, fotos, raiz):
         f = foco(r.textos())
         placar.ok("T-03: \"Falta conferir\" leva o foco a uma linha com problema",
                   f.replace("caixaLinha", "problemaLinha").replace("nomeLinha", "problemaLinha") in problemas, r.foto("-foco"))
-        # T-03: o Tab passa pela caixa e depois pelo nome.
+        # T157: quem volta à lista pelo Tab volta à linha em que estava. Da caixa da primeira, o Shift+Tab sai da lista.
+        clicar_obj(r, "nomeLinha0")
+        tecla("shift+Tab", repetir=2)
+        placar.ok("T-03: da caixa da primeira linha, o Shift+Tab chega ao marcar todas", foco(r.textos()) == "marcarTodas",
+                  f"foco={foco(r.textos())!r}")
+        # T-03: o Tab passa pela caixa, pelo nome e pelos dois botões da linha aberta (T157).
         caixa = "caixaLinha0"
         achou = False
         for _ in range(40):
@@ -469,8 +496,12 @@ def cen_novas(placar, fotos, raiz):
         placar.ok("T-03: o Tab chega à caixa da primeira linha", achou, r.foto("-tab0"))
         tecla("Tab")
         placar.ok("T-03: depois da caixa, o nome da mesma linha", foco(r.textos()) == "nomeLinha0")
+        for botao in ("jaExisteLinha0", "descartarLinha0"):
+            tecla("Tab")
+            placar.ok(f"T-03: depois do nome, os botões da linha aberta ({botao})", foco(r.textos()) == botao,
+                      f"foco={foco(r.textos())!r}")
         tecla("Tab")
-        placar.ok("T-03: depois do nome, a caixa da linha seguinte", foco(r.textos()) == "caixaLinha1")
+        placar.ok("T-03: depois dos botões, a caixa da linha seguinte", foco(r.textos()) == "caixaLinha1")
         m0 = modelo(r.textos())
         tecla("space")
         m1 = modelo(r.textos())
@@ -492,14 +523,15 @@ def cen_novas(placar, fotos, raiz):
         # T-03: o clique de mouse numa caixa ou num nome de OUTRA linha deixa o foco nele (antes a ListView o passava
         # à raiz da linha, sem nome, e o Enter seguinte não fazia nada).
         placar.ok("T-03: o clique na caixa de outra linha deixa o foco nela", foco(t) == alvo, f"foco={foco(t)!r}")
-        # T-04: Enter numa linha: "Não é peça nova?" e "Já existe: escolher a peça" abre a busca com a descrição.
+        # T-04 (T157): o clique no nome abre a linha: "Não é peça nova?" e "Já existe: escolher a peça", que abre a busca
+        # com a descrição. O Enter ficou para passar ao próximo nome.
         clicar_obj(r, "nomeLinha2")
         placar.ok("T-03: o clique no nome de outra linha deixa o foco nele", foco(r.textos()) == "nomeLinha2",
                   f"foco={foco(r.textos())!r}")
-        tecla("Return")
-        placar.ok("T-04: o Enter na linha pergunta \"Não é peça nova?\"",
+        placar.ok("T-04: a linha aberta pergunta \"Não é peça nova?\"",
                   r.esperar(lambda: r.tem("Não é peça nova?"), 4), r.foto("-acoes"))
-        placar.ok("T-04: \"Já existe: escolher a peça\" está lá", clicar_obj(r, "acaoJaExiste"))
+        placar.ok("T-04: \"Já existe: escolher a peça\" está lá",
+                  r.tem("Já existe: escolher a peça") and clicar_obj(r, "jaExisteLinha2"))
         time.sleep(1)
         # ESCP (T024c da Beta): a janelinha diz de qual item da nota é a busca, com o código do fornecedor; antes
         # ela mostrava "Na nota: <id interno da pendência>".
@@ -549,23 +581,23 @@ def cen_filtro_guarda(placar, fotos, raiz):
         m = esperar(lambda: (lambda x: x if x and x["pagina"] == "novas" and x["total"] == 5 else None)(modelo(r.textos())), 6)
         conferir(placar, "C1", "a página das novas com as 5 linhas", bool(m), r.foto("-novas"))
         conferir(placar, "C1", "a pílula do outro fornecedor filtra (2 linhas)",
-                 clicar_pilula(r, NOME_OUTRO) and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 2, 6),
+                 clicar_pilula(r, f"{NOME_OUTRO} · 2") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 2, 6),
                  r.foto("-outro"))
         clicar_obj(r, "caixaLinha0")
         clicar_obj(r, "caixaLinha1")
         conferir(placar, "C1", "as 2 linhas do outro desmarcadas",
                  esperar(lambda: (modelo(r.textos()) or {}).get("desmarcadas") == 2, 4), r.foto("-desmarcou"))
         # Passa pelo outro fornecedor (as 2 desmarcadas ficam fora da lista carregada) antes de voltar ao "Todos":
-        # é nessa recarga que a decisão de quem está fora do filtro se perdia. Com um fornecedor escolhido, as pílulas
-        # são só "Todos" e a dele (os nomes vêm da triagem já filtrada): o caminho passa pelo "Todos".
+        # é nessa recarga que a decisão de quem está fora do filtro se perdia. As pílulas trazem a conta de cada um, e com um
+        # fornecedor escolhido as outras continuam à vista (T157).
         conferir(placar, "C1", "\"Todos\" depois do outro (5 linhas)",
-                 clicar_pilula(r, "Todos") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6),
+                 clicar_pilula(r, "Todos · 5") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6),
                  r.foto("-todos1"))
         conferir(placar, "C1", "a pílula do primeiro fornecedor filtra (3 linhas)",
-                 clicar_pilula(r, NOME_FORN) and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 3, 6),
+                 clicar_pilula(r, f"{NOME_FORN} · 3") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 3, 6),
                  r.foto("-primeiro"))
         conferir(placar, "C1", "\"Todos\" volta às 5 linhas",
-                 clicar_pilula(r, "Todos") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6),
+                 clicar_pilula(r, "Todos · 5") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6),
                  r.foto("-todos"))
         m = modelo(r.textos()) or {}
         conferir(placar, "C1", "depois de trocar o filtro, as 2 continuam desmarcadas (3 marcadas)",
@@ -600,14 +632,14 @@ def cen_filtro_cadastra(placar, fotos, raiz):
         clicar_obj(r, "botaoRevisarNovas")
         esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6)
         conferir(placar, "P2-I2", "a pílula do outro fornecedor filtra (2 linhas)",
-                 clicar_pilula(r, NOME_OUTRO) and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 2, 6),
+                 clicar_pilula(r, f"{NOME_OUTRO} · 2") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 2, 6),
                  r.foto("-outro"))
         clicar_obj(r, "caixaLinha0")
         conferir(placar, "P2-I2", "uma linha do outro desmarcada",
                  esperar(lambda: (modelo(r.textos()) or {}).get("desmarcadas") == 1, 4), r.foto("-desmarcou"))
         conferir(placar, "P2-I2", "\"Todos\" e depois o primeiro fornecedor (3 linhas, nenhuma desmarcada)",
-                 clicar_pilula(r, "Todos") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6)
-                 and clicar_pilula(r, NOME_FORN)
+                 clicar_pilula(r, "Todos · 5") and esperar(lambda: (modelo(r.textos()) or {}).get("total") == 5, 6)
+                 and clicar_pilula(r, f"{NOME_FORN} · 3")
                  and esperar(lambda: (lambda m: m.get("total") == 3 and m.get("desmarcadas") == 0)(modelo(r.textos()) or {}), 6),
                  r.foto("-primeiro"))
         clicar_obj(r, "botaoCadastrar")
@@ -722,7 +754,7 @@ def cen_aviso_inicio(placar, fotos, raiz):
                  pronto(r) and (modelo(r.textos()) or {}).get("pagina") == "triagem", r.foto("-assistente"))
         t = r.textos()
         conferir(placar, "T-AI", "a tela aberta é o TelaPendenciasXml (com o cartão das 2 peças novas)",
-                 bool(geo(t, "telaPendenciasXml")) and bool(geo(t, "cartaoNovas")) and tem_texto(t, "2 peças novas"))
+                 bool(geo(t, "telaPendenciasXml")) and bool(geo(t, "cartaoNovas")) and monte(t, "Novas", 2, "peças novas"))
         conferir(placar, "T-AI", "o assistente entrou na pilha (uma tela a mais)",
                  antes >= 0 and pilha(t) == antes + 1, f"antes {antes}, agora {pilha(t)}")
         tecla("Escape")
@@ -748,10 +780,10 @@ def cen_descartes(placar, fotos, raiz):
             clicar_obj(r, f"nomeLinha{i}")
             placar.ok(f"T-05: o clique no nome da linha {i} deixa o foco nele", foco(r.textos()) == f"nomeLinha{i}",
                       f"foco={foco(r.textos())!r}")
-            tecla("Return")
-            r.esperar(lambda: r.tem("Não é peça nova?"), 4)
-            clicar_obj(r, "acaoDescartar")
-            time.sleep(0.6)
+            r.esperar(lambda: geo(r.textos(), f"descartarLinha{i}") is not None, 4)
+            clicar_obj(r, f"descartarLinha{i}")
+            placar.ok(f"T-05: a linha {i} diz que foi descartada",
+                      r.esperar(lambda: geo(r.textos(), f"decisaoLinha{i}") is not None, 4), r.foto(f"-descartou{i}"))
         t = r.textos()
         placar.ok("T-05: o aviso do gerente para descartar 2 itens",
                   geo(t, "avisoDescarte") and tem_texto(t, "Para descartar 2 itens, um gerente precisa confirmar."),
@@ -777,10 +809,12 @@ def cen_descartes(placar, fotos, raiz):
                   tem_texto(t, "Pronto: as 5 pendências foram resolvidas."))
         placar.ok("T-08: o quinto número \"2 descartadas\"", tem_texto(t, "2 descartadas"))
         placar.ok("T-08: a frase do \"Não lançar\"", tem_texto(t, "Não lançar"))
-        placar.ok("T-08: o preço aberto aparece (uma peça com custo 0)", geo(t, "botaoPrecoAberto"))
+        placar.ok("T-08: só a peça nova sem custo aparece sem preço de revenda", geo(t, "botaoPrecoAberto")
+                  and tem_texto(t, "1 peça nova ainda não tem preço de revenda."))
         clicar_obj(r, "botaoPrecoAberto")
-        placar.ok("T-08: a lista do preço aberto traz só a de custo 0",
-                  r.tem("PECA SEM CUSTO NO XML") and not r.tem("PECA PARA DESCARTE 2"), r.foto("-precoaberto"))
+        placar.ok("T-08: a lista das peças sem preço traz só a sem custo (as outras nascem com o lucro sugerido)",
+                  r.tem("PECA SEM CUSTO NO XML") and not any(r.tem(f"PECA PARA DESCARTE {i}") for i in range(4)),
+                  r.foto("-precoaberto"))
         # T039 M3: a peça deixa de ter preço aberto fora daqui; de volta da ficha dela, a lista é lida de novo.
         rotulo = next((s for s in textos_visiveis(r.textos()) if s.endswith("PECA SEM CUSTO NO XML")), "")
         por_fora(pasta, "UPDATE produto SET preco_aberto = 0 WHERE preco_aberto = 1;")
@@ -811,10 +845,8 @@ def cen_descarte_desmarcado(placar, fotos, raiz):
         clicar_obj(r, "botaoRevisarNovas")
         esperar(lambda: (modelo(r.textos()) or {}).get("pagina") == "novas", 6)
         clicar_obj(r, "nomeLinha0")
-        tecla("Return")
-        r.esperar(lambda: r.tem("Não é peça nova?"), 4)
-        clicar_obj(r, "acaoDescartar")
-        time.sleep(0.6)
+        r.esperar(lambda: geo(r.textos(), "descartarLinha0") is not None, 4)
+        clicar_obj(r, "descartarLinha0")
         conferir(placar, "M7", "o descarte da linha 0 mostra o aviso do gerente", geo(r.textos(), "avisoDescarte"),
                  r.foto("-descartada"))
         clicar_obj(r, "caixaLinha0")
@@ -834,8 +866,8 @@ def cen_descarte_desmarcado(placar, fotos, raiz):
 
 
 def cen_foco_sem_marcadas(placar, fotos, raiz):
-    """M5 (T039): com as linhas todas desmarcadas o Cadastrar some; o Tab no nome da última linha não leva o foco a
-    um botão escondido: o foco fica na última linha."""
+    """M5 (T039): com as linhas todas desmarcadas o Cadastrar fica apagado e não grava nada (T157: ele não some, para
+    nada pular de lugar); o Tab da última linha passa pelos botões dela e vai ao "Deixar para depois", não ao apagado."""
     pasta = loja(raiz, "foco-sem-marcadas")
     por_fora(pasta, "".join(sql_pendencia(f"f{i}", f"NOVA-F{i}0", f"PECA DO FOCO {i}") for i in range(2)))
     r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t039-foco-sem-marcadas")
@@ -848,13 +880,21 @@ def cen_foco_sem_marcadas(placar, fotos, raiz):
         esperar(lambda: (modelo(r.textos()) or {}).get("desmarcadas") == 1, 4)
         clicar_obj(r, "caixaLinha1")
         m = esperar(lambda: (lambda x: x if x and x["desmarcadas"] == 2 else None)(modelo(r.textos())), 4)
-        conferir(placar, "M5", "as 2 desmarcadas e o Cadastrar some", m and not geo(r.textos(), "botaoCadastrar"),
-                 r.foto("-desmarcadas"))
+        conferir(placar, "M5", "as 2 desmarcadas", bool(m), r.foto("-desmarcadas"))
+        apagado = clicar_obj(r, "botaoCadastrar")
+        time.sleep(1.5)
+        m = modelo(r.textos()) or {}
+        conferir(placar, "M5", "o Cadastrar apagado não grava nada nem sai da página",
+                 apagado and lotes(pasta) == 0 and pendentes(pasta) == 2 and m.get("pagina") == "novas", f"{m} {r.foto('-apagado')}")
         clicar_obj(r, "nomeLinha1")
         esperar(lambda: foco(r.textos()) == "nomeLinha1", 4)
+        for botao in ("jaExisteLinha1", "descartarLinha1"):
+            tecla("Tab")
+            conferir(placar, "M5", f"o Tab passa pelos botões da linha aberta ({botao})",
+                     esperar(lambda: foco(r.textos()) == botao, 4), f"foco={foco(r.textos())!r}")
         tecla("Tab")
         # Parecer 2, M2: o foco vai ao "Deixar para depois" (na última linha, o Tab nunca chegava a ele).
-        conferir(placar, "M5", "o Tab no nome da última linha leva ao \"Deixar para depois\"",
+        conferir(placar, "M5", "o Tab do fim da última linha leva ao \"Deixar para depois\"",
                  esperar(lambda: foco(r.textos()) == "botaoDepois", 4), f"foco={foco(r.textos())!r}; {r.foto('-tab')}")
     finally:
         r.fechar()
@@ -1111,8 +1151,8 @@ def cen_iguais_candidatas_motivo(placar, fotos, raiz):
 
 def cen_disputa(placar, fotos, raiz):
     """T-12 (T039 I3, R1.10): uma linha com a ligação do fornecedor em disputa entre caixas (um conflito aberto em
-    `produto_fornecedor` que levava a outra peça). A operadora vê "Para isto, chame um gerente." e nenhum botão; o
-    gerente vê "Abrir Diferenças entre caixas →", que leva à guia, e o Esc volta ao assistente."""
+    `produto_fornecedor` que levava a outra peça). A operadora vê "chame um gerente" e nenhum botão; o
+    gerente vê "gerente, em Diferenças entre caixas", que leva à guia, e o Esc volta ao assistente."""
     pasta = loja(raiz, "disputa")
     p1, p2 = [x[0] for x in ler(pasta, "SELECT id FROM produto WHERE ativo = 1 ORDER BY nome LIMIT 2")]
     forn = f"(SELECT id FROM pessoa WHERE documento = '{DOC_FORN}')"
@@ -1129,11 +1169,12 @@ def cen_disputa(placar, fotos, raiz):
         pronto(r)
         t = r.textos()
         f = r.foto("-triagem")
-        conferir(placar, "T-12", "a linha do gerente diz \"1 espera o gerente, em Diferenças entre caixas.\"",
+        conferir(placar, "T-12", "a disputa aparece com quantidade",
                  geo(t, "linhaGerente") is not None
-                 and tem_texto(t, "1 espera o gerente, em Diferenças entre caixas."), f)
-        conferir(placar, "T-12", "a operadora vê \"Para isto, chame um gerente.\" e nenhum botão de Diferenças",
-                 tem_texto(t, "Para isto, chame um gerente.") and geo(t, "botaoDiferencas") is None, f)
+                 and "1 espera o gerente, em Diferenças entre caixas." in texto_em(t, "linhaGerente")
+                 and tem_texto(t, "Dois caixas ligaram"), f)
+        conferir(placar, "T-12", "a operadora vê \"chame um gerente\" e nenhum botão de Diferenças",
+                 tem_texto(t, "chame um gerente") and geo(t, "botaoDiferencas") is None, f)
     finally:
         r.fechar()
     r = abrir(placar, pasta, TELA_ASSISTENTE, {}, fotos, "t039-disputa-ana")
@@ -1142,8 +1183,8 @@ def cen_disputa(placar, fotos, raiz):
         pronto(r)
         t = r.textos()
         antes = pilha(t)
-        conferir(placar, "T-12", "o gerente vê \"Abrir Diferenças entre caixas →\" e não o \"chame um gerente\"",
-                 geo(t, "botaoDiferencas") is not None and not tem_texto(t, "Para isto, chame um gerente."),
+        conferir(placar, "T-12", "o gerente vê \"gerente, em Diferenças entre caixas\" e não o \"chame um gerente\"",
+                 geo(t, "botaoDiferencas") is not None and not tem_texto(t, "chame um gerente"),
                  r.foto("-gerente"))
         clicar_obj(r, "botaoDiferencas")
         conferir(placar, "T-12", "o botão leva às Diferenças entre caixas (a pilha cresce)",
@@ -1248,6 +1289,9 @@ def cen_velha(placar, fotos, raiz):
         por_fora(pasta, sql_pendencia("n9", "NOVA-V90", "PECA DE OUTRO CAIXA"))
         clicar_obj(r, "botaoCadastrar")
         placar.ok("T-10: a frase da prévia velha", r.esperar(lambda: r.tem(TEXTO_VELHA), 8), r.foto("-velha"))
+        # T156 (04 §3.5): também em cima da tela, ao lado do botão; a pílula sai sozinha, e esta fica até conferir.
+        placar.ok("T-10: a frase fica na tela, ao lado do botão",
+                  TEXTO_VELHA in texto_em(r.textos(), "textoEstado") and geo(r.textos(), "botaoEstado"), r.foto("-fica"))
         placar.ok("T-10: nada gravado", lotes(pasta) == 0)
         placar.ok("T-10: o botão \"Conferir de novo\"", clicar_obj(r, "botaoEstado"), r.foto("-conferir"))
         pronto(r)
@@ -1261,16 +1305,17 @@ def cen_velha(placar, fotos, raiz):
 
 
 def mudar_nomes(r, quantos, desmarcar):
-    """Muda o nome das primeiras `quantos` linhas (Tab da caixa ao nome) e desmarca as `desmarcar` seguintes."""
+    """Muda o nome das primeiras `quantos` linhas e desmarca as `desmarcar` seguintes, só pelo teclado. De um nome ao
+    outro são quatro Tabs: os dois botões da linha aberta (T157), a caixa e o nome."""
     clicar_obj(r, "nomeLinha0")
     for i in range(quantos):
         tecla("End")
         digitar(" Q")
-        tecla("Tab", repetir=2)
+        tecla("Tab", repetir=4)
     for _ in range(desmarcar):
         tecla("shift+Tab")
         tecla("space")
-        tecla("Tab", repetir=3)
+        tecla("Tab", repetir=5)
 
 
 def cen_queda(placar, fotos, raiz):
@@ -1362,16 +1407,38 @@ def cen_2000(placar, fotos, raiz):
                   bool(m) and e01c <= 5.0, f"{e01c:.2f} s")
         placar.ok("E-01e: delegados vivos ≤ 3 × os à vista + 10, ao abrir",
                   bool(m) and m["vivos"] <= 3 * m["vista"] + 10, f"vivos={m and m['vivos']} à vista={m and m['vista']}")
+        # T157: só 100 apareceram. O Cadastrar vale para as 2.000, mas pergunta antes, e desistir não grava nada.
+        clicar_obj(r, "botaoCadastrar")
+        placar.ok("T-03b: com 1.900 que ainda não apareceram, o Cadastrar pergunta antes",
+                  r.esperar(lambda: r.tem("Cadastrar também o que não apareceu?"), 6)
+                  and tem_texto(r.textos(), "1900 peças marcadas ainda não apareceram na lista."), r.foto("-pergunta"))
+        tecla("Escape")
+        time.sleep(1.5)
+        placar.ok("T-03b: quem desiste não grava nada", lotes(pasta) == 0 and pendentes(pasta) == 2000
+                  and not r.tem("Cadastrar também o que não apareceu?"), r.foto("-desistiu"))
         clicar_obj(r, "nomeLinha0")
-        atual = 0
+        atual, trouxe = 0, 0
         for k in range(30):
-            alvo = k * 67  # 0, 67, …, 1943: as 10 páginas de 200
-            if alvo > atual:
-                xdo("key", "--delay", "4", "--repeat", str(2 * (alvo - atual)), "Tab")
+            alvo = k * 67  # 0, 67, …, 1943: as 20 centenas
+            while atual < alvo:
+                fim = min(alvo, atual // 100 * 100 + 99)
+                if fim > atual:
+                    xdo("key", "--delay", "4", "--repeat", str(4 * (fim - atual)), "Tab")
+                    esperar(lambda: foco(r.textos()) == f"nomeLinha{fim}", 10)
+                    atual = fim
+                if atual < alvo:
+                    # O fim das que apareceram: os dois botões da linha e o "Mostrar mais". O Enter nele traz mais 100, com
+                    # o foco no nome da primeira nova.
+                    tecla("Tab", repetir=3)
+                    no_botao = foco(r.textos()) == "botaoMostrarMais"
+                    tecla("Return")
+                    atual += 1
+                    trouxe += no_botao and bool(esperar(lambda: foco(r.textos()) == f"nomeLinha{atual}", 10))
             time.sleep(0.4)
-            atual = alvo
             tecla("End")
             digitar(" ZQ")
+        placar.ok("T-03b: \"Mostrar mais\" trouxe as 19 centenas que faltavam, com o foco na primeira linha nova",
+                  trouxe == 19, f"vezes={trouxe}")
         m = modelo(r.textos())
         placar.ok("T-03b: 30 nomes mudados, longe da página à vista", m and m["mudados"] == 30, r.foto("-mudados"))
         placar.ok("E-01e: delegados vivos ≤ 3 × os à vista + 10, depois de andar pelas 10 páginas",
@@ -1461,16 +1528,20 @@ def cen_filtros_apertados(placar, fotos, raiz):
             conferir(placar, "I4", f"{tam}: o Cadastrar inteiro na janela",
                      cad is not None and cad[0] >= 0 and cad[1] >= 0 and cad[0] + cad[2] <= largura + 1
                      and cad[1] + cad[3] <= altura + 1, f"cadastrar={cad}")
-        # T039 parecer 2, M4 (a): o Shift+Tab da primeira linha leva o foco à lista de escolha (no lugar das pílulas).
+        # T039 parecer 2, M4 (a): o Shift+Tab da primeira linha leva o foco à lista de escolha (no lugar das pílulas), depois
+        # do marcar todas (T157).
         clicar_obj(r, "nomeLinha0")
         tecla("shift+Tab")
         conferir(placar, "P2-M4", "Shift+Tab do nome da 1ª linha: o foco vai à caixa dela",
                  esperar(lambda: foco(r.textos()) == "caixaLinha0", 3), f"foco={foco(r.textos())}")
         tecla("shift+Tab")
-        conferir(placar, "P2-M4", "Shift+Tab da caixa da 1ª linha: o foco vai à lista de escolha do filtro",
+        conferir(placar, "P2-M4", "Shift+Tab da caixa da 1ª linha: o foco vai ao marcar todas",
+                 esperar(lambda: foco(r.textos()) == "marcarTodas", 3), f"foco={foco(r.textos())}")
+        tecla("shift+Tab")
+        conferir(placar, "P2-M4", "Shift+Tab do marcar todas: o foco vai à lista de escolha do filtro",
                  esperar(lambda: foco(r.textos()) == "seletorFiltrosNovasCombo", 3),
                  f"foco={foco(r.textos())} {r.foto('-shift-tab')}")
-        alvo = "DISTRIBUIDORA DE PECAS NUMERO 3 LTDA"
+        alvo = "DISTRIBUIDORA DE PECAS NUMERO 3 LTDA · 1"
         conferir(placar, "I4", "a lista de escolha abre a janelinha de cartões",
                  clicar_obj(r, "seletorFiltrosNovas") and r.esperar(lambda: r.tem("Mostrar quais peças"), 4),
                  r.foto("-escolha"))

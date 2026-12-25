@@ -7,11 +7,14 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
 - **Primeira vez:** nome da loja, nome deste computador (ex.: Caixa 1) e o seu usuário.
 - **Entrada:** cada pessoa clica no próprio nome e digita a senha. Depois de 5 senhas erradas, espera 30 segundos.
 - **Senhas:** só se exige o tamanho (no máximo 128 numa senha nova): pelo menos **4 caracteres** para operador e para gerente. Para gerente, recomendamos uma senha maior, como uma frase curta: ela também protege a loja e as cópias de segurança (quanto mais longa, melhor). Vale qualquer letra, número, espaço ou símbolo. Quem já tinha senha curta continua entrando sem bloqueio, com aviso até trocar.
-- **Início:** as funções mais usadas aparecem primeiro. O alfinete fixa uma função em "Mais usados". Funções das próximas etapas aparecem como "em breve".
+- **Início:** todas as funções, sempre na mesma ordem. A **estrelinha** de cada uma põe a função no começo da tela (até 4); clicar de novo a devolve. No toque, segurar o dedo na função faz o mesmo. As setas do teclado andam pelas funções. As que ainda não ficaram prontas aparecem como "em breve".
 - **Peças:** uma busca só, que acha a peça por código interno, código de barras, código original, equivalente, nome, marca, carro e ano (ex.: `pastilha gol 2015`, `vw gol 1.6`, `32206a`).
 - **Cadastro de peça:** uma tela só, sem abas:
   - dados da peça;
   - preços: custo, % sobre o custo e revenda, que se calculam nos dois sentidos, mais 4 tabelas em "Outros preços";
+  - **Acompanhar tabela principal:** a peça nova já vem com esta marca. Com ela, os preços seguem o lucro sugerido das tabelas. Digitar um preço ou um lucro, mesmo que seja o valor que já estava lá, desliga a marca, e as tabelas não mexem mais nos preços daquela peça. Escrever de novo o lucro que já estava lá não muda o preço. Mudou de ideia antes de salvar? É só marcar de novo. Depois de salvar, marcar de novo mostra antes os preços que mudam e pede a senha de um gerente;
+  - **Quando o custo muda:** a peça guarda o % de lucro, e o preço é refeito com ele. Isso acontece ao mudar o custo na ficha e na compra que atualiza os preços, também nas peças sem a marca. Só o preço que você acabou de digitar, e ainda não salvou, fica como está;
+  - se os preços da peça mudarem com a ficha aberta (outro caixa, uma compra), o Rustinho avisa ao salvar, mostra o que mudou e guarda tudo o que você digitou. Vale também para um rascunho retomado;
   - estoque inicial, mínimo e local;
   - aplicações (carros e anos) e equivalências (outras marcas);
   - fiscal básico (NCM, CEST, origem, ANP);
@@ -19,6 +22,9 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
 - **Ajuste de estoque:** com a quantidade contada e o motivo, que fica registrado.
 - **Usuários:** cadastro, ativar e desativar, troca de senha. Todos têm acesso a tudo.
 - **Configurações:** loja, CNPJ e estado da loja, nome do computador, nomes e lucro sugerido das tabelas de preço, troca da própria senha.
+  - **Lucro sugerido:** cada tabela tem um para peças e outro para serviços. Ele vale para o que é novo e para o que já está cadastrado. Quem teve o preço mudado à mão fica como está.
+  - **Confira os preços:** antes de mudar, o Rustinho mostra quantos preços mudam, quais são, quantos ficam como estão e por quê. Só muda depois que você confirma e um gerente digita a senha. Se algum preço mudar nesse meio-tempo, nada é gravado: a conferência é refeita, e o que você digitou continua na tela.
+  - **Reaplicar uma tabela:** devolve ao lucro da tabela as peças que a acompanham e ficaram com outro lucro. Tem a mesma conferência e a mesma senha.
 
 ### Novo na etapa 2
 
@@ -27,12 +33,12 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
   1. Em Compras, **Importar XML** (F2) ou arraste os arquivos para a janela. Dá para escolher vários de uma vez.
   2. **Antes de gravar qualquer coisa**, o Rustinho confere a **assinatura digital do emitente** (veja "Compras pelo XML" abaixo). Nota adulterada, sem assinatura, de homologação ou com certificado fora da ICP-Brasil é recusada e **nada** é gravado.
   3. O fornecedor é cadastrado sozinho, com endereço, se ainda não existir.
-  3. Cada item tenta se ligar sozinho a uma peça: pelo código que o fornecedor usou da última vez, pelo código de barras ou pelo código original/equivalente. O que não for achado fica em rosa: **Escolher peça**, **Cadastrar nova** ou **Não lançar**.
+  3. Cada item tenta se ligar sozinho a uma peça: pelo código que o fornecedor usou da última vez, pelo código de barras ou pelo código original/equivalente. O que não for achado fica em rosa: **Escolher peça**, **Cadastrar nova** ou **Não lançar**. A peça nova nasce com o custo da nota e o preço do lucro sugerido das tabelas, e continua acompanhando as tabelas. Sem lucro sugerido, ou num brinde sem custo, ela fica sem preço de revenda: a compra avisa, e o preço é digitado na hora da venda.
   4. Caixa com várias peças: diga quantas peças vêm em cada unidade da nota.
   5. **Frete pago à parte** (transportadora) é dividido entre as peças pelo valor de cada uma.
   6. O custo de cada peça já inclui frete, seguro, IPI e ICMS-ST, menos o desconto (o Simples Nacional não aproveita esses créditos).
   7. **Autorização da SEFAZ:** o XML não prova que a SEFAZ autorizou a nota. Até a consulta automática existir (PEND-15), o **gerente** confere a chave no portal da NF-e e usa **Registrar conferência…** na própria compra: escolhe o que o portal mostrou (Autorizada, Rejeitada, Cancelada ou Denegada), digita o **protocolo** de autorização (tem de ser o mesmo do XML), a data e hora da conferência e a **senha do gerente**. A compra mostra "Conferência humana do gerente … (não é prova automática da SEFAZ)" e tudo fica na auditoria. Rejeitada, cancelada ou denegada **nunca** pode ser lançada.
-  8. **Lançar no estoque** (F2): só depois da conferência da autorização. Entra no estoque, o custo é atualizado e, se marcado, o preço de revenda segue o % de lucro de cada peça. Tudo fica no histórico da peça.
+  8. **Lançar no estoque** (F2): só depois da conferência da autorização. Entra no estoque, o custo é atualizado e, se marcado, o preço de revenda segue o % de lucro de cada peça. A tabela que tem lucro e ainda não tem preço ganha o dela, mesmo quando o custo não mudou. Tudo fica no histórico da peça.
   8. A mesma nota não entra duas vezes. Uma compra lançada pode ser **estornada** (as peças saem do estoque).
 - **Conferência fiscal** (hoje, Fiscal):
   - Regras de substituição tributária por estado, começo do CEST e período, que o contador pode mudar.
@@ -55,7 +61,7 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
   - Depois de receber: **Imprimir comprovante** (A4). O comprovante não é documento fiscal e diz isso.
 - **Orçamentos:** no Vender, **Salvar como orçamento** (F6), com validade e observações. Sai impresso em A4. Na lista de orçamentos, **Vender** põe tudo no carrinho de novo. Orçamento vencido também vira venda **pelos preços do orçamento** (0.9.19), **só para o cliente do orçamento e até a quantidade orçada**; a mais vai em outra linha, pelo preço de hoje. Abaixo do preço do orçamento, vale o desconto máximo de sempre.
 - **Caixa:** abertura com o troco da gaveta, **sangria** e **suprimento**, "dinheiro na gaveta" sempre à vista, vendas por forma de pagamento e **fechamento** com o dinheiro contado (mostra se sobrou ou faltou e imprime). Cada venda pode ser aberta, reimpressa ou **cancelada** (as peças voltam ao estoque).
-- **Compras:** quando o custo de uma peça **baixa**, a compra pergunta se o preço de revenda fica ou baixa junto. Quando sobe, o preço segue o % de lucro.
+- **Compras:** quando o custo de uma peça **baixa**, a compra pergunta se o preço de revenda fica ou baixa junto. Se a peça ainda não tem preço, pergunta se ela continua assim ou ganha o preço do lucro dela; se ganhar, a venda passa a usar esse preço. Quando o custo sobe, o preço segue o % de lucro. Com “Atualizar o preço de revenda” desmarcado, a compra não mexe nos preços e não pergunta.
 - **Vários caixas juntos (Wi-Fi):**
   1. No computador novo, na primeira vez que o Rustinho abrir: **"Já uso o Rustinho em outro caixa da loja: juntar este computador"**. Ele mostra o **código deste computador**.
   2. Num caixa da loja com a **troca de dados ligada** (sem ela o convite não sai), o gerente abre **Configurações → Caixas da loja → Aprovar caixa novo**, digita esse código e um nome para o computador novo (Caixa 2, 3, 4) e confirma com a senha dele. Sai o **convite** (QR ou código).
@@ -71,7 +77,7 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
 
 | Tecla | O que faz |
 |---|---|
-| F11 | Buscar peça (de qualquer tela) |
+| F11 | Buscar peça (de qualquer tela; do Início, com o que estiver na busca) |
 | F2 | Nova peça (na lista) / Salvar (no cadastro, usuários e configurações) |
 | Enter | Abrir a peça escolhida / confirmar |
 | ↑ ↓ | Andar na lista de peças enquanto digita a busca |
@@ -84,7 +90,7 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
 | Esc no Vender | Limpa a busca; de novo, pergunta se limpa a venda |
 | F12 | Mostrar ou esconder CPF/CNPJ, custo, lucro e saldos |
 | F2 nas Etiquetas | Imprimir |
-| F2 em Ordens de serviço | Nova OS (dentro da OS: salvar) |
+| F2 na Oficina | Nova OS (dentro da OS: salvar) |
 
 ## Onde ficam os dados
 
@@ -96,6 +102,28 @@ O que cada parte faz, versão por versão. Para baixar e instalar, veja o [READM
 | Portátil (ZIP de teste) | `dados\rustinho.db`, na pasta do `rustinho.exe` | `dados\backups` (só dentro da pasta) |
 
 Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão junto: copie antes se quiser guardar). No Windows, o desinstalador oferece apagar os dados.
+
+### Novo na versão 0.9.20
+
+- **Início:** ícones novos: Compras (sacola), Oficina, antes Ordens de serviço (carro), e Painel (velocímetro). O nome de quem entrou aparece inteiro também na Cerejeira: quando é comprido, o ramo de flores dá lugar a ele.
+- **Botões e pílulas:** os botões têm a forma de pílula. As pílulas de escolha funcionam pelo teclado: **Tab** chega na escolhida, as **setas** andam, **Início** e **Fim** vão às pontas, e **Enter** ou **Espaço** escolhe. Andar por elas não troca a escolha, nem o valor, nem o vencimento. Nos prazos do crediário, um número digitado ali vai para **Parcelas**; nos dos cheques, para o **Nº do 1º cheque**, quando ele ainda está vazio (um número já escrito não ganha um algarismo a mais). Nas outras pílulas, digitar um número não muda nada.
+- **Cód.não-GTIN:** o selo da peça não é mais verde: tem a cor clara dos outros selos.
+- **Janela estreita ou baixa:** no Estoque, o alto da tela sobe junto com a lista, e a lista ganha a altura toda. Quando não há nada para mostrar, a explicação aparece inteira.
+- **Configurações:** se uma parte não pôde ser salva, as outras são salvas, e o Rustinho diz o que ficou sem salvar.
+- **Painel:** a pílula acesa é sempre a do período dos números que estão na tela. **Escolher datas** abre as datas e só acende quando os números das datas escolhidas aparecem; tocada de novo, fecha as datas sem apagar o que foi escrito.
+- **Importar cadastros por XML** (antes, "Trazer cadastros pelo XML"; o botão **Importar XML** em Peças, Clientes e Fornecedores): três passos, um por vez: **escolher** os arquivos, **ler** e a **prévia**.
+  - **Lendo:** mostra quantos arquivos já foram lidos. O Rustinho continua respondendo: a seta e o **Esc** voltam à escolha na hora, e nada foi gravado.
+  - **Prévia:** um quadro com o que cada cadastro traz de novo e o que já existe. Toque numa linha (ou **Espaço**) para deixá-la **de fora**: ela fica de fora também se a prévia for refeita. Nas peças já cadastradas só entram o código de barras (GTIN) e o código do fornecedor, e a linha diz quantas são e o nome das primeiras (até seis). Só o **Cadastrar** grava.
+  - **Pendências de identificação:** a outra aba da mesma janelinha, com o número das que esperam por você. São os itens das notas que o Rustinho não reconheceu. Depois de cadastrar, se sobrou algum, ela abre sozinha. Toque num item e escolha:
+    - **Associar** a uma das peças parecidas, ou a outra que você procura em **Escolher peça existente**;
+    - **Usar dados do XML** para cadastrar uma peça nova, já com o nome, o código, a unidade e o código de barras da nota. Se o código que você escreveu já é de outra peça, o próprio campo diz de qual, e nada é gravado. O código de barras que você apagou não volta, e um código da nota que já é de outra peça não entra na nova;
+    - **Descartar**, com o motivo e a senha do gerente (quem já entrou como gerente não digita a senha). O item continua na nota de compra.
+  - As mesmas pendências estão no assistente (**Abrir assistente**), e o que foi feito na aba também se desfaz lá, em **Ver o que foi feito**. As que só o gerente resolve ficam em **Diferenças entre caixas**: o pé da lista diz quantas são.
+  - **Nada se perde:** os arquivos escolhidos, o que ficou de fora e o que você escreveu nas pendências vão sozinhos para os **Rascunhos**. No **Continuar**, o Rustinho volta à mesma aba, pede a senha do gerente outra vez, diz o nome dos arquivos que não estão mais no lugar e lê os outros de novo. Se um item em que você escreveu passar a esperar o gerente, o que você escreveu continua guardado, caso ele volte; se outro caixa já o resolveu, a lista diz isso quando você voltar a ela.
+- **Olho:** também funciona pelo teclado (**Tab** até ele e **Espaço** ou **Enter**), além do **F12**. Na Cerejeira, usa as cores do tema.
+- **"Guardado às" e "Não salvo":** ficam sempre no alto, à direita. Quando falta espaço, são os botões que descem.
+- **Receber:** a conta do cliente abre e rola do mesmo jeito com poucas ou com muitas parcelas, e o número da parcela (**2/14**) aparece sempre inteiro. Receber uma parcela, mostrar as pagas ou mudar o tamanho da janela não tira você do lugar da lista.
+- **Listas em dia:** Encomendas, Mais vendidos, A pagar, Cheques e o Histórico (em **Configurações**) se atualizam sozinhos, em menos de meio minuto, quando algo muda em outro caixa. Nas quatro primeiras, você continua no mesmo lugar da lista. Com uma janelinha aberta, a lista espera você terminar. Se a senha do gerente foi digitada só para ver A pagar, Cheques ou o Histórico, essas listas não se atualizam sozinhas: elas se atualizam quando você mexe nelas, e a liberação do gerente acaba no prazo de sempre, mesmo com a tela parada. A lista do Google Drive se atualiza depois de um backup; quando você sai dessa parte e volta, aparecem os backups deste computador, e tocar em **No Google Drive** busca os de lá de novo.
 
 ### Novo na versão 0.9.19
 
@@ -122,7 +150,7 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
       abrem com ele escolhido: o Enter guarda nos Rascunhos, para terminar depois. Nas Configurações, o botão escolhido
       é o **Salvar**.
     - Nas perguntas com o botão vermelho e outro para ficar (**Continuar editando**, **Ficar nesta tela**), o Enter
-      fica. Só com o botão vermelho, o Enter não faz nada.
+      fica. Só com o botão vermelho, o Enter volta, como a seta, sem fazer nada.
     - **Atenção:** o Enter aperta o botão em que você estiver. Se o Tab chegar ao **Descartar**, o Enter descarta. E nas
       perguntas que pedem o **motivo** (estornar, cancelar, tirar), o Enter depois de escrever o motivo já confirma.
   - **Pelo teclado:** em Trocas e em Encomendas, o Tab chega a cada linha e mostra os botões dela (sem o mouse).
@@ -186,9 +214,9 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
 - **Sessão encerrada com uma janelinha aberta:** se a sessão acaba (usuário desativado em outro caixa, backup restaurado) com uma pergunta ou o pedido da senha do gerente na tela, a janelinha fecha junto, sem confirmar nada, e a senha da próxima pessoa vai para o campo certo da tela de entrada.
 - **Importar várias notas de compra:** a mensagem final não diz mais que a assinatura digital não é conferida: ela é conferida em toda nota importada (nota sem assinatura válida é recusada).
 - **Busca de peças:** as palavras podem vir em qualquer ordem e cada uma pode estar num lugar diferente da peça (por exemplo, "terminal tcf" acha a peça pelo nome e pelo código do fornecedor). O código do fornecedor e o código antigo também são achados pelo começo ("TCF" acha "TCF-01") e com as partes em outra ordem ("01 TCF"). "rg08", "rg-08" e "rg 08" dão o mesmo resultado. Uma palavra de 1 ou 2 letras ou números só é procurada no começo das palavras ("rg" não acha mais "cargo"); com 3 ou mais, também no meio, mas depois das que começam por ela. "1.6" acha "1.6", não "16V". Quando a peça foi achada por um código de fora, o balão diz de onde ele veio (fornecedor ou código antigo). A busca ficou mais rápida em lojas com muitas peças.
-- **Três temas, uma identidade:** na Início, o seletor tem o **sol** (tema claro), a **lua** (tema escuro, bom para tela AMOLED) e o **planeta** (Planeta Roxo). Os três usam o roxo e o magenta do Rustinho: o botão principal, a linha escolhida e o campo com o cursor ficam em magenta. Muda na hora e fica gravado neste computador (cada caixa escolhe o seu). Quem usava o fundo cinza ou o preto continua no claro ou no escuro.
+- **Temas:** a aparência se escolhe em **Configurações › Aparência**: Dely, Dely noite, Cerejeira e Cerejeira noite (o seletor que esta versão tinha no Início saiu na 0.9.20). No Dely, o botão principal, a linha escolhida e o campo com o cursor ficam em magenta; na Cerejeira, na cor de cereja. Muda na hora e fica gravado neste computador (cada caixa escolhe o seu). Quem usava o fundo cinza ou o preto continua no claro ou no escuro.
 - **Campos:** o campo mostra o que está acontecendo: contorno fino quando vazio, mais forte quando preenchido, **magenta com brilho** com o cursor, **vermelho com brilho** com erro (a mensagem fica embaixo), apagado quando não pode mudar e **verde com ✓** quando o número confere (CNPJ da loja, CPF/CNPJ de clientes e fornecedores e código de barras da peça). O verde é só um aviso: ao salvar, o Rustinho confere de novo.
-- **Código de barras que não é GTIN** (com letras, de tamanho diferente ou com o último dígito que não confere): é aceito e guardado como foi digitado, e a peça ganha a pílula verde **Cód.não-GTIN** ao lado do campo e do nome na lista. O leitor e a busca acham a peça por ele.
+- **Código de barras que não é GTIN** (com letras, de tamanho diferente ou com o último dígito que não confere): é aceito e guardado como foi digitado, e a peça ganha o selo **Cód.não-GTIN** ao lado do campo e do nome na lista. O leitor e a busca acham a peça por ele.
 - **Unidades de medida em ordem:** na escolha da unidade da peça, a 1ª linha tem as 5 unidades com mais peças ativas; a 2ª, as 5 seguintes, e as que mais venderam nas últimas 24 horas entram pela direita (até 5, a que mais vendeu primeiro); depois vêm todas as outras em ordem alfabética. Cancelamentos e devoluções de vendas dessas 24 horas descontam. No celular, 3 por linha. Criar uma unidade com sigla que já existe ("kg", "KG" ou " KG ") é recusado: "Já existe uma unidade com a sigla 'KG'. Escolha outra sigla."
 - **Estoque inteiro:** peça em unidade que não vende quebrado (UN, PC, PAR...) também não aceita vírgula no estoque: no ajuste, no estoque inicial e no estoque mínimo ("UN é contado inteiro (sem vírgula).").
 - **Produto ou serviço:** ao trocar o tipo na ficha, o fiscal do outro tipo (NCM, CEST, IPI, combustível de um produto; ISS de um serviço) não vai junto ao salvar. O que foi digitado continua na tela: voltar o tipo antes de salvar devolve tudo.
@@ -246,7 +274,7 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
 - **Permissão nova do gerente: Resultados** (lucro, custos, despesas, DRE e metas). De fábrica só o gerente vê; dá para liberar para todos em Configurações → Gerente. Sem ela, o caixa vê no Painel só vendas, quantidade e ticket.
 - **Regras da DRE** (detalhes em `docs/DRE-gerencial.md`): venda a prazo entra uma vez, na data da venda; receber a parcela não é receita nova; pagar uma conta não cria outra despesa; compra de mercadoria entra pelo custo quando a peça é vendida; venda cancelada depois continua no mês dela e o cancelamento entra no mês em que aconteceu; taxas da maquininha precisam ser lançadas como despesa.
 - **O caixa e os custos:** o caixa continua cadastrando peças e lançando compras, mas no cadastro e na consulta **não vê o custo nem o % de lucro** (nem o custo no histórico da peça, nem o lucro sugerido nas Configurações, nem o dinheiro parado do Estoque). Na **compra** ele vê o custo de cada item, e a peça nova sai com o preço pelo lucro sugerido. Quem vê o custo na compra e conhece o preço pode calcular a margem de cabeça: é uma limitação aceita pela loja, para não atrapalhar a conferência; o Rustinho não mostra o %.
-- **Preço de venda:** mudar o preço de uma peça já cadastrada (qualquer tabela, a oferta ou o "preço na hora da venda", com custo ou sem), o % de lucro ou o lucro sugerido das tabelas pede a senha do gerente, sempre, e fica no histórico. Cadastrar peça nova com preço não pede. Desconto na venda é outra coisa: segue o desconto máximo e as permissões de sempre.
+- **Preço de venda:** mudar o preço de uma peça já cadastrada (qualquer tabela, a oferta ou o "preço na hora da venda", com custo ou sem), o % de lucro ou o lucro sugerido das tabelas pede a senha do gerente, sempre, e fica no histórico. Quem não vê os custos não vê a conferência dos preços: para voltar a acompanhar a tabela ou mudar o lucro sugerido, um gerente entra e confere. Cadastrar peça nova com preço não pede. Desconto na venda é outra coisa: segue o desconto máximo e as permissões de sempre.
 - **Senha do gerente no aperto:** para **olhar** uma tela do gerente (Financeiro, Usuários, Resultados, Configurações, Backup, pílula Gerente), a senha vale só para ler aquela tela, até sair dela; cada uma pede a sua (a das Configurações não abre o Backup nem a pílula Gerente). Para **gravar** (lançar, pagar, estornar, cancelar, ajustar, salvar), a senha vale só para aquilo, com aqueles dados, uma vez: mudou um dado, pede de novo; se der erro, dá para tentar de novo a mesma coisa. A senha não fica guardada em lugar nenhum; o histórico diz quem liberou o quê.
 
 ### Novo na versão 0.9.12
@@ -257,6 +285,7 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
 
 - **Modo escuro:** no topo da tela inicial, a pílula pequena do **sol** (fundo cinza de sempre) e da **lua** (fundo preto, bom para tela AMOLED). Vale só para o aparelho onde foi escolhido. Impressão e PDF continuam em folha branca.
 - **Gerente e caixa:** quem configurou a loja é o gerente; os outros usuários são caixa. Só o gerente cancela venda, estorna, ajusta estoque, faz backup e restaura, mexe nas configurações da loja, nos usuários e no Financeiro. Quando o caixa precisa de uma dessas, o gerente digita a senha dele na hora ("Senha do gerente"), sem trocar de usuário.
+- **Quem parou de usar o Rustinho:** quem não é gerente e passa 180 dias sem entrar em nenhum computador da loja sai dela: não entra mais e some da lista de entrada. Nada do que a pessoa fez é apagado, e o nome dela continua nas vendas, nas comissões e nos relatórios. Nos 15 dias antes, o gerente recebe um aviso por dia, com o botão **Manter a conta**, que recomeça a contagem. Se a pessoa entrar em qualquer computador, a contagem também recomeça. Gerente nunca sai por falta de uso.
 - **Pílula Gerente** (em Configurações, só para o gerente): quem é gerente e, com marcas de sim/não, o que fica só para o gerente. A loja sempre fica com pelo menos um gerente. O caixa vê nas Configurações só o que é do aparelho (nome do caixa, impressora e a própria senha).
 - **Senhas erradas:** depois de 5 erros seguidos, o Rustinho espera 30 segundos, mesmo que fechem e abram o programa.
 - **Android de 32 bits e celulares com vídeo PowerVR** (como o Moto e6i): as telas são desenhadas pela CPU, porque a placa de vídeo deles trocava as cores e sumia com as letras. A câmera do leitor mostra a imagem em preto e branco, o que basta para o código de barras.
@@ -272,6 +301,10 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
 - **Dados só do usuário:** no Linux e no Android, a pasta dos dados, o banco, o registro de falhas e os backups ficam só para o usuário do computador (outros usuários do mesmo computador não leem).
 - **Registros incompletos entre caixas:** em "Caixas da loja", cada registro que aponta para algo que falta aparece numa lista, com o que é, desde quando e o que fazer: **espera** (ainda não chegou de outro caixa; resolve sozinho quando chegar), **apagado** (foi apagado em um caixa: abra o registro e corrija) ou **não bate** (não chegou em 24 horas, ou o registro de alterações diz que existe e a tabela não tem: confira os caixas e chame quem cuida do sistema). Os dois últimos aparecem em vermelho e num aviso do Início. Nada é apagado para esconder a diferença.
 - **Mesmo orçamento vendido em dois caixas sem rede:** não tem como impedir enquanto os caixas estão desligados um do outro. Quando eles voltam a conversar, a pílula Gerente mostra as duas vendas; cancele a que sobrou.
+- **Mesma peça devolvida em dois caixas sem rede:** também não tem como impedir enquanto estão desligados um do outro (o mesmo quando um devolve e o outro cancela a venda). Quando eles voltam a conversar, se as peças devolvidas passam das vendidas, a diferença **Peças devolvidas a mais** mostra o que cada caixa fez. Se não passam (por exemplo, uma peça de duas em cada caixa), não aparece aviso, porque pode ser o certo: confira as devoluções da venda em **Trocas e devoluções**. O gerente confere com o cliente e as peças na prateleira; se foi uma devolução só, desfaz a que sobrou em **Trocas e devoluções**, e o estoque e o valor se acertam.
+- **Mesma compra lançada em dois caixas sem rede:** cada lançamento soma as peças ao estoque e cria as contas em A pagar. Quando eles voltam a conversar, a diferença **Compra lançada mais de uma vez** avisa o gerente nos dois. Se a mercadoria chegou uma vez só, cancele as contas repetidas em **A pagar** e acerte o estoque dessas peças.
+- **Mesma compra estornada, mesma venda cancelada ou mesma devolução desfeita em dois caixas sem rede:** cada caixa mexeu no estoque uma vez. Quando eles voltam a conversar, uma diferença avisa o gerente em todos: **Compra estornada mais de uma vez**, **Venda cancelada mais de uma vez** ou **Devolução desfeita mais de uma vez**. Ela diz em que caixas foi e o que conferir: as peças na prateleira e, se houve dinheiro, a gaveta. Nada é desfeito sozinho.
+- **Dois avisos da mesma venda:** **Entendi** resolve só o aviso que você leu. O outro continua na lista até você ver, em todos os caixas.
 - **Vendas, pagamentos e recebimentos não são reescritos:** cancelar e estornar marcam o registro (quem, quando e por quê) e o valor original continua; a troca de dados não resolve diferença sobrescrevendo dinheiro.
 - **Backup restaurado num caixa (ou computador trocado, ou banco copiado à mão):** cada banco tem uma "geração" e cada caixa guarda, para cada outro, até onde já recebeu e qual foi a última alteração recebida. Se o outro voltou para trás, a conta não bate e os dois recomeçam do zero entre si: recebem tudo de novo, e o que já tinham é reconhecido pelo identificador e não é aplicado outra vez (vendas não duplicam, o que foi apagado não volta). O caixa restaurado recebe de volta tudo o que perdeu, inclusive o que ele mesmo tinha feito depois do backup, e os outros continuam recebendo dele as alterações novas.
 - **Dois gerentes decidiram diferente sobre a mesma diferença** (sem rede): vale "Usar a do outro caixa", porque ela grava uma alteração nova feita sobre a que valia; a decisão de manter fica registrada. A lista mostra quem decidiu o quê e qual versão vale agora, igual em todos os caixas.
@@ -371,15 +404,20 @@ Para começar do zero, feche o Rustinho e apague essa pasta (os backups vão jun
   - O valor de cada peça é o que o cliente pagou, já com o desconto da venda. Comprovante de devolução e vale-troca saem em A4.
   - **Já devolvidas:** reimprimir ou **desfazer** (com motivo). **Vales-troca:** os vales com saldo.
   - A devolução sai do Painel, das comissões, dos mais vendidos e do ritmo de venda. Dinheiro devolvido aparece no fechamento do caixa. Venda com devolução só se cancela depois de desfazer a devolução.
+  - **Com vários caixas:** a devolução feita em um caixa entra de uma vez nos outros, quando chega toda. Se alguém tentar devolver ou cancelar a mesma venda, ou receber uma parcela dela, antes disso, o Rustinho avisa que ela está chegando e pede para tentar de novo em instantes; nada do que foi digitado se perde. Se o resto parar de chegar (o caixa que a fez quebrou, por exemplo), depois de um dia o gerente vê o que fazer em **Configurações › Caixas da loja › Pendências da troca de dados**, em cada computador que ficou esperando: a venda só se solta quando ele arquiva a pendência. Se um dia o resto chegar, a devolução entra assim mesmo. Se, enquanto isso, a venda teve outra devolução, o gerente é avisado em **Diferenças entre caixas**: **Devolução que pode ter sido feita duas vezes** ou **Peças devolvidas a mais**. Se a devolução chegou inteira mas não pôde entrar (ficou arquivada), ela vale nos outros computadores: o Rustinho avisa e pede para fazer por lá o que mais for preciso com aquela venda. O lançamento de uma compra segue a mesma regra; a compra cujo lançamento foi arquivado no meio do caminho só pode ser lançada, não mudada nem descartada, e o gerente é avisado se ela ficar lançada duas vezes. Se você não quer ficar com essa compra, lance e depois estorne: as peças e as contas dela saem.
+  - **Desfazer uma devolução, cancelar uma venda ou estornar uma compra, com vários caixas:** também entra de uma vez nos outros, quando chega tudo. Até lá, o Rustinho não deixa desfazer, cancelar ou estornar de novo, e também não deixa usar o vale-troca daquela devolução, receber a parcela ou mexer no cheque daquela venda, nem pagar a conta daquela compra: ele diz o que houve e o que fazer. Se o resto parar de chegar, o gerente arquiva a pendência em **Configurações › Caixas da loja** e faz a mesma coisa aqui. Se um dia o resto chegar, o gerente é avisado para conferir. A comissão do período também espera.
+  - **Venda feita em outro caixa que ainda está chegando:** uma venda grande pode aparecer aqui antes de todas as partes dela chegarem. Até lá, o Rustinho não deixa cancelar a venda nem devolver peças dela, porque o estoque e o dinheiro sairiam errados: ele avisa e pede para tentar de novo em instantes, sem perder o que foi digitado. Se uma parte dela não puder entrar, o aviso diz onde o gerente resolve; nos outros caixas a venda está inteira.
 - **Etiquetas de preço** (botão **Etiquetas** em Peças, no cadastro da peça e na compra lançada):
   - Folhas A4 de etiquetas adesivas: **65**, **33** ou **21 por folha** (tamanhos das Pimaco A4351, A4356 e A4360).
   - Passe o leitor na peça para somar uma etiqueta, ou digite o nome e Enter. Na compra, já vem cada peça com a quantidade que chegou.
+  - **Quantidade:** `2500` e `2.500` valem o mesmo. Cada impressão leva **até 5.000 etiquetas**, somando as peças; acima disso, ou com a quantidade pela metade, o Rustinho avisa, guarda o que foi digitado e espera a pessoa acertar para imprimir.
+  - **Peça que não sai agora:** depois de imprimir as outras, ela continua na lista **"Não saem agora"** e nos **Rascunhos**. Nesse caso, as que foram para a impressora deixam a lista, para não saírem duas vezes.
   - **Folha já usada:** clique na primeira etiqueta livre no desenho da folha.
   - Nome, preço, código e **código de barras** (o EAN da peça; sem EAN, o código interno). Conferido com leitor: o caixa lê as duas.
   - **Saiu torto?** Ajuste fino em milímetros (fica guardado).
 - **Trazer cadastros pelo XML** (botão **Importar XML** em Peças, Clientes e Fornecedores):
-  - **XMLs das notas da loja** (exportados do sistema antigo): trazem os **clientes** e as **peças com o código e o último preço da loja**.
-  - **XMLs de fornecedores:** trazem os **fornecedores** e as peças com o custo (o código do fornecedor fica ligado à peça).
+  - **XMLs das notas da loja** (exportados do sistema antigo): trazem os **clientes** e as **peças com o código e o último preço da loja**. Esse preço vale como escrito à mão: as tabelas não mexem nele.
+  - **XMLs de fornecedores:** trazem os **fornecedores** e as peças com o custo (o código do fornecedor fica ligado à peça) e o preço do lucro sugerido das tabelas.
   - Aceita vários .xml, um **.zip** ou uma **pasta inteira**. Antes de cadastrar, mostra quantos são novos. Nada que já existe é mudado. Precisa do **CNPJ da loja** em Configurações.
   - Quem já está cadastrado só como **cliente** e aparece numa nota de fornecedor passa a ser também **fornecedor**; quem está só como **fornecedor** e aparece como cliente numa nota da loja passa a ser também **cliente** (0.9.19). A prévia mostra quantos passam, e o histórico da pessoa guarda quando e por quê.
   - Só aproveita notas com a **assinatura digital do emitente** conferida (a autorização da SEFAZ não é exigida aqui, porque cadastrar não mexe em estoque, custo nem financeiro). Nota adulterada ou sem assinatura é pulada e aparece nos avisos.

@@ -82,12 +82,12 @@ if [ "$modo" = tudo ]; then
     clicartexto "Clientes"; cap 09_clientes; clicartexto "Oficina do Joao"; cap 10_cliente_ficha; inicio
     clicartexto "Compras"; cap 11_compras; inicio
     clicartexto "Estoque / Fornecedores"; cap 12a_estoque_comprar; clicartexto "Mais vendidos"; cap 12b_estoque_mais_vendidos; inicio
-    clicartexto "Ordens de serviço"; cap 14a_ordens; inicio
+    clicartexto "Oficina"; cap 14a_ordens; inicio
     clicartexto "Usuários"; cap 16_usuarios; inicio
 fi
 clicartexto "Caixa"; cap 07_caixa; inicio
 clicartexto "Financeiro"; cap 13a_fin_pagar; clicartexto "Fluxo de caixa"; cap 13d_fin_fluxo; inicio
-clicartexto "Ordens de serviço"; "$R" tecla F2; cap 14b_ordem_nova; inicio
+clicartexto "Oficina"; "$R" tecla F2; cap 14b_ordem_nova; inicio
 clicartexto "Painel"; cap 15a_painel_resumo; clicartexto "Resultado (DRE)"; cap 15b_painel_dre 2
 clicartexto "Peças e vendedores"; cap 15c_painel_pecas_vendedores 2; inicio
 clicartexto "Configurações"; cap 17a_config_loja

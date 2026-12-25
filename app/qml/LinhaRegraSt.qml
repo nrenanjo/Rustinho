@@ -89,6 +89,8 @@ ColumnLayout {
     }
     Campo {
         id: campoDescricao
+        corretor: "fiscal_regra_salvar"
+        valorEnviado: d => d.descricao
         rotulo: "Descrição"
         dica: "ex.: Autopeças fora da ST"
         maximo: 120
@@ -96,6 +98,8 @@ ColumnLayout {
     }
     Campo {
         id: campoFonte
+        corretor: "fiscal_regra_salvar"
+        valorEnviado: d => d.fonte
         rotulo: "Fonte (o ato e onde foi lido)"
         dica: "ex.: Portaria SRE 34/2026, legislacao.fazenda.sp.gov.br"
         maximo: 200
@@ -103,6 +107,8 @@ ColumnLayout {
     }
     Campo {
         id: campoDispositivo
+        corretor: "fiscal_regra_salvar"
+        valorEnviado: d => d.dispositivo
         rotulo: "Artigo, anexo ou item"
         maximo: 200
         Layout.fillWidth: true

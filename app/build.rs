@@ -16,12 +16,37 @@ fn arquivos(pasta: &str, extensoes: &[&str]) -> Vec<String> {
     lista
 }
 
+/// As pastas dos cabeçalhos internos do Qt (`QtGui/private/...`), no mesmo Qt que o cxx-qt usa. O `cpp/tela_partida.cpp`
+/// precisa do `qeventpoint_p.h`. Sem ele a montagem para aqui: o abismo não pode sair com o toque no lugar errado.
+fn cabecalhos_internos_do_qt() -> Vec<std::path::PathBuf> {
+    let qt = qt_build_utils::QtBuild::new(vec!["Core".into(), "Gui".into()]).expect("não achei o Qt");
+    let v = qt.version();
+    let versao = format!("{}.{}.{}", v.major, v.minor, v.patch);
+    let mut pastas = Vec::new();
+    for base in qt.include_paths() {
+        for modulo in ["QtCore", "QtGui"] {
+            let pasta = base.join(modulo).join(&versao);
+            if pasta.join(modulo).join("private").is_dir() {
+                pastas.push(pasta.join(modulo));
+                pastas.push(pasta);
+            }
+        }
+    }
+    assert!(
+        pastas.iter().any(|p| p.join("QtGui/private/qeventpoint_p.h").is_file()),
+        "faltam os cabeçalhos internos do Qt {versao} (QtGui/private/qeventpoint_p.h). No Debian e no Ubuntu eles \
+         ficam no pacote qt6-base-private-dev; no Fedora, no qt6-qtbase-private-devel."
+    );
+    pastas
+}
+
 fn main() {
     // Telas e componentes (pasta qml) e singletons (pasta base).
     let mut qml: Vec<QmlFile> = arquivos("qml", &["qml"]).into_iter().map(QmlFile::from).collect();
     qml.push(QmlFile::from("base/Tema.qml").singleton(true));
     qml.push(QmlFile::from("base/Paleta019.qml"));
     qml.push(QmlFile::from("base/Api.qml").singleton(true));
+    qml.push(QmlFile::from("base/PreferenciasCorretor.qml").singleton(true));
     qml.push(QmlFile::from("base/ServicosDaTela.qml").singleton(true));
     // Só no celular: a câmera como leitor de código de barras (QtMultimedia).
     let android = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android");
@@ -36,11 +61,26 @@ fn main() {
         // Impressão em PDF (QTextDocument + QPdfWriter, do QtGui).
         .cpp_file("cpp/pdf.cpp")
         .cpp_file("cpp/janela.cpp")
+        // A limpeza de memória do Qt 6.8.3 (antes do primeiro motor de telas).
+        .cpp_file("cpp/coleta.cpp")
         // T023 (016, D17, D35): o cartão do código de recuperação (QPainter).
         .cpp_file("cpp/cartao.cpp")
         // T024 (016, D17, D18): a gravação do "Print" e a marca anti-captura do Windows.
-        .cpp_file("cpp/print.cpp");
+        .cpp_file("cpp/print.cpp")
+        // O abismo de notificações: a troca do lugar visto pelo de dentro e a remontagem da tela por processador (as
+        // classes do cabeçalho são usadas no QML).
+        .qt_module("Quick")
+        .cpp_file("cpp/tela_partida.h")
+        .cpp_file("cpp/tela_partida.cpp");
     println!("cargo::rerun-if-changed=cpp");
+    // SAFETY: só acrescenta pastas de cabeçalhos ao compilador.
+    construtor = unsafe {
+        construtor.cc_builder(|cc| {
+            for pasta in cabecalhos_internos_do_qt() {
+                cc.include(pasta);
+            }
+        })
+    };
     // T023: o modo de teste do cartão e o plano do desenho só entram no build de teste (`--features build-de-teste`).
     // O programa da loja não tem o `cartao_teste.cpp` nem o RUSTINHO_BUILD_DE_TESTE (sem ele, o plano não existe).
     if std::env::var_os("CARGO_FEATURE_BUILD_DE_TESTE").is_some() {

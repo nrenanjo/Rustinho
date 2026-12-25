@@ -153,7 +153,7 @@ Item {
             if (cbPasso)
                 cbPasso()
             if (cbFim)
-                Qt.callLater(() => { if (_geracao === gen) cbFim(false) })
+                Qt.callLater(() => { if (mov && mov._geracao === gen) cbFim(false) })
             return
         }
 
@@ -200,7 +200,7 @@ Item {
             _log("ja_visivel", topoVisivel)
             _limpar()
             if (typeof cbFim === "function")
-                Qt.callLater(() => { if (_geracao === gen) cbFim(false) })
+                Qt.callLater(() => { if (mov && mov._geracao === gen) cbFim(false) })
             return
         }
         const dest = item.height > alvoArea.height - 48 ? p.y - 16 : p.y - margem
@@ -232,7 +232,7 @@ Item {
             _log("lista_reduzido", lista.contentY, { indice: indice })
             _limpar()
             if (typeof cbFim === "function")
-                Qt.callLater(() => { if (_geracao === gen) cbFim(false) })
+                Qt.callLater(() => { if (mov && mov._geracao === gen) cbFim(false) })
             return
         }
         area = lista

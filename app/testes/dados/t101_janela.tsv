@@ -23,42 +23,7 @@ app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pi
 app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],34,["(","gesto",".","contato","||","parada",".","pressionada",")","&&","gesto",".","enabled","&&","gesto",".","area","&&","gesto",".","area",".","contentHeight",">","gesto",".","area",".","height","?","gesto",".","area",".","parent",":","null"]]	PointHandler#gesto/property:externas/TravaRolagem[2]/property:origem	1
 app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],6,["pronta","&&","parent","?","parent",".","parent",":","null"]]	PointHandler#gesto/property:area	1
 app/qml/ArrastoLista.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],8,["if","(","i",".","parent","&&","i",".","parent","===","gesto",".","area",".","T",".","Overlay",".","overlay",")","return","i"]]	PointHandler#gesto/property:retomada/Item#quadro/property:parent	1
-app/qml/Botao.qml	estrutura	ApplicationWindow.window	Button#botao/MouseArea[1]/property:janela	1
-app/qml/Botao.qml	estrutura	ApplicationWindow.window	Button#botao/onPressed	1
-app/qml/Botao.qml	estrutura	alias:j	Button#botao/onPressed	3
-app/qml/Botao.qml	estrutura	janela	Button#botao/MouseArea[1]	1
-app/qml/Botao.qml	estrutura	janela	Button#botao/MouseArea[1]/property:enabled	1
-app/qml/Botao.qml	membro	anotarToqueNoBotao	Button#botao/MouseArea[1]/onPressed	2
-app/qml/Botao.qml	membro	anotarToqueNoBotao	Button#botao/onPressed	2
-app/qml/Botao.qml	membro	conferindoLinhaDoToque	Button#botao/MouseArea[1]/property:enabled	1
-app/qml/Botao.qml	membro	conferirToqueAgora	Button#botao/MouseArea[1]/onPressed	2
-app/qml/Botao.qml	membro	descartandoCliqueNaLista	Button#botao/MouseArea[1]/onPressed	1
-app/qml/Botao.qml	membro	descartandoCliqueNaLista	Button#botao/MouseArea[1]/property:enabled	1
-app/qml/Botao.qml	membro	registrarToqueNoBotao	Button#botao/onPressed	2
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/Connections[1]/property:target	1
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/Popup#lista/property:contentItem/Item[1]/MouseArea[1]/property:janela	1
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/TextField#entrada/Rectangle[1]/MouseArea#toqueCamera/onClicked	1
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/_adiar	1
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/_janelinhaPorCima	1
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/colar	1
-app/qml/Campo.qml	estrutura	ApplicationWindow.window	ColumnLayout#campo/copiar	1
-app/qml/Campo.qml	estrutura	alias:j	ColumnLayout#campo/_adiar	2
-app/qml/Campo.qml	estrutura	alias:j	ColumnLayout#campo/_janelinhaPorCima	3
-app/qml/Campo.qml	estrutura	janela	ColumnLayout#campo/Popup#lista/property:contentItem/Item[1]/MouseArea[1]	1
-app/qml/Campo.qml	estrutura	janela	ColumnLayout#campo/Popup#lista/property:contentItem/Item[1]/MouseArea[1]/property:enabled	1
-app/qml/Campo.qml	estrutura	janela	ColumnLayout#campo/colar	2
-app/qml/Campo.qml	estrutura	janela	ColumnLayout#campo/copiar	3
 app/qml/Campo.qml	estrutura	onJanelinhasAbertasChanged	ColumnLayout#campo/Connections[1]	1
-app/qml/Campo.qml	membro	avisar	ColumnLayout#campo/colar	1
-app/qml/Campo.qml	membro	avisar	ColumnLayout#campo/copiar	2
-app/qml/Campo.qml	membro	descartandoCliqueNoMovimento	ColumnLayout#campo/Popup#lista/property:contentItem/Item[1]/MouseArea[1]/property:enabled	1
-app/qml/Campo.qml	membro	focosAdiados	ColumnLayout#campo/_adiar	2
-app/qml/Campo.qml	membro	janelinhaFechando	ColumnLayout#campo/_janelinhaPorCima	2
-app/qml/Campo.qml	membro	janelinhasAbertas	ColumnLayout#campo/_janelinhaPorCima	3
-app/qml/Campo.qml	membro	janelinhasFechando	ColumnLayout#campo/_janelinhaPorCima	2
-app/qml/Campo.qml	membro	lerCodigo	ColumnLayout#campo/TextField#entrada/Rectangle[1]/MouseArea#toqueCamera/onClicked	1
-app/qml/Campo.qml	membro	ultimoFocoAdiado	ColumnLayout#campo/_adiar	1
-app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["ApplicationWindow"],8,["campo",".","_focoAdiado","!==","\"\"","?","campo",".","ApplicationWindow",".","window",":","null"]]	ColumnLayout#campo/Connections[1]/property:target	1
 app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","p","=","campo",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p","===","camada",")","{","naCamada","=","true","break","}"]]	ColumnLayout#campo/_janelinhaPorCima	1
 app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],11,["for","(","let","x","=","campo",".","parent",";","x",";","x","=","x",".","parent",")","if","(","x","===","pp",".","contentItem",")","return","true"]]	ColumnLayout#campo/_janelinhaPorCima	1
 app/qml/Campo.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],15,["for","(","let","p","=","campo",".","parent",";","p",";","p","=","p",".","parent",")","if","(","p","===","camada",")","{","naCamada","=","true","break","}"]]	ColumnLayout#campo/_janelinhaPorCima	1
@@ -93,49 +58,13 @@ app/qml/Guia.qml	membro	descidaAnimando	Item#guia/property:precisaAcompanhar	1
 app/qml/Guia.qml	membro	medirMovimento	Item#guia/_logMov	1
 app/qml/Guia.qml	membro	movimentoAtivo	Item#guia/property:precisaAcompanhar	1
 app/qml/Guia.qml	membro	rolarAteItem	Item#guia/destacar	2
-app/qml/ImportarCadastros.qml	estrutura	ApplicationWindow.window	Painel#painel/property:janela	1
-app/qml/ImportarCadastros.qml	estrutura	janela	Painel#painel	1
-app/qml/ImportarCadastros.qml	membro	abrir	Painel#painel/abrirPendencias	1
-app/qml/ImportarCadastros.qml	membro	avisar	Painel#painel/depoisDeImportar	1
-app/qml/ImportarCadastros.qml	membro	guiar	Painel#painel/lerArquivos	1
+app/qml/LinhasDaPagina.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],15,["return","!","item","||","achar","(","item",")","?","item",":","_subir","(","item",".","parent",",","achar",")"]]	Column#lista/_subir	1
 app/qml/MetasDre.qml	estrutura	ApplicationWindow.window	Painel#janelinha/salvar	1
 app/qml/MetasDre.qml	membro	chamarGerente	Painel#janelinha/salvar	1
 app/qml/Movimento.qml	estrutura	ApplicationWindow.window	Item#mov/property:janela	1
 app/qml/Movimento.qml	estrutura	janela	Item#mov	1
 app/qml/Movimento.qml	estrutura	janela	Item#mov/_log	1
 app/qml/Movimento.qml	membro	medirMovimento	Item#mov/_log	1
-app/qml/Painel.qml	estrutura	ApplicationWindow.window	Popup#painel/Connections[1]/onAboutToHide	1
-app/qml/Painel.qml	estrutura	ApplicationWindow.window	Popup#painel/Connections[1]/onClosed	1
-app/qml/Painel.qml	estrutura	ApplicationWindow.window	Popup#painel/Connections[1]/onOpened	1
-app/qml/Painel.qml	estrutura	_janelaDoRegistro	Popup#painel	1
-app/qml/Painel.qml	estrutura	_janelaDoRegistro	Popup#painel/Component.onDestruction	2
-app/qml/Painel.qml	estrutura	_janelaDoRegistro	Popup#painel/Connections[1]/onAboutToHide	1
-app/qml/Painel.qml	estrutura	_janelaDoRegistro	Popup#painel/Connections[1]/onClosed	1
-app/qml/Painel.qml	estrutura	_janelaDoRegistro	Popup#painel/Connections[1]/onOpened	1
-app/qml/Painel.qml	estrutura	_janelaDoRegistro	Popup#painel/property:_eDeCima	1
-app/qml/Painel.qml	estrutura	alias:j	Popup#painel/Connections[1]/onAboutToHide	3
-app/qml/Painel.qml	estrutura	alias:j	Popup#painel/Connections[1]/onClosed	3
-app/qml/Painel.qml	estrutura	alias:j	Popup#painel/Connections[1]/onOpened	4
-app/qml/Painel.qml	estrutura	alias:j	Popup#painel/property:_eDeCima	2
-app/qml/Painel.qml	membro	janelinhasAbertas	Popup#painel/property:_eDeCima	1
-app/qml/Painel.qml	membro	marcarFechando	Popup#painel/Component.onDestruction	2
-app/qml/Painel.qml	membro	marcarFechando	Popup#painel/Connections[1]/onAboutToHide	2
-app/qml/Painel.qml	membro	marcarFechando	Popup#painel/Connections[1]/onClosed	2
-app/qml/Painel.qml	membro	marcarFechando	Popup#painel/Connections[1]/onOpened	2
-app/qml/Painel.qml	membro	registrarJanelinha	Popup#painel/Component.onDestruction	2
-app/qml/Painel.qml	membro	registrarJanelinha	Popup#painel/Connections[1]/onAboutToHide	2
-app/qml/Painel.qml	membro	registrarJanelinha	Popup#painel/Connections[1]/onClosed	2
-app/qml/Painel.qml	membro	registrarJanelinha	Popup#painel/Connections[1]/onOpened	2
-app/qml/Painel.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["ApplicationWindow"],4,["painel",".","_janelaDoRegistro","=","j"]]	Popup#painel/Connections[1]/onOpened	1
-app/qml/Painel.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["ApplicationWindow"],9,["const","j","=","painel",".","_janelaDoRegistro","||","painel",".","ApplicationWindow",".","window"]]	Popup#painel/Connections[1]/onAboutToHide	1
-app/qml/Painel.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["ApplicationWindow"],9,["const","j","=","painel",".","_janelaDoRegistro","||","painel",".","ApplicationWindow",".","window"]]	Popup#painel/Connections[1]/onClosed	1
-app/qml/Painel.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["_janelaDoRegistro"],2,["painel",".","_janelaDoRegistro","=","j"]]	Popup#painel/Connections[1]/onOpened	1
-app/qml/Painel.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["_janelaDoRegistro"],5,["const","j","=","painel",".","_janelaDoRegistro","||","painel",".","ApplicationWindow",".","window"]]	Popup#painel/Connections[1]/onAboutToHide	1
-app/qml/Painel.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["_janelaDoRegistro"],5,["const","j","=","painel",".","_janelaDoRegistro","||","painel",".","ApplicationWindow",".","window"]]	Popup#painel/Connections[1]/onClosed	1
-app/qml/PerguntaMotivo.qml	estrutura	ApplicationWindow.window	Painel#motivo/property:janela	1
-app/qml/PerguntaMotivo.qml	estrutura	janela	Painel#motivo	1
-app/qml/PerguntaMotivo.qml	estrutura	janela	Painel#motivo/terminar	1
-app/qml/PerguntaMotivo.qml	membro	oferecerReferencia	Painel#motivo/terminar	2
 app/qml/PrintDoCodigo.qml	membro	avisar	Item#printDoCodigo/salvar	4
 app/qml/PrintDoCodigo.qml	membro	confirmarComOutro	Item#printDoCodigo/salvar	1
 app/qml/ProtecaoAviso.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],12,["pressao",".","active","&&","parent",".","visible","&&","parent",".","enabled","?","parent",":","null"]]	Item[1]/TravaRolagem[1]/property:origem	1
@@ -155,7 +84,7 @@ app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/agora	1
 app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/buscarNuvem	1
 app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/carregar	6
 app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/conectar	1
-app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/salvar	2
+app/qml/SecaoBackup.qml	membro	avisar	ColumnLayout#secao/salvar	1
 app/qml/SecaoBackup.qml	membro	chamarGerente	ColumnLayout#secao/agora	1
 app/qml/SecaoBackup.qml	membro	chamarGerente	ColumnLayout#secao/conectar	1
 app/qml/SecaoBackup.qml	membro	chamarGerente	ColumnLayout#secao/desligar	1
@@ -166,16 +95,16 @@ app/qml/SecaoBackup.qml	membro	confirmar	ColumnLayout#secao/perguntarRestaurar	1
 app/qml/SecaoBackup.qml	membro	trocarPara	ColumnLayout#secao/Timer#esperaRestaurar/onTriggered	1
 app/qml/SecaoCheques.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoCheques.qml	estrutura	janela	FocusScope#secao	1
-app/qml/SecaoCheques.qml	membro	avisar	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesCh/Botao[4]/onClicked	1
 app/qml/SecaoCheques.qml	membro	avisar	FocusScope#secao/Painel#deposito/salvar	1
-app/qml/SecaoCheques.qml	membro	chamarGerente	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesCh/Botao[3]/onClicked	1
-app/qml/SecaoCheques.qml	membro	chamarGerente	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesCh/Botao[4]/onClicked	1
+app/qml/SecaoCheques.qml	membro	avisar	FocusScope#secao/desfazer	1
 app/qml/SecaoCheques.qml	membro	chamarGerente	FocusScope#secao/Painel#deposito/salvar	1
 app/qml/SecaoCheques.qml	membro	chamarGerente	FocusScope#secao/Painel#devolucao/salvar	1
-app/qml/SecaoCheques.qml	membro	confirmar	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesCh/Botao[4]/onClicked	1
-app/qml/SecaoCheques.qml	membro	oferecerReferencia	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesCh/Botao[4]/onClicked	1
+app/qml/SecaoCheques.qml	membro	chamarGerente	FocusScope#secao/desfazer	1
+app/qml/SecaoCheques.qml	membro	chamarGerente	FocusScope#secao/repassar	1
+app/qml/SecaoCheques.qml	membro	confirmar	FocusScope#secao/desfazer	1
 app/qml/SecaoCheques.qml	membro	oferecerReferencia	FocusScope#secao/Painel#deposito/salvar	1
 app/qml/SecaoCheques.qml	membro	oferecerReferencia	FocusScope#secao/Painel#devolucao/salvar	1
+app/qml/SecaoCheques.qml	membro	oferecerReferencia	FocusScope#secao/desfazer	1
 app/qml/SecaoClientes.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoClientes.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoClientes.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/RowLayout[1]/ColumnLayout[1]/Text[1]/TapHandler[1]/onTapped	1
@@ -193,7 +122,7 @@ app/qml/SecaoComissoes.qml	membro	oferecerReferencia	FocusScope#secao/ColumnLayo
 app/qml/SecaoComissoes.qml	membro	rolarSuave	FocusScope#secao/mostrarFechamento	2
 app/qml/SecaoComprar.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoComprar.qml	estrutura	janela	FocusScope#secao	1
-app/qml/SecaoComprar.qml	membro	abrir	FocusScope#secao/Component#cPeca/Rectangle#lp/ColumnLayout[1]/Text[1]/TapHandler[1]/onTapped	1
+app/qml/SecaoComprar.qml	membro	abrir	FocusScope#secao/Component#cPeca/Rectangle#lp/ColumnLayout#andares/Text[1]/TapHandler[1]/onTapped	1
 app/qml/SecaoComprar.qml	membro	abrir	FocusScope#secao/Component#cPeca/Rectangle#lp/RowLayout[1]/ColumnLayout[1]/Text[1]/TapHandler[1]/onTapped	1
 app/qml/SecaoComprar.qml	membro	avisar	FocusScope#secao/carregarDados	1
 app/qml/SecaoComprar.qml	membro	avisar	FocusScope#secao/pedidas	2
@@ -201,8 +130,6 @@ app/qml/SecaoComprar.qml	membro	confirmar	FocusScope#secao/Component#cTitulo/Ite
 app/qml/SecaoComprar.qml	membro	confirmar	FocusScope#secao/Component#cTitulo/Item[1]/RowLayout[1]/Botao[1]/onClicked	1
 app/qml/SecaoComprar.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["janela"],10,["secao",".","dados","?","\"A quantidade sugerida \u00e9 o ritmo de venda dos \u00faltimos \"","+","secao",".","dados",".","janela","+","\" dias para \"","+","secao",".","dados",".","diasCompra","+","\" dias, menos o que j\u00e1 tem. Venda de encomenda n\u00e3o entra na conta.\"",":","\"\""]]	FocusScope#secao/ColumnLayout[1]/Nota#rodape/property:text	1
 app/qml/SecaoComprar.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["rodape",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/rodapeNaLista	1
-app/qml/SecaoComprar.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["topo",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/topoNaLista	1
-app/qml/SecaoComprar.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["vazio",".","parent","=","topo"]]	FocusScope#secao/topoNaLista	1
 app/qml/SecaoContas.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoContas.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoContas.qml	membro	avisar	FocusScope#secao/Painel#conferencia/salvar	1
@@ -219,18 +146,16 @@ app/qml/SecaoDre.qml	membro	avisar	FocusScope#secao/imprimir	2
 app/qml/SecaoEncomendas.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoEncomendas.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoEncomendas.qml	estrutura	janela	FocusScope#secao/mostrarAlvo	1
-app/qml/SecaoEncomendas.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesEnc/Botao[3]/onClicked	1
-app/qml/SecaoEncomendas.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesEnc/Botao[6]/onClicked	1
+app/qml/SecaoEncomendas.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Control#linha/property:contentItem/Item[1]/Row#acoesEnc/Botao[3]/onClicked	1
+app/qml/SecaoEncomendas.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Control#linha/property:contentItem/Item[1]/Row#acoesEnc/Botao[6]/onClicked	1
 app/qml/SecaoEncomendas.qml	membro	avisar	FocusScope#secao/Painel#nova_/salvar	1
 app/qml/SecaoEncomendas.qml	membro	avisar	FocusScope#secao/acao	2
 app/qml/SecaoEncomendas.qml	membro	avisar	FocusScope#secao/avisar	1
 app/qml/SecaoEncomendas.qml	membro	avisar	FocusScope#secao/carregarDados	1
-app/qml/SecaoEncomendas.qml	membro	confirmar	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesEnc/Botao[2]/onClicked	1
-app/qml/SecaoEncomendas.qml	membro	confirmar	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/Row#acoesEnc/Botao[4]/onClicked	1
+app/qml/SecaoEncomendas.qml	membro	confirmar	FocusScope#secao/chegou	1
+app/qml/SecaoEncomendas.qml	membro	confirmar	FocusScope#secao/entregar	1
 app/qml/SecaoEncomendas.qml	membro	destacarAlvo	FocusScope#secao/mostrarAlvo	1
 app/qml/SecaoEncomendas.qml	membro	rolarAteIndice	FocusScope#secao/mostrarAlvo	2
-app/qml/SecaoEncomendas.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["topo",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/topoNaLista	1
-app/qml/SecaoEncomendas.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["vazio",".","parent","=","topo"]]	FocusScope#secao/topoNaLista	1
 app/qml/SecaoFornecedores.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoFornecedores.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoFornecedores.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/RowLayout[1]/ColumnLayout[1]/RowLayout[1]/Text[1]/TapHandler[1]/onTapped	1
@@ -271,11 +196,9 @@ app/qml/SecaoPagar.qml	membro	oferecerReferencia	FocusScope#secao/Painel#pagamen
 app/qml/SecaoPagar.qml	membro	rolarSuave	FocusScope#secao/Painel#lancamento/abrirCom	1
 app/qml/SecaoParados.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoParados.qml	estrutura	janela	FocusScope#secao	1
-app/qml/SecaoParados.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/RowLayout[1]/ColumnLayout[1]/Text[1]/TapHandler[1]/onTapped	1
+app/qml/SecaoParados.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/RowLayout#conteudoParado/ColumnLayout[1]/Text[1]/TapHandler[1]/onTapped	1
 app/qml/SecaoParados.qml	membro	avisar	FocusScope#secao/carregarDados	1
 app/qml/SecaoParados.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["rodape",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/rodapeNaLista	1
-app/qml/SecaoParados.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["topo",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/topoNaLista	1
-app/qml/SecaoParados.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["vazio",".","parent","=","topo"]]	FocusScope#secao/topoNaLista	1
 app/qml/SecaoResumo.qml	estrutura	ApplicationWindow.window	FocusScope#secao/property:janela	1
 app/qml/SecaoResumo.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoResumo.qml	membro	abrir	FocusScope#secao/abrir	1
@@ -285,15 +208,9 @@ app/qml/SecaoVendidos.qml	estrutura	janela	FocusScope#secao	1
 app/qml/SecaoVendidos.qml	membro	abrir	FocusScope#secao/ColumnLayout[1]/ListView#lista/property:delegate/Rectangle#linha/TapHandler[1]/onTapped	1
 app/qml/SecaoVendidos.qml	membro	avisar	FocusScope#secao/carregarDados	1
 app/qml/SecaoVendidos.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["rodape",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/rodapeNaLista	1
-app/qml/SecaoVendidos.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["topo",".","parent","=","lista",".","contentItem"]]	FocusScope#secao/topoNaLista	1
-app/qml/SecaoVendidos.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],2,["vazio",".","parent","=","topo"]]	FocusScope#secao/topoNaLista	1
 app/qml/SeguirFoco.qml	nao_suportado	["SeguirFoco s\u00f3 admite obten\u00e7\u00e3o e leitura de foco nas formas previstas",["Window"],16,["seguir",".","rolagem","&&","seguir",".","rolagem",".","Window",".","window","?","seguir",".","rolagem",".","Window",".","window",":","null"]]	Item#seguir/Connections[1]/property:target	1
 app/qml/SeguirFoco.qml	nao_suportado	["SeguirFoco s\u00f3 admite obten\u00e7\u00e3o e leitura de foco nas formas previstas",["Window"],8,["seguir",".","rolagem","&&","seguir",".","rolagem",".","Window",".","window","?","seguir",".","rolagem",".","Window",".","window",":","null"]]	Item#seguir/Connections[1]/property:target	1
-app/qml/SeguirFoco.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],4,["while","(","p","&&","p","!==","f",".","contentItem",")","p","=","p",".","parent"]]	Item#seguir/Connections[1]/onActiveFocusItemChanged	1
-app/qml/Selecao.qml	estrutura	ApplicationWindow.window	ColumnLayout#selecao/ComboBox#combo/MouseArea[1]/property:janela	1
-app/qml/Selecao.qml	estrutura	janela	ColumnLayout#selecao/ComboBox#combo/MouseArea[1]	1
-app/qml/Selecao.qml	estrutura	janela	ColumnLayout#selecao/ComboBox#combo/MouseArea[1]/onClicked	1
-app/qml/Selecao.qml	membro	descartandoCliqueNoMovimento	ColumnLayout#selecao/ComboBox#combo/MouseArea[1]/onClicked	1
+app/qml/SeguirFoco.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["parent"],4,["while","(","p","&&","p","!==","seguir",".","area",")","p","=","p",".","parent"]]	Item#seguir/Connections[1]/onActiveFocusItemChanged	1
 app/qml/TelaBoasVindas.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaBoasVindas.qml	estrutura	janela	FocusScope#tela	1
 app/qml/TelaBoasVindas.qml	membro	atualizarEstado	FocusScope#tela/restaurarCopia	1
@@ -385,11 +302,9 @@ app/qml/TelaCompras.qml	membro	retornandoDeF11	FocusScope#tela/StackView.onActiv
 app/qml/TelaCompras.qml	membro	rolarAteIndice	FocusScope#tela/ColumnLayout[1]/ListView#lista/onCurrentIndexChanged	1
 app/qml/TelaCompras.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaConfiguracoes.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
-app/qml/TelaConfiguracoes.qml	estrutura	alias:j	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[8]/Repeater#listaReferencias/property:delegate/Rectangle#linhaRef/ColumnLayout#conteudoDaFaixa2/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[18]/Text[1]/property:text	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[2]/Nota[2]/property:visible	1
-app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[8]/Repeater#listaReferencias/property:delegate/Rectangle#linhaRef/ColumnLayout#conteudoDaFaixa2/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/Component.onCompleted	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/Timer#esperaDaLista/onTriggered	1
 app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/Timer#esperaDoAlvo/onTriggered	1
@@ -406,11 +321,11 @@ app/qml/TelaConfiguracoes.qml	estrutura	janela	FocusScope#tela/recarregarReferen
 app/qml/TelaConfiguracoes.qml	estrutura	janelaAoSair	FocusScope#tela	1
 app/qml/TelaConfiguracoes.qml	estrutura	janelaAoSair	FocusScope#tela/Component.onCompleted	1
 app/qml/TelaConfiguracoes.qml	membro	abandonarGuia	FocusScope#tela/Component.onDestruction	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/LinhasDaPagina[1]/property:delegate/Rectangle#juntada/ColumnLayout#colunaJuntada/Linha[1]/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater#listaRepetidos/property:delegate/Rectangle#grupo/ColumnLayout#colunaGrupo/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[1]/property:delegate/Rectangle#faixaDaLista6/RowLayout#conteudoDaFaixa6/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[3]/property:delegate/Rectangle#juntada/ColumnLayout#colunaJuntada/Linha[1]/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[4]/property:delegate/Rectangle#faixaDaLista7/RowLayout#conteudoDaFaixa7/Botao[1]/onClicked	1
-app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[5]/property:delegate/Rectangle#grupoPessoas/ColumnLayout#colunaPessoas/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[3]/property:delegate/Rectangle#faixaDaLista7/RowLayout#conteudoDaFaixa7/Botao[1]/onClicked	1
+app/qml/TelaConfiguracoes.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa#faixaCodigos/Repeater[4]/property:delegate/Rectangle#grupoPessoas/ColumnLayout#colunaPessoas/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	atualizarEstado	FocusScope#tela/salvar	1
 app/qml/TelaConfiguracoes.qml	membro	atualizarEstado	FocusScope#tela/salvarComputador	1
 app/qml/TelaConfiguracoes.qml	membro	atualizarEstado	FocusScope#tela/salvarGerente	1
@@ -421,6 +336,7 @@ app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/carregar	1
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/comandoCodigos	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/compensarConflito	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/completarJuncao	1
+app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/dizerErro	1
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/escolherJuncao	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/escolherMovimento	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/gerarConvite	2
@@ -435,10 +351,10 @@ app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/restaurarGuiaNaMesma
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/retirarAprovadosPor	1
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/retirarCaixa	1
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/retirarIdentidade	1
-app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvar	2
-app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvarComputador	2
-app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvarGerente	2
-app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvarSync	3
+app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvar	1
+app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvarComputador	1
+app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvarGerente	1
+app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/salvarSync	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/tentarSyncNovamente	3
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/trocarSenha	2
 app/qml/TelaConfiguracoes.qml	membro	avisar	FocusScope#tela/usarConvite	1
@@ -466,10 +382,7 @@ app/qml/TelaConfiguracoes.qml	membro	comGerente	FocusScope#tela/comecarGuia	1
 app/qml/TelaConfiguracoes.qml	membro	comGerente	FocusScope#tela/escolherSecao	3
 app/qml/TelaConfiguracoes.qml	membro	comGerente	FocusScope#tela/liberar	1
 app/qml/TelaConfiguracoes.qml	membro	comGerenteVarias	FocusScope#tela/entrarSimultaneidade	1
-app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#corpo/Faixa[8]/Repeater#listaReferencias/property:delegate/Rectangle#linhaRef/ColumnLayout#conteudoDaFaixa2/Botao[1]/onClicked	1
 app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/Component.onCompleted	1
-app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/resolverConflito	1
-app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/retirarCaixa	1
 app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/sair	1
 app/qml/TelaConfiguracoes.qml	membro	concluirGuia	FocusScope#tela/salvar	1
 app/qml/TelaConfiguracoes.qml	membro	confirmar	FocusScope#tela/aprovarEsteComputador	1
@@ -488,7 +401,6 @@ app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/carregarCaixas	3
 app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/carregarMudancas	3
 app/qml/TelaConfiguracoes.qml	membro	estado	FocusScope#tela/salvarGerente	2
 app/qml/TelaConfiguracoes.qml	membro	guiaAcender	FocusScope#tela/reacenderGuia	1
-app/qml/TelaConfiguracoes.qml	membro	guiaAtiva	FocusScope#tela/resolverConflito	2
 app/qml/TelaConfiguracoes.qml	membro	guiaAtualizarRegistro	FocusScope#tela/_conferirRegistroDaGuia	2
 app/qml/TelaConfiguracoes.qml	membro	guiaDestacar	FocusScope#tela/comecarGuia	1
 app/qml/TelaConfiguracoes.qml	membro	guiaDestacar	FocusScope#tela/destacarCampoDaGuia	1
@@ -535,7 +447,7 @@ app/qml/TelaEntrar.qml	estrutura	janela	FocusScope#tela/mostrarSenha	1
 app/qml/TelaEntrar.qml	membro	entrou	FocusScope#tela/entrar	1
 app/qml/TelaEntrar.qml	membro	estado	FocusScope#tela/Flickable#rolagem/ColumnLayout#coluna/ColumnLayout[1]/Nota[1]/property:text	3
 app/qml/TelaEntrar.qml	membro	rolarSuave	FocusScope#tela/mostrarSenha	2
-app/qml/TelaEntrar.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],4,["Api",".","chamarAperto","(","tela",",","\"entrar\"",",","{","id",":","usuarios","[","escolhido","]",".","id",",","senha",":","senha",".","texto","}",",","r","=>","{","if","(","r",".","ok",")","{","janela",".","entrou","(",")","}","else","{","senha",".","erro","=","r",".","erro","senha",".","focarSempre","(",")","}","}",")"]]	FocusScope#tela/entrar	1
+app/qml/TelaEntrar.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],4,["Api",".","chamarAperto","(","tela",",","\"entrar\"",",","{","id",":","usuarios","[","escolhido","]",".","id",",","senha",":","senha",".","texto","}",",","r","=>","{","if","(","r",".","ok",")","{","janela",".","entrou","(","r",".","dados",")","}","else","{","senha",".","erro","=","r",".","erro","senha",".","focarSempre","(",")","}","}",")"]]	FocusScope#tela/entrar	1
 app/qml/TelaEstoque.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaEstoque.qml	estrutura	janela	FocusScope#tela	1
 app/qml/TelaEstoque.qml	estrutura	janela	FocusScope#tela/StackView.onActivated	1
@@ -546,7 +458,7 @@ app/qml/TelaEstoque.qml	membro	substituir	FocusScope#tela/ColumnLayout[1]/Pilula
 app/qml/TelaEstoque.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaEtiquetas.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaEtiquetas.qml	estrutura	janela	FocusScope#tela	1
-app/qml/TelaEtiquetas.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/RowLayout[1]/Flickable[1]/ColumnLayout#lado/Faixa[3]/Rectangle#previa/ColumnLayout[1]/Text[1]/property:text	1
+app/qml/TelaEtiquetas.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/RowLayout[1]/Flickable#rolagemDaFolha/ColumnLayout#lado/Faixa[3]/Rectangle#previa/ColumnLayout[1]/Text[1]/property:text	1
 app/qml/TelaEtiquetas.qml	estrutura	janela	FocusScope#tela/RascunhoDaTela#rascunho	1
 app/qml/TelaEtiquetas.qml	estrutura	janela	FocusScope#tela/RascunhoDaTela#rascunho/property:janela	1
 app/qml/TelaEtiquetas.qml	estrutura	janela	FocusScope#tela/StackView.onActivated	1
@@ -555,7 +467,7 @@ app/qml/TelaEtiquetas.qml	membro	abrir	FocusScope#tela/verDuplicatas	1
 app/qml/TelaEtiquetas.qml	membro	avisar	FocusScope#tela/adicionar	2
 app/qml/TelaEtiquetas.qml	membro	avisar	FocusScope#tela/imprimir	2
 app/qml/TelaEtiquetas.qml	membro	avisar	FocusScope#tela/reconferirBloqueadas	1
-app/qml/TelaEtiquetas.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/RowLayout[1]/Flickable[1]/ColumnLayout#lado/Faixa[3]/Rectangle#previa/ColumnLayout[1]/Text[1]/property:text	1
+app/qml/TelaEtiquetas.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/RowLayout[1]/Flickable#rolagemDaFolha/ColumnLayout#lado/Faixa[3]/Rectangle#previa/ColumnLayout[1]/Text[1]/property:text	1
 app/qml/TelaEtiquetas.qml	membro	retornandoDeF11	FocusScope#tela/StackView.onActivated	1
 app/qml/TelaEtiquetas.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["janela"],2,["tela",".","janela"]]	FocusScope#tela/RascunhoDaTela#rascunho/property:janela	1
 app/qml/TelaFinanceiro.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
@@ -589,29 +501,17 @@ app/qml/TelaFiscal.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaFiscal.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],12,["if","(","tela",".","janela",")","tela",".","janela",".","encerrarValidacaoProgressiva","(","tela",")"]]	FocusScope#tela/property:ListaPecas/ColumnLayout#listaPecas/Repeater[1]/property:delegate/Rectangle#faixaDaLista/TapHandler[1]/onTapped	1
 app/qml/TelaInicio.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaInicio.qml	estrutura	janela	FocusScope#tela	1
-app/qml/TelaInicio.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/ColumnLayout[1]/GridLayout[1]/ColumnLayout[1]/Nota[1]/property:text	1
-app/qml/TelaInicio.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/ColumnLayout[1]/GridLayout[1]/ColumnLayout[1]/Titulo#saudacao/property:text	1
-app/qml/TelaInicio.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/ColumnLayout[1]/GridLayout[1]/ColumnLayout[2]/Rotulo[1]/property:text	1
 app/qml/TelaInicio.qml	estrutura	janela	FocusScope#tela/property:avisoQueda	1
-app/qml/TelaInicio.qml	estrutura	janela	FocusScope#tela/property:rascunhosGuardados	1
-app/qml/TelaInicio.qml	membro	abrir	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/GridLayout[1]/CartaoFuncao[1]/onAbrir	1
 app/qml/TelaInicio.qml	membro	abrir	FocusScope#tela/abrirAviso	10
-app/qml/TelaInicio.qml	membro	abrir	FocusScope#tela/buscar	1
 app/qml/TelaInicio.qml	membro	abrir	FocusScope#tela/resolverAviso	1
-app/qml/TelaInicio.qml	membro	abrirFuncao	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/GridLayout[1]/Repeater[1]/property:delegate/CartaoFuncao[1]/onAbrir	1
 app/qml/TelaInicio.qml	membro	abrirFuncao	FocusScope#tela/abrirAviso	1
 app/qml/TelaInicio.qml	membro	avisar	FocusScope#tela/desfazerLoteDoAviso	4
 app/qml/TelaInicio.qml	membro	avisar	FocusScope#tela/esconderAviso	1
-app/qml/TelaInicio.qml	membro	avisar	FocusScope#tela/fixar	1
 app/qml/TelaInicio.qml	membro	avisar	FocusScope#tela/minimizarAviso	1
 app/qml/TelaInicio.qml	membro	avisar	FocusScope#tela/resolverAviso	1
 app/qml/TelaInicio.qml	membro	avisarVersoesConcorrentes	FocusScope#tela/carregar	1
 app/qml/TelaInicio.qml	membro	chamarGerente	FocusScope#tela/desfazerLoteDoAviso	1
 app/qml/TelaInicio.qml	membro	confirmarComManter	FocusScope#tela/desfazerLoteDoAviso	1
-app/qml/TelaInicio.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/ColumnLayout[1]/GridLayout[1]/ColumnLayout[1]/Nota[1]/property:text	2
-app/qml/TelaInicio.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/ColumnLayout[1]/GridLayout[1]/ColumnLayout[1]/Titulo#saudacao/property:text	2
-app/qml/TelaInicio.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/ColumnLayout[1]/GridLayout[1]/ColumnLayout[2]/Rotulo[1]/property:text	2
-app/qml/TelaInicio.qml	membro	estado	FocusScope#tela/property:rascunhosGuardados	2
 app/qml/TelaInicio.qml	membro	guiar	FocusScope#tela/abrirAviso	1
 app/qml/TelaInicio.qml	membro	quedaConferida	FocusScope#tela/carregar	2
 app/qml/TelaInicio.qml	membro	rascunhosDaQueda	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/Faixa#faixaContinuarTrabalho/RowLayout[1]/Botao[2]/onClicked	1
@@ -763,17 +663,12 @@ app/qml/TelaPendenciasXml.qml	membro	avisar	FocusScope#tela/tratarErroDoLote	1
 app/qml/TelaPendenciasXml.qml	membro	chamarGerente	FocusScope#tela/carregarAgora	1
 app/qml/TelaPendenciasXml.qml	membro	chamarGerente	FocusScope#tela/desfazer	1
 app/qml/TelaPendenciasXml.qml	membro	chamarGerente	FocusScope#tela/gravarEscolha	1
-app/qml/TelaPendenciasXml.qml	membro	chamarGerenteDemorado	FocusScope#tela/cadastrar	1
+app/qml/TelaPendenciasXml.qml	membro	chamarGerenteDemorado	FocusScope#tela/gravarNovas	1
 app/qml/TelaPendenciasXml.qml	membro	confirmar	FocusScope#tela/sairDoAssistente	1
 app/qml/TelaPendenciasXml.qml	membro	confirmarComManter	FocusScope#tela/desfazer	1
-app/qml/TelaPendenciasXml.qml	membro	estado	FocusScope#tela/Component#paginaNovas/ColumnLayout#colNovas/Item[1]/SuperficieCartao[1]/ColumnLayout#barra/Nota[2]/property:visible	2
-app/qml/TelaPendenciasXml.qml	membro	guiar	FocusScope#tela/Component#paginaTriagem/Flickable#rolagemTri/ColumnLayout#colTri/Faixa#faixaGerente/Botao[1]/onClicked	1
-app/qml/TelaPendenciasXml.qml	membro	podeGerente	FocusScope#tela/Component#paginaTriagem/Flickable#rolagemTri/ColumnLayout#colTri/Faixa#faixaGerente/property:pode	1
+app/qml/TelaPendenciasXml.qml	membro	estado	FocusScope#tela/Component#paginaNovas/ColumnLayout#colNovas/property:gerente	1
 app/qml/TelaPendenciasXml.qml	membro	voltar	FocusScope#tela/sairDoAssistente	2
 app/qml/TelaPendenciasXml.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["janela"],2,["tela",".","janela"]]	FocusScope#tela/RascunhoDaTela#rascunho/property:janela	1
-app/qml/TelaPendenciasXml.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],0,["tela"]]	FocusScope#tela/property:botaoCadastrar	1
-app/qml/TelaPendenciasXml.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],0,["tela"]]	FocusScope#tela/property:botaoDepois	1
-app/qml/TelaPendenciasXml.qml	nao_suportado	["valor de raiz fora de acesso, c\u00f3pia simples ou teste de exist\u00eancia",["tela#tela"],0,["tela"]]	FocusScope#tela/property:filtrosNovas	1
 app/qml/TelaPessoa.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaPessoa.qml	estrutura	janela	FocusScope#tela	1
 app/qml/TelaPessoa.qml	estrutura	janela	FocusScope#tela/StackView.onActivated	1
@@ -819,22 +714,22 @@ app/qml/TelaPessoas.qml	membro	substituir	FocusScope#tela/ColumnLayout[1]/Pilula
 app/qml/TelaPessoas.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaRascunhos.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaRascunhos.qml	estrutura	janela	FocusScope#tela	1
-app/qml/TelaRascunhos.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/ColumnLayout[1]/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/property:visible	1
+app/qml/TelaRascunhos.qml	estrutura	janela	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/ColumnLayout[1]/LinhasDaPagina[1]/property:delegate/RowLayout[1]/Botao[1]/property:visible	1
 app/qml/TelaRascunhos.qml	membro	avisar	FocusScope#tela/carregar	1
 app/qml/TelaRascunhos.qml	membro	avisar	FocusScope#tela/descartarMeuTrabalho	2
 app/qml/TelaRascunhos.qml	membro	avisar	FocusScope#tela/descartarTrabalhoDeDesativado	2
 app/qml/TelaRascunhos.qml	membro	avisarVersoesConcorrentes	FocusScope#tela/carregar	1
 app/qml/TelaRascunhos.qml	membro	chamarGerente	FocusScope#tela/descartarTrabalhoDeDesativado	1
 app/qml/TelaRascunhos.qml	membro	confirmar	FocusScope#tela/descartarMeuTrabalho	1
-app/qml/TelaRascunhos.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/ColumnLayout[1]/Repeater[1]/property:delegate/RowLayout[1]/Botao[1]/property:visible	2
-app/qml/TelaRascunhos.qml	membro	retomarTrabalho	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/Repeater[1]/property:delegate/Rectangle#linhaMeuTrabalho/GridLayout#mioloMeuTrabalho/Flow[1]/Botao[1]/onClicked	1
+app/qml/TelaRascunhos.qml	membro	estado	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/ColumnLayout[1]/LinhasDaPagina[1]/property:delegate/RowLayout[1]/Botao[1]/property:visible	2
+app/qml/TelaRascunhos.qml	membro	retomarTrabalho	FocusScope#tela/ColumnLayout[1]/Flickable#rolagem/ColumnLayout#coluna/LinhasDaPagina[1]/property:delegate/Rectangle#linhaMeuTrabalho/GridLayout#mioloMeuTrabalho/Flow[1]/Botao[1]/onClicked	1
 app/qml/TelaRascunhos.qml	membro	retomarTrabalhoDesativado	FocusScope#tela/abrirTrabalhoDeDesativado	1
 app/qml/TelaRascunhos.qml	membro	voltar	FocusScope#tela/aoEsc	1
 app/qml/TelaReceber.qml	estrutura	ApplicationWindow.window	FocusScope#tela/property:janela	1
 app/qml/TelaReceber.qml	estrutura	janela	FocusScope#tela	1
 app/qml/TelaReceber.qml	estrutura	janela	FocusScope#tela/Painel#pagar/property:contentItem/ColumnLayout[1]/Flickable#rolagemPagar/mostrarFim	1
 app/qml/TelaReceber.qml	estrutura	janela	FocusScope#tela/aoAtivar	1
-app/qml/TelaReceber.qml	membro	abrir	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/LinhaParcela[1]/onAbrirVenda	1
+app/qml/TelaReceber.qml	membro	abrir	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/Loader#linhaDaConta/Component#umaParcela/LinhaParcela[1]/onAbrirVenda	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/Painel#lancar/salvar	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/abrirCliente	2
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/abrirPagamento	1
@@ -842,9 +737,9 @@ app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/carregarConta	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/carregarPainel	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/encerrarRascunhoVazio	1
 app/qml/TelaReceber.qml	membro	avisar	FocusScope#tela/imprimir	2
-app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:delegate/LinhaParcela[1]/onCancelar	1
-app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/RowLayout[1]/SuperficieCartao[1]/ColumnLayout#colunaDaConta/ListView#listaParcelas/property:footer/ColumnLayout[1]/Repeater[1]/property:delegate/Rectangle#faixaDaLista/RowLayout[1]/Botao[2]/onClicked	1
 app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/concluirRascunho	1
+app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/estornarPagamento	1
+app/qml/TelaReceber.qml	membro	chamarGerente	FocusScope#tela/tirarDivida	1
 app/qml/TelaReceber.qml	membro	confirmar	FocusScope#tela/Flickable#rolagemDaTela/ColumnLayout#corpoDaTela/Pilulas[1]/onEscolhido	1
 app/qml/TelaReceber.qml	membro	confirmarDescarteOuAnotar	FocusScope#tela/aoEsc	1
 app/qml/TelaReceber.qml	membro	confirmarSaidaTrabalhoDesativado	FocusScope#tela/aoEsc	1

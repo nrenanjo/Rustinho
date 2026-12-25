@@ -27,7 +27,7 @@ deixou sem prova de tela.
 - G1f (T023; parecer 116, M-2 e M-3): o Caio (caixa) libera as Configurações, muda "Cancelar venda" na parte Gerente e
   salva: a senha da ação é pedida uma vez só (sem o PedirGerente de novo), a janelinha da ação mostra a lista quando o
   núcleo pede o nome e, com a Elisa, salva. Precisa do núcleo do lote 3 (PQ-3): com o núcleo de `3deaa9a` reprova.
-- G3b (T023, §3.1): com 0 mudanças, a nota de Configurações › Loja diz que a conta continua entrando (sem "sair").
+- G3b (T023, §3.1; 017): com 0 mudanças, a nota de Configurações › Loja diz que a conta continua entrando e ainda pode sair.
 - G4: zero TypeError/ReferenceError nos registros.
 
 Decisão (emenda do parecer 87, B-1): a conta da "última mudança" e o N = 0 são montados pelo núcleo (cerca de 20
@@ -118,11 +118,12 @@ def campo_recebeu(rr, texto, prazo=5):
         if time.time() >= fim:
             return False
         time.sleep(0.3)
-# T023 (§3.1; parecer 115, M-5): sem prometer "sair" (fase C); os mesmos textos em Usuários e em Configurações.
+# T023 (§3.1; parecer 115, M-5): os mesmos textos em Usuários e em Configurações; 017: com 0 mudanças, as duas saídas valem.
 ULTIMA = ("Esta é a última mudança desta conta. Depois dela, não dará mais para trocar a senha nem criar gerentes com "
           "ela, mas a conta continua entrando normalmente.")
 SEM_MUDANCAS_CONFIG = ("Esta conta de gerente já usou todas as mudanças: a senha não pode mais ser trocada nem dá para "
-                       "criar gerentes com ela. A conta continua entrando normalmente.")
+                       "criar gerentes com ela. A conta continua entrando normalmente, e você ainda pode deixar "
+                       "de ser gerente ou sair da loja.")
 PODE_UM = "Você ainda pode criar 1 gerente."
 CHAVE_COMPRA = "35261011222333000181550010000123451000000014"
 PROTOCOLO_COMPRA = "135260000000001"
@@ -630,8 +631,8 @@ def sem_mudancas(fotos, logs, conferir):
                  f"'Tornar gerente' à vista {tornar}; notaPodeCriar {nota!r}")
     finally:
         rr.fechar()
-    # G3b (T023, §3.1 e §3.2 item 6): em Configurações › Loja, a nota das mudanças com 0 diz só o que a Beta faz (a
-    # conta continua entrando; sair da loja é da fase C), numa frase só.
+    # G3b (T023, §3.1 e §3.2 item 6): em Configurações › Loja, a nota das mudanças com 0 diz o que a conta ainda faz
+    # (entrar e sair), numa frase só.
     rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "loja"}, fotos, "t022_g3_configuracoes")
     logs.append(rr.saida)
     try:
@@ -640,7 +641,7 @@ def sem_mudancas(fotos, logs, conferir):
         t = d.esperar(rr, lambda x: tem_geo(x, "mudancasRestantes"), 10)
         rr.foto("-1-loja")
         nota = texto_de(t, "mudancasRestantes")
-        conferir("G3b", "em Configurações › Loja, com 0 mudanças, a nota diz que a conta continua entrando (sem 'sair')",
+        conferir("G3b", "em Configurações › Loja, com 0 mudanças, a nota diz que a conta continua entrando e ainda pode sair",
                  nota == SEM_MUDANCAS_CONFIG, f"mudancasRestantes {nota!r}")
     finally:
         rr.fechar()

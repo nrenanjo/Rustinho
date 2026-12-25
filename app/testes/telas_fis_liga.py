@@ -91,7 +91,7 @@ def main():
             r.entrar("Bia")
             time.sleep(2)
             tudo_certo &= conferir("FIS-CAT: o Fiscal pede a senha do gerente a quem não é gerente", r.foto("-pede"),
-                                   r.textos(), tem=["só o gerente pode"])
+                                   r.textos(), tem=["autorize a consulta"])
             digitar(SENHA["Ana"])
             time.sleep(2.5)
             tudo_certo &= conferir("FIS-LIGA: a Bia consulta o Fiscal, mas não vê o seletor", r.foto("-fiscal"),

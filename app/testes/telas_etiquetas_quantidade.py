@@ -14,6 +14,10 @@ outros testes das telas, em Etiquetas com a peça "Filtro de óleo", e confere:
       fica desligado). Com o atalho antigo, o F2 mostrava "Escolha as peças
       e quantas etiquetas de cada." (este item falha no código antigo).
   Q4. Nenhum TypeError/ReferenceError nos registros.
+  Q5. (019, 11o) "2.500" vale 2.500: fica no campo, e o topo e o botão
+      mostram 2.500. Antes, o campo parava em 3 algarismos.
+  Q6. (019, 11o) Acima de 5.000, a tela avisa, o que foi digitado fica no
+      campo e o F2 não imprime.
 
     python3 app/testes/telas_etiquetas_quantidade.py [pasta para as fotos]
 
@@ -82,6 +86,27 @@ def main():
             todos = [t for _, _, t in textos]
             res.conferir("Q2 o total acompanha (12 etiquetas)", any(t.startswith("12 etiquetas") for t in todos),
                          f"{[t for t in todos if 'etiqueta' in t][:4]}")
+            def digitar(texto):
+                base.xdo("key", "ctrl+a")
+                base.xdo("type", "--delay", "120", texto)
+                time.sleep(0.8)
+                textos = [(x, y, t) for x, y, t in rr.textos() if not t.startswith(("GEO:", "RET:", "TOQUE:"))]
+                return [t for x, y, t in textos if u.dentro(x, y, caixa)], [t for _, _, t in textos]
+
+            dentro, todos = digitar("2.500")
+            foto = rr.foto("-2500")
+            res.conferir("Q5 \"2.500\" vale 2.500 no campo, no topo e no botão",
+                         "2.500" in dentro and any(t.startswith("2.500 etiquetas") for t in todos)
+                         and "Imprimir (2.500)" in todos, f"no campo: {dentro}; foto {foto}")
+            dentro, todos = digitar("5.001")
+            base.xdo("key", "F2")
+            time.sleep(2)
+            depois = [t for _, _, t in rr.textos() if not t.startswith(("GEO:", "RET:", "TOQUE:"))]
+            foto = rr.foto("-5001")
+            novos = [t for t in depois if t not in todos and not t.startswith("Guardado às")]
+            res.conferir("Q6 acima de 5.000 avisa, não apaga o digitado e o F2 não imprime",
+                         "5.001" in dentro and any(t.startswith("Cada impressão leva até 5.000 etiquetas.") for t in todos)
+                         and "Imprimir" in todos and not novos, f"no campo: {dentro}; novos: {novos[:5]}; foto {foto}")
             # Quantidade 0: imprimir desligado e F2 sem efeito.
             base.xdo("key", "ctrl+a")
             base.xdo("type", "--delay", "80", "0")

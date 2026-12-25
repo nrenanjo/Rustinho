@@ -8,6 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 
 use crate::erro::{Erro, Resultado};
+use crate::troca::protocolo4::substituta;
 use crate::{auditoria, fiscal, numeros, pagar, tempo};
 
 #[derive(Debug, Serialize)]
@@ -100,6 +101,14 @@ fn periodo(conn: &Connection, de: &str, ate: &str) -> Resultado<(String, String)
     Ok((de, ate))
 }
 
+/// R23 (DP-22, decisão do proprietário de 25/11/2026): a devolução `d` feita depois de fechada a comissão da venda `v`
+/// (um fechamento ativo que cobre o dia da venda, feito antes da devolução) não muda o período fechado: ela desconta no
+/// período em que foi feita. As outras devoluções descontam no período da venda, como sempre. Desfeito o fechamento, a
+/// devolução volta ao período da venda.
+const DEPOIS_DO_FECHAMENTO: &str = "EXISTS (SELECT 1 FROM comissao_fechamento f
+          WHERE f.usuario_id = v.vendedor_id AND f.cancelado_em IS NULL
+            AND date(v.criado_em, 'localtime') BETWEEN f.de AND f.ate AND f.criado_em <= d.criado_em)";
+
 /// (vendas, vendido, comissão) de um vendedor no período.
 fn calcular(
     conn: &Connection,
@@ -108,13 +117,6 @@ fn calcular(
     de: &str,
     ate: &str,
 ) -> Resultado<(i64, i64, i64)> {
-    // R23 (DP-22, decisão do proprietário de 25/11/2026): a devolução feita depois de fechada a comissão da venda
-    // (um fechamento ativo que cobre o dia da venda, feito antes da devolução) não muda o período fechado: ela
-    // desconta no período em que foi feita (a segunda consulta, abaixo). As outras devoluções descontam no
-    // período da venda, como sempre. Desfeito o fechamento, a devolução volta ao período da venda.
-    const DEPOIS_DO_FECHAMENTO: &str = "EXISTS (SELECT 1 FROM comissao_fechamento f
-              WHERE f.usuario_id = v.vendedor_id AND f.cancelado_em IS NULL
-                AND date(v.criado_em, 'localtime') BETWEEN f.de AND f.ate AND f.criado_em <= d.criado_em)";
     let mut c = conn.prepare_cached(&format!(
         "SELECT v.id, (SELECT COALESCE(SUM(i2.total), 0) FROM venda_item i2 WHERE i2.venda_id = v.id),
                 v.total, i.total, i.comissao,
@@ -175,6 +177,111 @@ fn calcular(
     Ok((vendas.len() as i64, vendido, comissao))
 }
 
+/// Antes de fechar: as devoluções que descontam neste período (as mesmas de [`calcular`]) chegaram inteiras. A troca de
+/// dados traz a devolução antes dos itens; com uma pela metade, a comissão sairia sem o desconto, ficaria gravada assim
+/// numa conta a pagar, e o desconto não voltaria em período nenhum (a devolução é de antes do fechamento).
+fn exigir_devolucoes_inteiras(conn: &Connection, vendedor_id: &str, de: &str, ate: &str) -> Resultado<()> {
+    let achada: Option<(i64, String, i64, String, String)> = conn
+        .query_row(
+            &format!(
+                "SELECT numero, caixa_nome, venda, dia_venda, dia FROM (
+                    SELECT d.numero, d.caixa_nome, v.numero AS venda, date(v.criado_em, 'localtime') AS dia_venda,
+                           CASE WHEN {DEPOIS_DO_FECHAMENTO} THEN date(d.criado_em, 'localtime')
+                                ELSE date(v.criado_em, 'localtime') END AS dia
+                      FROM devolucao d JOIN venda v ON v.id = d.venda_id
+                     WHERE d.cancelado_em IS NULL AND v.tipo = 'venda' AND v.situacao = 'concluida'
+                       AND v.vendedor_id = ?1 AND d.id IN ({}))
+                  WHERE dia BETWEEN ?2 AND ?3 ORDER BY dia LIMIT 1",
+                crate::sync::DEVOLUCOES_PELA_METADE
+            ),
+            params![vendedor_id, de, ate],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
+        )
+        .optional()?;
+    let Some((numero, caixa, venda, dia_venda, dia)) = achada else { return Ok(()) };
+    Err(Erro::validacao(format!(
+        "A devolução {numero} ({caixa}), da venda {venda} de {}, ainda está chegando de outro computador, e a comissão \
+         sairia errada. Nada foi fechado. Deixe os computadores ligados na mesma rede e tente de novo daqui a pouco, ou \
+         feche um período sem o dia {}.",
+        fiscal::data_br(&dia_venda),
+        fiscal::data_br(&dia)
+    )))
+}
+
+/// O mesmo com as devoluções que a troca de dados ainda guarda sem mostrar, porque não chegaram inteiras ou não puderam
+/// entrar (`sync::chegadas`): a comissão sairia sem o desconto delas. As das vendas do período, e as que foram feitas nele
+/// de uma venda cuja comissão já fechou (na dúvida de quando, contam).
+fn exigir_devolucoes_que_chegam(conn: &Connection, vendedor_id: &str, de: &str, ate: &str) -> Resultado<()> {
+    use crate::sync::Chegada;
+    let vendas: Vec<(String, i64, String)> = conn
+        .prepare(
+            "SELECT id, numero, dia FROM (
+                SELECT v.id, v.numero, v.vendedor_id, date(v.criado_em, 'localtime') AS dia FROM venda v
+                 WHERE v.tipo = 'venda' AND v.situacao = 'concluida' AND v.vendedor_id = ?1) x
+              WHERE (dia BETWEEN ?2 AND ?3
+                     OR EXISTS (SELECT 1 FROM comissao_fechamento f WHERE f.usuario_id = x.vendedor_id
+                                 AND f.cancelado_em IS NULL AND x.dia BETWEEN f.de AND f.ate))
+                AND EXISTS (SELECT 1 FROM trabalho_conclusao c
+                             WHERE c.id >= 'doc-' || x.id || '-' AND c.id < 'doc-' || x.id || '-~')
+              ORDER BY dia",
+        )?
+        .query_map(params![vendedor_id, de, ate], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (venda, numero, dia) in vendas {
+        // A venda que está sendo cancelada, ou com uma devolução que está sendo desfeita, também muda a comissão do período.
+        if (de..=ate).contains(&dia.as_str()) {
+            let cancelada = crate::devolucoes::JA_CANCELADA.aviso(conn, &venda)?;
+            let aviso =
+                cancelada.map_or_else(|| crate::devolucoes::desfeita_em_outro(conn, &venda), |a| Ok(Some(a)))?;
+            if let Some(aviso) = aviso {
+                return Err(Erro::validacao(format!(
+                    "Por causa da venda {numero}, de {}, a comissão sairia errada. Nada foi fechado. {aviso}",
+                    fiscal::data_br(&dia)
+                )));
+            }
+        }
+        for crate::sync::Feita { operacao: op, comando, chegada } in crate::sync::chegadas(conn, &venda)? {
+            if comando != "devolucao_gravar" || matches!(chegada, Chegada::Nada | Chegada::Arquivada | Chegada::Entrou)
+            {
+                continue;
+            }
+            if !(de..=ate).contains(&dia.as_str()) {
+                let feitas = crate::sync::guardadas(conn, &op, "devolucao")?;
+                let fora = |d: &serde_json::Value| -> Resultado<bool> {
+                    Ok(conn
+                        .query_row(
+                            "SELECT date(?1, 'localtime') NOT BETWEEN ?2 AND ?3",
+                            params![d["criado_em"].as_str(), de, ate],
+                            |l| l.get::<_, Option<bool>>(0),
+                        )?
+                        .unwrap_or(false))
+                };
+                if !feitas.is_empty() && feitas.iter().map(fora).collect::<Resultado<Vec<_>>>()?.into_iter().all(|x| x)
+                {
+                    continue;
+                }
+            }
+            let onde =
+                format!("Uma devolução da venda {numero}, de {}, feita em outro computador,", fiscal::data_br(&dia));
+            return Err(Erro::validacao(match chegada {
+                Chegada::Chegando => format!(
+                    "{onde} ainda está chegando, e a comissão sairia errada. Nada foi fechado. Deixe os computadores \
+                     ligados na mesma rede e tente de novo daqui a pouco."
+                ),
+                Chegada::NaoEntrou => format!(
+                    "{onde} não pôde entrar aqui, e a comissão sairia errada. Nada foi fechado. Nos outros computadores \
+                     ela vale: feche esta comissão por lá."
+                ),
+                _ => format!(
+                    "{onde} ainda não entrou inteira aqui, e a comissão sairia errada. Nada foi fechado. O gerente vê o \
+                     que fazer em Configurações › Caixas da loja, nas pendências da troca de dados."
+                ),
+            }));
+        }
+    }
+    Ok(())
+}
+
 /// O fechamento que já cobre o período: (id, de, até).
 fn ja_fechado(conn: &Connection, usuario_id: &str, de: &str, ate: &str) -> Resultado<Option<(String, String, String)>> {
     Ok(conn
@@ -207,6 +314,8 @@ pub fn relatorio(conn: &Connection, de: &str, ate: &str) -> Resultado<Relatorio>
     )?;
     let usuarios: Vec<(String, String, Option<i64>)> =
         c.query_map(params![de, ate], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?.collect::<Result<_, _>>()?;
+    // 017 (T008; v2.1, N-7): o nome de quem saiu pode estar com outro cadastro: a lista diz qual é qual.
+    let sairam = substituta::quem_saiu(conn);
     let mut vendedores = Vec::new();
     let mut total = 0;
     for (id, nome, padrao) in usuarios {
@@ -216,8 +325,8 @@ pub fn relatorio(conn: &Connection, de: &str, ate: &str) -> Resultado<Relatorio>
             .unwrap_or_default();
         total += comissao;
         vendedores.push(Vendedor {
+            nome: substituta::nome_na_lista(&nome, sairam.contains(&id)),
             usuario_id: id,
-            nome,
             percentual: padrao.map(numeros::escrever_percentual).unwrap_or_default(),
             vendas,
             vendido: numeros::escrever_dinheiro(vendido),
@@ -230,7 +339,7 @@ pub fn relatorio(conn: &Connection, de: &str, ate: &str) -> Resultado<Relatorio>
     let mut c = conn.prepare(
         "SELECT f.id, u.nome, f.de, f.ate, f.vendas, f.total_vendido, f.valor, f.criado_em,
                 COALESCE((SELECT pago > 0 FROM conta_pagar_saldo WHERE id = f.conta_pagar_id), 0),
-                f.cancelado_em IS NOT NULL, COALESCE(f.conta_pagar_id, '')
+                f.cancelado_em IS NOT NULL, COALESCE(f.conta_pagar_id, ''), f.usuario_id
            FROM comissao_fechamento f JOIN usuario u ON u.id = f.usuario_id
           ORDER BY f.criado_em DESC LIMIT 30",
     )?;
@@ -240,7 +349,7 @@ pub fn relatorio(conn: &Connection, de: &str, ate: &str) -> Resultado<Relatorio>
             let ate: String = l.get(3)?;
             Ok(Fechamento {
                 id: l.get(0)?,
-                nome: l.get(1)?,
+                nome: substituta::nome_na_lista(&l.get::<_, String>(1)?, sairam.contains(&l.get::<_, String>(11)?)),
                 periodo: format!("{} a {}", fiscal::data_br(&de), fiscal::data_br(&ate)),
                 vendas: l.get(4)?,
                 vendido: numeros::escrever_dinheiro(l.get(5)?),
@@ -297,6 +406,9 @@ pub fn fechar(
             ),
         ));
     }
+    crate::sync::exigir_vendas_inteiras(conn, dispositivo, vendedor_id, &de, &ate)?;
+    exigir_devolucoes_inteiras(conn, vendedor_id, &de, &ate)?;
+    exigir_devolucoes_que_chegam(conn, vendedor_id, &de, &ate)?;
     let (vendas, vendido, comissao) = calcular(conn, vendedor_id, padrao, &de, &ate)?;
     if comissao < 0 {
         // R23: as devoluções deste período (de vendas com a comissão já fechada) passam da comissão dele.
@@ -398,8 +510,15 @@ pub fn reabrir(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str)
         )));
     }
     if let Some(c) = conta {
-        let cancelada: Option<String> =
-            conn.query_row("SELECT cancelado_em FROM conta_pagar WHERE id = ?1", [&c], |l| l.get(0))?;
+        let cancelada: Option<String> = conn
+            .query_row("SELECT cancelado_em FROM conta_pagar WHERE id = ?1", [&c], |l| l.get(0))
+            .optional()?
+            .ok_or_else(|| {
+                Erro::validacao(
+                    "A conta a pagar desta comissão ainda está chegando de outro computador. Nada foi mudado. Deixe os \
+                     computadores ligados na mesma rede e tente de novo daqui a pouco.",
+                )
+            })?;
         if cancelada.is_none() {
             pagar::cancelar(conn, dispositivo, usuario_id, &c, "Fechamento de comissão desfeito").map_err(
                 |e| match e {

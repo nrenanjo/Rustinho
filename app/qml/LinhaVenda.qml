@@ -12,6 +12,9 @@ Rectangle {
     // Orçamentos, não).
     property bool discreto: false
 
+    // Também na janela média do Caixa, em que a lista divide a largura com o resumo.
+    readonly property bool estreita: Tema.estreito || width < 480
+
     signal abrir()
 
     readonly property bool par: (indice + 1) % 2 === 0
@@ -25,13 +28,13 @@ Rectangle {
     radius: Tema.raio
     color: atual ? Tema.atual : sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
     palette.window: Tema.superficie(color)
-    implicitHeight: Tema.estreito ? 66 : 62
+    implicitHeight: linha.estreita ? 66 : 62
 
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: Tema.estreito ? 12 : 18
-        anchors.rightMargin: Tema.estreito ? 12 : 20
-        spacing: Tema.estreito ? 10 : 16
+        anchors.leftMargin: linha.estreita ? 12 : 18
+        anchors.rightMargin: linha.estreita ? 12 : 20
+        spacing: linha.estreita ? 10 : 16
         // A cancelada fica um pouco desbotada, mas legível nos três temas (4,5:1; com 0,55 caía a 2,5:1); o selo
         // "Cancelada" é o que diz (BUG-20261208-L5CO).
 
@@ -41,11 +44,11 @@ Rectangle {
             color: linha.atual ? Tema.tintaAtual : Tema.douradoDaFaixa(linha.par)
             font.family: Tema.titulo
             font.weight: Font.Bold
-            font.pixelSize: Tema.estreito ? 22 : 26
-            Layout.preferredWidth: Tema.estreito ? -1 : 54
+            font.pixelSize: linha.estreita ? 22 : 26
+            Layout.preferredWidth: linha.estreita ? -1 : 54
         }
         Text {
-            visible: !Tema.estreito
+            visible: !linha.estreita
             text: Qt.formatDateTime(new Date(linha.item.criadoEm), "dd/MM HH:mm")
             textFormat: Text.PlainText
             color: linha.corSuave
@@ -67,7 +70,7 @@ Rectangle {
                 Layout.fillWidth: true
             }
             Text {
-                text: [Tema.estreito ? Qt.formatDateTime(new Date(linha.item.criadoEm), "dd/MM HH:mm") : "",
+                text: [linha.estreita ? Qt.formatDateTime(new Date(linha.item.criadoEm), "dd/MM HH:mm") : "",
                        linha.item.itens + (linha.item.itens === 1 ? " item" : " itens"), linha.item.caixa, linha.item.vendedor,
                        linha.orcamento ? "válido até " + linha.item.validade : linha.item.formas].filter(x => !!x).join("  ·  ")
                 textFormat: Text.PlainText
@@ -104,9 +107,9 @@ Rectangle {
             color: linha.corTexto
             font.family: Tema.texto
             font.weight: Font.Bold
-            font.pixelSize: Tema.estreito ? 16 : 18
+            font.pixelSize: linha.estreita ? 16 : 18
             horizontalAlignment: Text.AlignRight
-            Layout.preferredWidth: Tema.estreito ? -1 : 120
+            Layout.preferredWidth: linha.estreita ? -1 : 120
         }
     }
 

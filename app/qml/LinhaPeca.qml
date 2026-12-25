@@ -39,6 +39,10 @@ Rectangle {
         return linha.item.achou
     }
 
+    // 024 T071: o nome da peça nunca é cortado. Ele tem o lugar primeiro, e os balões só ficam ao lado quando cabem. Com
+    // pouca largura (a janelinha "Qual é a peça?"), a coluna dele não chega: ele fica por cima das outras, na linha toda.
+    readonly property bool nomeEmCima: width < 900
+
     radius: Tema.raio
     color: atual ? Tema.atual : sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
     palette.window: Tema.superficie(color)
@@ -62,9 +66,7 @@ Rectangle {
                 font.family: Tema.fonteLinha
                 font.weight: Font.Bold
                 font.pixelSize: 20
-                wrapMode: Text.WordWrap
-                maximumLineCount: 2
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
             Text {
@@ -88,6 +90,26 @@ Rectangle {
             elide: Text.ElideRight
             Layout.fillWidth: true
         }
+        // Os balões ficam numa linha só deles: ao lado do código do fornecedor, tomavam o lugar dele.
+        GridLayout {
+            visible: achouC.texto !== "" || naoGtinC.texto !== ""
+            Layout.topMargin: 2
+            columns: achouC.implicitWidth + naoGtinC.implicitWidth + columnSpacing <= compacto.width ? 2 : 1
+            columnSpacing: 8
+            rowSpacing: 4
+            Balao {
+                id: achouC
+                larguraMaxima: compacto.width
+                texto: linha.textoAchou
+                escuro: linha.atual
+            }
+            Balao {
+                id: naoGtinC
+                objectName: "naoGtinLinha"
+                texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
+                verde: true
+            }
+        }
         RowLayout {
             spacing: 8
             Layout.fillWidth: true
@@ -100,15 +122,6 @@ Rectangle {
                 font.pixelSize: 13
                 elide: Text.ElideRight
                 Layout.fillWidth: true
-            }
-            Balao {
-                texto: linha.textoAchou
-                escuro: linha.atual
-            }
-            Balao {
-                objectName: "naoGtinLinha"
-                texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
-                verde: true
             }
             Rectangle {
                 implicitWidth: estoqueC.implicitWidth + 16
@@ -129,16 +142,24 @@ Rectangle {
         }
     }
 
-    RowLayout {
+    GridLayout {
         id: conteudo
         visible: !Tema.estreito
-        anchors.fill: parent
-        anchors.leftMargin: 18
-        anchors.rightMargin: 20
-        spacing: 18
+        x: 18
+        width: parent.width - 38
+        anchors.verticalCenter: parent.verticalCenter
+        columns: 5
+        columnSpacing: 18
+        rowSpacing: 0
+        // Com o nome em cima, as colunas ficam só na linha de baixo; senão, ao lado das duas.
+        readonly property int comeco: linha.nomeEmCima ? 1 : 0
+        readonly property int linhas: linha.nomeEmCima ? 1 : 2
 
         // Coluna 1: CÓD. FORNECEDOR em uma única linha, largura 84 px (idêntico à dev.2)
         Text {
+            Layout.row: conteudo.comeco
+            Layout.rowSpan: conteudo.linhas
+            Layout.column: 0
             text: linha.codigoFornecedorExibido
             textFormat: Text.PlainText
             color: linha.corSuave
@@ -150,59 +171,71 @@ Rectangle {
         }
 
         // Coluna 2: Descrição da Peça e Balão de Identificação
-        ColumnLayout {
-            spacing: 1
+        Item {
+            id: nomeEBaloes
+            readonly property real baloes: (achou.visible ? achou.implicitWidth + 10 : 0)
+                                           + (naoGtin.visible ? naoGtin.implicitWidth + 10 : 0)
+            readonly property bool embaixo: baloes > 0 && nomePeca.implicitWidth + baloes > width
+            readonly property bool umSobOutro: achou.visible && naoGtin.visible && baloes - 10 > width
+            readonly property real baloesX: embaixo ? 0 : nomePeca.width + 10
+            readonly property real baloesY: embaixo ? nomePeca.height + 2 : Math.round((nomePeca.height - achou.height) / 2)
+            Layout.row: 0
+            Layout.column: linha.nomeEmCima ? 0 : 1
+            Layout.columnSpan: linha.nomeEmCima ? 5 : 1
             Layout.fillWidth: true
-            Item {
-                Layout.fillWidth: true
-                readonly property real baloes: (achou.visible ? achou.implicitWidth + 10 : 0)
-                                               + (naoGtin.visible ? naoGtin.implicitWidth + 10 : 0)
-                implicitHeight: Math.max(nomePeca.implicitHeight, achou.implicitHeight)
-                implicitWidth: nomePeca.implicitWidth + baloes
-                Text {
-                    id: nomePeca
-                    objectName: "nomePeca"
-                    width: Math.min(implicitWidth, parent.width - parent.baloes)
-                    text: (linha.item.nome || "") + (linha.item.ativo ? "" : "  (inativa)")
-                    textFormat: Text.PlainText
-                    color: linha.corTexto
-                    font.family: Tema.fonteLinha
-                    font.weight: Font.Bold
-                    font.pixelSize: 22
-                    elide: Text.ElideRight
-                }
-                Balao {
-                    id: achou
-                    x: nomePeca.width + 10
-                    anchors.verticalCenter: nomePeca.verticalCenter
-                    larguraMaxima: 360
-                    texto: linha.textoAchou
-                    escuro: linha.atual
-                }
-                // T087: o código de barras guardado não é GTIN.
-                Balao {
-                    id: naoGtin
-                    objectName: "naoGtinLinha"
-                    x: nomePeca.width + 10 + (achou.visible ? achou.width + 10 : 0)
-                    anchors.verticalCenter: nomePeca.verticalCenter
-                    texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
-                    verde: true
-                }
-            }
+            implicitHeight: embaixo ? (umSobOutro ? naoGtin.y : baloesY) + achou.height : Math.max(nomePeca.implicitHeight, achou.implicitHeight)
             Text {
-                text: [linha.item.marca, linha.item.codigoOriginal, linha.item.aplicacoes].filter(x => !!x).join("  ·  ")
+                id: nomePeca
+                objectName: "nomePeca"
+                width: Math.min(implicitWidth, parent.width)
+                text: (linha.item.nome || "") + (linha.item.ativo ? "" : "  (inativa)")
                 textFormat: Text.PlainText
-                visible: text !== ""
-                color: linha.corSuave
-                font.family: Tema.serifa
-                font.italic: true
-                font.pixelSize: 14
-                elide: Text.ElideRight
-                Layout.fillWidth: true
+                color: linha.corTexto
+                font.family: Tema.fonteLinha
+                font.weight: Font.Bold
+                font.pixelSize: 22
+                wrapMode: Text.Wrap
             }
+            Balao {
+                id: achou
+                x: parent.baloesX
+                y: parent.baloesY
+                larguraMaxima: parent.width
+                texto: linha.textoAchou
+                escuro: linha.atual
+            }
+            // T087: o código de barras guardado não é GTIN.
+            Balao {
+                id: naoGtin
+                objectName: "naoGtinLinha"
+                x: parent.baloesX + (achou.visible && !parent.umSobOutro ? achou.width + 10 : 0)
+                y: parent.baloesY + (parent.umSobOutro ? achou.height + 4 : 0)
+                texto: linha.item.naoGtin ? "Cód.não-GTIN" : ""
+                verde: true
+            }
+        }
+        Text {
+            text: [linha.item.marca, linha.item.codigoOriginal, linha.item.aplicacoes].filter(x => !!x).join("  ·  ")
+            textFormat: Text.PlainText
+            visible: text !== ""
+            // Com o nome em cima, a coluna é estreita: até duas linhas.
+            wrapMode: linha.nomeEmCima ? Text.Wrap : Text.NoWrap
+            maximumLineCount: linha.nomeEmCima ? 2 : 1
+            color: linha.corSuave
+            font.family: Tema.serifa
+            font.italic: true
+            font.pixelSize: 14
+            elide: Text.ElideRight
+            Layout.row: 1
+            Layout.column: 1
+            Layout.topMargin: 1
+            Layout.fillWidth: true
         }
 
         Text {
+            Layout.row: conteudo.comeco
+            Layout.rowSpan: conteudo.linhas
+            Layout.column: 2
             text: linha.item.local || ""
             textFormat: Text.PlainText
             color: linha.corSuave
@@ -214,6 +247,9 @@ Rectangle {
         }
 
         Item {
+            Layout.row: conteudo.comeco
+            Layout.rowSpan: conteudo.linhas
+            Layout.column: 3
             Layout.preferredWidth: 104
             implicitHeight: estoque.implicitHeight + 8
             Rectangle {
@@ -237,6 +273,9 @@ Rectangle {
         }
 
         Text {
+            Layout.row: conteudo.comeco
+            Layout.rowSpan: conteudo.linhas
+            Layout.column: 4
             text: (linha.item.oferta ? "oferta  " : "") + (linha.item.preco ? "R$ " + linha.item.preco : "—")
             textFormat: Text.PlainText
             color: linha.corTexto
@@ -244,7 +283,8 @@ Rectangle {
             font.weight: Font.Bold
             font.pixelSize: 19
             horizontalAlignment: Text.AlignRight
-            Layout.preferredWidth: 128
+            // O preço alto em oferta alarga a coluna; não passa por cima do estoque.
+            Layout.preferredWidth: Math.max(128, implicitWidth)
         }
     }
 

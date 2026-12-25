@@ -21,7 +21,8 @@ GridLayout {
     function ajustar() {
         for (let i = 0; i < children.length; i++) {
             const c = children[i]
-            if (!c || c.Layout === undefined)
+            // `manterLargura`: a largura é de quem usa, e aqui ela não é trocada nem devolvida (devolver soltaria a ligação).
+            if (!c || c.Layout === undefined || c.manterLargura === true)
                 continue
             // Espaçador vazio (Item {}) some na coluna.
             // (toString e não String(c): dentro de um delegado, "String" pode
@@ -32,7 +33,7 @@ GridLayout {
                     _antes.set(c, { f: c.Layout.fillWidth, w: c.Layout.preferredWidth, m: c.Layout.maximumWidth, n: c.Layout.minimumWidth, v: c.visible })
                 if (vazio) {
                     c.visible = false
-                } else if (c.manterLargura !== true) {
+                } else {
                     c.Layout.fillWidth = true
                     c.Layout.preferredWidth = -1
                     c.Layout.maximumWidth = Number.POSITIVE_INFINITY

@@ -4,7 +4,7 @@ import rustinho
 
 // Uma tabela de preço: percentual de lucro sobre o custo e preço de venda.
 // Mexer no percentual calcula o preço; mexer no preço calcula o percentual.
-RowLayout {
+GridLayout {
     id: linha
     property int tabela: 1
     property string nome: ""
@@ -14,6 +14,18 @@ RowLayout {
     property bool destaque: false
     // D-09: o % de lucro só para quem vê os custos (o caixa vê só o preço).
     property bool verLucro: true
+    // 0.9.20 ("Acompanhar tabela principal"): o que a pessoa digitou nesta linha ("preco", "lucro" ou "" = nada).
+    // Escrever o mesmo valor de novo também conta como digitar; quem desfaz é o interruptor. O que ela digitou não muda
+    // sozinho: se o custo muda, o preço digitado fica, e o lucro digitado refaz só o preço. A linha em que ninguém mexeu
+    // sai sempre do valor da tabela (o gravado; na peça nova, o sugerido), e nunca do que a tela calculou no meio da
+    // digitação. `custoDaTabela`: o custo com que ele foi formado. `gravada`: a peça já está no cadastro.
+    property string digitado: ""
+    property string lucroDaTabela: ""
+    property string precoDaTabela: ""
+    property string custoDaTabela: ""
+    property bool gravada: false
+    // O que foi digitado antes de a pessoa voltar a acompanhar a tabela (desligar devolve).
+    property var guardado: null
     property alias campoLucro: lucro
     property alias campoPreco: preco
     readonly property string lucroTexto: lucro.texto
@@ -21,19 +33,97 @@ RowLayout {
 
     signal editado()
 
-    spacing: 12
+    // O preço que não cabe inteiro ao lado do lucro vai para baixo dele: ao lado, só apareceria o fim ("69,00" de
+    // "2.469,00"). No cartão mais estreito (a menor janela, o celular em pé), o principal fica sempre embaixo.
+    readonly property real ladoDoPreco: width - lucro.Layout.preferredWidth - columnSpacing
+    readonly property real precoPede: preco.entrada.contentWidth + preco.entrada.leftPadding + preco.entrada.rightPadding + 2
+    columns: (destaque && width < 288) || ladoDoPreco < precoPede ? 1 : 2
+    columnSpacing: 12
+    rowSpacing: 12
 
-    // `custoAtual`: quem mexeu no custo passa o valor na hora, porque a
-    // ligação `custo` só é atualizada depois do sinal de edição.
+    function mostrar(textoLucro, textoPreco) {
+        if (lucro.texto !== textoLucro)
+            lucro.texto = textoLucro
+        if (preco.texto !== textoPreco)
+            preco.texto = textoPreco
+    }
+
+    // Escreveu de novo o preço (ou o lucro) gravado, com o custo gravado: o par gravado fica como está. O lucro tem duas
+    // casas, e refazer a conta mudaria em centavos um preço escrito à mão.
+    function repetiu(campo, valorCusto) {
+        if (!gravada || !igual("dinheiro", valorCusto, custoDaTabela))
+            return false
+        return campo === "preco" ? igual("dinheiro", preco.texto, precoDaTabela)
+             : precoDaTabela !== "" && lucroDaTabela !== "" && igual("percentual", lucro.texto, lucroDaTabela)
+    }
+    // O que vai para o núcleo: o lucro repetido mantém o preço, e é o preço que a pessoa confirmou.
+    function digitadoAoSalvar() {
+        return digitado === "lucro" && repetiu("lucro", custo) ? "preco" : digitado
+    }
+
+    // A pessoa digitou o lucro ("lucro") ou o preço ("preco"): o outro sai dele.
     function recalcular(de, custoAtual) {
         const valorCusto = custoAtual !== undefined ? custoAtual : linha.custo
-        const r = Api.chamar("preco_calcular", { custo: valorCusto, lucro: lucro.texto, preco: preco.texto, de: de })
-        if (!r.ok)
+        if (repetiu(de, valorCusto)) {
+            mostrar(de === "lucro" ? lucro.texto : lucroDaTabela, de === "preco" ? preco.texto : precoDaTabela)
             return
-        if (de !== "lucro" && lucro.texto !== r.dados.lucro)
-            lucro.texto = r.dados.lucro
-        if (de !== "preco" && preco.texto !== r.dados.preco)
-            preco.texto = r.dados.preco
+        }
+        // Sem preço nesta tabela, também não há lucro.
+        if (de === "preco" && preco.texto.trim() === "") {
+            mostrar("", preco.texto)
+            return
+        }
+        const r = Api.chamar("preco_calcular", { custo: valorCusto, lucro: lucro.texto, preco: preco.texto, de: de })
+        if (r.ok)
+            mostrar(de === "lucro" ? lucro.texto : r.dados.lucro, de === "preco" ? preco.texto : r.dados.preco)
+    }
+
+    function igual(tipo, a, b) {
+        const numero = v => {
+            const r = Api.chamar("numero_formatar", { tipo: tipo, texto: v })
+            return r.ok ? r.dados.texto : v
+        }
+        return a.trim() === b.trim() || numero(a) === numero(b)
+    }
+    // O valor desta linha enquanto ninguém mexe nela. Com o custo gravado, é o gravado (nada é refeito).
+    function valorDaTabela(custoAtual) {
+        const tabela = { lucro: lucroDaTabela, preco: precoDaTabela }
+        if (igual("dinheiro", custoAtual, custoDaTabela))
+            return tabela
+        const r = Api.chamar("preco_calcular", Object.assign({ custo: custoAtual, de: "custo" }, tabela))
+        return r.ok ? r.dados : tabela
+    }
+
+    // O custo mudou. `custoAtual`: quem mexeu passa o valor na hora, porque a ligação `custo` só é atualizada depois do
+    // sinal de edição.
+    function seguirCusto(custoAtual) {
+        if (digitado !== "") {
+            recalcular(digitado, custoAtual)
+            return
+        }
+        const v = valorDaTabela(custoAtual)
+        mostrar(v.lucro, v.preco)
+    }
+
+    // Voltar a acompanhar a tabela numa ficha que ainda não foi salva, e desistir disso. Quem chama refaz pelo custo.
+    function acompanharTabela() {
+        if (digitado === "")
+            return
+        guardado = { lucro: lucro.texto, preco: preco.texto, digitado: digitado }
+        digitado = ""
+    }
+    function devolverDigitado() {
+        if (!guardado)
+            return
+        mostrar(guardado.lucro, guardado.preco)
+        digitado = guardado.digitado
+        guardado = null
+    }
+    function digitou(campo) {
+        guardado = null
+        digitado = campo
+        recalcular(campo)
+        editado()
     }
 
     function formatar(campo, tipo) {
@@ -48,17 +138,16 @@ RowLayout {
         visible: linha.verLucro && !Tema.oculto
         sensivel: true
         rotulo: linha.destaque ? "% sobre o custo" : linha.nome
+        tituloInteiro: true
+        alturaDoTitulo: linha.columns > 1 ? preco.tituloPede : 0
         sufixo: "%"
         numerico: true
         maximo: 12
         texto: linha.lucroInicial
         tamanhoFonte: linha.destaque ? 18 : 16
         altura: linha.destaque ? 46 : 40
-        Layout.preferredWidth: linha.destaque ? 150 : 120
-        onEditado: {
-            linha.recalcular("lucro")
-            linha.editado()
-        }
+        Layout.preferredWidth: linha.destaque ? 130 : 120
+        onEditado: linha.digitou("lucro")
         onSaiu: linha.formatar(lucro, "percentual")
     }
 
@@ -70,6 +159,8 @@ RowLayout {
         // revenda") some; o valor continua à vista e pode ser mudado.
         rotulo: linha.destaque ? (Tema.oculto ? "" : "Preço de " + linha.nome.toLowerCase())
                                : (linha.verLucro && !Tema.oculto ? "Preço" : linha.nome)
+        tituloInteiro: true
+        alturaDoTitulo: lucro.visible && linha.columns > 1 ? lucro.tituloPede : 0
         prefixo: "R$"
         numerico: true
         maximo: 18
@@ -78,10 +169,7 @@ RowLayout {
         altura: linha.destaque ? 46 : 40
         entrada.font.weight: linha.destaque ? Font.Bold : Font.Normal
         Layout.fillWidth: true
-        onEditado: {
-            linha.recalcular("preco")
-            linha.editado()
-        }
+        onEditado: linha.digitou("preco")
         onSaiu: linha.formatar(preco, "dinheiro")
     }
 }

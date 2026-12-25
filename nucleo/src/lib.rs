@@ -12,6 +12,8 @@ pub(crate) mod teste_rede;
 #[cfg(test)]
 mod testes_0915;
 #[cfg(test)]
+mod testes_abertura;
+#[cfg(test)]
 mod testes_avisos;
 #[cfg(test)]
 mod testes_chave;
@@ -20,7 +22,11 @@ mod testes_codigo_fornecedor;
 #[cfg(test)]
 mod testes_codigo_fornecedor_troca;
 #[cfg(test)]
+mod testes_conferencia_receber;
+#[cfg(test)]
 mod testes_consulta;
+#[cfg(test)]
+mod testes_devolucao_e_contas;
 #[cfg(test)]
 mod testes_disputa_fornecedor;
 #[cfg(test)]
@@ -39,6 +45,8 @@ mod testes_lote_pendencias;
 mod testes_modo_seguro;
 #[cfg(test)]
 mod testes_nav;
+#[cfg(test)]
+mod testes_precos;
 #[cfg(test)]
 mod testes_qt1b_rerevisao;
 #[cfg(test)]
@@ -74,7 +82,7 @@ pub mod troca;
 // Os módulos nos mesmos caminhos de antes das pastas de domínio (dev.3.3,
 // passo 3.1): `crate::banco`, `rustinho_nucleo::backup`...
 pub use cadastros::{pessoas, usuarios};
-pub use catalogo::{busca, estoque, etiquetas, faixas, fiscal, produtos, unidades};
+pub use catalogo::{atribuicao, busca, estoque, etiquetas, faixas, fiscal, precos, produtos, unidades};
 pub use compras::{importar, nfe_xml, reposicao};
 pub use dados::{auditoria, banco, computador, config, migracao, operacoes, portatil, protecao, registro, tempo};
 pub use integracoes::{

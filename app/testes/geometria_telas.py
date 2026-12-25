@@ -7,7 +7,9 @@ outros roteiros, com uma loja montada pelo núcleo
 que o próprio programa informa (--textos-da-tela --medir-toque), o que a
 revisão visual da auditoria viu nas fotos:
 
-  G1  Vender (1920 × 1080): Copiar e F11 não ficam um sobre o outro (H01);
+  G1  Vender (1920 × 1080): o Copiar fica no fim da busca, e a busca do balcão não
+      mostra o F11 (024, RF-20). O par Copiar × F11 (H01) é da tela Peças: L11 do
+      `telas_lista_pecas.py`;
   G2  Peças no celular (360 × 780): a câmera não fica sobre o Copiar (H01);
   G3  Entrada no celular com 5 usuários: tudo dentro da tela, ou a tela rola
       (H20, VIS33-06: título em y < 0 e "Eduarda" abaixo de 780);
@@ -142,11 +144,13 @@ def main():
             time.sleep(3)
             rr.foto("")
             t = rr.textos()
-            copiar = textos_com(t, "Copiar a busca")
+            copiar = [(x, y, tx) for x, y, tx in t if tx == "Copiar a busca"]
             f11 = [(x, y, tx) for x, y, tx in t if tx == "F11"]
-            sobre = [(c, f) for c in copiar for f in f11 if abs(c[0] - f[0]) < 24 and abs(c[1] - f[1]) < 12]
-            conferir("G1", "Vender: Copiar e F11 não ficam um sobre o outro", copiar and f11 and not sobre,
-                     f"Copiar {copiar[:1]} × F11 {f11[:1]}")
+            barra = u.geos(t).get("campoDeBusca")
+            no_fim = [c for c in copiar if barra and barra[0] + barra[2] - 60 < c[0] < barra[0] + barra[2]
+                      and barra[1] < c[1] < barra[1] + barra[3]]
+            conferir("G1", "Vender: o Copiar no fim da busca, sem o F11", len(copiar) == 1 and no_fim and not f11,
+                     f"Copiar {copiar[:2]}; busca {barra}; F11 {f11[:1]}")
         finally:
             rr.fechar()
 

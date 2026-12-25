@@ -448,6 +448,20 @@ def conferir_foto(rr, caminho, regioes, rotulo):
     return achados
 
 
+def foto_do_codigo(rr, sufixo, regioes, rotulo):
+    """R2.8 (R5): a foto da janelinha do código só fica na pasta com o texto do código E o QR no despejo (`regioes`:
+    nome e retângulo, ou None) e cobertos. Faltando um, nenhuma foto; coberta pela metade, a foto é apagada. Devolve os
+    achados do `conferir_foto`."""
+    faltam = [nome for nome, r in regioes if r is None or min(r[2:4]) <= 0]
+    if faltam:
+        return [("reprova", f"{rotulo}: sem a região {' e a '.join(faltam)} no despejo; nenhuma foto guardada")]
+    foto = foto_coberta(rr, sufixo, [r for _, r in regioes])
+    achados = conferir_foto(rr, foto, regioes, rotulo)
+    if foto and any(estado == "reprova" for estado, _ in achados):
+        os.remove(foto)
+    return achados
+
+
 # O S-8 no QML (revisão 30, achado 3): nada de imagem nem de endereço no QR e na janelinha do código.
 PROIBIDOS_NO_QR = re.compile(r"\b\w*Image\b|data:|image://|file://")
 QML = os.path.join(os.path.dirname(ESTE), "..", "qml")
@@ -609,10 +623,11 @@ def caso_escp(fotos, logs):
             clicar_geo(rr, t, "botaoRevisarNovas")
             t = d.esperar(rr, lambda x: bool(geo_de(x, "nomeLinha0")), 8)
             clicar_geo(rr, t, "nomeLinha0")
-            time.sleep(0.5)
-            base.xdo("key", "Return")
-            t = d.esperar(rr, lambda x: bool(geo_de(x, "acaoJaExiste")), 6)
-            porta = geo_de(t, "acaoJaExiste")
+            # T157: com o cursor no nome, a linha abre e mostra o botão (o Enter ficou para passar ao próximo nome). Nos
+            # primeiros instantes ele não vale, para o segundo clique de um duplo clique não cair nele.
+            time.sleep(1)
+            t = d.esperar(rr, lambda x: bool(geo_de(x, "jaExisteLinha0")), 6)
+            porta = geo_de(t, "jaExisteLinha0")
         elif caminho == "escolhas":
             clicar_geo(rr, t, "botaoComecarEscolhas")
             # A opção da busca se chama "Escolher a peça" ou "Escolher outra peça", conforme o motivo.
@@ -701,10 +716,10 @@ def caso_escp(fotos, logs):
         t3 = rr.textos()
         rr.foto("-3-depois")
         fechou = not achar(t3, "Qual é a peça?")
-        # 016: a escolha fica na tela até a pessoa confirmar. Nas novas, a linha diz "Será ligada a <código> · <nome>"
+        # 016: a escolha fica na tela até a pessoa confirmar. Nas novas, a linha diz "Ligada à peça <código> · <nome>"
         # e o Ctrl+Enter cadastra; nas escolhas, a peça buscada aparece na opção e o Enter confirma.
         if caminho == "novas":
-            aviso = bool(achar(t3, "Será ligada a")) and bool(achar(t3, escolhida))
+            aviso = bool(achar(t3, "Ligada à peça")) and bool(achar(t3, escolhida))
             base.xdo("key", "ctrl+Return")
         else:
             aviso = bool(achar(t3, escolhida))
@@ -1049,8 +1064,8 @@ def caso_rcop(fotos, logs):
         # R4 em 1920 × 1080.
         r4_grande, detalhe_grande = medir_codigo(t, r, "1920 × 1080", 28)
         if r4_grande:  # AN-6: com o R4 reprovado o texto pode passar do bloco preto; aí, nenhuma foto.
-            foto = foto_coberta(rr, "-1-codigo-1920", [r] + ([qr] if qr else []))  # T022: o QR também coberto.
-            t20 += conferir_foto(rr, foto, [("do código", r)] + ([("do QR", qr)] if qr else []), "foto de 1920 × 1080")
+            # T022: o QR também coberto.
+            t20 += foto_do_codigo(rr, "-1-codigo-1920", [("do código", r), ("do QR", qr)], "foto de 1920 × 1080")
         else:
             t20.append(("inconclusivo", "1920 × 1080: sem a foto coberta (o R4 reprovou)"))
 
@@ -1153,9 +1168,8 @@ def caso_rcop(fotos, logs):
             detalhe_pequeno += f"; “Anotei” inteiro e fora do código {cabe}"
             r4_pequeno = r4_pequeno and cabe
             if r4_pequeno:  # AN-6
-                foto = foto_coberta(rr, "-2-codigo-340", [r_pequeno] + ([qr_pequeno] if qr_pequeno else []))
-                t20 += conferir_foto(rr, foto, [("do código", r_pequeno)]
-                                     + ([("do QR", qr_pequeno)] if qr_pequeno else []), "foto de 340 × 480")
+                t20 += foto_do_codigo(rr, "-2-codigo-340", [("do código", r_pequeno), ("do QR", qr_pequeno)],
+                                      "foto de 340 × 480")
             else:
                 t20.append(("inconclusivo", "340 × 480: sem a foto coberta (o R4 reprovou)"))
         else:

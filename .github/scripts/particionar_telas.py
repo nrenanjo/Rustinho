@@ -35,8 +35,8 @@ import time
 
 EXCLUIDOS = {
     "telas_seletor_nativo.py",
-    # T023, parecer 120 A-1: só pelo executor, fora da CI. A campanha L5 leva ~30 min por Qt (estoura a unidade);
-    # os dados da dev.2 precisam da loja montada pela etiqueta v0.9.19-dev.2 e sem ela saem com 2 (inconclusivo).
+    # T023, parecer 120 A-1: só pelo executor, fora da CI. A campanha L5 leva ~30 min por Qt (estoura a unidade).
+    # Os dados da dev.2 estão aposentados desde a 0.9.20 (a loja antiga é recusada; decisão do proprietário).
     # Resultados: evidencias/T023_L5 e evidencias/T023_dados_dev2 da feature 010.
     "telas_beta_t023_l5_campanha.py",
     "telas_beta_t023_dados_dev2.py",
@@ -109,6 +109,7 @@ PESOS_SEGUNDOS = {
     "telas_codigo_fornecedor": 68,
     "telas_receber_altura": 68,
     "telas_d09": 65,
+    "telas_assistente_xml_inicio": 95,
     "geometria_telas": 64,
     "telas_i8_busca_celular": 64,
     "telas_peca_tipo": 54,
@@ -184,13 +185,18 @@ def _nomes_toque_celular(caminho):
 
 def _casos_padrao_t054(caminho):
     """Lê por AST o valor padrão de `RUSTINHO_CASOS` em `telas_compras_trocas_t054.py`."""
+    return _padrao_do_ambiente(caminho, "RUSTINHO_CASOS")
+
+
+def _padrao_do_ambiente(caminho, variavel):
+    """Lê por AST o valor padrão de uma variável de ambiente num roteiro."""
     arvore = _ler_ast(caminho)
     for no in ast.walk(arvore):
         if isinstance(no, ast.Call) and isinstance(no.func, ast.Attribute) and no.func.attr == "get":
-            if len(no.args) == 2 and isinstance(no.args[0], ast.Constant) and no.args[0].value == "RUSTINHO_CASOS":
+            if len(no.args) == 2 and isinstance(no.args[0], ast.Constant) and no.args[0].value == variavel:
                 if isinstance(no.args[1], ast.Constant) and isinstance(no.args[1].value, str):
                     return no.args[1].value
-    raise ValueError(f"não achei o padrão de RUSTINHO_CASOS em {caminho}")
+    raise ValueError(f"não achei o padrão de {variavel} em {caminho}")
 
 
 def _casos_e_temas_seta_esc(caminho):
@@ -324,6 +330,16 @@ def catalogo(raiz):
                     "id": uid, "roteiro": stem, "arquivo": rel,
                     "env": {"RUSTINHO_CASOS": letras},
                     "peso": PESOS_SEGUNDOS.get(uid, 120),
+                })
+
+        elif stem in ("telas_abismo_cliques", "telas_abismo_tiras"):
+            # Uma unidade por escala da tela: as três juntas passariam do tempo de uma unidade.
+            for escala in _padrao_do_ambiente(abs_arq, "RUSTINHO_ABISMO_ESCALAS").split(","):
+                uid = f"{stem}__{round(float(escala) * 100)}"
+                unidades.append({
+                    "id": uid, "roteiro": stem, "arquivo": rel,
+                    "env": {"RUSTINHO_ABISMO_ESCALAS": escala},
+                    "peso": PESOS_SEGUNDOS.get(uid, 600 if stem == "telas_abismo_cliques" else 300),
                 })
 
         elif stem == "telas_rodape_listas":

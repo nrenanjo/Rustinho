@@ -27,7 +27,7 @@ pub(super) fn atender(caminho: &Path, fluxo: TcpStream, parar: &AtomicBool) -> R
     }
     // Banco copiado de outro computador: tem o identificador de troca do
     // caixa de onde veio e não pode trocar dados com ele até ser registrado
-    // como caixa novo (veja `faixas::registrar_caixa_novo`).
+    // como caixa novo (veja `registrar_caixa_novo`).
     if crate::faixas::copia_detectada(&conn)? {
         return Ok(());
     }
@@ -135,12 +135,16 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     if let (Some(d), Some(origem)) = (pedido["dispositivo"].as_str(), fio.origem()) {
         let porta = pedido["porta"].as_u64().unwrap_or(crate::portatil::portas().0 as u64);
         if d != a.dispositivo {
-            registrar_par(conn, d, pedido["nome"].as_str().unwrap_or(""), &format!("{}:{porta}", origem.ip()))?;
-            registrar_versao(conn, d, &pedido)?;
+            let nome = pedido["nome"].as_str().unwrap_or("");
+            anotar_quem_pediu(
+                registrar_par(conn, d, nome, &format!("{}:{porta}", origem.ip()))
+                    .and_then(|_| registrar_versao(conn, d, &pedido)),
+            )?;
         }
     }
     let quem = pedido["dispositivo"].as_str().unwrap_or_default().to_string();
-    // Caixa retirado da loja: não recebe nada até o gerente readmitir.
+    // Caixa retirado da loja: não recebe nada até o gerente readmitir. A conferência é uma leitura de agora, e não depende
+    // de a anotação acima ter dado certo.
     if !quem.is_empty() && retirado(conn, &quem)? {
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
                      "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
@@ -154,12 +158,32 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     // de versão anterior não recebe nada, e o gerente vê o motivo aqui também.
     if !mesmas_classes(&pedido) {
         if !quem.is_empty() {
-            conn.execute("UPDATE sync_par SET erro = ?2 WHERE dispositivo = ?1", params![quem, PROTOCOLO_DIFERENTE])?;
+            anotar_quem_pediu(
+                conn.execute(
+                    "UPDATE sync_par SET erro = ?2 WHERE dispositivo = ?1",
+                    params![quem, PROTOCOLO_DIFERENTE],
+                ),
+            )?;
         }
         let (loja, novo) = crate::loja::campos(conn)?;
         return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
                      "esquema": estrutura::versao_da_estrutura() as i64, "recursos": RECURSOS,
                      "loja": loja, "novo": novo, "recusado": PROTOCOLO_DIFERENTE }));
+    }
+    // Etapa B da 0.9.20: só entre computadores com a mesma estrutura do banco (veja `mesma_estrutura`). Nada é lido nem
+    // mandado, e os dois lados dizem à pessoa em qual computador falta atualizar o Rustinho.
+    if !mesma_estrutura(&pedido) {
+        let (daqui, dele) = (Some(estrutura::versao_da_estrutura() as i64), pedido["esquema"].as_i64());
+        if !quem.is_empty() {
+            anotar_quem_pediu(conn.execute(
+                "UPDATE sync_par SET erro = ?2 WHERE dispositivo = ?1",
+                params![quem, texto_da_estrutura(daqui, dele)],
+            ))?;
+        }
+        let (loja, novo) = crate::loja::campos(conn)?;
+        return fio.enviar(&json!({ "protocolo": PROTOCOLO, "dispositivo": a.dispositivo, "nome": a.nome,
+                     "esquema": daqui, "recursos": RECURSOS, "loja": loja, "novo": novo,
+                     "recusado": texto_da_estrutura(dele, daqui) }));
     }
     let desde = pedido["desde"].as_i64().unwrap_or(0).max(0);
     let geracao = geracao(conn)?;
@@ -201,6 +225,20 @@ pub(super) fn atender_pedido(conn: &mut Connection, a: &Ajustes, fio: &mut dyn F
     // 010 (T008): o resumo do registro de caixas daqui, e se quem pediu precisa buscá-lo.
     super::viagem::campos_da_resposta(conn, &pedido, &mut resposta)?;
     fio.enviar(&resposta)
+}
+
+/// A anotação sobre quem pediu (o nome, o endereço, a versão, o motivo da recusa) é para a tela e para os caminhos: não
+/// decide quem recebe nem o quê. Com o banco ocupado por outra gravação longa, ela fica para o próximo pedido, e a resposta
+/// segue. Os outros erros continuam parando o atendimento.
+fn anotar_quem_pediu<T>(r: Result<T, impl Into<Erro>>) -> Resultado<()> {
+    match r.map_err(Into::into) {
+        Ok(_) => Ok(()),
+        Err(e) if erro_passageiro(&e) => {
+            p4::anotar_sem_repetir(&format!("troca de dados: quem pediu não foi anotado agora: {e}"));
+            Ok(())
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// O resumo das tabelas deste caixa para a resposta (passo 5.4), comparado

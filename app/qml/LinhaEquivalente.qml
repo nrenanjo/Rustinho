@@ -25,6 +25,8 @@ RowLayout {
 
     Campo {
         id: campoMarca
+        corretor: "produto_salvar"
+        valorEnviado: d => d.equivalentes[linha.index].marca
         dica: "Marca (ex.: SKF)"
         maximo: 40
         sugestoes: linha.sugestoesMarca

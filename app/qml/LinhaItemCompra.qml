@@ -8,11 +8,14 @@ Rectangle {
     id: linha
     property var item: ({})
     property bool editavel: true
+    // A compra não vai mexer nos preços de revenda ("Atualizar o preço…" desligado): não há o que perguntar.
+    property bool precosFicam: false
 
     signal escolherPeca()
     signal cadastrarNova()
     signal naoLancar()
     signal fatorMudou(string valor)
+    signal fatorEditado(string valor)
     signal baixarPrecoMudou(bool baixar)
     signal abrirPeca(string produtoId)
 
@@ -29,8 +32,17 @@ Rectangle {
         fator.focar()
     }
 
-    // A quantidade digitada só vai para a nota ao sair do campo ou com o Enter; até lá é diferente de `item.fator`.
-    readonly property string fatorDigitado: fator.texto
+    // A quantidade digitada só vai para a nota ao sair do campo ou com o Enter; até lá, quem a guarda é a tela, e o campo
+    // continua com ela quando a lista é refeita.
+    property var fatorDigitado: undefined
+    readonly property string fatorNoCampo: fator.texto
+    readonly property bool digitandoFator: fator.entrada.activeFocus && fator.texto !== item.fator
+    function mostrarFatorDigitado() {
+        if (fatorDigitado !== undefined && fator.texto !== fatorDigitado)
+            fator.texto = fatorDigitado
+    }
+    onFatorDigitadoChanged: mostrarFatorDigitado()
+    Component.onCompleted: mostrarFatorDigitado()
     function desfazerFator() {
         fator.texto = item.fator
     }
@@ -136,7 +148,8 @@ Rectangle {
             Layout.fillWidth: true
             Layout.leftMargin: Tema.estreito ? 0 : 44
             radius: Tema.raioCampo
-            color: linha.pendente && !Tema.escuro ? Tema.cartao : Tema.cartaoDestaque
+            dentroDeLinha: true
+            color: linha.pendente ? Tema.cartao : Tema.destaqueNaLinha
             implicitHeight: decisao.implicitHeight + 20
 
             ColumnLayout {
@@ -204,7 +217,8 @@ Rectangle {
                                     return linha.item.motivoPendencia || "Não achei esta peça pelo código nem pelo código de barras."
                                 if (linha.item.acao === "nova")
                                     return linha.peca ? "Cadastrada como peça nova nesta compra."
-                                                      : "Com o nome, NCM, CEST e código de barras da nota, e o preço pelo lucro padrão."
+                                                      : "Com o nome, NCM, CEST e código de barras da nota, e o preço "
+                                                        + (linha.item.novaSemPreco ? "digitado na hora da venda." : "pelo lucro sugerido.")
                                 if (linha.ignorado)
                                     return "Use para material de uso da loja, brinde ou item que não é vendido."
                                 return ""
@@ -252,6 +266,7 @@ Rectangle {
                         tamanhoFonte: 15
                         somenteLeitura: !linha.editavel
                         Layout.preferredWidth: 70
+                        onEditado: linha.fatorEditado(texto)
                         onConfirmado: linha.fatorMudou(texto)
                         onSaiu: if (texto !== linha.item.fator) linha.fatorMudou(texto)
                     }
@@ -294,16 +309,19 @@ Rectangle {
                         spacing: 0
                         Layout.leftMargin: 8
                         Text {
-                            text: linha.peca ? (linha.editavel ? "Revenda R$ " + linha.peca.precoNovo : "Revenda hoje R$ " + linha.peca.precoAtual) : ""
+                            // A peça pode não ter preço (a tabela está sem lucro sugerido): nunca "Revenda R$ " vazio.
+                            readonly property string revenda: !linha.peca ? "" : (linha.editavel ? linha.peca.precoNovo : linha.peca.precoAtual) || ""
+                            text: !linha.peca ? "" : revenda === "" ? "Sem preço de revenda"
+                                                                    : (linha.editavel ? "Revenda R$ " : "Revenda hoje R$ ") + revenda
                             textFormat: Text.PlainText
-                            color: Tema.verdeEscuro
+                            color: revenda === "" ? Tema.tintaSuave : Tema.verdeEscuro
                             font.family: Tema.texto
                             font.weight: Font.Bold
                             font.pixelSize: 15
                             Layout.alignment: Qt.AlignRight
                         }
                         Text {
-                            visible: linha.editavel && !!linha.peca && linha.peca.precoAtual !== linha.peca.precoNovo
+                            visible: linha.editavel && !!linha.peca && !!linha.peca.precoAtual && linha.peca.precoAtual !== linha.peca.precoNovo
                             text: linha.peca ? "era R$ " + linha.peca.precoAtual : ""
                             textFormat: Text.PlainText
                             color: Tema.tintaSuave
@@ -314,11 +332,14 @@ Rectangle {
                     }
                 }
 
+                // A peça que tem lucro e ainda não tem preço pode ganhar o dela, e a pessoa escolhe. Sem nenhum preço para
+                // oferecer, não há pergunta.
                 // O custo baixou: o preço baixa junto?
                 SuperficieCartao {
-                    visible: linha.editavel && !!linha.peca && linha.peca.custoBaixou && (linha.item.acao === "ligar" || linha.item.acao === "nova")
+                    visible: linha.editavel && !linha.precosFicam && !!linha.peca && linha.peca.custoBaixou && (linha.item.acao === "ligar" || linha.item.acao === "nova") && linha.peca.precoSeBaixar !== ""
                     Layout.fillWidth: true
                     Layout.leftMargin: Tema.estreito ? 0 : 30
+                    dentroDeLinha: true
                     radius: Tema.raioCampo
                     implicitHeight: perguntaPreco.implicitHeight + 16
                     Linha {
@@ -337,14 +358,14 @@ Rectangle {
                         }
                         ButtonGroup { id: grupoPreco }
                         Marcar {
-                            text: linha.peca ? "fica R$ " + linha.peca.precoAtual : ""
+                            text: !linha.peca ? "" : linha.peca.precoAtual ? "fica R$ " + linha.peca.precoAtual : "fica sem preço"
                             checked: !!linha.peca && !linha.peca.baixarPreco
                             font.pixelSize: 14
                             ButtonGroup.group: grupoPreco
                             onToggled: if (checked) linha.baixarPrecoMudou(false)
                         }
                         Marcar {
-                            text: linha.peca ? "baixa para R$ " + linha.peca.precoSeBaixar : ""
+                            text: !linha.peca ? "" : (linha.peca.precoAtual ? "baixa para R$ " : "passa a ser R$ ") + linha.peca.precoSeBaixar
                             checked: !!linha.peca && linha.peca.baixarPreco
                             font.pixelSize: 14
                             ButtonGroup.group: grupoPreco

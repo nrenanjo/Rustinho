@@ -4,6 +4,7 @@
 pub mod api;
 pub mod avisos;
 pub mod consulta;
+pub mod contas_paradas;
 pub mod despacho;
 pub mod loja_antiga;
 pub mod menu;

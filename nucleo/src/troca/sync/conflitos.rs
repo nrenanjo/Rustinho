@@ -4,8 +4,37 @@
 //! fora a visibilidade `pub(super)`, que tem o mesmo alcance de antes).
 
 use super::*;
+use crate::caminhos::nome_do_caixa;
 
 pub(super) const TEXTO_CORRIGIDO: &str = "Corrigido: o que foi pago (ou usado) não passa mais do valor";
+const TEXTO_DEVOLVIDO_CORRIGIDO: &str = "Corrigido: as peças devolvidas não passam mais das vendidas";
+const TEXTO_DE_NOVO_CORRIGIDO: &str = "Corrigido: uma das duas devoluções foi desfeita";
+
+/// Os tipos de conflito que se corrigem sozinhos quando a conta deixa de passar (para o `IN` das consultas).
+pub(super) const TIPOS_A_MAIS: &str = "'pago_a_mais', 'vale_a_mais', 'devolvido_a_mais', 'devolucao_de_novo'";
+
+/// O que a decisão do gerente guarda para dizer de qual aviso ela é (veja `versoes::fechar_decididos`).
+fn marca_do_aviso(tipo: &str) -> String {
+    format!("aviso:{tipo}")
+}
+
+/// A mesma operação feita mais de uma vez com o mesmo documento, em caixas sem comunicação (ou porque voltou o caixa cuja
+/// operação tinha parado no meio): (o comando, a tabela do documento, o tipo do aviso, o nome dele).
+pub(super) const FEITAS_DE_NOVO: &[(&str, &str, &str, &str)] = &[
+    ("compra_lancar", "compra", "lancamento", "Compra lançada mais de uma vez"),
+    (crate::operacoes::ESTORNAR_COMPRA, "compra", "estorno_repetido", "Compra estornada mais de uma vez"),
+    (crate::operacoes::DESFAZER_DEVOLUCAO, "devolucao", "desfazer_repetido", "Devolução desfeita mais de uma vez"),
+    (crate::operacoes::CANCELAR_VENDA, "venda", "cancelamento_repetido", "Venda cancelada mais de uma vez"),
+];
+
+/// Como um deles se encerra.
+pub(super) fn texto_corrigido(tipo: &str) -> &'static str {
+    match tipo {
+        "devolvido_a_mais" => TEXTO_DEVOLVIDO_CORRIGIDO,
+        "devolucao_de_novo" => TEXTO_DE_NOVO_CORRIGIDO,
+        _ => TEXTO_CORRIGIDO,
+    }
+}
 
 /// (tabela, tipo do conflito, as que passam do valor, as operações de uma).
 pub(super) const CONTAS_A_MAIS: &[(&str, &str, &str, &str)] = &[
@@ -30,6 +59,18 @@ pub(super) const CONTAS_A_MAIS: &[(&str, &str, &str, &str)] = &[
         "SELECT id FROM vale_saldo WHERE cancelado_em IS NULL AND saldo + acertado < 0",
         "SELECT group_concat(id, ',') FROM (SELECT DISTINCT x.id FROM venda_pagamento p JOIN venda x ON x.id = p.venda_id
           WHERE p.vale_id = ?1 AND x.situacao = 'concluida' ORDER BY x.criado_em, x.id)",
+    ),
+    (
+        "venda",
+        "devolvido_a_mais",
+        // BUG-20261224-D2VP: sem rede, dois caixas devolvem o mesmo item, ou um devolve e o outro cancela a venda.
+        "SELECT DISTINCT venda_id FROM (
+             SELECT i.venda_id FROM devolucao_item di
+               JOIN devolucao d ON d.id = di.devolucao_id AND d.cancelado_em IS NULL
+               JOIN venda_item i ON i.id = di.venda_item_id JOIN venda v ON v.id = i.venda_id
+              GROUP BY i.id HAVING SUM(di.quantidade) > CASE v.situacao WHEN 'concluida' THEN i.quantidade ELSE 0 END)",
+        "SELECT group_concat(id, ',') FROM (SELECT id FROM devolucao WHERE venda_id = ?1 AND cancelado_em IS NULL
+          ORDER BY criado_em, id)",
     ),
 ];
 
@@ -168,20 +209,33 @@ pub(super) fn compensacao_de(
 /// do valor). Só lê: quem faz o estorno é o comando `conflito_compensar` (no serviço, para o `sync` não depender do
 /// Receber nem do Pagar).
 pub fn compensacao_do_conflito(conn: &Connection, conflito_id: i64) -> Resultado<Option<Compensacao>> {
-    let k: Option<(String, String, String, Option<String>)> = conn
-        .query_row("SELECT tipo, tabela, chave, resolvido_em FROM sync_conflito WHERE id = ?1", [conflito_id], |l| {
-            Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?))
-        })
+    let k: Option<(String, String, String, String, Option<String>)> = conn
+        .query_row(
+            "SELECT tipo, tabela, chave, perdeu, resolvido_em FROM sync_conflito WHERE id = ?1",
+            [conflito_id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
+        )
         .optional()?;
-    let Some((tipo, tabela, chave, resolvido)) = k else { return Err(Erro::NaoEncontrado("Conflito".into())) };
-    if resolvido.is_some() || !ainda_a_mais(conn, &tipo, &tabela, &chave)? {
+    let Some((tipo, tabela, chave, perdeu, resolvido)) = k else {
+        return Err(Erro::NaoEncontrado("Conflito".into()));
+    };
+    if resolvido.is_some() || !ainda_a_mais(conn, &tipo, &tabela, &chave, &perdeu)? {
         return Ok(None);
     }
     compensacao_de(conn, &tipo, &tabela, &chave)
 }
 
-/// R-03: a conta (ou o vale) continua passando do valor? (Só lê.)
-pub(super) fn ainda_a_mais(conn: &Connection, tipo: &str, tabela: &str, chave: &str) -> Resultado<bool> {
+/// R-03: a conta (ou o vale) continua passando do valor? A devolução feita de novo: as duas continuam valendo? (Só lê.)
+pub(super) fn ainda_a_mais(conn: &Connection, tipo: &str, tabela: &str, chave: &str, perdeu: &str) -> Resultado<bool> {
+    if tipo == "devolucao_de_novo" {
+        let ativas: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM devolucao WHERE cancelado_em IS NULL
+                AND id IN (SELECT value FROM json_each('[\"' || replace(?1, ',', '\",\"') || '\"]'))",
+            [perdeu],
+            |l| l.get(0),
+        )?;
+        return Ok(ativas > 1);
+    }
     let sql = match (tipo, tabela) {
         ("pago_a_mais", "conta_receber") => {
             "SELECT EXISTS (SELECT 1 FROM conta_receber_saldo WHERE id = ?1 AND cancelado_em IS NULL AND pago > valor)"
@@ -191,6 +245,13 @@ pub(super) fn ainda_a_mais(conn: &Connection, tipo: &str, tabela: &str, chave: &
         }
         ("vale_a_mais", _) => {
             "SELECT EXISTS (SELECT 1 FROM vale_saldo WHERE id = ?1 AND cancelado_em IS NULL AND saldo + acertado < 0)"
+        }
+        ("devolvido_a_mais", _) => {
+            "SELECT EXISTS (SELECT 1 FROM devolucao d JOIN devolucao_item di ON di.devolucao_id = d.id
+                              JOIN venda_item i ON i.id = di.venda_item_id JOIN venda v ON v.id = d.venda_id
+                             WHERE d.venda_id = ?1 AND d.cancelado_em IS NULL
+                             GROUP BY i.id
+                            HAVING SUM(di.quantidade) > CASE v.situacao WHEN 'concluida' THEN i.quantidade ELSE 0 END)"
         }
         _ => return Ok(true),
     };
@@ -220,12 +281,61 @@ pub(super) fn texto_a_mais(
                 let caixa = nome_do_caixa(conn, &disp)?;
                 let quem = if caixa.is_empty() { "outro caixa".to_string() } else { caixa };
                 let n = if numero > 0 { format!("Nº {numero} ") } else { String::new() };
-                v.push(format!("{n}no {quem}: {}{}", dinheiro(valor), if estornado { " (já estornado)" } else { "" }));
+                let fim = match (estornado, tipo) {
+                    (false, _) => "",
+                    (true, "devolvido_a_mais" | "devolucao_de_novo") => " (já desfeita)",
+                    (true, _) => " (já estornado)",
+                };
+                v.push(format!("{n}no {quem}: {}{fim}", dinheiro(valor)));
             }
         }
         Ok(v)
     };
     Ok(match (tipo, tabela) {
+        ("devolucao_de_novo", _) => {
+            let (numero, caixa): (i64, String) =
+                conn.query_row("SELECT numero, caixa_nome FROM venda WHERE id = ?1", [chave], |l| {
+                    Ok((l.get(0)?, l.get(1)?))
+                })?;
+            let devolucoes =
+                lista("SELECT numero, valor, dispositivo, cancelado_em IS NOT NULL FROM devolucao WHERE id = ?1")?;
+            let quais = match devolucoes.as_slice() {
+                [primeira, depois] => {
+                    format!("devolução {primeira}, a que tinha sido arquivada, e devolução {depois}, feita depois")
+                }
+                _ => format!("devolução {}", devolucoes.join(" e ")),
+            };
+            let houve = format!(
+                "Uma devolução da venda Nº {numero} ({caixa}) parou no meio do caminho para outro computador e foi \
+                 arquivada lá, e ali a venda teve outra devolução. Agora as duas chegaram"
+            );
+            if ainda_a_mais(conn, tipo, tabela, chave, perdeu)? {
+                format!(
+                    "{houve}, e as duas valem: {quais}. Confira com o cliente quanto ele recebeu, e as peças na \
+                     prateleira. Se foi a mesma devolução, desfaça a que sobrou em Trocas e devoluções: o estoque e o \
+                     valor se acertam. Se foram peças diferentes, toque em Entendi. Nada foi apagado sozinho.",
+                )
+            } else {
+                format!("{houve}: {quais}. O estoque e o valor já estão certos com o que foi desfeito.")
+            }
+        }
+        ("devolvido_a_mais", _) => {
+            let (numero, caixa, cancelada): (i64, String, bool) = conn.query_row(
+                "SELECT numero, caixa_nome, situacao <> 'concluida' FROM venda WHERE id = ?1",
+                [chave],
+                |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+            )?;
+            let devolucoes =
+                lista("SELECT numero, valor, dispositivo, cancelado_em IS NOT NULL FROM devolucao WHERE id = ?1")?;
+            format!(
+                "As mesmas peças da venda Nº {numero} ({caixa}) voltaram mais de uma vez, em caixas sem rede: \
+                 devolução {}{}. Confira com o cliente quanto ele recebeu, e as peças na prateleira. Se foi uma \
+                 devolução só, desfaça a que sobrou em Trocas e devoluções: o estoque e o valor se acertam. Nada foi \
+                 apagado sozinho.",
+                devolucoes.join(" e "),
+                if cancelada { ", e a venda foi cancelada" } else { "" },
+            )
+        }
         ("pago_a_mais", "conta_receber") => {
             let (cliente, valor, pago, venc, parcela, parcelas): (String, i64, i64, String, i64, i64) = conn
                 .query_row(
@@ -370,6 +480,7 @@ pub(super) fn nome_no_resumo(t: &str) -> &'static str {
         "vocabulario_uso" => "Lista de palavras aprendidas pelo corretor",
         "vocabulario_esquecido" => "Lista de palavras esquecidas pelo corretor",
         "usuario_preferencia" => "Lista de preferências dos usuários",
+        "conta_uso" => "Lista de uso das contas",
         outra => nome_da_tabela(outra),
     }
 }
@@ -389,6 +500,7 @@ pub(super) fn nome_da_tabela(t: &str) -> &'static str {
         "trabalho" | "trabalho_conclusao" => "Rascunho",
         "vocabulario_uso" | "vocabulario_esquecido" => "Palavra aprendida pelo corretor",
         "usuario_preferencia" => "Preferência do usuário",
+        "conta_uso" => "Uso da conta",
         "pessoa" | "pessoa_veiculo" => "Cliente ou fornecedor",
         "usuario" => "Usuário",
         "config" => "Configuração da loja",
@@ -452,12 +564,47 @@ fn chave_do_fornecedor(chave: &str) -> Option<(String, String)> {
 }
 
 /// Nome do campo para a tela.
+/// O que falta fazer depois de escolher um lucro sugerido.
+pub const TEXTO_REAPLICAR_DEPOIS: &str = "Os preços das peças não mudam sozinhos: depois de escolher, use Reaplicar a \
+     tabela, em Configurações › Tabelas de preço.";
+
+/// "123 · FILTRO DE ÓLEO, na tabela REVENDA": de que preço é a linha. `None` se a peça ainda não chegou.
+fn peca_e_tabela(conn: &Connection, chave: &str) -> Resultado<Option<String>> {
+    let Ok((peca, tabela)) = serde_json::from_str::<(String, i64)>(chave) else { return Ok(None) };
+    Ok(conn
+        .query_row(
+            "SELECT p.codigo || ' · ' || p.nome || ', na tabela ' || t.nome FROM produto p, tabela_preco t
+              WHERE p.id = ?1 AND t.numero = ?2",
+            params![peca, tabela],
+            |l| l.get(0),
+        )
+        .optional()?)
+}
+
+/// Etapa B da 0.9.20: a versão do preço que o gerente escolheu entra como uma nova, feita em cima da que vale. Se a que
+/// vale é a protegida e a escolhida não, a contagem da linha avança: a proteção de antes, que ainda pode chegar de outro
+/// caixa, não vence a escolha.
+fn com_a_geracao_que_vale(dados: String, atual: i64) -> Resultado<String> {
+    let mut v: Value = serde_json::from_str(&dados)?;
+    let protegido = v["protegido"].as_i64().unwrap_or(0);
+    let minima = (atual - protegido + 1).max(0) / 2;
+    if let Some(m) = v.as_object_mut() {
+        let dela = m.get("geracao").and_then(Value::as_i64).unwrap_or(0);
+        m.insert("geracao".into(), json!(dela.max(minima)));
+    }
+    Ok(v.to_string())
+}
+
 pub(super) fn nome_do_campo(campo: &str) -> String {
     let n = match campo {
         "nome" => "Nome",
         "preco" => "Preço",
         "custo" => "Custo",
         "lucro" => "Lucro",
+        // 0.9.20 (peças e preços): a peça que segue as tabelas e os dois lucros sugeridos de cada tabela.
+        "protegido" => "Acompanhar tabela principal",
+        "lucro_padrao" => "Lucro peça",
+        "lucro_servico" => "Lucro serviço",
         "codigo" => "Código",
         "codigo_barras" => "Código de barras",
         "codigo_original" => "Código original",
@@ -493,7 +640,15 @@ pub(super) fn valor_curto(v: Option<&Value>, campo: &str) -> String {
     if let (true, Some(n)) = (DINHEIRO.contains(&campo), v.and_then(|x| x.as_i64())) {
         return format!("R$ {}", crate::numeros::escrever_dinheiro(n));
     }
-    if campo == "lucro" || campo == "desconto_maximo" {
+    if campo == "protegido" {
+        // Guardado ao contrário do que a ficha mostra: preço mudado à mão = não acompanha.
+        return match v.and_then(|x| x.as_i64()) {
+            Some(0) => "sim".into(),
+            Some(_) => "não".into(),
+            None => "—".into(),
+        };
+    }
+    if matches!(campo, "lucro" | "lucro_padrao" | "lucro_servico" | "desconto_maximo") {
         if let Some(n) = v.and_then(|x| x.as_i64()) {
             return format!("{}%", crate::numeros::escrever_percentual(n));
         }
@@ -503,21 +658,6 @@ pub(super) fn valor_curto(v: Option<&Value>, campo: &str) -> String {
         Some(Value::String(t)) => t.chars().take(80).collect(),
         Some(outro) => outro.to_string().chars().take(80).collect(),
     }
-}
-
-/// Nome de um caixa para a tela ("este caixa" para o próprio).
-pub(crate) fn nome_do_caixa(conn: &Connection, dispositivo: &str) -> Resultado<String> {
-    if dispositivo.is_empty() {
-        return Ok(String::new());
-    }
-    if config::ler(conn, "dispositivo_id")?.as_deref() == Some(dispositivo) {
-        return Ok(format!("{} (este caixa)", config::nome_caixa(conn)?));
-    }
-    Ok(conn
-        .query_row("SELECT nome FROM sync_par WHERE dispositivo = ?1", [dispositivo], |l| l.get::<_, String>(0))
-        .optional()?
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| "outro caixa".into()))
 }
 
 /// Conflitos abertos (e os últimos resolvidos), mais novos primeiro.
@@ -649,6 +789,7 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                            FROM trabalho_conclusao c
                            LEFT JOIN usuario u ON u.id = c.operador_id
                           WHERE c.documento_id = ?1
+                            AND c.comando NOT IN ('devolucao_desfazer', 'venda_cancelar', 'compra_estornar')
                           ORDER BY c.feita_em, c.id LIMIT 1",
                     )?;
                     for documento in perdeu.split(',') {
@@ -723,6 +864,24 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                     onde.join(" e ")
                 );
             }
+            _ if FEITAS_DE_NOVO.iter().any(|f| f.2 == tipo) => {
+                let mut onde = Vec::new();
+                for op in perdeu.split(',') {
+                    let caixa: String = conn
+                        .query_row("SELECT dispositivo FROM alteracao WHERE operacao_id = ?1 LIMIT 1", [op], |l| {
+                            l.get(0)
+                        })
+                        .optional()?
+                        .unwrap_or_default();
+                    let nome = nome_do_caixa(conn, &caixa)?;
+                    onde.push(format!("no {}", if nome.is_empty() { "outro caixa".into() } else { nome }));
+                }
+                if let Some((.., nome)) = FEITAS_DE_NOVO.iter().find(|f| f.2 == tipo) {
+                    k.o_que = (*nome).into();
+                }
+                let vezes = format!("{} vezes, em caixas sem comunicação: {}", onde.len(), onde.join(" e "));
+                k.texto = texto_feita_de_novo(conn, &tipo, &chave, &vezes)?;
+            }
             "resumo" => {
                 // Passo 5.4: o resumo das tabelas diferente entre dois caixas em dia.
                 let partes: Vec<&str> = perdeu.split('|').collect();
@@ -737,8 +896,10 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                     partes.get(2).unwrap_or(&"?")
                 );
             }
-            "pago_a_mais" | "vale_a_mais" => {
+            "pago_a_mais" | "vale_a_mais" | "devolvido_a_mais" | "devolucao_de_novo" => {
                 k.o_que = match tabela.as_str() {
+                    _ if tipo == "devolucao_de_novo" => "Devolução que pode ter sido feita duas vezes",
+                    "venda" => "Peças devolvidas a mais",
                     "conta_receber" => "Parcela recebida a mais",
                     "conta_pagar" => "Conta paga a mais",
                     _ => "Vale-troca usado a mais",
@@ -747,8 +908,8 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                 k.texto = texto_a_mais(conn, &tipo, &tabela, &chave, &perdeu)?;
                 // Já corrigido pelo gerente (estorno, cancelamento): sai da lista
                 // de abertos na hora, sem esperar a próxima troca de dados.
-                if k.resolvido.is_empty() && !ainda_a_mais(conn, &tipo, &tabela, &chave)? {
-                    k.resolvido = TEXTO_CORRIGIDO.into();
+                if k.resolvido.is_empty() && !ainda_a_mais(conn, &tipo, &tabela, &chave, &perdeu)? {
+                    k.resolvido = texto_corrigido(&tipo).into();
                 }
                 if k.resolvido.is_empty() {
                     if let Some(c) = compensacao_de(conn, &tipo, &tabela, &chave)? {
@@ -833,7 +994,28 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
                         quem(&k.caixa)
                     )
                 };
-                for campo in diferencas(atual.as_deref(), dados_perdeu.as_deref()) {
+                // De qual peça e de qual tabela é o preço (a linha do preço não tem nome).
+                if tabela == "produto_preco" {
+                    if let Some(p) = peca_e_tabela(conn, &chave)? {
+                        k.o_que = "Preço da peça".into();
+                        k.texto = format!("{p}. {}", k.texto);
+                    }
+                }
+                let mut campos = diferencas(atual.as_deref(), dados_perdeu.as_deref());
+                // Etapa B da 0.9.20: os dois lucros da tabela aparecem juntos, também o que está igual (vale o cadastro
+                // inteiro de um dos caixas), e a escolha não mexe nos preços sozinha.
+                if tabela == "tabela_preco" && atual.is_some() && dados_perdeu.is_some() {
+                    for c in ["lucro_padrao", "lucro_servico"] {
+                        if !campos.iter().any(|x| x == c) {
+                            campos.push(c.into());
+                        }
+                    }
+                    campos.sort();
+                    if k.resolvido.is_empty() {
+                        k.texto = format!("{} {TEXTO_REAPLICAR_DEPOIS}", k.texto);
+                    }
+                }
+                for campo in campos {
                     k.campos.push(json!({
                         "campo": campo,
                         "nome": nome_do_campo(&campo),
@@ -902,26 +1084,93 @@ pub fn conflitos(conn: &Connection) -> Resultado<Vec<Conflito>> {
     Ok(lista)
 }
 
+/// O texto da operação feita mais de uma vez com o mesmo documento (veja [`FEITAS_DE_NOVO`]): o que foi feito, `vezes`
+/// ("2 vezes, em caixas sem comunicação: no Caixa A e no Caixa B"), o que ficou em dobro e como acertar.
+fn texto_feita_de_novo(conn: &Connection, tipo: &str, id: &str, vezes: &str) -> Resultado<String> {
+    if matches!(tipo, "lancamento" | "estorno_repetido") {
+        let (numero, fornecedor): (String, String) = conn
+            .query_row(
+                "SELECT COALESCE(c.numero, ''), COALESCE(p.nome, '') FROM compra c
+                   LEFT JOIN pessoa p ON p.id = c.fornecedor_id WHERE c.id = ?1",
+                [id],
+                |l| Ok((l.get(0)?, l.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or_default();
+        let fornecedor = if fornecedor.is_empty() { String::new() } else { format!(", de {fornecedor},") };
+        let nota = format!("A compra da nota Nº {numero}{fornecedor}");
+        return Ok(if tipo == "lancamento" {
+            format!(
+                "{nota} foi lançada {vezes}. Cada lançamento pôs as peças no estoque e as contas em A pagar. Se a \
+                 mercadoria chegou uma vez só, cancele as contas repetidas em A pagar e acerte o estoque dessas peças. \
+                 Nada foi apagado sozinho."
+            )
+        } else {
+            format!(
+                "{nota} foi estornada {vezes}. Cada estorno tirou as peças dela do estoque. Confira as peças na prateleira \
+                 e acerte o estoque delas. Nada foi apagado sozinho."
+            )
+        });
+    }
+    let devolucao = tipo == "desfazer_repetido";
+    let (numero, caixa, da_devolucao, em_dinheiro): (i64, String, i64, bool) = conn
+        .query_row(
+            if devolucao {
+                "SELECT v.numero, v.caixa_nome, d.numero, d.dinheiro > 0
+                   FROM devolucao d JOIN venda v ON v.id = d.venda_id WHERE d.id = ?1"
+            } else {
+                "SELECT v.numero, v.caixa_nome, 0, EXISTS (SELECT 1 FROM venda_pagamento p
+                                                            WHERE p.venda_id = v.id AND p.forma = 'dinheiro')
+                   FROM venda v WHERE v.id = ?1"
+            },
+            [id],
+            |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let (o_que, cada_vez, gaveta) = if devolucao {
+        (
+            format!("A devolução nº {da_devolucao} da venda Nº {numero} ({caixa}) foi desfeita"),
+            "Cada vez tirou de novo as peças dela do estoque",
+            " Confira também a gaveta: o dinheiro que o cliente devolveu pode ter sido contado duas vezes.",
+        )
+    } else {
+        (
+            format!("A venda Nº {numero} ({caixa}) foi cancelada"),
+            "Cada cancelamento pôs as peças dela no estoque",
+            " Confira também a gaveta: o dinheiro do cliente pode ter saído duas vezes.",
+        )
+    };
+    Ok(format!(
+        "{o_que} {vezes}. {cada_vez}. Confira as peças na prateleira e acerte o estoque delas.{} Nada foi apagado sozinho.",
+        if em_dinheiro { gaveta } else { "" }
+    ))
+}
+
 /// Quantos conflitos estão esperando o gerente.
 pub fn conflitos_abertos(conn: &Connection) -> Resultado<i64> {
     let outros: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sync_conflito WHERE resolvido_em IS NULL AND tipo NOT IN ('pago_a_mais', 'vale_a_mais')
-           AND tabela <> 'produto_fornecedor'",
+        &format!(
+            "SELECT COUNT(*) FROM sync_conflito WHERE resolvido_em IS NULL AND tipo NOT IN ({TIPOS_A_MAIS})
+                AND tabela <> 'produto_fornecedor'"
+        ),
         [],
         |l| l.get(0),
     )?;
     // R-03: os de valor pago a mais que o gerente já corrigiu não contam.
-    let a_mais: Vec<(String, String, String)> = conn
-        .prepare("SELECT tipo, tabela, chave FROM sync_conflito WHERE resolvido_em IS NULL AND tipo IN ('pago_a_mais', 'vale_a_mais')")?
-        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
+    let a_mais: Vec<(String, String, String, String)> = conn
+        .prepare(&format!(
+            "SELECT tipo, tabela, chave, perdeu FROM sync_conflito WHERE resolvido_em IS NULL AND tipo IN ({TIPOS_A_MAIS})"
+        ))?
+        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
         .collect::<Result<_, _>>()?;
     let mut abertos = outros;
     // R12: o código do fornecedor conta, salvo quando juntaram as peças (corrigido).
     let fornecedor: Vec<String> = conn
-        .prepare(
+        .prepare(&format!(
             "SELECT chave FROM sync_conflito WHERE resolvido_em IS NULL AND tabela = 'produto_fornecedor'
-               AND tipo NOT IN ('pago_a_mais', 'vale_a_mais')",
-        )?
+               AND tipo NOT IN ({TIPOS_A_MAIS})"
+        ))?
         .query_map([], |l| l.get(0))?
         .collect::<Result<_, _>>()?;
     for chave in fornecedor {
@@ -937,8 +1186,8 @@ pub fn conflitos_abertos(conn: &Connection) -> Resultado<i64> {
             abertos += 1;
         }
     }
-    for (tipo, tabela, chave) in a_mais {
-        if ainda_a_mais(conn, &tipo, &tabela, &chave)? {
+    for (tipo, tabela, chave, perdeu) in a_mais {
+        if ainda_a_mais(conn, &tipo, &tabela, &chave, &perdeu)? {
             abertos += 1;
         }
     }
@@ -949,7 +1198,8 @@ pub fn conflitos_abertos(conn: &Connection) -> Resultado<i64> {
 /// alteração nova, que vai para os outros caixas); senão fica como está.
 ///
 /// A decisão vira um registro em `sync_resolucao`, que vai para os outros
-/// caixas: lá o mesmo conflito fecha sozinho, e a versão que perdeu não volta
+/// caixas: lá o mesmo conflito fecha sozinho (só ele: outro aviso sobre as
+/// mesmas operações continua lá), e a versão que perdeu não volta
 /// a valer por engano. Quando volta a que tinha perdido, a alteração nova
 /// leva na história as duas versões (a que valia e a que perdeu).
 pub fn resolver_conflito(conn: &Connection, id: i64, usar: bool, usuario_id: &str) -> Resultado<()> {
@@ -972,11 +1222,17 @@ pub fn resolver_conflito(conn: &Connection, id: i64, usar: bool, usuario_id: &st
     if resolvido.is_some() {
         return Err(Erro::validacao("Este conflito já foi resolvido."));
     }
-    let valia = versao_atual(conn, &tabela, &chave)?.map(|v| v.id).unwrap_or_default();
+    let (valia, precedencia_atual) =
+        versao_atual(conn, &tabela, &chave)?.map(|v| (v.id, v.precedencia)).unwrap_or_default();
     if usar {
         if tipo != "registro" || !PODE_USAR.contains(&tabela.as_str()) {
             return Err(Erro::validacao("Aqui não dá para voltar a outra versão: corrija pela tela de cada coisa."));
         }
+        let dados = if tabela == "produto_preco" {
+            dados.map(|d| com_a_geracao_que_vale(d, precedencia_atual)).transpose()?
+        } else {
+            dados
+        };
         let (todas, pk) = colunas(conn, &tabela)?;
         let valores_chave: Vec<Value> = serde_json::from_str(&chave)?;
         if valores_chave.len() != pk.len() {
@@ -1088,6 +1344,7 @@ pub fn resolver_conflito(conn: &Connection, id: i64, usar: bool, usuario_id: &st
         }
     }
     // A decisão vai para os outros caixas (o gatilho anota a alteração).
+    let ficou = if tipo == "registro" { valia } else { marca_do_aviso(&tipo) };
     conn.execute(
         "INSERT INTO sync_resolucao (id, tabela, chave, ficou, perdeu, escolha, usuario_id, quando)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -1095,7 +1352,7 @@ pub fn resolver_conflito(conn: &Connection, id: i64, usar: bool, usuario_id: &st
             tempo::novo_id(),
             tabela,
             chave,
-            valia,
+            ficou,
             perdeu,
             if usar { "usar" } else { "manter" },
             usuario_id,
