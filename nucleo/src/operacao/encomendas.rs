@@ -11,7 +11,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::erro::{Erro, Resultado};
-use crate::{auditoria, config, fiscal, numeros, tempo, texto};
+use crate::{auditoria, config, documento, fiscal, numeros, tempo, texto};
 
 pub const SITUACOES: &[(&str, &str)] = &[
     ("aberta", "Falta pedir"),
@@ -39,11 +39,6 @@ pub struct EncomendaEntrada {
     pub observacoes: String,
 }
 
-/// Só os números do telefone.
-fn so_numeros(t: &str) -> String {
-    t.chars().filter(|c| c.is_ascii_digit()).collect()
-}
-
 fn telefone_do_cliente(conn: &Connection, cliente_id: &str) -> Resultado<String> {
     let (cel, tel): (String, String) = conn
         .query_row("SELECT celular, telefone FROM pessoa WHERE id = ?1", [cliente_id], |l| Ok((l.get(0)?, l.get(1)?)))
@@ -68,6 +63,8 @@ fn inserir(
     descricao: &str,
     quantidade: i64,
     venda_id: Option<&str>,
+    venda_item_id: Option<&str>,
+    da_ordem: i64,
     observacoes: &str,
 ) -> Resultado<String> {
     let id = tempo::novo_id();
@@ -78,8 +75,8 @@ fn inserir(
     let produto_id = raiz.as_deref();
     conn.execute(
         "INSERT INTO encomenda (id, numero, cliente_id, cliente_nome, telefone, produto_id, descricao, quantidade,
-                                venda_id, situacao, observacoes, criado_em, criado_por, atualizado_em, dispositivo)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'aberta', ?10, ?11, ?12, ?11, ?13)",
+                                venda_id, situacao, observacoes, criado_em, criado_por, atualizado_em, dispositivo, venda_item_id,da_ordem)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'aberta', ?10, ?11, ?12, ?11, ?13,?14,?15)",
         params![
             id,
             numero,
@@ -93,7 +90,8 @@ fn inserir(
             observacoes,
             agora,
             usuario_id,
-            dispositivo
+            dispositivo,
+            venda_item_id,da_ordem
         ],
     )?;
     auditoria::registrar(
@@ -134,7 +132,7 @@ pub fn criar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Encomen
         (_, Some(c)) => telefone_do_cliente(conn, c)?,
         _ => String::new(),
     };
-    if !telefone.is_empty() && !(10..=13).contains(&so_numeros(&telefone).len()) {
+    if !telefone.is_empty() && !(10..=13).contains(&documento::digitos(&telefone).len()) {
         return Err(Erro::campo("telefone", "Telefone com DDD, ex.: (15) 91234-0000."));
     }
     let (produto_id, descricao) = if e.produto_id.is_empty() {
@@ -176,26 +174,28 @@ pub fn criar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Encomen
         &descricao,
         quantidade,
         None,
+        None,
+        0,
         &obs,
     )
 }
 
 /// Encomendas que nascem de uma venda (pagas na hora ou com sinal).
-/// `itens`: (peça, descrição, quantidade que falta).
+/// `itens`: (peça, descrição, quantidade que falta, linha da venda, parte da OS).
 pub fn criar_da_venda(
     conn: &Connection,
     dispositivo: &str,
     usuario_id: &str,
     venda_id: &str,
     cliente_id: &str,
-    itens: &[(String, String, i64)],
+    itens: &[(String, String, i64, String, i64)],
 ) -> Resultado<()> {
     if itens.is_empty() {
         return Ok(());
     }
     let nome: String = conn.query_row("SELECT nome FROM pessoa WHERE id = ?1", [cliente_id], |l| l.get(0))?;
     let telefone = telefone_do_cliente(conn, cliente_id)?;
-    for (pid, descricao, q) in itens {
+    for (pid, descricao, q, item, da_ordem) in itens {
         inserir(
             conn,
             dispositivo,
@@ -207,6 +207,8 @@ pub fn criar_da_venda(
             descricao,
             *q,
             Some(venda_id),
+            Some(item),
+            *da_ordem,
             "",
         )?;
     }
@@ -222,15 +224,19 @@ struct Atual {
 }
 
 fn atual(conn: &Connection, id: &str) -> Resultado<Atual> {
-    conn.query_row("SELECT numero, situacao, produto_id, venda_id, descricao FROM encomenda WHERE id = ?1", [id], |l| {
-        Ok(Atual {
-            numero: l.get(0)?,
-            situacao: l.get(1)?,
-            produto_id: l.get(2)?,
-            venda_id: l.get(3)?,
-            descricao: l.get(4)?,
-        })
-    })
+    conn.query_row(
+        "SELECT numero, situacao, produto_id, venda_id, descricao FROM encomenda_saldo WHERE id = ?1",
+        [id],
+        |l| {
+            Ok(Atual {
+                numero: l.get(0)?,
+                situacao: l.get(1)?,
+                produto_id: l.get(2)?,
+                venda_id: l.get(3)?,
+                descricao: l.get(4)?,
+            })
+        },
+    )
     .optional()?
     .ok_or_else(|| Erro::NaoEncontrado("Encomenda".into()))
 }
@@ -333,7 +339,7 @@ pub fn chegou_na_compra(
         let mut sobra = *recebido;
         let lista: Vec<(String, i64, String, i64)> = conn
             .prepare(
-                "SELECT id, quantidade, situacao, numero FROM encomenda
+                "SELECT id, falta, situacao, numero FROM encomenda_saldo
                   WHERE produto_id = ?1 AND situacao IN ('aberta', 'pedida') ORDER BY criado_em, numero",
             )?
             .query_map([pid], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?
@@ -400,7 +406,20 @@ pub fn entregar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if a.venda_id.is_none() && a.produto_id.is_some() {
         return Err(Erro::validacao("Esta encomenda ainda não foi paga. Use “Vender” para entregar."));
     }
-    mudar(conn, id, "entregue", Some("entregue_em"))?;
+    if let Some(venda) = a.venda_id {
+        let os: Option<String> =
+            conn.query_row("SELECT ordem_id FROM ordem_encomenda WHERE id=?1", [id], |l| l.get(0)).optional()?;
+        conn.execute(
+            "UPDATE encomenda SET entregue_paga=entregue_paga+(SELECT falta FROM encomenda_saldo WHERE id=?1),
+                      antes_da_entrega=?2,situacao='entregue',entregue_em=?3,atualizado_em=?3 WHERE id=?1",
+            params![id, a.situacao, tempo::agora()],
+        )?;
+        if let Some(ordem) = os {
+            crate::oficina::entregue_na_venda(conn, dispositivo, usuario_id, &ordem, &venda)?;
+        }
+    } else {
+        mudar(conn, id, "entregue", Some("entregue_em"))?;
+    }
     auditoria::registrar(
         conn,
         dispositivo,
@@ -413,7 +432,7 @@ pub fn entregar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     Ok(())
 }
 
-/// A venda feita na entrega encerra a encomenda.
+/// O saldo é calculado pelas vendas não canceladas.
 pub fn entregue_na_venda(
     conn: &Connection,
     dispositivo: &str,
@@ -422,8 +441,31 @@ pub fn entregue_na_venda(
     venda_id: &str,
 ) -> Resultado<()> {
     let a = atual(conn, id)?;
-    if a.situacao == "entregue" || a.situacao == "cancelada" {
+    // A venda já entrou no saldo. A última parte pode tê-lo zerado agora.
+    let aberta: bool = conn.query_row(
+        "SELECT situacao NOT IN ('entregue','cancelada') AND venda_id IS NULL FROM encomenda WHERE id=?1",
+        [id],
+        |l| l.get(0),
+    )?;
+    if !aberta {
         return Err(Erro::validacao(format!("A encomenda {} já foi encerrada.", a.numero)));
+    }
+    let falta: i64 = conn.query_row("SELECT falta FROM encomenda_saldo WHERE id=?1", [id], |l| l.get(0))?;
+    if falta > 0 {
+        return auditoria::registrar(
+            conn,
+            dispositivo,
+            Some(usuario_id),
+            "encomenda.entregar",
+            "encomenda",
+            id,
+            &[format!(
+                "Encomenda {} · entrega parcial na venda {}. Falta {}.",
+                a.numero,
+                numero_da_venda(conn, venda_id)?,
+                numeros::escrever_quantidade(falta)
+            )],
+        );
     }
     conn.execute(
         "UPDATE encomenda SET situacao = 'entregue', entregue_em = ?2, venda_entrega_id = ?3, atualizado_em = ?2 WHERE id = ?1",
@@ -443,7 +485,7 @@ pub fn entregue_na_venda(
     Ok(())
 }
 
-/// O número da venda, para o histórico ("12 · Caixa 1").
+/// O número da venda com o caixa ("12 · Caixa 1"): dois caixas podem ter vendas com o mesmo número.
 fn numero_da_venda(conn: &Connection, venda_id: &str) -> Resultado<String> {
     let (numero, caixa): (i64, String) =
         conn.query_row("SELECT numero, caixa_nome FROM venda WHERE id = ?1", [venda_id], |l| {
@@ -460,11 +502,12 @@ pub fn cancelar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
         return Err(Erro::validacao("Esta encomenda já foi encerrada."));
     }
     if let Some(v) = &a.venda_id {
-        let (numero, situacao): (i64, String) =
-            conn.query_row("SELECT numero, situacao FROM venda WHERE id = ?1", [v], |l| Ok((l.get(0)?, l.get(1)?)))?;
+        let situacao: String = conn.query_row("SELECT situacao FROM venda WHERE id = ?1", [v], |l| l.get(0))?;
         if situacao == "concluida" {
             return Err(Erro::validacao(format!(
-                "Esta encomenda foi paga na venda {numero}. Cancele a venda (o dinheiro e o estoque voltam) e a encomenda é cancelada junto."
+                "Esta encomenda foi paga na venda {}. Cancele a venda (o dinheiro e o estoque voltam) e a encomenda é \
+                 cancelada junto.",
+                numero_da_venda(conn, v)?
             )));
         }
     }
@@ -503,7 +546,7 @@ pub fn cancelar_da_venda(conn: &Connection, dispositivo: &str, usuario_id: &str,
         "SELECT id, numero, descricao FROM encomenda WHERE venda_id = ?1 AND situacao NOT IN ('entregue', 'cancelada')",
     )?;
     let voltam =
-        lista("SELECT id, numero, descricao FROM encomenda WHERE venda_entrega_id = ?1 AND situacao = 'entregue'")?;
+        lista("SELECT id, numero, descricao FROM encomenda WHERE (venda_entrega_id = ?1 OR id=(SELECT encomenda_id FROM venda WHERE id=?1)) AND situacao = 'entregue'")?;
     conn.execute(
         "UPDATE encomenda SET situacao = 'cancelada', cancelada_em = ?2, motivo = 'Venda cancelada', atualizado_em = ?2
           WHERE venda_id = ?1 AND situacao NOT IN ('entregue', 'cancelada')",
@@ -511,7 +554,7 @@ pub fn cancelar_da_venda(conn: &Connection, dispositivo: &str, usuario_id: &str,
     )?;
     conn.execute(
         "UPDATE encomenda SET situacao = 'chegou', entregue_em = NULL, venda_entrega_id = NULL, atualizado_em = ?2
-          WHERE venda_entrega_id = ?1 AND situacao = 'entregue'",
+          WHERE (venda_entrega_id = ?1 OR id=(SELECT encomenda_id FROM venda WHERE id=?1)) AND situacao = 'entregue'",
         params![venda_id, agora],
     )?;
     if canceladas.is_empty() && voltam.is_empty() {
@@ -559,16 +602,7 @@ fn codificar(t: &str) -> String {
     s
 }
 
-/// Número para o WhatsApp: com 55 na frente quando vier só com o DDD.
-fn numero_whatsapp(telefone: &str) -> Option<String> {
-    let n = so_numeros(telefone);
-    let n = n.trim_start_matches('0').to_string();
-    match n.len() {
-        10 | 11 => Some(format!("55{n}")),
-        12 | 13 if n.starts_with("55") => Some(n),
-        _ => None,
-    }
-}
+use crate::documento::numero_whatsapp;
 
 fn primeiro_nome(nome: &str) -> String {
     let p = nome.split_whitespace().next().unwrap_or("");
@@ -583,7 +617,7 @@ fn primeiro_nome(nome: &str) -> String {
 pub fn whatsapp(conn: &Connection, id: &str) -> Resultado<String> {
     let (numero, nome, telefone, descricao, situacao): (i64, String, String, String, String) = conn
         .query_row(
-            "SELECT numero, cliente_nome, telefone, descricao, situacao FROM encomenda WHERE id = ?1",
+            "SELECT numero, cliente_nome, telefone, descricao, situacao FROM encomenda_saldo WHERE id = ?1",
             [id],
             |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?)),
         )
@@ -683,7 +717,7 @@ pub fn painel(conn: &Connection, busca: &str, quais: &str) -> Resultado<Painel> 
         "SELECT COUNT(CASE WHEN situacao = 'aberta' THEN 1 END), COUNT(CASE WHEN situacao = 'pedida' THEN 1 END),
                 COUNT(CASE WHEN situacao = 'chegou' THEN 1 END),
                 COUNT(CASE WHEN situacao = 'chegou' AND avisado_em IS NULL THEN 1 END)
-           FROM encomenda",
+           FROM encomenda_saldo",
         [],
         |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
     )?;
@@ -691,7 +725,7 @@ pub fn painel(conn: &Connection, busca: &str, quais: &str) -> Resultado<Painel> 
     let hoje = fiscal::hoje(conn)?;
     let mut c = conn.prepare(
         "SELECT e.id, e.numero, COALESCE(e.cliente_id, ''), e.cliente_nome, e.telefone, COALESCE(e.produto_id, ''),
-                COALESCE(p.codigo, ''), e.descricao, e.quantidade, COALESCE(p.unidade, 'UN'), e.situacao,
+                COALESCE(p.codigo, ''), e.descricao, CASE WHEN e.situacao IN ('entregue','cancelada') THEN e.quantidade ELSE e.falta END, COALESCE(p.unidade, 'UN'), e.situacao,
                 date(e.criado_em, 'localtime'), COALESCE(date(e.chegou_em, 'localtime'), ''), e.avisado_em IS NOT NULL,
                 COALESCE(strftime('%d/%m às %H:%M', e.avisado_em, 'localtime'), ''), COALESCE(e.venda_id, ''),
                 COALESCE(v.numero, 0), COALESCE(v.situacao, ''), COALESCE(f.nome, ''), e.observacoes, e.motivo,
@@ -699,7 +733,7 @@ pub fn painel(conn: &Connection, busca: &str, quais: &str) -> Resultado<Painel> 
                            WHERE r.venda_id = e.venda_id AND r.cancelado_em IS NULL), 0),
                 (SELECT COALESCE(SUM(quantidade), 0) FROM estoque_movimento m WHERE m.produto_id = e.produto_id),
                 e.dispositivo
-           FROM encomenda e
+           FROM encomenda_saldo e
            LEFT JOIN produto p ON p.id = e.produto_id
            LEFT JOIN venda v ON v.id = e.venda_id
            LEFT JOIN pessoa f ON f.id = e.fornecedor_id
@@ -835,8 +869,8 @@ pub fn para_venda(conn: &Connection, id: &str) -> Resultado<ParaVenda> {
         String,
     ) = conn
         .query_row(
-            "SELECT numero, cliente_id, cliente_nome, produto_id, quantidade, situacao, venda_id, dispositivo
-               FROM encomenda WHERE id = ?1",
+            "SELECT numero, cliente_id, cliente_nome, produto_id, falta, situacao, venda_id, dispositivo
+               FROM encomenda_saldo WHERE id = ?1",
             [id],
             |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?, l.get(7)?)),
         )
@@ -873,7 +907,7 @@ pub fn do_dia(conn: &Connection) -> Resultado<(i64, i64)> {
     Ok(conn.query_row(
         "SELECT COUNT(CASE WHEN situacao = 'chegou' AND avisado_em IS NULL THEN 1 END),
                 COUNT(CASE WHEN situacao = 'aberta' THEN 1 END)
-           FROM encomenda",
+           FROM encomenda_saldo",
         [],
         |l| Ok((l.get(0)?, l.get(1)?)),
     )?)
@@ -885,9 +919,9 @@ pub fn reservas(conn: &Connection) -> Resultado<Vec<(String, i64, i64)>> {
     Ok(conn
         .prepare(
             "SELECT produto_id,
-                    COALESCE(SUM(CASE WHEN venda_id IS NOT NULL AND situacao IN ('aberta', 'pedida') THEN quantidade END), 0),
-                    COALESCE(SUM(CASE WHEN venda_id IS NULL AND situacao = 'chegou' THEN quantidade END), 0)
-               FROM encomenda WHERE produto_id IS NOT NULL GROUP BY produto_id",
+                    COALESCE(SUM(CASE WHEN venda_id IS NOT NULL AND situacao IN ('aberta', 'pedida') THEN falta END), 0),
+                    COALESCE(SUM(CASE WHEN venda_id IS NULL AND situacao = 'chegou' THEN falta END), 0)
+               FROM encomenda_saldo WHERE produto_id IS NOT NULL GROUP BY produto_id",
         )?
         .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
         .collect::<Result<_, _>>()?)
@@ -925,8 +959,9 @@ mod comandos {
     }
 
     fn encomenda_criar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: encomendas::EncomendaEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "encomenda_criar", &dados)?;
+        let d: encomendas::EncomendaEntrada = ler(dados)?;
         let id = encomendas::criar(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(id);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -967,8 +1002,9 @@ mod comandos {
     }
 
     fn encomenda_cancelar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Estorno = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "encomenda_cancelar", &dados)?;
+        let d: Estorno = ler(dados)?;
         encomendas::cancelar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -1020,6 +1056,35 @@ mod testes {
         f.custo = "50".into();
         f.codigo_barras = barras.into();
         produtos::salvar(&b.conn, &b.dispositivo, u, &f).unwrap()
+    }
+
+    #[test]
+    fn mor15_telefone_conta_so_digitos_ascii_e_preserva_a_grafia() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        for (telefone, valido) in [
+            ("(00) 0000-0000", true),
+            ("+00 (00) 00000-0000", true),
+            ("00 000-0000１", false),
+            ("00000000000000", false),
+        ] {
+            let e = EncomendaEntrada {
+                cliente_nome: "Teste".into(),
+                telefone: telefone.into(),
+                descricao: "Peça de teste".into(),
+                quantidade: "1".into(),
+                ..Default::default()
+            };
+            let r = criar(c, d, &u, &e);
+            if valido {
+                let salvo: String =
+                    c.query_row("SELECT telefone FROM encomenda WHERE id=?1", [r.unwrap()], |l| l.get(0)).unwrap();
+                assert_eq!(salvo, telefone);
+            } else {
+                assert_eq!(r.unwrap_err().nome_do_campo(), Some("telefone"));
+            }
+        }
     }
 
     /// 0915-M: dois caixas sem rede dão o mesmo número a encomendas
@@ -1132,6 +1197,7 @@ mod testes {
         assert!(pedir(c, d, &u, &enc_id, false).is_err());
 
         // A nota chega: o rolamento liga pelo código de barras; o resto não entra.
+        crate::config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
         let compra = compras::importar_xml(c, d, &u, nfe_xml::EXEMPLO).unwrap();
         let f = compras::ficha(c, &compra).unwrap();
         let itens = f
@@ -1155,6 +1221,14 @@ mod testes {
         assert_eq!((p.chegaram, p.sem_aviso), (1, 1));
         assert_eq!(do_dia(c).unwrap(), (1, 0));
 
+        let original: String =
+            c.query_row("SELECT telefone FROM encomenda WHERE id=?1", [&enc_id], |r| r.get(0)).unwrap();
+        for numero in ["0800 000 0000", "+55 0800 000 0000"] {
+            c.execute("UPDATE encomenda SET telefone=?1 WHERE id=?2", params![numero, enc_id]).unwrap();
+            assert!(whatsapp(c, &enc_id).is_err(), "{numero} não tem DDD");
+            assert_eq!(do_dia(c).unwrap(), (1, 0), "não avisado");
+        }
+        c.execute("UPDATE encomenda SET telefone=?1 WHERE id=?2", params![original, enc_id]).unwrap();
         let url = whatsapp(c, &enc_id).unwrap();
         assert!(url.starts_with("https://wa.me/5515912340000?text=Ol%C3%A1%2C%20Ana%21"), "{url}");
         assert_eq!(do_dia(c).unwrap(), (0, 0), "avisado");
@@ -1183,7 +1257,7 @@ mod testes {
         chegou(c, d, &u, &id2).unwrap();
         let pv = para_venda(c, &id2).unwrap();
         assert_eq!((pv.cliente_id.as_str(), pv.itens.len()), (ana.as_str(), 1));
-        let e2 = VendaEntrada {
+        let mut e2 = VendaEntrada {
             itens: vec![ItemEntrada { produto_id: pas.clone(), quantidade: "1".into(), ..Default::default() }],
             tabela: 1,
             cliente_id: ana.clone(),
@@ -1191,6 +1265,8 @@ mod testes {
             encomenda_id: id2.clone(),
             ..Default::default()
         };
+        assert_eq!(vendas::concluir(c, d, &u, &e2).unwrap_err().nome_do_campo(), Some("entregaConfirmada"));
+        e2.entrega_confirmada = vendas::calcular(c, &e2).unwrap().confirmar_entrega;
         let v2 = vendas::concluir(c, d, &u, &e2).unwrap();
         assert_eq!(atual(c, &id2).unwrap().situacao, "entregue");
         // Cancelou a venda da entrega: a encomenda volta a "chegou".
@@ -1213,7 +1289,9 @@ mod testes {
         };
         let v3 = vendas::concluir(c, d, &u, &e3).unwrap();
         let id3: String = c.query_row("SELECT id FROM encomenda WHERE venda_id = ?1", [&v3], |l| l.get(0)).unwrap();
-        assert!(cancelar(c, d, &u, &id3, "x").unwrap_err().to_string().contains("Cancele a venda"));
+        let numero: i64 = c.query_row("SELECT numero FROM venda WHERE id = ?1", [&v3], |l| l.get(0)).unwrap();
+        let erro = cancelar(c, d, &u, &id3, "x").unwrap_err().to_string();
+        assert!(erro.contains(&format!("foi paga na venda {numero} · Caixa 1. Cancele a venda")), "{erro}");
         vendas::cancelar(c, d, &u, &v3, "desistiu").unwrap();
         assert_eq!(atual(c, &id3).unwrap().situacao, "cancelada");
         let _ = venda;

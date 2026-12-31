@@ -6,14 +6,14 @@
 //!
 //! De qual motor cada ramo herda (D1):
 //!
-//! | Ramo | Herda de | Linhas |
+//! | Ramo | Herda de | Observação |
 //! |---|---|---|
-//! | Disputa da ligação → gerente | `ligar_sozinho` | `compras/mod.rs:733-745` (o `decidir` a vê como `fornecedor_ambiguo`) |
-//! | GTIN ambíguo, fornecedor ambíguo, GTIN contra vínculo | `decidir` | `importar.rs:1697-1708` |
-//! | Peça achada desativada | `decidir` | `importar.rs:1709-1724`; a juntada (raiz) é da triagem |
-//! | GTIN único → peça; vínculo único → peça | `decidir` | `importar.rs:1725-1754` (aqui viram certeza, com os vetos da D2) |
-//! | Código original: 1 → Escolha (D1, R18); mais → `codigo_ambiguo` | `ligar_sozinho` | `compras/mod.rs:804-818` (lá o 1 liga, se a peça está ativa) |
-//! | Só símbolos, código fraco, mesma descrição, nova | `importar_compra` | `compras/mod.rs:371-384` |
+//! | Disputa da ligação → gerente | `ligar_sozinho` | `decidir` a vê como `fornecedor_ambiguo` |
+//! | GTIN ambíguo, fornecedor ambíguo, GTIN contra vínculo | `decidir` | Pedem escolha |
+//! | Peça desativada ou serviço | `impedimento_da_peca` | A juntada (raiz) é da triagem |
+//! | GTIN único → peça; vínculo único → peça | `decidir` | Aqui viram certeza, com os vetos da D2 |
+//! | Código original: 1 → Escolha (D1, R18); mais → `codigo_ambiguo` | `ligar_sozinho` | Lá o 1 liga, se a peça está ativa |
+//! | Só símbolos, código fraco, mesma descrição, nova | `criar_compra_com_opcoes` | Com cadastro de novas |
 //! | `codigo_repetido`, `codigo_de_outra_peca`, `gtin_ambiguo`, `peca_pelo_gtin` e o código curto | o motivo gravado | Dependem da nota inteira ou da opção marcada, que a pendência não guarda |
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -40,10 +40,11 @@ const MOTIVO_OUTRA_DESCRICAO: &str = "codigo_repetido";
 
 /// D1 e D2: os motivos que a pendência leva da nota (a nota inteira ou a opção marcada). A triagem não os recalcula:
 /// mantém o motivo e manda para Escolha, mesmo que agora uma peça seja achada.
-const MOTIVOS_DA_NOTA: [&str; 6] = [
+const MOTIVOS_DA_NOTA: [&str; 7] = [
     "codigo_so_de_simbolos",
     "codigo_fraco_sem_gtin",
     "codigo_repetido",
+    "descricao_repetida_na_nota",
     "gtin_ambiguo",
     "codigo_de_outra_peca",
     "peca_pelo_gtin",
@@ -133,7 +134,7 @@ impl PendenciaLida {
     }
 
     /// Os códigos que a busca por GTIN usa (as mesmas regras de `peca_por_gtins_inequivoco`).
-    fn codigos_gtin(&self) -> Vec<String> {
+    fn codigos_gtin(&self) -> Vec<codigos::GtinFicha> {
         crate::importar::codigos_da_busca(&self.gtins, &self.gtin_reserva())
     }
 }
@@ -201,6 +202,37 @@ pub struct Contexto {
     desfeitas: HashSet<String>,
 }
 
+#[cfg(test)]
+#[test]
+fn mor16_outra_pendencia_com_o_mesmo_gtin_e_nome_diferente() {
+    let b = crate::banco::Banco::em_memoria().unwrap();
+    b.conn
+        .execute(
+            "INSERT INTO xml_pendencia_identificacao (id, descricao, gtin_comercial, situacao, criado_em)
+         VALUES ('a', 'Filtro', '036000291452', 'pendente', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+    let contexto = Contexto::ler(&b.conn).unwrap();
+    let mut outra = PendenciaLida {
+        id: "b".into(),
+        descricao: "Correia".into(),
+        gtin_tributavel: "00036000291452".into(),
+        ..Default::default()
+    };
+    assert!(contexto.outra_descricao(&outra));
+    outra.gtins.push(GtinXml {
+        codigo: outra.gtin_tributavel.clone(),
+        tipo: "tributavel".into(),
+        origem: "cBarraTrib".into(),
+    });
+    assert!(!contexto.outra_descricao(&outra));
+    outra.gtins[0].codigo = "036000291452".into();
+    assert!(contexto.outra_descricao(&outra));
+    outra.descricao = "Filtro".into();
+    assert!(!contexto.outra_descricao(&outra));
+}
+
 impl Contexto {
     pub fn ler(conn: &Connection) -> Resultado<Contexto> {
         let mut ctx = Contexto::default();
@@ -215,8 +247,8 @@ impl Contexto {
                     .or_default()
                     .push((p.id.clone(), desc.clone()));
             }
-            for c in p.codigos_gtin() {
-                ctx.por_gtin.entry(c).or_default().push((p.id.clone(), desc.clone()));
+            for chave in p.codigos_gtin().iter().flat_map(codigos::GtinFicha::chaves) {
+                ctx.por_gtin.entry(chave).or_default().push((p.id.clone(), desc.clone()));
             }
         }
         let mut stmt = conn.prepare(&format!(
@@ -246,7 +278,7 @@ impl Contexto {
         (!p.fornecedor_documento.is_empty()
             && !compacto.is_empty()
             && difere(self.por_codigo.get(&(p.fornecedor_documento.clone(), compacto))))
-            || p.codigos_gtin().iter().any(|c| difere(self.por_gtin.get(c)))
+            || p.codigos_gtin().iter().flat_map(codigos::GtinFicha::chaves).any(|c| difere(self.por_gtin.get(&c)))
     }
 }
 
@@ -260,12 +292,6 @@ fn disputa_da_pendencia(conn: &Connection, p: &PendenciaLida) -> Resultado<Optio
         &p.codigo_compacto,
         &p.codigo_fornecedor,
     )
-}
-
-fn ativa(conn: &Connection, pid: &str) -> Resultado<bool> {
-    let ativo: Option<i64> =
-        conn.query_row("SELECT ativo FROM produto WHERE id = ?1", [pid], |l| l.get(0)).optional()?;
-    Ok(ativo == Some(1))
 }
 
 /// D1 e D2: o destino da pendência no estado atual. Só lê.
@@ -303,8 +329,8 @@ pub fn classificar_pendencia(conn: &Connection, ctx: &Contexto, p: &PendenciaLid
         if raiz != *pid {
             return Ok(Destino::escolha("peca_desativada", vec![raiz]));
         }
-        if !ativa(conn, pid)? {
-            return Ok(Destino::escolha("peca_desativada", vec![pid.clone()]));
+        if let Some(motivo) = super::importar::impedimento_da_peca(conn, pid)? {
+            return Ok(Destino::escolha(motivo, if motivo == "servico" { vec![] } else { vec![pid.clone()] }));
         }
     }
 
@@ -342,8 +368,8 @@ pub fn classificar_pendencia(conn: &Connection, ctx: &Contexto, p: &PendenciaLid
             if raiz != *pid {
                 return Ok(Destino::escolha("peca_desativada", vec![raiz]));
             }
-            if !ativa(conn, pid)? {
-                return Ok(Destino::escolha("peca_desativada", candidatos));
+            if let Some(motivo) = super::importar::impedimento_da_peca(conn, pid)? {
+                return Ok(Destino::escolha(motivo, if motivo == "servico" { vec![] } else { candidatos }));
             }
             return Ok(Destino::escolha(MOTIVO_CODIGO_ORIGINAL, candidatos));
         }
@@ -351,7 +377,7 @@ pub fn classificar_pendencia(conn: &Connection, ctx: &Contexto, p: &PendenciaLid
             return Ok(Destino::escolha("codigo_ambiguo", candidatos));
         }
     }
-    let tem_gtin_valido = codigos_gtin.iter().any(|c| gtin::gtin_valido(c));
+    let tem_gtin_valido = codigos_gtin.iter().any(codigos::GtinFicha::valido);
     if compacto.is_empty() && !tem_gtin_valido {
         return Ok(Destino::escolha("codigo_so_de_simbolos", Vec::new()));
     }
@@ -481,10 +507,9 @@ fn impressao_da_pendencia(conn: &Connection, p: &PendenciaLida, destino: &Destin
         )?;
         linha(format!("c\t{f}\t{conflitos}"));
     }
-    let mut stmt = conn.prepare_cached(codigos::SQL_PECAS_PELO_GTIN)?;
     for c in p.codigos_gtin() {
-        let pecas: Vec<String> = stmt.query_map([&c], |l| l.get(0))?.collect::<Result<_, _>>()?;
-        linha(format!("g\t{c}\t{}", pecas.join(",")));
+        let pecas = codigos::ids_com_codigo(conn, &c.gtin, &c.origem)?;
+        linha(format!("g\t{}\t{}\t{}", c.origem, c.gtin, pecas.join(",")));
     }
     Ok(hex(h))
 }

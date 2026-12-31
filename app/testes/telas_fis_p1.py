@@ -26,7 +26,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_d09 import TELA, Rustinho, conferir, montar_loja, xdo  # noqa: E402
+from telas_d09 import TELA, Rustinho, conferir, janelinha_no_vao, montar_loja, xdo  # noqa: E402
 from telas_fis_p5 import clicar_rolando, rolar_ate, tecla  # noqa: E402
 import tela_virtual  # noqa: E402
 
@@ -108,15 +108,30 @@ def main():
             # FIS-P3: a troca de ambiente mostra os impedimentos; com eles, trocar não acontece.
             tecla("Escape")
             time.sleep(1)
-            # 016 (bateria tel78a, 10/12): o botão já está à vista (y≈235, abaixo do cabeçalho, que acaba em ~205);
+            # 016 (bateria tel78a, 10/12): o botão já está à vista logo abaixo do cabeçalho, que com as doze pílulas em duas
+            # linhas acaba em ~250;
             # o clicar_rolando rolava a ficha só por estar acima de 280, e as linhas de nota saíam de trás do
             # "Trocar" (o controle abaixo reprovava como "não medido"). À vista, clica sem rolar.
-            ja = [(x, y) for x, y, t in r.textos_para_clicar() if t == "Trocar de ambiente" and 215 < y < 740]
-            if ja:
-                xdo("mousemove", str(ja[0][0]), str(ja[0][1]), "click", "1")
-            elif not clicar_rolando(r, "Trocar de ambiente"):
+            def a_vista():
+                tx = r.textos_para_clicar()
+                return tx, [(x, y) for x, y, t in tx if t == "Trocar de ambiente" and 270 < y < 740]
+
+            antes, ja = a_vista()
+            for _ in range(40):
+                if ja:
+                    break
+                # Um giro por vez: o botão para logo que aparece, com as linhas de nota embaixo dele.
+                acima = any(t == "Trocar de ambiente" and y <= 270 for _, y, t in antes)
+                xdo("mousemove", "640", "420", "click", "4" if acima else "5")
+                time.sleep(0.6)
+                antes, ja = a_vista()
+            if not ja:
                 raise RuntimeError(f"não achei o botão Trocar de ambiente (veja {r.saida})")
+            xdo("mousemove", str(ja[0][0]), str(ja[0][1]), "click", "1")
             time.sleep(1.5)
+            fora = janelinha_no_vao(r.esperar_vao(lambda t: janelinha_no_vao(t) == ""))
+            tudo_certo &= conferir("FIS-P3: a janela da troca abre no vão, com a seta no canto", r.foto("-5v"),
+                                   [(0, 0, fora or "ok")], igual=["ok"])
             tudo_certo &= conferir("FIS-P3: a troca mostra cada impedimento", r.foto("-5"), r.textos(),
                                    tem=["Ir para a produção", "Ainda não dá para trocar", "certificado A3 está desligado",
                                         "série da NFC-e", "credenciamento da loja", "sem resposta conclusiva"])
@@ -135,7 +150,9 @@ def main():
                                    tem=["Ainda não dá para trocar"], nao_tem=["zqxwvk"])
             # T035 (B-1 da R13): o controle. A conferência abaixo só prova algo se houver uma linha de nota (tocável)
             # atrás do "Trocar"; sem ela, reprova como "não medido" (um ajuste de layout não a esvazia em silêncio).
-            linhas_atras = [(t, y) for _, y, t in alvos
+            # 0.9.20: a tela que se parte é só um desenho. A linha de verdade fica onde estava antes de o vão abrir, e é
+            # nela que um clique que atravessasse o vão cairia.
+            linhas_atras = [(t, y) for _, y, t in antes
                             if t.startswith("NFC-e ") and "(série" in t and abs((y + 12) - botoes[-1][1]) < 30]
             print(f"MEDIDA FIS-P3: Trocar em {botoes[-1]}; linhas de nota atrás: {linhas_atras}", flush=True)
             tudo_certo &= conferir("FIS-P3: CONTROLE: há uma linha de nota atrás do Trocar (senão, não mede nada)",

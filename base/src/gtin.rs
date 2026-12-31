@@ -4,13 +4,33 @@
 /// com o último dígito verificador correto).
 pub fn gtin_valido(codigo: &str) -> bool {
     let digitos: Vec<u32> = codigo.chars().filter_map(|c| c.to_digit(10)).collect();
-    if digitos.len() != codigo.len() || ![8, 12, 13, 14].contains(&digitos.len()) {
+    if digitos.len() != codigo.len() || ![8, 12, 13, 14].contains(&digitos.len()) || digitos.iter().all(|d| *d == 0) {
         return false;
     }
     let (corpo, verificador) = digitos.split_at(digitos.len() - 1);
     // Da direita para a esquerda, pesos 3, 1, 3, 1...
     let soma: u32 = corpo.iter().rev().enumerate().map(|(i, d)| if i % 2 == 0 { d * 3 } else { *d }).sum();
     (10 - soma % 10) % 10 == verificador[0]
+}
+
+/// Identidade para comparação. Conserva o código original na ficha e na nota.
+/// Códigos próprios e dígitos inválidos não ganham nem perdem zeros.
+pub fn chave(codigo: &str) -> String {
+    if gtin_valido(codigo) {
+        format!("{codigo:0>14}")
+    } else {
+        codigo.to_owned()
+    }
+}
+
+/// Grafias que podem estar nos índices de códigos de barras. O preenchimento
+/// à esquerda não muda o dígito, pois os pesos partem da direita.
+pub fn formas(codigo: &str) -> Vec<String> {
+    if !gtin_valido(codigo) {
+        return vec![codigo.to_owned()];
+    }
+    let significativo = codigo.trim_start_matches('0');
+    [8, 12, 13, 14].into_iter().filter(|&n| n >= significativo.len()).map(|n| format!("{significativo:0>n$}")).collect()
 }
 
 /// T087 (D-T087): o que vai no `cEAN`/`cEANTrib` de um item da nota. Só um GTIN válido sai como GTIN; código vazio
@@ -70,6 +90,32 @@ mod testes {
         assert!(nao_gtin("ABC123"));
         assert!(!nao_gtin("7891234567895"));
         assert!(!nao_gtin(""));
+    }
+
+    #[test]
+    fn mor03_zeros_nao_identificam_peca() {
+        for tamanho in [8, 12, 13, 14] {
+            let zeros = "0".repeat(tamanho);
+            assert!(!gtin_valido(&zeros));
+            assert!(nao_gtin(&zeros));
+            assert_eq!(gtin_para_nota(&zeros), "SEM GTIN");
+        }
+        assert!(gtin_valido("036000291452"));
+    }
+
+    #[test]
+    fn mor16_so_gtin_valido_tem_grafias_equivalentes() {
+        for c in ["", "0", "00000000", "036000291453", "00ABC-123", "000360002914520"] {
+            assert_eq!(super::chave(c), c);
+            assert_eq!(super::formas(c), [c]);
+        }
+        let formas = ["96385074", "000096385074", "0000096385074", "00000096385074"];
+        for c in formas {
+            assert_eq!(super::chave(c), formas[3]);
+            assert_eq!(super::formas(c), formas);
+        }
+        assert_eq!(super::formas("036000291452"), ["036000291452", "0036000291452", "00036000291452"]);
+        assert_eq!(super::formas("12345678901231"), ["12345678901231"]);
     }
 
     #[test]

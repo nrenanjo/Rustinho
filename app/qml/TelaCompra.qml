@@ -6,8 +6,58 @@ import rustinho
 // Uma compra: conferir os itens da nota e lançar no estoque.
 FocusScope {
     id: tela
+    property var anotacao: null
     property string parte: "itens"
-    readonly property var janela: ApplicationWindow.window
+    property int itemAberto: -1
+    readonly property bool aguardando: rascunho && compra.autorizacao === "aguardando"
+    readonly property bool negada: rascunho && compra.autorizacao === "negada"
+    readonly property real folga: Tema.medio || Tema.estreito ? Tema.e4 : Tema.e6
+
+    // O foco pode sair antes do clique. Nesse caso a recusa já está na tela, e uma nova tentativa seria outra gravação.
+    function podeTrocarItem() {
+        if (!rascunho || itemAberto < 0 || !compra.itens[itemAberto])
+            return true
+        const i = itemAberto, id = compra.itens[i].id, linha = lista.itemAtIndex(i)
+        if (linha && linha.digitandoFator && recusadas[id] === undefined)
+            linha.confirmarFator()
+        else if (quantidades[id] !== undefined && recusadas[id] === undefined)
+            return gravar(i, { fator: quantidades[id] })
+        if (recusadas[id] === undefined && quantidades[id] === undefined)
+            return true
+        lista.currentIndex = i
+        if (linha)
+            linha.focarFator()
+        return false
+    }
+
+    function abrirItem(indice) {
+        if (indice !== itemAberto && !podeTrocarItem())
+            return
+        parte = "itens"
+        itemAberto = indice
+        lista.currentIndex = indice
+        Qt.callLater(() => {
+            if (itemAberto === indice && indice >= 0) {
+                lista.forceLayout()
+                lista.positionViewAtIndex(indice, lista.posicaoDoItem(indice))
+            }
+        })
+    }
+
+    function mudarParte(id) {
+        if (parte === id || (parte === "itens" && !podeTrocarItem()))
+            return
+        parte = id
+        if (parte === "nota")
+            rolagemDoResumo.forceActiveFocus()
+        else
+            lista.forceActiveFocus()
+    }
+    Shortcut {
+        sequence: "Ctrl+Tab"
+        enabled: tela.StackView.status === StackView.Active && !ServicosDaTela.temJanelinhaAberta
+        onActivated: tela.mudarParte(tela.parte === "itens" ? "nota" : "itens")
+    }
     property string compraId: ""
     property bool abrirConferenciaAoAbrir: false
     property bool primeiraAtivacao: true
@@ -30,6 +80,7 @@ FocusScope {
     // As quantidades digitadas que a nota ainda não recebeu, pelo id do item: a que está sendo digitada e a que ficou de
     // fora porque a nota recusou outra coisa. Vão junto da próxima gravação e do rascunho.
     property var quantidades: ({})
+    property var vencimentos: []
     // As que a nota recusou e continuam no campo, pelo id do item: o motivo da recusa. Qualquer outra gravação que passe, ou a
     // saída da tela, devolve o campo ao que está na nota.
     property var recusadas: ({})
@@ -40,6 +91,7 @@ FocusScope {
     property alias rascunhoFalhou: comparacao.rascunhoFalhou
     property alias alterado: comparacao.alterado
     RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
+    AvisoDaEdicao { id: avisoDaEdicao; trabalho: comparacao }
 
     function dadosDaConferencia() {
         const dados = entrada(-1, {})
@@ -62,31 +114,63 @@ FocusScope {
             timerRascunhoCompra.stop()
     }
 
-    // A nota lida de novo (na volta de outra tela, com a peça apagada) mostra o que está gravado, menos o frete e as
-    // opções que a pessoa mudou e a nota ainda não recebeu: esses continuam na tela.
-    function trocarCompra(dados) {
+    // Na releitura, só o que a pessoa ainda não gravou prevalece sobre a nota de outro caixa.
+    function trocarCompra(dados, jaAvisado) {
         const frete = rascunho && freteMudou() ? freteExtra.texto : null
+        const anotacao = rascunho && observacaoFalta() ? observacoes.texto : null
         const precos = rascunho && atualizar.checked !== compra.atualizarPrecos ? atualizar.checked : null
         const parcelas = rascunho && gerarPagar.checked !== compra.gerarPagar ? gerarPagar.checked : null
+        let mudou = -1
+        if (rascunho) {
+            const anteriores = referenciasDasPecas()
+            const q = {}, recusas = {}
+            let quantidadeMudou = false
+            dados.itens.forEach((it, i) => {
+                if (!mesmaEscolha(anteriores[it.id], it)) {
+                    if (mudou < 0)
+                        mudou = i
+                    if (quantidades[it.id] !== undefined)
+                        quantidadeMudou = true
+                    return
+                }
+                if (quantidades[it.id] !== undefined)
+                    q[it.id] = quantidades[it.id]
+                if (recusadas[it.id] !== undefined)
+                    recusas[it.id] = recusadas[it.id]
+            })
+            quantidades = q
+            recusadas = recusas
+            if (quantidadeMudou && !jaAvisado)
+                avisarTrocaDePeca()
+        }
         compra = dados
         devolverRecusadas()
+        observacoes.texto = rascunho && anotacao !== null ? anotacao : compra.observacoes
         if (!rascunho)
-            return
+            return mudou
         if (frete !== null)
             freteExtra.texto = frete
         if (precos !== null)
             atualizar.checked = precos
         if (parcelas !== null)
             gerarPagar.checked = parcelas
+        return mudou
     }
 
     function carregar() {
         chaveLancar = Api.novaChave()
         const r = Api.chamar("compra_abrir", { id: compraId })
         if (r.ok) {
+            const primeira = !compra
             trocarCompra(r.dados)
+            if (primeira && rascunho)
+                itemAberto = compra.itens.findIndex(it => it.acao === "")
             if (rascunho && !comparacao.base)
                 comparacao.fixar(dadosDaConferencia())
+            if (anotacao) {
+                estornar(anotacao)
+                anotacao = null
+            }
             if (rascunhoRecuperado && rascunhoRecuperado.estado) {
                 const rec = rascunhoRecuperado
                 rascunhoRecuperado = null
@@ -100,8 +184,8 @@ FocusScope {
                 rascunhoFalhou = false
             }
         } else {
-            janela.avisar(r.erro, "erro")
-            janela.voltar()
+            ServicosDaTela.avisar(r.erro, "erro")
+            ServicosDaTela.voltar()
         }
     }
 
@@ -110,11 +194,15 @@ FocusScope {
             compraId: compraId,
             baseConferencia: comparacao.base,
             parte: parte,
+            itemAbertoId: compra.itens[itemAberto]?.id || "",
+            resumoY: rolagemDoResumo.contentY,
             freteExtra: freteExtra.texto,
             atualizarPrecos: atualizar.checked,
             observacoes: observacoes.texto,
             gerarPagar: gerarPagar.checked,
             quantidades: quantidades,
+            pecasDasQuantidades: referenciasDasPecas(quantidades),
+            vencimentos: vencimentos,
             rolagemY: lista.contentY,
             chaveLancar: chaveLancar
         }
@@ -127,6 +215,10 @@ FocusScope {
             chaveLancar = est.chaveLancar
         if (typeof est.parte === "string" && est.parte !== "")
             parte = est.parte
+        if (typeof est.itemAbertoId === "string")
+            itemAberto = compra.itens.findIndex(it => it.id === est.itemAbertoId)
+        if (typeof est.resumoY === "number")
+            Qt.callLater(() => rolagemDoResumo.contentY = Math.max(0, Math.min(est.resumoY, rolagemDoResumo.contentHeight - rolagemDoResumo.height)))
         if (typeof est.freteExtra === "string")
             freteExtra.texto = est.freteExtra
         if (typeof est.atualizarPrecos === "boolean")
@@ -135,13 +227,33 @@ FocusScope {
             observacoes.texto = est.observacoes
         if (typeof est.gerarPagar === "boolean")
             gerarPagar.checked = est.gerarPagar
+        if (rascunho && Array.isArray(est.vencimentos))
+            vencimentos = est.vencimentos.slice()
         if (rascunho && est.quantidades && typeof est.quantidades === "object") {
             const q = {}
-            for (const it of compra.itens)
+            const base = est.baseConferencia || {}
+            let referencias = est.pecasDasQuantidades || base.escolhasConferidas
+            if (!referencias && Array.isArray(base.itens)) {
+                referencias = {}
+                for (const original of base.itens)
+                    referencias[original.id] = [original.acao, original.produtoId || ""]
+            }
+            let mudou = false
+            for (const it of compra.itens) {
+                if (it.conserto)
+                    continue
+                if (est.quantidades[it.id] !== undefined && referencias
+                        && !mesmaEscolha(referencias[it.id], it)) {
+                    mudou = true
+                    continue
+                }
                 if (typeof est.quantidades[it.id] === "string" && !quantidadeEmBranco(est.quantidades[it.id])
                         && est.quantidades[it.id] !== it.fator)
                     q[it.id] = est.quantidades[it.id]
+            }
             quantidades = q
+            if (mudou)
+                avisarTrocaDePeca()
         }
         if (typeof est.rolagemY === "number")
             Qt.callLater(() => { lista.contentY = Math.max(0, Math.min(est.rolagemY, Math.max(0, lista.contentHeight - lista.height))) })
@@ -173,21 +285,13 @@ FocusScope {
             chaveOperacao: chaveLancar,
             anotar: anotar === true
         })
-        if (r.ok && r.dados) {
-            rascunhoId = r.dados.id || rascunhoId
-            rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
-            rascunhoFalhou = false
-        } else {
-            rascunhoStatus = "Não foi possível guardar"
-            rascunhoFalhou = true
-        }
-        return r.ok && !!r.dados
+        return comparacao.anotarResposta(r)
     }
 
     function concluirRascunho() {
         timerRascunhoCompra.stop()
         if (trabalhoDesativadoId !== "") {
-            janela.chamarGerente("trabalho_gerente_concluir", {
+            ServicosDaTela.chamarGerente("trabalho_gerente_concluir", {
                 id: trabalhoDesativadoId,
                 motivo: "Compra lançada ou encerrada pelo gerente"
             }, () => {})
@@ -208,7 +312,7 @@ FocusScope {
         timerRascunhoCompra.stop()
         if (trabalhoDesativadoId !== "") {
             const desc = compra ? ("NF " + compra.numero + " · " + compra.fornecedor) : "Compra em conferência"
-            janela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
+            ServicosDaTela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
                 trabalhoDesativadoId = ""
                 rascunhoId = ""
                 rascunhoStatus = ""
@@ -232,11 +336,10 @@ FocusScope {
             depois()
     }
 
-    Timer {
+    RascunhoDaTela.Relogio {
         id: timerRascunhoCompra
-        interval: 600
         // Na conferência do gerente, a pausa só confere: gravar aqui levaria para a nota o que ainda está sendo digitado.
-        onTriggered: {
+        onVez: {
             if (tela.trabalhoDesativadoId !== "")
                 tela.conferirPerdaDoGerente()
             else
@@ -244,15 +347,54 @@ FocusScope {
         }
     }
 
+    function escolha(it) {
+        return [it.acao, it.peca ? it.peca.id : ""]
+    }
+
+    function referenciasDasPecas(pendentes) {
+        const referencias = {}
+        for (const it of compra.itens)
+            if (!pendentes || pendentes[it.id] !== undefined)
+                referencias[it.id] = escolha(it)
+        return referencias
+    }
+
+    function mesmaEscolha(antes, it) {
+        const atual = escolha(it)
+        return antes && antes[0] === atual[0] && antes[1] === atual[1]
+    }
+
+    function avisarTrocaDePeca() {
+        ServicosDaTela.avisar("Uma peça mudou. A quantidade digitada para a peça anterior não foi aplicada. Confira o item.", "erro")
+    }
+
     // Monta o que a tela decidiu, com uma mudança opcional num item.
     function entrada(indice, mudanca) {
+        const fatoresEditados = []
+        const escolhasConferidas = {}
+        const baixasConferidas = {}
+        const escolhida = indice >= 0 && mudanca.baixarPreco !== undefined ? compra.itens[indice].peca : null
+        const destino = mudanca.produtoId ? compra.itens.find(it => it.peca && it.peca.id === mudanca.produtoId) : null
         const itens = compra.itens.map((it, i) => {
+            escolhasConferidas[it.id] = escolha(it)
+            if (it.acao === "ligar" && it.peca)
+                baixasConferidas[it.id] = !!it.peca.baixarPreco
+            if (quantidades[it.id] !== undefined || (i === indice && mudanca.fator !== undefined))
+                fatoresEditados.push(it.id)
             const base = { id: it.id, acao: it.acao, produtoId: it.peca ? it.peca.id : "",
                            fator: quantidades[it.id] ?? it.fator, baixarPreco: it.peca ? it.peca.baixarPreco : false }
+            if (escolhida && escolhida.id && base.produtoId === escolhida.id)
+                base.baixarPreco = mudanca.baixarPreco
+            if (i === indice && mudanca.produtoId !== undefined)
+                base.baixarPreco = !!(destino && destino.peca.baixarPreco)
             return i === indice ? Object.assign(base, mudanca) : base
         })
         return {
             id: compra.id,
+            fatoresEditados: fatoresEditados,
+            escolhasConferidas: escolhasConferidas,
+            baixasConferidas: baixasConferidas,
+            vencimentos: vencimentos,
             trabalhoId: trabalhoDesativadoId || rascunhoId,
             freteExtra: freteExtra.texto,
             atualizarPrecos: atualizar.checked,
@@ -320,6 +462,17 @@ FocusScope {
     // Grava o rascunho (cada escolha já fica salva). `semQuantidade`: a saída da tela junta aqui as quantidades que não
     // valeram, para dizer todas num aviso só.
     function gravar(indice, mudanca, explicita, semQuantidade) {
+        const anterior = compra.itens[indice]
+        if ((mudanca.acao === "ligar" || mudanca.acao === "nova")
+                && anterior?.peca && anterior.peca.id !== mudanca.produtoId
+                && anterior.achadoPor === "fornecedor" && anterior.fator !== "1"
+                && mudanca.fator === undefined && quantidades[anterior.id] === undefined) {
+            const usar = fator => tela.gravar(indice, Object.assign({}, mudanca, { fator: fator }))
+            ServicosDaTela.confirmarComOutro("Quantas peças vêm em cada " + anterior.unidade + "?",
+                "A quantidade de " + anterior.fator + " veio da peça anterior. Confira a embalagem da nova peça.",
+                "Manter " + anterior.fator, () => usar(anterior.fator), "Usar 1", () => usar("1"))
+            return false
+        }
         const devolvidas = semQuantidade || []
         const y = lista.contentY
         const daQuantidade = mudanca.fator !== undefined ? indice : -1
@@ -369,31 +522,33 @@ FocusScope {
     // (lançar) sempre oferece "Ver o registro" (`explicita`).
     function mostrarErro(r, explicita) {
         // 016 T094 (B6): a ficha ficou velha. Recarrega e leva ao item que pede outra peça.
-        if (r.campo === "pecaApagada") {
+        if (r.campo === "pecaApagada" || r.campo === "escolhaMudou") {
             const atual = Api.chamar("compra_abrir", { id: compra.id })
             if (atual.ok) {
-                trocarCompra(atual.dados)
-                const i = compra.itens.findIndex(it => it.acao === ""
+                const mudou = trocarCompra(atual.dados, true)
+                const i = mudou >= 0 ? mudou : compra.itens.findIndex(it => it.acao === ""
                     && it.motivoPendencia.indexOf("foi apagada") >= 0)
                 if (i >= 0)
-                    Qt.callLater(() => lista.positionViewAtIndex(i, ListView.Contain))
-                janela.avisar(r.erro, "erro")
+                    abrirItem(i)
+                ServicosDaTela.avisar(r.erro, "erro")
             } else {
-                janela.avisar("A peça foi apagada. Feche e abra esta compra para escolher outra.", "erro")
+                ServicosDaTela.avisar("Feche e abra esta compra para conferir a peça e a quantidade.", "erro")
             }
             return
         }
-        if (r.campo === "freteExtra")
+        if (r.campo === "freteExtra") {
+            parte = "nota"
             freteExtra.erro = r.erro
-        if (janela.ehReferenciaInconsistente(r) && referenciaOferecida && !explicita) {
-            janela.avisar(r.erro, "erro")
+        }
+        if (ServicosDaTela.ehReferenciaInconsistente(r) && referenciaOferecida && !explicita) {
+            ServicosDaTela.avisar(r.erro, "erro")
             return
         }
-        if (janela.ehReferenciaInconsistente(r))
+        if (ServicosDaTela.ehReferenciaInconsistente(r))
             referenciaOferecida = true
         // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
-        if (!janela.oferecerReferencia(r, null))
-            janela.avisar(r.erro, "erro")
+        if (!ServicosDaTela.oferecerReferencia(r, null))
+            ServicosDaTela.avisar(r.erro, "erro")
     }
 
     // O Lançar confirma o que a pessoa vê: a quantidade do campo que ainda não está na nota vai para ela antes da pergunta,
@@ -418,23 +573,46 @@ FocusScope {
         return compra.itens.filter(it => ids.includes(it.id) && it.acao !== "ignorar")
     }
 
+    function avisoDasParcelas() {
+        if (!compra?.parcelasDivergentes)
+            return ""
+        const diferenca = compra.diferencaParcelas || ""
+        if (!diferenca)
+            return "A soma das parcelas difere do total da compra. Peça ao gerente para conferir."
+        const abaixo = diferenca.startsWith("-")
+        return "Compra de R$ " + Tema.valor(compra.totalComprado) + ". As parcelas somam R$ "
+               + Tema.valor(abaixo ? diferenca.slice(1) : diferenca) + (abaixo ? " a menos" : " a mais")
+               + ". Confira com o gerente antes de manter as parcelas da nota."
+    }
+
     function lancar() {
         if (!rascunho)
             return
         // PEND-09 / D7: sem a autorização comprovada, não lança.
         if (!compra.podeLancar) {
-            janela.avisar(compra.motivoBloqueio, "erro")
+            ServicosDaTela.avisar(compra.motivoBloqueio, "erro")
             return
         }
         if (compra.pendentes > 0) {
-            janela.avisar("Decida o que fazer com " + (compra.pendentes === 1 ? "o item marcado" : "os " + compra.pendentes + " itens marcados") + " em rosa.", "erro")
+            ServicosDaTela.avisar("Decida o que fazer com " + (compra.pendentes === 1 ? "o item destacado." : "os " + compra.pendentes + " itens destacados."), "erro")
             const i = compra.itens.findIndex(it => it.acao === "")
             if (i >= 0) {
-                if (janela && typeof janela.rolarAteIndice === "function")
-                    janela.rolarAteIndice(lista, i, ListView.Contain)
+                abrirItem(i)
+                const posicao = lista.posicaoDoItem(i)
+                if (ServicosDaTela.temRolagemPorIndice && posicao !== ListView.End)
+                    ServicosDaTela.rolarAteIndice(lista, i, posicao)
                 else
-                    lista.positionViewAtIndex(i, ListView.Contain)
+                    lista.positionViewAtIndex(i, posicao)
             }
+            return
+        }
+        const semData = (compra.semVencimento || []).find(i => !(vencimentos[i] || "").trim())
+        if (semData !== undefined) {
+            parte = "nota"
+            const campo = datasPendentes.itemAt(compra.semVencimento.indexOf(semData))
+            if (campo)
+                campo.focarSempre()
+            ServicosDaTela.avisar("Informe o vencimento da parcela " + (semData + 1) + ".", "erro")
             return
         }
         const mudaram = levarQuantidades()
@@ -442,7 +620,7 @@ FocusScope {
             return
         const partes = []
         const entram = compra.itens.length - compra.ignorados
-        partes.push(entram + (entram === 1 ? " item entra" : " itens entram") + " no estoque")
+        partes.push(entram === 0 ? "nenhum item entra no estoque" : entram + (entram === 1 ? " item entra" : " itens entram") + " no estoque")
         const novasPorCadastrar = compra.itens.filter(it => it.acao === "nova" && !it.peca).length
         const novasImportacao = compra.itens.filter(it => it.acao === "nova" && !!it.peca && it.achadoPor === "importacao").length
         if (novasPorCadastrar > 0)
@@ -463,18 +641,34 @@ FocusScope {
             partes.push(atualizar.checked ? "os preços de revenda seguem o % de lucro de cada peça" : "os preços de revenda não mudam")
         if (semPreco > 0)
             partes.push(semPreco === 1 ? "1 peça fica sem preço de revenda" : semPreco + " peças ficam sem preço de revenda")
-        janela.confirmar("Lançar a NF " + compra.numero + "?", partes.join("; ") + ".", "Lançar no estoque", () => {
+        const consertos = compra.itens.filter(it => it.conserto).length
+        const fora = compra.ignorados - consertos
+        if (fora > 0)
+            partes.push(fora === 1 ? "1 item fica fora do estoque" : fora + " itens ficam fora do estoque")
+        const parcelas = gerarPagar.checked && compra.duplicatas ? compra.duplicatas.length : 0
+        if (parcelas)
+            partes.push(parcelas + (parcelas === 1 ? " parcela vai" : " parcelas vão") + " para o A pagar")
+        if (consertos)
+            partes.push(consertos + (consertos === 1 ? " item de conserto fica" : " itens de conserto ficam")
+                        + " fora do estoque e do valor da compra")
+        if (compra.parcelasDivergentes)
+            partes.push(avisoDasParcelas().slice(0, -1))
+        const aviso = compra.avisoOperacao ? compra.avisoOperacao + "\n\n" : ""
+        ServicosDaTela.confirmar("Lançar a NF " + compra.numero + "?", aviso + partes.join("; ") + ".", entram === 0 ? "Lançar sem peças" : "Lançar no estoque", () => {
             // 0915-N / D-09: se a compra muda o preço de venda de uma peça
             // cadastrada, pede a senha do gerente (com estes dados).
-            janela.chamarGerente("compra_lancar", entrada(-1, {}), r => {
+            ServicosDaTela.chamarGerente("compra_lancar", entrada(-1, {}), r => {
                 if (r.ok) {
                     tela.concluirRascunho()
                     compra = r.dados.compra
                     const s = r.dados.resumo
-                    janela.avisar("Compra lançada: " + s.itensEstoque + " itens no estoque"
-                                  + (s.pecasNovas > 0 ? ", " + s.pecasNovas + " peças novas" : "")
-                                  + (s.precosAtualizados > 0 ? ", " + s.precosAtualizados + " preços atualizados" : "")
-                                  + (s.parcelasPagar > 0 ? ", " + s.parcelasPagar + (s.parcelasPagar === 1 ? " parcela" : " parcelas") + " no A pagar" : "") + ".", "ok")
+                    const semAviso = s.encomendas > 0 ? encomendasDaNota().filter(e => e.semAviso).length : 0
+                    const quantos = (n, um, varios) => n + " " + (n === 1 ? um : varios)
+                    ServicosDaTela.avisar("Compra lançada: " + (s.itensEstoque === 0 ? "nenhum item" : quantos(s.itensEstoque, "item", "itens")) + " no estoque"
+                                  + (s.pecasNovas > 0 ? ", " + quantos(s.pecasNovas, "peça nova", "peças novas") : "")
+                                  + (s.precosAtualizados > 0 ? ", " + quantos(s.precosAtualizados, "preço atualizado", "preços atualizados") : "")
+                                  + (s.parcelasPagar > 0 ? ", " + quantos(s.parcelasPagar, "parcela", "parcelas") + " no A pagar" : "") + "."
+                                  + (semAviso ? " " + quantos(semAviso, "encomenda chegou. Avise o cliente.", "encomendas chegaram. Avise os clientes.") : ""), "ok")
                 } else {
                     mostrarErro(r, true)
                 }
@@ -483,6 +677,20 @@ FocusScope {
     }
 
     onCompraIdChanged: { if (conferencia) conferencia.cancelarAperto() }
+    readonly property bool perguntarFornecedor: rascunho && !negada && (compra.fornecedoresPossiveis || []).length > 0
+
+    function responderFornecedor(id) {
+        const r = Api.chamar("compra_atualizar", { id: compra.id, respostaFornecedor: id })
+        if (!r.ok) {
+            ServicosDaTela.avisar(r.erro, "erro")
+            return
+        }
+        perguntaFornecedor.close()
+        trocarCompra(r.dados)
+        if (!alterado)
+            comparacao.fixar(dadosDaConferencia())
+    }
+
     function abrirConferencia() {
         conferencia.cancelarAperto()
         conferencia.situacao = "autorizada"
@@ -508,7 +716,7 @@ FocusScope {
             if (r.ok) {
                 trocarCompra(r.dados)
                 conferencia.close()
-                janela.avisar(conferencia.situacao === "autorizada" ? "Conferência registrada. A compra já pode ser lançada."
+                ServicosDaTela.avisar(conferencia.situacao === "autorizada" ? "Conferência registrada. A compra já pode ser lançada."
                                                                     : "Conferência registrada: esta nota não pode ser lançada.", "ok")
                 return
             }
@@ -532,23 +740,39 @@ FocusScope {
                 escolhaDoGerenteConferencia.indice = -1
                 senhaConferencia.erro = r.erro
                 senhaConferencia.focar()
-            } else if (janela.ehReferenciaInconsistente(r)) {
+            } else if (ServicosDaTela.ehReferenciaInconsistente(r)) {
                 // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
                 // M-7 da revisão: a senha do gerente não fica guardada na janelinha durante a guia (na volta, pede de
                 // novo).
                 senhaConferencia.texto = ""
                 // S-1 da 2ª re-revisão: a janelinha da conferência não tem onde mostrar o erro; o motivo vai na oferta.
-                if (!janela.oferecerReferencia(r, conferencia, undefined, true))
-                    janela.avisar(r.erro, "erro")
+                if (!ServicosDaTela.oferecerReferencia(r, conferencia, undefined, true))
+                    ServicosDaTela.avisar(r.erro, "erro")
             } else {
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
             }
         })
     }
 
-    function estornar() {
-        motivoEstorno.texto = ""
+    function encomendasDaNota() {
+        const r = Api.chamar("compra_abrir", {id: compra.id, comEncomendas: true})
+        if (!r.ok)
+            ServicosDaTela.avisar(r.erro, "erro")
+        return r.ok ? r.dados.encomendas || [] : []
+    }
+
+    function estornar(rec) {
+        if (compra?.situacao !== "lancada") {
+            ServicosDaTela.avisar(compra?.situacao === "estornada" ? "Esta compra já foi estornada."
+                                 : "Não dá para estornar esta compra agora. Confira a nota.", "info")
+            return
+        }
+        if (!guardaEstorno.prepararOperacao(rec))
+            return
+        motivoEstorno.texto = rec?.estado.motivo || ""
+        guardaEstorno.iniciarCampos()
         motivoEstorno.erro = ""
+        caixaEstorno.encomendas = encomendasDaNota()
         caixaEstorno.open()
     }
 
@@ -559,15 +783,15 @@ FocusScope {
         const detalhe = temProvisorias
                 ? "Nada foi para o estoque ainda. Peças provisórias criadas só por esta importação (sem uso ou edição) também serão removidas. Você pode importar o XML de novo depois."
                 : "Nada foi para o estoque ainda. Você pode importar o XML de novo depois."
-        janela.confirmar("Descartar esta importação?", detalhe,
+        ServicosDaTela.confirmar("Descartar esta importação?", detalhe,
                          "Descartar", () => {
             const r = Api.chamar("compra_descartar", { id: compra.id })
             if (r.ok) {
                 tela.concluirRascunho()
-                janela.avisar("Importação descartada.", "ok")
-                janela.voltar()
+                ServicosDaTela.avisar("Importação descartada.", "ok")
+                ServicosDaTela.voltar()
             } else {
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
             }
         }, "perigo")
     }
@@ -628,6 +852,8 @@ FocusScope {
         const opcoes = (atualizar.checked !== compra.atualizarPrecos && !(r && atualizar.checked === r.atualizarPrecos))
                        || (gerarPagar.checked !== compra.gerarPagar && !(r && gerarPagar.checked === r.gerarPagar))
         const partes = [{nome: "escolhas"}]
+        if (vencimentos.some((v, i) => v && (!r || !r.vencimentos || v !== r.vencimentos[i])))
+            partes.push({falta: "os vencimentos digitados", perda: "Os vencimentos digitados serão perdidos."})
         if (quantas === 1)
             partes.push({falta: "a quantidade digitada",
                          perda: "A quantidade que você digitou e ainda não está na nota será perdida."})
@@ -670,297 +896,252 @@ FocusScope {
             const desc = compra ? ("NF " + compra.numero + " · " + compra.fornecedor) : "Compra em conferência"
             // As escolhas do gerente já foram para a nota; a observação espera o "Guardar observação".
             const perdas = rascunho ? partesDaNota().filter(p => p.falta).map(p => p.perda) : []
-            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar(), perdas.length > 0,
+            ServicosDaTela.confirmarSaidaTrabalhoDesativado(desc, () => ServicosDaTela.voltar(), perdas.length > 0,
                 perdas.concat("O que já foi gravado continua na nota, em Compras.").join(" "))
         } else if (rascunho && alterado) {
             ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações da conferência?", textoDoDescarte(),
-                () => tela.descartarRascunho(() => janela.voltar()),
+                () => tela.descartarRascunho(() => ServicosDaTela.voltar()),
                 () => tela.guardarRascunhoAgora(true))
         } else {
-            janela.voltar()
+            ServicosDaTela.voltar()
         }
-    }
-
-    function primeiraPalavra(texto) {
-        const p = (texto || "").split(" ").filter(x => x.length > 2)
-        return p.length > 0 ? p[0].toLowerCase() : ""
     }
 
     Shortcut {
         sequence: "F2"
-        enabled: tela.StackView.status === StackView.Active && tela.rascunho
+        enabled: tela.StackView.status === StackView.Active && !ServicosDaTela.temJanelinhaAberta && tela.rascunho
         onActivated: tela.lancar()
     }
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Tema.margem
-        anchors.topMargin: Tema.margem - 12
-        anchors.bottomMargin: 0
-        spacing: 12
+        anchors.margins: Tema.medida.margem
+        anchors.topMargin: Tema.fino ? Tema.e3 : Tema.medida.topo
+        anchors.bottomMargin: Tema.e3
+        spacing: Tema.medio || Tema.estreito ? Tema.e2 : Tema.e3
 
         Cabecalho {
             sensivel: true
-            titulo: tela.compra ? "NF " + tela.compra.numero + " · " + tela.compra.fornecedor : ""
+            titulo: tela.compra ? "NF " + tela.compra.numero + (tela.perguntarFornecedor ? "" : " · " + tela.compra.fornecedor) : ""
             subtitulo: {
-                if (!tela.compra)
-                    return ""
                 const c = tela.compra
-                let s = "Emitida em " + c.emissao + " · " + c.itens.length + (c.itens.length === 1 ? " item" : " itens") + " · R$ " + Tema.valor(c.total)
+                if (!c)
+                    return ""
                 if (c.situacao === "lancada")
-                    s += " · lançada" + (c.lancadaPor ? " por " + c.lancadaPor : "") + " em " + Qt.formatDateTime(new Date(c.lancadaEm), "dd/MM/yyyy 'às' HH:mm")
-                else if (c.situacao === "estornada")
-                    s += " · estornada"
-                return s
+                    return "Lançada" + (c.lancadaEm ? " em " + Qt.formatDateTime(new Date(c.lancadaEm), "dd/MM/yyyy 'às' HH:mm") : "")
+                           + (c.lancadaPor ? " por " + c.lancadaPor : "")
+                const estado = c.situacao === "estornada" ? "Estornada" : tela.negada ? "Bloqueada"
+                        : c.pendentes ? "falta decidir " + c.pendentes : !c.podeLancar ? "falta a conferência" : "Pronta para lançar"
+                return [c.emissao, c.itens.length + (c.itens.length === 1 ? " item" : " itens"), estado].filter(Boolean).join(" · ")
             }
             Layout.fillWidth: true
             Rotulo {
                 readonly property bool estadoDoTopo: true
-                visible: tela.rascunho && tela.rascunhoStatus !== ""
+                visible: tela.rascunho && tela.rascunhoStatus !== "" && tela.rascunhoStatus !== avisoDaEdicao.dito
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
                 Layout.alignment: Qt.AlignVCenter
-                Layout.rightMargin: 6
+                Layout.rightMargin: Tema.e2
             }
             Botao {
                 visible: tela.rascunho
                 text: "Descartar"
-                tipo: "discreto"
+                tipo: "perigoSuave"
                 onClicked: tela.descartar()
             }
             Botao {
                 visible: !!tela.compra && tela.compra.situacao === "lancada"
                 text: "Estornar"
-                tipo: "discreto"
+                tipo: "perigoSuave"
                 onClicked: tela.estornar()
             }
             Botao {
-                visible: !!tela.compra && tela.compra.situacao === "lancada"
+                visible: !!tela.compra && tela.compra.situacao === "lancada" && tela.compra.entraNoEstoque !== false
                 text: "Etiquetas"
                 icone: "impressora"
                 tipo: "secundario"
-                onClicked: tela.janela.abrir("TelaEtiquetas", { compraId: tela.compraId })
+                onClicked: ServicosDaTela.abrir("TelaEtiquetas", { compraId: tela.compraId })
             }
             Botao {
                 visible: tela.rascunho
-                text: "Lançar no estoque"
+                text: tela.perguntarFornecedor && Tema.estreito ? "Lançar" : "Lançar no estoque"
                 icone: "check"
                 atalho: "F2"
                 onClicked: tela.lancar()
             }
         }
 
-        // Celular: uma parte de cada vez, escolhida nas pílulas.
-        Pilulas {
-            nome: "O que mostrar"
-            visible: Tema.estreito && (true)
-            modelo: [{ id: "itens", nome: "Itens" }, { id: "nota", nome: "Nota e custos" }]
-            atual: tela.parte
-            onEscolhido: id => {
-                tela.parte = id
+        RowLayout {
+            visible: tela.perguntarFornecedor
+            Layout.maximumWidth: Math.max(0, parent.width)
+            Layout.alignment: Qt.AlignLeft
+            spacing: Tema.e2
+            Text {
+                text: tela.compra?.fornecedor || ""
+                textFormat: Text.PlainText
+                color: Tema.tinta
+                font: Tema.letra.corpo
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+            }
+            Botao {
+                id: conferirFornecedor
+                text: "Conferir fornecedor"
+                pequeno: true
+                tipo: "secundario"
+                onClicked: perguntaFornecedor.open()
             }
         }
+        Pilulas {
+            objectName: "partesDaCompra"
+            nome: "O que mostrar"
+            modelo: [{ id: "itens", nome: "Itens" }, { id: "nota", nome: "Nota e custos" }]
+            atual: tela.parte
+            onEscolhido: id => tela.mudarParte(id)
+        }
+        TrabalhoParado {
+            visible: tela.aguardando
+            frase: "Confira a autorização da nota no portal da NF-e."
+            Botao {
+                text: "Registrar conferência"
+                pequeno: true
+                tipo: "secundario"
+                onClicked: tela.abrirConferencia()
+            }
+        }
+        Nota {
+            id: avisoTopo
+            readonly property bool ehAviso: true
+            ProtecaoAviso {}
+            readonly property string especial: tela.rascunho ? (tela.compra?.avisoOperacao || "") : ""
+            visible: text !== ""
+            text: tela.compra ? (tela.compra.situacao === "estornada"
+                    ? [tela.compra.entraNoEstoque === false
+                       ? (tela.compra.parcelasEstorno === 0
+                          ? "Compra estornada. Nada mudou no estoque nem no A pagar."
+                          : "Compra estornada. Só as contas a pagar foram canceladas. Nenhuma peça entrou no estoque.")
+                       : "Esta compra foi estornada: as peças saíram do estoque. O custo das peças não voltou ao valor de antes.",
+                       tela.compra.avisoEstorno].filter(Boolean).join("\n")
+                    : [tela.negada ? "Esta nota não pode ser lançada." : "", tela.negada ? tela.compra.motivoBloqueio : "",
+                       tela.compra.avisoDestinatario, especial].filter(Boolean).join("\n")) : ""
+            color: !tela.negada && !especial && text.startsWith("Preencha") ? Tema.tintaSuave : Tema.vermelho
+            font: Tema.letra.corpo
+            wrapMode: Text.Wrap
+            Layout.fillWidth: true
+        }
 
-        RowLayout {
-            spacing: 18
+        Item {
+            visible: tela.parte === "itens"
             Layout.fillWidth: true
             Layout.fillHeight: true
-
-            // Itens
-            ListView {
-                ArrastoLista {}
-                visible: !Tema.estreito || tela.parte === "itens"
-                id: lista
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                spacing: 8
-                model: tela.compra ? tela.compra.itens : []
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
-                onMovementStarted: tela.listaRolada = true
-                header: Item {
-                    width: lista.width
-                    height: (avisoTopo.visible ? avisoTopo.height + 10 : 0) + (avisoConferencia.visible ? avisoConferencia.height + 10 : 0)
-                    onHeightChanged: if (!tela.listaRolada) Qt.callLater(() => lista.positionViewAtBeginning())
-                    // PEND-09: assinatura do emitente e autorização da SEFAZ (uma faixa só).
-                    SuperficieCartao {
-                        id: avisoConferencia
-                        readonly property bool ehAviso: true
-                        ProtecaoAviso {}
-                        visible: !!tela.compra && (tela.compra.assinaturaTexto !== "" || tela.compra.autorizacaoTexto !== "")
-                        y: avisoTopo.visible ? avisoTopo.height + 10 : 0
-                        width: parent.width
-                        height: faixaNota.implicitHeight + 20
-                        radius: Tema.raioCampo
-                        readonly property bool aguardando: !!tela.compra && tela.compra.autorizacao === "aguardando"
-                        readonly property bool negada: !!tela.compra && tela.compra.autorizacao === "negada"
-                        GridLayout {
-                            id: faixaNota
-                            x: 14
-                            y: 10
-                            width: parent.width - 28
-                            columns: Tema.estreito ? 1 : 2
-                            columnSpacing: 12
-                            rowSpacing: 8
-                            ColumnLayout {
-                                spacing: 2
-                                Layout.fillWidth: true
-                                Text {
-                                    visible: text !== ""
-                                    text: tela.compra ? tela.compra.assinaturaTexto : ""
-                                    textFormat: Text.PlainText
-                                    color: Tema.tintaSuave
-                                    font.family: Tema.texto
-                                    font.pixelSize: 14
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-                                Text {
-                                    visible: text !== ""
-                                    text: tela.compra ? tela.compra.autorizacaoTexto : ""
-                                    textFormat: Text.PlainText
-                                    color: avisoConferencia.negada ? Tema.vermelho : Tema.tinta
-                                    font.family: Tema.texto
-                                    font.weight: avisoConferencia.aguardando || avisoConferencia.negada ? Font.DemiBold : Font.Normal
-                                    font.pixelSize: 14
-                                    wrapMode: Text.WordWrap
-                                    Layout.fillWidth: true
-                                }
-                            }
-                            Botao {
-                                visible: tela.rascunho && avisoConferencia.aguardando
-                                text: "Registrar conferência…"
-                                tipo: "secundario"
-                                onClicked: tela.abrirConferencia()
-                            }
-                        }
-                    }
-                    SuperficieCartao {
-                        id: avisoTopo
-                        readonly property bool ehAviso: true
-                        ProtecaoAviso {}
-                        visible: !!tela.compra && (tela.compra.avisoDestinatario !== "" || tela.compra.situacao === "estornada")
-                        width: parent.width
-                        height: textoAviso.implicitHeight + 20
-                        radius: Tema.raioCampo
-                        readonly property bool soLembrete: !!tela.compra && tela.compra.situacao !== "estornada"
-                                                           && tela.compra.avisoDestinatario.indexOf("Preencha") === 0
-                        color: soLembrete ? Tema.cartao : Tema.cartaoDestaque
-                        Text {
-                            id: textoAviso
-                            x: 14
-                            y: 10
-                            width: parent.width - 28
-                            text: tela.compra ? (tela.compra.situacao === "estornada"
-                                                 ? "Esta compra foi estornada: as peças saíram do estoque. O custo das peças não voltou ao valor de antes."
-                                                 : tela.compra.avisoDestinatario) : ""
-                            textFormat: Text.PlainText
-                            color: avisoTopo.soLembrete ? Tema.tintaSuave : Tema.vermelho
-                            font.family: Tema.texto
-                            font.weight: Font.DemiBold
-                            font.pixelSize: 15
-                            wrapMode: Text.WordWrap
-                        }
-                    }
+            SuperficieCartao {
+                width: parent.width
+                readonly property real topo: colunas.visible ? colunas.height : Tema.raioCartao
+                height: Math.min(parent.height, topo + Tema.raioCartao + Math.max(Tema.medida.linhaDupla, lista.contentHeight))
+                CabecalhoLista {
+                    id: colunas
+                    visible: !Tema.estreito && width >= Tema.medida.janelinhaMaxima
+                    width: parent.width
+                    colunasDaLista: [
+                        {titulo: tela.rascunho ? "Item da nota" : "Peça"},
+                        {titulo: tela.rascunho ? "Qtd." : "Entrada", largura: Tema.medida.folgaLinha * 5},
+                        Tema.oculto ? null : {titulo: "Custo por peça R$", largura: Tema.e5 * 8, direita: true},
+                        tela.rascunho ? {titulo: "Identificação", largura: Tema.e5 * 15} : null,
+                        {titulo: "Total R$", largura: Tema.medida.folgaLinha * 6, direita: true}
+                    ].filter(Boolean)
                 }
-                delegate: LinhaItemCompra {
-                    required property var modelData
-                    required property int index
-                    width: lista.width
-                    item: modelData
-                    fatorDigitado: tela.quantidades[modelData.id]
-                    editavel: tela.rascunho
-                    precosFicam: !atualizar.checked
-                    onEscolherPeca: {
-                        tela.itemEscolhendo = index
-                        escolher.abrirCom(modelData.descricao + "  ·  cód. " + modelData.codigoFornecedor, tela.primeiraPalavra(modelData.descricao))
+                ListaBase {
+                    id: lista
+                    objectName: "itensDaCompra"
+                    anchors.fill: parent
+                    anchors.topMargin: parent.topo
+                    anchors.bottomMargin: Tema.raioCartao
+                    model: tela.compra ? tela.compra.itens : []
+                    footer: null
+                    onMovementStarted: tela.listaRolada = true
+                    // Com a pergunta do fornecedor, a linha aberta pode ser mais alta
+                    // que a lista. Nesse caso mostre o código e os botões no fim dela.
+                    function posicaoDoItem(i) {
+                        if (Tema.largura < 800 || !tela.perguntarFornecedor || tela.compra.itens[i]?.acao !== "")
+                            return ListView.Contain
+                        const linha = itemAtIndex(i)
+                        return !linha || linha.height > height ? ListView.End : ListView.Contain
                     }
-                    onCadastrarNova: tela.gravar(index, { acao: "nova", produtoId: "" })
-                    onNaoLancar: tela.gravar(index, { acao: "ignorar", produtoId: "" })
-                    onFatorEditado: (valor) => {
-                        if (tela.rascunho) {
-                            tela.guardarQuantidade(index, valor)
-                            tela.editarConferencia()
+                    function mostrarPendencia() {
+                        const i = tela.itemAberto
+                        if (!visible || Tema.largura < 800 || !tela.perguntarFornecedor || tela.listaRolada
+                                || tela.retratoDoRascunho || i < 0 || tela.compra.itens[i]?.acao !== "")
+                            return
+                        forceLayout()
+                        positionViewAtIndex(i, posicaoDoItem(i))
+                    }
+                    onHeightChanged: Qt.callLater(mostrarPendencia)
+                    onWidthChanged: Qt.callLater(mostrarPendencia)
+                    delegate: LinhaItemCompra {
+                        required property var modelData
+                        required property int index
+                        ordemDaLinha: index
+                        expandida: tela.itemAberto === index
+                        onAbriuLinha: {
+                            if (!tela.rascunho && peca && !ignorado)
+                                abrirPeca(peca.id)
+                            else if (expandida && abriuPelaTecla && editavel && !item.conserto)
+                                escolherPeca()
+                            else if (expandida && tela.podeTrocarItem())
+                                tela.itemAberto = -1
+                            else if (!expandida)
+                                tela.abrirItem(index)
                         }
+                        item: modelData
+                        fatorDigitado: tela.quantidades[modelData.id]
+                        editavel: tela.rascunho
+                        precosFicam: !atualizar.checked
+                        onEscolherPeca: {
+                            tela.itemEscolhendo = index
+                            escolher.abrirPorDescricao(modelData.descricao + "  ·  cód. " + modelData.codigoFornecedor, modelData.descricao)
+                        }
+                        onCadastrarNova: tela.gravar(index, { acao: "nova", produtoId: "" })
+                        onNaoLancar: tela.gravar(index, { acao: "ignorar", produtoId: "" })
+                        onFatorEditado: (valor) => {
+                            if (tela.rascunho) {
+                                tela.guardarQuantidade(index, valor)
+                                tela.editarConferencia()
+                            }
+                        }
+                        onFatorMudou: (valor) => tela.gravarQuantidade(index, valor)
+                        onBaixarPrecoMudou: (baixar) => tela.gravar(index, { baixarPreco: baixar })
+                        onAbrirPeca: (produtoId) => ServicosDaTela.abrir("TelaPeca", { produtoId: produtoId })
                     }
-                    onFatorMudou: (valor) => tela.gravarQuantidade(index, valor)
-                    onBaixarPrecoMudou: (baixar) => tela.gravar(index, { baixarPreco: baixar })
-                    onAbrirPeca: (produtoId) => tela.janela.abrir("TelaPeca", { produtoId: produtoId })
                 }
             }
+        }
+        Flickable {
+            ArrastoLista {}
+            id: rolagemDoResumo
+            SeguirFoco { rolagem: rolagemDoResumo }
+            visible: tela.parte === "nota"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            clip: true
+            ScrollBar.vertical: ScrollBar {}
+            contentHeight: lado.implicitHeight + Tema.e5
+            boundsBehavior: Flickable.StopAtBounds
 
-            // Resumo
-            Flickable {
-                ArrastoLista {}
-                visible: !Tema.estreito || tela.parte === "nota"
-                Layout.preferredWidth: Tema.estreito ? -1 : 380
-                Layout.fillWidth: Tema.estreito
-                Layout.fillHeight: true
-                clip: true
-                contentHeight: lado.implicitHeight + 20
-                boundsBehavior: Flickable.StopAtBounds
-
+            GridLayout {
+                id: lado
+                width: parent.width
+                columns: Tema.estreito ? 1 : 2
+                uniformCellWidths: true
+                columnSpacing: Tema.medida.entreCartoes
+                rowSpacing: Tema.medida.entreCartoes
                 ColumnLayout {
-                    id: lado
-                    width: parent.width
-                    spacing: 14
-
+                    spacing: Tema.medida.entreCartoes
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    Layout.alignment: Qt.AlignTop
                     Faixa {
-                        id: paraLancar
-                        readonly property bool ehAviso: true
-                        ProtecaoAviso { parent: paraLancar; visible: paraLancar.falta }
-                        visible: tela.rascunho
-                        // PEND-09: sem a autorização comprovada também falta algo.
-                        readonly property bool falta: !!tela.compra && (tela.compra.pendentes > 0 || !tela.compra.podeLancar)
-                        titulo: "Para lançar"
-                        color: falta ? Tema.cartaoDestaque : Tema.cartao
-                        corTitulo: falta ? Tema.vermelho : Tema.verdeEscuro
-                        Layout.fillWidth: true
-                        Text {
-                            text: !tela.compra ? "" : tela.compra.pendentes > 0
-                                  ? (tela.compra.pendentes === 1 ? "Falta decidir 1 item" : "Faltam decidir " + tela.compra.pendentes + " itens")
-                                  : !tela.compra.podeLancar
-                                    ? (tela.compra.autorizacao === "negada" ? "Não pode ser lançada" : "Falta a conferência da autorização")
-                                    : "Tudo pronto"
-                            textFormat: Text.PlainText
-                            color: Tema.tinta
-                            font.family: Tema.titulo
-                            font.weight: Font.Bold
-                            font.pixelSize: 26
-                            Layout.fillWidth: true
-                            wrapMode: Text.WordWrap
-                        }
-                        Nota {
-                            text: !tela.compra ? "" : [
-                                      (tela.compra.itens.length - tela.compra.pendentes - tela.compra.novas - tela.compra.ignorados) + " ligados a peças",
-                                      tela.compra.novas + " novas", tela.compra.ignorados + " fora do estoque"].join(" · ")
-                            font.pixelSize: 14
-                            Layout.fillWidth: true
-                        }
-                        Nota {
-                            visible: tela.rascunho && !!tela.compra && tela.compra.pendentes > 0 && tela.compra.autorizacao === "aguardando"
-                            text: "Também falta conferir a autorização da nota no portal da NF-e."
-                            color: Tema.vermelho
-                            font.pixelSize: 14
-                            Layout.fillWidth: true
-                        }
-                        Botao {
-                            visible: tela.rascunho && !!tela.compra && tela.compra.autorizacao === "aguardando"
-                            text: "Conferir autorização…"
-                            tipo: tela.compra && tela.compra.pendentes === 0 ? "principal" : "secundario"
-                            onClicked: tela.abrirConferencia()
-                        }
-                        Botao {
-                            visible: tela.rascunho && !!tela.compra && tela.compra.pendentes > 0
-                            text: "Conferir pendências (" + (tela.compra ? tela.compra.pendentes : 0) + ")"
-                            tipo: "secundario"
-                            // T038 (D22): o assistente abre filtrado por esta nota.
-                            onClicked: pendenciasXml.abrirPendencias(tela.compra ? tela.compra.chave : "")
-                        }
-                    }
-
-                    Faixa {
+                        preenchimento: tela.folga
                         titulo: "Custos"
                         Layout.fillWidth: true
                         Campo {
@@ -969,7 +1150,7 @@ FocusScope {
                             prefixo: "R$"
                             numerico: true
                             maximo: 14
-                            dica: "Ex.: conhecimento da transportadora"
+                            dica: "0,00"
                             somenteLeitura: !tela.rascunho
                             Layout.fillWidth: true
                             onEditado: if (tela.rascunho) tela.editarConferencia()
@@ -978,7 +1159,7 @@ FocusScope {
                         }
                         Nota {
                             text: "É dividido entre as peças pelo valor de cada uma, e entra no custo."
-                            font.pixelSize: 13
+                            font.pixelSize: Tema.letra.apoio.pixelSize
                             Layout.fillWidth: true
                         }
                         Marcar {
@@ -988,60 +1169,170 @@ FocusScope {
                             Layout.fillWidth: true
                             onToggled: tela.gravar(-1, {})
                         }
+                        Nota {
+                            readonly property int mantidas: !tela.rascunho || atualizar.checked || Tema.oculto ? 0
+                                : new Set(tela.compra.itens.filter(i => i.acao === "ligar" && i.peca?.custoSubiu)
+                                    .map(i => i.peca.id)).size
+                            visible: mantidas > 0
+                            text: mantidas + (mantidas === 1 ? " peça fica" : " peças ficam") + " com a revenda de hoje."
+                            Layout.fillWidth: true
+                        }
                         RowLayout {
                             // OLHO-1: o custo some com o título com o olho fechado.
                             visible: !Tema.oculto
                             Layout.fillWidth: true
-                            Layout.topMargin: 4
+                            Layout.topMargin: Tema.e1
                             Rotulo { text: "Custo das peças"; Layout.fillWidth: true }
                             Text {
-                                text: tela.compra ? "R$ " + Tema.valor(tela.compra.custoTotal) : ""
+                                text: tela.compra ? "R$ " + Tema.valor(tela.compra.custoTotal || "0,00") : ""
                                 textFormat: Text.PlainText
                                 color: Tema.tinta
                                 font.family: Tema.texto
                                 font.weight: Font.Bold
-                                font.pixelSize: 18
+                                font.pixelSize: Tema.letra.tituloCartao.pixelSize
                             }
                         }
                     }
 
                     Faixa {
+                        preenchimento: tela.folga
+                        titulo: "A nota"
+                        espacamento: Tema.e1
+                        Layout.fillWidth: true
+                        Nota {
+                            text: [tela.compra?.assinaturaTexto, tela.compra?.autorizacaoTexto].filter(Boolean).join("\n")
+                            visible: text !== ""
+                            Layout.fillWidth: true
+                        }
+                        Repeater {
+                            model: tela.compra ? [
+                                ["Emissão", tela.compra.emissao, ""],
+                                ["Fornecedor", tela.compra.fornecedor, ""],
+                                ["CNPJ", tela.compra.fornecedorDocumento, "doc"],
+                                ["Cidade", tela.compra.fornecedorCidade, ""],
+                                ["Série", tela.compra.serie, ""],
+                                ["Natureza", tela.compra.natureza, ""],
+                                ["Produtos", tela.compra.totalProdutos, "R$"],
+                                ["Frete", tela.compra.frete, "R$"],
+                                ["IPI", tela.compra.ipi, "R$"],
+                                ["ICMS-ST", tela.compra.icmsSt, "R$"],
+                                ["Desconto", tela.compra.desconto, "R$"],
+                                ["Outras despesas", tela.compra.outras, "R$"],
+                                ["Total", tela.compra.total, "R$"]
+                            ].filter(l => l[1] && (l[1] !== "0,00" || l[0] === "Total"))
+                             .map(l => [l[0], l[2] === "R$" ? "R$ " + Tema.valor(l[1]) : l[2] === "doc" ? Tema.sigilo(l[1]) : l[1]]) : []
+                            delegate: RowLayout {
+                                id: dado
+                                required property var modelData
+                                spacing: Tema.e3
+                                Layout.fillWidth: true
+                                Layout.minimumHeight: Tema.medida.rotuloValor
+                                Text {
+                                    textFormat: Text.PlainText
+                                    text: dado.modelData[0]
+                                    color: Tema.tintaSuave
+                                    font: Tema.letra.corpo
+                                    wrapMode: Text.Wrap
+                                    Layout.preferredWidth: Tema.medida.folgaLinha * 5
+                                }
+                                Text {
+                                    text: dado.modelData[1]
+                                    textFormat: Text.PlainText
+                                    color: Tema.tinta
+                                    font: dado.modelData[0] === "Total" ? Tema.letra.tituloCartao : Tema.letra.corpo
+                                    horizontalAlignment: Text.AlignRight
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                }
+                            }
+                        }
+                        TextEdit {
+                            visible: text !== ""
+                            readOnly: true
+                            selectByMouse: true
+                            text: (tela.compra?.chave || "").replace(/([A-Za-z0-9]{4})(?=[A-Za-z0-9])/g, "$1 ")
+                            textFormat: TextEdit.PlainText
+                            color: Tema.tintaSuave
+                            font: Tema.letra.apoio
+                            wrapMode: TextEdit.Wrap
+                            Layout.fillWidth: true
+                        }
+                        LinkAcao {
+                            visible: !!tela.compra?.chave
+                            text: "Copiar chave"
+                            onClicked: {
+                                chaveSemEspacos.selectAll()
+                                chaveSemEspacos.copy()
+                                chaveSemEspacos.deselect()
+                                ServicosDaTela.avisar("Chave de acesso copiada.", "ok")
+                            }
+                        }
+                    }
+
+                }
+                ColumnLayout {
+                    spacing: Tema.medida.entreCartoes
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    Layout.alignment: Qt.AlignTop
+                    Faixa {
+                        preenchimento: tela.folga
                         titulo: "Pagamento"
-                        espacamento: 6
+                        espacamento: Tema.e1
                         Layout.fillWidth: true
                         Repeater {
                             model: tela.compra ? tela.compra.duplicatas : []
-                            delegate: Rectangle {
+                            delegate: LinhaBase {
                                 id: faixaDaLista
                                 required property var modelData
-                                Layout.fillWidth: true
                                 required property int index
-                                // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                                readonly property bool par: (index + 1) % 2 === 0
-                                color: Tema.faixa(faixaDaLista.par)
-                                palette.window: Tema.superficie(color)
-                                radius: Tema.raioCampo
-                                implicitHeight: conteudoDaFaixa.implicitHeight + 8
-                                implicitWidth: conteudoDaFaixa.implicitWidth + 16
+                                ordemDaLinha: index
+                                recebeTrave: false
+                                nomeDaLinha: Tema.sigiloTexto(modelData)
+                                Layout.fillWidth: true
                                 Text {
-                                    id: conteudoDaFaixa
-                                    x: 8
-                                    y: 4
-                                    width: faixaDaLista.width - 16
-                                    text: modelData
+                                    text: faixaDaLista.nomeDaLinha
                                     textFormat: Text.PlainText
-                                    color: Tema.tintaDaFaixa(faixaDaLista.par)
-                                    font.family: Tema.texto
-                                    font.pixelSize: 14
+                                    color: faixaDaLista.corDoTexto
+                                    font: Tema.letra.corpo
+                                    wrapMode: Text.Wrap
+                                    Layout.fillWidth: true
+                                }
+                            }
+                        }
+                        Repeater {
+                            id: datasPendentes
+                            model: tela.rascunho ? (tela.compra.semVencimento || []) : []
+                            delegate: Campo {
+                                id: dataParcela
+                                required property int modelData
+                                rotulo: "Vencimento da parcela " + (modelData + 1)
+                                dica: "dd/mm/aaaa"
+                                maximo: 10
+                                texto: tela.vencimentos[modelData] || ""
+                                Layout.fillWidth: true
+                                onEditado: {
+                                    const datas = tela.compra.duplicatas.map((_, i) => tela.vencimentos[i] || "")
+                                    datas[modelData] = texto
+                                    tela.vencimentos = datas
+                                    tela.editarConferencia()
                                 }
                             }
                         }
                         Nota {
                             readonly property bool ehAviso: true
                             ProtecaoAviso {}
+                            visible: tela.rascunho && !!tela.compra.parcelasDivergentes
+                            text: tela.avisoDasParcelas()
+                            Layout.fillWidth: true
+                        }
+                        Nota {
+                            readonly property bool ehAviso: true
+                            ProtecaoAviso {}
                             visible: !!tela.compra && tela.compra.duplicatas.length === 0
                             text: "A nota não traz parcelas. Se for a prazo, lance no Financeiro (A pagar)."
-                            font.pixelSize: 13
+                            font.pixelSize: Tema.letra.apoio.pixelSize
                             Layout.fillWidth: true
                         }
                         Marcar {
@@ -1056,84 +1347,134 @@ FocusScope {
                             Layout.fillWidth: true
                             Nota {
                                 text: tela.compra ? tela.compra.parcelasPagar + (tela.compra.parcelasPagar === 1 ? " parcela" : " parcelas") + " no A pagar" : ""
-                                font.pixelSize: 14
+                                font.pixelSize: Tema.letra.apoio.pixelSize
                                 Layout.fillWidth: true
                             }
                             Botao {
-                                text: "Ver"
+                                text: "Ver no A pagar"
                                 tipo: "discreto"
-                                onClicked: tela.janela.abrir("TelaFinanceiro", {})
+                                onClicked: ServicosDaTela.abrir("TelaFinanceiro", { secao: "pagar", comDestino: true })
                             }
                         }
                     }
 
                     Faixa {
-                        titulo: "A nota"
-                        espacamento: 6
-                        Layout.fillWidth: true
-                        Repeater {
-                            model: tela.compra ? [
-                                ["Fornecedor", tela.compra.fornecedor, ""],
-                                ["CNPJ", tela.compra.fornecedorDocumento, "doc"],
-                                ["Cidade", tela.compra.fornecedorCidade, ""],
-                                ["Natureza", tela.compra.natureza, ""],
-                                ["Produtos", tela.compra.totalProdutos, "R$"],
-                                ["Frete", tela.compra.frete, "R$"],
-                                ["IPI", tela.compra.ipi, "R$"],
-                                ["ICMS-ST", tela.compra.icmsSt, "R$"],
-                                ["Desconto", tela.compra.desconto, "R$"],
-                                ["Total", tela.compra.total, "R$"]
-                            ].filter(l => l[1] !== "" && l[1] !== "0,00")
-                             .map(l => [l[0], l[2] === "R$" ? "R$ " + Tema.valor(l[1]) : l[2] === "doc" ? Tema.sigilo(l[1]) : l[1]]) : []
-                            delegate: RowLayout {
-                                required property var modelData
-                                spacing: 10
-                                Layout.fillWidth: true
-                                Rotulo { text: modelData[0]; Layout.preferredWidth: 100 }
-                                Text {
-                                    text: modelData[1]
-                                    textFormat: Text.PlainText
-                                    color: Tema.tinta
-                                    font.family: Tema.texto
-                                    font.pixelSize: 14
-                                    font.weight: modelData[0] === "Total" ? Font.Bold : Font.Normal
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
-                        Text {
-                            visible: !!tela.compra && tela.compra.chave !== ""
-                            text: tela.compra ? tela.compra.chave.replace(/([A-Za-z0-9]{4})(?=[A-Za-z0-9])/g, "$1 ") : ""
-                            textFormat: Text.PlainText
-                            color: Tema.tintaSuave
-                            font.family: Tema.texto
-                            font.pixelSize: 12
-                            wrapMode: Text.WordWrap
-                            Layout.fillWidth: true
-                            Layout.topMargin: 4
-                        }
-                    }
-
-                    Faixa {
+                        preenchimento: tela.folga
                         titulo: "Observações"
                         Layout.fillWidth: true
                         AreaTexto {
                             id: observacoes
+                            entrada.readOnly: !tela.rascunho
                             corretor: "compra_lancar"
                             valorEnviado: d => d.observacoes
                             dica: "Ex.: faltou 1 jogo de pastilha, fornecedor vai mandar"
                             Layout.fillWidth: true
                             onEditado: if (tela.rascunho) tela.editarConferencia()
                         }
-                        Botao {
+                        LinkAcao {
                             visible: tela.rascunho
                             text: "Guardar observação"
-                            tipo: "secundario"
-                            onClicked: if (tela.gravar(-1, {})) tela.janela.avisar("Observação guardada.", "ok")
+                            enabled: tela.rascunho && tela.observacaoFalta()
+                            onClicked: if (tela.gravar(-1, {})) ServicosDaTela.avisar("Observação guardada.", "ok")
+                        }
+                    }
+                    Faixa {
+                        titulo: "Histórico"
+                        preenchimento: tela.folga
+                        espacamento: 0
+                        Layout.fillWidth: true
+                        Nota { visible: !historico.count; text: "Nada registrado ainda." }
+                        Repeater {
+                            id: historico
+                            model: tela.compra?.historico || []
+                            delegate: LinhaBase {
+                                id: evento
+                                required property var modelData
+                                required property int index
+                                ordemDaLinha: index
+                                recebeTrave: false
+                                Layout.fillWidth: true
+                                nomeDaLinha: [quando.text, oQue.text, detalhes.text].filter(Boolean).join(", ")
+                                ColumnLayout {
+                                    spacing: Tema.e1
+                                    Layout.fillWidth: true
+                                    Text {
+                                        id: quando
+                                        text: Qt.formatDateTime(new Date(evento.modelData.quando), "dd/MM/yyyy 'às' HH:mm")
+                                              + " · " + (evento.modelData.usuario || "alguém")
+                                        textFormat: Text.PlainText
+                                        font: Tema.letra.apoio
+                                        color: evento.corDoApoio
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                    Text {
+                                        id: oQue
+                                        text: Tema.sigiloTexto(evento.modelData.descricao || "")
+                                        textFormat: Text.PlainText
+                                        font: Tema.letra.rotulo
+                                        color: evento.corDoTexto
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                    Nota {
+                                        id: detalhes
+                                        text: (evento.modelData.detalhes || []).map(d => Tema.sigiloTexto(d)).join("\n")
+                                        visible: text !== ""
+                                        font: Tema.letra.apoio
+                                        color: evento.corDoApoio
+                                        wrapMode: Text.Wrap
+                                        Layout.fillWidth: true
+                                    }
+                                }
+                            }
                         }
                     }
                 }
+            }
+        }
+        GridLayout {
+            visible: !!tela.compra && tela.parte === "itens"
+            columns: Tema.estreito ? 1 : 2
+            columnSpacing: Tema.e4
+            rowSpacing: 0
+            Layout.fillWidth: true
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Tema.e1
+                RowLayout {
+                    spacing: Tema.e3
+                    Layout.fillWidth: true
+                    Text { text: "Total da nota"; color: Tema.tinta; font: Tema.letra.corpo }
+                    Text {
+                        objectName: "totalDaNota"
+                        textFormat: Text.PlainText
+                        text: tela.compra ? "R$ " + Tema.valor(tela.compra.total) : ""
+                        color: Tema.tinta
+                        font: Tema.letra.numero
+                        wrapMode: Text.Wrap
+                        Layout.fillWidth: true
+                    }
+                }
+                Nota {
+                    visible: tela.rascunho
+                    text: !tela.compra ? "" : [
+                        (tela.compra.itens.length - (tela.compra.pendentes || 0) - (tela.compra.novas || 0) - (tela.compra.ignorados || 0)) + " ligados a peças",
+                        (tela.compra.novas || 0) + " novas", (tela.compra.ignorados || 0) + " fora do estoque"].join(" · ")
+                    font: Tema.letra.apoio
+                    Layout.fillWidth: true
+                }
+            }
+            LinkAcao {
+                visible: tela.rascunho && !!tela.compra && tela.compra.pendentes > 0
+                text: "Conferir pendências (" + (tela.compra ? tela.compra.pendentes : 0) + ")"
+                // T038 (D22): o assistente abre filtrado por esta nota.
+                onClicked: ServicosDaTela.abrir("TelaPendenciasXml", { chaveNfe: (tela.compra && tela.compra.chave) || "" })
+            }
+            LinkAcao {
+                visible: !tela.rascunho && tela.compra?.parcelasPagar > 0
+                text: "Ver no A pagar"
+                onClicked: ServicosDaTela.abrir("TelaFinanceiro", { secao: "pagar", comDestino: true })
             }
         }
     }
@@ -1155,9 +1496,91 @@ FocusScope {
         onEscolhida: (produtoId) => tela.gravar(tela.itemEscolhendo, { acao: "ligar", produtoId: produtoId })
     }
 
-    ImportarCadastros {
-        id: pendenciasXml
-        onImportou: tela.carregar()
+    Painel {
+        id: perguntaFornecedor
+        objectName: "perguntaFornecedor"
+        readonly property color corDoTexto: noVao ? Tema.tintaDoAbismo : Tema.tintaNo(Tema.superficie(cor))
+        titulo: "É o mesmo fornecedor?"
+        tamanhoTitulo: 26
+        width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 24)
+        onOpened: {
+            fichas.contentY = 0
+            focarNaSeta()
+        }
+        contentItem: ColumnLayout {
+            spacing: Tema.e4
+            MioloDaJanelinha {
+                id: fichas
+                espacoDoMiolo: Tema.e4
+                Text {
+                    text: "Na nota, " + (tela.compra?.fornecedor || "") + " · " + Tema.sigilo(tela.compra?.fornecedorDocumento || "")
+                    textFormat: Text.PlainText
+                    color: perguntaFornecedor.corDoTexto
+                    font: Tema.letra.corpo
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+                Repeater {
+                    model: tela.compra?.fornecedoresPossiveis || []
+                    delegate: RowLayout {
+                        id: opcao
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Tema.e3
+                        ColumnLayout {
+                            spacing: Tema.e1
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Text {
+                                text: opcao.modelData.nome
+                                textFormat: Text.PlainText
+                                color: perguntaFornecedor.corDoTexto
+                                font: Tema.letra.tituloCartao
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                            Text {
+                                readonly property var f: opcao.modelData
+                                text: [f.cidade, Tema.sigilo(f.telefone || ""),
+                                       f.pecas + (f.pecas === 1 ? " peça com código" : " peças com código")].filter(Boolean).join(" · ")
+                                textFormat: Text.PlainText
+                                color: perguntaFornecedor.corDoTexto
+                                font: Tema.letra.corpo
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Botao {
+                            text: "É este"
+                            onClicked: tela.responderFornecedor(opcao.modelData.id)
+                            onActiveFocusChanged: if (activeFocus) {
+                                const y = opcao.mapToItem(fichas.contentItem, 0, 0).y
+                                if (y < fichas.contentY)
+                                    fichas.contentY = y
+                                else if (y + opcao.height > fichas.contentY + fichas.height)
+                                    fichas.contentY = y + opcao.height - fichas.height
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tema.e3
+                Text {
+                    text: "Se lançar sem escolher, a nota fica com outro fornecedor."
+                    color: perguntaFornecedor.corDoTexto
+                    font: Tema.letra.corpo
+                    wrapMode: Text.Wrap
+                    Layout.fillWidth: true
+                }
+                Botao {
+                    text: "É outro"
+                    tipo: "secundario"
+                    onClicked: tela.responderFornecedor("")
+                }
+            }
+        }
     }
 
     // D7 (provisória, até o PEND-15): conferência humana do gerente no portal.
@@ -1187,7 +1610,7 @@ FocusScope {
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 8
-                    Rotulo { text: "Chave de acesso"; color: Tema.apagado; Layout.fillWidth: true }
+                    Rotulo { text: "Chave de acesso"; color: Tema.apagadoNo(palette.window); Layout.fillWidth: true }
                     Botao {
                         visible: !!tela.compra && tela.compra.chave !== ""
                         text: "Copiar chave"
@@ -1196,7 +1619,7 @@ FocusScope {
                             chaveSemEspacos.selectAll()
                             chaveSemEspacos.copy()
                             chaveSemEspacos.deselect()
-                            tela.janela.avisar("Chave de acesso copiada.", "ok")
+                            ServicosDaTela.avisar("Chave de acesso copiada.", "ok")
                             if (!conferencia.bloqueia)
                                 protocoloConferido.focar()
                         }
@@ -1208,7 +1631,7 @@ FocusScope {
                     text: tela.compra ? tela.compra.chave.replace(/([A-Za-z0-9]{4})(?=[A-Za-z0-9])/g, "$1 ") : ""
                     readOnly: true
                     selectByMouse: true
-                    color: Tema.tinta
+                    color: Tema.tintaNo(palette.window)
                     font.family: Tema.texto
                     font.pixelSize: 16
                     wrapMode: TextEdit.Wrap
@@ -1236,7 +1659,7 @@ FocusScope {
             Nota {
                 visible: conferencia.bloqueia
                 text: "A nota ficará bloqueada: não poderá entrar no estoque nem no financeiro."
-                color: Tema.vermelho
+                color: Tema.vermelhoNo(palette.window)
                 font.pixelSize: 15
                 Layout.fillWidth: true
             }
@@ -1279,15 +1702,54 @@ FocusScope {
 
     Painel {
         id: caixaEstorno
+        property alias erro: motivoEstorno.erro
+        readonly property var guardaDoPainel: guardaEstorno
+        RascunhoDaTela {
+            id: guardaEstorno
+            janelinhaVinculada: caixaEstorno
+            comando: "compra_estornar"
+            ondeDescarta: "Estornar compra"
+            camposDoPainel: () => ({id: tela.compraId, motivo: motivoEstorno.texto})
+            temOQueGuardar: () => motivoEstorno.texto.trim() !== ""
+        }
+        voltarUmPasso: () => guardaEstorno.sairDoPainel()
+        onAboutToHide: if (!ServicosDaTela.fechandoParaGuia) guardaEstorno.pararCampos()
+        property var encomendas: []
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Estornar a compra?"
-        // Como antes (o padrão do Popup): fecha também com um clique fora.
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-        width: Math.min(480, Tema.largura - 24)
+        width: Math.min(Tema.medida.janelinha, Tema.largura - 2 * Tema.e3)
         contentItem: ColumnLayout {
-            spacing: 14
+            enabled: !guardaEstorno.desativadoId
+            spacing: Tema.medida.entreNumeros
             Nota {
-                text: "As peças desta nota saem do estoque. O custo e os preços não voltam ao que eram."
+                text: tela.compra?.entraNoEstoque === false
+                      ? (tela.compra.parcelasEstorno === 0
+                         ? "A compra será estornada sem alterar o estoque ou o A pagar."
+                         : "Esta compra não pôs peças no estoque: saem só as contas a pagar dela.")
+                      : "As peças desta nota saem do estoque. O custo e os preços não voltam ao que eram."
+                Layout.fillWidth: true
+            }
+            Nota {
+                visible: text !== ""
+                text: {
+                    const n = caixaEstorno.encomendas.length, p = tela.compra?.parcelasPagar || 0
+                    return [p > 0 ? p + (p === 1 ? " parcela sai" : " parcelas saem") + " do A pagar." : "",
+                            n === 1 ? "A encomenda " + caixaEstorno.encomendas[0].numero + " volta a esperar."
+                                  : n > 1 ? n + " encomendas voltam a esperar." : ""].filter(Boolean).join("\n")
+                }
+                Layout.fillWidth: true
+            }
+            // O que conferir antes: a nota lançada em dois caixas, a remessa que ficou sem as peças por causa desta.
+            Text {
+                objectName: "avisoDoEstorno"
+                visible: text !== ""
+                text: tela.compra?.avisoEstorno || ""
+                textFormat: Text.PlainText
+                color: Tema.tintaNo(palette.window)
+                font.family: Tema.texto
+                font.weight: Font.DemiBold
+                font.pixelSize: 15
+                wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             Campo {
@@ -1307,15 +1769,18 @@ FocusScope {
                     text: "Estornar"
                     tipo: "perigo"
                     onClicked: {
-                        tela.janela.chamarGerente("compra_estornar", { id: tela.compra.id, motivo: motivoEstorno.texto }, r => {
+                        const dados = guardaEstorno.pedido(guardaEstorno.camposDoPainel())
+                        if (!dados) return
+                        ServicosDaTela.chamarGerente("compra_estornar", dados, r => {
                             if (r.ok) {
                                 tela.compra = r.dados
+                                guardaEstorno.operacaoFeita()
                                 caixaEstorno.close()
-                                tela.janela.avisar("Compra estornada.", "ok")
+                                ServicosDaTela.avisar("Compra estornada.", "ok")
                             } else {
                                 motivoEstorno.erro = r.erro
                                 // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
-                                tela.janela.oferecerReferencia(r, caixaEstorno)
+                                ServicosDaTela.oferecerReferencia(r, caixaEstorno)
                             }
                         })
                     }
@@ -1329,8 +1794,10 @@ FocusScope {
         if (!compra)
             return
         if (compra.situacao !== "rascunho") {
+            itemAberto = -1
             quantidades = ({})
-            Qt.callLater(() => janela.rolarSuave(lista, lista.originY))
+            vencimentos = []
+            Qt.callLater(() => ServicosDaTela.rolarSuave(lista, lista.originY))
         }
         if (!freteExtra.entrada.activeFocus)
             freteExtra.texto = compra.freteExtra
@@ -1342,16 +1809,17 @@ FocusScope {
 
     Component.onCompleted: {
         carregar()
-        // Os avisos do topo (CNPJ, assinatura e autorização) são o cabeçalho
-        // da lista e ganham altura depois dos itens: com uma lista mais alta
-        // que a tela (no celular, com os botões da decisão embaixo do texto,
-        // PEND-17), ela abria rolada, com os avisos escondidos em cima. Na
-        // primeira abertura, a lista começa do começo, com os avisos.
-        Qt.callLater(() => janela.rolarSuave(lista, lista.originY))
+        Qt.callLater(() => {
+            lista.currentIndex = itemAberto >= 0 ? itemAberto : lista.count ? 0 : -1
+            lista.mostrarPendencia()
+            if (!retratoDoRascunho && itemAberto < 0)
+                ServicosDaTela.rolarSuave(lista, lista.originY)
+        })
     }
     StackView.onActivated: {
-        if (janela && janela.retornandoDeF11)
+        if (ServicosDaTela.retornandoDeF11)
             return
+        const primeira = primeiraAtivacao
         if (primeiraAtivacao)
             primeiraAtivacao = false
         else if (compra)
@@ -1363,6 +1831,16 @@ FocusScope {
                 return
             }
         }
-        lista.forceActiveFocus()
+        if (primeira && perguntarFornecedor)
+            Qt.callLater(() => {
+                if (tela.StackView.status === StackView.Active && tela.perguntarFornecedor && !ServicosDaTela.temJanelinhaAberta) {
+                    conferirFornecedor.forceActiveFocus()
+                    perguntaFornecedor.open()
+                }
+            })
+        if (parte === "nota")
+            rolagemDoResumo.forceActiveFocus()
+        else
+            lista.forceActiveFocus()
     }
 }

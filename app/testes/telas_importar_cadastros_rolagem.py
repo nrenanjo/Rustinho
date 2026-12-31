@@ -17,8 +17,10 @@ notas aceitas (RUSTINHO_XMLS). Por tamanho, pelas medidas do programa (--medir-t
       notas aceitas, o Cadastrar também, no passo da prévia;
   R3  os avisos mais largos que a linha vêm quebrados em mais linhas, e não cortados;
   R4  quando a janelinha está na altura máxima (o conteúdo não cabe), rolar o miolo leva ao último aviso e o
-      botão continua inteiro à vista; quando cabe, todos os avisos já estão dentro da janelinha;
-  R5  no alto (antes de rolar), o título está dentro da janelinha.
+      botão continua inteiro à vista; quando cabe, todos os avisos já estão dentro da janelinha. Na 0.9.20 ela abre no
+      vão: a altura máxima é a do vão que já vai até o fim da janela, com a seta em cima e a folga embaixo;
+  R5  no alto, o título está dentro da janelinha ou na faixa reservada à seta.
+  R7  em todo tamanho, a janelinha continua no vão: inteira nele, com a seta no canto, e o vão dentro da janela.
   R6  (no código, T077/AUD-X-1) o erro do Cadastrar e o aviso dos arquivos EXISTEM e ficam FORA do miolo que rola,
       entre ele e o Cadastrar: quem rolou até o fim e apertou o Cadastrar vê a recusa;
   R6b (no código, T038 da 016) o botão "Abrir a peça" da pendência com peça desativada não existe mais na
@@ -67,7 +69,7 @@ TAMANHOS = [
     ("1280x720", 1280, 720), ("1280x720 a 125%", 1024, 576), ("1280x720 a 150%", 853, 480),
     ("1366x768", 1366, 768), ("1366x768 a 125%", 1093, 614), ("1366x768 a 150%", 911, 512),
     ("1920x1080 (a tela toda)", 1920, 1080), ("1920x1080 a 125%", 1536, 864), ("1920x1080 a 150%", 1280, 720),
-    ("o mínimo, 340x480", 340, 480),
+    # celular fora do escopo: dono, 30/12/2026
     ("de volta a 1366x768", 1366, 768),
 ]
 
@@ -156,14 +158,22 @@ def avisos(textos):
     for _x, _y, t in textos:
         if not t.startswith("RET:"):
             continue
-        partes = t.split("|")
+        partes = t.split("|", 3)
         texto = partes[-1]
-        # O delegate dos avisos é um Text simples (QQuickText); o núcleo dá dois tipos: "<arquivo>: <motivo>" e
-        # "Código … em peças diferentes …" (importar.rs, avisos e avisos_repetidos).
-        if partes[-2] == "QQuickText" and ((".xml" in texto.lower() and ":" in texto) or texto.startswith("Código ")):
+        # O despejo atribui o texto ao miolo que o contém. A última
+        # mensagem pode ser a contagem dos arquivos que ficaram de fora.
+        if len(partes) == 4 and partes[2] in ("QQuickText", "MioloDaJanelinha") and (
+                (".xml" in texto.lower() and ":" in texto) or texto.startswith("Código ")
+                or (texto.startswith("E mais ") and "ignorado" in texto)):
             v = [float(a) for a in t[4:].split("|")[0].split(",")]
             out.append((v[0], v[1], v[2], v[3], v[6], v[5], texto))
     return out
+
+
+def fim_dos_avisos(lista, esperados):
+    if not lista or [a[-1] for a in lista] != esperados:
+        return None
+    return lista[-1] if lista[-1][1] == max(a[1] for a in lista) else None
 
 
 def toque(textos, nome):
@@ -183,7 +193,12 @@ def ret_texto(textos, texto):
 def inteiro_dentro(r, caixa, folga=0.5):
     x, y, w, h = r
     cx, cy, cw, ch = caixa
-    return x >= cx - folga and y >= cy - folga and x + w <= cx + cw + folga and y + h <= cy + ch + folga
+    return (min(w, h, cw, ch) > 0 and x >= cx - folga and y >= cy - folga
+            and x + w <= cx + cw + folga and y + h <= cy + ch + folga)
+
+
+def aviso_visivel(aviso, miolo, fundo, janela):
+    return all(area is not None and inteiro_dentro(aviso[:4], area) for area in (miolo, fundo, janela))
 
 
 def main():
@@ -240,11 +255,16 @@ def main():
                 lista = avisos(t)
                 janela = (0, 0, largura, altura)
                 if i == 0:
+                    esperados = [a[-1] for a in lista]
+                    completa = len(lista) >= 1 if XMLS else (
+                        len(lista) == 6 and lista[-1][-1].startswith("E mais 7 arquivos ignorados"))
                     ok(f"R1 o caso: a prévia leu as notas e mostra avisos ({len(lista)})",
-                       leu and fundo is not None and len(lista) >= 1, f"leu {leu}, janelinha {fundo}, foto {f}")
+                       leu and fundo is not None and completa, f"leu {leu}, janelinha {fundo}, foto {f}")
                 if fundo is None:
                     ok(f"{rotulo}: a janelinha continua aberta", False, f"foto {f}")
                     continue
+                ok(f"{rotulo}: R1 a sequência de avisos continua completa",
+                   fim_dos_avisos(lista, esperados) is not None, f"{len(lista)} avisos; foto {f}")
                 c = toque(t, principal)
                 ok(f"{rotulo}: R2 o {principal} fica inteiro dentro da janelinha e da janela",
                    c is not None and inteiro_dentro(c, fundo) and inteiro_dentro(c, janela),
@@ -254,13 +274,28 @@ def main():
                 ok(f"{rotulo}: R3 os avisos mais largos que a linha vêm quebrados ({len(largos)} largos)",
                    not cortados, f"{len(cortados)} numa linha só; exemplo {cortados[:1]}; foto {f}")
                 titulo = ret_texto(t, "Importar cadastros por XML")
-                ok(f"{rotulo}: R5 no alto, o título fica dentro da janelinha",
-                   titulo is not None and inteiro_dentro(titulo, fundo), f"título {titulo}; foto {f}")
-                maxima = altura - 2 * (8 if largura < 700 else 16)
-                no_maximo = fundo[3] >= maxima - 2
+                _, seta = base.setas_da_tela(t)
+                # Sem espaço ao lado do painel, a seta e o título ocupam a faixa de cima.
+                if largura >= 800 and seta and fundo[0] < seta[0] + seta[2] + 16:
+                    sx, sy, sw, sh = seta
+                    faixa = (sx + sw + 8, sy, largura - 2 * sx - sw - 8, sh)
+                    ok(f"{rotulo}: R5 título inteiro ao lado da seta e acima do conteúdo",
+                       titulo and inteiro_dentro(titulo, faixa) and abs(titulo[0] - faixa[0]) <= 1
+                       and abs(titulo[1] + titulo[3] / 2 - sy - sh / 2) <= 1 and sy + sh <= fundo[1],
+                       f"título {titulo}, faixa {faixa}; foto {f}")
+                else:
+                    ok(f"{rotulo}: R5 no alto, o título fica dentro da janelinha",
+                       titulo is not None and inteiro_dentro(titulo, fundo), f"título {titulo}; foto {f}")
+                fora_do_vao = base.janelinha_no_vao(t)
+                ok(f"{rotulo}: R7 a janelinha continua no vão, com a seta no canto", not fora_do_vao, f"{fora_do_vao}; foto {f}")
+                # No máximo: o vão vai até o fim da janela, e o cartão ocupa tudo o que sobra embaixo da seta.
+                vao = base.vao_da_tela(t)
+                folga = 8 if largura < 700 else 16
+                no_maximo = (vao is not None and vao["corte"] + vao["altura"] >= altura - 2
+                             and fundo[1] + fundo[3] >= altura - folga - 2)
                 miolo = geo(t, "rolagemDoImportar")
                 if not no_maximo:
-                    fora = [a for a in lista if not inteiro_dentro(a[:4], fundo)]
+                    fora = [a for a in lista if not aviso_visivel(a, miolo, fundo, janela)]
                     ok(f"{rotulo}: R4 o conteúdo cabe: todos os avisos já estão dentro da janelinha",
                        bool(lista) and not fora, f"{len(fora)} fora; janelinha {fundo}; foto {f}")
                     continue
@@ -277,11 +312,10 @@ def main():
                 t2 = r.textos()
                 miolo2 = geo(t2, "rolagemDoImportar")
                 lista2 = avisos(t2)
-                fim = max(lista2, key=lambda a: a[1]) if lista2 else None
-                visto = (fim is not None and miolo2 is not None and fim[1] >= miolo2[1] - 0.5
-                         and fim[1] + fim[3] <= miolo2[1] + miolo2[3] + 0.5)
+                fim = fim_dos_avisos(lista2, esperados)
                 c2 = toque(t2, principal)
                 fundo2 = geo(t2, "fundoDaJanelinha")
+                visto = fim is not None and aviso_visivel(fim, miolo2, fundo2, janela)
                 f2 = r.foto(nome_foto + "-rolado")
                 ok(f"{rotulo}: R4 o conteúdo não cabe: rolar o miolo leva ao último aviso, e o {principal} continua inteiro",
                    visto and c2 is not None and fundo2 is not None and inteiro_dentro(c2, fundo2),

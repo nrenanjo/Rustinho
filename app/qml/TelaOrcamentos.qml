@@ -9,138 +9,159 @@ FocusScope {
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
     // Rustinho volta para …").
     readonly property string nomeNaNavegacao: "Orçamentos"
-    readonly property var janela: ApplicationWindow.window
     property var itens: []
     property bool buscou: false
+    property string textoConsultado: ""
+    BuscasDaTela { id: buscas; nomeDaTela: "busca/TelaOrcamentos"; onBuscaReposta: tela.buscar() }
+    StackView.onRemoved: buscas.sair()
+    Component.onCompleted: {
+        buscas.iniciar()
+        buscas.mostrar(busca, "orcamentos", "")
+    }
 
     function buscar() {
-        const r = Api.chamar("vendas_listar", { tipo: "orcamento", texto: busca.texto, limite: 300 })
+        const r = Api.chamar("vendas_listar", { tipo: "orcamento", texto: busca.texto, todas: true })
+        const mesma = textoConsultado === busca.texto
         if (r.ok) {
-            itens = r.dados
-            lista.currentIndex = itens.length > 0 ? 0 : -1
+            if (mesma && itens.length)
+                lista.refazerNoLugar(() => itens = r.dados)
+            else {
+                itens = r.dados
+                lista.currentIndex = itens.length > 0 && !buscas.textoReposto ? 0 : -1
+                lista.positionViewAtBeginning()
+            }
+            textoConsultado = busca.texto
+        } else {
+            // Uma falha na atualização não apaga a lista. Outra busca nunca abre o resultado antigo.
+            if (!mesma) {
+                itens = []
+                lista.currentIndex = -1
+            }
+            ServicosDaTela.avisar(r.erro, "erro", {botao: "Tentar de novo", autor: tela, acao: () => tela.buscar()})
         }
-        buscou = true
+        buscou = r.ok
     }
 
     function abrir(i) {
         if (i >= 0 && i < itens.length)
-            janela.abrir("TelaVenda", { vendaId: itens[i].id })
+            ServicosDaTela.abrir("TelaVenda", { vendaId: itens[i].id })
     }
 
     // O Esc e a seta fazem o mesmo (D-V3, decidida pelo dono em 07/11/2026:
     // com a busca preenchida, os dois voltam direto). limparBuscaAntes só
     // limparia a busca antes se a regra mudasse em Main.
     function aoEsc(daSeta) {
-        if (busca.texto !== "" && janela.limparBuscaAntes(daSeta)) {
+        if (busca.texto !== "" && ServicosDaTela.limparBuscaAntes(daSeta)) {
             busca.texto = ""
             buscar()
         } else {
-            janela.voltar()
+            ServicosDaTela.voltar()
         }
     }
 
-    Timer { id: espera; interval: 200; onTriggered: tela.buscar() }
 
     Shortcut {
         sequence: "F2"
-        enabled: tela.StackView.status === StackView.Active
-        onActivated: tela.janela.abrir("TelaVender")
+        enabled: tela.StackView.status === StackView.Active && !ServicosDaTela.temJanelinhaAberta
+        onActivated: ServicosDaTela.abrir("TelaVender")
     }
 
-    Keys.onDownPressed: lista.currentIndex = Math.min(lista.currentIndex + 1, lista.count - 1)
-    Keys.onUpPressed: lista.currentIndex = Math.max(lista.currentIndex - 1, 0)
+    Keys.onDownPressed: lista.andarNaLista(1)
+    Keys.onUpPressed: lista.andarNaLista(-1)
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Tema.margem
+        anchors.margins: Tema.medida.margem
         // 016 T011 (D20): sem margem embaixo; a folga fica depois do último item da lista.
         anchors.bottomMargin: 0
-        anchors.topMargin: Tema.margem - 12
-        spacing: 14
+        anchors.topMargin: Tema.medida.topo
+        spacing: Tema.baixo ? Tema.e2 : Tema.medida.entreCartoes
 
         Cabecalho {
             titulo: "Orçamentos"
-            subtitulo: "Monte o orçamento na tela Vender e escolha “Orçamento”" + (Tema.celular ? "" : " (F6)")
+            subtitulo: "Balcão · Propostas salvas"
             Layout.fillWidth: true
             Botao {
                 text: "Novo orçamento"
                 icone: "mais"
                 atalho: "F2"
-                onClicked: tela.janela.abrir("TelaVender")
+                onClicked: ServicosDaTela.abrir("TelaVender")
             }
         }
-
-        Campo {
+        BuscaDaLista {
             id: busca
             icone: "busca"
-            altura: 54
-            tamanhoFonte: 18
-            dica: "Cliente, número ou peça"
+            altura: Tema.medida.busca
+            tamanhoFonte: Tema.letra.lista.pixelSize
+            dica: "Buscar por número, cliente ou peça"
             Layout.fillWidth: true
-            onEditado: espera.restart()
-            onConfirmado: {
-                // T068 (AUD-L-2, o mesmo defeito do bug 22): o Enter dado dentro da espera (o leitor
-                // de código de barras manda o código e o Enter em poucos ms) agia sobre a lista de
-                // antes. Agora a busca do texto atual sai na hora, nada abre e a pessoa escolhe na
-                // lista; o texto fica selecionado para a próxima leitura trocar, e não juntar.
-                if (espera.running) {
-                    espera.stop()
-                    tela.buscar()
-                    busca.focar()
-                    return
-                }
-                tela.abrir(lista.currentIndex)
-            }
+            onPesquisar: tela.buscar()
+            onAbrirResultado: tela.abrir(lista.currentIndex)
         }
-
-        ListView {
-            ArrastoLista {}
-            id: lista
-            objectName: "listaDeOrcamentos"
-            // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-            footer: FolgaDoFim { objectName: "fimDeListaDeOrcamentos" }
+        SuperficieCartao {
+            visible: lista.count > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            spacing: 6
-            model: tela.itens
-            currentIndex: -1
-            highlightMoveDuration: 0
-            keyNavigationEnabled: false
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-            delegate: LinhaVenda {
-                required property var modelData
-                required property int index
-                width: lista.width
-                item: modelData
-                indice: index
-                atual: lista.currentIndex === index
-                onAbrir: tela.abrir(index)
+            Layout.preferredHeight: Layout.maximumHeight
+            Layout.maximumHeight: lista.contentHeight + lista.anchors.topMargin + lista.anchors.bottomMargin
+            CabecalhoLista {
+                id: colunas
+                objectName: "colunasOrcamentos"
+                width: parent.width
+                visible: !lista.compacta
+                colunasDaLista: [
+                    {titulo: "Nº", largura: 2 * Tema.medida.alvo}, {titulo: "Cliente"},
+                    {titulo: "Criado em", largura: 2 * Tema.medida.linhaDupla},
+                    {titulo: "Válido até", largura: 2 * Tema.medida.linhaDupla},
+                    {titulo: "Situação", largura: 2 * Tema.medida.linhaDupla},
+                    {titulo: "Total", largura: 2 * Tema.medida.linhaDupla, direita: true}
+                ]
             }
-            ColumnLayout {
-                anchors.centerIn: parent
-                width: Math.min(560, parent.width - 40)
-                visible: tela.buscou && tela.itens.length === 0
-                spacing: 12
-                Titulo {
-                    text: busca.texto === "" ? "Nenhum orçamento ainda" : "Nada encontrado"
-                    font.pixelSize: 32
-                    horizontalAlignment: Text.AlignHCenter
-                    Layout.fillWidth: true
+            ListaBase {
+                id: lista
+                objectName: "listaDeOrcamentos"
+                readonly property bool compacta: Tema.estreito || width < Tema.medida.janelinhaMaxima
+                anchors.fill: parent
+                anchors.topMargin: compacta ? Tema.raioCartao : colunas.height
+                anchors.bottomMargin: Tema.raioCartao
+                footer: FolgaDoFim { objectName: "fimDeListaDeOrcamentos" }
+                model: tela.itens
+                delegate: LinhaVenda {
+                    required property var modelData
+                    required property int index
+                    item: modelData
+                    indice: index
+                    atual: lista.currentIndex === index
+                    onAbrir: tela.abrir(index)
                 }
-                Nota {
-                    text: "Na tela Vender, ponha as peças no carrinho e escolha “Orçamento”. Ele sai impresso em A4 e depois vira venda com um clique."
-                    font.pixelSize: 16
-                    horizontalAlignment: Text.AlignHCenter
-                    Layout.fillWidth: true
+            }
+        }
+        Item {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.preferredHeight: 0
+            EstadoVazio {
+                anchors.fill: parent
+                visible: tela.buscou && !lista.count
+                titulo: busca.texto === "" ? "Nenhum orçamento ainda" : "Nada encontrado"
+                texto: busca.texto === "" ? "No Vender, ponha as peças no carrinho e escolha “Salvar como orçamento”. Ele sai impresso e depois vira venda com um clique." : ""
+                acao: busca.texto === "" ? "Novo orçamento" : "Limpar busca"
+                comoLink: true
+                onAcionado: {
+                    if (!busca.texto)
+                        ServicosDaTela.abrir("TelaVender")
+                    else {
+                        busca.texto = ""
+                        tela.buscar()
+                        busca.focarCursor()
+                    }
                 }
             }
         }
     }
 
     StackView.onActivated: {
-        if (janela && janela.retornandoDeF11)
+        if (ServicosDaTela.retornandoDeF11)
             return
         buscar()
         busca.focarCursor()

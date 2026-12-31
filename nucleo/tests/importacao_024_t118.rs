@@ -11,6 +11,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 const COM_CARA_DE_CODIGO: &str = "DANF-2026-0012-3456-7890.xml";
+/// Quem emitiu a `nf501.xml`.
+const EMITENTE_DA_NOTA: &str = "33444555000181";
 
 fn nota(l: &Loja, nome: &str) -> PathBuf {
     let acervo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao/compras/nf501.xml");
@@ -93,8 +95,20 @@ fn t118_tudo_o_que_a_janelinha_le_da_previa_o_nucleo_manda() {
     for certo in ["comprasNovas", "mudamPelaLoja", "mudamPeloFornecedor", "vaoParaPendencias"] {
         assert!(lidos.contains(certo), "a tela não lê {certo}: {lidos:?}");
     }
+    // Só este pode faltar: ele vem quando há duas fichas do mesmo fornecedor para escolher, e a tela conta com isso.
     let faltam: Vec<_> = lidos.iter().filter(|c| previa.get(c.as_str()).is_none()).collect();
-    assert!(faltam.is_empty(), "a tela lê o que o núcleo não manda: {faltam:?}");
+    assert_eq!(faltam, ["fornecedoresConferir"], "a tela lê o que o núcleo não manda");
+    let primeira = qml.split_once("r.dados.fornecedoresConferir").unwrap().1;
+    assert!(primeira.starts_with("?.length)"), "a tela precisa perguntar antes se ele veio");
+    for nome in ["Distribuidora Exemplo", "Distribuidora Exemplo Filial"] {
+        let ficha = l.pessoa("fornecedor", nome);
+        l.executar(&format!("UPDATE pessoa SET documento = '{EMITENTE_DA_NOTA}' WHERE id = '{ficha}'"));
+    }
+    let com_duas = l.ok("importar_previa", json!({ "arquivos": [caminho] }));
+    let conferir = com_duas["fornecedoresConferir"].as_array().unwrap_or_else(|| panic!("{com_duas}"));
+    assert_eq!(conferir.len(), 1, "{com_duas}");
+    assert_eq!(conferir[0]["documento"], EMITENTE_DA_NOTA);
+    assert_eq!(conferir[0]["fichas"].as_array().map(Vec::len), Some(2), "{com_duas}");
     for origem in ["mudamPelaLoja", "mudamPeloFornecedor"] {
         assert_eq!(previa[origem], json!({ "quantas": 0, "exemplos": [] }));
     }

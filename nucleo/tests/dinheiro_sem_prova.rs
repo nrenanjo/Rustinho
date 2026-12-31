@@ -127,6 +127,108 @@ fn venda_em_tres_cheques(c: &mut Caso) -> Value {
 }
 
 #[test]
+fn mor05_conferir_cheques_pelos_comandos_da_venda_e_do_receber() {
+    let mut c = caso("mor05-cheques");
+    let peca = c.l.peca("Peça de teste", "50", "100", "5");
+    c.l.ok(
+        "receber_lancar",
+        json!({
+            "clienteId": c.ze, "descricao": "Teste", "valor": "100", "parcelas": 1, "primeiroVencimento": DATAS[0],
+        }),
+    );
+    c.nada_muda("a conferência dos cheques só consulta", |c| {
+        for (quantidade, data, valor, campo) in [
+            (3, DATAS[0], "100", ""),
+            (3, "", "100", ""),
+            (0, DATAS[0], "100", ""),
+            (12, DATAS[0], "100", ""),
+            (13, DATAS[0], "100", "chequeQuantidade"),
+            (3, "31/02/2099", "100", "chequeBomPara"),
+            (3, DATAS[0], "0", ""),
+        ] {
+            let cheques = json!({
+                "quantidade": quantidade, "numero": "000101", "banco": "Teste", "primeiroBomPara": data,
+            });
+            let mut direta = cheques.clone();
+            direta["valor"] = json!(valor);
+            let previa = if campo.is_empty() {
+                c.l.ok("cheques_previa", direta.clone())
+            } else {
+                assert_eq!(c.recusa("cheques_previa", direta.clone()).1, campo);
+                json!([])
+            };
+            let receber = c.l.ok(
+                "receber_calcular",
+                json!({
+                    "clienteId": c.ze, "forma": "cheque", "valor": valor, "cheques": cheques,
+                }),
+            );
+            let venda = c.l.ok(
+                "venda_calcular",
+                json!({
+                    "tabela": 1, "clienteId": c.ze, "itens": [{"produtoId": peca, "quantidade": "1"}],
+                    "pagamentos": [{"forma": "cheque", "valor": valor}], "cheques": cheques,
+                }),
+            );
+            // Uma virada de dia entre as consultas pode mudar o primeiro vencimento em branco.
+            let depois = if data.is_empty() { c.l.ok("cheques_previa", direta) } else { previa.clone() };
+            for tela in [receber, venda] {
+                let r = &tela["cheques"];
+                assert_eq!(r["campo"], campo, "{quantidade} cheques, {data}, {valor}");
+                assert!(r["cheques"] == previa || r["cheques"] == depois, "{r} e {previa}");
+            }
+        }
+    });
+}
+
+#[test]
+fn mor05_venda_mostra_o_saldo_e_o_vencido_da_situacao_do_cliente() {
+    let mut c = caso("mor05-credito");
+    let peca = c.l.peca("Peça de teste", "50", "100", "5");
+    c.l.conexao().execute("UPDATE pessoa SET limite_credito = 15000 WHERE id = ?1", [&c.ze]).unwrap();
+    c.l.ok(
+        "receber_lancar",
+        json!({
+            "clienteId": c.ze, "descricao": "Teste vencido", "valor": "100", "parcelas": 1,
+            "primeiroVencimento": DATAS[0],
+        }),
+    );
+    // Simular a passagem do vencimento, sem alterar o relógio nem aceitar nova dívida já vencida.
+    c.l.conexao().execute("UPDATE conta_receber SET vencimento = '2020-01-01' WHERE cliente_id = ?1", [&c.ze]).unwrap();
+    c.nada_muda("os avisos não gravam venda nem dívida", |c| {
+        let s = c.l.ok("situacao_cliente", json!({"id": c.ze}));
+        for todas in [false, true] {
+            let ficha = c.l.ok("receber_cliente", json!({"id": c.ze, "todas": todas}));
+            assert_eq!(ficha["situacao"], s, "o resumo de Receber deve refletir o mesmo cliente");
+        }
+        assert_eq!(s["disponivel"], "50,00");
+        assert_eq!(s["emAberto"], "100,00");
+        assert_eq!(s["vencido"], "100,00");
+        assert_eq!(s["limite"], "150,00");
+        assert_eq!(s["vencidoDesde"], "01/01/2020");
+        for (valor, quantos) in [("50", 1), ("50,01", 2)] {
+            let v = c.l.ok(
+                "venda_calcular",
+                json!({
+                    "tabela": 1, "clienteId": c.ze, "itens": [{"produtoId": peca, "quantidade": "1"}],
+                    "pagamentos": [{"forma": "crediario", "valor": valor}],
+                    "primeiroVencimento": DATAS[0], "parcelas": 1,
+                }),
+            );
+            let avisos = v["crediario"]["avisos"].as_array().unwrap();
+            assert_eq!(avisos.len(), quantos);
+            let atraso = avisos[0].as_str().unwrap();
+            assert!(atraso.contains(texto(&s, "vencido")) && atraso.contains(texto(&s, "vencidoDesde")));
+            if quantos == 2 {
+                let limite = avisos[1].as_str().unwrap();
+                assert!(limite.contains(texto(&s, "emAberto")) && limite.contains(texto(&s, "limite")));
+                assert!(limite.contains("gerente"));
+            }
+        }
+    });
+}
+
+#[test]
 fn a_previa_dos_cheques_e_o_que_a_venda_grava() {
     let mut c = caso("cheques-previa");
     let mut pedido = tres_cheques();
@@ -170,6 +272,141 @@ fn a_previa_dos_cheques_e_o_que_a_venda_grava() {
     pedido["valor"] = json!("100");
     pedido["primeiroBomPara"] = json!("31/02/2099");
     assert_eq!(c.recusa("cheques_previa", pedido).1, "chequeBomPara");
+}
+
+#[test]
+fn din09_menor_quita_primeiro_o_que_vence_antes() {
+    let mut c = caso("din09-ordem");
+    let ch = venda_em_tres_cheques(&mut c)["cheques"][1]["id"].clone();
+    let f = c.l.pessoa("fornecedor", "Fornecedor teste");
+    let ids = c.l.ok(
+        "pagar_lancar",
+        json!({"fornecedorId":f,"descricao":"Pedido","valor":"60","parcelas":2,"primeiroVencimento":DATAS[0]}),
+    );
+    c.uma_vez_so(
+        "cheque_repassar",
+        json!({"id":ch,"fornecedorId":f,"contas":[{"contaId":ids[1],"valor":"30"},{"contaId":ids[0],"valor":"30"}]}),
+    );
+    assert_eq!(parcela(&mut c, ids[0].as_str().unwrap())["saldo"], "0,00");
+    assert_eq!(parcela(&mut c, ids[1].as_str().unwrap())["saldo"], "26,67");
+}
+
+#[test]
+fn din09_credito_fica_guardado_ate_confirmar_e_volta_ao_estornar() {
+    let mut c = caso("din09-credito");
+    let ch = venda_em_tres_cheques(&mut c)["cheques"][1]["id"].clone();
+    let f = c.l.pessoa("fornecedor", "Fornecedor teste");
+    let ids = c.l.ok("pagar_lancar", json!({"fornecedorId":f,"descricao":"Pedido","valor":"20","parcelas":2}));
+    let antes = (c.saldos(), c.gaveta());
+    c.uma_vez_so("cheque_repassar", json!({"id":ch,"fornecedorId":f,"contas":[{"contaId":ids[0],"valor":"10"}]}));
+    let painel = c.l.ok("pagar_painel", json!({"quais":"abertas"}));
+    assert_eq!(painel["creditos"][0]["valor"], "23,33");
+    assert_eq!(painel["creditos"][0]["numero"], "000102");
+    assert_eq!(falta_pagar(&mut c), "10,00");
+    c.recusa("pagar_pagar", json!({"contaId":ids[1],"valor":"10","credito":"11","forma":"pix","origem":c.banco}));
+    let ficha =
+        c.l.ok("pagar_pagar", json!({"contaId":ids[1],"valor":"10","credito":"10","forma":"pix","origem":c.banco}));
+    assert_eq!(ficha["creditoFornecedor"], "13,33");
+    assert_eq!(falta_pagar(&mut c), "0,00");
+    assert_eq!((c.saldos(), c.gaveta()), antes);
+    c.recusa("cheque_desfazer", json!({"id":ch}));
+    c.uma_vez_so("pagamento_estornar", json!({"id":ficha["pagamentos"][0]["id"],"motivo":"Teste"}));
+    assert_eq!(falta_pagar(&mut c), "10,00");
+    assert_eq!(c.l.ok("pagar_ficha", json!({"id":ids[1]}))["creditoFornecedor"], "23,33");
+    assert_eq!((c.saldos(), c.gaveta()), antes);
+}
+
+#[test]
+fn din09_credito_integral_dispensa_numero_e_nao_emite_cheque() {
+    let mut c = caso("din09-integral");
+    let ch = venda_em_tres_cheques(&mut c)["cheques"][1]["id"].clone();
+    let f = c.l.pessoa("fornecedor", "Fornecedor teste");
+    let ids = c.l.ok("pagar_lancar", json!({"fornecedorId":f,"descricao":"Pedido","valor":"20","parcelas":2}));
+    let antes = (c.saldos(), c.gaveta());
+    c.uma_vez_so("cheque_repassar", json!({"id":ch,"fornecedorId":f,"contas":[{"contaId":ids[0],"valor":"10"}]}));
+    c.recusa("pagar_pagar", json!({"contaId":ids[1],"credito":"9","forma":"cheque","origem":c.banco}));
+    let ficha = c.l.ok("pagar_pagar", json!({"contaId":ids[1],"credito":"10","forma":"cheque"}));
+    assert_eq!(ficha["pagamentos"][0]["forma"], "Crédito com fornecedor");
+    assert_eq!(ficha["pagamentos"][0]["chequeNumero"], "");
+    assert_eq!(ficha["creditoFornecedor"], "13,33");
+    assert_eq!((c.saldos(), c.gaveta()), antes);
+}
+
+#[test]
+fn din09_parte_credito_parte_banco_ou_gaveta_estorno_volta_a_cada_origem() {
+    for gaveta in [false, true] {
+        let mut c = caso(if gaveta { "din09-gaveta" } else { "din09-banco" });
+        let ch = venda_em_tres_cheques(&mut c)["cheques"][1]["id"].clone();
+        let f = c.l.pessoa("fornecedor", "Fornecedor teste");
+        let ids = c.l.ok("pagar_lancar", json!({"fornecedorId":f,"descricao":"Pedido","valor":"40","parcelas":2}));
+        let antes = (c.saldos(), c.gaveta());
+        c.uma_vez_so("cheque_repassar", json!({"id":ch,"fornecedorId":f,"contas":[{"contaId":ids[0],"valor":"20"}]}));
+        let ficha = c.l.ok(
+            "pagar_pagar",
+            json!({"contaId":ids[1],"valor":"20","credito":"5","forma":if gaveta{"dinheiro"}else{"pix"},
+            "origem":if gaveta{"gaveta"}else{c.banco.as_str()}}),
+        );
+        assert_eq!(ficha["creditoFornecedor"], "8,33");
+        assert_eq!(falta_pagar(&mut c), "0,00");
+        if gaveta {
+            assert_eq!(c.gaveta(), "35,00");
+        } else {
+            assert_eq!(c.saldos().1, "985,00");
+        }
+        c.uma_vez_so("pagamento_estornar", json!({"id":ficha["pagamentos"][0]["id"],"motivo":"Teste"}));
+        assert_eq!((c.saldos(), c.gaveta()), antes);
+        assert_eq!(c.l.ok("pagar_ficha", json!({"id":ids[1]}))["creditoFornecedor"], "13,33");
+    }
+}
+
+#[test]
+fn din09_repasse_quita_duas_contas_guarda_sobra_e_desfaz_junto() {
+    let mut c = caso("din09-duas");
+    let painel = venda_em_tres_cheques(&mut c);
+    let ch = painel["cheques"][1]["id"].clone();
+    let fornecedor = c.l.pessoa("fornecedor", "Fornecedor teste");
+    let mut contas = Vec::new();
+    for valor in ["10", "15"] {
+        let id = c.l.ok("pagar_lancar", json!({"fornecedorId":fornecedor,"descricao":"Pedido de teste","valor":valor}))
+            [0]
+        .clone();
+        contas.push(json!({"contaId":id,"valor":valor}));
+    }
+    let antes = (c.saldos(), c.gaveta());
+    c.uma_vez_so(
+        "cheque_repassar",
+        json!({"id":ch,"motivo":"Fornecedor teste","fornecedorId":fornecedor,"contas":contas}),
+    );
+    assert_eq!(falta_pagar(&mut c), "0,00");
+    let ficha = c.l.ok("pagar_ficha", json!({"id":contas[0]["contaId"]}));
+    assert_eq!(ficha["creditoFornecedor"], "8,33");
+    assert_eq!(ficha["pagamentos"][0]["forma"], "Cheque de cliente");
+    assert_eq!((c.saldos(), c.gaveta()), antes);
+    c.recusa("pagamento_estornar", json!({"id":ficha["pagamentos"][0]["id"],"motivo":"Teste"}));
+    c.uma_vez_so("cheque_desfazer", json!({"id":ch}));
+    assert_eq!(falta_pagar(&mut c), "25,00");
+    assert_eq!(c.l.ok("pagar_ficha", json!({"id":contas[0]["contaId"]}))["creditoFornecedor"], "0,00");
+    assert_eq!((c.saldos(), c.gaveta()), antes);
+}
+
+#[test]
+fn din09_recusa_outro_fornecedor_duplicada_ou_acima_do_saldo_sem_baixa_parcial() {
+    let mut c = caso("din09-recusa");
+    let painel = venda_em_tres_cheques(&mut c);
+    let ch = painel["cheques"][1]["id"].clone();
+    let f = c.l.pessoa("fornecedor", "Fornecedor teste");
+    let outro = c.l.pessoa("fornecedor", "Outro fornecedor");
+    let a = c.l.ok("pagar_lancar", json!({"fornecedorId":f,"descricao":"Pedido","valor":"10"}))[0].clone();
+    let b = c.l.ok("pagar_lancar", json!({"fornecedorId":outro,"descricao":"Outro pedido","valor":"20"}))[0].clone();
+    for contas in [
+        json!([{"contaId":a,"valor":"10"},{"contaId":b,"valor":"20"}]),
+        json!([{"contaId":a,"valor":"5"},{"contaId":a,"valor":"5"}]),
+        json!([{"contaId":a,"valor":"11"}]),
+    ] {
+        c.recusa("cheque_repassar", json!({"id":ch,"motivo":"Fornecedor teste","fornecedorId":f,"contas":contas}));
+        assert_eq!(falta_pagar(&mut c), "30,00");
+        assert_eq!(c.l.ok("cheques_painel", json!({"quais":"carteira"}))["emCarteira"], "100,00");
+    }
 }
 
 #[test]
@@ -745,7 +982,9 @@ fn a_ordem_recusa_a_quantidade_quebrada_que_a_venda_nao_aceita() {
 
     // A peça juntada em outra vale como a que ficou, como na venda: se a que ficou passa a aceitar vírgula, ela também.
     let outro = c.l.peca("Filtro de óleo novo", "10", "40", "5");
-    c.l.ok("produto_juntar", json!({ "produtoId": filtro, "paraId": outro, "confirmaFiscal": true }));
+    let mut dados = json!({ "produtoId": filtro, "paraId": outro, "confirmaFiscal": true });
+    dados["versao"] = c.l.ok("produto_juntar_previa", dados.clone())["versao"].clone();
+    c.l.ok("produto_juntar", dados);
     assert_eq!(texto(&c.l.ok("os_calcular", e.clone()), "erro"), QUEBRADA);
     let mut f = c.l.ok("produto_abrir", json!({ "id": outro }));
     f["unidade"] = json!("MT");

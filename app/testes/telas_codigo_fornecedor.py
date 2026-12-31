@@ -13,7 +13,7 @@ Distribuidora Vale: "00008373" e "25850-0" (caixa com 6). Com o Rustinho de verd
      no do fornecedor;
   7. o caixa (Bia, não gerente) edita o código do fornecedor sem a senha do gerente (decisão CF-1, 16/11/2026).
 Em 2 e 7: a data da ligação fica a de antes (decisão CF-2, 16/11/2026).
-  8. um fornecedor de nome comprido, com caixa com 12, aparece inteiro acima do código dele (M-1 da revisão).
+  8. um fornecedor de nome comprido, com caixa com 12, aparece inteiro junto do código dele (M-1 da revisão).
 
     RUSTINHO_TELA=:68 python3 app/testes/telas_codigo_fornecedor.py [pasta das fotos]
     RUSTINHO_PROGRAMA=/caminho/rustinho   (outro binário: o de antes da correção)
@@ -68,6 +68,22 @@ def data_ligacao(pasta, forn, compacto):
 
 def a_vista(r, texto):
     return [p for p in r.onde(texto) if 60 <= p[1] < r.altura() - 30]
+
+
+def na_mesma_linha(r, cod, nomes, comprido=False):
+    """Em duas colunas o nome ocupa a esquerda da linha e pode quebrar abaixo do código."""
+    if not cod:
+        return False
+    cx, cy = cod[0]
+    t = r.textos()
+    for x, y, w, h in nav.base.geos_de(t, "nomeFornecedorGravado"):
+        if not any(abs(nx - x - w / 2) <= 1 and abs(ny - y - h / 2) <= 1 for nx, ny in nomes):
+            continue
+        if x + w >= cx or not y <= cy <= y + h or (comprido and h < 30):
+            continue
+        return any(lx <= x and cx < lx + lw and ly <= y and y + h <= min(ly + lh, r.altura())
+                   for lx, ly, lw, lh in nav.base.geos_de(t, "linhaFornecedor"))
+    return False
 
 
 def editar(r, de, para):
@@ -135,9 +151,9 @@ def roteiro(placar, fotos):
                r.foto("-0"))
             cod = a_vista(r, "00008373")
             nome = [(x, y) for x, y, t in r.textos() if t.strip() == FORNECEDOR]
-            # M-1: o nome do fornecedor em cima e o campo do código logo embaixo, na mesma faixa.
-            junto = bool(cod) and any(0 < cod[0][1] - p[1] <= 50 for p in nome)
-            ok("1. o nome do fornecedor fica logo acima do código, na mesma faixa", junto,
+            junto = (bool(cod) and any(0 < cod[0][1] - p[1] <= 50 for p in nome) if nav.CELULAR
+                     else na_mesma_linha(r, cod, nome))
+            ok("1. o fornecedor fica na mesma faixa que o código dele", junto,
                f"{r.foto('-0b')} código={cod} nome={nome}")
             ok("1. o outro código, com a caixa de 6", r.tem("25850-0") and r.tem("caixa com 6"))
             editar(r, "00008373", "00008374")
@@ -231,7 +247,7 @@ def roteiro(placar, fotos):
             r.fechar()
 
         # 8. M-1 da revisão do Fable: o fornecedor de nome comprido aparece inteiro, com a caixa com 12, no mesmo texto
-        # (quebra a linha, não corta), logo acima do campo do código dele.
+        # (quebra a linha, não corta), junto do campo do código dele.
         r = abrir(placar, pasta, peca, fotos, "fornec-6-nome-comprido")
         try:
             r.rolar_ate("LONGO-1")
@@ -239,7 +255,9 @@ def roteiro(placar, fotos):
             cod = a_vista(r, "LONGO-1")
             ok("8. o fornecedor de nome comprido aparece inteiro, com a caixa com 12",
                any("caixa com 12" in t for _, _, t in longo), f"{r.foto('-0')} {longo}")
-            ok("8. o nome comprido fica logo acima do código dele", bool(cod) and any(0 < cod[0][1] - y <= 70 for _, y, _ in longo),
+            junto = (bool(cod) and any(0 < cod[0][1] - y <= 70 for _, y, _ in longo) if nav.CELULAR
+                     else na_mesma_linha(r, cod, [(x, y) for x, y, _ in longo], comprido=True))
+            ok("8. o nome comprido fica junto do código dele", junto,
                f"código={cod} nome={[(x, y) for x, y, _ in longo]}")
             if nav.CELULAR:
                 m = [v for t, v in medidas(r).items() if LONGO in t]

@@ -249,7 +249,7 @@ fn n01_cada_destino_e_cada_motivo() {
     // A peça achada foi juntada em outra: a candidata é a raiz.
     let b = base();
     dar_gtin(b.c(), &b.q, &g1);
-    produtos::juntar_cadastro(b.c(), &b.b.dispositivo, &b.u, &b.q, &b.p).unwrap();
+    produtos::juntar_cadastro(b.c(), &b.q, &b.p).unwrap();
     Pend::nova(&b, "j").gtin(&g1).gravar(b.c());
     assert_eq!(destino(b.c(), "j"), escolha("peca_desativada", &[&b.p]));
 
@@ -691,7 +691,7 @@ fn n07d_codigo_original_de_peca_desativada_ou_juntada() {
 
     let b = base();
     let r = peca(&b.b, &b.u, "Pastilha Erre", "ORIG-777");
-    produtos::juntar_cadastro(b.c(), &b.b.dispositivo, &b.u, &r, &b.p).unwrap();
+    produtos::juntar_cadastro(b.c(), &r, &b.p).unwrap();
     Pend::nova(&b, "2").codigo("orig 777").gravar(b.c());
     match destino(b.c(), "2") {
         Destino::Escolha { candidatos, .. } => assert_eq!(candidatos, vec![b.p.clone()]),

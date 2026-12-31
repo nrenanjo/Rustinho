@@ -13,6 +13,7 @@ Painel {
     id: escolha
     objectName: "escolherOpcao"
     property var opcoes: []
+    property var indisponiveis: []
     property int atual: -1
     signal escolhida(int indice)
 
@@ -36,13 +37,19 @@ Painel {
         atual = indice
         open()
     }
-    function focarCartao(i) {
-        const c = cartoes.itemAt(Math.max(0, Math.min(opcoes.length - 1, i)))
+    function focarCartao(i, sentido) {
+        let indice = Math.max(0, Math.min(opcoes.length - 1, i))
+        const passo = sentido || 1
+        while (indice >= 0 && indice < opcoes.length && indisponiveis[indice])
+            indice += passo
+        if (indice < 0 || indice >= opcoes.length)
+            return
+        const c = cartoes.itemAt(indice)
         if (c) {
             c.forceActiveFocus(Qt.TabFocusReason)
-            // O cartão com o foco fica à vista (a lista longa rola).
+            // Ao subir, alinhar a lista com y deixa a sombra acima do cartão.
             const y = c.mapToItem(grade, 0, 0).y
-            const fim = y + c.height + Tema.alturaSombraCartao
+            const fim = grade.y + y + c.height + Tema.alturaSombraCartao
             if (y < rolagem.contentY)
                 rolagem.contentY = y
             else if (fim > rolagem.contentY + rolagem.height)
@@ -54,16 +61,19 @@ Painel {
     contentItem: Flickable {
         ArrastoLista { id: arrastoLista1 }
         id: rolagem
+        SeguirFoco { rolagem: rolagem }
         objectName: "opcoesDaEscolha"
-        implicitHeight: Math.min(contentHeight, Math.max(120, escolha.alturaMaxima - escolha.topPadding
+        readonly property real alturaSemTopo: grade.implicitHeight + Tema.alturaSombraCartao
+        implicitHeight: Math.min(alturaSemTopo, Math.max(120, escolha.alturaMaxima - escolha.topPadding
                                                                      - escolha.bottomPadding))
-        contentHeight: grade.implicitHeight + Tema.alturaSombraCartao
+        contentHeight: grade.y + alturaSemTopo
         // Só corta quando rola: cabendo tudo, a sombra dos cartões e o anel de foco aparecem inteiros.
-        clip: contentHeight > height + 0.5
+        clip: alturaSemTopo > height + 0.5
         boundsBehavior: Flickable.StopAtBounds
         GridLayout {
             id: grade
             x: escolha.beiradaDaLista
+            y: rolagem.clip ? Tema.sombraEscolha.desfoque - Tema.sombraEscolha.desce : 0
             width: rolagem.width - 2 * escolha.beiradaDaLista
             columns: escolha.colunas
             columnSpacing: 6
@@ -78,6 +88,7 @@ Painel {
                     required property int index
                     readonly property bool ativa: index === escolha.atual
                     objectName: "opcao_" + index
+                    enabled: !escolha.indisponiveis[index]
                     // A opção vazia (como o estado em branco) aparece como "Em branco", em itálico, e não num cartão vazio.
                     readonly property bool vazia: String(modelData) === ""
                     text: vazia ? "Em branco" : String(modelData)
@@ -100,8 +111,10 @@ Painel {
                     }
                     background: SuperficieCartao {
                         radius: Tema.raioCampo
-                        color: cartao.ativa ? Tema.atual
-                             : cartao.down || cartao.hovered ? Tema.cartao : Tema.cartaoEscolha
+                        deEscolha: true
+                        color: cartao.ativa
+                             ? (cartao.down ? Tema.atualBaixo : cartao.hovered ? Tema.atualSobre : Tema.atual)
+                             : cartao.down || cartao.hovered ? Tema.cartaoEscolhaSobre : Tema.cartaoEscolha
 
                         focoDoCartao: cartao.visualFocus
                     }
@@ -119,6 +132,13 @@ Painel {
                         font.italic: cartao.vazia
                     }
                     onClicked: {
+                        if (!enabled)
+                            return
+                        const topo = cartao.mapToItem(rolagem, 0, 0).y
+                        if (topo < 0 || topo + height > rolagem.height) {
+                            escolha.focarCartao(index)
+                            return
+                        }
                         escolha.escolhida(index)
                         escolha.close()
                     }
@@ -127,7 +147,10 @@ Painel {
                         const enter = e.key === Qt.Key_Return || e.key === Qt.Key_Enter
                         if (e.key === Qt.Key_Home || e.key === Qt.Key_End) {
                             e.accepted = true
-                            escolha.focarCartao(e.key === Qt.Key_Home ? 0 : escolha.opcoes.length - 1)
+                            if (e.key === Qt.Key_Home)
+                                escolha.focarCartao(0)
+                            else
+                                escolha.focarCartao(escolha.opcoes.length - 1, -1)
                         } else if (enter || e.key === Qt.Key_Space) {
                             e.accepted = enter || e.isAutoRepeat
                             if (enter && !e.isAutoRepeat)
@@ -135,9 +158,9 @@ Painel {
                         }
                     }
                     Keys.onReleased: e => { e.accepted = e.key === Qt.Key_Space && e.isAutoRepeat }
-                    Keys.onLeftPressed: escolha.focarCartao(index - 1)
+                    Keys.onLeftPressed: escolha.focarCartao(index - 1, -1)
                     Keys.onRightPressed: escolha.focarCartao(index + 1)
-                    Keys.onUpPressed: escolha.focarCartao(index - escolha.colunas)
+                    Keys.onUpPressed: escolha.focarCartao(index - escolha.colunas, -1)
                     Keys.onDownPressed: escolha.focarCartao(index + escolha.colunas)
                 }
             }

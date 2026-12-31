@@ -191,6 +191,17 @@ fn esperar(conn: &Connection, origem: &str, a: &Alteracao, pendente: bool) -> Re
 /// Uma parte que chegou (`fim`: é a última dela neste lote). Ao reaplicar, uma parte representa a mudança toda, que já
 /// está guardada.
 pub(super) fn receber(lote: &mut Lote, a: &Alteracao, fim: bool, indice: usize) -> Result<(), Falha> {
+    // Configuração nunca é parte numerada. A parte inválida deve impedir
+    // a aplicação parcial, sem levar credenciais à fila de conferência.
+    let mut sem_conteudo;
+    let a = if a.tabela == "config" && !super::aplicacao::config_da_loja(&a.chave) {
+        sem_conteudo = a.clone();
+        sem_conteudo.dados = None;
+        sem_conteudo.historia = None;
+        &sem_conteudo
+    } else {
+        a
+    };
     let op = a.operacao_id.as_deref().filter(|o| !o.is_empty());
     let reserva = e_a_reserva(a);
     // (Enquanto a operação espera, a reserva já está no registro e, com as outras partes, aqui.)
@@ -736,9 +747,14 @@ fn gravar_a_grande(tx: &Connection, grande: &Grande, lida: &Lida, vez: &Vez) -> 
             Err(Falha::Outra(e)) => return Err(e),
         }
     }
+    match lote.concluir_precos(0) {
+        Ok(()) => {}
+        Err((id, Falha::Lote { erro, tela, .. })) => return recusada(&id, erro, tela),
+        Err((_, Falha::Outra(e))) => return Err(e),
+    }
     let mudou = std::mem::take(&mut lote.mudou);
-    if let Some((tabela, erro)) = acertar_derivados_e_ligacoes(tx, &mudou)? {
-        let da_tabela = prontas.iter().find(|p| p.tabela() == tabela).or(prontas.first());
+    if let Some((tabela, chave, erro)) = acertar_derivados_e_ligacoes(tx, &mudou)? {
+        let da_tabela = prontas.iter().find(|p| p.tabela() == tabela && p.chave() == chave).or(prontas.first());
         return recusada(da_tabela.map_or("", |p| p.id()), erro, TEXTO_LOTE_FALTA_DEPENDENCIA);
     }
     encerrar(tx, op)?;
@@ -832,7 +848,7 @@ fn gravar_todas(lote: &mut Lote, partes: &[Alteracao], indice: usize) -> Result<
             lote.gravar(&pronta, indice).map_err(com_id)?;
         }
     }
-    Ok(())
+    lote.concluir_precos(indice)
 }
 
 /// Uma parte não pôde entrar: a mudança toda fica pendente, com o motivo na parte que falhou, e o que depende dela também

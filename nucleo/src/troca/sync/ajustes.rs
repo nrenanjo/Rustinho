@@ -40,7 +40,7 @@ pub(super) fn lista_de_interfaces(texto: &str) -> Vec<String> {
 /// virtuais, dados móveis sem liberação). Só para a tela de Configurações em
 /// modo completo ajudar o gerente a escolher.
 pub fn interfaces_ignoradas(liberadas: &[String]) -> Vec<String> {
-    let mut nomes: Vec<String> = rede_local::listar()
+    let mut nomes: Vec<String> = rede_local::listar_para_vpns()
         .unwrap_or_default()
         .into_iter()
         .filter(|i| i.ativa && !rede_local::anunciavel(i, liberadas))
@@ -96,20 +96,47 @@ pub struct Par {
     pub caminhos: Vec<CaminhoPar>,
 }
 
+// Só a medição de uma troca confirmada pode explicar a diferença. Um
+// anúncio antigo não prova qual relógio mudou. Preservar o motivo do lote.
+pub(super) fn aviso_da_ultima_troca(quando: &str, diferenca: i64, mut erro: String) -> String {
+    let ms = diferenca.unsigned_abs();
+    if quando.is_empty() || ms <= RELOGIO_TOLERANCIA_MS as u64 || erro.starts_with("O relógio dele está ") {
+        return erro;
+    }
+    if !erro.is_empty() {
+        erro.push(' ');
+    }
+    let minutos = (ms + 30_000) / 60_000;
+    erro.push_str(&format!("Na última troca, os relógios tinham {minutos} min de diferença. Confira a data e a hora dos dois computadores."));
+    erro
+}
+
+/// A diferença do relógio na última troca. Um banco de antes da estrutura 48, com defeito, abre em modo seguro sem ser
+/// atualizado: lá a coluna não existe, e as telas continuam lendo o resto.
+pub(super) fn coluna_do_relogio(conn: &Connection) -> &'static str {
+    if conn.prepare("SELECT relogio_ms FROM sync_par LIMIT 0").is_ok() {
+        "relogio_ms"
+    } else {
+        "0"
+    }
+}
+
 pub fn pares(conn: &Connection) -> Resultado<Vec<Par>> {
-    let mut c = conn.prepare(
-        "SELECT dispositivo, nome, endereco, COALESCE(visto_em, ''), COALESCE(sincronizado_em, ''), erro
+    let mut c = conn.prepare(&format!(
+        "SELECT dispositivo, nome, endereco, COALESCE(visto_em, ''), COALESCE(sincronizado_em, ''), erro, {}
            FROM sync_par ORDER BY nome",
-    )?;
+        coluna_do_relogio(conn)
+    ))?;
     let linhas: Vec<Par> = c
         .query_map([], |l| {
+            let sincronizado_em: String = l.get(4)?;
             Ok(Par {
                 dispositivo: l.get(0)?,
                 nome: l.get(1)?,
                 endereco: l.get(2)?,
                 visto_em: l.get(3)?,
-                sincronizado_em: l.get(4)?,
-                erro: l.get(5)?,
+                erro: aviso_da_ultima_troca(&sincronizado_em, l.get(6)?, l.get(5)?),
+                sincronizado_em,
                 via: String::new(),
                 caminhos: Vec::new(),
             })

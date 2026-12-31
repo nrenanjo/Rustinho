@@ -13,8 +13,7 @@ COMO ABRIR
 3. Se aparecer "O Windows protegeu o computador":
    clique em "Mais informações" e depois em "Executar assim mesmo".
 4. Na primeira vez, o Rustinho pede o nome da loja, do caixa e do
-   gerente. Use dados de mentira, por exemplo:
-   loja "Loja Teste", caixa "TESTE", gerente "Ana", senha "1234".
+   gerente. Invente os nomes e escolha uma senha só para este teste.
 5. Se o Windows perguntar sobre o Firewall, pode clicar em Cancelar.
    Só precisa permitir (em "Redes privadas") para testar a troca de
    dados entre dois computadores, cada um com o seu Rustinho portátil.
@@ -22,44 +21,54 @@ COMO ABRIR
 
 O QUE FICA ISOLADO
 ------------------
-- Tudo fica dentro desta pasta, em "dados": o banco, os backups, o
-  registro de falhas e os PDFs.
+- O banco, o registro de falhas e os PDFs ficam na pasta "dados".
+- Se você usar Print, a imagem do código de recuperação fica onde
+  você escolher. Guarde essa imagem em local seguro.
 - Não abre nem muda o Rustinho instalado neste computador
   (pasta %LOCALAPPDATA%\Rustinho), nem os backups dele.
 - Backups: só dentro desta pasta.
-- Google Drive: desligado nesta versão (volta na 0.9.20).
+- Google Drive: desligado nesta versão.
 - Troca de dados: só conversa com outro Rustinho PORTÁTIL (portas 47820
   e 47821). Nunca com um caixa da loja. Para juntar dois portáteis, use
   o convite: num deles, com a troca de dados ligada, o gerente abre
-  Configurações > Caixas da loja > Aprovar caixa novo e digita o código
+  Configurações > Simultaneidade > Caixas > Aprovar caixa novo e digita o código
   que o outro mostra.
 - Não restaure aqui um backup da loja de verdade.
 
 
 COMPRAS (IMPORTAR XML)
 ----------------------
-O Rustinho confere a assinatura digital da nota: uma nota de mentira é
-recusada. Para testar Compras, use uma CÓPIA do XML de uma nota de compra
-de verdade (o arquivo original fica onde está).
+O Rustinho confere a assinatura digital e recusa notas de teste
+(homologação). Sem um XML que você tenha autorização para usar neste
+teste, pule esta etapa. Mesmo uma cópia contém os dados da nota.
+Não envie o arquivo nem fotos desses dados.
 
 
 DUAS LOJAS NO MESMO COMPUTADOR (para testar o backup)
 -----------------------------------------------------
-Copie a pasta inteira (por exemplo, "Rustinho-Teste-2"). Cada cópia tem
-os seus próprios dados. Abra uma de cada vez.
+Feche o Rustinho antes de copiar a pasta inteira. Abra uma cópia de
+cada vez. As duas começam com os mesmos dados. Não ligue a troca de
+dados entre elas. Para testar a troca, use duas instalações novas.
 
 
-COMO APAGAR O TESTE
+AO TERMINAR O TESTE
 -------------------
-Feche o Rustinho e apague a pasta inteira. Nada fica no computador.
+Feche o Rustinho. Confira se há algo que precisa guardar antes de
+excluir a pasta de teste. Os arquivos salvos em outros locais, como
+a imagem do código de recuperação, continuam lá.
 
 
 O QUE TESTAR
 ------------
 Use o Rustinho como no dia a dia da loja, com dados de mentira: vender,
 receber, comprar pelo XML, backup e, com dois computadores, o convite.
-Anote o que deu certo, o que deu errado (o que apareceu) e o que não deu
-para fazer. Mande as fotos do que deu errado.
+Teste também as buscas de peças com o Laya: escreva como o cliente fala
+e veja se a peça certa vem primeiro. Para comparar, desligue o Laya em
+Configurações > Laya.
+Se algo der errado, anote o que tentou fazer e o que apareceu.
+Antes de enviar uma foto, cubra nomes, valores e dados da loja.
+Nunca envie senhas nem o código de recuperação.
 
-Se o Rustinho fechar sozinho ou mostrar erro, mande também o arquivo
-dados\registro\rustinho.log (não tem senhas nem dados dos clientes).
+Se o suporte pedir o registro de falhas, confira uma cópia de
+dados\registro\rustinho.log. O caminho de uma pasta pode mostrar
+seu nome. Retire os dados pessoais da cópia antes de enviar.

@@ -47,7 +47,7 @@ fn dois_computadores_que_descartam_a_nota_importada_tiram_as_pecas_dela() {
     let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
     a.conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('loja_cnpj', '11444777000161')", []).unwrap();
     let arquivo = std::env::temp_dir().join(format!("rustinho-nota-{}.xml", rustinho_nucleo::tempo::novo_id()));
-    std::fs::write(&arquivo, include_str!("../nfe_exemplo.xml")).unwrap();
+    std::fs::write(&arquivo, include_str!("../pki/xml/r13_venda.xml")).unwrap();
     let importar = |b: &mut Banco, chave: &str| {
         comandar(b, &ana, "compra_importar", chave, json!({ "caminho": arquivo.display().to_string() }))
     };

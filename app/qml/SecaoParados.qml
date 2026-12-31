@@ -5,45 +5,41 @@ import rustinho
 
 // Parados: peças com estoque que não vendem há muito tempo (dinheiro
 // parado na prateleira). As mais caras primeiro.
-FocusScope {
+ListaDoEstoque {
     id: secao
-    readonly property var janela: ApplicationWindow.window
     property var dados: null
+    readonly property bool compacto: width < Tema.medida.janelinhaMaxima
+    readonly property bool resultado: dados?.resultados === true
+    // Com o olho fechado, o custo some com o título, como na ficha da peça.
+    readonly property bool unitario: !Tema.oculto && resultado && dados.itens.some(p => !!p.custoUnitario)
+    readonly property real ultima: Tema.medida.linhaDupla * 3
+    readonly property real estoque: Tema.medida.linhaDupla + Tema.medida.subaba
+    readonly property real custo: Tema.medida.linhaDupla * 2 + Tema.e6
+    readonly property real valor: Tema.medida.linhaDupla * 2 + Tema.e4
     property bool buscou: false
-    // O topo (cartões, busca e filtros) rola junto com a lista onde ele tomaria quase toda a altura: no celular e na janela
-    // estreita.
-    readonly property bool topoRola: Tema.celular || Tema.fino
-    property Item casaDoTopo: lugarDoTopo
+    campoDaBusca: busca
+    function retomarBuscas(memoria) {
+        if (memoria.mostrar(busca, "parados", ""))
+            carregar()
+    }
+    listaDeItens: lista
+    topoDaBusca: topo
+    lugarFixo: lugarDoTopo
+    rodapeDaLista: rodape
     readonly property bool vazia: buscou && lista.count === 0
     readonly property string tituloDoVazio: busca.texto !== "" ? "Nada encontrado" : "Nenhuma peça parada"
     readonly property string textoDoVazio: busca.texto !== "" ? "" :
         "Aparece aqui a peça com estoque que não vende (nem entra) há mais tempo do que os dias escolhidos."
     property string erroDias: ""
 
-    // A-1 da revisão do VIS2 (16/11/2026): no celular a busca fica dentro da lista (topoNaLista), e a lista, quando
-    // troca o modelo, dá o foco à 1ª linha: a busca perdia o foco a cada recarga (200 ms depois da tecla), e só 1 ou 2
-    // letras entravam. Se a busca tinha o foco, ele e o cursor voltam depois da troca (sem selecionar o texto).
-    function carregar() {
-        const comFoco = busca.entrada.activeFocus
-        const cursor = busca.entrada.cursorPosition
-        carregarDados()
-        if (comFoco)
-            Qt.callLater(() => {
-                // A tela pode ter fechado antes de a vez acabar: aí nada dela existe mais.
-                if (!busca || busca.entrada.activeFocus)
-                    return
-                busca.entrada.forceActiveFocus()
-                busca.entrada.cursorPosition = Math.min(cursor, busca.entrada.text.length)
-            })
-    }
-    function carregarDados() {
+    onConsultar: {
         const r = Api.chamar("estoque_parados", { texto: busca.texto })
         if (r.ok) {
             dados = r.dados
             if (!dias.entrada.activeFocus)
                 dias.texto = String(r.dados.dias)
         } else {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
         }
         buscou = true
     }
@@ -55,20 +51,12 @@ FocusScope {
         if (r.ok)
             carregar()
     }
-    function aoEsc() {
-        if (busca.texto !== "") {
-            busca.texto = ""
-            carregar()
-            return true
-        }
-        return false
-    }
 
     Timer { id: espera; interval: 200; onTriggered: secao.carregar() }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 12
+        spacing: Tema.e3
 
         // Onde o topo fica quando não rola com a lista (topoNaLista).
         Item {
@@ -85,13 +73,46 @@ FocusScope {
             width: secao.topoRola ? lista.larguraUtil : lugarDoTopo.width
             height: implicitHeight
             y: secao.topoRola && lista.headerItem ? lista.headerItem.y : 0
-            spacing: 12
+            spacing: Tema.e3
 
+            GridLayout {
+                columns: Tema.fino ? 1 : 4
+                rowSpacing: Tema.e2
+                columnSpacing: Tema.e3
+                Layout.fillWidth: true
+                Text {
+                    text: "Parada depois de"
+                    color: Tema.tintaSuaveNo(palette.window)
+                    font: Tema.letra.apoio
+                }
+                Pilulas {
+                    nome: "Tempo sem vender"
+                    pequenas: true
+                    Layout.fillWidth: Tema.fino
+                    modelo: [{ id: "60", nome: "60 dias" }, { id: "90", nome: "90 dias" },
+                             { id: "180", nome: "180 dias" }, { id: "365", nome: "12 meses" }]
+                    atual: dias.texto
+                    onEscolhido: id => { dias.texto = id; secao.salvarDias() }
+                }
+                Campo {
+                    id: dias
+                    numerico: true
+                    maximo: 3
+                    sufixo: "dias"
+                    erro: secao.erroDias
+                    dica: "Outro"
+                    Layout.preferredWidth: Tema.medida.linhaDupla + Tema.medida.subaba
+                    onConfirmado: secao.salvarDias()
+                    // Sair, e não o topo mudando de lugar com a pessoa ainda digitando.
+                    onSaiu: if (!secao.movendoTopo) secao.salvarDias()
+                }
+                Item { visible: !Tema.fino; Layout.fillWidth: true }
+            }
             Linha {
                 // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
                 z: 1
                 colunasEstreito: 2
-                spacing: 12
+                spacing: Tema.e3
                 Layout.fillWidth: true
                 CartaoNumero {
                     rotulo: "Peças paradas"
@@ -108,7 +129,7 @@ FocusScope {
                     prefixo: pode ? "R$ " : ""
                     valor: secao.dados ? (pode ? secao.dados.valor : "—") : ""
                     nota: secao.dados && !pode ? "só o gerente" : "pelo custo"
-                    cor: Tema.cartaoDestaque
+                    emDestaque: true
                 }
                 CartaoNumero {
                     rotulo: "Nunca venderam"
@@ -118,36 +139,14 @@ FocusScope {
             }
 
             Linha {
-                spacing: 14
+                spacing: Tema.medida.entreNumeros
                 Layout.fillWidth: true
                 Campo {
                     id: busca
                     icone: "busca"
-                    altura: 46
-                    tamanhoFonte: 16
                     dica: "Procurar: peça, código, marca ou local"
                     Layout.fillWidth: true
                     onEditado: espera.restart()
-                }
-                Text {
-                    text: "Parada depois de"
-                    color: Tema.tintaSuaveNo(palette.window)
-                    font.family: Tema.serifa
-                    font.italic: true
-                    font.pixelSize: 15
-                }
-                Campo {
-                    id: dias
-                    numerico: true
-                    maximo: 3
-                    sufixo: "dias"
-                    altura: 46
-                    tamanhoFonte: 16
-                    erro: secao.erroDias
-                    Layout.preferredWidth: 120
-                    onConfirmado: secao.salvarDias()
-                    // Sair, e não o topo mudando de lugar com a pessoa ainda digitando.
-                    onSaiu: if (!mudanca.mudando) secao.salvarDias()
                 }
             }
 
@@ -156,126 +155,100 @@ FocusScope {
                 titulo: secao.tituloDoVazio
                 texto: secao.textoDoVazio
                 Layout.fillWidth: true
-                Layout.topMargin: 20
+                Layout.topMargin: Tema.e5
             }
         }
 
-        ListView {
-            ArrastoLista {}
-            id: lista
-            // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
-            objectName: "listaDoEstoque"
-            // T042: no celular, o topo (cartões e barra de pesquisa) rola dentro desta lista, que recorta o que passa da
-            // borda (o halo da barra era cortado). A lista começa Tema.buscaAlcance antes e acaba depois, com essa margem
-            // por dentro: o conteúdo fica no mesmo lugar e com a mesma largura (larguraUtil). No computador, nada muda.
-            readonly property real folgaDoHalo: secao.topoRola ? Tema.buscaAlcance : 0
-            readonly property real larguraUtil: width - 2 * folgaDoHalo
-            Layout.leftMargin: -folgaDoHalo
-            Layout.rightMargin: -folgaDoHalo
-            leftMargin: folgaDoHalo
-            rightMargin: folgaDoHalo
-            // R11: se a folga muda com a seção aberta (girar o tablet, mudar o tamanho da janela), o conteúdo volta ao lugar.
-            onFolgaDoHaloChanged: contentX = -folgaDoHalo
-            header: secao.topoRola ? espacoDoTopo : null
-            // 016 T011 (D20, caso C): no celular, o espaço do rodapé de sempre; no computador, a folga do fim.
-            footer: Tema.celular ? espacoDoRodape : folgaDoFim
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            spacing: 6
-            model: secao.dados ? secao.dados.itens : []
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-            delegate: Rectangle {
-                id: linha
-                required property var modelData
-                required property int index
-                readonly property var p: modelData
-                width: lista.larguraUtil
-                implicitHeight: Math.max(62, conteudoParado.implicitHeight + 12)
-                radius: Tema.raio
-                // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                readonly property bool par: (index + 1) % 2 === 0
-                color: Tema.faixa(linha.par)
-                palette.window: Tema.superficie(color)
-                RowLayout {
-                    id: conteudoParado
-                    anchors.fill: parent
-                    anchors.leftMargin: 18
-                    anchors.rightMargin: 16
-                    spacing: 14
-                    ColumnLayout {
-                        spacing: 0
-                        Layout.fillWidth: true
-                        Text {
-                            text: linha.p.nome + (linha.p.marca ? " · " + linha.p.marca : "")
-                            textFormat: Text.PlainText
-                            color: Tema.tintaDaFaixa(linha.par)
-                            font.family: Tema.titulo
-                            font.weight: Font.Bold
-                            font.pixelSize: 20
-                            elide: Text.ElideRight
-                            Layout.fillWidth: true
-                            PressaoLinha { id: pressaoLinha1 }
-                            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: linha.p.produtoId }) } }
-                            HoverHandler { cursorShape: Qt.PointingHandCursor }
-                        }
-                        // Quando falta largura, a linha quebra em vez de cortar a data da última venda ou compra.
-                        TextoEmPedacos {
-                            pedacos: [Tema.estreito ? linha.p.ha : "", "cód. " + linha.p.codigo, linha.p.local ? "local " + linha.p.local : "", linha.p.ultimaVenda, linha.p.ultimaCompra]
-                            color: Tema.tintaSuaveDaFaixa(linha.par)
-                            font.family: Tema.serifa
-                            font.italic: true
-                            font.pixelSize: 13
-                            maximumLineCount: 3
-                            Layout.fillWidth: true
-                        }
+        QuadroDaLoja {
+            compacto: secao.compacto
+            halo: lista.folgaDoHalo
+            colunas: [{titulo: "Peça"}, {titulo: "Última venda", largura: secao.ultima},
+                      {titulo: "Estoque", largura: secao.estoque, direita: true}]
+                .concat(secao.unitario ? [{titulo: "Custo unitário (R$)", largura: secao.custo, direita: true}] : [])
+                .concat(secao.resultado ? [{titulo: "Valor parado (R$)", largura: secao.valor, direita: true}] : [])
+            ListaBase {
+                anchors.fill: parent
+                id: lista
+                // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
+                objectName: "listaDoEstoque"
+                // T042: no celular, o topo (cartões e barra de pesquisa) rola dentro desta lista, que recorta o que passa da
+                // borda (o halo da barra era cortado). A lista começa Tema.buscaAlcance antes e acaba depois, com essa margem
+                // por dentro: o conteúdo fica no mesmo lugar e com a mesma largura (larguraUtil). No computador, nada muda.
+                readonly property real folgaDoHalo: secao.topoRola ? Tema.buscaAlcance : 0
+                readonly property real larguraUtil: width - 2 * folgaDoHalo
+                leftMargin: folgaDoHalo
+                rightMargin: folgaDoHalo
+                // R11: se a folga muda com a seção aberta (girar o tablet, mudar o tamanho da janela), o conteúdo volta ao lugar.
+                onFolgaDoHaloChanged: contentX = -folgaDoHalo
+                header: secao.topoRola ? espacoDoTopo : null
+                // 016 T011 (D20, caso C): no celular, o espaço do rodapé de sempre; no computador, a folga do fim.
+                footer: Tema.celular ? espacoDoRodape : folgaDoFim
+                model: secao.dados ? secao.dados.itens : []
+                delegate: LinhaBase {
+                    id: linha
+                    required property var modelData
+                    required property int index
+                    readonly property var p: modelData
+                    readonly property string ultima: p.dataUltimaVenda || p.ultimaVenda || "Nunca vendeu"
+                    readonly property string estoque: p.estoque + " " + p.unidade
+                    readonly property string custo: secao.unitario && p.custoUnitario ? Tema.valor(p.custoUnitario) : ""
+                    readonly property string valor: secao.resultado ? Tema.valor(p.valor) : ""
+                    readonly property string nota: [p.codigo, p.marca, p.local ? "local " + p.local : ""].filter(Boolean).join(" · ")
+                    readonly property string historico: [p.ha, p.ultimaCompra].filter(Boolean).join(" · ")
+                    width: lista.larguraUtil
+                    ordemDaLinha: index
+                    duasLinhas: true
+                    nomeDaLinha: [p.nome, nota, ultima, historico, estoque, custo, valor].filter(Boolean).join(", ")
+                    onAbriuLinha: ServicosDaTela.abrir("TelaPeca", { produtoId: p.produtoId })
+                    ColunaDaLoja {
+                        titulo: linha.p.nome
+                        apoio: secao.compacto ? [linha.nota, linha.ultima, linha.historico, linha.estoque,
+                            linha.custo ? "Custo R$ " + linha.custo : "", linha.valor ? "Valor parado R$ " + linha.valor : ""].filter(Boolean).join(" · ") : linha.nota
+                        quebrar: secao.compacto
                     }
-                    Chip {
-                        visible: !Tema.estreito
-                        texto: linha.p.ha
-                        color: Tema.vela(0.5)
-                        corTexto: Tema.tintaSuave
+                    ColunaDaLoja {
+                        visible: !secao.compacto
+                        largura: secao.ultima
+                        titulo: linha.ultima
+                        apoio: linha.p.dataUltimaVenda ? linha.p.ha : linha.p.ultimaCompra || linha.p.ha
+                        dica: [linha.ultima, linha.historico].join("\n")
                     }
-                    ColumnLayout {
-                        spacing: 0
-                        Layout.preferredWidth: Tema.estreito ? -1 : 130
-                        Text {
-                            visible: linha.p.valor !== ""
-                            text: "R$ " + Tema.valor(linha.p.valor)
-                            textFormat: Text.PlainText
-                            color: Tema.tintaDaFaixa(linha.par)
-                            font.family: Tema.texto
-                            font.weight: Font.Bold
-                            font.pixelSize: 17
-                            Layout.alignment: Qt.AlignRight
-                        }
-                        Text {
-                            text: "tem " + linha.p.estoque + " " + linha.p.unidade
-                            textFormat: Text.PlainText
-                            color: Tema.tintaSuaveDaFaixa(linha.par)
-                            font.family: Tema.texto
-                            font.pixelSize: 12
-                            Layout.alignment: Qt.AlignRight
-                        }
+                    ColunaDaLoja {
+                        visible: !secao.compacto
+                        largura: secao.estoque
+                        direita: true
+                        titulo: linha.estoque
+                    }
+                    ColunaDaLoja {
+                        visible: !secao.compacto && secao.unitario
+                        largura: secao.custo
+                        direita: true
+                        titulo: linha.custo
+                    }
+                    ColunaDaLoja {
+                        visible: !secao.compacto && secao.resultado
+                        largura: secao.valor
+                        direita: true
+                        titulo: linha.valor
                     }
                 }
-            }
-            // Com o topo rolando junto, o estado vazio vem no fim dele.
-            VazioDaLista {
-                parent: lista
-                anchors.fill: parent
-                visible: secao.vazia && !secao.topoRola
-                titulo: secao.tituloDoVazio
-                texto: secao.textoDoVazio
+                // Com o topo rolando junto, o estado vazio vem no fim dele.
+                VazioDaLista {
+                    parent: lista
+                    anchors.fill: parent
+                    visible: secao.vazia && !secao.topoRola
+                    titulo: secao.tituloDoVazio
+                    texto: secao.textoDoVazio
+                }
             }
         }
         Nota {
             id: rodape
+            parent: lista.contentItem
             // Fala das peças da lista: sem nenhuma, ficaria por cima do estado vazio.
             visible: !secao.vazia
             text: "Ideias para peça parada: promoção no balcão, trocar com o fornecedor ou oferecer às oficinas."
-            font.pixelSize: 12
+            font.pixelSize: Tema.letra.apoio.pixelSize
             Layout.fillWidth: true
         }
     }
@@ -286,7 +259,7 @@ FocusScope {
     // linhas continuam sob demanda (o ListView só cria as que aparecem), mesmo com milhares de peças.
     Component {
         id: espacoDoTopo
-        Item { width: lista.larguraUtil; height: topo.implicitHeight + 12 }
+        Item { width: lista.larguraUtil; height: topo.implicitHeight + Tema.e3 }
     }
     // A nota de rodapé também vai para dentro da lista (no fim), no celular: fora dela, tomava altura e ficava
     // por cima das linhas cortadas na borda.
@@ -296,34 +269,12 @@ FocusScope {
         id: folgaDoFim
         Column {
             width: lista.larguraUtil
-            Item { width: parent.width; height: rodape.implicitHeight + 12 }
+            Item { width: parent.width; height: rodape.implicitHeight + Tema.e3 }
             FolgaDoFim { objectName: "fimDeListaDoEstoque"; width: parent.width }
         }
     }
     Component {
         id: espacoDoRodape
-        Item { width: lista.larguraUtil; height: rodape.implicitHeight + 12 }
-    }
-    function rodapeNaLista() {
-        rodape.parent = lista.contentItem
-        rodape.x = 0
-        rodape.width = Qt.binding(() => lista.larguraUtil)
-        rodape.y = Qt.binding(() => lista.footerItem ? lista.footerItem.y + 12 : 0)
-    }
-    // Mudar de lugar tiraria o foco de quem está no topo (busca, dias, pílula): ele fica onde estava, com o cursor.
-    MudarDeLugar { id: mudanca }
-    function topoNaLista() {
-        mudanca.levar(topo, () => casaDoTopo = topoRola ? lista.contentItem : lugarDoTopo)
-    }
-    onTopoRolaChanged: {
-        topoNaLista()
-        Qt.callLater(lista.positionViewAtBeginning)
-    }
-
-    Component.onCompleted: {
-        rodapeNaLista()
-        topoNaLista()
-        carregar()
-        busca.focar()
+        Item { width: lista.larguraUtil; height: rodape.implicitHeight + Tema.e3 }
     }
 }

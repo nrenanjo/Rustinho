@@ -21,7 +21,8 @@ use std::sync::Mutex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::catalogo::codigos::{peca_por_fornecedor_inequivoco, BuscaId};
+use crate::catalogo::codigos::{self, peca_por_fornecedor_inequivoco, BuscaId};
+use crate::compras::cfop::conserto;
 use crate::compras::pendencias::{
     marcar_resolvida_no_lote, registrar_pendencia_xml, resolver_irmas_no_lote, resolver_pendencias_do_item,
 };
@@ -35,6 +36,8 @@ use crate::{arquivos, auditoria, documento, gtin, numeros, produtos, tempo, text
 #[serde(rename_all = "camelCase", default)]
 pub struct Entrada {
     pub arquivos: Vec<String>,
+    pub fornecedores_escolhidos: pessoas::EscolhasFornecedor,
+    pub incluir_outro_destinatario: bool,
     pub clientes: bool,
     pub fornecedores: bool,
     pub pecas_loja: bool,
@@ -49,6 +52,8 @@ pub struct Entrada {
 #[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Previa {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fornecedores_conferir: Vec<pessoas::FornecedorConferir>,
     /// XMLs encontrados (soltos, nas pastas e nos .zip).
     pub arquivos: i64,
     /// Notas lidas (NF-e ou NFC-e).
@@ -56,6 +61,7 @@ pub struct Previa {
     /// Notas emitidas pela loja e notas de fornecedores.
     pub notas_loja: i64,
     pub notas_fornecedor: i64,
+    pub notas_outro_destinatario: i64,
     /// Arquivos que não eram nota (eventos, CT-e, outros) ou com erro.
     pub ignorados: i64,
     pub avisos: Vec<String>,
@@ -125,9 +131,15 @@ struct Lido {
     avisos: Vec<String>,
     notas_loja: i64,
     notas_fornecedor: i64,
+    // Uma segunda cópia da mesma chave ainda pode trazer uma operação válida.
+    operacoes_recusadas: HashSet<String>,
+    notas_outro_destinatario: i64,
+    incluir_outro_destinatario: bool,
     /// documento → (pessoa, emissão da nota mais nova)
     clientes: HashMap<String, (Emitente, String)>,
     fornecedores: HashMap<String, (Emitente, String)>,
+    /// Notas que aguardam a escolha da ficha em Compras.
+    em_conferencia: HashSet<String>,
     /// (código interno da loja, descrição compactada) → (item, emissão).
     /// D-13: a descrição entra na chave para não fundir peças diferentes que
     /// o sistema antigo deixou com o mesmo código.
@@ -297,17 +309,17 @@ fn descricao_chave(it: &ItemXml) -> String {
 
 /// Chama `cada` com (nome do arquivo, conteúdo, erro de leitura) de todos os XMLs achados. O erro de leitura (não
 /// vazio) é o motivo de quem leu os arquivos: o pacote estragado, grande demais, o lote cortado (T080).
-fn cada_xml(entradas: &[String], leitura: &Leitura, mut cada: impl FnMut(&str, &str, &str)) -> Resultado<i64> {
+fn cada_xml(entradas: &[String], leitura: &Leitura, mut cada: impl FnMut(&arquivos::Xml)) -> Resultado<i64> {
     let lista = arquivos::xmls(entradas)?;
-    let quantos = lista.len() as i64;
+    let quantos = lista.iter().filter(|x| !x.corte).count() as i64;
     // Os avisos sobre a pasta inteira vêm na lista, mas não são arquivos: não têm caminho.
-    let total = lista.iter().filter(|x| !x.caminho.is_empty()).count();
+    let total = lista.iter().filter(|x| !x.corte && !x.caminho.is_empty()).count();
     let mut lidos = 0;
     leitura.lidos(lidos, total);
     for x in lista {
         leitura.continua()?;
-        cada(&x.nome, &x.texto, &x.erro);
-        if !x.caminho.is_empty() {
+        cada(&x);
+        if !x.corte && !x.caminho.is_empty() {
             lidos += 1;
             leitura.lidos(lidos, total);
         }
@@ -343,25 +355,177 @@ fn guardar_mais_nova_b<K: Ord, V>(mapa: &mut BTreeMap<K, (V, String)>, chave: K,
     }
 }
 
+// COM-11/13. Vendas de mercadoria ou produção, inclusive as com substituição tributária.
+// A nota mista é conferida por item. Um código desconhecido não comprova venda.
+pub(super) fn cfop_de_venda(cfop: &str) -> bool {
+    let s = cfop.trim();
+    s.len() == 4
+        && s.as_bytes().iter().all(u8::is_ascii_digit)
+        && matches!(
+            s.parse::<u16>(),
+            Ok(
+                5101..=5106
+                | 5109..=5115
+                | 5118..=5120
+                | 5122
+                | 5123
+                | 5401..=5403
+                | 5405
+                | 5651..=5656
+                | 6101..=6115
+                | 6118..=6120
+                | 6122
+                | 6123
+                | 6401..=6404
+                | 6651..=6656
+                | 7101
+                | 7102
+                | 7105
+                | 7106
+                | 7127
+                | 7651
+                | 7654
+                | 7667,
+            )
+        )
+}
+
+pub(super) fn natureza_especial(natureza: &str) -> bool {
+    let nome = texto::normalizar(natureza);
+    ["remessa", "conserto", "bonifica", "futur", "transferencia", "retorno", "consigna"]
+        .iter()
+        .any(|tipo| nome.contains(tipo))
+}
+
+fn natureza_com_venda(natureza: &str) -> bool {
+    let nome = texto::normalizar(natureza);
+    let palavras: Vec<_> = nome.split(|c: char| !c.is_alphanumeric()).filter(|p| !p.is_empty()).collect();
+    // O uso da peça não transforma a venda em remessa para conserto.
+    // Em uma saída mista, cada linha ainda precisa ter CFOP de venda.
+    let entrega_futura = palavras.windows(2).any(|p| matches!(p, ["entrega", "futura"] | ["futura", "entrega"]));
+    let venda = palavras.iter().enumerate().any(|(i, &p)| {
+        if p != "venda" || matches!(palavras.get(i + 1), Some(&("futura" | "posterior"))) {
+            return false;
+        }
+        // “Acompanhada de venda” indica outra operação na mesma nota.
+        // Já a venda futura é só o destino da remessa atual.
+        match &palavras[..i] {
+            [.., "acompanhada" | "acompanhado", "de" | "da"] => true,
+            [.., "para" | "p" | "de" | "da" | "sem", "a" | "uma"] => false,
+            [.., "para" | "p" | "de" | "da" | "sem" | "futura" | "posterior"] => false,
+            _ => true,
+        }
+    });
+    venda && !entrega_futura && !nome.contains("consigna")
+}
+
+/// A entrega do que é faturado em outra nota (`COBRANCA_DA_ENTREGA_FUTURA`).
+pub(super) const ENTREGA_FUTURA: [&str; 4] = ["5116", "5117", "6116", "6117"];
+
+/// A venda para entrega futura: a nota só cobra, e as peças vêm com outra (`ENTREGA_FUTURA`).
+pub(super) const COBRANCA_DA_ENTREGA_FUTURA: [&str; 2] = ["5922", "6922"];
+
+/// Não é venda, mas a mercadoria chega para ficar: bonificação, brinde (a entrada sem custo é decisão do dono, 25/11/2026)
+/// e a entrega do que já foi faturado. A nota segue com o aviso COM-13, para a pessoa conferir.
+fn chega_para_ficar(cfop: &str) -> bool {
+    matches!(cfop.trim(), "5910" | "6910") || ENTREGA_FUTURA.contains(&cfop.trim())
+}
+
+/// O que pode vir na mesma remessa do que chega para ficar: a venda, o faturamento para entrega futura, a amostra grátis
+/// (5911) e o conserto (ida e volta ficam fora do estoque de compra). A demonstração, a
+/// consignação e as outras saídas têm de voltar ao fornecedor: não entram no estoque junto com o brinde.
+fn cabe_na_remessa(cfop: &str) -> bool {
+    chega_para_ficar(cfop)
+        || cfop_de_venda(cfop)
+        || COBRANCA_DA_ENTREGA_FUTURA.contains(&cfop.trim())
+        || conserto(cfop)
+        || matches!(cfop.trim(), "5911" | "6911")
+}
+
+/// Filtro comum de Compras e Cadastros. A autorização da nota e a identidade
+/// do destinatário são conferidas à parte em cada caminho.
+pub(super) fn motivo_recusa_operacao(nota: &NotaXml) -> Option<&'static str> {
+    match nota.tipo.as_str() {
+        "1" => {}
+        "0" => return Some("Esta é uma nota de entrada, não uma venda do fornecedor para a loja."),
+        _ => return Some("Não consegui identificar se a nota é de entrada ou saída. Confira com o fornecedor."),
+    }
+    match nota.finalidade.as_str() {
+        "1" => {}
+        "4" => return Some("Esta é uma nota de devolução, não de compra."),
+        "2" | "3" => return Some("Esta é uma nota complementar ou de ajuste. Confira com o fornecedor."),
+        _ => return Some("A finalidade da nota está ausente ou inválida. Confira com o fornecedor."),
+    }
+    let nome = texto::normalizar(&nota.natureza);
+    if nome.trim().is_empty() {
+        return Some("A natureza da operação não foi informada. Confira com o fornecedor.");
+    }
+    if nome.contains("devolu") || nome.contains("ajuste") || nome.starts_with("complement") {
+        return Some("A natureza indica devolução, ajuste ou complemento. Confira com o fornecedor.");
+    }
+    // Uma natureza escrita como venda não basta se só vierem remessas
+    // ou se nenhum item identificar a operação. Manter os avisos COM-13
+    // para as demais operações que precisam de conferência.
+    if nota.itens.iter().any(|it| {
+        let codigo = it.cfop.trim();
+        codigo.len() != 4 || !codigo.bytes().all(|b| b.is_ascii_digit()) || codigo == "0000"
+    }) {
+        return Some("Há item sem código de operação (CFOP) válido. Confira a nota com o fornecedor.");
+    }
+    if nota.itens.iter().all(|it| conserto(&it.cfop) || matches!(it.cfop.trim(), "5901" | "6901"))
+        || (["remessa", "conserto", "retorno", "transferencia"].iter().any(|p| nome.contains(p))
+            && !natureza_com_venda(&nota.natureza)
+            && !(nota.itens.iter().any(|it| chega_para_ficar(&it.cfop))
+                && nota.itens.iter().all(|it| cabe_na_remessa(&it.cfop))))
+    {
+        return Some("A nota indica remessa ou movimentação sem compra. Confira com o fornecedor.");
+    }
+    None
+}
+
 /// Junta a nota ao que foi lido (pessoas e peças, a mais nova de cada). `false` se a mesma nota já veio em outro
 /// arquivo (nada muda).
 fn acumular(lido: &mut Lido, chaves: &mut HashSet<String>, loja: &str, nota: &NotaXml) -> bool {
-    if !nota.chave.is_empty() && !chaves.insert(nota.chave.clone()) {
+    if !nota.chave.is_empty() && chaves.contains(&nota.chave) {
         return false;
     }
     let emitente = documento::limpar(&nota.emitente.documento);
+    if emitente != loja {
+        if let Some(motivo) = motivo_recusa_operacao(nota) {
+            if lido.operacoes_recusadas.insert(nota.chave.clone()) && lido.avisos.len() < 5 {
+                lido.avisos.push(format!("Nota {}. {motivo}", nota.numero));
+            }
+            return false;
+        }
+    }
+    lido.operacoes_recusadas.remove(&nota.chave);
+    if !nota.chave.is_empty() {
+        chaves.insert(nota.chave.clone());
+    }
     let destinatario = documento::limpar(&nota.destinatario);
     if emitente == loja {
         lido.notas_loja += 1;
-        // Devolução para fornecedor: o destinatário não é cliente.
-        if nota.finalidade == "4" {
+        // COM-11. Uma nota pode misturar uma venda e uma remessa.
+        if nota.tipo != "1" || !matches!(nota.finalidade.as_str(), "" | "1") {
             return true;
         }
-        if !destinatario.is_empty() && destinatario != loja {
+        if natureza_especial(&nota.natureza) && !natureza_com_venda(&nota.natureza) {
+            return true;
+        }
+        let mut vendas = nota.itens.iter().filter(|it| cfop_de_venda(&it.cfop)).peekable();
+        if vendas.peek().is_none() {
+            return true;
+        }
+        if destinatario.is_empty() {
+            lido.notas_outro_destinatario += 1;
+            if !lido.incluir_outro_destinatario {
+                return true;
+            }
+        } else if destinatario != loja {
             guardar_mais_nova(&mut lido.clientes, destinatario, nota.destinatario_dados.clone(), &nota.emissao);
         }
-        for it in &nota.itens {
-            let cod = it.codigo.trim().to_string();
+        for it in vendas {
+            let cod = texto::limpar(&it.codigo);
             if !cod.is_empty() {
                 let chave = (cod, descricao_chave(it));
                 guardar_mais_nova_b(&mut lido.pecas_loja, chave, it.clone(), &nota.emissao);
@@ -369,11 +533,17 @@ fn acumular(lido: &mut Lido, chaves: &mut HashSet<String>, loja: &str, nota: &No
         }
     } else {
         lido.notas_fornecedor += 1;
-        if emitente.is_empty() || nota.finalidade == "4" {
+        if emitente.is_empty() {
             return true;
         }
+        if destinatario != loja {
+            lido.notas_outro_destinatario += 1;
+            if !lido.incluir_outro_destinatario {
+                return true;
+            }
+        }
         guardar_mais_nova(&mut lido.fornecedores, emitente.clone(), nota.emitente.clone(), &nota.emissao);
-        for it in &nota.itens {
+        for it in nota.itens.iter().filter(|it| !conserto(&it.cfop)) {
             let cod = it.codigo.trim().to_string();
             if !cod.is_empty() {
                 let chave = (emitente.clone(), cod, descricao_chave(it));
@@ -391,18 +561,14 @@ fn acumular(lido: &mut Lido, chaves: &mut HashSet<String>, loja: &str, nota: &No
     true
 }
 
-fn ler_tudo(
-    conn: &Connection,
-    arquivos: &[String],
-    compras: Option<&GanchoCompras>,
-    da_previa: bool,
-) -> Resultado<Lido> {
+fn ler_tudo(conn: &Connection, e: &Entrada, compras: Option<&GanchoCompras>, da_previa: bool) -> Resultado<Lido> {
+    let arquivos = &e.arquivos;
     if arquivos.is_empty() {
         return Err(Erro::validacao("Escolha os arquivos XML, um .zip, um .rar ou uma pasta."));
     }
     let loja = cnpj_loja(conn)?;
     let leitura = Leitura::comecar(da_previa);
-    let mut lido = Lido::default();
+    let mut lido = Lido { incluir_outro_destinatario: e.incluir_outro_destinatario, ..Default::default() };
     let mut chaves: HashSet<String> = HashSet::new();
     let mut falha: Option<Erro> = None;
     // N3: as chaves cuja 1ª cópia não serviu para Compras (a outra cópia ainda pode servir).
@@ -411,7 +577,8 @@ fn ler_tudo(
         use sha2::Digest;
         sha2::Sha256::new()
     };
-    let total = cada_xml(arquivos, &leitura, |nome, xml, erro_de_leitura| {
+    let total = cada_xml(arquivos, &leitura, |entrada| {
+        let (nome, xml, erro_de_leitura) = (entrada.nome.as_str(), entrada.texto.as_str(), entrada.erro.as_str());
         {
             use sha2::Digest;
             assinatura.update(nome.as_bytes());
@@ -423,10 +590,7 @@ fn ler_tudo(
         // válido"). O aviso de lote cortado (só parte dos arquivos foi olhada) vem sempre, e primeiro.
         if !erro_de_leitura.is_empty() {
             let aviso = format!("{nome}: {erro_de_leitura}");
-            if erro_de_leitura.contains("arquivos demais")
-                || erro_de_leitura.contains("escolha menos arquivos")
-                || erro_de_leitura.contains("não foram olhados")
-            {
+            if entrada.corte {
                 lido.avisos.insert(0, aviso);
             } else {
                 lido.ignorados += 1;
@@ -487,6 +651,44 @@ fn ler_tudo(
     })?;
     if let Some(e) = falha {
         return Err(e);
+    }
+    // Com a compra marcada, a conferência da nota decide a ficha e as peças
+    // dela. A prévia e a gravação precisam deixar os mesmos dados para depois.
+    if e.compras && (!lido.compras.is_empty() || lido.compras_ja > 0) {
+        let adiar = &mut lido.em_conferencia;
+        let mut nas_compras = HashSet::new();
+        if lido.compras_ja > 0 {
+            let mut busca = conn.prepare(
+                "SELECT chave,upper(substr(chave,7,14)) FROM compra
+                  WHERE situacao='rascunho' AND fornecedor_id IS NULL AND length(chave)=44",
+            )?;
+            let mut linhas = busca.query([])?;
+            while let Some(l) = linhas.next()? {
+                let chave: String = l.get(0)?;
+                if chaves.contains(&chave) {
+                    adiar.insert(l.get(1)?);
+                    nas_compras.insert(chave);
+                }
+            }
+        }
+        for (_, _, v) in &lido.compras {
+            let emitente = &v.nota.emitente;
+            let doc = documento::limpar(&emitente.documento);
+            nas_compras.insert(v.nota.chave.clone());
+            if !adiar.contains(&doc) && !super::primeiro_xml::possiveis(conn, emitente)?.is_empty() {
+                adiar.insert(doc);
+            }
+        }
+        lido.pecas_fornecedor.retain(|k, _| {
+            !adiar.contains(&k.0)
+                || !lido.notas_fornecedor_meta.get(k).is_some_and(|(chave, _)| nas_compras.contains(chave))
+        });
+    }
+    // Contar uma nota de terceiro recusada uma única vez, sem reservar sua chave.
+    let recusadas = lido.operacoes_recusadas.len() as i64;
+    lido.notas_fornecedor += recusadas;
+    if compras.is_some() {
+        lido.compras_nao_serve += recusadas;
     }
     lido.arquivos = total;
     lido.andamento = Some(leitura);
@@ -646,6 +848,7 @@ fn opcoes_de(e: &Entrada) -> Opcoes {
         pecas_loja: e.pecas_loja,
         pecas_fornecedor: e.pecas_fornecedor,
         compras: e.compras,
+        incluir_outro_destinatario: e.incluir_outro_destinatario,
     }
 }
 
@@ -660,16 +863,19 @@ impl Entrada {
 fn todas_as_opcoes(arquivos: &[String]) -> Entrada {
     Entrada {
         arquivos: arquivos.to_vec(),
+        fornecedores_escolhidos: Default::default(),
         clientes: true,
         fornecedores: true,
         pecas_loja: true,
         pecas_fornecedor: true,
         compras: true,
+        incluir_outro_destinatario: false,
         carimbo: String::new(),
     }
 }
 
 /// A prévia com todas as opções marcadas (P-5).
+#[cfg(test)]
 pub fn previa(conn: &Connection, arquivos: &[String]) -> Resultado<Previa> {
     previa_com(conn, &todas_as_opcoes(arquivos))
 }
@@ -677,19 +883,42 @@ pub fn previa(conn: &Connection, arquivos: &[String]) -> Resultado<Previa> {
 /// A prévia (T-1): as MESMAS decisões da importação (`decidir`), sem gravar.
 /// Os campos de antes saem das decisões com todas as opções marcadas (o que as
 /// notas trazem); o resumo, com as opções desta prévia.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn previa_com(conn: &Connection, e: &Entrada) -> Resultado<Previa> {
     previa_com_compras(conn, e, None)
 }
 
 /// T108: a prévia com as notas de compra que vão para Compras (o gancho é do módulo de Compras).
 pub fn previa_com_compras(conn: &Connection, e: &Entrada, compras: Option<&GanchoCompras>) -> Resultado<Previa> {
-    let lido = ler_tudo(conn, &e.arquivos, compras, true)?;
+    let lido = ler_tudo(conn, e, compras, true)?;
     previa_do_lido(conn, e, &lido)
+}
+
+fn conferir_fornecedores(conn: &Connection, e: &Entrada, lido: &Lido) -> Resultado<Vec<pessoas::FornecedorConferir>> {
+    let mut pendentes = Vec::new();
+    if e.fornecedores {
+        let mut docs: Vec<_> = lido.fornecedores.keys().collect();
+        docs.sort();
+        for doc in docs {
+            let nome = &lido.fornecedores[doc].0.nome;
+            if let Some(grupo) = pessoas::conferir_fornecedor(conn, doc, nome, e.fornecedores_escolhidos.get(doc))? {
+                pendentes.push(grupo);
+            }
+        }
+    }
+    Ok(pendentes)
 }
 
 /// A prévia sobre o que já foi lido (os testes montam o lote sem nota assinada).
 fn previa_do_lido(conn: &Connection, e: &Entrada, lido: &Lido) -> Resultado<Previa> {
-    let todas = todas_as_opcoes(&e.arquivos);
+    let fornecedores_conferir = conferir_fornecedores(conn, e, lido)?;
+    if !fornecedores_conferir.is_empty() {
+        return Ok(Previa { fornecedores_conferir, ..Default::default() });
+    }
+    let mut todas = todas_as_opcoes(&e.arquivos);
+    if e.fornecedores {
+        todas.fornecedores_escolhidos = e.fornecedores_escolhidos.clone();
+    }
     let d_todas = decidir(conn, &todas, lido)?;
     let opcoes = opcoes_de(e);
     let resumo = if opcoes == opcoes_de(&todas) {
@@ -702,10 +931,11 @@ fn previa_do_lido(conn: &Connection, e: &Entrada, lido: &Lido) -> Resultado<Prev
         notas: lido.notas_loja + lido.notas_fornecedor,
         notas_loja: lido.notas_loja,
         notas_fornecedor: lido.notas_fornecedor,
+        notas_outro_destinatario: lido.notas_outro_destinatario,
         ignorados: lido.ignorados,
         avisos: lido.avisos.clone(),
         opcoes,
-        carimbo: carimbo(conn, &opcoes, lido)?,
+        carimbo: carimbo(conn, &opcoes, lido, &e.fornecedores_escolhidos)?,
         resumo,
         ..Default::default()
     };
@@ -722,6 +952,9 @@ fn previa_do_lido(conn: &Connection, e: &Entrada, lido: &Lido) -> Resultado<Prev
     p.exemplos_clientes = nomes.iter().take(6).map(|n| n.0.clone()).collect();
     let mut nomes: Vec<String> = Vec::new();
     for (doc, (e, _)) in &lido.fornecedores {
+        if lido.em_conferencia.contains(doc) {
+            continue;
+        }
         if pessoa_existe(conn, doc)?.is_some() {
             p.fornecedores_ja += 1;
         } else {
@@ -777,39 +1010,28 @@ fn previa_do_lido(conn: &Connection, e: &Entrada, lido: &Lido) -> Resultado<Prev
 // Cadastrar
 // ---------------------------------------------------------------------------
 
-/// Valor de uma unidade do item (em centavos): o que a nota cobrou por
-/// unidade, já com frete, IPI e ST e menos o desconto.
-pub(crate) fn valor_unitario(it: &ItemXml, com_impostos: bool) -> i64 {
-    let total = if com_impostos {
-        it.valor_produtos + it.frete + it.seguro + it.outras + it.ipi + it.icms_st - it.desconto
-    } else {
-        it.valor_produtos - it.desconto
-    };
-    if it.quantidade <= 0 {
-        return 0;
-    }
-    crate::numeros::saturar((total as i128 * 1000 + it.quantidade as i128 / 2) / it.quantidade as i128)
-}
+pub(crate) use crate::nfe_xml::valor_unitario;
 
 /// A ficha da peça nova do item, com o código de barras que a decisão deu
 /// (`barras_da_peca_nova`).
-fn ficha_do_item(conn: &Connection, it: &ItemXml, barras: &str) -> Resultado<produtos::ProdutoFicha> {
-    let mut f = produtos::ficha_nova(conn)?;
-    f.nome = nome_da_peca(it);
-    f.codigo_barras = barras.to_string();
-    f.gtins = gtins_para_ficha(&it.gtins, &it.gtin);
-    f.unidade = crate::unidades::de_fora(&it.unidade);
-    if it.ncm.len() == 8 && it.ncm.chars().all(|c| c.is_ascii_digit()) {
-        f.ncm = it.ncm.clone();
-    }
-    if it.cest.len() == 7 && it.cest.chars().all(|c| c.is_ascii_digit()) {
-        f.cest = it.cest.clone();
-    }
-    if (0..produtos::ORIGENS.len() as i64).contains(&it.origem) {
-        f.origem = it.origem;
-    }
-    f.monofasico = it.cst_pis == "04";
-    Ok(f)
+pub(super) fn ficha_do_item(
+    conn: &Connection,
+    it: &ItemXml,
+    barras: &str,
+    gtins: &[produtos::GtinFicha],
+    valor_unitario: i64,
+    venda_da_loja: bool,
+) -> Resultado<produtos::ProdutoFicha> {
+    let dados = DadosDoXml {
+        unidade: &it.unidade,
+        ncm: &it.ncm,
+        cest: &it.cest,
+        origem_fiscal: it.origem,
+        cst_pis: &it.cst_pis,
+        valor_unitario,
+        venda_da_loja,
+    };
+    ficha_do_xml(conn, nome_da_peca(it), &dados, barras, gtins)
 }
 
 /// Liga o código do fornecedor à peça, sem mexer num vínculo que já existe.
@@ -838,6 +1060,7 @@ struct Gravacao<'a> {
 
 /// "Trazer cadastros" dos XMLs, em etapas (ARQ-13): clientes, fornecedores,
 /// peças da loja e peças dos fornecedores.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn importar(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Entrada) -> Resultado<Importado> {
     importar_com_compras(conn, dispositivo, usuario_id, e, None)
 }
@@ -850,7 +1073,7 @@ pub fn importar_com_compras(
     e: &Entrada,
     compras: Option<&GanchoCompras>,
 ) -> Resultado<Importado> {
-    let lido = ler_tudo(conn, &e.arquivos, compras, false)?;
+    let lido = ler_tudo(conn, e, compras, false)?;
     gravar_com(conn, dispositivo, usuario_id, e, &lido, compras)
 }
 
@@ -869,8 +1092,13 @@ fn gravar_com(
     lido: &Lido,
     compras: Option<&GanchoCompras>,
 ) -> Resultado<Importado> {
+    if !conferir_fornecedores(conn, e, lido)?.is_empty() {
+        return Err(pessoas::falta_escolher_fornecedor());
+    }
     let d = decidir(conn, e, lido)?;
-    if !e.carimbo.is_empty() && carimbo(conn, &d.opcoes, lido)? != e.carimbo {
+    if (e.incluir_outro_destinatario || !e.carimbo.is_empty())
+        && carimbo(conn, &d.opcoes, lido, &e.fornecedores_escolhidos)? != e.carimbo
+    {
         return Err(Erro::validacao(CARIMBO_VENCIDO));
     }
     let resumo = resumir(conn, lido, &d)?;
@@ -951,7 +1179,8 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
     for p in &d.fornecedores {
         if p.vira_fornecedor {
             let (pessoa, _) = &lido.fornecedores[&p.doc];
-            pessoas::garantir_pela_nota(conn, dispositivo, usuario_id, pessoa, false, "")?;
+            let id = reais.de(&d.ids_fornecedor[&p.doc]);
+            pessoas::garantir_ficha_da_nota(conn, dispositivo, usuario_id, pessoa, false, "", Some(&id))?;
         }
         if let Some(plano) = &p.nova {
             let (pessoa, _) = &lido.fornecedores[&p.doc];
@@ -1000,25 +1229,17 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                 }
             }
             DecisaoLoja::Nova { id: plano, codigo: codigo_peca, barras, codigo_antigo } => {
-                let mut f = ficha_do_item(conn, it, barras)?;
+                let mut f = ficha_do_item(conn, it, barras, &gtins_ficha, valor_unitario(it, false), true)?;
                 if !codigo_peca.is_empty() {
                     f.codigo = codigo_peca.clone();
                 }
-                let preco = valor_unitario(it, false);
-                if preco > 0 {
-                    if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
-                        p.preco = numeros::escrever_dinheiro(preco);
-                        p.lucro = String::new();
-                    }
-                } else {
-                    f.preco_aberto = true;
-                }
-                let id = salvar_peca(conn, dispositivo, usuario_id, f)?;
+                let id = salvar_peca_do_xml(conn, dispositivo, usuario_id, f)?;
                 reais.0.insert(plano.clone(), id.clone());
                 produtos::registrar_gtins_xml(conn, &id, &gtins_ficha)?;
                 let mut detalhes = vec!["Cadastrada pelo XML de uma nota da loja".to_string()];
-                // T074 (OPUS-C-1): o código da nota que a faixa deste caixa recusou fica como código antigo da
-                // peça (a busca, o leitor e a reimportação continuam achando-a por ele).
+                // T074 (OPUS-C-1): o código da nota que o cadastro recusou (comprido demais, já foi de outra peça,
+                // caixa sem poder dar códigos) fica como código antigo da peça: a busca, o leitor e a reimportação
+                // continuam achando-a por ele.
                 if !codigo_peca.is_empty() {
                     let atual: String =
                         conn.query_row("SELECT codigo FROM produto WHERE id = ?1", [&id], |l| l.get(0))?;
@@ -1026,7 +1247,7 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                         crate::catalogo::codigos::guardar_codigo_antigo(conn, codigo_peca, &id, &tempo::agora())?;
                         produtos::atualizar_indice_busca(conn, &id)?;
                         detalhes.push(format!(
-                            "O código {codigo_peca} do sistema antigo não é da faixa de códigos deste caixa: ficou como \
+                            "O código {codigo_peca} do sistema antigo não pôde ser o código desta peça: ficou como \
                              código antigo"
                         ));
                     }
@@ -1038,8 +1259,8 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                     detalhes.push(format!(
                         "O código {cod} do sistema antigo está em mais de uma peça: ficou como código antigo"
                     ));
-                    // A faixa deste caixa pode ter dado justamente esse número a
-                    // esta peça (antes de ele virar código antigo): troca.
+                    // Este caixa pode ter dado justamente esse código a esta
+                    // peça (antes de ele virar código antigo): troca.
                     let atual: String =
                         conn.query_row("SELECT codigo FROM produto WHERE id = ?1", [&id], |l| l.get(0))?;
                     if texto::compactar(&atual) == texto::compactar(cod) {
@@ -1123,14 +1344,8 @@ fn aplicar(gr: Gravacao, lido: &Lido, d: &Decisoes) -> Resultado<Importado> {
                 gtin_novo.anotar(pid, gtins_novos, &nota);
             }
             DecisaoForn::Nova { id: plano, barras, ligar } => {
-                let mut f = ficha_do_item(conn, it, barras)?;
-                let custo = valor_unitario(it, true);
-                if custo > 0 {
-                    produtos::custo_da_nota(&mut f, custo);
-                } else {
-                    f.preco_aberto = true;
-                }
-                let id = salvar_peca(conn, dispositivo, usuario_id, f)?;
+                let f = ficha_do_item(conn, it, barras, &gtins_ficha, valor_unitario(it, true), false)?;
+                let id = salvar_peca_do_xml(conn, dispositivo, usuario_id, f)?;
                 reais.0.insert(plano.clone(), id.clone());
                 produtos::registrar_gtins_xml(conn, &id, &gtins_ficha)?;
                 auditoria::registrar(
@@ -1205,9 +1420,11 @@ impl GtinsEmPecasExistentes {
 fn gtins_em_mais_de_uma_descricao(lido: &Lido) -> HashSet<String> {
     let mut vistos: HashMap<String, HashSet<String>> = HashMap::new();
     for ((_, _, desc), (it, _)) in &lido.pecas_fornecedor {
-        for g in gtins_para_ficha(&it.gtins, &it.gtin) {
+        for g in codigos_da_busca(&it.gtins, &it.gtin) {
             if !g.gtin.is_empty() {
-                vistos.entry(g.gtin).or_default().insert(desc.clone());
+                for chave in g.chaves() {
+                    vistos.entry(chave).or_default().insert(desc.clone());
+                }
             }
         }
     }
@@ -1231,8 +1448,10 @@ const PLANEJADO: &str = "plano:";
 struct Plano {
     /// As peças novas, na ordem de criação: (id do plano, nome).
     pecas: Vec<(String, String)>,
-    /// Código (como fica gravado) → peças que passam a tê-lo.
+    /// Chave de comparação do código de barras → peças que passam a tê-lo.
     gtins: HashMap<String, Vec<String>>,
+    /// Um mesmo código pode vir em mais de um campo da nota.
+    registros_xml: HashSet<(String, String, &'static str, &'static str)>,
     /// Código da loja → a peça nova que fica com ele.
     codigos: HashMap<String, String>,
     /// Código antigo (código repetido da loja) → as peças novas que o guardam.
@@ -1260,11 +1479,17 @@ impl Plano {
         self.pecas.iter().find(|(p, _)| p == id).map(|(_, n)| n.as_str())
     }
 
-    fn dar_codigo(&mut self, codigo: String, pid: &str) {
-        let v = self.gtins.entry(codigo).or_default();
-        if !v.iter().any(|p| p == pid) {
-            v.push(pid.to_string());
+    fn dar_codigo(&mut self, codigo: &str, origem: &str, pid: &str) {
+        for chave in codigos::chaves(codigo, origem) {
+            let v = self.gtins.entry(chave).or_default();
+            if !v.iter().any(|p| p == pid) {
+                v.push(pid.to_string());
+            }
         }
+    }
+
+    fn com_codigo<'a>(&'a self, codigo: &str, origem: &str) -> impl Iterator<Item = &'a String> {
+        codigos::chaves(codigo, origem).into_iter().filter_map(|k| self.gtins.get(&k)).flatten()
     }
 }
 
@@ -1287,17 +1512,11 @@ fn na_ordem_do_banco(ids: Vec<String>) -> Vec<String> {
 }
 
 /// Os códigos que a busca por GTIN usa (os de `peca_por_gtins_inequivoco`).
-pub(crate) fn codigos_da_busca(gtins: &[nfe_xml::GtinXml], gtin_fallback: &str) -> Vec<String> {
-    let mut codigos: Vec<String> = Vec::new();
-    for g in gtins {
-        let valido = gtin::gtin_valido(&g.codigo)
-            || (matches!(g.origem.as_str(), "cBarra" | "cBarraTrib") && g.codigo.len() >= 4);
-        if valido && !codigos.contains(&g.codigo) {
-            codigos.push(g.codigo.clone());
-        }
-    }
-    if codigos.is_empty() && !gtin_fallback.is_empty() && gtin::gtin_valido(gtin_fallback) {
-        codigos.push(gtin_fallback.to_string());
+pub(crate) fn codigos_da_busca(gtins: &[nfe_xml::GtinXml], gtin_fallback: &str) -> Vec<produtos::GtinFicha> {
+    let mut codigos = gtins_para_ficha(gtins, "");
+    codigos.retain(|g| g.valido() || (codigos::proprio(&g.origem) && g.gtin.len() >= 4));
+    if codigos.is_empty() {
+        return gtins_para_ficha(&[], gtin_fallback);
     }
     codigos
 }
@@ -1310,14 +1529,11 @@ fn plano_pelos_gtins(
     gtin_fallback: &str,
 ) -> Resultado<BuscaId> {
     let mut achados: Vec<String> = Vec::new();
-    let mut stmt = conn.prepare_cached(crate::catalogo::codigos::SQL_PECAS_PELO_GTIN)?;
     for cod in codigos_da_busca(gtins, gtin_fallback) {
-        let mut deste: Vec<String> = stmt.query_map([&cod], |l| l.get(0))?.collect::<Result<_, _>>()?;
-        if let Some(v) = plano.gtins.get(&cod) {
-            for p in v {
-                if !deste.contains(p) {
-                    deste.push(p.clone());
-                }
+        let mut deste = codigos::ids_com_codigo(conn, &cod.gtin, &cod.origem)?;
+        for p in plano.com_codigo(&cod.gtin, &cod.origem) {
+            if !deste.contains(p) {
+                deste.push(p.clone());
             }
         }
         for pid in na_ordem_do_banco(deste) {
@@ -1412,19 +1628,8 @@ fn plano_por_descricao_compacta(conn: &Connection, plano: &Plano, it: &ItemXml) 
     Ok(achados)
 }
 
-/// A peça (que já existe) tem este código, no código de barras ou num GTIN?
-fn peca_tem_codigo(conn: &Connection, pid: &str, codigo: &str) -> Resultado<bool> {
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM produto WHERE id = ?1 AND codigo_barras = ?2 AND codigo_barras <> ''
-             UNION ALL SELECT 1 FROM produto_gtin WHERE produto_id = ?1 AND gtin = ?2 LIMIT 1",
-            params![pid, codigo],
-            |_| Ok(true),
-        )
-        .optional()?
-        .unwrap_or(false))
-}
-
+/// A identidade do registro inclui a peça, o código, o tipo e a origem.
+///
 /// O que o `registrar_gtins_xml` vai gravar em `pid`, posto no plano (a mesma
 /// regra: `codigos::codigo_do_xml`, e nada que já seja de outra peça).
 /// Devolve os códigos que a peça ainda não tinha (A03b).
@@ -1435,29 +1640,39 @@ fn plano_registrar(
     gtins: &[produtos::GtinFicha],
 ) -> Resultado<Vec<String>> {
     let mut novos: Vec<String> = Vec::new();
+    let retiradas = codigos::Retiradas::ler(conn, pid)?;
     for g in gtins {
-        let Some((cod, _, _)) = crate::catalogo::codigos::codigo_do_xml(g) else { continue };
-        let de_outra_no_banco: bool = conn
-            .query_row(crate::catalogo::codigos::SQL_GTIN_DE_OUTRA_PECA, params![pid, cod], |_| Ok(true))
-            .optional()?
-            .unwrap_or(false);
-        let de_outra_no_plano = plano.gtins.get(&cod).is_some_and(|v| v.iter().any(|p| p != pid));
-        if de_outra_no_banco || de_outra_no_plano {
+        let Some((cod, tipo, origem)) = codigos::codigo_do_xml(g) else { continue };
+        if retiradas.contem(&cod, origem)
+            || codigos::codigo_de_outra(conn, pid, &cod, origem)?
+            || plano.com_codigo(&cod, origem).any(|p| p != pid)
+        {
             continue;
         }
-        let ja_tinha = plano.gtins.get(&cod).is_some_and(|v| v.iter().any(|p| p == pid))
-            || (!pid.starts_with(PLANEJADO) && peca_tem_codigo(conn, pid, &cod)?);
+        let chave = if codigos::proprio(origem) { cod.clone() } else { gtin::chave(&cod) };
+        // A03b conta códigos acrescentados à ficha. Se o texto já estava
+        // visível, registrar sua origem na nota não acrescenta outro código.
+        let ja_tinha = !plano.registros_xml.insert((pid.to_string(), chave, tipo, origem))
+            || plano.gtins.get(&format!("t:{cod}")).is_some_and(|v| v.iter().any(|p| p == pid))
+            || (pid.starts_with(PLANEJADO) && plano.com_codigo(&cod, origem).any(|p| p == pid))
+            || (!pid.starts_with(PLANEJADO)
+                && (codigos::grafia_da_mesma_origem(conn, pid, &cod, tipo, origem)?.is_some()
+                    || conn.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM produto WHERE id=?1 AND codigo_barras=?2
+                          UNION ALL SELECT 1 FROM produto_gtin WHERE produto_id=?1 AND gtin=?2)",
+                        params![pid, cod],
+                        |l| l.get::<_, bool>(0),
+                    )?));
         if !ja_tinha && !novos.contains(&cod) {
             novos.push(cod.clone());
         }
-        plano.dar_codigo(cod, pid);
+        plano.dar_codigo(&cod, origem, pid);
     }
     Ok(novos)
 }
 
-/// A peça nova no plano, com os códigos que o `produtos::salvar` (o código de
-/// barras e os GTINs da ficha, sem espaço e traço) e o `registrar_gtins_xml`
-/// lhe dão.
+/// Somente o principal e os códigos aceitos pelo registro do XML podem
+/// identificar a peça nos próximos itens do mesmo lote.
 fn plano_peca_nova(
     conn: &Connection,
     plano: &mut Plano,
@@ -1467,13 +1682,7 @@ fn plano_peca_nova(
 ) -> Resultado<String> {
     let id = plano.nova_peca(nome);
     if !codigo_barras.is_empty() {
-        plano.dar_codigo(codigo_barras.to_string(), &id);
-    }
-    for g in gtins {
-        let c: String = g.gtin.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
-        if !c.is_empty() {
-            plano.dar_codigo(c, &id);
-        }
+        plano.dar_codigo(codigo_barras, "manual", &id);
     }
     plano_registrar(conn, plano, &id, gtins)?;
     Ok(id)
@@ -1481,7 +1690,15 @@ fn plano_peca_nova(
 
 /// O nome da peça nova, como a ficha do item o grava.
 fn nome_da_peca(it: &ItemXml) -> String {
-    let nome: String = texto::limpar(&it.descricao).chars().take(120).collect();
+    nome_do_xml(&it.descricao)
+}
+
+pub(super) fn nome_limitado(descricao: &str) -> String {
+    texto::limpar(descricao).chars().take(120).collect()
+}
+
+pub(super) fn nome_do_xml(descricao: &str) -> String {
+    let nome = nome_limitado(descricao);
     if nome.is_empty() {
         "Peça sem nome".into()
     } else {
@@ -1492,11 +1709,15 @@ fn nome_da_peca(it: &ItemXml) -> String {
 /// O código de barras que a ficha da peça nova recebe (o GTIN do item, se for
 /// válido e de nenhuma outra peça).
 fn barras_da_peca_nova(conn: &Connection, plano: &Plano, it: &ItemXml) -> Resultado<String> {
-    Ok(if !it.gtin.is_empty() && gtin::gtin_valido(&it.gtin) && plano_por_barras(conn, plano, &it.gtin)?.is_none() {
-        it.gtin.clone()
-    } else {
-        String::new()
-    })
+    Ok(
+        if codigos::pode_ser_principal(&it.gtin, &gtins_para_ficha(&it.gtins, &it.gtin))
+            && plano_por_barras(conn, plano, &it.gtin)?.is_none()
+        {
+            it.gtin.clone()
+        } else {
+            String::new()
+        },
+    )
 }
 
 /// A3 da revisão da T108: o texto quando "Notas de compra em Compras" vem sem "Fornecedores".
@@ -1507,12 +1728,21 @@ const COMPRAS_EXIGEM_FORNECEDORES: &str =
 const PECAS_EXIGEM_FORNECEDORES: &str = "\"Peças do fornecedor\" precisa de \"Fornecedores\" marcada: as peças ficam \
      ligadas ao fornecedor, e ele só é cadastrado com a opção dele.";
 
-/// N06 (a): a peça está desativada? (A peça do plano é nova, então ativa.)
-fn desativada(conn: &Connection, pid: &str) -> Resultado<bool> {
+/// Um serviço também pode ter código de barras, mas não recebe estoque.
+pub(super) fn impedimento_da_peca(conn: &Connection, pid: &str) -> Resultado<Option<&'static str>> {
     if pid.starts_with(PLANEJADO) {
-        return Ok(false);
+        return Ok(None);
     }
-    Ok(matches!(nome_e_ativo(conn, pid)?, Some((_, false))))
+    let ficha = conn
+        .query_row("SELECT ativo, tipo = 'servico' FROM produto WHERE id = ?1", [pid], |l| {
+            Ok((l.get::<_, bool>(0)?, l.get::<_, bool>(1)?))
+        })
+        .optional()?;
+    Ok(match ficha {
+        Some((_, true)) => Some("servico"),
+        Some((true, false)) => None,
+        _ => Some("peca_desativada"),
+    })
 }
 
 /// FI-3 (R17): a pessoa já cadastrada é cliente? (Uma pessoa do plano é nova: ainda não.)
@@ -1673,7 +1903,14 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
     let mut lista: Vec<_> = lido.fornecedores.keys().collect();
     lista.sort();
     for doc in lista {
-        let (nova, vira_fornecedor) = match plano_pessoa(conn, &plano, doc)? {
+        if lido.em_conferencia.contains(doc) {
+            continue;
+        }
+        let ficha = match e.fornecedores_escolhidos.get(doc).filter(|_| e.fornecedores) {
+            Some(id) => Some(id.clone()),
+            None => plano_pessoa(conn, &plano, doc)?,
+        };
+        let (nova, vira_fornecedor) = match ficha {
             Some(id) => {
                 let vira = e.fornecedores && !plano_e_fornecedor(conn, &id)?;
                 ids_fornecedor.insert(doc.clone(), id);
@@ -1712,7 +1949,7 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
             let pelo_codigo = if repetido {
                 plano_repetida(conn, &plano, codigo, it)?
             } else {
-                // T074: o código que a faixa recusou ficou como código antigo (com a mesma descrição).
+                // T074: o código que o cadastro recusou ficou como código antigo (com a mesma descrição).
                 match plano_por_codigo(conn, &plano, codigo)? {
                     Some(id) => Some(id),
                     None => peca_repetida(conn, codigo, it)?,
@@ -1729,15 +1966,10 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
                 d.loja.push((codigo, it, emissao, DecisaoLoja::Existente { pid, gtins_novos }));
                 continue;
             }
-            // O código da loja só se usar letras, números e traço, sem repetir.
             // D-13: código que o sistema antigo deu a peças diferentes não fica
             // com nenhuma (o leitor daria a peça errada); vira código antigo.
             let cod = texto::limpar(codigo);
-            let codigo_peca = if !repetido
-                && !cod.is_empty()
-                && cod.chars().count() <= 20
-                && plano_por_codigo(conn, &plano, &cod)?.is_none()
-            {
+            let codigo_peca = if !repetido && !cod.is_empty() && plano_por_codigo(conn, &plano, &cod)?.is_none() {
                 cod.clone()
             } else {
                 String::new()
@@ -1775,7 +2007,10 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
             .unwrap_or_default();
         let repetido = repetidos_f.contains(&(forn.clone(), texto::compactar(codigo)));
         let gtins_ficha = gtins_para_ficha(&it.gtins, &it.gtin);
-        let gtin_repetido_no_lote = gtins_ficha.iter().any(|g| gtins_repetidos_forn.contains(&g.gtin));
+        let gtin_repetido_no_lote = codigos_da_busca(&it.gtins, &it.gtin)
+            .iter()
+            .flat_map(produtos::GtinFicha::chaves)
+            .any(|chave| gtins_repetidos_forn.contains(&chave));
         let gtin_busca = if gtin_repetido_no_lote {
             BuscaId::Ambiguo(Vec::new())
         } else {
@@ -1784,6 +2019,11 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
         let forn_busca = if repetido { BuscaId::Nenhum } else { plano_pelo_fornecedor(conn, &plano, forn, codigo)? };
         let pendencia = |motivo: &'static str, candidatos: Vec<String>| DecisaoForn::Pendencia { motivo, candidatos };
         let decisao = 'decisao: {
+            // Outra nota do mesmo fornecedor veio só para os cadastros.
+            // Guarde a peça para conferir sem inventar uma segunda ficha.
+            if lido.em_conferencia.contains(forn) {
+                break 'decisao pendencia("sem_vinculo", Vec::new());
+            }
             // 1. Ambiguidade de GTIN ou do código do fornecedor, ou conflito
             //    entre os dois: não associar sozinho; pendência.
             if let BuscaId::Ambiguo(cands) = &gtin_busca {
@@ -1806,9 +2046,9 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
                 _ => None,
             };
             if let Some(pid) = achada {
-                if desativada(conn, &pid)? {
+                if let Some(motivo) = impedimento_da_peca(conn, &pid)? {
                     if fornecedor_id.is_some() || e.fornecedores {
-                        break 'decisao pendencia("peca_desativada", vec![pid]);
+                        break 'decisao pendencia(motivo, vec![pid]);
                     }
                     break 'decisao DecisaoForn::Nada;
                 }
@@ -1851,9 +2091,8 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
                 }
                 if repetido {
                     if let Some(pid) = por_descricao.achar(conn, &plano, it)? {
-                        // N06 (a): a peça de mesma descrição está desativada.
-                        if desativada(conn, &pid)? {
-                            break 'decisao pendencia("peca_desativada", vec![pid]);
+                        if let Some(motivo) = impedimento_da_peca(conn, &pid)? {
+                            break 'decisao pendencia(motivo, vec![pid]);
                         }
                         let gtins_novos = plano_registrar(conn, &mut plano, &pid, &gtins_ficha)?;
                         break 'decisao DecisaoForn::MesmaDescricao { pid, gtins_novos };
@@ -1907,6 +2146,7 @@ fn decidir<'a>(conn: &Connection, e: &Entrada, lido: &'a Lido) -> Resultado<Deci
 #[derive(Debug, Default, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Opcoes {
+    pub incluir_outro_destinatario: bool,
     pub clientes: bool,
     pub fornecedores: bool,
     pub pecas_loja: bool,
@@ -2207,7 +2447,7 @@ const TABELAS_DA_PREVIA: &str = "'produto', 'produto_preco', 'produto_aplicacao'
 /// P-4: o carimbo de uma prévia. Muda se mudam as opções, o conteúdo dos
 /// arquivos lidos ou os cadastros (R7: só as peças, as pessoas e os códigos; a
 /// fila de alterações da troca anda a cada gravação delas).
-fn carimbo(conn: &Connection, e: &Opcoes, lido: &Lido) -> Resultado<String> {
+fn carimbo(conn: &Connection, e: &Opcoes, lido: &Lido, escolhas: &pessoas::EscolhasFornecedor) -> Resultado<String> {
     use sha2::Digest;
     let seq: i64 = conn.query_row(
         &format!("SELECT COALESCE(MAX(seq), 0) FROM alteracao WHERE tabela IN ({TABELAS_DA_PREVIA})"),
@@ -2216,6 +2456,15 @@ fn carimbo(conn: &Connection, e: &Opcoes, lido: &Lido) -> Resultado<String> {
     )?;
     let mut h = sha2::Sha256::new();
     h.update([e.clientes as u8, e.fornecedores as u8, e.pecas_loja as u8, e.pecas_fornecedor as u8, e.compras as u8]);
+    h.update([e.incluir_outro_destinatario as u8]);
+    for (doc, id) in escolhas {
+        h.update((doc.len() as u64).to_le_bytes());
+        h.update(doc.as_bytes());
+        h.update((id.len() as u64).to_le_bytes());
+        h.update(id.as_bytes());
+    }
+    h.update(lido.notas_outro_destinatario.to_le_bytes());
+    h.update(crate::config::ler(conn, "loja_cnpj")?.unwrap_or_default().as_bytes());
     h.update(lido.assinatura);
     h.update(seq.to_le_bytes());
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
@@ -2227,7 +2476,7 @@ const CARIMBO_VENCIDO: &str =
 
 /// Salva a peça; se o código de barras ou o código já existirem (corrida
 /// com outra peça da mesma importação), tenta sem eles.
-fn salvar_peca(
+pub(super) fn salvar_peca_do_xml(
     conn: &Connection,
     dispositivo: &str,
     usuario_id: &str,
@@ -2335,6 +2584,7 @@ pub struct PendenciaResolvida {
 /// Quantas pendências de identificação estão abertas; 0 se a leitura falhar
 /// (como sempre foi: o selo do menu e a medição usam assim). O aviso da Início
 /// usa `contar_pendencias_ou_erro`, que não esconde a falha (A13).
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn contar_pendencias(conn: &Connection) -> i64 {
     contar_pendencias_ou_erro(conn).unwrap_or(0)
 }
@@ -2348,7 +2598,9 @@ pub fn contar_pendencias_ou_erro(conn: &Connection) -> Resultado<i64> {
 
 pub(crate) fn motivo_legivel(motivo: &str) -> &'static str {
     match motivo {
-        "gtin_ambiguo" => "GTIN/código de barras corresponde a mais de uma peça cadastrada",
+        "servico" => "Este cadastro é de serviço. Escolha uma peça para entrar no estoque.",
+        "gtin_ambiguo" => "O código de barras se repete. Confira a peça.",
+        "descricao_repetida_na_nota" => "Outra linha da nota tem a mesma descrição e outro código. Confira a peça.",
         "codigo_so_de_simbolos" => "O código do fornecedor só tem símbolos e não identifica a peça",
         "codigo_fraco_sem_gtin" => "Código do fornecedor muito curto e sem GTIN válido: confira antes de cadastrar",
         "possivel_duplicata_descricao" => {
@@ -2357,7 +2609,7 @@ pub(crate) fn motivo_legivel(motivo: &str) -> &'static str {
         "fornecedor_ambiguo" => "Código do fornecedor está associado a mais de uma peça",
         "conflito_gtin_fornecedor" => "GTIN aponta para uma peça e o código do fornecedor para outra",
         "ligacao_em_disputa" => {
-            "Dois caixas sem rede ligaram este código do fornecedor a peças diferentes: o gerente escolhe qual vale nas Diferenças entre caixas"
+            "Dois caixas sem rede ligaram este código do fornecedor a peças diferentes. Escolha qual vale em Diferenças entre caixas"
         }
         "codigo_repetido" => "O fornecedor usou o mesmo código em peças com descrições diferentes na nota",
         "codigo_ambiguo" => "Código original/equivalente corresponde a mais de uma peça",
@@ -2532,17 +2784,40 @@ pub(crate) struct DadosDoXml<'a> {
     pub origem_fiscal: i64,
     pub cst_pis: &'a str,
     pub valor_unitario: i64,
+    pub venda_da_loja: bool,
 }
 
-/// A ficha da peça nova a partir do item do XML (a pendência resolvida como "nova" e o lote de peças novas, T032): o
-/// nome (120 caracteres; vazio vira "Peça sem nome"), a unidade, o NCM e o CEST válidos, a origem, o monofásico, e o
-/// custo do XML, com o lucro sugerido de cada tabela. Estoque zero. Quem chama cuida dos códigos de barras.
-pub(crate) fn ficha_do_xml(conn: &Connection, nome: &str, x: &DadosDoXml) -> Resultado<produtos::ProdutoFicha> {
-    let mut f = produtos::ficha_nova(conn)?;
-    f.nome = texto::limpar(nome).chars().take(120).collect();
-    if f.nome.is_empty() {
-        f.nome = "Peça sem nome".into();
+// É a mesma identificação gravada por OutraDescricaoPendencia. Um fornecedor ainda
+// sem cadastro também pode não ter id, por isso só o id vazio não basta.
+pub(crate) fn venda_da_loja(documento: &str, nome: &str) -> bool {
+    documento.is_empty() && nome == NOTA_DA_LOJA
+}
+
+fn preco_da_venda_da_loja(f: &mut produtos::ProdutoFicha, preco: i64) {
+    if preco <= 0 {
+        f.preco_aberto = true;
+    } else if let Some(p) = f.precos.iter_mut().find(|p| p.tabela == 1) {
+        p.preco = numeros::escrever_dinheiro(preco);
+        p.lucro.clear();
     }
+}
+
+/// Montagem comum a compras, importação e pendências. A descrição pode ser a
+/// proposta do XML ou a que a pessoa precisa preencher na compra.
+pub(super) fn ficha_do_xml(
+    conn: &Connection,
+    nome: String,
+    x: &DadosDoXml,
+    barras: &str,
+    gtins: &[produtos::GtinFicha],
+) -> Resultado<produtos::ProdutoFicha> {
+    let mut f = produtos::ficha_nova(conn)?;
+    f.nome = nome;
+    // Conferir a origem antes do filtro, para não promover um código próprio a GTIN.
+    if codigos::pode_ser_principal(barras, gtins) {
+        f.codigo_barras = barras_propostas(conn, barras)?;
+    }
+    f.gtins = codigos_da_ficha_nova(conn, &f.id, gtins)?;
     f.unidade = crate::unidades::de_fora(x.unidade);
     if x.ncm.len() == 8 && x.ncm.chars().all(|c| c.is_ascii_digit()) {
         f.ncm = x.ncm.to_string();
@@ -2554,7 +2829,9 @@ pub(crate) fn ficha_do_xml(conn: &Connection, nome: &str, x: &DadosDoXml) -> Res
         f.origem = x.origem_fiscal;
     }
     f.monofasico = x.cst_pis == "04";
-    if x.valor_unitario > 0 {
+    if x.venda_da_loja {
+        preco_da_venda_da_loja(&mut f, x.valor_unitario);
+    } else if x.valor_unitario > 0 {
         produtos::custo_da_nota(&mut f, x.valor_unitario);
     } else {
         // Achado 1 (Crítico): item sem custo (bonificação/brinde) nasce com preço na hora da venda.
@@ -2569,40 +2846,26 @@ pub(crate) fn barras_propostas(conn: &Connection, do_xml: &str) -> Resultado<Str
     Ok(if serve { do_xml.to_string() } else { String::new() })
 }
 
-/// Alguma peça, que não `id`, já tem este código, no código de barras ou num GTIN?
-fn de_outra_peca(conn: &Connection, id: &str, codigo: &str) -> Resultado<bool> {
-    Ok(conn
-        .query_row(crate::catalogo::codigos::SQL_GTIN_DE_OUTRA_PECA, params![id, codigo], |_| Ok(true))
-        .optional()?
-        .unwrap_or(false))
-}
-
-/// 024 T119: os GTINs da nota que já são de outra peça não entram na ficha (um código, uma peça), como no
-/// `registrar_gtins_xml`. Aqui só há os da nota: o código de barras que a pessoa escreveu, o salvar da ficha confere e diz
-/// de que peça é.
-fn sem_os_de_outras_pecas(conn: &Connection, f: &mut produtos::ProdutoFicha) -> Resultado<()> {
-    let mut ficam = Vec::with_capacity(f.gtins.len());
-    for g in std::mem::take(&mut f.gtins) {
-        // Na forma em que a ficha o grava.
-        let limpo = gtin::limpar_codigo_barras(&g.gtin);
-        if limpo.is_empty() || !de_outra_peca(conn, &f.id, &limpo)? {
+/// O XML segue as mesmas regras de registrar_gtins_xml desde a primeira gravação.
+/// A correção digitada continua sujeita à validação da ficha (T119).
+fn codigos_da_ficha_nova(
+    conn: &Connection,
+    id: &str,
+    gtins: &[produtos::GtinFicha],
+) -> Resultado<Vec<produtos::GtinFicha>> {
+    let mut ficam = Vec::with_capacity(gtins.len());
+    for g in gtins {
+        let g = if g.origem == "manual" {
+            g.clone()
+        } else {
+            let Some((gtin, tipo, origem)) = codigos::codigo_do_xml(g) else { continue };
+            produtos::GtinFicha { gtin, tipo: tipo.into(), origem: origem.into() }
+        };
+        if !codigos::codigo_de_outra(conn, id, &g.gtin, &g.origem)? {
             ficam.push(g);
         }
     }
-    f.gtins = ficam;
-    Ok(())
-}
-
-/// 016 T032: a peça salva pelo mesmo caminho da importação (o código ou o código de barras recusados saem). 024 T119: os
-/// GTINs da nota que já são de outra peça não entram.
-pub(crate) fn salvar_peca_do_xml(
-    conn: &Connection,
-    dispositivo: &str,
-    usuario_id: &str,
-    mut f: produtos::ProdutoFicha,
-) -> Resultado<String> {
-    sem_os_de_outras_pecas(conn, &mut f)?;
-    salvar_peca(conn, dispositivo, usuario_id, f)
+    Ok(ficam)
 }
 
 /// O código do fornecedor que a resolução liga à peça: o corrigido por quem usa, ou o da nota.
@@ -2616,6 +2879,7 @@ pub(crate) fn codigo_para_ligar(d: &ResolverPendencia, da_nota: &str) -> String 
 }
 
 /// Resolve a pendência sem lote, e por isso sem "Desfazer". As telas usam o `lote::resolver_uma`.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn resolver_pendencia(
     conn: &Connection,
     dispositivo: &str,
@@ -2630,6 +2894,7 @@ pub fn resolver_pendencia(
 pub(crate) struct NoLote<'a> {
     pub id: &'a str,
     pub codigo: Option<RegraDoCodigo>,
+    pub gtin_ambiguo: bool,
 }
 #[derive(Clone, Copy)]
 pub(crate) struct RegraDoCodigo {
@@ -2745,8 +3010,22 @@ pub(crate) fn resolver_no_lote(
     }
 
     let gtins_xml: Vec<nfe_xml::GtinXml> = serde_json::from_str(&gtins_json).unwrap_or_default();
-    let fallback = if !gtin_comercial.is_empty() { &gtin_comercial } else { &gtin_tributavel };
-    let mut gtins_ficha = gtins_para_ficha(&gtins_xml, fallback);
+    let repetido = match lote {
+        Some(l) => l.gtin_ambiguo,
+        None => conn.query_row(
+            "SELECT motivo = 'gtin_ambiguo' FROM xml_pendencia_identificacao WHERE id = ?1",
+            [&d.id],
+            |l| l.get::<_, bool>(0),
+        )?,
+    };
+    let fallback = if repetido {
+        ""
+    } else if !gtin_comercial.is_empty() {
+        &gtin_comercial
+    } else {
+        &gtin_tributavel
+    };
+    let mut gtins_ficha = if repetido { Vec::new() } else { gtins_para_ficha(&gtins_xml, fallback) };
 
     // Resolve o fornecedor antes da validação para conferir conflito de código (Achado 3c).
     let fid = match fornecedor_id {
@@ -2794,7 +3073,11 @@ pub(crate) fn resolver_no_lote(
     }
 
     let orig_barras = gtin::limpar_codigo_barras(&gtin_comercial);
-    let proposto = gtin::limpar_codigo_barras(&barras_propostas(conn, fallback)?);
+    let proposto = if codigos::pode_ser_principal(fallback, &gtins_ficha) {
+        gtin::limpar_codigo_barras(&barras_propostas(conn, fallback)?)
+    } else {
+        String::new()
+    };
     // T087 (revisão): a mesma limpeza da ficha; o traço do código que não é GTIN ("ABC-12345") fica.
     let barras_corrigido = gtin::limpar_codigo_barras(&d.codigo_barras);
     // 024 T119: quem mandou a impressão viu o proposto. Se o deixou como estava, não mudou nada, e os outros GTINs do XML ficam.
@@ -2864,14 +3147,19 @@ pub(crate) fn resolver_no_lote(
             if d.produto_id.trim().is_empty() {
                 return Err(Erro::campo("produtoId", "Escolha a peça para associar."));
             }
-            let peca: Option<(String, String, bool)> = conn
-                .query_row("SELECT nome, codigo, ativo FROM produto WHERE id = ?1", [&d.produto_id], |l| {
-                    Ok((l.get(0)?, l.get(1)?, l.get::<_, i64>(2)? != 0))
-                })
+            let peca: Option<(String, String, bool, bool)> = conn
+                .query_row(
+                    "SELECT nome, codigo, ativo, tipo = 'servico' FROM produto WHERE id = ?1",
+                    [&d.produto_id],
+                    |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
+                )
                 .optional()?;
-            let Some((nome, codigo, ativa)) = peca else {
+            let Some((nome, codigo, ativa, servico)) = peca else {
                 return Err(Erro::NaoEncontrado("Peça".into()));
             };
+            if servico {
+                return Err(Erro::campo("produtoId", motivo_legivel("servico")));
+            }
             // A07: ligar a uma peça desativada a faria voltar pelas próximas notas, sem ninguém ver.
             // Lote 2, item 06: o campo próprio diz à tela que é a peça
             // desativada (ela oferece "Abrir a peça"); a mensagem é a mesma.
@@ -2892,8 +3180,9 @@ pub(crate) fn resolver_no_lote(
                 origem_fiscal,
                 cst_pis: &cst_pis,
                 valor_unitario,
+                venda_da_loja: venda_da_loja(&fornecedor_doc, &fornecedor_nome),
             };
-            let mut f = ficha_do_xml(conn, nome_base, &dados)?;
+            let mut f = ficha_do_xml(conn, nome_do_xml(nome_base), &dados, fallback, &gtins_ficha)?;
             // 024 T119: a unidade e o código de barras que a pessoa escreveu entram como na ficha: valem como estão ou são
             // recusados no campo, e nada é gravado. Nunca mudam nem saem sem ela saber.
             if !unidade_corrigida.is_empty() {
@@ -2902,16 +3191,10 @@ pub(crate) fn resolver_no_lote(
             if let Some(g) = crate::compras::nome_proposto::separar_codigo_grudado(&descricao) {
                 f.codigo_original = g.codigo.to_string();
             }
-            f.gtins = gtins_ficha.clone();
             if viu_o_proposto || !(d.corrigir || !barras_corrigido.is_empty()) {
-                // Ninguém escreveu o código: o da nota entra se puder, como no lote do assistente.
-                if gtin::gtin_valido(fallback) && peca_por_barras(conn, fallback)?.is_none() {
-                    f.codigo_barras = fallback.clone();
-                }
                 salvar_peca_do_xml(conn, dispositivo, usuario_id, f)?
             } else {
                 f.codigo_barras = barras_corrigido.clone();
-                sem_os_de_outras_pecas(conn, &mut f)?;
                 produtos::salvar(conn, dispositivo, usuario_id, &f)?
             }
         }
@@ -3090,6 +3373,358 @@ mod testes {
     use super::*;
     use crate::banco::Banco;
     use crate::{config, usuarios};
+
+    #[test]
+    fn retirar_barras_da_ficha_conserva_venda_compra_e_historico_ao_reimportar() {
+        use crate::{caixa, compras, estoque, vendas};
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        let nota = nfe_xml::ler(nfe_xml::EXEMPLO).unwrap();
+        let loja = documento::limpar(&nota.destinatario);
+        config::gravar(c, "loja_cnpj", &loja).unwrap();
+        let mut lido = Lido::default();
+        assert!(acumular(&mut lido, &mut HashSet::new(), &loja, &nota));
+        let e = Entrada { fornecedores: true, pecas_fornecedor: true, ..Default::default() };
+        gravar(c, d, &u, &e, &lido).unwrap();
+        let codigo = &nota.itens[0].gtin;
+        let id = peca_por_barras(c, codigo).unwrap().unwrap();
+        let compra = compras::importar_xml(c, d, &u, nfe_xml::EXEMPLO).unwrap();
+        compras::liberar_para_teste(c, d, &compra);
+        compras::lancar(c, d, &u, &compra).unwrap();
+        caixa::abrir(c, d, &u, "Teste", "0").unwrap();
+        let preco = produtos::ficha(c, &id).unwrap().precos[0].preco.clone();
+        let venda = vendas::concluir(
+            c,
+            d,
+            &u,
+            &vendas::VendaEntrada {
+                itens: vec![vendas::ItemEntrada {
+                    produto_id: id.clone(),
+                    quantidade: "1".into(),
+                    ..Default::default()
+                }],
+                pagamentos: vec![vendas::PagamentoEntrada {
+                    forma: "dinheiro".into(),
+                    valor: preco,
+                    ..Default::default()
+                }],
+                tabela: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let saldo = estoque::saldo(c, &id).unwrap();
+        let mut f = produtos::ficha(c, &id).unwrap();
+        f.codigo_barras.clear();
+        produtos::salvar(c, d, &u, &f).unwrap();
+        assert!(peca_por_barras(c, codigo).unwrap().is_none());
+        let previa = previa_do_lido(c, &e, &lido).unwrap();
+        let feita = gravar(c, d, &u, &e, &lido).unwrap();
+        assert_eq!(previa.resumo, feita.resumo);
+        let depois = produtos::ficha(c, &id).unwrap();
+        assert!(depois.codigo_barras.is_empty());
+        assert!(depois.gtins.iter().all(|g| &g.gtin != codigo));
+        assert_eq!(depois.fornecedores[0].codigo, f.fornecedores[0].codigo);
+        assert!(f
+            .historico
+            .iter()
+            .all(|r| depois.historico.iter().any(|h| h.acao == r.acao && h.detalhes == r.detalhes)));
+        assert_eq!(estoque::saldo(c, &id).unwrap(), saldo);
+        let vinculos: bool = c
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM compra_item WHERE compra_id=?1 AND produto_id=?2 AND gtin=?3)
+                AND EXISTS (SELECT 1 FROM venda_item WHERE venda_id=?4 AND produto_id=?2)",
+                params![compra, id, codigo, venda],
+                |l| l.get(0),
+            )
+            .unwrap();
+        assert!(vinculos);
+    }
+
+    #[test]
+    fn retirar_barras_vale_para_outra_grafia_na_previa_e_na_gravacao() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Teste".into();
+        f.custo = "10".into();
+        f.codigo_barras = "036000291452".into();
+        let id = produtos::salvar(c, d, &u, &f).unwrap();
+        let mut f = produtos::ficha(c, &id).unwrap();
+        let mut antiga = serde_json::to_value(&f).unwrap();
+        antiga["codigoBarrasAntes"] = serde_json::json!(f.codigo_barras);
+        antiga["local"] = serde_json::json!("B");
+        f.codigo_barras.clear();
+        produtos::salvar(c, d, &u, &f).unwrap();
+        let mut nota = gtins_para_ficha(&[], "0036000291452");
+        nota[0].tipo = "tributavel".into();
+        nota[0].origem = "cEANTrib".into();
+        assert!(plano_registrar(c, &mut Plano::default(), &id, &nota).unwrap().is_empty());
+        assert_eq!(produtos::registrar_gtins_xml(c, &id, &nota).unwrap(), 0);
+        assert!(produtos::salvar(c, d, &u, &serde_json::from_value(antiga).unwrap()).is_err());
+        let mut atual = produtos::ficha(c, &id).unwrap();
+        assert!(atual.gtins.is_empty() && atual.codigo_barras.is_empty());
+        atual.codigo_barras = "036000291452".into();
+        produtos::salvar(c, d, &u, &atual).unwrap();
+        assert_eq!(peca_por_barras(c, "0036000291452").unwrap(), Some(id));
+    }
+
+    #[test]
+    fn com15_ficha_inicial_deixa_de_fora_codigo_de_outra_peca() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut outra = produtos::ficha_nova(c).unwrap();
+        outra.nome = "Outra peça".into();
+        outra.codigo_barras = "0000000000017".into();
+        outra.precos[0].preco = "10,00".into();
+        let id = produtos::salvar(c, d, &u, &outra).unwrap();
+        let livre = "0000000000024";
+        let it = ItemXml {
+            descricao: "  Peça de teste  ".into(),
+            gtin: livre.into(),
+            gtins: vec![
+                nfe_xml::GtinXml { codigo: livre.into(), tipo: "comercial".into(), origem: "cEAN".into() },
+                nfe_xml::GtinXml {
+                    codigo: outra.codigo_barras.clone(),
+                    tipo: "tributavel".into(),
+                    origem: "cEANTrib".into(),
+                },
+            ],
+            quantidade: 1000,
+            valor_produtos: 1234,
+            ..Default::default()
+        };
+        let gtins = gtins_para_ficha(&it.gtins, &it.gtin);
+        let f = ficha_do_item(c, &it, livre, &gtins, 1234, false).unwrap();
+        assert_eq!(f.custo, "12,34");
+        assert_eq!(f.nome, "Peça de teste");
+        assert_eq!(f.codigo_barras, livre);
+        assert_eq!(f.gtins.iter().map(|g| g.gtin.as_str()).collect::<Vec<_>>(), [livre]);
+        assert_eq!(produtos::ficha(c, &id).unwrap().codigo_barras, outra.codigo_barras);
+        let venda = ficha_do_item(c, &it, &outra.codigo_barras, &gtins, 999, true).unwrap();
+        assert!(venda.codigo_barras.is_empty());
+        assert_eq!(venda.precos[0].preco, "9,99");
+        assert_eq!(venda.gtins.len(), 1);
+        let brinde = ficha_do_item(c, &it, "", &[], 0, false).unwrap();
+        assert!(brinde.preco_aberto);
+        assert!(brinde.codigo_barras.is_empty());
+    }
+
+    #[test]
+    fn com15_mesmos_dados_no_item_e_na_pendencia() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        let it = ItemXml {
+            descricao: "   ".into(),
+            unidade: "KG".into(),
+            ncm: "12345678".into(),
+            cest: "0123456".into(),
+            origem: 1,
+            cst_pis: "04".into(),
+            ..Default::default()
+        };
+        let dados = DadosDoXml {
+            unidade: "KG",
+            ncm: "12345678",
+            cest: "0123456",
+            origem_fiscal: 1,
+            cst_pis: "04",
+            valor_unitario: 1234,
+            venda_da_loja: false,
+        };
+        let proprio = "0000000000024";
+        let gtins = [produtos::GtinFicha { gtin: proprio.into(), tipo: "comercial".into(), origem: "cBarra".into() }];
+        let item = ficha_do_item(c, &it, proprio, &gtins, 1234, false).unwrap();
+        let pendencia = ficha_do_xml(c, nome_do_xml(""), &dados, proprio, &gtins).unwrap();
+        for f in [item, pendencia] {
+            assert_eq!(f.nome, "Peça sem nome");
+            assert_eq!(f.unidade, "KG");
+            assert_eq!(f.ncm, "12345678");
+            assert_eq!(f.cest, "0123456");
+            assert_eq!(f.origem, 1);
+            assert!(f.monofasico);
+            assert_eq!(f.custo, "12,34");
+            assert!(f.codigo_barras.is_empty());
+            assert_eq!(f.gtins[0].origem, "cBarra");
+        }
+    }
+
+    #[test]
+    fn mor16_codigo_proprio_so_confere_pelo_texto_mesmo_com_digito_valido() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Peça com GTIN".into();
+        f.codigo_barras = "036000291452".into();
+        f.precos[0].preco = "10,00".into();
+        let id = produtos::salvar(c, d, &u, &f).unwrap();
+        for origem in ["cEAN", "cEANTrib", "cBarra", "cBarraTrib"] {
+            for codigo in ["036000291452", "0036000291452"] {
+                let nota =
+                    [nfe_xml::GtinXml { codigo: codigo.into(), tipo: "comercial".into(), origem: origem.into() }];
+                let acha = origem.starts_with("cEAN") || codigo == f.codigo_barras;
+                let plano = Plano::default();
+                for r in [
+                    peca_por_gtins_inequivoco(c, &nota, codigo).unwrap(),
+                    plano_pelos_gtins(c, &plano, &nota, codigo).unwrap(),
+                ] {
+                    assert_eq!(matches!(r, BuscaId::Unico(ref pid) if pid == &id), acha, "{origem} {codigo}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mor16_proprio_na_ficha_e_no_plano_nao_ganha_zeros() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Peça com código próprio".into();
+        f.precos[0].preco = "10,00".into();
+        let id = produtos::salvar(c, d, &u, &f).unwrap();
+        let proprio =
+            [produtos::GtinFicha { gtin: "036000291452".into(), tipo: "comercial".into(), origem: "cBarra".into() }];
+        let mut plano = Plano::default();
+        assert_eq!(plano_registrar(c, &mut plano, &id, &proprio).unwrap().len(), 1);
+        assert!(!crate::catalogo::codigos::tem_identidade_forte(&proprio, &proprio[0].gtin, ""));
+        assert_eq!(plano_por_barras(c, &plano, "036000291452").unwrap(), Some(id.clone()));
+        assert_eq!(plano_por_barras(c, &plano, "0036000291452").unwrap(), None);
+        assert_eq!(crate::catalogo::codigos::registrar_gtins_xml(c, &id, &proprio).unwrap(), 1);
+        assert_eq!(peca_por_barras(c, "036000291452").unwrap(), Some(id));
+        assert_eq!(peca_por_barras(c, "0036000291452").unwrap(), None);
+        assert!(crate::busca::pelo_codigo_exato(c, "0036000291452").unwrap().is_empty());
+    }
+
+    #[test]
+    fn mor16_aplicar_sem_acrescentar_outra_grafia_de_mesma_origem() {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Peça com GTIN".into();
+        f.precos[0].preco = "10,00".into();
+        let id = produtos::salvar(c, d, &u, &f).unwrap();
+        let gravar =
+            |gtins: &[produtos::GtinFicha]| crate::catalogo::codigos::registrar_gtins_xml(c, &id, gtins).unwrap();
+        assert_eq!(gravar(&gtins_para_ficha(&[], "036000291452")), 1);
+        let ler = || {
+            c.query_row(
+            "SELECT p.codigo_barras, group_concat(g.gtin) FROM produto p JOIN produto_gtin g ON p.id=g.produto_id WHERE p.id=?1",
+            [&id], |l| Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?))
+        ).unwrap()
+        };
+        let antes = ler();
+        let mut repetido = gtins_para_ficha(&[], "0036000291452");
+        assert!(plano_registrar(c, &mut Plano::default(), &id, &repetido).unwrap().is_empty());
+        assert_eq!(gravar(&repetido), 0);
+        assert_eq!(ler(), antes);
+        repetido[0].origem = "cEANTrib".into();
+        repetido[0].tipo = "tributavel".into();
+        let mut plano = Plano::default();
+        assert_eq!(plano_registrar(c, &mut plano, &id, &repetido).unwrap(), ["0036000291452"]);
+        assert!(plano_registrar(c, &mut plano, &id, &repetido).unwrap().is_empty());
+        assert_eq!(gravar(&repetido), 1);
+        assert!(plano_registrar(c, &mut Plano::default(), &id, &repetido).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mor16_previa_reconhece_a_mesma_peca_e_o_conflito_do_lote() {
+        let b = Banco::em_memoria().unwrap();
+        let mut plano = Plano::default();
+        let id = plano.nova_peca("Filtro");
+        plano.dar_codigo("036000291452", "cEAN", &id);
+        assert_eq!(plano_por_barras(&b.conn, &plano, "00036000291452").unwrap(), Some(id.clone()));
+        let gtins = gtins_para_ficha(&[], "0036000291452");
+        assert!(plano_registrar(&b.conn, &mut plano, &id, &gtins).unwrap().is_empty());
+        assert!(plano_registrar(&b.conn, &mut plano, "outra", &gtins).unwrap().is_empty());
+        let mut lido = Lido::default();
+        for (desc, g) in [("Filtro", "036000291452"), ("Correia", "0036000291452")] {
+            let item = ItemXml { gtin: g.into(), descricao: desc.into(), ..Default::default() };
+            lido.pecas_fornecedor.insert(("origem".into(), desc.into(), desc.into()), (item, "teste".into()));
+        }
+        assert_eq!(gtins_em_mais_de_uma_descricao(&lido).len(), 1);
+        let it = &mut lido.pecas_fornecedor.values_mut().next().unwrap().0;
+        it.gtins.push(nfe_xml::GtinXml { codigo: it.gtin.clone(), tipo: "comercial".into(), origem: "cBarra".into() });
+        assert!(gtins_em_mais_de_uma_descricao(&lido).is_empty());
+    }
+
+    #[test]
+    fn com15_plano_nao_reserva_o_codigo_rejeitado_na_ficha() {
+        let b = Banco::em_memoria().unwrap();
+        let mut plano = Plano::default();
+        let codigo = "0000000000025";
+        let invalido =
+            produtos::GtinFicha { gtin: codigo.into(), tipo: "tributavel".into(), origem: "cEANTrib".into() };
+        plano_peca_nova(&b.conn, &mut plano, "Filtro", "", &[invalido]).unwrap();
+        let proprio = nfe_xml::GtinXml { codigo: codigo.into(), tipo: "comercial".into(), origem: "cBarra".into() };
+        assert!(matches!(plano_pelos_gtins(&b.conn, &plano, &[proprio], "").unwrap(), BuscaId::Nenhum));
+    }
+
+    #[test]
+    fn com15_lote_separa_codigo_invalido_de_codigo_proprio() {
+        conferir_codigos_do_lote(false);
+    }
+
+    #[test]
+    fn com15_loja_e_fornecedor_nao_se_ligam_por_codigo_rejeitado() {
+        conferir_codigos_do_lote(true);
+    }
+
+    fn conferir_codigos_do_lote(primeira_da_loja: bool) {
+        let b = Banco::em_memoria().unwrap();
+        let (c, d) = (&b.conn, b.dispositivo.as_str());
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        let mut lido = Lido::default();
+        let forn = "11222333000181";
+        let em = Emitente { documento: forn.into(), nome: "FORNECEDOR DE TESTE".into(), ..Default::default() };
+        lido.fornecedores.insert(forn.into(), (em, "2026-11-01".into()));
+        let codigo = "0000000000025";
+        for (cod, descricao, origem) in [("A", "Filtro", "cEANTrib"), ("B", "Correia", "cBarra")] {
+            let it = ItemXml {
+                codigo: cod.into(),
+                descricao: descricao.into(),
+                quantidade: 1000,
+                valor_produtos: 1234,
+                gtins: vec![nfe_xml::GtinXml {
+                    codigo: codigo.into(),
+                    tipo: if cod == "A" { "tributavel" } else { "comercial" }.into(),
+                    origem: origem.into(),
+                }],
+                ..Default::default()
+            };
+            if primeira_da_loja && cod == "A" {
+                lido.pecas_loja.insert((cod.into(), descricao_chave(&it)), (it, "2026-11-01".into()));
+            } else {
+                lido.pecas_fornecedor
+                    .insert((forn.into(), cod.into(), descricao_chave(&it)), (it, "2026-11-01".into()));
+            }
+        }
+        let e =
+            Entrada { fornecedores: true, pecas_fornecedor: true, pecas_loja: primeira_da_loja, ..Default::default() };
+        for _ in 0..2 {
+            gravar(c, d, &u, &e, &lido).unwrap();
+            let a = if primeira_da_loja {
+                BuscaId::Unico(c.query_row("SELECT id FROM produto WHERE nome='Filtro'", [], |l| l.get(0)).unwrap())
+            } else {
+                peca_por_fornecedor_inequivoco(c, forn, "A").unwrap()
+            };
+            let b = peca_por_fornecedor_inequivoco(c, forn, "B").unwrap();
+            let (BuscaId::Unico(a), BuscaId::Unico(b)) = (a, b) else { panic!("faltou vínculo no lote") };
+            assert_ne!(a, b);
+            assert!(produtos::ficha(c, &a).unwrap().gtins.is_empty());
+            assert_eq!(produtos::ficha(c, &b).unwrap().gtins[0].gtin, codigo);
+        }
+    }
 
     /// A01 + G04 — um código só de símbolos ("---"), sem GTIN que ache a peça,
     /// vira pendência própria, com ou sem "Peças do fornecedor": nenhuma peça
@@ -4010,6 +4645,306 @@ mod testes {
     /// protocolo (cadastro por XML exige só a assinatura do emitente, D8).
     const NOTA_LOJA: &str = include_str!("../../tests/pki/xml/venda_da_loja_sem_protocolo.xml");
 
+    #[test]
+    fn r13_protocolo_de_outra_nota_nao_cadastra_nem_reserva_a_chave() {
+        let b = Banco::em_memoria().unwrap();
+        let xml = nfe_xml::EXEMPLO;
+        let nota = nfe_xml::ler(xml).unwrap();
+        config::gravar(&b.conn, "loja_cnpj", &nota.destinatario).unwrap();
+        let pasta = std::env::temp_dir().join(format!("rustinho-r13-{}", crate::tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let boa = pasta.join("correta.xml");
+        std::fs::write(&boa, xml).unwrap();
+        let ler = |caminhos: &[&std::path::Path]| {
+            let e =
+                Entrada { arquivos: caminhos.iter().map(|p| p.display().to_string()).collect(), ..Entrada::todas() };
+            ler_tudo(&b.conn, &e, None, true).unwrap()
+        };
+        let controle = ler(&[&boa]);
+        assert!(!controle.pecas_fornecedor.is_empty());
+        let outra_chave = xml.replacen("<chNFe>", "<chNFe>0", 1);
+        let sem_autorizacao = outra_chave.replace("<cStat>100</cStat>", "<cStat>110</cStat>");
+        assert_ne!(sem_autorizacao, outra_chave);
+        let casos = [
+            outra_chave,
+            xml.replacen("<digVal>", "<digVal>X", 1),
+            xml.replace("<infProt", "<infoTrocada").replace("</infProt>", "</infoTrocada>"),
+            sem_autorizacao,
+        ];
+        for (n, x) in casos.into_iter().enumerate() {
+            let ruim = pasta.join(format!("incoerente{n}.xml"));
+            assert_ne!(x, xml);
+            std::fs::write(&ruim, x).unwrap();
+            let so = ler(&[&ruim]);
+            assert!(so.fornecedores.is_empty() && so.pecas_fornecedor.is_empty(), "caso {n}");
+            assert_eq!(so.ignorados, 1);
+            assert_eq!(so.avisos.len(), 1);
+            for caminhos in [[ruim.as_path(), boa.as_path()], [boa.as_path(), ruim.as_path()]] {
+                let misto = ler(&caminhos);
+                assert_eq!(misto.ignorados, 1);
+                assert_eq!(misto.notas_fornecedor, 1);
+                assert_eq!(misto.pecas_fornecedor.len(), controle.pecas_fornecedor.len());
+            }
+        }
+    }
+
+    #[test]
+    fn r13_cfop_ilegivel_nao_alimenta_previa_nem_reserva_a_chave() {
+        let venda = nfe_xml::ler(nfe_xml::EXEMPLO).unwrap();
+        let loja = documento::limpar(&venda.destinatario);
+        for codigo in ["ABCD", "0000", "610", "61020", ""] {
+            for n in [3, 1] {
+                let mut nota = venda.clone();
+                for item in nota.itens.iter_mut().take(n) {
+                    item.cfop = codigo.into();
+                }
+                let mut lido = Lido::default();
+                let mut chaves = HashSet::new();
+                acumular(&mut lido, &mut chaves, &loja, &nota);
+                assert!(lido.fornecedores.is_empty(), "{n} linhas com '{codigo}'");
+                assert!(lido.pecas_fornecedor.is_empty());
+                assert!(lido.notas_fornecedor_meta.is_empty());
+                assert!(!lido.avisos.is_empty());
+                assert!(acumular(&mut lido, &mut chaves, &loja, &venda));
+                assert_eq!(lido.pecas_fornecedor.len(), 3);
+            }
+        }
+    }
+
+    #[test]
+    fn r13_remessa_ou_cfop_ausente_nao_vira_cadastro_nem_reserva_a_chave() {
+        let venda = nfe_xml::ler(nfe_xml::EXEMPLO).unwrap();
+        let loja = documento::limpar(&venda.destinatario);
+        for codigos in [["5901", "6901", "5915"], ["", "", ""], ["6915", "5901", ""]] {
+            let mut nota = venda.clone();
+            for (it, cfop) in nota.itens.iter_mut().zip(codigos) {
+                it.cfop = cfop.into();
+            }
+            for incluir in [false, true] {
+                let mut lido = Lido { incluir_outro_destinatario: incluir, ..Default::default() };
+                let mut chaves = HashSet::new();
+                acumular(&mut lido, &mut chaves, &loja, &nota);
+                assert!(lido.fornecedores.is_empty(), "{codigos:?}");
+                assert!(lido.pecas_fornecedor.is_empty());
+                assert!(lido.notas_fornecedor_meta.is_empty());
+                assert!(!lido.avisos.is_empty());
+                assert!(acumular(&mut lido, &mut chaves, &loja, &venda));
+                assert_eq!((lido.fornecedores.len(), lido.pecas_fornecedor.len()), (1, 3));
+            }
+        }
+    }
+
+    #[test]
+    fn r13_operacao_incompativel_nao_vira_fornecedor_nem_ocupa_a_chave() {
+        let mut venda = nfe_xml::ler(nfe_xml::EXEMPLO).unwrap();
+        let loja = documento::limpar(&venda.destinatario);
+        venda.finalidade = "1".into();
+        for (tipo, finalidade, natureza) in [
+            ("0", "1", "VENDA"),
+            ("", "1", "VENDA"),
+            ("2", "1", "VENDA"),
+            ("1", "", "VENDA"),
+            ("1", "2", "VENDA"),
+            ("1", "3", "VENDA"),
+            ("1", "4", "VENDA"),
+            ("1", "1", ""),
+            ("1", "1", "Devolução de mercadoria"),
+            ("1", "1", "Remessa para conserto"),
+            ("1", "1", "Remessa para venda futura"),
+            ("1", "1", "Ajuste"),
+            ("1", "1", "Complemento de preço"),
+        ] {
+            let mut nota = venda.clone();
+            nota.tipo = tipo.into();
+            nota.finalidade = finalidade.into();
+            nota.natureza = natureza.into();
+            for incluir in [false, true] {
+                let mut lido = Lido { incluir_outro_destinatario: incluir, ..Default::default() };
+                let mut chaves = HashSet::new();
+                acumular(&mut lido, &mut chaves, &loja, &nota);
+                assert!(lido.fornecedores.is_empty(), "{tipo}/{finalidade}/{natureza}");
+                assert!(lido.pecas_fornecedor.is_empty());
+                assert!(lido.notas_fornecedor_meta.is_empty());
+                assert!(!lido.avisos.is_empty());
+                assert!(acumular(&mut lido, &mut chaves, &loja, &venda));
+                assert_eq!((lido.fornecedores.len(), lido.pecas_fornecedor.len()), (1, 3));
+                assert!(!acumular(&mut lido, &mut chaves, &loja, &venda));
+            }
+        }
+    }
+
+    #[test]
+    fn com11_so_venda_da_loja_informa_preco_e_cliente() {
+        let mut nota = nfe_xml::ler(NOTA_LOJA).unwrap();
+        let ler = |n: &NotaXml| {
+            let mut lido = Lido::default();
+            acumular(&mut lido, &mut HashSet::new(), &documento::limpar(&n.emitente.documento), n);
+            (lido.clientes.len(), lido.pecas_loja.len())
+        };
+        assert_eq!(ler(&nota), (1, 1));
+        nota.tipo = "0".into();
+        assert_eq!(ler(&nota), (0, 0));
+        nota.tipo = "1".into();
+        for cfop in ["5901", "6152", "5922", "5116", "5117", "6116", "6117", ""] {
+            nota.itens[0].cfop = cfop.into();
+            assert_eq!(ler(&nota), (0, 0), "{cfop}");
+        }
+        let mut venda = nota.itens[0].clone();
+        venda.cfop = "5405".into();
+        venda.codigo = "COD-VENDA".into();
+        nota.itens.push(venda);
+        assert_eq!(ler(&nota), (1, 1));
+        nota.finalidade = "4".into();
+        assert_eq!(ler(&nota), (0, 0));
+    }
+
+    #[test]
+    fn com11_natureza_de_venda_com_conserto_ou_remessa_nao_perde_os_itens_vendidos() {
+        let mut nota = nfe_xml::ler(NOTA_LOJA).unwrap();
+        let loja = documento::limpar(&nota.emitente.documento);
+        nota.itens[0].cfop = "5405".into();
+        let mut remessa = nota.itens[0].clone();
+        remessa.codigo = "REMESSA".into();
+        remessa.cfop = "5901".into();
+        nota.itens.push(remessa);
+        for natureza in [
+            "Venda de peça para conserto de máquina",
+            "Venda de peça para conserto futuro da máquina",
+            "Venda e remessa",
+            "Remessa e venda",
+            "Remessa com venda",
+            "Remessa acompanhada de venda",
+            "Remessa acompanhada da venda de peças",
+            "Venda-remessa",
+            "Saída mista de remessa / VENDA de mercadorias",
+        ] {
+            nota.natureza = natureza.into();
+            let mut lido = Lido::default();
+            acumular(&mut lido, &mut HashSet::new(), &loja, &nota);
+            assert_eq!((lido.clientes.len(), lido.pecas_loja.len()), (1, 1), "{natureza}");
+            assert_eq!(lido.pecas_loja.values().next().unwrap().0.cfop, "5405");
+        }
+        for natureza in ["Venda para entrega futura", "Venda para futura entrega", "Remessa para venda"] {
+            nota.natureza = natureza.into();
+            let mut lido = Lido::default();
+            acumular(&mut lido, &mut HashSet::new(), &loja, &nota);
+            assert!(lido.pecas_loja.is_empty(), "{natureza}");
+        }
+    }
+
+    #[test]
+    fn com11_remessa_para_venda_posterior_nao_e_venda_atual() {
+        let mut nota = nfe_xml::ler(NOTA_LOJA).unwrap();
+        nota.itens[0].cfop = "6102".into();
+        let loja = documento::limpar(&nota.emitente.documento);
+        for natureza in [
+            "Remessa para futura venda",
+            "Remessa para posterior venda",
+            "Remessa de venda futura",
+            "Remessa sem venda",
+            "Remessa para a venda",
+        ] {
+            nota.natureza = natureza.into();
+            let mut lido = Lido::default();
+            acumular(&mut lido, &mut HashSet::new(), &loja, &nota);
+            assert!(lido.clientes.is_empty() && lido.pecas_loja.is_empty(), "{natureza}");
+        }
+    }
+
+    #[test]
+    fn com11_saida_com_natureza_de_remessa_nao_gera_cliente_nem_preco() {
+        let mut nota = nfe_xml::ler(NOTA_LOJA).unwrap();
+        nota.natureza = "Remessa para conserto".into();
+        nota.itens[0].cfop = "6102".into();
+        let mut lido = Lido::default();
+        acumular(&mut lido, &mut HashSet::new(), &documento::limpar(&nota.emitente.documento), &nota);
+        assert!(lido.clientes.is_empty() && lido.pecas_loja.is_empty());
+    }
+
+    #[test]
+    fn com12_saida_sem_destinatario_precisa_da_opcao_e_do_aviso() {
+        let mut nota = nfe_xml::ler(NOTA_LOJA).unwrap();
+        let loja = documento::limpar(&nota.emitente.documento);
+        nota.destinatario.clear();
+        nota.itens[0].cfop = "5405".into();
+        for incluir in [false, true] {
+            let mut lido = Lido { incluir_outro_destinatario: incluir, ..Default::default() };
+            acumular(&mut lido, &mut HashSet::new(), &loja, &nota);
+            assert_eq!(lido.notas_outro_destinatario, 1);
+            assert!(lido.clientes.is_empty());
+            assert_eq!(lido.pecas_loja.is_empty(), !incluir);
+        }
+    }
+
+    #[test]
+    fn com12_sem_destinatario_nao_se_pode_confirmar_a_loja() {
+        let mut nota = nfe_xml::ler(nfe_xml::EXEMPLO).unwrap();
+        let loja = documento::limpar(&nota.destinatario);
+        assert!(!loja.is_empty());
+        nota.destinatario.clear();
+        for incluir in [false, true] {
+            let mut lido = Lido { incluir_outro_destinatario: incluir, ..Default::default() };
+            acumular(&mut lido, &mut HashSet::new(), &loja, &nota);
+            assert_eq!(lido.notas_outro_destinatario, 1);
+            assert_eq!(lido.fornecedores.is_empty(), !incluir);
+            assert_eq!(lido.pecas_fornecedor.is_empty(), !incluir);
+        }
+    }
+
+    #[test]
+    fn com12_cadastro_de_outra_empresa_so_com_previa_confirmada() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        let d = &b.dispositivo;
+        let u = usuarios::criar(c, d, "Teste", "1234", true).unwrap().id;
+        crate::faixas::comecar_loja(c).unwrap();
+        config::gravar(c, "loja_cnpj", &cnpj("000000010099")).unwrap();
+        let arquivos = vec![format!("{}/tests/pki/xml/r13_venda.xml", env!("CARGO_MANIFEST_DIR"))];
+        let fora = previa(c, &arquivos).unwrap();
+        assert_eq!((fora.fornecedores_novos, fora.pecas_fornecedor_novas), (0, 0));
+        assert_eq!(serde_json::to_value(&fora).unwrap()["notasOutroDestinatario"], 1);
+        let mut e: Entrada = serde_json::from_value(serde_json::json!({
+            "arquivos":arquivos, "fornecedores":true, "pecasFornecedor":true, "clientes":true,
+            "pecasLoja":true,"compras":true,"incluirOutroDestinatario":true
+        }))
+        .unwrap();
+        assert!(importar(c, d, &u, &e).is_err());
+        e.carimbo = fora.carimbo;
+        assert!(importar(c, d, &u, &e).is_err());
+        let dentro = previa_com(c, &e).unwrap();
+        assert_eq!((dentro.fornecedores_novos, dentro.pecas_fornecedor_novas), (1, 3));
+        e.carimbo = dentro.carimbo;
+        let r = importar(c, d, &u, &e).unwrap();
+        assert_eq!((r.fornecedores, r.pecas), (1, 3));
+    }
+
+    #[test]
+    fn com10_zip_previa_nao_esconde_corte_nem_conta_aviso_como_arquivo() {
+        use std::io::Write;
+        let b = Banco::em_memoria().unwrap();
+        config::gravar(&b.conn, "loja_cnpj", &cnpj("000000000001")).unwrap();
+        let arq = std::env::temp_dir().join(format!("com10-{}.zip", tempo::novo_id()));
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let op = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for i in 0..=arquivos::MAX_ARQUIVOS {
+            z.start_file(format!("{i}.xml"), op).unwrap();
+            if i == 6 {
+                z.write_all(NOTA_LOJA.as_bytes()).unwrap();
+            }
+        }
+        let mut dados = z.finish().unwrap().into_inner();
+        let central = dados.windows(4).position(|b| b == b"PK\x01\x02").unwrap();
+        dados[6] |= 1;
+        dados[central + 8] |= 1;
+        std::fs::write(&arq, dados).unwrap();
+        let p = previa(&b.conn, &[arq.display().to_string()]).unwrap();
+        assert!(p.avisos.iter().any(|a| a.contains("senha") && a.contains("0.xml")), "{:?}", p.avisos);
+        assert_eq!(p.notas, 1);
+        assert!(p.avisos[0].contains("limite"), "{:?}", p.avisos);
+        assert_eq!(p.arquivos, arquivos::MAX_ARQUIVOS as i64);
+        assert_eq!(p.ignorados, p.arquivos - 1);
+    }
+
     /// T086 (AUD-X-2 da auditoria da 0.9.18-dev.3.3.3): a prévia conta todos os arquivos ignorados, mas mostra o
     /// motivo só dos 5 primeiros, sem dizer que há mais (com 16 ignorados, 11 ficavam sem nenhuma menção). Agora
     /// uma linha diz quantos mais foram ignorados sem o motivo listado.
@@ -4050,6 +4985,7 @@ mod testes {
         let p = previa(c, &[pasta.display().to_string()]).unwrap();
         assert!(p.avisos.first().is_some_and(|a| a.contains("não foram olhados")), "{:?}", p.avisos);
         assert_eq!(p.ignorados, 6, "o aviso das subpastas contou como arquivo ignorado");
+        assert_eq!(p.arquivos, 6, "o aviso da pasta não é um arquivo");
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
@@ -4138,41 +5074,60 @@ mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
-    /// T074 (OPUS-C-1 da auditoria da 0.9.18-dev.3.3.3): num caixa em que a faixa de códigos recusa o código
-    /// numérico da nota (aqui, uma geração nova, como depois de restaurar um backup), a peça nascia sem o código
-    /// do sistema antigo (nem como código antigo) e cada reimportação das mesmas notas criava outra peça.
-    #[test]
-    fn codigo_recusado_pela_faixa_vira_codigo_antigo_e_nao_duplica() {
-        let b = Banco::em_memoria().unwrap();
+    /// Importa duas vezes, numa loja nova, a nota de exemplo com este código no lugar do 4455 dela, e devolve o código da
+    /// peça e o código antigo. A segunda importação não pode cadastrar outra peça.
+    fn importar_duas_vezes(b: &Banco, codigo: &str) -> (String, Option<String>) {
         let (c, d) = (&b.conn, b.dispositivo.as_str());
         let u = usuarios::criar(c, d, "Maria", "1234", true).unwrap().id;
-        crate::faixas::comecar_loja(c).unwrap();
-        crate::faixas::nova_geracao(c, "como depois de restaurar um backup").unwrap();
         config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
-        let pasta = std::env::temp_dir().join(format!("rustinho-importar-t074-{}", tempo::novo_id()));
-        std::fs::create_dir_all(&pasta).unwrap();
-        std::fs::write(pasta.join("venda.xml"), NOTA_LOJA).unwrap();
-        let e = Entrada { arquivos: vec![pasta.display().to_string()], pecas_loja: true, ..Default::default() };
-        importar(c, d, &u, &e).unwrap();
-        importar(c, d, &u, &e).unwrap();
-        let ids: Vec<String> = c
-            .prepare("SELECT id FROM produto WHERE nome = 'FILTRO DE OLEO PSL55'")
-            .unwrap()
-            .query_map([], |l| l.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert_eq!(ids.len(), 1, "a reimportação das mesmas notas duplicou a peça");
-        let (codigo, antigo): (String, i64) = c
-            .query_row(
-                "SELECT codigo, (SELECT COUNT(*) FROM produto_codigo_antigo WHERE produto_id = ?1 AND codigo = '4455')
-                   FROM produto WHERE id = ?1",
-                [&ids[0]],
-                |l| Ok((l.get(0)?, l.get(1)?)),
-            )
-            .unwrap();
-        assert!(codigo == "4455" || antigo == 1, "o código 4455 do sistema antigo se perdeu (código {codigo:?})");
-        let _ = std::fs::remove_dir_all(&pasta);
+        // Pela nota já lida: mudar o código no arquivo quebraria a assinatura.
+        let mut nota = nfe_xml::ler(NOTA_LOJA).unwrap();
+        nota.itens[0].codigo = codigo.into();
+        let mut lido = Lido::default();
+        acumular(&mut lido, &mut HashSet::new(), "11444777000161", &nota);
+        let e = Entrada { pecas_loja: true, ..Default::default() };
+        assert_eq!(gravar(c, d, &u, &e, &lido).unwrap().pecas, 1);
+        assert_eq!(gravar(c, d, &u, &e, &lido).unwrap().pecas, 0, "{codigo}: a mesma nota cadastrou outra peça");
+        c.query_row(
+            "SELECT p.codigo, a.codigo FROM produto p LEFT JOIN produto_codigo_antigo a ON a.produto_id = p.id",
+            [],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    /// O código da nota da loja é mantido em qualquer caixa, mesmo numa loja atualizada, com as faixas da versão anterior.
+    #[test]
+    fn codigo_da_nota_e_mantido_com_as_faixas_antigas() {
+        let b = Banco::em_memoria().unwrap();
+        crate::faixas::para_testes::faixa_antiga(&b, 1, 99_999);
+        crate::faixas::nova_geracao(&b.conn, "como depois de restaurar um backup").unwrap();
+        assert_eq!(importar_duas_vezes(&b, "4455"), ("4455".into(), None));
+    }
+
+    /// T074 (OPUS-C-1 da auditoria da 0.9.18-dev.3.3.3): o código da nota que o cadastro recusa (aqui, o número num caixa
+    /// copiado, que também não dá código) fica como código antigo da peça, e a reimportação a acha.
+    #[test]
+    fn codigo_recusado_vira_codigo_antigo_e_nao_duplica() {
+        let b = Banco::em_memoria().unwrap();
+        config::gravar(&b.conn, "codigos_bloqueio", crate::faixas::BLOQUEIO_COPIA).unwrap();
+        assert_eq!(importar_duas_vezes(&b, "4455"), (String::new(), Some("4455".into())));
+    }
+
+    /// O código comprido da nota também fica com a peça: até 60 caracteres (o limite da ficha) é o código dela; o que
+    /// passa disso fica como código antigo.
+    #[test]
+    fn codigo_comprido_da_nota_nao_se_perde() {
+        for tamanho in [21, 60] {
+            let codigo = "ROLAMENTO-".repeat(6)[..tamanho].to_string();
+            assert_eq!(importar_duas_vezes(&Banco::em_memoria().unwrap(), &codigo), (codigo, None));
+        }
+        let codigo = "ROLAMENTO-".repeat(7);
+        let (da_peca, antigo) = importar_duas_vezes(&Banco::em_memoria().unwrap(), &codigo);
+        assert!(da_peca.ends_with("-0001"), "{da_peca}");
+        assert_eq!(antigo, Some(codigo));
+        // Dois espaços no meio: a ficha guarda um só, e a mesma nota continua achando a peça.
+        assert_eq!(importar_duas_vezes(&Banco::em_memoria().unwrap(), "AB  123"), ("AB 123".into(), None));
     }
 
     #[test]
@@ -4180,7 +5135,7 @@ mod testes {
         let b = Banco::em_memoria().unwrap();
         let (c, d) = (&b.conn, b.dispositivo.as_str());
         let u = usuarios::criar(c, d, "Maria", "1234", true).unwrap().id;
-        // Loja configurada (como na primeira tela): este caixa tem a faixa 1 a 99.999.
+        // Loja configurada (como na primeira tela).
         crate::faixas::comecar_loja(c).unwrap();
         let pasta = std::env::temp_dir().join(format!("rustinho-importar-{}", tempo::novo_id()));
         std::fs::create_dir_all(pasta.join("sub")).unwrap();

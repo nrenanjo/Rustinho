@@ -45,6 +45,9 @@ permissions:
 env:
   QT_VERSAO: "6.8.3"
   RCLONE_VERSAO: "v1.68.2"
+  # O Laya (025): 138 MB, grande demais para o git. Fica anexado a uma versão própria deste repositório.
+  LAYA_VERSAO: "laya-v1-8000"
+  LAYA_SHA256: "884c7ef635cc757a9a7ea1232937c10f904ce6ab68c913929141c2281d46bdcd"
   RUST_VERSAO: "1.97.0"
   NDK_VERSAO: "26.1.10909125"
   CARGO_TERM_COLOR: always
@@ -92,13 +95,16 @@ jobs:
           st=${PIPESTATUS[0]}
           grep -E "^[a-z_/]+\.rs:[0-9]+:[0-9]+: (warning|error)" clippy.txt | head -40 | while read -r l; do echo "::warning title=clippy::$l"; done
           exit $st
-      - name: Forma do portão e versionCode
+      - name: Forma do portão
         run: |
           python3 -c "import yaml" 2>/dev/null || sudo apt-get install -y python3-yaml
           python3 .github/scripts/conferir_portao.py
-          python3 .github/scripts/versao_android.py --testar
           python3 .github/scripts/testar_portao.py
+          python3 .github/scripts/testar_publicacao.py
           python3 app/testes/listas_alternadas.py
+      - name: versionCode
+        if: inputs.android
+        run: python3 .github/scripts/versao_android.py --testar
 
   # L1/L2: testes do núcleo no Linux, debug e release em paralelo (T112); os de rede em série.
   nucleo-linux:
@@ -285,7 +291,7 @@ jobs:
       - name: Bibliotecas do sistema, mold e tela virtual
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq mold libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 xvfb xdotool imagemagick python3-pil python3-xlib zbar-tools x11-utils > /dev/null
+          sudo apt-get install -y -qq mold libgl1-mesa-dev libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-shape0 libxcb-xinerama0 libxcb-randr0 libxcb-render-util0 libxcb-image0 xvfb xdotool imagemagick python3-pil python3-xlib zbar-tools x11-utils poppler-utils > /dev/null
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
           echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> $GITHUB_ENV
       - name: Qt
@@ -363,6 +369,14 @@ jobs:
             if [ "$nome" = qml_t019_alteracoes ]; then
               limite=1800
             fi
+            # Abre cada janelinha nos quatro visuais e em três tamanhos: 280 casos só no primeiro, a 3 s cada com o computador cheio.
+            if [ "$nome" = qml_024_janelinhas_telas ]; then
+              limite=1800
+            fi
+            # A guia espera o vão, a rolagem e a luz de verdade. Com o núcleo, espera também as senhas e as gravações.
+            case "$nome" in
+              qml_024_guia_no_vao|qml_024_resolver_ali|qml_024_resolver_ali_nucleo) limite=1200 ;;
+            esac
             # A coleta de memória aos poucos do Qt 6.8 derruba o programa: o Rustinho a desliga sozinho (app/cpp/coleta.cpp),
             # e aqui, onde quem abre as telas é o qmltestrunner, vale a mesma proteção. O qml_coleta_do_qt prova justamente ela.
             export QV4_GC_TIMELIMIT=3600000
@@ -410,6 +424,21 @@ jobs:
             echo "::error title=Testes soltos::falharam:$falhou"
             exit 1
           fi
+      - name: Etiquetas e entrega do PDF (shard 1)
+        if: ${{ matrix.shard == 1 && !cancelled() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TMPDIR="$(mktemp -d)"
+          ln -s "$PWD/app" "$TMPDIR/rustinho"
+          g++ -std=c++17 -fPIC -I"$TMPDIR" -I"$QT_ROOT_DIR/include" -I"$QT_ROOT_DIR/include/QtCore" -I"$QT_ROOT_DIR/include/QtGui" \
+            app/testes/etiquetas_oferta.cpp app/cpp/pdf.cpp -L"$QT_ROOT_DIR/lib" -Wl,-rpath,"$QT_ROOT_DIR/lib" \
+            -lQt6Gui -lQt6Core -o "$TMPDIR/etiquetas"
+          QT_QPA_PLATFORM=offscreen timeout 120 "$TMPDIR/etiquetas"
+      - name: Abertura do corretor (shard 1)
+        if: ${{ matrix.shard == 1 && !cancelled() }}
+        shell: bash
+        run: CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}" timeout 120 /usr/bin/python3 -I app/testes/corretor_abertura.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -477,6 +506,11 @@ jobs:
           curl -fsSL -o rclone.zip "https://github.com/rclone/rclone/releases/download/$RCLONE_VERSAO/rclone-$RCLONE_VERSAO-linux-amd64.zip"
           echo "0e6fa18051e67fc600d803a2dcb10ddedb092247fc6eee61be97f64ec080a13c  rclone.zip" | sha256sum -c -
           unzip -q -j rclone.zip '*/rclone' -d AppDir/usr/bin/
+          mkdir -p AppDir/usr/share/rustinho
+          curl -fsSL -o AppDir/usr/share/rustinho/laya.bin "https://github.com/$GITHUB_REPOSITORY/releases/download/$LAYA_VERSAO/laya.bin"
+          echo "$LAYA_SHA256  AppDir/usr/share/rustinho/laya.bin" | sha256sum -c -
+          cp instalador/laya/LICENCA-LAYA.txt AppDir/usr/share/rustinho/
+          cp LICENSE AppDir/usr/share/rustinho/LICENCA.txt
           # Versões fixas (não a "continuous", que muda sozinha); um byte
           # diferente para a montagem (C-11).
           curl -fsSL -o linuxdeploy https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
@@ -521,6 +555,9 @@ jobs:
           qml=$(ls "$r/usr/qml" 2>/dev/null | tr '\n' ' ')
           echo "::notice title=AppImage por dentro::$libs bibliotecas em usr/lib; plataformas: $plataformas; módulos QML: $qml"
           if [ -n "$falta" ]; then echo "::error title=Bibliotecas faltando::$(echo "$falta" | tr '\n' ';')"; exit 1; fi
+          echo "$LAYA_SHA256  $r/usr/share/rustinho/laya.bin" | sha256sum -c - || { echo "::error title=AppImage::sem o arquivo do Laya"; exit 1; }
+          cmp ../instalador/laya/LICENCA-LAYA.txt "$r/usr/share/rustinho/LICENCA-LAYA.txt" || exit 1
+          cmp ../LICENSE "$r/usr/share/rustinho/LICENCA.txt" || exit 1
           cd ..
           export HOME="$RUNNER_TEMP/casa"; mkdir -p "$HOME"
           export RUSTINHO_DADOS="$RUNNER_TEMP/dados-teste"
@@ -634,6 +671,10 @@ jobs:
           if ($hash -ne "812BF76CC02C04CF6327F3683F3D5A88E47D36C39DB84C1A745777496BE7D993") { throw "rclone.zip diferente do esperado: $hash" }
           Expand-Archive rclone.zip -DestinationPath rclone-tmp
           Copy-Item (Get-ChildItem rclone-tmp -Recurse -Filter rclone.exe | Select-Object -First 1).FullName dist\
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:LAYA_VERSAO/laya.bin" -OutFile dist\laya.bin
+          $hash = (Get-FileHash dist\laya.bin -Algorithm SHA256).Hash
+          if ($hash -ne $env:LAYA_SHA256) { throw "laya.bin diferente do esperado: $hash" }
+          Copy-Item instalador\laya\LICENCA-LAYA.txt dist\
           Get-ChildItem dist | Select-Object Name, Length | Format-Table
       # Antes do instalador: o isolamento é conferido numa máquina ainda limpa
       # (o Rustinho instalado deixa %LOCALAPPDATA%\Rustinho, veja o passo dele).
@@ -672,7 +713,8 @@ jobs:
           for ($i = 0; $i -lt 60 -and -not (Test-Path $banco); $i++) { Start-Sleep -Seconds 1 }
           Start-Sleep -Seconds 3
           $vivo = -not $proc.HasExited
-          if ($vivo) { Stop-Process -Id $proc.Id -Force }
+          if (-not $vivo) { throw "O portátil fechou sozinho (código $($proc.ExitCode))." }
+          Stop-Process -Id $proc.Id -Force
           if (-not (Test-Path $banco)) { throw "O portátil não criou o banco em dados\ (o programa abriu? $vivo)" }
           if (Test-Path $instalado) { throw "O portátil criou dados na pasta do Rustinho instalado: $instalado" }
           if (Test-Path $outra) { throw "O portátil usou RUSTINHO_DADOS: $outra" }
@@ -680,6 +722,8 @@ jobs:
           "Isolamento conferido: banco em dados\ da cópia; nada em LOCALAPPDATA\Rustinho nem em RUSTINHO_DADOS." | Out-File -Encoding utf8 saida\isolamento.txt
           $zip = "saida\$nome.zip"
           Compress-Archive -Path $p -DestinationPath $zip -CompressionLevel Optimal
+          python -X utf8 .github/scripts/conferir_portatil.py "$zip"
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao conferir o ZIP portátil" }
           $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$h  $nome.zip" | Out-File -Encoding ascii "saida\$nome.zip.sha256"
           Write-Output "::notice title=ZIP portátil::$nome.zip%0ASHA-256: $h%0ACommit: $env:GITHUB_SHA"

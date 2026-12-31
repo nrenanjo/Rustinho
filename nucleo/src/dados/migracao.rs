@@ -45,7 +45,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::dados::estrutura;
+use crate::dados::{estrutura, protecao::sincronizar_pasta};
 use crate::erro::{Erro, Resultado};
 
 pub(crate) use crate::dados::estrutura::{contagens, referencias};
@@ -134,17 +134,6 @@ fn gravar_estado(caminho_db: &Path, estado: &Estado) -> Resultado<()> {
     std::fs::rename(&tmp, &destino).map_err(|e| erro_io("gravar o estado da atualização", e))?;
     sincronizar_pasta(&pasta_de(caminho_db));
     Ok(())
-}
-
-/// Leva ao disco a lista de arquivos da pasta (renomear/apagar). No Windows
-/// não há como abrir uma pasta para isso; o NTFS registra no próprio diário.
-fn sincronizar_pasta(pasta: &Path) {
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(pasta) {
-        let _ = d.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = pasta;
 }
 
 pub fn ler_estado(caminho_db: &Path) -> Resultado<Option<Estado>> {

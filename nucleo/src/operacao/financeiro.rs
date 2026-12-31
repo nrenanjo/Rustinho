@@ -43,7 +43,11 @@ pub fn saldo(conn: &Connection, conta_id: &str, ate: &str) -> Resultado<i64> {
         "SELECT l.saldo_inicial
               + COALESCE((SELECT SUM(m.valor) FROM movimento_conta m
                            WHERE m.conta_id = l.id AND m.estornado_em IS NULL AND m.data <= ?2), 0)
-              - COALESCE((SELECT SUM(g.valor + g.juros - g.desconto) FROM pagamento g
+              - COALESCE((SELECT SUM(m.valor) FROM movimento_conta m
+                           JOIN saida_estorno_repetido a ON a.entrada_id=m.id AND a.pagamento_id=m.origem_id
+                          WHERE m.conta_id=l.id AND m.origem_tipo='pagamento_estornado'
+                            AND m.estornado_em IS NULL AND a.data<=?2), 0)
+              - COALESCE((SELECT SUM(g.valor + g.juros - g.desconto - g.credito) FROM pagamento g
                            WHERE g.conta_loja_id = l.id AND g.estornado_em IS NULL AND g.data <= ?2), 0)
            FROM conta_loja l WHERE l.id = ?1",
         params![conta_id, ate],
@@ -121,6 +125,26 @@ pub fn salvar_conta(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &
     } else {
         if e.id == "caixa-geral" && !e.ativo {
             return Err(Erro::campo("ativo", "O Caixa geral não pode ser desativado."));
+        }
+        if !e.ativo {
+            let anterior: i64 = conn
+                .query_row("SELECT saldo_inicial FROM conta_loja WHERE id = ?1", [&e.id], |l| l.get(0))
+                .optional()?
+                .ok_or_else(|| Erro::NaoEncontrado("Conta".into()))?;
+            let hoje = fiscal::hoje(conn)?;
+            if saldo(conn, &e.id, &hoje)? != 0 || inicial != anterior {
+                return Err(Erro::campo(
+                    "ativo",
+                    "Transfira o saldo para zerar a conta antes de desativá-la. Mantenha o saldo inicial.",
+                ));
+            }
+            if conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pagamento WHERE conta_loja_id=?1 AND data>?2 AND estornado_em IS NULL)",
+                params![e.id, hoje],
+                |l| l.get::<_, bool>(0),
+            )? {
+                return Err(Erro::campo("ativo", "Há cheque a compensar. Confira os pagamentos antes de desativar."));
+            }
         }
         let n = conn.execute(
             "UPDATE conta_loja SET nome = ?2, tipo = ?3, saldo_inicial = ?4, ativo = ?5, atualizado_em = ?6 WHERE id = ?1",
@@ -285,12 +309,21 @@ pub fn lancar_movimento(
     // E12 (dev.3.3): como em Contas a pagar, a categoria que não existe é
     // recusada (o movimento era gravado sem ela, em silêncio).
     let categoria = if e.categoria_id.is_empty() {
+        if sinal > 0 {
+            return Err(Erro::campo("categoriaId", "Escolha a categoria da entrada."));
+        }
         None
     } else {
         let achada = conn
-            .query_row("SELECT id FROM categoria WHERE id = ?1", [&e.categoria_id], |l| l.get::<_, String>(0))
+            .query_row("SELECT id, tipo FROM categoria WHERE id = ?1", [&e.categoria_id], |l| {
+                Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?))
+            })
             .optional()?;
-        Some(achada.ok_or_else(|| Erro::campo("categoriaId", "Categoria não encontrada."))?)
+        let (id, tipo) = achada.ok_or_else(|| Erro::campo("categoriaId", "Categoria não encontrada."))?;
+        if sinal > 0 && tipo != "receita" {
+            return Err(Erro::campo("categoriaId", "Escolha uma categoria de entrada."));
+        }
+        Some(id)
     };
     let id = tempo::novo_id();
     conn.execute(
@@ -436,6 +469,18 @@ pub fn estornar_movimento(
     if motivo.is_empty() {
         return Err(Erro::campo("motivo", "Diga o motivo do estorno."));
     }
+    // O extrato pode ser o da outra ponta da transferência.
+    let inativa: Option<String> = conn
+        .query_row(
+            "SELECT c.nome FROM movimento_conta m JOIN conta_loja c ON c.id=m.conta_id
+             WHERE (m.id=?1 OR m.grupo=?2) AND c.ativo=0 LIMIT 1",
+            params![id, grupo],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(nome) = inativa {
+        return Err(Erro::validacao(format!("Reative a conta {nome} antes de estornar o movimento.")));
+    }
     let agora = tempo::agora();
     match grupo {
         Some(g) => conn.execute(
@@ -493,6 +538,10 @@ pub struct Extrato {
 
 /// Extrato da conta, mais novo primeiro (até `limite` linhas).
 pub fn extrato(conn: &Connection, conta_id: &str, limite: i64) -> Resultado<Extrato> {
+    extrato_de(conn, conta_id, limite, None)
+}
+
+fn extrato_de(conn: &Connection, conta_id: &str, limite: i64, apenas: Option<&str>) -> Resultado<Extrato> {
     let conta = contas(conn, true)?
         .into_iter()
         .find(|c| c.id == conta_id)
@@ -503,12 +552,19 @@ pub fn extrato(conn: &Connection, conta_id: &str, limite: i64) -> Resultado<Extr
     let mut c = conn.prepare(
         "SELECT * FROM (
             SELECT m.id, 'movimento', m.tipo, m.data, m.descricao, COALESCE(g.nome, ''), m.valor,
-                   m.estornado_em IS NOT NULL, m.motivo_estorno, m.criado_em, ''
+                   m.estornado_em IS NOT NULL, m.motivo_estorno, m.criado_em,
+                   COALESCE((SELECT p.conta_pagar_id FROM pagamento p WHERE m.origem_tipo='pagamento_estornado' AND p.id=m.origem_id),'')
               FROM movimento_conta m LEFT JOIN categoria g ON g.id = m.categoria_id
              WHERE m.conta_id = ?1
             UNION ALL
+            SELECT 'acerto:'||m.id, 'acerto', 'Acerto de entrada repetida', a.data, 'Acerto de entrada repetida',
+                   '', -m.valor, 0, '', a.quando, p.conta_pagar_id
+              FROM movimento_conta m JOIN saida_estorno_repetido a ON a.entrada_id=m.id AND a.pagamento_id=m.origem_id
+              JOIN pagamento p ON p.id=a.pagamento_id
+             WHERE m.conta_id=?1 AND m.origem_tipo='pagamento_estornado' AND m.estornado_em IS NULL
+            UNION ALL
             SELECT p.id, 'pagamento', p.forma, p.data, c.descricao || CASE WHEN c.parcelas > 1 THEN ' · ' || c.parcela || '/' || c.parcelas ELSE '' END,
-                   COALESCE(g.nome, ''), -(p.valor + p.juros - p.desconto),
+                   COALESCE(g.nome, ''), -(p.valor + p.juros - p.desconto - p.credito),
                    p.estornado_em IS NOT NULL, p.motivo_estorno, p.criado_em, c.id
               FROM pagamento p JOIN conta_pagar c ON c.id = p.conta_pagar_id
               LEFT JOIN categoria g ON g.id = c.categoria_id
@@ -516,7 +572,7 @@ pub fn extrato(conn: &Connection, conta_id: &str, limite: i64) -> Resultado<Extr
          ) ORDER BY 4, 1",
     )?;
     #[allow(clippy::type_complexity)]
-    let todas: Vec<(String, String, String, String, String, String, i64, bool, String, String, String)> = c
+    let mut todas: Vec<(String, String, String, String, String, String, i64, bool, String, String, String)> = c
         .query_map([conta_id], |l| {
             Ok((
                 l.get(0)?,
@@ -533,6 +589,34 @@ pub fn extrato(conn: &Connection, conta_id: &str, limite: i64) -> Resultado<Extr
             ))
         })?
         .collect::<Result<_, _>>()?;
+    // Agrupar antes do saldo acumulado e do limite. Não expor id, forma, motivo ou horário.
+    let ocultas = pagar::comissoes_de_outros(conn, apenas)?;
+    if !ocultas.is_empty() {
+        let mut dias = BTreeMap::<(String, bool), i64>::new();
+        todas.retain(|l| {
+            if !ocultas.contains_key(&l.10) {
+                return true;
+            }
+            *dias.entry((l.3.clone(), l.7)).or_default() += l.6;
+            false
+        });
+        for ((dia, estornado), v) in dias {
+            todas.push((
+                String::new(),
+                "resumo".into(),
+                "Comissões".into(),
+                dia,
+                "Comissões do dia".into(),
+                "Comissões".into(),
+                v,
+                estornado,
+                String::new(),
+                String::new(),
+                String::new(),
+            ));
+        }
+        todas.sort_by(|a, b| a.3.cmp(&b.3).then_with(|| a.0.cmp(&b.0)));
+    }
     let mut corrente = inicial;
     let mut linhas = Vec::new();
     for (id, origem, tipo, data, descricao, categoria, valor, estornado, motivo, _criado, conta_pagar_id) in todas {
@@ -594,7 +678,9 @@ pub struct Resumo {
 }
 
 pub fn resumo(conn: &Connection) -> Resultado<Resumo> {
-    let total = numeros::soma(contas(conn, false)?.iter().map(|c| c.v_saldo))?;
+    // A conta zerada e desativada pode receber um movimento de outro
+    // computador após a sincronização. Esse dinheiro ainda é da loja.
+    let total = numeros::soma(contas(conn, true)?.iter().map(|c| c.v_saldo))?;
     let p = pagar::painel(conn, "", "nenhuma")?;
     Ok(Resumo {
         saldo_contas: numeros::escrever_dinheiro(total),
@@ -637,6 +723,8 @@ pub struct Fluxo {
     pub atrasado_receber: String,
     pub atrasado_pagar: String,
     pub previsto: Vec<DiaFluxo>,
+    pub a_receber: String,
+    pub a_pagar: String,
     pub saldo_previsto: String,
     pub saldo_previsto_negativo: bool,
 }
@@ -672,6 +760,20 @@ fn consultar(conn: &Connection, sql: &str, de: &str, ate: &str) -> Resultado<Vec
 /// Fluxo de caixa: o que aconteceu de `de` a `ate` e o previsto para os
 /// próximos `dias` dias.
 pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Fluxo> {
+    fluxo_de(conn, de, ate, dias, None)
+}
+
+fn fluxo_de(conn: &Connection, de: &str, ate: &str, dias: i64, apenas: Option<&str>) -> Resultado<Fluxo> {
+    let ocultas = pagar::comissoes_de_outros(conn, apenas)?;
+    let consultar_contas = |sql: &str, inicio: &str, fim: &str| -> Resultado<Vec<(String, i64, String)>> {
+        let mut c = conn.prepare(sql)?;
+        let linhas = c.query_map(params![inicio, fim], |l| {
+            let id: String = l.get(3)?;
+            let texto = if ocultas.contains_key(&id) { "Comissões do dia".into() } else { l.get(2)? };
+            Ok((l.get(0)?, l.get(1)?, texto))
+        })?;
+        Ok(linhas.collect::<Result<_, _>>()?)
+    };
     let hoje = fiscal::hoje(conn)?;
     let de = fiscal::ler_data(de).map_err(|m| Erro::campo("de", m))?.unwrap_or_else(|| format!("{}-01", &hoje[..7]));
     let ate = fiscal::ler_data(ate).map_err(|m| Erro::campo("ate", m))?.unwrap_or(hoje.clone());
@@ -718,7 +820,12 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
     for (data, valor, d) in consultar(
         conn,
         "SELECT date(criado_em, 'localtime'), valor, 'Crediário recebido' FROM recebimento
-          WHERE estornado_em IS NULL AND forma <> 'cheque' AND date(criado_em, 'localtime') BETWEEN ?1 AND ?2",
+          WHERE (estornado_em IS NULL OR estornado_apos_fechar=1) AND forma <> 'cheque'
+            AND date(criado_em, 'localtime') BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT date(estornado_em, 'localtime'), -valor, 'Recebimento estornado depois do fechamento'
+           FROM recebimento WHERE estornado_apos_fechar=1 AND forma <> 'cheque'
+            AND date(estornado_em, 'localtime') BETWEEN ?1 AND ?2",
         &de,
         &ate,
     )? {
@@ -726,8 +833,20 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
     }
     for (data, valor, d) in consultar(
         conn,
-        "SELECT date(criado_em, 'localtime'), -(dinheiro + pix), 'Devolução a cliente' FROM devolucao
-          WHERE cancelado_em IS NULL AND dinheiro + pix > 0 AND date(criado_em, 'localtime') BETWEEN ?1 AND ?2",
+        "SELECT date(quando,'localtime'), -valor, 'Diferença devolvida na ordem de serviço' FROM ordem_acerto
+          WHERE forma IN ('dinheiro','pix') AND date(quando,'localtime') BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT date(conferido_em,'localtime'),valor,'Estorno da devolução repetida na ordem de serviço'
+           FROM ordem_acerto WHERE situacao='estornado' AND forma IN ('dinheiro','pix')
+            AND date(conferido_em,'localtime') BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT date(criado_em, 'localtime'), -(dinheiro + pix), 'Devolução a cliente' FROM devolucao
+          WHERE (cancelado_em IS NULL OR desfeita_apos_fechar=1) AND dinheiro + pix > 0
+            AND date(criado_em, 'localtime') BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT date(cancelado_em, 'localtime'), dinheiro + pix, 'Devolução desfeita depois do fechamento'
+           FROM devolucao WHERE desfeita_apos_fechar=1 AND dinheiro + pix > 0
+            AND date(cancelado_em, 'localtime') BETWEEN ?1 AND ?2",
         &de,
         &ate,
     )? {
@@ -738,8 +857,21 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
         // E01: o cheque repassado sai daqui (não mexe em conta da loja); o
         // depositado sai do movimento do depósito, no dia dele (abaixo), e não
         // some quando o cheque é devolvido depois.
-        "SELECT date(situacao_em, 'localtime'), valor, 'Cheque repassado'
-           FROM cheque WHERE situacao = 'repassado' AND date(situacao_em, 'localtime') BETWEEN ?1 AND ?2",
+        "WITH historico AS (
+             SELECT r.* FROM repasse_desfeito r
+              LEFT JOIN caixa_sessao s ON s.id=r.aguarda_fechamento
+             WHERE NOT EXISTS(SELECT 1 FROM escolha_deposito_anulada a WHERE a.id=r.escolha_deposito_id)
+               AND (r.aguarda_fechamento IS NULL OR
+                   (s.fechado_em IS NOT NULL AND NOT EXISTS (
+                     SELECT 1 FROM json_each(s.repasses_desfeitos_em_aberto) j WHERE j.value=r.id))))
+         SELECT date(situacao_em, 'localtime'), valor, 'Cheque repassado'
+           FROM cheque WHERE situacao = 'repassado' AND repasse_id IS NULL AND date(situacao_em, 'localtime') BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT date(repassado_em,'localtime'), valor, 'Cheque repassado'
+           FROM historico WHERE date(repassado_em,'localtime') BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT date(desfeito_em,'localtime'), -valor, 'Repasse de cheque desfeito'
+           FROM historico WHERE date(desfeito_em,'localtime') BETWEEN ?1 AND ?2",
         &de,
         &ate,
     )? {
@@ -755,10 +887,10 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
     )? {
         somar(&mut real, data, valor, d);
     }
-    for (data, valor, d) in consultar(
-        conn,
-        "SELECT g.data, -(g.valor + g.juros - g.desconto), c.descricao FROM pagamento g JOIN conta_pagar c ON c.id = g.conta_pagar_id
-          WHERE g.estornado_em IS NULL AND g.data BETWEEN ?1 AND ?2 AND g.data <= date('now', 'localtime')",
+    for (data, valor, d) in consultar_contas(
+        "SELECT g.data, -(g.valor + g.juros - g.desconto - g.credito), c.descricao,c.id FROM pagamento g JOIN conta_pagar c ON c.id = g.conta_pagar_id
+          WHERE g.estornado_em IS NULL AND g.repasse_id IS NULL AND g.forma<>'credito_fornecedor'
+          AND g.data BETWEEN ?1 AND ?2 AND g.data <= date('now', 'localtime')",
         &de,
         &ate,
     )? {
@@ -788,11 +920,13 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
     realizado.reverse();
 
     // ---- Previsto ----
-    let saldo_hoje = numeros::soma(contas(conn, false)?.iter().map(|c| c.v_saldo))?;
+    let saldo_hoje = numeros::soma(contas(conn, true)?.iter().map(|c| c.v_saldo))?;
     let fim = iso(ler_iso(&hoje)? + Duration::days(dias.clamp(1, 180)));
     let (atr_receber, atr_pagar): (i64, i64) = (
         conn.query_row(
-            "SELECT COALESCE(SUM(valor - pago), 0) FROM conta_receber_saldo WHERE cancelado_em IS NULL AND valor > pago AND vencimento < ?1",
+            "SELECT COALESCE(SUM(valor - pago), 0) +
+                (SELECT COALESCE(SUM(valor), 0) FROM cheque WHERE situacao='carteira' AND bom_para < ?1)
+             FROM conta_receber_saldo WHERE cancelado_em IS NULL AND valor > pago AND vencimento < ?1",
             [&hoje],
             |l| l.get(0),
         )?,
@@ -820,9 +954,8 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
     )? {
         somar(&mut prev, data, valor, d);
     }
-    for (data, valor, d) in consultar(
-        conn,
-        "SELECT vencimento, -(valor - pago), descricao FROM conta_pagar_saldo
+    for (data, valor, d) in consultar_contas(
+        "SELECT vencimento, -(valor - pago), descricao,id FROM conta_pagar_saldo
           WHERE cancelado_em IS NULL AND valor > pago AND vencimento BETWEEN ?1 AND ?2",
         &hoje,
         &fim,
@@ -830,9 +963,8 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
         somar(&mut prev, data, valor, d);
     }
     // Cheques que a loja passou com "bom para" no futuro: saem no dia.
-    for (data, valor, d) in consultar(
-        conn,
-        "SELECT g.data, -(g.valor + g.juros - g.desconto), 'Cheque nº ' || g.cheque_numero || ' · ' || c.descricao
+    for (data, valor, d) in consultar_contas(
+        "SELECT g.data, -(g.valor + g.juros - g.desconto - g.credito), 'Cheque nº ' || g.cheque_numero || ' · ' || c.descricao,c.id
            FROM pagamento g JOIN conta_pagar c ON c.id = g.conta_pagar_id
           WHERE g.estornado_em IS NULL AND g.data > ?1 AND g.data <= ?2",
         &hoje,
@@ -871,6 +1003,8 @@ pub fn fluxo(conn: &Connection, de: &str, ate: &str, dias: i64) -> Resultado<Flu
         atrasado_receber: numeros::escrever_dinheiro(atr_receber),
         atrasado_pagar: numeros::escrever_dinheiro(atr_pagar),
         previsto,
+        a_receber: numeros::escrever_dinheiro(numeros::soma(prev.values().map(|v| v.0))?),
+        a_pagar: numeros::escrever_dinheiro(numeros::soma(prev.values().map(|v| v.1))?),
         saldo_previsto: numeros::escrever_dinheiro(corrente),
         saldo_previsto_negativo: corrente < 0,
     })
@@ -888,11 +1022,12 @@ pub use comandos::COMANDOS;
 /// Os comandos do financeiro: contas da loja, categorias e fluxo de caixa (etapa 3 da modularização: vieram do `match` do
 /// `api.rs` sem mudar nome, entrada, resposta nem permissão).
 mod comandos {
+    use rusqlite::{params, OptionalExtension};
     use serde::Deserialize;
     use serde_json::{json, Value};
 
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Estorno, Filtro, Id, Pedido, Periodo};
-    use crate::erro::Resultado;
+    use crate::erro::{Erro, Resultado};
     use crate::{caixa, financeiro, numeros, pagar};
 
     pub const COMANDOS: &[Comando] = &[
@@ -938,8 +1073,9 @@ mod comandos {
     }
 
     fn conta_loja_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: financeiro::ContaEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "conta_loja_salvar", &dados)?;
+        let d: financeiro::ContaEntrada = ler(dados)?;
         let id = financeiro::salvar_conta(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = json!(id);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -949,12 +1085,14 @@ mod comandos {
 
     fn conta_loja_extrato(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Id = ler(dados)?;
-        Ok(json!(financeiro::extrato(p.conn, &d.id, 500)?))
+        let apenas = (!p.pode_ler("financeiro_comissoes")?).then_some(p.usuario_id);
+        Ok(json!(financeiro::extrato_de(p.conn, &d.id, 500, apenas)?))
     }
 
     fn movimento_lancar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: financeiro::MovimentoEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "movimento_lancar", &dados)?;
+        let d: financeiro::MovimentoEntrada = ler(dados)?;
         financeiro::lancar_movimento(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -963,8 +1101,9 @@ mod comandos {
     }
 
     fn movimento_estornar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Estorno = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "movimento_estornar", &dados)?;
+        let d: Estorno = ler(dados)?;
         financeiro::estornar_movimento(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -973,8 +1112,9 @@ mod comandos {
     }
 
     fn transferir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: financeiro::TransferenciaEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "transferir", &dados)?;
+        let d: financeiro::TransferenciaEntrada = ler(dados)?;
         financeiro::transferir(&tx, p.disp, p.usuario_id, &d)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -996,8 +1136,29 @@ mod comandos {
     }
 
     fn categoria_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: financeiro::CategoriaEntrada = ler(dados)?;
+        let visto = dados["nomeVisto"].as_str().map(str::to_owned);
+        let mudar_ativo = dados.get("ativo").is_some();
+        let mut d: financeiro::CategoriaEntrada = ler(dados.clone())?;
         let tx = p.conn.transaction()?;
+        let rascunho = if dados.get("trabalhoId").is_some() {
+            Some(crate::recuperacao::janelinha_para_salvar(&tx, p.disp, p.usuario_id, "categoria_salvar", &dados)?)
+        } else {
+            None
+        };
+        if !d.id.is_empty() {
+            let atual = tx
+                .query_row(
+                    "SELECT ativo FROM categoria WHERE id=?1 AND nome=?2 AND tipo=?3",
+                    params![d.id, visto, d.tipo],
+                    |l| l.get(0),
+                )
+                .optional()?
+                .ok_or_else(|| Erro::campo("nomeVisto", "A categoria mudou. Confira o nome antes de salvar."))?;
+            // Um novo nome não desfaz a ativação ou desativação feita em outro caixa.
+            if !mudar_ativo {
+                d.ativo = atual;
+            }
+        }
         let id = financeiro::salvar_categoria(&tx, &d)?;
         // E10 (6.5): a categoria salva (nova ou mudada) entra na auditoria.
         crate::auditoria::registrar(
@@ -1009,7 +1170,50 @@ mod comandos {
             &id,
             &[format!("Categoria \"{}\" ({}){}", d.nome.trim(), d.tipo.trim(), if d.ativo { "" } else { ", inativa" })],
         )?;
-        let resposta = json!(id);
+        let resposta = if let Some(mut t) = rascunho {
+            use crate::recuperacao::{concluir_meu, guardar, GuardarEntrada};
+            let erro = || Erro::campo("trabalhoId", "Confira o rascunho das categorias antes de salvar.");
+            if d.tipo != "despesa" || !t.estado["nova"].is_string() {
+                return Err(erro());
+            }
+            if d.id.is_empty() {
+                if !d.ativo || t.estado["nova"] != d.nome || t.estado["chaveNova"] != dados["chaveOperacao"] {
+                    return Err(erro());
+                }
+                t.estado["nova"] = json!("");
+                t.estado["chaveNova"] = json!("");
+            }
+            let edicoes = t.estado.get_mut("edicoes").and_then(Value::as_object_mut).ok_or_else(erro)?;
+            if !d.id.is_empty() {
+                let mut confirmada = json!({"nome": d.nome, "nomeVisto": visto});
+                if mudar_ativo {
+                    confirmada["ativo"] = json!(d.ativo);
+                }
+                if edicoes.remove(&d.id) != Some(confirmada) {
+                    return Err(erro());
+                }
+            }
+            let r = t.resumo;
+            let restante = if edicoes.is_empty() && t.estado["nova"] == "" {
+                concluir_meu(&tx, p.disp, p.usuario_id, &r.id, &r.tipo, &r.alvo_id)?;
+                None
+            } else {
+                let entrada = GuardarEntrada {
+                    id: r.id,
+                    tipo: r.tipo,
+                    alvo_id: r.alvo_id,
+                    titulo: r.titulo,
+                    resumo_esperado: Some(r.resumo_sha256),
+                    estado: t.estado,
+                    percurso: t.percurso,
+                    ..Default::default()
+                };
+                Some(guardar(&tx, p.disp, p.usuario_id, entrada)?)
+            };
+            json!({"id": id, "rascunho": restante})
+        } else {
+            json!(id)
+        };
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
         Ok(resposta)
@@ -1017,7 +1221,8 @@ mod comandos {
 
     fn fluxo_caixa(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Periodo = ler(dados)?;
-        Ok(json!(financeiro::fluxo(p.conn, &d.de, &d.ate, d.dias.unwrap_or(30))?))
+        let apenas = (!p.pode_ler("financeiro_comissoes")?).then_some(p.usuario_id);
+        Ok(json!(financeiro::fluxo_de(p.conn, &d.de, &d.ate, d.dias.unwrap_or(30), apenas)?))
     }
 
     fn pagar_formas(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
@@ -1269,6 +1474,7 @@ mod testes {
         )
         .unwrap();
         let conta = &ids[0];
+        assert!(!pagar::veio_de_comissao(c, conta).unwrap());
         let p = pagar::painel(c, "aluguel", "abertas").unwrap();
         assert_eq!((p.vence_hoje.as_str(), p.parcelas.len(), p.parcelas[0].situacao.as_str()), ("1.500,00", 1, "hoje"));
         assert_eq!(p.parcelas[0].categoria, "Aluguel");
@@ -1322,6 +1528,7 @@ mod testes {
         let f = fluxo(c, "", "", 30).unwrap();
         assert_eq!(f.previsto.len(), 1);
         assert_eq!(f.previsto[0].saidas, "1.000,00");
+        assert_eq!((f.a_receber.as_str(), f.a_pagar.as_str()), ("0,00", "1.000,00"));
         assert_eq!(f.saldo_previsto, "-500,00");
         // data no futuro só no cheque
         let mut futuro = pg("1", "", "pix", &l.banco);
@@ -1493,7 +1700,9 @@ mod testes {
         assert_eq!(caixa::resumo(c, &s.id).unwrap().esperado, "0,00");
         // fluxo: o cheque conta quando o dinheiro chega
         assert!(fluxo(c, "", "", 90).unwrap().realizado.is_empty());
-        assert_eq!(fluxo(c, "", "", 90).unwrap().previsto.len(), 3);
+        let previsao = fluxo(c, "", "", 90).unwrap();
+        assert_eq!(previsao.previsto.len(), 3);
+        assert_eq!((previsao.a_receber.as_str(), previsao.a_pagar.as_str()), ("300,00", "0,00"));
 
         // deposita o 1º; desfaz; deposita de novo
         let primeiro = p.cheques[0].id.clone();
@@ -1503,6 +1712,7 @@ mod testes {
         assert_eq!(saldo_de(&l, &l.banco), "1.000,00");
         cheques::depositar(c, d, u, &primeiro, &l.banco).unwrap();
         assert_eq!(fluxo(c, "", "", 90).unwrap().realizado[0].entradas, "100,00");
+        assert_eq!(fluxo(c, "", "", 90).unwrap().a_receber, "200,00");
         // venda com cheque depositado não se cancela
         assert!(vendas::cancelar(c, d, u, &v, "desistiu").unwrap_err().to_string().contains("depositado"));
         // devolvido: sai do banco e vira dívida
@@ -1515,6 +1725,16 @@ mod testes {
         cheques::repassar(c, d, u, &segundo, "Distribuidora X").unwrap();
         assert_eq!(cheques::painel(c, "", "carteira").unwrap().cheques.len(), 1);
         assert_eq!(cheques::painel(c, "", "todos").unwrap().cheques.len(), 3);
+        // Repassado na dev.3: sem registro do repasse, volta para a carteira do mesmo jeito.
+        c.execute("DELETE FROM repasse_cheque WHERE cheque_id=?1", [&segundo]).unwrap();
+        // Com o registro ainda a caminho de outro caixa, espera.
+        assert!(cheques::desfazer(c, d, u, &segundo).unwrap_err().to_string().contains("O repasse mudou"));
+        c.execute("UPDATE cheque SET uso_repasse=NULL,sessao_repasse=NULL,caixa_repasse=NULL WHERE id=?1", [&segundo])
+            .unwrap();
+        cheques::desfazer(c, d, u, &segundo).unwrap();
+        assert_eq!(cheques::painel(c, "", "carteira").unwrap().cheques.len(), 2);
+        cheques::repassar(c, d, u, &segundo, "Distribuidora X").unwrap();
+        assert_eq!(cheques::painel(c, "", "carteira").unwrap().cheques.len(), 1);
 
         // crediário pago com cheque: estorno cancela o cheque
         let r = ReceberEntrada {
@@ -1633,6 +1853,7 @@ mod testes {
     #[test]
     fn comissao_do_periodo() {
         let l = loja();
+        crate::config::gravar(&l.b.conn, "desconto_peca", "1000").unwrap();
         let (c, d, u) = (&l.b.conn, &l.b.dispositivo, &l.u);
         usuarios::definir_comissao(c, u, "5").unwrap();
         // uma peça com comissão própria de 10%
@@ -1667,6 +1888,7 @@ mod testes {
         assert!(comissoes::fechar(c, d, u, u, &ontem, &ontem, "").unwrap_err().to_string().contains("já foi fechada"));
         let p = pagar::painel(c, "comissao", "abertas").unwrap();
         assert_eq!((p.parcelas[0].valor.as_str(), p.parcelas[0].categoria.as_str()), ("22,50", "Comissões"));
+        assert!(pagar::veio_de_comissao(c, &p.parcelas[0].id).unwrap());
         let r = comissoes::relatorio(c, &ontem, &ontem).unwrap();
         assert!(!r.vendedores[0].ja_fechado.is_empty());
         comissoes::reabrir(c, d, u, &r.fechamentos[0].id).unwrap();
@@ -1692,6 +1914,7 @@ mod testes {
     #[test]
     fn comissao_com_desconto_no_item_nao_desconta_duas_vezes() {
         let l = loja();
+        crate::config::gravar(&l.b.conn, "desconto_peca", "4000").unwrap();
         let (c, d, u) = (&l.b.conn, &l.b.dispositivo, &l.u);
         usuarios::definir_comissao(c, u, "10").unwrap();
         let mut f = produtos::ficha_nova(c).unwrap();
