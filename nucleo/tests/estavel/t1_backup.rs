@@ -104,9 +104,18 @@ fn t1_1_restaurar_em_outra_pasta_confere_tudo() {
     assert!(d.is_empty(), "o restaurado não é igual à origem:\n{}", d.join("\n"));
     assert_eq!(config_da_loja(&b), config_a, "configurações da loja");
     let telas_b = telas(&mut b, &p);
-    for ((nome, va), (_, vb)) in telas_a.iter().zip(telas_b.iter()) {
+    let mut em_dinheiro = 0;
+    for ((nome, mut va), (_, mut vb)) in telas_a.into_iter().zip(telas_b) {
+        // De onde sai o dinheiro de um cancelamento depende do computador: na origem, da gaveta aberta ali; no novo, que
+        // não tem caixa aberto, do Caixa geral. O resto da venda é igual.
+        if let Some(origem) = va.as_object_mut().and_then(|v| v.remove("origemDinheiro")) {
+            assert_eq!(origem, "aqui", "{nome}");
+            assert_eq!(vb.as_object_mut().unwrap().remove("origemDinheiro"), Some(json!("geral")), "{nome}");
+            em_dinheiro += 1;
+        }
         assert_eq!(va, vb, "a tela {nome} mostra outra coisa depois de restaurar");
     }
+    assert!(em_dinheiro > 0, "nenhuma venda em dinheiro na comparação");
 
     // A origem não mudou: o backup e os dados de A continuam os mesmos.
     assert_eq!(marca_do_arquivo(&arquivo), marca_backup, "o arquivo do backup foi alterado");

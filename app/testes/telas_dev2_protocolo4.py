@@ -24,7 +24,9 @@ Loja na tela (o gerente aprova; o caixa novo é o núcleo):
       ou readmissão;
   P6  M-28: a senha nova do gerente com 3 caracteres é recusada, com a
       recomendação de uma senha maior, e com 4 a troca dá certo;
-  P7  nenhum TypeError/ReferenceError nos registros.
+  P7  nenhum TypeError/ReferenceError nos registros;
+  P8  retirada do cargo com outro caixa desligado, confirmação na volta e
+      recusa da senha de quem virou caixa ao consultar a comissão de outra pessoa.
 
 O que isto NÃO prova: o QR lido por uma câmera (o celular está fora do escopo),
 nem o Windows (CI), nem dois Rustinhos de verdade ao mesmo tempo (as duas
@@ -105,6 +107,9 @@ def trazer_a_vista(rr, texto, comeca=False):
         if not pos:
             return False
         x, y = pos[0]
+        # 0.9.20: o vão dos avisos esconde uma parte da tela, e a pessoa os fecha.
+        if base.atras_dos_avisos(ts, x, y) and rr.fechar_avisos():
+            continue
         if 90 < y < altura - 70:
             return True
         # 016 (bateria tel78a, 10/12): os botões do topo (TopoComSeta, item 5) ficam na faixa do título, acima de
@@ -118,25 +123,66 @@ def trazer_a_vista(rr, texto, comeca=False):
     return False
 
 
+def abrir_assunto_caixas(rr, assunto):
+    """As abas ficam fixas e podem cobrir o link mesmo dentro da janela."""
+    esperar(rr, lambda t: assunto in textos_limpos(t))
+    for _ in range(15):
+        t = rr.textos_para_clicar()
+        area = u.geos(t).get("rolagemDasConfiguracoes")
+        ponto = next(((x, y) for x, y, s in t if s == assunto), None)
+        if not area or not ponto:
+            return False
+        x, y = ponto
+        if base.atras_dos_avisos(t, x, y) and rr.fechar_avisos():
+            continue
+        if not any(s == f"RECORTE:{x},{y}" for _, _, s in t):
+            return rr.clicar(assunto)
+        px, py = rr.ponto(x, area[1] + area[3] // 2)
+        base.xdo("mousemove", str(px), str(py), "click", "--repeat", "2", "4" if y < area[1] else "5")
+        time.sleep(0.5)
+    return False
+
+
 def clicar_ultimo(rr, texto):
     """Clica no último texto igual (o de cima de tudo: o botão da janelinha aberta)."""
-    achados = [(x, y) for x, y, t in rr.textos() if base.simples(t) == base.simples(texto)]
+    ts = rr.textos_para_clicar()
+    achados = [(x, y) for x, y, t in ts if base.simples(t) == base.simples(texto)]
     if not achados:
         return False
+    if base.atras_dos_avisos(ts, *achados[-1]) and rr.fechar_avisos():
+        return clicar_ultimo(rr, texto)
     px, py = rr.ponto(*achados[-1])
     base.xdo("mousemove", str(px), str(py), "click", "1")
     return True
 
 
 def clicar_abaixo(rr, rotulo, dy=30):
-    """Clica no campo logo abaixo do rótulo (o campo de senha não tem dica)."""
-    posicoes = [(x, y) for x, y, t in rr.textos() if base.simples(t) == base.simples(rotulo)]
-    if not posicoes:
+    """Só autoriza a digitação se o editor deste rótulo ficou com o foco."""
+    def alvo(textos):
+        posicoes = [(x, y) for x, y, t in textos if base.simples(t) == base.simples(rotulo)]
+        if not posicoes:
+            return None
+        x, y = posicoes[-1]
+        _, _, largura, altura = tema.janela_do_rustinho()
+        if not (0 <= x < largura and 0 <= y + dy < altura):
+            return None
+        if any(t == f"RECORTE:{x},{y}" for _, _, t in textos):
+            return None
+        return x, y + dy
+
+    ponto = alvo(rr.textos())
+    if not ponto and trazer_a_vista(rr, rotulo):
+        ponto = alvo(rr.textos())
+    if not ponto:
         return False
-    x, y = posicoes[-1]
-    px, py = rr.ponto(x, y + dy)
+    px, py = rr.ponto(*ponto)
     base.xdo("mousemove", str(px), str(py), "click", "1")
-    return True
+
+    def recebeu_foco(textos):
+        pos = alvo(textos)
+        return pos is not None and (pos[0], pos[1] - dy, "TESTE_ROTULO_COM_FOCO") in textos
+
+    return recebeu_foco(esperar(rr, recebeu_foco, 2))
 
 
 def digitar(texto):
@@ -168,8 +214,8 @@ def caixa_novo_na_tela(fotos, logs, conferir):
     try:
         rr = u.Rustinho(novo, "TelaInicio", {}, fotos, "p1_caixa_novo")
         logs.append(rr.saida)
-        t = esperar(rr, lambda x: any(base.simples(tx).startswith("ja uso o rustinho") for tx in textos_limpos(x)))
-        if not rr.clicar("Já uso o Rustinho", comeca=True):
+        t = esperar(rr, lambda x: any(base.simples(tx).startswith("juntar este computador") for tx in textos_limpos(x)))
+        if not rr.clicar("Juntar este computador", comeca=True):
             conferir("P1", "Juntar mostra o código e não pede a senha da rede", False,
                      f"não medido: sem as boas-vindas (veja {rr.saida})")
             return
@@ -221,6 +267,24 @@ def caixa_novo_na_tela(fotos, logs, conferir):
         shutil.rmtree(novo, ignore_errors=True)
 
 
+def preencher_primeira_loja(rr, nome_loja):
+    """O Enter acompanha o formulário, inclusive quando o próximo campo precisa rolar."""
+    t = esperar(rr, lambda x: tem_texto(x, "Nome da loja"), 30)
+    if not tem_texto(t, "Nome da loja") or not clicar_abaixo(rr, "Nome da loja"):
+        raise RuntimeError("a tela de boas-vindas não abriu para criar a loja")
+    for valor in (nome_loja, "", "Ana", base.SENHA["Ana"], base.SENHA["Ana"]):
+        if valor:
+            digitar(valor)
+        base.xdo("key", "Return")
+        time.sleep(0.45)
+
+
+def inicio_com_ana(textos):
+    # A saudação e o nome são dois textos, inclusive quando o nome fica embaixo.
+    rotulos = {base.simples(tx) for tx in textos_limpos(textos)}
+    return "ana" in rotulos and bool(rotulos & {"bom dia,", "boa tarde,", "boa noite,"})
+
+
 def preparar_loja_pela_tela(loja, fotos, logs):
     """Cria a fixture pelo mesmo binário/runtime que será testado.
 
@@ -231,24 +295,13 @@ def preparar_loja_pela_tela(loja, fotos, logs):
     rr = u.Rustinho(loja, "TelaInicio", {}, fotos, "p3_criar_loja")
     logs.append(rr.saida)
     try:
-        t = esperar(rr, lambda x: tem_texto(x, "Nome da loja"), 30)
-        if not tem_texto(t, "Nome da loja"):
-            raise RuntimeError("a tela de boas-vindas não abriu para criar a loja")
-        for rotulo, valor in (("Nome da loja", "Loja do Gerente"),
-                              ("Seu nome", "Ana"),
-                              ("Senha", "12345678"),
-                              ("Repita a senha", "12345678")):
-            if not clicar_abaixo(rr, rotulo):
-                raise RuntimeError(f"campo de criação não encontrado: {rotulo}")
-            digitar(valor)
-        trazer_a_vista(rr, "Começar")
-        if not rr.clicar("Começar"):
-            raise RuntimeError("botão Começar não encontrado")
-        def inicio_com_ana(textos):
-            return any(base.simples(tx).startswith(("bom dia, ana", "boa tarde, ana", "boa noite, ana"))
-                       for tx in textos_limpos(textos))
-        t = esperar(rr, inicio_com_ana, 30)
-        if not inicio_com_ana(t):
+        preencher_primeira_loja(rr, "Loja do Gerente")
+        t = esperar(rr, lambda x: tem_texto(x, "Anotei"), 40)
+        if not tem_texto(t, "Anotei") or not rr.clicar("Anotei"):
+            raise RuntimeError("não apareceu a confirmação do código da loja")
+        # 0.9.20: a saudação fica à vista em volta do vão. O "Anotei" valeu quando a janelinha do código sai da tela.
+        t = esperar(rr, lambda x: inicio_com_ana(x) and not tem_texto(x, "Anotei"), 30)
+        if not inicio_com_ana(t) or tem_texto(t, "Anotei"):
             raise RuntimeError("a criação da loja não chegou ao Início com Ana")
     finally:
         rr.fechar()
@@ -262,21 +315,31 @@ def preparar_loja_pela_tela(loja, fotos, logs):
             raise RuntimeError("a seção de caixas não abriu após restaurar a sessão local")
         if not rr.clicar("Trocar dados com os outros caixas"):
             raise RuntimeError("controle para ligar a troca não encontrado")
+        # 0.9.20: marcar abre o vão com "Não salvo", e o clique dado enquanto a tela se parte é descartado (N6).
+        t = rr.esperar_vao(lambda x: base.pilula_no_vao(x, "Não salvo") == "")
+        if base.pilula_no_vao(t, "Não salvo"):
+            raise RuntimeError(f"o \"Não salvo\" não abriu no vão: {base.pilula_no_vao(t, 'Não salvo')}")
         if not rr.clicar("Salvar sincronização"):
             raise RuntimeError("botão para salvar a troca não encontrado")
         t = esperar(rr, lambda x: tem_texto(x, "Sincronização ligada"), 30)
         if not tem_texto(t, "Sincronização ligada"):
             raise RuntimeError("a troca de dados não foi ligada pela tela")
+        t = rr.esperar_vao(lambda x: base.pilula_no_vao(x, "Sincronização ligada") == "")
+        if base.pilula_no_vao(t, "Sincronização ligada") or base.pilula_com(t, "Não salvo"):
+            raise RuntimeError(f"o aviso no vão: {base.pilula_no_vao(t, 'Sincronização ligada') or 'o Não salvo ficou'}")
     finally:
         rr.fechar()
 
 
 def loja_na_tela(fotos, logs, conferir):
     """P3 a P6: a loja é o Rustinho de verdade (o gerente aprova); o caixa novo é o núcleo."""
+    import telas_comissao_016 as comissao
+
     troca = tempfile.mkdtemp(prefix="rustinho-p4-troca2-")
     loja = tempfile.mkdtemp(prefix="rustinho-p4-loja2-")
     novo = tempfile.mkdtemp(prefix="rustinho-p4-novo2-")
     preparar_loja_pela_tela(loja, fotos, logs)
+    pessoa = comissao.criar_gerente(loja, fotos, logs)
     saida = open(os.path.join(fotos, "entrar_por_convite_p4.log"), "w")
     caixa = None
     rr = None
@@ -312,6 +375,10 @@ def loja_na_tela(fotos, logs, conferir):
             conferir("P3", "o gerente gera o convite na tela e o caixa novo entra com ele", False,
                      f"não medido: código {codigo}; a loja aprovada na tela: {tem_texto(t, 'Este caixa é aprovado na loja')}")
             return
+        if not abrir_assunto_caixas(rr, "Aprovar caixa novo"):
+            conferir("P3", "abrir Aprovar caixa novo", False)
+            return
+        esperar(rr, lambda x: tem_texto(x, "Gerar convite"))
         trazer_a_vista(rr, "Gerar convite")
         rr.clicar("Aparece na tela dele. Ex.: 4F2K-9QXA-7MPC")
         time.sleep(0.3)
@@ -330,11 +397,22 @@ def loja_na_tela(fotos, logs, conferir):
             conferir("P3", "o convite pede a senha do gerente", False,
                      f"pedido exibido {pediu_senha}; senha enviada {senha_enviada}")
             return
-        t = esperar(rr, lambda x: any(CONVITE.match(tx) for tx in textos_limpos(x)), 30)
+        # O texto pode aparecer um quadro antes da imagem. Conferir os dois na mesma leitura,
+        # com o cartão inteiro à vista, inclusive em 1280 × 760.
+        t = esperar(rr, lambda x: any(CONVITE.match(tx) for tx in textos_limpos(x))
+                    and "qrDoConvite" in u.geos(x), 30)
+        trazer_a_vista(rr, "Anular este convite")
+        t = rr.textos()
         rr.foto("-1-convite")
         convites = [tx for tx in textos_limpos(t) if CONVITE.match(tx)]
         qr = [tx for _, _, tx in t if tx.startswith("GEO:qrDoConvite:")]
-        qr_ok = bool(qr) and all(int(g.split(",")[-1]) > 100 for g in qr)
+        areas = u.geos(t)
+        x, y, largura, altura = areas.get("qrDoConvite", (0, 0, 0, 0))
+        esq, topo, w, h = areas.get("rolagemDasConfiguracoes", (0, 0, 0, 0))
+        _, _, largura_janela, altura_janela = tema.janela_do_rustinho()
+        qr_ok = (len(qr) == 1 and largura > 100 and altura > 100
+                 and max(0, esq) <= x <= min(largura_janela, esq + w) - largura
+                 and max(0, topo) <= y <= min(altura_janela, topo + h) - altura)
         validade = tem_texto(t, "Vale até")
         if len(convites) != 1:
             conferir("P3", "o gerente gera o convite na tela e o caixa novo entra com ele", False,
@@ -348,11 +426,37 @@ def loja_na_tela(fotos, logs, conferir):
                  pediu_senha and senha_enviada and entrou == "ok" and puxou == "ok" and qr_ok and validade and aprovado == 1,
                  f"entrou {entrou}; puxou {puxou}; QR {qr}; validade {validade}; aprovações auditadas {aprovado}")
 
-        # P4: retirar o caixa novo (a lista de caixas é lida ao abrir a seção).
+        # P8. O outro caixa precisa ter conhecido a gerente antes de ficar fora do ar.
         rr.fechar()
+        rr = None
+        try:
+            if entrou != "ok" or puxou != "ok":
+                raise RuntimeError("o caixa novo não completou a primeira troca")
+            escrever(troca, "fim.txt", "fim")
+            if caixa.wait(timeout=30) != 0:
+                raise RuntimeError("o caixa novo não encerrou a primeira conexão normalmente")
+            papel = "SELECT gerente FROM usuario WHERE id = ? AND ativo = 1"
+            assert banco(novo, papel, pessoa) == 1, "o caixa novo não recebeu a gerente"
+
+            def reconectar():
+                assert banco(loja, papel, pessoa) == 0 and banco(novo, papel, pessoa) == 1
+                _aux_nucleo.executar("lojas_de_teste", "reconectar_caixa_p4",
+                                     {"RUSTINHO_LOJA_TESTE": novo}, raiz=base.RAIZ, offline=True)
+                assert banco(novo, papel, pessoa) == 0, "o cargo não foi atualizado na reconexão"
+
+            comissao.retirada_na_tela(loja, fotos, logs, pessoa, reconectar)
+            comissao.comissao_apos_retirada(novo, fotos, logs)
+            conferir("P8", "o caixa pendente confirmou e a senha de caixa não autoriza outra comissão", True)
+        except Exception as e:
+            conferir("P8", "retirada com um caixa desligado e confirmação na volta", False, repr(e))
+
+        # P4: retirar o caixa novo (a lista de caixas é lida ao abrir a seção).
         rr = u.Rustinho(loja, "TelaConfiguracoes", {"secao": "caixas"}, fotos, "p4_retirar")
         logs.append(rr.saida)
         rr.entrar("Ana")
+        if not abrir_assunto_caixas(rr, "Versão dos caixas"):
+            conferir("P4", "abrir Versão dos caixas", False)
+            return
         t = esperar(rr, lambda x: tem_texto(x, NOME_NOVO) and tem_texto(x, "Retirar da loja"), 30)
         trazer_a_vista(rr, "Retirar da loja")
         if not rr.clicar("Retirar da loja"):
@@ -361,8 +465,9 @@ def loja_na_tela(fotos, logs, conferir):
             return
         t = esperar(rr, lambda x: tem_texto(x, "por que sai da loja"), 10)
         motivo_aberto = tem_texto(t, "por que sai da loja")
+        motivo = "saiu da loja (teste do protocolo 4)"
         if motivo_aberto:
-            digitar("saiu da loja (teste do protocolo 4)")
+            digitar(motivo)
             clicar_ultimo(rr, "Retirar da loja")
         t = esperar(rr, lambda x: tem_texto(x, "Senha do gerente"), 15)
         pediu_senha_retirada = motivo_aberto and tem_texto(t, "Senha do gerente")
@@ -386,12 +491,13 @@ def loja_na_tela(fotos, logs, conferir):
                  f"motivo vazio {motivo_vazio}; pela chave {tem_texto(t, 'pela chave')}")
         sem_readmitir = not any(base.simples(tx) == "readmitir" for tx in textos_limpos(t))
         assinada = banco(loja, "SELECT COUNT(*) FROM caixa_retirada")
+        com_motivo = banco(loja, "SELECT COUNT(*) FROM caixa_retirada WHERE json_extract(json,'$.motivo')=?", motivo)
         chaves_retiradas = banco(loja, "SELECT COUNT(*) FROM caixa_retirada_chave")
         conferir("P4", "a retirada pede a senha e não permite readmissão",
                  pediu_senha_retirada and senha_retirada_enviada and retirado and sem_readmitir
-                 and assinada == 1 and chaves_retiradas == 1,
+                 and assinada == 1 and com_motivo == 1 and chaves_retiradas == 1,
                  f"pedido {pediu_senha_retirada}; senha enviada {senha_retirada_enviada}; retirado por um gerente {retirado}; sem Readmitir {sem_readmitir}; "
-                 f"retiradas assinadas {assinada}; chaves retiradas {chaves_retiradas}")
+                 f"retiradas assinadas {assinada}; com motivo {com_motivo}; chaves retiradas {chaves_retiradas}")
         antigos = ("Senha da rede da loja", "Liberar o lugar", "Readmitir",
                    "Liberar os caixas antigos", "Recusar os caixas antigos agora", "Por quantos dias")
         ausentes = [texto for texto in antigos if not tem_texto(t, texto)]
@@ -410,15 +516,16 @@ def loja_na_tela(fotos, logs, conferir):
         dica = tem_texto(t, dica_gerente) and any(nota_gerente in tx for tx in textos_limpos(t))
         trazer_a_vista(rr, "Trocar minha senha")
         rr.foto("-0-campo-vazio")
-        clicar_abaixo(rr, "Senha atual")
-        time.sleep(0.3)
-        digitar("12345678")
-        rr.clicar(dica_gerente)
-        time.sleep(0.3)
-        digitar("123")
-        clicar_abaixo(rr, "Repita a nova senha")
-        time.sleep(0.3)
-        digitar("123")
+        def preencher_senha(rotulo, valor):
+            if not clicar_abaixo(rr, rotulo):
+                raise RuntimeError(f"P6: o campo {rotulo} não ficou visível")
+            time.sleep(0.3)
+            base.xdo("key", "ctrl+a")
+            digitar(valor)
+
+        preencher_senha("Senha atual", base.SENHA["Ana"])
+        preencher_senha("Nova senha", "123")
+        preencher_senha("Repita a nova senha", "123")
         rr.clicar("Trocar minha senha")
 
         # A mensagem de recusa (a nota também traz "Recomendamos", então a conferência pede as duas partes).
@@ -430,10 +537,7 @@ def loja_na_tela(fotos, logs, conferir):
         recusada = mensagem_de_recusa(t)
         # Parecer 40, M-1: com exatamente 4 caracteres, a troca da própria senha dá certo.
         for rotulo in ("Nova senha", "Repita a nova senha"):
-            clicar_abaixo(rr, rotulo)
-            time.sleep(0.3)
-            base.xdo("key", "ctrl+a")
-            digitar("1234")
+            preencher_senha(rotulo, "1234")
         # T021 (parecer 42, B-2): o botão pode ter saído da parte visível com a mensagem de recusa.
         trazer_a_vista(rr, "Trocar minha senha")
         rr.clicar("Trocar minha senha")
@@ -452,7 +556,7 @@ def loja_na_tela(fotos, logs, conferir):
         entrou = tem_texto(t, "Trocar minha senha")
         conferir("P6", "M-28: a senha nova do gerente com 3 caracteres é recusada, com a recomendação, e com 4 vale",
                  dica and recusada and aceita and entrou,
-                 f"dica e nota {dica}; recusada {recusada}; aceita com 4 {aceita}; entrou com '1234' {entrou}")
+                 f"dica e nota {dica}; recusada {recusada}; aceita com 4 {aceita}; entrou {entrou}")
     finally:
         escrever(troca, "fim.txt", "fim")
         if rr is not None:
@@ -500,8 +604,8 @@ def main():
         reprovado |= not certo
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}")
-    # T022: o P4b (motivo vazio e "pela chave") é a 8ª conferência; T023: o P2b é a 9ª.
-    sys.exit(1 if reprovado or len(resultados) != 9 else 0)
+    esperados = {"P1", "P2", "P2b", "P3", "P4", "P4b", "P5", "P6", "P7", "P8"}
+    sys.exit(1 if reprovado or set(resultados) != esperados else 0)
 
 
 if __name__ == "__main__":

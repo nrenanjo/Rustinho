@@ -9,7 +9,7 @@ neutro dos outros roteiros, com uma loja de 20.000 peças montada PELO NÚCLEO
 Confere a N04 (requisito do proprietário de 10/11/2026: lista contínua, sem
 paginação):
 
-  C1 a lista abre com a primeira parte e o cabeçalho diz "20000 peças cadastradas";
+  C1 a lista abre com a primeira parte e o cabeçalho diz "20.000 peças cadastradas";
   C2 nenhum "Anterior", "Próxima", "Página" nem "carregar mais" na tela;
   C3 descendo com PageDown, as linhas aparecem na ordem da lista inteira, cada
      peça uma vez, sem buraco (comparadas com a ordem lida do banco, só para
@@ -140,8 +140,9 @@ def main():
             t = rr.textos()
             m = marcador(t)
             cabecalho = [tx for _, _, tx in t if "peças cadastradas" in tx]
-            conferir("C1", f"a lista abre com a primeira parte e o cabeçalho diz \"{PECAS} peças cadastradas\"",
-                     m is not None and m[0] == 100 and m[2] and f"{PECAS} peças cadastradas" in cabecalho,
+            titulo_esperado = f"{PECAS:,}".replace(",", ".") + " peças cadastradas"
+            conferir("C1", f'a lista abre com a primeira parte e o cabeçalho diz "{titulo_esperado}"',
+                     m is not None and m[0] == 100 and m[2] and titulo_esperado in cabecalho,
                      f"marcador {m}, cabeçalho {cabecalho}")
 
             def sem_pagina(textos):

@@ -27,6 +27,10 @@ Item {
     property bool acesso: false
     property var retrato: function () { return ({}) }
     property var aplicar: function (estado) {}
+    // Se a leitura atrasou, juntar as outras buscas sem perder o que acabou de ser digitado.
+    property var completar: null
+    property bool repetirSeFalhar: false
+    property var consultar: () => Api.chamar("lembranca_ler", { tela: nomeDaTela, acesso: acesso })
     // O campo de busca da tela (um Campo ou um campo de texto). O texto que volta vem selecionado: a primeira tecla, ou
     // o leitor de código, troca a busca inteira.
     property var campoDaBusca: null
@@ -37,6 +41,9 @@ Item {
     readonly property bool lida: _lida
     readonly property bool voltando: _voltando
     property bool falhou: false
+    property bool avisarFalha: true
+    property bool exigirConfirmacao: false
+    property var _paraApagar: null
 
     property bool _lida: false
     property bool _voltando: false
@@ -49,13 +56,12 @@ Item {
     // O retrato que já está guardado (ou o de quando a tela abriu). Vazio: nada certo; o próximo vai de qualquer jeito.
     property string _ultimo: ""
 
-    readonly property Timer _espera: Timer {
-        interval: 600
-        onTriggered: lembranca.agora()
+    readonly property Timer _espera: RascunhoDaTela.Relogio {
+        onVez: lembranca.agora()
     }
 
     // Devolve true quando havia uma lembrança e ela voltou para a tela.
-    function ler() {
+    function ler(guardarMescla) {
         _espera.stop()
         const dados = _perguntar()
         const estado = trouxe ? null : dados.estado
@@ -70,8 +76,11 @@ Item {
             _porSelecionar = !!_entrada() && _entrada().text !== ""
             _selecionar()
         }
-        _ultimo = JSON.stringify(retrato())
+        _ultimo = JSON.stringify(guardarMescla && estado ? estado : retrato())
+        _paraApagar = null
         _lida = true
+        if (guardarMescla && estado)
+            agora()
         return !!estado
     }
 
@@ -83,7 +92,29 @@ Item {
     // Guarda já, se algo mudou. Devolve false só quando não deu para guardar.
     function agora() {
         _espera.stop()
-        return !_lida || _guardar(JSON.stringify(retrato()), false)
+        const guardou = !_lida || _guardar(JSON.stringify(retrato()), false)
+        if (!guardou && repetirSeFalhar && _lida)
+            _espera.restart()
+        return guardou
+    }
+
+    // A impressão usa a folha da tela, mas só pode limpar o que estava no disco nesse instante.
+    function estadoAtual() {
+        const dados = _sabeDeQuem ? _consultar() : _perguntar()
+        return _sabeDeQuem && dados.de === _de ? dados.estado : undefined
+    }
+
+    function limparSeIgual(estado) {
+        _paraApagar = estado
+        _ultimo = estado === null ? "null" : ""
+        return agora()
+    }
+
+    // A lista assumiu as escolhas. Só uma limpeza de impressão pode continuar pendente.
+    function cancelarGravacao() {
+        _espera.stop()
+        falhou = _paraApagar !== null
+        return JSON.parse(_ultimo || "null")
     }
 
     // A operação terminou (a loja foi criada, a pessoa entrou): a lembrança sai e nada mais é guardado até o próximo ler().
@@ -96,9 +127,13 @@ Item {
     }
 
     // Pergunta ao núcleo a lembrança desta tela e de quem ela é. Só a tela de acesso não tem pessoa.
+    function _consultar() {
+        const r = consultar()
+        return r && r.ok && r.dados ? r.dados : {}
+    }
+
     function _perguntar() {
-        const r = Api.chamar("lembranca_ler", { tela: nomeDaTela, acesso: acesso })
-        const dados = r && r.ok && r.dados ? r.dados : {}
+        const dados = _consultar()
         _de = dados.de || ""
         _sabeDeQuem = acesso || _de !== ""
         return dados
@@ -106,24 +141,35 @@ Item {
 
     // `saindo`: a tela está acabando. A pessoa conectada já pode ser outra: ninguém mais pergunta de quem é, nem avisa.
     function _guardar(texto, saindo) {
-        if (texto === _ultimo)
+        if (texto === _ultimo) {
+            falhou = false
             return true
-        if (!_sabeDeQuem && !saindo)
-            _perguntar()
-        const r = _sabeDeQuem
-                ? Api.chamar("lembranca_guardar", { tela: nomeDaTela, acesso: acesso, de: _de, estado: JSON.parse(texto) })
-                : null
-        falhou = !(r && r.ok)
+        }
+        if (!_sabeDeQuem && !saindo) {
+            const dados = _perguntar()
+            if (dados.estado && completar) {
+                completar(dados.estado)
+                texto = JSON.stringify(retrato())
+            }
+        }
+        const pedido = { tela: nomeDaTela, acesso: acesso, de: _de, estado: JSON.parse(texto) }
+        if (pedido.estado === null && _paraApagar !== null)
+            pedido.estadoEsperado = _paraApagar
+        // Escolher a mesma posição de novo também cria uma versão. A chave fica só na cópia para o disco.
+        if (pedido.estado && exigirConfirmacao)
+            pedido.estado.versao = Api.novaChave()
+        const r = _sabeDeQuem ? Api.chamar("lembranca_guardar", pedido) : null
+        const confirmado = r && r.ok && r.dados && (texto === "null"
+                ? r.dados.apagado === true || (_paraApagar !== null && r.dados.superada === true)
+                : r.dados.guardado)
+        falhou = (texto === "null" || exigirConfirmacao) ? confirmado !== true : !(r && r.ok)
         if (!falhou) {
-            // Sem erro e sem guardar (o modo seguro, a tela que já não é desta pessoa): não é falha, mas também não conta
-            // como guardado.
-            _ultimo = ""
-            if (r.dados && r.dados.guardado)
-                _ultimo = texto
+            _ultimo = confirmado === true ? texto : ""
+            _paraApagar = null
             return true
         }
         // Uma vez só: a pessoa está procurando uma peça, não cuidando disto.
-        if (!saindo && !_avisou) {
+        if (!saindo && avisarFalha && !_avisou) {
             _avisou = true
             ServicosDaTela.avisar("Não deu para guardar a busca e as escolhas desta tela. Pode continuar: elas só não vão voltar sozinhas quando você abrir esta tela de novo.",
                                   "erro")

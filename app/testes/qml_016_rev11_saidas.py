@@ -46,6 +46,7 @@ QtObject {
     property int copias: 0
     property int pedidos: 0
     signal terminou(int pedido, string resposta)
+    signal consultado(string canal, int pedido, string resposta)
     function limpar() { registro = []; abrir = ({}); conflito = true; gerente = ""; copias = 0 }
     function chamados(c) { return registro.filter(x => x.comando === c).length }
     function dadosDe(c) { return registro.filter(x => x.comando === c).map(x => x.dados) }
@@ -60,6 +61,8 @@ QtObject {
         registro.push({ comando: comando, dados: d })
         if (gerente !== "" && comando === gerente)
             return JSON.stringify({ ok: false, erro: "Peça ao gerente.", campo: "gerente" })
+        if (comando === "lembranca_ler")
+            return JSON.stringify({ok:true, dados:{de:"ana",estado:null}})
         if (comando === "trabalho_guardar") {
             if (discoCheio)
                 return JSON.stringify({ok:false, erro:"Não há espaço para guardar o trabalho."})
@@ -114,6 +117,7 @@ import rustinho
 TestCase {
     id: caso
     name: "Rev11Saidas"
+    visible: true
     property var retratoAtual: ({})
     readonly property var estadoV: ({ carrinho: [{ quantidade: "2" }] })
 %POLITICA_COPIAS%
@@ -121,11 +125,33 @@ TestCase {
     // ---- a janela (Main.qml) ----
     Item {
         id: janela
+        property var janelinhasAbertas: []
         property var estado: ({ usuario: { gerente: false }, primeiraVez: false })
         property var copiasDeTrabalho: typeof politicaCopias === "undefined" ? null : politicaCopias
         property var confirmacoes: []
         property var trocas: []
+        property var entradas: []
+        function entrou(dados) { entradas.push({ n: arguments.length, dados: dados }) }
+        property var avisoDeNuvem: null
+        function confirmarComOutro(titulo, mensagem, botao, salvar, outro, escolher, desistir) {
+            avisoDeNuvem = { outro, desistir }
+        }
         property int voltas: 0
+        property var destinos: []
+        property var fichaConferida: null
+        function reavaliarValidacaoProgressiva(ficha) { fichaConferida = ficha }
+        property var consultas: []
+        property bool liberaAba: false
+        property bool consultaBackup: false
+        function podeGerente(acao, consulta, semRenovar) {
+            return acao === "configuracoes" || (acao === "comissao" && liberaAba)
+                   || (acao === "backup" && consulta && consultaBackup)
+        }
+        function comGerente(acao, depois, desistiu) {
+            consultas.push(acao)
+            if (podeGerente(acao)) depois()
+            else if (desistiu) desistiu()
+        }
         property bool fecharSemBackup: false
         property string erroGeral: ""
         property bool podeFechar: false
@@ -142,6 +168,14 @@ TestCase {
         function atualizarEstado() {}
         property bool retornandoDeF11: false
         property bool guiaAtiva: false
+        property bool temJanelinhaAberta: false
+        property var orientacoes: []
+        property var aoVoltarDaGuia: null
+        function guiar(campo, motivo, depois) {
+            orientacoes.push(campo)
+            aoVoltarDaGuia = depois
+            return true
+        }
         property var guiasConcluidas: []
         function concluirGuia(satisfeito) { guiasConcluidas.push(satisfeito) }
         function limparBuscaAntes(daSeta) { return false }
@@ -151,7 +185,7 @@ TestCase {
         }
         function trocarPara(nome) { trocas.push(nome) }
         function voltar() { voltas += 1 }
-        function abrir(nome, props) { trocas.push(nome) }
+        function abrir(nome, props) { trocas.push(nome); destinos.push([nome, props]) }
         function rolarSuave(alvo, y) {}
         // O fechar da janela: o onClosing chama tentarFecharJanela; a janela fecha quando o evento fica aceito.
         function close() {
@@ -163,7 +197,12 @@ TestCase {
     }
     QtObject { id: dialogo; property bool visible: false }
     QtObject { id: fechando; property bool visible: false }
-    QtObject { id: espera; property bool visible: false }
+    QtObject {
+        id: espera
+        property bool visible: false
+        property bool running: false
+        function stop() { running = false }
+    }
     QtObject { id: codigoDeRecuperacao; property bool opened: false }
     QtObject { id: esperaFechar; property int inicios: 0; function start() { inicios += 1 } }
     QtObject {
@@ -180,6 +219,9 @@ TestCase {
         property var sim: null
         function paraChamada(c, d, erro, s, n) { comando = c; dados = d; sim = s }
     }
+    // Sem o abismo servindo, o avisar() do Main usa o cartão.
+    property bool abismoServe: false
+    QtObject { id: filaDoAbismo; property int total: 0 }
     QtObject {
         id: aviso
         property var todos: []
@@ -226,11 +268,408 @@ TestCase {
         temOQueGuardar: function () { return true }
     }
 
+    // C7. Os trechos reais não podem contar com a janela do contexto do teste.
+    RascunhoDaTela { id: semJanela; temOQueGuardar: function() { return false } }
+    RascunhoDaTela { id: abertura; tipo: "janelinha"; alvo: () => "caixa_abrir" }
+    TelaAvulsa { id: avulsa; rascunho: semJanela }
+
+    EntradaAvulsa { id: acessoAvulso }
+    function test_c5_entrada() {
+        janela.entradas = []
+        acessoAvulso.ultimaLembranca = {}
+        acessoAvulso.entrar()
+        verify(acessoAvulso.pedidoAperto > 0)
+        Sistema.terminou(acessoAvulso.pedidoAperto, JSON.stringify({ok:true, dados:{usuario:"teste"}}))
+        compare(janela.entradas,[{n:1, dados:{usuario:"teste"}}])
+        compare(acessoAvulso.ultimaLembranca,null)
+    }
+    function test_c5_cadastro() {
+        janela.entradas = []
+        const dados = {usuario:"teste", codigoPendente:true}
+        acessoAvulso.ultimaLembranca = {}
+        acessoAvulso.depoisDeComecar({ok:true, dados:dados})
+        compare(janela.entradas,[{n:1, dados:dados}])
+        compare(acessoAvulso.ultimaLembranca,null)
+    }
+    function test_c5_juntar() {
+        acessoAvulso.procurando = true
+        acessoAvulso.desistir()
+        verify(!acessoAvulso.procurando)
+        compare(Sistema.chamados("sync_desistir_juntar"),1)
+        compare(janela.trocas,["TelaBoasVindas"])
+    }
+    function test_c5_usuarios() {
+        acessoAvulso.aoEsc(true)
+        compare(janela.voltas,1)
+    }
+    function test_c5_codigo() {
+        acessoAvulso.dados = "teste"
+        acessoAvulso.salvar("pasta",false,{situacao:"nuvem"})
+        compare(acessoAvulso.dados,"teste")
+        compare(janela.avisoDeNuvem.outro,"Escolher outro lugar")
+        janela.avisoDeNuvem.desistir()
+        compare(acessoAvulso.dados,"")
+        acessoAvulso.dados = "teste"
+        acessoAvulso.salvar("pasta",false,{situacao:"salvo"})
+        compare(acessoAvulso.dados,"")
+        verify(aviso.todos.some(x=>x.includes("Imagem salva")))
+    }
+
+    StackView {
+        id: pilhaConfig
+        initialItem: ConfigAvulsa { id: configuracoes }
+    }
+    Component { id: porCima; Item {} }
+    function test_c16_saida() {
+        pilhaConfig.push(porCima, {}, StackView.Immediate)
+        try {
+            configuracoes.sairSemGerente()
+            compare(janela.voltas,0)
+        } finally {
+            pilhaConfig.pop(StackView.Immediate)
+        }
+        configuracoes.sairSemGerente()
+        compare(janela.voltas,1)
+    }
+    function test_c16_ficha() {
+        configuracoes.marcarAlterado()
+        compare(janela.fichaConferida,configuracoes)
+    }
+    function test_c16_mudancas_do_gerente() {
+        const antes = janela.estado
+        try {
+            Sistema.gerente = "p4_mudancas_restantes"
+            janela.estado = {usuario:{gerente:false}}
+            configuracoes.carregarMudancas()
+            compare(Sistema.chamados(Sistema.gerente),0)
+            janela.estado = {usuario:{gerente:true}}
+            configuracoes.carregarMudancas()
+            compare(Sistema.chamados(Sistema.gerente),1)
+        } finally {
+            janela.estado = antes
+        }
+    }
+    function test_c16_aba() {
+        janela.consultas = []
+        let recusas = 0
+        const entrar = () => configuracoes.escolherSecao("comissao", () => recusas++)
+        entrar()
+        compare(recusas,1)
+        compare(configuracoes.secao,"loja")
+        verify(!configuracoes.verComissao)
+        janela.liberaAba = true
+        try {
+            entrar()
+            compare(janela.consultas,["comissao","comissao"])
+            compare(configuracoes.secao,"comissao")
+            verify(configuracoes.verComissao)
+        } finally {
+            janela.liberaAba = false
+        }
+    }
+    // Dono, 29/12/2026: quem não é gerente troca entre as abas de todos; as outras não abrem nem pedem a senha.
+    function test_c16_aba_sem_gerente() {
+        const antes = [configuracoes.secao, configuracoes.verComissao]
+        janela.consultas = []
+        configuracoes.semGerente = true
+        try {
+            configuracoes.verComissao = false
+            configuracoes.secao = "impressao"
+            for (const id of ["comissao", "loja", "backup"]) {
+                configuracoes.escolherSecao(id)
+                compare(configuracoes.secao, "impressao")
+            }
+            configuracoes.escolherSecao("laya")
+            compare(configuracoes.secao, "laya")
+            verify(!configuracoes.verComissao)
+            compare(janela.consultas, [])
+        } finally {
+            configuracoes.semGerente = false;
+            [configuracoes.secao, configuracoes.verComissao] = antes
+        }
+    }
+    function test_c16_avisar() {
+        configuracoes.dizerErro(false,false,"Confira o campo")
+        verify(aviso.todos.some(x=>x.includes("Confira o campo")))
+    }
+    function test_c16_convites() {
+        Sistema.gerente = "p4_convites"
+        configuracoes.verConvites()
+        compare(pedirGerente.comando,"p4_convites")
+        verify(!!pedirGerente.dados.chaveOperacao)
+    }
+    function test_c16_convite_demorado() {
+        configuracoes.usarConvite()
+        const d = Sistema.dadosDe("demorado:p4_aprovar_este_caixa")
+        compare(d.length,1)
+        compare(d[0].convite,"teste")
+        compare(d[0].enderecos,"local")
+        Sistema.terminou(Sistema.pedidos, '{"ok":false,"campo":"enderecos","erro":"Confira o endereço"}')
+        tryCompare(configuracoes.enderecoDaLoja,"erro","Confira o endereço")
+        compare(configuracoes.conviteRecebido.texto,"teste")
+    }
+    function test_c15_agora() {
+        Sistema.gerente = "backup_agora"
+        avulsa.agora()
+        compare(pedirGerente.comando,"backup_agora")
+        verify(!!pedirGerente.dados.chaveOperacao)
+    }
+    function test_c15_desligar() {
+        Sistema.gerente = "backup_desligar_drive"
+        avulsa.desligar()
+        compare(Sistema.chamados("backup_desligar_drive"),0)
+        compare(janela.confirmacoes.length,1)
+        janela.confirmacoes[0].funcao()
+        compare(pedirGerente.comando,"backup_desligar_drive")
+    }
+    function test_c15_restaurar_data() {
+        return [{tag:"aceita",aceita:true},{tag:"recusada",aceita:false}]
+    }
+    function test_c15_restaurar(d) {
+        const copia = {quando:"ontem",caminho:"copia-teste",nuvem:false}
+        verify(avulsa.visible)
+        janela.consultaBackup = false
+        avulsa.perguntarRestaurar(copia)
+        compare(janela.confirmacoes.length,0)
+        janela.consultaBackup = true
+        avulsa.conferencias = [{revisao:"anterior", origem:"copia"}]
+        avulsa.gerentesDoReparo = ["anterior"]
+        avulsa.conflitoNota = { revisao:"anterior" }
+        avulsa.perguntarRestaurar(copia)
+        compare(avulsa.pedirSenhaDe,null)
+        compare(janela.confirmacoes.length,1)
+        janela.confirmacoes[0].funcao()
+        compare(avulsa.pedirSenhaDe,copia)
+        compare(avulsa.conferencias.length,0)
+        compare(avulsa.gerentesDoReparo.length,0)
+        compare(avulsa.conflitoNota,null)
+        janela.consultaBackup = false
+        compare(Sistema.dadosDe("demorado:backup_restaurar").length,0)
+        janela.trocas = []
+        avulsa.restaurar(copia,"simulada")
+        tryVerify(()=>Sistema.dadosDe("demorado:backup_restaurar").length===1)
+        const dados = Sistema.dadosDe("demorado:backup_restaurar")[0]
+        compare(dados.arquivo,"copia-teste")
+        compare(dados.nuvem,false)
+        compare(dados.senha,"simulada")
+        if (!d.aceita) {
+            Sistema.terminou(Sistema.pedidos, '{"ok":false,"campo":"senha","erro":"Senha recusada"}')
+            tryVerify(()=>!avulsa.restaurando && avulsa.senhaOutra.erro==="Senha recusada")
+            compare(avulsa.pedirSenhaDe,copia)
+            compare(janela.trocas,[])
+            avulsa.pedirSenhaDe = null
+            return
+        }
+        Sistema.terminou(Sistema.pedidos, '{"ok":true,"dados":{"conferido":true}}')
+        tryVerify(()=>janela.trocas.includes("TelaEntrar"))
+        compare(avulsa.pedirSenhaDe,null)
+        verify(!avulsa.restaurando)
+    }
+    function test_c14_ordens() {
+        avulsa.busca.texto = "manter"
+        try {
+            avulsa.voltarOrdens(true)
+            compare(janela.voltas, 1)
+            compare(avulsa.busca.texto,"manter")
+        } finally {
+            avulsa.busca.texto = ""
+        }
+    }
+    function test_c14_bloqueio() {
+        janela.orientacoes = []
+        avulsa.resolverBloqueioDoRascunho()
+        compare(janela.orientacoes, ["requisito:caixas"])
+        compare(avulsa.saida.aberta,false)
+        compare(avulsa.saida.bloqueio,"Conferir")
+        janela.aoVoltarDaGuia(false)
+        verify(!avulsa.saida.aberta)
+        compare(avulsa.saida.bloqueio,"Conferir")
+        avulsa.saida.open()
+        avulsa.resolverBloqueioDoRascunho()
+        verify(!avulsa.saida.aberta)
+        janela.aoVoltarDaGuia(true)
+        verify(avulsa.saida.aberta)
+        compare(avulsa.saida.bloqueio,"")
+    }
+    function test_c13_painel() {
+        avulsa.voltarPainel()
+        compare(janela.voltas, 1)
+    }
+    function test_c13_resumo() {
+        janela.destinos = []
+        avulsa.abrirResumo("compras", {periodo:"mes"}, "TelaCompras")
+        compare(janela.destinos, [["TelaCompras", {periodo:"mes"}]])
+    }
+    function test_c13_erro_data() {
+        return [{tag:"dre", comando:"dre_apurar", metodo:"carregarDre"},
+                {tag:"indicadores", comando:"dre_indicadores", metodo:"carregarIndicadores"}]
+    }
+    function test_c13_erro(dado) {
+        Sistema.gerente = dado.comando
+        if (dado.tag === "indicadores")
+            avulsa.r = {itens: [{nome:"anterior"}]}
+        avulsa[dado.metodo]()
+        verify(aviso.todos.some(x => x.includes("Peça ao gerente.")))
+        if (dado.tag === "indicadores")
+            compare(avulsa.r, null)
+    }
+    function test_c13_classificacao() {
+        Sistema.gerente = "dre_classificacao_salvar"
+        avulsa.salvarClassificacao()
+        compare(pedirGerente.comando, "dre_classificacao_salvar")
+        const chave = pedirGerente.dados.chaveOperacao
+        verify(!!chave)
+        compare(pedirGerente.dados, {categorias:[{id:"c",grupo:"g"}],confirmar:true,chaveOperacao:chave})
+    }
+    function test_c13_meta() {
+        Sistema.gerente = "dre_meta_salvar"
+        const pedir = () => avulsa.salvarMeta("mes","vendas","v","1,00",null)
+        ServicosDaTela.desregistrar(janela)
+        try {
+            pedir()
+            compare(Sistema.chamados("dre_meta_salvar"), 0)
+        } finally {
+            verify(ServicosDaTela.registrar(janela))
+        }
+        pedir()
+        compare(pedirGerente.comando, "dre_meta_salvar")
+        const chave = pedirGerente.dados.chaveOperacao
+        verify(!!chave)
+        compare(pedirGerente.dados, {periodo:"mes",indicador:"vendas",vendedorId:"v",valor:"1,00",chaveOperacao:chave})
+    }
+    function test_c12_financeiro() {
+        avulsa.voltarFinanceiro(true)
+        compare(janela.voltas, 1)
+    }
+    function test_c12_pagamentos() {
+        Sistema.gerente = "painel_pagamentos"
+        avulsa.carregarPagamentos()
+        verify(aviso.todos.some(x => x.includes("Peça ao gerente.")))
+    }
+    function test_c12_cheque() {
+        avulsa.desfazer({id:"cheque",numero:"1",situacao:"repassado"})
+        compare(avulsa.conferencia.consultado, "cheque")
+        compare(janela.confirmacoes.length, 1)
+        compare(Sistema.chamados("cheque_desfazer"), 0)
+        Sistema.gerente = "cheque_desfazer"
+        janela.confirmacoes[0].funcao()
+        compare(pedirGerente.comando, "cheque_desfazer")
+        compare(pedirGerente.dados.id, "cheque")
+    }
+    function test_fin_v5_renomear_nao_reenvia_a_marcacao_da_lista() {
+        Sistema.gerente = "categoria_salvar"
+        avulsa.salvarCategoria({id:"a",nome:"Galpão",ativo:true},"Loja",true,null)
+        compare(pedirGerente.comando,"categoria_salvar")
+        compare(pedirGerente.dados.nomeVisto,"Galpão")
+        verify(!("ativo" in pedirGerente.dados))
+        compare(pedirGerente.dados.nome,"Loja")
+    }
+    function test_fin_v5_desativar_envia_a_nova_marcacao() {
+        Sistema.gerente = "categoria_salvar"
+        avulsa.salvarCategoria({id:"a",nome:"Galpão",ativo:true},"Galpão",false,null)
+        compare(pedirGerente.dados.nomeVisto,"Galpão")
+        compare(pedirGerente.dados.ativo,false)
+    }
+    function test_c12_cadastro_data() {
+        return [{tag:"conta", metodo:"salvarConta", comando:"conta_loja_salvar"},
+                {tag:"categoria", metodo:"salvarCategoria", comando:"categoria_salvar"},
+                {tag:"comissao", metodo:"salvarComissao", comando:"comissao_fechar"}]
+    }
+    function test_c12_cadastro(dado) {
+        Sistema.gerente = dado.comando
+        const pedir = () => dado.metodo === "salvarCategoria"
+            ? avulsa.salvarCategoria(null, "Teste", true, null) : avulsa[dado.metodo]()
+        ServicosDaTela.desregistrar(janela)
+        try {
+            pedir()
+            compare(Sistema.chamados(dado.comando), 0)
+        } finally {
+            verify(ServicosDaTela.registrar(janela))
+        }
+        pedir()
+        compare(pedirGerente.comando, dado.comando)
+        compare(Sistema.chamados(dado.comando), 1)
+        if (dado.metodo === "salvarComissao") {
+            compare(pedirGerente.dados.usuarioId, "vendedor")
+            compare(pedirGerente.dados.conferido.comissao, "9,00")
+        }
+    }
+
+    function test_c11_orcamento() {
+        janela.destinos = []
+        avulsa.abrir(-1)
+        avulsa.abrir(0)
+        compare(janela.destinos, [["TelaVenda", {vendaId:"orcamento"}]])
+    }
+    function test_c11_venda() {
+        Sistema.gerente = "venda_abrir"
+        avulsa.carregar()
+        compare(janela.voltas, 1)
+        verify(aviso.todos.some(x => x.includes("Peça ao gerente.")))
+    }
+    function test_c11_troca() {
+        avulsa.voltarTroca(false)
+        compare(janela.voltas, 1)
+    }
+    function test_c11_caixa_fechado_data() {
+        return [{tag:"venda", metodo:"abrirReceber"}, {tag:"divida", metodo:"abrirPagamento"}]
+    }
+    function test_c11_caixa_fechado(dado) {
+        janela.orientacoes = []
+        janela.temJanelinhaAberta = true
+        try {
+            avulsa[dado.metodo]()
+            compare(janela.orientacoes, [])
+        } finally {
+            janela.temJanelinhaAberta = false
+        }
+        avulsa[dado.metodo]()
+        compare(janela.orientacoes, ["requisito:caixa.aberto"])
+    }
+
+    function test_c7_caixa() {
+        avulsa.aoEsc(true)
+        compare(janela.voltas, 1)
+        avulsa.guia = ({ requisito: "caixa.aberto" })
+        janela.guiaAtiva = true
+        avulsa.aoEsc(false)
+        compare(janela.guiasConcluidas, [false])
+        compare(janela.voltas, 1)
+    }
+    function test_c7_etiq() {
+        janela.destinos = []
+        avulsa.verDuplicatas("P1", "")
+        avulsa.abrirPeca("p")
+        compare(janela.destinos, [["TelaDuplicatas", {alvo:"codigo:|P1|"}], ["TelaPeca", {produtoId:"p"}]])
+    }
+    function test_c7_devolucao() {
+        Sistema.gerente = "devolucao_calcular"
+        avulsa.recalcular()
+        verify(aviso.todos.some(x => x.includes("Peça ao gerente.")))
+    }
+    function test_c7_xml() {
+        avulsa.sairDoAssistente()
+        compare(janela.voltas, 1)
+    }
+    function test_c7_rascunho() {
+        semJanela.sair("", "")
+        compare(janela.voltas, 1)
+        ServicosDaTela.desregistrar(janela)
+        try {
+            semJanela.sair("", "")
+            avulsa.abrirPeca("p")
+            avulsa.sairDoAssistente()
+            compare(janela.voltas, 1)
+        } finally {
+            verify(ServicosDaTela.registrar(janela))
+        }
+    }
+
     // ---- a tela (TelaCaixa e TelaReceber) ----
     Item {
         id: tela
         property var janela: null
-        property string trabalhoDesativadoId: ""
+        property alias trabalhoDesativadoId: registroReceber.trabalhoDesativadoId
         property int impressos: 0
         property string inicioGerente: ""
         property var pagarDoRascunho: null
@@ -242,10 +681,21 @@ TestCase {
         property string clienteId: ""
         property var marcadas: []
         property bool todas: false
-        property string rascunhoId: ""
+        property bool comDestino: false
+        property var r: ({sessao:{id:"sessao-atual"}})
+        QtObject { id: vista; property bool lida: true }
+        property alias rascunhoId: registroReceber.rascunhoId
         property string origemTrabalhoId: ""
-        property string rascunhoStatus: ""
-        property bool rascunhoFalhou: false
+        property alias rascunhoStatus: registroReceber.rascunhoStatus
+        property alias rascunhoFalhou: registroReceber.rascunhoFalhou
+        property var anotacao: null
+        property alias registro: registroReceber
+        RascunhoDaTela.Registro {
+            id: registroReceber
+            tipo: "receber"
+            alvoId: tela.clienteId || lancar.cliente || ""
+            retrato: () => tela.coletarRetrato()
+        }
         property var painel: null
         property int contasCarregadas: 0
         property var clientesAbertos: []
@@ -267,6 +717,7 @@ TestCase {
     // TelaCaixa
     QtObject {
         id: fechar
+        property string sessaoDaContagem: ""
         property string chave: "k-fechar"
         property int fechadas: 0
         signal closed()
@@ -283,7 +734,6 @@ TestCase {
     }
     RascunhoDaTela {
         id: contagem
-        janela: tela.janela
         tipo: "caixa"
         desativadoId: tela.trabalhoDesativadoId
         titulo: function () { return "Fechamento do caixa" }
@@ -303,6 +753,8 @@ TestCase {
     // TelaDevolucao
     Item {
         id: telaDev
+        property var calc: ({chequesDevolvidos: []})
+        property var chequesEscolhidos: null
         property string vendaId: "v1"
         property var escolha: ({ "i1": { quantidade: "1", defeito: false } })
         property string destino: "dinheiro"
@@ -311,6 +763,9 @@ TestCase {
         property string erro: ""
         property var feita: null
         property string chaveDevolucao: "k-dev"
+        function recalcular() {
+            calc = { chequesDevolvidos: [], partes: [{destino:"pix",nome:"Pix",valor:"60,00"}] }
+        }
 %FUNCOES_DEVOLUCAO%
     }
     QtObject { id: motivo; property string texto: "Defeito"; function focar() {} }
@@ -319,6 +774,8 @@ TestCase {
     QtObject {
         id: pagar
         property bool opened: false
+        property string baseDesconto: ""
+        property bool conferirPorcentagem: false
         // Como o Painel real: em uso aberta ou pausada pela guia (019, volta 2 da junção).
         readonly property bool emUso: opened
         property string chave: ""
@@ -739,10 +1196,11 @@ TestCase {
         height: 600
         property string erroGeral: ""
         property var pilhaSuspensaoF11: []
-        property var origemDaFaixa: null
+        property var fimDaGuia: null
         function largarGuia() {}
         function encerrarValidacaoProgressiva() {}
         function fecharJanelinhas() {}
+        property var janelinhasAbertas: []
 
         QtObject {
             id: movimentoTeste
@@ -750,8 +1208,7 @@ TestCase {
         }
         QtObject {
             id: guiaTeste
-            function semDestaque(tudo) {}
-            function esconder() {}
+            function encerrar(imediato) {}
         }
         Component { id: destinoNeutro; Item { objectName: "destinoNeutro" } }
         StackView {
@@ -801,13 +1258,21 @@ TestCase {
     Item {
         id: venda
         property string q: "5"
-        property string rascunhoId: "v"
-        property string trabalhoDesativadoId: ""
+        property alias rascunhoId: registroVenda.rascunhoId
+        property alias trabalhoDesativadoId: registroVenda.trabalhoDesativadoId
         property string inicioGerente: ""
         property string rascunhoResumo: ""
-        property string rascunhoStatus: ""
+        property alias rascunhoStatus: registroVenda.rascunhoStatus
         property bool mudancaPendente: false
-        property bool rascunhoFalhou: false
+        property alias rascunhoFalhou: registroVenda.rascunhoFalhou
+        property alias registro: registroVenda
+        RascunhoDaTela.Registro {
+            id: registroVenda
+            tipo: "venda"
+            alvoId: venda.osCarregada || venda.encomendaCarregada || venda.orcamentoCarregado || ""
+            retrato: () => venda.coletarRetrato()
+            rascunhoId: "v"
+        }
         property bool exigeConferencia: false
         property bool conferenciaAceita: false
         property string osCarregada: ""
@@ -868,11 +1333,14 @@ TestCase {
         verify(venda.rascunhoFalhou)
     }
     function initTestCase() {
+        verify(ServicosDaTela.registrar(janela))
         tela.janela = janela
-        rascunhoReal.janela = janela
     }
+    function cleanupTestCase() { ServicosDaTela.desregistrar(janela) }
 
     function init() {
+        avulsa.salvando = false
+        avulsa.edicoes = ({})
         rascunhoReal.espera.stop()
         contagem.espera.stop()
         Api.confirmarEntrega(); wait(0)
@@ -1371,6 +1839,30 @@ TestCase {
         compare(avaliacao[0].telaAtiva, "")
     }
 
+    Component { id: buscasR8; BuscasDaTela { nomeDaTela: "busca/TelaOrdens" } }
+    function test_r8_sair_data() { return [{tag:"sair"}, {tag:"backup_ao_fechar"}] }
+    function test_r8_sair(d) {
+        const original = janela.estado
+        janela.estado = {usuario:{id:"ana"}}
+        const visita = buscasR8.createObject(caso)
+        try {
+            visita.iniciar()
+            pilha.itens = [telaQueFalha]
+            janela.fecharComBackup()
+            compare(janela.confirmacoes.length, 1)
+            verify(visita.lida)
+            Api.chamar("backup_agora")
+            verify(visita.lida)
+            Api.chamar(d.tag)
+            verify(!visita.lida, "uma saída já aceita não pode regravar a busca")
+            compare(ServicosDaTela.visitasDeBusca(visita.nomeDaTela,"ana").length, 0)
+        } finally {
+            visita.sair(true)
+            visita.destroy()
+            janela.estado = original
+        }
+    }
+
     // ---- 3.2 ----
     function test_32_a_trocar_de_usuario_pergunta_o_que_se_perde() {
         pilha.itens = [telaQueFalha]
@@ -1507,14 +1999,35 @@ TestCase {
                 "3.3: depois de concluído, o trabalho do desativado não volta no próximo fechamento")
     }
     function test_33_b_devolucao_a_proxima_e_outro_trabalho() {
+        telaDev.calc = { chequesDevolvidos: [], partes: [
+            { destino: "crediario", nome: "Crediário", valor: "50,00" },
+            { destino: "dinheiro", nome: "Dinheiro", valor: "10,00" }
+        ] }
         telaDev.trabalhoDesativadoId = "trab-d"
         telaDev.devolver(false)
+        compare(Sistema.dadosDe("devolucao_gravar")[0].partesConferidas, telaDev.calc.partes,
+                "DIN-01: gravar a divisão que o caixa viu na tela")
         compare(Sistema.dadosDe("devolucao_gravar")[0].trabalhoId, "trab-d")
         rascunho.rascunhoId = "trab-novo"
         telaDev.devolver(false)
         compare(Sistema.dadosDe("devolucao_gravar").length, 2)
         compare(Sistema.dadosDe("devolucao_gravar")[1].trabalhoId, "trab-novo",
                 "3.3: depois de concluída, a devolução do desativado não volta na próxima")
+    }
+
+    function test_din01_conferir_recálculo_antes_de_gravar() {
+        telaDev.destino = "pix"
+        telaDev.calc = { chequesDevolvidos: [], partes: [
+            {destino:"crediario",nome:"Crediário",valor:"50,00"},
+            {destino:"pix",nome:"Pix",valor:"10,00"}] }
+        espera.running = true
+        telaDev.devolver(false)
+        compare(Sistema.chamados("devolucao_gravar"), 0, "A pessoa ainda não viu a mudança do Pix")
+        compare(telaDev.calc.partes[0].valor, "60,00")
+        verify(telaDev.erro.length > 0)
+        telaDev.devolver(false)
+        compare(Sistema.chamados("devolucao_gravar"), 1)
+        compare(Sistema.dadosDe("devolucao_gravar")[0].partesConferidas[0].valor, "60,00")
     }
 
     // ---- 3.4 ----
@@ -1530,6 +2043,21 @@ TestCase {
         pedirGerente.sim()
         compare(Sistema.dadosDe("produto_salvar").length, 2)
         compare(Sistema.dadosDe("produto_salvar")[1].resumoEsperado, "visto-1")
+        verify(resposta && resposta.ok)
+    }
+    function test_34_c_variacao_recebida_envia_o_resumo_ao_gerente_e_ao_salvar() {
+        const id = "variacao-recebida"
+        Sistema.abrir[id] = { resumo: { id: id, resumoSha256: "versao-recebida" } }
+        verify(Api.chamar("trabalho_abrir", { id: id }).ok)
+        Sistema.gerente = "produto_variacao_criar"
+        let resposta = null
+        janela.chamarGerente("produto_variacao_criar",
+            { trabalhoId: id, id: "luva", atual: "P", nova: "M", comissao: "4" },
+            r => { resposta = r }, "var-1")
+        compare(pedirGerente.dados.resumoEsperado, "versao-recebida")
+        Sistema.gerente = ""
+        pedirGerente.sim()
+        compare(Sistema.dadosDe("produto_variacao_criar")[1].resumoEsperado, "versao-recebida")
         verify(resposta && resposta.ok)
     }
     function test_34_b_chamarGerenteDemorado_leva_a_versao_vista() {
@@ -1650,10 +2178,10 @@ def main():
     funcoes_main = "\n".join(
         [funcao(main_qml, "guardarAntesDeSair", 4, 8, opcional=True)]
         + [funcao(main_qml, n, 4, 8) for n in
-           ("trocarUsuario", "guardarRascunhosDaPilha", "telaComRascunhoNaPilha", "temMudancaSemSalvarNaPilha",
-            "fechamentoComOperacaoRodando", "fecharComBackup", "abrirBuscaLivreF11", "tentarFecharJanela", "formaErradaGerente",
+           ("trocarUsuario", "guardarJanelinhas", "guardarRascunhosDaPilha", "telaComRascunhoNaPilha", "temMudancaSemSalvarNaPilha",
+            "fechamentoComOperacaoRodando", "fecharComBackup", "abrirBuscaLivreF11", "lerCursor", "_pertenceATela", "tentarFecharJanela", "formaErradaGerente",
             "chamarGerente", "chamarGerenteDemorado", "avisar",
-            "confirmarSaidaTrabalhoDesativado")])
+            "confirmarSaidaTrabalhoDesativado", "preservarCopiaDeTrabalho")])
 
     # Em 76b9d5ac a ativação ainda é um bloco do StackView. Para a prova de antes,
     # só lhe damos um nome, conservando integralmente o corpo antigo.
@@ -1696,13 +2224,14 @@ def main():
         funcao(trecho_fechar, "abrirCom", 8, 8)
         + "\n" + trecho_fechar[inicio_closed:fim_closed]
     ).replace("rascunho.", "contagem.")
-    funcoes_devolucao = "\n".join(funcao(devolucao, n, 4, 8) for n in ("entrada", "devolver"))
+    funcoes_devolucao = "\n".join(funcao(devolucao, n, 4, 8) for n in ("entrada", "devolver", "aposDevolver"))
     # O abrirCom do pagamento (sem parâmetro); o do lançamento recebe a conta.
     m = re.search(r"^        function abrirCom\(\) \{\n.*?^        \}\n", receber, re.S | re.M)
     if not m:
         sys.exit("não achei o abrirCom do pagamento")
     abrir_com = m.group(0).rstrip("\n")
-    teste = (TESTE.replace("%FUNCOES_MAIN%", funcoes_main).replace("%FUNCOES_RECEBER%", funcoes_receber)
+    teste = (TESTE.replace("%FUNCOES_MAIN%", funcoes_main)
+             .replace("%FUNCOES_RECEBER%", funcoes_receber + "\n" + funcao(caixa, "noSingular", 4, 8, opcional=True))
              .replace("%EFETIVAR%", efetivar).replace("%FUNCOES_DEVOLUCAO%", funcoes_devolucao)
              .replace("%ABRIRCOM%", abrir_com)
              .replace("%SAIDAS_CAIXA%", saidas_caixa)
@@ -1714,8 +2243,13 @@ def main():
         .replace("movimento.", "movimentoTeste.")
         .replace("guia.", "guiaTeste.")
     )
-    teste = teste.replace("%TROCAR_PARA%", trocar_para)
+    teste = teste.replace("%TROCAR_PARA%", funcao(main_qml, "guardarJanelinhas", 4, 8) + "\n" + trocar_para)
     xml = ler("app","qml","TelaPendenciasXml.qml")
+    etiquetas = ler("app", "qml", "TelaEtiquetas.qml")
+    avulsa = "\n".join(
+        funcao(fonte, nome, 4, 8) for fonte, nome in (
+            (caixa, "aoEsc"), (devolucao, "recalcular"), (xml, "sairDoAssistente"),
+            (etiquetas, "verDuplicatas"), (etiquetas, "abrirPeca")))
     partes = re.findall(r"^    readonly property bool rascunhoFalhou: .+$",xml,re.M)
     partes += [funcao(xml,n,4,8,opcional=True) for n in
                ("guardarRascunhoAgora","sairDoAssistente")]
@@ -1728,6 +2262,50 @@ def main():
         partes.append("    "+linha[0].replace("contagem()", "contagemXml()"))
     teste = teste.replace("%XML%", "\n".join(partes).replace("rascunho.", "retratoXml."))
     vender = ler("app", "qml", "TelaVender.qml")
+    avulsa += "\n".join([
+        funcao(ler("app", "qml", "TelaOrcamentos.qml"), "abrir", 4, 4),
+        funcao(ler("app", "qml", "TelaVenda.qml"), "carregar", 4, 4),
+        funcao(ler("app", "qml", "TelaTrocas.qml"), "aoEsc", 4, 4).replace("function aoEsc(", "function voltarTroca("),
+        funcao(vender, "abrirReceber", 4, 4),
+        funcao(receber, "abrirPagamento", 4, 4),
+    ])
+    for arquivo, nome, apelido, recuo in (
+        ("TelaFinanceiro", "aoEsc", "voltarFinanceiro", 4),
+        ("SecaoPagamentos", "carregar", "carregarPagamentos", 4),
+        ("SecaoCheques", "desfazer", "desfazer", 4),
+        ("SecaoContas", "salvar", "salvarConta", 8),
+        ("SecaoPagar", "editar", "editar", 8),
+        ("SecaoPagar", "avisoDaCategoria", "avisoDaCategoria", 8),
+        ("SecaoPagar", "salvar", "salvarCategoria", 8),
+        ("SecaoComissoes", "salvar", "salvarComissao", 8),
+        ("TelaPainel", "aoEsc", "voltarPainel", 4),
+        ("SecaoResumo", "abrir", "abrirResumo", 4),
+        ("SecaoDre", "carregar", "carregarDre", 4),
+        ("SecaoIndicadores", "carregar", "carregarIndicadores", 4),
+        ("ClassificarCategorias", "salvar", "salvarClassificacao", 4),
+        ("MetasDre", "salvar", "salvarMeta", 4),
+        ("TelaOrdens", "aoEsc", "voltarOrdens", 4),
+        ("TelaOrdem", "resolverBloqueioDoRascunho", "resolverBloqueioDoRascunho", 4),
+        ("SecaoBackup", "agora", "agora", 4),
+        ("SecaoBackup", "desligar", "desligar", 4),
+        ("SecaoBackup", "perguntarRestaurar", "perguntarRestaurar", 4),
+        ("SecaoBackup", "esquecerOferta", "esquecerOferta", 4),
+        ("SecaoBackup", "limparConferencia", "limparConferencia", 4),
+        ("SecaoBackup", "restaurar", "restaurar", 4),
+    ):
+        fonte = ler("app", "qml", arquivo + ".qml")
+        if apelido == "salvarCategoria":
+            fonte = fonte[fonte.index("        function salvar(c, nome, ativo, depois)"):]
+        trecho = funcao(fonte, nome, recuo, 4)
+        if apelido == "salvarConta":
+            trecho = (trecho.replace("dados()", "dadosDaConta()") + "\n"
+                      + funcao(fonte, "dados", 8, 4).replace("function dados(", "function dadosDaConta("))
+        avulsa += "\n" + trecho.replace("function " + nome + "(", "function " + apelido + "(", 1)
+    backup = ler("app", "qml", "SecaoBackup.qml")
+    timer = re.search(r"^    Timer \{\n        id: esperaRestaurar\n.*?^    \}", backup, re.S | re.M)
+    if not timer:
+        raise RuntimeError("Faltou a espera de restauração")
+    avulsa += "\n" + timer.group(0)
     prop = re.findall(r"^    readonly property bool painelSemRetrato: .+$", vender, re.M)
     teste = teste.replace("%VENDA%", ("    " + prop[0] + "\n" if prop else "") + "%VENDA%")
     teste = teste.replace("%VENDA%", "\n".join(funcao(vender,n,4,8) for n in
@@ -1739,12 +2317,15 @@ def main():
         for nome in ("Api.qml", "ServicosDaTela.qml"):
             shutil.copy(os.path.join(RAIZ, "app", "base", nome), os.path.join(mod, nome))
         open(os.path.join(mod, "Sistema.qml"), "w", encoding="utf-8").write(SISTEMA)
-        open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8").write(TEMA)
+        sigilo = funcao(ler("app", "base", "Tema.qml"), "sigiloTexto", 4, 4)
+        open(os.path.join(mod, "Tema.qml"), "w", encoding="utf-8").write(TEMA.rstrip()[:-1] + sigilo + "\n}\n")
         open(os.path.join(mod, "qmldir"), "w", encoding="utf-8").write(
             "module rustinho\nsingleton Sistema 1.0 Sistema.qml\nsingleton Api 1.0 Api.qml\n"
             "singleton Tema 1.0 Tema.qml\nsingleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
         # O RascunhoDaTela de verdade, ao lado do teste (o QML acha os tipos da própria pasta).
         shutil.copy(os.path.join(RAIZ, "app", "qml", "RascunhoDaTela.qml"), os.path.join(pasta, "RascunhoDaTela.qml"))
+        for nome in ("LembrancaDaTela.qml", "BuscasDaTela.qml"):
+            shutil.copy(os.path.join(RAIZ, "app", "qml", nome), os.path.join(pasta, nome))
         origem_copias = os.path.join(RAIZ, "app", "qml", "CopiasDeTrabalho.qml")
         if os.path.exists(origem_copias):
             shutil.copy(origem_copias, os.path.join(pasta, "CopiasDeTrabalho.qml"))
@@ -1761,11 +2342,159 @@ def main():
 """)
         else:
             teste = teste.replace("%POLITICA_COPIAS%", "")
+        config = ler("app", "qml", "TelaConfiguracoes.qml")
+        # As abas de todos e o "sem gerente", como estão na tela.
+        abas = "\n".join(re.search(r"^    " + re.escape(comeco) + r".+$", config, re.M)[0]
+                         for comeco in ("readonly property var abasLivres: ", "property bool semGerente: "))
+        with open(os.path.join(pasta, "EntradaAvulsa.qml"), "w", encoding="utf-8") as f:
+            f.write("""import QtQuick
+import rustinho
+Item {
+    id: tela
+    readonly property var janela: null
+    property int pedidoAperto: 0
+    property bool opened: true
+    property int escolhido: 0
+    property var usuarios: [{ id: "teste" }]
+    property var ultimaLembranca
+    property var acesso: ({guardar: estado => tela.ultimaLembranca = estado})
+    property var senha: ({texto: "teste", erro: ""})
+    property bool procurando: false
+    property bool mostrarFicha: false
+    property string dados: ""
+    property string fraseDaNuvem: "Pasta de teste"
+    property string fraseSalvo: "Imagem salva"
+""" + "\n".join(funcao(ler("app", "qml", arquivo + ".qml"), nome, 4, 4)
+                for arquivo, nome in [("TelaEntrar", "entrar"), ("TelaBoasVindas", "depoisDeComecar"),
+                                      ("TelaJuntar", "desistir"), ("TelaUsuarios", "aoEsc"),
+                                      ("PrintDoCodigo", "limpar"), ("PrintDoCodigo", "salvar")]) + "\n}\n")
+        with open(os.path.join(pasta, "ConfigAvulsa.qml"), "w", encoding="utf-8") as f:
+            f.write("""import QtQuick
+import QtQuick.Controls
+import rustinho
+Item {
+    id: tela
+    readonly property var janela: null
+    readonly property var estadoLoja: ServicosDaTela.estado
+    property int mudancasRestantes: -1
+    function conferirAlteracao() {}
+    property string secao: "loja"
+    property bool completo: false
+    property bool verComissao: false
+    property bool verGerente: false
+    property bool verSimultaneidade: false
+    property bool verBackup: false
+    property QtObject conviteRecebido: QtObject { property string texto: "teste"; property string erro: "" }
+    property QtObject enderecoDaLoja: QtObject { property string texto: "local"; property string erro: "" }
+""" + abas + "\n" + "\n".join(funcao(config, nome, 4, 4) for nome in [
+                "marcarAlterado", "sairSemGerente", "carregarMudancas",
+                "conferirAcesso", "escolherSecao", "dizerErro", "verConvites", "usarConvite"]) + "\n}\n")
+        with open(os.path.join(pasta, "TelaAvulsa.qml"), "w", encoding="utf-8") as f:
+            f.write("""import QtQuick
+import QtQuick.Controls.Basic
+import rustinho
+Item {
+    readonly property var janela: null
+    id: secao
+    property var b: null
+    property bool estavaOcupado: false
+    property bool restaurando: false
+    property var pedirSenhaDe: null
+    property int tentativa: 0
+    property string ofertaCopia: ""
+    property bool ofertaAceita: false
+    property var conflitoNota: null
+    property bool modoSeguro: false
+    property var conferencias: []
+    property var gerentesDoReparo: []
+    property QtObject gerenteDoReparo: QtObject { property int indice: -1; function limparEscolha() { indice = -1 } }
+    property QtObject confirmarRestauracao: QtObject {
+        function perguntar(titulo, mensagem, textoBotao, funcao, tipo) {
+            ServicosDaTela.confirmar(titulo, mensagem, textoBotao, funcao, tipo)
+        }
+    }
+    property QtObject senhaOutra: QtObject {
+        property string texto: ""
+        property string erro: ""
+        function focar() {}
+    }
+    property QtObject saida: QtObject {
+        property bool aberta: true
+        property string campoBloqueio: "requisito:caixas"
+        property string bloqueio: "Conferir"
+        function close() { aberta=false }
+        function open() { aberta=true }
+    }
+    property var escolhas: ({c:"g"})
+    // Neste caso há só um repasse. A seleção de dois usos é exercitada
+    // com a tela completa em qml_t019_alteracoes.
+    property QtObject conferencia: QtObject {
+        property string consultado: ""
+        function verificar(ch) { consultado = ch.id; return false }
+    }
+    property var confirmar: ({checked:true})
+    property var filtro: ({periodo:"mes"})
+    property bool falha: false
+    property var d: null
+    property var serie: []
+    property var desp: null
+    property var r: null
+    property int dias: 7
+    property string id_: ""
+    property var cNome: ({texto:"Conta"})
+    property var cTipo: ({indice:0})
+    property var cInicial: ({texto:"0,00"})
+    property var cAtiva: ({checked:true})
+    property var cadastro: ({chave:"cadastro"})
+    property var categorias: ({chaveNova:"categoria"})
+    property bool salvando: false
+    property var edicoes: ({})
+    RascunhoDaTela {
+        id: guardaCat
+        acompanhando: true
+        tipo: "janelinha"
+        alvo: () => "categoria_salvar"
+    }
+    RascunhoDaTela {
+        id: guardaDoPainel
+        acompanhando: true
+        tipo: "janelinha"
+        alvo: () => "conta_loja_salvar"
+    }
+    // O caixa já aberto: a janelinha da abertura não acompanha nada.
+    RascunhoDaTela { id: abertura; tipo: "janelinha"; alvo: () => "caixa_abrir" }
+    property var fechamento: ({chave:"fechamento"})
+    property var vendedor: ({usuarioId:"vendedor", vendas:1, vendido:"90,00", comissao:"9,00"})
+    property bool geraConta: true
+    property bool periodoConferido: true
+    property string inicio: "01/01/2026"
+    property string fim: "31/01/2026"
+    property var dados: ({de:inicio,ate:fim})
+    property var vencimento: ({texto:"10/02/2026"})
+    function conferirConsulta() { return true }
+    property var itens: [{id:"orcamento"}]
+    property string vendaId: "inexistente"
+    property var busca: ({texto:""})
+    property var carrinho: [{id:"linha"}]
+    property bool caixaAberto: false
+    property var caixaEstado: ({aberto:false})
+    property bool vendeNaGaveta: false
+    property bool pagamentoEsperando: false
+    function carregarCaixa() {}
+    property var guia: null
+    property string trabalhoDesativadoId: ""
+    readonly property bool alterado: false
+    property var rascunho
+    property var calc: null
+    property string erro: ""
+    function entrada() { return {} }
+    function guardarAgora() {}
+""" + avulsa + "\n}\n")
         with open(os.path.join(pasta, "TelaC9Boa.qml"), "w", encoding="utf-8") as f:
             f.write("import QtQuick\nItem { property string marca: \"\" }\n")
         entrada = os.path.join(pasta, "tst_rev11.qml")
         open(entrada, "w", encoding="utf-8").write(teste)
-        r = subprocess.run([runner(), "-import", pasta, "-input", entrada],
+        r = subprocess.run([runner(), "-import", pasta, "-input", entrada, *sys.argv[2:]],
                            env=dict(os.environ, QT_QPA_PLATFORM="offscreen"), capture_output=True, text=True,
                            errors="replace")
         print(r.stdout + r.stderr)

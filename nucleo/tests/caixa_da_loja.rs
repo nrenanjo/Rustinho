@@ -285,7 +285,12 @@ fn t076_dinheiro_so_sai_na_gaveta() {
     let item = devolucoes::da_venda(&b.conn, &din).unwrap().itens[0].venda_item_id.clone();
     let dev = |destino: &str| devolucoes::Entrada {
         venda_id: din.clone(),
-        itens: vec![devolucoes::ItemEntrada { venda_item_id: item.clone(), quantidade: "1".into(), defeito: false }],
+        itens: vec![devolucoes::ItemEntrada {
+            venda_item_id: item.clone(),
+            quantidade: "1".into(),
+            defeito: false,
+            ..Default::default()
+        }],
         destino: destino.into(),
         motivo: "não serviu".into(),
         ..Default::default()
@@ -296,6 +301,79 @@ fn t076_dinheiro_so_sai_na_gaveta() {
     // Na gaveta (A), a venda em dinheiro se cancela como sempre.
     let din_a = vendas::concluir(&a.conn, &a.dispositivo, &u, &entrada(&p, "dinheiro", "100")).unwrap();
     vendas::cancelar(&a.conn, &a.dispositivo, &u, &din_a, "desistiu").unwrap();
+}
+
+#[test]
+fn din05_desfazer_devolucao_em_dinheiro_so_na_gaveta() {
+    let (mut a, mut b, u, p) = loja();
+    ligar_em_a(&mut a, &mut b, &u);
+    let sessao = caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa 1", "50").unwrap();
+    let venda = vendas::concluir(&a.conn, &a.dispositivo, &u, &entrada(&p, "dinheiro", "100")).unwrap();
+    let item = devolucoes::da_venda(&a.conn, &venda).unwrap().itens[0].venda_item_id.clone();
+    let id = devolucoes::devolver(
+        &a.conn,
+        &a.dispositivo,
+        &u,
+        &devolucoes::Entrada {
+            venda_id: venda,
+            itens: vec![devolucoes::ItemEntrada {
+                venda_item_id: item,
+                quantidade: "1".into(),
+                defeito: false,
+                ..Default::default()
+            }],
+            destino: "dinheiro".into(),
+            motivo: "troca".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    trocar(&mut a, &mut b);
+    let e = erro(devolucoes::desfazer(&b.conn, &b.dispositivo, &u, &id, "engano"));
+    assert!(e.contains("Dinheiro só entra e sai na gaveta"), "{e}");
+    assert_eq!(caixa::resumo(&b.conn, &sessao).unwrap().esperado, "50,00");
+    devolucoes::desfazer(&a.conn, &a.dispositivo, &u, &id, "engano").unwrap();
+    assert_eq!(caixa::resumo(&a.conn, &sessao).unwrap().esperado, "150,00");
+}
+
+#[test]
+fn din05_estornar_pagamento_da_gaveta_so_nela() {
+    use rustinho_nucleo::pagar;
+    let (mut a, mut b, u, _) = loja();
+    ligar_em_a(&mut a, &mut b, &u);
+    let sessao = caixa::abrir(&a.conn, &a.dispositivo, &u, "Caixa 1", "50").unwrap();
+    let conta = pagar::lancar(
+        &a.conn,
+        &a.dispositivo,
+        &u,
+        &pagar::LancamentoEntrada {
+            descricao: "Teste".into(),
+            categoria_id: "cat-aluguel".into(),
+            valor: "20".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .remove(0);
+    let id = pagar::pagar(
+        &a.conn,
+        &a.dispositivo,
+        &u,
+        &pagar::PagamentoEntrada {
+            conta_id: conta,
+            valor: "20".into(),
+            forma: "dinheiro".into(),
+            origem: "gaveta".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    trocar(&mut a, &mut b);
+    let e = erro(pagar::estornar(&b.conn, &b.dispositivo, &u, &id, "engano"));
+    assert!(e.contains("Dinheiro só entra e sai na gaveta"), "{e}");
+    assert_eq!(contar(&b, "SELECT COUNT(*) FROM movimento_conta WHERE tipo = 'caixa_fechado'"), 0);
+    pagar::estornar(&a.conn, &a.dispositivo, &u, &id, "engano").unwrap();
+    assert_eq!(caixa::resumo(&a.conn, &sessao).unwrap().esperado, "50,00");
 }
 
 /// 7. Com o caixa da loja aberto, a opção não desliga nem troca a gaveta.
@@ -595,7 +673,10 @@ fn a_comissao_espera_a_devolucao_chegar_inteira() {
         let e = comissoes::fechar(&a.conn, &a.dispositivo, &u, &u, &da_venda, &da_venda, "")
             .expect_err("a devolução ainda não chegou toda")
             .to_string();
-        assert!(e.starts_with("A devolução 1 (Caixa 2), da venda 1 de ") && e.contains("Nada foi fechado."), "{e}");
+        assert!(
+            e.starts_with("A devolução 1 (Caixa 2), da venda 1 · Caixa 2, de ") && e.contains("Nada foi fechado."),
+            "{e}"
+        );
         assert!(e.contains("ainda está chegando de outro computador"), "{e}");
         assert!(e.ends_with(&format!("sem o dia {}.", rustinho_nucleo::fiscal::data_br(&da_venda))), "{e}");
         assert_eq!(ultima_mudanca(&a), antes, "nada gravado");
@@ -641,7 +722,10 @@ fn a_comissao_do_periodo_da_devolucao_tambem_espera_ela_chegar() {
 
         let fechar = |vendedor: &str| comissoes::fechar(&a.conn, &a.dispositivo, &u, vendedor, &ontem, &ontem, "");
         let e = fechar(&u).expect_err("o desconto de ontem ainda não chegou todo").to_string();
-        assert!(e.starts_with("A devolução 1 (Caixa 2), da venda 1 de ") && e.contains("Nada foi fechado."), "{e}");
+        assert!(
+            e.starts_with("A devolução 1 (Caixa 2), da venda 1 · Caixa 2, de ") && e.contains("Nada foi fechado."),
+            "{e}"
+        );
         assert!(e.ends_with(&format!("sem o dia {}.", rustinho_nucleo::fiscal::data_br(&ontem))), "{e}");
         assert_eq!(contar(&a, "SELECT COUNT(*) FROM comissao_fechamento"), 1, "nada gravado");
         // A da outra vendedora não espera por uma devolução que não é dela.

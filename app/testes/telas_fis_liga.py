@@ -51,8 +51,8 @@ def main():
             print(("✔ " if ok else "✘ ") + "FIS-CAT: na Simultaneidade, \"Fiscal\" aparece uma vez só (a pílula de cima)"
                   + ("" if ok else f" ({len(fiscais)} vezes; foto: {foto})"))
             tudo_certo &= ok
-            tudo_certo &= conferir("FIS-CAT: a Simultaneidade continua com as 4 partes", foto, textos,
-                                   igual=["Duplicatas", "Histórico", "Caixas", "Backup"])
+            tudo_certo &= conferir("FIS-CAT: Simultaneidade sem Duplicatas, que foi para o assistente de XML", foto, textos,
+                                   igual=["Histórico", "Caixas", "Backup"], sem_igual=["Duplicatas"])
             if not r.clicar("Fiscal"):
                 raise RuntimeError(f"a pílula Fiscal não apareceu (veja {r.saida})")
             time.sleep(2.5)

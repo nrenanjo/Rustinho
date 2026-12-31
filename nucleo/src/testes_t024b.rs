@@ -62,6 +62,28 @@ fn t024b_a1_versao_mais_nova_tem_marcador_e_frase() {
     let _ = std::fs::remove_dir_all(&pasta);
 }
 
+/// Prova da dev.3 com o banco da dev.4 (29/12/2026): a versão nova acrescenta colunas às tabelas de antes, e isso não a faz
+/// "de outra linha". Uma tabela de antes que falta, ou sem uma coluna, continua sendo de outra linha.
+#[test]
+fn t024b_a1_versao_mais_nova_com_coluna_a_mais() {
+    let pasta = pasta_nova("a1c");
+    let db = banco_atual(&pasta);
+    {
+        let c = rusqlite::Connection::open(&db).unwrap();
+        let v: i64 = c.query_row("PRAGMA user_version", [], |l| l.get(0)).unwrap();
+        c.execute_batch("ALTER TABLE venda ADD COLUMN coluna_futura TEXT NOT NULL DEFAULT ''").unwrap();
+        c.pragma_update(None, "user_version", v + 1).unwrap();
+    }
+    let e = abrir_com_erro(&db);
+    assert_eq!((e.nome_do_campo(), e.to_string().as_str()), (Some("versao_mais_nova"), FRASE_VERSAO_MAIS_NOVA));
+    rusqlite::Connection::open(&db)
+        .unwrap()
+        .execute_batch("ALTER TABLE venda RENAME COLUMN criado_em TO de_outra")
+        .unwrap();
+    assert_eq!(abrir_com_erro(&db).to_string(), crate::banco::TEXTO_OUTRA_LINHA);
+    let _ = std::fs::remove_dir_all(&pasta);
+}
+
 /// A2: a atualização que falhou (o arquivo de estado `falhou`) dá o marcador próprio e uma frase sem o caminho, o
 /// motivo nem o arquivo guardado. O motivo e o arquivo guardado vão ao registro.
 #[test]

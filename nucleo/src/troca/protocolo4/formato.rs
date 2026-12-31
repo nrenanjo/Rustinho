@@ -114,6 +114,40 @@ pub(crate) fn conferencias() -> u64 {
     CONFERENCIAS.with(|c| c.get())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// As contas já feitas, pelo resumo de tudo o que entrou nelas. Só quem chama [`lembrar_contas`] usa.
+    static JA_FEITAS: std::cell::RefCell<Option<std::collections::HashMap<Resumo, Resumo>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Só no sorteio dos cadastros, que recalcula o mesmo registro centenas de vezes: nesta thread, uma assinatura já conferida e
+/// uma chave já derivada não são refeitas.
+#[cfg(test)]
+pub(crate) fn lembrar_contas() {
+    JA_FEITAS.set(Some(Default::default()));
+}
+
+#[cfg(test)]
+fn da_conta(partes: &[&[u8]]) -> Resumo {
+    let mut h = Sha256::new();
+    for p in partes {
+        h.update((p.len() as u64).to_be_bytes());
+        h.update(p);
+    }
+    h.finalize().into()
+}
+
+#[cfg(test)]
+pub(crate) fn conta_ja_feita(partes: &[&[u8]]) -> Option<Resumo> {
+    JA_FEITAS.with_borrow(|m| m.as_ref()?.get(&da_conta(partes)).copied())
+}
+
+#[cfg(test)]
+pub(crate) fn guardar_conta(partes: &[&[u8]], resultado: Resumo) {
+    JA_FEITAS.with_borrow_mut(|m| m.as_mut().map(|m| m.insert(da_conta(partes), resultado)));
+}
+
 /// A assinatura de `domínio || corpo` pela chave pública `publica` confere?
 pub fn conferir(dominio: DominioBeta, publica: &Chave, corpo: &[u8], assinatura: &Assinatura) -> bool {
     #[cfg(test)]
@@ -121,7 +155,14 @@ pub fn conferir(dominio: DominioBeta, publica: &Chave, corpo: &[u8], assinatura:
     let mut mensagem = Vec::with_capacity(dominio.marca().len() + corpo.len());
     mensagem.extend_from_slice(dominio.marca());
     mensagem.extend_from_slice(corpo);
-    signature::UnparsedPublicKey::new(&signature::ED25519, publica).verify(&mensagem, assinatura).is_ok()
+    #[cfg(test)]
+    if let Some(r) = conta_ja_feita(&[publica, &mensagem, assinatura]) {
+        return r[0] == 1;
+    }
+    let confere = signature::UnparsedPublicKey::new(&signature::ED25519, publica).verify(&mensagem, assinatura).is_ok();
+    #[cfg(test)]
+    guardar_conta(&[publica, &mensagem, assinatura], [u8::from(confere); 32]);
+    confere
 }
 
 /// T023 (parecer 112, B-2): a frase da tela quando um item passa do tamanho máximo na origem (os números vão só ao
@@ -273,6 +314,22 @@ pub mod hex_lista {
                     .ok_or_else(|| serde::de::Error::custom("item em hexadecimal com o tamanho errado"))
             })
             .collect()
+    }
+}
+
+/// O mesmo, num campo que pode faltar (`None`). A lista vazia é um campo presente, e não a falta dele.
+pub mod hex_lista_opcional {
+    use serde::{Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer, const N: usize>(v: &Option<Vec<[u8; N]>>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => super::hex_lista::serialize(v, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<Option<Vec<[u8; N]>>, D::Error> {
+        super::hex_lista::deserialize(d).map(Some)
     }
 }
 

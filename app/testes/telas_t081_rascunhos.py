@@ -37,19 +37,6 @@ def xdo(*args):
     tela_virtual.xdotool(args, env=dict(os.environ, DISPLAY=TELA), stderr=subprocess.DEVNULL, check=True)
 
 
-def abrir_rascunhos(r):
-    """O aviso de fechamento empurra a pílula para fora da janela: rola o Início até ela, como uma pessoa faria."""
-    for _ in range(4):
-        pos = next(((x, y) for x, y, t in r.textos_para_clicar() if t == "Rascunhos"), None)
-        if pos and 0 < pos[1] < 740:
-            xdo("mousemove", str(pos[0]), str(pos[1]), "click", "1")
-            return True
-        xdo("mousemove", "640", "640")
-        xdo("click", "--repeat", "8", "--delay", "40", "5")
-        time.sleep(0.6)
-    return False
-
-
 def conexao_db(pasta):
     c = sqlite3.connect(os.path.join(pasta, "rustinho.db"), timeout=20, isolation_level=None)
     for nome_f, n in (("rustinho_id", 0), ("rustinho_agora", 0), ("rustinho_operacao", 0),
@@ -149,7 +136,7 @@ def main():
             ok("volta ao Início: a pílula diz '1 guardado' e a lista não fica mais no Início",
                r2.esperar(lambda: r2.tem_exato("Vender / Receber") and r2.tem_exato("1 guardado"), 8) and not r2.tem(PECA),
                r2.foto("-1-inicio"))
-            abrir_rascunhos(r2)
+            r2.abrir_rascunhos()
             ok("a tela dos Rascunhos mostra a peça com Continuar e Descartar",
                r2.esperar(lambda: r2.tem(CABECALHO) and r2.tem(PECA) and r2.tem_exato("Continuar")
                           and r2.tem_exato("Descartar"), 6) and not r2.tem(VAZIA),
@@ -165,8 +152,15 @@ def main():
             time.sleep(1.2)
             xdo("type", "--delay", "60", "25")
             ok("o que se digitou foi para o preço, e o nome continua inteiro",
-               r2.esperar(lambda: r2.tem("Guardado às") and r2.tem(PECA) and not r2.tem("Falta o preço de venda"), 8),
+               r2.esperar(lambda: r2.tem("Guardado às") and r2.tem(PECA) and not r2.tem("Falta o preço de venda")
+                          and r2.tem_exato("25") and r2.tem("TESTE_GUIA:Pronto. Agora toque em Salvar (F2)."), 8),
                r2.foto("-3c-preco-digitado"))
+            # A orientação continua até salvar ou sair da guia.
+            xdo("key", "Escape")
+            ok("sair da guia mantém a peça e o preço",
+               r2.esperar(lambda: r2.tem_exato("TESTE_GUIA:") and r2.tem("TESTE_DESTAQUE_ATIVO:0")
+                          and r2.tem(PECA) and r2.tem_exato("25") and not r2.tem_exato("Anotar"), 6),
+               r2.foto("-3d-sem-guia"))
             xdo("key", "Escape")
             ok("janelinha com Anotar de novo", r2.esperar(lambda: r2.tem_exato("Anotar"), 6))
             r2.clicar("Anotar")
@@ -178,7 +172,8 @@ def main():
             s = situacao(pasta, PECA)
             ok(f"no banco: o rascunho está aberto antes de salvar ({s})", s == "aberto")
             r2.clicar("Continuar")
-            ok("Continuar de novo reabre a peça com o preço", r2.esperar(lambda: r2.tem("Nova peça") and r2.tem(PECA), 8))
+            ok("Continuar de novo reabre a peça com o preço", r2.esperar(lambda: r2.tem("Nova peça") and r2.tem(PECA)
+               and (r2.tem_exato("25") or r2.tem_exato("25,00")), 8))
             time.sleep(1.2)
             xdo("key", "F2")
             ok("salvar (F2) leva de volta aos Rascunhos, agora vazios",
@@ -209,7 +204,7 @@ def main():
             r3.esperar(lambda: r3.tem_exato("Anotar"), 6)
             r3.clicar("Anotar")
             r3.esperar(lambda: r3.tem_exato("1 guardado"), 8)
-            abrir_rascunhos(r3)
+            r3.abrir_rascunhos()
             ok("a tela dos Rascunhos abre com a peça", r3.esperar(lambda: r3.tem(PECA2)), r3.foto("-1-lista"))
             s = situacao(pasta, PECA2)
             ok(f"no banco: o rascunho está aberto antes de descartar ({s})", s == "aberto")

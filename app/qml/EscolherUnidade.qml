@@ -13,8 +13,14 @@ import rustinho
 // muda.
 Painel {
     id: escolher
-    // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
     titulo: "Unidade"
+    // Na menor janela o lugar é dos cartões: cada um já diz se vende quebrado.
+    subtitulo: noVao && Tema.fino && Tema.baixo ? "" : "As que vendem quebrado (como 0,350 kg ou 1,5 m) estão marcadas com “quebrado”."
+    // No vão, a unidade nova fica no pé da tela, com o "Criar e usar" à direita, e os cartões com tudo o que sobra (dono,
+    // 30/12/2026).
+    height: noVao ? alturaMaxima : Math.min(implicitHeight, alturaMaxima)
+    // O pé inteiro e uma fileira de cartões.
+    conteudoMinimo: pe.implicitHeight + coluna.spacing + 64
     property var lista: []
     property string atual: ""
     // T da janela de 24 horas (RFC 3339). Vazio: o núcleo usa agora.
@@ -22,7 +28,18 @@ Painel {
     // FALHA-04: chave da unidade nova (nova a cada vez que a janela abre).
     property string chave: ""
     signal escolhida(string sigla)
-    width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 24)
+    property var rascunho: null
+    readonly property var campos: visible && (sigla_.texto || descricao.texto || fracionada.checked)
+        ? {qual: "unidade", sigla: sigla_.texto, descricao: descricao.texto, fracionada: fracionada.checked, chave: chave} : null
+    onCamposChanged: if (visible && rascunho) rascunho.mudouJanelinha()
+    voltarUmPasso: () => !!rascunho && rascunho.sairDaJanelinha(escolher)
+    function repor(campos) {
+        sigla_.texto = campos?.sigla || ""
+        descricao.texto = campos?.descricao || ""
+        fracionada.checked = !!campos?.fracionada
+    }
+    // No vão, a linha do pé pede mais largura, sem chegar embaixo da seta.
+    width: Math.max(Math.min(Tema.medida.janelinhaLista, Tema.largura - 24), noVao ? Math.min(1000, folhaDoVao.width - 2 * ladoDaSeta) : 0)
     // Na janela estreita, com 5 a sigla partia ao meio ("P" e "C", uma embaixo da outra).
     readonly property int colunas: Tema.celular || width < 480 ? 3 : 5
     readonly property real larguraBotao: Math.floor((grupos.width - 6 * (colunas - 1)) / colunas)
@@ -37,8 +54,9 @@ Painel {
         return lista.filter(u => (u.linha === 1 || u.linha === 2 ? u.linha : 0) === n)
     }
 
-    function abrirCom(sigla, instante) {
-        chave = Api.novaChave()
+    function abrirCom(sigla, instante, anterior) {
+        if (anterior) repor(anterior)
+        chave = anterior?.chave || Api.novaChave()
         atual = sigla
         referencia = instante || ""
         carregar()
@@ -57,10 +75,10 @@ Painel {
         descricao.erro = ""
         // R24 (DP-23, decisão do proprietário de 25/11/2026): criar uma
         // unidade fracionada pede a senha do gerente (a inteira, não).
-        janela.chamarGerente("unidade_salvar", { sigla: sigla_.texto, descricao: descricao.texto, fracionada: fracionada.checked }, r => {
+        ServicosDaTela.chamarGerente("unidade_salvar", { sigla: sigla_.texto, descricao: descricao.texto, fracionada: fracionada.checked }, r => {
             if (!r.ok) {
                 if (r.campo === "gerente")
-                    janela.avisar(r.erro, "erro")
+                    ServicosDaTela.avisar(r.erro, "erro")
                 else
                     (r.campo === "descricao" ? descricao : sigla_).erro = r.erro
                 return
@@ -78,13 +96,13 @@ Painel {
     function pedirApagar(sigla) {
         const r = Api.chamar("unidade_uso", { sigla: sigla })
         if (!r.ok) {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
             return
         }
         apagarUnidade.abrirCom(sigla, r.dados.pecas)
     }
     function apagar(sigla, substituta) {
-        janela.chamarGerente("unidade_apagar", { sigla: sigla, substituta: substituta }, r => {
+        ServicosDaTela.chamarGerente("unidade_apagar", { sigla: sigla, substituta: substituta }, r => {
             if (!r.ok) {
                 // Revisão 35, achado 3: o núcleo viu peças que a tela não viu (outro caixa mudou a unidade de uma
                 // peça depois que a confirmação abriu). Relê o uso: a confirmação passa a pedir a que fica no lugar.
@@ -93,7 +111,7 @@ Painel {
                     if (uso.ok)
                         apagarUnidade.pecas = uso.dados.pecas
                 }
-                janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
                 return
             }
             apagarUnidade.close()
@@ -103,7 +121,7 @@ Painel {
             // sem nenhuma peça salva na unidade, para a UN (que nunca é apagada); antes, a ficha guardava a sigla
             // apagada e o salvar a criava de novo.
             const aberta = escolher.atual === sigla ? (r.dados.substituta || "UN") : ""
-            janela.avisar("Unidade " + sigla + " apagada."
+            ServicosDaTela.avisar("Unidade " + sigla + " apagada."
                           + (n > 0 ? " " + (n === 1 ? "1 peça passou" : n + " peças passaram") + " para a unidade "
                                      + r.dados.substituta + "."
                                    : aberta ? " A peça aberta ficou com a unidade " + aberta + "." : ""), "ok")
@@ -164,10 +182,18 @@ Painel {
                             hoverEnabled: true
                             Accessible.role: Accessible.Button
                             Accessible.name: modelData.sigla + ", " + modelData.descricao
+                            checkable: true
+                            checked: ativa
+                            onCheckedChanged: {
+                                if (checked !== ativa)
+                                    checked = Qt.binding(() => cartaoTroca.ativa)
+                            }
                             background: SuperficieCartao {
                                 radius: Tema.raioCampo
-                                color: cartaoTroca.ativa ? Tema.atual
-                                     : cartaoTroca.down || cartaoTroca.hovered ? Tema.cartao : Tema.cartaoEscolha
+                                deEscolha: true
+                                color: cartaoTroca.ativa
+                                     ? (cartaoTroca.down ? Tema.atualBaixo : cartaoTroca.hovered ? Tema.atualSobre : Tema.atual)
+                                     : cartaoTroca.down || cartaoTroca.hovered ? Tema.cartaoEscolhaSobre : Tema.cartaoEscolha
                                 focoDoCartao: cartaoTroca.visualFocus
                             }
                             contentItem: Text {
@@ -180,9 +206,16 @@ Painel {
                                 font.pixelSize: 16
                                 font.bold: true
                             }
-                            onClicked: apagarUnidade.substituta = modelData.sigla
-                            Keys.onReturnPressed: clicked()
-                            Keys.onEnterPressed: clicked()
+                            onClicked: {
+                                const topo = cartaoTroca.mapToItem(mioloDaTroca, 0, 0).y
+                                if (topo < 0 || topo + height > mioloDaTroca.height) {
+                                    mioloDaTroca.andar(topo < 0 ? topo : topo + height - mioloDaTroca.height)
+                                    return
+                                }
+                                apagarUnidade.substituta = modelData.sigla
+                            }
+                            Keys.onReturnPressed: e => { if (!e.isAutoRepeat) clicked() }
+                            Keys.onEnterPressed: e => { if (!e.isAutoRepeat) clicked() }
                         }
                     }
                 }
@@ -205,213 +238,238 @@ Painel {
     contentItem: ColumnLayout {
         id: coluna
         spacing: 14
-        // A janelinha cabe na tela (no celular, em pé, a tela é baixa): a lista
-        // das unidades fica com a altura que sobra e rola; o resto (título,
-        // nova unidade, "Criar e usar") aparece inteiro. Numa altura menor ainda, o miolo todo rola
-        // e o título, a seta e o botão continuam à vista (024 T071).
-        // 016 T063: o título saiu do conteúdo (está no topo do Painel, já contado no topPadding); restam 6 itens e
-        // 5 espaços entre eles, e os 4 a mais em cima da "Nova unidade".
-        readonly property real alturaDoResto: [notaUnidade, rotuloNova, camposNova, fracionada, acoesNova]
-            .reduce((soma, item) => soma + Math.ceil(item.implicitHeight), 0)
-            + 5 * spacing + 4 + Math.ceil(escolher.topPadding + escolher.bottomPadding)
-        MioloDaJanelinha {
-            id: miolo
-            Nota {
-                id: notaUnidade
-                text: "As que vendem quebrado (como 0,350 kg ou 1,5 m) estão marcadas com “quebrado”."
-                font.pixelSize: 14
-                Layout.fillWidth: true
-            }
-            Flickable {
-                ArrastoLista { id: arrastoLista2 }
-                id: rolagem
-                objectName: "unidadesGrupos"
-                Layout.fillWidth: true
-                // Entra na folga da janelinha, como o miolo: a sombra dos cartões não é cortada.
-                Layout.leftMargin: -miolo.beirada
-                Layout.rightMargin: -miolo.beirada
-                Layout.preferredHeight: Math.min(contentHeight, Math.max(110, Math.floor(escolher.alturaMaxima - coluna.alturaDoResto)))
-                contentHeight: grupos.implicitHeight + Tema.alturaSombraCartao
-                clip: contentHeight > height + 0.5
-                boundsBehavior: Flickable.StopAtBounds
-                SeguirFoco { rolagem: rolagem }
-                Column {
-                    id: grupos
-                    x: miolo.beirada
-                    width: rolagem.width - 2 * miolo.beirada
-                    spacing: 10
-                    Repeater {
-                        model: [escolher.linha1, escolher.linha2, escolher.demais]
-                        delegate: GridLayout {
-                            id: grade
-                            required property var modelData
-                            required property int index
-                            objectName: "unidadesGrupo" + (index + 1)
-                            visible: modelData.length > 0
-                            columns: escolher.colunas
-                            columnSpacing: 6
-                            rowSpacing: Tema.alturaSombraCartao + 3
-                            Repeater {
-                                model: grade.modelData
-                                delegate: AbstractButton {
-                                    PointHandler { onGrabChanged: (t, p) => arrastoLista2.observar(t, p) }
-                                    id: botaoUnidade
-                                    required property var modelData
-                                    readonly property bool ativa: modelData.sigla === escolher.atual
-                                    objectName: "unidade_" + modelData.sigla
-                                    Layout.preferredWidth: escolher.larguraBotao
-                                    Layout.fillHeight: true
-                                    padding: 6
-                                    implicitHeight: Math.max(Tema.toqueMinimo, 52, implicitContentHeight + topPadding + bottomPadding)
-                                    focusPolicy: Qt.StrongFocus
+        // Só os cartões rolam; o pé fica sempre inteiro à vista.
+        Flickable {
+            ArrastoLista { id: arrastoLista2 }
+            id: rolagem
+            objectName: "unidadesGrupos"
+            Layout.fillWidth: true
+            // Entra na folga da janelinha: a sombra dos cartões não é cortada.
+            readonly property real beirada: Tema.estreito ? 14 : 24
+            Layout.leftMargin: -beirada
+            Layout.rightMargin: -beirada
+            readonly property real alturaSemTopo: grupos.implicitHeight + Tema.alturaSombraCartao
+            Layout.fillHeight: true
+            implicitHeight: alturaSemTopo
+            contentHeight: grupos.y + alturaSemTopo
+            clip: alturaSemTopo > height + 0.5
+            boundsBehavior: Flickable.StopAtBounds
+            SeguirFoco { id: focoUnidade; rolagem: rolagem }
+            Column {
+                id: grupos
+                x: rolagem.beirada
+                y: rolagem.clip ? Tema.sombraEscolha.desfoque - Tema.sombraEscolha.desce : 0
+                width: rolagem.width - 2 * rolagem.beirada
+                spacing: 10
+                Repeater {
+                    model: [escolher.linha1, escolher.linha2, escolher.demais]
+                    delegate: GridLayout {
+                        id: grade
+                        required property var modelData
+                        required property int index
+                        objectName: "unidadesGrupo" + (index + 1)
+                        visible: modelData.length > 0
+                        columns: escolher.colunas
+                        columnSpacing: 6
+                        rowSpacing: Tema.alturaSombraCartao + 3
+                        Repeater {
+                            model: grade.modelData
+                            delegate: AbstractButton {
+                                PointHandler { onGrabChanged: (t, p) => arrastoLista2.observar(t, p) }
+                                id: botaoUnidade
+                                required property var modelData
+                                readonly property bool ativa: modelData.sigla === escolher.atual
+                                objectName: "unidade_" + modelData.sigla
+                                Layout.preferredWidth: escolher.larguraBotao
+                                Layout.fillHeight: true
+                                padding: 6
+                                // Altura par mantém as duas metades da sombra iguais. Arredondar para cima
+                                // para não tirar espaço da descrição quando a fonte pede mais uma linha.
+                                implicitHeight: 2 * Math.ceil(Math.max(Tema.toqueMinimo, 52,
+                                                                     implicitContentHeight + topPadding + bottomPadding) / 2)
+                                focusPolicy: Qt.StrongFocus
+                                hoverEnabled: true
+                                Accessible.role: Accessible.Button
+                                Accessible.name: modelData.sigla + ", " + modelData.descricao
+                                                 + (modelData.fracionada ? ", vende quebrado" : "")
+                                checkable: true
+                                checked: ativa
+                                onCheckedChanged: {
+                                    if (checked !== ativa)
+                                        checked = Qt.binding(() => botaoUnidade.ativa)
+                                }
+                                background: SuperficieCartao {
+                                    radius: Tema.raioCampo
+                                    deEscolha: true
+                                    color: botaoUnidade.ativa
+                                         ? (botaoUnidade.down ? Tema.atualBaixo : botaoUnidade.hovered ? Tema.atualSobre : Tema.atual)
+                                         : botaoUnidade.down || botaoUnidade.hovered ? Tema.cartaoEscolhaSobre : Tema.cartaoEscolha
+
+                                    focoDoCartao: botaoUnidade.visualFocus
+                                }
+                                // A descrição inteira, sem cortar: quebra em quantas linhas precisar.
+                                contentItem: Column {
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width
+                                        // 016 T074 C5: a sigla longa (MWMWMW) não passa por baixo da lixeira;
+                                        // margem igual dos dois lados para continuar centrada.
+                                        leftPadding: lixeira.visible ? 22 : 0
+                                        rightPadding: lixeira.visible ? 22 : 0
+                                        text: botaoUnidade.modelData.sigla
+                                        textFormat: Text.PlainText
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.WrapAnywhere
+                                        color: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tinta
+                                        font.family: Tema.texto
+                                        font.pixelSize: 16
+                                        font.bold: true
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        text: botaoUnidade.modelData.descricao
+                                        textFormat: Text.PlainText
+                                        horizontalAlignment: Text.AlignHCenter
+                                        wrapMode: Text.Wrap
+                                        color: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tinta
+                                        font.family: Tema.texto
+                                        font.pixelSize: 13
+                                    }
+                                    Text {
+                                        width: parent.width
+                                        visible: botaoUnidade.modelData.fracionada
+                                        text: "quebrado"
+                                        horizontalAlignment: Text.AlignHCenter
+                                        color: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tinta
+                                        font.family: Tema.texto
+                                        font.pixelSize: 12
+                                        font.italic: true
+                                    }
+                                }
+                                // O teclado não escolhe a unidade que não aparece inteira: o primeiro toque só a
+                                // mostra. O clique é na parte à vista, e escolhe.
+                                function mostrarSeCortada() {
+                                    const yLista = botaoUnidade.mapToItem(rolagem, 0, 0).y
+                                    if (yLista >= 0 && yLista + height <= rolagem.height)
+                                        return false
+                                    focoUnidade.conferir()
+                                    return true
+                                }
+                                onClicked: {
+                                    const usar = () => escolher.escolhida(modelData.sigla)
+                                    if (escolher.rascunho && escolher.rascunho.sairDaJanelinha(escolher, usar)) return
+                                    usar()
+                                    escolher.close()
+                                }
+                                Keys.onReturnPressed: e => { if (!e.isAutoRepeat && !mostrarSeCortada()) clicked() }
+                                Keys.onEnterPressed: e => { if (!e.isAutoRepeat && !mostrarSeCortada()) clicked() }
+                                Keys.onSpacePressed: e => { e.accepted = e.isAutoRepeat || mostrarSeCortada() }
+                                // O botão escolhe ao soltar o Espaço: não vale soltar o que só mostrou a unidade.
+                                Keys.onReleased: e => { e.accepted = e.key === Qt.Key_Space && (e.isAutoRepeat || !down) }
+                                // 016 T074: a lixeira no canto do cartão (a UN fica: o núcleo não a apaga).
+                                // Delete com o cartão em foco faz o mesmo.
+                                Keys.onDeletePressed: if (lixeira.visible && lixeira.enabled) escolher.pedirApagar(modelData.sigla)
+                                AbstractButton {
+                                    id: lixeira
+                                    objectName: "apagarUnidade_" + botaoUnidade.modelData.sigla
+                                    visible: botaoUnidade.modelData.sigla !== "UN"
+                                    anchors.top: parent.top
+                                    anchors.right: parent.right
+                                    width: 28
+                                    height: 28
+                                    // 016 T074 C5: meio escondida pela rolagem, a lixeira fica desligada (o ícone
+                                    // some e um clique na parte à vista não pode apagar às cegas).
+                                    readonly property real topoNaLista: grupos.y + grade.y + botaoUnidade.y + y
+                                    readonly property bool inteiraAVista: topoNaLista >= rolagem.contentY
+                                        && topoNaLista + height <= rolagem.contentY + rolagem.height
+                                    // Fora da ordem do Tab (o cartão já recebe o foco): a dica ensina o Delete.
+                                    // O texto fixo fica no ToolTip.text (H10: dica com dado precisaria de formato
+                                    // declarado); a propriedade só o repete para a leitura de tela e os testes.
+                                    readonly property string dica: ToolTip.text
+                                    enabled: inteiraAVista
+                                    focusPolicy: Qt.NoFocus
                                     hoverEnabled: true
                                     Accessible.role: Accessible.Button
-                                    Accessible.name: modelData.sigla + ", " + modelData.descricao
-                                                     + (modelData.fracionada ? ", vende quebrado" : "")
-                                    background: SuperficieCartao {
+                                    Accessible.name: "Apagar a unidade " + botaoUnidade.modelData.sigla
+                                    Accessible.description: dica
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Apagar a unidade (tecla Delete no cartão)"
+                                    background: Rectangle {
                                         radius: Tema.raioCampo
-                                        color: botaoUnidade.ativa ? Tema.atual
-                                             : botaoUnidade.down || botaoUnidade.hovered ? Tema.cartao : Tema.cartaoEscolha
-
-                                        focoDoCartao: botaoUnidade.visualFocus
+                                        color: !lixeira.down && !lixeira.hovered ? "transparent"
+                                             : botaoUnidade.ativa ? (lixeira.down ? Tema.botaoBaixo : Tema.botaoSobre)
+                                             : Qt.alpha(Tema.selo.perigo.texto, lixeira.down ? 0.25 : 0.20)
                                     }
-                                    // A descrição inteira, sem cortar: quebra em quantas linhas precisar.
-                                    contentItem: Column {
-                                        spacing: 1
-                                        Text {
-                                            width: parent.width
-                                            // 016 T074 C5: a sigla longa (MWMWMW) não passa por baixo da lixeira;
-                                            // margem igual dos dois lados para continuar centrada.
-                                            leftPadding: lixeira.visible ? 22 : 0
-                                            rightPadding: lixeira.visible ? 22 : 0
-                                            text: botaoUnidade.modelData.sigla
-                                            textFormat: Text.PlainText
-                                            horizontalAlignment: Text.AlignHCenter
-                                            wrapMode: Text.WrapAnywhere
-                                            color: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tinta
-                                            font.family: Tema.texto
-                                            font.pixelSize: 16
-                                            font.bold: true
-                                        }
-                                        Text {
-                                            width: parent.width
-                                            text: botaoUnidade.modelData.descricao
-                                            textFormat: Text.PlainText
-                                            horizontalAlignment: Text.AlignHCenter
-                                            wrapMode: Text.Wrap
-                                            color: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tinta
-                                            font.family: Tema.texto
-                                            font.pixelSize: 13
-                                        }
-                                        Text {
-                                            width: parent.width
-                                            visible: botaoUnidade.modelData.fracionada
-                                            text: "quebrado"
-                                            horizontalAlignment: Text.AlignHCenter
-                                            color: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tintaSuave
-                                            font.family: Tema.texto
-                                            font.pixelSize: 12
-                                            font.italic: true
+                                    contentItem: Item {
+                                        Icone {
+                                            // No desenho por software (computador sem placa de vídeo) o Shape do
+                                            // ícone não respeita o corte da rolagem e vazava por cima de "Nova
+                                            // unidade" (016 T074, foto t074-confirma-zz): só aparece inteiro à vista.
+                                            objectName: "iconeLixeira_" + botaoUnidade.modelData.sigla
+                                            visible: lixeira.inteiraAVista
+                                            anchors.centerIn: parent
+                                            nome: "lixeira"
+                                            tamanho: 16
+                                            cor: botaoUnidade.ativa && !lixeira.hovered && !lixeira.down
+                                                 ? Tema.tintaAtual : Tema.tintaSuave
                                         }
                                     }
-                                    onClicked: {
-                                        escolher.escolhida(modelData.sigla)
-                                        escolher.close()
-                                    }
-                                    Keys.onReturnPressed: clicked()
-                                    Keys.onEnterPressed: clicked()
-                                    // 016 T074: a lixeira no canto do cartão (a UN fica: o núcleo não a apaga).
-                                    // Delete com o cartão em foco faz o mesmo.
-                                    Keys.onDeletePressed: if (lixeira.visible) escolher.pedirApagar(modelData.sigla)
-                                    AbstractButton {
-                                        id: lixeira
-                                        objectName: "apagarUnidade_" + botaoUnidade.modelData.sigla
-                                        visible: botaoUnidade.modelData.sigla !== "UN"
-                                        anchors.top: parent.top
-                                        anchors.right: parent.right
-                                        width: 28
-                                        height: 28
-                                        // 016 T074 C5: meio escondida pela rolagem, a lixeira fica desligada (o ícone
-                                        // some e um clique na parte à vista não pode apagar às cegas).
-                                        readonly property real topoNaLista: grade.y + botaoUnidade.y + y
-                                        // O mesmo no miolo, quando ele também rola.
-                                        readonly property real topoNoMiolo: rolagem.y + topoNaLista - rolagem.contentY
-                                        readonly property bool inteiraAVista: topoNaLista >= rolagem.contentY
-                                            && topoNaLista + height <= rolagem.contentY + rolagem.height
-                                            && topoNoMiolo >= miolo.contentY
-                                            && topoNoMiolo + height <= miolo.contentY + miolo.height
-                                        // Fora da ordem do Tab (o cartão já recebe o foco): a dica ensina o Delete.
-                                        // O texto fixo fica no ToolTip.text (H10: dica com dado precisaria de formato
-                                        // declarado); a propriedade só o repete para a leitura de tela e os testes.
-                                        readonly property string dica: ToolTip.text
-                                        enabled: inteiraAVista
-                                        focusPolicy: Qt.NoFocus
-                                        hoverEnabled: true
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: "Apagar a unidade " + botaoUnidade.modelData.sigla
-                                        Accessible.description: dica
-                                        ToolTip.visible: hovered
-                                        ToolTip.text: "Apagar a unidade (tecla Delete no cartão)"
-                                        background: Rectangle {
-                                            radius: Tema.raioCampo
-                                            color: lixeira.down ? Tema.botaoBaixo : lixeira.hovered ? Tema.botaoSobre : "transparent"
-                                        }
-                                        contentItem: Item {
-                                            Icone {
-                                                // No desenho por software (computador sem placa de vídeo) o Shape do
-                                                // ícone não respeita o corte da rolagem e vazava por cima de "Nova
-                                                // unidade" (016 T074, foto t074-confirma-zz): só aparece inteiro à vista.
-                                                objectName: "iconeLixeira_" + botaoUnidade.modelData.sigla
-                                                visible: lixeira.inteiraAVista
-                                                anchors.centerIn: parent
-                                                nome: "lixeira"
-                                                tamanho: 16
-                                                cor: botaoUnidade.ativa ? Tema.tintaAtual : Tema.tintaSuave
-                                            }
-                                        }
-                                        onClicked: escolher.pedirApagar(botaoUnidade.modelData.sigla)
-                                    }
+                                    onClicked: escolher.pedirApagar(botaoUnidade.modelData.sigla)
                                 }
                             }
                         }
                     }
                 }
             }
-            Rotulo { id: rotuloNova; text: "Nova unidade"; Layout.topMargin: 4 }
-            Linha {
-                id: camposNova
-                spacing: 10
+        }
+        GridLayout {
+            id: pe
+            objectName: "peDaUnidade"
+            // Numa linha só; na janela estreita, os campos em cima e o resto embaixo.
+            readonly property bool umaLinha: escolher.width >= 640
+            // As caixas, a marca e o botão na mesma altura, também com o erro embaixo de um campo.
+            readonly property real descida: umaLinha ? sigla_.entrada.y : 0
+            columns: umaLinha ? 4 : 2
+            columnSpacing: umaLinha ? 14 : 10
+            rowSpacing: 10
+            Layout.fillWidth: true
+            Campo {
+                id: sigla_
+                rotulo: "Sigla"
+                dica: "Ex.: QD"
+                maximo: 6
+                maiusculas: true
+                Layout.preferredWidth: 110
+                Layout.fillWidth: false
+                Layout.alignment: Qt.AlignTop
+                onConfirmado: descricao.focarSempre()
+            }
+            Campo {
+                id: descricao
+                corretor: "unidade_salvar"
+                valorEnviado: d => d.descricao
+                rotulo: "Nome da unidade nova"
+                dica: "Ex.: Quadrado de 10x10"
+                maximo: 40
                 Layout.fillWidth: true
-                Campo {
-                    id: sigla_
-                    rotulo: "Sigla"
-                    dica: "Ex.: QD"
-                    maximo: 6
-                    maiusculas: true
-                    Layout.preferredWidth: 110
-                    onConfirmado: descricao.focarSempre()
-                }
-                Campo {
-                    id: descricao
-                    corretor: "unidade_salvar"
-                    valorEnviado: d => d.descricao
-                    rotulo: "Nome"
-                    dica: "Ex.: Quadrado de 10x10"
-                    maximo: 40
-                    Layout.fillWidth: true
-                    onConfirmado: escolher.criar()
-                }
+                Layout.alignment: Qt.AlignTop
+                onConfirmado: escolher.criar()
             }
             Marcar {
                 id: fracionada
-                text: "Vende quebrado (com vírgula)"
+                text: "Vende quebrado"
+                Layout.columnSpan: 1
+                Layout.topMargin: pe.descida + (pe.umaLinha ? (sigla_.altura - implicitHeight) / 2 : 0)
+                Layout.alignment: Qt.AlignTop
             }
-        }
-        RowLayout {
-            id: acoesNova
-            Layout.alignment: Qt.AlignRight
-            spacing: 10
-            Botao { objectName: "criarUnidade"; text: "Criar e usar"; icone: "mais"; onClicked: escolher.criar() }
+            Botao {
+                objectName: "criarUnidade"
+                text: "Criar e usar"
+                icone: "mais"
+                Layout.topMargin: pe.descida + (pe.umaLinha ? (sigla_.altura - implicitHeight) / 2 : 0)
+                Layout.alignment: Qt.AlignTop | Qt.AlignRight
+                onClicked: escolher.criar()
+            }
         }
     }
 }

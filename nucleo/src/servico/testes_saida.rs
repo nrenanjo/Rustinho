@@ -54,6 +54,73 @@ pub(super) fn loja() -> (Servico, String) {
     montar(Servico::em_memoria().unwrap())
 }
 
+#[test]
+fn r8_falha_ao_fazer_copia_permite_continuar_na_mesma_sessao() {
+    let _vez = crate::backup::testes::um_por_vez();
+    let pasta = std::env::temp_dir().join(format!("rustinho-saida-{}", crate::tempo::novo_id()));
+    let db = pasta.join("rustinho.db");
+    let (mut s, ana) = montar(Servico::abrir_para_teste(&db, false).unwrap());
+    ok(&mut s, "sair", json!({}));
+    entrar(&mut s, &ana, ANA);
+    let estado = json!({"textos":{"ordens/abertas":"filtro"}});
+    let pedido = json!({"tela":"busca/TelaOrdens","de":ana, "estado":estado});
+    assert_eq!(ok(&mut s, "lembranca_guardar", pedido.clone())["guardado"], true);
+    let arquivo = pasta.join("arquivo-no-lugar-da-pasta");
+    std::fs::write(&arquivo, "teste").unwrap();
+    crate::config::gravar(&s.banco.conn, "backup_pasta", &arquivo.join("sub").display().to_string()).unwrap();
+    let limpa = |s: &Servico| {
+        s.banco
+            .conn
+            .query_row(
+                "SELECT (SELECT limpa FROM programa_abertura WHERE numero=?1),
+                    (SELECT limpa FROM sessao_local ORDER BY id DESC LIMIT 1)",
+                [s.abertura],
+                |l| Ok((l.get::<_, i64>(0)?, l.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(limpa(&s), (0, 0));
+    assert_eq!(chamar(&mut s, "backup_ao_fechar", json!({}))["ok"], false);
+    assert_eq!(limpa(&s), (0, 0), "o programa continua aberto");
+    assert_eq!(ok(&mut s, "lembranca_ler", pedido.clone())["estado"], estado);
+    crate::config::gravar(&s.banco.conn, "backup_pasta", &pasta.join("copias").display().to_string()).unwrap();
+    let folha = json!({"tela":"folhaSemPecas","de":ana, "estado":{"inicio":3}});
+    assert_eq!(ok(&mut s, "lembranca_guardar", folha.clone())["guardado"], true);
+    assert_eq!(ok(&mut s, "backup_ao_fechar", json!({}))["feito"], true);
+    assert_eq!(limpa(&s), (1, 1));
+    assert!(ok(&mut s, "lembranca_ler", pedido.clone())["estado"].is_null());
+    let copia = crate::backup::listar(&pasta.join("copias")).remove(0);
+    crate::backup::restaurar(&mut s.banco.conn, Some(&db), &copia.caminho, false, ANA).unwrap();
+    assert_eq!(ok(&mut s, "lembranca_ler", folha)["estado"]["inicio"], 3);
+    assert!(ok(&mut s, "lembranca_ler", pedido)["estado"].is_null(), "restaurou a busca já encerrada");
+    assert_eq!(limpa(&s).1, 1, "restauração marcou a sessão como queda");
+}
+
+#[test]
+fn r8_saida_esquece_as_buscas_de_telas_que_nao_reabriram() {
+    for comando in ["sair", "backup_ao_fechar"] {
+        let (mut s, ana) = loja();
+        for nome in ["busca/TelaOrdens", "busca/TelaEtiquetas", "folhaSemPecas"] {
+            let p = json!({"tela":nome, "de":ana, "estado":{"inicio":3}});
+            assert_eq!(ok(&mut s, "lembranca_guardar", p)["guardado"], true);
+        }
+        ok(&mut s, "trabalho_fechamento_avaliar", json!({}));
+        let linhas = |s: &Servico| {
+            s.banco
+                .conn
+                .query_row(
+                    "SELECT COUNT(*),SUM(tela='folhaSemPecas') FROM lembranca_tela WHERE usuario_id=?1",
+                    [&ana],
+                    |l| Ok((l.get::<_, i64>(0)?, l.get::<_, i64>(1)?)),
+                )
+                .unwrap()
+        };
+        assert_eq!(linhas(&s), (3, 1), "só avaliar não deve limpar");
+        ok(&mut s, comando, json!({}));
+        assert_eq!(linhas(&s), (1, 1), "{comando}");
+    }
+}
+
 pub(super) fn operador(s: &mut Servico, nome: &str) -> String {
     let d = json!({ "nome": nome, "senha": CAIXA, "senha2": CAIXA, "ativo": true });
     ok(s, "usuario_salvar", d)["id"].as_str().unwrap().to_string()
@@ -85,9 +152,7 @@ pub(super) fn estado(s: &Servico) -> EstadoDasContas {
 }
 
 pub(super) fn conta_de(s: &Servico, id: &str) -> Resumo {
-    let contas: Vec<Resumo> = estado(s).contas_que_entram(id).map(|c| c.id).collect();
-    assert_eq!(contas.len(), 1);
-    contas[0]
+    estado(s).conta_da_senha(id).expect("um acesso atual")
 }
 
 pub(super) fn contar(s: &Servico, sql: &str) -> i64 {
@@ -128,10 +193,11 @@ fn saida_assinada(conn: &rusqlite::Connection, id: &str, senha: &str, deixar_com
     let ac = acao::abrir(conn, senha, Quem::SoDoUsuario(id)).unwrap();
     let corpo = match deixar_com {
         Some(nova) => CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+            outras: vec![],
             vistas: vec![],
             senha_operador: crate::usuarios::argon2_hash_para_teste(nova),
         }),
-        None => CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }),
+        None => CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }),
     };
     let ponta = guardado::contas(conn, &ac.raiz).unwrap().ponta(&ac.conta).unwrap();
     Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, &crate::tempo::agora())
@@ -142,6 +208,51 @@ fn chega(conn: &rusqlite::Connection, evento: Evento) {
     guardado::aplicar(conn, &raiz, &[], &[evento], &[], &[]).unwrap();
 }
 
+/// Na dev.3, a Bia deixou a gerência num computador com o relógio 5 minutos adiantado, e o Caio a promoveu de novo. Os
+/// registros não dizem se o Caio já via a saída: ela vale, e a Bia fica sabendo o que houve e como voltar.
+#[test]
+fn quem_perdeu_a_promocao_da_dev3_fica_sabendo() {
+    let (mut s, _) = loja();
+    let caio = operador(&mut s, "Caio");
+    promover(&mut s, &caio, "Caio", CUIDA);
+    let bia = operador(&mut s, "Bia");
+    promover(&mut s, &bia, "Bia", BIA);
+    let da_bia = acao::abrir(&s.banco.conn, BIA, Quem::SoDoUsuario(&bia)).unwrap();
+    let corpo = CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+        outras: vec![],
+        vistas: vec![],
+        senha_operador: crate::usuarios::argon2_hash_para_teste(DEPOIS),
+    });
+    let ponta = estado(&s).ponta(&da_bia.conta).unwrap();
+    let adiantado = (time::OffsetDateTime::now_utc() + time::Duration::minutes(5))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    chega(&s.banco.conn, Evento::assinar(&da_bia.par_conta().unwrap(), da_bia.conta, ponta, corpo, &adiantado));
+    assert_eq!(erro(&mut s, "entrar", json!({"id":bia,"senha":BIA})).1, "Senha errada.", "saiu e ninguém a promoveu");
+    let do_caio = acao::abrir(&s.banco.conn, CUIDA, Quem::SoDoUsuario(&caio)).unwrap();
+    let nova = "porteira-azul-31";
+    acao::conta_como_na_dev3(&s.banco.conn, &do_caio, &bia, nova, &crate::tempo::agora(), [0; 32]);
+    // O que a primeira abertura da versão nova faz.
+    guardado::refazer_usuarios(&s.banco.conn, &estado(&s)).unwrap();
+    assert!(!linha(&s, &bia).0, "a pré-condição: a saída alcança a promoção");
+
+    let (campo, texto) = erro(&mut s, "entrar", json!({"id":bia,"senha":nova}));
+    assert_eq!((campo, texto), e("senha", &format!("Senha errada. {}", acao::TEXTO_PEDIDO_ANTIGO_NA_SENHA)));
+    assert_eq!(erro(&mut s, "entrar", json!({"id":caio,"senha":nova})).1, "Senha errada.", "o aviso é só dela");
+    let r = entrar(&mut s, &bia, DEPOIS);
+    assert_eq!((&r["saidaValeu"], &r["usuario"]["gerente"]), (&json!(acao::TEXTO_PEDIDO_ANTIGO_VALEU), &json!(false)));
+    assert_eq!(entrar(&mut s, &bia, DEPOIS)["saidaValeu"], Value::Null, "uma vez só");
+    // Outro gerente a promove, já na versão nova: ela volta, e o que era da dev.3 não aparece mais.
+    let ana = s.banco.conn.query_row("SELECT id FROM usuario WHERE nome='Ana'", [], |l| l.get::<_, String>(0)).unwrap();
+    entrar(&mut s, &ana, ANA);
+    promover(&mut s, &bia, "Bia", nova);
+    assert_eq!(entrar(&mut s, &bia, nova)["usuario"]["gerente"], true);
+    ok(&mut s, "conta_deixar_de_ser_gerente", json!({"senha":nova}));
+    assert_eq!(erro(&mut s, "entrar", json!({"id":bia,"senha":BIA})).1, "Senha errada.");
+    assert_eq!(entrar(&mut s, &bia, nova)["saidaValeu"], Value::Null);
+    assert_eq!(acao::aviso_do_pedido_antigo(&s.banco.conn, &bia).unwrap(), None, "outro gerente já decidiu");
+}
+
 /// Como se a saída chegasse de outro computador: o registro passa a ter a saída da conta que `senha` abre.
 pub(super) fn chega_a_saida(s: &Servico, id: &str, senha: &str, deixar_com: Option<&str>) {
     let evento = saida_assinada(&s.banco.conn, id, senha, deixar_com);
@@ -149,7 +260,7 @@ pub(super) fn chega_a_saida(s: &Servico, id: &str, senha: &str, deixar_com: Opti
 }
 
 fn deixar(senha: &str) -> Value {
-    json!({ "senha": senha, "senhaOperador": DEPOIS, "senhaOperador2": DEPOIS })
+    json!({ "senha": senha })
 }
 
 fn quem_cuida(id: &str) -> Value {
@@ -188,7 +299,7 @@ fn deixar_de_ser_gerente_continua_na_loja_como_operador() {
         e("senhaOperador2", "As duas senhas não são iguais.")
     );
     let igual = json!({ "senha": BIA, "senhaOperador": BIA, "senhaOperador2": BIA });
-    assert_eq!(erro(&mut s, cmd, igual), e("senhaOperador", acao::TEXTO_OPERADOR_IGUAL_A_DE_GERENTE));
+    assert_eq!(erro(&mut s, cmd, igual), e("senhaOperador", "A senha atual continua valendo para entrar como caixa."));
     let curta = json!({ "senha": BIA, "senhaOperador": "1", "senhaOperador2": "1" });
     assert_eq!(erro(&mut s, cmd, curta).0, "senhaOperador");
     assert_eq!(erro(&mut s, cmd, deixar(ANA)).0, "senha", "a senha é a da própria pessoa, e não a de outro gerente");
@@ -201,12 +312,12 @@ fn deixar_de_ser_gerente_continua_na_loja_como_operador() {
     assert_eq!(r["texto"], acao::TEXTO_DEIXOU_DE_SER_GERENTE);
     assert_eq!(r["outraConta"], false);
     let (gerente, ativo, _) = linha(&s, &bia);
-    assert!(!gerente && ativo && confere(&s, &bia, DEPOIS));
+    assert!(!gerente && ativo && acao::senha_de_caixa_confere(&s.banco.conn, &bia, BIA).unwrap());
     let depois = gravados(&s);
     assert_eq!(depois, [antes[0], antes[1] + 1, antes[2] + 2, antes[3] + 1], "uma saída, a linha e o histórico");
     let ultimas = "SELECT group_concat(tabela, ',') FROM (SELECT tabela FROM alteracao ORDER BY rowid DESC LIMIT 2)";
     let ultimas: String = s.banco.conn.query_row(ultimas, [], |l| l.get(0)).unwrap();
-    assert_eq!(ultimas, "auditoria,usuario", "uma versão da linha, com a senha nova");
+    assert_eq!(ultimas, "auditoria,usuario", "uma versão da linha, com o vínculo de caixa");
     assert!(!estado(&s).conta_pode_entrar(&da_bia));
     let sessao = ok(&mut s, "estado", json!({}))["usuario"].clone();
     assert_eq!((&sessao["id"], &sessao["gerente"]), (&json!(bia), &json!(false)), "a sessão continua, de operadora");
@@ -222,12 +333,12 @@ fn deixar_de_ser_gerente_continua_na_loja_como_operador() {
     assert_eq!(gravados(&s), depois, "uma chave nova");
     assert_eq!(ok(&mut s, "conta_saida_previa", json!({})), Value::Null);
 
-    // Ressalva 1: a senha de operador que ela criou entra; a de gerente e a de antes da promoção, não.
+    // A senha do cargo anterior só permite entrar como caixa.
     ok(&mut s, "sair", json!({}));
-    for velha in [BIA, CAIXA] {
+    for velha in [DEPOIS, CAIXA] {
         assert_eq!(erro(&mut s, "entrar", json!({ "id": bia, "senha": velha })), e("senha", "Senha errada."));
     }
-    let r = entrar(&mut s, &bia, DEPOIS);
+    let r = entrar(&mut s, &bia, BIA);
     assert_eq!((&r["usuario"]["gerente"], &r["saidaValeu"]), (&json!(false), &Value::Null), "{r}");
     ok(&mut s, "sair", json!({}));
     // Quem ficou não é barrado.
@@ -667,7 +778,7 @@ fn a_saida_que_espera_nao_se_repete_e_vale_com_quem_cuide() {
         assert_eq!((saidas(&s), gravados(&s)[0]), (2, antes[0] + 1), "só a conta nova");
         let (gerente, ativo, _) = linha(&s, &fica);
         assert_eq!((gerente, ativo), (false, deixou));
-        assert_eq!(confere(&s, &fica, DEPOIS), deixou, "a senha escolhida agora");
+        assert_eq!(confere(&s, &fica, "senha-de-antes-1"), deixou, "saída de versão anterior já assinada");
         assert!(linha(&s, &caio).0);
     }
 }
@@ -747,6 +858,69 @@ fn as_permissoes_de_criar_gerentes_mudam_de_mao() {
     }
 }
 
+/// 017: sair da loja deixando as permissões com outro gerente é uma gravação só. Cada recusa diz o campo e não grava nada; a
+/// queda em qualquer ponto (o banco copiado como está no disco naquele instante) deixa as duas coisas feitas, ou nenhuma.
+#[test]
+fn sair_deixando_as_permissoes_e_uma_gravacao_so() {
+    let pasta = std::env::temp_dir().join(format!("rustinho-saida-{}", crate::tempo::novo_id()));
+    let caminho = pasta.join("aqui").join("rustinho.db");
+    std::fs::create_dir_all(caminho.parent().unwrap()).unwrap();
+    let (mut s, ana) = montar(Servico::abrir_para_teste(&caminho, false).unwrap());
+    let bia = operador(&mut s, "Bia");
+    promover(&mut s, &bia, "Bia", BIA);
+    let (da_ana, da_bia) = (conta_de(&s, &ana), conta_de(&s, &bia));
+    let tem = estado(&s).saldo_da_ponta(&da_ana).unwrap();
+    let sair = |para: &str, quantas: u32, senha: &str| json!({ "senha": senha, "deixar": { "para": para, "quantas": quantas } });
+    let antes = gravados(&s);
+    for (d, campo) in [
+        (sair("xx", 1, ANA), "para"),
+        (sair(&hex(&da_ana), 1, ANA), "para"),
+        (sair(&hex(&da_bia), 0, ANA), "quantas"),
+        (sair(&hex(&da_bia), tem + 1, ANA), "quantas"),
+        (sair(&hex(&da_bia), 1, BIA), "senha"),
+    ] {
+        assert_eq!(erro(&mut s, "conta_sair_da_loja", d).0, campo);
+    }
+    assert_eq!((gravados(&s), linha(&s, &ana).1), (antes, true), "recusado, nada muda");
+    // (as permissões que esperam pela Bia, as saídas, a Ana ainda entra, os dois históricos).
+    let como_esta = |s: &Servico| {
+        let deixou = estado(s).ofertas(&da_bia).iter().map(|o| o.2).sum::<u32>();
+        let historico =
+            |o_que: &str| contar(s, &format!("SELECT COUNT(*) FROM auditoria WHERE detalhes LIKE '%{o_que}%'"));
+        (deixou, saidas(s), linha(s, &ana).1, historico("deixadas com outro gerente"), historico("Saiu da loja"))
+    };
+    let (nada, tudo) = ((0, 0, true, 0, 0), (tem, 1, false, 1, 1));
+    let fotos = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (tiradas, de, para) = (fotos.clone(), caminho.clone(), pasta.clone());
+    acao::NO_PONTO_DA_SAIDA.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move || {
+            let foto = para.join(format!("queda-{}", tiradas.borrow().len()));
+            std::fs::create_dir_all(&foto).unwrap();
+            for nome in ["rustinho.db", "rustinho.db-wal"] {
+                let arquivo = de.with_file_name(nome);
+                if arquivo.exists() {
+                    std::fs::copy(arquivo, foto.join(nome)).unwrap();
+                }
+            }
+            tiradas.borrow_mut().push(foto.join("rustinho.db"));
+        }));
+    });
+    let mut pedido = sair(&hex(&da_bia), tem, ANA);
+    pedido["chaveOperacao"] = json!("sair-deixando");
+    ok(&mut s, "conta_sair_da_loja", pedido.clone());
+    acao::NO_PONTO_DA_SAIDA.with(|f| *f.borrow_mut() = None);
+    assert_eq!(como_esta(&s), tudo);
+    let abrir = |foto: &std::path::Path| Servico::abrir_para_teste(foto, false).unwrap();
+    let vistos: Vec<_> = fotos.borrow().iter().map(|f| como_esta(&abrir(f))).collect();
+    assert_eq!(vistos, [nada, nada, tudo], "depois das permissões, antes de confirmar e logo depois");
+    // Caiu no meio: a Ana entra como antes, e a mesma saída vale inteira, uma vez.
+    let mut volta = abrir(&fotos.borrow()[0]);
+    entrar(&mut volta, &ana, ANA);
+    ok(&mut volta, "conta_sair_da_loja", pedido);
+    assert_eq!(como_esta(&volta), tudo);
+    drop((s, volta));
+}
+
 /// O que aparece a quem tinha a saída da loja esperando, quando ela passa a valer com a sessão aberta.
 const SAIDA_DA_LOJA_VALEU: &str = "Sua saída valeu: a loja já tem outro gerente. O que você estava preenchendo ficou \
      guardado. Na maior parte dos casos, um gerente da loja pode recuperar.";
@@ -793,15 +967,689 @@ fn a_saida_que_esperava_vale_com_a_sessao_aberta() {
     assert_eq!(erro(&mut s, "usuarios_listar", json!({})), e("sessao", SAIDA_DA_LOJA_VALEU));
 }
 
-/// Quem desativa o próprio cadastro (um operador, com "Usuários" liberado para todos) também recebe a resposta de que foi
-/// gravado; a sessão acaba no comando seguinte.
+#[test]
+fn senha_unica_mesmo_id_mostra_uma_pessoa_e_um_acesso() {
+    let (mut s, ana, bia) = com_a_bia();
+    let a = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    acao::segunda_conta(&s.banco.conn, &a, &bia, CUIDA);
+    let lista = ok(&mut s, "usuarios_listar", json!({}));
+    let pessoas: Vec<_> = lista.as_array().unwrap().iter().filter(|u| u["id"] == bia).collect();
+    assert_eq!(pessoas.len(), 1);
+    assert_eq!(pessoas[0]["contasDeGerente"], 1);
+    assert_eq!(estado(&s).contas_do_usuario(&bia).count(), 2, "histórico mantido");
+}
+
+#[test]
+fn senha_unica_caixa_novo_tem_data_propria() {
+    let (mut s, _) = loja();
+    let id = operador(&mut s, "Rita");
+    let em: i64 = s.banco.conn.query_row("SELECT senha_em FROM usuario WHERE id=?1", [id], |l| l.get(0)).unwrap();
+    assert!(em > 0);
+}
+
+#[test]
+fn senha_unica_troca_do_caixa_com_relogio_que_voltou() {
+    let (mut s, _) = loja();
+    let id = operador(&mut s, "Caio");
+    let c = &s.banco.conn;
+    c.execute("UPDATE usuario SET senha_em=2400000000000000 WHERE id=?1", [&id]).unwrap();
+    usuarios::alterar(c, &id, "Caio", true, Some("depois-3456")).unwrap();
+    guardado::refazer_usuarios(c, &estado(&s)).unwrap();
+    assert!(confere(&s, &id, "depois-3456"));
+    assert!(!confere(&s, &id, CAIXA));
+}
+
+#[test]
+fn t011_recusa_repassar_para_acesso_antigo_depois_da_previa() {
+    let (mut s, ana, bia) = com_a_bia();
+    let antiga = conta_de(&s, &bia);
+    let previa = acao::previa_da_saida(&s.banco.conn, &conta_de(&s, &ana)).unwrap().unwrap();
+    assert!(previa.gerentes.iter().any(|g| g.0 == antiga));
+    let a = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    let nova = acao::segunda_conta(&s.banco.conn, &a, &bia, CUIDA);
+    let registro = estado(&s);
+    assert!(registro.conta_ativa(&antiga) && registro.senha_vigente(&nova));
+    let sair = |para: &Resumo| json!({"senha": ANA, "deixar": {"para": hex(para), "quantas": 1}});
+    let antes = gravados(&s);
+    assert_eq!(erro(&mut s, "conta_sair_da_loja", sair(&antiga)).0, "para");
+    assert_eq!(gravados(&s), antes);
+    assert!(estado(&s).ofertas(&antiga).is_empty());
+    ok(&mut s, "conta_sair_da_loja", sair(&nova));
+    assert_eq!(estado(&s).ofertas(&nova).len(), 1);
+}
+
+#[test]
+fn senha_unica_sessao_anterior_perde_poderes_ao_chegar_conta_mais_nova() {
+    let (mut s, ana, bia) = com_a_bia();
+    entrar(&mut s, &bia, BIA);
+    let a = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    acao::segunda_conta(&s.banco.conn, &a, &bia, CUIDA);
+    let _ = chamar(&mut s, "usuarios_listar", json!({}));
+    assert!(!s.sessao.as_ref().is_some_and(|sessao| sessao.gerente));
+    entrar(&mut s, &bia, CUIDA);
+    assert!(s.sessao.as_ref().unwrap().gerente);
+}
+
+#[test]
+fn senha_unica_sair_do_cargo_conserva_senha_sem_criar_outra() {
+    let (mut s, _, bia) = com_a_bia();
+    entrar(&mut s, &bia, BIA);
+    ok(&mut s, "conta_deixar_de_ser_gerente", json!({"senha":BIA}));
+    assert!(!confere(&s, &bia, BIA));
+    assert!(acao::abrir(&s.banco.conn, BIA, Quem::SoDoUsuario(&bia)).is_err());
+    assert_eq!(entrar(&mut s, &bia, BIA)["usuario"]["gerente"], false);
+}
+
+#[test]
+fn senha_unica_saida_vale_para_todas_as_contas() {
+    for excluir in [false, true] {
+        let (mut s, ana, bia) = com_a_bia();
+        let a = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+        acao::segunda_conta(&s.banco.conn, &a, &bia, CUIDA);
+        entrar(&mut s, &bia, CUIDA);
+        let r = if excluir {
+            ok(&mut s, "conta_sair_da_loja", json!({"senha":CUIDA}))
+        } else {
+            ok(&mut s, "conta_deixar_de_ser_gerente", deixar(CUIDA))
+        };
+        assert_eq!(r["outraConta"], false);
+        assert_eq!(estado(&s).contas_que_entram(&bia).count(), 0);
+        for senha in [CUIDA, BIA] {
+            assert!(acao::abrir(&s.banco.conn, senha, Quem::SoDoUsuario(&bia)).is_err());
+            assert_eq!(chamar(&mut s, "entrar", json!({"id":bia,"senha":senha}))["ok"], !excluir && senha == CUIDA);
+        }
+        if !excluir {
+            assert_eq!(entrar(&mut s, &bia, CUIDA)["usuario"]["gerente"], false);
+        }
+        entrar(&mut s, &ana, ANA);
+    }
+}
+
+#[test]
+fn senha_unica_duas_contas_nao_sao_dois_gerentes() {
+    let (mut s, ana) = loja();
+    let a = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    acao::segunda_conta(&s.banco.conn, &a, &ana, CUIDA);
+    entrar(&mut s, &ana, CUIDA);
+    assert_eq!(ok(&mut s, "conta_saida_previa", json!({}))["ultimoGerente"], true);
+    assert_eq!(chamar(&mut s, "conta_sair_da_loja", json!({"senha":CUIDA}))["ok"], false);
+}
+
+#[test]
+fn senha_unica_cadastro_antigo_e_retirada() {
+    let (mut s, ana, bia) = com_a_bia();
+    let anterior = conta_de(&s, &bia);
+    let a = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    let nova = acao::segunda_conta(&s.banco.conn, &a, &bia, CUIDA);
+    let c = &s.banco.conn;
+    assert!(acao::abrir(c, BIA, Quem::SoDoUsuario(&bia)).is_err());
+    assert!(acao::abrir(c, BIA, Quem::ContaGerente { usuario: &bia, conta: anterior }).is_err());
+    assert!(acao::aperto(c, BIA).unwrap().is_none());
+    assert!(matches!(acao::conferir_login(c, &bia, BIA).unwrap(), acao::Login::Errada { .. }));
+    assert!(matches!(acao::conferir_login(c,&bia,CUIDA).unwrap(),acao::Login::Abriu{conta,..} if conta==nova));
+    assert_eq!(acao::versoes_da_senha(c, &bia).unwrap().unwrap().len(), 1);
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"caixa","senha":ANA}));
+    assert_eq!(chamar(&mut s, "entrar", json!({"id":bia,"senha":BIA}))["ok"], false);
+    assert_eq!(entrar(&mut s, &bia, CUIDA)["usuario"]["gerente"], false);
+    assert!(acao::aperto(&s.banco.conn, CUIDA).unwrap().is_none());
+}
+
+#[test]
+fn senha_unica_copia_nova_so_com_gerente_atual() {
+    let (s, ana, bia) = com_a_bia();
+    let c = &s.banco.conn;
+    let antes = crate::backup::tipo4::montar(c).unwrap().unwrap();
+    let a = acao::abrir(c, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    acao::segunda_conta(c, &a, &bia, CUIDA);
+    let depois = crate::backup::tipo4::montar(c).unwrap().unwrap();
+    assert!(crate::backup::tipo4::abrir_segredo(&antes, BIA, &[]).is_some());
+    assert!(crate::backup::tipo4::abrir_segredo(&depois, BIA, &[]).is_none());
+    assert!(crate::backup::tipo4::abrir_segredo(&depois, CUIDA, &[]).is_some());
+}
+
+#[test]
+fn comcfg_autor_restaura_retirada_conferida_quando_as_assinaturas_divergem() {
+    let (mut s, _, bia) = com_a_bia();
+    let antiga = conta_de(&s, &bia);
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"excluir","senha":ANA}));
+    let local = guardado::linhas_do_registro(&s.banco.conn).unwrap();
+    let raiz = guardado::raiz(&s.banco.conn).unwrap().unwrap();
+    let mut alterada = json!(local);
+    let linha =
+        alterada["conta_evento"].as_array_mut().unwrap().iter_mut().find(|e| e[4] == "retirar_gerencia").unwrap();
+    let mut evento = Evento::de_json(linha[5].as_str().unwrap()).unwrap();
+    evento.assinatura = [0; 64];
+    linha[5] = json!(evento.para_json().unwrap());
+    let danificada = serde_json::from_value(alterada).unwrap();
+    for (origem, outra) in [(&danificada, &local), (&local, &danificada)] {
+        let copia = Banco::em_memoria().unwrap();
+        guardado::fixar_raiz(&copia.conn, &raiz).unwrap();
+        guardado::juntar_linhas(&copia.conn, origem).unwrap();
+        guardado::preferir_as_saidas_deste(&copia.conn, outra).unwrap();
+        guardado::juntar_linhas(&copia.conn, outra).unwrap();
+        assert!(!guardado::contas(&copia.conn, &raiz).unwrap().conta_pode_entrar(&antiga));
+    }
+}
+
+#[test]
+fn comcfg_autor_restaura_registro_local_quando_a_copia_tem_linha_ilegivel() {
+    let (mut s, _, bia) = com_a_bia();
+    let antiga = conta_de(&s, &bia);
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"excluir","senha":ANA}));
+    let local = guardado::linhas_do_registro(&s.banco.conn).unwrap();
+    let copia = Banco::em_memoria().unwrap();
+    let mut danificada = json!(local);
+    let linha =
+        danificada["conta_evento"].as_array_mut().unwrap().iter_mut().find(|e| e[4] == "retirar_gerencia").unwrap();
+    linha[5] = json!("ilegivel");
+    guardado::juntar_linhas(&copia.conn, &serde_json::from_value(danificada).unwrap()).unwrap();
+    guardado::preferir_as_saidas_deste(&copia.conn, &local).unwrap();
+    guardado::juntar_linhas(&copia.conn, &local).unwrap();
+    let raiz = guardado::raiz(&s.banco.conn).unwrap().unwrap();
+    assert!(!guardado::contas(&copia.conn, &raiz).unwrap().conta_pode_entrar(&antiga));
+}
+
+#[test]
+fn comcfg_autor_permanece_sem_saida_pendente() {
+    let (mut s, ana, bia) = com_a_bia();
+    let id = conta_de(&s, &ana);
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"caixa","senha":ANA}));
+    assert!(matches!(acao::saida_da_conta(&s.banco.conn, &id).unwrap(), acao::SaidaDaConta::Nenhuma));
+}
+
+#[test]
+fn comcfg_autor_nao_promove_com_a_mesma_senha_de_caixa() {
+    let (mut s, _, bia) = com_a_bia();
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"caixa","senha":ANA}));
+    let d = json!({"id":bia,"nome":"Bia","ativo":true,"gerente":true,"senha":BIA,"senha2":BIA,"senha_gerente":ANA});
+    assert_eq!(erro(&mut s, "usuario_salvar", d).0, "senha");
+}
+
+#[test]
+fn comcfg_autor_pode_passar_a_loja_a_quem_virou_caixa() {
+    let (mut s, _, bia) = com_a_bia();
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"caixa","senha":ANA}));
+    let mut q = quem_cuida(&bia);
+    q["senha"] = json!(BIA);
+    ok(&mut s, "conta_sair_da_loja", com_quem(json!({"senha":ANA}), q));
+    entrar(&mut s, &bia, CUIDA);
+}
+
+#[test]
+fn comcfg_autor_retirada_efetiva_vence_marcador_antigo() {
+    let (mut s, _, bia) = com_a_bia();
+    ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"caixa","senha":ANA}));
+    usuarios::voltar_a_operador(&s.banco.conn, &bia, "!caixa-por-retirada:antiga").unwrap();
+    guardado::refazer_usuarios(&s.banco.conn, &estado(&s)).unwrap();
+    entrar(&mut s, &bia, BIA);
+    assert!(!s.sessao.as_ref().unwrap().gerente);
+}
+
+#[test]
+fn comcfg_outro_gerente_vira_caixa_mesma_senha_sem_poderes() {
+    let (mut s, ana, bia) = com_a_bia();
+    let antiga = conta_de(&s, &bia);
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    let d = json!({"id":bia,"destino":"caixa","senha":ANA,"gerente":ana});
+    let r = ok(&mut s, "usuario_retirar_gerencia", d);
+    assert_eq!(r["ativo"], true);
+    assert_eq!(s.sessao.as_ref().unwrap().usuario_id, caio);
+    assert!(!estado(&s).conta_pode_entrar(&antiga));
+    assert!(acao::abrir(&s.banco.conn, BIA, Quem::SoDoUsuario(&bia)).is_err());
+    assert!(!confere(&s, &bia, BIA), "a senha do gerente não deve ser copiada para a linha");
+    assert_eq!(chamar(&mut s, "entrar", json!({"id":bia,"senha":CAIXA}))["ok"], false);
+    entrar(&mut s, &bia, BIA);
+    assert!(!s.sessao.as_ref().unwrap().gerente);
+    assert!(s.sessao.as_ref().unwrap().conta.is_none());
+    assert_eq!(erro(&mut s, "config_ler", json!({})).0, "gerente");
+    assert_eq!(chamar(&mut s, "gerente_liberar", json!({"acao":"configuracoes","senha":BIA}))["ok"], false);
+    entrar(&mut s, &ana, ANA);
+    ok(&mut s, "usuario_salvar", json!({"id":bia,"nome":"Bia","ativo":true,"senha":DEPOIS,"senha2":DEPOIS}));
+    assert_eq!(chamar(&mut s, "entrar", json!({"id":bia,"senha":BIA}))["ok"], false);
+    entrar(&mut s, &bia, DEPOIS);
+}
+
+#[test]
+fn comcfg_outro_gerente_excluido_preserva_rascunho_historico_e_copia_anterior() {
+    let (mut s, ana, bia) = com_a_bia();
+    let antiga = conta_de(&s, &bia);
+    let antes = crate::backup::tipo4::montar(&s.banco.conn).unwrap().unwrap();
+    entrar(&mut s, &bia, BIA);
+    let t = ok(
+        &mut s,
+        "trabalho_guardar",
+        json!({"tipo":"peca","alvoId":"","titulo":"Peça nova","estado":{"nome":"Lanterna"},"percurso":[]}),
+    );
+    entrar(&mut s, &ana, ANA);
+    usuarios::definir_comissao(&s.banco.conn, &bia, "3").unwrap();
+    let r = ok(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"excluir","senha":ANA}));
+    assert_eq!(r["ativo"], false);
+    let u = usuarios::buscar(&s.banco.conn, &bia).unwrap();
+    assert!(!u.ativo && !u.gerente && !u.comissao.is_empty());
+    assert!(antes.contas.iter().any(|c| c.id == antiga));
+    let depois = crate::backup::tipo4::montar(&s.banco.conn).unwrap().unwrap();
+    assert!(!depois.contas.iter().any(|c| c.id == antiga));
+    assert!(depois.contas.iter().any(|c| c.id == conta_de(&s, &ana)));
+    let dono: String = s
+        .banco
+        .conn
+        .query_row("SELECT usuario_id FROM trabalho WHERE id=?1", [t["id"].as_str().unwrap()], |l| l.get(0))
+        .unwrap();
+    assert_eq!(dono, bia);
+    assert_eq!(chamar(&mut s, "entrar", json!({"id":bia,"senha":BIA}))["ok"], false);
+}
+
+#[test]
+fn comcfg_outro_gerente_recusa_autoexclusao_senha_errada_e_destino_ausente() {
+    let (mut s, ana) = loja();
+    assert_eq!(erro(&mut s, "usuario_retirar_gerencia", json!({"id":ana,"destino":"excluir","senha":ANA})).0, "id");
+    assert_eq!(estado(&s).contas_que_entram(&ana).count(), 1);
+    let bia = operador(&mut s, "Bia");
+    promover(&mut s, &bia, "Bia", BIA);
+    let antiga = conta_de(&s, &bia);
+    assert_eq!(
+        erro(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"destino":"caixa","senha":"errada"})).0,
+        "senha"
+    );
+    assert_eq!(erro(&mut s, "usuario_retirar_gerencia", json!({"id":bia,"senha":ANA})).0, "destino");
+    assert!(estado(&s).conta_pode_entrar(&antiga));
+}
+
+#[test]
+fn comcfg_retirada_encerra_so_as_consultas_e_telas_daquele_gerente() {
+    for senha_caixa in [None, Some(DEPOIS)] {
+        let (mut s, _, bia) = com_a_bia();
+        let caio = operador(&mut s, "Caio");
+        entrar(&mut s, &caio, CAIXA);
+        ok(&mut s, "gerente_liberar", json!({"acao":"configuracoes","senha":BIA}));
+        ok(&mut s, "gerente_liberar", json!({"tela":"importar_cadastros","chave":"chave-exclusiva-teste","senha":BIA}));
+        ok(&mut s, "gerente_liberar", json!({"acao":"financeiro","senha":ANA}));
+        ok(&mut s, "config_ler", json!({}));
+        assert_eq!(s.liberacoes.len(), 3);
+        chega_a_saida(&s, &bia, BIA, senha_caixa);
+        assert_eq!(erro(&mut s, "config_ler", json!({})).0, "gerente");
+        ok(&mut s, "financeiro_resumo", json!({}));
+        assert_eq!(s.liberacoes.len(), 1);
+        assert_eq!(s.sessao.as_ref().unwrap().usuario_id, caio);
+    }
+}
+
+// A liberação de ver as outras comissões é independente da senha para
+// confirmar o acerto. A segunda gerente continua na loja durante a troca.
+fn conferir_historico_na_reserva(comando: &str) {
+    let (mut s, ana, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    let c = &s.banco.conn;
+    c.execute(
+        "INSERT INTO conta_pagar (id,valor,vencimento,criado_em,dispositivo)
+        VALUES ('conta',100,'2026-05-31','2026-05-31','local')",
+        [],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO comissao_fechamento (id,usuario_id,de,ate,valor,conta_pagar_id,criado_em,dispositivo)
+        VALUES ('fechamento',?1,'2026-05-01','2026-05-31',100,'conta','2026-05-31','local')",
+        [&ana],
+    )
+    .unwrap();
+    c.execute(
+        "INSERT INTO sync_conflito(tabela,chave,ficou,perdeu,dispositivo,quando,tipo)
+        VALUES ('conta_pagar','conta','{}','{}','local','2026-05-31','resumo')",
+        [],
+    )
+    .unwrap();
+    let id = c.last_insert_rowid();
+    let aparece = |lista: &Value| lista.as_array().unwrap().iter().any(|k| k["id"] == id);
+    assert!(!aparece(&ok(&mut s, "conflitos_listar", json!({}))));
+    ok(&mut s, "gerente_liberar", json!({"acao":"historico_comissoes","senha":BIA}));
+    let lista = ok(&mut s, "conflitos_listar", json!({}));
+    assert!(aparece(&lista));
+    let revogar_consulta = |c: &rusqlite::Connection| {
+        let id: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+        let a = acao::abrir(c, BIA, Quem::SoDoUsuario(&id)).unwrap();
+        acao::trocar_senha(c, &a, "depois-321").unwrap();
+    };
+    if comando == "conflitos_listar" {
+        // Mesmo caminho do retorno após o acerto, sem iniciar outro comando.
+        let sessao = s.sessao.clone().unwrap();
+        revogar_consulta(&s.banco.conn);
+        assert!(!aparece(&s.conflitos_da_tela(&sessao).unwrap()));
+        return;
+    }
+    let d = match comando {
+        "conflito_compensar" => json!({"id":id,"operacao":"conferir"}),
+        "conflito_resolver" => {
+            let aviso = lista.as_array().unwrap().iter().find(|k| k["id"] == id).unwrap();
+            json!({"id":id, "versao":aviso["versao"]})
+        }
+        _ => json!({"ids":[id]}),
+    };
+    ok(&mut s, "gerente_liberar", json!({"comando":comando,"dados":d,"senha":ANA}));
+    ANTES_DE_RESERVAR_CONFLITO.with(|f| f.set(Some(revogar_consulta)));
+    let r = chamar(&mut s, comando, d);
+    assert!(ANTES_DE_RESERVAR_CONFLITO.with(|f| f.take()).is_none());
+    if comando == "conflitos_manter_todos" {
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(!aparece(&r["dados"]));
+    } else {
+        assert_eq!(r["campo"], "gerente", "{r}");
+    }
+    assert!(s
+        .banco
+        .conn
+        .query_row("SELECT resolvido_em IS NULL FROM sync_conflito WHERE id=?1", [id], |l| l.get::<_, bool>(0))
+        .unwrap());
+}
+
+#[test]
+fn historico_na_reserva_desativado_apos_gravar_confirma_sem_mostrar_a_lista() {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    s.banco
+        .conn
+        .execute(
+            "INSERT INTO sync_conflito(tabela,chave,ficou,perdeu,dispositivo,quando,tipo)
+        VALUES ('pessoa','cadastro','{}','{}','local','2026-05-31','resumo')",
+            [],
+        )
+        .unwrap();
+    let id = s.banco.conn.last_insert_rowid();
+    let lista = ok(&mut s, "conflitos_listar", json!({}));
+    assert!(lista.as_array().unwrap().iter().any(|k| k["id"] == id && k["podeManterEmLote"] == true));
+    ANTES_DE_RELER_CONFLITOS.with(|f| {
+        f.set(Some(|c| {
+            assert!(c.is_autocommit());
+            assert_eq!(c.execute("UPDATE usuario SET ativo=0 WHERE nome='Caio'", []).unwrap(), 1);
+        }))
+    });
+    let r = chamar(&mut s, "conflitos_manter_todos", json!({"ids":[id]}));
+    assert!(ANTES_DE_RELER_CONFLITOS.with(|f| f.take()).is_none());
+    assert!(s
+        .banco
+        .conn
+        .query_row("SELECT resolvido_em IS NOT NULL FROM sync_conflito WHERE id=?1", [id], |l| l.get::<_, bool>(0))
+        .unwrap());
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["dados"], json!([]));
+    assert_eq!(erro(&mut s, "conflitos_listar", json!({})).0, "sessao");
+}
+
+#[test]
+fn historico_na_reserva_revalida_a_lista_apos_gravar() {
+    conferir_historico_na_reserva("conflitos_listar");
+}
+
+#[test]
+fn historico_na_reserva_da_compensacao() {
+    conferir_historico_na_reserva("conflito_compensar");
+}
+
+#[test]
+fn historico_na_reserva_da_escolha() {
+    conferir_historico_na_reserva("conflito_resolver");
+}
+
+#[test]
+fn historico_na_reserva_do_lote() {
+    conferir_historico_na_reserva("conflitos_manter_todos");
+}
+
+#[test]
+fn senha_unica_troca_entre_autorizacao_e_gravacao_da_comissao() {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    ok(&mut s, "gerente_liberar", json!({"acoes":["configuracoes","comissao"],"senha":ANA}));
+    let d = json!({"usuarioId":caio,"percentual":"7","anterior":""});
+    ok(&mut s, "gerente_liberar", json!({"comando":"config_comissao_salvar","dados":d,"senha":BIA}));
+    crate::comissoes::ANTES_DE_GRAVAR_TAXA.with(|f| {
+        f.set(Some(|c| {
+            let id: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            let a = acao::abrir(c, BIA, Quem::SoDoUsuario(&id)).unwrap();
+            acao::trocar_senha(c, &a, "depois-321").unwrap();
+        }))
+    });
+    assert_eq!(erro(&mut s, "config_comissao_salvar", d.clone()).0, "gerente");
+    assert!(usuarios::buscar(&s.banco.conn, &caio).unwrap().comissao.is_empty());
+    ok(&mut s, "gerente_liberar", json!({"comando":"config_comissao_salvar","dados":d,"senha":"depois-321"}));
+    ok(&mut s, "config_comissao_salvar", d);
+}
+
+fn ficha_com_preco_para_o_caixa() -> (Servico, Value) {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    let mut p = ok(&mut s, "produto_novo", json!({}));
+    p["nome"] = json!("Peça de teste");
+    p["custo"] = json!("10");
+    let id = ok(&mut s, "produto_salvar", p)["id"].clone();
+    entrar(&mut s, &caio, CAIXA);
+    let f = ok(&mut s, "produto_abrir", json!({"id":id}));
+    (s, f)
+}
+
+#[test]
+fn d09_desativacao_do_caixa_antes_de_salvar_a_ficha() {
+    let (mut s, mut f) = ficha_com_preco_para_o_caixa();
+    let id = f["id"].as_str().unwrap().to_string();
+    let nome = f["nome"].clone();
+    f["nome"] = json!("Novo nome");
+    crate::produtos::ANTES_DE_GRAVAR_FICHA.with(|a| {
+        a.set(Some(|c| {
+            assert_eq!(c.execute("UPDATE usuario SET ativo=0 WHERE nome='Caio'", []).unwrap(), 1);
+        }))
+    });
+    assert_eq!(erro(&mut s, "produto_salvar", f).0, "sessao");
+    assert_eq!(crate::produtos::ficha(&s.banco.conn, &id).unwrap().nome, nome);
+}
+
+#[test]
+fn d09_edicao_sem_acesso_preserva_o_custo_que_chegou_durante_a_gravacao() {
+    let (mut s, _) = loja();
+    let caio = operador(&mut s, "Caio");
+    let mut f = ok(&mut s, "produto_novo", json!({}));
+    f["nome"] = json!("Serviço de teste");
+    f["tipo"] = json!("servico");
+    f["custo"] = json!("10");
+    f["precoAberto"] = json!(true);
+    f["precos"][0]["lucro"] = json!("");
+    f["precos"][0]["preco"] = json!("");
+    let id = ok(&mut s, "produto_salvar", f)["id"].as_str().unwrap().to_string();
+    entrar(&mut s, &caio, CAIXA);
+    let mut f = ok(&mut s, "produto_abrir", json!({"id":id}));
+    assert_eq!(f["verCustos"], false);
+    f["nome"] = json!("Serviço corrigido");
+    crate::produtos::ANTES_DE_GRAVAR_FICHA.with(|a| {
+        a.set(Some(|c| {
+            assert_eq!(
+                c.execute("UPDATE produto SET custo=1200 WHERE nome='Serviço de teste' AND custo=1000", []).unwrap(),
+                1
+            );
+        }))
+    });
+    assert_eq!(ok(&mut s, "produto_salvar", f)["custo"], "");
+    let atual = crate::produtos::ficha(&s.banco.conn, &id).unwrap();
+    assert_eq!(atual.nome, "Serviço corrigido");
+    assert_eq!(atual.custo, "12,00");
+}
+
+#[test]
+fn d09_senha_trocada_antes_de_gravar_o_preco() {
+    let (mut s, mut f) = ficha_com_preco_para_o_caixa();
+    let id = f["id"].clone();
+    let preco = f["precos"][0]["preco"].clone();
+    f["precos"][0]["preco"] = json!("21,00");
+    f["precos"][0]["digitado"] = json!("preco");
+    assert_ne!(preco, f["precos"][0]["preco"]);
+    let autorizar = json!({"comando":"produto_salvar","dados":f,"senha":BIA});
+    ok(&mut s, "gerente_liberar", autorizar);
+    crate::produtos::ANTES_DE_GRAVAR_FICHA.with(|a| {
+        a.set(Some(|c| {
+            let id: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            let ac = acao::abrir(c, BIA, Quem::SoDoUsuario(&id)).unwrap();
+            acao::trocar_senha(c, &ac, "depois-321").unwrap();
+        }))
+    });
+    assert_eq!(erro(&mut s, "produto_salvar", f.clone()).0, "precos");
+    assert_eq!(ok(&mut s, "produto_abrir", json!({"id":id}))["precos"][0]["preco"], preco);
+    ok(&mut s, "gerente_liberar", json!({"comando":"produto_salvar","dados":f,"senha":"depois-321"}));
+    assert_eq!(ok(&mut s, "produto_salvar", f)["precos"][0]["preco"], "21,00");
+}
+
+#[test]
+fn d09_saida_da_gerente_antes_de_gravar_o_desconto_da_peca() {
+    let (mut s, mut f) = ficha_com_preco_para_o_caixa();
+    let id = f["id"].clone();
+    let antes = f["descontoMaximo"].clone();
+    f["descontoMaximo"] = json!("5");
+    assert_ne!(antes, f["descontoMaximo"]);
+    ok(&mut s, "gerente_liberar", json!({"comando":"produto_salvar","dados":f,"senha":BIA}));
+    crate::produtos::ANTES_DE_GRAVAR_FICHA.with(|a| {
+        a.set(Some(|c| {
+            let id: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            chega(c, saida_assinada(c, &id, BIA, None));
+        }))
+    });
+    assert_eq!(erro(&mut s, "produto_salvar", f.clone()).0, "gerente");
+    assert_eq!(ok(&mut s, "produto_abrir", json!({"id":id}))["descontoMaximo"], antes);
+    ok(&mut s, "gerente_liberar", json!({"comando":"produto_salvar","dados":f,"senha":ANA}));
+    assert_eq!(ok(&mut s, "produto_salvar", f)["descontoMaximo"], "5");
+}
+
+#[test]
+fn d09_gerente_conectada_perde_o_cargo_antes_de_gravar_custo() {
+    let (mut s, _, bia) = com_a_bia();
+    entrar(&mut s, &bia, BIA);
+    let mut f = ok(&mut s, "produto_novo", json!({}));
+    f["nome"] = json!("Peça com custo");
+    f["custo"] = json!("10");
+    crate::produtos::ANTES_DE_GRAVAR_FICHA.with(|a| {
+        a.set(Some(|c| {
+            let id: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            chega(c, saida_assinada(c, &id, BIA, Some(BIA)));
+        }))
+    });
+    assert_eq!(chamar(&mut s, "produto_salvar", f)["ok"], false);
+    let n: i64 = s.banco.conn.query_row("SELECT COUNT(*) FROM produto", [], |l| l.get(0)).unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(ok(&mut s, "produto_novo", json!({}))["verCustos"], false);
+}
+
+#[test]
+fn d09_saida_da_gerente_antes_de_religar_a_tabela() {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    ok(&mut s, "gerente_salvar", json!({"acoes":{"custos_ficha":false},"gerentes":{},"senha":ANA}));
+    let mut f = ok(&mut s, "produto_novo", json!({}));
+    f["nome"] = json!("Peça com preço próprio");
+    f["custo"] = json!("10");
+    f["precos"][0]["lucro"] = json!("50");
+    f["precos"][0]["preco"] = json!("15");
+    let id = ok(&mut s, "produto_salvar", f)["id"].clone();
+    entrar(&mut s, &caio, CAIXA);
+    let mut d = json!({"acao":"acompanhar","produtoId":id});
+    d["previa"] = ok(&mut s, "precos_previa", d.clone())["previa"].clone();
+    ok(&mut s, "gerente_liberar", json!({"comando":"precos_aplicar","dados":d,"senha":BIA}));
+    crate::precos::ANTES_DE_APLICAR.with(|a| {
+        a.set(Some(|c| {
+            let bia: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            chega(c, saida_assinada(c, &bia, BIA, None));
+        }))
+    });
+    assert_eq!(erro(&mut s, "precos_aplicar", d.clone()).0, "precos");
+    let antes = ok(&mut s, "produto_abrir", json!({"id":id}));
+    assert_eq!(antes["acompanha"], false);
+    assert_eq!(antes["precos"][0]["preco"], "15,00");
+    ok(&mut s, "gerente_liberar", json!({"comando":"precos_aplicar","dados":d,"senha":ANA}));
+    ok(&mut s, "precos_aplicar", d);
+    assert_eq!(ok(&mut s, "produto_abrir", json!({"id":id}))["acompanha"], true);
+}
+
+#[test]
+fn d09_senha_trocada_antes_de_gravar_o_limite_em_configuracoes() {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    ok(&mut s, "gerente_liberar", json!({"acao":"configuracoes","senha":ANA}));
+    let mut d = ok(&mut s, "config_ler", json!({}));
+    let antes = d["descontoPeca"].clone();
+    d["descontoPeca"] = json!("17");
+    assert_ne!(antes, d["descontoPeca"]);
+    ok(&mut s, "gerente_liberar", json!({"comando":"config_salvar","dados":d,"senha":BIA}));
+    crate::precos::ANTES_DE_APLICAR.with(|a| {
+        a.set(Some(|c| {
+            let id: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            let ac = acao::abrir(c, BIA, Quem::SoDoUsuario(&id)).unwrap();
+            acao::trocar_senha(c, &ac, "depois-321").unwrap();
+        }))
+    });
+    assert_eq!(erro(&mut s, "config_salvar", d.clone()).0, "gerente");
+    assert_eq!(ok(&mut s, "config_ler", json!({}))["descontoPeca"], antes);
+    ok(&mut s, "gerente_liberar", json!({"comando":"config_salvar","dados":d,"senha":ANA}));
+    assert_eq!(ok(&mut s, "config_salvar", d)["descontoPeca"], "17");
+}
+
+#[test]
+fn comcfg_retirada_entre_pedido_e_gravacao_da_taxa() {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    ok(&mut s, "gerente_liberar", json!({"acoes":["configuracoes","comissao"],"senha":ANA}));
+    let d = json!({"usuarioId":caio,"percentual":"7","anterior":""});
+    ok(&mut s, "gerente_liberar", json!({"comando":"config_comissao_salvar","dados":d,"senha":BIA}));
+    crate::comissoes::ANTES_DE_GRAVAR_TAXA.with(|f| {
+        f.set(Some(|c| {
+            let bia: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            chega(c, saida_assinada(c, &bia, BIA, None));
+        }))
+    });
+    assert_eq!(erro(&mut s, "config_comissao_salvar", d).0, "gerente");
+    assert!(usuarios::buscar(&s.banco.conn, &caio).unwrap().comissao.is_empty());
+}
+
+#[test]
+fn comcfg_retirada_entre_pedido_e_gravacao_do_usuario() {
+    let (mut s, _, _) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    let d = json!({"id":caio,"nome":"Caio","ativo":false});
+    ok(&mut s, "gerente_liberar", json!({"comando":"usuario_salvar","dados":d,"senha":BIA}));
+    ANTES_DE_GRAVAR_USUARIO.with(|f| {
+        f.set(Some(|c| {
+            let bia: String = c.query_row("SELECT id FROM usuario WHERE nome='Bia'", [], |l| l.get(0)).unwrap();
+            chega(c, saida_assinada(c, &bia, BIA, None));
+        }))
+    });
+    assert_eq!(erro(&mut s, "usuario_salvar", d).0, "gerente");
+    assert!(usuarios::buscar(&s.banco.conn, &caio).unwrap().ativo);
+}
+
+#[test]
+fn comcfg_retirada_cancela_gravacao_ja_autorizada() {
+    let (mut s, _, bia) = com_a_bia();
+    let caio = operador(&mut s, "Caio");
+    entrar(&mut s, &caio, CAIXA);
+    let d = json!({"id":caio,"nome":"Caio","ativo":false});
+    ok(&mut s, "gerente_liberar", json!({"comando":"usuario_salvar","dados":d,"senha":BIA}));
+    chega_a_saida(&s, &bia, BIA, None);
+    assert_eq!(erro(&mut s, "usuario_salvar", d).0, "gerente");
+    assert!(usuarios::buscar(&s.banco.conn, &caio).unwrap().ativo);
+}
+
+/// A desativação exige autorização mesmo com Usuários livre. Depois de autorizada,
+/// o operador recebe a resposta de que foi gravado e a sessão acaba no comando seguinte.
 #[test]
 fn quem_desativa_a_si_recebe_a_resposta_de_que_gravou() {
     let (mut s, _) = loja();
     let caio = operador(&mut s, "Caio");
     ok(&mut s, "gerente_salvar", json!({ "acoes": { "usuarios": false }, "gerentes": {}, "senha": ANA }));
     entrar(&mut s, &caio, CAIXA);
-    let r = ok(&mut s, "usuario_salvar", json!({ "id": caio, "nome": "Caio", "ativo": false }));
+    let dados = json!({ "id": caio, "nome": "Caio", "ativo": false });
+    assert_eq!(erro(&mut s, "usuario_salvar", dados.clone()).0, "gerente");
+    ok(&mut s, "gerente_liberar", json!({"senha":ANA,"comando":"usuario_salvar","dados":dados}));
+    let r = ok(&mut s, "usuario_salvar", dados);
     assert_eq!(r["ativo"], false);
     assert_eq!(erro(&mut s, "usuarios_listar", json!({})), e("sessao", TEXTO_SESSAO_DE_DESATIVADO));
 }
@@ -883,25 +1731,17 @@ fn sair_da_loja_encerra_a_sessao_deste_computador_como_o_sair() {
     assert_eq!(contar(&s, aberta), 0);
 }
 
-const JA_SAIU: &str =
-    "Você já saiu da loja com a sua outra conta de gerente. Com esta, só dá para sair da loja também. \
-     Para continuar trabalhando aqui, peça depois a um gerente para cadastrar você de novo.";
-
-/// Parecer da v1 (ressalva 6): duas contas de gerente no mesmo cadastro. Depois de sair da loja com uma, "deixar de ser
-/// gerente" com a outra não deixaria a pessoa continuar: é recusado com a explicação, sem gravar nada.
+/// A saída da loja vale para a pessoa, mesmo que a outra conta tenha chegado depois.
 #[test]
 fn com_duas_contas_quem_saiu_da_loja_com_uma_nao_continua_com_a_outra() {
     let (mut s, ana, bia) = com_a_bia();
     let da_ana = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
+    let antiga = saida_assinada(&s.banco.conn, &bia, BIA, None);
     acao::segunda_conta(&s.banco.conn, &da_ana, &bia, CUIDA);
-    entrar(&mut s, &bia, BIA);
-    assert_eq!(ok(&mut s, "conta_sair_da_loja", json!({ "senha": BIA }))["outraConta"], true);
-    entrar(&mut s, &bia, CUIDA);
-    let antes = gravados(&s);
-    assert_eq!(erro(&mut s, "conta_deixar_de_ser_gerente", deixar(CUIDA)).1, JA_SAIU);
-    assert_eq!((gravados(&s), linha(&s, &bia).0), (antes, true), "nada mudou: continua gerente");
-    assert_eq!(ok(&mut s, "conta_saida_previa", json!({}))["textoSoSairDaLoja"], JA_SAIU);
-    ok(&mut s, "conta_sair_da_loja", json!({ "senha": CUIDA }));
+    chega(&s.banco.conn, antiga);
+    assert_eq!(estado(&s).contas_que_entram(&bia).count(), 0);
+    assert!(!usuarios::buscar(&s.banco.conn, &bia).unwrap().ativo);
+    assert_eq!(erro(&mut s, "entrar", json!({"id":bia,"senha":BIA})).1, acao::TEXTO_CONTA_SAIU_DA_LOJA);
     assert_eq!(erro(&mut s, "entrar", json!({ "id": bia, "senha": CUIDA })).1, acao::TEXTO_CONTA_SAIU_DA_LOJA);
 }
 
@@ -911,16 +1751,14 @@ fn com_duas_contas_quem_deixa_de_ser_gerente_com_as_duas_continua() {
     let (mut s, ana, bia) = com_a_bia();
     let da_ana = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
     acao::segunda_conta(&s.banco.conn, &da_ana, &bia, CUIDA);
-    entrar(&mut s, &bia, BIA);
-    let primeira = json!({ "senha": BIA, "senhaOperador": "outra-de-caixa-1", "senhaOperador2": "outra-de-caixa-1" });
-    assert_eq!(ok(&mut s, "conta_deixar_de_ser_gerente", primeira)["outraConta"], true);
+    assert!(!chamar(&mut s, "entrar", json!({"id":bia,"senha":BIA}))["ok"].as_bool().unwrap());
     entrar(&mut s, &bia, CUIDA);
     assert_eq!(ok(&mut s, "conta_saida_previa", json!({}))["textoSoSairDaLoja"], "");
     ok(&mut s, "conta_deixar_de_ser_gerente", deixar(CUIDA));
     let (gerente, ativo, _) = linha(&s, &bia);
     assert_eq!((gerente, ativo), (false, true));
     ok(&mut s, "sair", json!({}));
-    assert_eq!(entrar(&mut s, &bia, DEPOIS)["usuario"]["gerente"], false);
+    assert_eq!(entrar(&mut s, &bia, CUIDA)["usuario"]["gerente"], false);
 }
 
 /// O mesmo quando a saída da outra conta chega de outro computador enquanto a senha é conferida aqui.
@@ -932,10 +1770,10 @@ fn com_duas_contas_a_saida_da_outra_que_chega_no_meio_tambem_recusa() {
     let bia = operador(&mut s, "Bia");
     promover(&mut s, &bia, "Bia", BIA);
     let da_ana = acao::abrir(&s.banco.conn, ANA, Quem::SoDoUsuario(&ana)).unwrap();
-    acao::segunda_conta(&s.banco.conn, &da_ana, &bia, CUIDA);
-    entrar(&mut s, &bia, CUIDA);
     let outra = Banco::abrir(&caminho).unwrap();
     let mut evento = Some(saida_assinada(&outra.conn, &bia, BIA, None));
+    acao::segunda_conta(&s.banco.conn, &da_ana, &bia, CUIDA);
+    entrar(&mut s, &bia, CUIDA);
     ANTES_DA_SAIDA.with(|f| {
         *f.borrow_mut() = Some(Box::new(move || {
             if let Some(evento) = evento.take() {
@@ -945,7 +1783,11 @@ fn com_duas_contas_a_saida_da_outra_que_chega_no_meio_tambem_recusa() {
     });
     let r = erro(&mut s, "conta_deixar_de_ser_gerente", deixar(CUIDA)).1;
     ANTES_DA_SAIDA.with(|f| *f.borrow_mut() = None);
-    assert_eq!((r.as_str(), saidas(&s), linha(&s, &bia).0), (JA_SAIU, 1, true), "só a que chegou");
+    assert_eq!(
+        (r.as_str(), saidas(&s), linha(&s, &bia).0),
+        (acao::TEXTO_SESSAO_DE_QUEM_SAIU, 1, false),
+        "só a que chegou"
+    );
     drop(s);
     let _ = std::fs::remove_dir_all(pasta);
 }

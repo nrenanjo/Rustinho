@@ -50,9 +50,10 @@ use serde_json::Value;
 
 use super::aprovados::{self, Pedido};
 use super::cofre;
-use super::ingresso::{RegistroDaEntrada, RegistroDaEntradaJson};
+use super::ingresso::{CorpoAprovadoBeta, RegistroDaEntrada};
 use super::{apagar, de_hex, hex, Chave, Identidade, Segredo};
 use crate::erro::{Erro, Resultado};
+use crate::troca::fluxo::Fluxo;
 
 /// Prefixo DER SubjectPublicKeyInfo (RFC 8410) de uma chave pública Ed25519 (12 bytes).
 /// Seguido exatamente dos 32 bytes da chave pública (total 44 bytes).
@@ -231,6 +232,11 @@ impl ClientCertVerifier for VerificadorRpk {
     }
 }
 
+// A mesma estrutura de banco pode ter permissões e comandos diferentes. A negociação
+// é comum à troca, ao convite e à retomada e acontece antes de entregar qualquer pedido.
+const APLICATIVO: &[u8] = concat!("rustinho/", env!("CARGO_PKG_VERSION")).as_bytes();
+const VERSOES_DIFERENTES: &str = "Use a mesma versão do Rustinho nos dois computadores para conectar os caixas.";
+
 /// Constrói a configuração de servidor TLS 1.3 com RPK Ed25519 mútuo.
 fn config_servidor(eu: &Identidade, politica: PoliticaChaves) -> Resultado<Arc<ServerConfig>> {
     let mut cfg = ServerConfig::builder_with_provider(Arc::new(provedor::default_provider()))
@@ -240,6 +246,7 @@ fn config_servidor(eu: &Identidade, politica: PoliticaChaves) -> Resultado<Arc<S
         .with_cert_resolver(Arc::new(rustls::server::AlwaysResolvesServerRawPublicKeys::new(chave_certificada(eu)?)));
     // Sem retomada de sessão por ticket: cada conexão revalida a chave contra o registro atual (revogação imediata!).
     cfg.send_tls13_tickets = 0;
+    cfg.alpn_protocols = vec![APLICATIVO.to_vec()];
     cfg.ticketer = Arc::new(SemTickets);
     cfg.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
     Ok(Arc::new(cfg))
@@ -256,6 +263,7 @@ fn config_cliente(eu: &Identidade, politica: PoliticaChaves) -> Resultado<Arc<Cl
             chave_certificada(eu)?,
         )));
     cfg.resumption = rustls::client::Resumption::disabled();
+    cfg.alpn_protocols = vec![APLICATIVO.to_vec()];
     Ok(Arc::new(cfg))
 }
 
@@ -280,20 +288,21 @@ impl rustls::server::ProducesTickets for SemTickets {
 }
 
 // ---------------------------------------------------------------------------
-// Conexão TLS 1.3 sobre `TcpStream` com enquadramento seguro, prazo e parada.
+// Conexão TLS 1.3 sobre fluxo de bytes com enquadramento, prazo e parada.
 // ---------------------------------------------------------------------------
 
-/// O transporte TLS 1.3 sobre TCP (cliente ou servidor). Interno ao módulo: quem
+/// O transporte TLS 1.3 (cliente ou servidor). Interno ao módulo: quem
 /// chama recebe [`CanalAutenticado`] ou [`CanalIngresso`] (F-04).
 struct CanalTls<C> {
-    fluxo: TcpStream,
+    // Um quadro interrompido não pode ser retomado como uma nova mensagem.
+    fluxo: Option<Box<dyn Fluxo>>,
     conn: C,
     chave_par: Chave,
     exportador_convite: [u8; 32],
 }
 
 fn abrir_cliente(
-    fluxo: TcpStream,
+    fluxo: impl Fluxo,
     eu: &Identidade,
     politica: PoliticaChaves,
     prazo: Duration,
@@ -307,7 +316,7 @@ fn abrir_cliente(
 }
 
 fn abrir_servidor(
-    fluxo: TcpStream,
+    fluxo: impl Fluxo,
     eu: &Identidade,
     politica: PoliticaChaves,
     prazo: Duration,
@@ -351,7 +360,7 @@ fn exigir_autorizada(chave: &Chave, autorizadas: &HashSet<Chave>) -> Resultado<(
 
 /// Servidor: aceita só caixas autorizados (`autorizadas` vazio recusa todos).
 pub fn aceitar_autorizado(
-    fluxo: TcpStream,
+    fluxo: impl Fluxo,
     eu: &Identidade,
     autorizadas: &HashSet<Chave>,
     prazo: Duration,
@@ -381,7 +390,7 @@ pub fn aceitar_com_ingresso(
 
 /// Cliente: conecta só a um servidor de chave autorizada (`autorizadas` vazio recusa todos).
 pub fn conectar_autorizado(
-    fluxo: TcpStream,
+    fluxo: impl Fluxo,
     eu: &Identidade,
     autorizadas: &HashSet<Chave>,
     prazo: Duration,
@@ -428,7 +437,7 @@ where
 
     /// Endereço IP remoto do socket TCP (para auditoria/registro).
     pub fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
-        self.0.fluxo.peer_addr()
+        self.0.fluxo.as_ref().ok_or(std::io::ErrorKind::NotConnected)?.peer_addr()
     }
 
     /// Envia um quadro JSON (`u32` big-endian + corpo UTF-8).
@@ -464,7 +473,7 @@ where
 
     /// Endereço IP remoto do socket TCP (para auditoria/registro).
     pub fn peer_addr(&self) -> std::io::Result<std::net::SocketAddr> {
-        self.0.fluxo.peer_addr()
+        self.0.fluxo.as_ref().ok_or(std::io::ErrorKind::NotConnected)?.peer_addr()
     }
 
     /// Envia uma mensagem do ingresso (interno: quem chama usa os métodos de cada
@@ -490,6 +499,95 @@ where
 pub const TEXTO_PROVA_DO_SERVIDOR: &str =
     "O computador que respondeu não provou conhecer o convite. Confira com o gerente e tente de novo.";
 
+// O registro de entrada pode ser grande. Antes de lê-lo, conferir a mesma
+// prova do convite em uma mensagem curta, inclusive ao retomar a entrada.
+const LIMITE_DO_AVISO: usize = 2048;
+const ENTRADA_RECUSADA: &str = "Não foi possível entrar na loja. Confira o convite com o gerente e tente de novo.";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MotivoDaEntrada {
+    IdentidadeAnterior,
+    RespostaGrande,
+    ComputadorRetirado,
+    LimiteDoGerente,
+    LimiteDaLoja,
+}
+
+impl MotivoDaEntrada {
+    // Só estes motivos podem viajar depois da confirmação do convite.
+    pub(crate) fn pelo_texto(texto: &str) -> Option<Self> {
+        [
+            Self::IdentidadeAnterior,
+            Self::RespostaGrande,
+            Self::ComputadorRetirado,
+            Self::LimiteDoGerente,
+            Self::LimiteDaLoja,
+        ]
+        .into_iter()
+        .find(|m| m.texto() == texto)
+    }
+
+    fn texto(&self) -> &'static str {
+        match self {
+            Self::IdentidadeAnterior => super::ingresso::TEXTO_FANTASMA,
+            Self::RespostaGrande => super::ingresso::TEXTO_ENTRADA_GRANDE,
+            Self::ComputadorRetirado => super::ingresso::TEXTO_CHAVE_RETIRADA,
+            Self::LimiteDoGerente => super::ingresso::TEXTO_TETO_AO_ATENDER,
+            Self::LimiteDaLoja => super::registro_plano::TEXTO_LIMITE_DE_APROVACOES,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AvisoDeEntrada {
+    pub(crate) prova_servidor: String,
+    pub(crate) raiz: Chave,
+    pub(crate) loja_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) recusa: Option<MotivoDaEntrada>,
+}
+
+impl CanalTls<ServerConnection> {
+    fn responder_ingresso(
+        &mut self,
+        msg: &MensagemIngresso,
+        prazo: Duration,
+        parar: Option<&AtomicBool>,
+    ) -> Resultado<()> {
+        let inicio = Instant::now();
+        match msg {
+            MensagemIngresso::Ingressar { .. } => Err(Erro::Interno("o caixa da loja não pede entrada".into())),
+            MensagemIngresso::Recusado { .. } => {
+                self.enviar_json(&serde_json::json!({"tipo":"recusado"}), prazo, parar)
+            }
+            MensagemIngresso::RecusaComProva(aviso) => self.enviar_json(&serde_json::to_value(aviso)?, prazo, parar),
+            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => {
+                let aviso = AvisoDeEntrada {
+                    prova_servidor: prova_servidor.clone(),
+                    raiz: registro.linha_raiz.resumo(),
+                    loja_id: registro.linha_raiz.loja_id.clone(),
+                    recusa: None,
+                };
+                self.enviar_json(&serde_json::to_value(aviso)?, prazo, parar)?;
+                self.enviar_json(&msg.para_json()?, prazo.saturating_sub(inicio.elapsed()), parar)
+            }
+        }
+    }
+}
+
+impl CanalAutenticado<ServerConnection> {
+    pub fn responder_retomada(
+        &mut self,
+        msg: &MensagemIngresso,
+        prazo: Duration,
+        parar: Option<&AtomicBool>,
+    ) -> Resultado<()> {
+        self.0.responder_ingresso(msg, prazo, parar)
+    }
+}
+
 impl CanalIngresso<ServerConnection> {
     /// O servidor recebe o pedido de entrada; qualquer outra mensagem é recusada.
     pub fn receber_ingressar(
@@ -506,10 +604,7 @@ impl CanalIngresso<ServerConnection> {
 
     /// O servidor responde: só `Aprovado` ou `Recusado`.
     pub fn responder(&mut self, msg: &MensagemIngresso, prazo: Duration, parar: Option<&AtomicBool>) -> Resultado<()> {
-        if matches!(msg, MensagemIngresso::Ingressar { .. }) {
-            return Err(Erro::Interno("o caixa da loja não pede entrada".into()));
-        }
-        self.enviar(msg, prazo, parar)
+        self.0.responder_ingresso(msg, prazo, parar)
     }
 }
 
@@ -527,8 +622,8 @@ impl CanalIngresso<ClientConnection> {
 
     /// O caixa novo recebe a resposta. O registro da entrada só é devolvido depois de a prova do servidor conferir com
     /// o segredo do convite e as chaves desta sessão (N-05); a prova cobre o resumo da linha-raiz e o `loja_id` dela
-    /// (010, T006a; E7: no convite digitado, sem a `chave_loja`, é a prova que a autentica). `Recusado` vira erro com o
-    /// motivo; um `Ingressar` vindo do servidor é recusado. (T006b, P4: a resposta da loja de antes saiu.)
+    /// (010, T006a; E7: no convite digitado, sem a `chave_loja`, é a prova que a autentica).
+    /// Uma recusa sem confirmação mostra apenas a orientação local.
     pub fn receber_entrada(
         &mut self,
         segredo_convite: &str,
@@ -537,8 +632,36 @@ impl CanalIngresso<ClientConnection> {
         prazo: Duration,
         parar: Option<&AtomicBool>,
     ) -> Resultado<Box<RegistroDaEntrada>> {
-        match self.receber(limite, prazo, parar)? {
+        let inicio = Instant::now();
+        let primeira = self.0.receber_json(limite.min(LIMITE_DO_AVISO), prazo, parar)?;
+        if primeira["tipo"] == "recusado" {
+            return Err(Erro::validacao(ENTRADA_RECUSADA));
+        }
+        let aviso: AvisoDeEntrada =
+            serde_json::from_value(primeira).map_err(|_| Erro::validacao(TEXTO_MENSAGEM_INVALIDA))?;
+        if !verificar_prova_servidor(
+            segredo_convite,
+            self.exportador_convite(),
+            minha_chave,
+            &self.chave_do_par(),
+            &aviso.raiz,
+            &aviso.loja_id,
+            &aviso.prova_servidor,
+        ) {
+            return Err(Erro::validacao(TEXTO_PROVA_DO_SERVIDOR));
+        }
+        if let Some(motivo) = aviso.recusa {
+            return Err(Erro::validacao(motivo.texto()));
+        }
+        match self.receber(
+            limite.min(super::ingresso::LIMITE_DA_ENTRADA),
+            prazo.saturating_sub(inicio.elapsed()),
+            parar,
+        )? {
             MensagemIngresso::AprovadoBeta { prova_servidor, registro } => {
+                if aviso.raiz != registro.linha_raiz.resumo() || aviso.loja_id != registro.linha_raiz.loja_id {
+                    return Err(Erro::validacao(TEXTO_PROVA_DO_SERVIDOR));
+                }
                 let chave_servidor = self.chave_do_par();
                 if !verificar_prova_servidor(
                     segredo_convite,
@@ -557,7 +680,9 @@ impl CanalIngresso<ClientConnection> {
                 }
                 Ok(registro)
             }
-            MensagemIngresso::Recusado { motivo } => Err(Erro::validacao(motivo)),
+            MensagemIngresso::Recusado { .. } | MensagemIngresso::RecusaComProva(_) => {
+                Err(Erro::validacao(ENTRADA_RECUSADA))
+            }
             MensagemIngresso::Ingressar { .. } => Err(Erro::validacao(TEXTO_MENSAGEM_INVALIDA)),
         }
     }
@@ -571,8 +696,10 @@ pub enum MensagemIngresso {
     /// 010 (T006a): loja da Beta → caixa novo: aprovado. A prova cobre o resumo da linha-raiz e o `loja_id`; o registro
     /// leva a linha-raiz e o que vale das contas, das aprovações e das retiradas.
     AprovadoBeta { prova_servidor: String, registro: Box<RegistroDaEntrada> },
-    /// Loja → caixa novo: recusado (texto para a tela).
+    /// Recusa. O motivo detalhado fica no computador da loja.
     Recusado { motivo: String },
+    /// Resposta curta com prova da loja e indicação de uma orientação local.
+    RecusaComProva(AvisoDeEntrada),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -580,13 +707,6 @@ pub enum MensagemIngresso {
 struct CorpoIngressar {
     pedido: Pedido,
     prova: ProvaIngressoCliente,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CorpoAprovadoBeta {
-    prova_servidor: String,
-    registro: RegistroDaEntradaJson,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -602,13 +722,10 @@ impl MensagemIngresso {
             MensagemIngresso::Ingressar { pedido, prova } => {
                 ("ingressar", serde_json::to_value(CorpoIngressar { pedido: pedido.clone(), prova: prova.clone() })?)
             }
-            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => (
-                "aprovadoBeta",
-                serde_json::to_value(CorpoAprovadoBeta {
-                    prova_servidor: prova_servidor.clone(),
-                    registro: registro.para_json()?,
-                })?,
-            ),
+            MensagemIngresso::AprovadoBeta { prova_servidor, registro } => {
+                return Ok(serde_json::to_value(registro.resposta(prova_servidor.clone())?)?);
+            }
+            MensagemIngresso::RecusaComProva(aviso) => return Ok(serde_json::to_value(aviso)?),
             MensagemIngresso::Recusado { motivo } => {
                 ("recusado", serde_json::to_value(CorpoRecusado { motivo: motivo.clone() })?)
             }
@@ -670,6 +787,12 @@ pub const TEXTO_TROCA_PAROU: &str = "A troca de dados parou (o Rustinho está fe
 /// a tela recebe um texto simples.
 fn erro_tls(e: TlsError) -> Erro {
     crate::registro::anotar(&format!("troca de dados (protocolo 4): conexão TLS recusada: {e}"));
+    if matches!(
+        e,
+        TlsError::NoApplicationProtocol | TlsError::AlertReceived(rustls::AlertDescription::NoApplicationProtocol)
+    ) {
+        return Erro::validacao(VERSOES_DIFERENTES);
+    }
     Erro::validacao(TEXTO_RECUSA)
 }
 
@@ -707,73 +830,74 @@ impl<'a> Passo<'a> {
         }
         Ok(())
     }
+
+    fn tentar<T>(
+        &self,
+        fluxo: &mut Box<dyn Fluxo>,
+        mut operacao: impl FnMut(&mut Box<dyn Fluxo>) -> std::io::Result<T>,
+    ) -> Resultado<T> {
+        use std::io::ErrorKind;
+        loop {
+            self.checar_parada_e_prazo()?;
+            fluxo.preparar(self.fim).map_err(|e| self.erro_rede(e))?;
+            self.checar_parada_e_prazo()?;
+            let r = operacao(fluxo);
+            self.checar_parada_e_prazo()?;
+            match r {
+                Ok(v) => return Ok(v),
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(
+                        Duration::from_millis(5).min(self.fim.saturating_duration_since(Instant::now())),
+                    );
+                }
+                Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::TimedOut) => {}
+                Err(e) => return Err(self.erro_rede(e)),
+            }
+        }
+    }
 }
 
 /// O motivo técnico quando o outro lado fecha a conexão no meio.
 const FECHOU: &str = "o outro lado fechou a conexão";
 
-/// Drena todo o buffer de saída do `rustls` para o `TcpStream`, respeitando prazo e parada.
+/// Drena o buffer de saída do `rustls` para o transporte, respeitando prazo e parada.
 fn descarregar_tls<Data: SideData>(
-    fluxo: &mut TcpStream,
+    fluxo: &mut Box<dyn Fluxo>,
     conn: &mut ConnectionCommon<Data>,
     passo: &Passo,
 ) -> Resultado<()> {
     while conn.wants_write() {
-        passo.checar_parada_e_prazo()?;
-        match conn.write_tls(fluxo) {
-            Ok(0) => return Err(passo.erro_rede("a conexão não aceitou mais dados")),
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(passo.erro_rede(e)),
+        if passo.tentar(fluxo, |f| conn.write_tls(f))? == 0 {
+            return Err(passo.erro_rede("a conexão não aceitou mais dados"));
         }
     }
-    let _ = fluxo.flush();
-    Ok(())
+    passo.tentar(fluxo, |f| f.flush())
 }
 
 /// Lê um pacote TLS do socket e processa na máquina de estados `rustls`.
 fn ler_um_passo_tls<Data: SideData>(
-    fluxo: &mut TcpStream,
+    fluxo: &mut Box<dyn Fluxo>,
     conn: &mut ConnectionCommon<Data>,
     passo: &Passo,
 ) -> Resultado<()> {
-    loop {
-        passo.checar_parada_e_prazo()?;
-        match conn.read_tls(fluxo) {
-            Ok(0) => return Err(passo.erro_rede(FECHOU)),
-            Ok(_) => {
-                if let Err(e) = conn.process_new_packets() {
-                    // Tenta enviar o alerta TLS de recusa antes de encerrar.
-                    let _ = conn.write_tls(fluxo);
-                    return Err(erro_tls(e));
-                }
-                return Ok(());
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(passo.erro_rede(e)),
-        }
+    if passo.tentar(fluxo, |f| conn.read_tls(f))? == 0 {
+        return Err(passo.erro_rede(FECHOU));
     }
+    if let Err(e) = conn.process_new_packets() {
+        // Tenta enviar o alerta de recusa dentro do mesmo prazo.
+        let _ = descarregar_tls(fluxo, conn, passo);
+        return Err(erro_tls(e));
+    }
+    passo.checar_parada_e_prazo()
 }
 
-fn finalizar_abertura<C, Data>(mut fluxo: TcpStream, mut conn: C, passo: &Passo) -> Resultado<CanalTls<C>>
+fn finalizar_abertura<C, Data>(fluxo: impl Fluxo, mut conn: C, passo: &Passo) -> Resultado<CanalTls<C>>
 where
     Data: SideData,
     C: std::ops::DerefMut<Target = ConnectionCommon<Data>>,
 {
-    let prazo = passo.fim.saturating_duration_since(passo.comecou);
-    fluxo.set_nonblocking(false).ok();
-    let passo_leitura = prazo.min(Duration::from_millis(200)).max(Duration::from_millis(1));
-    let passo_escrita = prazo.min(Duration::from_millis(500)).max(Duration::from_millis(1));
-    fluxo.set_read_timeout(Some(passo_leitura)).ok();
-    fluxo.set_write_timeout(Some(passo_escrita)).ok();
+    passo.checar_parada_e_prazo()?;
+    let mut fluxo: Box<dyn Fluxo> = Box::new(fluxo);
 
     while conn.is_handshaking() {
         passo.checar_parada_e_prazo()?;
@@ -800,6 +924,10 @@ where
         crate::registro::anotar("troca de dados (protocolo 4): o outro lado não negociou TLS 1.3");
         return Err(Erro::validacao(TEXTO_RECUSA));
     }
+    // Um caixa anterior não anuncia o aplicativo. Também precisa atualizar.
+    if conn.alpn_protocol() != Some(APLICATIVO) {
+        return Err(Erro::validacao(VERSOES_DIFERENTES));
+    }
     let chave_par = conn
         .peer_certificates()
         .and_then(|lista| lista.first())
@@ -810,7 +938,7 @@ where
     conn.export_keying_material(&mut exportador_convite, ROTULO_EXPORTADOR_CONVITE, Some(CONTEXTO_EXPORTADOR_CONVITE))
         .map_err(|e| Erro::Interno(format!("falha ao exportar material da sessão TLS 1.3: {e}")))?;
 
-    Ok(CanalTls { fluxo, conn, chave_par, exportador_convite })
+    Ok(CanalTls { fluxo: Some(fluxo), conn, chave_par, exportador_convite })
 }
 
 impl<C, Data> CanalTls<C>
@@ -825,14 +953,18 @@ where
         let mut quadro = Vec::with_capacity(4 + bytes.len());
         quadro.extend_from_slice(&tam.to_be_bytes());
         quadro.extend_from_slice(&bytes);
-        self.escrever_tudo(&quadro, &Passo::novo("ao mandar uma mensagem", prazo, parar))
+        let mut fluxo = self.fluxo.take().ok_or_else(|| Erro::validacao(TEXTO_CONEXAO_NAO_TERMINOU))?;
+        self.escrever_tudo(&mut fluxo, &quadro, &Passo::novo("ao mandar uma mensagem", prazo, parar))?;
+        self.fluxo = Some(fluxo);
+        Ok(())
     }
 
     /// Recebe um quadro JSON enquadrado respeitando estritamente `limite` bytes (rejeita antes de alocar).
     pub fn receber_json(&mut self, limite: usize, prazo: Duration, parar: Option<&AtomicBool>) -> Resultado<Value> {
         let passo = Passo::novo("ao esperar uma mensagem", prazo, parar);
+        let mut fluxo = self.fluxo.take().ok_or_else(|| Erro::validacao(TEXTO_CONEXAO_NAO_TERMINOU))?;
         let mut cab = [0u8; 4];
-        self.ler_exato(&mut cab, &passo)?;
+        self.ler_exato(&mut fluxo, &mut cab, &passo)?;
         let tam = u32::from_be_bytes(cab) as usize;
         if tam == 0 {
             return Err(Erro::validacao("Mensagem vazia recebida pela troca de dados."));
@@ -841,28 +973,32 @@ where
             return Err(Erro::validacao("Mensagem grande demais."));
         }
         let mut corpo = vec![0u8; tam];
-        self.ler_exato(&mut corpo, &passo)?;
-        Ok(serde_json::from_slice(&corpo)?)
+        self.ler_exato(&mut fluxo, &mut corpo, &passo)?;
+        let valor = serde_json::from_slice(&corpo)?;
+        passo.checar_parada_e_prazo()?;
+        self.fluxo = Some(fluxo);
+        Ok(valor)
     }
 
     /// Fecha graciosamente o canal TLS enviando `close_notify`.
     pub fn encerrar(mut self) {
+        let Some(mut fluxo) = self.fluxo.take() else { return };
         self.conn.send_close_notify();
         let passo = Passo::novo("ao encerrar a conexão", Duration::from_millis(500), None);
-        let _ = descarregar_tls(&mut self.fluxo, &mut self.conn, &passo);
+        let _ = descarregar_tls(&mut fluxo, &mut self.conn, &passo);
     }
 
-    fn escrever_tudo(&mut self, mut dados: &[u8], passo: &Passo) -> Resultado<()> {
+    fn escrever_tudo(&mut self, fluxo: &mut Box<dyn Fluxo>, mut dados: &[u8], passo: &Passo) -> Resultado<()> {
         while !dados.is_empty() {
             passo.checar_parada_e_prazo()?;
             let n = self.conn.writer().write(dados).map_err(|e| passo.erro_rede(e))?;
             dados = &dados[n..];
-            descarregar_tls(&mut self.fluxo, &mut self.conn, passo)?;
+            descarregar_tls(fluxo, &mut self.conn, passo)?;
         }
         Ok(())
     }
 
-    fn ler_exato(&mut self, buf: &mut [u8], passo: &Passo) -> Resultado<()> {
+    fn ler_exato(&mut self, fluxo: &mut Box<dyn Fluxo>, buf: &mut [u8], passo: &Passo) -> Resultado<()> {
         let mut lido = 0;
         while lido < buf.len() {
             passo.checar_parada_e_prazo()?;
@@ -870,7 +1006,7 @@ where
                 Ok(0) => return Err(passo.erro_rede(FECHOU)),
                 Ok(n) => lido += n,
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    ler_um_passo_tls(&mut self.fluxo, &mut self.conn, passo)?;
+                    ler_um_passo_tls(fluxo, &mut self.conn, passo)?;
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => return Err(passo.erro_rede(e)),
@@ -1243,6 +1379,62 @@ mod testes {
         (cli, srv)
     }
 
+    fn recusa_de_teste(motivo: String) -> String {
+        let (cli_tcp, srv_tcp) = par_tcp();
+        let srv_id = Identidade::gerar().unwrap();
+        let cliente = Identidade::gerar().unwrap();
+        let h = thread::spawn(move || {
+            let Aceito::Ingresso(mut c) = aceitar_com_ingresso(srv_tcp, &srv_id, &HashSet::new(), PRAZO, None).unwrap()
+            else {
+                panic!("era uma entrada")
+            };
+            c.enviar(&MensagemIngresso::Recusado { motivo }, PRAZO, None).unwrap();
+            c.encerrar();
+        });
+        let mut c = conectar_para_ingresso(cli_tcp, &cliente, None, PRAZO, None).unwrap();
+        let msg = c
+            .receber_entrada(
+                "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE-F",
+                &cliente.publica(),
+                super::super::ingresso::LIMITE_DA_ENTRADA,
+                PRAZO,
+                None,
+            )
+            .unwrap_err()
+            .to_string();
+        h.join().unwrap();
+        msg
+    }
+
+    #[test]
+    fn contas16_motivos_do_convite_so_chegam_com_prova() {
+        for texto in [
+            super::super::ingresso::TEXTO_CHAVE_RETIRADA,
+            super::super::ingresso::TEXTO_TETO_AO_ATENDER,
+            super::super::registro_plano::TEXTO_LIMITE_DE_APROVACOES,
+        ] {
+            let motivo = MotivoDaEntrada::pelo_texto(texto).unwrap();
+            let lido: MotivoDaEntrada = serde_json::from_value(serde_json::to_value(motivo).unwrap()).unwrap();
+            assert_eq!(lido.texto(), texto);
+            assert_eq!(recusa_de_teste(texto.to_owned()), ENTRADA_RECUSADA);
+        }
+        assert!(MotivoDaEntrada::pelo_texto("Outro erro").is_none());
+    }
+
+    #[test]
+    fn tro11_recusa_sem_confirmacao_mostra_so_texto_do_rustinho() {
+        let a = recusa_de_teste("Mensagem A".into());
+        let b = recusa_de_teste("Mensagem B".into());
+        assert_eq!(a, b);
+        assert!(a.contains("convite") && !a.contains("Mensagem"));
+    }
+
+    #[test]
+    fn tro11_entrada_limita_a_primeira_resposta_antes_de_ler_o_registro() {
+        let r = recusa_de_teste("x".repeat(4096));
+        assert_eq!(r, "Mensagem grande demais.");
+    }
+
     fn conjunto(chaves: &[Chave]) -> HashSet<Chave> {
         chaves.iter().copied().collect()
     }
@@ -1281,6 +1473,43 @@ mod testes {
     }
 
     const PRAZO: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn comcfg_so_conecta_mesma_versao_inclusive_convite() {
+        // Os dois lados usam a mesma versão do banco. Só varia a versão do aplicativo anunciada pelo par.
+        for ingresso in [false, true] {
+            for cliente_antigo in [false, true] {
+                for anuncio in [vec![], vec![b"rustinho/0.0.0-teste".to_vec()]] {
+                    let (cli, srv) = par_tcp();
+                    let a = Identidade::gerar().unwrap();
+                    let b = Identidade::gerar().unwrap();
+                    let politica = |par| {
+                        if ingresso {
+                            PoliticaChaves::QualquerChaveValidaParaIngresso
+                        } else {
+                            PoliticaChaves::SomenteAutorizadas(conjunto(&[par]))
+                        }
+                    };
+                    let mut servidor = config_servidor(&a, politica(b.publica())).unwrap();
+                    let mut cliente = config_cliente(&b, politica(a.publica())).unwrap();
+                    if cliente_antigo {
+                        Arc::make_mut(&mut cliente).alpn_protocols = anuncio;
+                    } else {
+                        Arc::make_mut(&mut servidor).alpn_protocols = anuncio;
+                    }
+                    let h = thread::spawn(move || {
+                        let conn = ServerConnection::new(servidor).unwrap();
+                        finalizar_abertura(srv, conn, &Passo::novo("teste", PRAZO, None)).is_err()
+                    });
+                    let nome = ServerName::try_from("rustinho-caixa").unwrap();
+                    let conn = ClientConnection::new(cliente, nome).unwrap();
+                    let recusou = finalizar_abertura(cli, conn, &Passo::novo("teste", PRAZO, None)).is_err();
+                    let outro_recusou = h.join().unwrap();
+                    assert!(recusou && outro_recusou, "convite={ingresso}, cliente antigo={cliente_antigo}");
+                }
+            }
+        }
+    }
 
     // 1. Dois caixas autorizados: aperto de mão mútuo TLS 1.3 RPK, dados nos dois
     // sentidos, chave do par provada e `export_keying_material` idêntico nos dois lados.
@@ -1413,6 +1642,15 @@ mod testes {
     // (Era o teste do convite de antes, com a raiz-caixa; as mesmas regras, sobre a Beta.)
     #[test]
     fn convite_channel_binding_mutuo_mitm_e_retomada_idempotente() {
+        conferir_entrada_e_retomada(false);
+    }
+
+    #[test]
+    fn tro16_queda_depois_do_aviso_reaproveita_a_aprovacao_na_retomada() {
+        conferir_entrada_e_retomada(true);
+    }
+
+    fn conferir_entrada_e_retomada(interromper: bool) {
         let (b, ana, lr, atendente) = loja_beta();
         let novo = Identidade::gerar().unwrap();
         let intruso = Identidade::gerar().unwrap();
@@ -1496,17 +1734,27 @@ mod testes {
             gerar_prova_servidor(&casado.segredo_hash, &exp_srv, &novo_pub, &atendente_pub, &lr.resumo(), &lr.loja_id)
                 .unwrap();
         let p_srv_copia = p_srv.clone();
-        srv.responder(
-            &MensagemIngresso::AprovadoBeta { prova_servidor: p_srv, registro: Box::new(registro1.clone()) },
-            PRAZO,
-            None,
-        )
-        .unwrap();
+        if interromper {
+            let aviso =
+                AvisoDeEntrada { prova_servidor: p_srv, raiz: lr.resumo(), loja_id: lr.loja_id.clone(), recusa: None };
+            srv.0.enviar_json(&serde_json::to_value(aviso).unwrap(), PRAZO, None).unwrap();
+        } else {
+            srv.responder(
+                &MensagemIngresso::AprovadoBeta { prova_servidor: p_srv, registro: Box::new(registro1.clone()) },
+                PRAZO,
+                None,
+            )
+            .unwrap();
+        }
         srv.encerrar();
 
         // N-05: o registro só chega ao caixa novo depois de a prova do servidor conferir.
-        let entrada = cli.receber_entrada(&qr.segredo, &novo_pub, 1 << 22, PRAZO, None).unwrap();
-        assert_eq!(entrada.linha_raiz, lr, "a linha-raiz da loja veio junto");
+        let entrada = cli.receber_entrada(&qr.segredo, &novo_pub, 1 << 22, PRAZO, None);
+        if interromper {
+            assert!(entrada.is_err(), "o aviso sozinho não autoriza concluir a entrada");
+        } else {
+            assert_eq!(entrada.unwrap().linha_raiz, lr, "a linha-raiz da loja veio junto");
+        }
         assert!(autorizadas_da_beta(&b, &lr).contains(&novo_pub), "o caixa novo ficou autorizado");
         let confere = |resumo: &Chave, loja: &str| {
             verificar_prova_servidor(
@@ -1565,7 +1813,7 @@ mod testes {
             gerar_prova_servidor(&c_retry.segredo_hash, &exp2, &novo_pub, &atendente_pub, &lr.resumo(), &lr.loja_id)
                 .unwrap();
         let resposta2 = MensagemIngresso::AprovadoBeta { prova_servidor: p_srv2, registro: Box::new(registro2) };
-        srv2.enviar_json(&resposta2.para_json().unwrap(), PRAZO, None).unwrap();
+        srv2.responder_retomada(&resposta2, PRAZO, None).unwrap();
         srv2.encerrar();
         let entrada2 = cli2.receber_entrada(&conv.segredo, &novo_pub, 1 << 22, PRAZO, None).unwrap();
         assert_eq!(entrada2.linha_raiz, lr, "a retomada devolve a mesma loja, com a prova conferida");

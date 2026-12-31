@@ -21,6 +21,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 RAIZ = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(RAIZ, "app", "testes"))
@@ -212,9 +213,60 @@ def r6(tmp):
     conferir("R6: não aprova quando só a busca do modo de teste falha", not rodar("teste", {"grep": meia}))
 
 
+def disco_lento(tmp):
+    """Exercita os critérios de P12 e P13, inclusive a ordem entre confirmar e terminar de gravar."""
+    from io import BytesIO
+    from pathlib import Path
+
+    dados = BytesIO()
+    Image.new("RGB", (2400, 1500), "white").save(dados, "PNG")
+    inteiro = dados.getvalue()
+    for nome, conteudo, antecipado, esperado in (
+            ("imagem completa", inteiro, None, (t024.OK, t024.OK)),
+            ("pixels pela metade", inteiro[:len(inteiro) // 2], None, (t024.REPROVA, t024.REPROVA)),
+            ("sem fechamento do PNG", inteiro[:-12], None, (t024.REPROVA, t024.REPROVA)),
+            ("gravação encerrada antes de confirmar", inteiro, "antes", (t024.OK, t024.REPROVA)),
+            ("gravação encerrada durante o clique", inteiro, "clique", (t024.OK, t024.REPROVA)),
+            ("clique sem botão", inteiro, None, (t024.OK, t024.REPROVA)),
+            ("sem leitor", inteiro, None, (t024.INCONCLUSIVO, t024.INCONCLUSIVO))):
+        pasta = Path(tmp) / nome
+        pasta.mkdir()
+
+        def gravar(n):
+            arquivo = pasta / "Lento" / f"Rustinho-{n}.png"
+            arquivo.write_bytes(conteudo)
+            arquivo.chmod(0o600)
+
+        def esperar(_, frase, prazo):
+            if frase == t024.FRASE_SALVO:
+                gravar(1)
+            if antecipado == "antes" and frase == "Fechar mesmo assim":
+                gravar(2)
+            return True
+
+        def clicar(frase):
+            if frase == "Fechar mesmo assim":
+                if antecipado == "clique":
+                    gravar(2)
+                return nome != "clique sem botão"
+            return True
+
+        tela = mock.Mock()
+        tela.clicar.side_effect = clicar
+        tela.textos.return_value = []
+        tela.p.wait.side_effect = lambda prazo: gravar(2) if not antecipado else None
+        with mock.patch.multiple(t024, abrir_com_destinos=lambda *a: tela, criar_loja=lambda rr: True,
+                                 esperar_texto=esperar, resultados={}), \
+                mock.patch.object(t024.d.base, "xdo"), mock.patch.object(t024.time, "sleep"), \
+                mock.patch.dict(sys.modules, {"PIL": None} if nome == "sem leitor" else {}):
+            t024.caso_disco_lento(pasta, pasta)
+            obtido = tuple(t024.resultados[p][0] for p in ("P12", "P13"))
+            conferir("P12 e P13 — " + nome, obtido == esperado, str(obtido))
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="rustinho-estatico-print-") as tmp:
-        for parte in (r4, r5, r6):
+        for parte in (disco_lento, r4, r5, r6):
             pasta = os.path.join(tmp, parte.__name__)
             os.makedirs(pasta)
             parte(pasta)

@@ -56,7 +56,7 @@ use Classe::{Derivada, Local, Viaja};
 #[rustfmt::skip]
 pub const TABELAS: &[Tabela] = &[
     // 010 (T009): o `protocolo4` apaga da `config` o número de desconhecidos de um caixa retirado.
-    t("config", Viaja, &["backup", "banco", "config", "faixas", "juncao", "loja", "protocolo4", "sync"]),
+    t("config", Viaja, &["backup", "banco", "config", "faixas", "juncao", "protocolo4", "sync"]),
     // 010 (fase B): o `backup` não grava mais a `usuario` (o acesso das cópias saiu da linha do usuário).
     // 010 (T018; desenho A §8.2 e §9): o `sync` não grava mais a `usuario` por conta própria (o C-06 saiu; a troca
     // grava pelo nome da tabela, sem escritor fixo); o `protocolo4` grava as colunas derivadas (o passo único).
@@ -94,19 +94,25 @@ pub const TABELAS: &[Tabela] = &[
     t("conta_loja", Viaja, &["financeiro"]),
     t("categoria", Viaja, &["dre", "financeiro"]),
     t("conta_pagar", Viaja, &["pagar"]),
-    t("pagamento", Viaja, &["pagar"]),
+    t("pagamento", Viaja, &["baixas"]),
     // R14 (25/11/2026): o estorno do pagamento que saiu de outra gaveta grava pelo `caixa` (`compensar_caixa_fechado`).
-    t("movimento_conta", Viaja, &["caixa", "cheques", "financeiro"]),
+    t("movimento_conta", Viaja, &["baixas", "caixa", "financeiro"]),
     t("cheque", Viaja, &["cheques"]),
+    t("repasse_desfeito", Viaja, &["cheques"]),
+    t("escolha_deposito", Viaja, &["cheques"]),
+    t("escolha_estorno", Viaja, &["sync"]),
+    t("repasse_cheque", Viaja, &["baixas"]),
     t("comissao_fechamento", Viaja, &["comissoes"]),
     // Metas da DRE gerencial (veja `dre`).
     t("meta", Viaja, &["dre"]),
     t("encomenda", Viaja, &["encomendas"]),
     t("devolucao", Viaja, &["devolucoes"]),
     t("devolucao_item", Viaja, &["devolucoes"]),
-    t("vale", Viaja, &["devolucoes"]),
+    t("vale", Viaja, &["vales"]),
     t("ordem_servico", Viaja, &["oficina"]),
     t("ordem_servico_item", Viaja, &["oficina"]),
+    t("ordem_acerto", Viaja, &["vales"]),
+    t("escolha_acerto", Viaja, &["oficina"]),
     t("auditoria", Viaja, &["auditoria"]),
     // Decisões do gerente sobre conflitos (vão para todos os caixas).
     t("sync_resolucao", Viaja, &["sync"]),
@@ -133,12 +139,14 @@ pub const TABELAS: &[Tabela] = &[
     t("conta_uso", Viaja, &["sem_uso"]),
 
     // Só deste caixa.
+    // A projeção dos vínculos é recomposta pelo registro de contas, sem troca direta da tabela.
+    t("usuario_vinculo", Local, &["protocolo4"]),
     // (`operacao_inteira`, etapa B da 0.9.20: só a posição e o total de uma mudança que vai inteira, antes do COMMIT.)
     t("alteracao", Local, &["juncao", "operacao_inteira", "sync"]),
     // Registro assinado de caixas do protocolo 4 (etapa 2). Fica fora da
     // troca do protocolo 3: a replicação é das etapas 4 e 7 (5.5, DP-44).
     // T006b (P4): o registro da cadeia de antes (a raiz-caixa) saiu; as tabelas ficam na estrutura, sem escritor
-    // (`SEM_USO_DESDE_A_BETA`, nos testes). A desistência de entrar numa loja ainda as limpa (um banco de antes).
+    // (`SEM_USO_DESDE_A_BETA`, nos testes). A desistência da entrada independe dessas tabelas.
     t("caixa_aprovado", Local, &[]),
     t("caixa_retirado", Local, &[]),
     // 0.9.19 Beta (010, a 0035): a linha-raiz, os eventos das contas de gerente e o registro plano de caixas; viajam
@@ -158,6 +166,8 @@ pub const TABELAS: &[Tabela] = &[
     t("caixa_fechamento_venda", Local, &["caixa"]),
     // 024 T002 (0.9.20): a busca, a vista e os filtros de cada tela, por pessoa; não viaja.
     t("lembranca_tela", Local, &["recuperacao"]),
+    // 025 (0.9.20-dev.4): o que o Laya aprende neste computador; não viaja.
+    t("laya_escolha", Local, &["laya"]),
     // 024 T004 e T005 (0.9.20): o aviso que a pessoa dispensou e o motivo do descarte ainda não confirmado; não viajam.
     t("aviso_dispensado", Local, &["avisos"]),
     t("trabalho_motivo", Local, &["recuperacao", "sync"]),
@@ -192,6 +202,25 @@ pub const TABELAS: &[Tabela] = &[
 
     // Visões (saldos calculados na hora).
     t("conta_pagar_saldo", Derivada, &[]),
+    t("contagem_atual", Derivada, &[]),
+    t("deposito_a_conferir", Derivada, &[]),
+    t("repasse_simples_em_disputa", Derivada, &[]),
+    t("escolha_deposito_anulada", Derivada, &[]),
+    t("escolha_acerto_anulada", Derivada, &[]),
+    t("escolha_acerto_incompleta", Derivada, &[]),
+    t("escolha_acerto_vigente", Derivada, &[]),
+    t("entrada_estorno_pagamento", Derivada, &[]),
+    t("saida_estorno_repetido", Derivada, &[]),
+    t("comissao_sobreposta", Derivada, &[]),
+    t("ordem_entrega_a_mais", Derivada, &[]),
+    t("repasse_sem_cheque", Derivada, &[]),
+    t("credito_fornecedor", Derivada, &[]),
+    t("uso_credito_fornecedor", Derivada, &[]),
+    t("conflito_credito_fornecedor", Derivada, &[]),
+    t("encomenda_saldo", Derivada, &[]),
+    t("ordem_encomenda", Derivada, &[]),
+    t("ordem_item_saldo", Derivada, &[]),
+    t("ordem_saldo", Derivada, &[]),
     t("conta_receber_saldo", Derivada, &[]),
     t("vale_saldo", Derivada, &[]),
     // R13 (DP-42): a peça onde cada uma foi parar (raiz da junção). Desde a 0034 (R8-N8), `peca_raiz`.
@@ -416,6 +445,10 @@ mod testes {
         "pagamento",
         "movimento_conta",
         "cheque",
+        "repasse_desfeito",
+        "escolha_deposito",
+        "escolha_estorno",
+        "repasse_cheque",
         "comissao_fechamento",
         "meta",
         "encomenda",
@@ -424,6 +457,8 @@ mod testes {
         "vale",
         "ordem_servico",
         "ordem_servico_item",
+        "ordem_acerto",
+        "escolha_acerto",
         "auditoria",
         "sync_resolucao",
     ];

@@ -172,12 +172,26 @@ def rodar(res, fotos, nome_tema, valor_tema):
         if not any("Ir para Loja" == s for _, _, s in t):
             res.conferir(T + "o Fiscal mostra \"Ir para Loja\"", False, f"foto {rr.foto('-sem-botao')}")
             return False
+        # Deixar os 56 px de amostra livres da borda do vão fixo.
+        rr.redimensionar(1280, 960)
         rr.clicar("Ir para Loja")
         # A guia rola até a linha e só então acende (MG-3); espera as luzes e o esmaecer terminar.
         t = esperar(rr, lambda t: "luzGuia" in u.geos(t) and "campoCnpjLojaCaixa" in u.geos(t), 15)
+        # O vão dos avisos passa rente aos campos: aberto, a borda dele entra na medida da luz; ao sumir, os campos mudam de
+        # lugar. Os avisos saem antes de medir. A frase da guia fica no vão, e ele tem de estar longe das luzes.
+        rr.fechar_avisos()
         time.sleep(1.5)
         t = rr.textos()
+        vao = base.vao_da_tela(t)
         g = u.geos(t)
+        erro_guia = base.pilula_no_vao(t, "Passo 1 de 2. Escolha o estado da loja.", fixo=True)
+        res.conferir(T + "a guia das duas faltas continua no vão com a seta", not erro_guia, erro_guia)
+        perto_do_vao = [r for r in luzes(g) if vao is not None and vao["altura"] > 0
+                        and r[1] - LONGE < vao["corte"] + vao["altura"] and r[1] + r[3] + LONGE > vao["corte"]]
+        if base.avisos_do_vao(t) or perto_do_vao:
+            res.conferir(T + "os avisos saem antes da medida, e o vão da guia fica longe das luzes", False,
+                         f"{vao}, luzes {perto_do_vao}, foto {rr.foto('-vao-aberto')}")
+            return False
         foto = rr.foto("-acesos")
         ls = luzes(g)
         caixa = g.get("campoCnpjLojaCaixa")
@@ -204,7 +218,8 @@ def rodar(res, fotos, nome_tema, valor_tema):
         res.conferir(T + "L4 a borda é difusa: cai aos poucos e some antes de 40 px",
                      # No roxo a curva da referência (Tema.buscaLuzEm, a mesma do halo da barra de pesquisa) fica cheia
                      # até uns 8 px e só depois cai: ali 2 px e 8 px podem empatar; nunca sobe.
-                     (m[2] >= m[8] if valor_tema == "cerejeira" else m[2] > m[8]) and m[8] > m[16]
+                     # No Cerejeira também: um ou dois pontos de cor são arredondamento da foto.
+                     (m[2] + 2 >= m[8] if valor_tema == "cerejeira" else m[2] > m[8]) and m[8] > m[16]
                      and m[8] >= 0.2 * m[2] and m[16] >= 2 and abs(m[DENTRO_DE_CIMA]) <= 4
                      and max(depois) - min(depois) <= 2,
                      f"medidas {m}, de 31 a 35 px {depois}, foto {foto}")
@@ -231,6 +246,12 @@ def rodar(res, fotos, nome_tema, valor_tema):
         if "opcao_1" not in g:
             res.conferir(T + "L6 a janelinha dos estados abre", False, f"foto {rr.foto('-sem-estados')}")
             return False
+        # O vão ainda se abre: a opção só é clicada depois de parar no lugar.
+        for _ in range(20):
+            antes, g = g["opcao_1"], u.geos(rr.textos())
+            if g.get("opcao_1") == antes:
+                break
+            time.sleep(0.15)
         rr.clicar_em(g["opcao_1"])
         t = esperar(rr, lambda t: "escolherOpcao" not in u.geos(t) and len(luzes(u.geos(t))) == 1)
         time.sleep(0.8)

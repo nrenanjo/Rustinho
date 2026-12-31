@@ -150,9 +150,8 @@ const CRIAM: &[&str] = &[
 /// Comandos de `NAO_REPETIR` que ainda não têm tela: o núcleo chegou antes. 016: o lote de pendências do XML
 /// (T032) e o desfazer dele (T033); as telas são a T035 e a T038, que tiram os comandos daqui. Fora desta lista, todo
 /// comando tem de aparecer numa tela.
-/// 017 (T007 e T008): o código de recuperação novo e a conta que substitui a perdida; as telas são da
-/// fase-c-telas-codigo.
-const SEM_TELA_AINDA: &[&str] = &["codigo_de_recuperacao_gerar", "gerente_criar_substituta"];
+/// 017 (T009): passar as permissões de criar gerentes a outra pessoa; por enquanto só a saída do gerente as passa.
+const SEM_TELA_AINDA: &[&str] = &["vagas_passar"];
 
 /// Comandos de `NAO_REPETIR` que saíram das telas DE PROPÓSITO e não devem voltar sem uma decisão nova registrada. Nenhum hoje:
 /// 024 T119 (decisão de 19/12, que vence a D22 da 016): a pendência de identificação do XML também se resolve sozinha, na aba

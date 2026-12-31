@@ -113,6 +113,8 @@ pub struct Tirar {
     arquivos: Vec<String>,
     notas: Vec<String>,
     recusados: bool,
+    #[serde(rename = "motivosVistos")]
+    motivos_vistos: Option<Vec<String>>,
 }
 
 fn sumiu(caminho: &str) -> bool {
@@ -125,23 +127,46 @@ fn juntar(lista: &mut Vec<String>, novo: &str) {
     }
 }
 
-/// O que está guardado, como foi guardado, e o id do rascunho (vazio quando não há). O que não abre mais continua nos
-/// Rascunhos, com o motivo de lá.
-fn guardada(conn: &Connection, dispositivo: &str, usuario_id: &str) -> Resultado<(String, Espera)> {
+/// O primeiro lugar é sempre do cadastro atual, mesmo quando só há filas herdadas.
+/// Assim uma decisão concorrente de junção não transfere o trabalho novo para outra pessoa.
+fn filas(conn: &Connection, dispositivo: &str, usuario_id: &str) -> Resultado<Vec<(String, Espera)>> {
     let mut st = conn.prepare(
-        "SELECT id FROM trabalho
-          WHERE usuario_id = ?1 AND dispositivo_origem = ?2 AND tipo = ?3 AND alvo_id = ?4 AND conflito_origem = 0
-          ORDER BY atualizado_ms DESC, id",
+        "SELECT t.id, t.usuario_id=?1 FROM trabalho t LEFT JOIN usuario_vinculo j ON j.anterior=t.usuario_id
+          WHERE COALESCE(j.principal,t.usuario_id) = ?1 AND t.dispositivo_origem = ?2
+            AND t.tipo = ?3 AND t.alvo_id = ?4 AND t.conflito_origem = 0
+          ORDER BY t.usuario_id=?1 DESC,t.atualizado_ms DESC,t.id",
     )?;
-    let ids: Vec<String> =
-        st.query_map(params![usuario_id, dispositivo, TIPO, ALVO], |l| l.get(0))?.collect::<Result<_, _>>()?;
-    for id in ids {
+    let ids: Vec<(String, bool)> = st
+        .query_map(params![usuario_id, dispositivo, TIPO, ALVO], |l| Ok((l.get(0)?, l.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut filas = Vec::new();
+    for (id, propria) in ids {
         let aberto = recuperacao::abrir_meu(conn, dispositivo, usuario_id, &id, TIPO, ALVO)?;
         if let Some(e) = aberto.and_then(|t| serde_json::from_value(t.estado).ok()) {
-            return Ok((id, e));
+            if !propria && filas.is_empty() {
+                filas.push(Default::default());
+            }
+            filas.push((id, e));
         }
     }
-    Ok(Default::default())
+    if filas.is_empty() {
+        filas.push(Default::default());
+    }
+    Ok(filas)
+}
+
+// A junção identifica a pessoa. A tela mostra as duas filas do mesmo
+// computador e cada rascunho continua com seu identificador.
+fn incluir_nota(notas: &mut Vec<Nota>, n: Nota) {
+    if let Some(igual) = notas.iter_mut().find(|x| x.id() == n.id()) {
+        for a in n.arquivos {
+            if !igual.arquivos.contains(&a) {
+                igual.arquivos.push(a);
+            }
+        }
+    } else {
+        notas.push(n);
+    }
 }
 
 fn guardar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: String, e: &Espera) -> Resultado<()> {
@@ -170,19 +195,29 @@ fn ja_em_compras(conn: &Connection, n: &Nota) -> Resultado<bool> {
 }
 
 /// O CNPJ da loja mudou depois, e a nota é dela: o que falta é importar.
-fn e_da_loja(conn: &Connection, n: &Nota) -> Resultado<bool> {
-    let loja = documento::limpar(&config::ler(conn, "loja_cnpj")?.unwrap_or_default());
-    Ok(!loja.is_empty() && documento::limpar(&n.destinatario_documento) == loja)
+fn e_da_loja(loja: &str, n: &Nota) -> bool {
+    !loja.is_empty() && documento::limpar(&n.destinatario_documento) == loja
 }
 
 /// O que está esperando agora. É desta lista que saem a tela e a conta do aviso.
 fn agora(conn: &Connection, dispositivo: &str, usuario_id: &str) -> Resultado<Espera> {
-    let (_, mut e) = guardada(conn, dispositivo, usuario_id)?;
+    let mut e = Espera::default();
+    for (_, fila) in filas(conn, dispositivo, usuario_id)? {
+        for a in fila.arquivos {
+            juntar(&mut e.arquivos, &a);
+        }
+        for n in fila.notas {
+            incluir_nota(&mut e.notas, n);
+        }
+        e.recusados.extend(fila.recusados);
+    }
+    let loja = documento::limpar(&config::ler(conn, "loja_cnpj")?.unwrap_or_default());
     for n in std::mem::take(&mut e.notas) {
-        if ja_em_compras(conn, &n)? {
+        // Uma mudança da identidade da loja muda a vista, sem apagar a fila original.
+        if (!loja.is_empty() && documento::limpar(&n.emitente_documento) == loja) || ja_em_compras(conn, &n)? {
             continue;
         }
-        if e_da_loja(conn, &n)? {
+        if e_da_loja(&loja, &n) {
             n.arquivos.iter().for_each(|a| juntar(&mut e.arquivos, &a.caminho));
         } else {
             e.notas.push(n);
@@ -212,10 +247,18 @@ pub fn nota(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str) ->
     achada.ok_or_else(|| Erro::validacao("Esta nota não está mais na lista."))
 }
 
-/// Falta o CNPJ da loja: os arquivos escolhidos esperam, junto com os que já esperavam.
+/// A seleção fica guardada antes de ler os arquivos, inclusive sem o CNPJ da loja.
 pub fn esperar_o_cnpj(conn: &Connection, dispositivo: &str, usuario_id: &str, arquivos: &[String]) -> Resultado<()> {
-    let (id, mut e) = guardada(conn, dispositivo, usuario_id)?;
-    arquivos.iter().for_each(|c| juntar(&mut e.arquivos, c));
+    let mut filas = filas(conn, dispositivo, usuario_id)?;
+    let (id, mut e) = filas.remove(0);
+    let antes = e.arquivos.len();
+    for a in arquivos {
+        // Cada pessoa guarda o que escolheu. A tela junta os caminhos iguais.
+        juntar(&mut e.arquivos, a);
+    }
+    if e.arquivos.len() == antes {
+        return Ok(());
+    }
     guardar(conn, dispositivo, usuario_id, id, &e)
 }
 
@@ -229,38 +272,46 @@ pub fn depois_de_importar(
     de_outro_cnpj: Vec<Nota>,
     recusados: &[String],
 ) -> Resultado<()> {
-    let (id, mut e) = guardada(conn, dispositivo, usuario_id)?;
-    e.arquivos.retain(|c| !arquivos.contains(c));
-    e.recusados = recusados.to_vec();
-    for n in std::mem::take(&mut e.notas).into_iter().chain(de_outro_cnpj) {
-        if let Some(igual) = e.notas.iter_mut().find(|x| x.id() == n.id()) {
-            for a in n.arquivos {
-                if !igual.arquivos.contains(&a) {
-                    igual.arquivos.push(a);
-                }
+    let mut novas = de_outro_cnpj;
+    for (i, (id, mut e)) in filas(conn, dispositivo, usuario_id)?.into_iter().enumerate() {
+        e.arquivos.retain(|c| !arquivos.contains(c));
+        e.recusados = if i == 0 { recusados.to_vec() } else { Vec::new() };
+        for n in std::mem::take(&mut e.notas).into_iter().chain(novas.drain(..)) {
+            if !ja_em_compras(conn, &n)? {
+                incluir_nota(&mut e.notas, n);
             }
-        } else if !ja_em_compras(conn, &n)? {
-            e.notas.push(n);
         }
+        guardar(conn, dispositivo, usuario_id, id, &e)?;
     }
-    guardar(conn, dispositivo, usuario_id, id, &e)
+    Ok(())
 }
 
 pub fn tirar(conn: &Connection, dispositivo: &str, usuario_id: &str, d: &Tirar) -> Resultado<()> {
-    let (id, mut e) = guardada(conn, dispositivo, usuario_id)?;
-    let sai = |c: &String| d.arquivos.contains(c);
-    e.arquivos.retain(|c| !sai(c));
-    for mut n in std::mem::take(&mut e.notas) {
-        // A nota que agora é da loja aparece entre os arquivos: é por eles que ela sai.
-        if e_da_loja(conn, &n)? {
-            n.arquivos.retain(|a| !sai(&a.caminho));
-        }
-        if !n.arquivos.is_empty() && !d.notas.contains(&n.id()) && !ja_em_compras(conn, &n)? {
-            e.notas.push(n);
-        }
+    let filas = filas(conn, dispositivo, usuario_id)?;
+    if d.recusados
+        && d.motivos_vistos
+            .as_ref()
+            .is_some_and(|vistos| vistos.iter().ne(filas.iter().flat_map(|(_, e)| e.recusados.iter())))
+    {
+        return Err(Erro::campo("versao", "A lista de arquivos mudou. Confira os motivos antes de fechar."));
     }
-    if d.recusados {
-        e.recusados.clear();
+    let loja = documento::limpar(&config::ler(conn, "loja_cnpj")?.unwrap_or_default());
+    for (id, mut e) in filas {
+        let sai = |c: &String| d.arquivos.contains(c);
+        e.arquivos.retain(|c| !sai(c));
+        for mut n in std::mem::take(&mut e.notas) {
+            // A nota que agora é da loja aparece entre os arquivos: é por eles que ela sai.
+            if e_da_loja(&loja, &n) {
+                n.arquivos.retain(|a| !sai(&a.caminho));
+            }
+            if !n.arquivos.is_empty() && !d.notas.contains(&n.id()) && !ja_em_compras(conn, &n)? {
+                e.notas.push(n);
+            }
+        }
+        if d.recusados {
+            e.recusados.clear();
+        }
+        guardar(conn, dispositivo, usuario_id, id, &e)?;
     }
-    guardar(conn, dispositivo, usuario_id, id, &e)
+    Ok(())
 }

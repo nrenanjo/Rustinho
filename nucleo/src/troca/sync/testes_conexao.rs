@@ -151,6 +151,7 @@ fn o_preparo_demorado_do_pedido_nao_derruba_a_conexao() {
 fn a_conferencia_que_falhou_volta_espacada_ate_se_completar() {
     let (ca, a, _u, mut ma, pa, cb, _b) = loja_e_caixa_b("conferencia");
     let url = format!("127.0.0.1:{pa}");
+    conferencia::ganchos_de_teste::INICIO_FIXO.set(Some(Instant::now()));
     let passar = |t: Duration| ADIANTADO.set(ADIANTADO.get() + t);
     let puxadas = |espera: Duration| {
         passar(espera);
@@ -174,12 +175,13 @@ fn a_conferencia_que_falhou_volta_espacada_ate_se_completar() {
     let mut ma = Motor::iniciar(ca.clone(), pa, 0);
     ma.portas(Duration::from_secs(20)).expect("a mesma porta de novo");
     assert_eq!(puxadas(segundos(8)), (true, 0), "a troca volta logo, sem esperar a conferência");
-    assert_eq!(puxadas(segundos(100)), (true, 0), "ainda não deu 2 minutos");
-    assert_eq!(puxadas(segundos(8)), (true, 1), "2 minutos depois da falha, tenta de novo");
+    assert_eq!(puxadas(segundos(103)), (true, 0), "119 segundos depois da falha, ainda não deu 2 minutos");
+    assert_eq!(puxadas(segundos(1)), (true, 1), "2 minutos depois da falha, tenta de novo");
     assert_eq!(incompletas(&cb, &a.dispositivo), (0, ""), "e se completa");
     // Com o outro caixa desligado há 10 minutos, o resumo não é calculado à toa.
     assert!(ma.encerrar(Duration::from_secs(20)));
     assert_eq!(puxadas(segundos(10 * 60)), (false, 0), "o outro caixa está desligado");
+    conferencia::ganchos_de_teste::INICIO_FIXO.set(None);
 }
 
 /// O outro caixa tem dois endereços, e um deles recusa a conexão (o do cabo que saiu, por exemplo). A troca tenta esse

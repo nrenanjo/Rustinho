@@ -72,7 +72,10 @@ fn t011_a_leitura_diz_quantos_ja_leu_de_quantos() {
     let previa = importar::previa_com_compras(&l.conexao(), &entrada(&[&pasta]), Some(&gancho)).unwrap();
     // No meio de cada nota: quantos arquivos já ficaram para trás.
     assert_eq!(visto.into_inner(), [em(0, 4), em(2, 4), em(3, 4)]);
-    assert_eq!((previa.arquivos, previa.notas), (5, 3), "a prévia conta como antes, com o aviso da pasta");
+    // O aviso da pasta aparece, mas não conta como arquivo (COM-10): os 4 de verdade, e 3 deles são notas.
+    assert_eq!((previa.arquivos, previa.notas), (4, 3), "a prévia conta os mesmos arquivos do andamento");
+    let da_pasta = previa.avisos.iter().filter(|a| a.contains("há subpastas com mais de 6 níveis")).count();
+    assert_eq!(da_pasta, 1, "a pasta funda demais não some em silêncio: {:?}", previa.avisos);
     assert_eq!(importar::andamento(), None, "acabou: a tela não fica com um número parado");
 }
 

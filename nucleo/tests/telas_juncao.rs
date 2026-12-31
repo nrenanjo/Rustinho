@@ -13,24 +13,26 @@ fn ler(caminho: &str) -> String {
     std::fs::read_to_string(raiz().join(caminho)).unwrap_or_else(|e| panic!("{caminho}: {e}"))
 }
 
-/// O bloco `Botao { … }` que abre o ajuste de estoque.
-fn bloco_do_ajustar(qml: &str) -> &str {
-    let chamada = qml.find("ajusteEstoque.abrirCom(").expect("a ficha abre o ajuste de estoque");
-    let inicio = qml[..chamada].rfind("Botao {").expect("o ajuste é aberto por um Botao");
-    &qml[inicio..chamada]
+/// O pedaço do QML de `comeca` até `acaba`.
+fn trecho<'a>(qml: &'a str, comeca: &str, acaba: &str) -> &'a str {
+    let i = qml.find(comeca).unwrap_or_else(|| panic!("não achei {comeca}"));
+    &qml[i..i + qml[i..].find(acaba).unwrap_or_else(|| panic!("não achei {acaba} depois de {comeca}"))]
 }
 
 #[test]
 fn r8_n5_ajustar_nao_aparece_na_ficha_da_peca_juntada() {
     let qml = ler("app/qml/TelaPeca.qml");
-    let bloco = bloco_do_ajustar(&qml);
-    let visivel = bloco
-        .lines()
-        .find(|l| l.trim_start().starts_with("visible:"))
-        .unwrap_or_else(|| panic!("o Ajustar não tem visible:\n{bloco}"));
-    // R9-B3: a linha inteira (a inversão `!!tela.ficha.juntadaCom` contém o mesmo trecho e sumiria com o Ajustar das
-    // peças comuns).
-    assert_eq!(visivel.trim(), "visible: !!tela.ficha && !tela.ficha.juntadaCom", "o Ajustar some só na peça juntada");
+    // Desde a dev.4 o "Ajustar" é a ação do cartão do estoque: sem o texto, o cartão não mostra o botão.
+    // R9-B3: a linha inteira (a inversão da condição contém o mesmo trecho e sumiria com o Ajustar das peças comuns).
+    let cartao = trecho(&qml, "objectName: \"cartaoEstoque\"", "onClicou:");
+    let acao = cartao.lines().find(|l| l.trim_start().starts_with("acao:")).expect("a ação do cartão do estoque");
+    let esperada = "acao: !tela.nova && !tela.consulta && !tela.ficha?.juntadaCom ? \"Ajustar\" : \"\"";
+    assert_eq!(acao.trim(), esperada, "o Ajustar some só na peça juntada (e na nova, e na consulta)");
+    assert_eq!(qml.matches("ajusteEstoque.abrirCom(").count(), 1, "o ajuste só se abre por abrirAjuste");
+    // Se ela foi juntada em outro caixa com a ficha aberta, o ajuste também não abre.
+    let abrir = trecho(&qml, "function abrirAjuste(", "ajusteEstoque.abrirCom(");
+    let (recusa, _) = abrir.split_once("A peça mudou em outro caixa").expect("a recusa da peça que mudou");
+    assert!(recusa.contains("atual.juntadaCom"), "{abrir}");
 }
 
 #[test]

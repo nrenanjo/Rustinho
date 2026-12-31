@@ -25,6 +25,7 @@ sys.path[:0] = [str(AQUI), str(AQUI / "bancada024")]
 import bancada  # noqa: E402
 
 API = bancada.API.replace("function cancelarAperto(n) {}", """function cancelarAperto(n) {}
+    signal conferirConsultas()
     function chamarAperto(quem, cmd, dados, depois) { depois(responder(cmd, dados)) }""")
 
 # As janelinhas numa janela de verdade, cada uma com o que ela mostra de mais comprido. As capturas usam a mesma cena.
@@ -80,7 +81,12 @@ ApplicationWindow {
     EscolherOpcao { id: opcao; titulo: "Estado" }
     EscolherUnidade { id: unidade; onEscolhida: s => janela.feitos.push("unidade " + s) }
     EscolherPeca { id: peca; onEscolhida: p => janela.feitos.push("peca " + p) }
-    ConflitoCnpj { id: cnpj; onDescartar: janela.feitos.push("descartar") }
+    JanelinhaDoConteudo {
+        id: cnpj
+        property alias conferindo: notaDeOutroCnpj.conferindo
+        function mostrar(n) { notaDeOutroCnpj.mostrar(n); open() }
+        ConflitoCnpj { id: notaDeOutroCnpj; onDescartar: janela.feitos.push("descartar") }
+    }
     DetalheDre { id: dre }
     EscolhaDoRascunho { id: rascunho }
 
@@ -140,9 +146,11 @@ CASO = """
         readonly property var nomes: Object.keys(janela.todas)
 
         function initTestCase() {
+            verify(ServicosDaTela.registrar(janela))
             janela.requestActivate()
             tryVerify(() => janela.active, 3000)
         }
+        function cleanupTestCase() { ServicosDaTela.desregistrar(janela) }
         SignalSpy { id: vezes; target: outroNaTela; signalName: "clicked" }
         function init() {
             tamanho(1366, 768)
@@ -271,7 +279,7 @@ CASO = """
                 verify(r.height >= 28, "MIOLO_SUMIU: " + r.height)
         }
         function miolo(j) { return filhos(j.contentItem, i => i instanceof Flickable && i.faltaAltura !== undefined)[0] }
-        function test_do_tamanho_do_conteudo_data() { return porNome().filter(d => !["opcao", "peca", "dre"].includes(d.tag)) }
+        function test_do_tamanho_do_conteudo_data() { return porNome().filter(d => !["opcao", "peca", "dre", "unidade"].includes(d.tag)) }
         function test_do_tamanho_do_conteudo(d) {
             // Cabendo tudo, o miolo não rola nem mostra a barra, e a janelinha tem o tamanho do que está nela.
             if (d.tag === "cnpj" || d.tag === "rascunho")
@@ -420,7 +428,11 @@ CASO = """
             // Cabendo na mesma linha, o balão continua ao lado do nome, e a linha não cresce à toa.
             if (d.l >= 1302)
                 verify(linhas[0].height < 80 && linhas[1].height < 80, "CRESCEU_A_TOA: " + linhas[0].height)
-            compare(linhas[2].height, d.l < 900 ? 84 : 75)
+            // Dev4: duas linhas simples cabem na altura de catálogo. Com o nome em cima, cresce só o necessário.
+            if (linhas[2].nomeEmCima)
+                verify(linhas[2].height >= Tema.medida.linha && linhas[2].height <= Tema.medida.linhaDupla + Tema.e4)
+            else
+                compare(linhas[2].height, Tema.medida.linha)
         }
 
         // Cabendo na coluna, o balão mostra o nome do fornecedor até o fim, por mais comprido que seja.
@@ -485,8 +497,8 @@ CASO = """
                 j.close()
                 tryVerify(() => !j.visible, 2000)
             }
-            verify(alturas[0] < 260 && alturas[0] < alturas[1] && alturas[1] < 640, "GRANDE_DEMAIS: " + alturas)
-            compare(alturas[2], 640)
+            verify(alturas[0] < 260 && alturas[0] < alturas[1] && alturas[1] < Tema.medida.janelinhaLista, "GRANDE_DEMAIS: " + alturas)
+            compare(alturas[2], Tema.medida.janelinhaLista)
         }
 
         // Na janela estreita, a sigla da unidade fica numa linha só.
@@ -517,6 +529,22 @@ CASO = """
             quantas.pop()
             verify(quantas.length > 5)
             verify(quantas.every(n => n === d.colunas), "BURACO: " + quantas)
+            const lista = janela.unidades.slice()
+            const descricao = "Unidade fracionada de comprimento"
+            lista[lista.length-1] = Object.assign({},lista[lista.length-1],{descricao:descricao,fracionada:true})
+            j.lista = lista
+            const rolagem = findChild(j.contentItem,"unidadesGrupos")
+            wait(100)
+            rolagem.contentY = rolagem.contentHeight - rolagem.height
+            wait(80)
+            const ultimo = findChild(j.contentItem, "unidade_" + lista[lista.length-1].sigla)
+            verify(ultimo.height >= ultimo.implicitContentHeight + ultimo.topPadding + ultimo.bottomPadding)
+            for (const texto of [descricao,"quebrado"]) {
+                const campo = filhos(ultimo, i => i.text === texto)[0]
+                const pos = campo.mapToItem(rolagem,0,0)
+                verify(campo.visible && !campo.truncated && campo.contentWidth <= campo.width + 1 &&
+                       pos.y >= -1 && pos.y + campo.height <= rolagem.height + 1, texto + " " + pos)
+            }
         }
 
         // A sombra dos cartões não acaba num corte: a lista só corta quando rola, e aí a beirada tem folga dos dois lados.
@@ -761,7 +789,7 @@ CASO = """
         // Numa por cima da outra, o foco volta ao campo da de baixo, com o digitado dela.
         function test_uma_por_cima_da_outra() {
             const j = abrir("unidade")
-            const nome = campo(j, "Nome")
+            const nome = campo(j, "Nome da unidade nova")
             nome.focar()
             escrever(j, "quadrado")
             const f = foco()
@@ -777,14 +805,14 @@ CASO = """
             j.close()
             tryVerify(() => !j.visible, 2000)
             abrir("unidade")
-            compare(campo(j, "Nome").texto, "quadrado", "PERDEU a unidade nova")
-            campo(j, "Nome").texto = ""
+            compare(campo(j, "Nome da unidade nova").texto, "quadrado", "PERDEU a unidade nova")
+            campo(j, "Nome da unidade nova").texto = ""
         }
 
         // A unidade nova: fechar sem criar guarda os três campos; o núcleo recusar, também; criar limpa os três.
         function test_unidade_nova_nao_se_perde() {
-            const quebrado = () => filhos(unidade.contentItem, i => i.text === "Vende quebrado (com vírgula)" && i.checked !== undefined)[0]
-            const campos = () => [campo(unidade, "Sigla").texto, campo(unidade, "Nome").texto, quebrado().checked]
+            const quebrado = () => filhos(unidade.contentItem, i => i.text === "Vende quebrado" && i.checked !== undefined)[0]
+            const campos = () => [campo(unidade, "Sigla").texto, campo(unidade, "Nome da unidade nova").texto, quebrado().checked]
             const fechar = jeito => {
                 if (jeito === "Esc") keyClick(Qt.Key_Escape); else mouseClick(seta(unidade))
                 tryVerify(() => !unidade.visible, 2000)
@@ -792,7 +820,7 @@ CASO = """
             const j = abrir("unidade")
             campo(j, "Sigla").focar()
             escrever(j, "QD")
-            campo(j, "Nome").focar()
+            campo(j, "Nome da unidade nova").focar()
             escrever(j, "quadrado")
             quebrado().toggle()
             for (const jeito of ["seta", "Esc"]) {
@@ -905,7 +933,7 @@ def limpar(texto):
 
 # As dez da T071 e as três peças delas.
 DA_TAREFA = ["Painel", "Dialogo", "PedirGerente", "BlocoDaSenha", "MioloDaJanelinha", "EscolherOpcao", "EscolherUnidade", "EscolherPeca",
-             "ConflitoCnpj", "DetalheDre", "EscolhaDoRascunho", "LinhaPeca"]
+             "ConflitoCnpj", "JanelinhaDoConteudo", "DetalheDre", "EscolhaDoRascunho", "LinhaPeca"]
 
 
 def altura_da_janela(raiz):

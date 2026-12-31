@@ -28,7 +28,7 @@ pub struct Referencias {
     pub atrasadas: usize,
 }
 
-/// Uma referência que não bate, para a lista em "Caixas da loja".
+/// Uma referência que não bate, para a lista em Configurações › Simultaneidade › Caixas.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Referencia {
@@ -124,6 +124,7 @@ pub(super) fn referencias_agora(conn: &Connection) -> Resultado<Vec<ReferenciaAg
 }
 
 /// Contagem das referências (veja `registrar_referencias`).
+#[cfg(test)]
 pub fn conferir_referencias(conn: &Connection) -> Resultado<Referencias> {
     let mut r = Referencias::default();
     for (.., estado) in referencias_agora(conn)? {
@@ -151,6 +152,13 @@ pub fn conferir_referencias(conn: &Connection) -> Resultado<Referencias> {
 /// o mesmo. A que deixou de faltar (o registro chegou) sai da lista sozinha.
 /// Nenhum dado da loja é apagado.
 pub fn registrar_referencias(conn: &Connection) -> Resultado<Referencias> {
+    // Entre recalcular a espera e conferir os pares, o estado é provisório.
+    // Se já há uma transação, a decisão de confirmar continua com quem chamou.
+    let reserva = if conn.is_autocommit() {
+        Some(rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?)
+    } else {
+        None
+    };
     let agora = referencias_agora(conn)?;
     let agora_txt = tempo::agora();
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS ref_atual (tabela TEXT, chave TEXT, pai TEXT)", [])?;
@@ -213,6 +221,9 @@ pub fn registrar_referencias(conn: &Connection) -> Resultado<Referencias> {
     config::gravar(conn, "sync_pendencias", &esperando.to_string())?;
     config::gravar(conn, "sync_atrasadas", &atrasadas.to_string())?;
     config::gravar(conn, "sync_quebradas", &quebradas.to_string())?;
+    if let Some(tx) = reserva {
+        tx.commit()?;
+    }
     Ok(Referencias { esperando: esperando as usize, quebradas: quebradas as usize, atrasadas: atrasadas as usize })
 }
 
@@ -421,8 +432,8 @@ pub const TEXTO_VENDA_CHEGANDO: &str =
      instantes. Se demorar, veja se o outro computador está ligado.";
 /// A que tem uma parte que não pôde entrar aqui.
 pub const TEXTO_VENDA_FALTA_PARTE: &str =
-    "Uma parte desta venda, feita em outro computador, não pôde entrar aqui. O gerente vê o que fazer em Configurações › \
-     Caixas da loja, nas pendências da troca de dados. Nos outros computadores ela está inteira: se não puder esperar, \
+    "Uma parte desta venda, feita em outro computador, não pôde entrar aqui. O gerente vê o que fazer em Configurações › Simultaneidade › \
+     Caixas, nas pendências da troca de dados. Nos outros computadores ela está inteira: se não puder esperar, \
      faça por lá.";
 
 /// O que viaja com a venda e não mexe nela: o rascunho de onde ela saiu, a reserva, as contas de quem usa.
@@ -494,6 +505,7 @@ pub fn exigir_vendas_inteiras(
     vendedor_id: &str,
     de: &str,
     ate: &str,
+    reabrindo: bool,
 ) -> Resultado<()> {
     let achada: Option<(i64, String, String)> = conn
         .query_row(
@@ -508,6 +520,13 @@ pub fn exigir_vendas_inteiras(
         )
         .optional()?;
     let Some((numero, dia, caixa)) = achada else { return Ok(()) };
+    if reabrindo {
+        return Err(Erro::validacao(format!(
+            "Faltam dados da venda {numero}, de {} ({caixa}). O fechamento continua ativo. \
+             Confira a venda antes de desfazer a comissão.",
+            crate::fiscal::data_br(&dia)
+        )));
+    }
     Err(Erro::validacao(format!(
         "A venda {numero}, de {} ({caixa}), ainda está chegando de outro computador, e a comissão sairia errada. Nada foi \
          fechado. Deixe os computadores ligados na mesma rede e tente de novo daqui a pouco, ou feche um período sem \
@@ -565,7 +584,7 @@ pub(super) fn exigir_sem_inconsistencia(
         &format!("{CAMPO_REFERENCIA}|{tabela}|{chave}"),
         format!(
             "Este registro ({}) ficou inconsistente: falta {} ({prova}). Por segurança o Rustinho não deixa mexer no \
-             dinheiro dele até o gerente resolver. Configurações › Caixas da loja mostra o que fazer: restaurar o backup \
+             dinheiro dele até o gerente resolver. Configurações › Simultaneidade › Caixas mostra o que fazer: restaurar o backup \
              do caixa de origem, ou o gerente aceitar como está.",
             nome_da_tabela(&tabela).to_lowercase(),
             nome_da_tabela(&pai).to_lowercase(),
@@ -589,6 +608,19 @@ pub fn compactar(conn: &Connection) -> Resultado<usize> {
     const VELHA: &str = "a.compactada = 0 AND a.grupo_total = 0
                -- 016 (B1): a reserva da conclusão precisa chegar com dados, antes dos efeitos da venda grande.
                AND a.tabela <> 'trabalho_conclusao'
+               -- Uma mudança de caixa sem conhecimento de uma promoção ainda precisa de decisão.
+               AND (a.tabela <> 'usuario' OR a.id IS NOT (
+                   SELECT b.id FROM alteracao b WHERE b.tabela='usuario' AND b.chave=a.chave
+                    AND b.compactada=0 AND json_valid(b.dados)
+                    AND json_type(b.dados,'$.senha_em')='integer' AND json_extract(b.dados,'$.senha_em')>0
+                    AND json_extract(b.dados,'$.senha_hash') LIKE '$argon2id$%'
+                   ORDER BY json_extract(b.dados,'$.senha_em') DESC,b.ordem DESC,b.id DESC LIMIT 1))
+               -- A senha mais recente pode estar em uma linha que perdeu para outra edição de nome.
+               AND (a.tabela <> 'usuario' OR a.id IS NOT (
+                   SELECT b.id FROM alteracao b WHERE b.tabela='usuario' AND b.chave=a.chave
+                     AND b.compactada=0 AND json_valid(b.dados)
+                     AND json_type(b.dados,'$.senha_em')='integer' AND json_extract(b.dados,'$.senha_em')>0
+                   ORDER BY json_extract(b.dados,'$.senha_em') DESC, b.ordem DESC, b.id DESC LIMIT 1))
                -- 016 (rev. 11, 3.5): o `trabalho` volta a ser compactado. A edição feita sem comunicação sobre
                -- uma versão antiga vira outra versão do autor na hora em que a troca a recebe (`preservar_versao_do_autor`),
                -- comparando só a versão que vale aqui com a que chegou; nenhuma versão velha do log é lida.
@@ -599,7 +631,11 @@ pub fn compactar(conn: &Connection) -> Resultado<usize> {
     let mut procurar =
         conn.prepare(&format!("SELECT a.seq FROM alteracao a WHERE a.seq > ?1 AND {VELHA} ORDER BY a.seq LIMIT ?2"))?;
     let mut limpar = conn.prepare(&format!(
-        "UPDATE alteracao SET dados = NULL, historia = NULL, compactada = 1 WHERE seq IN (
+        "UPDATE alteracao SET
+            dados = CASE WHEN tabela = 'trabalho' AND json_valid(dados) THEN
+                CASE WHEN json_extract(dados, '$.tipo', '$.alvo_id') = json_array('importacao', 'compras')
+                     THEN json_object('tipo', 'importacao', 'alvo_id', 'compras') END
+            END, historia = NULL, compactada = 1 WHERE seq IN (
             SELECT a.seq FROM json_each(?1) j CROSS JOIN alteracao a ON a.seq = j.value WHERE {VELHA})"
     ))?;
     let (mut total, mut depois_de) = (0, 0);

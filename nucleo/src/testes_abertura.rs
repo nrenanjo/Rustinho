@@ -143,13 +143,16 @@ fn envelhecer(c: &Connection) {
 }
 
 /// Os estragos: falta, não faz nada, está em outra tabela, e tem uma palavra trocada por outra do mesmo tamanho.
-fn estragar(c: &Connection) -> [&'static str; 6] {
+fn estragar(c: &Connection) -> [&'static str; 8] {
     c.execute_batch(&format!(
         "DROP TRIGGER sync_venda_i;
          DROP TRIGGER beta_conta_evento_sem_delete;
+         DROP TRIGGER orcamento_apos_chegada;
+         {}
          {}
          {}
          {}",
+        vazio("orcamento_apos_mudanca", "venda"),
         vazio("sync_produto_u", "produto"),
         vazio("beta_loja_raiz_sem_update", "loja_raiz"),
         vazio("sync_pessoa_d", "venda"),
@@ -161,6 +164,8 @@ fn estragar(c: &Connection) -> [&'static str; 6] {
     [
         "sync_venda_i",
         "beta_conta_evento_sem_delete",
+        "orcamento_apos_chegada",
+        "orcamento_apos_mudanca",
         "sync_produto_u",
         "beta_loja_raiz_sem_update",
         "sync_pessoa_d",
@@ -260,6 +265,9 @@ fn o_gatilho_errado_volta_ao_certo_na_abertura_e_so_ele() {
 
     let contador = Contador::novo(&db);
     let b = Banco::abrir(&db).unwrap();
+    for nome in ["orcamento_apos_chegada", "orcamento_apos_mudanca"] {
+        assert_eq!(conteudo(&b.conn).get(nome), certos.get(nome), "faltou recompor {nome}");
+    }
     assert_eq!(conteudo(&b.conn), certos, "todos voltaram ao certo");
     assert_eq!(contador.confirmacoes().len(), 1, "numa confirmação só");
     for (nome, agora) in gatilhos(&b.conn) {
@@ -295,6 +303,26 @@ fn os_gatilhos_que_voltam_funcionam_e_o_de_fora_fica() {
     let raiz = b.conn.execute("UPDATE loja_raiz SET json = '{}'", []).unwrap_err().to_string();
     assert!(raiz.contains(crate::troca::protocolo4::guardado::TEXTO_SO_ACRESCIMO), "{raiz}");
     b.conn.execute("DELETE FROM conta_evento", []).unwrap_err();
+    // Uma venda chega de outro caixa e, em seguida, chega o cancelamento.
+    let situacao =
+        || -> String { b.conn.query_row("SELECT situacao FROM venda WHERE id='o-din20'", [], |l| l.get(0)).unwrap() };
+    b.conn
+        .execute_batch(
+            "UPDATE sync_estado SET aplicando=1 WHERE id=1;
+             INSERT INTO venda (id,tipo,numero,dispositivo,caixa_nome,situacao,subtotal,total,criado_em,orcamento_id,validade)
+             VALUES ('o-din20','orcamento',1,'teste','Teste','aberto',100,100,'2026-01-01',NULL,'2026-01-10'),
+                    ('v-din20','venda',2,'teste','Teste','concluida',100,100,'2026-01-02','o-din20',NULL);",
+        )
+        .unwrap();
+    assert_eq!(situacao(), "vendido");
+    b.conn.execute("UPDATE venda SET situacao='cancelada' WHERE id='v-din20'", []).unwrap();
+    assert_eq!(situacao(), "aberto");
+    let original: (i64, String) = b
+        .conn
+        .query_row("SELECT total,validade FROM venda WHERE id='o-din20'", [], |l| Ok((l.get(0)?, l.get(1)?)))
+        .unwrap();
+    assert_eq!(original, (100, "2026-01-10".into()));
+    b.conn.execute("UPDATE sync_estado SET aplicando=0 WHERE id=1", []).unwrap();
     drop(b);
     std::fs::remove_dir_all(&pasta).unwrap();
 }

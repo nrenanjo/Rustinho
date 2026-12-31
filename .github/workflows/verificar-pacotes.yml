@@ -228,7 +228,7 @@ jobs:
           echo "erros de QML: $(grep -c -E 'TypeError|ReferenceError|is not a type|module .* is not installed' verificacao/saida.log)" | tee -a verificacao/relatorio.txt
           echo "banco na pasta padrão: $(ls ~/.local/share/rustinho/rustinho.db 2> /dev/null || echo 'NÃO')" | tee -a verificacao/relatorio.txt
           sed -n '/TEXTOS-DA-TELA-INICIO/,/TEXTOS-DA-TELA-FIM/p' verificacao/saida.log | cut -f3 | grep -v '^GEO:' | head -8 | tee -a verificacao/relatorio.txt
-          test "$ok" = 1 && grep -q "Bem-vindo" verificacao/saida.log
+          test "$ok" = 1 && grep -Fq "Vamos preparar este computador para a loja." verificacao/saida.log
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

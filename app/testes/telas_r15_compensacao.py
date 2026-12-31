@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """R15 / R-03 (decisão do proprietário, 25/11/2026, regra 15): a compensação pronta, com um clique do gerente.
 
-Em Configurações › Simultaneidade › Duplicatas › Diferenças entre caixas, uma parcela de R$ 50 do Zé recebida duas
-vezes (aqui e no "Caixa R15", sem rede):
+Nas Duplicatas › Diferenças entre caixas (a tela própria delas, para onde o aviso leva), uma parcela de R$ 50 do Zé
+recebida duas vezes (aqui e no "Caixa R15", sem rede):
 - a diferença mostra "Compensação pronta: Estornar o recebimento Nº 902 do Caixa R15, de R$ 50,00…" e o botão
   "Fazer a compensação";
-- o clique pergunta "Fazer a compensação?" com a mesma proposta;
+- o clique pergunta "Fazer a compensação?" com a mesma proposta, no vão logo abaixo da linha tocada;
 - confirmado (a Ana é gerente), o recebimento que sobrou (o do Caixa R15) é estornado, o outro fica, e o registro
   "conflito.compensar" fica no histórico.
 
@@ -26,7 +26,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_d09 as base  # noqa: E402
-from telas_d09 import TELA, Rustinho, conferir, montar_loja, simples, xdo  # noqa: E402
+from telas_d09 import TELA, Rustinho, conferir, janelinha_no_vao, montar_loja, simples, xdo  # noqa: E402
 import tela_virtual  # noqa: E402
 
 AGORA = "strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
@@ -77,7 +77,7 @@ def main():
             "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo)"
             f" VALUES ('conta_receber', 'cr-r15', '', 'rec-r15-aqui,rec-r15-la', '', {AGORA}, 'pago_a_mais');"
         )}, raiz=base.RAIZ)
-        r = Rustinho(pasta, "TelaConfiguracoes", {"secao": "duplicatas"}, fotos, "r15-compensacao")
+        r = Rustinho(pasta, "TelaDuplicatas", {}, fotos, "r15-compensacao")
         try:
             r.entrar("Ana")
             time.sleep(3.0)
@@ -87,8 +87,11 @@ def main():
                                    igual=["Fazer a compensação"])
             if not r.clicar("Fazer a compensação"):
                 raise RuntimeError(f"não achei o botão Fazer a compensação (veja {r.saida})")
-            time.sleep(1.2)
-            tudo_certo &= conferir("a pergunta repete a proposta", r.foto("-2"), r.textos(),
+            tx = r.esperar_vao(lambda t: janelinha_no_vao(t) == "")
+            errado = janelinha_no_vao(tx)
+            print(("✔" if not errado else "✘") + f" a pergunta abre no vão {errado}", flush=True)
+            tudo_certo &= not errado
+            tudo_certo &= conferir("a pergunta repete a proposta", r.foto("-2"), tx,
                                    tem=["Fazer a compensação?", "Estornar o recebimento Nº 902 do Caixa R15",
                                         "O estorno fica no histórico. Faça num computador só"])
             # O botão da pergunta tem o mesmo texto do da lista: o último na tela é o da pergunta (por cima).

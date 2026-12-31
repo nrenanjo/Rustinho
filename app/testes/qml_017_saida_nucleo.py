@@ -5,17 +5,22 @@ O núcleo roda à parte (`servir_as_telas`, em nucleo/tests/lojas_de_teste.rs), 
 cada comando das telas vai até ele. Quando ele cai, é religado na mesma pasta, como o programa aberto de novo.
 
 - deixar de ser gerente e sair da loja: o que cada senha abre depois, na tela de entrada;
-- as recusas do núcleo, cada uma no campo dela: senha errada, senha de operador igual à de gerente;
+- a senha errada é recusada. Ao deixar o cargo, a senha continua válida só para o caixa.
 - o último gerente: sem ninguém para escolher, a pessoa cadastrada pela tela, a escolha e a loja com quem ficou;
 - as permissões deixadas: recusar não gasta nada, a senha errada também não, e aceitar vale uma vez;
 - o toque duplo e o Enter repetido: um pedido só, uma saída só;
 - a queda em qualquer instante: ou a pessoa saiu por inteiro, ou nada mudou;
 - o último toque antes de a sessão acabar está nos Rascunhos.
+- T014, A3 e 7b: uma venda aberta quando a saída chega, retomada pela tela, com motivo e trilha.
+- T014, P3 da T021: criar a oferta ao sair e aceitar na próxima entrada de quem recebeu.
 
 Uso: RUSTINHO_QMLTESTRUNNER=<qmltestrunner> python3 -I app/testes/qml_017_saida_nucleo.py [raiz] [caso...]
+Para L3, RUSTINHO_T014_XVFB=1 e RUSTINHO_TELA=:186 em rodar_isolado.sh com RUSTINHO_BIN_LOJAS já montado.
 """
+import contextlib
 import json
 import os
+import time
 import socket
 import subprocess
 import sys
@@ -27,6 +32,7 @@ AQUI = Path(__file__).resolve().parent
 sys.path[:0] = [str(AQUI), str(AQUI / "bancada024")]
 import _aux_nucleo  # noqa: E402
 import bancada  # noqa: E402
+import tela_virtual  # noqa: E402
 from qml_017_saida import AJUDAS  # noqa: E402
 
 # A ponte do programa (app/rust/src/sistema.rs), com o núcleo do outro lado da linha.
@@ -58,12 +64,14 @@ QtObject {
     }
     function chamar_demorado(comando, json) {
         const n = ++pedidos
-        mandados.push({cmd: comando, dados: JSON.parse(json)})
+        mandados.push({cmd: comando, dados: JSON.parse(json), demorado: true})
         ++rodando
         ligar(comando, json, r => {
             --rodando
             if (r === "") caiu = true
-            else terminou(n, r)
+            // A bancada religa o núcleo sem reiniciar o Qt. A chamada interrompida
+            // também precisa terminar, senão deixa o próximo teste em espera.
+            terminou(n, r || JSON.stringify({ok: false, erro: "O núcleo caiu", campo: null}))
         })
         return n
     }
@@ -96,11 +104,15 @@ TestCase {
     name: "Saida017Nucleo"
     when: windowShown
     width: 200; height: 100
+@AJUDAS@
+@NUCLEO@
+"""
+
+NUCLEO = """
     property var w: null
     property string loja: ""
     property int lojas: 0
     property int preparos: 0
-@AJUDAS@
 
     // ---- O núcleo de verdade ----
     readonly property string ana: "gerente-ana"
@@ -131,6 +143,8 @@ TestCase {
         nucleo("sair")
     }
     function ligarPrograma(largura, altura) {
+        if (@XVFB@)
+            compare(Qt.platform.pluginName, "xcb", "L3 precisa desenhar no Xvfb da prova")
         const c = Qt.createComponent("rustinho/Main.qml")
         compare(c.status, Component.Ready, c.errorString())
         w = c.createObject(null)
@@ -174,7 +188,23 @@ TestCase {
         keyClick(Qt.Key_Return)
         tryVerify(() => Sistema.mandados.filter(m => m.cmd === "entrar").length === antes + 1 && Sistema.rodando === 0, 60000)
         wait(50)
+        if (!naTela("TelaEntrar"))
+            codigoMostrado = anotarOCodigo()
         return naTela("TelaEntrar") ? campo.erro || todos(t, i => i.erro !== undefined && i.erro !== "" && aVista(i)).map(i => i.erro)[0] || "recusada, sem dizer por quê" : ""
+    }
+    // Cada conta de gerente vê o código de recuperação na primeira entrada, por cima de tudo: a pessoa anota e segue. Devolve
+    // o código, ou "" se não havia.
+    property string codigoMostrado: ""
+    function anotarOCodigo() {
+        if (!w.estado.codigoPendente)
+            return ""
+        let j = null
+        tryVerify(() => { j = abertas().find(p => p.objectName === "painelCodigoDeRecuperacao"); return !!j && j.opened && j.codigoAVista }, 5000, "o código não apareceu")
+        const codigo = achar("codigoDeRecuperacaoMostrado").text
+        waitForRendering(j.contentItem)
+        clicar("Anotei")
+        tryVerify(() => !j.visible, 3000, "o código continua na tela")
+        return codigo
     }
     function janelinha() {
         let j = null
@@ -187,11 +217,25 @@ TestCase {
         w.abrir("TelaConfiguracoes", {secao: "loja"})
         tryVerify(() => naTela("TelaConfiguracoes") && !pilha().busy, 5000)
         assentar(w.contentItem, 80)
-        clicar(texto)
+        const b = botao(texto)
+        verify(!!b, texto)
+        rolarAte(b)
+        assentar(b, 0)
+        quadros(b, 2)
+        tryVerify(() => livre() && b.enabled && aVista(b), 3000, texto)
+        const p = b.mapToItem(w.contentItem, b.width/2, b.height/2)
+        verify(p.y >= 0 && p.y < w.height, "botão fora da tela antes do clique")
+        let cliques = 0
+        b.clicked.connect(() => ++cliques)
+        mouseClick(b)
+        tryVerify(() => cliques === 1, 3000, "clique em " + texto)
         return janelinha()
     }
     function mandou(cmd) { return Sistema.mandados.filter(m => m.cmd === cmd) }
     function acabou() { tryVerify(() => Sistema.rodando === 0, 60000); wait(50) }
+"""
+
+CENA += """
     function escolherCaio(j, hoje, nova) {
         compare(j.passo, 0)
         compare(j.pessoa.nome, "Caio", "um só para escolher já vem escolhido")
@@ -210,32 +254,24 @@ TestCase {
         const j = pedirSaida("Deixar de ser gerente")
         const antes = numero("SELECT COUNT(*) FROM conta_evento")
         escrever("senhaDeQuemSai", "errada-1")
-        escrever("senhaDeOperadorNova", "operador-9")
-        escrever("senhaDeOperadorNova2", "operador-9")
+        verify(!achar("senhaDeOperadorNova") && !achar("senhaDeOperadorNova2"))
         clicar("confirmarSaida")
         acabou()
         compare(achar("senhaDeQuemSai").erro, "A senha não confere.")
-        compare(achar("senhaDeOperadorNova").texto, "operador-9")
-        escrever("senhaDeQuemSai", bia)
-        escrever("senhaDeOperadorNova", bia)
-        escrever("senhaDeOperadorNova2", bia)
-        clicar("confirmarSaida")
-        acabou()
-        verify(/senha de operador.*diferente|diferente.*senha/i.test(achar("senhaDeOperadorNova").erro), achar("senhaDeOperadorNova").erro)
         compare([numero("SELECT COUNT(*) FROM conta_evento"), linha("Bia")], [antes, 11], "recusado, nada muda")
-        escrever("senhaDeOperadorNova", "operador-9")
-        escrever("senhaDeOperadorNova2", "operador-9")
+        escrever("senhaDeQuemSai", bia)
         clicar("confirmarSaida")
         acabou()
         verify(!j.opened)
         tryVerify(() => naTela("TelaInicio") && w.estado.usuario.nome === "Bia" && !w.estado.usuario.gerente, 5000)
         compare([linha("Bia"), numero(sqlSaidas)], [1, 1])
-        verify(entrar("Bia", bia) !== "", "a senha de gerente antiga ainda entra")
-        compare(entrar("Bia", "operador-9"), "")
+        verify(entrar("Bia", "operador-9") !== "", "uma senha não cadastrada entrou")
+        compare(entrar("Bia", bia), "", "a senha de Bia permanece só para o caixa")
         verify(!w.estado.usuario.gerente)
-        // E o bloco some das Configurações dela.
+        // A senha continua sendo a mesma, mas Configurações exige um gerente.
         w.abrir("TelaConfiguracoes", {secao: "loja"})
-        tryVerify(() => naTela("TelaConfiguracoes") && !pilha().busy, 5000)
+        tryVerify(() => abertas().some(p => p.titulo === "Senha do gerente" && p.opened), 5000)
+        verify(naTela("TelaInicio") && !naTela("TelaConfiguracoes"))
         verify(!achar("minhaConta"))
     }
 
@@ -297,6 +333,100 @@ TestCase {
         verify(JSON.stringify(nucleo("trabalho_gerente_abrir", {id: l.deUsuariosDesativados[0].id, motivo: "Continuar o cadastro"})).indexOf("Retrovisor direito") >= 0)
     }
 
+    // T014, N-5 e A3. Duas cópias da loja de teste. O núcleo gera a saída na
+    // segunda. A bancada reproduz a chegada do evento na primeira, sem
+    // substituir a sessão em andamento. Não é um ensaio de transporte.
+    function test_t014_venda_na_saida_e_retomada_7b() {
+        lojaNova(true, true)
+        const local = loja
+        const biaId = nucleo("usuarios_entrada").find(u => u.nome === "Bia").id
+        nucleo("entrar", {id: biaId, senha: bia})
+        verify(!!nucleo("codigo_de_recuperacao_ver"))
+        nucleo("codigo_de_recuperacao_anotado")
+        const ficha = nucleo("produto_novo")
+        ficha.nome = "Farol de teste"
+        ficha.custo = "2,00"
+        ficha.estoqueInicial = "9"
+        ficha.precos[0].preco = "4,00"
+        ficha.precos[0].lucro = ""
+        const peca = nucleo("produto_salvar", ficha).id
+        nucleo("sair")
+
+        const copia = @COPIA_SQL@
+        compare(Sistema.ligar("_sql", "VACUUM INTO " + copia), "ok")
+        abrirLoja("segundo")
+        nucleo("entrar", {id: biaId, senha: bia})
+        nucleo("conta_sair_da_loja", {senha: bia})
+        compare([numero(sqlSaidas), linha("Bia")], [1, 0])
+        abrirLoja(local)
+        compare([numero(sqlSaidas), linha("Bia")], [0, 11])
+
+        ligarPrograma()
+        compare(entrar("Bia", bia), "")
+        w.abrir("TelaVender")
+        tryVerify(() => naTela("TelaVender") && !pilha().busy, 5000)
+        const venda = pilha().currentItem
+        venda.adicionar(peca, "1")
+        tryVerify(() => !!venda.calculo && venda.rascunhoId !== "", 5000)
+        const id = venda.rascunhoId
+        const sql = "SELECT COUNT(*) FROM trabalho t JOIN usuario u ON t.usuario_id = u.id "
+                  + "WHERE u.nome = 'Bia' AND t.tipo = 'venda' AND t.situacao = 'aberto' "
+                  + "AND t.id = '" + id + "' AND json_extract(t.estado_json, '$.carrinho[0].quantidade') = "
+        compare(numero(sql + "'1'"), 1)
+        const antes = mandou("trabalho_guardar").length
+        venda.adicionar(peca, "2")
+        compare(venda.carrinho[0].quantidade, "3")
+        // Sem devolver a vez ao relógio de 600 ms da venda.
+        compare(mandou("trabalho_guardar").length, antes)
+        const chegada = "ATTACH DATABASE " + copia + " AS outro; BEGIN IMMEDIATE; "
+            + "INSERT INTO main.conta_evento SELECT * FROM outro.conta_evento WHERE tipo='sair_da_loja'; "
+            + "UPDATE main.usuario SET (gerente,ativo)=(SELECT gerente,ativo FROM outro.usuario WHERE id=main.usuario.id) "
+            + "WHERE nome='Bia'; COMMIT; DETACH DATABASE outro;"
+        compare(Sistema.ligar("_sql", chegada), "ok")
+        compare(numero(sql + "'1'"), 1, "a última quantidade ainda não foi guardada")
+        const r = Api.chamar("trabalho_listar")
+        compare(r.campo, "sessao")
+        compare(r.erro, "Sua conta saiu da loja por outro computador. O que você estava preenchendo ficou guardado. Na maior parte dos casos, um gerente da loja pode recuperar.")
+        tryVerify(() => naTela("TelaEntrar") && !pilha().busy, 5000)
+        conferirAviso(r.erro, 5000, false)
+        verify(mandou("trabalho_guardar").length > antes)
+        compare(numero(sql + "'3'"), 1, "o último toque continua no mesmo rascunho de Bia")
+        const historico = "SELECT COUNT(*) FROM auditoria WHERE acao='trabalho.gerente_abrir' AND entidade_id='" + id + "'"
+        compare(entrar("Caio", caixa), "")
+        compare(nucleo("trabalho_listar").deUsuariosDesativados.length, 0)
+        for (const cmd of ["trabalho_abrir", "trabalho_gerente_abrir"])
+            verify(!JSON.parse(Sistema.ligar(cmd, JSON.stringify({id:id, motivo:"Conferencia", chaveOperacao:"sem-permissao-" + cmd}))).ok)
+        compare(numero(historico), 0)
+
+        compare(entrar("Ana", ana), "")
+        w.abrir("TelaRascunhos")
+        tryVerify(() => naTela("TelaRascunhos") && !pilha().busy && !!botao("Abrir como gerente"), 5000)
+        const lista = pilha().currentItem.trabalhos.deUsuariosDesativados
+        verify(lista.some(t => t.id === id && t.usuarioNome === "Bia"))
+        clicar("Abrir como gerente")
+        tryVerify(() => abertas().some(j => j.opened && j.titulo === "Abrir trabalho de Bia?"), 3000)
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !botao("Abrir rascunho"), 3000)
+        compare(numero(historico), 0, "cancelar não abre o rascunho")
+        clicar("Abrir como gerente")
+        tryVerify(() => abertas().some(j => j.opened && j.titulo === "Abrir trabalho de Bia?"), 3000)
+        const motivo = todos(w.Overlay.overlay, i => i.rotulo === "Motivo da abertura pelo gerente" && !!i.entrada && aVista(i))[0]
+        verify(!!motivo)
+        motivo.entrada.forceActiveFocus()
+        for (const letra of "Conferir farol") keyClick(letra)
+        compare(motivo.texto, "Conferir farol")
+        clicar("Abrir rascunho")
+        tryVerify(() => naTela("TelaVender") && !pilha().busy && pilha().currentItem.carrinho.length === 1, 5000)
+        const retomada = pilha().currentItem
+        compare([retomada.trabalhoDesativadoId, retomada.carrinho[0].produtoId, retomada.carrinho[0].quantidade], [id, peca, "3"])
+        compare(numero(historico), 1)
+        compare(numero(historico + " AND usuario_id=(SELECT id FROM usuario WHERE nome='Ana') "
+                       + "AND detalhes LIKE '%Autor original: Bia%' AND detalhes LIKE '%Gerente responsável: Ana%' "
+                       + "AND detalhes LIKE '%Conferir farol%'"), 1)
+        compare(numero(sql + "'3'"), 1)
+        compare(numero("SELECT COUNT(*) FROM venda"), 0, "conferir não conclui uma venda")
+    }
+
     // ---- O último gerente ----
     function test_o_ultimo_gerente() {
         lojaNova(false, false)
@@ -353,8 +483,12 @@ TestCase {
         ligarPrograma()
         const oferta = () => { let j = null; tryVerify(() => { j = abertas().find(p => p.objectName === "janelaOfertas"); return !!j && j.opened }, 5000, "a oferta não apareceu"); waitForRendering(j.contentItem); return j }
         const eventos = () => numero("SELECT COUNT(*) FROM conta_evento")
-        const antes = eventos()
+        const antesDeEntrar = eventos()
         compare(entrar("Bia", bia), "")
+        // O cartão da primeira entrada é registrado antes da oferta.
+        verify(codigoMostrado !== "", "faltou o código de recuperação na primeira entrada")
+        const antes = eventos()
+        compare(antes, antesDeEntrar + 1, "só o registro do código, antes da oferta")
         const tenho = nucleo("conta_saida_previa").permissoesParaDeixar
         let j = oferta()
         verify(textos(j.contentItem).some(t => t.indexOf("Ana") >= 0))
@@ -363,6 +497,7 @@ TestCase {
         compare([eventos(), nucleo("conta_saida_previa").permissoesParaDeixar], [antes, tenho], "recusar não gasta nada")
         // Na próxima entrada, a oferta continua lá.
         compare(entrar("Bia", bia), "")
+        compare(codigoMostrado, "")
         j = oferta()
         clicar("aceitarOferta")
         escrever("senhaDeQuemAceita", "errada-1")
@@ -396,6 +531,83 @@ TestCase {
         nucleo("entrar", {id: id, senha: bia})
         const ofertas = nucleo("vagas_ofertas")
         compare(ofertas.reduce((s, o) => s + o.quantas, 0), quantas)
+    }
+
+    // T014, P3 da T021. A oferta nasce na janelinha da saída. As duas
+    // anteriores servem para conferir o agrupamento e a ordem no login.
+    function test_t014_oferta_da_saida_ate_o_aceite() {
+        lojaNova(true, false)
+        const idDe = nome => nucleo("usuarios_entrada").find(u => u.nome === nome).id
+        nucleo("entrar", {id:idDe("Ana"), senha:ana})
+        const dora = "gerente-dora"
+        nucleo("usuario_salvar", {nome:"Dora", ativo:true, gerente:true, senha:dora, senha2:dora, senha_gerente:ana})
+        const paraBia = nucleo("conta_saida_previa").gerentes.find(g => g.nome === "Bia").conta
+        nucleo("vagas_passar", {para:paraBia, quantas:1, senha:ana})
+        nucleo("sair")
+        nucleo("entrar", {id:idDe("Dora"), senha:dora})
+        nucleo("vagas_passar", {para:paraBia, quantas:1, senha:dora})
+        nucleo("sair")
+        ligarPrograma()
+        compare(entrar("Ana", ana), "")
+        const j = pedirSaida("Sair da loja")
+        const quantas = j.permissoes
+        verify(quantas > 0)
+        const escolha = achar("deixarPermissoesCom")
+        const indice = escolha.modelo.indexOf("Bia")
+        verify(indice > 0)
+        escolha.indice = indice
+        escrever("senhaDeQuemSai", ana)
+        clicar("confirmarSaida")
+        tryVerify(() => naTela("TelaEntrar") && !pilha().busy, 60000)
+        compare(linha("Ana"), 0)
+        const saidas = mandou("conta_sair_da_loja")
+        compare(saidas.length, 1)
+        compare(saidas[0].dados.deixar.para, paraBia)
+        compare(saidas[0].dados.deixar.quantas, quantas)
+        function oferta() {
+            let painel = null
+            tryVerify(() => { painel = abertas().find(p => p.objectName === "janelaOfertas"); return !!painel && painel.opened }, 5000)
+            waitForRendering(painel.contentItem)
+            return painel
+        }
+        compare(entrar("Bia", bia), "")
+        verify(codigoMostrado !== "", "o cartão deve ser anotado antes de receber permissões")
+        let painel = oferta()
+        compare(painel.ofertas.map(o => [o.nome, o.quantas]), [["Ana", quantas + 1], ["Dora", 1]])
+        verify(achar("textoDaOferta").text.indexOf("Ana") >= 0)
+        const saldo = () => nucleo("conta_saida_previa").permissoesParaDeixar
+        const antes = saldo()
+        clicar("agoraNao")
+        compare(painel.oferta.nome, "Dora")
+        keyClick(Qt.Key_Escape)
+        tryVerify(() => !painel.visible, 3000)
+        compare([mandou("vagas_aceitar").length, saldo()], [0, antes])
+        compare(entrar("Bia", bia), "")
+        painel = oferta()
+        compare(painel.oferta.nome, "Ana")
+        const deAna = painel.oferta.de
+        clicar("aceitarOferta")
+        escrever("senhaDeQuemAceita", "incorreta-1")
+        clicar("aceitarOferta")
+        tryVerify(() => mandou("vagas_aceitar").length === 1 && Sistema.rodando === 0, 60000)
+        verify(achar("senhaDeQuemAceita").erro !== "")
+        compare(saldo(), antes)
+        const campo = escrever("senhaDeQuemAceita", bia)
+        campo.entrada.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        keyClick(Qt.Key_Return)
+        tryVerify(() => painel.oferta && painel.oferta.nome === "Dora" && Sistema.rodando === 0, 60000)
+        const aceites = mandou("vagas_aceitar")
+        compare(aceites.length, 2, "uma recusa e um único aceite")
+        verify(aceites.every(m => m.demorado && m.dados.de === deAna))
+        compare(saldo(), antes + quantas + 1)
+        clicar("agoraNao")
+        tryVerify(() => !painel.visible, 3000)
+        compare(entrar("Bia", bia), "")
+        painel = oferta()
+        compare(painel.ofertas.map(o => [o.nome, o.quantas]), [["Dora", 1]])
+        compare(saldo(), antes + quantas + 1)
+        clicar("agoraNao")
     }
 
     // ---- Um pedido só ----
@@ -446,6 +658,8 @@ TestCase {
             tryVerify(() => Sistema.ligar("_sql", "SELECT 1") !== "1", 60000, "o núcleo não caiu")
             desligarPrograma()
             abrirLoja(loja)
+            compare(Api.comandoAtivo(), "", "A loja reabriu com um pedido da sessão que caiu")
+            verify(!Api.consultasSuspensas, "A queda ainda impede guardar o próximo rascunho")
             const estado = [linha("Bia"), numero(sqlSaidas), numero("SELECT COUNT(*) FROM conta_evento") - antes, numero(sqlHistorico)]
             const entrou = JSON.parse(Sistema.ligar("entrar", JSON.stringify({id: idBia, senha: bia, chaveOperacao: "volta"}))).ok
             nova = !entrou
@@ -460,7 +674,47 @@ TestCase {
 """
 
 
-def main():
+@contextlib.contextmanager
+def tela_l3():
+    """A L3 reserva um DISPLAY próprio. O uso normal da bancada continua offscreen."""
+    if os.environ.get("RUSTINHO_T014_XVFB") != "1":
+        yield []
+        return
+    # O isolamento de rede não separa /tmp. O número escolhido pelo Xvfb
+    # sozinho pode ser o da sessão física, mesmo com o monitor em uso.
+    tela = os.environ.get("RUSTINHO_TELA", "")
+    numero = tela.removeprefix(":")
+    if (not tela.startswith(":") or not numero.isascii() or not numero.isdigit()
+            or int(numero) < 100 or tela == os.environ.get("DISPLAY")
+            or os.path.lexists(f"/tmp/.X11-unix/X{numero}") or os.path.lexists(f"/tmp/.X{numero}-lock")):
+        raise RuntimeError("Reserve uma tela virtual livre a partir de :100 em RUSTINHO_TELA.")
+    comando = [*tela_virtual.xvfb(tela, "1600x1000x24"), "-nolisten", "tcp"]
+    x = subprocess.Popen(comando)
+    anterior = os.environ.get("DISPLAY")
+    try:
+        limite = time.monotonic() + 20
+        while True:
+            if x.poll() is not None or time.monotonic() >= limite:
+                raise RuntimeError("Não abriu a tela virtual da T014.")
+            if Path(f"/tmp/.X11-unix/X{numero}").is_socket():
+                pronto = subprocess.run(["xdpyinfo", "-display", tela], stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL, timeout=3)
+                if pronto.returncode == 0 and x.poll() is None:
+                    break
+            time.sleep(0.05)
+        os.environ["DISPLAY"] = tela
+        print(f"T014 em Xvfb próprio {os.environ['DISPLAY']}, Qt Quick desenhado por software", flush=True)
+        yield ["-platform", "xcb"]
+    finally:
+        if anterior is None:
+            os.environ.pop("DISPLAY", None)
+        else:
+            os.environ["DISPLAY"] = anterior
+        x.terminate()
+        x.wait(timeout=10)
+
+
+def main(cena=CENA, nome="Saida017Nucleo"):
     raiz = sys.argv[1] if len(sys.argv) > 1 else str(AQUI.parents[1])
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -473,7 +727,7 @@ def main():
             feito = json.loads(linha) if linha.startswith("{") else {}
             if feito.get("executable") and feito["target"]["name"] == "lojas_de_teste":
                 os.environ["RUSTINHO_BIN_LOJAS"] = feito["executable"]
-    with TemporaryDirectory(prefix="rustinho-017-") as pasta:
+    with TemporaryDirectory(prefix="rustinho-017-") as pasta, tela_l3() as plataforma:
         fim, atual = threading.Event(), []
 
         def manter():
@@ -487,9 +741,15 @@ def main():
         religa = threading.Thread(target=manter, daemon=True)
         religa.start()
         try:
-            cena = CENA.replace("@AJUDAS@", AJUDAS)
+            cena = cena.replace("@AJUDAS@", AJUDAS).replace("@NUCLEO@", NUCLEO)
+            cena = cena.replace("@XVFB@", "true" if plataforma else "false")
+            if "@COPIA_SQL@" in cena:
+                outro = Path(pasta) / "segundo"
+                outro.mkdir()
+                caminho = str(outro / "rustinho.db").replace("'", "''")
+                cena = cena.replace("@COPIA_SQL@", json.dumps("'" + caminho + "'"))
             codigo = bancada.rodar(raiz, cena, api=bancada.fontes(raiz)["Api"], extras={"Sistema": SISTEMA.replace("@PORTA@", porta)},
-                                   casos=["Saida017Nucleo::" + c for c in sys.argv[2:]], tempo=400)
+                                   casos=plataforma + [nome + "::" + c for c in sys.argv[2:]], tempo=400)
         finally:
             fim.set()
             for p in atual:

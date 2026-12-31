@@ -5,18 +5,30 @@ import rustinho
 
 // O que comprar: as encomendas dos clientes (à parte) e a reposição do
 // estoque, por prioridade, com a quantidade sugerida pelo ritmo de venda.
-FocusScope {
+ListaDoEstoque {
     id: secao
     // H16 (7.2, técnica DP-26): a linha tocada fica escolhida e mostra as ações
     // que antes só apareciam com o mouse em cima (no toque não há "em cima").
     property string linhaEscolhida: ""
-    readonly property var janela: ApplicationWindow.window
+    signal verEncomendas(string id)
+    // Com o olho fechado some o custo com o título dele (dono, 24/11).
+    readonly property bool custo: dados?.resultados === true && !Tema.oculto
+    readonly property bool compacto: width < Tema.medida.janelinhaMaxima
+    readonly property real fornecedor: Math.round(width * 0.16)
+    readonly property real estoque: Tema.medida.linhaDupla * 2
+    readonly property real quantidade: Tema.medida.linhaDupla + Tema.e5
+    readonly property real total: custo ? Tema.medida.linhaDupla * 2 : dados?.encomendas.length ? quantidade : 0
     property var dados: null
     property bool buscou: false
-    // O topo (cartões, busca e filtros) rola junto com a lista onde ele tomaria quase toda a altura: no celular e na janela
-    // estreita.
-    readonly property bool topoRola: Tema.celular || Tema.fino
-    property Item casaDoTopo: lugarDoTopo
+    campoDaBusca: busca
+    function retomarBuscas(memoria) {
+        if (memoria.mostrar(busca, "comprar", ""))
+            carregar()
+    }
+    listaDeItens: lista
+    topoDaBusca: topo
+    lugarFixo: lugarDoTopo
+    rodapeDaLista: rodape
     readonly property bool vazia: buscou && lista.count === 0
     readonly property string tituloDoVazio: busca.texto !== "" ? "Nada encontrado" : "Nada para comprar agora"
     readonly property string textoDoVazio: busca.texto !== "" ? "" :
@@ -31,31 +43,16 @@ FocusScope {
         const l = []
         if (dados.encomendas.length > 0) {
             l.push({ tipo: "titulo", texto: "Encomendas de clientes", acao: true })
-            dados.encomendas.forEach(e => l.push({ tipo: "encomenda", e: e }))
+            dados.encomendas.forEach(e => l.push({ tipo: "encomenda", e: e, id: e.id }))
         }
         if (dados.itens.length > 0) {
-            l.push({ tipo: "titulo", texto: "Para o estoque", acao: false })
-            dados.itens.forEach((p, i) => l.push({ tipo: "peca", p: p, i: i }))
+            if (dados.encomendas.length > 0)
+                l.push({ tipo: "titulo", texto: "Para o estoque", acao: false })
+            dados.itens.forEach((p, i) => l.push({ tipo: "peca", p: p, i: i, id: p.produtoId }))
         }
         return l
     }
 
-    // A-1 da revisão do VIS2 (16/11/2026): no celular a busca fica dentro da lista (topoNaLista), e a lista, quando
-    // troca o modelo, dá o foco à 1ª linha: a busca perdia o foco a cada recarga (200 ms depois da tecla), e só 1 ou 2
-    // letras entravam. Se a busca tinha o foco, ele e o cursor voltam depois da troca (sem selecionar o texto).
-    function carregar() {
-        const comFoco = busca.entrada.activeFocus
-        const cursor = busca.entrada.cursorPosition
-        carregarDados()
-        if (comFoco)
-            Qt.callLater(() => {
-                // A tela pode ter fechado antes de a vez acabar: aí nada dela existe mais.
-                if (!busca || busca.entrada.activeFocus)
-                    return
-                busca.entrada.forceActiveFocus()
-                busca.entrada.cursorPosition = Math.min(cursor, busca.entrada.text.length)
-            })
-    }
     // B-4 da revisão do VIS2: no celular, depois de uma ação numa linha a lista voltava ao começo (o topo ocupa a área
     // toda) e as linhas sumiam da vista. Nas recargas por ação, a lista volta à mesma LINHA (e não ao mesmo pixel: as
     // linhas têm alturas diferentes e são criadas sob demanda, e o mesmo contentY caía sete linhas adiante).
@@ -63,6 +60,10 @@ FocusScope {
         // BUG-20261118-K2RV: distingue o cabeçalho (topo da seção) do vão de `spacing` entre duas linhas.
         let i = -1
         let deslocamento = -1
+        if (!topoRola) {
+            lista.refazerNoLugar(carregar)
+            return
+        }
         if (topoRola) {
             const fimTopo = lista.headerItem ? lista.headerItem.y + lista.headerItem.height : lista.originY
             if (lista.contentY < fimTopo - 1) {
@@ -83,14 +84,14 @@ FocusScope {
                     lista.contentY = lista.originY + Math.min(deslocamento, Math.max(0, lista.contentHeight - lista.height))
             })
     }
-    function carregarDados() {
+    onConsultar: {
         const r = Api.chamar("estoque_sugestao", { texto: busca.texto })
         if (r.ok) {
             dados = r.dados
             if (!dias.entrada.activeFocus)
                 dias.texto = String(r.dados.diasCompra)
         } else {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
         }
         buscou = true
     }
@@ -105,26 +106,18 @@ FocusScope {
     function pedidas(ids) {
         const r = Api.gravar("encomenda_pedir", { ids: ids })
         if (!r.ok) {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
             return
         }
-        janela.avisar(ids.length === 1 ? "Encomenda marcada como pedida." : ids.length + " encomendas marcadas como pedidas.", "ok")
+        ServicosDaTela.avisar(ids.length === 1 ? "Encomenda marcada como pedida." : ids.length + " encomendas marcadas como pedidas.", "ok")
         recarregarNoLugar()
-    }
-    function aoEsc() {
-        if (busca.texto !== "") {
-            busca.texto = ""
-            carregar()
-            return true
-        }
-        return false
     }
 
     Timer { id: espera; interval: 200; onTriggered: secao.carregar() }
 
     ColumnLayout {
         anchors.fill: parent
-        spacing: 12
+        spacing: Tema.e3
 
         // Onde o topo fica quando não rola com a lista (topoNaLista).
         Item {
@@ -141,21 +134,21 @@ FocusScope {
             width: secao.topoRola ? lista.larguraUtil : lugarDoTopo.width
             height: implicitHeight
             y: secao.topoRola && lista.headerItem ? lista.headerItem.y : 0
-            spacing: 12
+            spacing: Tema.e3
 
             Linha {
                 // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
                 z: 1
                 colunasEstreito: 2
-                spacing: 12
+                spacing: Tema.e3
                 Layout.fillWidth: true
                 CartaoNumero {
                     rotulo: "Acabou"
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.acabou) : ""
                     nota: "peças que vendem"
-                    cor: Tema.cartaoDestaque
-                    corValor: secao.dados && secao.dados.acabou > 0 ? Tema.vermelho : Tema.tinta
+                    emDestaque: true
+                    corValor: secao.dados && secao.dados.acabou > 0 ? Tema.acao : Tema.tinta
                 }
                 CartaoNumero {
                     rotulo: "Acabando"
@@ -164,13 +157,24 @@ FocusScope {
                     nota: secao.dados ? "antes de " + secao.dados.diasCompra + " dias" : ""
                 }
                 CartaoNumero {
+                    activeFocusOnTab: true
+                    focoDoCartao: activeFocus
+                    Accessible.role: Accessible.Button
+                    Accessible.name: rotulo + ", " + valor
+                    Accessible.onPressAction: secao.verEncomendas("")
+                    Keys.onReturnPressed: secao.verEncomendas("")
+                    Keys.onEnterPressed: secao.verEncomendas("")
+                    Keys.onSpacePressed: secao.verEncomendas("")
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    PressaoLinha { id: pressao }
+                    TapHandler { onTapped: p => { if (pressao.clique(p)) secao.verEncomendas("") } }
                     rotulo: "Encomendas a pedir"
                     prefixo: ""
                     valor: secao.dados ? String(secao.dados.encomendas.length) : ""
                     corValor: Tema.verdeEscuro
                 }
                 CartaoNumero {
-                    // OLHO-1: o custo some com o título com o olho fechado. R20 (DP-19) e M3 da revisão: para quem não
+                    // R20 (DP-19) e M3 da revisão: para quem não
                     // vê os resultados, "—" e "só o gerente" (o padrão D-09).
                     readonly property bool pode: !!secao.dados && secao.dados.resultados === true
                     visible: !Tema.oculto
@@ -182,37 +186,59 @@ FocusScope {
                 }
             }
 
-            Linha {
-                spacing: 14
+            GridLayout {
                 Layout.fillWidth: true
+                columns: Tema.fino ? 1 : width < Tema.medida.janelinhaMaxima || (todas.visible && width < Tema.medida.janelinha * 2) ? 2 : 3
+                columnSpacing: Tema.e3
+                rowSpacing: Tema.e2
+                RowLayout {
+                    z: 1
+                    spacing: Tema.e2
+                    Rotulo { text: "Comprar para" }
+                    Pilulas {
+                        nome: "Comprar para"
+                        pequenas: true
+                        modelo: [{ id: "7", nome: "7 dias" }, { id: "15", nome: "15 dias" }, { id: "30", nome: "30 dias" }]
+                        atual: dias.texto
+                        onEscolhido: id => { dias.texto = id; secao.salvarDias() }
+                    }
+                    Campo {
+                        id: dias
+                        numerico: true
+                        maximo: 3
+                        sufixo: "dias"
+                        dica: "Outro"
+                        erro: secao.erroDias
+                        Layout.preferredWidth: Tema.medida.linhaDupla + Tema.e5
+                        onConfirmado: secao.salvarDias()
+                        // Sair, e não o topo mudando de lugar com a pessoa ainda digitando.
+                        onSaiu: if (!secao.movendoTopo) secao.salvarDias()
+                    }
+                }
                 Campo {
                     id: busca
                     icone: "busca"
-                    altura: 46
-                    tamanhoFonte: 16
                     dica: "Filtrar por peça, código ou fornecedor"
                     Layout.fillWidth: true
+                    Layout.preferredWidth: Tema.medida.janelinhaLista / 2
                     onEditado: espera.restart()
                 }
-                Text {
-                    text: "Comprar para"
-                    color: Tema.tintaSuaveNo(palette.window)
-                    font.family: Tema.serifa
-                    font.italic: true
-                    font.pixelSize: 15
-                }
-                Campo {
-                    id: dias
-                    numerico: true
-                    maximo: 3
-                    sufixo: "dias"
-                    altura: 46
-                    tamanhoFonte: 16
-                    erro: secao.erroDias
-                    Layout.preferredWidth: 120
-                    onConfirmado: secao.salvarDias()
-                    // Sair, e não o topo mudando de lugar com a pessoa ainda digitando.
-                    onSaiu: if (!mudanca.mudando) secao.salvarDias()
+                Botao {
+                    id: todas
+                    visible: !!secao.dados && secao.dados.encomendas.length > 1
+                    text: "Marcar todas as encomendas como pedidas"
+                    tipo: "secundario"
+                    pequeno: true
+                    icone: "check"
+                    Layout.alignment: Qt.AlignRight
+                    // Decisão 2c do proprietário (18/11/2026, bug YVZ4): pede
+                    // confirmação antes de marcar todas.
+                    onClicked: {
+                        const ids = secao.dados.encomendas.map(e => e.id)
+                        ServicosDaTela.confirmar("Marcar as " + ids.length + " encomendas como pedidas?",
+                            "Todas as encomendas desta lista ficam como pedidas ao fornecedor.",
+                            "Marcar todas", () => secao.pedidas(ids))
+                    }
                 }
             }
 
@@ -225,403 +251,135 @@ FocusScope {
             }
         }
 
-        ListView {
-            ArrastoLista {}
-            id: lista
-            // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
-            objectName: "listaDoEstoque"
-            // T042: no celular, o topo (cartões e barra de pesquisa) rola dentro desta lista, que recorta o que passa da
-            // borda (o halo da barra era cortado). A lista começa Tema.buscaAlcance antes e acaba depois, com essa margem
-            // por dentro: o conteúdo fica no mesmo lugar e com a mesma largura (larguraUtil). No computador, nada muda.
-            readonly property real folgaDoHalo: secao.topoRola ? Tema.buscaAlcance : 0
-            readonly property real larguraUtil: width - 2 * folgaDoHalo
-            Layout.leftMargin: -folgaDoHalo
-            Layout.rightMargin: -folgaDoHalo
-            leftMargin: folgaDoHalo
-            rightMargin: folgaDoHalo
-            // R11: se a folga muda com a seção aberta (girar o tablet, mudar o tamanho da janela), o conteúdo volta ao lugar.
-            onFolgaDoHaloChanged: contentX = -folgaDoHalo
-            header: secao.topoRola ? espacoDoTopo : null
-            // 016 T011 (D20, caso C): no celular, o espaço do rodapé de sempre; no computador, a folga do fim.
-            footer: Tema.celular ? espacoDoRodape : folgaDoFim
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            clip: true
-            spacing: 6
-            model: secao.linhas
-            boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar {}
-            delegate: Loader {
-                required property var modelData
-                width: lista.larguraUtil
-                sourceComponent: modelData.tipo === "titulo" ? cTitulo : modelData.tipo === "encomenda" ? cEncomenda : cPeca
-                property var dado: modelData
-            }
-
-            // Com o topo rolando junto, o estado vazio vem no fim dele.
-            VazioDaLista {
-                parent: lista
+        QuadroDaLoja {
+            compacto: secao.compacto
+            halo: lista.folgaDoHalo
+            colunas: [{ titulo: "Peça" }, { titulo: "Fornecedor", largura: secao.fornecedor },
+                      { titulo: "Estoque", largura: secao.estoque, direita: true },
+                      { titulo: "Mínimo", largura: Tema.medida.linhaDupla, direita: true },
+                      { titulo: "Comprar", largura: secao.quantidade, direita: true }].concat(secao.total
+                      ? [{ titulo: secao.custo ? "Custo estimado" : "", largura: secao.total, direita: true }] : [])
+            ListaBase {
                 anchors.fill: parent
-                visible: secao.vazia && !secao.topoRola
-                titulo: secao.tituloDoVazio
-                texto: secao.textoDoVazio
+                id: lista
+                // A geometria da lista para os roteiros (GEO:listaDoEstoque; R-5 da re-revisão 3).
+                objectName: "listaDoEstoque"
+                // T042: no celular, o topo (cartões e barra de pesquisa) rola dentro desta lista, que recorta o que passa da
+                // borda (o halo da barra era cortado). A lista começa Tema.buscaAlcance antes e acaba depois, com essa margem
+                // por dentro: o conteúdo fica no mesmo lugar e com a mesma largura (larguraUtil). No computador, nada muda.
+                readonly property real folgaDoHalo: secao.topoRola ? Tema.buscaAlcance : 0
+                readonly property real larguraUtil: width - 2 * folgaDoHalo
+                leftMargin: folgaDoHalo
+                rightMargin: folgaDoHalo
+                // R11: se a folga muda com a seção aberta (girar o tablet, mudar o tamanho da janela), o conteúdo volta ao lugar.
+                onFolgaDoHaloChanged: contentX = -folgaDoHalo
+                header: secao.topoRola ? espacoDoTopo : null
+                // 016 T011 (D20, caso C): no celular, o espaço do rodapé de sempre; no computador, a folga do fim.
+                footer: Tema.celular ? espacoDoRodape : folgaDoFim
+                model: secao.linhas
+                delegate: LinhaBase {
+                    id: linha
+                    required property var modelData
+                    required property int index
+                    ordemDaLinha: index
+                    width: lista.larguraUtil
+                    readonly property var p: modelData.p || modelData.e || ({})
+                    readonly property bool pedido: modelData.tipo === "encomenda"
+                    readonly property bool item: modelData.tipo === "peca"
+                    readonly property string custo: !item || !secao.custo ? "" : p.custoTotal !== "0,00" ? "≈ R$ " + Tema.valor(p.custoTotal) : "sem custo"
+                    readonly property string comprar: recebeTrave ? (pedido ? p.quantidade : p.sugerido) + " " + p.unidade : ""
+                    readonly property string detalhe: pedido
+                        ? ["Encomenda " + p.numero + (p.caixa ? " (" + p.caixa + ")" : ""), p.cliente, p.desde, p.codigo].filter(Boolean).join(" · ")
+                        : [p.codigo, p.marca, p.ritmo, p.observacao].filter(Boolean).join(" · ")
+                    readonly property string dados: [detalhe, p.fornecedor, p.codigoFornecedor, p.tem, p.nomePrioridade,
+                        p.local, p.vendido, comprar ? "Comprar " + comprar : "", custo].filter(Boolean).join(" · ")
+                    recebeTrave: item || pedido
+                    duasLinhas: recebeTrave
+                    implicitHeight: recebeTrave ? Math.max(Tema.medida.linhaDupla, nome.implicitHeight + Tema.e4) : Tema.medida.subaba
+                    nomeDaLinha: recebeTrave ? nome.titulo + ", " + dados : modelData.texto
+                    onAbriuLinha: {
+                        if (pedido) secao.verEncomendas(p.id)
+                        else if (item) ServicosDaTela.abrir("TelaPeca", { produtoId: p.produtoId })
+                    }
+                    ColunaDaLoja {
+                        id: nome
+                        letra: linha.recebeTrave ? Tema.letra.lista : Tema.letra.rotulo
+                        titulo: linha.pedido ? linha.p.descricao : linha.item ? linha.p.nome : linha.modelData.texto
+                        apoio: !linha.recebeTrave ? "" : secao.compacto ? linha.dados : linha.detalhe
+                        quebrar: secao.compacto
+                        dica: linha.nomeDaLinha
+                    }
+                    ColunaDaLoja {
+                        visible: !secao.compacto && linha.recebeTrave
+                        largura: secao.fornecedor
+                        titulo: linha.p.fornecedor || ""
+                        apoio: linha.p.codigoFornecedor || ""
+                    }
+                    ColumnLayout {
+                        visible: !secao.compacto && linha.recebeTrave
+                        Layout.preferredWidth: secao.estoque
+                        spacing: 0
+                        Text {
+                            Layout.alignment: Qt.AlignRight
+                            textFormat: Text.PlainText
+                            text: linha.item ? linha.p.estoque + " " + linha.p.unidade : ""
+                            font: Tema.letra.lista
+                            color: linha.corDoTexto
+                        }
+                        Chip {
+                            Layout.alignment: Qt.AlignRight
+                            texto: linha.p.nomePrioridade || ""
+                            funcao: linha.p.prioridade === "acabou" ? "erro" : linha.p.prioridade === "minimo" ? "neutro" : "atencao"
+                        }
+                    }
+                    ColunaDaLoja {
+                        visible: !secao.compacto && linha.recebeTrave
+                        largura: Tema.medida.linhaDupla
+                        direita: true
+                        titulo: linha.p.minimo || ""
+                    }
+                    ColunaDaLoja {
+                        visible: !secao.compacto && linha.recebeTrave
+                        largura: secao.quantidade
+                        direita: true
+                        tinta: Tema.acao
+                        titulo: linha.comprar
+                    }
+                    ColunaDaLoja {
+                        visible: !secao.compacto && linha.item && secao.total > 0
+                        largura: secao.total
+                        direita: true
+                        titulo: linha.custo
+                    }
+                    larguraDosBotoes: pedido ? (secao.compacto ? pedir.implicitWidth : secao.total) : 0
+                    botoesDaLinha: Botao {
+                        id: pedir
+                        visible: linha.pedido
+                        pequeno: true
+                        tipo: "secundario"
+                        text: "Já pedi"
+                        onClicked: secao.pedidas([linha.p.id])
+                    }
+                }
+                // Com o topo rolando junto, o estado vazio vem no fim dele.
+                VazioDaLista {
+                    parent: lista
+                    anchors.fill: parent
+                    visible: secao.vazia && !secao.topoRola
+                    titulo: secao.tituloDoVazio
+                    texto: secao.textoDoVazio
+                }
             }
         }
         Nota {
             id: rodape
+            parent: lista.contentItem
             // Fala das peças da lista: sem nenhuma, ficaria por cima do estado vazio.
             visible: !secao.vazia
-            text: secao.dados ? "A quantidade sugerida é o ritmo de venda dos últimos " + secao.dados.janela + " dias para "
+            text: secao.dados ? "A quantidade sugerida é o ritmo de venda dos últimos " + secao.dados.diasDeVenda + " dias para "
                                 + secao.dados.diasCompra + " dias, menos o que já tem. Venda de encomenda não entra na conta." : ""
-            font.pixelSize: 12
+            font.pixelSize: Tema.letra.apoio.pixelSize
             Layout.fillWidth: true
-        }
-    }
-
-    // ---------- Linhas ----------
-
-    Component {
-        id: cTitulo
-        Item {
-            readonly property var d: parent ? parent.dado : null
-            readonly property bool mostraBotao: !!d && d.acao && secao.dados && secao.dados.encomendas.length > 1
-            // BUG-20261118-3M90: em janela estreita (360 px), título e botão quebram em duas linhas sem cortar pela direita.
-            readonly property bool empilhar: mostraBotao && width < 440
-            implicitHeight: empilhar ? conteudoEmpilhado.implicitHeight + 8 : 38
-            RowLayout {
-                visible: !empilhar
-                anchors.fill: parent
-                anchors.leftMargin: 4
-                anchors.rightMargin: 4
-                Rotulo { text: d ? d.texto : ""; Layout.alignment: Qt.AlignBottom; Layout.bottomMargin: 4 }
-                Item { Layout.fillWidth: true }
-                Botao {
-                    visible: mostraBotao
-                    text: "Marcar todas como pedidas"
-                    tipo: "discreto"
-                    altura: 32
-                    font.pixelSize: 14
-                    // Decisão 2c do proprietário (18/11/2026, bug YVZ4): pede
-                    // confirmação antes de marcar todas.
-                    onClicked: {
-                        const ids = secao.dados.encomendas.map(e => e.id)
-                        secao.janela.confirmar("Marcar as " + ids.length + " encomendas como pedidas?",
-                            "Todas as encomendas desta lista ficam como pedidas ao fornecedor.",
-                            "Marcar todas", () => secao.pedidas(ids))
-                    }
-                }
-            }
-            ColumnLayout {
-                id: conteudoEmpilhado
-                visible: empilhar
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.verticalCenter: parent.verticalCenter
-                anchors.leftMargin: 4
-                anchors.rightMargin: 4
-                spacing: 4
-                Rotulo { text: d ? d.texto : ""; Layout.fillWidth: true }
-                Botao {
-                    visible: mostraBotao
-                    text: "Marcar todas como pedidas"
-                    tipo: "discreto"
-                    altura: 32
-                    font.pixelSize: 14
-                    Layout.alignment: Qt.AlignLeft
-                    onClicked: {
-                        const ids = secao.dados.encomendas.map(e => e.id)
-                        secao.janela.confirmar("Marcar as " + ids.length + " encomendas como pedidas?",
-                            "Todas as encomendas desta lista ficam como pedidas ao fornecedor.",
-                            "Marcar todas", () => secao.pedidas(ids))
-                    }
-                }
-            }
-        }
-    }
-
-    Component {
-        id: cEncomenda
-        SuperficieCartao {
-            id: le
-            readonly property var e: parent ? parent.dado.e : ({})
-            implicitHeight: secao.topoRola ? 98 : 62
-            radius: Tema.raio
-            HoverHandler { id: sobreE }
-            PressaoLinha { id: pressaoLinha1 }
-            TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.linhaEscolhida = le.e.id } }
-            // M-1 da revisão do VIS2: no celular, a linha em três andares, como Encomendas e Parados já fazem. As colunas
-            // de largura fixa do computador tomavam a largura toda do celular, e o nome ficava com largura zero.
-            ColumnLayout {
-                visible: secao.topoRola
-                anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 12
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
-                spacing: 0
-                Text {
-                    text: le.e.descricao
-                    textFormat: Text.PlainText
-                    color: Tema.tinta
-                    font.family: Tema.titulo
-                    font.weight: Font.Bold
-                    font.pixelSize: 18
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                Text {
-                    text: ["Nº " + le.e.numero + (le.e.caixa ? " (" + le.e.caixa + ")" : "") + " · " + le.e.cliente, le.e.desde, le.e.codigo ? "cód. " + le.e.codigo : "",
-                           le.e.fornecedor ? le.e.fornecedor + (le.e.codigoFornecedor ? " (" + le.e.codigoFornecedor + ")" : "") : ""]
-                          .filter(x => !!x).join("  ·  ")
-                    textFormat: Text.PlainText
-                    color: Tema.tintaSuave
-                    font.family: Tema.serifa
-                    font.italic: true
-                    font.pixelSize: 13
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                RowLayout {
-                    spacing: 10
-                    Layout.fillWidth: true
-                    Text {
-                        text: "Comprar " + le.e.quantidade + " " + le.e.unidade
-                        textFormat: Text.PlainText
-                        color: Tema.verdeEscuro
-                        font.family: Tema.texto
-                        font.weight: Font.Bold
-                        font.pixelSize: 16
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                    Botao {
-                        text: "Já pedi"
-                        icone: "check"
-                        tipo: "discreto"
-                        altura: 36
-                        onClicked: secao.pedidas([le.e.id])
-                    }
-                }
-            }
-            RowLayout {
-                visible: !secao.topoRola
-                anchors.fill: parent
-                anchors.leftMargin: 18
-                anchors.rightMargin: 12
-                spacing: 14
-                ColumnLayout {
-                    spacing: 0
-                    Layout.fillWidth: true
-                    Text {
-                        text: le.e.descricao
-                        textFormat: Text.PlainText
-                        color: Tema.tinta
-                        font.family: Tema.titulo
-                        font.weight: Font.Bold
-                        font.pixelSize: 20
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                    Text {
-                        text: ["Nº " + le.e.numero + (le.e.caixa ? " (" + le.e.caixa + ")" : "") + " · " + le.e.cliente, le.e.desde, le.e.codigo ? "cód. " + le.e.codigo : "",
-                               le.e.fornecedor ? le.e.fornecedor + (le.e.codigoFornecedor ? " (" + le.e.codigoFornecedor + ")" : "") : ""]
-                              .filter(x => !!x).join("  ·  ")
-                        textFormat: Text.PlainText
-                        color: Tema.tintaSuave
-                        font.family: Tema.serifa
-                        font.italic: true
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                }
-                Botao {
-                    visible: (sobreE.hovered || secao.topoRola || secao.linhaEscolhida === le.e.id)
-                    text: "Já pedi"
-                    icone: "check"
-                    tipo: "discreto"
-                    altura: 36
-                    onClicked: secao.pedidas([le.e.id])
-                }
-                Text {
-                    text: "Comprar " + le.e.quantidade + " " + le.e.unidade
-                    textFormat: Text.PlainText
-                    color: Tema.verdeEscuro
-                    font.family: Tema.texto
-                    font.weight: Font.Bold
-                    font.pixelSize: 17
-                    horizontalAlignment: Text.AlignRight
-                    Layout.preferredWidth: 170
-                }
-            }
-        }
-    }
-
-    Component {
-        id: cPeca
-        Rectangle {
-            id: lp
-            readonly property var p: parent ? parent.dado.p : ({})
-            readonly property int i: parent ? parent.dado.i : 0
-            implicitHeight: secao.topoRola ? Math.max(100, andares.implicitHeight + 12) : 64
-            radius: Tema.raio
-            // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-            readonly property bool par: (i + 1) % 2 === 0
-            color: Tema.faixa(lp.par)
-            palette.window: Tema.superficie(color)
-            // M-1 da revisão do VIS2: no celular, a linha em três andares, como Encomendas e Parados já fazem. As colunas
-            // de largura fixa do computador tomavam a largura toda do celular, e o nome ficava com largura zero.
-            ColumnLayout {
-                id: andares
-                visible: secao.topoRola
-                anchors.fill: parent
-                anchors.leftMargin: 14
-                anchors.rightMargin: 12
-                anchors.topMargin: 6
-                anchors.bottomMargin: 6
-                spacing: 0
-                Text {
-                    text: lp.p.nome + (lp.p.marca ? " · " + lp.p.marca : "")
-                    textFormat: Text.PlainText
-                    color: Tema.tintaDaFaixa(lp.par)
-                    font.family: Tema.titulo
-                    font.weight: Font.Bold
-                    font.pixelSize: 18
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                    PressaoLinha { id: pressaoLinha2 }
-                    TapHandler { onTapped: p => { if (pressaoLinha2.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: lp.p.produtoId }) } }
-                }
-                Text {
-                    text: ["cód. " + lp.p.codigo, lp.p.fornecedor ? lp.p.fornecedor + (lp.p.codigoFornecedor ? " (" + lp.p.codigoFornecedor + ")" : "") : "",
-                           lp.p.observacao].filter(x => !!x).join("  ·  ")
-                    textFormat: Text.PlainText
-                    color: Tema.tintaSuaveDaFaixa(lp.par)
-                    font.family: Tema.serifa
-                    font.italic: true
-                    font.pixelSize: 13
-                    elide: Text.ElideRight
-                    Layout.fillWidth: true
-                }
-                RowLayout {
-                    spacing: 8
-                    Layout.fillWidth: true
-                    Chip {
-                        texto: lp.p.nomePrioridade
-                        color: lp.p.prioridade === "acabou" ? Tema.rosa : Tema.papel
-                        corTexto: lp.p.prioridade === "minimo" ? Tema.tintaSuave : Tema.vermelho
-                    }
-                    TextoEmPedacos {
-                        // OLHO-1: com o olho fechado, o custo some da linha. Quando falta largura, quebra em vez de cortar o
-                        // valor.
-                        pedacos: [lp.p.tem, lp.p.ritmo, !!lp.p.custoTotal && lp.p.custoTotal !== "0,00" && !Tema.oculto ? "≈ R$ " + Tema.valor(lp.p.custoTotal) : ""]
-                        separador: "\u00a0· "
-                        color: Tema.tintaSuaveDaFaixa(lp.par)
-                        font.family: Tema.texto
-                        font.pixelSize: 12
-                        maximumLineCount: 3
-                        Layout.fillWidth: true
-                    }
-                    Text {
-                        text: "Comprar " + lp.p.sugerido + " " + lp.p.unidade
-                        textFormat: Text.PlainText
-                        color: Tema.tintaDaFaixa(lp.par)
-                        font.family: Tema.texto
-                        font.weight: Font.Bold
-                        font.pixelSize: 15
-                    }
-                }
-            }
-            RowLayout {
-                visible: !secao.topoRola
-                anchors.fill: parent
-                anchors.leftMargin: 18
-                anchors.rightMargin: 16
-                spacing: 14
-                Item {
-                    Layout.preferredWidth: 132
-                    implicitHeight: 26
-                    Chip {
-                        anchors.verticalCenter: parent.verticalCenter
-                        texto: lp.p.nomePrioridade
-                        color: lp.p.prioridade === "acabou" ? Tema.rosa : Tema.papel
-                        corTexto: lp.p.prioridade === "minimo" ? Tema.tintaSuave : Tema.vermelho
-                    }
-                }
-                ColumnLayout {
-                    spacing: 0
-                    Layout.fillWidth: true
-                    Text {
-                        text: lp.p.nome + (lp.p.marca ? " · " + lp.p.marca : "")
-                        textFormat: Text.PlainText
-                        color: Tema.tintaDaFaixa(lp.par)
-                        font.family: Tema.titulo
-                        font.weight: Font.Bold
-                        font.pixelSize: 20
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                        PressaoLinha { id: pressaoLinha3 }
-                        TapHandler { onTapped: p => { if (pressaoLinha3.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: lp.p.produtoId }) } }
-                        HoverHandler { cursorShape: Qt.PointingHandCursor }
-                    }
-                    Text {
-                        text: ["cód. " + lp.p.codigo, lp.p.fornecedor ? lp.p.fornecedor + (lp.p.codigoFornecedor ? " (" + lp.p.codigoFornecedor + ")" : "") : "",
-                               lp.p.observacao].filter(x => !!x).join("  ·  ")
-                        textFormat: Text.PlainText
-                        color: Tema.tintaSuaveDaFaixa(lp.par)
-                        font.family: Tema.serifa
-                        font.italic: true
-                        font.pixelSize: 13
-                        elide: Text.ElideRight
-                        Layout.fillWidth: true
-                    }
-                }
-                ColumnLayout {
-                    spacing: 0
-                    Layout.preferredWidth: 150
-                    Text {
-                        text: lp.p.tem
-                        textFormat: Text.PlainText
-                        color: Tema.tintaDaFaixa(lp.par)
-                        font.family: Tema.texto
-                        font.weight: Font.DemiBold
-                        font.pixelSize: 14
-                        Layout.alignment: Qt.AlignRight
-                    }
-                    Text {
-                        text: lp.p.ritmo
-                        textFormat: Text.PlainText
-                        color: Tema.tintaSuaveDaFaixa(lp.par)
-                        font.family: Tema.texto
-                        font.pixelSize: 12
-                        Layout.alignment: Qt.AlignRight
-                    }
-                }
-                ColumnLayout {
-                    spacing: 0
-                    Layout.preferredWidth: 150
-                    Text {
-                        text: "Comprar " + lp.p.sugerido + " " + lp.p.unidade
-                        textFormat: Text.PlainText
-                        color: Tema.tintaDaFaixa(lp.par)
-                        font.family: Tema.texto
-                        font.weight: Font.Bold
-                        font.pixelSize: 17
-                        Layout.alignment: Qt.AlignRight
-                    }
-                    Text {
-                        // OLHO-1: com o olho fechado, o custo some com o rótulo. R20: sem o custo (quem não vê os
-                        // resultados), nada de "R$" solto.
-                        visible: !Tema.oculto && !!lp.p.custoTotal
-                        text: lp.p.custoTotal !== "0,00" ? "≈ R$ " + Tema.valor(lp.p.custoTotal) : "sem custo"
-                        textFormat: Text.PlainText
-                        color: Tema.tintaSuaveDaFaixa(lp.par)
-                        font.family: Tema.texto
-                        font.pixelSize: 12
-                        Layout.alignment: Qt.AlignRight
-                    }
-                }
-            }
         }
     }
 
@@ -631,7 +389,7 @@ FocusScope {
     // linhas continuam sob demanda (o ListView só cria as que aparecem), mesmo com milhares de peças.
     Component {
         id: espacoDoTopo
-        Item { width: lista.larguraUtil; height: topo.implicitHeight + 12 }
+        Item { width: lista.larguraUtil; height: topo.implicitHeight + Tema.e3 }
     }
     // A nota de rodapé também vai para dentro da lista (no fim), no celular: fora dela, tomava altura e ficava
     // por cima das linhas cortadas na borda.
@@ -641,34 +399,12 @@ FocusScope {
         id: folgaDoFim
         Column {
             width: lista.larguraUtil
-            Item { width: parent.width; height: rodape.implicitHeight + 12 }
+            Item { width: parent.width; height: rodape.implicitHeight + Tema.e3 }
             FolgaDoFim { objectName: "fimDeListaDoEstoque"; width: parent.width }
         }
     }
     Component {
         id: espacoDoRodape
-        Item { width: lista.larguraUtil; height: rodape.implicitHeight + 12 }
-    }
-    function rodapeNaLista() {
-        rodape.parent = lista.contentItem
-        rodape.x = 0
-        rodape.width = Qt.binding(() => lista.larguraUtil)
-        rodape.y = Qt.binding(() => lista.footerItem ? lista.footerItem.y + 12 : 0)
-    }
-    // Mudar de lugar tiraria o foco de quem está no topo (busca, dias, pílula): ele fica onde estava, com o cursor.
-    MudarDeLugar { id: mudanca }
-    function topoNaLista() {
-        mudanca.levar(topo, () => casaDoTopo = topoRola ? lista.contentItem : lugarDoTopo)
-    }
-    onTopoRolaChanged: {
-        topoNaLista()
-        Qt.callLater(lista.positionViewAtBeginning)
-    }
-
-    Component.onCompleted: {
-        rodapeNaLista()
-        topoNaLista()
-        carregar()
-        busca.focar()
+        Item { width: lista.larguraUtil; height: rodape.implicitHeight + Tema.e3 }
     }
 }

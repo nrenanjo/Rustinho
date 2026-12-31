@@ -130,9 +130,13 @@ def main():
                     time.sleep(0.5)
                 time.sleep(1.5)
                 rr.foto("-2-exemplo")
-                exemplo = next((tx for tx in so_textos(rr.textos()) if tx.startswith("Exemplo:")), "")
+                t = rr.textos()
+                exemplo = {"Parcela": "R$ 100,00", "Multa e juros": "R$ 2,83", "Total a receber": "R$ 102,83"}
+                valores = {nome: [s for a, b, s in t if abs(a - x) <= 8 and 0 < b - y <= 50 and s.startswith("R$ ")]
+                           for x, y, nome in t if nome in exemplo}
                 conferir("C1", "multa 2.5% e juros 1% dão R$ 102,83 (R$ 2,83 de multa e juros)",
-                         "R$ 102,83" in exemplo and "R$ 2,83 de multa e juros" in exemplo, f"{exemplo!r}")
+                         "Exemplo com 10 dias de atraso" in so_textos(t)
+                         and all(valores.get(k) == [v] for k, v in exemplo.items()), f"{valores!r}")
         finally:
             rr.fechar()
     finally:
