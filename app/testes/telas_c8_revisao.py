@@ -31,6 +31,7 @@ from PIL import Image
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
+from telas_d09 import janelinha_no_vao, no_cartao_do_vao  # noqa: E402
 from telas_navegacao_casos import (AGORA, DISPOSITIVO, PEDIDO, PROGRAMA, SENHA, TELA, TITULO_7, Placar,  # noqa: E402
                                    ler, montar_loja, por_fora, xdo)
 import tela_virtual  # noqa: E402
@@ -67,7 +68,8 @@ def pontinhos(r):
 
 def senha_gerente(r):
     if r.esperar(lambda: r.tem("Liberar") or r.tem(PEDIDO), 6):
-        time.sleep(0.6)
+        if not r.esperar(lambda: nav._senha_do_gerente(r.textos())):
+            return
         r.digitar(SENHA["Ana"])
         xdo("key", "Return")
         time.sleep(1.5)
@@ -114,9 +116,19 @@ def a1_m4(placar, fotos):
             xdo("key", "Escape")  # desiste da guia: volta ao Financeiro
             f = r.foto("-4")
             ok("A-1: desistir volta ao Financeiro", r.esperar(lambda: r.pilha() == base, 10), f)
-            ok("A-1: a ficha e a pergunta reabrem", r.esperar(lambda: r.tem("Comissão de Ana · teste")
-                                                             and r.tem("Estornar o pagamento?")), f)
+            # 0.9.20: um vão só. A pergunta volta nele, com o motivo; a ficha espera atrás dela e aparece quando ela fecha.
+            t = r.esperar_vao(lambda t: no_cartao_do_vao(t, "Estornar o pagamento?"))
+            f = r.foto("-4b")
+            ok("A-1: a pergunta reabre no vão", no_cartao_do_vao(t, "Estornar o pagamento?"), f"{f} {janelinha_no_vao(t)}")
             ok("A-1: com o motivo digitado", r.tem("Pago em duplicidade"), f)
+            xdo("key", "Escape")
+            t = r.esperar_vao(lambda t: no_cartao_do_vao(t, "Descartar alterações?"))
+            if not ok("A-1: protege o motivo antes de fechar", no_cartao_do_vao(t, "Descartar alterações?")
+                      and r.tem_igual("Anotar") and r.clicar_ultimo("Descartar"), r.foto("-guarda")):
+                return
+            t = r.esperar_vao(lambda t: no_cartao_do_vao(t, "Comissão de Ana · teste"))
+            ok("A-1: fechada a pergunta, a ficha volta ao vão", no_cartao_do_vao(t, "Comissão de Ana · teste")
+               and not r.tem("Estornar o pagamento?"), f"{r.foto('-5')} {janelinha_no_vao(t)}")
             ok("A-1: nada estornado", estornado() is None)
         finally:
             r.fechar()
@@ -158,7 +170,7 @@ def a2(placar, fotos):
             INSERT INTO sync_referencia (tabela, chave, pai, falta, estado, desde, motivo)
               VALUES ('conta_pagar', '["cp-f9"]', 'pessoa', '["sumiu"]', 'inconsistente', '2026-01-01T00:00:00Z', 'log');""")
         pagos = lambda: ler(pasta, "SELECT COUNT(*) FROM pagamento WHERE conta_pagar_id = 'cp-f9'")[0][0]  # noqa: E731
-        r = placar.abrir(pasta, "TelaFinanceiro", {"secao": "pagar"}, fotos, "a2-caixa")
+        r = placar.abrir(pasta, "TelaFinanceiro", {"secao": "pagar"}, fotos, "a2-caixa", medir_toque=True)
         try:
             r.entrar("Bia")
             senha_gerente(r)
@@ -176,11 +188,16 @@ def a2(placar, fotos):
                       r.esperar(lambda: r.tem_igual("Ver o registro")), r.foto("-1")):
                 return
             r.clicar("Ver o registro")
-            senha_gerente(r)
-            r.esperar(lambda: r.tem(TITULO_7))
-            r.rolar_ate("Aceitar como está")
-            topo(r, "Aceitar como está")
-            r.esperar(lambda: r.tem("Aceitar como está?"))
+            if not nav.autorizar_registro_na_guia(r, ok, "A-2"):
+                return
+            # A guia ainda pode estar deslocando o registro depois da autorização.
+            pronto = r.esperar(lambda: {"TESTE_MOVIMENTO_ATIVO:0", "TESTE_DESTAQUE_ATIVO:1"}
+                               <= {t for _, _, t in r.textos()}, 30)
+            if not ok("A-2: abre a pergunta sobre o registro",
+                      pronto and r.rolar_ate_clicavel("Aceitar como está") and r.clicar_botao_seguro("Aceitar como está")
+                      and r.esperar(lambda: r.tem("Aceitar como está?")),
+                      r.foto("-motivo")):
+                return
             time.sleep(0.5)
             r.digitar("Caixa de origem perdido")
             xdo("key", "Return")
@@ -221,12 +238,9 @@ def m2_m5(placar, fotos):
         try:
             r.entrar("Ana")
             inicio = r.pilha()
-            if not r.tem_igual("Ver caixas"):
-                r.clicar("Atenção: Caixa 2", comeca=True)
-            achou = r.esperar(lambda: r.tem_igual("Ver caixas"))
-            time.sleep(1.2)
-            if ok("M-2: a notificação do caixa oferece Ver caixas", achou, r.foto("-0")):
-                r.clicar("Ver caixas")
+            # 0.9.20: o aviso do caixa é uma pílula no abismo, e o "Ver" dela leva à linha do caixa.
+            clicou = r.clicar_na_pilula("Caixa 2 está desatualizado")
+            if ok("M-2: o aviso do caixa oferece Ver", clicou == "Ver", f"{r.foto('-0')} {clicou}"):
                 r.esperar(lambda: r.tem("Versão dos caixas") and r.pilha() == inicio + 1)
                 time.sleep(2.5)  # o destaque espera a parte assentar
                 f = r.foto("-1")
@@ -235,13 +249,17 @@ def m2_m5(placar, fotos):
                 r.esperar(lambda: r.pilha() == inicio)
         finally:
             r.fechar()
-        r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "duplicatas"}, fotos, "m5")
+        r = placar.abrir(pasta, "TelaDuplicatas", {}, fotos, "m5")
         try:
             r.entrar("Ana")
-            r.esperar(lambda: r.rolar_ate("Ver no histórico"))
+            if not ok("M-5: a diferença oferece Ver no histórico", r.rolar_ate("Ver no histórico"), r.foto("-0")):
+                return
             base = r.pilha()
             r.clicar("Ver no histórico")
-            r.esperar(lambda: r.tem("Só o que aconteceu com este registro"))
+            if not ok("M-5: abre o histórico filtrado pelo registro",
+                      r.esperar(lambda: r.pilha() == base + 1 and r.tem("Só o que aconteceu com este registro")),
+                      r.foto("-historico")):
+                return
             xdo("key", "Escape")
             f = r.foto("-1")
             ok("M-5: o Esc no Histórico (vindo de Ver no histórico) volta às Duplicatas, na mesma tela",
@@ -270,18 +288,20 @@ def m7(placar, fotos):
         r = placar.abrir(pasta, "TelaCompra", {"compraId": "cp-m7"}, fotos, "m7")
         try:
             r.entrar("Ana")
-            if not ok("M-7: a compra em rascunho oferece Registrar conferência…",
-                      r.esperar(lambda: r.tem_igual("Registrar conferência…")), r.foto("-0")):
+            if not ok("M-7: a compra em rascunho oferece Registrar conferência",
+                      r.esperar(lambda: r.tem_igual("Registrar conferência")), r.foto("-0")):
                 return
             base = r.pilha()
-            r.clicar("Registrar conferência…")
+            r.clicar("Registrar conferência")
             r.esperar(lambda: r.tem("Conferência no portal da NF-e"))
             time.sleep(0.6)
             r.digitar("135260000012345")  # o protocolo
             xdo("key", "Return")           # a data e hora já vêm preenchidas
             time.sleep(0.4)
             xdo("key", "Return")
-            time.sleep(0.4)
+            if not ok("M-7: o foco chegou à senha do gerente",
+                      r.esperar(lambda: nav._senha_do_gerente(r.textos())), r.foto("-senha")):
+                return
             r.digitar(SENHA["Ana"])
             f = r.foto("-1")
             ok("M-7: a senha digitada aparece como pontinhos (o roteiro a enxerga)", pontinhos(r), f)
@@ -370,15 +390,17 @@ def main():
             sys.exit(f"falta o programa {p}")
     if not os.path.exists(PROGRAMA):
         sys.exit(f"compile antes: cargo build -p rustinho ({PROGRAMA})")
-    aceitas = [":88", ":89", ":91", ":92", ":93"] + [f":{n}" for n in range(60, 75)]
+    aceitas = [":76", ":77", ":88", ":89", ":91", ":92", ":93"] + [f":{n}" for n in range(60, 75)]
     if TELA not in aceitas:
-        sys.exit(f"use RUSTINHO_TELA=:88, :89, :91 a :93 ou :60 a :74 (pedida: {TELA})")
+        sys.exit(f"use RUSTINHO_TELA=:76, :77, :88, :89, :91 a :93 ou :60 a :74 (pedida: {TELA})")
     fotos = sys.argv[1] if len(sys.argv) > 1 else tempfile.mkdtemp(prefix="rustinho-fotos-c8rev-")
     os.makedirs(fotos, exist_ok=True)
     if subprocess.run(["xdpyinfo", "-display", TELA], capture_output=True).returncode == 0:
         sys.exit(f"a tela virtual {TELA} já está em uso")
     xvfb = subprocess.Popen(tela_virtual.xvfb(TELA, "1440x1000x24"), stderr=subprocess.DEVNULL)
     time.sleep(1)
+    if xvfb.poll() is not None:
+        sys.exit(f"a tela virtual {TELA} não abriu")
     placar = Placar()
     try:
         escolhidos = [c for c in os.environ.get("RUSTINHO_CASOS_REVISAO", "").split(",") if c]

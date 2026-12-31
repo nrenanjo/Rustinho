@@ -23,6 +23,8 @@ permissions:
 env:
   QT_VERSAO: "6.8.3"
   RCLONE_VERSAO: "v1.68.2"
+  LAYA_VERSAO: "laya-v1-8000"
+  LAYA_SHA256: "884c7ef635cc757a9a7ea1232937c10f904ce6ab68c913929141c2281d46bdcd"
   RUST_VERSAO: "1.97.0"
   CARGO_TERM_COLOR: always
   # B7 da R4 da 008: o troca::caminhos:: mede tempo; vai no grupo serial (como no validar.yml).
@@ -161,6 +163,10 @@ jobs:
           if ($hash -ne "812BF76CC02C04CF6327F3683F3D5A88E47D36C39DB84C1A745777496BE7D993") { throw "rclone.zip diferente do esperado: $hash" }
           Expand-Archive rclone.zip -DestinationPath rclone-tmp
           Copy-Item (Get-ChildItem rclone-tmp -Recurse -Filter rclone.exe | Select-Object -First 1).FullName dist\
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:LAYA_VERSAO/laya.bin" -OutFile dist\laya.bin
+          $hash = (Get-FileHash dist\laya.bin -Algorithm SHA256).Hash
+          if ($hash -ne $env:LAYA_SHA256) { throw "laya.bin diferente do esperado: $hash" }
+          Copy-Item instalador\laya\LICENCA-LAYA.txt dist\
       - name: Portátil (pasta, isolamento, ZIP)
         shell: pwsh
         run: |
@@ -192,7 +198,8 @@ jobs:
           for ($i = 0; $i -lt 60 -and -not (Test-Path $banco); $i++) { Start-Sleep -Seconds 1 }
           Start-Sleep -Seconds 3
           $vivo = -not $proc.HasExited
-          if ($vivo) { Stop-Process -Id $proc.Id -Force }
+          if (-not $vivo) { throw "O portátil fechou sozinho (código $($proc.ExitCode))." }
+          Stop-Process -Id $proc.Id -Force
           if (-not (Test-Path $banco)) { throw "O portátil não criou o banco em dados\ (o programa abriu? $vivo)" }
           if (Test-Path $instalado) { throw "O portátil criou dados na pasta do Rustinho instalado: $instalado" }
           if (Test-Path $outra) { throw "O portátil usou RUSTINHO_DADOS: $outra" }
@@ -200,6 +207,8 @@ jobs:
           "Isolamento conferido: banco em dados\ da cópia; nada em LOCALAPPDATA\Rustinho nem em RUSTINHO_DADOS." | Out-File -Encoding utf8 saida\isolamento.txt
           $zip = "saida\$nome.zip"
           Compress-Archive -Path $p -DestinationPath $zip -CompressionLevel Optimal
+          python -X utf8 .github/scripts/conferir_portatil.py "$zip"
+          if ($LASTEXITCODE -ne 0) { throw "Falha ao conferir o ZIP portátil" }
           $h = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           "$h  $nome.zip" | Out-File -Encoding ascii "saida\$nome.zip.sha256"
       - name: Instalador (Inno Setup)

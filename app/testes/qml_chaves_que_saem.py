@@ -213,6 +213,29 @@ TestCase {
     // As chaves do Api são o número de cada pedido, que só cresce: nenhuma volta.
     function test_pedidos() {
         const painel = {opened: true, pedidoAperto: 0}
+        let ordem = []
+        function reavaliar() { ordem.push(["conferir", Api.consultasSuspensas, Api.comandoAtivo()]) }
+        function retomar() { ordem.push(["mostrar", Api.consultasSuspensas]) }
+        verify(!!Api.conferirConsultas, "Revalidar as consultas antes de devolver o foco")
+        Api.conferirConsultas.connect(reavaliar)
+        Api.esperaTerminou.connect(retomar)
+        Api.chamarDemorado("x", {}, "", () => {})
+        Api.chamarAperto(painel, "y", {}, () => {})
+        verify(Api.consultasSuspensas)
+        Sistema.terminou(Sistema.numero - 1, '{"ok":true}')
+        verify(Api.consultasSuspensas)
+        compare(ordem, [])
+        Sistema.terminou(Sistema.numero, '{"ok":true}')
+        compare(ordem, [["conferir",true,""],["mostrar",false]])
+        ordem = []
+        Api.chamarDemorado("conta_deixar_de_ser_gerente", {}, "", () => {}, true)
+        verify(Api.consultasSuspensas, "A espera da própria janela também protege a tela de fundo")
+        Api.esperarNaJanela("conta_deixar_de_ser_gerente", "Conferindo")
+        verify(Api.consultasSuspensas && ordem.length === 0)
+        Sistema.terminou(Sistema.numero, '{"ok":true}')
+        compare(ordem, [["conferir",true,""],["mostrar",false]])
+        Api.conferirConsultas.disconnect(reavaliar)
+        Api.esperaTerminou.disconnect(retomar)
         let respostas = 0
         for (let v = 0; v < 20000; ++v) {
             Api.chamarDemorado("x", {}, "", () => ++respostas)
@@ -226,10 +249,12 @@ TestCase {
                 painel.pedidoAperto = 0
             }
             if (v % 1000 === 0)
-                verify(!Api.temOperacaoEmCurso())
+                compare(Api.comandoAtivo(), "")
         }
         compare(respostas, 30000)
-        verify(!Api.temOperacaoEmCurso())
+        compare(Api.comandoAtivo(), "")
+        compare(Object.keys(Api._pendentes), [])
+        compare(Object.keys(Api._apertos), [])
     }
 }
 """

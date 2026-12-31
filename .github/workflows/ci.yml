@@ -84,14 +84,25 @@ jobs:
         run: |
           set -euo pipefail
           python3 .github/scripts/portao.py artefatos
-          mkdir -p versao
+          mkdir versao
           python3 - <<'PY'
           import json, shutil
           m = json.load(open("artefatos/Manifesto/MANIFESTO.json", encoding="utf-8"))
-          for p in m["pacotes"]:
-              shutil.copy(f"artefatos/{p['artefato']}/{p['arquivo']}", "versao/")
-          for f in ("MANIFESTO.json", "SHA256SUMS.txt"):
-              shutil.copy(f"artefatos/Manifesto/{f}", "versao/")
+          pacotes = m["pacotes"]
+          v = m["versao"]["raiz"]
+          if "-" in v:
+              # Versão de teste: só o portátil e o AppImage. O instalador passa pelo mesmo portão, mas não é oferecido.
+              nomes = {"Rustinho-Linux": f"Rustinho-{v}-Linux-x86_64.AppImage",
+                       "Rustinho-Windows": f"Rustinho-{v}-Windows-instalador.exe",
+                       "Rustinho-Windows-portatil": f"Rustinho-{v}-Windows-portatil.zip"}
+              if {p["artefato"]: p["arquivo"] for p in pacotes} != nomes:
+                  raise SystemExit("nomes dos pacotes diferentes dos esperados")
+              pacotes = [p for p in pacotes if p["artefato"] != "Rustinho-Windows"]
+          shutil.copy("artefatos/Manifesto/MANIFESTO.json", "versao/")
+          with open("versao/SHA256SUMS.txt", "w", encoding="utf-8") as somas:
+              for p in pacotes:
+                  shutil.copy(f"artefatos/{p['artefato']}/{p['arquivo']}", "versao/")
+                  somas.write(f"{p['sha256']}  {p['arquivo']}\n")
           PY
           ( cd versao && grep -v -e MANIFESTO.json -e SHA256SUMS.txt <(ls) | while read -r f; do grep -q "  $f\$" SHA256SUMS.txt || { echo "fora do SHA256SUMS: $f"; exit 1; }; done && sha256sum -c SHA256SUMS.txt )
           ls -la versao
@@ -101,7 +112,7 @@ jobs:
           tag_name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
           name: Rustinho ${{ github.ref_name }}${{ contains(github.ref_name, '-') && ' — versão de TESTE (não estável)' || '' }}
-          body_path: artefatos/Manifesto/NOTAS.md
+          body_path: ${{ contains(github.ref_name, '-') && 'instalador/portatil/NOTAS-DA-VERSAO.md' || 'artefatos/Manifesto/NOTAS.md' }}
           draft: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: false

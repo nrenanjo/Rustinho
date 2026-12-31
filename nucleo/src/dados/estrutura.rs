@@ -78,7 +78,56 @@ pub(crate) const MIGRACOES: &[&str] = &[
     include_str!("../migracoes/0046_precos_na_troca.sql"),
     include_str!("../migracoes/0047_avisos_e_rascunhos.sql"),
     include_str!("../migracoes/0048_uso_das_contas.sql"),
+    include_str!("../migracoes/0049_devolucao_cheques.sql"),
+    include_str!("../migracoes/0050_senha_usuario.sql"),
+    include_str!("../migracoes/0051_nomes_usuario.sql"),
+    include_str!("../migracoes/0052_vinculo_usuario.sql"),
+    include_str!("../migracoes/0053_entregas.sql"),
+    include_str!("../migracoes/0054_repasse.sql"),
+    include_str!("../migracoes/0055_conferencias.sql"),
+    include_str!("../migracoes/0056_laya.sql"),
+    include_str!("../migracoes/0057_taxa_usuario.sql"),
 ];
+
+/// Nos testes: o mesmo banco, na estrutura `n` de verdade (a das migrações até ela), com o que cabe nela.
+#[cfg(test)]
+pub(crate) fn refazer_na_estrutura(caminho: &Path, n: usize) {
+    let novo = caminho.with_extension("na-estrutura-antiga");
+    let mut c = Connection::open(&novo).unwrap();
+    registrar_funcoes(&c).unwrap();
+    migrar_ate(&mut c, n).unwrap();
+    c.pragma_update(None, "foreign_keys", false).unwrap();
+    c.execute("ATTACH ?1 AS atual", [caminho.to_str().unwrap()]).unwrap();
+    let ler = |sql: &str| -> Vec<(String, String)> {
+        let mut l = c.prepare(sql).unwrap();
+        let linhas = l.query_map([], |l| Ok((l.get(0)?, l.get(1)?))).unwrap();
+        linhas.collect::<Result<_, _>>().unwrap()
+    };
+    // Sem os gatilhos, que registrariam a cópia como mudança; eles voltam no fim.
+    let gatilhos = ler("SELECT name, sql FROM main.sqlite_master WHERE type='trigger'");
+    for (nome, _) in &gatilhos {
+        c.execute_batch(&format!("DROP TRIGGER main.\"{nome}\"")).unwrap();
+    }
+    let tabelas = ler("SELECT name, (SELECT group_concat('\"'||a.name||'\"') FROM pragma_table_info(m.name,'main') a
+                                      JOIN pragma_table_info(m.name,'atual') b ON b.name=a.name)
+                         FROM main.sqlite_master m WHERE type='table' AND name NOT LIKE 'sqlite_%'
+                          AND name IN (SELECT name FROM atual.sqlite_master WHERE type='table')");
+    for (nome, colunas) in &tabelas {
+        c.execute_batch(&format!(
+            "DELETE FROM main.\"{nome}\"; INSERT INTO main.\"{nome}\" ({colunas}) SELECT {colunas} FROM atual.\"{nome}\""
+        ))
+        .unwrap();
+    }
+    for (_, sql) in &gatilhos {
+        c.execute_batch(sql).unwrap();
+    }
+    c.execute_batch("DETACH atual").unwrap();
+    c.close().unwrap();
+    for sobra in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{sobra}", caminho.display()));
+    }
+    std::fs::rename(&novo, caminho).unwrap();
+}
 
 /// 010 (M-30, doc 23 v15 §4.1): a primeira estrutura da 0.9.19 Beta. Um banco de estrutura anterior **com dados** (algum
 /// usuário) é recusado antes de qualquer migração: a Beta é só para lojas novas e não converte lojas antigas. Sem dados
@@ -132,8 +181,8 @@ pub fn versao_da_estrutura() -> usize {
 /// Índice: a tabela, se é único e as colunas. Visão: a tabela. NÃO o texto do
 /// CREATE, que versões diferentes do SQLite reescrevem: um banco legítimo,
 /// atualizado ao longo do tempo por Rustinhos antigos, não pode ser recusado
-/// por isso. Sem gatilhos: nenhuma migração cria gatilho (o programa os cria
-/// ao abrir, `sync::criar_gatilhos`).
+/// por isso. A comparação não inclui os gatilhos da troca criados ao abrir
+/// nem os de situação de orçamento da estrutura 0055.
 type Forma = BTreeMap<(String, String), String>;
 
 fn forma(conn: &Connection) -> Resultado<Forma> {
@@ -211,6 +260,17 @@ fn diferencas_de_forma(esperada: &Forma, real: &Forma) -> Vec<String> {
     d
 }
 
+/// A estrutura `real` pode ser uma versão seguinte da `esperada`: cada tabela continua lá, com todas as colunas que tinha.
+/// Uma versão nova acrescenta colunas e troca índices; por isso não se exige a forma igual.
+fn continua(esperada: &Forma, real: &Forma) -> bool {
+    esperada.iter().filter(|((tipo, _), _)| tipo == "table").all(|(chave, colunas)| {
+        real.get(chave).is_some_and(|r| {
+            let tem: std::collections::HashSet<&str> = r.split(';').collect();
+            colunas.split(';').all(|c| tem.contains(c))
+        })
+    })
+}
+
 /// O que a tela mostra quando o banco não é desta linha de versões.
 pub const TEXTO_OUTRA_LINHA: &str = "Este banco de dados não é de uma versão do Rustinho que este programa \
      reconhece (parece de outra linha de versões, como a 0.9.18-dev.3, ou foi mudado fora do Rustinho). Nada foi \
@@ -221,9 +281,9 @@ pub const TEXTO_OUTRA_LINHA: &str = "Este banco de dados não é de uma versão 
 /// número (`user_version`) sozinho não basta: o 24 tem duas estruturas
 /// publicadas (esta linha e a dev.3). Banco da linha dev.3 ou de estrutura
 /// desconhecida é recusado sem nada gravado; o detalhe vai para o registro.
-/// Número maior que o desta versão: se o banco tem tudo o que esta versão
-/// conhece, igual, é de um Rustinho mais novo desta linha ("versão mais
-/// nova"); senão, é de outra linha.
+/// Número maior que o desta versão: se o banco tem todas as tabelas e colunas
+/// que esta versão conhece, é de um Rustinho mais novo desta linha ("versão
+/// mais nova"); senão, é de outra linha.
 pub(crate) fn conferir_linhagem(caminho: &Path) -> Resultado<()> {
     conferir_linhagem_com(caminho, estruturas_antigas_no_teste())
 }
@@ -312,7 +372,7 @@ fn conferir_linhagem_com(caminho: &Path, aceitar_antes_da_beta: bool) -> Resulta
         Ok(k) if (1..=n).contains(&k) => (forma_esperada(k)?, k),
         Ok(k) if k > n => {
             let e = forma_esperada(n)?;
-            if e.iter().all(|(chave, f)| real.get(chave) == Some(f)) {
+            if continua(&e, &real) {
                 return Err(erro_da_versao_mais_nova(&caminho.display().to_string(), v));
             }
             (e, n)
@@ -351,12 +411,55 @@ pub(super) fn conferir_ao_abrir(conn: &Connection, caminho: &Path) -> Option<Str
     conferir_com(conn, caminho, "quick_check")
 }
 
+/// Na estrutura atual, a conferência geral pode informar "ok" mesmo com
+/// defeito na lista de páginas livres. Conferir o esquema explicitamente
+/// também no modo completo e nas cópias, sem dispensar o exame geral.
+fn resultado_da_conferencia(conn: &Connection, pragma: &str) -> rusqlite::Result<String> {
+    // Todas as provas precisam enxergar o mesmo instante, inclusive durante
+    // uma gravação em WAL. Respeitar a transação já aberta por quem chamou.
+    if !conn.is_autocommit() {
+        return conferir_na_leitura(conn, pragma);
+    }
+    let leitura = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Deferred)?;
+    let resultado = conferir_na_leitura(&leitura, pragma)?;
+    leitura.commit()?;
+    Ok(resultado)
+}
+
+fn conferir_na_leitura(conn: &Connection, pragma: &str) -> rusqlite::Result<String> {
+    let geral: String = conn.query_row(&format!("PRAGMA {pragma}"), [], |l| l.get(0))?;
+    if geral != "ok" {
+        return Ok(geral);
+    }
+    let esquema: String = conn.query_row("PRAGMA main.quick_check(sqlite_schema)", [], |l| l.get(0))?;
+    if esquema != "ok" {
+        return Ok(esquema);
+    }
+    // Uma visão na primeira posição pode tornar a prova geral parcial no SQLite.
+    // Para o formato do Rustinho (sem auto_vacuum), cada página é de uma árvore,
+    // está livre ou é reservada ao bloqueio em 1 GiB. Medir na mesma leitura.
+    let soltas: i64 = conn
+        .query_row(
+            "SELECT page_count - freelist_count - usadas - (page_count > 1073741824 / page_size)
+           FROM (SELECT COALESCE(SUM(pageno),0) AS usadas FROM temp.dbstat('main',1))
+           CROSS JOIN pragma_page_count CROSS JOIN pragma_freelist_count
+           CROSS JOIN pragma_page_size CROSS JOIN pragma_auto_vacuum
+          WHERE auto_vacuum = 0",
+            [],
+            |l| l.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    if soltas != 0 {
+        return Ok(format!("Páginas sem referência na conferência do banco ({soltas})"));
+    }
+    Ok(esquema)
+}
+
 /// A conferência (`quick_check` ou `integrity_check`, a completa), anotando o
 /// defeito deste banco (veja `defeito`).
 fn conferir_com(conn: &Connection, caminho: &Path, pragma: &str) -> Option<String> {
-    let r: String = conn
-        .query_row(&format!("PRAGMA {pragma}"), [], |l| l.get(0))
-        .unwrap_or_else(|e| format!("não deu para conferir: {e}"));
+    let r = resultado_da_conferencia(conn, pragma).unwrap_or_else(|e| format!("não deu para conferir: {e}"));
     let mut m = defeitos().lock().unwrap_or_else(|e| e.into_inner());
     if r == "ok" {
         m.remove(caminho);
@@ -392,7 +495,7 @@ pub fn defeito(caminho: &Path) -> Option<String> {
 
 /// Confere a integridade de uma conexão (`quick_check`). Erro com o resumo.
 pub fn conferir_integridade(conn: &Connection) -> Resultado<()> {
-    let r: String = conn.query_row("PRAGMA quick_check", [], |l| l.get(0))?;
+    let r = resultado_da_conferencia(conn, "quick_check")?;
     if r == "ok" {
         Ok(())
     } else {
@@ -412,11 +515,28 @@ pub fn registrar_funcoes(conn: &Connection) -> Resultado<()> {
         let t: Option<String> = ctx.get(0)?;
         Ok(t.map(|t| crate::texto::normalizar(&t)).unwrap_or_default())
     })?;
+    // A entrega da ordem preserva os acentos e ignora espaços e maiúsculas.
+    // O lower do SQLite só converte as letras ASCII.
+    conn.create_scalar_function("rustinho_nome_avulso", 1, deterministica, |ctx| {
+        Ok(crate::texto::limpar(&ctx.get::<String>(0)?).to_lowercase())
+    })?;
     // 016 (T035, D11): o código e a descrição na forma compacta, os mesmos de `texto::compactar` (a coluna
     // "pendentes" de Compras e o filtro "Prontas para lançar" usam o estado efetivo dos itens, como `itens_banco`).
     conn.create_scalar_function("rustinho_compactar", 1, deterministica, |ctx| {
         let t: Option<String> = ctx.get(0)?;
         Ok(t.map(|t| crate::texto::compactar(&t)).unwrap_or_default())
+    })?;
+    // A lista de compras e o Painel seguem a mesma regra da nota aberta.
+    conn.create_scalar_function("rustinho_conserto", 1, deterministica, |ctx| {
+        Ok(crate::compras::cfop::conserto(&ctx.get::<String>(0)?))
+    })?;
+    // O índice guarda a grafia da ficha. Expandir só a chave procurada nas buscas pontuais.
+    conn.create_scalar_function("rustinho_formas_gtin", 1, deterministica, |ctx| {
+        let codigo: String = ctx.get(0)?;
+        Ok(serde_json::json!(crate::gtin::formas(&codigo)).to_string())
+    })?;
+    conn.create_scalar_function("rustinho_chave_gtin", 1, deterministica, |ctx| {
+        Ok(crate::gtin::chave(&ctx.get::<String>(0)?))
     })?;
     conn.create_scalar_function("rustinho_id", 0, FunctionFlags::SQLITE_UTF8, |_| Ok(tempo::novo_id()))?;
     // PEND-39 (7.5): um número desta conexão, nunca repetido enquanto o
@@ -719,6 +839,17 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
         (47, "table", "trabalho_motivo"),
         // 0048: o uso das contas de operador.
         (48, "table", "conta_uso"),
+        (49, "index", "cheque_da_devolucao"),
+        (49, "index", "parcela_da_devolucao"),
+        (49, "index", "auditoria_recentes"),
+        (55, "table", "repasse_desfeito"),
+        (55, "table", "escolha_deposito"),
+        (55, "table", "escolha_estorno"),
+        (55, "table", "ordem_acerto"),
+        (55, "table", "escolha_acerto"),
+        (55, "table", "repasse_cheque"),
+        // 0056 (025): o que o Laya aprende com o uso.
+        (56, "table", "laya_escolha"),
     ];
     for (desde, tipo, nome) in objetos {
         if v < *desde {
@@ -791,6 +922,53 @@ pub(crate) fn conferir_estrutura(conn: &Connection) -> Resultado<()> {
                 )));
             }
         }
+    }
+    if v >= 55 {
+        conn.prepare("SELECT retorno_carteira,caixa_repasse,uso_repasse FROM cheque LIMIT 0")?;
+        conn.prepare("SELECT escolha_deposito_id,antes_da_escolha FROM pagamento LIMIT 0")?;
+        conn.prepare("SELECT id FROM escolha_deposito_anulada LIMIT 0")?;
+        conn.prepare("SELECT escolha_deposito_id FROM movimento_conta LIMIT 0")?;
+        conn.prepare("SELECT vendas_antes_da_troca FROM ordem_servico LIMIT 0")?;
+        conn.prepare("SELECT produto_id,id FROM contagem_atual LIMIT 0")?;
+        conn.prepare("SELECT cheque_id FROM deposito_a_conferir LIMIT 0")?;
+        conn.prepare("SELECT pagamento_id,entrada_id,destino,valor FROM entrada_estorno_pagamento LIMIT 0")?;
+        conn.prepare("SELECT pagamento_id,entrada_id,usuario_id,data,quando FROM saida_estorno_repetido LIMIT 0")?;
+        conn.prepare("SELECT primeiro,segundo FROM comissao_sobreposta LIMIT 0")?;
+        conn.prepare("SELECT ordem_id,passou,outro_cliente,desconto FROM ordem_entrega_a_mais LIMIT 0")?;
+        conn.prepare(
+            "SELECT id,ordem_id,valor,forma,vale_id,usuario_id,dispositivo,quando,caixa_nome,
+                     situacao,conferido_em,conferido_por,escolha_id FROM ordem_acerto LIMIT 0",
+        )?;
+        conn.prepare("SELECT id,ordem_id,acerto_id,rodada FROM escolha_acerto_anulada LIMIT 0")?;
+        conn.prepare("SELECT id,ordem_id FROM escolha_acerto_incompleta LIMIT 0")?;
+        conn.prepare("SELECT id,acerto_id,decisao,quando,usuario_id,vale_id FROM escolha_acerto_vigente LIMIT 0")?;
+        conn.prepare("SELECT escolha_acerto_id FROM vale LIMIT 0")?;
+    }
+    if v >= 57 {
+        conn.prepare("SELECT comissao_em FROM usuario LIMIT 0")?;
+    }
+    if v >= 54 {
+        conn.prepare("SELECT saldo,fornecedor_id,repasse_id FROM credito_fornecedor LIMIT 0")?;
+    }
+    if v >= 53 {
+        conn.prepare("SELECT base_comissao FROM devolucao_item LIMIT 0")?;
+        conn.prepare("SELECT falta FROM encomenda_saldo LIMIT 0")?;
+        conn.prepare("SELECT id,quantidade FROM ordem_encomenda LIMIT 0")?;
+        conn.prepare("SELECT ordem_id,ordem_entrega,ordem_desconto FROM venda LIMIT 0")?;
+    }
+    if v >= 52 {
+        conn.prepare("SELECT anterior,principal FROM usuario_vinculo LIMIT 0")?;
+    }
+    if v >= 51 {
+        conn.prepare("SELECT nome_origem FROM usuario LIMIT 0")?;
+    }
+    if v >= 50 {
+        conn.prepare("SELECT senha_em FROM usuario LIMIT 0")?;
+    }
+    if v >= 49 {
+        conn.prepare("SELECT devolucao_id FROM cheque LIMIT 0")?;
+        conn.prepare("SELECT cheque, diferenca FROM devolucao LIMIT 0")?;
+        conn.prepare("SELECT devolucao_id FROM conta_receber LIMIT 0")?;
     }
     if v >= 48 {
         conn.prepare("SELECT visto_em FROM conta_uso LIMIT 0")?;

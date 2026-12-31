@@ -16,7 +16,6 @@ Item {
     width: 0
     height: 0
 
-    readonly property var janela: ApplicationWindow.window
     readonly property bool ativo: estado !== ""
 
     property string estado: ""     // "" | "normal" | "fadeOut" | "fadeIn" | "listaFadeOut" | "listaFadeIn"
@@ -61,7 +60,7 @@ Item {
         return Math.max(minY, Math.min(v, maxY))
     }
     function _log(fase, y, extra) {
-        if (!janela || !janela.medirMovimento)
+        if (!ServicosDaTela.medirMovimento)
             return
         const dados = {
             t: Math.round(decorridoMs),
@@ -122,6 +121,14 @@ Item {
         _concluir(true)
     }
 
+    // Mesmo sem destino a resposta vai ao próximo turno. Cancelar ou
+    // substituir a chamada nesse intervalo invalida a resposta anterior.
+    function _terminarSemAlvo(cbFim) {
+        const gen = ++_geracao
+        if (typeof cbFim === "function")
+            Qt.callLater(() => { if (mov && mov._geracao === gen) cbFim(false) })
+    }
+
     function rolarSuave(alvoArea, novoDestinoY, opcoes) {
         const opts = opcoes || {}
         const cbFim = typeof opts.aoTerminar === "function" ? opts.aoTerminar : null
@@ -129,8 +136,7 @@ Item {
         const mesmaArea = ativo && area === alvoArea
         cancelar(true)
         if (!alvoArea || alvoArea.height <= 0) {
-            if (cbFim)
-                Qt.callLater(() => cbFim(false))
+            _terminarSemAlvo(cbFim)
             return
         }
         const [minY, maxY] = _limites(alvoArea)
@@ -183,14 +189,13 @@ Item {
 
     function rolarAteItem(alvoArea, item, folga, cbFim, cbPasso) {
         if (!alvoArea || !item || !alvoArea.contentItem) {
-            if (typeof cbFim === "function")
-                Qt.callLater(() => cbFim(false))
+            _terminarSemAlvo(cbFim)
             return
         }
         const p = item.mapToItem(alvoArea.contentItem, 0, 0)
         const margem = folga !== undefined && folga !== null ? folga : 24
         const topoVisivel = alvoArea.contentY
-        const baseVisivel = topoVisivel + alvoArea.height
+        const baseVisivel = topoVisivel + alvoArea.height - (alvoArea.cobertoEmbaixo || 0)
         const folgaVisivel = Math.min(16, margem)
         if (p.y >= topoVisivel + folgaVisivel && p.y + item.height <= baseVisivel - folgaVisivel) {
             const gen = ++_geracao
@@ -210,8 +215,7 @@ Item {
     function rolarAteIndice(lista, indice, modo, cbFim) {
         const m = modo !== undefined ? modo : ListView.Contain
         if (!lista || indice < 0 || indice >= lista.count) {
-            if (typeof cbFim === "function")
-                Qt.callLater(() => cbFim(false))
+            _terminarSemAlvo(cbFim)
             return
         }
         const item = typeof lista.itemAtIndex === "function" ? lista.itemAtIndex(indice) : null

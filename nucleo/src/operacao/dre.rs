@@ -17,6 +17,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use time::{Date, Duration, Month, Weekday};
 
+use super::rateio::{custo_devolvido, ratear_desconto as ratear, Momento};
 use crate::erro::{Erro, Resultado};
 use crate::{auditoria, config, fiscal, numeros, tempo};
 
@@ -109,6 +110,7 @@ fn nome_linha(id: &str) -> &'static str {
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Periodo {
+    pub dias: i64,
     pub tipo: String,
     pub de: String,
     pub ate: String,
@@ -165,7 +167,15 @@ fn dia_no_mes(mes: Date, dia: u8) -> Date {
 }
 
 fn periodo(tipo: &str, de: Date, ate: Date, rotulo: String, parcial: bool, mensais: bool) -> Periodo {
-    Periodo { tipo: tipo.into(), de: iso(de), ate: iso(ate), rotulo, parcial, mensais }
+    Periodo {
+        dias: (ate - de).whole_days() + 1,
+        tipo: tipo.into(),
+        de: iso(de),
+        ate: iso(ate),
+        rotulo,
+        parcial,
+        mensais,
+    }
 }
 
 fn rotulo_intervalo(de: Date, ate: Date) -> String {
@@ -315,11 +325,13 @@ struct Lanc {
     fornecedor: String,
     /// Conta sem competência (usado o mês do vencimento).
     sem_competencia: bool,
+    entrada_sem_classificacao: bool,
 }
 
 /// Peça vendida sem custo no cadastro: a receita dela fica separada.
 #[derive(Debug, Clone)]
 struct SemCusto {
+    produto_id: String,
     data: String,
     descricao: String,
     receita: i64,
@@ -388,8 +400,10 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
     {
         let mut c = conn.prepare(&format!(
             "SELECT v.id, v.numero, v.caixa_nome, date(v.criado_em, 'localtime'), vi.descricao, vi.quantidade, vi.custo,
-                    vi.total, vi.produto_id IS NOT NULL AND COALESCE(p.tipo, 'produto') <> 'servico'
+                    vi.total, vi.produto_id IS NOT NULL AND COALESCE(p.tipo, 'produto') <> 'servico',
+                    COALESCE(raiz.raiz, vi.produto_id, '')
                FROM venda_item vi JOIN venda v ON v.id = vi.venda_id LEFT JOIN produto p ON p.id = vi.produto_id
+               LEFT JOIN peca_raiz raiz ON raiz.produto_id = vi.produto_id
               WHERE v.tipo = 'venda' AND v.situacao IN ('concluida', 'cancelada') AND v.criado_em >= ?3
                 AND date(v.criado_em, 'localtime') BETWEEN ?1 AND ?2 AND {filtro_v}"
         ))?;
@@ -404,10 +418,11 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
                 r.get::<_, i64>(6)?,
                 r.get::<_, i64>(7)?,
                 r.get::<_, bool>(8)?,
+                r.get::<_, String>(9)?,
             ))
         })?;
         for x in linhas {
-            let (id, numero, caixa, dia, item, q, custo, total, peca) = x?;
+            let (id, numero, caixa, dia, item, q, custo, total, peca, produto_id) = x?;
             if !peca {
                 continue;
             }
@@ -416,6 +431,7 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
                 l.lancs.push(lanc("cmv", custo_total(custo, q), &dia, &d, "venda", &id));
             } else {
                 l.sem_custo.push(SemCusto {
+                    produto_id,
                     data: dia,
                     descricao: format!("Venda {numero} · {caixa} · {item}"),
                     receita: total,
@@ -484,6 +500,48 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
         }
     }
 
+    // A diferença é da ordem inteira e não pertence a um vendedor.
+    if vendedor.is_none() {
+        let mut c = conn.prepare(
+            "SELECT a.ordem_id,o.numero,date(a.quando,'localtime'),a.valor,'devolvido'
+             FROM ordem_acerto a JOIN ordem_servico o ON o.id=a.ordem_id
+             WHERE a.quando>=?3 AND date(a.quando,'localtime') BETWEEN ?1 AND ?2
+             UNION ALL SELECT a.ordem_id,o.numero,date(a.conferido_em,'localtime'),-a.valor,a.situacao
+             FROM ordem_acerto a JOIN ordem_servico o ON o.id=a.ordem_id
+             WHERE a.conferido_em>=?3 AND date(a.conferido_em,'localtime') BETWEEN ?1 AND ?2",
+        )?;
+        let mut linhas = c.query(params![de, ate, desde])?;
+        while let Some(linha) = linhas.next()? {
+            let numero: i64 = linha.get(1)?;
+            let id: String = linha.get(0)?;
+            let dia: String = linha.get(2)?;
+            let valor: i64 = linha.get(3)?;
+            let motivo = match linha.get::<_, String>(4)?.as_str() {
+                "perda" => {
+                    l.lancs.push(lanc(
+                        "outras_despesas",
+                        -valor,
+                        &dia,
+                        &format!("Perda por devolução repetida na ordem nº {numero}"),
+                        "ordem_servico",
+                        &id,
+                    ));
+                    "Devolução reclassificada como perda"
+                }
+                "estornado" => "Estorno da devolução repetida",
+                _ => "Diferença devolvida",
+            };
+            l.lancs.push(lanc(
+                "devolucoes",
+                valor,
+                &dia,
+                &format!("{motivo} na ordem nº {numero}"),
+                "ordem_servico",
+                &id,
+            ));
+        }
+    }
+
     // Devoluções (data da devolução) e devoluções desfeitas (data em que foram desfeitas).
     for (coluna, sinal, sufixo) in [("criado_em", 1_i64, ""), ("cancelado_em", -1_i64, " (desfeita)")] {
         let mut c = conn.prepare(&format!(
@@ -514,7 +572,7 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
         }
         let mut c = conn.prepare(&format!(
             "SELECT d.id, d.numero, d.caixa_nome, date(d.{coluna}, 'localtime'), di.descricao, di.quantidade, di.custo,
-                    di.volta_estoque
+                    CASE WHEN di.volta_estoque THEN di.quantidade ELSE di.da_encomenda END, di.id
                FROM devolucao_item di JOIN devolucao d ON d.id = di.devolucao_id JOIN venda v ON v.id = d.venda_id
               WHERE d.{coluna} IS NOT NULL AND d.{coluna} >= ?3 AND date(d.{coluna}, 'localtime') BETWEEN ?1 AND ?2
                 AND {filtro_v} AND di.custo > 0"
@@ -528,22 +586,24 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, i64>(6)?,
-                r.get::<_, bool>(7)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, String>(8)?,
             ))
         })?;
         for x in linhas {
-            let (id, numero, caixa, dia, item, q, custo, volta) = x?;
-            if volta {
+            let (id, numero, caixa, dia, item, q, custo, reposta, linha) = x?;
+            let momento = if sinal > 0 { Momento::Devolucao } else { Momento::Estorno };
+            let (volta, perda) = custo_devolvido(conn, &linha, custo, q, reposta, momento)?;
+            l.perda_defeito += sinal * perda;
+            if reposta > 0 {
                 l.lancs.push(lanc(
                     "cmv",
-                    -sinal * custo_total(custo, q),
+                    -sinal * volta,
                     &dia,
                     &format!("Devolução {numero} · {caixa} · {item} (voltou ao estoque){sufixo}"),
                     "devolucao",
                     &id,
                 ));
-            } else {
-                l.perda_defeito += sinal * custo_total(custo, q);
             }
         }
     }
@@ -617,11 +677,16 @@ fn ler(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> Result
         for x in linhas {
             let (id, dia, valor, descricao, grupo, categoria, conta) = x?;
             let (linha, receita) = linha_do_grupo(grupo.as_deref());
+            // Preserva o movimento no extrato e no detalhe, sem transformar
+            // uma entrada sem classificação em despesa negativa.
+            let sem_grupo = valor > 0 && linha == "sem_classificacao";
+            let linha = if sem_grupo { "fora" } else { linha };
             // valor > 0 entrou; < 0 saiu.
             let v = if receita { valor } else { -valor };
             let d =
                 if descricao.is_empty() { format!("Movimento · {conta}") } else { format!("{descricao} · {conta}") };
             let mut x = lanc(linha, v, &dia, &d, "movimento", &id);
+            x.entrada_sem_classificacao = sem_grupo;
             x.categoria = if categoria.is_empty() { "Sem categoria".into() } else { categoria };
             l.lancs.push(x);
         }
@@ -727,6 +792,7 @@ fn lanc(linha: &'static str, valor: i64, dia: &str, descricao: &str, origem: &'s
         categoria: String::new(),
         fornecedor: String::new(),
         sem_competencia: false,
+        entrada_sem_classificacao: false,
     }
 }
 
@@ -939,6 +1005,21 @@ fn apurar(conn: &Connection, lido: Lido, p: &Periodo, hoje: &str, vendedor: bool
             valor: dinheiro(n.receita_sem_custo),
         });
     }
+    let entradas: Vec<_> = incluidos.iter().filter(|l| l.entrada_sem_classificacao).collect();
+    if !entradas.is_empty() {
+        let valor = dinheiro(numeros::saturar(entradas.iter().map(|l| -i128::from(l.valor)).sum()));
+        let texto = if entradas.len() == 1 {
+            format!("Uma entrada de R$ {valor} ficou fora do resultado. Confira a categoria e classifique a entrada.")
+        } else {
+            format!("{} entradas de R$ {valor} ao todo ficaram fora do resultado. Confira as categorias e classifique as entradas.", entradas.len())
+        };
+        pend.push(Pendencia {
+            codigo: "entrada_sem_classificacao".into(),
+            texto,
+            quantidade: entradas.len() as i64,
+            valor,
+        });
+    }
     let sem_class: Vec<&Lanc> = incluidos.iter().filter(|l| l.linha == "sem_classificacao").collect();
     if !sem_class.is_empty() {
         let v: i64 = sem_class.iter().map(|l| l.valor).sum();
@@ -1061,9 +1142,14 @@ fn comercial(conn: &Connection, de: &str, ate: &str, vendedor: Option<&str>) -> 
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let (dev, dev_valor): (i64, i64) = conn.query_row(
-        "SELECT COUNT(*), COALESCE(SUM(d.valor), 0) FROM devolucao d JOIN venda v ON v.id = d.venda_id
+        "SELECT COUNT(*) FILTER (WHERE valor >= 0), COALESCE(SUM(valor), 0) FROM (
+          SELECT d.valor FROM devolucao d JOIN venda v ON v.id = d.venda_id
           WHERE d.cancelado_em IS NULL AND d.criado_em >= ?3 AND date(d.criado_em, 'localtime') BETWEEN ?1 AND ?2
-            AND (?4 = '' OR v.vendedor_id = ?4)",
+            AND (?4 = '' OR v.vendedor_id = ?4)
+          UNION ALL SELECT valor FROM ordem_acerto
+          WHERE ?4='' AND quando>=?3 AND date(quando,'localtime') BETWEEN ?1 AND ?2
+          UNION ALL SELECT -valor FROM ordem_acerto
+          WHERE ?4='' AND conferido_em>=?3 AND date(conferido_em,'localtime') BETWEEN ?1 AND ?2)",
         params![de, ate, desde, vend],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
@@ -1131,6 +1217,7 @@ pub struct Dre {
     pub base: String,
     pub vendedor: String,
     pub linhas: Vec<LinhaDre>,
+    pub curta: Vec<LinhaDre>,
     pub numeros: Numeros,
     pub comparado: Numeros,
     pub variacoes: Vec<Variacao>,
@@ -1287,6 +1374,39 @@ fn montar_linhas(n: &Numeros, incluidos: &[Lanc], vendedor: bool) -> Vec<LinhaDr
         .collect()
 }
 
+// A receita líquida já descontou os tributos. Os juros recebidos, por exemplo,
+// entram em outras receitas e não podem desaparecer do caminho até o resultado.
+fn demonstrativo(n: &Numeros, vendedor: bool, incluidos: &[Lanc]) -> Vec<LinhaDre> {
+    let mut linhas = Vec::new();
+    let mut incluir = |id: &str, nome: &str, v: i64, subtotal: bool| {
+        let base = if matches!(id, "cmv" | "despesas") { v.saturating_neg() } else { v };
+        linhas.push(LinhaDre {
+            id: id.into(),
+            nome: nome.into(),
+            valor: dinheiro(v),
+            v,
+            percentual: texto_pct(pct(base, n.receita_liquida)),
+            subtotal,
+            detalhavel: id == "cmv" && incluidos.iter().any(|l| l.linha == id),
+        });
+    };
+    incluir("receita_liquida", "Receita líquida", n.receita_liquida, false);
+    incluir("cmv", "Custo das mercadorias", n.cmv.saturating_neg(), false);
+    incluir("lucro_bruto", "Lucro bruto", n.lucro_bruto, true);
+    if !vendedor {
+        incluir("despesas", "Despesas", n.despesas.saturating_neg(), false);
+        let receitas = numeros::saturar(
+            n.outras_receitas as i128 + n.receitas_financeiras as i128 + n.receitas_nao_operacionais as i128
+                - n.sem_classificacao.min(0) as i128,
+        );
+        if receitas != 0 {
+            incluir("outras_receitas", "Outras receitas", receitas, false);
+        }
+        incluir("resultado", "Resultado gerencial estimado", n.resultado, true);
+    }
+    linhas
+}
+
 /// A DRE do período, com a comparação e as pendências.
 pub fn apurar_dre(conn: &Connection, f: &Filtro) -> Resultado<Dre> {
     let hoje = fiscal::hoje(conn)?;
@@ -1303,7 +1423,7 @@ pub fn apurar_dre(conn: &Connection, f: &Filtro) -> Resultado<Dre> {
         variacao_valor("Vendas líquidas", com.v_vendas, com_b.v_vendas),
         variacao_numero("Quantidade de vendas", com.quantidade, com_b.quantidade),
         variacao_valor(
-            "Ticket médio",
+            "Média por venda",
             if com.quantidade > 0 { com.v_vendas / com.quantidade } else { 0 },
             if com_b.quantidade > 0 { com_b.v_vendas / com_b.quantidade } else { 0 },
         ),
@@ -1377,6 +1497,7 @@ pub fn apurar_dre(conn: &Connection, f: &Filtro) -> Resultado<Dre> {
         margem_bruta: texto_pct(n.margem_bruta),
         margem_contribuicao: texto_pct(n.margem_contribuicao_pct),
         linhas,
+        curta: demonstrativo(n, vend.is_some(), &a.incluidos),
         numeros: a.numeros.clone(),
         comparado: b.numeros.clone(),
         variacoes,
@@ -1399,6 +1520,8 @@ pub fn apurar_dre(conn: &Connection, f: &Filtro) -> Resultado<Dre> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LancamentoTela {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub produto_id: String,
     pub data: String,
     pub descricao: String,
     pub categoria: String,
@@ -1417,11 +1540,7 @@ pub struct Detalhe {
     pub total: String,
     pub quantidade: i64,
     pub itens: Vec<LancamentoTela>,
-    /// Mais lançamentos do que a lista mostra.
-    pub cortado: bool,
 }
-
-const LIMITE_DETALHE: usize = 500;
 
 fn tela_lanc(l: &Lanc) -> LancamentoTela {
     LancamentoTela {
@@ -1434,13 +1553,64 @@ fn tela_lanc(l: &Lanc) -> LancamentoTela {
         fornecedor: l.fornecedor.clone(),
         valor: dinheiro(l.valor),
         origem: l.origem.into(),
+        produto_id: String::new(),
         origem_id: l.origem_id.clone(),
         sem_competencia: l.sem_competencia,
     }
 }
 
 /// Os lançamentos de uma linha (ou "sem_custo": as peças vendidas sem custo).
+fn para_tela(conn: &Connection, lista: Vec<&Lanc>, apenas: Option<&str>) -> Resultado<Vec<LancamentoTela>> {
+    let ocultas = crate::pagar::comissoes_de_outros(conn, apenas)?;
+    let mut pagamentos = std::collections::BTreeSet::new();
+    if let Some(usuario) = apenas {
+        let mut q = conn.prepare_cached(
+            "SELECT p.id FROM pagamento p JOIN comissao_fechamento f
+            ON p.conta_pagar_id=f.conta_pagar_id WHERE f.usuario_id IS NOT ?1 AND f.usuario_id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal=?1) AND (p.juros<>0 OR p.desconto<>0)",
+        )?;
+        for id in q.query_map([usuario], |l| l.get::<_, String>(0))? {
+            pagamentos.insert(id?);
+        }
+    }
+    let mut dias = BTreeMap::<String, i64>::new();
+    let mut mostrar = Vec::new();
+    for l in lista {
+        if l.origem == "pagamento" && pagamentos.contains(&l.origem_id) {
+            *dias.entry(l.data.clone()).or_default() += l.valor;
+            continue;
+        }
+        if l.origem == "conta_pagar" {
+            if let Some(dia) = ocultas.get(&l.origem_id) {
+                *dias.entry(dia.clone()).or_default() += l.valor;
+                continue;
+            }
+        }
+        mostrar.push((l.data.clone(), tela_lanc(l)));
+    }
+    for (dia, v) in dias {
+        mostrar.push((
+            dia.clone(),
+            LancamentoTela {
+                data: fiscal::data_br(&dia),
+                descricao: "Comissões do dia".into(),
+                categoria: "Comissões".into(),
+                fornecedor: String::new(),
+                valor: dinheiro(v),
+                origem: "resumo".into(),
+                produto_id: String::new(),
+                origem_id: String::new(),
+                sem_competencia: false,
+            },
+        ));
+    }
+    mostrar.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(mostrar.into_iter().map(|(_, l)| l).collect())
+}
+
 pub fn detalhe(conn: &Connection, f: &Filtro, linha: &str) -> Resultado<Detalhe> {
+    detalhe_de(conn, f, linha, None)
+}
+fn detalhe_de(conn: &Connection, f: &Filtro, linha: &str, apenas: Option<&str>) -> Resultado<Detalhe> {
     let hoje = fiscal::hoje(conn)?;
     let (p, _) = periodos(&hoje, &f.periodo, &f.de, &f.ate)?;
     let vend = if f.vendedor_id.is_empty() { None } else { Some(f.vendedor_id.as_str()) };
@@ -1454,10 +1624,8 @@ pub fn detalhe(conn: &Connection, f: &Filtro, linha: &str) -> Resultado<Detalhe>
             nome: "Peças vendidas sem custo (receita)".into(),
             total: dinheiro(total),
             quantidade: v.len() as i64,
-            cortado: v.len() > LIMITE_DETALHE,
             itens: v
                 .iter()
-                .take(LIMITE_DETALHE)
                 .map(|x| LancamentoTela {
                     data: fiscal::data_br(&x.data),
                     descricao: x.descricao.clone(),
@@ -1465,10 +1633,23 @@ pub fn detalhe(conn: &Connection, f: &Filtro, linha: &str) -> Resultado<Detalhe>
                     fornecedor: String::new(),
                     valor: dinheiro(x.receita),
                     origem: "venda".into(),
+                    produto_id: x.produto_id.clone(),
                     origem_id: x.venda_id.clone(),
                     sem_competencia: false,
                 })
                 .collect(),
+        });
+    }
+    if linha == "sem_competencia" {
+        let contas: Vec<_> = a.incluidos.iter().filter(|l| l.sem_competencia && l.linha != "fora").collect();
+        let total = numeros::saturar(contas.iter().map(|l| (l.valor as i128).abs()).sum());
+        let itens = para_tela(conn, contas, apenas)?;
+        return Ok(Detalhe {
+            linha: linha.into(),
+            nome: "Contas sem competência".into(),
+            total: dinheiro(total),
+            quantidade: itens.len() as i64,
+            itens,
         });
     }
     if nome_linha(linha).is_empty() && linha != "fora" {
@@ -1477,13 +1658,13 @@ pub fn detalhe(conn: &Connection, f: &Filtro, linha: &str) -> Resultado<Detalhe>
     let mut v: Vec<&Lanc> = a.incluidos.iter().filter(|l| l.linha == linha).collect();
     v.sort_by(|x, y| x.data.cmp(&y.data).then_with(|| x.descricao.cmp(&y.descricao)));
     let total = somar_linha(&a.incluidos, linha);
+    let v = para_tela(conn, v, apenas)?;
     Ok(Detalhe {
         linha: linha.into(),
         nome: if linha == "fora" { "Fora do resultado".into() } else { nome_linha(linha).into() },
         total: dinheiro(total),
         quantidade: v.len() as i64,
-        cortado: v.len() > LIMITE_DETALHE,
-        itens: v.into_iter().take(LIMITE_DETALHE).map(tela_lanc).collect(),
+        itens: v,
     })
 }
 
@@ -1494,6 +1675,7 @@ pub fn detalhe(conn: &Connection, f: &Filtro, linha: &str) -> Resultado<Detalhe>
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DespesaCategoria {
+    pub percentual: String,
     pub categoria: String,
     pub grupo: String,
     pub valor: String,
@@ -1505,7 +1687,9 @@ pub struct DespesaCategoria {
 #[serde(rename_all = "camelCase")]
 pub struct Despesas {
     pub total: String,
+    pub total_filtrado: String,
     pub categorias: Vec<DespesaCategoria>,
+    pub quantidade: i64,
     pub lancamentos: Vec<LancamentoTela>,
 }
 
@@ -1522,6 +1706,20 @@ const LINHAS_DESPESA: &[&str] = &[
 /// Despesas (e tributos) do período por categoria, com os lançamentos.
 /// `categoria` vazia = todas.
 pub fn despesas(conn: &Connection, f: &Filtro, categoria: &str) -> Resultado<Despesas> {
+    despesas_de(conn, f, categoria, "", None)
+}
+
+fn grupo_despesa(l: &Lanc) -> &'static str {
+    nome_linha(l.linha).trim_start_matches("(−) ")
+}
+
+fn despesas_de(
+    conn: &Connection,
+    f: &Filtro,
+    categoria: &str,
+    grupo: &str,
+    apenas: Option<&str>,
+) -> Resultado<Despesas> {
     let hoje = fiscal::hoje(conn)?;
     let (p, _) = periodos(&hoje, &f.periodo, &f.de, &f.ate)?;
     let a = apurar(conn, ler(conn, &p.de, &p.ate, None)?, &p, &hoje, false)?;
@@ -1529,14 +1727,16 @@ pub fn despesas(conn: &Connection, f: &Filtro, categoria: &str) -> Resultado<Des
     let mut por: BTreeMap<(String, String), (i64, i64)> = BTreeMap::new();
     for l in &lista {
         let nome = if l.categoria.is_empty() { "Sem categoria".to_string() } else { l.categoria.clone() };
-        let e = por.entry((nome, nome_linha(l.linha).trim_start_matches("(−) ").to_string())).or_insert((0, 0));
+        let e = por.entry((nome, grupo_despesa(l).to_string())).or_insert((0, 0));
         e.0 += l.valor;
         e.1 += 1;
     }
+    let total: i64 = lista.iter().map(|l| l.valor).sum();
     let maior = por.values().map(|x| x.0).max().unwrap_or(0);
     let mut categorias: Vec<DespesaCategoria> = por
         .into_iter()
         .map(|((categoria, grupo), (v, q))| DespesaCategoria {
+            percentual: texto_pct(pct(v, total)),
             categoria,
             grupo,
             valor: dinheiro(v),
@@ -1545,18 +1745,23 @@ pub fn despesas(conn: &Connection, f: &Filtro, categoria: &str) -> Resultado<Des
         })
         .collect();
     categorias.sort_by(|x, y| y.parte.partial_cmp(&x.parte).unwrap_or(std::cmp::Ordering::Equal));
-    let total: i64 = lista.iter().map(|l| l.valor).sum();
     let mut filtrados: Vec<&Lanc> = lista
         .into_iter()
         .filter(|l| {
-            categoria.is_empty() || l.categoria == categoria || (categoria == "Sem categoria" && l.categoria.is_empty())
+            let nome = if l.categoria.is_empty() { "Sem categoria" } else { &l.categoria };
+            (categoria.is_empty() || nome == categoria) && (grupo.is_empty() || grupo_despesa(l) == grupo)
         })
         .collect();
     filtrados.sort_by(|x, y| x.data.cmp(&y.data));
+    let total_filtrado = filtrados.iter().map(|l| l.valor).sum();
+    // Contar depois de agrupar as comissões protegidas.
+    let linhas = para_tela(conn, filtrados, apenas)?;
     Ok(Despesas {
         total: dinheiro(total),
+        total_filtrado: dinheiro(total_filtrado),
         categorias,
-        lancamentos: filtrados.into_iter().take(LIMITE_DETALHE).map(tela_lanc).collect(),
+        quantidade: linhas.len() as i64,
+        lancamentos: linhas,
     })
 }
 
@@ -1567,7 +1772,10 @@ pub fn despesas(conn: &Connection, f: &Filtro, categoria: &str) -> Resultado<Des
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Produto {
+    pub produto_id: String,
+    pub unidade: String,
     pub nome: String,
+    pub parte: f64,
     pub quantidade: String,
     pub receita: String,
     pub lucro: String,
@@ -1604,7 +1812,10 @@ pub struct Vendedor {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Indicadores {
+    pub comercial: Comercial,
+    pub sem_custo: Vec<Produto>,
     pub periodo: Periodo,
+    pub devolucoes_pecas: Vec<DevolucaoPeca>,
     pub por_quantidade: Vec<Produto>,
     pub por_receita: Vec<Produto>,
     pub por_lucro: Vec<Produto>,
@@ -1615,35 +1826,67 @@ pub struct Indicadores {
 }
 
 #[derive(Default)]
-struct Acumulado {
-    nome: String,
-    q: i64,
+pub(super) struct Acumulado {
+    pub nome: String,
+    pub unidade: String,
+    pub q: i64,
+    pub receita: i64,
+    devolvido: i64,
+    q_devolvida: i64,
+    cmv: i64,
+    sem_custo: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DevolucaoPeca {
+    pub nome: String,
+    pub unidade: String,
+    pub quantidade: String,
+    pub valor: String,
+    pub saldo: String,
+}
+
+pub(super) struct MovimentoItens {
+    pub produtos: HashMap<String, Acumulado>,
+    vendedores: HashMap<String, PorVendedor>,
+}
+
+struct PorVendedor {
+    vendas: std::collections::HashSet<String>,
     receita: i64,
     cmv: i64,
     sem_custo: bool,
 }
 
-/// Rateio do desconto geral da venda pelo total de cada item (o que sobra do
-/// arredondamento fica no último item).
-fn ratear(desconto: i64, totais: &[i64]) -> Vec<i64> {
-    let soma: i128 = totais.iter().map(|t| *t as i128).sum();
-    if desconto == 0 || soma <= 0 {
-        return vec![0; totais.len()];
+impl MovimentoItens {
+    pub fn devolucoes(&self, busca: &str) -> Vec<DevolucaoPeca> {
+        let mut lista: Vec<_> = self
+            .produtos
+            .values()
+            .filter(|a| a.q_devolvida > 0 && (busca.is_empty() || crate::texto::normalizar(&a.nome).contains(busca)))
+            .map(|a| DevolucaoPeca {
+                nome: a.nome.clone(),
+                unidade: a.unidade.clone(),
+                quantidade: numeros::escrever_quantidade(a.q_devolvida),
+                valor: dinheiro(a.devolvido),
+                saldo: dinheiro(a.receita),
+            })
+            .collect();
+        lista.sort_by(|a, b| a.nome.cmp(&b.nome));
+        lista
     }
-    let mut partes: Vec<i64> = totais.iter().map(|t| numeros::saturar(desconto as i128 * *t as i128 / soma)).collect();
-    let resto = desconto - partes.iter().sum::<i64>();
-    if let Some(u) = partes.last_mut() {
-        *u += resto;
-    }
-    partes
 }
 
-/// Rankings de peças e o desempenho dos vendedores.
-pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) -> Resultado<Indicadores> {
-    let hoje = fiscal::hoje(conn)?;
-    let (p, _) = periodos(&hoje, &f.periodo, &f.de, &f.ate)?;
-    let desde = utc_desde(&p.de);
-    let vend = f.vendedor_id.as_str();
+/// Uma mesma leitura do histórico para o Painel e a DRE. A junção altera
+/// apenas o agrupamento. Quantidade, preço e custo continuam sendo os da venda.
+pub(super) fn movimento_itens(
+    conn: &Connection,
+    de: &str,
+    ate: &str,
+    vend: &str,
+    incluir_servicos: bool,
+) -> Resultado<MovimentoItens> {
+    let desde = utc_desde(de);
 
     // Itens das vendas concluídas (não canceladas) do período.
     struct It {
@@ -1651,6 +1894,7 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
         vendedor: String,
         produto: String,
         nome: String,
+        unidade: String,
         q: i64,
         total: i64,
         custo: i64,
@@ -1660,17 +1904,20 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
     let mut desconto_geral: HashMap<String, i64> = HashMap::new();
     {
         let mut c = conn.prepare(
-            "SELECT v.id, COALESCE(v.vendedor_id, ''), COALESCE(vi.produto_id, ''),
+            "SELECT v.id, COALESCE(v.vendedor_id, ''), COALESCE(p.id, vi.produto_id, 'avulso:' || vi.descricao),
                     COALESCE(p.nome, vi.descricao) || CASE WHEN COALESCE(p.marca, '') <> '' THEN ' · ' || p.marca ELSE '' END,
                     vi.quantidade, vi.total, vi.custo,
                     vi.produto_id IS NOT NULL AND COALESCE(p.tipo, 'produto') <> 'servico',
-                    v.desconto - (SELECT COALESCE(SUM(x.desconto), 0) FROM venda_item x WHERE x.venda_id = v.id)
-               FROM venda_item vi JOIN venda v ON v.id = vi.venda_id LEFT JOIN produto p ON p.id = vi.produto_id
+                    v.desconto - (SELECT COALESCE(SUM(x.desconto), 0) FROM venda_item x WHERE x.venda_id = v.id),
+                    COALESCE(p.unidade, vi.unidade)
+               FROM venda_item vi JOIN venda v ON v.id = vi.venda_id
+               LEFT JOIN peca_raiz raiz ON raiz.produto_id=vi.produto_id
+               LEFT JOIN produto p ON p.id=COALESCE(raiz.raiz, vi.produto_id)
               WHERE v.tipo = 'venda' AND v.situacao = 'concluida' AND v.criado_em >= ?3
                 AND date(v.criado_em, 'localtime') BETWEEN ?1 AND ?2 AND (?4 = '' OR v.vendedor_id = ?4)
-              ORDER BY v.id, vi.ordem",
+              ORDER BY v.id, vi.ordem, vi.id",
         )?;
-        let linhas = c.query_map(params![p.de, p.ate, desde, vend], |r| {
+        let linhas = c.query_map(params![de, ate, desde, vend], |r| {
             Ok((
                 It {
                     venda: r.get(0)?,
@@ -1681,6 +1928,7 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
                     total: r.get(5)?,
                     custo: r.get(6)?,
                     peca: r.get(7)?,
+                    unidade: r.get(9)?,
                 },
                 r.get::<_, i64>(8)?,
             ))
@@ -1710,26 +1958,22 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
     }
 
     let mut produtos: HashMap<String, Acumulado> = HashMap::new();
-    struct V {
-        vendas: std::collections::HashSet<String>,
-        receita: i64,
-        cmv: i64,
-        sem_custo: bool,
-    }
-    let mut vendedores: HashMap<String, V> = HashMap::new();
+    let mut vendedores: HashMap<String, PorVendedor> = HashMap::new();
     for (it, liq) in itens.iter().zip(&liquido) {
         let cmv = if it.peca && it.custo > 0 { custo_total(it.custo, it.q) } else { 0 };
         let sem = it.peca && it.custo <= 0;
-        if it.peca {
-            let e = produtos
-                .entry(it.produto.clone())
-                .or_insert_with(|| Acumulado { nome: it.nome.clone(), ..Default::default() });
+        if it.peca || incluir_servicos {
+            let e = produtos.entry(it.produto.clone()).or_insert_with(|| Acumulado {
+                nome: it.nome.clone(),
+                unidade: it.unidade.clone(),
+                ..Default::default()
+            });
             e.q += it.q;
             e.receita += liq;
             e.cmv += cmv;
             e.sem_custo |= sem;
         }
-        let v = vendedores.entry(it.vendedor.clone()).or_insert(V {
+        let v = vendedores.entry(it.vendedor.clone()).or_insert(PorVendedor {
             vendas: Default::default(),
             receita: 0,
             cmv: 0,
@@ -1743,41 +1987,67 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
     // Devoluções do período: tiram quantidade, receita e (se voltou ao estoque) custo.
     {
         let mut c = conn.prepare(
-            "SELECT COALESCE(di.produto_id, ''), di.quantidade, di.valor, di.custo, di.volta_estoque
+            "SELECT COALESCE(p.id,vi.produto_id,'avulso:' || vi.descricao), di.quantidade, di.valor, di.custo,
+                    CASE WHEN di.volta_estoque THEN di.quantidade ELSE di.da_encomenda END,
+                    COALESCE(p.nome,vi.descricao) || CASE WHEN COALESCE(p.marca,'')<>'' THEN ' · ' || p.marca ELSE '' END,
+                    COALESCE(p.unidade,vi.unidade), di.id
                FROM devolucao_item di JOIN devolucao d ON d.id = di.devolucao_id JOIN venda v ON v.id = d.venda_id
+               JOIN venda_item vi ON vi.id=di.venda_item_id
+               LEFT JOIN peca_raiz raiz ON raiz.produto_id=vi.produto_id
+               LEFT JOIN produto p ON p.id=COALESCE(raiz.raiz, vi.produto_id)
               WHERE d.cancelado_em IS NULL AND d.criado_em >= ?3 AND date(d.criado_em, 'localtime') BETWEEN ?1 AND ?2
-                AND (?4 = '' OR v.vendedor_id = ?4) AND di.produto_id IS NOT NULL",
+                AND (?4 = '' OR v.vendedor_id = ?4)
+                AND (?5 OR (vi.produto_id IS NOT NULL AND COALESCE(p.tipo,'produto')<>'servico'))",
         )?;
-        let linhas = c.query_map(params![p.de, p.ate, desde, vend], |r| {
+        let linhas = c.query_map(params![de, ate, desde, vend, incluir_servicos], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, i64>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)?,
-                r.get::<_, bool>(4)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
             ))
         })?;
         for x in linhas {
-            let (pid, q, valor, custo, volta) = x?;
-            if let Some(e) = produtos.get_mut(&pid) {
-                e.q -= q;
-                e.receita -= valor;
-                if volta && custo > 0 {
-                    e.cmv -= custo_total(custo, q);
-                }
+            let (pid, q, valor, custo, reposta, nome, unidade, linha) = x?;
+            let e = produtos.entry(pid).or_insert_with(|| Acumulado { nome, unidade, ..Default::default() });
+            e.q -= q;
+            e.receita -= valor;
+            e.q_devolvida += q;
+            e.devolvido += valor;
+            if reposta > 0 && custo > 0 {
+                e.cmv -= custo_devolvido(conn, &linha, custo, q, reposta, Momento::Vigentes)?.0;
             }
+            e.sem_custo |= custo <= 0;
         }
     }
+    Ok(MovimentoItens { produtos, vendedores })
+}
 
+/// Rankings de peças e o desempenho dos vendedores.
+pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) -> Resultado<Indicadores> {
+    let hoje = fiscal::hoje(conn)?;
+    let (p, _) = periodos(&hoje, &f.periodo, &f.de, &f.ate)?;
+    let desde = utc_desde(&p.de);
+    let vend = f.vendedor_id.as_str();
     let busca_n = crate::texto::normalizar(busca);
+    let movimento = movimento_itens(conn, &p.de, &p.ate, vend, false)?;
+    let devolucoes_pecas = movimento.devolucoes(&busca_n);
+    let MovimentoItens { produtos, vendedores } = movimento;
     let mut lista: Vec<Produto> = produtos
-        .into_values()
-        .filter(|a| busca_n.is_empty() || crate::texto::normalizar(&a.nome).contains(&busca_n))
-        .map(|a| {
+        .into_iter()
+        .filter(|(_, a)| busca_n.is_empty() || crate::texto::normalizar(&a.nome).contains(&busca_n))
+        .map(|(produto_id, a)| {
             let lucro = if a.sem_custo { None } else { Some(a.receita - a.cmv) };
             let margem = lucro.and_then(|l| pct(l, a.receita));
             Produto {
+                produto_id,
+                unidade: a.unidade,
                 nome: a.nome,
+                parte: 0.0,
                 quantidade: numeros::escrever_quantidade(a.q),
                 receita: dinheiro(a.receita),
                 lucro: lucro.map(dinheiro).unwrap_or_else(|| "sem custo".into()),
@@ -1795,8 +2065,16 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
         v.retain(|x| chave(x).is_some());
         v.sort_by_key(|x| std::cmp::Reverse(chave(x).unwrap_or(i64::MIN)));
         v.truncate(limite);
+        // A barra mede a participação em relação ao maior valor desta lista.
+        // Quantidade, dinheiro e margem já estão na unidade certa aqui.
+        if let Some(maior) = v.first().and_then(chave).filter(|m| *m > 0) {
+            for produto in &mut v {
+                produto.parte = chave(produto).unwrap_or(0).max(0) as f64 / maior as f64;
+            }
+        }
         v
     };
+    let sem_custo = lista.iter().filter(|a| a.sem_custo).cloned().collect();
     let por_quantidade = top(lista.clone(), &|x| (x.v_q > 0).then_some(x.v_q));
     let por_receita = top(lista.clone(), &|x| (x.v_receita > 0).then_some(x.v_receita));
     let por_lucro = top(lista.clone(), &|x| x.v_lucro);
@@ -1858,7 +2136,10 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
     }
     saida.sort_by_key(|x| std::cmp::Reverse(x.0));
     Ok(Indicadores {
+        comercial: comercial(conn, &p.de, &p.ate, (!vend.is_empty()).then_some(vend))?,
+        sem_custo,
         periodo: p,
+        devolucoes_pecas,
         por_quantidade,
         por_receita,
         por_lucro,
@@ -1879,6 +2160,7 @@ pub fn indicadores(conn: &Connection, f: &Filtro, busca: &str, limite: usize) ->
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MesSerie {
+    pub parte: f64,
     pub rotulo: String,
     pub mes: String,
     pub vendas: String,
@@ -1931,6 +2213,7 @@ pub fn serie(conn: &Connection) -> Resultado<Vec<MesSerie>> {
         let vazio = matches!(estado, "antes" | "sem_dados");
         let n = &a.numeros;
         saida.push(MesSerie {
+            parte: 0.0,
             rotulo: format!("{}/{:02}", CURTOS[m.month() as usize - 1], m.year() % 100),
             mes: format!("{:04}-{:02}", m.year(), m.month() as u8),
             vendas: if vazio { String::new() } else { dinheiro(com.v_vendas) },
@@ -1942,6 +2225,11 @@ pub fn serie(conn: &Connection) -> Resultado<Vec<MesSerie>> {
             v_vendas: com.v_vendas,
             v_resultado: n.resultado,
         });
+    }
+    if let Some(maior) = saida.iter().map(|m| m.v_vendas).max().filter(|v| *v > 0) {
+        for mes in &mut saida {
+            mes.parte = mes.v_vendas.max(0) as f64 / maior as f64;
+        }
     }
     Ok(saida)
 }
@@ -2419,23 +2707,33 @@ mod comandos {
 
     // DRE gerencial (docs/DRE-gerencial.md)
     fn dre_apurar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let previa = dados.get("preverDatas").and_then(Value::as_bool) == Some(true);
         let d: dre::Filtro = ler(dados)?;
+        if previa {
+            let (periodo, _) = dre::periodos(&crate::fiscal::hoje(p.conn)?, "personalizado", &d.de, &d.ate)?;
+            let vendedor = (!d.vendedor_id.is_empty()).then_some(d.vendedor_id.as_str());
+            let comercial = dre::comercial(p.conn, &periodo.de, &periodo.ate, vendedor)?;
+            return Ok(json!({ "periodo": periodo, "comercial": comercial }));
+        }
         Ok(json!(dre::apurar_dre(p.conn, &d)?))
     }
 
     fn dre_detalhe(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: DreLinha = ler(dados)?;
-        Ok(json!(dre::detalhe(p.conn, &d.filtro, &d.linha)?))
+        let apenas = (!p.pode_ler("resultados_comissoes")?).then_some(p.usuario_id);
+        Ok(json!(dre::detalhe_de(p.conn, &d.filtro, &d.linha, apenas)?))
     }
 
     fn dre_despesas(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: DreLinha = ler(dados)?;
-        Ok(json!(dre::despesas(p.conn, &d.filtro, &d.categoria)?))
+        let apenas = (!p.pode_ler("resultados_comissoes")?).then_some(p.usuario_id);
+        Ok(json!(dre::despesas_de(p.conn, &d.filtro, &d.categoria, &d.grupo, apenas)?))
     }
 
     fn dre_indicadores(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: DreLinha = ler(dados)?;
-        Ok(json!(dre::indicadores(p.conn, &d.filtro, &d.busca, 10)?))
+        let limite = if d.busca.trim().is_empty() { 10 } else { usize::MAX };
+        Ok(json!(dre::indicadores(p.conn, &d.filtro, &d.busca, limite)?))
     }
 
     fn dre_serie(p: &mut Pedido, _dados: Value) -> Resultado<Value> {
@@ -2463,11 +2761,34 @@ mod comandos {
     }
 
     fn dre_meta_salvar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: dre::MetaEntrada = ler(dados)?;
+        let d: dre::MetaEntrada = ler(dados.clone())?;
         let tx = p.conn.transaction()?;
-        dre::salvar_meta(&tx, p.disp, p.usuario_id, &d)?;
+        let op = if dados.get("trabalhoId").is_some() {
+            let t = crate::recuperacao::janelinha_para_salvar(&tx, p.disp, p.usuario_id, "dre_meta_salvar", &dados)?;
+            let e = t.estado;
+            let indice = dre::INDICADORES_META.iter().position(|i| i.0 == d.indicador);
+            if !matches!((e["periodo"].as_u64(), d.periodo.as_str()), (Some(0), "mes") | (Some(1), "semana"))
+                || indice.is_none()
+                || e["indicador"] != json!(indice)
+                || e["vendedorId"] != d.vendedor_id
+                || e["valor"] != d.valor
+            {
+                return Err(crate::erro::Erro::campo("trabalhoId", "Confira o rascunho da meta antes de salvar."));
+            }
+            let chave = dados["chaveOperacao"].as_str().unwrap_or_default().trim();
+            let mut op = crate::operacoes::identificar("dre_meta_salvar", chave, p.usuario_id, &dados);
+            op.resumo = "Meta".into();
+            Some(op)
+        } else {
+            None
+        };
+        let id = dre::salvar_meta(&tx, p.disp, p.usuario_id, &d)?;
+        if let Some(op) = op {
+            crate::operacoes::marcar_rascunho_concluido(&tx, &op, &json!({"id": id}))?;
+        }
+        let resposta = json!(dre::metas(&tx)?);
         tx.commit()?;
-        Ok(json!(dre::metas(p.conn)?))
+        Ok(resposta)
     }
 
     /// Uma linha (ou categoria, ou busca) da DRE, com o período.
@@ -2478,6 +2799,7 @@ mod comandos {
         filtro: dre::Filtro,
         linha: String,
         categoria: String,
+        grupo: String,
         busca: String,
     }
 }

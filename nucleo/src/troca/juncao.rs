@@ -56,10 +56,18 @@ pub fn desistir_da_juncao(conn: &mut Connection) -> Resultado<usize> {
         crate::registro::anotar(&format!(
             "entrada na loja: desistência recusada ({incertos} registros de origem incerta)"
         ));
+        let quais = if incertos == 1 {
+            "1 registro veio de outro caixa e também foi mexido neste computador, e não dá para saber de quem ele é"
+                .into()
+        } else {
+            format!(
+                "{incertos} registros vieram de outro caixa e também foram mexidos neste computador, e não dá para saber \
+                 de quem são"
+            )
+        };
         return Err(Erro::validacao(format!(
-            "Não deu para desfazer a entrada na loja: {incertos} registro(s) vieram de outro caixa e também foram \
-             mexidos neste computador, e não dá para saber de quem são. Nada foi apagado. Chame o suporte para \
-             recuperar este computador antes de criar uma loja nova."
+            "Não deu para desfazer a entrada na loja: {quais}. Nada foi apagado. Chame o suporte para recuperar este \
+             computador antes de criar uma loja nova."
         )));
     }
     let tocados: Vec<(String, String)> = conn
@@ -128,9 +136,7 @@ pub fn desistir_da_juncao(conn: &mut Connection) -> Resultado<usize> {
     // 0.9.19 (protocolo 4): o que a entrada pelo convite deixou da loja também sai —
     // o pino da raiz e o registro de caixas e convites dela. A identidade deste
     // computador (o arquivo, fora do banco) fica: ela é deste computador, não da loja.
-    for t in ["caixa_aprovado", "caixa_retirado", "p4_convite"] {
-        tx.execute(&format!("DELETE FROM {t}"), [])?;
-    }
+    crate::troca::protocolo4::cofre::desfazer_convites_da_entrada(&tx)?;
     tx.execute("DELETE FROM config WHERE chave IN ('p4_raiz', 'p4_convivencia_p3_ate')", [])?;
     // 010 (T006a, P4; §6, E7): a entrada pelo convite da Beta deixou a linha-raiz e o registro da loja (as contas, as
     // aprovações e as retiradas). Saem pela exceção: os gatilhos barram o `DELETE` nessas tabelas fora dela.

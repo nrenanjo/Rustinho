@@ -5,15 +5,19 @@
 
 use super::*;
 
-/// O motor da sincronização: três tarefas em segundo plano (servidor,
-/// anúncio/escuta na rede e puxada periódica). Fica parado enquanto a
+pub(super) const INTERVALO_DA_PUXADA: Duration = Duration::from_secs(4);
+
+/// O motor da sincronização mantém o servidor, o anúncio, a atualização
+/// periódica e o envio imediato de retiradas. Fica parado enquanto a
 /// sincronização estiver desligada nas configurações.
 ///
 /// R-06: as tarefas são guardadas e, ao encerrar, o motor espera todas
 /// terminarem (inclusive os atendimentos em andamento) antes de devolver.
 pub struct Motor {
+    urgente: Arc<AtomicBool>,
     pub(super) parar: Arc<AtomicBool>,
     pub(super) tarefas: Vec<thread::JoinHandle<()>>,
+    radio: Option<radio::Tarefas>,
     /// As portas em uso de verdade (TCP, UDP); 0 = ainda não abriu. Pedir a
     /// porta 0 deixa o sistema escolher uma livre na hora de abrir (testes):
     /// sem intervalo entre reservar e usar.
@@ -72,11 +76,32 @@ pub(super) const DERRUBADA_PELA_FILA: &str =
 pub(super) const DERRUBADA_CALADA: &str = "troca de dados: conexão desligada: não mandou o pedido no prazo";
 
 impl Motor {
+    pub(crate) fn informar_bluetooth(&self, conn: &Connection, pares: &mut [Par]) -> Resultado<()> {
+        let Some(radio) = &self.radio else { return Ok(()) };
+        let confirmados = radio.fila.confirmados();
+        for par in pares {
+            if !par.sincronizado_em.is_empty()
+                && confirmados.contains(&par.dispositivo)
+                && !retirado(conn, &par.dispositivo)?
+            {
+                par.via = "Bluetooth".into();
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn enviar_retirada(&self) {
+        self.urgente.store(true, Ordering::Release);
+    }
+
     /// Pede para parar e espera as tarefas até o prazo. true = todas
     /// terminaram (ninguém mais usa o banco). Pode ser chamado de novo.
     pub fn encerrar(&mut self, prazo: Duration) -> bool {
         self.encerrado = true;
         self.parar.store(true, Ordering::SeqCst);
+        if let Some(radio) = self.radio.take() {
+            self.tarefas.extend(radio.encerrar());
+        }
         let fim = Instant::now() + prazo;
         while self.tarefas.iter().any(|t| !t.is_finished()) && Instant::now() < fim {
             thread::sleep(Duration::from_millis(50));
@@ -118,7 +143,7 @@ impl Motor {
         self.problemas.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// Alguma das tarefas supervisionadas já parou de vez (encerrou a linha de execução)?
+    /// Alguma das tarefas da rede IP já parou de vez?
     pub fn tem_tarefa_terminada(&self) -> bool {
         self.tarefas.iter().any(|t| t.is_finished())
     }
@@ -131,6 +156,39 @@ impl Motor {
     }
 
     pub fn iniciar(caminho: PathBuf, porta_tcp: u16, porta_udp: u16) -> Motor {
+        Self::iniciar_com_bluetooth(caminho, porta_tcp, porta_udp, None)
+    }
+
+    pub(crate) fn tentar_novamente(&mut self, caminho: &Path, tcp: u16, udp: u16) {
+        let paradas = crate::supervisao::situacao(caminho).paradas;
+        crate::supervisao::reiniciar(caminho);
+        if let Some(radio) = &mut self.radio {
+            radio.rearmar(caminho, &paradas);
+        }
+        if self.tem_tarefa_terminada() {
+            // Só a rede IP reinicia. O anúncio continua com o mesmo dono,
+            // mesmo se o recolhimento de um anúncio levar vários segundos.
+            let radio = self.radio.take();
+            self.encerrar(Duration::from_secs(2));
+            if let Some(r) = &radio {
+                r.fila.cancelar();
+            }
+            *self = Self::iniciar_rede(caminho.to_owned(), tcp, udp, radio);
+        }
+    }
+
+    pub fn iniciar_com_bluetooth(
+        caminho: PathBuf,
+        porta_tcp: u16,
+        porta_udp: u16,
+        adaptador: Option<Arc<dyn AdaptadorBluetooth>>,
+    ) -> Motor {
+        let radio = adaptador.map(|a| radio::Tarefas::iniciar(&caminho, a));
+        Self::iniciar_rede(caminho, porta_tcp, porta_udp, radio)
+    }
+
+    fn iniciar_rede(caminho: PathBuf, porta_tcp: u16, porta_udp: u16, radio: Option<radio::Tarefas>) -> Motor {
+        let urgente = Arc::new(AtomicBool::new(false));
         let parar = Arc::new(AtomicBool::new(false));
         let mut tarefas = Vec::new();
         let problemas: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
@@ -341,6 +399,7 @@ impl Motor {
             let escolhidas = escolhidas.clone();
             tarefas.push(crate::supervisao::supervisionar(caminho.clone(), "anuncio", parar_tarefa, move || {
                 let mut socket: Option<UdpSocket> = None;
+                let mut janela = 0;
                 let mut porta_aberta: u16 = 0;
                 let mut ultimo_anuncio = Instant::now() - Duration::from_secs(60);
                 // Está na hora de anunciar. O anúncio leva a porta TCP, que outra tarefa abre: ele espera a porta estar
@@ -402,6 +461,7 @@ impl Motor {
                         s.set_broadcast(true).ok();
                         s.set_read_timeout(Some(Duration::from_millis(250))).ok();
                         ultimo_anuncio = Instant::now() - Duration::from_secs(60);
+                        janela = p4::capacidade_da_fila(&s);
                         socket = Some(s);
                     }
                     let porta_udp = porta_udp_de(&escolhidas);
@@ -445,6 +505,12 @@ impl Motor {
                         ultimo_anuncio = Instant::now();
                         anunciar = false;
                     }
+                    if ctx_p4.is_none() && !p4::motor_pode_ler(&caminho, janela) {
+                        // Só esta escuta espera a fila escoar. O motor continua
+                        // conferindo desligamento, interfaces e contexto da loja.
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
                     if let Ok((n, origem)) = s_udp.recv_from(&mut buf) {
                         // DT-P4-17: anúncio assinado do protocolo 4.
                         if buf[..n].starts_with(crate::troca::protocolo4::anuncio::MAGICA_ANUNCIO) {
@@ -474,8 +540,63 @@ impl Motor {
             }));
         }
 
-        // 3. Puxada: a cada 4 segundos, pede o que há de novo a cada caixa,
-        // pelo melhor caminho de cada um (veja `caminhos::ciclo`).
+        // Uma transferência normal em curso ou outro caixa lento não devem
+        // atrasar o aviso. A tarefa também é aguardada ao encerrar o motor.
+        {
+            let urgente = urgente.clone();
+            let parar = parar.clone();
+            let escolhidas = escolhidas.clone();
+            let banco = caminho.clone();
+            tarefas.push(crate::supervisao::supervisionar(caminho.clone(), "retiradas", parar.clone(), move || {
+                while !parar.load(Ordering::SeqCst) {
+                    if !urgente.swap(false, Ordering::AcqRel) {
+                        thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    let Ok(conn) = abrir_conexao(&banco) else { continue };
+                    let Ok(a) = ajustes(&conn) else { continue };
+                    if !p4::troca_ativa(&conn, &a) {
+                        continue;
+                    }
+                    let digitados = digitados_completos(&a, &parar);
+                    let ambiente = caminhos::Ambiente {
+                        proprio: a.dispositivo.clone(),
+                        interfaces: rede_local::lista_ou_nada(rede_local::listar_para_vpns()),
+                        liberadas: a.interfaces.clone(),
+                        agora_ms: agora_ms(),
+                        orcamento: caminhos::ORCAMENTO,
+                    };
+                    let rotas = {
+                        let _trava = travar();
+                        caminhos::digitar(&conn, &digitados, ambiente.agora_ms)
+                            .and_then(|_| caminhos::rotas_de_retirada(&conn, &ambiente))
+                    };
+                    let Ok(rotas) = rotas else { continue };
+                    let porta = porta_tcp_de(&escolhidas);
+                    let fila = Mutex::new(rotas.into_iter());
+                    thread::scope(|escopo| {
+                        for _ in 0..fila.lock().unwrap_or_else(|e| e.into_inner()).len().min(8) {
+                            escopo.spawn(|| loop {
+                                let Some(grupo) = fila.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                                for endereco in grupo {
+                                    if parar.load(Ordering::SeqCst) {
+                                        return;
+                                    }
+                                    let saida = rede_local::saida_para(ambiente.interfaces.as_deref(), &endereco);
+                                    if puxar_por(&banco, &endereco, porta, Some(&parar), saida.as_ref()).is_ok() {
+                                        break;
+                                    }
+                                }
+                            });
+                        }
+                    });
+                }
+                Ok(())
+            }));
+        }
+        // Uma falha do rádio nunca entra no critério de reinício do IP.
+        let fila = radio.as_ref().map(|r| r.fila.clone());
+        // Puxada periódica pelo melhor caminho de cada caixa.
         {
             let parar = parar.clone();
             let parar_tarefa = parar.clone();
@@ -484,7 +605,10 @@ impl Motor {
                 let mut ultima_limpeza = Instant::now() - Duration::from_secs(50 * 60);
                 let mut ultima_reaplicacao = Instant::now() - Duration::from_secs(60);
                 while !parar.load(Ordering::SeqCst) {
-                    cochilar(&parar, Duration::from_secs(4));
+                    let fim = Instant::now() + INTERVALO_DA_PUXADA;
+                    while !parar.load(Ordering::SeqCst) && Instant::now() < fim {
+                        thread::sleep(Duration::from_millis(50));
+                    }
                     if parar.load(Ordering::SeqCst) {
                         break;
                     }
@@ -527,7 +651,11 @@ impl Motor {
                         }
                     }
                     let Ok(a) = ajustes(&conn) else { continue };
-                    if !p4::troca_ativa(&conn, &a) {
+                    let ativa = p4::troca_ativa(&conn, &a);
+                    if let Some(fila) = &fila {
+                        fila.interromper(ativa);
+                    }
+                    if !ativa {
                         continue;
                     }
                     {
@@ -541,7 +669,7 @@ impl Motor {
                     // desconectado deixa de ser caminho já no ciclo seguinte.
                     let ambiente = caminhos::Ambiente {
                         proprio: a.dispositivo.clone(),
-                        interfaces: rede_local::lista_ou_nada(rede_local::listar()),
+                        interfaces: rede_local::lista_ou_nada(rede_local::listar_para_vpns()),
                         liberadas: a.interfaces.clone(),
                         agora_ms: agora_ms(),
                         orcamento: caminhos::ORCAMENTO,
@@ -549,15 +677,23 @@ impl Motor {
                     let (caminho_banco, parar_ciclo) = (caminho.clone(), parar.clone());
                     let porta_tcp = porta_tcp_de(&escolhidas);
                     let mut puxar = |endereco: &str, saida: Option<&Saida>| {
-                        puxar_por(&caminho_banco, endereco, porta_tcp, Some(&parar_ciclo), saida)
+                        let resposta = puxar_por(&caminho_banco, endereco, porta_tcp, Some(&parar_ciclo), saida)?;
+                        if let Some(fila) = &fila {
+                            fila.atendeu_pela_rede(&resposta.dispositivo);
+                        }
+                        Ok(resposta)
                     };
-                    caminhos::ciclo(&conn, &ambiente, &|| parar.load(Ordering::SeqCst), travar, &mut puxar);
+                    let fim = Instant::now() + ambiente.orcamento;
+                    let r = caminhos::ciclo(&conn, &ambiente, &|| parar.load(Ordering::SeqCst), travar, &mut puxar);
+                    if let Some(fila) = &fila {
+                        fila.agendar(radio::Pedido::novo(&r, ambiente.agora_ms, fim), &parar);
+                    }
                 }
                 Ok(())
             }));
         }
 
-        Motor { parar, tarefas, portas, problemas, encerrado: false }
+        Motor { parar, urgente, tarefas, radio, portas, problemas, encerrado: false }
     }
 }
 

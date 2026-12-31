@@ -9,6 +9,7 @@ use crate::{banco::Banco, usuarios};
 fn loja(com_lucro: bool) -> (Banco, String) {
     let b = Banco::em_memoria().unwrap();
     let c = &b.conn;
+    config::gravar(c, "loja_cnpj", "11444777000161").unwrap();
     let u = usuarios::criar(c, &b.dispositivo, "Maria", "1234", true).unwrap().id;
     usuarios::definir_gerente(c, &u, true).unwrap();
     let lucro = if com_lucro { "numero * 1000" } else { "NULL" };

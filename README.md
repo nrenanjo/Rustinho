@@ -28,8 +28,8 @@ Use a mesma versão em todos os computadores da loja. O Windows desta versão é
 
 1. Nome da loja, nome deste computador (ex.: Caixa 1) e o seu usuário com senha.
 2. Em **Configurações → Loja**, preencha o CNPJ e o estado.
-3. Em **Configurações → Backup**, confira a pasta das cópias (dá para usar um pen drive). O Google Drive volta na versão 0.9.20. As cópias saem sempre trancadas; para restaurar, o Rustinho pede a senha de um gerente ou o código de recuperação de quem criou a loja (use uma senha forte, de 8 ou mais letras e números, e guarde bem a senha e o código).
-4. Outros caixas: na primeira vez, escolha **"Já uso o Rustinho em outro caixa da loja"**. Ele mostra um código; num caixa da loja com a **troca de dados ligada**, o gerente abre **Configurações → Caixas da loja → Aprovar caixa novo**, digita o código e gera o convite, que o caixa novo usa para entrar.
+3. Em **Configurações → Simultaneidade → Backup**, confira a pasta das cópias (dá para usar um pen drive). O Google Drive volta na versão 0.9.20. As cópias saem sempre trancadas; para restaurar, o Rustinho pede a senha de um gerente ou o código de recuperação de quem criou a loja (use uma senha forte, de 8 ou mais letras e números, e guarde bem a senha e o código).
+4. Outros caixas: na primeira vez, escolha **"Já uso o Rustinho em outro caixa da loja"**. Ele mostra um código; num caixa da loja com a **troca de dados ligada**, o gerente abre **Configurações → Simultaneidade → Caixas → Aprovar caixa novo**, digita o código e gera o convite, que o caixa novo usa para entrar.
 
 O [**Manual**](MANUAL.md) explica cada parte.
 

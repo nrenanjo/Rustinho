@@ -35,7 +35,6 @@ FocusScope {
     function aoEsc() { r.sair("Descartar a contagem?", "Você contou o caixa.") }
     RascunhoDaTela {
         id: r
-        janela: ServicosDaTela
         tipo: "caixa"
         temOQueGuardar: () => campoDaTela.text !== "" || (tela.daTela && campo.text !== "")
         retrato: () => ({ tela: campoDaTela.text, janelinha: campo.text })
@@ -147,7 +146,7 @@ TestCase {
         compare(guardas().length, 1)
         compare(guardas()[0].dados.anotar, true)
         compare(guardas()[0].dados.estado.janelinha, "150,00")
-        compare(findChild(w.contentItem, "cartaoDoAviso").texto, "Anotado nos Rascunhos.")
+        compare(w.avisosDoAbismo.texto, "Anotado nos Rascunhos.")
         compare(t.campo.text, "150,00", "nada se apaga ao anotar")
     }
     function test_sair_da_tela_nao_pergunta_de_novo() {
@@ -216,7 +215,7 @@ TestCase {
         passar(300)
         verify(t.painel.opened && naTela(), "a janelinha fechou sem guardar")
         compare(t.campo.text, "150,00")
-        compare(findChild(w.contentItem, "cartaoDoAviso").tipo, "erro")
+        compare(w.avisosDoAbismo.tipo, "erro")
     }
     function test_descartar() {
         t.daTela = true

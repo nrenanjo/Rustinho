@@ -19,9 +19,11 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
   contagens e referências antes do COMMIT.
 - `estrutura::conferir_estrutura` confere o que as migrações recentes deixam, depois de atualizar um
   banco antigo.
-- **Nenhuma migração cria gatilho.** Os gatilhos `sync_*` são criados pelo programa ao abrir
-  (`sync::criar_gatilhos`). A abertura compara os que estão no banco com os que o programa geraria e grava só o que
-  falta ou mudou, numa transação só (`dados::gatilhos`); quando nada mudou, não grava nada.
+- **Nenhuma migração cria gatilho, com uma única exceção.** Os gatilhos `sync_*` são criados pelo programa ao abrir
+  (`sync::criar_gatilhos`). A exceção são os dois da 0055 (`orcamento_apos_chegada` e `orcamento_apos_mudanca`), que o
+  programa lê da própria migração e também confere e repõe ao abrir (`dados::gatilhos::dos_orcamentos`). A abertura
+  compara os que estão no banco com os que o programa geraria e grava só o que falta ou mudou, numa transação só
+  (`dados::gatilhos`); quando nada mudou, não grava nada.
 
 ## 2. Migrações publicadas desta linha
 
@@ -75,6 +77,15 @@ AUD33-N01; decisões DP-47 revista e DP-50). Atualize este documento a cada migr
 | 0046 | `0046_precos_na_troca.sql` | 0.9.20 Beta (peças e preços, etapa B): a `alteracao` ganha `precedencia` (qual versão do preço de uma peça vale mais: `geracao * 2 + protegido`, nunca menor do que a da versão anterior; 0 nas outras tabelas), `grupo_posicao` e `grupo_total` (a mudança de preços que os outros caixas só aplicam inteira). **Recria** a `sync_pendencia` (primeira linha `sem_chaves_estrangeiras`), porque o `estado` passa a aceitar `esperando`, e acrescenta as três colunas e o `esquema` em que a alteração chegou. O que já estava guardado fica igual, com `esquema` 0: ao abrir, o Rustinho pede de novo aos outros caixas, porque a cópia de antes não tem as colunas novas. A partir dela, a troca de dados só acontece entre computadores com a mesma estrutura do banco. Teste: `troca::sync::testes_precos_na_troca`. | Recria uma tabela, sem perder linhas |
 | 0047 | 0047_avisos_e_rascunhos.sql | 024 T004 e T005: `aviso_dispensado` (o aviso que cada pessoa dispensou, por computador, com a ocorrência, o grau e a hora) e `trabalho_motivo` (o motivo do descarte escrito e ainda não confirmado, preso ao rascunho e a quem escreveu; sai junto com o rascunho por um gatilho do `sync::criar_gatilhos`, sem chave estrangeira, porque a troca grava com elas desligadas). Os caixas que já tinham entrado na loja contam como vistos. Teste: `nucleo/tests/avisos_024_t004.rs` e `rascunhos_024_t005.rs` | **em desenvolvimento** (não publicada). Aditiva; locais, não viajam |
 | 0048 | `0048_uso_das_contas.sql` | 0.9.20: o operador que fica 180 dias sem usar o Rustinho em nenhum caixa sai da loja, com 15 dias de aviso ao gerente. Cria a `conta_uso` (`usuario_id`, `tipo`, `dia`, `conhecido`), só de acréscimo, com no máximo um registro de uso por conta e por dia: `inicio`, `uso`, `manter`, `aviso`, `saida` e `desfeito` (o aviso ou a saída com a data além de amanhã, de um relógio adiantado, que nunca mais vale, nem quando a data chegar). O `usuario.ultimo_acesso` continua só deste computador. Cada cadastro que já existe ganha um `inicio` com a data da atualização, e nunca de antes. O `visto_em` da `conta_uso` (carimbo do futuro) e o `relogio_ms` da `sync_par` (diferença do relógio do outro caixa) são locais. Testes: `servico/testes_contas_paradas.rs` e `banco::testes::a_0048_comeca_a_contar_no_dia_da_atualizacao` | **em desenvolvimento** (não publicada). Aditiva; a `conta_uso` viaja, menos o `visto_em` |
+| 0049 | `0049_devolucao_cheques.sql` | 0.9.20 · DIN-01 e DAD-10 · liga o cheque entregue ao cliente à devolução e guarda o total e a parcela da diferença. Cria o índice `auditoria_recentes` por data e identificador para o histórico geral. Preserva os registros antigos. | **aguardando revisão** · numeração provisória |
+| 0050 | `0050_senha_usuario.sql` | 0.9.20 · Guarda quando a senha do caixa foi definida. Na atualização, usa a primeira ocorrência disponível do mesmo resumo no histórico. Na falta dela usa a data de criação da ficha. A recuperação de acesso mantém o identificador da pessoa. | **aguardando revisão** · numeração provisória |
+| 0051 | `0051_nomes_usuario.sql` | 0.9.20 · Guarda o nome original de homônimos numerados após a sincronização. Um terceiro cadastro pode chegar mais tarde e ter sido criado antes. | **aguardando revisão** · numeração provisória |
+| 0052 | `0052_vinculo_usuario.sql` | 0.9.20 · Liga os cadastros reunidos ao cadastro que ficou, conforme o registro de contas. | **aguardando revisão** · numeração provisória |
+| 0053 | `0053_entregas.sql` | 0.9.20 · Registra a parte da ordem ou da encomenda que cada venda atendeu. | **aguardando revisão** · numeração provisória |
+| 0054 | `0054_repasse.sql` | 0.9.20 · Liga o repasse do cheque aos pagamentos e ao crédito usado com o fornecedor. | **aguardando revisão** · numeração provisória |
+| 0055 | `0055_conferencias.sql` | 0.9.20 · Guarda a pendência inicial da compra e as informações para conferir contagens, cheques e entregas após a troca entre caixas. | **aguardando revisão** · numeração provisória |
+| 0056 | `0056_laya.sql` | 0.9.20-dev.4 · 025 · Guarda, só neste computador, as palavras procuradas e a peça escolhida, para o Laya pôr essa peça na frente da próxima vez. | **aguardando revisão** |
+| 0057 | `0057_taxa_usuario.sql` | 0.9.20-dev.4 · Guarda o instante em que a taxa de comissão da pessoa foi escolhida pela última vez. Com cadastros reunidos, vale a taxa escolhida por último. | **aguardando revisão** |
 
 Os vínculos e a conclusão principal de cada trabalho ficam por tempo indeterminado.
 As chaves alternativas e as operações sem trabalho conservam só a identificação do
@@ -181,6 +192,8 @@ Na 0.9.20, a 0043 vem após a 0042 e não altera a versão do protocolo de troca
 caixas da loja só trocam dados quando todos têm a mesma estrutura do banco (cada um diz em qual falta atualizar). A 0048 também não
 altera a versão do protocolo: um caixa que ainda não atualizou não conhece a `conta_uso`, não a apaga e não troca até atualizar.
 
+As migrações 0049 a 0055 desta frente vêm depois da 0048. Compatibilizar a numeração com as demais frentes antes da integração. A troca continua exigindo estruturas iguais.
+
 ## 6. Checklist de uma migração nova
 
 1. Próximo número, sem buraco nem repetição: arquivo `NNNN_assunto.sql`, no fim de `MIGRACOES`.
@@ -208,7 +221,7 @@ altera a versão do protocolo: um caixa que ainda não atualizou não conhece a 
 
 | Teste | Tipo | O que garante |
 |---|---|---|
-| `estrutura_esperada_e_a_do_programa` | trava | a estrutura gerada dos `.sql` é a que o programa deixa num banco novo; nenhuma migração cria gatilho |
+| `estrutura_esperada_e_a_do_programa` | trava | a estrutura gerada dos `.sql` é a que o programa deixa num banco novo; nenhuma migração cria gatilho, além dos dois da 0055, iguais aos do programa |
 | `amostra_dev32_e_a_estrutura_24_desta_linha` | trava | a amostra dev.3.2/24 bate com a 24 gerada |
 | `amostras_dev3_nao_sao_a_estrutura_desta_linha` | trava | as amostras dev.3/24 e dev.3/25 diferem nos pontos do §3 |
 | `banco_dev32_estrutura24_abre_normalmente` | trava | sob a guarda de teste, abre (e atualiza) sem perder dados (a maquinaria da migração) |

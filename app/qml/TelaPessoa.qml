@@ -3,11 +3,60 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import rustinho
 
-// Cadastro de cliente ou fornecedor: uma tela só, em faixas.
+// Cadastro de cliente ou fornecedor: duas partes do mesmo rascunho.
 FocusScope {
     id: tela
-    readonly property var janela: ApplicationWindow.window
     property string pessoaId: ""
+    property string buscaInicial: ""
+    property bool veioDaLista: false
+    readonly property real folga: Tema.medio || Tema.estreito ? Tema.e4 : Tema.e6
+    property bool segundaParte: false
+    property int carroEmEdicao: -1
+    property real posicaoCadastro: 0
+    property real posicaoHistorico: 0
+    property var credito: null
+    property var historicoCompleto: null
+    property bool oferecerNovo: false
+    property string cadastroRepetido: ""
+    Timer { id: guardaDoNovo; interval: 1000 }
+
+    function mudarParte(segunda) {
+        if (segundaParte === segunda)
+            return
+        if (segunda)
+            posicaoCadastro = rolagem.contentY
+        else
+            posicaoHistorico = rolagem.contentY
+        segundaParte = segunda
+        rolagem.forceActiveFocus()
+        rolagem.contentY = segunda ? posicaoHistorico : posicaoCadastro
+        if (segunda && pessoaId)
+            lerHistorico()
+        if (alterado)
+            guardarRascunhoAgora()
+    }
+
+    function lerHistorico() {
+        const h = Api.chamar("pessoa_abrir", { id: pessoaId, historicoCompleto: true })
+        historicoCompleto = h.ok ? h.dados.historico : null
+        if (!h.ok)
+            ServicosDaTela.avisar(h.erro, "erro")
+        if (cliente.checked) {
+            const r = Api.chamar("receber_cliente", { id: pessoaId, todas: false })
+            credito = r.ok ? r.dados.situacao : null
+            if (!r.ok)
+                ServicosDaTela.avisar(r.erro, "erro")
+        }
+    }
+
+    function editarCarro(indice) {
+        carroEmEdicao = indice
+        Qt.callLater(() => {
+            const linha = repVeiculos.itemAt(indice)
+            if (linha && carroEmEdicao === indice)
+                linha.focar()
+        })
+    }
     property string papel: "cliente"
     property var ficha: null
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
@@ -21,6 +70,7 @@ FocusScope {
     property var ufs: []
     property alias alterado: comparacao.alterado
     RascunhoDaTela.ComparacaoDaFicha { id: comparacao }
+    AvisoDaEdicao { id: avisoDaEdicao; trabalho: registro; temSalvar: true; alterado: tela.alterado }
     property bool carregando: true
     // R2 (REC-1 / REC-2): retrato único do cadastro de pessoa e indicador honesto de rascunho guardado.
     property var rascunhoRecuperado: null
@@ -29,25 +79,27 @@ FocusScope {
     // T081 F3: rascunho retomado → a guia acende no que falta; vindo dos Rascunhos → salvar volta para lá.
     property bool guiarAoAbrir: false
     property bool voltarAoConcluir: false
-    property string trabalhoDesativadoId: ""
-    property alias rascunhoId: comparacao.rascunhoId
-    property alias rascunhoStatus: comparacao.rascunhoStatus
-    property alias rascunhoFalhou: comparacao.rascunhoFalhou
+    property alias trabalhoDesativadoId: registro.trabalhoDesativadoId
+    property alias rascunhoId: registro.rascunhoId
+    property alias rascunhoStatus: registro.rascunhoStatus
+    property alias rascunhoFalhou: registro.rascunhoFalhou
     readonly property bool nova: !ficha || ficha.id === ""
-    readonly property bool juridica: tipoJ.checked
+    property bool juridica: false
 
     ListModel { id: veiculos }
 
     function carregar() {
         chave = Api.novaChave()
         carregando = true
-        const c = Api.chamar("config_ler")
+        const c = Api.chamar("ufs_listar")
         if (c.ok)
             ufs = [""].concat(c.dados.ufs)
+        else
+            ServicosDaTela.avisar("Não consegui listar os estados. Reabra a ficha para trocar o estado.", "erro")
         const r = pessoaId ? Api.chamar("pessoa_abrir", { id: pessoaId }) : Api.chamar("pessoa_nova", { papel: papel })
         if (!r.ok) {
-            janela.avisar(r.erro, "erro")
-            janela.voltar()
+            ServicosDaTela.avisar(r.erro, "erro")
+            ServicosDaTela.voltar()
             return
         }
         preencher(r.dados)
@@ -61,10 +113,10 @@ FocusScope {
             // T081 F5: com a base guardada, o que mudou só no cadastro fica; o que mudou nos dois, a pessoa escolhe.
             // Pessoa NOVA (sem pessoaId) não tem cadastro para comparar: a ficha anotada volta como está.
             const m = pessoaId && anotada && est.base && typeof est.base === "object"
-                    ? janela.mesclarRascunho(est.base, anotada, fichaBase) : null
+                    ? ServicosDaTela.mesclarRascunho(est.base, anotada, fichaBase) : null
             if (m && m.conflitos.length > 0) {
                 carregando = false
-                janela.escolherDoRascunho(m.conflitos.map(c => ({
+                ServicosDaTela.escolherDoRascunho(m.conflitos.map(c => ({
                     chave: c.chave, rotulo: rotuloDoCampo(c.chave),
                     agora: textoDoCampo(c.chave, c.agora), anotado: textoDoCampo(c.chave, c.anotado)
                 })), escolhas => {
@@ -73,10 +125,10 @@ FocusScope {
                     restaurarRetrato(Object.assign({}, est, { ficha: m.ficha }))
                     rascunhoStatus = alterado ? status : ""
                     Qt.callLater(() => {
-                        if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
+                        if (!ServicosDaTela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
                             documento.focarNoFim()
                     })
-                }, () => janela.voltar())
+                }, () => ServicosDaTela.voltar())
                 return
             }
             restaurarRetrato(m ? Object.assign({}, est, { ficha: m.ficha }) : est)
@@ -84,6 +136,16 @@ FocusScope {
             rascunhoStatus = alterado ? status : ""
         }
         carregando = false
+        if (nova && buscaInicial && !guiarAoAbrir) {
+            if (/^[0-9./ -]+$/.test(buscaInicial) && buscaInicial.length <= documento.maximo) {
+                documento.texto = buscaInicial
+                documento.editado()
+            } else {
+                nome.texto = buscaInicial
+                marcarAlterado()
+            }
+            buscaInicial = ""
+        }
     }
 
     // T081 F5: o nome de cada campo do `coletar()` na escolha do rascunho, e o valor em texto.
@@ -118,6 +180,8 @@ FocusScope {
             ficha: coletar(),
             base: fichaBase,
             papel: papel,
+            segundaParte: segundaParte,
+            carroEmEdicao: carroEmEdicao,
             rolagemY: rolagem.contentY,
             chave: chave
         }
@@ -139,9 +203,18 @@ FocusScope {
             veiculos: Array.isArray(f.veiculos) ? f.veiculos : (ficha && Array.isArray(ficha.veiculos) ? ficha.veiculos : [])
         })
         preencher(mesclada, true)
+        carroEmEdicao = Number.isInteger(est.carroEmEdicao) && est.carroEmEdicao < veiculos.count ? est.carroEmEdicao : -1
+        mudarParte(est.segundaParte === true)
         if (typeof est.rolagemY === "number")
             Qt.callLater(() => { rolagem.contentY = Math.max(0, Math.min(est.rolagemY, Math.max(0, rolagem.contentHeight - rolagem.height))) })
         alterado = comparacao.mudou(dadosDaFicha())
+    }
+
+    RascunhoDaTela.Registro {
+        id: registro
+        retrato: () => tela.coletarRetrato()
+        tipo: "pessoa"
+        alvoId: tela.ficha && tela.ficha.id ? tela.ficha.id : ""
     }
 
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
@@ -152,81 +225,29 @@ FocusScope {
             return false
         const tituloPessoa = nome.texto.trim() !== "" ? nome.texto.trim()
                            : (ficha && ficha.nome ? ficha.nome : (papel === "fornecedor" ? "Novo fornecedor" : "Novo cliente"))
-        const r = Api.chamar("trabalho_guardar", {
-            id: rascunhoId,
-            tipo: "pessoa",
-            alvoId: ficha && ficha.id ? ficha.id : "",
+        const r = registro.guardar({
             titulo: tituloPessoa,
-            estado: coletarRetrato(),
             baseAtualizadoEm: ficha && ficha.atualizadoEm ? ficha.atualizadoEm : "",
             chaveOperacao: chave,
             anotar: anotar === true
         })
-        if (r.ok && r.dados) {
-            rascunhoId = r.dados.id || rascunhoId
-            rascunhoStatus = "Guardado às " + (r.dados.guardadoHora || "")
-            rascunhoFalhou = false
-            return true
-        }
-        rascunhoStatus = "Não foi possível guardar"
-        rascunhoFalhou = true
-        return false
+        return r.ok && !!r.dados
     }
 
     function concluirRascunho() {
         timerRascunho.stop()
-        if (trabalhoDesativadoId !== "") {
-            janela.chamarGerente("trabalho_gerente_concluir", {
-                id: trabalhoDesativadoId,
-                motivo: "Cadastro salvo pelo gerente"
-            }, () => {})
-            trabalhoDesativadoId = ""
-        } else if (rascunhoId !== "" || alterado) {
-            Api.chamar("trabalho_concluir", {
-                id: rascunhoId,
-                tipo: "pessoa",
-                alvoId: ficha && ficha.id ? ficha.id : ""
-            })
-        }
-        rascunhoId = ""
-        rascunhoStatus = ""
-        rascunhoFalhou = false
+        registro.concluir("Cadastro salvo pelo gerente", alterado)
     }
 
     function descartarRascunho(depois) {
         timerRascunho.stop()
-        if (trabalhoDesativadoId !== "") {
-            const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Cadastro")
-            janela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
-                trabalhoDesativadoId = ""
-                rascunhoId = ""
-                rascunhoStatus = ""
-                rascunhoFalhou = false
-                if (depois)
-                    depois()
-            })
-            return
-        }
-        if (rascunhoId !== "") {
-            Api.chamar("trabalho_descartar", { id: rascunhoId, motivo: "Descartado no cadastro de pessoa" })
-        } else if (alterado) {
-            Api.chamar("trabalho_concluir", {
-                id: "",
-                tipo: "pessoa",
-                alvoId: ficha && ficha.id ? ficha.id : ""
-            })
-        }
-        rascunhoId = ""
-        rascunhoStatus = ""
-        rascunhoFalhou = false
-        if (depois)
-            depois()
+        const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Cadastro")
+        registro.descartar("Descartado no cadastro de pessoa", desc, alterado, depois)
     }
 
-    Timer {
+    RascunhoDaTela.Relogio {
         id: timerRascunho
-        interval: 600
-        onTriggered: tela.guardarRascunhoAgora()
+        onVez: tela.guardarRascunhoAgora()
     }
 
     function preencher(f, retomando) {
@@ -236,8 +257,7 @@ FocusScope {
         codigo.texto = f.codigo
         cliente.checked = f.cliente
         fornecedor.checked = f.fornecedor
-        tipoJ.checked = f.tipo === "J"
-        tipoF.checked = f.tipo !== "J"
+        juridica = f.tipo === "J"
         documento.texto = f.documento
         nome.texto = f.nome
         fantasia.texto = f.fantasia
@@ -252,6 +272,8 @@ FocusScope {
         complemento.texto = f.complemento
         bairro.texto = f.bairro
         municipio.texto = f.municipio
+        if (f.uf && !ufs.includes(f.uf))
+            ufs = (ufs.length ? ufs : [""]).concat([f.uf])
         uf.indice = Math.max(0, ufs.indexOf(f.uf))
         limite.texto = f.limiteCredito
         diaVencimento.texto = f.diaVencimento
@@ -276,7 +298,7 @@ FocusScope {
 
     function conferirAlteracao() {
         if (!carregando)
-            comparacao.conferir(dadosDaFicha(), "pessoa", ficha ? ficha.id : "", trabalhoDesativadoId)
+            comparacao.conferir(dadosDaFicha(), "pessoa", ficha ? ficha.id : "", trabalhoDesativadoId, registro)
     }
 
     function todosCampos() {
@@ -295,12 +317,12 @@ FocusScope {
             codigo: codigo.texto,
             cliente: cliente.checked,
             fornecedor: fornecedor.checked,
-            tipo: tipoJ.checked ? "J" : "F",
+            tipo: juridica ? "J" : "F",
             nome: nome.texto,
-            fantasia: tipoJ.checked ? fantasia.texto : "",
+            fantasia: juridica ? fantasia.texto : "",
             documento: documento.texto,
-            ie: tipoJ.checked ? ie.texto : "",
-            indicadorIe: tipoJ.checked && isento.checked ? 2 : 9,
+            ie: juridica ? ie.texto : "",
+            indicadorIe: juridica && isento.checked ? 2 : 9,
             telefone: telefone.texto,
             celular: celular.texto,
             email: email.texto,
@@ -320,20 +342,8 @@ FocusScope {
         }
     }
 
-    function rolarAte(item, aoTerminar) {
-        if (!item)
-            return
-        if (janela && typeof janela.rolarAteItem === "function") {
-            janela.rolarAteItem(rolagem, item, 120, aoTerminar)
-            return
-        }
-        const y = item.mapToItem(rolagem.contentItem, 0, 0).y
-        if (y < rolagem.contentY + 20 || y + item.height > rolagem.contentY + rolagem.height - 20)
-            rolagem.contentY = Math.max(0, Math.min(y - 120, rolagem.contentHeight - rolagem.height))
-        if (typeof aoTerminar === "function")
-            aoTerminar(false)
-    }
-
+    // Onde a luz vai quando não falta mais nada: quem salva é a pessoa.
+    readonly property Item botaoDeSalvar: salvarNoAlto
     // NCG-1 / NCG-2: validação progressiva alinhada às regras de `pessoas::validar`.
     function pendenciasDeValidacao() {
         const lista = []
@@ -415,31 +425,42 @@ FocusScope {
         } else {
             diaVencimento.erro = ""
         }
+        for (const p of lista)
+            p.preparar = () => tela.mudarParte(p.item === diaVencimento)
         return lista
     }
 
     function salvar() {
+        if (oferecerNovo)
+            return
         for (const c of todosCampos())
             c.erro = ""
-        if (janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
+        if (ServicosDaTela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
             return
         const eraNova = nova
         // R24 (DP-23, decisão do proprietário de 25/11/2026): mudar o limite
         // de crédito pede a senha do gerente, para esta gravação.
         const pedido = coletar()
         pedido.trabalhoId = trabalhoDesativadoId || rascunhoId
-        janela.chamarGerente("pessoa_salvar", pedido, r => {
+        ServicosDaTela.chamarGerente("pessoa_salvar", pedido, r => {
             if (r.ok) {
-                janela.encerrarValidacaoProgressiva(tela)
+                ServicosDaTela.encerrarValidacaoProgressiva(tela)
                 concluirRascunho()
                 chave = Api.novaChave()
                 preencher(r.dados)
                 pessoaId = r.dados.id
-                janela.avisar(eraNova ? "Cadastro feito." : "Alterações salvas.", "ok")
+                carroEmEdicao = -1
+                if (segundaParte)
+                    lerHistorico()
+                if (eraNova && veioDaLista && !voltarAoConcluir) {
+                    oferecerNovo = true
+                    guardaDoNovo.restart()
+                }
+                ServicosDaTela.avisar(eraNova ? "Cadastro feito." : "Alterações salvas.", "ok")
                 if (tela.voltarAoConcluir) {
                     // T081 F3: veio dos Rascunhos; concluída a ficha, volta para lá.
                     tela.voltarAoConcluir = false
-                    janela.voltar()
+                    ServicosDaTela.voltar()
                 }
             } else {
                 mostrarErro(r.campo, r.erro)
@@ -458,45 +479,61 @@ FocusScope {
         }
         let alvo = campo ? campos[campo] : null
         const v = campo ? campo.match(/^veiculos\.(\d+)\.(\w+)$/) : null
+        mudarParte(!!v || alvo === limite || alvo === diaVencimento || alvo === observacoes)
         if (v) {
+            carroEmEdicao = parseInt(v[1])
             const linha = repVeiculos.itemAt(parseInt(v[1]))
             if (linha)
                 alvo = linha.campo(v[2])
         }
+        if (campo === "documento" && mensagem.includes("já está cadastrado")) {
+            // Nunca abrir um homônimo por aproximação, nem escolher entre duplicatas de caixas diferentes.
+            const r = Api.chamar("pessoas_buscar", { texto: documento.texto, inativos: true, completa: true })
+            const limpo = t => (t || "").replace(/[^0-9A-Za-z]/g, "").toUpperCase()
+            const iguais = r.ok ? r.dados.itens.filter(p => p.id !== pessoaId && limpo(p.documento) === limpo(documento.texto)) : []
+            cadastroRepetido = iguais.length === 1 ? iguais[0].id : ""
+        }
         if (alvo) {
             alvo.erro = mensagem
-            rolarAte(alvo, () => {
+            ServicosDaTela.rolarAteCampo(rolagem, alvo, () => {
                 if (typeof alvo.focar === "function")
                     alvo.focar()
             })
         }
-        janela.avisar(mensagem, "erro")
+        // O recado de um campo fica embaixo dele. Ao abismo vai só o que nenhum campo à vista mostra.
+        if (!alvo || !alvo.visible)
+            ServicosDaTela.avisar(mensagem, "erro")
     }
 
     function marcarAlterado() {
         if (!carregando) {
+            oferecerNovo = false
             conferirAlteracao()
             if (alterado)
                 timerRascunho.restart()
             else
                 timerRascunho.stop()
-            if (janela)
-                janela.reavaliarValidacaoProgressiva(tela)
+            if (ServicosDaTela.disponivel)
+                ServicosDaTela.reavaliarValidacaoProgressiva(tela)
         }
     }
 
     function aoEsc() {
+        if (this.segundaParte) {
+            mudarParte(false)
+            return
+        }
         conferirAlteracao()
         if (trabalhoDesativadoId !== "") {
             const desc = nome.texto.trim() || (ficha && ficha.nome ? ficha.nome : "Cadastro")
-            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar())
+            ServicosDaTela.confirmarSaidaTrabalhoDesativado(desc, () => ServicosDaTela.voltar())
         } else if (alterado)
-            janela.confirmarDescarteOuAnotar("Descartar alterações?",
+            ServicosDaTela.confirmarDescarteOuAnotar("Descartar alterações?",
                                              "O que você mudou neste cadastro ainda não foi salvo. Anotar guarda nos Rascunhos para terminar depois.",
-                                             () => tela.descartarRascunho(() => janela.voltar()),
+                                             () => tela.descartarRascunho(() => ServicosDaTela.voltar()),
                                              () => tela.guardarRascunhoAgora(true))
         else
-            janela.voltar()
+            ServicosDaTela.voltar()
     }
 
     function dataHora(iso) {
@@ -505,28 +542,29 @@ FocusScope {
 
     function adicionarVeiculo() {
         veiculos.append({ placa: "", descricao: "" })
+        editarCarro(veiculos.count - 1)
         marcarAlterado()
-        Qt.callLater(() => {
-            const linha = repVeiculos.itemAt(veiculos.count - 1)
-            if (linha)
-                linha.focar()
-        })
     }
 
     Shortcut {
         sequence: "F2"
-        enabled: tela.StackView.status === StackView.Active
+        enabled: tela.StackView.status === StackView.Active && !ServicosDaTela.temJanelinhaAberta
         onActivated: tela.salvar()
     }
 
     ColumnLayout {
+        id: colunaDaTela
         anchors.fill: parent
-        anchors.margins: Tema.margem
-        anchors.topMargin: Tema.margem - 12
+        anchors.leftMargin: Math.max(Tema.medida.margem, (tela.width - Tema.medida.ficha) / 2)
+        anchors.rightMargin: anchors.leftMargin
+        anchors.topMargin: Tema.fino ? Tema.e3 : Tema.medida.topo
         anchors.bottomMargin: 0
-        spacing: 12
+        spacing: Tema.e2
 
         Cabecalho {
+            // A ficha para no meio da janela larga; a seta e o título ficam no canto, como em todas as telas (D-V1).
+            Layout.leftMargin: Tema.medida.margem - colunaDaTela.anchors.leftMargin
+            Layout.rightMargin: Layout.leftMargin
             sensivel: true
             titulo: tela.nova ? (tela.papel === "fornecedor" ? "Novo fornecedor" : "Novo cliente") : tela.ficha.nome
             subtitulo: {
@@ -534,36 +572,40 @@ FocusScope {
                     return ""
                 if (tela.nova)
                     return "Só o nome é obrigatório. Para emitir nota, preencha CPF/CNPJ e endereço."
-                let s = "Código " + (tela.ficha.codigo || "a definir") + (tela.ficha.codigoPendente ? " (aguardando confirmação)" : "")
-                if (tela.ficha.compras > 0)
-                    s += " · " + tela.ficha.compras + (tela.ficha.compras === 1 ? " compra lançada" : " compras lançadas")
-                if (tela.ficha.atualizadoEm)
-                    s += " · alterado" + (tela.ficha.atualizadoPor ? " por " + tela.ficha.atualizadoPor : "")
-                         + " em " + tela.dataHora(tela.ficha.atualizadoEm)
-                return s
+                if (tela.segundaParte)
+                    return [(cliente.checked ? "Cliente " : "Fornecedor ") + tela.ficha.codigo,
+                            [municipio.texto, tela.ufs[uf.indice]].filter(Boolean).join(", ")].filter(Boolean).join(" · ")
+                return tela.juridica ? "Cadastro · Pessoa jurídica" : "Cadastro · Pessoa física"
             }
             Layout.fillWidth: true
             Rotulo {
                 readonly property bool estadoDoTopo: true
-                visible: tela.alterado && tela.rascunhoStatus !== ""
+                visible: tela.alterado && tela.rascunhoStatus !== "" && tela.rascunhoStatus !== avisoDaEdicao.dito
                 text: tela.rascunhoStatus
                 color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
                 Layout.alignment: Qt.AlignVCenter
-                Layout.rightMargin: 6
+                Layout.rightMargin: Tema.e1
             }
             Rotulo {
                 readonly property bool estadoDoTopo: true
-                visible: tela.alterado
+                visible: tela.alterado && !avisoDaEdicao.noAbismo
                 text: "Não salvo"
                 color: Tema.vermelhoNo(palette.window)
                 Layout.alignment: Qt.AlignVCenter
-                Layout.rightMargin: 6
+                Layout.rightMargin: Tema.e1
             }
             Botao {
-                text: "Salvar"
-                icone: "check"
-                atalho: "F2"
-                onClicked: tela.salvar()
+                id: salvarNoAlto
+                text: tela.oferecerNovo ? (tela.papel === "fornecedor" ? "Novo fornecedor" : "Novo cliente") : "Salvar"
+                icone: tela.oferecerNovo ? "mais" : "check"
+                atalho: tela.oferecerNovo ? "" : "F2"
+                enabled: !tela.oferecerNovo || !guardaDoNovo.running
+                onClicked: {
+                    if (tela.oferecerNovo)
+                        ServicosDaTela.substituir("TelaPessoa", { papel: tela.papel, veioDaLista: true })
+                    else
+                        tela.salvar()
+                }
             }
         }
 
@@ -574,43 +616,44 @@ FocusScope {
             Layout.fillHeight: true
             clip: true
             contentWidth: width
-            contentHeight: corpo.implicitHeight + Tema.margem + 8
+            contentHeight: corpo.implicitHeight + Tema.e6 * 2
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: ScrollBar {}
+            SeguirFoco { rolagem: rolagem }
 
-            Linha {
+            GridLayout {
                 id: corpo
-                width: rolagem.width - 14
-                y: 6
-                spacing: 18
+                width: rolagem.width - Tema.e4
+                x: Tema.e2
+                y: Tema.e3
+                columns: Tema.estreito ? 1 : 2
+                columnSpacing: Tema.medida.entreCartoes
+                rowSpacing: Tema.medida.entreCartoes
+                uniformCellWidths: true
 
                 ColumnLayout {
-                    spacing: 14
+                    visible: !tela.segundaParte
+                    spacing: Tema.e3
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 0
                     Layout.alignment: Qt.AlignTop
-
                     Faixa {
                         titulo: "Identificação"
                         Layout.fillWidth: true
-
-                        Linha {
-                            colunasEstreito: 2
-                            spacing: 22
-                            Layout.fillWidth: true
-                            ButtonGroup { id: grupoTipo }
-                            Marcar {
-                                id: tipoF
-                                text: "Pessoa física"
-                                ButtonGroup.group: grupoTipo
-                                onToggled: tela.marcarAlterado()
+                        preenchimento: tela.folga
+                        espacamento: Tema.e2
+                        Pilulas {
+                            objectName: "tipoDePessoa"
+                            nome: "Tipo de pessoa"
+                            modelo: [{id: "F", nome: "Pessoa física"}, {id: "J", nome: "Empresa (CNPJ)"}]
+                            atual: tela.juridica ? "J" : "F"
+                            onEscolhido: id => {
+                                tela.juridica = id === "J"
+                                tela.marcarAlterado()
                             }
-                            Marcar {
-                                id: tipoJ
-                                text: "Empresa (CNPJ)"
-                                ButtonGroup.group: grupoTipo
-                                onToggled: tela.marcarAlterado()
-                            }
-                            Item { Layout.fillWidth: true }
+                        }
+                        RowLayout {
+                            spacing: Tema.e3
                             Marcar {
                                 id: cliente
                                 text: "Cliente"
@@ -622,8 +665,19 @@ FocusScope {
                                 onToggled: tela.marcarAlterado()
                             }
                         }
+                        Campo {
+                            id: nome
+                            participa: tela.visible
+                            corretor: "pessoa_salvar"
+                            valorEnviado: d => d.nome
+                            rotulo: tela.juridica ? "Razão social" : "Nome"
+                            maximo: 100
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: 0
+                            onEditado: tela.marcarAlterado()
+                        }
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: documento
@@ -634,26 +688,17 @@ FocusScope {
                                 dica: tela.juridica ? "00.000.000/0000-00" : "000.000.000-00"
                                 maximo: 20
                                 maiusculas: true
-                                Layout.preferredWidth: 270
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 0
                                 onEditado: {
+                                    tela.cadastroRepetido = ""
                                     const limpo = texto.replace(/[^0-9A-Z]/g, "")
                                     if (limpo.length === 14)
-                                        tipoJ.checked = true
+                                        tela.juridica = true
                                     else if (limpo.length === 11 && /^[0-9]+$/.test(limpo))
-                                        tipoF.checked = true
+                                        tela.juridica = false
                                     tela.marcarAlterado()
                                 }
-                            }
-                            Campo {
-                                id: nome
-                                corretor: "pessoa_salvar"
-                                valorEnviado: d => d.nome
-                                rotulo: tela.juridica ? "Razão social" : "Nome"
-                                maximo: 100
-                                tamanhoFonte: 18
-                                altura: 40
-                                Layout.fillWidth: true
-                                onEditado: tela.marcarAlterado()
                             }
                             Campo {
                                 id: codigo
@@ -663,7 +708,8 @@ FocusScope {
                                       ? (tela.ficha.codigoPrevisto ? "Automático: " + tela.ficha.codigoPrevisto : "Automático")
                                       : "A definir"
                                 maximo: 20
-                                Layout.preferredWidth: 150
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 0
                                 onEditado: tela.marcarAlterado()
                             }
                         }
@@ -672,25 +718,34 @@ FocusScope {
                             readonly property bool ehAviso: true
                             ProtecaoAviso {}
                             visible: !!tela.ficha && !!tela.ficha.codigoAviso
-                            text: tela.ficha ? tela.ficha.codigoAviso : ""
+                            text: tela.ficha?.codigoAviso || ""
                             textFormat: Text.PlainText
                             color: tela.ficha && tela.ficha.codigo && tela.ficha.codigoAviso ? Tema.vermelho : Tema.tintaSuave
-                            font.family: Tema.texto
-                            font.pixelSize: 13
+                            font: Tema.letra.apoio
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
                         }
+                        LinkAcao {
+                            visible: tela.cadastroRepetido !== "" && documento.erro !== ""
+                            text: "Abrir esse cadastro"
+                            onClicked: {
+                                if (!tela.alterado || tela.guardarRascunhoAgora())
+                                    ServicosDaTela.abrir("TelaPessoa", { pessoaId: tela.cadastroRepetido, papel: tela.papel })
+                            }
+                        }
                         Linha {
-                            visible: tela.juridica
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
+                            visible: tela.juridica
                             Campo {
                                 id: fantasia
+                                participa: tela.visible && tela.juridica
                                 corretor: "pessoa_salvar"
                                 valorEnviado: d => d.fantasia
                                 rotulo: "Nome fantasia"
                                 maximo: 60
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 0
                                 onEditado: tela.marcarAlterado()
                             }
                             Campo {
@@ -698,23 +753,24 @@ FocusScope {
                                 rotulo: "Inscrição estadual"
                                 maximo: 20
                                 maiusculas: true
-                                Layout.preferredWidth: 200
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 0
                                 onEditado: {
                                     if (texto !== "")
                                         isento.checked = false
                                     tela.marcarAlterado()
                                 }
                             }
-                            Marcar {
-                                id: isento
-                                text: "Isento de IE"
-                                Layout.alignment: Qt.AlignBottom
-                                Layout.bottomMargin: 6
-                                onToggled: {
-                                    if (checked)
-                                        ie.texto = ""
-                                    tela.marcarAlterado()
-                                }
+                        }
+                        Marcar {
+                            id: isento
+                            text: "Isento de IE"
+                            Layout.alignment: Qt.AlignBottom
+                            visible: tela.juridica
+                            onToggled: {
+                                if (checked)
+                                    ie.texto = ""
+                                tela.marcarAlterado()
                             }
                         }
                         Marcar {
@@ -724,23 +780,32 @@ FocusScope {
                             onToggled: tela.marcarAlterado()
                         }
                     }
-
+                }
+                ColumnLayout {
+                    visible: !tela.segundaParte
+                    spacing: Tema.medida.entreCartoes
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    Layout.alignment: Qt.AlignTop
                     Faixa {
                         titulo: "Endereço"
                         Layout.fillWidth: true
+                        preenchimento: tela.folga
+                        espacamento: Tema.e2
 
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: cep
                                 rotulo: "CEP"
                                 maximo: 9
-                                Layout.preferredWidth: 130
+                                Layout.preferredWidth: Tema.medida.linhaDupla + Tema.medida.seta
                                 onEditado: tela.marcarAlterado()
                             }
                             Campo {
                                 id: logradouro
+                                participa: tela.visible
                                 corretor: "pessoa_salvar"
                                 valorEnviado: d => d.logradouro
                                 rotulo: "Rua"
@@ -752,24 +817,27 @@ FocusScope {
                                 id: numero
                                 rotulo: "Número"
                                 maximo: 20
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: Tema.medida.linhaDupla + Tema.e6
                                 onEditado: tela.marcarAlterado()
                             }
                         }
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: complemento
+                                participa: tela.visible
                                 corretor: "pessoa_salvar"
                                 valorEnviado: d => d.complemento
                                 rotulo: "Complemento"
+                                dica: "Opcional"
                                 maximo: 60
                                 Layout.fillWidth: true
                                 onEditado: tela.marcarAlterado()
                             }
                             Campo {
                                 id: bairro
+                                participa: tela.visible
                                 corretor: "pessoa_salvar"
                                 valorEnviado: d => d.bairro
                                 rotulo: "Bairro"
@@ -779,10 +847,11 @@ FocusScope {
                             }
                         }
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: municipio
+                                participa: tela.visible
                                 corretor: "pessoa_salvar"
                                 valorEnviado: d => d.municipio
                                 rotulo: "Cidade"
@@ -794,55 +863,27 @@ FocusScope {
                                 id: uf
                                 rotulo: "UF"
                                 modelo: tela.ufs
-                                Layout.preferredWidth: 100
+                                Layout.preferredWidth: Tema.medida.linhaDupla + Tema.e6
                                 onEscolhido: tela.marcarAlterado()
                             }
                         }
                     }
-
                     Faixa {
-                        visible: cliente.checked
-                        titulo: "Carros"
-                        subtitulo: "a busca acha o cliente pela placa"
-                        Layout.fillWidth: true
-
-                        Repeater {
-                            id: repVeiculos
-                            model: veiculos
-                            delegate: LinhaVeiculo {
-                                Layout.fillWidth: true
-                                onMudou: (campo, valor) => {
-                                    veiculos.setProperty(index, campo, valor)
-                                    tela.marcarAlterado()
-                                }
-                                onRemover: {
-                                    veiculos.remove(index)
-                                    tela.marcarAlterado()
-                                }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Contato"; font: Tema.letra.tituloCartao; color: Tema.tinta; Layout.fillWidth: true }
+                            LinkAcao {
+                                visible: celular.texto !== "" || telefone.texto !== ""
+                                text: "Copiar telefone"
+                                onClicked: (celular.texto ? celular : telefone).copiar()
                             }
                         }
-                        Botao {
-                            text: "Adicionar carro"
-                            icone: "mais"
-                            tipo: "secundario"
-                            onClicked: tela.adicionarVeiculo()
-                        }
-                    }
-                }
-
-                ColumnLayout {
-                    spacing: 14
-                    Layout.preferredWidth: Math.min(420, Math.max(340, corpo.width * 0.33))
-                    Layout.maximumWidth: 420
-                    Layout.alignment: Qt.AlignTop
-
-                    Faixa {
-                        titulo: "Contato"
-                        corTitulo: Tema.verdeEscuro
                         Layout.fillWidth: true
+                        preenchimento: tela.folga
+                        espacamento: Tema.e2
 
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: celular
@@ -854,6 +895,7 @@ FocusScope {
                             Campo {
                                 id: telefone
                                 rotulo: "Telefone"
+                                dica: "Opcional"
                                 maximo: 20
                                 Layout.fillWidth: true
                                 onEditado: tela.marcarAlterado()
@@ -867,22 +909,101 @@ FocusScope {
                             onEditado: tela.marcarAlterado()
                         }
                     }
+                }
+                Nota {
+                    visible: !tela.segundaParte
+                    text: (tela.ficha && tela.ficha.atualizadoEm ? "Alterado" + (tela.ficha.atualizadoPor ? " por " + tela.ficha.atualizadoPor : "")
+                          + " em " + tela.dataHora(tela.ficha.atualizadoEm) + ". " : "") + "As alterações ficam registradas no histórico."
+                    font: Tema.letra.apoio
+                    Layout.fillWidth: true
+                }
+                LinkAcao {
+                    objectName: "segundaParteDaPessoa"
+                    visible: !tela.segundaParte
+                    text: cliente.checked ? "Carros, crediário e histórico" : "Observações e histórico"
+                    Layout.alignment: Qt.AlignRight
+                    onClicked: tela.mudarParte(true)
+                }
 
+                ColumnLayout {
+                    visible: tela.segundaParte && cliente.checked
+                    spacing: Tema.medida.entreCartoes
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    Layout.columnSpan: tela.carroEmEdicao >= 0 ? corpo.columns : 1
+                    Layout.alignment: Qt.AlignTop
                     Faixa {
-                        visible: cliente.checked
-                        titulo: "Crediário"
                         Layout.fillWidth: true
+                        preenchimento: tela.folga
+                        espacamento: 0
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: Tema.e2
+                            Text { text: "Carros"; font: Tema.letra.tituloCartao; color: Tema.tinta; Layout.fillWidth: true }
+                            Botao {
+                                text: "Adicionar carro"
+                                icone: "mais"
+                                tipo: "secundario"
+                                pequeno: true
+                                onClicked: tela.adicionarVeiculo()
+                            }
+                        }
+                        Nota {
+                            visible: !veiculos.count
+                            text: "Nenhum carro. Com a placa, a busca acha o cliente pelo carro."
+                            Layout.fillWidth: true
+                        }
+                        CabecalhoLista {
+                            visible: veiculos.count > 0 && !Tema.estreito
+                            colunasDaLista: [{titulo: "Placa", largura: Tema.medida.linhaDupla + Tema.e6}, {titulo: "Carro"}]
+                            Layout.fillWidth: true
+                        }
+                        Repeater {
+                            id: repVeiculos
+                            model: veiculos
+                            delegate: LinhaVeiculo {
+                                Layout.fillWidth: true
+                                editando: tela.carroEmEdicao === index
+                                onEditar: tela.editarCarro(index)
+                                onTerminar: tela.carroEmEdicao = -1
+                                onMudou: (campo, valor) => {
+                                    veiculos.setProperty(index, campo, valor)
+                                    tela.marcarAlterado()
+                                }
+                                onRemover: {
+                                    tela.carroEmEdicao = -1
+                                    veiculos.remove(index)
+                                    tela.marcarAlterado()
+                                }
+                            }
+                        }
+                    }
+                    Faixa {
+                        Layout.fillWidth: true
+                        preenchimento: tela.folga
+                        espacamento: Tema.e2
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Crediário"; font: Tema.letra.tituloCartao; color: Tema.tinta; Layout.fillWidth: true }
+                            LinkAcao {
+                                visible: !tela.nova
+                                text: "Ver o que deve"
+                                onClicked: ServicosDaTela.abrir("TelaReceber", { clienteInicial: tela.pessoaId })
+                            }
+                        }
                         Linha {
-                            spacing: 12
+                            spacing: Tema.e3
                             Layout.fillWidth: true
                             Campo {
                                 id: limite
                                 rotulo: "Limite de crédito"
                                 prefixo: "R$"
+                                sensivel: true
                                 numerico: true
                                 maximo: 16
                                 dica: "Sem limite"
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 0
                                 onEditado: tela.marcarAlterado()
                             }
                             Campo {
@@ -891,28 +1012,57 @@ FocusScope {
                                 numerico: true
                                 maximo: 2
                                 dica: "1 a 31"
-                                Layout.preferredWidth: 150
+                                Layout.fillWidth: true
+                                Layout.preferredWidth: 0
                                 onEditado: tela.marcarAlterado()
                             }
                         }
                         Nota {
                             text: "Passar do limite só gera aviso na venda. Com o dia do convênio, as parcelas vencem sempre nesse dia; sem ele, a cada 30 dias."
-                            font.pixelSize: 14
+                            font: Tema.letra.apoio
                             Layout.fillWidth: true
                         }
-                        Botao {
-                            visible: !tela.nova
-                            text: "Ver o que deve"
-                            tipo: "secundario"
-                            onClicked: tela.janela.abrir("TelaReceber", { clienteInicial: tela.pessoaId })
+                        RowLayout {
+                            visible: !!tela.credito
+                            Layout.fillWidth: true
+                            Layout.minimumHeight: Tema.medida.rotuloValor
+                            Text { text: "Em aberto"; font: Tema.letra.corpo; color: Tema.tintaSuave }
+                            Text {
+                                textFormat: Text.PlainText
+                                text: "R$ " + Tema.valor(tela.credito?.emAberto)
+                                color: Tema.acao
+                                font: Tema.letra.tituloCartao
+                                horizontalAlignment: Text.AlignRight
+                                wrapMode: Text.Wrap
+                                Layout.fillWidth: true
+                            }
+                        }
+                        Nota {
+                            visible: !!tela.credito?.vencidoDesde
+                            text: "Vencido desde " + (tela.credito?.vencidoDesde || "") + " · R$ " + Tema.valor(tela.credito?.vencido)
+                            color: Tema.erro
+                            Layout.fillWidth: true
+                        }
+                        Nota {
+                            visible: !!tela.credito?.disponivel
+                            text: "Ainda pode comprar R$ " + Tema.valor(tela.credito?.disponivel)
+                            Layout.fillWidth: true
                         }
                     }
-
+                }
+                ColumnLayout {
+                    visible: tela.segundaParte
+                    spacing: Tema.medida.entreCartoes
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    Layout.columnSpan: cliente.checked && tela.carroEmEdicao < 0 ? 1 : corpo.columns
+                    Layout.alignment: Qt.AlignTop
                     Faixa {
                         titulo: "Observações"
                         Layout.fillWidth: true
                         AreaTexto {
                             id: observacoes
+                            participa: tela.visible
                             corretor: "pessoa_salvar"
                             valorEnviado: d => d.observacoes
                             dica: tela.papel === "fornecedor" ? "Ex.: vendedor João, entrega às terças" : "Ex.: mecânico, prefere peça original"
@@ -920,48 +1070,77 @@ FocusScope {
                             onEditado: tela.marcarAlterado()
                         }
                     }
-
                     Faixa {
-                        visible: !tela.nova && tela.ficha && tela.ficha.historico.length > 0
-                        titulo: "Histórico"
-                        espacamento: 10
+                        visible: !tela.nova
+                        titulo: "Histórico" + (tela.ficha?.compras ? " · " + tela.ficha.compras
+                                + (tela.ficha.compras === 1 ? " compra lançada" : " compras lançadas") : "")
+                        preenchimento: tela.folga
                         Layout.fillWidth: true
-                        Repeater {
-                            model: tela.ficha ? tela.ficha.historico : []
-                            delegate: Rectangle {
-                                id: faixaDaLista
-                                required property var modelData
+                        espacamento: Tema.e2
+                        Nota {
+                            visible: !historico.count
+                            text: "Nada registrado ainda."
+                        }
+                        ColumnLayout {
+                            visible: historico.count > 0
+                            spacing: 0
+                            Layout.fillWidth: true
+                            CabecalhoLista {
+                                visible: historico.emColunas
                                 Layout.fillWidth: true
-                                required property int index
-                                // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-                                readonly property bool par: (index + 1) % 2 === 0
-                                color: Tema.faixa(faixaDaLista.par)
-                                palette.window: Tema.superficie(color)
-                                radius: Tema.raioCampo
-                                implicitHeight: conteudoDaFaixa.implicitHeight + 8
-                                implicitWidth: conteudoDaFaixa.implicitWidth + 16
-                                ColumnLayout {
-                                    id: conteudoDaFaixa
-                                    x: 8
-                                    y: 4
-                                    width: faixaDaLista.width - 16
-                                    spacing: 1
-                                    Text {
-                                        text: tela.dataHora(modelData.quando) + " · " + (modelData.usuario || "alguém") + " " + modelData.descricao
-                                        textFormat: Text.PlainText
-                                        color: Tema.tintaDaFaixa(faixaDaLista.par)
-                                        font.family: Tema.texto
-                                        font.weight: Font.DemiBold
-                                        font.pixelSize: 14
-                                        wrapMode: Text.WordWrap
-                                        Layout.fillWidth: true
+                                colunasDaLista: [{titulo:"Data", largura: historico.larguraData}, {titulo:"Usuário", largura: historico.usuario},
+                                                {titulo:"Registro", largura: historico.registro}, {titulo:"Detalhe"}]
+                            }
+                            ListaBase {
+                                id: historico
+                                objectName: "historicoDaPessoa"
+                                readonly property bool emColunas: !cliente.checked && !Tema.estreito
+                                readonly property int larguraData: Tema.e5 * 9
+                                readonly property int usuario: Tema.medida.linhaDupla * 2
+                                readonly property int registro: Math.floor(width / 4)
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: Math.min(rolagem.height * 0.6, contentHeight)
+                                model: tela.historicoCompleto || tela.ficha?.historico || []
+                                delegate: LinhaBase {
+                                    id: evento
+                                    required property var modelData
+                                    required property int index
+                                    ordemDaLinha: index
+                                    duasLinhas: true
+                                    recebeTrave: !!modelData.vendaId || !!modelData.compraId
+                                    readonly property string quando: tela.dataHora(modelData.quando)
+                                    readonly property string quem: modelData.usuario || "alguém"
+                                    readonly property string oQue: Tema.sigiloTexto(modelData.descricao)
+                                    readonly property string detalhes: (modelData.detalhes || []).map(d =>
+                                        Tema.oculto && /^(CPF\/CNPJ|Limite de crédito):/.test(d)
+                                            ? d.split(":")[0] + " · " + Tema.valor(d) : Tema.sigiloTexto(d)).join("\n")
+                                    nomeDaLinha: [quando, quem, oQue, detalhes].join(", ")
+                                    onAbriuLinha: {
+                                        if (modelData.vendaId)
+                                            ServicosDaTela.abrir("TelaVenda", { vendaId: modelData.vendaId })
+                                        else if (modelData.compraId)
+                                            ServicosDaTela.abrir("TelaCompra", { compraId: modelData.compraId })
                                     }
-                                    Repeater {
-                                        model: modelData.detalhes
-                                        delegate: Nota {
-                                            required property string modelData
-                                            text: modelData
-                                            font.pixelSize: 14
+                                    component Dado: Text {
+                                        textFormat: Text.PlainText
+                                        color: evento.corDoTexto
+                                        font: Tema.letra.corpo
+                                        wrapMode: Text.Wrap
+                                    }
+                                    Dado { visible: historico.emColunas; text: evento.quando; Layout.preferredWidth: historico.larguraData }
+                                    Dado { visible: historico.emColunas; text: evento.quem; Layout.preferredWidth: historico.usuario }
+                                    Dado { visible: historico.emColunas; text: evento.oQue; Layout.preferredWidth: historico.registro }
+                                    ColumnLayout {
+                                        spacing: Tema.e1
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        Dado { visible: !historico.emColunas; text: evento.quando + " · " + evento.quem; Layout.fillWidth: true }
+                                        Dado { visible: !historico.emColunas; text: evento.oQue; font: Tema.letra.rotulo; Layout.fillWidth: true }
+                                        Dado {
+                                            visible: text !== ""
+                                            text: evento.detalhes
+                                            color: evento.corDoApoio
+                                            font: Tema.letra.apoio
                                             Layout.fillWidth: true
                                         }
                                     }
@@ -976,14 +1155,18 @@ FocusScope {
 
     Component.onCompleted: carregar()
     StackView.onActivated: {
-        if (janela && janela.retornandoDeF11)
+        if (ServicosDaTela.retornandoDeF11)
             return
         if (guiarAoAbrir) {
             // T081 F3: rascunho retomado: a guia acende no que falta; sem pendência, cursor no fim do documento.
             guiarAoAbrir = false
             Qt.callLater(() => {
-                if (!janela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao))
-                    documento.focarNoFim()
+                if (!ServicosDaTela.iniciarValidacaoProgressiva(tela, tela.pendenciasDeValidacao)) {
+                    if (segundaParte)
+                        rolagem.forceActiveFocus()
+                    else
+                        documento.focarNoFim()
+                }
             })
             return
         }

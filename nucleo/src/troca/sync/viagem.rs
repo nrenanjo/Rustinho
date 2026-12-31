@@ -20,7 +20,7 @@
 //!   grava o `registroVisto`, e
 //!   a mesma cópia daquele caixa não é pedida de novo por 10 minutos (V14-B4).
 //! - **Quem pediu** lê cada item (o que não se lê, pelo formato ou pelo tamanho, só fica de fora; T023, parecer 112),
-//!   confere tudo **antes** de reservar a gravação ([`guardado::sem_os_recusados`], revisão 24, A2) e aplica o que
+//!   confere tudo **antes** de reservar a gravação ([`guardado::sem_os_recusados_e_herdadas`], revisão 24, A2) e aplica o que
 //!   sobrou com [`guardado::aplicar_com_relato`] numa transação; só então grava o `registroVisto` e o número de itens de
 //!   conta desconhecida daquele caixa (o aviso de Início usa o maior; revisão 24, B2).
 
@@ -57,7 +57,7 @@ pub const TEXTO_COPIA_INSTAVEL: &str =
 pub const TEXTO_PASSADA_GRANDE: &str =
     "O registro de caixas do outro computador passou do tamanho permitido e não foi aplicado.";
 
-fn chave_visto(dispositivo: &str) -> String {
+pub(super) fn chave_visto(dispositivo: &str) -> String {
     format!("p4_registro_visto:{dispositivo}")
 }
 
@@ -177,6 +177,7 @@ pub(super) fn campos_da_resposta(conn: &Connection, pedido: &Value, resposta: &m
         && pedido["registroVisto"].as_str() != Some(meu.as_str());
     resposta["resumoRegistro"] = json!(meu);
     resposta["registroPendente"] = json!(pendente);
+    super::retiradas::informar(conn, resposta)?;
     Ok(())
 }
 
@@ -200,6 +201,7 @@ pub(super) fn campos_do_pedido(conn: &Connection, dono: &str, pedido: &mut Value
         return Ok(());
     }
     pedido["resumoRegistro"] = json!(hex(&guardado::resumo_do_registro(conn)?));
+    super::retiradas::informar(conn, pedido)?;
     if !dono.is_empty() {
         if let Some(v) = config::ler(conn, &chave_visto(dono))?.filter(|v| rotulo_valido(v)) {
             pedido["registroVisto"] = json!(v);
@@ -254,13 +256,13 @@ pub(super) fn anotar_recusada(dono: &str, copia: &str, agora: Instant) {
 pub(super) fn buscar_e_aplicar(
     conn: &mut Connection,
     a: &Ajustes,
-    alvo: &SocketAddr,
-    saida: Option<&Saida>,
+    rota: &Rota<'_>,
     ctx: &p4::ContextoP4,
     dono: &str,
     porta_local: u16,
     parar: Option<&AtomicBool>,
     copia: &str,
+    retirada: bool,
 ) -> Resultado<usize> {
     // A página `n` da cópia `copia`, pela rede: uma conexão por página. O erro ao abrir ou ao mandar é da rede (não
     // conta como recusa); ao receber, só o de rede (a conexão que não terminou, o prazo, a parada) não conta.
@@ -270,7 +272,7 @@ pub(super) fn buscar_e_aplicar(
     };
     let pedir = |n: usize, copia: &str, prazo: Duration| -> Result<Value, (Erro, bool)> {
         let c = abrir_conexao(&caminho).map_err(|e| (e, false))?;
-        let (mut fio, _) = abrir_fio(&c, alvo, saida, Some(ctx), dono, parar).map_err(|e| (e, false))?;
+        let (mut fio, _) = rota.abrir(&c, Some(ctx), dono, parar).map_err(|e| (e, false))?;
         // Revisão 24, B6: com a porta, como no `puxar` (o servidor registra o caminho deste caixa).
         let mut pedido = json!({ "tipo": "registro", "protocolo": PROTOCOLO, "dispositivo": a.dispositivo,
                                  "nome": a.nome, "porta": porta_local, "copia": copia, "pagina": n });
@@ -283,7 +285,7 @@ pub(super) fn buscar_e_aplicar(
             (e, recusa)
         })
     };
-    buscar_e_aplicar_com(conn, dono, copia, pedir, Instant::now())
+    buscar_com_prioridade(conn, dono, copia, pedir, Instant::now(), retirada)
 }
 
 /// O erro é da rede (a conexão que não terminou, o prazo, a parada do programa), e não do que o outro caixa mandou?
@@ -305,12 +307,27 @@ pub const TEXTO_PASSADA_LENTA: &str =
 
 /// O mesmo que [`buscar_e_aplicar`], com o pedido de cada página recebido de fora (`pedir(n, copia, prazo)`: a
 /// resposta, ou o erro e se ele conta como recusa). Assim a passada inteira é testada sem rede (revisão 27, B-2).
+#[cfg(test)]
 pub(super) fn buscar_e_aplicar_com<F>(
+    conn: &mut Connection,
+    dono: &str,
+    copia: &str,
+    pedir: F,
+    inicio: Instant,
+) -> Resultado<usize>
+where
+    F: FnMut(usize, &str, Duration) -> Result<Value, (Erro, bool)>,
+{
+    buscar_com_prioridade(conn, dono, copia, pedir, inicio, false)
+}
+
+pub(super) fn buscar_com_prioridade<F>(
     conn: &mut Connection,
     dono: &str,
     copia: &str,
     mut pedir: F,
     inicio: Instant,
+    retirada: bool,
 ) -> Resultado<usize>
 where
     F: FnMut(usize, &str, Duration) -> Result<Value, (Erro, bool)>,
@@ -319,7 +336,7 @@ where
     if !rotulo_valido(copia) {
         return Err(Erro::validacao("o rótulo do registro de caixas do outro computador não confere"));
     }
-    if !pode_pedir(dono, copia, Instant::now()) {
+    if !retirada && !pode_pedir(dono, copia, Instant::now()) {
         return Ok(0);
     }
     let mut copia = copia.to_string();
@@ -342,7 +359,7 @@ pub(super) type EntreFases = Box<dyn FnOnce(&mut Connection)>;
 thread_local!(pub(super) static ENTRE_FASES: std::cell::Cell<Option<EntreFases>> = const { std::cell::Cell::new(None) });
 
 /// Quem pede: lê os `itens` da cópia `copia` do caixa `dono`, confere tudo antes de reservar a gravação
-/// ([`guardado::sem_os_recusados`], numa transação só de leitura: o que se confere não segura as vendas) e aplica o
+/// ([`guardado::sem_os_recusados_e_herdadas`], numa transação só de leitura que não segura as vendas) e aplica o
 /// que sobrou numa transação (os tetos e as conferências do [`guardado::aplicar_com_relato`]); só então grava o
 /// `registroVisto` e o número de itens de conta desconhecida daquele caixa. Devolve esse número. Acima do limite de
 /// itens assinados, nada é gravado.

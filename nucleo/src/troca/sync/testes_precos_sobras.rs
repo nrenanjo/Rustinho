@@ -19,7 +19,6 @@ use crate::{avisos, produtos, Servico};
 
 /// O "Trazer cadastros" de verdade, com as notas do acervo. Devolve o que os outros caixas vão receber.
 fn importar_as_notas(s: &mut Servico) -> Vec<Alteracao> {
-    config::gravar(&s.banco_para_teste().conn, "loja_cnpj", "11444777000161").unwrap();
     let desde = seq_maxima(&s.banco_para_teste().conn).unwrap();
     let acervo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pki/xml/acervo/exportacao");
     let r = ok(
@@ -38,6 +37,8 @@ fn importar_as_notas(s: &mut Servico) -> Vec<Alteracao> {
 pub(super) fn loja_que_importou(nome: &str) -> (Pasta, Servico, Banco, Vec<Alteracao>) {
     let pasta = Pasta::nova(nome);
     let (mut s, _) = balcao(&pasta.banco());
+    // Os dois caixas já conhecem a loja antes do primeiro lote das compras.
+    config::gravar(&s.banco_para_teste().conn, "loja_cnpj", "11444777000161").unwrap();
     let mut b = Banco::em_memoria().unwrap();
     levar(s.banco_para_teste(), &mut b);
     let lista = importar_as_notas(&mut s);
@@ -581,8 +582,7 @@ fn a_que_espera_uma_folga(nome: &str, partes: i64) -> (Pasta, Banco, Banco) {
 #[test]
 fn a_mudanca_que_espera_uma_folga_diz_que_ja_chegou() {
     let (_pasta, a, mut b) = a_que_espera_uma_folga("folga", 1200);
-    let compativel = "UPDATE sync_par SET esquema = ?1, compativel_em = ?2";
-    b.conn.execute(compativel, params![estrutura::versao_da_estrutura() as i64, tempo::agora()]).unwrap();
+    confirmar_versao_dos_pares(&b);
     let do_caixa = |b: &Banco| {
         caixas_conhecidos(&b.conn).unwrap().into_iter().find(|c| c.dispositivo == a.dispositivo).unwrap().texto
     };
@@ -703,12 +703,7 @@ fn perguntar_pelas_mudancas_que_esperam_nao_depende_do_tamanho_delas() {
         }
         // Ao abrir o Rustinho, conta-se uma vez; daí em diante, não mais.
         assert_eq!(entrar_as_que_chegaram(&mut b.conn).unwrap(), 0);
-        b.conn
-            .execute(
-                "UPDATE sync_par SET esquema = ?1, compativel_em = ?2",
-                params![estrutura::versao_da_estrutura() as i64, tempo::agora()],
-            )
-            .unwrap();
+        confirmar_versao_dos_pares(&b);
         let mut contas = Vec::new();
         let mut contar = |b: &mut Banco, como: &'static str, paradas: usize| {
             let n = instrucoes(b, |b| {

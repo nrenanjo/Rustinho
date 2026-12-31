@@ -12,6 +12,111 @@ fn pedido(tela: &str, estado: Value) -> Pedido {
 }
 
 #[test]
+fn r8_sair_so_esquece_buscas_da_pessoa_neste_computador() {
+    let b = Banco::em_memoria().unwrap();
+    let visita =
+        |dispositivo, usuario| Atendente { conn: &b.conn, dispositivo, usuario: Some(usuario), modo_seguro: false };
+    let a = visita("balcao", "ana");
+    let outra = visita("balcao", "bia");
+    let longe = visita("oficina", "ana");
+    let ordens = pedido("busca/TelaOrdens", json!({"textos":{"ordens/abertas":"filtro"}}));
+    let etiquetas = pedido("busca/TelaEtiquetas", json!({"textos":{"lista/pecas":"vela"}}));
+    let folha = pedido("TelaEtiquetas", json!({"inicio":4,"versao":"a"}));
+    let percurso = pedido("TelaDuplicatas", json!({"passo":"peca"}));
+    for pessoa in [&a, &outra, &longe] {
+        for tela in [&ordens, &etiquetas, &folha, &percurso] {
+            assert_eq!(pessoa.guardar(tela).unwrap()["guardado"], true);
+        }
+    }
+    let fechar = |de| serde_json::from_value::<Pedido>(json!({"de":de,"limparBuscas":true})).unwrap();
+    assert!(a.guardar(&fechar("bia")).is_err());
+    let segura = Atendente { modo_seguro: true, ..visita("balcao", "ana") };
+    assert_ne!(segura.guardar(&fechar("ana")).unwrap()["apagado"], true);
+    for tela in [&ordens, &etiquetas] {
+        assert_eq!(a.ler(tela).unwrap()["estado"], tela.estado);
+    }
+    assert_eq!(a.guardar(&fechar("ana")).unwrap()["apagado"], true);
+    for tela in [&ordens, &etiquetas] {
+        assert_eq!(a.ler(tela).unwrap()["estado"], Value::Null);
+        for pessoa in [&outra, &longe] {
+            assert_eq!(pessoa.ler(tela).unwrap()["estado"], tela.estado);
+        }
+    }
+    for tela in [&folha, &percurso] {
+        assert_eq!(a.ler(tela).unwrap()["estado"], tela.estado);
+    }
+    assert_eq!(a.guardar(&fechar("ana")).unwrap()["apagado"], true);
+}
+
+#[test]
+fn r8_se_falhar_ao_fechar_nenhuma_busca_se_perde() {
+    let b = Banco::em_memoria().unwrap();
+    let a = Atendente { conn: &b.conn, dispositivo: "balcao", usuario: Some("ana"), modo_seguro: false };
+    let telas = ["busca/TelaEtiquetas", "busca/TelaOrdens"];
+    for tela in telas {
+        a.guardar(&pedido(tela, json!({"texto":tela}))).unwrap();
+    }
+    let fechar: Pedido = serde_json::from_value(json!({"de":"ana","limparBuscas":true})).unwrap();
+    b.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER recusar_segunda BEFORE DELETE ON lembranca_tela
+             WHEN OLD.tela = 'busca/TelaOrdens' BEGIN SELECT RAISE(ABORT, 'prova'); END;",
+        )
+        .unwrap();
+    assert!(a.guardar(&fechar).is_err());
+    for tela in telas {
+        assert_eq!(ler(&b.conn, "balcao", Some("ana"), tela, false).unwrap(), json!({"texto":tela}));
+    }
+    b.conn.execute_batch("DROP TRIGGER recusar_segunda").unwrap();
+    assert_eq!(a.guardar(&fechar).unwrap()["apagado"], true);
+}
+
+#[test]
+fn t002_so_confirma_a_exclusao_de_quem_pediu() {
+    let b = Banco::em_memoria().unwrap();
+    let mut a = Atendente { conn: &b.conn, dispositivo: "balcao", usuario: Some("ana"), modo_seguro: false };
+    let folha = pedido("TelaEtiquetas", json!({ "inicio": 4 }));
+    let limpar = Pedido { de: Some("ana".into()), ..pedido("TelaEtiquetas", Value::Null) };
+    assert_eq!(a.guardar(&folha).unwrap()["guardado"], true);
+    a.modo_seguro = true;
+    assert_eq!(a.guardar(&limpar).unwrap(), json!({ "guardado": false }));
+    a.modo_seguro = false;
+    a.usuario = Some("bia");
+    assert_eq!(a.guardar(&limpar).unwrap(), json!({ "guardado": false }));
+    a.usuario = Some("ana");
+    assert_eq!(a.ler(&folha).unwrap()["estado"]["inicio"], 4);
+    assert_eq!(a.guardar(&limpar).unwrap(), json!({ "guardado": false, "apagado": true }));
+    assert_eq!(a.ler(&folha).unwrap()["estado"], Value::Null);
+}
+
+#[test]
+fn t002_impressao_so_retira_a_versao_que_leu() {
+    let b = Banco::em_memoria().unwrap();
+    let mut a = Atendente { conn: &b.conn, dispositivo: "balcao", usuario: Some("ana"), modo_seguro: false };
+    let folha = |v| pedido("TelaEtiquetas", json!({ "inicio": 4, "versao": v }));
+    let limpar = |estado: Value| -> Pedido {
+        serde_json::from_value(json!({
+            "tela": "TelaEtiquetas", "de": "ana", "estado": null, "estadoEsperado": estado
+        }))
+        .unwrap()
+    };
+    a.guardar(&folha("a")).unwrap();
+    let antiga = limpar(a.ler(&folha("a")).unwrap()["estado"].clone());
+    a.guardar(&folha("b")).unwrap();
+    let atual = limpar(a.ler(&folha("b")).unwrap()["estado"].clone());
+    assert_eq!(a.guardar(&antiga).unwrap()["superada"], true);
+    a.modo_seguro = true;
+    assert_eq!(a.guardar(&atual).unwrap(), json!({ "guardado": false }));
+    a.modo_seguro = false;
+    a.usuario = Some("bia");
+    assert_eq!(a.guardar(&atual).unwrap(), json!({ "guardado": false }));
+    a.usuario = Some("ana");
+    assert_eq!(a.ler(&atual).unwrap()["estado"], folha("b").estado);
+    assert_eq!(a.guardar(&atual).unwrap()["apagado"], true);
+    assert_eq!(a.ler(&atual).unwrap()["estado"], Value::Null);
+}
+
+#[test]
 fn t002_nao_viaja_e_e_de_cada_computador() {
     let b = Banco::em_memoria().unwrap();
     let ultima = || sync::alteracoes_desde(&b.conn, 0, 10_000).unwrap().0.len();

@@ -70,7 +70,7 @@ TestCase {
         return null
     }
     function texto(item, t) { return procurar(item, i => i.visible && i.text === t) }
-    function aviso() { return findChild(w.contentItem, "cartaoDoAviso") }
+    function aviso() { return w.avisosDoAbismo }
     function pilha() { return procurar(w.contentItem, i => typeof i.pop === "function" && i.depth !== undefined) }
 
     function test_menu_que_falha() {
@@ -100,6 +100,8 @@ TestCase {
         compare(t.menu.todos.length, 2)
         verify(texto(t, "Vender / Receber"), "o menu não voltou")
         verify(!b.visible && !texto(t, "Não deu para abrir as funções."), "a frase ficou depois de o menu voltar")
+        verify(!aviso().vivas().some(c => aviso().dizer(c).texto === "Não deu para abrir as funções."),
+               "o aviso ficou, com um botão que não faz mais nada")
     }
     function test_tentar_pelo_teclado() {
         Api.respostas.menu = {ok: false, erro: "x"}
@@ -127,11 +129,21 @@ TestCase {
         compare(aviso().tipo, "info")
         compare(w.contentItem !== null && findChild(w.contentItem, "telaInicio") === t, true)
     }
-    function test_vale_data() { return [{tag: "com a pessoa", alvo: "cliente7"}, {tag: "sem a pessoa", alvo: ""}] }
+    function test_vale_data() { return [{tag: "com a pessoa", alvo: "pessoa:cliente7"}, {tag: "sem a pessoa", alvo: ""}] }
     function test_vale(d) {
+        const frase = "O vale 31 de Marina foi acertado a mais: R$ 48,00."
+        Api.respostas.avisos_do_dia = {ok: true, dados: {dispensados: [], avisos: [
+            {id: "vale_acertado_a_mais", assunto: "vale_acertado_a_mais", classe: "acao", categoria: "atencao", marca: "", guardado: false, frase: frase,
+             botoes: [{nome: "Ver crediário", acao: "abrir", funcao: "receber", secao: "", vista: "", alvo: d.alvo}]}]}}
         const t = inicio()
         Api.chamados = []
-        t.abrirAviso({id: "vale_acertado_a_mais", funcao: "vender", alvo: d.alvo})
+        passar(700)
+        let raiz = w.contentItem
+        while (raiz.parent)
+            raiz = raiz.parent
+        const pilula = procurar(raiz, i => i.objectName === "pilulaDoAviso" && i.texto === frase)
+        verify(pilula, "o aviso do vale não apareceu")
+        mouseClick(procurar(pilula, i => i.text === "Ver crediário" && i.clicked !== undefined))
         passar(250)
         const aberta = pilha().currentItem
         verify(aberta !== t, "o aviso não abriu nada")
