@@ -3,83 +3,67 @@ import QtQuick.Layouts
 import rustinho
 
 // Um cliente que deve, na lista da tela Receber.
-Rectangle {
+LinhaBase {
     id: linha
     property var item: ({})
     property int indice: 0
     property bool atual: false
-
     signal abrir()
 
     readonly property bool atrasado: item.vencido !== "0,00"
-    readonly property bool par: (indice + 1) % 2 === 0
-    // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
-    readonly property color corBase: Tema.faixa(par)
-    readonly property color corTexto: atual ? Tema.tintaAtual : Tema.tintaDaFaixa(par)
-    readonly property color corSuave: atual ? Tema.claroSuave(0.78) : Tema.tintaSuaveDaFaixa(par)
+    ordemDaLinha: indice
+    linhaAberta: atual
+    duasLinhas: true
+    nomeDaLinha: [nome.text, dados.text, saldo.text, atraso.text].filter(Boolean).join(", ")
+    onAbriuLinha: abrir()
 
-    radius: Tema.raio
-    color: atual ? Tema.atual : sobre.hovered ? Qt.darker(corBase, 1.04) : corBase
-    palette.window: Tema.superficie(color)
-    implicitHeight: Math.max(64, conteudoDevedor.implicitHeight + 14)
-
-    RowLayout {
-        id: conteudoDevedor
-        anchors.fill: parent
-        anchors.leftMargin: Tema.estreito ? 12 : 18
-        anchors.rightMargin: Tema.estreito ? 12 : 18
-        spacing: 12
-
+    GridLayout {
+        Layout.fillWidth: true
+        columns: width < Tema.medida.linhaDupla * 3 ? 1 : 2
+        columnSpacing: Tema.e3
+        rowSpacing: Tema.e1
         ColumnLayout {
             spacing: 0
             Layout.fillWidth: true
+            Layout.preferredWidth: 0
             Text {
-                text: linha.item.nome
+                id: nome
+                text: Tema.sigiloTexto(linha.item.nome)
                 textFormat: Text.PlainText
-                color: linha.corTexto
-                font.family: Tema.fonteLinha
-                font.weight: Font.Bold
-                font.pixelSize: 20
-                elide: Text.ElideRight
+                color: linha.corDoNome
+                font: linha.letraDoNome
+                wrapMode: Text.Wrap
                 Layout.fillWidth: true
             }
             // Quando falta largura, a linha quebra em vez de cortar a data ou o telefone.
             TextoEmPedacos {
+                id: dados
                 pedacos: [linha.item.parcelas + (linha.item.parcelas === 1 ? " parcela" : " parcelas"),
                           (linha.atrasado ? "venceu " : "vence ") + linha.item.proximoVencimento, linha.item.telefone]
-                color: linha.corSuave
-                font.family: Tema.serifa
-                font.italic: true
-                font.pixelSize: 13
-                maximumLineCount: 3
+                color: linha.corDoApoio
+                font: Tema.letra.apoio
                 Layout.fillWidth: true
             }
         }
         ColumnLayout {
             spacing: 0
             Text {
+                id: saldo
                 text: Tema.sigiloTexto("R$ " + linha.item.emAberto)
                 textFormat: Text.PlainText
-                color: linha.corTexto
-                font.family: Tema.texto
-                font.weight: Font.Bold
-                font.pixelSize: 17
+                color: linha.corDoTexto
+                font: Tema.letra.lista
                 Layout.alignment: Qt.AlignRight
             }
             Text {
+                id: atraso
                 visible: linha.atrasado
-                text: linha.item.diasAtraso + (linha.item.diasAtraso === 1 ? " dia" : " dias") + " de atraso"
+                text: visible ? linha.item.diasAtraso + (linha.item.diasAtraso === 1 ? " dia" : " dias") + " de atraso" : ""
                 textFormat: Text.PlainText
-                color: linha.atual ? Tema.vermelhoSobre : Tema.vermelhoDaFaixa(linha.par)
-                font.family: Tema.texto
-                font.weight: Font.DemiBold
-                font.pixelSize: 13
+                color: Tema.erro
+                font: Tema.letra.rotulo
                 Layout.alignment: Qt.AlignRight
             }
         }
     }
-
-    HoverHandler { id: sobre; cursorShape: Qt.PointingHandCursor }
-    PressaoLinha { id: pressaoLinha1 }
-    TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) linha.abrir() } }
 }

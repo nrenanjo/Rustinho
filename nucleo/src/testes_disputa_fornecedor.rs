@@ -139,6 +139,7 @@ fn r12_disputa_trava_os_escritores_e_as_leituras() {
 fn r12_compra_do_codigo_em_disputa_vira_pendencia_e_nao_liga() {
     let d = em_disputa();
     let a = &d.a;
+    crate::config::gravar(&a.conn, "loja_cnpj", "11444777000161").unwrap();
     let compra = compras::importar_xml(&a.conn, &a.dispositivo, &d.u, nfe_xml::EXEMPLO).unwrap();
     let (acao, produto): (String, Option<String>) = a
         .conn
@@ -225,7 +226,10 @@ fn r12_varredura_ninguem_le_a_ligacao_fora_do_ponto_unico() {
         ("src/catalogo/codigos.rs", 10),
         ("src/catalogo/faixas.rs", 1), // a Duplicatas: quantas ligações a peça juntada ainda tem (pela peça)
         ("src/catalogo/produtos.rs", 2), // apagar a peça (existe alguma?) e a ficha (mostrar)
-        ("src/compras/reposicao.rs", 1), // o "O que comprar" (mostrar o código mais recente)
+        // Só exibição. O que comprar confere se a compra muda o resultado, mostra o último vendedor
+        // e completa as peças sem compra. A conferência da nota conta peças, sem decidir nenhuma ligação.
+        ("src/compras/reposicao.rs", 3),
+        ("src/compras/primeiro_xml.rs", 1),
         // 016 T032: o "antes" da ligação na auditoria do lote (o retrato cru, para desfazer; não decide nada).
         // 016 T033: o desfazer lê as ligações da peça criada, cruas e de propósito: enxerga até a chave em disputa, e
         // qualquer ligação que não seja do próprio lote recusa o desfazer (o lado mais conservador; não liga nada).

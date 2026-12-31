@@ -32,6 +32,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as nav  # noqa: E402
+from telas_d09 import (dentro_do_vao, janelinha_no_vao, pilula_com, pilulas_do_vao, setas_da_tela,  # noqa: E402
+                       vao_da_tela)
 import telas_c8_rerevisao as rr  # noqa: E402
 from telas_navegacao_casos import (Placar, montar_loja, por_fora, ler, xdo, TITULO_7, PEDIDO, SENHA,  # noqa: E402
                                    AGORA, DISPOSITIVO, TELA)
@@ -55,11 +57,18 @@ def luz_fina(foto, x, y, largura=8, altura=8):
     return px[len(px) // 2] + 1
 
 
-MARGEM = [(1262, 300), (1262, 450), (1262, 600)]
+# Abaixo desta faixa pode começar o vão da guia.
+MARGEM = [(1262, 180), (1262, 260), (1262, 340)]
 
 
 def razoes(com, sem):
     return [round(luz_fina(com, *p) / luz_fina(sem, *p), 2) for p in MARGEM]
+
+
+def somente_a_guia(r):
+    tx = r.esperar_vao(lambda t: not r.janelinha_aberta(t) and all(setas_da_tela(t)))
+    return (not r.janelinha_aberta(tx) and all(setas_da_tela(tx))
+            and sum(t.startswith("GEO:setaDeRetorno:") for _, _, t in tx) == 2)
 
 
 def erros(r):
@@ -179,8 +188,8 @@ def s1_cadeias_seguidas(placar, fotos):
                 f = r.foto(f"-ida{ida}")
                 ok(f"s1 (ida {ida}): Ver o registro leva a Caixas com a guia", chegou, f)
                 setas = r.setas()
-                ok(f"s1 (ida {ida}): no destino, nem a ficha nem a pergunta por cima (uma seta só)",
-                   not r.tem("Comissão de Ana · teste") and not r.tem("Estornar o pagamento?") and len(setas) == 1,
+                ok(f"s1 (ida {ida}): no destino, nem a ficha nem a pergunta por cima (só as setas da tela e da guia)",
+                   not r.tem("Comissão de Ana · teste") and not r.tem("Estornar o pagamento?") and somente_a_guia(r),
                    f"{f} setas={setas}")
                 pos = r.onde("Aceitar como está")
                 ok(f"s1 (ida {ida}): o botão Aceitar como está do registro destacado à vista, sem rolar",
@@ -191,15 +200,18 @@ def s1_cadeias_seguidas(placar, fotos):
                     ok("s1 (I4): com guia, o véu do destaque continua cheio (a margem a ~0,75 da luz sem véu)",
                        all(0.66 <= v <= 0.82 for v in q), f"{f} razões={q}")
                 xdo("key", "Escape")
-                voltou = r.esperar(lambda: r.pilha() == base and r.tem("Estornar o pagamento?")
-                                   and r.tem("Comissão de Ana · teste"), 10)
+                # O abismo (dono, 30/12/2026): uma janelinha toma o lugar da outra no mesmo vão. A ficha espera por baixo, sem
+                # aparecer; quem prova que ela continua lá, e uma só, são os dois Esc do fim (s1-ordem).
+                voltou = r.esperar(lambda: r.pilha() == base and r.tem("Estornar o pagamento?"), 10)
+                tx = r.esperar_vao(lambda t: janelinha_no_vao(t) == "")
                 time.sleep(0.8)
                 f = r.foto(f"-volta{ida}")
-                ok(f"s1 (volta {ida}): desistir volta ao Financeiro com a ficha e a pergunta", voltou, f)
+                ok(f"s1 (volta {ida}): desistir volta ao Financeiro com a pergunta", voltou, f)
                 ok(f"s1 (volta {ida}): com o motivo digitado", r.tem("Pago em duplicidade"), f)
                 setas = r.setas()
-                ok(f"s1 (volta {ida}): três setas (a tela, a ficha e a pergunta): nenhuma janelinha a mais nem a menos",
-                   len(setas) == 3, f"{f} setas={setas}")
+                errado = janelinha_no_vao(tx)
+                ok(f"s1 (volta {ida}): a pergunta no vão, sozinha à vista (a seta da tela e a do vão)",
+                   not errado and not r.tem("Comissão de Ana · teste") and len(setas) == 2, f"{f} {errado} setas={setas}")
                 ok(f"s1 (volta {ida}): nada estornado sozinho", estornado() is None)
                 if ida < 3:
                     time.sleep(1.0)
@@ -212,14 +224,22 @@ def s1_cadeias_seguidas(placar, fotos):
                         return
             time.sleep(1.0)
             xdo("key", "Escape")
-            time.sleep(1.2)
+            if not ok("s1: Esc protege o motivo digitado e permite anotar ou descartar",
+                      r.esperar(lambda: r.tem("Descartar alterações?") and r.tem_igual("Anotar")
+                                and r.tem_igual("Descartar")), r.foto("-guarda")):
+                return
+            r.clicar_ultimo("Descartar")
+            r.esperar(lambda: not r.tem("Descartar alterações?") and r.tem("Comissão de Ana · teste"))
             f = r.foto("-ordem1")
-            ok("s1: o 1º Esc fecha a pergunta (a de cima) e a ficha fica",
+            ok("s1: o 1º Esc e Descartar fecham a pergunta (a de cima) e a ficha fica",
                not r.tem("Estornar o pagamento?") and r.tem("Comissão de Ana · teste"), f)
+            errado = janelinha_no_vao(r.esperar_vao(lambda t: janelinha_no_vao(t) == ""))
+            ok("s1: a ficha volta para o mesmo vão, no lugar da pergunta", not errado, f"{f} {errado}")
             xdo("key", "Escape")
             f = r.foto("-ordem2")
             ok("s1: o 2º Esc fecha a ficha e volta a Comissões (a volta do 10b sobreviveu a três guias)",
                r.esperar(lambda: r.tem_igual("Mês passado") and not r.tem("Comissão de Ana · teste"), 6), f)
+            ok("s1: e nenhuma outra janelinha ficou por baixo", not r.janelinha_aberta() and len(r.setas()) == 1, f)
             ok("s1: nada estornado", estornado() is None)
             # O 10b de novo, depois de tudo.
             time.sleep(1.2)
@@ -326,8 +346,9 @@ def s3_compra(placar, fotos):
                 return
             base = r.pilha()
             marcar = "Atualizar o preço de revenda pelo % de lucro de cada peça"
-            if not r.onde(marcar):
-                obs("s3: não achei a caixa de marcar; textos:", [t for _, _, t in r.textos()][:80])
+            if not ok("s3: Nota e custos mostra a escolha de atualizar o preço",
+                      r.clicar("Nota e custos") and r.esperar(lambda: r.tem_igual(marcar)), r.foto("-nota")):
+                return
             r.rolar_ate(marcar)
             r.clicar(marcar)
             f = r.foto("-1")
@@ -356,7 +377,9 @@ def s3_compra(placar, fotos):
                 obs("s3 textos:", [t for _, _, t in r.textos()][:80])
                 return
             time.sleep(0.6)
-            r.clicar_ultimo("Lançar no estoque")
+            # A nota de teste não tem itens.
+            if not ok("s3: confirma o lançamento sem peças", r.clicar_ultimo("Lançar sem peças"), f):
+                return
             ofereceu = r.esperar(lambda: r.tem_igual("Ver o registro"), 6)
             f = r.foto("-4")
             ok("s3 (N-5): depois da 1ª oferta, Lançar no estoque oferece Ver o registro de novo", ofereceu, f)
@@ -369,8 +392,14 @@ def s3_compra(placar, fotos):
                 ok("s3: a guia leva a Caixas", r.esperar(lambda: r.tem(TITULO_7) and r.pilha() == base + 1, 10), r.foto("-5"))
                 time.sleep(1.2)
                 xdo("key", "Escape")
-                ok("s3: desistir volta à compra, sem janelinha por cima",
-                   r.esperar(lambda: r.pilha() == base and len(r.setas()) == 1, 10), f"{r.foto('-6')} setas={r.setas()}")
+                voltou = r.esperar(lambda: r.pilha() == base and not r.janelinha_aberta(), 10)
+                tx = r.esperar_vao()
+                aviso = pilula_com(tx, "ficou inconsistente")
+                ok("s3: desistir volta à compra, sem janelinha por cima", voltou and setas_da_tela(tx)[0] is not None,
+                   f"{r.foto('-6')} setas={r.setas()}")
+                # O erro fica até o clique (dono, 25 e 30/12/2026): é o da 2ª mudança, e está no vão.
+                ok("s3: o erro que ninguém dispensou continua no vão", aviso is not None
+                   and dentro_do_vao(aviso["ret"], vao_da_tela(tx)), f"{r.foto('-6')} {pilulas_do_vao(tx)}")
                 ok("s3: nada lançado sozinho na volta", situacao() == "rascunho")
             ok("s3: nenhum TypeError/ReferenceError no registro", not erros(r), "; ".join(erros(r)[:2]))
         finally:
@@ -459,7 +488,10 @@ def s4_aceitar_outro(placar, fotos):
             # não bastava lá. O roteiro espera o destaque voltar, até 10 s, e continua EXIGINDO que ele volte (a
             # conferência N-7 abaixo é a mesma). O programa não muda.
             t_aceito = time.time()
-            time.sleep(2.0)
+            if not ok("s4: fecha a pergunta do outro registro e a guia volta a assentar",
+                      r.esperar(lambda: not r.janelinha_aberta() and rr.guia_assentada(r.textos())
+                                and r.tem(TITULO_7), 10), r.foto("-4-volta")):
+                return
             f2 = r.foto("-4")
             while not all(0.66 <= v <= 0.82 for v in razoes(f2, f0)) and time.time() - t_aceito < 10:
                 time.sleep(0.25)
@@ -481,8 +513,10 @@ def s4_aceitar_outro(placar, fotos):
             # Agora o da guia: aceito, a guia conclui e volta.
             if pos:
                 r.clicar_em(*pos[0])
-                r.esperar(lambda: r.tem("Aceitar como está?"))
-                time.sleep(0.5)
+                if not ok("s4: abriu a confirmação do registro da guia",
+                          r.esperar(lambda: r.tem("Aceitar como está?") and r.janelinha_aberta()), r.foto("-5-pergunta")):
+                    return
+                r.esperar_vao()
                 r.digitar("Registro da guia")
                 time.sleep(0.3)
                 xdo("key", "Return")
@@ -506,13 +540,17 @@ def s5_historico_com_filtro(placar, fotos):
         montar_loja(pasta)
         por_fora(pasta, "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando) "
                         "VALUES ('categoria', json_array('cat-aluguel'), 'v1', 'v2', 'caixa-2', datetime('now'))")
-        r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "historico"}, fotos, "s5")
+        r = placar.abrir(pasta, "TelaDuplicatas", {}, fotos, "s5")
         try:
             r.entrar("Ana")
-            if not ok("s5: o Histórico abre", r.esperar(lambda: r.tem("Quem fez o quê")), r.foto("-0")):
-                obs("s5 textos:", [t for _, _, t in r.textos()][:60])
+            if not ok("s5: Duplicatas mostra o conflito com Ver no histórico",
+                      r.rolar_ate("Ver no histórico"), r.foto("-duplicatas")):
                 return
             base = r.pilha()
+            r.clicar("Ver no histórico")
+            if not ok("s5: o Histórico abre acima de Duplicatas",
+                      r.esperar(lambda: r.tem("Quem fez o quê") and r.pilha() == base + 1), r.foto("-0")):
+                return
             dica = "Filtrar por usuário, caixa ou o que foi feito"
             r.rolar_ate(dica)
             if not r.clicar(dica):
@@ -527,15 +565,6 @@ def s5_historico_com_filtro(placar, fotos):
             if not ok("s5: o filtro de texto fica digitado no Histórico", r.tem("zzfable"), f):
                 obs("s5 textos:", [t for _, _, t in r.textos()][:60])
                 return
-            xdo("key", "Home")
-            rr.topo(r, "Duplicatas")
-            if not ok("s5: Duplicatas mostra o conflito com Ver no histórico",
-                      r.esperar(lambda: r.rolar_ate("Ver no histórico")), r.foto("-2")):
-                obs("s5 textos:", [t for _, _, t in r.textos()][:60])
-                return
-            r.clicar("Ver no histórico")
-            r.esperar(lambda: r.tem("Quem fez o quê"))
-            time.sleep(1.0)
             f = r.foto("-3")
             aviso = [t for _, _, t in r.textos() if "Não há evento só deste registro" in t]
             obs("s5 aviso do Histórico:", aviso)
@@ -545,10 +574,19 @@ def s5_historico_com_filtro(placar, fotos):
             ok("s5 (N-9): com o filtro de texto valendo, o aviso diz o filtro (e não \"todo o histórico\")",
                "com o filtro" in aviso[0] and "zzfable" in aviso[0] and "todo o histórico" not in aviso[0], f"{f} {aviso}")
             ok("s5: o filtro continua no campo (M-5)", any(t.strip() == "zzfable" for _, _, t in r.textos()), f)
-            ok("s5: na mesma tela (sem empilhar)", r.pilha() == base, f)
+            ok("s5: o filtro não empilha outra tela", r.pilha() == base + 1, f)
             xdo("key", "Escape")
-            ok("s5 (M-5): o Esc volta às Duplicatas", r.esperar(lambda: r.tem_igual("Ver no histórico") and r.pilha() == base, 6),
-               r.foto("-4"))
+            if not ok("s5 (M-5): o Esc volta às Duplicatas",
+                      r.esperar(lambda: r.tem_igual("Ver no histórico") and r.pilha() == base, 6), r.foto("-4")):
+                return
+            r.rolar_ate("Ver no histórico")
+            r.clicar("Ver no histórico")
+            if not ok("s5: abre o Histórico de novo depois do Esc",
+                      r.esperar(lambda: r.pilha() == base + 1 and r.tem("Não há evento só deste registro")),
+                      r.foto("-5")):
+                return
+            ok("s5: a busca da visita encerrada não reaparece",
+               r.tem("todo o histórico") and not r.tem("zzfable") and r.tem_igual(dica), r.foto("-6"))
             ok("s5: nenhum TypeError/ReferenceError no registro", not erros(r), "; ".join(erros(r)[:2]))
         finally:
             r.fechar()
@@ -583,19 +621,18 @@ def s6_i1_tres_caixas(placar, fotos):
         try:
             r.entrar("Ana")
             inicio = r.pilha()
-            aviso = "Mesmo número em caixas diferentes"
-            if not r.tem(aviso):
-                r.clicar("Atenção: Número de encomenda repetido")
-            achou = r.esperar(lambda: r.tem(aviso))
+            # O aviso é uma pílula do vão (023; frases de avisos.rs). Há mais de três: ela vem com a roda do mouse.
+            numero = ler(pasta, "SELECT numero FROM encomenda WHERE id = 'enc-caixa-2'")[0][0]
+            aviso = f"3 encomendas têm o número {numero}. Confira de quem é cada uma."
+            pilula = r.trazer_pilula(aviso)
             f = r.foto("-1")
-            if not ok("s6 (I1): com três caixas, o Início avisa o número repetido", achou, f):
+            if not ok("s6 (I1): com três caixas, o Início avisa o número repetido, uma vez só", pilula is not None
+                      and pilula["frase"] == aviso, f):
                 obs("s6 textos:", [t for _, _, t in r.textos()][:80])
                 return
-            texto = [t for _, _, t in r.textos() if aviso in t]
-            obs("s6 texto do aviso:", texto)
-            ok("s6 (I1): o número aparece uma vez só no aviso", all(t.count("nº ") == 1 for t in texto), f"{f} {texto}")
+            obs("s6 texto do aviso:", pilula["frase"])
             time.sleep(1.2)
-            r.clicar("Ver encomendas")
+            r.clicar_na_pilula(aviso)
             chegou = r.esperar(lambda: r.tem("Correia dentada") and r.pilha() == inicio + 1)
             xdo("mousemove", "1400", "950")  # o ponteiro fora da janela: nenhuma linha com o mouse em cima
             # T029 da 005 (26/11): a foto "com" esperava 1,2 s fixos depois da chegada. Com a máquina carregada (a
@@ -609,11 +646,12 @@ def s6_i1_tres_caixas(placar, fotos):
             print(f"MEDIDA s6: o destaque assentado {time.time() - espera:.1f} s depois da chegada ({assentou})",
                   flush=True)
             com = r.foto("-2")
-            ok("s6 (I1): Ver encomendas leva a Estoque › Encomendas, com a do outro caixa à vista", chegou, com)
+            ok("s6 (I1): o botão dela leva a Estoque › Encomendas, com a do outro caixa à vista", chegou, com)
             linha = textos_com(r, "Cliente do Caixa 2")
             obs("s6 linha da encomenda do caixa 2:", linha)
             ok("s6 (I1): a linha diz o número e o caixa (\"outro caixa\")",
-               any("Nº" in t and "caixa" in t.lower() for _, _, t in linha), f"{com} {linha}")
+               any(x == nx and 0 < ny - y <= 26 and texto.startswith("Encomenda 1 (outro caixa)")
+                   for x, y, _ in linha for nx, ny, texto in textos_com(r, "Encomenda 1 (outro caixa)")), f"{com} {linha}")
             acoes = unicos(r.onde("Cancelar encomenda"))
             correia = textos_com(r, "Correia dentada")
             bomba = textos_com(r, "Bomba de óleo")
@@ -687,7 +725,8 @@ def s7_sessao_acaba_no_destino(placar, fotos):
             if not ok("s7: a recusa oferece Ver o registro ao caixa", r.esperar(lambda: r.tem_igual("Ver o registro")), r.foto("-0")):
                 return
             r.clicar("Ver o registro")
-            rr.senha_gerente(r, "destino da guia")
+            if not nav.autorizar_registro_na_guia(r, ok, "s7"):
+                return
             if not ok("s7: com a senha, a guia aparece em Caixas", r.esperar(lambda: r.tem(TITULO_7), 10), r.foto("-1")):
                 return
             # T031 da 005 (CI 45867940183, Qt 6.8.3, desenho por software): o roteiro esperava 1,5 s fixos e clicava. Na
@@ -721,7 +760,8 @@ def s7_sessao_acaba_no_destino(placar, fotos):
             time.sleep(1.0)
             f = r.foto("-3b")
             ok("s7: nada sobra por cima da entrada (a faixa da guia, a pergunta, a janelinha do recebimento)",
-               not r.tem(TITULO_7) and not r.tem("Aceitar como está?") and not r.tem("Receber de"), f)
+               not r.tem(TITULO_7) and not r.tem_igual("Aceitar como está?") and not r.tem("Receber de")
+               and not r.janelinha_aberta(), f)
             ok("s7: o registro continua inconsistente e nada foi recebido", estado() == [("inconsistente",)] and recebidos() == 0,
                str(estado()))
             r.entrar("Ana")
@@ -740,7 +780,7 @@ def s7_sessao_acaba_no_destino(placar, fotos):
             chegou = r.esperar(lambda: r.tem(TITULO_7) and r.pilha() == base + 1, 10)
             f = r.foto("-6")
             ok("s7: depois de a sessão acabar no meio de uma guia, Ver o registro leva a Caixas com a guia", chegou, f)
-            ok("s7: no destino, a janelinha do recebimento não fica por cima", not r.tem("Receber de") and len(r.setas()) == 1,
+            ok("s7: no destino, a janelinha do recebimento não fica por cima", not r.tem("Receber de") and somente_a_guia(r),
                f"{f} setas={r.setas()}")
             time.sleep(1.2)
             xdo("key", "Escape")
@@ -821,7 +861,8 @@ def s8_destaque_e_pilulas(placar, fotos):
                 px = sorted(im.crop((x - 6, y - 14, x + 6, y - 9)).getdata())
                 return px[len(px) // 2] + 1
             q = [round(med(b, x, y) / med(a, x, y), 2) for x, y in faixa]
-            q_veu = [round(med(b, x, y) / med(im0, x, y), 2) for x, y in faixa]
+            # A busca do Financeiro está atrás de parte desta faixa na referência. O papel livre fica na margem.
+            q_veu = [round(med(b, x, y) / med(im0, 1262, y), 2) for x, y in faixa]
             obs("s8 luz em volta das pílulas, rolada/chegada:", q, "| rolada/sem_veu:", q_veu)
             ok("s8 (S-3): destaque recortado à área rolável não vaza sobre as pílulas fixas",
                all(0.90 <= v <= 1.08 for v in q) and (max(q) - min(q) <= 0.08)
@@ -845,27 +886,32 @@ def s9_aviso_do_filtro_depois(placar, fotos):
         montar_loja(pasta)
         por_fora(pasta, "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando) "
                         "VALUES ('categoria', json_array('cat-aluguel'), 'v1', 'v2', 'caixa-2', datetime('now'))")
-        r = placar.abrir(pasta, "TelaConfiguracoes", {"secao": "historico"}, fotos, "s9")
+        r = placar.abrir(pasta, "TelaDuplicatas", {}, fotos, "s9")
         try:
             r.entrar("Ana")
+            if not ok("s9: a diferença oferece Ver no histórico", r.rolar_ate("Ver no histórico"), r.foto("-origem")):
+                return
+            r.clicar("Ver no histórico")
             if not ok("s9: o Histórico abre", r.esperar(lambda: r.tem("Quem fez o quê")), r.foto("-0")):
                 return
+            if not ok("s9: antes do filtro o aviso mostra todo o histórico",
+                      r.esperar(lambda: r.tem("Não há evento só deste registro") and r.tem("todo o histórico")),
+                      r.foto("-sem-filtro")):
+                return
             linhas_todas = len(r.textos())
+            evento = "3 itens no estoque · 3 peças novas · 0 preços atualizados"
+            ok("s9: antes de digitar aparece o evento de entrada das três peças", r.tem_igual(evento), r.foto("-antes"))
             dica = "Filtrar por usuário, caixa ou o que foi feito"
             r.rolar_ate(dica)
             r.clicar(dica)
             time.sleep(0.6)
             r.digitar("zzfable")
             time.sleep(1.0)
-            rr.topo(r, "Duplicatas")
-            r.esperar(lambda: r.rolar_ate("Ver no histórico"))
-            r.clicar("Ver no histórico")
-            r.esperar(lambda: r.tem("Quem fez o quê"))
-            time.sleep(1.0)
             aviso = [t for _, _, t in r.textos() if "Não há evento só deste registro" in t]
             if not ok("s9: o aviso diz o filtro", bool(aviso) and "zzfable" in aviso[0], r.foto("-1")):
                 return
             com_filtro = len(r.textos())
+            ok("s9: o filtro retira o evento de entrada da lista", not r.tem_igual(evento), r.foto("-filtrado"))
             campo = [(x, y) for x, y, t in r.textos() if t.strip() == "zzfable"]
             if campo:
                 r.clicar_em(*campo[0])
@@ -876,6 +922,7 @@ def s9_aviso_do_filtro_depois(placar, fotos):
             f = r.foto("-2")
             aviso2 = [t for _, _, t in r.textos() if "Não há evento só deste registro" in t]
             sem_filtro = len(r.textos())
+            ok("s9: limpar o filtro traz de volta o mesmo evento de entrada", r.tem_igual(evento), f)
             obs("s9 depois de apagar o filtro: aviso:", aviso2, "| textos na tela: todos", linhas_todas, "com o filtro",
                 com_filtro, "depois de apagar", sem_filtro, "| campo ainda com zzfable:",
                 any(t.strip() == "zzfable" for _, _, t in r.textos()))

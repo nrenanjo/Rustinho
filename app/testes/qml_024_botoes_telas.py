@@ -40,6 +40,9 @@ TestCase {
         const ok = d => ({ok: true, dados: d})
         Api.respostas = {
             menu: ok({todos: []}), avisos_do_dia: ok([]),
+            permissao: ok({pode:true}),
+            lembranca_ler: ok({de:"u1", estado:null}),
+            lembranca_guardar: d => ok({apagado:d.estado === null}),
             formas_pagamento: ok(FORMAS_DA_VENDA),
             pagar_formas: ok({formas: FORMAS_DA_CONTA, contas: [{id: "caixa-geral", nome: "Caixa geral", saldo: "500,00", tipo: "caixa"}], gaveta: null, categorias: []}),
             receber_calcular: ok({saldo: "120,00", jurosSugerido: "0,00", juros: "0,00", desconto: "0,00", total: "120,00", troco: "0,00",
@@ -48,7 +51,8 @@ TestCase {
             // Uma linha em cada lista que tem um botão que pergunta o motivo.
             contas_loja: ok([{id: "caixa-geral", nome: "Caixa geral", saldo: "500,00", saldoInicial: "0,00", ativo: true, tipo: "caixa"}]),
             categorias: ok([]),
-            cheques_painel: ok({emCarteira: "80,00", quantosEmCarteira: 1, bonsAteHoje: "80,00", proximos: "0,00", devolvidos: "0,00",
+            cheques_painel: d => d?.conferirId ? ok({situacao:"carteira", usos:[]}) :
+                ok({emCarteira: "80,00", quantosEmCarteira: 1, bonsAteHoje: "80,00", proximos30Dias: "0,00", devolvidos: "0,00",
                 cheques: [{id: "x1", numero: "77", situacao: "carteira", nomeSituacao: "Em carteira", atrasado: false, bomPara: "23/12", emitente: "Ana",
                            banco: "", cliente: "", conta: "", situacaoEm: "", observacoes: "", valor: "80,00"}]}),
             conta_loja_extrato: ok({linhas: [{id: "m1", data: "23/12/2026", descricao: "Material de limpeza", tipo: "Saída", categoria: "", futuro: false,
@@ -99,6 +103,16 @@ TestCase {
                 return j
         }
         return item.item ? janelinha(item.item, achar) : null
+    }
+    function rolarAte(item) {
+        let m = item.parent
+        while (m && !(m.contentY !== undefined && m.contentHeight > m.height + 0.5))
+            m = m.parent
+        if (!m)
+            return
+        const y = item.mapToItem(m.contentItem, 0, 0).y
+        m.contentY = Math.max(0, Math.min(m.contentHeight - m.height, Math.min(y - 8, Math.max(y + item.height + 8 - m.height, m.contentY))))
+        wait(20)
     }
     function tela(nome, dados) {
         w.trocarPara(nome, dados)
@@ -168,8 +182,11 @@ TestCase {
         verify(j.y >= 0 && j.y + j.height <= w.height, "a janelinha sai da janela")
         linhasVistas[d.quem] = Math.max(linhasVistas[d.quem] || 1, new Set(lugares.map(l => Math.round(l.y))).size)
         // Na beira de cima e na de baixo, o clique é da própria pílula. A do meio primeiro, para a escolha mudar sempre.
+        // O vão tem de ter parado (N6), e a pílula, de estar à vista: no vão a janelinha é mais baixa, e o que não cabe rola.
+        tryVerify(() => !w.descartandoClique, 3000, "o vão não parou")
         for (const b of p.slice().reverse())
             for (const y of [1, b.height - 1]) {
+                rolarAte(b)
                 mouseClick(b, b.width / 2, y)
                 compare(caso.escolhida(j), b.text, "ESCOLHA na beira " + (y === 1 ? "de cima" : "de baixo"))
             }
@@ -185,7 +202,7 @@ TestCase {
             {tag: "estornar movimento", abrir: f("contas"), botao: "Estornar", titulo: "Estornar o movimento?"},
             {tag: "estornar pagamento", abrir: f("pagar", t => todos(t, i => typeof i.abrirConta === "function")[0].abrirConta("c1")),
              botao: "Estornar", titulo: "Estornar o pagamento?"},
-            {tag: "estornar recebimento", abrir: () => { const t = tela("TelaReceber", {}); t.abrirCliente("c1"); return t },
+            {tag: "estornar recebimento", abrir: () => { const t = tela("TelaReceber", {}); t.abrirCliente("c1"); t.verPagamentos(true); return t },
              botao: "Estornar", titulo: "Estornar o pagamento?"},
             {tag: "cancelar encomenda", abrir: () => { const t = tela("TelaEstoque", {secao: "encomendas"}); escolher("e1")(t); return t },
              botao: "Cancelar encomenda", titulo: "Cancelar a encomenda nº 104?"}]
@@ -347,7 +364,9 @@ if __name__ == "__main__":
     CENA = (CENA.replace("FORMAS_DA_VENDA", json.dumps(formas(raiz / "nucleo/src/operacao/caixa.rs"), ensure_ascii=False))
                 .replace("FORMAS_DA_CONTA", json.dumps(formas(raiz / "nucleo/src/operacao/pagar.rs"), ensure_ascii=False)))
     casos = ["BotoesTelas024::" + c for c in sys.argv[2:]]
-    codigo = max(bancada.rodar(raiz, CENA, casos=casos, escala=e) for e in ("1", "1.5"))
+    sistema = bancada.SISTEMA.replace("signal aberto", "function ocupado() { return false }\n    signal salvou(int pedido, string resposta)\n    signal aberto")
+    api = bancada.API.rstrip()[:-1] + "    signal conferirConsultas()\n    function comandoAtivo() { return false }\n}\n"
+    codigo = max(bancada.rodar(raiz, CENA, api=api, extras={"Sistema": sistema}, casos=casos, escala=e) for e in ("1", "1.5"))
     regra = regra_da_altura()
     if regra:
         print("REPROVADO: a regra da altura do Botao: " + "; ".join(regra))

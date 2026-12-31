@@ -14,12 +14,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "bancada024"))
 import bancada  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import qml_024_configuracoes as loja  # noqa: E402
 
 SISTEMA = r"""pragma Singleton
 import QtQuick
 QtObject {
     id: s
     signal guardou(string erro, string pasta)
+    signal salvou(int pedido, string resposta)
     signal aberto(string erro)
     signal terminou(int pedido, string resposta)
     signal consultado(string canal, int pedido, string resposta)
@@ -39,8 +42,10 @@ QtObject {
     property bool gerente: true
     property var sumiram: []
     property var rascunhos: ({})
+    property var lembrancas: ({})
     property var notas: ({})
     property var recusas: ({})          // comando → a resposta da próxima vez
+    property bool adiarBuscaDaImportacao: false
     property int versao: 1              // muda quando um cadastro muda
     property int entramNaFrente: 0      // quantos pedidos demorados encontram outra tarefa que começou agora mesmo
     property int largadas: 0            // quantas prévias a tela largou no meio
@@ -61,6 +66,8 @@ QtObject {
             Qt.callLater(acabar)
     }
     function zerar() {
+        adiarBuscaDaImportacao = false
+        lembrancas = {}
         largadas = 0; paraLogo = false
         pendentes = []; podeDescartar = true; cadastro = 1; pecas = []; autorizado = ""; decididas = {}
         chamados = []; emCurso = null; leitura = ""; gerente = true; sumiram = []; rascunhos = {}; recusas = {}; versao = 1; entramNaFrente = 0
@@ -172,13 +179,20 @@ QtObject {
         decididas = Object.assign({}, decididas, {[d.chaveOperacao]: feito})
         return feito
     }
+""" + loja.NUCLEO_CONFIG + r"""
     function responder(cmd, d) {
+        if (adiarBuscaDaImportacao && cmd === "lembranca_ler" && d.tela === "busca/ImportarCadastros")
+            return {ok:false,erro:"Em uso."}
         if (recusas[cmd]) {
             const r = recusas[cmd]
             recusas = Object.assign({}, recusas, {[cmd]: null})
             return r
         }
         switch (cmd) {
+        case "config_ler": return {ok: true, dados: novoNucleo().config}
+        case "gerente_ler": return {ok: true, dados: novoNucleo().permissoes}
+        case "sync_ler": return {ok: true, dados: novoNucleo().sync}
+        case "backup_ler": return {ok: true, dados: novoNucleo().backup}
         case "menu": return {ok: true, dados: {todos: [{id: "pecas", pendencias: 0}], pilulas: [], grupos: []}}
         case "avisos_do_dia": return {ok: true, dados: []}
         case "permissao": return {ok: true, dados: {pode: d.acao === "pendencia_xml" ? podeDescartar : gerente}}
@@ -199,6 +213,11 @@ QtObject {
         case "arquivos_conferir": return {ok: true, dados: {existem: d.arquivos.filter(a => !sumiram.includes(a)), faltam: d.arquivos.filter(a => sumiram.includes(a))}}
         case "importar_previa": return previa(d)
         case "importar_cadastros": return importar(d)
+        case "lembranca_ler": return {ok:true, dados:{de:"u1", estado:lembrancas[d.tela] || null}}
+        case "lembranca_guardar":
+            if (d.de !== "u1") return {ok:false,erro:"Pessoa diferente"}
+            lembrancas = Object.assign({},lembrancas,{[d.tela]:JSON.parse(JSON.stringify(d.estado))})
+            return {ok:true,dados:{apagado:d.estado===null,guardado:d.estado!==null}}
         case "trabalho_guardar": {
             const id = d.id || "r" + (Object.keys(rascunhos).length + 1)
             rascunhos = Object.assign({}, rascunhos, {[id]: JSON.parse(JSON.stringify(d))})
@@ -332,9 +351,13 @@ TestCase {
         wait(300)
     }
     function cleanupTestCase() { w.visible = false; w.destroy(); wait(30) }
+    // O que o abismo diz agora, do mais antigo para o mais novo.
+    function noAbismo() { const f = w.avisosDoAbismo; return f.vivas().map(k => f.dizer(k)) }
     function init() {
         while (Sistema.emCurso) { Sistema.acabar(); wait(80) }
         Sistema.zerar()
+        w.abismoLigado = true
+        w.avisosDoAbismo.esvaziar()
         w.width = 1280; w.height = 760
         abrirTela("TelaPecas")
         Sistema.chamados = []
@@ -343,7 +366,7 @@ TestCase {
         for (const p of Array.from(w.janelinhasAbertas).reverse()) { if (p.desistiu !== undefined) p.desistiu = null; p.close() }
         wait(30)
     }
-    function abrir() { j.abrirCom(); tryVerify(() => j.opened && j.liberada, 2000, "a janelinha não abriu"); wait(20) }
+    function abrir() { j.abrirCom(); tryVerify(() => j.opened && j.liberada, 2000, "a janelinha não abriu"); parar() }
     function digitarSenha() {
         tryVerify(() => temTexto("Importar cadastros: autorize o acesso"), 2000, "a senha não foi pedida")
         const campo = todos(camada(), i => i instanceof TextInput && aVista(i) && i.echoMode === TextInput.Password)[0]
@@ -362,8 +385,17 @@ TestCase {
         return i < 0 ? null : achar("listaDaPrevia").itemAtIndex(i)
     }
     function selo(chave) { return findChild(linha(chave), "seloDoCadastro").visible }
-    function clicar(item) { mouseClick(item, item.width / 2, item.height / 2) }
-    function trocar(chave) { wait(410); mouseClick(linha(chave), 60, 12); wait(20) }
+    // O vão que parte a tela tem de ter parado: até lá, os cliques não vão para lugar nenhum (N6).
+    function parar() { wait(20); tryVerify(() => !w.descartandoClique, 3000, "o vão não parou") }
+    function clicar(item) { parar(); mouseClick(item, item.width / 2, item.height / 2) }
+    // No vão a janelinha é mais baixa: a pessoa rola a prévia até ver o que vai tocar.
+    function rolarAte(item) {
+        const m = achar("rolagemDoImportar"), y = item.mapToItem(m.contentItem, 0, 0).y
+        m.contentY = Math.max(0, Math.min(m.contentHeight - m.height, Math.min(y, Math.max(y + item.height - m.height, m.contentY))))
+        wait(20)
+        return item
+    }
+    function trocar(chave) { wait(410); parar(); mouseClick(rolarAte(linha(chave)), 60, 12); wait(20) }
     function cadastrou() { return Sistema.pedidos("importar_cadastros") }
     function guardado() { const k = Object.keys(Sistema.rascunhos); return k.length ? Sistema.rascunhos[k[k.length - 1]] : null }
     function nomeDoCursor() { const f = w.activeFocusItem; return !f ? "" : f.objectName !== "alvoDaLinha" ? f.objectName
@@ -511,19 +543,34 @@ TestCase {
         clicar(botao); lendo(); compare(dito("erroDaImportacao"), "")
         acabar(); tryCompare(j, "passo", 3)
     }
+    // A primeira conferência ainda encontra a falta. A seguinte, na volta de Configurações, já encontra o CNPJ.
+    function semCnpjNaPrevia() {
+        Sistema.recusas = {
+            importar_previa: {ok: false, erro: "Falta o CNPJ da loja.", campo: "requisito:loja.cnpj"},
+            requisito_conferir: {ok: true, dados: {satisfeito: false, faltam: ["cnpj"], pedeGerente: false}}
+        }
+    }
+    function irPeloPedido() {
+        tryVerify(() => !j.visible && j.naGuia && w.guiaAtiva && w.janelinhaDoVao?.opened
+                        && w.janelinhaDoVao.objectName === "resolverAli", 4000, "não pediu o CNPJ no vão")
+        const link = todos(w.janelinhaDoVao.contentItem, i => i.text === "Abrir a tela de Configurações" && i.clicked !== undefined && aVista(i))[0]
+        verify(link)
+        clicar(link)
+        tryVerify(() => String(pilha().currentItem).includes("TelaConfiguracoes") && !pilha().busy && !!w.guiaAtiva, 5000)
+    }
     // Falta um cadastro da loja: a guia leva, e a volta confere os arquivos e lê de novo.
     function test_b07_a_guia_leva_e_traz() {
-        Sistema.recusas = {importar_previa: {ok: false, erro: "Falta o CNPJ da loja.", campo: "requisito:loja.cnpj"}}
+        semCnpjNaPrevia()
         abrir(); escolher(); acabar()
-        tryVerify(() => w.guiaAtiva !== null && !j.visible, 2000, "a guia não começou")
+        irPeloPedido()
         verify(j.temTrabalho && guardado().estado.arquivos.length === 3)
         // Voltou sem resolver: os arquivos continuam ali, e nada é lido sozinho.
         w.concluirGuia(false)
         tryVerify(() => j.opened, 3000, "a janelinha não voltou"); wait(100)
         compare([j.passo, j.arquivos, Sistema.ocupado()], [1, tres, false], "PERDEU_OS_ARQUIVOS")
-        Sistema.recusas = {importar_previa: {ok: false, erro: "Falta o CNPJ da loja.", campo: "requisito:loja.cnpj"}}
+        semCnpjNaPrevia()
         clicar(achar("seguirComOsArquivos")); lendo(); acabar()
-        tryVerify(() => w.guiaAtiva !== null && !j.visible, 2000, "a guia não começou de novo")
+        irPeloPedido()
         wait(400)
         // Resolveu: confere os arquivos (um sumiu enquanto isso) e lê de novo, sem outra senha.
         Sistema.sumiram = ["/loja/b.zip"]
@@ -538,12 +585,13 @@ TestCase {
     function test_b08_a_guia_abandonada_nao_deixa_a_senha() {
         Sistema.gerente = false
         j.abrirCom(); digitarSenha()
-        Sistema.recusas = {importar_previa: {ok: false, erro: "Falta o CNPJ da loja.", campo: "requisito:loja.cnpj"}}
+        semCnpjNaPrevia()
         escolher()
         const chave = Sistema.emCurso.dados.chaveTela
         Sistema.gerente = true      // as Configurações abrem sem pedir a senha delas
         acabar()
-        tryVerify(() => !j.visible && j.naGuia, 2000, "a guia não começou"); wait(400)
+        irPeloPedido()
+        wait(400)
         Sistema.gerente = false
         // Voltou a Peças sem terminar a guia.
         w.largarGuia(); pilha().pop(); tryVerify(() => pilha().currentItem === tela && !pilha().busy, 2000); wait(100)
@@ -591,6 +639,77 @@ TestCase {
         compare(Sistema.pedidos("importar_previa").length, 1, "leu duas vezes sem ninguém ter deixado nada de fora")
     }
     // A mutação da T118: importar o que ficou de fora.
+    function test_pec03_previa_exige_ficha_ativa_e_leva_a_escolha_ao_cadastro() {
+        Sistema.notas = Object.assign({}, Sistema.notas, {fornecedoresConferir:[
+            {documento:"teste",nome:"Fornecedor da nota",fichas:[
+                {id:"a",nome:"Ficha antiga",codigo:"1",ativo:false},
+                {id:"b",nome:"Ficha atual",codigo:"2",ativo:true}
+            ]}
+        ]})
+        abrir(); escolher(); acabar()
+        tryVerify(()=>!!achar("opcao_1"),2000)
+        verify(!achar("opcao_0").enabled)
+        verify(!achar("opcao_1").checked)
+        verify(!j.podeCadastrar)
+        compare(Sistema.pedidos("importar_cadastros").length,0)
+        Sistema.notas = Object.assign({}, Sistema.notas, {fornecedoresConferir:[]})
+        wait(410)
+        clicar(achar("opcao_1"))
+        lendo()
+        compare(Sistema.emCurso.dados.fornecedoresEscolhidos.teste,"b")
+        acabar()
+        tryCompare(j, "passo", 3)
+        clicar(achar("cadastrarImportacao")); wait(50)
+        compare(Sistema.emCurso.cmd,"importar_cadastros")
+        compare(Sistema.emCurso.dados.fornecedoresEscolhidos.teste,"b")
+        acabar()
+    }
+    function test_pec03_desativada_entre_previa_e_cadastro_exige_nova_escolha() {
+        failOnWarning(/Cannot set activeFocusOnTab/)
+        naPrevia()
+        Sistema.recusas = {importar_cadastros: {ok:false, campo:"fornecedorEscolhido", erro:"Confira o fornecedor."}}
+        Sistema.notas = Object.assign({}, Sistema.notas, {fornecedoresConferir:[
+            {documento:"teste",nome:"Fornecedor",fichas:[
+                {id:"a",nome:"Ficha desativada",codigo:"1",ativo:false},
+                {id:"b",nome:"Ficha disponível",codigo:"2",ativo:true}
+            ]}
+        ]})
+        clicar(achar("cadastrarImportacao")); wait(50); acabar()
+        lendo()
+        verify(!j.podeCadastrar)
+        acabar()
+        tryVerify(()=>!!achar("opcao_1"),2000)
+        verify(!achar("opcao_0").enabled)
+        compare(cadastrou().length,1)
+        Sistema.notas = Object.assign({}, Sistema.notas, {fornecedoresConferir:[]})
+        wait(410)
+        clicar(achar("opcao_1"))
+        lendo()
+        compare(Sistema.emCurso.dados.fornecedoresEscolhidos.teste,"b")
+        acabar()
+        tryVerify(()=>j.podeCadastrar)
+        compare(cadastrou().length,1)
+        clicar(achar("cadastrarImportacao")); wait(50)
+        compare(Sistema.emCurso.dados.fornecedoresEscolhidos.teste,"b")
+        acabar()
+    }
+    function test_com12_outro_destinatario() {
+        Sistema.notas = Object.assign({}, Sistema.notas, {notasOutroDestinatario:2})
+        naPrevia()
+        const incluir = achar("incluirOutroDestinatario")
+        verify(!!incluir && incluir.visible && !incluir.checked)
+        verify(incluir.text.includes("2"))
+        verify(incluir.text.includes("sem destinatário"))
+        clicar(incluir)
+        lendo()
+        compare(Sistema.emCurso.dados.incluirOutroDestinatario,true)
+        verify(!achar("cadastrarImportacao").enabled)
+        acabar()
+        verify(incluir.checked)
+        clicar(achar("cadastrarImportacao")); wait(50)
+        compare(Sistema.emCurso.dados.incluirOutroDestinatario,true)
+        acabar()
+    }
     function test_c02_o_que_fica_de_fora_nao_entra() {
         naPrevia()
         trocar("qCompras")
@@ -657,15 +776,32 @@ TestCase {
     }
     // O duplo clique chega como dois: a linha não vai e volta.
     function test_c06_o_duplo_clique_age_uma_vez() {
-        naPrevia(); wait(410)
-        mouseDoubleClickSequence(linha("qCompras"), 60, 12); wait(30)
+        naPrevia(); wait(410); parar()
+        mouseDoubleClickSequence(rolarAte(linha("qCompras")), 60, 12); wait(30)
         verify(selo("qCompras"), "AGIU_DUAS_VEZES")
         compare(Sistema.pedidos("importar_previa").length, 2); acabar()
         // Peças de fornecedores encolhe a linha do fornecedor e a dela: o segundo clique cairia noutra linha.
-        wait(500); mouseDoubleClickSequence(linha("qPecasFornecedor"), 60, linha("qPecasFornecedor").height - 6); wait(30)
+        wait(500); mouseDoubleClickSequence(rolarAte(linha("qPecasFornecedor")), 60, linha("qPecasFornecedor").height - 6); wait(30)
         compare(Object.keys(j.fora).sort(), ["qCompras", "qPecasFornecedor"], "o segundo clique mudou a linha que subiu")
     }
     // Só peças que ganham GTIN, sem nenhuma nova: a linha aparece, entra, e não some ao deixar de fora.
+    function test_rev4_so_mudancas_diz_que_atualizou() {
+        Sistema.notas = Object.assign({}, Sistema.notas, {clientesNovos: 0, clientesViram: 0, fornecedoresNovos: 0,
+            pecasLojaNovas: 0, pecasFornecedorNovas: 0, comprasNovas: 0, comprasNaoServe: 0, gtinForn: 0, gtinLoja: 2, identificarForn: 0})
+        naPrevia()
+        compare(j.previa.pecasQueMudam, 2)
+        clicar(achar("cadastrarImportacao")); wait(50); acabar()
+        tryVerify(() => !j.visible)
+        compare(noAbismo().map(a => a.texto), ["Cadastros atualizados."])
+    }
+    function test_rev4_so_pendencias_diz_o_que_falta() {
+        Sistema.notas = Object.assign({}, Sistema.notas, {clientesNovos: 0, clientesViram: 0, fornecedoresNovos: 0,
+            pecasLojaNovas: 0, pecasFornecedorNovas: 0, comprasNovas: 0, comprasNaoServe: 0, gtinForn: 0, identificarForn: 2})
+        naPrevia()
+        clicar(achar("cadastrarImportacao")); wait(50); acabar()
+        tryCompare(j, "aba", "pendencias")
+        compare(noAbismo().map(a => a.texto), ["Falta identificar 2 itens."])
+    }
     function test_c07_so_mudancas_nao_some() {
         Sistema.notas = Object.assign({}, Sistema.notas, {clientesNovos: 0, clientesViram: 0, fornecedoresNovos: 0, pecasLojaNovas: 0, pecasFornecedorNovas: 0,
                                                           comprasNovas: 0, comprasNaoServe: 0, gtinForn: 0, gtinLoja: 2, identificarForn: 0})
@@ -790,7 +926,7 @@ TestCase {
     function test_c15_conferir_leva_a_aba() {
         Sistema.notas = Object.assign({}, Sistema.notas, {gtinLoja: 2, gtinJa: 1, jaAbertas: 1})
         naPrevia(); trocar("qCompras"); acabar()
-        clicar(achar("conferirPendencias")); wait(100)
+        clicar(rolarAte(achar("conferirPendencias"))); wait(100)
         compare([j.aba, j.passo], ["pendencias", 3], "Conferir não levou à aba")
         compare(dito("motivosDasPendencias").split("\n"),
                 ["2 itens destas notas precisam de identificação. Eles chegam aqui depois de cadastrar.", "Mais de uma peça parecida: 2 (1 já esperava)"])
@@ -808,18 +944,51 @@ TestCase {
         let avisou = 0
         const conta = () => avisou++
         j.importou.connect(conta)
-        mouseDoubleClickSequence(achar("cadastrarImportacao"), 20, 20); wait(30)
+        parar(); mouseDoubleClickSequence(achar("cadastrarImportacao"), 20, 20); wait(30)
         compare(cadastrou().length, 1, "CADASTROU_DUAS_VEZES"); compare(cadastrou()[0].dados.chaveOperacao, chave)
         acabar(); wait(100)
         j.importou.disconnect(conta)
         compare([j.aba, j.passo, avisou, Object.keys(Sistema.rascunhos).length], ["pendencias", 1, 1, 0], "o rascunho ficou, ou a tela não soube")
-        verify(dito("recadoDasPendencias").startsWith("Cadastrados: 18 clientes, 4 fornecedores, 75 peças. 12 notas de compra foram para Compras, em rascunho"))
+        // 023: o abismo diz, e nada se repete dentro da janelinha. As notas ainda pedem a pessoa: o aviso fica, com o caminho.
+        compare(noAbismo().map(a => [a.texto, a.tipo, a.botao]),
+                [["Cadastrados: 18 clientes, 4 fornecedores, 75 peças. 12 notas de compra foram para Compras, em rascunho.", "acao", "Abrir Compras"]])
+        compare([w.avisosDoAbismo.passageiros, achar("recadoDasPendencias")], [0, null], "DISSE_DUAS_VEZES")
         compare([achar("listaDePendencias").count, j.arquivos.length, dito("motivosDasPendencias")], [2, 0, ""], "os itens não chegaram")
         verify(temTexto("Pendências de identificação · 2"))
         // A importação seguinte é outra operação: com a mesma chave, o núcleo diria que já estava feita.
         verify(j.chave !== chave, "A_MESMA_CHAVE")
         // Nada espera resposta: a seta fecha sem perguntar.
         keyClick(Qt.Key_Escape); tryVerify(() => !j.visible, 2000, "perguntou sem ter o quê")
+    }
+    // Sem nota de compra, é só notícia: passa sozinha. E o que já estava feito é dito uma vez só, com ou sem o botão.
+    function test_d01b_o_aviso_do_que_entrou_data() {
+        return [{tag: "sem notas", compras: 0, repetida: false}, {tag: "sem notas, repetida", compras: 0, repetida: true},
+                {tag: "uma nota", compras: 1, repetida: false}, {tag: "uma nota, repetida", compras: 1, repetida: true}]
+    }
+    function test_d01b_o_aviso_do_que_entrou(d) {
+        abrir()
+        j.depoisDeImportar({ok: true, repetida: d.repetida, dados: {clientes: 2, fornecedores: 0, pecas: 1, compras: d.compras}}); wait(50)
+        const frase = (d.repetida ? "Já estava feito. " : "") + "Cadastrados: 2 clientes, 1 peça." + (d.compras ? " 1 nota de compra foi para Compras, em rascunho." : "")
+        compare(noAbismo().map(a => [a.texto, a.tipo, a.botao]), [[frase, d.compras ? "acao" : "ok", d.compras ? "Abrir Compras" : ""]])
+        compare(w.avisosDoAbismo.passageiros, d.compras ? 0 : 1)
+        // O próximo aviso, de outra coisa, não herda o "Já estava feito.".
+        w.avisosDoAbismo.esvaziar(); ServicosDaTela.avisar("Outra coisa.", "ok"); compare(noAbismo().map(a => a.texto), ["Outra coisa."])
+    }
+    // A falha ao guardar é dita na hora, com a janelinha aberta: uma vez, até o clique. Guardou e falhou de novo, é dita de novo.
+    function test_d01c_nao_guardou_e_dito_na_hora() {
+        const cheio = {trabalho_guardar: {ok: false, erro: "O disco está cheio."}}
+        const frase = "Não foi possível guardar a importação nos Rascunhos. O disco está cheio."
+        naPrevia()
+        w.avisosDoAbismo.esvaziar()
+        Sistema.recusas = cheio; j.guardarAgora(true); wait(30)
+        verify(j.visible && j.rascunhoFalhou, "a prova não vale: guardou")
+        compare(noAbismo().map(a => [a.texto, a.tipo]), [[frase, "erro"]], "CALOU")
+        w.avisosDoAbismo.esvaziar()
+        Sistema.recusas = cheio; j.guardarAgora(true); wait(30)
+        compare([j.rascunhoFalhou, noAbismo().length], [true, 0], "REPETIU_A_CADA_TENTATIVA")
+        j.guardarAgora(true); verify(!j.rascunhoFalhou)
+        Sistema.recusas = cheio; j.guardarAgora(true); wait(30)
+        compare(noAbismo().map(a => a.texto), [frase])
     }
     function test_d02_sem_pendencias_fecha() {
         Sistema.notas = Object.assign({}, Sistema.notas, {identificarForn: 0})
@@ -1042,14 +1211,14 @@ TestCase {
         w.width = 340; w.height = 480; naPrevia(); wait(450)
         const m = achar("rolagemDoImportar"), alvo = linha("qFornecedores")
         verify(m.contentHeight > m.height + 80, "a prova não vale: tudo coube")
-        m.contentY = 0; wait(30)
-        const x = 60, y = alvo.mapToItem(m, 0, 30).y
+        rolarAte(alvo)
+        const de = m.contentY, x = 60, y = alvo.mapToItem(m, 0, 30).y
         verify(y > 0 && y < m.height, "a linha não está à vista")
         const toque = touchEvent(m)
         toque.press(1, m, x, y).commit()
         for (let i = 1; i <= 10; i++) { toque.move(1, m, x, y - 10 * i).commit(); wait(16) }
         toque.release(1, m, x, y - 100).commit(); wait(400)
-        verify(m.contentY > 30, "O_DEDO_NAO_ROLOU " + m.contentY)
+        verify(m.contentY > de + 30, "O_DEDO_NAO_ROLOU " + (m.contentY - de))
         compare([Object.keys(j.fora), Sistema.pedidos("importar_previa").length], [[], 1], "O_ARRASTO_MUDOU_A_LINHA")
         // E um toque parado muda.
         wait(400)

@@ -86,6 +86,7 @@ pub enum Recusa {
 /// Monta o anúncio deste caixa. Não recebe a senha da rede nem nada tirado
 /// dela: o resultado depende só da chave, da loja, da porta, do momento e de
 /// um nonce sorteado.
+#[cfg(test)]
 pub fn montar(id: &Identidade, loja_id: &str, porta: u16, agora_ms: i64) -> Resultado<Vec<u8>> {
     let mut nonce = [0u8; 16];
     getrandom::fill(&mut nonce).map_err(|e| Erro::Interno(format!("sem números aleatórios: {e}")))?;
@@ -101,6 +102,7 @@ pub fn montar_beta(id: &Identidade, loja_id: &str, raiz: &[u8; 32], porta: u16, 
 
 /// [`montar`] com o nonce dado (os testes conferem que o anúncio é o mesmo
 /// com qualquer senha da rede).
+#[cfg(test)]
 pub(crate) fn montar_com(
     id: &Identidade,
     loja_id: &str,

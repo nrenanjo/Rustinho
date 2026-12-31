@@ -104,6 +104,18 @@ pub(super) fn todas_sao_grandes() -> impl Drop {
     Volta(GRANDE_NO_TESTE.with(|g| g.replace(2)))
 }
 
+#[test]
+fn tro03_creditos_em_grupos_grandes() {
+    let _limiar = todas_sao_grandes();
+    crate::testes_fase6::tro03_desfazer_creditos_distintos_do_mesmo_pagamento_sem_rede();
+}
+
+#[test]
+fn tro03_depositos_em_grupos_grandes() {
+    let _limiar = todas_sao_grandes();
+    crate::testes_fase6::tro03_decisoes_contrarias_nao_somem_com_os_dois_depositos();
+}
+
 // ------------------------------------------------------------------------------------------ a venda e a mudança grande
 
 /// O balcão conclui a venda enquanto uma mudança grande está entrando, num computador tão lento que ela levaria muito
@@ -496,12 +508,7 @@ fn a_mudanca_que_parou_no_meio_aparece_e_pode_ser_arquivada_inteira() {
     let do_caixa = |b: &Banco| {
         caixas_conhecidos(&b.conn).unwrap().into_iter().find(|c| c.dispositivo == a.dispositivo).unwrap().texto
     };
-    b.conn
-        .execute(
-            "UPDATE sync_par SET esquema = ?1, compativel_em = ?2",
-            params![estrutura::versao_da_estrutura() as i64, tempo::agora()],
-        )
-        .unwrap();
+    confirmar_versao_dos_pares(&b);
     assert_eq!(do_caixa(&b), TEXTO_MUDANCA_CHEGANDO);
     envelhecer(&b, 23);
     assert!(da_lista(&b).is_empty(), "o prazo ainda não passou");

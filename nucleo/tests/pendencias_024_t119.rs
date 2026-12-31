@@ -67,7 +67,8 @@ fn gravar(l: &Loja, fornecedor: &str, p: &Pend) {
 }
 
 /// O cadastro inteiro, sem quem mudou nem quando, e com os números novos trocados: "novo" no lugar do id, e "#" no do código
-/// da peça nova (a contagem dos códigos não volta quando a peça é desfeita).
+/// da peça nova (a contagem dos códigos não volta quando a peça é desfeita), também como a busca o guarda: em minúsculas,
+/// com e sem o hífen.
 fn foto(l: &Loja, conhecidos: &[String]) -> Vec<String> {
     let fora = ["atualizado_em", "atualizado_por", "dispositivo", "lote_id", "resolvido_em", "criado_em"];
     let c = l.conexao();
@@ -109,7 +110,8 @@ fn foto(l: &Loja, conhecidos: &[String]) -> Vec<String> {
             let de = |nome: &str| linha.iter().find(|(n, _)| n == nome).map(|(_, v)| v.clone()).unwrap_or_default();
             let codigo = if t == "produto" && de("id") == "novo" { de("codigo") } else { String::new() };
             let trocar = |v: &str| {
-                v.split(' ').map(|p| if p == codigo && !p.is_empty() { "#" } else { p }).collect::<Vec<_>>().join(" ")
+                let eh_o_codigo = |p: &str| !p.is_empty() && !codigo.is_empty() && compactar(p) == compactar(&codigo);
+                v.split(' ').map(|p| if eh_o_codigo(p) { "#" } else { p }).collect::<Vec<_>>().join(" ")
             };
             let campos: Vec<String> = linha.iter().map(|(n, v)| format!("{n}={}", trocar(v))).collect();
             v.push(format!("{t}: {}", campos.join(" | ")));

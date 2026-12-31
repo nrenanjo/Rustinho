@@ -58,6 +58,432 @@ fn avisos(s: &mut Servico) -> Vec<String> {
     das_contas.map(|a| a["frase"].as_str().unwrap().to_string()).collect()
 }
 
+fn aviso_do_relogio(s: &mut Servico) -> Value {
+    let lista = ok(s, "avisos_do_dia", json!({}));
+    lista.as_array().unwrap().iter().find(|a| a["id"] == "relogio_contas").cloned().unwrap_or(Value::Null)
+}
+
+fn confirmar_hora(s: &mut Servico) {
+    let a = aviso_do_relogio(s);
+    assert!(!a["alvo"].as_str().unwrap_or("").is_empty(), "{a}");
+    ok(s, "aviso_resolver", json!({"id":"relogio_contas", "alvo":a["alvo"]}));
+    assert_eq!(aviso_do_relogio(s), Value::Null);
+}
+
+#[test]
+fn t102_recuo_direto_e_acumulado_nao_devolvem_acesso() {
+    for acumulado in [true, false] {
+        let (mut s, _, bia) = loja_com_bia();
+        dias(&mut s, 165, 180);
+        assert!(!ativo(&s, &bia));
+        if acumulado {
+            dias(&mut s, 179, 179);
+            assert!(aviso_do_relogio(&mut s).is_null());
+        }
+        dias(&mut s, 178, 178);
+        assert!(!ativo(&s, &bia), "a conta voltou só pelo recuo");
+        let conn = &s.banco.conn;
+        let estado = acao::estado_em_memoria(conn).unwrap().unwrap();
+        // A linha local já está inativa. Simule a chegada da versão ativa antes
+        // da reconstrução, para que o teste dependa da saída retida na pausa.
+        let tx = conn.unchecked_transaction().unwrap();
+        assert_eq!(tx.execute("UPDATE usuario SET ativo=1 WHERE id=?1", [&bia]).unwrap(), 1);
+        assert!(ativo(&s, &bia));
+        guardado::refazer_usuarios(&tx, &estado).unwrap();
+        assert!(!ativo(&s, &bia), "a reconstrução devolveu o acesso durante o recuo");
+        tx.rollback().unwrap();
+        assert_eq!(entram(&mut s), ["Ana"]);
+        assert!(!aviso_do_relogio(&mut s).is_null());
+        dias(&mut s, 180, 180);
+        confirmar_hora(&mut s);
+        assert!(!ativo(&s, &bia));
+    }
+}
+
+#[test]
+fn t102_recuo_antes_de_restaurar_copia_anterior_a_saida() {
+    for anotado in [false, true] {
+        let (mut s, ana, bia) = loja_com_bia();
+        let mut copia = computador(&s);
+        assert!(ativo(&copia, &bia));
+        dias(&mut s, 165, 180);
+        assert!(!ativo(&s, &bia));
+        no_dia(175);
+        if anotado {
+            s.conferir_contas_paradas();
+        }
+        crate::backup::testes::restaurar_contas_em_memoria(&s.banco.conn, &mut copia.banco.conn);
+        copia.banco.dispositivo = s.banco.dispositivo.clone();
+        assert_eq!(entram(&mut copia), ["Ana"], "a restauração reativou a pessoa");
+        no_dia(180);
+        entrar(&mut copia, &ana, ANA);
+        confirmar_hora(&mut copia);
+        assert!(!ativo(&copia, &bia), "confirmar o relógio concedeu acesso");
+        dias(&mut copia, 181, 182);
+        assert!(!ativo(&copia, &bia));
+        manter(&mut copia, &bia);
+        assert!(ativo(&copia, &bia), "o gerente decidiu manter");
+    }
+}
+
+#[test]
+fn t102_acao_no_aviso_antes_do_temporizador_conserva_a_pausa() {
+    let mut perdidas = Vec::new();
+    for cmd in ["aviso_dispensar", "aviso_minimizar", "aviso_esconder", "aviso_resolver"] {
+        let (mut s, _, _) = loja_com_bia();
+        dias(&mut s, 50, 50);
+        no_dia(45);
+        let aviso = aviso_do_relogio(&mut s);
+        assert!(!aviso.is_null());
+        let r = chamar(
+            &mut s,
+            cmd,
+            json!({"id":"relogio_contas","minimizado":true,
+            "alvo":aviso["alvo"],"marca":aviso["marca"]}),
+        );
+        assert_eq!(r["ok"], matches!(cmd, "aviso_dispensar" | "aviso_minimizar"), "{cmd} {r}");
+        no_dia(50);
+        if !sem_uso::relogio::em_pausa(&s.banco.conn).unwrap() {
+            perdidas.push(cmd);
+        } else {
+            no_dia(51);
+            confirmar_hora(&mut s);
+        }
+    }
+    assert!(perdidas.is_empty(), "A suspensão não foi registrada em {perdidas:?}");
+}
+
+#[test]
+fn t102_confere_troca_e_fatos_futuros_antes_de_retomar() {
+    let (mut s, ana, bia) = loja_com_bia();
+    let trocou = com_vizinho(&s, &ana);
+    dias(&mut s, 50, 50);
+    dias(&mut s, 45, 45);
+    no_dia(50);
+    let alvo = aviso_do_relogio(&mut s)["alvo"].clone();
+    for (atraso, completa) in [(0, false), (DIA_MS + 1, true), (-DIA_MS - 1, true)] {
+        trocou(&s, 50, atraso, completa);
+        erro(&mut s, "aviso_resolver", json!({"id":"relogio_contas","alvo":alvo}));
+        assert_eq!(aviso_do_relogio(&mut s)["alvo"], alvo);
+    }
+    trocou(&s, 50, 0, true);
+    let mut b = computador(&s);
+    no_dia(54);
+    entrar(&mut b, &bia, CAIXA);
+    no_dia(50);
+    recebe(&b.banco, &mut s.banco, true);
+    assert!(fatos(&s).contains(&"Bia uso 54".to_string()));
+    erro(&mut s, "aviso_resolver", json!({"id":"relogio_contas","alvo":alvo}));
+    no_dia(54);
+    trocou(&s, 54, 0, true);
+    confirmar_hora(&mut s);
+}
+
+#[test]
+fn t102_protege_a_primeira_amostra_antes_do_acerto_do_sistema() {
+    let (mut a, _, _) = loja_com_bia();
+    dias(&mut a, 50, 50);
+    sem_uso::relogio::PROXIMA_LEITURA_MS.with(|d| d.set(Some(-DIA_MS - 1)));
+    sem_uso::relogio::proteger_recuo(&a.banco.conn).unwrap();
+    assert!(sem_uso::relogio::em_pausa(&a.banco.conn).unwrap(), "perdeu a leitura inicial");
+    confirmar_hora(&mut a);
+}
+
+#[test]
+fn t102_troca_em_outra_conexao_antes_do_registro_do_recuo() {
+    troca_antes_do_registro_do_recuo(std::ffi::OsStr::new("caixa.db"));
+}
+
+#[cfg(unix)]
+#[test]
+fn t102_troca_em_arquivo_com_nome_fora_de_utf8() {
+    use std::os::unix::ffi::OsStrExt;
+    troca_antes_do_registro_do_recuo(std::ffi::OsStr::from_bytes(b"caixa-\xff.db"));
+}
+
+fn troca_antes_do_registro_do_recuo(nome: &std::ffi::OsStr) {
+    let pasta = std::env::temp_dir().join(format!("recuo-{}", crate::tempo::novo_id()));
+    let db = pasta.join(nome);
+    let (mut b, ana, bia) = loja_com_bia();
+    let mut a = computador(&b);
+    std::fs::create_dir_all(&pasta).unwrap();
+    a.banco.conn.backup(rusqlite::MAIN_DB, &db, None).unwrap();
+    a.banco = Banco::abrir(&db).unwrap();
+    dias(&mut b, 165, 180);
+    assert!(!ativo(&b, &bia));
+    entrar(&mut a, &ana, ANA);
+    dias(&mut a, 180, 180);
+    assert!(ativo(&a, &bia));
+    let mut outra = Banco::abrir(&db).unwrap();
+    let independente = Banco::abrir(&pasta.join("independente.db")).unwrap();
+    sem_uso::relogio::anotar(&independente.conn).unwrap();
+    no_dia(177);
+    let antes = a.banco.conn.total_changes();
+    assert_eq!(aviso_do_relogio(&mut a)["alvo"], "");
+    assert_eq!(antes, a.banco.conn.total_changes());
+    no_dia(180);
+    recebe(&b.banco, &mut outra, true);
+    assert!(ativo(&a, &bia), "a troca desativou uma conta antes de registrar a ocorrência");
+    assert!(!sem_uso::relogio::em_pausa(&independente.conn).unwrap());
+    let texto = crate::config::ler(&outra.conn, sem_uso::relogio::CHAVE).unwrap().unwrap();
+    let dados: Value = serde_json::from_str(&texto).unwrap();
+    assert_eq!(dados["pausa"]["observado"]["local"], format!("{} 14:23", dia(177)));
+    ok(&mut a, "aviso_relogio_observado", json!({}));
+    assert!(ativo(&a, &bia));
+    assert!(sem_uso::relogio::em_pausa(&outra.conn).unwrap());
+}
+
+#[test]
+fn t102_sistema_acerta_entre_ler_e_registrar() {
+    for cmd in ["aviso_relogio_observado", "backup_automatico"] {
+        let (mut s, _, _) = loja_com_bia();
+        dias(&mut s, 50, 50);
+        no_dia(45);
+        let antes = s.banco.conn.total_changes();
+        let inicial = aviso_do_relogio(&mut s);
+        assert_eq!(inicial["alvo"], "");
+        assert_eq!(s.banco.conn.total_changes(), antes, "a leitura escreveu no banco");
+        no_dia(50);
+        ok(&mut s, cmd, json!({}));
+        assert!(sem_uso::relogio::em_pausa(&s.banco.conn).unwrap(), "{cmd} perdeu o recuo");
+        let gravado = crate::config::ler(&s.banco.conn, sem_uso::relogio::CHAVE).unwrap().unwrap();
+        let dados: Value = serde_json::from_str(&gravado).unwrap();
+        assert_eq!(dados["pausa"]["observado"]["local"], format!("{} 14:23", dia(45)));
+        confirmar_hora(&mut s);
+    }
+}
+
+#[test]
+fn t102_acertar_antes_do_primeiro_clique_nao_dispensa_a_confirmacao() {
+    let (mut s, _, _) = loja_com_bia();
+    dias(&mut s, 50, 50);
+    no_dia(45);
+    let inicial = aviso_do_relogio(&mut s);
+    assert_eq!(inicial["alvo"], "", "não oferecer confirmação sem registrar");
+    assert_eq!(inicial["resolver"], "");
+    ok(&mut s, "aviso_relogio_observado", json!({}));
+    let a = aviso_do_relogio(&mut s);
+    assert!(!a["alvo"].as_str().unwrap().starts_with('/'));
+    assert_eq!(a["resolver"], "Confirmar");
+    no_dia(50);
+    erro(&mut s, "aviso_resolver", json!({"id":"relogio_contas","alvo":a["alvo"]}));
+    assert!(sem_uso::relogio::em_pausa(&s.banco.conn).unwrap());
+    confirmar_hora(&mut s);
+    let n: i64 =
+        s.banco.conn.query_row("SELECT COUNT(*) FROM auditoria WHERE acao='relogio.recuo'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn t102_manter_de_outro_caixa_no_mesmo_dia_do_uso_conta_depois_do_acerto() {
+    let (mut a, ana, bia) = loja_com_bia();
+    let mut b = computador(&a);
+    dias(&mut a, 165, 180);
+    dias(&mut a, 177, 177);
+    entrar(&mut b, &bia, CAIXA);
+    recebe(&b.banco, &mut a.banco, true);
+    assert!(fatos(&a).contains(&"Bia uso 177".to_string()));
+    no_dia(180);
+    confirmar_hora(&mut a);
+    dias(&mut a, 180, 180);
+    assert!(!ativo(&a, &bia), "o uso já era conhecido");
+    no_dia(177);
+    entrar(&mut b, &ana, ANA);
+    manter(&mut b, &bia);
+    no_dia(180);
+    recebe(&b.banco, &mut a.banco, true);
+    assert!(fatos(&a).contains(&"Bia manter 177".to_string()));
+    assert!(ativo(&a, &bia), "a decisão do gerente não é a repetição de um uso");
+}
+
+#[test]
+fn t102_reabrir_e_confirmar_nao_reativam_quem_saiu() {
+    let (mut s, ana, bia) = loja_com_bia();
+    dias(&mut s, 165, 180);
+    assert!(!ativo(&s, &bia));
+    let db = std::env::temp_dir().join(format!("reinicio-{}.db", crate::tempo::novo_id()));
+    s.banco.conn.backup(rusqlite::MAIN_DB, &db, None).unwrap();
+    drop(s);
+    no_dia(177);
+    let b = Banco::abrir(&db).unwrap();
+    assert!(!crate::usuarios::buscar(&b.conn, &bia).unwrap().ativo, "a reabertura devolveu o acesso");
+    drop(b);
+    no_dia(180);
+    let mut outra = Servico::abrir_para_teste(&db, false).unwrap();
+    entrar(&mut outra, &ana, ANA);
+    assert!(!ativo(&outra, &bia), "o reinício perdeu a pausa");
+    confirmar_hora(&mut outra);
+    assert!(!ativo(&outra, &bia), "a confirmação devolveu o acesso");
+}
+
+#[test]
+fn t102_operador_nao_confirma_mesmo_com_hora_certa_e_alvo_atual() {
+    let (mut s, _, bia) = loja_com_bia();
+    dias(&mut s, 50, 50);
+    dias(&mut s, 45, 45);
+    no_dia(50);
+    let alvo = aviso_do_relogio(&mut s)["alvo"].clone();
+    assert!(!alvo.as_str().unwrap().is_empty());
+    entrar(&mut s, &bia, CAIXA);
+    let r = chamar(&mut s, "aviso_resolver", json!({"id":"relogio_contas", "alvo":alvo}));
+    assert_eq!(r["ok"], false, "o operador confirmou o relógio");
+    assert!(sem_uso::relogio::em_pausa(&s.banco.conn).unwrap());
+    let tx = s.banco.conn.transaction().unwrap();
+    let r = crate::servico::contas_paradas::confirmar_relogio(&tx, &s.banco.dispositivo, &bia, alvo.as_str().unwrap());
+    assert!(r.is_err(), "a gravação aceitou a confirmação do operador");
+    assert!(sem_uso::relogio::em_pausa(&tx).unwrap());
+}
+
+#[test]
+fn t102_pausa_registra_uso_e_so_gerente_confirma() {
+    let (mut s, ana, bia) = loja_com_bia();
+    dias(&mut s, 50, 50);
+    dias(&mut s, 45, 45);
+    let aviso = aviso_do_relogio(&mut s);
+    assert!(aviso["descricao"].as_str().unwrap_or("").contains("não reativa"), "{aviso}");
+    let alvo = json!({"id":"relogio_contas","alvo":aviso["alvo"]});
+    erro(&mut s, "aviso_resolver", alvo.clone());
+    entrar(&mut s, &bia, CAIXA);
+    assert!(aviso_do_relogio(&mut s).is_null());
+    erro(&mut s, "aviso_resolver", alvo.clone());
+    assert!(fatos(&s).contains(&"Bia uso 45".to_string()));
+    no_dia(50);
+    entrar(&mut s, &ana, ANA);
+    erro(&mut s, "aviso_resolver", alvo.clone());
+    let atual = aviso_do_relogio(&mut s);
+    confirmar_hora(&mut s);
+    erro(&mut s, "aviso_resolver", json!({"id":"relogio_contas","alvo":atual["alvo"]}));
+    for acao in ["relogio.recuo", "relogio.confirmar"] {
+        let n: i64 =
+            s.banco.conn.query_row("SELECT COUNT(*) FROM auditoria WHERE acao=?1", [acao], |l| l.get(0)).unwrap();
+        assert_eq!(n, 1, "{acao}");
+    }
+}
+
+#[test]
+fn t102_um_dia_exato_e_um_milissegundo_a_mais() {
+    let (mut s, _, bia) = loja_com_bia();
+    dias(&mut s, 165, 180);
+    no_dia(179);
+    s.conferir_contas_paradas();
+    assert!(aviso_do_relogio(&mut s).is_null());
+    sem_uso::relogio::AJUSTE_MS.with(|ms| ms.set(-1));
+    s.conferir_contas_paradas();
+    let texto = config::ler(&s.banco.conn, sem_uso::relogio::CHAVE).unwrap().unwrap();
+    let estado: Value = serde_json::from_str(&texto).unwrap();
+    assert!(estado["pausa"]["id"].is_string(), "faltou gravar a pausa no primeiro milissegundo");
+    assert!(!aviso_do_relogio(&mut s).is_null());
+    assert!(!ativo(&s, &bia));
+    sem_uso::relogio::AJUSTE_MS.with(|ms| ms.set(0));
+}
+
+#[test]
+fn t102_confirmar_falha_sem_gravacao_e_nao_suspende_o_registro_de_uso() {
+    let (mut s, _, bia) = loja_com_bia();
+    dias(&mut s, 165, 179);
+    dias(&mut s, 170, 170);
+    dias(&mut s, 181, 181);
+    let a = aviso_do_relogio(&mut s);
+    assert!(!a.is_null());
+    s.banco
+        .conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER falha_relogio BEFORE INSERT ON auditoria
+        WHEN NEW.acao='relogio.confirmar' BEGIN SELECT RAISE(ABORT,'teste'); END;",
+        )
+        .unwrap();
+    assert_eq!(chamar(&mut s, "aviso_resolver", json!({"id":"relogio_contas","alvo":a["alvo"]}))["ok"], false);
+    assert_eq!(aviso_do_relogio(&mut s)["alvo"], a["alvo"]);
+    assert!(ativo(&s, &bia));
+    entrar(&mut s, &bia, CAIXA);
+    assert!(fatos(&s).contains(&"Bia uso 181".to_string()));
+}
+
+#[test]
+fn t102_em_pausa_anterior_a_troca_nenhum_acesso_muda_por_tempo() {
+    let (mut a, ana, bia) = loja_com_bia();
+    let mut b = computador(&a);
+    dias(&mut a, 165, 180);
+    assert!(!ativo(&a, &bia));
+    entrar(&mut b, &ana, ANA);
+    dias(&mut b, 180, 180);
+    assert!(ativo(&b, &bia));
+    no_dia(178);
+    recebe(&a.banco, &mut b.banco, true);
+    assert!(ativo(&b, &bia), "a suspensão deve preceder a reconstrução");
+    assert!(!ativo(&a, &bia));
+    entrar(&mut b, &bia, CAIXA);
+    // Conferir também entre a aplicação do lote e a reconstrução final.
+    // A segunda etapa não pode mascarar uma liberação indevida na primeira.
+    let (linhas, mais) = crate::sync::alteracoes_desde(&b.banco.conn, 0, 10_000).unwrap();
+    assert!(!mais && linhas.iter().any(|l| l.tabela == "conta_uso"));
+    crate::sync::aplicar(&mut a.banco.conn, &linhas).unwrap();
+    assert!(!ativo(&a, &bia), "a chegada do lote reativou a conta antes de acabar a troca");
+    recebe(&b.banco, &mut a.banco, true);
+    assert!(!ativo(&a, &bia), "a notícia de uso não pode reativar durante a pausa");
+    assert!(fatos(&a).contains(&"Bia uso 178".to_string()));
+    no_dia(181);
+    confirmar_hora(&mut a);
+    assert!(!ativo(&a, &bia));
+    assert!(ativo(&b, &bia));
+}
+
+#[test]
+fn t102_uso_remoto_recebido_apos_confirmar_volta_a_valer() {
+    let (mut a, _, bia) = loja_com_bia();
+    let mut b = computador(&a);
+    no_dia(177);
+    entrar(&mut b, &bia, CAIXA);
+    dias(&mut a, 165, 180);
+    assert!(!ativo(&a, &bia));
+    dias(&mut a, 175, 175);
+    no_dia(181);
+    confirmar_hora(&mut a);
+    dias(&mut a, 181, 181);
+    assert!(!ativo(&a, &bia), "só o acerto não dá acesso");
+    recebe(&b.banco, &mut a.banco, true);
+    assert!(fatos(&a).contains(&"Bia uso 177".to_string()));
+    assert!(ativo(&a, &bia), "uso remoto recebido depois do acerto");
+    dias(&mut a, 182, 182);
+    assert!(ativo(&a, &bia));
+}
+
+#[test]
+fn t102_aviso_antigo_com_data_de_amanha_nao_conta_sem_nova_conferencia() {
+    for novo in [false, true] {
+        let (mut s, _, _) = loja_com_bia();
+        dias(&mut s, 178, 179);
+        dias(&mut s, 160, 160);
+        no_dia(178);
+        confirmar_hora(&mut s);
+        assert!(avisos(&mut s).is_empty(), "aviso antigo de hoje");
+        no_dia(179);
+        assert!(avisos(&mut s).is_empty(), "aviso antigo de amanhã");
+        if novo {
+            passa_o_tempo(&mut s);
+            assert_eq!(avisos(&mut s), [frase("Bia", 179, 15)]);
+        }
+        dias(&mut s, 180, 180);
+        assert_eq!(avisos(&mut s), [frase("Bia", 180, if novo { 14 } else { 15 })]);
+        assert!(fatos(&s).contains(&"Bia aviso 178".to_string()));
+    }
+}
+
+#[test]
+fn t102_a_pausa_nao_deixa_usar_carencia_com_data_duvidosa() {
+    let (mut s, _, bia) = loja_com_bia();
+    dias(&mut s, 165, 179);
+    dias(&mut s, 81, 81);
+    dias(&mut s, 181, 181);
+    confirmar_hora(&mut s);
+    dias(&mut s, 181, 181);
+    assert!(ativo(&s, &bia), "não teve quinze avisos confiáveis");
+    assert_eq!(avisos(&mut s), [frase("Bia", 181, 15)]);
+    dias(&mut s, 182, 195);
+    assert!(ativo(&s, &bia));
+    dias(&mut s, 196, 196);
+    assert!(!ativo(&s, &bia));
+}
 fn frase(nome: &str, sem_uso: i64, faltam: i64) -> String {
     let prazo = if faltam == 1 { "Falta 1 dia".to_string() } else { format!("Faltam {faltam} dias") };
     format!("{nome} não entra há {sem_uso} dias. {prazo} para a conta sair da loja.")
@@ -225,14 +651,14 @@ fn quem_nasceu_gerente_tambem_conta_a_partir_da_mudanca() {
         let (saiu, nome, senha) =
             if da_substituta { (substituir(&mut s, &bia, "Bia"), "Bia", NOVA) } else { (ana.clone(), "Ana", ANA) };
         entrar(&mut s, &saiu, senha);
-        let d = json!({ "senha": senha, "senhaOperador": "escada-2727", "senhaOperador2": "escada-2727" });
+        let d = json!({ "senha": senha });
         ok(&mut s, "conta_deixar_de_ser_gerente", d);
         let (quem_fica, senha_dele) = if da_substituta { (&ana, ANA) } else { (&bia, BIA) };
         entrar(&mut s, quem_fica, senha_dele);
         assert!(!na_lista(&mut s, &saiu)["gerente"].as_bool().unwrap());
         let sql = "SELECT COUNT(*) FROM conta_uso WHERE usuario_id = ?1";
         let linhas: i64 = s.banco.conn.query_row(sql, [&saiu], |l| l.get(0)).unwrap();
-        assert_eq!(linhas, 0, "a pré-condição: não há nada guardado sobre ela");
+        assert_eq!(linhas, i64::from(da_substituta), "a recuperação mantém o uso anterior da Bia");
         let mut b = computador(&s);
         dias(&mut s, 150, 164);
         assert_eq!(avisos(&mut s), Vec::<String>::new(), "164 dias");
@@ -242,15 +668,15 @@ fn quem_nasceu_gerente_tambem_conta_a_partir_da_mudanca() {
         }
         dias(&mut s, 180, 180);
         assert_eq!((avisos(&mut s), ativo(&s, &saiu)), (vec![], false), "substituta: {da_substituta}");
-        assert!(ativo(&s, &bia) && ativo(&s, quem_fica), "os gerentes ficam");
-        let fora = erro(&mut s, "entrar", json!({ "id": saiu, "senha": "escada-2727" }));
+        assert!(ativo(&s, quem_fica), "o gerente que ficou segue ativo");
+        let fora = erro(&mut s, "entrar", json!({ "id": saiu, "senha": senha }));
         assert_eq!(fora, e("senha", acao::TEXTO_CONTA_SAIU_SEM_USO));
         // No outro computador, que não a deu por parada, a saída chega. E a senha de operador dela, usada lá, desfaz tudo.
         let mut c = computador(&b);
         recebe(&s.banco, &mut b.banco, true);
         assert!(!ativo(&b, &saiu));
         no_dia(180);
-        entrar(&mut c, &saiu, "escada-2727");
+        entrar(&mut c, &saiu, senha);
         trocar(&mut s.banco, &mut c.banco, true);
         trocar(&mut s.banco, &mut b.banco, true);
         assert_eq!([&s, &b, &c].map(|x| ativo(x, &saiu)), [true; 3]);
@@ -319,9 +745,11 @@ fn sem_saber_quando_deixou_de_ser_gerente_a_conta_fica() {
 fn so_volta_quem_tinha_saido_por_falta_de_uso() {
     let (s, _, bia) = loja_com_bia();
     let conn = &s.banco.conn;
+    let estado = acao::estado_em_memoria(conn).unwrap().unwrap();
+    // A ficha da Ana recebe a data da senha de gerente dela.
+    guardado::refazer_usuarios(conn, &estado).unwrap();
     let tirar = |c: &rusqlite::Connection| Ok(c.execute("UPDATE usuario SET ativo = 0 WHERE id = ?1", [&bia])?);
     guardado::sem_registrar_mantendo(conn, tirar).unwrap();
-    let estado = acao::estado_em_memoria(conn).unwrap().unwrap();
     assert_eq!((guardado::refazer_usuarios(conn, &estado).unwrap(), ativo(&s, &bia)), (0, false));
 }
 
@@ -359,8 +787,9 @@ fn usada_em_um_computador_a_conta_fica_em_todos() {
     let mut c = computador(&b);
     no_dia(50);
     entrar(&mut c, &bia, CAIXA);
-    trocar(&mut a.banco, &mut c.banco, true);
+    // A recebe no dia 265. Só C registrou o uso no dia 50.
     no_dia(265);
+    trocar(&mut a.banco, &mut c.banco, true);
     assert_eq!(avisos(&mut a), [frase("Bia", 165, 15)]);
     entrar(&mut b, &ana, ANA);
 }
@@ -425,10 +854,10 @@ fn manter_vale_tambem_para_quem_acabou_de_sair() {
     let nome = |id: &str| usuarios::buscar(&s.banco.conn, id).unwrap().nome;
     assert_eq!(
         (nome(&bia), nome(&nova)),
-        ("Bia".into(), "Bia (2)".into()),
+        ("Bia1".into(), "Bia2".into()),
         "nunca duas pessoas com o mesmo nome na entrada"
     );
-    promover(&mut s, &nova, "Bia (2)", BIA);
+    promover(&mut s, &nova, "Bia2", BIA);
     let d = json!({ "id": format!("conta_parada.{nova}") });
     assert_eq!(erro(&mut s, "aviso_resolver", d), e("", TEXTO_JA_NAO_E_OPERADOR));
     assert_eq!(chamar(&mut s, "aviso_resolver", json!({ "id": "conta_parada.ninguem" }))["ok"], false);
@@ -647,17 +1076,20 @@ fn relogio_que_pula_para_a_frente_nao_tira_ninguem() {
         dias(&mut s, 100 + pulo, 100 + pulo);
         assert!(ativo(&s, &bia), "{pulo}");
     }
+    // A segunda parte começa em outro caixa para o relógio não recuar de 3750 para 165.
+    let (mut s, _, bia) = loja_com_bia();
     dias(&mut s, 165, 176);
     for pulo in [1, 3, 7, 8, 200] {
         dias(&mut s, 176 + pulo, 176 + pulo);
         assert!(ativo(&s, &bia), "faltavam 4 dias, e o relógio pulou {pulo}");
         s.banco.conn.execute("DELETE FROM conta_uso WHERE tipo = 'aviso' AND dia > ?1", [dia(176)]).unwrap();
     }
-    // A saída gravada com o relógio adiantado deixa de valer quando ele é acertado.
+    // T102. Corrigir o relógio não é uma ordem de reativação.
     dias(&mut s, 1000, 1015);
     assert!(!ativo(&s, &bia), "quinze dias inteiros de aviso");
     dias(&mut s, 177, 177);
-    assert!(ativo(&s, &bia), "o relógio foi acertado");
+    assert!(!ativo(&s, &bia));
+    assert!(!aviso_do_relogio(&mut s).is_null());
 }
 
 /// Pedido, item 8: a data adiantada demais vale o dia em que apareceu aqui, e não segura a conta para sempre. A saída que a
@@ -698,12 +1130,18 @@ fn o_uso_com_data_no_futuro_e_limitado() {
 /// a data de outro computador parecia certa; acertado o relógio, a conta começa daí, e não do ano seguinte.
 #[test]
 fn a_data_dentro_da_folga_nao_ganha_dia_em_que_apareceu() {
-    let (mut s, _, bia) = loja_com_bia();
+    let (mut s, ana, bia) = loja_com_bia();
     let sql = "INSERT INTO conta_uso (usuario_id, tipo, dia) VALUES (?1, 'uso', ?2)";
     for n in [366, 372] {
         s.banco.conn.execute(sql, [&bia, &dia(n)]).unwrap();
     }
+    let mut outro = computador(&s);
     dias(&mut s, 365, 365);
+    dias(&mut s, 10, 10);
+    assert!(!aviso_do_relogio(&mut s).is_null());
+    no_dia(10);
+    entrar(&mut outro, &ana, ANA);
+    let mut s = outro;
     dias(&mut s, 10, 174);
     assert_eq!((avisos(&mut s), ativo(&s, &bia)), (vec![], true));
     dias(&mut s, 175, 175);
@@ -939,7 +1377,7 @@ fn as_vendas_antigas_ficam_com_o_nome_e_o_nome_fica_livre() {
     let sql = "INSERT INTO conta_uso (usuario_id, tipo, dia) VALUES (?1, 'uso', ?2)";
     s.banco.conn.execute(sql, [&bia, &dia(30)]).unwrap();
     entrar(&mut s, &ana, ANA);
-    assert_eq!(entram(&mut s), ["Ana", "Bia", "Bia (2)"]);
+    assert_eq!(entram(&mut s), ["Ana", "Bia1", "Bia2"]);
 }
 
 /// A ficha de quem saiu não muda mais, e quem quiser voltar ganha um cadastro novo. Sem isso, a mudança iria para os outros
@@ -1028,16 +1466,30 @@ fn a_conferencia_nunca_atrapalha() {
     assert_eq!(fatos(&s).len(), antes.len() + 1);
 }
 
+/// Cenários B2 com os dois relógios separados. Um deles volta e pausa,
+/// o outro continua com a data correta e recebe os fatos adiantados.
+fn fatos_adiantados(ultimo: i64, retorno: i64) -> (Servico, String) {
+    let (mut origem, ana, bia) = loja_com_bia();
+    let mut outro = computador(&origem);
+    dias(&mut origem, 165, ultimo);
+    let antes = ativo(&origem, &bia);
+    let historico = fatos(&origem);
+    dias(&mut origem, retorno, retorno);
+    assert_eq!(ativo(&origem, &bia), antes);
+    assert!(!aviso_do_relogio(&mut origem).is_null());
+    assert_eq!(fatos(&origem), historico);
+    recebe(&origem.banco, &mut outro.banco, true);
+    entrar(&mut outro, &ana, ANA);
+    assert!(aviso_do_relogio(&mut outro).is_null());
+    (outro, bia)
+}
+
 // ---- Pedido, itens 6 e 8: o relógio adiantado que depois é acertado. Os quatro primeiros são do revisor da volta 2 (B2). ----
 
 /// Relógio 100 dias adiantado por algumas semanas, depois acertado. A saída gravada não pode voltar a valer sem aviso.
 #[test]
 fn rev2_saida_de_relogio_errado_nao_volta_na_loja_parada() {
-    let (mut s, _, bia) = loja_com_bia();
-    // O relógio pulou para a frente (de verdade é o dia 65): quinze dias de aviso "no futuro" e a saída.
-    dias(&mut s, 165, 180);
-    assert!(!ativo(&s, &bia));
-    // Acertado (dia 81 de verdade): a Bia volta.
+    let (mut s, bia) = fatos_adiantados(180, 81);
     dias(&mut s, 81, 81);
     assert!(ativo(&s, &bia), "o relógio foi acertado");
     // A loja fica parada até o dia 173. Nenhum aviso de verdade existiu.
@@ -1049,8 +1501,7 @@ fn rev2_saida_de_relogio_errado_nao_volta_na_loja_parada() {
 /// O mesmo, com a loja aberta todo dia: a Bia não pode sair antes do prazo que o aviso está dizendo.
 #[test]
 fn rev2_saida_de_relogio_errado_nao_volta_com_a_loja_aberta() {
-    let (mut s, _, bia) = loja_com_bia();
-    dias(&mut s, 165, 180);
+    let (mut s, bia) = fatos_adiantados(180, 81);
     dias(&mut s, 81, 81);
     assert!(ativo(&s, &bia));
     for n in 82..180 {
@@ -1065,10 +1516,7 @@ fn rev2_saida_de_relogio_errado_nao_volta_com_a_loja_aberta() {
 /// Avisos gravados com o relógio adiantado não podem valer, depois, como o aviso de verdade.
 #[test]
 fn rev2_avisos_de_relogio_errado_nao_contam_como_carencia() {
-    let (mut s, _, bia) = loja_com_bia();
-    // Relógio adiantado: catorze dias de aviso, sem chegar à saída.
-    dias(&mut s, 165, 179);
-    // Acertado; a loja fica parada até o dia 181 (primeira abertura de uma loja parada).
+    let (mut s, bia) = fatos_adiantados(179, 81);
     dias(&mut s, 81, 81);
     dias(&mut s, 181, 181);
     let a = avisos(&mut s);
@@ -1080,8 +1528,7 @@ fn rev2_avisos_de_relogio_errado_nao_contam_como_carencia() {
 /// Só um mês adiantado (o mês errado no relógio), acertado em seguida.
 #[test]
 fn rev2_um_mes_adiantado_tambem() {
-    let (mut s, _, bia) = loja_com_bia();
-    dias(&mut s, 165, 180); // de verdade, dias 135 a 150
+    let (mut s, bia) = fatos_adiantados(180, 151);
     dias(&mut s, 151, 151);
     assert!(ativo(&s, &bia), "acertado: ela volta");
     let mut ultimo = vec![];
@@ -1098,13 +1545,21 @@ fn rev2_um_mes_adiantado_tambem() {
 /// valer quando a data chega. A saída de verdade, no dia dela, é gravada de novo, e vale.
 #[test]
 fn a_saida_de_amanha_vale_a_de_depois_de_amanha_e_desfeita() {
-    let (mut s, _, bia) = loja_com_bia();
+    let (mut s, ana, bia) = loja_com_bia();
+    let mut outro = computador(&s);
     dias(&mut s, 165, 180);
     assert!(!ativo(&s, &bia));
     // O relógio estava um dia adiantado.
     dias(&mut s, 179, 179);
     assert!(!ativo(&s, &bia), "um dia de diferença");
     // Estava dois.
+    dias(&mut s, 178, 178);
+    assert!(!ativo(&s, &bia), "o recuo acumulado suspende a reativação");
+    assert!(!aviso_do_relogio(&mut s).is_null());
+    // No caixa que não recuou continua valendo a proteção contra saídas vindas do futuro.
+    recebe(&s.banco, &mut outro.banco, true);
+    entrar(&mut outro, &ana, ANA);
+    let mut s = outro;
     dias(&mut s, 178, 178);
     assert!(ativo(&s, &bia), "dois dias");
     dias(&mut s, 179, 179);
@@ -1121,8 +1576,8 @@ fn a_saida_de_amanha_vale_a_de_depois_de_amanha_e_desfeita() {
 /// sai no dia 180 de verdade, nem antes nem depois.
 #[test]
 fn os_avisos_de_verdade_voltam_nos_dias_dos_desfeitos() {
-    let (mut s, _, bia) = loja_com_bia();
-    dias(&mut s, 165, 180); // de verdade, dias 135 a 150
+    let (mut s, bia) = fatos_adiantados(180, 151);
+    dias(&mut s, 151, 151);
     dias(&mut s, 151, 164);
     assert_eq!((avisos(&mut s), ativo(&s, &bia)), (vec![], true));
     for n in 165..180 {
@@ -1137,8 +1592,8 @@ fn os_avisos_de_verdade_voltam_nos_dias_dos_desfeitos() {
 /// desfeitos na primeira abertura, e a conta só sai no dia 180 de verdade.
 #[test]
 fn acertado_sem_abrir_a_saida_adiantada_nao_vale_antes_do_dia() {
-    let (mut s, _, bia) = loja_com_bia();
-    dias(&mut s, 165, 180); // de verdade, dias 65 a 80
+    let (mut s, bia) = fatos_adiantados(180, 173);
+    dias(&mut s, 173, 173);
     dias(&mut s, 173, 173);
     assert_eq!((avisos(&mut s), ativo(&s, &bia)), (vec![frase("Bia", 173, 7)], true));
     for n in 174..180 {
@@ -1155,8 +1610,15 @@ fn acertado_sem_abrir_a_saida_adiantada_nao_vale_antes_do_dia() {
 fn o_que_foi_desfeito_vale_tambem_nos_outros_computadores() {
     let (mut a, ana, bia) = loja_com_bia();
     let mut b = computador(&a);
+    let mut certo = computador(&a);
     dias(&mut a, 165, 180); // A, com o relógio cem dias adiantado
     dias(&mut a, 81, 81);
+    assert!(!ativo(&a, &bia));
+    recebe(&a.banco, &mut certo.banco, true);
+    entrar(&mut certo, &ana, ANA);
+    dias(&mut certo, 81, 81);
+    assert!(fatos(&certo).contains(&"Bia desfeito 180".to_string()));
+    let mut a = certo;
     no_dia(190);
     recebe(&a.banco, &mut b.banco, true);
     assert!(ativo(&b, &bia));
@@ -1183,7 +1645,8 @@ fn com_o_relogio_em_duvida_nada_e_desfeito() {
     for (n, atras) in [(178, 2), (80, 100)] {
         trocou(&s, n, atras * DIA_MS, true);
         dias(&mut s, n, n);
-        assert!(ativo(&s, &bia), "{atras} dias atrasado: na dúvida, a conta fica");
+        assert!(!ativo(&s, &bia), "{atras} dias atrasado: sem reativar");
+        assert!(!aviso_do_relogio(&mut s).is_null());
     }
     trocou(&s, 181, 0, true);
     dias(&mut s, 181, 181);
@@ -1195,11 +1658,17 @@ fn com_o_relogio_em_duvida_nada_e_desfeito() {
 /// desfeito e gravado de novo só duas vezes, e não sem fim. Passado isso, aquele dia não conta, e a conta fica.
 #[test]
 fn o_relogio_que_vai_e_volta_nao_enche_a_tabela() {
-    let (mut s, _, bia) = loja_com_bia();
+    let (mut s, ana, bia) = loja_com_bia();
     dias(&mut s, 160, 170);
+    let mut dois = computador(&s);
+    entrar(&mut dois, &ana, ANA);
     for _ in 0..6 {
         dias(&mut s, 172, 172);
-        dias(&mut s, 170, 170);
+        no_dia(170);
+        recebe(&s.banco, &mut dois.banco, true);
+        dias(&mut dois, 170, 170);
+        no_dia(172);
+        recebe(&dois.banco, &mut s.banco, true);
     }
     let do_172 = |s: &Servico| fatos(s).into_iter().filter(|f| f.ends_with(" 172")).collect::<Vec<_>>();
     assert_eq!(
@@ -1215,11 +1684,18 @@ fn o_relogio_que_vai_e_volta_nao_enche_a_tabela() {
 /// pessoa saiu sem que tenha saído.
 #[test]
 fn o_relogio_que_vai_e_volta_no_dia_da_saida() {
-    let (mut s, _, bia) = loja_com_bia();
+    let (mut s, ana, bia) = loja_com_bia();
+    let mut dois = computador(&s);
+    no_dia(178);
+    entrar(&mut dois, &ana, ANA);
     dias(&mut s, 165, 180);
     assert!(!ativo(&s, &bia));
     for _ in 0..4 {
-        dias(&mut s, 178, 178);
+        no_dia(178);
+        recebe(&s.banco, &mut dois.banco, true);
+        dias(&mut dois, 178, 178);
+        no_dia(180);
+        recebe(&dois.banco, &mut s.banco, true);
         assert!(ativo(&s, &bia), "a saída do dia 180 foi desfeita");
         dias(&mut s, 180, 180);
     }

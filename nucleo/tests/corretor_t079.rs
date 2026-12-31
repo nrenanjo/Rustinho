@@ -36,7 +36,10 @@ fn sugere_correcao_e_complemento_com_limite_e_caixa() {
     assert!(c.sugerir("RECEIV", &[Idioma::EnUs]).contains(&"RECEIVE".to_owned()));
     assert!(c.sugerir("automaç", &[Idioma::PtBr]).contains(&"automação".to_owned()));
     let ambos = c.sugerir("receiv", &[Idioma::PtBr, Idioma::EnUs]);
-    assert!(ambos.len() <= 3);
+    assert!(ambos.len() <= 4);
+    let aut = c.sugerir("aut", &[Idioma::PtBr]);
+    assert_eq!(aut.len(), 4);
+    assert_eq!(aut.iter().collect::<std::collections::HashSet<_>>().len(), 4);
     assert_eq!(ambos.len(), ambos.iter().collect::<std::collections::HashSet<_>>().len());
     assert!(c.sugerir("receiv", &[]).is_empty());
 }

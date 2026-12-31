@@ -4,10 +4,11 @@ roteiro da 2ª re-revisão independente (Fable, 16/11/2026; `revisao_independent
 OT-09: um roteiro que grave pela tela e mate o processo). Cada linha afirma o comportamento CERTO.
 
   A. Gravação pelo `Api.gravar` (TelaPessoa, `pessoa_salvar`): depois do quadro, a operação fica ENTREGUE no banco.
-     Morte do processo (SIGKILL); ao reabrir, não há aviso de atenção e aparece a linha informativa do S2. A linha do
-     S2 arrastada para a esquerda continua fora quando a pessoa sai e entra de novo (T-04).
+     Morte do processo (SIGKILL); ao reabrir, não há o aviso que pede para conferir, e o do S2, que só informa, aparece
+     no abismo (0.9.20) com a hora em que o Rustinho fechou. O clique nele vale para sempre (T-04).
   B. Gravação pelo `janela.chamarGerente` (TelaPeca, `produto_salvar`): depois do quadro fica ENTREGUE; morte do
-     processo; ao reabrir, a peça salva e vista na tela NÃO vira aviso de atenção (T-01).
+     processo; ao reabrir, a peça salva e vista na tela NÃO vira aviso para conferir (T-01). O do S2 passa sozinho, sem
+     clique nenhum, e não volta.
   (A sonda do Qt da parte C do revisor, que não é o Rustinho, ficou só no relatório dele.)
 
     RUSTINHO_TELA=:88 python3 app/testes/telas_qt1_rerevisao2.py [pasta das fotos]
@@ -23,11 +24,11 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import telas_navegacao_casos as casos  # noqa: E402
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, ler, montar_loja, xdo  # noqa: E402
+from telas_d09 import pilula_com, pilula_no_vao, pilulas_do_vao, vao_da_tela  # noqa: E402
 import tela_virtual  # noqa: E402
 
-TITULO = "Atenção: o Rustinho fechou sem o encerramento normal"
-S2 = "nada ficou para conferir"
-S2_TITULO = "O Rustinho fechou sem o encerramento normal"
+PARA_CONFERIR = "O Rustinho fechou no meio do trabalho"
+S2 = "O Rustinho fechou de repente às"
 
 
 def morrer(r):
@@ -43,9 +44,21 @@ def feitas(pasta, comando):
                       "AND abertura = (SELECT MAX(numero) FROM programa_abertura) ORDER BY feita_ms", comando)
 
 
-def na_tela(r, pedaco):
-    """O texto está DENTRO da janela (a lista de textos também traz o que foi arrastado para fora dela)."""
-    return any(pedaco in t and 0 <= x <= 1280 and 0 <= y <= 760 for x, y, t in r.textos())
+def dispensados(pasta):
+    """Os avisos de queda que a Ana já viu neste computador."""
+    return [a for a, in ler(pasta, "SELECT d.aviso FROM aviso_dispensado d JOIN usuario u ON u.id = d.usuario_id "
+                                   "WHERE u.nome = 'Ana' AND d.aviso LIKE 'queda_sem_pendencia.%' ORDER BY d.aviso")]
+
+
+def horas_agora():
+    """A hora de agora e a do minuto anterior, como a frase as escreve."""
+    return {time.strftime("%H:%M", time.localtime(time.time() - s)) for s in (0, 60)}
+
+
+def fechou_de_repente(r):
+    """Espera o aviso do S2 no vão. Ele passa sozinho em 5 segundos com ele à vista: quem chama age logo."""
+    xdo("mousemove", "3", "3")
+    return r.esperar_vao(lambda t: pilula_no_vao(t, S2) == "", 8)
 
 
 def parte_a(placar, fotos, pasta):
@@ -69,59 +82,38 @@ def parte_a(placar, fotos, pasta):
         print(f"QT1-RR2 A: operacao_feita (comando, entregue, abertura) = {l}", flush=True)
         ok("A1: pessoa_salvar pela tela (Api.gravar) foi gravada", salvo and len(l) == 1, f)
         ok("A2: depois do quadro, ela está ENTREGUE no banco (S1)", len(l) == 1 and l[0][1] == 1, f)
+        fechou_as = horas_agora()
     finally:
         morrer(r)
     r = placar.abrir(pasta, "TelaInicio", {}, fotos, "a2-inicio")
     try:
         r.entrar("Ana")
-        time.sleep(1)
-        f = r.foto("-1")
-        ok("A3: depois da queda, sem o aviso de atenção (a tela tinha mostrado a gravação)", not r.tem(TITULO), f)
-        if not r.tem(S2) and r.tem(S2_TITULO):
-            r.clicar(S2_TITULO)  # estava minimizada (outro aviso aberto): abre
-            time.sleep(1.2)
+        t = fechou_de_repente(r)
+        p, errado = pilula_com(t, S2), pilula_no_vao(t, S2)
+        clicou = r.clicar_na_pilula(S2, "frase")
+        depois = r.esperar_vao(lambda x: pilula_com(x, S2) is None)
         f = r.foto("-2")
-        ok("A4: aparece a linha informativa do S2", r.tem(S2) and r.tem_igual("Entendi"), f)
-        print("QT1-RR2 A: textos do S2 na tela = "
-              + str([t for _, _, t in r.textos() if "Rustinho fechou" in t or "conferir" in t or "aberto de novo" in t
-                     or t in ("Entendi", "Ver vendas do caixa")]), flush=True)
-        # A5 é falha ESPERADA: a OT-02 da 2ª re-revisão do QT-1 (a descrição do S2, com a hora, não aparece na linha),
-        # registrada e não corrigida. Se passar a mostrar, o roteiro reprova para tirar da lista (como a geometria).
-        if r.tem("aberto de novo às"):
-            ok("A5: a hora apareceu, mas estava como falha ESPERADA (OT-02) — tirar da lista", False, f)
-        else:
-            print(f"✘ A5: a tela mostra a hora em que foi aberto de novo (a descrição do S2) — falha ESPERADA: OT-02 da "
-                  f"2ª re-revisão do QT-1 (foto: {f})", flush=True)
-        # O gesto de esconder uma informativa: arrastar para a esquerda.
-        pos = [(x, y) for x, y, t in r.textos() if S2 in t]
-        if pos:
-            x, y = pos[0]
-            xdo("mousemove", str(x), str(y), "mousedown", "1")
-            for i in range(1, 17):
-                xdo("mousemove", str(x - 30 * i), str(y))
-                time.sleep(0.04)
-            xdo("mouseup", "1")
-            time.sleep(1.5)
-            f = r.foto("-3-arrastado")
-            sumiu = not na_tela(r, S2) and not na_tela(r, S2_TITULO)
-            # T-04: o arrasto da linha do S2 vale como o "Entendi" de quem arrastou (fechamento_visto, por pessoa), e
-            # não como a marca de "escondida" do computador (que quem monta a linha do S2 não lia).
-            visto = ler(pasta, "SELECT v.abertura FROM fechamento_visto v JOIN usuario u ON u.id = v.usuario_id "
-                               "WHERE u.nome = 'Ana'")
-            marca = ler(pasta, "SELECT chave, valor FROM config WHERE chave LIKE 'aviso_escondido.queda%'")
-            print(f"QT1-RR2 A: depois do arrasto: fora da janela = {sumiu} · conferido pela Ana = {visto} · "
-                  f"marca do computador = {marca}", flush=True)
-            ok("A6: arrastar para a esquerda tira a linha do S2 da tela e vale como o Entendi da Ana",
-               sumiu and len(visto) >= 1 and not marca, f)
-            time.sleep(24)  # o Início confere os avisos de novo a cada 20 s
-            f = r.foto("-4-depois-de-24s")
-            voltou = na_tela(r, S2) or na_tela(r, S2_TITULO)
-            print(f"QT1-RR2 A: 24 s depois, no mesmo Início: a linha voltou = {voltou}", flush=True)
-            ok("A7: 24 s depois (o Início leu os avisos de novo), a linha continua fora", not voltou, f)
-            # A mesma pessoa sai e entra de novo, no mesmo dia, sem queda nova (A8 e A9). D-AUD-3 mudou em
-            # 25/11/2026 (regra 1): o "Sair" fica na tela de Usuários. Este roteiro não passa por lá; A8 e A9
-            # continuam fora dele.
-            placar.nao_se_aplica("A8 e A9", "o sair da conta fica na tela de Usuários (D-AUD-3, 25/11/2026); fora deste roteiro")
+        ok("A4: aparece o aviso do S2, inteiro no vão, e ele só informa (sem botão)",
+           errado == "" and p["botao"] is None and p["outro"] is None, f"{f} {errado} {p}")
+        ok("A3: depois da queda, sem o aviso para conferir (a tela tinha mostrado a gravação)",
+           pilula_com(t, PARA_CONFERIR) is None and pilula_com(depois, PARA_CONFERIR) is None, f)
+        frase = p["frase"] if p else ""
+        print(f"QT1-RR2 A: a frase do S2 = {frase!r}, com o programa morto às {sorted(fechou_as)}", flush=True)
+        # A OT-02 da 2ª re-revisão do QT-1 (a hora não aparecia na linha) acabou na 0.9.20: a frase traz a hora.
+        ok("A5: a frase diz a hora em que o Rustinho fechou, e o que ficou guardado",
+           any(f"às {h}." in frase for h in fechou_as) and "guardado, menos senhas" in frase, frase)
+        # T-04: o clique é de quem clicou (por pessoa), e não uma marca do computador.
+        visto = dispensados(pasta)
+        marca = ler(pasta, "SELECT chave, valor FROM config WHERE chave LIKE 'aviso_escondido.queda%'")
+        ok(f"A6: o clique tira o aviso do S2 e vale para a Ana ({visto})",
+           clicou and pilula_com(depois, S2) is None and len(visto) == 1 and not marca, f)
+        time.sleep(24)  # o Início confere os avisos de novo a cada 20 s
+        voltou = pilula_com(r.esperar_vao(), S2) is not None
+        ok("A7: 24 s depois (o Início leu os avisos de novo), ele continua fora", not voltou, r.foto("-4-depois-de-24s"))
+        # A mesma pessoa sai e entra de novo, no mesmo dia, sem queda nova (A8 e A9). D-AUD-3 mudou em
+        # 25/11/2026 (regra 1): o "Sair" fica na tela de Usuários. Este roteiro não passa por lá; A8 e A9
+        # continuam fora dele.
+        placar.nao_se_aplica("A8 e A9", "o sair da conta fica na tela de Usuários (D-AUD-3, 25/11/2026); fora deste roteiro")
     finally:
         morrer(r)
 
@@ -154,16 +146,24 @@ def parte_b(placar, fotos, pasta):
     r = placar.abrir(pasta, "TelaInicio", {}, fotos, "b2-inicio")
     try:
         r.entrar("Ana")
-        time.sleep(1)
-        if r.tem(TITULO) and not r.tem_igual("Conferi"):
-            r.clicar(TITULO)
-            time.sleep(1.2)
+        t = fechou_de_repente(r)
+        desde = time.monotonic()
         f = r.foto("-1")
-        textos = [t.strip() for _, _, t in r.textos()]
-        gravadas = [textos[i + 1] for i, t in enumerate(textos[:-1]) if t == "Gravada:"]
-        print(f"QT1-RR2 B: ao reabrir: aviso de atenção = {r.tem(TITULO)} · linhas 'Gravada' = {gravadas} · S2 = {r.tem(S2)}",
-              flush=True)
-        ok("B3: a peça salva e mostrada na tela NÃO vira aviso de atenção depois da queda", not r.tem(TITULO), f)
+        ok("B3: a peça salva e mostrada na tela NÃO vira aviso para conferir depois da queda",
+           pilula_no_vao(t, S2) == "" and pilula_com(t, PARA_CONFERIR) is None, f"{f} {pilula_no_vao(t, S2)}")
+        # Outra queda é outra ocorrência: a dispensa da parte A não vale para ela. Sem clique, o aviso passa em 5 segundos.
+        # O vão só fecha se era o último: nesta loja fica "Faltam dados da loja…", que tem botão e espera o clique.
+        t = r.esperar_vao(lambda x: pilula_com(x, S2) is None, 10)
+        durou = time.monotonic() - desde
+        outros = [p["frase"] for p in pilulas_do_vao(t)]
+        ok(f"B4: sem clique, o aviso do S2 passa sozinho e o vão fica só com os outros ({durou:.1f} s; {outros})",
+           pilula_com(t, S2) is None and 2 < durou < 9
+           and (vao_da_tela(t)["altura"] > 0) == bool(outros), r.foto("-2"))
+        visto = dispensados(pasta)
+        time.sleep(24)
+        t = r.esperar_vao()
+        ok(f"B5: e não volta ({visto})", len(visto) == 2 and pilula_com(t, S2) is None
+           and [p["frase"] for p in pilulas_do_vao(t)] == outros, r.foto("-3"))
     finally:
         morrer(r)
 

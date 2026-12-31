@@ -358,10 +358,34 @@ fn candidatos(g: &Grupo, amb: &Ambiente) -> Vec<Caminho> {
             visto_ms: r.visto_ms,
             ultimo_ok_ms: r.ultimo_ok_ms,
             falhas: r.falhas,
-            proxima_ms: r.proxima_ms,
+            // O relógio voltou. Uma tentativa ainda no futuro não pode manter
+            // a rota suspensa. Preservar a pausa maior do próprio caixa.
+            proxima_ms: if r.tentado_ms > amb.agora_ms
+                || r.proxima_ms.saturating_sub(amb.agora_ms) > ESPERA_DO_PROPRIO_MS
+            {
+                0
+            } else {
+                r.proxima_ms
+            },
         })
         .collect();
     rede_local::ordenar(&validos, interfaces, amb.agora_ms)
+}
+
+/// Uma retirada usa as mesmas interfaces e destinos do ciclo normal. A espera
+/// após falhas só é ignorada nesta tentativa, sem alterar o histórico da rota.
+pub(super) fn rotas_de_retirada(conn: &Connection, amb: &Ambiente) -> Resultado<Vec<Vec<String>>> {
+    let mut rotas = Vec::new();
+    for mut grupo in agrupar(todas(conn)?, amb.agora_ms) {
+        for r in &mut grupo.regs {
+            r.proxima_ms = 0;
+        }
+        let enderecos: Vec<_> = candidatos(&grupo, amb).into_iter().map(|c| c.endereco).collect();
+        if !enderecos.is_empty() {
+            rotas.push(enderecos);
+        }
+    }
+    Ok(rotas)
 }
 
 fn curto(t: &str) -> String {
@@ -661,6 +685,33 @@ mod testes {
         assert_eq!((cursor("d1"), cursor("d3")), (50, 0), "cada um com o seu contador");
         let pares = sync::pares(&b.conn).unwrap();
         assert_eq!(pares.iter().find(|p| p.dispositivo == "d1").unwrap().caminhos.len(), 0);
+    }
+
+    #[test]
+    fn tro13_acerto_do_relogio_libera_rota_sem_ignorar_esperas_normais() {
+        for digitado in [true, false] {
+            let b = Banco::em_memoria().unwrap();
+            let futuro = T0 + 3_600_000;
+            if digitado {
+                digitar(&b.conn, &[CABO.to_string()], futuro).unwrap();
+            } else {
+                aprender(&b.conn, "d1", "Caixa 2", CABO, futuro).unwrap();
+            }
+            assert!(tentados(&rodar(&b.conn, &ambiente(futuro, true), &[])).contains(&CABO));
+            assert!(tentados(&rodar(&b.conn, &ambiente(futuro + 100, true), &[])).is_empty());
+            assert!(
+                tentados(&rodar(&b.conn, &ambiente(T0, true), &[CABO])).contains(&CABO),
+                "a rota continuou presa no futuro, digitada = {digitado}"
+            );
+            assert_eq!(l(&b.conn, CABO).proxima_ms, 0);
+            rodar_com(&b.conn, &ambiente(T0 + 1, true), |_| Err(Erro::validacao(ESTE_MESMO_CAIXA)));
+            assert!(
+                tentados(&rodar(&b.conn, &ambiente(T0 + 60_000, true), &[])).is_empty(),
+                "a pausa normal do próprio caixa continua valendo"
+            );
+            assert!(tentados(&rodar(&b.conn, &ambiente(T0 + 600_000, true), &[])).is_empty());
+            assert!(tentados(&rodar(&b.conn, &ambiente(T0 + 600_001, true), &[CABO])).contains(&CABO));
+        }
     }
 
     /// Um anúncio vindo do caminho zera a espera dele (o outro caixa está lá).
@@ -1406,8 +1457,7 @@ mod testes {
         assert_eq!(conteudo(&b.conexao()).2, 0);
     }
 
-    /// T-20 · CA-C4: o pedido de faixa de códigos chegou, a resposta se perdeu;
-    /// refeito por outro caminho, vem a MESMA faixa — nunca duas.
+    /// T-20 · CA-C4. Mudar o caminho da troca não interfere na numeração local.
     #[test]
     fn t20_pedido_de_faixa_refeito_por_outro_caminho() {
         let mut a = loja_a();
@@ -1416,15 +1466,16 @@ mod testes {
         let b = caixa_da_loja(&a, "B");
         let perde = Encaminhador::novo([127, 0, 0, 2], a.destino());
         let bom = Encaminhador::novo([127, 0, 0, 3], a.destino());
-        perde.modo(Modo::PerdeNaConexao(2)); // 1ª conexão: puxar; 2ª: o pedido de faixa (resposta perdida)
+        perde.modo(Modo::PerdeNaConexao(2));
         let c = b.conexao();
         aprender(&c, &a.dispositivo(), "A", &perde.endereco(), T0).unwrap();
         let ifs = vec![eth_cabo(), eth_wifi()];
         ciclo_real(&b, T0, ifs.clone());
-        assert!(
-            crate::faixas::para_testes::minhas(&b.banco).is_empty()
-                || !crate::faixas::para_testes::minhas(&b.banco).is_empty()
-        );
+        use crate::faixas::para_testes::{codigo, peca};
+        assert!(crate::faixas::para_testes::minhas(&b.banco).is_empty());
+        let primeira = peca(&b.banco, &b.ana, "Primeira");
+        let inicio = codigo(&b.banco, &primeira);
+        let prefixo = inicio.strip_suffix("-0001").unwrap();
         let teve_antes = {
             let c2 = b.conexao();
             c2.query_row(
@@ -1441,7 +1492,10 @@ mod testes {
         perde.fechar();
         ciclo_real(&b, T0 + 120_000, ifs);
         let em_b = crate::faixas::para_testes::minhas(&b.banco);
-        assert_eq!(em_b.len(), 1, "uma faixa só em B: {em_b:?}");
+        assert!(em_b.is_empty(), "B não solicitou nenhuma faixa: {em_b:?}");
+        assert_eq!(codigo(&b.banco, &primeira), inicio);
+        let segunda = peca(&b.banco, &b.ana, "Segunda");
+        assert_eq!(codigo(&b.banco, &segunda), format!("{prefixo}-0002"));
         let em_a: i64 = a
             .banco
             .conn
@@ -1451,7 +1505,7 @@ mod testes {
                 |x| x.get(0),
             )
             .unwrap();
-        assert_eq!(em_a, 1, "e uma faixa só dada a B por A");
+        assert_eq!(em_a, 0, "A não distribuiu faixas");
     }
 
     /// T-16 · CA-F1, CA-C6: todos os caminhos caídos. O ciclo termina rápido, as

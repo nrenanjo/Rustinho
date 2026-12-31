@@ -7,10 +7,10 @@ import rustinho
 // Receber: quem deve no crediário, as parcelas de cada um e o pagamento.
 FocusScope {
     id: tela
+    property var anotacao: null
     // Como esta tela aparece na orientação da navegação guiada ("Depois o
     // Rustinho volta para …").
     readonly property string nomeNaNavegacao: "Receber"
-    readonly property var janela: ApplicationWindow.window
     // Cliente a abrir direto (vindo de outra tela).
     property string clienteInicial: ""
 
@@ -23,17 +23,35 @@ FocusScope {
     property bool buscou: false
     // R2 (REC-1 / REC-2): retrato único do recebimento / lançamento de dívida em andamento.
     property var rascunhoRecuperado: null
-    property string trabalhoDesativadoId: ""
+    property bool comDestino: false
+    property var buscasAnteriores: null
+    BuscasDaTela {
+        id: buscas
+        nomeDaTela: "busca/TelaVender"
+        onBuscaReposta: tela.carregarPainel()
+    }
+    StackView.onRemoved: {
+        // Os painéis ficam sobre a janela, fora da pilha. A entrada já pode
+        // aparecer antes da destruição da tela que saiu.
+        for (const painel of [motivo, pagar, feito, lancar])
+            if (painel.visible) painel.close()
+        buscas.sair()
+    }
+    Component.onCompleted: {
+        buscas.iniciarBalcao(busca, "receber", buscasAnteriores, rascunhoRecuperado, trabalhoDesativadoId,
+                            comDestino || (clienteInicial !== "" && !rascunhoRecuperado?.estado))
+    }
+    property alias trabalhoDesativadoId: registro.trabalhoDesativadoId
     property string inicioGerente: ""
     // Conferência do gerente: o preenchimento que veio na janelinha aberta do rascunho. Abrir ou reabrir a janelinha
     // traz sempre ele, nunca o valor cheio no lugar; a mudança do gerente se mede a partir dele.
     property var pagarDoRascunho: null
     property var lancarDoRascunho: null
-    property string rascunhoId: ""
+    property alias rascunhoId: registro.rascunhoId
     // Revisão 11, 2.3.A: a cópia de um trabalho guarda o ID da origem; o recebimento dela é o mesmo do original.
     property string origemTrabalhoId: ""
-    property string rascunhoStatus: ""
-    property bool rascunhoFalhou: false
+    property alias rascunhoStatus: registro.rascunhoStatus
+    property alias rascunhoFalhou: registro.rascunhoFalhou
     // 016 T088: a situação do caixa deste computador, com a mesma regra da venda (TelaVender): o recebimento do
     // crediário pede o caixa aberto aqui, ou o caixa da loja aberto na gaveta.
     property var caixaEstado: null
@@ -47,9 +65,8 @@ FocusScope {
             clienteId: clienteId,
             marcadas: marcadas,
             todas: todas,
-            busca: busca.texto,
             pagarAberto: pagar.emUso,
-            pagar: pagar.emUso ? {
+            pagar: pagar.emUso ? Object.assign({
                 valor: valor.texto,
                 juros: juros.texto,
                 desconto: desconto.texto,
@@ -57,7 +74,9 @@ FocusScope {
                 chave: pagar.chave,
                 cheques: chequesReceber.retrato(),
                 saldo: pagar.saldoConferido
-            } : null,
+            }, desconto.texto.includes("%") ? {
+                baseDesconto: pagar.baseDesconto, conferirPorcentagem: pagar.conferirPorcentagem
+            } : {}) : null,
             lancarAberto: lancar.emUso,
             lancar: lancar.emUso ? {
                 cliente: lancar.cliente,
@@ -77,8 +96,6 @@ FocusScope {
             return
         origemTrabalhoId = typeof est.origemTrabalhoId === "string" ? est.origemTrabalhoId : ""
         todas = !!est.todas
-        if (typeof est.busca === "string")
-            busca.texto = est.busca
         carregarPainel()
         if (typeof est.clienteId === "string" && est.clienteId !== "") {
             abrirCliente(est.clienteId, true)
@@ -91,7 +108,15 @@ FocusScope {
             pagarDoRascunho = pagamento
             lancarDoRascunho = est.lancarAberto && est.lancar || null
         }
-        if (pagamento && conta) {
+        if (pagamento && !conta) {
+            // Sem a conta, a guarda da pilha substituiria o pagamento pela lista de parcelas.
+            rascunhoId = ""
+            origemTrabalhoId = ""
+            marcadas = []
+            ServicosDaTela.avisar("O pagamento continua nos Rascunhos. Tente abrir de novo.", "erro")
+            return
+        }
+        if (pagamento) {
             Qt.callLater(() => {
                 pagar.abrirCom()
                 if (trabalhoDesativadoId === "")
@@ -140,6 +165,8 @@ FocusScope {
             juros.texto = p.juros
         if (p.desconto !== undefined)
             desconto.texto = p.desconto
+        pagar.baseDesconto = p.baseDesconto || ""
+        pagar.conferirPorcentagem = !!p.conferirPorcentagem || (p.baseDesconto === undefined && desconto.texto.includes("%"))
         if (p.valor !== undefined)
             valor.texto = p.valor
         if (p.chave)
@@ -170,7 +197,7 @@ FocusScope {
     RascunhoDaTela.ComparacaoDaFicha { id: inicioDivida }
 
     function dadosPagamento() {
-        return {valor: valor.texto, juros: juros.texto, desconto: desconto.texto, forma: pagar.forma,
+        return {valor: valor.texto, juros: juros.texto, desconto: desconto.texto, baseDesconto: pagar.baseDesconto, forma: pagar.forma,
                 cheques: chequesReceber.dados()}
     }
 
@@ -198,6 +225,14 @@ FocusScope {
     }
 
     // T081 F2: `anotar` vem do "Anotar" da janelinha de descartar; devolve true quando o núcleo guardou.
+    AvisoDaEdicao { id: avisoDaEdicao; trabalho: registro }
+    RascunhoDaTela.Registro {
+        id: registro
+        retrato: () => tela.coletarRetrato()
+        tipo: "receber"
+        alvoId: tela.clienteId || lancar.cliente || ""
+    }
+
     function guardarRascunhoAgora(anotar) {
         const pausaPendente = timerRascunhoReceber.running
         timerRascunhoReceber.stop()
@@ -219,34 +254,19 @@ FocusScope {
             if (!listaComCliente)
                 return false
         }
-        const nomeCli = conta && conta.nome ? conta.nome : (campoCliente.texto.trim() || "Cliente")
+        const nomeCli = (lancar.emUso ? campoCliente.texto.trim() : conta?.nome) || "Cliente"
         const tituloRec = lancar.emUso
                         ? ("Lançar dívida · " + nomeCli + (valorDivida.texto.trim() !== "" ? " · R$ " + valorDivida.texto.trim() : ""))
                         : ("Recebimento · " + nomeCli + (marcadas.length > 0 ? " (" + marcadas.length + (marcadas.length === 1 ? " parcela)" : " parcelas)") : ""))
         const chaveOp = lancar.emUso ? lancar.chave : (pagar.emUso ? pagar.chave : "")
-        const r = Api.chamar("trabalho_guardar", {
-            id: rascunhoId,
-            tipo: "receber",
-            alvoId: clienteId || lancar.cliente || "",
+        const r = registro.guardar({
             titulo: tituloRec,
-            estado: coletarRetrato(),
             baseAtualizadoEm: conta && conta.revisaoBase ? conta.revisaoBase : "",
             chaveOperacao: chaveOp,
             anotar: anotar === true
-        })
-        if (r.ok && r.dados) {
-            rascunhoId = r.dados.id || rascunhoId
-            rascunhoStatus = temRascunhoSignificativo() ? "Guardado às " + (r.dados.guardadoHora || "") : ""
-            rascunhoFalhou = false
-            return true
-        }
-        rascunhoStatus = "Não foi possível guardar"
-        rascunhoFalhou = true
-        return false
+        }, temRascunhoSignificativo())
+        return r.ok && !!r.dados
     }
-
-    // N1: a pessoa saiu da operação sem nada escolhido (fechou a janelinha vazia, voltou ou trocou de cliente): o
-    // rascunho obsoleto sai do Início, e a próxima operação começa com outro ID e outra chave.
     function encerrarRascunhoVazio() {
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "" || rascunhoId === "" || temRascunhoSignificativo())
@@ -259,7 +279,7 @@ FocusScope {
         if (!retirada.ok) {
             rascunhoStatus = "Não foi possível retirar o rascunho anterior"
             rascunhoFalhou = true
-            janela.avisar(rascunhoStatus + ". Confira os Rascunhos antes de continuar.", "erro")
+            ServicosDaTela.avisar(rascunhoStatus + ". Confira os Rascunhos antes de continuar.", "erro")
             return false
         }
         rascunhoId = ""
@@ -295,6 +315,12 @@ FocusScope {
         return operacao === (lancarDoRascunho ? "divida" : "recebimento") ? trabalhoDesativadoId : ""
     }
 
+    function encerrarChaves() {
+        origemTrabalhoId = ""
+        pagar.chave = ""
+        lancar.chave = ""
+    }
+
     function concluirRascunho(operacao) {
         timerRascunhoReceber.stop()
         if (trabalhoDesativadoId !== "" && trabalhoDa(operacao) === "") {
@@ -305,68 +331,23 @@ FocusScope {
                 pagar.chave = ""
             return
         }
-        if (trabalhoDesativadoId !== "") {
-            janela.chamarGerente("trabalho_gerente_concluir", {
-                id: trabalhoDesativadoId,
-                motivo: "Recebimento ou lançamento concluído pelo gerente"
-            }, () => {})
-            trabalhoDesativadoId = ""
-        } else if (rascunhoId !== "" || temRascunhoSignificativo()) {
-            Api.chamar("trabalho_concluir", {
-                id: rascunhoId,
-                tipo: "receber",
-                alvoId: clienteId || lancar.cliente || ""
-            })
-        }
-        // A operação terminou: a próxima começa com outro ID e outras chaves.
-        rascunhoId = ""
-        origemTrabalhoId = ""
-        pagar.chave = ""
-        lancar.chave = ""
-        rascunhoStatus = ""
-        rascunhoFalhou = false
+        registro.concluir("Recebimento ou lançamento concluído pelo gerente", temRascunhoSignificativo())
+        encerrarChaves()
     }
 
     function descartarRascunho(depois) {
         timerRascunhoReceber.stop()
-        if (trabalhoDesativadoId !== "") {
-            const desc = conta && conta.nome ? ("Recebimento · " + conta.nome) : "Recebimento em andamento"
-            janela.descartarTrabalhoDesativado(trabalhoDesativadoId, desc, () => {
-                trabalhoDesativadoId = ""
-                rascunhoId = ""
-                origemTrabalhoId = ""
-                pagar.chave = ""
-                lancar.chave = ""
-                rascunhoStatus = ""
-                rascunhoFalhou = false
-                if (depois)
-                    depois()
-            })
-            return
-        }
-        if (rascunhoId !== "") {
-            Api.chamar("trabalho_descartar", { id: rascunhoId, motivo: "Descartado na tela Receber" })
-        } else if (temRascunhoSignificativo()) {
-            Api.chamar("trabalho_concluir", {
-                id: "",
-                tipo: "receber",
-                alvoId: clienteId || lancar.cliente || ""
-            })
-        }
-        rascunhoId = ""
-        origemTrabalhoId = ""
-        pagar.chave = ""
-        lancar.chave = ""
-        rascunhoStatus = ""
-        rascunhoFalhou = false
-        if (depois)
-            depois()
+        const desc = conta && conta.nome ? ("Recebimento · " + conta.nome) : "Recebimento em andamento"
+        registro.descartar("Descartado na tela Receber", desc, temRascunhoSignificativo(), () => {
+            encerrarChaves()
+            if (depois)
+                depois()
+        })
     }
 
-    Timer {
+    RascunhoDaTela.Relogio {
         id: timerRascunhoReceber
-        interval: 600
-        onTriggered: tela.aoEditarRascunho()
+        onVez: tela.aoEditarRascunho()
     }
 
     function carregarPainel() {
@@ -376,7 +357,9 @@ FocusScope {
             const i = painel.clientes.findIndex(c => c.clienteId === clienteId)
             lista.currentIndex = i
         } else {
-            janela.avisar(r.erro, "erro")
+            painel = null
+            lista.currentIndex = -1
+            ServicosDaTela.avisar(r.erro, "erro")
         }
         buscou = true
     }
@@ -385,7 +368,7 @@ FocusScope {
         // Revisão 12, 2.3.B: restaurar o retrato nunca encerra o trabalho que está sendo aberto.
         if (restaurando !== true && trabalhoDesativadoId !== "") {
             if (id !== clienteId)
-                janela.avisar("Volte aos Rascunhos antes de trocar de cliente.", "info")
+                ServicosDaTela.avisar("Volte aos Rascunhos antes de trocar de cliente.", "erro")
             return
         }
         // A troca voluntária guarda o escolhido ou retira o rascunho vazio antes de liberar a identidade.
@@ -393,7 +376,7 @@ FocusScope {
                 && trabalhoDesativadoId === "") {
             if (temRascunhoSignificativo()) {
                 if (!guardarRascunhoAgora(true)) {
-                    janela.avisar("Não foi possível guardar o recebimento anterior. Confira a tela antes de trocar de cliente.", "erro")
+                    ServicosDaTela.avisar("Não foi possível guardar o recebimento anterior. Confira a tela antes de trocar de cliente.", "erro")
                     return
                 }
             } else if (encerrarRascunhoVazio() === false) {
@@ -407,8 +390,9 @@ FocusScope {
             rascunhoStatus = ""
             rascunhoFalhou = false
         }
+        if (clienteId !== id)
+            marcadas = []
         clienteId = id
-        marcadas = []
         carregarConta()
         const i = painel ? painel.clientes.findIndex(c => c.clienteId === id) : -1
         lista.currentIndex = i
@@ -423,16 +407,19 @@ FocusScope {
         if (r.ok) {
             // A lista continua onde a pessoa estava; a conta de outro cliente começa do alto.
             if (conta && conta.clienteId === r.dados.clienteId)
-                lugarNaConta.refazer(() => conta = r.dados)
+                listaParcelas.refazer(() => recebidos.lugar.refazer(() => conta = r.dados))
             else {
                 conta = r.dados
-                lugarNaConta.irAoComeco()
+                listaParcelas.lugar.irAoComeco()
+                recebidos.lugar.irAoComeco()
             }
             // Tira da escolha o que não está mais em aberto.
             const emAberto = new Set(abertas.map(p => p.id))
             marcadas = marcadas.filter(id => emAberto.has(id))
         } else {
-            janela.avisar(r.erro, "erro")
+            if (conta && conta.clienteId !== clienteId)
+                conta = null
+            ServicosDaTela.avisar(r.erro, "erro")
         }
     }
 
@@ -446,18 +433,18 @@ FocusScope {
     // Fora da gaveta (o caixa da loja abre no outro computador), só o aviso calmo. Sem ler a situação do caixa, abre
     // como antes (o núcleo continua recusando com calma se faltar o caixa).
     function abrirPagamento() {
-        if (janela.temJanelinhaAberta)
+        if (ServicosDaTela.temJanelinhaAberta)
             return
         pagamentoEsperando = false
         carregarCaixa()
         if (caixaEstado && !caixaAberto) {
             if (vendeNaGaveta) {
                 const gaveta = caixaEstado.gaveta ? caixaEstado.gaveta.nome : "computador da gaveta"
-                janela.avisar("O caixa da loja ainda não foi aberto no " + gaveta
+                ServicosDaTela.avisar("O caixa da loja ainda não foi aberto no " + gaveta
                               + ". Assim que ele abrir lá e chegar aqui, este computador pode receber.", "info")
                 return
             }
-            janela.guiar("requisito:caixa.aberto", "", satisfeito => {
+            ServicosDaTela.guiar("requisito:caixa.aberto", "Conte o troco da gaveta para receber este pagamento.", satisfeito => {
                 // A situação do caixa é lida de novo aqui, sem depender da ordem da volta da tela.
                 tela.carregarCaixa()
                 tela.pagamentoEsperando = satisfeito && tela.caixaAberto
@@ -470,7 +457,7 @@ FocusScope {
     // A guia voltou do Caixa: o pagamento prometido abre. Se uma janelinha estiver aberta (uma pergunta, a senha do gerente),
     // abre assim que ela fechar. Trocar de cliente ou sair desta tela desiste dele.
     property bool pagamentoEsperando: false
-    onClienteIdChanged: pagamentoEsperando = false
+    onClienteIdChanged: { pagamentoEsperando = false; pagamentos = false; vista.mudou() }
     StackView.onDeactivating: pagamentoEsperando = false
     Timer {
         interval: 150
@@ -508,9 +495,31 @@ FocusScope {
         timerRascunhoReceber.restart()
     }
 
-    // As linhas da conta aberta: as parcelas, o título dos pagamentos e eles.
-    readonly property var linhasDaConta: !conta ? [] : conta.recebimentos.length === 0 ? conta.parcelas
-        : (conta.parcelas.length > 0 ? conta.parcelas : [{ recado: true }]).concat([{ recado: true, titulo: true }], conta.recebimentos)
+    property bool pagamentos: false
+    onPagamentosChanged: vista.mudou()
+    onTodasChanged: vista.mudou()
+    LembrancaDaTela {
+        id: vista
+        nomeDaTela: "TelaReceber"
+        retrato: () => ({ cliente: tela.clienteId, todas: tela.todas, pagamentos: tela.pagamentos })
+        aplicar: e => {
+            tela.todas = e.todas === true
+            if (e.cliente && tela.painel?.clientes.some(c => c.clienteId === e.cliente)) {
+                tela.abrirCliente(e.cliente, true)
+                tela.pagamentos = !!tela.conta && e.pagamentos === true
+            }
+        }
+    }
+
+    function verPagamentos(sim) {
+        pagamentos = sim
+        rolagemDaTela.contentY = 0
+        if (sim)
+            recebidos.forceActiveFocus()
+        else
+            linkPagamentos.forceActiveFocus()
+    }
+
     readonly property var abertas: conta ? conta.parcelas.filter(p => p.situacao !== "paga" && p.situacao !== "cancelada") : []
     readonly property bool todasMarcadas: {
         const escolhidas = new Set(marcadas)
@@ -519,21 +528,40 @@ FocusScope {
 
     // As perguntas sobre uma linha da conta nascem aqui, e não na linha: ela pode deixar de existir (a janela mudou de tamanho,
     // a lista rolou) antes da resposta, e a resposta tem de valer do mesmo jeito.
-    function tirarDivida(p) {
+    function tirarDivida(p, rec) {
         motivo.perguntar("Tirar esta dívida?", Tema.sigiloTexto(p.descricao + " · R$ " + p.valor), "Tirar",
-                         (m, pronto) => janela.chamarGerente("conta_cancelar", { id: p.id, motivo: m }, pronto))
+                         null, "Motivo", "perigoSuave", {comando: "conta_cancelar", nome: "Tirar dívida",
+                         campos: {id: p.id, clienteId: clienteId}}, rec)
     }
-    function estornarPagamento(r) {
+    function estornarPagamento(r, rec) {
         motivo.perguntar("Estornar o pagamento?", Tema.sigiloTexto("R$ " + r.valor + " de " + r.quando + ". As parcelas voltam a ficar em aberto."), "Estornar",
-                         (m, pronto) => janela.chamarGerente("recebimento_estornar", { id: r.id, motivo: m }, pronto))
+                         null, "Motivo", "perigoSuave", {comando: "recebimento_estornar", nome: "Estornar recebimento",
+                         campos: {id: r.id, clienteId: clienteId}}, rec)
+    }
+    function retomarMotivo(rec) {
+        if (!conta || conta.clienteId !== rec.estado.clienteId) {
+            ServicosDaTela.avisar("Não encontrei essa conta. A anotação continua nos Rascunhos.", "info")
+            return
+        }
+        if (rec.resumo.alvoId === "conta_cancelar") {
+            const p = abertas.find(x => x.id === rec.estado.id)
+            if (p?.manual && p.pago === "0,00")
+                tirarDivida(p, rec)
+            else
+                ServicosDaTela.avisar("Essa dívida mudou ou já foi retirada. Confira a conta do cliente.", "info")
+        } else {
+            const r = conta.recebimentos.find(x => x.id === rec.estado.id)
+            if (r?.estornavel && !r.estornado) {
+                verPagamentos(true)
+                estornarPagamento(r, rec)
+            } else {
+                ServicosDaTela.avisar(r?.estornado ? "Este recebimento já foi estornado." : "Não encontrei esse recebimento para estornar. Confira os pagamentos.", "info")
+            }
+        }
     }
 
     function imprimir(tipo, id) {
-        const r = JSON.parse(Sistema.imprimir(tipo, id))
-        if (!r.ok)
-            janela.avisar(r.erro, "erro")
-        else if (r.dados.impresso)
-            janela.avisar("Enviado para a impressora.", "ok")
+        Api.imprimir(tipo, id, r => ServicosDaTela.avisarImpressao(r))
     }
 
     // O Esc e a seta fazem o mesmo (D-V3, decidida pelo dono em 07/11/2026:
@@ -587,6 +615,10 @@ FocusScope {
     }
 
     function aoEsc(daSeta) {
+        if (tela.pagamentos) {
+            tela.verPagamentos(false)
+            return
+        }
         // No celular, a ficha do cliente ocupa a tela: a seta e o Esc voltam
         // à lista (o botão "Voltar à lista" saiu na correção definitiva do
         // botão de retorno, 07/11/2026).
@@ -594,29 +626,29 @@ FocusScope {
             abrirCliente("")
             return
         }
-        if (busca.texto !== "" && janela.limparBuscaAntes(daSeta)) {
+        if (busca.texto !== "" && ServicosDaTela.limparBuscaAntes(daSeta)) {
             busca.texto = ""
             carregarPainel()
         } else if (trabalhoDesativadoId !== "") {
             const desc = conta && conta.nome ? ("Recebimento · " + conta.nome) : "Recebimento em andamento"
             guardarRascunhoAgora()
-            janela.confirmarSaidaTrabalhoDesativado(desc, () => janela.voltar(), rascunhoFalhou)
+            ServicosDaTela.confirmarSaidaTrabalhoDesativado(desc, () => ServicosDaTela.voltar(), rascunhoFalhou)
         } else if (temRascunhoSignificativo()) {
-            janela.confirmarDescarteOuAnotar("Descartar recebimento em andamento?",
+            ServicosDaTela.confirmarDescarteOuAnotar("Descartar recebimento em andamento?",
                                              "As parcelas marcadas ou dados ainda não confirmados serão descartados. Anotar guarda nos Rascunhos para terminar depois.",
-                                             () => tela.descartarRascunho(() => janela.voltar()),
+                                             () => tela.descartarRascunho(() => ServicosDaTela.voltar()),
                                              () => tela.guardarRascunhoAgora(true))
         } else {
             // N1: voltar sem nada escolhido encerra o rascunho vazio (a seleção vazia só se guarda com a tela aberta).
             if (encerrarRascunhoVazio() !== false)
-                janela.voltar()
+                ServicosDaTela.voltar()
         }
     }
 
     Timer { id: espera; interval: 200; onTriggered: tela.carregarPainel() }
 
-    Keys.onDownPressed: if (painel && lista.currentIndex < painel.clientes.length - 1) abrirCliente(painel.clientes[lista.currentIndex + 1].clienteId)
-    Keys.onUpPressed: if (painel && lista.currentIndex > 0) abrirCliente(painel.clientes[lista.currentIndex - 1].clienteId)
+    Keys.onDownPressed: if (!pagamentos && painel && lista.currentIndex < painel.clientes.length - 1) abrirCliente(painel.clientes[lista.currentIndex + 1].clienteId)
+    Keys.onUpPressed: if (!pagamentos && painel && lista.currentIndex > 0) abrirCliente(painel.clientes[lista.currentIndex - 1].clienteId)
 
     // T040 (BUG-20261117-ULCJ, padrão H06): quando falta altura (celular deitado), a tela inteira rola: a lista de
     // parcelas tem altura mínima e o Receber tudo fica alcançável. Com altura de sobra, nada muda (a coluna enche a
@@ -645,26 +677,27 @@ FocusScope {
 
         ColumnLayout {
             id: corpoDaTela
-            x: Tema.margem
-            y: Tema.margem - 12
-            width: rolagemDaTela.width - 2 * Tema.margem
+            readonly property bool curta: Tema.altura < Tema.medida.linhaDupla * 9
+            x: Tema.medida.margem
+            y: Tema.medida.topo
+            width: rolagemDaTela.width - 2 * x
             height: Math.max(rolagemDaTela.height - y, implicitHeight)
-            spacing: 14
+            spacing: curta ? Tema.e2 : Tema.medio ? Tema.e3 : Tema.medida.entreCartoes
 
             Cabecalho {
                 sensivel: true
                 titulo: "Vender / Receber"
-                subtitulo: "Crediário e convênio: quem deve, quanto e quando vence"
+                subtitulo: "Crediário e convênio · " + (tela.pagamentos ? "Pagamentos" : "Parcelas em aberto")
                 Layout.fillWidth: true
                 Rotulo {
                     readonly property bool estadoDoTopo: true
                     readonly property bool ehAviso: true
                     ProtecaoAviso { visible: tela.rascunhoFalhou }
-                    visible: tela.rascunhoStatus !== ""
+                    visible: tela.rascunhoStatus !== "" && tela.rascunhoStatus !== avisoDaEdicao.dito
                     text: tela.rascunhoStatus
                     color: tela.rascunhoFalhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
                     Layout.alignment: Qt.AlignVCenter
-                    Layout.rightMargin: 6
+                    Layout.rightMargin: Tema.e2
                 }
                 Botao {
                     text: "Lançar dívida"
@@ -674,98 +707,102 @@ FocusScope {
                 }
             }
 
-            // Pílula unida "Vender / Receber" (0.9.15).
-            Pilulas {
-                nome: "Vender ou Receber"
-                modelo: [{ id: "vender", nome: "Vender" }, { id: "receber", nome: "Receber" }]
-                atual: "receber"
-                onEscolhido: id => {
-                    if (id !== "vender")
-                        return
-                    if (tela.trabalhoDesativadoId !== "")
-                        tela.descartarRascunho(() => tela.janela.substituir("TelaVender", {}))
-                    else if (tela.temRascunhoSignificativo())
-                        tela.janela.confirmar("Ir para Vender?", "O preenchimento em andamento nesta tela será descartado.",
-                                              "Ir para Vender", () => tela.descartarRascunho(() => tela.janela.substituir("TelaVender", {})), "perigo")
-                    else {
-                        if (tela.rascunhoId !== "")
-                            tela.guardarRascunhoAgora()
-                        tela.janela.substituir("TelaVender", {})
+            GridLayout {
+                z: 1
+                columns: width < Tema.medida.janelinhaMaxima + Tema.medida.linhaDupla * 2 ? 1 : 2
+                columnSpacing: Tema.e6
+                rowSpacing: Tema.e2
+                Layout.fillWidth: true
+                // Pílula unida "Vender / Receber" (0.9.15).
+                Pilulas {
+                    nome: "Vender ou Receber"
+                    modelo: [{ id: "vender", nome: "Vender" }, { id: "receber", nome: "Receber" }]
+                    atual: "receber"
+                    onEscolhido: id => {
+                        if (id !== "vender")
+                            return
+                        if (tela.trabalhoDesativadoId !== "")
+                            tela.descartarRascunho(() => ServicosDaTela.substituir("TelaVender", buscas.passar()))
+                        else if (tela.temRascunhoSignificativo())
+                            ServicosDaTela.confirmarComOutro("Ir para Vender?", "Quer anotar o recebimento para terminar depois?",
+                                "Anotar", () => {
+                                    if (tela.guardarRascunhoAgora(true))
+                                        ServicosDaTela.substituir("TelaVender", buscas.passar())
+                                    else
+                                        ServicosDaTela.avisar("Não foi possível anotar. O que você preencheu continua aqui.", "erro")
+                                }, "Descartar", () => tela.descartarRascunho(() => ServicosDaTela.substituir("TelaVender", buscas.passar())))
+                        else {
+                            if (tela.rascunhoId !== "")
+                                tela.guardarRascunhoAgora()
+                            ServicosDaTela.substituir("TelaVender", buscas.passar())
+                        }
                     }
                 }
-            }
 
-            // Números do crediário
-            Linha {
-                // T042: por cima da linha da barra de pesquisa logo abaixo: o halo da barra passa atrás, não por cima.
-                z: 1
-                visible: !Tema.estreito || !tela.conta
-                colunasEstreito: 2
-                spacing: 12
-                Layout.fillWidth: true
-                Repeater {
-                    model: [
-                        ["Total a receber", tela.painel ? tela.painel.total : "", Tema.cartao, Tema.tinta],
-                        ["Vencido", tela.painel ? tela.painel.vencido : "", Tema.cartaoDestaque,
-                         tela.painel && tela.painel.vencido !== "0,00" ? Tema.vermelho : Tema.tinta],
-                        ["Vence hoje", tela.painel ? tela.painel.venceHoje : "", Tema.cartao, Tema.tinta],
-                        ["Próximos 7 dias", tela.painel ? tela.painel.vence7Dias : "", Tema.cartao, Tema.verdeEscuro]
-                    ]
-                    delegate: SuperficieCartao {
-                        required property var modelData
-                        radius: Tema.raio
-                        color: modelData[2]
-                        implicitHeight: 72
-                        Layout.fillWidth: true
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 18
-                            anchors.rightMargin: 12
-                            anchors.topMargin: 10
-                            anchors.bottomMargin: 10
-                            spacing: 0
-                            Rotulo { text: modelData[0] }
-                            Text {
-                                text: Tema.sigiloTexto("R$ " + modelData[1])
-                                textFormat: Text.PlainText
-                                color: modelData[3]
-                                font.family: Tema.titulo
-                                font.weight: Font.Bold
-                                font.pixelSize: 28
-                                fontSizeMode: Text.HorizontalFit
-                                minimumPixelSize: 14
-                                verticalAlignment: Text.AlignVCenter
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                            }
+                GridLayout {
+                    visible: !tela.pagamentos && (!Tema.estreito || !tela.conta)
+                    columns: Tema.estreito ? 2 : 4
+                    rowSpacing: Tema.e1
+                    columnSpacing: Tema.e3
+                    Layout.fillWidth: true
+                    Repeater {
+                        model: [
+                            ["Total a receber", tela.painel?.total],
+                            ["Vencido", tela.painel?.vencido],
+                            ["Vence hoje", tela.painel?.venceHoje],
+                            ["Próximos 7 dias", tela.painel?.vence7Dias]
+                        ]
+                        TextoEmPedacos {
+                            required property var modelData
+                            required property int index
+                            pedacos: [modelData[0], modelData[1] ? Tema.sigiloTexto("R$ " + modelData[1]) : ""]
+                            separador: "  "
+                            color: index === 1 && modelData[1] !== "0,00" ? Tema.erro : Tema.tintaSuave
+                            font: Tema.letra.rotulo
+                            Layout.fillWidth: true
                         }
                     }
                 }
             }
-
-            RowLayout {
-                spacing: 18
+            PagamentosRecebidos {
+                id: recebidos
+                visible: tela.pagamentos
+                conta: tela.conta
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                Layout.bottomMargin: Tema.e5
+                onVoltar: tela.verPagamentos(false)
+                onImprimir: id => tela.imprimir("recibo", id)
+                onEstornar: pagamento => tela.estornarPagamento(pagamento)
+            }
+            RowLayout {
+                visible: !tela.pagamentos
+                spacing: Tema.medida.entreCartoes
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.bottomMargin: Tema.e4
 
                 // Quem deve (no celular, some quando um cliente é aberto)
                 ColumnLayout {
                     visible: !Tema.estreito || !tela.conta
-                    spacing: 10
+                    spacing: Tema.e3
                     // Na janela média, cede lugar à conta aberta ao lado.
-                    Layout.preferredWidth: Tema.estreito ? -1 : Math.min(400, corpoDaTela.width * 0.42)
-                    Layout.maximumWidth: Tema.estreito ? Number.POSITIVE_INFINITY : 460
+                    Layout.preferredWidth: Tema.estreito ? -1 : Math.min(Tema.medida.linhaDupla * 6, corpoDaTela.width * 0.36)
                     Layout.fillWidth: Tema.estreito
                     Layout.fillHeight: true
                     Campo {
                         id: busca
                         icone: "busca"
-                        altura: 48
-                        tamanhoFonte: 17
-                        dica: "Procurar cliente"
+                        altura: Tema.medida.busca
+                        tamanhoFonte: Tema.letra.lista.pixelSize
+                        dica: "Cliente, CPF ou placa"
                         Layout.fillWidth: true
-                        onEditado: espera.restart()
+                        onEditado: { buscas.textoReposto = false; espera.restart() }
                         onConfirmado: {
+                            if (buscas.textoReposto && lista.currentIndex < 0) {
+                                tela.carregarPainel()
+                                return
+                            }
                             // T068 (AUD-L-2, o mesmo defeito do bug 22): o Enter dado dentro da espera (o leitor
                             // ou a digitação rápida) agia sobre a lista de antes. Agora a busca do texto atual sai
                             // na hora, nada é escolhido e a pessoa escolhe na lista; o texto fica selecionado.
@@ -779,51 +816,45 @@ FocusScope {
                                 tela.abrirCliente(tela.painel.clientes[Math.max(0, lista.currentIndex)].clienteId)
                         }
                     }
-                    ListView {
-                        ArrastoLista {}
-                        id: lista
+                    SuperficieCartao {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
-                        // T040 (R1 da revisão): pelo menos um cliente inteiro (64) e o começo do seguinte, para a tela
-                        // rolar em vez de espremer a lista a 0 px no celular deitado sem cliente aberto.
-                        Layout.minimumHeight: 90
-                        // A geometria da lista para os roteiros (GEO:listaDeClientes).
-                        objectName: "listaDeClientes"
-                        // 016 T011 (D20): a lista vai até a borda; a margem fica só depois do último item.
-                        footer: FolgaDoFim { objectName: "fimDeListaDeClientes" }
-                        clip: true
-                        spacing: 6
-                        model: tela.painel ? tela.painel.clientes : []
-                        currentIndex: -1
-                        highlightMoveDuration: 0
-                        keyNavigationEnabled: false
-                        boundsBehavior: Flickable.StopAtBounds
-                        ScrollBar.vertical: ScrollBar {}
-                        delegate: LinhaDevedor {
-                            required property var modelData
-                            required property int index
-                            width: lista.width
-                            item: modelData
-                            indice: index
-                            atual: modelData.clienteId === tela.clienteId
-                            onAbrir: tela.abrirCliente(modelData.clienteId)
+                        Layout.minimumHeight: Math.max(Tema.medida.linhaDupla * 2, vazioClientes.implicitHeight + Tema.medida.linhaDupla)
+                        CabecalhoLista {
+                            id: cabClientes
+                            width: parent.width
+                            colunasDaLista: [{titulo:"Cliente"}, {titulo:"Deve", direita:true, largura:Tema.medida.linhaDupla * 2}]
                         }
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            width: parent.width - 40
-                            visible: tela.buscou && lista.count === 0
-                            spacing: 8
-                            Titulo {
-                                text: busca.texto === "" ? "Ninguém devendo" : "Nada encontrado"
-                                font.pixelSize: 28
-                                horizontalAlignment: Text.AlignHCenter
-                                Layout.fillWidth: true
+                        ListaBase {
+                            id: lista
+                            objectName: "listaDeClientes"
+                            anchors.fill: parent
+                            anchors.topMargin: cabClientes.visible ? cabClientes.height : Tema.e3
+                            anchors.bottomMargin: Tema.e3
+                            model: tela.painel ? tela.painel.clientes : []
+                            Keys.onDownPressed: andarCliente(1)
+                            Keys.onUpPressed: andarCliente(-1)
+                            function andarCliente(passo) {
+                                andarNaLista(passo)
+                                if (currentItem) tela.abrirCliente(currentItem.item.clienteId)
                             }
-                            Nota {
-                                text: busca.texto === "" ? "Venda no crediário (na tela Vender, forma “Crediário”) ou use “Lançar dívida” para quem já devia antes."
+                            delegate: LinhaDevedor {
+                                required property var modelData
+                                required property int index
+                                width: lista.width
+                                item: modelData
+                                indice: index
+                                atual: modelData.clienteId === tela.clienteId
+                                onAbrir: tela.abrirCliente(modelData.clienteId)
+                            }
+                            EstadoVazio {
+                                id: vazioClientes
+                                anchors.centerIn: parent
+                                width: parent.width - 2 * Tema.e4
+                                visible: tela.buscou && lista.count === 0
+                                titulo: busca.texto === "" ? "Ninguém devendo" : "Nada encontrado"
+                                texto: busca.texto === "" ? "Venda no crediário (na tela Vender, forma “Crediário”) ou use “Lançar dívida” para quem já devia antes."
                                                          : "Só aparecem clientes com parcela em aberto."
-                                horizontalAlignment: Text.AlignHCenter
-                                Layout.fillWidth: true
                             }
                         }
                     }
@@ -837,88 +868,78 @@ FocusScope {
                     // T040: a altura mínima da conta (o cabeçalho, as parcelas mínimas e o Receber tudo), para a tela rolar
                     // em vez de cortar quando falta altura.
                     Layout.minimumHeight: tela.conta ? colunaDaConta.implicitHeight + 2 * colunaDaConta.anchors.margins : 0
-                    radius: Tema.raio
-
-                    ColumnLayout {
+                    EstadoVazio {
                         anchors.centerIn: parent
-                        width: parent.width - 80
+                        width: parent.width - 2 * Tema.e5
                         visible: !tela.conta
-                        spacing: 8
-                        Titulo {
-                            text: "Escolha um cliente"
-                            font.pixelSize: 30
-                            horizontalAlignment: Text.AlignHCenter
-                            Layout.fillWidth: true
-                        }
-                        Nota {
-                            text: "Clique num nome à esquerda para ver as parcelas e receber."
-                            horizontalAlignment: Text.AlignHCenter
-                            Layout.fillWidth: true
-                        }
+                        titulo: "Escolha um cliente"
+                        texto: "Clique num nome à esquerda para ver as parcelas e receber."
                     }
-
                     ColumnLayout {
                         id: colunaDaConta
                         visible: !!tela.conta
                         anchors.fill: parent
-                        anchors.margins: Tema.estreito ? 12 : 20
-                        spacing: 12
-
-                        Linha {
-                            spacing: 12
+                        anchors.margins: Tema.estreito || corpoDaTela.curta ? Tema.e3 : Tema.e5
+                        spacing: corpoDaTela.curta ? Tema.e1 : Tema.e2
+                        Titulo {
+                            text: Tema.sigiloTexto(tela.conta?.nome)
+                            font: Tema.letra.tituloCartao
+                            wrapMode: Text.Wrap
                             Layout.fillWidth: true
+                        }
+                        // Quebra entre os dados, e nunca entre o "R$" e o valor.
+                        TextoEmPedacos {
+                            pedacos: !tela.conta ? [] : [tela.conta.telefone, Tema.sigilo(tela.conta.documento),
+                                  tela.conta.situacao.limite ? Tema.sigiloTexto("limite R$ " + tela.conta.situacao.limite + " (livre R$ " + tela.conta.situacao.disponivel + ")") : "sem limite de crédito",
+                                  tela.conta.situacao.diaVencimento ? "convênio: vence dia " + tela.conta.situacao.diaVencimento : ""]
+                            color: Tema.tintaSuaveNo(palette.window)
+                            font: Tema.letra.apoio
+                            Layout.fillWidth: true
+                        }
+                        GridLayout {
+                            columns: valorDevido.implicitWidth + botoesConta.implicitWidth + Tema.e3 > colunaDaConta.width ? 1 : 2
+                            Layout.fillWidth: true
+                            rowSpacing: Tema.e1
+                            columnSpacing: Tema.e3
                             ColumnLayout {
-                                spacing: 0
+                                id: valorDevido
                                 Layout.fillWidth: true
+                                spacing: 0
+                                Rotulo { text: "Deve" }
                                 Titulo {
-                                    text: tela.conta ? tela.conta.nome : ""
-                                    font.pixelSize: 32
-                                    elide: Text.ElideRight
-                                    Layout.fillWidth: true
-                                }
-                                // Quebra entre os dados, e nunca entre o "R$" e o valor.
-                                TextoEmPedacos {
-                                    pedacos: !tela.conta ? [] : [tela.conta.telefone, Tema.sigilo(tela.conta.documento),
-                                          tela.conta.situacao.limite ? Tema.sigiloTexto("limite R$ " + tela.conta.situacao.limite + " (livre R$ " + tela.conta.situacao.disponivel + ")") : "sem limite de crédito",
-                                          tela.conta.situacao.diaVencimento ? "convênio: vence dia " + tela.conta.situacao.diaVencimento : ""]
-                                    color: Tema.tintaSuaveNo(palette.window)
-                                    font.family: Tema.serifa
-                                    font.italic: true
-                                    font.pixelSize: 14
-                                    lineHeight: 1.12
-                                    Layout.fillWidth: true
+                                    text: tela.conta ? Tema.sigiloTexto("R$ " + tela.conta.situacao.emAberto) : ""
+                                    color: tela.conta && tela.conta.situacao.vencido !== "0,00" ? Tema.erro : Tema.acao
+                                    font: Tema.letra.numero
                                 }
                             }
-                            ColumnLayout {
-                                spacing: 0
-                                // O valor tem a largura dele, e quem cede é o nome. A Linha devolvia, ao alargar a janela, a
-                                // largura de quando a conta ainda não tinha carregado, e o valor saía da borda.
-                                readonly property bool manterLargura: true
-                                Layout.fillWidth: Tema.fino
-                                Layout.maximumWidth: Tema.fino ? Number.POSITIVE_INFINITY : -1
-                                Rotulo { text: "Deve"; Layout.alignment: Qt.AlignRight }
-                                Text {
-                                    text: tela.conta ? Tema.sigiloTexto("R$ " + tela.conta.situacao.emAberto) : ""
-                                    textFormat: Text.PlainText
-                                    color: tela.conta && tela.conta.situacao.vencido !== "0,00" ? Tema.vermelho : Tema.tinta
-                                    font.family: Tema.titulo
-                                    font.weight: Font.Bold
-                                    font.pixelSize: 30
-                                    Layout.alignment: Qt.AlignRight
+                            RowLayout {
+                                id: botoesConta
+                                Layout.alignment: Qt.AlignRight
+                                spacing: Tema.e2
+                                Botao {
+                                    id: extratoDaConta
+                                    tipo: "secundario"
+                                    text: "Extrato"
+                                    pequeno: true
+                                    icone: "impressora"
+                                    onClicked: tela.imprimir("extrato", tela.clienteId)
+                                }
+                                Botao {
+                                    id: lancarDivida
+                                    tipo: "secundario"
+                                    text: "Lançar dívida"
+                                    pequeno: true
+                                    icone: "mais"
+                                    onClicked: lancar.abrirCom(tela.conta)
                                 }
                             }
                         }
-
-                        Linha {
+                        GridLayout {
                             id: opcoesDaConta
-                            colunasEstreito: 2
-                            spacing: 10
-                            // Na janela média, as opções não cabem lado a lado e alargavam a conta para além da borda: vão
-                            // duas a duas, como na estreita.
-                            readonly property bool apertada: [todasEmAberto, mostrarPagas, extratoDaConta, lancarDivida]
-                                .reduce((t, c) => t + c.implicitWidth + spacing, 0) > colunaDaConta.width
-                            columns: dobrar || apertada ? 2 : 999
+                            columns: todasEmAberto.implicitWidth + mostrarPagas.implicitWidth + Tema.e2 > colunaDaConta.width ? 1 : 2
                             Layout.fillWidth: true
+                            columnSpacing: Tema.e2
+                            rowSpacing: 0
                             Marcar {
                                 id: todasEmAberto
                                 text: "Todas em aberto"
@@ -929,13 +950,10 @@ FocusScope {
                                     timerRascunhoReceber.restart()
                                 }
                             }
-                            Item {
-                                readonly property bool manterLargura: true
-                                visible: opcoesDaConta.columns > 2
-                                Layout.fillWidth: true
-                            }
                             Marcar {
                                 id: mostrarPagas
+                                Layout.fillWidth: false
+                                Layout.alignment: Qt.AlignRight
                                 text: "Mostrar pagas"
                                 checked: tela.todas
                                 onToggled: {
@@ -943,112 +961,79 @@ FocusScope {
                                     tela.carregarConta()
                                 }
                             }
-                            Botao {
-                                id: extratoDaConta
-                                text: "Extrato"
-                                tipo: "discreto"
-                                onClicked: tela.imprimir("extrato", tela.clienteId)
-                            }
-                            Botao {
-                                id: lancarDivida
-                                text: "Lançar dívida"
-                                tipo: "discreto"
-                                onClicked: lancar.abrirCom(tela.conta)
-                            }
                         }
 
-                        ListView {
-                            ArrastoLista {}
+                        CabecalhoLista {
+                            visible: listaParcelas.width >= Tema.medida.linhaDupla * 6 + Tema.medida.linha * 3
+                            colunasDaLista: [{titulo:"Parcela"}, {titulo:"Vencimento", largura:Tema.medida.linha * 3},
+                                {titulo:"Valor", largura:Tema.medida.linhaDupla * 2, direita:true}]
+                            Layout.fillWidth: true
+                            Layout.bottomMargin: -colunaDaConta.spacing
+                        }
+                        ListaDaConta {
                             id: listaParcelas
                             // A geometria da lista para os roteiros (GEO:listaDeParcelas): a parcela "à vista" é a que
                             // está dentro do recorte dela (R2 da revisão da T040).
                             objectName: "listaDeParcelas"
                             Layout.fillWidth: true
                             Layout.fillHeight: true
-                            // T040: pelo menos uma parcela inteira à vista (58 px) e o começo da seguinte. Com pagamentos, o
-                            // último deles inteiro no fim da lista (73 px, na linha estreita) e a folga embaixo.
-                            Layout.minimumHeight: !tela.conta ? 0 : tela.conta.recebimentos.length > 0 ? 110 : tela.conta.parcelas.length > 0 ? 90 : 40
-                            clip: true
-                            spacing: 5
-                            // As parcelas e, embaixo delas, os pagamentos: numa lista só, que cria as linhas à vista e mais
-                            // um pouco, com 30 parcelas ou com 1.500.
-                            model: tela.linhasDaConta
-                            // Nenhuma linha é a "atual". A cada conta nova, o Qt escolhe a primeira: ela existiria sempre, e a
-                            // lista que recebesse o cursor voltaria a ela.
-                            currentIndex: -1
+                            Layout.minimumHeight: tela.conta?.parcelas.length ? Tema.medida.linhaDupla * 2 : Tema.medida.alvo
+                            model: tela.conta?.parcelas || []
                             onModelChanged: currentIndex = -1
-                            highlightFollowsCurrentItem: false
-                            boundsBehavior: Flickable.StopAtBounds
-                            ScrollBar.vertical: ScrollBar {}
-                            LugarDaLista { id: lugarNaConta; lista: listaParcelas }
-                            Keys.onPressed: e => lugarNaConta.tecla(e)
-                            delegate: Loader {
-                                id: linhaDaConta
+                            function refazer(trocar) {
+                                // Ao esconder as pagas, a primeira aberta continua onde estava, mesmo
+                                // quando uma paga curtinha coube inteira no espaço acima dela.
+                                let i = lugar._primeira()
+                                const paga = i >= 0 && !tela.todas && model[i]?.situacao === "paga"
+                                if (paga)
+                                    while (model[i]?.situacao === "paga") ++i
+                                const linha = paga ? itemAtIndex(i) : null
+                                const y = linha ? linha.y - contentY : -1
+                                const chave = model[i]?.id
+                                lugar.refazer(trocar)
+                                if (y > 0 && y < height && lugar._linha?.item.id === chave) {
+                                    lugar._altura = y
+                                    lugar._segurar()
+                                }
+                            }
+                            delegate: LinhaParcela {
                                 required property var modelData
                                 required property int index
-                                width: listaParcelas.width
-                                sourceComponent: modelData.recado ? textoDaConta : modelData.quando !== undefined ? umPagamento : umaParcela
-                                Component {
-                                    id: umaParcela
-                                    LinhaParcela {
-                                        item: linhaDaConta.modelData
-                                        indice: linhaDaConta.index
-                                        marcada: tela.marcadas.includes(item.id)
-                                        onMarcar: sim => tela.marcar(item.id, sim)
-                                        onAbrirVenda: tela.janela.abrir("TelaVenda", { vendaId: item.vendaId })
-                                        onCancelar: tela.tirarDivida(item)
-                                    }
-                                }
-                                Component {
-                                    id: umPagamento
-                                    LinhaPagamento {
-                                        item: linhaDaConta.modelData
-                                        indice: linhaDaConta.index - tela.linhasDaConta.length + (tela.conta ? tela.conta.recebimentos.length : 0)
-                                        onRecibo: tela.imprimir("recibo", item.id)
-                                        onEstornar: tela.estornarPagamento(item)
-                                    }
-                                }
-                                Component {
-                                    id: textoDaConta
-                                    Item {
-                                        implicitHeight: linhaDaConta.modelData.titulo ? 11 + tituloDosPagamentos.implicitHeight : nadaEmAberto.implicitHeight + 16
-                                        Rotulo {
-                                            id: tituloDosPagamentos
-                                            y: 11
-                                            visible: !!linhaDaConta.modelData.titulo
-                                            text: "Pagamentos"
-                                        }
-                                        Nota {
-                                            id: nadaEmAberto
-                                            anchors.centerIn: parent
-                                            visible: !linhaDaConta.modelData.titulo
-                                            text: "Nada em aberto."
-                                            font.pixelSize: 16
-                                        }
-                                    }
-                                }
+                                item: modelData
+                                indice: index
+                                marcada: tela.marcadas.includes(item.id)
+                                onMarcar: sim => tela.marcar(item.id, sim)
+                                onAbrirVenda: ServicosDaTela.abrir("TelaVenda", { vendaId: item.vendaId })
+                                onCancelar: tela.tirarDivida(item)
                             }
                             Nota {
                                 anchors.centerIn: parent
                                 visible: listaParcelas.count === 0
                                 text: "Nada em aberto."
-                                font.pixelSize: 16
-                            }
-
-                            // 016 T011 (D20, caso B): a folga do fim, depois dos pagamentos.
-                            footer: FolgaDoFim {
-                                objectName: "fimDeListaDeParcelas"
-                                height: tela.conta && tela.conta.recebimentos.length > 0 ? Tema.margem : 0
+                                font: Tema.letra.corpo
                             }
                         }
-
                         RowLayout {
-                            spacing: 12
+                            objectName: "pagamentosDaConta"
+                            Layout.fillWidth: true
+                            Titulo {
+                                text: "Pagamentos"
+                                font: Tema.letra.tituloCartao
+                                Layout.fillWidth: true
+                            }
+                            LinkAcao {
+                                id: linkPagamentos
+                                text: "Ver pagamentos"
+                                onClicked: tela.verPagamentos(true)
+                            }
+                        }
+                        RowLayout {
+                            spacing: Tema.e2
                             Layout.fillWidth: true
                             Nota {
                                 text: tela.marcadas.length === 0 ? "Marque as parcelas que o cliente vai pagar (ou receba tudo)."
                                       : tela.marcadas.length + (tela.marcadas.length === 1 ? " parcela escolhida" : " parcelas escolhidas")
-                                font.pixelSize: 14
+                                font: Tema.letra.apoio
                                 Layout.fillWidth: true
                             }
                             Botao {
@@ -1067,6 +1052,7 @@ FocusScope {
     // ---------- Receber ----------
     Painel {
         id: pagar
+        readonly property string tituloDeSaida: "Receber"
         voltarUmPasso: () => tela.voltarDoPainel(pagar)
         // Quem fecha pela guia liga (Main.oferecerReferencia); reabrir desliga.
         property bool pausadaPelaGuia: false
@@ -1088,8 +1074,12 @@ FocusScope {
         // O que mudou depois que o rascunho foi guardado (avisoDoPagamento). Fica à parte do erro: escolher a forma de
         // pagamento limpa o erro, e este só sai quando a pessoa acerta os valores (editou).
         property string avisoRascunho: ""
+        readonly property string avisoPercentual: conferirPorcentagem
+            ? "Agora o sinal % indica porcentagem. Apague o desconto e digite de novo para conferir." : ""
         // O desconto que veio no rascunho, como o núcleo o lê.
         property string descontoDoRascunho: ""
+        property string baseDesconto: ""
+        property bool conferirPorcentagem: false
         onErroChanged: levarAte(erro)
         onAvisoRascunhoChanged: levarAte(avisoRascunho)
         // FALHA-04: chave deste recebimento (nova a cada operação; a mesma operação guardada a conserva).
@@ -1097,11 +1087,17 @@ FocusScope {
         // A dívida (sem os juros) para a qual o valor foi preenchido; vai no rascunho. Se ela baixou depois e o valor
         // antigo dá troco, continua a de antes (e a janelinha avisa) até o valor caber na dívida de agora.
         property string saldoConferido: ""
-        width: Math.min(660, Tema.largura - 24)
+        width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 2 * Tema.e3)
 
         function entrada() {
             return { clienteId: tela.clienteId, contas: tela.marcadas, valor: valor.texto, juros: juros.texto,
-                     desconto: desconto.texto, forma: forma, observacoes: "", cheques: chequesReceber.dados(),
+                     desconto: desconto.texto, baseDesconto: baseDesconto, forma: forma, observacoes: "",
+                     totalConferido: calc && !calc.erro ? calc.total : null,
+                     descontoConferido: calc && !calc.erro ? calc.desconto : null,
+                     jurosConferidos: calc && !calc.erro ? calc.acertadas : null,
+                     abatesConferidos: calc && !calc.erro && calc.abates
+                        ? calc.abates.map(a => ({ contaId: a.contaId, valor: a.valor, resta: a.resta })) : null,
+                     cheques: chequesReceber.dados(),
                      trabalhoId: tela.trabalhoDa("recebimento") }
         }
         function abrirCom() {
@@ -1112,7 +1108,7 @@ FocusScope {
             erro = ""
             avisoRascunho = ""
             if (opened)
-                janela.rolarSuave(rolagemPagar, 0)
+                ServicosDaTela.rolarSuave(rolagemPagar, 0)
             else
                 rolagemPagar.contentY = 0
             forma = "dinheiro"
@@ -1120,6 +1116,8 @@ FocusScope {
             valor.texto = ""
             juros.texto = ""
             desconto.texto = ""
+            baseDesconto = ""
+            conferirPorcentagem = false
             atualizar()
             if (calc) {
                 juros.texto = calc.juros === "0,00" ? "" : calc.juros
@@ -1139,9 +1137,16 @@ FocusScope {
             rolagemPagar.irAoFim = false
             const r = Api.chamar("receber_calcular", entrada())
             if (r.ok) {
+                if (!calc)
+                    erro = ""
                 calc = r.dados
+                if (!calc.escolherBase)
+                    baseDesconto = ""
                 if (calc.troco === "0,00" && avisoRascunho === "")
                     saldoConferido = calc.saldo
+            } else {
+                calc = null
+                erro = r.erro
             }
             timerRascunhoReceber.restart()
             return r.ok
@@ -1154,7 +1159,8 @@ FocusScope {
         // A pessoa mudou os juros, o desconto ou o valor. Quando eles fecham com a dívida de agora, o rascunho está
         // conferido e o aviso sai.
         function editou() {
-            if (atualizar() && avisoRascunho !== "" && !calc.erro && calc.troco === "0,00" && calc.continuaDevendo === "0,00"
+            erro = ""
+            if (atualizar() && !conferirPorcentagem && avisoRascunho !== "" && !calc.erro && calc.troco === "0,00" && calc.continuaDevendo === "0,00"
                     && !faltaConferirDesconto()) {
                 avisoRascunho = ""
                 saldoConferido = calc.saldo
@@ -1170,19 +1176,31 @@ FocusScope {
         // pergunta antes de o dinheiro sair. A resposta vale só para esta tentativa: se o recebimento não passar, o aviso
         // continua, e a próxima pergunta de novo.
         function concluir(comTroco) {
+            if (!calc) {
+                atualizar()
+                return
+            }
+            if (conferirPorcentagem || (calc && calc.campo === "baseDesconto")) {
+                desconto.focar()
+                return
+            }
             if (comTroco !== true && avisoRascunho !== "" && calc && !calc.erro && calc.troco !== "0,00") {
                 ServicosDaTela.confirmarComManter(Tema.sigiloTexto("Dar R$ " + calc.troco + " de troco?"), avisoRascunho,
                                                   "Receber", () => concluir(true), "perigo", "Conferir o pagamento")
                 return
             }
-            const r = Api.gravar("receber_baixar", entrada(), chave)
+            ServicosDaTela.chamarGerente("receber_baixar", entrada(), r => pagar.aposReceber(r), chave)
+        }
+        function aposReceber(r) {
             if (!r.ok) {
+                if (r.campo === "totalConferido")
+                    atualizar()
                 erro = r.erro
                 // R8 da revisão da T040: a mesma recusa de novo (o texto não muda) também leva o miolo até a mensagem.
                 rolagemPagar.irAoFim = true
                 Qt.callLater(rolagemPagar.mostrarFim)
                 // Caso 7 (C8): registro inconsistente → "Ver o registro" (decisão do gerente); na volta, nada é refeito.
-                tela.janela.oferecerReferencia(r, pagar)
+                ServicosDaTela.oferecerReferencia(r, pagar)
                 return
             }
             tela.concluirRascunho("recebimento")
@@ -1196,7 +1214,7 @@ FocusScope {
         }
 
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: Tema.e3
             // H06 (o mesmo do Receber da venda): o miolo rola quando a janelinha não cabe na janela (celular, celular
             // deitado, muitas parcelas, a mensagem longa de registro inconsistente); o resultado da conta e o botão
             // Receber ficam sempre à vista, embaixo. Achado na validação da integ8 (16/11/2026; lacuna 14, caso 7 no
@@ -1226,8 +1244,8 @@ FocusScope {
                 property bool irAoFim: false
                 function mostrarFim() {
                     const dest = Math.max(0, contentHeight - height)
-                    if (tela.janela && typeof tela.janela.rolarSuave === "function")
-                        tela.janela.rolarSuave(rolagemPagar, dest)
+                    if (ServicosDaTela.temRolagemSuave)
+                        ServicosDaTela.rolarSuave(rolagemPagar, dest)
                     else
                         contentY = dest
                 }
@@ -1239,14 +1257,20 @@ FocusScope {
                     id: mioloPagar
                     x: rolagemPagar.folga
                     width: rolagemPagar.width - 2 * rolagemPagar.folga
-                    spacing: 12
+                    spacing: Tema.e3
+                    Titulo {
+                        visible: !!pagar.calc && !!pagar.calc.abates
+                        text: !visible ? "" : pagar.calc.abates.length + (pagar.calc.abates.length === 1 ? " parcela" : " parcelas")
+                        font: Tema.letra.tituloCartao
+                        Layout.fillWidth: true
+                    }
                     Nota {
                         text: pagar.calc ? Tema.sigiloTexto("Deve R$ " + pagar.calc.saldo + (pagar.calc.jurosSugerido !== "0,00" ? " · juros e multa até hoje R$ " + pagar.calc.jurosSugerido : "")) : ""
-                        font.pixelSize: 15
+                        font.pixelSize: Tema.letra.corpo.pixelSize
                         Layout.fillWidth: true
                     }
                     Linha {
-                        spacing: 12
+                        spacing: Tema.e3
                         Layout.fillWidth: true
                         Campo {
                             id: juros
@@ -1260,27 +1284,51 @@ FocusScope {
                         Campo {
                             id: desconto
                             rotulo: "Desconto"
-                            prefixo: "R$"
+                            dica: "R$ ou %"
+                            prefixo: texto.trim() && !texto.includes("%") && !texto.includes("R$") ? "R$" : ""
                             numerico: true
                             maximo: 12
                             Layout.fillWidth: true
-                            onEditado: pagar.editou()
+                            onEditado: {
+                                if (texto.trim() === "")
+                                    pagar.conferirPorcentagem = false
+                                pagar.editou()
+                            }
                         }
                     }
-                    Campo {
-                        id: valor
-                        rotulo: "Valor pago" + (pagar.calc ? Tema.sigiloTexto(" (total R$ " + pagar.calc.total + ")") : "")
-                        prefixo: "R$"
-                        numerico: true
-                        maximo: 14
-                        altura: 52
-                        tamanhoFonte: 22
+                    Linha {
+                        visible: !!pagar.calc && !!pagar.calc.escolherBase
                         Layout.fillWidth: true
-                        onEditado: pagar.editou()
-                        onConfirmado: pagar.concluir()
+                        spacing: Tema.e2
+                        Botao {
+                            objectName: "baseParte"
+                            text: "Sobre a parte quitada"
+                            tipo: pagar.baseDesconto === "parte" ? "principal" : "secundario"
+                            onClicked: { pagar.baseDesconto = "parte"; pagar.editou() }
+                        }
+                        Botao {
+                            objectName: "baseSaldo"
+                            text: "Sobre o saldo"
+                            tipo: pagar.baseDesconto === "saldo" ? "principal" : "secundario"
+                            onClicked: { pagar.baseDesconto = "saldo"; pagar.editou() }
+                        }
+                    }
+                    Nota {
+                        objectName: "descontoReceberEmReais"
+                        visible: desconto.texto.trim().endsWith("%") && !!pagar.calc && !pagar.calc.erro
+                        text: visible ? Tema.sigiloTexto("Desconto de R$ " + pagar.calc.desconto + ", sem incluir os juros.") : ""
+                        Layout.fillWidth: true
+                    }
+                    Nota {
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
+                        objectName: "avisoLimiteDesconto"
+                        visible: !!pagar.calc && !!pagar.calc.exigeGerente
+                        text: "Para dar este desconto, peça a senha de um gerente."
+                        Layout.fillWidth: true
                     }
                     Flow {
-                        spacing: 8
+                        spacing: Tema.e2
                         Layout.fillWidth: true
                         Repeater {
                             model: tela.formas.filter(f => f.forma !== "crediario" && f.disponivel)
@@ -1297,6 +1345,18 @@ FocusScope {
                             }
                         }
                     }
+                    Campo {
+                        id: valor
+                        rotulo: "Valor pago" + (pagar.calc && !pagar.calc.erro ? Tema.sigiloTexto(" (total R$ " + pagar.calc.total + ")") : "")
+                        prefixo: "R$"
+                        numerico: true
+                        maximo: 14
+                        altura: Tema.medida.campo
+                        tamanhoFonte: Tema.letra.tituloCartao.pixelSize
+                        Layout.fillWidth: true
+                        onEditado: pagar.editou()
+                        onConfirmado: pagar.concluir()
+                    }
                     PainelCheques {
                         id: chequesReceber
                         calc: pagar.calc && pagar.forma === "cheque" ? pagar.calc.cheques : null
@@ -1306,16 +1366,16 @@ FocusScope {
                     // Para onde vai o dinheiro
                     LinhasDaPagina {
                         modelo: pagar.calc ? pagar.calc.abates : []
-                        spacing: 12
+                        spacing: Tema.e3
                         Layout.fillWidth: true
                         delegate: Text {
                             required property var modelData
                             text: Tema.sigiloTexto(modelData.descricao + " · " + modelData.parcela + " (vence " + modelData.vencimento + "): R$ " + modelData.valor
                                   + (modelData.resta === "0,00" ? "  → quitada" : "  → ainda falta R$ " + modelData.resta))
                             textFormat: Text.PlainText
-                            color: Tema.tintaSuave
+                            color: Tema.tintaSuaveNo(palette.window)
                             font.family: Tema.texto
-                            font.pixelSize: 13
+                            font.pixelSize: Tema.letra.selo.pixelSize
                             elide: Text.ElideRight
                             Layout.fillWidth: true
                         }
@@ -1324,12 +1384,12 @@ FocusScope {
                         readonly property bool ehAviso: true
                         ProtecaoAviso {}
                         visible: text !== ""
-                        text: [pagar.avisoRascunho, pagar.erro].filter(t => t !== "").join("\n")
+                        text: Tema.sigiloTexto([pagar.avisoPercentual, pagar.avisoRascunho, pagar.erro].filter(t => t !== "").join("\n"))
                         textFormat: Text.PlainText
-                        color: Tema.vermelho
+                        color: Tema.vermelhoNo(palette.window)
                         font.family: Tema.texto
                         font.weight: Font.DemiBold
-                        font.pixelSize: 15
+                        font.pixelSize: Tema.letra.corpo.pixelSize
                         wrapMode: Text.WordWrap
                         Layout.fillWidth: true
                     }
@@ -1340,21 +1400,21 @@ FocusScope {
                 ProtecaoAviso { visible: !!pagar.calc && (!!pagar.calc.erro || parent.resta) }
                 readonly property bool sobra: !!pagar.calc && pagar.calc.troco !== "0,00"
                 readonly property bool resta: !!pagar.calc && pagar.calc.continuaDevendo !== "0,00"
-                text: !pagar.calc ? "" : pagar.calc.erro ? pagar.calc.erro
+                text: !pagar.calc ? "" : pagar.calc.erro ? Tema.sigiloTexto(pagar.calc.erro)
                       : sobra ? Tema.sigiloTexto("Troco R$ " + pagar.calc.troco)
                       : resta ? Tema.sigiloTexto("Continua devendo R$ " + pagar.calc.continuaDevendo)
                       : tela.marcadas.length > 0 ? "Quita as parcelas escolhidas" : "Quita tudo"
                 textFormat: Text.PlainText
-                color: !pagar.calc || pagar.calc.erro ? Tema.vermelho : resta ? Tema.dourado : Tema.verdeEscuro
+                color: !pagar.calc || pagar.calc.erro ? Tema.vermelhoNo(palette.window) : resta ? Tema.douradoNo(palette.window) : Tema.verdeEscuroNo(palette.window)
                 font.family: Tema.texto
                 font.weight: Font.Bold
-                font.pixelSize: pagar.calc && pagar.calc.erro ? 16 : 26
+                font.pixelSize: pagar.calc && pagar.calc.erro ? Tema.letra.corpo.pixelSize : Tema.letra.numero.pixelSize
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                spacing: 10
+                spacing: Tema.e2
                 Botao { text: "Receber"; icone: "check"; atalho: "Enter"; onClicked: pagar.concluir() }
             }
         }
@@ -1371,31 +1431,41 @@ FocusScope {
         soInforma: true
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: feito.recibo ? Tema.sigiloTexto("Recebido R$ " + feito.recibo.valor) : ""
-        tamanhoTitulo: 34
+        tamanhoTitulo: Tema.letra.tituloJanelinha.pixelSize
         property var recibo: null
-        width: Math.min(520, Tema.largura - 24)
-        padding: 32
+        width: Math.min(Tema.medida.janelinha, Tema.largura - 2 * Tema.e3)
+        padding: Tema.medida.folgaJanelinha
         cor: Tema.cartao
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: Tema.e3
+            Titulo {
+                readonly property var partes: feito.recibo?.partes || []
+                text: !feito.recibo ? "" : partes.length && partes.every(p => p.resta === "0,00")
+                      ? (partes.length === 1 ? "A parcela foi paga." : "As " + partes.length + " parcelas foram pagas.")
+                      : "Pagamento registrado."
+                font: Tema.letra.tituloCartao
+                color: Tema.verdeEscuroNo(palette.window)
+                wrapMode: Text.Wrap
+                Layout.fillWidth: true
+            }
             Text {
                 visible: !!feito.recibo && feito.recibo.troco !== "0,00"
                 text: feito.recibo ? Tema.sigiloTexto("Troco R$ " + feito.recibo.troco) : ""
                 textFormat: Text.PlainText
-                color: Tema.verdeEscuro
+                color: Tema.verdeEscuroNo(palette.window)
                 font.family: Tema.texto
                 font.weight: Font.Bold
-                font.pixelSize: 40
+                font.pixelSize: Tema.letra.numero.pixelSize
             }
             Nota {
                 text: feito.recibo ? feito.recibo.cliente + (feito.recibo.emAberto === "0,00" ? " não deve mais nada." : Tema.sigiloTexto(" ainda deve R$ " + feito.recibo.emAberto + ".")) : ""
-                font.pixelSize: 16
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 Layout.fillWidth: true
             }
             Linha {
                 Layout.alignment: Qt.AlignRight
-                Layout.topMargin: 8
-                spacing: 10
+                Layout.topMargin: Tema.e2
+                spacing: Tema.e2
                 Botao {
                     text: "Imprimir recibo"
                     tipo: "secundario"
@@ -1424,7 +1494,7 @@ FocusScope {
         readonly property bool alterado: inicioDivida.mudou(tela.dadosDivida())
         // 016 T063: o título fica no topo da janelinha, à direita da seta (Painel).
         titulo: "Lançar dívida"
-        tamanhoTitulo: 32
+        tamanhoTitulo: Tema.letra.tituloJanelinha.pixelSize
         // FALHA-04: chave deste lançamento (nova a cada vez que a janela abre).
         property string chave: ""
         property string cliente: ""
@@ -1432,9 +1502,10 @@ FocusScope {
         property var achados: []
         property var previa: []
         property string erro: ""
-        width: Math.min(580, Tema.largura - 24)
+        width: Math.min(Tema.medida.janelinhaLista, Tema.largura - 2 * Tema.e3)
 
         function abrirCom(conta) {
+            esperaCliente.stop()
             chave = Api.novaChave()
             erro = ""
             cliente = conta ? conta.clienteId : ""
@@ -1451,7 +1522,7 @@ FocusScope {
             inicioDivida.fixar(tela.dadosDivida())
             mexeu = false
             if (opened)
-                janela.rolarSuave(rolagemLancar, 0)
+                ServicosDaTela.rolarSuave(rolagemLancar, 0)
             else
                 rolagemLancar.contentY = 0
             open()
@@ -1471,16 +1542,26 @@ FocusScope {
             erro = r.ok ? "" : r.erro
             timerRascunhoReceber.restart()
         }
-        function buscarCliente() {
+        function editarCliente() {
             const t = campoCliente.texto.trim()
             const inicial = inicioDivida.base
-            if (inicial && inicial.cliente && t === inicial.campoCliente.trim()) {
-                cliente = inicial.cliente
-                clienteNome = inicial.campoCliente
-                achados = []
-            } else {
-                cliente = ""
-            }
+            cliente = inicial && inicial.cliente && t === inicial.campoCliente.trim() ? inicial.cliente : ""
+            clienteNome = cliente ? inicial.campoCliente : ""
+            achados = []
+            esperaCliente.restart()
+            atualizar()
+        }
+        function escolherCliente(c) {
+            esperaCliente.stop()
+            cliente = c.id
+            clienteNome = c.nome
+            campoCliente.texto = c.nome
+            achados = []
+            atualizar()
+            descricao.focar()
+        }
+        function buscarCliente() {
+            const t = campoCliente.texto.trim()
             if (t.length < 2) {
                 achados = []
                 return
@@ -1489,14 +1570,28 @@ FocusScope {
             achados = r.ok ? r.dados.itens : []
         }
         function salvar() {
-            const r = Api.gravar("receber_lancar", entrada(), chave)
+            if (!cliente) {
+                erro = "Escolha o cliente na lista."
+                campoCliente.focar()
+                return
+            }
+            if (!/^\d+$/.test(parcelas.texto) || Number(parcelas.texto) < 1) {
+                erro = "Informe o número de parcelas."
+                parcelas.focarSempre()
+                return
+            }
+            const dados = entrada()
+            dados.vencimentosConferidos = previa.map(p => p.vencimento)
+            const r = Api.gravar("receber_lancar", dados, chave)
             if (!r.ok) {
+                if (r.campo === "vencimentosConferidos")
+                    atualizar()
                 erro = r.erro
                 return
             }
             tela.concluirRascunho("divida")
             close()
-            janela.avisar("Dívida lançada.", "ok")
+            ServicosDaTela.avisar("Dívida lançada.", "ok")
             if (tela.trabalhoDesativadoId !== "") {
                 tela.seguirConferencia("divida")
                 return
@@ -1508,7 +1603,7 @@ FocusScope {
         Timer { id: esperaCliente; interval: 200; onTriggered: lancar.buscarCliente() }
 
         contentItem: ColumnLayout {
-            spacing: 12
+            spacing: Tema.e3
             // T040 (BUG-20261117-M45K, padrão H06, o mesmo da janelinha de receber): o miolo rola quando a janelinha
             // não cabe na janela (celular, celular deitado, 12 parcelas na prévia); a mensagem e o botão Lançar ficam
             // sempre à vista, embaixo. Antes, o Lançar ficava abaixo da borda, sem rolagem que o trouxesse.
@@ -1536,10 +1631,10 @@ FocusScope {
                     id: mioloLancar
                     x: rolagemLancar.folga
                     width: rolagemLancar.width - 2 * rolagemLancar.folga
-                    spacing: 12
+                    spacing: Tema.e3
                     Nota {
                         text: "Para quem já devia antes do Rustinho (caderninho, sistema antigo). Venda nova no crediário se faz na tela Vender."
-                        font.pixelSize: 14
+                        font.pixelSize: Tema.letra.apoio.pixelSize
                         Layout.fillWidth: true
                     }
                     Campo {
@@ -1547,10 +1642,7 @@ FocusScope {
                         rotulo: "Cliente"
                         dica: "Nome, CPF ou placa"
                         Layout.fillWidth: true
-                        onEditado: {
-                            esperaCliente.restart()
-                            timerRascunhoReceber.restart()
-                        }
+                        onEditado: lancar.editarCliente()
                         onConfirmado: {
                             // T068 (AUD-L-2, o mesmo defeito do bug 22): o Enter dado dentro da espera (o leitor
                             // ou a digitação rápida) agia sobre a lista de antes. Agora a busca do texto atual sai
@@ -1571,25 +1663,29 @@ FocusScope {
                         delegate: Rectangle {
                             required property var modelData
                             function escolher() {
-                                lancar.cliente = modelData.id
-                                lancar.clienteNome = modelData.nome
-                                campoCliente.texto = modelData.nome
-                                lancar.achados = []
-                                timerRascunhoReceber.restart()
-                                descricao.focar()
+                                lancar.escolherCliente(modelData)
                             }
                             Layout.fillWidth: true
-                            radius: Tema.raioCampo
-                            color: sobreCliente.hovered ? Tema.azul : Tema.vela(0.5)
-                            implicitHeight: 36
+                            radius: Tema.medida.raioCampo
+                            color: sobreCliente.hovered || activeFocus ? Tema.cartaoEscolhaSobre : Tema.cartaoEscolha
+                            implicitHeight: Math.max(Tema.medida.alvo, sugestao.implicitHeight + Tema.e3)
+                            activeFocusOnTab: true
+                            Keys.onReturnPressed: escolher()
+                            Keys.onEnterPressed: escolher()
+                            Accessible.name: sugestao.text
+                            Accessible.role: Accessible.ListItem
+                            Accessible.onPressAction: escolher()
                             Text {
+                                id: sugestao
                                 anchors.verticalCenter: parent.verticalCenter
-                                x: 12
+                                x: Tema.e3
+                                width: parent.width - 2 * x
+                                wrapMode: Text.Wrap
                                 text: modelData.nome + (modelData.documento ? "  ·  " + Tema.sigilo(modelData.documento) : "")
                                 textFormat: Text.PlainText
                                 color: Tema.tinta
                                 font.family: Tema.texto
-                                font.pixelSize: 15
+                                font.pixelSize: Tema.letra.corpo.pixelSize
                             }
                             HoverHandler { id: sobreCliente; cursorShape: Qt.PointingHandCursor }
                             PressaoLinha { id: pressaoLinha1 }
@@ -1608,7 +1704,7 @@ FocusScope {
                         onConfirmado: valorDivida.focar()
                     }
                     Linha {
-                        spacing: 12
+                        spacing: Tema.e3
                         Layout.fillWidth: true
                         Campo {
                             id: valorDivida
@@ -1625,7 +1721,7 @@ FocusScope {
                             sufixo: "×"
                             numerico: true
                             maximo: 2
-                            Layout.preferredWidth: 110
+                            Layout.preferredWidth: 2 * Tema.medida.linha
                             onEditado: lancar.atualizar()
                         }
                         Campo {
@@ -1633,13 +1729,13 @@ FocusScope {
                             rotulo: "1º vencimento"
                             dica: "dd/mm/aaaa"
                             maximo: 10
-                            Layout.preferredWidth: 160
+                            Layout.preferredWidth: 4 * Tema.medida.alvo
                             onEditado: lancar.atualizar()
                             onConfirmado: lancar.salvar()
                         }
                     }
                     Flow {
-                        spacing: 14
+                        spacing: Tema.medida.entreNumeros
                         Layout.fillWidth: true
                         Repeater {
                             model: lancar.previa
@@ -1647,9 +1743,9 @@ FocusScope {
                                 required property var modelData
                                 text: Tema.sigiloTexto(modelData.numero + "ª  " + modelData.vencimento + "  R$ " + modelData.valor)
                                 textFormat: Text.PlainText
-                                color: Tema.tintaSuave
+                                color: Tema.tintaSuaveNo(palette.window)
                                 font.family: Tema.texto
-                                font.pixelSize: 14
+                                font.pixelSize: Tema.letra.apoio.pixelSize
                             }
                         }
                     }
@@ -1659,18 +1755,18 @@ FocusScope {
                 readonly property bool ehAviso: true
                 ProtecaoAviso {}
                 visible: lancar.erro !== ""
-                text: lancar.erro
+                text: Tema.sigiloTexto(lancar.erro)
                 textFormat: Text.PlainText
-                color: Tema.vermelho
+                color: Tema.vermelhoNo(palette.window)
                 font.family: Tema.texto
                 font.weight: Font.DemiBold
-                font.pixelSize: 15
+                font.pixelSize: Tema.letra.corpo.pixelSize
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true
             }
             RowLayout {
                 Layout.alignment: Qt.AlignRight
-                spacing: 10
+                spacing: Tema.e2
                 Botao { text: "Lançar"; icone: "check"; enabled: lancar.cliente !== ""; onClicked: lancar.salvar() }
             }
         }
@@ -1687,6 +1783,7 @@ FocusScope {
     // a cópia que ficava aqui usava o retorno de acao(...) e dava TypeError.
     PerguntaMotivo {
         id: motivo
+        width: Math.min(Tema.medida.janelinha, Tema.largura - 2 * Tema.e3)
         onFeito: tela.atualizarTudo()
         onClosed: busca.focar()
     }
@@ -1694,12 +1791,14 @@ FocusScope {
     StackView.onActivated: tela.aoAtivar()
 
     function aoAtivar() {
-        if (janela && janela.retornandoDeF11)
+        if (ServicosDaTela.retornandoDeF11)
             return
         const f = Api.chamar("formas_pagamento")
         if (f.ok)
             formas = f.dados
         carregarPainel()
+        if (!clienteInicial && !rascunhoRecuperado && !trabalhoDesativadoId && !comDestino && !vista.lida)
+            vista.ler()
         // Revisão 12, 2.3.B: há trabalhos antigos cujo alvo ficou em X e cujo retrato já é de Y.
         // Nesse caso, só a restauração abre o cliente, uma única vez.
         const clienteDoRetrato = rascunhoRecuperado && rascunhoRecuperado.estado
@@ -1719,9 +1818,15 @@ FocusScope {
             restaurarRetrato(rec.estado)
             if (trabalhoDesativadoId !== "")
                 inicioGerente = retratoDaConferencia()
-            rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
+            if (rascunhoId)
+                rascunhoStatus = rec.resumo && rec.resumo.atualizadoTexto ? ("Rascunho retomado (" + rec.resumo.atualizadoTexto + ")") : "Rascunho retomado"
             rascunhoFalhou = false
         }
-        busca.focar()
+        if (tela.pagamentos) recebidos.forceActiveFocus()
+        else busca.focar()
+        if (anotacao) {
+            retomarMotivo(anotacao)
+            anotacao = null
+        }
     }
 }

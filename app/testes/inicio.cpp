@@ -6,6 +6,7 @@
 #include <QQmlEngine>
 #include <QQmlContext>
 #include <QtQuickTest/quicktest.h>
+#include <QtTest/qtestmouse.h>
 #include <QtGui/private/qguiapplication_p.h>
 #include <qpa/qplatformintegration.h>
 #include <qpa/qplatformaccessibility.h>
@@ -45,6 +46,17 @@ public:
                     k==Qt::Key_Enter ? Qt::KeypadModifier : Qt::NoModifier,texto,r);
         QCoreApplication::sendEvent(w,&e);
         return true;
+    }
+    // A chamada QML mouseRelease envia buttons=0 mesmo com o outro botão
+    // apertado. Manter a combinação real, como na prova da tela partida.
+    Q_INVOKABLE void botao(QQuickItem *item, QPointF posicao, int botao, bool apertar) {
+        auto *janela = item->window();
+        const auto qual = Qt::MouseButton(botao);
+        const QPoint ponto = item->mapToScene(posicao).toPoint();
+        if (apertar)
+            QTest::mousePress(janela, qual, Qt::NoModifier, ponto);
+        else
+            QTest::mouseRelease(janela, qual, Qt::NoModifier, ponto);
     }
     Q_INVOKABLE void polir(QQuickItem *i) { i->polish(); }
     // Só o que o programa deixou para a volta seguinte (Qt.callLater): nenhum relógio anda aqui.

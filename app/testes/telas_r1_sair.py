@@ -18,7 +18,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_d09 import TELA, Rustinho, conferir, montar_loja, simples, xdo  # noqa: E402
+from telas_d09 import TELA, Rustinho, conferir, inicio_cumprimenta, montar_loja, xdo  # noqa: E402
 import tela_virtual  # noqa: E402
 
 
@@ -76,7 +76,7 @@ def main():
             time.sleep(2)
             textos = r.textos()
             tudo_certo &= conferir("bia: Usuários abre sem a senha e mostra só o Sair", r.foto("-1"), textos,
-                                   igual=["Sair", "Mexer nos usuários (senha do gerente)"],
+                                   igual=["Sair", "Mexer nos usuários"],
                                    tem=["Para trocar de pessoa no caixa, toque em Sair."],
                                    sem_igual=["Salvar", "Senha do gerente", "Ana"])
             # B3 da revisão R6: o F2 (gravar) não faz nada no modo "só Sair": nenhum pedido de senha aparece.
@@ -90,7 +90,7 @@ def main():
             r.entrar("Ana")
             time.sleep(2)
             textos = r.textos()
-            ok = any(simples(t).endswith(", ana") for _, _, t in textos)
+            ok = inicio_cumprimenta(textos, "Ana")
             print(("✔ " if ok else "✘ ") + "bia: o Sair volta à entrada, e a Ana entra"
                   + ("" if ok else f" (foto: {r.foto('-2-ana')})"))
             tudo_certo &= ok

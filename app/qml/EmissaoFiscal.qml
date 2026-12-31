@@ -11,7 +11,6 @@ import rustinho
 // pendência. Quando existirem, estes blocos mostram os dados reais.
 ColumnLayout {
     id: emissao
-    readonly property var janela: ApplicationWindow.window
     // Vêm da tela Fiscal: o seletor do FIS-LIGA, a UF e o CNPJ da loja e a
     // conferência das peças.
     property var liga: null
@@ -22,6 +21,31 @@ ColumnLayout {
     readonly property bool lojaPronta: !!dadosDaLoja && dadosDaLoja.satisfeito
     // T010b: o que foi achado nas notas da loja (null = ainda não procurou).
     property var achado: null
+    property var transferencias: null
+    onDadosChanged: if (dados) atualizarSeries()
+
+    function atualizarSeries() {
+        transferencias = null
+        if (!ServicosDaTela.podeGerente("gerente", true)) return
+        const r = Api.chamar("fiscal_series_locais")
+        if (r.ok && r.dados && r.dados.series)
+            transferencias = r.dados
+    }
+
+    function transferir(serie, caixa) {
+        const tipo = serie.modelo === 65 ? "NFC-e" : "NF-e"
+        const descricao = tipo + " série " + serie.serie
+        ServicosDaTela.confirmar("Transferir a série?",
+            descricao + " passará para " + caixa.nome + " assim que os caixas sincronizarem."
+            + "\nÚltimo número em produção: " + serie.ultimos[0] + ". Em teste: " + serie.ultimos[1]
+            + ".\nEste computador deixará de usar a série imediatamente.",
+            "Transferir", () => ServicosDaTela.chamarGerente("fiscal_serie_transferir",
+                { serie: serie, destino: caixa.dispositivo }, r => {
+                    atualizarSeries()
+                    ServicosDaTela.avisar(r.ok ? "Transferência registrada. Sincronize os caixas antes de usar a série no destino."
+                                       : r.erro, r.ok ? "ok" : "erro")
+                }))
+    }
 
     // A pasta escolhida (para ler de novo com o emitente que for a loja).
     property string pastaLida: ""
@@ -30,7 +54,7 @@ ColumnLayout {
         pastaLida = pasta
         const r = Api.chamar("fiscal_descobrir", { entradas: [pasta], cnpj: cnpj || "" })
         if (!r.ok) {
-            emissao.janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
             return
         }
         achado = r.dados
@@ -38,12 +62,12 @@ ColumnLayout {
     }
 
     function usar(campo, valor, nome, ambiente, ultimoNumero) {
-        emissao.janela.chamarGerente("fiscal_descoberta_usar", { campo: campo, valor: String(valor),
+        ServicosDaTela.chamarGerente("fiscal_descoberta_usar", { campo: campo, valor: String(valor),
                                                                  ambiente: ambiente || 0, ultimoNumero: ultimoNumero || 0 }, r => {
             if (r.ok)
-                emissao.janela.avisar("Gravado: " + nome + ".", "ok")
+                ServicosDaTela.avisar("Gravado: " + nome + ".", "ok")
             else
-                emissao.janela.avisar(r.erro, "erro")
+                ServicosDaTela.avisar(r.erro, "erro")
         })
     }
 
@@ -187,6 +211,38 @@ ColumnLayout {
             font.pixelSize: 14
             Layout.fillWidth: true
         }
+        Repeater {
+            model: emissao.transferencias?.series || []
+            delegate: ColumnLayout {
+                id: reserva
+                required property var modelData
+                Layout.fillWidth: true
+                Rotulo {
+                    text: (reserva.modelData.modelo === 65 ? "NFC-e" : "NF-e") + " série " + reserva.modelData.serie
+                          + " · neste computador"
+                }
+                Text {
+                    visible: text !== ""
+                    text: reserva.modelData.pendentes > 0 ? "Resolva as notas pendentes ou em contingência antes de transferir."
+                          : !emissao.transferencias?.destinos.length ? "Não há outro caixa autorizado para receber esta série." : ""
+                    Layout.fillWidth: true
+                    font.family: Tema.texto
+                    font.pixelSize: 14
+                    wrapMode: Text.Wrap
+                    color: Tema.tinta
+                }
+                Repeater {
+                    model: emissao.transferencias?.destinos || []
+                    delegate: Botao {
+                        required property var modelData
+                        text: "Transferir para " + modelData.nome
+                        tipo: "secundario"
+                        enabled: reserva.modelData.pendentes === 0
+                        onClicked: emissao.transferir(reserva.modelData, modelData)
+                    }
+                }
+            }
+        }
         Botao {
             text: "Ler as notas da loja"
             icone: "documento"
@@ -283,7 +339,7 @@ ColumnLayout {
                                         : "só " + linhaCandidato.modelData.denegadas + " notas denegadas")
                                      : linhaCandidato.modelData.notas + (linhaCandidato.modelData.notas === 1 ? " nota" : " notas"))
                             textFormat: Text.PlainText
-                            color: Tema.tinta
+                            color: Tema.tintaNo(palette.window)
                             font.family: Tema.texto
                             font.pixelSize: 15
                             wrapMode: Text.WordWrap
@@ -319,7 +375,7 @@ ColumnLayout {
                             text: itemAchado.modelData.nome + ": " + (itemAchado.modelData.campo === "crt" ? emissao.nomeDoCrt(itemAchado.modelData.a.valor) : itemAchado.modelData.a.valor)
                                   + (itemAchado.modelData.a.outros.length ? " (em notas antigas: " + itemAchado.modelData.a.outros.join(", ") + ")" : "")
                             textFormat: Text.PlainText
-                            color: Tema.tinta
+                            color: Tema.tintaNo(palette.window)
                             font.family: Tema.texto
                             font.weight: Font.DemiBold
                             font.pixelSize: 15
@@ -363,7 +419,7 @@ ColumnLayout {
                                                                            + linhaSerie.modelData.ultimoNumero
                                                                            + " (o maior número nas notas desta pasta: confira que ela tem as notas mais recentes)." : "")
                             textFormat: Text.PlainText
-                            color: Tema.tinta
+                            color: Tema.tintaNo(palette.window)
                             font.family: Tema.texto
                             font.pixelSize: 14
                             wrapMode: Text.WordWrap

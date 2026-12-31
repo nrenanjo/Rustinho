@@ -27,7 +27,7 @@ import tempfile
 
 RAIZ = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]).resolve()
 APP = RAIZ / "app"
-CASOS = 7
+CASOS = 9
 
 SISTEMA = """pragma Singleton
 import QtQuick
@@ -62,6 +62,23 @@ Item {
     height: 560
 
     Loader { id: secao; anchors.fill: parent; focus: true }
+    QtObject {
+        id: porIndice
+        property int destino: -1
+        property bool destacou: false
+        function rolarAteIndice(lista, indice, modo, fim) {
+            destino = indice
+            lista.positionViewAtIndex(indice, modo)
+            fim()
+        }
+        function destacarAlvo(item, lista) { destacou = item === lista.itemAtIndex(3) }
+    }
+    QtObject {
+        id: porItem
+        property bool destacou: false
+        function rolarAteItem() {}
+        function destacarAlvo(item, lista) { destacou = item === lista.itemAtIndex(3) }
+    }
 
     TestCase {
         name: "k2Encomendas"
@@ -75,12 +92,28 @@ Item {
             Tema.altura = raiz.height
             secao.source = "rustinho/SecaoEncomendas.qml"
             compare(secao.status, Loader.Ready)
-            lista = secao.item.listaK2
+            lista = secao.item.listaDeItens
             tryCompare(lista, "count", 16)
             lista.forceLayout()
             tryVerify(() => lista.itemAtIndex(3) !== null)
             verify(lista.contentHeight > lista.height + 200, "a lista precisa rolar")
             wait(50)
+        }
+        function test_tel22_alvo_data() {
+            return [{tag:"por índice", alvo:porIndice}, {tag:"só por item", alvo:porItem}]
+        }
+        function test_tel22_alvo(d) {
+            verify(ServicosDaTela.registrar(d.alvo))
+            try {
+                secao.item.alvo = "encomenda:e3"
+                secao.item.mostrarAlvo()
+                if (d.alvo === porIndice)
+                    compare(porIndice.destino, 3)
+                tryCompare(d.alvo, "destacou", true, 1000)
+                compare(secao.item.linhaEscolhida, "e3")
+            } finally {
+                ServicosDaTela.desregistrar(d.alvo)
+            }
         }
         function cleanup() {
             // As linhas fora da vista não ficam a meio da criação quando a seção sai.
@@ -191,9 +224,17 @@ Item {
 
 
 def conferir_programa():
-    """M4: o filtro que vê todos os eventos só entra com as duas opções de teste."""
+    """TEL-31 e M4. O filtro exige a compilação de teste e as duas opções de diagnóstico."""
     fonte = (APP / "cpp/janela.cpp").read_text(encoding="utf-8")
     codigo = re.sub(r"//[^\n]*", "", fonte)
+    for nome in ("Main", "SecaoEncomendas"):
+        qml = (APP / f"qml/{nome}.qml").read_text(encoding="utf-8")
+        if re.search(r'\b(?:k2|\w+K2)\b|"k-B"|"K2@', re.sub(r"//[^\n]*", "", qml)):
+            sys.exit("TEL-31: diagnóstico de teste no QML da loja em " + nome)
+    blocos = re.findall(r"^#if defined\(RUSTINHO_BUILD_DE_TESTE\)[^\n]*\n(.*?)^#endif", codigo, re.M | re.S)
+    for trecho in ("class RegistroK2", "--diagnostico-lista=", "installEventFilter"):
+        if codigo.count(trecho) != 1 or not any(trecho in b for b in blocos):
+            sys.exit("TEL-31: filtro fora da compilação de teste em " + trecho)
     if "motivoDaEncomenda" in codigo:
         sys.exit("K2_FILTRO_ESCREVE_NA_TELA: o motivo do foco voltou a vir do filtro do programa")
     if codigo.count("installEventFilter") != 1:

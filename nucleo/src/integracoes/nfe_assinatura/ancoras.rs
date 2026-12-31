@@ -146,12 +146,22 @@ impl Ancoras {
                     (d("raiz_acervo_teste.der"), Categoria::Vigente),
                     // N02 (dev.3.3): notas dos códigos do fornecedor (tests/pki/gerar_codigos_fornecedor.py).
                     (d("raiz_codigos_teste.der"), Categoria::Vigente),
+                    (include_bytes!("../../../tests/pki/raiz_operacao_teste.der").to_vec(), Categoria::Vigente),
+                    #[cfg(test)]
+                    (include_bytes!("../../../tests/pki/raiz_com12_teste.der").to_vec(), Categoria::Vigente),
+                    #[cfg(test)]
+                    (include_bytes!("../../../tests/pki/raiz_r13_teste.der").to_vec(), Categoria::Vigente),
                 ],
                 vec![
                     d("ac_teste.der"),
                     d("ac_alfanumerico_teste.der"),
                     d("ac_acervo_teste.der"),
                     d("ac_codigos_teste.der"),
+                    include_bytes!("../../../tests/pki/ac_operacao_teste.der").to_vec(),
+                    #[cfg(test)]
+                    include_bytes!("../../../tests/pki/ac_com12_teste.der").to_vec(),
+                    #[cfg(test)]
+                    include_bytes!("../../../tests/pki/ac_r13_teste.der").to_vec(),
                     d("ac_sem_keycertsign.der"),
                     d("ac_vence_no_recebimento.der"),
                     d("ac_raiz_historica.der"),

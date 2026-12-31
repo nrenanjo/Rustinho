@@ -2,11 +2,12 @@
 """016 T073 (pedido do proprietário, 09/12/2026, noite): "tire o delineado dos cartões das unidades de medida, quero
 apenas as cores padrão fazendo diferença entre a área interna e a externa."
 
-Confere no código (sem abrir o programa), nos três temas (cinza, roxo e AMOLED), nos três cartões de escolha
+Confere no código (sem abrir o programa), nos quatro modos, nos três cartões de escolha
 (o da unidade, o da troca de unidade e o da EscolherOpcao; revisão 12, B2):
   U1  o cartão de unidade não tem contorno em repouso (o teclado destaca a base por dentro);
   U2  a cor do cartão em repouso é uma cor do Tema e fica pelo menos 1,2:1 do fundo da janelinha (Painel: pergaminho);
   U3  o texto do cartão (tinta) fica pelo menos 4,5:1 do cartão, e o do cartão atual (tintaAtual) do "atual".
+  U4  com o mouse em cima ou apertado, a cor ainda separa a opção da janelinha e mantém o texto legível.
 
     python3 app/testes/contraste_unidades_016.py
 """
@@ -66,10 +67,12 @@ def conferir():
         quem = f"{arquivo} {ident}"
         ok(f"U1 {quem} sem contorno com indicação de foco",
            "border." not in fundo and f"focoDoCartao: {ident}.visualFocus" in fundo)
-        cor = re.search(r"color:\s*" + ident + r"\.ativa \? Tema\.atual\s*:.*?Tema\.cartao : Tema\.(\w+)", fundo, re.S)
+        cor = re.search(rf"color:\s*{ident}\.ativa\s*\? \({ident}\.down \? Tema\.atualBaixo "
+                        rf": {ident}\.hovered \? Tema\.atualSobre : Tema\.atual\)\s*:\s*"
+                        rf"{ident}\.down \|\| {ident}\.hovered \? Tema\.(cartaoEscolhaSobre) : Tema\.(cartaoEscolha)\b", fundo)
         if not cor:
-            raise RuntimeError(f"INSTRUMENTAÇÃO: não achei a cor do cartão {ident} em repouso")
-        repouso = cor.group(1)
+            raise RuntimeError(f"INSTRUMENTAÇÃO: não achei as cores do cartão {ident}")
+        sobre, repouso = cor.groups()
         for tema in TEMAS:
             c, p = cor_do_tema(tema, repouso), cor_do_tema(tema, mp.group(1))
             r = contraste(c, p)
@@ -77,6 +80,12 @@ def conferir():
                f"({mp.group(1)})", r >= 1.2, f"{r:.2f}")
             rt = contraste(cor_do_tema(tema, "tinta"), c)
             ok(f"U3 {quem} {tema}: o texto (tinta) fica pelo menos 4,5:1 do cartão", rt >= 4.5, f"{rt:.2f}")
+            tocado = cor_do_tema(tema, sobre)
+            rs = contraste(tocado, p)
+            ok(f"U4 {quem} {tema}: opção sob o mouse ou apertada", rs >= 1.2, f"{rs:.2f}")
+            for tinta in ("tinta", "tintaSuave"):
+                rtexto = contraste(cor_do_tema(tema, tinta), tocado)
+                ok(f"U4 {quem} {tema}: {tinta} em {sobre}", rtexto >= 4.5, f"{rtexto:.2f}")
     for tema in TEMAS:
         ra = contraste(cor_do_tema(tema, "tintaAtual"), cor_do_tema(tema, "atual"))
         ok(f"U3 {tema}: o texto do cartão atual fica pelo menos 4,5:1 do atual", ra >= 4.5, f"{ra:.2f}")

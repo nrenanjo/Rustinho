@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""T101. Compara os usos QML da janela principal com a lista congelada.
+"""T101 C17. A lista de dependências da janela principal deve permanecer vazia.
 
-R3. A tolerância de NAO_SUPORTADO limita a quantidade máxima por arquivo,
+C0 a C16. A tolerância de NAO_SUPORTADO limitava a quantidade máxima por arquivo,
 contexto e assinatura. Remover uma ocorrência tolerada é permitido e
 não gera AUSENTE. A assinatura usa motivo, origens, posição relativa e
 tokens da instrução. Comentários e espaços entre tokens ficam fora dela.
@@ -441,19 +441,14 @@ def inventario_c0(s, arquivo, texto, contrato, dispensados):
     ids_conexao = {nome for tipo, nome in s.qml.values() if tipo == "Connections" and nome}
     conexoes = {inicio for inicio, (tipo, _) in s.qml.items() if tipo == "Connections"}
     regioes_conexao = []
-    janela_foco = set()
-    alvos_foco = set()
-    for inicio, fim in s.bindings.items():
-        b = fim - (ts[fim - 1] == ";")
-        a, b = s.sem_parenteses(inicio, b)
-        rolagem = ["seguir", ".", "rolagem"]
-        janela = rolagem + [".", "Window", ".", "window"]
-        if arquivo == SEGUIR and ts[a:b] in (
-            rolagem + ["&&"] + janela,
-            rolagem + ["&&"] + janela + ["?", *janela, ":", "null"],
-        ):
-            alvos_foco.add(s.pais[inicio])
-            janela_foco.update(i for i in range(a, b) if ts[i] == "Window")
+    alvos_foco = s.alvos_foco
+    janela_foco = set().union(*alvos_foco.values())
+    sinais = {"app/qml/Campo.qml": "onJanelinhasAbertasChanged",
+              "app/qml/TelaUsuarios.qml": "onActiveFocusItemChanged"}
+    observadores = set()
+    if arquivo in sinais and not s.nome_redefinido("ServicosDaTela"):
+        observadores = {s.pais[j] for j in alvos_do_servico(s)
+                        if s.tipo(j, "ServicosDaTela") == {"ServicosDaTela"}}
 
     painel_local = arquivo == ESCOLHER and ("Painel", "janela") in s.qml.values()
     declarados = s.declaracoes()
@@ -704,7 +699,8 @@ def inventario_c0(s, arquivo, texto, contrato, dispensados):
         if t in ("onJanelinhasAbertasChanged", "onActiveFocusItemChanged") and arquivo in (
             "app/qml/Campo.qml", "app/qml/TelaUsuarios.qml"
         ):
-            registrar(i, "estrutura", t)
+            if t != sinais[arquivo] or ts[i-1] != "function" or s.pais[i] not in observadores:
+                registrar(i, "estrutura", t)
 
     return achados
 
@@ -849,6 +845,8 @@ def executar(ler, arquivos):
         return 2
 
     erros = comparar(esperado, atual) + apagam
+    if esperado:
+        erros.append("T101 C17 — a lista de exceções da janela precisa ficar vazia")
     for erro in erros:
         print(erro)
     print("RESULTADO:", "REPROVADO" if erros else "APROVADO")
@@ -981,6 +979,10 @@ class Gramatica(Sintaxe):
         self.aquisicoes = {}
         self.subidas = set()
         self.copias = set()
+        self.corpos_foco = {}
+        self.alvos_foco = dict(self.observar_foco())
+        for posicoes in self.alvos_foco.values():
+            self.dispensados.update(posicoes)
         self.foco()
 
     def parametros(self):
@@ -1150,6 +1152,56 @@ class Gramatica(Sintaxe):
             if i in self.locais or solta:
                 yield i, a, b
 
+    def nome_redefinido(self, nome, id_raiz=None):
+        ts = self.ts
+        for i, (t, _) in enumerate(self.tokens):
+            if t != nome:
+                continue
+            if i in self.inscritos_qml:
+                if self.pais[i] != id_raiz:
+                    return True
+            elif (i in self.formais or i in self.locais or ts[i-1] in ("function", "signal", "as")
+                  or ts[i-2] == "property" or ts[i+1] == ":" and self.pais[i] in self.qml
+                  and not self.e_ternario(i+1)):
+                return True
+        return False
+
+    def observar_foco(self):
+        """O alvo só pode ser a janela nativa do Flickable da raiz de SeguirFoco."""
+        if self.arquivo != SEGUIR:
+            return
+        ts = self.ts
+        raizes = [a for a, tipo in self.qml.items() if tipo == ("Item", "seguir") and self.pais[a] is None]
+        if len(raizes) != 1 or self.nome_redefinido("seguir", raizes[0]) or self.nome_redefinido("Window"):
+            return
+        raiz = raizes[0]
+        if not any(self.pais[i] == raiz and ts[i:i+5] == ["property", "Flickable", "rolagem", ":", "null"]
+                   for i in range(raiz+1, self.ds[raiz])):
+            return
+        rolagem = ["seguir", ".", "rolagem"]
+        janela = rolagem + [".", "Window", ".", "window"]
+        for a, nome in self.rotulos_qml.items():
+            z = self.pais[a-1]
+            if (nome != "target" or z not in self.qml or self.qml[z][0] != "Connections"
+                    or self.pais[z] != raiz):
+                continue
+            # A conexão não pode receber outros sinais da janela. Admitir somente
+            # o id opcional, o alvo e o observador de foco, neste mesmo bloco.
+            inicio = z + 1
+            if ts[inicio:inicio+2] == ["id", ":"]:
+                inicio += 3
+                inicio += ts[inicio] == ";"
+            b = self.fim_expr(a)
+            j = b + (ts[b] == ";")
+            if (inicio != a-2 or ts[j:j+5] != ["function", "onActiveFocusItemChanged", "(", ")", "{"]
+                    or self.ds[j+4]+1 != self.ds[z]):
+                continue
+            self.corpos_foco[z] = j+4
+            if ts[a:b] in (
+                    rolagem + ["&&"] + janela,
+                    rolagem + ["&&"] + janela + ["?", *janela, ":", "null"]):
+                yield z, {i for i in range(a, b) if ts[i] == "Window"}
+
     def foco(self):
         if self.arquivo != SEGUIR:
             return
@@ -1164,8 +1216,12 @@ class Gramatica(Sintaxe):
                 q = self.vinculo(a, "f")
                 fontes_f = [(j, x, y) for j, x, y in declaracoes
                             if ts[j] == "f" and self.vinculo(j, "f") is q]
-                if len(fontes_f) == 1 and fontes_f[0][0] in self.locais and (
-                        ts[fontes_f[0][1]:fontes_f[0][2]] == ["seguir", ".", "rolagem"]):
+                z = self.zona[i]
+                if (z in self.alvos_foco and self.pais[i] == self.corpos_foco[z]
+                        and ts[i-1:i+1] == ["const", "janela"] and len(fontes_f) == 1
+                        and self.locais.get(fontes_f[0][0]) == "const"
+                        and self.pais[fontes_f[0][0]] == self.pais[i] and fontes_f[0][0] < i
+                        and ts[fontes_f[0][1]:fontes_f[0][2]] == ["seguir", ".", "rolagem"]):
                     self.dispensados.update((i, a+4))
                     self.aquisicoes[i] = frozenset({"foco:Window.window"})
 
@@ -1178,9 +1234,17 @@ class Gramatica(Sintaxe):
                 leituras.append((a, self.fim_expr(a)))
         for a, b in leituras:
             z = self.zona[a]
-            prefixos = [["janela"], ["target"]]
-            if z is not None and self.qml[z][0] == "Connections" and self.qml[z][1]:
-                prefixos.append([self.qml[z][1], ".", "target"])
+            if z not in self.alvos_foco or self.pais[a] != self.corpos_foco[z]:
+                continue
+            prefixos = []
+            if any(i < a and self.pais[i] == self.pais[a]
+                   and self.vinculo(i, "janela") is self.vinculo(a, "janela") for i in self.aquisicoes):
+                prefixos.append(["janela"])
+            if "target" not in self.vinculo(a, "target"):
+                prefixos.append(["target"])
+            apelido = self.qml[z][1]
+            if apelido and apelido not in self.vinculo(a, apelido):
+                prefixos.append([apelido, ".", "target"])
             for p in prefixos:
                 leitura = [*p, ".", "activeFocusItem"]
                 formas = [leitura, [*p, "&&", *leitura], [*p, "&&", "(", *leitura, ")"],
@@ -1288,6 +1352,113 @@ class Gramatica(Sintaxe):
             b = max(b+1, self.fim_instrucao(b+1))
         return a, b
 
+    def percursos_visuais(self):
+        """Identifica os operadores do percurso. Examinar acessos no corpo à parte."""
+        ts = self.ts
+        locais = set()
+        for a, (t, _) in enumerate(self.tokens):
+            if t == "for" and ts[a+1:a+3] == ["(", "let"] and a+3 in self.locais:
+                nome = ts[a+3]
+                b = self.ds[a+1]
+                j = self.fim_expr(a+5)
+                if ts[a+4] != "=" or ts[j] != ";" or j >= b:
+                    continue
+                fonte = ts[a+5:j]
+                guarda = [nome]
+                if fonte == ["item", ".", "parent"]:
+                    guarda += ["&&", nome, "!==", "area"]
+                passo = [nome, ".", "parent"]
+                if fonte == ["origem"] and self.arquivo == "app/qml/TravaRolagem.qml":
+                    # A origem pode ser o próprio item. A partir do segundo
+                    # passo é um ancestral, restrito a reter uma lista.
+                    if ts[b+1:self.fim_instrucao(a)] != [
+                            "if", "(", nome, "instanceof", "Flickable", ")", "reter", "(", nome, ")"]:
+                        continue
+                    passo = ["ancestrais", "?", *passo, ":", "null"]
+                elif fonte not in (["item", ".", "parent"], ["campo", ".", "parent"], ["gesto", ".", "parent"],
+                                   ["gesto", ".", "area", ".", "parent"]):
+                    continue
+                if ts[j+1:b] != [*guarda, ";", nome, "=", *passo]:
+                    continue
+                locais.update(k for k in range(j+1, b) if ts[k] in (nome, "parent"))
+                # Só teste de tipo ou comparação de identidade. Não dispensa
+                # o receptor nem os argumentos de uma chamada acrescentada.
+                fim = self.fim_instrucao(a)
+                for k in range(b+1, fim):
+                    if ts[k] != nome or self.vinculo(k, nome) is not self.vinculo(a+3, nome):
+                        continue
+                    if (ts[k-2:k] == ["if", "("] and (
+                            ts[k+1:k+3] == ["instanceof", "Flickable"] or ts[k+1:k+3] == ["===", "camada"]
+                            or ts[k+1:k+5] == ["===", "pp", ".", "contentItem"])):
+                        locais.add(k)
+                    if self.arquivo != "app/qml/ArrastoLista.qml":
+                        continue
+                    if ts[k-3:k+4] == ["!", "dentro", "(", nome, ",", "p", ")"]:
+                        locais.add(k)
+                    if (ts[k:k+3] == [nome, ".", "parent"]
+                            and ts[k+3:k+16] == "=== gesto . area . T . Overlay . overlay ) return".split() + [nome]
+                            and ts[k+16] == "}"):
+                        locais.update((k+2, k+15))
+            if t != "while" or ts[a+1] != "(":
+                continue
+            b = self.ds[a+1]
+            nome = ts[a+2]
+            if ts[b+1:self.fim_instrucao(a)] != [nome, "=", nome, ".", "parent"]:
+                continue
+            if (self.arquivo == SEGUIR and self.zona[a] in self.alvos_foco
+                    and ts[a+2:b] == [nome, "&&", nome, "!==", "seguir", ".", "area"]):
+                locais.add(a+4)
+            if (self.arquivo == "app/qml/TelaUsuarios.qml"
+                    and ts[a+2:b] == [nome, "&&", nome, ".", "parent", "!==", "coluna"]
+                    and ts[a-12:a] == "const coluna = nome . parent let item = ServicosDaTela . activeFocusItem".split()
+                    and id_unico_de_ficha(self, "tela")):
+                locais.update((a+6, a+8))
+                j = b+6
+                if ts[j:self.fim_instrucao(j)] == ["if", "(", nome, ")", "tela", ".", "mostrarNaFicha", "(", nome, ")"]:
+                    locais.add(j+8)
+        return locais
+
+    def uso_visual(self, i, origem):
+        """Destino local conhecido. Um seletor ou uma continuação extra invalidam a expressão."""
+        ts = self.ts
+        contexto = self.contexto[i].rsplit("/", 1)[-1]
+        a, b = self.instrucao(i)
+        expr = ts[a:b]
+        if origem == {"Window"} and self.arquivo == "app/qml/ArrastoLista.qml":
+            raiz = min(self.qml, default=None)
+            if (self.qml.get(raiz) != ("PointHandler", "gesto") or self.pais[raiz] is not None
+                    or self.nome_redefinido("Window") or self.nome_redefinido("gesto", raiz)
+                    or "gesto" in self.vinculo(i, "gesto")):
+                return False
+            # A janela em si jamais é um resultado permitido.
+            anexo = ["gesto", ".", "area", ".", "Window", "."]
+            if contexto == "property:parent":
+                return expr == ["return", *anexo, "contentItem"]
+            if contexto == "property:conteudoAtual":
+                return (ts[a-5:a] == ["readonly", "property", "Item", "conteudoAtual", ":"]
+                        and expr == ["gesto", ".", "area", "?", *anexo, "contentItem", ":", "null"])
+            if contexto == "property:visivel":
+                return (ts[a-3:a] == ["bool", "visivel", ":"] and expr ==
+                        ["!", "!", "gesto", ".", "area", "&&", "gesto", ".", "area", ".", "visible", "&&",
+                         *anexo, "visibility", "!==", "Window", ".", "Hidden"])
+            if contexto == "property:disponivel":
+                return ts[a-3:a] == ["bool", "disponivel", ":"] and expr == ["visivel", "&&", *anexo, "active"]
+        if origem != {"parent"}:
+            return False
+        if self.arquivo == "app/qml/ArrastoLista.qml" and contexto == "property:area":
+            return (ts[a-3:a] == ["Item", "area", ":"]
+                    and expr == "pronta && parent ? parent . parent : null".split())
+        z = self.zona[i]
+        if contexto == "property:origem" and z in self.qml and self.qml[z][0] == "TravaRolagem":
+            return (ts[i+1:b] == [":", "null"] and (
+                self.arquivo == "app/qml/ArrastoLista.qml" and ts[i-5:i] == ["?", "gesto", ".", "area", "."]
+                or self.arquivo == "app/qml/ProtecaoAviso.qml" and ts[i-1] == "?"))
+        if self.arquivo == "app/qml/ProtecaoAviso.qml" and contexto == "contains":
+            return ts[i-4:b] == "limite . mapFromItem ( parent , p ) )".split()
+        if self.arquivo == "app/qml/LinhasDaPagina.qml" and contexto == "_subir":
+            return ts[i-5:b] == ": _subir ( item . parent , achar )".split()
+        return False
+
     def pais_ancorados(self):
         if not ANCORAS_PARENT:
             return set()
@@ -1372,10 +1543,75 @@ def leitura_direta(s, a, fim):
                 or ts[fim:fim+4] == [">", ">", ">", "="])
 
 
+def id_unico_de_ficha(s, nome):
+    # Um componente interno pode reutilizar o id da ficha para a própria janela.
+    tipos = [tipo for tipo, identificador in s.qml.values() if identificador == nome]
+    return len(tipos) == 1 and tipos[0] in {"Item", "FocusScope"}
+
+
+def ficha_no_topo(s, i):
+    """Comparar a própria ficha com o item atual da pilha não repassa a referência."""
+    ts = s.ts
+    nome = ts[i]
+    return (i >= 8 and ts[i-8:i] == [nome, ".", "StackView", ".", "view", ".", "currentItem", "==="]
+            and ts[i+1] == ")" and id_unico_de_ficha(s, nome)
+            and (i == 8 or ts[i-9] not in (".", "?.")))
+
+
+def ficha_da_entrada(s, i):
+    """Apenas o painel que recebe a resposta da entrada. O restante da chamada é conferido token a token."""
+    ts = s.ts
+    return (i >= 4 and ts[i-4:i] == ["Api", ".", "chamarAperto", "("]
+            and (i == 4 or ts[i-5] not in (".", "?."))
+            and "Api" not in s.vinculo(i-4, "Api")
+            # Um módulo ou script importado como Api também muda o destinatário.
+            and not any(s.pais[j] is None and ts[j-1:j+1] == ["as", "Api"] for j in range(1, i-4))
+            and ts[i+1:i+4] == [",", '"entrar"', ","] and id_unico_de_ficha(s, ts[i]))
+
+
+def tela_entregue(s, i):
+    """A própria ficha entregue pelo nome combinado: a dona da função do botão de um aviso (`autor`, só dentro do objeto de
+    ServicosDaTela.avisar) e a dona do rascunho de uma janelinha (`rascunho`, só nas janelinhas listadas)."""
+    ts = s.ts
+    if i < 2 or ts[i-1] != ":" or not id_unico_de_ficha(s, ts[i]):
+        return False
+    if ts[i-2] == "rascunho":
+        z = s.zona[i]
+        return (z in s.qml and s.qml[z][0] in ("AjusteEstoque", "EscolherUnidade") and s.pais[i] == z
+                and ts[i+1] not in (".", "?.", "(", "[", "?"))
+    if ts[i-2] != "autor" or ts[i+1] not in (",", "}"):
+        return False
+    objeto = s.pais[i]
+    chamada = s.pais[objeto] if objeto is not None else None
+    if chamada is None or ts[objeto] != "{" or ts[chamada-3:chamada+1] != ["ServicosDaTela", ".", "avisar", "("]:
+        return False
+    origem, _, inicio, _ = s.ocorrencia(chamada-3)
+    return (inicio == chamada-3 and origem == {"ServicosDaTela"}
+            and (chamada == 3 or ts[chamada-4] not in (".", "?.")))
+
+
+def tela_na_validacao(s, i, publicas):
+    """Os três serviços recebem a própria ficha como primeiro argumento."""
+    ts = s.ts
+    if i < 4 or ts[i-4:i-2] != ["ServicosDaTela", "."] or ts[i-1] != "(":
+        return False
+    metodo = ts[i-2]
+    if metodo not in publicas or metodo not in {
+        "iniciarValidacaoProgressiva", "reavaliarValidacaoProgressiva", "encerrarValidacaoProgressiva",
+    }:
+        return False
+    if not id_unico_de_ficha(s, ts[i]):
+        return False
+    origem, _, inicio, _ = s.ocorrencia(i-4)
+    return (inicio == i-4 and origem == {"ServicosDaTela"} and ts[i+1] in (",", ")")
+            and (i == 4 or ts[i-5] not in (".", "?.")))
+
+
 def formas(arquivo, texto, contrato, publicas, leituras=frozenset()):
     s = Gramatica(texto, arquivo)
     s.propagar()
     ancoras = s.pais_ancorados()
+    percursos = s.percursos_visuais()
     alvos = set(alvos_do_servico(s)) if leituras else set()
     ts = s.ts
     legado = inventario_c0(s, arquivo, texto, contrato, s.dispensados)
@@ -1391,6 +1627,9 @@ def formas(arquivo, texto, contrato, publicas, leituras=frozenset()):
     for i in range(len(s.tokens)):
         if ts[i] == chr(92) and CONTROLAR_FORMAS:
             registrar(i, "nao_suportado", s.assinatura(i, {"identificador"}, "escape fora de literal"))
+        if (arquivo == SEGUIR and i not in s.dispensados and ts[i] in ("janela", "target")
+                and s.membro(i+1)[0] == "activeFocusItem"):
+            registrar(i, "estrutura", "leitura de foco fora do observador nativo")
         origem, b, a, fixo = s.ocorrencia(i)
         if not origem or i in s.dispensados:
             continue
@@ -1420,7 +1659,10 @@ def formas(arquivo, texto, contrato, publicas, leituras=frozenset()):
             motivo = "chave calculada, agrupada ou opcional"
         elif envolvido != b:
             motivo = "receptor entre parênteses"
-        elif i in s.subidas:
+        elif i in s.subidas or (i in percursos and origem == {"parent"}):
+            continue
+        elif (origem == {"Window"} or origem == {"parent"} and not nome and i not in s.copias
+              and not s.existencia(a, b) and i not in ancoras) and s.uso_visual(i, origem):
             continue
         elif anexada and not nome and i in s.bind_janela:
             continue
@@ -1437,6 +1679,10 @@ def formas(arquivo, texto, contrato, publicas, leituras=frozenset()):
                         break
                     j = k
         elif i in alvos and t == "ServicosDaTela" and a == i and origem == {"ServicosDaTela"}:
+            continue
+        elif a == i and origem == {"tela#" + t} and (
+                tela_na_validacao(s, i, publicas) or ficha_no_topo(s, i) or ficha_da_entrada(s, i)
+                or tela_entregue(s, i)):
             continue
         elif i in s.copias or s.existencia(a, b) or (i in ancoras and origem == {"parent"}):
             continue

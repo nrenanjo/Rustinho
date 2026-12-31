@@ -41,7 +41,7 @@ pub const HORAS_SEM_CONTATO: i64 = 24;
 // 024 T003 (`04` §1.1 e §2.3): as classes de aviso. A pessoa não vê o nome; vê quanto tempo o recado fica e se ele volta.
 /// Pede ação: volta enquanto não se resolve.
 pub const ACAO: &str = "acao";
-/// O lembrete do dia: dispensado, só no dia seguinte.
+/// O lembrete do dia: dispensado, volta em 45 minutos, como o que pede ação (dono, 25/12/2026, T161).
 pub const DIA: &str = "dia";
 /// Já aconteceu e só oferece um atalho: fica até o clique e não volta.
 pub const NOTICIA: &str = "noticia";
@@ -93,6 +93,7 @@ pub const REGRAS: &[Regra] = &[
     regra("vale_acertado_a_mais", ACAO),
     regra("codigos_bloqueio", ACAO).grave(),
     regra("codigos", ACAO),
+    regra("codigos_pendentes", ACAO),
     regra("fiscal_loja", ACAO),
     regra("fiscal_notas", ACAO).parado(),
     regra("xml_pendencias", ACAO),
@@ -124,6 +125,7 @@ pub const REGRAS: &[Regra] = &[
     regra("caixa_entrou.", NOTICIA),
     // 0.9.20: o operador que está perto de sair por falta de uso.
     regra("conta_parada.", DIA),
+    regra("relogio_contas", ACAO).grave(),
     // 024 T006 (`04` §3.4 e §3.5).
     regra("arquivos_sem_cnpj", ACAO).parado(),
     regra("notas_outro_cnpj", ACAO).parado(),
@@ -330,11 +332,8 @@ fn um_conflito(conn: &Connection) -> Resultado<String> {
 }
 
 /// 9a (C8): o código repetido, quando é o único caso a ver em Duplicatas.
-fn um_codigo(conn: &Connection) -> Resultado<String> {
-    Ok(match crate::faixas::repetidos(conn)?.as_slice() {
-        [r] => format!("codigo:{}|{}", r.tipo, r.codigo),
-        _ => String::new(),
-    })
+fn um_codigo(unica_peca: Option<(String, String)>) -> String {
+    unica_peca.map(|(tipo, codigo)| format!("codigo:{tipo}|{codigo}")).unwrap_or_default()
 }
 
 /// 9c (C8): o registro incompleto (apagado ou comprovadamente inconsistente), quando há um só.
@@ -375,6 +374,13 @@ fn filtrar(
             || (a.id == "referencias_atrasadas" && dispensa::vale_para_os_atrasos(conn, dispensas, &a)?);
         if (a.guardado && so_conta(&a)) || escondida_hoje(conn, &a)? {
             continue;
+        }
+        if a.id == "xml_pendencias" && a.categoria == ATENCAO {
+            if let Some(usuario) = usuario_id {
+                if pausa_xml_segundos(conn, usuario)? > 0 {
+                    continue;
+                }
+            }
         }
         visiveis.push(completar(conn, usuario_id, a)?);
     }
@@ -423,8 +429,8 @@ fn completar(conn: &Connection, usuario_id: Option<&str>, mut a: Aviso) -> Resul
             "backup" | "backup_nuvem" | "backup_protecao" | "restauracao_interrompida" | "banco_defeito" => {
                 "Ver backup"
             }
-            // NOTIF-01 (0.9.18): o botão abre Simultaneidade › Duplicatas.
-            "conflitos" | "codigos" | "codigos_bloqueio" => "Ver duplicatas",
+            // NOTIF-01 (0.9.18): o botão abre Assistente de XML › Duplicatas.
+            "conflitos" | "codigos" | "codigos_bloqueio" | "codigos_pendentes" => "Ver duplicatas",
             "referencias" | "referencias_atrasadas" | "outra_loja" => "Ver caixas",
             "xml_pendencias" => "Resolver com o assistente",
             id if id.starts_with("senha.") => "Trocar senha",
@@ -464,15 +470,6 @@ pub fn uma_aberta(avisos: &mut [Aviso]) {
         a.minimizado = aberta;
         aberta = true;
     }
-}
-
-/// Minimiza ou expande neste computador uma das notificações que estão
-/// aparecendo (`atuais`). É só apresentação. A crítica não se minimiza. As
-/// outras não críticas ficam gravadas como minimizadas: abrir uma fecha a
-/// outra, e uma marca antiga de "aberta" não reabre nada depois. Quem chama
-/// passa uma transação, para gravar tudo ou nada.
-pub fn minimizar(conn: &Connection, atuais: &[Aviso], id: &str, minimizado: bool) -> Resultado<()> {
-    minimizar_por(conn, atuais, id, minimizado, None)
 }
 
 /// A marca de "minimizado" de um aviso. N-05 da re-revisão: a do aviso de fechamento inesperado é POR PESSOA (como
@@ -521,6 +518,9 @@ pub fn esconder(
     let Some(aviso) = atuais.iter().find(|a| a.id == id) else {
         return Err(Erro::validacao("Esta notificação já não está aparecendo."));
     };
+    if id == "xml_pendencias" && aviso.categoria == ATENCAO {
+        return config::gravar(conn, &format!("aviso_pausa_xml.{usuario_id}"), &crate::tempo::agora());
+    }
     if aviso.categoria != INFORMATIVA {
         return Err(Erro::validacao(
             "Este aviso não pode ser escondido: ele some quando o problema for resolvido. Você pode minimizá-lo.",
@@ -530,6 +530,18 @@ pub fn esconder(
         return dispensa::dispensar(conn, dispositivo, usuario_id, atuais, id, marca).map(|_| ());
     }
     config::gravar(conn, &format!("aviso_escondido.{id}"), &aviso.dia)
+}
+
+/// Pausa pessoal da faixa no Início e em Peças. Não muda a fila nem o selo no menu.
+pub(crate) fn pausa_xml_segundos(conn: &Connection, usuario: &str) -> Resultado<i64> {
+    let Some(inicio) = config::ler(conn, &format!("aviso_pausa_xml.{usuario}"))? else {
+        return Ok(0);
+    };
+    let Ok(inicio) = time::OffsetDateTime::parse(&inicio, &time::format_description::well_known::Rfc3339) else {
+        return Ok(0);
+    };
+    let passado = time::OffsetDateTime::now_utc().unix_timestamp() - inicio.unix_timestamp();
+    Ok(if (0..2700).contains(&passado) { 2700 - passado } else { 0 })
 }
 
 /// A notificação foi escondida hoje? Só vale para a informativa: uma marca
@@ -634,8 +646,7 @@ pub mod frases {
         format!("O vale {numero}{de} foi acertado a mais.")
     }
 
-    /// `de_pecas`: quantos dos `n` são o mesmo código em duas peças (os outros são de pessoas, de faixas que se cruzam ou
-    /// de peças juntadas).
+    /// `de_pecas`: quantos dos `n` são o mesmo código em duas peças (os outros são de pessoas ou de peças juntadas).
     pub fn codigos(n: i64, de_pecas: i64) -> String {
         if n == de_pecas {
             plural(n, "código é de mais de uma peça.", "códigos são de mais de uma peça.")
@@ -925,6 +936,7 @@ pub const NOMES_DAS_OPERACOES: &[(&str, &str)] = &[
     ("cheque_repassar", "Cheque repassado"),
     ("codigo_de_recuperacao_gerar", "Código de recuperação novo"),
     ("comissao_fechar", "Fechamento de comissão"),
+    ("config_comissao_salvar", "Alteração do percentual de comissão"),
     ("comissao_reabrir", "Comissão reaberta"),
     ("compra_estornar", "Estorno de compra"),
     ("compra_importar", "Importação de compras"),
@@ -943,7 +955,11 @@ pub const NOMES_DAS_OPERACOES: &[(&str, &str)] = &[
     ("encomenda_pedir", "Encomenda pedida"),
     ("estoque_ajustar", "Ajuste de estoque"),
     ("gerente_criar_substituta", "Conta nova de gerente"),
+    ("usuario_retirar_gerencia", "Retirada do cargo de gerente"),
+    ("usuario_confirmar_gerencia", "Confirmação do cargo de gerente"),
+    ("usuario_juntar", "Junção de usuários"),
     ("importar_cadastros", "Importação de cadastros"),
+    ("loja_documentos_salvar", "Dados da loja"),
     ("movimento_estornar", "Estorno de movimento da conta"),
     ("movimento_lancar", "Movimento da conta"),
     ("orcamento_salvar", "Orçamento"),
@@ -993,6 +1009,12 @@ pub fn da_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Aviso>>
     let id = format!("senha.{usuario_id}");
     let hoje = fiscal::hoje(conn)?;
     let gerente = crate::usuarios::buscar(conn, usuario_id)?.gerente;
+    let destino = if gerente { "configuracoes" } else { "usuarios" };
+    let botao = if gerente {
+        Botao::configuracoes("Trocar senha", "loja", "").alvo("minha_senha")
+    } else {
+        Botao::abre("Trocar senha", "usuarios")
+    };
     let a = Aviso::simples(
         &id,
         &hoje,
@@ -1000,13 +1022,10 @@ pub fn da_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Aviso>>
         format!("{} · troque quando puder", problema.resumo()),
         // T021 (parecer 40, B-7): o mesmo termo das telas ("cópias de segurança").
         if gerente { "ela também protege as cópias de segurança".into() } else { String::new() },
-        "configuracoes",
+        destino,
     )
-    .secao("loja")
-    .pilula(
-        format!("Sua senha {}. Troque quando puder.", problema.resumo()),
-        [Botao::configuracoes("Trocar senha", "loja", "").alvo("minha_senha")],
-    );
+    .secao(if gerente { "loja" } else { "" })
+    .pilula(format!("Sua senha {}. Troque quando puder.", problema.resumo()), [botao]);
     Ok(Some(a))
 }
 
@@ -1041,10 +1060,39 @@ pub fn dos_usuarios_desativados(conn: &Connection, dispositivo: &str, gerente_id
 
 /// 0.9.20: os operadores que estão nos últimos dias antes de sair por falta de uso, um aviso para cada um. Quem chama só pede
 /// para gerente. "Manter a conta" recomeça a contagem.
-pub fn das_contas_paradas(conn: &Connection) -> Resultado<Vec<Aviso>> {
+fn das_contas_paradas(conn: &Connection, recuo: &mut Option<sem_uso::relogio::Observacao>) -> Resultado<Vec<Aviso>> {
     let Some(estado) = crate::troca::protocolo4::acao::estado_em_memoria(conn)? else { return Ok(Vec::new()) };
     let hoje = sem_uso::hoje(conn)?;
     let mut avisos = Vec::new();
+    if let Some((alvo, local)) = sem_uso::relogio::aviso(conn, recuo)? {
+        let mut a = Aviso::simples(
+            "relogio_contas",
+            &hoje,
+            "Confira a data e a hora".into(),
+            "O relógio voltou mais de um dia".into(),
+            String::new(),
+            "usuarios",
+        )
+        .categoria(ATENCAO)
+        .pilula(
+            "O relógio voltou. A contagem de contas sem uso está pausada.".into(),
+            [Botao::faz("Conferir data e hora", "detalhes")],
+        );
+        a.titulo_longo = "Confira o relógio deste computador".into();
+        let (data, hora) = local.split_once(' ').unwrap_or((&local, ""));
+        a.descricao = format!(
+            "Este computador mostra {} às {hora}. O uso continua registrado. \
+            Se a data ou a hora estiver errada, acerte o relógio antes de confirmar. \
+            Confirmar retoma a contagem de inatividade e não reativa contas.",
+            fiscal::data_br(data)
+        );
+        a.acao = "Ver usuários".into();
+        if !alvo.is_empty() {
+            a.resolver = "Confirmar".into();
+        }
+        a.alvo = alvo;
+        return Ok(vec![a]);
+    }
     for p in sem_uso::a_avisar(conn, &estado.deixaram_de_ser_gerente())? {
         let id = format!("conta_parada.{}", p.usuario_id);
         let mut a = Aviso::simples(
@@ -1156,11 +1204,11 @@ fn juntar_caixas_que_entraram(avisos: &mut [Aviso]) {
 /// Os avisos de hoje que são da loja, como aparecem neste computador. Os de cada pessoa, com o que ela dispensou, só no
 /// comando `avisos_do_dia`.
 pub fn do_dia(conn: &Connection) -> Resultado<Vec<Aviso>> {
-    filtrar(conn, None, &[], da_loja(conn)?)
+    filtrar(conn, None, &[], da_loja(conn, None)?)
 }
 
 /// Os avisos de hoje que são da loja, antes de [`filtrar`].
-fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
+fn da_loja(conn: &Connection, apenas: Option<&str>) -> Resultado<Vec<Aviso>> {
     let hoje = fiscal::hoje(conn)?;
     let mut avisos = Vec::new();
 
@@ -1233,11 +1281,13 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
         } else {
             ("A pagar".to_string(), String::new())
         };
-        let conta = primeira(
-            "conta",
-            "SELECT id FROM conta_pagar_saldo WHERE cancelado_em IS NULL AND valor > pago AND vencimento <= ?1
+        let conta = conn.query_row(
+            "SELECT 'conta:' || c.id FROM conta_pagar_saldo c WHERE cancelado_em IS NULL AND valor > pago AND vencimento <= ?1
+              AND (?2 IS NULL OR NOT EXISTS (SELECT 1 FROM comissao_fechamento f
+                    WHERE f.conta_pagar_id=c.id AND f.usuario_id IS NOT ?2 AND f.usuario_id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal=?2)))
               ORDER BY vencimento, id LIMIT 1",
-        )?;
+            rusqlite::params![hoje,apenas], |l|l.get::<_,String>(0),
+        ).optional()?.unwrap_or_default();
         let ver = Botao::abre("Ver contas a pagar", "financeiro").em("pagar", "abertas").alvo(&conta);
         avisos.push(
             Aviso::simples("pagar", &hoje, titulo, texto, atraso, "financeiro")
@@ -1282,7 +1332,7 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
         // 10a (C8): uma só → a linha dela destacada em Estoque › Encomendas.
         let alvo = if chegaram + a_pedir == 1 {
             conn.query_row(
-                "SELECT id FROM encomenda WHERE (situacao = 'chegou' AND avisado_em IS NULL) OR situacao = 'aberta'",
+                "SELECT id FROM encomenda_saldo WHERE (situacao = 'chegou' AND avisado_em IS NULL) OR situacao = 'aberta'",
                 [],
                 |l| l.get::<_, String>(0),
             )
@@ -1304,9 +1354,9 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
     // aparecem dois "nº X". Só as que ainda estão andando. Leva à encomenda do OUTRO caixa, destacada.
     let repetidas: Vec<(i64, String, String)> = {
         let mut s = conn.prepare(
-            "SELECT e.numero, e.id, e.dispositivo FROM encomenda e
+            "SELECT e.numero, e.id, e.dispositivo FROM encomenda_saldo e
               WHERE e.situacao IN ('aberta', 'pedida', 'chegou')
-                AND EXISTS (SELECT 1 FROM encomenda o WHERE o.numero = e.numero AND o.dispositivo <> e.dispositivo
+                AND EXISTS (SELECT 1 FROM encomenda_saldo o WHERE o.numero = e.numero AND o.dispositivo <> e.dispositivo
                               AND o.situacao IN ('aberta', 'pedida', 'chegou'))
               ORDER BY e.numero, e.criado_em, e.id",
         )?;
@@ -1378,24 +1428,32 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
         );
     }
 
+    let xml = crate::compras::pendencias::contagem_dos_avisos(conn);
     // Troca de dados entre caixas: conflitos esperando o gerente.
     let conflitos = crate::sync::conflitos_abertos(conn)?;
     if conflitos > 0 {
+        let mut frase = frases::conflitos(conflitos);
+        if let Ok((_, n)) = &xml {
+            if *n > 0 && apenas.is_none() {
+                frase.push(' ');
+                frase.push_str(&plural(*n, "item de XML espera o gerente.", "itens de XML esperam o gerente."));
+            }
+        }
         let alvo = if conflitos == 1 { um_conflito(conn)? } else { String::new() };
-        let ver = Botao::configuracoes("Ver", "duplicatas", "diferencas").alvo(&alvo);
+        let ver = Botao::abre("Ver", "pecas").em("duplicatas", "diferencas").alvo(&alvo);
         avisos.push(
             Aviso::simples(
                 "conflitos",
                 &hoje,
                 "Caixas".into(),
-                format!("{} entre caixas para o gerente ver", plural(conflitos, "diferença", "diferenças")),
+                format!("{} entre caixas para conferir", plural(conflitos, "diferença", "diferenças")),
                 String::new(),
-                "configuracoes",
+                "pecas",
             )
             .categoria(ATENCAO)
             .secao("duplicatas")
             .alvo(alvo)
-            .pilula(frases::conflitos(conflitos), [ver]),
+            .pilula(frase, [ver]),
         );
     }
 
@@ -1446,49 +1504,81 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
                 "Códigos".into(),
                 "Este caixa está sem poder dar códigos de peças".into(),
                 if motivo == crate::faixas::BLOQUEIO_COPIA {
-                    "o banco veio de outro computador: o gerente registra em Configurações › Simultaneidade › Duplicatas".into()
+                    "os dados vieram de outro computador. Registre o caixa em Assistente de XML › Duplicatas".into()
                 } else {
-                    "o gerente confirma em Configurações › Simultaneidade › Duplicatas".into()
+                    "confirme em Assistente de XML › Duplicatas".into()
                 },
-                "configuracoes",
+                "pecas",
             )
             .categoria(CRITICA)
             .secao("duplicatas")
             .pilula(
                 "Este caixa está sem poder dar códigos às peças.".into(),
-                [Botao::configuracoes("Resolver", "duplicatas", "identificar")],
+                [Botao::abre("Resolver", "pecas").em("duplicatas", "identificar")],
             ),
         );
     }
 
-    // Códigos das peças que levam a mais de uma peça (ou faixas de dois
-    // caixas que se cruzam): o gerente resolve em Simultaneidade › Duplicatas.
-    let codigos = crate::faixas::para_ver(conn)?;
+    // Códigos que levam a mais de uma peça ou pessoa: confira em
+    // Assistente de XML › Duplicatas.
+    let resumo = crate::faixas::resumo_codigos(conn)?;
+    let codigos = resumo.total;
     if codigos > 0 {
-        let de_pecas = crate::faixas::repetidos(conn)?.len() as i64;
-        let vista = if de_pecas > 0 || !crate::faixas::repetidos_pessoas(conn)?.is_empty() {
-            "codigos"
-        } else if !crate::faixas::cruzadas(conn)?.is_empty() {
-            "faixas"
-        } else {
-            "juntadas"
-        };
-        let alvo = if codigos == 1 { um_codigo(conn)? } else { String::new() };
-        let ver = Botao::configuracoes("Ver", "duplicatas", vista).alvo(&alvo);
+        let de_pecas = resumo.de_pecas;
+        let tem_documento = resumo.tem_documento;
+        let vista = if de_pecas > 0 || resumo.tem_pessoas { "codigos" } else { "juntadas" };
+        let alvo = um_codigo(resumo.unica_peca);
+        let ver = Botao::abre("Ver", "pecas").em("duplicatas", vista).alvo(&alvo);
         avisos.push(
             Aviso::simples(
                 "codigos",
                 &hoje,
-                "Códigos".into(),
-                format!("{} em mais de uma peça", plural(codigos, "código", "códigos")),
-                "o gerente resolve em Configurações › Simultaneidade › Duplicatas".into(),
-                "configuracoes",
+                if tem_documento { "Cadastros" } else { "Códigos" }.into(),
+                if tem_documento {
+                    "Há cadastros com o mesmo documento.".into()
+                } else {
+                    format!("{} em mais de uma peça", plural(codigos, "código", "códigos"))
+                },
+                if tem_documento {
+                    "Confira no assistente de XML em Duplicatas."
+                } else {
+                    "Resolva no assistente de XML em Duplicatas."
+                }
+                .into(),
+                "pecas",
             )
             .categoria(ATENCAO)
             .secao("duplicatas")
             .alvo(alvo)
-            .pilula(frases::codigos(codigos, de_pecas), [ver]),
+            .pilula(
+                if tem_documento {
+                    "Confira os cadastros repetidos no assistente de XML.".into()
+                } else {
+                    frases::codigos(codigos, de_pecas)
+                },
+                [ver],
+            ),
         );
+    }
+
+    // O gerente também vê os cadastros sem código e os ainda não confirmados.
+    // As repetições já têm o aviso acima.
+    if apenas.is_none() {
+        let (definir, confirmar) = crate::faixas::codigos_pendentes(conn)?;
+        let frase = match (definir, confirmar) {
+            (true, true) => "Há códigos para definir e confirmar.",
+            (true, false) => "Há cadastros com código a definir.",
+            (false, true) => "Há códigos para confirmar.",
+            _ => "",
+        };
+        if !frase.is_empty() {
+            avisos.push(
+                Aviso::simples("codigos_pendentes", &hoje, "Códigos".into(), frase.into(), String::new(), "pecas")
+                    .categoria(ATENCAO)
+                    .secao("duplicatas")
+                    .pilula(frase.into(), [Botao::abre("Ver", "pecas").em("duplicatas", "pendentes")]),
+            );
+        }
     }
 
     // 9e (C8, dev3.3): o fiscal da loja. Nunca sugere que o Rustinho emite nota.
@@ -1553,7 +1643,7 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
     // dizendo que não deu para conferir, e o detalhe vai para o registro técnico.
     // 016 (R1.33, D24, P-23): o número é o de `contar_para_assistente` (sem as disputas, que aparecem só na
     // `conflitos`), o mesmo do selo do menu e da faixa de Peças.
-    let xml_pendentes = crate::compras::pendencias::contar_para_assistente(conn);
+    let xml_pendentes = xml.map(|(pendentes, _)| pendentes);
     if let Err(e) = &xml_pendentes {
         crate::registro::anotar(&format!("contagem das pendências de identificação XML: {e}"));
     }
@@ -1629,8 +1719,8 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
         conn.query_row("SELECT file FROM pragma_database_list WHERE name = 'main'", [], |l| l.get(0)).ok();
     if let Some(banco) = banco.filter(|b| !b.is_empty()) {
         // FALHA-06: a conferência de integridade ao abrir achou defeito.
-        if let Some(defeito) = crate::banco::defeito(std::path::Path::new(&banco)) {
-            avisos.push(do_modo_seguro(&hoje, &defeito));
+        if crate::banco::defeito(std::path::Path::new(&banco)).is_some() {
+            avisos.push(do_modo_seguro(&hoje));
         }
         // RVI-02: com o motivo (porta ocupada, erro interno). O servidor e o
         // anúncio só valem com a troca de dados ligada; a puxada também dá os
@@ -1939,8 +2029,10 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
     };
     let referencia = if b.ultimo.is_empty() { &b.desde } else { &b.ultimo };
     let sem_backup = if referencia.is_empty() { 0 } else { dias_desde(referencia)? };
+    let pausa = if apenas.is_none() { backup::pausa_da_limpeza(conn)? } else { None };
+    let limpeza = "A limpeza dos backups parou.";
     if !b.erro.is_empty() || sem_backup >= backup::DIAS_ATE_AVISAR {
-        let frase = if !b.erro.is_empty() {
+        let mut frase = if !b.erro.is_empty() {
             "O último backup não deu certo.".to_string()
         } else if b.ultimo.is_empty() {
             "A loja ainda não guardou nenhuma cópia.".to_string()
@@ -1956,11 +2048,28 @@ fn da_loja(conn: &Connection) -> Resultado<Vec<Aviso>> {
         } else {
             (format!("Sem backup há {sem_backup} dias"), String::new())
         };
+        let marca = pausa.map(|id| {
+            frase.push(' ');
+            frase.push_str(limpeza);
+            format!("{id}:{}", if b.erro.is_empty() { "atraso" } else { "erro" })
+        });
         avisos.push(
             Aviso::simples("backup", &hoje, "Backup".into(), texto, atraso, "configuracoes")
+                .marca(marca)
                 .categoria(ATENCAO)
                 .secao("backup")
                 .pilula(frase, [Botao::faz("Fazer agora", "fazer_backup"), ver]),
+        );
+    } else if let Some(id) = pausa {
+        avisos.push(
+            Aviso::simples("backup", &hoje, "Backup".into(), limpeza.into(), String::new(), "configuracoes")
+                .marca(Some(id))
+                .categoria(ATENCAO)
+                .secao("backup")
+                .pilula(
+                    format!("{limpeza} Confira a data e a hora."),
+                    [Botao::configuracoes("Ver", "backup", "backup")],
+                ),
         );
     }
     // M1 da R3 da 008 (DRV-BETA): sem o Drive nesta versão, nada de aviso do Drive, mesmo com o ajuste ligado antes.
@@ -2514,11 +2623,11 @@ fn curto_em(t: &str, n: usize) -> String {
 }
 
 /// A3: o aviso do modo seguro (banco com defeito), crítico, com o que fazer.
-fn do_modo_seguro(hoje: &str, defeito: &str) -> Aviso {
+fn do_modo_seguro(hoje: &str) -> Aviso {
     let mut a = Aviso::simples(
         "banco_defeito",
         hoje,
-        "Modo seguro: o banco de dados tem defeito".into(),
+        "Modo seguro. Há um problema nos dados deste caixa".into(),
         "nada é gravado neste caixa".into(),
         "restaure um backup bom ou chame o suporte".into(),
         "configuracoes",
@@ -2531,14 +2640,12 @@ fn do_modo_seguro(hoje: &str, defeito: &str) -> Aviso {
             .into(),
         [Botao::configuracoes("Restaurar um backup", "backup", "restaurar")],
     );
-    a.descricao = format!(
-        "Ao abrir, o Rustinho conferiu o banco de dados deste caixa e achou um defeito ({defeito}). Para não \
-         piorar o estrago, ele está em modo seguro: dá para consultar, mas nada é gravado (vendas, \
-         recebimentos, estoque, caixa, cadastros) e a troca de dados com os outros caixas está parada. Não \
-         continue a operar neste computador. O arquivo do banco fica como está e os backups bons não são \
-         apagados. Restaure um backup bom em Configurações › Simultaneidade › Backup (depois feche e abra o Rustinho) ou \
-         chame o suporte. Uma cópia feita agora é só para o suporte: pode estar incompleta e não serve como \
-         backup."
+    a.descricao = String::from(
+        "Ao abrir, o Rustinho encontrou um problema nos dados deste caixa. No modo seguro, só é possível \
+         consultar. Por segurança, nada é gravado e a troca de dados está parada. Pare de usar este caixa. \
+         Guarde os backups anteriores. Uma cópia feita agora pode estar incompleta e só serve para o suporte. \
+         Restaure um backup de antes do problema em Configurações › Simultaneidade › Backup. Depois feche e abra \
+         o Rustinho. Se tiver dúvida, chame o suporte.",
     );
     a
 }
@@ -2547,9 +2654,9 @@ fn do_modo_seguro(hoje: &str, defeito: &str) -> Aviso {
 /// atualizado, porque tem defeito) pode não ter tudo o que os outros avisos
 /// leem. Se eles não puderem ser montados, o Início mostra pelo menos o aviso
 /// do modo seguro.
-pub fn so_do_modo_seguro(conn: &Connection, defeito: &str) -> Vec<Aviso> {
+pub fn so_do_modo_seguro(conn: &Connection, _defeito: &str) -> Vec<Aviso> {
     let hoje = fiscal::hoje(conn).unwrap_or_else(|_| crate::tempo::agora().chars().take(10).collect());
-    vec![do_modo_seguro(&hoje, defeito)]
+    vec![do_modo_seguro(&hoje)]
 }
 
 // ------------------------------------------------------------- comandos das telas
@@ -2567,6 +2674,7 @@ mod comandos {
 
     pub const COMANDOS: &[Comando] = &[
         Comando { nome: "avisos_do_dia", classe: Classe::Leitura, funcao: avisos_do_dia },
+        Comando { nome: "aviso_relogio_observado", classe: Classe::Caixa, funcao: aviso_relogio_observado },
         Comando { nome: "aviso_minimizar", classe: Classe::Caixa, funcao: aviso_minimizar },
         Comando { nome: "aviso_esconder", classe: Classe::Caixa, funcao: aviso_esconder },
         // QT-1b: a 2ª ação de um aviso ("Conferi"), que o resolve para quem conferiu.
@@ -2598,8 +2706,32 @@ mod comandos {
         }
     }
 
-    fn aviso_dispensar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+    /// Guarda a ocorrência antes de exibir o aviso. A data e a hora vêm do
+    /// relógio local. Este comando nunca libera a pausa.
+    fn aviso_relogio_observado(p: &mut Pedido, _: Value) -> Resultado<Value> {
+        if !p.gerente || p.modo_seguro {
+            return Err(Erro::validacao("Só um gerente pode conferir a data e a hora."));
+        }
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        super::sem_uso::relogio::proteger_recuo(&tx)?;
+        tx.commit()?;
+        Ok(json!(true))
+    }
+
+    /// Ao ler a lista não gravamos. Se o gerente agir antes da próxima
+    /// conferência periódica, registrar o recuo antes de tratar o botão.
+    /// A ocorrência permanece mesmo se a ação for recusada. Confirmá-la
+    /// ainda exige a conferência do alvo e a transação própria.
+    fn ler_acao(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Value = ler(dados)?;
+        if p.gerente && !p.modo_seguro && d["id"] == "relogio_contas" {
+            aviso_relogio_observado(p, Value::Null)?;
+        }
+        Ok(d)
+    }
+
+    fn aviso_dispensar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d = ler_acao(p, dados)?;
         if p.modo_seguro {
             return Ok(json!({ "dispensado": false }));
         }
@@ -2612,7 +2744,7 @@ mod comandos {
     }
 
     fn aviso_minimizar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Value = ler(dados)?;
+        let d = ler_acao(p, dados)?;
         let atuais = avisos_de(p)?;
         let tx = p.conn.transaction()?;
         crate::avisos::minimizar_por(
@@ -2627,7 +2759,7 @@ mod comandos {
     }
 
     fn aviso_resolver(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Value = ler(dados)?;
+        let d = ler_acao(p, dados)?;
         match d["id"].as_str().unwrap_or_default() {
             id if id.starts_with(crate::avisos::FECHAMENTO_INESPERADO)
                 || id.starts_with(crate::avisos::QUEDA_SEM_PENDENCIA) =>
@@ -2663,6 +2795,20 @@ mod comandos {
                 }
                 Ok(json!(true))
             }
+            "relogio_contas" => {
+                if !p.gerente || p.modo_seguro {
+                    return Err(crate::erro::Erro::validacao("Só um gerente pode confirmar a data e a hora."));
+                }
+                let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                crate::servico::contas_paradas::confirmar_relogio(
+                    &tx,
+                    p.disp,
+                    p.usuario_id,
+                    d["alvo"].as_str().unwrap_or_default(),
+                )?;
+                tx.commit()?;
+                Ok(json!(true))
+            }
             // 0.9.20: "Manter a conta". O aviso é só do gerente, e o botão também.
             id if id.starts_with("conta_parada.") => {
                 use crate::servico::contas_paradas;
@@ -2680,7 +2826,7 @@ mod comandos {
     }
 
     fn aviso_esconder(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Value = ler(dados)?;
+        let d = ler_acao(p, dados)?;
         let id = d["id"].as_str().unwrap_or_default();
         // A categoria da notificação que esta pessoa está vendo decide.
         let atuais = avisos_de(p)?;
@@ -2725,7 +2871,9 @@ mod comandos {
 
     /// Tudo o que há para dizer a quem está conectado, antes do filtro.
     fn todos_de(p: &mut Pedido) -> Resultado<Vec<Aviso>> {
-        let mut avisos = match da_loja(p.conn) {
+        // A autorização para consultar a equipe vale só dentro do Financeiro.
+        let apenas = (!p.gerente).then_some(p.usuario_id);
+        let mut avisos = match da_loja(p.conn, apenas) {
             // RVI-03: banco antigo em modo seguro (estrutura sem atualizar):
             // pelo menos o aviso do modo seguro.
             Err(e) if p.modo_seguro => so_o_do_modo_seguro(p, &e),
@@ -2747,7 +2895,7 @@ mod comandos {
         if p.gerente && !p.modo_seguro {
             avisos.extend(crate::avisos::dos_usuarios_desativados(p.conn, p.disp, p.usuario_id)?);
             avisos.extend(crate::avisos::caixas_que_entraram(p.conn, p.disp, p.usuario_id)?);
-            avisos.extend(crate::avisos::das_contas_paradas(p.conn)?);
+            avisos.extend(crate::avisos::das_contas_paradas(p.conn, &mut p.recuo_observado)?);
         }
         // 024 T006: no modo seguro não se importa nada.
         if !p.modo_seguro {
@@ -2766,6 +2914,16 @@ mod comandos {
         }
         Ok(avisos)
     }
+}
+
+/// Minimiza ou expande neste computador uma das notificações que estão
+/// aparecendo (`atuais`). É só apresentação. A crítica não se minimiza. As
+/// outras não críticas ficam gravadas como minimizadas: abrir uma fecha a
+/// outra, e uma marca antiga de "aberta" não reabre nada depois. Quem chama
+/// passa uma transação, para gravar tudo ou nada.
+#[cfg(test)]
+pub fn minimizar(conn: &Connection, atuais: &[Aviso], id: &str, minimizado: bool) -> Resultado<()> {
+    minimizar_por(conn, atuais, id, minimizado, None)
 }
 
 #[cfg(test)]
@@ -2903,6 +3061,20 @@ mod testes {
 
     fn categoria_de<'a>(lista: &'a [Aviso], id: &str) -> Option<&'a str> {
         lista.iter().find(|a| a.id == id).map(|a| a.categoria.as_str())
+    }
+
+    #[test]
+    fn ser01_modo_seguro_preserva_orientacao_sem_expor_o_detalhe_tecnico() {
+        let b = Banco::em_memoria().unwrap();
+        let detalhe = "internal database error";
+        let lista = so_do_modo_seguro(&b.conn, detalhe);
+        let aviso = &lista[0];
+        assert_eq!(aviso.id, "banco_defeito");
+        assert_eq!(aviso.categoria, CRITICA);
+        assert_eq!(aviso.secao, "backup");
+        assert!(!serde_json::to_string(aviso).unwrap().contains(detalhe));
+        assert!(aviso.descricao.contains("nada é gravado"));
+        assert!(aviso.descricao.contains("Restaure um backup"));
     }
 
     /// N-01: só a informativa pode ser escondida, e quem decide é a
@@ -3074,7 +3246,7 @@ mod testes {
     }
 
     /// NOTIF-01 (0.9.18): o texto do botão diz o que ele faz. Os avisos de
-    /// diferenças entre caixas e de códigos abrem Simultaneidade ›
+    /// diferenças entre caixas e de códigos abrem Assistente de XML ›
     /// Duplicatas: o botão é "Ver duplicatas" (antes: "Resolver no Gerente").
     /// Nenhum botão fala em "Gerente" sem levar à parte do gerente.
     #[test]

@@ -14,7 +14,6 @@ Item {
     property string medida: ""
     readonly property bool medido: isFinite(valor) && valor >= 0
     readonly property real parte: medido ? Math.min(1, valor) : 0
-    readonly property bool andando: passa.running
     readonly property string _dito: texto || "Aguarde um instante…"
 
     implicitWidth: 320
@@ -75,7 +74,6 @@ Item {
             color: Tema.acao
             x: descanso
             NumberAnimation on x {
-                id: passa
                 // Com a espera fora da vista, nada anda.
                 running: progresso.visible && !progresso.medido && !Tema.movimentoReduzido
                 loops: Animation.Infinite

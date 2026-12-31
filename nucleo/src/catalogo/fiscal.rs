@@ -232,8 +232,13 @@ pub fn conferir(conn: &Connection, data: &str) -> Resultado<Conferencia> {
     let mut sem_cest = Vec::new();
     let mut a_definir = Vec::new();
     let mut substituto = Vec::new();
+    // A UF e a data são as mesmas só durante esta conferência. A escolha manual faz parte da chave.
+    let mut por_grupo = std::collections::BTreeMap::new();
     for (id, codigo, nome, marca, ncm, cest, csosn) in &pecas {
-        let t = tributacao(conn, &uf, cest, csosn, data)?;
+        let t = match por_grupo.entry((cest.as_str(), csosn.as_str())) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => e.insert(tributacao(conn, &uf, cest, csosn, data)?),
+        };
         let item = |motivo: String| PecaFiscal {
             id: id.clone(),
             codigo: codigo.clone(),
@@ -1265,7 +1270,26 @@ mod comandos {
         // R24 (DP-23): trocar o CSOSN das peças (aqui, pelo automático) é do
         // gerente; cada troca fica no registro da peça.
         p.exigir("csosn")?;
-        let tx = p.conn.transaction()?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let atual = fiscal::conferir(&tx, &fiscal::hoje(&tx)?)?;
+        let conferidos = d.conferidos.iter().map(|p| (&p.id, p)).collect::<std::collections::BTreeMap<_, _>>();
+        let ids = d.ids.iter().collect::<std::collections::BTreeSet<_>>();
+        if ids.is_empty()
+            || ids.len() != d.ids.len()
+            || ids.len() != d.conferidos.len()
+            || ids.len() != atual.conflitos.len()
+            || !atual.conflitos.iter().all(|p| {
+                ids.contains(&p.id)
+                    && conferidos
+                        .get(&p.id)
+                        .is_some_and(|c| c.cest == p.cest && c.csosn == p.csosn && c.sugerido == p.sugerido)
+            })
+        {
+            return Err(crate::erro::Erro::campo(
+                "conferidos",
+                "A lista ou os códigos mudaram. Confira as peças e confirme de novo.",
+            ));
+        }
         let n = fiscal::usar_automatico(&tx, p.disp, p.usuario_id, &d.ids)?;
         tx.commit()?;
         Ok(json!({ "alteradas": n, "conferencia": fiscal::conferir(p.conn, &fiscal::hoje(p.conn)?)? }))
@@ -1305,6 +1329,15 @@ mod comandos {
     #[serde(default)]
     struct Ids {
         ids: Vec<String>,
+        conferidos: Vec<Conferido>,
+    }
+
+    #[derive(Deserialize)]
+    struct Conferido {
+        id: String,
+        cest: String,
+        csosn: String,
+        sugerido: String,
     }
 
     #[derive(Deserialize, Default)]
