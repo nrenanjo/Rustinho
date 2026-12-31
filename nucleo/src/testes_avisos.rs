@@ -218,6 +218,35 @@ fn loja_com_pendencias(caminho: &std::path::Path) -> crate::Servico {
     s
 }
 
+#[test]
+fn xml_pausa_de_45_minutos_e_da_pessoa_e_mantem_o_contador() {
+    let caminho = pasta();
+    let mut s = loja_com_pendencias(&caminho);
+    entrar_como(&mut s, "Ana", "12345678");
+    assert!(aviso(&mut s, "xml_pendencias").is_some());
+    ok(&mut s, "aviso_esconder", json!({"id":"xml_pendencias"}));
+    assert!(aviso(&mut s, "xml_pendencias").is_none());
+    let menu = ok(&mut s, "menu", json!({}));
+    assert!((2690..=2700).contains(&menu["pausaXmlSegundos"].as_i64().unwrap()));
+    let pecas = menu["todos"].as_array().unwrap().iter().find(|x| x["id"] == "pecas").unwrap();
+    assert_eq!(pecas["pendencias"], 1);
+    entrar_como(&mut s, "Bia", "1111");
+    assert!(aviso(&mut s, "xml_pendencias").is_some());
+    assert_eq!(ok(&mut s, "menu", json!({}))["pausaXmlSegundos"], 0);
+    drop(s);
+    let mut s = crate::Servico::abrir(&caminho).unwrap();
+    let ana: String =
+        s.banco_para_teste().conn.query_row("SELECT id FROM usuario WHERE nome='Ana'", [], |r| r.get(0)).unwrap();
+    ok(&mut s, "entrar", json!({"id":ana, "senha":"12345678"}));
+    assert!(aviso(&mut s, "xml_pendencias").is_none());
+    for (segundos, aparece) in [(2670, false), (2700, true), (-60, true)] {
+        let inicio = crate::tempo::somar_segundos(&crate::tempo::agora(), -segundos).unwrap();
+        crate::config::gravar(&s.banco_para_teste().conn, &format!("aviso_pausa_xml.{ana}"), &inicio).unwrap();
+        assert_eq!(aviso(&mut s, "xml_pendencias").is_some(), aparece, "{segundos} s");
+        assert_eq!(ok(&mut s, "menu", json!({}))["pausaXmlSegundos"] == 0, aparece);
+    }
+}
+
 fn entrar_como(s: &mut crate::Servico, nome: &str, senha: &str) {
     ok(s, "sair", json!({}));
     let lista = ok(s, "usuarios_entrada", json!({}));

@@ -24,6 +24,10 @@ const SENHA_MINIMA: usize = 4;
 /// nunca vai para a `usuario`, o log `alteracao` nem as cópias (doc 23 §4.3).
 pub const MARCADOR_DE_GERENTE: &str = "!conta-de-gerente";
 
+/// A entrada é só de caixa, conferida com o cadeado da conta retirada.
+/// Sem o evento assinado correspondente, este texto não permite entrar.
+pub const MARCADOR_DE_CAIXA_POR_RETIRADA: &str = "!caixa-por-retirada";
+
 /// 017 (T003; desenho v2 §1.3.3): o que a linha de quem deixou de ser gerente guarda no `senha_hash` quando não há uma
 /// senha de operador para ela: não abre com senha nenhuma, e um gerente define a senha em Usuários. Nunca o vazio nem o
 /// [`MARCADOR_DE_GERENTE`] (a linha não é mais de um gerente).
@@ -70,6 +74,41 @@ fn de_linha(l: &rusqlite::Row) -> rusqlite::Result<Usuario> {
 
 const COLUNAS: &str = "id, nome, ativo, criado_em, ultimo_acesso, comissao, gerente";
 
+/// A restauração da loja já conferiu o registro de gerência e das junções.
+pub(crate) fn recompor_cadastro(atual: &Connection, copia: &Connection, principal: &str) -> Resultado<bool> {
+    let mut cadastro = atual.prepare_cached(
+        "SELECT id,nome,senha_hash,ativo,criado_em,atualizado_em,dispositivo,gerente,comissao,senha_em,nome_origem,comissao_em
+           FROM usuario WHERE id=?1",
+    )?;
+    let linha = cadastro
+        .query_row([principal], |l| {
+            (0..l.as_ref().column_count()).map(|i| l.get(i)).collect::<rusqlite::Result<Vec<rusqlite::types::Value>>>()
+        })
+        .optional()?;
+    let Some(campos) = linha else { return Ok(false) };
+    copia.execute(
+        "INSERT INTO usuario(id,nome,senha_hash,ativo,criado_em,atualizado_em,dispositivo,gerente,comissao,senha_em,nome_origem,comissao_em)
+         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
+         ON CONFLICT(id) DO UPDATE SET comissao=excluded.comissao,comissao_em=excluded.comissao_em,atualizado_em=?13",
+        // A confirmação prevalece até quando a taxa do arquivo já era igual.
+        rusqlite::params_from_iter(campos.into_iter().chain([crate::tempo::instante_da_senha().into()])),
+    )?;
+    Ok(true)
+}
+
+pub(crate) fn preservar_senha(
+    copia: &Connection,
+    id: &str,
+    hash: &str,
+    em: i64,
+    local_venceu: bool,
+) -> Resultado<bool> {
+    Ok(copia.execute(
+        "UPDATE usuario SET senha_hash=?2, senha_em=?3 WHERE id=?1 AND (senha_em<?3 OR ?4)",
+        params![id, hash, em, local_venceu],
+    )? > 0)
+}
+
 /// 017 (T008; desenho v2.1, N-1 e N-7): o que as contas dos gerentes mudam na regra dos nomes, por id do cadastro. Quem sabe
 /// é o `protocolo4`, de que este módulo não depende: quem chama traz.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,9 +121,15 @@ pub struct NomesDasContas {
 
 /// Lista os usuários em ordem alfabética.
 pub fn listar(conn: &Connection, apenas_ativos: bool) -> Resultado<Vec<Usuario>> {
+    // As lojas anteriores à 0052 ainda não têm o registro de junções.
+    let anteriores = if conn.query_row("PRAGMA user_version", [], |l| l.get::<_, i64>(0))? < 52 {
+        ""
+    } else {
+        "AND id NOT IN (SELECT anterior FROM usuario_vinculo WHERE principal IS NOT NULL)"
+    };
     let sql = format!(
-        "SELECT {COLUNAS} FROM usuario {} ORDER BY nome COLLATE NOCASE",
-        if apenas_ativos { "WHERE ativo = 1" } else { "" }
+        "SELECT {COLUNAS} FROM usuario WHERE 1=1 {anteriores} {} ORDER BY nome COLLATE NOCASE",
+        if apenas_ativos { "AND ativo = 1" } else { "" }
     );
     let mut consulta = conn.prepare(&sql)?;
     let linhas = consulta.query_map([], de_linha)?;
@@ -104,11 +149,12 @@ pub fn quantidade(conn: &Connection) -> Resultado<i64> {
 }
 
 /// Cria um usuário.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn criar(conn: &Connection, dispositivo: &str, nome: &str, senha: &str, ativo: bool) -> Resultado<Usuario> {
     criar_com(conn, dispositivo, nome, senha, ativo, &NomesDasContas::default())
 }
 
-/// 017 (T008; N-7): o [`criar`] de quem sabe que nomes estão livres pelas contas dos gerentes.
+/// 017 (T008, N-7). Cria um usuário conferindo também os nomes das contas dos gerentes.
 pub fn criar_com(
     conn: &Connection,
     dispositivo: &str,
@@ -120,12 +166,21 @@ pub fn criar_com(
     let nome = validar_nome(conn, nome, None, nomes)?;
     validar_senha(senha)?;
     let id = tempo::novo_id();
-    let agora = tempo::agora();
-    conn.execute(
-        "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
-        params![id, nome, gerar_hash(senha)?, ativo, agora, dispositivo],
-    )?;
+    let agora = instante_do_cadastro();
+    let hash = gerar_hash(senha)?;
+    if tem_instante_da_senha(conn)? {
+        conn.execute(
+            "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo, senha_em)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6, ?7)",
+            params![id, nome, hash, ativo, agora, dispositivo, instante_da_troca()],
+        )?;
+    } else {
+        conn.execute(
+            "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
+            params![id, nome, hash, ativo, agora, dispositivo],
+        )?;
+    }
     buscar(conn, &id)
 }
 
@@ -143,7 +198,7 @@ pub fn criar_gerente_da_beta(
     let nome = validar_nome(conn, nome, None, nomes)?;
     validar_senha(senha)?;
     let id = tempo::novo_id();
-    let agora = tempo::agora();
+    let agora = instante_do_cadastro();
     conn.execute(
         "INSERT INTO usuario (id, nome, senha_hash, ativo, criado_em, atualizado_em, dispositivo)
          VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?6)",
@@ -158,8 +213,8 @@ pub fn criar_gerente_da_beta(
 /// de antes da promoção, e ela voltaria a valer se a pessoa deixasse de ser gerente. A linha já marcada não muda.
 pub fn marcar_gerente(conn: &Connection, id: &str) -> Resultado<()> {
     conn.execute(
-        "UPDATE usuario SET senha_hash = ?2, atualizado_em = ?3 WHERE id = ?1 AND senha_hash IS NOT ?2",
-        params![id, MARCADOR_DE_GERENTE, tempo::agora()],
+        "UPDATE usuario SET senha_hash = ?2, atualizado_em = ?3, senha_em = MAX(senha_em+1,?4) WHERE id = ?1 AND senha_hash IS NOT ?2",
+        params![id, MARCADOR_DE_GERENTE, tempo::agora(), instante_da_troca()],
     )?;
     Ok(())
 }
@@ -177,7 +232,7 @@ pub fn tem_senha_de_operador(conn: &Connection, id: &str) -> Resultado<bool> {
         })
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Usuário".into()))?;
-    Ok(guardada.is_some_and(|h| PasswordHash::new(&h).is_ok()))
+    Ok(guardada.is_some_and(|h| h.starts_with(MARCADOR_DE_CAIXA_POR_RETIRADA) || PasswordHash::new(&h).is_ok()))
 }
 
 /// 017 (T004; desenho v2.1, N-2, passo 4b): a linha de quem deixou de ser gerente, com a senha de operador que a pessoa
@@ -185,9 +240,15 @@ pub fn tem_senha_de_operador(conn: &Connection, id: &str) -> Resultado<bool> {
 /// redefinição de senha, e uma mudança mais antiga da linha não volta.
 pub fn voltar_a_operador(conn: &Connection, id: &str, senha_hash: &str) -> Resultado<()> {
     conn.execute(
-        "UPDATE usuario SET senha_hash = ?2, gerente = 0, ativo = 1, atualizado_em = ?3 WHERE id = ?1",
-        params![id, senha_hash, tempo::agora()],
+        "UPDATE usuario SET senha_hash = ?2, gerente = 0, ativo = 1, atualizado_em = ?3, senha_em = MAX(senha_em+1,?4) WHERE id = ?1",
+        params![id, senha_hash, tempo::agora(), instante_da_troca()],
     )?;
+    Ok(())
+}
+
+/// 0.9.20: a ficha volta a estar ligada, no log.
+pub(crate) fn religar(conn: &Connection, id: &str) -> Resultado<()> {
+    conn.execute("UPDATE usuario SET ativo = 1, atualizado_em = ?2 WHERE id = ?1", params![id, tempo::agora()])?;
     Ok(())
 }
 
@@ -206,7 +267,41 @@ pub fn senha_igual_a_de_operador(conn: &Connection, id: &str, senha: &str) -> Re
     Ok(PasswordHash::new(&hash).is_ok_and(|a| argon2().verify_password(senha.as_bytes(), &a).is_ok()))
 }
 
+fn tem_instante_da_senha(conn: &Connection) -> Resultado<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('usuario') WHERE name='senha_em')", [], |l| {
+        l.get(0)
+    })?)
+}
+
+/// Nos cadastros anteriores à 0050 vale a primeira ocorrência ainda disponível do
+/// mesmo resumo de senha. Uma edição posterior do nome não ganha a data da senha.
+pub(crate) fn datar_senhas_antigas(conn: &Connection) -> Resultado<()> {
+    if tem_instante_da_senha(conn)? {
+        conn.execute(
+            "UPDATE usuario SET senha_em=MAX(1,COALESCE((
+                 SELECT MIN(unixepoch(a.quando)) FROM alteracao a
+                  WHERE a.tabela='usuario' AND a.chave=json_array(usuario.id)
+                    AND a.compactada=0 AND json_valid(a.dados)
+                    AND json_extract(a.dados,'$.senha_hash')=usuario.senha_hash
+            ),unixepoch(criado_em),0)*1000000)
+            WHERE senha_em=0 AND gerente=0 AND senha_hash LIKE '$argon2id$%'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+fn instante_do_cadastro() -> String {
+    let t = time::OffsetDateTime::now_utc();
+    format!("{}T{:02}:{:02}:{:02}.{:03}Z", tempo::iso(t.date()), t.hour(), t.minute(), t.second(), t.millisecond())
+}
+
+fn instante_da_troca() -> i64 {
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1000) as i64
+}
+
 /// Altera nome, situação (ativo) e, se informada, a senha.
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn alterar(conn: &Connection, id: &str, nome: &str, ativo: bool, nova_senha: Option<&str>) -> Resultado<Usuario> {
     let de_gerente = tem_conta_de_gerente(conn, id)?;
     alterar_com(conn, id, nome, ativo, nova_senha, de_gerente, &NomesDasContas::default())
@@ -250,14 +345,27 @@ pub fn alterar_com(
     }
     let agora = tempo::agora();
     conn.execute(
-        "UPDATE usuario SET nome = ?2, ativo = ?3, atualizado_em = ?4 WHERE id = ?1",
+        "UPDATE usuario SET nome_origem=CASE WHEN nome=?2 THEN nome_origem END,
+          nome = ?2, ativo = ?3, atualizado_em = ?4 WHERE id = ?1",
         params![id, nome, ativo, agora],
     )?;
     if let Some(senha) = nova_senha {
         validar_senha(senha)?;
-        conn.execute("UPDATE usuario SET senha_hash = ?2 WHERE id = ?1", params![id, gerar_hash(senha)?])?;
+        conn.execute(
+            "UPDATE usuario SET senha_hash = ?2, senha_em = MAX(senha_em+1,?3) WHERE id = ?1",
+            params![id, gerar_hash(senha)?, instante_da_troca()],
+        )?;
     }
     buscar(conn, id)
+}
+
+/// 0.9.20: o instante de uma escolha de taxa feita agora para a pessoa destes cadastros: sempre depois das que eles já têm.
+pub(crate) fn instante_da_taxa(conn: &Connection, ids: &[&str]) -> Resultado<i64> {
+    let mut em = instante_da_troca();
+    for id in ids {
+        em = em.max(1 + conn.query_row("SELECT comissao_em FROM usuario WHERE id=?1", [id], |l| l.get::<_, i64>(0))?);
+    }
+    Ok(em)
 }
 
 /// Troca a comissão padrão do vendedor. Devolve (antes, depois) se mudou.
@@ -273,8 +381,8 @@ pub fn definir_comissao(conn: &Connection, id: &str, texto_pct: &str) -> Resulta
         return Ok(None);
     }
     conn.execute(
-        "UPDATE usuario SET comissao = ?2, atualizado_em = ?3 WHERE id = ?1",
-        params![id, novo, tempo::agora()],
+        "UPDATE usuario SET comissao = ?2, atualizado_em = ?3, comissao_em = MAX(comissao_em+1,?4) WHERE id = ?1",
+        params![id, novo, tempo::agora(), instante_da_troca()],
     )?;
     let t = |v: Option<i64>| {
         v.map(|p| format!("{}%", crate::numeros::escrever_percentual(p))).unwrap_or_else(|| "—".into())
@@ -446,44 +554,77 @@ pub fn marcar_antiga(conn: &Connection, id: &str, nomes: &NomesDasContas) -> Res
     buscar(conn, id)
 }
 
-/// Depois de juntar os dados dos caixas, dois usuários podem ter ficado com o
-/// mesmo nome (criados ao mesmo tempo em caixas diferentes). O mais novo
-/// ganha um número no fim: "Maria (2)". Todos os caixas escolhem o mesmo
-/// usuário e o mesmo nome, então o resultado é igual em todos.
+/// Numera os homônimos pela data UTC de criação e, em empate, pelo ID.
+/// As fichas continuam independentes até a decisão do gerente.
 ///
 /// 017 (T008; N-7, N-8 e v2.2, A2): quem saiu da loja fica de fora (o nome dele está livre); e o cadastro que outro substituiu
 /// vem por último: é ele que muda, para "Nome (antiga)", nunca o novo, seja qual for o mais velho. Com ou sem repetição: se o
 /// "(antiga)" perdeu para outra mudança da mesma linha, volta.
 pub fn resolver_nomes_repetidos(conn: &Connection, nomes: &NomesDasContas) -> Resultado<usize> {
-    let mut c = conn.prepare("SELECT id, nome FROM usuario ORDER BY criado_em, id")?;
-    let todos: Vec<(String, String)> = c.query_map([], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
-    let todos = todos.into_iter().filter(|(id, _)| !nomes.sairam.contains(id));
-    let (antigas, outros): (Vec<_>, Vec<_>) = todos.partition(|(id, _)| nomes.antigas.contains(id));
-    let mut usados: Vec<String> = Vec::new();
+    // Quem já tinha número e foi reunido conserva o lugar na fila. Renumerar os demais gravaria a ficha inteira
+    // de cada homônimo, podendo desfazer um desligamento feito em outro caixa.
+    let mut c = conn.prepare(
+        "SELECT id,nome,COALESCE(nome_origem,nome),principal IS NOT NULL
+           FROM usuario LEFT JOIN usuario_vinculo ON anterior=id
+          WHERE principal IS NULL OR nome_origem IS NOT NULL
+            ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ',criado_em),criado_em),id",
+    )?;
+    let todos: Vec<(String, String, String, bool)> =
+        c.query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
+    let todos = todos.into_iter().filter(|(id, _, _, reunido)| *reunido || !nomes.sairam.contains(id));
+    let (antigas, outros): (Vec<_>, Vec<_>) =
+        todos.partition(|(id, _, _, reunido)| !reunido && nomes.antigas.contains(id));
+    let mut contagem = std::collections::BTreeMap::<String, usize>::new();
+    for (_, _, base, reunido) in &outros {
+        *contagem.entry(texto::normalizar(base)).or_default() += usize::from(!reunido);
+    }
+    let mut usados: BTreeSet<_> = outros
+        .iter()
+        .filter(|(_, _, base, reunido)| !reunido && contagem[&texto::normalizar(base)] == 1)
+        .map(|(_, nome, _, _)| texto::normalizar(nome))
+        .collect();
+    let mut proximos = std::collections::BTreeMap::<String, usize>::new();
     let mut mudados = 0;
-    for (id, nome) in outros {
-        let mut final_ = nome.clone();
-        let mut n = 2;
-        while usados.contains(&texto::normalizar(&final_)) {
-            let base: String = nome.chars().take(34).collect();
-            final_ = format!("{} ({n})", base.trim_end());
-            n += 1;
+    for (id, nome, base, reunido) in outros {
+        let chave = texto::normalizar(&base);
+        if contagem[&chave] < 2 {
+            continue;
         }
-        usados.push(texto::normalizar(&final_));
-        if final_ != nome {
-            renomear(conn, &id, &final_)?;
+        let n = proximos.entry(chave).or_default();
+        let final_ = loop {
+            *n += 1;
+            let proposta = com_fim(&base, &n.to_string());
+            if usados.insert(texto::normalizar(&proposta)) {
+                break proposta;
+            }
+        };
+        if !reunido && final_ != nome {
+            conn.execute(
+                "UPDATE usuario SET nome=?2,nome_origem=?3,atualizado_em=?4 WHERE id=?1",
+                params![id, final_, base, tempo::agora()],
+            )?;
             mudados += 1;
         }
     }
-    for (id, nome) in antigas {
+    for (id, nome, _, _) in antigas {
         let final_ = nome_de_antiga(&nome, |n| usados.contains(&texto::normalizar(n)));
-        usados.push(texto::normalizar(&final_));
+        usados.insert(texto::normalizar(&final_));
         if final_ != nome {
             renomear(conn, &id, &final_)?;
             mudados += 1;
         }
     }
     Ok(mudados)
+}
+
+/// Só sugere pares para o gerente. Nem nome, nem sufixo comprovam identidade.
+pub(crate) fn nome_para_conferencia(nome: &str) -> String {
+    let base = nome
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once(" ("))
+        .filter(|(_, n)| n.parse::<u32>().is_ok_and(|i| i >= 2))
+        .map_or(nome, |(base, _)| base);
+    texto::normalizar(sem_antiga(base).unwrap_or(base))
 }
 
 pub(crate) fn segundos_agora() -> i64 {
@@ -497,7 +638,17 @@ pub fn falhas(conn: &Connection, id: &str) -> Resultado<Option<(u32, i64)>> {
             Ok((l.get(0)?, l.get(1)?))
         })
         .optional()?;
-    Ok(r.map(|(q, u)| (q.clamp(0, u32::MAX as i64) as u32, (segundos_agora() - u).max(0))))
+    let Some((quantidade, ultima)) = r else { return Ok(None) };
+    let agora = segundos_agora();
+    if ultima > agora {
+        // O relógio recuou. Preservar as falhas e contar uma espera inteira
+        // da primeira observação, inclusive se o programa fechar nesse meio.
+        conn.execute(
+            "UPDATE entrada_falha SET ultima=?1 WHERE usuario_id=?2 AND ultima=?3",
+            params![agora, id, ultima],
+        )?;
+    }
+    Ok(Some((quantidade.clamp(0, u32::MAX as i64) as u32, agora.saturating_sub(ultima).max(0))))
 }
 
 /// Anota mais uma senha errada. Depois de `espera` segundos, recomeça do 1.
@@ -506,7 +657,7 @@ pub fn anotar_falha(conn: &Connection, id: &str, espera: i64) -> Resultado<()> {
     conn.execute(
         "INSERT INTO entrada_falha (usuario_id, quantidade, ultima) VALUES (?1, 1, ?2)
          ON CONFLICT(usuario_id) DO UPDATE SET
-             quantidade = CASE WHEN ?2 - ultima >= ?3 OR ?2 < ultima THEN 1 ELSE quantidade + 1 END,
+             quantidade = CASE WHEN ?2 - ultima >= ?3 THEN 1 ELSE quantidade + 1 END,
              ultima = ?2",
         params![id, agora, espera],
     )?;
@@ -518,7 +669,12 @@ pub fn limpar_falhas(conn: &Connection, id: &str) -> Resultado<()> {
     Ok(())
 }
 
-fn validar_nome(conn: &Connection, nome: &str, id_atual: Option<&str>, nomes: &NomesDasContas) -> Resultado<String> {
+pub(crate) fn validar_nome(
+    conn: &Connection,
+    nome: &str,
+    id_atual: Option<&str>,
+    nomes: &NomesDasContas,
+) -> Resultado<String> {
     let mut nome = texto::limpar(nome);
     let antiga = id_atual.is_some_and(|id| nomes.antigas.contains(id));
     // Só o "(antiga)", sem um nome antes, também não é um nome.
@@ -534,6 +690,21 @@ fn validar_nome(conn: &Connection, nome: &str, id_atual: Option<&str>, nomes: &N
         return Err(Erro::campo("nome", "Use no máximo 40 letras no nome."));
     }
     let normalizado = texto::normalizar(&nome);
+    if id_atual.is_none()
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('usuario') WHERE name='nome_origem')",
+            [],
+            |l| l.get::<_, bool>(0),
+        )?
+    {
+        let mut q = conn.prepare("SELECT id,nome_origem FROM usuario WHERE nome_origem IS NOT NULL")?;
+        for row in q.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
+            let (id, original) = row?;
+            if !nomes.sairam.contains(&id) && texto::normalizar(&original) == normalizado {
+                return Err(Erro::campo("nome", "Confira os cadastros com esse nome em Usuários."));
+            }
+        }
+    }
     // 017 (T008; N-7): o nome de quem saiu da loja está livre, e quem saiu continua com o dele, mesmo que outra pessoa já o
     // use. Para mudar, vale a regra de todos: não pode ser o de outra pessoa.
     if let Some(id) = id_atual.filter(|id| nomes.sairam.contains(*id)) {
@@ -797,7 +968,7 @@ mod testes {
             linhas.iter().map(|(id, _)| buscar(&b.conn, id).unwrap().nome).collect()
         };
         let bias = [("a", "Bia"), ("b", "Bia"), ("c", "BIA")];
-        assert_eq!(por(&bias, &["a"], &[]), ["Bia (antiga)", "Bia", "BIA (2)"], "o mais velho é que muda");
+        assert_eq!(por(&bias, &["a"], &[]), ["Bia (antiga)", "Bia1", "BIA2"], "só os homônimos ativos recebem número");
         assert_eq!(por(&bias, &["a", "b"], &[]), ["Bia (antiga)", "Bia (antiga) (2)", "BIA"]);
         assert_eq!(por(&bias, &["b"], &["a"]), ["Bia", "Bia (antiga)", "BIA"], "o nome de quem saiu está livre");
         let iguais = [("a", "Bia (antiga)"), ("b", "Bia (antiga)"), ("c", "Bia")];
@@ -812,6 +983,45 @@ mod testes {
     }
 
     #[test]
+    fn senha_unica_data_com_milissegundos() {
+        let b = Banco::em_memoria().unwrap();
+        let u = criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap();
+        let g = criar_gerente_da_beta(&b.conn, &b.dispositivo, "Gerente", "abcd", true, &NomesDasContas::default())
+            .unwrap();
+        for id in [u.id, g.id] {
+            let criado: String =
+                b.conn.query_row("SELECT criado_em FROM usuario WHERE id=?1", [id], |l| l.get(0)).unwrap();
+            assert_eq!(criado.len(), 24);
+            assert_eq!(&criado[19..20], ".");
+            assert!(criado.ends_with('Z'));
+        }
+    }
+
+    #[test]
+    fn senha_unica_nome_por_ordem_com_terceira_chegada() {
+        let b = Banco::em_memoria().unwrap();
+        let u = criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap();
+        b.conn.execute("UPDATE usuario SET criado_em='2026-01-01T00:00:00.502Z' WHERE id=?1", [&u.id]).unwrap();
+        let outro = |id: &str, quando: &str| {
+            b.conn
+                .execute(
+                    "INSERT INTO usuario (id,nome,senha_hash,ativo,criado_em,atualizado_em,dispositivo)
+                SELECT ?1,'Maria',senha_hash,1,?2,?2,'outro' FROM usuario WHERE id=?3",
+                    params![id, quando, u.id],
+                )
+                .unwrap();
+            resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap();
+        };
+        outro("z", "2026-01-01T00:00:00.501Z");
+        let nome = |id: &str| buscar(&b.conn, id).unwrap().nome;
+        assert_eq!([nome("z"), nome(&u.id)], ["Maria1", "Maria2"]);
+        outro("b", "2026-01-01T00:00:00Z");
+        assert_eq!([nome("b"), nome("z"), nome(&u.id)], ["Maria1", "Maria2", "Maria3"]);
+        assert_eq!(resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap(), 0);
+        assert!(criar(&b.conn, &b.dispositivo, "Maria", "1234", true).is_err());
+    }
+
+    #[test]
     fn nomes_repetidos_depois_de_juntar() {
         let b = Banco::em_memoria().unwrap();
         let a = criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap();
@@ -823,10 +1033,45 @@ mod testes {
                 [&a.id],
             )
             .unwrap();
-        assert_eq!(resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap(), 1);
-        assert_eq!(buscar(&b.conn, &a.id).unwrap().nome, "Maria");
-        assert_eq!(buscar(&b.conn, "zzz").unwrap().nome, "MARIA (2)");
+        assert_eq!(resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap(), 2);
+        assert_eq!(buscar(&b.conn, &a.id).unwrap().nome, "Maria1");
+        assert_eq!(buscar(&b.conn, "zzz").unwrap().nome, "MARIA2");
         assert_eq!(resolver_nomes_repetidos(&b.conn, &NomesDasContas::default()).unwrap(), 0);
+    }
+
+    #[test]
+    fn ser03_espera_em_recuo_do_relogio_mantem_contagem_e_vence_no_prazo() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        for id in ["gerente", "backup", "usuario-de-teste"] {
+            let inicio = segundos_agora();
+            c.execute(
+                "INSERT INTO entrada_falha (usuario_id,quantidade,ultima) VALUES (?1,5,?2)",
+                params![id, inicio + 86400],
+            )
+            .unwrap();
+            assert_eq!(falhas(c, id).unwrap(), Some((5, 0)));
+            let base: i64 =
+                c.query_row("SELECT ultima FROM entrada_falha WHERE usuario_id=?1", [id], |l| l.get(0)).unwrap();
+            assert!((inicio..=segundos_agora()).contains(&base), "a espera precisa ter um fim no relógio corrigido");
+            c.execute("UPDATE entrada_falha SET ultima=ultima-30 WHERE usuario_id=?1", [id]).unwrap();
+            let (q, passou) = falhas(c, id).unwrap().unwrap();
+            assert_eq!(q, 5);
+            assert!(passou >= 30);
+        }
+    }
+
+    #[test]
+    fn ser03_recuo_entre_a_consulta_e_o_registro_nao_perde_a_contagem() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        c.execute(
+            "INSERT INTO entrada_falha (usuario_id,quantidade,ultima) VALUES ('gerente',3,?1)",
+            [segundos_agora() + 86400],
+        )
+        .unwrap();
+        anotar_falha(c, "gerente", 30).unwrap();
+        assert_eq!(falhas(c, "gerente").unwrap().unwrap().0, 4);
     }
 
     #[test]

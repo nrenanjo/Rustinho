@@ -73,6 +73,157 @@ fn loja() -> (Loja, Povo) {
     (l, p)
 }
 
+#[test]
+fn d09_campos_da_ficha_independentes_dos_resultados() {
+    let (mut l, p) = loja();
+    for (ficha, resultados) in [(true, false), (false, true), (true, true), (false, false)] {
+        l.entrar("Ana", SENHA_ANA);
+        l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":!ficha,"resultados":!resultados},"senha":SENHA_ANA}));
+        let g = l.ok("gerente_ler", json!({}));
+        let opcao = g["acoes"].as_array().unwrap().iter().find(|a| a["id"] == "custos_ficha").expect("opção da ficha");
+        assert_eq!(opcao["soGerente"], !ficha);
+        assert_eq!(l.ok("produto_novo", json!({}))["verCustos"], true);
+        l.entrar("Bia", SENHA_BIA);
+        assert_eq!(l.ok("permissao", json!({"acao":"custos_ficha"}))["pode"], ficha);
+        assert_eq!(l.chamar("dre_apurar", json!({"periodo":"mes"}))["ok"], resultados);
+        assert_eq!(l.ok("painel_resumo", json!({}))["lucroMes"] != "", resultados);
+        let mut f = l.ok("produto_abrir", json!({"id":p.filtro}));
+        let nova = l.ok("produto_novo", json!({}));
+        assert_eq!(f["verCustos"], ficha);
+        assert_eq!(nova["verCustos"], ficha);
+        if ficha {
+            assert_eq!(f["custo"], "62,00");
+            assert_ne!(f["precos"][0]["lucro"], "");
+            assert_eq!(nova["precos"][0]["lucro"], "100");
+        } else {
+            sem_custos(&f, "cadastro");
+            sem_custos(&nova, "nova");
+            let antes = gravado(&l, &p.filtro);
+            f["verCustos"] = json!(true);
+            f["custo"] = json!("1");
+            f["precos"][0]["lucro"] = json!("900");
+            sem_custos(&l.ok("produto_salvar", f.clone()), "campos forjados");
+            assert_eq!(gravado(&l, &p.filtro), antes);
+        }
+        f["precos"][0]["preco"] = json!("110");
+        assert_eq!(l.chamar("produto_salvar", f)["campo"], "precos");
+    }
+}
+
+#[test]
+fn d09_campos_da_ficha_gravar_peca_e_servico_sem_relatorios() {
+    let (mut l, _) = loja();
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":false},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    for tipo in ["produto", "servico"] {
+        let mut f = l.ok("produto_novo", json!({}));
+        assert_eq!(f["verCustos"], true);
+        f["tipo"] = json!(tipo);
+        f["nome"] = json!(format!("Cadastro de {tipo}"));
+        f["custo"] = json!("12,25");
+        f["precos"][0]["lucro"] = json!("100");
+        f["precos"][0]["preco"] = json!("24,50");
+        let mut salvo = l.ok("produto_salvar", f);
+        assert_eq!(salvo["custo"], "12,25");
+        assert_eq!(salvo["precos"][0]["lucro"], "100");
+        let id = salvo["id"].as_str().unwrap().to_owned();
+        assert_eq!(gravado(&l, &id), (1225, 2450, Some(10000)));
+        salvo["precos"][0]["lucro"] = json!("200");
+        salvo["precos"][0]["preco"] = json!("36,75");
+        assert_eq!(l.chamar("produto_salvar", salvo.clone())["campo"], "precos");
+        assert_eq!(gravado(&l, &id), (1225, 2450, Some(10000)));
+        liberar(&mut l, "produto_salvar", &salvo);
+        l.ok("produto_salvar", salvo);
+        assert_eq!(gravado(&l, &id), (1225, 3675, Some(20000)));
+    }
+    so_o_gerente(&mut l, "dre_apurar", json!({"periodo":"mes"}));
+    let parados = l.ok("estoque_parados", json!({"texto":""}));
+    assert_eq!(parados["valor"], "");
+}
+
+#[test]
+fn d09_campos_da_ficha_rascunho_respeita_acesso_atual() {
+    let (mut l, p) = loja();
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":false,"resultados":false},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    let f = l.ok("produto_abrir", json!({"id":p.filtro}));
+    let salvo = l.ok(
+        "trabalho_guardar",
+        json!({"tipo":"peca","alvoId":p.filtro,"titulo":"Peça anotada",
+        "estado":{"ficha":f,"base":f},"baseAtualizadoEm":f["atualizadoEm"]}),
+    );
+    let id = json!({"id":salvo["id"]});
+    assert_eq!(l.ok("trabalho_abrir", id.clone())["estado"]["ficha"]["custo"], "62,00");
+    l.entrar("Ana", SENHA_ANA);
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":true,"resultados":true},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    let oculto = l.ok("trabalho_abrir", id.clone());
+    assert_eq!(oculto["estado"]["ficha"]["nome"], f["nome"]);
+    sem_custos(&oculto, "rascunho restrito");
+    let mut estado = oculto["estado"].clone();
+    estado["ficha"]["observacoes"] = json!("Conferido");
+    l.ok(
+        "trabalho_guardar",
+        json!({"id":salvo["id"],"tipo":"peca","alvoId":p.filtro,"titulo":"Peça anotada",
+        "estado":estado,"baseAtualizadoEm":f["atualizadoEm"]}),
+    );
+    sem_custos(&l.ok("trabalho_abrir", id.clone()), "depois de anotar sem permissão");
+    l.entrar("Ana", SENHA_ANA);
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":false},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    let anotada = l.ok("trabalho_abrir", id.clone());
+    assert_eq!(anotada["estado"]["ficha"]["custo"], "62,00");
+    assert_eq!(anotada["estado"]["base"]["custo"], "62,00");
+    assert_eq!(anotada["estado"]["ficha"]["precos"][0]["lucro"], f["precos"][0]["lucro"]);
+    assert_eq!(anotada["estado"]["ficha"]["observacoes"], "Conferido");
+    // A permissão voltou entre a leitura filtrada e a anotação feita na tela.
+    estado["ficha"]["observacoes"] = json!("Conferido novamente");
+    l.ok(
+        "trabalho_guardar",
+        json!({"id":salvo["id"],"tipo":"peca","alvoId":p.filtro,"titulo":"Peça anotada",
+        "camposOcultos":true,"estado":estado,"baseAtualizadoEm":f["atualizadoEm"]}),
+    );
+    let atual = l.ok("trabalho_abrir", id);
+    assert_eq!(atual["estado"]["ficha"]["custo"], "62,00");
+    assert_eq!(atual["estado"]["ficha"]["observacoes"], "Conferido novamente");
+}
+
+#[test]
+fn d09_campos_da_ficha_permissao_muda_durante_a_senha() {
+    let (mut l, p) = loja();
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":false,"resultados":false},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    let mut f = l.ok("produto_abrir", json!({"id":p.filtro}));
+    let antes = gravado(&l, &p.filtro);
+    f["custosNaTela"] = json!(true);
+    f["custo"] = json!("63");
+    f["precos"][0]["preco"] = json!("126");
+    f["precos"][0]["digitado"] = json!("preco");
+    assert_eq!(l.chamar("produto_salvar", f.clone())["campo"], "precos");
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":true,"resultados":true},"senha":SENHA_ANA}));
+    liberar(&mut l, "produto_salvar", &f);
+    let r = l.chamar("produto_salvar", f);
+    assert_eq!(r["ok"], false, "gravou só parte da edição");
+    assert_eq!(gravado(&l, &p.filtro), antes);
+}
+
+#[test]
+fn d09_campos_da_ficha_nao_voltam_por_resposta_anterior() {
+    let (mut l, p) = loja();
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":false,"resultados":false},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    let mut f = l.ok("produto_abrir", json!({"id":p.filtro}));
+    f["local"] = json!("Prateleira");
+    f["chaveOperacao"] = json!("repeticao-ficha-da-peca");
+    assert_eq!(l.ok("produto_salvar", f.clone())["custo"], "62,00");
+    l.entrar("Ana", SENHA_ANA);
+    l.ok("gerente_salvar", json!({"acoes":{"custos_ficha":true,"resultados":true},"senha":SENHA_ANA}));
+    l.entrar("Bia", SENHA_BIA);
+    let repetida = l.ok("produto_salvar", f);
+    assert_eq!(repetida["verCustos"], false);
+    sem_custos(&repetida, "repetição depois de restringir");
+}
+
 /// D-09.1 — Cadastro e consulta: o caixa não vê custo, % de lucro nem o
 /// custo no histórico; o gerente vê tudo. O mesmo na peça nova (o lucro
 /// sugerido não vem), nas configurações e no estoque parado.
@@ -88,6 +239,8 @@ fn d09_1_caixa_nao_ve_custo_no_cadastro() {
     for texto in ["", "filtro"] {
         sem_custos(&l.ok("produtos_buscar", json!({ "texto": texto })), "produtos_buscar");
     }
+    so_o_gerente(&mut l, "config_ler", json!({}));
+    consultar(&mut l, "configuracoes");
     let cfg = l.ok("config_ler", json!({}));
     assert_eq!(cfg["verLucro"], false);
     sem_custos(&cfg["tabelas"], "config_ler.tabelas");
@@ -139,6 +292,9 @@ fn d09_2_caixa_cadastra_sem_mexer_no_custo() {
     f["precos"][0]["lucro"] = json!("50");
     f["precos"][0]["preco"] = json!("25");
     f["estoqueInicial"] = json!("4");
+    // O preço manual desvincula a peça. A autorização não libera custo e lucro.
+    assert_eq!(l.chamar("produto_salvar", f.clone())["campo"], "precos");
+    liberar(&mut l, "produto_salvar", &f);
     let nova = l.ok("produto_salvar", f);
     sem_custos(&nova, "peça nova do caixa");
     let id = nova["id"].as_str().unwrap().to_string();
@@ -269,6 +425,8 @@ fn d09_4_regras_de_preco_pedem_o_gerente() {
 
     // Lucro sugerido das tabelas: o caixa (com a senha para salvar as
     // Configurações) não vê, e o que ele mandar fica como estava.
+    so_o_gerente(&mut l, "config_ler", json!({}));
+    consultar(&mut l, "configuracoes");
     let mut cfg = l.ok("config_ler", json!({}));
     let tabelas: Vec<Value> = cfg["tabelas"]
         .as_array()
@@ -282,28 +440,29 @@ fn d09_4_regras_de_preco_pedem_o_gerente() {
     assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 10_000);
 
     // O gerente muda. 0.9.20 (decisão de 20/12/2026): o lucro sugerido também refaz os preços das peças já
-    // cadastradas; por isso ele confere a prévia e digita a senha. Sem as duas, nada muda.
+    // cadastradas. O gerente conectado confere a prévia sem repetir a senha.
     l.entrar("Ana", SENHA_ANA);
     let pecas = "SELECT COUNT(*) FROM produto_preco WHERE lucro = 30000";
     assert_eq!(l.chamar("config_salvar", cfg.clone())["campo"], "previaPrecos");
+    assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 10_000);
+    assert_eq!(l.numero(pecas), 0);
     let previa = l.ok("precos_previa", json!({ "acao": "mudar", "tabelas": cfg["tabelas"] }));
     assert_eq!(previa["precisaConfirmar"], true, "{previa}");
     cfg["previaPrecos"] = previa["previa"].clone();
-    assert_eq!(l.chamar("config_salvar", cfg.clone())["campo"], "precos");
-    assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 10_000);
-    assert_eq!(l.numero(pecas), 0);
-    liberar(&mut l, "config_salvar", &cfg);
     l.ok("config_salvar", cfg);
     assert_eq!(l.numero(pecas), previa["alcancadas"].as_i64().unwrap() * 5, "as cinco tabelas de cada peça");
     assert_eq!(l.numero("SELECT lucro_padrao FROM tabela_preco WHERE numero = 1"), 30_000);
     assert_eq!(l.numero("SELECT COUNT(*) FROM auditoria WHERE acao = 'precos.regras'"), 1);
     assert_eq!(l.ok("produto_novo", json!({}))["precos"][0]["lucro"], "300");
 
-    // Loja que libera os resultados para todos: o caixa vê custo e %, mas
+    // Loja que libera os resultados e os campos da ficha: o caixa vê custo e %, mas
     // mudar preço continua pedindo o gerente (a pílula não tem marca para isso,
     // nem mandando a marca por chamada direta).
     // T020: numa loja da Beta, mudar as ações livres pede a senha de um gerente.
-    l.ok("gerente_salvar", json!({ "acoes": { "resultados": false, "precos": false }, "senha": SENHA_ANA }));
+    l.ok(
+        "gerente_salvar",
+        json!({ "acoes": { "resultados": false, "custos_ficha": false, "precos": false }, "senha": SENHA_ANA }),
+    );
     let g = l.ok("gerente_ler", json!({}));
     assert!(g["acoes"].as_array().unwrap().iter().all(|a| a["id"] != "precos"), "{g}");
     l.entrar("Bia", SENHA_BIA);
@@ -315,6 +474,8 @@ fn d09_4_regras_de_preco_pedem_o_gerente() {
     assert_eq!(l.chamar("produto_salvar", f.clone())["campo"], "precos");
     // A senha dada para salvar a peça não serve para as Configurações.
     liberar(&mut l, "produto_salvar", &f);
+    so_o_gerente(&mut l, "config_ler", json!({}));
+    consultar(&mut l, "configuracoes");
     let mut cfg = l.ok("config_ler", json!({}));
     cfg["tabelas"][0]["lucroPadrao"] = json!("80");
     assert_eq!(l.chamar("config_salvar", cfg)["campo"], "gerente");
@@ -340,7 +501,7 @@ fn d09_5_senha_presa_a_acao_e_aos_dados() {
         json!({ "senha": SENHA_ANA }),
         json!({ "senha": SENHA_ANA, "acao": "tudo" }),
         json!({ "senha": SENHA_ANA, "acao": "precos" }),
-        json!({ "senha": SENHA_ANA, "comando": "venda_concluir", "dados": {} }),
+        json!({ "senha": SENHA_ANA, "comando": "venda_abrir", "dados": {} }),
         json!({ "senha": SENHA_ANA, "comando": "qualquer_coisa", "dados": {} }),
     ] {
         assert!(l.erro("gerente_liberar", pedido.clone()).contains("para que"), "{pedido}");
@@ -478,7 +639,8 @@ fn d09_8_consulta_so_le_a_propria_tela() {
     consultar(&mut l, "configuracoes");
     so_o_gerente(&mut l, "backup_ler", json!({}));
     so_o_gerente(&mut l, "gerente_ler", json!({}));
-    so_o_gerente(&mut l, "codigos_situacao", json!({}));
+    l.ok("codigos_situacao", json!({}));
+    so_o_gerente(&mut l, "troca_historico", json!({}));
     let cfg = l.ok("config_ler", json!({}));
     so_o_gerente(&mut l, "config_salvar", cfg);
     so_o_gerente(&mut l, "sync_salvar", json!({ "ligado": false, "senha": "", "enderecos": "" }));
@@ -488,15 +650,15 @@ fn d09_8_consulta_so_le_a_propria_tela() {
     so_o_gerente(&mut l, "gerente_ler", json!({}));
     consultar(&mut l, "gerente");
     l.ok("gerente_ler", json!({}));
-    // FALHA-05: as diferenças entre caixas são da Simultaneidade, com
-    // consulta própria; a da pílula Gerente não abre, e vice-versa.
-    so_o_gerente(&mut l, "conflitos_listar", json!({}));
-    consultar(&mut l, "simultaneidade");
+    // O assistente abre as diferenças, mas não libera a auditoria.
     l.ok("conflitos_listar", json!({}));
+    so_o_gerente(&mut l, "auditoria_listar", json!({}));
+    consultar(&mut l, "simultaneidade");
+    l.ok("auditoria_listar", json!({}));
     let geracao = "SELECT COALESCE(MAX(geracao), 0) FROM loja_livres";
     let antes = l.numero(geracao);
     so_o_gerente(&mut l, "gerente_salvar", json!({ "acoes": { "cancelar_venda": false } }));
-    so_o_gerente(&mut l, "codigos_definir_pendentes", json!({}));
+    so_o_gerente(&mut l, "conflito_compensar", json!({}));
     assert_eq!(l.numero("SELECT COUNT(*) FROM config WHERE chave = 'gerente_livres' AND valor LIKE '%cancelar%'"), 0);
     // 010 (T020, parecer 58, B-4): na Beta, as ações livres moram no item `livres`; a recusa não lhe deu geração nova.
     assert!(antes >= 1, "a loja da Beta tem o item");
@@ -553,16 +715,19 @@ fn d09_7_preco_padrao_e_desconto_na_venda() {
     f["local"] = json!("Estante 2");
     f["precos"][0]["preco"] = json!("30,00");
     l.ok("produto_salvar", f);
-    // Peça nova: cadastra com preço, oferta e tudo, sem senha.
+    // Com preço manual em vez de acompanhar a tabela, a ficha nova pede gerente.
     let mut f = l.ok("produto_novo", json!({}));
     f["nome"] = json!("Palheta");
     f["precos"][0]["preco"] = json!("40");
     f["precos"][1]["preco"] = json!("35");
     f["ofertaPreco"] = json!("38");
+    assert_eq!(l.chamar("produto_salvar", f.clone())["campo"], "precos");
+    liberar(&mut l, "produto_salvar", &f);
     l.ok("produto_salvar", f);
     // Com a senha para aquela mudança: grava.
     let mut f = base.clone();
     f["precos"][0]["preco"] = json!("31");
+    f["descontoMaximo"] = json!("10");
     liberar(&mut l, "produto_salvar", &f);
     l.ok("produto_salvar", f);
     assert_eq!(gravado(&l, &p.oleo).1, 3100);

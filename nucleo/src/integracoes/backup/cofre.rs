@@ -8,7 +8,7 @@
 //!
 //! - **Formato:** o JSON do lote, cifrado no mesmo envelope das cópias (`embrulhar`, a chave da loja). Arquivo
 //!   `<de>-<ate>.rbl` (16 dígitos cada), imutável.
-//! - **Fila:** o lote é gerado na pasta de backup deste computador (`lotes/<dispositivo>/`), só sai de lá depois de conferido no Drive,
+//! - **Fila:** o lote é gerado junto do banco deste computador (`lotes/<dispositivo>/`), só sai de lá depois de conferido no Drive,
 //!   e é mandado em ordem: um lote que não confere para a fila (nenhum é pulado), e o envio seguinte recomeça dele.
 //! - **D3:** só a conferência (o tamanho e o MD5 que o próprio Drive calcula, iguais aos daqui) faz `CONFERIDO_ATE`
 //!   subir. Sem ela, nada conta.
@@ -49,14 +49,14 @@ fn partida(conn: &Connection) -> Resultado<i64> {
     Ok(fim)
 }
 
-/// A pasta dos lotes neste computador (dentro da pasta de backup).
+/// A fila fica junto do banco, mesmo ao trocar o destino das cópias diárias.
 /// M4 da R1 da 008: `lotes/<dispositivo>/`: numa pasta de backup compartilhada (dois caixas apontando para a mesma), os
 /// lotes de um nunca vão para a pasta do Drive do outro.
 pub(super) fn pasta_local_dos_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<PathBuf> {
     let disp = config::ler(conn, "dispositivo_id")?
         .filter(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
         .ok_or_else(|| Erro::Interno("o caixa sem identidade não gera lotes".into()))?;
-    Ok(ajustes(conn, Some(caminho_db))?.pasta.join("lotes").join(disp))
+    Ok(pasta_privada(Some(caminho_db)).join("lotes").join(disp))
 }
 
 /// O nome do lote: `<de>-<ate>.rbl`, com 16 dígitos (a ordem alfabética é a numérica).
@@ -118,16 +118,31 @@ pub(super) fn gerar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<usi
     })?;
     let acessos = acessos_da_loja(conn)?;
     let pasta = pasta_local_dos_lotes(conn, caminho_db)?;
+    if !pasta.try_exists().map_err(|e| erro_pasta(&pasta, e))? {
+        // Na transição, a pasta anterior pode estar fora do computador. Refazer do registro
+        // apenas a parte ainda sem confirmação. Se a gravação falhar, a próxima volta retoma.
+        if let Some(gerado) = ler_seq(conn, GERADO_ATE)? {
+            if let Some(ultimo) = ler_seq(conn, CONFERIDO_ATE)?.max(ler_seq(conn, LOTE_INICIO)?) {
+                if ultimo < gerado {
+                    config::gravar(conn, GERADO_ATE, &ultimo.to_string())?;
+                }
+            }
+        }
+    }
     std::fs::create_dir_all(&pasta).map_err(|e| erro_pasta(&pasta, e))?;
     // A3 da R1 da 008 (regra F01): o lote aberto nunca toca a pasta de destino (pen drive, pasta sincronizada); ele
     // fica, por um instante, na pasta temporária da pasta privada, só do usuário. As sobras de uma queda saem aqui
     // (as da pasta privada, com mais de uma hora; e o aberto que uma versão anterior tenha deixado na pasta dos lotes).
     let privada = pasta_privada(Some(caminho_db));
     apagar_sobras(&privada);
-    for e in std::fs::read_dir(&pasta).into_iter().flatten().flatten() {
-        let n = e.file_name().to_string_lossy().to_string();
-        if n.starts_with('.') && n.ends_with(".json") {
-            let _ = std::fs::remove_file(e.path());
+    // As versões anteriores deixavam temporários no destino configurado, por dispositivo.
+    if let Some(disp) = pasta.file_name() {
+        let antiga = ajustes(conn, Some(caminho_db))?.pasta.join("lotes").join(disp);
+        for e in std::fs::read_dir(antiga).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.strip_prefix('.').and_then(|s| s.strip_suffix(".json")).and_then(ler_nome_do_lote).is_some() {
+                let _ = std::fs::remove_file(e.path());
+            }
         }
     }
     let tmp = Temporaria::nova(&privada)?;
@@ -197,7 +212,20 @@ pub(super) fn enviar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<us
         .unwrap_or_default();
     let lotes = em_ordem(nomes);
     let mut conferidos = 0;
-    for (_, ate, nome) in lotes {
+    let dispositivo = config::ler(conn, "dispositivo_id")?.unwrap_or_default();
+    let mut ultimo = ler_seq(conn, CONFERIDO_ATE)?.max(ler_seq(conn, LOTE_INICIO)?).unwrap_or(0);
+    for (de, ate, nome) in lotes {
+        // Trechos só de outros caixas não geram arquivo. Nunca considerar uma alteração
+        // própria protegida só porque chegou um lote posterior.
+        if de > ultimo.saturating_add(1)
+            && conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM alteracao WHERE dispositivo = ?1 AND seq > ?2 AND seq < ?3)",
+                params![dispositivo, ultimo, de],
+                |l| l.get::<_, bool>(0),
+            )?
+        {
+            return Err(Erro::validacao("Falta uma parte da cópia deste computador. O envio vai aguardar essa parte."));
+        }
         let local = pasta.join(&nome);
         let daqui = tamanho_e_md5(&local.display().to_string())?;
         let destino = format!("{remota}/{nome}");
@@ -212,8 +240,9 @@ pub(super) fn enviar_lotes(conn: &Connection, caminho_db: &Path) -> Resultado<us
             ));
         }
         // B3 da R1 da 008: só sobe (um lote velho que sobrou na pasta não faz o conferido voltar).
-        if ler_seq(conn, CONFERIDO_ATE)?.is_none_or(|c| ate > c) {
+        if ate > ultimo {
             config::gravar(conn, CONFERIDO_ATE, &ate.to_string())?;
+            ultimo = ate;
         }
         config::gravar(conn, CONFERIDO_QUANDO, &tempo::agora())?;
         // Conferido no Drive: a cópia local do lote sai (o Drive é o cofre).
@@ -487,6 +516,64 @@ mod testes {
         let _ = std::fs::remove_dir_all(&pasta);
     }
 
+    #[test]
+    fn dad03_outro_destino_nao_abandona_a_fila() {
+        let _trava = super::super::testes::um_por_vez();
+        let (b, caminho, _) = loja_de_teste("dad03-pasta");
+        partida(&b.conn).unwrap();
+        crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", false).unwrap();
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 1);
+        let original = pasta_local_dos_lotes(&b.conn, &caminho).unwrap();
+        let outro = caminho.parent().unwrap().join("outra-pasta");
+        std::fs::create_dir_all(&outro).unwrap();
+        config::gravar(&b.conn, "backup_pasta", &outro.display().to_string()).unwrap();
+        assert_eq!(pasta_local_dos_lotes(&b.conn, &caminho).unwrap(), original);
+        assert_eq!(std::fs::read_dir(original).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn dad03_refaz_pendencias_da_fila_anterior() {
+        let _trava = super::super::testes::um_por_vez();
+        let (b, caminho, _) = loja_de_teste("dad03-anterior");
+        let inicio = partida(&b.conn).unwrap();
+        crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", false).unwrap();
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 1);
+        let pasta = pasta_local_dos_lotes(&b.conn, &caminho).unwrap();
+        let anterior = caminho.parent().unwrap().join("fila-em-outro-disco");
+        std::fs::rename(&pasta, &anterior).unwrap();
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 1);
+        let ate = ler_seq(&b.conn, GERADO_ATE).unwrap().unwrap();
+        assert!(pasta.join(nome_do_lote(inicio + 1, ate)).is_file());
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 0);
+        assert_eq!(ler_seq(&b.conn, CONFERIDO_ATE).unwrap(), None);
+    }
+
+    #[test]
+    fn dad03_falta_um_lote_proprio() {
+        let _trava = super::super::testes::um_por_vez();
+        if !super::super::testes::rclone_para_teste() {
+            return;
+        }
+        let (b, caminho, nuvem) = loja_de_teste("dad03-fila");
+        let _remoto = super::super::testes::ambiente("RUSTINHO_REMOTO", nuvem.display().to_string());
+        partida(&b.conn).unwrap();
+        crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", false).unwrap();
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 1);
+        let pasta = pasta_local_dos_lotes(&b.conn, &caminho).unwrap();
+        let primeiro = std::fs::read_dir(&pasta).unwrap().next().unwrap().unwrap().path();
+        let reserva = caminho.parent().unwrap().join("reserva");
+        std::fs::rename(&primeiro, &reserva).unwrap();
+        alteracao_de_outro(&b.conn, "outro-1");
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 0);
+        crate::usuarios::criar(&b.conn, &b.dispositivo, "Caio", "3333", false).unwrap();
+        assert_eq!(gerar_lotes(&b.conn, &caminho).unwrap(), 1);
+        assert!(enviar_lotes(&b.conn, &caminho).is_err());
+        assert_eq!(ler_seq(&b.conn, CONFERIDO_ATE).unwrap(), None);
+        std::fs::rename(&reserva, &primeiro).unwrap();
+        assert_eq!(enviar_lotes(&b.conn, &caminho).unwrap(), 2);
+        assert_eq!(ler_seq(&b.conn, CONFERIDO_ATE).unwrap(), ler_seq(&b.conn, GERADO_ATE).unwrap());
+    }
+
     /// E7-2: o lote leva só as alterações deste computador, começa no fim do registro da primeira volta e anda.
     #[test]
     fn e7_2_lote_leva_so_as_alteracoes_deste_computador() {
@@ -529,9 +616,10 @@ mod testes {
         partida(&b.conn).unwrap();
         crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia", "2222", false).unwrap();
         let pasta = pasta_local_dos_lotes(&b.conn, &caminho).unwrap();
-        assert!(pasta.starts_with(&destino), "a pasta dos lotes fica no destino: {}", pasta.display());
-        std::fs::create_dir_all(&pasta).unwrap();
-        let velho = pasta.join(".0000000000000001-0000000000000002.rbl.json");
+        assert!(pasta.starts_with(&privada) && !pasta.starts_with(&destino));
+        let antiga = destino.join("lotes").join(&b.dispositivo);
+        std::fs::create_dir_all(&antiga).unwrap();
+        let velho = antiga.join(".0000000000000001-0000000000000002.rbl.json");
         std::fs::write(&velho, "{\"nome\":\"Velho\"}").unwrap();
         // Queda logo depois de gravar o aberto.
         super::super::limites_de_teste::QUEDA_NO_LOTE.with(|c| c.set(true));
@@ -965,7 +1053,7 @@ mod testes {
         let ids: Vec<String> = crate::avisos::do_dia(&b.conn).unwrap().into_iter().map(|a| a.id).collect();
         assert!(!ids.iter().any(|i| i == "backup_protecao"), "{ids:?}");
         let e = super::super::restaurar_por(&mut b.conn, Some(&caminho), "x.rbk", true, "1111", None).unwrap_err();
-        assert!(e.to_string().contains("volta na versão 0.9.20"), "{e}");
+        assert!(e.to_string().contains("está indisponível nesta Beta"), "{e}");
         let _ = std::fs::remove_dir_all(caminho.parent().unwrap());
     }
 

@@ -12,6 +12,9 @@ use crate::erro::{Erro, Resultado};
 use crate::tempo::{dias_entre, iso, ler_iso, mais_meses};
 use crate::{auditoria, fiscal, numeros, tempo, texto};
 
+mod conferencia;
+use crate::dados::baixas::{self, movimento};
+
 /// Máximo de cheques de uma vez.
 pub const MAX_CHEQUES: i64 = 12;
 
@@ -47,8 +50,8 @@ fn seguinte(numero: &str, passos: i64) -> String {
     if passos == 0 || numero.is_empty() || !numero.chars().all(|c| c.is_ascii_digit()) {
         return numero.to_string();
     }
-    match numero.parse::<u64>() {
-        Ok(n) => format!("{:0largura$}", n + passos as u64, largura = numero.len()),
+    match numero.parse::<u128>() {
+        Ok(n) => format!("{:0largura$}", n + passos as u128, largura = numero.len()),
         Err(_) => numero.to_string(),
     }
 }
@@ -61,6 +64,9 @@ pub fn previa(conn: &Connection, valor: i64, e: &ChequesEntrada) -> Resultado<Ve
     }
     if valor <= 0 {
         return Ok(vec![]);
+    }
+    if valor < n {
+        return Err(Erro::campo("chequeQuantidade", "Use menos cheques. Cada um precisa ter pelo menos um centavo."));
     }
     let hoje = fiscal::hoje(conn)?;
     let primeiro = fiscal::ler_data(&e.primeiro_bom_para).map_err(|m| Erro::campo("chequeBomPara", m))?.unwrap_or(hoje);
@@ -148,10 +154,19 @@ pub fn cancelar_de(conn: &Connection, usuario_id: &str, coluna: &str, id: &str) 
         )
         .optional()?;
     if let Some((numero, situacao)) = fora {
+        if situacao == "entregue" {
+            return Err(Erro::validacao(format!(
+                "O cheque nº {numero} já voltou ao cliente. Desfaça a devolução das peças antes."
+            )));
+        }
         return Err(Erro::validacao(format!(
             "O cheque nº {numero} já foi {}. Desfaça isso no Financeiro (Cheques) antes.",
             nome_situacao(&situacao).to_lowercase()
         )));
+    }
+    let mut cheques = conn.prepare(&format!("SELECT id FROM cheque WHERE {coluna}=?1 AND situacao='carteira'"))?;
+    for cheque in cheques.query_map([id], |l| l.get::<_, String>(0))? {
+        conferencia::exigir_escolha(conn, &cheque?)?;
     }
     conn.execute(
         &format!("UPDATE cheque SET situacao = 'cancelado', situacao_em = ?2, situacao_por = ?3 WHERE {coluna} = ?1 AND situacao = 'carteira'"),
@@ -166,6 +181,7 @@ pub fn nome_situacao(s: &str) -> &'static str {
         "depositado" => "Depositado",
         "devolvido" => "Devolvido",
         "repassado" => "Repassado",
+        "entregue" => "Entregue ao cliente",
         "cancelado" => "Cancelado",
         _ => "",
     }
@@ -333,36 +349,6 @@ fn dados(conn: &Connection, id: &str) -> Resultado<Dados> {
     .ok_or_else(|| Erro::NaoEncontrado("Cheque".into()))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn movimento(
-    conn: &Connection,
-    dispositivo: &str,
-    usuario_id: &str,
-    conta: &str,
-    valor: i64,
-    tipo: &str,
-    descricao: &str,
-    cheque_id: &str,
-) -> Resultado<()> {
-    conn.execute(
-        "INSERT INTO movimento_conta (id, conta_id, data, valor, tipo, descricao, origem_id, usuario_id, criado_em, dispositivo)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            tempo::novo_id(),
-            conta,
-            fiscal::hoje(conn)?,
-            valor,
-            tipo,
-            descricao,
-            cheque_id,
-            usuario_id,
-            tempo::agora(),
-            dispositivo
-        ],
-    )?;
-    Ok(())
-}
-
 fn mudar(
     conn: &Connection,
     usuario_id: &str,
@@ -373,8 +359,11 @@ fn mudar(
 ) -> Resultado<()> {
     conn.execute(
         "UPDATE cheque SET situacao = ?2, situacao_em = ?3, situacao_por = ?4, conta_loja_id = ?5,
-                observacoes = COALESCE(?6, observacoes) WHERE id = ?1",
-        params![id, situacao, tempo::agora(), usuario_id, conta, observacoes],
+                observacoes = COALESCE(?6, observacoes),
+                retorno_carteira = CASE WHEN situacao='devolvido' THEN ?7
+                    WHEN ?2='devolvido' AND retorno_carteira='' THEN id ELSE retorno_carteira END
+          WHERE id = ?1",
+        params![id, situacao, tempo::agora(), usuario_id, conta, observacoes, tempo::novo_id()],
     )?;
     Ok(())
 }
@@ -402,6 +391,7 @@ pub fn depositar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &st
     if d.situacao != "carteira" {
         return Err(Erro::validacao("Só dá para depositar cheque em carteira."));
     }
+    conferencia::exigir_escolha(conn, id)?;
     exigir_venda_valendo(conn, id)?;
     let ativa: Option<bool> =
         conn.query_row("SELECT ativo FROM conta_loja WHERE id = ?1", [conta], |l| l.get(0)).optional()?;
@@ -438,12 +428,20 @@ pub fn repassar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if d.situacao != "carteira" {
         return Err(Erro::validacao("Só dá para repassar cheque em carteira."));
     }
+    conferencia::exigir_escolha(conn, id)?;
     exigir_venda_valendo(conn, id)?;
     let para_quem = texto::limpar(para_quem);
     if para_quem.is_empty() {
         return Err(Erro::campo("motivo", "Diga para quem foi o cheque."));
     }
-    mudar(conn, usuario_id, id, "repassado", None, Some(&format!("Repassado para {para_quem}")))?;
+    let sessao = crate::caixa::sessao_para_receber(conn, dispositivo)?.map(|s| s.id);
+    let uso = tempo::novo_id();
+    conn.execute(
+        "UPDATE cheque SET situacao='repassado',situacao_em=?2,situacao_por=?3,conta_loja_id=NULL,
+                observacoes=?4,sessao_repasse=?5,caixa_repasse=?6,uso_repasse=?7 WHERE id=?1",
+        params![id, tempo::agora(), usuario_id, format!("Repassado para {para_quem}"), sessao, dispositivo, uso],
+    )?;
+    crate::dados::baixas::registrar_repasse(conn, id)?;
     auditoria::registrar(
         conn,
         dispositivo,
@@ -453,6 +451,15 @@ pub fn repassar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
         id,
         &[format!("Cheque nº {} para {para_quem}", d.numero)],
     )?;
+    Ok(())
+}
+
+fn conferir_conta_do_cheque(conn: &Connection, id: &str) -> Resultado<()> {
+    let inativa: Option<String> =
+        conn.query_row("SELECT nome FROM conta_loja WHERE id=?1 AND ativo=0", [id], |l| l.get(0)).optional()?;
+    if let Some(nome) = inativa {
+        return Err(Erro::validacao(format!("Reative a conta {nome} antes de movimentar o cheque.")));
+    }
     Ok(())
 }
 
@@ -471,6 +478,7 @@ pub fn devolver(
     if d.situacao != "carteira" && d.situacao != "depositado" {
         return Err(Erro::validacao("Este cheque não está em carteira nem depositado."));
     }
+    conferencia::exigir_escolha(conn, id)?;
     exigir_venda_valendo(conn, id)?;
     let motivo = texto::limpar(motivo);
     if motivo.is_empty() {
@@ -478,6 +486,7 @@ pub fn devolver(
     }
     if d.situacao == "depositado" {
         if let Some(conta) = &d.conta_loja_id {
+            conferir_conta_do_cheque(conn, conta)?;
             movimento(
                 conn,
                 dispositivo,
@@ -495,7 +504,12 @@ pub fn devolver(
             .cliente_id
             .clone()
             .ok_or_else(|| Erro::validacao("O cheque não tem cliente; não dá para lançar como dívida."))?;
-        crediario::lancar(
+        // O mesmo cheque em dois caixas gera a mesma dívida. Desfazer abre um novo ciclo.
+        let ciclo: String =
+            conn.query_row("SELECT COALESCE(NULLIF(retorno_carteira,''),id) FROM cheque WHERE id=?1", [id], |l| {
+                l.get(0)
+            })?;
+        crediario::lancar_com_id(
             conn,
             dispositivo,
             usuario_id,
@@ -506,6 +520,7 @@ pub fn devolver(
                 parcelas: 1,
                 primeiro_vencimento: fiscal::data_br(&fiscal::hoje(conn)?),
             },
+            Some(&format!("cheque:{id}:{ciclo}")),
         )?;
     }
     mudar(conn, usuario_id, id, "devolvido", d.conta_loja_id.as_deref(), Some(&format!("Devolvido: {motivo}")))?;
@@ -526,26 +541,65 @@ pub fn devolvido(conn: &Connection, id: &str) -> Resultado<bool> {
     Ok(dados(conn, id)?.situacao == "devolvido")
 }
 
+// O fechamento registra os estornos que a gaveta conhecia naquele momento.
+// O repasse que não prevaleceu na troca pode ter vindo de outra gaveta.
+fn registrar_estorno_simples(
+    c: &Connection,
+    id: &str,
+    origem: &str,
+    quando: &str,
+    sessao: Option<&str>,
+    agora: &str,
+    escolha: Option<&str>,
+) -> Resultado<()> {
+    c.execute(
+        "INSERT INTO repasse_desfeito(id,cheque_id,valor,repassado_em,desfeito_em,aguarda_fechamento,escolha_deposito_id)
+         SELECT id || ':' || retorno_carteira || ':' || ?2,id,valor,?3,?5,
+                CASE WHEN date(?3,'localtime') = date(?5,'localtime') THEN ?4 END,?6
+           FROM cheque WHERE id=?1 AND (date(?3,'localtime') < date(?5,'localtime') OR ?4 IS NOT NULL)",
+        params![id, origem, quando, sessao, agora, escolha],
+    )?;
+    Ok(())
+}
+
 /// Volta para a carteira (depositou ou repassou por engano). Num cheque devolvido, desfaz a devolução (R19).
 pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str) -> Resultado<()> {
     crate::sync::exigir_editavel(conn, "cheque", id)?;
+    conferencia::exigir_escolha(conn, id)?;
     let d = dados(conn, id)?;
+    if matches!(d.situacao.as_str(), "depositado" | "devolvido") {
+        if let Some(conta) = &d.conta_loja_id {
+            conferir_conta_do_cheque(conn, conta)?;
+        }
+    }
+    let agora = tempo::agora();
     match d.situacao.as_str() {
         "devolvido" => return desfazer_devolucao(conn, dispositivo, usuario_id, id, &d),
         "depositado" => {
-            conn.execute(
-                "UPDATE movimento_conta SET estornado_em = ?2, estornado_por = ?3, motivo_estorno = 'Depósito desfeito'
-                  WHERE origem_id = ?1 AND tipo = 'deposito_cheque' AND estornado_em IS NULL",
-                params![id, tempo::agora(), usuario_id],
-            )?;
+            crate::dados::baixas::estornar_deposito(conn, id, usuario_id)?;
         }
-        "repassado" => {}
+        "repassado" => {
+            crate::pagar::desfazer_repasse(conn, dispositivo, usuario_id, id)?;
+            let simples: Option<(String, String, Option<String>)> = conn
+                .query_row(
+                    "SELECT COALESCE(caixa_repasse,dispositivo),situacao_em,sessao_repasse FROM cheque
+                 WHERE id=?1 AND repasse_id IS NULL AND situacao_em IS NOT NULL",
+                    [id],
+                    |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+                )
+                .optional()?;
+            if let Some((origem, quando, sessao)) = simples {
+                registrar_estorno_simples(conn, id, &origem, &quando, sessao.as_deref(), &agora, None)?;
+            }
+            crate::dados::baixas::estornar_repasse(conn, id, &agora)?;
+        }
         _ => return Err(Erro::validacao("Só dá para desfazer depósito, repasse ou devolução.")),
     }
     conn.execute(
-        "UPDATE cheque SET situacao = 'carteira', situacao_em = ?2, situacao_por = ?3, conta_loja_id = NULL, observacoes = ''
+        "UPDATE cheque SET situacao = 'carteira', situacao_em = ?2, situacao_por = ?3, conta_loja_id = NULL, observacoes = '',
+            repasse_id=NULL,fornecedor_repasse=NULL,valor_aplicado=0,retorno_carteira=?4,sessao_repasse=NULL,caixa_repasse=NULL,uso_repasse=NULL
           WHERE id = ?1",
-        params![id, tempo::agora(), usuario_id],
+        params![id, agora, usuario_id, tempo::novo_id()],
     )?;
     auditoria::registrar(
         conn,
@@ -562,29 +616,20 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
 /// R19 (DP-18, decisão do proprietário de 25/11/2026: só o gerente desfaz a devolução de um cheque, com registro; a
 /// permissão é conferida no comando). Desfaz o que a devolução fez:
 /// - a saída da conta (`cheque_devolvido`), se o cheque estava depositado: o movimento é estornado;
-/// - a dívida lançada no Receber, se houve: é cancelada. A dívida não guarda o cheque: é a parcela sem venda, do
-///   cliente do cheque, com a descrição e o valor da devolução, lançada na mesma operação (até 2 segundos da
-///   devolução, pelo relógio do mesmo computador). Outro cheque igual (mesmo cliente, número e valor) devolvido nesses
-///   mesmos segundos, com dívida em aberto, deixaria a dívida sem dono certo: aí nada é desfeito, e a mensagem manda
-///   cancelar a dívida à mão no Receber e desfazer de novo (B1 da revisão R1; B3 da R2). Se a dívida já tem
-///   pagamento, nada é desfeito: o recebimento é estornado antes;
+/// - só a dívida deste ciclo, se não recebeu nenhum pagamento. Data e descrição servem para avisar
+///   sobre cheques iguais ou antigos, nunca para cancelar um lançamento feito à mão;
 /// - a situação: volta a "depositado" (na mesma conta) ou a "carteira".
 fn desfazer_devolucao(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str, d: &Dados) -> Resultado<()> {
     let descricao = format!("Cheque nº {} devolvido", d.numero);
-    let divida: Option<(String, i64)> = match &d.cliente_id {
-        None => None,
-        Some(cliente) => conn
-            .query_row(
-                "SELECT s.id, s.pago FROM conta_receber_saldo s, cheque ch
-                  WHERE ch.id = ?1 AND s.cliente_id = ?2 AND s.venda_id IS NULL AND s.cancelado_em IS NULL
-                    AND s.descricao = ?3 AND s.valor = ?4
-                    AND ABS(julianday(s.criado_em) - julianday(ch.situacao_em)) * 86400 <= 2
-                  ORDER BY ABS(julianday(s.criado_em) - julianday(ch.situacao_em)) LIMIT 1",
-                params![id, cliente, descricao, d.valor],
-                |l| Ok((l.get(0)?, l.get(1)?)),
-            )
-            .optional()?,
-    };
+    let divida: Option<(String, i64)> = conn
+        .query_row(
+            "SELECT s.id,s.pago FROM cheque ch JOIN conta_receber_saldo s
+            ON s.id='cheque:'||ch.id||':'||ch.retorno_carteira||':1'
+          WHERE ch.id=?1 AND s.cliente_id=ch.cliente_id AND s.cancelado_em IS NULL",
+            [id],
+            |l| Ok((l.get(0)?, l.get(1)?)),
+        )
+        .optional()?;
     let gemeos: i64 = conn.query_row(
         "SELECT COUNT(*) FROM cheque o, cheque ch
           WHERE ch.id = ?1 AND o.id <> ch.id AND o.situacao = 'devolvido' AND o.cliente_id IS ch.cliente_id
@@ -593,8 +638,16 @@ fn desfazer_devolucao(conn: &Connection, dispositivo: &str, usuario_id: &str, id
         [id],
         |l| l.get(0),
     )?;
-    // B3 da revisão R2: só é ambíguo enquanto houver dívida em aberto que pode ser de qualquer um dos dois.
-    if gemeos > 0 && divida.is_some() {
+    let (antigo, parecida): (bool, bool) = conn.query_row(
+        "SELECT ch.retorno_carteira='', EXISTS(
+            SELECT 1 FROM conta_receber s WHERE s.cliente_id=ch.cliente_id AND s.venda_id IS NULL
+              AND s.cancelado_em IS NULL AND s.descricao=?2 AND s.valor=ch.valor
+              AND ABS(julianday(s.criado_em)-julianday(ch.situacao_em))*86400<=2)
+           FROM cheque ch WHERE ch.id=?1",
+        params![id, descricao],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?;
+    if gemeos > 0 && (parecida || divida.is_some()) {
         return Err(Erro::validacao(format!(
             "Há outro cheque nº {} de R$ {} do mesmo cliente devolvido no mesmo instante: o Rustinho não sabe qual \
              dívida do Receber é deste. Nada foi feito. Cancele no Receber a dívida destes cheques (\"Cheque nº {} \
@@ -604,6 +657,9 @@ fn desfazer_devolucao(conn: &Connection, dispositivo: &str, usuario_id: &str, id
             d.numero
         )));
     }
+    if antigo && parecida {
+        return Err(Erro::validacao("Confira a dívida deste cheque antigo no Receber antes de desfazer a devolução."));
+    }
     if let Some((_, pago)) = &divida {
         if *pago > 0 {
             return Err(Erro::validacao(format!(
@@ -612,11 +668,7 @@ fn desfazer_devolucao(conn: &Connection, dispositivo: &str, usuario_id: &str, id
             )));
         }
     }
-    let estornados = conn.execute(
-        "UPDATE movimento_conta SET estornado_em = ?2, estornado_por = ?3, motivo_estorno = 'Devolução desfeita'
-          WHERE origem_id = ?1 AND tipo = 'cheque_devolvido' AND estornado_em IS NULL",
-        params![id, tempo::agora(), usuario_id],
-    )?;
+    let estornados = crate::dados::baixas::estornar_devolucao(conn, id, usuario_id)?;
     let mut detalhes = vec![format!("Devolução do cheque nº {} desfeita", d.numero)];
     if let Some((conta, _)) = &divida {
         crediario::cancelar_conta(
@@ -685,6 +737,31 @@ pub fn calcular_cheques(conn: &Connection, valor: i64, e: &ChequesEntrada) -> Re
 
 pub use comandos::COMANDOS;
 
+pub(crate) fn entregar_na_devolucao(
+    conn: &Connection,
+    cheque: &str,
+    id: &str,
+    usuario_id: &str,
+    agora: &str,
+) -> Resultado<()> {
+    crate::sync::exigir_editavel(conn, "cheque", cheque)?;
+    conferencia::exigir_escolha(conn, cheque)?;
+    if conn.execute("UPDATE cheque SET situacao='entregue', situacao_em=?2, situacao_por=?3, devolucao_id=?4 WHERE id=?1 AND situacao='carteira'",
+        params![cheque, agora, usuario_id, id])? != 1 {
+        return Err(Erro::validacao("Confira a carteira de cheques antes de continuar."));
+    }
+    Ok(())
+}
+
+pub(crate) fn recolher_da_devolucao(conn: &Connection, id: &str, usuario_id: &str, agora: &str) -> Resultado<()> {
+    conn.execute(
+        "UPDATE cheque SET situacao='carteira', devolucao_id=NULL, situacao_em=?2, situacao_por=?3, retorno_carteira=?4
+        WHERE devolucao_id=?1 AND situacao='entregue'",
+        params![id, agora, usuario_id, tempo::novo_id()],
+    )?;
+    Ok(())
+}
+
 /// Os comandos dos cheques (etapa 3 da modularização: vieram do `match` do
 /// `api.rs` sem mudar nome, entrada, resposta nem permissão).
 mod comandos {
@@ -705,6 +782,9 @@ mod comandos {
     ];
 
     fn cheques_painel(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        if let Some(id) = dados.get("conferirId").and_then(Value::as_str) {
+            return super::conferencia::previa(p.conn, id);
+        }
         let d: Filtro = ler(dados)?;
         Ok(json!(cheques::painel(p.conn, &d.texto, &d.quais)?))
     }
@@ -726,9 +806,38 @@ mod comandos {
     }
 
     fn cheque_repassar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "cheque_repassar", &dados)?;
         let d: ChequeAcao = ler(dados)?;
-        let tx = p.conn.transaction()?;
-        cheques::repassar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
+        p.acesso.exigir(&tx, "financeiro")?;
+        if d.contas.is_empty() && d.fornecedor_id.is_empty() {
+            cheques::repassar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
+        } else {
+            if d.contas.is_empty() || d.fornecedor_id.is_empty() {
+                return Err(crate::erro::Erro::campo("contas", "Selecione as contas de um fornecedor."));
+            }
+            let nome: String =
+                tx.query_row("SELECT COALESCE((SELECT nome FROM pessoa WHERE id=?1),'')", [&d.fornecedor_id], |l| {
+                    l.get(0)
+                })?;
+            let ch = cheques::dados(&tx, &d.id)?;
+            cheques::repassar(&tx, p.disp, p.usuario_id, &d.id, &nome)?;
+            let repasse: String = tx.query_row("SELECT uso_repasse FROM cheque WHERE id=?1", [&d.id], |r| r.get(0))?;
+            let aplicado = crate::pagar::aplicar_repasse(
+                &tx,
+                p.disp,
+                p.usuario_id,
+                &repasse,
+                &d.fornecedor_id,
+                (&ch.numero, ch.valor),
+                &d.contas,
+            )?;
+            tx.execute(
+                "UPDATE cheque SET repasse_id=?2,fornecedor_repasse=?3,valor_aplicado=?4 WHERE id=?1",
+                rusqlite::params![d.id, repasse, d.fornecedor_id, aplicado],
+            )?;
+            crate::dados::baixas::vincular_fornecedor(&tx, &repasse, &d.fornecedor_id, aplicado)?;
+        }
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
@@ -736,8 +845,9 @@ mod comandos {
     }
 
     fn cheque_devolver(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: ChequeAcao = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "cheque_devolver", &dados)?;
+        let d: ChequeAcao = ler(dados)?;
         cheques::devolver(&tx, p.disp, p.usuario_id, &d.id, &d.motivo, d.divida)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -747,12 +857,19 @@ mod comandos {
 
     fn cheque_desfazer(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: ChequeAcao = ler(dados)?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        p.acesso.exigir(&tx, "estornar")?;
         // R19 (DP-18): desfazer a devolução é sempre do gerente, mesmo com "estornar" liberado na pílula Gerente.
-        if cheques::devolvido(p.conn, &d.id)? {
-            p.exigir("cheque_devolucao")?;
+        if cheques::devolvido(&tx, &d.id)? {
+            p.acesso.exigir(&tx, "cheque_devolucao")?;
         }
-        let tx = p.conn.transaction()?;
-        cheques::desfazer(&tx, p.disp, p.usuario_id, &d.id)?;
+        if !d.manter_uso.is_empty() || !d.versao.is_empty() || d.confirmado {
+            p.acesso.exigir(&tx, "financeiro")?;
+            p.acesso.exigir(&tx, "cheque_conferencia")?;
+            super::conferencia::acertar(&tx, p.disp, p.usuario_id, &d.id, &d.manter_uso, &d.versao, d.confirmado)?;
+        } else {
+            cheques::desfazer(&tx, p.disp, p.usuario_id, &d.id)?;
+        }
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
@@ -763,6 +880,11 @@ mod comandos {
     #[serde(default, rename_all = "camelCase")]
     struct ChequeAcao {
         id: String,
+        manter_uso: String,
+        versao: String,
+        confirmado: bool,
+        fornecedor_id: String,
+        contas: Vec<crate::pagar::ContaRepasse>,
         conta: String,
         motivo: String,
         divida: bool,

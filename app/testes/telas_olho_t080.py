@@ -13,7 +13,7 @@ AMOLED e o Planeta Roxo), na janela larga e na estreita, e confere:
   O1  o olho fica na linha dos botões da tela (dentro de acoesDoTopo), logo à esquerda da Etiqueta, na mesma altura;
   O2  é só o ícone: estreito (≤ 60 px) e sem texto à vista ("Mostrar valores"/"Ocultar valores" só como nome acessível);
   O3  olho fechado: pílula escura; sem o título "Preço de revenda"; o valor (100,00) continua;
-  O4  um clique abre: o nome passa a "Esconder valores", a pílula fica clara e o título "Preço de revenda" volta;
+  O4  um clique abre: o nome passa a "Esconder valores", a pílula fica clara e o título "Revenda" volta (o nome dele na ficha pelo PDF, 30/12);
   O5  na tela de vender o olho também fica na linha dos botões (acoesDoTopo);
   O6  nenhum TypeError/ReferenceError no registro.
 
@@ -162,8 +162,8 @@ def conferir_peca(res, rr, T, rotulo, modo):
     res.conferir(T + f"O3 [{rotulo}] olho fechado: pílula do tema, nome \"Mostrar valores\"",
                  perto(escura, cor_oculto) and "Mostrar valores" in textos,
                  f"cor {hexa(escura)} (esperada perto de {hexa(cor_oculto)}), foto {foto}")
-    res.conferir(T + f"O3 [{rotulo}] olho fechado: sem o título \"Preço de revenda\"; o valor 100,00 fica",
-                 "Preço de revenda" not in textos and any("100,00" in s for s in textos), f"foto {foto}")
+    res.conferir(T + f"O3 [{rotulo}] olho fechado: sem o título \"Revenda\"; o valor 100,00 fica",
+                 "Revenda" not in textos and "Preço de revenda" not in textos and any("100,00" in s for s in textos), f"foto {foto}")
     rr.clicar_em(olho)
     t = esperar(rr, lambda t: any(s == "Esconder valores" for _, _, s in t), 5)
     time.sleep(0.4)  # a cor da pílula anima em 120 ms
@@ -173,8 +173,8 @@ def conferir_peca(res, rr, T, rotulo, modo):
     textos = [s for _, _, s in t]
     aberto = g.get("olho", olho)
     clara = cor_da_pilula(foto, rr, aberto)
-    res.conferir(T + f"O4 [{rotulo}] um clique abre: nome \"Esconder valores\", pílula do tema, \"Preço de revenda\" volta",
-                 "Esconder valores" in textos and perto(clara, cor_visto) and "Preço de revenda" in textos,
+    res.conferir(T + f"O4 [{rotulo}] um clique abre: nome \"Esconder valores\", pílula do tema, \"Revenda\" volta",
+                 "Esconder valores" in textos and perto(clara, cor_visto) and "Revenda" in textos,
                  f"cor {hexa(clara)} (esperada perto de {hexa(cor_visto)}), foto {foto}")
     rr.clicar_em(aberto)
     esperar(rr, lambda t: any(s == "Mostrar valores" for _, _, s in t), 5)

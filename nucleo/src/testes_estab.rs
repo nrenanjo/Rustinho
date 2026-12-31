@@ -123,6 +123,122 @@ fn cursor_do_outro(db: &Path) -> i64 {
     numero(db, "SELECT cursor FROM sync_par WHERE dispositivo = 'outro'")
 }
 
+#[test]
+fn ser06_copia_de_outra_loja_nao_e_valida_para_conferir_nem_restaurar() {
+    let _vez = backup::testes::um_por_vez();
+    let a = loja("ser06-a");
+    let b = loja("ser06-b");
+    let mut s = crate::Servico::abrir_para_teste(&a.db, false).unwrap();
+    ok(&mut s, "entrar", json!({"id":a.ana,"senha":"12345678"}));
+    for cmd in ["backup_restaurar", "backup_conferir"] {
+        for senha in ["errada", "12345678"] {
+            let r = chamar(&mut s, cmd, json!({"arquivo":b.backup,"nuvem":false,"senha":senha}));
+            assert_eq!(r["ok"], false);
+            assert_eq!(r["erro"], backup::TEXTO_COPIA_DE_OUTRA_LOJA);
+            assert_eq!(crate::usuarios::falhas(&s.banco_para_teste().conn, "backup").unwrap(), None);
+        }
+    }
+    assert_eq!(restauracoes_na_auditoria(&a.db), 0);
+    ok(&mut s, "backup_conferir", json!({"arquivo":a.backup,"senha":"12345678"}));
+}
+
+#[test]
+fn ser02_registro_ilegivel_nao_da_acesso_nem_troca_o_banco_na_conferencia() {
+    use crate::troca::protocolo4::guardado;
+    let _vez = backup::testes::um_por_vez();
+    let l = loja("ser02-registro");
+    let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+    let entrada = json!({"id":l.ana,"senha":"12345678"});
+    ok(&mut s, "entrar", entrada.clone());
+    let pedido = json!({"arquivo":l.backup,"nuvem":false,"senha":"12345678"});
+    let antes = ok(&mut s, "backup_conferir", pedido.clone());
+    assert!(antes.get("avisoLoja").is_none());
+    let c = &s.banco_para_teste().conn;
+    crate::dados::excecao::com_excecao(c, || Ok(c.execute("UPDATE loja_raiz SET json = 'x'", [])?)).unwrap();
+    let conferida = ok(&mut s, "backup_conferir", pedido.clone());
+    assert!(conferida["avisoLoja"].as_str().is_some_and(|m| m.contains("não foi possível confirmar se é desta loja")));
+    assert_eq!(conferida["loja"], antes["loja"]);
+    assert!(guardado::raiz(&s.banco_para_teste().conn).is_err());
+    drop(s);
+    let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+    let r = chamar(&mut s, "entrar", entrada);
+    assert_eq!(r["ok"], false);
+    assert_eq!(r["campo"], guardado::CAMPO_REGISTRO_DA_LOJA_ILEGIVEL, "{r}");
+    for cmd in ["backup_conferir", "backup_restaurar", "inicio_restaurar"] {
+        let r = chamar(&mut s, cmd, pedido.clone());
+        assert_eq!(r["ok"], false, "{cmd}");
+    }
+    assert_eq!(restauracoes_na_auditoria(&l.db), 0);
+    assert!(tem_peca(&l.db, "Depois do backup"));
+}
+
+#[test]
+fn ser02_restaurar_e_conferir_compartilham_a_espera_entre_aberturas() {
+    let _vez = backup::testes::um_por_vez();
+    let l = loja("ser02");
+    let entrar = || {
+        let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+        ok(&mut s, "entrar", json!({"id": l.ana, "senha": "12345678"}));
+        s
+    };
+    let pedido = |senha: &str| json!({"arquivo": l.backup, "nuvem": false, "senha": senha});
+    let mut s = entrar();
+    let vazio = chamar(&mut s, "backup_restaurar", pedido(""));
+    assert_eq!(vazio["campo"], "senha");
+    let outro_erro = chamar(&mut s, "backup_conferir", json!({"arquivo": l.pasta.join("ausente"),"senha":"teste"}));
+    assert_eq!(outro_erro["ok"], false);
+    for cmd in ["backup_conferir", "backup_restaurar", "backup_restaurar", "backup_conferir", "backup_restaurar"] {
+        let r = chamar(&mut s, cmd, pedido("incorreta-ser02"));
+        assert_eq!(r["campo"], "senha", "{cmd}: {r}");
+        assert!(!r.to_string().contains("Muitas senhas erradas"), "{r}");
+    }
+    drop(s);
+    let mut s = entrar();
+    for cmd in ["backup_conferir", "backup_restaurar"] {
+        let r = chamar(&mut s, cmd, pedido("12345678"));
+        assert!(r.to_string().contains("Muitas senhas erradas"), "{cmd}: {r}");
+    }
+    assert!(tem_peca(&l.db, "Depois do backup"));
+    assert_eq!(restauracoes_na_auditoria(&l.db), 0);
+    assert_eq!(numero(&l.db, "SELECT count(*) FROM auditoria WHERE acao='gerente.senha_errada'"), 5);
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(crate::usuarios::falhas(c, "gerente").unwrap(), None);
+    c.execute("UPDATE entrada_falha SET ultima=ultima-31 WHERE usuario_id='backup'", []).unwrap();
+    ok(&mut s, "backup_conferir", pedido("12345678"));
+    assert_eq!(crate::usuarios::falhas(&s.banco_para_teste().conn, "backup").unwrap(), None);
+    let r = chamar(&mut s, "backup_restaurar", pedido("incorreta-ser02"));
+    assert_eq!(r["campo"], "senha");
+    ok(&mut s, "backup_restaurar", pedido("12345678"));
+    assert_eq!(restauracoes_na_auditoria(&l.db), 1);
+}
+
+#[test]
+fn mor05_conferir_copia_so_com_autorizacao_nao_libera_restauracao() {
+    let l = loja("mor05-conferir");
+    let mut s = crate::Servico::abrir_para_teste(&l.db, false).unwrap();
+    let c = &s.banco_para_teste().conn;
+    let bia = crate::usuarios::criar(c, "disp", "Bia", "caixa-teste", true).unwrap().id;
+    ok(&mut s, "entrar", json!({"id":bia,"senha":"caixa-teste"}));
+    let conferir = json!({"arquivo":l.backup,"senha":"12345678"});
+    let restaurar = json!({"arquivo":l.pasta.join("inexistente.rustinho"),"nuvem":false});
+    let negada = |s: &mut crate::Servico, cmd: &str, d: &Value| {
+        let r = chamar(s, cmd, d.clone());
+        assert_eq!(r["ok"], false, "{cmd}: {r}");
+        assert_eq!(r["campo"], "gerente", "{cmd}: {r}");
+    };
+    negada(&mut s, "backup_conferir", &conferir);
+    negada(&mut s, "backup_restaurar", &restaurar);
+    ok(&mut s, "gerente_liberar", json!({"acao":"backup","senha":"12345678"}));
+    ok(&mut s, "backup_conferir", conferir.clone());
+    negada(&mut s, "backup_restaurar", &restaurar);
+    ok(&mut s, "gerente_encerrar", json!({"acoes":["backup"]}));
+    negada(&mut s, "backup_conferir", &conferir);
+    drop(s);
+    assert!(tem_peca(&l.db, "Depois do backup"));
+    assert_eq!(restauracoes_na_auditoria(&l.db), 0);
+    assert!(!marca(&l).exists());
+}
+
 fn marca(l: &Loja) -> PathBuf {
     backup::marca_da_restauracao(&l.db)
 }

@@ -59,31 +59,6 @@ def esperar(rr, cond, segundos=10.0):
         time.sleep(0.4)
 
 
-def abrir_rascunhos(rr, voltas=8):
-    """Abre a tela dos Rascunhos pela pílula do Início. A pílula é a última da grade: com o aviso da queda e o
-    alerta do encerramento, ela fica abaixo da parte visível da janela de teste (1280×760), e um clique na posição
-    dela cairia fora da janela (a37b, 14/12). Rola o Início com a roda do mouse até a pílula ficar visível e parada, e
-    só então clica (como o abrir_rascunhos do telas_dev1c_recuperacao.py)."""
-    antes = None
-    for _ in range(voltas):
-        _, _, _, altura = tema.janela_do_rustinho()
-        pos = [(x, y) for x, y, t in rr.textos() if t == "Rascunhos"]
-        if pos and 0 < pos[0][1] < altura - 20:
-            if pos[0] == antes:
-                px, py = rr.ponto(*pos[0])
-                base.xdo("mousemove", str(px), str(py), "click", "1")
-                return True
-            antes = pos[0]
-            time.sleep(0.4)
-            continue
-        antes = None
-        px, py = rr.ponto(640, 400)
-        base.xdo("mousemove", str(px), str(py))
-        base.xdo("click", "--repeat", "8", "--delay", "40", "5")
-        time.sleep(0.6)
-    return False
-
-
 def abertos(pasta):
     return banco(pasta, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'caixa' AND situacao = 'aberto'")[0][0]
 
@@ -122,7 +97,7 @@ def continuar_pelos_rascunhos(pasta, fotos, nome):
     rr = u.Rustinho(pasta, "TelaInicio", {}, fotos, nome)
     rr.entrar("Ana")
     esperar(rr, lambda tx: "Rascunhos" in tx)
-    if not abrir_rascunhos(rr):
+    if not rr.abrir_rascunhos():
         foto = rr.foto("-inicio")
         rr.fechar()
         raise Inconclusivo(f"a pílula Rascunhos não ficou visível para o clique ({nome}, foto {foto})")

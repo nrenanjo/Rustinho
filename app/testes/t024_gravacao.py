@@ -23,6 +23,12 @@ destino, depois `gravar_o_cartao`, fora da linha principal), no modo `rustinho -
 - G16: o cartão gravado é igual, ponto a ponto, ao desenhado na linha principal (`--teste-cartao-codigo`).
 - G17 (R2.8; M-62, M-P8a, M-R32a): em todas as gravações acima, o código e a matriz não saem na saída do programa nem em
   arquivo da pasta pessoal (HOME e XDG), e nada passa pela pasta temporária dele.
+- G18: uma chamada direta ao gravador, fora do processo que conferiu o cartão, é recusada.
+- G19 a G22: outro arquivo aparece entre a escolha e a escrita, inclusive no instante da troca.
+- G23: a verificação da sessão só retorna depois de entregar o cartão.
+- G24 e G25: pasta renomeada e recriada no instante da troca, com e sem arquivo anterior.
+- G26 a G31: mudança depois da última comparação, interrupção e recusa persistente da reversão.
+- G32 a G35: cópia concorrente da pasta com o arquivo oculto e falha real de limpeza.
 
 Uso:
     RUSTINHO_PROGRAMA=<rustinho do build de teste> RUSTINHO_T023_ENTRADA=<entrada.json do núcleo> \\
@@ -34,6 +40,7 @@ import json
 import os
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -77,12 +84,12 @@ def rodar(programa, entrada, destino, cwd, extra=None):
     return p.returncode, (p.stderr or "").strip()[-300:]
 
 
-def rodar_com_troca(programa, entrada, destino, cwd, sinais, trocar):
+def rodar_com_troca(programa, entrada, destino, cwd, sinais, trocar, pausa="RUSTINHO_TESTE_PRINT_PAUSA", extra=None):
     """Grava em `destino` e chama `trocar()` entre a conferência e a gravação. Devolve (saída ou None, detalhe); None
     é o programa que não parou no meio (a troca não foi feita ali e o caso não provaria nada)."""
     os.makedirs(sinais)
     p = subprocess.Popen([programa, "--teste-salvar-cartao", entrada, destino], cwd=cwd,
-                         env=ambiente({"RUSTINHO_TESTE_PRINT_PAUSA": sinais}),
+                         env=ambiente({pausa: sinais, **(extra or {})}),
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     try:
         limite = time.monotonic() + 60
@@ -340,6 +347,111 @@ def conferencias(programa, entrada, raiz):
              rc == 4 and os.listdir(conferida) == [] and os.listdir(saiu) == [],
              f"rc={rc} no nome={os.listdir(conferida)} a que saiu={os.listdir(saiu)} {err}")
 
+    for caso, existente, pausa in [(19, False, "RUSTINHO_TESTE_PRINT_PAUSA"), (20, True, "RUSTINHO_TESTE_PRINT_PAUSA"),
+                                    (21, False, "RUSTINHO_TESTE_PRINT_TROCA"), (22, True, "RUSTINHO_TESTE_PRINT_TROCA")]:
+        p = pasta("g" + str(caso))
+        alvo = os.path.join(p, "Rustinho.png")
+        if existente:
+            with open(alvo, "xb") as f:
+                f.write(b"primeiro")
+
+        def outro_arquivo():
+            if existente:
+                os.rename(alvo, os.path.join(p, "primeiro.png"))
+            with open(alvo, "xb") as f:
+                f.write(b"segundo")
+
+        rc, err = rodar_com_troca(programa, entrada, alvo, p, os.path.join(raiz, "s" + str(caso)), outro_arquivo, pausa)
+        with open(alvo, "rb") as f:
+            intacto = f.read() == b"segundo"
+        esperado = ["Rustinho.png", "primeiro.png"] if existente else ["Rustinho.png"]
+        conferir(f"G{caso}: preserva o outro arquivo sem confirmação de troca",
+                 rc == 4 and intacto and sorted(os.listdir(p)) == esperado, f"rc={rc}, pasta={os.listdir(p)} {err}")
+
+    p = pasta("g23")
+    rc, err = rodar(programa, entrada, os.path.join(p, "Rustinho.png"), p, {"RUSTINHO_TESTE_SESSAO_ATE_ENTREGA": "1"})
+    conferir("G23: autorização permanece até a entrega", rc == 0 and "teste: sessão até entrega" in err, f"rc={rc} {err}")
+
+    for caso in range(24, 32):
+        existente = caso % 2 == 1
+        p = pasta("g" + str(caso))
+        conferida, saiu = os.path.join(p, "conferida"), os.path.join(p, "saiu")
+        os.makedirs(conferida)
+        alvo = os.path.join(conferida, "Rustinho.png")
+        if existente:
+            with open(alvo, "xb") as f:
+                f.write(b"anterior")
+        pausa = "TROCA" if caso <= 25 else "ULTIMA" if caso <= 27 else "REVERSAO"
+        extra = {"RUSTINHO_TESTE_REVERSAO_PERSISTENTE": "1"} if caso >= 30 else {}
+        rc, err = rodar_com_troca(programa, entrada, alvo, p, os.path.join(raiz, "s" + str(caso)),
+                                  trocar_a_pasta, "RUSTINHO_TESTE_PRINT_" + pausa, extra)
+        if caso >= 30:
+            arquivos = os.listdir(saiu)
+            guardado = [a for a in arquivos if a.endswith(".part")]
+            anterior = not guardado if not existente else len(guardado) == 1
+            if anterior and existente:
+                with open(os.path.join(saiu, guardado[0]), "rb") as f:
+                    anterior = f.read() == b"anterior"
+            conferir(f"G{caso}: recusa persistente da reversão informa incerteza e preserva o anterior",
+                     rc == 6 and "teste: reversão interrompida" in err and anterior and not os.listdir(conferida),
+                     f"rc={rc} movida={arquivos} {err}")
+            continue
+        intacto = os.listdir(saiu) == (["Rustinho.png"] if existente else [])
+        if existente and intacto:
+            with open(os.path.join(saiu, "Rustinho.png"), "rb") as f:
+                intacto = f.read() == b"anterior"
+        etapas = "teste: troca realizada" not in err if caso <= 27 else "teste: reversão interrompida" in err
+        conferir(f"G{caso}: pasta movida na etapa {pausa}, preserva o destino",
+                 rc == 4 and intacto and etapas and not os.listdir(conferida),
+                 f"rc={rc} inicial={os.listdir(saiu)} nova={os.listdir(conferida)} {err}")
+
+    for caso in (32, 33):
+        p = pasta("g" + str(caso))
+        conferida, saiu = os.path.join(p, "conferida"), os.path.join(p, "saiu")
+        os.makedirs(conferida)
+        alvo = os.path.join(conferida, "Rustinho.png")
+        if caso == 33:
+            with open(alvo, "xb") as f:
+                f.write(b"anterior")
+
+        def retrato(diretorio):
+            arquivos = {}
+            for nome in os.listdir(diretorio):
+                with open(os.path.join(diretorio, nome), "rb") as f:
+                    arquivos[nome] = (os.fstat(f.fileno()).st_ino, f.read())
+            return arquivos
+
+        antes, copia = retrato(conferida), {}
+
+        def mover_e_copiar():
+            os.rename(conferida, saiu)
+            shutil.copytree(saiu, conferida)
+            copia.update(retrato(conferida))
+
+        rc, err = rodar_com_troca(programa, entrada, alvo, p, os.path.join(raiz, "s" + str(caso)),
+                                  mover_e_copiar, "RUSTINHO_TESTE_PRINT_ULTIMA")
+        conferir(f"G{caso}: ao copiar a pasta movida, cada arquivo continua na sua pasta",
+                 rc in (4, 6) and "teste: troca realizada" not in err
+                 and any(n.endswith(".part") for n in copia) and retrato(saiu) == antes and retrato(conferida) == copia,
+                 f"rc={rc}, movida={os.listdir(saiu)}, copiada={os.listdir(conferida)} {err}")
+
+    for caso, pausa in ((34, "REVERSAO"), (35, "ULTIMA")):
+        p = pasta("g" + str(caso))
+        alvo = os.path.join(p, "Rustinho.png")
+        with open(alvo, "xb") as f:
+            f.write(b"anterior")
+        try:
+            rc, err = rodar_com_troca(programa, entrada, alvo, p, os.path.join(raiz, "s" + str(caso)),
+                                      lambda: os.chmod(p, 0o500), "RUSTINHO_TESTE_PRINT_" + pausa)
+        finally:
+            os.chmod(p, 0o700)
+        ocultos = [n for n in os.listdir(p) if n.endswith(".part")]
+        anterior = os.path.join(p, ocultos[0]) if caso == 34 and ocultos else alvo
+        with open(anterior, "rb") as f:
+            intacto = f.read() == b"anterior"
+        conferir(f"G{caso}: se o disco recusa a limpeza, avisa para conferir a pasta",
+                 rc == 6 and intacto and len(ocultos) == 1, f"rc={rc}, pasta={os.listdir(p)} {err}")
+
     # G15: o QR que não saiu (a matriz vem vazia do núcleo).
     p = pasta("g15")
     with open(entrada, encoding="utf-8") as f:
@@ -362,6 +474,18 @@ def conferencias(programa, entrada, raiz):
         os.path.join(p, "desenhado.png"))
     conferir("G16: o cartão gravado é igual ao desenhado na linha principal", iguais,
              f"rc={rc} e {d.returncode} {err} {(d.stderr or '').strip()[-300:]}")
+
+    # T012 da 017. Mesmo com um PNG de prova, a chamada direta não pode abrir o destino ou pedir autorização.
+    if iguais:
+        with open(os.path.join(p, "gravado.png"), "rb") as f:
+            imagem = f.read()
+        p = pasta("g18")
+        destino = os.path.join(p, "direto.png").encode()
+        pacote = struct.pack("=II", len(destino), len(imagem)) + destino + imagem
+        direto = subprocess.run([programa, "--receber-png-do-cartao"], input=pacote, cwd=p, env=ambiente(),
+                                capture_output=True, timeout=30)
+        conferir("G18: o gravador só aceita o pedido do Rustinho",
+                 direto.returncode == 4 and not direto.stdout and not os.listdir(p), f"rc={direto.returncode}")
 
     # G17: o código em nenhum outro lugar. A pasta temporária não pode nem mudar (um arquivo feito ali e movido depois
     # muda a data dela).

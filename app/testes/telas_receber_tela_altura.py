@@ -141,14 +141,14 @@ def caso_sem_cliente(placar, fotos, modelo, nome_tam, celular, tamanho):
     placar.logs.append(r.saida)
     try:
         r.entrar("Ana")
-        if not ok(f"{rotulo}: a tela de receber abriu", r.esperar(lambda: r.tem("Procurar cliente"), 20), r.foto("-0")):
+        if not ok(f"{rotulo}: a tela de receber abriu", r.esperar(lambda: r.tem("Cliente, CPF ou placa"), 20), r.foto("-0")):
             return
         time.sleep(1.0)
         f = r.foto("-1")
         if any(t.startswith("GEO:rolagemDaTelaReceber:") for t in alt.medidas(r)):
             rolar_tela(largura, altura, celular)
             f = r.foto("-2")
-        busca = [y + h for _x, y, _w, h in ret_de(r, "Procurar cliente")]
+        busca = [y + h for _x, y, _w, h in ret_de(r, "Cliente, CPF ou placa")]
         topo = max(busca, default=0)
         geo = geo_de(r, "listaDeClientes")
         linhas = [p for p in ret_de(r, "Zé da Oficina") if no_recorte(p, topo, altura, geo)]

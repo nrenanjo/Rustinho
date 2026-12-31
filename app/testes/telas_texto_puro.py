@@ -18,10 +18,11 @@ outros roteiros, com dados SINTÉTICOS gravados pelo núcleo na loja de teste:
       como texto e o programa continua aberto (no Qt 6.12, o rótulo padrão dos
       botões e das listas do Qt fecha o programa com um <img …>).
   T7  Nenhum TypeError/ReferenceError nos registros.
-  T8  Início › faixa "Atenção: Backup" (RC3-3, revisão cruzada 3): o motivo
-      do erro do backup com "&" e "<" no caminho aparece como está, sem
-      "&amp;" nem "&lt;" (a faixa de atenção é texto puro; até a rodada 5 da
-      integração 2 o núcleo escapava o motivo para HTML).
+  T8  Início › aviso do backup (RC3-3, revisão cruzada 3): o motivo do erro
+      do backup com "&" e "<" no caminho aparece como está, sem "&amp;" nem
+      "&lt;" (até a rodada 5 da integração 2 o núcleo escapava o motivo para
+      HTML). Na 0.9.20 o aviso é uma pílula no vão, com a frase curta, e o
+      motivo fica no Backup, para onde o "Ver" dela leva.
 
 Cada dado tem a forma
   <início> <b>F7C</b> &amp; <i>teste</i> <img src="f7c-<campo>.png"> <a href="https://exemplo.invalid/f7c-<campo>">ver</a>
@@ -76,9 +77,9 @@ OBSERVACAO = marcado("Obs.", "observacao")
 TITULO = marcado("Comprador", "titulo")
 MARCA = marcado("Marca", "marca")
 # T8 (RC3-3): o motivo do erro do backup, com & e < no caminho (sem aspas
-# simples: vai numa string SQL). A faixa de atenção começa aberta (a marca
-# aviso_minimizado.backup = "0" deste computador).
+# simples: vai numa string SQL).
 ERRO_BACKUP = "Não deu para gravar na pasta /tmp/f7c & Cia <loja>"
+AVISO_BACKUP = "O último backup não deu certo."
 
 
 def rets(textos):
@@ -175,8 +176,6 @@ def main():
                               f"UPDATE venda SET observacoes = '{OBSERVACAO}', cliente_nome = '{TITULO}'"
                               f" WHERE id = '{venda}';"
                               f"INSERT INTO config (chave, valor) VALUES ('backup_erro', '{ERRO_BACKUP}')"
-                              f" ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor;"
-                              f"INSERT INTO config (chave, valor) VALUES ('aviso_minimizado.backup', '0')"
                               f" ON CONFLICT(chave) DO UPDATE SET valor = excluded.valor;")
 
         listas = [
@@ -204,11 +203,26 @@ def main():
         rr = abrir(nova(modelo), "TelaVenda", {"vendaId": venda}, fotos, "t4_t5_venda")
         logs.append(rr.saida)
         try:
-            t = rr.textos()
+            titulo = rr.textos()
             rr.foto("")
+            if not rr.clicar("Total e pagamento"):
+                raise AssertionError("Não abriu Total e pagamento")
+            rr.esperar_vao(lambda t: any(s == "Observações" for _, _, s in t))
+            x, y = rr.ponto(640, 570)
+            base.xdo("mousemove", str(x), str(y), "click", "--repeat", "5", "5")
+            def observacao_visivel(t):
+                for _, _, s in t:
+                    if s.startswith("RET:") and "f7c-observacao.png" in s:
+                        v = [float(n) for n in s[4:].split("|", 1)[0].split(",")]
+                        return v[8] <= v[1] and v[1] + v[3] <= v[8] + v[10]
+                return False
+            total = rr.esperar_vao(observacao_visivel)
+            if not observacao_visivel(total):
+                raise AssertionError("A observação da venda não ficou à vista")
+            rr.foto("-total")
             for codigo, nome, campo, dado in (("T4", "Venda: a observação", "observacao", OBSERVACAO),
                                               ("T5", "Venda: o cliente no título", "titulo", TITULO)):
-                certo, detalhe = medir(rr, campo, dado, t)
+                certo, detalhe = medir(rr, campo, dado, total if codigo == "T4" else titulo)
                 if certo is None:
                     nao_medido(codigo, nome, detalhe)
                 else:
@@ -261,20 +275,26 @@ def main():
         finally:
             rr.fechar()
 
-        # ---- T8: o erro do backup na faixa de atenção da Início (RC3-3) ----
-        nome = "Início › Backup: o motivo do erro do backup aparece como está (sem \"&amp;\" nem \"&lt;\")"
+        # ---- T8: o erro do backup, do aviso do Início até o motivo (RC3-3) ----
+        nome = "Início › Backup: o aviso está no vão, e o \"Ver\" dele leva ao motivo como está (sem \"&amp;\" nem \"&lt;\")"
         rr = abrir(nova(modelo), "TelaInicio", {}, fotos, "t8_faixa_backup")
         logs.append(rr.saida)
         try:
-            t = rr.textos()
+            motivo = ERRO_BACKUP.split("/")[0]
+            t = rr.esperar_vao(lambda x: base.pilula_no_vao(x, AVISO_BACKUP) == "")
             rr.foto("")
-            faixa = [s for _, _, s in t if "O último backup não deu certo" in s and not s.startswith(("GEO:", "RET:"))]
-            if not faixa:
-                nao_medido("T8", nome, f"a faixa do backup não apareceu aberta na Início (veja {rr.saida})")
-            else:
-                certo = (any(ERRO_BACKUP in s for s in faixa)
-                         and not any(e in s for s in faixa for e in ("&amp;", "&lt;", "&gt;")))
-                conferir("T8", nome, certo, f"texto da faixa: {faixa[0][:160]!r}")
+            errado = base.pilula_no_vao(t, AVISO_BACKUP)
+            botao = rr.clicar_na_pilula(AVISO_BACKUP, "outro")
+            fim = time.monotonic() + 8
+            while True:
+                linhas = [s for _, _, s in rr.textos() if motivo in s and not s.startswith(("GEO:", "RET:", "ACESSIVEL:"))]
+                if linhas or time.monotonic() > fim:
+                    break
+                time.sleep(0.3)
+            rr.foto("_ver")
+            certo = (errado == "" and botao == "Ver" and any(ERRO_BACKUP in s for s in linhas)
+                     and not any(e in s for s in linhas for e in ("&amp;", "&lt;", "&gt;")))
+            conferir("T8", nome, certo, f"no vão: {errado or 'certo'}; botão {botao!r}; o motivo: {linhas[:2]!r}")
         finally:
             rr.fechar()
     finally:

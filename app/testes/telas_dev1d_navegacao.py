@@ -4,7 +4,7 @@
 Cobre de ponta a ponta (em Xvfb com o binário real):
   1. Estático (H25, S-3, T-02): ausência de `Timer { interval: 60 }` em Guia.qml,
      presença de `FrameAnimation` e recorte `camadaDestaque`, barreira
-     `onAfterSynchronizing` -> `onFrameSwapped` em Main.qml, espelho Android íntegro.
+     `onAfterSynchronizing` -> `onFrameSwapped` em Main.qml.
   2. MG-D1 / MG-8: Configurações › Aparência acessível a gerente e caixa com
      "Movimento reduzido" (padrão "Seguir o computador", alternância Reduzido/Normal
      persistida e respeito a `RUSTINHO_MOVIMENTO_REDUZIDO_SISTEMA=1`).
@@ -19,8 +19,7 @@ Cobre de ponta a ponta (em Xvfb com o binário real):
   5. NCG-3 (F11): navegação livre a partir de TelaVender (preservando carrinho,
      desconto e cliente sem banner "Você veio de...") e a partir de TelaPeca com
      validação progressiva ativa (restaurando a etapa e a notificação ao voltar).
-  6. BUG-20261118-FXVT: desistir de guia e voltar ao Início em < 8 s sem vazar
-     "A operação ainda não foi concluída" para o Início.
+  6. BUG-20261118-FXVT: desistir de guia e voltar ao Início em < 8 s sem levar a frase nem a luz.
 
 Uso:
     python3 app/testes/telas_dev1d_navegacao.py [pasta_fotos]
@@ -43,6 +42,8 @@ import tela_virtual  # noqa: E402
 base.TELA = os.environ.get("RUSTINHO_TELA", ":84")
 TELA = base.TELA
 PRECO_NA_HORA = "Preço digitado na hora da venda"
+# celular fora do escopo: dono, 30/12/2026
+CELULAR = os.environ.get("RUSTINHO_CASOS_CELULAR") == "1"
 
 
 def xdo(*args):
@@ -57,6 +58,15 @@ def sql(pasta, query, params=()):
         return r
     finally:
         c.close()
+
+
+def preco_na_hora_marcado(pasta, nome):
+    registros = sql(pasta, "SELECT estado_json FROM trabalho WHERE tipo = 'peca' AND situacao = 'aberto'")
+    for (estado,) in registros:
+        ficha = json.loads(estado).get("ficha", {})
+        if ficha.get("nome") == nome and ficha.get("precoAberto") is True:
+            return True
+    return False
 
 
 class App(base.Rustinho):
@@ -112,6 +122,19 @@ class App(base.Rustinho):
             time.sleep(0.3)
         return False
 
+    def dispensar_validacao(self, frase):
+        t = self.esperar_vao(lambda tx: not base.pilula_no_vao(tx, frase, fixo=True))
+        if base.pilula_no_vao(t, frase, fixo=True):
+            return False
+        x, y, w, h = base.setas_da_tela(t)[1]
+        px, py = self.ponto(x + w // 2, y + h // 2)
+        xdo("mousemove", str(px), str(py), "click", "1")
+
+        def encerrou(tx):
+            return ((0, 0, "TESTE_PILHA:2") in tx and (0, 0, "TESTE_GUIA_PERSISTENTE:0") in tx
+                    and (0, 0, "TESTE_DESTAQUE_ATIVO:0") in tx and not base.pilula_com(tx, frase))
+        return encerrou(self.esperar_vao(encerrou))
+
     def encolher(self, largura, altura):
         ids = subprocess.run(
             ["xdotool", "search", "--onlyvisible", "--class", "rustinho"],
@@ -133,8 +156,8 @@ class App(base.Rustinho):
                         pass
         return eventos
 
-    def posicao_texto(self, texto):
-        for x, y, t in self.textos():
+    def posicao_texto(self, texto, textos=None):
+        for x, y, t in (self.textos() if textos is None else textos):
             if simples(t) == simples(texto):
                 return x, y
         return None
@@ -152,21 +175,80 @@ class App(base.Rustinho):
         """Rola se necessário até o campo ficar visível e clica no centro do TextField."""
         alvo = dica or rotulo
         desloc = 0 if dica else 32
+        anterior = 0
+        passos = 8
         for _ in range(14):
-            p = self.posicao_texto(alvo)
-            if p and 90 <= p[1] <= altura_janela - 70:
+            textos = self.textos()
+            if any(t.startswith("GEO:balaoCorretor:") for _, _, t in textos):
+                # O balão pode receber a roda no lugar da ficha compacta.
+                xdo("key", "Escape")
+                if not self.esperar(lambda a: not a.tem("GEO:balaoCorretor:") and a.tem(alvo)
+                                    and not a.tem("Descartar alterações"), 4):
+                    return False
+                continue
+            p = self.posicao_texto(alvo, textos)
+            if p and 90 <= p[1] + desloc <= altura_janela - 70:
                 time.sleep(0.35)
-                p = self.posicao_texto(alvo) or p
+                textos = self.textos()
+                if any(t.startswith("GEO:balaoCorretor:") for _, _, t in textos):
+                    continue
+                p = self.posicao_texto(alvo, textos)
+                if not p or not 90 <= p[1] + desloc <= altura_janela - 70:
+                    continue
                 xdo("mousemove", str(p[0]), str(p[1] + desloc), "click", "1")
                 time.sleep(0.25)
                 return True
-            if p and p[1] > altura_janela - 70:
-                self.rolar_roda(8, x=min(p[0], 600), y=altura_janela // 2)
-            elif p and p[1] < 90:
-                self.rolar_roda(-8, x=min(p[0], 600), y=altura_janela // 2)
-            else:
-                self.rolar_roda(8, x=500, y=altura_janela // 2)
+            # Ao passar do campo, encurtar a volta. Oito passos fixos
+            # alternavam entre os dois lados da janela de 340 de altura.
+            sentido = -1 if p and p[1] + desloc < 90 else 1
+            if anterior and sentido != anterior:
+                passos = max(1, passos // 2)
+            anterior = sentido
+            self.rolar_roda(sentido * passos, x=min(p[0], 600) if p else 500, y=altura_janela // 2)
         return False
+
+    def abrir_ncm(self, altura):
+        self.fechar_avisos()
+        return (self.clicar("Conferir") and self.esperar("8 números")
+                and self.clicar_campo_por_rotulo("NCM", altura, dica="8 números"))
+
+    def preparar_rolagem_ncm(self, pasta, nome):
+        if not (self.clicar_campo_por_rotulo("Outros preços", 520, dica="Outros preços")
+                and self.esperar(PRECO_NA_HORA)
+                and self.clicar_campo_por_rotulo(PRECO_NA_HORA, 520, dica=PRECO_NA_HORA)):
+            return False
+        xdo("key", "Escape")
+        if not self.esperar("Conferir") or not self.esperar(lambda _: preco_na_hora_marcado(pasta, nome)):
+            return False
+        if not self.abrir_ncm(520):
+            return False
+        xdo("type", "--delay", "25", "123")
+        # A ficha agora põe o NCM no alto de Conferir. A guia precisa subir até ele.
+        self.encolher(900, 340)
+        self.rolar_roda(8, x=450, y=240)
+        t = self.textos_para_clicar()
+        area = base.geos_de(t, "rolagemDaFicha")
+        caixa = base.geos_de(t, "campoNcmCaixa")
+        return bool(area and caixa and caixa[0][1] < area[0][1])
+
+    def preparar_rolagem_longa(self, pasta, nome):
+        self.encolher(900, 520)
+        xdo("type", "--delay", "25", nome)
+        if not self.preparar_rolagem_ncm(pasta, nome):
+            return False
+        # Conferir agora é uma página curta. A ficha principal em uma coluna dá a distância até o nome.
+        xdo("key", "Escape")
+        self.encolher(900, 520)
+        self.rolar_roda(-10, x=450, y=260)
+        if not self.clicar_campo_por_rotulo(nome, 520, dica=nome):
+            return False
+        xdo("key", "ctrl+a", "BackSpace")
+        self.encolher(800, 340)
+        self.rolar_roda(30, x=400, y=250)
+        t = self.textos_para_clicar()
+        area = base.geos_de(t, "rolagemDaFicha")
+        caixa = base.geos_de(t, "nomePecaCaixa")
+        return bool(area and caixa and caixa[0][1] + caixa[0][3] < area[0][1])
 
     def esperar_chegada(self, segundos=10):
         """Espera a rolagem guiada concluir e o destaque/foco estar ativo (determinístico)."""
@@ -210,13 +292,16 @@ def main():
         shutil.copytree(modelo, pasta)
 
     try:
-        # ---- 1. Verificações estáticas (H25, S-3, T-02, Android) ----
-        for rel in ("app/qml/Guia.qml", "android/rust/qml/Guia.qml"):
+        # ---- 1. Verificações estáticas (H25, S-3, T-02) ----
+        pastas = ["app/qml"] + (["android/rust/qml"] if CELULAR else [])
+        for pasta_qml in pastas:
+            rel = pasta_qml + "/Guia.qml"
             txt = open(os.path.join(RAIZ, rel), encoding="utf-8").read()
             ok(f"Estático ({rel}): sem Timer interval: 60 (H25)", "interval: 60" not in txt)
             ok(f"Estático ({rel}): usa FrameAnimation sob demanda", "FrameAnimation" in txt)
             ok(f"Estático ({rel}): recorte S-3 (camadaDestaque)", "camadaDestaque" in txt and "clip: true" in txt)
-        for rel in ("app/qml/Main.qml", "android/rust/qml/Main.qml"):
+        for pasta_qml in pastas:
+            rel = pasta_qml + "/Main.qml"
             txt = open(os.path.join(RAIZ, rel), encoding="utf-8").read()
             ok(f"Estático ({rel}): barreira T-02 onAfterSynchronizing",
                "onAfterSynchronizing" in txt and "_entregaSincronizadaNoQuadro" in txt)
@@ -225,7 +310,37 @@ def main():
 
         # ---- 2. MG-D1 / MG-8: Configurações › Aparência + Movimento reduzido ----
         nova_loja()
-        r = App(pasta, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "1-aparencia-caixa")
+        # Dono, 29/12/2026: Impressão, Aparência, Corretor, Laya e Sobre abrem para todos, sem a senha do gerente, e só elas.
+        # O resto de Configurações continua a pedi-la, também na abertura direta.
+        partes = {"Loja", "Vendas", "Crediário", "Comissão", "Impressão", "Simultaneidade", "Fiscal", "Gerente", "Aparência",
+                  "Corretor", "Laya", "Sobre"}
+        livres = {"Impressão", "Aparência", "Corretor", "Laya", "Sobre"}
+        r = App(pasta, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "1-aparencia-restrita")
+        try:
+            r.entrar("Bia")
+            abriu = r.esperar("Movimento reduzido")
+            abas = {t for _, _, t in r.textos() if t in partes}
+            ok("MG-D1: numa loja que não liberou Configurações, o caixa abre Aparência sem a senha e só vê as abas livres",
+               abriu and r.tem("Seguir o computador") and not r.tem("autorize a consulta") and abas == livres,
+               r.foto("-livre") + f" {sorted(abas)}")
+            logs_erros += r.erros_qml()
+        finally:
+            r.fechar()
+        r = App(pasta, "TelaConfiguracoes", {"secao": "loja"}, fotos, "1-loja-restrita")
+        try:
+            r.entrar("Bia")
+            ok("MG-D1: a abertura direta de uma parte do gerente respeita a restrição de Configurações",
+               r.esperar("Configurações da loja: autorize a consulta") and r.tem("Senha do gerente")
+               and not any(t in partes for _, _, t in r.textos()), r.foto("-senha"))
+            logs_erros += r.erros_qml()
+        finally:
+            r.fechar()
+
+        # Nesta outra loja a gerente liberou Configurações. A alteração da
+        # preferência local de movimento continua disponível para o caixa.
+        pasta_livre = os.path.join(raiz, "configuracoes-livres")
+        base.montar_loja(pasta_livre, configuracoes=True)
+        r = App(pasta_livre, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "1-aparencia-caixa")
         try:
             r.entrar("Bia")  # caixa (não gerente!)
             ok("MG-D1: caixa abre Aparência sem pedir senha do gerente",
@@ -253,7 +368,7 @@ def main():
             r.fechar()
 
         # Respeito à preferência do sistema operacional (RUSTINHO_MOVIMENTO_REDUZIDO_SISTEMA=1)
-        r = App(pasta, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "1b-mov-sistema",
+        r = App(pasta_livre, "TelaConfiguracoes", {"secao": "aparencia"}, fotos, "1b-mov-sistema",
                 env_extras={"RUSTINHO_MOVIMENTO_REDUZIDO_SISTEMA": "1"})
         try:
             r.entrar("Ana")
@@ -273,17 +388,11 @@ def main():
             r.entrar("Ana")
             ok("P6: abriu Nova peça", r.esperar("Nova peça"), r.foto("-inicio"))
             r.encolher(900, 520)
-            # Preenche nome e marca preço aberto, depois coloca NCM inválido abaixo da dobra.
+            # Preenche nome e marca preço aberto, depois deixa o NCM inválido fora da vista.
             xdo("type", "--delay", "25", "Peca Teste Movimento")
             time.sleep(0.3)
-            r.clicar(PRECO_NA_HORA)
-            time.sleep(0.3)
-            ok("P6: alcançou campo NCM na rolagem", r.clicar_campo_por_rotulo("NCM", altura_janela=520, dica="8 números"), r.foto("-antes-ncm"))
-            xdo("type", "--delay", "25", "123")
-            time.sleep(0.3)
-            # Volta ao topo com a roda do mouse.
-            r.rolar_roda(-25, x=450, y=280)
-            time.sleep(0.3)
+            ok("P6: alcançou o NCM e rolou até ele ficar fora do recorte",
+               r.preparar_rolagem_ncm(pasta, "Peca Teste Movimento"), r.foto("-antes-ncm"))
             # Tenta salvar: validação progressiva deve rolar suavemente até o NCM e só então destacar!
             # Aguarda a curva terminar sem polling ou foto para não travar o Xvfb no meio da rolagem.
             xdo("key", "F2")
@@ -301,7 +410,7 @@ def main():
             ys = [e["y"] for e in rolagens]
             dist_total = inicios[-1].get("distancia", 0) if inicios else 0
             dur_real = fins[-1].get("t", 0) if fins else 0
-            monotonico = all(ys[i] >= ys[i - 1] - 0.5 for i in range(1, len(ys)))
+            monotonico = all(ys[i] <= ys[i - 1] + 0.5 for i in range(1, len(ys)))
             ok("P6 A1/A2/MG-9: rolagem guiada em múltiplos passos monotônicos sem câmera lenta (250–450 ms)",
                len(rolagens) >= 3 and len(inicios) >= 1
                and 250 <= inicios[-1].get("duracao", 0) <= 450
@@ -323,8 +432,12 @@ def main():
                 erro_px = abs(ativo_ev["destaqueY"] - (ativo_ev["alvoY"] - 8))
                 ok("P6 A5: destaque alinhado ao campo (erro <= 2 px)", erro_px <= 2.5,
                    f"erro={erro_px:.1f}px ev={ativo_ev}")
-                ok("P6 A10: recorte S-3 abaixo do cabeçalho (clipY >= 120)",
-                   ativo_ev.get("clipY", 0) >= 120, f"ev={ativo_ev}")
+                tx = r.textos()
+                cab = base.geos_de(tx, "cabecalhoDaTela")
+                area = base.geos_de(tx, "rolagemDaFicha")
+                ok("P6 A10: o recorte começa na área que rola, abaixo do cabeçalho",
+                   bool(cab and area) and ativo_ev.get("clipY", 0) >= cab[0][1] + cab[0][3]
+                   and abs(ativo_ev["clipY"] - area[0][1]) <= 1, f"ev={ativo_ev} cabeçalho={cab} área={area}")
             else:
                 ok("P6 A5/A10: evento destaque_ativo emitido", False, f"evs={evs[-5:]}")
             # P6 A11 (H25): aguarda a animação de descida do topo assentar (sem eventos por 1,0 s,
@@ -354,31 +467,25 @@ def main():
         try:
             r.entrar("Ana")
             r.esperar("Nova peça")
-            r.encolher(480, 340)
-            xdo("type", "--delay", "25", "Peca Longa Distancia")
-            time.sleep(0.2)
-            # A opção começa abaixo da borda da janela de 340: rola até ela antes de clicar.
-            ok("P6 A3/A13: alcançou o preço digitado na hora", r.clicar_campo_por_rotulo(
-                PRECO_NA_HORA, altura_janela=340, dica=PRECO_NA_HORA), r.foto("-preco-na-hora"))
-            time.sleep(0.2)
-            ok("P6 A3/A13: alcançou NCM em janela compacta 480x340",
-               r.clicar_campo_por_rotulo("NCM", altura_janela=340, dica="8 números"))
-            xdo("type", "--delay", "25", "123")
-            time.sleep(0.2)
-            r.rolar_roda(-45, x=240, y=220)
-            time.sleep(0.4)
+            ok("P6 A3/A13: marcou preço na hora no rascunho, alcançou o NCM e deixou o nome fora da vista",
+               r.preparar_rolagem_longa(pasta, "Peca Longa Distancia"), r.foto("-antes"))
+            inicio = len(r.eventos_mov())
             xdo("key", "F2")
             time.sleep(0.55)
-            chegou_longa = r.esperar(lambda a: any(e.get("guia") == "destaque_ativo" for e in a.eventos_mov()), 10)
-            evs_l = r.eventos_mov()
+            chegou_longa = r.esperar(lambda a: any(e.get("guia") == "destaque_ativo" for e in a.eventos_mov()[inicio:]), 10)
+            evs_l = r.eventos_mov()[inicio:]
             fases_l = [e.get("fase") for e in evs_l if "fase" in e]
             min_op_l = min((e.get("opacidadeArea", 1.0) for e in evs_l if e.get("fase") in ("fadeOut", "salto")), default=1.0)
             fim_l = [e for e in evs_l if e.get("fase") == "fim"]
             ok("P6 A3/MG-7 (real): grande distância usa fadeOut (<= 0.25) -> salto -> fadeIn e volta a opacity=1",
                chegou_longa and "inicio_longa" in fases_l and "salto" in fases_l and "fadeIn" in fases_l
                and min_op_l <= 0.25 and bool(fim_l) and fim_l[-1].get("opacidadeArea", 0) == 1
-               and r.tem("NCM incompleto"),
+               and r.tem("Falta o nome da peça"),
                f"min_op={min_op_l} fases={fases_l[:12]} {r.foto('-longa')}")
+            if chegou_longa:
+                xdo("type", "--delay", "25", "Peca Longa Distancia")
+            ok("P6 A3/A13: ao completar o nome, a guia volta ao NCM incompleto",
+               chegou_longa and r.esperar("NCM incompleto") and r.esperar_chegada(), r.foto("-ncm"))
             logs_erros += r.erros_qml()
         finally:
             r.fechar()
@@ -389,36 +496,28 @@ def main():
         try:
             r.entrar("Ana")
             r.esperar("Nova peça")
-            r.encolher(480, 340)
-            xdo("type", "--delay", "25", "Peca Interrupcao Real")
-            time.sleep(0.2)
-            ok("P6 A8/MG-6: alcançou o preço digitado na hora", r.clicar_campo_por_rotulo(
-                PRECO_NA_HORA, altura_janela=340, dica=PRECO_NA_HORA), r.foto("-preco-na-hora"))
-            time.sleep(0.2)
-            ok("P6 A8/MG-6: alcançou o NCM", r.clicar_campo_por_rotulo("NCM", altura_janela=340, dica="8 números"))
-            xdo("type", "--delay", "25", "123")
-            time.sleep(0.2)
-            r.rolar_roda(-45, x=240, y=220)
-            time.sleep(0.3)
+            ok("P6 A8/MG-6: marcou preço na hora no rascunho, alcançou o NCM e deixou o nome fora da vista",
+               r.preparar_rolagem_longa(pasta, "Peca Interrupcao Real"), r.foto("-antes"))
+            inicio = len(r.eventos_mov())
             # Dispara rolagem guiada, aguarda o início no log (sem atrasar o loop Qt) e envia roda do mouse em voo.
             xdo("key", "F2")
             fim_ini = time.time() + 8
             while time.time() < fim_ini:
-                if any(e.get("fase") in ("inicio_longa", "inicio", "fadeOut") for e in r.eventos_mov()):
+                if any(e.get("fase") in ("inicio_longa", "inicio", "fadeOut") for e in r.eventos_mov()[inicio:]):
                     break
                 time.sleep(0.03)
-            r.rolar_roda(5, x=240, y=300)
+            r.rolar_roda(5, x=400, y=300)
             fim_int = time.time() + 10
             evs_i = []
             while time.time() < fim_int:
-                evs_i = r.eventos_mov()
+                evs_i = r.eventos_mov()[inicio:]
                 if any(e.get("fase") in ("interrompido", "fim") for e in evs_i):
                     break
                 time.sleep(0.1)
             interrompeu = any(e.get("interrompido") is True or e.get("fase") == "interrompido" for e in evs_i)
             ev_interr = [e for e in evs_i if e.get("interrompido") is True or e.get("fase") == "interrompido"]
             op_final_i = ev_interr[-1].get("opacidadeArea", 0) if ev_interr else 0
-            nao_puxou = bool(ev_interr) and ev_interr[-1].get("y", 9999) < ev_interr[-1].get("destino", 0) - 200
+            nao_puxou = bool(ev_interr) and ev_interr[-1].get("y", 0) > ev_interr[-1].get("destino", 9999) + 200
             ok("P6 A8/MG-6 (real): roda do mouse interrompe a rolagem guiada no binário real sem puxar de volta",
                interrompeu and op_final_i == 1 and nao_puxou,
                f"fases={[e.get('fase') for e in evs_i if 'fase' in e]} interr={ev_interr[-1:]} {r.foto('-interr')}")
@@ -489,6 +588,8 @@ def main():
                     xdo("type", "--delay", "25", "Outro registro MG5")
                     time.sleep(0.2)
                     xdo("key", "Return")
+                    # O aceite é gravado antes de o quadro novo reposicionar o destaque.
+                    r.esperar(lambda a: a.tem("Outro registro MG5") and not a.tem("Aceitar como está?"), 30)
                     r.esperar(lambda a: any(e.get("guia") in ("registro_deslizar", "registro_atualizado")
                                             for e in a.eventos_mov()[n_antes:]), 15)
             time.sleep(0.5)
@@ -512,6 +613,7 @@ def main():
             r.fechar()
 
         # P6 A9: movimento reduzido vai direto em 0 ms sem passos intermediários.
+        nova_loja()
         r = App(pasta, "TelaPeca", {"produtoId": ""}, fotos, "2b-movimento-reduzido",
                 args_extras=["--medir-movimento"],
                 env_extras={"RUSTINHO_MOVIMENTO_REDUZIDO_SISTEMA": "1"})
@@ -521,15 +623,10 @@ def main():
             r.encolher(900, 520)
             xdo("type", "--delay", "25", "Peca Teste Reduzido")
             time.sleep(0.2)
-            r.clicar(PRECO_NA_HORA)
-            time.sleep(0.2)
-            r.clicar_campo_por_rotulo("NCM", altura_janela=520, dica="8 números")
-            xdo("type", "--delay", "25", "123")
-            time.sleep(0.2)
-            r.rolar_roda(-25, x=450, y=280)
-            time.sleep(0.3)
+            ok("P6 A9: alcançou o NCM e rolou até ele ficar fora do recorte",
+               r.preparar_rolagem_ncm(pasta, "Peca Teste Reduzido"), r.foto("-antes-ncm"))
             xdo("key", "F2")
-            r.esperar("NCM incompleto")
+            ok("P6 A9: a guia chegou ao NCM", r.esperar("NCM incompleto") and r.esperar_chegada(), r.foto("-ncm"))
             time.sleep(0.5)
             evs = r.eventos_mov()
             ok("P6 A9: movimento reduzido posiciona sem animação de rolagem",
@@ -548,14 +645,15 @@ def main():
             ok("NCG-1: abriu Nova peça", r.esperar("Nova peça"), r.foto("-0"))
             # Deixa nome vazio, preço vazio e coloca NCM inválido "123" (3 pendências).
             ok("NCG-1: clicou no campo NCM para semear 3ª pendência",
-               r.clicar_campo_por_rotulo("NCM", altura_janela=760, dica="8 números"), r.foto("-0b-ncm"))
+               r.abrir_ncm(760), r.foto("-0b-ncm"))
             xdo("type", "--delay", "25", "123")
             time.sleep(0.3)
             # Clica Salvar (F2): deve conduzir ao 1º campo (nome).
             xdo("key", "F2")
             ok("NCG-1: conduz ao 1º campo pendente (nome) com notificação persistente",
                r.esperar("Falta o nome da peça")
-               and r.valor_teste("TESTE_GUIA_PERSISTENTE") == "1",
+               and r.valor_teste("TESTE_GUIA_PERSISTENTE") == "1"
+               and not base.pilula_no_vao(r.esperar_vao(), "Falta o nome da peça", fixo=True),
                r.foto("-1-nome"))
             ok("NCG-1: nada gravado com pendências",
                sql(pasta, "SELECT COUNT(*) FROM produto WHERE nome = 'Peca Progressiva NCG'")[0][0] == 0)
@@ -575,14 +673,14 @@ def main():
             time.sleep(0.2)
             xdo("key", "ctrl+a")
             xdo("type", "--delay", "25", "84822010")
-            ok("NCG-1: muda para 'Requisito satisfeito — conclua a operação'",
-               r.esperar("Requisito satisfeito — conclua a operação"), r.foto("-4-satisfeito"))
+            ok("NCG-1: orienta a salvar pelo botão ou F2",
+               r.esperar("Pronto. Agora toque em Salvar (F2)."), r.foto("-4-satisfeito"))
             ok("NCG-1: NÃO grava automaticamente ao satisfazer o último requisito",
                sql(pasta, "SELECT COUNT(*) FROM produto WHERE nome = 'Peca Progressiva NCG'")[0][0] == 0)
             # NCG-2: espera > 10 s (mais do que o antigo timeout de 9 s) e confirma persistência!
             time.sleep(10.2)
             ok("NCG-2: notificação persistente permanece visível após > 10 s",
-               r.tem("Requisito satisfeito — conclua a operação")
+               r.tem("Pronto. Agora toque em Salvar (F2).")
                and r.valor_teste("TESTE_GUIA_PERSISTENTE") == "1",
                r.foto("-5-apos10s"))
             ok("NCG-1: ainda nada gravado antes de o usuário clicar Salvar",
@@ -620,11 +718,22 @@ def main():
             pos_cli_antes = [(x, y) for x, y, t in r.textos() if "Oficina F11" in t]
             ok("NCG-3 (Vender): 'Oficina F11' foi digitado no campoCliente (x > 650), não na busca",
                any(x > 650 for x, _ in pos_cli_antes), f"pos={pos_cli_antes}")
-            ok("NCG-3 (Vender): clicou no campo Desconto na venda",
-               r.clicar_campo_por_rotulo("Desconto na venda", altura_janela=760))
+            # O aviso de inclusão da peça pode recortar o desconto no pé da venda.
+            r.fechar_avisos()
+            tx = r.textos_para_clicar()
+            desconto = next(((x, y) for x, y, t in tx if t == "R$ ou %" and x > 650
+                             and (0, 0, f"RECORTE:{x},{y}") not in tx), None)
+            if desconto:
+                xdo("mousemove", str(desconto[0]), str(desconto[1]), "click", "1")
+            def no_desconto(a):
+                tx = a.textos()
+                return any(t == "Desconto na venda" and (x, y, "TESTE_ROTULO_COM_FOCO") in tx for x, y, t in tx)
+            ok("NCG-3 (Vender): foco no campo Desconto na venda", desconto is not None and r.esperar(no_desconto, 4))
             time.sleep(0.2)
             xdo("type", "--delay", "30", "5")
             time.sleep(0.3)
+            ok("NCG-3 (Vender): desconto digitado antes de F11",
+               any(t == "5" and x > 650 for x, _, t in r.textos()), r.foto("-desconto"))
             # Pressiona F11: deve abrir TelaPecas livremente sem banner "Você veio de".
             xdo("key", "F11")
             ok("NCG-3 (Vender): F11 abriu Peças sem banner 'Você veio de'",
@@ -637,7 +746,8 @@ def main():
             xdo("key", "Escape")
             ok("NCG-3 (Vender): Esc retorna à Vender preservando carrinho, cliente e desconto",
                r.esperar("Subtotal")
-               and any(x > 650 for x, _, t in r.textos() if "Oficina F11" in t)
+               and any(x > 650 for x, _, t in r.textos() if t == "Oficina F11")
+               and any(x > 650 for x, _, t in r.textos() if t == "5")
                and r.valor_teste("TESTE_F11_SUSPENSAS") == "0",
                r.foto("-3-voltou"))
             # Digita '0' sem clicar: se o foco/cursor voltou ao campo de desconto, vira '50'.
@@ -680,6 +790,8 @@ def main():
                and r.valor_teste("TESTE_GUIA_PERSISTENTE") == "1"
                and r.valor_teste("TESTE_F11_SUSPENSAS") == "0",
                r.foto("-3-restaurada"))
+            ok("NCG-3 (Guia): a seta do vão encerra a orientação e a luz sem sair da ficha",
+               r.dispensar_validacao("Falta o nome da peça") and r.tem("Nova peça"), r.foto("-4-sem-guia"))
             logs_erros += r.erros_qml()
         finally:
             r.fechar()
@@ -691,51 +803,60 @@ def main():
             r.entrar("Ana")
             ok("FXVT: abriu Fiscal embutido sem CNPJ", r.esperar("Ir para Loja"), r.foto("-0"))
             clicou = r.clicar("Ir para Loja")
-            ok("FXVT: iniciou guia UF/CNPJ", clicou and r.esperar("Para continuar, informe a UF"), r.foto("-1-guia"))
-            # Desiste da guia (Esc) -> volta ao Fiscal com faixa "A operação ainda não foi concluída".
+            passo = "Passo 1 de 2. Escolha o estado da loja."
+            ok("FXVT: iniciou guia UF/CNPJ", clicou and r.esperar(passo) and r.esperar_chegada()
+               and not base.pilula_no_vao(r.esperar_vao(), passo, fixo=True), r.foto("-1-guia"))
+
+            # Ao desistir, a frase e a luz saem juntas. Só a conclusão da guia tem mensagem final.
+            def sem_guia(tx):
+                return ((0, 0, "TESTE_GUIA:") in tx and (0, 0, "TESTE_GUIA_PERSISTENTE:0") in tx
+                        and (0, 0, "TESTE_DESTAQUE_ATIVO:0") in tx and not base.pilula_com(tx, passo)
+                        and not any("A operação ainda não foi concluída" in t for _, _, t in tx))
+
+            saiu = time.monotonic()
             xdo("key", "Escape")
-            ok("FXVT: desistir mostra faixa transitória no Fiscal",
-               r.esperar("A operação ainda não foi concluída"), r.foto("-2-faixa"))
-            # Em < 3 s, dá Esc para voltar ao Início: a faixa NÃO pode vazar ao Início!
+            voltou = r.esperar_vao(lambda t: sem_guia(t) and r.posicao_texto("Ir para Loja", t))
+            ok("FXVT: desistir volta ao Fiscal sem a frase nem a luz",
+               sem_guia(voltou) and r.posicao_texto("Ir para Loja", voltou), r.foto("-2-voltou"))
             xdo("key", "Escape")
-            ok("FXVT: ao voltar ao Início em < 8 s, a faixa não aparece no Início",
-               r.esperar("Buscar peça:")
-               and not r.tem("A operação ainda não foi concluída"),
+            ok("FXVT: ao voltar ao Início em < 8 s, a guia não aparece no Início",
+               r.esperar("Buscar peça:", 8) and time.monotonic() - saiu < 8 and sem_guia(r.esperar_vao()),
                r.foto("-3-inicio"))
             logs_erros += r.erros_qml()
         finally:
             r.fechar()
 
-        # 6b: mesmo cenário BUG-20261118-FXVT no modo celular (--celular, janela 412x860).
-        nova_loja()
-        r = App(pasta, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "5b-bug-fxvt-celular",
-                args_extras=["--celular"])
-        try:
-            janelas = subprocess.check_output(
-                ["xdotool", "search", "--onlyvisible", "--pid", str(r.p.pid)],
-                env=dict(os.environ, DISPLAY=TELA), text=True
-            ).split()
-            if janelas:
-                xdo("windowmove", janelas[0], "0", "0")
-                xdo("windowsize", janelas[0], "412", "860")
-                xdo("windowfocus", "--sync", janelas[0])
-                time.sleep(1.0)
-            r.entrar("Ana")
-            ok("FXVT (celular): abriu Fiscal embutido sem CNPJ", r.esperar("Ir para Loja"), r.foto("-0"))
-            clicou = r.clicar("Ir para Loja")
-            ok("FXVT (celular): iniciou guia UF/CNPJ",
-               clicou and r.esperar("Para continuar, informe a UF"), r.foto("-1-guia"))
-            xdo("key", "Escape")
-            ok("FXVT (celular): desistir mostra faixa transitória no Fiscal",
-               r.esperar("A operação ainda não foi concluída"), r.foto("-2-faixa"))
-            xdo("key", "Escape")
-            ok("FXVT (celular): ao voltar ao Início em < 8 s, a faixa não aparece no Início",
-               r.esperar("Buscar peça:")
-               and not r.tem("A operação ainda não foi concluída"),
-               r.foto("-3-inicio"))
-            logs_erros += r.erros_qml()
-        finally:
-            r.fechar()
+        if CELULAR:
+            # 6b: mesmo cenário BUG-20261118-FXVT no modo celular (--celular, janela 412x860).
+            nova_loja()
+            r = App(pasta, "TelaConfiguracoes", {"secao": "fiscal"}, fotos, "5b-bug-fxvt-celular",
+                    args_extras=["--celular"])
+            try:
+                janelas = subprocess.check_output(
+                    ["xdotool", "search", "--onlyvisible", "--pid", str(r.p.pid)],
+                    env=dict(os.environ, DISPLAY=TELA), text=True
+                ).split()
+                if janelas:
+                    xdo("windowmove", janelas[0], "0", "0")
+                    xdo("windowsize", janelas[0], "412", "860")
+                    xdo("windowfocus", "--sync", janelas[0])
+                    time.sleep(1.0)
+                r.entrar("Ana")
+                ok("FXVT (celular): abriu Fiscal embutido sem CNPJ", r.esperar("Ir para Loja"), r.foto("-0"))
+                clicou = r.clicar("Ir para Loja")
+                ok("FXVT (celular): iniciou guia UF/CNPJ",
+                   clicou and r.esperar("Para continuar, informe a UF"), r.foto("-1-guia"))
+                xdo("key", "Escape")
+                ok("FXVT (celular): desistir mostra faixa transitória no Fiscal",
+                   r.esperar("A operação ainda não foi concluída"), r.foto("-2-faixa"))
+                xdo("key", "Escape")
+                ok("FXVT (celular): ao voltar ao Início em < 8 s, a faixa não aparece no Início",
+                   r.esperar("Buscar peça:")
+                   and not r.tem("A operação ainda não foi concluída"),
+                   r.foto("-3-inicio"))
+                logs_erros += r.erros_qml()
+            finally:
+                r.fechar()
 
         ok("Geral: nenhum TypeError ou ReferenceError em nenhum cenário",
            len(logs_erros) == 0, "; ".join(logs_erros[:3]))

@@ -380,7 +380,7 @@ pub struct Povo {
     pub compra: String,
 }
 
-pub const XML_COMPRA: &str = include_str!("../nfe_exemplo.xml");
+pub const XML_COMPRA: &str = include_str!("../pki/xml/r13_venda.xml");
 
 /// Desde a 0.9.17, Compras só importa com o CNPJ da loja salvo e válido:
 /// grava o do destinatário da nota de exemplo, se a loja ainda não tem um.
@@ -412,7 +412,6 @@ pub fn lancar_compra_de_exemplo(l: &mut Loja) -> String {
     std::fs::write(&caminho, XML_COMPRA).unwrap();
     let gravou = cnpj_da_nota_de_exemplo(l);
     let r = l.ok("compra_importar", json!({ "caminho": caminho.display().to_string() }));
-    tirar_cnpj_da_nota_de_exemplo(l, gravou);
     let id = r["compras"][0]["id"].as_str().unwrap_or_else(|| panic!("sem compra: {r}")).to_string();
     let c = l.ok("compra_abrir", json!({ "id": id }));
     let escolhas: Vec<Value> = c["itens"]
@@ -427,6 +426,8 @@ pub fn lancar_compra_de_exemplo(l: &mut Loja) -> String {
                 "conferidoEm": "08/10/2026 11:00", "senha": SENHA_ANA }),
     );
     l.ok("compra_lancar", json!({ "id": id, "itens": escolhas }));
+    // A loja é conferida outra vez no lançamento. Só depois restaure o cenário inicial da guia.
+    tirar_cnpj_da_nota_de_exemplo(l, gravou);
     id
 }
 

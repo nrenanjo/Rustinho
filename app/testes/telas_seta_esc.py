@@ -8,9 +8,9 @@
             volta ou só fecha fora da lista fechada (V-5, a tabela final);
             ícones da Início (Peças = chave inglesa, Ordens = prancheta);
             cópias do Android iguais.
-  A6   Em cada tema: a seta no mesmo lugar (x, y) e com a mesma altura nas 21
-       telas e na TelaVender, a cerca de 1 cm do canto (28 a 40 px), só a
-       seta (área de toque quadrada, ≥ 40 × 40 px, sem texto ao lado: D-V1,
+  A6   Em cada tema: a seta no mesmo lugar (x, y) e com a mesma altura em
+       todas as telas (menos o Fiscal, que muda na versão dele), só a
+       seta (área de toque quadrada, 48 × 48 px, sem texto ao lado: D-V1,
        correção definitiva do dono, 07/11/2026); nenhum "Cancelar", "Voltar"
        ou "Fechar" de texto na tela (fora a própria seta); uma foto de cada tela.
   A7   Seta × Esc: para cada tela, abre e aciona a seta; abre de novo e aperta
@@ -29,6 +29,16 @@
   INICIO Em cada tema: colar à esquerda e, à direita, o F11 e copiar, tudo
        dentro da busca (024 T103); copiar e colar funcionam.
   A12  Nenhum TypeError/ReferenceError nos registros.
+
+O abismo (0.9.20; dono, 29 e 30/12/2026): só o conteúdo fixo e as janelinhas têm seta no canto superior esquerdo do vão.
+Só com avisos, continua a seta da tela. A6 e A7 usam a da tela; o A8 exige a
+janelinha dentro do vão, a seta dele fechando sem efeito, o Esc igual, e a tela em volta sem responder ao clique.
+
+O roteiro inteiro leva mais de 20 minutos. Em partes, sem perder nada (é o que a CI faz, em particionar_telas.py):
+    RUSTINHO_CASOS=ESTATICO,A6 RUSTINHO_TEMAS=dely     e RUSTINHO_CASOS=A6 com cada um dos outros temas
+    RUSTINHO_CASOS=A7TELAS RUSTINHO_SO_TELAS=…         com metade das telas de cada vez
+    RUSTINHO_CASOS=A7ALT,A7DV3
+    RUSTINHO_CASOS=A8,A10,INICIO
 
 Abre o Rustinho de verdade numa tela virtual (Xvfb), com o ambiente neutro de
 telas_d09.py (só X11, sem Wayland, sem o tema do desktop) e confere em /proc,
@@ -78,7 +88,7 @@ def xdo(*args):
 
 # As 21 telas com Cabecalho (espec §7) e a TelaVender (seta própria, a 22ª).
 # 016 (bateria tel78a, 10/12): a TelaRascunhos ganhou o Cabecalho na 016: agora são 22.
-TELAS_CABECALHO = ["TelaCaixa", "TelaCompra", "TelaCompras", "TelaConfiguracoes", "TelaDevolucao", "TelaEstoque",
+TELAS_CABECALHO = ["TelaCaixa", "TelaCompra", "TelaCompras", "TelaConfiguracoes", "TelaDevolucao", "TelaDuplicatas", "TelaEstoque",
                    "TelaEtiquetas", "TelaFinanceiro", "TelaFiscal", "TelaOrcamentos", "TelaOrdem", "TelaOrdens",
                    "TelaPainel", "TelaPeca", "TelaPecas", "TelaPendenciasXml", "TelaPessoa", "TelaPessoas",
                    "TelaRascunhos", "TelaReceber", "TelaTrocas", "TelaUsuarios", "TelaVenda"]
@@ -148,6 +158,15 @@ class Rustinho(tema.Rustinho):
                 return j
         return ""
 
+    def seta_da_tela(self, textos=None):
+        """Uma seta na tela. No vão destes casos, uma só com a janelinha ou a guia fixa."""
+        textos = textos if textos is not None else self.textos()
+        da_tela, do_vao = base.setas_da_tela(textos)
+        fixo = bool(self.geo("fundoDaJanelinha", textos)) or any(t == "TESTE_GUIA_PERSISTENTE:1" for _, _, t in textos)
+        if bool(do_vao) != fixo or len(self.geo("setaDeRetorno", textos)) != 1 + int(fixo):
+            return None
+        return da_tela
+
     def clicar_em(self, x, y):
         xdo("mousemove", str(x), str(y), "click", "1")
 
@@ -192,19 +211,25 @@ FICAM = [
      "desfaz a marca da linha (descartar ou ligar) em Peças novas; não é navegação"),
     # 010 (revisão 31, A1; M-25) e 016 T039 (parecer 2, M5): o código de recuperação aparece uma vez só, e a
     # janelinha não tem seta nem Esc; o "Anotei" é a confirmação de quem anotou o código, não um voltar.
-    ("Main.qml", "Anotei", "codigoDeRecuperacao.close()",
+    ("Main.qml", "Anotei", 'Api.chamar("codigo_de_recuperacao_anotado")',
      "confirma que o código de recuperação foi anotado; a janelinha dele não tem seta nem Esc"),
     # Correção definitiva do botão de retorno (dono, 07/11/2026): saíram o
     # "Cancelar" da restauração do backup, os dois das Configurações (caixa
     # novo, assumir as faixas), o "Voltar" do Juntar, os "Voltar à lista" e o
     # "Voltar ao carrinho" do celular; a seta e o Esc fazem esse retorno.
-    ("SecaoEncomendas.qml", "Cancelar encomenda", "motivo.perguntar(\"Cancelar a encomenda", "cancela a encomenda (negócio)"),
+    ("SecaoEncomendas.qml", "Cancelar encomenda", "secao.cancelar(linha.e)", "pede o motivo para cancelar a encomenda"),
+    ("DetalheEncomenda.qml", "Cancelar encomenda", "ficha.secao.cancelar(ficha.e)", "pede o motivo também pelo detalhe"),
+    ("LinhaItemCompra.qml", "Fechar custo", "linha.custoAberto = !linha.custoAberto", "alterna o custo na linha"),
+    ("TelaCompras.qml", "Desistir", "tela.tirarDaEspera({arquivos:tela.arquivosDaEspera})", "tira os arquivos da espera"),
+    ("ComissaoConfiguracoes.qml", "Voltar à minha", "aba.voltarParaMim()", "encerra a consulta autorizada de outra pessoa"),
+    ("JanelaDaSaida.qml", "Sair da loja", 'saida.tipo = "sair_da_loja"', "escolhe a saída do cadastro"),
+    ("TelaConfiguracoes.qml", "Sair da loja", 'tela.pedirSaida("sair_da_loja")', "inicia a confirmação da saída da loja"),
+    ("TelaDuplicatas.qml", "Cancelar escolha", "tela.destinoDaJuncao = null", "retira a seleção do destino da junção"),
     ("SecaoComissoes.qml", "Fechar", "fechamento.abrirCom(", "fecha a comissão (negócio)"),
     ("SecaoComissoes.qml", "Fechar e lançar", "fechamento.salvar()", "fecha e lança a comissão (negócio)"),
-    ("TelaCompras.qml", "Desistir", "tela.pendentes = []", "descarta os arquivos esperando (descarta dados)"),
     ("TelaVenda.qml", "Cancelar venda", "tela.cancelar()", "abre o cancelamento da venda/orçamento (negócio)"),
     ("TelaVenda.qml", "Cancelar venda", "\"venda_cancelar\"", "confirma o cancelamento, com motivo e gerente (negócio)"),
-    ("TelaOrdem.qml", "Cancelar OS", "pergunta.perguntar(", "cancela a OS (negócio)"),
+    ("TelaOrdem.qml", "Cancelar OS", "tela.cancelarOrdem(false)", "cancela a OS (negócio)"),
     ("TelaOrdem.qml", "Voltar etapa", "tela.passar(", "volta a OS uma etapa (negócio)"),
     ("TelaOrdem.qml", "Sair sem salvar", "tela.alterado = false", "descarta a OS não salva (Descartar)"),
     ("TelaCaixa.qml", "Fechar caixa", "fechar.abrirCom()", "fecha o caixa (negócio)"),
@@ -213,10 +238,14 @@ FICAM = [
     ("TelaCaixa.qml", "Fechar e imprimir", "\"caixa_fechar_previa\"", "confirma, fecha o caixa e imprime (negócio)"),
     # R1 (D-AUD-3, decisão do proprietário de 25/11/2026): "Sair" na tela de Usuários encerra a sessão para outra
     # pessoa entrar, sem fechar o Rustinho.
-    ("TelaUsuarios.qml", "Sair", "janela.trocarUsuario()", "encerra a sessão para outra pessoa entrar (negócio)"),
+    ("TelaUsuarios.qml", "Sair", "ServicosDaTela.trocarUsuario()", "encerra a sessão para outra pessoa entrar (negócio)"),
     ("TelaReceber.qml", "Pronto", "feito.close()", "conclusão (Enter) do recibo; não é voltar nem cancelar"),
     ("TelaVender.qml", "Nova venda", "concluida.close()", "conclusão (Enter) da venda; não é voltar nem cancelar"),
-    ("SecaoPagar.qml", "Pronto", "categorias.close()", "conclusão da edição das categorias (cada mudança já foi gravada)"),
+    # 016: o "Pronto" passa pelo mesmo caminho da seta (retornar), que pergunta antes se há um nome digitado e não salvo.
+    ("SecaoPagar.qml", "Pronto", "categorias.retornar()", "conclusão da edição das categorias, pelo caminho da seta"),
+    # A tela de entrada não tem seta nem tela de antes. O botão desfaz a escolha da cópia, sem gravar nada.
+    ("TelaEntrar.qml", "Cancelar restauração", "tela.limparReparo()",
+     "desfaz a escolha da cópia a restaurar, na tela de entrada; não é navegação"),
     # M6 da R1 da 008 (ES-3 (a), decisão do proprietário de 26/11/2026, com o texto decidido): restaura a cópia de antes
     # de uma restauração interrompida (pela confirmação e pela senha de um gerente). Mexe nos dados; não é navegação.
     ("SecaoBackup.qml", "Voltar aos dados de antes", "secao.perguntarRestaurar(secao.b.interrompida.voltar)",
@@ -226,19 +255,11 @@ FICAM = [
     # SHA-256 da pasta). Não é navegação: a seta e o Esc não teriam destino ali.
     ("Main.qml", "Fechar o Rustinho", "janela.fecharSemBackup = true; Qt.quit()",
      "fecha o Rustinho na tela da versão mais nova, sem gravar nada (T024b, AQ-14)"),
-    # 016, revisão 35, achados 1 e 1b: na TelaCompras, os cartões da importação (os motivos dos arquivos que não
-    # entraram, e o resumo do que entrou quando não cabe no aviso) ficam até o "Fechar" ou até a importação seguinte.
-    # O "Fechar" só tira o cartão da tela: a pessoa continua em Compras, e a seta e o Esc seguem voltando ao Início.
-    # Não é navegação. (O pedaço do segundo também aparece no clique do primeiro, que limpa os dois.)
-    ("TelaCompras.qml", "Fechar", "tela.errosImportacao = []",
-     "tira da tela o cartão dos arquivos que não entraram (revisão 35, achado 1); não é navegação"),
-    ("TelaCompras.qml", "Fechar", "tela.resumoImportacao = \"\"",
-     "tira da tela o cartão do resumo da importação (revisão 35, achado 1b); não é navegação"),
 ]
 
 ROTULO_DE_VOLTA = re.compile(r"^(Cancelar|Voltar|Fechar|Desistir|Sair|Continuar sem rascunho)")
-SO_FECHA = re.compile(r"^\{?\s*((tela\.)?(janela\.)?(voltar|retornar)\([^)]*\)|tela\.aoEsc\(\)|\w+\.close\(\))"
-                      r"(\s*[;\n]\s*((tela\.)?(janela\.)?(voltar|retornar)\([^)]*\)|tela\.aoEsc\(\)|\w+\.close\(\)))*\s*\}?$")
+ACAO_DE_VOLTA = r"(?:(?:(?:tela\.)?janela\.|tela\.|ServicosDaTela\.)?(?:voltar|retornar)\([^)]*\)|tela\.aoEsc\(\)|\w+\.(?:close|retornar)\(\))"
+SO_FECHA = re.compile(r"^\{?\s*" + ACAO_DE_VOLTA + r"(?:\s*[;\n]\s*" + ACAO_DE_VOLTA + r")*\s*\}?$")
 
 
 def bloco(texto, inicio):
@@ -289,7 +310,7 @@ def botoes(arquivo):
     return lista
 
 
-# A camada do olho do Cabecalho (T054 a T058), linha por linha, sem os comentários: o único Popup fora das bases.
+# A camada do olho do Cabecalho (T054 a T058), linha por linha, sem os comentários.
 CAMADA_DO_OLHO = [
     "id: camadaDoOlho", "x: 0", "y: 0", "width: lugarDoOlho.width", "height: lugarDoOlho.height",
     "padding: 0", "margins: 0", "modal: false", "dim: false", "focus: false",
@@ -311,6 +332,17 @@ def blocos_popup(texto):
     return blocos
 
 
+def menu_do_corretor(texto):
+    """O menu fica ligado ao campo e não toma o teclado. Um segundo Popup reprova. As opções rolam quando não cabem."""
+    blocos = blocos_popup(texto)
+    if len(blocos) != 1:
+        return False
+    exigidos = {"id: balao", "visible: c.aberto", "focus: false", "closePolicy: Popup.NoAutoClose",
+                "contentItem: Flickable {", "Grid {", "id: opcoesLayout", "id: alternativas", "model: c.lista"}
+    return (exigidos.issubset(blocos[0]) and "ativo && editor.activeFocus && lista.length > 0" in texto
+            and "Qt.Key_Escape" in texto and not re.search(r"\b(?:modal|dim)\s*:", texto))
+
+
 def estatico(res):
     arquivos = sorted(f for f in os.listdir(QML) if f.endswith(".qml"))
     conteudo = {f: open(os.path.join(QML, f), encoding="utf-8").read() for f in arquivos}
@@ -320,15 +352,38 @@ def estatico(res):
                  f"{len(com_cabecalho)}: {com_cabecalho}")
     # 016 T061 (R5.6): a seta e o título moram juntos no TopoComSeta (a única casa da Seta). Cada lugar que
     # usa o topo diz para onde a seta leva, e só por um destes caminhos (o mesmo do Esc ou o do Painel).
-    voltar_ok = {"Cabecalho.qml": "ServicosDaTela.retornar(true)", "Painel.qml": "painel.retornar()",
-                 "TelaVender.qml": "tela.janela.retornar(true)", "TelaJuntar.qml": "tela.janela.retornar(true)",
-                 "Main.qml": "Api.desistirDoAperto()"}
+    # 0.9.20: a do vão é da janela. Com uma janelinha nele, quem mostra a seta é ela (Painel), pelo caminho do Esc.
+    voltar_ok = {"Cabecalho.qml": ("ServicosDaTela.retornar(true)",), "Painel.qml": ("painel.retornar()",),
+                 "TelaVender.qml": ("ServicosDaTela.retornar(true)",), "TelaJuntar.qml": ("ServicosDaTela.retornar(true)",),
+                 "TelaReceber.qml": ("tela.verPagamentos(false)",),
+                 "Main.qml": ("Api.desistirDoAperto()", "partidaDoAbismo.voltar()", "janela.voltarDoVao()",
+                              "janela.setaDoVao()")}
     trata = sorted(f"{f}: {m.strip()}" for f, t in conteudo.items() for m in re.findall(r"onVoltar:\s*(.*)", t)
-                   if voltar_ok.get(f) != m.strip())
+                   if m.strip() not in voltar_ok.get(f, ()))
     res.conferir("ESTÁTICO: nenhuma tela trata a seta à parte (onVoltar só pelos caminhos de sempre)", not trata, str(trata))
+    res.conferir("ESTÁTICO: no histórico de pagamentos, a seta e o Esc voltam pelo mesmo caminho",
+                 "onVoltar: tela.verPagamentos(false)" in conteudo["TelaReceber.qml"]
+                 and re.search(r"function aoEsc\(daSeta\)\s*\{\s*if \(tela.pagamentos\)\s*\{\s*"
+                               r"tela.verPagamentos\(false\)\s*return\s*\}", conteudo["TelaReceber.qml"]) is not None)
+    ordem = conteudo["TelaOrdem.qml"]
+    cancelar = re.search(r"function cancelarOrdem\([^)]*\)\s*\{", ordem)
+    res.conferir("ESTÁTICO: Cancelar OS continua pedindo confirmação",
+                 cancelar is not None and "pergunta.perguntar(" in bloco(ordem, cancelar.end() - 1))
     casas = sorted(f for f, t in conteudo.items() if re.search(r"^\s*Seta\s*\{", t, re.M))
-    res.conferir("ESTÁTICO: a Seta só existe dentro do TopoComSeta (seta e título juntos)",
-                 casas == ["TopoComSeta.qml"], str(casas))
+    res.conferir("ESTÁTICO: a Seta só existe no TopoComSeta e no vão, a do conteúdo fixo e a da janelinha",
+                 casas == ["Abismo.qml", "Painel.qml", "TopoComSeta.qml"]
+                 and all(len(re.findall(r"^\s*Seta\s*\{", conteudo[f], re.M)) == 1 for f in casas), str(casas))
+    setas_do_vao = {f: bloco(conteudo[f], re.search(r"^\s*Seta\s*\{", conteudo[f], re.M).end() - 1)
+                    for f in ("Abismo.qml", "Painel.qml") if f in casas}
+    res.conferir("ESTÁTICO: no vão, uma seta de cada vez: a da janelinha no lugar da do topo e da do conteúdo fixo",
+                 "visible: painel.noVao" in setas_do_vao.get("Painel.qml", "")
+                 and "onClicked: painel.retornar()" in setas_do_vao.get("Painel.qml", "")
+                 and "comSeta: painel.comSeta && !painel.noVao" in conteudo["Painel.qml"]
+                 and "visible: abismo.comSeta" in setas_do_vao.get("Abismo.qml", "")
+                 and re.search(r"onClicked:\s*\{\s*if \(activeFocus\)\s*abismo.devolverFoco\(\)\s*abismo.voltar\(\)\s*\}",
+                               setas_do_vao.get("Abismo.qml", "")) is not None
+                 and any("!janela.janelinhaDoVao" in linha and "janela.temFixo" in linha and "&&" in linha
+                         for linha in re.findall(r"^\s*comSeta:\s*(.*)", conteudo["Main.qml"], re.M)), str(setas_do_vao))
     cab = conteudo["Cabecalho.qml"]
     res.conferir("ESTÁTICO: o Cabecalho usa o TopoComSeta e o caminho do Esc (retornar(true))",
                  re.search(r"^TopoComSeta\s*\{", cab, re.M) is not None and "retornar(true)" in cab and "Botao" not in cab)
@@ -344,13 +399,18 @@ def estatico(res):
     res.conferir("ESTÁTICO: D-V3 num lugar só (Main.escLimpaBuscaAntes), decidida: o Esc igual à seta",
                  len(re.findall(r"property bool escLimpaBuscaAntes", main)) == 1
                  and "readonly property bool escLimpaBuscaAntes: false" in main
-                 and sum(t.count("janela.limparBuscaAntes(daSeta)") for t in conteudo.values()) == 10)
+                 and sum(t.count("ServicosDaTela.limparBuscaAntes(daSeta)") for t in conteudo.values()) == 10)
     tema_qml = open(os.path.join(RAIZ, "app", "base", "Tema.qml"), encoding="utf-8").read()
     # D-V1, decidida (correção definitiva do dono, 07/11/2026): só a seta, sem
     # texto, legenda ou nome de destino; D-V2 (a cor) continua em Tema.setaNo.
     seta_qml = conteudo["Seta.qml"]
-    com_destino = sorted(f for f, t in conteudo.items()
-                         if re.search(r"\b(textoVoltar|voltarPara|setaComTexto|destinoDaSeta)\b", t))
+    def destino_da_seta(f, t):
+        if f == "TelaPeca.qml":
+            # O argumento de salveAntes guarda a vista a reabrir depois de salvar.
+            t = t.replace("function salveAntes(mensagem, voltarPara)", "", 1)
+            t = t.replace("voltarDepoisDeSalvar = voltarPara", "", 1)
+        return re.search(r"\b(textoVoltar|voltarPara|setaComTexto|destinoDaSeta)\b", t)
+    com_destino = sorted(f for f, t in conteudo.items() if destino_da_seta(f, t))
     res.conferir("ESTÁTICO: D-V1 decidida: a seta é só o desenho (sem texto nem destino) e D-V2 em Tema.setaNo",
                  "Text {" not in seta_qml and not re.search(r"^\s*text:", seta_qml, re.M)
                  and "property string destino" not in seta_qml and not com_destino
@@ -366,8 +426,15 @@ def estatico(res):
     # outra linha nele (modal, véu, fundo, conteúdo, seta) ou outro Popup no Cabecalho volta a falhar.
     popups = {f: len(re.findall(r"\bPopup\s*\{", t)) for f, t in conteudo.items()}
     camada_ok = blocos_popup(conteudo["Cabecalho.qml"]) == [CAMADA_DO_OLHO]
+    menu_ok = menu_do_corretor(conteudo["Corretor.qml"])
     fora = {f: n for f, n in popups.items()
-            if n and f not in ("Painel.qml", "Selecao.qml", "Campo.qml") and not (f == "Cabecalho.qml" and camada_ok)}
+            if n and f not in ("Painel.qml", "Selecao.qml", "Campo.qml") and not (f == "Cabecalho.qml" and camada_ok)
+            and not (f == "Corretor.qml" and menu_ok)}
+    res.conferir("ESTÁTICO: o menu do corretor mantém o foco no editor",
+                 menu_ok and all(not menu_do_corretor(t) for t in (
+                     conteudo["Corretor.qml"] + "\nPopup {}",
+                     conteudo["Corretor.qml"].replace("focus: false", "focus: true"),
+                     conteudo["Corretor.qml"].replace("id: balao", "id: balao\nmodal: true"))))
     res.conferir("ESTÁTICO: nenhuma janelinha em Popup direto (todas pelo Painel, com a seta)", not fora, str(fora))
     if popups.get("Cabecalho.qml"):
         res.conferir("ESTÁTICO: o Popup do Cabecalho é só a camada do olho (sem véu, não modal, sem fundo, só o olho)",
@@ -376,13 +443,19 @@ def estatico(res):
                  "TopoComSeta {" in conteudo["Painel.qml"] and re.search(r"^Painel\s*\{", conteudo["Dialogo.qml"], re.M) is not None)
 
     # Botões de texto que só voltam ou só fecham: só os da tabela final.
+    res.conferir("ESTÁTICO: identifica a volta direta e a delegada sem confundir com troca de usuário",
+                 all(SO_FECHA.fullmatch(c) for c in ("janela.voltar()", "ServicosDaTela.voltar()",
+                                                     "{ tela.aoEsc(); ServicosDaTela.retornar(true) }"))
+                 and not SO_FECHA.fullmatch("ServicosDaTela.trocarUsuario()"))
     achados, sobra = [], []
     usados = set()
     for f in arquivos:
         for linha, textos, clique in botoes(f):
             de_volta = any(ROTULO_DE_VOLTA.match(t) for t in textos)
             so_fecha = bool(clique) and bool(SO_FECHA.match(clique.replace("\n", ";")))
-            if not (de_volta or so_fecha):
+            # SER-04. A confirmação só fecha o painel se o núcleo registrar.
+            confirma_codigo = f == "Main.qml" and "Anotei" in textos and "codigoDeRecuperacao.close()" in clique
+            if not (de_volta or so_fecha or confirma_codigo):
                 continue
             ok = False
             for i, (arq, rotulo, pedaco, _) in enumerate(FICAM):
@@ -448,31 +521,27 @@ def a6_seta_no_lugar(res, fotos, modelo, ids, temas):
                 r = abrir(res, pasta, tela, resolver(props, ids), fotos, f"a6-{nome_tema}-{n:02d}-{tela}")
                 try:
                     textos = r.textos()
-                    setas = r.geo("setaDeRetorno", textos)
                     foto = r.foto_janela()
-                    if len(setas) != 1:
-                        res.conferir(f"A6 {nome_tema} {tela}: uma seta na tela", False, f"achei {len(setas)} (foto {foto})")
+                    g = r.seta_da_tela(textos)
+                    if g is None:
+                        res.conferir(f"A6 {nome_tema} {tela}: uma seta na tela (e outra só com conteúdo fixo)", False,
+                                     f"achei {r.geo('setaDeRetorno', textos)} (foto {foto})")
                         continue
-                    g = setas[0]
-                    lugares[tela] = g
+                    # Um lugar só para todas (Tema.medida.topo). O Fiscal muda na versão dele: fica como estava.
+                    x, y = (32, 26) if tela == "TelaFiscal" else (56, 30)
+                    lugares[tela] = (g[0] - x, g[1] - y, g[2], g[3])
                     # Texto que só volta: "Cancelar", "Voltar", "Fechar" fora da própria seta.
                     soltos = [t for x, y, t in textos if simples(t) in ("cancelar", "voltar", "fechar")
                               and not dentro((x, y), g, 2)]
-                    # Só a seta (quadrada, sem texto ao lado), a cerca de 1 cm do canto.
                     res.conferir(f"A6 {nome_tema} {tela}: só a seta em ({g[0]}, {g[1]}), {g[2]}×{g[3]}; sem botão de texto que só volta",
-                                 g[2] >= 40 and g[3] >= 40 and g[2] == g[3] and 28 <= g[0] <= 40 and 24 <= g[1] <= 40
-                                 and not soltos, f"soltos {soltos}" if soltos else "")
+                                 lugares[tela] == (0, 0, 48, 48) and not soltos, f"soltos {soltos}" if soltos else "")
                 finally:
                     r.fechar()
         finally:
             shutil.rmtree(pasta, ignore_errors=True)
         if lugares:
-            xs = {g[0] for g in lugares.values()}
-            ys = {g[1] for g in lugares.values()}
-            hs = {g[3] for g in lugares.values()}
-            res.conferir(f"A6 {nome_tema}: a seta no mesmo lugar nas {len(lugares)} telas (x, y e altura iguais)",
-                         len(lugares) == len(TELAS) and len(xs) == 1 and len(ys) == 1 and len(hs) == 1,
-                         f"x {sorted(xs)}, y {sorted(ys)}, altura {sorted(hs)}")
+            res.conferir(f"A6 {nome_tema}: a seta no mesmo lugar nas {len(lugares)} telas",
+                         len(lugares) == len(TELAS) and set(lugares.values()) == {(0, 0, 48, 48)}, str(lugares))
 
 
 # ---------------------------------------------------------------------------
@@ -495,11 +564,11 @@ def a7_seta_e_esc(res, fotos, modelo, ids, nome_tema):
                 try:
                     antes = r.pilha()
                     if como == "seta":
-                        setas = r.geo("setaDeRetorno")
-                        if len(setas) != 1:
-                            res.conferir(f"A7 {tela}: achei a seta", False, f"{len(setas)} setas")
+                        seta = r.seta_da_tela()
+                        if seta is None:
+                            res.conferir(f"A7 {tela}: achei a seta", False, f"{r.geo('setaDeRetorno')}")
                             break
-                        r.clicar_geo(setas[0])
+                        r.clicar_geo(seta)
                     else:
                         xdo("key", "Escape")
                     time.sleep(1.2)
@@ -548,17 +617,18 @@ def a7_com_alteracao(res, fotos, modelo, ids, nome_tema):
                     time.sleep(0.8)
                     antes = r.pilha()
                     if como == "seta":
-                        r.clicar_geo(r.geo("setaDeRetorno")[0])
+                        r.clicar_geo(r.seta_da_tela())
                     else:
                         xdo("key", "Escape")
                     time.sleep(1.2)
-                    resultados[como] = (antes,) + estado(r)
+                    # A pergunta abre no vão, do mesmo jeito pelos dois caminhos ("" = certa).
+                    resultados[como] = (antes,) + estado(r) + (base.janelinha_no_vao(r.textos()),)
                     r.foto_janela()
                 finally:
                     r.fechar()
             s, e = resultados["seta"], resultados["esc"]
             res.conferir(f"A7 {tela} alterada: seta → pilha {s[0]}→{s[1]} + \"{s[2]}\"; Esc → pilha {e[0]}→{e[1]} + \"{e[2]}\"",
-                         s == e and s[2] == pergunta and s[1] == s[0])
+                         s == e and s[2] == pergunta and s[1] == s[0] and s[3] == "", f"no vão: {s[3]!r} e {e[3]!r}")
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
 
@@ -587,7 +657,7 @@ def a7_dv3_busca(res, fotos, modelo, ids, nome_tema):
                     if como == "esc":
                         xdo("key", "Escape")
                     else:
-                        r.clicar_geo(r.geo("setaDeRetorno")[0])
+                        r.clicar_geo(r.seta_da_tela())
                     time.sleep(1.2)
                     textos = r.textos()
                     r1[como] = (digitou, antes, r.pilha(textos), r.tem_igual("zzqx", textos), r.janelinha(textos))
@@ -609,9 +679,19 @@ def a7_dv3_busca(res, fotos, modelo, ids, nome_tema):
 # ---------------------------------------------------------------------------
 
 def seta_da_janelinha(r, textos=None):
-    """A seta que não é a do cabeçalho: a de cima de tudo (a janelinha)."""
-    setas = r.geo("setaDeRetorno", textos)
-    return setas[-1] if len(setas) >= 2 else None
+    """A seta da janelinha aberta: a do canto do vão."""
+    textos = textos if textos is not None else r.textos()
+    return base.setas_da_tela(textos)[1] if r.geo("fundoDaJanelinha", textos) else None
+
+
+def seta_no_canto(r, textos, seta):
+    # Dono, 30/12/2026: sempre no canto de cima do vão, à esquerda. Em 1280 × 760, na margem da tela (32) e
+    # a 16 do começo do vão.
+    vao = base.vao_da_tela(textos)
+    if seta is None or vao is None or base.janelinha_no_vao(textos):
+        return False
+    x, y, w, h = seta
+    return w == h == 40 and abs(x - 32) <= 1 and abs(y - vao["corte"] - 16) <= 1
 
 
 def a8_peca(res, fotos, modelo, ids, nome_tema, completo=True):
@@ -629,31 +709,45 @@ def a8_peca(res, fotos, modelo, ids, nome_tema, completo=True):
             xdo("key", "End")
             xdo("type", "--delay", "60", " X")
             time.sleep(0.8)
-            res.conferir(f"A8 {nome_tema} peça: alterada (\"Não salvo\")", r.tem_igual("Não salvo"))
+            # No abismo, "Não salvo" dá o lugar ao "Guardado às" (dono, 28/12, item 17) e os dois passam sozinhos: dali em
+            # diante, quem mostra que a peça continua alterada é o próprio campo.
+            res.conferir(f"A8 {nome_tema} peça: alterada (\"Não salvo\" ou já \"Guardado às\")",
+                         any(t == "Não salvo" or t.startswith("Guardado às") for _, _, t in r.textos()))
             pilha = r.pilha()
-            cab = r.geo("setaDeRetorno")[0]
+            cab = r.seta_da_tela()
             r.clicar_geo(cab)
             time.sleep(1)
             textos = r.textos()
             foto = r.foto_janela("-1-descartar")
             res.conferir(f"A8 {nome_tema} peça: a seta abre \"Descartar alterações?\" com a seta no canto e sem \"Cancelar\"",
                          r.tem_igual("Descartar alterações?", textos) and r.tem_igual("Descartar", textos)
-                         and not r.tem_igual("Cancelar", textos) and seta_da_janelinha(r, textos) is not None,
+                         and not r.tem_igual("Cancelar", textos) and seta_no_canto(r, textos, seta_da_janelinha(r, textos)),
                          f"foto {foto}")
             if not completo:
                 return
             j = seta_da_janelinha(r, textos)
-            # 016 T062 (R5.6): o título fica AO LADO da seta, à direita, na mesma altura (antes ficava embaixo dela).
+            # 016 T062 (R5.6): o título fica à direita da seta, na mesma linha.
             tit = [(x, y) for x, y, t in textos if t == "Descartar alterações?"]
-            res.conferir("A8 peça: a seta da janelinha fica no canto de cima, à esquerda, e o título ao lado dela",
-                         j is not None and bool(tit) and tit[-1][0] > j[0] + j[2]
-                         and abs(tit[-1][1] - (j[1] + j[3] // 2)) <= j[3] // 2, f"seta {j} título {tit}")
+            area = r.geo("fundoDaJanelinha", textos)
+            res.conferir("A8 peça: título à direita e na altura da seta do vão",
+                         j is not None and bool(tit) and bool(area) and tit[-1][0] > j[0] + j[2]
+                         and dentro(tit[-1], area[0]) and abs(tit[-1][1] - (j[1] + j[3] / 2)) <= 4,
+                         f"seta {j} título {tit} área {area}")
+            # A tela em volta fica clara e não responde: nem a seta dela, que está à vista.
+            em_volta = base.setas_da_tela(textos)[0]
+            if em_volta:
+                r.clicar_geo(em_volta)
+            time.sleep(1)
+            depois = r.textos()
+            res.conferir("A8 peça: com a janelinha aberta, o clique na seta da tela em volta não faz nada",
+                         em_volta is not None and r.tem_igual("Descartar alterações?", depois) and r.pilha(depois) == pilha
+                         and base.janelinha_no_vao(depois) == "", f"seta da tela {em_volta}")
             r.clicar_geo(j)
             time.sleep(1)
             textos = r.textos()
             r.foto_janela("-2-seta-fechou")
             res.conferir("A8 peça: a seta da janelinha fecha sem efeito (continua alterada, na mesma tela, nada gravado)",
-                         not r.tem_igual("Descartar alterações?", textos) and r.tem_igual("Não salvo", textos)
+                         not r.tem_igual("Descartar alterações?", textos) and r.tem_igual(nome_antes + " X", textos)
                          and r.pilha(textos) == pilha
                          and consulta(pasta, "SELECT nome FROM produto WHERE id = ?", filtro)[0][0] == nome_antes)
             xdo("key", "Escape")
@@ -664,10 +758,10 @@ def a8_peca(res, fotos, modelo, ids, nome_tema, completo=True):
             textos = r.textos()
             r.foto_janela("-3-esc-fechou")
             res.conferir("A8 peça: o Esc fecha a janelinha sem efeito (continua alterada, nada gravado)",
-                         not r.tem_igual("Descartar alterações?", textos) and r.tem_igual("Não salvo", textos)
+                         not r.tem_igual("Descartar alterações?", textos) and r.tem_igual(nome_antes + " X", textos)
                          and r.pilha(textos) == pilha
                          and consulta(pasta, "SELECT nome FROM produto WHERE id = ?", filtro)[0][0] == nome_antes)
-            r.clicar_geo(r.geo("setaDeRetorno")[0])
+            r.clicar_geo(r.seta_da_tela())
             time.sleep(1)
             r.clicar("Descartar")
             time.sleep(1.2)
@@ -683,21 +777,49 @@ def a8_peca(res, fotos, modelo, ids, nome_tema, completo=True):
         shutil.rmtree(pasta, ignore_errors=True)
 
 
-def a8_janelinha(res, fotos, pasta, nome, tela, props, usuario, abrir_com, marca, contar):
+def permissoes_da_loja(pasta):
+    # A Beta guarda as ações livres por conta. Compare em memória, sem imprimir os registros.
+    return (consulta(pasta, "SELECT valor FROM config WHERE chave = 'gerente_livres'"),
+            consulta(pasta, "SELECT resumo, conta, geracao, json FROM loja_livres ORDER BY resumo"))
+
+
+def a8_janelinha(res, fotos, pasta, nome, tela, props, usuario, abrir_com, marca, contar, *, na_entrada=False):
     """Abre a janelinha (clicando em `abrir_com`), fecha pela seta dela; abre de
-    novo e fecha com Esc. Nos dois, nada muda (`contar` no banco) e a tela fica."""
-    r = abrir(res, pasta, tela, props, fotos, f"a8-{nome}", usuario)
+    novo e fecha com Esc. Nos dois, nada muda (`contar` no banco) e a tela fica.
+    `na_entrada`: a senha vem antes da tela, sem clicar em nada. O Início não tem um cartão que a repita: abre de novo o
+    programa para o Esc."""
+    if na_entrada:
+        for como in ("seta", "esc"):
+            a8_uma(res, fotos, pasta, nome, tela, props, usuario, None, marca, contar, (como,), f"a8-{nome}-{como}")
+        return
+    a8_uma(res, fotos, pasta, nome, tela, props, usuario, abrir_com, marca, contar, ("seta", "esc"), f"a8-{nome}")
+
+
+def a8_uma(res, fotos, pasta, nome, tela, props, usuario, abrir_com, marca, contar, jeitos, arquivo):
+    na_entrada = abrir_com is None
+    permissoes = permissoes_da_loja(pasta) if na_entrada else None
+    r = abrir(res, pasta, tela, props, fotos, arquivo, usuario)
     try:
         antes = contar()
         pilha = r.pilha()
-        for como in ("seta", "esc"):
-            if not r.clicar(abrir_com):
+        for como in jeitos:
+            if not na_entrada and not r.clicar(abrir_com):
                 raise RuntimeError(f"não achei \"{abrir_com}\" (veja {r.saida})")
             aberta = r.esperar(lambda: any(simples(marca) in simples(t) for _, _, t in r.textos()))
-            textos = r.textos()
-            j = seta_da_janelinha(r, textos)
+            # O lugar se mede com o vão parado.
+            textos = r.esperar_vao(lambda t: base.janelinha_no_vao(t) == "")
+            if na_entrada:
+                # O Início não tem seta: a única é a do vão.
+                j = seta_da_janelinha(r, textos) if len(r.geo("setaDeRetorno", textos)) == 1 else None
+                aberta = (aberta and pilha == r.pilha(textos) == 1 and base.inicio_cumprimenta(textos, usuario)
+                          and permissoes_da_loja(pasta) == permissoes
+                          and r.tem_igual("Liberar", textos) and r.tem_igual("Senha do gerente", textos)
+                          and not any(r.tem_igual(aba, textos) for aba in ("Aparência", "Comissão")))
+            else:
+                j = seta_da_janelinha(r, textos)
             foto = r.foto_janela(f"-{como}-1-aberta")
-            res.conferir(f"A8 {nome}: abriu, com a seta no canto", aberta and j is not None, f"foto {foto}")
+            res.conferir(f"A8 {nome}: abriu, com a seta no canto", aberta and seta_no_canto(r, textos, j),
+                         f"seta {j}, foto {foto}")
             if j is None:
                 return
             if como == "seta":
@@ -709,6 +831,11 @@ def a8_janelinha(res, fotos, pasta, nome, tela, props, usuario, abrir_com, marca
             r.foto_janela(f"-{como}-2-fechou")
             res.conferir(f"A8 {nome}: {'a seta' if como == 'seta' else 'o Esc'} fecha sem efeito",
                          not any(simples(marca) in simples(t) for _, _, t in textos) and r.pilha(textos) == pilha
+                         and (not na_entrada or (base.inicio_cumprimenta(textos, usuario)
+                                                and not r.tem_igual("Liberar", textos)
+                                                and permissoes_da_loja(pasta) == permissoes
+                                                and not r.geo("fundoDaJanelinha", textos)
+                                                and base.setas_da_tela(textos)[0] is None))
                          and contar() == antes, f"antes {antes}, depois {contar()}")
     finally:
         r.fechar()
@@ -718,8 +845,14 @@ def a8_outras(res, fotos, modelo, ids, nome_tema):
     pasta = tema.nova_loja(modelo, nome_tema)
     filtro = ids["FILTRO"]
     try:
+        # Dono, 29/12/2026: Configurações abre sem a senha, só com Impressão, Aparência, Corretor, Laya e Sobre. Ela é pedida
+        # antes de abrir uma parte do gerente e, dentro da tela, no botão "Senha do gerente".
+        a8_janelinha(res, fotos, pasta, "senha-na-entrada", "TelaConfiguracoes", {"secao": "loja"}, "Bia", None,
+                     "Configurações da loja: autorize a consulta",
+                     lambda: consulta(pasta, "SELECT count(*) FROM config")[0][0], na_entrada=True)
         a8_janelinha(res, fotos, pasta, "senha-do-gerente", "TelaConfiguracoes", {}, "Bia", "Senha do gerente",
-                     "autorize a consulta", lambda: consulta(pasta, "SELECT count(*) FROM config")[0][0])
+                     "Configurações da loja: autorize a consulta",
+                     lambda: consulta(pasta, "SELECT count(*) FROM config")[0][0])
         a8_janelinha(res, fotos, pasta, "ajuste-de-estoque", "TelaPeca", {"produtoId": filtro}, "Ana", "Ajustar",
                      "Quantidade contada agora",
                      lambda: consulta(pasta, "SELECT count(*), coalesce(sum(quantidade), 0) FROM estoque_movimento "
@@ -786,9 +919,10 @@ def inicio(res, fotos, modelo, nome_tema, cores):
             # Antes de colar: o aviso some e a tela volta (140 ms); só então a posição do "colar" é lida de novo.
             # T053 (016): o aviso diz só "Copiado." (sem o texto copiado); com o "Copiado:" de antes a espera passava na
             # hora, com o aviso ainda à vista e a tela ainda descida.
-            # Revisão 24 (A10): a espera é conferida (o ok/info some em 4 s); se o aviso travasse, a causa aparece aqui.
-            res.conferir(f"INICIO {nome_tema}: o aviso \"Copiado.\" saiu em até 6 s",
-                         r.esperar(lambda: not any(t == "Copiado." for _, _, t in r.textos()), 6))
+            # Revisão 24 (A10): a espera é conferida (no Início, o ok/info some em 5 s: dono, 25/12/2026; antes, em 4 s, e a
+            # espera era de 6); se o aviso travasse, a causa aparece aqui.
+            res.conferir(f"INICIO {nome_tema}: o aviso \"Copiado.\" saiu em até 7 s",
+                         r.esperar(lambda: not any(t == "Copiado." for _, _, t in r.textos()), 7))
             time.sleep(0.4)
             textos3 = r.textos()
             pos3 = {t: (x, y) for x, y, t in textos3 if t == "Colar na busca"}

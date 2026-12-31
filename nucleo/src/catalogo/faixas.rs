@@ -1,30 +1,7 @@
-//! Código interno das peças sem repetir entre caixas: faixas de números.
-//!
-//! Como funciona:
-//! - Um caixa da loja é o "distribuidor" (`codigos_distribuidor`, vale para
-//!   a loja toda). Só ele cria faixas, numa gravação só (transação que trava
-//!   o banco para escrever), olhando todas as faixas e todos os códigos que
-//!   ele conhece. Cada faixa nova começa depois da maior faixa e do maior
-//!   código de números que existem, e depois do maior fim que ele já deu
-//!   (guardado neste computador e num arquivo ao lado do banco, que um backup
-//!   restaurado não apaga).
-//! - Os outros caixas pedem a faixa ao distribuidor pela troca de dados
-//!   (pedido "faixa"); a faixa chega como uma alteração normal do log e fica
-//!   gravada antes de o caixa dar qualquer código dela.
-//! - A faixa é do caixa e da geração de códigos dele. Restaurar um backup,
-//!   ou o banco ir para outro lugar, dá geração nova: o caixa pede outra
-//!   faixa e a antiga nunca mais é usada por ninguém (não dá para saber até
-//!   onde ela foi usada). Nada é liberado de novo, nem quando um caixa fica
-//!   muito tempo sem rede.
-//! - Sem faixa (caixa novo antes da primeira troca, faixa acabou sem rede),
-//!   a peça fica com "código a definir" (código vazio): não sai etiqueta e o
-//!   código é dado quando a faixa chegar, sem mudar nenhum outro código.
-//! - Códigos que já existiam antes das faixas ficam como estão. A primeira
-//!   faixa do distribuidor (1 a 99.999, ou até o fim da faixa do maior código
-//!   de números que já existe) é dada depois de conferir os códigos.
-//! - Códigos repetidos entre peças (de antes das faixas, ou de duas lojas
-//!   juntadas) não são trocados sozinhos: o gerente vê a lista, o leitor e a
-//!   busca perguntam qual peça é, e a etiqueta não sai até resolver.
+//! Código automático de peças, clientes e fornecedores. Cada geração do
+//! caixa tem prefixo próprio e uma contagem local. O código escrito à mão
+//! vale em qualquer caixa, se não é de outro cadastro. As faixas de números
+//! da versão anterior continuam no banco, mas não prendem nenhum código.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -45,10 +22,6 @@ pub const MAIOR_CODIGO: i64 = 999_999_999;
 /// Quantas faixas o caixa que passa a distribuir pula, por segurança (o
 /// distribuidor antigo pode ter dado faixas que ainda não chegaram).
 pub const SALTO_AO_ASSUMIR: i64 = 20;
-/// Faltando menos que um décimo da faixa mais nova, o caixa pede a próxima.
-fn limiar(faixa: &Faixa) -> i64 {
-    ((faixa.fim - faixa.inicio + 1) / 10).max(1)
-}
 /// Um caixa de fora não recebe mais de uma faixa nova por minuto (protege
 /// contra um caixa com defeito pedindo sem parar). Nos testes, um banco
 /// pode diminuir (`codigos_espera_teste`, em segundos).
@@ -172,9 +145,23 @@ fn ultimo_de(conn: &Connection, g: &str, uso: Uso) -> Resultado<i64> {
 
 /// O arquivo ao lado do banco ("rustinho.db.codigos").
 fn caminho_do_arquivo(conn: &Connection) -> Resultado<Option<PathBuf>> {
-    let banco: Option<String> =
-        conn.query_row("SELECT file FROM pragma_database_list WHERE name = 'main'", [], |l| l.get(0)).optional()?;
-    Ok(banco.filter(|b| !b.is_empty()).map(|b| PathBuf::from(format!("{b}.codigos"))))
+    Ok(crate::protecao::arquivo_da_conexao(conn)?.map(|b| {
+        let mut nome = b.into_owned().into_os_string();
+        nome.push(".codigos");
+        PathBuf::from(nome)
+    }))
+}
+
+// O texto de exibição pode substituir bytes diferentes pelo mesmo caractere.
+// Preserve a marca dos caminhos comuns. Uma marca ambígua já gravada precisa
+// dar origem a outra geração antes de voltar a reservar códigos.
+fn marca_do_arquivo(caminho: &std::path::Path) -> String {
+    if let Some(texto) = caminho.to_str().filter(|s| !s.contains(char::REPLACEMENT_CHARACTER)) {
+        return texto.to_owned();
+    }
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD.encode(caminho.as_os_str().as_encoded_bytes());
+    format!("bytes:{bytes}")
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -185,6 +172,8 @@ struct Arquivo {
     /// Último código de cliente ou fornecedor (arquivos de antes dele não têm).
     #[serde(default)]
     ultimo_pessoa: i64,
+    #[serde(default)]
+    sequencia: i64,
     maior: i64,
 }
 
@@ -196,6 +185,7 @@ fn escrever_arquivo(conn: &Connection) -> Resultado<()> {
     let a = Arquivo {
         dispositivo: dispositivo(conn)?,
         ultimo: ultimo(conn, &g)?,
+        sequencia: sequencia(conn, &g)?,
         ultimo_pessoa: ultimo_de(conn, &g, Uso::Pessoa)?,
         geracao: g,
         maior: ler_numero(conn, "codigos_maior")?,
@@ -206,7 +196,7 @@ fn escrever_arquivo(conn: &Connection) -> Resultado<()> {
     match gravou {
         Ok(()) => {
             crate::arquivos::so_do_usuario(&caminho, "arquivo dos códigos");
-            config::gravar(conn, "codigos_arquivo", &caminho.display().to_string())?;
+            config::gravar(conn, "codigos_arquivo", &marca_do_arquivo(&caminho))?;
         }
         Err(e) => crate::registro::anotar(&format!("códigos das peças: não gravou o arquivo ({e})")),
     }
@@ -237,13 +227,17 @@ pub(super) fn conferir_arquivo(conn: &Connection) -> Resultado<()> {
                 config::gravar(conn, "codigos_maior", &a.maior.to_string())?;
             }
             if a.geracao == g {
+                if a.sequencia > sequencia(conn, &g)? {
+                    nova_geracao(conn, "a cópia local é anterior ao último código")?;
+                    return Ok(());
+                }
                 if ultimo(conn, &g)? < a.ultimo {
                     config::gravar(conn, "codigos_ultimo", &format!("{g}|{}", a.ultimo))?;
                 }
                 if ultimo_de(conn, &g, Uso::Pessoa)? < a.ultimo_pessoa {
                     config::gravar(conn, "codigos_ultimo_pessoa", &format!("{g}|{}", a.ultimo_pessoa))?;
                 }
-                if marca.as_deref() != Some(&caminho.display().to_string()) {
+                if marca.as_deref() != Some(&marca_do_arquivo(&caminho)) {
                     banco_de_outro_lugar(conn, "o banco veio de outro lugar")?;
                 }
             } else {
@@ -285,17 +279,16 @@ pub fn bloqueio(conn: &Connection) -> Resultado<Option<String>> {
 pub fn texto_do_bloqueio(motivo: &str) -> &'static str {
     match motivo {
         BLOQUEIO_COPIA => {
-            "Este banco de dados foi criado em outro computador (foi copiado para cá). Para não repetir códigos, \
-             este caixa não dá códigos de peças, não distribui faixas e não troca dados com os outros caixas até \
-             o gerente registrá-lo como caixa novo."
+            "Os dados vieram de outro computador. Para evitar códigos repetidos, este caixa só voltará a criar \
+             códigos e trocar dados depois que o gerente escolher “Registrar como caixa novo”."
         }
         BLOQUEIO_SEM_IDENTIDADE => {
-            "O Rustinho não conseguiu confirmar em que computador este banco está. Para não repetir códigos, \
-             este caixa não dá códigos de peças até a identidade do computador poder ser lida."
+            "O Rustinho não conseguiu identificar este computador. Até conseguir, não vai criar códigos de peças. \
+             Isso evita códigos repetidos."
         }
         _ => {
-            "Este banco é de antes da conferência do computador. Para não repetir códigos, este caixa não dá \
-             códigos de peças até o gerente confirmar que este é o computador de sempre, ou registrá-lo como caixa novo."
+            "Antes de criar códigos de peças, o gerente precisa confirmar se este é o computador de sempre \
+             ou registrá-lo como caixa novo. Isso evita códigos repetidos."
         }
     }
 }
@@ -354,9 +347,7 @@ pub fn conferir_computador(conn: &Connection, atual: Option<&str>) -> Resultado<
 pub fn texto_sem_poder_dar(conn: &Connection) -> Resultado<String> {
     Ok(match bloqueio(conn)? {
         Some(m) => texto_do_bloqueio(&m).to_string(),
-        None => "Este caixa ainda não tem faixa de códigos (ou ela acabou). Faça a troca de dados com o caixa que \
-                 distribui as faixas."
-            .to_string(),
+        None => "Não foi possível reservar um código neste computador. Tente novamente.".to_string(),
     })
 }
 
@@ -405,18 +396,7 @@ pub struct Faixa {
     pub criado_em: String,
 }
 
-impl Faixa {
-    fn cruza(&self, outra: &Faixa) -> bool {
-        self.inicio <= outra.fim && outra.inicio <= self.fim
-    }
-    fn mesmo_dono(&self, outra: &Faixa) -> bool {
-        self.dispositivo == outra.dispositivo && self.geracao == outra.geracao
-    }
-    fn contem(&self, n: i64) -> bool {
-        self.inicio <= n && n <= self.fim
-    }
-}
-
+#[cfg(test)]
 pub fn faixas(conn: &Connection) -> Resultado<Vec<Faixa>> {
     let mut c = conn.prepare_cached(
         "SELECT inicio, fim, dispositivo, geracao, caixa, distribuidor, criado_em FROM faixa_codigo
@@ -434,41 +414,6 @@ pub fn faixas(conn: &Connection) -> Resultado<Vec<Faixa>> {
         })
     })?;
     Ok(l.collect::<Result<_, _>>()?)
-}
-
-/// Faixas deste caixa (geração atual) que ninguém mais tem.
-fn minhas_livres(conn: &Connection) -> Resultado<Vec<Faixa>> {
-    let (eu, g) = (dispositivo(conn)?, geracao(conn)?);
-    let todas = faixas(conn)?;
-    Ok(todas
-        .iter()
-        .filter(|f| f.dispositivo == eu && f.geracao == g)
-        .filter(|f| !todas.iter().any(|o| !o.mesmo_dono(f) && o.cruza(f)))
-        .cloned()
-        .collect())
-}
-
-/// Nome do caixa dono de uma faixa, para a tela.
-fn nome_do_dono(conn: &Connection, f: &Faixa) -> Resultado<String> {
-    let nome = crate::caminhos::nome_do_caixa(conn, &f.dispositivo)?;
-    if nome == "outro caixa" && !f.caixa.is_empty() {
-        return Ok(f.caixa.clone());
-    }
-    Ok(nome)
-}
-
-/// Pares de faixas de donos diferentes que se cruzam.
-pub fn cruzadas(conn: &Connection) -> Resultado<Vec<(Faixa, Faixa)>> {
-    let todas = faixas(conn)?;
-    let mut r = Vec::new();
-    for (i, a) in todas.iter().enumerate() {
-        for b in &todas[i + 1..] {
-            if !a.mesmo_dono(b) && a.cruza(b) {
-                r.push((a.clone(), b.clone()));
-            }
-        }
-    }
-    Ok(r)
 }
 
 /// O maior código de números entre `a` e `b` nas tabelas de um uso, atual ou
@@ -495,17 +440,6 @@ fn maior_existente(conn: &Connection, a: i64, b: i64) -> Resultado<i64> {
     Ok(maior_existente_de(conn, a, b, Uso::Peca)?.max(maior_existente_de(conn, a, b, Uso::Pessoa)?))
 }
 
-/// Próximo código livre numa faixa deste caixa: depois do último que ele
-/// deu e depois de qualquer código que já exista nela (nunca preenche
-/// buracos: um código que já foi usado e sumiu não volta).
-fn proximo_em(conn: &Connection, f: &Faixa, ultimo: i64, uso: Uso) -> Resultado<Option<i64>> {
-    if f.fim <= ultimo {
-        return Ok(None);
-    }
-    let c = (ultimo + 1).max(f.inicio).max(maior_existente_de(conn, f.inicio, f.fim, uso)? + 1);
-    Ok((c <= f.fim).then_some(c))
-}
-
 /// O código que a próxima peça deste caixa vai receber (só para mostrar;
 /// não reserva nada).
 pub fn previsto(conn: &Connection) -> Resultado<Option<String>> {
@@ -513,103 +447,78 @@ pub fn previsto(conn: &Connection) -> Resultado<Option<String>> {
 }
 
 /// O código que o próximo cliente ou fornecedor deste caixa vai receber.
-pub fn previsto_de(conn: &Connection, uso: Uso) -> Resultado<Option<String>> {
+pub fn previsto_de(conn: &Connection, _uso: Uso) -> Resultado<Option<String>> {
     if bloqueio(conn)?.is_some() {
         return Ok(None);
     }
-    let u = ultimo_de(conn, &geracao(conn)?, uso)?;
-    for f in minhas_livres(conn)? {
-        if let Some(c) = proximo_em(conn, &f, u, uso)? {
-            return Ok(Some(c.to_string()));
-        }
-    }
-    Ok(None)
+    Ok(Some(proximo_automatico(conn, &geracao(conn)?)?.0))
 }
 
-/// Quantos códigos de peça ainda restam nas faixas deste caixa.
-pub fn restantes(conn: &Connection) -> Resultado<i64> {
-    restantes_de(conn, Uso::Peca)
+fn sequencia(conn: &Connection, g: &str) -> Resultado<i64> {
+    Ok(config::ler(conn, "codigos_sequencia")?
+        .and_then(|s| s.split_once('|').filter(|(origem, _)| *origem == g).and_then(|(_, n)| n.parse().ok()))
+        .unwrap_or(0))
 }
 
-fn restantes_de(conn: &Connection, uso: Uso) -> Resultado<i64> {
-    if bloqueio(conn)?.is_some() {
-        return Ok(0);
+// Doze símbolos de 32 possibilidades usam 60 bits dos identificadores
+// aleatórios do computador e da geração. Até seis algarismos cabem nos
+// vinte caracteres do cadastro de clientes. Outro bloco muda o prefixo.
+fn prefixo(dispositivo: &str, g: &str, bloco: i64) -> String {
+    use sha2::{Digest, Sha256};
+    const SIMBOLOS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let bytes = Sha256::digest(format!("{dispositivo}|{g}|{bloco}").as_bytes());
+    let mut p = String::from("C");
+    for b in &bytes[..12] {
+        p.push(SIMBOLOS[(b & 31) as usize] as char);
     }
-    let u = ultimo_de(conn, &geracao(conn)?, uso)?;
-    let mut total = 0;
-    for f in minhas_livres(conn)? {
-        if let Some(c) = proximo_em(conn, &f, u, uso)? {
-            total += f.fim - c + 1;
+    p
+}
+
+fn proximo_automatico(conn: &Connection, g: &str) -> Resultado<(String, i64)> {
+    let eu = dispositivo(conn)?;
+    let mut n = sequencia(conn, g)?;
+    loop {
+        let p = prefixo(&eu, g, n / 999_999);
+        let codigo = format!("{p}-{:04}", n % 999_999 + 1);
+        n = n.checked_add(1).ok_or_else(|| Erro::validacao("Confira a sequência de códigos deste caixa."))?;
+        let usado:bool=conn.query_row("SELECT
+            EXISTS(SELECT 1 FROM produto WHERE length(codigo)>=length(?1) AND
+                CASE WHEN codigo NOT GLOB '*[^A-Z0-9-]*' THEN replace(codigo,'-','')=?2 ELSE rustinho_compactar(codigo)=?1 END)
+            OR EXISTS(SELECT 1 FROM produto_codigo_antigo WHERE codigo_compacto=?1)
+            OR EXISTS(SELECT 1 FROM pessoa WHERE length(codigo)>=length(?1) AND
+                CASE WHEN codigo NOT GLOB '*[^A-Z0-9-]*' THEN replace(codigo,'-','')=?2 ELSE rustinho_compactar(codigo)=?1 END)",
+            params![crate::texto::compactar(&codigo),codigo.replace('-', "")],|l|l.get(0))?;
+        if !usado {
+            return Ok((codigo, n));
         }
     }
-    Ok(total)
 }
 
 /// Este caixa precisa de mais uma faixa (não tem, ou falta pouco para peças
 /// ou para clientes e fornecedores).
-pub fn precisa(conn: &Connection) -> Resultado<bool> {
-    if bloqueio(conn)?.is_some() {
-        return Ok(false);
-    }
-    let livres = minhas_livres(conn)?;
-    let Some(mais_nova) = livres.iter().max_by_key(|f| f.inicio) else { return Ok(true) };
-    let limite = limiar(mais_nova);
-    Ok(restantes_de(conn, Uso::Peca)? < limite || restantes_de(conn, Uso::Pessoa)? < limite)
+pub fn precisa(_conn: &Connection) -> Resultado<bool> {
+    // Não há mais pedidos de faixa na troca.
+    Ok(false)
 }
 
-/// Dá o próximo código de peça deste caixa e guarda que deu (no banco, na
-/// mesma transação de quem chamou, e no arquivo ao lado). None = sem faixa.
-pub fn gerar(conn: &Connection) -> Resultado<Option<String>> {
-    gerar_de(conn, Uso::Peca)
+/// Reserva dentro da transação do cadastro. Os dois cadastros compartilham
+/// a sequência local, inclusive sem conexão com qualquer outro computador.
+pub fn gerar_para_peca(conn: &Connection) -> Resultado<Option<String>> {
+    reservar(conn)
+}
+pub fn gerar_para_pessoa(conn: &Connection) -> Resultado<Option<String>> {
+    reservar(conn)
 }
 
-fn gerar_de(conn: &Connection, uso: Uso) -> Resultado<Option<String>> {
+fn reservar(conn: &Connection) -> Resultado<Option<String>> {
     if bloqueio(conn)?.is_some() {
         return Ok(None);
     }
     let g = geracao(conn)?;
-    let u = ultimo_de(conn, &g, uso)?;
-    for f in minhas_livres(conn)? {
-        if let Some(c) = proximo_em(conn, &f, u, uso)? {
-            config::gravar(conn, uso.chave_ultimo(), &format!("{g}|{c}"))?;
-            escrever_arquivo(conn)?;
-            return Ok(Some(c.to_string()));
-        }
-    }
-    Ok(None)
-}
-
-/// Código para uma peça nova (ou a definir): da faixa deste caixa. O
-/// distribuidor sem faixa cria a dele na mesma transação. None = a peça
-/// fica com código a definir.
-pub fn gerar_para_peca(conn: &Connection) -> Resultado<Option<String>> {
-    gerar_para(conn, Uso::Peca)
-}
-
-/// O mesmo para um cliente ou fornecedor novo (ou a definir).
-pub fn gerar_para_pessoa(conn: &Connection) -> Resultado<Option<String>> {
-    gerar_para(conn, Uso::Pessoa)
-}
-
-fn gerar_para(conn: &Connection, uso: Uso) -> Resultado<Option<String>> {
-    if bloqueio(conn)?.is_some() {
-        return Ok(None);
-    }
-    garantir_distribuidor(conn)?;
-    if let Some(c) = gerar_de(conn, uso)? {
-        return Ok(Some(c));
-    }
-    if sou_distribuidor(conn)? {
-        faixa_propria(conn)?;
-        return gerar_de(conn, uso);
-    }
-    Ok(None)
-}
-
-/// O distribuidor cria uma faixa nova para ele mesmo.
-fn faixa_propria(conn: &Connection) -> Resultado<Faixa> {
-    let (eu, g) = (dispositivo(conn)?, geracao(conn)?);
-    nova_faixa(conn, &eu, &g, &config::nome_caixa(conn)?)
+    let (codigo, n) = proximo_automatico(conn, &g)?;
+    config::gravar(conn, "codigos_sequencia", &format!("{g}|{n}"))?;
+    escrever_arquivo(conn)?;
+    Ok(Some(codigo))
 }
 
 // ---------------------------------------------------------------------------
@@ -625,75 +534,13 @@ pub fn sou_distribuidor(conn: &Connection) -> Resultado<bool> {
     Ok(distribuidor(conn)?.is_some_and(|d| Some(d) == config::ler(conn, "dispositivo_id").ok().flatten()))
 }
 
-/// Loja nova (primeira configuração): este caixa distribui e fica com a
-/// primeira faixa (1 a 99.999).
+/// O cadastro da loja não elege um computador.
 pub fn comecar_loja(conn: &Connection) -> Resultado<Inventario> {
-    comecar_distribuidor(conn)
-}
-
-/// Este caixa passa a distribuir: confere os códigos que existem e, se a
-/// loja ainda não tem faixa nenhuma, fica com a primeira (de 1 até 99.999,
-/// ou até o fim da faixa do maior código de números que já existe).
-fn comecar_distribuidor(conn: &Connection) -> Resultado<Inventario> {
-    if let Some(m) = bloqueio(conn)? {
-        return Err(Erro::validacao(texto_do_bloqueio(&m)));
-    }
+    geracao(conn)?;
     let inv = inventario(conn)?;
-    let eu = dispositivo(conn)?;
-    let g = geracao(conn)?;
-    let t = tamanho(conn)?;
-    config::gravar(conn, "codigos_distribuidor", &eu)?;
-    let nenhuma: bool = conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM faixa_codigo)", [], |l| l.get(0))?;
-    if nenhuma {
-        let maior = maior_existente(conn, 1, MAIOR_CODIGO)?;
-        let fim = if maior < t { t - 1 } else { (maior / t + 1) * t - 1 }.min(MAIOR_CODIGO);
-        conn.execute(
-            "INSERT INTO faixa_codigo (inicio, fim, dispositivo, geracao, caixa, distribuidor, criado_em)
-             VALUES (1, ?1, ?2, ?3, ?4, ?2, ?5)",
-            params![fim, eu, g, config::nome_caixa(conn)?, tempo::agora()],
-        )?;
-        let antes = ler_numero(conn, "codigos_maior")?;
-        config::gravar(conn, "codigos_maior", &antes.max(fim).to_string())?;
-    }
     config::gravar(conn, "codigos_inventario", &serde_json::to_string(&inv)?)?;
-    conn.execute("DELETE FROM config WHERE chave = 'codigos_legado'", [])?;
     escrever_arquivo(conn)?;
     Ok(inv)
-}
-
-/// Loja que já usava o Rustinho antes das faixas: escolhe um caixa só para
-/// distribuir. Sozinho (nunca trocou dados com ninguém): este. Com outros
-/// caixas: o que gravou o nome da loja que vale (todos os caixas escolhem o
-/// mesmo, porque olham a mesma versão); só ele se marca. Os outros esperam.
-pub fn garantir_distribuidor(conn: &Connection) -> Resultado<()> {
-    if config::ler(conn, "codigos_legado")?.as_deref() != Some("1") || bloqueio(conn)?.is_some() {
-        return Ok(());
-    }
-    if distribuidor(conn)?.is_some() {
-        conn.execute("DELETE FROM config WHERE chave = 'codigos_legado'", [])?;
-        return Ok(());
-    }
-    let eu = dispositivo(conn)?;
-    let sozinho: bool = conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM sync_par)", [], |l| l.get(0))?;
-    let escolhido = if sozinho {
-        Some(eu.clone())
-    } else {
-        conn.query_row(
-            "SELECT dispositivo FROM alteracao WHERE tabela = 'config' AND chave = json_array('loja_nome') AND compactada = 0
-              ORDER BY ordem DESC, id DESC LIMIT 1",
-            [],
-            |l| l.get::<_, Option<String>>(0),
-        )
-        .optional()?
-        .flatten()
-    };
-    if escolhido.as_deref() == Some(eu.as_str()) {
-        crate::registro::anotar(
-            "códigos das peças: este caixa passou a distribuir as faixas (loja de antes das faixas)",
-        );
-        comecar_distribuidor(conn)?;
-    }
-    Ok(())
 }
 
 /// O gerente faz este caixa distribuir as faixas (o distribuidor de antes
@@ -832,13 +679,12 @@ pub fn pedido(conn: &Connection) -> Resultado<Value> {
 pub(super) fn manter_faixas(conn: &mut Connection) -> Resultado<()> {
     // Só trava o banco para escrever quando há o que fazer (a manutenção
     // roda a cada poucos segundos, junto com o uso normal do caixa).
-    let legado = config::ler(conn, "codigos_legado")?.as_deref() == Some("1");
-    if legado || (sou_distribuidor(conn)? && precisa(conn)?) {
+    if bloqueio(conn)?.is_none() && config::ler(conn, "codigos_legado")?.as_deref() == Some("1") {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        garantir_distribuidor(&tx)?;
-        if sou_distribuidor(&tx)? && precisa(&tx)? {
-            faixa_propria(&tx)?;
+        if config::ler(&tx, "codigos_inventario")?.is_none() {
+            comecar_loja(&tx)?;
         }
+        config::gravar(&tx, "codigos_legado", "0")?;
         tx.commit()?;
     }
     if tem_esperando(conn)? && posso_confirmar(conn)? {
@@ -873,10 +719,8 @@ pub fn depois_de_restaurar(conn: &Connection) -> Resultado<()> {
 // Código digitado à mão (ou vindo de uma importação).
 // ---------------------------------------------------------------------------
 
-/// Confere um código escrito à mão para uma peça. Códigos de números só
-/// dentro das faixas deste caixa (ou, no distribuidor, fora de todas as
-/// faixas: a próxima faixa começa depois dele). Nunca um código atual ou
-/// antigo de outra peça.
+/// Confere um código escrito à mão para uma peça: nunca um código antigo de
+/// outra (o atual, quem salva já conferiu).
 pub fn conferir_digitado(conn: &Connection, produto_id: &str, codigo: &str) -> Resultado<()> {
     if let Some(outro) = conn
         .query_row(
@@ -889,82 +733,37 @@ pub fn conferir_digitado(conn: &Connection, produto_id: &str, codigo: &str) -> R
     {
         return Err(Erro::campo("codigo", format!("O código {codigo} já foi da peça \"{outro}\". Use outro código.")));
     }
-    let Some(n) = numero(codigo) else { return Ok(()) };
-    if let Some(m) = bloqueio(conn)? {
-        return Err(Erro::campo("codigo", format!("{} Use um código com letras (ex.: A-123).", texto_do_bloqueio(&m))));
-    }
-    let (eu, g) = (dispositivo(conn)?, geracao(conn)?);
-    let todas = faixas(conn)?;
-    let com_ele: Vec<&Faixa> = todas.iter().filter(|f| f.contem(n)).collect();
-    let em_branco = "Deixe o código em branco para o Rustinho dar um, ou use um código com letras (ex.: A-123).";
-    if let Some(f) = com_ele.iter().find(|f| !(f.dispositivo == eu && f.geracao == g)) {
-        let dono = if f.dispositivo == eu {
-            "deste caixa antes de restaurar o backup (ou de o banco mudar de lugar) e não são mais usados".to_string()
-        } else {
-            format!("do {}", nome_do_dono(conn, f)?)
-        };
-        return Err(Erro::campo("codigo", format!("Os códigos de {} a {} são {dono}. {em_branco}", f.inicio, f.fim)));
-    }
-    if com_ele.is_empty() && !sou_distribuidor(conn)? {
-        return Err(Erro::campo(
-            "codigo",
-            format!(
-                "Códigos só com números saem da faixa de cada caixa, e o {codigo} não é da faixa deste. {em_branco}"
-            ),
-        ));
-    }
-    Ok(())
+    conferir_numero(conn, codigo, "A-123")
 }
 
-/// Confere um código escrito à mão para um cliente ou fornecedor. Códigos de
-/// números só dentro das faixas deste caixa (ou, no distribuidor, fora de
-/// todas as faixas), como os das peças. Os outros formatos (letras, traço)
-/// valem depois de confirmados pelo caixa que distribui as faixas
-/// (`confirmado_ao_salvar_pessoa`, PEND-07): se dois caixas sem rede escolherem
-/// o mesmo, só o mais antigo fica confirmado; o outro espera e o gerente vê o
-/// conflito (as vendas, os débitos e as notas usam o identificador interno,
-/// não o código).
+/// Confere um código escrito à mão para um cliente ou fornecedor (o de outra
+/// pessoa, quem salva já conferiu).
 pub fn conferir_digitado_pessoa(conn: &Connection, codigo: &str) -> Resultado<()> {
-    let Some(n) = numero(codigo) else { return Ok(()) };
-    if let Some(m) = bloqueio(conn)? {
-        return Err(Erro::campo("codigo", format!("{} Use um código com letras (ex.: C-123).", texto_do_bloqueio(&m))));
+    conferir_numero(conn, codigo, "C-123")
+}
+
+/// O caixa copiado, ou ainda não confirmado, não aceita código só de números:
+/// o caixa de origem pode ter dado o mesmo.
+fn conferir_numero(conn: &Connection, codigo: &str, exemplo: &str) -> Resultado<()> {
+    match bloqueio(conn)? {
+        Some(m) if numero(codigo).is_some() => {
+            Err(Erro::campo("codigo", format!("{} Use um código com letras (ex.: {exemplo}).", texto_do_bloqueio(&m))))
+        }
+        _ => Ok(()),
     }
-    let (eu, g) = (dispositivo(conn)?, geracao(conn)?);
-    let todas = faixas(conn)?;
-    let com_ele: Vec<&Faixa> = todas.iter().filter(|f| f.contem(n)).collect();
-    let em_branco = "Deixe o código em branco para o Rustinho dar um, ou use um código com letras (ex.: C-123).";
-    if let Some(f) = com_ele.iter().find(|f| !(f.dispositivo == eu && f.geracao == g)) {
-        let dono = if f.dispositivo == eu {
-            "deste caixa antes de restaurar o backup (ou de o banco mudar de lugar) e não são mais usados".to_string()
-        } else {
-            format!("do {}", nome_do_dono(conn, f)?)
-        };
-        return Err(Erro::campo("codigo", format!("Os códigos de {} a {} são {dono}. {em_branco}", f.inicio, f.fim)));
-    }
-    if com_ele.is_empty() && !sou_distribuidor(conn)? {
-        return Err(Erro::campo(
-            "codigo",
-            format!(
-                "Códigos só com números saem da faixa de cada caixa, e o {codigo} não é da faixa deste. {em_branco}"
-            ),
-        ));
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Confirmação dos códigos que não são de números (letras, traço, zero na frente).
 // ---------------------------------------------------------------------------
 //
-// Um código de números sai da faixa do caixa e, por isso, nunca se repete.
-// Um código com letras escrito à mão não tem essa garantia: dois caixas sem
-// rede podem escolher o mesmo. Por isso ele só vale depois de confirmado pelo
-// caixa que distribui as faixas (o único que decide, numa gravação só):
-// - o distribuidor confirma na hora, se ninguém mais tem o código;
-// - os outros caixas deixam a peça "esperando" (`produto.codigo_validado = 0`);
-//   quando a peça chega ao distribuidor pela troca de dados, ele confirma (se
-//   o código é livre) ou deixa esperando (se já é de outra peça: conflito,
-//   que o gerente vê). Nada é renumerado nem trocado sozinho;
+// O caixa bloqueado (cópia, ou computador não confirmado) nem aceita número; o
+// código com letras escrito nele fica "esperando" (`codigo_validado = 0`):
+// - sem bloqueio, o próprio caixa confirma o código que está livre, na hora ou
+//   na manutenção. Se já é de outra peça, ela continua esperando, em conflito,
+//   que o gerente vê. Nada é renumerado nem trocado sozinho;
+// - dois caixas sem rede podem confirmar o mesmo código (com letras ou só de
+//   números): a repetição aparece em Duplicatas (`repetidos`);
 // - esperando: a peça vende e é achada pelo nome, mas a etiqueta não sai e o
 //   leitor não acha a peça por esse código;
 // - os códigos que já existiam antes desta versão valem como confirmados.
@@ -974,9 +773,9 @@ pub fn exige_confirmacao(codigo: &str) -> bool {
     !codigo.is_empty() && numero(codigo).is_none()
 }
 
-/// Este caixa pode confirmar códigos: é o distribuidor e não está bloqueado.
+/// Este caixa pode confirmar códigos: não está bloqueado.
 pub fn posso_confirmar(conn: &Connection) -> Resultado<bool> {
-    Ok(bloqueio(conn)?.is_none() && sou_distribuidor(conn)?)
+    Ok(bloqueio(conn)?.is_none())
 }
 
 /// Nenhuma outra peça tem este código confirmado (nem o teve: código antigo).
@@ -992,7 +791,7 @@ fn codigo_livre(conn: &Connection, produto_id: &str, codigo: &str) -> Resultado<
 
 /// O valor de `produto.codigo_validado` para uma peça que está sendo salva
 /// com este código (código novo ou trocado): 1 = vale, 0 = espera a
-/// confirmação do distribuidor.
+/// conferência em Duplicatas.
 pub fn confirmado_ao_salvar(conn: &Connection, produto_id: &str, codigo: &str) -> Resultado<i64> {
     if !exige_confirmacao(codigo) {
         return Ok(1);
@@ -1000,7 +799,7 @@ pub fn confirmado_ao_salvar(conn: &Connection, produto_id: &str, codigo: &str) -
     Ok((posso_confirmar(conn)? && codigo_livre(conn, produto_id, codigo)?) as i64)
 }
 
-/// Confirma (no distribuidor, dentro de uma transação de escrita) os códigos
+/// Confirma (dentro de uma transação de escrita) os códigos
 /// que estão esperando e são livres, na ordem em que as peças foram criadas:
 /// se duas peças esperam o mesmo código, a mais antiga fica com ele e a outra
 /// continua esperando, em conflito. Devolve quantos foram confirmados.
@@ -1057,8 +856,7 @@ fn codigo_livre_pessoa(conn: &Connection, pessoa_id: &str, codigo: &str) -> Resu
 }
 
 /// O valor de `pessoa.codigo_validado` para uma pessoa que está sendo salva
-/// com este código (novo ou trocado): 1 = vale (de números, ou confirmado
-/// aqui pelo caixa que distribui as faixas), 0 = espera a confirmação dele.
+/// com este código (novo ou trocado): 1 = vale, 0 = espera conferência.
 pub fn confirmado_ao_salvar_pessoa(conn: &Connection, pessoa_id: &str, codigo: &str) -> Resultado<i64> {
     if !exige_confirmacao(codigo) {
         return Ok(1);
@@ -1239,6 +1037,7 @@ pub fn inventario(conn: &Connection) -> Resultado<Inventario> {
 #[serde(rename_all = "camelCase")]
 pub struct PecaRepetida {
     pub id: String,
+    pub variacao: String,
     pub nome: String,
     pub codigo: String,
     /// O código repetido é um código antigo desta peça.
@@ -1261,39 +1060,83 @@ pub struct Repetido {
 /// de barras. Nada é trocado sozinho: o gerente decide. R13 (DP-42): também o mesmo código original com a mesma marca
 /// (compactados, sem vazios); a peça juntada com outra sai dos grupos (ela já é a outra).
 pub fn repetidos(conn: &Connection) -> Resultado<Vec<Repetido>> {
-    let juntadas: std::collections::BTreeSet<String> = conn
+    let fora_da_lista: std::collections::BTreeSet<String> = conn
         // T029 (R12-B2 da 007): a linha sem `produto_id` (só por fora da troca, como um backup) não quebra a leitura.
-        .prepare("SELECT produto_id FROM produto_juncao WHERE produto_id IS NOT NULL")?
+        .prepare(
+            "SELECT produto_id FROM produto_juncao WHERE produto_id IS NOT NULL
+             UNION ALL SELECT produto_id FROM produto_apagado WHERE produto_id IS NOT NULL",
+        )?
         .query_map([], |l| l.get(0))?
         .collect::<Result<_, _>>()?;
-    let mut grupos: BTreeMap<(String, String), Vec<PecaRepetida>> = BTreeMap::new();
-    let mut juntar = |tipo: &str, codigo: String, p: PecaRepetida| {
-        if juntadas.contains(&p.id) {
+    let mut grupos: BTreeMap<(String, String, String), Vec<PecaRepetida>> = BTreeMap::new();
+    let mut juntar = |tipo: &str, codigo: String, chave: String, p: PecaRepetida| {
+        if fora_da_lista.contains(&p.id) {
             return;
         }
-        let g = grupos.entry((tipo.to_string(), codigo)).or_default();
+        let g = grupos.entry((tipo.to_string(), codigo, chave)).or_default();
         if !g.iter().any(|x| x.id == p.id && x.antigo == p.antigo) {
             g.push(p);
         }
     };
+    // Mesma equivalência da busca. O rótulo guarda a grafia da primeira ficha.
+    // Primeiro os códigos atuais. Só um código antigo sem par atual não cria pendência.
     {
-        let mut c = conn.prepare(
-            "SELECT codigo, id, nome FROM produto
-              WHERE codigo IN (SELECT codigo FROM produto WHERE codigo <> '' GROUP BY codigo HAVING COUNT(*) > 1)
-              ORDER BY codigo, nome",
+        let mut rotulos = std::collections::HashMap::new();
+        let mut c =
+            conn.prepare("SELECT codigo,id,nome,variacao FROM produto WHERE codigo<>'' ORDER BY codigo,nome,id")?;
+        let mut linhas = c.query([])?;
+        while let Some(l) = linhas.next()? {
+            let codigo: String = l.get(0)?;
+            let id: String = l.get(1)?;
+            if fora_da_lista.contains(&id) {
+                continue;
+            }
+            let chave = crate::texto::compactar(&codigo);
+            if chave.is_empty() {
+                continue;
+            }
+            let rotulo = rotulos.entry(chave).or_insert_with(|| codigo.clone()).clone();
+            juntar(
+                "interno",
+                rotulo,
+                String::new(),
+                PecaRepetida { id, nome: l.get(2)?, variacao: l.get(3)?, codigo, antigo: false },
+            );
+        }
+        let mut antigos = conn.prepare(
+            "SELECT a.codigo,p.id,p.nome,p.codigo,p.variacao FROM produto_codigo_antigo a
+               JOIN produto p ON p.id=a.produto_id ORDER BY a.codigo,p.nome,p.id",
         )?;
-        for l in c.query_map([], |l| Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?, l.get::<_, String>(2)?)))? {
-            let (codigo, id, nome) = l?;
-            juntar("interno", codigo.clone(), PecaRepetida { id, nome, codigo, antigo: false });
+        let mut linhas = antigos.query([])?;
+        while let Some(l) = linhas.next()? {
+            let antigo: String = l.get(0)?;
+            let chave = crate::texto::compactar(&antigo);
+            let Some(rotulo) = rotulos.get(&chave) else { continue };
+            let codigo: String = l.get(3)?;
+            if crate::texto::compactar(&codigo) == chave {
+                continue;
+            }
+            juntar(
+                "interno",
+                rotulo.clone(),
+                String::new(),
+                PecaRepetida { id: l.get(1)?, nome: l.get(2)?, codigo, variacao: l.get(4)?, antigo: true },
+            );
         }
     }
+    // D04: o mesmo GTIN no código de barras ou nos GTINs guardados (o dono responde).
+    for (gtin, id, chave) in crate::catalogo::codigos::gtins_em_mais_de_uma_peca(conn)? {
+        let (nome, codigo, variacao) =
+            conn.query_row("SELECT nome, codigo, variacao FROM produto WHERE id = ?1", [&id], |l| {
+                Ok((l.get(0)?, l.get(1)?, l.get(2)?))
+            })?;
+        juntar("barras", gtin, chave, PecaRepetida { id, nome, codigo, variacao, antigo: false });
+    }
     {
+        let mut originais: BTreeMap<(String, String), String> = BTreeMap::new();
         let mut c = conn.prepare(
-            "SELECT a.codigo, pa.id, pa.nome, pa.codigo, p.id, p.nome
-               FROM produto_codigo_antigo a
-               JOIN produto p ON p.codigo = a.codigo AND p.id <> a.produto_id
-               JOIN produto pa ON pa.id = a.produto_id
-              ORDER BY a.codigo",
+            "SELECT id, nome, codigo, codigo_original, marca, variacao FROM produto
+              WHERE codigo_original <> '' AND marca <> '' ORDER BY nome, id",
         )?;
         let linhas = c.query_map([], |l| {
             Ok((
@@ -1306,51 +1149,29 @@ pub fn repetidos(conn: &Connection) -> Resultado<Vec<Repetido>> {
             ))
         })?;
         for l in linhas {
-            let (codigo, id_antigo, nome_antigo, codigo_atual, id, nome) = l?;
-            juntar("interno", codigo.clone(), PecaRepetida { id, nome, codigo: codigo.clone(), antigo: false });
-            juntar(
-                "interno",
-                codigo,
-                PecaRepetida { id: id_antigo, nome: nome_antigo, codigo: codigo_atual, antigo: true },
-            );
-        }
-    }
-    // D04: o mesmo GTIN no código de barras ou nos GTINs guardados (o dono responde).
-    for (gtin, id) in crate::catalogo::codigos::gtins_em_mais_de_uma_peca(conn)? {
-        let (nome, codigo): (String, String) =
-            conn.query_row("SELECT nome, codigo FROM produto WHERE id = ?1", [&id], |l| Ok((l.get(0)?, l.get(1)?)))?;
-        juntar("barras", gtin, PecaRepetida { id, nome, codigo, antigo: false });
-    }
-    {
-        let mut originais: BTreeMap<(String, String), String> = BTreeMap::new();
-        let mut c = conn.prepare(
-            "SELECT id, nome, codigo, codigo_original, marca FROM produto
-              WHERE codigo_original <> '' AND marca <> '' ORDER BY nome, id",
-        )?;
-        let linhas = c.query_map([], |l| {
-            Ok((
-                l.get::<_, String>(0)?,
-                l.get::<_, String>(1)?,
-                l.get::<_, String>(2)?,
-                l.get::<_, String>(3)?,
-                l.get::<_, String>(4)?,
-            ))
-        })?;
-        for l in linhas {
-            let (id, nome, codigo, original, marca) = l?;
+            let (id, nome, codigo, original, marca, variacao) = l?;
             let chave = (crate::texto::compactar(&original), crate::texto::compactar(&marca));
             if chave.0.is_empty() || chave.1.is_empty() {
                 continue;
             }
             let rotulo = originais.entry(chave).or_insert_with(|| format!("{original} · {marca}")).clone();
-            juntar("original", rotulo, PecaRepetida { id, nome, codigo, antigo: false });
+            juntar("original", rotulo, String::new(), PecaRepetida { id, nome, codigo, variacao, antigo: false });
         }
     }
-    Ok(grupos
+    let mut lista: Vec<_> = grupos
         .into_iter()
         .filter(|(_, p)| p.len() > 1)
-        .map(|((tipo, codigo), pecas)| Repetido { tipo, codigo, pecas })
-        .collect())
+        .map(|((tipo, codigo, _), pecas)| Repetido { tipo, codigo, pecas })
+        .collect();
+    // O literal e o GTIN podem apontar para as mesmas fichas. Os dois grupos
+    // são vizinhos por tipo e rótulo, com as peças na ordem de nome e id.
+    lista.dedup_by(|a, b| {
+        a.tipo == "barras"
+            && b.tipo == "barras"
+            && a.codigo == b.codigo
+            && a.pecas.iter().map(|p| &p.id).eq(b.pecas.iter().map(|p| &p.id))
+    });
+    Ok(lista)
 }
 
 /// Uma pessoa dentro de um código repetido.
@@ -1364,29 +1185,36 @@ pub struct PessoaRepetida {
     pub caixa: String,
 }
 
-/// Um código de cliente ou fornecedor que leva a mais de uma pessoa.
+/// Código ou documento usado em mais de uma ficha. O documento fica no banco.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PessoasRepetidas {
+    pub tipo: &'static str,
     pub codigo: String,
     pub pessoas: Vec<PessoaRepetida>,
 }
 
-/// Códigos de clientes e fornecedores que levam a mais de uma pessoa (de
-/// antes das faixas, de duas lojas juntadas, ou o mesmo código com letras
-/// escolhido por dois caixas sem rede). Nada é trocado sozinho: o gerente
-/// decide qual pessoa recebe um código novo.
+/// Cadastros feitos sem comunicação podem coincidir. Para documentos,
+/// agrupa pela primeira chave do grupo, sem passar o número para a tela.
 pub fn repetidos_pessoas(conn: &Connection) -> Resultado<Vec<PessoasRepetidas>> {
     let mut c = conn.prepare(
-        "SELECT codigo, id, nome, cliente, fornecedor, dispositivo FROM pessoa
+        "SELECT 0 AS por_documento, codigo AS chave, id, nome, cliente, fornecedor, dispositivo, criado_em FROM pessoa
           WHERE codigo IN (SELECT codigo FROM pessoa WHERE codigo <> '' GROUP BY codigo HAVING COUNT(*) > 1)
-          ORDER BY codigo, criado_em, id",
+          UNION ALL
+         SELECT 1, d.chave, p.id, p.nome, p.cliente, p.fornecedor, p.dispositivo, p.criado_em FROM pessoa p
+           JOIN (SELECT documento, MIN(id) AS chave FROM pessoa WHERE documento <> ''
+                   GROUP BY documento HAVING COUNT(*) > 1) d ON d.documento = p.documento
+          ORDER BY por_documento, chave, criado_em, id",
     )?;
-    let linhas: Vec<(String, String, String, bool, bool, String)> = c
-        .query_map([], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?)))?
-        .collect::<Result<_, _>>()?;
+    let mut linhas = c.query([])?;
     let mut grupos: Vec<PessoasRepetidas> = Vec::new();
-    for (codigo, id, nome, cliente, fornecedor, disp) in linhas {
+    let mut anterior = String::new();
+    while let Some(l) = linhas.next()? {
+        let por_documento: bool = l.get(0)?;
+        let tipo = if por_documento { "documento" } else { "codigo" };
+        let chave: String = l.get(1)?;
+        let (id, nome, cliente, fornecedor, disp): (String, String, bool, bool, String) =
+            (l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?);
         let papel = match (cliente, fornecedor) {
             (true, true) => "cliente e fornecedor",
             (false, true) => "fornecedor",
@@ -1395,8 +1223,12 @@ pub fn repetidos_pessoas(conn: &Connection) -> Resultado<Vec<PessoasRepetidas>> 
         let p =
             PessoaRepetida { id, nome, papel: papel.to_string(), caixa: crate::caminhos::nome_do_caixa(conn, &disp)? };
         match grupos.last_mut() {
-            Some(g) if g.codigo == codigo => g.pessoas.push(p),
-            _ => grupos.push(PessoasRepetidas { codigo, pessoas: vec![p] }),
+            Some(g) if g.tipo == tipo && chave == anterior => g.pessoas.push(p),
+            _ => {
+                let codigo = if por_documento { String::new() } else { chave.clone() };
+                grupos.push(PessoasRepetidas { tipo, codigo, pessoas: vec![p] });
+                anterior = chave;
+            }
         }
     }
     Ok(grupos)
@@ -1412,27 +1244,32 @@ pub fn problema_da_peca(conn: &Connection, produto_id: &str) -> Resultado<Option
         .optional()?
         .ok_or_else(|| Erro::NaoEncontrado("Peça".into()))?;
     if codigo.is_empty() {
-        return Ok(Some(
-            "Esta peça está com código a definir: o código sai quando este caixa receber a faixa de códigos.".into(),
-        ));
+        return Ok(Some("Peça sem código. Confira em Duplicatas no assistente de XML.".into()));
     }
     let outra = |sql: &str, valor: &str| -> Resultado<Option<String>> {
         Ok(conn.query_row(sql, params![valor, produto_id], |l| l.get::<_, String>(0)).optional()?)
     };
-    if let Some(n) = outra("SELECT nome FROM produto WHERE codigo = ?1 AND id <> ?2 LIMIT 1", &codigo)? {
+    if let Some(n) = outra(
+        "SELECT p.nome FROM produto p WHERE rustinho_compactar(p.codigo) = rustinho_compactar(?1) AND p.id <> ?2
+          AND NOT EXISTS (SELECT 1 FROM produto_juncao j WHERE j.produto_id=p.id)
+          AND NOT EXISTS (SELECT 1 FROM produto_apagado x WHERE x.produto_id = p.id) LIMIT 1",
+        &codigo,
+    )? {
         return Ok(Some(format!("O código {codigo} também é da peça \"{n}\".")));
     }
     if let Some(n) = outra(
         "SELECT p.nome FROM produto_codigo_antigo a JOIN produto p ON p.id = a.produto_id
-          WHERE a.codigo = ?1 AND a.produto_id <> ?2 LIMIT 1",
+          WHERE rustinho_compactar(a.codigo) = rustinho_compactar(?1) AND a.produto_id <> ?2
+            AND NOT EXISTS (SELECT 1 FROM produto_juncao j WHERE j.produto_id=p.id)
+            AND NOT EXISTS (SELECT 1 FROM produto_apagado x WHERE x.produto_id = p.id) LIMIT 1",
         &codigo,
     )? {
         return Ok(Some(format!("O código {codigo} já foi da peça \"{n}\" (etiquetas antigas).")));
     }
     if esperando_confirmacao(conn, produto_id)? {
         return Ok(Some(format!(
-            "O código {codigo} ainda não foi confirmado pelo caixa que distribui as faixas. Enquanto isso a peça vende \
-             e é achada pelo nome, mas a etiqueta não sai e o leitor não a acha por este código."
+            "O código {codigo} ainda não foi confirmado. Confira em Duplicatas no assistente de XML. \
+             Até lá, venda pelo nome. O leitor e a etiqueta ficam indisponíveis para esse código."
         )));
     }
     // D04: um GTIN da peça (o código de barras ou um guardado) que leva também a outra.
@@ -1446,36 +1283,23 @@ pub fn problema_da_peca(conn: &Connection, produto_id: &str) -> Resultado<Option
     Ok(None)
 }
 
-/// Tudo sobre os códigos, para a pílula Gerente.
+/// Para o aviso, basta saber se há algum. Um código repetido já pede conferência por si.
+pub(crate) fn codigos_pendentes(conn: &Connection) -> Resultado<(bool, bool)> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM produto WHERE codigo='')
+             OR EXISTS (SELECT 1 FROM pessoa WHERE codigo=''),
+                EXISTS (SELECT 1 FROM produto p WHERE p.codigo_validado=0 AND p.codigo<>''
+                         AND NOT EXISTS (SELECT 1 FROM produto o WHERE o.codigo=p.codigo AND o.id<>p.id))
+             OR EXISTS (SELECT 1 FROM pessoa p WHERE p.codigo_validado=0 AND p.codigo<>''
+                         AND NOT EXISTS (SELECT 1 FROM pessoa o WHERE o.codigo=p.codigo AND o.id<>p.id))",
+        [],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?)
+}
+
+/// Tudo sobre os códigos, para Assistente de XML › Duplicatas.
 pub fn situacao(conn: &Connection) -> Resultado<Value> {
-    let (eu, g) = (dispositivo(conn)?, geracao(conn)?);
-    let dist = distribuidor(conn)?;
-    let u = ultimo(conn, &g)?;
-    let mut minhas = Vec::new();
-    for f in minhas_livres(conn)? {
-        let proximo = proximo_em(conn, &f, u, Uso::Peca)?;
-        minhas.push(json!({
-            "inicio": f.inicio, "fim": f.fim,
-            "proximo": proximo,
-            "restantes": proximo.map(|c| f.fim - c + 1).unwrap_or(0),
-        }));
-    }
-    let mut todas = Vec::new();
-    for f in faixas(conn)? {
-        todas.push(json!({
-            "inicio": f.inicio, "fim": f.fim,
-            "caixa": nome_do_dono(conn, &f)?,
-            "atual": f.dispositivo == eu && f.geracao == g,
-            "antiga": f.dispositivo == eu && f.geracao != g,
-        }));
-    }
-    let mut cruzam = Vec::new();
-    for (a, b) in cruzadas(conn)? {
-        cruzam.push(json!({
-            "inicio": a.inicio.max(b.inicio), "fim": a.fim.min(b.fim),
-            "caixas": [nome_do_dono(conn, &a)?, nome_do_dono(conn, &b)?],
-        }));
-    }
+    let eu = dispositivo(conn)?;
     let (pendentes, deste): (i64, i64) =
         conn.query_row("SELECT COUNT(*), TOTAL(dispositivo = ?1) FROM produto WHERE codigo = ''", [&eu], |l| {
             Ok((l.get(0)?, l.get::<_, f64>(1)? as i64))
@@ -1496,14 +1320,7 @@ pub fn situacao(conn: &Connection) -> Resultado<Value> {
     };
     Ok(json!({
         "bloqueio": bloqueio_json,
-        "distribuidor": match &dist {
-            Some(d) => json!({ "nome": crate::caminhos::nome_do_caixa(conn, d)?, "esteCaixa": *d == eu }),
-            None => Value::Null,
-        },
-        "minhas": minhas,
-        "restantes": restantes(conn)?,
-        "faixas": todas,
-        "cruzadas": cruzam,
+        "proximoCodigo": previsto(conn)?,
         "pendentes": pendentes,
         "pendentesDeste": deste,
         "pessoasPendentes": conn.query_row("SELECT COUNT(*) FROM pessoa WHERE codigo = ''", [], |l| l.get::<_, i64>(0))?,
@@ -1615,13 +1432,32 @@ pub fn juntadas_para_ver(conn: &Connection) -> Resultado<Vec<JuntadaParaVer>> {
     Ok(lista)
 }
 
-/// Quantas coisas sobre os códigos o gerente precisa ver (para o aviso do
-/// Início): códigos que levam a mais de uma peça e faixas cruzadas.
+/// Só os dados necessários ao aviso. Nenhum documento ou nome de pessoa sai daqui.
+pub(crate) struct ResumoCodigos {
+    pub total: i64,
+    pub de_pecas: i64,
+    pub tem_pessoas: bool,
+    pub tem_documento: bool,
+    pub unica_peca: Option<(String, String)>,
+}
+
+pub(crate) fn resumo_codigos(conn: &Connection) -> Resultado<ResumoCodigos> {
+    let mut pecas = repetidos(conn)?;
+    let de_pecas = pecas.len() as i64;
+    let pessoas = repetidos_pessoas(conn)?;
+    let total = de_pecas + (pessoas.len() + juntadas_para_ver(conn)?.len()) as i64;
+    Ok(ResumoCodigos {
+        total,
+        de_pecas,
+        tem_pessoas: !pessoas.is_empty(),
+        tem_documento: pessoas.iter().any(|g| g.tipo == "documento"),
+        unica_peca: if total == 1 { pecas.pop().map(|r| (r.tipo, r.codigo)) } else { None },
+    })
+}
+
+/// Total de grupos que precisam de conferência.
 pub fn para_ver(conn: &Connection) -> Resultado<i64> {
-    Ok((repetidos(conn)?.len()
-        + repetidos_pessoas(conn)?.len()
-        + cruzadas(conn)?.len()
-        + juntadas_para_ver(conn)?.len()) as i64)
+    Ok(resumo_codigos(conn)?.total)
 }
 
 #[cfg(test)]
@@ -1685,6 +1521,17 @@ pub(crate) mod para_testes {
         config::gravar(&b.conn, "caixa_nome", nome).unwrap();
         config::gravar(&b.conn, "codigos_espera_teste", "0").unwrap();
         b
+    }
+
+    /// Uma faixa que este caixa tinha na versão anterior, quando cada caixa dava números da faixa dele.
+    pub fn faixa_antiga(b: &Banco, inicio: i64, fim: i64) {
+        b.conn
+            .execute(
+                "INSERT INTO faixa_codigo (inicio, fim, dispositivo, geracao, distribuidor, criado_em)
+                 VALUES (?1, ?2, ?3, ?4, ?3, '2026-12-01T00:00:00Z')",
+                params![inicio, fim, b.dispositivo, geracao(&b.conn).unwrap()],
+            )
+            .unwrap();
     }
 
     /// `para` recebe tudo o que `de` tem no log (como na troca de dados).
@@ -1756,9 +1603,11 @@ pub(crate) mod para_testes {
         l.collect::<Result<_, _>>().unwrap()
     }
 
-    /// As faixas livres deste caixa: (início, fim).
+    /// As faixas deste caixa: (início, fim).
     pub fn minhas(b: &Banco) -> Vec<(i64, i64)> {
-        minhas_livres(&b.conn).unwrap().into_iter().map(|f| (f.inicio, f.fim)).collect()
+        let g = geracao(&b.conn).unwrap();
+        let todas = faixas(&b.conn).unwrap();
+        todas.iter().filter(|f| f.dispositivo == b.dispositivo && f.geracao == g).map(|f| (f.inicio, f.fim)).collect()
     }
 }
 
@@ -1770,6 +1619,136 @@ mod testes {
     use crate::banco::Banco;
     use crate::sync::registrar_caixa_novo;
     use crate::{busca, etiquetas, produtos};
+
+    #[test]
+    fn pec10_codigo_manual_alto_nao_muda_sequencia_local_nem_do_outro_caixa() {
+        let (mut a, u) = loja("A");
+        let mut b = caixa_novo("B");
+        receber(&mut b, &a);
+        let um = previsto(&a.conn).unwrap().unwrap();
+        let dois = previsto(&b.conn).unwrap().unwrap();
+        let manual = peca_com(&a, &u, "Manual", "999999000").unwrap();
+        assert_eq!(previsto(&a.conn).unwrap().as_ref(), Some(&um));
+        trocar(&mut a, &mut b);
+        assert_eq!(previsto(&b.conn).unwrap().as_ref(), Some(&dois));
+        let local = peca(&a, &u, "Local");
+        let outra = peca(&b, &u, "Outra");
+        assert_ne!(um, dois);
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            assert_eq!(codigo(banco, &manual), "999999000");
+            assert_eq!(codigo(banco, &local), um);
+            assert_eq!(codigo(banco, &outra), dois);
+            assert!(distribuidor(&banco.conn).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn pec05_prefixo_dois_caixas_sem_rede_troca_e_busca() {
+        let (mut a, u) = loja("A");
+        let mut b = caixa_novo("B");
+        let antiga = peca_com(&a, &u, "Antiga", "L-700").unwrap();
+        receber(&mut b, &a);
+        let p = peca(&a, &u, "Local A");
+        let q = peca(&b, &u, "Local B");
+        let x = codigo(&a, &p);
+        let y = codigo(&b, &q);
+        for c in [&x, &y] {
+            assert!(c.starts_with('C') && c.ends_with("-0001") && c.len() <= 20 && c.len() >= 16, "{c}");
+        }
+        assert_ne!(x, y);
+        assert!(!precisa(&b.conn).unwrap());
+        assert_eq!(previsto(&b.conn).unwrap().unwrap(), y.replace("-0001", "-0002"));
+        let pessoa = gerar_para_pessoa(&b.conn).unwrap().unwrap();
+        assert_eq!(pessoa, y.replace("-0001", "-0002"));
+        trocar(&mut a, &mut b);
+        for base in [&a, &b] {
+            assert_eq!(codigo(base, &antiga), "L-700");
+            assert!(codigos_repetidos(base).is_empty());
+            for (c, id) in [(&x, &p), (&y, &q)] {
+                assert_eq!(codigo(base, id), *c);
+                assert_eq!(busca::pelo_codigo_exato(&base.conn, &c.replace('-', "")).unwrap()[0].id, *id);
+            }
+            assert!(distribuidor(&base.conn).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn pec05_prefixo_apos_restaurar_e_registrar_de_novo() {
+        let (a, u) = loja("A");
+        let p = peca(&a, &u, "Original");
+        let antigo = codigo(&a, &p);
+        let prefixo = |s: &str| s.split('-').next().unwrap().to_owned();
+        depois_de_restaurar(&a.conn).unwrap();
+        let restaurado = codigo(&a, &peca(&a, &u, "Restaurada"));
+        depois_de_registrar_caixa_novo(&a.conn, "antigo", "novo").unwrap();
+        let novo = codigo(&a, &peca(&a, &u, "Novo"));
+        for c in [&antigo, &restaurado, &novo] {
+            assert!(c.ends_with("-0001"), "{c}");
+        }
+        assert_ne!(prefixo(&antigo), prefixo(&restaurado));
+        assert_ne!(prefixo(&antigo), prefixo(&novo));
+        assert_ne!(prefixo(&novo), prefixo(&restaurado));
+        assert_eq!(codigo(&a, &p), antigo);
+    }
+
+    #[test]
+    fn pec02_apagada_preserva_historico_sem_bloquear_etiqueta() {
+        let (b, u) = loja("Teste");
+        assumir(&b.conn).unwrap();
+        let atual = peca(&b, &u, "Atual");
+        let antiga = peca(&b, &u, "Histórico");
+        let c = &b.conn;
+        c.execute("UPDATE produto SET codigo_original='TESTE', marca='Teste', codigo=?1", [codigo(&b, &atual)])
+            .unwrap();
+        assert!(problema_da_peca(c, &atual).unwrap().is_some());
+        assert_eq!(repetidos(c).unwrap().len(), 2);
+        c.execute(
+            "INSERT INTO produto_apagado (produto_id, em, por) VALUES (?1, ?2, ?3)",
+            params![antiga, crate::tempo::agora(), u],
+        )
+        .unwrap();
+        assert!(repetidos(c).unwrap().is_empty());
+        assert_eq!(problema_da_peca(c, &atual).unwrap(), None);
+    }
+
+    #[test]
+    fn pec02_codigos_do_historico_nao_bloqueiam_a_peca_atual() {
+        let (b, u) = loja("Teste");
+        assumir(&b.conn).unwrap();
+        let atual = peca(&b, &u, "Atual");
+        let antiga = peca(&b, &u, "Outra");
+        let c = &b.conn;
+        let cod = codigo(&b, &atual);
+        c.execute(
+            "INSERT INTO produto_codigo_antigo (codigo, produto_id, codigo_compacto, trocado_em)
+                    VALUES (?1, ?2, ?1, ?3)",
+            params![cod, antiga, crate::tempo::agora()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO produto_apagado (produto_id, em, por) VALUES (?1, ?2, ?3)",
+            params![antiga, crate::tempo::agora(), u],
+        )
+        .unwrap();
+        assert_eq!(problema_da_peca(c, &atual).unwrap(), None);
+    }
+
+    #[test]
+    fn pec02_barras_do_historico_nao_bloqueiam_a_peca_atual() {
+        let (b, u) = loja("Teste");
+        assumir(&b.conn).unwrap();
+        let atual = peca(&b, &u, "Atual");
+        let antiga = peca(&b, &u, "Outra");
+        let c = &b.conn;
+        c.execute(
+            "INSERT INTO produto_apagado (produto_id, em, por) VALUES (?1, ?2, ?3)",
+            params![antiga, crate::tempo::agora(), u],
+        )
+        .unwrap();
+        c.execute("UPDATE produto SET codigo_barras='TESTE-02'", []).unwrap();
+        assert_eq!(problema_da_peca(c, &atual).unwrap(), None);
+    }
 
     fn temp(nome: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("rustinho-faixas-{nome}-{}", tempo::novo_id()));
@@ -1784,6 +1763,95 @@ mod testes {
         }
     }
 
+    /// O código só de números escrito à mão vale em qualquer caixa: as faixas da versão anterior (as de outro caixa e as
+    /// de antes de restaurar um backup) não prendem nenhum número. Só não vale o código atual ou antigo de outra peça.
+    #[test]
+    fn codigo_de_numeros_a_mao_nao_fica_preso_as_faixas_antigas() {
+        let (mut a, u) = loja("Caixa 1");
+        let mut b = caixa_novo("Caixa 2");
+        faixa_antiga(&a, 1, 99_999);
+        trocar(&mut a, &mut b);
+        let faixas_de_b: i64 = b.conn.query_row("SELECT COUNT(*) FROM faixa_codigo", [], |l| l.get(0)).unwrap();
+        assert_eq!(faixas_de_b, 1, "a faixa do Caixa 1 chegou ao Caixa 2");
+        // Dentro da faixa do Caixa 1, e fora de todas.
+        let p = peca_com(&b, &u, "Cruzeta do cardã", "4455").unwrap();
+        peca_com(&b, &u, "Lona de freio", "250000").unwrap();
+        // O próprio Caixa 1, depois de restaurar um backup.
+        depois_de_restaurar(&a.conn).unwrap();
+        peca_com(&a, &u, "Tambor de freio", "4456").unwrap();
+        // O que é de outra peça continua recusado: o atual e o antigo.
+        assert!(erro_do_codigo(peca_com(&b, &u, "Outra", "4455")).contains("já é da peça"));
+        produtos::trocar_codigo(&b.conn, &b.dispositivo, &u, &p).unwrap();
+        assert!(erro_do_codigo(peca_com(&b, &u, "Outra", "4455")).contains("já foi da peça"));
+        // O caixa copiado continua sem aceitar número.
+        config::gravar(&b.conn, "codigos_bloqueio", BLOQUEIO_COPIA).unwrap();
+        assert!(erro_do_codigo(peca_com(&b, &u, "Outra", "4457")).contains("outro computador"));
+    }
+
+    /// Um caixa ainda na versão anterior dá números da faixa dele e não troca dados com este (as estruturas do banco são
+    /// diferentes: `sync::mesma_estrutura`). Quando ele é atualizado, o mesmo número pode estar em duas peças: cada uma
+    /// continua com o estoque e as vendas dela, e o gerente resolve em Duplicatas.
+    #[test]
+    fn numero_repetido_por_um_caixa_da_versao_anterior_vai_para_duplicatas() {
+        let (mut a, u) = loja("Caixa 1");
+        let mut b = caixa_novo("Caixa 2");
+        faixa_antiga(&a, 1, 99_999);
+        trocar(&mut a, &mut b);
+        let com_estoque = |b: &Banco, nome: &str, estoque: &str| {
+            let mut f = produtos::ficha_nova(&b.conn).unwrap();
+            f.nome = nome.into();
+            f.codigo = "4455".into();
+            f.custo = "10".into();
+            f.precos[0].preco = "20,00".into();
+            f.precos[0].lucro = String::new();
+            f.estoque_inicial = estoque.into();
+            produtos::salvar(&b.conn, &b.dispositivo, &u, &f).unwrap()
+        };
+        // Sem trocar dados: o 4455 da faixa do Caixa 1, e o mesmo número escrito à mão no Caixa 2.
+        let da_faixa = com_estoque(&a, "Cruzeta do cardã", "5");
+        let a_mao = com_estoque(&b, "Lona de freio", "8");
+        let venda = vender(&b, &u, &[&a_mao]);
+        let conferir = |banco: &Banco, codigo_da_lona: &str| {
+            let c = &banco.conn;
+            for (id, nome, cod, saldo) in
+                [(&da_faixa, "Cruzeta do cardã", "4455", 5000), (&a_mao, "Lona de freio", codigo_da_lona, 7000)]
+            {
+                let gravado: (String, String) = c
+                    .query_row("SELECT nome, codigo FROM produto WHERE id = ?1", [id], |l| Ok((l.get(0)?, l.get(1)?)))
+                    .unwrap();
+                assert_eq!(gravado, (nome.to_string(), cod.to_string()));
+                assert_eq!(crate::estoque::saldo(c, id).unwrap(), saldo, "{nome}");
+            }
+            let vendida: String =
+                c.query_row("SELECT produto_id FROM venda_item WHERE venda_id = ?1", [&venda], |l| l.get(0)).unwrap();
+            assert_eq!(vendida, a_mao);
+            let grupos = repetidos(c).unwrap();
+            assert_eq!(grupos.len(), 1);
+            assert_eq!(
+                (grupos[0].tipo.as_str(), grupos[0].codigo.as_str(), grupos[0].pecas.len()),
+                ("interno", "4455", 2)
+            );
+            assert!(crate::avisos::do_dia(c).unwrap().iter().any(|x| x.id == "codigos"), "o Início chama o gerente");
+            // O leitor mostra as duas e pergunta qual é.
+            assert_eq!(busca::pelo_codigo_exato(c, "4455").unwrap().len(), 2);
+        };
+        // O Caixa 1 é atualizado e os dois voltam a trocar dados.
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            conferir(banco, "4455");
+            for id in [&da_faixa, &a_mao] {
+                assert!(etiquetas::etiqueta(&banco.conn, id).unwrap().bloqueio.contains("também é da peça"));
+            }
+        }
+        // "Dar código novo" a uma delas: nada mais muda, e a etiqueta velha ainda acha as duas.
+        let novo = produtos::trocar_codigo(&a.conn, &a.dispositivo, &u, &a_mao).unwrap();
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            conferir(banco, &novo);
+            assert!(etiquetas::etiqueta(&banco.conn, &a_mao).unwrap().bloqueio.is_empty());
+        }
+    }
+
     /// a) Dois caixas sem rede cadastram peças; um terceiro entrou na loja e
     /// caiu da rede antes de receber a faixa. Depois da troca, os três têm as
     /// mesmas peças com os mesmos códigos, nenhum código repetido, e nenhum
@@ -1793,9 +1861,7 @@ mod testes {
         let (mut a, u) = loja("Caixa A");
         let mut b = caixa_novo("Caixa B");
         pedir_faixa(&mut b, &mut a);
-        assert_eq!(minhas(&a), vec![(1, 99_999)]);
-        assert_eq!(minhas(&b), vec![(100_000, 199_999)]);
-
+        assert!(minhas(&a).is_empty() && minhas(&b).is_empty());
         // Sem rede: cada um cadastra 30 peças.
         let mut de_a = Vec::new();
         let mut de_b = Vec::new();
@@ -1805,22 +1871,18 @@ mod testes {
         }
         let codigos_a: Vec<String> = de_a.iter().map(|id| codigo(&a, id)).collect();
         let codigos_b: Vec<String> = de_b.iter().map(|id| codigo(&b, id)).collect();
-        assert_eq!(codigos_a, (1..=30).map(|n| n.to_string()).collect::<Vec<_>>());
-        assert_eq!(codigos_b, (100_000..100_030).map(|n| n.to_string()).collect::<Vec<_>>());
-
-        // C entrou, recebeu o cadastro e caiu antes de pedir a faixa.
+        for (idx, (x, y)) in codigos_a.iter().zip(&codigos_b).enumerate() {
+            let final_esperado = format!("-{:04}", idx + 1);
+            assert!(x.ends_with(&final_esperado) && y.ends_with(&final_esperado));
+            assert_ne!(x, y);
+        }
         let mut c = caixa_novo("Caixa C");
         receber(&mut c, &a);
         let f = produtos::ficha_nova(&c.conn).unwrap();
-        assert_eq!((f.codigo.as_str(), f.codigo_previsto.as_str()), ("", ""));
-        assert!(f.codigo_aviso.contains("código a definir"), "{}", f.codigo_aviso);
-        let de_c: Vec<String> = (0..3).map(|i| peca(&c, &u, &format!("Peça C{i}"))).collect();
-        assert!(de_c.iter().all(|id| codigo(&c, id).is_empty()), "sem faixa: código a definir");
-        // Escrever um código de números à mão também não passa.
-        assert!(erro_do_codigo(peca_com(&c, &u, "À mão", "100005")).contains("de 100000 a 199999 são do Caixa B"));
-        assert!(erro_do_codigo(peca_com(&c, &u, "À mão", "777")).contains("de 1 a 99999 são do Caixa A"));
-        assert!(erro_do_codigo(peca_com(&c, &u, "À mão", "250000")).contains("não é da faixa deste"));
-
+        assert!(f.codigo.is_empty() && f.codigo_aviso.is_empty());
+        let de_c: Vec<_> = (0..3).map(|i| peca(&c, &u, &format!("Peça C{i}"))).collect();
+        assert_eq!(codigo(&c, &de_c[0]), f.codigo_previsto);
+        let antes: Vec<_> = de_c.iter().map(|id| codigo(&c, id)).collect();
         // A rede volta: todos trocam com todos.
         trocar(&mut a, &mut b);
         trocar(&mut a, &mut c);
@@ -1838,12 +1900,11 @@ mod testes {
         for x in [&a, &b, &c] {
             assert!(codigos_repetidos(x).is_empty());
             assert!(repetidos(&x.conn).unwrap().is_empty());
-            assert!(cruzadas(&x.conn).unwrap().is_empty());
             assert_eq!(de_a.iter().map(|id| codigo(x, id)).collect::<Vec<_>>(), codigos_a);
             assert_eq!(de_b.iter().map(|id| codigo(x, id)).collect::<Vec<_>>(), codigos_b);
         }
         let codigos_c: Vec<String> = de_c.iter().map(|id| codigo(&a, id)).collect();
-        assert_eq!(codigos_c, ["200000", "200001", "200002"], "as de C receberam código da faixa de C");
+        assert_eq!(codigos_c, antes);
     }
 
     /// b) Um computador novo entra numa loja com milhares de peças.
@@ -1860,21 +1921,17 @@ mod testes {
             }
             tx.commit().unwrap();
         }
-        assert_eq!(previsto(&a.conn).unwrap().as_deref(), Some("3001"));
-
+        assert!(previsto(&a.conn).unwrap().unwrap().ends_with("-3001"));
         let mut n = caixa_novo("Computador novo");
-        // Recebeu o cadastro, mas a rede caiu antes da faixa: nada de "1".
         receber(&mut n, &a);
-        let p = peca(&n, &u, "Feita antes da faixa");
-        assert_eq!(codigo(&n, &p), "");
-        assert!(problema_da_peca(&n.conn, &p).unwrap().unwrap().contains("a definir"));
-        assert!(!etiquetas::etiqueta(&n.conn, &p).unwrap().bloqueio.is_empty(), "sem código, sem etiqueta");
-        // Recebe a faixa: a peça a definir ganha o primeiro código dela.
+        let p = peca(&n, &u, "Sem comunicação");
+        assert!(codigo(&n, &p).ends_with("-0001"));
+        assert!(problema_da_peca(&n.conn, &p).unwrap().is_none());
+        assert!(etiquetas::etiqueta(&n.conn, &p).unwrap().bloqueio.is_empty());
         pedir_faixa(&mut n, &mut a);
-        assert_eq!(minhas(&n), vec![(100_000, 199_999)]);
-        assert_eq!(codigo(&n, &p), "100000");
+        assert!(minhas(&n).is_empty());
         let q = peca(&n, &u, "Feita depois");
-        assert_eq!(codigo(&n, &q), "100001");
+        assert!(codigo(&n, &q).ends_with("-0002"));
         assert!(etiquetas::etiqueta(&n.conn, &q).unwrap().bloqueio.is_empty());
         receber(&mut a, &n);
         assert_eq!(todas(&a), todas(&n));
@@ -1884,7 +1941,7 @@ mod testes {
         let inv: Inventario =
             serde_json::from_str(&config::ler(&a.conn, "codigos_inventario").unwrap().unwrap()).unwrap();
         assert_eq!(inv.pecas, 0);
-        assert_eq!(inventario(&a.conn).unwrap().maior, 100_001);
+        assert_eq!(inventario(&a.conn).unwrap().maior, 0);
     }
 
     /// c) Caixa sem rede quase acaba a faixa, e depois acaba (faixas de 100
@@ -1892,56 +1949,39 @@ mod testes {
     /// volta, ele recebe outra faixa e as peças a definir ganham código.
     #[test]
     fn c_caixa_sem_rede_esgota_a_faixa() {
-        let (mut a, u) = loja_com("Caixa A", 100);
-        assert_eq!(minhas(&a), vec![(1, 99)]);
-        let mut b = caixa_novo("Caixa B");
-        pedir_faixa(&mut b, &mut a);
-        assert_eq!(minhas(&b), vec![(100, 199)]);
-        let mut ids = Vec::new();
-        for i in 0..89 {
-            ids.push(peca(&b, &u, &format!("P{i}")));
+        let (mut a, u) = loja_com("A", 100);
+        let mut b = caixa_novo("B");
+        receber(&mut b, &a);
+        let g = geracao(&b.conn).unwrap();
+        config::gravar(&b.conn, "codigos_sequencia", &format!("{g}|999997")).unwrap();
+        let x = codigo(&b, &peca(&b, &u, "Penúltimo"));
+        let y = codigo(&b, &peca(&b, &u, "Último"));
+        let z = codigo(&b, &peca(&b, &u, "Próximo"));
+        assert!(x.ends_with("-999998") && y.ends_with("-999999") && z.ends_with("-0001"));
+        assert_ne!(&y[..13], &z[..13]);
+        for i in 0..105 {
+            for base in [&a, &b] {
+                peca(base, &u, &format!("P{i}"));
+            }
         }
-        assert_eq!(restantes(&b.conn).unwrap(), 11);
-        assert!(!precisa(&b.conn).unwrap());
-        for i in 89..91 {
-            ids.push(peca(&b, &u, &format!("P{i}")));
-        }
-        assert!(precisa(&b.conn).unwrap(), "faltando menos de um décimo, pede a próxima na troca");
-        // Continua sem rede até acabar.
-        for i in 91..100 {
-            ids.push(peca(&b, &u, &format!("P{i}")));
-        }
-        assert_eq!(restantes(&b.conn).unwrap(), 0);
-        let a_definir: Vec<String> = (0..5).map(|i| peca(&b, &u, &format!("Sem faixa {i}"))).collect();
-        let codigos: Vec<i64> = ids.iter().map(|id| codigo(&b, id).parse().unwrap()).collect();
-        assert_eq!(codigos, (100..200).collect::<Vec<_>>(), "todos dentro da faixa, em ordem, sem repetir");
-        assert!(a_definir.iter().all(|id| codigo(&b, id).is_empty()));
-        // O distribuidor também acaba a dele e cria a próxima sozinho.
-        let de_a: Vec<String> = (0..100).map(|i| peca(&a, &u, &format!("A{i}"))).collect();
-        assert_eq!(codigo(&a, &de_a[98]), "99");
-        assert_eq!(codigo(&a, &de_a[99]), "200");
-        // A rede volta.
-        pedir_faixa(&mut b, &mut a);
-        assert_eq!(minhas(&b), vec![(100, 199), (300, 399)], "a de antes (acabada) e a nova");
-        let novos: Vec<String> = a_definir.iter().map(|id| codigo(&b, id)).collect();
-        assert_eq!(novos, ["300", "301", "302", "303", "304"]);
-        assert_eq!(ids.iter().map(|id| codigo(&b, id).parse::<i64>().unwrap()).collect::<Vec<_>>(), codigos);
         trocar(&mut a, &mut b);
         assert_eq!(todas(&a), todas(&b));
-        assert!(codigos_repetidos(&a).is_empty());
-        assert!(!precisa(&b.conn).unwrap());
+        assert_eq!(todas(&a).len(), 213);
+        assert!(codigos_repetidos(&a).is_empty() && !precisa(&b.conn).unwrap());
     }
 
     /// e) Duas lojas que já tinham os mesmos códigos passam a trocar dados.
-    /// Nenhuma peça é renumerada; a repetição aparece para o gerente; a faixa
-    /// cruzada não é mais usada por ninguém; os dois continuam dando códigos
-    /// sem criar repetição nova.
+    /// Nenhuma peça é renumerada; a repetição aparece para o gerente; os dois
+    /// continuam dando códigos sem criar repetição nova.
     #[test]
     fn e_dois_caixas_com_codigos_que_ja_coincidiam() {
         let (mut a, ua) = loja("Caixa A");
         let (mut b, ub) = loja("Caixa B");
-        let de_a: Vec<String> = (0..5).map(|i| peca(&a, &ua, &format!("A{i}"))).collect();
-        let de_b: Vec<String> = (0..5).map(|i| peca(&b, &ub, &format!("B{i}"))).collect();
+        // Reproduzir duas lojas que usavam a primeira faixa numérica.
+        faixa_antiga(&a, 1, 99_999);
+        faixa_antiga(&b, 1, 99_999);
+        let de_a: Vec<_> = (1..=5).map(|i| peca_com(&a, &ua, &format!("A{i}"), &i.to_string()).unwrap()).collect();
+        let de_b: Vec<_> = (1..=5).map(|i| peca_com(&b, &ub, &format!("B{i}"), &i.to_string()).unwrap()).collect();
         trocar(&mut a, &mut b);
         trocar(&mut a, &mut b);
         assert_eq!(todas(&a), todas(&b));
@@ -1952,21 +1992,12 @@ mod testes {
             let r = repetidos(&x.conn).unwrap();
             assert_eq!(r.len(), 5);
             assert!(r.iter().all(|g| g.pecas.len() == 2 && g.tipo == "interno"));
-            assert_eq!(cruzadas(&x.conn).unwrap().len(), 1, "as duas faixas 1 a 99.999 se cruzam");
-            assert!(minhas(x).iter().all(|(i, _)| *i > 99_999), "ninguém dá código na faixa cruzada");
-            assert!(para_ver(&x.conn).unwrap() >= 6);
+            assert_eq!(para_ver(&x.conn).unwrap(), 5, "as faixas antigas não entram na conta");
         }
-        // Os dois caixas escolhem o mesmo distribuidor.
-        let d = distribuidor(&a.conn).unwrap();
-        assert_eq!(d, distribuidor(&b.conn).unwrap());
-        let (mut dono, mut outro, u_dono, u_outro) =
-            if d.as_deref() == Some(a.dispositivo.as_str()) { (a, b, ua, ub) } else { (b, a, ub, ua) };
-        let n1 = peca(&dono, &u_dono, "Nova no distribuidor");
-        assert_eq!(codigo(&dono, &n1), "100000");
-        let n2 = peca(&outro, &u_outro, "Nova no outro");
-        assert_eq!(codigo(&outro, &n2), "", "sem faixa livre: a definir");
-        pedir_faixa(&mut outro, &mut dono);
-        assert_eq!(codigo(&outro, &n2), "200000");
+        let (mut dono, mut outro, u_dono, u_outro) = (a, b, ua, ub);
+        let n1 = peca(&dono, &u_dono, "Nova A");
+        let n2 = peca(&outro, &u_outro, "Nova B");
+        assert_ne!(codigo(&dono, &n1), codigo(&outro, &n2));
         trocar(&mut dono, &mut outro);
         assert_eq!(todas(&dono), todas(&outro));
         assert_eq!(codigos_repetidos(&dono), ["1", "2", "3", "4", "5"], "nenhuma repetição nova");
@@ -1989,8 +2020,8 @@ mod testes {
     fn f_busca_leitor_etiqueta_e_venda_com_colisao() {
         let (mut a, ua) = loja("Caixa A");
         let (b, ub) = loja("Caixa B");
-        let p = peca(&a, &ua, "Filtro de óleo"); // 1
-        let q = peca(&b, &ub, "Pastilha de freio"); // 1 em outra loja
+        let p = peca_com(&a, &ua, "Filtro de óleo", "1").unwrap();
+        let q = peca_com(&b, &ub, "Pastilha de freio", "1").unwrap();
         receber(&mut a, &b);
         assert_eq!((codigo(&a, &p), codigo(&a, &q)), ("1".into(), "1".into()));
         // Leitor: as duas, nunca uma só.
@@ -2005,7 +2036,7 @@ mod testes {
             let e = etiquetas::etiqueta(&a.conn, id).unwrap();
             assert!(e.bloqueio.contains("também é da peça"), "{}", e.bloqueio);
             let pedido = etiquetas::Pedido {
-                itens: vec![etiquetas::Item { produto_id: id.clone(), quantidade: 1 }],
+                itens: vec![etiquetas::Item { produto_id: id.clone(), quantidade: 1, ..Default::default() }],
                 modelo: String::new(),
                 inicio: 1,
                 barras: true,
@@ -2042,7 +2073,7 @@ mod testes {
         // como distribuidor, a peça fica a definir.)
         let nova = peca(&a, &ua, "Nova");
         let c = codigo(&a, &nova);
-        assert!(c.is_empty() || c.parse::<i64>().unwrap() >= 100_000, "{c}");
+        assert!(c.starts_with('C') && c.ends_with("-0001"));
 
         // Código de barras repetido (duas lojas cadastraram a mesma peça).
         a.conn.execute("UPDATE produto SET codigo_barras = '7891234567895' WHERE id IN (?1, ?2)", [&p, &nova]).unwrap();
@@ -2128,10 +2159,7 @@ mod testes {
         assert_eq!(inv.com_letras, 1);
         assert_eq!(inv.maior, 150_000);
         assert_eq!(inv.exemplos_repetidos, ["7"]);
-        // Sozinho (nunca trocou dados): este caixa distribui; a primeira faixa
-        // vai até o fim da faixa do 150.000.
-        assert!(sou_distribuidor(&a.conn).unwrap());
-        assert_eq!(minhas(&a), vec![(1, 199_999)]);
+        assert!(!sou_distribuidor(&a.conn).unwrap());
         // Nada renumerado.
         let antes = [
             ("p1", "7"),
@@ -2157,7 +2185,7 @@ mod testes {
         // A próxima peça vai depois do maior código da faixa.
         let u = "u1";
         let nova = peca(&a, u, "Nova");
-        assert_eq!(codigo(&a, &nova), "150001");
+        assert!(codigo(&a, &nova).ends_with("-0001"));
         // Peça repetida pode ser alterada sem mudar o código.
         let mut f = produtos::ficha(&a.conn, "p1").unwrap();
         f.custo = "12".into();
@@ -2167,13 +2195,13 @@ mod testes {
         // Outro caixa entra: a faixa dele não tem nenhum código que já existe.
         let mut b = caixa_novo("Caixa B");
         pedir_faixa(&mut b, &mut a);
-        assert_eq!(minhas(&b), vec![(200_000, 299_999)]);
+        assert!(minhas(&b).is_empty());
         assert_eq!(ver(&b), esperado, "o outro caixa recebe os mesmos códigos");
         // Abrir de novo não muda nada.
         drop(a);
         let a = Banco::abrir(&caminho).unwrap();
         assert_eq!(ver(&a), esperado);
-        assert_eq!(minhas(&a), vec![(1, 199_999)]);
+        assert!(minhas(&a).is_empty());
     }
 
     /// Pedidos de faixa ao mesmo tempo (várias conexões no mesmo banco do
@@ -2185,56 +2213,33 @@ mod testes {
         let a = Banco::abrir(&caminho).unwrap();
         let u = configurar(&a, "Caixa A", 100);
         drop(a);
-        // a37c, 13/12: o distribuidor abre o banco ANTES das 8 conexões
-        // começarem a gravar. Abrir grava (migração e preparo) com a espera
-        // de 5 s do programa e, sob a carga da bateria, a vez não chegava
-        // ("database is locked"). O que se testa são as faixas que nunca se
-        // cruzam; as peças do distribuidor continuam disputando com as 8.
-        let distribuidor = Banco::abrir(&caminho).unwrap();
-        // O-6: a mesma espera pela vez de gravar das outras 8 conexões
-        // (o que se testa aqui não é o tempo de espera, que depende da
-        // carga da máquina).
-        distribuidor.conn.busy_timeout(Duration::from_secs(30)).unwrap();
         let mut tarefas = Vec::new();
         for t in 0..8 {
-            let caminho = caminho.clone();
-            tarefas.push(std::thread::spawn(move || {
-                let mut conn = rusqlite::Connection::open(&caminho).unwrap();
-                conn.busy_timeout(Duration::from_secs(30)).unwrap();
-                crate::banco::registrar_funcoes(&conn).unwrap();
-                for i in 0..5 {
-                    let dono = format!("caixa-{t}-{i}");
-                    let r = atender_pedido(&mut conn, &dono, "g1", "", &[]).unwrap();
-                    assert_eq!(r.len(), 1);
-                    // Resposta perdida: pedir de novo devolve a mesma faixa.
-                    let de_novo = atender_pedido(&mut conn, &dono, "g1", "", &[]).unwrap();
-                    assert_eq!(de_novo, r);
+            // Aberto antes de os outros gravarem sem parar: a prova é da reserva, e não da espera de 5 s da abertura.
+            let b = Banco::abrir(&caminho).unwrap();
+            b.conn.busy_timeout(Duration::from_secs(30)).unwrap();
+            let pessoa = u.clone();
+            tarefas.push(move || {
+                for i in 0..32 {
+                    let tx = b.conn.unchecked_transaction().unwrap();
+                    tx.execute("UPDATE config SET valor=valor WHERE chave='codigos_geracao'", []).unwrap();
+                    let mut f = produtos::ficha_nova(&tx).unwrap();
+                    f.nome = format!("P{t} {i}");
+                    f.custo = "10".into();
+                    produtos::salvar(&tx, &b.dispositivo, &pessoa, &f).unwrap();
+                    tx.commit().unwrap();
                 }
-            }));
+            });
         }
-        {
-            let u = u.clone();
-            tarefas.push(std::thread::spawn(move || {
-                let a = distribuidor;
-                for i in 0..250 {
-                    peca(&a, &u, &format!("A{i}"));
-                }
-            }));
-        }
+        let tarefas: Vec<_> = tarefas.into_iter().map(std::thread::spawn).collect();
         for t in tarefas {
             t.join().unwrap();
         }
         let a = Banco::abrir(&caminho).unwrap();
-        let todas_faixas = faixas(&a.conn).unwrap();
-        assert_eq!(todas_faixas.iter().filter(|f| f.dispositivo.starts_with("caixa-")).count(), 40);
-        assert!(cruzadas(&a.conn).unwrap().is_empty(), "nenhuma faixa se cruza");
+        assert!(faixas(&a.conn).unwrap().is_empty());
+        assert_eq!(todas(&a).len(), 256);
         assert!(codigos_repetidos(&a).is_empty());
-        // As peças do distribuidor ficaram nas faixas dele.
-        let dele: Vec<&Faixa> = todas_faixas.iter().filter(|f| f.dispositivo == a.dispositivo).collect();
-        for (_, c) in todas(&a) {
-            let n: i64 = c.parse().unwrap();
-            assert!(dele.iter().any(|f| f.contem(n)), "{n} é de uma faixa do distribuidor");
-        }
+        assert!(previsto(&a.conn).unwrap().unwrap().ends_with("-0257"));
     }
 
     /// Com o Rustinho aberto, a peça com código a definir recebe o código sozinha, mesmo com a troca de dados desligada:
@@ -2254,12 +2259,12 @@ mod testes {
             std::thread::sleep(Duration::from_millis(100));
         }
         motor.encerrar(Duration::from_secs(45));
-        assert_eq!(codigo(&b, &p), "1");
+        assert!(codigo(&b, &p).ends_with("-0001"));
     }
 
     /// Tentativas de usar uma faixa já usada: o distribuidor que volta para
     /// trás (cópia antiga do banco por cima), com e sem o arquivo ao lado do
-    /// banco; e uma faixa de outro caixa que chega cruzando a de um caixa.
+    /// banco.
     #[test]
     fn faixa_ja_usada_nao_volta() {
         let caminho = temp("ja-usada");
@@ -2269,9 +2274,17 @@ mod testes {
         a.conn.backup(rusqlite::MAIN_DB, &copia, None).unwrap();
         let mut b = caixa_novo("Caixa B");
         pedir_faixa(&mut b, &mut a);
-        assert_eq!(minhas(&b), vec![(100_000, 199_999)]);
+        let antes = geracao(&a.conn).unwrap();
+        peca(&a, &u, "Após a cópia");
+        b.conn
+            .execute(
+                "INSERT INTO faixa_codigo(inicio,fim,dispositivo,geracao,distribuidor,criado_em)
+                    VALUES(100000,199999,?1,?2,?1,'2026-10-16')",
+                params![b.dispositivo, geracao(&b.conn).unwrap()],
+            )
+            .unwrap();
         let pb = peca(&b, &u, "De B");
-        assert_eq!(codigo(&b, &pb), "100000");
+        assert!(codigo(&b, &pb).ends_with("-0001"));
 
         // 1. A volta para trás: a cópia de antes de dar a faixa de B, por cima.
         drop(a);
@@ -2283,7 +2296,7 @@ mod testes {
         assert!(faixas(&a.conn).unwrap().iter().all(|f| f.dispositivo != b.dispositivo), "a cópia não tem a de B");
         let mut c = caixa_novo("Caixa C");
         pedir_faixa(&mut c, &mut a);
-        assert_eq!(minhas(&c), vec![(200_000, 299_999)], "o arquivo ao lado lembra até onde A foi");
+        assert_ne!(antes, geracao(&a.conn).unwrap());
 
         // 2. A mesma cópia antiga em outro lugar, sem o arquivo: geração nova e
         // o distribuidor pula 20 faixas (não sabe até onde já deu).
@@ -2291,29 +2304,11 @@ mod testes {
         let outro = temp("ja-usada-outro-lugar");
         std::fs::copy(&copia, &outro).unwrap();
         let mut a2 = Banco::abrir(&outro).unwrap();
-        let propria = minhas(&a2);
-        assert_eq!(propria, vec![(2_100_000, 2_199_999)], "a faixa de antes ficou para trás; pulou 20");
+        assert_ne!(antes, geracao(&a2.conn).unwrap());
         let mut d = caixa_novo("Caixa D");
         pedir_faixa(&mut d, &mut a2);
-        assert_eq!(minhas(&d), vec![(2_200_000, 2_299_999)]);
+        assert_ne!(previsto(&d.conn).unwrap(), previsto(&a2.conn).unwrap());
         assert!(faixas(&a2.conn).unwrap().iter().all(|f| f.fim < 100_000 || f.inicio > 299_999), "nada cruza B e C");
-
-        // 3. Uma faixa de outro caixa chega cruzando a de B (dois
-        // distribuidores ao mesmo tempo): ninguém mais usa o pedaço cruzado.
-        let (x, _) = loja("Outra loja");
-        x.conn
-            .execute(
-                "INSERT INTO faixa_codigo (inicio, fim, dispositivo, geracao, distribuidor, criado_em)
-                 VALUES (150000, 249999, 'caixa-x', 'g', ?1, '2026-10-17T00:00:00Z')",
-                [&x.dispositivo],
-            )
-            .unwrap();
-        receber(&mut b, &x);
-        assert!(!cruzadas(&b.conn).unwrap().is_empty());
-        assert!(minhas(&b).iter().all(|(i, f)| *f < 150_000 || *i > 249_999), "a faixa cruzada não é usada");
-        assert!(erro_do_codigo(peca_com(&b, &u, "À mão", "150500")).contains("de 150000 a 249999"));
-        let p = peca(&b, &u, "Depois de cruzar");
-        assert_ne!(codigo(&b, &p), "100001");
     }
 
     // -----------------------------------------------------------------------
@@ -2363,7 +2358,7 @@ mod testes {
             let a = Banco::abrir_em(&caminho, Some("pc-a")).unwrap();
             u = configurar(&a, "Caixa A", 0);
             let p1 = peca(&a, &u, "Filtro");
-            assert_eq!(codigo(&a, &p1), "1");
+            assert!(codigo(&a, &p1).ends_with("-0001"));
             assert_eq!(bloqueio(&a.conn).unwrap(), None);
             g_a = geracao(&a.conn).unwrap();
             d_a = a.dispositivo.clone();
@@ -2379,7 +2374,7 @@ mod testes {
             assert_eq!(bloqueio(&a.conn).unwrap(), None);
             assert_eq!(geracao(&a.conn).unwrap(), g_a);
             let p2 = peca(&a, &u, "Vela");
-            assert_eq!(codigo(&a, &p2), "2");
+            assert!(codigo(&a, &p2).ends_with("-0002"));
         }
 
         // No outro computador, a cópia está no mesmo caminho.
@@ -2393,10 +2388,8 @@ mod testes {
         // Nada de código: nem da faixa que a cópia herdou. E nenhuma faixa
         // nova é criada para si enquanto bloqueado.
         let faixas_antes = faixas(&b.conn).unwrap().len();
-        assert_eq!(gerar(&b.conn).unwrap(), None);
         assert_eq!(gerar_para_peca(&b.conn).unwrap(), None);
         assert_eq!(previsto(&b.conn).unwrap(), None);
-        assert_eq!(restantes(&b.conn).unwrap(), 0);
         assert!(!precisa(&b.conn).unwrap(), "não pede faixa");
         let nova = peca(&b, &u, "Correia");
         assert_eq!(codigo(&b, &nova), "", "fica com código a definir");
@@ -2406,13 +2399,13 @@ mod testes {
         assert_eq!(faixas(&b.conn).unwrap().len(), faixas_antes, "bloqueado não cria faixa");
         // Código só de números, nem o que seria o próximo da faixa herdada.
         let erro = erro_do_codigo(peca_com(&b, &u, "À mão", "2"));
-        assert!(erro.contains("criado em outro computador"), "{erro}");
+        assert!(erro.contains("vieram de outro computador"), "{erro}");
         // Não distribui faixa (esta cópia era o distribuidor).
-        assert!(sou_distribuidor(&b.conn).unwrap());
+        assert!(!sou_distribuidor(&b.conn).unwrap());
         let r = distribuir_dentro(&b.conn, "outro-caixa", "g", "Caixa X", &[]);
         assert!(matches!(r, Err(Erro::Validacao { .. })), "{r:?}");
         let r = assumir(&b.conn);
-        assert!(r.is_ok(), "já era o distribuidor");
+        assert!(r.is_err());
         // A ficha da peça nova explica.
         let ficha = produtos::ficha_nova(&b.conn).unwrap();
         assert!(ficha.codigo_aviso.contains("outro computador"), "{}", ficha.codigo_aviso);
@@ -2532,8 +2525,8 @@ mod testes {
             // A faixa de antes (do caixa de onde veio a cópia) não é dele.
             assert!(minhas(&b).is_empty());
             assert!(!sou_distribuidor(&b.conn).unwrap());
-            assert_eq!(distribuidor(&b.conn).unwrap().as_deref(), Some(d_a.as_str()));
-            assert_eq!(gerar_para_peca(&b.conn).unwrap(), None);
+            assert!(distribuidor(&b.conn).unwrap().is_none());
+            assert!(previsto(&b.conn).unwrap().unwrap().ends_with("-0001"));
             // Troca de dados do zero com todos os caixas.
             let cursores: i64 =
                 b.conn.query_row("SELECT COALESCE(SUM(cursor), 0) FROM sync_par", [], |l| l.get(0)).unwrap();
@@ -2551,29 +2544,16 @@ mod testes {
         copiar_pasta(&a_final, &pasta);
         let mut a = Banco::abrir_em(&caminho, Some("pc-a")).unwrap();
         assert_eq!(a.dispositivo, d_a);
-        assert!(sou_distribuidor(&a.conn).unwrap());
+        assert!(!sou_distribuidor(&a.conn).unwrap());
 
         // B cadastra uma peça antes de ter faixa: código a definir.
         let sem = peca(&b, &u, "Junta");
-        assert_eq!(codigo(&b, &sem), "");
-        // B pede a faixa nova; A segue dando os códigos dele.
-        pedir_faixa(&mut b, &mut a);
-        let minhas_b = minhas(&b);
-        assert_eq!(minhas_b.len(), 1);
         let depois_a = peca(&a, &u, "Amortecedor");
-        let cod_b = codigo(&b, &sem);
-        assert!(!cod_b.is_empty(), "recebeu código da faixa nova");
-        let n_b: i64 = cod_b.parse().unwrap();
-        assert!(n_b >= minhas_b[0].0 && n_b <= minhas_b[0].1);
-        // Nenhum código de B está na faixa de A, onde A deu os códigos 1 a 5 e deu mais um.
-        let n_a: i64 = codigo(&a, &depois_a).parse().unwrap();
-        assert!(!(minhas_b[0].0..=minhas_b[0].1).contains(&n_a));
-        assert!(n_b > 5, "não repete os códigos que o original deu depois da cópia");
+        assert_ne!(&codigo(&a, &depois_a)[..13], &codigo(&b, &sem)[..13]);
         trocar(&mut a, &mut b);
         assert!(codigos_repetidos(&a).is_empty());
         assert!(codigos_repetidos(&b).is_empty());
         assert_eq!(todas(&a), todas(&b));
-        assert!(cruzadas(&a.conn).unwrap().is_empty());
     }
 
     // -----------------------------------------------------------------------
@@ -2640,6 +2620,8 @@ mod testes {
         let mut b = caixa_novo("Caixa B");
         pedir_faixa(&mut b, &mut a);
         let p = peca_com(&b, &ua, "Correia dentada", "CD-2").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE produto SET codigo_validado=0 WHERE id=?1", [&p]).unwrap();
         assert_eq!(codigo(&b, &p), "CD-2", "o código não é trocado");
         assert!(!confirmado(&b, &p));
         // Leitor: não acha por esse código, e a venda avisa que espera.
@@ -2653,7 +2635,7 @@ mod testes {
         let e = etiquetas::etiqueta(&b.conn, &p).unwrap();
         assert!(e.bloqueio.contains("ainda não foi confirmado"), "{}", e.bloqueio);
         let pedido = etiquetas::Pedido {
-            itens: vec![etiquetas::Item { produto_id: p.clone(), quantidade: 1 }],
+            itens: vec![etiquetas::Item { produto_id: p.clone(), quantidade: 1, ..Default::default() }],
             modelo: String::new(),
             inicio: 1,
             barras: true,
@@ -2709,12 +2691,16 @@ mod testes {
         trocar(&mut a, &mut c);
         // Sem rede: B e C cadastram peças diferentes com o mesmo código.
         let pb = peca_com(&b, &ua, "Vela de ignição", "AB-7").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE produto SET codigo_validado=0 WHERE id=?1", [&pb]).unwrap();
         let pc = peca_com(&c, &ua, "Bomba de combustível", "AB-7").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        c.conn.execute("UPDATE produto SET codigo_validado=0 WHERE id=?1", [&pc]).unwrap();
         assert!(!confirmado(&b, &pb) && !confirmado(&c, &pc));
         // Também o próprio distribuidor, sem saber, cadastra outra com ele.
         // (Tem de ser antes de receber as deles: depois, o cadastro recusaria.)
         let pa = peca_com(&a, &ua, "Palheta", "AB-7").unwrap();
-        assert!(confirmado(&a, &pa), "o distribuidor confirma na hora");
+        assert!(confirmado(&a, &pa), "o caixa confirma na hora");
         // A troca de dados junta tudo.
         receber(&mut a, &b);
         receber(&mut a, &c);
@@ -2754,7 +2740,7 @@ mod testes {
         // O gerente, no distribuidor, resolve as duas que esperavam.
         for id in [&pb, &pc] {
             let novo = produtos::trocar_codigo(&a.conn, &a.dispositivo, &ua, id).unwrap();
-            assert!(numero(&novo).is_some());
+            assert!(novo.starts_with('C') && novo.contains('-'));
         }
         let antigos: i64 = a.conn.query_row("SELECT COUNT(*) FROM produto_codigo_antigo", [], |l| l.get(0)).unwrap();
         assert_eq!(antigos, 0, "um código que nunca foi confirmado não é guardado como antigo");
@@ -2781,7 +2767,11 @@ mod testes {
         pedir_faixa(&mut b, &mut a);
         pedir_faixa(&mut c, &mut a);
         let pb = peca_com(&b, &ua, "Peça de B", "ZZ-9").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE produto SET codigo_validado=0 WHERE id=?1", [&pb]).unwrap();
         let pc = peca_com(&c, &ua, "Peça de C", "ZZ-9").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        c.conn.execute("UPDATE produto SET codigo_validado=0 WHERE id=?1", [&pc]).unwrap();
         // A de C foi criada antes (a de B, depois): é ela que fica com o código.
         b.conn.execute("UPDATE produto SET criado_em = '2026-10-18T10:00:00Z' WHERE id = ?1", [&pb]).unwrap();
         c.conn.execute("UPDATE produto SET criado_em = '2026-10-18T09:00:00Z' WHERE id = ?1", [&pc]).unwrap();
@@ -2807,59 +2797,26 @@ mod testes {
     /// mudam, e os caixas continuam sem repetir.
     #[test]
     fn i_distribuidor_perdido_outro_caixa_assume_sem_repetir() {
-        let (mut a, ua) = loja("Caixa A");
-        let mut b = caixa_novo("Caixa B");
-        let mut c = caixa_novo("Caixa C");
-        pedir_faixa(&mut b, &mut a);
-        pedir_faixa(&mut c, &mut a);
-        peca(&b, &ua, "Peça de B");
-        let pc = peca(&c, &ua, "Peça de C");
+        let (mut a, u) = loja("A");
+        let mut b = caixa_novo("B");
+        let mut c = caixa_novo("C");
+        faixa_antiga(&a, 1, 99_999);
+        let antigo = peca_com(&a, &u, "Legado", "1").unwrap();
+        receber(&mut b, &a);
+        receber(&mut c, &a);
+        // O antigo distribuidor fica fora de comunicação.
+        let pb = peca(&b, &u, "Em B");
+        let pc = peca(&c, &u, "Em C");
+        assert_ne!(codigo(&b, &pb), codigo(&c, &pc));
         trocar(&mut b, &mut c);
-        // A ainda deu uma faixa a D, que nunca chegou a B nem a C; depois A se perdeu.
-        let mut d = caixa_novo("Caixa D");
-        pedir_faixa(&mut d, &mut a);
-        let faixa_de_d = minhas(&d);
-        assert_eq!(faixa_de_d.len(), 1);
-        let pd = peca(&d, &ua, "Peça de D");
-        let codigo_de_d: i64 = codigo(&d, &pd).parse().unwrap();
-        drop(a);
-        // B assume (não é o distribuidor ainda; C continua o dono da faixa dele).
-        assert!(!sou_distribuidor(&b.conn).unwrap());
-        assumir(&b.conn).unwrap();
-        assert!(sou_distribuidor(&b.conn).unwrap());
-        manter(&mut b.conn).unwrap();
-        // C pede uma faixa nova a B: não cruza com a que A deu a D.
-        let tinha_c = minhas(&c);
-        receber(&mut c, &b);
-        let r = {
-            let mut pedido = pedido(&c.conn).unwrap();
-            pedido["tipo"] = json!("faixa");
-            pedido["protocolo"] = json!(crate::sync::PROTOCOLO);
-            pedido["tenho"] = json!(tinha_c.iter().map(|f| f.0).collect::<Vec<_>>());
-            crate::sync::responder_faixa(&mut b.conn, &pedido).unwrap()
-        };
-        crate::sync::gravar_faixa_recebida(&mut c.conn, &r).unwrap();
-        let nova_de_c = minhas(&c).into_iter().find(|f| !tinha_c.contains(f)).expect("C recebeu faixa nova");
-        assert!(
-            nova_de_c.0 > faixa_de_d[0].1 + 10 * TAMANHO_FAIXA,
-            "pulou faixas: {nova_de_c:?} depois de {faixa_de_d:?}"
-        );
-        // D chega depois a B e a C: nada cruza e nada se repete.
-        receber(&mut b, &d);
-        receber(&mut c, &d);
-        receber(&mut b, &c);
-        receber(&mut c, &b);
-        assert!(cruzadas(&b.conn).unwrap().is_empty());
-        assert!(cruzadas(&c.conn).unwrap().is_empty());
-        let p_novo = peca(&c, &ua, "Peça nova de C");
-        let n_novo: i64 = codigo(&c, &p_novo).parse().unwrap();
-        assert_ne!(n_novo, codigo_de_d);
-        assert!(codigos_repetidos(&b).is_empty() && codigos_repetidos(&c).is_empty());
-        assert_eq!(codigo(&c, &pc), codigo(&b, &pc), "os códigos de antes não mudaram");
-        // Os dois (B e D) ainda sem trocar entre si: faixas diferentes.
-        trocar(&mut b, &mut d);
-        assert!(cruzadas(&d.conn).unwrap().is_empty());
-        assert!(codigos_repetidos(&d).is_empty());
+        assert_eq!(todas(&b), todas(&c));
+        assert_eq!(codigo(&b, &antigo), "1");
+        let pa = peca(&a, &u, "Em A");
+        trocar(&mut a, &mut b);
+        trocar(&mut a, &mut c);
+        assert!(codigos_repetidos(&a).is_empty());
+        assert_eq!(codigo(&c, &pa), codigo(&a, &pa));
+        assert_eq!(todas(&a), todas(&b));
     }
 }
 
@@ -2922,19 +2879,147 @@ mod testes_pessoas {
         }
     }
 
-    /// Dois caixas sem rede cadastram clientes e fornecedores: cada um usa a
-    /// sua faixa, nenhum código se repete e a loja de um caixa só continua
-    /// com 1, 2, 3...
+    #[test]
+    fn pec11_aviso_de_codigo_nao_repete_consultas_nem_mostra_documento() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+        let (b, u) = loja("Teste");
+        peca_com(&b, &u, "Peça primeira", "ABC-7").unwrap();
+        let outra = peca_com(&b, &u, "Peça segunda", "XYZ-8").unwrap();
+        let p1 = cliente(&b, &u, "Pessoa um");
+        let p2 = cliente(&b, &u, "Pessoa dois");
+        let pecas = Arc::new(AtomicUsize::new(0));
+        let pessoas = Arc::new(AtomicUsize::new(0));
+        let (a, p) = (pecas.clone(), pessoas.clone());
+        b.conn
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                match ctx.action {
+                    AuthAction::Read { table_name: "produto_codigo_antigo", column_name: "codigo" } => {
+                        a.fetch_add(1, Ordering::Relaxed);
+                    }
+                    AuthAction::Read { table_name: "pessoa", column_name: "documento" } => {
+                        p.fetch_add(1, Ordering::Relaxed);
+                    }
+                    _ => {}
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let medir = || {
+            pecas.store(0, Ordering::Relaxed);
+            pessoas.store(0, Ordering::Relaxed);
+            let aviso = crate::avisos::do_dia(&b.conn).unwrap().into_iter().find(|x| x.id == "codigos");
+            ((pecas.load(Ordering::Relaxed), pessoas.load(Ordering::Relaxed)), aviso)
+        };
+        let (normal, nenhum) = medir();
+        assert!(nenhum.is_none() && normal.0 > 0 && normal.1 > 0, "{normal:?}");
+        b.conn.execute("UPDATE produto SET codigo='ABC-7',codigo_validado=0 WHERE id=?1", [&outra]).unwrap();
+        let (unico, aviso) = medir();
+        assert_eq!(aviso.unwrap().alvo, "codigo:interno|ABC-7");
+        let documento = "00000000000";
+        b.conn.execute("UPDATE pessoa SET documento=?1 WHERE id IN (?2,?3)", params![documento, p1, p2]).unwrap();
+        let (misto, aviso) = medir();
+        let aviso = aviso.unwrap();
+        assert!(aviso.alvo.is_empty() && aviso.texto.contains("cadastros"));
+        let json = serde_json::to_string(&aviso).unwrap();
+        for segredo in [documento, "Pessoa um", "Pessoa dois", p1.as_str(), p2.as_str()] {
+            assert!(!json.contains(segredo));
+        }
+        // A presença de repetidos não deve disparar outra varredura das mesmas colunas.
+        assert_eq!((unico, misto), (normal, normal));
+    }
+
+    #[test]
+    fn pec05_avisos_orientam_sem_indicar_um_caixa_central() {
+        let (b, u) = loja("Teste");
+        let id = cliente(&b, &u, "Teste");
+        let item = peca(&b, &u, "Teste");
+        let mut avisos = vec![texto_do_bloqueio(BLOQUEIO_COPIA).to_owned()];
+        for codigo in ["", "TESTE-MANUAL"] {
+            b.conn.execute("UPDATE pessoa SET codigo=?1,codigo_validado=0 WHERE id=?2", params![codigo, id]).unwrap();
+            b.conn
+                .execute("UPDATE produto SET codigo=?1,codigo_validado=0 WHERE id=?2", params![codigo, item])
+                .unwrap();
+            avisos.push(pessoas::ficha(&b.conn, &id).unwrap().codigo_aviso);
+            avisos.push(problema_da_peca(&b.conn, &item).unwrap().unwrap());
+        }
+        for aviso in avisos {
+            assert!(!aviso.is_empty() && !aviso.contains("faixa") && !aviso.contains("distribui"), "{aviso}");
+        }
+    }
+
+    #[test]
+    fn pec03_documento_repetido_offline_permite_editar_e_avisa_sem_expor_numero() {
+        let (mut a, u) = loja("Caixa A");
+        let mut b = caixa_novo("Caixa B");
+        trocar(&mut a, &mut b);
+        let doc = (0..100).map(|n| format!("000000001{n:02}")).find(|d| crate::documento::cpf_valido(d)).unwrap();
+        let nova = |b: &Banco, nome: &str| {
+            let mut p = pessoas::ficha_nova(&b.conn, "cliente").unwrap();
+            p.nome = nome.into();
+            p.documento = doc.clone();
+            pessoas::salvar(&b.conn, &b.dispositivo, &u, &p)
+        };
+        let id_a = nova(&a, "Ficha A").unwrap();
+        let id_b = nova(&b, "Ficha B").unwrap();
+        trocar(&mut a, &mut b);
+        assert_ne!(id_a, id_b);
+        for (origem, id) in [(&a, &id_a), (&b, &id_b)] {
+            let mut ficha = pessoas::ficha(&origem.conn, id).unwrap();
+            ficha.observacoes = "Editada depois da troca".into();
+            ficha.ativo = false;
+            pessoas::salvar(&origem.conn, &origem.dispositivo, &u, &ficha).unwrap();
+            let depois = pessoas::ficha(&origem.conn, id).unwrap();
+            assert!(!depois.ativo);
+            assert_eq!(depois.documento, ficha.documento);
+            assert_eq!(depois.observacoes, ficha.observacoes);
+        }
+        assert!(nova(&a, "Outra ficha").is_err());
+        let id = cliente(&a, &u, "Sem documento");
+        let mut terceira = pessoas::ficha(&a.conn, &id).unwrap();
+        terceira.documento = doc.clone();
+        assert!(pessoas::salvar(&a.conn, &a.dispositivo, &u, &terceira).is_err());
+        trocar(&mut a, &mut b);
+        for banco in [&a, &b] {
+            let vista = situacao(&banco.conn).unwrap();
+            let grupo = &vista["pessoasRepetidas"][0];
+            assert_eq!(grupo["tipo"], "documento");
+            assert_eq!(grupo["pessoas"].as_array().unwrap().len(), 2);
+            assert!(!vista.to_string().contains(&doc));
+            let aviso = crate::avisos::do_dia(&banco.conn).unwrap().into_iter().find(|x| x.id == "codigos").unwrap();
+            assert!(aviso.texto.contains("cadastro") && !aviso.resumo.contains("código"));
+        }
+    }
+
+    #[test]
+    fn pec05_prefixo_na_busca_de_cliente_e_fornecedor_sem_hifen() {
+        let (b, u) = loja("Caixa A");
+        for papel in ["cliente", "fornecedor"] {
+            let id = pessoa_com(&b, &u, papel, "Ficha de teste", "").unwrap();
+            let codigo = codigo_p(&b, &id);
+            assert!(codigo.contains('-'));
+            for termo in [codigo.clone(), codigo.replace('-', "").to_lowercase()] {
+                let lista = pessoas::buscar(&b.conn, &termo, papel, false, 10).unwrap();
+                assert_eq!(lista.len(), 1, "{papel}: {termo}");
+                assert_eq!(lista[0].id, id);
+            }
+        }
+    }
+
+    /// Cada caixa usa um prefixo próprio para clientes e fornecedores.
     #[test]
     fn j_dois_caixas_offline_nao_repetem_codigo_de_pessoa() {
         let (mut a, ua) = loja("Caixa A");
         let mut b = caixa_novo("Caixa B");
         pedir_faixa(&mut b, &mut a);
         trocar(&mut a, &mut b);
-        // Loja de um caixa só: continua 1, 2, 3.
+        // Clientes e fornecedores compartilham a sequência local.
         let a1 = cliente(&a, &ua, "Ana Clara");
         let a2 = pessoa_com(&a, &ua, "fornecedor", "Auto Peças Sul", "").unwrap();
-        assert_eq!((codigo_p(&a, &a1).as_str(), codigo_p(&a, &a2).as_str()), ("1", "2"));
+        assert!(codigo_p(&a, &a1).ends_with("-0001") && codigo_p(&a, &a2).ends_with("-0002"));
         // Sem rede, os dois cadastram vários.
         let mut ids = Vec::new();
         for i in 0..5 {
@@ -2942,16 +3027,9 @@ mod testes_pessoas {
             ids.push(cliente(&b, &ua, &format!("Cliente B{i}")));
             ids.push(pessoa_com(&b, &ua, "fornecedor", &format!("Fornecedor B{i}"), "").unwrap());
         }
-        let faixa_b = minhas(&b)[0];
-        for (id, _) in todas_p(&b).iter().map(|(i, c, _)| (i.clone(), c.clone())).filter(|(i, _)| ids.contains(i)) {
-            if let Ok(n) = codigo_p(&b, &id).parse::<i64>() {
-                assert!(n >= 1);
-            }
-        }
-        let de_b: Vec<i64> =
-            todas_p(&b).iter().filter_map(|(_, c, _)| c.parse::<i64>().ok()).filter(|n| *n >= faixa_b.0).collect();
-        assert_eq!(de_b.len(), 10, "os 10 cadastros de B saíram da faixa de B");
-        assert!(de_b.iter().all(|n| *n >= faixa_b.0 && *n <= faixa_b.1));
+        let de_b = todas_p(&b);
+        assert_eq!(de_b.len(), 10);
+        assert!(de_b.iter().all(|(id, c, _)| ids.contains(id) && c.starts_with('C') && !pessoa_pendente(&b, id)));
         // Troca de dados: ninguém repete, nada muda.
         let antes_a: Vec<_> = todas_p(&a);
         trocar(&mut a, &mut b);
@@ -2965,7 +3043,7 @@ mod testes_pessoas {
         assert_eq!(todas_p(&a).len(), 17);
         // As peças continuam com a contagem delas.
         let p = peca(&a, &ua, "Filtro");
-        assert_eq!(codigo(&a, &p), "1");
+        assert!(codigo(&a, &p).ends_with("-0008"));
     }
 
     /// Cadastro de antes das faixas (código 300, outros) continua como está e
@@ -2979,7 +3057,7 @@ mod testes_pessoas {
         let novo = cliente(&a, &u, "Cliente novo");
         assert_eq!(codigo_p(&a, &velho), "300");
         assert_eq!(codigo_p(&a, &letras), "C-7");
-        assert_eq!(codigo_p(&a, &novo), "301");
+        assert!(codigo_p(&a, &novo).ends_with("-0001"));
         // Código repetido de antes (duas lojas juntadas): nada é trocado.
         a.conn.execute("UPDATE pessoa SET codigo = '300' WHERE id = ?1", [&novo]).unwrap();
         let grupos = repetidos_pessoas(&a.conn).unwrap();
@@ -3002,7 +3080,7 @@ mod testes_pessoas {
         );
         // O gerente resolve: código novo para uma delas.
         let c = pessoas::trocar_codigo(&a.conn, &a.dispositivo, &u, &novo).unwrap();
-        assert_eq!(c, "302");
+        assert!(c.ends_with("-0002"));
         assert!(repetidos_pessoas(&a.conn).unwrap().is_empty());
         assert_eq!(codigo_p(&a, &velho), "300");
     }
@@ -3014,9 +3092,12 @@ mod testes_pessoas {
         let (mut a, ua) = loja("Caixa A");
         let mut b = caixa_novo("Caixa B");
         trocar(&mut a, &mut b);
+        // A falta de rede não interrompe a geração. Apenas uma cópia não registrada fica sem código.
+        assert!(!previsto(&b.conn).unwrap().unwrap().is_empty());
+        config::gravar(&b.conn, "codigos_bloqueio", BLOQUEIO_SEM_REGISTRO).unwrap();
         let ficha = pessoas::ficha_nova(&b.conn, "cliente").unwrap();
         assert_eq!(ficha.codigo, "");
-        assert!(ficha.codigo_aviso.contains("ainda não recebeu a faixa"));
+        assert!(!ficha.codigo_aviso.is_empty());
         let c1 = cliente(&b, &ua, "Cliente sem faixa");
         let f1 = pessoa_com(&b, &ua, "fornecedor", "Fornecedor sem faixa", "").unwrap();
         assert_eq!((codigo_p(&b, &c1).as_str(), codigo_p(&b, &f1).as_str()), ("", ""));
@@ -3029,12 +3110,12 @@ mod testes_pessoas {
         f.telefone = "(15) 3552-0000".into();
         pessoas::salvar(&b.conn, &b.dispositivo, &ua, &f).unwrap();
         // A faixa chega.
-        pedir_faixa(&mut b, &mut a);
-        let faixa = minhas(&b)[0];
+
+        confirmar_computador(&b.conn, Some("pc-b")).unwrap();
+        manter(&mut b.conn).unwrap();
         let (cc, cf) = (codigo_p(&b, &c1), codigo_p(&b, &f1));
         for c in [&cc, &cf] {
-            let n: i64 = c.parse().expect("recebeu código de números");
-            assert!(n >= faixa.0 && n <= faixa.1);
+            assert!(c.starts_with('C') && c.contains('-'));
         }
         assert_ne!(cc, cf);
         // Um cadastro que já tem código nunca é sobrescrito pela atribuição.
@@ -3049,9 +3130,10 @@ mod testes_pessoas {
         assert_eq!(situacao(&a.conn).unwrap()["pessoasPendentes"], 0);
     }
 
-    /// Código escrito à mão: de números só dentro da faixa do caixa; com
-    /// letras vale, e dois caixas sem rede com o mesmo código ficam como
-    /// estão, com o conflito visível ao gerente.
+    /// Código escrito à mão: de números vale em qualquer caixa, mesmo na faixa
+    /// que outro tinha na versão anterior; com letras vale, e dois caixas sem
+    /// rede com o mesmo código ficam como estão, com o conflito visível ao
+    /// gerente.
     #[test]
     fn j_codigo_digitado_e_mesmo_codigo_com_letras_em_dois_caixas() {
         let (mut a, ua) = loja("Caixa A");
@@ -3061,19 +3143,25 @@ mod testes_pessoas {
         pedir_faixa(&mut c, &mut a);
         trocar(&mut a, &mut b);
         trocar(&mut a, &mut c);
-        let fb = minhas(&b)[0];
-        // Número fora da faixa de B: recusado; da faixa de A (de outro dono): recusado; da própria: aceito.
-        assert!(erro_codigo(pessoa_com(&b, &ua, "cliente", "X", "250000000")).contains("não é da faixa deste"));
-        assert!(erro_codigo(pessoa_com(&b, &ua, "cliente", "X", "50")).contains("Os códigos de 1 a"));
-        let proprio = (fb.0 + 40).to_string();
-        let ok = pessoa_com(&b, &ua, "cliente", "Cliente digitado", &proprio).unwrap();
-        assert_eq!(codigo_p(&b, &ok), proprio);
+        // As faixas da versão anterior não prendem nenhum número: o da faixa de A, o da faixa de B e o de nenhuma.
+        faixa_antiga(&a, 1, 99_999);
+        faixa_antiga(&b, 100_000, 199_999);
+        receber(&mut b, &a);
+        for codigo in ["50", "100040", "250000000"] {
+            let id = pessoa_com(&b, &ua, "cliente", &format!("Cliente {codigo}"), codigo).unwrap();
+            assert_eq!(codigo_p(&b, &id), codigo);
+        }
+        assert!(erro_codigo(pessoa_com(&b, &ua, "fornecedor", "X", "50")).contains("já é de"));
         // O automático de B continua depois do digitado, sem repetir.
         let seguinte = cliente(&b, &ua, "Cliente seguinte");
-        assert_eq!(codigo_p(&b, &seguinte), (fb.0 + 41).to_string());
+        assert!(codigo_p(&b, &seguinte).ends_with("-0001"));
         // Mesmo código com letras em dois caixas sem rede.
         let pb = pessoa_com(&b, &ua, "cliente", "Mecânica do Zé", "C-9").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&pb]).unwrap();
         let pc = pessoa_com(&c, &ua, "cliente", "Auto Elétrica Lima", "C-9").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        c.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&pc]).unwrap();
         // PEND-07: nenhum dos dois caixas confirma sozinho; a de B é mais antiga.
         assert!(pessoa_pendente(&b, &pb) && pessoa_pendente(&c, &pc));
         b.conn.execute("UPDATE pessoa SET criado_em = '2026-10-18T09:00:00Z' WHERE id = ?1", [&pb]).unwrap();
@@ -3095,7 +3183,7 @@ mod testes_pessoas {
         }
         // O gerente dá código novo a uma; a outra fica com o dela.
         let novo = pessoas::trocar_codigo(&a.conn, &a.dispositivo, &ua, &pc).unwrap();
-        assert!(numero(&novo).is_some());
+        assert!(novo.starts_with('C') && novo.contains('-'));
         trocar(&mut a, &mut b);
         trocar(&mut a, &mut c);
         for banco in [&a, &b, &c] {
@@ -3112,8 +3200,8 @@ mod testes_pessoas {
     fn j_banco_copiado_nao_da_codigo_de_pessoa_ate_ser_registrado() {
         let (mut a, ua) = loja("Caixa A");
         let antes = cliente(&a, &ua, "Cliente de antes");
-        assert_eq!(codigo_p(&a, &antes), "1");
-        let faixa_velha = minhas(&a)[0];
+        let anterior = codigo_p(&a, &antes);
+        assert!(anterior.ends_with("-0001"));
         // O banco aparece em outro computador.
         conferir_computador(&a.conn, Some("outro-computador")).unwrap();
         assert_eq!(bloqueio(&a.conn).unwrap().as_deref(), Some(BLOQUEIO_COPIA));
@@ -3134,14 +3222,12 @@ mod testes_pessoas {
         // faixa que pula as de antes.
         assert_eq!(codigo_p(&a, &c), "");
         assert!(!sou_distribuidor(&a.conn).unwrap());
-        assumir(&a.conn).unwrap();
+        assert!(previsto(&a.conn).unwrap().is_some());
         manter(&mut a.conn).unwrap();
         assert_eq!(definir_todas_pessoas_pendentes(&a.conn).unwrap(), 1);
         let depois = codigo_p(&a, &c);
-        let n: i64 = depois.parse().expect("recebeu código");
-        assert!(n > faixa_velha.1, "{n} não pode estar na faixa de antes {faixa_velha:?}");
-        assert_eq!(codigo_p(&a, &antes), "1", "o código de antes não mudou");
-        // Nada de duplicado entre o original (A, que ficou) e a cópia.
+        assert_ne!(&depois[..13], &anterior[..13]);
+        assert_eq!(codigo_p(&a, &antes), anterior);
         let outro = cliente(&a, &ua, "Cliente depois");
         assert_ne!(codigo_p(&a, &outro), depois);
         assert!(repetidos_p(&a).is_empty());
@@ -3153,13 +3239,12 @@ mod testes_pessoas {
     fn j_restaurar_backup_nao_reaproveita_codigo_de_pessoa() {
         let (a, u) = loja("Caixa A");
         let antes = cliente(&a, &u, "Cliente");
-        assert_eq!(codigo_p(&a, &antes), "1");
+        assert!(codigo_p(&a, &antes).ends_with("-0001"));
         depois_de_restaurar(&a.conn).unwrap();
         let mut a = a;
         manter(&mut a.conn).unwrap();
         let depois = cliente(&a, &u, "Cliente depois do backup");
-        let n: i64 = codigo_p(&a, &depois).parse().unwrap();
-        assert!(n >= TAMANHO_FAIXA, "faixa nova: {n}");
+        assert_ne!(&codigo_p(&a, &antes)[..13], &codigo_p(&a, &depois)[..13]);
     }
 
     /// A faixa que acaba só por causa de clientes também faz o caixa pedir
@@ -3178,7 +3263,7 @@ mod testes_pessoas {
         unicos.sort();
         unicos.dedup();
         assert_eq!(unicos.len(), 25);
-        assert!(minhas(&a).len() >= 3);
+        assert!(minhas(&a).is_empty() && !precisa(&a.conn).unwrap());
     }
 
     /// Um caixa comum (que não distribui) cuja faixa acaba só por causa de
@@ -3186,24 +3271,17 @@ mod testes_pessoas {
     /// código dela.
     #[test]
     fn j_caixa_comum_com_faixa_acabando_por_pessoas_pede_outra() {
-        let (mut a, ua) = loja_com("Caixa A", 10);
-        let mut b = caixa_novo("Caixa B");
-        pedir_faixa(&mut b, &mut a);
-        trocar(&mut a, &mut b);
-        let faixa = minhas(&b)[0];
-        // Só clientes: a faixa inteira (10 códigos) é usada.
-        for i in 0..10 {
-            cliente(&b, &ua, &format!("Cliente B{i}"));
+        let (a, u) = loja_com("A", 10);
+        let mut b = caixa_novo("B");
+        receber(&mut b, &a);
+        for i in 1..=35 {
+            let id = cliente(&b, &u, &format!("Pessoa {i}"));
+            assert!(codigo_p(&b, &id).ends_with(&format!("-{i:04}")));
+            assert!(!pessoa_pendente(&b, &id));
         }
-        assert_eq!(restantes(&b.conn).unwrap(), 10, "as peças não gastaram nada");
-        assert!(precisa(&b.conn).unwrap(), "a faixa acabou para os clientes");
-        let extra = cliente(&b, &ua, "Cliente sem faixa");
-        assert_eq!(codigo_p(&b, &extra), "", "acabou a faixa: código a definir");
-        pedir_faixa(&mut b, &mut a);
-        let n: i64 = codigo_p(&b, &extra).parse().expect("recebeu código da faixa nova");
-        assert!(n > faixa.1, "{n} depois de {faixa:?}");
-        trocar(&mut a, &mut b);
-        assert!(repetidos_p(&a).is_empty() && repetidos_p(&b).is_empty());
+        assert!(!precisa(&b.conn).unwrap());
+        assert!(minhas(&b).is_empty());
+        assert!(repetidos_p(&b).is_empty());
     }
 
     /// O gerente, num caixa que distribui, dá código a cadastros a definir de
@@ -3213,13 +3291,76 @@ mod testes_pessoas {
         let (mut a, ua) = loja("Caixa A");
         let mut b = caixa_novo("Caixa B");
         trocar(&mut a, &mut b);
+        config::gravar(&b.conn, "codigos_bloqueio", BLOQUEIO_COPIA).unwrap();
         let c = cliente(&b, &ua, "Cliente do B");
         receber(&mut a, &b);
         assert_eq!(definir_todas_pessoas_pendentes(&a.conn).unwrap(), 1);
         let cod = codigo_p(&a, &c);
-        assert!(numero(&cod).is_some());
+        assert!(cod.ends_with("-0001"));
         receber(&mut b, &a);
         assert_eq!(codigo_p(&b, &c), cod);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn j_copias_com_nomes_que_parecem_iguais_nao_repetem_codigo() {
+        use std::os::unix::ffi::OsStrExt;
+        let raiz = temp("pastas");
+        let pasta = |nome| raiz.with_file_name(std::ffi::OsStr::from_bytes(nome));
+        let a = pasta(b"caixa-\xff");
+        let b = pasta(b"caixa-\xfe");
+        assert_ne!(a, b);
+        assert_eq!(a.display().to_string(), b.display().to_string());
+        std::fs::create_dir_all(&a).unwrap();
+        let abrir = |p: &std::path::Path| Banco::abrir_em(&p.join("rustinho.db"), Some("pc-a")).unwrap();
+        let g = {
+            let banco = abrir(&a);
+            configurar(&banco, "Caixa A", 0);
+            assert!(gerar_para_peca(&banco.conn).unwrap().unwrap().ends_with("-0001"));
+            geracao(&banco.conn).unwrap()
+        };
+        std::fs::create_dir_all(&b).unwrap();
+        for arq in ["rustinho.db", "rustinho.db.codigos"] {
+            std::fs::copy(a.join(arq), b.join(arq)).unwrap();
+        }
+        let origem = abrir(&a);
+        assert_eq!(geracao(&origem.conn).unwrap(), g);
+        let seguinte = gerar_para_pessoa(&origem.conn).unwrap().unwrap();
+        assert!(seguinte.ends_with("-0002"));
+        let copia = abrir(&b);
+        assert_ne!(gerar_para_pessoa(&copia.conn).unwrap().as_ref(), Some(&seguinte), "as cópias deram o mesmo código");
+        assert!(bloqueio(&copia.conn).unwrap().is_some() || geracao(&copia.conn).unwrap() != g);
+        let geracao_copia = geracao(&copia.conn).unwrap();
+        drop(copia);
+        let copia = abrir(&b);
+        assert_eq!(geracao(&copia.conn).unwrap(), geracao_copia, "reabrir a mesma pasta mudou o prefixo");
+        let visual = b.join("rustinho.db.codigos").display().to_string();
+        config::gravar(&copia.conn, "codigos_arquivo", &visual).unwrap();
+        drop(copia);
+        let recuperada = abrir(&b);
+        assert_ne!(geracao(&recuperada.conn).unwrap(), geracao_copia, "uma marca ambígua foi reutilizada");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn j_codigo_nao_se_repete_em_pasta_sem_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let pasta = temp("sem-utf8").with_file_name(std::ffi::OsStr::from_bytes(b"caixa-\xff"));
+        std::fs::create_dir(&pasta).unwrap();
+        let db = pasta.join("rustinho.db");
+        let a = Banco::abrir(&db).unwrap();
+        let u = configurar(&a, "Caixa A", 0);
+        let id = cliente(&a, &u, "Um");
+        let primeiro = codigo_p(&a, &id);
+        let arquivo = pasta.join("rustinho.db.codigos");
+        assert_eq!(caminho_do_arquivo(&a.conn).unwrap().as_deref(), Some(arquivo.as_path()));
+        let lido: Arquivo = serde_json::from_slice(&std::fs::read(&arquivo).unwrap()).unwrap();
+        assert_eq!(lido.sequencia, 1);
+        config::gravar(&a.conn, "codigos_sequencia", "").unwrap();
+        drop(a);
+        let b = Banco::abrir(&db).unwrap();
+        let id = cliente(&b, &u, "Dois");
+        assert_ne!(primeiro, codigo_p(&b, &id), "a sequência voltou a usar o mesmo código");
     }
 
     /// O arquivo ao lado do banco guarda também a contagem das pessoas, e um
@@ -3237,21 +3378,22 @@ mod testes_pessoas {
             dispositivo_antes = a.dispositivo.clone();
             let c1 = cliente(&a, &u, "Um");
             let c2 = cliente(&a, &u, "Dois");
-            assert_eq!((codigo_p(&a, &c1).as_str(), codigo_p(&a, &c2).as_str()), ("1", "2"));
+            assert!(codigo_p(&a, &c1).ends_with("-0001") && codigo_p(&a, &c2).ends_with("-0002"));
         }
         let lido: Arquivo =
             serde_json::from_slice(&std::fs::read(format!("{}.codigos", caminho.display())).unwrap()).unwrap();
-        assert_eq!((lido.dispositivo.as_str(), lido.ultimo_pessoa), (dispositivo_antes.as_str(), 2));
+        assert_eq!((lido.dispositivo.as_str(), lido.sequencia), (dispositivo_antes.as_str(), 2));
         // Um banco que voltou para trás (cópia antiga por cima) continua depois
         // do que o arquivo diz.
         {
             let a = Banco::abrir(&caminho).unwrap();
-            config::gravar(&a.conn, "codigos_ultimo_pessoa", "").unwrap();
+            config::gravar(&a.conn, "codigos_sequencia", "").unwrap();
             conferir_arquivo(&a.conn).unwrap();
             let g = geracao(&a.conn).unwrap();
-            assert_eq!(ultimo_de(&a.conn, &g, Uso::Pessoa).unwrap(), 2);
+            assert_ne!(g, lido.geracao);
             let c3 = cliente(&a, &u, "Três");
-            assert_eq!(codigo_p(&a, &c3), "3");
+            assert!(codigo_p(&a, &c3).ends_with("-0001"));
+            assert!(repetidos_p(&a).is_empty());
         }
     }
 
@@ -3306,13 +3448,12 @@ mod testes_pessoas {
         }
         assert!(situacao(&a.conn).unwrap()["pessoasEsperando"].as_array().unwrap().is_empty());
         // A primeira faixa cobre o 250.000 (e o próximo cliente vem depois).
-        let faixa = minhas(&a)[0];
-        assert!(faixa.0 == 1 && faixa.1 >= 250_000, "{faixa:?}");
+        assert!(minhas(&a).is_empty());
         let novo = cliente(&a, "u1", "Cliente novo");
-        assert_eq!(codigo_p(&a, &novo), "250001");
+        assert!(codigo_p(&a, &novo).ends_with("-0001"));
         // A peça nova não é afetada pelos clientes.
         let p = produtos_nova(&a);
-        assert_eq!(codigo(&a, &p), "1");
+        assert!(codigo(&a, &p).ends_with("-0002"));
     }
 
     // ---------------------------------------------------------------------
@@ -3345,6 +3486,8 @@ mod testes_pessoas {
         let mut b = caixa_novo("Caixa B");
         pedir_faixa(&mut b, &mut a);
         let f = pessoa_com(&b, &ua, "fornecedor", "Distribuidora Vale", "F-22").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&f]).unwrap();
         assert_eq!(codigo_p(&b, &f), "F-22", "o código não é trocado");
         assert!(pessoa_pendente(&b, &f));
         let ficha = pessoas::ficha(&b.conn, &f).unwrap();
@@ -3354,23 +3497,17 @@ mod testes_pessoas {
         let achou = pessoas::buscar(&b.conn, "vale", "fornecedor", false, 10).unwrap();
         assert_eq!(achou.len(), 1);
         assert!(achou[0].codigo_pendente);
-        // Alterar outro dado não confirma nem troca o código.
+        // A edição local confirma um código livre, sem trocá-lo.
         let mut alt = ficha.clone();
         alt.telefone = "(15) 3552-9999".into();
         pessoas::salvar(&b.conn, &b.dispositivo, &ua, &alt).unwrap();
-        assert!(pessoa_pendente(&b, &f));
+        assert!(!pessoa_pendente(&b, &f));
         assert_eq!(codigo_p(&b, &f), "F-22");
-        // O gerente vê a pessoa esperando, sem conflito.
-        let sit = situacao(&b.conn).unwrap();
-        assert_eq!(sit["pessoasEsperando"].as_array().unwrap().len(), 1);
-        assert_eq!(sit["pessoasEsperando"][0]["conflito"], false);
-        // O código pendente sozinho não é "repetição" nem pede ação do gerente.
+        assert!(situacao(&b.conn).unwrap()["pessoasEsperando"].as_array().unwrap().is_empty());
         assert!(repetidos_pessoas(&b.conn).unwrap().is_empty());
         assert_eq!(para_ver(&b.conn).unwrap(), 0);
-        // Sem rede com o distribuidor: continua esperando e consultável pelo nome.
         manter(&mut b.conn).unwrap();
-        assert!(pessoa_pendente(&b, &f));
-        // Chega ao distribuidor: ele confirma sem alterar a pessoa.
+        assert!(!pessoa_pendente(&b, &f));
         receber(&mut a, &b);
         let antes: (String, String) = a
             .conn
@@ -3384,8 +3521,8 @@ mod testes_pessoas {
             .unwrap();
         assert_eq!(antes, depois);
         assert_eq!(codigo_p(&a, &f), "F-22");
-        // A confirmação volta ao caixa B.
-        assert!(pessoa_pendente(&b, &f));
+        // A troca não retira a confirmação local.
+        assert!(!pessoa_pendente(&b, &f));
         receber(&mut b, &a);
         assert!(!pessoa_pendente(&b, &f));
         assert!(!pessoas::ficha(&b.conn, &f).unwrap().codigo_pendente);
@@ -3405,9 +3542,13 @@ mod testes_pessoas {
         trocar(&mut a, &mut b);
         trocar(&mut a, &mut c);
         let pb = pessoa_com(&b, &ua, "cliente", "Oficina do Zé", "AB-7").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&pb]).unwrap();
         let pc = pessoa_com(&c, &ua, "fornecedor", "Peças Lima", "AB-7").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        c.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&pc]).unwrap();
         let pa = pessoa_com(&a, &ua, "cliente", "Auto Posto Sul", "AB-7").unwrap();
-        assert!(!pessoa_pendente(&a, &pa), "o distribuidor confirma na hora");
+        assert!(!pessoa_pendente(&a, &pa), "o caixa confirma na hora");
         assert!(pessoa_pendente(&b, &pb) && pessoa_pendente(&c, &pc));
         trocar(&mut a, &mut b);
         trocar(&mut a, &mut c);
@@ -3429,7 +3570,7 @@ mod testes_pessoas {
         // O gerente resolve as duas que esperavam: código novo da faixa, que vale na hora.
         for id in [&pb, &pc] {
             let novo = pessoas::trocar_codigo(&a.conn, &a.dispositivo, &ua, id).unwrap();
-            assert!(numero(&novo).is_some());
+            assert!(novo.starts_with('C') && novo.contains('-'));
             assert!(!pessoa_pendente(&a, id));
         }
         assert!(repetidos_pessoas(&a.conn).unwrap().is_empty());
@@ -3466,7 +3607,11 @@ mod testes_pessoas {
         pedir_faixa(&mut b, &mut a);
         pedir_faixa(&mut c, &mut a);
         let pb = pessoa_com(&b, &ua, "cliente", "Cliente de B", "ZZ-9").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        b.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&pb]).unwrap();
         let pc = pessoa_com(&c, &ua, "cliente", "Cliente de C", "ZZ-9").unwrap();
+        // Cadastro anterior à numeração local, ainda à espera da confirmação.
+        c.conn.execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&pc]).unwrap();
         b.conn.execute("UPDATE pessoa SET criado_em = '2026-10-18T10:00:00Z' WHERE id = ?1", [&pb]).unwrap();
         c.conn.execute("UPDATE pessoa SET criado_em = '2026-10-18T09:00:00Z' WHERE id = ?1", [&pc]).unwrap();
         receber(&mut a, &b);
@@ -3501,7 +3646,7 @@ mod testes_pessoas {
         f.codigo = "T-2".into();
         pessoas::salvar(&b.conn, &b.dispositivo, &ua, &f).unwrap();
         assert_eq!(codigo_p(&b, &p), "T-2", "a mudança só do código foi gravada");
-        assert!(pessoa_pendente(&b, &p), "código novo com letras volta a esperar");
+        assert!(!pessoa_pendente(&b, &p), "a confirmação é local");
         trocar(&mut a, &mut b);
         assert_eq!(codigo_p(&a, &p), "T-2");
         assert!(!pessoa_pendente(&a, &p));
@@ -3561,8 +3706,8 @@ mod testes_pessoas {
         let (mut a, ua) = loja("Caixa A");
         let p_antes = peca(&a, &ua, "Peça de antes");
         let c_antes = cliente(&a, &ua, "Cliente de antes");
-        assert_eq!((codigo(&a, &p_antes).as_str(), codigo_p(&a, &c_antes).as_str()), ("1", "1"));
-        let faixa_velha = minhas(&a)[0];
+        let originais = (codigo(&a, &p_antes), codigo_p(&a, &c_antes));
+        assert_ne!(originais.0, originais.1);
 
         conferir_computador(&a.conn, Some("outro-computador")).unwrap();
         assert_eq!(bloqueio(&a.conn).unwrap().as_deref(), Some(BLOQUEIO_COPIA));
@@ -3586,22 +3731,20 @@ mod testes_pessoas {
         manter(&mut a.conn).unwrap();
         // PEND-08: não é automático, e nada foi trocado.
         assert_eq!((codigo(&a, &p_sem).as_str(), codigo_p(&a, &c_sem).as_str()), ("", ""));
-        assert!(!peca_validada(&a, &p_letras) && pessoa_pendente(&a, &c_letras), "não é mais o distribuidor");
+        assert!(peca_validada(&a, &p_letras) && !pessoa_pendente(&a, &c_letras));
         assert_eq!(codigo(&a, &p_letras), "CP-1");
         assert_eq!(codigo_p(&a, &c_letras), "FC-1");
 
         // O gerente faz este caixa distribuir e dá os códigos a definir.
-        assumir(&a.conn).unwrap();
+        assert!(!sou_distribuidor(&a.conn).unwrap());
         manter(&mut a.conn).unwrap();
         assert!(peca_validada(&a, &p_letras) && !pessoa_pendente(&a, &c_letras), "agora confirma");
         assert_eq!(definir_todos_pendentes(&a.conn).unwrap(), 1);
         assert_eq!(definir_todas_pessoas_pendentes(&a.conn).unwrap(), 1);
         for (nome, c) in [("peça", codigo(&a, &p_sem)), ("pessoa", codigo_p(&a, &c_sem))] {
-            let n: i64 = c.parse().unwrap_or_else(|_| panic!("{nome} sem código de números: {c:?}"));
-            assert!(n > faixa_velha.1, "{nome}: {n} não pode estar na faixa de antes {faixa_velha:?}");
+            assert_ne!(&c[..13], &originais.0[..13], "{nome}");
         }
-        assert_eq!(codigo(&a, &p_antes), "1", "o código de antes não mudou");
-        assert_eq!(codigo_p(&a, &c_antes), "1", "o código de antes não mudou");
+        assert_eq!((codigo(&a, &p_antes), codigo_p(&a, &c_antes)), originais);
         // Novos cadastros seguem sem repetir.
         let p_novo = peca(&a, &ua, "Peça nova");
         let c_novo = cliente(&a, &ua, "Cliente novo");

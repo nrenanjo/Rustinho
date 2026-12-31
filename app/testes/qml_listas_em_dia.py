@@ -12,7 +12,8 @@ A pagar, Cheques, Encomendas, Mais vendidos e o Histórico das Configurações, 
 - o cursor do teclado fica no mesmo botão do mesmo registro, e em registro nenhum se aquele saiu da lista.
 Com a senha do gerente digitada para CONSULTAR (o Financeiro, o Histórico), cada leitura dá à consulta mais 15 minutos: a
 conferência sozinha não pode ser uma leitura, senão a consulta nunca acaba com a tela parada. Só confere quem lê sem a senha;
-com a tela parada 16 minutos, a consulta acabou. O código também é conferido: cada `EmDia` que pergunta uma leitura do gerente
+com a tela parada 16 minutos, a consulta acabou, e o que era do gerente sai da tela (ConferirConsulta: a pergunta de cada
+segundo vai com `semRenovar`). O código também é conferido: cada `EmDia` que pergunta uma leitura do gerente
 diz qual é (`acao`), a mesma que o núcleo exige, e uma leitura livre não lê com `pode_ler` (que renova a consulta).
 A lista do Google Drive se refaz quando um backup daqui acaba de ir para lá. Ao voltar à parte do Backup, nada é buscado (sem
 internet, a busca seguraria a janela): aparecem os backups deste computador, e tocar no Google Drive busca de novo.
@@ -57,12 +58,15 @@ COMUM = """
     // O núcleo de mentira faz como o de verdade (servico/api.rs, `consulta_aberta` e LIBERACAO; o contrato está no
     // nucleo/src/testes_consulta.rs, em_dia_nao_renova_a_consulta_do_gerente): a senha vale 15 minutos sem uso, e cada leitura
     // (a da lista, ou a `permissao` com "consulta") dá mais 15. A `permissao` sem "consulta" só diz se a pessoa lê sem a senha
-    // (é gerente, ou a loja deixou). O relógio do núcleo é de mentira: cada conferência da tela leva 20 segundos dele.
+    // (é gerente, ou a loja deixou). Com `semRenovar`, a `permissao` e as leituras do Financeiro respondem sem dar mais tempo;
+    // nas outras leituras, o núcleo não olha para ele. O relógio do núcleo é de mentira: cada conferência da tela leva 20
+    // segundos dele.
     property var gerente: null
-    function consultaAberta() {
+    readonly property var financeiro: ["pagar_painel", "cheques_painel"]
+    function consultaAberta(semRenovar) {
         if (gerente.livre) return true
         if (gerente.agora >= gerente.ate) return false
-        gerente.ate = gerente.agora + 15 * 60000
+        if (!semRenovar) gerente.ate = gerente.agora + 15 * 60000
         return true
     }
     function comSenhaDoGerente(comandos) {
@@ -70,9 +74,9 @@ COMUM = """
         for (const c of comandos) {
             const ler = Api.respostas[c]
             gerente.antes[c] = ler
-            Api.respostas[c] = d => consultaAberta() ? ler(d) : {ok: false, campo: "gerente", erro: "Só o gerente pode. Peça para o gerente digitar a senha."}
+            Api.respostas[c] = d => consultaAberta(financeiro.includes(c) && !!d && d.semRenovar === true) ? ler(d) : {ok: false, campo: "gerente", erro: "Só o gerente pode. Peça para o gerente digitar a senha."}
         }
-        Api.respostas.permissao = d => ({ok: true, dados: {pode: gerente.livre || (!!(d && d.consulta) && consultaAberta()), gerente: false}})
+        Api.respostas.permissao = d => ({ok: true, dados: {pode: gerente.livre || (!!(d && d.consulta) && consultaAberta(d.semRenovar === true)), gerente: false}})
         w.estado = {usuario: {id: "u2", nome: "Bia Lima", papel: "vendedor", gerente: false}, loja: "Loja Teste Auto Peças", caixa: "Caixa 1"}
     }
     function semSenhaDoGerente() {
@@ -80,12 +84,14 @@ COMUM = """
             if (c !== "estado") Api.respostas[c] = gerente.antes[c]
         w.estado = gerente.antes.estado
     }
-    // A tela parada 16 minutos: 48 conferências, cada uma com 20 segundos a mais no relógio do núcleo.
+    // A tela parada 16 minutos: 48 conferências, cada uma com 20 segundos a mais no relógio do núcleo. Acabada a consulta, a
+    // lista sai da tela e ninguém mais confere: o que se queria ver já aconteceu.
     function telaParada(relogios, comandos) {
         const conferiu = () => Api.chamados.filter(c => comandos.includes(c.cmd) || (c.cmd === "permissao" && !(c.dados && c.dados.consulta))).length
         for (let k = 0; k < 48; ++k) {
             const antes = conferiu()
             gerente.agora += 20000
+            if (gerente.agora >= gerente.ate) break
             for (const r of relogios) r.interval = 30
             tryVerify(() => conferiu() > antes, 3000, "não conferiu")
             for (const r of relogios) r.interval = 20000
@@ -114,7 +120,10 @@ LISTAS = COMUM + """
         const totais = {total: "128.450,00", vencido: "31.200,00", venceHoje: "1.250,00", vence7Dias: "12.450,00", aPedir: 12, pedidas: 48, chegaram: 7, semAviso: 3, dias: 30, lucro: "342.310,00", pecas: 1250,
                         curvaA: 120, curvaB: 90, curvaC: 40, resultados: true, emCarteira: "1.250,00", quantosEmCarteira: 40, bonsAteHoje: "0,00", proximos30Dias: "1.250,00", devolvidos: "0,00"}
         fora = false
-        Api.respostas[o.comando] = d => fora ? {ok: false, erro: "Só o gerente pode ver o financeiro."} : ({ok: true, dados: JSON.parse(JSON.stringify(Object.assign({}, totais, {[o.campo]: gravadas})))})
+        // Antes de cada pergunta sobre um cheque, a tela confere os usos dele (cheques/conferencia.rs, `previa`): aqui, nenhum
+        // repetido.
+        const usos = id => ({ok: true, dados: {usos: [], versao: "v1", situacao: gravadas.filter(x => x.id === id)[0].situacao, novaConferencia: false}})
+        Api.respostas[o.comando] = d => fora ? {ok: false, erro: "Só o gerente pode ver o financeiro."} : d && d.conferirId ? usos(d.conferirId) : ({ok: true, dados: JSON.parse(JSON.stringify(Object.assign({}, totais, {[o.campo]: gravadas})))})
         return o
     }
     function linhas(l) { return Array.from(l.contentItem.children).filter(i => (i.item || i.modelData) !== undefined && i.height > 20).map(i => ({i: i, d: i.item || i.modelData})) }
@@ -153,10 +162,11 @@ LISTAS = COMUM + """
         verify(linhas(l).some(x => x.i === mesmo), "REFEZ a lista sem nada ter mudado")
 
         // Sem resposta, fica como estava, e sem recado.
+        w.avisosDoAbismo.esvaziar() // o que a prova de antes deixou
         fora = true
         passarOTempo(r, o.comando)
         compare(l.count, 40, "a lista sumiu")
-        verify(!aVista(findChild(w.contentItem, "cartaoDoAviso")), "RECADO que ninguém pediu")
+        verify(!w.avisosDoAbismo.ativo, "RECADO que ninguém pediu")
         fora = false
 
         // Em outro caixa: uma linha nova no começo, e uma do começo saiu.
@@ -197,14 +207,19 @@ LISTAS = COMUM + """
             tryCompare(Tema, "largura", 1280)
             const l = todos(t, i => i.objectName === o.lista && aVista(i))[0], r = relogio(t, o.comando)
             compare(l.count, 40, "com a senha do gerente, a lista não apareceu")
+            w.avisosDoAbismo.esvaziar() // o que a prova de antes deixou
             verify(r.running, "a tela à vista não confere")
             telaParada([r], [o.comando])
-            verify(!aVista(findChild(w.contentItem, "cartaoDoAviso")), "RECADO que ninguém pediu")
+            tryCompare(l, "count", 0, 4000, "CONSULTA: acabada a senha do gerente, a lista continuou na tela")
+            verify(!w.avisosDoAbismo.ativo, "RECADO que ninguém pediu")
             // Quem lê sem a senha (a loja deixou o Financeiro para todos) vê a lista em dia, sozinha.
             gerente.livre = true
+            abrir(o.tela, {secao: o.secao}, "1280x760")
+            const livre = todos(t, i => i.objectName === o.lista && aVista(i))[0], s = relogio(t, o.comando)
+            compare(livre.count, 40)
             gravadas = gravadas.slice(1)
-            passarOTempo(r, o.comando)
-            compare(l.count, 39, "EM_DIA: quem lê sem a senha não viu a mudança do outro caixa")
+            passarOTempo(s, o.comando)
+            compare(livre.count, 39, "EM_DIA: quem lê sem a senha não viu a mudança do outro caixa")
         } finally {
             semSenhaDoGerente()
         }
@@ -271,6 +286,7 @@ LISTAS = COMUM + """
         while (l.itemAtIndex(n + 1) && l.itemAtIndex(n + 1).y + l.itemAtIndex(n + 1).height <= l.contentY + l.height) ++n
         verify(n > 5, "poucas linhas à vista: " + n)
         const alvo = l.itemAtIndex(n), id = (alvo.item || alvo.modelData).id
+        const entregarComSaldo = d.confirmar === "Entregar" && alvo.modelData.pagamento === "falta" && alvo.modelData.clienteId
         secao.linhaEscolhida = id
         parada(l)
         const botao = todos(alvo, i => i.text === (d.botao || d.confirmar) && typeof i.clicked === "function" && aVista(i))[0]
@@ -300,7 +316,10 @@ LISTAS = COMUM + """
         }
         wait(200)
         verify(janelinha() === pergunta && pergunta.opened, "a pergunta fechou sozinha")
-        const confirmar = todos(pergunta.contentItem, i => i.text === d.confirmar && typeof i.clicked === "function")[0]
+        if (entregarComSaldo)
+            verify(todos(pergunta.contentItem, i => i.text === "Receber antes" && typeof i.clicked === "function").length === 1)
+        const texto = entregarComSaldo ? "Entregar mesmo assim" : d.confirmar
+        const confirmar = todos(pergunta.contentItem, i => i.text === texto && typeof i.clicked === "function")[0]
         verify(confirmar, "sem o botão de confirmar")
         clicar(confirmar)
         tryVerify(() => feitos.length > 0, 1500, "PERGUNTA: o botão não fez nada")
@@ -430,7 +449,7 @@ CONFIGURACOES = COMUM + """
         passarOTempo(s, "troca_historico")
         compare(t.historicoTroca.encerradas.length, 1, "EM_DIA: a troca encerrada não apareceu")
         // Em outra parte das Configurações, ninguém pergunta.
-        t.secao = "duplicatas"
+        t.secao = "loja"
         tryVerify(() => !r.running && !s.running, 1000)
         compare(avisos(), "")
     }
@@ -449,7 +468,11 @@ CONFIGURACOES = COMUM + """
         const r = relogio(t, "auditoria_listar"), s = relogio(t, "troca_historico")
         verify(r.running && s.running)
         telaParada([r, s], ["auditoria_listar", "troca_historico"])
-        compare(t.secao, "historico")
+        // Acabada a consulta, o Histórico sai da tela sozinho, sem esperar que alguém mexa nela.
+        const lidos = pedidos("auditoria_listar") + pedidos("troca_historico")
+        tryVerify(() => pilha().currentItem !== t || t.secao !== "historico" && t.auditoria.length === 0 && t.historicoTroca === null,
+                  4000, "CONSULTA: acabada a senha do gerente, o Histórico continuou na tela")
+        compare(pedidos("auditoria_listar") + pedidos("troca_historico"), lidos, "CONSULTA: leu o Histórico depois de a senha acabar")
     }
 
     // A lista do Google Drive.
@@ -558,7 +581,7 @@ if __name__ == "__main__":
         print("✔ cada EmDia que lê o que é do gerente diz a parte dele (acao), e nenhum renova a senha do gerente sozinho")
     if a := [c for c in casos if "function " + c.split(":")[0] + "(" in LISTAS] or not casos:
         # As gravações do gerente passam pelo `comResumo` do Api.
-        api = bancada.API.rstrip()[:-1] + "    function comResumo(cmd, dados) { return dados }\n}\n"
+        api = cortes.API.rstrip()[:-1] + "    function comResumo(cmd, dados) { return dados }\n}\n"
         codigo |= bancada.rodar(raiz, cortes.cena(LISTAS), api=api, casos=["Cortes024::" + c for c in a] if casos else ())
     if a := [c for c in casos if "function " + c.split(":")[0] + "(" in CONFIGURACOES] or not casos:
         cena = configuracoes.CENA

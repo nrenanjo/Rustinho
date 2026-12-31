@@ -45,11 +45,17 @@ pub(crate) fn disputa_da_chave(
 /// caixas (as disputas aparecem só na notificação `conflitos`; as descartadas não são `'pendente'`). Alimenta o aviso
 /// `xml_pendencias`, o selo do menu e a faixa de Peças.
 pub fn contar_para_assistente(conn: &Connection) -> Resultado<i64> {
+    Ok(contagem_dos_avisos(conn)?.0)
+}
+
+/// A mesma leitura separa o que vai ao assistente do que espera o gerente.
+pub(crate) fn contagem_dos_avisos(conn: &Connection) -> Resultado<(i64, i64)> {
     let total: i64 =
         conn.query_row("SELECT COUNT(*) FROM xml_pendencia_identificacao WHERE situacao = 'pendente'", [], |l| {
             l.get(0)
         })?;
-    Ok(total - contar_em_disputa(conn)?)
+    let disputas = contar_em_disputa(conn)?;
+    Ok((total - disputas, disputas))
 }
 
 /// R1.10 (N-33): quantas `'pendente'` têm a ligação do fornecedor em disputa entre caixas (o gerente escolhe nas
@@ -206,6 +212,8 @@ pub(crate) fn registrar_pendencia_xml(
     let abertas: Vec<(String, String)> =
         stmt.query_map(params![doc_limpo, compacto], |l| Ok((l.get(0)?, l.get(1)?)))?.collect::<Result<_, _>>()?;
     if let Some((id_existente, _)) = abertas.into_iter().find(|(_, d)| texto::compactar(d) == desc_comp) {
+        // A emissão da nota vem validada em AAAA-MM-DD. Reimportar uma nota
+        // anterior não troca a origem, a quantidade nem o custo que a tela mostra.
         conn.execute(
             "update xml_pendencia_identificacao
                 set fornecedor_id = COALESCE(?2, fornecedor_id),
@@ -227,9 +235,11 @@ pub(crate) fn registrar_pendencia_xml(
                     cst_pis = ?18,
                     quantidade = ?19,
                     valor_unitario = ?20,
-                    motivo = CASE WHEN ?21 = 'sem_vinculo' AND motivo <> 'sem_vinculo' THEN motivo ELSE ?21 END,
-                    candidatos_json = CASE WHEN ?21 = 'sem_vinculo' AND motivo <> 'sem_vinculo' THEN candidatos_json ELSE ?22 END
-              where id = ?1",
+                    motivo = CASE WHEN ?21 = 'sem_vinculo' AND motivo <> 'sem_vinculo'
+                        AND chave_nfe = ?4 AND emissao_nfe = ?6 THEN motivo ELSE ?21 END,
+                    candidatos_json = CASE WHEN ?21 = 'sem_vinculo' AND motivo <> 'sem_vinculo'
+                        AND chave_nfe = ?4 AND emissao_nfe = ?6 THEN candidatos_json ELSE ?22 END
+              where id = ?1 AND emissao_nfe <= ?6",
             params![
                 id_existente,
                 fornecedor_id,
@@ -377,6 +387,16 @@ pub(crate) fn identificacao(conn: &Connection, id: &str) -> Resultado<Option<(St
         .optional()?)
 }
 
+/// A nota ganhou o fornecedor: as pendências dela também.
+pub(super) fn dar_fornecedor(conn: &Connection, fornecedor: &str, documento: &str, chave: &str) -> Resultado<()> {
+    conn.execute(
+        "UPDATE xml_pendencia_identificacao SET fornecedor_id = ?1
+          WHERE fornecedor_documento = ?2 AND fornecedor_id IS NULL AND chave_nfe = ?3",
+        params![fornecedor, documento, chave],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn voltar_identificacao(conn: &Connection, id: &str, codigo: &str, gtins_json: &str) -> Resultado<()> {
     conn.execute(
         "UPDATE xml_pendencia_identificacao SET codigo_fornecedor = ?2, gtins_json = ?3 WHERE id = ?1",
@@ -513,7 +533,7 @@ pub(crate) fn marcar_resolvida_com_correcao(
 
 /// Verifica se existe algum item pendente (`acao = ''`) em outra compra em
 /// rascunho aguardando a mesma combinação `(fornecedor_id, codigo_compacto,
-/// descricao_compacta)`. Devolve a chave da primeira compra encontrada, se houver.
+/// descricao_compacta)`. Devolve o item da nota de emissão mais recente.
 fn outro_rascunho_pendente(
     conn: &Connection,
     chave_excluir: &str,
@@ -525,28 +545,69 @@ fn outro_rascunho_pendente(
         return Ok(None);
     }
     let mut stmt = conn.prepare_cached(
-        "SELECT c.chave, i.codigo_fornecedor, i.descricao
+        "SELECT i.id, i.codigo_fornecedor, i.descricao
            FROM compra_item i JOIN compra c ON c.id = i.compra_id
           WHERE c.situacao = 'rascunho'
             AND c.chave <> ?1
             AND c.fornecedor_id = ?2
-            AND i.acao = ''",
+            AND i.acao = ''
+          ORDER BY c.emissao DESC, c.criado_em DESC, c.id DESC, i.ordem DESC",
     )?;
     let linhas = stmt.query_map(params![chave_excluir, fornecedor_id], |l| {
         Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?, l.get::<_, String>(2)?))
     })?;
     for linha in linhas {
-        let (chave, cod, desc) = linha?;
+        let (id, cod, desc) = linha?;
         if texto::compactar(&cod) == codigo_compacto && texto::compactar(&desc) == descricao_compacta {
-            return Ok(Some(chave));
+            return Ok(Some(id));
         }
     }
     Ok(None)
 }
 
+/// A origem e os dados usados para criar a ficha têm de vir do mesmo item.
+/// Usar a unidade da nota, sem aplicar conversão de embalagem nem frete extra.
+fn retomar_item(conn: &Connection, pendencia: &str, item: &str) -> Resultado<()> {
+    let dados = conn.query_row(
+        "SELECT quantidade, valor_produtos, frete, seguro, outras, ipi, icms_st, desconto
+           FROM compra_item WHERE id = ?1",
+        [item],
+        |r| {
+            Ok(ItemXml {
+                quantidade: r.get(0)?,
+                valor_produtos: r.get(1)?,
+                frete: r.get(2)?,
+                seguro: r.get(3)?,
+                outras: r.get(4)?,
+                ipi: r.get(5)?,
+                icms_st: r.get(6)?,
+                desconto: r.get(7)?,
+                ..Default::default()
+            })
+        },
+    )?;
+    let valor = crate::nfe_xml::valor_unitario(&dados, true);
+    conn.execute(
+        "UPDATE xml_pendencia_identificacao AS pend
+            SET chave_nfe=c.chave, numero_nfe=c.numero, emissao_nfe=c.emissao,
+                descricao=i.descricao, codigo_fornecedor=i.codigo_fornecedor,
+                motivo=COALESCE(json_extract(i.pendencia_inicial,'$.motivo'),'sem_vinculo'),
+                candidatos_json=COALESCE(json_extract(i.pendencia_inicial,'$.candidatas'),'[]'),
+                quantidade=i.quantidade, valor_unitario=?3, unidade=i.unidade,
+                gtin_comercial=CASE WHEN i.origem_gtin='' AND i.gtin=i.gtin_tributavel THEN '' ELSE i.gtin END,
+                origem_comercial=i.origem_gtin, gtin_tributavel=i.gtin_tributavel,
+                origem_tributavel=i.origem_gtin_tributavel, gtins_json=i.gtins_json,
+                ncm=i.ncm, cest=i.cest, cfop=i.cfop, origem_fiscal=i.origem, cst_icms=i.cst_icms, cst_pis=i.cst_pis
+           FROM compra_item i JOIN compra c ON c.id=i.compra_id
+          WHERE pend.id=?1 AND i.id=?2",
+        params![pendencia, item, valor],
+    )?;
+    Ok(())
+}
+
 /// T111 (Achado 8): após descartar um rascunho de compra, remove as pendências
 /// abertas ligadas exclusivamente àquela NF-e (se outro rascunho ainda depende
-/// do mesmo item, apenas aponta a pendência para a chave do rascunho vivo).
+/// do mesmo item, retoma os dados dessa outra compra).
 pub(crate) fn limpar_pendencias_da_nota_descartada(conn: &Connection, chave_nfe: &str) -> Resultado<()> {
     if chave_nfe.is_empty() {
         return Ok(());
@@ -559,11 +620,8 @@ pub(crate) fn limpar_pendencias_da_nota_descartada(conn: &Connection, chave_nfe:
     let linhas: Vec<(String, String, String, String)> =
         stmt.query_map([chave_nfe], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)))?.collect::<Result<_, _>>()?;
     for (pid, fid, cod_comp, desc_comp) in linhas {
-        if let Some(outra_chave) = outro_rascunho_pendente(conn, chave_nfe, &fid, &cod_comp, &desc_comp)? {
-            conn.execute(
-                "update xml_pendencia_identificacao set chave_nfe = ?2 where id = ?1",
-                params![pid, outra_chave],
-            )?;
+        if let Some(item) = outro_rascunho_pendente(conn, chave_nfe, &fid, &cod_comp, &desc_comp)? {
+            retomar_item(conn, &pid, &item)?;
         } else {
             conn.execute("delete from xml_pendencia_identificacao where id = ?1", [&pid])?;
         }
@@ -590,11 +648,13 @@ pub(crate) fn fechar_pendencia_item_ignorado(
             .optional()?
             .unwrap_or_default()
     };
+    // Trazer cadastros também cria pendências, sem um rascunho em Compras.
+    // Ignorar uma linha daqui não encerra a de outra nota com o mesmo código.
     let mut stmt = conn.prepare_cached(
         "SELECT id FROM xml_pendencia_identificacao
           WHERE situacao = 'pendente'
             AND (fornecedor_id = ?1 OR (?2 <> '' AND fornecedor_documento = ?2))
-            AND (chave_nfe = ?3 OR codigo_compacto <> '')
+            AND chave_nfe = ?3
             AND codigo_compacto = ?4
             AND descricao_compacta = ?5",
     )?;
@@ -604,12 +664,9 @@ pub(crate) fn fechar_pendencia_item_ignorado(
     if ids.is_empty() {
         return Ok(());
     }
-    if let Some(outra_chave) = outro_rascunho_pendente(conn, chave_nfe, fornecedor_id, &compacto, &desc_comp)? {
+    if let Some(item) = outro_rascunho_pendente(conn, chave_nfe, fornecedor_id, &compacto, &desc_comp)? {
         for pid in ids {
-            conn.execute(
-                "update xml_pendencia_identificacao set chave_nfe = ?2 where id = ?1",
-                params![pid, outra_chave],
-            )?;
+            retomar_item(conn, &pid, &item)?;
         }
     } else {
         for pid in ids {

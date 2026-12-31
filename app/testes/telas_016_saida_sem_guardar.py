@@ -114,7 +114,7 @@ def main():
         r = t81.Rustinho(pasta, "TelaInicio", {}, fotos, "saida-sem-guardar")
         r.entrar("Ana")
         r.esperar(lambda: r.tem("Rascunhos"))
-        t81.abrir_rascunhos(r)
+        r.abrir_rascunhos()
         viu = r.esperar(lambda: r.tem("Bia (desativado)") and r.tem(TITULO) and r.tem_exato("Abrir como gerente"))
         ok("S1 os Rascunhos mostram as etiquetas de Bia (desativado) com Abrir como gerente", viu, "-rascunhos")
         if not viu:

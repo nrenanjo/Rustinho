@@ -20,7 +20,6 @@ import rustinho
 // até lá, e nada aqui finge nota.
 ColumnLayout {
     id: secao
-    readonly property var janela: ApplicationWindow.window
     property var painel: null
     property var liga: null
     property string indicador: ""
@@ -49,8 +48,8 @@ ColumnLayout {
         if (r.ok) {
             painel = r.dados.painel
             liga = r.dados.liga
-        } else if (janela) {
-            janela.avisar(r.erro, "erro")
+        } else if (ServicosDaTela.disponivel) {
+            ServicosDaTela.avisar(r.erro, "erro")
         }
     }
 
@@ -66,7 +65,7 @@ ColumnLayout {
     function abrir(id) {
         const r = Api.chamar("nota_detalhe", { id: id })
         if (!r.ok) {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
             return
         }
         detalhe = r.dados
@@ -77,7 +76,7 @@ ColumnLayout {
         painelTroca.cancelarAperto()
         const r = Api.chamar("fiscal_ambiente_impedimentos")
         if (!r.ok) {
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
             return
         }
         troca = r.dados
@@ -111,12 +110,12 @@ ColumnLayout {
                     senhaTroca.erro = r.erro
                     senhaTroca.focar()
                 } else {
-                    janela.avisar(r.erro, "erro")
+                    ServicosDaTela.avisar(r.erro, "erro")
                 }
                 return
             }
             painelTroca.close()
-            janela.avisar("Ambiente fiscal trocado.", "ok")
+            ServicosDaTela.avisar("Ambiente fiscal trocado.", "ok")
             carregar()
         })
     }
@@ -131,16 +130,16 @@ ColumnLayout {
     function descartar() {
         const id = detalhe.nota.id
         const n = detalhe.nota.numero
-        janela.confirmar("Descartar esta nota?",
+        ServicosDaTela.confirmar("Descartar esta nota?",
                          n > 0 ? "Ela não chegou a valer na SEFAZ. O número " + n + " fica para a próxima nota."
                                : "Ela ainda não foi transmitida.",
-                         "Descartar", () => janela.chamarGerente("nota_descartar", { id: id }, r => {
+                         "Descartar", () => ServicosDaTela.chamarGerente("nota_descartar", { id: id }, r => {
                              if (r.ok) {
                                  detalhe = r.dados
                                  carregar()
                              } else {
                                  // K11 da R2: o erro do descarte aparece (a nota pode ter mudado de estado).
-                                 janela.avisar(r.erro, "erro")
+                                 ServicosDaTela.avisar(r.erro, "erro")
                              }
                          }), "perigo")
     }
@@ -370,7 +369,7 @@ ColumnLayout {
                 Text {
                     text: secao.detalhe ? secao.detalhe.explicacao : ""
                     textFormat: Text.PlainText
-                    color: Tema.tinta
+                    color: Tema.tintaNo(palette.window)
                     font.family: Tema.texto
                     font.pixelSize: 17
                     wrapMode: Text.WordWrap
@@ -417,14 +416,14 @@ ColumnLayout {
                         mensagemSefaz.selectAll()
                         mensagemSefaz.copy()
                         mensagemSefaz.deselect()
-                        secao.janela.avisar("Copiado.", "ok")
+                        ServicosDaTela.avisar("Copiado.", "ok")
                     }
                 }
                 Text {
                     visible: !!secao.detalhe && secao.detalhe.xmlNome !== ""
                     text: secao.detalhe ? "Arquivo XML: " + secao.detalhe.xmlNome : ""
                     textFormat: Text.PlainText
-                    color: Tema.tinta
+                    color: Tema.tintaNo(palette.window)
                     font.family: Tema.texto
                     font.pixelSize: 13
                     wrapMode: Text.WrapAnywhere
@@ -434,7 +433,7 @@ ColumnLayout {
                     visible: !!secao.detalhe && secao.detalhe.chave !== ""
                     text: secao.detalhe ? "Chave: " + secao.detalhe.chave + (secao.detalhe.protocolo ? " · protocolo " + secao.detalhe.protocolo : "") : ""
                     textFormat: Text.PlainText
-                    color: Tema.tinta
+                    color: Tema.tintaNo(palette.window)
                     font.family: Tema.texto
                     font.pixelSize: 13
                     wrapMode: Text.WrapAnywhere
@@ -508,7 +507,7 @@ ColumnLayout {
                     required property string modelData
                     text: "• " + modelData
                     textFormat: Text.PlainText
-                    color: Tema.tinta
+                    color: Tema.tintaNo(palette.window)
                     font.family: Tema.texto
                     font.pixelSize: 15
                     wrapMode: Text.WordWrap

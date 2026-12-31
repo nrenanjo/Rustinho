@@ -11,6 +11,7 @@ ColumnLayout {
     id: bloco
     // Os gerentes para escolher. Vazia, a lista não aparece.
     property var gerentesDaSenha: []
+    readonly property alias escolhaDoGerente: nomeDoGerente.janelaDeEscolha
     readonly property bool senhaVazia: campoDaSenha.texto === ""
     signal senhaConfirmada()
 
@@ -18,6 +19,7 @@ ColumnLayout {
 
     // Um pedido novo começa sem nada do anterior.
     function comecarSenha() {
+        nomeDoGerente.limparEscolha()
         campoDaSenha.texto = ""
         campoDaSenha.erro = ""
         gerentesDaSenha = []

@@ -10,6 +10,9 @@
 - "Mudar" uma regra que já valeu avisa que o estado, o CEST, o início e o "com ST" ficam como estão.
 - "Nova regra" abre o painel; salvar mostra a regra na lista como "Mudada na loja"; "Encerrar" pede confirmação;
   uma regra futura da loja se exclui.
+- 0.9.20: a regra, o "Encerrar" e o "Excluir" abrem no vão do abismo, com todos os botões à vista. Os avisos da tela
+  (ex.: "A emissão pelo Rustinho ainda não está disponível") também abrem nele: antes de rolar as regras, a pessoa os
+  fecha com o clique.
 
     python3 app/testes/telas_fis_p5.py [pasta para as fotos]
 """
@@ -23,7 +26,7 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from telas_d09 import TELA, Rustinho, conferir, montar_loja, xdo  # noqa: E402
+from telas_d09 import TELA, Rustinho, conferir, dentro_do_vao, janelinha_no_vao, montar_loja, vao_da_tela, xdo  # noqa: E402
 import tela_virtual  # noqa: E402
 
 
@@ -33,8 +36,9 @@ def digitar(texto):
 
 def clicar_rolando(r, texto):
     """Clica no texto exato; se ele estiver fora da área visível (as regras ficam no fim do Fiscal), rola até ele
-    (72 px por clique da roda) e então clica."""
+    (72 px por clique da roda) e então clica. Os avisos abertos no vão saem antes."""
     for _ in range(25):
+        r.fechar_avisos()
         achados = [(x, y) for x, y, t in r.textos_para_clicar() if t == texto]
         if not achados:
             return False
@@ -56,8 +60,22 @@ def clicar_rolando(r, texto):
     return False
 
 
+def no_vao(r, nome, *botoes):
+    """A janelinha aberta está no vão, logo abaixo do toque, e a pessoa vê todos os botões dela."""
+    textos = r.esperar_vao()
+    vao = vao_da_tela(textos)
+    erro = janelinha_no_vao(textos)
+    for b in botoes:
+        if not erro and not any(t == b and dentro_do_vao((x, y, 1, 1), vao) for x, y, t in textos):
+            erro = f"o botão {b} não está à vista no vão ({[(x, y) for x, y, t in textos if t == b]}, vão {vao})"
+    foto = r.foto("-vao-" + botoes[-1])
+    print(("✔ " if not erro else "✘ ") + nome + ("" if not erro else f": {erro} (foto: {foto})"))
+    return not erro
+
+
 def rolar_ate(r, texto):
     """Rola até o texto ficar visível, sem clicar (para a foto)."""
+    r.fechar_avisos()
     for _ in range(25):
         achados = [y for x, y, t in r.textos_para_clicar() if t == texto]
         if not achados or 280 < achados[0] < 700:
@@ -114,6 +132,7 @@ def main():
             time.sleep(1.5)
             tudo_certo &= conferir("FIS-P5: mudar a regra que já valeu avisa o que fica", r.foto("-2"), r.textos(),
                                    tem=["Mudar a regra de ST", "Esta regra já valeu"])
+            tudo_certo &= no_vao(r, "0.9.20: mudar a regra abre no vão, com o Salvar à vista", "Salvar")
             tecla("Escape")
             time.sleep(1)
             # Nova regra: SP, CEST 01003, com ST, a partir de hoje.
@@ -139,6 +158,7 @@ def main():
             time.sleep(1.5)
             tudo_certo &= conferir("FIS-P5: encerrar pede confirmação e explica", r.foto("-5"), r.textos(),
                                    tem=["Encerrar esta regra?", "fica no histórico"])
+            tudo_certo &= no_vao(r, "0.9.20: a pergunta do Encerrar abre no vão, com o botão à vista", "Encerrar")
             tecla("Escape")
             time.sleep(1)
             # Uma regra futura da loja: aparece em "Vão valer" e se exclui.
@@ -157,6 +177,7 @@ def main():
             time.sleep(1.5)
             tudo_certo &= conferir("FIS-P5: excluir a futura pede confirmação", r.foto("-7"), r.textos(),
                                    tem=["Excluir esta regra futura?", "ainda não valeu"])
+            tudo_certo &= no_vao(r, "0.9.20: a pergunta do Excluir abre no vão, com o botão à vista", "Excluir")
             # A janelinha de perigo não confirma com o Enter (de propósito): clica no "Excluir" dela (o último da tela).
             botoes = [(x, y) for x, y, t in r.textos_para_clicar() if t == "Excluir"]
             xdo("mousemove", str(botoes[-1][0]), str(botoes[-1][1]), "click", "1")

@@ -55,6 +55,7 @@ use crate::rede_local::{self, Interface, Saida};
 use crate::troca::historia::{linhagem, INCOMPLETA};
 use crate::{config, tempo};
 
+pub(crate) mod acertos_ordem;
 mod ajustes;
 mod aplicacao;
 mod base;
@@ -68,9 +69,13 @@ mod fio;
 mod grupo;
 mod motor;
 mod p4;
-pub(crate) use p4::identidade_deste_caixa;
+mod radio;
+pub(crate) use p4::{concluir_troca_de_identidade, identidade_deste_caixa};
+pub use radio::{AdaptadorBluetooth, EnderecoBluetooth};
 mod referencias;
 mod registro;
+mod retiradas;
+pub(crate) use retiradas::estado_da_retirada;
 mod servidor;
 mod versoes;
 mod viagem;
@@ -141,10 +146,98 @@ mod testes {
             assert!(n.starts_with("Lista de") || n == "Histórico", "{t}: {n}");
         }
         assert_eq!(conflitos::nome_no_resumo("produto_gtin"), "Lista de códigos de barras (GTIN) das peças");
+        assert_eq!(conflitos::nome_no_resumo("repasse_desfeito"), "Lista de repasses de cheques desfeitos");
+        assert_eq!(conflitos::nome_da_tabela("repasse_desfeito"), "Repasse de cheque desfeito");
         // As pendências, as referências e os conflitos de registro continuam juntando a peça.
         assert_eq!(conflitos::nome_da_tabela("produto_gtin"), "Peça");
     }
     use crate::banco::Banco;
+
+    #[test]
+    fn dev4_troca_resumo_so_compara_rascunhos_que_viajam() {
+        let a = Banco::em_memoria().unwrap();
+        let c = &a.conn;
+        let antes = resumo_das_tabelas(c).unwrap();
+        let seq = seq_maxima(c).unwrap();
+        c.execute(
+            "INSERT INTO trabalho(id, usuario_id, dispositivo_origem, tipo, estado_json,
+                                  resumo_sha256, criado_em, atualizado_em)
+             VALUES ('local','u',?1,'pendencias_xml','{}','x','hoje','hoje'),
+                    ('backup','u','outro','peca','{}','x','hoje','hoje')",
+            [&a.dispositivo],
+        )
+        .unwrap();
+        assert_eq!(seq_maxima(c).unwrap(), seq);
+        let resumo = || resumo_das_tabelas(c).unwrap()["trabalho"].clone();
+        assert_eq!(resumo(), antes["trabalho"]);
+        c.execute("UPDATE trabalho SET pela_troca=1 WHERE id='backup'", []).unwrap();
+        let recebido = resumo();
+        assert_ne!(recebido, antes["trabalho"]);
+        c.execute("UPDATE trabalho SET titulo='mudou' WHERE id='backup'", []).unwrap();
+        assert_ne!(resumo(), recebido);
+    }
+
+    #[test]
+    fn p1_fila_local_fica_fora_dos_gatilhos_e_do_resumo() {
+        let a = Banco::em_memoria().unwrap();
+        let c = &a.conn;
+        let antes = resumo_das_tabelas(c).unwrap();
+        let seq = seq_maxima(c).unwrap();
+        c.execute(
+            "INSERT INTO trabalho(id, usuario_id, dispositivo_origem, tipo, alvo_id, estado_json,
+                                  resumo_sha256, criado_em, atualizado_em)
+             VALUES ('fila','ana',?1,'importacao','compras','{}','x','hoje','hoje')",
+            [&a.dispositivo],
+        )
+        .unwrap();
+        assert_eq!(resumo_das_tabelas(c).unwrap(), antes);
+        assert_eq!(c.execute("UPDATE trabalho SET titulo='Outro lote' WHERE id='fila'", []).unwrap(), 1);
+        assert_eq!(c.execute("DELETE FROM trabalho WHERE id='fila'", []).unwrap(), 1);
+        let fim: i64 = c.query_row("SELECT COALESCE(MAX(seq),0) FROM alteracao", [], |l| l.get(0)).unwrap();
+        assert_eq!(fim, seq);
+    }
+
+    #[test]
+    fn p1_fila_registrada_nao_viaja_nem_ocupa_pagina() {
+        let a = Banco::em_memoria().unwrap();
+        let c = &a.conn;
+        let desde = seq_maxima(c).unwrap();
+        c.execute_batch(
+            "INSERT INTO alteracao(id,tabela,chave,operacao,dados,dispositivo,quando) VALUES
+             ('a','trabalho',json_array('f'),'gravar',
+              json_object('id','f','tipo','importacao','alvo_id','compras','estado_json','{}'),'A','hoje'),
+             ('b','trabalho',json_array('g'),'gravar',
+              json_object('id','g','tipo','importacao','alvo_id','cadastros','estado_json','{}'),'A','hoje'),
+             ('c','trabalho',json_array('f'),'apagar',NULL,'A','hoje')",
+        )
+        .unwrap();
+        let (pagina, mais) = alteracoes_desde(c, desde, 1).unwrap();
+        assert_eq!(pagina.len(), 1);
+        assert_eq!(pagina[0].id, "b");
+        assert!(!mais);
+        assert_eq!(seq_maxima(c).unwrap(), pagina[0].seq);
+        let local =
+            c.query_row(&format!("SELECT {COLUNAS_ALTERACAO} FROM alteracao WHERE id='a'"), [], ler_alteracao).unwrap();
+        let mut b = Banco::em_memoria().unwrap();
+        let r = aplicar_de(&mut b.conn, &[local], "A", None).unwrap();
+        assert_eq!((r.novas, r.pendentes, r.suspenso), (0, 0, false));
+
+        compactar(c).unwrap();
+        let compactou: bool = c
+            .query_row(
+                "SELECT compactada=1 AND json_extract(dados, '$.estado_json') IS NULL FROM alteracao WHERE id='a'",
+                [],
+                |l| l.get(0),
+            )
+            .unwrap();
+        assert!(compactou);
+        let (depois, mais) = alteracoes_desde(c, desde, 1).unwrap();
+        assert_eq!(depois.len(), 1);
+        assert_eq!(depois[0].id, "b");
+        assert!(!mais);
+        assert_eq!(seq_maxima(c).unwrap(), pagina[0].seq);
+        assert!(alteracoes_desde(c, pagina[0].seq, 1).unwrap().0.is_empty());
+    }
 
     /// D-16: configuração só deste computador que chega pela rede é
     /// ignorada; as da loja continuam chegando.
@@ -225,31 +318,31 @@ mod testes {
             let para_a = format!("127.0.0.1:{pt_a}");
             let mut tarefas = Vec::new();
             for (i, nome) in ["Caixa B", "Caixa C"].into_iter().enumerate() {
-                // T006b (D15): os caixas novos são aprovados na loja antes (sem rede); a faixa vem pela rede.
+                // T006b (D15): os caixas novos são aprovados na loja antes (sem rede); cada caixa numera antes de ter rede.
                 let c = temp(&format!("faixa-{i}"));
                 aprovado(&a, &u, &c, nome);
                 let (para_a, u) = (para_a.clone(), u.clone());
                 tarefas.push(thread::spawn(move || {
                     let b = Banco::abrir(&c).unwrap();
-                    // A peça de antes da faixa fica com código a definir e recebe o código na própria troca de dados.
+                    // A peça de antes da troca já tem código e o conserva.
                     let antes = crate::faixas::para_testes::peca(&b, &u, "Peça de antes");
-                    assert_eq!(crate::faixas::para_testes::codigo(&b, &antes), "");
+                    let primeiro = crate::faixas::para_testes::codigo(&b, &antes);
+                    assert!(primeiro.ends_with("-0001"));
                     puxar(&c, &para_a, 48220 + i as u16).unwrap();
                     let antes = crate::faixas::para_testes::codigo(&b, &antes);
+                    assert_eq!(primeiro, antes);
                     let p = crate::faixas::para_testes::peca(&b, &u, "Peça nova");
                     (crate::faixas::para_testes::minhas(&b), antes, crate::faixas::para_testes::codigo(&b, &p))
                 }));
             }
             let mut r: Vec<_> = tarefas.into_iter().map(|t| t.join().unwrap()).collect();
             r.sort();
-            assert_eq!(
-                r,
-                vec![
-                    (vec![(100_000, 199_999)], "100000".to_string(), "100001".to_string()),
-                    (vec![(200_000, 299_999)], "200000".to_string(), "200001".to_string())
-                ]
-            );
-            assert!(crate::faixas::cruzadas(&a.conn).unwrap().is_empty());
+            assert_eq!(r.len(), 2);
+            for (faixas, primeiro, segundo) in &r {
+                assert!(faixas.is_empty());
+                assert_eq!(segundo, &primeiro.replace("-0001", "-0002"));
+            }
+            assert_ne!(r[0].1, r[1].1);
             assert!(ma.encerrar(Duration::from_secs(20)));
         })
         .join()
@@ -1342,6 +1435,103 @@ mod testes {
     const MIN: i64 = 60_000;
     const HORA: i64 = 60 * MIN;
     const DIA: i64 = 24 * HORA;
+
+    #[test]
+    fn dev4_troca_classificacao_local_nao_acusa_diferenca_entre_caixas() {
+        let (a, mut b, u, _) = dois_caixas();
+        a.conn
+            .execute(
+                "INSERT INTO trabalho(id, usuario_id, dispositivo_origem, tipo, estado_json,
+                                      resumo_sha256, criado_em, atualizado_em)
+                 VALUES ('antigo',?1,?2,'peca','{}',?3,'2020-01-01','2020-01-01')",
+                params![u, a.dispositivo, crate::recuperacao::sha256_hex("{}")],
+            )
+            .unwrap();
+        levar(&a, &mut b);
+        let resumo = |b: &Banco| resumo_das_tabelas(&b.conn).unwrap()["trabalho"].clone();
+        assert_eq!(resumo(&a), resumo(&b));
+        crate::recuperacao::sincronizar_classificacoes(&a.conn, &a.dispositivo, false).unwrap();
+        crate::recuperacao::sincronizar_classificacoes(&b.conn, &b.dispositivo, true).unwrap();
+        assert_eq!(resumo(&a), resumo(&b));
+    }
+
+    #[test]
+    fn dev4_troca_outra_versao_chega_mesmo_depois_da_compactacao() {
+        use crate::recuperacao::{guardar, GuardarEntrada};
+        let (mut a, mut b, u, _) = dois_caixas();
+        let escrever = |b: &Banco, id: &str, nome: &str, resumo: Option<String>| {
+            let d = GuardarEntrada {
+                id: id.into(),
+                tipo: "peca".into(),
+                estado: json!({"nome": nome}),
+                resumo_esperado: resumo,
+                anotar: true,
+                ..Default::default()
+            };
+            guardar(&b.conn, &b.dispositivo, &u, d).unwrap()
+        };
+        let r = escrever(&a, "", "original", None);
+        trocar(&mut a, &mut b);
+        escrever(&a, &r.id, "em A", Some(r.resumo_sha256.clone()));
+        let primeiro = escrever(&b, &r.id, "em B", Some(r.resumo_sha256));
+        escrever(&b, &r.id, "final de B", Some(primeiro.resumo_sha256));
+        // A recebe primeiro e compacta antes de B pedir. Um terceiro caixa volta dias depois.
+        compactar(&b.conn).unwrap();
+        levar(&b, &mut a);
+        compactar(&a.conn).unwrap();
+        trocar(&mut a, &mut b);
+        let mut c = Banco::em_memoria().unwrap();
+        trocar(&mut b, &mut c);
+        let resumo = resumo_das_tabelas(&a.conn).unwrap();
+        for caixa in [&a, &b, &c] {
+            let mut consulta = caixa
+                .conn
+                .prepare("SELECT json_extract(estado_json, '$.nome') FROM trabalho WHERE usuario_id=?1 ORDER BY 1")
+                .unwrap();
+            let nomes: Vec<String> = consulta.query_map([&u], |l| l.get(0)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert_eq!(nomes, ["em A", "final de B"]);
+            assert_eq!(resumo_das_tabelas(&caixa.conn).unwrap()["trabalho"], resumo["trabalho"]);
+        }
+    }
+
+    #[test]
+    fn dev4_troca_backup_antigo_recebe_de_volta_dos_dois_caixas() {
+        use super::apoio_beta::{aprovar_sem_rede, cliente, loja_beta_em_arquivo, tem_cliente, temp};
+        let _vez = crate::backup::testes::um_por_vez();
+        let caminho = temp("troca-volta-a");
+        let (mut a, u) = loja_beta_em_arquivo(&caminho, "Caixa 1");
+        let mut b = aprovar_sem_rede(&a, &u, &temp("troca-volta-b"), "Caixa 2");
+        trocar(&mut a, &mut b);
+        let geracao_antiga = geracao(&a.conn).unwrap();
+        let copia = crate::backup::fazer(&caminho, false).unwrap();
+        com_relogio(-10 * DIA, || cliente(&a, &u, "Posterior A"));
+        cliente(&b, &u, "Posterior B");
+        trocar(&mut a, &mut b);
+        let seq = seq_maxima(&a.conn).unwrap();
+        registrar_par(&a.conn, &b.dispositivo, "B", "127.0.0.1:48310").unwrap();
+        a.conn
+            .execute(
+                "UPDATE sync_par SET cursor=5,marca='marca',geracao='geracao',completo_em='hoje' WHERE dispositivo=?1",
+                [&b.dispositivo],
+            )
+            .unwrap();
+        crate::backup::restaurar(&mut a.conn, Some(&caminho), &copia.arquivo, false, "1234").unwrap();
+        assert!(!tem_cliente(&a, "Posterior A") && !tem_cliente(&a, "Posterior B"));
+        assert_ne!(geracao(&a.conn).unwrap(), geracao_antiga);
+        let zerado = "SELECT 1 FROM sync_par WHERE dispositivo=?1 AND cursor=0 AND marca IS NULL
+                        AND geracao IS NULL AND completo_em IS NULL";
+        assert!(a.conn.prepare(zerado).unwrap().exists([&b.dispositivo]).unwrap());
+        cliente(&a, &u, "Nova A");
+        assert!(seq_maxima(&a.conn).unwrap() > seq);
+        compactar(&b.conn).unwrap();
+        trocar(&mut a, &mut b);
+        for caixa in [&a, &b] {
+            for nome in ["Posterior A", "Posterior B", "Nova A"] {
+                assert!(tem_cliente(caixa, nome));
+            }
+        }
+        assert_eq!(resumo_das_tabelas(&a.conn).unwrap()["pessoa"], resumo_das_tabelas(&b.conn).unwrap()["pessoa"]);
+    }
 
     /// Loja com dois caixas e uma peça igual nos dois.
     fn dois_caixas() -> (Banco, Banco, String, String) {
