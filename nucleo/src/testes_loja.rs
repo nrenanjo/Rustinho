@@ -303,8 +303,12 @@ fn v01b_duas_lojas_independentes_nao_se_fundem() {
                     .query_row("SELECT COUNT(*) FROM produto WHERE nome = ?1", [peca_dele], |l| l.get(0))
                     .unwrap();
                 assert_eq!(n, 0, "{rodada} {quem}: nada da outra loja");
-                assert!(crate::faixas::cruzadas(&x.conn).unwrap().is_empty(), "{rodada} {quem}: faixas não cruzam");
-                assert_eq!(contar(&x.conn, "SELECT COUNT(*) FROM faixa_codigo"), 1, "{rodada} {quem}");
+                assert_eq!(contar(&x.conn, "SELECT COUNT(*) FROM faixa_codigo"), 0, "{rodada} {quem}");
+                assert_eq!(
+                    contar(&x.conn, "SELECT COUNT(*) FROM produto WHERE codigo LIKE 'C%-0001'"),
+                    1,
+                    "{rodada} {quem}"
+                );
             }
         };
         tentar("primeira vez");
@@ -626,8 +630,8 @@ fn juncao_com_duas_lojas(primeira: char) {
     );
     let nome_loja = config::nome_loja(&n.conn).unwrap();
     conferir(nome_loja == format!("Loja {escolhida}"), format!("nome da loja no caixa novo: {nome_loja:?}"));
-    let cruzadas = crate::faixas::cruzadas(&n.conn).unwrap();
-    conferir(cruzadas.is_empty(), format!("faixas cruzadas: {}", cruzadas.len()));
+    let faixas = contar(&n.conn, "SELECT COUNT(*) FROM faixa_codigo");
+    conferir(faixas == 0, format!("faixas de códigos no caixa novo: {faixas}"));
     let disp_outra = config::ler(&banco_outra.conn, "dispositivo_id").unwrap().unwrap();
     let dela: i64 =
         n.conn.query_row("SELECT COUNT(*) FROM alteracao WHERE dispositivo = ?1", [&disp_outra], |l| l.get(0)).unwrap();
@@ -704,6 +708,23 @@ fn juncao_pela_metade(nome: &str) -> (crate::Servico, PathBuf) {
     (s, pasta)
 }
 
+/// Os dois registros antigos são só parte do esquema publicado. A desistência
+/// da entrada atual não deve consultar nem limpar esses registros.
+#[test]
+fn mor12_desistir_independe_das_tabelas_anteriores_ao_convite() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::loja::comecar_juncao(&b.conn).unwrap();
+    b.conn
+        .execute_batch(
+            "ALTER TABLE caixa_aprovado RENAME TO reservado_aprovado;
+         ALTER TABLE caixa_retirado RENAME TO reservado_retirado;",
+        )
+        .unwrap();
+    assert!(crate::loja::juntando(&b.conn).unwrap());
+    crate::juncao::desistir_da_juncao(&mut b.conn).unwrap();
+    assert!(!crate::loja::juntando(&b.conn).unwrap());
+}
+
 /// Sem tentativa nenhuma (banco novo, sem marca e sem nada de outro caixa):
 /// "Voltar" não mexe em nada.
 #[test]
@@ -772,7 +793,21 @@ fn a4_desistir_com_origem_incerta_nao_apaga() {
     let antes = retrato(&s.banco_para_teste().conn);
     let r = chamar(&mut s, "sync_desistir_juntar", json!({}));
     assert_eq!(r["ok"], false, "origem incerta: recusada: {r}");
+    // A frase vai para um aviso na tela: um registro só, no singular; mais de um, no plural.
+    let frase = r["erro"].as_str().unwrap();
+    assert!(
+        frase.contains(": 1 registro veio de outro caixa e também foi mexido neste computador, e não dá"),
+        "{frase}"
+    );
+    assert!(!frase.contains("(s)"), "{frase}");
     assert_eq!(retrato(&s.banco_para_teste().conn), antes, "nada apagado");
+    s.banco_para_teste().conn.execute("UPDATE produto_preco SET lucro = 1234", []).unwrap();
+    let r = chamar(&mut s, "sync_desistir_juntar", json!({}));
+    let frase = r["erro"].as_str().unwrap();
+    assert!(
+        frase.contains(" registros vieram de outro caixa e também foram mexidos neste computador, e não"),
+        "{frase}"
+    );
     let r = chamar(
         &mut s,
         "configurar_inicio",

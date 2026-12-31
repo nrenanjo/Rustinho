@@ -5,51 +5,47 @@ import rustinho
 
 // Mais vendidos, com a curva ABC: as peças "A" fazem 80% do faturamento e
 // são as que nunca podem faltar.
-FocusScope {
+ListaDoEstoque {
     id: secao
-    readonly property var janela: ApplicationWindow.window
     property var dados: null
     property int dias: 90
     property string ordem: "valor"
     property bool buscou: false
-    // O topo (cartões, busca e filtros) rola junto com a lista onde ele tomaria quase toda a altura: no celular e na janela
-    // estreita.
-    readonly property bool topoRola: Tema.celular || Tema.fino
-    property Item casaDoTopo: lugarDoTopo
+    campoDaBusca: busca
+    property var buscasDaTela: null
+    function retomarBuscas(memoria, comDestino) {
+        const antes = dias + "/" + ordem
+        const vista = comDestino ? antes : memoria.ultima("vendidos",
+            ["30/valor", "30/quantidade", "90/valor", "90/quantidade", "365/valor", "365/quantidade"], antes)
+        dias = Number(vista.split("/")[0])
+        ordem = vista.split("/")[1]
+        buscasDaTela = memoria
+        if (memoria.mostrar(busca, "vendidos", vista, comDestino) || antes !== vista)
+            carregar()
+    }
+    function mudarVista() {
+        if (buscasDaTela) {
+            espera.stop()
+            buscasDaTela.mostrar(busca, "vendidos", dias + "/" + ordem)
+        }
+    }
+    onDiasChanged: mudarVista()
+    onOrdemChanged: mudarVista()
+    listaDeItens: lista
+    topoDaBusca: topo
+    lugarFixo: lugarDoTopo
+    rodapeDaLista: rodape
+    controleDePosicao: lugar
     readonly property bool vazia: buscou && lista.count === 0
     readonly property string tituloDoVazio: busca.texto !== "" ? "Nada encontrado" : "Nenhuma venda no período"
 
-    // A-1 da revisão do VIS2 (16/11/2026): no celular a busca fica dentro da lista (topoNaLista), e a lista, quando
-    // troca o modelo, dá o foco à 1ª linha: a busca perdia o foco a cada recarga (200 ms depois da tecla), e só 1 ou 2
-    // letras entravam. Se a busca tinha o foco, ele e o cursor voltam depois da troca (sem selecionar o texto).
-    function carregar() {
-        const comFoco = busca.entrada.activeFocus
-        const cursor = busca.entrada.cursorPosition
-        carregarDados()
-        if (comFoco)
-            Qt.callLater(() => {
-                // A tela pode ter fechado antes de a vez acabar: aí nada dela existe mais.
-                if (!busca || busca.entrada.activeFocus)
-                    return
-                busca.entrada.forceActiveFocus()
-                busca.entrada.cursorPosition = Math.min(cursor, busca.entrada.text.length)
-            })
-    }
-    function carregarDados() {
+    onConsultar: {
         const r = Api.chamar("estoque_mais_vendidos", { dias: dias, ordem: ordem, texto: busca.texto })
         if (r.ok)
             dados = r.dados
         else
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
         buscou = true
-    }
-    function aoEsc() {
-        if (busca.texto !== "") {
-            busca.texto = ""
-            carregar()
-            return true
-        }
-        return false
     }
 
     Timer { id: espera; interval: 200; onTriggered: secao.carregar() }
@@ -201,7 +197,7 @@ FocusScope {
                 // A15 (0.9.18): a linha inteira (64 dp) abre a peça; antes, só o
                 // nome (25 dp de altura para o dedo).
                 PressaoLinha { id: pressaoLinha1 }
-                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) secao.janela.abrir("TelaPeca", { produtoId: linha.v.produtoId }) } }
+                TapHandler { onTapped: p => { if (pressaoLinha1.clique(p)) ServicosDaTela.abrir("TelaPeca", { produtoId: linha.v.produtoId }) } }
                 // Faixas alternadas (V-6): no roxo, clara e escura com o texto invertido.
                 readonly property bool par: (index + 1) % 2 === 0
                 color: Tema.faixa(linha.par)
@@ -322,6 +318,7 @@ FocusScope {
         }
         Nota {
             id: rodape
+            parent: lista.contentItem
             // Fala das peças da lista: sem nenhuma, ficaria por cima do estado vazio.
             visible: !secao.vazia
             text: "Curva ABC pelo valor vendido: A = as peças que somam 80% do faturamento, B = os 15% seguintes, C = o resto."
@@ -353,28 +350,5 @@ FocusScope {
     Component {
         id: espacoDoRodape
         Item { width: lista.larguraUtil; height: rodape.implicitHeight + 12 }
-    }
-    function rodapeNaLista() {
-        rodape.parent = lista.contentItem
-        rodape.x = 0
-        rodape.width = Qt.binding(() => lista.larguraUtil)
-        rodape.y = Qt.binding(() => lista.footerItem ? lista.footerItem.y + 12 : 0)
-    }
-    // Mudar de lugar tiraria o foco de quem está no topo (busca, pílula): ele fica onde estava, com o cursor.
-    MudarDeLugar { id: mudanca }
-    function topoNaLista() {
-        mudanca.levar(topo, () => casaDoTopo = topoRola ? lista.contentItem : lugarDoTopo)
-    }
-    onTopoRolaChanged: {
-        topoNaLista()
-        // Pelo LugarDaLista, que com a largura nova seguraria a lista onde ela estava.
-        Qt.callLater(lugar.irAoComeco)
-    }
-
-    Component.onCompleted: {
-        rodapeNaLista()
-        topoNaLista()
-        carregar()
-        busca.focar()
     }
 }

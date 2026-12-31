@@ -6,8 +6,8 @@ loja na primeira tela.
   A primeira tela mostra "Restaurar a loja" com a cópia; com a senha de um gerente da cópia, a loja volta e a tela de
   entrada aparece, com a Ana.
 - CONTROLE: uma pasta sem cópia nenhuma: a faixa "Restaurar a loja" NÃO aparece (o texto não é fixo).
-- DUAS CÓPIAS (B7 da R1 da 008): a mais antiga tem outro nome da loja; escolhida em "Outras cópias", é ela que volta
-  (conferido no banco). Com uma cópia só (o REINSTALADO), "Outras cópias" não aparece.
+- DUAS CÓPIAS (B7 da R1 da 008): a mais antiga tem outro nome da loja; escolhida em "Cópia da loja", é ela que volta
+  (conferido no banco). Com uma cópia só (o REINSTALADO), a lista tem só um cartão.
 
     python3 app/testes/telas_inicio_restaurar.py [pasta das fotos]
 """
@@ -25,6 +25,29 @@ import tela_virtual  # noqa: E402
 
 FAIXA = "Restaurar a loja a partir da cópia"
 ROTULO = "Senha de um gerente ou código de recuperação"
+
+
+def escolher_mais_antiga(r, quantidade, ok):
+    # A senha recebe o foco na abertura. A lista vem da mais nova à mais antiga.
+    time.sleep(0.6)
+    xdo("key", "shift+Tab")
+    if not ok("Shift+Tab chega à lista de cópias", r.esperar(lambda: r.tem_igual("TESTE_FOCO:copia_0Combo"))):
+        return False
+    xdo("key", "Return")
+
+    def escolhas():
+        # A hora tem precisão de minuto. Duas cópias podem ter o mesmo texto.
+        return {int(m[1]) for _, _, t in r.textos() if (m := re.match(r"^GEO:opcao_([0-9]+):", t))}
+
+    if not ok(f"a lista oferece {quantidade} cópia(s)", r.esperar(lambda: escolhas() == set(range(quantidade))), r.foto("-lista")):
+        return False
+    if not ok("a cópia mais nova começa com o foco", r.esperar(lambda: r.tem_igual("TESTE_FOCO:opcao_0"))):
+        return False
+    xdo("key", "End")
+    if not ok("Fim chega à cópia mais antiga", r.esperar(lambda: r.tem_igual(f"TESTE_FOCO:opcao_{quantidade-1}"))):
+        return False
+    xdo("key", "Return")
+    return True
 
 
 def pelo_codigo(placar, fotos):
@@ -84,7 +107,8 @@ def reinstalado(placar, fotos):
                       r.esperar(lambda: r.tem(ROTULO), 8) and r.tem("ou o código de recuperação de um gerente"),
                       r.foto("-2")):
                 return
-            ok("com uma cópia só, não oferece outras", not r.tem("Outras cópias:"), r.foto("-2b"))
+            if not escolher_mais_antiga(r, 1, ok):
+                return
             time.sleep(0.6)
             xdo("type", "--delay", "40", SENHA["Ana"])
             time.sleep(0.3)
@@ -121,15 +145,10 @@ def duas_copias(placar, fotos):
                 return
             r.clicar(FAIXA)
             if not ok("duas cópias: a janelinha oferece outras cópias",
-                      r.esperar(lambda: r.tem("Outras cópias:"), 8), r.foto("-2")):
+                      r.esperar(lambda: r.tem("Cópia da loja"), 8), r.foto("-2")):
                 return
-            # Os botões das cópias mostram só a data ("dd/mm/aaaa hh:mm"; duas do mesmo minuto ficam iguais): o segundo,
-            # da esquerda para a direita, é a mais antiga (a lista vem da mais nova para a mais antiga).
-            # (Cada botão aparece duas vezes na leitura, na mesma posição: o texto e o nome para acessibilidade.)
-            botoes = sorted({(x, y) for x, y, t in r.textos() if re.fullmatch(r"\d{2}/\d{2}/\d{4} \d{2}:\d{2}", t.strip())})
-            if not ok(f"duas cópias: os dois botões das cópias ({botoes})", len(botoes) == 2, r.foto("-3")):
+            if not escolher_mais_antiga(r, 2, ok):
                 return
-            r.clicar_em(*botoes[1])
             time.sleep(0.6)
             xdo("type", "--delay", "40", SENHA["Ana"])
             time.sleep(0.3)

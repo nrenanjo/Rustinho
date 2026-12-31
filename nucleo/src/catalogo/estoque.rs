@@ -5,6 +5,8 @@
 //! sempre de onde veio cada unidade, e os caixas poderão juntar seus
 //! movimentos sem perder nada.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::erro::{Erro, Resultado};
@@ -17,6 +19,45 @@ pub fn saldo(conn: &Connection, produto_id: &str) -> Resultado<i64> {
         [produto_id],
         |l| l.get(0),
     )?)
+}
+
+/// Só na vista Histórico. O saldo é o desta ficha, inclusive as transferências
+/// de junção. O motivo livre pode conter valores e não faz parte desta leitura.
+pub(crate) fn movimentos_da_ficha(conn: &Connection, id: &str) -> Resultado<Vec<serde_json::Value>> {
+    let mut consulta = conn.prepare(
+        "SELECT m.criado_em, COALESCE(u.nome, ''), m.tipo, m.motivo, m.quantidade,
+                SUM(m.quantidade) OVER (ORDER BY m.criado_em, m.id ROWS UNBOUNDED PRECEDING)
+           FROM estoque_movimento m LEFT JOIN usuario u ON u.id = m.usuario_id
+          WHERE m.produto_id = ?1 ORDER BY m.criado_em DESC, m.id DESC",
+    )?;
+    let movimentos = consulta.query_map([id], |l| {
+        let tipo: String = l.get(2)?;
+        let nome = match tipo.as_str() {
+            "inicial" => "Estoque inicial",
+            "ajuste" => "Ajuste",
+            "venda" => "Venda",
+            "cancelamento" => "Cancelamento da venda",
+            "devolucao" => "Devolução",
+            "devolucao_desfeita" => "Devolução desfeita",
+            "compra" => "Compra",
+            "estorno_compra" => "Estorno de compra",
+            "juncao" => "Peças juntadas",
+            _ => "Movimento",
+        };
+        let motivo: String = l.get(3)?;
+        let venda = motivo.strip_prefix("Venda ").and_then(|s| s.split_whitespace().next());
+        let descricao = match venda {
+            Some(n) if tipo == "venda" && n.bytes().all(|b| b.is_ascii_digit()) => format!("{nome} {n}"),
+            _ => nome.to_owned(),
+        };
+        let quantidade: i64 = l.get(4)?;
+        Ok(serde_json::json!({
+            "quando": l.get::<_, String>(0)?, "usuario": l.get::<_, String>(1)?,
+            "descricao": descricao, "quantidade": numeros::escrever_quantidade(quantidade),
+            "saldo": numeros::escrever_quantidade(l.get(5)?)
+        }))
+    })?;
+    Ok(movimentos.collect::<Result<_, _>>()?)
 }
 
 /// R13 (DP-42): a raiz de uma peça: segue as junções (`produto_juncao`, peça juntada em outra) até a peça que não
@@ -42,6 +83,50 @@ pub fn raiz(conn: &Connection, produto_id: &str) -> Resultado<String> {
     Ok(vistos.last().cloned().unwrap_or_default())
 }
 
+/// O que cada lançamento desta compra pôs no estoque: pela operação que o gravou, a peça (a que ficou, se foi juntada) e
+/// quanto entrou. Dois caixas sem rede podem lançar a mesma compra, cada um com a sua escolha em cada item, e a marca que
+/// fica no item é a de um só. `None`: não há registro do lançamento (a compra é de antes dele), e só resta a marca.
+pub fn entradas_da_compra(
+    conn: &Connection,
+    compra_id: &str,
+) -> Resultado<Option<BTreeMap<String, BTreeMap<String, i64>>>> {
+    // (A operação que mexeu em mais de uma compra não diz de qual é cada movimento.)
+    let linhas: Vec<(String, String, i64)> = conn
+        .prepare_cached(
+            "SELECT c.operacao_id, m.produto_id, m.quantidade
+               FROM (SELECT DISTINCT operacao_id FROM alteracao
+                      WHERE tabela = 'compra' AND chave = json_array(?1) AND operacao_id IS NOT NULL) c
+              CROSS JOIN alteracao a ON a.operacao_id = c.operacao_id AND a.tabela = 'estoque_movimento'
+              CROSS JOIN estoque_movimento m ON m.id = json_extract(a.chave, '$[0]') AND m.tipo = 'compra'
+              WHERE NOT EXISTS (SELECT 1 FROM alteracao o WHERE o.operacao_id = c.operacao_id
+                                   AND o.tabela = 'compra' AND o.chave <> json_array(?1))",
+        )?
+        .query_map([compra_id], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    if linhas.is_empty() {
+        // A que foi lançada sem pôr nada no estoque deixa a reserva do lançamento. Só vale com a operação ainda no
+        // registro (a junção de duas lojas apaga as dos outros caixas): sem ela, não se sabe se havia movimentos.
+        let inicio = crate::operacoes::inicio_da_reserva(compra_id);
+        let lancada: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM trabalho_conclusao r
+                             JOIN alteracao a ON a.tabela = 'trabalho_conclusao' AND a.chave = json_array(r.id)
+                             JOIN alteracao c ON c.operacao_id = a.operacao_id AND c.tabela = 'compra'
+                                             AND c.chave = json_array(?2)
+                            WHERE r.id >= ?1 AND r.id < ?1 || '~' AND r.comando = 'compra_lancar')",
+            [inicio.as_str(), compra_id],
+            |l| l.get(0),
+        )?;
+        return Ok(lancada.then(BTreeMap::new));
+    }
+    let mut entradas = BTreeMap::<String, BTreeMap<String, i64>>::new();
+    for (operacao, produto, quanto) in linhas {
+        let peca = raiz(conn, &produto)?;
+        let total = entradas.entry(operacao).or_default().entry(peca).or_default();
+        *total = numeros::soma([*total, quanto])?;
+    }
+    Ok(Some(entradas))
+}
+
 /// Lança um movimento de estoque (positivo entra, negativo sai). Serviço não
 /// tem estoque: para ele, não lança nada. R13 (F3): lança na raiz da peça (a devolução, o cancelamento e o estorno
 /// de compra de uma peça juntada entram na peça que ficou).
@@ -57,8 +142,11 @@ pub fn lancar(
     let produto_id = raiz(conn, produto_id)?;
     let produto_id = produto_id.as_str();
     conn.execute(
-        "INSERT INTO estoque_movimento (id, produto_id, quantidade, tipo, motivo, usuario_id, dispositivo, criado_em)
-         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
+        "INSERT INTO estoque_movimento (id, produto_id, quantidade, tipo, motivo, usuario_id, dispositivo, criado_em, contagens_anteriores)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                CASE WHEN ?4='ajuste' THEN (SELECT json_group_array(id) FROM
+                      (SELECT id FROM contagem_atual WHERE produto_id=?2
+                        OR produto_id IN (SELECT produto_id FROM peca_raiz WHERE raiz=?2) ORDER BY id)) END
           WHERE NOT EXISTS (SELECT 1 FROM produto WHERE id = ?2 AND tipo = 'servico')",
         params![tempo::novo_id(), produto_id, quantidade, tipo, motivo, usuario_id, dispositivo, tempo::agora()],
     )?;
@@ -130,6 +218,16 @@ pub fn inteira(unidade: &str) -> String {
     format!("{unidade} é contado inteiro (sem vírgula).")
 }
 
+pub(crate) fn precisa_recontar(conn: &Connection, produto_id: &str) -> Resultado<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM contagem_atual WHERE produto_id=?1 OR produto_id IN
+            (SELECT produto_id FROM peca_raiz WHERE raiz=?1)
+            GROUP BY produto_id HAVING COUNT(DISTINCT dispositivo)>1)",
+        [produto_id],
+        |l| l.get(0),
+    )?)
+}
+
 /// Acerta o estoque para a quantidade contada agora. Lança só a diferença.
 /// Devolve o novo saldo.
 pub fn ajustar(
@@ -175,7 +273,9 @@ pub fn ajustar(
     }
     let atual = saldo(conn, produto_id)?;
     let diferenca = contado - atual;
-    if diferenca == 0 {
+    // A recontagem também confirma um saldo que já bateu. Só nesse caso
+    // a confirmação sem movimento de unidades tem algo a registrar.
+    if diferenca == 0 && !precisa_recontar(conn, produto_id)? {
         return Err(Erro::campo("quantidade", "O estoque já está com essa quantidade."));
     }
     lancar(conn, dispositivo, Some(usuario_id), produto_id, diferenca, "ajuste", &motivo)?;
@@ -205,6 +305,38 @@ mod testes {
     use super::*;
     use crate::banco::Banco;
     use crate::{produtos, usuarios};
+
+    #[test]
+    fn movimentos_da_ficha_incluem_venda_e_devolucao_sem_custos() {
+        let b = Banco::em_memoria().unwrap();
+        let u = usuarios::criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap().id;
+        let mut f = produtos::ficha_nova(&b.conn).unwrap();
+        f.nome = "Cabo".into();
+        f.custo = "1,00".into();
+        f.unidade = "MT".into();
+        f.estoque_inicial = "5".into();
+        let id = produtos::salvar(&b.conn, &b.dispositivo, &u, &f).unwrap();
+        for (q, tipo, motivo) in [(-1500, "venda", "Venda 1842 · Caixa"), (500, "devolucao", "Custo reservado")] {
+            lancar(&b.conn, &b.dispositivo, Some(&u), &id, q, tipo, motivo).unwrap();
+        }
+        let linhas = movimentos_da_ficha(&b.conn, &id).unwrap();
+        assert_eq!(linhas.len(), 3);
+        assert_eq!(linhas[0]["saldo"], numeros::escrever_quantidade(saldo(&b.conn, &id).unwrap()));
+        assert_eq!(linhas[0]["saldo"], "4");
+        assert!(linhas.iter().any(|l| l["descricao"] == "Venda 1842" && l["quantidade"] == "-1,5"));
+        assert!(linhas.iter().any(|l| l["descricao"] == "Devolução" && l["usuario"] == "Maria"));
+        assert!(!format!("{linhas:?}").contains("reservado"));
+        assert!(movimentos_da_ficha(&b.conn, "outra").unwrap().is_empty());
+        assert!(!precisa_recontar(&b.conn, &id).unwrap());
+        // Duas contagens offline, nenhuma conhecia a outra.
+        for caixa in ["a", "b"] {
+            lancar(&b.conn, caixa, Some(&u), &id, 1000, "ajuste", "Contagem").unwrap();
+        }
+        b.conn.execute("UPDATE estoque_movimento SET contagens_anteriores='[]' WHERE tipo='ajuste'", []).unwrap();
+        assert!(precisa_recontar(&b.conn, &id).unwrap());
+        assert_eq!(ajustar(&b.conn, &b.dispositivo, &u, &id, "6", "Recontagem").unwrap(), 6000);
+        assert!(!precisa_recontar(&b.conn, &id).unwrap());
+    }
 
     fn campo_do_erro(e: Erro) -> (String, String) {
         match e {

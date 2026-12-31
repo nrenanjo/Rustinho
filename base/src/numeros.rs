@@ -13,7 +13,12 @@ const CASAS_QUANTIDADE: u32 = 3;
 /// Lê dinheiro digitado: "85", "85,5", "1.234,56", "R$ 85,00" ou "85.50".
 /// Devolve `None` se o campo estiver vazio.
 pub fn ler_dinheiro(texto: &str) -> Result<Option<i64>, String> {
-    ler_decimal(texto, CASAS_DINHEIRO)
+    let t = texto.trim();
+    let v = ler_decimal(t.strip_prefix("R$").unwrap_or(t), CASAS_DINHEIRO)?;
+    if v.is_none() && !t.is_empty() {
+        return Err("Digite o valor em reais.".into());
+    }
+    Ok(v)
 }
 
 /// Escreve centavos como "1.234,56".
@@ -23,7 +28,47 @@ pub fn escrever_dinheiro(centavos: i64) -> String {
 
 /// Lê percentual digitado: "100", "46,6" ou "46,55%".
 pub fn ler_percentual(texto: &str) -> Result<Option<i64>, String> {
-    ler_decimal(texto, CASAS_PERCENTUAL)
+    let t = texto.trim();
+    let v = ler_decimal(t.strip_suffix('%').unwrap_or(t), CASAS_PERCENTUAL)?;
+    if v.is_none() && !t.is_empty() {
+        return Err("Digite a porcentagem.".into());
+    }
+    Ok(v)
+}
+
+/// Valor em centavos ou percentual em centésimos. O campo vazio não concede desconto.
+#[derive(Clone, Copy)]
+pub enum Desconto {
+    Reais(i64),
+    Percentual(i64),
+}
+
+impl Desconto {
+    pub fn ler(texto: &str) -> Result<Self, String> {
+        if texto.trim_end().ends_with('%') {
+            let p = ler_percentual(texto)?.ok_or("Digite a porcentagem.")?;
+            if !(0..=10_000).contains(&p) {
+                return Err("Use um desconto entre 0 e 100%.".into());
+            }
+            return Ok(Self::Percentual(p));
+        }
+        let v = ler_dinheiro(texto)?.unwrap_or(0);
+        if v < 0 {
+            return Err("O desconto não pode ser negativo.".into());
+        }
+        Ok(Self::Reais(v))
+    }
+
+    pub fn sobre(self, base: i64) -> i64 {
+        match self {
+            Self::Reais(v) => v,
+            Self::Percentual(p) => saturar(dividir_arredondando(base as i128 * p as i128, 10_000)),
+        }
+    }
+}
+
+pub fn ler_desconto(texto: &str, base: i64) -> Result<i64, String> {
+    Ok(Desconto::ler(texto)?.sobre(base))
 }
 
 /// Escreve percentual sem zeros sobrando: 10000 → "100", 4660 → "46,6".
@@ -131,7 +176,7 @@ fn dividir_arredondando(numerador: i128, divisor: i128) -> i128 {
 /// `casas` casas decimais. Aceita vírgula ou ponto como separador decimal
 /// ("85,50" ou "85.50") e ponto como separador de milhar ("1.234,56").
 fn ler_decimal(texto: &str, casas: u32) -> Result<Option<i64>, String> {
-    let limpo: String = texto.replace("R$", "").replace('%', "").chars().filter(|c| !c.is_whitespace()).collect();
+    let limpo: String = texto.chars().filter(|c| !c.is_whitespace()).collect();
     if limpo.is_empty() {
         return Ok(None);
     }
@@ -273,6 +318,21 @@ mod testes {
         assert!(soma([maior]).is_ok());
         assert!(soma([maior, maior]).is_err());
         assert!(ler_dinheiro("999.999.999.999").is_err(), "12 algarismos não");
+    }
+
+    #[test]
+    fn mor10_nao_confundir_medidas_e_dinheiro() {
+        for t in ["10%", "1%0", "8R$5", "5 R$", "R$ R$ 1", "R$ 10%", "R$"] {
+            assert!(ler_dinheiro(t).is_err(), "{t}");
+        }
+        for t in ["R$ 8", "8%5", "8%%", "%10", "%"] {
+            assert!(ler_percentual(t).is_err(), "{t}");
+        }
+        for t in ["1%", "R$ 2"] {
+            assert!(ler_quantidade(t).is_err(), "{t}");
+        }
+        assert_eq!(ler_dinheiro(" R$ 1.234,56 "), Ok(Some(123456)));
+        assert_eq!(ler_percentual(" 10,25 % "), Ok(Some(1025)));
     }
 
     #[test]

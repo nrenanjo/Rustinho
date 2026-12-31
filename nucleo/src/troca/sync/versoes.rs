@@ -14,12 +14,12 @@ pub(super) struct Versao {
     pub(super) dados: Option<String>,
     pub(super) ordem: i64,
     pub(super) historia: Option<String>,
-    /// Só no preço da peça (0 nas outras tabelas): veja [`precedencia`].
+    /// Preços e cancelamentos de contas de comissão. Veja [`precedencia`].
     pub(super) precedencia: i64,
 }
 
 impl Versao {
-    /// Vale mais que `outra`? Maior precedência (só o preço da peça tem);
+    /// Vale mais que `outra`? Maior precedência,
     /// empate, maior ordem; empate, maior id. Não depende da ordem de chegada:
     /// todos os caixas escolhem a mesma.
     pub(super) fn vale_mais_que(&self, outra: &Versao) -> bool {
@@ -29,9 +29,25 @@ impl Versao {
 
 /// 0.9.20 (projeto de peças e preços, §2): a conta, em SQL, da precedência de uma linha do preço da peça (`prefixo` =
 /// `NEW`, `OLD` ou o nome da tabela na consulta). O preço mudado à mão vale mais do que o que a tabela calculou, e a
-/// peça que voltou a acompanhar (geração maior) vale mais do que a proteção de antes. `None` nas outras tabelas.
+/// peça que voltou a acompanhar (geração maior) vale mais do que a proteção de antes.
+/// Uma edição simultânea de vencimento não pode reativar a conta de uma
+/// comissão desfeita. O vínculo com o fechamento identifica essas contas.
+/// A ordem local volta ao passado ao restaurar uma cópia. A quantidade de
+/// transferências da série fiscal continua valendo mesmo com essa ordem menor.
 pub(super) fn precedencia(tabela: &str, prefixo: &str) -> Option<String> {
-    (tabela == "produto_preco").then(|| format!("{prefixo}.geracao * 2 + {prefixo}.protegido"))
+    match tabela {
+        "config" => Some(format!(
+            "CASE WHEN {prefixo}.chave GLOB '{PREFIXO_ESTACAO_FISCAL}*' AND json_valid({prefixo}.valor)
+             THEN COALESCE(CAST(json_extract({prefixo}.valor,'$.transferencias') AS INTEGER),0) ELSE 0 END"
+        )),
+        "produto_preco" => Some(format!("{prefixo}.geracao * 2 + {prefixo}.protegido")),
+        "conta_pagar" => Some(format!(
+            "CASE WHEN {prefixo}.cancelado_em IS NOT NULL AND EXISTS
+             (SELECT 1 FROM comissao_fechamento f WHERE f.conta_pagar_id={prefixo}.id)
+             THEN 1 ELSE 0 END"
+        )),
+        _ => None,
+    }
 }
 
 /// O `ORDER BY` em que a primeira é a versão que vale: a mesma conta do [`Versao::vale_mais_que`], usada na chegada, na
@@ -49,8 +65,17 @@ pub(super) fn ordem_das_versoes(tabela: &str, prefixo: &str) -> String {
 /// alteração, cadeado do backup) e não contam como conflito.
 /// (`dispositivo` diz só quem mexeu por último; `busca` sai do nome.)
 /// (`geracao`, do preço da peça, conta quantas vezes ela voltou a acompanhar as tabelas.)
-pub(super) const SEM_CONFLITO: &[&str] =
-    &["atualizado_em", "ultimo_acesso", "backup_acesso", "dispositivo", "busca", "geracao"];
+pub(super) const SEM_CONFLITO: &[&str] = &[
+    "atualizado_em",
+    "ultimo_acesso",
+    "backup_acesso",
+    "dispositivo",
+    "busca",
+    "geracao",
+    "senha_em",
+    "nome_origem",
+    "comissao_em",
+];
 
 /// Colunas que diferem entre duas versões (sem as que mudam sozinhas e sem
 /// as que não viajam: derivadas e locais do `dados::esquema`, passo 5.2).
@@ -310,6 +335,17 @@ pub(super) fn fechar_decididos(conn: &Connection) -> Resultado<()> {
             })
             .optional()?
             .flatten();
+        // Um caixa que só recebeu a decisão pronta também precisa da linha
+        // local para consultar e desfazer. Nunca reabra a disputa.
+        if usou && aviso.is_empty() && PODE_USAR.contains(&tabela.as_str()) {
+            conn.execute(
+                "INSERT INTO sync_conflito(tabela,chave,ficou,perdeu,dispositivo,quando,tipo,dados_perdeu,resolvido_em,resolvido_por,resolucao)
+                 SELECT r.tabela,r.chave,r.ficou,r.perdeu,'',r.quando,'registro',json_extract(r.decisoes,'$.depois'),r.quando,r.usuario_id,?4
+                   FROM sync_resolucao r WHERE r.tabela=?1 AND r.chave=?2 AND r.perdeu=?3 AND r.escolha='usar'
+                    AND json_valid(r.decisoes) AND json_type(r.decisoes,'$.depois')='text'
+                    AND NOT EXISTS(SELECT 1 FROM sync_conflito c WHERE c.tabela=r.tabela AND c.chave=r.chave AND c.perdeu=r.perdeu)
+                  ORDER BY r.quando DESC,r.id DESC LIMIT 1",params![tabela,chave,perdeu,texto])?;
+        }
         conn.execute(
             "UPDATE sync_conflito SET resolvido_em = COALESCE(resolvido_em, ?4), resolvido_por = COALESCE(resolvido_por, ?5),
                     resolucao = ?6
@@ -360,11 +396,18 @@ pub(super) fn limpar_conflitos(conn: &Connection) -> Resultado<()> {
             conn.execute("DELETE FROM sync_conflito WHERE id = ?1", [id])?;
         }
     }
-    // Guarda os últimos 5000 já resolvidos, com a versão que perdeu (os
-    // abertos ficam sempre).
+    // Preserva também as decisões com retratos para consulta e reversão.
     conn.execute(
         "DELETE FROM sync_conflito WHERE resolvido_em IS NOT NULL
-            AND id <= (SELECT MAX(id) - 5000 FROM sync_conflito)",
+            AND id <= (SELECT MAX(id) - 5000 FROM sync_conflito)
+            AND NOT EXISTS (SELECT 1 FROM repasse_simples_em_disputa p
+                 JOIN deposito_a_conferir d ON d.cheque_id=p.cheque_id
+                 WHERE tabela='cheque' AND p.perdeu=json_extract(sync_conflito.dados_perdeu,'$.uso_repasse'))
+            AND NOT (tabela='cheque' AND EXISTS (SELECT 1 FROM repasse_sem_cheque r
+                 WHERE r.repasse_id=json_extract(sync_conflito.dados_perdeu,'$.repasse_id')))
+            AND NOT EXISTS (SELECT 1 FROM sync_resolucao r WHERE r.tabela=sync_conflito.tabela
+                AND r.chave=sync_conflito.chave AND r.perdeu=sync_conflito.perdeu
+                AND r.escolha='usar' AND r.decisoes IS NOT NULL)",
         [],
     )?;
     Ok(())

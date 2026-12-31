@@ -68,6 +68,12 @@ fn main() {
         eprintln!("Rustinho montado com as âncoras de TESTE da NF-e: este programa não pode ser usado.");
         std::process::exit(2);
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--receber-png-do-cartao")) {
+        std::process::exit(ponte::qobject::rustinho_receber_png());
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--receber-pdf-do-rustinho")) {
+        std::process::exit(ponte::receber_pdf());
+    }
     // T023 (016): `--teste-cartao-codigo` desenha o cartão do código e sai. Só no build de teste: o programa da loja
     // não tem o argumento nem o código.
     #[cfg(feature = "build-de-teste")]
@@ -103,6 +109,8 @@ fn main() {
         }
     }
 
+    // Os dicionários são locais e carregam em paralelo à abertura da tela.
+    rustinho_nucleo::corretor::vocabulario::aquecer();
     let mut engine = QQmlApplicationEngine::new();
     if let Some(mut engine) = engine.as_mut() {
         // Necessário no Qt 6.4 (nas versões novas já é o padrão).
@@ -118,19 +126,107 @@ fn main() {
                 engine.load_data(&QByteArray::from(AVISO_SEM_TELA), &QUrl::from("rustinho:aviso-sem-tela.qml"));
             })
             .release();
+        #[cfg(feature = "build-de-teste")]
+        if let Some(qml) = teste_cartao::janela() {
+            engine.as_mut().load_data(&QByteArray::from(qml.as_str()), &QUrl::from("rustinho:teste-cartao.qml"));
+        } else {
+            engine.as_mut().load(&QUrl::from("qrc:/qt/qml/rustinho/qml/Main.qml"));
+        }
+        #[cfg(not(feature = "build-de-teste"))]
         engine.load(&QUrl::from("qrc:/qt/qml/rustinho/qml/Main.qml"));
     }
 
-    if let Some(app) = app.as_mut() {
-        let codigo = codigo_de_saida(app.exec(), SEM_TELA.load(Ordering::SeqCst));
+    if let Some(mut app) = app.as_mut() {
+        #[cfg(feature = "build-de-teste")]
+        teste_cartao::talvez_fechar_gravando();
+        let codigo = codigo_de_saida(app.as_mut().exec(), SEM_TELA.load(Ordering::SeqCst));
         // R2.8 (016): o cartão do código que ainda está sendo gravado termina antes de o programa sair (senão ele se
         // perderia, e num pen drive um pedaço do arquivo ficaria na pasta). Enquanto o aplicativo Qt existe: o desenho
         // usa as fontes dele.
-        print::esperar_o_fim(print::ESPERA_AO_FECHAR);
+        #[cfg(feature = "build-de-teste")]
+        if std::env::var_os("RUSTINHO_TESTE_PRINT_PARADO").is_some() {
+            eprintln!("teste: início do encerramento");
+        }
+        ponte::encerrar_impressoes();
+        let fechamento = print::ao_fechar();
+        if let Some(aviso) = fechamento.aviso {
+            // A fila da janela principal parou. Exibir apenas o aviso, sem
+            // reabrir a loja, o cartão ou qualquer janela da sessão anterior.
+            drop(engine);
+            let mut janela = QQmlApplicationEngine::new();
+            if let Some(mut janela) = janela.as_mut() {
+                let qml = aviso_do_cartao(aviso);
+                janela
+                    .as_mut()
+                    .on_object_creation_failed(|_, _| {
+                        eprintln!("Rustinho: não foi possível exibir o aviso do cartão.");
+                        std::process::exit(1);
+                    })
+                    .release();
+                janela.load_data(&QByteArray::from(qml.as_str()), &QUrl::from("rustinho:aviso-do-cartao.qml"));
+                app.as_mut().exec();
+            }
+        }
+        if fechamento.ainda_gravando {
+            ponte::qobject::rustinho_sair_ja(codigo);
+        }
         if codigo != 0 {
             std::process::exit(codigo);
         }
     }
+}
+
+fn aviso_do_cartao(aviso: &str) -> String {
+    let teste = "";
+    #[cfg(feature = "build-de-teste")]
+    let teste = if std::env::var_os("RUSTINHO_TESTE_AVISO_CARTAO").is_some() {
+        r#"onFrameSwapped: if (visible && mensagem.visible && mensagem.paintedHeight > 0) {
+            console.log("teste: aviso visível: " + mensagem.text)
+            Qt.callLater(function() { Qt.quit() })
+        }
+        Timer { interval: 4000; running: true; onTriggered: Qt.quit() }"#
+    } else {
+        teste
+    };
+    format!(
+        r##"
+import QtQuick
+import QtQuick.Controls.Basic
+Window {{
+    id: janela
+    visible: true
+    title: "Rustinho"
+    width: 500
+    height: itens.implicitHeight + 48
+    color: "#f4eff7"
+    onClosing: Qt.quit()
+    Column {{
+        id: itens
+        anchors.centerIn: parent
+        width: parent.width - 48
+        spacing: 20
+        Text {{
+            id: mensagem
+            width: parent.width
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.pixelSize: 17
+            color: "#2a1f33"
+            text: {texto}
+        }}
+        Button {{
+            text: "Entendi"
+            focus: true
+            onClicked: janela.close()
+            Keys.onReturnPressed: janela.close()
+            Keys.onEscapePressed: janela.close()
+        }}
+    }}
+    {teste}
+}}
+"##,
+        texto = serde_json::json!(aviso)
+    )
 }
 
 /// O programa que não abriu a tela principal sai com erro, também quando o aviso é fechado pelo X da janela (o Qt sai
@@ -177,6 +273,44 @@ fn tema_do_portal(appimage: bool, atual: Option<&std::ffi::OsStr>) -> Option<&'s
 mod testes {
     use super::{codigo_de_saida, laco_de_desenho_que_trava, tema_do_portal};
     use std::ffi::OsStr;
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn tel26_mor07_modulo_desktop_so_com_componentes_em_uso() {
+        let modulo = include_str!(concat!(
+            env!("OUT_DIR"),
+            "/qt-build-utils/qml_modules/rustinho/qml_module_resources_rustinho.qrc"
+        ));
+        #[cfg(feature = "build-de-teste")]
+        let modulo = format!("{modulo}{}", include_str!(concat!(env!("OUT_DIR"), "/lista_teste.qrc")));
+        let reservado = ["AvisosInicio019", "ContinuarInicio019", "RodapeTema019", "CartaoAviso019"];
+        let pasta = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let no_modulo = |nome: &str| {
+            modulo.contains(&format!("alias=\"qml/{nome}.qml\"")) || modulo.contains(&format!("alias=\"{nome}.qml\""))
+        };
+        for nome in ["Main", "SecaoEncomendas", "TelaInicio", "Campo", "BuscaDaLista"] {
+            assert!(no_modulo(nome), "faltou {nome} no módulo desktop");
+        }
+        for nome in reservado {
+            assert!(pasta.join(format!("qml/{nome}.qml")).is_file(), "preservar {nome} para as bancadas");
+        }
+        for dir in ["qml", "base"] {
+            for arq in std::fs::read_dir(pasta.join(dir)).unwrap() {
+                let arq = arq.unwrap().path();
+                if arq.extension() != Some(OsStr::new("qml"))
+                    || reservado.iter().any(|n| arq.ends_with(format!("{n}.qml")))
+                {
+                    continue;
+                }
+                let fonte = std::fs::read_to_string(&arq).unwrap();
+                for nome in reservado {
+                    assert!(!fonte.contains(nome), "reincluir {nome} no programa ao usá-lo em {arq:?}");
+                }
+            }
+        }
+        let extras: Vec<_> = reservado.into_iter().filter(|n| no_modulo(n)).collect();
+        assert!(extras.is_empty(), "sem uso no módulo desktop: {extras:?}");
+    }
 
     #[test]
     fn sem_a_tela_principal_sai_com_erro_por_qualquer_caminho() {

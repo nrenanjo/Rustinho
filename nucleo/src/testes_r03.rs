@@ -308,7 +308,7 @@ fn r15_compensacao_pronta_da_parcela_recebida_duas_vezes() {
     assert!(r["erro"].as_str().unwrap_or("").contains("A compensação mudou"), "{r}");
     let operacao = k[0]["compensacaoOperacao"].as_str().unwrap().to_string();
     assert_eq!(operacao, "rec-caixa-2");
-    ok(&mut s, "conflito_compensar", json!({ "id": id, "operacao": operacao }));
+    ok(&mut s, "conflito_compensar", json!({ "id": id, "operacao": operacao, "versao": k[0]["versao"] }));
     assert!(abertos_do_tipo(&mut s, "pago_a_mais").is_empty(), "o conflito saiu");
     let estornado: Option<String> = conn(&mut s)
         .query_row("SELECT estornado_em FROM recebimento WHERE id = 'rec-caixa-2'", [], |l| l.get(0))
@@ -327,6 +327,84 @@ fn r15_compensacao_pronta_da_parcela_recebida_duas_vezes() {
 }
 
 /// R15: a conta paga nos dois caixas vem com a compensação pronta (estornar o pagamento que sobrou).
+#[test]
+fn tro06_aviso_muda_mesmo_quando_o_estorno_sugerido_e_o_mesmo() {
+    let (mut s, _) = loja();
+    outro_caixa(&mut s);
+    let mut f = ok(&mut s, "pessoa_nova", json!({"papel":"fornecedor"}));
+    f["nome"] = json!("Fornecedor de teste");
+    let fornecedor = ok(&mut s, "pessoa_salvar", f)["id"].clone();
+    ok(
+        &mut s,
+        "pagar_lancar",
+        json!({"fornecedorId":fornecedor,"descricao":"Teste","valor":"100","parcelas":1,"primeiroVencimento":""}),
+    );
+    let conta: String = conn(&mut s).query_row("SELECT id FROM conta_pagar", [], |l| l.get(0)).unwrap();
+    ok(&mut s, "pagar_pagar", json!({"contaId":conta,"valor":"","forma":"pix","origem":"caixa-geral"}));
+    let meu: String = conn(&mut s).query_row("SELECT id FROM pagamento", [], |l| l.get(0)).unwrap();
+    copiar_do_outro_caixa(
+        &mut s,
+        "pagamento",
+        &meu,
+        "extra",
+        &[("valor", "2000"), ("criado_em", "strftime('%Y-%m-%dT%H:%M:%SZ','now','+5 seconds')")],
+    );
+    sync::verificar_depois(conn(&mut s)).unwrap();
+    let antes = abertos_do_tipo(&mut s, "pago_a_mais").remove(0);
+    assert_eq!(antes["compensacaoOperacao"], "extra");
+    copiar_do_outro_caixa(&mut s, "pagamento", &meu, "substituto", &[]);
+    conn(&mut s).execute("UPDATE pagamento SET estornado_em='2026-12-01' WHERE id=?1", [&meu]).unwrap();
+    sync::verificar_depois(conn(&mut s)).unwrap();
+    let depois = abertos_do_tipo(&mut s, "pago_a_mais").remove(0);
+    assert_eq!(depois["id"], antes["id"]);
+    assert_eq!(depois["compensacaoOperacao"], antes["compensacaoOperacao"]);
+    let pedido = json!({"id":antes["id"],"usar":false,"confirmado":true,"versao":antes["versao"]});
+    let r = chamar(&mut s, "conflito_resolver", pedido);
+    assert_eq!(r["campo"], "versao", "{r}");
+    assert_eq!(abertos_do_tipo(&mut s, "pago_a_mais").len(), 1);
+}
+
+#[test]
+fn din12_cheque_futuro_apenas_retira_a_previsao_do_que_sairia() {
+    let (mut s, _) = loja();
+    outro_caixa(&mut s);
+    let mut f = ok(&mut s, "pessoa_nova", json!({"papel":"fornecedor"}));
+    f["nome"] = json!("Fornecedor de teste");
+    let fornecedor = ok(&mut s, "pessoa_salvar", f)["id"].clone();
+    ok(
+        &mut s,
+        "pagar_lancar",
+        json!({"fornecedorId":fornecedor,"descricao":"Pedido","valor":"80","parcelas":1,"primeiroVencimento":""}),
+    );
+    let conta: String = conn(&mut s).query_row("SELECT id FROM conta_pagar", [], |r| r.get(0)).unwrap();
+    let hoje = crate::fiscal::hoje(conn(&mut s)).unwrap();
+    let data: String = conn(&mut s).query_row("SELECT date(?1,'+20 days')", [&hoje], |r| r.get(0)).unwrap();
+    let vencimento = crate::fiscal::data_br(&data);
+    ok(
+        &mut s,
+        "pagar_pagar",
+        json!({"contaId":conta,"forma":"cheque","chequeNumero":"102","origem":"caixa-geral","data":vencimento}),
+    );
+    let meu: String = conn(&mut s).query_row("SELECT id FROM pagamento", [], |l| l.get(0)).unwrap();
+    copiar_do_outro_caixa(
+        &mut s,
+        "pagamento",
+        &meu,
+        "extra",
+        &[("criado_em", "strftime('%Y-%m-%dT%H:%M:%SZ','now','+5 seconds')")],
+    );
+    sync::verificar_depois(conn(&mut s)).unwrap();
+    let saldo = |s: &mut crate::Servico, d: &str| crate::financeiro::saldo(conn(s), "caixa-geral", d).unwrap();
+    let agora = saldo(&mut s, &hoje);
+    let antes = saldo(&mut s, &data);
+    let k = abertos_do_tipo(&mut s, "pago_a_mais").remove(0);
+    let previa = k["compensacao"].as_str().unwrap();
+    assert!(previa.contains("prevista") && previa.contains(&vencimento) && !previa.contains("Voltam"), "{previa}");
+    ok(&mut s, "conflito_compensar", json!({"id":k["id"],"operacao":k["compensacaoOperacao"],"versao":k["versao"]}));
+    assert_eq!(saldo(&mut s, &hoje), agora);
+    assert_eq!(saldo(&mut s, &data), antes + 8000);
+}
+
 #[test]
 fn r15_compensacao_pronta_da_conta_paga_duas_vezes() {
     let (mut s, _) = loja();
@@ -357,7 +435,11 @@ fn r15_compensacao_pronta_da_conta_paga_duas_vezes() {
     // B1 da revisão R4: sem a operação mostrada, recusa (B2 da R5: com a mensagem em português simples).
     let r = chamar(&mut s, "conflito_compensar", json!({ "id": id }));
     assert!(r["erro"].as_str().unwrap_or("").contains("A tela não mandou qual operação"), "{r}");
-    ok(&mut s, "conflito_compensar", json!({ "id": id, "operacao": k[0]["compensacaoOperacao"] }));
+    ok(
+        &mut s,
+        "conflito_compensar",
+        json!({ "id": id, "operacao": k[0]["compensacaoOperacao"], "versao": k[0]["versao"] }),
+    );
     assert!(abertos_do_tipo(&mut s, "pago_a_mais").is_empty());
     let estornado: Option<String> = conn(&mut s)
         .query_row("SELECT estornado_em FROM pagamento WHERE id = 'pag-caixa-2'", [], |l| l.get(0))
@@ -479,6 +561,20 @@ fn vale_usado_duas_vezes(com_cliente: bool) -> (crate::Servico, String) {
     (s, cliente)
 }
 
+#[test]
+fn pec05_mesmo_vale_com_valor_diferente_exige_nova_conferencia() {
+    let (mut s, cliente) = vale_usado_duas_vezes(true);
+    let k = abertos_do_tipo(&mut s, "vale_a_mais");
+    conn(&mut s).execute("UPDATE vale SET valor=3100 WHERE id='vale-1'", []).unwrap();
+    let r = chamar(
+        &mut s,
+        "conflito_compensar",
+        json!({"id":k[0]["id"],"operacao":k[0]["compensacaoOperacao"],"versao":k[0]["versao"]}),
+    );
+    assert_eq!(r["campo"], "versao", "{r}");
+    assert_eq!(crate::receber::situacao(conn(&mut s), &cliente).unwrap().em_aberto, "0,00");
+}
+
 /// Decisão 6 do proprietário (25/11/2026): vale usado além do valor, com cliente cadastrado. A compensação pronta
 /// lança os R$ 30 como dívida dele no crediário (com o gerente), o conflito sai e não volta na próxima conferência.
 #[test]
@@ -488,7 +584,7 @@ fn d6_vale_a_mais_com_cliente_vira_divida() {
     let proposta = k[0]["compensacao"].as_str().unwrap().to_string();
     assert!(proposta.contains("Lançar os R$ 30,00") && proposta.contains("dívida de Zé da Silva"), "{proposta}");
     let operacao = k[0]["compensacaoOperacao"].as_str().unwrap().to_string();
-    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao }));
+    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao, "versao": k[0]["versao"] }));
     assert!(abertos_do_tipo(&mut s, "vale_a_mais").is_empty(), "o conflito saiu");
     let aberto = crate::receber::situacao(conn(&mut s), &cliente).unwrap().em_aberto;
     assert_eq!(aberto, "30,00", "a diferença virou dívida do cliente");
@@ -507,7 +603,7 @@ fn d6_vale_a_mais_sem_cliente_a_loja_assume() {
     let proposta = k[0]["compensacao"].as_str().unwrap().to_string();
     assert!(proposta.contains("A loja assume os R$ 30,00") && proposta.contains("fica o registro"), "{proposta}");
     let operacao = k[0]["compensacaoOperacao"].as_str().unwrap().to_string();
-    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao }));
+    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao, "versao": k[0]["versao"] }));
     assert!(abertos_do_tipo(&mut s, "vale_a_mais").is_empty());
     let dividas: i64 = conn(&mut s).query_row("SELECT COUNT(*) FROM conta_receber", [], |l| l.get(0)).unwrap();
     assert_eq!(dividas, 0, "nenhuma dívida");
@@ -542,8 +638,12 @@ fn m2_b1_vale_acertado_compensar_de_novo_e_cancelar_depois() {
     let (mut s, _) = vale_usado_duas_vezes(true);
     let k = abertos_do_tipo(&mut s, "vale_a_mais");
     let operacao = k[0]["compensacaoOperacao"].as_str().unwrap().to_string();
-    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao }));
-    let r = chamar(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao }));
+    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao, "versao": k[0]["versao"] }));
+    let r = chamar(
+        &mut s,
+        "conflito_compensar",
+        json!({ "id": k[0]["id"], "operacao": operacao, "versao": k[0]["versao"] }),
+    );
     assert_eq!(r["ok"], false, "{r}");
     let erro = r["erro"].as_str().unwrap_or_default();
     assert!(erro.contains("já foi acertado") && !erro.contains("estorne"), "{erro}");
@@ -577,7 +677,7 @@ fn b7_vale_usado_tres_vezes_lanca_a_sobra_inteira() {
     let proposta = k[0]["compensacao"].as_str().unwrap().to_string();
     assert!(proposta.contains("R$ 60,00"), "{proposta}");
     let operacao = k[0]["compensacaoOperacao"].as_str().unwrap().to_string();
-    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao }));
+    ok(&mut s, "conflito_compensar", json!({ "id": k[0]["id"], "operacao": operacao, "versao": k[0]["versao"] }));
     assert_eq!(crate::receber::situacao(conn(&mut s), &cliente).unwrap().em_aberto, "60,00");
     assert!(abertos_do_tipo(&mut s, "vale_a_mais").is_empty());
 }

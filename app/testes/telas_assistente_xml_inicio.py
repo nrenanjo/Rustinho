@@ -73,6 +73,16 @@ def abrir(pasta, tela, marca,props=None):
     p.redimensionar(r,1280,760)
     return r
 
+def pergunta_no_vao(t, onde):
+    """A pergunta aberta no vão (0.9.20), com a seta no canto e o título inteiro na altura dela. Devolve os dois."""
+    erro = d.janelinha_no_vao(t)
+    exigir(not erro, f"{onde}: {erro}")
+    seta = d.setas_da_tela(t)[1]
+    cartao, tit = d.geos_de(t, "fundoDaJanelinha")[0], topo.par_seta_titulo(t, True)[1]
+    exigir(tit and not tit[6] and cartao[0] <= tit[0] and tit[0] + tit[2] <= cartao[0] + cartao[2], f"{onde}: título {tit}")
+    exigir(tit[0] > seta[0] + seta[2] and abs(tit[4] - seta[1] - seta[3]/2) <= 4, f"{onde}: seta {seta}, título {tit}")
+    return seta, tit
+
 def comum(raiz):
     pasta = p.loja(raiz,"controle")
     dados = []
@@ -83,17 +93,18 @@ def comum(raiz):
                 tecla("Tab")
                 p.digitar("Teste")
                 r.clicar_seta_de_cima()
-                exigir(esperar(lambda: r.tem("Descartar")), "Painel")
+                exigir(esperar(lambda: r.tem("Descartar") and not d.janelinha_no_vao(r.textos())), "Painel")
                 time.sleep(1)
             t = r.textos()
-            seta,tit = topo.par_seta_titulo(t,tela=="TelaPeca")
+            seta,tit = pergunta_no_vao(t,tela) if tela=="TelaPeca" else topo.par_seta_titulo(t)
             exigir(seta and tit and geo(t,"acoesDoTopo"), tela)
             dados += [s for _,_,s in t if s.startswith(("GEO:setaDeRetorno:","GEO:tituloDoTopo:","GEO:acoesDoTopo:","GEO:fundoDaJanelinha:","TITULO:"))]
             if tela=="TelaPeca":
-                p.redimensionar(r,340,480)
+                # A menor janela do computador; a de celular saiu do escopo (dono, 30/12).
+                p.redimensionar(r,800,600)
                 t=r.textos()
-                a,h=topo.par_seta_titulo(t,True)
-                exigir(a and h and not h[6] and 0<=a[0]<h[0] and h[0]+h[2]<=341,"Painel estreito")
+                a,h=pergunta_no_vao(t,"Painel na janela pequena")
+                exigir(0<=a[0] and a[0]+a[2]<=801 and 0<=h[0] and h[0]+h[2]<=801,"Painel na janela pequena")
                 dados.append([a,h[:7]])
         finally:
             r.fechar()
@@ -140,12 +151,17 @@ def cabeca(t, longa=False):
     x,y,w,z = geo(t,"rotuloDaPagina")
     l,c,*_ = linha(t,"TEXTO:rotuloDaPagina:")[-1].split("|")
     prova(y+z<=h[1]+1 and x==h[0],"1 ordem",(y,z,h))
-    prova(abs(s[1]+s[3]/2-h[4])<=2 and c=="0" and (not longa or int(l)>1),"1 quebra",(s,h,l,c))
+    prova(abs(s[1]+s[3]/2-h[4])<=2 and c=="0","1 quebra",(s,h,l,c))
     if longa:
-        prova("escolha 1 de 4" in ler(t,"rotuloDaPagina"),"1 escolha")
+        # celular fora do escopo: dono, 30/12/2026. No computador só quebra se a largura natural pedir.
+        texto = ler(t,"rotuloDaPagina")
+        prova(texto=="Pendências de identificação · escolha 1 de 4","1 escolha",texto)
+        ret, = [r for r in linha(t,"RET:") if r.endswith("|Rotulo|"+texto)]
+        largura,altura,desenho,alto,natural = map(float,ret.split("|")[0].split(",")[2:7])
+        prova(desenho<=largura+1 and alto<=altura+1 and (int(l)>1 if natural>largura else int(l)==1),
+              "1 quebra da escolha",(l,ret))
         return
     f = geo(t,"fraseTriagem")
-    a = geo(t,"avisoRestaurado")
     b = geo(t,"cabecalhoDaTela")
     prova(abs(s[0]-geo(t,"cartoes")[0])<=2,"1 seta")
     # A figura fica só no Início (01 §5).
@@ -157,8 +173,6 @@ def cabeca(t, longa=False):
               and sum(item[1::2])<=f[1] and not any(p.sobrepoe(item,j) for j in anteriores),"1 topo",k)
         anteriores.append(item)
     prova(abs(f[0]-geo(t,"cartoes")[0])<=2 and f[0]<h[0]-10 and f[1]>=b[1]+b[3],"1 frase",(f,h))
-    # A frase da volta fica acima das páginas: aparece em qualquer uma, e não rola com esta.
-    prova(not a or b[1]+b[3]<=a[1] and a[1]+a[3]<=f[1],"1 aviso")
 
 def cor(t,k):
     return linha(t,"COR:"+k+":")[-1].split("|")[0].upper()
@@ -207,7 +221,8 @@ def conferir(t,nome,modo,img,larg):
         lg,bd=g("linhaGerente"),g("botaoDiferencas")
         prova(lg and bd and lg[0]<=bd[0] and lg[1]<=bd[1] and sum(bd[::2])<=sum(lg[::2])+1 and sum(bd[1::2])<=sum(lg[1::2])+1
               and not g("motivo0"),"5 gerente")
-        prova(ler(t,"textoGerente")=="1 espera o gerente, em Diferenças entre caixas.","5 frase")
+        prova(ler(t,"textoGerente")=="1 item para conferir em Duplicatas.","5 frase")
+        prova(ler(t,"botaoDiferencas")=="Abrir Diferenças entre caixas","5 destino")
     if nome=="A":
         for i in range(3):
             med,=linha(t,"TEXTO:nomeFornecedor"+str(i)+":")
@@ -222,7 +237,7 @@ def conferir(t,nome,modo,img,larg):
         prova(g("linhaGerente")[1]>g("motivo2")[1],"3 gerente")
         prova(p.tem_texto(t,"Código do fornecedor curto demais e sem código de barras"),"3 agrupamento")
     else:
-        prova(ler(t,"tituloMotivo")==("Com o gerente" if nome=="C" else "1 escolha, por motivo"),f"{numero} singular")
+        prova(ler(t,"tituloMotivo")==("Em Duplicatas" if nome=="C" else "1 escolha, por motivo"),f"{numero} singular")
         prova(ler(t,"tagcartaoEscolhas")==("Depois" if nome=="C" else "Seu próximo passo")
               and ler(t,"tagcartaoNovas")=="Peças novas",f"{numero} passo")
         prova(ler(t,"apoiocartaoEscolhas")=="Perto de 1 minuto" if nome!="C" else not g("apoiocartaoEscolhas"),f"{numero} tempo")
@@ -268,10 +283,7 @@ def conferir(t,nome,modo,img,larg):
                 esperado = cores["zebra" if i%2 else "cartao"]
                 prova(cores["zebra"]!=cores["cartao"] and img.getpixel((x+6,y+h//2))==tema.rgb(esperado),"6 zebra")
                 prova(img.getpixel((reg[0]+reg[2]//2,reg[1]+4))==tema.rgb(cores["barraNovas"]),"8 pixel")
-        if larg==340:
-            prova(f[1]+f[3]<=m[1] and f[2]==m[2]==g("cartoes")[2],"7 coluna")
-        else:
-            prova(abs(f[2]/(m[2]+f[2])-.4)<=.05 and m[0]-sum(f[::2])==18 and f[1]==m[1],"7 colunas")
+        prova(abs(f[2]/(m[2]+f[2])-.4)<=.05 and m[0]-sum(f[::2])==18 and f[1]==m[1],"7 colunas")
     if nome=="D":
         prova(not g("porFornecedor") and min(g(k)[2] for k in ["porMotivo","podeParar"])>=.9*g("cartoes")[2],"7 inteira")
     blocos = [g(k) for k in caixas+["porFornecedor","porMotivo","podeParar"] if g(k)]
@@ -284,9 +296,9 @@ def conferir(t,nome,modo,img,larg):
         if y>=g("cartoes")[1] and w>0:
             prova(x>=-1 and x+w<=larg+1 and ch<=h+2 and cw<=w+2,"7 texto",s)
 
-def tab(r,alvos):
+def tab(r,alvos,voltar=False):
     for i in range(30):
-        tecla("Tab")
+        tecla("shift+Tab" if voltar else "Tab")
         t = r.textos()
         k = p.foco(t)
         if k in ordem:
@@ -298,6 +310,11 @@ def tab(r,alvos):
                 return
     raise RuntimeError("Tab não alcançou "+str(alvos))
 
+def voltar_ao_primeiro_botao(r,t):
+    # Revisar e cadastrar já tem foco ao abrir e ao retomar a triagem.
+    prova(p.foco(t)==ordem[2],"6 foco inicial",p.foco(t))
+    tab(r,ordem[1::-1],voltar=True)
+
 def testar(raiz,nome,modo):
     pasta = base(raiz,nome,modo)
     r = abrir(pasta,P,nome+modo)
@@ -306,7 +323,7 @@ def testar(raiz,nome,modo):
         if nome=="A" and caso in ("","A"):
             tamanhos += [(1920,1080)]
             if not caso:
-                tamanhos += [(1024,600),(340,480)]
+                tamanhos += [(1024,600)]
         for w,h in tamanhos:
             if w!=1280:
                 p.redimensionar(r,w,h)
@@ -317,7 +334,7 @@ def testar(raiz,nome,modo):
             img.save(path)
             conferir(t,nome,modo,img,w)
             if w==1920:
-                tab(r,ordem[:1])
+                voltar_ao_primeiro_botao(r,t)
                 borda(Image.open(r.foto("-foco")).convert("RGB"),r.textos(),ordem[0],tema.cores_da_paleta(modo),True)
                 tab(r,ordem[1:4])
                 borda(Image.open(r.foto("-foco2")).convert("RGB"),r.textos(),ordem[3],tema.cores_da_paleta(modo),True)
@@ -333,26 +350,33 @@ def testar(raiz,nome,modo):
         if nome=="C":
             tab(r,["botaoDiferencas"])
             tecla("Return")
-            prova(esperar(lambda: p.pilha(r.textos())>p.pilha(t)),"5 Enter")
+            prova(esperar(lambda: p.abriu_duplicatas(r.textos(), p.pilha(t))),"5 Enter")
         if nome=="A":
             tab(r,ordem[4:])
             if caso:
-                p.redimensionar(r,340,480)
+                p.redimensionar(r,800,600)
             tab(r,ordem[:4])
             tecla("Return")
             exigir(esperar(lambda: (p.modelo(r.textos()) or {}).get("pagina")=="escolhas"),"escolhas")
+            r.foto("-escolha")
             cabeca(r.textos(),True)
             tecla("Escape")
             exigir(esperar(lambda: r.tem("Guardado às") and p.modelo(r.textos())["pagina"]=="triagem"),"guardar")
             p.matar(r)
             r = abrir(pasta,P,"retomada")
             t = r.textos()
-            exigir(geo(t,"avisoRestaurado"),"restauração")
+            # 023: quem conta que o trabalho voltou é o abismo.
+            onde = d.pilula_no_vao(t,"Você tinha um trabalho em andamento aqui")
+            exigir(not onde,"restauração: " + onde)
+            # O vão corta a página no meio: fechado o aviso, ela volta inteira.
+            exigir(r.fechar_avisos(),"fechar o aviso")
+            t = r.textos()
             cabeca(t)
             prova(totais(t)==[6,3,1],"6 restaurar")
             prova(ler(t,"nomeFornecedor2")=="FREIOS SERRA","6 reabrir")
             # O Tab seguinte entra na lista dos fornecedores, na primeira linha; o Enter abre essa.
-            tab(r,ordem[:4])
+            voltar_ao_primeiro_botao(r,t)
+            tab(r,ordem[1:4])
             tecla("Tab")
             tecla("Return")
             prova(esperar(lambda: geo(r.textos(),"filtroFornecedorAtivo")) and r.tem(p.NOME_FORN),"6 Enter")
@@ -376,7 +400,7 @@ def main():
             if not caso or caso in ("9","antes"):
                 comum(raiz)
             if not caso:
-                for k,v,ns in (("fornecedorDocumento",p.DOC_FORN,(1,0,5)),("chaveNfe","7"*44,(1,1,1))):
+                for k,v,ns in (("filtroFornecedor",p.DOC_FORN,(1,0,5)),("chaveNfe","7"*44,(1,1,1))):
                     pasta=base(raiz,"A","dely") if k=="chaveNfe" else base(raiz,"A","cerejeira")
                     p.por_fora(pasta,"UPDATE xml_pendencia_identificacao SET chave_nfe='"+"7"*44+"' WHERE id IN ('cc','fr','n0');")
                     r=abrir(pasta,P,k,{k:v})

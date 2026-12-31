@@ -1,71 +1,7 @@
+mod bancada;
+use bancada::{Lado, Sistema, SERVICO};
 use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
-
-type Uuid = [u8; 16];
-const SERVICO: Uuid = 0x930c9a700498407b9521ff88bbf88ab9_u128.to_be_bytes();
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Sistema {
-    Linux,
-    Windows,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lado {
-    A,
-    B,
-}
-
-impl Lado {
-    fn indice(self) -> usize {
-        self as usize
-    }
-
-    fn outro(self) -> Self {
-        match self {
-            Self::A => Self::B,
-            Self::B => Self::A,
-        }
-    }
-}
-
-trait Fluxo: Read + Write {}
-impl<T: Read + Write> Fluxo for T {}
-
-type Duplex = (Box<dyn Fluxo>, Box<dyn Fluxo>);
-
-trait Bancada {
-    fn sistema(&self, lado: Lado) -> Sistema;
-    fn anunciar(&mut self, lado: Lado, uuid: Uuid);
-    fn descobrir(&self, lado: Lado, uuid: Uuid) -> Option<Lado>;
-    fn conectar(
-        &self,
-        origem: Lado,
-        uuid: Uuid,
-        fragmento: NonZeroUsize,
-        bytes_ate_o_corte: NonZeroUsize,
-    ) -> io::Result<Duplex>;
-}
-
-#[allow(unexpected_cfgs, reason = "A rodada ativa bt1_antes só no binário ANTES")]
-mod bancada {
-    use super::{Bancada, Sistema};
-
-    #[cfg(not(bt1_antes))]
-    mod simulador;
-
-    pub(super) fn montar(caixas_aprovados: [Sistema; 2]) -> Option<Box<dyn Bancada>> {
-        #[cfg(bt1_antes)]
-        {
-            let _ = caixas_aprovados;
-            None
-        }
-        #[cfg(not(bt1_antes))]
-        {
-            Some(Box::new(simulador::Radios::novo(caixas_aprovados)))
-        }
-    }
-}
 
 fn conferir_b0(caixas_aprovados: [Sistema; 2]) {
     use io::ErrorKind::{BrokenPipe, NotFound, WouldBlock};

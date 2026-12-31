@@ -121,6 +121,7 @@ impl Banco {
         let dispositivo = garantir_dispositivo(&conn)?;
         crate::sync::criar_gatilhos(&conn)?;
         crate::sync::registrar_existentes(&conn)?;
+        crate::usuarios::datar_senhas_antigas(&conn)?;
         // FIS-P6 (0.9.19, etapa 3): as regras de ST que vêm com o programa (uma vez por versão do catálogo).
         // B6 da R1: um erro aqui não impede abrir o banco (a venda não para por causa do catálogo): fica anotado, nada
         // do catálogo é gravado (a transação se desfaz) e a próxima abertura tenta de novo.
@@ -146,6 +147,9 @@ impl Banco {
         // abre a transação é o banco, e o domínio a recebe).
         if let Some(estado) = crate::troca::protocolo4::acao::estado_em_memoria(&conn)? {
             let tx = conn.transaction()?;
+            // Antes de reconstruir, registrar só um recuo. A referência da
+            // abertura normal acompanha a gravação da sessão no serviço.
+            crate::cadastros::sem_uso::relogio::proteger_recuo(&tx)?;
             crate::troca::protocolo4::guardado::refazer_usuarios(&tx, &estado)?;
             tx.commit()?;
         }
@@ -315,6 +319,36 @@ mod testes {
         assert_eq!(tabelas, 5);
     }
 
+    #[test]
+    fn dad12_ao_abrir_sem_usuarios_nao_leva_credenciais_para_a_copia() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-dad12-{}", tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("teste.db");
+        {
+            let b = Banco::abrir(&caminho).unwrap();
+            for chave in ["backup_senha", "backup_chave", "caixa_nome"] {
+                crate::config::gravar(&b.conn, chave, "amostra").unwrap();
+            }
+        }
+        let b = Banco::abrir(&caminho).unwrap();
+        for chave in ["backup_senha", "backup_chave"] {
+            assert!(crate::config::ler(&b.conn, chave).unwrap().is_none(), "sobrou {chave}");
+        }
+        assert_eq!(crate::config::ler(&b.conn, "caixa_nome").unwrap().as_deref(), Some("amostra"));
+        let foto = pasta.join("copia.db");
+        b.conn.execute("VACUUM INTO ?1", [foto.display().to_string()]).unwrap();
+        let c = Connection::open_with_flags(&foto, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        let vazou: bool = c
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM alteracao WHERE tabela='config' AND dados IS NOT NULL
+             AND chave IN (json_array('backup_senha'),json_array('backup_chave')))",
+                [],
+                |l| l.get(0),
+            )
+            .unwrap();
+        assert!(!vazou, "o histórico da cópia contém credenciais");
+    }
+
     /// 010 (T002, M-30 e F7/H12 do desenho da fase B): um banco de estrutura anterior à Beta **com dados** (algum
     /// usuário) é recusado pelo caminho de produção, com o marcador "antes da Beta", e o arquivo fica igual; **sem
     /// dados** (um banco novo da Beta interrompido na primeira abertura), ele continua migrando até a estrutura da Beta.
@@ -370,6 +404,35 @@ mod testes {
         assert!(MIGRACOES.len() >= PRIMEIRA_ESTRUTURA_DA_BETA);
         drop(b);
         let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    #[test]
+    fn senha_unica_migracao_do_caixa_busca_primeira_aparicao_da_senha() {
+        let caminho = arquivo_n01("senha-antiga");
+        let id = "operador-sintetico";
+        {
+            let mut c = Connection::open(&caminho).unwrap();
+            registrar_funcoes(&c).unwrap();
+            crate::dados::estrutura::migrar_ate(&mut c, 49).unwrap();
+            garantir_dispositivo(&c).unwrap();
+            crate::sync::criar_gatilhos(&c).unwrap();
+            crate::sync::registrar_existentes(&c).unwrap();
+            let hash = crate::usuarios::argon2_hash_para_teste("teste-1234");
+            c.execute(
+                "INSERT INTO usuario (id,nome,senha_hash,ativo,criado_em,atualizado_em,dispositivo)
+                       VALUES (?1,'Caio',?2,1,'2026-01-01','2026-01-01','local')",
+                rusqlite::params![id, hash],
+            )
+            .unwrap();
+            c.execute("UPDATE alteracao SET quando='2026-01-01T00:00:00Z' WHERE tabela='usuario'", []).unwrap();
+            c.execute("UPDATE usuario SET nome = 'Caio Centro' WHERE id=?1", [id]).unwrap();
+        }
+        for _ in 0..2 {
+            let b = Banco::abrir(&caminho).unwrap();
+            let em: i64 = b.conn.query_row("SELECT senha_em FROM usuario WHERE id=?1", [id], |l| l.get(0)).unwrap();
+            assert_eq!(em, 1767225600000000);
+            assert_eq!(crate::usuarios::conferir_senha(&b.conn, id, "teste-1234").unwrap().nome, "Caio Centro");
+        }
     }
 
     /// Banco da 0.9.1 (estrutura 9, com a senha do backup em claro e o log
@@ -624,6 +687,11 @@ mod testes {
             ("venda", "cancelado_apos_fechar"),
             ("recebimento", "estornado_apos_fechar"),
             ("devolucao", "desfeita_apos_fechar"),
+            ("venda", "ordem_entrega"),
+            ("pagamento", "repasse_id"),
+            ("compra_item", "pendencia_inicial"),
+            ("estoque_movimento", "contagens_anteriores"),
+            ("caixa_sessao", "repasses_desfeitos_em_aberto"),
         ] {
             let n: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM pragma_table_info('{t}') WHERE name = '{col}'"), [], |l| {
@@ -644,7 +712,12 @@ mod testes {
         // as escolhas do corretor. A 0044: a peça que acompanha as tabelas de preço e o lucro dos serviços.
         // A 0045: a lembrança da tela (024 T002). A 0046: os preços na troca entre os caixas. A 0047: os avisos
         // dispensados e o motivo do descarte ainda não confirmado (024 T004 e T005). A 0048: o uso das contas de operador.
-        assert_eq!(MIGRACOES.len(), 48);
+        // A 0049 liga o cheque devolvido ao cliente e a dívida da diferença.
+        // 0050 separa o instante da senha das demais mudanças do cadastro.
+        // 0051 conserva o nome original e 0052 projeta os vínculos entre cadastros.
+        // 0053 guarda as entregas, 0054 o repasse, e 0055 as conferências após a troca.
+        // 0056 guarda o que o Laya aprende. 0057 separa o instante da taxa de comissão.
+        assert_eq!(MIGRACOES.len(), 57);
     }
 
     /// 0.9.20 (peças e preços): a 0044 refaz a `produto_preco` sem perder nem mudar nenhum preço. Acompanha as tabelas

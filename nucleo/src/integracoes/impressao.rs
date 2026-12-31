@@ -50,8 +50,14 @@ const ESTILO: &str = "<style>
 </style>";
 
 fn data_hora(conn: &Connection, iso: &str) -> Resultado<String> {
+    // O dia das comissões já é local. Só um instante precisa da conversão de fuso.
     Ok(conn
-        .query_row("SELECT strftime('%d/%m/%Y às %H:%M', ?1, 'localtime')", [iso], |l| l.get::<_, Option<String>>(0))?
+        .query_row(
+            "SELECT CASE WHEN ?1 GLOB '????-??-??' THEN strftime('%d/%m/%Y', ?1)
+                         ELSE strftime('%d/%m/%Y às %H:%M', ?1, 'localtime') END",
+            [iso],
+            |l| l.get::<_, Option<String>>(0),
+        )?
         .unwrap_or_default())
 }
 
@@ -322,7 +328,10 @@ pub fn orcamento(conn: &Connection, id: &str) -> Resultado<String> {
 
 /// Fechamento (ou parcial) do caixa.
 pub fn caixa(conn: &Connection, sessao_id: &str) -> Resultado<String> {
-    let r = caixa::resumo(conn, sessao_id)?;
+    caixa_de(conn, sessao_id, None)
+}
+pub(crate) fn caixa_de(conn: &Connection, sessao_id: &str, apenas: Option<&str>) -> Resultado<String> {
+    let r = caixa::resumo_de(conn, sessao_id, apenas)?;
     let aberto = data_hora(conn, &r.sessao.aberto_em)?;
     let mut h = format!("<html><head>{ESTILO}</head><body>{}", cabecalho_loja(conn)?);
     let titulo = if r.sessao.fechado_em.is_some() { "Fechamento de caixa" } else { "Caixa (parcial)" };
@@ -453,11 +462,17 @@ pub fn dre(conn: &Connection, corpo: &str) -> Resultado<String> {
 }
 
 fn caixa_vale(conn: &Connection, vale_id: &str) -> Resultado<String> {
-    let v: (i64, String, String, i64, i64, String) = conn.query_row(
-        "SELECT numero, caixa_nome, cliente_nome, valor, saldo, criado_em FROM vale_saldo WHERE id = ?1",
+    let v: (i64, String, String, i64, i64, String, bool) = conn.query_row(
+        "SELECT v.numero, v.caixa_nome, v.cliente_nome, v.valor, v.saldo, v.criado_em,
+                v.cancelado_em IS NOT NULL OR EXISTS
+                    (SELECT 1 FROM devolucao d WHERE d.vale_id = v.id AND d.cancelado_em IS NOT NULL)
+           FROM vale_saldo v WHERE v.id = ?1",
         [vale_id],
-        |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?)),
+        |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?, l.get(4)?, l.get(5)?, l.get(6)?)),
     )?;
+    if v.6 {
+        return Ok(format!("<p><b>Vale-troca nº {} · CANCELADO</b></p>", v.0));
+    }
     let quando = data_hora(conn, &v.5)?;
     let saldo = if v.4 != v.3 {
         format!(
@@ -544,8 +559,26 @@ pub fn devolucao(conn: &Connection, id: &str) -> Resultado<String> {
         "<tr><td class=\"total\">Devolvido</td><td class=\"num total\">R$ {}</td></tr>",
         numeros::escrever_dinheiro(d.5)
     ));
-    for (nome, v) in [("Abateu do crediário", d.9), ("Vale-troca", d.8), ("Em dinheiro", d.6), ("Pix ou cartão", d.7)]
-    {
+    let (cheque, diferenca, vencimento): (i64, i64, String) = conn.query_row(
+        "SELECT d.cheque, d.diferenca, COALESCE(c.vencimento,'') FROM devolucao d
+           LEFT JOIN conta_receber c ON c.devolucao_id=d.id WHERE d.id=?1",
+        [id],
+        |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?)),
+    )?;
+    if diferenca > 0 {
+        h.push_str(&format!(
+            "<tr><td>Diferença no crediário · vence {}</td><td class=\"num\">R$ {}</td></tr>",
+            escapar(&crate::fiscal::data_br(&vencimento)),
+            numeros::escrever_dinheiro(diferenca)
+        ));
+    }
+    for (nome, v) in [
+        ("Cheque devolvido ao cliente", cheque),
+        ("Abateu do crediário", d.9),
+        ("Vale-troca", d.8),
+        ("Em dinheiro", d.6),
+        ("Pix ou cartão", d.7),
+    ] {
         if v > 0 {
             h.push_str(&format!("<tr><td>{nome}</td><td class=\"num\">R$ {}</td></tr>", numeros::escrever_dinheiro(v)));
         }

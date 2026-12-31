@@ -299,8 +299,15 @@ def tamanho_do_png(caminho):
         from PIL import Image
     except ImportError:
         return None
-    with Image.open(caminho) as im:
-        return im.size
+    try:
+        with Image.open(caminho, formats=["PNG"]) as im:
+            im.verify()
+        # verify confere os blocos e exige reabrir o arquivo para decodificar os pixels.
+        with Image.open(caminho, formats=["PNG"]) as im:
+            im.load()
+            return im.size
+    except (OSError, SyntaxError, ValueError):
+        return "ausente ou inválido"
 
 
 def esperar_texto(rr, texto, segundos=10):
@@ -328,14 +335,11 @@ def janela_com_titulo(titulo, segundos=10):
 
 
 def criar_loja(rr):
-    d.esperar(rr, lambda x: d.tem_texto(x, "Nome da loja"), 30)
-    for rotulo, valor in (("Nome da loja", "Loja do Print"), ("Seu nome", "Ana"), ("Senha", "12345678"),
-                          ("Repita a senha", "12345678")):
-        d.clicar_abaixo(rr, rotulo)
-        d.digitar(valor)
-    d.trazer_a_vista(rr, "Começar")
-    rr.clicar("Começar")
-    return d.esperar(rr, lambda x: d.tem_texto(x, "Código de recuperação") and rc.NOME_DO_CODIGO in u.geos(x), 40)
+    d.preencher_primeira_loja(rr, "Loja do Print")
+    def com_cartao(textos):
+        return d.tem_texto(textos, "Código de recuperação") and rc.NOME_DO_CODIGO in u.geos(textos)
+    t = d.esperar(rr, com_cartao, 40)
+    return t if com_cartao(t) else []
 
 
 def caso_teste(fotos, tmp):
@@ -712,11 +716,11 @@ def caso_disco_lento(fotos, tmp):
         t = rr.textos()
         if d.tem_texto(t, FRASE_SALVANDO):
             problemas.append("a espera ficou na tela depois de salvar")
-        if tamanho_do_png(png) not in (None, (2400, 1500)) or os.listdir(lento) != ["Rustinho-1.png"]:
+        tamanho = tamanho_do_png(png)
+        if tamanho not in (None, (2400, 1500)) or os.listdir(lento) != ["Rustinho-1.png"]:
             problemas.append(f"a pasta não ficou só com o PNG inteiro ({len(os.listdir(lento))} arquivo(s))")
         print(f"MEDIDA P12: a espera apareceu {respondeu:.1f} s depois do Print", flush=True)
-        conferir("P12", "com o disco lento, a janela responde e mostra que está salvando", REPROVA if problemas else OK,
-                 "; ".join(problemas))
+        conferir_disco("P12", "com o disco lento, a janela responde e mostra que está salvando", problemas, tamanho)
 
         problemas = []
         time.sleep(5)  # o aviso de salvo sai
@@ -726,20 +730,33 @@ def caso_disco_lento(fotos, tmp):
         d.base.xdo("key", "ctrl+shift+F11")
         if not esperar_texto(rr, "Fechar mesmo assim", 3):
             problemas.append("fechar não perguntou pelo código")
-        rr.clicar("Fechar mesmo assim")
+        if not rr.clicar("Fechar mesmo assim"):
+            problemas.append("não foi possível confirmar a saída")
+        # clicar procura o botão de novo. A gravação precisa continuar pendente até enviar o clique.
+        if os.path.exists(png2):
+            problemas.append("a segunda gravação já terminou ao enviar a confirmação de saída")
         try:
             rr.p.wait(20)
         except subprocess.TimeoutExpired:
             problemas.append("o programa não fechou")
+        tamanho = tamanho_do_png(png2)
         if sorted(os.listdir(lento)) != ["Rustinho-1.png", "Rustinho-2.png"]:
             problemas.append(f"sobrou um pedaço ou faltou o cartão ({len(os.listdir(lento))} arquivo(s) na pasta)")
-        elif tamanho_do_png(png2) not in (None, (2400, 1500)) or stat.S_IMODE(os.stat(png2).st_mode) != 0o600:
+        elif tamanho not in (None, (2400, 1500)) or stat.S_IMODE(os.stat(png2).st_mode) != 0o600:
             problemas.append("o PNG não saiu inteiro e com 0600")
-        conferir("P13", "fechar no meio da gravação espera o cartão acabar", REPROVA if problemas else OK,
-                 "; ".join(problemas))
+        conferir_disco("P13", "fechar no meio da gravação espera o cartão acabar", problemas, tamanho)
     finally:
         if rr is not None:
             rr.fechar()
+
+
+def conferir_disco(codigo, nome, problemas, tamanho):
+    if problemas:
+        conferir(codigo, nome, REPROVA, "; ".join(problemas))
+    elif tamanho is None:
+        conferir(codigo, nome, INCONCLUSIVO, "sem o Pillow para verificar os pixels do PNG")
+    else:
+        conferir(codigo, nome, OK)
 
 
 def caso_loja(fotos, tmp):

@@ -166,6 +166,7 @@ pub fn gravar_ligado(
 /// Liga o uso do A3 e a integração fiscal neste computador. `gerente`: quem está conectado é gerente. `senha`: a
 /// senha de um gerente, digitada agora. Devolve o nome do gerente que liberou. (O comando faz o mesmo, com a gravação
 /// numa transação.)
+#[cfg(test)]
 pub fn ligar(conn: &Connection, dispositivo: &str, usuario_id: &str, gerente: bool, senha: &str) -> Resultado<String> {
     if !gerente {
         return Err(Erro::validacao("Só um gerente liga o uso do certificado A3 e a integração fiscal."));

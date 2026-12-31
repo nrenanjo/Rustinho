@@ -3,6 +3,8 @@
 // Assim o dedo, a roda, o arquivo arrastado e as escalas de 125% e 150% são testados no programa de verdade, com ou sem
 // tela. Lê um pedido por linha (JSON) na entrada e responde na saída, em linhas que começam com PILOTO.
 #include <QtCore/QCoreApplication>
+#include <QtCore/QAbstractEventDispatcher>
+#include <chrono>
 #include <QtCore/QElapsedTimer>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
@@ -28,6 +30,7 @@
 #include <QtQml/QQmlExpression>
 #include <QtQuick/QQuickItem>
 #include <QtQuick/QQuickWindow>
+#include <QtGui/QScreen>
 #include <QtQuick/QSGRendererInterface>
 #include <QtTest/qtestmouse.h>
 #include <QtTest/qtesttouch.h>
@@ -176,9 +179,20 @@ private:
     QPointer<QQuickWindow> m_janela;
     bool m_anotando = false;
     QJsonArray m_recebidos;
-    QList<double> m_quadros;
+    struct Quadro {
+        double sincronizar = -1, desenhar = -1, desenhado = -1, troca = -1;
+    };
+    QList<Quadro> m_quadros;
+    struct Passo {
+        char sinal;
+        double quando;
+        double altura;
+    };
+    QList<Passo> m_passos;
+    Quadro m_atual;
     QElapsedTimer m_relogio;
-    QMetaObject::Connection m_medida;
+    QList<QMetaObject::Connection> m_medida;
+    quint64 m_serie = 0;
     QPointingDevice *m_dedo = nullptr;
     QMimeData m_arquivo;
     Qt::MouseButtons m_botoes = Qt::NoButton;
@@ -477,21 +491,88 @@ private:
             const QRectF campo = QGuiApplication::inputMethod()->cursorRectangle();
             r[QStringLiteral("v")] = QJsonArray { campo.x(), campo.y(), campo.width(), campo.height() };
         } else if (c == QLatin1String("medir")) {
-            m_quadros.clear();
-            m_relogio.start();
-            disconnect(m_medida);
-            m_medida = connect(w, &QQuickWindow::frameSwapped, this, [this] {
-                const double t = m_relogio.nsecsElapsed() / 1e6;
+            // O sinal de troca inclui espera pela apresentação. Separar as
+            // etapas da cena sem mudar o relógio nem a cadência da janela.
+            for (const auto &ligacao : std::as_const(m_medida))
+                disconnect(ligacao);
+            m_medida.clear();
+            quint64 serie;
+            {
                 QMutexLocker trava(&m_travaDosQuadros);
-                m_quadros.append(t);
-            }, Qt::DirectConnection);
+                serie = ++m_serie;
+                m_quadros.clear();
+                m_passos.clear();
+                m_atual = {};
+                m_relogio.start();
+            }
+            // Só no diagnóstico. Observar os sinais sem produzir quadros, rodar
+            // JavaScript, imprimir ou acordar a interface por conta própria.
+            if (qEnvironmentVariableIsSet("RUSTINHO_ABISMO_ETAPAS")) {
+                using Relogio = std::chrono::steady_clock;
+                const auto inicio = Relogio::now() - std::chrono::nanoseconds(m_relogio.nsecsElapsed());
+                const auto passo = [this, serie, inicio](char sinal, qreal altura = -1) {
+                    const double quando = std::chrono::duration<double, std::milli>(Relogio::now() - inicio).count();
+                    QMutexLocker trava(&m_travaDosQuadros);
+                    if (serie == m_serie)
+                        m_passos.append(Passo{sinal, quando, altura});
+                };
+                const auto observar = [this, passo](auto *origem, auto sinal, char sigla) {
+                    m_medida.append(connect(origem, sinal, this, [passo, sigla] { passo(sigla); }, Qt::DirectConnection));
+                };
+                observar(QAbstractEventDispatcher::instance(), &QAbstractEventDispatcher::awake, 'A');
+                observar(QAbstractEventDispatcher::instance(), &QAbstractEventDispatcher::aboutToBlock, 'B');
+                observar(w, &QQuickWindow::afterAnimating, 'I');
+                observar(w, &QQuickWindow::beforeFrameBegin, 'Q');
+                observar(w, &QQuickWindow::beforeSynchronizing, 'S');
+                if (auto *vao = w->findChild<QQuickItem *>(QStringLiteral("abismo"))) {
+                    m_medida.append(connect(vao, &QQuickItem::heightChanged, this,
+                                            [vao, passo] { passo('V', vao->height()); }, Qt::DirectConnection));
+                }
+            }
+            const auto marcar = [this, w, serie](auto sinal, double Quadro::*campo) {
+                m_medida.append(connect(w, sinal, this, [this, serie, campo] {
+                    QMutexLocker trava(&m_travaDosQuadros);
+                    if (serie != m_serie)
+                        return;
+                    if (campo == &Quadro::sincronizar)
+                        m_atual = {};
+                    m_atual.*campo = m_relogio.nsecsElapsed() / 1e6;
+                    if (campo == &Quadro::troca) {
+                        m_quadros.append(m_atual);
+                        m_atual = {};
+                    }
+                }, Qt::DirectConnection));
+            };
+            marcar(&QQuickWindow::beforeSynchronizing, &Quadro::sincronizar);
+            marcar(&QQuickWindow::beforeRendering, &Quadro::desenhar);
+            marcar(&QQuickWindow::afterRendering, &Quadro::desenhado);
+            marcar(&QQuickWindow::frameSwapped, &Quadro::troca);
+            if (p.contains(QStringLiteral("js"))) {
+                QString erro;
+                avaliar(p.value(QStringLiteral("js")).toString(), &erro);
+                if (!erro.isEmpty())
+                    r[QStringLiteral("erro")] = erro;
+            }
         } else if (c == QLatin1String("medido")) {
-            disconnect(m_medida);
+            for (const auto &ligacao : std::as_const(m_medida))
+                disconnect(ligacao);
+            m_medida.clear();
             QMutexLocker trava(&m_travaDosQuadros);
-            QJsonArray v;
-            for (const double t : std::as_const(m_quadros))
-                v.append(t);
+            ++m_serie;
+            QJsonArray v, etapas;
+            for (const auto &q : std::as_const(m_quadros)) {
+                v.append(q.troca);
+                etapas.append(QJsonArray { q.sincronizar, q.desenhar, q.desenhado, q.troca });
+            }
             r[QStringLiteral("v")] = v;
+            r[QStringLiteral("etapas")] = etapas;
+            if (!m_passos.isEmpty()) {
+                QJsonArray passos;
+                for (const auto &e : std::as_const(m_passos))
+                    passos.append(QJsonArray{QString(QChar::fromLatin1(e.sinal)), e.quando, e.altura});
+                r[QStringLiteral("passos")] = passos;
+            }
+            r[QStringLiteral("hz")] = w->screen() ? w->screen()->refreshRate() : 0;
         } else {
             throw "pedido desconhecido";
         }

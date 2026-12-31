@@ -73,7 +73,12 @@ Item {
     }
     onActiveFocusChanged: {
         if (!activeFocus) cancelar()
-        else if (chegou) { chegou=false; focado() }
+        else if (chegou) {
+            chegou=false
+            // O ponteiro já alcançou a parte visível. Revelar a pílula inteira
+            // agora deslocaria a grade sob o dedo antes de ele soltar.
+            if (!preso) focado()
+        }
     }
     Keys.onPressed: e => {
         if (e.key===Qt.Key_Tab || e.key===Qt.Key_Backtab) { tab(e); return }
@@ -113,6 +118,12 @@ Item {
         anchors.fill: a
         pressAndHoldInterval: 600
         onPressed: e => {
+            // O observador de arrasto faz a área receber também outros botões.
+            // Só o primário pode armar uma ação, inclusive na estrela.
+            if (e.button!==Qt.LeftButton) {
+                e.accepted=a.preso
+                return
+            }
             a.preso=true
             a.espaco=false
             a.armado=a.pode && !a.bloqueadaPonteiro && a.noRecorte(e.x,e.y)
@@ -122,11 +133,14 @@ Item {
             }
         }
         onCanceled: { a.preso=false; a.armado=false }
-        onPressAndHold: if (a.armado && !a.estrela && containsMouse && a.noRecorte(mouseX,mouseY)) {
-            a.armado=false
-            a.longo()
+        onPressAndHold: e => {
+            if (e.button===Qt.LeftButton && a.armado && !a.estrela && containsMouse && a.noRecorte(mouseX,mouseY)) {
+                a.armado=false
+                a.longo()
+            }
         }
         onReleased: e => {
+            if (e.button!==Qt.LeftButton) return
             const ok=a.armado && a.contains(Qt.point(e.x,e.y)) && a.noRecorte(e.x,e.y)
             a.preso=false
             a.armado=false

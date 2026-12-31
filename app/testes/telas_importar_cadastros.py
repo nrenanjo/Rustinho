@@ -41,6 +41,7 @@ prévia com notas reais na tela é da campanha L5/L6.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -48,12 +49,14 @@ import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("RUSTINHO_TELA", ":84")
 import telas_d09 as base  # noqa: E402
 import telas_navegacao_guiada as nav  # noqa: E402
+from telas_pendencias_xml_016 import monte  # noqa: E402
 from telas_d09 import PROGRAMA, RAIZ  # noqa: E402
 import tela_virtual  # noqa: E402
 
-base.TELA = os.environ.get("RUSTINHO_TELA", ":84")
+base.TELA = os.environ["RUSTINHO_TELA"]
 nav.TELA = base.TELA
 TELA = base.TELA
 NOTA_LOJA = os.path.join(RAIZ, "nucleo", "tests", "pki", "xml", "venda_da_loja_sem_protocolo.xml")
@@ -218,9 +221,10 @@ def main():
                         " 'rolamentorodatraseira32206', '84822010', '', '5102', 'PC', 0, '00', '01', 1000, 5000,"
                         f" 'conflito_gtin_fornecedor', '[\"{rolamento}\",\"{pastilha}\"]', 'pendente', '2026-11-12T00:00:00Z');")
         por_fora(pasta, pendencia + " UPDATE produto SET ativo = 0 WHERE nome = 'Pastilha de freio';")
-        r = nav.Rustinho(pasta, "TelaPecas", {"abrirPendenciasXml": True}, fotos, "5-6-pendencias", casa)
+        r = nav.Rustinho(pasta, "TelaPecas", {}, fotos, "5-6-pendencias", casa)
         try:
             r.entrar("Bia")
+            ok("5: tocar na pílula das pendências, em Peças", esperar_ate(lambda: any(re.fullmatch(r"\d+ pendências? XML", t) for _, _, t in r.textos()), 10) and clicar_obj(r, "botaoPendenciasXml"), r.foto("-faixa"))
             # 5: a faixa de Peças abre o assistente (porta única, D22), sem a senha: a aba da janelinha acabou.
             abriu = esperar_ate(lambda: pagina_do_assistente(r) == "triagem" and not r.tem("Separando os itens"), 15)
             f = r.foto("-1")
@@ -229,7 +233,7 @@ def main():
             ok("5: a faixa abre o assistente, e não a janelinha da importação",
                not r.tem("Importar cadastros por XML") and linha_do_despejo(r, "GEO:abaPendencias:") is None, f)
             # 6: o conflito (o GTIN aponta o rolamento; o FAG-32206, a Pastilha desativada) vira uma escolha.
-            ok("6: o conflito aparece como 1 escolha", r.tem("1 precisa da sua escolha"), f)
+            ok("6: o conflito aparece como 1 escolha", monte(r.textos(), "Escolhas", 1, "precisa da sua escolha"), f)
             clicar_obj(r, "botaoComecarEscolhas")
             na_escolha = esperar_ate(lambda: pagina_do_assistente(r) == "escolhas", 6)
             f = r.foto("-2")

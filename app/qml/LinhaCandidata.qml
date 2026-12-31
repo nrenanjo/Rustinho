@@ -17,8 +17,9 @@ LinhaBase {
         textFormat: Text.PlainText
         color: linhaCandidata.corDoTexto
         font: Tema.letra.corpo
-        elide: Text.ElideRight
-        Layout.preferredWidth: 90
+        // O código automático só muda no fim: cortar no meio deixa o número à vista.
+        elide: Text.ElideMiddle
+        Layout.preferredWidth: 110
     }
     ColumnLayout {
         spacing: 2

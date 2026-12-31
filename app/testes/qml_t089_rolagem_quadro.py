@@ -53,6 +53,40 @@ TestCase {
     ListView { id: linhas; width: 400; height: 100; model: 60; delegate: Item { width: 400; height: 40 } }
 
     Movimento { id: mov }
+    QtObject { id: medidor; property bool medirMovimento: true }
+
+    function test_c4_retorno_sem_alvo_data() {
+        return ["area", "item", "indice"].map(tag => ({tag:tag}))
+    }
+    function test_c4_retorno_sem_alvo(caso) {
+        const resultados = []
+        function solicitar(rotulo) {
+            const fim = interrompido => resultados.push([rotulo, interrompido])
+            if (caso.tag === "area")
+                mov.rolarSuave(null, 0, {aoTerminar:fim})
+            else if (caso.tag === "item")
+                mov.rolarAteItem(area, null, 0, fim)
+            else
+                mov.rolarAteIndice(null, -1, 0, fim)
+        }
+        solicitar("cancelado")
+        mov.cancelar(true)
+        solicitar("substituído")
+        solicitar("válido")
+        compare(resultados.length, 0)
+        tryVerify(() => resultados.length > 0)
+        wait(0)
+        compare(resultados, [["válido", false]])
+    }
+    function test_c4_medicao_registrada() {
+        verify(ServicosDaTela.registrar(medidor))
+        try {
+            mov._log("medicao_c4", 10, {})
+        } finally {
+            ServicosDaTela.desregistrar(medidor)
+        }
+        mov._log("medicao_c4_sem_servico", 10, {})
+    }
     // Os quadros que a janela deu enquanto a rolagem andava: o computador ocupado dá menos quadros, e a rolagem também.
     FrameAnimation { id: quadros; running: mov.ativo && mov.porQuadro; property int vistos: 0; onTriggered: ++vistos }
     // E as marcas de um relógio igual ao do programa, no mesmo tempo.
@@ -251,8 +285,10 @@ def main():
         shutil.copy(os.path.join(RAIZ, "app/base", "Tema.qml"), os.path.join(mod, "Tema.qml"))
         shutil.copy(os.path.join(RAIZ, "app/base", "Paleta019.qml"), os.path.join(mod, "Paleta019.qml"))
         shutil.copy(os.path.join(RAIZ, "app/qml", "Movimento.qml"), os.path.join(mod, "Movimento.qml"))
+        shutil.copy(os.path.join(RAIZ, "app/base", "ServicosDaTela.qml"), mod)
         with open(os.path.join(mod, "qmldir"), "w", encoding="utf-8") as f:
             f.write("module rustinho\nsingleton Tema 1.0 Tema.qml\nPaleta019 1.0 Paleta019.qml\nMovimento 1.0 Movimento.qml\n")
+            f.write("singleton ServicosDaTela 1.0 ServicosDaTela.qml\n")
         arquivo = os.path.join(pasta, "tst_t089.qml")
         with open(arquivo, "w", encoding="utf-8") as f:
             f.write(TESTE.replace("__EXPR_API__", expressao_api()))
@@ -263,6 +299,10 @@ def main():
         )
         print(r.stdout + r.stderr)
         codigo = r.returncode
+        medidas = [l for l in (r.stdout + r.stderr).splitlines() if "MOV:" in l and "medicao_c4" in l]
+        if len(medidas) != 1 or '"fase":"medicao_c4"' not in medidas[0]:
+            print("Esperava uma medição apenas com o serviço registrado. Recebi", medidas)
+            codigo = 1
     finally:
         shutil.rmtree(pasta, ignore_errors=True)
     print("RESULTADO:", "APROVADO" if codigo == 0 else "REPROVADO")

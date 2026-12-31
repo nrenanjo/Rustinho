@@ -85,7 +85,7 @@ def main():
     for tema in ("dely", "cerejeira"):
         fundo = cor_do_tema(tema, "fundo")
         destaque = cor_do_tema(tema, "azulEscuro")
-        verde_escuro = cor_do_tema(tema, "verdeEscuro")
+        tinta = cor_do_tema(tema, "tinta")
         for nome_cartao in ("pergaminho", "azul", "verde", "cartao", "cartaoDestaque"):
             cartao = cor_do_tema(tema, nome_cartao)
             if funcao == "vela":
@@ -95,7 +95,7 @@ def main():
                 cor_trilho = misturar(cima, a, cartao)
             c1 = contraste(cor_trilho, cartao)
             ok(f"C1 {tema}/{nome_cartao}: trilho vazio {c1:.2f}:1 do cartão (≥ 1,2)", c1 >= 1.2, f"{funcao}({alfa})")
-            for cor_barra in (destaque, verde_escuro):
+            for cor_barra in (destaque, tinta):
                 c2 = contraste(misturar(cor_barra, opacidade, cor_trilho), cartao)
                 ok(f"C2 {tema}/{nome_cartao} {cor_barra}: barra cheia {c2:.2f}:1 do cartão (≥ 3)", c2 >= 3)
 
@@ -107,7 +107,10 @@ def main():
     ok("C3 PilulaInicio019", "Sombra { jeito: Tema.sombraLeve }" in pilula
        and re.findall(r"border\.width: *(\w+)", pilula) == ["0"])
     resumo = ler("SecaoResumo.qml")
-    ok("C3 contas", re.search(r"delegate: SuperficieCartao \{\s*id: conta\b", resumo))
+    # P149 reúne os quatro valores no mesmo cartão, cada um em uma linha.
+    ok("C3 contas", re.search(r'Faixa \{\s*id: atencaoResumo\s*titulo: "Atenção"', resumo)
+       and re.search(r"delegate: LinhaBase \{\s*id: conta\b", resumo)
+       and "border.width:" not in resumo)
     base = ler("SuperficieCartao.qml")
     ok("C3 base", "border.width: 0" in base and "Tema.sombraCartao" in base)
     ok("C4 sem exceção no Painel", "cartoesComContorno" not in ler("TelaPainel.qml"))

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
+use crate::dados::protecao::sincronizar_pasta;
 use crate::erro::{Erro, Resultado};
 
 /// A pasta, dentro da pasta de dados, onde ficam as lojas guardadas.
@@ -58,15 +59,6 @@ fn erro_io(o_que: &str, e: std::io::Error) -> Erro {
         "Não deu para guardar os dados da loja antiga ({o_que}); nada foi mudado. Tente de novo; se continuar, chame o \
          suporte."
     ))
-}
-
-fn sincronizar_pasta(pasta: &Path) {
-    #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(pasta) {
-        let _ = d.sync_all();
-    }
-    #[cfg(not(unix))]
-    let _ = pasta;
 }
 
 /// Os arquivos que acompanham o banco `nome` na `pasta`: ele mesmo e todo arquivo `nome-…` ou `nome.…`, menos a

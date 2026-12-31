@@ -38,7 +38,7 @@ pub(super) const PROTOCOLO_DIFERENTE: &str =
 /// outro antes de entregar ou aplicar qualquer coisa (veja `loja`).
 /// "classes-v1" (passo 5.2): veja [`RECURSO_CLASSES`].
 /// "saidas_com_efeito" (017): veja [`RECURSO_SAIDAS`].
-pub const RECURSOS: &[&str] = &["pendencias-v1", crate::loja::RECURSO, RECURSO_CLASSES, RECURSO_SAIDAS];
+pub const RECURSOS: &[&str] = &[RECURSO_PENDENCIAS, crate::loja::RECURSO, RECURSO_CLASSES, RECURSO_SAIDAS];
 /// 017 (T009; desenho v2 §1.3.5): neste computador, a saída de um gerente tem efeito. Um da versão anterior guarda a saída
 /// e a repassa, mas a pessoa ainda entra nele como gerente: a lista de computadores pede para atualizá-lo. Só informa: a
 /// troca de dados não muda.
@@ -58,10 +58,14 @@ pub const RECURSO_PENDENCIAS: &str = "pendencias-v1";
 /// continua guardado e vai inteiro depois que todos forem atualizados.
 pub const RECURSO_CLASSES: &str = "classes-v1";
 
-/// O outro caixa troca com as mesmas classes (manda o recurso
-/// [`RECURSO_CLASSES`])?
-pub fn mesmas_classes(mensagem: &Value) -> bool {
-    mensagem["recursos"].as_array().is_some_and(|l| l.iter().any(|v| v.as_str() == Some(RECURSO_CLASSES)))
+/// Só se avança a numeração se o outro caixa também souber guardar uma
+/// alteração que não conseguiu aplicar, mesmo com a mesma estrutura.
+pub(super) fn recursos_da_troca(mensagem: &Value) -> bool {
+    mensagem["recursos"].as_array().is_some_and(|lista| recursos_obrigatorios(lista.iter().filter_map(Value::as_str)))
+}
+
+pub(super) fn recursos_obrigatorios<'a>(lista: impl Iterator<Item = &'a str> + Clone) -> bool {
+    [RECURSO_CLASSES, RECURSO_PENDENCIAS].iter().all(|r| lista.clone().any(|v| v == *r))
 }
 
 /// 0.9.20 (projeto de peças e preços, etapa B): o outro computador usa a mesma estrutura do banco que este? Sem isso não
@@ -111,6 +115,8 @@ pub const ESQUEMA_CAIXA_DA_LOJA: i64 = 37;
 pub const ESQUEMA_CORRETOR: i64 = 41;
 /// Estrutura que tem o uso das contas de operador (`conta_uso`, 0048, 0.9.20). Antes dela a tabela não existe.
 pub const ESQUEMA_USO_DAS_CONTAS: i64 = 48;
+/// O histórico de repasses de cheques desfeitos só existe a partir da estrutura 55.
+pub const ESQUEMA_REPASSE_DESFEITO: i64 = 55;
 /// Caixa que não informa a estrutura é de antes da 0.9.15: tratado como a
 /// 0.9.14 (estrutura 22).
 pub const ESQUEMA_LEGADO: i64 = 22;
@@ -126,6 +132,9 @@ pub const PREFIXO_RETIRADO: &str = "caixa_retirado:";
 /// C-M4 da R1 (0.9.19, etapa 3): o computador que emite numa série fiscal ("fiscal_estacao:<modelo>:<série>"). Vai
 /// para todos os caixas: dois computadores na mesma série dariam o mesmo número de nota.
 pub const PREFIXO_ESTACAO_FISCAL: &str = "fiscal_estacao:";
+
+/// Confirmações de último número independentes da posse da série.
+pub const PREFIXO_PISO_CONFIRMADO: &str = "fiscal_piso_confirmado:";
 
 /// Enquanto um backup é restaurado, a troca de dados espera (e vice-versa).
 pub(super) static TRAVA: RwLock<()> = RwLock::new(());

@@ -1,6 +1,6 @@
 //! Contratos entre o núcleo e as telas, parte 2 (R-11 / C-14): os CAMPOS que
 //! as telas de compra por XML, receber, pagar, devolução, ordem de serviço e
-//! Gerente › Códigos realmente leem. A lista de campos de cada tela foi tirada
+//! Assistente de XML › Duplicatas realmente leem. A lista de campos de cada tela foi tirada
 //! dos arquivos `app/qml` (`tela.compra.*`, `modelData.*`, `painel.*`...). Se
 //! um campo mudar de nome ou de tipo no núcleo, este teste falha antes de a
 //! tela quebrar. (O envelope e os fluxos de entrada, venda, backup e troca de
@@ -62,7 +62,7 @@ fn pessoa(s: &mut Servico, papel: &str, nome: &str) -> String {
     ok(s, "pessoa_salvar", f)["id"].as_str().unwrap().to_string()
 }
 
-const XML: &str = include_str!("nfe_exemplo.xml");
+const XML: &str = include_str!("pki/xml/r13_venda.xml");
 
 fn arquivo_xml(nome: &str) -> String {
     let p = std::env::temp_dir().join(format!("rustinho-contrato-{nome}-{}.xml", std::process::id()));
@@ -433,7 +433,7 @@ fn devolucao() {
     );
 }
 
-/// Campos que Gerente › Códigos (`TelaConfiguracoes`) lê de `codigos_situacao`,
+/// Campos que Assistente de XML › Duplicatas (`TelaDuplicatas`) lê de `codigos_situacao`,
 /// incluindo a lista de clientes e fornecedores esperando confirmação (PEND-07).
 #[test]
 fn gerente_codigos() {
@@ -444,9 +444,6 @@ fn gerente_codigos() {
         &c,
         &[
             ("bloqueio", "objeto|nada"),
-            ("distribuidor", "objeto|nada"),
-            ("restantes", "numero"),
-            ("cruzadas", "lista"),
             ("pendentes", "numero"),
             ("pendentesDeste", "numero"),
             ("pessoasPendentes", "numero"),
@@ -652,11 +649,9 @@ fn dre_gerencial() {
     let mut dados = filtro.clone();
     dados["linha"] = json!("fixas");
     let det = ok(&mut s, "dre_detalhe", dados);
-    tem(
-        "dre_detalhe",
-        &det,
-        &[("nome", "texto"), ("total", "texto"), ("quantidade", "numero"), ("itens", "lista"), ("cortado", "sim/nao")],
-    );
+    tem("dre_detalhe", &det, &[("nome", "texto"), ("total", "texto"), ("quantidade", "numero"), ("itens", "lista")]);
+    // A lista vem inteira, sem corte.
+    assert_eq!(det["quantidade"].as_u64(), Some(det["itens"].as_array().unwrap().len() as u64));
     tem(
         "dre_detalhe.itens",
         &det["itens"][0],

@@ -12,7 +12,9 @@
 
 use std::path::{Path, PathBuf};
 
-const FORMAS: &[&str] = &["Api.chamar(\"", "Api.chamarDemorado(\"", "chamarGerente(\"", "chamarGerenteDemorado(\""];
+const SOLICITAR: &str = "senhaGerenteDaAcao.solicitar(\"";
+const FORMAS: &[&str] =
+    &["Api.chamar(\"", "Api.chamarDemorado(\"", "chamarGerente(\"", "chamarGerenteDemorado(\"", SOLICITAR];
 
 fn raiz() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf()
@@ -96,11 +98,17 @@ fn segundo_argumento(resto: &str) -> String {
 fn chamadas_extraidas_de_todas_as_formas() {
     let t = "Api.chamar(\"a_x\", {})\nAPI\njanela.chamarGerente(\"b_y\", d, f)\n\
              Api.chamarDemorado(\"c_z\", {}, \"t\", f)\n tela.janela.chamarGerenteDemorado(\"d_w\", {}, \"t\", f)";
-    let nomes: Vec<String> = chamadas(t).into_iter().map(|(_, n, _)| n).collect();
-    for n in ["a_x", "b_y", "c_z", "d_w"] {
+    let t = format!(
+        r#"{t}
+        senhaGerenteDaAcao.solicitar("e_v", dados, texto, pronto)
+        outra.solicitar("nao_e_comando", dados)
+        outra_senhaGerenteDaAcao.solicitar("tambem_nao", dados)"#
+    );
+    let nomes: Vec<String> = chamadas(&t).into_iter().map(|(_, n, _)| n).collect();
+    for n in ["a_x", "b_y", "c_z", "d_w", "e_v"] {
         assert!(nomes.contains(&n.to_string()), "{n} não foi extraído: {nomes:?}");
     }
-    assert_eq!(nomes.len(), 4, "nenhuma chamada contada duas vezes: {nomes:?}");
+    assert_eq!(nomes.len(), 5, "nenhuma chamada contada duas vezes: {nomes:?}");
 }
 
 /// C02 — toda chamada das telas, em qualquer forma, usa um comando que existe.
@@ -131,7 +139,7 @@ fn toda_chamada_das_telas_usa_comando_que_existe() {
 fn chamadas_com_senha_do_gerente_na_forma_certa() {
     let mut erradas = Vec::new();
     for (arq, texto) in arquivos_qml() {
-        for forma in ["chamarGerente(\"", "chamarGerenteDemorado(\""] {
+        for forma in ["chamarGerente(\"", "chamarGerenteDemorado(\"", SOLICITAR] {
             let mut inicio = 0;
             while let Some(i) = texto[inicio..].find(forma) {
                 let pos = inicio + i;
@@ -164,6 +172,76 @@ fn chamadas_com_senha_do_gerente_na_forma_certa() {
     assert!(erradas.is_empty(), "chamadas com a senha do gerente na forma errada: {erradas:#?}");
 }
 
+/// Separa os nomes e operadores do trecho QML. Ignora comentários e o texto entre aspas.
+fn tokens_do_pedido(mut s: &str) -> Vec<&str> {
+    let mut partes = Vec::new();
+    while let Some(c) = s.chars().next() {
+        if c.is_whitespace() {
+            s = s.trim_start();
+        } else if s.starts_with("//") {
+            s = s.split_once('\n').map_or("", |(_, resto)| resto);
+        } else if s.starts_with("/*") {
+            s = s.split_once("*/").map_or("", |(_, resto)| resto);
+        } else if matches!(c, '"' | '\'') {
+            let mut chars = s[1..].chars();
+            while let Some(t) = chars.next() {
+                if t == c {
+                    break;
+                }
+                if t == '\\' {
+                    chars.next();
+                }
+            }
+            partes.push("literal");
+            s = chars.as_str();
+        } else {
+            let nome = |t: char| t.is_alphanumeric() || matches!(t, '_' | '$');
+            let n = if nome(c) { s.find(|t| !nome(t)).unwrap_or(s.len()) } else { c.len_utf8() };
+            partes.push(&s[..n]);
+            s = &s[n..];
+        }
+    }
+    partes
+}
+
+/// Em Configurações o comando só é enviado depois que o gerente confirma.
+fn solicita_em_tarefa(texto: &str) -> bool {
+    let Some((_, trecho)) = texto.split_once("id: senhaGerenteDaAcao") else { return false };
+    let partes = tokens_do_pedido(trecho);
+    let Some(inicio) = partes.windows(4).position(|t| t == ["function", "confirmar", "(", ")"]) else { return false };
+    let (pedido, trecho) = partes.split_at(inicio);
+    let Some(fim) = trecho.windows(2).position(|t| t == ["onClosed", ":"]) else { return false };
+    let confirmacao = &trecho[..fim];
+    let envio = ["Api", ".", "chamarDemorado", "(", "comandoPedido", ",", "dadosPedido", ",", "textoPedido", ","];
+    let permitidas = |tokens: &[&str], nomes: &[&str]| {
+        tokens.iter().enumerate().filter(|(_, t)| **t == "Api").all(|(i, _)| {
+            tokens.get(i + 1) == Some(&".")
+                && tokens.get(i + 2).is_some_and(|n| nomes.contains(n))
+                && tokens.get(i + 3) == Some(&"(")
+        })
+    };
+    pedido.windows(5).any(|t| t == ["senhaGerenteDaAcao", ".", "comando", "=", "comando"])
+        && permitidas(pedido, &["comChave"])
+        && confirmacao.windows(4).any(|t| t == ["const", "comandoPedido", "=", "comando"])
+        && permitidas(confirmacao, &["comGerenteEscolhido", "gerentesParaEscolher", "chamarDemorado"])
+        && confirmacao.iter().filter(|t| **t == "chamarDemorado").count() == 1
+        && confirmacao.windows(envio.len()).any(|t| t == envio)
+}
+
+#[test]
+fn o_pedido_do_gerente_so_conta_se_a_confirmacao_usar_tarefa() {
+    let tela = std::fs::read_to_string(raiz().join("app/qml/TelaConfiguracoes.qml")).unwrap();
+    assert!(solicita_em_tarefa(&tela));
+    let envio = "Api.chamarDemorado(comandoPedido";
+    for chamada in ["Api.chamar (comandoPedido, dadosPedido)", "Api /* pedido */ . chamar\n(comandoPedido, {})"] {
+        let duplicada = tela.replacen(envio, &format!("{chamada}\n{envio}"), 1);
+        assert!(!solicita_em_tarefa(&duplicada), "Também despachou na janela: {chamada}");
+    }
+    assert!(!solicita_em_tarefa(&tela.replacen(envio, &format!("// {envio}"), 1)));
+    assert!(!solicita_em_tarefa(&tela.replace("Api.chamarDemorado(comandoPedido", "Api.chamar(comandoPedido")));
+    assert!(!solicita_em_tarefa(&tela.replace("const comandoPedido = comando", "const comandoPedido = outro")));
+}
+
 /// T012/T013 (DT-P4-30, N-16): os comandos que abrem a identidade deste computador
 /// (um Argon2 e o cofre de senhas do sistema, até alguns segundos) ou que esperam
 /// a rede só são chamados pelas telas pelo caminho demorado (numa tarefa à parte,
@@ -181,19 +259,25 @@ fn identidade_do_caixa_so_pelo_caminho_demorado() {
         "configurar_inicio",
     ];
     let mut na_linha_da_janela = Vec::new();
-    let mut demoradas = 0;
+    let mut demoradas = std::collections::BTreeSet::new();
     for (arq, texto) in arquivos_qml() {
         for (forma, nome, linha) in chamadas(&texto) {
             if !ABREM_A_IDENTIDADE.contains(&nome.as_str()) {
                 continue;
             }
-            if forma.contains("Demorado") {
-                demoradas += 1;
+            // O `solicitar` serve só na tela cujo próprio diálogo manda o pedido pelo caminho demorado (a cópia do Android
+            // tem o dela). Que cada comando é chamado por alguma tela, quem prova é a do computador.
+            if forma.contains("Demorado") || forma == SOLICITAR && solicita_em_tarefa(&texto) {
+                if arq.starts_with("app/") {
+                    demoradas.insert(nome);
+                }
             } else {
                 na_linha_da_janela.push(format!("{arq}:{linha} {forma}…{nome}"));
             }
         }
     }
-    assert!(demoradas >= ABREM_A_IDENTIDADE.len(), "as telas chamam esses comandos? ({demoradas})");
+    for &nome in ABREM_A_IDENTIDADE {
+        assert!(demoradas.contains(nome), "faltou chamada demorada para {nome}");
+    }
     assert!(na_linha_da_janela.is_empty(), "abrem a identidade na linha da janela: {na_linha_da_janela:#?}");
 }

@@ -246,6 +246,46 @@ fn erro_campo(e: Erro) -> (Option<String>, String) {
     }
 }
 
+fn com01_venda_da_loja(em_lote: bool) {
+    let mut base = base();
+    let a = pend("v", "LOJA-1", "Peça da venda antiga")
+        .motivo("codigo_de_outra_peca")
+        .candidatos(&[&base.p])
+        .valor(4500)
+        .gravar(&base);
+    base.c()
+        .execute(
+            "UPDATE xml_pendencia_identificacao SET fornecedor_id = NULL, fornecedor_documento = '',
+            fornecedor_nome = 'Nota da própria loja', chave_nfe = '' WHERE id = ?1",
+            [&a],
+        )
+        .unwrap();
+    let id = if em_lote {
+        let mut p = pedido(base.c(), "escolhas");
+        p.novas.push(a);
+        aplicar(&mut base, &p).unwrap().pecas_criadas[0].clone()
+    } else {
+        let d = importar::ResolverPendencia { id: a, acao: "nova".into(), ..Default::default() };
+        importar::resolver_pendencia(base.c(), base.d(), &base.u, &d).unwrap().produto_id
+    };
+    let f = produtos::ficha(base.c(), &id).unwrap();
+    assert_eq!(f.custo, "");
+    assert_eq!(f.precos[0].preco, "45,00");
+    assert_eq!(f.precos[0].lucro, "");
+    assert!(!f.preco_aberto);
+    assert_eq!(conta(base.c(), "SELECT COUNT(*) FROM produto_fornecedor"), 0);
+}
+
+#[test]
+fn com01_preco_de_venda_na_resolucao_individual() {
+    com01_venda_da_loja(false);
+}
+
+#[test]
+fn com01_preco_de_venda_na_resolucao_em_lote() {
+    com01_venda_da_loja(true);
+}
+
 #[test]
 fn n11_pecas_novas_estoque_zero_custo_do_xml_e_preco_aberto_sem_custo() {
     let mut base = base();
@@ -630,7 +670,9 @@ fn n19_duplicidade_interna_volta_como_problema_de_linha() {
             aplicar(&mut base, &pp)
         };
         let (campo, msg) = erro_campo(r.err().unwrap_or_else(|| panic!("{nome}: a duplicidade foi aceita")));
-        assert_eq!(campo.as_deref(), Some("linha:b"), "{nome}");
+        // O foco continua na segunda. A primeira também precisa do aviso,
+        // inclusive quando os nomes foram editados e já não coincidem.
+        assert_eq!(campo, Some(format!("linhas:{}", json!(["b", "a"]))), "{nome}");
         assert!(msg.contains("parecem a mesma peça") && msg.contains("Já existe"), "{nome}: {msg}");
         assert_eq!(foto(base.c()), antes, "{nome}: nada gravado");
         // Desmarcar uma das duas deixa o lote passar.
@@ -1045,6 +1087,66 @@ fn t093_reativada_pelo_lote_a_compra_usa_o_fator_do_vinculo() {
     assert_eq!(conta(base.c(), "SELECT fator FROM compra_item WHERE id = 'ci-0'"), 12_000);
     crate::compras::estornar(base.c(), &d, &u, "cr-1", "Conferência de teste").unwrap();
     assert_eq!(crate::estoque::saldo(base.c(), &morta).unwrap(), 0, "o estorno retira as 24 peças");
+}
+
+#[test]
+fn com02_embalagem_segue_o_codigo_corrigido_no_assistente() {
+    use crate::compras::{atualizar, atualizar_para_lancar, ficha, CompraEntrada, ItemEntrada};
+    for gravar_antes in [false, true] {
+        let b = base();
+        let c = b.c();
+        c.execute(
+            "INSERT INTO compra (id, fornecedor_id, situacao, criado_em, dispositivo)
+             VALUES ('cr', ?1, 'rascunho', '2026-12-01T10:00:00Z', ?2)",
+            params![b.f, b.d()],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO compra_item (id, compra_id, ordem, codigo_fornecedor, descricao, quantidade, valor_produtos, acao)
+             VALUES ('ci', 'cr', 1, 'ERR-1', 'Bomba de agua', 2000, 12000, '')",
+            [],
+        ).unwrap();
+        let pedido = importar::ResolverPendencia {
+            id: pend("a", "ERR-1", "Bomba de agua").gravar(&b),
+            acao: "nova".into(),
+            nome: "Bomba de água".into(),
+            codigo_fornecedor: "CERTO-1".into(),
+            corrigir: true,
+            ..Default::default()
+        };
+        let pid = lote::resolver_uma(c, b.d(), &b.u, &pedido).unwrap().produto_id;
+        let aberta = ficha(c, "cr").unwrap();
+        let it = &aberta.itens[0];
+        assert_eq!(it.peca.as_ref().unwrap().id, pid);
+        assert_eq!(it.fator, "1");
+        let antiga = CompraEntrada {
+            id: "cr".into(),
+            fatores_editados: Some(Default::default()),
+            itens: vec![ItemEntrada {
+                id: it.id.clone(),
+                produto_id: pid.clone(),
+                acao: "ligar".into(),
+                fator: it.fator.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        if gravar_antes {
+            atualizar(c, &antiga).unwrap();
+        }
+        vincular_fornecedor(c, &b.f, "CERTO-1", &pid, 12000, JaLigado::PassarPecaEFator).unwrap();
+        assert_eq!(ficha(c, "cr").unwrap().itens[0].fator, "12");
+        atualizar_para_lancar(c, &antiga).unwrap();
+        crate::compras::lancar(c, b.d(), &b.u, "cr").unwrap();
+        assert_eq!(crate::estoque::saldo(c, &pid).unwrap(), 24_000);
+        assert_eq!(
+            conta(c, "SELECT fator FROM produto_fornecedor WHERE codigo_compacto = 'certo1' COLLATE NOCASE"),
+            12_000
+        );
+        assert!(dono_do_codigo(&b, "ERR-1").is_none());
+        crate::compras::estornar(c, b.d(), &b.u, "cr", "Conferência de teste").unwrap();
+        assert_eq!(crate::estoque::saldo(c, &pid).unwrap(), 0);
+    }
 }
 
 #[test]
@@ -2214,6 +2316,58 @@ fn n27_a_peca_ligada_cada_uso_de_antes_do_lote_nao_recusa() {
 }
 
 #[test]
+fn m4_resumo_do_proprio_lote_nao_e_uso_mas_escolha_em_andamento_e() {
+    for (caso, tipo, bloqueia) in [
+        ("resumo", "pendencias_xml", false),
+        ("escolha", "pendencias_xml", true),
+        ("outro lote", "pendencias_xml", true),
+        ("compra", "compra", true),
+        ("outro trabalho", "pendencias_xml", true),
+    ] {
+        let mut base = base();
+        let (id, pid, pendencia) = lote_de_uma_nova(&mut base, "NV-M4", "Junta de teste");
+        let chave = if caso == "outro lote" { "outro" } else { &id };
+        let mut estado = json!({
+            "pecasCriadas": [pid],
+            "lotesDaSessao": {(chave): {"pecas":[pid], "cadastradas":1}}
+        });
+        if caso == "escolha" {
+            estado["ligacoes"] = json!({"pendente":pid});
+        }
+        let original = estado.to_string();
+        inserir(
+            base.c(),
+            "trabalho",
+            &[
+                ("id", "assistente-teste"),
+                ("usuario_id", base.u.as_str()),
+                ("tipo", tipo),
+                ("estado_json", &original),
+                ("situacao", "aberto"),
+            ],
+        );
+        if caso == "outro trabalho" {
+            guardar_trabalho(&base, &pid, "abandonado");
+        }
+        let antes = foto(base.c());
+        let permite = lote::pode_desfazer(base.c(), &id).unwrap();
+        let resultado = desfazer(&mut base, &id);
+        assert_eq!(resultado.is_err(), bloqueia, "{caso}: {resultado:?}");
+        assert_eq!(permite, !bloqueia, "{caso}");
+        if bloqueia {
+            assert_eq!(foto(base.c()), antes, "{caso}");
+        } else {
+            assert_eq!(situacao(base.c(), &pendencia), "pendente");
+            let salvo: String = base
+                .c()
+                .query_row("SELECT estado_json FROM trabalho WHERE id = 'assistente-teste'", [], |l| l.get(0))
+                .unwrap();
+            assert_eq!(salvo, original);
+        }
+    }
+}
+
+#[test]
 fn n27_d6_o_trabalho_guardado_so_recusa_aberto_ou_abandonado() {
     // D-T033-guardado (revisão 19, D6): o trabalho aberto ou abandonado (o que volta pelos Rascunhos) recusa; o que
     // ficou sem conserto não volta para a tela e não prende a peça.
@@ -2472,7 +2626,7 @@ fn n28d_o_vinculo_nao_volta_para_a_dona_apagada_e_vai_para_a_raiz_da_juntada() {
         }),
         ("juntada", |b| {
             let r = peca(&b.b, &b.u, "Correia Erre");
-            produtos::juntar_cadastro(b.c(), b.d(), &b.u, &b.q, &r).unwrap();
+            produtos::juntar_cadastro(b.c(), &b.q, &r).unwrap();
             Some(r)
         }),
     ];
@@ -3135,7 +3289,7 @@ fn n28e_a_juntada_cuja_raiz_foi_apagada_solta_o_vinculo() {
     base.c().execute("INSERT INTO sync_par (dispositivo, nome, endereco) VALUES ('outro', 'Caixa 2', '')", []).unwrap();
     produtos::apagar(base.c(), base.d(), &base.u, &r).unwrap();
     assert!(produtos::apagada(base.c(), &r).unwrap(), "a R ficou apagada");
-    produtos::juntar_cadastro(base.c(), base.d(), &base.u, &base.q, &r).unwrap();
+    produtos::juntar_cadastro(base.c(), &base.q, &r).unwrap();
     desfazer(&mut base, &lote_id).unwrap();
     assert_eq!(dono_do_codigo(&base, "CF-28"), None, "o código não volta para a raiz apagada");
 }
@@ -3172,6 +3326,33 @@ fn nao_gerente_na_triagem(c: &Connection) -> i64 {
 }
 
 #[test]
+fn respostas_dono_disputa_no_mesmo_aviso_das_diferencas() {
+    let base = base();
+    disputa(&base, "DS-1");
+    pend("d", "DS-1", "Disputada").gravar(&base);
+    let avisos = crate::avisos::do_dia(base.c()).unwrap();
+    let a = avisos.iter().find(|a| a.id == "conflitos").unwrap();
+    assert!(a.frase.contains("1 item de XML"), "{}", a.frase);
+    assert_eq!(a.botoes[0].vista, "diferencas");
+    assert_eq!(avisos.iter().filter(|a| a.frase.contains("item de XML")).count(), 1);
+}
+
+#[test]
+fn respostas_dono_codigos_a_definir_e_confirmar() {
+    let base = base();
+    base.c().execute("UPDATE produto SET codigo='' WHERE id=?1", [&base.p]).unwrap();
+    base.c().execute("UPDATE pessoa SET codigo_validado=0 WHERE id=?1", [&base.f]).unwrap();
+    let a = aviso_do_dia(base.c(), "codigos_pendentes").unwrap();
+    assert_eq!(a.botoes[0].secao, "duplicatas");
+    assert!(a.frase.contains("definir") && a.frase.contains("confirmar"), "{}", a.frase);
+    let bia = usuarios::criar(base.c(), base.d(), "Bia", "1111", true).unwrap();
+    let mut s = crate::Servico::com_banco_para_teste(base.b);
+    ok(&mut s, "entrar", json!({"id":bia.id, "senha":"1111"}));
+    let lista = ok(&mut s, "avisos_do_dia", json!({}));
+    assert!(lista.as_array().unwrap().iter().all(|a| a["id"] != "codigos_pendentes"));
+}
+
+#[test]
 fn n44_n33_contagem_unica_sem_as_disputas() {
     // R1.33, D24, P-23 (M-47b): o aviso, o selo do menu e a triagem contam o mesmo número, sem as disputas
     // (que só aparecem na `conflitos`) nem as descartadas; `pecas.disputa` responde pelas disputas.
@@ -3189,7 +3370,7 @@ fn n44_n33_contagem_unica_sem_as_disputas() {
     assert_eq!(a.texto, "1 item de XML espera virar peça.");
     let r = crate::requisitos::conferir(base.c(), crate::requisitos::PECAS_DISPUTA).unwrap();
     assert!(!r.satisfeito);
-    assert_eq!(r.falta, "1 item de XML espera o gerente escolher a peça em Diferenças entre caixas.");
+    assert_eq!(r.falta, "Escolha a peça de 1 item de XML em Duplicatas.");
 
     // O caminho rápido: sem conflito aberto do código do fornecedor, nenhuma pendente está em disputa.
     base.c().execute("UPDATE sync_conflito SET resolvido_em = '2026-12-11T10:00:00Z'", []).unwrap();
@@ -3213,7 +3394,7 @@ fn n33_disputas_no_plural() {
     assert!(aviso_do_dia(base.c(), "xml_pendencias").is_none(), "só disputas: o aviso do assistente não aparece");
     assert_eq!(selo_de_pecas(&base), 0);
     let r = crate::requisitos::conferir(base.c(), crate::requisitos::PECAS_DISPUTA).unwrap();
-    assert_eq!(r.falta, "2 itens de XML esperam o gerente escolher a peça em Diferenças entre caixas.");
+    assert_eq!(r.falta, "Escolha as peças de 2 itens de XML em Duplicatas.");
 }
 
 #[test]
@@ -3339,6 +3520,7 @@ fn n34_compras_destravadas_prontas_e_coluna_efetiva() {
     };
     assert_eq!(pendentes(&base, "cr-1"), 1);
     assert_eq!(crate::compras::itens_sem_decisao_efetivos(base.c(), "cr-1").unwrap(), 1);
+    assert!(crate::compras::rascunhos_com_item_sem_decisao(base.c()).unwrap().contains("cr-1"));
     assert!(prontas(&base, 50).is_empty());
     let r = {
         let pp = pedido(base.c(), "novas");
@@ -3349,6 +3531,7 @@ fn n34_compras_destravadas_prontas_e_coluna_efetiva() {
     assert_eq!(conta(base.c(), "SELECT COUNT(*) FROM compra_item WHERE compra_id = 'cr-1' AND acao = ''"), 1);
     assert_eq!(pendentes(&base, "cr-1"), 0, "a coluna é a do estado efetivo");
     assert_eq!(crate::compras::itens_sem_decisao_efetivos(base.c(), "cr-1").unwrap(), 0);
+    assert!(!crate::compras::rascunhos_com_item_sem_decisao(base.c()).unwrap().contains("cr-1"));
     assert_eq!(pendentes(&base, "nr-0"), 1);
     // O filtro vem antes do limite: as travadas, mais novas, não tomam o lugar da pronta.
     assert_eq!(prontas(&base, 1), vec!["cr-1".to_string()]);
@@ -3702,6 +3885,60 @@ fn n44c_disputa_com_fornecedor_gravado_e_sem_o_codigo_compacto() {
     pend("e", "EE-1", "Sem conflito").gravar(&base);
     base.c().execute("UPDATE xml_pendencia_identificacao SET codigo_compacto = ''", []).unwrap();
     assert_eq!(contar_em_disputa(base.c()).unwrap(), 1);
+}
+
+#[test]
+fn tel25_conferir_o_destino_da_peca_antes_de_desfazer() {
+    use serde_json::json;
+    let mut s = crate::Servico::em_memoria().unwrap();
+    let fid = loja_pelo_comando(&mut s, &ean("789100000477"));
+    pend("n", "NV-25", "Peça nova").gtin(&ean("789100000111")).gravar_em(&s.banco_para_teste().conn, &fid);
+    let imp = impressao_de(&mut s);
+    let feito = ok(&mut s, "xml_lote_aplicar", json!({"tipo":"novas","impressao":imp}));
+    assert_eq!(feito["criadas"], 1, "{feito}");
+    let lote = &feito["loteId"];
+    let pedido = json!({"lote":lote,"preverDesfazer":true});
+    let previa = ok(&mut s, "xml_lote_itens", pedido.clone());
+    assert_eq!(previa["desativarCriadas"], false);
+    assert_eq!(previa["itens"][0]["acao"], "criar");
+    // A lista de pares está vazia, mas já há registro vindo de outro caixa.
+    let c = &s.banco_para_teste().conn;
+    assert_eq!(conta(c, "SELECT COUNT(*) FROM sync_par"), 0);
+    assert_eq!(
+        c.execute("UPDATE alteracao SET dispositivo='outro' WHERE rowid=(SELECT MIN(rowid) FROM alteracao)", [])
+            .unwrap(),
+        1
+    );
+    let errado = chamar(&mut s, "xml_lote_desfazer", json!({"lote":lote,"desativarCriadas":false}));
+    assert_eq!(errado["ok"], false, "{errado}");
+    assert_eq!(errado["campo"], "lote");
+    let agora = ok(&mut s, "xml_lote_itens", pedido);
+    assert_eq!(agora["desativarCriadas"], true);
+    assert_eq!(ok(&mut s, "xml_lote_itens", json!({"lote":lote})), agora["itens"]);
+    let volta = ok(&mut s, "xml_lote_desfazer", json!({"lote":lote,"desativarCriadas":true}));
+    assert_eq!(volta["pecasDesativadas"], 1);
+    assert_eq!(volta["pecasApagadas"], 0);
+}
+
+#[test]
+fn mor04_resolver_e_desfazer_pelos_comandos_da_tela() {
+    use serde_json::json;
+    let mut s = crate::Servico::em_memoria().unwrap();
+    let g = ean("789100000477");
+    let fid = loja_pelo_comando(&mut s, &g);
+    let c = &s.banco_para_teste().conn;
+    let p: String = c.query_row("SELECT id FROM produto WHERE nome='Rolamento Pe'", [], |r| r.get(0)).unwrap();
+    let a = pend("a", "CT-30", "Rolamento roda").gtin(&g).gravar_em(c, &fid);
+    pend("b", "BB-1", "Bucha").gravar_em(c, &fid);
+    assert_eq!(contar_para_assistente(c).unwrap(), 2);
+    let resposta = ok(&mut s, "xml_pendencia_resolver", json!({"id":a,"acao":"ligar","produtoId":p}));
+    assert_eq!(resposta["produtoId"], p);
+    assert_eq!(resposta["pendentes"], 1);
+    let lote = resposta["loteId"].as_str().unwrap();
+    assert!(!lote.is_empty());
+    let volta = ok(&mut s, "xml_lote_desfazer", json!({"lote":lote}));
+    assert_eq!(volta["pendencias"], 1);
+    assert_eq!(contar_para_assistente(&s.banco_para_teste().conn).unwrap(), 2);
 }
 
 #[test]

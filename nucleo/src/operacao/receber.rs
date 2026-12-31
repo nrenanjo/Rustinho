@@ -9,18 +9,19 @@
 //! Atraso: multa (uma vez) e juros por mês, configuráveis; sugeridos na tela
 //! e sempre editáveis por quem recebe.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::types::Value;
+use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use time::Duration;
 
 use crate::erro::{Erro, Resultado};
 use crate::tempo::{dias_entre, iso, ler_iso};
-use crate::{auditoria, caixa, config, fiscal, numeros, tempo, texto};
+use crate::{auditoria, caixa, config, fiscal, numeros, pessoas, tempo, texto};
 
 /// Operações sobre as parcelas do crediário, disponíveis também pelo caminho de Receber.
 pub use crate::crediario::{
-    avisos_venda, cancelar_conta, cancelar_da_venda, criar_da_venda, lancar, lancar_com_id, previa, situacao,
-    LancamentoEntrada, ParcelaPrevia, Situacao, MAX_PARCELAS,
+    avisos_venda, cancelar_conta, cancelar_da_venda, lancar, lancar_com_id, previa, situacao, LancamentoEntrada,
+    ParcelaPrevia, Situacao, MAX_PARCELAS,
 };
 
 // ---------------------------------------------------------------------------
@@ -162,19 +163,20 @@ pub fn painel(conn: &Connection, busca: &str) -> Resultado<Painel> {
         params![hoje, semana],
         |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?, l.get(3)?)),
     )?;
-    let filtro = texto::normalizar(busca);
-    let mut c = conn.prepare(
+    let mut valores = vec![Value::from(hoje.clone())];
+    let condicoes = pessoas::condicoes_da_busca(busca, &mut valores);
+    let mut c = conn.prepare(&format!(
         "SELECT p.id, p.nome, CASE WHEN p.celular <> '' THEN p.celular ELSE p.telefone END,
                 SUM(c.valor - c.pago), COALESCE(SUM(CASE WHEN c.vencimento < ?1 THEN c.valor - c.pago END), 0),
                 COUNT(*), MIN(c.vencimento)
            FROM conta_receber_saldo c JOIN pessoa p ON p.id = c.cliente_id
-          WHERE c.cancelado_em IS NULL AND c.valor > c.pago AND (?2 = '' OR p.busca LIKE '%' || ?2 || '%')
+          WHERE c.cancelado_em IS NULL AND c.valor > c.pago{condicoes}
           GROUP BY p.id
           ORDER BY MIN(c.vencimento), p.nome
-          LIMIT 500",
-    )?;
+          LIMIT 500"
+    ))?;
     let clientes = c
-        .query_map(params![hoje, filtro], |l| {
+        .query_map(params_from_iter(valores), |l| {
             let primeiro: String = l.get(6)?;
             Ok(Devedor {
                 cliente_id: l.get(0)?,
@@ -308,6 +310,7 @@ pub fn parcelas_da_venda(conn: &Connection, venda_id: &str) -> Resultado<Vec<Par
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecebimentoLinha {
+    pub origem: String,
     pub id: String,
     pub numero: i64,
     pub caixa: String,
@@ -319,7 +322,7 @@ pub struct RecebimentoLinha {
     pub usuario: String,
     pub estornado: bool,
     pub motivo_estorno: String,
-    /// A tela mostra o "Estornar": não estornado e não vindo de uma devolução (T070).
+    /// A tela só oferece estorno se não desfizer nem deixar sem cobertura uma devolução.
     pub estornavel: bool,
 }
 
@@ -366,7 +369,14 @@ pub fn cliente(conn: &Connection, cliente_id: &str, todas: bool) -> Resultado<Cl
     }
     let mut c = conn.prepare(
         "SELECT r.id, r.numero, r.caixa_nome, r.criado_em, r.forma, r.valor, r.juros, r.desconto, COALESCE(u.nome, ''),
-                r.estornado_em IS NOT NULL, r.motivo_estorno
+                r.estornado_em IS NOT NULL, r.motivo_estorno,
+                (SELECT group_concat(origem, ', ') FROM (
+                    SELECT CASE WHEN v.id IS NULL THEN 'Dívida lançada'
+                                ELSE v.numero || ' · ' || v.caixa_nome END AS origem
+                      FROM recebimento_parcela rp JOIN conta_receber cr ON cr.id = rp.conta_id
+                      LEFT JOIN venda v ON v.id = cr.venda_id
+                     WHERE rp.recebimento_id = r.id AND rp.valor <> 0
+                     GROUP BY v.id ORDER BY v.numero, v.caixa_nome))
            FROM recebimento r LEFT JOIN usuario u ON u.id = r.usuario_id
           WHERE r.cliente_id = ?1 ORDER BY r.criado_em DESC LIMIT 100",
     )?;
@@ -375,6 +385,7 @@ pub fn cliente(conn: &Connection, cliente_id: &str, todas: bool) -> Resultado<Cl
             let forma: String = l.get(4)?;
             let estornado: bool = l.get(9)?;
             Ok(RecebimentoLinha {
+                origem: l.get::<_, Option<String>>(11)?.unwrap_or_default(),
                 id: l.get(0)?,
                 numero: l.get(1)?,
                 caixa: l.get(2)?,
@@ -392,6 +403,9 @@ pub fn cliente(conn: &Connection, cliente_id: &str, todas: bool) -> Resultado<Cl
         .collect::<Result<Vec<_>, _>>()?;
     let mut recebimentos = recebimentos;
     for r in &mut recebimentos {
+        if r.estornavel && crate::devolucoes::estorno_descobre_devolucao(conn, &r.id)? {
+            r.estornavel = false;
+        }
         r.quando = conn
             .query_row("SELECT strftime('%d/%m/%Y %H:%M', ?1, 'localtime')", [&r.quando], |l| {
                 l.get::<_, Option<String>>(0)
@@ -441,10 +455,24 @@ pub struct ReceberEntrada {
     /// Juros (vazio = o sugerido).
     pub juros: String,
     pub desconto: String,
+    /// Em pagamento parcial com porcentagem, "saldo" ou "parte".
+    pub base_desconto: String,
+    pub total_conferido: Option<String>,
+    pub desconto_conferido: Option<String>,
+    pub abates_conferidos: Option<Vec<AbateConferido>>,
+    pub juros_conferidos: Option<Vec<String>>,
     pub forma: String,
     pub observacoes: String,
     /// Forma "cheque": os dados dos cheques.
     pub cheques: crate::cheques::ChequesEntrada,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AbateConferido {
+    pub conta_id: String,
+    pub valor: String,
+    pub resta: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -464,6 +492,7 @@ pub struct Abate {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReceberCalculo {
+    pub escolher_base: bool,
     pub saldo: String,
     pub juros_sugerido: String,
     pub juros: String,
@@ -488,7 +517,6 @@ pub struct ReceberCalculo {
     pub v_troco: i64,
     /// R2: as parcelas escolhidas com multa ou juros: este recebimento os acerta (cobrados ou dispensados no
     /// campo dos juros), também nas que o valor não chega a abater.
-    #[serde(skip)]
     pub acertadas: Vec<String>,
 }
 
@@ -520,13 +548,33 @@ pub fn calcular(conn: &Connection, e: &ReceberEntrada) -> Resultado<ReceberCalcu
             0
         }
     };
-    let desconto = match numeros::ler_dinheiro(&e.desconto) {
-        Ok(Some(v)) if v >= 0 => v,
-        Ok(Some(_)) => {
-            falhou(&mut falha, "desconto", "O desconto não pode ser negativo.".into());
-            0
+    let digitado = numeros::ler_dinheiro(&e.valor);
+    let mut escolher_base = false;
+    let desconto = match numeros::Desconto::ler(&e.desconto) {
+        Ok(d) => {
+            let integral = d.sobre(saldo);
+            match (d, &digitado) {
+                (numeros::Desconto::Percentual(p), Ok(Some(v)))
+                    if p > 0 && p < 10_000 && *v > 0 && *v >= juros && *v - juros < saldo - integral =>
+                {
+                    escolher_base = true;
+                    match e.base_desconto.as_str() {
+                        "saldo" => integral,
+                        "parte" => {
+                            // O principal quitado inclui o próprio desconto. Os juros são pagos por fora.
+                            let divisor = i128::from(10_000 - p);
+                            let abatimento = (i128::from(*v - juros) * i128::from(p) + divisor / 2) / divisor;
+                            numeros::saturar(abatimento).min(integral)
+                        }
+                        _ => {
+                            falhou(&mut falha, "baseDesconto", "Escolha sobre qual valor dar o desconto.".into());
+                            0
+                        }
+                    }
+                }
+                _ => integral,
+            }
         }
-        Ok(None) => 0,
         Err(m) => {
             falhou(&mut falha, "desconto", m);
             0
@@ -536,7 +584,7 @@ pub fn calcular(conn: &Connection, e: &ReceberEntrada) -> Resultado<ReceberCalcu
         falhou(&mut falha, "desconto", "O desconto é maior que a dívida.".into());
     }
     let total = numeros::soma([saldo, juros, -desconto])?.max(0);
-    let recebido = match numeros::ler_dinheiro(&e.valor) {
+    let recebido = match digitado {
         Ok(Some(v)) if v > 0 => v,
         Ok(Some(_)) => {
             falhou(&mut falha, "valor", "Digite quanto o cliente pagou.".into());
@@ -586,6 +634,7 @@ pub fn calcular(conn: &Connection, e: &ReceberEntrada) -> Resultado<ReceberCalcu
         crate::cheques::calcular_cheques(conn, if e.forma == "cheque" { recebido.min(total) } else { 0 }, &e.cheques)?;
     let (campo, erro) = falha.map(|(c, m)| (c.to_string(), m)).unwrap_or_default();
     Ok(ReceberCalculo {
+        escolher_base,
         cheques,
         saldo: numeros::escrever_dinheiro(saldo),
         juros_sugerido: numeros::escrever_dinheiro(sugerido),
@@ -640,12 +689,62 @@ fn exigir_que_ainda_se_deve(conn: &Connection, venda_id: &str) -> Resultado<()> 
             }
             _ => {
                 "Uma devolução de uma compra deste cliente, feita em outro computador, ainda não entrou inteira aqui, e \
-                 ela pode mudar o que ele deve. O gerente vê o que fazer em Configurações › Caixas da loja, nas \
+                 ela pode mudar o que ele deve. O gerente vê o que fazer em Configurações › Simultaneidade › Caixas, nas \
                  pendências da troca de dados."
             }
         }));
     }
     Ok(())
+}
+
+/// Soma os limites dos itens na proporção do principal quitado em cada venda.
+/// Agrupar antes de dividir evita perder centavos entre parcelas da mesma venda.
+fn desconto_permitido(conn: &Connection, c: &ReceberCalculo) -> Resultado<bool> {
+    if c.v_recebido <= c.v_troco {
+        return Ok(false);
+    }
+    let mut vendas = std::collections::BTreeMap::<String, i128>::new();
+    let mut origem = conn.prepare_cached("SELECT venda_id FROM conta_receber WHERE id = ?1")?;
+    for a in &c.abates {
+        let Some(id) = origem.query_row([&a.conta_id], |l| l.get::<_, Option<String>>(0))? else {
+            return Ok(false); // Lançamento manual.
+        };
+        *vendas.entry(id).or_default() += i128::from(a.v_valor);
+    }
+    let mut itens = conn.prepare_cached(
+        "SELECT i.total - COALESCE((
+                    SELECT SUM(di.valor_item) FROM devolucao_item di JOIN devolucao d ON d.id=di.devolucao_id
+                     WHERE di.venda_item_id=i.id AND d.cancelado_em IS NULL
+                ), 0), i.produto_id, p.tipo, p.desconto_maximo
+           FROM venda_item i LEFT JOIN produto p ON p.id = i.produto_id WHERE i.venda_id = ?1",
+    )?;
+    let mut permitido = 0i128;
+    for (venda, quitado) in vendas {
+        let mut total = 0i128;
+        let mut soma = 0i128;
+        let mut linhas = itens.query([venda])?;
+        while let Some(l) = linhas.next()? {
+            let valor = i128::from(l.get::<_, i64>(0)?);
+            if valor == 0 {
+                continue;
+            }
+            let produto: Option<String> = l.get(1)?;
+            let tipo: Option<String> = l.get(2)?;
+            if valor < 0 || (produto.is_some() && tipo.is_none()) {
+                return Ok(false);
+            }
+            let servico = produto.is_none() || tipo.as_deref() == Some("servico");
+            let limite = config::desconto_do_item(conn, produto.as_deref().unwrap_or(""), servico, l.get(3)?)?;
+            total += valor;
+            soma += valor * i128::from(limite);
+        }
+        if total <= 0 || total > i128::from(i64::MAX) {
+            return Ok(false);
+        }
+        // Quociente e resto evitam multiplicar dois valores grandes pelo percentual.
+        permitido += (soma / total) * quitado + (soma % total) * quitado / total;
+    }
+    Ok(i128::from(c.v_desconto) * 10_000 <= permitido)
 }
 
 /// Lança o recebimento no caixa aberto deste computador.
@@ -664,6 +763,19 @@ pub fn receber(conn: &Connection, dispositivo: &str, usuario_id: &str, e: &Receb
     let c = calcular(conn, e)?;
     if !c.erro.is_empty() {
         return Err(Erro::campo(&c.campo, c.erro));
+    }
+    if e.total_conferido.as_ref().is_some_and(|t| *t != c.total)
+        || e.desconto_conferido.as_ref().is_some_and(|t| *t != c.desconto)
+        || e.juros_conferidos.as_ref().is_some_and(|ids| *ids != c.acertadas)
+        || e.abates_conferidos.as_ref().is_some_and(|antes| {
+            antes.len() != c.abates.len()
+                || antes
+                    .iter()
+                    .zip(&c.abates)
+                    .any(|(a, b)| a.conta_id != b.conta_id || a.valor != b.valor || a.resta != b.resta)
+        })
+    {
+        return Err(Erro::campo("totalConferido", "As parcelas ou os valores mudaram. Confira antes de confirmar."));
     }
     // R-05: só as parcelas que seriam baixadas contam; as outras seguem.
     for a in &c.abates {
@@ -781,6 +893,11 @@ pub fn estornar(conn: &Connection, dispositivo: &str, usuario_id: &str, id: &str
     if forma == "devolucao" {
         return Err(Erro::validacao(
             "Este abatimento veio de uma devolução. Para desfazê-lo, desfaça a devolução em Trocas e devoluções.",
+        ));
+    }
+    if crate::devolucoes::estorno_descobre_devolucao(conn, id)? {
+        return Err(Erro::validacao(
+            "Este recebimento já cobriu uma devolução. Confira e desfaça a devolução antes de estornar.",
         ));
     }
     let motivo = texto::limpar(motivo);
@@ -941,12 +1058,25 @@ mod comandos {
 
     fn receber_calcular(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: receber::ReceberEntrada = ler(dados)?;
-        Ok(json!(receber::calcular(p.conn, &d)?))
+        let c = receber::calcular(p.conn, &d)?;
+        let exige = c.erro.is_empty() && c.v_desconto > 0 && !p.gerente && !receber::desconto_permitido(p.conn, &c)?;
+        let mut resposta = json!(c);
+        resposta["exigeGerente"] = json!(exige);
+        Ok(resposta)
     }
 
     fn receber_baixar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: receber::ReceberEntrada = ler(dados)?;
+        // A confirmação vale só para este pedido. Liberar outras funções do gerente
+        // para o caixa não permite perdoar uma dívida.
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let autorizado = p.acesso.gerente_autorizou(&tx, p.gerente)?;
+        if !autorizado && !d.desconto.trim().is_empty() {
+            let c = receber::calcular(&tx, &d)?;
+            if c.erro.is_empty() && c.v_desconto > 0 && !receber::desconto_permitido(&tx, &c)? {
+                return Err(crate::erro::Erro::campo("gerente", "Para dar este desconto, peça a senha de um gerente."));
+            }
+        }
         let mut operacao = p.operacao.clone();
         if let Some(op) = operacao.as_mut() {
             crate::operacoes::reservar_recebimento(&tx, op)?;
@@ -959,8 +1089,9 @@ mod comandos {
     }
 
     fn recebimento_estornar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Estorno = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "recebimento_estornar", &dados)?;
+        let d: Estorno = ler(dados)?;
         receber::estornar(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -975,13 +1106,14 @@ mod comandos {
     }
 
     fn receber_lancar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let vencimentos = dados.get("vencimentosConferidos").cloned().map(ler::<Vec<String>>).transpose()?;
         let d: crediario::LancamentoEntrada = ler(dados)?;
         let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut operacao = p.operacao.clone();
         if let Some(op) = operacao.as_mut() {
             crate::operacoes::reservar_recebimento(&tx, op)?;
         }
-        let parcelas = crediario::lancar(&tx, p.disp, p.usuario_id, &d)?;
+        let parcelas = crediario::lancar_conferido(&tx, p.disp, p.usuario_id, &d, None, vencimentos.as_deref())?;
         if let Some(op) = operacao.as_mut() {
             op.documento_id = parcelas.first().cloned();
         }
@@ -992,8 +1124,9 @@ mod comandos {
     }
 
     fn conta_cancelar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
-        let d: Estorno = ler(dados)?;
         let tx = p.conn.transaction()?;
+        crate::recuperacao::confirmar_janelinha(&tx, p.disp, p.usuario_id, "conta_cancelar", &dados)?;
+        let d: Estorno = ler(dados)?;
         crediario::cancelar_conta(&tx, p.disp, p.usuario_id, &d.id, &d.motivo)?;
         let resposta = Value::Null;
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
@@ -1145,6 +1278,60 @@ mod testes {
         assert_eq!(juros_da(&b, &zé, &outra), "4,67");
     }
 
+    /// A lista de quem deve acha o código do cliente com ou sem hífen, ponto e barra, como a busca de clientes.
+    #[test]
+    fn quem_deve_e_achado_pelo_codigo_sem_os_sinais() {
+        let (b, u, zé) = loja_com_taxas("", "", "");
+        divida_vencida(&b, &u, &zé, "300", 0);
+        let mut outro = pessoas::ficha_nova(&b.conn, "cliente").unwrap();
+        outro.nome = "Transportadora Sul".into();
+        let outro = pessoas::salvar(&b.conn, &b.dispositivo, &u, &outro).unwrap();
+        divida_vencida(&b, &u, &outro, "100", 0);
+        let codigo = pessoas::ficha(&b.conn, &zé).unwrap().codigo;
+        assert!(codigo.ends_with("-0001"), "{codigo}");
+        let sem_hifen = codigo.replace('-', "");
+        let com_outros_sinais = codigo.replace('-', "/");
+        for termo in [&codigo, &sem_hifen, &sem_hifen.to_lowercase(), &com_outros_sinais, "zé oficina"] {
+            let achados: Vec<String> =
+                painel(&b.conn, termo).unwrap().clientes.into_iter().map(|x| x.cliente_id).collect();
+            assert_eq!(achados, [zé.as_str()], "{termo}");
+        }
+        assert_eq!(painel(&b.conn, "").unwrap().clientes.len(), 2);
+        assert!(painel(&b.conn, "C-9999").unwrap().clientes.is_empty());
+    }
+
+    #[test]
+    fn recibo_mostra_todas_as_vendas_uma_vez_cada() {
+        let (b, u, cliente_id) = loja_com_taxas("0", "0", "0");
+        let (c, d) = (&b.conn, &b.dispositivo);
+        let mut f = produtos::ficha_nova(c).unwrap();
+        f.nome = "Filtro".into();
+        f.custo = "15".into();
+        f.estoque_inicial = "2".into();
+        let produto_id = produtos::salvar(c, d, &u, &f).unwrap();
+        let e = VendaEntrada {
+            cliente_id: cliente_id.clone(),
+            itens: vec![ItemEntrada { produto_id, quantidade: "1".into(), ..Default::default() }],
+            tabela: 1,
+            pagamentos: vec![PagamentoEntrada { forma: "crediario".into(), valor: "30".into(), ..Default::default() }],
+            parcelas: 2,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            vendas::concluir(c, d, &u, &e).unwrap();
+        }
+        divida_vencida(&b, &u, &cliente_id, "10", 1);
+        let r = ReceberEntrada {
+            cliente_id: cliente_id.clone(),
+            valor: "70".into(),
+            forma: "pix".into(),
+            ..Default::default()
+        };
+        receber(c, d, &u, &r).unwrap();
+        let conta = cliente(c, &cliente_id, false).unwrap();
+        assert_eq!(conta.recebimentos[0].origem, "Dívida lançada, 1 · Caixa 1, 2 · Caixa 1");
+    }
+
     #[test]
     fn crediario_do_comeco_ao_fim() {
         let b = Banco::em_memoria().unwrap();
@@ -1190,7 +1377,7 @@ mod testes {
         assert_eq!(ficha.parcelas[0].valor, "100,00");
         assert_eq!(situacao(c, &zé).unwrap().em_aberto, "200,00");
 
-        // outra compra passa do limite: avisa, não impede
+        // Outra compra passa do limite. A prévia avisa e a conclusão exige autorização.
         e.pagamentos = vec![PagamentoEntrada { forma: "crediario".into(), valor: "300".into(), ..Default::default() }];
         e.parcelas = 3;
         let calc = vendas::calcular(c, &e).unwrap();

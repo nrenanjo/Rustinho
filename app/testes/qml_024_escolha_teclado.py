@@ -33,6 +33,7 @@ Item {
     readonly property var ufs: ["AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT", "PA", "PB", "PE", "PI",
                                 "PR", "RJ", "RN", "RO", "RR", "RS", "SC", "SE", "SP", "TO"]
     property int avisos: 0
+    EscolherUnidade { id: unidades; onEscolhida: palco.avisos++ }
     Selecao { id: periodo; width: 300; rotulo: "Período"; modelo: ["Hoje", "Esta semana", "Este mês", "Este ano"]; indice: 1; onEscolhido: palco.avisos++ }
     Selecao { id: estado; y: 100; width: 300; rotulo: "Estado"; modelo: palco.ufs; indice: 4 }
 
@@ -92,7 +93,11 @@ Item {
             tryVerify(() => !j.visible, 1000)
             compare(d.quem.indice, antes)
         }
-        function test_marcada() {
+        function test_marcada_data() {
+            return ["dely", "dely_noite", "cerejeira", "cerejeira_noite"].map(tag => ({tag}))
+        }
+        function test_marcada(d) {
+            Tema.tema = d.tag
             const j = abrir(periodo)
             const marcas = () => [0, 1, 2, 3].map(i => { const x = N.ax(cartao(j, i), -1); return x.marca ? x.fixa : "não se marca" })
             compare(marcas(), [false, true, false, false], "MARCADA")
@@ -101,12 +106,104 @@ Item {
             keyClick(Qt.Key_End)
             compare(marcas(), [false, true, false, false], "MARCADA com o foco em outra")
         }
-        function test_leitor_escolhe() {
+        function test_leitor_escolhe_data() { return test_marcada_data() }
+        function test_leitor_escolhe(d) {
+            Tema.tema = d.tag
             const j = abrir(periodo)
             N.ax(cartao(j, 2), 0)
             tryVerify(() => !j.visible, 1000, "a ação do leitor de tela não escolheu")
             compare(periodo.indice, 2)
             compare(palco.avisos, 1)
+        }
+        function test_unidade_marcada_data() {
+            const casos = []
+            for (const tema of ["dely", "dely_noite", "cerejeira", "cerejeira_noite"])
+                for (const troca of [false, true])
+                    casos.push({tag: tema + (troca ? "_substituta" : "_unidade"), tema, troca})
+            return casos
+        }
+        function test_unidade_recortada_data() {
+            const casos = []
+            for (const troca of [true, false])
+                for (const tecla of [Qt.Key_Return, Qt.Key_Enter])
+                    casos.push({tag:(troca ? "troca " : "unidade ")+tecla, troca, tecla})
+            return casos
+        }
+        function test_unidade_recortada(d) {
+            unidades.lista = ["UN", "KG", "CX"].concat(Array.from({length:80}, (_,i) => "U"+i))
+                .map(s => ({sigla:s, descricao:s, linha:1, fracionada:false}))
+            unidades.atual = "UN"
+            unidades.open()
+            tryCompare(unidades, "opened", true)
+            const j = d.troca ? findChild(unidades, "apagarUnidade") : unidades
+            try {
+                if (d.troca) {
+                    j.abrirCom("CX", 1)
+                    tryCompare(j, "opened", true)
+                    j.substituta = "UN"
+                }
+                const kg = findChild(j.contentItem, d.troca ? "substituta_KG" : "unidade_KG")
+                kg.forceActiveFocus(Qt.TabFocusReason)
+                assentar(palco, 0)
+                let lista = kg.parent
+                while (lista && !(lista instanceof Flickable)) lista = lista.parent
+                verify(!!lista)
+                lista.contentY = lista.contentHeight - lista.height
+                verify(kg.activeFocus && kg.mapToItem(lista,0,0).y < 0)
+                N.tecla(foco(), d.tecla, true, false)
+                if (d.troca) compare(j.substituta, "UN", "primeiro toque só revela")
+                repetir(d.tecla, 3)
+                N.tecla(foco(), d.tecla, false, false)
+                compare(palco.avisos, 0, "tecla presa não escolhe")
+                if (d.troca) compare(j.substituta, "UN")
+                verify(j.opened && kg.mapToItem(lista,0,0).y >= 0)
+                keyClick(d.tecla)
+                if (d.troca) compare(j.substituta, "KG")
+                else compare(palco.avisos, 1)
+            } finally {
+                j.close()
+                unidades.close()
+            }
+        }
+        function test_unidade_marcada(d) {
+            Tema.tema = d.tema
+            unidades.lista = ["UN", "KG", "CX"].map(s => ({sigla:s, descricao:s, linha:1, fracionada:s === "KG"}))
+            unidades.atual = "UN"
+            unidades.open()
+            tryCompare(unidades, "opened", true)
+            const j = d.troca ? findChild(unidades, "apagarUnidade") : unidades
+            try {
+                if (d.troca) {
+                    j.abrirCom("CX", 1)
+                    tryCompare(j, "opened", true)
+                    j.substituta = "UN"
+                }
+                assentar(palco, 0)
+                const item = s => findChild(j.contentItem, (d.troca ? "substituta_" : "unidade_") + s)
+                const marcas = () => ["UN", "KG"].map(s => {
+                    const x = N.ax(item(s), -1)
+                    verify(x.nome.startsWith(s + ", ") && x.press && !x.fora)
+                    return x.marca ? x.fixa : "não se marca"
+                })
+                compare(marcas(), [true, false], "seleção confirmada da unidade")
+                item("KG").forceActiveFocus(Qt.TabFocusReason)
+                compare(marcas(), [true, false], "mover o foco não escolhe")
+                N.ax(item("KG"), 0)
+                if (d.troca) {
+                    tryCompare(j, "substituta", "KG")
+                    compare(marcas(), [false, true])
+                    compare(palco.avisos, 0)
+                } else {
+                    tryCompare(j, "visible", false)
+                    compare(palco.avisos, 1)
+                }
+                compare(unidades.atual, "UN", "quem confirma é a ficha")
+            } finally {
+                j.close()
+                unidades.close()
+                tryCompare(unidades, "visible", false)
+                Tema.tema = "dely"
+            }
         }
         function test_tecla_presa_data() {
             return [{tag: "Return", tecla: Qt.Key_Return}, {tag: "Enter", tecla: Qt.Key_Enter}, {tag: "Espaço", tecla: Qt.Key_Space}]
@@ -158,7 +255,7 @@ def rodar_com_teclas(raiz, cena, casos):
     with tempfile.TemporaryDirectory(prefix="rustinho-024-teclas-") as pasta:
         qml_inicio019.compilar(Path(pasta), (AQUI / "inicio.cpp").read_text(encoding="utf-8"), qt)
         os.environ["RUSTINHO_QMLTESTRUNNER"] = str(Path(pasta) / "build/inicio")
-        return bancada.rodar(raiz, cena, casos=casos)
+        return max(bancada.rodar(raiz, cena, casos=casos, escala=e) for e in ("1", "1.5"))
 
 
 if __name__ == "__main__":

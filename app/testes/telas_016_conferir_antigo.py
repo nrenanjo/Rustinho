@@ -69,20 +69,22 @@ def main():
         try:
             r.entrar("Ana")
             ok("Início", r.esperar(lambda: r.tem_exato("Vender / Receber")))
-            ok("abriu os Rascunhos", t81.abrir_rascunhos(r))
+            ok("abriu os Rascunhos", r.abrir_rascunhos())
             ok("o carrinho aparece", r.esperar(lambda: r.tem_exato("Continuar"), 8), r.foto("-lista"))
             r.clicar("Continuar")
             ok("o carrinho reabriu", r.esperar(lambda: r.tem("Total a pagar"), 8), r.foto("-reaberto"))
             time.sleep(0.8)
             # Esvaziar e montar de novo não pode tirar a exigência (rev016-codigo-8 2.1).
-            linha = [p for p in r.textos() if p[2].startswith("R$ ") and "ou %" not in p[2]
-                     and 700 <= p[0] <= 860 and p[1] < 450]
-            ok("achou a linha do item", bool(linha), r.foto("-linha"))
-            if linha:
-                xdo("mousemove", str(int(linha[0][0] + 88)), str(int(linha[0][1])), "click", "1")
-            ok("o carrinho ficou vazio", r.esperar(lambda: not r.tem("Guardado às") and not r.tem("Rascunho retomado"), 8)
-               or r.esperar(lambda: consultar(pasta, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'venda' "
-                                                     "AND situacao = 'aberto'") == 0, 8), r.foto("-vazio"))
+            t = r.textos_para_clicar()
+            # A lixeira fica na altura do desconto do item, separado do desconto na venda.
+            alvo = [(x + w - 42, dy) for x, y, w, h in base.geos_de(t, "listaDoCarrinho")
+                    for dx, dy, s in t if s == "R$ ou %" and x < dx < x + w and y < dy < y + h]
+            ok("achou a linha do item", len(alvo) == 1, r.foto("-linha"))
+            if len(alvo) == 1:
+                xdo("mousemove", str(alvo[0][0]), str(alvo[0][1]), "click", "1")
+            ok("o carrinho ficou vazio", r.esperar(lambda: r.tem("Carrinho vazio") and not r.tem("Guardado às")
+               and not r.tem("Rascunho retomado") and consultar(pasta, "SELECT COUNT(*) FROM trabalho WHERE tipo = 'venda' "
+               "AND situacao = 'aberto'") == 0, 8), r.foto("-vazio"))
             time.sleep(1.0)
             xdo("type", "--delay", "30", codigo)
             xdo("key", "Return")

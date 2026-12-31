@@ -31,6 +31,7 @@ Painel {
     property var sumidos: []
     // O que ela deixou de fora: { qCompras: true }. Fica assim até ela mudar, também depois de ler de novo.
     property var fora: ({})
+    property bool incluirOutroDestinatario: false
     // 1 escolher, 2 ler, 3 prévia.
     property int passo: 1
     // A chave desta importação: repetida, o núcleo não cadastra duas vezes.
@@ -183,6 +184,8 @@ Painel {
         }
         temOQueGuardar: function () { return painel.temTrabalho }
         chaveOperacao: function () { return painel.chave }
+        onNaoGuardou: motivo => ServicosDaTela.avisar("Não foi possível guardar a importação nos Rascunhos. "
+                                                      + (motivo || "Ela continua nesta janelinha."), "erro", { assunto: "nao_guardou" })
     }
     // O que se escreve nas pendências é guardado quando a pessoa para um instante.
     Timer {
@@ -232,7 +235,28 @@ Painel {
     }
 
     // ---- Abrir, continuar e fechar ----
+    // Cada abertura autorizada tem a própria busca, separada dos arquivos e das decisões.
+    property var buscaDaVisita: null
+    Component {
+        id: memoriaDaImportacao
+        BuscasDaTela {
+            nomeDaTela: "busca/ImportarCadastros"
+            onBuscaReposta: if (painel.liberada && pendencias.passo === "lista") pendencias.ler()
+        }
+    }
+    function iniciarBusca() {
+        if (rascunho.desativadoId !== "" || !liberada || buscaDaVisita)
+            return
+        buscaDaVisita = memoriaDaImportacao.createObject(pendencias)
+        buscaDaVisita.iniciar()
+        buscaDaVisita.mostrar(pendencias.campoDeBusca, "pendencias", origem)
+    }
     function limpar() {
+        if (buscaDaVisita) {
+            buscaDaVisita.sair()
+            buscaDaVisita.destroy()
+            buscaDaVisita = null
+        }
         _vez++
         esperaParaGuardar.stop()
         aba = "cadastros"
@@ -259,7 +283,11 @@ Painel {
         faltaConferir = false
         chave = Api.novaChave()
     }
+    property var fornecedoresEscolhidos: ({})
+    EscolherFornecedorNota { id: escolhaFornecedor }
     function esquecerLeitura() {
+        fornecedoresEscolhidos = {}
+        incluirOutroDestinatario = false
         leitura = null
         previa = null
         linhas = []
@@ -276,6 +304,7 @@ Painel {
             open()
             // Sem a senha, nada da importação aparece e, desistindo, ela fecha sem ler nada.
             Qt.callLater(() => painel.exigirSenhaDaTela(() => {
+                painel.iniciarBusca()
                 pendencias.ler()
                 painel.focarNoPasso()
             }, () => painel.close()))
@@ -300,6 +329,7 @@ Painel {
             rascunho.fixarInicioDesativado()
             open()
             Qt.callLater(() => painel.exigirSenhaDaTela(() => {
+                painel.iniciarBusca()
                 const nela = painel.aba === "pendencias"
                 painel.faltaConferir = nela && painel.temArquivos
                 pendencias.ler(() => { if (nela) pendencias.focarSeNaoEscreve() })
@@ -530,6 +560,24 @@ Painel {
             previaRecusada(r, oQue, opcoes)
             return
         }
+        if (r.dados.fornecedoresConferir?.length) {
+            // O painel da prévia vai sair de cena enquanto se escolhe a
+            // ficha. Não devolver o foco a uma linha que ficou escondida.
+            contentItem.forceActiveFocus()
+            previa = null
+            const vez = _vez
+            escolhaFornecedor.conferir(r.dados.fornecedoresConferir, fornecedoresEscolhidos, fichas => {
+                if (vez !== painel._vez || !painel.opened || !painel.liberada)
+                    return
+                if (!fichas) {
+                    painel.irPara(1)
+                    return
+                }
+                painel.fornecedoresEscolhidos = fichas
+                painel.pedirPrevia(oQue, opcoes === null)
+            })
+            return
+        }
         // O cadastro pode ter mudado desde a primeira leitura: vale sempre a resposta nova. O que muda e o que vai para
         // identificar, ela só diz das origens que entraram: das outras fica o que se sabia.
         leitura = r.dados
@@ -544,7 +592,7 @@ Painel {
         identificar = Object.assign({}, identificar, daLoja ? novosDe("qPecasLoja", cat("loja.pendencia")) : {},
                                     doFornecedor ? novosDe("qPecasFornecedor", cat("forn.pendencia")) : {})
         _opcoesDaPrevia = JSON.stringify(opcoes || { clientes: true, fornecedores: true, pecasLoja: true, pecasFornecedor: true,
-                                                     compras: true })
+                                                     compras: true, incluirOutroDestinatario: false })
         atualizarLinhas()
         if (passo === 2 && oQue === "lendo") {
             // Sem nada a dizer, a prévia abre sozinha.
@@ -570,8 +618,8 @@ Painel {
         }
         naoDeu = true
         // Falta um requisito (ex.: o CNPJ da loja): a navegação guiada leva ao lugar de resolver. O que foi escolhido fica
-        // aqui; a janelinha volta igual quando a pessoa voltar (a senha da tela fica).
-        if (ServicosDaTela.guiar(r.campo, r.erro, ok => painel.voltouDaGuia(ok))) {
+        // aqui; a janelinha volta igual quando a pessoa voltar (a senha da tela fica), lê de novo e diz o que há: a guia se cala.
+        if (ServicosDaTela.guiar(r.campo, "", ok => painel.voltouDaGuia(ok), "", () => false)) {
             passo = 1
             naGuia = true
             close()
@@ -635,11 +683,15 @@ Painel {
         const vai = chave => painel.fora[chave] !== true
         const fornecedores = vai("qFornecedores") || presoPor !== ""
         return { clientes: vai("qClientes"), fornecedores: fornecedores, pecasLoja: vai("qPecasLoja"),
-                 pecasFornecedor: vai("qPecasFornecedor") && fornecedores, compras: vai("qCompras") && fornecedores }
+                 pecasFornecedor: vai("qPecasFornecedor") && fornecedores, compras: vai("qCompras") && fornecedores,
+                 incluirOutroDestinatario: painel.incluirOutroDestinatario }
     }
     // Os arquivos, a chave da tela e, com o que ficou de fora, as opções.
     function dadosDaPrevia(opcoes) {
-        return Object.assign({ arquivos: painel.arquivos, chaveTela: painel.chaveTela }, opcoes || {})
+        const d = Object.assign({ arquivos: painel.arquivos, chaveTela: painel.chaveTela }, opcoes || {})
+        if (Object.keys(fornecedoresEscolhidos).length)
+            d.fornecedoresEscolhidos = fornecedoresEscolhidos
+        return d
     }
     // A linha sem novidade nem mudança não aparece. As notas que não servem para Compras aparecem: não somem sem aviso.
     function atualizarLinhas() {
@@ -758,6 +810,11 @@ Painel {
                 }
                 painel.erro = r.erro
                 // P-4: os arquivos ou os cadastros mudaram: lê tudo de novo e continua na prévia, com o porquê à vista.
+                if (r.campo === "fornecedorEscolhido") {
+                    painel.contentItem.forceActiveFocus()
+                    painel.pedirPrevia("conferindo", true)
+                    return
+                }
                 if (r.erro.indexOf("mudaram desde a prévia") >= 0)
                     painel.pedirPrevia("conferindo", true)
                 Qt.callLater(() => botaoCadastrar.enabled ? botaoCadastrar.forceActiveFocus() : painel.focarNoPasso())
@@ -769,21 +826,33 @@ Painel {
             if (d.fornecedores > 0) partes.push(d.fornecedores + (d.fornecedores === 1 ? " fornecedor" : " fornecedores"))
             if (d.pecas > 0) partes.push(d.pecas + (d.pecas === 1 ? " peça" : " peças"))
             // N5 / T110-P3: só com notas para Compras, sem "Nada novo para cadastrar" e sem espaço inicial.
-            let msg = partes.length > 0 ? "Cadastrados: " + partes.join(", ") + "." : d.compras > 0 ? "" : "Nada novo para cadastrar."
+            let msg = partes.length > 0 ? "Cadastrados: " + partes.join(", ") + "." : ""
+            const sobraram = painel.previa ? painel.previa.vaoParaPendencias : 0
+            if (!msg && !d.compras && !d.codigosLigados) {
+                if (painel.previa?.pecasQueMudam > 0 || (painel.leitura &&
+                    (painel.cat("cliente.ja_sem_papel") || painel.cat("fornecedor.ja_sem_papel"))))
+                    msg = "Cadastros atualizados."
+                else if (sobraram > 0)
+                    msg = "Falta identificar " + texto(sobraram, "item", "itens") + "."
+                else
+                    msg = "Nada novo para cadastrar."
+            }
             if (d.codigosLigados > 0)
                 msg = (msg ? msg + " " : "") + d.codigosLigados + (d.codigosLigados === 1 ? " código de fornecedor ligado às peças." : " códigos de fornecedor ligados às peças.")
-            // T108: as notas de compra que foram para Compras.
+            // T108: as notas de compra que foram para Compras. Falta conferir e lançar: o aviso fica, com o botão que leva lá.
             if (d.compras > 0)
-                msg = (msg ? msg + " " : "") + (d.compras === 1
-                    ? "1 nota de compra foi para Compras, em rascunho: abra em Compras para conferir e lançar."
-                    : d.compras + " notas de compra foram para Compras, em rascunho: abra cada uma em Compras para conferir e lançar.")
+                msg = (msg ? msg + " " : "") + (d.compras === 1 ? "1 nota de compra foi para Compras, em rascunho."
+                                                                : d.compras + " notas de compra foram para Compras, em rascunho.")
             // T-05 da 2ª re-revisão: a resposta é tratada depois (Qt.callLater), quando a marca da repetição (I6) já
-            // caiu; aqui ela vem da própria resposta.
-            if (r.repetida === true)
+            // caiu; aqui ela vem da própria resposta. Quem junta "Já estava feito." é o avisar, e só no "ok".
+            if (r.repetida === true && d.compras > 0)
+                msg = "Já estava feito. " + msg
+            else if (r.repetida === true)
                 Api.repetidaAgora = true
-            ServicosDaTela.avisar(msg, "ok")
+            ServicosDaTela.avisar(msg, d.compras > 0 ? "acao" : "ok", d.compras > 0
+                ? { botao: "Abrir Compras", destino: { funcao: "TelaCompras" }, assunto: "cadastros_importados" }
+                : { assunto: "cadastros_importados" })
             painel.feitoNela = true
-            const sobraram = painel.previa ? painel.previa.vaoParaPendencias : 0
             painel.esquecerArquivos()
             // O que ela escreveu nas pendências antes de cadastrar continua, e continua guardado.
             if (!pendencias.temTexto || rascunho.desativadoId !== "")
@@ -799,6 +868,15 @@ Painel {
         })
     }
 
+    darLugar: () => {
+        const ficou = temTrabalho
+        if (trabalho === "cadastrando" || (!guardarAgora() && ficou))
+            return false
+        if (ficou)
+            ServicosDaTela.avisar("A importação continua guardada nos Rascunhos.", "info")
+        return true
+    }
+
     // Os lotes, os iguais e o "Desfazer" são do assistente (TelaPendenciasXml). O que ficou aqui espera nos Rascunhos.
     function abrirAssistente(parametros) {
         const ficou = temTrabalho
@@ -811,11 +889,6 @@ Painel {
         if (ficou)
             ServicosDaTela.avisar("A importação continua guardada nos Rascunhos.", "info")
     }
-    // A Compra, com a chave da nota, vai direto para o assistente.
-    function abrirPendencias(chaveNfe) {
-        ServicosDaTela.abrir("TelaPendenciasXml", { chaveNfe: chaveNfe || "" })
-    }
-
     FileDialog {
         id: seletorArquivos
         title: "Escolha os XMLs das notas (ou um .zip / .rar)"
@@ -831,6 +904,7 @@ Painel {
         onAccepted: painel.ler([selectedFolder])
     }
 
+    conteudoMinimo: aba === "pendencias" ? abas.espaco + pendencias.menorAltura : 0
     contentItem: Item {
         implicitWidth: externa.implicitWidth
         implicitHeight: abas.espaco + (painel.aba === "cadastros" ? externa.implicitHeight : pendencias.implicitHeight)
@@ -854,7 +928,7 @@ Painel {
         Pilulas {
             id: abas
             objectName: "abasDaImportacao"
-            readonly property real espaco: visible ? implicitHeight + 14 : 0
+            readonly property real espaco: visible ? implicitHeight + (painel.aba === "pendencias" && pendencias.baixa ? 8 : 14) : 0
             readonly property string quantas: pendencias.lida && pendencias.total > 0 ? " · " + pendencias.total : ""
             visible: painel.liberada && !(pendencias.apertada && painel.aba === "pendencias" && pendencias.passo !== "lista")
             enabled: painel.trabalho !== "cadastrando"
@@ -870,8 +944,11 @@ Painel {
         PendenciasDaImportacao {
             id: pendencias
             objectName: "pendenciasDaImportacao"
+            buscaRecuperada: !!painel.buscaDaVisita?.textoReposto
             anchors.fill: parent
             anchors.topMargin: abas.espaco
+            lugar: painel.alturaLivre - 2 * painel.folgaDeFora - painel.faixaDaSeta - painel.topPadding - painel.bottomPadding
+                   - abas.implicitHeight - 14
             visible: painel.liberada && painel.aba === "pendencias"
             quandoLivre: painel.quandoLivre
             esperando: painel.trabalho === "lendo" ? "O Rustinho está lendo os arquivos e já abre." : ""
@@ -1055,12 +1132,29 @@ Painel {
                     visible: painel.liberada && painel.passo === 3 && !!painel.previa
                     spacing: 12
                     Layout.fillWidth: true
+                    Marcar {
+                        objectName: "incluirOutroDestinatario"
+                        readonly property int quantas: painel.previa?.notasOutroDestinatario || 0
+                        visible: quantas > 0
+                        Layout.fillWidth: true
+                        checked: painel.incluirOutroDestinatario
+                        enabled: painel.trabalho === ""
+                        text: quantas === 1 ? "Incluir cadastros e custos de 1 nota de outra empresa ou sem destinatário"
+                                           : "Incluir cadastros e custos de " + quantas + " notas de outras empresas ou sem destinatário"
+                        onToggled: {
+                            painel.incluirOutroDestinatario = checked
+                            painel.erro = ""
+                            painel.pedirPrevia("conferindo", false)
+                        }
+                    }
                     RowLayout {
                         spacing: 12
                         Layout.fillWidth: true
                         Text {
                             objectName: "instrucaoDaPrevia"
-                            text: !painel.temAlgoAEscolher ? "Tudo o que está nestas notas já está no Rustinho."
+                            text: !painel.temAlgoAEscolher && !painel.incluirOutroDestinatario && painel.previa?.notasOutroDestinatario
+                                  ? "Os cadastros de notas para outra empresa ou sem destinatário ficaram de fora."
+                                  : !painel.temAlgoAEscolher ? "Tudo o que está nestas notas já está no Rustinho."
                                   : painel.nadaEscolhido ? "Tudo ficou de fora. Toque numa linha para trazê-la de volta."
                                   : "Toque numa linha para deixá-la de fora."
                             color: Tema.tintaNo(palette.window)
@@ -1170,6 +1264,8 @@ Painel {
             }
             Linha {
                 visible: painel.liberada && painel.trabalho !== "lendo"
+                // Na janela pequena, dois por linha e com o nome curto: empilhados, tomavam o lugar do que se lê.
+                colunasEstreito: 2
                 spacing: 10
                 Layout.fillWidth: true
                 Layout.topMargin: 6
@@ -1177,7 +1273,7 @@ Painel {
                 Botao {
                     objectName: "escolherPasta"
                     visible: painel.passo === 1 && !Tema.celular
-                    text: "Escolher uma pasta"
+                    text: Tema.fino ? "Uma pasta" : "Escolher uma pasta"
                     icone: "pasta"
                     tipo: "secundario"
                     onClicked: seletorPasta.open()
@@ -1186,7 +1282,7 @@ Painel {
                     id: escolherArquivos
                     objectName: "escolherArquivos"
                     visible: painel.passo === 1
-                    text: "Escolher arquivos"
+                    text: Tema.fino ? "Arquivos" : "Escolher arquivos"
                     icone: "importar"
                     tipo: seguir.visible ? "secundario" : "principal"
                     onClicked: seletorArquivos.open()
