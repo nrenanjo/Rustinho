@@ -9,8 +9,8 @@ const VENDA_CHEGANDO: &str =
     "Esta venda ainda está chegando do outro computador. Nada do que você preencheu se perdeu: \
                               tente de novo em instantes. Se demorar, veja se o outro computador está ligado.";
 const VENDA_FALTA_PARTE: &str =
-    "Uma parte desta venda, feita em outro computador, não pôde entrar aqui. O gerente vê o que fazer em Configurações › \
-     Caixas da loja, nas pendências da troca de dados. Nos outros computadores ela está inteira: se não puder esperar, \
+    "Uma parte desta venda, feita em outro computador, não pôde entrar aqui. O gerente vê o que fazer em Configurações › Simultaneidade › \
+     Caixas, nas pendências da troca de dados. Nos outros computadores ela está inteira: se não puder esperar, \
      faça por lá.";
 
 /// A venda feita no Caixa A, com o que os outros computadores já tinham antes dela e as partes em que ela viaja.
@@ -152,11 +152,11 @@ fn venda_com_tudo() -> (Banco, Vendida) {
     (a, v)
 }
 
-/// À mão, com a venda feita e com ela cancelada (o orçamento vendido não reabre).
+/// À mão, com a venda feita e com ela cancelada: o orçamento de onde ela saiu volta a ficar aberto (decisão do dono, 28/12).
 const VENDIDA: &str = "venda concluida; peças 3 -4 5; a receber 20000; cheques carteira; encomendas entregue+aberta; \
                        os entregue; orçamento vendido; 0 avisos";
 const CANCELADA: &str = "venda cancelada; peças 5 5 5; a receber 0; cheques cancelado; encomendas chegou+cancelada; \
-                         os pronta; orçamento vendido; 0 avisos";
+                         os pronta; orçamento aberto; 0 avisos";
 
 /// Em cada ponto da chegada, até a última parte: nada se cancela nem se devolve pela metade. Inteira, ela se cancela, e tudo
 /// o que ela mexeu volta, igual nos dois computadores.

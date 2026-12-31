@@ -101,6 +101,15 @@ fn chaves(lista: Vec<Aprendida>) -> Vec<String> {
 }
 
 #[test]
+fn t079_ate_quatro_sugestoes_no_campo_sem_repetir() {
+    let (a, ana, _) = um_caixa();
+    let lista = sugestoes(&sugerir(&a.conn, &ana, "aut", Some(3)).unwrap());
+    assert_eq!(lista.len(), 4);
+    let distintas: std::collections::HashSet<_> = lista.iter().map(|s| &s.0).collect();
+    assert_eq!(distintas.len(), 4);
+}
+
+#[test]
 fn t079_aprende_no_segundo_documento_e_passa_a_sugerir() {
     fora_do_dicionario("Juvinho");
     let (a, ana, _) = um_caixa();
@@ -273,8 +282,32 @@ fn t079_expressao_aprendida_e_sugerida_com_o_contexto() {
     fora_do_dicionario("Juvinho");
     let (a, ana, _) = um_caixa();
     aprender(&a.conn, &ana, "os-1", &textos(&["Revisão Juvinho do Fusca"])).unwrap();
+    let r = sugerir(&a.conn, &ana, "Peça do Juvinho do Fus", Some(22)).unwrap();
+    let lista = r["sugestoes"].as_array().unwrap();
+    assert_eq!(lista.len(), 4, "{r}");
+    assert_eq!(lista[0]["texto"], "Fusível", "{r}");
+    assert!(lista.iter().all(|s| s["inicio"] == 19 && s["fim"] == 22), "{r}");
+
     let novas = aprender(&a.conn, &ana, "os-2", &textos(&["Juvinho do Fusca, pago"])).unwrap();
     assert!(novas.contains(&"Juvinho do Fusca".to_string()), "{novas:?}");
+    let com_contexto = sugerir(&a.conn, &ana, "Peça do Juvinho do Fus", Some(22)).unwrap();
+    let opcoes = com_contexto["sugestoes"].as_array().unwrap();
+    assert_eq!(opcoes.len(), 4, "{com_contexto}");
+    assert_eq!(opcoes[..3], lista[..3], "{com_contexto}");
+    assert_eq!(
+        opcoes[3],
+        json!({"texto": "Juvinho do Fusca", "inicio": 8, "fim": 22, "aprendida": true, "chave": "juvinho do fusca"})
+    );
+
+    // Depois de aprender "Fus" também, a expressão passa para a primeira vaga.
+    let portugues = |ligado| {
+        salvar_escolhas(&a.conn, &ana, &EscolhasEntrada { pt_br: Some(ligado), ..Default::default() }).unwrap();
+    };
+    portugues(false);
+    for doc in ["os-3", "os-4"] {
+        aprender(&a.conn, &ana, doc, &textos(&["Fus"])).unwrap();
+    }
+    portugues(true);
     let r = sugerir(&a.conn, &ana, "Peça do Juvinho do Fus", Some(22)).unwrap();
     let s = &r["sugestoes"][0];
     assert_eq!(s["texto"], "Juvinho do Fusca", "{r}");
@@ -365,6 +398,40 @@ fn ok(s: &mut Servico, comando: &str, dados: Value) -> Value {
     let v = chamar(s, comando, dados.clone());
     assert_eq!(v["ok"], true, "{comando} {dados}: {v}");
     v["dados"].clone()
+}
+
+#[test]
+fn r12_campo_cheio_busca_correcao_que_preserva_o_fim() {
+    let mut s = Servico::em_memoria().unwrap();
+    ok(
+        &mut s,
+        "configurar_inicio",
+        json!({ "loja": "Loja Teste", "caixa": "Caixa 1", "nome": "Ana", "senha": "balcao-azul-2026", "senha2": "balcao-azul-2026" }),
+    );
+    ok(&mut s, "corretor_salvar", json!({ "ptBr": false, "enUs": true }));
+    for maximo in [12, 11, 12] {
+        let dados = json!({ "texto": "🚗 flie end", "cursor": 7, "maximo": maximo });
+        let r = ok(&mut s, "corretor_sugerir", dados);
+        let esperado = if maximo == 11 { "file" } else { "flier" };
+        assert_eq!(
+            r["sugestoes"][0],
+            json!({"texto": esperado, "inicio": 3, "fim": 7, "aprendida": false, "chave": null}),
+            "{r}"
+        );
+        for t in r["sugestoes"].as_array().unwrap() {
+            assert!(t["texto"].as_str().unwrap().encode_utf16().count() + 7 <= maximo, "{r}");
+        }
+    }
+    for doc in ["a", "b"] {
+        let r = ok(&mut s, "corretor_aprender", json!({"documento": doc, "textos": ["fließ", "fliezq"]}));
+        if doc == "b" {
+            assert_eq!(r["aprendidas"], json!(["fließ", "fliezq"]));
+        }
+    }
+    let dados = json!({"texto":"flie", "cursor":4, "maximo":5, "maiusculas":true});
+    let r = ok(&mut s, "corretor_sugerir", dados);
+    assert_eq!(r["sugestoes"][0]["texto"], "flier", "{r}");
+    assert!(r["sugestoes"].as_array().unwrap().iter().all(|s| s["aprendida"] == false), "{r}");
 }
 
 #[test]

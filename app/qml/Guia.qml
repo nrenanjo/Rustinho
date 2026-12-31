@@ -11,16 +11,23 @@ import rustinho
 //   ligado apenas enquanto há movimento ou transição ativa (0% CPU em repouso).
 // - Destaque preso ao registro (MG-5): durante recarga de lista, congela o retângulo
 //   e desliza suavemente até o novo item (ou esmaece para fora se o item sumiu).
-// - Orientação persistente (NCG-2): usa o padrão visual fixo de Notificacao.qml
-//   (P-NOTIF) e não some sozinha enquanto persistente === true.
+// - A frase (dono, 29/12/2026) é uma pílula presa no abismo, que o Main mostra com o texto daqui. O cartão do alto
+//   (Notificacao) ficou de reserva, para quando não há vão. Persistente (NCG-2), ela não some sozinha.
+// - Uma ordem só: a frase, o vão parado, a rolagem, o vão fora da frente do campo, a luz e, com ela toda acesa, o cursor.
+//   No fim, a frase e a luz se apagam juntas (`encerrar`).
 Item {
     id: guia
     anchors.fill: parent
     z: 1400
 
-    readonly property var janela: ApplicationWindow.window
+    // A frase sai no abismo, e não no cartão do alto.
+    property bool noVao: false
+    // Roda `f` com o vão parado: já, e devolve true, ou quando ele parar. Sem vão, é sempre já.
+    property var quandoOVaoParar: f => { f(); return true }
+    // O campo já está no lugar dele, ainda sem a luz: é a vez de o vão sair da frente.
+    signal chegouAoCampo()
     // Espaço que a orientação ocupa no alto (o Main desce as telas por ele).
-    readonly property real alturaNoAlto: temAviso && notificacao.item ? notificacao.item.height + 2 * espaco : 0
+    readonly property real alturaNoAlto: temAviso && !noVao && notificacao.item ? notificacao.item.height + 2 * espaco : 0
     // Onde começa (abaixo da faixa do modo seguro, se houver).
     property real topo: 0
     readonly property real espaco: 12
@@ -37,6 +44,20 @@ Item {
     property real opacidadeInicioMs: 0
     property bool animandoOpacidade: false
     property bool aguardandoChegada: false
+    // O campo já está no lugar, e o cursor ainda não entrou nele.
+    property bool chegadaDiretaPendente: false
+    property var _aoAcender: null
+    // A pessoa rolou com a mão depois de a luz chegar: ninguém a puxa de volta.
+    property bool _rolouAMao: false
+    // Uma chegada pertence ao atendimento que iniciou a orientação.
+    // O campo pode continuar vivo quando a janela já mudou.
+    Connections {
+        target: ServicosDaTela
+        function onGeracaoChanged() {
+            if (guia.aguardandoChegada || guia.chegadaDiretaPendente)
+                guia.semDestaque(true)
+        }
+    }
     property bool recarregandoLista: false
     property bool deslizandoRegistro: false
     property rect areaDe: Qt.rect(0, 0, 0, 0)
@@ -169,12 +190,17 @@ Item {
     property string titulo: ""
     property string texto: ""
     property bool persistente: false
-    readonly property bool temAviso: estado !== ""
+    // Saindo, ela já não conta, mas o texto fica até o fim: o vão não encolhe com a frase à vista.
+    property bool saindo: false
+    readonly property bool temAviso: estado !== "" && !saindo
+    readonly property string frase: noVao && estado !== ""
+                                    ? [titulo, texto].filter(t => t !== "").map(t => /[.!?…]$/.test(t) ? t : t + ".").join(" ") : ""
+    property real opacidadeDaFrase: 1
 
     readonly property bool precisaAcompanhar:
         deslizandoRegistro
         || (alvo !== null && !recarregandoLista && (
-            (janela && (janela.movimentoAtivo || janela.descidaAnimando))
+            ServicosDaTela.movimentoAtivo || ServicosDaTela.descidaAnimando || ServicosDaTela.vaoAndando
             || (areaRolagem && (areaRolagem.moving || areaRolagem.dragging || areaRolagem.flicking))
         ))
 
@@ -196,11 +222,17 @@ Item {
         id: pulsoTransicaoGuia
         interval: 16
         repeat: true
-        running: guia.animandoOpacidade || guia.deslizandoRegistro
+        running: guia.animandoOpacidade || guia.deslizandoRegistro || guia.saindo
         onTriggered: {
+            const agora = Date.now(), dur = Math.max(1, Tema.duracaoEsmaecer(180))
+            if (guia.saindo) {
+                const t = Math.min(1, (agora - guia._saidaInicioMs) / dur)
+                guia.opacidadeDaFrase = Math.pow(1 - t, 3)
+                if (t >= 1)
+                    guia._calar()
+            }
             if (guia.animandoOpacidade) {
-                const dur = Math.max(1, Tema.duracaoEsmaecer(180))
-                const t = Math.min(1, (Date.now() - guia.opacidadeInicioMs) / dur)
+                const t = Math.min(1, (agora - guia.opacidadeInicioMs) / dur)
                 const e = 1 - Math.pow(1 - t, 3)
                 guia.opacidadeDestaque = guia.opacidadeInicio + (guia.opacidadeAlvo - guia.opacidadeInicio) * e
                 if (t >= 1) {
@@ -208,6 +240,8 @@ Item {
                     guia.animandoOpacidade = false
                     if (guia.opacidadeDestaque <= 0.005 && guia.alvo === null && !guia.recarregandoLista)
                         guia.area = Qt.rect(0, 0, 0, 0)
+                    if (guia.opacidadeAlvo === 1)
+                        guia._porOCursor()
                 }
             }
             if (guia.deslizandoRegistro)
@@ -216,7 +250,7 @@ Item {
     }
 
     function _logMov(evento) {
-        if (!janela || !janela.medirMovimento)
+        if (!ServicosDaTela.medirMovimento)
             return
         let alvoY = -1
         let alvoH = 0
@@ -237,8 +271,24 @@ Item {
         }))
     }
 
+    // Com o vão andando, a luz espera apagada.
+    function _depoisDoVao(f) {
+        if (quandoOVaoParar(f) !== true)
+            _animarOpacidadePara(0, true)
+    }
+    function _porOCursor() {
+        const f = _aoAcender
+        _aoAcender = null
+        if (!f)
+            return
+        chegadaDiretaPendente = false
+        f()
+    }
     function destacar(item, rolagem, leve, aoChegar, acesos) {
         const token = ++_tokenDestaque
+        chegadaDiretaPendente = false
+        _aoAcender = null
+        _rolouAMao = false
         deslizandoRegistro = false
         recarregandoLista = false
         veuLeve = leve === true
@@ -249,42 +299,79 @@ Item {
             semDestaque()
             return
         }
-        const finalizarChegada = (interrompido) => {
-            if (_tokenDestaque !== token || alvo !== item)
+        const vale = () => _tokenDestaque === token && alvo === item
+        const acender = (interrompido) => {
+            if (!vale())
                 return
             aguardandoChegada = false
             medir()
-            _animarOpacidadePara(1, false)
-            _logMov(interrompido ? "chegada_interrompida" : "destaque_ativo")
-            if (typeof aoChegar === "function" && !interrompido)
-                aoChegar()
+            chegadaDiretaPendente = typeof aoChegar === "function" && !interrompido
+            chegouAoCampo()
+            _depoisDoVao(() => {
+                if (!vale())
+                    return
+                medir()
+                _logMov(interrompido ? "chegada_interrompida" : "destaque_ativo")
+                if (chegadaDiretaPendente)
+                    _aoAcender = aoChegar
+                if (opacidadeDestaque < 1)
+                    _animarOpacidadePara(1, false)
+                else
+                    Qt.callLater(_porOCursor)
+            })
         }
-        let precisaRolar = false
-        if (rolagem && rolagem.contentItem && rolagem.height > 0 && janela && typeof janela.rolarAteItem === "function") {
-            const p = item.mapToItem(rolagem.contentItem, 0, 0)
-            const topoV = rolagem.contentY
-            const baseV = topoV + rolagem.height
-            precisaRolar = !(p.y >= topoV + 16 && p.y + item.height <= baseV - 16)
-        }
-        if (precisaRolar) {
+        aguardandoChegada = true
+        _depoisDoVao(() => {
+            if (!vale())
+                return
+            if (_aVista()) {
+                acender(false)
+                return
+            }
             // MG-3 / A6: destaque só entra depois de a rolagem concluir.
-            aguardandoChegada = true
             _animarOpacidadePara(0, true)
             medirRecorte()
             _logMov("aguardando_rolagem")
-            janela.rolarAteItem(rolagem, item, 24, finalizarChegada)
-        } else {
-            aguardandoChegada = false
+            _rolarAteALuz(acender)
+        })
+    }
+    // Em volta do campo, a luz dele inteira. Sem lugar para ela, o que houver, igual em cima e embaixo.
+    function _folgaDaLuz() {
+        return Math.max(0, Math.min(Tema.buscaAlcance, Math.floor((areaRolagem.height - alvo.height) / 2)))
+    }
+    function _aVista() {
+        if (!areaRolagem || !areaRolagem.contentItem || areaRolagem.height <= 0 || !ServicosDaTela.temRolagemSuave)
+            return true
+        const y = alvo.mapToItem(areaRolagem, 0, 0).y
+        return y >= _folgaDaLuz() && y + alvo.height <= areaRolagem.height - _folgaDaLuz()
+    }
+    function _rolarAteALuz(f) {
+        ServicosDaTela.rolarSuave(areaRolagem, alvo.mapToItem(areaRolagem.contentItem, 0, 0).y - _folgaDaLuz(), { aoTerminar: f })
+    }
+    // O vão parou, e a tela pode ter mudado de altura: o campo que saiu da vista volta a ela.
+    function _voltarAVista() {
+        if (!alvo || !areaRolagem || aguardandoChegada || recarregandoLista || _rolouAMao)
+            return
+        medir()
+        if (_aVista())
+            return
+        _rolarAteALuz(interrompido => {
+            _rolouAMao = interrompido === true
             medir()
-            _animarOpacidadePara(1, false)
-            _logMov("destaque_direto")
-            if (typeof aoChegar === "function")
-                Qt.callLater(() => { if (_tokenDestaque === token && alvo === item) aoChegar() })
+        })
+    }
+    Connections {
+        target: ServicosDaTela
+        function onVaoAndandoChanged() {
+            if (!ServicosDaTela.vaoAndando)
+                Qt.callLater(guia._voltarAVista)
         }
     }
 
     function semDestaque(imediato) {
         _tokenDestaque++
+        _aoAcender = null
+        chegadaDiretaPendente = false
         deslizandoRegistro = false
         recarregandoLista = false
         aguardandoChegada = false
@@ -398,7 +485,13 @@ Item {
     }
     Connections {
         target: guia.areaRolagem
-        function onContentYChanged() { if (!guia.aguardandoChegada) guia.medir() }
+        function onContentYChanged() {
+            if (guia.aguardandoChegada)
+                return
+            if (!ServicosDaTela.movimentoAtivo && !ServicosDaTela.vaoAndando)
+                guia._rolouAMao = true
+            guia.medir()
+        }
         function onContentXChanged() { if (!guia.aguardandoChegada) guia.medir() }
         function onWidthChanged() { guia.medir() }
         function onHeightChanged() { guia.medir() }
@@ -414,6 +507,8 @@ Item {
     // persistente sempre some; "pendente" transitoria some após voltar).
     // manterFixa (NCG-2): notificação persistente — NÃO some sozinha por tempo.
     function mostrar(novoEstado, novoTitulo, novoTexto, transitoria, manterFixa) {
+        saindo = false
+        opacidadeDaFrase = 1
         estado = novoEstado
         titulo = novoTitulo
         texto = novoTexto
@@ -422,15 +517,28 @@ Item {
         if (!persistente && (novoEstado === "satisfeito" || transitoria === true))
             tempo.restart()
     }
-    function esconder() {
+    // A única saída: a frase e a luz se apagam no mesmo passo e no mesmo tempo.
+    function encerrar(imediato) {
         tempo.stop()
         persistente = false
+        semDestaque(imediato)
+        if (estado === "" || saindo && imediato !== true)
+            return
+        _saidaInicioMs = animandoOpacidade ? opacidadeInicioMs : Date.now()
+        saindo = noVao && imediato !== true && !Tema.movimentoReduzido
+        if (!saindo)
+            _calar()
+    }
+    property real _saidaInicioMs: 0
+    function _calar() {
         estado = ""
+        saindo = false
+        opacidadeDaFrase = 1
     }
     Timer {
         id: tempo
         interval: 9000
-        onTriggered: if (!guia.persistente) guia.esconder()
+        onTriggered: guia.encerrar()
     }
 
     // ---- Destaque: véu na janela toda fora da janela visível do alvo + luz recortada à área rolável (S-3) ----
@@ -549,15 +657,15 @@ Item {
         }
     }
 
-    // ---- Orientação: a notificação do Início (padrão fixo P-NOTIF), no alto ----
+    // ---- A reserva da frase, sem vão: a notificação do Início (padrão fixo P-NOTIF), no alto ----
     Item {
         parent: T.Overlay.overlay
         anchors.fill: parent
         z: 1000
-        visible: guia.temAviso
+        visible: guia.temAviso && !guia.noVao
         Loader {
             id: notificacao
-            active: guia.temAviso
+            active: guia.temAviso && !guia.noVao
             x: Tema.margem
             y: guia.topo + guia.espaco
             width: parent.width - 2 * Tema.margem
@@ -573,7 +681,7 @@ Item {
                     minimizado: false,
                     persistente: guia.persistente
                 })
-                onEsconder: if (!guia.persistente) guia.esconder()
+                onEsconder: if (!guia.persistente) guia.encerrar()
             }
         }
     }

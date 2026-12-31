@@ -123,6 +123,103 @@ fn contar(s: &mut crate::Servico, tabela: &str) -> i64 {
     s.banco_para_teste().conn.query_row(&format!("SELECT COUNT(*) FROM {tabela}"), [], |l| l.get(0)).unwrap()
 }
 
+#[test]
+fn pec03_escolha_da_compra_e_da_pasta_chega_as_parcelas_sem_reativar_ninguem() {
+    use crate::compras::{self, CompraEntrada, ItemEntrada};
+    for via_pasta in [false, true] {
+        let (mut s, pasta) = loja();
+        let nota = crate::nfe_xml::ler(crate::nfe_xml::EXEMPLO).unwrap();
+        let doc = crate::documento::limpar(&nota.emitente.documento);
+        assert_eq!(salvar_cnpj(&mut s, &nota.destinatario)["ok"], true);
+        let b = s.banco_para_teste();
+        for (id, ativo, documento) in
+            [("antiga", false, &doc[..]), ("primeira", true, &doc), ("outra", true, &doc), ("alheia", true, "")]
+        {
+            b.conn.execute(
+                "INSERT INTO pessoa(id,codigo,fornecedor,tipo,nome,documento,ativo,criado_em,atualizado_em,dispositivo)
+                 VALUES (?1,'',1,'J',?1,?2,?3,?4,?4,?5)",
+                rusqlite::params![id, documento, ativo, crate::tempo::agora(), b.dispositivo],
+            ).unwrap();
+            if id != "antiga" {
+                crate::auditoria::registrar(&b.conn, &b.dispositivo, None, "pessoa.criar", "pessoa", id, &[]).unwrap();
+            }
+        }
+        // A última edição pode vir de outro computador. Ela não muda a origem.
+        assert!(crate::pessoas::definir_codigo(&b.conn, "outro", "primeira", "P-01").unwrap());
+        assert_eq!(contar(&mut s, "pessoa WHERE id='primeira' AND dispositivo='outro'"), 1);
+        let mut pedido = if via_pasta {
+            json!({"arquivos":[pasta],"fornecedores":true,"compras":true,"pecasFornecedor":true})
+        } else {
+            json!({"caminhos":[pasta.join("compra.xml")]})
+        };
+        let consulta = if via_pasta { "importar_previa" } else { "compra_importar" };
+        let inicial = ok(&mut s, consulta, pedido.clone());
+        assert_eq!(inicial["fornecedoresConferir"][0]["fichas"].as_array().map(Vec::len), Some(3));
+        let fichas = inicial["fornecedoresConferir"][0]["fichas"].as_array().unwrap();
+        let editada = fichas.iter().find(|f| f["id"] == "primeira").unwrap();
+        assert!(editada["caixa"].as_str().unwrap().contains("Caixa 1"), "a edição trocou a origem");
+        for f in fichas {
+            if f["id"] == "antiga" {
+                assert_eq!(f["caixa"], "", "sem registro de criação não se deve inventar uma origem");
+            } else {
+                assert!(f["caixa"].as_str().is_some_and(|n| n.contains("Caixa 1")), "faltou o caixa de origem");
+            }
+            assert!(f["criadoEm"].as_str().is_some_and(|t| !t.is_empty()), "faltou a data da ficha");
+        }
+        assert_eq!(contar(&mut s, "operacao_feita WHERE comando='compra_importar'"), 0, "escolha não é uma compra");
+        assert_eq!(contar(&mut s, "operacao_em_curso WHERE comando='compra_importar'"), 0);
+        for recusada in ["antiga", "alheia", "ausente"] {
+            pedido["fornecedoresEscolhidos"] = json!({(doc.clone()):recusada});
+            let cmd = if via_pasta { "importar_cadastros" } else { consulta };
+            let r = chamar(&mut s, cmd, pedido.clone());
+            assert!(r["ok"] == false || r["dados"]["fornecedoresConferir"][0]["documento"] == doc);
+            assert_eq!(contar(&mut s, "compra"), 0);
+            assert_eq!(contar(&mut s, "produto"), 0);
+        }
+        pedido["fornecedoresEscolhidos"] = json!({(doc.clone()):"outra"});
+        if via_pasta {
+            let previa = ok(&mut s, consulta, pedido.clone());
+            pedido["carimbo"] = previa["carimbo"].clone();
+            let mut trocado = pedido.clone();
+            trocado["fornecedoresEscolhidos"][&doc] = json!("primeira");
+            assert_eq!(chamar(&mut s, "importar_cadastros", trocado)["ok"], false);
+            assert_eq!(contar(&mut s, "compra"), 0);
+            ok(&mut s, "importar_cadastros", pedido);
+        } else {
+            assert_eq!(contar(&mut s, "operacao_feita WHERE comando='compra_importar'"), 0);
+            ok(&mut s, consulta, pedido);
+            assert_eq!(contar(&mut s, "operacao_feita WHERE comando='compra_importar'"), 1);
+        }
+        let b = s.banco_para_teste();
+        let c = &b.conn;
+        let (id, usuario): (String, String) = c
+            .query_row("SELECT id,criado_por FROM compra WHERE fornecedor_id='outra'", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let itens = compras::ficha(c, &id)
+            .unwrap()
+            .itens
+            .into_iter()
+            .map(|i| ItemEntrada {
+                id: i.id,
+                fator: "1".into(),
+                acao: if i.acao.is_empty() { "nova".into() } else { i.acao },
+                produto_id: i.peca.map(|p| p.id).unwrap_or_default(),
+                ..Default::default()
+            })
+            .collect();
+        compras::atualizar(c, &CompraEntrada { id: id.clone(), gerar_pagar: true, itens, ..Default::default() })
+            .unwrap();
+        compras::liberar_para_teste(c, &b.dispositivo, &id);
+        assert_eq!(compras::lancar(c, &b.dispositivo, &usuario, &id).unwrap().parcelas_pagar, 2);
+        assert_eq!(contar(&mut s, "conta_pagar WHERE fornecedor_id='outra'"), 2);
+        assert_eq!(contar(&mut s, "pessoa WHERE id='antiga' AND ativo=0"), 1);
+        assert_eq!(contar(&mut s, "pessoa"), 4);
+        assert_eq!(contar(&mut s, "produto_fornecedor WHERE fornecedor_id!='outra'"), 0);
+    }
+}
+
 /// Etapa 1 (0.9.17): Compras sem o CNPJ da loja, ou com um inválido gravado,
 /// não importa: recusa com o requisito (a tela leva a Configurações › Loja),
 /// sem gravar nada. Salvo o CNPJ válido, o mesmo arquivo importa — quando a
@@ -151,20 +248,74 @@ fn nav03_compras_sem_cnpj_e_requisito() {
     assert_eq!(r["conflitos"], json!([]), "{r}");
 }
 
+#[test]
+fn r13_cpf_permitido_no_cadastro_nao_substitui_o_cnpj_para_importar_xml() {
+    let (mut s, pasta) = loja();
+    let cpf = "12345678909"; // exemplo sintético dos testes de documento
+    assert_eq!(salvar_cnpj(&mut s, cpf)["ok"], true);
+    assert!(!satisfeito(&mut s), "o requisito da importação exige empresa");
+    for comando in ["compra_importar", "importar_previa"] {
+        let caminho = pasta.join("compra.xml");
+        let r = chamar(&mut s, comando, json!({ "caminhos": [caminho], "arquivos": [caminho] }));
+        assert_eq!(r["campo"], "requisito:loja.cnpj", "{comando}");
+    }
+    assert_eq!(contar(&mut s, "compra"), 0);
+    let doc = crate::config::ler(&s.banco_para_teste().conn, "loja_cnpj").unwrap().unwrap();
+    assert_eq!(crate::documento::limpar(&doc), cpf);
+}
+
+#[test]
+fn r13_venda_da_loja_nao_vai_para_a_fila_de_outro_documento() {
+    let (mut s, pasta) = loja();
+    let propria = crate::nfe_xml::ler(crate::nfe_xml::EXEMPLO).unwrap().emitente.documento;
+    assert_eq!(salvar_cnpj(&mut s, &propria)["ok"], true);
+    let antes = (contar(&mut s, "compra"), contar(&mut s, "pessoa"), contar(&mut s, "produto"));
+    for caminho in [pasta.join("compra.xml"), pasta.clone()] {
+        let r = ok(&mut s, "compra_importar", json!({ "caminho": caminho, "guardarEspera": true }));
+        assert_eq!(r["compras"], json!([]));
+        assert_eq!(r["conflitos"], json!([]), "não é um conflito de destinatário");
+        assert!(r["erros"][0].as_str().unwrap().contains("própria loja"));
+        let espera = ok(&mut s, "compras_espera", json!({}));
+        assert_eq!(espera["notas"], json!([]));
+        assert_eq!(espera["arquivos"], json!([]));
+    }
+    assert_eq!((contar(&mut s, "compra"), contar(&mut s, "pessoa"), contar(&mut s, "produto")), antes);
+}
+
+#[test]
+fn r13_conferir_de_novo_o_emitente_depois_de_corrigir_o_documento_da_loja() {
+    let (mut s, pasta) = loja();
+    let outra = "12.345.678/0001-95";
+    let propria = crate::nfe_xml::ler(crate::nfe_xml::EXEMPLO).unwrap().emitente.documento;
+    assert_eq!(salvar_cnpj(&mut s, outra)["ok"], true);
+    let entrada = json!({ "caminho": pasta.join("compra.xml"), "guardarEspera": true });
+    let r = ok(&mut s, "compra_importar", entrada);
+    assert_eq!(r["conflitos"].as_array().unwrap().len(), 1);
+    let fila = |s: &mut crate::Servico| ok(s, "compras_espera", json!({}));
+    assert_eq!(fila(&mut s)["notas"].as_array().unwrap().len(), 1);
+    assert_eq!(salvar_cnpj(&mut s, &propria)["ok"], true);
+    let espera = fila(&mut s);
+    assert_eq!(espera["notas"], json!([]));
+    assert_eq!(espera["arquivos"], json!([]));
+    assert_eq!(salvar_cnpj(&mut s, outra)["ok"], true);
+    assert_eq!(fila(&mut s)["notas"].as_array().unwrap().len(), 1, "sem apagar a espera");
+}
+
 /// Etapa 1: nota emitida para outro CNPJ. Não entra (regra de hoje) e não é
 /// só um erro de texto: vem em `conflitos`, com os dois documentos e a nota
 /// para conferir. Nada é gravado e o CNPJ da loja não muda.
 #[test]
 fn nav04_nota_de_outro_cnpj_vem_como_conflito() {
     let (mut s, pasta) = loja();
-    assert_eq!(salvar_cnpj(&mut s, "11.222.333/0001-81")["ok"], true);
+    // Terceira empresa, diferente tanto da emitente quanto da destinatária do exemplo.
+    assert_eq!(salvar_cnpj(&mut s, "12.345.678/0001-95")["ok"], true);
     let antes = (contar(&mut s, "compra"), contar(&mut s, "pessoa"));
     let r = ok(&mut s, "compra_importar", json!({ "caminho": pasta.join("compra.xml").display().to_string() }));
     assert_eq!((r["compras"].clone(), r["erros"].clone()), (json!([]), json!([])), "{r}");
     let c = &r["conflitos"][0];
     assert_eq!(r["conflitos"].as_array().unwrap().len(), 1, "{r}");
     assert_eq!(c["arquivo"], "compra.xml");
-    assert_eq!(c["lojaDocumento"], "11.222.333/0001-81");
+    assert_eq!(c["lojaDocumento"], "12.345.678/0001-95");
     assert_eq!(c["destinatarioDocumento"], "11.444.777/0001-61");
     assert_ne!(c["emitenteDocumento"], "", "{c}");
     assert!(!c["itens"].as_array().unwrap().is_empty(), "a nota para conferir: {c}");
@@ -173,7 +324,7 @@ fn nav04_nota_de_outro_cnpj_vem_como_conflito() {
     }
     assert_eq!((contar(&mut s, "compra"), contar(&mut s, "pessoa")), antes, "nada gravado");
     let loja: String = crate::config::ler(&s.banco_para_teste().conn, "loja_cnpj").unwrap().unwrap();
-    assert_eq!(crate::documento::limpar(&loja), "11222333000181", "o CNPJ da loja não muda");
+    assert_eq!(crate::documento::limpar(&loja), "12345678000195", "o CNPJ da loja não muda");
 }
 
 /// Etapa 1: o requisito do Fiscal (estado e CNPJ da loja), conferido pelo
@@ -356,7 +507,7 @@ fn nav07_registro_inconsistente_e_requisito_com_o_registro_exato() {
     let r = chamar(&mut s, "receber_baixar", baixar.clone());
     let esperado = format!("requisito:caixas.referencia|conta_receber|[\"{}\"]", ids[0]);
     assert_eq!((r["ok"].clone(), r["campo"].clone()), (json!(false), json!(esperado)), "{r}");
-    assert!(r["erro"].as_str().unwrap().contains("Caixas da loja"), "o texto de antes continua: {r}");
+    assert!(r["erro"].as_str().unwrap().contains("Simultaneidade › Caixas"), "o texto de antes continua: {r}");
     assert_eq!(recebimentos(&mut s), 0, "nada recebido");
 
     let id = esperado.trim_start_matches("requisito:").to_string();

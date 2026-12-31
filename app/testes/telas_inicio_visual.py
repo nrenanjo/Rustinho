@@ -56,6 +56,9 @@ def roteiro(placar, fotos):
             r.entrar("Ana")
             r.esperar(lambda: r.tem("Vender / Receber"), 15)
             time.sleep(1)
+            # O aviso dos dados fiscais abre o vão no meio das pílulas: fechado, o Início volta inteiro antes das medidas.
+            ok("o aviso do Início sai com o clique, e o vão fecha", r.fechar_avisos(), r.foto("-fechou"))
+            time.sleep(0.5)
             inicio = r.pilha()
             f = r.foto("-larga")
             ok("as 14 pílulas, com os mesmos nomes (janela larga)", all(r.tem_igual(p) for p in PILULAS), f)

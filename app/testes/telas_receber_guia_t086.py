@@ -6,11 +6,11 @@ guiada." Abre o Rustinho de verdade numa tela virtual, como Ana (gerente), com o
 peça no carrinho:
 
   R1  a tela de vender não tem o botão "Caixa";
-  R2  tocar em "Receber" leva ao Caixa, com a orientação da guia ("Abra o caixa para receber") e o troco aceso;
+  R2  tocar no botão principal ("Abrir caixa", com ele fechado; PDF de 19/12) leva ao Caixa, com a orientação da guia ("Abra o caixa para receber") e o troco aceso;
   R3  digitar o troco e Enter abre o caixa (gravado no banco, com o troco) e volta à venda: o recebimento abre sozinho
       ("Receber R$ …") com a peça no carrinho;
-  R4  noutra loja, no Caixa a seta desiste: volta à venda com a peça no carrinho, sem caixa aberto, e a faixa diz que
-      ainda falta abrir o caixa;
+  R4  noutra loja, no Caixa a seta desiste: volta à venda com a peça no carrinho, sem caixa aberto, e a frase da guia sai com ela
+      (25/12: a frase vale até resolver ou desistir);
   R5  nenhum TypeError/ReferenceError no registro;
   R6  com outra janelinha aberta ("Salvar como orçamento", F6), o F2 não leva ao Caixa por baixo dela;
   R7  fora da gaveta (o caixa da loja é de outro computador e não abriu): o Receber só avisa, sem guia e sem Caixa.
@@ -107,13 +107,20 @@ def vender_com_peca(pasta, fotos, nome, sql=FECHAR_ESTE):
     rr = u.Rustinho(pasta, "TelaVender", {}, fotos, nome)
     rr.entrar("Ana")
     time.sleep(2.5)
-    l72.por_carrinho_uma_peca(rr)
+    c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
+    try:
+        codigo = c.execute("SELECT codigo FROM produto WHERE nome = 'Filtro de óleo'").fetchone()[0]
+    finally:
+        c.close()
+    l72.por_carrinho_uma_peca(rr, codigo=codigo)
     return rr
 
 
 def clicar_receber(rr):
-    """Toca no botão "Receber" do pé da venda: entre os textos "Receber", o de maior y (a pílula do topo vem antes)."""
-    c = sorted((y, x) for x, y, s in rr.textos() if s == "Receber")
+    """Toca no botão principal do pé da venda. Com o caixa fechado ele diz "Abrir caixa" (PDF de 19/12); fora disso, "Receber",
+    e aí vale o texto de maior y (a pílula do topo vem antes)."""
+    t = rr.textos()
+    c = sorted((y, x) for x, y, s in t if s == "Abrir caixa") or sorted((y, x) for x, y, s in t if s == "Receber")
     if not c:
         return False
     y, x = c[-1]
@@ -130,6 +137,35 @@ def com_peca(rr, res, rotulo):
     return t
 
 
+def seta_da_guia(t):
+    if base.pilula_no_vao(t, "Abra o caixa para receber", fixo=True):
+        return None
+    return base.setas_da_tela(t)[1]
+
+
+def aguardar_caixa(rr):
+    """Se a guia pedir o troco na origem, usar o atalho para provar também a tela inteira."""
+    def chegou(t):
+        return tem(t, "Abrir o caixa") and "luzGuia" in u.geos(t) and seta_da_guia(t) is not None
+
+    def atalho(t):
+        return next(((x, y, s) for x, y, s in t if base.simples(s).startswith("abrir a tela")
+                     and "caixa" in base.simples(s)), None)
+
+    t = esperar(rr, lambda t: chegou(t) or atalho(t) and base.vao_da_tela(t) and base.vao_da_tela(t)["parado"])
+    if atalho(t):
+        x, y, botao = atalho(t)
+        vao = base.vao_da_tela(t)
+        if (not vao or not vao["parado"] or base.erro_da_seta_do_vao(t)
+                or not base.dentro_do_vao((x, y, 1, 1), vao)
+                or not any("troco" in base.simples(s) and base.dentro_do_vao((xx, yy, 1, 1), vao)
+                           for xx, yy, s in t if not s.startswith(("TESTE_", "RET:")))
+                or not rr.clicar(botao)):
+            return []
+        t = esperar(rr, chegou)
+    return t if chegou(t) else []
+
+
 def ir_ao_caixa(rr, res, rotulo, pelo_f2=False):
     """Toca em "Receber" (ou F2) e espera o Caixa com a guia; devolve os textos, ou None (já conferido como falha)."""
     if com_peca(rr, res, rotulo) is None:
@@ -140,7 +176,7 @@ def ir_ao_caixa(rr, res, rotulo, pelo_f2=False):
     elif not clicar_receber(rr):
         res.conferir(rotulo + " o botão \"Receber\" na tela", False, f"foto {rr.foto('-sem-receber')}")
         return None
-    return esperar(rr, lambda t: tem(t, "Abrir o caixa") and "luzGuia" in u.geos(t))
+    return aguardar_caixa(rr)
 
 
 def rodar(res, fotos):
@@ -190,19 +226,17 @@ def rodar(res, fotos):
         if t is None:
             return False
         rr.foto("-caixa-guiado")
-        g = u.geos(t)
-        seta = g.get("setaDeRetorno")
+        seta = seta_da_guia(t)
         if seta is not None:
             rr.clicar_em(seta)
-        else:
-            base.xdo("key", "Escape")
-        t = esperar(rr, lambda t: tem(t, "A operação ainda não foi concluída"))
+        t = esperar(rr, lambda t: tem_parte(t, "Filtro de óleo") and not tem(t, "Abrir o caixa"))
         foto = rr.foto("-desistiu")
         caixa = abertos(pasta)
-        res.conferir("R4 a seta desiste: volta à venda com a peça, sem caixa aberto, e a faixa diz o que falta",
-                     caixa == [] and tem(t, "A operação ainda não foi concluída") and tem_parte(t, "Falta abrir o caixa")
+        res.conferir("R4 a seta desiste: volta à venda com a peça, sem caixa aberto, e a frase da guia sai com ela",
+                     seta is not None and caixa == [] and not tem_parte(t, "Abra o caixa para")
+                     and base.pilula_com(t, "caixa") is None
                      and tem_parte(t, "Filtro de óleo") and not tem(t, "Abrir o caixa"),
-                     f"caixa no banco {caixa}, {'pela seta' if seta else 'pelo Esc (seta sem nome)'}, foto {foto}")
+                     f"caixa no banco {caixa}, seta do vão {seta}, foto {foto}")
         rr.fechar()
         rr = None
 

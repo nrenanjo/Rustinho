@@ -57,6 +57,33 @@ def continuar(placar, r, nome):
     time.sleep(1.2)
 
 
+def clicar_devolver(r):
+    """O botão fica fixo no cabeçalho da aba Como devolver."""
+    anterior = None
+    for _ in range(25):
+        textos = r.textos_para_clicar()
+        topo = r._geo(textos, "acoesDoTopo")
+        janela = r._geo(textos, "Main")
+        if not topo or not janela:
+            return False
+        botoes = [m["retangulo"] for m in r._medidas_toque(textos)
+                  if m["tipo"] == "botao" and m["nome"] == "Devolver" and m["ativo"]]
+        if len(botoes) == 1:
+            x, y, w, h = botoes[0]
+            # GEO mede o topo em pixels inteiros, TOQUE informa até décimos de pixel.
+            if w > 0 and h > 0 and all(round(x) >= ax and round(y) >= ay and round(x + w) <= ax + aw
+                                       and round(y + h) <= ay + ah for ax, ay, aw, ah in (topo, janela)):
+                if anterior == botoes[0]:
+                    r.clicar_em(round(x + w / 2), round(y + h / 2))
+                    return True
+                anterior = botoes[0]
+                time.sleep(0.2)
+                continue
+        anterior = None
+        time.sleep(0.25)
+    return False
+
+
 def roteiro(placar, fotos):
     ok = placar.ok
     pasta = tempfile.mkdtemp(prefix="rustinho-loja-t081g-")
@@ -76,22 +103,25 @@ def roteiro(placar, fotos):
             ok("A. abriu a devolução", r.esperar(lambda: r.tem("Devolução da venda"), 15), r.foto("-abriu"))
             time.sleep(0.8)
             r.clicar("Devolver tudo")
-            time.sleep(0.5)
-            r.clicar("Peça errada")
             ok("A. ficou guardado sozinho ('Guardado às')", r.esperar(lambda: r.tem("Guardado às"), 10), r.foto("-guardado"))
-            # O "Guardado às" já aparece com o "Devolver tudo"; o motivo vai na gravação seguinte (0,6 s depois).
+            # O motivo muda de lugar quando o aviso sai e vai na gravação seguinte (0,6 s depois).
+            ok("A. um clique no preto fecha o aviso de guardado", r.fechar_temporario("Guardado às"), r.foto("-fechou"))
+            ok("A. escolhe o motivo na aba Como devolver",
+               r.clicar("Como devolver") and r.esperar(lambda: r.tem_igual("Peça errada")) and r.clicar("Peça errada"),
+               r.foto("-motivo"))
             ok("A. no banco, o rascunho da devolução com o motivo",
                r.esperar(lambda: "Peça errada" in estado(pasta, "devolucao"), 10))
             matar(r)
         finally:
             r.fechar()
-        r = placar.abrir(pasta, "TelaRascunhos", {}, fotos, "t081g-A2-continuar")
+        r = placar.abrir(pasta, "TelaRascunhos", {}, fotos, "t081g-A2-continuar", medir_toque=True)
         try:
             continuar(placar, r, "A")
             ok("A. Continuar reabre a devolução", r.esperar(lambda: r.tem("Devolução da venda"), 10), r.foto("-reabriu"))
-            ok("A. com o motivo anotado", r.tem_igual("Peça errada") and len(r.onde("Peça errada")) >= 2)
             ok("A. com a peça marcada (Com defeito à vista)", r.tem("Com defeito"))
-            r.clicar("Devolver")
+            ok("A. com o motivo anotado", r.clicar("Como devolver")
+               and r.esperar(lambda: len(r.onde("Peça errada")) >= 2) and r.tem_igual("Peça errada"), r.foto("-motivo"))
+            ok("A. o botão Devolver ficou inteiro e recebeu o clique", clicar_devolver(r))
             ok("A. devolveu", r.esperar(lambda: r.tem("Devolução feita"), 10), r.foto("-devolveu"))
             ok("A. a devolução foi gravada", nav.ler(pasta, "SELECT COUNT(*) FROM devolucao")[0][0] == devolvidas_antes + 1)
             ok("A. o rascunho saiu", rascunhos(pasta, "devolucao") == 0)

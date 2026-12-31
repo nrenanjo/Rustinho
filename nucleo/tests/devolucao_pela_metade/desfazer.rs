@@ -38,6 +38,10 @@ struct Cena {
 }
 
 fn cena(qual: Qual, n: usize) -> Cena {
+    cena_com_taxa(qual, n, None)
+}
+
+fn cena_com_taxa(qual: Qual, n: usize, taxa: Option<&str>) -> Cena {
     if qual == Qual::Compra {
         let mut c = loja_com_nota(n);
         comandar(&mut c.a, &c.ana, "compra_lancar", "lancar", lancar()).unwrap();
@@ -56,7 +60,7 @@ fn cena(qual: Qual, n: usize) -> Cena {
         };
     }
     let (Devolucao(jeito) | Venda(jeito)) = qual else { unreachable!() };
-    let mut l = loja(n, jeito);
+    let mut l = loja_com_taxa(n, jeito, taxa);
     let mut documento = l.venda.clone();
     if let Devolucao(destino) = qual {
         let d = pedido(&l.a, &l.venda, destino, Some("2"));
@@ -175,7 +179,7 @@ impl Cena {
     fn com_o_gerente(&self) -> String {
         format!(
             "{} em outro computador, e isso ainda não entrou inteiro aqui. O gerente vê o que fazer em Configurações › \
-             Caixas da loja, nas pendências da troca de dados.",
+             Simultaneidade › Caixas, em Pendências da troca de dados.",
             self.fato()
         )
     }
@@ -709,8 +713,7 @@ fn a_comissao_espera_o_que_esta_sendo_desfeito() {
         (Venda("dinheiro"), "Esta venda já foi cancelada, e isso está chegando do outro computador.", 0),
         (Devolucao("vale"), "Uma devolução desta venda foi desfeita, e isso está chegando do outro computador.", 900),
     ] {
-        let mut c = cena(qual, 3);
-        usuarios::definir_comissao(&c.a.conn, &c.ana, "5").unwrap();
+        let mut c = cena_com_taxa(qual, 3, Some("5"));
         feita_antes(&c.a, "venda", 1);
         feita_antes(&c.a, "devolucao", 1);
         c.base = registro(&c.a, 0);
@@ -731,8 +734,9 @@ fn a_comissao_espera_o_que_esta_sendo_desfeito() {
             let fechadas = contar(&b, "SELECT COALESCE(SUM(valor), 0) FROM comissao_fechamento");
             if ate < op.len() {
                 let e = r.expect_err(&onde).to_string();
-                let inicio =
-                    format!("Por causa da venda 1, de {br}, a comissão sairia errada. Nada foi fechado. {comeco}");
+                let inicio = format!(
+                    "Por causa da venda 1 · Caixa A, de {br}, a comissão sairia errada. Nada foi fechado. {comeco}"
+                );
                 assert!(e.starts_with(&inicio), "{onde}: {e}");
                 assert_eq!(contar(&b, "SELECT COUNT(*) FROM comissao_fechamento"), 0, "{onde}");
             } else {
@@ -745,8 +749,7 @@ fn a_comissao_espera_o_que_esta_sendo_desfeito() {
 /// O cancelamento de uma venda antiga, cuja comissão já fechou, não segura a comissão de outro período.
 #[test]
 fn a_comissao_de_outro_periodo_nao_espera_o_cancelamento() {
-    let mut c = cena(Venda("dinheiro"), 3);
-    usuarios::definir_comissao(&c.a.conn, &c.ana, "5").unwrap();
+    let mut c = cena_com_taxa(Venda("dinheiro"), 3, Some("5"));
     feita_antes(&c.a, "venda", 9);
     let dia = |b: &Banco, atras: i64| -> String {
         b.conn.query_row("SELECT date('now', 'localtime', ?1)", [format!("-{atras} day")], |l| l.get(0)).unwrap()

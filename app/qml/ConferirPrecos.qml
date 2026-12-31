@@ -5,7 +5,7 @@ import rustinho
 
 // 0.9.20 (decisão do proprietário de 20/12/2026): o lucro sugerido das tabelas vale também para o que já está
 // cadastrado, menos o que teve preço mudado à mão. Antes de gravar, a pessoa vê aqui quantos preços mudam, quantos
-// ficam como estão e por quê; depois um gerente digita a senha. Três pedidos usam esta janelinha:
+// ficam como estão e por quê. Quem entrou como gerente confirma sem repetir a senha.
 //   mudar(dados, semMudanca, terminou, desistiu): o lucro sugerido mudou nas Configurações (quem grava é o config_salvar);
 //   reaplicar(tabelas, terminou): "Reaplicar uma tabela", com o lucro já gravado;
 //   acompanhar(produtoId, observacao, terminou): a peça volta a "Acompanhar tabela principal".
@@ -129,12 +129,17 @@ Painel {
         marca[campoDaPrevia] = previa.previa
         // A senha vale para este pedido exato: o que o gerente autoriza é o que se envia.
         const d = Api.comResumo(c, Api.comChave(Object.assign({}, dados, marca)))
-        senha.paraChamada(c, d, "Para confirmar, digite a senha de um gerente.", () => {
+        const gravar = () => {
             // A espera fica na janela, por baixo das janelinhas: esta sai antes.
             conferir.confirmada = true
             conferir.close()
             Api.chamarDemorado(c, d, "Gravando os preços…", r => conferir.respondeu(r))
-        }, null)
+        }
+        const daLoja = ServicosDaTela.estado
+        if (daLoja.usuario?.gerente)
+            gravar()
+        else
+            senha.paraChamada(c, d, "Para confirmar, digite a senha de um gerente.", gravar, null)
     }
     function respondeu(r) {
         // A prévia venceu (os preços mudaram depois dela) ou não deu tempo: nada foi gravado, confere de novo.
@@ -188,22 +193,22 @@ Painel {
         return linhas.length === 0 ? "" : "Ficam como estão:\n" + linhas.join("\n")
     }
 
+    function ocultarPrecos() {
+        escolherTabela.close()
+        senha.close()
+        conferir.close()
+    }
     Connections {
         target: Tema
         function onOcultoChanged() {
-            if (!Tema.oculto)
-                return
-            escolherTabela.close()
-            if (conferir.opened) {
-                senha.close()
-                conferir.close()
-            }
+            if (Tema.oculto)
+                conferir.ocultarPrecos()
         }
     }
     PedirGerente { id: senha }
     EscolherOpcao {
         id: escolherTabela
-        parent: conferir.lugarDaEscolha
+        parent: noVao ? folhaDoVao : conferir.lugarDaEscolha
         property var aoUsar: null
         titulo: "Reaplicar qual tabela?"
         onEscolhida: indice => aoUsar(indice)

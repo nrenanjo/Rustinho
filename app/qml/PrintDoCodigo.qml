@@ -45,11 +45,28 @@ Item {
 
     function limpar() {
         dados = ""
+        if (typeof Sistema.esquecer_destino_cartao === "function")
+            Sistema.esquecer_destino_cartao()
+    }
+
+    // O aviso do gravador ainda precisa chegar pelo número do pedido.
+    // Depois do sinal de publicação, só o resultado final informa se gravou.
+    function encerrarSessao() {
+        limpar()
+        enderecoDoPedido = ""
+        if (dialogoSalvar.visible)
+            dialogoSalvar.close()
+        if (pedido !== 0) {
+            Sistema.desistir_cartao(pedido)
+            salvandoImagem.close()
+        }
     }
 
     function escolher() {
         if (dados === "")
             return
+        if (typeof Sistema.esquecer_destino_cartao === "function")
+            Sistema.esquecer_destino_cartao()
         const teste = Sistema.destino_de_teste_do_print()
         if (teste === "cancelar") {
             limpar()
@@ -82,24 +99,33 @@ Item {
             salvandoImagem.open()
         } else if (r.situacao === "salvo") {
             limpar()
-            janela.avisar(fraseSalvo, "ok")
+            ServicosDaTela.avisar(fraseSalvo, "ok")
         } else if (r.situacao === "copias") {
-            janela.avisar(fraseDasCopias, "erro")
+            ServicosDaTela.avisar(fraseDasCopias, "erro")
             escolher()
         } else if (r.situacao === "outro_lugar") {
             // Revisão 32, achado 5 (contrato §9 "Depois"): não gravou aí; avisa e o diálogo abre de novo.
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
             escolher()
+        } else if (r.situacao === "substituir") {
+            if (dados === "") {
+                limpar()
+                return
+            }
+            ServicosDaTela.confirmarComOutro("Substituir o arquivo?",
+                                     "Já existe um arquivo com esse nome na pasta escolhida. Se substituir, o arquivo anterior será perdido.",
+                                     "Substituir", () => salvar(endereco, true), "Escolher outro lugar",
+                                     () => escolher(), () => limpar())
         } else if (r.situacao === "nuvem") {
             // A janelinha do código fechou durante a conferência: não há mais o que gravar.
             if (dados === "")
                 return
-            janela.confirmarComOutro("Salvar nesta pasta?", fraseDaNuvem, "Salvar aqui mesmo assim",
+            ServicosDaTela.confirmarComOutro("Salvar nesta pasta?", fraseDaNuvem, "Salvar aqui mesmo assim",
                                      () => salvar(endereco, true), "Escolher outro lugar", () => escolher(),
                                      () => limpar())
         } else {
             limpar()
-            janela.avisar(r.erro || "Não deu para montar a imagem. O código continua na tela: anote no papel.", "erro")
+            ServicosDaTela.avisar(r.erro || "Não deu para montar a imagem. O código continua na tela: anote no papel.", "erro")
         }
     }
 
@@ -108,9 +134,11 @@ Item {
         function onSalvou(numero, resposta) {
             if (numero !== printDoCodigo.pedido)
                 return
+            const endereco = printDoCodigo.enderecoDoPedido
+            printDoCodigo.enderecoDoPedido = ""
             printDoCodigo.pedido = 0
             salvandoImagem.close()
-            printDoCodigo.salvar(printDoCodigo.enderecoDoPedido, false, JSON.parse(resposta))
+            printDoCodigo.salvar(endereco, false, JSON.parse(resposta))
         }
     }
 
@@ -136,7 +164,7 @@ Item {
         }
         // O véu do Painel, com a entrada devagar. Os toques na tela de trás já param no véu da janelinha do código.
         Overlay.modal: Rectangle {
-            color: Tema.veu
+            color: salvandoImagem.noVao ? "transparent" : Tema.veu
             Behavior on opacity {
                 NumberAnimation {
                     duration: Tema.duracaoEsmaecer(220)
@@ -154,7 +182,7 @@ Item {
             Rectangle {
                 implicitHeight: 8
                 radius: 4
-                color: Tema.sombra(0.1)
+                color: Tema.sombraNo(0.1, palette.window)
                 clip: true
                 Layout.fillWidth: true
                 Rectangle {
@@ -163,7 +191,7 @@ Item {
                     x: Tema.movimentoReduzido ? (parent.width - width) / 2 : 0
                     height: parent.height
                     radius: 4
-                    color: Tema.azulEscuro
+                    color: Tema.azulEscuroNo(palette.window)
                     NumberAnimation on x {
                         running: salvandoImagem.visible && !Tema.movimentoReduzido
                         loops: Animation.Infinite
@@ -181,6 +209,8 @@ Item {
         objectName: "dialogoSalvarPrint"
         title: "Salvar a imagem"
         fileMode: FileDialog.SaveFile
+        // A ponte só pede a confirmação com o arquivo já identificado.
+        options: FileDialog.DontConfirmOverwrite
         defaultSuffix: "png"
         nameFilters: ["Imagem PNG (*.png)"]
         onAccepted: printDoCodigo.salvar(selectedFile.toString(), false)

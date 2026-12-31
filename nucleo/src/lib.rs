@@ -40,6 +40,8 @@ mod testes_loja;
 #[cfg(test)]
 mod testes_loja_antiga;
 #[cfg(test)]
+mod testes_loja_documentos;
+#[cfg(test)]
 mod testes_lote_pendencias;
 #[cfg(test)]
 mod testes_modo_seguro;
@@ -74,6 +76,7 @@ pub mod compras;
 pub mod corretor;
 pub mod dados;
 pub mod integracoes;
+pub mod laya;
 pub mod operacao;
 pub mod recuperacao;
 pub mod servico;

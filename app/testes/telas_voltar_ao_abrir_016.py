@@ -8,7 +8,7 @@ while already in the process of completing a push"): a pessoa ficava numa tela v
 
 Para cada uma, abre a tela com um número que não existe, por cima do Início, e confere:
   - a pilha volta a 1 (TESTE_PILHA:1), o Início à vista;
-  - o aviso de erro está na tela (o título "Atenção");
+  - o aviso de erro está à vista, numa pílula do vão com o anel do erro;
   - o registro não tem o "cannot pop".
 
     RUSTINHO_TELA=:87 python3 app/testes/telas_voltar_ao_abrir_016.py [pasta das fotos]
@@ -23,8 +23,12 @@ import time
 AQUI = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, AQUI)
 from telas_navegacao_casos import PROGRAMA, TELA, Placar, montar_loja  # noqa: E402
+from telas_d09 import pilula_no_vao, pilulas_do_vao  # noqa: E402
+from telas_tema_0918 import cores_do_tema  # noqa: E402
 import tela_virtual  # noqa: E402
 
+# O anel da pílula de erro no tema de início (Dely).
+ERRO = cores_do_tema("dely")["roxoVermelhoClaro"].lower()
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 
 CASOS = (
@@ -58,7 +62,13 @@ def caso(placar, fotos, pasta, tela, props):
         pilha = [x for _, _, x in t if x.startswith("TESTE_PILHA:")]
         placar.ok(f"{tela}: voltou sozinha ao Início ({pilha[-1] if pilha else 'sem TESTE_PILHA'})",
                   pilha and pilha[-1] == "TESTE_PILHA:1", foto)
-        placar.ok(f"{tela}: o aviso de erro ficou à vista (\"Atenção\")", any(x == "Atenção" for _, _, x in t), foto)
+        erros = lambda tt: [p for p in pilulas_do_vao(tt) if p["cor"] == ERRO]
+        t = r.esperar_vao(lambda tt: any(pilula_no_vao(tt, p["frase"]) == "" for p in erros(tt)))
+        foto = r.foto("-aviso")
+        ditos = [(p["frase"], pilula_no_vao(t, p["frase"])) for p in erros(t)]
+        # Uma frase sobre o que se pediu, e não um código do programa.
+        placar.ok(f"{tela}: o aviso de erro está no vão, inteiro ({ditos})",
+                  len(ditos) == 1 and ditos[0][1] == "" and "nao-existe" not in ditos[0][0], foto)
     finally:
         r.fechar()
     with open(r.saida, errors="replace") as fh:

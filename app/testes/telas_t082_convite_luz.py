@@ -48,6 +48,9 @@ def dentro(luz, alvo, folga=40):
 
 def gerar_convite(rr):
     """Clica em "Gerar convite" e confirma com a senha do gerente. True se a senha foi enviada."""
+    if not d.abrir_assunto_caixas(rr, "Aprovar caixa novo"):
+        return False
+    d.esperar(rr, lambda t: d.tem_texto(t, "Gerar convite"))
     d.trazer_a_vista(rr, "Gerar convite")
     if not rr.clicar("Gerar convite"):
         return False
@@ -79,7 +82,7 @@ def roteiro(fotos, logs, conferir):
         if not d.tem_texto(t, "Sincronização desligada"):
             conferir("C1", "a troca foi desligada pela tela", False, f"foto {rr.foto('-0-sem-desligar')}")
             return
-        time.sleep(7)   # o aviso de "desligada" some
+        rr.dispensar_avisos()
 
         # C1: a caixinha desmarcada.
         if not gerar_convite(rr):
@@ -93,7 +96,9 @@ def roteiro(fotos, logs, conferir):
         conferir("C1", "troca desligada: o aviso aparece e a luz acende na caixinha \"Trocar dados com os outros caixas\"",
                  d.tem_texto(t, AVISO) and caixinha is not None and any(dentro(luz, caixinha) for luz in ls),
                  f"aviso {d.tem_texto(t, AVISO)}; caixinha {caixinha}; luzes {ls}; foto {foto}")
-        time.sleep(8)   # a luz e o aviso somem sozinhos
+        # O erro só sai ao clicar na própria pílula. C2 tem de produzir um novo aviso.
+        conferir("C1", "o aviso sai ao clicar na pílula", rr.dispensar_avisos()
+                 and not d.tem_texto(rr.textos(), AVISO), "")
 
         # C2: marcada, ainda não salva.
         d.trazer_a_vista(rr, "Trocar dados com os outros caixas")

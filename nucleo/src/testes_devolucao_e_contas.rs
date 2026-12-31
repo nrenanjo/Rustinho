@@ -179,12 +179,19 @@ struct Cena {
 }
 
 fn cena(n: usize) -> Cena {
+    montar_cena(n, false)
+}
+
+fn montar_cena(n: usize, comissao: bool) -> Cena {
     no_dia(0);
     let mut a = Servico::em_memoria().unwrap();
     let d = json!({ "loja": "Loja Teste", "caixa": "Caixa 1", "nome": "Ana", "senha": ANA, "senha2": ANA });
     let ana = ok(&mut a, "configurar_inicio", d)["usuario"]["id"].as_str().unwrap().to_string();
     let bia = operador(&mut a, "Bia");
     let caio = operador(&mut a, "Caio");
+    if comissao {
+        usuarios::definir_comissao(&a.banco_para_teste().conn, &ana, "5").unwrap();
+    }
     let mut itens = Vec::new();
     for i in 0..n {
         let d = json!({ "nome": format!("Peça de teste {i}"), "unidade": "UN", "custo": "20", "ativo": true,
@@ -207,6 +214,274 @@ fn caixa_b(c: &mut Cena) -> Servico {
     entrar(&mut b, &c.ana, ANA);
     ok(&mut b, "caixa_abrir", json!({ "valor": "90000" }));
     b
+}
+
+/// 016, serviço N7. A comissão de ontem deve usar a taxa registrada na venda.
+/// Em B a venda já existe. As mudanças seguintes podem chegar em qualquer ordem.
+fn comissao_de_ontem(n: usize, segunda: bool) -> (Cena, Value) {
+    let mut c = montar_cena(n, true);
+    if segunda {
+        let id: String =
+            c.a.banco_para_teste().conn.query_row("SELECT id FROM produto LIMIT 1", [], |l| l.get(0)).unwrap();
+        ok(
+            &mut c.a,
+            "venda_concluir",
+            json!({
+                "trabalhoId": "", "itens": [{"produtoId":id,"quantidade":"2"}], "tabela":1,
+                "pagamentos":[{"forma":"dinheiro","valor":"60"}]
+            }),
+        );
+    }
+    let conn = &c.a.banco_para_teste().conn;
+    conn.execute("UPDATE venda SET criado_em = strftime('%Y-%m-%dT%H:%M:%SZ', ?1, '+12 hours', 'utc')", [dia(-1)])
+        .unwrap();
+    c.base = computador(&mut c.a);
+    c.desde = ultima(&mut c.a);
+    let dados = json!({"usuarioId": c.ana, "de": dia(-1), "ate": dia(-1), "vencimento": ""});
+    (c, dados)
+}
+
+#[test]
+fn n7_recusa_da_comissao_indica_a_pendencia_que_o_gerente_pode_conferir() {
+    let (mut c, d) = comissao_de_ontem(3, false);
+    let envio = devolve_em_a(&mut c, "1", false);
+    let (p, u, _) = partes(&envio);
+    let mut b = caixa_b(&mut c);
+    aplicar(&mut b, &envio[..(p + u) / 2]);
+    let conn = &b.banco_para_teste().conn;
+    conn.execute(
+        "UPDATE sync_pendencia SET criado_em = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-25 hours'),
+                atualizado_em = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-25 hours') WHERE estado = 'esperando'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO sync_par (dispositivo, nome) VALUES (?1, 'Caixa A')
+                  ON CONFLICT(dispositivo) DO UPDATE SET nome = excluded.nome",
+        [&c.a.banco_para_teste().dispositivo],
+    )
+    .unwrap();
+    ok(&mut b, "comissoes", d.clone());
+    let recusa = erro(&mut b, "comissao_fechar", d);
+    assert!(recusa.contains("ainda não entrou inteira aqui"), "{recusa}");
+    assert_eq!(um(&mut b, "SELECT COUNT(*) FROM comissao_fechamento"), 0);
+    let pendencias = ok(&mut b, "pendencias_listar", json!({}));
+    assert_eq!(pendencias[0]["oQue"], "Devolução");
+    assert_eq!(pendencias[0]["caixa"], "Caixa A");
+    assert_eq!(pendencias[0]["podeArquivar"], true);
+    assert!(
+        recusa.contains("Configurações › Simultaneidade › Caixas") && recusa.contains("Pendências da troca de dados"),
+        "{recusa}"
+    );
+}
+
+#[test]
+fn n7_cancelamentos_concorrentes_esperam_decisao_antes_de_reabrir_a_comissao() {
+    let (mut c, periodo) = comissao_de_ontem(1, true);
+    let mut b = caixa_b(&mut c);
+    let versao = |s: &mut Servico, motivo: &str| -> (i64, String) {
+        let x = s.banco_para_teste();
+        crate::vendas::cancelar(&x.conn, &x.dispositivo, &c.ana, &c.venda, motivo).unwrap();
+        x.conn
+            .query_row(
+                "SELECT ordem, id FROM alteracao WHERE tabela = 'venda' AND chave = json_array(?1)
+            ORDER BY ordem DESC, id DESC LIMIT 1",
+                [&c.venda],
+                |l| Ok((l.get(0)?, l.get(1)?)),
+            )
+            .unwrap()
+    };
+    let va = versao(&mut c.a, "Engano");
+    let vb = versao(&mut b, "Desistiu");
+    let (mut a, mut b) = if va < vb { (c.a, b) } else { (b, c.a) };
+    let f = ok(&mut a, "comissao_fechar", periodo.clone());
+    let alvo = json!({"id": f["fechamentos"][0]["id"]});
+    aplicar(&mut b, &registro(&mut a, 0));
+    aplicar(&mut a, &registro(&mut b, 0));
+    let sql = "SELECT id FROM sync_conflito WHERE tabela = 'venda' AND tipo = 'registro' AND resolvido_em IS NULL";
+    let total = "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL";
+    let recusa = |x: &mut Servico| {
+        assert!(um(x, sql) > 0);
+        assert_eq!(um(x, total), 300);
+        let aviso = erro(x, "comissao_reabrir", alvo.clone());
+        assert!(aviso.contains("cancelamento") && aviso.contains("venda"), "{aviso}");
+        assert_eq!(um(x, total), 300);
+        assert_eq!(um(x, "SELECT COUNT(*) FROM comissao_fechamento WHERE cancelado_em IS NULL"), 1);
+    };
+    recusa(&mut a);
+    recusa(&mut b);
+    let id = um(&mut b, sql);
+    crate::sync::resolver_conflito(&b.banco_para_teste().conn, id, false, &c.ana).unwrap();
+    recusa(&mut a);
+    aplicar(&mut a, &registro(&mut b, 0));
+    for x in [&mut a, &mut b] {
+        crate::sync::compactar(&x.banco_para_teste().conn).unwrap();
+        ok(x, "comissao_reabrir", alvo.clone());
+        ok(x, "comissao_fechar", periodo.clone());
+        assert_eq!(um(x, total), 300);
+    }
+}
+
+#[test]
+fn n7_o_aviso_da_operacao_repetida_so_segura_a_comissao_atingida() {
+    for (desvio, deve_recusar) in [("venda", true), ("outro vendedor", false), ("outro dia", false), ("acerto", true)] {
+        let (mut c, periodo) = comissao_de_ontem(1, true);
+        let f = ok(&mut c.a, "comissao_fechar", periodo);
+        let alvo = json!({"id": f["fechamentos"][0]["id"]});
+        let x = c.a.banco_para_teste();
+        crate::vendas::cancelar(&x.conn, &x.dispositivo, &c.ana, &c.venda, "Engano").unwrap();
+        // Reproduz a chave simples do aviso detectado na troca. O caso do registro usa json_array.
+        x.conn
+            .execute(
+                "INSERT INTO sync_conflito(tabela,chave,ficou,perdeu,dispositivo,quando,tipo)
+            VALUES('venda',?1,'','a,b','',datetime('now'),'cancelamento_repetido')",
+                [&c.venda],
+            )
+            .unwrap();
+        if desvio == "outro vendedor" {
+            x.conn.execute("UPDATE venda SET vendedor_id=?1 WHERE id=?2", [&c.bia, &c.venda]).unwrap();
+        }
+        if desvio == "outro dia" || desvio == "acerto" {
+            x.conn.execute("UPDATE venda SET criado_em=datetime(criado_em,'-1 day') WHERE id=?1", [&c.venda]).unwrap();
+        }
+        if desvio == "acerto" {
+            // O desconto do cancelamento entrou no segundo período. O primeiro ficou fechado.
+            x.conn
+                .execute("UPDATE venda SET cancelado_em=datetime(criado_em,'+1 day') WHERE id=?1", [&c.venda])
+                .unwrap();
+            x.conn
+                .execute(
+                    "INSERT INTO comissao_fechamento(id,usuario_id,de,ate,valor,criado_em,criado_por,dispositivo)
+                SELECT 'anterior', vendedor_id, date(criado_em,'localtime'), date(criado_em,'localtime'),300,
+                datetime(criado_em,'+1 hour'),vendedor_id, 'teste' FROM venda WHERE id=?1",
+                    [&c.venda],
+                )
+                .unwrap();
+        }
+        if deve_recusar {
+            let aviso = erro(&mut c.a, "comissao_reabrir", alvo);
+            assert!(aviso.contains("Assistente de XML › Duplicatas"), "{desvio}: {aviso}");
+            assert_eq!(um(&mut c.a, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 600);
+        } else {
+            ok(&mut c.a, "comissao_reabrir", alvo);
+        }
+    }
+}
+
+#[test]
+fn n7_reabrir_com_devolucao_a_caminho_mantem_o_fechamento() {
+    let (mut c, periodo) = comissao_de_ontem(1, false);
+    let mut b = caixa_b(&mut c);
+    let f = ok(&mut b, "comissao_fechar", periodo);
+    let alvo = json!({"id": f["fechamentos"][0]["id"]});
+    let envio = devolve_em_a(&mut c, "1", false);
+    let (p, u, _) = partes(&envio);
+    let meio = (p + u) / 2;
+    aplicar(&mut b, &envio[..meio]);
+    let aviso = erro(&mut b, "comissao_reabrir", alvo.clone());
+    assert!(aviso.contains("devolução") && aviso.contains("O fechamento continua ativo."), "{aviso}");
+    assert!(!aviso.contains("Nada foi fechado"), "{aviso}");
+    assert_eq!(um(&mut b, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 300);
+    aplicar(&mut b, &envio[meio..]);
+    ok(&mut b, "comissao_reabrir", alvo);
+}
+
+#[test]
+fn n7_reabrir_no_caixa_que_recebeu_o_fechamento_apos_retirar_a_origem() {
+    let (mut c, periodo) = comissao_de_ontem(1, false);
+    let origem = c.a.banco_para_teste().dispositivo.clone();
+    let mut b = caixa_b(&mut c);
+    let f = ok(&mut c.a, "comissao_fechar", periodo.clone());
+    let alvo = json!({"id": f["fechamentos"][0]["id"]});
+    aplicar(&mut b, &registro(&mut c.a, c.desde));
+    assert_eq!(um(&mut b, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 300);
+    let banco = b.banco_para_teste();
+    let aprovacao = aprovacao_com_senha(banco, &c.ana, ANA, [7; 32], &origem, "Caixa 1");
+    assert!(guardado::guardar_aprovacao(&banco.conn, &aprovacao).unwrap());
+    ok(&mut b, "caixa_retirar", json!({"dispositivo":origem,"motivo":"desativado","senha":ANA}));
+    assert!(crate::sync::caixas_conhecidos(&b.banco_para_teste().conn)
+        .unwrap()
+        .iter()
+        .any(|x| x.dispositivo == origem && x.situacao == "retirado"));
+    crate::sync::compactar(&b.banco_para_teste().conn).unwrap();
+    // Uma parte do pagamento ainda não chegou. Não desfazer a conta pelo valor parcial.
+    let mut parcial = computador(&mut b);
+    entrar(&mut parcial, &c.ana, ANA);
+    parcial.banco_para_teste().conn.execute("UPDATE venda_pagamento SET valor=valor-1", []).unwrap();
+    let aviso = erro(&mut parcial, "comissao_reabrir", alvo.clone());
+    assert!(aviso.contains("venda") && aviso.contains("O fechamento continua ativo."), "{aviso}");
+    assert_eq!(um(&mut parcial, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 300);
+    // Os registros completos da mesma Beta permitem refazer a conta sem depender da origem.
+    ok(&mut b, "comissao_reabrir", alvo);
+    ok(&mut b, "comissao_fechar", periodo);
+    assert_eq!(um(&mut b, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 300);
+}
+
+/// Reproduz o fim do envio cortado depois da reserva, que usa o id da devolução.
+fn desfazimento_pendente(venda_anterior: bool) -> (Servico, Value, Vec<Alteracao>) {
+    let (mut c, periodo) = comissao_de_ontem(1, false);
+    if venda_anterior {
+        let anterior = json!({"usuarioId":c.ana,"de":dia(-2),"ate":dia(-2),"vencimento":""});
+        c.a.banco_para_teste().conn.execute("UPDATE venda SET criado_em=datetime(criado_em,'-1 day')", []).unwrap();
+        ok(&mut c.a, "comissao_fechar", anterior);
+        c.a.banco_para_teste()
+            .conn
+            .execute("UPDATE comissao_fechamento SET criado_em=(SELECT datetime(criado_em,'+1 hour') FROM venda)", [])
+            .unwrap();
+    }
+    let dados = pedido(&mut c.a, &c.venda, "1");
+    let d = ok(&mut c.a, "devolucao_gravar", dados);
+    c.a.banco_para_teste()
+        .conn
+        .execute("UPDATE devolucao SET criado_em=strftime('%Y-%m-%dT%H:%M:%SZ',?1,'+12 hours','utc')", [dia(-1)])
+        .unwrap();
+    c.base = computador(&mut c.a);
+    let b = caixa_b(&mut c);
+    let desde = ultima(&mut c.a);
+    ok(&mut c.a, "devolucao_desfazer", json!({"id":d["id"],"motivo":"Engano"}));
+    let envio = registro(&mut c.a, desde);
+    let (p, u, _) = partes(&envio);
+    assert!(u > p);
+    (b, periodo, envio)
+}
+
+#[test]
+fn n7_desfazer_devolucao_da_venda_anterior_impede_refazer_o_acerto_pela_metade() {
+    let (mut b, periodo, envio) = desfazimento_pendente(true);
+    let f = ok(&mut b, "comissao_fechar", periodo.clone());
+    let alvo = json!({"id": f["fechamentos"][0]["id"]});
+    assert_eq!(um(&mut b, "SELECT MIN(valor) FROM comissao_fechamento WHERE cancelado_em IS NULL"), -150);
+    let (p, _, _) = partes(&envio);
+    aplicar(&mut b, &envio[..=p]);
+    let aviso = erro(&mut b, "comissao_reabrir", alvo.clone());
+    assert!(aviso.contains("devolução") && aviso.contains("continua ativo"), "{aviso}");
+    assert_eq!(um(&mut b, "SELECT COUNT(*) FROM comissao_fechamento WHERE cancelado_em IS NULL"), 2);
+    aplicar(&mut b, &envio[p + 1..]);
+    ok(&mut b, "comissao_reabrir", alvo);
+}
+
+#[test]
+fn n7_desfazimento_parado_indica_o_caminho_atual() {
+    let (mut b, periodo, envio) = desfazimento_pendente(false);
+    let (p, _, _) = partes(&envio);
+    aplicar(&mut b, &envio[..=p]);
+    let conn = &b.banco_para_teste().conn;
+    conn.execute("UPDATE sync_pendencia SET criado_em=datetime('now','-25 hours'), atualizado_em=datetime('now','-25 hours') WHERE estado='esperando'",[]).unwrap();
+    let aviso = erro(&mut b, "comissao_fechar", periodo);
+    assert!(
+        aviso.contains("Configurações › Simultaneidade › Caixas") && aviso.contains("Pendências da troca de dados"),
+        "{aviso}"
+    );
+}
+
+#[test]
+fn n7_desfazimento_da_devolucao_anterior_impede_fechar_com_o_desconto_errado() {
+    let (mut b, periodo, envio) = desfazimento_pendente(true);
+    let (p, _, _) = partes(&envio);
+    aplicar(&mut b, &envio[..=p]);
+    let aviso = erro(&mut b, "comissao_fechar", periodo);
+    assert!(aviso.contains("devolução") && aviso.contains("Nada foi fechado"), "{aviso}");
+    assert_eq!(um(&mut b, "SELECT COUNT(*) FROM comissao_fechamento WHERE cancelado_em IS NULL"), 1);
 }
 
 fn pedido(s: &mut Servico, venda: &str, quanto: &str) -> Value {

@@ -2,6 +2,10 @@
 
 use cxx_qt_build::{CxxQtBuilder, QmlFile, QmlModule};
 
+#[cfg(feature = "build-de-teste")]
+#[path = "testes/diagnostico_lista.rs"]
+mod diagnostico_lista;
+
 /// Lista os arquivos de uma pasta com a extensão pedida, em ordem.
 fn arquivos(pasta: &str, extensoes: &[&str]) -> Vec<String> {
     println!("cargo::rerun-if-changed={pasta}");
@@ -42,7 +46,25 @@ fn cabecalhos_internos_do_qt() -> Vec<std::path::PathBuf> {
 
 fn main() {
     // Telas e componentes (pasta qml) e singletons (pasta base).
-    let mut qml: Vec<QmlFile> = arquivos("qml", &["qml"]).into_iter().map(QmlFile::from).collect();
+    // TEL-26 / MOR-07. As bancadas ainda leem estes arquivos diretamente.
+    // Reincluir cada componente quando a primeira tela passar a usá-lo.
+    let mut telas = arquivos("qml", &["qml"]);
+    #[cfg(feature = "build-de-teste")]
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "windows")) {
+        telas.retain(|nome| !matches!(nome.as_str(), "qml/Main.qml" | "qml/SecaoEncomendas.qml"));
+    }
+    if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "windows")) {
+        telas.retain(|caminho| {
+            !matches!(
+                caminho.as_str(),
+                "qml/AvisosInicio019.qml"
+                    | "qml/ContinuarInicio019.qml"
+                    | "qml/RodapeTema019.qml"
+                    | "qml/CartaoAviso019.qml"
+            )
+        });
+    }
+    let mut qml: Vec<QmlFile> = telas.into_iter().map(QmlFile::from).collect();
     qml.push(QmlFile::from("base/Tema.qml").singleton(true));
     qml.push(QmlFile::from("base/Paleta019.qml"));
     qml.push(QmlFile::from("base/Api.qml").singleton(true));
@@ -84,6 +106,10 @@ fn main() {
     // T023: o modo de teste do cartão e o plano do desenho só entram no build de teste (`--features build-de-teste`).
     // O programa da loja não tem o `cartao_teste.cpp` nem o RUSTINHO_BUILD_DE_TESTE (sem ele, o plano não existe).
     if std::env::var_os("CARGO_FEATURE_BUILD_DE_TESTE").is_some() {
+        #[cfg(feature = "build-de-teste")]
+        if matches!(std::env::var("CARGO_CFG_TARGET_OS").as_deref(), Ok("linux" | "windows")) {
+            construtor = construtor.qrc(diagnostico_lista::preparar());
+        }
         construtor = construtor.cpp_file("cpp/cartao_teste.cpp");
         // SAFETY: só acrescenta uma definição ao compilador.
         construtor = unsafe {

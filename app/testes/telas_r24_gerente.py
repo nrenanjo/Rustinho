@@ -53,7 +53,14 @@ def main():
         try:
             r.entrar("Bia")
             time.sleep(2)
-            if not r.clicar("Sem limite"):
+            r.foto("-cadastro")
+            if not r.clicar("Carros, crediário e histórico"):
+                raise RuntimeError("não abriu o crediário")
+            def foco(t, rotulo):
+                return any(s == rotulo and (x, y, "TESTE_ROTULO_COM_FOCO") in t for x, y, s in t)
+            r.esperar_vao(lambda t: any(s == "Sem limite" for _, _, s in t))
+            r.foto("-credito")
+            if not r.clicar("Sem limite") or not foco(r.esperar_vao(lambda t: foco(t, "Limite de crédito")), "Limite de crédito"):
                 raise RuntimeError(f"não achei o campo do limite de crédito de {nome} (veja {r.saida})")
             xdo("type", "--delay", "60", "500")
             time.sleep(0.5)
@@ -65,6 +72,8 @@ def main():
             print(("✔ " if sem_senha is None else "✘ ") + "limite: nada gravado antes da senha"
                   + ("" if sem_senha is None else f" (gravou {sem_senha})"))
             tudo_certo &= sem_senha is None
+            if not tudo_certo or not foco(r.esperar_vao(lambda t: foco(t, "Senha do gerente")), "Senha do gerente"):
+                raise RuntimeError("a autorização não está pronta para receber a senha")
             xdo("type", "--delay", "80", SENHA["Ana"])
             xdo("key", "Return")
             time.sleep(3)

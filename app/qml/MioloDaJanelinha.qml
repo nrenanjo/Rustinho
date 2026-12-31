@@ -39,7 +39,51 @@ Flickable {
         policy: ScrollBar.AlwaysOn
         visible: miolo.faltaAltura
     }
-    SeguirFoco { rolagem: miolo }
+    // `campoAVista`: o campo do cursor, com o título e o erro dele, fica inteiro à vista também quando a janelinha se arruma
+    // (ao abrir, com um erro novo): ele ganha o cursor antes de ela saber a altura que tem.
+    property bool campoAVista: false
+    // A pergunta sem volta se lê do começo (017, R5): o cursor vai ao campo só se ele cabe à vista com o começo do texto.
+    // Senão, `semLugar` põe o foco em outro lugar, e a vista não desce sozinha até o botão que confirma.
+    property Item doComeco: null
+    property var semLugar: null
+    function comecarEm(campo, foraDeVista) {
+        doComeco = campo
+        semLugar = foraDeVista
+        contentY = 0
+        campo.focar()
+        arrumada.restart()
+    }
+    // Depois de a janelinha saber a altura que tem.
+    Timer {
+        id: arrumada
+        interval: 50
+        onTriggered: {
+            const campo = miolo.doComeco
+            if (campo && campo.entrada.activeFocus && campo.y + campo.height > miolo.height)
+                miolo.semLugar()
+            miolo.doComeco = null
+        }
+    }
+    readonly property Item campoDoCursor: campoAVista && !doComeco
+                                          ? Array.from(corpoDoMiolo.children).find(c => c.entrada && c.entrada.activeFocus) || null : null
+    readonly property real fimDoCampo: campoDoCursor ? campoDoCursor.y + campoDoCursor.height : 0
+    function mostrarCampo() {
+        if (fimDoCampo > contentY + height)
+            contentY = Math.min(contentHeight - height, fimDoCampo + 8 - height)
+        else if (campoDoCursor && campoDoCursor.y < contentY)
+            contentY = Math.max(0, campoDoCursor.y - 8)
+    }
+    onFimDoCampoChanged: mostrarCampo()
+    onHeightChanged: mostrarCampo()
+    onContentHeightChanged: mostrarCampo()
+    Connections {
+        target: miolo.doComeco ? miolo.doComeco.entrada : null
+        // Quem já começou a escrever vê o que digita.
+        function onTextChanged() {
+            miolo.doComeco = null
+        }
+    }
+    SeguirFoco { rolagem: miolo; exceto: miolo.doComeco }
 
     ColumnLayout {
         id: corpoDoMiolo

@@ -75,7 +75,7 @@ def main():
                 # 016 T084 (dono, 09/12): sem a pista; o cliente não pode perceber que há valores escondidos.
                 nao_tem=["Há valores escondidos pelo olho", "toque no olho"],
                 # 016 T080 (D-T080-revenda): com o olho fechado, o título "Preço de revenda" some; o valor fica.
-                sem_igual=["Custo", "% sobre o custo", "Preço de revenda"],
+                sem_igual=["Custo", "Lucro", "Revenda", "% sobre o custo", "Preço de revenda"],
                 sem_percentual=True,
             )
             # O botão "Outros preços", logo abaixo dos preços, mede a subida (o título do preço sumiu).
@@ -84,12 +84,15 @@ def main():
             # campos só "Preço").
             if not r.clicar("Outros preços"):
                 raise RuntimeError(f"não achei o botão Outros preços (veja {r.saida})")
-            time.sleep(1)
+            tabelas = r.esperar_vao(lambda t: y_de(t, "Tabelas de preço") is not None)
             tudo_certo &= conferir("peça, olho fechado: os outros preços levam o nome da tabela", r.foto("-1b-outros"),
-                                   r.textos(), igual=["Tabela 2", "Tabela 3", "Tabela 4", "Tabela 5"])
-            if not r.clicar("Esconder outros preços"):
-                raise RuntimeError(f"não achei o botão Esconder outros preços (veja {r.saida})")
-            time.sleep(1)
+                                   tabelas, igual=["Revenda", "Tabela 2", "Tabela 3", "Tabela 4", "Tabela 5"],
+                                   sem_igual=["Custo", "Lucro", "Lucro sobre o custo"])
+            if not r.clicar_seta_de_cima():
+                raise RuntimeError(f"não achei a volta de Outros preços (veja {r.saida})")
+            voltou = r.esperar_vao(lambda t: y_de(t, "Outros preços") is not None)
+            tudo_certo &= conferir("peça: a seta volta à ficha com o olho fechado", r.foto("-1b-volta"), voltou,
+                                   igual=["Outros preços", "Mostrar valores"], sem_igual=["Tabelas de preço"])
             # 016 T084: a dica do olho (o mouse parado sobre ele) fica neutra. Ela não entra no retrato de textos:
             # a foto é para ver; o teste que reprova antes é o estatico_t084_dica_olho.py.
             olho = r.posicao_do_texto("Mostrar valores")
@@ -105,8 +108,8 @@ def main():
                 "peça, olho aberto: o custo e o % de lucro voltam, com os títulos",
                 r.foto("-2-aberto"),
                 aberto,
-                tem=["Preço de revenda", "Esconder valores"],
-                igual=["Custo", "% sobre o custo"],
+                tem=["100,00", "Esconder valores"],
+                igual=["Custo", "Lucro", "Revenda"],
                 nao_tem=["Há valores escondidos pelo olho"],
             )
             y_aberto = y_de(aberto, "Outros preços")
@@ -122,7 +125,7 @@ def main():
                 r.foto("-3-fechado-de-novo"),
                 r.textos(),
                 tem=["100,00"],
-                sem_igual=["Custo", "% sobre o custo", "Preço de revenda"],
+                sem_igual=["Custo", "Lucro", "Revenda", "% sobre o custo", "Preço de revenda"],
                 sem_percentual=True,
             )
         finally:
@@ -205,6 +208,10 @@ def main():
             try:
                 r.entrar("Ana")
                 time.sleep(2)
+                if nome == "compra":
+                    if not r.clicar("Nota e custos"):
+                        raise RuntimeError(f"não achei Nota e custos (veja {r.saida})")
+                    r.esperar_vao(lambda t: any(tx.startswith("Atualizar o preço de revenda") for _, _, tx in t))
                 tudo_certo &= conferir(
                     f"{nome}, olho fechado: \"{titulo}\" some", r.foto("-1-fechado"), r.textos(),
                     tem=["Mostrar valores"], sem_igual=[titulo],

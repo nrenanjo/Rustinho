@@ -9,7 +9,7 @@ gerente para quem não é gerente é conferida no teste do núcleo, t075_...). C
   B2  "Apagar" abre a confirmação com o nome da peça; "Apagar" na confirmação apaga: a peça nunca usada sai do banco,
       o aviso "Peça … apagada." aparece e a ficha fecha;
   B3  a ficha de uma peça apagada (aberta pelo link da história) mostra o aviso de peça apagada e não tem "Apagar",
-      "Etiqueta" nem "Salvar"; digitar no nome não muda nada ("Não salvo" não aparece);
+      "Etiqueta" nem "Salvar"; digitar no nome não muda nada ("Não salvo" e "Guardado às" não aparecem);
   B4  nenhum TypeError/ReferenceError no registro.
 
     python3 app/testes/telas_apagar_peca_t075.py [pasta para as fotos]
@@ -168,6 +168,7 @@ def rodar(res, fotos):
         t = rr.textos()
         res.conferir("B3 digitar no nome da peça apagada não muda nada",
                      bool(nome) and "Não salvo" not in textos_limpos(t)
+                     and not any(x.startswith("Guardado às") for x in textos_limpos(t))
                      and banco(pasta, "SELECT nome FROM produto WHERE id = 't075-apagada'")[0][0] == APAGADA,
                      f"foto {rr.foto('-digitou')}")
         return True

@@ -129,6 +129,20 @@ fn montar_loja_de_teste() {
             )
             .unwrap();
     }
+    // D-09. A ficha e os relatórios são escolhas independentes.
+    let resultados = std::env::var_os("RUSTINHO_LOJA_RESULTADOS").is_some();
+    let campos = std::env::var_os("RUSTINHO_LOJA_CUSTOS_FICHA").is_some();
+    let configuracoes = std::env::var("RUSTINHO_LOJA_CONFIGURACOES").as_deref() == Ok("1");
+    if resultados || campos || configuracoes {
+        l.entrar("Ana", comum::SENHA_ANA);
+        l.ok(
+            "gerente_salvar",
+            serde_json::json!({
+                "acoes":{"resultados":!resultados,"custos_ficha":!campos,"configuracoes":!configuracoes},
+                "senha":comum::SENHA_ANA
+            }),
+        );
+    }
     // T009b P2: com o código pedido, o cadeado dele também vai para os parâmetros do programa (senão a tela o recusa).
     match codigo {
         Some(c) => l.para_o_programa_com_codigo(&c),
