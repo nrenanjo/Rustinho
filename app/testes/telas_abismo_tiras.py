@@ -25,6 +25,7 @@ import json
 import os
 import re
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _abismo_piloto as piloto  # noqa: E402
@@ -142,14 +143,65 @@ def iguais(a, b):
     return max(m for _, m in ImageChops.difference(a, b).getextrema()) <= (0 if piloto.DESENHO == "processador" else 16)
 
 
+def so_arredondou(a, b):
+    """Por processador, o Qt soma os dois degradês do fundo de outro jeito quando desenha só uma faixa: uns pontos soltos
+    saem um nível (de 255) diferentes, o que não se vê. Medido: até 814 pontos, 0,04% da tela. Um véu, mesmo de um nível só,
+    muda a tela toda e passa longe disso."""
+    d = ImageChops.difference(a, b).split()
+    conta = ImageChops.lighter(ImageChops.lighter(d[0], d[1]), d[2]).histogram()
+    return piloto.DESENHO == "processador" and sum(conta[2:]) == 0 and conta[1] <= a.width * a.height * 0.001
+
+
 def base_das_fotos(fotos, nome):
     return os.path.join(fotos, nome.replace(" ", "_").replace("%", ""))
 
 
-def fechada_agora(p, base):
+def posicoes(p):
+    """Rolagem, foco e barras, sem modificar o estado da tela."""
+    return p.js("""(() => {
+        const v = []
+        const andar = i => {
+            if (!i.visible) return
+            if (i.contentY !== undefined || (i.position !== undefined && i.active !== undefined) || i.activeFocus) {
+                const q = i.mapToItem(null, 0, 0)
+                v.push([i.objectName, q.x, q.y, i.width, i.height, i.contentY, i.position, i.opacity, i.activeFocus])
+            }
+            for (const f of i.children) andar(f)
+        }
+        andar(pilha.currentItem)
+        return v
+    })()""")
+
+
+def fechada_agora(placar, p, base):
     # Num canto vazio: o realce de quem está embaixo do ponteiro mudaria de uma foto para a outra.
     p.pedir("mouse", t="move", x=2, y=2)
-    return estavel(p, base + "-fechado.png")
+    if piloto.DESENHO != "processador":
+        return estavel(p, base + "-fechado.png")
+    # A barra ainda pode estar no intervalo entre aparecer e começar a sumir.
+    time.sleep(0.9)
+    nome = os.path.basename(base)
+    antes = posicoes(p), textos_da_tela(p)
+    crua = estavel(p, base + "-original.png")
+
+    def redesenhar(sufixo):
+        # TelaRemontada exige um quadro inteiro. O Qt arredonda a composição do fundo
+        # de outro jeito ao desenhar só uma faixa. Pedir o mesmo quadro de referência
+        # com o vão fechado. Depois de abrir e ao voltar, só observar o que foi entregue.
+        p.pedir("medir")
+        p.js("janela.background.children[0].update()")
+        time.sleep(0.12)
+        if not p.pedir("medido").get("v"):
+            raise piloto.Inconclusivo("não chegou o quadro de referência de " + nome)
+        return estavel(p, base + sufixo)
+
+    inicial = redesenhar("-fechado.png")
+    repetida = redesenhar("-controle.png")
+    delta = ImageChops.difference(crua, inicial).getextrema()
+    placar.ok(f"{nome}: só arredondamento no redesenho fechado", max(m for _, m in delta) <= 1, str(delta))
+    placar.ok(f"{nome}: dois redesenhos completos idênticos", iguais(inicial, repetida))
+    placar.ok(f"{nome}: foco, rolagem, barras e textos preservados", antes == (posicoes(p), textos_da_tela(p)))
+    return inicial
 
 
 def abrir(p, nome, tela):
@@ -162,14 +214,17 @@ def abrir(p, nome, tela):
 
 
 def textos_da_tela(p):
-    """Os textos e os lugares deles, menos as linhas do próprio abismo, que só existem com a opção de teste."""
-    return [t for t in p.textos() if "abismo" not in t[2].lower()]
+    """Os textos e os lugares deles, menos as linhas do próprio abismo, que só existem com a opção de teste. A folha do vão
+    só sai da conta fechada: sem altura e embaixo da janela, onde não cobre nada nem recebe toque."""
+    fechada = "GEO:folhaDoVao:0,{0},{1},0".format(*p.js("[Math.round(janela.height), Math.round(janela.width)]"))
+    return [t for t in p.textos() if "abismo" not in t[2].lower() and t[2] != fechada]
 
 
 def desligado(placar, b, escala, fotos):
-    """T6: o mesmo caminho em dois programas abertos juntos, um com a opção de teste (e o abismo fechado) e outro sem."""
+    """T6: o mesmo caminho em dois programas abertos juntos, um com a opção de teste (e o abismo fechado) e outro com a reserva
+    (--sem-abismo). Nos dois, os avisos saem no cartão do alto, e nada abre o vão por conta própria."""
     com = b.abrir(f"fechado-{escala}", escala=escala)
-    p = b.abrir(f"desligado-{escala}", escala=escala, abismo=None)
+    p = b.abrir(f"desligado-{escala}", escala=escala, abismo=None, argumentos=("--sem-abismo",))
     com.entrar()
     p.entrar()
     for nome, tela, _ in TELAS:
@@ -185,8 +240,9 @@ def desligado(placar, b, escala, fotos):
         # Ctrl+Shift+F9, o atalho que abre o abismo de teste.
         p.pedir("tecla", v=0x01000038, m=0x06000000)
         nome = f"{escala:.0%} {nome}"
-        foto, textos = fechada_agora(com, base_das_fotos(fotos, nome + " com a opção")), textos_da_tela(com)
-        agora = fechada_agora(p, base_das_fotos(fotos, nome + " desligado"))
+        foto, textos = fechada_agora(placar, com, base_das_fotos(fotos, nome + " com a opção")), textos_da_tela(com)
+        agora = fechada_agora(placar, p, base_das_fotos(fotos, nome + " desligado"))
+        placar.ok(f"{nome}: T6 foco, barras e rolagens coincidem", posicoes(com) == posicoes(p))
         placar.ok(f"{nome}: T6 desligado, a imagem é a mesma", iguais(foto, agora),
                   f"diferença em {ImageChops.difference(foto, agora).getbbox()}")
         novos = textos_da_tela(p)
@@ -194,29 +250,40 @@ def desligado(placar, b, escala, fotos):
                   str([(a, b) for a, b in zip(textos, novos) if a != b][:3]))
     achado = p.js("""(() => {
         const nomes = []
-        const andar = i => { if (/abismo/i.test(i.objectName)) nomes.push(i.objectName); for (const f of i.children) andar(f) }
+        const andar = i => { if (/abismo|folhaDoVao/i.test(i.objectName)) nomes.push(i.objectName); for (const f of i.children) andar(f) }
         let raiz = janela.contentItem
         while (raiz.parent) raiz = raiz.parent
         andar(raiz)
         return [partida.active, partida.item === null, janela.footer === null, janela.abismoDeTesteAberto, nomes.join()]
     })()""")
-    placar.ok(f"{escala:.0%}: T6 desligado, nada do abismo existe", achado == [False, True, True, False, ""], str(achado))
+    # avisosSemAbismo é o lugar da reserva: a caixa onde o Início mostra os avisos quando o vão não existe.
+    placar.ok(f"{escala:.0%}: T6 desligado, nada do abismo existe", achado == [False, True, True, False, "avisosSemAbismo"],
+              str(achado))
     com.fechar()
     p.fechar()
 
 
 def caso(placar, p, nome, fotos, d, lista=None):
     base = base_das_fotos(fotos, nome)
-    fechada = fechada_agora(p, base)
+    fechada = fechada_agora(placar, p, base)
+    antes = p.js("[dialogo.x, dialogo.y, dialogo.width, dialogo.height]")
     medidas = p.abismo(True)
     vao, corte, altura = medidas
     placar.ok(f"{nome}: o corte e a altura do abismo caem num ponto inteiro da tela",
               abs(corte * d - round(corte * d)) < 1e-6 and abs(vao * d - round(vao * d)) < 1e-6, str(medidas))
     aberta = conferir(placar, p, nome, base, medidas, d)
+    if lista == "listaDoCarrinho" and piloto.DESENHO != "processador":
+        unica = p.js(f"""(() => {{
+            const lista = {piloto.achar(lista)}
+            const linhas = Array.from(lista.contentItem.children).filter(i => i.visible && i.indice !== undefined)
+            return linhas.length > 0 && linhas.every(i => i.layer.enabled && !i.layer.smooth)
+        }})()""")
+        placar.ok(f"{nome}: T8 cada linha usa a mesma imagem nos dois lados do corte", unica)
     if nome.endswith("Início"):
         c = round(corte * d)
         fora, _, maior, onde = compara(recorte(aberta, 0, c), recorte(fechada, 0, c), p.js(TEXTOS), d, 0)
-        placar.ok(f"{nome}: T2 acima do corte nada se mexe", fora == 0, f"{fora} pontos em {onde}, até {maior}")
+        placar.ok(f"{nome}: T2 acima do corte nada se mexe",
+                  fora == 0 or so_arredondou(recorte(aberta, 0, c), recorte(fechada, 0, c)), f"{fora} pontos em {onde}, até {maior}")
     if lista:
         # Só um pedaço da tela muda, com o abismo aberto.
         p.js(f"{piloto.achar(lista)}.contentY += 37")
@@ -225,10 +292,84 @@ def caso(placar, p, nome, fotos, d, lista=None):
         p.js(f"{piloto.achar(lista)}.contentY -= 37")
     p.abismo(False)
     depois = estavel(p, base + "-fechado-de-novo.png")
-    placar.ok(f"{nome}: T4 fechar devolve a tela de antes", iguais(fechada, depois),
+    if nome.endswith("Janelinha"):
+        # A janelinha da reserva é centrada pelo Qt, que a deixa até 10 pontos fora do meio depois de o vão fechar (medido nas
+        # três escalas). Na loja isso não acontece: com o abismo, a janelinha mora nele; sem ele, não há vão que a mova. Aqui
+        # se confere todo o resto da tela: o lugar dela, com a sombra e essa folga, sai das duas fotos.
+        x, y, w, h = p.js("[dialogo.x, dialogo.y, dialogo.width, dialogo.height]")
+        lugar = tuple(round(v * d) for v in (x - 80, y - 90, x + w + 80, y + h + 90))
+        placar.ok(f"{nome}: T4 a janelinha continua do mesmo tamanho e perto do meio",
+                  [w, h] == antes[2:] and abs(y - antes[1]) <= 12 and x == antes[0], f"{antes} e {[x, y, w, h]}")
+        for foto in (fechada, depois):
+            foto.paste((0, 0, 0), lugar)
+    placar.ok(f"{nome}: T4 fechar devolve a tela de antes", iguais(fechada, depois) or so_arredondou(fechada, depois),
               f"diferença em {ImageChops.difference(fechada, depois).getbbox()}, "
               f"até {ImageChops.difference(fechada, depois).getextrema()}")
     return aberta
+
+
+def textura_do_vao(placar, p, escala):
+    """No fechamento, medir mudanças de altura do vão e da textura que o mostra."""
+    p.abismo(True)
+    medidor = "Array.from(partida.item.raiz.children).find(i => i.objectName === 'medidorDoVao')"
+    p.js(f"""(() => {{
+        const localizar = i => {{
+            if (i.sourceItem && i.sourceItem.objectName === 'abismo') return i
+            for (const filho of i.children) {{
+                const t = localizar(filho)
+                if (t) return t
+            }}
+        }}
+        const t = localizar({piloto.FRENTE}.item)
+        if (!t) throw Error('Não encontrou a textura do abismo')
+        const m = Qt.createQmlObject('import QtQuick; Item {{ visible: false; objectName: "medidorDoVao"; property int passos: 0; property var tamanhos: [] }}', partida.item.raiz)
+        m.tamanhos = [t.textureSize.height]
+        partida.item.vaoChanged.connect(function() {{ if (partida.item.vao > 0) m.passos++ }})
+        t.textureSizeChanged.connect(function() {{
+            if (partida.item.vao > 0 && !m.tamanhos.includes(t.textureSize.height))
+                m.tamanhos = m.tamanhos.concat([t.textureSize.height])
+        }})
+        return true
+    }})()""")
+    p.abismo(False)
+    passos, tamanhos = p.js(f"[{medidor}.passos, {medidor}.tamanhos]")
+    placar.ok(f"{escala:.0%} T7 o vão fecha sem redimensionar a textura a cada quadro",
+              passos >= 2 and len(tamanhos) == 1 and tamanhos[0] > 0, f"{passos} passos, alturas {tamanhos}")
+
+
+def reabrir_tiras(placar, p, escala):
+    """Ao fechar, soltar as imagens sem destruir as quatro tiras que serão usadas de novo."""
+    p.abismo(True)
+    p.js(f"{piloto.FRENTE}.item.objectName = 'tirasDaPrimeiraAbertura'")
+    p.abismo(False)
+    soltas = p.js(f"""(() => {{
+        const raiz = {piloto.FRENTE}.item
+        let n = 0
+        function visitar(i) {{
+            if (i.sourceItem !== undefined && (i.sourceItem !== null || ++n > 4)) return false
+            return Array.from(i.children).every(visitar)
+        }}
+        return !!raiz && !raiz.visible && visitar(raiz) && n === 4
+    }})()""")
+    p.abismo(True)
+    mesmas = p.js(f"{piloto.FRENTE}.item.objectName === 'tirasDaPrimeiraAbertura'")
+    placar.ok(f"{escala:.0%} T9 ao fechar solta as imagens e ao abrir reaproveita as tiras",
+              soltas and mesmas, f"soltas {soltas}, mesmas {mesmas}")
+    p.abismo(False)
+
+
+def assentada(p, segundos=10):
+    """Espera a janelinha parar de crescer: altura e lugar iguais por meio segundo."""
+    ultima, desde = None, time.monotonic()
+    fim = desde + segundos
+    while time.monotonic() < fim:
+        agora = p.js("[dialogo.height, dialogo.y, dialogo.contentItem.implicitHeight]")
+        if agora != ultima:
+            ultima, desde = agora, time.monotonic()
+        elif time.monotonic() - desde > 0.5:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def main():
@@ -252,7 +393,20 @@ def main():
             p.js('Tema.modoMovimento = "desligado"')
             p.js('janela.confirmar("Título de prova", "Texto de prova da janelinha.", "Confirmar", () => {}, "perigo")')
             p.ate(lambda: p.js("dialogo.opened"))
+            # Aqui a janelinha está na reserva, no meio da janela, e o abismo é o de teste: as duas coisas juntas só existem
+            # neste roteiro. Quando o meio cai entre dois pontos da tela, o Qt a repõe um ponto acima ou abaixo a cada abertura
+            # do vão. Uns pontos a mais por dentro dela põem o meio num ponto inteiro nesta escala, e a comparação segue exata.
+            # A altura só vale depois de o texto se arrumar: logo ao abrir ela ainda mede menos (108 em vez de 202).
+            assentada(p)
+            sobra = f"(x => Math.abs(x / 2 * {d} - Math.round(x / 2 * {d})))(janela.height - dialogo.height"
+            p.js(f"dialogo.topPadding += Array.from(Array(16).keys()).find(k => {sobra} - k) < 0.01) || 0")
+            assentada(p)
+            placar.ok(f"{escala:.0%} Janelinha: ela começa num ponto inteiro da tela", p.js(f"{sobra}) < 0.01"),
+                      str(p.js("[janela.height, dialogo.height, dialogo.topPadding]")))
             caso(placar, p, f"{escala:.0%} Janelinha", fotos, d)
+            if piloto.DESENHO != "processador":
+                textura_do_vao(placar, p, escala)
+                reabrir_tiras(placar, p, escala)
             p.fechar()
             desligado(placar, b, escala, fotos)
         # A prova de que o T1 pega o erro: a parte de baixo mostrada 7 pontos fora do lugar.
@@ -263,7 +417,7 @@ def main():
             const frente = {piloto.FRENTE}.item
             for (const i of frente.children) {{
                 if (i.vao !== undefined) i.vao -= 7
-                else if (i.sourceItem !== undefined && i.sourceItem.objectName !== "abismo") i.de += 7
+                else if (i.de !== undefined && i.sourceItem?.objectName !== "abismo") i.de += 7
             }}
             return true
         }})()""")
@@ -272,6 +426,22 @@ def main():
         dentro = estavel(p, os.path.join(fotos, "sabotagem-por-dentro.png"))
         fora = dict(partes(p, aberta, dentro, medidas, 1.0))["a parte de baixo"][0]
         placar.ok("Sabotagem: com a parte de baixo fora do lugar, o T1 reprova", fora > 1000, f"só {fora} pontos")
+        p.fechar()
+        p = b.abrir("sabotagem-alto")
+        p.entrar()
+        antes = fechada_agora(placar, p, os.path.join(fotos, "sabotagem-alto"))
+        p.js("pilha.currentItem.y += 7")
+        p.abismo(True)
+        alterada = estavel(p, os.path.join(fotos, "alto-deslocado.png"))
+        c = round(p.js("partida.item.corteAgora * partida.item.densidade"))
+        fora = compara(recorte(antes, 0, c), recorte(alterada, 0, c), p.js(TEXTOS), 1.0, 0)[0]
+        placar.ok("Sabotagem: o T2 reprova o deslocamento do alto", fora > 1000, str(fora))
+        p.abismo(False)
+        depois = estavel(p, os.path.join(fotos, "alto-fechado.png"))
+        placar.ok("Sabotagem: o T4 reprova o deslocamento que ficou",
+                  not iguais(antes, depois) and not so_arredondou(antes, depois))
+        veu = antes.point(lambda v: v + 1 if v < 255 else v - 1)
+        placar.ok("Sabotagem: o T4 reprova um véu de um nível só", not iguais(antes, veu) and not so_arredondou(antes, veu))
     return placar.fim()
 
 

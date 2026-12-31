@@ -56,6 +56,11 @@ DADOS = {
 }
 FONTE = (Path(__file__).parent / "qml_precos_telas.py").read_text(encoding="utf-8")
 VAZIA = FONTE[FONTE.index("    function vazia()"):FONTE.index("    function estado(p)")]
+# O que as telas com dinheiro perguntam ao Api enquanto estão à vista (ConferirConsulta): nenhum pedido em andamento.
+API = bancada.API.rstrip()[:-1] + """    signal conferirConsultas()
+    function comandoAtivo() { return false }
+}
+"""
 
 BASE = """
 import QtQuick
@@ -81,13 +86,16 @@ TestCase {
         const sessao = {id: "s1", abertoEm: "2026-12-23T08:02:00", abertoPor: "Ana Souza"}
         const formas = [["dinheiro", "Dinheiro"], ["pix", "Pix"], ["debito", "Cartão de débito"], ["credito", "Cartão de crédito"], ["cheque", "Cheque"], ["crediario", "Crediário"], ["vale", "Vale-troca"]]
         Api.respostas = {
+            // A busca de cada tela (R8, BuscasDaTela): recusada, o programa avisa e repete o pedido, e o recado empurra a tela.
+            lembranca_ler: () => ok({de: w.estado.usuario.id, estado: null}),
+            lembranca_guardar: d => ok(d.estado === null ? {guardado: false, apagado: true} : {guardado: true}),
             menu: ok({todos: []}), avisos_do_dia: ok([]), usuarios_listar: ok([]), vales_abertos: ok([]), permissao: ok({pode: true}), estoque_minimo: ok([]), contas_loja: ok([]), categorias: ok([]),
             trabalho_guardar: ok({id: "t1", guardadoHora: "14:32", resumoSha256: "h1", resumo: {id: "t1"}}), trabalho_concluir: ok({}), trabalho_descartar: ok({}),
             trabalho_listar: ok({meus: [], deOutroCaixa: [], deUsuariosDesativados: [], deixadosNaQueda: [], outrosAtivos: {usuariosComTrabalho: 0, totalTrabalhos: 0}}),
             encomendas_painel: () => ok({aPedir: 12, pedidas: 48, chegaram: 7, semAviso: 3, encomendas: lista("encomendas")}),
             estoque_mais_vendidos: () => ok({dias: 30, total: "1.128.450,00", lucro: "342.310,00", pecas: 1250, curvaA: 120, curvaB: 90, curvaC: 40, resultados: true, itens: lista("vendidos")}),
             estoque_parados: () => ok({dias: 180, quantidade: 1250, valor: "1.128.450,00", nuncaVenderam: 48, resultados: true, itens: lista("parados")}),
-            estoque_sugestao: () => ok({diasCompra: 30, janela: 90, acabou: 12, acabando: 48, abaixoMinimo: 7, custoTotal: "128.450,00", resultados: true, encomendas: lista("pedir"), itens: lista("comprar")}),
+            estoque_sugestao: () => ok({diasCompra: 30, diasDeVenda: 90, acabou: 12, acabando: 48, abaixoMinimo: 7, custoTotal: "128.450,00", resultados: true, encomendas: lista("pedir"), itens: lista("comprar")}),
             receber_painel: () => ok({total: "128.450,00", vencido: "31.200,00", venceHoje: "1.250,00", vence7Dias: "12.450,00", clientes: lista("devedores")}),
             receber_cliente: () => ok({clienteId: "c0", nome: "Marina de Albuquerque Cavalcanti e Souza", telefone: "(11) 98888-7777", documento: "123.456.789-09", recebimentos: lista("recebimentos"), parcelas: lista("parcelas"), revisaoBase: "r1",
                 situacao: {limite: "15.000,00", vencido: "3.120,00", emAberto: "12.450,00", disponivel: "2.550,00", vencidoDesde: "10/08/2026", diaVencimento: "10"}}),
@@ -112,6 +120,8 @@ TestCase {
         w = c.createObject(null)
         w.showNormal()
         Api.esperaTerminou()
+        // A medida é a da tela inteira: o aviso que o núcleo de mentira provoca sai no cartão, sem abrir o vão (023).
+        w.abismoLigado = false
         w.estado = {usuario: {id: "u1", nome: "Ana Souza", papel: "gerente", gerente: true}, loja: "Loja Teste Auto Peças", caixa: "Caixa 1"}
     }
     function cleanup() {
@@ -177,9 +187,16 @@ TestCase {
         if (!_recortes.has(pai)) {
             const l = recortes(pai)
             const p = pai.clip === true ? pai.mapToItem(null, 0, 0) : null
-            _recortes.set(pai, p ? [{i: pai, x: p.x, y: p.y, w: pai.width, h: pai.height, rola: rola(pai)}].concat(l) : l)
+            _recortes.set(pai, p ? [{i: pai, x: p.x, y: p.y, w: pai.width, h: pai.height, rola: rola(pai), pagina: paginaDe(pai, p, l)}].concat(l) : l)
         }
         return _recortes.get(pai)
+    }
+    // A área presa embaixo do topo fixo (no Financeiro, `areaDasSecoes`): ela não anda, e a página que rola passa por dentro
+    // dela. Vai sempre até o pé da vista da página, em qualquer ponto da rolagem. Devolve a página, ou null.
+    function paginaDe(area, p, deFora) {
+        const f = deFora[0]
+        return !rola(area) && f && f.rola && area.parent === f.i.contentItem && f.i.contentHeight > f.h + 1
+               && Math.abs(p.y + area.height - f.y - f.h) <= 1 ? f.i : null
     }
     // Quanto do item fica de fora de quem o recorta, só do lado que rolar não traz: [esquerda, direita, cima, baixo].
     function cortado(item, passa, inteiro) {
@@ -189,7 +206,14 @@ TestCase {
                 f[0] = Math.max(f[0], r.x - (c.x - e))
                 f[1] = Math.max(f[1], c.x + c.w + e - r.x - r.w)
             }
-            if (!r.rola) {
+            if (r.pagina) {
+                // Vale o que a página traz para dentro da área, rolando do começo ao fim.
+                const y = c.y + r.pagina.contentY - r.pagina.originY
+                f[2] = Math.max(f[2], r.y - y)
+                f[3] = Math.max(f[3], y + c.h - (r.pagina.contentHeight - r.pagina.height) - r.y - r.h)
+                c.h = Math.min(c.h, r.h)
+                c.y = Math.max(r.y, Math.min(c.y, r.y + r.h - c.h))
+            } else if (!r.rola) {
                 f[2] = Math.max(f[2], r.y - c.y)
                 f[3] = Math.max(f[3], c.y + c.h - r.y - r.h)
             } else {
@@ -485,6 +509,8 @@ CASOS = """
         for (const [n, p] of [["TelaCaixa", {}], ["TelaEtiquetas", {}], ["TelaReceber", {}], ["TelaVender", {}], ["TelaFinanceiro", {secao: "pagar"}]])
             for (const q of ["400x800", "1000x700", "1280x760", "1366x768"])
                 r.push({tag: n + " " + q, n: n, p: p, q: q})
+        // A coluna do cliente e do total só rola (e corta) em janela baixa, como com o abismo aberto.
+        r.push({tag: "TelaVender 1366x560", n: "TelaVender", p: {}, q: "1366x560"})
         return r
     }
     function test_sombras(d) {
@@ -741,8 +767,12 @@ CASOS = """
         t.abrirCliente("c0")
         passar(300)
         quieta(t)
-        const l = todos(t, i => i.objectName === "listaDeParcelas")[0]
-        verify(!!l && !!l.footerItem && l.footerItem.visible, "PAGAMENTOS embaixo das parcelas")
+        const link = todos(t, i => i.text === "Ver pagamentos" && i.clicked && aVista(i))[0]
+        verify(!!link)
+        link.clicked()
+        passar(200)
+        const l = findChild(t, "listaDePagamentos")
+        verify(!!l && !!l.footerItem && l.footerItem.visible, "PAGAMENTOS na vista do cliente")
         const barra = l.children.filter(i => i.position !== undefined && i.size !== undefined && i.orientation === Qt.Vertical)[0]
         verify(!!barra, "BARRA da lista")
         barra.position = 1 - barra.size
@@ -776,9 +806,9 @@ CASOS = """
             passar(300)
             quieta(t)
             compare(defeitos(t).slice(0, 6).join(" | "), "", z)
-            // O valor devido fica encostado na direita da conta, no computador e no celular.
-            const devo = todos(t, i => i.text === "Deve")[0].parent, valor = todos(devo, i => i.text === "R$ 12.450,00")[0]
-            fuzzyCompare(caixa(valor).x + caixa(valor).w, caixa(devo.parent).x + devo.parent.width, 1.5, "VALOR_DEVIDO longe da borda em " + z)
+            // P21: o valor devido começa à esquerda, junto do rótulo.
+            const valor = todos(t, i => i.text === "R$ 12.450,00" && aVista(i))[0], devo = valor.parent
+            fuzzyCompare(caixa(valor).x, caixa(devo).x, 1.5, "VALOR_DEVIDO longe da borda em " + z)
         }
     }
 """
@@ -786,4 +816,4 @@ CASOS = """
 
 if __name__ == "__main__":
     raiz = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
-    raise SystemExit(bancada.rodar(raiz, cena(CASOS), casos=["Cortes024::" + c for c in sys.argv[2:]], escala="1", tempo=900))
+    raise SystemExit(bancada.rodar(raiz, cena(CASOS), api=API, casos=["Cortes024::" + c for c in sys.argv[2:]], escala="1", tempo=900))

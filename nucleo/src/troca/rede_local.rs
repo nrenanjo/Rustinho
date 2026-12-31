@@ -67,6 +67,8 @@ pub struct Interface {
     /// R2 M2 (T003 da 009): o sistema diz `Up` (no Linux, macOS e Android, `IFF_RUNNING`). O `ativa` aceita também o
     /// estado desconhecido (um cabo sem a informação); para mostrar uma VPN na tela, só vale a ligada de verdade.
     pub com_sinal: bool,
+    /// O sistema reconhece o túnel mesmo que a loja lhe dê outro nome.
+    pub ponto_a_ponto: bool,
     pub tipo: Tipo,
 }
 
@@ -79,12 +81,13 @@ impl Interface {
             mascara: Ipv4Addr::from(u32::MAX.checked_shl(32 - prefixo as u32).unwrap_or(0)),
             ativa: true,
             com_sinal: true,
+            ponto_a_ponto: false,
             tipo,
         }
     }
 }
 
-/// E6-1 (T003 da 009): uma VPN de camada 3 (WireGuard, OpenVPN `tun`, Tailscale), pelo nome. Só para mostrar na tela
+/// E6-1 (T003 da 009): uma VPN de camada 3 (WireGuard, OpenVPN `tun`, Tailscale), pelo nome
 /// ("VPN wg0: 10.8.0.2"): ela continua sem anunciar nada (é virtual). As de camada 2 (`tap`, ZeroTier) ficam de fora.
 pub fn vpn_camada3(nome: &str) -> bool {
     let n = nome.to_lowercase();
@@ -103,7 +106,11 @@ pub fn vpn_camada3(nome: &str) -> bool {
 /// As VPNs de camada 3 desta lista, **ligadas** (R1 M1), com o IP de cada uma (para a tela). A lista vem do
 /// [`listar_para_vpns`], que guarda as interfaces ponto a ponto (o caso das VPNs).
 pub fn vpns(lista: &[Interface]) -> Vec<(String, Ipv4Addr)> {
-    lista.iter().filter(|i| i.com_sinal && vpn_camada3(&i.nome)).map(|i| (i.nome.clone(), i.ip)).collect()
+    lista.iter().filter(|i| i.com_sinal && tunel(i)).map(|i| (i.nome.clone(), i.ip)).collect()
+}
+
+fn tunel(i: &Interface) -> bool {
+    i.tipo == Tipo::Virtual && (i.ponto_a_ponto || vpn_camada3(&i.nome))
 }
 
 /// Classifica uma interface pelo nome que o sistema dá a ela (Linux, Android
@@ -180,8 +187,10 @@ fn listar_com(com_ponto_a_ponto: bool) -> std::io::Result<Vec<Interface>> {
             if_addrs::IfOperStatus::Up | if_addrs::IfOperStatus::Unknown | if_addrs::IfOperStatus::Dormant
         ) && !v4.ip.is_unspecified();
         let com_sinal = ativa && matches!(i.oper_status, if_addrs::IfOperStatus::Up);
+        let tipo = tipo_no_sistema(&i.name);
         lista.push(Interface {
-            tipo: tipo_no_sistema(&i.name),
+            tipo: if i.is_p2p() && tipo != Tipo::Celular { Tipo::Virtual } else { tipo },
+            ponto_a_ponto: i.is_p2p(),
             nome: i.name,
             ip: v4.ip,
             mascara: v4.netmask,
@@ -393,17 +402,30 @@ pub fn broadcast_dirigido(ip: Ipv4Addr, mascara: Ipv4Addr) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from(u32::from(ip) | !m))
 }
 
-/// A interface ativa deste computador que alcança `destino` diretamente
-/// (mesma sub-rede). Se mais de uma serve, a de máscara mais específica.
+/// Prefere a sub-rede mais específica. Uma VPN pode ter somente um IP local
+/// e uma rota para cada outro caixa, sem compartilhar a máscara com eles.
 pub fn alcanca(interfaces: &[Interface], destino: Ipv4Addr) -> Option<&Interface> {
-    interfaces
+    let direta = interfaces
         .iter()
         .filter(|i| i.ativa)
         .filter(|i| {
             let m = u32::from(i.mascara);
             m != 0 && (u32::from(i.ip) & m) == (u32::from(destino) & m)
         })
-        .min_by_key(|i| (std::cmp::Reverse(u32::from(i.mascara).count_ones()), i.tipo))
+        .min_by_key(|i| (std::cmp::Reverse(u32::from(i.mascara).count_ones()), i.tipo));
+    if destino.is_loopback() || !interfaces.iter().any(|i| i.ativa && tunel(i)) {
+        return direta;
+    }
+    // Uma rota do túnel pode ser mais específica que a rede do cabo.
+    let rota = || {
+        // O socket UDP só consulta a rota local, sem enviar dados.
+        // Não transforma a rota padrão em substituta de um cabo desligado.
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        socket.connect((destino, 1)).ok()?;
+        let std::net::IpAddr::V4(local) = socket.local_addr().ok()?.ip() else { return None };
+        interfaces.iter().find(|i| i.ativa && i.ip == local && tunel(i))
+    };
+    rota().or(direta)
 }
 
 /// Para onde e de onde mandar o anúncio: (IP local para onde o socket é
@@ -1166,6 +1188,20 @@ mod testes {
                 !sem.iter().any(|i| i.nome == "wg9" || i.nome == "tun9"),
                 "o anúncio continua sem as ponto a ponto"
             );
+            // TRO-01. Uma VPN tem rotas que não aparecem na máscara da interface.
+            // A consulta ao sistema não envia pacotes.
+            for endereco in ["10.98.0.2:47810", "10.97.0.2:47810"] {
+                let liberada = ["wg9".to_owned()];
+                assert!(caminho_aprendido_vale(Some(&com), endereco, &liberada));
+                let fila = ordenar(&[c(endereco, 0, 1)], Some(&com), 2);
+                assert_eq!(fila.len(), 1, "endereço aprendido pelo pedido do outro caixa em {endereco}");
+                assert_eq!(saida_para(Some(&com), endereco).unwrap().nome.as_deref(), Some("wg9"));
+                assert!(!caminho_aprendido_vale(Some(&com), endereco, &[]));
+            }
+            let mut sobreposta = com.clone();
+            sobreposta.push(Interface::de_teste("eno1", [10, 97, 0, 1], 16, Tipo::Cabo));
+            assert_eq!(alcanca(&sobreposta, Ipv4Addr::new(10, 97, 0, 2)).unwrap().nome, "wg9");
+            assert!(!caminho_aprendido_vale(Some(&sobreposta), "10.97.0.2:47810", &[]));
             let tela = |rotulo: &str| -> Vec<(String, String)> {
                 let pasta = std::env::temp_dir().join(format!("rustinho-lab-vpn-{rotulo}-{}", std::process::id()));
                 std::fs::create_dir_all(&pasta).unwrap();
@@ -1188,6 +1224,33 @@ mod testes {
             let desliga = std::process::Command::new("ip").args(["link", "set", "wg9", "down"]).status().unwrap();
             assert!(desliga.success(), "não deu para desligar a wg9");
             assert!(tela("desligada").is_empty(), "desligada, a wg9 some da tela");
+            // A loja pode dar um nome próprio ao túnel.
+            for args in [
+                &["link", "set", "wg9", "name", "loja0"][..],
+                &["link", "set", "loja0", "up"],
+                &["route", "replace", "10.97.0.0/24", "dev", "loja0", "src", "10.98.0.1"],
+            ] {
+                assert!(std::process::Command::new("ip").args(args).status().unwrap().success());
+            }
+            let lista = listar_para_vpns().unwrap();
+            let endereco = "10.97.0.2:47810";
+            assert!(caminho_aprendido_vale(Some(&lista), endereco, &["loja0".to_owned()]));
+            assert_eq!(ordenar(&[c(endereco, 0, 1)], Some(&lista), 2).len(), 1, "túnel com nome da loja");
+            assert!(!caminho_aprendido_vale(Some(&lista), endereco, &[]));
+            assert_eq!(tela("renomeada"), vec![("loja0".to_string(), "10.98.0.1".to_string())]);
+            // Outro caixa, só com o endereço local e uma rota de host.
+            for args in [
+                &["link", "add", "loja1", "type", "wireguard"][..],
+                &["addr", "add", "10.96.0.1/32", "dev", "loja1"],
+                &["link", "set", "loja1", "up"],
+                &["route", "add", "10.97.0.2/32", "dev", "loja1", "src", "10.96.0.1"],
+            ] {
+                assert!(std::process::Command::new("ip").args(args).status().unwrap().success());
+            }
+            let lista = listar_para_vpns().unwrap();
+            assert_eq!(saida_para(Some(&lista), endereco).unwrap().nome.as_deref(), Some("loja1"));
+            assert!(caminho_aprendido_vale(Some(&lista), endereco, &["loja1".to_owned()]));
+            assert!(!caminho_aprendido_vale(Some(&lista), endereco, &["loja0".to_owned()]));
             return;
         }
         if std::env::var("RUSTINHO_PULAR_LAB_REDE").as_deref() == Ok("1") {
@@ -1197,7 +1260,8 @@ mod testes {
         let exe = std::env::current_exe().expect("o próprio teste");
         let roteiro = format!(
             "ip link set lo up && ip link add wg9 type wireguard && ip addr add 10.98.0.1/24 dev wg9 \
-             && ip link set wg9 up && ip tuntap add dev tun9 mode tun && ip addr add 10.99.0.1/24 dev tun9 \
+             && ip link set wg9 up && ip route add 10.97.0.0/24 dev wg9 src 10.98.0.1 \
+             && ip tuntap add dev tun9 mode tun && ip addr add 10.99.0.1/24 dev tun9 \
              && ip link set tun9 up && exec '{}' --exact troca::rede_local::testes::t003_lab_tun_de_verdade \
              --test-threads=1 --nocapture",
             exe.display()

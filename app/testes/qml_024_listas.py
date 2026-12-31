@@ -330,11 +330,13 @@ COMUNS
         keyClick(Qt.Key_PageUp); compare(lista.currentIndex, 1)
         keyClick(Qt.Key_End)
         compare(lista.currentIndex, 1799)
+        for (const tecla of [Qt.Key_Down, Qt.Key_PageDown, Qt.Key_End]) { keyClick(tecla); compare(lista.currentIndex, 1799, "VOLTOU_NA_PONTA") }
         const u = lista.currentItem
         verify(u.y + u.height + Tema.margem <= lista.contentY + lista.height + 0.5 || u.y + u.height <= lista.contentY + lista.height, "a última fica cortada")
         verify(u.activeFocus, "o cursor não acompanhou")
         keyClick(Qt.Key_Home)
         compare(lista.currentIndex, 0)
+        for (const tecla of [Qt.Key_Up, Qt.Key_PageUp, Qt.Key_Home]) { keyClick(tecla); compare(lista.currentIndex, 0, "VOLTOU_NA_PONTA") }
         verify(lista.currentItem.y >= lista.contentY, "a primeira fica cortada")
         verify(aVista(findChild(lista, "anelDaLista")), "SEM_ANEL")
         antes.forceActiveFocus()
@@ -411,6 +413,64 @@ COMUNS
         compare(abertas.length, 0, "ABRIU_AO_ARRASTAR")
         verify(d.y === 0 || lista.contentY !== y, "o arrasto não rolou: a prova não vale")
         if (d.y) compare(lista.currentIndex, 7, "O_ARRASTO_TROCOU")
+    }
+    // Levar a lista e voltar ao mesmo ponto antes de soltar também é arrastar, e não clicar.
+    function test_arrastar_e_voltar_nao_abre_data() {
+        const l = []
+        for (const passo of [3, 5, 9, 15, 30, 60])
+            for (const ate of [-168, 168, -24])
+                if (passo < Math.abs(ate))  // de uma vez só, a lista nem anda
+                    l.push({tag: ate + " de " + passo + " em " + passo, passo: passo, ate: ate})
+        return l
+    }
+    function test_arrastar_e_voltar_nao_abre(d) {
+        lista.contentY = 300
+        lista.currentIndex = 7
+        wait(30)
+        const y = lista.contentY, n = Math.max(1, Math.round(Math.abs(d.ate) / d.passo))
+        let longe = 0
+        mousePress(lista, 100, 200)
+        for (let i = 1; i <= n; ++i) { mouseMove(lista, 100, 200 + d.ate * i / n, 5); longe = Math.max(longe, Math.abs(lista.contentY - y)) }
+        for (let i = n - 1; i >= 0; --i) mouseMove(lista, 100, 200 + d.ate * i / n, 5)
+        wait(120)
+        mouseRelease(lista, 100, 200)
+        tryCompare(lista, "moving", false, 3000)
+        wait(60)
+        verify(longe > 0, "o arrasto não rolou: a prova não vale")
+        compare(abertas.length, 0, "ABRIU_AO_ARRASTAR_E_VOLTAR")
+        // O clique de verdade, logo depois, continua abrindo.
+        wait(600)
+        mouseClick(lista, 100, 200)
+        tryVerify(() => abertas.length === 1, 1000, "O_CLIQUE_DEIXOU_DE_ABRIR")
+    }
+    // A lista muda com a mão ainda na linha (outro caixa salvou uma peça), e a linha apertada deixa de existir. Arrastar a
+    // lista depois disso não pode chamar a que sumiu: o Rustinho fechava sozinho (30/12/2026).
+    function test_a_linha_some_com_a_mao_nela_data() { return [{tag: "dedo", dedo: true}, {tag: "mouse", dedo: false}] }
+    function test_a_linha_some_com_a_mao_nela(d) {
+        failOnWarning(/./)
+        const modelo = lista.model, t = d.dedo ? touchEvent(lista) : null
+        const aperta = y => t ? t.press(1, lista, 100, y).commit() : mousePress(lista, 100, y)
+        const anda = y => { t ? t.move(1, lista, 100, y).commit() : mouseMove(lista, 100, y); wait(15) }
+        const solta = y => t ? t.release(1, lista, 100, y).commit() : mouseRelease(lista, 100, y)
+        lista.contentY = 0
+        wait(30)
+        aperta(200)
+        wait(30)
+        lista.model = null
+        lista.model = modelo
+        wait(60)
+        solta(200)
+        wait(60)
+        const y = lista.contentY
+        aperta(300)
+        for (let i = 1; i <= 8; ++i) anda(300 - 20 * i)
+        solta(140)
+        tryCompare(lista, "moving", false, 3000)
+        verify(lista.contentY !== y, "o arrasto não rolou: a prova não vale")
+        compare(abertas.length, 0)
+        wait(600)
+        mouseClick(lista, 100, 200)
+        tryVerify(() => abertas.length === 1, 1000, "O_CLIQUE_DEIXOU_DE_ABRIR")
     }
     function test_dedo() {
         lista.currentIndex = 1
@@ -510,11 +570,14 @@ COMUNS
         keyClick(Qt.Key_Enter); compare(abertas.length, 2)
         keyClick(Qt.Key_Space); compare(abertas.length, 3)
         compare(apagadas.length, 0, "O_ENTER_APAGOU")
-        // De fora, a tela chama.
+        // A busca move a linha sem perder o cursor. O Enter na lista abre a linha escolhida.
         antes.forceActiveFocus()
-        lista.andarNaLista(1); lista.abrirLinhaAtual()
-        compare(abertas[3], "p2")
+        lista.andarNaLista(1)
         verify(antes.activeFocus, "andar tirou o cursor da busca")
+        compare(abertas.length, 3)
+        lista.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        compare(abertas[3], "p2")
     }
 
     // ---- a lixeira ----

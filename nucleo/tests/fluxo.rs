@@ -102,11 +102,15 @@ fn fluxo_completo() {
         json!({ "loja": "X", "caixa": "Caixa 1", "nome": "Outro", "senha": "balcao-azul-2026", "senha2": "balcao-azul-2026" }),
     );
 
-    // Ficha nova: o código sai ao salvar, da faixa deste caixa (a primeira,
-    // 1 a 99.999); a tela mostra o previsto. 100% de lucro na Revenda.
+    // Ficha nova: o código sai ao salvar, com o prefixo próprio deste caixa e
+    // a contagem a partir de 0001; a tela mostra o previsto. 100% de lucro na
+    // Revenda.
     let nova = ok(&mut s, "produto_novo", json!({}));
     assert_eq!(nova["codigo"], "");
-    assert_eq!(nova["codigoPrevisto"], "1");
+    let previsto = nova["codigoPrevisto"].as_str().unwrap().to_string();
+    let prefixo = previsto.strip_suffix("-0001").unwrap_or_else(|| panic!("a contagem não começa em 0001: {previsto}"));
+    assert!(prefixo.starts_with('C') && prefixo.len() >= 11, "{previsto}");
+    assert!(prefixo.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()), "{previsto}");
     assert_eq!(nova["precos"][0]["nome"], "Revenda");
     assert_eq!(nova["precos"][0]["lucro"], "100");
     assert_eq!(nova["precos"].as_array().unwrap().len(), 5);
@@ -130,7 +134,7 @@ fn fluxo_completo() {
     // Cadastro.
     let rol = ok(&mut s, "produto_salvar", rolamento());
     let rol_id = rol["id"].as_str().unwrap().to_string();
-    assert_eq!(rol["codigo"], "1");
+    assert_eq!(rol["codigo"], json!(previsto), "a peça ganha o código que a tela mostrou");
     assert_eq!(rol["unidade"], "UN");
     assert_eq!(rol["estoque"], "4");
     assert_eq!(rol["precos"][0]["preco"], "116,00");
@@ -140,7 +144,7 @@ fn fluxo_completo() {
 
     let pas = ok(&mut s, "produto_salvar", pastilha());
     let pas_id = pas["id"].as_str().unwrap().to_string();
-    assert_eq!(pas["codigo"], "2");
+    assert_eq!(pas["codigo"], json!(format!("{prefixo}-0002")));
     assert_eq!(pas["precos"][0]["preco"], "80,00", "preço calculado pelo percentual");
     assert_eq!(pas["aplicacoes"][0]["anoInicio"], "2015");
 
@@ -215,7 +219,7 @@ fn fluxo_completo() {
     repetida["codigoBarras"] = json!("7891234567895");
     assert_eq!(erro(&mut s, "produto_salvar", repetida).1, "codigoBarras");
     let mut ficha_p = ok(&mut s, "produto_abrir", json!({ "id": pas_id }));
-    ficha_p["codigo"] = json!("1");
+    ficha_p["codigo"] = rol["codigo"].clone();
     assert_eq!(erro(&mut s, "produto_salvar", ficha_p).1, "codigo");
 
     // Desativar: some da busca normal.
@@ -262,7 +266,7 @@ fn fluxo_completo() {
     let cfg = ok(&mut s, "config_salvar", cfg);
     assert_eq!(cfg["tabelas"][1]["nome"], "Oficina");
     let nova = ok(&mut s, "produto_novo", json!({}));
-    assert_eq!(nova["codigoPrevisto"], "4");
+    assert_eq!(nova["codigoPrevisto"], json!(format!("{prefixo}-0004")));
     assert_eq!(nova["precos"][1]["nome"], "Oficina");
     assert_eq!(nova["precos"][1]["lucro"], "80");
 
@@ -329,7 +333,7 @@ fn compra_por_zip() {
         json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Maria", "senha": "balcao-azul-2026", "senha2": "balcao-azul-2026" }),
     );
     apoio_cnpj::salvar(&mut |c, d| ok(&mut s, c, d));
-    let nota = include_str!("nfe_exemplo.xml");
+    let nota = include_str!("pki/xml/r13_venda.xml");
     let pasta = std::env::temp_dir().join(format!("rustinho-compra-zip-{}", std::process::id()));
     std::fs::create_dir_all(&pasta).unwrap();
     let zip_caminho = pasta.join("notas do fornecedor.zip");
@@ -371,7 +375,7 @@ fn compra_por_zip_avisa_da_nota_estragada() {
         json!({ "loja": "Loja", "caixa": "Caixa 1", "nome": "Maria", "senha": "balcao-azul-2026", "senha2": "balcao-azul-2026" }),
     );
     apoio_cnpj::salvar(&mut |c, d| ok(&mut s, c, d));
-    let nota = include_str!("nfe_exemplo.xml");
+    let nota = include_str!("pki/xml/r13_venda.xml");
     let pasta = std::env::temp_dir().join(format!("rustinho-compra-zip-t081-{}", std::process::id()));
     std::fs::create_dir_all(&pasta).unwrap();
     let zip_caminho = pasta.join("notas.zip");

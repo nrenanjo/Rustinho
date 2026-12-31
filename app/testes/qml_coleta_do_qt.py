@@ -124,8 +124,11 @@ def ordem_no_main():
     comandos = comandos_do_main(so_o_codigo((RAIZ / "app/src/main.rs").read_text(encoding="utf-8")))
     # O comando inteiro, sozinho: um `#[cfg]` em cima, um `if` em volta ou um `return` na frente mudam o texto dele.
     chamada = [i for i, c in enumerate(comandos) if c == "ponte::qobject::rustinho_preparar_coleta();"]
-    motores = [i for i, c in enumerate(comandos) if re.search(r"\b(QGuiApplication|QQmlApplicationEngine)::new\(\)", c)]
-    return len(chamada) == 1 and len(motores) == 2 and chamada[0] < min(motores)
+    # O aplicativo, o motor das telas e o motor do aviso do cartão que não terminou, ao fechar (`aviso_do_cartao`).
+    motores = [(i, m) for i, c in enumerate(comandos)
+               for m in re.findall(r"\b(QGuiApplication|QQmlApplicationEngine)::new\(\)", c)]
+    return (len(chamada) == 1 and [m for _, m in motores] == ["QGuiApplication"] + ["QQmlApplicationEngine"] * 2
+            and chamada[0] < motores[0][0])
 
 
 PRAZO = """

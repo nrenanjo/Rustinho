@@ -199,24 +199,60 @@ fn codigo_que_vale<'a>(estado: &'a EstadoDasContas, conta: &Resumo) -> Option<&'
     cadeados.de(Finalidade::Codigo)
 }
 
+/// A `conta` tem um código de recuperação valendo?
+pub(crate) fn tem_codigo(estado: &EstadoDasContas, conta: &Resumo) -> bool {
+    codigo_que_vale(estado, conta).is_some()
+}
+
 /// K1 (M-25, M-6): a conta é de um gerente que entra, nenhuma outra a substitui, e ela ainda não tem código.
 pub fn precisa_de_codigo(estado: &EstadoDasContas, conta: &Resumo) -> bool {
-    estado.conta_ativa(conta) && codigo_que_vale(estado, conta).is_none()
+    estado.conta_ativa(conta) && estado.senha_vigente(conta) && codigo_que_vale(estado, conta).is_none()
 }
 
 /// R3: a pessoa tem, no mesmo cadastro, outra conta de gerente que ainda entra e tem um código? Trocar o desta não cancela
 /// aquele: só a senha da outra conta o troca.
 fn outra_conta_com_codigo(estado: &EstadoDasContas, conta: &Resumo) -> bool {
     estado.conta(conta).is_some_and(|minha| {
-        let mut outras = estado.contas_que_entram(&minha.usuario_id).filter(|c| c.id != *conta);
+        let mut outras =
+            estado.contas_que_entram(&minha.usuario_id).filter(|c| c.id != *conta && estado.senha_vigente(&c.id));
         outras.any(|c| codigo_que_vale(estado, &c.id).is_some())
     })
 }
 
-/// O que a pessoa lê antes de pedir um código novo para a `conta` (e se tem outro código, que continua valendo).
-pub fn antes_de_gerar(conn: &Connection, conta: &Resumo) -> Resultado<(&'static str, bool)> {
-    let outro = acao::estado_em_memoria(conn)?.is_some_and(|e| outra_conta_com_codigo(&e, conta));
-    Ok((if outro { TEXTO_ANTES_DE_GERAR_COM_OUTRA } else { TEXTO_ANTES_DE_GERAR }, outro))
+pub const TEXTO_ULTIMA_MUDANCA: &str =
+    "Esta é a última mudança da sua conta. Depois dela você não poderá trocar a senha nem gerar outro código. \
+     Anote o novo código antes de fechar. Ele não aparecerá de novo.";
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Previa {
+    texto: &'static str,
+    outro_codigo: bool,
+    pub ultima: &'static str,
+    sem_mudancas: &'static str,
+    pub revisao: String,
+}
+
+pub fn antes_de_gerar(estado: &EstadoDasContas, conta: &Resumo) -> Resultado<Previa> {
+    let outro = outra_conta_com_codigo(estado, conta);
+    let restantes = estado.mudancas_restantes(conta).ok_or_else(|| Erro::validacao(acao::TEXTO_OUTRA_MUDANCA))?;
+    let (_, ponta) = estado.ponta(conta).ok_or_else(|| Erro::validacao(acao::TEXTO_OUTRA_MUDANCA))?;
+    Ok(Previa {
+        texto: if outro { TEXTO_ANTES_DE_GERAR_COM_OUTRA } else { TEXTO_ANTES_DE_GERAR },
+        outro_codigo: outro,
+        ultima: if restantes == 1 { TEXTO_ULTIMA_MUDANCA } else { "" },
+        sem_mudancas: if restantes == 0 { super::contas::TEXTO_SEM_MUDANCAS } else { "" },
+        revisao: hex(&ponta),
+    })
+}
+
+pub fn antes_da_acao(acao: &AcaoDeGerente) -> Resultado<Previa> {
+    antes_de_gerar(&acao.estado, &acao.conta)
+}
+
+/// O identificador público da alteração, sem o conteúdo do cartão.
+pub fn versao_do_cartao(conn: &Connection, conta: &Resumo) -> Resultado<Option<Resumo>> {
+    Ok(acao::estado_em_memoria(conn)?.and_then(|estado| acao::cadeados_atuais(&estado, conta)))
 }
 
 fn chave(prefixo: &str, conta: &Resumo) -> String {
@@ -429,7 +465,7 @@ pub fn gravar(conn: &Connection, novo: &CodigoNovo) -> Resultado<bool> {
     }
     let estado = guardado::contas(conn, &novo.raiz)?;
     let ponta = (novo.evento.posicao - 1, novo.evento.anterior);
-    if !estado.conta_pode_entrar(&novo.conta)
+    if !estado.senha_vigente(&novo.conta)
         || acao::cadeados_atuais(&estado, &novo.conta) != Some(novo.antes)
         || estado.ponta(&novo.conta) != Some(ponta)
     {
@@ -467,9 +503,9 @@ fn contas_do_nome(conn: &Connection, estado: &EstadoDasContas, nome: &str) -> Re
     let nome = texto::normalizar(&texto::limpar(nome));
     let mut contas = Vec::new();
     for u in usuarios::listar(conn, true)? {
-        if texto::normalizar(&u.nome) == nome {
+        if u.gerente && texto::normalizar(&u.nome) == nome {
             let com_codigo = |id: &Resumo| codigo_que_vale(estado, id).is_some();
-            contas.extend(estado.contas_que_entram(&u.id).map(|c| c.id).filter(com_codigo));
+            contas.extend(estado.conta_da_senha(&u.id).filter(com_codigo));
         }
     }
     contas.truncate(acao::CONTAS_NO_LOGIN);

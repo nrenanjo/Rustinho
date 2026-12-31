@@ -564,9 +564,13 @@ fn o_cadastro_arquivado_sozinho_tambem_diz_onde_estao_os_precos() {
         assert_eq!((lista.len(), lista[0].marca.total), (1, 0));
         lista
     };
+    let mut presente = outro_caixa(&a);
     let mut nome = trocar_o_nome(&mut a, "Vela nova");
     nome[0].dados = Some("[]".into());
     lote_com_cursor(&mut b, &origem, &nome);
+    lote_com_cursor(&mut presente, &origem, &nome);
+    assert!(aviso_ao_arquivar(&pendentes(&b)[0]).contains("pode voltar"));
+    assert!(!aviso_ao_arquivar(&pendentes(&presente)[0]).contains("voltar"));
     arquivar_o_estragado(&mut b);
     let antes = arquivadas(&b);
     lote_com_cursor(&mut b, &origem, &digitar(&mut a, &p, 2_500));
@@ -829,13 +833,36 @@ fn tres_caixas_ficam_com_o_mesmo_preco_da_peca_que_volta() {
     let mut caixas = [l.a, l.b, c];
     todos_trocam(&mut caixas);
     assert_eq!((linhas_de_preco(&caixas[1], &p), quebradas(&caixas[1])), (0, 0));
+    let disputa = |b: &Banco| {
+        let lista = conflitos(&b.conn).unwrap();
+        let mut precos = lista.iter().filter(|k| k.tabela == "produto_preco" && k.resolvido.is_empty());
+        let k = precos.next().expect("faltou a diferença entre os preços");
+        assert!(precos.next().is_none());
+        let campo = k.campos.iter().find(|x| x["campo"] == "preco").unwrap();
+        assert_eq!(campo["ficou"], "R$ 77,77");
+        assert_eq!(campo["perdeu"], "R$ 22,35");
+        let chegou = linhas_de_preco(b, &p) > 0;
+        assert_eq!(k.pode_usar, chegou);
+        assert_eq!(k.texto.contains("A peça ainda não chegou"), !chegou, "{}", k.texto);
+        k.id
+    };
+    let antes = disputa(&caixas[1]);
+    let erro = resolver_conflito(&caixas[1].conn, antes, true, &l.u).unwrap_err();
+    assert_eq!(
+        erro.para_a_tela(),
+        "A peça ainda não chegou a este caixa. Espere a ficha chegar para usar o preço do outro caixa."
+    );
+    assert_eq!(disputa(&caixas[1]), antes);
     mudar_o_nome(&mut caixas[0], &l.u, &p);
     todos_trocam(&mut caixas);
+    assert_eq!(disputa(&caixas[1]), antes);
     for b in &caixas {
         assert_eq!((retrato(b), estados(b), quebradas(b)), (retrato(&caixas[0]), (0, 0), 0));
         assert!(precos_de(b, &p).contains("[2,7777,"), "{}", precos_de(b, &p));
         assert_eq!(resto_da_peca(b, &p), resto_da_peca(&caixas[0], &p));
     }
+    resolver_conflito(&caixas[1].conn, antes, true, &l.u).unwrap();
+    assert!(precos_de(&caixas[1], &p).contains("[2,2235,"));
 }
 
 /// O que foi arquivado antes de atualizar o Rustinho, com outra estrutura do banco, não é aplicado da cópia velha: a peça
@@ -848,8 +875,52 @@ fn a_copia_de_antes_de_atualizar_nao_entra_com_a_peca() {
     let volta = mudar_o_nome(&mut l.a, &l.u, &p);
     lote_com_cursor(&mut l.b, &l.a.dispositivo.clone(), &volta);
     assert_eq!((quantos(&l.b, "produto"), linhas_de_preco(&l.b, &p), estados(&l.b)), (2, 0, (0, 0)));
+    assert!(linhas_de_preco(&l.a, &p) > 1);
+    assert_eq!(crate::estoque::saldo(&l.a.conn, &p).unwrap(), 50_000);
+    assert_eq!(crate::estoque::saldo(&l.b.conn, &p).unwrap(), 0);
     let [(_, diz)] = arquivadas(&l.b).try_into().unwrap();
-    assert!(diz.ends_with(TEXTO_VOLTOU_SEM_UM_PRECO), "{diz}");
+    assert_eq!(
+        diz,
+        "Esta peça já voltou, mas faltam preços e um movimento de estoque. Confira os preços e o estoque em Peças."
+    );
+}
+
+#[test]
+fn p1_a_falta_do_estoque_e_dos_precos_e_conferida_separadamente() {
+    for (precos, estoque, aviso) in [
+        (true, false, "Esta peça já voltou, mas faltam preços. Confira os preços na ficha dela, em Peças."),
+        (false, true, "Esta peça já voltou, mas falta um movimento de estoque. Confira o estoque em Peças."),
+    ] {
+        let mut l = loja_com_arquivadas(em_memoria(), 1, 1);
+        let p = &l.pecas[0];
+        l.b.conn
+            .execute(
+                "UPDATE sync_pendencia SET esquema = esquema - 1
+                  WHERE (tabela = 'produto_preco' AND ?1) OR (tabela = 'estoque_movimento' AND ?2)",
+                params![precos, estoque],
+            )
+            .unwrap();
+        let volta = mudar_o_nome(&mut l.a, &l.u, p);
+        lote_com_cursor(&mut l.b, &l.a.dispositivo, &volta);
+        assert_eq!(linhas_de_preco(&l.b, p) == 0, precos);
+        assert_eq!(crate::estoque::saldo(&l.b.conn, p).unwrap(), if estoque { 0 } else { 50_000 });
+        if estoque {
+            l.b.conn
+                .execute(
+                    "INSERT INTO estoque_movimento (id, produto_id, quantidade, tipo, dispositivo, criado_em)
+                     VALUES ('outro', ?1, 50000, 'entrada', 'b', '2026-12-01T00:00:00Z')",
+                    [p],
+                )
+                .unwrap();
+        }
+        for detalhe in [espera::TEXTO_ARQUIVADA_NO_MEIO, TEXTO_NAO_VOLTA_ARQUIVADA] {
+            l.b.conn
+                .execute("UPDATE sync_pendencia SET detalhe = ?1 WHERE estado = 'arquivada_manual'", [detalhe])
+                .unwrap();
+            let [(_, diz)] = arquivadas(&l.b).try_into().unwrap();
+            assert_eq!(diz, aviso);
+        }
+    }
 }
 
 /// A peça que está aqui não volta: a mudança dela que o gerente arquivou continua de fora quando ela muda de novo.
@@ -990,4 +1061,483 @@ fn receber_nao_custa_mais_porque_ha_muitas_arquivadas() {
     };
     let (poucas, muitas) = (custo(1), custo(20_000));
     assert!(poucas > 0 && muitas * 10 < poucas * 13, "com 1 arquivada: {poucas}; com 20 mil: {muitas}");
+}
+
+// P1 n5. Ler o aviso que a tela recebe, antes de confirmar o arquivamento.
+fn aviso_ao_arquivar(p: &Pendencia) -> String {
+    serde_json::to_value(p).unwrap()["avisoAoArquivar"].as_str().unwrap_or_default().into()
+}
+
+#[test]
+fn p1_v4_correcao_pela_troca_libera_a_ficha_com_os_precos_e_o_estoque() {
+    for modo in ["avulsa", "grupo", "grande"] {
+        let _grandes = (modo == "grande").then(todas_sao_grandes);
+        let (mut a, u, _) = loja(0);
+        let mut b = outro_caixa(&a);
+        let (p, ficha) = peca_nova(&mut a, &u, "Vela");
+        // O gatilho cria a versão antiga. A ficha ainda não chegou.
+        super::aplicacao::sem_chaves_estrangeiras(&mut b.conn, |c| {
+            let tx = c.transaction()?;
+            tx.execute("INSERT INTO produto_preco (produto_id, tabela, preco, protegido) VALUES (?1, 2, -1, 1)", [&p])?;
+            sem_registrar(&tx, |c| Ok(c.execute("DELETE FROM produto_preco WHERE produto_id = ?1", [&p])?))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+        if modo == "avulsa" {
+            let mut lote = mudanca(&mut a, |c| {
+                c.execute("UPDATE produto SET nome = 'Vela nova' WHERE id = ?1", [&p]).unwrap();
+            });
+            assert_eq!(lote[0].marca.total, 0);
+            lote.extend(digitar(&mut a, &p, 3100));
+            let r = lote_com_cursor(&mut b, &a.dispositivo, &lote);
+            assert!(!r.suspenso && r.avancou);
+            assert_eq!(reaplicar(&mut b), 1);
+            assert_eq!((revenda(&b), estados(&b), quebradas(&b)), (vec![(3100, true)], (0, 0), 0));
+            continue;
+        }
+        lote_com_cursor(&mut b, &a.dispositivo, &ficha);
+        assert!(pendentes(&b)[0].detalhe.contains("preço guardado"));
+        assert_eq!((reaplicar(&mut b), quantos(&b, "produto")), (0, 0));
+        let correcao = digitar(&mut a, &p, 3100);
+        let r = lote_com_cursor(&mut b, &a.dispositivo, &correcao);
+        assert_eq!((r.novas, r.pendentes, linhas_de_preco(&b, &p)), (correcao.len(), 0, 0));
+        assert_eq!(reaplicar(&mut b), 1);
+        assert_eq!((retrato(&b), resto_da_peca(&b, &p)), (retrato(&a), resto_da_peca(&a, &p)));
+        assert_eq!((estados(&b), quebradas(&b), conflitos_abertos(&b.conn).unwrap()), ((0, 0), 0, 0));
+    }
+}
+
+#[test]
+fn p1_correcao_no_mesmo_grupo_da_ficha_substitui_preco_invalido() {
+    for grande in [false, true] {
+        let _grandes = grande.then(todas_sao_grandes);
+        let (mut a, _, _) = loja(0);
+        let mut b = outro_caixa(&a);
+        muitas_pecas(&a, 1);
+        // O gatilho reproduz o registro antigo. Aqui a peça e a linha do preço ainda não existem.
+        super::aplicacao::sem_chaves_estrangeiras(&mut b.conn, |c| {
+            let tx = c.transaction()?;
+            tx.execute("INSERT INTO produto_preco (produto_id, tabela, preco) VALUES ('p1', 2, -1)", [])?;
+            sem_registrar(&tx, |c| Ok(c.execute("DELETE FROM produto_preco WHERE produto_id = 'p1'", [])?))?;
+            tx.commit()?;
+            Ok(())
+        })
+        .unwrap();
+        let sql = "SELECT json_extract(dados, '$.preco') FROM alteracao WHERE tabela = 'produto_preco'";
+        assert_eq!(um::<i64>(&b, sql), -1);
+        let volta = mudanca(&mut a, |c| {
+            c.execute("UPDATE produto SET nome = 'Vela' WHERE id = 'p1'", []).unwrap();
+            c.execute("INSERT INTO produto_preco (produto_id, tabela, preco, protegido) VALUES ('p1', 2, 3100, 1)", [])
+                .unwrap();
+        });
+        assert_eq!((volta[0].tabela.as_str(), volta[0].marca.total), ("produto", 2));
+        let r = lote_com_cursor(&mut b, &a.dispositivo, &volta);
+        assert_eq!((r.novas, r.pendentes, r.grandes), (2, 0, usize::from(grande)));
+        assert_eq!(revenda(&b), [(3100, true)]);
+        assert_eq!((estados(&b), quebradas(&b), conflitos_abertos(&b.conn).unwrap()), ((0, 0), 0, 0));
+        assert_eq!(lote_com_cursor(&mut b, &a.dispositivo, &volta).novas, 0);
+        let terceiro = outro_caixa(&b);
+        assert_eq!((revenda(&terceiro), estados(&terceiro)), (revenda(&b), (0, 0)));
+        let antigo = registro(&b, 0).into_iter().find(|x| x.tabela == "produto_preco").unwrap();
+        assert!(antigo.compactada && antigo.dados.is_none());
+    }
+}
+
+fn preco_avulso(a: &mut Banco, p: &str, valor: i64) -> Alteracao {
+    let [preco] = mudanca(a, |c| {
+        let sql = "UPDATE produto_preco SET preco = ?2 WHERE produto_id = ?1 AND tabela = 2";
+        c.execute(sql, params![p, valor]).unwrap();
+    })
+    .try_into()
+    .unwrap();
+    assert_eq!(preco.marca.total, 0);
+    preco
+}
+
+#[test]
+fn p1_v4_correcao_incremental_ou_reenvio_conserva_a_linhagem_e_a_copia_recusada() {
+    let (mut a, _, ids) = loja(1);
+    let base = outro_caixa(&a);
+    let anterior = preco_avulso(&mut a, &ids[0], 2200);
+    let ruim = preco_avulso(&mut a, &ids[0], -1);
+    let nova = preco_avulso(&mut a, &ids[0], 3100);
+    assert_eq!(nova.base.as_ref(), Some(&ruim.id));
+    let compactada = registro(&a, anterior.seq).remove(0);
+    assert!(compactada.compactada && compactada.id == ruim.id);
+    for reenviar in [false, true] {
+        let mut b = outro_caixa(&base);
+        let receber = |b: &mut Banco, x: &Alteracao| lote_com_cursor(b, &a.dispositivo, std::slice::from_ref(x));
+        receber(&mut b, &ruim);
+        receber(&mut b, &anterior);
+        reaplicar(&mut b);
+        assert_eq!(pendentes(&b)[0].alteracao_id, ruim.id);
+        assert!(!no_registro(&b, &ruim));
+        if reenviar {
+            receber(&mut b, &compactada);
+            assert!(no_registro(&b, &ruim));
+        }
+        receber(&mut b, &nova);
+        assert_eq!((retrato(&b), estados(&b), conflitos_abertos(&b.conn).unwrap()), (retrato(&a), (0, 0), 0));
+        let copia: String = um(&b, "SELECT dados FROM sync_pendencia WHERE estado = 'resolvida'");
+        assert_eq!(Some(&copia), ruim.dados.as_ref());
+        let antiga = registro(&b, 0).into_iter().find(|x| x.id == ruim.id).unwrap();
+        assert!(antiga.compactada && antiga.dados.is_none());
+        assert_eq!((&antiga.base, antiga.ordem, antiga.marca), (&ruim.base, ruim.ordem, ruim.marca));
+        assert_eq!(levar(&a, &mut b), 0);
+        let c = outro_caixa(&b);
+        assert_eq!((retrato(&c), estados(&c), quebradas(&c)), (retrato(&a), (0, 0), 0));
+    }
+}
+
+#[test]
+fn p1_v4_conflito_antigo_nao_oferece_nem_aplica_preco_invalido() {
+    let (a, u, ids) = loja(1);
+    let chave = json!([ids[0], REVENDA]).to_string();
+    let dados = json!({"produto_id": ids[0], "tabela": REVENDA, "preco": -1, "lucro": null});
+    a.conn
+        .execute(
+            "INSERT INTO sync_conflito (tabela, chave, ficou, perdeu, dispositivo, quando, tipo, dados_perdeu)
+             VALUES ('produto_preco', ?1, 'atual', 'anterior', 'outro', '2026', 'registro', ?2)",
+            params![chave, dados.to_string()],
+        )
+        .unwrap();
+    let [k] = conflitos(&a.conn).unwrap().try_into().unwrap();
+    let antes = (retrato(&a), seq_maxima(&a.conn).unwrap());
+    let erro = resolver_conflito(&a.conn, k.id, true, &u).unwrap_err();
+    assert_eq!(erro.para_a_tela(), "O preço guardado não é válido. Confira o preço na ficha da peça.");
+    assert!(!k.pode_usar && k.texto.contains("O preço guardado não é válido."));
+    assert_eq!((retrato(&a), seq_maxima(&a.conn).unwrap()), antes);
+    assert_eq!(conflitos_abertos(&a.conn).unwrap(), 1);
+    resolver_conflito(&a.conn, k.id, false, &u).unwrap();
+    assert_eq!(conflitos_abertos(&a.conn).unwrap(), 0);
+}
+
+#[test]
+fn p1_preco_negativo_nao_viaja_com_ficha_esperando_ou_presente() {
+    let (mut a, u, _) = loja(0);
+    let base = outro_caixa(&a);
+    let (p, ficha) = peca_nova(&mut a, &u, "Vela");
+    let cadastro = ficha.iter().find(|x| x.tabela == "produto").unwrap();
+    let preco = mudanca(&mut a, |c| {
+        c.execute("UPDATE produto_preco SET preco = -1 WHERE tabela = 2", []).unwrap();
+    });
+    for esperando in [true, false] {
+        let mut b = outro_caixa(&base);
+        let chegaram = if esperando { std::slice::from_ref(cadastro) } else { &ficha[..] };
+        lote_com_cursor(&mut b, &a.dispositivo, chegaram);
+        let antes = linhas_de_preco(&b, &p);
+        let r = lote_com_cursor(&mut b, &a.dispositivo, &preco);
+        assert_eq!((r.novas, r.pendentes, r.avancou), (0, 1, true));
+        assert_eq!(estados(&b), (i64::from(esperando), 1));
+        assert_eq!(linhas_de_preco(&b, &p), antes);
+        assert_eq!(reaplicar(&mut b), 0);
+        assert!(!no_registro(&b, &preco[0]));
+        assert_eq!(pendentes(&b)[0].alteracao_id, preco[0].id);
+        if !esperando {
+            assert_eq!(revenda(&b), [(1800, false)]);
+        }
+    }
+}
+#[test]
+fn p1_v4_preco_avulso_nao_suspende_o_lote_nem_a_reaplicacao() {
+    let (mut a, _, ids) = loja(3);
+    let base = outro_caixa(&a);
+    let ruim = preco_avulso(&mut a, &ids[0], -1);
+    let boa = preco_avulso(&mut a, &ids[1], 2300);
+    let outra = preco_avulso(&mut a, &ids[2], 2400);
+    let mut invalida = ruim.clone();
+    let mut d: Value = serde_json::from_str(ruim.dados.as_deref().unwrap()).unwrap();
+    d["preco"] = json!(2000);
+    d["protegido"] = json!(7);
+    invalida.dados = Some(d.to_string());
+    for x in [ruim, invalida] {
+        let mut b = outro_caixa(&base);
+        let r = lote_com_cursor(&mut b, &a.dispositivo, &[x.clone(), boa.clone()]);
+        assert_eq!((r.suspenso, r.avancou, r.novas, r.pendentes), (false, true, 1, 1));
+        super::aplicacao::guardar_pendencia(&b.conn, &a.dispositivo, &outra, "dependencia_suspensa", "teste").unwrap();
+        assert_eq!(reaplicar_pendencias(&mut b.conn).unwrap(), 1);
+        assert_eq!(revenda(&b), [(1800, false), (2300, false), (2400, false)]);
+        assert_eq!(pendentes(&b)[0].alteracao_id, x.id);
+        assert!(!no_registro(&b, &x) && no_registro(&b, &outra));
+    }
+}
+
+#[test]
+fn p1_v4_preco_e_lucro_podem_vir_nulos_mas_nao_faltar() {
+    let (mut a, u, _) = loja(0);
+    let base = outro_caixa(&a);
+    let (_, ficha) = peca_nova(&mut a, &u, "Vela");
+    let nulos = mudanca(&mut a, |c| {
+        c.execute("UPDATE produto_preco SET preco = NULL, lucro = NULL WHERE tabela = 2", []).unwrap();
+    });
+    for antes in [true, false] {
+        for campo in ["preco", "lucro", ""] {
+            let mut b = outro_caixa(&base);
+            if antes {
+                lote_com_cursor(&mut b, &a.dispositivo, &ficha);
+            }
+            let mut lista = nulos.clone();
+            if !campo.is_empty() {
+                let mut d: Value = serde_json::from_str(lista[0].dados.as_deref().unwrap()).unwrap();
+                assert_eq!(d.as_object_mut().unwrap().remove(campo), Some(Value::Null));
+                lista[0].dados = Some(d.to_string());
+            }
+            let r = lote_com_cursor(&mut b, &a.dispositivo, &lista);
+            assert_eq!((r.novas, r.pendentes), (usize::from(campo.is_empty()), usize::from(!campo.is_empty())));
+            if !antes {
+                lote_com_cursor(&mut b, &a.dispositivo, &ficha);
+            }
+            assert_eq!(no_registro(&b, &lista[0]), campo.is_empty());
+            assert_eq!(revenda(&b), [(if campo.is_empty() { 0 } else { 1800 }, false)]);
+            let sql = "SELECT preco IS NULL AND lucro IS NULL FROM produto_preco WHERE tabela = 2";
+            assert_eq!(um::<bool>(&b, sql), campo.is_empty());
+            assert_eq!(quebradas(&b), 0);
+        }
+    }
+}
+
+#[test]
+fn p1_arquivar_preco_novo_de_peca_existente_preserva_o_motivo() {
+    let (mut a, _, _) = loja(0);
+    muitas_pecas(&a, 1);
+    let mut b = outro_caixa(&a);
+    let mut lista = mudanca(&mut a, |c| {
+        c.execute("UPDATE produto SET nome = 'Vela' WHERE id = 'p1'", []).unwrap();
+        c.execute("INSERT INTO produto_preco (produto_id, tabela, preco) VALUES ('p1', 2, 3100)", []).unwrap();
+    });
+    lista.iter_mut().find(|x| x.tabela == "produto_preco").unwrap().dados = Some("[]".into());
+    lote_com_cursor(&mut b, &a.dispositivo, &lista);
+    let [p] = pendentes(&b).try_into().unwrap();
+    assert_eq!(p.motivo, "invalida");
+    let aviso = aviso_ao_arquivar(&p);
+    assert!(aviso.contains("todas as tabelas") && !aviso.contains("voltar"), "{aviso}");
+    arquivar(&mut b, &p.alteracao_id);
+    assert_eq!(arquivadas(&b), [(p.alteracao_id, p.detalhe)]);
+    assert_eq!((quantos(&b, "produto"), linhas_de_preco(&b, "p1")), (1, 0));
+}
+
+#[test]
+fn p1_preco_invalido_sem_ficha_fica_pendente_e_nao_viaja() {
+    let (mut a, u, _) = loja(0);
+    let base = outro_caixa(&a);
+    let (p, ficha) = peca_nova(&mut a, &u, "Vela");
+    let solta = mudanca(&mut a, |c| {
+        c.execute("UPDATE produto_preco SET preco = 2300 WHERE tabela = 2", []).unwrap();
+    });
+    let grupo = digitar(&mut a, &p, 2700);
+    assert_eq!((solta.len(), grupo.len()), (1, 5));
+    for (mut lista, campo, valor) in [
+        (solta.clone(), "preco", json!(-1)),
+        (solta.clone(), "lucro", json!("abc")),
+        (solta, "protegido", json!(7)),
+        (grupo, "geracao", json!(-1)),
+    ] {
+        let mut b = outro_caixa(&base);
+        let i = lista.iter().position(|x| x.chave == json!([p, REVENDA]).to_string()).unwrap();
+        let mut dados: Value = serde_json::from_str(lista[i].dados.as_deref().unwrap()).unwrap();
+        dados[campo] = valor;
+        lista[i].dados = Some(dados.to_string());
+        let r = lote_com_cursor(&mut b, &a.dispositivo, &lista);
+        assert_eq!((r.novas, r.pendentes, r.avancou), (0, 1, true));
+        assert_eq!(estados(&b), (0, lista.len() as i64));
+        assert!(lista.iter().all(|x| !no_registro(&b, x)));
+        let [aviso] = pendentes(&b).try_into().unwrap();
+        assert_eq!(aviso.alteracao_id, lista[i].id);
+        assert!(aviso.detalhe.contains("preço") && aviso.pode_arquivar);
+        arquivar(&mut b, &aviso.alteracao_id);
+        lote_com_cursor(&mut b, &a.dispositivo, &ficha);
+        assert_eq!(revenda(&b), [(1800, false)]);
+        assert_eq!((estados(&b), quebradas(&b)), ((0, 0), 0));
+    }
+}
+
+#[test]
+fn p1_recusa_ao_trazer_preco_guardado_permite_tentar_a_ficha_de_novo() {
+    let (mut a, u, _) = loja(0);
+    let mut b = outro_caixa(&a);
+    let (p, ficha) = peca_nova(&mut a, &u, "Vela");
+    let precos = digitar(&mut a, &p, 2700);
+    lote_com_cursor(&mut b, &a.dispositivo, &precos);
+    assert!(precos.iter().all(|x| no_registro(&b, x)));
+    b.conn
+        .execute_batch(
+            "CREATE TEMP TRIGGER recusar_preco BEFORE INSERT ON produto_preco WHEN NEW.preco = 2700
+             BEGIN SELECT RAISE(ABORT, 'falha simulada'); END;",
+        )
+        .unwrap();
+    lote_com_cursor(&mut b, &a.dispositivo, &ficha);
+    let [aviso] = pendentes(&b).try_into().unwrap();
+    assert_eq!((aviso.motivo.as_str(), quantos(&b, "produto")), ("erro_aplicacao", 0));
+    assert!(aviso.detalhe.contains("preço guardado") && !aviso.detalhe.contains("falha simulada"));
+    assert!(ficha.iter().all(|x| !no_registro(&b, x)));
+    b.conn.execute_batch("DROP TRIGGER recusar_preco").unwrap();
+
+    // Um preço que já estava no registro antes da conferência, inválido mesmo que o banco o aceite.
+    let preco = precos.iter().find(|x| x.chave == json!([p, REVENDA]).to_string()).unwrap();
+    let sql = "UPDATE alteracao SET dados = json_set(dados, '$.preco', -1) WHERE id = ?1";
+    assert_eq!(b.conn.execute(sql, [&preco.id]).unwrap(), 1);
+    assert_eq!((reaplicar(&mut b), pendentes(&b).len(), quantos(&b, "produto")), (0, 1, 0));
+    b.conn.execute("UPDATE alteracao SET dados = ?1 WHERE id = ?2", params![preco.dados, preco.id]).unwrap();
+    assert_eq!(reaplicar(&mut b), 1);
+    assert_eq!((retrato(&b), estados(&b), quebradas(&b)), (retrato(&a), (0, 0), 0));
+}
+
+#[test]
+fn p1_precos_sem_ficha_nao_releem_a_mudanca_a_cada_peca() {
+    let custo = |n| {
+        let (mut a, _, _) = loja(0);
+        let mut b = outro_caixa(&a);
+        muitas_pecas(&a, n);
+        let lista = mudanca(&mut a, |c| {
+            c.execute("INSERT INTO produto_preco (produto_id, tabela, preco) SELECT id, 2, 2300 FROM produto", [])
+                .unwrap();
+        });
+        assert_eq!(lista[0].marca.total, n);
+        let custo = instrucoes(&mut b, |b| {
+            for lote in lista.chunks(LOTE as usize) {
+                lote_com_cursor(b, &a.dispositivo, lote);
+            }
+        });
+        assert_eq!((quantos(&b, "produto_preco"), estados(&b)), (0, (0, 0)));
+        assert!(lista.iter().all(|x| no_registro(&b, x)));
+        custo
+    };
+    let (menor, maior) = (custo(200), custo(800));
+    assert!(menor > 0 && maior < 6 * menor, "200 preços {menor}, 800 preços {maior}");
+}
+
+#[test]
+fn p1_arquivar_a_ficha_antes_dos_precos_avisa_sobre_o_que_ainda_pode_chegar() {
+    let (mut a, u, ids) = loja(1);
+    let mut b = outro_caixa(&a);
+    let mut lista = mexer_na_ficha(&mut a, &u, &ids[0], |f| f.custo = "20,00".into());
+    let i = lista.iter().position(|x| x.tabela == "produto").unwrap();
+    let ficha = lista.remove(i);
+    assert!(lista.iter().any(|x| x.tabela == "produto_preco"));
+    lote_com_cursor(&mut b, &a.dispositivo, std::slice::from_ref(&ficha));
+    envelhecer(&b, 48);
+    let [parada] = da_lista(&b).try_into().unwrap();
+    assert_eq!(parada.alteracao_id, ficha.id);
+    let aviso = aviso_ao_arquivar(&parada);
+    assert!(aviso.contains("Todas as partes") && aviso.contains("preços que ainda chegarem"), "{aviso}");
+    arquivar(&mut b, &ficha.id);
+    lote_com_cursor(&mut b, &a.dispositivo, &lista);
+    assert_eq!(revenda(&b), [(1800, false)]);
+    assert_eq!(um::<i64>(&b, "SELECT custo FROM produto"), 1000);
+    assert!(lista.iter().all(|x| !no_registro(&b, x)));
+    assert_eq!(estados(&b), (0, 0));
+}
+
+#[test]
+fn p1_o_terceiro_caixa_guarda_o_preco_ate_receber_a_peca() {
+    for grande in [false, true] {
+        let _grandes = grande.then(todas_sao_grandes);
+        let mut l = loja_com_arquivadas(em_memoria(), 1, 1);
+        let p = &l.pecas[0];
+        let mut c = outro_caixa(&l.b);
+        assert_eq!(quantos(&c, "produto"), 1);
+        let mudou = aplicar_a_tabela(&mut l.a, &l.u, 12_345);
+        lote_com_cursor(&mut l.b, &l.a.dispositivo, &mudou);
+        levar(&l.b, &mut c);
+        assert_eq!(revenda(&c), [(2235, false)]);
+        assert_eq!((linhas_de_preco(&c, p), quebradas(&c), estados(&c)), (0, 0, (0, 0)));
+        assert!(mudou.iter().all(|a| no_registro(&c, a)));
+        let [(_, aviso)] = arquivadas(&l.b).try_into().unwrap();
+        assert!(aviso.contains("mesmo que só mude o preço"), "{aviso}");
+
+        for valor in [2_600, 2_700] {
+            let precos = digitar(&mut l.a, p, valor);
+            lote_com_cursor(&mut l.b, &l.a.dispositivo, &precos);
+            levar(&l.b, &mut c);
+            assert!(precos.iter().all(|a| no_registro(&c, a)));
+            assert_eq!((linhas_de_preco(&c, p), quebradas(&c)), (0, 0));
+        }
+        let volta = mudar_o_nome(&mut l.a, &l.u, p);
+        lote_com_cursor(&mut l.b, &l.a.dispositivo, &volta);
+        levar(&l.b, &mut c);
+        assert_eq!((retrato(&c), resto_da_peca(&c, p)), (retrato(&l.a), resto_da_peca(&l.a, p)));
+        assert!(precos_de(&c, p).contains("[2,2700,"));
+        assert_eq!((quebradas(&c), estados(&c), levar(&l.b, &mut c)), (0, (0, 0), 0));
+    }
+}
+
+#[test]
+fn p1_arquivar_avisa_antes_e_o_historico_mostra_a_volta_pela_ficha() {
+    let (mut a, u, _) = loja(1);
+    let mut b = outro_caixa(&a);
+    let (p, lista) = peca_nova(&mut a, &u, "Vela");
+    let (ultima, comeco) = lista.split_last().unwrap();
+    lote_com_cursor(&mut b, &a.dispositivo, comeco);
+    envelhecer(&b, 48);
+    let [parada] = da_lista(&b).try_into().unwrap();
+    let tela = serde_json::to_value(&parada).unwrap();
+    let aviso = tela["avisoAoArquivar"].as_str().unwrap_or_default();
+    assert!(aviso.contains("todas as tabelas") && aviso.contains("mesmo que só mude o preço"), "{aviso}");
+    arquivar(&mut b, &parada.alteracao_id);
+    lote_com_cursor(&mut b, &a.dispositivo, std::slice::from_ref(ultima));
+    assert_eq!(quantos(&b, "produto"), 1);
+    // Garante que salvar a ficha mude a data, sem depender da virada do segundo.
+    let tx = a.conn.transaction().unwrap();
+    sem_registrar(&tx, |c| {
+        Ok(c.execute("UPDATE produto SET atualizado_em = '2020-01-01T00:00:00Z' WHERE id = ?1", [&p])?)
+    })
+    .unwrap();
+    tx.commit().unwrap();
+    let volta = mexer_na_ficha(&mut a, &u, &p, |f| {
+        let linha = f.precos.iter_mut().find(|x| x.tabela == REVENDA).unwrap();
+        linha.preco = "31,00".into();
+        linha.digitado = Some("preco".into());
+    });
+    assert!(volta.iter().any(|x| x.tabela == "produto"));
+    assert!(volta.iter().any(|x| x.tabela == "produto_preco"));
+    lote_com_cursor(&mut b, &a.dispositivo, &volta);
+    assert_eq!((retrato(&b), resto_da_peca(&b, &p)), (retrato(&a), resto_da_peca(&a, &p)));
+    assert!(precos_de(&b, &p).contains("[2,3100,"));
+    assert_eq!(crate::estoque::saldo(&b.conn, &p).unwrap(), 50_000);
+    assert!(da_lista(&b).is_empty());
+    let [h] = historico_da_troca(&b.conn, 10).unwrap().encerradas.try_into().unwrap();
+    assert_eq!((h.estado.as_str(), h.arquivada_motivo.as_str()), ("resolvida", "conferido na loja"));
+    assert!(h.texto_motivo.contains("voltou") && h.texto_motivo.contains("estoque"), "{h:?}");
+}
+
+#[test]
+fn p1_arquivar_uma_recusa_avisa_sobre_toda_a_mudanca_de_precos() {
+    for estragada in [true, false] {
+        let (mut a, u, _) = loja(2);
+        let mut b = outro_caixa(&a);
+        let mut lista = aplicar_a_tabela(&mut a, &u, 10_000);
+        let preco = lista.iter_mut().find(|a| a.tabela == "produto_preco").unwrap();
+        let mut dados: Value = serde_json::from_str(preco.dados.as_deref().unwrap()).unwrap();
+        dados["protegido"] = json!(7);
+        preco.dados = Some(if estragada { "[]".into() } else { dados.to_string() });
+        lote_com_cursor(&mut b, &a.dispositivo, &lista);
+        let [p] = da_lista(&b).try_into().unwrap();
+        assert_eq!(p.motivo, if estragada { "invalida" } else { "erro_aplicacao" });
+        let tela = serde_json::to_value(&p).unwrap();
+        let aviso = tela["avisoAoArquivar"].as_str().unwrap_or_default();
+        assert!(aviso.contains("todas as peças") && aviso.contains("todas as tabelas"), "{aviso}");
+        if estragada {
+            assert_eq!(p.detalhe, "Não foi possível ler esta mudança. Confira a ficha ou os preços no outro caixa.");
+        }
+        assert!(p.pode_arquivar);
+        arquivar(&mut b, &p.alteracao_id);
+        assert_eq!(revenda(&b), [(1800, false), (1800, false)]);
+        assert_eq!(arquivadas(&b)[0].1, p.detalhe);
+    }
+}
+
+#[test]
+fn p1_arquivar_so_um_preco_nao_anuncia_a_tabela_inteira() {
+    let (mut a, _, ids) = loja(1);
+    let mut b = outro_caixa(&a);
+    let mut lista = mudanca(&mut a, |c| {
+        c.execute("UPDATE produto_preco SET preco = 3100 WHERE produto_id = ?1 AND tabela = 2", [&ids[0]]).unwrap();
+    });
+    assert_eq!((lista.len(), lista[0].marca.total), (1, 0));
+    lista[0].dados = Some("[]".into());
+    lote_com_cursor(&mut b, &a.dispositivo, &lista);
+    let [p] = da_lista(&b).try_into().unwrap();
+    assert_eq!(serde_json::to_value(p).unwrap()["avisoAoArquivar"], "O novo preço não entra nesta tabela.");
+    assert_eq!(revenda(&b), [(1800, false)]);
 }

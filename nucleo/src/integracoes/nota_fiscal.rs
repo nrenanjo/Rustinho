@@ -246,12 +246,44 @@ pub fn chave_do_contador(ambiente: i64, modelo: i64, serie: i64) -> String {
 pub fn chave_do_piso(ambiente: i64, modelo: i64, serie: i64) -> String {
     format!("fiscal_ultimo_de_antes:{ambiente}:{modelo}:{serie}")
 }
+
+// Duas descobertas feitas sem rede podem ter pisos diferentes. Guardar
+// cada confirmação separadamente evita que a última escrita diminua o piso.
+fn prefixo_piso(ambiente: i64, modelo: i64, serie: i64) -> String {
+    format!("{}{ambiente}:{modelo}:{serie}:", crate::sync::PREFIXO_PISO_CONFIRMADO)
+}
+
+pub(super) fn confirmar_piso(tx: &Connection, ambiente: i64, modelo: i64, serie: i64, numero: i64) -> Resultado<()> {
+    let chave = format!("{}{numero}", prefixo_piso(ambiente, modelo, serie));
+    crate::config::gravar(tx, &chave, &numero.to_string())
+}
+
+fn piso_da_serie(tx: &Connection, ambiente: i64, modelo: i64, serie: i64) -> Resultado<i64> {
+    let local = ler_numero(tx, &chave_do_piso(ambiente, modelo, serie))?;
+    let padrao = format!("{}*", prefixo_piso(ambiente, modelo, serie));
+    let recebido: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(CAST(valor AS INTEGER)),0) FROM config WHERE chave GLOB ?1",
+        [padrao],
+        |l| l.get(0),
+    )?;
+    Ok(recebido.max(local))
+}
+
 fn chave_dos_livres(ambiente: i64, modelo: i64, serie: i64) -> String {
     format!("fiscal_numeros_livres:{ambiente}:{modelo}:{serie}")
 }
 
 fn ler_numero(tx: &Connection, chave: &str) -> Resultado<i64> {
-    Ok(crate::config::ler(tx, chave)?.and_then(|v| v.trim().parse().ok()).unwrap_or(0))
+    let Some(valor) = crate::config::ler(tx, chave)? else { return Ok(0) };
+    if valor.trim().is_empty() {
+        return Ok(0);
+    }
+    valor
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .filter(|n| (0..=999_999_999).contains(n))
+        .ok_or_else(|| Erro::validacao("Confira a numeração desta série antes de continuar."))
 }
 
 fn ler_livres(tx: &Connection, chave: &str) -> Resultado<Vec<i64>> {
@@ -275,16 +307,49 @@ pub fn chave_da_estacao(modelo: i64, serie: i64) -> String {
     format!("{}{modelo}:{serie}", crate::sync::PREFIXO_ESTACAO_FISCAL)
 }
 
+#[derive(serde::Deserialize, Serialize)]
+struct Estacao {
+    dispositivo: String,
+    #[serde(default)]
+    nome: String,
+    #[serde(default)]
+    ultimos: [i64; 2],
+    #[serde(default)]
+    revisao: String,
+    #[serde(default)]
+    transferencias: u64,
+}
+
+// Uma cópia antiga não pode desfazer a transferência para outro caixa.
+// Comparar a sequência das transferências evita depender dos relógios.
+pub(super) fn manter_reserva_atual(antes: &str, copia: Option<&str>) -> bool {
+    let Ok(atual) = serde_json::from_str::<Estacao>(antes) else { return false };
+    if atual.dispositivo.is_empty() {
+        return false;
+    }
+    let restaurada = copia.and_then(|v| serde_json::from_str::<Estacao>(v).ok());
+    restaurada.is_none_or(|r| atual.transferencias > r.transferencias)
+}
+
+fn estacao(conn: &Connection, modelo: i64, serie: i64) -> Resultado<Option<Estacao>> {
+    let Some(valor) = crate::config::ler(conn, &chave_da_estacao(modelo, serie))? else {
+        return Ok(None);
+    };
+    serde_json::from_str::<Estacao>(&valor)
+        .ok()
+        .filter(|e| !e.dispositivo.is_empty() && e.ultimos.iter().all(|n| (0..=999_999_999).contains(n)))
+        .map(Some)
+        .ok_or_else(|| Erro::validacao("Não foi possível conferir a reserva desta série. Verifique a sincronização."))
+}
+
 /// O computador que emite na série: (dispositivo, nome do caixa), se já há um.
 pub fn estacao_da_serie(conn: &Connection, modelo: i64, serie: i64) -> Resultado<Option<(String, String)>> {
-    Ok(crate::config::ler(conn, &chave_da_estacao(modelo, serie))?
-        .and_then(|v| serde_json::from_str::<serde_json::Value>(&v).ok())
-        .and_then(|v| Some((v["dispositivo"].as_str()?.to_string(), v["nome"].as_str().unwrap_or("").to_string()))))
+    Ok(estacao(conn, modelo, serie)?.map(|e| (e.dispositivo, e.nome)))
 }
 
 /// C-M4 da R1: a série passa a ser deste computador. Recusa a série que já é de outro (dois computadores na mesma
 /// série repetiriam números). O nome do caixa vai junto, para a mensagem.
-pub fn reservar_serie(tx: &Connection, dispositivo: &str, modelo: i64, serie: i64) -> Resultado<()> {
+pub(super) fn conferir_estacao(tx: &Connection, dispositivo: &str, modelo: i64, serie: i64) -> Resultado<bool> {
     if let Some((outro, nome)) = estacao_da_serie(tx, modelo, serie)? {
         if outro != dispositivo {
             let quem =
@@ -294,6 +359,13 @@ pub fn reservar_serie(tx: &Connection, dispositivo: &str, modelo: i64, serie: i6
                 if modelo == 65 { "NFC-e" } else { "NF-e" }
             )));
         }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+pub fn reservar_serie(tx: &Connection, dispositivo: &str, modelo: i64, serie: i64) -> Resultado<()> {
+    if conferir_estacao(tx, dispositivo, modelo, serie)? {
         return Ok(());
     }
     let nome = crate::config::nome_caixa(tx)?;
@@ -304,13 +376,89 @@ pub fn reservar_serie(tx: &Connection, dispositivo: &str, modelo: i64, serie: i6
     )
 }
 
+// COM-14. A própria reserva sincronizada leva os limites dos dois ambientes.
+// Antes de entregá-la, só a origem pode conferir suas notas locais e seus contadores.
+#[derive(serde::Deserialize, Serialize, PartialEq)]
+struct SerieLocal {
+    modelo: i64,
+    serie: i64,
+    revisao: String,
+    ultimos: [i64; 2],
+    pendentes: i64,
+}
+
+fn ultimo_local(conn: &Connection, ambiente: i64, modelo: i64, serie: i64) -> Resultado<i64> {
+    let da_tabela: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(numero), 0) FROM nota_fiscal WHERE ambiente = ?1 AND modelo = ?2 AND serie = ?3",
+        params![ambiente, modelo, serie],
+        |l| l.get(0),
+    )?;
+    let contador = ler_numero(conn, &chave_do_contador(ambiente, modelo, serie))?;
+    Ok(da_tabela.max(contador).max(piso_da_serie(conn, ambiente, modelo, serie)?))
+}
+
+const PENDENTE: &str = "estado NOT IN ('autorizada','cancelada','denegada','descartada')";
+
+pub(super) fn ha_notas_ou_transferencias(conn: &Connection) -> Resultado<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM nota_fiscal)
+             OR EXISTS(SELECT 1 FROM auditoria WHERE acao='fiscal.serie_transferida')",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) mod conferencia;
+#[cfg(test)]
+mod monitor;
+
+#[cfg(test)]
+pub(super) fn repor_pendencias(atual: &Connection, copia: &Connection) -> Resultado<()> {
+    conferencia::conferir(atual, copia, &[], None, &mut |_| None)
+}
+
+fn series_locais(conn: &Connection, aqui: &str) -> Resultado<Vec<SerieLocal>> {
+    let mut reservas = conn.prepare("SELECT chave FROM config WHERE chave GLOB ?1 ORDER BY chave")?;
+    let mut series = Vec::new();
+    for chave in reservas.query_map([format!("{}*", crate::sync::PREFIXO_ESTACAO_FISCAL)], |l| l.get::<_, String>(0))? {
+        let chave = chave?;
+        let Some((m, s)) = chave[crate::sync::PREFIXO_ESTACAO_FISCAL.len()..].split_once(':') else { continue };
+        let (Ok(modelo @ (55 | 65)), Ok(serie @ 0..=999)) = (m.parse::<i64>(), s.parse::<i64>()) else { continue };
+        let Some(e) = estacao(conn, modelo, serie)?.filter(|e| e.dispositivo == aqui) else { continue };
+        let pendentes = conn.query_row(
+            &format!("SELECT COUNT(*) FROM nota_fiscal WHERE modelo=?1 AND serie=?2 AND {PENDENTE}"),
+            params![modelo, serie],
+            |l| l.get(0),
+        )?;
+        let mut ultimos = e.ultimos;
+        for (i, n) in ultimos.iter_mut().enumerate() {
+            *n = (*n).max(ultimo_local(conn, i as i64 + 1, modelo, serie)?);
+        }
+        series.push(SerieLocal { modelo, serie, revisao: e.revisao, ultimos, pendentes });
+    }
+    Ok(series)
+}
+
+fn destinos(conn: &Connection) -> Resultado<Vec<crate::sync::CaixaConhecido>> {
+    Ok(crate::sync::caixas_conhecidos(conn)?
+        .into_iter()
+        .filter(|c| c.tem_chave && !c.retirado_pela_chave && c.situacao != "retirado" && c.identidades.is_empty())
+        .collect())
+}
+
 /// O número da próxima nota da série: primeiro um número devolvido por uma nota descartada (a SEFAZ não o registrou);
 /// senão, um depois do maior entre o contador deste computador, o piso e as notas da tabela.
 fn proximo_numero(tx: &Connection, ambiente: i64, modelo: i64, serie: i64) -> Resultado<i64> {
+    let recebido = estacao(tx, modelo, serie)?
+        .map_or(0, |e| e.ultimos[(ambiente - 1) as usize])
+        .max(piso_da_serie(tx, ambiente, modelo, serie)?);
     let chave_livres = chave_dos_livres(ambiente, modelo, serie);
     let mut livres = ler_livres(tx, &chave_livres)?;
     while !livres.is_empty() {
         let n = livres.remove(0);
+        if n <= recebido {
+            continue;
+        }
         let usado: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM nota_fiscal WHERE ambiente = ?1 AND modelo = ?2 AND serie = ?3 AND numero = ?4)",
             params![ambiente, modelo, serie, n],
@@ -322,13 +470,8 @@ fn proximo_numero(tx: &Connection, ambiente: i64, modelo: i64, serie: i64) -> Re
         }
     }
     gravar_livres(tx, &chave_livres, &livres)?;
-    let da_tabela: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(numero), 0) FROM nota_fiscal WHERE ambiente = ?1 AND modelo = ?2 AND serie = ?3",
-        params![ambiente, modelo, serie],
-        |l| l.get(0),
-    )?;
     let contador = chave_do_contador(ambiente, modelo, serie);
-    let n = ler_numero(tx, &contador)?.max(ler_numero(tx, &chave_do_piso(ambiente, modelo, serie))?).max(da_tabela) + 1;
+    let n = ultimo_local(tx, ambiente, modelo, serie)?.max(recebido) + 1;
     if n > 999_999_999 {
         return Err(Erro::validacao("A numeração desta série chegou ao fim (999.999.999). Use outra série."));
     }
@@ -737,7 +880,9 @@ pub fn detalhe(conn: &Connection, id: &str) -> Resultado<Detalhe> {
         "SELECT quando, de, para, detalhe FROM nota_fiscal_evento WHERE nota_id = ?1 ORDER BY quando, rowid",
     )?;
     let eventos = c
-        .query_map([id], |l| Ok(Evento { quando: l.get(0)?, de: l.get(1)?, para: l.get(2)?, detalhe: l.get(3)? }))?
+        .query_map([id], |l| {
+            Ok(Evento { quando: l.get(0)?, de: l.get(1)?, para: l.get(2)?, detalhe: conferencia::descricao(l.get(3)?) })
+        })?
         .collect::<Result<_, _>>()?;
     let pede_consulta = matches!(nota.estado.as_str(), "desconhecida" | "enviada");
     let livre = matches!(nota.estado.as_str(), "rascunho" | "rejeitada" | "nao_recebida");
@@ -941,9 +1086,82 @@ pub(crate) mod comandos {
         // FIS-P3: os impedimentos (só lê) e a troca (a função confere o gerente, a confirmação e a senha).
         Comando { nome: "fiscal_ambiente_impedimentos", classe: Classe::Leitura, funcao: fiscal_ambiente_impedimentos },
         Comando { nome: "fiscal_ambiente_trocar", classe: Classe::Caixa, funcao: fiscal_ambiente_trocar },
+        Comando {
+            nome: "fiscal_series_locais",
+            classe: Classe::ConsultaDoGerente("gerente"),
+            funcao: fiscal_series_locais,
+        },
+        Comando {
+            nome: "fiscal_serie_transferir",
+            classe: Classe::Gerente("gerente"),
+            funcao: fiscal_serie_transferir,
+        },
         // F2-2/C-M4: a nota que não chegou à SEFAZ (rascunho, rejeitada, não recebida) se descarta; o número volta.
         Comando { nome: "nota_descartar", classe: Classe::Gerente("configuracoes"), funcao: nota_descartar },
     ];
+
+    fn fiscal_series_locais(p: &mut Pedido, _: Value) -> Resultado<Value> {
+        let series = super::series_locais(p.conn, p.disp)?;
+        let destinos: Vec<_> = if series.is_empty() {
+            Vec::new()
+        } else {
+            super::destinos(p.conn)?.into_iter().map(|c| json!({"dispositivo":c.dispositivo,"nome":c.nome})).collect()
+        };
+        Ok(json!({ "series":series, "destinos":destinos }))
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Transferencia {
+        serie: super::SerieLocal,
+        destino: String,
+    }
+
+    fn fiscal_serie_transferir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        let d: Transferencia = ler(dados)?;
+        let tx = p.conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        p.acesso.exigir(&tx, "gerente")?;
+        let s = super::series_locais(&tx, p.disp)?
+            .into_iter()
+            .find(|s| s == &d.serie)
+            .ok_or_else(|| crate::erro::Erro::validacao("A série mudou. Confira de novo no computador de origem."))?;
+        if s.pendentes > 0 {
+            return Err(crate::erro::Erro::validacao(
+                "Resolva as notas pendentes ou em contingência antes de transferir.",
+            ));
+        }
+        let para = super::destinos(&tx)?
+            .into_iter()
+            .find(|c| c.dispositivo == d.destino && c.dispositivo != p.disp)
+            .ok_or_else(|| crate::erro::Erro::validacao("Escolha um caixa autorizado da loja."))?;
+        let transferencias = super::estacao(&tx, s.modelo, s.serie)?
+            .and_then(|e| e.transferencias.checked_add(1))
+            .ok_or_else(|| crate::erro::Erro::validacao("Não foi possível conferir a sequência de transferências."))?;
+        let nova = super::Estacao {
+            dispositivo: para.dispositivo,
+            nome: para.nome,
+            ultimos: s.ultimos,
+            revisao: crate::tempo::novo_id(),
+            transferencias,
+        };
+        let chave = super::chave_da_estacao(s.modelo, s.serie);
+        crate::config::gravar(&tx, &chave, &json!(nova).to_string())?;
+        crate::auditoria::registrar(
+            &tx,
+            p.disp,
+            Some(p.usuario_id),
+            "fiscal.serie_transferida",
+            "config",
+            &chave,
+            &[format!(
+                "Série {} do modelo {} transferida de {} para {} ({}). Último número em produção {}, em teste {}.",
+                s.serie, s.modelo, p.disp, nova.nome, nova.dispositivo, s.ultimos[0], s.ultimos[1]
+            )],
+        )?;
+        let resposta = json!({"ok":true});
+        crate::despacho::marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
+        tx.commit()?;
+        Ok(resposta)
+    }
 
     fn nota_descartar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: Id = ler(dados)?;
@@ -1071,7 +1289,7 @@ mod testes {
     use crate::fiscal_porta::{Adaptador, Licenca};
 
     /// A chave de acesso de uma nota de teste (SP, 11/2026, CNPJ fixo, emissão normal), com o dígito verificador.
-    fn chave(modelo: i64, serie: i64, numero: i64, codigo: u32) -> String {
+    pub(super) fn chave(modelo: i64, serie: i64, numero: i64, codigo: u32) -> String {
         let corpo = format!("35261111222333000181{modelo:02}{serie:03}{numero:09}1{codigo:08}");
         format!("{corpo}{}", digito_da_chave(corpo.as_bytes()))
     }
@@ -1181,6 +1399,202 @@ mod testes {
 
     fn nova(b: &Banco, u: &str) -> String {
         criar_rascunho(&b.conn, &b.dispositivo, u, 2, 65, 1, None, 15000, "", "").unwrap()
+    }
+
+    #[test]
+    fn com14_consulta_em_homologacao_e_escolha_do_gerente() {
+        use conferencia::{conferir, Escolha};
+        for invertida in [false, true] {
+            let (a, b, u, id) = historias_distintas(None);
+            let (agora, copia) = if invertida { (&b.conn, &a.conn) } else { (&a.conn, &b.conn) };
+            let mut falso = Falso::com(vec![ok("100")]);
+            let mut consultar = |nota: &NotaParaEnviar| {
+                assert_eq!(nota.ambiente, 2);
+                assert_eq!(nota.chave, chave(65, 1, 1, 1));
+                crate::fiscal_porta::com_adaptador(agora, &mut falso, |a, l| a.consultar(l, nota)).ok()
+            };
+            let e = conferir(agora, copia, &[], None, &mut consultar).unwrap_err();
+            let partes: Vec<_> = e.nome_do_campo().unwrap().split('.').collect();
+            let origem = if invertida { "copia" } else { "computador" };
+            assert_eq!(partes[1], origem);
+            assert!(e.to_string().contains("SEFAZ") && e.to_string().contains("série 1"));
+            let mut escolha = Escolha { revisao: partes[2].into(), origem: origem.into(), conferi_sefaz: true };
+            let mut nao_repetir = |_: &NotaParaEnviar| panic!("repetiu a consulta da decisão que já foi mostrada");
+            assert!(conferir(agora, copia, &[escolha.clone()], None, &mut nao_repetir).is_err());
+            escolha.conferi_sefaz = false;
+            assert!(conferir(agora, copia, &[escolha.clone()], Some(&u), &mut nao_repetir).is_err());
+            escolha.conferi_sefaz = true;
+            let atual = detalhe(agora, &id).unwrap();
+            conferir(agora, copia, &[escolha], Some(&u), &mut nao_repetir).unwrap();
+            assert_eq!(atual, detalhe(agora, &id).unwrap());
+            assert_eq!(estado(copia, &id).unwrap(), "autorizada");
+            let registro:String=copia.query_row(
+                "SELECT detalhe FROM nota_fiscal_evento WHERE nota_id=?1 AND usuario_id=?2 ORDER BY rowid DESC LIMIT 1",
+                params![id,u],|r|r.get(0)).unwrap();
+            assert!(
+                registro.contains("computador")
+                    && registro.contains("copia")
+                    && registro.contains("autorizada")
+                    && registro.contains("desconhecida"),
+                "guardou as duas versões e o gerente"
+            );
+            assert_eq!(falso.consultas, 1);
+            assert!(falso.enviadas.is_empty());
+        }
+    }
+
+    #[test]
+    fn com14_consulta_ambigua_ou_indisponivel_pede_conferencia_manual() {
+        use conferencia::{conferir, Escolha};
+        for (historico, retorno) in [
+            (ok("100"), ok("100")),
+            (None, None),
+            (None, ok("101")),
+            (None, ok("217")),
+            (None, ok("656")),
+            (None, Some(("100", Chave::DeOutroNumero, true))),
+            (None, Some(("100", Chave::Desta, false))),
+        ] {
+            let (a, b, u, id) = historias_distintas(historico);
+            let mut falso = Falso::com(vec![retorno]);
+            let antes = detalhe(&b.conn, &id).unwrap();
+            let e = conferir(&a.conn, &b.conn, &[], None, &mut |n| falso.proxima(n).ok()).unwrap_err();
+            assert_eq!(antes, detalhe(&b.conn, &id).unwrap());
+            let chave = e.nome_do_campo().unwrap().strip_prefix("notaFiscal.manual.").unwrap();
+            let escolha = Escolha { revisao: chave.to_string(), origem: "copia".into(), conferi_sefaz: true };
+            evento(&a.conn, &id, "autorizada", "autorizada", "novo dado", Some(&u)).unwrap();
+            let e = conferir(&a.conn, &b.conn, &[escolha], Some(&u), &mut |_| None).unwrap_err();
+            assert_ne!(e.nome_do_campo().unwrap().split('.').last(), Some(chave), "impedir decisão antiga");
+            let nova = Escolha {
+                revisao: e.nome_do_campo().unwrap().strip_prefix("notaFiscal.manual.").unwrap().into(),
+                origem: "copia".into(),
+                conferi_sefaz: true,
+            };
+            conferir(&a.conn, &b.conn, &[nova], Some(&u), &mut |_| None).unwrap();
+            assert_eq!(estado(&b.conn, &id).unwrap(), antes.nota.estado);
+        }
+    }
+
+    fn historias_distintas(segunda: Fala) -> (Banco, Banco, String, String) {
+        let (mut b, u) = banco();
+        let id = nova(&b, &u);
+        let mut copia = Banco::em_memoria().unwrap();
+        rusqlite::backup::Backup::new(&b.conn, &mut copia.conn)
+            .unwrap()
+            .run_to_completion(100, std::time::Duration::from_millis(1), None)
+            .unwrap();
+        transmitir(&mut b.conn, &u, &mut Falso::com(vec![ok("100")]), &id).unwrap();
+        transmitir(&mut copia.conn, &u, &mut Falso::com(vec![segunda]), &id).unwrap();
+        (b, copia, u, id)
+    }
+
+    #[test]
+    fn com14_manual_distingue_notas_com_mesmo_estado_e_numeracao() {
+        let (a, b, _, id) = historias_distintas(ok("100"));
+        let primeira = detalhe(&a.conn, &id).unwrap();
+        let n = &primeira.nota;
+        let outra = chave(n.modelo, n.serie, n.numero, 2);
+        assert_ne!(primeira.chave, outra);
+        b.conn
+            .execute("UPDATE nota_fiscal SET chave=?1,protocolo='000000000000002' WHERE id=?2", params![outra, id])
+            .unwrap();
+        let e = repor_pendencias(&a.conn, &b.conn).unwrap_err().to_string();
+        for parte in [&primeira.chave[..], &outra, &primeira.protocolo, "000000000000002"] {
+            assert!(!parte.is_empty() && e.contains(parte), "faltou distinguir os dois históricos");
+        }
+    }
+
+    #[test]
+    fn com14_ids_diferentes_mesma_nota_preservam_os_dois_historicos() {
+        use conferencia::{conferir, Escolha};
+        for origem in ["computador", "copia"] {
+            for pendente in [true, false] {
+                let (a, mut b, u, id) = historias_distintas(ok("100"));
+                let outro = tempo::novo_id();
+                let tx = b.conn.transaction().unwrap();
+                tx.execute_batch("PRAGMA defer_foreign_keys=ON").unwrap();
+                tx.execute("UPDATE nota_fiscal SET id=?1,protocolo='000000000000002' WHERE id=?2", params![outro, id])
+                    .unwrap();
+                tx.execute("UPDATE nota_fiscal_evento SET nota_id=?1 WHERE nota_id=?2", params![outro, id]).unwrap();
+                tx.commit().unwrap();
+                if pendente {
+                    a.conn
+                        .execute(
+                            "UPDATE nota_fiscal SET estado='desconhecida',chave='',protocolo='' WHERE id=?1",
+                            [&id],
+                        )
+                        .unwrap();
+                }
+                let local = detalhe(&a.conn, &id).unwrap();
+                let copia = detalhe(&b.conn, &outro).unwrap();
+                let e = repor_pendencias(&a.conn, &b.conn).unwrap_err();
+                assert_eq!(detalhe(&b.conn, &outro).unwrap(), copia);
+                let revisao =
+                    e.nome_do_campo().and_then(|n| n.strip_prefix("notaFiscal.manual.")).expect("falta conferência");
+                let escolha = Escolha { revisao: revisao.into(), origem: origem.into(), conferi_sefaz: true };
+                conferir(&a.conn, &b.conn, &[escolha], Some(&u), &mut |_| None).unwrap();
+                assert_eq!(detalhe(&a.conn, &id).unwrap(), local);
+                let vale = if origem == "computador" { &local } else { &copia };
+                let finalizada = detalhe(&b.conn, &outro).unwrap();
+                assert_eq!(finalizada.protocolo, vale.protocolo);
+                assert_eq!(finalizada.nota.estado, vale.nota.estado);
+                let registro: String = b
+                    .conn
+                    .query_row(
+                        "SELECT detalhe FROM nota_fiscal_evento
+                    WHERE nota_id=?1 AND detalhe LIKE '%conferenciaSefaz%'",
+                        [&outro],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert!(registro.contains(&id) && registro.contains(&outro));
+                assert!(registro.contains(&copia.protocolo) && registro.contains(&local.protocolo));
+                assert_eq!(
+                    b.conn.query_row("SELECT count(*) FROM nota_fiscal", [], |r| r.get::<_, i64>(0)).unwrap(),
+                    1
+                );
+                assert_eq!(
+                    b.conn
+                        .query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_, i64>(0))
+                        .unwrap(),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn com14_conflito_exige_conferencia_sem_mudar_os_bancos() {
+        for resposta in [None, ok("110"), ok("100")] {
+            let (b, copia, _, id) = historias_distintas(resposta);
+            let antes = [detalhe(&b.conn, &id).unwrap(), detalhe(&copia.conn, &id).unwrap()];
+            let e = repor_pendencias(&b.conn, &copia.conn).unwrap_err();
+            assert_eq!(antes, [detalhe(&b.conn, &id).unwrap(), detalhe(&copia.conn, &id).unwrap()]);
+            assert!(e.nome_do_campo().is_some_and(|c| c.starts_with("notaFiscal.")), "{e}");
+            assert!(e.to_string().contains("SEFAZ"));
+        }
+    }
+
+    #[test]
+    fn com14_copia_com_rascunho_da_nota_ja_autorizada_nao_permite_descartar() {
+        let (mut b, u) = banco();
+        let id = nova(&b, &u);
+        let mut copia = Banco::em_memoria().unwrap();
+        rusqlite::backup::Backup::new(&b.conn, &mut copia.conn)
+            .unwrap()
+            .run_to_completion(100, std::time::Duration::from_millis(1), None)
+            .unwrap();
+        let mut falso = Falso::com(vec![ok("100")]);
+        assert_eq!(transmitir(&mut b.conn, &u, &mut falso, &id).unwrap(), "autorizada");
+        // Uma cópia mais nova também não pode regredir ao receber a mais antiga.
+        repor_pendencias(&copia.conn, &b.conn).unwrap();
+        assert_eq!(situacao(&b, &id), "autorizada");
+        if ha_notas_ou_transferencias(&b.conn).unwrap() {
+            repor_pendencias(&b.conn, &copia.conn).unwrap();
+        }
+        assert_eq!(situacao(&copia, &id), "autorizada");
+        assert_eq!(numero(&copia, &id), 1);
+        assert!(descartar(&copia.conn, &u, &id).is_err());
     }
 
     fn numero(b: &Banco, id: &str) -> i64 {
@@ -1554,6 +1968,14 @@ mod testes {
         let f = nova(&b, &u);
         transmitir(&mut b.conn, &u, &mut falso, &f).unwrap();
         assert_eq!(numero(&b, &f), 505);
+    }
+
+    #[test]
+    fn com14_piso_descoberto_supera_numero_anotado_como_livre() {
+        let (b, _) = banco();
+        crate::config::gravar(&b.conn, &chave_do_piso(2, 65, 1), "86").unwrap();
+        gravar_livres(&b.conn, &chave_dos_livres(2, 65, 1), &[50]).unwrap();
+        assert_eq!(proximo_numero(&b.conn, 2, 65, 1).unwrap(), 87);
     }
 
     /// C-M4 da R1: dois computadores não emitem na mesma série. A primeira nota reserva a série para este computador

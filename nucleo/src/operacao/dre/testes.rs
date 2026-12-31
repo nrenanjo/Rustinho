@@ -18,6 +18,7 @@ struct Loja {
 impl Loja {
     fn nova() -> Loja {
         let b = Banco::em_memoria().unwrap();
+        crate::config::gravar(&b.conn, "desconto_peca", "10000").unwrap();
         let u = usuarios::criar(&b.conn, &b.dispositivo, "Maria", "1234", true).unwrap().id;
         caixa::abrir(&b.conn, &b.dispositivo, &u, "Caixa 1", "0").unwrap();
         Loja { b, u }
@@ -129,7 +130,7 @@ fn cenario() -> Loja {
         &l.u,
         &devolucoes::Entrada {
             venda_id: v2.clone(),
-            itens: vec![ItemDev { venda_item_id: item, quantidade: "1".into(), defeito: false }],
+            itens: vec![ItemDev { venda_item_id: item, quantidade: "1".into(), defeito: false, ..Default::default() }],
             destino: "crediario".into(),
             resto: String::new(),
             motivo: "Não serviu".into(),
@@ -192,6 +193,27 @@ fn dre_cenario_manual() {
     assert_eq!((l_cmv.v, l_cmv.percentual.as_str()), (-180_00, "60%"));
     assert_eq!(d.linhas.last().unwrap().id, "resultado");
     assert_eq!(d.margem_bruta, "40%");
+    assert_eq!(d.curta.iter().map(|x| x.v).collect::<Vec<_>>(), [30000, -18000, 12000, -100000, 200, -87800]);
+    assert_eq!(d.curta.iter().filter(|x| !x.subtotal).map(|x| x.v).sum::<i64>(), d.linhas.last().unwrap().v);
+    assert_eq!(d.curta[1].percentual, l_cmv.percentual);
+    assert_eq!(demonstrativo(n, true, &[]).last().unwrap().v, n.lucro_bruto);
+    assert_eq!(serie(l.c()).unwrap().last().unwrap().parte, 1.0);
+}
+
+#[test]
+fn dre_lista_continua_sem_cortar_o_ultimo_lancamento() {
+    let l = Loja::nova();
+    l.c()
+        .execute_batch(
+            "WITH RECURSIVE vendas(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM vendas WHERE n < 501)
+         INSERT INTO venda(id, tipo, numero, dispositivo, caixa_nome, situacao, subtotal, total, criado_em)
+         SELECT 'v'||n, 'venda', n, 'local', 'Caixa', 'concluida', 100, 100, datetime('now') FROM vendas",
+        )
+        .unwrap();
+    let f = Filtro { periodo: "mes".into(), ..Default::default() };
+    let d = detalhe(l.c(), &f, "receita_bruta").unwrap();
+    assert_eq!((d.quantidade, d.itens.len()), (501, 501));
+    assert_eq!(d.total, "501,00");
 }
 
 /// Cada total é a soma dos lançamentos que o detalhe mostra.
@@ -264,7 +286,12 @@ fn dre_devolucao_desfeita_e_defeito() {
             &l.u,
             &devolucoes::Entrada {
                 venda_id: v.clone(),
-                itens: vec![ItemDev { venda_item_id: item.clone(), quantidade: "1".into(), defeito }],
+                itens: vec![ItemDev {
+                    venda_item_id: item.clone(),
+                    quantidade: "1".into(),
+                    defeito,
+                    ..Default::default()
+                }],
                 destino: "dinheiro".into(),
                 resto: String::new(),
                 motivo: "teste".into(),
@@ -316,6 +343,66 @@ fn dre_pagamento_posterior_e_compra_de_estoque() {
     assert_eq!(depois.fixas, 1000_00, "pagar não é despesa nova");
     assert_eq!(depois.despesas_financeiras, 15_00, "só os juros");
     assert_eq!(depois.resultado, antes.resultado - 15_00);
+}
+
+#[test]
+fn din03_entrada_manual_exige_categoria_de_receita() {
+    let l = Loja::nova();
+    let entrada = |categoria: &str| {
+        financeiro::lancar_movimento(
+            l.c(),
+            l.d(),
+            &l.u,
+            &financeiro::MovimentoEntrada {
+                tipo: "entrada".into(),
+                conta_id: "caixa-geral".into(),
+                valor: "25".into(),
+                descricao: "Movimento de teste".into(),
+                categoria_id: categoria.into(),
+                ..Default::default()
+            },
+        )
+    };
+    for categoria in ["", "cat-tarifas", "inexistente"] {
+        let erro = entrada(categoria).unwrap_err();
+        assert!(matches!(erro, crate::erro::Erro::Validacao {campo:Some(ref campo),..} if campo=="categoriaId"));
+    }
+    let quantidade: i64 =
+        l.c().query_row("SELECT COUNT(*) FROM movimento_conta WHERE tipo='entrada'", [], |r| r.get(0)).unwrap();
+    assert_eq!(quantidade, 0);
+    entrada("cat-outras-entradas").unwrap();
+    assert_eq!(l.dre("mes").numeros.resultado, 2500);
+}
+
+#[test]
+fn din03_antiga_sem_categoria_nao_muda_lucro_nem_compensa_despesa() {
+    let l = Loja::nova();
+    let dia = fiscal::hoje(l.c()).unwrap();
+    for (id, valor) in [("entrada", 2500), ("saida", -2500)] {
+        l.c()
+            .execute(
+                "INSERT INTO movimento_conta(id,conta_id,data,valor,tipo,descricao,usuario_id,criado_em,dispositivo)
+            VALUES(?1,'caixa-geral',?2,?3,?1,'Teste',?4,?5,?6)",
+                params![id, dia, valor, l.u, crate::tempo::agora(), l.d()],
+            )
+            .unwrap();
+    }
+    let d = l.dre("mes");
+    assert_eq!(d.numeros.resultado, -2500);
+    assert_eq!(d.numeros.sem_classificacao, 2500);
+    let p = d.pendencias.iter().find(|p| p.codigo == "entrada_sem_classificacao").unwrap();
+    assert_eq!(p.quantidade, 1);
+    assert_eq!(p.valor, "25,00");
+    assert!(p.texto.contains("fora do resultado"));
+    assert_eq!(soma_detalhe(&l, "fora", "mes").abs(), 2500);
+    assert_eq!(
+        l.c()
+            .query_row("SELECT COUNT(*) FROM movimento_conta WHERE categoria_id IS NULL AND tipo='entrada'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap(),
+        1
+    );
 }
 
 /// Contas mensais não entram em "Hoje" (vira pendência); conta sem
@@ -425,6 +512,8 @@ fn dre_alteracao_de_custo_nao_muda_o_passado() {
 /// Períodos e comparações.
 #[test]
 fn dre_periodos() {
+    let (datas, _) = periodos("2026-12-30", "personalizado", "01/12/2026", "11/12/2026").unwrap();
+    assert_eq!(datas.dias, 11);
     let (p, c) = periodos("2026-10-20", "mes", "", "").unwrap();
     assert_eq!((p.de.as_str(), p.ate.as_str(), p.parcial), ("2026-10-01", "2026-10-20", true));
     assert_eq!((c.de.as_str(), c.ate.as_str()), ("2026-09-01", "2026-09-20"));
@@ -445,6 +534,7 @@ fn dre_periodos() {
     assert_eq!((h.de.as_str(), o.de.as_str()), ("2026-10-20", "2026-10-19"));
     // Contas mensais: mês inteiro ou mês corrente até hoje.
     let mes = |de: &str, ate: &str| Periodo {
+        dias: 1,
         tipo: "x".into(),
         de: de.into(),
         ate: ate.into(),
@@ -473,8 +563,19 @@ fn dre_rankings_e_vendedores() {
     l.vender_por(&ana, &[(&filtro, "1", "100")], "", "dinheiro", "");
     let i = indicadores(l.c(), &Filtro { periodo: "mes".into(), ..Default::default() }, "", 10).unwrap();
     assert_eq!(i.por_quantidade[0].nome, "Vela");
+    assert_eq!(i.por_quantidade[0].produto_id, vela);
+    assert_eq!(i.sem_custo[0].produto_id, lamp);
+    assert_eq!(i.comercial.quantidade, 3);
+    let f = Filtro { periodo: "mes".into(), ..Default::default() };
+    assert_eq!(detalhe(l.c(), &f, "sem_custo").unwrap().itens[0].produto_id, lamp);
     assert_eq!(i.por_receita[0].nome, "Filtro");
     assert_eq!(i.por_receita[0].receita, "190,00", "90 + 100");
+    let rankings = serde_json::to_value(&i).unwrap();
+    for campo in ["porQuantidade", "porReceita", "porLucro", "porMargem"] {
+        assert_eq!(rankings[campo][0]["parte"], 1.0, "{campo}");
+    }
+    assert_eq!(rankings["porQuantidade"][1]["parte"], 0.3);
+    assert_eq!(rankings["porReceita"][1]["parte"], 90.0 / 190.0);
     assert_eq!(i.por_lucro[0].nome, "Filtro");
     assert_eq!(i.por_lucro[0].lucro, "70,00", "190 − 120");
     assert_eq!(i.por_margem[0].nome, "Vela", "90 − 50 = 40 de 90 (44%) > filtro 37%");
@@ -500,10 +601,472 @@ fn dre_rankings_e_vendedores() {
 /// Rateio do desconto geral fecha no centavo.
 #[test]
 fn dre_rateio() {
-    assert_eq!(ratear(100, &[1, 1, 1]), vec![33, 33, 34]);
+    assert_eq!(ratear(100, &[1000, 1000, 1000]), vec![34, 33, 33]);
+    assert_eq!(ratear(2, &[100, 300, 300, 0]), vec![0, 1, 1, 0]);
+    assert_eq!(ratear(1, &[100, 200, 100]), vec![0, 1, 0]);
+    assert_eq!(ratear(1, &[100, 100]), vec![1, 0]);
     assert_eq!(ratear(0, &[5, 5]), vec![0, 0]);
     assert_eq!(ratear(10, &[0, 0]), vec![0, 0]);
     assert_eq!(ratear(2000, &[10000, 10000]).iter().sum::<i64>(), 2000);
+}
+
+fn venda_com_centavo() -> (Loja, String) {
+    let l = Loja::nova();
+    let a = l.peca("Primeira", "5");
+    let b = l.peca("Segunda", "5");
+    produtos::definir_comissao(l.c(), &b, Some(10_000), &l.u, l.d()).unwrap();
+    let v = l.vender(&[(&a, "1", "10"), (&b, "1", "10")], "0,01", "pix", "");
+    (l, v)
+}
+
+#[test]
+fn din17_devolucao_desconta_centavo_do_primeiro_item_empatado() {
+    let (l, v) = venda_com_centavo();
+    let itens = devolucoes::da_venda(l.c(), &v).unwrap().itens;
+    assert_eq!(itens[0].valor_unitario, "9,99");
+    assert_eq!(itens[1].valor_unitario, "10,00");
+}
+
+#[test]
+fn din17_dre_desconta_centavo_do_primeiro_item_empatado() {
+    let (l, _) = venda_com_centavo();
+    let ranking = indicadores(l.c(), &Filtro::default(), "", 10).unwrap();
+    let p = &ranking.por_receita;
+    assert_eq!((p[0].nome.as_str(), p[0].receita.as_str()), ("Segunda", "10,00"));
+    assert_eq!((p[1].nome.as_str(), p[1].receita.as_str()), ("Primeira", "9,99"));
+}
+
+#[test]
+fn din17_comissao_da_segunda_peca_sem_perder_o_centavo_da_primeira() {
+    let (l, _) = venda_com_centavo();
+    let r = crate::comissoes::relatorio(l.c(), "", "").unwrap();
+    let v = r.vendedores.iter().find(|v| v.usuario_id == l.u).unwrap();
+    assert_eq!(v.vendido, "19,99");
+    assert_eq!(v.comissao, "10,00");
+}
+
+#[test]
+fn din17_acerto_apos_fechamento_usa_a_mesma_base_da_segunda_peca() {
+    let (l, v) = venda_com_centavo();
+    let c = l.c();
+    c.execute("UPDATE venda SET criado_em='2026-01-10T12:00:00Z' WHERE id=?1", [&v]).unwrap();
+    crate::comissoes::fechar(c, l.d(), &l.u, &l.u, "01/01/2026", "31/01/2026", "").unwrap();
+    c.execute("UPDATE comissao_fechamento SET criado_em='2026-02-01T12:00:00Z'", []).unwrap();
+    let segunda = devolucoes::da_venda(c, &v).unwrap().itens[1].venda_item_id.clone();
+    let d = devolucoes::devolver(
+        c,
+        l.d(),
+        &l.u,
+        &devolucoes::Entrada {
+            venda_id: v,
+            itens: vec![ItemDev { venda_item_id: segunda, quantidade: "1".into(), ..Default::default() }],
+            destino: "pix".into(),
+            resto: String::new(),
+            motivo: "Teste".into(),
+        },
+    )
+    .unwrap();
+    c.execute("UPDATE devolucao SET criado_em='2026-02-05T12:00:00Z' WHERE id=?1", [&d]).unwrap();
+    let r = crate::comissoes::relatorio(c, "01/02/2026", "28/02/2026").unwrap();
+    assert_eq!(r.vendedores[0].comissao, "-10,00");
+    let fechado: i64 = c.query_row("SELECT valor FROM comissao_fechamento", [], |l| l.get(0)).unwrap();
+    assert_eq!(fechado, 1000);
+}
+
+#[test]
+fn din17_devolucoes_parciais_em_meses_distintos_nao_deixam_centavo() {
+    conferir_acerto_parcial(false);
+}
+
+#[test]
+fn din17_desconto_no_receber_nao_muda_comissao_das_devolucoes_parciais() {
+    conferir_acerto_parcial(true);
+}
+
+fn conferir_acerto_parcial(crediario: bool) {
+    let l = Loja::nova();
+    let p = l.peca("Peça", "5");
+    produtos::definir_comissao(l.c(), &p, Some(10_000), &l.u, l.d()).unwrap();
+    let v = if crediario {
+        let cliente_id = l.cliente("Cliente teste");
+        let v = l.vender(&[(&p, "2", "10")], "0,01", "crediario", &cliente_id);
+        receber::receber(
+            l.c(),
+            l.d(),
+            &l.u,
+            &receber::ReceberEntrada {
+                cliente_id,
+                forma: "dinheiro".into(),
+                desconto: "0,02".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        v
+    } else {
+        l.vender(&[(&p, "2", "10")], "0,01", "pix", "")
+    };
+    let c = l.c();
+    c.execute("UPDATE venda SET criado_em='2026-01-10T12:00:00Z' WHERE id=?1", [&v]).unwrap();
+    crate::comissoes::fechar(c, l.d(), &l.u, &l.u, "01/01/2026", "31/01/2026", "").unwrap();
+    c.execute("UPDATE comissao_fechamento SET criado_em='2026-02-01T12:00:00Z'", []).unwrap();
+    let item = devolucoes::da_venda(c, &v).unwrap().itens[0].venda_item_id.clone();
+    for mes in ["02", "03"] {
+        let d = devolucoes::devolver(
+            c,
+            l.d(),
+            &l.u,
+            &devolucoes::Entrada {
+                venda_id: v.clone(),
+                itens: vec![ItemDev { venda_item_id: item.clone(), quantidade: "1".into(), ..Default::default() }],
+                destino: "pix".into(),
+                resto: String::new(),
+                motivo: "Teste".into(),
+            },
+        )
+        .unwrap();
+        c.execute("UPDATE devolucao SET criado_em=?1 WHERE id=?2", params![format!("2026-{mes}-05T12:00:00Z"), d])
+            .unwrap();
+    }
+    let mes = |m| {
+        let data = format!("05/{m}/2026");
+        crate::comissoes::relatorio(c, &data, &data).unwrap().vendedores[0].v_comissao
+    };
+    assert_eq!((mes("02"), mes("03")), (-1000, -999));
+}
+
+/// A devolução feita na dev.3 (ou que chega de uma dev.3) não tem `base_comissao`: continua tirando a parte dela da comissão,
+/// e a devolução seguinte parte do saldo certo.
+#[test]
+fn devolucao_sem_a_parte_da_comissao_continua_abatendo() {
+    let l = Loja::nova();
+    let p = l.peca("Peça", "5");
+    produtos::definir_comissao(l.c(), &p, Some(1000), &l.u, l.d()).unwrap();
+    let v = l.vender(&[(&p, "4", "10")], "4", "pix", "");
+    let c = l.c();
+    let hoje = crate::fiscal::data_br(&crate::fiscal::hoje(c).unwrap());
+    let comissao = || crate::comissoes::relatorio(c, &hoje, &hoje).unwrap().vendedores[0].comissao.clone();
+    let item = devolucoes::da_venda(c, &v).unwrap().itens[0].venda_item_id.clone();
+    let devolver = |quantidade: &str| {
+        devolucoes::devolver(
+            c,
+            l.d(),
+            &l.u,
+            &devolucoes::Entrada {
+                venda_id: v.clone(),
+                itens: vec![ItemDev {
+                    venda_item_id: item.clone(),
+                    quantidade: quantidade.into(),
+                    ..Default::default()
+                }],
+                destino: "pix".into(),
+                resto: String::new(),
+                motivo: "Teste".into(),
+            },
+        )
+        .unwrap()
+    };
+    assert_eq!(comissao(), "3,60");
+    devolver("1");
+    assert_eq!(comissao(), "2,70");
+    c.execute("UPDATE devolucao_item SET base_comissao=0", []).unwrap();
+    assert_eq!(comissao(), "2,70");
+    let segunda = devolver("1");
+    let base: i64 = c
+        .query_row("SELECT base_comissao FROM devolucao_item WHERE devolucao_id=?1", [&segunda], |l| l.get(0))
+        .unwrap();
+    assert_eq!((base, comissao().as_str()), (900, "1,80"));
+    devolver("2");
+    assert_eq!(comissao(), "0,00");
+}
+
+#[test]
+fn din17_duas_devolucoes_offline_limite_e_desfazimento() {
+    duas_devolucoes_offline(false, false);
+}
+
+#[test]
+fn din17_duas_devolucoes_offline_desfazer_apos_fechar() {
+    duas_devolucoes_offline(true, false);
+}
+
+#[test]
+fn din17_reabrir_primeiro_o_mais_recente_mesmo_com_saldo_positivo() {
+    let l = Loja::nova();
+    let p = l.peca("Peça", "5");
+    produtos::definir_comissao(l.c(), &p, Some(1000), &l.u, l.d()).unwrap();
+    for (mes, fim) in [("02", "28"), ("03", "31")] {
+        let v = l.vender(&[(&p, "1", "10")], "", "pix", "");
+        l.c()
+            .execute("UPDATE venda SET criado_em=?1 WHERE id=?2", params![format!("2026-{mes}-10T12:00:00Z"), v])
+            .unwrap();
+        crate::comissoes::fechar(l.c(), l.d(), &l.u, &l.u, &format!("01/{mes}/2026"), &format!("{fim}/{mes}/2026"), "")
+            .unwrap();
+    }
+    let id = |mes: &str| {
+        l.c()
+            .query_row("SELECT id FROM comissao_fechamento WHERE de=?1 AND valor>0", [format!("2026-{mes}-01")], |l| {
+                l.get::<_, String>(0)
+            })
+            .unwrap()
+    };
+    let reabrir = |mes| crate::comissoes::reabrir(l.c(), l.d(), &l.u, &id(mes));
+    assert!(reabrir("02").unwrap_err().to_string().contains("01/03/2026"));
+    reabrir("03").unwrap();
+    reabrir("02").unwrap();
+}
+
+#[test]
+fn din17_nao_pular_acerto_que_ainda_esta_aberto() {
+    duas_devolucoes_offline(false, true);
+}
+
+fn duas_devolucoes_offline(fechar: bool, pular: bool) {
+    let mut a = Loja::nova();
+    let p = a.peca("Filtro", "5");
+    produtos::definir_comissao(a.c(), &p, Some(10_000), &a.u, a.d()).unwrap();
+    let cliente_id = a.cliente("Cliente teste");
+    let v = a.vender(&[(&p, "2", "10")], "0,01", "crediario", &cliente_id);
+    receber::receber(
+        a.c(),
+        a.d(),
+        &a.u,
+        &receber::ReceberEntrada {
+            cliente_id,
+            forma: "dinheiro".into(),
+            desconto: "0,01".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    a.c().execute("UPDATE venda SET criado_em='2026-01-10T12:00:00Z' WHERE id=?1", [&v]).unwrap();
+    crate::comissoes::fechar(a.c(), a.d(), &a.u, &a.u, "01/01/2026", "31/01/2026", "").unwrap();
+    a.c().execute("UPDATE comissao_fechamento SET criado_em='2026-02-01T12:00:00Z'", []).unwrap();
+    let mut b = Loja { b: Banco::em_memoria().unwrap(), u: a.u.clone() };
+    crate::testes_fase6::trocar(&mut a.b, &mut b.b);
+    caixa::abrir(b.c(), b.d(), &b.u, "Caixa 2", "0").unwrap();
+    let item = devolucoes::da_venda(a.c(), &v).unwrap().itens[0].venda_item_id.clone();
+    let devolver = |l: &Loja, dia: &str| {
+        let d = devolucoes::devolver(
+            l.c(),
+            l.d(),
+            &l.u,
+            &devolucoes::Entrada {
+                venda_id: v.clone(),
+                destino: "pix".into(),
+                resto: String::new(),
+                motivo: "Teste".into(),
+                itens: vec![ItemDev { venda_item_id: item.clone(), quantidade: "1".into(), ..Default::default() }],
+            },
+        )
+        .unwrap();
+        l.c()
+            .execute("UPDATE devolucao SET criado_em=?1 WHERE id=?2", params![format!("2026-02-{dia}T12:00:00Z"), d])
+            .unwrap();
+        d
+    };
+    let primeira = devolver(&a, "02");
+    let segunda = devolver(&b, "03");
+    if pular {
+        b.c().execute("UPDATE devolucao SET criado_em='2026-03-03T12:00:00Z' WHERE id=?1", [segunda]).unwrap();
+    }
+    crate::testes_fase6::trocar(&mut b.b, &mut a.b);
+    if pular {
+        for l in [&a, &b] {
+            let r = crate::comissoes::fechar(l.c(), l.d(), &l.u, &l.u, "01/03/2026", "31/03/2026", "");
+            assert!(r.unwrap_err().to_string().contains("01/02/2026"));
+            let count: i64 = l.c().query_row("SELECT COUNT(*) FROM comissao_fechamento", [], |r| r.get(0)).unwrap();
+            assert_eq!(count, 1);
+        }
+        return;
+    }
+    let saldo = |l: &Loja, de: &str| {
+        let r = crate::comissoes::relatorio(l.c(), de, "28/02/2026").unwrap();
+        (r.vendedores[0].v_vendido, r.vendedores[0].v_comissao)
+    };
+    for l in [&a, &b] {
+        assert_eq!(saldo(l, "01/02/2026"), (-1998, -1999));
+        assert_eq!(saldo(l, "03/02/2026"), (-999, -999));
+    }
+    if fechar {
+        crate::comissoes::fechar(a.c(), a.d(), &a.u, &a.u, "01/02/2026", "28/02/2026", "").unwrap();
+        a.c()
+            .execute("UPDATE comissao_fechamento SET criado_em='2026-03-01T12:00:00Z' WHERE de='2026-02-01'", [])
+            .unwrap();
+    }
+    devolucoes::desfazer(a.c(), a.d(), &a.u, &primeira, "Teste").unwrap();
+    a.c().execute("UPDATE devolucao SET cancelado_em='2026-03-02T12:00:00Z' WHERE id=?1", [primeira]).unwrap();
+    crate::testes_fase6::trocar(&mut a.b, &mut b.b);
+    for l in [&a, &b] {
+        if fechar {
+            assert_eq!(saldo(l, "01/02/2026"), (-1998, -1999));
+            let marco = crate::comissoes::relatorio(l.c(), "02/03/2026", "02/03/2026").unwrap();
+            assert_eq!(marco.vendedores[0].v_comissao, 999);
+        } else {
+            assert_eq!(saldo(l, "01/02/2026"), (-999, -1000));
+        }
+    }
+}
+
+#[test]
+fn din17_desfazer_no_mesmo_segundo_nao_desloca_o_centavo() {
+    let l = Loja::nova();
+    let c = l.c();
+    let p = l.peca("Peça", "5");
+    produtos::definir_comissao(c, &p, Some(10_000), &l.u, l.d()).unwrap();
+    let v = l.vender(&[(&p, "2", "10")], "0,01", "pix", "");
+    c.execute("UPDATE venda SET criado_em='2026-01-10T12:00:00Z' WHERE id=?1", [&v]).unwrap();
+    crate::comissoes::fechar(c, l.d(), &l.u, &l.u, "01/01/2026", "31/01/2026", "").unwrap();
+    c.execute("UPDATE comissao_fechamento SET criado_em='2026-02-01T12:00:00Z'", []).unwrap();
+    let item = devolucoes::da_venda(c, &v).unwrap().itens[0].venda_item_id.clone();
+    let devolver = |hora: &str| {
+        let d = devolucoes::devolver(
+            c,
+            l.d(),
+            &l.u,
+            &devolucoes::Entrada {
+                venda_id: v.clone(),
+                itens: vec![ItemDev { venda_item_id: item.clone(), quantidade: "1".into(), ..Default::default() }],
+                destino: "pix".into(),
+                resto: String::new(),
+                motivo: "Teste".into(),
+            },
+        )
+        .unwrap();
+        c.execute("UPDATE devolucao SET criado_em=?1 WHERE id=?2", params![hora, d]).unwrap();
+        d
+    };
+    let primeira = devolver("2026-02-02T12:00:00Z");
+    let hora = "2026-02-03T12:00:00Z";
+    let segunda = devolver(hora);
+    assert!(primeira < segunda);
+    devolucoes::desfazer(c, l.d(), &l.u, &primeira, "Teste").unwrap();
+    c.execute("UPDATE devolucao SET cancelado_em=?1 WHERE id=?2", params![hora, primeira]).unwrap();
+    let r = crate::comissoes::relatorio(c, "03/02/2026", "03/02/2026").unwrap();
+    assert_eq!(r.vendedores[0].v_comissao, -999);
+}
+
+#[test]
+fn din18_receita_negativa_nao_infla_o_percentual_do_painel() {
+    let l = Loja::nova();
+    let p = l.peca("Filtro", "5");
+    let outra = l.peca("Outra", "5");
+    let v = l.vender(&[(&p, "1", "100")], "", "pix", "");
+    l.mudar_data("venda", "criado_em", &v, 40);
+    let item = devolucoes::da_venda(l.c(), &v).unwrap().itens[0].venda_item_id.clone();
+    l.vender(&[(&p, "2", "10"), (&outra, "1", "100")], "", "pix", "");
+    devolucoes::devolver(
+        l.c(),
+        l.d(),
+        &l.u,
+        &devolucoes::Entrada {
+            venda_id: v,
+            itens: vec![ItemDev { venda_item_id: item, quantidade: "1".into(), ..Default::default() }],
+            destino: "pix".into(),
+            resto: String::new(),
+            motivo: "Teste".into(),
+        },
+    )
+    .unwrap();
+    let painel = crate::painel::resumo(l.c()).unwrap();
+    assert_eq!(painel.mais_vendidos[0].percentual, "100%");
+    assert_eq!(painel.mais_vendidos.len(), 1);
+    assert_eq!(painel.devolucoes_pecas[0].saldo, "-80,00");
+}
+
+#[test]
+fn din18_painel_e_dre_somam_fichas_sem_perder_a_origem_da_venda() {
+    let l = Loja::nova();
+    let anterior = l.peca("Filtro anterior", "5");
+    let atual = l.peca("Filtro atual", "5");
+    let v = l.vender(&[(&anterior, "3", "10")], "6", "pix", "");
+    l.vender(&[(&atual, "5", "10")], "", "pix", "");
+    l.c()
+        .execute(
+            "INSERT INTO produto_juncao(produto_id,para_id,em,por,motivo) VALUES (?1,?2,?3,?4,'Teste')",
+            params![anterior, atual, crate::tempo::agora(), l.u],
+        )
+        .unwrap();
+    let painel = crate::painel::resumo(l.c()).unwrap().mais_vendidos;
+    let dre = indicadores(l.c(), &Filtro::default(), "", 10).unwrap().por_receita;
+    assert_eq!((painel.len(), dre.len()), (1, 1));
+    assert_eq!(painel[0].nome, "Filtro atual");
+    assert_eq!(painel[0].valor, "74,00");
+    assert_eq!(dre[0].nome, painel[0].nome);
+    assert_eq!(dre[0].receita, painel[0].valor);
+    assert_eq!(dre[0].quantidade, "8");
+    let original: String =
+        l.c().query_row("SELECT produto_id FROM venda_item WHERE venda_id=?1", [v], |r| r.get(0)).unwrap();
+    assert_eq!(original, anterior);
+}
+
+#[test]
+fn din18_desconto_geral_tambem_no_painel() {
+    let (l, _) = venda_com_centavo();
+    let painel = crate::painel::resumo(l.c()).unwrap().mais_vendidos;
+    let dre = indicadores(l.c(), &Filtro::default(), "", 10).unwrap().por_receita;
+    let primeira = painel.iter().find(|p| p.nome == "Primeira").unwrap();
+    assert_eq!(primeira.valor, "9,99");
+    assert_eq!(primeira.valor, dre.iter().find(|p| p.nome == primeira.nome).unwrap().receita);
+}
+
+#[test]
+fn din18_devolucao_de_venda_anterior_aparece_no_mes_certo() {
+    let l = Loja::nova();
+    let p = l.peca("Filtro", "5");
+    let v = l.vender(&[(&p, "1", "10")], "2", "pix", "");
+    l.mudar_data("venda", "criado_em", &v, 40);
+    let dia = l
+        .c()
+        .query_row("SELECT date(criado_em,'localtime') FROM venda WHERE id=?1", [&v], |r| r.get::<_, String>(0))
+        .unwrap();
+    let antigo = Filtro {
+        periodo: "personalizado".into(),
+        de: fiscal::data_br(&dia),
+        ate: fiscal::data_br(&dia),
+        ..Default::default()
+    };
+    let item = devolucoes::da_venda(l.c(), &v).unwrap().itens[0].venda_item_id.clone();
+    let d = devolucoes::devolver(
+        l.c(),
+        l.d(),
+        &l.u,
+        &devolucoes::Entrada {
+            venda_id: v,
+            itens: vec![ItemDev { venda_item_id: item, quantidade: "1".into(), ..Default::default() }],
+            destino: "pix".into(),
+            resto: String::new(),
+            motivo: "Teste".into(),
+        },
+    )
+    .unwrap();
+    let anterior = indicadores(l.c(), &antigo, "", 10).unwrap();
+    assert_eq!(anterior.por_receita[0].receita, "8,00");
+    let consultar = || {
+        let a = serde_json::to_value(crate::painel::resumo(l.c()).unwrap()).unwrap();
+        let b = serde_json::to_value(indicadores(l.c(), &Filtro::default(), "", 10).unwrap()).unwrap();
+        (a, b)
+    };
+    let (a, b) = consultar();
+    for r in [&a, &b] {
+        assert_eq!(r["devolucoesPecas"][0]["nome"], "Filtro");
+        assert_eq!(r["devolucoesPecas"][0]["valor"], "8,00");
+        assert_eq!(r["devolucoesPecas"][0]["quantidade"], "1");
+        assert_eq!(r["devolucoesPecas"][0]["saldo"], "-8,00");
+    }
+    l.vender(&[(&p, "3", "10")], "", "pix", "");
+    let (a, b) = consultar();
+    assert_eq!(a["maisVendidos"][0]["valor"], "22,00");
+    assert_eq!(b["porReceita"][0]["receita"], "22,00");
+    assert_eq!(b["porQuantidade"][0]["quantidade"], "2");
+    assert_eq!(b["porLucro"][0]["lucro"], "12,00");
+    devolucoes::desfazer(l.c(), l.d(), &l.u, &d, "Teste").unwrap();
+    let (a, b) = consultar();
+    assert_eq!(a["maisVendidos"][0]["valor"], "30,00");
+    assert_eq!(b["porReceita"][0]["receita"], "30,00");
+    for r in [&a, &b] {
+        assert_eq!(r["devolucoesPecas"], serde_json::json!([]));
+    }
 }
 
 /// Metas: grava, calcula o atingido, tira e registra na auditoria.
@@ -680,4 +1243,121 @@ fn h17_despesa_que_sobe_vem_como_piora() {
     assert!(!desp.melhorou, "despesa que sobe veio como melhora: {desp:?}");
     let res = d.variacoes.iter().find(|v| v.nome == "Resultado estimado").unwrap();
     assert_eq!(res.melhorou, res.subiu, "no resultado, subir é bom: {res:?}");
+}
+
+fn devolucao_de_teste(l: &Loja, venda: &str, q: &str) -> devolucoes::Entrada {
+    let item = devolucoes::da_venda(l.c(), venda).unwrap().itens[0].venda_item_id.clone();
+    devolucoes::Entrada {
+        venda_id: venda.into(),
+        itens: vec![ItemDev { venda_item_id: item, quantidade: q.into(), ..Default::default() }],
+        destino: "pix".into(),
+        motivo: "Teste".into(),
+        ..Default::default()
+    }
+}
+
+fn custos_da_peca(l: &Loja, p: &str) -> (i64, i64, i64, i64) {
+    let hoje = fiscal::hoje(l.c()).unwrap();
+    let n = l.dre("mes").numeros;
+    let itens = movimento_itens(l.c(), &hoje, &hoje, "", false).unwrap();
+    let (_, reposto) = devolucoes::no_periodo(l.c(), &hoje, &hoje).unwrap();
+    (n.cmv, n.perda_defeito, itens.produtos[p].cmv, reposto)
+}
+
+#[test]
+fn revisao_dinheiro_defeito_so_na_parte_entregue() {
+    let l = Loja::nova();
+    let p = l.peca("Teste", "1");
+    let venda = VendaEntrada {
+        cliente_id: l.cliente("Teste"),
+        tabela: 1,
+        itens: vec![ItemEntrada {
+            produto_id: p.clone(),
+            quantidade: "102".into(),
+            encomendar: true,
+            ..Default::default()
+        }],
+        pagamentos: vec![PagamentoEntrada { forma: "pix".into(), valor: "204".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let v = vendas::concluir(l.c(), l.d(), &l.u, &venda).unwrap();
+    let mut e = devolucao_de_teste(&l, &v, "3");
+    e.itens[0].defeito = true;
+    e.itens[0].da_encomenda = "2".into();
+    let id = devolucoes::devolver(l.c(), l.d(), &l.u, &e).unwrap();
+    assert_eq!(crate::estoque::saldo(l.c(), &p).unwrap(), 0);
+    assert_eq!(custos_da_peca(&l, &p), (10000, 100, 10000, 200));
+    devolucoes::desfazer(l.c(), l.d(), &l.u, &id, "Teste").unwrap();
+    assert_eq!(crate::estoque::saldo(l.c(), &p).unwrap(), -2000);
+    assert_eq!(custos_da_peca(&l, &p), (10200, 0, 10200, 0));
+}
+
+#[test]
+fn revisao_dinheiro_meia_unidade_nao_volta_ao_estoque() {
+    let l = Loja::nova();
+    let p = l.peca("Teste", "1");
+    let v = l.vender(&[(&p, "1", "2")], "", "pix", "");
+    let e = devolucao_de_teste(&l, &v, "0,5");
+    assert!(devolucoes::devolver(l.c(), l.d(), &l.u, &e).is_err());
+    assert_eq!(crate::estoque::saldo(l.c(), &p).unwrap(), 99000);
+    assert_eq!(l.dre("mes").numeros.devolucoes, 0);
+}
+
+#[test]
+fn revisao_dinheiro_custo_de_duas_metades_e_estorno() {
+    let l = Loja::nova();
+    let p = l.peca("Teste", "1,01");
+    l.c().execute("UPDATE produto SET unidade='MT' WHERE id=?1", [&p]).unwrap();
+    let v = l.vender(&[(&p, "1", "3")], "", "pix", "");
+    let e = devolucao_de_teste(&l, &v, "0,5");
+    let a = devolucoes::devolver(l.c(), l.d(), &l.u, &e).unwrap();
+    devolucoes::devolver(l.c(), l.d(), &l.u, &e).unwrap();
+    assert_eq!(custos_da_peca(&l, &p), (0, 0, 0, 101));
+    devolucoes::desfazer(l.c(), l.d(), &l.u, &a, "Teste").unwrap();
+    assert_eq!(custos_da_peca(&l, &p), (50, 0, 50, 51));
+}
+
+#[test]
+fn revisao_dinheiro_comissao_de_parte_sem_valor() {
+    let l = Loja::nova();
+    let p = l.peca("Teste", "0");
+    produtos::definir_comissao(l.c(), &p, Some(5000), &l.u, l.d()).unwrap();
+    let v = l.vender(&[(&p, "4", "0,01")], "0,02", "pix", "");
+    let e = devolucao_de_teste(&l, &v, "1");
+    let hoje = fiscal::data_br(&fiscal::hoje(l.c()).unwrap());
+    for esperado in [1, 1, 0, 0] {
+        devolucoes::devolver(l.c(), l.d(), &l.u, &e).unwrap();
+        let r = crate::comissoes::relatorio(l.c(), &hoje, &hoje).unwrap();
+        assert_eq!(r.vendedores[0].v_comissao, esperado);
+    }
+}
+
+#[test]
+fn revisao_dinheiro_desconto_do_item_em_quatro_devolucoes() {
+    let l = Loja::nova();
+    let p = l.peca("Teste", "0");
+    let venda = VendaEntrada {
+        tabela: 1,
+        itens: vec![ItemEntrada {
+            produto_id: p,
+            quantidade: "4".into(),
+            preco: "0,01".into(),
+            desconto: "0,02".into(),
+            ..Default::default()
+        }],
+        pagamentos: vec![PagamentoEntrada { forma: "pix".into(), valor: "0,02".into(), ..Default::default() }],
+        ..Default::default()
+    };
+    let v = vendas::concluir(l.c(), l.d(), &l.u, &venda).unwrap();
+    let e = devolucao_de_teste(&l, &v, "1");
+    for _ in 0..4 {
+        devolucoes::devolver(l.c(), l.d(), &l.u, &e).unwrap();
+    }
+    let valores: (i64, i64, i64) = l
+        .c()
+        .query_row("SELECT SUM(valor), SUM(valor_item), MIN(valor_item) FROM devolucao_item", [], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })
+        .unwrap();
+    assert_eq!(valores, (2, 2, 0));
 }

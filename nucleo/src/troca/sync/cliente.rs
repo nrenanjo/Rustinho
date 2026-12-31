@@ -6,6 +6,9 @@
 use super::*;
 use std::net::IpAddr;
 
+#[cfg(test)]
+thread_local!(pub(super) static CONFERENCIAS_DE_TESTE: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) });
+
 /// F89-4: a pausa entre uma resposta e a próxima, mais que um passo da espera
 /// do SQLite (100 ms). Custa ~0,12 s a cada 200 alterações recebidas.
 pub(super) const VEZ_DO_BALCAO: Duration = Duration::from_millis(120);
@@ -314,6 +317,26 @@ pub(crate) fn puxar_por(
     parar: Option<&AtomicBool>,
     saida: Option<&Saida>,
 ) -> Resultado<Puxada> {
+    puxar_pela_rota(caminho, porta_local, parar, || Ok(Rota::Rede(endereco_completo(endereco)?, saida)))
+}
+
+/// A bancada e o adaptador fornecem somente bytes. A identidade do destino
+/// vem do canal e do registro da loja, inclusive quando o rádio ainda é novo.
+pub fn puxar_por_bluetooth<F: crate::troca::fluxo::Fluxo>(
+    caminho: &Path,
+    dispositivo: &str,
+    parar: Option<&AtomicBool>,
+    abrir: impl Fn() -> Resultado<F>,
+) -> Resultado<Puxada> {
+    puxar_pela_rota(caminho, 0, parar, || Ok(Rota::bluetooth(caminho, dispositivo, abrir)))
+}
+
+pub(super) fn puxar_pela_rota<'a>(
+    caminho: &Path,
+    porta_local: u16,
+    parar: Option<&AtomicBool>,
+    resolver: impl FnOnce() -> Resultado<Rota<'a>>,
+) -> Resultado<Puxada> {
     let _trava = TRAVA.read().unwrap_or_else(|e| e.into_inner());
     // A3: banco com defeito (modo seguro): não aplica nada de ninguém.
     if estrutura::defeito(caminho).is_some() {
@@ -326,12 +349,16 @@ pub(crate) fn puxar_por(
     let a = ajustes(&conn)?;
     // DT-P4-26: o contexto do protocolo 4 deste caixa (None = ainda não fala o P4).
     let ctx = p4::contexto(&conn, caminho);
-    let alvo = endereco_completo(endereco)?;
+    let rota = resolver()?;
+    let (ip, mut dispositivo) = match &rota {
+        Rota::Rede(alvo, _) => (Some(*alvo), String::new()),
+        Rota::Bluetooth { dono, .. } => (None, dono.to_string()),
+    };
     let mut total = 0;
-    let mut dispositivo = String::new();
     let mut recomecos = 0;
     let mut sondou = false;
     let mut lotes = 0usize;
+    let mut houve_suspensao = false;
     let mut confirmacao: Option<rede_local::Confirmacao>;
     // Passo 5.4: o resumo das tabelas deste caixa, mandado no primeiro pedido
     // da troca (de tempos em tempos; veja `conferencia`).
@@ -341,7 +368,9 @@ pub(crate) fn puxar_por(
         // volta o caixa só se conhece pelo endereço: pelo caminho já aprendido
         // (outro caminho do mesmo caixa) ou, antes, pelo par que tinha este endereço.
         #[allow(clippy::type_complexity)]
-        let guardado: Option<(String, i64, Option<String>, Option<String>)> = if dispositivo.is_empty() {
+        let guardado: Option<(String, i64, Option<String>, Option<String>)> = if let Some(alvo) =
+            ip.filter(|_| dispositivo.is_empty())
+        {
             let dono = caminhos::dono_do_endereco(&conn, &alvo.to_string())?;
             match dono {
                 Some(d) => conn
@@ -373,7 +402,10 @@ pub(crate) fn puxar_por(
         // Uma pergunta curta, com um contador que não existe em nenhum banco,
         // faz o outro lado responder só quem é (é o jeito que o protocolo já
         // tem de dizer "recomece"); depois se pede de verdade, do contador certo.
-        let sonda = dono.is_empty() && !sondou && {
+        // A sessão Bluetooth com destino conhecido já confirma o dispositivo
+        // pelo canal antes de enviar o pedido, inclusive na primeira puxada.
+        let radio_identificado = matches!(&rota, Rota::Bluetooth { dono, .. } if !dono.is_empty());
+        let sonda = !radio_identificado && dono.is_empty() && !sondou && {
             let existe: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM sync_par)", [], |l| l.get(0))?;
             existe
         };
@@ -397,8 +429,10 @@ pub(crate) fn puxar_por(
             && !sonda
             && !dono.is_empty()
             && completo_antes(&conn, &dono)?
-            && caminhos::sem_falha(&conn, &alvo.to_string())?
-        {
+            && match ip {
+                Some(alvo) => caminhos::sem_falha(&conn, &alvo.to_string())?,
+                None => true,
+            } {
             conferencia::resumo_do_pedido(&conn, caminho, &dono)
         } else {
             None
@@ -411,11 +445,11 @@ pub(crate) fn puxar_por(
         super::viagem::campos_do_pedido(&conn, &dono, &mut pedido)?;
         // A conexão só abre com o pedido pronto: o outro caixa desliga quem não manda o pedido em `PRAZO_DO_PEDIDO`, e o
         // resumo das tabelas de uma loja grande, num computador lento, passa disso.
-        let (mut fio, conf) = abrir_fio(&conn, &alvo, saida, ctx.as_ref(), &dono, parar)?;
-        confirmacao = Some(conf);
+        let (mut fio, conf) = rota.abrir(&conn, ctx.as_ref(), &dono, parar)?;
+        confirmacao = conf;
         let saiu = agora_ms();
         fio.enviar(&pedido)?;
-        let resposta = fio.receber(TAMANHO_MAXIMO, Duration::from_secs(30), parar)?;
+        let resposta = super::retiradas::resposta(&conn, fio.as_mut(), &pedido, parar)?;
         // Outro protocolo: recusa antes de ler qualquer alteração.
         if resposta["protocolo"].as_i64() != Some(PROTOCOLO) {
             return Err(Erro::validacao(PROTOCOLO_DIFERENTE));
@@ -424,7 +458,7 @@ pub(crate) fn puxar_por(
         // 010 (T006a, P7; H5): o outro computador é de outra loja (ele recusou, ou a linha-raiz dele é outra).
         let minha = crate::loja::resumo_da_raiz(&conn)?;
         if let Some(texto) = recusa_de_outra_loja(minha.as_deref(), &resposta) {
-            if minha.is_some() {
+            if let Some(alvo) = ip.filter(|_| minha.is_some()) {
                 crate::loja::anotar_outra_loja(&conn, resposta["nome"].as_str().unwrap_or(""), &alvo.ip().to_string())?;
             }
             return Err(Erro::validacao(texto));
@@ -444,20 +478,27 @@ pub(crate) fn puxar_por(
         // 010 (T008): o registro de caixas do outro caixa é diferente do daqui e do último aplicado: busca as páginas e
         // aplica (antes das alterações: uma retirada muda quem está autorizado). Um erro aqui não para a troca: fica no
         // registro técnico, e a próxima troca tenta de novo.
+        let retiradas = resposta["registroPendente"] == true
+            && !resposta["retiradasAplicadas"].is_null()
+            && resposta["retiradasAplicadas"] != pedido["retiradasAplicadas"];
+        let atualizando = retiradas.then(|| super::retiradas::Atualizacao::iniciar(&conn));
         if resposta["registroPendente"] == true {
             if let (Some(c), Some(copia)) = (ctx.as_ref(), resposta["resumoRegistro"].as_str()) {
                 let r = super::viagem::buscar_e_aplicar(
                     &mut conn,
                     &a,
-                    &alvo,
-                    saida,
+                    &rota,
                     c,
                     &dispositivo,
                     porta_local,
                     parar,
                     copia,
+                    retiradas,
                 );
                 if let Err(e) = r {
+                    if retiradas {
+                        return Err(e);
+                    }
                     crate::registro::anotar(&format!("troca de dados: registro de caixas: {e}"));
                 }
             }
@@ -465,11 +506,22 @@ pub(crate) fn puxar_por(
             // Revisão 24, B1: o resumo do outro caixa é igual ao daqui: o `registroVisto` é gravado sem baixar nada.
             crate::registro::anotar(&format!("troca de dados: registro de caixas: {e}"));
         }
+        drop(atualizando);
+        // A página que acabou de chegar pode ter retirado uma das pontas.
+        if ip.is_none() && resposta["registroPendente"] == true {
+            let c = ctx.as_ref().ok_or_else(|| Erro::validacao(p4::TEXTO_CAIXA_SEM_APROVACAO))?;
+            if !c.autorizado(&conn)? || c.chave_de(&conn, &dispositivo)? != fio.chave_do_par() {
+                return Err(Erro::validacao(crate::troca::protocolo4::canal::TEXTO_RECUSA));
+            }
+        }
+        if let Some(par) = fio.chave_do_par().filter(|_| resposta["resumoRegistro"].is_string()) {
+            super::retiradas::confirmar(&conn, &par, &resposta)?;
+        }
         // FALHA-01: um caixa novo só recebe (a loja já foi conferida: o canal e a linha-raiz, acima).
         match crate::loja::decidir(&conn, &resposta, true)? {
             crate::loja::Decisao::NadaAReceber => {
                 // Caixa novo entrando na loja: ele é que recebe daqui.
-                registrar_par(&conn, &dispositivo, resposta["nome"].as_str().unwrap_or(""), &alvo.to_string())?;
+                rota.registrar(&conn, &dispositivo, resposta["nome"].as_str().unwrap_or(""))?;
                 let confirmacao = confirmacao.unwrap_or(rede_local::Confirmacao {
                     preso_ao_ip: false,
                     preso_a_interface: None,
@@ -479,7 +531,7 @@ pub(crate) fn puxar_por(
             }
             crate::loja::Decisao::Aceita => {}
         }
-        registrar_par(&conn, &dispositivo, resposta["nome"].as_str().unwrap_or(""), &alvo.to_string())?;
+        rota.registrar(&conn, &dispositivo, resposta["nome"].as_str().unwrap_or(""))?;
         registrar_versao(&conn, &dispositivo, &resposta)?;
         // Caixa retirado da loja: não troca dados até o gerente readmitir.
         if let Some(m) = resposta["recusado"].as_str() {
@@ -490,7 +542,7 @@ pub(crate) fn puxar_por(
         }
         // Passo 5.2, regra de versão homogênea (veja `RECURSO_CLASSES`): nada
         // de um caixa de versão anterior é aplicado aqui.
-        if !mesmas_classes(&resposta) {
+        if !recursos_da_troca(&resposta) {
             return Err(Erro::validacao(PROTOCOLO_DIFERENTE));
         }
         // Etapa B da 0.9.20: nem de um de outra estrutura do banco (veja `mesma_estrutura`): nada é aplicado, e a
@@ -560,6 +612,7 @@ pub(crate) fn puxar_por(
             }),
         )?;
         total += r.novas;
+        houve_suspensao |= r.suspenso;
         let avancou = r.avancou;
         // Passo 5.4: o outro caixa devolveu o resumo dele (estava em dia).
         if let Some(meu) = &meu_resumo {
@@ -596,13 +649,37 @@ pub(crate) fn puxar_por(
             }
             None => String::new(),
         };
+        // Nem uma nova conexão sem mudanças deve apagar o aviso de uma
+        // suspensão em aberto. A consulta inclui a medida do relógio à parte.
         conn.execute(
-            "UPDATE sync_par SET sincronizado_em = ?2, erro = ?3, relogio_ms = ?4 WHERE dispositivo = ?1",
-            params![dispositivo, tempo::agora(), aviso, diferenca.unwrap_or(0)],
+            "UPDATE sync_par SET sincronizado_em = ?2, erro = CASE WHEN ?5 OR
+              (instr(erro,?6)=1 AND EXISTS(SELECT 1 FROM sync_pendencia
+                WHERE lado='recebida' AND origem=?1 AND estado='pendente'
+                  AND motivo IN ('erro_aplicacao','dependencia_suspensa')))
+              THEN erro ELSE ?3 END,
+             relogio_ms = ?4 WHERE dispositivo = ?1",
+            params![
+                dispositivo,
+                tempo::agora(),
+                aviso,
+                diferenca.unwrap_or(0),
+                houve_suspensao,
+                super::aplicacao::TEXTO_LOTE_COMECO
+            ],
         )?;
         conferencia::trocou(caminho, &dispositivo, conferencia::relogio());
         lotes += 1;
-        if !resposta["temMais"].as_bool().unwrap_or(false)
+        // Quem voltou à rede ainda não tinha os recibos no primeiro pedido.
+        // Devolva-os nesta troca, mesmo se o último lote já veio completo.
+        // Só o estado realmente aplicado aqui gera uma nova confirmação.
+        let confirmar_retiradas = if retiradas && fio.chave_do_par().is_some() {
+            let mut atual = json!({});
+            super::retiradas::informar(&conn, &mut atual)?;
+            atual["retiradasConfirmadas"] != pedido["retiradasConfirmadas"]
+        } else {
+            false
+        };
+        if (!resposta["temMais"].as_bool().unwrap_or(false) && !confirmar_retiradas)
             || parar.is_some_and(|p| p.load(Ordering::SeqCst))
             || interrompida(caminho)
             || lotes_maximos(&conn).is_some_and(|n| lotes >= n)
@@ -624,13 +701,17 @@ pub(crate) fn puxar_por(
         && crate::faixas::distribuidor(&conn)?.as_deref() == Some(dispositivo.as_str())
         && crate::faixas::precisa(&conn)?
     {
-        match pedir_faixa(&mut conn, &alvo, saida, ctx.as_ref(), &dispositivo) {
+        match pedir_faixa_pela_rota(&mut conn, &rota, ctx.as_ref(), &dispositivo) {
             Ok(n) => total += n,
             Err(e) => crate::registro::anotar(&format!("troca de dados: pedido de faixa de códigos: {e}")),
         }
     }
-    // Depois de tudo: algum registro ficou apontando para outro que não veio?
-    registrar_referencias(&conn)?;
+    let conferencia_local = conferencia::planejar_local(&conn, caminho, total > 0 || houve_suspensao)?;
+    if conferencia_local.is_some() {
+        #[cfg(test)]
+        CONFERENCIAS_DE_TESTE.set((CONFERENCIAS_DE_TESTE.get().0 + 1, CONFERENCIAS_DE_TESTE.get().1));
+        registrar_referencias(&conn)?;
+    }
     // 017 (T008): a conta que substitui outra pode chegar sem nenhuma linha nova. Sem o estado das contas, os nomes ficam para
     // a próxima troca (a regra poderia mudar o nome errado).
     match crate::troca::protocolo4::substituta::nomes_das_contas(&conn) {
@@ -641,7 +722,12 @@ pub(crate) fn puxar_por(
         Err(e) => crate::registro::anotar(&format!("troca de dados: os nomes dos usuários: {e}")),
     }
     // Também refaz avisos de uma passada que caiu depois de avançar o cursor.
-    verificar_depois(&conn)?;
+    if let Some(local) = conferencia_local {
+        #[cfg(test)]
+        CONFERENCIAS_DE_TESTE.set((CONFERENCIAS_DE_TESTE.get().0, CONFERENCIAS_DE_TESTE.get().1 + 1));
+        verificar_depois(&conn)?;
+        local.concluir();
+    }
     // Peças deste caixa com código a definir recebem código da faixa.
     if let Err(e) = crate::atribuicao::manter(&mut conn) {
         crate::registro::anotar(&format!("códigos das peças: {e}"));
@@ -681,10 +767,20 @@ pub(super) fn recusa_de_outra_loja(minha: Option<&str>, resposta: &Value) -> Opt
 /// uma alteração do log (com o mesmo id que o distribuidor gravou) e fica
 /// gravada aqui antes de qualquer código dela ser dado. Devolve quantas
 /// alterações eram novas.
+#[cfg(test)]
 pub(super) fn pedir_faixa(
     conn: &mut Connection,
     alvo: &SocketAddr,
     saida: Option<&Saida>,
+    ctx: Option<&p4::ContextoP4>,
+    dono: &str,
+) -> Resultado<usize> {
+    pedir_faixa_pela_rota(conn, &Rota::Rede(*alvo, saida), ctx, dono)
+}
+
+pub(super) fn pedir_faixa_pela_rota(
+    conn: &mut Connection,
+    rota: &Rota<'_>,
     ctx: Option<&p4::ContextoP4>,
     dono: &str,
 ) -> Resultado<usize> {
@@ -697,7 +793,7 @@ pub(super) fn pedir_faixa(
     if let Some(r) = crate::loja::resumo_da_raiz(conn)? {
         pedido["raiz"] = json!(r);
     }
-    let (mut fio, _) = abrir_fio(conn, alvo, saida, ctx, dono, None)?;
+    let (mut fio, _) = rota.abrir(conn, ctx, dono, None)?;
     fio.enviar(&pedido)?;
     // C2-3 (R1 da 2C): o limite é o das respostas, como na puxada. (010, T008: a resposta
     // da faixa não leva mais o registro de caixas, que viaja em páginas pela `viagem`.)
@@ -747,19 +843,145 @@ fn mapa_ocupantes() -> &'static Mutex<HashMap<(String, u16), OcupanteDaPorta>> {
     M.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn pasta_ocupantes() -> PathBuf {
-    let p = std::env::temp_dir().join("rustinho-portas");
-    let _ = std::fs::create_dir_all(&p);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700));
+#[cfg(all(test, unix))]
+#[test]
+fn tro12_aviso_de_porta_usa_so_area_privada_e_confere_o_arquivo() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    let marca = "RUSTINHO_TESTE_TRO12";
+    if std::env::var_os(marca).is_none() {
+        let base = std::env::temp_dir().join(crate::tempo::novo_id());
+        let casa = base.join("casa");
+        let comum = base.join("comum");
+        fs::create_dir_all(&comum).unwrap();
+        fs::create_dir_all(&casa).unwrap();
+        fs::set_permissions(&casa, fs::Permissions::from_mode(0o700)).unwrap();
+        let resultado = std::process::Command::new(std::env::current_exe().unwrap())
+            .env(marca, "1")
+            .env("HOME", &casa)
+            .env("TMPDIR", &comum)
+            .env_remove("XDG_RUNTIME_DIR")
+            .args(["tro12_aviso_de_porta_usa_so_area_privada", "--nocapture"])
+            .output()
+            .unwrap();
+        assert!(resultado.status.success(), "{}", String::from_utf8_lossy(&resultado.stderr));
+        assert!(String::from_utf8_lossy(&resultado.stdout).contains("1 passed"));
+        return;
     }
-    p
+    let pasta = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".rustinho-portas");
+    let porta = 4235;
+    let banco = pasta.join("simulado.db");
+    registrar_ocupante_porta("TCP", porta, &banco);
+    mapa_ocupantes().lock().unwrap().clear();
+    assert!(!std::env::temp_dir().join("rustinho-portas").exists(), "usou a pasta compartilhada");
+    let aviso = pasta.join("tcp-4235.json");
+    let consultar = || ocupante_da_porta("TCP", porta, Path::new("outro.db"));
+    assert!(consultar().is_some());
+    assert_eq!(fs::metadata(&pasta).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(&aviso).unwrap().permissions().mode() & 0o777, 0o600);
+    fs::set_permissions(&aviso, fs::Permissions::from_mode(0o644)).unwrap();
+    assert!(consultar().is_none());
+    fs::set_permissions(&aviso, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::set_permissions(&pasta, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(consultar().is_none());
+    assert_eq!(fs::metadata(&pasta).unwrap().permissions().mode() & 0o777, 0o755);
 }
 
-fn arquivo_ocupante(protocolo: &str, porta: u16) -> PathBuf {
-    pasta_ocupantes().join(format!("{}-{porta}.json", protocolo.to_ascii_lowercase()))
+// Se a área do usuário não puder ser verificada, ainda há o mapa do processo.
+fn privado(meta: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: geteuid apenas consulta o usuário efetivo deste processo.
+        meta.uid() == unsafe { libc::geteuid() }
+            && meta.mode() & 0o077 == 0
+            && (meta.is_dir() || (meta.is_file() && meta.nlink() == 1))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & REPARSE_POINT == 0 && (meta.is_dir() || meta.is_file())
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = meta;
+        false
+    }
+}
+
+fn pasta_ocupantes() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let p = {
+        use std::os::unix::fs::MetadataExt;
+        let casa = PathBuf::from(std::env::var_os("HOME")?);
+        let meta = casa.symlink_metadata().ok()?;
+        // SAFETY: consulta sem argumentos do usuário efetivo.
+        if !casa.is_absolute() || !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0
+        {
+            return None;
+        }
+        casa.join(".rustinho-portas")
+    };
+    #[cfg(windows)]
+    let p = {
+        let perfil = PathBuf::from(std::env::var_os("USERPROFILE")?);
+        let temp = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Temp");
+        if !perfil.is_absolute()
+            || !temp.starts_with(&perfil)
+            || !temp.canonicalize().ok()?.starts_with(perfil.canonicalize().ok()?)
+            || !privado(&temp.symlink_metadata().ok()?)
+        {
+            return None;
+        }
+        temp.join("rustinho-portas")
+    };
+    #[cfg(not(any(unix, windows)))]
+    let p: PathBuf = None?;
+    let mut dir = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    if let Err(e) = dir.create(&p) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return None;
+        }
+    }
+    let meta = p.symlink_metadata().ok()?;
+    (meta.is_dir() && privado(&meta)).then_some(p)
+}
+
+fn arquivo_ocupante(protocolo: &str, porta: u16) -> Option<PathBuf> {
+    let nome = match protocolo.to_ascii_uppercase().as_str() {
+        "TCP" => "tcp",
+        "UDP" => "udp",
+        _ => return None,
+    };
+    Some(pasta_ocupantes()?.join(format!("{nome}-{porta}.json")))
+}
+
+fn ler_ocupante(protocolo: &str, porta: u16) -> Option<(PathBuf, OcupanteDaPorta)> {
+    let arq = arquivo_ocupante(protocolo, porta)?;
+    let meta = arq.symlink_metadata().ok()?;
+    if !meta.is_file() || !privado(&meta) {
+        return None;
+    }
+    let mut opcoes = std::fs::OpenOptions::new();
+    opcoes.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opcoes.custom_flags(libc::O_NOFOLLOW);
+    }
+    let arquivo = opcoes.open(&arq).ok()?;
+    let meta = arquivo.metadata().ok()?;
+    if !meta.is_file() || !privado(&meta) {
+        return None;
+    }
+    let o: OcupanteDaPorta = serde_json::from_reader(std::io::BufReader::new(arquivo)).ok()?;
+    (o.porta == porta && o.protocolo.eq_ignore_ascii_case(protocolo)).then_some((arq, o))
 }
 
 fn ler_loja_e_caixa(caminho_banco: &Path) -> (String, String) {
@@ -810,15 +1032,21 @@ pub(super) fn registrar_ocupante_porta(protocolo: &str, porta: u16, caminho_banc
         loja,
         caixa,
     };
-    if let Ok(bytes) = serde_json::to_vec(&info) {
-        let arq = arquivo_ocupante(protocolo, porta);
-        let tmp = arq.with_extension(format!("tmp-{}", std::process::id()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-            }
+    if let (Some(arq), Ok(bytes)) = (arquivo_ocupante(protocolo, porta), serde_json::to_vec(&info)) {
+        use std::io::Write;
+        let tmp = arq.with_extension(format!("tmp-{}", crate::tempo::novo_id()));
+        let mut opcoes = std::fs::OpenOptions::new();
+        opcoes.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opcoes.mode(0o600);
+        }
+        let destino_seguro = match arq.symlink_metadata() {
+            Ok(m) => m.is_file() && privado(&m),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        if destino_seguro && opcoes.open(&tmp).and_then(|mut f| f.write_all(&bytes)).is_ok() {
             let _ = std::fs::rename(&tmp, &arq);
         }
     }
@@ -838,12 +1066,9 @@ pub(super) fn remover_ocupante_porta(protocolo: &str, porta: u16, caminho_banco:
             m.remove(&chave);
         }
     }
-    let arq = arquivo_ocupante(protocolo, porta);
-    if let Ok(txt) = std::fs::read_to_string(&arq) {
-        if let Ok(o) = serde_json::from_str::<OcupanteDaPorta>(&txt) {
-            if o.banco == meu || !pid_vivo(o.pid) {
-                let _ = std::fs::remove_file(&arq);
-            }
+    if let Some((arq, o)) = ler_ocupante(protocolo, porta) {
+        if o.banco == meu || !pid_vivo(o.pid) {
+            let _ = std::fs::remove_file(&arq);
         }
     }
 }
@@ -861,9 +1086,7 @@ pub fn ocupante_da_porta(protocolo: &str, porta: u16, meu_banco: &Path) -> Optio
         m.get(&chave).filter(|o| o.banco != meu && pid_vivo(o.pid)).cloned()
     }
     .or_else(|| {
-        let arq = arquivo_ocupante(protocolo, porta);
-        let txt = std::fs::read_to_string(&arq).ok()?;
-        let o: OcupanteDaPorta = serde_json::from_str(&txt).ok()?;
+        let (_, o) = ler_ocupante(protocolo, porta)?;
         (o.banco != meu && pid_vivo(o.pid)).then_some(o)
     })?;
     let mut atualizado = cand;

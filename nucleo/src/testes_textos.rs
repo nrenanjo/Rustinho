@@ -4,11 +4,8 @@
 //! `&'static str`). Um texto novo entra sozinho na conferência. Quem precisa de um termo da lista (um texto que nunca
 //! chega à tela) entra na lista `FORA_DA_TELA`, com o motivo.
 //!
-//! **Limites (parecer 81, B-6):** só as constantes `TEXTO_*` do `nucleo/src`. Ficam de fora, e chegam à tela: os
-//! textos escritos direto no `Erro::validacao`/`Erro::campo`, os do QML e os de `base/src/erro.rs` (o
-//! `TEXTO_ERRO_DO_BANCO`; o `TEXTO_ERRO_INTERNO`, que substituiu na tela o "Erro interno: …", tem o seu teste abaixo).
-//! Uma varredura do QML pelos mesmos termos ainda não serve de teste: os literais do QML misturam nomes de comandos
-//! ("resumo") e termos certos do fiscal ("protocolo", "chave de acesso").
+//! A T021 confere as constantes. A G4 também lê os textos do QML do computador, inclusive fora de `avisar`.
+//! Textos montados com variáveis ainda precisam de revisão na tela.
 
 use std::path::{Path, PathBuf};
 
@@ -240,6 +237,92 @@ fn t023_o_botao_citado_existe_na_tela() {
     assert!(faltam.is_empty(), "botões citados que não existem nas telas: {}", faltam.join(", "));
 }
 
+/// Os textos do núcleo e dos documentos de quem usa que citam `lugar` ("Configurações › …"), com qualquer das setas.
+fn mandam_a(lugar: &str, documentos: &[&str]) -> Vec<String> {
+    let liso = |t: &str| {
+        let t = t.replace('→', "›").replace(" > ", " › ").replace('\\', " ");
+        t.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let mut achados = vec![];
+    for f in fontes_do_nucleo() {
+        if liso(&f.texto.iter().collect::<String>()).contains(lugar) {
+            achados.push(f.arquivo.to_string());
+        }
+    }
+    for arq in documentos {
+        if liso(&std::fs::read_to_string(raiz().join(arq)).expect("o documento abre")).contains(lugar) {
+            achados.push(arq.to_string());
+        }
+    }
+    achados
+}
+
+/// Os caixas ficam em Configurações › Simultaneidade › Caixas. Nenhum texto do núcleo, do manual, do README ou do LEIA-ME
+/// manda ao lugar antigo, que não existe mais.
+#[test]
+fn nenhum_texto_manda_ao_lugar_antigo_dos_caixas() {
+    let antigo = ["Configurações › ", "Caixas da loja"].concat();
+    let achados = mandam_a(&antigo, &["MANUAL.md", "README.md", "instalador/portatil/LEIA-ME.txt"]);
+    assert!(achados.is_empty(), "mandam a um lugar que não existe: {}", achados.join(", "));
+}
+
+/// O backup fica em Configurações › Simultaneidade › Backup (`TelaConfiguracoes.qml`). Nenhum texto do núcleo, do manual,
+/// do README ou do LEIA-ME manda ao lugar antigo, nem ao caminho invertido.
+#[test]
+fn nenhum_texto_manda_ao_lugar_antigo_do_backup() {
+    let documentos = ["MANUAL.md", "README.md", "instalador/portatil/LEIA-ME.txt"];
+    for antigo in [["Configurações › ", "Backup"].concat(), ["Backup › ", "Simultaneidade"].concat()] {
+        let achados = mandam_a(&antigo, &documentos);
+        assert!(achados.is_empty(), "mandam a “{antigo}”, que não existe: {}", achados.join(", "));
+    }
+}
+
+/// As Duplicatas saíram de Simultaneidade: ficam em Assistente de XML › Duplicatas (`TelaDuplicatas.qml`), junto dos
+/// códigos das peças, que eram uma pílula do Gerente; e "Caixas da loja" é um quadro de Configurações › Simultaneidade ›
+/// Caixas. Nenhum texto cita os lugares de antes.
+#[test]
+fn nenhum_texto_manda_ao_lugar_antigo_das_duplicatas_dos_codigos_nem_a_caixas_da_loja() {
+    let tela = std::fs::read_to_string(raiz().join("app/qml/TelaDuplicatas.qml")).expect("a tela abre");
+    for nome in ["sobretitulo: \"Assistente de XML\"", "titulo: \"Duplicatas\"", "titulo: \"Códigos das peças\""] {
+        assert!(tela.contains(nome), "{nome}");
+    }
+    let documentos = ["MANUAL.md", "README.md", "instalador/portatil/LEIA-ME.txt"];
+    for (lugar, parte) in [
+        ("Simultaneidade › ", "Duplicatas"),
+        ("Simultaneidade › ", "Diferenças"),
+        ("em \"", "Caixas da loja\""),
+        ("Gerente › ", "Códigos"),
+        ("em vermelho no ", "Gerente"),
+    ] {
+        let antigo = [lugar, parte].concat();
+        let achados = mandam_a(&antigo, &documentos);
+        assert!(achados.is_empty(), "citam “{antigo}”, o lugar de antes: {}", achados.join(", "));
+    }
+}
+
+#[test]
+fn respostas_dono_caminho_do_assistente_e_acerto_do_cheque() {
+    let manual = std::fs::read_to_string(raiz().join("MANUAL.md")).unwrap();
+    assert!(manual.contains("**Início › Assistente de XML**"));
+    assert!(manual.contains("**Cheque recusado.**"));
+    let tela = std::fs::read_to_string(raiz().join("app/qml/TelaPendenciasXml.qml")).unwrap();
+    assert!(tela.contains(r#"nomeNaNavegacao: "Assistente de XML""#));
+}
+
+/// O manual lista as pílulas de Configurações com os nomes e na ordem da tela.
+#[test]
+fn o_manual_lista_as_pilulas_das_configuracoes() {
+    let tela = std::fs::read_to_string(raiz().join("app/qml/TelaConfiguracoes.qml")).expect("a tela abre");
+    let modelo = tela.split_once("\"Partes das Configurações\"").expect("as pílulas").1.split_once(']').unwrap().0;
+    let nomes: Vec<_> =
+        modelo.split("nome: \"").skip(1).map(|p| format!("**{}**", p.split('"').next().unwrap())).collect();
+    assert!(nomes.len() > 5, "{nomes:?}");
+    let (fim, comeco) = nomes.split_last().unwrap();
+    let lista = format!("- **Configurações** em pílulas: {} e {fim}.", comeco.join(", "));
+    let manual = std::fs::read_to_string(raiz().join("MANUAL.md")).expect("o manual abre");
+    assert!(manual.contains(&lista), "o manual devia dizer: {lista}");
+}
+
 /// T023 (119 N-4): o Windows da Beta é o ZIP portátil. As notas e o README dão as portas dele (as do portátil, não
 /// as do instalado) e avisam que ele só troca dados com outro portátil.
 #[test]
@@ -468,6 +551,10 @@ const EXCECOES_NO_QML: &[(&str, &str, usize, &str)] = &[
         "o painel que entrega o código a quem criou a loja e a pergunta \"Você anotou o código de recuperação?\"",
     ),
     ("TelaBoasVindas.qml", "código de recuperação", 2, "restaurar a cópia de segurança com o código"),
+    ("SecaoBackup.qml", "código de recuperação", 1, "abrir uma cópia pela seção de backup"),
+    ("JanelaEsqueciASenha.qml", "código de recuperação", 2, "explicação e campo do código na entrada"),
+    ("SaidasDeGerente.qml", "código de recuperação", 1, "avisar se o novo código deixou de valer"),
+    ("TelaConfiguracoes.qml", "código de recuperação", 1, "explicar a troca do código em Minha senha"),
     // 13/12 (a37r): o MatrizQr entrou na T022 (dcea4652) sem a exceção, e a bateria inteira do núcleo reprovou.
     (
         "MatrizQr.qml",
@@ -557,6 +644,21 @@ fn achados_no_qml(pasta: &Path) -> Vec<String> {
         }
     }
     achados
+}
+
+#[test]
+fn t012_textos_de_recuperacao_no_computador() {
+    let raiz = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app");
+    let pastas = [raiz.join("qml"), raiz.join("base")];
+    let achados: Vec<_> = pastas.iter().flat_map(|p| achados_no_qml(p)).collect();
+    assert!(achados.is_empty(), "Rever as ocorrências na interface: {achados:#?}");
+    // Também acusar uma exceção que deixou de ter qualquer ocorrência.
+    for &(arquivo, termo, esperadas, motivo) in EXCECOES_NO_QML {
+        let caminho = pastas.iter().map(|p| p.join(arquivo)).find(|p| p.is_file()).expect(arquivo);
+        let texto = std::fs::read_to_string(caminho).unwrap();
+        let total = termos_no_qml(&texto).iter().filter(|(_, t)| *t == termo).count();
+        assert_eq!(total, esperadas, "{arquivo}, {termo}, {motivo}");
+    }
 }
 
 #[test]
@@ -700,7 +802,6 @@ const SO_REGISTRADA: &[(&str, &str, &str)] = &[
     ("nucleo/src/servico/supervisao.rs", "\"erro interno\"", "0.9.20"),
     ("nucleo/src/troca/sync/cliente.rs", "Endereço inválido: {e}", "V9, 0.9.20"),
     ("nucleo/src/integracoes/arquivos.rs", "não abriu ({e})", "V16, 0.9.20"),
-    ("nucleo/src/servico/avisos.rs", "achou um defeito ({defeito})", "V11, 0.9.20"),
     ("nucleo/src/servico/api.rs", "pub const TEXTO_MODO_SEGURO", "V11, 0.9.20"),
     (
         "nucleo/src/integracoes/backup.rs",
@@ -1088,19 +1189,25 @@ const ARQUIVOS_DE_TESTE: &[&str] = &[
     "nucleo/src/operacao/dre/testes.rs",
     "nucleo/src/teste_rede.rs",
     "nucleo/src/testes_0915.rs",
+    "nucleo/src/testes_abertura.rs",
     "nucleo/src/testes_avisos.rs",
     "nucleo/src/testes_chave.rs",
     "nucleo/src/testes_codigo_fornecedor.rs",
     "nucleo/src/testes_codigo_fornecedor_troca.rs",
+    "nucleo/src/testes_conferencia_receber.rs",
     "nucleo/src/testes_consulta.rs",
+    "nucleo/src/testes_devolucao_e_contas.rs",
     "nucleo/src/testes_disputa_fornecedor.rs",
     "nucleo/src/testes_estab.rs",
     "nucleo/src/testes_fase6.rs",
     "nucleo/src/testes_juncao.rs",
     "nucleo/src/testes_loja.rs",
     "nucleo/src/testes_loja_antiga.rs",
+    "nucleo/src/testes_loja_documentos.rs",
+    "nucleo/src/testes_lote_pendencias.rs",
     "nucleo/src/testes_modo_seguro.rs",
     "nucleo/src/testes_nav.rs",
+    "nucleo/src/testes_precos.rs",
     "nucleo/src/testes_qt1b_rerevisao.rs",
     "nucleo/src/testes_qt1b_revisao.rs",
     "nucleo/src/testes_r0.rs",
@@ -1110,15 +1217,66 @@ const ARQUIVOS_DE_TESTE: &[&str] = &[
     "nucleo/src/testes_t024b.rs",
     "nucleo/src/testes_t024c.rs",
     "nucleo/src/testes_textos.rs",
+    "nucleo/src/testes_triagem_pendencias.rs",
     "nucleo/src/troca/sync/apoio_beta.rs",
     "nucleo/src/troca/sync/para_testes_beta.rs",
     "nucleo/src/troca/sync/testes_beta_troca.rs",
     "nucleo/src/troca/sync/testes_p4_beta.rs",
+    "nucleo/src/troca/sync/testes_precos_na_troca.rs",
 ];
+
+#[test]
+fn mor15_um_filtro_para_os_digitos() {
+    let mut repetidos = Vec::new();
+    for caminho in ["catalogo/produtos.rs", "operacao/encomendas.rs", "compras/mod.rs"] {
+        let fonte = std::fs::read_to_string(raiz().join("nucleo/src").join(caminho)).unwrap();
+        if fonte.lines().any(|linha| linha.contains(".filter(") && linha.contains(".is_ascii_digit()")) {
+            repetidos.push(caminho);
+        }
+    }
+    assert!(repetidos.is_empty(), "Há cópias de documento::digitos em {repetidos:?}");
+}
+
+#[test]
+fn mor15_um_ponto_para_sincronizar_pastas() {
+    let mut copias = Vec::new();
+    for caminho in
+        ["dados/mod.rs", "dados/protecao.rs", "dados/migracao.rs", "integracoes/backup.rs", "servico/loja_antiga.rs"]
+    {
+        let fonte = std::fs::read_to_string(raiz().join("nucleo/src").join(caminho)).unwrap();
+        if fonte.contains("fn sincronizar_pasta(") || fonte.contains("fn gravar_pasta(") {
+            copias.push(caminho);
+        }
+    }
+    assert_eq!(copias.len(), 1, "Rotinas de sincronização em {copias:?}");
+    assert_ne!(copias[0], "dados/mod.rs", "pastas de domínio só agrupam módulos");
+}
 
 fn de_teste(p: &Path) -> bool {
     let nome = p.strip_prefix(raiz()).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_default();
     ARQUIVOS_DE_TESTE.contains(&nome.as_str())
+}
+
+/// A lista continua explícita. Confere também o caminho inverso, para que
+/// incluir um módulo só de teste não mude a análise do código da loja.
+#[test]
+fn t023_modulos_de_teste_da_raiz_estao_na_lista() {
+    let lib = include_str!("lib.rs").replace("\r\n", "\n");
+    let declarados: std::collections::BTreeSet<_> = lib
+        .split("#[cfg(test)]\nmod ")
+        .skip(1)
+        .filter_map(|trecho| trecho.split_once(';'))
+        .map(|(nome, _)| nome)
+        .filter(|nome| nome.starts_with("testes_") && nome.chars().all(eh_nome))
+        .map(|nome| format!("nucleo/src/{nome}.rs"))
+        .collect();
+    let listados: std::collections::BTreeSet<_> = ARQUIVOS_DE_TESTE
+        .iter()
+        .filter(|nome| nome.starts_with("nucleo/src/testes_"))
+        .map(|nome| nome.to_string())
+        .collect();
+    assert!(declarados.contains("nucleo/src/testes_devolucao_e_contas.rs"));
+    assert_eq!(declarados, listados);
 }
 
 /// T023 (parecer 115, B-6): a lista existe arquivo por arquivo, e o nome sozinho não isenta.
@@ -1128,6 +1286,10 @@ fn t023_os_arquivos_de_teste_sao_uma_lista() {
         assert!(raiz().join(a).is_file(), "{a} não existe: tire da lista");
     }
     assert!(de_teste(&raiz().join("nucleo/src/testes_textos.rs")));
+    let troca = include_str!("troca/sync.rs").replace("\r\n", "\n");
+    assert!(troca.contains("#[cfg(test)]\nmod testes_precos_na_troca;"));
+    assert!(de_teste(&raiz().join("nucleo/src/troca/sync/testes_precos_na_troca.rs")));
+    assert!(!de_teste(&raiz().join("nucleo/src/troca/sync/aplicacao.rs")));
     assert!(!de_teste(&raiz().join("nucleo/src/servico/um_teste_novo.rs")), "o nome sozinho não isenta");
     assert!(!de_teste(&raiz().join("nucleo/src/testes_de_producao.rs")), "o nome sozinho não isenta");
 }
@@ -1191,6 +1353,66 @@ fn qmls(pasta: &str) -> Vec<Fonte> {
             fonte_qml(&nome, &std::fs::read_to_string(a).expect("o QML lê"))
         })
         .collect()
+}
+
+/// TEL-28 e MOR-13. A declaração sozinha não é uso pela interface.
+#[test]
+fn mor13_nomes_sem_consumidor_na_janela_ou_no_tema() {
+    let nomes = [
+        "antesDeSairPorAtalho",
+        "temRascunhoAbertoNaPilha",
+        "encerrarGerente",
+        "cancelarMovimento",
+        "azulEscuroDaFaixa",
+        "vidroBordaNo",
+        "informativo",
+        "bordaInformativo",
+        "buscaFio",
+        "pilulaClara",
+        "pilulaClaraSobre",
+        "rosaSobre",
+        "seletorFundo",
+        "roxoTintaClara",
+        "roxoTintaSuaveClara",
+        "roxoApagadoClaro",
+        "roxoAzulClaro",
+        "roxoDouradoClaro",
+        "roxoVerdeClaro",
+        "roxoVermelhoClaro",
+        "roxoFaixaClara",
+        "roxoFaixaEscura",
+    ];
+    let mut usos = std::collections::HashMap::new();
+    for f in qmls("app/qml").into_iter().chain(qmls("app/base")) {
+        let texto = f.mascara.iter().collect::<String>();
+        for palavra in texto.split(|c| !eh_nome(c)).filter(|p| !p.is_empty()) {
+            *usos.entry(palavra.to_owned()).or_insert(0) += 1;
+        }
+    }
+    let avulsos: Vec<_> = nomes.into_iter().filter(|n| usos.get(*n) == Some(&1)).collect();
+    assert!(avulsos.is_empty(), "Sem consumidor na interface: {avulsos:?}");
+}
+
+/// TEL-29. Os testes de interface devem entrar pelos mesmos controles que o usuário.
+#[test]
+fn tel29_sem_atalhos_exclusivos_das_provas() {
+    let mut extras = Vec::new();
+    for (arquivo, declaracao) in [
+        ("qml/ListaBase", "function abrirLinhaAtual"),
+        ("base/Api", "function temOperacaoEmCurso"),
+        ("qml/Progresso", "property bool andando"),
+        ("qml/PendenciasDaImportacao", "property alias textoDaBusca"),
+        ("qml/TelaPecas", "property bool abrirPendenciasXml"),
+        ("qml/TelaPendenciasXml", "property string fornecedorDocumento"),
+    ] {
+        let caminho = format!("app/{arquivo}.qml");
+        let texto = std::fs::read_to_string(raiz().join(&caminho)).unwrap();
+        let fonte = fonte_qml(&caminho, &texto);
+        if fonte.mascara.iter().collect::<String>().contains(declaracao) {
+            extras.push(arquivo);
+        }
+    }
+    assert!(extras.is_empty(), "Atalhos de teste no aplicativo: {extras:?}");
 }
 
 fn achado(f: &Fonte, de: usize, ate: usize, motivo: String) -> Achado {
@@ -1377,6 +1599,104 @@ fn literais_de_resposta<'a>(fontes: impl IntoIterator<Item = &'a Fonte>) -> Vec<
 fn tem_termo_tecnico(texto: &str) -> Option<&'static str> {
     let t = texto.to_lowercase();
     TERMOS_TECNICOS.iter().copied().find(|termo| t.contains(termo))
+}
+
+/// A máscara tira comentários, inclusive entre duas partes da mesma frase.
+fn frases_qml(f: &Fonte) -> Vec<(usize, String)> {
+    let mut frases = vec![];
+    let mut literais = literais_em(f, 0, f.mascara.len()).into_iter().peekable();
+    while let Some((inicio, mut fim)) = literais.next() {
+        let mut texto = conteudo(f, inicio, fim);
+        while let Some(&(k, j)) = literais.peek() {
+            if pedaco(&f.mascara, fim + 1, k).trim() != "+" {
+                break;
+            }
+            texto.push_str(&conteudo(f, k, j));
+            fim = j;
+            literais.next();
+        }
+        // Em `typeof nome !== "undefined"`, a palavra faz parte do código.
+        let antes = f.mascara[..inicio].iter().rev().skip_while(|c| c.is_whitespace());
+        if texto == "undefined" && antes.take(3).copied().eq(['=', '=', '!']) {
+            continue;
+        }
+        frases.push((inicio, texto));
+    }
+    frases
+}
+
+fn termo_na_tela(texto: &str) -> Option<&'static str> {
+    let t = compactar(texto).to_lowercase();
+    // Os comandos e campos internos não são frases. Resumo é uma aba e a NF-e tem protocolo.
+    let permitido = |termo: &str| match termo {
+        "resumo" => {
+            matches!(t.as_str(), "resumo" | "manter cadastros e resumos (")
+                || !t.split(|c| !eh_nome(c)).any(|p| matches!(p, "resumo" | "resumos"))
+        }
+        "vagas" => matches!(t.as_str(), "vagas_aceitar" | "vagas_ofertas"),
+        "protocolo" => {
+            matches!(t.as_str(), "protocolo" | "protocolo de autorização" | "· protocolo")
+                || t.contains("portal da nf-e e registrar o protocolo")
+        }
+        _ => false,
+    };
+    let termos = [
+        "access denied",
+        "not found",
+        "failed",
+        "error",
+        "undefined",
+        "sqlite",
+        "timeout",
+        "ticket",
+        "rebaixado para",
+        "este banco foi registrado",
+        "o gerente o retira",
+        "você errou",
+        "culpa sua",
+        "então dá para desfazer",
+        "recebe de novo dos outros tudo",
+        "configurações › backup",
+    ];
+    tem_termo_tecnico(&t)
+        .or_else(|| PROIBIDOS.iter().chain(&termos).copied().find(|termo| t.contains(termo) && !permitido(termo)))
+}
+
+#[test]
+fn t024b_g4_frases_do_computador() {
+    for (pasta, minimo) in [("app/qml", 10_000), ("app/base", 300)] {
+        let mut ruins = vec![];
+        let mut total = 0;
+        for f in qmls(pasta) {
+            for (p, texto) in frases_qml(&f) {
+                total += 1;
+                if let Some(termo) = termo_na_tela(&texto) {
+                    ruins.push(format!("{}:{}: {termo}", f.arquivo, linha(&f, p)));
+                }
+            }
+        }
+        assert!(total >= minimo, "G4: só {total} literais em {pasta}");
+        assert!(ruins.is_empty(), "G4: reveja as frases do QML:\n{}", ruins.join("\n"));
+    }
+}
+
+#[test]
+fn t024b_g4_frases_fora_de_avisar() {
+    let f = fonte_qml(
+        "A.qml",
+        r#"
+        // text: "Erro interno"
+        Text { text: 'PERMISSION ' + /* motivo */ "denied" }
+        property string dica: "Não mande o token."
+        Nota { text: "Você errou." }
+        Campo { rotulo: "Protocolo de autorização" }
+        visible: typeof Sistema !== "undefined"
+        Text { text: "undefined" }
+    "#,
+    );
+    let linhas: Vec<_> =
+        frases_qml(&f).into_iter().filter(|(_, t)| termo_na_tela(t).is_some()).map(|(p, _)| linha(&f, p)).collect();
+    assert_eq!(linhas, [3, 4, 5, 8]);
 }
 
 #[test]
@@ -1760,10 +2080,27 @@ fn parametro_da_coluna(sql: &str, coluna: &str) -> Option<usize> {
     v.strip_prefix('?')?.parse().ok()
 }
 
+/// Uma inserção pode apenas ler as pendências. Se não der para identificar
+/// um único destino, a G6 continua exigindo o parâmetro de detalhe.
+fn insere_em_pendencia(sql: &str) -> bool {
+    let sql = sql.to_ascii_lowercase();
+    if !sql.contains("insert") || !sql.contains("sync_pendencia") {
+        return false;
+    }
+    let sql = sql.trim_end().trim_end_matches(';');
+    let Some((inicio, _)) = sql.split_once('(') else { return true };
+    let palavras: Vec<_> = inicio.split_whitespace().collect();
+    let tabela = match palavras.as_slice() {
+        ["insert", "into", tabela] | ["insert", "or", _, "into", tabela] => *tabela,
+        _ => return true,
+    };
+    tabela == "sync_pendencia" || !tabela.chars().all(eh_nome) || sql.contains(';')
+}
+
 /// As colunas da tela que um SQL grava (vazio = não grava nenhuma).
 fn colunas_gravadas(sql: &str) -> Vec<&'static str> {
     let mut v = vec![];
-    let insert = sql.contains("INSERT") && sql.contains("sync_pendencia");
+    let insert = insere_em_pendencia(sql);
     for coluna in ["erro", "ultimo_erro"] {
         if parametro_da_coluna(sql, coluna).is_some() {
             v.push(coluna);
@@ -1956,6 +2293,25 @@ fn t024b_g6_as_colunas_da_tela_sem_texto_do_sistema() {
     // `guardar_pendencia(` e os do `guardar(` da aplicação; parecer 107, M-3). Menos que isso, o leitor deixou de ver.
     assert!(g6.lugares >= 17, "G6: só {} lugares", g6.lugares);
     assert!(g6.chamadores >= 7, "G6: só {} chamadores (medidos: 7)", g6.chamadores);
+}
+
+#[test]
+fn t024b_g6_distingue_origem_e_destino_da_pendencia() {
+    let codigo = r#"fn gravar(conn: &Connection, e: &Erro) {
+    conn.prepare_cached("INSERT INTO alteracao (id) SELECT alteracao_id FROM sync_pendencia");
+    conn.execute("INSERT INTO sync_pendencia (detalhe) VALUES (?1)", [e.to_string()]);
+    conn.execute("insert or ignore into sync_pendencia (detalhe) VALUES (?1)", [format!("falhou: {e}")]);
+    conn.prepare_cached("INSERT INTO sync_pendencia (detalhe) SELECT detalhe FROM sync_pendencia");
+}"#;
+    let f = fonte_rust("nucleo/src/troca/canario.rs", codigo);
+    let g6 = achados_g6(&[f]);
+    let mut achados = g6.achados;
+    achados.sort_by_key(|a| a.linha);
+    let linhas: Vec<_> = achados.iter().map(|a| a.linha).collect();
+    assert_eq!((g6.lugares, linhas), (2, vec![3, 4, 5]), "{:#?}", achados);
+    assert_eq!(achados[0].motivo, "e.to_string()");
+    assert_eq!(achados[1].motivo, "format! com {e}");
+    assert_eq!(achados[2].motivo, "a G6 não achou os parâmetros");
 }
 
 #[test]

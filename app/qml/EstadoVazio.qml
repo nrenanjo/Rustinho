@@ -22,6 +22,7 @@ Item {
 
     ColumnLayout {
         id: coluna
+        objectName: vazio.objectName === "vazioDePessoas" ? "conteudoVazioDePessoas" : ""
         anchors.centerIn: parent
         width: Math.min(parent.width, 420)
         spacing: Tema.e2

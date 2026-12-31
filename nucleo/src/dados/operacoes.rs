@@ -193,7 +193,7 @@ pub fn marcar(tx: &Connection, op: &Operacao, resultado: &Value) -> Resultado<()
 /// ganhou 12 setas em ciclo (teste `nenhum_ciclo_novo_entre_os_modulos_do_nucleo`). Aqui (este módulo só usa `erro`,
 /// `numeros` e `tempo`), a marca continua na mesma transação, sem ciclo.
 const TIPOS_E_COMANDOS: &[(&str, &[&str])] = &[
-    ("peca", &["produto_salvar"]),
+    ("peca", &["produto_salvar", "produto_variacao_criar"]),
     ("pessoa", &["pessoa_salvar"]),
     ("venda", &["venda_concluir", "orcamento_salvar"]),
     ("receber", &["receber_baixar", "receber_lancar"]),
@@ -203,6 +203,19 @@ const TIPOS_E_COMANDOS: &[(&str, &[&str])] = &[
     ("caixa", &["caixa_fechar"]),
     // 024 T118: a queda logo depois do Cadastrar não oferece continuar o que já foi feito.
     ("importacao", &["importar_cadastros"]),
+    (
+        "janelinha",
+        &[
+            "dre_meta_salvar",
+            "caixa_abrir",
+            "caixa_movimentar",
+            "encomenda_criar",
+            "conta_loja_salvar",
+            "movimento_lancar",
+            "transferir",
+            "pagar_lancar",
+        ],
+    ),
 ];
 
 // Estes atendentes confirmam o efeito e chamam `marcar_feita` na mesma transação. Venda e orçamento já reservam a
@@ -211,6 +224,7 @@ const TIPOS_E_COMANDOS: &[(&str, &[&str])] = &[
 // cada nota separadamente (fica para a próxima fatia).
 const CONCLUSOES_ATOMICAS: &[&str] = &[
     "produto_salvar",
+    "produto_variacao_criar",
     "pessoa_salvar",
     "receber_baixar",
     "receber_lancar",
@@ -219,7 +233,25 @@ const CONCLUSOES_ATOMICAS: &[&str] = &[
     "compra_lancar",
     "devolucao_gravar",
     "caixa_fechar",
+    "dre_meta_salvar",
+    "caixa_abrir",
+    "caixa_movimentar",
+    "encomenda_criar",
+    "conta_loja_salvar",
+    "movimento_lancar",
+    "transferir",
+    "pagar_lancar",
 ];
+
+/// Na retomada e na conclusão, o titular pode ter incorporado a conta que criou o trabalho.
+pub(crate) fn mesmo_dono(conn: &Connection, id: &str, dono: &str) -> Resultado<bool> {
+    Ok(id == dono
+        || conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM usuario_vinculo WHERE anterior=?1 AND principal=?2)",
+            params![dono, id],
+            |l| l.get::<_, bool>(0),
+        )?)
+}
 
 /// Os comandos que concluem o rascunho do tipo (vazio para um tipo desconhecido).
 pub fn comandos_do_tipo(tipo: &str) -> &'static [&'static str] {
@@ -362,7 +394,8 @@ fn publicar(
 ) -> Resultado<()> {
     let tipos: Vec<&str> =
         TIPOS_E_COMANDOS.iter().filter(|(_, cmds)| cmds.contains(&op.comando.as_str())).map(|(t, _)| *t).collect();
-    if tipos.is_empty() {
+    // Nunca vincular uma chamada antiga (ou uma abertura sem troco) a outra anotação da pessoa.
+    if tipos.is_empty() || (tipos.contains(&"janelinha") && !op.trabalho_id_informado) {
         return Ok(());
     }
     if op.trabalho_id_invalido {
@@ -422,7 +455,7 @@ fn publicar(
                 if tipo_da_linha != tipo {
                     return Err(crate::erro::Erro::validacao("O trabalho informado não pertence a esta operação."));
                 }
-                if autor != op.usuario_id {
+                if !mesmo_dono(tx, &op.usuario_id, &autor)? {
                     let gerente_do_inativo: bool = tx.query_row(
                         "SELECT EXISTS(
                             SELECT 1 FROM usuario autor, usuario gerente
@@ -1126,7 +1159,7 @@ pub fn exigir_trabalho_livre(
     if conflito_origem {
         return Err(Erro::validacao("Este trabalho veio de um backup de outro computador."));
     }
-    if autor != operador_id {
+    if !mesmo_dono(tx, operador_id, &autor)? {
         let gerente_ativo: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM usuario WHERE id = ?1 AND ativo = 1 AND gerente = 1)",
             [operador_id],

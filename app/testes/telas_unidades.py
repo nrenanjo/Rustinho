@@ -33,6 +33,7 @@ conferiu.
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -190,13 +191,18 @@ class Rustinho(tema.Rustinho):
         time.sleep(0.15)
         return super().textos()
 
-    def clicar(self, texto, comeca=False):
-        for x, y, t in self.textos():
-            if base.simples(t) == base.simples(texto) or (comeca and base.simples(t).startswith(base.simples(texto))):
-                px, py = self.ponto(x, y)
-                base.xdo("mousemove", str(px), str(py), "click", "1")
-                return True
-        return False
+    def abrir_assistente_de_pecas(self):
+        """Toca na pílula das pendências em Peças, depois de carregá-las."""
+        fim = time.monotonic() + 12
+        while time.monotonic() < fim:
+            # Na fila dos filtros a pílula diz só quantas são ("2 pendências XML"; dono, 30/12).
+            achadas = [(x, y) for x, y, t in self.textos() if re.fullmatch(r"\d+ pendências? XML", t)]
+            if achadas:
+                base.xdo("mousemove", *map(str, self.ponto(*achadas[0])), "click", "1")
+                time.sleep(0.6)
+                return
+            time.sleep(0.25)
+        raise AssertionError("A ação das pendências não apareceu em Peças")
 
     def clicar_em(self, r):
         x, y, w, h = r
@@ -252,8 +258,10 @@ def grupos_na_tela(g):
 
 
 def abrir_seletor(rr, res, nome):
-    """Na ficha da peça: toca no botão do campo Unidade e espera o seletor."""
+    """Na ficha da peça: toca no botão do campo Unidade e espera o seletor. O "Não salvo" (0.9.20) abre o vão no meio da ficha, e o
+    corte pode passar por cima do campo: a pessoa o fecha antes."""
     for _ in range(20):
+        rr.fechar_avisos()
         g = geos(rr.textos())
         if "campoUnidadeAcao" in g:
             _, y, _, h = g["campoUnidadeAcao"]
@@ -277,6 +285,25 @@ def abrir_seletor(rr, res, nome):
             return t
     res.conferir(f"{nome}: o seletor de unidades abriu", False, rr.saida)
     return None
+
+
+def titulo_e_rodape(textos):
+    """O título acompanha a seta. Abaixo da lista, os três campos e o botão ficam numa linha."""
+    g = geos(textos)
+    vao = base.vao_da_tela(textos)
+    seta = base.setas_da_tela(textos)[1]
+    lista, criar = g.get("unidadesGrupos"), g.get("criarUnidade")
+    if not seta or not lista or not criar or not base.dentro_do_vao(criar, vao):
+        return False
+    meios = [int(t.split("|")[1]) for _, _, t in textos if t.startswith("TITULO:") and t.endswith("|Unidade")]
+    if not any(abs(y - seta[1] - seta[3] / 2) <= 4 for y in meios):
+        return False
+    topo = lista[1] + lista[3]
+    meio = criar[1] + criar[3] / 2
+    return criar[1] >= topo and all(
+        any(s.startswith(rotulo) and topo <= y and abs(y - meio) <= criar[3] and base.dentro_do_vao((x, y, 1, 1), vao)
+            and (0, 0, f"RECORTE:{x},{y}") not in textos for x, y, s in textos)
+        for rotulo in ("Sigla", "Nome", "Vende quebrado"))
 
 
 def rodada(modelo, fotos, res, nome, tema_nome, celular):
@@ -330,6 +357,11 @@ def rodada(modelo, fotos, res, nome, tema_nome, celular):
                      f"{[len(x) for x in tela[1]]}")
         # U8: a janelinha cabe na tela (o "Criar e usar" inteiro, mesmo no celular).
         _, _, jw, jh = tema.janela_do_rustinho()
+        if not celular:
+            errado = base.janelinha_no_vao(textos)
+            res.conferir(f"{nome}: U8 o seletor abre no vão, logo abaixo do campo", errado == "", errado)
+            res.conferir(f"{nome}: U8 título na altura da seta e uma linha de criação no rodapé",
+                         titulo_e_rodape(textos), foto)
         criar = g.get("criarUnidade")
         res.conferir(f"{nome}: U8 \"Criar e usar\" inteiro na tela", bool(criar) and criar[1] >= 0
                      and criar[1] + criar[3] <= jh and criar[0] + criar[2] <= jw, f"{criar} na janela {jw}×{jh}")
@@ -402,6 +434,7 @@ def main():
         base.montar_loja(modelo)
         tema.por_fora(modelo, DADOS)
         for nome, tema_nome, celular in (("roxo-computador", "cerejeira", False), ("cinza-computador", "dely", False),
+                                         ("roxo-noite", "cerejeira_noite", False), ("cinza-noite", "dely_noite", False),
                                          ("roxo-celular", "cerejeira", True)):
             rodada(modelo, fotos, res, nome, tema_nome, celular)
         erros = [f for f in os.listdir(fotos) if f.endswith(".log")

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """024 T003: no Início, cada aviso da Oficina leva à lista dele: os carros prontos às prontas, os atrasados às abertas.
 
-Abre a TelaInicio de verdade, com o núcleo e a janela de teste, e segue o caminho do botão do aviso.
+Abre a TelaInicio de verdade, com o núcleo e a janela de teste, e clica no botão de cada aviso. A janela de teste não tem o
+abismo: os avisos ficam no próprio Início.
 
 Uso: RUSTINHO_QMLTESTRUNNER=<qt>/bin/qmltestrunner python3 -I app/testes/qml_024_inicio_oficina.py [raiz] [opções]
 """
@@ -14,17 +15,17 @@ from tempfile import TemporaryDirectory
 API = r'''pragma Singleton
 import QtQuick
 QtObject {
-    function aviso(id, texto, atraso) {
-        return { id: id, titulo: "Oficina", texto: texto, atraso: atraso, funcao: "oficina", secao: "", alvo: "", categoria: "informativa",
-                 minimizado: false, acao: "Ver ordens de serviço", resolver: "", tituloLongo: "Oficina", descricao: "", resumo: "", detalhes: [] }
+    function aviso(id, frase, vista) {
+        return { id: id, assunto: id, classe: "dia", frase: frase, marca: "", guardado: false, funcao: "oficina", categoria: "informativa",
+                 botoes: [{ nome: "Ver ordens de serviço", acao: "abrir", funcao: "oficina", secao: "", vista: vista, alvo: "" }] }
     }
     function chamar(comando, d) {
         if (comando === "menu")
             return { ok: true, dados: { todos: [{ id: "oficina", titulo: "Oficina", descricao: "", icone: "prancheta", disponivel: true,
                                                   podeFixar: true, fixo: false }] } }
         if (comando === "avisos_do_dia")
-            return { ok: true, dados: [aviso("oficina_prontas", "2 carros prontos para entregar", ""),
-                                       aviso("oficina_atrasadas", "", "1 OS passou da previsão")] }
+            return { ok: true, dados: { avisos: [aviso("oficina_prontas", "2 carros prontos para entregar.", "prontas"),
+                                                 aviso("oficina_atrasadas", "1 OS passou da previsão.", "abertas")], dispensados: [] } }
         if (comando === "trabalho_listar")
             return { ok: true, dados: { meus: [], deOutroCaixa: [], deUsuariosDesativados: [], deixadosNaQueda: [],
                                         outrosAtivos: { usuariosComTrabalho: 0, totalTrabalhos: 0 } } }
@@ -64,9 +65,13 @@ Item {
         function cleanupTestCase() { ServicosDaTela.desregistrar(janela) }
         function test_cada_aviso_leva_a_lista_dele() {
             const tela = pilha.push(inicio, {}, StackView.Immediate)
-            tela.carregar()
-            compare(tela.avisos.map(a => a.id), ["oficina_prontas", "oficina_atrasadas"])
-            tela.avisos.forEach(a => tela.abrirAviso(a))
+            const todos = (i, passa) => (passa(i) ? [i] : []).concat(...Array.from(i.children).map(f => todos(f, passa)))
+            const pilulas = () => todos(tela, i => i.objectName === "pilulaDoAviso")
+            tryVerify(() => pilulas().length === 2, 2000, "os avisos não apareceram")
+            compare(pilulas().map(p => p.texto), ["2 carros prontos para entregar.", "1 OS passou da previsão."])
+            wait(300)
+            for (const p of pilulas())
+                mouseClick(todos(p, i => i.text === "Ver ordens de serviço" && i.clicked !== undefined)[0])
             compare(janela.abertas, ["TelaOrdens:prontas", "TelaOrdens:abertas"])
             pilha.clear(StackView.Immediate)
         }

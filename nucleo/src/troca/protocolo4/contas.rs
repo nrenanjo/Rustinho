@@ -42,6 +42,7 @@ pub const VAGAS_PADRAO: u32 = 2;
 /// criação da própria conta (o nó de posição 0) não conta (H12).
 pub const MUDANCAS_COMUNS: usize = 20;
 /// Os lugares reservados por conta aos tipos da fase A (a saída e o sucessor).
+#[cfg(test)]
 pub const MUDANCAS_RESERVADAS: usize = 9;
 /// As contas guardadas na vida da loja (doc 23 §4.2 v15).
 pub const CONTAS_MAXIMAS: usize = 80;
@@ -148,6 +149,16 @@ pub struct Criacao {
     #[serde(with = "hex_fixo")]
     pub resumo_cadeados: Resumo,
     pub criada_em: String,
+    /// As saídas que quem promoveu já conhecia, mesmo que nenhuma: todas as desta pessoa e as dos outros cadastros, que ainda
+    /// podem ser dela. `None`: a criação da loja e as da dev.3, que não diziam.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "formato::hex_lista_opcional")]
+    pub apos_saidas: Option<Vec<Resumo>>,
+    /// Última definição de senha de caixa que a promoção já conhecia.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub senha_caixa_em: Option<i64>,
+    /// 0.9.20: a senha desta conta não foi criada agora: é a que a pessoa já usava, desde então (em microssegundos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub senha_em: Option<i64>,
     #[serde(with = "hex_fixo")]
     pub assinatura_loja: Assinatura,
     /// A do criador (a primeira criação não tem).
@@ -167,7 +178,8 @@ pub struct Criador<'a> {
 
 impl Criacao {
     /// Monta e assina a criação. `par_loja` é o da chave da loja e `par_nova`, o da chave própria da conta nova; sem
-    /// `criador`, é a primeira criação (a do primeiro gerente: `vagas`, `sucessor` e `substitui` vão zerados, F9).
+    /// `criador`, é a primeira criação (a do primeiro gerente: `vagas`, `sucessor` e `substitui` vão zerados, F9). Não diz
+    /// as saídas conhecidas, como na dev.3: quem promove usa o [`Self::assinar_apos`].
     #[allow(clippy::too_many_arguments)]
     pub fn assinar(
         par_loja: &Ed25519KeyPair,
@@ -180,6 +192,39 @@ impl Criacao {
         substitui: Resumo,
         resumo_cadeados: Resumo,
         criada_em: &str,
+    ) -> Criacao {
+        Self::assinar_apos(
+            par_loja,
+            par_nova,
+            criador,
+            loja_id,
+            usuario_id,
+            vagas,
+            sucessor,
+            substitui,
+            resumo_cadeados,
+            criada_em,
+            None,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn assinar_apos(
+        par_loja: &Ed25519KeyPair,
+        par_nova: &Ed25519KeyPair,
+        criador: Option<&Criador>,
+        loja_id: &str,
+        usuario_id: &str,
+        vagas: u32,
+        sucessor: bool,
+        substitui: Resumo,
+        resumo_cadeados: Resumo,
+        criada_em: &str,
+        apos_saidas: Option<Vec<Resumo>>,
+        senha_caixa_em: Option<i64>,
+        senha_em: Option<i64>,
     ) -> Criacao {
         let (de, posicao, anterior) = match criador {
             Some(c) => (c.conta, c.ponta.0 + 1, c.ponta.1),
@@ -198,6 +243,9 @@ impl Criacao {
             substitui: if primeira { NENHUM } else { substitui },
             resumo_cadeados,
             criada_em: criada_em.to_string(),
+            apos_saidas,
+            senha_caixa_em,
+            senha_em,
             assinatura_loja: [0; 64],
             assinatura_criador: None,
             assinatura_nova: [0; 64],
@@ -211,7 +259,7 @@ impl Criacao {
 
     /// Os bytes canônicos (sem as assinaturas).
     pub fn corpo(&self) -> Vec<u8> {
-        Corpo::novo()
+        let corpo = Corpo::novo()
             .texto(&self.loja_id)
             .fixo(&self.chave_nova)
             .fixo(&self.criador)
@@ -222,8 +270,18 @@ impl Criacao {
             .booleano(self.sucessor)
             .fixo(&self.substitui)
             .fixo(&self.resumo_cadeados)
-            .texto(&self.criada_em)
-            .fim()
+            .texto(&self.criada_em);
+        // Sem a lista, conservar os bytes das criações já assinadas pela dev.3. A vazia entra: ela também é assinada.
+        let mut corpo = match &self.apos_saidas {
+            Some(saidas) => corpo.lista(saidas),
+            None => corpo,
+        };
+        for (nome, em) in [("senhaCaixaEm", self.senha_caixa_em), ("senhaEm", self.senha_em)] {
+            if let Some(em) = em {
+                corpo = corpo.texto(&format!("{nome}={em}"));
+            }
+        }
+        corpo.fim()
     }
 
     /// O id da conta: o resumo da criação.
@@ -256,9 +314,17 @@ impl Criacao {
                 && self.vagas == 0
                 && !self.sucessor
                 && self.substitui == NENHUM
+                && self.apos_saidas.is_none()
+                && self.senha_caixa_em.is_none()
+                && self.senha_em.is_none()
         } else {
             // A posição 1 de toda corrente é o primeiro conjunto de cadeados: uma criação começa na 2.
-            self.criador_posicao >= 2 && self.criador_anterior != NENHUM && self.assinatura_criador.is_some()
+            self.criador_posicao >= 2
+                && self.criador_anterior != NENHUM
+                && self.assinatura_criador.is_some()
+                && self.apos_saidas.as_deref().is_none_or(outras_validas)
+                && self.senha_caixa_em.is_none_or(|em| em > 0)
+                && self.senha_em.is_none_or(|em| em > 0)
         };
         let corpo = self.corpo();
         campos
@@ -310,6 +376,64 @@ pub enum CorpoEvento {
     DeixarDeSerGerente(DeixarDeSerGerente),
     #[serde(rename = "sair_da_loja")]
     SairDaLoja(SairDaLoja),
+    #[serde(rename = "retirar_gerencia")]
+    RetirarGerencia(RetirarGerencia),
+    #[serde(rename = "juntar_usuarios")]
+    JuntarUsuarios(JuntarUsuarios),
+}
+
+/// 0.9.20: os dois cadastros são da mesma pessoa. É um fato, sem lado: todas as junções aceitas valem, em qualquer ordem, e a
+/// pessoa é o conjunto de cadastros que elas ligam. O cargo é decidido à parte: para ficar como caixa, uma
+/// [`RetirarGerencia`] como as outras; para continuar gerente, as contas e as saídas anotadas aqui.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct JuntarUsuarios {
+    pub anterior: String,
+    /// O cadastro que fica à vista, se nenhuma outra junção da mesma pessoa tiver uma data maior.
+    pub principal: String,
+    /// Quando a senha que a pessoa usa foi criada (em nanossegundos), sempre depois das junções dela já conhecidas.
+    pub data: String,
+    /// As contas da pessoa que continuam gerentes, com o id cortado. Vazia quando ela fica como caixa.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "formato::hex_lista")]
+    pub contas: Vec<IdCurto>,
+    /// As saídas que quem juntou já conhecia: nenhuma delas alcança as `contas`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "formato::hex_lista")]
+    pub apos: Vec<Resumo>,
+    /// Só um dos cadastros era de gerente, e quem juntou escolheu que a pessoa continua gerente.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gerente: bool,
+    /// A taxa de comissão que o gerente escolheu, quando os dois cadastros tinham taxas diferentes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taxa: Option<TaxaEscolhida>,
+}
+
+/// 0.9.20: a taxa de comissão de uma pessoa e quando ela foi escolhida (em microssegundos). Vale a última.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaxaEscolhida {
+    pub em: i64,
+    /// Em centésimos de 1%. `None`: sem taxa.
+    pub valor: Option<i64>,
+}
+
+/// A corrente é de quem autorizou. O alvo é a conta específica que perde os poderes.
+/// Uma promoção posterior cria uma conta diferente.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetirarGerencia {
+    #[serde(with = "hex_fixo")]
+    pub alvo: Resumo,
+    pub excluir: bool,
+    pub tentativa: u32,
+    #[serde(with = "formato::hex_lista")]
+    pub vistas: Vec<IdCurto>,
+    /// As junções desta pessoa que quem retirou já conhecia: uma que não esteja aqui e escolha o cargo de gerente é uma escolha
+    /// oposta, feita sem saber desta ([`EstadoDasContas::cargo_a_confirmar`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "formato::hex_lista")]
+    pub juncoes: Vec<Resumo>,
+    /// O cargo estava por confirmar e a pessoa fica como caixa: continua a senha de caixa que ela já usava, e não a da
+    /// promoção que não valeu.
+    pub manter_senha: bool,
 }
 
 /// "Passar vagas" (doc 23 §4.3): a conta entrega `vagas` (de 1 a 63) à conta `para` (nunca zeros nem ela mesma).
@@ -335,6 +459,9 @@ pub struct AceitarVagas {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeixarDeSerGerente {
+    /// Outras contas ativas da mesma pessoa, identificadas no ato da saída.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "formato::hex_lista")]
+    pub outras: Vec<Resumo>,
     #[serde(with = "formato::hex_lista")]
     pub vistas: Vec<IdCurto>,
     pub senha_operador: String,
@@ -344,6 +471,8 @@ pub struct DeixarDeSerGerente {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SairDaLoja {
+    #[serde(default, skip_serializing_if = "Vec::is_empty", with = "formato::hex_lista")]
+    pub outras: Vec<Resumo>,
     #[serde(with = "formato::hex_lista")]
     pub vistas: Vec<IdCurto>,
 }
@@ -362,6 +491,8 @@ impl CorpoEvento {
             CorpoEvento::AceitarVagas(_) => "aceitar_vagas",
             CorpoEvento::DeixarDeSerGerente(_) => TIPO_DEIXAR_DE_SER_GERENTE,
             CorpoEvento::SairDaLoja(_) => TIPO_SAIR_DA_LOJA,
+            CorpoEvento::RetirarGerencia(_) => "retirar_gerencia",
+            CorpoEvento::JuntarUsuarios(_) => "juntar_usuarios",
         }
     }
 
@@ -376,8 +507,43 @@ impl CorpoEvento {
             CorpoEvento::Cadeados(c) => c.corpo(),
             CorpoEvento::PassarVagas(p) => Corpo::novo().fixo(&p.para).numero(p.vagas).fim(),
             CorpoEvento::AceitarVagas(a) => Corpo::novo().lista(&a.passagens).fim(),
-            CorpoEvento::DeixarDeSerGerente(d) => Corpo::novo().lista(&d.vistas).texto(&d.senha_operador).fim(),
-            CorpoEvento::SairDaLoja(s) => Corpo::novo().lista(&s.vistas).fim(),
+            CorpoEvento::JuntarUsuarios(j) => {
+                let taxa = j.taxa.map(|t| format!("{}={}", t.em, t.valor.map(|v| v.to_string()).unwrap_or_default()));
+                Corpo::novo()
+                    .texto(&j.anterior)
+                    .texto(&j.principal)
+                    .texto(&j.data)
+                    .lista(&j.contas)
+                    .lista(&j.apos)
+                    .booleano(j.gerente)
+                    .texto(&taxa.unwrap_or_default())
+                    .fim()
+            }
+            // Sem duplicidade, conservar os bytes das saídas já assinadas.
+            CorpoEvento::DeixarDeSerGerente(d) => {
+                let c = Corpo::novo().lista(&d.vistas).texto(&d.senha_operador);
+                if d.outras.is_empty() {
+                    c.fim()
+                } else {
+                    c.lista(&d.outras).fim()
+                }
+            }
+            CorpoEvento::SairDaLoja(s) => {
+                let c = Corpo::novo().lista(&s.vistas);
+                if s.outras.is_empty() {
+                    c.fim()
+                } else {
+                    c.lista(&s.outras).fim()
+                }
+            }
+            CorpoEvento::RetirarGerencia(r) => Corpo::novo()
+                .fixo(&r.alvo)
+                .numero(u32::from(r.excluir))
+                .numero(r.tentativa)
+                .lista(&r.vistas)
+                .lista(&r.juncoes)
+                .booleano(r.manter_senha)
+                .fim(),
         }
     }
 
@@ -385,16 +551,42 @@ impl CorpoEvento {
     fn forma_valida(&self, conta: &Resumo) -> bool {
         match self {
             CorpoEvento::Cadeados(_) => true,
+            CorpoEvento::JuntarUsuarios(j) => {
+                j.anterior != j.principal
+                    && formato::uuid_valido(&j.anterior)
+                    && formato::uuid_valido(&j.principal)
+                    && j.data.parse::<i128>().is_ok_and(|d| d >= 0 && d.to_string() == j.data)
+                    && vistas_validas(&j.contas)
+                    && formato::lista_canonica(&j.apos)
+                    && (j.apos.is_empty() && !j.gerente || !j.contas.is_empty())
+                    && j.taxa.is_none_or(|t| t.em > 0 && t.valor.is_none_or(|v| (0..=10_000).contains(&v)))
+            }
             CorpoEvento::PassarVagas(p) => {
                 (1..=VAGAS_MAXIMAS).contains(&p.vagas) && p.para != NENHUM && p.para != *conta
             }
             CorpoEvento::AceitarVagas(a) => {
                 (1..=PASSAGENS_MAXIMAS).contains(&a.passagens.len()) && formato::lista_canonica(&a.passagens)
             }
-            CorpoEvento::DeixarDeSerGerente(d) => vistas_validas(&d.vistas) && senha_operador_valida(&d.senha_operador),
-            CorpoEvento::SairDaLoja(s) => vistas_validas(&s.vistas),
+            CorpoEvento::DeixarDeSerGerente(d) => {
+                outras_validas(&d.outras)
+                    && vistas_validas(&d.vistas)
+                    && (d.senha_operador == crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA
+                        || senha_operador_valida(&d.senha_operador))
+            }
+            CorpoEvento::SairDaLoja(s) => outras_validas(&s.outras) && vistas_validas(&s.vistas),
+            CorpoEvento::RetirarGerencia(r) => {
+                r.alvo != NENHUM
+                    && r.alvo != *conta
+                    && r.tentativa < MUDANCAS_COMUNS as u32
+                    && vistas_validas(&r.vistas)
+                    && formato::lista_canonica(&r.juncoes)
+            }
         }
     }
+}
+
+fn outras_validas(outras: &[Resumo]) -> bool {
+    outras.len() < CONTAS_MAXIMAS && formato::lista_canonica(outras)
 }
 
 fn vistas_validas(vistas: &[IdCurto]) -> bool {
@@ -504,7 +696,10 @@ impl Evento {
             CorpoEvento::Cadeados(_) => tamanho::CADEADOS,
             CorpoEvento::PassarVagas(_) => tamanho::PASSAR_VAGAS,
             CorpoEvento::AceitarVagas(_) => tamanho::ACEITAR_VAGAS,
-            CorpoEvento::DeixarDeSerGerente(_) | CorpoEvento::SairDaLoja(_) => tamanho::SAIDA,
+            CorpoEvento::DeixarDeSerGerente(_)
+            | CorpoEvento::SairDaLoja(_)
+            | CorpoEvento::RetirarGerencia(_)
+            | CorpoEvento::JuntarUsuarios(_) => tamanho::SAIDA,
         }
     }
 
@@ -543,10 +738,20 @@ fn de_json<T: for<'de> Deserialize<'de>>(texto: &str, maximo: usize) -> Option<T
 pub struct Conta {
     pub id: Resumo,
     pub chave: Chave,
+    /// A pessoa: o cadastro dela que está à vista. Sem junções, é o da criação.
     pub usuario_id: String,
+    /// 0.9.20: o cadastro da criação.
+    pub(super) cadastro: String,
     /// 017 (T002; doc 23 §4.3): a conta antiga que a criação diz substituir ([`NENHUM`] quando não há). Uma que ainda não
     /// chegou não tem efeito nenhum, e a criação vale do mesmo jeito.
     pub substitui: Resumo,
+    /// Como na [`Criacao`]: `None` quando a criação não diz.
+    pub apos_saidas: Option<Vec<Resumo>>,
+    pub senha_caixa_em: Option<i64>,
+    /// Como na [`Criacao`].
+    senha_em: Option<i64>,
+    /// 0.9.20: as saídas que quem juntou os cadastros já conhecia ao manter esta conta.
+    apos_juncao: BTreeSet<Resumo>,
     /// O criador (nenhum na primeira).
     pub criador: Option<Resumo>,
     /// O resumo dos cadeados que a criação prometeu.
@@ -565,6 +770,13 @@ pub struct Conta {
     pub sucessores: BTreeSet<Resumo>,
     /// Quando a conta foi criada, pelo relógio de quem a criou. Só conta tempo: nunca decide quem é gerente.
     criada_em: String,
+}
+
+impl DeixarDeSerGerente {
+    /// A dev.3 pedia na saída uma senha de caixa nova. Desde a 0.9.20 a senha continua a mesma, e o registro leva a marca.
+    fn da_dev3(&self) -> bool {
+        self.senha_operador != crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA
+    }
 }
 
 /// 017 (T002): o que o corpo de uma saída leva para a conta das rodadas (a [`Conta::saidas`] guarda só a ordem).
@@ -602,6 +814,15 @@ pub struct EfeitoDasSaidas {
 /// O estado calculado das contas de uma loja.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EstadoDasContas {
+    /// Os cadastros reunidos a outro da mesma pessoa → o que está à vista. Os IDs antigos continuam nas vendas e na
+    /// auditoria.
+    pub(crate) vinculos: BTreeMap<String, String>,
+    /// As junções aceitas. Todas valem.
+    juncoes: BTreeMap<Resumo, JuntarUsuarios>,
+    /// As saídas que alcançam uma conta sem ela as ter assinado, por (a conta, a saída).
+    saidas_alheias: BTreeSet<(Resumo, Resumo)>,
+    /// As promoções da dev.3 que uma saída alcançou só pela hora, por (a conta promovida, a saída).
+    promocoes_perdidas: BTreeSet<(Resumo, Resumo)>,
     pub contas: BTreeMap<Resumo, Conta>,
     /// 017 (T002; doc 23 §4.3): as contas que outra conta que vale diz substituir. Continuam entrando; só não contam para
     /// "a loja nunca fica sem gerente".
@@ -612,6 +833,13 @@ pub struct EstadoDasContas {
     pub efeito_saidas: EfeitoDasSaidas,
     /// 017 (T002): por resumo da saída, o que as rodadas leem dela.
     saidas_dados: BTreeMap<Resumo, SaidaGuardada>,
+    /// Separadas das saídas pessoais, que têm cota e retenção próprias.
+    retiradas: BTreeMap<Resumo, BTreeSet<(&'static str, u32, Resumo)>>,
+    /// As retiradas aceitas, inclusive as que se cruzaram.
+    pedidos: BTreeMap<Resumo, RetirarGerencia>,
+    /// Duas retiradas recíprocas são nulas. Nenhuma fica na fila das saídas pessoais.
+    pub retiradas_cruzadas: BTreeSet<Resumo>,
+    proxima_retirada: BTreeMap<(String, String), u32>,
     /// Os itens descartados de vez (formato, assinatura, a segunda criação sem criador, a posição errada, o primeiro
     /// conjunto de cadeados diferente do prometido).
     pub descartados: usize,
@@ -678,6 +906,10 @@ pub const SAIDAS_POR_TIPO: usize = 3;
 /// 017 (T002; desenho v2 §2.3): só vai ao registro técnico, se o teto defensivo das rodadas disparar. Cada rodada anula
 /// uma saída, e nenhuma volta: o teto (as saídas mais uma) nunca é alcançado.
 const TEXTO_TETO_SAIDAS: &str = "T017: o cálculo das saídas atingiu o limite de rodadas";
+
+/// 0.9.20: a diferença entre os relógios de dois computadores que não vira aviso (a mesma da troca de dados). Só vale
+/// para as promoções da dev.3 ([`EstadoDasContas::promovidas_na_dev3`]).
+const FOLGA_DOS_RELOGIOS: time::Duration = time::Duration::minutes(2);
 
 /// 017 (T002): quanto trabalho as rodadas deram (os testes medem por aqui, e nunca pelo relógio).
 #[derive(Debug, Default)]
@@ -753,7 +985,7 @@ impl Rodadas<'_> {
 /// resumo entre as de contas que nenhuma outra que saiu viu sair; se todas foram vistas, a de menor resumo de todas. Só
 /// olha o conjunto dos registros (nem a ordem de chegada, nem o relógio): todo computador chega ao mesmo resultado.
 fn efeito_das_saidas(estado: &EstadoDasContas) -> EfeitoDasSaidas {
-    calcular_efeito_das_saidas(estado, estado.contas.values().map(|c| c.saidas.len()).sum::<usize>() + 1).0
+    calcular_efeito_das_saidas(estado, estado.saidas_dados.len() + 1).0
 }
 
 fn calcular_efeito_das_saidas(estado: &EstadoDasContas, teto: usize) -> (EfeitoDasSaidas, MetricasDasSaidas) {
@@ -763,6 +995,7 @@ fn calcular_efeito_das_saidas(estado: &EstadoDasContas, teto: usize) -> (EfeitoD
         let mut fila: Vec<SaidaEfetiva> = conta
             .saidas
             .iter()
+            .chain(estado.retiradas.get(&id).into_iter().flatten())
             .filter_map(|&(tipo, posicao, resumo)| {
                 let dados = estado.saidas_dados.get(&resumo);
                 debug_assert!(dados.is_some(), "a saída que vale tem o corpo guardado");
@@ -770,7 +1003,16 @@ fn calcular_efeito_das_saidas(estado: &EstadoDasContas, teto: usize) -> (EfeitoD
                 Some(SaidaEfetiva { conta: id, tipo, posicao, resumo, vistas, senha_operador })
             })
             .collect();
-        fila.sort_by_key(|s| std::cmp::Reverse((s.posicao, s.resumo)));
+        // As posições de duas contas não são comparáveis. Entre a saída que a conta assinou e as que vieram de outra, sair
+        // da loja é mais forte que deixar de ser gerente.
+        fila.sort_by_key(|s| {
+            let vez = match (estado.saidas_alheias.contains(&(id, s.resumo)), s.tipo == TIPO_SAIR_DA_LOJA) {
+                (true, true) => 0,
+                (false, _) => 1,
+                (true, false) => 2,
+            };
+            std::cmp::Reverse((vez, s.posicao, s.resumo))
+        });
         filas.insert(id, fila);
     }
     let mut r = Rodadas {
@@ -795,7 +1037,7 @@ fn calcular_efeito_das_saidas(estado: &EstadoDasContas, teto: usize) -> (EfeitoD
     let mut anuladas = BTreeSet::new();
     while ativos == 0 {
         // Sem ninguém que contaria (a loja sem conta nenhuma, ou só com substituídas, v2.1 N-11), anular não ajuda.
-        let Some(&(resumo, conta)) = r.candidatas.first().or_else(|| r.contariam.first()) else { break };
+        let Some(&(resumo, _)) = r.candidatas.first().or_else(|| r.contariam.first()) else { break };
         if r.metricas.rodadas >= teto {
             r.metricas.teto_disparou = true;
             crate::registro::anotar(TEXTO_TETO_SAIDAS);
@@ -803,10 +1045,23 @@ fn calcular_efeito_das_saidas(estado: &EstadoDasContas, teto: usize) -> (EfeitoD
         }
         r.metricas.rodadas += 1;
         anuladas.insert(resumo);
-        r.sai(conta);
-        match filas.get_mut(&conta).and_then(Vec::pop) {
-            Some(proxima) => r.entra(proxima),
-            None => ativos += 1,
+        // Uma saída da pessoa é indivisível, inclusive se precisar esperar.
+        let grupo: Vec<_> = r.representantes.values().filter(|s| s.resumo == resumo).map(|s| s.conta).collect();
+        for conta in grupo {
+            r.sai(conta);
+            let seguinte = filas.get_mut(&conta).and_then(|fila| {
+                while let Some(s) = fila.pop() {
+                    if !anuladas.contains(&s.resumo) {
+                        return Some(s);
+                    }
+                }
+                None
+            });
+            match seguinte {
+                Some(proxima) => r.entra(proxima),
+                None if !estado.substituidas.contains(&conta) => ativos += 1,
+                None => {}
+            }
         }
     }
     (EfeitoDasSaidas { efetiva: r.representantes, anuladas }, r.metricas)
@@ -870,6 +1125,58 @@ enum Despertar {
 }
 
 impl EstadoDasContas {
+    /// As retiradas pedidas por outro gerente e as junções que já estão neste computador e valem. É o que ele confirma aos
+    /// outros.
+    pub(crate) fn retiradas_aplicadas(&self) -> BTreeSet<Resumo> {
+        let vale = |r: &&Resumo| !self.retiradas_cruzadas.contains(*r) && !self.efeito_saidas.anuladas.contains(*r);
+        self.pedidos.keys().filter(vale).chain(self.juncoes.keys()).copied().collect()
+    }
+
+    /// 0.9.20: o que foi feito de um pedido de retirada ou de uma junção. `None` se ele não está aqui.
+    pub(crate) fn resultado_do_pedido(&self, evento: &Resumo) -> Option<ResultadoDoPedido> {
+        if let Some(j) = self.juncoes.get(evento) {
+            let pessoa = self.a_vista(&j.principal);
+            let perdeu = self.mantida_gerente(evento).is_some_and(|p| self.conta_da_senha(p).is_none());
+            return Some(if perdeu {
+                ResultadoDoPedido::OutraDecisao
+            } else if pessoa != j.principal {
+                ResultadoDoPedido::OutroCadastro(pessoa.to_string())
+            } else {
+                ResultadoDoPedido::Feito
+            });
+        }
+        let r = self.pedidos.get(evento)?;
+        if self.retiradas_cruzadas.contains(evento) || self.efeito_saidas.anuladas.contains(evento) {
+            return Some(ResultadoDoPedido::Anulado);
+        }
+        let pessoa = self.linha_da(&r.alvo)?;
+        let feito = match self.situacao_da_linha(pessoa) {
+            SituacaoDaLinha::SaiuDaLoja => r.excluir,
+            SituacaoDaLinha::OperadorPorSaida { .. } => !r.excluir && !self.cargo_a_confirmar(pessoa),
+            _ => false,
+        };
+        Some(if feito { ResultadoDoPedido::Feito } else { ResultadoDoPedido::OutraDecisao })
+    }
+
+    /// 0.9.20: a pessoa que esta junção mantém gerente. `None` se a junção não diz isso.
+    pub(crate) fn mantida_gerente(&self, juncao: &Resumo) -> Option<&str> {
+        self.juncoes.get(juncao).filter(|j| !j.contas.is_empty()).map(|j| self.a_vista(&j.principal))
+    }
+
+    /// 0.9.20: a conta que a dev.3 promoveu e que só a hora de uma saída tirou da gerência. `None` se um gerente promoveu esta
+    /// pessoa de novo já sabendo dessa saída.
+    pub(super) fn perdeu_a_promocao_da_dev3(&self, usuario_id: &str) -> Option<Resumo> {
+        if !matches!(self.situacao_da_linha(usuario_id), SituacaoDaLinha::OperadorPorSaida { .. }) {
+            return None;
+        }
+        self.contas_do_usuario(usuario_id).map(|c| c.id).find(|id| {
+            self.efeito_saidas.efetiva.get(id).is_some_and(|s| {
+                self.promocoes_perdidas.contains(&(*id, s.resumo))
+                    && !self.contas_do_usuario(usuario_id).any(|c| c.conhecia(&s.resumo))
+            })
+        })
+    }
+
     /// O estado a partir da linha-raiz (já conferida) e de todas as criações e eventos guardados. O resultado não
     /// depende da ordem das listas.
     pub fn calcular(raiz: &LinhaRaiz, criacoes: &[Criacao], eventos: &[Evento]) -> EstadoDasContas {
@@ -881,6 +1188,7 @@ impl EstadoDasContas {
     /// novo só vale se a cota da conta dona da corrente (e, se for uma criação, a da loja) tiver lugar. O que não cabe é
     /// recusado de vez (`recusados_teto`) e não acorda ninguém; o guardado nunca é recusado. Antes de algum teto, o
     /// resultado é o de [`EstadoDasContas::calcular`] sobre tudo.
+    #[cfg(test)]
     pub fn calcular_com_novos(
         raiz: &LinhaRaiz,
         guardadas: &[Criacao],
@@ -1220,8 +1528,199 @@ impl EstadoDasContas {
             .map(|conta| conta.substitui)
             .filter(|id| *id != NENHUM && estado.contas.contains_key(id))
             .collect();
+        estado.juntar_cadastros(eventos);
+        estado.alcancar_saidas(criacoes, eventos);
         estado.efeito_saidas = efeito_das_saidas(&estado);
         estado
+    }
+
+    /// 0.9.20: a pessoa é o conjunto de cadastros que as junções aceitas ligam. O que fica à vista é o principal da junção de
+    /// maior data (no empate, o de maior id e resumo). Daqui em diante, toda conta é da pessoa, e não do cadastro em que ela
+    /// nasceu: a senha, as saídas e a gerência são olhadas no conjunto.
+    fn juntar_cadastros(&mut self, eventos: &[Evento]) {
+        let mut em_ordem = BTreeMap::new();
+        for e in eventos {
+            let CorpoEvento::JuntarUsuarios(j) = &e.corpo else { continue };
+            let resumo = e.resumo();
+            if self.eventos_escolhidos.get(&resumo) == Some(&e.assinatura) {
+                em_ordem.insert((j.data.parse::<i128>().unwrap_or_default(), &j.principal, resumo), j);
+                self.juncoes.insert(resumo, j.clone());
+            }
+        }
+        let mut pessoas: Vec<(&String, BTreeSet<&String>)> = Vec::new();
+        for ((_, principal, _), j) in em_ordem {
+            let (dela, outras): (Vec<_>, Vec<_>) =
+                pessoas.into_iter().partition(|(_, c)| c.contains(&j.anterior) || c.contains(principal));
+            pessoas = outras;
+            let mut cadastros: BTreeSet<&String> = dela.into_iter().flat_map(|(_, c)| c).collect();
+            cadastros.extend([&j.anterior, principal]);
+            pessoas.push((principal, cadastros));
+        }
+        for (a_vista, cadastros) in pessoas {
+            let outros = cadastros.into_iter().filter(|c| *c != a_vista);
+            self.vinculos.extend(outros.map(|c| (c.clone(), a_vista.clone())));
+        }
+        for c in self.contas.values_mut() {
+            if let Some(a_vista) = self.vinculos.get(&c.cadastro) {
+                c.usuario_id.clone_from(a_vista);
+            }
+        }
+        for j in self.juncoes.values() {
+            let pessoa = self.vinculos.get(&j.principal).unwrap_or(&j.principal);
+            for c in self.contas.values_mut() {
+                if c.usuario_id == *pessoa && j.contas.contains(&id_curto(&c.id)) {
+                    c.apos_juncao.extend(&j.apos);
+                }
+            }
+        }
+    }
+
+    /// Quais contas cada saída e cada retirada alcança: as da pessoa inteira, menos a que foi criada, ou mantida ao juntar os
+    /// cadastros, por quem já a conhecia. O alvo pode ter chegado depois do autor. Só contam os eventos que passaram pela
+    /// validação da assinatura, da corrente e das cotas.
+    fn alcancar_saidas(&mut self, criacoes: &[Criacao], eventos: &[Evento]) {
+        let com_saida_propria: BTreeSet<_> =
+            self.contas.values().filter(|c| !c.saidas.is_empty()).map(|c| c.id).collect();
+        let da_dev3 = self.promovidas_na_dev3();
+        let vistas_na_dev3 = self.saidas_vistas_na_dev3(&da_dev3, criacoes, eventos);
+        let mut retiradas = BTreeMap::new();
+        for e in eventos {
+            let resumo = e.resumo();
+            if self.eventos_escolhidos.get(&resumo) != Some(&e.assinatura) {
+                continue;
+            }
+            let (outras, vistas) = match &e.corpo {
+                CorpoEvento::SairDaLoja(s) => (&s.outras, &s.vistas),
+                CorpoEvento::DeixarDeSerGerente(s) => (&s.outras, &s.vistas),
+                CorpoEvento::RetirarGerencia(r) => {
+                    let (Some(autor), Some(alvo)) = (self.conta(&e.conta), self.conta(&r.alvo)) else { continue };
+                    if autor.cadastro != alvo.cadastro {
+                        // Pelos cadastros de quando foi feita: juntar depois não muda o que se cruzou.
+                        retiradas.insert(resumo, (e, r, (autor.cadastro.clone(), alvo.cadastro.clone(), r.tentativa)));
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            let Some(dona) = self.conta(&e.conta) else { continue };
+            let (pessoa, cadastro) = (dona.usuario_id.clone(), dona.cadastro.clone());
+            let deixou =
+                matches!(e.corpo, CorpoEvento::DeixarDeSerGerente(_)).then(|| instante(&e.assinado_em)).flatten();
+            let saiu_na_dev3 = matches!(&e.corpo, CorpoEvento::DeixarDeSerGerente(s) if s.da_dev3());
+            for c in self.contas.values_mut().filter(|c| c.usuario_id == pessoa && c.id != e.conta) {
+                // Só uma promoção que já conhecia a saída inicia outro vínculo. A hora de um computador desconectado não
+                // concede poderes. Na da dev.3, que não diz o que conhecia, valem as saídas que quem promoveu com certeza
+                // já via e, sem essa prova, só resta a data. Quem saiu da loja nunca era promovido de novo. Nada disso
+                // diz respeito a outro cadastro, que a dev.3 não sabia ser da mesma pessoa.
+                let no_mesmo_cadastro = || {
+                    vistas_na_dev3.contains(&(c.id, resumo))
+                        || deixou
+                            .zip(da_dev3.get(&c.id))
+                            .is_some_and(|(saiu, promovida)| saiu - *promovida <= FOLGA_DOS_RELOGIOS)
+                        || com_saida_propria.contains(&c.id)
+                        || vistas.contains(&id_curto(&c.id))
+                };
+                if outras.contains(&c.id) || (!c.conhecia(&resumo) && !(c.cadastro == cadastro && no_mesmo_cadastro()))
+                {
+                    c.saidas.insert((e.corpo.tipo(), e.posicao, resumo));
+                    self.saidas_alheias.insert((c.id, resumo));
+                    if da_dev3.contains_key(&c.id) && saiu_na_dev3 && !outras.contains(&c.id) {
+                        self.promocoes_perdidas.insert((c.id, resumo));
+                    }
+                }
+            }
+        }
+        // As duas direções da mesma tentativa se anulam em qualquer ordem de chegada. O próximo pedido depois de os dois
+        // caixas se falarem recebe outro número, assinado junto com a ação.
+        let pares: BTreeSet<_> = retiradas.values().map(|(_, _, par)| par.clone()).collect();
+        for (resumo, (e, r, (autor, alvo, tentativa))) in retiradas {
+            self.pedidos.insert(resumo, r.clone());
+            if pares.contains(&(alvo.clone(), autor.clone(), tentativa)) {
+                self.retiradas_cruzadas.insert(resumo);
+                let proxima = self.proxima_retirada.entry((autor, alvo)).or_default();
+                *proxima = (*proxima).max(r.tentativa + 1);
+                continue;
+            }
+            let Some(pessoa) = self.linha_da(&r.alvo).map(str::to_string) else { continue };
+            let tipo = if r.excluir { TIPO_SAIR_DA_LOJA } else { TIPO_DEIXAR_DE_SER_GERENTE };
+            // A conta que assinou não perde nada: a pessoa pode ter retirado um cadastro que ainda não sabiam ser dela.
+            for c in self.contas.values().filter(|c| c.usuario_id == pessoa && c.id != e.conta) {
+                if c.id == r.alvo || !c.conhecia(&resumo) {
+                    self.retiradas.entry(c.id).or_default().insert((tipo, e.posicao, resumo));
+                    self.saidas_alheias.insert((c.id, resumo));
+                }
+            }
+            let marca = format!("{}:{}", crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA, super::hex(&resumo));
+            // Também na exclusão: se a pessoa continua por outra conta, que já sabia dela, a senha criada por último é a que vale.
+            let senha_operador = (!r.manter_senha).then_some(marca);
+            let dados = SaidaGuardada { vistas: r.vistas.clone(), senha_operador, assinado_em: e.assinado_em.clone() };
+            self.saidas_dados.insert(resumo, dados);
+        }
+    }
+
+    /// 0.9.20: as contas promovidas na dev.3, com a data da promoção. A criação de lá não diz quais saídas conhecia, mas a
+    /// dev.3 só promovia de novo quem ela já via fora. A que uma conta da própria pessoa assinou não entra: a dev.3 não
+    /// deixava, e a chave de quem saiu não devolve a gerência.
+    fn promovidas_na_dev3(&self) -> BTreeMap<Resumo, time::OffsetDateTime> {
+        self.contas
+            .values()
+            .filter(|c| c.apos_saidas.is_none() && c.senha_caixa_em.is_none())
+            .filter(|c| c.criador.and_then(|id| self.conta(&id)).is_some_and(|quem| quem.usuario_id != c.usuario_id))
+            .filter_map(|c| Some((c.id, instante(&c.criada_em)?)))
+            .collect()
+    }
+
+    /// 0.9.20: as saídas que quem promoveu na dev.3 já via, por (a conta promovida, a saída), provadas sem relógio nenhum. A
+    /// dev.3 só promovia quem ela via fora em todas as contas. Se a conta que saiu vem antes da promoção na corrente de quem
+    /// promoveu, este a conhecia, e ao menos uma saída dela veio antes: a mais antiga. As outras seguem a data.
+    fn saidas_vistas_na_dev3(
+        &self,
+        da_dev3: &BTreeMap<Resumo, time::OffsetDateTime>,
+        criacoes: &[Criacao],
+        eventos: &[Evento],
+    ) -> BTreeSet<(Resumo, Resumo)> {
+        let mut vistas = BTreeSet::new();
+        if da_dev3.is_empty() {
+            return vistas;
+        }
+        let mut primeiras: BTreeMap<Resumo, (bool, Option<time::OffsetDateTime>, Resumo)> = BTreeMap::new();
+        for e in eventos {
+            let CorpoEvento::DeixarDeSerGerente(s) = &e.corpo else { continue };
+            let resumo = e.resumo();
+            if !s.da_dev3() || self.eventos_escolhidos.get(&resumo) != Some(&e.assinatura) {
+                continue;
+            }
+            let quando = instante(&e.assinado_em);
+            let esta = (quando.is_none(), quando, resumo);
+            primeiras.entry(e.conta).and_modify(|p| *p = (*p).min(esta)).or_insert(esta);
+        }
+        if primeiras.is_empty() {
+            return vistas;
+        }
+        let anterior = self.anteriores(criacoes, eventos);
+        for promovida in da_dev3.keys() {
+            let Some(pessoa) = self.linha_da(promovida) else { continue };
+            let mut no = *promovida;
+            while let Some(antes) = anterior.get(&no) {
+                no = *antes;
+                if self.linha_da(&no) == Some(pessoa) {
+                    vistas.extend(primeiras.get(&no).map(|(_, _, saida)| (*promovida, *saida)));
+                }
+            }
+        }
+        vistas
+    }
+
+    /// O nó que vem antes de cada nó que vale. O de uma criação é da corrente de quem a assinou.
+    fn anteriores(&self, criacoes: &[Criacao], eventos: &[Evento]) -> BTreeMap<Resumo, Resumo> {
+        let das_criacoes =
+            criacoes.iter().map(|c| (c.id(), c.criador_anterior)).filter(|(id, _)| self.contas.contains_key(id));
+        let dos_eventos = eventos
+            .iter()
+            .map(|e| (e.resumo(), e))
+            .filter(|(r, e)| self.eventos_escolhidos.get(r) == Some(&e.assinatura))
+            .map(|(r, e)| (r, e.anterior));
+        das_criacoes.chain(dos_eventos).collect()
     }
 
     /// O que fazer com o resultado de acordar um item. Devolve o item quando ele continua à espera do mesmo nó.
@@ -1283,7 +1782,15 @@ impl EstadoDasContas {
             .extend(candidatos.iter().map(|e| (resumo, e.assinatura)).filter(|(_, a)| Some(*a) != escolhida));
         let Some(e) = boa else { return Despertar::Descartado(candidatos.len()) };
         let (vistas, senha_operador) = match &e.corpo {
-            CorpoEvento::DeixarDeSerGerente(d) => (d.vistas.clone(), Some(d.senha_operador.clone())),
+            CorpoEvento::DeixarDeSerGerente(d) => {
+                let marca = crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA;
+                let senha = if d.senha_operador == marca {
+                    format!("{marca}:{}", super::hex(&resumo))
+                } else {
+                    d.senha_operador.clone()
+                };
+                (d.vistas.clone(), Some(senha))
+            }
             CorpoEvento::SairDaLoja(s) => (s.vistas.clone(), None),
             _ => return Despertar::Descartado(candidatos.len()),
         };
@@ -1496,7 +2003,12 @@ impl EstadoDasContas {
         // T014: passar e aceitar vagas são nós da corrente (mudanças comuns), sem cadeados; o efeito deles é da T015.
         // 017 (T007, R2): qual conjunto vale só se decide no fim, com todos.
         if let Some(cadeados) = cadeados {
-            let novo = Conjunto { posicao: e.posicao, resumo, cadeados: cadeados.clone() };
+            let novo = Conjunto {
+                instante: instante(&e.assinado_em).map_or(i128::MIN, |t| t.unix_timestamp_nanos()),
+                posicao: e.posicao,
+                resumo,
+                cadeados: cadeados.clone(),
+            };
             self.conjuntos.entry(e.conta).or_default().push(novo);
         }
         self.eventos_escolhidos.insert(resumo, e.assinatura);
@@ -1563,12 +2075,189 @@ impl EstadoDasContas {
         self.contas.contains_key(conta) && !self.efeito_saidas.efetiva.contains_key(conta)
     }
 
+    /// 0.9.20: o cadastro que está à vista no lugar deste (ele mesmo, se não foi reunido a outro).
+    pub(crate) fn a_vista<'a>(&'a self, usuario_id: &'a str) -> &'a str {
+        self.vinculos.get(usuario_id).map_or(usuario_id, String::as_str)
+    }
+
+    /// 0.9.20: todos os cadastros da pessoa, começando pelo que está à vista (`usuario_id`).
+    pub(crate) fn cadastros_da_pessoa<'a>(&'a self, usuario_id: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        let outros = self.vinculos.iter().filter(move |(_, v)| *v == usuario_id).map(|(c, _)| c.as_str());
+        std::iter::once(usuario_id).chain(outros)
+    }
+
+    /// A data é da senha original. Renovar o código de recuperação copia a senha e não torna atual uma anterior; a conta
+    /// criada com a senha que a pessoa já usava diz desde quando. A senha escolhida ao virar gerente vem sempre depois da de
+    /// caixa que quem promoveu já conhecia, mesmo com um relógio atrasado. Só entram conjuntos já conferidos.
+    fn ordem_da_senha(&self, c: &Conta) -> Option<(i128, u32, std::cmp::Reverse<Resumo>)> {
+        let (_, _, cad) = c.cadeados.as_ref()?;
+        let senha = cad.de(super::loja::Finalidade::Senha)?;
+        let conjuntos = self.conjuntos(&c.id);
+        let n = conjuntos.iter().position(|v| v.cadeados.de(super::loja::Finalidade::Senha) == Some(senha))?;
+        let criada = c.senha_em.filter(|_| n == 0).map_or(conjuntos[n].instante, |em| i128::from(em) * 1000);
+        let mut instante = criada.max(c.senha_caixa_em.map_or(0, |em| i128::from(em) + 1) * 1000);
+        if c.senha_em.is_none() || n > 0 {
+            instante = instante.max(self.nascida_em(c));
+        }
+        Some((instante, conjuntos[n].posicao, std::cmp::Reverse(c.id)))
+    }
+
+    /// Quando a conta foi criada. A que substitui outra veio depois dela, e a promoção, depois da senha de caixa que ela já
+    /// conhecia: a hora sozinha não prova isso, porque a da dev.3 só vai até o segundo.
+    fn nascida_em(&self, c: &Conta) -> i128 {
+        let nesta = |c: &Conta| {
+            let criada = self.conjuntos(&c.id).first().map_or(0, |v| v.instante);
+            criada.max(c.senha_caixa_em.map_or(0, |em| (i128::from(em) + 1) * 1000))
+        };
+        let corrente = std::iter::successors(Some(c), |c| self.conta(&c.substitui));
+        corrente.zip(0..).map(|(c, depois)| nesta(c) + depois).max().unwrap_or_default()
+    }
+
+    /// Um cadastro pode ter eventos de duas promoções desconectadas. Conservar
+    /// os dois históricos não dá duas senhas para a mesma pessoa.
+    pub(crate) fn conta_da_senha(&self, usuario: &str) -> Option<Resumo> {
+        self.contas_que_entram(usuario)
+            .filter(|c| self.conta_ativa(&c.id))
+            .filter_map(|c| Some((self.ordem_da_senha(c)?, c.id)))
+            .max()
+            .map(|(_, id)| id)
+    }
+
+    /// 0.9.20: quem é gerente agora, uma vez por pessoa: (desde quando, a conta, o cadastro).
+    pub(crate) fn gerentes(&self) -> impl Iterator<Item = (&str, Resumo, &str)> + '_ {
+        let vigente = |c: &&Conta| self.senha_vigente(&c.id);
+        self.contas.values().filter(vigente).map(|c| (c.criada_em.as_str(), c.id, c.usuario_id.as_str()))
+    }
+
+    pub(crate) fn data_da_senha(&self, usuario: &str) -> Option<i128> {
+        self.data_da_senha_na_conta(&self.conta_da_senha(usuario)?)
+    }
+
+    fn data_da_senha_na_conta(&self, conta: &Resumo) -> Option<i128> {
+        Some(self.ordem_da_senha(self.conta(conta)?)?.0)
+    }
+
+    pub(crate) fn senha_vigente(&self, id: &Resumo) -> bool {
+        self.conta(id).is_some_and(|c| self.conta_da_senha(&c.usuario_id) == Some(*id))
+    }
+
+    /// 0.9.20: a senha com que a pessoa ficou ao perder a gerência, por (quando foi criada, a conta, a marca ou o resumo que
+    /// vai para a ficha): a que ela já usava e, nas saídas da dev.3, a de caixa que ela escolhia ali. Entre várias contas,
+    /// vale a criada por último.
+    pub(crate) fn senha_depois_da_retirada(&self, usuario: &str) -> Option<(i128, Resumo, String)> {
+        self.contas_do_usuario(usuario)
+            .filter(|c| !self.substituidas.contains(&c.id))
+            .filter_map(|c| {
+                let efetiva = self.efeito_saidas.efetiva.get(&c.id)?;
+                // A que mandou manter a senha de caixa não apaga a que ficou de uma saída anterior.
+                let outras = c.saidas.iter().chain(self.retiradas.get(&c.id).into_iter().flatten());
+                let outras = outras.map(|(_, _, saida)| saida).filter(|s| !self.efeito_saidas.anuladas.contains(*s));
+                let (saida, marca) = std::iter::once(&efetiva.resumo)
+                    .chain(outras)
+                    .find_map(|s| Some((s, self.saidas_dados.get(s)?.senha_operador.clone()?)))?;
+                let da_conta = self.data_da_senha_na_conta(&c.id)?;
+                let quando = if marca.starts_with(crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA) {
+                    da_conta
+                } else {
+                    // Escolhida ao sair, e por isso depois da de gerente: a hora da saída só vai até o segundo.
+                    instante(&self.saidas_dados.get(saida)?.assinado_em)?.unix_timestamp_nanos().max(da_conta + 1)
+                };
+                Some((quando, c.id, marca))
+            })
+            .max()
+    }
+
+    /// 0.9.20: a conta desta pessoa foi trocada por outra, de outro cadastro ("Nome (antiga)", da dev.3), e depois saiu? A senha
+    /// dela já não valia, e a de caixa de antes não volta. Devolve quando ela tinha sido criada.
+    pub(super) fn senha_trocada_por_outra(&self, usuario: &str) -> Option<i128> {
+        self.contas_do_usuario(usuario)
+            .filter(|c| self.substituidas.contains(&c.id) && self.efeito_saidas.efetiva.contains_key(&c.id))
+            .filter_map(|c| self.data_da_senha_na_conta(&c.id))
+            .max()
+    }
+
     /// 017 (T004; doc 23 §4.4; v2.1, N-3): as `vistas` de uma saída de `conta`: as contas que este computador já vê fora,
     /// na forma em que vão no evento (o id cortado, em ordem).
     pub fn vistas(&self, conta: &Resumo) -> Vec<IdCurto> {
         let outras: BTreeSet<IdCurto> =
             self.efeito_saidas.efetiva.keys().filter(|id| *id != conta).map(id_curto).collect();
         outras.into_iter().collect()
+    }
+
+    /// 0.9.20: tudo o que este computador conhece e que alcançaria uma conta nova desta pessoa: todas as saídas das contas
+    /// dela e as retiradas feitas por outro gerente. Não só a que vale em cada conta: a que ficasse sem anotar tiraria a
+    /// gerência assim que ela fosse promovida.
+    pub(super) fn saidas_que_alcancam(&self, usuario_id: &str) -> BTreeSet<Resumo> {
+        self.contas_do_usuario(usuario_id)
+            .flat_map(|c| c.saidas.iter().chain(self.retiradas.get(&c.id).into_iter().flatten()))
+            .map(|(_, _, resumo)| *resumo)
+            .collect()
+    }
+
+    /// 0.9.20: o que quem promove, ou junta, assina que já conhecia: as saídas da `pessoa`, até as que só quem a promoveu
+    /// antes já via, e as dos outros cadastros, que mais tarde podem se revelar dela. Destas, as mais recentes, até
+    /// `cabem` no total. A que ainda espera a loja ter outro gerente não entra: a pessoa pediu, e continua pedida.
+    pub(super) fn saidas_conhecidas(&self, pessoa: &[&str], cabem: usize) -> BTreeSet<Resumo> {
+        let mut conhecidas: BTreeSet<Resumo> = pessoa.iter().flat_map(|id| self.saidas_que_alcancam(id)).collect();
+        for c in self.contas.values().filter(|c| pessoa.contains(&c.usuario_id.as_str())) {
+            conhecidas.extend(c.apos_saidas.iter().flatten().chain(&c.apos_juncao));
+        }
+        conhecidas.retain(|s| !self.efeito_saidas.anuladas.contains(s));
+        let ja = |s: &Resumo| conhecidas.contains(s) || self.efeito_saidas.anuladas.contains(s);
+        let mut outras: Vec<_> =
+            self.saidas_dados.iter().filter(|(s, _)| !ja(s)).map(|(s, d)| (instante(&d.assinado_em), *s)).collect();
+        outras.sort_unstable();
+        let resta = cabem.saturating_sub(conhecidas.len());
+        conhecidas.extend(outras.into_iter().rev().take(resta).map(|(_, s)| s));
+        conhecidas
+    }
+
+    /// O número da próxima retirada de `autor` contra `alvo`, para não se cruzar com as que já se anularam.
+    pub(super) fn proxima_tentativa(&self, autor: &Resumo, alvo: &Resumo) -> u32 {
+        let cadastro = |id| self.conta(id).map(|c| c.cadastro.clone()).unwrap_or_default();
+        self.proxima_retirada.get(&(cadastro(autor), cadastro(alvo))).copied().unwrap_or_default()
+    }
+
+    /// 0.9.20: as junções desta pessoa que já estão aqui.
+    pub(super) fn juncoes_da_pessoa<'a>(
+        &'a self,
+        usuario_id: &'a str,
+    ) -> impl Iterator<Item = (&'a Resumo, &'a JuntarUsuarios)> + 'a {
+        self.juncoes.iter().filter(move |(_, j)| self.a_vista(&j.principal) == usuario_id)
+    }
+
+    /// 0.9.20: a última taxa de comissão escolhida ao juntar os cadastros desta pessoa.
+    pub(super) fn taxa_das_juncoes(&self, usuario_id: &str) -> Option<TaxaEscolhida> {
+        self.juncoes_da_pessoa(usuario_id).filter_map(|(_, j)| j.taxa).max_by_key(|t| (t.em, t.valor))
+    }
+
+    /// 0.9.20: até quando quem juntou os cadastros desta pessoa conhecia as senhas dela (em nanossegundos).
+    pub(super) fn data_das_juncoes(&self, usuario_id: &str) -> Option<i128> {
+        self.juncoes_da_pessoa(usuario_id).filter_map(|(_, j)| j.data.parse().ok()).max()
+    }
+
+    /// 0.9.20: ao juntar os cadastros, um gerente escolheu que a pessoa é gerente, e outro, sem saber disso, a passou para caixa? Ela
+    /// fica como caixa até alguém confirmar o cargo, com uma promoção ou com outra retirada que já conheça a junção. Se a
+    /// própria pessoa também deixou a gerência, não há o que confirmar.
+    pub(crate) fn cargo_a_confirmar(&self, usuario_id: &str) -> bool {
+        if !matches!(self.situacao_da_linha(usuario_id), SituacaoDaLinha::OperadorPorSaida { .. }) {
+            return false;
+        }
+        let pedidos: Vec<_> = self
+            .pedidos
+            .iter()
+            .filter(|(r, p)| self.linha_da(&p.alvo) == Some(usuario_id) && !self.retiradas_cruzadas.contains(*r))
+            .collect();
+        let deixou = |apos: &[Resumo]| {
+            let suas = self.contas_do_usuario(usuario_id).flat_map(|c| c.saidas.iter().map(|(_, _, r)| r));
+            suas.into_iter().any(|r| !apos.contains(r))
+        };
+        self.juncoes_da_pessoa(usuario_id).any(|(juncao, j)| {
+            j.gerente
+                && !deixou(&j.apos)
+                && pedidos.iter().all(|(_, p)| !p.juncoes.contains(juncao))
+                && pedidos.iter().any(|(r, _)| !j.apos.contains(*r))
+        })
     }
 
     /// 017 (T004; desenho v2 §2.1): a saída da `conta` que já foi pedida e espera a loja ter outro gerente (o tipo dela).
@@ -1581,9 +2270,19 @@ impl EstadoDasContas {
         saidas.iter().min_by_key(|(_, posicao, resumo)| (*posicao, *resumo)).map(|(tipo, _, _)| *tipo)
     }
 
+    /// 0.9.20: há uma saída desta `conta`, pedida por ela ou por outro gerente, que passa a valer assim que a loja tiver mais um?
+    pub(crate) fn sairia_com_outro_gerente(&self, conta: &Resumo) -> bool {
+        self.conta(conta).is_some_and(|c| {
+            let saidas = c.saidas.iter().chain(self.retiradas.get(conta).into_iter().flatten());
+            saidas.into_iter().any(|(_, _, r)| self.efeito_saidas.anuladas.contains(r))
+        })
+    }
+
     /// 017 (T004): sem a `conta`, a loja ficaria sem gerente nenhum?
     pub fn ultimo_gerente(&self, conta: &Resumo) -> bool {
-        self.conta_ativa(conta) && !self.contas.keys().any(|id| id != conta && self.conta_ativa(id))
+        self.conta(conta).is_some_and(|minha| {
+            !self.contas.values().any(|c| c.usuario_id != minha.usuario_id && self.conta_ativa(&c.id))
+        })
     }
 
     /// 017 (T003; desenho v2 §1.3.2, S14): as contas da linha que ainda entram e agem. Quem pergunta por uma conta para
@@ -1592,34 +2291,37 @@ impl EstadoDasContas {
         self.contas_do_usuario(usuario_id).filter(|c| self.conta_pode_entrar(&c.id))
     }
 
-    /// 017 (S13): a pessoa já saiu da loja com alguma das contas deste cadastro?
+    /// 017 (S13): a pessoa já saiu da loja com alguma das contas dela? 0.9.20: não conta a saída que outro gerente já conhecia
+    /// ao promover ou manter esta pessoa: depois dela, houve uma decisão mais nova.
     pub fn alguma_saiu_da_loja(&self, usuario_id: &str) -> bool {
+        let vale = |saida: &Resumo| {
+            !self.efeito_saidas.anuladas.contains(saida)
+                && !self.contas_do_usuario(usuario_id).any(|c| c.conhecia(saida))
+        };
         self.contas_do_usuario(usuario_id)
-            .any(|c| self.efeito_saidas.efetiva.get(&c.id).is_some_and(|s| s.tipo == TIPO_SAIR_DA_LOJA))
+            .filter(|c| self.efeito_saidas.efetiva.contains_key(&c.id))
+            .flat_map(|c| c.saidas.iter().chain(self.retiradas.get(&c.id).into_iter().flatten()))
+            .any(|(tipo, _, saida)| *tipo == TIPO_SAIR_DA_LOJA && vale(saida))
     }
 
     /// 017 (T003; desenho v2, S13 e S14): **a** regra de quem é gerente e de quem está ativo numa linha da `usuario`. Nunca
     /// compara as posições de contas diferentes.
     pub fn situacao_da_linha(&self, usuario_id: &str) -> SituacaoDaLinha {
-        let mut saidas: Vec<&SaidaEfetiva> = Vec::new();
-        for c in self.contas_do_usuario(usuario_id) {
-            match self.efeito_saidas.efetiva.get(&c.id) {
-                Some(s) => saidas.push(s),
-                None => return SituacaoDaLinha::Gerente,
-            }
-        }
-        if saidas.is_empty() {
-            return SituacaoDaLinha::SemConta;
-        }
-        if saidas.iter().any(|s| s.tipo == TIPO_SAIR_DA_LOJA) {
+        if self.vinculos.contains_key(usuario_id) {
             return SituacaoDaLinha::SaiuDaLoja;
         }
-        // v2.1, N-2 (b): com senhas diferentes (só num ataque ou numa corrida), nenhuma é escolhida.
-        let senhas: BTreeSet<&str> = saidas.iter().filter_map(|s| s.senha_operador.as_deref()).collect();
-        let senha_inicial = match (senhas.first(), senhas.len()) {
-            (Some(unica), 1) => (*unica).to_string(),
-            _ => crate::usuarios::SEM_SENHA_DEFINIDA.to_string(),
-        };
+        if self.contas_que_entram(usuario_id).next().is_some() {
+            return SituacaoDaLinha::Gerente;
+        }
+        if self.contas_do_usuario(usuario_id).next().is_none() {
+            return SituacaoDaLinha::SemConta;
+        }
+        if self.alguma_saiu_da_loja(usuario_id) {
+            return SituacaoDaLinha::SaiuDaLoja;
+        }
+        let senha_inicial = self
+            .senha_depois_da_retirada(usuario_id)
+            .map_or_else(|| crate::usuarios::SEM_SENHA_DEFINIDA.into(), |(_, _, senha)| senha);
         SituacaoDaLinha::OperadorPorSaida { senha_inicial }
     }
 
@@ -1644,7 +2346,7 @@ impl EstadoDasContas {
     }
 
     /// Quando a saída da `conta` foi pedida, pelo relógio de quem pediu.
-    fn saida_pedida_em(&self, conta: &Resumo) -> Option<time::OffsetDateTime> {
+    pub(super) fn saida_pedida_em(&self, conta: &Resumo) -> Option<time::OffsetDateTime> {
         let saida = self.efeito_saidas.efetiva.get(conta)?;
         instante(&self.saidas_dados.get(&saida.resumo)?.assinado_em)
     }
@@ -1677,6 +2379,18 @@ impl EstadoDasContas {
     pub fn contas_ativas_na_linha(&self, usuario_id: &str) -> usize {
         self.contas_que_entram(usuario_id).count()
     }
+}
+
+/// 0.9.20: o que foi feito de uma retirada ou de uma junção, para a janela só dizer que deu certo se deu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ResultadoDoPedido {
+    Feito,
+    /// Os dois gerentes se retiraram ao mesmo tempo, ou a loja ficaria sem gerente: nada mudou.
+    Anulado,
+    /// Outro gerente decidiu outra coisa sobre a mesma pessoa, e é isso que vale.
+    OutraDecisao,
+    /// Os cadastros também foram juntados em outro computador, e o que ficou à vista é este.
+    OutroCadastro(String),
 }
 
 fn instante(texto: &str) -> Option<time::OffsetDateTime> {
@@ -1717,6 +2431,11 @@ impl EstadoDasContas {
 }
 
 impl Conta {
+    /// Quem promoveu a pessoa, ou juntou os cadastros dela e a manteve gerente, disse que já conhecia esta saída?
+    pub(super) fn conhecia(&self, saida: &Resumo) -> bool {
+        self.apos_juncao.contains(saida) || self.apos_saidas.as_ref().is_some_and(|saidas| saidas.contains(saida))
+    }
+
     /// 010 (T007): as mudanças comuns desta conta: os nós da corrente, sem a criação dela mesma (H12). T015 (P2): e sem
     /// os sucessores, que ficam nos lugares reservados.
     pub fn mudancas(&self) -> usize {
@@ -1728,7 +2447,12 @@ impl Conta {
             id,
             chave: c.chave_nova,
             usuario_id: c.usuario_id.clone(),
+            cadastro: c.usuario_id.clone(),
             substitui: c.substitui,
+            apos_saidas: c.apos_saidas.clone(),
+            senha_caixa_em: c.senha_caixa_em,
+            senha_em: c.senha_em,
+            apos_juncao: BTreeSet::new(),
             criador: (!c.primeira()).then_some(c.criador),
             resumo_cadeados: c.resumo_cadeados,
             nos: BTreeMap::from([(id, 0)]),
@@ -2237,6 +2961,7 @@ mod testes {
     /// máximo, o item é recusado na origem e descartado na chegada.
     #[test]
     fn os_tamanhos_maximos() {
+        assert_eq!(MUDANCAS_RESERVADAS, 2 * SAIDAS_POR_TIPO + SUCESSORES_MAXIMOS);
         let (mut l, ana) = criar_loja();
         let _bia = l.criar_gerente(&ana, BIA);
         let criacao = l.criacoes[1].para_json().unwrap();
@@ -2444,9 +3169,9 @@ mod testes {
             let ponta = cheio.ponta(&g.conta).unwrap();
             for k in 0..SAIDAS_POR_TIPO {
                 let quando = format!("2026-11-28T12:0{k}:00-03:00");
-                let d = DeixarDeSerGerente { vistas: vs.clone(), senha_operador: senha.clone() };
+                let d = DeixarDeSerGerente { outras: vec![], vistas: vs.clone(), senha_operador: senha.clone() };
                 l.eventos.push(evento_em(g, ponta, CorpoEvento::DeixarDeSerGerente(d), &quando));
-                let s = SairDaLoja { vistas: vs.clone() };
+                let s = SairDaLoja { outras: vec![], vistas: vs.clone() };
                 l.eventos.push(evento_em(g, ponta, CorpoEvento::SairDaLoja(s), &quando));
             }
         }
@@ -2522,10 +3247,10 @@ mod testes {
         let cadeados = evento(&comum, ponta, CorpoEvento::Cadeados(cad.clone())).para_json().unwrap().len();
         let (vs, senha) = (vistas(VISTAS_MAXIMAS), senha_de_operador());
         let quando = "2026-11-28T12:00:00-03:00";
-        let deixar = DeixarDeSerGerente { vistas: vs.clone(), senha_operador: senha };
+        let deixar = DeixarDeSerGerente { outras: vec![], vistas: vs.clone(), senha_operador: senha };
         let deixar =
             evento_em(&comum, ponta, CorpoEvento::DeixarDeSerGerente(deixar), quando).para_json().unwrap().len();
-        let sair = SairDaLoja { vistas: vs };
+        let sair = SairDaLoja { outras: vec![], vistas: vs };
         let sair = evento_em(&comum, ponta, CorpoEvento::SairDaLoja(sair), quando).para_json().unwrap().len();
         let medidos =
             [("criação", criacao), ("sucessor", sucessor), ("cadeados", cadeados), ("deixar", deixar), ("sair", sair)];
@@ -2727,10 +3452,14 @@ mod testes {
             (CorpoEvento::PassarVagas(PassarVagas { para: [7; 32], vagas: 1 }), "passar_vagas"),
             (CorpoEvento::AceitarVagas(AceitarVagas { passagens: vec![[1; 32]] }), "aceitar_vagas"),
             (
-                CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador: "x".into() }),
+                CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+                    outras: vec![],
+                    vistas: vec![],
+                    senha_operador: "x".into(),
+                }),
                 "deixar_de_ser_gerente",
             ),
-            (CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }), "sair_da_loja"),
+            (CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }), "sair_da_loja"),
         ];
         for (corpo, nome) in corpos {
             assert_eq!(corpo.tipo(), nome);
@@ -2739,6 +3468,7 @@ mod testes {
             assert_eq!(serde_json::from_value::<CorpoEvento>(json).unwrap(), corpo);
         }
         let d = serde_json::to_value(CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+            outras: vec![],
             vistas: vec![[0xab; 16]],
             senha_operador: "s".into(),
         }))
@@ -2768,12 +3498,16 @@ mod testes {
             ),
             (
                 CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+                    outras: vec![],
                     vistas: vec![[0xab; 16], [0xcd; 16]],
                     senha_operador: "s$1".into(),
                 }),
                 [u32be(2), vec![0xabu8; 16], vec![0xcdu8; 16], texto("s$1")].concat(),
             ),
-            (CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![[3; 16]] }), [u32be(1), vec![3u8; 16]].concat()),
+            (
+                CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![[3; 16]] }),
+                [u32be(1), vec![3u8; 16]].concat(),
+            ),
         ];
         for (corpo, esperado) in casos {
             assert_eq!(corpo.bytes(), esperado, "{}", corpo.tipo());
@@ -2826,6 +3560,7 @@ mod testes {
             (
                 "vistas (deixar)",
                 CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+                    outras: vec![],
                     vistas: vec![[1; 16]],
                     senha_operador: "a".into(),
                 }),
@@ -2838,6 +3573,7 @@ mod testes {
             (
                 "senha_operador",
                 CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+                    outras: vec![],
                     vistas: vec![[1; 16]],
                     senha_operador: "a".into(),
                 }),
@@ -2847,7 +3583,7 @@ mod testes {
                     }
                 },
             ),
-            ("vistas (sair)", CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![[1; 16]] }), |c| {
+            ("vistas (sair)", CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![[1; 16]] }), |c| {
                 if let CorpoEvento::SairDaLoja(x) = c {
                     x.vistas = vec![];
                 }
@@ -2865,9 +3601,13 @@ mod testes {
         // O tipo também: o mesmo corpo de "sair" lido como "deixar" (sem a senha) não é o mesmo evento. (Parecer 46, B-1:
         // aqui os corpos têm tamanhos diferentes; quem prende o nome do tipo no corpo assinado é o vetor
         // `t014_os_bytes_canonicos_de_cada_tipo` e a resposta conhecida da B.)
-        let s = evento(&ana, p, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }));
+        let s = evento(&ana, p, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }));
         let mut d = s.clone();
-        d.corpo = CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador: String::new() });
+        d.corpo = CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+            outras: vec![],
+            vistas: vec![],
+            senha_operador: String::new(),
+        });
         assert!(!confere(&d));
     }
 
@@ -2892,13 +3632,13 @@ mod testes {
         assert!(!vale(aceitar(nove)), "9 passagens");
         assert!(!vale(aceitar(vec![[2; 32], [1; 32]])), "fora de ordem");
         assert!(!vale(aceitar(vec![[1; 32], [1; 32]])), "repetida");
-        let sair = |vistas: Vec<IdCurto>| CorpoEvento::SairDaLoja(SairDaLoja { vistas });
+        let sair = |vistas: Vec<IdCurto>| CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas });
         assert!(vale(sair(vec![])) && vale(sair(vistas(80))));
         assert!(!vale(sair(vistas(81))), "81 vistas");
         assert!(!vale(sair(vec![[2; 16], [1; 16]])), "vistas fora de ordem");
         assert!(!vale(sair(vec![[1; 16], [1; 16]])), "vistas repetidas");
         let deixar = |vistas: Vec<IdCurto>, senha: String| {
-            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas, senha_operador: senha })
+            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { outras: vec![], vistas, senha_operador: senha })
         };
         assert!(vale(deixar(vistas(80), senha_de_operador())));
         assert!(!vale(deixar(vistas(81), senha_de_operador())), "81 vistas");
@@ -2976,12 +3716,12 @@ mod testes {
         json.push(' ');
         assert!(Evento::de_json(&json).is_none(), "1.501 bytes");
         // E a da saída (8.000 entra; acima disso, nem é lido).
-        let s = evento(&ana, ponta, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vistas(80) }));
+        let s = evento(&ana, ponta, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vistas(80) }));
         let mut json = s.para_json().unwrap();
         json.push_str(&" ".repeat(tamanho::SAIDA - json.len()));
         assert_eq!(Evento::de_json(&json), Some(s.clone()), "8.000 bytes");
         // Um evento acima de 8.000 bytes nem é lido, mesmo de um tipo que caberia.
-        let s = evento(&ana, ponta, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vistas(80) }));
+        let s = evento(&ana, ponta, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vistas(80) }));
         let mut json = s.para_json().unwrap();
         json.push_str(&" ".repeat(tamanho::SAIDA + 1 - json.len()));
         assert!(Evento::de_json(&json).is_none(), "8.001 bytes");
@@ -2996,12 +3736,13 @@ mod testes {
             (
                 "deixar_de_ser_gerente",
                 CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+                    outras: vec![],
                     vistas: vistas(80),
                     senha_operador: senha_de_operador(),
                 }),
                 8_000,
             ),
-            ("sair_da_loja", CorpoEvento::SairDaLoja(SairDaLoja { vistas: vistas(80) }), 8_000),
+            ("sair_da_loja", CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vistas(80) }), 8_000),
         ];
         for (nome, corpo, maximo) in piores {
             let e = evento(&ana, (u32::MAX - 1, [0xff; 32]), corpo);
@@ -3019,7 +3760,8 @@ mod testes {
         let (mut l, ana) = criar_loja();
         let antes = l.estado();
         // A ponta "vista" pela saída é um evento que nunca chegou aqui.
-        let sair = evento(&ana, (5, [0x55; 32]), CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }));
+        let sair =
+            evento(&ana, (5, [0x55; 32]), CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }));
         let resumo = sair.resumo();
         for ordem in [false, true] {
             let mut es = l.eventos.clone();
@@ -3046,7 +3788,7 @@ mod testes {
             &bia.pacote.par_conta().unwrap(),
             ana.conta,
             (5, [0x55; 32]),
-            CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![[1; 16]] }),
+            CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![[1; 16]] }),
             DATA,
         );
         let mut es = l.eventos.clone();
@@ -3059,7 +3801,7 @@ mod testes {
             &bia.pacote.par_conta().unwrap(),
             [0x77; 32],
             (1, [0x77; 32]),
-            CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }),
+            CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }),
             DATA,
         );
         let mut es = l.eventos.clone();
@@ -3076,7 +3818,7 @@ mod testes {
     fn t014_o_evento_que_cita_uma_saida_e_recusado() {
         let (mut l, ana) = criar_loja();
         let ponta = l.estado().ponta(&ana.conta).unwrap();
-        let saida = evento(&ana, ponta, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }));
+        let saida = evento(&ana, ponta, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }));
         let depois = evento(
             &ana,
             (saida.posicao, saida.resumo()),
@@ -4320,7 +5062,11 @@ mod testes {
 
     /// Uma "sair da loja" de `quem` na `posicao`, com o anterior `[n; 32]` (que nunca chegou: a saída não o espera).
     fn sair(quem: &Gerente, posicao: u32, n: u8) -> Evento {
-        evento(quem, (posicao - 1, [n; 32]), CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![[n; 16]] }))
+        evento(
+            quem,
+            (posicao - 1, [n; 32]),
+            CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![[n; 16]] }),
+        )
     }
 
     /// O mesmo, "deixar de ser gerente".
@@ -4329,6 +5075,7 @@ mod testes {
             quem,
             (posicao - 1, [n; 32]),
             CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente {
+                outras: vec![],
                 vistas: vec![[n; 16]],
                 senha_operador: senha_de_operador(),
             }),
@@ -4509,10 +5256,15 @@ mod testes {
     #[test]
     fn t016_as_vistas_erradas_sao_descartadas() {
         let (l, ana) = criar_loja();
-        let fora_de_ordem =
-            evento(&ana, (1, [9; 32]), CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![[2; 16], [1; 16]] }));
-        let oitenta_e_uma = evento(&ana, (1, [8; 32]), CorpoEvento::SairDaLoja(SairDaLoja { vistas: vistas(81) }));
-        let oitenta = evento(&ana, (1, [7; 32]), CorpoEvento::SairDaLoja(SairDaLoja { vistas: vistas(80) }));
+        let fora_de_ordem = evento(
+            &ana,
+            (1, [9; 32]),
+            CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![[2; 16], [1; 16]] }),
+        );
+        let oitenta_e_uma =
+            evento(&ana, (1, [8; 32]), CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vistas(81) }));
+        let oitenta =
+            evento(&ana, (1, [7; 32]), CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vistas(80) }));
         let mut es = l.eventos.clone();
         es.extend([fora_de_ordem.clone(), oitenta_e_uma.clone(), oitenta.clone()]);
         let e = EstadoDasContas::calcular(&l.raiz, &l.criacoes, &es);
@@ -4536,11 +5288,11 @@ mod testes {
     fn sair_vendo(quem: &Gerente, posicao: u32, viu: &[&Gerente], sal: usize) -> Evento {
         let mut vistas: Vec<IdCurto> = viu.iter().map(|g| id_curto(&g.conta)).collect();
         vistas.sort_unstable();
-        saida(quem, posicao, CorpoEvento::SairDaLoja(SairDaLoja { vistas }), sal)
+        saida(quem, posicao, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas }), sal)
     }
 
     fn deixar_com(quem: &Gerente, posicao: u32, senha: &str, sal: usize) -> Evento {
-        let corpo = DeixarDeSerGerente { vistas: vec![], senha_operador: senha.to_string() };
+        let corpo = DeixarDeSerGerente { outras: vec![], vistas: vec![], senha_operador: senha.to_string() };
         saida(quem, posicao, CorpoEvento::DeixarDeSerGerente(corpo), sal)
     }
 
@@ -4548,6 +5300,76 @@ mod testes {
         let mut es = l.eventos.clone();
         es.extend_from_slice(saidas);
         EstadoDasContas::calcular(&l.raiz, &l.criacoes, &es)
+    }
+
+    #[test]
+    fn comcfg_cruzadas_anulam_pessoa_inteira() {
+        let (mut l, ana) = criar_loja();
+        let bia = l.criar_gerente(&ana, BIA);
+        let segunda = l.criar_gerente(&ana, BIA);
+        let e = l.estado();
+        let tirar = |alvo, excluir| {
+            CorpoEvento::RetirarGerencia(RetirarGerencia {
+                alvo,
+                excluir,
+                tentativa: 0,
+                vistas: vec![],
+                juncoes: vec![],
+                manter_senha: false,
+            })
+        };
+        let a = evento(&ana, e.ponta(&ana.conta).unwrap(), tirar(bia.conta, true));
+        let b = evento(&ana, (a.posicao, a.resumo()), tirar(segunda.conta, true));
+        let volta = evento(&bia, e.ponta(&bia.conta).unwrap(), tirar(ana.conta, false));
+        let depois = com_saidas(&l, &[a, b, volta]);
+        assert_eq!(depois.contas_que_entram(BIA).count(), 2);
+        assert_eq!(depois.contas_que_entram(ANA).count(), 1);
+    }
+
+    #[test]
+    fn comcfg_cruzadas_anulam_as_duas_retiradas_em_qualquer_ordem() {
+        let (mut l, ana) = criar_loja();
+        let bia = l.criar_gerente(&ana, BIA);
+        let e = l.estado();
+        for excluir in [false, true] {
+            let tira = |g: &Gerente, alvo| {
+                evento(
+                    g,
+                    e.ponta(&g.conta).unwrap(),
+                    CorpoEvento::RetirarGerencia(RetirarGerencia {
+                        alvo,
+                        excluir,
+                        tentativa: 0,
+                        vistas: vec![],
+                        juncoes: vec![],
+                        manter_senha: false,
+                    }),
+                )
+            };
+            let (a, b) = (tira(&ana, bia.conta), tira(&bia, ana.conta));
+            assert!(!com_saidas(&l, &[a.clone()]).conta_pode_entrar(&bia.conta));
+            assert!(!com_saidas(&l, &[b.clone()]).conta_pode_entrar(&ana.conta));
+            for es in [[a.clone(), b.clone()], [b, a]] {
+                let depois = com_saidas(&l, &es);
+                assert!(depois.conta_pode_entrar(&ana.conta) && depois.conta_pode_entrar(&bia.conta));
+                assert!(depois.efeito_saidas.anuladas.is_empty(), "nenhuma saída deve continuar aguardando");
+                assert_eq!(depois.retiradas_cruzadas.len(), 2);
+                let nova = evento(
+                    &ana,
+                    depois.ponta(&ana.conta).unwrap(),
+                    CorpoEvento::RetirarGerencia(RetirarGerencia {
+                        alvo: bia.conta,
+                        excluir,
+                        tentativa: 1,
+                        vistas: vec![],
+                        juncoes: vec![],
+                        manter_senha: false,
+                    }),
+                );
+                let seguinte = com_saidas(&l, &[nova, es[1].clone(), es[0].clone()]);
+                assert!(!seguinte.conta_pode_entrar(&bia.conta) && seguinte.conta_pode_entrar(&ana.conta));
+            }
+        }
     }
 
     /// Todas as ordens de 0 a `n - 1`.
@@ -5058,7 +5880,7 @@ mod testes {
         // (o `sal` é o minuto: a saída da Bia às 8h30, a do Caio às 8h10)
         let saidas = [
             deixar_com(&bia, 5, &senha, 30),
-            saida(&caio, 5, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }), 10),
+            saida(&caio, 5, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }), 10),
         ];
         let desde = |ana_criada: &str, caio_criado: &str| -> Vec<(String, String)> {
             let mut e = com_saidas(&l, &saidas);
@@ -5083,9 +5905,12 @@ mod testes {
             s.assinado_em = "ontem".into();
         }
         assert_eq!(e.deixaram_de_ser_gerente().into_iter().collect::<Vec<_>>(), da_bia(""));
-        // Quem ainda é gerente por outra conta não entra na lista.
-        let outra = l.criar_gerente(&ana, BIA);
-        assert_eq!(com_saidas(&l, &saidas).deixaram_de_ser_gerente(), BTreeMap::new());
+        // Uma segunda criação sem conhecimento da saída acompanha a primeira.
+        let outra = promover(&mut l, &ana, BIA, DATA, Some(vec![]));
+        assert_eq!(
+            com_saidas(&l, &saidas).deixaram_de_ser_gerente().into_iter().collect::<Vec<_>>(),
+            da_bia("2026-12-13T08:30:00-03:00")
+        );
         let das_duas = [saidas[0].clone(), deixar_com(&outra, 5, &senha, 45)];
         let e = com_saidas(&l, &das_duas);
         assert_eq!(
@@ -5155,8 +5980,372 @@ mod testes {
         assert!(e.conta_ativa(&ana.conta) != e.conta_ativa(&caio.conta), "uma das duas continua cuidando da loja");
     }
 
-    /// S13: a regra da linha com mais de uma conta. Alguma que não saiu: gerente. Todas saíram e alguma "da loja": não entra,
-    /// qualquer que seja a ordem das posições ou dos resumos. Só "deixar de ser gerente": operador.
+    /// `quem` promove `usuario` na hora dada. Sem as `conhecidas`, a criação é igual à da dev.3.
+    fn promover(l: &mut Loja, quem: &Gerente, usuario: &str, quando: &str, conhecidas: Option<Vec<Resumo>>) -> Gerente {
+        let pacote = quem.pacote.para_conta_nova().unwrap();
+        let cadeados = cadeados_de(&pacote, "senha nova", None);
+        let par = quem.pacote.par_conta().unwrap();
+        let criador = Criador { par: &par, conta: quem.conta, ponta: l.ponta(quem) };
+        let c = Criacao::assinar_apos(
+            &pacote.par_loja().unwrap(),
+            &pacote.par_conta().unwrap(),
+            Some(&criador),
+            LOJA,
+            usuario,
+            0,
+            false,
+            NENHUM,
+            cadeados.resumo(),
+            quando,
+            conhecidas,
+            None,
+            None,
+        );
+        let conta = c.id();
+        let corpo = CorpoEvento::Cadeados(cadeados);
+        l.eventos.push(Evento::assinar(&pacote.par_conta().unwrap(), conta, (0, conta), corpo, quando));
+        l.criacoes.push(c);
+        Gerente { pacote, conta }
+    }
+
+    /// A situação da `usuario` com as `saidas`, igual com os registros em qualquer ordem.
+    fn situacao_em_toda_ordem(l: &Loja, saidas: &[Evento], usuario: &str) -> SituacaoDaLinha {
+        let e = com_saidas(l, saidas);
+        let mut ao_contrario = l.clone();
+        ao_contrario.criacoes.reverse();
+        ao_contrario.eventos.reverse();
+        for o in ordens(saidas.len()) {
+            let saidas: Vec<Evento> = o.into_iter().map(|i| saidas[i].clone()).collect();
+            assert_eq!(com_saidas(l, &saidas), e);
+            assert_eq!(com_saidas(&ao_contrario, &saidas), e);
+        }
+        e.situacao_da_linha(usuario)
+    }
+
+    /// A criação da dev.3 não diz quais saídas conhecia. A saída de antes não alcança a promoção seguinte; a de depois,
+    /// sim, mesmo pela conta antiga, num computador que ainda não sabia da promoção.
+    #[test]
+    fn dev3_a_saida_de_antes_nao_alcanca_a_promocao_seguinte() {
+        let (mut l, ana) = criar_loja();
+        let bia = l.criar_gerente(&ana, BIA);
+        let senha = senha_de_operador();
+        let operadora = SituacaoDaLinha::OperadorPorSaida { senha_inicial: senha.clone() };
+        let saiu = deixar_com(&bia, 5, &senha, 30);
+        let so_a_dela = std::slice::from_ref(&saiu);
+        assert_eq!(situacao_em_toda_ordem(&l, so_a_dela, BIA), operadora, "ninguém promoveu de novo");
+        let nova = promover(&mut l, &ana, BIA, "2026-12-13T08:40:00-03:00", None);
+        assert_eq!(situacao_em_toda_ordem(&l, so_a_dela, BIA), SituacaoDaLinha::Gerente);
+        let e = com_saidas(&l, so_a_dela);
+        assert!(!e.conta_pode_entrar(&bia.conta) && e.conta_pode_entrar(&nova.conta), "só a conta nova");
+        assert_eq!(e.conta_da_senha(BIA), Some(nova.conta));
+        // A Ana sai depois: a Bia cuida da loja, e nenhuma saída precisa esperar.
+        let com_a_ana = [saiu.clone(), sair_vendo(&ana, 9, &[&bia], 50)];
+        assert_eq!(situacao_em_toda_ordem(&l, &com_a_ana, BIA), SituacaoDaLinha::Gerente);
+        assert_eq!(situacao_em_toda_ordem(&l, &com_a_ana, ANA), SituacaoDaLinha::SaiuDaLoja);
+        assert!(com_saidas(&l, &com_a_ana).efeito_saidas.anuladas.is_empty());
+        // As saídas de depois valem: a da conta nova e a da antiga.
+        for depois in [deixar_com(&nova, 5, &senha, 55), deixar_com(&bia, 6, &senha, 55)] {
+            assert_eq!(situacao_em_toda_ordem(&l, &[saiu.clone(), depois], BIA), operadora);
+        }
+        // Promovida ainda outra vez, depois das duas.
+        let duas = [saiu, deixar_com(&nova, 5, &senha, 55)];
+        promover(&mut l, &ana, BIA, "2026-12-13T09:00:00-03:00", None);
+        assert_eq!(situacao_em_toda_ordem(&l, &duas, BIA), SituacaoDaLinha::Gerente);
+    }
+
+    /// A promoção da dev.3 que não veio depois de "deixar de ser gerente" continua alcançada pela saída. Quem promove é o
+    /// Caio, criado antes da Bia: os registros não dizem se ele a conhecia, e só resta a data.
+    #[test]
+    fn dev3_a_promocao_que_a_saida_ainda_alcanca() {
+        let senha = senha_de_operador();
+        let operadora = SituacaoDaLinha::OperadorPorSaida { senha_inicial: senha.clone() };
+        // (quando a conta nova nasceu, a saída da Bia às 8h30, o que ela passa a ser)
+        let casos = [
+            ("2026-12-13T08:10:00-03:00", false, operadora.clone(), "um registro antigo que chegou tarde"),
+            ("2026-12-13T08:29:00-03:00", false, SituacaoDaLinha::Gerente, "os relógios com 1 minuto de diferença"),
+            ("2026-12-13T08:40:00-03:00", true, SituacaoDaLinha::SaiuDaLoja, "quem saiu da loja não volta assim"),
+        ];
+        for (quando, da_loja, esperada, caso) in casos {
+            let (mut l, ana) = criar_loja();
+            let caio = l.criar_gerente(&ana, CAIO);
+            let bia = l.criar_gerente(&ana, BIA);
+            promover(&mut l, &caio, BIA, quando, None);
+            let s = if da_loja { sair_vendo(&bia, 5, &[], 30) } else { deixar_com(&bia, 5, &senha, 30) };
+            assert_eq!(situacao_em_toda_ordem(&l, std::slice::from_ref(&s), BIA), esperada, "{caso}");
+            // Só quem perdeu a promoção pela hora da saída recebe o aviso.
+            let avisada = com_saidas(&l, &[s]).perdeu_a_promocao_da_dev3(BIA).is_some();
+            assert_eq!(avisada, matches!(esperada, SituacaoDaLinha::OperadorPorSaida { .. }), "{caso}");
+        }
+        // A chave da própria Bia, já fora, não a promove de novo.
+        let (mut l, ana) = criar_loja();
+        let bia = l.criar_gerente(&ana, BIA);
+        promover(&mut l, &bia, BIA, "2026-12-13T08:40:00-03:00", None);
+        assert_eq!(situacao_em_toda_ordem(&l, &[deixar_com(&bia, 5, &senha, 30)], BIA), operadora);
+    }
+
+    /// A dev.3 só promovia de novo quem ela já via fora. Se quem promoveu conhecia a conta que saiu, a saída dela veio antes,
+    /// por mais adiantado que estivesse o relógio de quem saiu. Aqui a Bia sai às 8h30 e é promovida às 8h10.
+    #[test]
+    fn dev3_a_saida_que_quem_promoveu_ja_via_nao_depende_do_relogio() {
+        let senha = senha_de_operador();
+        let operadora = SituacaoDaLinha::OperadorPorSaida { senha_inicial: senha.clone() };
+        let cedo = "2026-12-13T08:10:00-03:00";
+        // Quem promove: a Ana, que criou a Bia; o Caio, criado depois da Bia; o Caio, criado antes, que pode não saber dela.
+        for (caso, esperada) in [
+            ("a Ana", SituacaoDaLinha::Gerente),
+            ("o Caio criado depois", SituacaoDaLinha::Gerente),
+            ("o Caio criado antes", operadora.clone()),
+        ] {
+            let (mut l, ana) = criar_loja();
+            let antes = l.criar_gerente(&ana, CAIO);
+            let bia = l.criar_gerente(&ana, BIA);
+            let depois = l.criar_gerente(&ana, "0193a1b2-c3d4-7e5f-8a9b-000000000004");
+            let quem = [("a Ana", &ana), ("o Caio criado depois", &depois), ("o Caio criado antes", &antes)]
+                .into_iter()
+                .find(|(nome, _)| *nome == caso)
+                .unwrap()
+                .1;
+            let nova = promover(&mut l, quem, BIA, cedo, None);
+            let saiu = deixar_com(&bia, 5, &senha, 30);
+            assert_eq!(situacao_em_toda_ordem(&l, std::slice::from_ref(&saiu), BIA), esperada, "{caso}");
+            assert!(
+                !com_saidas(&l, std::slice::from_ref(&saiu)).conta_pode_entrar(&bia.conta),
+                "{caso}: a conta antiga"
+            );
+            // Uma saída feita depois da nova promoção vale: a da conta nova, a da antiga num computador que ainda não sabia
+            // de nada, e a que diz "sair da loja".
+            for depois in [deixar_com(&nova, 5, &senha, 55), deixar_com(&bia, 6, &senha, 55)] {
+                assert_eq!(situacao_em_toda_ordem(&l, &[saiu.clone(), depois], BIA), operadora, "{caso}");
+            }
+            if esperada == SituacaoDaLinha::Gerente {
+                let da_loja = [saiu.clone(), sair_vendo(&bia, 6, &[], 55)];
+                assert_eq!(situacao_em_toda_ordem(&l, &da_loja, BIA), SituacaoDaLinha::SaiuDaLoja, "{caso}");
+            }
+        }
+        // Saiu e voltou duas vezes, sempre com o relógio de quem sai 20 minutos adiantado.
+        let (mut l, ana) = criar_loja();
+        let bia = l.criar_gerente(&ana, BIA);
+        let segunda = promover(&mut l, &ana, BIA, cedo, None);
+        let terceira = promover(&mut l, &ana, BIA, "2026-12-13T08:12:00-03:00", None);
+        let saidas = [deixar_com(&bia, 5, &senha, 30), deixar_com(&segunda, 5, &senha, 32)];
+        assert_eq!(situacao_em_toda_ordem(&l, &saidas, BIA), SituacaoDaLinha::Gerente);
+        assert_eq!(com_saidas(&l, &saidas).conta_da_senha(BIA), Some(terceira.conta));
+    }
+
+    fn juntar(anterior: &str, principal: &str, data: u32, contas: &[&Gerente], apos: &[&Evento]) -> CorpoEvento {
+        let contas: BTreeSet<_> = contas.iter().map(|g| id_curto(&g.conta)).collect();
+        let apos: BTreeSet<_> = apos.iter().map(|e| e.resumo()).collect();
+        CorpoEvento::JuntarUsuarios(JuntarUsuarios {
+            anterior: anterior.into(),
+            principal: principal.into(),
+            data: data.to_string(),
+            contas: contas.into_iter().collect(),
+            apos: apos.into_iter().collect(),
+            gerente: false,
+            taxa: None,
+        })
+    }
+
+    fn retirar(alvo: &Gerente, excluir: bool, juncoes: &[&Evento]) -> CorpoEvento {
+        let mut juncoes: Vec<_> = juncoes.iter().map(|e| e.resumo()).collect();
+        juncoes.sort_unstable();
+        CorpoEvento::RetirarGerencia(RetirarGerencia {
+            alvo: alvo.conta,
+            excluir,
+            tentativa: 0,
+            vistas: vec![],
+            juncoes,
+            manter_senha: false,
+        })
+    }
+
+    const DORA: &str = "0193a1b2-c3d4-7e5f-8a9b-000000000004";
+
+    /// Junções em roda, feitas em caixas sem rede. Todas valem: a pessoa é uma só, à vista fica o cadastro da de maior data, e
+    /// a gerência continua. Igual em qualquer ordem de chegada.
+    #[test]
+    fn juncoes_em_roda_sao_uma_pessoa_so() {
+        let marias = [BIA, CAIO, DORA];
+        for n in [2, 3] {
+            let (mut l, ana) = criar_loja();
+            let contas: Vec<Gerente> = marias[..n].iter().map(|id| l.criar_gerente(&ana, id)).collect();
+            let ponta = l.ponta(&ana);
+            let juntas: Vec<Evento> = (0..n)
+                .map(|i| {
+                    let (um, outro) = (i, (i + 1) % n);
+                    let corpo = juntar(marias[um], marias[outro], i as u32, &[&contas[um], &contas[outro]], &[]);
+                    evento(&ana, ponta, corpo)
+                })
+                .collect();
+            let (fica, saem) = (marias[0], &marias[1..n]);
+            assert_eq!(situacao_em_toda_ordem(&l, &juntas, fica), SituacaoDaLinha::Gerente, "{n} cadastros");
+            let e = com_saidas(&l, &juntas);
+            assert_eq!(e.vinculos, saem.iter().map(|id| (id.to_string(), fica.to_string())).collect());
+            assert_eq!(e.contas_que_entram(fica).count(), n);
+            for j in &juntas {
+                let pedido = e.resultado_do_pedido(&j.resumo()).unwrap();
+                let ficou = matches!(&j.corpo, CorpoEvento::JuntarUsuarios(j) if j.principal == fica);
+                let outro = ResultadoDoPedido::OutroCadastro(fica.into());
+                assert_eq!(pedido, if ficou { ResultadoDoPedido::Feito } else { outro });
+            }
+        }
+    }
+
+    /// Uma retirada, contra qualquer cadastro da pessoa, vale para ela inteira. Só não alcança o que quem juntou, ou promoveu,
+    /// já conhecia.
+    #[test]
+    fn a_retirada_vale_para_a_pessoa_inteira() {
+        let (mut l, ana) = criar_loja();
+        let (um, dois) = (l.criar_gerente(&ana, BIA), l.criar_gerente(&ana, CAIO));
+        let ponta = l.ponta(&ana);
+        for alvo in [&um, &dois] {
+            for excluir in [false, true] {
+                let tirou = evento(&ana, ponta, retirar(alvo, excluir, &[]));
+                let junta = |apos: &[&Evento]| evento(&ana, ponta, juntar(BIA, CAIO, 1, &[&um, &dois], apos));
+                let sem_saber = situacao_em_toda_ordem(&l, &[tirou.clone(), junta(&[])], CAIO);
+                match sem_saber {
+                    SituacaoDaLinha::SaiuDaLoja => assert!(excluir),
+                    SituacaoDaLinha::OperadorPorSaida { .. } => assert!(!excluir),
+                    outra => panic!("{outra:?}"),
+                }
+                // Sozinha, ela só alcança o cadastro dela.
+                let outro = if alvo.conta == um.conta { CAIO } else { BIA };
+                assert_eq!(situacao_em_toda_ordem(&l, std::slice::from_ref(&tirou), outro), SituacaoDaLinha::Gerente);
+                // Quem juntou já sabia, e a manteve.
+                let sabendo = situacao_em_toda_ordem(&l, &[tirou.clone(), junta(&[&tirou])], CAIO);
+                assert_eq!(sabendo, SituacaoDaLinha::Gerente);
+            }
+        }
+    }
+
+    /// Um gerente juntou e escolheu o cargo de gerente; outro, sem saber, passou a pessoa para caixa: falta confirmar. Se ele já
+    /// sabia da junção, se ela não escolheu cargo nenhum ou se a própria pessoa deixou a gerência, não falta nada.
+    #[test]
+    fn as_escolhas_opostas_pedem_a_confirmacao_do_cargo() {
+        let (mut l, ana) = criar_loja();
+        let (um, dois) = (l.criar_gerente(&ana, BIA), l.criar_gerente(&ana, CAIO));
+        let ponta = l.ponta(&ana);
+        let CorpoEvento::JuntarUsuarios(mut j) = juntar(BIA, CAIO, 1, &[&um, &dois], &[]) else { unreachable!() };
+        let sem_escolha = evento(&ana, ponta, CorpoEvento::JuntarUsuarios(j.clone()));
+        j.gerente = true;
+        let junta = evento(&ana, ponta, CorpoEvento::JuntarUsuarios(j));
+        let sem_saber = evento(&ana, ponta, retirar(&um, false, &[]));
+        let sabendo = evento(&ana, (junta.posicao, junta.resumo()), retirar(&um, false, &[&junta]));
+        let excluiu = evento(&ana, ponta, retirar(&um, true, &[]));
+        let deixou = deixar_com(&dois, 5, &senha_de_operador(), 1);
+        let pede_com = |junta: &Evento, saidas: &[&Evento]| {
+            let mut es: Vec<Evento> = saidas.iter().map(|e| (*e).clone()).collect();
+            es.push(junta.clone());
+            situacao_em_toda_ordem(&l, &es, CAIO);
+            let e = com_saidas(&l, &es);
+            assert_ne!(e.situacao_da_linha(CAIO), SituacaoDaLinha::Gerente);
+            assert_eq!(e.resultado_do_pedido(&junta.resumo()), Some(ResultadoDoPedido::OutraDecisao));
+            e.cargo_a_confirmar(CAIO)
+        };
+        let pede = |saidas: &[&Evento]| pede_com(&junta, saidas);
+        assert!(pede(&[&sem_saber]) && !pede_com(&sem_escolha, &[&sem_saber]));
+        assert!(!pede(&[&sabendo]) && !pede(&[&sem_saber, &sabendo]));
+        assert!(!pede(&[&excluiu]) && !pede(&[&sem_saber, &deixou]));
+    }
+
+    /// Entre as retiradas de gerentes diferentes contra a mesma pessoa, sair da loja vale mais que passar para caixa, seja qual
+    /// for a posição na corrente de cada um.
+    #[test]
+    fn excluir_vale_mais_que_passar_para_caixa() {
+        let (mut l, ana) = criar_loja();
+        let (bia, caio) = (l.criar_gerente(&ana, BIA), l.criar_gerente(&ana, CAIO));
+        for (quem_exclui, quem_rebaixa) in [(&ana, &caio), (&caio, &ana)] {
+            let exclui = evento(quem_exclui, l.ponta(quem_exclui), retirar(&bia, true, &[]));
+            let rebaixa = evento(quem_rebaixa, l.ponta(quem_rebaixa), retirar(&bia, false, &[]));
+            let os_dois = [exclui.clone(), rebaixa.clone()];
+            assert_eq!(situacao_em_toda_ordem(&l, &os_dois, BIA), SituacaoDaLinha::SaiuDaLoja);
+            let e = com_saidas(&l, &os_dois);
+            assert_eq!(e.resultado_do_pedido(&exclui.resumo()), Some(ResultadoDoPedido::Feito));
+            assert_eq!(e.resultado_do_pedido(&rebaixa.resumo()), Some(ResultadoDoPedido::OutraDecisao));
+        }
+    }
+
+    /// A promoção da dev.3 com as saídas da dev.4: vale o que a saída cita, e a retirada por outro gerente, que a dev.3
+    /// não conhecia, alcança a conta.
+    #[test]
+    fn dev3_a_promocao_com_as_saidas_da_dev4() {
+        let (mut l, ana) = criar_loja();
+        let bia = l.criar_gerente(&ana, BIA);
+        let nova = promover(&mut l, &ana, BIA, "2026-12-13T08:40:00-03:00", None);
+        let marca = crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA;
+        let deixar = |outras: Vec<Resumo>, sal| {
+            let corpo = DeixarDeSerGerente { outras, vistas: vec![], senha_operador: marca.into() };
+            saida(&bia, 5, CorpoEvento::DeixarDeSerGerente(corpo), sal)
+        };
+        let gerente = |s: Evento| situacao_em_toda_ordem(&l, &[s], BIA) == SituacaoDaLinha::Gerente;
+        assert!(gerente(deixar(vec![], 30)), "promovida depois da saída");
+        assert!(!gerente(deixar(vec![], 50)), "a saída veio depois");
+        let depois = com_saidas(&l, &[deixar(vec![], 50)]);
+        assert_eq!(depois.perdeu_a_promocao_da_dev3(BIA), None, "a dev.3 nunca viu esta saída");
+        assert!(!gerente(deixar(vec![nova.conta], 30)), "a saída cita a conta nova");
+        let retirar = RetirarGerencia {
+            alvo: bia.conta,
+            excluir: false,
+            tentativa: 0,
+            vistas: vec![],
+            juncoes: vec![],
+            manter_senha: false,
+        };
+        let ponta = l.ponta(&ana);
+        assert!(!gerente(evento_em(&ana, ponta, CorpoEvento::RetirarGerencia(retirar), "2026-12-13T08:30:00-03:00")));
+    }
+
+    /// A promoção de agora sempre diz o que conhecia, e isso é assinado: a data dela não conta.
+    #[test]
+    fn a_promocao_que_diz_as_saidas_nao_depende_da_data() {
+        let senha = senha_de_operador();
+        for (quando, conhecia) in [("2026-12-13T08:40:00-03:00", false), ("2026-12-13T08:10:00-03:00", true)] {
+            let (mut l, ana) = criar_loja();
+            let bia = l.criar_gerente(&ana, BIA);
+            let saiu = deixar_com(&bia, 5, &senha, 30);
+            let conhecidas = if conhecia { vec![saiu.resumo()] } else { vec![] };
+            promover(&mut l, &ana, BIA, quando, Some(conhecidas));
+            let gerente = situacao_em_toda_ordem(&l, &[saiu], BIA) == SituacaoDaLinha::Gerente;
+            assert_eq!(gerente, conhecia, "promovida às {quando}");
+        }
+    }
+
+    /// Os bytes assinados da criação da dev.3 não mudaram, e a marca das de agora não se põe nem se tira sem assinar.
+    #[test]
+    fn dev3_a_assinatura_da_criacao_continua_valida() {
+        let (mut l, ana) = criar_loja();
+        promover(&mut l, &ana, BIA, DATA, None);
+        promover(&mut l, &ana, CAIO, DATA, Some(vec![]));
+        let (antiga, de_agora) = (&l.criacoes[1], &l.criacoes[2]);
+        let da_dev3 = |c: &Criacao| {
+            Corpo::novo()
+                .texto(&c.loja_id)
+                .fixo(&c.chave_nova)
+                .fixo(&c.criador)
+                .numero(c.criador_posicao)
+                .fixo(&c.criador_anterior)
+                .texto(&c.usuario_id)
+                .numero(c.vagas)
+                .booleano(c.sucessor)
+                .fixo(&c.substitui)
+                .fixo(&c.resumo_cadeados)
+                .texto(&c.criada_em)
+                .fim()
+        };
+        assert_eq!(antiga.corpo(), da_dev3(antiga));
+        assert_eq!(de_agora.corpo(), [da_dev3(de_agora), vec![0; 4]].concat());
+        let json = |c: &Criacao| c.para_json().unwrap();
+        assert!(!json(antiga).contains("aposSaidas") && json(de_agora).contains(r#""aposSaidas":[]"#));
+        for c in [antiga, de_agora] {
+            assert_eq!(Criacao::de_json(&json(c)).as_ref(), Some(c));
+            assert!(c.confere_sem_o_criador(&l.raiz));
+            let mut mudada = c.clone();
+            mudada.apos_saidas = if c.apos_saidas.is_none() { Some(vec![]) } else { None };
+            assert!(!mudada.confere_sem_o_criador(&l.raiz));
+        }
+    }
+
+    /// A saída da pessoa também encerra o acesso pela conta duplicada.
     #[test]
     fn f017_a_regra_da_linha_com_duas_contas() {
         let (mut l, a1) = criar_loja();
@@ -5167,8 +6356,8 @@ mod testes {
         assert_eq!(e.derivadas_da_linha(CAIO), None);
         assert_eq!(e.contas_ativas_na_linha(ANA), 2);
         let e = com_saidas(&l, &[sair(&a1, 5, 1)]);
-        assert_eq!(e.situacao_da_linha(ANA), SituacaoDaLinha::Gerente, "a outra conta ainda vale");
-        assert_eq!(e.contas_ativas_na_linha(ANA), 1);
+        assert_eq!(e.situacao_da_linha(ANA), SituacaoDaLinha::SaiuDaLoja);
+        assert_eq!(e.contas_ativas_na_linha(ANA), 0);
         for (p1, p2) in [(5, 9), (9, 5)] {
             for a1_menor in [true, false] {
                 let senha = senha_de_operador();
@@ -5180,13 +6369,12 @@ mod testes {
                 assert_eq!(e.situacao_da_linha(ANA), SituacaoDaLinha::SaiuDaLoja, "sair da loja vence");
             }
         }
-        // Duas senhas diferentes: nenhuma é escolhida (v2.1, N-2; R10b). A mesma nas duas: vale.
+        // As saídas antigas gravavam senhas de caixa próprias. Vale a mais recente.
         let (um, dois) = (senha_de_operador(), senha_de_operador());
         let linha = |senhas: [&str; 2]| {
             com_saidas(&l, &[deixar_com(&a1, 5, senhas[0], 0), deixar_com(&a2, 5, senhas[1], 1)]).situacao_da_linha(ANA)
         };
-        let sem_senha = crate::usuarios::SEM_SENHA_DEFINIDA.to_string();
-        assert_eq!(linha([&um, &dois]), SituacaoDaLinha::OperadorPorSaida { senha_inicial: sem_senha });
+        assert_eq!(linha([&um, &dois]), SituacaoDaLinha::OperadorPorSaida { senha_inicial: dois.clone() });
         assert_eq!(linha([&um, &um]), SituacaoDaLinha::OperadorPorSaida { senha_inicial: um.clone() });
     }
 }

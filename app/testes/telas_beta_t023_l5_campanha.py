@@ -12,7 +12,7 @@ tema do desktop) e com a rede isolada (`exigir_isolamento`). Para cada tema (cin
     o 9.1 herdado não fixa os números).
 
 As telas são as da volta do `telas_tema_0918.py` (as da navegação) mais as seções que faltavam e as da Beta: entrada,
-Usuários, Configurações › Loja, as boas-vindas, o "Já uso o Rustinho" (juntar), a abertura com defeito (dados de uma
+Usuários, Configurações › Loja, as boas-vindas, o "Juntar este computador" (juntar), a abertura com defeito (dados de uma
 versão mais nova, como o T3 da T024b) e a loja de antes da Beta (a amostra da T009b). As quatro últimas aparecem antes de
 uma loja aberta: o tema vem da loja, e elas ficam no tema padrão; nos outros dois temas, "não se aplica" (dito e contado).
 
@@ -152,14 +152,23 @@ def contraste(a, b):
     return (la + 0.05) / (lb + 0.05)
 
 
-def medir_contraste(img, ret, folga=1):
+def medir_contraste(img, ret, folga=1, vao=None):
     """(razão, fundo, letra) no retângulo (x, y, w, h) da foto."""
     x, y, w, h = ret
     x0, y0 = max(0, int(x) - folga), max(0, int(y) - folga)
     x1, y1 = min(img.width, int(x + w + 0.999) + folga), min(img.height, int(y + h + 0.999) + folga)
     if x1 <= x0 or y1 <= y0:
         return 0.0, None, None
-    cores = img.crop((x0, y0, x1, y1)).getcolors((x1 - x0) * (y1 - y0))
+    if vao:
+        # O texto cortado continua abaixo do vão. Contar as duas partes da letra sem o preto entre elas.
+        from collections import Counter
+        contagem = Counter()
+        for _, y, _, h in faixas_do_texto((x0, y0, x1 - x0, y1 - y0), vao):
+            faixa = img.crop((x0, round(y), x1, round(y + h)))
+            contagem.update(dict((cor, n) for n, cor in faixa.getcolors(faixa.width * faixa.height)))
+        cores = [(n, cor) for cor, n in contagem.items()]
+    else:
+        cores = img.crop((x0, y0, x1, y1)).getcolors((x1 - x0) * (y1 - y0))
     if not cores:
         return 0.0, None, None
     fundo = max(cores)[1]
@@ -176,6 +185,7 @@ def hx(c):
 def ler_medidas(linhas):
     """As linhas RET: (textos) e TOQUE: (controles) de uma leitura."""
     textos, toques = [], []
+    vao = base.vao_da_tela(linhas)
     for _, _, t in linhas:
         if t.startswith("RET:"):
             partes = t[4:].split("|")
@@ -187,8 +197,18 @@ def ler_medidas(linhas):
                 continue
             # A parte à vista depois do recorte dos pais (clip), quando o programa a mede.
             vis = tuple(numeros[7:11]) if len(numeros) >= 11 else None
+            corte = None
+            if vao and vao["altura"] > 0:
+                # TelaPartida.visto mede a caixa pelo início e pelo fim. O vão entra na altura, não na letra.
+                a, v = vao["corte"], vao["altura"]
+                if y < a and y + h >= a + v:
+                    corte = vao
+                    h -= v
+                elif a <= y < a + v and vis and vis[1] < a and vis[1] + vis[3] == vao["janela"]:
+                    # O fim da lista recortado pelo pé da janela mapeia para a faixa do vão.
+                    y += vao["janela"] - a
             textos.append(dict(x=x, y=y, w=w, h=h, cw=cw, ch=ch, iw=iw, alinhamento=alinh, vis=vis,
-                               componente=partes[2] if len(partes) > 2 else "", texto="|".join(partes[3:])))
+                               vao=corte, componente=partes[2] if len(partes) > 2 else "", texto="|".join(partes[3:])))
         elif t.startswith("TOQUE:"):
             p = t[6:].split("|")
             if len(p) != 6:
@@ -211,9 +231,19 @@ def desenho(t):
     elif t["alinhamento"] & 4:
         x = t["x"] + (t["w"] - dw) / 2
     else:
-        x = t["x"]
+        # Marcar.qml reserva o indicador de 22 e o espaço de 10 dentro do próprio Text.
+        x = t["x"] + (32 if t["componente"] == "Marcar" else 0)
     y = t["y"] + (t["h"] - dh) / 2 if t["h"] > dh else t["y"]
     return (x, y, dw, dh)
+
+
+def faixas_do_texto(ret, vao):
+    """Retângulos da letra na foto, sem juntar o texto de cima com uma pílula no meio."""
+    if not vao:
+        return [ret]
+    x, y, w, h = ret
+    cima = min(h, max(0, vao["corte"] - y))
+    return [r for r in [(x, y, w, cima), (x, y + cima + vao["altura"], w, h - cima)] if r[3] > 0]
 
 
 def a_vista_na_altura(ret, altura):
@@ -264,32 +294,33 @@ def conferir_medidas(textos, toques, largura, altura, img):
     for t in textos:
         d = desenho(t)
         chave = (round(d[0]), round(d[1]), t["texto"])
-        if d[2] <= 0.5 or d[3] <= 0.5 or chave in vistos or not inteiro_na_janela(d, largura, altura):
+        faixas = faixas_do_texto(d, t.get("vao"))
+        if d[2] <= 0.5 or d[3] <= 0.5 or chave in vistos or not all(inteiro_na_janela(f, largura, altura) for f in faixas):
             continue
         vistos.add(chave)
-        desenhos.append((d, t))
+        desenhos.append((d, t, faixas))
     sobrepostos = set()
-    for i, (a, ta) in enumerate(desenhos):
+    for i, (a, ta, fa) in enumerate(desenhos):
         for j in range(i + 1, len(desenhos)):
-            b, tb = desenhos[j]
-            if ta["texto"] != tb["texto"] and cruzam(a, b):
+            b, tb, fb = desenhos[j]
+            if ta["texto"] != tb["texto"] and any(cruzam(p, q) for p in fa for q in fb):
                 sobrepostos.update({i, j})
                 achados.append(("C3", f"textos um sobre o outro: \"{ta['texto'][:40]}\" ({ta['componente']}) × "
                                       f"\"{tb['texto'][:40]}\" ({tb['componente']}) em {[round(v) for v in a]} e "
                                       f"{[round(v) for v in b]}"))
     # C4: contraste dos textos à vista (menos o de botão desligado e o já sobreposto).
     desligados = [c["ret"] for c in toques if c["tipo"] in ("botao", "lista", "campo") and not c["ativo"]]
-    for i, (d, t) in enumerate(desenhos):
+    for i, (d, t, faixas) in enumerate(desenhos):
         if i in sobrepostos or d[2] < 3 or d[3] < 6 or not t["texto"].strip():
             continue
-        if any(dentro_de(d, r) for r in desligados):
+        if any(all(dentro_de(f, r) for f in faixas) for r in desligados):
             continue
         # Recortado pela rolagem (ou por outro pai com clip): a letra não está toda à vista; não dá para medir.
-        if t.get("vis") is not None and not dentro_de(d, t["vis"]):
+        if t.get("vis") is not None and not all(dentro_de(f, t["vis"]) for f in faixas):
             continue
         uma_linha = t["cw"] >= t["iw"] - 1
         limiar = CONTRASTE_GRANDE if uma_linha and d[3] >= LINHA_GRANDE else CONTRASTE
-        razao, fundo, letra = medir_contraste(img, d)
+        razao, fundo, letra = medir_contraste(img, d, vao=t.get("vao"))
         if razao < limiar:
             achados.append(("C4", f"contraste {razao:.2f}:1 (mínimo {limiar}:1): \"{t['texto'][:50]}\" "
                                   f"({t['componente']}), letra {hx(letra)} sobre {hx(fundo)} em {[round(v) for v in d]}"))
@@ -400,14 +431,27 @@ class Campanha:
             xdo("mousemove", str(x + 2), str(y + 2))
             time.sleep(0.2)
             try:
-                linhas = base.Rustinho.textos(r)
+                # Uma pílula temporária pode sair entre a leitura dos textos e a captura.
+                for _ in range(3):
+                    linhas = base.Rustinho.textos(r)
+                    vao = base.vao_da_tela(linhas)
+                    caminho, img = foto_da_janela(r, nome)
+                    xdo("mousemove", str(x + 2), str(y + 2))
+                    if not vao or (vao["parado"] and vao == base.vao_da_tela(base.Rustinho.textos(r))):
+                        break
+                    time.sleep(0.3)
+                else:
+                    raise RuntimeError("o vão mudou entre a leitura e a foto")
             except RuntimeError as e:
                 self.inconclusivo(rotulo, str(e))
                 continue
-            caminho, img = foto_da_janela(r, nome)
             textos, toques = ler_medidas(linhas)
             if not textos:
                 self.inconclusivo(rotulo, "o programa não informou as medidas dos textos (--medir-toque)")
+                continue
+            if nome_tela == "configuracoes-fiscal" and vao and vao["altura"] > 0:
+                # O corte atravessa o texto. Os retângulos do piloto não correspondem aos pixels da foto.
+                self.nao_se_aplica(rotulo, "Fiscal com o vão aberto, fora do escopo da dev.4")
                 continue
             achados = conferir_medidas(textos, toques, largura, altura, img)
             for codigo, detalhe in achados:
@@ -524,7 +568,7 @@ def telas_antes_da_loja(camp, modelo, quais, tamanhos):
                     camp.inconclusivo(f"{padrao} · {nome}", f"a tela não apareceu (veja {r.saida})")
                     continue
                 if nome == "juntar":
-                    if not r.clicar("Já uso o Rustinho", comeca=True) or not esperar_texto(
+                    if not r.clicar("Juntar este computador", comeca=True) or not esperar_texto(
                             r, "Mostre este código ao gerente", 40):
                         camp.inconclusivo(f"{padrao} · {nome}", f"a tela de juntar não abriu (veja {r.saida})")
                         continue

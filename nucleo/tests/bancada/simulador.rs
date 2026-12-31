@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
-use super::super::{Bancada, Duplex, Lado, Sistema, Uuid};
+use super::{Bancada, Duplex, Lado, Sistema, Uuid};
 
 struct Radio {
     sistema: Sistema,

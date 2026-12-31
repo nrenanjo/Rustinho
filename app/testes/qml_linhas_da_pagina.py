@@ -6,7 +6,8 @@ Antes, um Repeater criava todas as linhas, à vista ou não. Agora só as de per
 - o Tab e o Shift+Tab passam por todas, uma a uma, também pelas que ainda não existem, e a página acompanha o cursor;
 - a pergunta aberta sobre uma linha continua valendo se a linha sai da tela;
 - a numeração, as faixas alternadas e o lugar de cada linha são os de antes; até 20 linhas, estão todas criadas;
-- nas telas de verdade: Rascunhos, "palavras que o Rustinho aprendeu", backups guardados, peças juntadas e "Quem fez o quê".
+- nas telas de verdade: Rascunhos, "palavras que o Rustinho aprendeu", backups guardados, peças juntadas (na tela das
+  duplicatas) e "Quem fez o quê".
 
 Uso: RUSTINHO_QMLTESTRUNNER=<qmltestrunner> python3 -I app/testes/qml_linhas_da_pagina.py [raiz] [caso...]
 """
@@ -293,6 +294,13 @@ CONFIGURACOES = """
     }
     function rolagem() { return procurar(t, i => i.contentY !== undefined && i.flickableDirection !== undefined && i.contentHeight > i.height && i.visible) }
     function linhasDe(marca) { return contar(t, i => i.modelData !== undefined && i.modelData !== null && i.index !== undefined && i.modelData[marca] === true) }
+    // As peças juntadas saíram de Configurações: moram na tela das duplicatas, no assistente de XML (decisão de 27/12).
+    function abrirDuplicatas() {
+        w.abrir("TelaDuplicatas", {})
+        tryVerify(() => pilha().currentItem.objectName === "duplicatasXml" && !pilha().busy)
+        t = pilha().currentItem
+        passar(350)  // a entrada da tela
+    }
     function poucas(marca, total) {
         wait(150)
         const n = linhasDe(marca)
@@ -335,9 +343,9 @@ CONFIGURACOES = """
     function test_tab_nas_juntadas() {
         const j = Array.from({length: 50}, (_, i) => ({id: "j" + i, nome: "Peça " + i, paraNome: "Outra", disputa: false, circulo: false, sobras: ["1 venda"], juntada: true}))
         Api.respostas.codigos_situacao = {ok: true, dados: {minhas: [], pendentes: 0, pendentesDeste: 0, pessoasPendentes: 0, bloqueio: null, distribuidor: null, repetidos: [], cruzadas: [], esperando: [], pessoasEsperando: [], pessoasRepetidas: [], podeAssumir: false, juntadas: j}}
-        abrir("duplicatas")
+        abrirDuplicatas()
         wait(150)
-        compare(andarComTab(botaoDe("juntada", "Abrir"), "id", 50).join(), j.map(x => x.id).join(), "TAB nas juntadas")
+        compare(andarComTab(naTela(i => i.objectName === "cadastroDuplicado_j0"), "id", 50).join(), j.map(x => x.id).join(), "TAB nas juntadas")
     }
     function test_palavras_aprendidas() {
         const p = Array.from({length: 600}, (_, i) => ({chave: "c" + i, termo: "palavra" + i, aprendida: true}))
@@ -355,8 +363,9 @@ CONFIGURACOES = """
         n.backup.lista = Array.from({length: 400}, (_, i) => ({nome: "b" + i, caminho: "/copias/b" + i, quando: "01/12/2026 18:00", caixa: "caixa1", tamanho: 4096, temSenha: false, antes: false, guardado: true}))
         abrir("backup")
         const b = procurar(t, i => i.buscarNuvem !== undefined)
-        compare(linhasDe("guardado"), 6)
-        b.todas = true
+        compare(linhasDe("guardado"), 0)
+        naTela(i => i.objectName === "abrirRestauracao").clicked()
+        compare(b.todas,true)
         wait(0)
         verify(linhasDe("guardado") <= 100, "LINHAS ao mostrar todos: " + linhasDe("guardado"))
         poucas("guardado", 400)
@@ -364,8 +373,9 @@ CONFIGURACOES = """
     function test_juntadas() {
         Api.respostas.codigos_situacao = {ok: true, dados: {minhas: [], pendentes: 0, pendentesDeste: 0, pessoasPendentes: 0, bloqueio: null, distribuidor: null, repetidos: [], cruzadas: [], esperando: [], pessoasEsperando: [], pessoasRepetidas: [], podeAssumir: false,
             juntadas: Array.from({length: 300}, (_, i) => ({id: "j" + i, nome: "Peça " + i, paraNome: "Outra", disputa: false, circulo: false, sobras: ["1 venda"], juntada: true}))}}
-        abrir("duplicatas")
+        abrirDuplicatas()
         poucas("juntada", 300)
+        verify(naTela(i => i.text !== undefined && String(i.text).indexOf("“Peça 299” juntada") >= 0), "a última não chegou")
     }
     function test_auditoria() {
         Api.respostas.troca_historico = {ok: true, dados: {caixas: [], encerradas: []}}

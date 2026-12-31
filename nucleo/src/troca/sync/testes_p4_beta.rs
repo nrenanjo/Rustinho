@@ -9,6 +9,231 @@ use crate::banco::Banco;
 use crate::troca::protocolo4::{canal, cofre, guardado, ingresso};
 use crate::Servico;
 
+#[test]
+fn com14_descobrir_sem_reservar_leva_o_piso_ao_primeiro_caixa() {
+    use crate::nota_fiscal as nf;
+    let (a, ana) = loja_beta_em_arquivo(&temp("com14-piso-a"), "Caixa 1");
+    let mut b = aprovar_sem_rede(&a, &ana, &temp("com14-piso-b"), "Caixa 2");
+    crate::fiscal_descoberta::usar(&a.conn, &a.dispositivo, &ana, "serieNfce", "7", Some((2, 86))).unwrap();
+    crate::fiscal_descoberta::usar(&b.conn, &b.dispositivo, &ana, "serieNfce", "7", Some((2, 45))).unwrap();
+    super::testes_precos_na_troca::levar(&a, &mut b);
+    for c in [&a, &b] {
+        assert_eq!(nf::estacao_da_serie(&c.conn, 65, 7).unwrap(), None);
+    }
+    for (ambiente, proximo) in [(2, 87), (1, 1)] {
+        let n = nf::criar_rascunho(&b.conn, &b.dispositivo, &ana, ambiente, 65, 7, None, 100, "", "").unwrap();
+        nf::marcar_enviada(&b.conn, &ana, &n).unwrap();
+        assert_eq!(nf::para_enviar(&b.conn, &n).unwrap().numero, proximo);
+    }
+}
+
+#[test]
+fn com14_restaurar_na_origem_nao_reabre_serie_transferida() {
+    use crate::nota_fiscal as nf;
+    let _vez = crate::backup::testes::um_por_vez();
+    let ca = temp("com14-restaurar-a");
+    let (mut a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let mut b = aprovar_sem_rede(&a, &ana, &temp("com14-restaurar-b"), "Caixa 2");
+    let c = aprovar_sem_rede(&a, &ana, &temp("com14-restaurar-c"), "Caixa 3");
+    nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).unwrap();
+    let copia = crate::backup::fazer(&ca, false).unwrap().arquivo;
+    config::gravar(&a.conn, &nf::chave_do_contador(1, 65, 7), "41").unwrap();
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &ana);
+    let lista = ok(&mut s, "fiscal_series_locais", json!({}));
+    let serie = &lista["series"][0];
+    ok(&mut s, "fiscal_serie_transferir", json!({"serie":serie, "destino":b.dispositivo}));
+    drop(s);
+    super::testes_precos_na_troca::levar(&a, &mut b);
+    assert_eq!(nf::estacao_da_serie(&b.conn, 65, 7).unwrap().unwrap().0, b.dispositivo);
+    crate::backup::restaurar(&mut a.conn, Some(&ca), &copia, false, "1234").unwrap();
+    assert_eq!(nf::estacao_da_serie(&a.conn, 65, 7).unwrap().unwrap().0, b.dispositivo);
+    assert!(nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).is_err());
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &ana);
+    let tentativa = chamar(&mut s, "fiscal_serie_transferir", json!({"serie":serie, "destino":c.dispositivo}));
+    assert_eq!(tentativa["ok"], false);
+    super::testes_precos_na_troca::levar(&a, &mut b);
+    assert_eq!(nf::estacao_da_serie(&b.conn, 65, 7).unwrap().unwrap().0, b.dispositivo);
+}
+
+fn transferir_serie_de_teste(caminho: &std::path::Path, ana: &str, destino: &str) {
+    let mut s = Servico::abrir_para_teste(caminho, false).unwrap();
+    entrar(&mut s, ana);
+    let lista = ok(&mut s, "fiscal_series_locais", json!({}));
+    ok(&mut s, "fiscal_serie_transferir", json!({"serie":lista["series"][0],"destino":destino}));
+}
+
+#[test]
+fn com14_restauracao_resiste_a_transferencia_intermediaria() {
+    use super::testes_precos_na_troca::levar;
+    use crate::nota_fiscal as nf;
+    let _vez = crate::backup::testes::um_por_vez();
+    let ca = temp("com14-inter-a");
+    let cb = temp("com14-inter-b");
+    let (mut a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let mut b = aprovar_sem_rede(&a, &ana, &cb, "Caixa 2");
+    let mut c = aprovar_sem_rede(&a, &ana, &temp("com14-inter-c"), "Caixa 3");
+    nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).unwrap();
+    let copia = crate::backup::fazer(&ca, false).unwrap().arquivo;
+    transferir_serie_de_teste(&ca, &ana, &b.dispositivo);
+    levar(&a, &mut b);
+    transferir_serie_de_teste(&cb, &ana, &a.dispositivo);
+    levar(&b, &mut a);
+    transferir_serie_de_teste(&ca, &ana, &c.dispositivo);
+    levar(&a, &mut c);
+    let dono = |x: &Banco| nf::estacao_da_serie(&x.conn, 65, 7).unwrap().unwrap().0;
+    assert_eq!(dono(&b), a.dispositivo);
+    assert_eq!(dono(&c), c.dispositivo);
+    crate::backup::restaurar(&mut a.conn, Some(&ca), &copia, false, "1234").unwrap();
+    assert_eq!(dono(&a), c.dispositivo);
+    levar(&b, &mut a);
+    assert_eq!(dono(&a), c.dispositivo, "a transferência intermediária reabriu a série");
+    assert!(nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).is_err());
+    levar(&a, &mut b);
+    assert_eq!(dono(&b), c.dispositivo);
+}
+
+#[test]
+fn com14_restauracao_antes_da_primeira_troca_mantem_auditoria() {
+    let _vez = crate::backup::testes::um_por_vez();
+    let ca = temp("com14-audit-a");
+    let (mut a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let mut b = aprovar_sem_rede(&a, &ana, &temp("com14-audit-b"), "Caixa 2");
+    crate::nota_fiscal::reservar_serie(&a.conn, &a.dispositivo, 65, 7).unwrap();
+    let copia = crate::backup::fazer(&ca, false).unwrap().arquivo;
+    transferir_serie_de_teste(&ca, &ana, &b.dispositivo);
+    let historico = |x: &Banco| {
+        x.conn.query_row(
+            "SELECT json_group_array(json_array(id,quando,usuario_id,dispositivo,acao,entidade,entidade_id,detalhes))
+             FROM auditoria WHERE acao='fiscal.serie_transferida'", [], |r| r.get::<_,String>(0)
+        ).unwrap()
+    };
+    let registro = historico(&a);
+    assert_ne!(registro, "[]");
+    assert_eq!(historico(&b), "[]");
+    crate::backup::restaurar(&mut a.conn, Some(&ca), &copia, false, "1234").unwrap();
+    assert_eq!(historico(&a), registro);
+    super::testes_precos_na_troca::levar(&a, &mut b);
+    assert_eq!(historico(&b), registro);
+}
+
+#[test]
+fn com14_restauracao_nao_libera_serie_com_contingencia_posterior_a_copia() {
+    use crate::nota_fiscal as nf;
+    let _vez = crate::backup::testes::um_por_vez();
+    let ca = temp("com14-cont-a");
+    let (mut a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let b = aprovar_sem_rede(&a, &ana, &temp("com14-cont-b"), "Caixa 2");
+    nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).unwrap();
+    let copia = crate::backup::fazer(&ca, false).unwrap().arquivo;
+    let nota = nf::criar_rascunho(&a.conn, &a.dispositivo, &ana, 2, 65, 7, None, 100, "", "").unwrap();
+    a.conn.execute("UPDATE nota_fiscal SET estado='contingencia' WHERE id=?1", [&nota]).unwrap();
+    crate::backup::restaurar(&mut a.conn, Some(&ca), &copia, false, "1234").unwrap();
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &ana);
+    let lista = ok(&mut s, "fiscal_series_locais", json!({}));
+    let serie = &lista["series"][0];
+    let r = chamar(&mut s, "fiscal_serie_transferir", json!({"serie":serie,"destino":b.dispositivo}));
+    assert_eq!(r["ok"], false);
+    assert_eq!(serie["pendentes"], 1);
+}
+
+#[test]
+fn com14_restauracao_do_mesmo_rascunho_nao_libera_descarte_nem_serie() {
+    use crate::nota_fiscal as nf;
+    let _vez = crate::backup::testes::um_por_vez();
+    let ca = temp("com14-mesma-a");
+    let (mut a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let b = aprovar_sem_rede(&a, &ana, &temp("com14-mesma-b"), "Caixa 2");
+    let id = nf::criar_rascunho(&a.conn, &a.dispositivo, &ana, 2, 65, 7, None, 100, "", "").unwrap();
+    let copia = crate::backup::fazer(&ca, false).unwrap().arquivo;
+    nf::marcar_enviada(&a.conn, &ana, &id).unwrap();
+    let depois = crate::backup::fazer(&ca, false).unwrap().arquivo;
+    let retrato = |a: &Banco| {
+        a.conn.query_row(
+            "SELECT estado,numero,(SELECT COUNT(*) FROM nota_fiscal_evento WHERE nota_id=?1) FROM nota_fiscal WHERE id=?1",
+            [&id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?))
+        ).unwrap()
+    };
+    let original = retrato(&a);
+    assert_eq!(original, ("enviada".to_owned(), 1, 2));
+    for arquivo in [copia, depois] {
+        crate::backup::restaurar(&mut a.conn, Some(&ca), &arquivo, false, "1234").unwrap();
+        assert_eq!(retrato(&a), original);
+        assert!(nf::descartar(&a.conn, &ana, &id).is_err());
+        let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+        entrar(&mut s, &ana);
+        let lista = ok(&mut s, "fiscal_series_locais", json!({}));
+        let r = chamar(&mut s, "fiscal_serie_transferir", json!({"serie":lista["series"][0],"destino":b.dispositivo}));
+        assert_eq!(r["ok"], false);
+    }
+}
+
+#[test]
+fn com14_so_o_gerente_transfere_na_origem_e_leva_a_numeracao() {
+    use crate::nota_fiscal as nf;
+    let ca = temp("com14-a");
+    let (a, ana) = loja_beta_em_arquivo(&ca, "Caixa 1");
+    let mut b = aprovar_sem_rede(&a, &ana, &temp("com14-b"), "Caixa 2");
+    let mut s = Servico::abrir_para_teste(&ca, false).unwrap();
+    entrar(&mut s, &ana);
+    nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).unwrap();
+    config::gravar(&a.conn, &nf::chave_do_contador(1, 65, 7), "41").unwrap();
+    config::gravar(&a.conn, &nf::chave_do_piso(2, 65, 7), "86").unwrap();
+    let op = ok(&mut s, "fiscal_series_locais", json!({}));
+    assert_eq!(op["destinos"][0]["dispositivo"], b.dispositivo);
+    let serie = &op["series"][0];
+    assert_eq!(serie["ultimos"], json!([41, 86]));
+    let pedido = json!({"serie":serie,"destino":b.dispositivo});
+    let enviar = |s: &mut Servico| chamar(s, "fiscal_serie_transferir", pedido.clone());
+    let x =
+        ok(&mut s, "usuario_salvar", json!({"nome":"Teste","ativo":true,"senha":"caixa-1111","senha2":"caixa-1111"}));
+    ok(&mut s, "sair", json!({}));
+    ok(&mut s, "entrar", json!({"id":x["id"],"senha":"caixa-1111"}));
+    assert_eq!(enviar(&mut s)["campo"], "gerente");
+    ok(&mut s, "sair", json!({}));
+    entrar(&mut s, &ana);
+    let nota = nf::criar_rascunho(&a.conn, &a.dispositivo, &ana, 2, 65, 7, None, 100, "", "").unwrap();
+    for estado in ["rascunho", "enviada", "rejeitada", "nao_recebida", "desconhecida", "contingencia"] {
+        a.conn.execute("UPDATE nota_fiscal SET estado=?1 WHERE id=?2", [estado, &nota]).unwrap();
+        assert_eq!(enviar(&mut s)["ok"], false, "{estado}");
+        let atual = ok(&mut s, "fiscal_series_locais", json!({}));
+        assert_eq!(atual["series"][0]["pendentes"], 1);
+        let com_pendencia = json!({"serie":atual["series"][0],"destino":b.dispositivo});
+        assert_eq!(chamar(&mut s, "fiscal_serie_transferir", com_pendencia)["ok"], false, "{estado}");
+        assert_eq!(nf::estacao_da_serie(&a.conn, 65, 7).unwrap().unwrap().0, a.dispositivo);
+    }
+    a.conn.execute("UPDATE nota_fiscal SET estado='descartada' WHERE id=?1", [&nota]).unwrap();
+    let mut alterado = pedido.clone();
+    alterado["destino"] = json!("caixa-nao-autorizado");
+    assert_eq!(chamar(&mut s, "fiscal_serie_transferir", alterado)["ok"], false);
+    let mut alterado = pedido.clone();
+    alterado["serie"]["ultimos"][1] = json!(42);
+    assert_eq!(chamar(&mut s, "fiscal_serie_transferir", alterado)["ok"], false);
+    let r = enviar(&mut s);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(enviar(&mut s)["ok"], false);
+    let registros: i64 = a
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM auditoria WHERE acao='fiscal.serie_transferida' AND usuario_id=?1
+         AND detalhes LIKE '%41%' AND detalhes LIKE '%86%'",
+            [&ana],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(registros, 1);
+    assert!(nf::reservar_serie(&a.conn, &a.dispositivo, 65, 7).is_err());
+    super::testes_precos_na_troca::levar(&a, &mut b);
+    assert_eq!(nf::estacao_da_serie(&b.conn, 65, 7).unwrap().unwrap().0, b.dispositivo);
+    for (ambiente, proximo) in [(1, 42), (2, 87)] {
+        let n = nf::criar_rascunho(&b.conn, &b.dispositivo, &ana, ambiente, 65, 7, None, 100, "", "").unwrap();
+        nf::marcar_enviada(&b.conn, &ana, &n).unwrap();
+        assert_eq!(nf::para_enviar(&b.conn, &n).unwrap().numero, proximo);
+    }
+}
+
 /// P1 a P3 de ponta a ponta pela tela: o caixa novo mostra o código da Beta (com o dispositivo); o gerente gera o
 /// convite **com a senha** (sem ela, recusado); o caixa novo entra com o convite digitado, fica autorizado pelo
 /// registro plano, guarda a linha-raiz da loja e as contas, e quem atendeu guarda a (b) assinada por ele.
@@ -544,13 +769,16 @@ fn beta_dois_computadores_trocam_dados() {
         let b = Banco::abrir(&cb).unwrap();
         assert!(tem_cliente(&b, "Cliente do Caixa 1"), "o caixa 2 recebeu");
         assert!(tem_usuarios(&b) > 0, "e os usuários");
-        // B-6 da revisão 18: o pedido de faixa também leva a linha-raiz (sem ela, o servidor da Beta recusaria).
+        // A identidade continua obrigatória, mas não se distribuem mais faixas.
         let mut b2 = Banco::abrir(&cb).unwrap();
         let ctx_b = p4::contexto(&b2.conn, &cb);
         assert!(ctx_b.is_some());
         let alvo_a: std::net::SocketAddr = format!("127.0.0.1:{pt_a}").parse().unwrap();
-        super::cliente::pedir_faixa(&mut b2.conn, &alvo_a, None, ctx_b.as_ref(), &a.dispositivo)
-            .expect("o pedido de faixa pela Beta");
+        assert!(!crate::faixas::precisa(&b2.conn).unwrap());
+        let erro = super::cliente::pedir_faixa(&mut b2.conn, &alvo_a, None, ctx_b.as_ref(), &a.dispositivo)
+            .unwrap_err()
+            .to_string();
+        assert!(erro.contains("não distribui"), "{erro}");
         drop(b2);
         cliente(&b, &ua, "Cliente do Caixa 2");
         puxar(&ca, &format!("127.0.0.1:{pt_b}"), pt_a).expect("o caixa 1 puxa do caixa 2");
@@ -588,12 +816,16 @@ fn f017_a_conta_que_substitui_pela_rede() {
         let nova = ok(&mut sa, "gerente_criar_substituta", d)["id"].as_str().unwrap().to_string();
         puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("o computador 2 recebe");
         for x in [&a, &b] {
-            assert_eq!([&nova, &bia].map(|id| nome(x, id)), ["Bia", "Bia (antiga)"]);
+            assert_eq!(nova, bia);
+            assert_eq!(nome(x, &bia), "Bia");
+            use crate::troca::protocolo4::acao::{abrir, Quem};
+            assert!(abrir(&x.conn, "porteira-31", Quem::SoDoUsuario(&bia)).is_ok());
+            assert!(abrir(&x.conn, "vitrine-77", Quem::SoDoUsuario(&bia)).is_err());
         }
         // Um computador que ainda não sabia da substituta mexeu por último na ficha da antiga.
         b.conn.execute("UPDATE usuario SET nome = 'Bia' WHERE id = ?1", [&bia]).unwrap();
         puxar(&cb, &format!("127.0.0.1:{pt_a}"), 0).expect("a troca seguinte");
-        assert_eq!([&nova, &bia].map(|id| nome(&b, id)), ["Bia", "Bia (antiga)"], "quem muda é a antiga");
+        assert_eq!(nome(&b, &bia), "Bia");
         assert_eq!(b.conn.query_row("SELECT COUNT(*) FROM sync_conflito", [], |l| l.get::<_, i64>(0)).unwrap(), 0);
         assert!(ma.encerrar(Duration::from_secs(20)));
         assert!(mb.encerrar(Duration::from_secs(20)));
@@ -728,7 +960,7 @@ fn a_diferenca_do_relogio_do_outro_computador_fica_guardada() {
 /// recusa o convite enquanto a identidade antiga (o fantasma) está autorizada; retirado o fantasma, o caixa 2 volta
 /// pelo convite (como computador que já é da loja) e volta a trocar, sem perder o que fez sem rede. Com
 /// `retirado_antes`, o gerente tinha retirado o caixa 2 inteiro antes: não há fantasma, e ele volta do mesmo jeito.
-fn identidade_perdida_volta_pelo_convite(nome: &str, retirado_antes: bool) {
+fn identidade_perdida_volta_pelo_convite(nome: &str, retirado_antes: bool, alternativa: bool) {
     let (ca, a, ua, mut ma, pt_a) = loja_beta_servindo(&format!("{nome}-a"));
     let (cb, mut sb, mut mb, _) = caixa_2_da_loja(&ca, &ua, pt_a, &format!("{nome}-b"));
     assert!(mb.encerrar(Duration::from_secs(20)));
@@ -748,8 +980,58 @@ fn identidade_perdida_volta_pelo_convite(nome: &str, retirado_antes: bool) {
     let codigo = ok(&mut sb, "p4_identidade", json!({}))["codigoPedido"].as_str().unwrap().to_string();
     let conv = ok(&mut sa, "p4_gerar_convite", json!({ "codigoPedido": codigo, "nome": "Caixa 2", "senha": "1234" }));
     let texto = conv["convite"].as_str().unwrap().to_string();
-    let r =
-        chamar(&mut sb, "p4_aprovar_este_caixa", json!({ "convite": texto, "enderecos": format!("127.0.0.1:{pt_a}") }));
+    let r = if alternativa && retirado_antes {
+        use crate::troca::protocolo4::anuncio;
+        let (mut escuta, pt_b) = motor(&cb);
+        let (_, pu_b) = escuta.portas(Duration::from_secs(10)).unwrap();
+        let ip = std::net::Ipv4Addr::LOCALHOST;
+        let lr = guardado::raiz(&a.conn).unwrap().unwrap();
+        let id = p4::identidade_deste_caixa(&ca).unwrap();
+        let pacote =
+            |porta| anuncio::montar_beta(&id.identidade, &lr.loja_id, &lr.resumo(), porta, agora_ms()).unwrap();
+        let ocupado = std::net::TcpListener::bind((ip, 0)).unwrap();
+        let antigo = pacote(ocupado.local_addr().unwrap().port());
+        p4::guardar_ouvido(&cb, ip.into(), &antigo);
+        let novo = pacote(pt_a);
+        let envio = thread::spawn(move || {
+            let s = UdpSocket::bind((ip, 0)).unwrap();
+            ocupado.set_nonblocking(true).unwrap();
+            let inicio = Instant::now();
+            let mut vezes = 0;
+            let mut retida = None;
+            while inicio.elapsed() < Duration::from_secs(2) {
+                if let Ok((conexao, _)) = ocupado.accept() {
+                    vezes += 1;
+                    if vezes == 1 {
+                        retida = Some(conexao);
+                    }
+                }
+                if vezes > 0 && inicio.elapsed() < Duration::from_millis(1200) {
+                    s.send_to(&antigo, (ip, pu_b)).unwrap();
+                    s.send_to(&novo, (ip, pu_b)).unwrap();
+                }
+                if inicio.elapsed() > Duration::from_millis(550) {
+                    retida.take();
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            vezes
+        });
+        crate::portatil::PORTAS_DE_TESTE.set(Some((pt_b, pu_b)));
+        let resp = chamar(&mut sb, "p4_aprovar_este_caixa", json!({ "convite": texto, "enderecos": "" }));
+        crate::portatil::PORTAS_DE_TESTE.set(None);
+        let tentativas = envio.join().unwrap();
+        assert!(escuta.encerrar(Duration::from_secs(20)));
+        assert_eq!(tentativas, 1, "repetiu a rota antiga ao consumir os anúncios do motor");
+        resp
+    } else {
+        let mut enderecos = format!("127.0.0.1:{pt_a}");
+        if alternativa {
+            let inativo = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            enderecos.push_str(&format!(", {}", inativo.local_addr().unwrap()));
+        }
+        chamar(&mut sb, "p4_aprovar_este_caixa", json!({ "convite": texto, "enderecos": enderecos }))
+    };
     if !retirado_antes {
         assert_eq!(r["ok"], false, "o fantasma ainda está autorizado: {r}");
         assert!(r["erro"].as_str().unwrap_or("").contains(ingresso::TEXTO_FANTASMA), "{r}");
@@ -775,12 +1057,22 @@ fn identidade_perdida_volta_pelo_convite(nome: &str, retirado_antes: bool) {
 
 #[test]
 fn beta_identidade_perdida_volta_pelo_convite() {
-    thread::spawn(|| identidade_perdida_volta_pelo_convite("beta-perdida", false)).join().unwrap();
+    thread::spawn(|| identidade_perdida_volta_pelo_convite("beta-perdida", false, false)).join().unwrap();
 }
 
 #[test]
 fn beta_identidade_perdida_do_caixa_retirado_volta_pelo_convite() {
-    thread::spawn(|| identidade_perdida_volta_pelo_convite("beta-perdida-ret", true)).join().unwrap();
+    thread::spawn(|| identidade_perdida_volta_pelo_convite("beta-perdida-ret", true, false)).join().unwrap();
+}
+
+#[test]
+fn tro11_recuperacao_preserva_o_aviso_confirmado_com_outro_endereco_inativo() {
+    identidade_perdida_volta_pelo_convite("tro11-confirmado", false, true);
+}
+
+#[test]
+fn tro11_recuperacao_ouve_o_anuncio_pelo_motor_que_ja_usa_a_porta() {
+    identidade_perdida_volta_pelo_convite("tro11-motor", true, true);
 }
 
 /// T006b (D15): o servidor da Beta só atende quem fala o protocolo 4 (o aperto de mão TLS). Uma conexão com outra
@@ -1245,6 +1537,55 @@ fn pendencias_de(b: &Banco, id: &str) -> i64 {
             l.get(0)
         })
         .unwrap()
+}
+
+#[test]
+fn dad12_credencial_em_parte_invalida_nao_fica_no_historico_nem_na_fila() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    for chave in ["backup_senha", "backup_chave"] {
+        let mut a = alteracao_de_config("outro", chave, "teste");
+        a.operacao_id = Some(crate::tempo::novo_id());
+        a.marca.posicao = 1;
+        a.marca.total = 2;
+        crate::sync::aplicar(&mut b.conn, std::slice::from_ref(&a)).unwrap();
+        assert!(config::ler(&b.conn, chave).unwrap().is_none());
+        assert_eq!(pendencias_de(&b, &a.id), 1, "a operação incompleta continua para conferência");
+        let exposta: bool = b
+            .conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM alteracao WHERE id=?1 AND dados IS NOT NULL
+                UNION ALL SELECT 1 FROM sync_pendencia WHERE alteracao_id=?1 AND dados IS NOT NULL)",
+                [&a.id],
+                |l| l.get(0),
+            )
+            .unwrap();
+        assert!(!exposta, "a parte recusada guardou o conteúdo");
+    }
+}
+
+#[test]
+fn dad12_credenciais_de_copia_nao_viajam_nem_viram_pendencia() {
+    let mut b = Banco::em_memoria().unwrap();
+    crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
+    for chave in ["backup_senha", "backup_chave"] {
+        let a = alteracao_de_config("outro", chave, "teste");
+        crate::sync::aplicar(&mut b.conn, std::slice::from_ref(&a)).unwrap();
+        assert!(config::ler(&b.conn, chave).unwrap().is_none());
+        assert_eq!(pendencias_de(&b, &a.id), 0);
+        let suspensa = alteracao_de_config("outro", chave, "teste");
+        super::aplicacao::suspender_lote(
+            &mut b.conn,
+            std::slice::from_ref(&suspensa),
+            "outro",
+            1,
+            "teste",
+            super::aplicacao::TEXTO_LOTE_RECUSADO,
+            None,
+        )
+        .unwrap();
+        assert_eq!(pendencias_de(&b, &suspensa.id), 0);
+    }
 }
 
 /// 010 (T008, P5; revisões 18 e 21): numa loja da Beta, o lote suspenso não guarda como pendência o que a chegada
@@ -3067,6 +3408,317 @@ mod t018 {
         }
     }
 
+    fn dupla_com_gerentes(nome: &str) -> (Duas, String) {
+        let mut d = duas(nome);
+        let id = d.operador("Caio");
+        d.promover(&id, "Caio", "1234");
+        let ana = d.ana.clone();
+        let linhas = [d.de_a(&ana), d.de_a(&id)].concat();
+        d.levar(&linhas);
+        let reg = d.registro_de_a();
+        juntar(&d.b.conn, &reg);
+        assert_eq!(d.em_b(&id), (true, true, marcador()));
+        (d, id)
+    }
+
+    #[test]
+    fn senha_unica_duplicata_mais_antiga_chegando_depois_da_saida() {
+        use crate::troca::protocolo4::acao::{self, Quem};
+        let (mut d, id) = dupla_com_gerentes("saida-tardia");
+        let a = acao::abrir(&d.b.conn, "1234", Quem::SoDoUsuario(&d.ana)).unwrap();
+        acao::segunda_conta(&d.b.conn, &a, &id, "duplicada-444");
+        let b = acao::abrir(d.a(), "gerente-2222", Quem::SoDoUsuario(&id)).unwrap();
+        let op = acao::conferir_saida(d.a(), &b, acao::PedidoDeSaida::SairDaLoja, None).unwrap();
+        acao::concluir_saida(d.a(), &b, &op).unwrap().unwrap();
+        let (cs, es, _) = guardado::criacoes_e_eventos(&d.b.conn).unwrap();
+        let reg = Registro(guardado::raiz(&d.b.conn).unwrap().unwrap(), cs, es);
+        juntar(d.a(), &reg);
+        let finalizado = d.registro_de_a();
+        juntar(&d.b.conn, &finalizado);
+        let conferir = |c: &Connection| {
+            assert!(!crate::usuarios::buscar(c, &id).unwrap().ativo);
+            assert!(!entra(c, &id, "duplicada-444"));
+            assert!(!entra(c, &id, "gerente-2222"));
+        };
+        conferir(d.a());
+        conferir(&d.b.conn);
+    }
+
+    #[test]
+    fn senha_unica_duas_trocas_sem_rede_pela_data_nao_pelo_numero_de_mudancas() {
+        use crate::troca::protocolo4::acao::{abrir, trocar_senha, Quem};
+        let (mut d, id) = dupla_com_gerentes("senhas-datas");
+        let mudar = |c: &Connection, antes: &str, nova: &str| {
+            let a = abrir(c, antes, Quem::SoDoUsuario(&id)).unwrap();
+            trocar_senha(c, &a, nova).unwrap();
+        };
+        mudar(d.a(), "gerente-2222", "primeira-valor");
+        mudar(d.a(), "primeira-valor", "segunda-valor");
+        mudar(&d.b.conn, "gerente-2222", "terceira-valor");
+        assert!(entra(d.a(), &id, "segunda-valor"));
+        assert!(entra(&d.b.conn, &id, "terceira-valor"));
+        let (mut m, pt) = motor(&d.cb);
+        let ca = d.s.banco_para_teste().caminho.clone().unwrap();
+        puxar(&ca, &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        let (mut m, pt) = motor(&ca);
+        puxar(&d.cb, &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        for c in [&Banco::abrir(&ca).unwrap().conn, &d.b.conn] {
+            assert!(entra(c, &id, "terceira-valor"));
+            for antiga in ["gerente-2222", "primeira-valor", "segunda-valor"] {
+                assert!(!entra(c, &id, antiga));
+                assert!(abrir(c, antiga, Quem::SoDoUsuario(&id)).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn senha_unica_caixa_nao_volta_ao_mudar_so_o_nome() {
+        let mut d = duas("senha-caixa");
+        let id = d.operador("Rita");
+        let ana = d.ana.clone();
+        let linhas = [d.de_a(&ana), d.de_a(&id)].concat();
+        d.levar(&linhas);
+        let mut sb = Servico::abrir_para_teste(&d.cb, false).unwrap();
+        entrar(&mut sb, &ana);
+        let mudar = |s: &mut Servico, nome: &str, senha: &str| {
+            let dados = json!({"id":id,"nome":nome,"ativo":true,"senha":senha,"senha2":senha});
+            ok(s, "usuario_salvar", dados);
+        };
+        mudar(&mut d.s, "Rita", "primeira-1111");
+        mudar(&mut d.s, "Rita", "segunda-2222");
+        mudar(&mut sb, "Rita", "terceira-3333");
+        mudar(&mut d.s, "Rita Centro", "");
+        let (mut m, pt) = motor(&d.cb);
+        let ca = d.s.banco_para_teste().caminho.clone().unwrap();
+        puxar(&ca, &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        let (mut m, pt) = motor(&ca);
+        puxar(&d.cb, &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        for c in [&Banco::abrir(&ca).unwrap().conn, &d.b.conn] {
+            assert!(entra(c, &id, "terceira-3333"));
+            assert!(!entra(c, &id, "segunda-2222"));
+            assert_eq!(crate::usuarios::buscar(c, &id).unwrap().nome, "Rita Centro");
+            crate::troca::sync::compactar(c).unwrap();
+            let estado = guardado::contas(c, &guardado::raiz(c).unwrap().unwrap()).unwrap();
+            guardado::refazer_usuarios(c, &estado).unwrap();
+            assert!(entra(c, &id, "terceira-3333"));
+            assert!(!entra(c, &id, "segunda-2222"));
+        }
+    }
+
+    #[test]
+    fn comcfg_rede_motor_envia_sem_esperar_o_ciclo_normal() {
+        envio_imediato("acordar", false);
+    }
+
+    #[test]
+    fn comcfg_rede_retirada_nao_espera_recuperacao_da_rota() {
+        envio_imediato("recuo-rota", true);
+    }
+
+    fn envio_imediato(nome: &str, com_recuo: bool) {
+        let (mut d, id) = dupla_com_gerentes(nome);
+        let (mut m, pt) = motor(&d.cb);
+        let ca = d.s.banco_para_teste().caminho.clone().unwrap();
+        salvar_ajustes(d.a(), true, &format!("127.0.0.1:{pt}")).unwrap();
+        if com_recuo {
+            let endereco = format!("127.0.0.1:{pt}");
+            crate::troca::caminhos::digitar(d.a(), std::slice::from_ref(&endereco), 0).unwrap();
+            let par = d.b.dispositivo.clone();
+            assert_eq!(
+                d.a()
+                    .execute(
+                        "UPDATE sync_endereco SET falhas=2,proxima_ms=9000000000000,dispositivo=?2 WHERE endereco=?1",
+                        rusqlite::params![endereco, par]
+                    )
+                    .unwrap(),
+                1
+            );
+        }
+        drop(d.s);
+        d.s = Servico::abrir_para_teste(&ca, true).unwrap();
+        let sa = &mut d.s;
+        entrar(sa, &d.ana);
+        let r = ok(sa, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"excluir"}));
+        let ate = Instant::now() + Duration::from_secs(3);
+        loop {
+            let e = ok(sa, "usuario_retirada_estado", json!({"eventos":r["eventos"]}));
+            if e["pendentes"] == json!([]) {
+                break;
+            }
+            assert!(Instant::now() < ate, "não enviou a retirada antes do ciclo de quatro segundos");
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!d.em_b(&id).1);
+        assert!(m.encerrar(Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn comcfg_rede_reconectar_com_recuo_aplica_antes_de_entrar() {
+        let (mut d, id) = dupla_com_gerentes("recuo-credencial");
+        ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"excluir"}));
+        let copia = crate::troca::protocolo4::hex(&guardado::resumo_do_registro(d.a()).unwrap());
+        super::super::viagem::anotar_recusada(&d.disp_a, &copia, Instant::now());
+        assert!(entra(&d.b.conn, &id, "gerente-2222"), "pode trabalhar sem rede");
+        let (mut m, pt) = motor(&d.cb);
+        let r = puxar(d.s.banco_para_teste().caminho.as_ref().unwrap(), &format!("127.0.0.1:{pt}"), 0);
+        assert!(m.encerrar(Duration::from_secs(10)));
+        r.unwrap();
+        assert!(!entra(&d.b.conn, &id, "gerente-2222"));
+    }
+
+    #[test]
+    fn comcfg_rede_duas_retiradas_cruzadas_anuladas_na_volta() {
+        let (mut d, id) = dupla_com_gerentes("cruzadas");
+        let mut sb = Servico::abrir_para_teste(&d.cb, false).unwrap();
+        ok(&mut sb, "entrar", json!({"id":id,"senha":"gerente-2222"}));
+        let r = ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"excluir"}));
+        let p = ok(&mut sb, "usuario_retirar_gerencia", json!({"id":d.ana,"senha":"gerente-2222","destino":"caixa"}));
+        let (mut m, pt) = motor(&d.cb);
+        puxar(d.s.banco_para_teste().caminho.as_ref().unwrap(), &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        for (s, mudanca) in [(&mut d.s, r), (&mut sb, p)] {
+            let e = ok(s, "usuario_retirada_estado", json!({"eventos":mudanca["eventos"]}));
+            assert_eq!(e["anulada"], true);
+            for (u, senha) in [(&d.ana, "1234"), (&id, "gerente-2222")] {
+                ok(s, "entrar", json!({"id":u,"senha":senha}));
+                assert_eq!(ok(s, "estado", json!({}))["usuario"]["gerente"], true);
+            }
+        }
+    }
+
+    #[test]
+    fn comcfg_rede_confirmacao_independe_da_retirada_seguinte() {
+        let (mut d, id) = dupla_com_gerentes("separar");
+        let r = ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"caixa"}));
+        let (mut m, pt) = motor(&d.cb);
+        puxar(d.s.banco_para_teste().caminho.as_ref().unwrap(), &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        let novo = d.operador("Davi");
+        d.promover(&novo, "Davi", "1234");
+        let outra = ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":novo,"senha":"1234","destino":"excluir"}));
+        assert_eq!(outra["pendentes"], json!(["Caixa 2"]));
+        let e = ok(&mut d.s, "usuario_retirada_estado", json!({"eventos":r["eventos"]}));
+        assert_eq!(e["pendentes"], json!([]));
+    }
+
+    #[test]
+    fn comcfg_rede_retirada_nao_usa_senha_anterior_a_atualizacao() {
+        use crate::troca::protocolo4::acao::{abrir, retirar_gerencia, Quem};
+        let (mut d, id) = dupla_com_gerentes("antes-da-reserva");
+        let ana = d.ana.clone();
+        let autor = abrir(d.a(), "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let guarda = super::super::retiradas::Atualizacao::iniciar(d.a());
+        let tx = d.s.banco_para_teste().conn.transaction().unwrap();
+        assert!(retirar_gerencia(&tx, &autor, &id, true, false).is_err());
+        tx.rollback().unwrap();
+        drop(guarda);
+        assert!(abrir(d.a(), "1234", Quem::SoDoUsuario(&ana)).is_ok());
+    }
+
+    #[test]
+    fn comcfg_rede_caixa_que_volta_avisa_na_mesma_troca() {
+        let (mut d, id) = dupla_com_gerentes("confirmar-volta");
+        let ca = d.s.banco_para_teste().caminho.clone().unwrap();
+        let (mut motor, porta) = motor(&ca);
+        let destino = format!("127.0.0.1:{porta}");
+        puxar(&d.cb, &destino, 0).unwrap();
+        let r = ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"caixa"}));
+        assert_eq!(r["pendentes"], json!(["Caixa 2"]));
+        assert!(d.em_b(&id).0);
+        // O computador desligado volta e é ele que começa a troca.
+        puxar(&d.cb, &destino, 0).unwrap();
+        assert!(motor.encerrar(Duration::from_secs(10)));
+        assert!(!d.em_b(&id).0);
+        let q = ok(&mut d.s, "usuario_retirada_estado", json!({"eventos":r["eventos"]}));
+        assert_eq!(q["pendentes"], json!([]));
+    }
+
+    #[test]
+    fn comcfg_rede_interrompida_entre_aplicacao_e_recibo() {
+        let (mut d, id) = dupla_com_gerentes("recibo-adiado");
+        let ca = d.s.banco_para_teste().caminho.clone().unwrap();
+        let (mut motor, porta) = motor(&ca);
+        let destino = format!("127.0.0.1:{porta}");
+        puxar(&d.cb, &destino, 0).unwrap();
+        let r = ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"caixa"}));
+        let q = json!({"eventos":r["eventos"]});
+        // A bancada interrompe a troca depois do primeiro lote aplicado.
+        crate::config::gravar(&d.b.conn, "sync_lotes_teste", "1").unwrap();
+        puxar(&d.cb, &destino, 0).unwrap();
+        assert!(!d.em_b(&id).0);
+        assert_eq!(ok(&mut d.s, "usuario_retirada_estado", q.clone())["pendentes"], json!(["Caixa 2"]));
+        let mut sb = Servico::abrir_para_teste(&d.cb, false).unwrap();
+        ok(&mut sb, "entrar", json!({"id":id,"senha":"gerente-2222"}));
+        assert_eq!(chamar(&mut sb, "gerente_liberar", json!({"acao":"usuarios","senha":"gerente-2222"}))["ok"], false);
+        puxar(&d.cb, &destino, 0).unwrap();
+        assert!(motor.encerrar(Duration::from_secs(10)));
+        assert_eq!(ok(&mut d.s, "usuario_retirada_estado", q)["pendentes"], json!([]));
+        assert!(!d.em_b(&id).0);
+    }
+
+    #[test]
+    fn comcfg_rede_pendente_ate_confirmar_na_mesma_conexao() {
+        let (mut d, id) = dupla_com_gerentes("confirmar");
+        let r = ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id, "senha":"1234", "destino":"caixa"}));
+        assert_eq!(r["pendentes"], json!(["Caixa 2"]));
+        let q = json!({"eventos": r["eventos"]});
+        let estado = |s: &mut Servico| ok(s, "usuario_retirada_estado", q.clone());
+        assert_eq!(estado(&mut d.s)["pendentes"], json!(["Caixa 2"]));
+        let (mut m, pt) = motor(&d.cb);
+        let ca = d.s.banco_para_teste().caminho.clone().unwrap();
+        puxar(&ca, &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        assert_eq!(estado(&mut d.s)["pendentes"], json!([]));
+        assert_eq!(estado(&mut d.s)["anulada"], false);
+        assert!(!d.em_b(&id).0);
+        let mut sb = Servico::abrir_para_teste(&d.cb, false).unwrap();
+        ok(&mut sb, "entrar", json!({"id":id,"senha":"gerente-2222"}));
+        assert_eq!(ok(&mut sb, "estado", json!({}))["usuario"]["gerente"], false);
+        assert_eq!(chamar(&mut sb, "gerente_liberar", json!({"acao":"usuarios","senha":"gerente-2222"}))["ok"], false);
+        assert_eq!(chamar(&mut sb, "usuario_retirada_estado", q)["ok"], false);
+    }
+
+    #[test]
+    fn comcfg_rede_retorno_confere_antes_da_senha_e_nao_trava_offline() {
+        use crate::troca::protocolo4::acao::{abrir, Quem};
+        let (mut d, id) = dupla_com_gerentes("senha");
+        let (mut m, pt) = motor(d.s.banco_para_teste().caminho.as_ref().unwrap());
+        ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"caixa"}));
+        let senha = |c: &Connection, usuario: &str| abrir(c, "gerente-2222", Quem::SoDoUsuario(usuario)).is_ok();
+        assert!(senha(&d.b.conn, &id));
+        let testado = Arc::new(AtomicBool::new(false));
+        let (u, v) = (id.clone(), testado.clone());
+        viagem::ENTRE_FASES.set(Some(Box::new(move |c| {
+            assert!(!senha(c, &u), "a retirada anunciada ainda está sendo aplicada");
+            v.store(true, Ordering::SeqCst);
+        })));
+        puxar(&d.cb, &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        assert!(testado.load(Ordering::SeqCst));
+        assert!(!senha(&d.b.conn, &id));
+        assert!(abrir(&d.b.conn, "1234", Quem::SoDoUsuario(&d.ana)).is_ok());
+    }
+
+    #[test]
+    fn comcfg_rede_estabelecida_aplica_antes_de_autorizar() {
+        let (mut d, id) = dupla_com_gerentes("retomar");
+        let mut sb = Servico::abrir_para_teste(&d.cb, false).unwrap();
+        ok(&mut sb, "entrar", json!({"id":id,"senha":"gerente-2222"}));
+        ok(&mut sb, "gerente_liberar", json!({"acao":"usuarios","senha":"gerente-2222"}));
+        ok(&mut d.s, "usuario_retirar_gerencia", json!({"id":id,"senha":"1234","destino":"excluir"}));
+        let (mut m, pt) = motor(&d.cb);
+        puxar(d.s.banco_para_teste().caminho.as_ref().unwrap(), &format!("127.0.0.1:{pt}"), 0).unwrap();
+        assert!(m.encerrar(Duration::from_secs(10)));
+        assert_eq!(d.em_b(&id).0, false);
+        assert_eq!(d.em_b(&id).1, false);
+        assert_eq!(chamar(&mut sb, "gerente_liberar", json!({"acao":"usuarios","senha":"gerente-2222"}))["ok"], false);
+        entrar(&mut sb, &d.ana);
+    }
+
     fn linha_em(conn: &Connection, id: &str) -> (bool, bool, String) {
         conn.query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [id], |l| {
             Ok((l.get(0)?, l.get(1)?, l.get(2)?))
@@ -3478,7 +4130,7 @@ mod t018 {
         d.promover(&caio, "Caio", "1234");
         juntar(d.a(), &do_outro);
         let estado = acao::estado_em_memoria(d.a()).unwrap().unwrap();
-        assert_eq!(estado.contas_ativas_na_linha(&caio), 2, "as duas contas valem");
+        assert_eq!(estado.contas_ativas_na_linha(&caio), 2, "o histórico das duas contas foi preservado");
         let linha: (bool, bool, String) = d
             .a()
             .query_row("SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1", [&caio], |l| {
@@ -3488,10 +4140,11 @@ mod t018 {
         assert_eq!(linha, (true, true, marcador()), "a linha continua gerente");
         let lista = ok(&mut d.s, "usuarios_listar", json!({}));
         let na_lista = lista.as_array().unwrap().iter().find(|u| u["id"] == json!(caio)).unwrap().clone();
-        assert_eq!(na_lista["contasDeGerente"], 2, "a tela avisa: {na_lista}");
-        for senha in ["gerente-2222", "caio-do-outro-55"] {
-            let r = acao::conferir_login(d.a(), &caio, senha).unwrap();
-            assert!(matches!(r, acao::Login::Abriu { .. }), "{senha}: {r:?}");
+        assert_eq!(na_lista["contasDeGerente"], 1, "há só um acesso vigente");
+        juntar(&y.conn, &d.registro_de_a());
+        for c in [d.a(), &y.conn] {
+            assert!(matches!(acao::conferir_login(c, &caio, "gerente-2222").unwrap(), acao::Login::Abriu { .. }));
+            assert!(matches!(acao::conferir_login(c, &caio, "caio-do-outro-55").unwrap(), acao::Login::Errada { .. }));
         }
     }
 
@@ -3560,9 +4213,9 @@ mod t018 {
         }
         let log = |c: &Connection| -> i64 { c.query_row("SELECT COUNT(*) FROM alteracao", [], |l| l.get(0)).unwrap() };
         let (n_a, n_b) = (log(d.a()), log(&d.b.conn));
-        let deixar = DeixarDeSerGerente { vistas: vec![], senha_operador: resumo.clone() };
+        let deixar = DeixarDeSerGerente { outras: vec![], vistas: vec![], senha_operador: resumo.clone() };
         sai_em_a(&mut d, &caio, CorpoEvento::DeixarDeSerGerente(deixar));
-        sai_em_a(&mut d, &davi, CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }));
+        sai_em_a(&mut d, &davi, CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }));
         let reg = d.registro_de_a();
         juntar(&d.b.conn, &reg);
         let mut c = Banco::em_memoria().unwrap();
@@ -3601,7 +4254,7 @@ mod t018 {
         let reg = d.registro_de_a();
         juntar(&d.b.conn, &reg);
         let resumo = crate::usuarios::argon2_hash_para_teste("balcao-2026");
-        let corpo = DeixarDeSerGerente { vistas: vec![], senha_operador: resumo.clone() };
+        let corpo = DeixarDeSerGerente { outras: vec![], vistas: vec![], senha_operador: resumo.clone() };
         sai_em_a(&mut d, &caio, CorpoEvento::DeixarDeSerGerente(corpo));
         // Como a versão de antes: o evento guardado, e a linha de gerente.
         let reg = d.registro_de_a();
@@ -3619,14 +4272,14 @@ mod t018 {
     fn entra(conn: &Connection, id: &str, senha: &str) -> bool {
         use crate::troca::protocolo4::acao::{conferir_login, Login};
         match conferir_login(conn, id, senha).unwrap() {
-            Login::Abriu { .. } => true,
+            Login::Abriu { .. } | Login::CaixaPorRetirada { .. } => true,
             Login::PeloResumo => crate::usuarios::conferir_senha(conn, id, senha).is_ok(),
             _ => false,
         }
     }
 
     /// 017 (T004 e T005): a pessoa sai pela tela, em A. Depois da troca, ela não entra em computador nenhum, chegue antes o
-    /// registro da loja ou a mudança da linha; quem só deixou de ser gerente entra em todos, com a senha que criou ao sair.
+    /// registro da loja ou a mudança da linha. Quem deixou o cargo entra como caixa com a última senha.
     #[test]
     fn f017_quem_saiu_nao_entra_em_nenhum_computador() {
         use crate::troca::protocolo4::acao::{conferir_login, Login};
@@ -3643,8 +4296,7 @@ mod t018 {
         }
         for (id, comando) in [(&caio, "conta_deixar_de_ser_gerente"), (&davi, "conta_sair_da_loja")] {
             ok(&mut d.s, "entrar", json!({ "id": id, "senha": "gerente-2222" }));
-            let saida =
-                json!({ "senha": "gerente-2222", "senhaOperador": "balcao-2026", "senhaOperador2": "balcao-2026" });
+            let saida = json!({ "senha": "gerente-2222" });
             ok(&mut d.s, comando, saida);
         }
         let reg = d.registro_de_a();
@@ -3661,7 +4313,7 @@ mod t018 {
         for conn in [&d.s.banco_para_teste().conn, &d.b.conn, &c.conn] {
             assert_eq!([&caio, &davi].map(|id| linha_em(conn, id)), em_a);
             for senha in ["gerente-2222", "caixa-1111", "balcao-2026"] {
-                assert_eq!(entra(conn, &caio, senha), senha == "balcao-2026", "Caio, {senha}");
+                assert_eq!(entra(conn, &caio, senha), senha == "gerente-2222", "Caio, {senha}");
                 assert!(matches!(conferir_login(conn, &davi, senha).unwrap(), Login::SaiuDaLoja), "Davi, {senha}");
             }
         }
@@ -3677,9 +4329,9 @@ mod t018 {
         let caio = d.operador("Caio");
         d.promover(&caio, "Caio", "1234");
         let mut retratos = vec![d.registro_de_a()];
-        let deixar = |d: &mut Duas, nova: &str| {
+        let deixar = |d: &mut Duas| {
             ok(&mut d.s, "entrar", json!({ "id": caio, "senha": "gerente-2222" }));
-            let saida = json!({ "senha": "gerente-2222", "senhaOperador": nova, "senhaOperador2": nova });
+            let saida = json!({ "senha": "gerente-2222" });
             ok(&mut d.s, "conta_deixar_de_ser_gerente", saida);
             let ana = d.ana.clone();
             entrar(&mut d.s, &ana);
@@ -3696,16 +4348,16 @@ mod t018 {
             guardado::refazer_usuarios(c, &guardado::contas(c, &guardado::raiz(c).unwrap().unwrap()).unwrap()).unwrap();
         };
         forjar(&mut d);
-        deixar(&mut d, "balcao-2026");
+        deixar(&mut d);
         retratos.push(d.registro_de_a());
-        assert!(entra(d.a(), &caio, "balcao-2026"), "o desativado forjado não vale");
+        assert!(entra(d.a(), &caio, "gerente-2222"), "o desativado forjado não vale");
         ficha(&mut d, false, "");
         ficha(&mut d, true, "outra-4444");
         assert!(entra(d.a(), &caio, "outra-4444"));
         d.promover(&caio, "Caio", "1234");
-        deixar(&mut d, "balcao-2027");
+        deixar(&mut d);
         retratos.push(d.registro_de_a());
-        assert!(entra(d.a(), &caio, "balcao-2027"));
+        assert!(entra(d.a(), &caio, "gerente-2222"));
         let mudancas = d.de_a(&caio);
         let em_a = linha_em(d.a(), &caio);
         let n = mudancas.len();
@@ -3754,7 +4406,7 @@ mod t018 {
         let reg = d.registro_de_a();
         juntar(&d.b.conn, &reg);
         ok(&mut d.s, "entrar", json!({ "id": caio, "senha": "gerente-2222" }));
-        let saida = json!({ "senha": "gerente-2222", "senhaOperador": "balcao-2026", "senhaOperador2": "balcao-2026" });
+        let saida = json!({ "senha": "gerente-2222" });
         ok(&mut d.s, "conta_deixar_de_ser_gerente", saida);
         // Várias versões: a última de B é mais nova que a da saída em A.
         for ativo in [0, 1, 0, 1, 0] {
@@ -3790,7 +4442,7 @@ mod t018 {
         }
         assert_eq!(d.em_b(&caio), linha_em(d.a(), &caio));
         for conn in [&d.s.banco_para_teste().conn, &d.b.conn] {
-            assert!(entra(conn, &caio, "balcao-2026"), "continua entrando como operador");
+            assert!(entra(conn, &caio, "gerente-2222"), "continua entrando como operador");
         }
         // Agora B sabe da saída: um gerente desativa a pessoa lá, e vale nos dois.
         let da_ana = d.de_a(&d.ana.clone());
@@ -3820,8 +4472,7 @@ mod t018 {
             let reg = d.registro_de_a();
             juntar(&d.b.conn, &reg);
             ok(&mut d.s, "entrar", json!({ "id": caio, "senha": "gerente-2222" }));
-            let saida =
-                json!({ "senha": "gerente-2222", "senhaOperador": "balcao-2026", "senhaOperador2": "balcao-2026" });
+            let saida = json!({ "senha": "gerente-2222" });
             ok(&mut d.s, "conta_deixar_de_ser_gerente", saida);
             let depois = d.registro_de_a();
             let ate_a_saida = d.de_a(&caio);

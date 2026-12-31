@@ -300,10 +300,18 @@ pub fn dado_associado(versao: u8, loja_id: &str, chave_nova: &Chave, finalidade:
 pub fn derivar_com(segredo: &[u8], sal: &[u8], p: ParametrosArgon) -> Resultado<[u8; 32]> {
     let parametros = argon2::Params::new(p.memoria_kib, p.passadas, p.linhas, Some(32))
         .map_err(|e| Erro::Interno(format!("parâmetros do cadeado inválidos: {e}")))?;
+    #[cfg(test)]
+    let numeros = [p.memoria_kib, p.passadas, p.linhas].map(u32::to_be_bytes).concat();
+    #[cfg(test)]
+    if let Some(k) = formato::conta_ja_feita(&[segredo, sal, &numeros]) {
+        return Ok(k);
+    }
     let a = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, parametros);
     let mut k = [0u8; 32];
     a.hash_password_into(segredo, sal, &mut k)
         .map_err(|e| Erro::Interno(format!("não foi possível derivar a chave do cadeado: {e}")))?;
+    #[cfg(test)]
+    formato::guardar_conta(&[segredo, sal, &numeros], k);
     Ok(k)
 }
 
@@ -587,7 +595,7 @@ pub fn parece_codigo(texto: &str) -> bool {
 /// T024c (S2-g, D34 da 016): o tamanho de cada grupo do código mostrado. A janelinha não pede para digitar o código,
 /// então ele aparece em grupos de 4, mais fáceis de anotar à mão.
 pub const GRUPO_DO_CODIGO: usize = 4;
-const _: () = assert!(TAMANHO_CODIGO % GRUPO_DO_CODIGO == 0, "o código se divide em grupos inteiros");
+const _: () = assert!(TAMANHO_CODIGO.is_multiple_of(GRUPO_DO_CODIGO), "o código se divide em grupos inteiros");
 
 /// O código em 5 grupos de 4, para mostrar ("XXXX-XXXX-XXXX-XXXX-XXXX"). Quem anotou em grupos de 5 (as devs de antes)
 /// continua entrando: o `normalizar_codigo` tira os hífens.

@@ -25,7 +25,7 @@ mod venda;
 const CHEGANDO: &str = "Há uma devolução desta venda chegando do outro computador. Nada do que você preencheu se \
                         perdeu: tente de novo em instantes. Se demorar, veja se o outro computador está ligado.";
 const COM_O_GERENTE: &str = "Uma devolução desta venda, feita em outro computador, ainda não entrou inteira aqui. O \
-                             gerente vê o que fazer em Configurações › Caixas da loja, nas pendências da troca de dados.";
+                             gerente vê o que fazer em Configurações › Simultaneidade › Caixas, nas pendências da troca de dados.";
 const NAO_ENTROU: &str = "Uma devolução desta venda, feita em outro computador, não pôde entrar aqui. Nos outros \
                           computadores ela vale: o que mais for preciso nesta venda, faça por lá.";
 const RECEBER_POR_LA: &str =
@@ -41,7 +41,7 @@ const COMPRA_CHEGANDO: &str =
      Se demorar, veja se o outro computador está ligado.";
 const COMPRA_COM_O_GERENTE: &str =
     "Esta compra foi lançada em outro computador, e o lançamento ainda não entrou inteiro aqui. O gerente vê o que fazer \
-     em Configurações › Caixas da loja, nas pendências da troca de dados.";
+     em Configurações › Simultaneidade › Caixas, nas pendências da troca de dados.";
 
 struct Tudo;
 impl rustinho_nucleo::despacho::Acesso for Tudo {
@@ -172,6 +172,10 @@ struct Loja {
 }
 
 fn loja(n: usize, destino: &str) -> Loja {
+    loja_com_taxa(n, destino, None)
+}
+
+fn loja_com_taxa(n: usize, destino: &str, taxa: Option<&str>) -> Loja {
     let mut a = Banco::em_memoria().unwrap();
     let ana = usuarios::criar(&a.conn, &a.dispositivo, "Ana", "balcao-azul-2026", true).unwrap().id;
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "balcao-verde-2026", true).unwrap().id;
@@ -179,6 +183,10 @@ fn loja(n: usize, destino: &str) -> Loja {
     f.nome = "Cliente de exemplo".into();
     let cliente = pessoas::salvar(&a.conn, &a.dispositivo, &ana, &f).unwrap();
     let pecas: Vec<String> = (0..n).map(|_| peca(&a, &ana)).collect();
+    // DIN-16. O item conserva o percentual vigente no momento da venda.
+    if let Some(taxa) = taxa {
+        usuarios::definir_comissao(&a.conn, &ana, taxa).unwrap();
+    }
     caixa::abrir(&a.conn, &a.dispositivo, &ana, "Caixa A", "50000").unwrap();
     let total = n as i64 * 60;
     // No crediário, um terço de entrada; o resto é a parcela que a devolução abate.
@@ -1069,8 +1077,8 @@ fn a_parcela_da_devolucao_que_ficou_com_o_gerente_nao_e_cobrada_de_novo() {
     let mut op = registro(&l.a, desde);
     let com_o_gerente =
         "Uma devolução de uma compra deste cliente, feita em outro computador, ainda não entrou inteira \
-                         aqui, e ela pode mudar o que ele deve. O gerente vê o que fazer em Configurações › Caixas da \
-                         loja, nas pendências da troca de dados.";
+                         aqui, e ela pode mudar o que ele deve. O gerente vê o que fazer em Configurações › \
+                         Simultaneidade › Caixas, nas pendências da troca de dados.";
     let d = json!({ "clienteId": l.cliente, "contas": [], "valor": "", "forma": "dinheiro", "trabalhoId": "" });
 
     let mut parou = outro_caixa(&l.base, &l.ana, "Caixa B");
@@ -1097,14 +1105,44 @@ fn a_parcela_da_devolucao_que_ficou_com_o_gerente_nao_e_cobrada_de_novo() {
     }
 }
 
-/// A devolução em vale não muda o que o cliente deve: enquanto ela chega (já se sabe que é em vale), com o gerente ou
-/// arquivada sem poder entrar, a parcela do crediário se recebe normalmente. Sem saber ainda como ela devolve, não.
+/// DIN-01. Mesmo escolhendo vale, o pedido novo já informa o abatimento.
+#[test]
+fn a_devolucao_pedida_em_vale_tambem_protege_a_parcela() {
+    let mut l = loja(3, "crediario");
+    let desde = ultima(&l.a);
+    let d = pedido(&l.a, &l.venda, "vale", Some("2"));
+    comandar(&mut l.a, &l.ana, "devolucao_gravar", "devolver", d).unwrap();
+    assert_eq!(contar(&l.a, "SELECT crediario FROM devolucao"), 12_000);
+    assert_eq!(contar(&l.a, "SELECT SUM(valor) FROM vale"), 6_000);
+    let op = registro(&l.a, desde);
+    let mut b = outro_caixa(&l.base, &l.ana, "Caixa B");
+    let corte = op.iter().position(|a| a.tabela == "devolucao").unwrap() + 1;
+    assert!(corte < op.len());
+    sync::aplicar(&mut b.conn, &op[..corte]).unwrap();
+    let receber = json!({ "clienteId": l.cliente, "contas": [], "valor": "", "forma": "dinheiro", "trabalhoId": "" });
+    let antes = ultima(&b);
+    let erro = comandar(&mut b, &l.bia, "receber_baixar", "receber", receber).unwrap_err();
+    assert!(erro.starts_with("Há uma devolução de uma compra deste cliente chegando"), "{erro}");
+    assert_eq!(ultima(&b), antes);
+    sync::aplicar(&mut b.conn, &op[corte..]).unwrap();
+    assert_eq!(contar(&b, "SELECT SUM(valor - pago) FROM conta_receber_saldo"), 0);
+    assert_eq!(contar(&b, "SELECT SUM(valor) FROM vale"), 6_000);
+}
+
+/// Compatibilidade com uma devolução antiga só em vale, sem abatimento.
+/// Enquanto ela chega, a parcela só se recebe quando já se sabe que é só vale.
 #[test]
 fn a_devolucao_em_vale_que_nao_entrou_nao_segura_a_parcela() {
     let mut l = loja(3, "crediario");
     let desde = ultima(&l.a);
     let d = pedido(&l.a, &l.venda, "vale", Some("2"));
+    // Apenas na conexão sintética do remetente, reproduzir a geração anterior
+    // ao DIN-01, que ignorava a dívida se o destino escolhido fosse vale.
+    l.a.conn
+        .execute_batch("CREATE TEMP VIEW conta_receber_saldo AS SELECT * FROM main.conta_receber_saldo WHERE 0;")
+        .unwrap();
     comandar(&mut l.a, &l.ana, "devolucao_gravar", "devolver", d).unwrap();
+    l.a.conn.execute_batch("DROP VIEW temp.conta_receber_saldo;").unwrap();
     assert_eq!(contar(&l.a, "SELECT crediario FROM devolucao"), 0);
     let mut op = registro(&l.a, desde);
     let receber = json!({ "clienteId": l.cliente, "contas": [], "valor": "", "forma": "dinheiro", "trabalhoId": "" });
@@ -1446,12 +1484,15 @@ fn loja_com_nota(n: usize) -> Compra {
     let bia = usuarios::criar(&a.conn, &a.dispositivo, "Bia", "balcao-verde-2026", true).unwrap().id;
     let mut f = pessoas::ficha_nova(&a.conn, "fornecedor").unwrap();
     f.nome = "Distribuidora Exemplo".into();
+    // Compras só lança a nota com a ficha de quem a emitiu e com o CNPJ da loja salvo (o de quem a recebe).
+    f.documento = "11222333000181".into();
     let fornecedor = pessoas::salvar(&a.conn, &a.dispositivo, &ana, &f).unwrap();
+    a.conn.execute("INSERT OR REPLACE INTO config (chave, valor) VALUES ('loja_cnpj', '11444777000161')", []).unwrap();
     a.conn
         .execute(
             "INSERT INTO compra (id, fornecedor_id, numero, xml, autorizacao, situacao, criado_em, dispositivo)
              VALUES ('nota-1', ?1, '101', ?2, 'confirmada_gerente', 'rascunho', '2026-12-13T10:00:00Z', ?3)",
-            rusqlite::params![fornecedor, include_str!("nfe_exemplo.xml"), a.dispositivo],
+            rusqlite::params![fornecedor, include_str!("pki/xml/r13_venda.xml"), a.dispositivo],
         )
         .unwrap();
     let pecas = (0..n)
@@ -1723,6 +1764,163 @@ fn dois_computadores_sem_rede_que_lancam_a_mesma_compra_avisam_o_gerente() {
     conferir_o_aviso_da_compra_repetida(&c.a, &b, &c.ana);
 }
 
+/// A nota da entrega futura (6922), igual nos dois computadores, em rascunho.
+fn loja_com_nota_da_entrega_futura() -> (Compra, Banco) {
+    let mut c = loja_com_nota(3);
+    c.a.conn.execute("UPDATE compra_item SET cfop = '6922'", []).unwrap();
+    c.base = registro(&c.a, 0);
+    let b = outro_caixa(&c.base, &c.ana, "Caixa B");
+    (c, b)
+}
+
+/// O lançamento com todos os itens em "Não lançar": só as parcelas.
+fn lancar_so_as_parcelas() -> Value {
+    let itens: Vec<_> =
+        (0..3).map(|i| json!({ "id": format!("item-{i:03}"), "acao": "ignorar", "fator": "1" })).collect();
+    json!({ "id": "nota-1", "gerarPagar": true, "atualizarPrecos": true, "itens": itens, "trabalhoId": "" })
+}
+
+fn aviso_da_compra(b: &Banco, qual: &str) -> String {
+    let avisos = sync::conflitos(&b.conn).unwrap();
+    let dela: Vec<_> = avisos.iter().filter(|x| x.o_que == qual).collect();
+    assert_eq!(dela.len(), 1, "{:?}", textos(&avisos));
+    dela[0].texto.clone()
+}
+
+fn estornar_a_nota(b: &mut Banco, u: &str) {
+    comandar(b, u, "compra_estornar", "estornar", json!({ "id": "nota-1", "motivo": "Engano" })).unwrap();
+}
+
+fn saldos(b: &Banco, c: &Compra) -> Vec<i64> {
+    c.pecas.iter().map(|p| estoque::saldo(&b.conn, p).unwrap()).collect()
+}
+
+/// Sem rede, os dois lançam só as parcelas da mesma nota: as contas se repetem, e o estoque não mudou. O aviso não manda
+/// acertar o estoque, nem depois de estornada nos dois.
+#[test]
+fn a_compra_repetida_so_com_as_parcelas_nao_manda_acertar_o_estoque() {
+    let (mut c, mut b) = loja_com_nota_da_entrega_futura();
+    comandar(&mut c.a, &c.ana, "compra_lancar", "em-a", lancar_so_as_parcelas()).unwrap();
+    comandar(&mut b, &c.bia, "compra_lancar", "em-b", lancar_so_as_parcelas()).unwrap();
+    trocar(&mut [&mut c.a, &mut b]);
+    iguais(&c.a, &b, "as parcelas lançadas duas vezes");
+    for banco in [&c.a, &b] {
+        assert_eq!(contar(banco, "SELECT SUM(valor) FROM conta_pagar WHERE cancelado_em IS NULL"), 220_100);
+        let texto = aviso_da_compra(banco, "Compra lançada mais de uma vez");
+        assert!(texto.contains("Nenhum lançamento pôs peças no estoque: não o acerte por causa dela."), "{texto}");
+        assert!(
+            texto.contains("contas em A pagar ficaram repetidas") && !texto.contains("acerte o estoque"),
+            "{texto}"
+        );
+    }
+    // Sem rede de novo, os dois estornam.
+    estornar_a_nota(&mut c.a, &c.ana);
+    estornar_a_nota(&mut b, &c.bia);
+    trocar(&mut [&mut c.a, &mut b]);
+    for banco in [&c.a, &b] {
+        assert_eq!(saldos(banco, &c), [5_000; 3]);
+        let texto = aviso_da_compra(banco, "Compra estornada mais de uma vez");
+        assert!(texto.contains("não há o que acertar") && !texto.contains("tirou as peças"), "{texto}");
+    }
+}
+
+/// Decisões opostas, sem rede: um lança só as parcelas, e o outro lança com as peças. Depois da troca, a marca que fica nos
+/// itens é "Não lançar", mas as peças entraram. O estorno, feito em qualquer um dos dois, tira o que entrou de verdade.
+#[test]
+fn o_estorno_tira_o_que_entrou_de_verdade_e_nao_o_que_a_marca_diz() {
+    for estorna_em_a in [true, false] {
+        let (mut c, mut b) = loja_com_nota_da_entrega_futura();
+        comandar(&mut c.a, &c.ana, "compra_lancar", "em-a", lancar_so_as_parcelas()).unwrap();
+        comandar(&mut b, &c.bia, "compra_lancar", "em-b", lancar()).unwrap();
+        trocar(&mut [&mut c.a, &mut b]);
+        iguais(&c.a, &b, "decisões opostas");
+        for (banco, onde) in [(&c.a, "no outro caixa"), (&b, "(este caixa)")] {
+            assert_eq!(
+                contar(banco, "SELECT COUNT(*) FROM compra_item WHERE acao = 'ignorar'"),
+                3,
+                "a marca que ficou"
+            );
+            assert_eq!(saldos(banco, &c), [7_000; 3], "o que entrou");
+            let ficha = json!(compras::ficha(&banco.conn, "nota-1").unwrap());
+            assert_eq!(ficha["entraNoEstoque"], true);
+            let aviso = ficha["avisoEstorno"].to_string();
+            assert!(aviso.contains("pôs as peças no estoque: o estorno tira essas peças"), "{aviso}");
+            let texto = aviso_da_compra(banco, "Compra lançada mais de uma vez");
+            assert!(
+                texto.contains("Só o lançamento feito ") && texto.contains(&format!("{onde} pôs as peças")),
+                "{texto}"
+            );
+        }
+        let quem = if estorna_em_a { &mut c.a } else { &mut b };
+        estornar_a_nota(quem, &c.ana);
+        trocar(&mut [&mut c.a, &mut b]);
+        iguais(&c.a, &b, "estornada");
+        for banco in [&c.a, &b] {
+            assert_eq!(saldos(banco, &c), [5_000; 3], "estornada em A: {estorna_em_a}");
+            assert_eq!(contar(banco, "SELECT COUNT(*) FROM conta_pagar WHERE cancelado_em IS NULL"), 0);
+            let texto = aviso_da_compra(banco, "Compra lançada mais de uma vez");
+            assert!(texto.contains("e depois estornada") && !texto.contains("cancele as que sobraram"), "{texto}");
+        }
+    }
+}
+
+/// O contrário: a marca diz que as peças entraram, e nenhum lançamento as pôs no estoque. O estorno não tira nada.
+#[test]
+fn o_estorno_nao_tira_a_peca_que_nunca_entrou() {
+    let (mut c, _) = loja_com_nota_da_entrega_futura();
+    comandar(&mut c.a, &c.ana, "compra_lancar", "em-a", lancar_so_as_parcelas()).unwrap();
+    let ligar = "UPDATE compra_item SET acao = 'ligar', produto_id = ?1 WHERE id = 'item-000'";
+    c.a.conn.execute(ligar, [&c.pecas[0]]).unwrap();
+    assert_eq!(json!(compras::ficha(&c.a.conn, "nota-1").unwrap())["entraNoEstoque"], false);
+    estornar_a_nota(&mut c.a, &c.ana);
+    assert_eq!(saldos(&c.a, &c), [5_000; 3]);
+}
+
+/// Sem as alterações do lançamento no registro (a junção de duas lojas apaga as dos outros caixas), não dá para saber pelos
+/// movimentos: vale a marca do item, como sempre, e as peças saem.
+#[test]
+fn sem_o_registro_do_lancamento_o_estorno_segue_a_marca() {
+    let mut c = loja_com_nota(3);
+    comandar(&mut c.a, &c.ana, "compra_lancar", "em-a", lancar()).unwrap();
+    assert_eq!(saldos(&c.a, &c), [7_000; 3]);
+    c.a.conn.execute("DELETE FROM alteracao", []).unwrap();
+    assert_eq!(json!(compras::ficha(&c.a.conn, "nota-1").unwrap())["entraNoEstoque"], true);
+    estornar_a_nota(&mut c.a, &c.ana);
+    assert_eq!(saldos(&c.a, &c), [5_000; 3]);
+}
+
+/// Os dois lançaram com as peças. Estornada antes de o gerente acertar o estoque, a compra tira as peças dos dois
+/// lançamentos; depois de ele acertar e tocar em "Entendi", as de um só. A tela diz qual dos dois antes de confirmar.
+#[test]
+fn o_estorno_da_compra_lancada_duas_vezes_acompanha_o_acerto_do_gerente() {
+    for acertou in [false, true] {
+        let mut c = loja_com_nota(3);
+        let mut b = outro_caixa(&c.base, &c.ana, "Caixa B");
+        comandar(&mut c.a, &c.ana, "compra_lancar", "em-a", lancar()).unwrap();
+        comandar(&mut b, &c.bia, "compra_lancar", "em-b", lancar()).unwrap();
+        trocar(&mut [&mut c.a, &mut b]);
+        assert_eq!(saldos(&c.a, &c), [9_000; 3]);
+        if acertou {
+            for p in &c.pecas {
+                estoque::ajustar(&c.a.conn, &c.a.dispositivo, &c.ana, p, "7", "Contagem").unwrap();
+            }
+            let aviso =
+                sync::conflitos(&c.a.conn).unwrap().into_iter().find(|x| x.o_que.starts_with("Compra")).unwrap();
+            sync::resolver_conflito(&c.a.conn, aviso.id, false, &c.ana).unwrap();
+            trocar(&mut [&mut c.a, &mut b]);
+        }
+        let aviso = json!(compras::ficha(&b.conn, "nota-1").unwrap())["avisoEstorno"].to_string();
+        let diz = if acertou { "as peças de um lançamento só" } else { "as peças de todos os lançamentos" };
+        assert!(aviso.contains("Esta compra foi lançada 2 vezes") && aviso.contains(diz), "{aviso}");
+        estornar_a_nota(&mut b, &c.bia);
+        trocar(&mut [&mut c.a, &mut b]);
+        iguais(&c.a, &b, "estornada");
+        for banco in [&c.a, &b] {
+            assert_eq!(saldos(banco, &c), [5_000; 3], "acertou antes: {acertou}");
+        }
+    }
+}
+
 /// O lançamento que parou no meio foi arquivado: aqui a compra não se muda nem se descarta, e quando o resto chega ela
 /// entra lançada, igual nos dois computadores, sem nada esperando para sempre.
 #[test]
@@ -1823,6 +2021,7 @@ fn guardar_o_que_ja_acabou_diz_o_nome_certo_do_trabalho() {
         ("peca", "Abra a peça de novo em Peças."),
         ("pessoa", "Abra o cadastro de novo."),
         ("importacao", "Comece uma importação nova."),
+        ("janelinha", "Abra de novo o que você estava preenchendo."),
         ("encomenda", QUALQUER),
     ] {
         assert_eq!(recusa_do_que_acabou(&b, &u, tipo), fim, "{tipo}");
@@ -1864,9 +2063,8 @@ fn feita_antes(b: &Banco, tabela: &str, atras: i64) {
 #[test]
 fn a_comissao_espera_a_devolucao_que_ainda_chega() {
     for ja_fechada in [false, true] {
-        let mut l = loja(3, "vale");
+        let mut l = loja_com_taxa(3, "vale", Some("5"));
         let (ana, venda) = (l.ana.clone(), l.venda.clone());
-        usuarios::definir_comissao(&l.a.conn, &ana, "5").unwrap();
         feita_antes(&l.a, "venda", if ja_fechada { 9 } else { 1 });
         l.base = registro(&l.a, 0);
         let b0 = outro_caixa(&l.base, &ana, "Caixa B");
@@ -1900,14 +2098,15 @@ fn a_comissao_espera_a_devolucao_que_ainda_chega() {
             if ate < novas.len() {
                 let e = r.expect_err(&onde).to_string();
                 assert!(
-                    e.starts_with("Uma devolução da venda 1, de ") && e.contains("ainda está chegando"),
+                    e.starts_with("Uma devolução da venda 1 · Caixa A, de ") && e.contains("ainda está chegando"),
                     "{onde}: {e}"
                 );
                 assert!(e.contains("Nada foi fechado."), "{onde}: {e}");
                 assert_eq!(contar(&b, "SELECT COUNT(*) FROM comissao_fechamento"), antes, "{onde}");
             } else if ja_fechada {
-                // Só há o desconto neste período.
-                assert!(r.unwrap_err().to_string().contains("negativa"), "{onde}");
+                // Só há o desconto. O saldo segue para o próximo período sem gerar conta.
+                assert!(r.unwrap().is_empty(), "{onde}");
+                assert_eq!(contar(&b, "SELECT valor FROM comissao_fechamento WHERE conta_pagar_id IS NULL"), -450);
             } else {
                 r.unwrap();
                 assert_eq!(contar(&b, "SELECT valor FROM comissao_fechamento"), 450, "{onde}: 5% de R$ 90,00");

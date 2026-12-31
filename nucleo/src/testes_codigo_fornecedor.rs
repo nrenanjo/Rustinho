@@ -152,6 +152,71 @@ impl Loja {
     }
 }
 
+#[test]
+fn r13_lista_da_peca_conserva_busca_antiga_sem_mostrar_a_loja_como_fornecedor() {
+    let mut l = loja_com_vinculo_antigo();
+    let antes = l.ligacoes();
+    crate::config::gravar(&l.s.banco_para_teste().conn, "loja_cnpj", "12ABC34501DE35").unwrap();
+    for busca in ["Conector", "00008373", "25850-0"] {
+        let r = ok(&mut l.s, "produtos_buscar", json!({"texto": busca}));
+        let p = r["itens"].as_array().unwrap().iter().find(|x| x["id"] == l.peca).unwrap();
+        assert_eq!(p["fornecedoresQtd"], 1, "{busca}");
+        assert_eq!(p["codigoFornecedor"], "25850-0");
+        assert!(!p["fornecedorNome"].as_str().unwrap().contains("Patral"));
+        assert!(!p["achou"].as_str().unwrap().contains("Patral"));
+        if busca == "25850-0" {
+            assert!(p["achou"].as_str().unwrap().contains("Ricartti"));
+        }
+    }
+    assert_eq!(l.ligacoes(), antes);
+}
+
+fn loja_com_vinculo_antigo() -> Loja {
+    let mut l = loja("FAB");
+    let c = &l.s.banco_para_teste().conn;
+    c.execute("UPDATE pessoa SET documento='12ABC34501DE35' WHERE id=?1", [&l.patral]).unwrap();
+    l
+}
+
+#[test]
+fn r13_peca_nao_oferece_a_loja_como_fornecedor_e_preserva_vinculos() {
+    let mut l = loja_com_vinculo_antigo();
+    let antes = l.ligacoes();
+    crate::config::gravar(&l.s.banco_para_teste().conn, "loja_cnpj", "12.abc.345/01de-35").unwrap();
+    let f = l.abrir();
+    assert!(Loja::na_ficha(&f, &l.patral).is_empty());
+    assert_eq!(Loja::na_ficha(&f, &l.ricartti).len(), 1);
+    let r = l.salvar(&f, &[]);
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(l.ligacoes(), antes);
+    crate::config::gravar(&l.s.banco_para_teste().conn, "loja_cnpj", "11.222.333/0001-81").unwrap();
+    assert_eq!(Loja::na_ficha(&l.abrir(), &l.patral).len(), 1);
+}
+
+#[test]
+fn r13_ficha_ja_aberta_nao_muda_codigo_do_fornecedor_da_propria_loja() {
+    let mut l = loja_com_vinculo_antigo();
+    let f = l.abrir();
+    let antes = l.ligacoes();
+    let id = l.patral.clone();
+    crate::config::gravar(&l.s.banco_para_teste().conn, "loja_cnpj", "12ABC34501DE35").unwrap();
+    let r = l.salvar(&f, &[(&id, "00008373", "XX-99")]);
+    assert_eq!(r["ok"], false, "{r}");
+    assert!(r["erro"].as_str().unwrap().contains("loja"), "{r}");
+    assert_eq!(l.ligacoes(), antes);
+}
+
+#[test]
+fn r13_nao_grava_outro_vinculo_com_a_propria_loja() {
+    let mut l = loja_com_vinculo_antigo();
+    let antes = l.ligacoes();
+    let c = &l.s.banco_para_teste().conn;
+    crate::config::gravar(c, "loja_cnpj", "12ABC34501DE35").unwrap();
+    let erro = vincular_fornecedor(c, &l.patral, "XX-98", &l.peca, 1000, JaLigado::Manter).unwrap_err();
+    assert!(erro.to_string().contains("loja"));
+    assert_eq!(l.ligacoes(), antes);
+}
+
 /// 1, 2 e 5 do pedido: editar no próprio campo, salvar, abrir de novo, editar outra vez. O código fica com o mesmo
 /// fornecedor e o mesmo fator, com os zeros à esquerda, e o "Código original / fabricante" não muda.
 #[test]
