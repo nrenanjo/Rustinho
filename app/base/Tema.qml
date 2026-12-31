@@ -110,7 +110,6 @@ QtObject {
     readonly property color claro: sobreAcao
     // Vermelho sobre a linha escolhida.
     readonly property color vermelhoSobre: tintaAtual
-    readonly property color rosaSobre: paleta.selecao
     // Texto de exemplo nos campos: 4,5:1 também no campo cinza de só leitura (#E6E1E8) (BUG-20261208-L5CO).
     readonly property color dica: tintaSuave
     readonly property color cartaoDestaque: destaqueInicio
@@ -124,14 +123,14 @@ QtObject {
     readonly property color bordaAtencao: atencao
     readonly property color critico: selecao
     readonly property color bordaCritico: erro
-    readonly property color informativo: zebra
-    readonly property color bordaInformativo: paleta.info
 
     // Botão secundário (normal, mouse em cima, apertado) e o texto dele.
     readonly property color botao: zebra
     readonly property color botaoSobre: cabecalhoInicio
     readonly property color botaoBaixo: selecao
     readonly property color cartaoEscolha: cartaoDestaque
+    // Sob o ponteiro ou apertada, a opção se distingue do repouso e do fundo da janelinha.
+    readonly property color cartaoEscolhaSobre: paleta.cartaoEscolhaSobre
     readonly property color tintaBotao: tinta
     // Botão principal (magenta, a cor da identidade, nos três temas) com
     // mouse em cima e apertado, e o texto dele.
@@ -144,6 +143,8 @@ QtObject {
 
     // Linha escolhida numa lista (magenta nos três temas) e o texto.
     readonly property color atual: principal
+    readonly property color atualSobre: paleta.atualSobre
+    readonly property color atualBaixo: paleta.atualBaixo
     readonly property color tintaAtual: sobrePrincipal
     // Selo (chip) dentro da linha escolhida: um véu escuro deixa o texto
     // branco legível sobre o magenta.
@@ -162,7 +163,6 @@ QtObject {
     readonly property color buscaTexto: paleta.iconeBusca
     readonly property color buscaDica: paleta.dicaBusca
     readonly property color buscaIcone: buscaTexto
-    readonly property color buscaFio: "#FFF2FD"
     // O halo: a luz magenta da referência (mais viva que o contorno), até
     // buscaAlcance px do contorno. Na tela estreita (celular), o halo cabe na
     // margem da tela (Tema.margem), para não ser cortado na borda.
@@ -182,9 +182,6 @@ QtObject {
         return Math.min(1, luz) * fim
     }
     // Pílula do olho ("Mostrar valores") e do tema (sol, lua, planeta).
-    readonly property color pilulaClara: cabecalhoInicio
-    readonly property color pilulaClaraSobre: selecao
-    readonly property color seletorFundo: cabecalhoInicio
     readonly property color seletorAtivo: principal
     // Campo só de leitura.
     readonly property color campoFixo: zebra
@@ -212,19 +209,13 @@ QtObject {
     function vidroNo(sup) { return _vidro(sup, 0.16, 0.10) }
     function vidroSobreNo(sup) { return _vidro(sup, 0.26, 0.17) }
     function vidroBaixoNo(sup) { return _vidro(sup, 0.34, 0.24) }
-    function vidroBordaNo(sup) { return _vidro(sup, 0.42, 0.32) }
     function vidroBrilhoNo(sup) { return _vidroEscuro(sup) ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(1, 1, 1, 0.55) }
 
     // ---- Planeta Roxo: as faixas das listas e o texto claro ----
     readonly property color roxoFaixaClara: pergaminho
     readonly property color roxoFaixaEscura: azul
-    readonly property color roxoTintaClara: paletaNoturna.tintaClara
-    readonly property color roxoTintaSuaveClara: paletaNoturna.tintaSuave
-    readonly property color roxoApagadoClaro: paletaNoturna.contornoCampo
     readonly property color roxoVermelhoClaro: paletaNoturna.erro
     readonly property color roxoVerdeClaro: paletaNoturna.certo
-    readonly property color roxoAzulClaro: paletaNoturna.acao
-    readonly property color roxoDouradoClaro: paletaNoturna.atencao
 
     // Branco por cima da faixa (deixa mais claro): no escuro, bem mais leve.
     function vela(a) { return superficie(Qt.rgba(1, 1, 1, escuro ? a * 0.16 : a), fundo) }
@@ -242,6 +233,8 @@ QtObject {
     // de 20% no alto a 27% embaixo, e de 28% a 38% sobre o branco.
     readonly property color corSombra: escuro ? "#000000" : roxo ? "#7A1E46" : "#3A1446"
     readonly property var sombraLeve: ({nome: "leve", desce: 2, desfoque: 8, dentro: 20, forca: escuro ? 0.57 : 0.14})
+    // Na grade as sombras se encontram. Mesma imagem e direção do botão, com menos tinta.
+    readonly property var sombraEscolha: Object.assign({}, sombraLeve, {forca: escuro ? 0.22 : 0.055})
     readonly property var sombraCartao: ({nome: "cartao", desce: 6, desfoque: 22, dentro: 30, forca: escuro ? 0.63 : 0.17})
     readonly property var sombraDestaque: ({nome: "destaque", desce: 1, desfoque: 12, dentro: 30, forca: 0.5})
     readonly property var sombraDestaqueNoBranco: ({nome: "destaque", desce: 1, desfoque: 12, dentro: 30, forca: 0.72})
@@ -267,11 +260,22 @@ QtObject {
         return comporSobre(cor, base === undefined ? fundo : base)
     }
     function comporSobre(cor, base) { return paletas.comporSobre(cor, base) }
-    function tintaNo(sup, preferida) { return paletas.tintaNo(modo.replace("_", "-"), superficie(sup), preferida) }
-    function tintaSuaveNo(sup) {
-        return tintaNo(sup, (escura(sup) ? paletaNoturna : paletaDiurna).tintaSuave)
+    // O preto do vão que parte a tela, o mesmo em todos os temas. O texto solto nele, fora de pílula, cartão ou campo, é branco,
+    // também o rótulo e a explicação, que nas outras superfícies são mais suaves (dono, 30/12/2026).
+    readonly property color abismo: "#000000"
+    readonly property color tintaDoAbismo: "#FFFFFF"
+    function noAbismo(sup) { return Qt.colorEqual(sup, abismo) }
+    function tintaNo(sup, preferida) {
+        return noAbismo(sup) && preferida === undefined ? tintaDoAbismo : paletas.tintaNo(modo.replace("_", "-"), superficie(sup), preferida)
     }
+    function tintaSuaveNo(sup) {
+        return noAbismo(sup) ? tintaDoAbismo : tintaNo(sup, (escura(sup) ? paletaNoturna : paletaDiurna).tintaSuave)
+    }
+    // O que está desligado: no abismo, o branco mais fraco, para não parecer ligado.
+    function desligadoNo(sup) { return noAbismo(sup) ? Qt.alpha(tintaDoAbismo, 0.6) : apagadoNo(sup) }
     function apagadoNo(sup) {
+        if (noAbismo(sup))
+            return tintaDoAbismo
         const cor = escura(sup) ? paletaNoturna.contornoCampo : paletaDiurna.contornoCampo
         const a = luminancia(cor) + 0.05, b = luminancia(sup) + 0.05
         return Math.max(a, b) / Math.min(a, b) >= 4.5 ? cor : tintaSuaveNo(sup)
@@ -294,7 +298,6 @@ QtObject {
     function apagadoDaFaixa(par) { return apagadoNo(faixa(par)) }
     function vermelhoDaFaixa(par) { return vermelhoNo(faixa(par)) }
     function verdeEscuroDaFaixa(par) { return verdeEscuroNo(faixa(par)) }
-    function azulEscuroDaFaixa(par) { return azulEscuroNo(faixa(par)) }
     function douradoDaFaixa(par) { return douradoNo(faixa(par)) }
 
     // ---- Seta de retorno (V-2 e V-4, 0.9.18; componente Seta.qml) ----
@@ -313,6 +316,13 @@ QtObject {
     function escapar(t) {
         return String(t === undefined || t === null ? "" : t)
             .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    }
+
+    // O balãozinho do Qt adivinha o formato: com "<" ele leria o texto como página, e com o `escapar` puro mostraria "&amp;"
+    // no lugar do "&". Só o que tem "<" vai escapado, já como página.
+    function dicaSegura(t) {
+        const s = String(t === undefined || t === null ? "" : t)
+        return /<|&lt;/.test(s) ? "<html>" + escapar(s).replace(/\n/g, "<br>") + "</html>" : s
     }
 
     // CPF/CNPJ escondido, mantendo o formato ("•••.•••.•••-••").
@@ -367,6 +377,9 @@ QtObject {
     // até a última tela mudar.
     component Medidas: QtObject {
         readonly property int margem: raizDoTema.estreito ? 14 : raizDoTema.largura < 1100 ? 32 : 56
+        // Onde começa o alto da tela: um só para todas, para a seta não sair do lugar de uma tela para a outra (D-V1).
+        // Na janela curta todas sobem juntas: sobra lugar para a lista.
+        readonly property real topo: raizDoTema.altura < linhaDupla * 9 ? raizDoTema.e2 : raizDoTema.medio ? raizDoTema.raioCartao : raizDoTema.e6 + raizDoTema.e1
         readonly property int entreCartoes: 18
         readonly property int entreNumeros: 14
         readonly property int raioNumero: 20

@@ -18,7 +18,8 @@
 //! | outros/ | adulterada, evento de cancelamento, arquivo que não é XML | 3 ignorados |
 //!
 //! Esperado: 15 arquivos, 11 notas (6 da loja, 5 de fornecedor), 3 ignorados;
-//! 2 clientes novos, 2 fornecedores novos; 6 peças da loja (1001 a 1004 e as
+//! 2 clientes novos, 2 fornecedores novos. A NFC-e 12, sem destinatário, fica
+//! de fora até a escolha expressa. Com ela, 6 peças da loja (1001 a 1004 e as
 //! duas correias do código 1005, separadas e sem esse código, que fica como
 //! código antigo das duas; a 1002 escrita de outro jeito é a mesma peça) e 5
 //! de fornecedor (as duas correias do F1-200, sem ligar o código a nenhuma,
@@ -90,8 +91,15 @@ fn t7_1_importar_a_copia_confere_os_totais_e_nao_mexe_na_origem() {
     let foto_antes = foto_do_negocio(&l.conexao());
     let pasta = copia.display().to_string();
 
-    // Prévia: a conta à mão.
-    let p = l.ok("importar_previa", json!({ "arquivos": [pasta] }));
+    // COM-12. A palheta 1004 vem só da NFC-e 12, sem identificação do cliente.
+    let inicial = l.ok("importar_previa", json!({ "arquivos": [pasta] }));
+    assert_eq!(inicial["notasOutroDestinatario"], 1);
+    assert_eq!(inicial["pecasLojaNovas"], 5);
+    assert_eq!(inicial["comprasNovas"], 4);
+    let opcoes = json!({ "arquivos": [pasta], "clientes": true, "fornecedores": true,
+                         "pecasLoja": true, "pecasFornecedor": true, "incluirOutroDestinatario": true });
+    let p = l.ok("importar_previa", opcoes.clone());
+    assert_ne!(p["carimbo"], inicial["carimbo"]);
     let n = |k: &str| p[k].as_i64().unwrap_or_else(|| panic!("{k}: {p}"));
     assert_eq!(
         (n("arquivos"), n("notas"), n("notasLoja"), n("notasFornecedor"), n("ignorados")),
@@ -106,10 +114,9 @@ fn t7_1_importar_a_copia_confere_os_totais_e_nao_mexe_na_origem() {
     // A prévia não grava nada.
     assert!(diferencas(&foto_antes, &foto_do_negocio(&l.conexao())).is_empty(), "a prévia gravou algo");
 
-    let r = l.ok(
-        "importar_cadastros",
-        json!({ "arquivos": [pasta], "clientes": true, "fornecedores": true, "pecasLoja": true, "pecasFornecedor": true }),
-    );
+    let mut pedido = opcoes.clone();
+    pedido["carimbo"] = p["carimbo"].clone();
+    let r = l.ok("importar_cadastros", pedido);
     assert_eq!(r, json!({ "clientes": 2, "fornecedores": 2, "pecas": 11, "codigosLigados": 1 }), "{r}");
 
     // Os cadastros, um por um.
@@ -188,7 +195,7 @@ fn t7_1_importar_a_copia_confere_os_totais_e_nao_mexe_na_origem() {
     drop(c);
 
     // De novo: nada novo (nada é cadastrado duas vezes).
-    let p2 = l.ok("importar_previa", json!({ "arquivos": [pasta] }));
+    let p2 = l.ok("importar_previa", opcoes.clone());
     assert_eq!(
         (
             p2["clientesNovos"].as_i64(),
@@ -203,10 +210,9 @@ fn t7_1_importar_a_copia_confere_os_totais_e_nao_mexe_na_origem() {
         (p2["clientesJa"].as_i64(), p2["fornecedoresJa"].as_i64(), p2["pecasJa"].as_i64()),
         (Some(2), Some(2), Some(12))
     );
-    let r2 = l.ok(
-        "importar_cadastros",
-        json!({ "arquivos": [pasta], "clientes": true, "fornecedores": true, "pecasLoja": true, "pecasFornecedor": true }),
-    );
+    let mut repeticao = opcoes;
+    repeticao["carimbo"] = p2["carimbo"].clone();
+    let r2 = l.ok("importar_cadastros", repeticao);
     assert_eq!(r2, json!({ "clientes": 0, "fornecedores": 0, "pecas": 0, "codigosLigados": 0 }), "{r2}");
 
     // A origem está intacta: os mesmos arquivos, com o mesmo conteúdo e a mesma data.

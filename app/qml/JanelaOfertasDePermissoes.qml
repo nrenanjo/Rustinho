@@ -103,7 +103,7 @@ Painel {
                 text: janelaOfertas.oferta ? (janelaOfertas.oferta.nome || "Outro gerente") + " quer deixar para você "
                                              + janelaOfertas.quantas(janelaOfertas.oferta.quantas) + "." : ""
                 textFormat: Text.PlainText
-                color: Tema.tinta
+                color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
                 wrapMode: Text.WordWrap
                 Layout.fillWidth: true

@@ -15,14 +15,13 @@ import rustinho
 FocusScope {
     id: tela
     objectName: "telaPendenciasXml"
-    readonly property var janela: ApplicationWindow.window
-    readonly property string nomeNaNavegacao: "Pendências de identificação"
+    readonly property var daLoja: ServicosDaTela.estado
+    readonly property string nomeNaNavegacao: "Assistente de XML"
     focus: true
 
-    // Quem abre: a nota (o selo e a compra), o fornecedor, um lote para ver (os avisos do Início) e o trabalho
+    // Quem abre: a nota (o selo e a compra), um lote para ver (os avisos do Início) e o trabalho
     // guardado (o "Continuar" do Início).
     property string chaveNfe: ""
-    property string fornecedorDocumento: ""
     property string verLote: ""
     property var rascunhoRecuperado: null
     property string trabalhoDesativadoId: ""
@@ -38,7 +37,7 @@ FocusScope {
     property var tri: null
     property var dic: ({})
     property var nomesFornecedor: ({})
-    property string filtroFornecedor: fornecedorDocumento
+    property string filtroFornecedor: ""
     property var certezasLote: null
     property string avisoRestaurado: ""
 
@@ -97,6 +96,7 @@ FocusScope {
         gtin_ambiguo: ["O código de barras está em mais de uma peça", "qual delas?"],
         codigo_ambiguo: ["O código do fornecedor é o código original de mais de uma peça", "qual delas?"],
         codigo_original: ["O código do fornecedor é o código original de uma peça", "é ela?"],
+        descricao_repetida_na_nota: ["Outra linha da nota tem a mesma descrição e outro código", "é a mesma peça?"],
         codigo_repetido: ["O fornecedor usou o mesmo código em peças diferentes", "qual é esta?"],
         codigo_de_outra_peca: ["O código já é de outra peça da loja", "é a mesma?"],
         peca_pelo_gtin: ["O código de barras achou uma peça", "é ela?"],
@@ -359,6 +359,7 @@ FocusScope {
     property var descartes: ({})
     property var ligacoes: ({})
     property var problemasServidor: ({})
+    property var paresServidor: []
     property var problemasLocais: ({})
     property int versao: 0
     property int inicioJanela: 0
@@ -385,7 +386,7 @@ FocusScope {
     property string loteAberto: ""
     property var itensDoLote: []
     property var textoDoLote: ({})
-    property bool variosCaixas: false
+
 
     property bool verPrecoAberto: false
     property var listaPrecoAberto: []
@@ -424,7 +425,13 @@ FocusScope {
     function dinheiro(v) {
         if (v === undefined || v === null || String(v) === "")
             return ""
-        return Tema.oculto ? "R$ •••" : "R$ " + String(v).replace(".", ",")
+        const texto = String(v)
+        return Tema.oculto ? "R$ •••" : "R$ " + (texto.includes(",") ? texto : texto.replace(".", ","))
+    }
+    function temCusto(v) {
+        // O núcleo já escreve em reais, inclusive com o ponto dos milhares.
+        const texto = String(v || "")
+        return Number(texto.includes(",") ? texto.replace(/\./g, "").replace(",", ".") : texto) > 0
     }
     function compacto(t) { return String(t || "").toLowerCase().replace(/[^0-9a-zà-ú]/g, "") }
     function filtro() {
@@ -447,12 +454,6 @@ FocusScope {
         const d = p.descricao || (infoNovas[id] ? infoNovas[id].noXml : "") || ""
         const cod = p.codigoFornecedor || ""
         return d + (cod !== "" ? "  ·  cód. " + cod : "")
-    }
-    // ESCP (T024c da Beta): a busca abre com a primeira palavra da descrição (com mais de 2 letras), como na compra;
-    // com a descrição inteira da nota, a lista quase sempre vinha vazia.
-    function primeiraPalavra(texto) {
-        const p = String(texto || "").split(" ").filter(x => x.length > 2)
-        return p.length > 0 ? p[0].toLowerCase() : ""
     }
     function lembrarNomes(lista) {
         const nf = Object.assign({}, nomesFornecedor)
@@ -484,30 +485,42 @@ FocusScope {
         console.warn("Rustinho: pendências de identificação: " + (r && r.erro ? r.erro : "sem resposta"))
         refazer = depois
         estado = "falha"
+        if (conferindoDeLonge)
+            ServicosDaTela.avisar("Não deu para conferir os cadastros agora. Volte às pendências e tente de novo.", "erro")
+        conferindoDeLonge = false
         Qt.callLater(focarInicio)
     }
     // Trabalho parado (04 §3.5): a frase com o botão fica na tela até conferir de novo, e o aviso diz o mesmo.
     readonly property string fraseVelha: "Os cadastros mudaram desde a conferência."
+    // Conferido, por onde for, o aviso perde o sentido. A tela que fecha também o leva: a próxima já abre conferida.
+    readonly property bool velha: estado === "velha"
+    onVelhaChanged: if (!velha) ServicosDaTela.retirarAviso("cadastros_mudaram")
     function mudaramOsCadastros() {
         estado = "velha"
         ServicosDaTela.avisar(fraseVelha, "acao", {botao: "Conferir de novo", acao: () => conferirDeNovo(),
                                                    assunto: "cadastros_mudaram", parado: true})
         Qt.callLater(focarInicio)
     }
-    // O aviso fica parado, e o botão dele pode ser apertado depois de a pessoa já ter conferido pela frase da tela.
+    // O botão do aviso pode ser apertado com outra tela em cima desta: aí é outro aviso que diz que deu certo.
+    property bool conferindoDeLonge: false
     function conferirDeNovo() {
-        if (!telaSaiu && estado === "velha")
-            carregar(pagina)
+        if (telaSaiu || !velha)
+            return
+        conferindoDeLonge = !visible
+        carregar(pagina)
     }
     function contagem() { return tri ? tri.contagem : { certezas: 0, novas: 0, escolhas: 0, gerente: 0 } }
     function restantes() { const c = contagem(); return c.novas + c.escolhas + c.gerente }
     function resolvidas() { return Math.max(0, totalInicial - restantes()) }
+    function quantasDeOutros() {
+        const meu = chaveDoc(filtroFornecedor)
+        return Object.keys(dic).filter(id => chaveDoc(dic[id].fornecedorDocumento) !== meu).length
+    }
 
     // ------------------------------------------------------------------ o trabalho guardado (D6)
 
     RascunhoDaTela {
         id: rascunho
-        janela: tela.janela
         tipo: "pendencias_xml"
         ondeDescarta: "pendências de identificação"
         desativadoId: tela.trabalhoDesativadoId
@@ -532,6 +545,9 @@ FocusScope {
             }
         }
         temOQueGuardar: function () {
+            // Tudo resolvido: não há o que retomar. Sem isto, o "Guardado às" aparecia por cima do Fim.
+            if (tela.tri && tela.trabalhoAcabou())
+                return false
             return Object.keys(tela.desmarcadas).length + Object.keys(tela.nomes).filter(tela.nomeMudado).length
                    + Object.keys(tela.descartes).length + Object.keys(tela.ligacoes).length + Object.keys(tela.marcasDeAntes).length
                    + Object.keys(tela.pulados).length + Object.keys(tela.emAndamento).length + tela.associadas + tela.cadastradas + tela.escolhidas
@@ -540,6 +556,7 @@ FocusScope {
         chaveOperacao: function () { return "" }
         Component.onCompleted: espera.interval = 2000
     }
+    AvisoDaEdicao { id: avisoDaEdicao; trabalho: rascunho }
     // Quem confere nome por nome, sem mudar nenhum, também trabalhou: o lugar em que parou volta com ele.
     function lugarNasNovas() {
         return (soOlhar ? 1 : 0) + Object.keys(quantas).length + Math.max(0, linhasDoFiltro.indexOf(linhaNovas))
@@ -612,6 +629,8 @@ FocusScope {
         const hora = String((rec.resumo && rec.resumo.atualizadoTexto) || "").match(/(\d{1,2}:\d{2})(?!.*\d{1,2}:\d{2})/)
         avisoRestaurado = "Você tinha um trabalho em andamento aqui" + (hora ? ", guardado às " + hora[1] : "")
                           + ". Ele continua de onde parou."
+        if (ServicosDaTela.abismoServe)
+            ServicosDaTela.avisar(avisoRestaurado, "info")
         return e.pagina || "triagem"
     }
 
@@ -635,7 +654,7 @@ FocusScope {
             atualizarTotais(t0)
             lembrarNomes(antes.dados)
             let feito = null
-            janela.chamarGerente("xml_lote_aplicar", { tipo: "certezas", filtro: filtro(), desmarcadas: [],
+            ServicosDaTela.chamarGerente("xml_lote_aplicar", { tipo: "certezas", filtro: filtro(), desmarcadas: [],
                                                       impressao: t0.impressao }, rc => { feito = rc }, Api.novaChave())
             if (feito && feito.ok) {
                 associadas += feito.dados.ligadas + feito.dados.irmas
@@ -667,10 +686,10 @@ FocusScope {
         lerNovasPorFornecedor(r.dados.porFornecedor)
         totalInicial = Math.max(totalInicial, restantes())
 
-        if (!carregarNovas())
+        if (!carregarNovas(l.dados))
             return
         carregarCertezas()
-        variosCaixas = (() => { const s = Api.chamar("sync_ler"); return s.ok && s.dados && (s.dados.pares || []).length > 0 })()
+
         acabouDeGravar = false
         estado = tri.itens.length === 0 && !certezasLote ? "vazio" : "pronto"
         if (trabalhoAcabou() && rascunho.rascunhoId !== "")
@@ -688,6 +707,9 @@ FocusScope {
         irPara(paginaDepois, true)
         recalcularProblemas()
         versao++
+        if (conferindoDeLonge)
+            ServicosDaTela.avisar("Cadastros conferidos. Volte às pendências para continuar.", "ok")
+        conferindoDeLonge = false
     }
     // Com um fornecedor escolhido, a triagem só traz ele: os outros ficam como na última leitura de todos. Quem já abre com um
     // escolhido pede os outros uma vez.
@@ -703,7 +725,27 @@ FocusScope {
         }
         novasPorFornecedor = Object.assign(todos, lidos)
     }
-    function carregarNovas() {
+    // T040. Ao restringir a lista a um fornecedor, a triagem e a lista já foram
+    // relidas. A lista e as páginas seguem criado_em DESC, id ASC. Só os dados
+    // derivados da descrição idêntica podem voltar sem pedir as páginas de novo.
+    function propostasJaLidas(lista) {
+        if (!lista || !filtroFornecedor || !ordemNovas.length || !tri?.contagem?.novas)
+            return null
+        const novas = new Set(tri.itens.filter(it => it.destino === "nova").map(it => it.pendenciaId))
+        const anteriores = infoNovas, ordem = [], info = {}
+        for (const p of lista) {
+            if (!novas.has(p.id))
+                continue
+            const it = anteriores[p.id]
+            if (!it || it.noXml !== p.descricao)
+                return null
+            ordem.push(p.id)
+            info[p.id] = {pendenciaId: p.id, noXml: p.descricao, nomeProposto: it.nomeProposto,
+                          codigoOriginal: it.codigoOriginal, valeConferir: it.valeConferir}
+        }
+        return ordem.length === tri.contagem.novas ? {ordem, info} : null
+    }
+    function lerPaginasNovas() {
         const ordem = []
         const info = {}
         let depois = null
@@ -722,7 +764,47 @@ FocusScope {
             if (!depois)
                 break
         }
-        ordemNovas = ordem
+        return {ordem, info}
+    }
+    // 025: a peça do cadastro que o Laya acha igual ao item (null: nenhuma). Pergunta-se só das linhas que aparecem, uma por
+    // vez, e a última a aparecer passa na frente.
+    property var doLaya: ({})
+    property var filaDoLaya: []
+    property string perguntaDoLaya: ""
+    LayaNaBusca { id: laya }
+    function esquecerDoLaya() {
+        laya.largar()
+        doLaya = {}
+        filaDoLaya = []
+        perguntaDoLaya = ""
+    }
+    function pedirAoLaya(id) {
+        if (id === "" || id === perguntaDoLaya || doLaya[id] !== undefined || !infoNovas[id])
+            return
+        filaDoLaya = filaDoLaya.filter(x => x !== id).slice(-40).concat(id)
+        perguntarAoLaya()
+    }
+    function perguntarAoLaya() {
+        if (perguntaDoLaya !== "" || filaDoLaya.length === 0)
+            return
+        const id = filaDoLaya[filaDoLaya.length - 1]
+        filaDoLaya = filaDoLaya.slice(0, -1)
+        perguntaDoLaya = id
+        laya.sugerir(id, r => {
+            perguntaDoLaya = ""
+            const achada = {}
+            achada[id] = r.sugestoes[0] || null
+            doLaya = Object.assign({}, doLaya, achada)
+            perguntarAoLaya()
+        })
+    }
+    function carregarNovas(lista) {
+        const resultado = propostasJaLidas(lista) || lerPaginasNovas()
+        if (!resultado)
+            return false
+        const info = resultado.info
+        ordemNovas = resultado.ordem
+        esquecerDoLaya()
         infoNovas = info
         // A sobra de uma linha que já não existe (outra pessoa resolveu) sai das decisões. Uma linha só fora do
         // filtro de fornecedor continua pendente (está no `dic`): a decisão dela fica guardada para quando o
@@ -740,7 +822,14 @@ FocusScope {
                 antes[k] = ficaram
         }
         marcasDeAntes = antes
-        problemasServidor = {}
+        // Fora do filtro, a linha só volta à triagem quando o filtro muda.
+        // Nessa hora conferir a impressão D4 antes de reaproveitar o aviso.
+        if (paresServidor.length || Object.keys(problemasServidor).length) {
+            const impressoes = new Map(tri.itens.map(it => [it.pendenciaId, it.impressao]))
+            const igual = (id, imp) => fica(id) && (!impressoes.has(id) || impressoes.get(id) === imp)
+            problemasServidor = soAsQue(problemasServidor, id => igual(id, problemasServidor[id].impressao))
+            paresServidor = paresServidor.filter(par => par.ids.every((id, i) => igual(id, par.impressoes[i])))
+        }
         soOlhar = soOlhar && valeConferir() > 0
         montarJanela(linhasDoFiltro.indexOf(linhaNovas) - tamanhoJanela / 2)
         return true
@@ -873,11 +962,11 @@ FocusScope {
     function sairDoAssistente() {
         guardarAgora()
         if (rascunho.falhou)
-            janela.confirmar("Alterações não guardadas",
+            ServicosDaTela.confirmar("Alterações não guardadas",
                 "Se sair agora, as últimas alterações serão perdidas.",
-                "Sair sem guardar", () => janela.voltar(), "perigo")
+                "Sair sem guardar", () => ServicosDaTela.voltar(), "perigo")
         else
-            janela.voltar()
+            ServicosDaTela.voltar()
     }
     function aoEsc(daSeta) {
         if (painelAcoes.opened || painelGrupo.opened || escolherPeca.opened)
@@ -902,7 +991,7 @@ FocusScope {
         sairDoAssistente()
         return true
     }
-    // As escolhas pelo teclado: 1, 2 e 3 marcam; o Enter avança. Pelo Keys da tela (e não por Shortcut), para o
+    // As escolhas pelo teclado: 1 a 9 marcam; o Enter avança. Pelo Keys da tela (e não por Shortcut), para o
     // Enter num botão focado continuar sendo o clique dele e o número digitado na busca não marcar opção.
     Keys.onPressed: event => {
         if (pagina !== "escolhas" || estado !== "pronto" || event.modifiers & (Qt.ControlModifier | Qt.AltModifier))
@@ -940,6 +1029,8 @@ FocusScope {
     }
     Component.onDestruction: {
         telaSaiu = true
+        if (velha)
+            ServicosDaTela.retirarAviso("cadastros_mudaram")
         if (rascunho.espera.running)
             rascunho.guardar(false)
     }
@@ -1232,17 +1323,31 @@ FocusScope {
             const k = meu !== undefined ? compacto(n) : prontos[id] || (prontos[id] = compacto(n))
             const outro = porNome[k]
             if (outro !== undefined)
-                p[id] = p[outro] = "Esta linha e a de " + n + " parecem a mesma peça. Desmarque uma ou escolha 'Já existe'."
+                p[id] = p[outro] = avisoDoPar(n)
             else
                 porNome[k] = id
         }
+        // D29. Mesmo com nomes novos, as duas origens podem ser iguais.
+        // Guardar os ids para que desmarcar qualquer lado libere o outro.
+        for (const par of paresServidor) {
+            const a = par.ids[0], b = par.ids[1]
+            if (!info[a] || !info[b] || fora[a] || fora[b] || desc[a] || desc[b] || lig[a] || lig[b])
+                continue
+            if (!p[a])
+                p[a] = avisoDoPar(nomeDe(b))
+            if (!p[b])
+                p[b] = avisoDoPar(nomeDe(a))
+        }
         problemasLocais = p
+    }
+    function avisoDoPar(nome) {
+        return "Esta linha e a de " + nome.trim() + " parecem a mesma peça. Desmarque uma ou escolha 'Já existe'."
     }
     function problemaDe(id) {
         void versao
-        if (desmarcadas[id])
+        if (desmarcadas[id] || descartes[id])
             return ""
-        return problemasServidor[id] || problemasLocais[id] || ""
+        return problemasServidor[id]?.texto || problemasLocais[id] || ""
     }
     function contagemNovas() {
         void versao
@@ -1261,7 +1366,7 @@ FocusScope {
                 desc++
             else if (ligar[id])
                 lig++
-            if (doNucleo[id] || daqui[id]) {
+            if (!descartar[id] && (doNucleo[id] || daqui[id])) {
                 problemas++
                 if (primeiro < 0)
                     primeiro = i
@@ -1329,7 +1434,7 @@ FocusScope {
         estado = "gravando"
         textoGravando = n === 0 ? "Gravando as decisões…" : pl(n, "Cadastrando 1 peça…", "Cadastrando " + n + " peças…")
         const chave = chaveNovas
-        janela.chamarGerenteDemorado("xml_lote_aplicar", pedido, textoGravando, r => {
+        ServicosDaTela.chamarGerenteDemorado("xml_lote_aplicar", pedido, textoGravando, r => {
             // T039 M1: na falha do sistema a chave fica, e o "Tentar de novo" é reconhecido como o mesmo pedido (I-3).
             if (r.ok || !falhaDoSistema(r))
                 chaveNovas = Api.novaChave()
@@ -1356,10 +1461,25 @@ FocusScope {
     }
     function tratarErroDoLote(r, repetir) {
         const campo = String(r.campo || "")
+        if (campo.indexOf("linhas:") === 0) {
+            if (pagina !== "novas") {
+                erroEscolha = r.erro
+                return
+            }
+            const par = JSON.parse(campo.slice(7))
+            if (!infoNovas[par[0]] || !infoNovas[par[1]])
+                return mudaramOsCadastros()
+            const impressoes = par.map(id => tri.itens.find(it => it.pendenciaId === id)?.impressao)
+            paresServidor.push({ids: par, impressoes: impressoes})
+            recalcularProblemas()
+            versao++
+            irALinha(par[0], "nome")
+            return
+        }
         if (campo.indexOf("linha:") === 0) {
             const id = campo.slice(6)
             if (pagina === "novas") {
-                problemasServidor[id] = r.erro
+                problemasServidor[id] = {texto: r.erro, impressao: tri.itens.find(it => it.pendenciaId === id)?.impressao}
                 versao++
                 irALinha(id, "nome")
             } else {
@@ -1376,7 +1496,7 @@ FocusScope {
         if (pagina === "escolhas")
             erroEscolha = r.erro
         else
-            janela.avisar(r.erro, "erro")
+            ServicosDaTela.avisar(r.erro, "erro")
     }
 
     // ------------------------------------------------------------------ Escolhas
@@ -1464,8 +1584,8 @@ FocusScope {
     readonly property string pecaQueSumiu: "A peça que você escolheu não existe mais. Escolha de novo."
     function pergunta(motivo, juntada) {
         switch (motivo) {
-        case "possivel_duplicata_descricao": return "Já existe uma peça com a mesma descrição. É a mesma?"
-        case "gtin_ambiguo": return "Este código de barras está em mais de uma peça. Qual é esta?"
+        case "possivel_duplicata_descricao": return "Essa descrição já aparece no cadastro. Qual é a peça?"
+        case "gtin_ambiguo": return "O código de barras se repete. Qual é a peça?"
         case "fornecedor_ambiguo": return "O código do fornecedor está ligado a mais de uma peça. Qual delas?"
         case "codigo_ambiguo": return "O código do fornecedor bate com o código original de mais de uma peça. Qual é?"
         case "codigo_original": return "O código do fornecedor bate com o código original desta peça. É ela?"
@@ -1501,11 +1621,17 @@ FocusScope {
         const umaPorCandidata = texto => cand.map(c => Object.assign(ligarEm(c, texto(c)), { titulo: c.codigo + " · " + c.nome }))
         switch (it.motivo) {
         case "possivel_duplicata_descricao":
+            if (cand.length > 1)
+                return umaPorCandidata(c => "Ligar este item à peça " + c.codigo + ".")
+                       .concat([nova("É outra peça", "Cadastra uma peça nova com os dados do XML."), fora])
             return [c0 ? Object.assign(ligarEm(c0, "O código " + cf + " deste fornecedor passa a apontar para a peça " + c0.codigo + ". Nada é duplicado."), { titulo: "É a mesma peça" })
                        : busca("É a mesma peça"),
                     nova("É outra peça", "Cadastra uma peça nova com os dados do XML. Use um nome diferente, para as duas não se confundirem na busca."),
                     fora]
         case "gtin_ambiguo":
+            if (!c0)
+                return [busca("Escolher a peça", "Liga este item à peça sem guardar o código de barras repetido."),
+                        nova("Cadastrar como nova", "Cadastra sem o código de barras repetido."), fora]
             return umaPorCandidata(c => "Este item passa a apontar para a peça " + c.codigo + ".")
                    .concat([nova("Nenhuma: é peça nova", "Cadastra com os dados do XML. O código de barras não é ligado, porque já está em outras peças.")])
         case "fornecedor_ambiguo":
@@ -1571,6 +1697,13 @@ FocusScope {
                     fora]
         }
     }
+    function teclas(n) {
+        if (n === 3)
+            return "Teclas 1, 2 e 3 escolhem."
+        if (n < 2)
+            return "Clique na opção."
+        return n > 9 ? "Use as teclas de 1 a 9 ou clique na opção." : "Use as teclas de 1 a " + n + "."
+    }
     function marcarOpcao(i) {
         const ops = opcoesDe(itemEscolha())
         if (i < 0 || i >= ops.length)
@@ -1583,7 +1716,7 @@ FocusScope {
             const p = dic[it.pendenciaId] || {}
             escolherPeca.paraEscolha = true
             escolherPeca.pid = it.pendenciaId
-            escolherPeca.abrirCom(referenciaDe(it.pendenciaId), primeiraPalavra(p.descricao))
+            escolherPeca.abrirPorDescricao(referenciaDe(it.pendenciaId), p.descricao, it.pendenciaId)
         }
     }
     // Os iguais: o mesmo motivo, o mesmo fornecedor e as mesmas candidatas, na mesma ordem (as opções saem daí), ainda sem
@@ -1603,7 +1736,8 @@ FocusScope {
         if (!it)
             return
         if (opcaoMarcada < 0) {
-            erroEscolha = "Escolha uma opção (1, 2 ou 3)"
+            const n = opcoesDe(it).length
+            erroEscolha = n === 3 ? "Escolha uma opção (1, 2 ou 3)" : "Escolha uma opção. " + teclas(n)
             return
         }
         const op = opcoesDe(it)[opcaoMarcada]
@@ -1635,7 +1769,7 @@ FocusScope {
         }
         estado = "gravando"
         const chave = chaveEscolhas
-        janela.chamarGerente("xml_lote_aplicar", pedido, r => {
+        ServicosDaTela.chamarGerente("xml_lote_aplicar", pedido, r => {
             if (r.ok || !falhaDoSistema(r))
                 chaveEscolhas = Api.novaChave()
             estado = "pronto"
@@ -1725,55 +1859,37 @@ FocusScope {
             return "O código continua na outra peça. Se vier de novo, o Rustinho pergunta outra vez."
         return ""
     }
-    function textoDesfazer(itens) {
-        let criadas = 0, ligacoes = 0, descarte = 0
-        for (const x of itens) {
-            if (x.acao === "criar") criadas++
-            else if (x.acao === "ligar") ligacoes++
-            else if (x.acao === "descartar") descarte++
-        }
-        const partes = []
-        if (criadas > 0)
-            partes.push(pl(criadas, "1 peça criada será ", criadas + " peças criadas serão ")
-                        + (variosCaixas ? pl(criadas, "desativada (ela já pode estar em outro caixa)", "desativadas (elas já podem estar em outro caixa)")
-                                        : pl(criadas, "apagada", "apagadas")))
-        if (ligacoes > 0)
-            partes.push(pl(ligacoes, "1 ligação volta a ser como era", ligacoes + " ligações voltam a ser como eram"))
-        partes.push(pl(itens.length, "o item volta para as pendências", "os " + itens.length + " itens voltam para as pendências"))
-        let t = partes.length > 1 ? partes.slice(0, -1).join(", ") + " e " + partes[partes.length - 1] : partes[0]
-        t = t.charAt(0).toUpperCase() + t.slice(1) + "."
-        if (descarte > 0)
-            t += " Os itens descartados voltam a ser perguntados."
-        return t
-    }
+    DesfazerLoteXml { id: confirmacaoDoLote }
     function desfazer(id) {
-        const r = Api.chamar("xml_lote_itens", { lote: id })
-        const itens = r.ok ? r.dados : []
-        janela.confirmarComManter("Desfazer este lote?", textoDesfazer(itens), "Desfazer", () => {
-            janela.chamarGerente("xml_lote_desfazer", { lote: id }, d => {
-                if (!d.ok) {
-                    if (d.campo === "gerente")
-                        return
-                    if (falhaDoSistema(d))
-                        return mostrarFalha(d, () => desfazer(id))
-                    textoDoLote[id] = d.erro
-                    versao++
+        // O núcleo só consegue conferir o uso da peça nas escolhas que chegaram ao disco.
+        if ((Object.keys(ligacoes).length > 0 || Object.keys(emAndamento).length > 0)
+                && !guardarRascunhoAgora()) {
+            ServicosDaTela.avisar("Não foi possível guardar suas escolhas. Tente de novo antes de desfazer o lote.", "erro")
+            return
+        }
+        confirmacaoDoLote.pedir(id, d => {
+            if (!d.ok) {
+                if (d.campo === "gerente")
                     return
-                }
-                // Desfeito agora ou já por outra pessoa, o lote não conta mais no Fim desta sessão (M4).
-                descontarLote(id)
-                if (d.dados.jaDesfeito) {
-                    textoDoLote[id] = "Desfeito por " + d.dados.desfeitoPor + " em " + horaDe(d.dados.desfeitoEm) + "."
-                    versao++
-                    abrirLotes()
-                    return
-                }
-                janela.avisar("Lote desfeito. Os itens voltaram para as pendências.", "ok")
-                textoDoLote[id] = ""
+                if (falhaDoSistema(d))
+                    return mostrarFalha(d, () => desfazer(id))
+                textoDoLote[id] = d.erro
+                versao++
+                return
+            }
+            // Desfeito agora ou já por outra pessoa, o lote não conta mais no Fim desta sessão (M4).
+            descontarLote(id)
+            if (d.dados.jaDesfeito) {
+                textoDoLote[id] = "Desfeito por " + d.dados.desfeitoPor + " em " + horaDe(d.dados.desfeitoEm) + "."
+                versao++
                 abrirLotes()
-                carregar(pagina)
-            }, Api.novaChave())
-        }, "perigo", "Manter")
+                return
+            }
+            ServicosDaTela.avisar("Lote desfeito. Os itens voltaram para as pendências.", "ok")
+            textoDoLote[id] = ""
+            abrirLotes()
+            carregar(pagina)
+        })
     }
 
     function abrirPrecoAberto() {
@@ -1795,16 +1911,17 @@ FocusScope {
     // ------------------------------------------------------------------ atalhos
 
     readonly property bool ativa: tela.StackView.status === StackView.Active
+    readonly property bool _comAtalhos: ativa && estado === "pronto" && !ServicosDaTela.temJanelinhaAberta
     // T039 M3: de volta da ficha de uma peça, a lista do preço aberto é refeita.
     onAtivaChanged: if (ativa && verPrecoAberto) abrirPrecoAberto()
     Shortcut {
         sequences: ["Ctrl+Return", "Ctrl+Enter"]
-        enabled: tela.ativa && tela.pagina === "novas" && tela.estado === "pronto"
+        enabled: tela._comAtalhos && tela.pagina === "novas"
         onActivated: tela.cadastrar()
     }
     // T039 M2: durante a gravação, os atalhos não mexem na página.
-    Shortcut { sequence: "Alt+Left"; enabled: tela.ativa && tela.pagina === "escolhas" && tela.estado === "pronto"; onActivated: tela.anterior() }
-    Shortcut { sequence: "Alt+P"; enabled: tela.ativa && tela.pagina === "escolhas" && tela.estado === "pronto"; onActivated: tela.pular() }
+    Shortcut { sequence: "Alt+Left"; enabled: tela._comAtalhos && tela.pagina === "escolhas"; onActivated: tela.anterior() }
+    Shortcut { sequence: "Alt+P"; enabled: tela._comAtalhos && tela.pagina === "escolhas"; onActivated: tela.pular() }
 
     // ------------------------------------------------------------------ o desenho
 
@@ -1820,7 +1937,7 @@ FocusScope {
             Layout.leftMargin: Tema.medida.margem
             Layout.rightMargin: Tema.medida.margem
             nomeDoSobretitulo: "rotuloDaPagina"
-            sobretitulo: tela.pagina === "triagem" ? "Peças"
+            sobretitulo: tela.pagina === "triagem" ? "Assistente de XML"
                 : tela.pagina === "escolhas" ? "Pendências de identificação · escolha " + (tela.indiceEscolha + 1) + " de " + tela.escolhas().length
                 : "Pendências de identificação"
             titulo: tela.pagina === "novas" ? tela.pl(tela.contagem().novas, "1 peça nova", tela.contagem().novas + " peças novas")
@@ -1828,12 +1945,18 @@ FocusScope {
                   : "Pendências de identificação"
             // Na janela estreita ou baixa, a frase vai no alto da lista e rola com ela: o lugar é das linhas.
             subtitulo: tela.pagina === "novas" && !Tema.estreito && !Tema.baixo ? tela.fraseDasNovas : ""
-            // A seta vai pelo caminho do Cabecalho (janela.retornar(true) → tela.aoEsc(true)), o mesmo do Esc. Um
+            // A seta vai pelo caminho do Cabecalho (ServicosDaTela.retornar(true) → tela.aoEsc(true)), o mesmo do Esc. Um
             // onVoltar aqui somaria ao dele: a seta voltava duas páginas (D-T038-seta).
+            Botao {
+                objectName: "abrirDuplicatasXml"
+                text: "Duplicatas"
+                tipo: "secundario"
+                onClicked: ServicosDaTela.abrir("TelaDuplicatas", {orientar:true})
+            }
             Rotulo {
                 readonly property bool estadoDoTopo: true
                 objectName: "guardadoAs"
-                visible: rascunho.status !== ""
+                visible: rascunho.status !== "" && rascunho.status !== avisoDaEdicao.dito
                 text: rascunho.status
                 color: rascunho.falhou ? Tema.vermelhoNo(palette.window) : Tema.tintaSuaveNo(palette.window)
                 Layout.alignment: Qt.AlignVCenter
@@ -1841,13 +1964,13 @@ FocusScope {
             }
         }
 
-        // O trabalho guardado volta na página em que parou (a triagem, as novas ou as escolhas): a frase fica acima
-        // das páginas, para aparecer em qualquer uma, até a pessoa mexer de novo (mudou()).
+        // O trabalho guardado volta na página em que parou (a triagem, as novas ou as escolhas). Quem o diz é o abismo (023);
+        // sem ele, a frase fica acima das páginas, para aparecer em qualquer uma, até a pessoa mexer de novo (mudou()).
         Nota {
             objectName: "avisoRestaurado"
             readonly property bool ehAviso: true
             ProtecaoAviso {}
-            visible: tela.avisoRestaurado !== ""
+            visible: tela.avisoRestaurado !== "" && !ServicosDaTela.abismoServe
             Layout.leftMargin: Tema.medida.margem
             Layout.rightMargin: Tema.medida.margem
             Layout.topMargin: 6
@@ -1880,8 +2003,8 @@ FocusScope {
                 objectName: "botaoEstado"
                 text: tela.estado === "velha" ? "Conferir de novo" : "Tentar de novo"
                 onClicked: {
-                    if (tela.estado === "velha") {
-                        tela.carregar(tela.pagina)
+                    if (tela.velha) {
+                        tela.conferirDeNovo()
                     } else {
                         const f = tela.refazer
                         tela.estado = "pronto"
@@ -2135,11 +2258,11 @@ FocusScope {
                         tom: Tema.douradoNo(color)
                         emDestaque: tela.contagem().escolhas > 0 && tela.novasTri === 0
                         chamada: !n ? "Escolhas" : emDestaque ? "Seu próximo passo" : "Depois"
-                        nome: n && !tela.contagem().escolhas ? tela.pl(n, "espera o gerente", "esperam o gerente")
+                        nome: n && !tela.contagem().escolhas ? "em Duplicatas"
                               : tela.pl(n, "precisa da sua escolha", "precisam da sua escolha")
                         explicacao: tela.contagem().escolhas > 0
                             ? "Aqui há mais de um caminho. O Rustinho não decide por você. Mostra as opções lado a lado e diz o que acontece em cada uma."
-                            : "Dois caixas ligaram o mesmo código a peças diferentes. O gerente resolve em Diferenças entre caixas."
+                            : "Dois caixas ligaram o mesmo código a peças diferentes. Confira em Duplicatas."
                         detalhe: tela.tempoDasEscolhas()
                         Botao {
                             id: botaoComecar
@@ -2259,7 +2382,7 @@ FocusScope {
                         width: baseXml.width - x
                         desenho: "cruzar"
                         nomeDoTitulo: "tituloMotivo"
-                        titulo: !tela.contagem().escolhas ? "Com o gerente"
+                        titulo: !tela.contagem().escolhas ? "Em Duplicatas"
                               : tela.terceiro === 1 ? "1 escolha, por motivo" : "As " + tela.terceiro + " escolhas, por motivo"
                         ListaInteira {
                             id: listaMot
@@ -2305,12 +2428,11 @@ FocusScope {
                                 }
                             }
                         }
-                        // O que não é escolha da pessoa: dois caixas ligaram o mesmo código a peças diferentes.
+                        // Dois caixas ligaram o mesmo código a peças diferentes.
                         Item {
                             id: linhaGerente
                             objectName: "linhaGerente"
                             readonly property bool ehAviso: true
-                            readonly property bool pode: ServicosDaTela.podeGerente("simultaneidade", true) === true
                             readonly property int n: tela.contagem().gerente
                             ProtecaoAviso {}
                             visible: n > 0
@@ -2322,28 +2444,20 @@ FocusScope {
                             GridLayout {
                                 id: colGerente
                                 width: parent.width
-                                columns: Tema.estreito || !linhaGerente.pode ? 1 : 2
+                                columns: Tema.estreito ? 1 : 2
                                 columnSpacing: Tema.e3
                                 rowSpacing: Tema.e2
                                 Letra {
                                     objectName: "textoGerente"
-                                    text: tela.pl(linhaGerente.n, "1 espera o gerente, em Diferenças entre caixas.",
-                                                  linhaGerente.n + " esperam o gerente, em Diferenças entre caixas.")
+                                    text: tela.pl(linhaGerente.n, "1 item para conferir em Duplicatas.",
+                                                  linhaGerente.n + " itens para conferir em Duplicatas.")
                                 }
                                 Botao {
                                     objectName: "botaoDiferencas"
-                                    visible: linhaGerente.pode
                                     tipo: "secundario"
                                     text: "Abrir Diferenças entre caixas"
                                     Layout.maximumWidth: linhaGerente.width
                                     onClicked: ServicosDaTela.guiar("requisito:pecas.disputa", "", () => tela.carregar("triagem"))
-                                }
-                                Letra {
-                                    objectName: "chameGerente"
-                                    visible: !linhaGerente.pode
-                                    text: "Para isto, chame um gerente."
-                                    font: Tema.letra.apoio
-                                    color: Tema.tintaSuaveNo(mot.color)
                                 }
                             }
                         }
@@ -2454,7 +2568,7 @@ FocusScope {
         ColumnLayout {
             id: colNovas
             spacing: 0
-            readonly property bool gerente: tela.janela?.estado.usuario?.gerente === true
+            readonly property bool gerente: tela.daLoja.usuario?.gerente === true
             // O nome precisa de 340 para se ler inteiro: sem isso, os outros dados vão para baixo dele.
             readonly property var larguras: [130, 200, 130, 44, 96]
             readonly property bool compacta: Tema.estreito
@@ -2578,6 +2692,9 @@ FocusScope {
                 ListaBase {
                     id: lista
                     objectName: "listaNovas"
+                    // T040. Cada PageDown troca quase todas as linhas visíveis.
+                    // Os nomes e as escolhas pertencem ao id da pendência, fora da linha.
+                    reuseItems: true
                     // De onde se sai pelo começo e pelo fim da lista.
                     readonly property Item marcarTodas: !colNovas.compacta ? todasLarga : headerItem ? headerItem.marcar : null
                     readonly property Item mostrarMais: footerItem ? footerItem.botao : null
@@ -2701,22 +2818,45 @@ FocusScope {
                         readonly property bool descartada: tela.estaDescartada(pid)
                         readonly property var ligada: tela.ligacaoDe(pid)
                         readonly property bool decidida: descartada || !!ligada
+                        readonly property var sugerida: decidida ? null : tela.doLaya[pid] || null
+                        onInfoChanged: tela.pedirAoLaya(pid)
                         readonly property string problema: tela.problemaDe(pid)
                         readonly property string nome: tela.nomeDe(pid)
                         readonly property bool outroNoXml: !!info.noXml && info.noXml !== nome
                         readonly property string deQuem: tela.nomeDoFornecedor(p.fornecedorDocumento, tela.nomesFornecedor) + " · " + (p.codigoFornecedor || "—")
-                        readonly property bool semCusto: !(Number(p.valorUnitario) > 0)
+                        readonly property bool semCusto: !tela.temCusto(p.valorUnitario)
                         readonly property string custo: semCusto ? "preço na hora" : tela.dinheiro(p.valorUnitario)
                         property alias caixa: caixa
                         property alias campoNome: campoNome
                         ordemDaLinha: index
                         nomeDaLinha: "Peça " + nome + ", de " + deQuem + ", " + custo
+                                     + (sugerida ? ", sugestão do Laya, " + sugerida.nome : "")
+                        MarcaLaya {
+                            linhaDaMarca: linha
+                            visible: !!linha.sugerida && !linha.emEspera
+                        }
                         onAbriuLinha: receberCursor("nome")
 
                         // Cresce com o cursor no nome ou nos botões dela; com o mouse por cima, nunca.
                         readonly property bool cursorNoNome: campoNome.activeFocus || acoes.activeFocus
                         property bool aberta: false
                         property double abriuPeloMouse: 0
+                        property bool emEspera: false
+                        ListView.onPooled: {
+                            emEspera = true
+                            aberta = false
+                            // Ao fechar, o alvo já pode ser zero e a altura ainda estar
+                            // animada. Reiniciar o valor sem animar a troca de peça.
+                            extra = 0
+                            abriuPeloMouse = 0
+                            campoNome.clear()
+                        }
+                        ListView.onReused: {
+                            extra = Qt.binding(() => linha.crescida ? 44 : 0)
+                            emEspera = false
+                            campoNome.cursorPosition = 0
+                            ajustarAltura()
+                        }
                         onCursorNoNomeChanged: {
                             depoisDoToque.restart()
                             if (!cursorNoNome) {
@@ -2733,7 +2873,7 @@ FocusScope {
                         readonly property bool crescida: aberta && !decidida && !Tema.estreito
                         property real extra: crescida ? 44 : 0
                         Behavior on extra {
-                            enabled: !Tema.movimentoReduzido
+                            enabled: !linha.emEspera && !Tema.movimentoReduzido
                             NumberAnimation { duration: Tema.duracaoPosicao(160); easing.type: Easing.OutCubic }
                         }
                         // Perto da borda de baixo, a lista acompanha: os botões aparecem inteiros.
@@ -2760,6 +2900,10 @@ FocusScope {
                         // A linha já nasce com a altura dela. Se só crescesse no quadro seguinte, quem pula para longe perderia de vista o
                         // lugar pedido.
                         Component.onCompleted: {
+                            ajustarAltura()
+                            tela.pedirAoLaya(pid)
+                        }
+                        function ajustarAltura() {
                             embaixoDoNome.forceLayout()
                             if (dadosEmbaixo.item)
                                 dadosEmbaixo.item.forceLayout()
@@ -2839,7 +2983,7 @@ FocusScope {
                                     color: Tema.tinta
                                     selectByMouse: true
                                     activeFocusOnTab: linha.entraNoTab
-                                    text: linha.nome
+                                    text: linha.emEspera ? "" : linha.nome
                                     Accessible.name: "Nome da peça"
                                     Accessible.description: linha.problema
                                     background: MolduraCampo {
@@ -2847,7 +2991,7 @@ FocusScope {
                                         estado: linha.problema !== "" ? "invalido" : campoNome.activeFocus ? "focado" : "normal"
                                     }
                                     // Pelo menu do botão direito o campo muda sem foco (como em AreaTexto.qml).
-                                    onTextChanged: if ((activeFocus || canUndo || canRedo) && text !== tela.nomeDe(linha.pid))
+                                    onTextChanged: if (!linha.emEspera && (activeFocus || canUndo || canRedo) && text !== tela.nomeDe(linha.pid))
                                         tela.mudarNome(linha.pid, text)
                                     onActiveFocusChanged: if (activeFocus) {
                                         lista.irParaLinha(linha.index, true)
@@ -2883,6 +3027,30 @@ FocusScope {
                                         visible: linha.outroNoXml
                                         text: "no XML: " + (linha.info.noXml || "")
                                         color: linha.corDoApoio
+                                    }
+                                }
+                                // Sem lugar no Tab: pelo teclado, a mesma peça é a primeira em "Já existe: escolher a peça".
+                                Loader {
+                                    active: !!linha.sugerida
+                                    visible: active
+                                    width: parent.width
+                                    sourceComponent: Flow {
+                                        spacing: 8
+                                        DadoEmbaixo {
+                                            objectName: "layaLinha" + linha.posicao
+                                            height: Math.max(implicitHeight, eEsta.height)
+                                            text: linha.sugerida ? "Parece a peça " + linha.sugerida.codigo + " · " + linha.sugerida.nome : ""
+                                            color: linha.corDoTexto
+                                        }
+                                        Botao {
+                                            id: eEsta
+                                            objectName: "eEstaLinha" + linha.posicao
+                                            tipo: "secundario"
+                                            pequeno: true
+                                            text: "É esta"
+                                            activeFocusOnTab: false
+                                            onClicked: tela.ligar(linha.pid, linha.sugerida.id)
+                                        }
                                     }
                                 }
                                 Loader {
@@ -3164,7 +3332,7 @@ FocusScope {
         const p = dic[id] || {}
         escolherPeca.paraEscolha = false
         escolherPeca.pid = id
-        escolherPeca.abrirCom(referenciaDe(id), primeiraPalavra(p.descricao || (infoNovas[id] ? infoNovas[id].noXml : "")))
+        escolherPeca.abrirPorDescricao(referenciaDe(id), p.descricao || (infoNovas[id] ? infoNovas[id].noXml : ""), id)
     }
     function abrirAcoes(pid) {
         painelAcoes.pid = pid
@@ -3294,6 +3462,7 @@ FocusScope {
                             required property var modelData
                             Layout.fillWidth: true
                             readonly property var f: tela.ficha(modelData.id)
+                            titulo: cand.f ? "Sugestão do Rustinho" : ""
                             readonly property var px: tela.dic[tela.itemEscolha() ? tela.itemEscolha().pendenciaId : ""] || ({})
                             DadoXml { Layout.fillWidth: true; text: modelData.codigo !== "" ? modelData.codigo + " · " + modelData.nome : "Peça não encontrada" }
                             Flow {
@@ -3388,7 +3557,7 @@ FocusScope {
                     visible: pagEsc.outros.length === 0
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
-                    text: "Teclas 1, 2 e 3 escolhem. Enter vai para a próxima. Nada é gravado antes de você avançar."
+                    text: tela.teclas(pagEsc.ops.length) + " Enter vai para a próxima. Nada é gravado antes de você avançar."
                 }
                 Marcar {
                     objectName: "fazerNosIguais"
@@ -3428,33 +3597,21 @@ FocusScope {
         titulo: outros.length === 1 ? "Fazer o mesmo neste?" : "Fazer o mesmo nestes " + outros.length + "?"
         contentItem: ColumnLayout {
             spacing: 10
-            Flickable {
-                ArrastoLista {}
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                implicitHeight: Math.min(grupo.implicitHeight, painelGrupo.alturaMaxima * 0.45)
-                contentHeight: grupo.implicitHeight
-                clip: true
-                boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar {}
-                ColumnLayout {
-                    id: grupo
-                    width: parent.width - 10
-                    spacing: 10
-                    Repeater {
-                        model: painelGrupo.outros.slice(0, 30)
-                        delegate: Nota {
-                            required property var modelData
-                            Layout.fillWidth: true
-                            wrapMode: Text.Wrap
-                            readonly property var p: tela.dic[modelData.pendenciaId] || ({})
-                            text: (p.descricao || "") + " · " + tela.nomeDoFornecedor(p.fornecedorDocumento) + " · " + (p.codigoFornecedor || "")
-                        }
+            MioloDaJanelinha {
+                espacoDoMiolo: 10
+                Repeater {
+                    model: painelGrupo.outros.slice(0, 30)
+                    delegate: Nota {
+                        required property var modelData
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        readonly property var p: tela.dic[modelData.pendenciaId] || ({})
+                        text: (p.descricao || "") + " · " + tela.nomeDoFornecedor(p.fornecedorDocumento) + " · " + (p.codigoFornecedor || "")
                     }
-                    Nota {
-                        visible: painelGrupo.outros.length > 30
-                        text: "e mais " + (painelGrupo.outros.length - 30)
-                    }
+                }
+                Nota {
+                    visible: painelGrupo.outros.length > 30
+                    text: "e mais " + (painelGrupo.outros.length - 30)
                 }
             }
             Flow {
@@ -3500,8 +3657,12 @@ FocusScope {
                 y: Tema.margem / 2
                 width: parent.width - 2 * Tema.margem
                 spacing: 14
-                readonly property int feitas: tela.resolvidas()
-                readonly property int total: tela.totalInicial
+                // Com um fornecedor escolhido, só o dele acabou: o título conta o dele, e o que falta dos outros aparece embaixo.
+                readonly property bool soDeUm: tela.filtroFornecedor !== "" && tela.totalBarra > 0
+                readonly property int feitas: soDeUm ? tela.feitas : tela.resolvidas()
+                readonly property int total: soDeUm ? tela.totalBarra : tela.totalInicial
+                readonly property int deOutros: soDeUm ? tela.quantasDeOutros() : 0
+                readonly property string quais: soDeUm ? " deste fornecedor " : " "
                 readonly property int gerente: tela.contagem().gerente
                 readonly property int puladas: Object.keys(tela.pulados).length
 
@@ -3510,8 +3671,27 @@ FocusScope {
                     Layout.fillWidth: true
                     wrapMode: Text.Wrap
                     text: colFim.feitas >= colFim.total
-                          ? tela.pl(colFim.total, "Pronto: a pendência foi resolvida.", "Pronto: as " + colFim.total + " pendências foram resolvidas.")
-                          : "Pronto: " + colFim.feitas + " das " + colFim.total + " pendências " + tela.pl(colFim.feitas, "foi resolvida.", "foram resolvidas.")
+                          ? tela.pl(colFim.total, "Pronto: a pendência" + colFim.quais + "foi resolvida.",
+                                    "Pronto: as " + colFim.total + " pendências" + colFim.quais + "foram resolvidas.")
+                          : "Pronto: " + colFim.feitas + " das " + colFim.total + " pendências" + colFim.quais + tela.pl(colFim.feitas, "foi resolvida.", "foram resolvidas.")
+                }
+                RowLayout {
+                    visible: colFim.deOutros > 0
+                    spacing: Tema.e3
+                    Nota {
+                        objectName: "faltamDeOutros"
+                        readonly property bool ehAviso: true
+                        ProtecaoAviso {}
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        text: tela.pl(colFim.deOutros, "Ainda há 1 de outro fornecedor.", "Ainda há " + colFim.deOutros + " de outros fornecedores.")
+                    }
+                    Botao {
+                        objectName: "botaoVerOutros"
+                        tipo: "secundario"
+                        text: "Ver todas"
+                        onClicked: { tela.filtroFornecedor = ""; tela.carregar("triagem") }
+                    }
                 }
                 Nota {
                     Layout.fillWidth: true
@@ -3519,7 +3699,7 @@ FocusScope {
                     text: {
                         let t = "Nada aqui mexeu em estoque, preço de peça que já existia ou nota de compra."
                         if (colFim.gerente > 0)
-                            t += tela.pl(colFim.gerente, " A que falta espera o gerente.", " As " + colFim.gerente + " que faltam esperam o gerente.")
+                            t += tela.pl(colFim.gerente, " A que falta está em Duplicatas.", " As " + colFim.gerente + " que faltam estão em Duplicatas.")
                         if (colFim.puladas > 0)
                             t += tela.pl(colFim.puladas, " 1 você pulou e continua em Pendências de identificação.",
                                          " " + colFim.puladas + " você pulou e continuam em Pendências de identificação.")
@@ -3537,7 +3717,7 @@ FocusScope {
                             { n: tela.associadas, um: " associada pelo Rustinho", varios: " associadas pelo Rustinho" },
                             { n: tela.cadastradas, um: " cadastrada em lote", varios: " cadastradas em lote" },
                             { n: tela.escolhidas, um: " escolhida por você", varios: " escolhidas por você" },
-                            { n: colFim.gerente, um: " espera o gerente", varios: " esperam o gerente" },
+                            { n: colFim.gerente, um: " em Duplicatas", varios: " em Duplicatas" },
                             { n: tela.descartadas, um: " descartada", varios: " descartadas" }
                         ].filter(x => x.n > 0)
                         delegate: TituloXml {
@@ -3588,7 +3768,7 @@ FocusScope {
                         visible: faixaDestravou.prontas > 0 || tela.descartadas > 0
                         tipo: "secundario"
                         text: "Abrir Compras →"
-                        onClicked: { tela.guardarAgora(); tela.janela.abrir("TelaCompras", { filtro: "prontas" }) }
+                        onClicked: { tela.guardarAgora(); ServicosDaTela.abrir("TelaCompras", { filtro: "prontas" }) }
                     }
                     Nota {
                         objectName: "novasSemPreco"
@@ -3625,7 +3805,7 @@ FocusScope {
                                 wrapMode: Text.Wrap
                                 verticalAlignment: Text.AlignVCenter
                             }
-                            onClicked: { tela.guardarAgora(); tela.janela.abrir("TelaPeca", { produtoId: modelData.id }) }
+                            onClicked: { tela.guardarAgora(); ServicosDaTela.abrir("TelaPeca", { produtoId: modelData.id }) }
                         }
                     }
                     TituloXml { visible: tela.lotes.length > 0; text: "Mudou de ideia?" }
@@ -3723,7 +3903,8 @@ FocusScope {
                         Botao {
                             objectName: "lote" + linhaLote.index
                             Layout.minimumWidth: 0
-                            Layout.maximumWidth: parent.width
+                            // A linha calcula a própria largura pelo botão. Usar a coluna já dimensionada.
+                            Layout.maximumWidth: colL.width
                             altura: Math.max(42, implicitContentHeight + 16)
                             contentItem: Text {
                                 text: parent.text

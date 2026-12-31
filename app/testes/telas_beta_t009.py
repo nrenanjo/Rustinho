@@ -9,8 +9,9 @@
 - T5 (P0): "Tornar gerente" na ficha de Usuários: sem a senha do gerente, o texto no campo; com a errada, "A senha
   não confere."; com a certa, a Bia vira gerente e ganha a conta dela.
 - T4: zero TypeError/ReferenceError nos registros.
-- T8b (T022, revisão 30, achado 1): a foto da pergunta "Você anotou…?" sai com o código e o QR cobertos de preto, e o
-  zbarimg não lê nada nela. Sem o zbarimg (ou sem o Pillow), inconclusivo.
+- T8a (T022): a janelinha do código abre no vão, e a foto dela sai com o código e o QR cobertos de preto.
+- T8b (T022, revisão 30, achado 1; vão da 0.9.20): a pergunta "Você anotou…?" ocupa o vão no lugar do código. O código e o
+  QR somem da tela enquanto ela está aberta, e o zbarimg não lê nada nela. Sem o zbarimg, inconclusivo.
 
 Uso: python3 telas_beta_t009.py [pasta das fotos]. Precisa de Xvfb, xdotool e ImageMagick; o programa vem de
 RUSTINHO_PROGRAMA (o T8b usa também o zbarimg). Rodar sempre isolado da rede (o executor confinado, ou o
@@ -72,7 +73,7 @@ def caixas_da_loja(fotos, logs, conferir):
         aprovado = d.tem_texto(t, "Este caixa é aprovado na loja")
         sem_botao = not d.tem_texto(t, "Aprovar este mesmo computador")
         # Revisão 31, M1: numa loja de um computador só, a faixa não aparece (este computador não sai por aqui).
-        sem_faixa = not d.tem_texto(t, "Computadores aprovados por gerente")
+        sem_faixa = not d.tem_texto(t, "Computadores aprovados")
         conferir("T1", "num computador aprovado, nem \"Aprovar este mesmo\" nem a faixa de retirar",
                  aprovado and sem_botao and sem_faixa,
                  f"aprovado {aprovado}; botão ausente {sem_botao}; faixa ausente {sem_faixa}")
@@ -132,10 +133,10 @@ def caixas_da_loja(fotos, logs, conferir):
                  f"aprovações {aprovacoes_antes} → {aprovacoes}")
 
         # Revisão 31, M1: agora o computador de verdade conta como "fora este" (a anotada é outra): a faixa aparece.
-        d.trazer_a_vista(rr, "Computadores aprovados por gerente")
-        t = rr.textos()
+        abriu = d.abrir_assunto_caixas(rr, "Computadores aprovados")
+        t = d.esperar(rr, lambda x: d.tem_texto(x, "Computadores aprovados por gerente"))
         rr.foto("-2-gerentes")
-        lista = d.tem_texto(t, "Ana: 1 computador aprovado (fora este)")
+        lista = abriu and d.tem_texto(t, "Computadores aprovados por gerente") and d.tem_texto(t, "Ana: 1 computador aprovado (fora este)")
         conferir("T6", "a faixa mostra quantos dá para retirar, fora este", lista,
                  f"textos: {[x for x in d.textos_limpos(t) if 'aprovad' in base.simples(x)][:6]}")
 
@@ -290,6 +291,17 @@ def qr_legivel_na_foto(caminho):
     return None
 
 
+def qr_legivel_na_tela():
+    """O zbarimg lê algum código na tela de agora? A foto crua fica numa pasta temporária, fora das fotos, e é apagada."""
+    tmp = tempfile.mkdtemp(prefix="rustinho-t009-foto-")
+    try:
+        crua = os.path.join(tmp, "crua.png")
+        subprocess.run(["import", "-window", "root", crua], env=dict(os.environ, DISPLAY=TELA), check=True)
+        return qr_legivel_na_foto(crua)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def codigo_de_recuperacao(fotos, logs, conferir):
     """T8 (revisão 31, A1): ao criar a loja, a janelinha "Código de recuperação" aparece com o código, não fecha pelo
     Esc, fecha pelo "Anotei" e não aparece de novo ao reabrir."""
@@ -305,10 +317,15 @@ def codigo_de_recuperacao(fotos, logs, conferir):
             d.digitar(valor)
         d.trazer_a_vista(rr, "Começar")
         rr.clicar("Começar")
-        t = d.esperar(rr, lambda x: d.tem_texto(x, "Código de recuperação"), 30)
+        # 0.9.20: ela abre no vão. Antes de ele parar, o código anda na tela, e a cobertura ficaria fora do lugar.
+        t = d.esperar(rr, lambda x: d.tem_texto(x, "Código de recuperação") and base.janelinha_no_vao(x) == "", 30)
+        no_vao = base.janelinha_no_vao(t)
         # T024c (AL-4): a foto sai com o retângulo do código coberto de preto; sem o retângulo, nenhuma foto.
-        foto_do_codigo(rr, "-1-codigo", t)
-        apareceu = d.tem_texto(t, "Código de recuperação") and d.tem_texto(t, "Ele não aparece outra vez")
+        foto, descobertas = foto_do_codigo(rr, "-1-codigo", t) if no_vao == "" else (None, [])
+        conferir("T8a", "a janelinha do código abre no vão, e a foto dela sai com o código e o QR cobertos",
+                 no_vao == "" and not descobertas and (None if foto is None else True),
+                 f"no vão: {no_vao or 'certa'}; regiões à mostra: {descobertas}; foto {foto}")
+        apareceu = base.no_cartao_do_vao(t, "Código de recuperação") and base.no_cartao_do_vao(t, "Não aparece outra vez")
         # T024c (RCOP): o despejo mascara o código; confere a máscara em 5 grupos de 4, nunca o valor.
         codigo = [x for x in d.textos_limpos(t) if re.fullmatch(r"•{4}(-•{4}){4}", x)]
         base.xdo("key", "Escape")
@@ -317,31 +334,21 @@ def codigo_de_recuperacao(fotos, logs, conferir):
         # T023 (parecer 116, B-5): fechar o Rustinho com o código ainda na tela pergunta antes ("Você anotou…?"); o
         # programa continua aberto e, desistindo da pergunta (Esc), o código continua na tela.
         base.xdo("key", "ctrl+shift+F11")
-        t = d.esperar(rr, lambda x: d.tem_texto(x, "Você anotou o código de recuperação?"), 10)
-        perguntou = d.tem_texto(t, "Você anotou o código de recuperação?") and rr.p.poll() is None
-        # T022 (revisão 30, achado 1): a pergunta (480 px) fica por cima de uma janelinha mais larga, com o QR e o
-        # fim do código à mostra; a foto sai com os dois cobertos, e o zbarimg não pode ler nada nela.
-        # R2.8 (R5): a foto sem prova da cobertura não fica na pasta.
-        foto, descobertas = foto_do_codigo(rr, "-1b-fechar-sem-anotar", t)
-        if descobertas:
-            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", False,
-                     "sem cobertura (nenhuma foto guardada): a região " + " e a região ".join(descobertas))
-        elif foto is None:
-            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos", None, "sem a foto (sem o Pillow)")
-        else:
-            legivel = qr_legivel_na_foto(foto)
-            if legivel:
-                os.remove(foto)
-            conferir("T8b", "a foto da pergunta sai com o código e o QR cobertos",
-                     None if legivel is None else not legivel,
-                     "sem o zbarimg ou o zbarimg não abriu a foto" if legivel is None
-                     else "o zbarimg leu um código na foto (apagada)" if legivel
-                     else "o zbarimg não leu nada na foto, e o código e o QR estão pretos")
+        pergunta = "Você anotou o código de recuperação?"
+        t = d.esperar(rr, lambda x: base.no_cartao_do_vao(x, pergunta), 10)
+        perguntou = base.no_cartao_do_vao(t, pergunta) and rr.p.poll() is None
+        # T022 (revisão 30, achado 1): antes, a pergunta ficava por cima de uma janelinha mais larga, com o QR e o fim do código
+        # à mostra. No vão da 0.9.20 só há lugar para uma: com a pergunta, nada do código está na tela, nem escrito nem no QR.
+        escritos = [x for x in d.textos_limpos(t) if re.fullmatch(r"•{4}(-•{4}){4}", x)]
+        sumiram = regioes_ausentes(t) == [nome for nome, _ in REGIOES_DO_CODIGO] and not escritos
+        legivel = qr_legivel_na_tela() if perguntou and sumiram else None
+        conferir("T8b", "com a pergunta no vão, o código e o QR não aparecem",
+                 False if not perguntou or not sumiram else None if legivel is None else not legivel,
+                 f"no vão: {base.janelinha_no_vao(t) or 'certa'}; fora da tela: {regioes_ausentes(t)}; escritos: {len(escritos)}; "
+                 f"o zbarimg leu um código: {legivel}")
         base.xdo("key", "Escape")
-        time.sleep(0.8)
-        t = rr.textos()
-        continua = (rr.p.poll() is None and d.tem_texto(t, "Código de recuperação")
-                    and not d.tem_texto(t, "Você anotou o código de recuperação?"))
+        t = d.esperar(rr, lambda x: base.no_cartao_do_vao(x, "Não aparece outra vez"), 6)
+        continua = rr.p.poll() is None and base.no_cartao_do_vao(t, "Não aparece outra vez") and not d.tem_texto(t, pergunta)
         rr.clicar("Anotei")
         time.sleep(0.8)
         fechou = not d.tem_texto(rr.textos(), "Código de recuperação")
@@ -366,7 +373,7 @@ def tornar_gerente(loja, fotos, logs, conferir):
     """T5 (P0): na ficha de Usuários, "Tornar gerente" cria a Bia gerente; sem a senha do gerente, o texto aparece no
     campo; com a errada, "A senha não confere."; com a certa, a Bia vira gerente e ganha a conta dela."""
     contas_antes = d.banco(loja, "SELECT COUNT(*) FROM conta_evento WHERE tipo = 'criacao'")
-    rr = u.Rustinho(loja, "TelaUsuarios", {}, fotos, "t009_usuarios")
+    rr = u.Rustinho(loja, "TelaUsuarios", {"comecarNovo": True}, fotos, "t009_usuarios")
     logs.append(rr.saida)
     try:
         rr.entrar("Ana")
@@ -464,7 +471,7 @@ def main():
     certas = sum(1 for c in resultados.values() if c[0])
     print(f"\nRESULTADO: {certas} de {len(resultados)} conferências certas; fotos em {fotos}"
           + ("; INCONCLUSIVO" if inconclusivo and not reprovado else ""))
-    sys.exit(1 if reprovado or len(resultados) != 9 else 2 if inconclusivo else 0)
+    sys.exit(1 if reprovado or len(resultados) != 10 else 2 if inconclusivo else 0)
 
 
 if __name__ == "__main__":

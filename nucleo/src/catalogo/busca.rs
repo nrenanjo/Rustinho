@@ -13,7 +13,7 @@ use crate::erro::Resultado;
 use crate::{gtin, numeros, texto};
 
 /// Uma linha da lista de resultados.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProdutoResumo {
     pub id: String,
@@ -27,6 +27,11 @@ pub struct ProdutoResumo {
     pub preco: String,
     pub estoque: String,
     pub estoque_valor: i64,
+    pub preco_manual: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub bloco: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub entrada: String,
     /// Estoque no mínimo ou abaixo dele (ou zerado).
     pub estoque_baixo: bool,
     pub ativo: bool,
@@ -163,8 +168,17 @@ pub fn buscar(
     Ok(pagina(conn, texto_busca, incluir_inativas, limite, 0, false, None)?.itens)
 }
 
+/// As linhas da lista para estas peças, na ordem pedida (sem as que não existem mais).
+pub(crate) fn resumos(conn: &Connection, ids: &[String]) -> Resultado<Vec<ProdutoResumo>> {
+    let mut carros = carros_das_pecas(conn, &ids.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let escolhidas =
+        ids.iter().map(|id| (Achada::recente(id.clone()), carros.remove(id).unwrap_or_default())).collect();
+    montar(conn, escolhidas, "", &[])
+}
+
 /// Busca peças com paginação determinística controlada pelo núcleo, pelo
 /// deslocamento (`deslocamento` linhas da lista inteira puladas).
+#[cfg(any(test, feature = "ancoras-de-teste"))]
 pub fn buscar_pagina(
     conn: &Connection,
     texto_busca: &str,
@@ -267,16 +281,7 @@ fn pagina(
     }
 
     let termos: Vec<Termo> = tokens.iter().map(|t| Termo::novo(t)).collect();
-    let de_fora = codigos_de_fora(conn, &termos)?;
-    let sem_codigos_de_fora: Vec<String> = Vec::new();
-    let mut texto_da_peca = TextoDaPeca::default();
-    let mut achadas: Vec<Achada> = Vec::new();
-    for linha in candidatas(conn, &termos, &de_fora, incluir_inativas)? {
-        let codigos = de_fora.por_peca.get(&linha.id).unwrap_or(&sem_codigos_de_fora);
-        if let Some(a) = classificar(linha, &termos, &compacto, codigos, &mut texto_da_peca) {
-            achadas.push(a);
-        }
-    }
+    let mut achadas = achar(conn, &termos, &compacto, incluir_inativas)?;
 
     if anos.is_empty() {
         let total_filtrado = achadas.len() as i64;
@@ -329,7 +334,9 @@ fn pagina(
         let mut carros = carros_das_pecas(conn, &bloco.iter().map(|a| a.id.as_str()).collect::<Vec<_>>())?;
         for a in bloco {
             let carros = carros.remove(&a.id).unwrap_or_default();
-            if !anos.iter().all(|(token, ano)| serve_no_ano(&a.busca, &carros, &palavras, token, *ano)) {
+            // Nos níveis 0 e 1 a consulta inteira casou com um código da peça,
+            // do fornecedor ou antigo. Quatro dígitos podem ser parte dele.
+            if a.nivel > 1 && !anos.iter().all(|(token, ano)| serve_no_ano(&a.busca, &carros, &palavras, token, *ano)) {
                 continue;
             }
             if correspondentes >= deslocamento && escolhidas.len() < limite {
@@ -351,6 +358,20 @@ fn pagina(
         tem_mais,
         continuar: String::new(),
     })
+}
+
+fn achar(conn: &Connection, termos: &[Termo], compacto: &str, incluir_inativas: bool) -> Resultado<Vec<Achada>> {
+    let de_fora = codigos_de_fora(conn, termos, compacto)?;
+    let sem_codigos_de_fora: Vec<String> = Vec::new();
+    let mut texto_da_peca = TextoDaPeca::default();
+    let mut achadas: Vec<Achada> = Vec::new();
+    for linha in candidatas(conn, termos, &de_fora, incluir_inativas)? {
+        let codigos = de_fora.por_peca.get(&linha.id).unwrap_or(&sem_codigos_de_fora);
+        if let Some(a) = classificar(linha, termos, compacto, codigos, &mut texto_da_peca) {
+            achadas.push(a);
+        }
+    }
+    Ok(achadas)
 }
 
 /// Um termo da busca (já normalizado: minúsculas, sem acento).
@@ -591,7 +612,7 @@ struct CodigosDeFora {
     por_termo: Vec<Vec<String>>,
 }
 
-fn codigos_de_fora(conn: &Connection, termos: &[Termo]) -> Resultado<CodigosDeFora> {
+fn codigos_de_fora(conn: &Connection, termos: &[Termo], compacto: &str) -> Resultado<CodigosDeFora> {
     // Um termo que contém outro já é coberto por ele.
     let mut padroes: Vec<&str> = Vec::new();
     let mut por_tamanho: Vec<&str> = termos.iter().map(|t| t.compacto.as_str()).collect();
@@ -655,6 +676,28 @@ fn codigos_de_fora(conn: &Connection, termos: &[Termo]) -> Resultado<CodigosDeFo
         let lista = por_peca.entry(id).or_default();
         if !lista.contains(&codigo) {
             lista.push(codigo);
+        }
+    }
+    // O leitor pode apresentar outro preenchimento do mesmo GTIN. Conferir
+    // apenas as colunas de barras, sem mudar os códigos internos ou do fornecedor.
+    let mut procurados = Vec::new();
+    for codigo in std::iter::once(compacto).chain(termos.iter().map(|t| t.compacto.as_str())) {
+        if !gtin::gtin_valido(codigo) || procurados.contains(&codigo) {
+            continue;
+        }
+        procurados.push(codigo);
+        let mut consulta = conn.prepare_cached(crate::catalogo::codigos::SQL_PECAS_PELO_GTIN)?;
+        for linha in consulta.query_map([codigo], |l| l.get::<_, String>(0))? {
+            let id = linha?;
+            for (termo, ids) in termos.iter().zip(&mut por_termo) {
+                if codigo.contains(&termo.compacto) && !ids.contains(&id) {
+                    ids.push(id.clone());
+                }
+            }
+            let lista = por_peca.entry(id).or_default();
+            if !lista.iter().any(|c| c == codigo) {
+                lista.push(codigo.to_owned());
+            }
         }
     }
     Ok(CodigosDeFora { por_peca, por_termo })
@@ -886,11 +929,12 @@ fn montar(
         "SELECT p.id, p.codigo, p.nome, p.marca, p.unidade, p.codigo_original, p.local, p.estoque_minimo, p.ativo,
                 {},
                 (SELECT COALESCE(SUM(quantidade), 0) FROM estoque_movimento WHERE produto_id = p.id),
-                p.codigo_barras, {}, p.tipo = 'servico', (p.codigo_validado = 0 AND p.codigo <> '')
+                p.codigo_barras, {}, p.tipo = 'servico', (p.codigo_validado = 0 AND p.codigo <> ''), {}
            FROM produto p
-          WHERE p.id IN (SELECT value FROM json_each(?1))",
+          WHERE {FORA_AS_APAGADAS}p.id IN (SELECT value FROM json_each(?1))",
         crate::produtos::SQL_PRECO_1,
-        crate::produtos::SQL_EM_OFERTA
+        crate::produtos::SQL_EM_OFERTA,
+        crate::produtos::SQL_PRECO_MANUAL
     );
     let mut c = conn.prepare_cached(&sql)?;
     let linhas = c.query_map([serde_json::to_string(&ids)?], |l| {
@@ -911,6 +955,9 @@ fn montar(
             preco: preco.map(numeros::escrever_dinheiro).unwrap_or_default(),
             estoque: numeros::escrever_quantidade(saldo),
             estoque_valor: saldo,
+            preco_manual: l.get(15)?,
+            bloco: String::new(),
+            entrada: String::new(),
             estoque_baixo: !servico && (saldo <= 0 || saldo <= estoque_minimo),
             oferta: l.get(12)?,
             servico,
@@ -1001,10 +1048,10 @@ fn fornecedores_das_pecas(conn: &Connection, ids: &[&str]) -> Resultado<HashMap<
     let mut c = conn.prepare_cached(
         "SELECT f.produto_id, f.codigo_compacto, f.codigo, COALESCE(NULLIF(p.fantasia, ''), p.nome)
            FROM produto_fornecedor f JOIN pessoa p ON p.id = f.fornecedor_id
-          WHERE f.produto_id IN (SELECT value FROM json_each(?1))
+          WHERE f.produto_id IN (SELECT value FROM json_each(?1)) AND p.documento IS NOT ?2
           ORDER BY f.produto_id, f.atualizado_em DESC, f.codigo ASC, f.fornecedor_id, f.codigo_compacto",
     )?;
-    let linhas = c.query_map([serde_json::to_string(ids)?], |l| {
+    let linhas = c.query_map(params![serde_json::to_string(ids)?, crate::config::cnpj_configurado(conn)?], |l| {
         let produto_id: String = l.get(0)?;
         let codigo_compacto: String = l.get(1)?;
         let codigo: String = l.get(2)?;
@@ -1024,7 +1071,7 @@ fn fornecedores_das_pecas(conn: &Connection, ids: &[&str]) -> Resultado<HashMap<
 /// código e marca) e os códigos antigos (compacto e código).
 #[derive(Default)]
 struct CodigosDoBalao {
-    gtins: Vec<String>,
+    gtins: Vec<(String, String)>,
     similares: Vec<(String, String, String)>,
     antigos: Vec<(String, String)>,
 }
@@ -1039,12 +1086,12 @@ fn codigos_do_balao(conn: &Connection, ids: &[&str]) -> Resultado<HashMap<String
     }
     let lista = serde_json::to_string(ids)?;
     let mut c = conn.prepare_cached(
-        "SELECT produto_id, gtin FROM produto_gtin WHERE produto_id IN (SELECT value FROM json_each(?1))
+        "SELECT produto_id, gtin, origem FROM produto_gtin WHERE produto_id IN (SELECT value FROM json_each(?1))
           ORDER BY produto_id, ordem, rowid",
     )?;
-    for linha in c.query_map([&lista], |l| Ok((l.get::<_, String>(0)?, l.get::<_, String>(1)?)))? {
-        let (id, gtin) = linha?;
-        por_peca.entry(id).or_default().gtins.push(gtin);
+    for linha in c.query_map([&lista], |l| Ok((l.get::<_, String>(0)?, l.get(1)?, l.get(2)?)))? {
+        let (id, gtin, origem) = linha?;
+        por_peca.entry(id).or_default().gtins.push((gtin, origem));
     }
     let mut c = conn.prepare_cached(
         "SELECT produto_id, codigo_compacto, codigo, marca FROM produto_equivalente
@@ -1084,6 +1131,13 @@ fn achou_por(
         codigo_exibido: String,
         fornecedor: Option<(String, String)>,
     }
+    let barras = |codigo: &str| {
+        if gtin::gtin_valido(compacto) && gtin::chave(codigo) == gtin::chave(compacto) {
+            compacto.to_owned()
+        } else {
+            texto::compactar(codigo)
+        }
+    };
     let mut candidatos: Vec<Candidato> = vec![
         Candidato {
             compacto: texto::compactar(&item.codigo),
@@ -1092,7 +1146,7 @@ fn achou_por(
             fornecedor: None,
         },
         Candidato {
-            compacto: texto::compactar(codigo_barras),
+            compacto: barras(codigo_barras),
             rotulo: "Cód. barras".to_string(),
             codigo_exibido: codigo_barras.to_string(),
             fornecedor: None,
@@ -1104,8 +1158,8 @@ fn achou_por(
             fornecedor: None,
         },
     ];
-    for g in &codigos.gtins {
-        let comp = texto::compactar(g);
+    for (g, origem) in &codigos.gtins {
+        let comp = if crate::catalogo::codigos::proprio(origem) { texto::compactar(g) } else { barras(g) };
         if !comp.is_empty() && !candidatos.iter().any(|x| x.compacto == comp && x.rotulo == "Cód. barras") {
             candidatos.push(Candidato {
                 compacto: comp,
@@ -1227,10 +1281,36 @@ fn resumo(carros: &[Carro]) -> String {
 /// este código exato (interno, de barras, original, similar, do fornecedor
 /// ou antigo). Mais de uma = a tela pergunta qual; nunca escolhe sozinha.
 pub fn pelo_codigo_exato(conn: &Connection, codigo: &str) -> Resultado<Vec<ProdutoResumo>> {
-    if texto::compactar(codigo).is_empty() {
+    opcoes_do_leitor(conn, codigo, false)
+}
+
+fn opcoes_do_leitor(conn: &Connection, codigo: &str, pendentes: bool) -> Resultado<Vec<ProdutoResumo>> {
+    let chave = texto::compactar(codigo);
+    if chave.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(buscar(conn, codigo, false, 50)?.into_iter().filter(|p| p.codigo_exato).collect())
+    // O nível zero vem inteiro antes das demais sugestões. Ler a página seguinte
+    // somente se a anterior puder ter terminado no meio das opções exatas.
+    let mut opcoes = Vec::new();
+    let mut inicio = 0;
+    loop {
+        let pagina = pagina(conn, codigo, false, 50, inicio, false, None)?;
+        let mut acabou = false;
+        for p in pagina.itens {
+            if !p.codigo_exato && texto::compactar(&p.codigo) != chave {
+                acabou = true;
+                break;
+            }
+            if p.codigo_exato || pendentes {
+                opcoes.push(p);
+            }
+        }
+        if acabou || !pagina.tem_mais || pagina.lidas <= inicio {
+            break;
+        }
+        inicio = pagina.lidas;
+    }
+    Ok(opcoes)
 }
 
 /// Quantas peças esperam a confirmação do código interno e têm exatamente
@@ -1284,6 +1364,259 @@ pub fn total(conn: &Connection, incluir_inativas: bool) -> Resultado<i64> {
     Ok(conn.query_row(sql, [], |l| l.get(0))?)
 }
 
+/// Só Peças pede esta ordem. Leitor, balcão e as outras consultas mantêm a relevância da busca.
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Organizacao {
+    preco_manual: bool,
+    no_minimo: bool,
+    sem_estoque: bool,
+    ordem: String,
+    // A ordem pode mudar entre leituras, inclusive para trás da última chave vista.
+    vistas: std::collections::HashSet<String>,
+}
+
+const SALDO: &str = "(SELECT COALESCE(SUM(quantidade), 0) FROM estoque_movimento WHERE produto_id = p.id)";
+
+fn contadores(conn: &Connection, inativas: bool, anterior: Option<i64>) -> Resultado<serde_json::Value> {
+    // data_version só avança para as outras conexões. A própria também pode lançar um movimento.
+    let versao = conn.query_row("PRAGMA data_version", [], |l| l.get::<_, i64>(0))? + conn.total_changes() as i64;
+    if anterior == Some(versao) {
+        return Ok(serde_json::json!({"versao": versao}));
+    }
+    let sql = format!(
+        "WITH pecas AS MATERIALIZED (
+             SELECT p.estoque_minimo, CASE WHEN p.tipo <> 'servico' THEN {SALDO} END AS saldo, {} AS manual
+               FROM produto p WHERE {FORA_AS_APAGADAS} (?1 OR p.ativo = 1))
+         SELECT COUNT(*) FILTER (WHERE manual), COUNT(*) FILTER (WHERE saldo BETWEEN 1 AND estoque_minimo),
+                COUNT(*) FILTER (WHERE saldo <= 0) FROM pecas",
+        crate::produtos::SQL_PRECO_MANUAL
+    );
+    Ok(conn.prepare_cached(&sql)?.query_row([inativas], |l| {
+        Ok(serde_json::json!({"precoManual": l.get::<_, i64>(0)?, "noMinimo": l.get::<_, i64>(1)?,
+                              "semEstoque": l.get::<_, i64>(2)?, "versao": versao}))
+    })?)
+}
+
+// Só uma entrada comprovada, ainda válida, e sem edição posterior. Uma nota pode ter vários itens da mesma peça.
+// O dia é o da alteração no caixa. A data junto do XML é a de emissão.
+const ENTRADAS: &str = "LEFT JOIN (
+    SELECT *, row_number() OVER (PARTITION BY produto ORDER BY momento DESC, chave) AS vez FROM (
+        SELECT i.produto_id AS produto, c.lancada_em AS momento, COALESCE(NULLIF(c.chave,''),c.id) AS chave, c.numero AS numero,
+               COALESCE(NULLIF(f.fantasia,''), f.nome, '') AS fornecedor, c.emissao AS emissao
+          FROM compra c JOIN compra_item i ON i.compra_id = c.id LEFT JOIN pessoa f ON f.id = c.fornecedor_id
+         WHERE c.situacao = 'lancada' AND i.acao <> 'ignorar' AND i.produto_id IS NOT NULL
+        UNION ALL
+        SELECT x.produto_id, x.resolvido_em, COALESCE(NULLIF(x.chave_nfe,''), x.id), x.numero_nfe,
+               x.fornecedor_nome, x.emissao_nfe
+          FROM xml_pendencia_identificacao x
+         WHERE x.situacao = 'resolvida' AND x.produto_id IS NOT NULL AND x.resolvido_em IS NOT NULL
+        UNION ALL
+        -- Importar cadastros pode guardar só a origem. Um vínculo do assistente desfeito não é uma entrada.
+        SELECT a.entidade_id, a.quando, '~sem-nota', '', '', '' FROM auditoria a
+         WHERE a.entidade = 'produto' AND a.acao = 'produto.importar'
+           AND a.detalhes LIKE '[\"Cadastrada pelo XML de uma nota%'
+    )
+) e ON e.produto = p.id AND e.vez = 1 AND e.momento >= p.atualizado_em";
+
+fn data_curta(dia: &str) -> String {
+    match (dia.get(8..10), dia.get(5..7), dia.get(2..4)) {
+        (Some(d), Some(m), Some(a)) if dia.as_bytes().get(4) == Some(&b'-') => format!("{d}/{m}/{a}"),
+        _ => dia.to_owned(),
+    }
+}
+
+struct NaLista {
+    achada: Achada,
+    dia: String,
+    chave: String,
+    nota: String,
+    emissao: String,
+    instante: i64,
+}
+
+fn organizar(conn: &Connection, o: Organizacao, d: crate::despacho::BuscaProdutos) -> Resultado<serde_json::Value> {
+    let limite = d.limite.unwrap_or(100).clamp(1, 1000) as usize;
+    let normalizado = texto::normalizar(&d.texto);
+    let tokens: Vec<_> = normalizado.split_whitespace().take(MAX_TERMOS).collect();
+    let termos: Vec<_> = tokens.iter().map(|t| Termo::novo(t)).collect();
+    let compacto = texto::compactar(&d.texto);
+    let mut achadas = HashMap::new();
+    if !termos.is_empty() {
+        let anos: Vec<_> = tokens.iter().filter_map(|t| como_ano(t).map(|a| (*t, a))).collect();
+        let palavras: Vec<_> = tokens.iter().filter(|t| como_ano(t).is_none()).copied().collect();
+        let mut fila = achar(conn, &termos, &compacto, d.inativas)?.into_iter();
+        loop {
+            let parte: Vec<_> = fila.by_ref().take(500).collect();
+            if parte.is_empty() {
+                break;
+            }
+            let carros = if anos.is_empty() {
+                HashMap::new()
+            } else {
+                carros_das_pecas(conn, &parte.iter().map(|a| a.id.as_str()).collect::<Vec<_>>())?
+            };
+            for a in parte {
+                let modelos = carros.get(&a.id).map(Vec::as_slice).unwrap_or_default();
+                if a.nivel <= 1 || anos.iter().all(|(t, ano)| serve_no_ano(&a.busca, modelos, &palavras, t, *ano)) {
+                    achadas.insert(a.id.clone(), a);
+                }
+            }
+        }
+    }
+
+    let blocos = matches!(o.ordem.as_str(), "dia" | "entrada" | "ambos");
+    let estoque = o.no_minimo || o.sem_estoque;
+    let ordem = match o.ordem.as_str() {
+        "dia" | "ambos" => "dia DESC,",
+        "entrada" => "dia DESC, e.chave,",
+        "az" => "",
+        _ => "p.atualizado_em DESC,",
+    };
+    let manual = if o.preco_manual { crate::produtos::SQL_PRECO_MANUAL } else { "1" };
+    let saldo = if estoque { SALDO } else { "0" };
+    let (campos, notas) = if blocos {
+        (
+            ", date(max(p.atualizado_em, ifnull(e.momento,'')), 'localtime') AS dia,
+            e.chave, e.numero, e.fornecedor, e.emissao, unixepoch(coalesce(e.momento,p.atualizado_em))",
+            ENTRADAS,
+        )
+    } else {
+        ("", "")
+    };
+    let filtro = if termos.is_empty() { "" } else { "AND p.id IN (SELECT value FROM json_each(?2))" };
+    let sql = format!(
+        "SELECT p.id, {manual}, p.tipo <> 'servico', p.estoque_minimo, {saldo} {campos}
+           FROM produto p {notas} WHERE {FORA_AS_APAGADAS} (?1 OR p.ativo = 1) {filtro}
+          ORDER BY {ordem} p.nome_normalizado, p.codigo, p.id"
+    );
+    let mut consulta = conn.prepare_cached(&sql)?;
+    let ids = serde_json::to_string(&achadas.keys().collect::<Vec<_>>())?;
+    let mut linhas =
+        if termos.is_empty() { consulta.query([d.inativas])? } else { consulta.query(params![d.inativas, ids])? };
+    let mut fora = 0;
+    let mut lista = Vec::new();
+    let mut nota_unica = HashMap::new();
+    let mut total_filtrado = 0;
+    while let Some(l) = linhas.next()? {
+        let saldo: i64 = l.get(4)?;
+        let passa = l.get::<_, bool>(1)?
+            && (!estoque
+                || (l.get::<_, bool>(2)?
+                    && (o.sem_estoque && saldo <= 0 || o.no_minimo && saldo > 0 && saldo <= l.get(3)?)));
+        if !passa {
+            fora += 1;
+            continue;
+        }
+        total_filtrado += 1;
+        // Na lista simples basta guardar esta parte, mesmo num cadastro grande.
+        if !blocos && termos.is_empty() && lista.len() > limite {
+            continue;
+        }
+        let id: String = l.get(0)?;
+        if !blocos && o.vistas.contains(&id) {
+            continue;
+        }
+        let achada = achadas.remove(&id).unwrap_or_else(|| Achada::recente(id));
+        let mut p = NaLista {
+            achada,
+            dia: String::new(),
+            chave: String::new(),
+            nota: String::new(),
+            emissao: String::new(),
+            instante: 0,
+        };
+        if blocos {
+            p.dia = l.get::<_, Option<String>>(5)?.unwrap_or_default();
+            p.instante = l.get::<_, Option<i64>>(10)?.unwrap_or_default();
+            if let Some(chave) = l.get(6)? {
+                p.chave = chave;
+                p.nota = "XML".to_owned();
+                let numero: String = l.get(7)?;
+                if !numero.is_empty() {
+                    p.nota.push_str(&format!(" nº {numero}"));
+                }
+                let fornecedor: String = l.get(8)?;
+                if !fornecedor.is_empty() {
+                    p.nota.push_str(&format!(" · {fornecedor}"));
+                }
+                p.emissao = data_curta(&l.get::<_, String>(9)?);
+            }
+            let unica = nota_unica.entry(p.dia.clone()).or_insert_with(|| p.chave.clone());
+            if *unica != p.chave {
+                unica.clear();
+            }
+        }
+        lista.push(p);
+    }
+    // A chave identifica a nota, mas não diz qual chegou por último. Cada bloco conserva o A-Z do SQL.
+    if o.ordem == "entrada" {
+        for grupo in lista.chunk_by_mut(|a, b| a.dia == b.dia && a.chave == b.chave) {
+            let ultimo = grupo.iter().map(|p| p.instante).max().unwrap_or_default();
+            for p in grupo {
+                p.instante = ultimo;
+            }
+        }
+        lista.sort_by_key(|p| std::cmp::Reverse(p.instante));
+    }
+    // Ordenação estável: o código inteiro continua primeiro, inclusive com as duas ordens ligadas.
+    lista.sort_by_key(|p| p.achada.nivel != 0);
+    if blocos {
+        lista.retain(|p| !o.vistas.contains(&p.achada.id));
+    }
+    let tem_mais = lista.len() > limite;
+    lista.truncate(limite);
+    let mut carros = carros_das_pecas(conn, &lista.iter().map(|p| p.achada.id.as_str()).collect::<Vec<_>>())?;
+    let (hoje, ontem): (String, String) =
+        conn.query_row("SELECT date('now','localtime'), date('now','localtime','-1 day')", [], |l| {
+            Ok((l.get(0)?, l.get(1)?))
+        })?;
+    let mut rotulos = HashMap::new();
+    let escolhidas = lista
+        .into_iter()
+        .map(|p| {
+            if blocos {
+                let dia = if p.dia == hoje {
+                    "Hoje".to_owned()
+                } else if p.dia == ontem {
+                    "Ontem".to_owned()
+                } else {
+                    data_curta(&p.dia)
+                };
+                let bloco = match o.ordem.as_str() {
+                    "entrada" if p.nota.is_empty() => format!("Mudadas à mão · {}", dia.to_lowercase()),
+                    "entrada" if p.nota == "XML" && p.emissao.is_empty() => format!("XML · {}", dia.to_lowercase()),
+                    "entrada" if p.emissao.is_empty() => p.nota.clone(),
+                    "entrada" if !nota_unica[&p.dia].is_empty() => {
+                        format!("{dia} · XML de {}{}", p.emissao, p.nota.trim_start_matches("XML"))
+                    }
+                    "entrada" => format!("{} · {}", p.nota, p.emissao),
+                    "dia" if !nota_unica[&p.dia].is_empty() && !p.emissao.is_empty() => {
+                        format!("{dia} · XML de {}", p.emissao)
+                    }
+                    _ => dia,
+                };
+                rotulos.insert(p.achada.id.clone(), (bloco, p.nota));
+            }
+            let c = carros.remove(&p.achada.id).unwrap_or_default();
+            (p.achada, c)
+        })
+        .collect();
+    let mut itens = montar(conn, escolhidas, &compacto, &termos)?;
+    for p in &mut itens {
+        if let Some((bloco, nota)) = rotulos.remove(&p.id) {
+            p.bloco = bloco;
+            if o.ordem == "ambos" {
+                p.entrada = nota;
+            }
+        }
+    }
+    Ok(serde_json::json!({
+        "total": total_guardado(conn, d.inativas)?, "totalFiltrado": total_filtrado, "foraDosFiltros": fora,
+        "lidas": o.vistas.len() + itens.len(), "temMais": tem_mais, "itens": itens,
+    }))
+}
+
 // ------------------------------------------------------------- comandos das telas
 
 pub use comandos::COMANDOS;
@@ -1303,6 +1636,23 @@ mod comandos {
     ];
 
     fn produtos_buscar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        if dados["contadores"].as_bool() == Some(true) {
+            return busca::contadores(p.conn, dados["inativas"] == true, dados["versao"].as_i64());
+        }
+        if let Some(opcoes) = dados.get("organizacao") {
+            // Classificação, estoque e preço são do mesmo instante, mesmo com a troca rodando.
+            // A busca direta de Peças também é só leitura, sem reservar uma gravação.
+            let leitura = p
+                .conn
+                .is_autocommit()
+                .then(|| rusqlite::Transaction::new_unchecked(p.conn, rusqlite::TransactionBehavior::Deferred))
+                .transpose()?;
+            let resposta = busca::organizar(p.conn, ler(opcoes.clone())?, ler(dados)?)?;
+            if let Some(tx) = leitura {
+                tx.commit()?;
+            }
+            return Ok(resposta);
+        }
         let d: BuscaProdutos = ler(dados)?;
         // R-2: a lista contínua de Peças manda as `lidas` como deslocamento e a
         // chave da última linha vista (`continuar`); as outras telas, nenhum.
@@ -1322,10 +1672,19 @@ mod comandos {
         // de uma peça. Duas ou mais com o mesmo código: a tela mostra
         // as peças e a pessoa escolhe (nunca entra uma sozinha).
         let d: BuscaProdutos = ler(dados)?;
-        let lista = busca::pelo_codigo_exato(p.conn, &d.texto)?;
         // Peças com este código que ainda esperam a confirmação do
-        // caixa que distribui as faixas: o leitor não as acha.
+        // distribuidor não entram sozinhas. Se houver mais de uma opção,
+        // mostrar também as pendentes para não vender a ficha errada.
         let esperando = busca::esperando_pelo_codigo(p.conn, &d.texto)?;
+        let lista = if esperando == 0 {
+            busca::pelo_codigo_exato(p.conn, &d.texto)?
+        } else {
+            let mut opcoes = busca::opcoes_do_leitor(p.conn, &d.texto, true)?;
+            if opcoes.len() == 1 && !opcoes[0].codigo_exato {
+                opcoes.clear();
+            }
+            opcoes
+        };
         Ok(match lista.as_slice() {
             [p] => json!({ "id": p.id, "repetidos": 1, "esperando": esperando }),
             [] => json!({ "id": null, "repetidos": 0, "esperando": esperando }),
@@ -1341,6 +1700,302 @@ mod testes {
     use super::*;
     use crate::banco::Banco;
     use crate::{pessoas, produtos, usuarios};
+
+    #[test]
+    fn rev_filtros_saldos_e_preco_conferem_com_a_lista() {
+        let v = Vitrine::nova();
+        let c = &v.b.conn;
+        let negativo = v.peca("Filtro negativo", |_| {});
+        let manual = |f: &mut produtos::ProdutoFicha| {
+            f.precos[0].preco = "24,90".into();
+            f.precos[0].digitado = Some("preco".into());
+        };
+        let minimo = v.peca("Filtro baixo", |f| {
+            f.estoque_minimo = "2".into();
+            manual(f);
+        });
+        let sem = v.peca("Filtro sem mínimo", |_| {});
+        let zero = v.peca("Filtro zerado", |_| {});
+        let inativa = v.peca("Filtro inativo", |f| f.ativo = false);
+        let servico = v.peca("Trocar filtro", |f| {
+            f.tipo = "servico".into();
+            manual(f);
+        });
+        v.codigo_do_fornecedor(&v.hidraflux, &minimo, "FOR-721");
+        for (id, q) in [(&negativo, -500), (&minimo, 2000), (&sem, 1000)] {
+            c.execute(
+                "INSERT INTO estoque_movimento (id,produto_id,quantidade,tipo,dispositivo,criado_em)
+                       VALUES (?1,?1,?2,'inicial','a',datetime('now'))",
+                params![id, q],
+            )
+            .unwrap();
+        }
+        let r = organizar(c, Organizacao { no_minimo: true, ..Default::default() }, Default::default()).unwrap();
+        assert_eq!(r["itens"][0]["codigoFornecedor"], "FOR-721");
+        assert_eq!(r["itens"][0]["preco"], "24,90");
+        assert_eq!(r["itens"][0]["precoManual"], true);
+        let lista = |inativas, manual, baixo, falta, texto: &str| {
+            let r = organizar(
+                c,
+                Organizacao {
+                    preco_manual: manual,
+                    no_minimo: baixo,
+                    sem_estoque: falta,
+                    ordem: "az".into(),
+                    ..Default::default()
+                },
+                crate::despacho::BuscaProdutos { inativas, texto: texto.into(), ..Default::default() },
+            )
+            .unwrap();
+            let itens = r["itens"].as_array().unwrap();
+            assert_eq!(r["totalFiltrado"], itens.len());
+            itens.iter().map(|p| p["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        for tudo in [false, true] {
+            let n = contadores(c, tudo, None).unwrap();
+            let mut faltam = vec![negativo.clone(), zero.clone()];
+            if tudo {
+                faltam.insert(0, inativa.clone());
+            }
+            assert_eq!(n["semEstoque"], faltam.len());
+            assert_eq!(lista(tudo, false, false, true, ""), faltam);
+            assert_eq!(n["noMinimo"], 1);
+            assert_eq!(lista(tudo, false, true, false, ""), [minimo.clone()]);
+            assert_eq!(n["precoManual"], 2);
+            assert_eq!(lista(tudo, true, false, false, ""), [minimo.clone(), servico.clone()]);
+            faltam.insert(0, minimo.clone());
+            assert_eq!(lista(tudo, false, true, true, "filtro"), faltam);
+            assert_eq!(lista(tudo, true, true, true, "filtro"), [minimo.clone()]);
+        }
+        let versao = contadores(c, false, None).unwrap()["versao"].as_i64();
+        c.execute("UPDATE estoque_movimento SET quantidade = 0 WHERE produto_id=?1", [&sem]).unwrap();
+        assert_eq!(contadores(c, false, versao).unwrap()["semEstoque"], 3);
+    }
+
+    #[test]
+    fn rev_filtros_importacao_sem_numero_nao_e_mudanca_a_mao() {
+        let v = Vitrine::nova();
+        let c = &v.b.conn;
+        let id = v.peca("Lona", |_| {});
+        crate::auditoria::registrar(
+            c,
+            &v.b.dispositivo,
+            Some(&v.u),
+            "produto.importar",
+            "produto",
+            &id,
+            &["Cadastrada pelo XML de uma nota de compra".into()],
+        )
+        .unwrap();
+        let ler = |ordem: &str| {
+            organizar(c, Organizacao { ordem: ordem.into(), ..Default::default() }, Default::default()).unwrap()
+        };
+        assert_eq!(ler("entrada")["itens"][0]["bloco"], "XML · hoje");
+        assert_eq!(ler("ambos")["itens"][0]["entrada"], "XML");
+        c.execute("UPDATE produto SET atualizado_em='2099-02-10T12:00:00Z' WHERE id=?1", [&id]).unwrap();
+        assert_eq!(ler("entrada")["itens"][0]["bloco"], "Mudadas à mão · 10/02/99");
+    }
+
+    #[test]
+    fn rev_filtros_entrada_mais_nova_primeiro_e_nota_unica() {
+        let v = Vitrine::nova();
+        let c = &v.b.conn;
+        for (nome, chave, numero, hora) in
+            [("Filtro", "a", "456", "08"), ("Zapata", "z", "4521", "15"), ("Anel", "z", "4521", "15")]
+        {
+            let id = v.peca(nome, |_| {});
+            c.execute("UPDATE produto SET atualizado_em=datetime('now','-2 days') WHERE id=?1", [&id]).unwrap();
+            c.execute(
+                "INSERT INTO xml_pendencia_identificacao
+                 (id,produto_id,situacao,chave_nfe,numero_nfe,fornecedor_nome,emissao_nfe,resolvido_em)
+                 VALUES (?1,?1,'resolvida',?2,?3,'Bosch','2026-12-20',
+                         datetime(date('now','localtime') || ' ' || ?4 || ':00:00','utc'))",
+                params![id, chave, numero, hora],
+            )
+            .unwrap();
+        }
+        let ler = |ordem: &str| {
+            organizar(c, Organizacao { ordem: ordem.into(), ..Default::default() }, Default::default()).unwrap()
+        };
+        let r = ler("entrada");
+        assert_eq!(r["itens"][0]["nome"], "Anel");
+        assert_eq!(r["itens"][1]["nome"], "Zapata");
+        assert_eq!(r["itens"][2]["nome"], "Filtro");
+        assert_eq!(ler("dia")["itens"][0]["bloco"], "Hoje");
+        assert_eq!(ler("ambos")["itens"][0]["entrada"], "XML nº 4521 · Bosch");
+        c.execute("DELETE FROM xml_pendencia_identificacao WHERE chave_nfe='a'", []).unwrap();
+        assert_eq!(ler("dia")["itens"][0]["bloco"], "Hoje · XML de 20/12/26");
+        assert_eq!(ler("entrada")["itens"][0]["bloco"], "Hoje · XML de 20/12/26 nº 4521 · Bosch");
+    }
+
+    #[test]
+    fn rev_filtros_tempo_de_filtro_e_continuacao() {
+        for n in [1800, 20000] {
+            let b = Banco::em_memoria().unwrap();
+            let c = &b.conn;
+            c.execute_batch(&format!(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<{n})
+                 INSERT INTO produto (id,codigo,nome,nome_normalizado,busca,codigos,estoque_minimo,criado_em,atualizado_em,dispositivo)
+                 SELECT i, printf('A%05d',i), 'Filtro '||i, 'filtro '||i, 'filtro '||i, ' a'||i||' ', 2000,
+                        datetime('now'),datetime('now','-'||(i%4)||' days'),'a' FROM n;
+                 INSERT INTO produto_preco (produto_id,tabela,preco,protegido) SELECT id,1,400,id%7=0 FROM produto;
+                 INSERT INTO estoque_movimento (id,produto_id,quantidade,tipo,dispositivo,criado_em)
+                 SELECT id,id,(id%5-1)*1000,'inicial','a',datetime('now') FROM produto;
+                 INSERT INTO compra (id,numero,emissao,situacao,criado_em,lancada_em,dispositivo)
+                 VALUES ('nf','4521','2026-12-20','lancada',datetime('now'),datetime('now'),'a');
+                 INSERT INTO compra_item (id,compra_id,ordem,produto_id,quantidade,valor_produtos,acao)
+                 SELECT id,'nf',rowid,id,1000,400,'ligar' FROM produto WHERE id%3=0;"
+            )).unwrap();
+            let inicio = std::time::Instant::now();
+            let r = contadores(c, false, None).unwrap();
+            eprintln!("{n} contagem {:?} {r}", inicio.elapsed());
+            assert_eq!(r["noMinimo"], 2 * n / 5);
+            assert_eq!(r["semEstoque"], 2 * n / 5);
+            for ordem in ["recente", "entrada"] {
+                let mut vistas = std::collections::HashSet::new();
+                for parte in 1..=4 {
+                    let o = Organizacao {
+                        ordem: ordem.into(),
+                        no_minimo: true,
+                        sem_estoque: true,
+                        vistas: vistas.clone(),
+                        ..Default::default()
+                    };
+                    let inicio = std::time::Instant::now();
+                    let r = organizar(c, o, Default::default()).unwrap();
+                    eprintln!("{n} {ordem} parte {parte} {:?}", inicio.elapsed());
+                    assert_eq!(r["totalFiltrado"], 4 * n / 5);
+                    for p in r["itens"].as_array().unwrap() {
+                        assert!(vistas.insert(p["id"].as_str().unwrap().to_owned()));
+                    }
+                    assert_eq!(vistas.len(), parte * 100);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn org_pecas_contadores_e_ordens_com_1800() {
+        let b = Banco::em_memoria().unwrap();
+        let c = &b.conn;
+        c.execute_batch(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1800)
+             INSERT INTO produto (id,codigo,nome,nome_normalizado,busca,codigos,estoque_minimo,ativo,tipo,criado_em,atualizado_em,dispositivo)
+             SELECT i, printf('A%04d',i), printf('Peça %04d',1801-i), printf('peca %04d',1801-i), 'peca a'||printf('%04d',i),
+                    ' a'||printf('%04d',i)||' ', 2000, i%11<>0, CASE WHEN i%23=0 THEN 'servico' ELSE 'produto' END,
+                    datetime('now'),datetime('now','-'||(i%4)||' days'),'a' FROM n;
+             INSERT INTO produto_preco (produto_id,tabela,preco,protegido) SELECT id,2,400,id%7=0 FROM produto;
+             INSERT INTO estoque_movimento (id,produto_id,quantidade,tipo,dispositivo,criado_em)
+             SELECT id,id,(id%5-1)*1000,'inicial','a',datetime('now') FROM produto WHERE tipo <> 'servico';
+             -- Mesmo instante do último cadastro, mesmo se o preparo da massa virar o segundo.
+             INSERT INTO compra (id,numero,emissao,situacao,criado_em,lancada_em,dispositivo)
+             SELECT 'nf','4521','2026-12-20','lancada',MAX(atualizado_em),MAX(atualizado_em),'a' FROM produto;
+             INSERT INTO compra_item (id,compra_id,ordem,produto_id,quantidade,valor_produtos,acao)
+             SELECT id,'nf',rowid,id,1000,400,'ligar' FROM produto WHERE id%3=0;"
+        ).unwrap();
+        for inativas in [false, true] {
+            let inicio = std::time::Instant::now();
+            let n = contadores(c, inativas, None).unwrap();
+            eprintln!("1.800 contadores {:?}", inicio.elapsed());
+            let (manual, baixo, zero): (i64, i64, i64) = c.query_row(
+                "SELECT SUM(pp.protegido), SUM(m.quantidade>0 AND m.quantidade<=p.estoque_minimo), SUM(m.quantidade<=0)
+                   FROM produto p LEFT JOIN estoque_movimento m ON m.produto_id=p.id
+                   JOIN produto_preco pp ON pp.produto_id=p.id WHERE ?1 OR p.ativo=1",
+                [inativas], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).unwrap();
+            assert_eq!(n["precoManual"], manual);
+            assert_eq!(n["noMinimo"], baixo);
+            assert_eq!(n["semEstoque"], zero);
+            assert!(contadores(c, inativas, n["versao"].as_i64()).unwrap()["noMinimo"].is_null());
+            for ordem in ["recente", "az", "dia", "entrada", "ambos"] {
+                let inicio = std::time::Instant::now();
+                let dados = || crate::despacho::BuscaProdutos { inativas, ..Default::default() };
+                let mut o =
+                    Organizacao { ordem: ordem.into(), no_minimo: true, sem_estoque: true, ..Default::default() };
+                let r = organizar(c, o, dados()).unwrap();
+                eprintln!("1.800 {ordem} {:?}", inicio.elapsed());
+                assert_eq!(r["totalFiltrado"], baixo + zero);
+                assert_eq!(r["itens"].as_array().unwrap().len(), 100);
+                if ordem == "entrada" {
+                    assert!(r["itens"][0]["bloco"].as_str().unwrap().starts_with("Mudadas à mão"));
+                }
+                if ordem == "az" {
+                    assert!(r["itens"][0]["nome"].as_str().unwrap().starts_with("Peça 000"));
+                }
+                o = Organizacao { ordem: ordem.into(), preco_manual: true, ..Default::default() };
+                let r = organizar(c, o, dados()).unwrap();
+                assert_eq!(r["totalFiltrado"], manual);
+                assert!(r["itens"].as_array().unwrap().iter().all(|p| p["precoManual"] == true));
+            }
+        }
+    }
+
+    #[test]
+    fn org_pecas_continuacao_edicao_xml_e_codigo_exato() {
+        let v = Vitrine::nova();
+        let c = &v.b.conn;
+        let a = v.peca("Filtro de óleo", |f| f.codigo_original = "WD120".into());
+        let b = v.peca("Filtro WD120 diesel", |_| {});
+        let z = v.peca("Filtro WD120 ar", |_| {});
+        c.execute(
+            "INSERT INTO xml_pendencia_identificacao
+            (id,produto_id,situacao,numero_nfe,fornecedor_nome,emissao_nfe,resolvido_em)
+            VALUES ('x',?1,'resolvida','4521','Bosch','2026-12-20',strftime('%Y-%m-%dT%H:%M:%SZ','now'))",
+            [&b],
+        )
+        .unwrap();
+        let busca = |ordem: &str, texto: &str, vistas: std::collections::HashSet<String>| {
+            organizar(
+                c,
+                Organizacao { ordem: ordem.into(), vistas, ..Default::default() },
+                crate::despacho::BuscaProdutos { texto: texto.into(), limite: Some(1), ..Default::default() },
+            )
+            .unwrap()
+        };
+        let mut vistas = std::collections::HashSet::from([a.clone(), z.clone()]);
+        let p = |ordem| busca(ordem, "", vistas.clone())["itens"][0].clone();
+        assert_eq!(p("entrada")["bloco"], "XML nº 4521 · Bosch · 20/12/26");
+        assert_eq!(p("ambos")["entrada"], "XML nº 4521 · Bosch");
+        for ordem in ["recente", "az", "dia", "entrada", "ambos"] {
+            vistas.clear();
+            let r = busca(ordem, "WD120", vistas.clone());
+            assert_eq!(r["itens"][0]["id"], a);
+            for i in 0..3 {
+                let r = busca(ordem, "", vistas.clone());
+                assert!(vistas.insert(r["itens"][0]["id"].as_str().unwrap().to_owned()));
+                assert_eq!(r["temMais"], i < 2);
+                c.execute(
+                    "UPDATE produto SET atualizado_em=datetime('now','+2 days'), nome_normalizado='aaa' WHERE id=?1",
+                    [if i == 0 { &z } else { &a }],
+                )
+                .unwrap();
+            }
+            assert!(vistas.contains(&a) && vistas.contains(&b) && vistas.contains(&z));
+        }
+        let r = organizar(
+            c,
+            Organizacao { no_minimo: true, ..Default::default() },
+            crate::despacho::BuscaProdutos { texto: "filtro".into(), ..Default::default() },
+        )
+        .unwrap();
+        assert_eq!(r["foraDosFiltros"], 3);
+        assert_eq!(r["totalFiltrado"], 0);
+    }
+
+    #[test]
+    fn pec04_ano_no_codigo_de_fora_e_no_comeco_do_original() {
+        let v = Vitrine::nova();
+        let primeira = v.peca("Filtro", |_| {});
+        let segunda = v.peca("Correia", |_| {});
+        let terceira = v.peca("Rolamento", |p| p.codigo_original = "20150".into());
+        v.codigo_do_fornecedor(&v.hidraflux, &primeira, "2015");
+        v.codigo_antigo(&segunda, "2016");
+        let achados = v.ids("2015");
+        assert_eq!((achados.contains(&terceira), achados.contains(&primeira)), (true, true));
+        assert_eq!(v.ids("2016"), [segunda.clone()]);
+        assert_eq!(pelo_codigo_exato(&v.b.conn, "2015").unwrap()[0].id, primeira);
+        assert_eq!(pelo_codigo_exato(&v.b.conn, "2016").unwrap()[0].id, segunda);
+        assert!(v.ids("Filtro 2021").is_empty());
+    }
 
     #[test]
     fn acha_pelo_codigo_do_fornecedor() {
@@ -1370,9 +2025,15 @@ mod testes {
         let r = buscar(c, "oleo 5w30", false, 10).unwrap();
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].achou, "");
-        // código interno
-        let r = buscar(c, &r[0].codigo.clone(), false, 10).unwrap();
-        assert_eq!(r[0].achou, "");
+        // O prefixo local já sai confirmado. Não confundir com o código do fornecedor.
+        let interno = &r[0].codigo;
+        assert!(!interno.is_empty());
+        for consulta in [interno.clone(), interno.replace('-', "")] {
+            let r = buscar(c, &consulta, false, 10).unwrap();
+            assert_eq!(r[0].id, p);
+            assert!(r[0].codigo_exato);
+            assert_eq!(r[0].achou, "Cód. interno");
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1614,6 +2275,30 @@ mod testes {
         assert_eq!(v.primeira("pa62").achou, "Cód. original");
     }
 
+    #[test]
+    fn mor16_leitor_e_busca_mantem_a_grafia_da_ficha() {
+        let v = Vitrine::nova();
+        let c = &v.b.conn;
+        for (original, equivalentes) in [
+            ("036000291452", &["0036000291452", "00036000291452"][..]),
+            ("00000096385074", &["96385074", "000096385074", "0000096385074"][..]),
+        ] {
+            let id = v.peca("Filtro teste", |f| f.codigo_barras = original.into());
+            for digitado in equivalentes {
+                let opcoes = pelo_codigo_exato(c, digitado).unwrap();
+                assert_eq!(opcoes.len(), 1, "{digitado}");
+                assert_eq!(opcoes[0].id, id);
+                assert_eq!(opcoes[0].achou, "Cód. barras");
+                assert_eq!(opcoes[0].codigo_achado, original);
+            }
+            assert_eq!(produtos::ficha(c, &id).unwrap().codigo_barras, original);
+        }
+        v.peca("Sem GTIN", |f| f.codigo_barras = "036000291453".into());
+        assert!(pelo_codigo_exato(c, "0036000291453").unwrap().is_empty());
+        v.peca("Referência", |f| f.codigo_original = "7891234567895".into());
+        assert!(pelo_codigo_exato(c, "07891234567895").unwrap().is_empty());
+    }
+
     /// T087 (D-T087, dono 10/12): o código de barras que não é GTIN (dígito final errado, letras, tamanho fora de
     /// 8/12/13/14) é aceito ao salvar, fica guardado como foi digitado, a busca acha a peça por ele e a lista a marca
     /// "Cód.não-GTIN" (`nao_gtin`). O GTIN válido continua sem a marca.
@@ -1745,11 +2430,16 @@ mod testes {
     #[test]
     fn casos_negativos_e_pontuacao() {
         let v = Vitrine::nova();
-        let anel = v.peca("ANEL CARGO 08 VEDACAO", |_| {});
-        let junta = v.peca("JUNTA CABECOTE MOTOR 1.6", |f| f.codigo_original = "JC-3344".into());
-        let valvula = v.peca("VALVULA ADMISSAO 16V", |_| {});
-        let terminal = v.peca("TERMINAL 3/4 UNF", |_| {});
-        let filtro = v.peca("FILTRO TECFIL PSL55", |_| {});
+        // Isolar a pontuação dos nomes. Um prefixo aleatório pode começar
+        // um trecho numérico por 34, 08 ou outro termo procurado abaixo.
+        let anel = v.peca("ANEL CARGO 08 VEDACAO", |f| f.codigo = "VITA".into());
+        let junta = v.peca("JUNTA CABECOTE MOTOR 1.6", |f| {
+            f.codigo = "VITB".into();
+            f.codigo_original = "JC-3344".into();
+        });
+        let valvula = v.peca("VALVULA ADMISSAO 16V", |f| f.codigo = "VITC".into());
+        let terminal = v.peca("TERMINAL 3/4 UNF", |f| f.codigo = "VITD".into());
+        let filtro = v.peca("FILTRO TECFIL PSL55", |f| f.codigo = "VITE".into());
 
         // "rg08" e "go08" não começam no meio de "cargo" para atravessar até o "08".
         assert!(v.ids("rg08").is_empty(), "{:?}", v.nomes("rg08"));
@@ -1775,6 +2465,8 @@ mod testes {
         assert_eq!(v.primeira("3344 jc").achou, "Cód. original");
         // "44" está no meio de "3344": não casa.
         assert!(v.ids("44").is_empty(), "{:?}", v.nomes("44"));
+        let pelo_codigo = v.peca("RETENTOR", |f| f.codigo = "C34ZZZZZZZZZZ-0001".into());
+        assert_eq!(v.ids("34"), vec![pelo_codigo]);
         // Todos os termos têm que casar.
         assert!(v.ids("junta 16v").is_empty());
         assert!(v.ids("anel tecfil").is_empty());
@@ -1903,8 +2595,8 @@ mod testes {
 
 #[cfg(test)]
 mod testes_regressao {
-    //! Consultas que NÃO devem mudar de resultado. As respostas esperadas foram geradas pela busca da
-    //! versão 0.9.17 (commit 67d006f) com este mesmo cadastro, e conferidas iguais na busca desta versão.
+    //! Mesmas peças e ordem da busca de referência (67d006f). Na 0.9.20,
+    //! códigos internos conferidos localmente também são exatos.
     use super::*;
     use crate::banco::Banco;
     use crate::{produtos, usuarios};
@@ -1937,8 +2629,8 @@ mod testes_regressao {
             ("filtro oleo", "FO-200=Filtro de óleo"),
             ("oleo 5w30", "OL-300=Óleo 5W30 sintético"),
             ("5w30", "OL-300=Óleo 5W30 sintético"),
-            ("PF-100", "PF-100=Pastilha de freio dianteira"),
-            ("pf 100", "PF-100=Pastilha de freio dianteira"),
+            ("PF-100", "PF-100=Pastilha de freio dianteira!"),
+            ("pf 100", "PF-100=Pastilha de freio dianteira!"),
             ("GDB1330", "PF-100=Pastilha de freio dianteira!"),
             ("OC-263", "FO-200=Filtro de óleo!"),
             ("Gates", "CD-400=Correia dentada"),
@@ -1949,7 +2641,7 @@ mod testes_regressao {
             ("xyzzy", ""),
             ("Mahle filtro", "FO-200=Filtro de óleo"),
             ("ol", "OL-300=Óleo 5W30 sintético ; FO-200=Filtro de óleo"),
-            ("CD-400", "CD-400=Correia dentada"),
+            ("CD-400", "CD-400=Correia dentada!"),
         ];
         for (consulta, linha) in esperado {
             let r = buscar(c, consulta, false, 50).unwrap();

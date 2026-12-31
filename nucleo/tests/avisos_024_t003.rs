@@ -33,6 +33,7 @@ const TABELA: &[(&str, &str, bool, bool)] = &[
     ("vale_acertado_a_mais", "acao", false, false),
     ("codigos_bloqueio", "acao", true, false),
     ("codigos", "acao", false, false),
+    ("codigos_pendentes", "acao", false, false),
     ("fiscal_loja", "acao", false, false),
     ("fiscal_notas", "acao", false, true),
     ("xml_pendencias", "acao", false, false),
@@ -64,6 +65,7 @@ const TABELA: &[(&str, &str, bool, bool)] = &[
     ("caixa_entrou.", "noticia", false, false),
     // O operador perto de sair por falta de uso, com os testes em `servico/testes_contas_paradas.rs`.
     ("conta_parada.", "dia", false, false),
+    ("relogio_contas", "acao", true, false),
     // 024 T006, com os testes em `compras_024_t006.rs`.
     ("arquivos_sem_cnpj", "acao", false, true),
     ("notas_outro_cnpj", "acao", false, true),
@@ -187,7 +189,7 @@ fn ids_do_codigo() -> BTreeSet<String> {
 #[test]
 fn t003_os_avisos_do_codigo_sao_os_da_tabela() {
     let da_tabela: BTreeSet<String> = TABELA.iter().map(|l| l.0.to_string()).collect();
-    assert_eq!(da_tabela.len(), 45);
+    assert_eq!(da_tabela.len(), 47);
     assert_eq!(
         ids_do_codigo(),
         da_tabela,
@@ -339,7 +341,7 @@ fn t003_diferencas_vales_e_codigos() {
              VALUES ({id}, '{tabela}', '[\"x{id}\"]', '{{}}', '{{}}', 'd2', '2026-12-01');"
         )
     };
-    let ver = |alvo: &str| format!("Ver | abrir | configuracoes/duplicatas/diferencas | {alvo}");
+    let ver = |alvo: &str| format!("Ver | abrir | pecas/duplicatas/diferencas | {alvo}");
     let b = banco(&conflito("pessoa", 7));
     conferir(&um(&b, "conflitos"), "1 diferença entre caixas espera sua escolha.", &[&ver("conflito:7")]);
     let b = banco(&(conflito("pessoa", 7) + &conflito("pessoa", 8)));
@@ -361,7 +363,7 @@ fn t003_diferencas_vales_e_codigos() {
     conferir(
         &um(&b, "codigos_bloqueio"),
         "Este caixa está sem poder dar códigos às peças.",
-        &["Resolver | abrir | configuracoes/duplicatas/identificar | "],
+        &["Resolver | abrir | pecas/duplicatas/identificar | "],
     );
 
     let peca = |id: &str, codigo: i64| {
@@ -370,7 +372,7 @@ fn t003_diferencas_vales_e_codigos() {
              VALUES ('{id}', '{codigo}', 'Peça {id}', '2026-12-01', '2026-12-01', 'd1');"
         )
     };
-    let ver = |alvo: &str| format!("Ver | abrir | configuracoes/duplicatas/codigos | {alvo}");
+    let ver = |alvo: &str| format!("Ver | abrir | pecas/duplicatas/codigos | {alvo}");
     let b = banco(&(peca("a", 10) + &peca("b", 10)));
     conferir(&um(&b, "codigos"), "1 código é de mais de uma peça.", &[&ver("codigo:interno|10")]);
     let b = banco(&(peca("a", 10) + &peca("b", 10) + &peca("c", 11) + &peca("d", 11)));
@@ -654,11 +656,11 @@ fn t003_varios_do_mesmo_tipo_numa_frase_so() {
     assert_eq!(a["texto"], texto, "a linha de hoje continua");
 }
 
-/// O aviso dos códigos conta quatro casos; a frase só fala em peça quando todos são de peça, e o botão abre a vista do
+/// O aviso dos códigos conta três casos; a frase só fala em peça quando todos são de peça, e o botão abre a vista do
 /// caso que há.
 #[test]
 fn t003_os_codigos_que_nao_sao_de_peca() {
-    let ver = |vista: &str| format!("Ver | abrir | configuracoes/duplicatas/{vista} | ");
+    let ver = |vista: &str| format!("Ver | abrir | pecas/duplicatas/{vista} | ");
     let peca = |id: &str, codigo: i64, ativo: i64| {
         format!(
             "INSERT INTO produto (id, codigo, nome, ativo, criado_em, atualizado_em, dispositivo)
@@ -682,13 +684,14 @@ fn t003_os_codigos_que_nao_sao_de_peca() {
     let pessoas = pessoa("p") + &pessoa("q");
     conferir(&um(&banco(&pessoas), "codigos"), um_caso, &[&ver("codigos")]);
     let faixas = faixa(900_000, "d8") + &faixa(900_050, "d9");
-    conferir(&um(&banco(&faixas), "codigos"), um_caso, &[&ver("faixas")]);
+    let so_faixas = do_dia(&banco(&faixas));
+    assert!(so_faixas.iter().all(|a| a["id"] != "codigos"), "as faixas da versão anterior não prendem nenhum código");
     let juntada = peca("a", 10, 1)
         + &peca("b", 11, 1)
         + "INSERT INTO produto_juncao (produto_id, para_id, em) VALUES ('a', 'b', '2026-12-01');";
     conferir(&um(&banco(&juntada), "codigos"), um_caso, &[&ver("juntadas")]);
     let b = banco(&(peca("c", 20, 1) + &peca("d", 20, 1) + &faixas));
-    conferir(&um(&b, "codigos"), "2 códigos precisam da sua conferência.", &[&ver("codigos")]);
+    conferir(&um(&b, "codigos"), "1 código é de mais de uma peça.", &[&(ver("codigos") + "codigo:interno|20")]);
 }
 
 /// As outras frases e destinos que mudam com a situação.
@@ -876,6 +879,13 @@ fn t003_a_senha_curta() {
         )
         .unwrap();
     let a = serde_json::to_value(avisos::da_senha(&b.conn, &ana.id).unwrap().expect("o aviso da senha")).unwrap();
+    conferir(&a, "Sua senha é curta. Troque quando puder.", &["Trocar senha | abrir | usuarios// | "]);
+    assert_eq!(a["assunto"], "senha");
+
+    // A troca direta continua disponível para o próprio gerente.
+    usuarios::definir_gerente(&b.conn, &ana.id, true).unwrap();
+    b.conn.execute("UPDATE senha_situacao SET gerente = 1 WHERE usuario_id = ?1", [&ana.id]).unwrap();
+    let a = serde_json::to_value(avisos::da_senha(&b.conn, &ana.id).unwrap().expect("o aviso do gerente")).unwrap();
     let trocar = "Trocar senha | abrir | configuracoes/loja/ | minha_senha";
     conferir(&a, "Sua senha é curta. Troque quando puder.", &[trocar]);
     assert_eq!(a["assunto"], "senha");
@@ -981,9 +991,11 @@ fn t003_o_fechamento_no_meio_do_trabalho() {
 #[test]
 fn t003_nenhum_caminho_que_nao_existe() {
     assert!(!fonte().contains("Caixas da loja"));
-    let lugares = ["Simultaneidade › Caixas", "Simultaneidade › Duplicatas", "Simultaneidade › Backup"];
+    let lugares = ["Simultaneidade › Caixas", "Simultaneidade › Backup"];
     let partes: Vec<&str> = fonte().split("Configurações ›").skip(1).collect();
-    assert!(partes.len() >= 10, "só {} caminhos", partes.len());
+    let duplicatas = fonte().matches("Assistente de XML › Duplicatas").count();
+    assert!(duplicatas >= 3, "faltam os caminhos das duplicatas");
+    assert!(partes.len() >= 9 && partes.len() + duplicatas >= 12, "nem todos os destinos foram conferidos");
     for p in partes {
         // O texto quebrado em duas linhas no código é um texto só.
         let p = p.chars().take(120).collect::<String>().replace("\\\n", "").replace("///", " ");

@@ -144,8 +144,269 @@ def simples(t):
     return re.sub(r"\s+", " ", t).strip().lower()
 
 
-def montar_loja(pasta):
-    _aux_nucleo.executar("estavel", "montar_loja_de_teste", {"RUSTINHO_LOJA_TESTE": pasta}, raiz=RAIZ)
+def inicio_cumprimenta(textos, pessoa):
+    """O nome pode aparecer também em cartões da loja. Conferir o da saudação."""
+    def no_campo(campo, opcoes):
+        centros = {(x, y) for x, y, t in textos if t.startswith("GEO:" + campo + ":")}
+        return any(t in opcoes and (x, y) in centros for x, y, t in textos)
+
+    return (no_campo("saudacaoDoInicio", ("Bom dia,", "Boa tarde,", "Boa noite,"))
+            and no_campo("nomeNoInicio", (pessoa,)))
+
+
+# ---- O abismo (0.9.20; decisões do dono de 29 e 30/12/2026, em decisoes_do_dono_20261229_dev4.md) ----
+# Avisos, perguntas e todas as janelinhas abrem no vão que parte a tela. O programa diz, no despejo dos textos, onde a
+# pessoa vê cada coisa. As funções abaixo leem esse despejo, e servem a todos os roteiros.
+
+def geos_de(textos, nome):
+    """[(x, y, largura, altura)] de cada peça à vista com esse nome, na ordem do despejo (a de cima vem por último)."""
+    prefixo = "GEO:" + nome + ":"
+    return [tuple(int(v) for v in t[len(prefixo):].split(",")) for _, _, t in textos if t.startswith(prefixo)]
+
+
+def vao_da_tela(textos):
+    """O vão agora: dict(altura, corte, janela, parado), ou None no programa sem abismo (celular ou --sem-abismo)."""
+    for _, _, t in textos:
+        if t.startswith("TESTE_ABISMO:"):
+            altura, corte, janela, _, parado = (float(v) for v in t[len("TESTE_ABISMO:"):].split("|"))
+            return {"altura": altura, "corte": corte, "janela": janela, "parado": parado == 1}
+    return None
+
+
+def dentro_do_vao(ret, vao, folga=1.5):
+    """O retângulo (x, y, largura, altura) está inteiro dentro do vão aberto?"""
+    # (Uma altura negativa é a de quem o corte atravessa por dentro: o despejo não sabe dizer onde a pessoa o vê.)
+    return (vao is not None and vao["altura"] > 0 and ret[3] > 0 and ret[1] >= vao["corte"] - folga
+            and ret[1] + ret[3] <= vao["corte"] + vao["altura"] + folga)
+
+
+def pilulas_do_vao(textos):
+    """Os avisos do vão, de cima para baixo: [dict(ret, frase, frase_ret, linhas, cortada, cor, botao, outro, textos)]. A
+    frase é a que a pessoa lê, e `cortada` diz se falta um pedaço dela; `botao` e `outro` são (x, y, texto) dos botões, ou
+    None; `textos`, tudo o que está escrito na pílula."""
+    achadas = []
+    ultimo = None
+    dentro = False
+    for x, y, t in textos:
+        if t.startswith("GEO:"):
+            dentro = t.split(":")[1] in ("pilulaDoAviso", "mioloDaPilula", "fraseDoAviso", "botaoDoAviso", "segundoBotaoDoAviso")
+        if t.startswith("GEO:pilulaDoAviso:"):
+            achadas.append({"ret": geos_de([(x, y, t)], "pilulaDoAviso")[0], "frase": "", "frase_ret": None, "linhas": 0,
+                            "cortada": False, "cor": "", "botao": None, "outro": None, "textos": []})
+        elif achadas and t.startswith("COR:pilulaDoAviso:"):
+            achadas[-1]["cor"] = t.split(":", 2)[2].split("|")[0]
+        elif achadas and t.startswith("GEO:fraseDoAviso:"):
+            achadas[-1]["frase"], achadas[-1]["frase_ret"] = ultimo, geos_de([(x, y, t)], "fraseDoAviso")[0]
+        elif achadas and t.startswith("TEXTO:fraseDoAviso:"):
+            linhas, cortada = t.split(":", 2)[2].split("|")[:2]
+            achadas[-1]["linhas"], achadas[-1]["cortada"] = int(linhas), cortada == "1"
+        elif achadas and t.startswith("GEO:botaoDoAviso:"):
+            achadas[-1]["botao"] = (x, y, ultimo)
+        elif achadas and t.startswith("GEO:segundoBotaoDoAviso:"):
+            achadas[-1]["outro"] = (x, y, ultimo)
+        if not t.startswith(("GEO:", "RET:", "TOQUE:", "COR:", "TEXTO:", "TITULO:", "ICONE:", "RECORTE:", "TESTE_",
+                             "ACESSIVEL:", "ROLAGEM:")):
+            ultimo = t
+            if dentro and t not in achadas[-1]["textos"]:
+                px, py, pw, ph = achadas[-1]["ret"]
+                if px <= x <= px + pw and py <= y <= py + ph:
+                    achadas[-1]["textos"].append(t)
+    return achadas
+
+
+def pilula_com(textos, pedaco):
+    """A pílula do vão cuja frase tem este pedaço, ou None."""
+    return next((p for p in pilulas_do_vao(textos) if simples(pedaco) in simples(p["frase"] or "")), None)
+
+
+def avisos_do_vao(textos):
+    """As pílulas do vão que são avisos: a frase da guia fica presa embaixo delas, e nem o clique nem o tempo a tiram."""
+    guia = next((t[len("TESTE_GUIA:"):] for _, _, t in textos if t.startswith("TESTE_GUIA:")), "")
+    pilulas = pilulas_do_vao(textos)
+    if not guia and (0, 0, "TESTE_GUIA_PERSISTENTE:1") in textos:
+        return pilulas[:-1]
+    return [p for p in pilulas if not guia or p["frase"] != guia]
+
+
+def pilula_no_vao(textos, pedaco, fixo=False):
+    """O aviso com este pedaço de frase apareceu como o dono decidiu (29 e 30/12/2026)? Devolve o que está errado, ou "":
+    o vão aberto e parado; a pílula inteira dentro dele, no meio, com a frase inteira. Só com avisos, o vão não tem seta: ele se
+    fecha com o clique (30/12, 9h05). `fixo`: há também a guia ou o modo seguro, e a seta fica no canto, fora da pílula."""
+    vao = vao_da_tela(textos)
+    if vao is None:
+        return "o programa está sem o abismo"
+    if vao["altura"] <= 0:
+        return "o vão está fechado"
+    if not vao["parado"]:
+        return "o vão ainda se mexe"
+    p = pilula_com(textos, pedaco)
+    if p is None:
+        return f"nenhuma pílula com \"{pedaco}\" ({[q['frase'] for q in pilulas_do_vao(textos)]})"
+    x, y, w, h = p["ret"]
+    if not dentro_do_vao(p["ret"], vao):
+        return f"a pílula {p['ret']} sai do vão ({vao['corte']:.0f} a {vao['corte'] + vao['altura']:.0f})"
+    if p["cortada"]:
+        return "a frase está cortada"
+    fx, fy, fw, fh = p["frase_ret"]
+    if fx < x or fy < y or fx + fw > x + w or fy + fh > y + h:
+        return f"a frase {p['frase_ret']} sai da pílula {p['ret']}"
+    abismo = geos_de(textos, "abismoDosAvisos")
+    if abismo and abs(2 * x + w - 2 * abismo[-1][0] - abismo[-1][2]) > 3:
+        return f"a pílula {p['ret']} não está no meio do vão {abismo[-1]}"
+    seta = setas_da_tela(textos)[1]
+    if fixo or geos_de(textos, "fundoDaJanelinha"):
+        erro = erro_da_seta_do_vao(textos)
+        if erro:
+            return erro
+    elif seta is not None:
+        return f"o vão só com avisos tem uma seta {seta}"
+    if seta is not None and se_cruzam(seta, p["ret"]):
+        return f"a seta {seta} está por cima da pílula {p['ret']}"
+    return ""
+
+
+def andou_com_o_vao(antes, depois, folga=1):
+    """A tela se partiu sem cobrir nada? `antes`, com o vão fechado; `depois`, com ele aberto e parado: o que estava acima do
+    corte ficou onde estava, e o que estava embaixo desceu a altura do vão. Devolve (quantos acima, quantos embaixo, erros).
+    Só conta o texto que aparece uma vez nas duas leituras e que continua dentro da janela."""
+    vao = vao_da_tela(depois)
+    if vao is None or vao["altura"] <= 0:
+        return 0, 0, ["o vão está fechado"]
+
+    def lugares(textos):
+        achados = {}
+        for x, y, t in textos:
+            if not re.match(r"^[A-Z_]+:", t):
+                achados.setdefault((x, t), []).append(y)
+        return {k: v[0] for k, v in achados.items() if len(set(v)) == 1}
+
+    acima, embaixo, erros = 0, 0, []
+    agora = lugares(depois)
+    for (x, t), y in lugares(antes).items():
+        certo = y if y < vao["corte"] else y + vao["altura"]
+        if abs(y - vao["corte"]) < 14 or not 0 <= certo < vao["janela"]:
+            continue
+        if (x, t) not in agora:
+            erros.append(f"{t[:40]!r} sumiu")
+        elif abs(agora[x, t] - certo) > folga:
+            erros.append(f"{t[:40]!r}: y {y} → {agora[x, t]}, e não {certo:.0f}")
+        elif y < vao["corte"]:
+            acima += 1
+        else:
+            embaixo += 1
+    return acima, embaixo, erros
+
+
+def se_cruzam(a, b):
+    """Dois retângulos (x, y, largura, altura) têm um pedaço em comum?"""
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
+
+
+def guia_na_tela(textos):
+    """A frase da guia à vista: dict(ret, frase), ou None. Ela pode estar no cartão do alto (o celular, a reserva) ou numa pílula
+    presa no pé do vão (o programa diz a frase dela em TESTE_GUIA)."""
+    frase = next((t[len("TESTE_GUIA:"):] for _, _, t in textos if t.startswith("TESTE_GUIA:")), "")
+    if frase:
+        p = next((p for p in pilulas_do_vao(textos) if p["frase"] == frase), None)
+        return {"ret": p["ret"], "frase": frase} if p else None
+    for ret in geos_de(textos, "cartaoNotificacao"):
+        titulos = [t for x, y, t in textos if ret[0] <= x <= ret[0] + ret[2] and ret[1] <= y <= ret[1] + ret[3]
+                   and not re.match(r"^[A-Z_]+:", t)]
+        if titulos:
+            return {"ret": ret, "frase": " ".join(titulos)}
+    return None
+
+
+def rolagem_de(textos, nome):
+    """Quanto a lista ou a página com esse nome está rolada (contentY), ou None."""
+    for _, _, t in textos:
+        if t.startswith(f"ROLAGEM:{nome}:"):
+            return int(t.rsplit(":", 1)[1].split(",")[0])
+    return None
+
+
+def atras_dos_avisos(textos, x, y):
+    """O ponto cai no vão que só tem avisos, e não é de nenhum deles: o que o despejo põe ali está escondido atrás do vão.
+    Também conta o que a página recorta (a linha RECORTE) embaixo do vão: já estava fora da janela, e com o vão aberto o
+    despejo o põe por cima do que se vê."""
+    vao = vao_da_tela(textos)
+    if vao is None or vao["altura"] <= 0 or geos_de(textos, "fundoDaJanelinha") or y < vao["corte"]:
+        return False
+    if y > vao["corte"] + vao["altura"]:
+        return (0, 0, f"RECORTE:{x},{y}") in textos
+    partes = [p["ret"] for p in pilulas_do_vao(textos)] + [s for s in setas_da_tela(textos) if s]
+    return not any(r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3] for r in partes)
+
+
+def setas_da_tela(textos):
+    """(a seta da tela, a seta do vão): cada uma (x, y, largura, altura), ou None. A do vão fica no canto de cima dele, à
+    esquerda, e só com uma janelinha ou com o que é fixo (a guia, o modo seguro). No celular e com --sem-abismo, a segunda é a da janelinha no meio da tela."""
+    setas = geos_de(textos, "setaDeRetorno")
+    vao = vao_da_tela(textos)
+    janelinha = bool(geos_de(textos, "fundoDaJanelinha"))
+    if vao is not None and vao["altura"] > 0:
+        do_vao = [s for s in setas if dentro_do_vao(s, vao)]
+        da_tela = [s for s in setas if s not in do_vao]
+        return (da_tela[0] if da_tela else None), (do_vao[-1] if do_vao else None)
+    if janelinha and setas:
+        return (setas[0] if len(setas) > 1 else None), setas[-1]
+    return (setas[0] if setas else None), None
+
+
+def no_cartao_do_vao(textos, texto):
+    """Este texto está na área da janelinha que ocupa o vão (e não só na tela em volta)?"""
+    if janelinha_no_vao(textos):
+        return False
+    cx, cy, cw, ch = geos_de(textos, "fundoDaJanelinha")[-1]
+    return any(simples(texto) in simples(t) and cx < x < cx + cw and cy < y < cy + ch for x, y, t in textos
+               if not re.match(r"^[A-Z_]+:", t))
+
+
+def erro_da_seta_do_vao(textos):
+    """Uma única seta no canto superior esquerdo do vão fixo, separada da seta da tela."""
+    vao = vao_da_tela(textos)
+    setas = [s for s in geos_de(textos, "setaDeRetorno") if dentro_do_vao(s, vao)]
+    if len(setas) != 1:
+        return f"esperava uma seta no vão, encontrei {setas}"
+    x, y, w, h = setas[0]
+    if not 0 <= x <= 40 or y - vao["corte"] > 40 or w != h or w < 40:
+        return f"a seta {setas[0]} não está no canto de cima do vão ({vao['corte']:.0f})"
+    return ""
+
+
+def janelinha_no_vao(textos):
+    """A janelinha de cima abriu como o dono decidiu (29 e 30/12/2026)? Devolve o que está errado, ou "" se está certo:
+      - inteira dentro do vão, no meio dele, e só ela à vista (a de baixo espera, sem aparecer);
+      - direto no preto, com a seta do vão no canto de cima, à esquerda;
+      - com o vão parado e sem passar da janela."""
+    vao = vao_da_tela(textos)
+    if vao is None:
+        return "o programa está sem o abismo"
+    if vao["altura"] <= 0:
+        return "o vão está fechado"
+    if not vao["parado"]:
+        return "o vão ainda se mexe"
+    areas = geos_de(textos, "fundoDaJanelinha")
+    if len(areas) != 1:
+        return f"janelinhas à vista: {len(areas)}, e não 1"
+    if not dentro_do_vao(areas[0], vao):
+        return f"a janelinha {areas[0]} sai do vão ({vao['corte']:.0f} a {vao['corte'] + vao['altura']:.0f})"
+    # O fundo ainda dá os limites da janelinha, mas não pode pintar um cartão em volta dela.
+    cores = [t.split(":", 2)[2].split("|")[0] for _, _, t in textos if t.startswith("COR:fundoDaJanelinha:")]
+    if len(cores) != 1 or not re.fullmatch(r"#00[0-9a-fA-F]{6}|transparent", cores[0]):
+        return f"fundo da janelinha sem transparência comprovada: {cores}"
+    if vao["corte"] < 0 or vao["corte"] + vao["altura"] > vao["janela"] + 1.5:
+        return f"o vão ({vao['corte']:.0f} a {vao['corte'] + vao['altura']:.0f}) passa da janela ({vao['janela']:.0f})"
+    return erro_da_seta_do_vao(textos)
+
+
+def montar_loja(pasta, *, resultados=False, campos=False, configuracoes=False):
+    opcoes = {"RUSTINHO_LOJA_TESTE": pasta, "RUSTINHO_LOJA_CONFIGURACOES": "1" if configuracoes else "0"}
+    if resultados:
+        opcoes["RUSTINHO_LOJA_RESULTADOS"] = "1"
+    if campos:
+        opcoes["RUSTINHO_LOJA_CUSTOS_FICHA"] = "1"
+    _aux_nucleo.executar("estavel", "montar_loja_de_teste", opcoes, raiz=RAIZ)
     c = sqlite3.connect(os.path.join(pasta, "rustinho.db"))
     filtro = c.execute("SELECT id FROM produto WHERE nome = 'Filtro de óleo'").fetchone()[0]
     compra = c.execute("SELECT id FROM compra ORDER BY rowid LIMIT 1").fetchone()[0]
@@ -183,23 +444,41 @@ class Rustinho:
 
     def textos(self):
         """[(x, y, texto)] do que está na tela agora."""
-        with open(self.saida) as f:
-            antes = f.read().count("TEXTOS-DA-TELA-FIM")
+        # A leitura pode pegar o programa no meio de um acento. Só decodificar o último quadro completo.
+        marca_fim = b"TEXTOS-DA-TELA-FIM"
+        with open(self.saida, "rb") as f:
+            antes = f.read().count(marca_fim)
         xdo("key", "ctrl+shift+F12")
-        fim = time.monotonic() + 10.0
+        # Quem grava uma senha deixa a tela em "Salvando…" enquanto a conta dela é feita. No programa de teste (sem otimização),
+        # com a máquina ocupada, isso passou dos 10 s que valiam aqui (30/12/2026): a tela tem 40 s para responder, e toda
+        # demora de mais de 5 s fica escrita no registro.
+        comeco = time.monotonic()
+        fim = comeco + 40.0
+        de_novo = comeco + 10.0
         passo = 0.06
         while time.monotonic() < fim:
             time.sleep(passo)
-            with open(self.saida) as f:
+            # Antes da primeira resposta, a janela pode nem existir ainda, e o atalho se perde: vai outra vez.
+            if antes == 0 and time.monotonic() > de_novo:
+                xdo("key", "ctrl+shift+F12")
+                de_novo += 10.0
+            with open(self.saida, "rb") as f:
                 tudo = f.read()
-            if tudo.count("TEXTOS-DA-TELA-FIM") > antes:
-                bloco = tudo.split("TEXTOS-DA-TELA-INICIO")[-1].split("TEXTOS-DA-TELA-FIM")[0]
+            if tudo.count(marca_fim) > antes:
+                if time.monotonic() - comeco > 5:
+                    print(f"MEDIDA: a tela levou {time.monotonic() - comeco:.1f} s para responder ({os.path.basename(self.saida)})",
+                          flush=True)
+                ate = tudo.rindex(marca_fim)
+                inicio = tudo.rindex(b"TEXTOS-DA-TELA-INICIO", 0, ate)
+                bloco = tudo[inicio:ate].decode("utf-8")
                 lista = []
                 for linha in bloco.splitlines():
                     p = linha.split("\t")
                     if len(p) == 3 and p[0].lstrip("-").isdigit() and p[1].lstrip("-").isdigit():
                         lista.append((int(p[0]), int(p[1]), p[2]))
                 return lista
+            if self.p.poll() is not None:
+                raise RuntimeError(f"o Rustinho fechou antes de escrever os textos da tela (veja {self.saida})")
             if passo < 0.15:
                 passo = min(0.15, passo * 1.4)
         raise RuntimeError(f"o Rustinho não escreveu os textos da tela (veja {self.saida})")
@@ -218,23 +497,186 @@ class Rustinho:
             time.sleep(0.15)
 
     def clicar(self, texto, comeca=False):
-        for x, y, t in self.textos_para_clicar():
+        tx = self.textos_para_clicar()
+        for x, y, t in tx:
             if simples(t) == simples(texto) or (comeca and simples(t).startswith(simples(texto))):
-                xdo("mousemove", str(x), str(y), "click", "1")
+                # O botão de um aviso que espera a vez, fora do vão (0.9.20): a pessoa rola os avisos até ele. No lugar que o
+                # despejo diz está outra coisa da tela.
+                for p in pilulas_do_vao(tx) if vao_da_tela(tx) else ():
+                    alvo = next((q for q in ("botao", "outro") if p[q] and p[q][:2] == (x, y)), None)
+                    if alvo and not dentro_do_vao(p["ret"], vao_da_tela(tx)):
+                        return self.clicar_na_pilula(p["frase"], alvo) is not None
+                # O fim da tela fica escondido atrás do vão dos avisos, e o despejo o põe no lugar do vão. A pessoa fecha os
+                # avisos e então clica.
+                if atras_dos_avisos(tx, x, y) and self.fechar_avisos():
+                    return self.clicar(texto, comeca)
+                px, py = self.ponto(x, y)
+                xdo("mousemove", str(px), str(py), "click", "1")
                 return True
         return False
+
+    def ponto(self, x, y):
+        """Do ponto do despejo para o da tela virtual: o mesmo, com a janela no canto (telas_unidades troca este)."""
+        return x, y
 
     def clicar_seta_de_cima(self):
         """Clica na seta de retorno de cima de tudo: a da janelinha aberta ou,
         sem janelinha, a da tela. Desde a correção definitiva do botão de
         retorno (0.9.18, 07/11/2026) todas as setas são só o desenho, com o
-        mesmo nome acessível ("Voltar"); a da tela vem antes na lista dos
-        textos e a da janelinha (por cima), depois."""
-        setas = [(x, y) for x, y, t in self.textos_para_clicar() if t.startswith("GEO:setaDeRetorno:")]
-        if not setas:
+        mesmo nome acessível ("Voltar").
+
+        Com o abismo (0.9.20), a da janelinha é a do canto do vão. O vão só de
+        avisos não tem seta, e o que tem a guia ou o modo seguro tem a dele:
+        sem janelinha, a que vale aqui é a da tela."""
+        tx = self.textos_para_clicar()
+        da_tela, do_vao = setas_da_tela(tx)
+        seta = do_vao if do_vao and geos_de(tx, "fundoDaJanelinha") else da_tela
+        if not seta:
             return False
-        xdo("mousemove", str(setas[-1][0]), str(setas[-1][1]), "click", "1")
+        x, y = self.ponto(seta[0] + seta[2] // 2, seta[1] + seta[3] // 2)
+        xdo("mousemove", str(x), str(y), "click", "1")
         return True
+
+    def trazer_pilula(self, pedaco, segundos=10.0):
+        """A pílula do vão com este pedaço de frase, inteira à vista. Com mais de três avisos, o vão rola com a roda do mouse,
+        como a pessoa faria. Devolve a pílula (pilulas_do_vao), ou None se ela não existe ou não chega a aparecer."""
+        fim = time.monotonic() + segundos
+        while time.monotonic() < fim:
+            tx = self.textos_para_clicar()
+            vao, todas = vao_da_tela(tx), pilulas_do_vao(tx)
+            p = pilula_com(tx, pedaco)
+            a_vista = [i for i, q in enumerate(todas) if dentro_do_vao(q["ret"], vao)]
+            if p is None or not a_vista:
+                time.sleep(0.2)
+                continue
+            if todas.index(p) in a_vista:
+                return p
+            # Fora do vão, o lugar que o despejo diz não serve: vale a ordem delas.
+            acima = todas.index(p) < a_vista[0]
+            x, y = self.ponto(p["ret"][0] + p["ret"][2] // 2, round(vao["corte"] + vao["altura"] / 2))
+            xdo("mousemove", str(x), str(y), "click", "4" if acima else "5")
+            time.sleep(0.5)
+        return None
+
+    def clicar_na_pilula(self, pedaco, alvo="botao"):
+        """Clica na pílula com este pedaço de frase: no botão dela (`botao`), no segundo (`outro`) ou na frase (`frase`), que
+        a dispensa. Devolve o nome do botão (ou a frase), ou None."""
+        p = self.trazer_pilula(pedaco)
+        if p is None or (alvo != "frase" and p[alvo] is None):
+            return None
+        if alvo == "frase":
+            x, y, nome = p["frase_ret"][0] + 20, p["frase_ret"][1] + p["frase_ret"][3] // 2, p["frase"]
+        else:
+            x, y, nome = p[alvo]
+        x, y = self.ponto(x, y)
+        xdo("mousemove", str(x), str(y), "click", "1")
+        return nome
+
+    def clicar_no_preto(self, canto="direita"):
+        """Um clique no preto do vão, ao lado das pílulas (na beirada da direita, ou da esquerda). Falso, se o vão está fechado ou
+        se é de uma janelinha."""
+        tx = self.textos_para_clicar()
+        vao, abismo = vao_da_tela(tx), geos_de(tx, "abismoDosAvisos")
+        if vao is None or vao["altura"] <= 0 or not abismo or geos_de(tx, "fundoDaJanelinha"):
+            return False
+        ax, _, aw, _ = abismo[-1]
+        x, y = ax + 6 if canto == "esquerda" else ax + aw - 7, round(vao["corte"] + vao["altura"] / 2)
+        if any(se_cruzam((x, y, 1, 1), ret) for ret in geos_de(tx, "pilulaDoAviso") + geos_de(tx, "setaDeRetorno")):
+            return False
+        x, y = self.ponto(x, y)
+        xdo("mousemove", str(x), str(y), "click", "1")
+        return True
+
+    def fechar_temporario(self, frase):
+        """Um único clique fora da pílula. O fim pelo relógio não conta como toque."""
+        if pilula_no_vao(self.esperar_vao(), frase) or not self.clicar_no_preto():
+            return False
+        t = self.esperar_vao(lambda tx: vao_da_tela(tx)["altura"] == 0)
+        return vao_da_tela(t)["altura"] == 0 and any(s == "TESTE_AVISO_FECHADO:toque" for _, _, s in t)
+
+    def fechar_avisos(self):
+        """Tira os avisos do caminho, como a pessoa (dono, 30/12/2026, 9h05): um clique no preto fecha os que passam sozinhos; o que
+        volta em 45 minutos, o de erro e o que tem botão saem um a um, no clique de cada pílula. O que é fixo (a guia, o modo
+        seguro) fica. Falso, se não havia aviso nenhum ou se um deles não saiu."""
+        if not avisos_do_vao(self.esperar_vao()) or not self.clicar_no_preto():
+            return False
+        time.sleep(0.4)
+        return self.dispensar_avisos()
+
+    def dispensar_avisos(self):
+        """Clica em cada aviso do vão, como a pessoa que já leu todos, até não sobrar nenhum (os que passam sozinhos saem juntos).
+        Falso, se um deles não sai (o do modo seguro, que só sai resolvido)."""
+        for _ in range(30):
+            tx = self.esperar_vao()
+            vao = vao_da_tela(tx)
+            if vao is None or vao["altura"] <= 0 or not avisos_do_vao(tx):
+                return True
+            quem = next((p for p in avisos_do_vao(tx) if dentro_do_vao(p["ret"], vao)), None)
+            if quem is None or self.clicar_na_pilula(quem["frase"], "frase") is None:
+                return False
+            n = len(pilulas_do_vao(tx))
+            if len(pilulas_do_vao(self.esperar_vao(lambda t: len(pilulas_do_vao(t)) < n))) >= n:
+                return False
+        return False
+
+    def rolar_a_janelinha_ate(self, texto):
+        """No vão, o que não cabe na janelinha rola por dentro dela (decisão do dono). Gira a roda por cima do cartão, para baixo e
+        depois para cima, até o texto aparecer. Devolve (x, y) dele à vista, ou None."""
+        for botao in ("5",) * 12 + ("4",) * 24:
+            tx = self.textos_para_clicar()
+            cartao, vao = geos_de(tx, "fundoDaJanelinha"), vao_da_tela(tx)
+            pos = [(x, y) for x, y, t in tx if simples(t) == simples(texto)]
+            if not cartao or not pos:
+                return None
+            cx, cy, cw, ch = cartao[-1]
+            for x, y in pos:
+                if cx < x < cx + cw and cy < y < cy + ch and (0, 0, f"RECORTE:{x},{y}") not in tx \
+                        and (vao is None or dentro_do_vao((x, y, 1, 1), vao)):
+                    return x, y
+            x, y = self.ponto(cx + cw // 2, cy + ch // 2)
+            xdo("mousemove", str(x), str(y), "click", botao)
+            time.sleep(0.5)
+        return None
+
+    def abrir_rascunhos(self):
+        """Abre os Rascunhos pela pílula do Início, que é a última da grade: com avisos, ela fica atrás do vão ou abaixo da
+        janela de teste. Como a pessoa: fecha os avisos, rola o Início e clica. Verdadeiro, com a tela aberta."""
+        def abriu(tx):
+            return any("fichas guardadas para terminar depois" in simples(t) for _, _, t in tx)
+        for _ in range(8):
+            tx = self.textos_para_clicar()
+            vao = vao_da_tela(tx)
+            fim = (vao["janela"] if vao else 760) - 20
+            pos = next(((x, y) for x, y, t in tx if t == "Rascunhos"), None)
+            escondida = pos is None or not 0 < pos[1] < fim or atras_dos_avisos(tx, *pos)
+            if escondida and vao and vao["altura"] > 0 and self.fechar_avisos():
+                continue
+            if escondida:
+                x, y = self.ponto(640, 400)
+                xdo("mousemove", str(x), str(y), "click", "--repeat", "8", "--delay", "40", "5")
+                time.sleep(0.6)
+                continue
+            x, y = self.ponto(*pos)
+            xdo("mousemove", str(x), str(y), "click", "1")
+            tx = self.esperar_vao(abriu)
+            # O Início acabou de voltar, e o vão dos avisos se abriu no mesmo instante do clique: o programa o descarta (N6), e a
+            # pessoa clica de novo. Com o vão fechado, o clique tinha de valer.
+            if abriu(tx) or not vao or vao_da_tela(tx)["altura"] == 0:
+                return abriu(tx)
+        return False
+
+    def esperar_vao(self, condicao=None, segundos=6.0):
+        """Lê a tela até o vão parar (e `condicao(textos)` valer, se vier uma). Devolve os últimos textos lidos: quem
+        chama confere, e a espera sozinha não aprova nada."""
+        fim = time.monotonic() + segundos
+        while True:
+            tx = self.textos()
+            vao = vao_da_tela(tx)
+            if (vao is None or vao["parado"]) and (condicao is None or condicao(tx)):
+                return tx
+            if time.monotonic() > fim:
+                return tx
+            time.sleep(0.1)
 
     def posicao_do_texto(self, texto):
         """(x, y) do texto na tela agora, ou None."""
@@ -352,34 +794,76 @@ def main():
     tudo_certo = True
     try:
         filtro, compra, oleo = montar_loja(pasta)
+        liberada = os.path.join(pasta, "resultados-livres")
+        os.makedirs(liberada)
+        outra_peca, _, _ = montar_loja(liberada, resultados=True)
+        cadastro = os.path.join(pasta, "campos-livres")
+        os.makedirs(cadastro)
+        cadastrada, _, _ = montar_loja(cadastro, campos=True)
         casos = [
             # (nome, usuário, tela, propriedades, conferências)
+            ("gerente-peca-nova", "Ana", "TelaPeca", {},
+             dict(igual=["Custo", "Lucro", "Revenda"],
+                  nao_tem=["Mudar o preço de venda de uma peça já cadastrada"])),
+            ("caixa-peca-nova", "Bia", "TelaPeca", {},
+             dict(igual=["Revenda"], sem_igual=["Custo", "Lucro", "% sobre o custo", "Lucro sobre o custo"])),
+            ("resultados-peca-nova", "Bia", "TelaPeca", {},
+             dict(igual=["Revenda"], sem_igual=["Custo", "Lucro", "% sobre o custo", "Lucro sobre o custo"])),
+            ("resultados-peca-aberta", "Bia", "TelaPeca", {"produtoId": outra_peca},
+             dict(igual=["Revenda"], sem_igual=["Custo", "Lucro", "% sobre o custo", "Lucro sobre o custo"])),
+            ("campos-peca-nova", "Bia", "TelaPeca", {},
+             dict(igual=["Custo", "Lucro", "Revenda"])),
+            ("campos-servico", "Bia", "TelaPeca", {"novoServico": True},
+             dict(igual=["Revenda", "Outros preços"])),
+            ("campos-peca-aberta", "Bia", "TelaPeca", {"produtoId": cadastrada},
+             dict(igual=["Custo", "Lucro", "Revenda"])),
             ("caixa-peca", "Bia", "TelaPeca", {"produtoId": filtro},
              # 016 T084 M2 (dono, 09/12): a nota do caixa só avisa a senha, sem falar de custo nem de lucro.
-             dict(tem=["Mudar o preço de venda de uma peça já cadastrada pede a senha do gerente", "Preço de revenda",
+             dict(tem=["Mudar o preço de venda de uma peça já cadastrada pede a senha do gerente",
                        "100,00"],
-                  nao_tem=["sobre o custo", "ficam com o gerente", "% de lucro"], sem_igual=["Custo"])),
+                  nao_tem=["sobre o custo", "ficam com o gerente", "% de lucro"], igual=["Revenda"], sem_igual=["Custo", "Lucro"])),
             ("gerente-peca", "Ana", "TelaPeca", {"produtoId": filtro},
-             dict(tem=["sobre o custo", "Preço de revenda"],
-                  nao_tem=["Mudar o preço de venda de uma peça já cadastrada"], igual=["Custo"])),
+             dict(igual=["Custo", "Lucro", "Revenda"],
+                  nao_tem=["Mudar o preço de venda de uma peça já cadastrada"])),
             ("caixa-compra", "Bia", "TelaCompra", {"compraId": compra},
              # O nome da opção "pelo % de lucro de cada peça" pode aparecer;
              # nenhum valor de % nem margem.
-             dict(tem=["Custo R$"], nao_tem=["margem", "sobre o custo"], sem_percentual=True)),
+             dict(igual=["Custo por peça R$"], nao_tem=["margem", "sobre o custo"], sem_percentual=True)),
             ("caixa-parados", "Bia", "TelaEstoque", {"secao": "parados"},
              dict(tem=["Dinheiro parado", "só o gerente"], nao_tem=["pelo custo"])),
             ("gerente-parados", "Ana", "TelaEstoque", {"secao": "parados"},
              dict(tem=["Dinheiro parado", "pelo custo"], nao_tem=["só o gerente"])),
         ]
         for nome, usuario, tela, props, c in casos:
-            r = Rustinho(pasta, tela, props, fotos, nome)
+            loja = {"resultados": liberada, "campos": cadastro}.get(nome.split("-")[0], pasta)
+            r = Rustinho(loja, tela, props, fotos, nome)
             try:
                 r.entrar(usuario)
                 # OLHO-1 (25/11/2026): com o olho fechado (o padrão ao entrar), custo e margem
                 # somem para todos. A D-09 é sobre quem pode ver: confere com o olho aberto.
+                if nome.endswith("-peca-nova"):
+                    tudo_certo &= conferir(nome + "-fechado", r.foto("-fechado"), r.textos(),
+                                           tem=["Mostrar valores"], sem_igual=["Custo", "Lucro", "% sobre o custo", "Lucro sobre o custo"])
                 if r.clicar("Mostrar valores"):
                     time.sleep(1)
                 tudo_certo &= conferir(nome, r.foto(), r.textos(), **c)
+                # No serviço o custo e o lucro ficam em Outros preços. A permissão também vale ali.
+                if tela == "TelaPeca":
+                    if not r.clicar("Outros preços"):
+                        raise RuntimeError(f"não achei Outros preços (veja {r.saida})")
+                    r.esperar_vao(lambda t: any(tx == "Tabelas de preço" for _, _, tx in t))
+                    campos = ["Custo", "Lucro sobre o custo"]
+                    liberado = usuario == "Ana" or loja == cadastro
+                    tudo_certo &= conferir(nome + "-tabelas", r.foto("-tabelas"), r.textos(),
+                                           igual=["Tabelas de preço", "Revenda", "Preço"] + (campos if liberado else []),
+                                           sem_igual=[] if liberado else campos + ["Lucro", "% sobre o custo"])
+                if nome == "caixa-compra":
+                    if not r.clicar("Nota e custos"):
+                        raise RuntimeError(f"não achei Nota e custos (veja {r.saida})")
+                    r.esperar_vao(lambda t: any(tx.startswith("Atualizar o preço de revenda") for _, _, tx in t))
+                    tudo_certo &= conferir(nome + "-nota", r.foto("-nota"), r.textos(),
+                                           tem=["Atualizar o preço de revenda"], nao_tem=["margem", "sobre o custo"],
+                                           sem_percentual=True)
             finally:
                 r.fechar()
 
@@ -457,8 +941,8 @@ def main():
             r.fechar()
 
         # Configurações: a senha abre só para consultar. 0.9.15: Backup fica em
-        # Simultaneidade, que pede uma senha ao entrar (vale para Duplicatas,
-        # Histórico, Caixas, Backup e Fiscal); a pílula Gerente pede a dela.
+        # Simultaneidade pede uma senha ao entrar (Histórico, Caixas e
+        # Backup). Duplicatas passou para o assistente. Gerente pede a dela.
         r = Rustinho(pasta, "TelaConfiguracoes", {}, fotos, "caixa-configuracoes")
         try:
             r.entrar("Bia")
@@ -489,11 +973,11 @@ def main():
                 raise RuntimeError(f"a subpílula Backup não apareceu (veja {r.saida})")
             time.sleep(1.5)
             tudo_certo &= conferir("caixa-configuracoes: o Backup abre sem pedir de novo", r.foto("-2b"), r.textos(),
-                                   tem=["Duplicatas", "Histórico", "Caixas", "Fiscal", "Fazer backup agora"],
-                                   nao_tem=["Backup: autorize", "Liberar"])
-            # FALHA-05: com a mesma senha, Duplicatas e Histórico abrem sem
+                                   tem=["Histórico", "Caixas", "Fiscal", "Fazer backup agora"],
+                                   nao_tem=["Duplicatas", "Backup: autorize", "Liberar"])
+            # FALHA-05: com a mesma senha, Caixas e Histórico abrem sem
             # pedir de novo; a pílula Gerente continua pedindo a dela.
-            for parte, texto in [("Duplicatas", "Diferenças entre caixas"), ("Histórico", "Histórico")]:
+            for parte, texto in [("Caixas", "Segurança dos caixas"), ("Histórico", "Histórico")]:
                 if not r.clicar(parte):
                     raise RuntimeError(f"a subpílula {parte} não apareceu (veja {r.saida})")
                 time.sleep(1.5)

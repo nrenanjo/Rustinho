@@ -2,12 +2,13 @@
 """Roteiro da T084 (texto O do proprietário, 21/11/2026), atualizado pelo R1 (D-AUD-3, decisão de 25/11/2026): o
 "Trocar usuário" saiu da página inicial; a tela de Usuários (pelo cartão do menu) tem o "Sair"; a tela de Usuários não
 tem mais o "+ Novo usuário" (o formulário de criação já fica à direita), e o cadastro continua funcionando.
+Atualizado em 30/12/2026 pelo PDF de modelos (19/12), que vence a T084: o "+ Novo usuário" volta ao alto em toda largura, e
+a tela abre na conta de quem entrou.
 
-  ESTÁTICA  no código: o Início sem o "Trocar usuário" (R1); o "Sair" de Usuários chama `janela.trocarUsuario()`; e o
-            "+ Novo usuário" só aparece na tela estreita (onde o formulário não fica à vista e o botão é a única entrada
-            para ele).
+  ESTÁTICA  no código: o Início sem o "Trocar usuário" (R1); o "Sair" de Usuários chama `ServicosDaTela.trocarUsuario()`; e o
+            "+ Novo usuário" existe em toda largura (é a entrada para o formulário).
   GERENTE   (Ana) o Início sem o "Trocar usuário"; o cartão Usuários do menu abre Usuários, com o "Sair".
-  LARGA     (a tela de Usuários aberta direto, 1280 px) sem o "+ Novo usuário", com o formulário (Nome, as senhas,
+  LARGA     (a tela de Usuários aberta direto, 1280 px) o "+ Novo usuário" abre o formulário (Nome, as senhas,
             Salvar F2); um usuário novo é criado pelo formulário, com o F2, e entra na lista e no banco; clicar num
             usuário da lista abre a edição dele (o gerenciamento de antes continua).
   CAIXA     (Bia) o cartão Usuários pede a senha do gerente (o "Sair" fica do outro lado dela; R1).
@@ -33,7 +34,7 @@ import tela_virtual  # noqa: E402
 base.TELA = os.environ.get("RUSTINHO_TELA", ":93")
 TELA = base.TELA
 QML = os.path.join(RAIZ, "app", "qml")
-MARCA_USUARIOS = "Todos acessam todas as funções. Cada um entra com o próprio nome e senha."
+MARCA_USUARIOS = "Cada pessoa entra com o próprio nome e senha. Algumas ações exigem autorização de um gerente."
 MARCA_FORMULARIO = "Como aparece na tela de entrada"
 
 
@@ -56,11 +57,11 @@ def estatica(qml=QML):
     if 'text: "Trocar usuário"' in inicio:
         faltas.append("o Início ainda tem o Trocar usuário (R1 tirou)")
     usuarios = open(os.path.join(qml, "TelaUsuarios.qml"), encoding="utf-8").read()
-    if "janela.trocarUsuario()" not in bloco_do_botao(usuarios, "Sair"):
-        faltas.append("o Sair de Usuários não chama janela.trocarUsuario()")
+    if "ServicosDaTela.trocarUsuario()" not in bloco_do_botao(usuarios, "Sair"):
+        faltas.append("o Sair de Usuários não chama ServicosDaTela.trocarUsuario()")
     novo = bloco_do_botao(usuarios, "Novo usuário")
-    if not re.search(r"visible:\s*Tema\.estreito\b", novo):
-        faltas.append("o + Novo usuário aparece na tela larga")
+    if not novo or re.search(r"visible:\s*Tema\.estreito\b", novo):
+        faltas.append("falta o + Novo usuário na tela larga (PDF de 19/12)")
     return faltas
 
 
@@ -121,7 +122,7 @@ def main():
         certo &= bool(condicao)
 
     faltas = estatica()
-    ok("ESTÁTICA: o Início sem o Trocar usuário e o Sair em Usuários (R1); o + Novo usuário só na tela estreita", not faltas,
+    ok("ESTÁTICA: o Início sem o Trocar usuário e o Sair em Usuários (R1); o + Novo usuário no alto, em toda largura", not faltas,
        str(faltas))
 
     for p in ("Xvfb", "xdotool", "import"):
@@ -172,8 +173,12 @@ def main():
             f = r.foto("-1-tela")
             if not any(x.startswith("TOQUE:") for x in tx):
                 raise RuntimeError("INSTRUMENTAÇÃO: sem as medidas de toque (--medir-toque)")
-            ok("LARGA: na tela larga não há o + Novo usuário", not botao(tx, "Novo usuário"), f"foto {f}")
-            ok("LARGA: o formulário de criação está à vista (Nome, senhas, Salvar)",
+            ok("LARGA: o + Novo usuário está no alto, e a conta de quem entrou à direita",
+               botao(tx, "Novo usuário") and MARCA_FORMULARIO not in tx and any("Trocar minha senha" in x for x in tx), f"foto {f}")
+            clicar_no_texto(r, "Novo usuário")
+            tx = esperar(r, lambda t: MARCA_FORMULARIO in t)
+            f = r.foto("-1b-formulario")
+            ok("LARGA: ele abre o formulário de criação (Nome, senhas, Salvar)",
                all(x in tx for x in (MARCA_FORMULARIO, "Pelo menos 4 caracteres", "Repita a senha", "Salvar")),
                f"foto {f}")
             # Cria um usuário pelo formulário, com o F2.
@@ -209,12 +214,12 @@ def main():
             redimensionar(1280, 900)
             esperar(r, lambda t: "Usuários" in t)
             clicar_no_texto(r, "Usuários")
-            tx = esperar(r, lambda t: "Mexer nos usuários (senha do gerente)" in t)
+            tx = esperar(r, lambda t: "Mexer nos usuários" in t)
             f = r.foto("-1-usuarios")
             ok("CAIXA: o cartão Usuários abre sem a senha e mostra só o Sair (decisão 1)",
-               "Sair" in tx and "Mexer nos usuários (senha do gerente)" in tx and "Senha do gerente" not in tx
+               "Sair" in tx and "Mexer nos usuários" in tx and "Senha do gerente" not in tx
                and "Salvar" not in tx, f"foto {f}")
-            clicar_no_texto(r, "Mexer nos usuários (senha do gerente)")
+            clicar_no_texto(r, "Mexer nos usuários")
             tx = esperar(r, lambda t: "Senha do gerente" in t)
             ok("CAIXA: mexer nos usuários pede a senha do gerente", "Senha do gerente" in tx,
                f"foto {r.foto('-2-senha')}")

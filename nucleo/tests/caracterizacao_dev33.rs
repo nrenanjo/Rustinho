@@ -28,12 +28,12 @@ use serde_json::{json, Value};
 
 /// CNPJ da loja de teste: o destinatário da nota de exemplo.
 const LOJA_CNPJ: &str = "11444777000161";
-/// Emitente da nota de exemplo (`tests/nfe_exemplo.xml`, assinada pela PKI de teste).
+/// Emitente da nota de exemplo (`tests/pki/xml/r13_venda.xml`, assinada pela PKI de teste).
 const FORNECEDOR_A: &str = "11222333000181";
 const NOME_A: &str = "DISTRIBUIDORA DE AUTOPECAS EXEMPLO LTDA";
 /// Protocolo de autorização da nota de exemplo.
 const PROTOCOLO_EXEMPLO: &str = "135260000000001";
-const EXEMPLO: &str = include_str!("nfe_exemplo.xml");
+const EXEMPLO: &str = include_str!("pki/xml/r13_venda.xml");
 
 fn loja(nome: &str) -> Loja {
     let l = Loja::nova(nome);

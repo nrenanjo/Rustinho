@@ -11,14 +11,17 @@
 
 #include "rustinho/cpp/cartao.h"
 
+#include <atomic>
 #include <cstdio>
 
 #include <QtCore/QByteArray>
+#include <QtCore/QCoreApplication>
 #include <QtCore/QFile>
 #include <QtCore/QJsonArray>
 #include <QtCore/QJsonDocument>
 #include <QtCore/QJsonObject>
 #include <QtCore/QJsonValue>
+#include <QtCore/QTimer>
 #include <QtGui/QGuiApplication>
 
 extern "C" int rustinho_teste_cartao(const char* entrada, const char* png, const char* plano)
@@ -85,4 +88,20 @@ extern "C" int rustinho_teste_cartao(const char* entrada, const char* png, const
         return 5;
     }
     return 0;
+}
+
+namespace {
+std::atomic<bool> lacoAcabou{false};
+} // namespace
+
+// Fecha o programa sozinho, assim que ele deixar, e anota quando o laço da janela acabou.
+extern "C" void rustinho_teste_fechar_sozinho()
+{
+    QObject::connect(qApp, &QCoreApplication::aboutToQuit, qApp, [] { lacoAcabou = true; });
+    QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+}
+
+extern "C" bool rustinho_teste_laco_acabou()
+{
+    return lacoAcabou;
 }

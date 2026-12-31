@@ -88,7 +88,7 @@ pub fn contas_dos_gerentes(conn: &Connection, raiz: &LinhaRaiz) -> Resultado<Vec
     Ok(estado
         .contas
         .values()
-        .filter(|c| gerentes.contains(&c.usuario_id) && estado.conta_pode_entrar(&c.id))
+        .filter(|c| gerentes.contains(&c.usuario_id) && estado.senha_vigente(&c.id))
         .filter_map(|c| {
             c.cadeados.as_ref().map(|(_, _, cad)| ContaNoCabecalho {
                 id: c.id,
@@ -239,7 +239,7 @@ mod testes {
             &da_bia.par_conta().unwrap(),
             antiga,
             guardado::contas(&b.conn, &da_ana.raiz).unwrap().ponta(&antiga).unwrap(),
-            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador }),
+            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { outras: vec![], vistas: vec![], senha_operador }),
             &crate::tempo::agora(),
         );
         guardado::aplicar(&b.conn, &da_ana.raiz, &[], &[saida], &[], &[]).unwrap();

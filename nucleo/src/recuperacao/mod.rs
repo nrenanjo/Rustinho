@@ -45,7 +45,6 @@ pub mod motivo;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::erro::{Erro, Resultado};
 use crate::{auditoria, registro, tempo, texto};
@@ -109,10 +108,7 @@ fn agora_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
 }
 
-/// Calcula o SHA-256 em hexadecimal minúsculo.
-pub fn sha256_hex(texto: &str) -> String {
-    Sha256::digest(texto.as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
-}
+pub use crate::dados::resumo::sha256_hex;
 
 /// 024 T001 (RF-67): esta palavra é o convite de um computador novo ou o código de recuperação, na forma em que o
 /// Rustinho os mostra? O convite é uma senha de uso único ("ABCDE-FGHJK-LMNPQ-RSTUV-WXYZ2-3") e o código tem cinco
@@ -279,37 +275,57 @@ fn sanitizar_dizendo(valor: &Value, onde: &str, retirados: &mut Vec<String>) -> 
 
 /// Detecta se o relógio do computador recuou em relação às sessões ou trabalhos já gravados neste caixa (`T-03`).
 pub fn relogio_recuado_em(conn: &Connection, dispositivo_atual: &str, agora_epoch_ms: i64) -> Resultado<bool> {
-    let max_sessao: i64 = conn
-        .query_row(
-            "SELECT COALESCE(MAX(aberta_ms), 0) FROM sessao_local WHERE dispositivo_id = ?1",
-            [dispositivo_atual],
-            |l| l.get(0),
-        )
-        .unwrap_or(0);
-    let max_trabalho: i64 = conn
-        .query_row(
-            // 016 T081 F4: a hora do último guardar NESTE computador (a do rascunho que veio pela troca é do relógio de
-            // outro computador; a do de backup de outro computador nunca foi gravada aqui).
-            "SELECT COALESCE(MAX(guardado_aqui_ms), 0) FROM trabalho WHERE conflito_origem = 0",
-            [],
-            |l| l.get(0),
-        )
-        .unwrap_or(0);
-    let maior = max_sessao.max(max_trabalho);
-    Ok(maior > 0 && agora_epoch_ms + TOLERANCIA_RELOGIO_MS < maior)
+    conferir_hora_local(conn, dispositivo_atual, agora_epoch_ms, false)
+}
+
+/// Duas entradas seguidas na hora corrigida deixam de tomar uma sessão
+/// antiga no futuro como referência. Uma consulta não conta como entrada.
+fn conferir_hora_local(conn: &Connection, dispositivo: &str, agora: i64, entrando: bool) -> Resultado<bool> {
+    let limite = agora.saturating_add(TOLERANCIA_RELOGIO_MS);
+    let (ultima, maior): (i64, i64) = conn.query_row(
+        "SELECT coalesce(max(id), 0), coalesce(max(aberta_ms), 0) FROM
+            (SELECT id, aberta_ms FROM sessao_local WHERE dispositivo_id=?1 ORDER BY id DESC LIMIT 2)",
+        [dispositivo],
+        |l| Ok((l.get(0)?, l.get(1)?)),
+    )?;
+    // Um rascunho pode ter sido guardado durante o salto, sem uma entrada
+    // naquela hora. Guardar só os instantes locais suspeitos e a sessão que
+    // os encontrou. Uma nova gravação no futuro volta a suspender a classificação.
+    let mut consulta = conn.prepare(
+        "SELECT DISTINCT guardado_aqui_ms FROM trabalho
+          WHERE conflito_origem=0 AND guardado_aqui_ms > ?1 ORDER BY guardado_aqui_ms",
+    )?;
+    let futuros = consulta.query_map([limite], |l| l.get::<_, i64>(0))?.collect::<std::result::Result<Vec<_>, _>>()?;
+    if futuros.is_empty() {
+        return Ok(maior > limite);
+    }
+    let chave = format!("rascunhos_hora_local:{dispositivo}");
+    let conhecido = crate::config::ler(conn, &chave)?.and_then(|v| serde_json::from_str::<(i64, Vec<i64>)>(&v).ok());
+    if let Some((primeira, vistos)) = conhecido {
+        if primeira <= ultima && futuros.iter().all(|ms| vistos.binary_search(ms).is_ok()) {
+            return Ok(maior > limite || primeira == ultima);
+        }
+    }
+    if entrando {
+        crate::config::gravar(conn, &chave, &serde_json::to_string(&(ultima, futuros))?)?;
+    }
+    Ok(true)
 }
 
 /// Registra a abertura de uma sessão local de usuário (`REC-1` / `T-03`).
 pub fn registrar_entrada(conn: &Connection, dispositivo_id: &str, usuario_id: &str) -> Resultado<i64> {
     let ms = agora_ms();
-    let recuado = relogio_recuado_em(conn, dispositivo_id, ms)?;
     let quando = tempo::agora();
     conn.execute(
         "INSERT INTO sessao_local (id, dispositivo_id, usuario_id, aberta_em, aberta_ms, limpa, relogio_recuado)
-         VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM sessao_local), ?1, ?2, ?3, ?4, 0, ?5)",
-        params![dispositivo_id, usuario_id, quando, ms, i64::from(recuado)],
+         VALUES ((SELECT COALESCE(MAX(id), 0) + 1 FROM sessao_local), ?1, ?2, ?3, ?4, 0, 0)",
+        params![dispositivo_id, usuario_id, quando, ms],
     )?;
-    let id: i64 = conn.query_row("SELECT COALESCE(MAX(id), 0) FROM sessao_local", [], |l| l.get(0))?;
+    let id = conn.last_insert_rowid();
+    let recuado = conferir_hora_local(conn, dispositivo_id, ms, true)?;
+    if recuado {
+        conn.execute("UPDATE sessao_local SET relogio_recuado=1 WHERE id=?1", [id])?;
+    }
     sincronizar_classificacoes(conn, dispositivo_id, recuado)?;
     Ok(id)
 }
@@ -473,6 +489,7 @@ fn o_que_fazer_depois(tipo: &str) -> &'static str {
         "peca" => "Abra a peça de novo em Peças.",
         "pessoa" => "Abra o cadastro de novo.",
         "importacao" => "Comece uma importação nova.",
+        "janelinha" => "Abra de novo o que você estava preenchendo.",
         _ => "Comece um trabalho novo.",
     }
 }
@@ -586,6 +603,44 @@ pub fn guardar(
     usuario_id: &str,
     d: GuardarEntrada,
 ) -> Resultado<TrabalhoGuardado> {
+    guardar_retrato(conn, dispositivo_id, usuario_id, d, false)
+}
+
+// O caixa pode anotar outros campos depois que a loja restringiu os preços.
+// A cópia filtrada que ele recebeu não substitui o que já estava guardado.
+fn preservar_custos(antes: &Value, agora: &mut Value) {
+    if !agora.is_object() || !antes.is_object() {
+        return;
+    }
+    if antes["custo"].is_string() && agora["custo"].as_str().is_none_or(str::is_empty) {
+        agora["custo"] = antes["custo"].clone();
+    }
+    if let (Some(velhas), Some(novas)) =
+        (antes["precos"].as_array(), agora.get_mut("precos").and_then(Value::as_array_mut))
+    {
+        for nova in novas.iter_mut().filter(|n| n.is_object()) {
+            let Some(velha) = velhas.iter().find(|v| v["tabela"] == nova["tabela"]) else { continue };
+            if nova["digitado"] == "preco" && nova["preco"] != velha["preco"] {
+                continue;
+            }
+            if velha["lucro"].is_string() && nova["lucro"].as_str().is_none_or(str::is_empty) {
+                nova["lucro"] = velha["lucro"].clone();
+                if velha["digitado"] == "lucro" {
+                    nova["digitado"] = json!("lucro");
+                    nova["preco"] = velha["preco"].clone();
+                }
+            }
+        }
+    }
+}
+
+fn guardar_retrato(
+    conn: &Connection,
+    dispositivo_id: &str,
+    usuario_id: &str,
+    d: GuardarEntrada,
+    campos_ocultos: bool,
+) -> Resultado<TrabalhoGuardado> {
     let tipo = d.tipo.trim().to_ascii_lowercase();
     if !TIPOS_VALIDOS.contains(&tipo.as_str()) {
         return Err(Erro::validacao(format!("Tipo de trabalho desconhecido: {tipo}.")));
@@ -596,7 +651,8 @@ pub fn guardar(
 
     if !d.id.trim().is_empty()
         && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM trabalho WHERE id=?1 AND usuario_id=?2 AND tipo<>?3)",
+            "SELECT EXISTS(SELECT 1 FROM trabalho WHERE id=?1 AND
+             (usuario_id=?2 OR usuario_id IN (SELECT anterior FROM usuario_vinculo WHERE principal=?2)) AND tipo<>?3)",
             params![d.id.trim(), usuario_id, tipo],
             |r| r.get::<_, bool>(0),
         )?
@@ -701,7 +757,8 @@ pub fn guardar(
         .query_row(
             "SELECT id, estado_json, resumo_sha256, base_atualizado_em FROM trabalho
               WHERE situacao IN ('aberto', 'abandonado') AND conflito_origem = 0
-                AND usuario_id = ?1 AND (dispositivo_origem = ?2 OR pela_troca <> 0)
+                AND (usuario_id = ?1 OR usuario_id IN (SELECT anterior FROM usuario_vinculo WHERE principal=?1))
+                AND (dispositivo_origem = ?2 OR pela_troca <> 0)
                 AND ((?5 <> '' AND id = ?5)
                      OR (?5 = '' AND tipo = 'pendencias_xml' AND tipo = ?3 AND alvo_id = ?4))
               ORDER BY (?5 <> '' AND id = ?5) DESC, atualizado_ms DESC
@@ -745,6 +802,16 @@ pub fn guardar(
             // campos que conhece; a origem guardada volta ao retrato (sem o campo, vazia ou trocada) e o resumo é o do
             // que foi gravado. Sem nada legível, segue sem origem: nunca recusa por isso.
             let mut voltou = false;
+            if ant_integra && campos_ocultos && tipo == "peca" {
+                let antes: Value = serde_json::from_str(&est_ant)?;
+                preservar_custos(&antes, &mut estado_limpo);
+                for campo in ["ficha", "base"] {
+                    if let Some(ficha) = estado_limpo.get_mut(campo) {
+                        preservar_custos(&antes[campo], ficha);
+                    }
+                }
+                voltou = true;
+            }
             if let Some(origem) = crate::operacoes::origem_guardada(conn, &id_atual)? {
                 if crate::operacoes::conclusao_do_trabalho(conn, &origem)?.is_some() {
                     return Err(Erro::validacao(
@@ -1082,7 +1149,7 @@ fn avaliar_linha(
     dispositivo_atual: &str,
     relogio_recuado: bool,
     l: &LinhaBruta,
-) -> Resultado<(ResumoTrabalho, Value, Value)> {
+) -> Resultado<(ResumoTrabalho, Value, Value, Value)> {
     let conflito_origem = de_outro_caixa(l, dispositivo_atual);
     let formato_incompativel = l.formato_versao <= 0 || l.formato_versao > FORMATO_ATUAL;
 
@@ -1234,8 +1301,7 @@ fn avaliar_linha(
         anotacao_id: String::new(),
         retirados,
     };
-    let _ = resultado_concluida;
-    Ok((resumo, estado_val, percurso_val))
+    Ok((resumo, estado_val, percurso_val, resultado_concluida))
 }
 
 fn carregar_linhas(
@@ -1252,7 +1318,8 @@ fn carregar_linhas(
                 t.pela_troca, t.guardado_aqui_ms, t.concluida_resumo, t.concluida_resultado,
                 t.exige_conferencia
            FROM trabalho t
-           LEFT JOIN usuario u ON u.id = t.usuario_id
+           LEFT JOIN usuario_vinculo j ON j.anterior=t.usuario_id
+           LEFT JOIN usuario u ON u.id = COALESCE(j.principal,t.usuario_id)
           WHERE {filtro_sql}
           ORDER BY t.atualizado_ms DESC, t.atualizado_em DESC, t.id DESC"
     );
@@ -1306,7 +1373,7 @@ pub fn dos_desativados(conn: &Connection, dispositivo_atual: &str, gerente_id: &
     let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
     let mut lista = Vec::new();
     for l in &linhas {
-        let (mut resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
+        let (mut resumo, ..) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
         resumo.anotacao_id = anotacao_do_gerente(conn, &l.id, gerente_id)?;
         lista.push(resumo);
     }
@@ -1327,7 +1394,8 @@ pub fn listar(
     usuario_id: &str,
     gerente: bool,
 ) -> Resultado<PainelTrabalhos> {
-    let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
+    let instante = agora_ms();
+    let recuado = relogio_recuado_em(conn, dispositivo_atual, instante)?;
 
     // T081: as duas últimas sessões desta pessoa neste computador (a de agora e a anterior), pelo começo (ms) e pela
     // marca de fechamento: `limpa = 0` na anterior é queda (travou, faltou energia), ainda não avisada.
@@ -1343,19 +1411,23 @@ pub fn listar(
     let inicio_agora = sessoes.first().map(|s| s.0);
     let inicio_queda = sessoes.get(1).filter(|s| s.1 == 0).map(|s| s.0);
 
-    let proprias = carregar_linhas(conn, "t.usuario_id = ?1", &[&usuario_id])?;
+    let proprias = carregar_linhas(conn, "COALESCE(j.principal,t.usuario_id) = ?1", &[&usuario_id])?;
     let mut meus = Vec::new();
     let mut de_outro_caixa = Vec::new();
     let mut deixados_na_queda = Vec::new();
     for l in &proprias {
-        let (mut resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
+        let (mut resumo, ..) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
         if resumo.conflito_origem {
             de_outro_caixa.push(resumo);
         } else {
             let aberto = resumo.situacao == "aberto" && !resumo.ja_concluida && !l.anotado;
             if let Some(agora) = inicio_agora {
                 // 016 T081 F4: pelo que foi guardado NESTE computador (o que veio da troca não é "em andamento" aqui).
-                resumo.em_andamento = aberto && l.guardado_aqui_ms >= agora;
+                // Até confirmar a correção do relógio, proteger o trabalho que pode estar aberto.
+                // Confirmada, a data antiga adiantada não pertence a esta entrada.
+                resumo.em_andamento = aberto
+                    && l.guardado_aqui_ms >= agora
+                    && (recuado || l.guardado_aqui_ms <= instante.saturating_add(TOLERANCIA_RELOGIO_MS));
                 if let Some(queda) = inicio_queda {
                     if aberto && l.guardado_aqui_ms >= queda && l.guardado_aqui_ms < agora {
                         deixados_na_queda.push(resumo.id.clone());
@@ -1379,7 +1451,7 @@ pub fn listar(
             &[&usuario_id, &dispositivo_atual],
         )?;
         for l in &outros_caixas {
-            let (resumo, _, _) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
+            let (resumo, ..) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
             de_outro_caixa.push(resumo);
         }
 
@@ -1391,8 +1463,9 @@ pub fn listar(
         let (usuarios_cnt, total_cnt): (i64, i64) = conn.query_row(
             "SELECT COUNT(DISTINCT t.usuario_id), COUNT(*)
                FROM trabalho t
-               JOIN usuario u ON u.id = t.usuario_id
-              WHERE t.usuario_id <> ?1 AND (u.ativo = 1 OR t.tipo = 'pendencias_xml')",
+               LEFT JOIN usuario_vinculo j ON j.anterior=t.usuario_id
+               JOIN usuario u ON u.id = COALESCE(j.principal,t.usuario_id)
+              WHERE u.id <> ?1 AND (u.ativo = 1 OR t.tipo = 'pendencias_xml')",
             params![usuario_id],
             |l| Ok((l.get(0)?, l.get(1)?)),
         )?;
@@ -1457,7 +1530,8 @@ pub fn queda_vista(conn: &Connection, dispositivo_atual: &str, usuario_id: &str)
     )?)
 }
 
-/// Abre um trabalho do próprio usuário neste caixa para retomada (`REC-1`, `DR-3`, `DR-6`).
+use crate::operacoes::mesmo_dono;
+
 /// Puramente leitura (`SELECT`).
 pub fn abrir_meu(
     conn: &Connection,
@@ -1475,26 +1549,25 @@ pub fn abrir_meu(
         let a = a.as_str();
         carregar_linhas(
             conn,
-            "t.usuario_id = ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.tipo = ?3 AND t.alvo_id = ?4 AND t.situacao IN ('aberto', 'abandonado')",
+            "COALESCE(j.principal,t.usuario_id) = ?1 AND (t.dispositivo_origem = ?2 OR t.pela_troca <> 0) AND t.tipo = ?3 AND t.alvo_id = ?4 AND t.situacao IN ('aberto', 'abandonado')",
             &[&usuario_id, &dispositivo_atual, &t, &a],
         )?
     };
     let Some(l) = linhas.first() else {
         return Ok(None);
     };
-    if l.usuario_id != usuario_id {
+    if !mesmo_dono(conn, usuario_id, &l.usuario_id)? {
         return Err(Erro::validacao(
             "Este trabalho pertence a outro usuário. Pelo sigilo do trabalho em andamento, só quem começou pode abrir.",
         ));
     }
     let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
-    let (resumo, estado_val, percurso_val) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
+    let (resumo, estado_val, percurso_val, resultado_concluida) = avaliar_linha(conn, dispositivo_atual, recuado, l)?;
     if resumo.conflito_origem {
         return Err(Erro::validacao(
             "Este trabalho foi começado no computador anterior e veio de um backup restaurado. Ele não passa sozinho para este computador; quem começou pode descartá-lo no Início.",
         ));
     }
-    let resultado_concluida = concluida_da_linha(conn, l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     // Revisão 11, 3.1: a versão preservada continua aberta para conferência pela identidade, não pelo título.
     let estado = if resumo.situacao == "sem_conserto"
         || resumo.formato_incompativel
@@ -1508,6 +1581,103 @@ pub fn abrir_meu(
 }
 
 const TRABALHO_MUDOU: &str = "Este trabalho mudou em outro caixa. Abra a versão guardada antes de continuar.";
+
+/// Na transação do efeito, confere autoria, destino e a versão completa exibida na tela.
+pub(crate) fn janelinha_para_salvar(
+    conn: &Connection,
+    disp: &str,
+    usuario: &str,
+    alvo: &str,
+    dados: &Value,
+) -> Resultado<TrabalhoAberto> {
+    let erro = || Erro::campo("trabalhoId", "Confira o rascunho antes de salvar.");
+    let id = dados["trabalhoId"].as_str().unwrap_or_default().trim();
+    if id.is_empty() || dados["chaveOperacao"].as_str().unwrap_or_default().trim().is_empty() {
+        return Err(erro());
+    }
+    let t = abrir_meu(conn, disp, usuario, id, "", "")?.ok_or_else(erro)?;
+    if t.resumo.tipo != "janelinha"
+        || t.resumo.alvo_id != alvo
+        || t.resumo.ja_concluida
+        || t.resumo.usou_versao_anterior
+        || !t.estado.is_object()
+    {
+        return Err(erro());
+    }
+    if dados["resumoEsperado"] != t.resumo.resumo_sha256 {
+        return Err(Erro::campo("resumoEsperado", TRABALHO_MUDOU));
+    }
+    Ok(t)
+}
+
+/// A mesma conferência das categorias, dentro da transação da operação. Sem trabalho, valem
+/// as chamadas antigas e as confirmações sem preenchimento (por exemplo, abrir sem troco).
+pub(crate) fn confirmar_janelinha(
+    tx: &Connection,
+    disp: &str,
+    usuario: &str,
+    comando: &str,
+    dados: &Value,
+) -> Resultado<()> {
+    if dados.get("trabalhoId").is_none() {
+        return Ok(());
+    }
+    let t = janelinha_para_salvar(tx, disp, usuario, comando, dados)?;
+    let e = &t.estado;
+    let campos: &[&str] = match comando {
+        "caixa_abrir" => &["valor"],
+        "caixa_movimentar" => &["tipo", "valor", "motivo", "conta"],
+        "encomenda_criar" => {
+            &["clienteId", "clienteNome", "telefone", "produtoId", "descricao", "quantidade", "observacoes"]
+        }
+        "cheque_devolver" => &["id", "motivo", "divida"],
+        "movimento_lancar" => &["contaId", "tipo", "valor", "data", "descricao", "categoriaId"],
+        "transferir" => &["de", "para", "valor", "data", "descricao"],
+        "conta_loja_salvar" => &["id", "nome", "tipo", "saldoInicial", "ativo"],
+        "pagar_alterar" => {
+            &["id", "descricao", "categoriaId", "documento", "valor", "vencimento", "competencia", "observacoes"]
+        }
+        "pagar_lancar" => &[
+            "fornecedorId",
+            "categoriaId",
+            "descricao",
+            "documento",
+            "valor",
+            "parcelas",
+            "primeiroVencimento",
+            "competencia",
+        ],
+        _ => &["id", "motivo"],
+    };
+    if e["chave"] != dados["chaveOperacao"]
+        || campos.iter().any(|&k| e.get(k).is_none() || e.get(k) != dados.get(k))
+        || (comando == "cheque_repassar" && (dados.get("contas").is_some() || dados.get("fornecedorId").is_some()))
+    {
+        return Err(Erro::campo("trabalhoId", "Confira o que ficou nos Rascunhos antes de confirmar."));
+    }
+    if comando == "caixa_movimentar"
+        && !tx
+            .prepare("SELECT 1 FROM caixa_sessao WHERE id=?1 AND dispositivo=?2 AND fechado_em IS NULL")?
+            .exists(params![e["sessao"].as_str(), disp])?
+    {
+        return Err(Erro::campo("sessao", "O caixa mudou. Confira a gaveta antes de continuar."));
+    }
+    if comando == "caixa_abrir" {
+        let ultimo: Option<String> = tx.query_row(
+            "SELECT id FROM caixa_sessao WHERE dispositivo=?1 AND fechado_em IS NOT NULL ORDER BY aberto_em DESC, id LIMIT 1",
+            [disp], |l| l.get(0),
+        ).optional()?;
+        if e["computador"] != disp || e["fechamento"] != ultimo.unwrap_or_default() {
+            return Err(Erro::campo("sessao", "A gaveta mudou. Confira o caixa antes de abrir."));
+        }
+    }
+    // Lançamentos ganham a marca da meta em marcar_feita. As demais
+    // operações já têm um documento único e retiram a anotação aqui, como a categoria.
+    if !crate::operacoes::comandos_do_tipo("janelinha").contains(&comando) {
+        concluir(tx, disp, usuario, &t.resumo.id, "janelinha", comando, true)?;
+    }
+    Ok(())
+}
 
 /// Confere a versão dentro da mesma transação que vai alterar ou concluir o trabalho.
 /// O resumo vazio representa ausência da linha; campo omitido não chama esta função.
@@ -1579,7 +1749,7 @@ pub fn concluir_meu(
             )
             .optional()?;
         if let Some((u, disp, pela_troca)) = dono {
-            if u != usuario_id {
+            if !mesmo_dono(conn, usuario_id, &u)? {
                 return Err(Erro::validacao("Só o próprio usuário pode encerrar este trabalho."));
             }
             if disp != dispositivo_atual && !pela_troca {
@@ -1590,7 +1760,8 @@ pub fn concluir_meu(
         }
         crate::operacoes::antes_de_retirar(conn, id.trim())?;
         conn.execute(
-            "DELETE FROM trabalho WHERE id = ?1 AND usuario_id = ?2 AND (dispositivo_origem = ?3 OR pela_troca <> 0)",
+            "DELETE FROM trabalho WHERE id = ?1 AND (usuario_id = ?2 OR usuario_id IN
+              (SELECT anterior FROM usuario_vinculo WHERE principal=?2)) AND (dispositivo_origem = ?3 OR pela_troca <> 0)",
             params![id.trim(), usuario_id, dispositivo_atual],
         )?
     } else if tipo.trim() == TIPO_PENDENCIAS_XML {
@@ -1624,7 +1795,7 @@ pub fn descartar_meu(
     let Some(l) = linhas.first() else {
         return Err(Erro::validacao("Este trabalho já não está mais na lista."));
     };
-    if l.usuario_id != usuario_id {
+    if !mesmo_dono(conn, usuario_id, &l.usuario_id)? {
         return Err(Erro::validacao(
             "Este trabalho pertence a outro usuário. Pelo sigilo do trabalho em andamento, só quem começou pode descartar.",
         ));
@@ -1722,7 +1893,8 @@ pub fn gerente_abrir_desativado(
         motivo_limpo
     };
     let recuado = relogio_recuado_em(conn, dispositivo_atual, agora_ms())?;
-    let (mut resumo, estado_val, percurso_val) = avaliar_linha(conn, dispositivo_atual, recuado, &l)?;
+    let (mut resumo, estado_val, percurso_val, resultado_concluida) =
+        avaliar_linha(conn, dispositivo_atual, recuado, &l)?;
     let detalhes = vec![
         format!("Autor original: {} ({})", l.usuario_nome, l.usuario_id),
         format!("Gerente responsável: {nome_gerente} ({gerente_id})"),
@@ -1739,7 +1911,6 @@ pub fn gerente_abrir_desativado(
         &detalhes,
     )?;
     resumo.anotacao_id = anotacao_do_gerente(conn, &l.id, gerente_id)?;
-    let resultado_concluida = concluida_da_linha(conn, &l)?.map(|(_, v)| v).unwrap_or(Value::Null);
     let estado = if resumo.situacao == "sem_conserto"
         || resumo.formato_incompativel
         || (resumo.ja_concluida && !resumo.versao_preservada)
@@ -1762,7 +1933,7 @@ pub fn gerente_concluir_desativado(
 ) -> Resultado<()> {
     let (l, nome_gerente) = validar_acesso_gerente_7b(conn, dispositivo_atual, gerente_id, id)?;
     // 016 (B7): a contagem de um caixa ainda aberto não sai por causa do fechamento de outro.
-    if l.tipo == "caixa" && !crate::caixa::sessao_fechada(conn, Some(&l.alvo_id))? {
+    if l.tipo == "caixa" && !caixa_do_rascunho_fechado(conn, &l.alvo_id)? {
         return Err(Erro::validacao("A contagem só sai dos Rascunhos depois que o caixa dela for fechado."));
     }
     let motivo_limpo = texto::limpar(motivo);
@@ -2044,9 +2215,14 @@ mod comandos {
     }
 
     fn trabalho_guardar(p: &mut Pedido, dados: Value) -> Resultado<Value> {
+        // A tela pode ter aberto antes da liberação. Essa indicação só conserva
+        // o que já estava guardado e nunca concede permissão para ler os campos.
+        let abriu_sem_custos = dados["camposOcultos"].as_bool() == Some(true);
         let d: GuardarEntrada = ler(dados)?;
         let tx = p.conn.transaction()?;
-        let r = recuperacao::guardar(&tx, p.disp, p.usuario_id, d)?;
+        let ocultos = d.tipo.trim().eq_ignore_ascii_case("peca")
+            && (abriu_sem_custos || !p.acesso.pode_sem_senha(&tx, "custos_ficha")?);
+        let r = recuperacao::guardar_retrato(&tx, p.disp, p.usuario_id, d, ocultos)?;
         tx.commit()?;
         Ok(json!(r))
     }
@@ -2057,7 +2233,19 @@ mod comandos {
 
     fn trabalho_abrir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: AbrirEntrada = ler(dados)?;
-        Ok(json!(recuperacao::abrir_meu(p.conn, p.disp, p.usuario_id, &d.id, &d.tipo, &d.alvo_id)?))
+        let mut aberto = recuperacao::abrir_meu(p.conn, p.disp, p.usuario_id, &d.id, &d.tipo, &d.alvo_id)?;
+        if let Some(r) = aberto.as_mut().filter(|r| r.resumo.tipo == "peca") {
+            if !p.pode_sem_senha("custos_ficha")? {
+                crate::produtos::restringir_ficha_guardada(&mut r.estado);
+                for campo in ["ficha", "base"] {
+                    if let Some(f) = r.estado.get_mut(campo) {
+                        crate::produtos::restringir_ficha_guardada(f);
+                    }
+                }
+                crate::produtos::restringir_ficha_guardada(&mut r.resultado_concluida);
+            }
+        }
+        Ok(json!(aberto))
     }
 
     fn trabalho_concluir(p: &mut Pedido, dados: Value) -> Resultado<Value> {
@@ -2141,6 +2329,50 @@ mod testes {
     use super::*;
     use crate::banco::Banco;
     use crate::usuarios;
+
+    #[test]
+    fn dad11_abrir_consulta_a_conclusao_uma_vez() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
+
+        let b = Banco::em_memoria().unwrap();
+        let gerente = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "1234", true).unwrap();
+        usuarios::definir_gerente(&b.conn, &gerente.id, true).unwrap();
+        let caixa = usuarios::criar(&b.conn, &b.dispositivo, "Bia", "4321", true).unwrap();
+        let g = guardar(
+            &b.conn,
+            &b.dispositivo,
+            &caixa.id,
+            GuardarEntrada {
+                tipo: "os".into(),
+                titulo: "OS de teste".into(),
+                estado: json!({"defeito": "freio"}),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let leituras = Arc::new(AtomicUsize::new(0));
+        let contador = Arc::clone(&leituras);
+        b.conn
+            .authorizer(Some(move |ctx: AuthContext<'_>| {
+                if let AuthAction::Read { table_name: "trabalho_conclusao", column_name: "resultado" } = ctx.action {
+                    contador.fetch_add(1, Ordering::Relaxed);
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let meu = abrir_meu(&b.conn, &b.dispositivo, &caixa.id, &g.id, "", "").unwrap().unwrap();
+        let pelo_autor = leituras.swap(0, Ordering::Relaxed);
+        usuarios::alterar(&b.conn, &caixa.id, "Bia", false, None).unwrap();
+        leituras.store(0, Ordering::Relaxed);
+        let outro = gerente_abrir_desativado(&b.conn, &b.dispositivo, &gerente.id, &g.id, "Conferir OS").unwrap();
+        assert_eq!(meu.estado["defeito"], "freio");
+        assert_eq!(meu.estado, outro.estado);
+        assert_eq!((pelo_autor, leituras.load(Ordering::Relaxed)), (1, 1));
+    }
 
     #[test]
     fn rec1_duas_versoes_sha256_sanitizacao_e_fallback_de_corrupcao() {
@@ -2292,6 +2524,80 @@ mod testes {
         assert!(hist[0].detalhes.iter().any(|d| d.contains("Gerente Ana") && d.contains("Gerente responsável")));
         assert!(hist[0].detalhes.iter().any(|d| d.contains("Cliente desistiu do orçamento")));
         assert_eq!(hist[1].acao, "trabalho.gerente_abrir");
+    }
+
+    #[test]
+    fn dad09_retomar_a_classificacao_apos_duas_entradas_coerentes_sem_perder_o_historico() {
+        for com_trabalho_futuro in [false, true] {
+            let b = Banco::em_memoria().unwrap();
+            let u = usuarios::criar(&b.conn, &b.dispositivo, "Ana", "12345678", true).unwrap();
+            let guardar_um = |nome: &str| {
+                guardar(
+                    &b.conn,
+                    &b.dispositivo,
+                    &u.id,
+                    GuardarEntrada {
+                        tipo: "pessoa".into(),
+                        titulo: nome.into(),
+                        estado: json!({"nome":nome}),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+                .id
+            };
+            let antigo = guardar_um("Teste antigo");
+            let recente = guardar_um("Teste recente");
+            let estado = |id: &str| {
+                b.conn.query_row("SELECT situacao FROM trabalho WHERE id=?1", [id], |l| l.get::<_, String>(0)).unwrap()
+            };
+            b.conn
+                .execute("UPDATE trabalho SET atualizado_em=?1 WHERE id=?2", params![tempo::dias_atras(35), antigo])
+                .unwrap();
+            let futuro = agora_ms() + 366 * 86_400_000;
+            if com_trabalho_futuro {
+                b.conn
+                    .execute("UPDATE trabalho SET guardado_aqui_ms=?1 WHERE id=?2", params![futuro, recente])
+                    .unwrap();
+            } else {
+                b.conn
+                    .execute(
+                        "INSERT INTO sessao_local(id,dispositivo_id,usuario_id,aberta_em,aberta_ms,limpa)
+                    VALUES(1,?1,?2,?3,?4,1)",
+                        params![b.dispositivo, u.id, tempo::agora(), futuro],
+                    )
+                    .unwrap();
+            }
+            registrar_entrada(&b.conn, &b.dispositivo, &u.id).unwrap();
+            for _ in 0..3 {
+                assert!(listar(&b.conn, &b.dispositivo, &u.id, false).unwrap().relogio_recuado);
+                assert_eq!(estado(&antigo), "aberto");
+            }
+            encerrar_sessao(&b.conn, &b.dispositivo).unwrap();
+            registrar_entrada(&b.conn, &b.dispositivo, &u.id).unwrap();
+            let p = listar(&b.conn, &b.dispositivo, &u.id, false).unwrap();
+            assert!(!p.relogio_recuado);
+            assert_eq!(estado(&antigo), "abandonado");
+            assert_eq!(estado(&recente), "aberto");
+            assert_eq!(p.meus.len(), 2);
+            if com_trabalho_futuro {
+                let atual = guardar_um("Teste nesta sessão");
+                let painel = listar(&b.conn, &b.dispositivo, &u.id, false).unwrap();
+                let em_uso = |id: &str| painel.meus.iter().find(|r| r.id == id).unwrap().em_andamento;
+                assert!(em_uso(&atual), "proteger o trabalho desta sessão");
+                assert!(!em_uso(&recente), "a data futura de outra sessão não pode ocultar Descartar");
+            }
+            let n: i64 = b
+                .conn
+                .query_row("SELECT count(*) FROM sessao_local WHERE aberta_ms=?1", [futuro], |l| l.get(0))
+                .unwrap();
+            assert_eq!(n, if com_trabalho_futuro { 0 } else { 1 });
+            assert!(relogio_recuado_em(&b.conn, &b.dispositivo, agora_ms() - 120_000).unwrap());
+            b.conn
+                .execute("UPDATE trabalho SET guardado_aqui_ms=?1 WHERE id=?2", params![futuro - 5_000, recente])
+                .unwrap();
+            assert!(listar(&b.conn, &b.dispositivo, &u.id, false).unwrap().relogio_recuado);
+        }
     }
 
     #[test]

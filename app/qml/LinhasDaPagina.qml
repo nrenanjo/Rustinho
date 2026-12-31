@@ -23,6 +23,7 @@ Column {
     function _subir(item, achar) {
         return !item || achar(item) ? item : _subir(item.parent, achar)
     }
+    function subir(item, achar) { return _subir(item, achar) }
     // A altura de uma linha ainda não vista: a média das do primeiro bloco, que está sempre criado.
     readonly property real _estimativa: {
         const b = blocos.count > 0 ? blocos.itemAt(0) : null

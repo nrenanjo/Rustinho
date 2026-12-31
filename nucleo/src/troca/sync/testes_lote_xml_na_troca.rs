@@ -537,8 +537,14 @@ fn as_mudancas_do_lote_tem_nome_simples_na_lista() {
     rascunho(&mut l.a, &l.fornecedor, "n1", &feita.produto_id, 2);
     let desde = seq_maxima(&l.a.conn).unwrap();
     desfazer(&mut l.a, &l.u, &feita.lote_id);
-    ver(parou(&l, desde, 0), "Nota de compra", "Aqui, ela continua como estava.");
-    ver(parou(&l, desde, 1), "Peça e os preços dela", "Aqui, a peça e os preços dela continuam como estavam.");
+    let nota = parou(&l, desde, 0);
+    assert!(nota.detalhe.contains("a nota de compra 77, de Distribuidora Exemplo,"), "{}", nota.detalhe);
+    ver(nota, "Nota de compra", "Aqui, ela continua como estava.");
+    // Desfazer a criação só muda o cadastro. O aviso não pode anunciar uma alteração de preços.
+    assert!(!registro(&l.a, desde).iter().any(|a| a.tabela == "produto_preco"));
+    let peca = parou(&l, desde, 1);
+    assert!(!peca.detalhe.contains("com os preços dela"), "{}", peca.detalhe);
+    ver(peca, "Cadastro de peça", "Aqui, a peça e os preços dela continuam como estavam.");
     assert_eq!(vistas.len(), 4);
 }
 

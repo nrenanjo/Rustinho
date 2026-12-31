@@ -161,9 +161,7 @@ Item {
     // ---- Revisão 35, achado 1: o aviso da importação com arquivos que não entraram cabe inteiro ----
     // Na janela mais estreita sem o modo estreito (760 px) e na menor janela do programa (340 px, modo estreito).
     function test_r35_a1_aviso_da_importacao_nao_corta() {
-        const textos = ["1 arquivo não entrou. O motivo está na tela.",
-                        "9 arquivos não entraram. Os motivos estão na tela.",
-                        "120 arquivos não entraram. Os motivos estão na tela."]
+        const textos = ["1 arquivo não entrou.", "9 arquivos não entraram.", "120 arquivos não entraram."]
         const texto = findChild(aviso, "textoDoAviso")
         verify(texto !== null, "falta o textoDoAviso")
         const larguraAntes = palco.width
@@ -183,15 +181,13 @@ Item {
                     compare(texto.text, textos[i])
                 }
             }
-            // Revisão 35, achado 1b: as 4 partes juntas cortavam a 340 px (8 linhas; o aviso mostra 4). Agora, sem
-            // erro, o aviso "ok" leva uma parte só (as duas ou mais vão ao cartão da TelaCompras) ou a frase que diz
-            // onde está o resumo. Cada uma, com números grandes, cabe inteira nas duas larguras. (Os textos são os da
-            // TelaCompras.importar; o qml_t108 confere que o aviso é um deles.)
-            const oks = ["Importação concluída. O resumo está na tela de Compras.",
-                         "1200 notas importadas. Abra cada uma para conferir e lançar.",
-                         "3400 peças novas cadastradas automaticamente.",
-                         "2500 itens com identificação duvidosa enviados para conferência em Peças.",
-                         "1200 notas já estavam em Compras e não entraram de novo."]
+            // Revisão 35, achado 1b: as 4 partes juntas cortavam a 340 px (8 linhas; o aviso mostra 4). 023: o resumo é um
+            // aviso só, com frases curtas, e vai ao abismo. Este cartão é a reserva dele (celular, janela muito baixa): o
+            // resumo inteiro, com números grandes, cabe nas duas larguras. (Os textos são os da TelaCompras.importar; o
+            // qml_t108 confere que o aviso é um deles.)
+            const oks = ["1200 notas importadas.",
+                         "1200 notas importadas. 3400 peças novas. 2500 itens a decidir. 1200 notas já estavam aqui.",
+                         "1200 notas importadas. 3400 peças novas. 2500 itens a decidir. 1200 notas já estavam aqui. 1200 notas são de outro CNPJ e não entraram."]
             for (let c = 0; c < casos.length; ++c) {
                 Tema.estreito = casos[c][0]
                 palco.width = casos[c][1]

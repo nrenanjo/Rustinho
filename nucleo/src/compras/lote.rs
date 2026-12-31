@@ -229,7 +229,7 @@ fn decidir_acoes(
             (_, Destino::Gerente { .. }) if pedido.ligacoes.contains_key(id) || descartes.contains(id) => {
                 return Err(problema_linha(
                     id,
-                    "Esta linha está em disputa entre dois caixas: o gerente escolhe em Simultaneidade › \
+                    "Esta linha está em disputa entre dois caixas. Escolha em Assistente de XML › \
                      Duplicatas › Diferenças entre caixas.",
                 ));
             }
@@ -265,20 +265,62 @@ fn nome_pedido(pedido: &PedidoLote, c: &Classificada, conn: &Connection) -> Resu
     Ok(nome)
 }
 
+#[test]
+fn mor16_conferir_duplicidade_entre_comercial_e_tributavel() {
+    let a = Acao::Criar { nome: "Filtro".into(), ligar_codigo: false, motivo: String::new() };
+    let b = Acao::Criar { nome: "Correia".into(), ligar_codigo: false, motivo: String::new() };
+    let x = PendenciaLida { id: "a".into(), gtin_comercial: "036000291452".into(), ..Default::default() };
+    let mut y = PendenciaLida { id: "b".into(), gtin_tributavel: "00036000291452".into(), ..Default::default() };
+    assert!(recusar_duplicidade(&[(x.clone(), &a), (y.clone(), &b)]).is_err());
+    let proprio = crate::nfe_xml::GtinXml {
+        codigo: y.gtin_tributavel.clone(),
+        origem: "cBarraTrib".into(),
+        tipo: "tributavel".into(),
+    };
+    let z = PendenciaLida { gtins: vec![proprio], ..y.clone() };
+    assert!(recusar_duplicidade(&[(x.clone(), &a), (z, &b)]).is_ok());
+    y.gtin_tributavel = "96385074".into();
+    assert!(recusar_duplicidade(&[(x, &a), (y, &b)]).is_ok());
+}
+
+#[test]
+fn n19_par_independe_do_nome_quando_fornecedor_e_codigo_coincidem() {
+    let a = Acao::Criar { nome: "Filtro".into(), ligar_codigo: false, motivo: String::new() };
+    let b = Acao::Criar { nome: "Correia".into(), ligar_codigo: false, motivo: String::new() };
+    let primeira = PendenciaLida {
+        id: "a".into(),
+        fornecedor_documento: "fornecedor A".into(),
+        codigo_fornecedor: "PEC-01".into(),
+        descricao: "Um filtro".into(),
+        ..Default::default()
+    };
+    let mut segunda = PendenciaLida {
+        id: "b".into(),
+        codigo_fornecedor: "pec 01".into(),
+        descricao: "Uma correia".into(),
+        ..primeira.clone()
+    };
+    let erro = recusar_duplicidade(&[(primeira.clone(), &a), (segunda.clone(), &b)]).unwrap_err();
+    assert_eq!(erro.nome_do_campo(), Some(r#"linhas:["b","a"]"#));
+    segunda.fornecedor_documento = "fornecedor B".into();
+    assert!(recusar_duplicidade(&[(primeira, &a), (segunda, &b)]).is_ok());
+}
+
 /// D29: duas peças novas do lote que parecem a mesma (o mesmo GTIN, o mesmo fornecedor+código ou a mesma descrição).
 fn recusar_duplicidade(linhas: &[(PendenciaLida, &Acao)]) -> Resultado<()> {
     let mut vistos: HashMap<String, (&str, String)> = HashMap::new();
     for (p, acao) in linhas {
         let Acao::Criar { nome, .. } = acao else { continue };
         let mut chaves: Vec<String> = Vec::new();
-        for g in importar::codigos_da_busca(&p.gtins, "") {
-            if gtin::gtin_valido(&g) {
-                chaves.push(format!("g:{g}"));
+        let lista = importar::codigos_da_busca(&p.gtins, "");
+        for g in &lista {
+            if gtin::gtin_valido(&g.gtin) {
+                chaves.extend(g.chaves());
             }
         }
         for g in [&p.gtin_comercial, &p.gtin_tributavel] {
-            if !g.is_empty() && gtin::gtin_valido(g) {
-                chaves.push(format!("g:{g}"));
+            if !lista.iter().any(|item| &item.gtin == g) && gtin::gtin_valido(g) {
+                chaves.extend(crate::catalogo::codigos::chaves(g, "cEAN"));
             }
         }
         let compacto = texto::compactar(&p.codigo_fornecedor);
@@ -294,8 +336,10 @@ fn recusar_duplicidade(linhas: &[(PendenciaLida, &Acao)]) -> Resultado<()> {
         for k in chaves {
             if let Some((outra, outro_nome)) = vistos.get(&k) {
                 if *outra != p.id.as_str() {
-                    return Err(problema_linha(
-                        &p.id,
+                    // D29. A tela põe o foco nesta linha e sinaliza também a
+                    // primeira. Os nomes podem ter mudado nas duas linhas.
+                    return Err(Erro::campo(
+                        &format!("linhas:{}", json!([p.id, outra])),
                         format!(
                             "Esta linha e a de {outro_nome} parecem a mesma peça. Desmarque uma ou escolha 'Já existe'."
                         ),
@@ -394,6 +438,9 @@ pub fn aplicar(conn: &Connection, dispositivo: &str, usuario_id: &str, pedido: &
     for (c, acao) in &acoes {
         let p = triagem::ler_pendencia(conn, &c.pendencia_id)?.ok_or_else(|| Erro::campo("impressao", TEXTO_MUDOU))?;
         if let Acao::Ligar { produto_id, .. } = acao {
+            if importar::impedimento_da_peca(conn, produto_id)? == Some("servico") {
+                return Err(problema_linha(&p.id, importar::motivo_legivel("servico")));
+            }
             // 11/12 (revisão 18, achado 1): a peça apagada não volta, nem pela reativação (DP-42).
             if produtos::apagada(conn, produto_id)? {
                 let nome = nome_da_peca(conn, produto_id)?.map(|(n, _)| n).unwrap_or_default();
@@ -478,7 +525,9 @@ pub fn aplicar(conn: &Connection, dispositivo: &str, usuario_id: &str, pedido: &
                         &mut antes_vinculos,
                         *liga,
                     )?;
-                    gravar_gtins(conn, p, &pid)?;
+                    if p.motivo != "gtin_ambiguo" && motivo != "gtin_ambiguo" {
+                        gravar_gtins(conn, p, &pid)?;
+                    }
                     // 11/12 (revisão Sonnet da T032, achado 3; R1.23, N-17): o lote e cada peça. A peça ligada
                     // também fica com o registro no Histórico dela, como no fluxo de antes ("associada").
                     auditoria::registrar(
@@ -499,7 +548,7 @@ pub fn aplicar(conn: &Connection, dispositivo: &str, usuario_id: &str, pedido: &
                     ("ligar", Some(pid), *caminho, resultado, motivo.clone())
                 }
                 Acao::Criar { nome, ligar_codigo: liga, motivo } => {
-                    let (pid, aberto) = criar_peca(conn, dispositivo, usuario_id, p, nome)?;
+                    let (pid, aberto) = criar_peca(conn, dispositivo, usuario_id, p, nome, motivo)?;
                     if aberto {
                         preco_aberto += 1;
                     }
@@ -642,7 +691,14 @@ pub fn abrir_uma(conn: &Connection, id: &str) -> Resultado<Option<PendenciaAbert
     let proposta = Proposta {
         nome: nome_proposto(&p.descricao),
         codigo_fornecedor: p.codigo_fornecedor.trim().to_string(),
-        codigo_barras: importar::barras_propostas(conn, reserva)?,
+        codigo_barras: if p.motivo == "gtin_ambiguo" || dados.motivo == "gtin_ambiguo" {
+            String::new()
+        } else if crate::catalogo::codigos::pode_ser_principal(reserva, &importar::gtins_para_ficha(&p.gtins, reserva))
+        {
+            importar::barras_propostas(conn, reserva)?
+        } else {
+            String::new()
+        },
         unidade: crate::unidades::de_fora(&dados.unidade),
     };
     Ok(Some(PendenciaAberta { dados, destino: triagem::nome_do_destino(&destino), proposta, impressao }))
@@ -724,7 +780,9 @@ pub fn resolver_uma(
     }
 
     let lote_id = abrir_lote(conn, "escolhas", usuario_id, dispositivo)?;
-    let no_lote = importar::NoLote { id: &lote_id, codigo };
+    let gtin_ambiguo =
+        p.motivo == "gtin_ambiguo" || matches!(&destino, Destino::Escolha { motivo, .. } if motivo == "gtin_ambiguo");
+    let no_lote = importar::NoLote { id: &lote_id, codigo, gtin_ambiguo };
     let mut feita = importar::resolver_no_lote(conn, dispositivo, usuario_id, d, Some(&no_lote))?;
 
     let pid = feita.produto_id.as_str();
@@ -823,6 +881,7 @@ fn criar_peca(
     usuario_id: &str,
     p: &PendenciaLida,
     nome: &str,
+    motivo: &str,
 ) -> Resultado<(String, bool)> {
     let x: (String, String, String, i64, String, i64) = conn.query_row(
         "SELECT unidade, ncm, cest, origem_fiscal, cst_pis, valor_unitario FROM xml_pendencia_identificacao WHERE id = ?1",
@@ -836,17 +895,18 @@ fn criar_peca(
         origem_fiscal: x.3,
         cst_pis: &x.4,
         valor_unitario: x.5,
+        venda_da_loja: importar::venda_da_loja(&p.fornecedor_documento, &p.fornecedor_nome),
     };
-    let mut f = importar::ficha_do_xml(conn, nome, &dados)?;
+    let (reserva, gtins) = if p.motivo == "gtin_ambiguo" || motivo == "gtin_ambiguo" {
+        ("", Vec::new())
+    } else {
+        let g = if p.gtin_comercial.is_empty() { &p.gtin_tributavel } else { &p.gtin_comercial };
+        (g.as_str(), importar::gtins_para_ficha(&p.gtins, g))
+    };
+    let mut f = importar::ficha_do_xml(conn, importar::nome_do_xml(nome), &dados, reserva, &gtins)?;
     if let Some(g) = nome_proposto::separar_codigo_grudado(&p.descricao) {
         f.codigo_original = g.codigo.to_string();
     }
-    let reserva =
-        [&p.gtin_comercial, &p.gtin_tributavel].into_iter().find(|g| !g.is_empty()).cloned().unwrap_or_default();
-    if gtin::gtin_valido(&reserva) && importar::peca_por_barras(conn, &reserva)?.is_none() {
-        f.codigo_barras = reserva.clone();
-    }
-    f.gtins = importar::gtins_para_ficha(&p.gtins, &reserva);
     let aberto = f.preco_aberto;
     let pid = importar::salvar_peca_do_xml(conn, dispositivo, usuario_id, f)?;
     auditoria::registrar(
@@ -1293,6 +1353,29 @@ fn acompanhar_a_volta(
     Ok(())
 }
 
+/// T039 M4. O assistente guarda as peças do lote para descontá-las do resumo ao desfazer.
+/// Só essa contagem é dispensada na consulta. Uma escolha pendente da mesma peça continua
+/// impedindo o desfazer, assim como qualquer outro trabalho. O retrato no banco fica intacto.
+fn sem_contagem_do_lote(texto: String, lote_id: &str, criadas: &BTreeSet<&str>) -> String {
+    let Ok(mut estado) = serde_json::from_str::<Value>(&texto) else { return texto };
+    let Some(pecas) = estado
+        .get_mut("lotesDaSessao")
+        .and_then(|lotes| lotes.get_mut(lote_id))
+        .and_then(|lote| lote.get_mut("pecas"))
+        .and_then(Value::as_array_mut)
+    else {
+        return texto;
+    };
+    if pecas.len() != criadas.len() || pecas.iter().filter_map(Value::as_str).collect::<BTreeSet<_>>() != *criadas {
+        return texto;
+    }
+    pecas.clear();
+    if let Some(total) = estado.get_mut("pecasCriadas").and_then(Value::as_array_mut) {
+        total.retain(|p| !p.as_str().is_some_and(|id| criadas.contains(id)));
+    }
+    estado.to_string()
+}
+
 /// O passo 1 do [`desfazer`] (I-5): as guardas. Só lê; `Erro::Validacao` com a frase de por que não dá.
 fn guardas_do_desfazer(
     conn: &Connection,
@@ -1308,19 +1391,30 @@ fn guardas_do_desfazer(
     let depois_pecas = antes.get("depoisPecas").and_then(Value::as_object).unwrap_or(&vazio);
     let depois_vinculos = antes.get("depoisVinculos").and_then(Value::as_object).unwrap_or(&vazio);
     let mut pecas: BTreeSet<&str> = antes_pecas.keys().map(String::as_str).collect();
-    pecas.extend(criadas.iter().map(String::as_str));
+    let ids_criadas: BTreeSet<_> = criadas.iter().map(String::as_str).collect();
+    pecas.extend(ids_criadas.iter().copied());
     // Os trabalhos guardados (venda, OS, compra) só importam para as peças criadas: lidos uma vez (antes, um
     // `instr` em todos eles por peça).
     let guardados = Guardados::de(if criadas.is_empty() {
         Vec::new()
     } else {
         let mut stmt =
-            conn.prepare_cached("SELECT estado_json FROM trabalho WHERE situacao IN ('aberto', 'abandonado')")?;
-        let v = stmt.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
+            conn.prepare_cached("SELECT tipo, estado_json FROM trabalho WHERE situacao IN ('aberto', 'abandonado')")?;
+        let v = stmt
+            .query_map([], |l| {
+                let tipo: String = l.get(0)?;
+                let texto = l.get(1)?;
+                Ok(if tipo == crate::recuperacao::TIPO_PENDENCIAS_XML {
+                    sem_contagem_do_lote(texto, lote_id, &ids_criadas)
+                } else {
+                    texto
+                })
+            })?
+            .collect::<Result<_, _>>()?;
         v
     });
     for pid in &pecas {
-        let criada = criadas.iter().any(|c| c == pid);
+        let criada = ids_criadas.contains(pid);
         let depois = depois_pecas.get(*pid).unwrap_or(&Value::Null);
         conferir_peca(conn, quando, pid, criada, depois, &guardados)?;
     }
@@ -1475,6 +1569,16 @@ fn pode_desfazer_agora(conn: &Connection, lote_id: &str) -> Resultado<bool> {
 /// - a peça criada é apagada, ou desativada quando há vários caixas (ela pode já estar em outro caixa), sempre com
 ///   `produto.desfazer_provisorio` (ela nunca volta como candidata).
 pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id: &str) -> Resultado<LoteDesfeito> {
+    desfazer_conferido(conn, dispositivo, usuario_id, lote_id, None)
+}
+
+fn desfazer_conferido(
+    conn: &Connection,
+    dispositivo: &str,
+    usuario_id: &str,
+    lote_id: &str,
+    desativar_criadas: Option<bool>,
+) -> Resultado<LoteDesfeito> {
     type Linha = (String, String, String, String, String, String, Option<String>, String);
     let linha: Option<Linha> = conn
         .query_row(
@@ -1508,6 +1612,12 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id:
     // 1. As guardas (I-5): nada muda se qualquer uma recusar.
     guardas_do_desfazer(conn, lote_id, &quando, &antes, &criadas, &pendencias_do_lote)?;
 
+    // Outro caixa pode ter sido reconhecido enquanto a pergunta estava aberta.
+    let varios = produtos::varios_caixas(conn, dispositivo)?;
+    if !criadas.is_empty() && desativar_criadas.is_some_and(|confirmado| confirmado != varios) {
+        return Err(Erro::campo("lote", "A lista de caixas mudou. Confira o lote de novo antes de desfazer."));
+    }
+
     let agora = tempo::agora();
     let mut feito = LoteDesfeito { lote_id: lote_id.to_string(), ..Default::default() };
 
@@ -1531,7 +1641,6 @@ pub fn desfazer(conn: &Connection, dispositivo: &str, usuario_id: &str, lote_id:
         let pid = depois_vinculos.get(chave).map(|d| txt(d, "produtoId")).unwrap_or_default();
         ligacoes_de.entry(pid).or_default().push((chave, velho));
     }
-    let varios = produtos::varios_caixas(conn, dispositivo)?;
     let mut reindexar: BTreeSet<String> = BTreeSet::new();
     let novas: BTreeSet<&String> = criadas.iter().collect();
     let do_lote: BTreeSet<&String> = antes_pecas.keys().chain(&criadas).collect();
@@ -1645,7 +1754,7 @@ mod comandos {
     use serde::Deserialize;
     use serde_json::{json, Value};
 
-    use super::{abrir_uma, aplicar, desfazer, itens, listar, lote_tem_descarte, resolver_uma, PedidoLote};
+    use super::{abrir_uma, aplicar, desfazer_conferido, itens, listar, lote_tem_descarte, resolver_uma, PedidoLote};
     use crate::compras::triagem::{self, Filtro};
     use crate::despacho::{ler, marcar_feita, Classe, Comando, Pedido};
     use crate::erro::{Erro, Resultado};
@@ -1726,8 +1835,12 @@ mod comandos {
     }
 
     #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
     struct QualLote {
         lote: String,
+        #[serde(default)]
+        prever_desfazer: bool,
+        desativar_criadas: Option<bool>,
     }
 
     /// D5 e R1.25: desfaz o lote, uma vez só (a chave da operação; o lote já desfeito responde `jaDesfeito`). O lote
@@ -1743,7 +1856,7 @@ mod comandos {
             p.exigir("pendencia_xml")?;
         }
         let tx = p.conn.transaction()?;
-        let r = desfazer(&tx, p.disp, p.usuario_id, &d.lote)?;
+        let r = desfazer_conferido(&tx, p.disp, p.usuario_id, &d.lote, d.desativar_criadas)?;
         let resposta = json!(r);
         marcar_feita(&tx, p.operacao.as_ref(), &resposta)?;
         tx.commit()?;
@@ -1752,6 +1865,11 @@ mod comandos {
 
     fn xml_lote_itens(p: &mut Pedido, dados: Value) -> Resultado<Value> {
         let d: QualLote = ler(dados)?;
-        Ok(json!(itens(p.conn, &d.lote)?))
+        let itens = itens(p.conn, &d.lote)?;
+        if d.prever_desfazer {
+            let varios = crate::produtos::varios_caixas(p.conn, p.disp)?;
+            return Ok(json!({"itens":itens,"desativarCriadas":varios}));
+        }
+        Ok(json!(itens))
     }
 }

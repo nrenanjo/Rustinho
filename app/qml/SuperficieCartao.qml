@@ -21,8 +21,11 @@ Rectangle {
         GradientStop { position: 1; color: Tema.destaqueFim }
     }
 
+    // Nas opções da grade, mudar a cor com o mouse ou a seleção não muda a direção nem a força da sombra.
+    property bool deEscolha: false
     // Quem pinta um fundo diz a cor dele em palette.window: a sombra depende do que está atrás do cartão.
-    readonly property var jeitoDaSombra: Tema.sombraDoCartao(color, parent ? parent.palette.window : Tema.fundo, dentroDeLinha)
+    readonly property var jeitoDaSombra: deEscolha ? Tema.sombraEscolha
+        : Tema.sombraDoCartao(color, parent ? parent.palette.window : Tema.fundo, dentroDeLinha)
 
     Sombra {
         visible: superficieCartao.jeitoDaSombra !== null

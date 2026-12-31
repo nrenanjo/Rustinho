@@ -160,6 +160,10 @@ Item {
                 verify(!/R\$(?!\s*(-?\d|•))/.test(t), onde + ": \"R$\" sem valor em " + JSON.stringify(t))
         }
         function init() { Tema.oculto = false }
+        function cleanup() {
+            ServicosDaTela.desregistrar(janelaAberta)
+            janelaAberta = null
+        }
         function cleanupTestCase() { Tema.oculto = true }
 
         function test_s1_peca_nova_do_xml_sem_preco() {
@@ -214,9 +218,9 @@ Item {
             verify(!tem(t, "fica R$") && !tem(t, "baixa para") && tem(t, "Sem preço de revenda"), JSON.stringify(t))
             const pedidos = []
             l.baixarPrecoMudou.connect(b => pedidos.push(b))
-            const marcar = texto => achar(l, x => x.text === texto && x.checked !== undefined)
-            compare([marcar("fica sem preço").checked, marcar("passa a ser R$ 28,00").checked], [true, false])
-            mouseClick(marcar("passa a ser R$ 28,00"))
+            const escolha = achar(l, x => x.objectName === "revendaDaCompra")
+            compare(escolha.modelo.map(m => m.id === escolha.atual), [true, false])
+            mouseClick(achar(escolha, x => x.text === "passa a ser R$ 28,00"))
             compare(pedidos, [true], "a escolha chega à compra")
         }
 
@@ -231,13 +235,16 @@ Item {
         function test_s2_sem_atualizar_os_precos_nao_pergunta() {
             for (const [item, oferta] of [[baixouComPreco, "baixa para R$ 28,00"], [baixouSoComLucro, "passa a ser R$ 28,00"]]) {
                 const tela = abrirCompra([item], false)
+                tela.abrirItem(0)
                 const escrito = () => JSON.stringify(textos(tela, []))
                 tryVerify(() => escrito().indexOf(item.descricao) >= 0, 3000, escrito())
                 verify(escrito().indexOf("O custo baixou") < 0 && escrito().indexOf(oferta) < 0, escrito())
                 respostaDaCompra([item], true)
+                tela.mudarParte("nota")
                 const marca = achar(tela, x => x.text === "Atualizar o preço de revenda pelo % de lucro de cada peça" && x.checked !== undefined)
                 marca.toggle()
                 marca.toggled()
+                tela.mudarParte("itens")
                 tryVerify(() => escrito().indexOf(oferta) >= 0, 3000, escrito())
                 tela.destroy()
             }
@@ -264,6 +271,9 @@ Item {
             respostaDaCompra(itens, atualizarPrecos)
             const j = createTemporaryObject(janelaC, raiz)
             verify(!!j, "a janela não abriu")
+            // A tela pede os avisos e as perguntas pelo ServicosDaTela (T101), e a janela é quem os atende.
+            ServicosDaTela.desregistrar(janelaAberta)
+            verify(ServicosDaTela.registrar(j), "outra janela ficou atendendo a tela")
             janelaAberta = j
             const tela = createTemporaryObject(telaC, j.contentItem, {compraId: "n"})
             verify(!!tela, "a TelaCompra não carregou")
@@ -329,7 +339,7 @@ def main():
         (mod / "qmldir").write_text("\n".join(linhas) + "\n")
         q = pasta / "tst_compra_sem_preco.qml"
         q.write_text(TESTE)
-        r = sp.run([runner, "-import", tmp, "-input", str(q)], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=600,
+        r = sp.run([runner, "-import", tmp, "-input", str(q)], stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors="replace", timeout=600,
                    env=dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software"))
         print(r.stdout, flush=True)
         if r.returncode:

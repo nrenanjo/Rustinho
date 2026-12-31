@@ -16,7 +16,9 @@ Item {
     property var aberta: null
     // O que a pessoa escreveu e ainda não valeu: { id: { item, campos: { nome: "…" }, motivo } }. Só o que ela mudou.
     property var digitados: ({})
-    // O que acabou de ser feito, à vista aqui (o aviso fica atrás do véu da janelinha).
+    // O que acabou de ser feito, para quem está sem o abismo: ali o aviso fica atrás do véu da janelinha, e é aqui dentro que
+    // se lê. Com o abismo (023), ele diz tudo, e nada se repete aqui.
+    readonly property bool noAbismo: ServicosDaTela.abismoServe
     property string recado: ""
     // O que ela escreveu numa que já foi resolvida por fora e não tem mais onde valer: fica dito até ela abrir outra.
     property string semLugar: ""
@@ -27,6 +29,9 @@ Item {
     property string erro: ""
     // Trabalho parado (04 §3.5): dispensar a pílula não tira a frase; só conferir de novo.
     property bool mudaram: false
+    // Conferido, por onde for, o aviso perde o sentido. A janelinha que fecha também o leva: a próxima leitura já é nova.
+    onMudaramChanged: if (!mudaram) ServicosDaTela.retirarAviso("cadastros_mudaram")
+    Component.onDestruction: if (mudaram) ServicosDaTela.retirarAviso("cadastros_mudaram")
     readonly property string fraseVelha: "Os cadastros mudaram desde a conferência."
     // Uma decisão está indo para o núcleo.
     property bool agindo: false
@@ -35,6 +40,7 @@ Item {
     property var linhas: []
     property var _proxima: null
     property string _linhasDe: ""
+    property bool buscaRecuperada: false
     property bool _doComeco: false
     property int total: 0
     property int comGerente: 0
@@ -49,10 +55,21 @@ Item {
     // Por que o núcleo está ocupado, para dizer a quem clicou e espera.
     property string esperando: ""
     readonly property bool temTexto: Object.keys(digitados).length > 0
-    readonly property bool temOQueGuardar: temTexto || aberta !== null || _reabrir !== null || busca.texto !== ""
-    readonly property alias textoDaBusca: busca.texto
-    // Na janela pequena, os recados rolam com a lista: ela não fica sem lugar.
+    readonly property bool temOQueGuardar: temTexto || aberta !== null || _reabrir !== null
+    readonly property alias campoDeBusca: busca
     readonly property bool apertada: Tema.fino && Tema.baixo
+    // A altura que a janelinha tem para dar a esta aba.
+    property real lugar: Infinity
+    // Com pouca (a janela baixa, um aviso no mesmo vão), os recados e o que espera o gerente rolam com a lista, e os títulos das
+    // colunas saem: ela não fica sem lugar.
+    readonly property bool baixa: apertada || lugar < 285 + (mudaram ? 55 : 0) + (_temRecado ? 60 : 0)
+    // Com menos que isto, falta à vista uma linha inteira ou um botão.
+    readonly property real menorAltura: passo !== "lista" ? corpo.implicitHeight - miolo.implicitHeight + 120
+        : quadro.visible ? corpo.implicitHeight - quadro.Layout.preferredHeight + lista.y + Tema.medida.linhaDupla + quadro.folga
+        : soConferir ? corpo.implicitHeight : 0
+    // Nela, com os cadastros mudados e o abismo aberto, só cabe o que falta fazer: a frase e o botão que confere. A lista, que
+    // ficou velha, volta conferida.
+    readonly property bool soConferir: apertada && mudaram && passo === "lista"
 
     signal mudou()
     signal resolveu()
@@ -84,12 +101,11 @@ Item {
     // ---- O que vai para o rascunho (nunca a senha) ----
     function retrato() {
         const qual = _reabrir || { id: aberta ? aberta.id : "", passo: passo }
-        return { busca: busca.texto, passo: qual.id ? qual.passo : "lista", aberta: qual.id,
+        return { passo: qual.id ? qual.passo : "lista", aberta: qual.id,
                  digitados: Object.keys(digitados).sort().map(id => Object.assign({ id: id }, digitados[id])) }
     }
     function voltarAoRetrato(guardado) {
         const g = guardado && typeof guardado === "object" ? guardado : {}, texto = v => typeof v === "string" ? v : ""
-        busca.texto = texto(g.busca)
         const lidos = {}
         for (const d of Array.isArray(g.digitados) ? g.digitados : []) {
             if (!d || texto(d.id) === "")
@@ -116,10 +132,12 @@ Item {
         mudaram = false
         _doComeco = passo === "lista"
     }
-    // O que aconteceu com a pendência que estava aberta. Na janela pequena, o recado está no começo da lista: ela vai até lá.
-    function _dizer(frase) {
+    // O que aconteceu com a pendência que estava aberta. Na janela pequena, o recado daqui está no começo da lista: ela vai
+    // até lá.
+    function _dizer(frase, tipo, opcoes) {
         recado = frase
-        _doComeco = apertada
+        _doComeco = baixa && !noAbismo
+        ServicosDaTela.avisar(frase, tipo, opcoes)
     }
     function _pagina(texto, depoisDe) {
         const r = Api.chamar("xml_pendencias_pagina", { busca: texto, depoisDe: depoisDe, quantidade: 100 })
@@ -142,8 +160,19 @@ Item {
         erro = ""
         do {
             const p = _pagina(texto, proxima)
-            if (!p)
+            if (!p) {
+                if (_deLonge && !visible)
+                    ServicosDaTela.avisar("Não deu para conferir os cadastros agora. Abra as Pendências de identificação e tente de novo.", "erro")
+                _deLonge = false
+                if (texto !== _linhasDe) {
+                    if (lista.activeFocus && busca.visible)
+                        busca.entrada.forceActiveFocus()
+                    linhas = []
+                    _proxima = null
+                    lida = false
+                }
                 return
+            }
             itens = itens.concat(p.itens)
             proxima = p.proxima
         } while (proxima && itens.length < ateOnde)
@@ -159,7 +188,11 @@ Item {
         // O escrito numa que já não espera só sai com a pessoa vendo a lista, onde a tela diz isso: nunca com a aba escondida
         // (o "Continuar" dos Rascunhos na outra aba) nem a caminho da pendência que volta aberta.
         const largou = !soProcurou && visible && passo === "lista" && !_reabrir && _largarAsResolvidas()
-        if (outra || lista.currentIndex < 0 || (largou && apertada)) {
+        if (buscaRecuperada && !_reabrir) {
+            if (lista.activeFocus && busca.visible)
+                busca.entrada.forceActiveFocus()
+            lista.currentIndex = -1
+        } else if (outra || lista.currentIndex < 0 || (largou && baixa && !noAbismo)) {
             lista.positionViewAtBeginning()
             lista.irParaLinha(0, true)
         }
@@ -189,6 +222,8 @@ Item {
         if (foram.length === 0)
             return false
         semLugar = (semLugar === "" ? [] : [semLugar]).concat(foram).join("\n")
+        for (const frase of foram)
+            ServicosDaTela.avisar(frase, "acao")
         mudou()
         return true
     }
@@ -258,18 +293,21 @@ Item {
             nome.focarNoFim()
         else if (passo === "associar")
             (aberta && aberta.candidatos.length > 0 ? candidatas : usarXml).forceActiveFocus()
-        else if (lista.count > 0 && !recadoNaLista)
+        else if (lista.count > 0 && !recadoNaLista && !buscaRecuperada)
             lista.forceActiveFocus()
         else
             (busca.visible ? busca.entrada : abrirAssistente).forceActiveFocus()
     }
 
     function abrir(linha) {
-        if (!linha || !podeAgir)
+        if (!linha || !podeAgir || !lida || _linhasDe !== busca.texto)
             return
+        const leitura = _leitura
         agindo = true
         quandoLivre(() => {
             aba.agindo = false
+            if (leitura !== aba._leitura || aba._linhasDe !== busca.texto)
+                return
             aba.semLugar = ""
             aba._abrirAgora(linha.id, "associar", linha.item)
         })
@@ -292,19 +330,32 @@ Item {
         if (candidatas.count > 0)
             candidatas.irParaLinha(0, true)
         irPara(noPasso)
+        pedirAoLaya()
+    }
+    // 025: as peças que o Laya acha parecidas entram depois das candidatas do Rustinho, se a pessoa ainda estiver nesta.
+    LayaNaBusca { id: laya }
+    function pedirAoLaya() {
+        const id = aberta.id
+        laya.sugerir(id, r => {
+            if (!aberta || aberta.id !== id)
+                return
+            const novas = r.sugestoes.filter(p => !aberta.candidatos.some(c => c.id === p.id))
+            if (novas.length > 0)
+                aberta = Object.assign({}, aberta, { candidatos: aberta.candidatos.concat(novas) })
+        })
     }
     // Outra pessoa a resolveu no meio, ou ela agora é do gerente. Nada é gravado de novo, e a pessoa segue.
     function _naoEsperaMais(id, item, doGerente) {
         const tinha = digitados[id] !== undefined
         _naoEsperaPorAgora(id, doGerente)
         _fecharAPendencia()
-        _dizer(_porQueNaoEspera(item, doGerente, tinha))
+        _dizer(_porQueNaoEspera(item, doGerente, tinha), "acao")
         irPara("lista")
         ler(focar)
     }
     function _porQueNaoEspera(item, doGerente, tinhaTexto) {
         return (item ? "\"" + item + "\"" : "Este item")
-               + (doGerente ? " agora espera o gerente, em Diferenças entre caixas." : " já tinha sido resolvido.")
+               + (doGerente ? " agora espera uma escolha, em Diferenças entre caixas." : " já tinha sido resolvido.")
                + (!tinhaTexto ? "" : doGerente ? " O que você escreveu nele fica guardado, caso ele volte para cá."
                                                : " O que você escreveu nele não foi gravado.")
     }
@@ -398,8 +449,7 @@ Item {
         digitados = Api.semChave(digitados, aberta.id)
         _fecharAPendencia()
         mudaram = false
-        _dizer(frase)
-        ServicosDaTela.avisar(frase, opcoes ? "acao" : "info", opcoes)
+        _dizer(frase, opcoes ? "acao" : "info", opcoes)
         irPara("lista")
         resolveu()
         ler(() => {
@@ -449,13 +499,19 @@ Item {
                                                    assunto: "cadastros_mudaram", parado: true })
         Qt.callLater(() => { if (aba.mudaram) botaoConferir.forceActiveFocus() })
     }
-    // O aviso pode ser apertado depois de a pessoa já ter conferido pela frase.
+    // O botão do aviso pode ser apertado com esta aba fora da vista (na outra aba, ou no meio da navegação guiada): aí é
+    // outro aviso que diz se deu certo.
+    property bool _deLonge: false
     function conferirDeNovo() {
         if (!mudaram)
             return
         mudaram = false
+        _deLonge = !visible
         const qual = aberta ? { id: aberta.id, passo: passo } : null
         ler(() => {
+            if (aba._deLonge)
+                ServicosDaTela.avisar("Cadastros conferidos. Abra as Pendências de identificação para continuar.", "ok")
+            aba._deLonge = false
             if (qual && aba.aberta && aba.aberta.id === qual.id)
                 aba._abrirAgora(qual.id, qual.passo, aba.aberta.descricao)
             else
@@ -495,7 +551,7 @@ Item {
         if (!aberta || !podeAgir)
             return
         escolherPeca.active = true
-        escolherPeca.item.abrirCom(aberta.descricao, aberta.descricao.trim().split(/\s+/)[0])
+        escolherPeca.item.abrirPorDescricao(aberta.descricao, aberta.descricao, aberta.id)
     }
     Loader {
         id: escolherUnidade
@@ -519,7 +575,7 @@ Item {
             Text {
                 objectName: "recadoDasPendencias"
                 visible: text !== ""
-                text: [aba.recado, aba.semLugar].filter(x => x !== "").join("\n")
+                text: aba._soAqui
                 textFormat: Text.PlainText
                 color: Tema.tintaNo(palette.window)
                 font: Tema.letra.corpo
@@ -538,10 +594,13 @@ Item {
             }
         }
     }
-    readonly property bool _temRecado: recado !== "" || semLugar !== "" || daPrevia !== ""
+    readonly property string _soAqui: noAbismo ? "" : [recado, semLugar].filter(x => x !== "").join("\n")
+    readonly property bool _temRecado: _soAqui !== "" || daPrevia !== ""
     // A lista com o cursor rola até a linha dele, e o recado de cima dela sairia da vista: o cursor fica na busca, de onde
     // as setas também andam na lista.
-    readonly property bool recadoNaLista: apertada && _temRecado
+    readonly property bool recadoNaLista: baixa && _temRecado
+    readonly property string fraseDoGerente: comGerente === 1 ? "1 espera uma escolha, em Diferenças entre caixas."
+                                                              : comGerente + " esperam uma escolha, em Diferenças entre caixas."
 
     // O Enter segurado não atravessa os campos até cadastrar. O campo age primeiro, e só depois a tecla chega aqui.
     property bool _enterSegurado: false
@@ -567,10 +626,10 @@ Item {
     ColumnLayout {
         id: corpo
         anchors.fill: parent
-        spacing: 14
+        spacing: aba.baixa ? 8 : 14
 
         Loader {
-            active: aba.passo === "lista" && aba._temRecado && !aba.apertada
+            active: aba.passo === "lista" && aba._temRecado && !aba.baixa
             visible: active
             sourceComponent: recados
             Layout.fillWidth: true
@@ -604,15 +663,12 @@ Item {
         Campo {
             id: busca
             objectName: "buscaDasPendencias"
-            visible: aba.passo === "lista" && (aba.total > 0 || texto !== "")
+            visible: aba.passo === "lista" && (aba.total > 0 || texto !== "") && !aba.soConferir
             icone: "busca"
             dica: Tema.fino ? "Peça, código, fornecedor" : "Buscar por peça, código ou fornecedor"
             entrada.Accessible.name: "Buscar por peça, código ou fornecedor"
             Layout.fillWidth: true
-            onEditado: {
-                esperaDaBusca.restart()
-                aba.mudou()
-            }
+            onEditado: esperaDaBusca.restart()
             // O Enter abre a linha do que está escrito, nunca a da busca de antes.
             onConfirmado: {
                 if (aba._linhasDe === texto && !esperaDaBusca.running)
@@ -630,15 +686,18 @@ Item {
             id: quadro
             objectName: "quadroDasPendencias"
             readonly property int linhasAVista: Math.max(3, Math.min(5, aba.total))
-            visible: aba.passo === "lista" && aba.lida && !vazio.visible
+            readonly property int folga: aba.baixa ? 4 : 10
+            visible: aba.passo === "lista" && aba.lida && !vazio.visible && !aba.soConferir
             radius: 14
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.minimumHeight: lista.y + Tema.medida.linhaDupla + 10
-            Layout.preferredHeight: lista.y + linhasAVista * Tema.medida.linhaDupla + 10
+            // Na menor janela, com um aviso junto, ela ainda cede: os botões ficam à vista.
+            Layout.minimumHeight: lista.y + 40 + folga
+            Layout.preferredHeight: lista.y + linhasAVista * Tema.medida.linhaDupla + folga
             Layout.maximumHeight: Layout.preferredHeight
             CabecalhoLista {
                 id: cabecalho
+                visible: !Tema.estreito && !aba.baixa
                 width: parent.width
                 raioDoQuadro: quadro.radius
                 colunasDaLista: [{ titulo: "Item do XML" }, { titulo: "Fornecedor", largura: 230 }, { titulo: "Nota", largura: 110 }]
@@ -646,9 +705,9 @@ Item {
             ListaBase {
                 id: lista
                 objectName: "listaDePendencias"
-                y: cabecalho.visible ? cabecalho.height : 10
+                y: cabecalho.visible ? cabecalho.height : quadro.folga
                 width: parent.width
-                height: parent.height - y - 10
+                height: parent.height - y - quadro.folga
                 linhasPorPagina: 5
                 cacheBuffer: 3 * Tema.medida.linhaDupla
                 Accessible.name: "Itens que precisam de identificação"
@@ -677,6 +736,22 @@ Item {
                         width: parent.width - 28
                         sourceComponent: recados
                     }
+                }
+                footer: Column {
+                    width: ListView.view ? ListView.view.width : 0
+                    Text {
+                        objectName: "comOGerenteNaLista"
+                        visible: aba.baixa && aba.comGerente > 0
+                        x: 14
+                        width: parent.width - 28
+                        topPadding: 12
+                        text: aba.fraseDoGerente
+                        textFormat: Text.PlainText
+                        color: Tema.tintaSuaveNo(palette.window)
+                        font: Tema.letra.apoio
+                        wrapMode: Text.WordWrap
+                    }
+                    FolgaDoFim { objectName: "fimDeListaDePendencias" }
                 }
                 onContentYChanged: aba._lerMais()
                 onMovingChanged: aba._lerMais()
@@ -711,10 +786,9 @@ Item {
         }
         Text {
             objectName: "comOGerente"
-            // Na janela pequena, um recado por vez.
-            visible: aba.passo === "lista" && aba.comGerente > 0 && !(aba.apertada && aba.mudaram)
-            text: aba.comGerente === 1 ? "1 espera o gerente, em Diferenças entre caixas."
-                  : aba.comGerente + " esperam o gerente, em Diferenças entre caixas."
+            // Com pouca altura, ela vem depois da última linha, dentro da lista.
+            visible: aba.passo === "lista" && aba.comGerente > 0 && !(aba.baixa && quadro.visible) && !aba.soConferir
+            text: aba.fraseDoGerente
             textFormat: Text.PlainText
             color: Tema.tintaSuaveNo(palette.window)
             font: Tema.letra.apoio
@@ -757,7 +831,7 @@ Item {
                         objectName: "porQueEspera"
                         visible: aba.passo === "associar"
                         text: !aba.aberta ? "" : aba.aberta.destino === "certeza" ? "O Rustinho achou a peça no cadastro. Falta você confirmar."
-                              : aba.aberta.motivoTexto + "."
+                              : aba.aberta.motivoTexto.replace(/\.$/, "") + "."
                         textFormat: Text.PlainText
                         color: Tema.tintaSuaveNo(contexto.color)
                         font: Tema.letra.apoio
@@ -798,7 +872,7 @@ Item {
                     id: cabecalhoDasCandidatas
                     width: parent.width
                     raioDoQuadro: quadroDasCandidatas.radius
-                    colunasDaLista: [{ titulo: "Código", largura: 90 }, { titulo: "Nome" }, { titulo: "Marca", largura: 130 },
+                    colunasDaLista: [{ titulo: "Código", largura: 110 }, { titulo: "Nome" }, { titulo: "Marca", largura: 130 },
                                      { titulo: "", largura: 60 }]
                 }
                 ListaBase {
@@ -917,7 +991,7 @@ Item {
             // Dois botões curtos cabem lado a lado também na janela estreita.
             colunasEstreito: 2
             Layout.fillWidth: true
-            Layout.topMargin: aba.apertada ? 0 : 4
+            Layout.topMargin: aba.baixa ? 0 : 4
             Item { Layout.fillWidth: true }
             Botao {
                 objectName: "tentarLerDeNovo"
@@ -931,14 +1005,14 @@ Item {
                 visible: aba.total + aba.comGerente > 0
                 text: "Abrir assistente"
                 tipo: "secundario"
-                pequeno: aba.apertada
+                pequeno: aba.baixa
                 onClicked: aba.pediuAssistente({})
             }
             Botao {
                 objectName: "abrirPendencia"
-                visible: aba.linhas.length > 0
+                visible: aba.linhas.length > 0 && !aba.soConferir
                 text: "Abrir pendência"
-                pequeno: aba.apertada
+                pequeno: aba.baixa
                 enabled: lista.currentIndex >= 0
                 motivoDesabilitado: "Escolha um item da lista."
                 onClicked: aba.abrir(aba.linhas[lista.currentIndex])

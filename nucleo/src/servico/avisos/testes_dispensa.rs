@@ -32,10 +32,7 @@ fn t004_no_modo_seguro_nao_grava_nem_da_erro() {
         assert_eq!(ok(&mut s, "aviso_dispensar", json!({ "id": "tela.antes" })), json!({ "dispensado": true }));
         drop(s);
         if sem_tabela {
-            let antiga = "DROP TABLE aviso_dispensado; DROP TRIGGER trabalho_motivo_sai_junto;
-                          DROP TABLE trabalho_motivo; DROP TABLE conta_uso;
-                          ALTER TABLE sync_par DROP COLUMN relogio_ms; PRAGMA user_version = 46;";
-            rusqlite::Connection::open(&db).unwrap().execute_batch(antiga).unwrap();
+            crate::dados::estrutura::refazer_na_estrutura(&db, 46);
         }
         crate::testes_modo_seguro::estragar_lista_livre(&db);
         let antes = crate::testes_modo_seguro::sha(&db);

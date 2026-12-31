@@ -31,13 +31,47 @@ use rusqlite::{Connection, OptionalExtension};
 use super::conjuntos::{sal_do_codigo, Conjuntos, Origem};
 use super::contas::{
     AceitarVagas, CorpoEvento, Criacao, Criador, DeixarDeSerGerente, EstadoDasContas, Evento, PassarVagas, SairDaLoja,
-    SituacaoDaLinha, TIPO_DEIXAR_DE_SER_GERENTE, TIPO_SAIR_DA_LOJA, VAGAS_PADRAO,
+    SituacaoDaLinha, TaxaEscolhida, TIPO_DEIXAR_DE_SER_GERENTE, TIPO_SAIR_DA_LOJA, VAGAS_PADRAO,
 };
 use super::formato::{Resumo, NENHUM};
 use super::guardado;
 use super::loja::{self, publica_de, Cadeados, Finalidade, LinhaRaiz, Pacote};
 use crate::erro::{Erro, Resultado};
 use crate::tempo;
+use std::{collections::BTreeMap, sync::Mutex};
+
+// Apenas durante uma atualização já anunciada no canal autenticado. Não há
+// trava persistente, prazo de ausência, dependência do Drive ou de outro caixa.
+static APLICANDO: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
+
+pub(crate) struct Atualizacao(String);
+
+impl Atualizacao {
+    pub(crate) fn iniciar(conn: &Connection) -> Self {
+        let nome = conn.path().unwrap_or_default().to_owned();
+        *APLICANDO.lock().unwrap_or_else(|e| e.into_inner()).entry(nome.clone()).or_default() += 1;
+        Self(nome)
+    }
+}
+
+impl Drop for Atualizacao {
+    fn drop(&mut self) {
+        let mut m = APLICANDO.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = m.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                m.remove(&self.0);
+            }
+        }
+    }
+}
+
+fn conferir_retiradas(conn: &Connection) -> Resultado<()> {
+    if APLICANDO.lock().unwrap_or_else(|e| e.into_inner()).contains_key(conn.path().unwrap_or_default()) {
+        return Err(Erro::validacao("Atualizando a lista de gerentes. Tente de novo em instantes."));
+    }
+    Ok(())
+}
 
 /// Quando o gerente que digitou não tem a chave da loja (G10), ou ela ainda não chegou a este computador. T021 (B-9,
 /// B-22): o texto não usa o termo técnico; parecer 81, B-2: não promete o que a fase A não tem (recriar um gerente).
@@ -89,9 +123,6 @@ pub const TEXTO_QUEM_CUIDA_SENHA_ERRADA: &str = "A senha de operador desta pesso
 /// A senha de gerente nova de quem vai cuidar da loja é a de operador dela (010, B-25).
 pub const TEXTO_QUEM_CUIDA_SENHAS_IGUAIS: &str =
     "A senha de gerente precisa ser diferente da senha de operador desta pessoa.";
-/// A senha de operador criada na saída abre a conta de gerente da própria pessoa.
-pub const TEXTO_OPERADOR_IGUAL_A_DE_GERENTE: &str =
-    "A senha de operador precisa ser diferente da sua senha de gerente.";
 /// 017 (desenho v2.1, N-10): a loja com 80 contas não aceita a de quem passaria a cuidar dela.
 pub const TEXTO_SAIDA_LIMITE_DE_CONTAS: &str = "A loja chegou ao limite de contas de gerente e não aceita mais uma. \
      Por isso você não pode sair agora.";
@@ -107,6 +138,15 @@ pub const TEXTO_ESPERA_DEIXAR_DE_SER: &str = "Você já pediu para deixar de ser
      tiver outro gerente. Depois disso, ele pode desativar o seu cadastro em Usuários.";
 /// 017 (desenho v2 §2.1): a saída que esperava passou a valer (aparece uma vez, na entrada como operador).
 pub const TEXTO_SAIDA_VALEU: &str = "Sua saída valeu: a loja já tem outro gerente. Agora você entra como operador.";
+/// 0.9.20: a dev.3 mostrava a pessoa como gerente, mas a saída dela tem hora mais nova que a promoção, e nada nos registros
+/// prova que veio antes ([`EstadoDasContas::perdeu_a_promocao_da_dev3`]). Aparece uma vez, na entrada como caixa.
+pub const TEXTO_PEDIDO_ANTIGO_VALEU: &str =
+    "Você entrou como caixa. O pedido para deixar a gerência ficou registrado com horário posterior ao da sua \
+     volta ao cargo. Se você deve continuar como gerente, peça a outro gerente que corrija seu cargo em Usuários.";
+/// 0.9.20: o mesmo, a quem ainda digita a senha de gerente.
+pub const TEXTO_PEDIDO_ANTIGO_NA_SENHA: &str = "Seu pedido para deixar a gerência passou a valer. Entre com a \
+     senha de caixa que escolheu naquele pedido. Se você deve continuar como gerente, peça a outro gerente que \
+     corrija seu cargo em Usuários.";
 /// 017: a saída da loja que esperava passou a valer com a pessoa ainda dentro (aqui, ou por outro computador).
 pub const TEXTO_SAIDA_DA_LOJA_VALEU: &str = "Sua saída valeu: a loja já tem outro gerente. O que você estava \
      preenchendo ficou guardado. Na maior parte dos casos, um gerente da loja pode recuperar.";
@@ -133,6 +173,7 @@ pub enum Quem<'a> {
     /// De um gerente escolhido pelo nome, na tela (acima de 8 gerentes).
     Gerente(&'a str),
     /// A identidade escolhida quando mais de uma conta pertence à pessoa indicada.
+    #[cfg(test)]
     ContaGerente { usuario: &'a str, conta: Resumo },
     /// 010 (T019; desenho A §10.2): o aperto. De qualquer gerente ativo, sem trocar de usuário: primeiro o último que
     /// abriu neste computador (o lembrado), depois os outros pela ordem do id. Acima de 8, a tela pede o nome
@@ -228,35 +269,6 @@ impl AcaoDeGerente {
     }
 }
 
-/// Parecer 71, M-2: as contas, da que teve a senha definida por último (a data do evento do cadeado vigente) para a
-/// mais antiga; no empate, a posição maior e depois o menor id. A data é a que o evento declara: serve só para a ordem
-/// das tentativas, nunca de prova. As datas são lidas uma vez só por chamada de [`abrir`] (`datas`; parecer 73, N-9).
-fn por_recencia(
-    conn: &Connection,
-    estado: &EstadoDasContas,
-    datas: &mut Option<std::collections::BTreeMap<Resumo, String>>,
-    ids: Vec<Resumo>,
-) -> Resultado<Vec<Resumo>> {
-    if ids.len() < 2 {
-        return Ok(ids);
-    }
-    if datas.is_none() {
-        let (_, eventos, _) = guardado::criacoes_e_eventos(conn)?;
-        *datas = Some(eventos.into_iter().map(|e| (e.resumo(), e.assinado_em)).collect());
-    }
-    let quando = datas.as_ref().expect("lidas logo acima");
-    let mut com_data: Vec<(String, u32, Resumo)> = ids
-        .into_iter()
-        .map(|id| {
-            let cad = estado.conta(&id).and_then(|c| c.cadeados.as_ref());
-            let data = cad.and_then(|(_, r, _)| quando.get(r)).cloned().unwrap_or_default();
-            (data, cad.map_or(0, |(p, _, _)| *p), id)
-        })
-        .collect();
-    com_data.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
-    Ok(com_data.into_iter().map(|(_, _, id)| id).collect())
-}
-
 /// O usuário é gerente e está ativo pela `usuario`. 010 (T017): quem chama também exige uma conta que vale no estado (o
 /// `abrir` só tenta as contas que valem, e o aperto confere a conta e o conjunto de cadeados). Assim um `gerente = 1`
 /// forjado não abre nada sem conta. **Decisão técnica da T017, fora do desenho A** (o §7.2 previa ler só o estado;
@@ -273,71 +285,67 @@ fn gerente_ativo(conn: &Connection, usuario_id: &str) -> Resultado<bool> {
 /// Abre a ação de gerente com a senha digitada (G10, H8). A senha errada é um erro do campo `senha` (para o contador
 /// de tentativas de quem chama).
 pub fn abrir(conn: &Connection, senha: &str, quem: Quem) -> Resultado<AcaoDeGerente> {
+    conferir_retiradas(conn)?;
     let raiz = guardado::raiz(conn)?.ok_or_else(|| Erro::validacao(TEXTO_SEM_CHAVE_DA_LOJA))?;
+    abrir_com_raiz(conn, senha, quem, raiz)
+}
+
+/// Só para a restauração. A raiz conferida na cópia permite ler as contas
+/// assinadas deste computador, inclusive retiradas e mudanças de senha.
+/// Nenhuma permissão de sessão ou chave sai desta função.
+pub(crate) fn gerente_do_reparo(
+    conn: &Connection,
+    senha: &str,
+    raiz: &LinhaRaiz,
+    escolhido: Option<&str>,
+) -> Resultado<String> {
+    conferir_retiradas(conn)?;
+    if !guardado::raiz(conn).is_err_and(|e| guardado::e_registro_ilegivel(&e)) {
+        return Err(Erro::validacao(TEXTO_OUTRA_MUDANCA));
+    }
+    let quem = escolhido.map(Quem::Gerente).unwrap_or(Quem::QualquerGerente { lembrado: None });
+    let gerente = abrir_com_raiz(conn, senha, quem, raiz.clone()).map_err(|e| {
+        if e.nome_do_campo() == Some("gerente") || (escolhido.is_some() && e.to_string() == TEXTO_SEM_CONTA) {
+            Erro::campo("gerenteReparo", TEXTO_ESCOLHA_O_GERENTE)
+        } else {
+            e
+        }
+    })?;
+    Ok(gerente.usuario_id)
+}
+
+fn abrir_com_raiz(conn: &Connection, senha: &str, quem: Quem, raiz: LinhaRaiz) -> Resultado<AcaoDeGerente> {
     let estado = guardado::contas(conn, &raiz)?;
-    let com_cadeado = |usuario: &str| -> Vec<Resumo> {
-        estado
-            // 017 (S14): a conta que saiu não age mais, mesmo quando a pessoa tem outra conta na mesma linha.
-            .contas_que_entram(usuario)
-            .filter(|c| c.cadeados.as_ref().is_some_and(|(_, _, cad)| cad.de(Finalidade::Senha).is_some()))
-            .map(|c| c.id)
-            .collect()
-    };
-    let mut datas = None;
     let candidatos: Vec<Resumo> = match quem {
+        #[cfg(test)]
         Quem::ContaGerente { usuario, conta } => {
-            if !gerente_ativo(conn, usuario)? || !com_cadeado(usuario).contains(&conta) {
+            if !gerente_ativo(conn, usuario)? || estado.conta_da_senha(usuario) != Some(conta) {
                 return Err(Erro::validacao(TEXTO_SEM_CONTA));
             }
             vec![conta]
         }
-        // Parecer 71, M-2: uma pessoa pode ter mais de uma conta (rebaixada e promovida de novo). Tenta as dela, da
-        // senha definida por último para a mais antiga, até o teto de derivações.
         Quem::SoDoUsuario(u) | Quem::Gerente(u) => {
             if !gerente_ativo(conn, u)? {
                 return Err(Erro::validacao(TEXTO_SEM_CONTA));
             }
-            let mut c = por_recencia(conn, &estado, &mut datas, com_cadeado(u))?;
-            c.truncate(GERENTES_SEM_ESCOLHER);
-            c
+            estado.conta_da_senha(u).into_iter().collect()
         }
-        Quem::DaTela(u) if gerente_ativo(conn, u)? => {
-            let mut c = por_recencia(conn, &estado, &mut datas, com_cadeado(u))?;
-            c.truncate(GERENTES_SEM_ESCOLHER);
-            c
-        }
+        Quem::DaTela(u) if gerente_ativo(conn, u)? => estado.conta_da_senha(u).into_iter().collect(),
         Quem::DaTela(_) | Quem::QualquerGerente { .. } => {
             let mut st = conn.prepare("SELECT id FROM usuario WHERE gerente = 1 AND ativo = 1 ORDER BY id")?;
             let gerentes: Vec<String> = st.query_map([], |l| l.get(0))?.collect::<Result<_, _>>()?;
             if gerentes.len() > GERENTES_SEM_ESCOLHER {
                 return Err(Erro::campo("gerente", TEXTO_ESCOLHA_O_GERENTE));
             }
-            // T019 (§10.2): no aperto, o lembrado (se ainda é um gerente ativo) vem primeiro.
             let lembrado = match quem {
                 Quem::QualquerGerente { lembrado: Some(l) } if gerentes.iter().any(|g| g == l) => Some(l),
                 _ => None,
             };
-            let ordem =
-                lembrado.into_iter().chain(gerentes.iter().map(String::as_str).filter(|g| Some(*g) != lembrado));
-            // Parecer 71, M-2: com até 8 gerentes, todos são tentados pela conta de senha mais recente de cada um;
-            // as contas antigas entram depois, em rodadas, até o teto de 8 derivações (nunca recusa por contas).
-            let mut por_gerente = Vec::new();
-            for g in ordem {
-                por_gerente.push(por_recencia(conn, &estado, &mut datas, com_cadeado(g))?);
-            }
-            let mut candidatos = Vec::new();
-            let mut rodada = 0;
-            while candidatos.len() < GERENTES_SEM_ESCOLHER && por_gerente.iter().any(|c| c.len() > rodada) {
-                for c in &por_gerente {
-                    if let Some(id) = c.get(rodada) {
-                        if candidatos.len() < GERENTES_SEM_ESCOLHER {
-                            candidatos.push(*id);
-                        }
-                    }
-                }
-                rodada += 1;
-            }
-            candidatos
+            lembrado
+                .into_iter()
+                .chain(gerentes.iter().map(String::as_str).filter(|g| Some(*g) != lembrado))
+                .filter_map(|g| estado.conta_da_senha(g))
+                .collect()
         }
     };
     if candidatos.is_empty() {
@@ -356,6 +364,7 @@ pub fn abrir(conn: &Connection, senha: &str, quem: Quem) -> Resultado<AcaoDeGere
         if let Ok(pacote) = loja::abrir(cadeado, senha, Finalidade::Senha, &raiz, &conta.chave) {
             let usuario_id = conta.usuario_id.clone();
             let titular = matches!(quem, Quem::SoDoUsuario(_));
+            conferir_retiradas(conn)?;
             return Ok(AcaoDeGerente { pacote, conta: id, usuario_id, raiz, estado, titular });
         }
     }
@@ -365,6 +374,7 @@ pub fn abrir(conn: &Connection, senha: &str, quem: Quem) -> Resultado<AcaoDeGere
 /// 010 (T019; desenho A §10.2, B-14 e B-26): o aperto **só confere**: abre o cadeado, larga o pacote (a chave da loja
 /// não fica aberta) e devolve quem abriu (o `usuario_id` e a conta). Deve ser chamado **fora de qualquer transação**:
 /// as derivações levam segundos, e a gravação (o contador de tentativas, a auditoria, a liberação) vem depois.
+#[cfg(test)]
 pub fn conferir_gerente(conn: &Connection, senha: &str, quem: Quem) -> Resultado<(String, Resumo)> {
     if !conn.is_autocommit() {
         return Err(Erro::Interno("o aperto não confere dentro de uma transação".into()));
@@ -381,11 +391,12 @@ pub struct Aperto {
     pub conta: Option<Resumo>,
 }
 
-/// 010 (T019; §10.2): o aperto dos chamadores (`gerente_liberar`, a compra e o fiscal). Numa loja da Beta, pelo
-/// [`conferir_gerente`] com [`Quem::QualquerGerente`] e o lembrado, que é gravado depois de abrir; a senha que não
+/// 010 T019 §10.2. Atalho dos testes para verificar e aplicar de uma vez. Numa loja da Beta, pelo
+/// [`VerificacaoDoAperto::conferir`] e o lembrado, que é gravado depois de abrir. A senha que não
 /// abre devolve `None` (o chamador conta a falha). Acima de 8 gerentes, o erro do campo `gerente` sobe. **Sem a
 /// linha-raiz**, o caminho antigo (`usuarios::conferir_gerente_com_hash`). Com a linha-raiz ilegível, o erro sobe: nunca o
 /// caminho antigo.
+#[cfg(test)]
 pub fn aperto(conn: &Connection, senha: &str) -> Resultado<Option<Aperto>> {
     let verificado = VerificacaoDoAperto::conferir(conn, senha, None)?;
     verificado.aplicar(conn)
@@ -458,14 +469,15 @@ impl VerificacaoDoAperto {
                 (usuario, None)
             }
             Self::Conta { usuario, conta, raiz, evento } => {
+                conferir_retiradas(conn)?;
                 if guardado::raiz(conn)?.as_ref() != Some(&**raiz) || !gerente_ativo(conn, usuario)? {
                     return Err(mudou());
                 }
-                let estado = guardado::contas(conn, &**raiz)?;
+                let estado = guardado::contas(conn, raiz)?;
                 // 017 (S14): a conta que saiu no meio não autoriza mais, mesmo que a pessoa tenha outra.
                 let atual = estado
                     .conta(conta)
-                    .filter(|c| &c.usuario_id == usuario && estado.conta_pode_entrar(conta))
+                    .filter(|c| &c.usuario_id == usuario && estado.senha_vigente(conta))
                     .and_then(|c| c.cadeados.as_ref());
                 if !atual.is_some_and(|(_, h, _)| h == evento) {
                     return Err(mudou());
@@ -496,6 +508,11 @@ pub const CHAVE_LEMBRADA_NO_LOGIN: &str = "login_ultima_conta:";
 /// chegou a este computador. Não conta como senha errada.
 pub const TEXTO_AINDA_NAO_CHEGOU: &str =
     "Este gerente ainda não chegou a este computador. Espere a troca de dados ou entre pelo computador onde ele foi criado.";
+/// 0.9.20: o cadastro "Nome (antiga)" que a dev.3 deixava ao criar outra conta para quem perdeu a senha. A conta dele não
+/// entra mais. Não conta como senha errada.
+pub const TEXTO_CONTA_TROCADA: &str =
+    "Esta conta de gerente foi trocada por outra. Entre pelo seu outro cadastro, com a senha dele. Para ficar com um \
+     cadastro só, peça a um gerente para juntar os dois em Usuários.";
 /// 017 (T005; desenho v2.2, A4): a linha de um operador (quem deixou de ser gerente, por exemplo) ainda não tem neste
 /// computador uma senha que se leia. Não conta como senha errada.
 pub const TEXTO_SENHA_AINDA_NAO_VALE: &str = "A senha desta pessoa ainda não vale neste computador. Espere a troca de \
@@ -511,6 +528,14 @@ pub const TEXTO_CONTA_SAIU_SEM_USO: &str = "Esta conta ficou muito tempo sem uso
 /// de dados desfaria a mudança em silêncio.
 pub const TEXTO_PESSOA_SAIU_DA_LOJA: &str =
     "Esta pessoa saiu da loja. Para ela voltar, cadastre-a de novo em Usuários.";
+/// 0.9.20: a promoção que não teria efeito. Nada foi gravado.
+pub const TEXTO_PROMOCAO_NAO_VALEU: &str =
+    "Esta pessoa ainda não virou gerente, e nada foi mudado. Abra Usuários de novo, confira o cargo dela e tente \
+     outra vez. Se não der, faça um cadastro novo para ela.";
+/// 0.9.20: as saídas conhecidas da pessoa não cabem mais no registro da promoção (umas 40).
+pub const TEXTO_SAIDAS_DEMAIS: &str =
+    "Esta pessoa já deixou de ser gerente muitas vezes neste cadastro. Para ela ser gerente, faça um cadastro novo \
+     para ela em Usuários.";
 /// 017 (T005; desenho v2.2, A3, com o texto da revisão 04): a sessão aberta de quem saiu da loja por outro computador.
 pub const TEXTO_SESSAO_DE_QUEM_SAIU: &str =
     "Sua conta saiu da loja por outro computador. O que você estava preenchendo \
@@ -524,10 +549,14 @@ pub const TEXTO_CONTAS_DEMAIS: &str =
 /// 010 (T017; desenho A §7.2): o resultado do login de uma pessoa pelo cadeado. Não leva a senha nem a chave aberta.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Login {
+    /// A senha continua sendo a mesma de antes da retirada, sem conceder uma ação de gerente.
+    CaixaPorRetirada { conta: Resumo, evento: Resumo },
     /// Sem conta que vale e sem o marcador na linha: o caminho de hoje (o `senha_hash`, operador).
     PeloResumo,
     /// M-5 e B-22: a conta (ou os cadeados dela) ainda não chegou. Nunca conta como senha errada.
     AindaNaoChegou,
+    /// 0.9.20: a dev.3 criou outra conta, em outro cadastro, no lugar da deste. Nunca conta como senha errada.
+    ContaTrocada,
     /// 017 (T005; desenho v2.2, A4): um operador sem uma senha que se leia neste computador. Nunca conta como senha errada.
     SenhaAindaNaoVale,
     /// 017 (T005; desenho v2, B-3): a pessoa saiu da loja. Nunca conta como senha errada.
@@ -588,7 +617,11 @@ pub(super) fn conferir_login_com(
     let estado = guardado::contas(conn, &raiz)?;
     let situacao = estado.situacao_da_linha(usuario_id);
     match situacao {
-        SituacaoDaLinha::Gerente => {}
+        SituacaoDaLinha::Gerente => {
+            if guardado::cargo_pendente(conn, &estado, usuario_id)?.is_some() {
+                return pela_senha_da_linha(conn, usuario_id);
+            }
+        }
         SituacaoDaLinha::SaiuDaLoja => return Ok(Login::SaiuDaLoja),
         SituacaoDaLinha::SemConta | SituacaoDaLinha::OperadorPorSaida { .. } => {
             // B-22 (6b): a criação da conta chegou e ainda não vale (o primeiro conjunto de cadeados não chegou). A linha
@@ -596,9 +629,28 @@ pub(super) fn conferir_login_com(
             // (uma linha forjada sem a chave da loja não tira a entrada de um operador). 017: a criação de uma conta que já
             // saiu não conta (é a de quem deixou de ser gerente).
             let (criacoes, _, _) = guardado::criacoes_e_eventos(conn)?;
-            let nova = |c: &Criacao| c.usuario_id == usuario_id && estado.conta(&c.id()).is_none();
+            let nova = |c: &Criacao| estado.a_vista(&c.usuario_id) == usuario_id && estado.conta(&c.id()).is_none();
             if criacoes.iter().any(|c| nova(c) && c.confere_sem_o_criador(&raiz)) {
                 return Ok(Login::AindaNaoChegou);
+            }
+            if matches!(situacao, SituacaoDaLinha::OperadorPorSaida { .. }) {
+                let marca = senha_hash_de(conn, usuario_id)?;
+                if marca.starts_with(crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA) {
+                    let Some(id) = conta_do_caixa(&estado, usuario_id, &marca) else {
+                        return Ok(Login::SenhaAindaNaoVale);
+                    };
+                    let Some(alvo) = estado.conta(&id) else { return Ok(Login::AindaNaoChegou) };
+                    let Some((_, evento, cadeados)) = &alvo.cadeados else { return Ok(Login::AindaNaoChegou) };
+                    let Some(c) = cadeados.de(Finalidade::Senha) else { return Ok(Login::AindaNaoChegou) };
+                    // Nunca encaminhar o pacote ao fluxo de gerente ou à recuperação.
+                    return if senha.chars().count() <= crate::senhas::MAXIMO
+                        && loja::abrir(c, senha, Finalidade::Senha, &raiz, &alvo.chave).is_ok()
+                    {
+                        Ok(Login::CaixaPorRetirada { conta: id, evento: *evento })
+                    } else {
+                        Ok(Login::Errada { contas_demais: false })
+                    };
+                }
             }
             return if situacao == SituacaoDaLinha::SemConta {
                 sem_conta()
@@ -607,27 +659,12 @@ pub(super) fn conferir_login_com(
             };
         }
     }
-    let contas: Vec<_> = estado.contas_que_entram(usuario_id).collect();
-    let contas_demais = contas.len() > CONTAS_NO_LOGIN;
-    // Pelo id da conta, do menor para o maior (B-22: não pela data de criação, que quem cria assina).
-    let mut com_cadeado: Vec<Resumo> = contas
-        .iter()
-        .filter(|c| c.cadeados.as_ref().is_some_and(|(_, _, cad)| cad.de(Finalidade::Senha).is_some()))
-        .map(|c| c.id)
-        .collect();
-    if com_cadeado.is_empty() {
-        return Ok(Login::AindaNaoChegou);
-    }
-    com_cadeado.sort();
-    // A lembrada (a última que entrou neste computador) primeiro.
-    let lembrada = crate::config::ler(conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{usuario_id}"))?
-        .and_then(|t| super::de_hex::<32>(&t))
-        .filter(|l| com_cadeado.contains(l));
-    if let Some(l) = lembrada {
-        com_cadeado.retain(|c| *c != l);
-        com_cadeado.insert(0, l);
-    }
-    com_cadeado.truncate(CONTAS_NO_LOGIN);
+    let Some(unica) = estado.conta_da_senha(usuario_id) else {
+        let trocada = estado.contas_que_entram(usuario_id).any(|c| estado.substituidas.contains(&c.id));
+        return Ok(if trocada { Login::ContaTrocada } else { Login::AindaNaoChegou });
+    };
+    let contas_demais = false;
+    let com_cadeado = [unica];
     if senha.chars().count() > crate::senhas::MAXIMO {
         return Ok(Login::Errada { contas_demais });
     }
@@ -656,6 +693,7 @@ pub fn concluir_login(
     raiz: &LinhaRaiz,
     evento: &Resumo,
 ) -> Resultado<()> {
+    conferir_retiradas(conn)?;
     let mudou =
         || Erro::campo("senha", "Os dados da loja mudaram enquanto a senha era conferida. Digite a senha de novo.");
     if guardado::raiz(conn)?.as_ref() != Some(raiz) {
@@ -665,9 +703,9 @@ pub fn concluir_login(
     // 017 (S14): a saída que chegou no meio também muda tudo.
     let vale = estado
         .conta(conta)
-        .filter(|c| c.usuario_id == usuario_id && estado.conta_pode_entrar(conta))
+        .filter(|c| c.usuario_id == usuario_id && estado.senha_vigente(conta))
         .and_then(|c| c.cadeados.as_ref());
-    if !vale.is_some_and(|(_, e, _)| e == evento) {
+    if !vale.is_some_and(|(_, e, _)| e == evento) || guardado::cargo_pendente(conn, &estado, usuario_id)?.is_some() {
         return Err(mudou());
     }
     let chave = format!("{CHAVE_LEMBRADA_NO_LOGIN}{usuario_id}");
@@ -757,7 +795,7 @@ pub fn estado_e_resumo(conn: &Connection) -> Resultado<Option<(std::sync::Arc<Es
 /// o `senha_hash`, o caminho de operador). 017 (T003): a conta que saiu não entra.
 pub fn versoes_da_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<Vec<String>>> {
     let Some(estado) = estado_em_memoria(conn)? else { return Ok(None) };
-    let contas: Vec<_> = estado.contas_que_entram(usuario_id).collect();
+    let contas: Vec<_> = estado.conta_da_senha(usuario_id).and_then(|id| estado.conta(&id)).into_iter().collect();
     if contas.is_empty() {
         return Ok(None);
     }
@@ -778,26 +816,58 @@ pub fn situacao_senha(conn: &Connection, usuario_id: &str) -> Resultado<Option<O
 /// 010 (T015, P6; desenho A §5.3): entrega `min(2, saldo − 1)` vagas; com saldo 0, recusa com texto. Recusa criar para
 /// uma linha que já tem conta (B-8). O estado é relido dentro da transação de quem chama (B-12).
 pub fn criar_conta(conn: &Connection, acao: &AcaoDeGerente, usuario_id: &str, senha_nova: &str) -> Resultado<Resumo> {
-    criar_conta_no_lugar(conn, acao, usuario_id, senha_nova, NENHUM)
+    criar_conta_no_lugar(conn, acao, usuario_id, senha_nova, NENHUM, None)
+}
+
+/// 0.9.20: o [`criar_conta`] de quem continua com a senha de caixa que já usava (conferida por quem chama): a conta diz desde
+/// quando ela existe, para não parecer mais nova que a escolhida depois em outro cadastro.
+pub(crate) fn criar_conta_com_a_senha_de_caixa(
+    conn: &Connection,
+    acao: &AcaoDeGerente,
+    usuario_id: &str,
+    senha: &str,
+) -> Resultado<Resumo> {
+    let estado = guardado::contas(conn, &acao.raiz)?;
+    let desde = data_da_senha(conn, &estado, usuario_id)? / 1000;
+    // Com o cargo por confirmar, a conta de antes ainda vale, e a nova fica no lugar dela.
+    let substitui = estado.conta_da_senha(usuario_id).unwrap_or(NENHUM);
+    criar_conta_no_lugar(conn, acao, usuario_id, senha, substitui, i64::try_from(desde).ok().filter(|em| *em > 0))
+}
+
+/// A conta que abriu a ação ainda age, com os mesmos cadeados?
+fn conferir_se_ainda_vale(estado: &EstadoDasContas, acao: &AcaoDeGerente) -> Resultado<()> {
+    if !estado.senha_vigente(&acao.conta)
+        || cadeados_atuais(estado, &acao.conta) != cadeados_atuais(&acao.estado, &acao.conta)
+    {
+        return Err(Erro::campo("senha", TEXTO_OUTRA_MUDANCA));
+    }
+    Ok(())
 }
 
 /// 017 (T008): o [`criar_conta`] que diz qual conta a nova substitui ([`NENHUM`] quando nenhuma). Quem confere se pode é o
-/// [`super::substituta`].
+/// [`super::substituta`]. `senha_em`: desde quando a pessoa já usava a senha, se ela não é nova.
 pub(super) fn criar_conta_no_lugar(
     conn: &Connection,
     acao: &AcaoDeGerente,
     usuario_id: &str,
     senha_nova: &str,
     substitui: Resumo,
+    senha_em: Option<i64>,
 ) -> Resultado<Resumo> {
     let estado = guardado::contas(conn, &acao.raiz)?;
     conferir_tetos_em(&estado, &acao.conta, true)?;
-    conferir_quem_vira_gerente(&estado, usuario_id)?;
+    conferir_se_ainda_vale(&estado, acao)?;
+    if substitui == NENHUM {
+        conferir_quem_vira_gerente(&estado, usuario_id)?;
+    } else if estado.conta_da_senha(usuario_id) != Some(substitui) || !estado.conta_ativa(&substitui) {
+        return Err(Erro::campo("contaAntiga", super::substituta::TEXTO_JA_SUBSTITUIDA));
+    }
     let saldo = estado.saldo_da_ponta(&acao.conta).unwrap_or(0);
     if saldo == 0 {
         return Err(Erro::validacao(TEXTO_SEM_VAGAS));
     }
-    criar(conn, acao, &estado, usuario_id, senha_nova, custo_da_criacao(saldo) - 1, false, substitui)
+    let vagas = custo_da_criacao(saldo) - 1;
+    criar(conn, acao, &estado, usuario_id, senha_nova, vagas, false, substitui, senha_em)
 }
 
 /// 010 (T021, P2; PD1): o que uma criação comum gasta do saldo: 1 pela conta nova e as que ela recebe (o padrão, ou
@@ -829,7 +899,7 @@ pub fn gerentes_que_pode_criar(saldo: u32) -> u32 {
 /// `p4_mudancas_restantes` tem o mesmo limite.
 pub fn gerentes_que_a_sessao_pode_criar(conn: &Connection, usuario_id: &str) -> Resultado<Option<PodeCriar>> {
     let Some(estado) = estado_em_memoria(conn)? else { return Ok(None) };
-    let contas: Vec<Resumo> = estado.contas_que_entram(usuario_id).map(|c| c.id).collect();
+    let contas: Vec<Resumo> = estado.conta_da_senha(usuario_id).into_iter().collect();
     let lembrada = crate::config::ler(conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{usuario_id}"))?
         .and_then(|t| super::de_hex::<32>(&t))
         .filter(|l| contas.contains(l));
@@ -853,7 +923,7 @@ pub fn pode_criar(saldo: u32, mudancas: usize, contas_na_loja: usize) -> PodeCri
     let pelas_mudancas = u32::try_from(mudancas).unwrap_or(u32::MAX);
     let pelas_contas = u32::try_from(super::contas::CONTAS_MAXIMAS.saturating_sub(contas_na_loja)).unwrap_or(u32::MAX);
     let quantos = gerentes_que_pode_criar(saldo).min(pelas_mudancas).min(pelas_contas);
-    let motivo = (quantos == 0).then(|| {
+    let motivo = (quantos == 0).then_some({
         if pelas_mudancas == 0 {
             super::contas::TEXTO_SEM_MUDANCAS
         } else if pelas_contas == 0 {
@@ -885,7 +955,7 @@ pub fn criar_sucessor(
     conferir_quem_vira_gerente(&estado, usuario_id)?;
     // Parecer 48, B-2: o saldo pode passar de 63 (duas passagens aceitas), mas uma criação entrega no máximo 63.
     let saldo = estado.saldo_da_ponta(&acao.conta).unwrap_or(0).min(super::contas::VAGAS_MAXIMAS);
-    criar(conn, acao, &estado, usuario_id, senha_nova, saldo, true, NENHUM)
+    criar(conn, acao, &estado, usuario_id, senha_nova, saldo, true, NENHUM, None)
 }
 
 /// 010 (T015, P6; B-8, doc 23 §4.3: "o caminho normal nunca põe duas contas na mesma linha"): recusa a linha que já tem
@@ -900,7 +970,10 @@ fn conferir_quem_vira_gerente(estado: &EstadoDasContas, usuario_id: &str) -> Res
     }
 }
 
-/// A criação (comum ou sucessora) sobre a ponta do `estado` relido.
+/// Quantas saídas conhecidas cabem na criação e na junção, com folga para as outras partes delas.
+const SAIDAS_CONHECIDAS: usize = 40;
+
+/// A criação (comum ou sucessora) sobre a ponta do `estado` relido. Devolve o id da conta nova.
 #[allow(clippy::too_many_arguments)]
 fn criar(
     conn: &Connection,
@@ -911,6 +984,7 @@ fn criar(
     vagas: u32,
     sucessor: bool,
     substitui: Resumo,
+    senha_em: Option<i64>,
 ) -> Resultado<Resumo> {
     let raiz = &acao.raiz;
     let novo = acao.pacote.para_conta_nova()?;
@@ -924,8 +998,19 @@ fn criar(
     let ponta = estado.ponta(&acao.conta).ok_or_else(|| Erro::Interno("a conta que age não vale".into()))?;
     let par_criador = acao.pacote.par_conta()?;
     let criador = Criador { par: &par_criador, conta: acao.conta, ponta };
-    let agora = tempo::agora();
-    let criacao = Criacao::assinar(
+    let ultimo = estado
+        .contas_do_usuario(usuario_id)
+        .flat_map(|c| estado.conjuntos(&c.id))
+        .map(|c| c.instante)
+        .max()
+        .unwrap_or(i128::MIN);
+    let agora = tempo::instante_depois_de(ultimo);
+    let senha_caixa_em = conn
+        .query_row("SELECT senha_em FROM usuario WHERE id=?1 AND gerente=0 AND senha_em>0", [usuario_id], |l| l.get(0))
+        .optional()?
+        // A que entra no lugar de outra sabe o que ela sabia.
+        .or_else(|| estado.conta(&substitui)?.senha_caixa_em);
+    let criacao = Criacao::assinar_apos(
         &novo.par_loja()?,
         &par_novo,
         Some(&criador),
@@ -936,7 +1021,15 @@ fn criar(
         substitui,
         cadeados.resumo(),
         &agora,
+        // Em ordem e sem repetir, como a lista assinada pede.
+        Some(estado.saidas_conhecidas(&[usuario_id], SAIDAS_CONHECIDAS).into_iter().collect()),
+        senha_caixa_em,
+        senha_em,
     );
+    // Só a lista das saídas varia de tamanho.
+    if criacao.para_json().is_err() {
+        return Err(Erro::campo("gerente", TEXTO_SAIDAS_DEMAIS));
+    }
     let id = criacao.id();
     let evento = Evento::assinar(&par_novo, id, (0, id), CorpoEvento::Cadeados(cadeados), &agora);
     conferir_e_guardar(conn, raiz, Some(&criacao), &evento, id)?;
@@ -948,7 +1041,7 @@ fn criar(
 #[cfg(test)]
 pub(crate) fn segunda_conta(conn: &Connection, acao: &AcaoDeGerente, usuario_id: &str, senha: &str) -> Resumo {
     let estado = guardado::contas(conn, &acao.raiz).unwrap();
-    criar(conn, acao, &estado, usuario_id, senha, 0, false, NENHUM).unwrap()
+    criar(conn, acao, &estado, usuario_id, senha, 0, false, NENHUM, None).unwrap()
 }
 
 /// Troca a senha da conta da ação (P5, E8): o cadeado da senha é refeito com `senha_nova`, e o do código é copiado.
@@ -1046,10 +1139,11 @@ pub(crate) fn trocas_empatadas(
     let estado = guardado::contas(conn, &acao.raiz).unwrap();
     let ponta = estado.ponta(&acao.conta).unwrap();
     let chave = estado.conta(&acao.conta).unwrap().chave;
+    let agora = tempo::instante_da_senha();
     let [um, dois] = senhas.map(|senha| {
         let cad = loja::fechar(&acao.pacote, senha, Finalidade::Senha, &acao.raiz.loja_id, &chave).unwrap();
         let corpo = CorpoEvento::Cadeados(Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap());
-        let e = Evento::assinar(&acao.pacote.par_conta().unwrap(), acao.conta, ponta, corpo, &tempo::agora());
+        let e = Evento::assinar(&acao.pacote.par_conta().unwrap(), acao.conta, ponta, corpo, &agora);
         assert!(guardado::guardar_evento(conn, &e).unwrap());
         (senha, e.resumo())
     });
@@ -1075,6 +1169,12 @@ pub fn senha_nova_nao_valeu_de(conn: &Connection, usuario_id: &str) -> Resultado
         }
     }
     Ok(false)
+}
+
+/// 0.9.20: o mesmo, para quem entra como caixa e ainda digita a senha de gerente que a dev.3 aceitava.
+pub fn aviso_do_pedido_antigo(conn: &Connection, usuario_id: &str) -> Resultado<Option<&'static str>> {
+    let perdeu = estado_em_memoria(conn)?.is_some_and(|e| e.perdeu_a_promocao_da_dev3(usuario_id).is_some());
+    Ok(perdeu.then_some(TEXTO_PEDIDO_ANTIGO_NA_SENHA))
 }
 
 /// 010 (T019): o [`trocar_senha`] com o cadeado da senha fechado pelos parâmetros do programa (a loja que os testes
@@ -1150,7 +1250,8 @@ pub(super) fn assinar_cadeados(
     let cadeados = Cadeados::novo(itens).ok_or_else(|| Erro::Interno("o conjunto novo não confere".into()))?;
     let ponta = estado.ponta(&acao.conta).ok_or_else(|| Erro::Interno("a conta que age não vale".into()))?;
     let corpo = CorpoEvento::Cadeados(cadeados);
-    Ok(Evento::assinar(&acao.pacote.par_conta()?, acao.conta, ponta, corpo, &tempo::agora()))
+    let anterior = estado.conjuntos(&acao.conta).iter().map(|c| c.instante).max().unwrap_or(i128::MIN);
+    Ok(Evento::assinar(&acao.pacote.par_conta()?, acao.conta, ponta, corpo, &tempo::instante_depois_de(anterior)))
 }
 
 /// 010 (T015, P6; desenho A §5.3): a conta da ação deixa `vagas` permissões de criar gerentes com a conta `para`. Recusa
@@ -1164,7 +1265,9 @@ pub fn passar_vagas(conn: &Connection, acao: &AcaoDeGerente, para: Resumo, vagas
         return Err(Erro::campo("vagas", TEXTO_PASSAR_QUANTAS));
     }
     // 017 (T008): nem com a conta que outra já substituiu: a senha dela se perdeu, e as permissões iriam junto.
-    if para == acao.conta || !estado.conta_ativa(&para) {
+    // Uma promoção recebida desde a prévia pode manter a conta no histórico,
+    // mas só a conta da senha vigente recebe as ofertas da pessoa.
+    if para == acao.conta || !estado.senha_vigente(&para) {
         return Err(Erro::campo("para", TEXTO_PASSAR_PARA_QUEM));
     }
     if estado.saldo_da_ponta(&acao.conta).unwrap_or(0) < vagas {
@@ -1186,7 +1289,17 @@ pub fn aceitar_vagas(conn: &Connection, acao: &AcaoDeGerente, de: Option<Resumo>
         return Err(Erro::validacao(TEXTO_SO_O_TITULAR));
     }
     let estado = guardado::contas(conn, &acao.raiz)?;
-    conferir_tetos_em(&estado, &acao.conta, false)?;
+    aceitar_ofertas(conn, acao, &estado, de)
+}
+
+/// O [`aceitar_vagas`] sobre o `estado` relido, de quem já se sabe que é a própria pessoa.
+fn aceitar_ofertas(
+    conn: &Connection,
+    acao: &AcaoDeGerente,
+    estado: &EstadoDasContas,
+    de: Option<Resumo>,
+) -> Resultado<u32> {
+    conferir_tetos_em(estado, &acao.conta, false)?;
     let mut ofertas = estado.ofertas(&acao.conta);
     ofertas.retain(|(_, quem, _)| de.is_none_or(|de| *quem == de));
     if ofertas.is_empty() {
@@ -1268,6 +1381,10 @@ fn guardar_conferido(
         return Err(Erro::Interno("a mudança da conta não confere".into()));
     }
     if let Some(c) = criacao {
+        // 0.9.20: a promoção só responde que deu certo se a pessoa já entra como gerente, com a senha escolhida agora.
+        if !estado.senha_vigente(&alvo) || guardado::cargo_pendente(conn, estado, &c.usuario_id)?.is_some() {
+            return Err(Erro::campo("gerente", TEXTO_PROMOCAO_NAO_VALEU));
+        }
         guardado::guardar_criacao(conn, c)?;
         // 017 (v2.1, N-2, passo 2): toda criação de conta para uma linha que já existe passa por aqui.
         crate::usuarios::marcar_gerente(conn, &c.usuario_id)?;
@@ -1281,21 +1398,226 @@ fn guardar_conferido(
     Ok(())
 }
 
+/// 0.9.20: antes do [`confirmar_gerencia`], fora da gravação (a senha de quem já foi gerente abre um cadeado): a senha de caixa
+/// da pessoa confere? Devolve a versão dela que foi conferida.
+pub(crate) fn conferir_caixa_pendente(
+    conn: &Connection,
+    autor: &AcaoDeGerente,
+    id: &str,
+    senha: &str,
+) -> Resultado<String> {
+    let estado = guardado::contas(conn, &autor.raiz)?;
+    if guardado::cargo_pendente(conn, &estado, id)?.is_none() {
+        return Err(Erro::campo("id", "Confira a lista de cargos pendentes."));
+    }
+    let versao = senha_hash_de(conn, id)?;
+    if senha.is_empty() || !senha_de_caixa_confere(conn, id, senha)? {
+        return Err(Erro::campo("senhaCaixa", "Confira a senha atual do caixa."));
+    }
+    Ok(versao)
+}
+
+/// 0.9.20: a pessoa com o cargo por confirmar fica gerente, com a senha de caixa que já usa: a que o
+/// [`conferir_caixa_pendente`] conferiu, se ela ainda é a mesma (`versao`).
+pub(crate) fn confirmar_gerencia(
+    conn: &Connection,
+    autor: &AcaoDeGerente,
+    id: &str,
+    senha: &str,
+    versao: &str,
+) -> Resultado<()> {
+    conferir_retiradas(conn)?;
+    let estado = guardado::contas(conn, &autor.raiz)?;
+    if !gerente_ativo(conn, &autor.usuario_id)?
+        || id == autor.usuario_id
+        || guardado::cargo_pendente(conn, &estado, id)?.is_none()
+        || !crate::usuarios::buscar(conn, id)?.ativo
+    {
+        return Err(Erro::campo("id", "Confira a lista de cargos pendentes."));
+    }
+    if senha_hash_de(conn, id)? != versao {
+        return Err(Erro::campo("id", TEXTO_OUTRA_MUDANCA));
+    }
+    criar_conta_com_a_senha_de_caixa(conn, autor, id, senha)?;
+    if !gerente_ativo(conn, id)? {
+        return Err(Erro::campo("id", TEXTO_OUTRA_MUDANCA));
+    }
+    Ok(())
+}
+
+/// 0.9.20: quando a pessoa criou a senha que usa hoje (em nanossegundos). Zero para quem não tem uma que entre.
+pub(crate) fn data_da_senha(conn: &Connection, estado: &EstadoDasContas, id: &str) -> Resultado<i128> {
+    if let Some(pendente) = guardado::cargo_pendente(conn, estado, id)? {
+        return Ok(pendente.quando);
+    }
+    if let Some(data) = estado.data_da_senha(id) {
+        return Ok(data);
+    }
+    // O cadastro "Nome (antiga)", da dev.3: a conta dele foi trocada por outra, e a senha de caixa de antes não volta.
+    if matches!(estado.situacao_da_linha(id), SituacaoDaLinha::Gerente) {
+        return Ok(0);
+    }
+    let senha = guardado::senha_de_caixa(conn, estado, id)?;
+    Ok(senha.filter(|s| s.hash != crate::usuarios::SEM_SENHA_DEFINIDA).map_or(0, |s| s.quando))
+}
+
+/// 0.9.20: o que o gerente teve de escolher ao juntar dois cadastros diferentes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct EscolhasDaJuncao {
+    /// Só um era de gerente, e a pessoa continua gerente.
+    pub gerente: bool,
+    /// A taxa de comissão que fica (`Some(None)`: sem taxa).
+    pub taxa: Option<Option<i64>>,
+}
+
+/// 0.9.20: assina que os dois cadastros são da mesma pessoa. Se ela é gerente em um deles, continua: o registro diz quais
+/// contas ficam e o que já se sabia delas. Para ficar como caixa, a gerência é retirada antes ([`retirar_gerencia`]). A data
+/// é a da senha que a pessoa usa: a maior, entre as junções dela, diz qual cadastro fica à vista.
+pub(crate) fn vincular_usuarios(
+    conn: &Connection,
+    autor: &AcaoDeGerente,
+    anterior: &str,
+    principal: &str,
+    escolhas: EscolhasDaJuncao,
+) -> Resultado<Resumo> {
+    conferir_retiradas(conn)?;
+    let estado = guardado::contas(conn, &autor.raiz)?;
+    conferir_tetos_em(&estado, &autor.conta, false)?;
+    let dois = [anterior, principal];
+    if !gerente_ativo(conn, &autor.usuario_id)?
+        || !estado.senha_vigente(&autor.conta)
+        || cadeados_atuais(&estado, &autor.conta) != cadeados_atuais(&autor.estado, &autor.conta)
+        || dois.iter().any(|id| estado.vinculos.contains_key(*id))
+    {
+        return Err(Erro::campo("senha", TEXTO_OUTRA_MUDANCA));
+    }
+    let ponta = estado.ponta(&autor.conta).ok_or_else(|| Erro::campo("senha", TEXTO_SEM_CONTA))?;
+    let continuam: std::collections::BTreeSet<_> =
+        dois.iter().flat_map(|id| estado.contas_que_entram(id)).map(|c| super::contas::id_curto(&c.id)).collect();
+    let conhecidas =
+        if continuam.is_empty() { Default::default() } else { estado.saidas_conhecidas(&dois, SAIDAS_CONHECIDAS) };
+    let data = data_da_senha(conn, &estado, anterior)?.max(data_da_senha(conn, &estado, principal)?);
+    let ultima = dois.iter().filter_map(|id| estado.data_das_juncoes(id)).max();
+    let gerente = !continuam.is_empty();
+    let corpo = CorpoEvento::JuntarUsuarios(super::contas::JuntarUsuarios {
+        anterior: anterior.into(),
+        principal: principal.into(),
+        data: ultima.map_or(data, |u| data.max(u + 1)).to_string(),
+        contas: continuam.into_iter().collect(),
+        apos: conhecidas.into_iter().collect(),
+        gerente: escolhas.gerente,
+        taxa: match escolhas.taxa {
+            Some(valor) => Some(TaxaEscolhida { em: crate::usuarios::instante_da_taxa(conn, &dois)?, valor }),
+            None => None,
+        },
+    });
+    let evento = Evento::assinar(&autor.par_conta()?, autor.conta, ponta, corpo, &tempo::instante_da_senha());
+    let depois = simular(conn, &autor.raiz, None, &evento)?;
+    if depois.vinculos.get(anterior).map(String::as_str) != Some(principal)
+        || depois.conta_da_senha(principal).is_some() != gerente
+        || !depois.conta_pode_entrar(&autor.conta)
+    {
+        return Err(Erro::campo("id", TEXTO_OUTRA_MUDANCA));
+    }
+    guardar_conferido(conn, None, &evento, autor.conta, &depois)?;
+    Ok(evento.resumo())
+}
+
+/// Retira a gerência da pessoa (ou o acesso à loja), em todas as contas dela, de uma vez.
+pub(crate) fn retirar_gerencia(
+    conn: &rusqlite::Transaction<'_>,
+    autor: &AcaoDeGerente,
+    id: &str,
+    excluir: bool,
+    manter_caixa: bool,
+) -> Resultado<Resumo> {
+    conferir_retiradas(conn)?;
+    let atual = guardado::contas(conn, &autor.raiz)?;
+    let pendente = guardado::cargo_pendente(conn, &atual, id)?;
+    if id == autor.usuario_id
+        || (manter_caixa && (pendente.is_none() || excluir))
+        || (!manter_caixa && !gerente_ativo(conn, id)?)
+    {
+        return Err(Erro::campo("id", "Escolha outro gerente ativo. A loja precisa manter ao menos um gerente."));
+    }
+    if !gerente_ativo(conn, &autor.usuario_id)?
+        || !atual.senha_vigente(&autor.conta)
+        || cadeados_atuais(&atual, &autor.conta) != cadeados_atuais(&autor.estado, &autor.conta)
+    {
+        return Err(Erro::campo("senha", "A autorização mudou. Peça a senha de um gerente ativo."));
+    }
+    // Sem conta da senha: o cadastro "Nome (antiga)" da dev.3 (a conta dele foi trocada por outra, de outro cadastro, e a ficha
+    // continua de gerente até alguém a rebaixar, excluir ou juntar) ou o cargo que outra retirada já tirou e falta confirmar.
+    let alvo = atual
+        .conta_da_senha(id)
+        .or_else(|| atual.contas_que_entram(id).map(|c| c.id).next())
+        .or_else(|| atual.senha_depois_da_retirada(id).map(|(_, conta, _)| conta));
+    let outro_gerente = atual
+        .contas
+        .values()
+        .any(|c| c.usuario_id != id && atual.conta_ativa(&c.id) && gerente_ativo(conn, &c.usuario_id).unwrap_or(false));
+    let Some(alvo) = alvo.filter(|_| outro_gerente) else {
+        return Err(Erro::campo("id", "Mantenha pelo menos um gerente ativo na loja."));
+    };
+    if !excluir {
+        recusar_quem_ja_saiu_da_loja(&atual, id)?;
+    }
+    conferir_tetos_em(&atual, &autor.conta, false)?;
+    let ponta = atual.ponta(&autor.conta).ok_or_else(|| Erro::campo("senha", TEXTO_SEM_CONTA))?;
+    let corpo = CorpoEvento::RetirarGerencia(super::contas::RetirarGerencia {
+        alvo,
+        excluir,
+        tentativa: atual.proxima_tentativa(&autor.conta, &alvo),
+        vistas: atual.vistas(&alvo),
+        juncoes: atual.juncoes_da_pessoa(id).map(|(r, _)| *r).collect(),
+        manter_senha: manter_caixa,
+    });
+    let evento = Evento::assinar(&autor.par_conta()?, autor.conta, ponta, corpo, &tempo::instante_da_senha());
+    let depois = simular(conn, &autor.raiz, None, &evento)?;
+    let como_pedida = match depois.situacao_da_linha(id) {
+        SituacaoDaLinha::SaiuDaLoja => excluir,
+        SituacaoDaLinha::OperadorPorSaida { .. } => !excluir && !depois.cargo_a_confirmar(id),
+        _ => false,
+    };
+    if !como_pedida || !depois.retiradas_aplicadas().contains(&evento.resumo()) {
+        return Err(Erro::campo("id", "A mudança não pôde ser confirmada. Confira quem continua como gerente."));
+    }
+    // Quem estava com o cargo por confirmar já tem na ficha a senha de caixa que usa.
+    if let (false, Some((_, _, marca))) = (manter_caixa, depois.senha_depois_da_retirada(id)) {
+        voltar_a_operador(conn, &depois, &alvo, &marca)?;
+    }
+    if !excluir {
+        guardado::religar(conn, &depois, id)?;
+    }
+    guardar_conferido(conn, None, &evento, autor.conta, &depois)?;
+    let u = crate::usuarios::buscar(conn, id)?;
+    if u.gerente || u.ativo == excluir || !depois.conta_pode_entrar(&autor.conta) {
+        return Err(Erro::campo("id", "A lista de gerentes mudou. Confira de novo."));
+    }
+    Ok(evento.resumo())
+}
+
 /// 017 (desenho v2.1, N-2, passo 4b): quem deixou de ser gerente fica com a senha de operador da saída na própria linha,
 /// **com log** e antes do passo único (que escreve fora do log). Com outra conta de gerente na mesma linha, nada muda.
 fn voltar_a_operador(conn: &Connection, estado: &EstadoDasContas, conta: &Resumo, senha_hash: &str) -> Resultado<()> {
     let Some(usuario_id) = estado.conta(conta).map(|c| c.usuario_id.as_str()) else { return Ok(()) };
     if matches!(estado.situacao_da_linha(usuario_id), SituacaoDaLinha::OperadorPorSaida { .. }) {
-        crate::usuarios::voltar_a_operador(conn, usuario_id, senha_hash)?;
+        let atual = estado.senha_depois_da_retirada(usuario_id);
+        let hash = if senha_hash.starts_with(crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA) {
+            atual.as_ref().map_or(senha_hash, |(_, _, marca)| marca.as_str())
+        } else {
+            senha_hash
+        };
+        crate::usuarios::voltar_a_operador(conn, usuario_id, hash)?;
     }
     Ok(())
 }
 
 /// 017 (T004; desenho v2 §1.3.4): a saída que um gerente pede.
 #[derive(Clone, Copy)]
-pub enum PedidoDeSaida<'a> {
-    /// Continua como operador, com a senha que cria aqui.
-    DeixarDeSerGerente { senha_de_operador: &'a str },
+pub enum PedidoDeSaida {
+    /// Continua como caixa, com a senha atual.
+    DeixarDeSerGerente,
     /// Não entra mais.
     SairDaLoja,
 }
@@ -1316,6 +1638,7 @@ pub struct SaidaConferida {
     /// O conjunto de cadeados da conta que sai.
     cadeados: Resumo,
     quem_cuida: Option<QuemCuidaConferido>,
+    deixar: Option<(Resumo, u32)>,
 }
 
 struct QuemCuidaConferido {
@@ -1325,6 +1648,11 @@ struct QuemCuidaConferido {
 }
 
 impl SaidaConferida {
+    pub(crate) fn deixando(mut self, para: Resumo, quantas: u32) -> Self {
+        self.deixar = Some((para, quantas));
+        self
+    }
+
     fn tipo(&self) -> &'static str {
         if self.senha_operador.is_some() {
             TIPO_DEIXAR_DE_SER_GERENTE
@@ -1348,6 +1676,39 @@ pub(super) fn cadeados_atuais(estado: &EstadoDasContas, conta: &Resumo) -> Optio
     estado.conta(conta)?.cadeados.as_ref().map(|(_, evento, _)| *evento)
 }
 
+fn conta_do_caixa(estado: &EstadoDasContas, id: &str, marca: &str) -> Option<Resumo> {
+    if !matches!(estado.situacao_da_linha(id), SituacaoDaLinha::OperadorPorSaida { .. }) {
+        return None;
+    }
+    estado.senha_depois_da_retirada(id).filter(|(_, _, m)| m == marca).map(|(_, c, _)| c)
+}
+
+pub(crate) fn confirmar_caixa_por_retirada(
+    conn: &Connection,
+    id: &str,
+    conta: &Resumo,
+    evento: &Resumo,
+) -> Resultado<crate::usuarios::Usuario> {
+    let u = crate::usuarios::buscar(conn, id)?;
+    let marca = senha_hash_de(conn, id)?;
+    if u.ativo
+        && !u.gerente
+        && estado_em_memoria(conn)?.is_some_and(|e| {
+            conta_do_caixa(&e, id, &marca) == Some(*conta) && cadeados_atuais(&e, conta) == Some(*evento)
+        })
+    {
+        return Ok(u);
+    }
+    Err(Erro::campo("senha", "O cadastro mudou. Entre de novo."))
+}
+
+pub(crate) fn senha_de_caixa_confere(conn: &Connection, id: &str, senha: &str) -> Resultado<bool> {
+    if senha_hash_de(conn, id)?.starts_with(crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA) {
+        return Ok(matches!(conferir_login(conn, id, senha)?, Login::CaixaPorRetirada { .. }));
+    }
+    crate::usuarios::senha_igual_a_de_operador(conn, id, senha)
+}
+
 fn senha_hash_de(conn: &Connection, usuario_id: &str) -> Resultado<String> {
     Ok(conn.query_row("SELECT senha_hash FROM usuario WHERE id = ?1", [usuario_id], |l| l.get(0))?)
 }
@@ -1369,23 +1730,15 @@ pub fn conferir_saida(
     }
     let estado = guardado::contas(conn, &acao.raiz)?;
     let cadeados = cadeados_atuais(&estado, &acao.conta).ok_or_else(|| Erro::validacao(TEXTO_SEM_CONTA))?;
-    if matches!(pedido, PedidoDeSaida::DeixarDeSerGerente { .. }) {
+    if matches!(pedido, PedidoDeSaida::DeixarDeSerGerente) {
         recusar_quem_ja_saiu_da_loja(&estado, &acao.usuario_id)?;
     }
     let quem_cuida = quem_cuida.map(|q| conferir_quem_cuida(conn, &estado, q)).transpose()?;
     let senha_operador = match pedido {
         PedidoDeSaida::SairDaLoja => None,
-        PedidoDeSaida::DeixarDeSerGerente { senha_de_operador } => {
-            let eu = crate::usuarios::buscar(conn, &acao.usuario_id)?;
-            crate::usuarios::exigir_politica(conn, senha_de_operador, &eu.nome, false, "senhaOperador")?;
-            // O resumo de operador viaja e é mais barato de quebrar: ele não pode ser o da senha de gerente.
-            if abre_a_conta(acao, &estado, senha_de_operador) {
-                return Err(Erro::campo("senhaOperador", TEXTO_OPERADOR_IGUAL_A_DE_GERENTE));
-            }
-            Some(crate::usuarios::resumo_da_senha(senha_de_operador)?)
-        }
+        PedidoDeSaida::DeixarDeSerGerente => Some(crate::usuarios::MARCADOR_DE_CAIXA_POR_RETIRADA.to_owned()),
     };
-    Ok(SaidaConferida { senha_operador, cadeados, quem_cuida })
+    Ok(SaidaConferida { senha_operador, cadeados, quem_cuida, deixar: None })
 }
 
 /// 017: com a outra conta deste cadastro, a pessoa já saiu da loja: ela não continuaria como operador.
@@ -1394,17 +1747,6 @@ fn recusar_quem_ja_saiu_da_loja(estado: &EstadoDasContas, usuario_id: &str) -> R
         return Err(Erro::validacao(TEXTO_JA_SAIU_COM_A_OUTRA));
     }
     Ok(())
-}
-
-/// A `senha` abre o cadeado da senha de alguma conta de gerente que a pessoa ainda usa?
-fn abre_a_conta(acao: &AcaoDeGerente, estado: &EstadoDasContas, senha: &str) -> bool {
-    let cadeados = estado.contas_que_entram(&acao.usuario_id).filter_map(|c| {
-        let (_, _, cadeados) = c.cadeados.as_ref()?;
-        Some((c.chave, cadeados.de(Finalidade::Senha)?))
-    });
-    cadeados
-        .take(GERENTES_SEM_ESCOLHER)
-        .any(|(chave, cadeado)| loja::abrir(cadeado, senha, Finalidade::Senha, &acao.raiz, &chave).is_ok())
 }
 
 /// 017 (M-10): a pessoa que vai cuidar da loja está ativa, confirma com a senha de operador dela e cria uma senha de
@@ -1419,7 +1761,7 @@ fn conferir_quem_cuida(conn: &Connection, estado: &EstadoDasContas, q: QuemCuida
         return Err(Erro::campo("quemCuida", TEXTO_QUEM_CUIDA_SEM_SENHA));
     }
     let senha_hash = senha_hash_de(conn, q.usuario_id)?;
-    if !crate::usuarios::senha_igual_a_de_operador(conn, q.usuario_id, q.senha_de_operador)? {
+    if !senha_de_caixa_confere(conn, q.usuario_id, q.senha_de_operador)? {
         return Err(Erro::campo("quemCuidaSenha", TEXTO_QUEM_CUIDA_SENHA_ERRADA));
     }
     crate::usuarios::exigir_politica(conn, q.senha_de_gerente, &pessoa.nome, true, "quemCuidaSenhaNova")?;
@@ -1453,7 +1795,7 @@ pub fn concluir_saida(
     conferida: &SaidaConferida,
 ) -> Resultado<Option<SaidaFeita>> {
     let estado = guardado::contas(conn, &acao.raiz)?;
-    if !estado.conta_pode_entrar(&acao.conta) || cadeados_atuais(&estado, &acao.conta) != Some(conferida.cadeados) {
+    if !estado.senha_vigente(&acao.conta) || cadeados_atuais(&estado, &acao.conta) != Some(conferida.cadeados) {
         return Ok(None);
     }
     if conferida.senha_operador.is_some() {
@@ -1477,6 +1819,12 @@ pub fn concluir_saida(
             return Err(Erro::campo("quemCuida", TEXTO_SAIDA_ESPERANDO));
         }
     }
+    // Dentro da mesma transação da saída, antes de passar a gerência.
+    if let Some((para, quantas)) = conferida.deixar {
+        passar_vagas(conn, acao, para, quantas)?;
+        #[cfg(test)]
+        ponto_da_saida();
+    }
     if let Some(q) = &conferida.quem_cuida {
         criar_sucessor(conn, acao, &q.usuario_id, &q.senha_de_gerente)?;
     }
@@ -1498,18 +1846,44 @@ pub fn concluir_saida(
     }))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 017: só nos testes, o que acontece depois de cada passo da gravação de uma saída (a queda em cada ponto).
+    pub(crate) static NO_PONTO_DA_SAIDA: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn ponto_da_saida() {
+    NO_PONTO_DA_SAIDA.with(|f| {
+        if let Some(f) = f.borrow_mut().as_mut() {
+            f();
+        }
+    });
+}
+
 /// O evento da saída, sobre a ponta de agora. Recusa, com o que fazer, a que deixaria a loja sem gerente.
 fn gravar_saida(conn: &Connection, acao: &AcaoDeGerente, conferida: &SaidaConferida) -> Resultado<()> {
     let estado = guardado::contas(conn, &acao.raiz)?;
     let vistas = estado.vistas(&acao.conta);
+    let mut outras: Vec<_> =
+        estado.contas_que_entram(&acao.usuario_id).map(|c| c.id).filter(|id| *id != acao.conta).collect();
+    outras.sort_unstable();
     let corpo = match &conferida.senha_operador {
-        Some(phc) => CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas, senha_operador: phc.clone() }),
-        None => CorpoEvento::SairDaLoja(SairDaLoja { vistas }),
+        Some(phc) => {
+            CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { outras, vistas, senha_operador: phc.clone() })
+        }
+        None => CorpoEvento::SairDaLoja(SairDaLoja { outras, vistas }),
     };
     let ponta = estado.ponta(&acao.conta).ok_or_else(|| Erro::Interno("a conta que age não vale".into()))?;
-    let evento = Evento::assinar(&acao.pacote.par_conta()?, acao.conta, ponta, corpo, &tempo::agora());
+    let evento = Evento::assinar(&acao.pacote.par_conta()?, acao.conta, ponta, corpo, &tempo::instante_da_senha());
     let simulado = simular(conn, &acao.raiz, None, &evento)?;
-    if simulado.efeito_saidas.anuladas.contains(&evento.resumo()) {
+    let outro_valido = simulado.contas.values().any(|c| {
+        c.usuario_id != acao.usuario_id
+            && simulado.senha_vigente(&c.id)
+            && gerente_ativo(conn, &c.usuario_id).unwrap_or(false)
+    });
+    if !outro_valido || simulado.efeito_saidas.anuladas.contains(&evento.resumo()) {
         let texto =
             if quem_pode_cuidar(conn, &estado)?.is_empty() { TEXTO_NINGUEM_PARA_CUIDAR } else { TEXTO_ULTIMO_GERENTE };
         return Err(Erro::campo("quemCuida", texto));
@@ -1572,12 +1946,17 @@ pub fn previa_da_saida(conn: &Connection, conta: &Resumo) -> Resultado<Option<Pr
     let Some(minha) = estado.conta(conta).filter(|_| estado.conta_pode_entrar(conta)) else { return Ok(None) };
     let mut gerentes = Vec::new();
     for u in crate::usuarios::listar(conn, true)? {
+        if !u.gerente {
+            continue;
+        }
         // 017 (T008): nunca para a conta que outra já substituiu, que ninguém deve voltar a usar.
-        let outras = estado.contas_que_entram(&u.id).filter(|c| c.id != *conta && estado.conta_ativa(&c.id));
+        let outras = estado
+            .contas_que_entram(&u.id)
+            .filter(|c| c.usuario_id != minha.usuario_id && estado.conta_ativa(&c.id) && estado.senha_vigente(&c.id));
         gerentes.extend(outras.map(|c| (c.id, u.nome.clone())));
     }
     let candidatos = quem_pode_cuidar(conn, &estado)?;
-    let ultimo_gerente = estado.ultimo_gerente(conta);
+    let ultimo_gerente = gerentes.is_empty();
     let esperando = estado.saida_esperando(conta);
     let pode_passar = conferir_tetos_em(&estado, conta, false).is_ok() && !gerentes.is_empty();
     let escolhas_restantes = super::contas::SUCESSORES_MAXIMOS.saturating_sub(minha.sucessores.len());
@@ -1608,7 +1987,7 @@ pub fn previa_da_saida(conn: &Connection, conta: &Resumo) -> Resultado<Option<Pr
         gerentes,
         candidatos,
         escolhas_restantes,
-        outra_conta: estado.contas_ativas_na_linha(&minha.usuario_id) > 1,
+        outra_conta: false,
         so_sair_da_loja: estado.alguma_saiu_da_loja(&minha.usuario_id),
         esperando,
         sem_escolha,
@@ -1673,27 +2052,28 @@ pub enum SaidaDaConta {
     Valeu,
 }
 
-/// 017 (T005): a saída da `conta` (pedida aqui ou em outro computador). Barato na passagem comum: só olha o estado das
-/// contas quando há uma saída dela no registro.
+/// Uma sessão perde os poderes se a conta saiu ou deixou de ter a senha vigente.
 pub fn saida_da_conta(conn: &Connection, conta: &Resumo) -> Resultado<SaidaDaConta> {
-    let tem_saida: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM conta_evento WHERE conta = ?1 AND tipo IN (?2, ?3))",
-        rusqlite::params![super::hex(conta), TIPO_DEIXAR_DE_SER_GERENTE, TIPO_SAIR_DA_LOJA],
-        |l| l.get(0),
-    )?;
-    if !tem_saida {
-        return Ok(SaidaDaConta::Nenhuma);
-    }
     Ok(match estado_em_memoria(conn)? {
         None => SaidaDaConta::Nenhuma,
-        Some(e) if e.conta_pode_entrar(conta) => SaidaDaConta::Esperando,
-        Some(_) => SaidaDaConta::Valeu,
+        Some(e)
+            if !e.senha_vigente(conta)
+                || e.conta(conta).is_some_and(|c| !gerente_ativo(conn, &c.usuario_id).unwrap_or(false)) =>
+        {
+            SaidaDaConta::Valeu
+        }
+        Some(e) if e.saida_esperando(conta).is_some() => SaidaDaConta::Esperando,
+        Some(_) => SaidaDaConta::Nenhuma,
     })
 }
 
 /// 017 (T006; desenho v2 §2.1): o prefixo da chave **local** da `config` que lembra que a pessoa já soube que a saída dela
 /// espera (`minha_saida:<conta em hex>`). Só serve para dizer, uma vez, que a saída passou a valer. Não viaja.
 pub const CHAVE_MINHA_SAIDA: &str = "minha_saida:";
+
+/// 0.9.20: o prefixo da chave **local** da `config` que lembra que a pessoa já leu o [`TEXTO_PEDIDO_ANTIGO_VALEU`]
+/// (`pedido_antigo:<a conta promovida em hex>`). Não viaja.
+const CHAVE_PEDIDO_ANTIGO: &str = "pedido_antigo:";
 
 fn chave_minha_saida(conta: &Resumo) -> String {
     format!("{CHAVE_MINHA_SAIDA}{}", super::hex(conta))
@@ -1724,13 +2104,84 @@ pub fn aviso_na_entrada(
     for c in estado.contas_do_usuario(usuario_id).filter(|c| !estado.conta_pode_entrar(&c.id)) {
         valeu |= conn.execute("DELETE FROM config WHERE chave = ?1", [chave_minha_saida(&c.id)])? > 0;
     }
-    Ok(valeu.then_some(TEXTO_SAIDA_VALEU))
+    if valeu {
+        return Ok(Some(TEXTO_SAIDA_VALEU));
+    }
+    let Some(perdida) = estado.perdeu_a_promocao_da_dev3(usuario_id) else { return Ok(None) };
+    let chave = format!("{CHAVE_PEDIDO_ANTIGO}{}", super::hex(&perdida));
+    if crate::config::ler(conn, &chave)?.is_some() {
+        return Ok(None);
+    }
+    // Sem gravar (o modo seguro, por exemplo), a pessoa lê assim mesmo, e outra vez na próxima entrada.
+    if let Err(e) = crate::config::gravar(conn, &chave, "soube") {
+        crate::registro::anotar(&format!("o pedido antigo que valeu, na entrada: {e}"));
+    }
+    Ok(Some(TEXTO_PEDIDO_ANTIGO_VALEU))
+}
+
+/// Só nos testes: uma conta nova para `usuario`, gravada como a dev.3 gravava: a criação sem as saídas conhecidas nem a data da senha
+/// de caixa, e a linha já gerente.
+#[cfg(test)]
+pub(crate) fn conta_como_na_dev3(
+    conn: &Connection,
+    ac: &AcaoDeGerente,
+    usuario: &str,
+    senha: &str,
+    quando: &str,
+    substitui: Resumo,
+) -> Resumo {
+    let raiz = &ac.raiz;
+    let novo = ac.pacote.para_conta_nova().unwrap();
+    let par_novo = novo.par_conta().unwrap();
+    let cad = loja::fechar(&novo, senha, Finalidade::Senha, &raiz.loja_id, &publica_de(&par_novo)).unwrap();
+    let cadeados = Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap();
+    let ponta = guardado::contas(conn, raiz).unwrap().ponta(&ac.conta).unwrap();
+    let par_criador = ac.pacote.par_conta().unwrap();
+    let criador = Criador { par: &par_criador, conta: ac.conta, ponta };
+    let par_loja = novo.par_loja().unwrap();
+    let resumo = cadeados.resumo();
+    let criacao = Criacao::assinar(
+        &par_loja,
+        &par_novo,
+        Some(&criador),
+        &raiz.loja_id,
+        usuario,
+        0,
+        false,
+        substitui,
+        resumo,
+        quando,
+    );
+    let json = criacao.para_json().unwrap();
+    assert!(!json.contains("aposSaidas") && !json.contains("senhaCaixaEm"), "a dev.3 não tinha estes campos: {json}");
+    let id = criacao.id();
+    guardado::guardar_criacao(conn, &criacao).unwrap();
+    crate::usuarios::marcar_gerente(conn, usuario).unwrap();
+    let evento = Evento::assinar(&par_novo, id, (0, id), CorpoEvento::Cadeados(cadeados), quando);
+    guardado::guardar_evento(conn, &evento).unwrap();
+    conn.execute("UPDATE usuario SET gerente = 1, ativo = 1 WHERE id = ?1", [usuario]).unwrap();
+    id
 }
 
 #[cfg(test)]
 mod testes {
     use super::*;
     use crate::banco::Banco;
+
+    /// [`super::criar`] com uma senha nova. Devolve a conta nova.
+    #[allow(clippy::too_many_arguments)]
+    fn criar(
+        conn: &Connection,
+        acao: &AcaoDeGerente,
+        estado: &EstadoDasContas,
+        usuario_id: &str,
+        senha: &str,
+        vagas: u32,
+        sucessor: bool,
+        substitui: Resumo,
+    ) -> Resultado<Resumo> {
+        super::criar(conn, acao, estado, usuario_id, senha, vagas, sucessor, substitui, None)
+    }
 
     /// 010 (T015, parecer 48, M-3; a mutação P14): o `conferir_e_guardar` é a última guarda da origem. Um evento que não
     /// vira nó da corrente (aqui, sobre uma ponta que não existe) é recusado e não é gravado, mesmo que as conferências
@@ -1770,9 +2221,9 @@ mod testes {
         let ac = abrir(&b.conn, senha, Quem::SoDoUsuario(usuario)).unwrap();
         let corpo = match deixar_com {
             Some(senha_operador) => {
-                CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { vistas: vec![], senha_operador })
+                CorpoEvento::DeixarDeSerGerente(DeixarDeSerGerente { outras: vec![], vistas: vec![], senha_operador })
             }
-            None => CorpoEvento::SairDaLoja(SairDaLoja { vistas: vec![] }),
+            None => CorpoEvento::SairDaLoja(SairDaLoja { outras: vec![], vistas: vec![] }),
         };
         let ponta = ac.estado.ponta(&ac.conta).unwrap();
         let evento = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, &tempo::agora());
@@ -1817,6 +2268,529 @@ mod testes {
         assert_eq!(texto(abrir(&b.conn, "2222", direto)), TEXTO_SEM_CONTA);
     }
 
+    /// [`conta_como_na_dev3`], sem substituir outra conta.
+    fn promove_como_na_dev3(b: &Banco, ac: &AcaoDeGerente, usuario: &str, senha: &str, quando: &str) -> Resumo {
+        conta_como_na_dev3(&b.conn, ac, usuario, senha, quando, NENHUM)
+    }
+
+    /// Quem deixou de ser gerente e foi promovido de novo na dev.3 continua gerente ao abrir o banco atualizado, com a
+    /// senha da conta nova. A saída seguinte vale.
+    #[test]
+    fn a_repromocao_da_dev3_continua_ao_abrir_o_banco() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-repromocao-dev3-{}", tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let caminho = pasta.join("rustinho.db");
+        let b = Banco::abrir(&caminho).unwrap();
+        let (ana, bia) = ana_e_bia(&b, "2222");
+        let antiga = sai(&b, &bia, "2222", Some(crate::usuarios::argon2_hash_para_teste("balcao-1")));
+        assert!(!crate::usuarios::buscar(&b.conn, &bia).unwrap().gerente, "a pré-condição: deixou de ser gerente");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let nova = promove_como_na_dev3(&b, &ac, &bia, "nova-2222", &tempo::agora());
+        drop(b);
+
+        for vez in 1..=2 {
+            let b = Banco::abrir(&caminho).unwrap();
+            let u = crate::usuarios::buscar(&b.conn, &bia).unwrap();
+            assert!(u.gerente && u.ativo, "abertura {vez}: a Bia continua gerente");
+            assert_eq!(abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).unwrap().conta, nova);
+            assert!(abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).is_err(), "a senha da conta antiga não volta");
+            let e = guardado::contas(&b.conn, &ac.raiz).unwrap();
+            assert_eq!(e.situacao_da_linha(&bia), SituacaoDaLinha::Gerente);
+            assert!(!e.conta_pode_entrar(&antiga) && e.conta_pode_entrar(&nova));
+        }
+
+        // Já atualizada, ela deixa de ser gerente de novo: vale, e continua valendo ao abrir.
+        let b = Banco::abrir(&caminho).unwrap();
+        let da_bia = abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).unwrap();
+        sai_pela_tela(&b, &da_bia, PedidoDeSaida::DeixarDeSerGerente);
+        drop(b);
+        let b = Banco::abrir(&caminho).unwrap();
+        assert!(!crate::usuarios::buscar(&b.conn, &bia).unwrap().gerente, "a nova saída vale");
+        assert!(crate::usuarios::buscar(&b.conn, &ana).unwrap().gerente);
+        // Promovida mais uma vez, já aqui: a criação sempre diz as saídas que conhecia.
+        criar_conta(&b.conn, &ac, &bia, "outra-3333").unwrap();
+        drop(b);
+        let b = Banco::abrir(&caminho).unwrap();
+        assert!(crate::usuarios::buscar(&b.conn, &bia).unwrap().gerente);
+        assert!(abrir(&b.conn, "outra-3333", Quem::SoDoUsuario(&bia)).is_ok());
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// A saída e a promoção da dev.3 chegam em ordens diferentes a dois caixas que estavam sem rede: os dois terminam iguais.
+    #[test]
+    fn a_repromocao_da_dev3_em_dois_caixas_nas_duas_ordens() {
+        let pasta = std::env::temp_dir().join(format!("rustinho-repromocao-ordens-{}", tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let [origem, um, dois] = ["origem.db", "um.db", "dois.db"].map(|n| pasta.join(n));
+        let b = Banco::abrir(&origem).unwrap();
+        let (ana, bia) = ana_e_bia(&b, "2222");
+        for copia in [&um, &dois] {
+            b.conn.execute("VACUUM INTO ?1", [copia.to_str().unwrap()]).unwrap();
+        }
+        let (criacoes, eventos, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+        sai(&b, &bia, "2222", Some(crate::usuarios::argon2_hash_para_teste("balcao-1")));
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        promove_como_na_dev3(&b, &ac, &bia, "nova-2222", &tempo::agora());
+        let (cs, es, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
+        let cs: Vec<Criacao> = cs.into_iter().filter(|c| !criacoes.contains(c)).collect();
+        let es: Vec<Evento> = es.into_iter().filter(|e| !eventos.contains(e)).collect();
+        let (saida, promocao): (Vec<Evento>, Vec<Evento>) = es.into_iter().partition(|e| e.corpo.saida());
+        assert_eq!((cs.len(), saida.len(), promocao.len()), (1, 1, 1));
+        let linha = |b: &Banco| -> (bool, bool, String) {
+            let sql = "SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1";
+            b.conn.query_row(sql, [&bia], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).unwrap()
+        };
+        let mut fim = Vec::new();
+        for (caminho, saida_primeiro) in [(&um, true), (&dois, false)] {
+            let b = Banco::abrir(caminho).unwrap();
+            let chegar =
+                |cs: &[Criacao], es: &[Evento]| guardado::aplicar(&b.conn, &ac.raiz, cs, es, &[], &[]).unwrap();
+            if saida_primeiro {
+                chegar(&[], &saida);
+                assert!(!linha(&b).0, "só a saída chegou");
+                chegar(&cs, &promocao);
+            } else {
+                chegar(&cs, &promocao);
+                chegar(&[], &saida);
+            }
+            assert!(abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).is_ok());
+            fim.push((linha(&b), guardado::contas(&b.conn, &ac.raiz).unwrap()));
+        }
+        assert_eq!(fim[0].0, (true, true, crate::usuarios::MARCADOR_DE_GERENTE.to_string()));
+        assert!(fim[0] == fim[1], "os dois caixas terminam iguais");
+        drop(b);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Dois caixas da mesma loja, sem rede entre eles, com a Ana (senha 1234) e a Bia (2222) gerentes.
+    fn dois_caixas() -> (std::path::PathBuf, [Banco; 2], String, String) {
+        dois_caixas_com(|_, _, _| ())
+    }
+
+    /// Os [`dois_caixas`], com o que `antes` faz na loja (o banco, a Ana e a Bia) antes de eles ficarem sem rede.
+    fn dois_caixas_com(antes: impl FnOnce(&Banco, &str, &str)) -> (std::path::PathBuf, [Banco; 2], String, String) {
+        let pasta = std::env::temp_dir().join(format!("rustinho-duas-saidas-{}", tempo::novo_id()));
+        std::fs::create_dir_all(&pasta).unwrap();
+        let b = Banco::abrir(&pasta.join("origem.db")).unwrap();
+        let (ana, bia) = ana_e_bia(&b, "2222");
+        antes(&b, &ana, &bia);
+        let caixas = ["um.db", "dois.db"].map(|nome| {
+            let copia = pasta.join(nome);
+            b.conn.execute("VACUUM INTO ?1", [copia.to_str().unwrap()]).unwrap();
+            Banco::abrir(&copia).unwrap()
+        });
+        (pasta, caixas, ana, bia)
+    }
+
+    /// Os dois caixas voltam a se falar: cada um recebe as contas que o outro tem, e os dois terminam com o mesmo estado.
+    fn trocar_contas(um: &Banco, dois: &Banco) -> EstadoDasContas {
+        let raiz = guardado::raiz(&um.conn).unwrap().unwrap();
+        for (de, para) in [(um, dois), (dois, um)] {
+            let (cs, es, _) = guardado::criacoes_e_eventos(&de.conn).unwrap();
+            guardado::aplicar(&para.conn, &raiz, &cs, &es, &[], &[]).unwrap();
+        }
+        let [a, b] = [um, dois].map(|c| guardado::contas(&c.conn, &raiz).unwrap());
+        assert!(a == b, "os dois caixas têm o mesmo estado");
+        a
+    }
+
+    fn e_gerente(b: &Banco, id: &str) -> bool {
+        let u = crate::usuarios::buscar(&b.conn, id).unwrap();
+        assert!(u.ativo);
+        u.gerente
+    }
+
+    /// A Bia perde a gerência nos dois caixas sem rede: sai no primeiro e, no segundo, sai de novo ou a Ana a retira.
+    fn perde_nos_dois(caixas: &[Banco; 2], ana: &str, bia: &str, com_retirada: bool) {
+        for (i, b) in caixas.iter().enumerate() {
+            if i == 1 && com_retirada {
+                let autor = abrir(&b.conn, "1234", Quem::SoDoUsuario(ana)).unwrap();
+                let tx = b.conn.unchecked_transaction().unwrap();
+                retirar_gerencia(&tx, &autor, bia, false, false).unwrap();
+                tx.commit().unwrap();
+            } else {
+                let da_bia = abrir(&b.conn, "2222", Quem::SoDoUsuario(bia)).unwrap();
+                sai_pela_tela(b, &da_bia, PedidoDeSaida::DeixarDeSerGerente);
+            }
+            assert!(!e_gerente(b, bia));
+        }
+    }
+
+    /// A mesma conta saiu duas vezes, em dois caixas sem rede (ou saiu num e foi retirada no outro). Quem promove depois
+    /// conhece as duas: a promoção vale nos dois caixas, feita em qualquer um deles.
+    #[test]
+    fn a_promocao_vale_depois_de_duas_saidas_da_mesma_conta() {
+        for (com_retirada, onde) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+            let caso = format!("com retirada: {com_retirada}; promovida no caixa {onde}");
+            let (pasta, caixas, ana, bia) = dois_caixas();
+            perde_nos_dois(&caixas, &ana, &bia, com_retirada);
+            // Cada caixa recebe as duas numa ordem: a dele primeiro.
+            trocar_contas(&caixas[0], &caixas[1]);
+            assert!(caixas.iter().all(|b| !e_gerente(b, &bia)), "{caso}");
+            let ac = abrir(&caixas[onde].conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+            let nova = criar_conta(&caixas[onde].conn, &ac, &bia, "nova-2222").unwrap();
+            assert!(e_gerente(&caixas[onde], &bia), "a promoção respondeu que deu certo; {caso}");
+            trocar_contas(&caixas[0], &caixas[1]);
+            drop(caixas);
+            for nome in ["um.db", "dois.db"] {
+                let b = Banco::abrir(&pasta.join(nome)).unwrap();
+                assert!(e_gerente(&b, &bia), "{nome}; {caso}");
+                assert_eq!(abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).unwrap().conta, nova);
+                assert!(abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).is_err(), "a senha antiga não volta");
+            }
+            let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    /// A segunda saída só chega depois da promoção, que não a conhecia: ela vale, e a pessoa volta a ser caixa nos dois
+    /// caixas. Promovida de novo, com as duas conhecidas, continua gerente.
+    #[test]
+    fn a_saida_que_so_chega_depois_da_promocao_vale_nos_dois_caixas() {
+        for (com_retirada, onde) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+            let caso = format!("com retirada: {com_retirada}; promovida no caixa {onde}");
+            let (pasta, caixas, ana, bia) = dois_caixas();
+            perde_nos_dois(&caixas, &ana, &bia, com_retirada);
+            let promover = |b: &Banco, senha: &str| {
+                let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+                criar_conta(&b.conn, &ac, &bia, senha).unwrap();
+                assert!(e_gerente(b, &bia), "a promoção respondeu que deu certo; {caso}");
+            };
+            promover(&caixas[onde], "nova-2222");
+            let e = trocar_contas(&caixas[0], &caixas[1]);
+            assert!(matches!(e.situacao_da_linha(&bia), SituacaoDaLinha::OperadorPorSaida { .. }), "{caso}");
+            for b in &caixas {
+                assert!(!e_gerente(b, &bia), "{caso}");
+                assert!(abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).is_err());
+            }
+            promover(&caixas[1 - onde], "outra-3333");
+            trocar_contas(&caixas[0], &caixas[1]);
+            for b in &caixas {
+                assert!(e_gerente(b, &bia), "{caso}");
+                assert!(abrir(&b.conn, "outra-3333", Quem::SoDoUsuario(&bia)).is_ok());
+            }
+            drop(caixas);
+            let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    /// O cadastro antigo, que deixou de ser gerente, foi reunido ao atual, que é de caixa. A saída de lá também é conhecida
+    /// de quem promove o atual.
+    #[test]
+    fn a_promocao_vale_depois_de_reunir_o_cadastro_de_quem_saiu() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, antiga) = ana_e_bia(&b, "2222");
+        let da_antiga = abrir(&b.conn, "2222", Quem::SoDoUsuario(&antiga)).unwrap();
+        sai_pela_tela(&b, &da_antiga, PedidoDeSaida::DeixarDeSerGerente);
+        let bia = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia Souza", "caixa-1111", true).unwrap().id;
+        let ac = || abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        vincular_usuarios(&b.conn, &ac(), &antiga, &bia, EscolhasDaJuncao::default()).unwrap();
+        criar_conta(&b.conn, &ac(), &bia, "nova-2222").unwrap();
+        assert!(e_gerente(&b, &bia), "a promoção respondeu que deu certo");
+        assert!(abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).is_ok());
+    }
+
+    /// Um cadastro antigo da Bia, que já deixou de ser gerente neste caixa. `voltou`: foi promovido de novo.
+    fn cadastro_antigo(b: &Banco, ana: &str, voltou: bool) -> String {
+        let quantos: i64 = b.conn.query_row("SELECT COUNT(*) FROM usuario", [], |l| l.get(0)).unwrap();
+        let nome = format!("Bia {quantos}");
+        let id = crate::usuarios::criar(&b.conn, &b.dispositivo, &nome, "caixa-1111", true).unwrap().id;
+        let promover = |senha: &str| {
+            let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(ana)).unwrap();
+            criar_conta(&b.conn, &ac, &id, senha).unwrap();
+        };
+        promover("antes-1111");
+        sai_pela_tela(
+            b,
+            &abrir(&b.conn, "antes-1111", Quem::SoDoUsuario(&id)).unwrap(),
+            PedidoDeSaida::DeixarDeSerGerente,
+        );
+        if voltou {
+            promover("voltou-1111");
+        }
+        id
+    }
+
+    /// A gerente `quem` (`senha`) recebe o cadastro `anterior`, como a tela faz. Devolve a conta com que ela entra depois.
+    fn junta(b: &Banco, quem: &str, senha: &str, anterior: &str) -> Resumo {
+        let tx = b.conn.unchecked_transaction().unwrap();
+        let dela = abrir(&tx, senha, Quem::SoDoUsuario(quem)).unwrap();
+        vincular_usuarios(&tx, &dela, anterior, quem, EscolhasDaJuncao::default()).unwrap();
+        tx.commit().unwrap();
+        assert!(e_gerente(b, quem), "a junção respondeu que deu certo");
+        guardado::contas(&b.conn, &dela.raiz).unwrap().conta_da_senha(quem).unwrap()
+    }
+
+    /// Receber o cadastro antigo não mexe na conta da gerente, tenha ele deixado a gerência sozinho, perdido por outro gerente
+    /// ou nunca sido dela.
+    #[test]
+    fn juntar_nao_muda_a_conta_de_quem_continua_gerente() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, bia) = ana_e_bia(&b, "2222");
+        let da_bia = abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap();
+        let ana_abre = || abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let mut antigos = vec![cadastro_antigo(&b, &ana, false), cadastro_antigo(&b, &ana, true)];
+        for retirado in [false, true] {
+            let id = crate::usuarios::criar(&b.conn, &b.dispositivo, &format!("Bia {retirado}"), "caixa-1111", true);
+            let id = id.unwrap().id;
+            if retirado {
+                criar_conta(&b.conn, &ana_abre(), &id, "outra-4444").unwrap();
+                let tx = b.conn.unchecked_transaction().unwrap();
+                retirar_gerencia(&tx, &ana_abre(), &id, false, false).unwrap();
+                tx.commit().unwrap();
+            }
+            antigos.push(id);
+        }
+        // A senha da Bia é a mais nova.
+        trocar_senha(&b.conn, &da_bia, "da-bia-3333").unwrap();
+        for (n, antigo) in antigos.iter().enumerate() {
+            assert_eq!(junta(&b, &bia, "da-bia-3333", antigo), da_bia.conta, "o cadastro {n}");
+            assert!(!crate::usuarios::buscar(&b.conn, antigo).unwrap().ativo);
+        }
+    }
+
+    /// Ela juntou os cadastros num caixa. No outro, sem rede, trocou a senha: vale a que ela criou por último, nos dois.
+    #[test]
+    fn a_senha_trocada_em_outro_caixa_durante_a_juncao_vale() {
+        let mut antigos = Vec::new();
+        let (pasta, caixas, _, bia) = dois_caixas_com(|b, ana, _| {
+            antigos = vec![cadastro_antigo(b, ana, false), cadastro_antigo(b, ana, false)];
+        });
+        let dela = abrir(&caixas[1].conn, "2222", Quem::SoDoUsuario(&bia)).unwrap();
+        trocar_senha(&caixas[1].conn, &dela, "trocada-2222").unwrap();
+        for antigo in &antigos {
+            junta(&caixas[0], &bia, "2222", antigo);
+        }
+        trocar_contas(&caixas[0], &caixas[1]);
+        for b in &caixas {
+            assert!(abrir(&b.conn, "trocada-2222", Quem::SoDoUsuario(&bia)).is_ok());
+            assert!(abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).is_err());
+        }
+        drop(caixas);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// O cadastro "(antiga)" da dev.3 com duas contas trocadas por outras: um pedido só tira a gerência das duas.
+    #[test]
+    fn a_retirada_alcanca_todas_as_contas_trocadas_da_dev3() {
+        for excluir in [false, true] {
+            let b = Banco::em_memoria().unwrap();
+            let (ana, bia) = ana_e_bia(&b, "2222");
+            let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+            promove_como_na_dev3(&b, &ac, &bia, "outra-2222", &tempo::agora());
+            let nova = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia nova", "caixa-1111", true).unwrap().id;
+            let e = guardado::contas(&b.conn, &ac.raiz).unwrap();
+            for antiga in e.contas_que_entram(&bia).map(|c| c.id) {
+                conta_como_na_dev3(&b.conn, &ac, &nova, "nova-2222", &tempo::agora(), antiga);
+            }
+            let e = guardado::contas(&b.conn, &ac.raiz).unwrap();
+            assert_eq!((e.contas_que_entram(&bia).count(), e.conta_da_senha(&bia)), (2, None), "a pré-condição");
+            let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+            let tx = b.conn.unchecked_transaction().unwrap();
+            retirar_gerencia(&tx, &ac, &bia, excluir, false).unwrap();
+            tx.commit().unwrap();
+            let u = crate::usuarios::buscar(&b.conn, &bia).unwrap();
+            assert_eq!((u.gerente, u.ativo), (false, !excluir));
+            assert!(e_gerente(&b, &nova));
+        }
+    }
+
+    /// As duas gerentes deixam a gerência em caixas sem rede: uma das saídas espera a loja ter outro gerente. Quem ficou junta
+    /// os cadastros dela, e o pedido continua: vale nos dois caixas assim que outra pessoa vira gerente.
+    #[test]
+    fn juntar_nao_cancela_a_saida_que_espera() {
+        let mut antigo = String::new();
+        let (pasta, caixas, ana, bia) = dois_caixas_com(|b, ana, _| antigo = cadastro_antigo(b, ana, false));
+        for (b, id, senha) in [(&caixas[0], &ana, "1234"), (&caixas[1], &bia, "2222")] {
+            let dela = abrir(&b.conn, senha, Quem::SoDoUsuario(id)).unwrap();
+            sai_pela_tela(b, &dela, PedidoDeSaida::DeixarDeSerGerente);
+        }
+        let e = trocar_contas(&caixas[0], &caixas[1]);
+        let (fica, senha, outra) =
+            if e.conta_da_senha(&bia).is_some() { (&bia, "2222", &ana) } else { (&ana, "1234", &bia) };
+        let esperando = |e: &EstadoDasContas| e.conta_da_senha(fica).and_then(|c| e.saida_esperando(&c));
+        assert_eq!(esperando(&e), Some(TIPO_DEIXAR_DE_SER_GERENTE), "a pré-condição");
+        let nova = junta(&caixas[0], fica, senha, &antigo);
+        let e = trocar_contas(&caixas[0], &caixas[1]);
+        assert_eq!((e.conta_da_senha(fica), esperando(&e)), (Some(nova), Some(TIPO_DEIXAR_DE_SER_GERENTE)));
+        let ac = abrir(&caixas[1].conn, senha, Quem::SoDoUsuario(fica)).unwrap();
+        criar_conta(&caixas[1].conn, &ac, outra, "outra-3333").unwrap();
+        trocar_contas(&caixas[0], &caixas[1]);
+        assert!(caixas.iter().all(|b| !e_gerente(b, fica) && e_gerente(b, outra)));
+        drop(caixas);
+        let _ = std::fs::remove_dir_all(&pasta);
+    }
+
+    /// Três cadastros da mesma pessoa, e os dois mais antigos já deixaram a gerência. Reunidos os antigos entre si, e depois ao
+    /// de hoje, ou cada um ao de hoje, ela continua gerente.
+    #[test]
+    fn juntar_mais_de_um_cadastro_antigo() {
+        for antes_entre_si in [true, false] {
+            let b = Banco::em_memoria().unwrap();
+            let (ana, bia) = ana_e_bia(&b, "2222");
+            let (um, dois) = (cadastro_antigo(&b, &ana, false), cadastro_antigo(&b, &ana, false));
+            if antes_entre_si {
+                let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+                vincular_usuarios(&b.conn, &ac, &um, &dois, EscolhasDaJuncao::default()).unwrap();
+            } else {
+                junta(&b, &bia, "2222", &um);
+            }
+            junta(&b, &bia, "2222", &dois);
+            assert!([um, dois].iter().all(|id| !crate::usuarios::buscar(&b.conn, id).unwrap().ativo));
+        }
+    }
+
+    /// Sem rede, ela junta os mesmos cadastros nos dois caixas. Depois de trocar, os dois ficam com a mesma conta, e ela
+    /// continua gerente com a senha criada por último, de qualquer dos dois cadastros.
+    #[test]
+    fn juntar_nos_dois_caixas_sem_rede_termina_igual() {
+        for voltou in [false, true] {
+            let mut antigo = String::new();
+            let (pasta, caixas, _, bia) = dois_caixas_com(|b, ana, _| antigo = cadastro_antigo(b, ana, voltou));
+            let contas = [junta(&caixas[0], &bia, "2222", &antigo), junta(&caixas[1], &bia, "2222", &antigo)];
+            let e = trocar_contas(&caixas[0], &caixas[1]);
+            assert!(contas.contains(&e.conta_da_senha(&bia).unwrap()));
+            for b in &caixas {
+                assert!(e_gerente(b, &bia), "o antigo voltou: {voltou}");
+                assert!(!crate::usuarios::buscar(&b.conn, &antigo).unwrap().ativo);
+                let (vale, nao_vale) = if voltou { ("voltou-1111", "2222") } else { ("2222", "voltou-1111") };
+                let ac = abrir(&b.conn, vale, Quem::SoDoUsuario(&bia)).unwrap();
+                assert_eq!(Some(ac.conta), e.conta_da_senha(&bia));
+                assert!(abrir(&b.conn, nao_vale, Quem::SoDoUsuario(&bia)).is_err());
+            }
+            drop(caixas);
+            let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    /// Quem promoveu a pessoa de novo já conhecia uma saída que ainda não chegou ao caixa onde os cadastros são reunidos.
+    /// Quando ela chega, a gerência continua: a do próprio cadastro e a do antigo.
+    #[test]
+    fn juntar_conhece_a_saida_que_ainda_nao_chegou() {
+        for do_antigo in [false, true] {
+            let mut antigo = String::new();
+            let (pasta, caixas, ana, bia) = dois_caixas_com(|b, ana, _| antigo = cadastro_antigo(b, ana, true));
+            let (id, senha) = if do_antigo { (&antigo, "voltou-1111") } else { (&bia, "2222") };
+            let dela = abrir(&caixas[0].conn, senha, Quem::SoDoUsuario(id)).unwrap();
+            sai_pela_tela(&caixas[0], &dela, PedidoDeSaida::DeixarDeSerGerente);
+            let ac = abrir(&caixas[0].conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+            criar_conta(&caixas[0].conn, &ac, id, "volta-3333").unwrap();
+            // O outro caixa recebe a promoção, e a saída ainda não.
+            let (cs, mut es, _) = guardado::criacoes_e_eventos(&caixas[0].conn).unwrap();
+            es.retain(|e| !(e.corpo.saida() && e.conta == dela.conta));
+            guardado::aplicar(&caixas[1].conn, &ac.raiz, &cs, &es, &[], &[]).unwrap();
+            let senha = if do_antigo { "2222" } else { "volta-3333" };
+            let nova = junta(&caixas[1], &bia, senha, &antigo);
+            let e = trocar_contas(&caixas[0], &caixas[1]);
+            assert!(!e.conta_pode_entrar(&dela.conta), "a saída chegou");
+            for b in &caixas {
+                assert!(e_gerente(b, &bia), "do cadastro antigo: {do_antigo}");
+                // A da promoção mais nova, seja de qual cadastro for.
+                assert_eq!(abrir(&b.conn, "volta-3333", Quem::SoDoUsuario(&bia)).unwrap().conta, nova);
+            }
+            drop(caixas);
+            let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    /// Os dois cadastros vieram da dev.3, e o outro caixa ficou nela até depois da junção (as versões diferentes não trocam
+    /// dados). Atualizado, ele termina igual ao primeiro. `sai_la`: enquanto isso, naquele caixa, a pessoa deixou a gerência
+    /// pelo cadastro antigo; a junção não sabia, e a saída vale nos dois.
+    #[test]
+    fn juntar_os_cadastros_da_dev3_termina_igual_nos_dois_caixas() {
+        let caixa = |senha: &str| Some(crate::usuarios::argon2_hash_para_teste(senha));
+        for sai_la in [false, true] {
+            let mut antigo = String::new();
+            let (pasta, caixas, _, bia) = dois_caixas_com(|b, ana, bia| {
+                let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(ana)).unwrap();
+                antigo = crate::usuarios::criar(&b.conn, &b.dispositivo, "Bia Souza", "caixa-1111", true).unwrap().id;
+                promove_como_na_dev3(b, &ac, &antigo, "antes-1111", &tempo::agora());
+                sai(b, &antigo, "antes-1111", caixa("balcao-1"));
+                if sai_la {
+                    promove_como_na_dev3(b, &ac, &antigo, "voltou-1111", &tempo::agora());
+                }
+                sai(b, bia, "2222", caixa("balcao-2"));
+                // A dev.3 só dizia o segundo: a senha nova é a criada por último.
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                promove_como_na_dev3(b, &ac, bia, "nova-2222", &tempo::agora());
+            });
+            assert!(caixas.iter().all(|b| e_gerente(b, &bia) && e_gerente(b, &antigo) == sai_la), "a pré-condição");
+            junta(&caixas[0], &bia, "nova-2222", &antigo);
+            if sai_la {
+                // A hora da saída só vai até o segundo.
+                std::thread::sleep(std::time::Duration::from_millis(1100));
+                sai(&caixas[1], &antigo, "voltou-1111", caixa("balcao-3"));
+            }
+            trocar_contas(&caixas[0], &caixas[1]);
+            let linha = |b: &Banco| -> (bool, bool, String) {
+                let sql = "SELECT gerente, ativo, senha_hash FROM usuario WHERE id = ?1";
+                b.conn.query_row(sql, [&bia], |l| Ok((l.get(0)?, l.get(1)?, l.get(2)?))).unwrap()
+            };
+            assert_eq!(linha(&caixas[0]), linha(&caixas[1]));
+            for b in &caixas {
+                assert_eq!(e_gerente(b, &bia), !sai_la);
+                assert_eq!(abrir(&b.conn, "nova-2222", Quem::SoDoUsuario(&bia)).is_ok(), !sai_la);
+                assert!(!crate::usuarios::buscar(&b.conn, &antigo).unwrap().ativo);
+                if sai_la {
+                    // A senha de caixa que ela escolheu ao sair, a mais recente das duas.
+                    assert!(senha_de_caixa_confere(&b.conn, &bia, "balcao-3").unwrap());
+                }
+            }
+            drop(caixas);
+            let _ = std::fs::remove_dir_all(&pasta);
+        }
+    }
+
+    /// A promoção que não teria efeito diz isso, com o que fazer, e não grava nada.
+    #[test]
+    fn a_promocao_que_nao_vale_nao_responde_que_deu_certo() {
+        let b = Banco::em_memoria().unwrap();
+        let (ana, bia) = ana_e_bia(&b, "2222");
+        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+        let sem_a_saida = guardado::contas(&b.conn, &ac.raiz).unwrap();
+        sai_pela_tela(&b, &abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap(), PedidoDeSaida::DeixarDeSerGerente);
+        let recusada = |b: &Banco, ac: &AcaoDeGerente, estado: &EstadoDasContas, id: &str, texto: &str| {
+            let antes = (contas_guardadas(b), crate::usuarios::buscar(&b.conn, id).unwrap());
+            let r = criar(&b.conn, ac, estado, id, "nova-2222", 0, false, NENHUM).err().unwrap();
+            assert_eq!((r.nome_do_campo(), r.to_string().as_str()), (Some("gerente"), texto));
+            let depois = (contas_guardadas(b), crate::usuarios::buscar(&b.conn, id).unwrap());
+            assert_eq!(format!("{antes:?}"), format!("{depois:?}"), "nada mudou");
+        };
+        // A promoção preparada com um retrato de antes da saída não a conhece, e ela a alcança.
+        recusada(&b, &ac, &sem_a_saida, &bia, TEXTO_PROMOCAO_NAO_VALEU);
+
+        // Tantas retiradas que a lista não cabe no registro da promoção. Antes disso, cabem todas.
+        for (quantas, cabe) in [(40, true), (45, false)] {
+            let b = Banco::em_memoria().unwrap();
+            let (ana, bia) = ana_e_bia(&b, "2222");
+            let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
+            let alvo = abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap().conta;
+            let mut ponta = ac.estado.ponta(&ac.conta).unwrap();
+            for _ in 0..quantas {
+                let corpo = CorpoEvento::RetirarGerencia(super::super::contas::RetirarGerencia {
+                    alvo,
+                    excluir: false,
+                    tentativa: 0,
+                    vistas: vec![],
+                    juncoes: vec![],
+                    manter_senha: false,
+                });
+                let e = Evento::assinar(&ac.par_conta().unwrap(), ac.conta, ponta, corpo, &tempo::agora());
+                guardado::guardar_evento(&b.conn, &e).unwrap();
+                ponta = (e.posicao, e.resumo());
+            }
+            let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
+            assert_eq!(estado.saidas_que_alcancam(&bia).len(), quantas);
+            guardado::refazer_usuarios(&b.conn, &estado).unwrap();
+            if cabe {
+                criar(&b.conn, &ac, &estado, &bia, "nova-2222", 0, false, NENHUM).unwrap();
+                assert!(e_gerente(&b, &bia));
+            } else {
+                recusada(&b, &ac, &estado, &bia, TEXTO_SAIDAS_DEMAIS);
+            }
+        }
+    }
+
     /// 017 (T003; desenho v2, S14): a senha foi conferida, e a saída daquela conta chegou antes de a ação ser gravada: a
     /// autorização não vale mais, nem quando a pessoa já voltou a ser gerente com uma conta nova.
     #[test]
@@ -1836,6 +2810,28 @@ mod testes {
 
     /// 017 (T003; desenho v2 §1.3.2): o que a tela pergunta sobre a senha e as permissões de uma pessoa também só olha as
     /// contas que não saíram: a de quem deixou de ser gerente não conta, nem quando a pessoa volta a ser gerente.
+    #[test]
+    fn senha_unica_troca_do_gerente_com_relogio_que_voltou() {
+        let b = Banco::em_memoria().unwrap();
+        let (_, bia) = ana_e_bia(&b, "2222");
+        let a = abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap();
+        let c = a.estado.conta(&a.conta).unwrap();
+        let cad = loja::fechar(&a.pacote, "antes-2222", Finalidade::Senha, &a.raiz.loja_id, &c.chave).unwrap();
+        let corpo = CorpoEvento::Cadeados(Cadeados::novo(vec![(Finalidade::Senha, cad)]).unwrap());
+        let e = Evento::assinar(
+            &a.pacote.par_conta().unwrap(),
+            a.conta,
+            a.estado.ponta(&a.conta).unwrap(),
+            corpo,
+            "2040-01-01T01:00:00Z",
+        );
+        assert!(guardado::guardar_evento(&b.conn, &e).unwrap());
+        let a = abrir(&b.conn, "antes-2222", Quem::SoDoUsuario(&bia)).unwrap();
+        trocar_senha(&b.conn, &a, "depois-1234").unwrap();
+        assert!(abrir(&b.conn, "depois-1234", Quem::SoDoUsuario(&bia)).is_ok());
+        assert!(abrir(&b.conn, "antes-2222", Quem::SoDoUsuario(&bia)).is_err());
+    }
+
     #[test]
     fn f017_as_perguntas_da_tela_nao_olham_a_conta_que_saiu() {
         let b = Banco::em_memoria().unwrap();
@@ -1967,7 +2963,7 @@ mod testes {
         let da_bia = abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap();
         sai_pela_tela(&b, &da_bia, PedidoDeSaida::SairDaLoja);
         let do_caio = abrir(&b.conn, "3333-gerente", Quem::SoDoUsuario(&caio)).unwrap();
-        sai_pela_tela(&b, &do_caio, PedidoDeSaida::DeixarDeSerGerente { senha_de_operador: "balcao-2026" });
+        sai_pela_tela(&b, &do_caio, PedidoDeSaida::DeixarDeSerGerente);
         let (_, eventos, _) = guardado::criacoes_e_eventos(&b.conn).unwrap();
         let vistas = |conta: &Resumo| {
             let da_conta = eventos.iter().filter(|e| e.conta == *conta);
@@ -1998,7 +2994,7 @@ mod testes {
         assert_eq!(estado.mudancas_restantes(&ac.conta), Some(0), "a pré-condição");
         assert!(estado.saldo_da_ponta(&ac.conta).unwrap() > 0);
         assert_eq!(previa(&b).permissoes_para_deixar, 0, "não dá mais para deixar");
-        let feita = sai_pela_tela(&b, &ac, PedidoDeSaida::DeixarDeSerGerente { senha_de_operador: "balcao-2026" });
+        let feita = sai_pela_tela(&b, &ac, PedidoDeSaida::DeixarDeSerGerente);
         assert_eq!(feita, SaidaFeita { outra_conta: false, quem_cuida: None });
         assert_eq!(previa_da_saida(&b.conn, &ac.conta).unwrap(), None, "não é mais gerente");
         let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
@@ -2069,43 +3065,30 @@ mod testes {
         assert_eq!(contas_guardadas(&b), antes);
     }
 
-    /// 017 (RC8): duas contas de gerente no mesmo cadastro (só por um programa estragado ou antigo). A pessoa sai de uma: a
-    /// linha continua de gerente, com a senha da outra, e a resposta avisa que há outra.
+    /// Duas promoções do mesmo cadastro não mantêm uma senha reserva depois da saída.
     #[test]
-    fn f017_quem_tem_duas_contas_sai_de_uma_de_cada_vez() {
+    fn f017_quem_tem_duas_contas_sai_uma_vez() {
         let b = Banco::em_memoria().unwrap();
         let (ana, bia) = ana_e_bia(&b, "2222");
         let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
         let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
         criar(&b.conn, &ac, &estado, &bia, "segunda-3333", 0, false, NENHUM).unwrap();
-        let uma = abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).unwrap();
-        assert!(previa_da_saida(&b.conn, &uma.conta).unwrap().unwrap().outra_conta);
-        for igual in ["2222", "segunda-3333"] {
-            let pedido = PedidoDeSaida::DeixarDeSerGerente { senha_de_operador: igual };
-            let r = conferir_saida(&b.conn, &uma, pedido, None).err().unwrap().to_string();
-            assert_eq!(r, TEXTO_OPERADOR_IGUAL_A_DE_GERENTE, "nenhuma das senhas de gerente dela");
-        }
-        let deixar = PedidoDeSaida::DeixarDeSerGerente { senha_de_operador: "balcao-2026" };
+        assert!(abrir(&b.conn, "2222", Quem::SoDoUsuario(&bia)).is_err());
+        let uma = abrir(&b.conn, "segunda-3333", Quem::SoDoUsuario(&bia)).unwrap();
+        assert!(!previa_da_saida(&b.conn, &uma.conta).unwrap().unwrap().outra_conta);
+        let deixar = PedidoDeSaida::DeixarDeSerGerente;
         let versoes = || -> i64 {
             let sql = "SELECT COUNT(*) FROM alteracao WHERE tabela = 'usuario' AND chave = json_array(?1)";
             b.conn.query_row(sql, [&bia], |l| l.get(0)).unwrap()
         };
         let antes = versoes();
-        assert!(sai_pela_tela(&b, &uma, deixar).outra_conta);
-        assert_eq!(versoes(), antes, "a linha continua de gerente: a senha de operador ainda não vai aos outros");
-        let linha = |b: &Banco| -> (bool, String) {
-            let sql = "SELECT gerente, senha_hash FROM usuario WHERE id = ?1";
-            b.conn.query_row(sql, [&bia], |l| Ok((l.get(0)?, l.get(1)?))).unwrap()
-        };
-        assert_eq!(linha(&b), (true, crate::usuarios::MARCADOR_DE_GERENTE.to_string()));
-        assert!(matches!(conferir_login(&b.conn, &bia, "2222").unwrap(), Login::Errada { .. }));
-        assert!(matches!(conferir_login(&b.conn, &bia, "segunda-3333").unwrap(), Login::Abriu { .. }));
-        let outra = abrir(&b.conn, "segunda-3333", Quem::SoDoUsuario(&bia)).unwrap();
-        assert!(!previa_da_saida(&b.conn, &outra.conta).unwrap().unwrap().outra_conta);
-        assert!(!sai_pela_tela(&b, &outra, deixar).outra_conta);
-        assert!(!linha(&b).0);
-        assert!(matches!(conferir_login(&b.conn, &bia, "balcao-2026").unwrap(), Login::PeloResumo));
-        assert!(crate::usuarios::conferir_senha(&b.conn, &bia, "balcao-2026").is_ok());
+        assert!(!sai_pela_tela(&b, &uma, deixar).outra_conta);
+        assert_eq!(versoes(), antes + 1);
+        for antiga in ["2222", "segunda-3333"] {
+            assert!(abrir(&b.conn, antiga, Quem::SoDoUsuario(&bia)).is_err());
+        }
+        assert!(matches!(conferir_login(&b.conn, &bia, "segunda-3333").unwrap(), Login::CaixaPorRetirada { .. }));
+        assert!(!senha_de_caixa_confere(&b.conn, &bia, "2222").unwrap());
     }
 
     /// 017 (A7 e A8): a saída da única gerente espera: ela continua entrando e agindo, e a linha dela não muda.
@@ -2260,39 +3243,32 @@ mod testes {
         }
         derivacoes::tirar();
         assert!(aperto(&b.conn, "senha-incorreta").unwrap().is_none());
-        assert_eq!(derivacoes::tirar().len(), 8);
+        assert_eq!(derivacoes::tirar().len(), 2);
         let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
         criar(&b.conn, &ac, &estado, &bia, "outra-senha", 0, false, NENHUM).unwrap();
-        // Parecer 71, M-2: 9 contas de 2 gerentes não travam o aperto. A senha errada gasta no máximo 8 derivações,
-        // e a Ana (a conta mais recente dela entra na primeira rodada) continua abrindo.
         assert!(aperto(&b.conn, "senha-incorreta").unwrap().is_none());
-        assert_eq!(derivacoes::tirar().len(), GERENTES_SEM_ESCOLHER);
+        assert_eq!(derivacoes::tirar().len(), 2);
         assert_eq!(aperto(&b.conn, "1234").unwrap().unwrap().usuario.id, ana);
         assert!(derivacoes::tirar().len() <= 2, "a Ana está na primeira rodada");
-        // Escolhida pelo nome, a Bia tenta as contas dela (até 8) e acha a da senha digitada.
         assert_eq!(conferir_gerente(&b.conn, "outra-senha", Quem::Gerente(&bia)).unwrap().0, bia);
-        assert!(derivacoes::tirar().len() <= GERENTES_SEM_ESCOLHER);
-        let alvo = Quem::ContaGerente { usuario: &bia, conta: contas[6] };
-        assert_eq!(conferir_gerente(&b.conn, "senha-6", alvo).unwrap().1, contas[6]);
         assert_eq!(derivacoes::tirar().len(), 1);
+        let alvo = Quem::ContaGerente { usuario: &bia, conta: contas[6] };
+        assert!(conferir_gerente(&b.conn, "senha-6", alvo).is_err());
+        assert!(derivacoes::tirar().is_empty());
         let de_outra = Quem::ContaGerente { usuario: &ana, conta: contas[6] };
         assert!(conferir_gerente(&b.conn, "senha-6", de_outra).is_err());
         assert!(derivacoes::tirar().is_empty());
-        // Parecer 73 (M-4): com 9 contas da mesma pessoa, a escolha pelo nome também para em 8 derivações.
         let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
         criar(&b.conn, &ac, &estado, &bia, "mais-uma", 0, false, NENHUM).unwrap();
         assert!(conferir_gerente(&b.conn, "senha-incorreta", Quem::Gerente(&bia)).is_err());
-        assert_eq!(derivacoes::tirar().len(), GERENTES_SEM_ESCOLHER, "o corte em 8 vale para uma pessoa só");
-        // Mutante T2 da campanha `opus_0412_mut3`: a gerente que está na tela também tem o corte em 8.
+        assert_eq!(derivacoes::tirar().len(), 1);
         assert!(conferir_gerente(&b.conn, "senha-incorreta", Quem::DaTela(&bia)).is_err());
-        assert_eq!(derivacoes::tirar().len(), GERENTES_SEM_ESCOLHER, "o corte em 8 vale para quem está na tela");
+        assert_eq!(derivacoes::tirar().len(), 1);
     }
 
-    /// Parecer 73 (M-4, mutante N7b da campanha `opus_0412_mut3`): o teto vale também no meio de uma rodada. A Ana com
-    /// uma conta, a Bia e a Cris com quatro cada: as rodadas somam 3, 5 e 7 candidatos, e a quarta traria 2 (9). A senha
-    /// errada gasta 8 derivações, não 9.
+    /// Nove contas de três pessoas ainda exigem só três conferências.
     #[test]
-    fn t019_o_teto_corta_no_meio_da_rodada() {
+    fn t019_uma_conferencia_por_pessoa() {
         let b = Banco::em_memoria().unwrap();
         let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
         let bia = gerente_sem_conta(&b, "Bia", "2222");
@@ -2306,49 +3282,12 @@ mod testes {
         }
         derivacoes::tirar();
         assert!(aperto(&b.conn, "senha-incorreta").unwrap().is_none());
-        assert_eq!(derivacoes::tirar().len(), GERENTES_SEM_ESCOLHER, "o corte em 8 no meio da quarta rodada");
+        assert_eq!(derivacoes::tirar().len(), 3);
         assert_eq!(aperto(&b.conn, "1234").unwrap().unwrap().usuario.id, ana);
     }
 
-    /// Mutante N6b da campanha `opus_0412_mut3`: a data manda antes da posição (no mesmo segundo, a posição maior vem
-    /// antes). As datas vêm prontas (a função só lê as do banco quando o mapa chega vazio), para a data e a posição
-    /// discordarem de propósito.
     #[test]
-    fn t019_a_data_manda_antes_da_posicao() {
-        let b = Banco::em_memoria().unwrap();
-        let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
-        let bia = gerente_sem_conta(&b, "Bia", "2222");
-        let ac = abrir(&b.conn, "1234", Quem::SoDoUsuario(&ana)).unwrap();
-        let mut ids = Vec::new();
-        for n in 0..2 {
-            let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
-            ids.push(criar(&b.conn, &ac, &estado, &bia, &format!("senha-{n}"), 0, false, NENHUM).unwrap());
-        }
-        let (trocou, nao_trocou) = (ids[0], ids[1]);
-        let a = abrir(&b.conn, "senha-0", Quem::ContaGerente { usuario: &bia, conta: trocou }).unwrap();
-        trocar_senha(&b.conn, &a, "senha-0b").unwrap();
-        drop(a);
-        let estado = guardado::contas(&b.conn, &ac.raiz).unwrap();
-        let cad = |id: &Resumo| estado.conta(id).and_then(|c| c.cadeados.clone()).unwrap();
-        let ((pt, rt, _), (pn, rn, _)) = (cad(&trocou), cad(&nao_trocou));
-        assert!(pt > pn, "quem trocou a senha tem a posição maior");
-        let datas =
-            |t: &str, n: &str| Some(std::collections::BTreeMap::from([(rt, t.to_string()), (rn, n.to_string())]));
-        let ordem = |mut d| por_recencia(&b.conn, &estado, &mut d, vec![trocou, nao_trocou]).unwrap();
-        assert_eq!(ordem(datas("2026-12-01T10:00:00Z", "2026-12-02T10:00:00Z")), [nao_trocou, trocou], "a data manda");
-        assert_eq!(ordem(datas("2026-12-02T10:00:00Z", "2026-12-01T10:00:00Z")), [trocou, nao_trocou], "a data manda");
-        assert_eq!(
-            ordem(datas("2026-12-01T10:00:00Z", "2026-12-01T10:00:00Z")),
-            [trocou, nao_trocou],
-            "no empate, a posição"
-        );
-    }
-
-    /// 010 (T017; desenho A §7.5, item 7; B-13, B-22): 6 contas na mesma linha. O login faz no máximo 4 derivações,
-    /// tenta a lembrada primeiro e depois pela ordem do id, e avisa das contas demais. A senha certa da 6ª pelo id (fora
-    /// das 4) não entra.
-    #[test]
-    fn t017_o_login_tenta_no_maximo_4_contas() {
+    fn t017_o_login_so_tenta_a_senha_atual_mesmo_com_outra_lembrada() {
         let b = Banco::em_memoria().unwrap();
         let (ana, _) = crate::faixas::para_testes::configurar_da_beta(&b, "Caixa 1", "1234");
         let bia = gerente_sem_conta(&b, "Bia", "2222");
@@ -2359,26 +3298,17 @@ mod testes {
             let senha = format!("senha-da-bia-{n}");
             contas.push((criar(&b.conn, &ac, &estado, &bia, &senha, 0, false, NENHUM).unwrap(), senha));
         }
-        contas.sort();
-        derivacoes::tirar();
-        assert_eq!(conferir_login(&b.conn, &bia, "errada").unwrap(), Login::Errada { contas_demais: true });
-        assert_eq!(derivacoes::tirar().len(), CONTAS_NO_LOGIN, "no máximo 4 derivações");
-        // Pela ordem do id: a 2ª conta abre na 2ª derivação.
-        let Login::Abriu { conta, contas_demais, .. } = conferir_login(&b.conn, &bia, &contas[1].1).unwrap() else {
-            panic!("a 2ª conta abre")
-        };
-        assert_eq!((conta, contas_demais), (contas[1].0, true));
-        assert_eq!(derivacoes::tirar().len(), 2, "pela ordem do id");
-        // A 6ª pelo id fica fora das 4.
-        assert_eq!(conferir_login(&b.conn, &bia, &contas[5].1).unwrap(), Login::Errada { contas_demais: true });
-        derivacoes::tirar();
-        // A lembrada vem primeiro, mesmo sendo a 6ª pelo id.
-        crate::config::gravar(&b.conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{bia}"), &super::super::hex(&contas[5].0))
+        crate::config::gravar(&b.conn, &format!("{CHAVE_LEMBRADA_NO_LOGIN}{bia}"), &super::super::hex(&contas[0].0))
             .unwrap();
+        derivacoes::tirar();
+        for (_, senha) in &contas[..5] {
+            assert_eq!(conferir_login(&b.conn, &bia, senha).unwrap(), Login::Errada { contas_demais: false });
+            assert_eq!(derivacoes::tirar().len(), 1);
+        }
         assert!(
             matches!(conferir_login(&b.conn, &bia, &contas[5].1).unwrap(), Login::Abriu { conta, .. } if conta == contas[5].0)
         );
-        assert_eq!(derivacoes::tirar().len(), 1, "a lembrada primeiro");
+        assert_eq!(derivacoes::tirar().len(), 1);
     }
 
     /// 010 (T017; §7.2): a conta que abriu fica lembrada (só no `concluir_login`, sob a trava), e o login nunca deriva
@@ -2662,12 +3592,10 @@ mod testes {
         derivacoes::tirar();
         assert_eq!(conferir_gerente(&b.conn, "senha-y", Quem::Gerente(&bia)).unwrap().1, y);
         assert_eq!(derivacoes::tirar().len(), 1, "a conta de data mais nova é a primeira tentada");
-        assert_eq!(conferir_gerente(&b.conn, "senha-x2", Quem::Gerente(&bia)).unwrap().1, x);
-        assert_eq!(derivacoes::tirar().len(), 2, "a de posição maior, mas data mais velha, vem depois");
+        assert!(conferir_gerente(&b.conn, "senha-x2", Quem::Gerente(&bia)).is_err());
+        assert_eq!(derivacoes::tirar().len(), 1);
     }
 
-    /// Parecer 73 (M-4, N6): as contas de uma pessoa são tentadas da senha definida por último para a mais antiga (no
-    /// empate, pelo menor id). A conta de maior id que trocou a senha é a primeira; as outras seguem pelo id.
     #[test]
     fn t019_as_contas_de_uma_pessoa_pela_senha_mais_recente() {
         let b = Banco::em_memoria().unwrap();
@@ -2680,7 +3608,6 @@ mod testes {
             let senha = format!("senha-{n}");
             contas.push((criar(&b.conn, &ac, &estado, &bia, &senha, 0, false, NENHUM).unwrap(), senha));
         }
-        contas.sort();
         let (ultima, senha_da_ultima) = contas[2].clone();
         let da_ultima = abrir(&b.conn, &senha_da_ultima, Quem::ContaGerente { usuario: &bia, conta: ultima }).unwrap();
         trocar_senha(&b.conn, &da_ultima, "nova-da-ultima").unwrap();
@@ -2688,8 +3615,8 @@ mod testes {
         derivacoes::tirar();
         assert_eq!(conferir_gerente(&b.conn, "nova-da-ultima", Quem::Gerente(&bia)).unwrap().1, ultima);
         assert_eq!(derivacoes::tirar().len(), 1, "a senha definida por último é a primeira tentada");
-        assert_eq!(conferir_gerente(&b.conn, &contas[0].1, Quem::Gerente(&bia)).unwrap().1, contas[0].0);
-        assert_eq!(derivacoes::tirar().len(), 2, "depois dela, a de menor id");
+        assert!(conferir_gerente(&b.conn, &contas[0].1, Quem::Gerente(&bia)).is_err());
+        assert_eq!(derivacoes::tirar().len(), 1);
     }
 
     /// 010 (T019; §10.6, item 3): acima de 8 gerentes ativos, o aperto não tenta: pede o nome (o erro do campo
